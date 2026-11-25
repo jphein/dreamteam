@@ -115,8 +115,24 @@ a state and were neither. SKILL.md Fleet lessons 15, 16 and 19.
 **Practice 7 has no mechanism yet.** "The lead rejects a report whose first line is not the answer" is a rule
 without one, and every session on the fleet's hosts was meanwhile being told to write explanatory blocks (a
 user-level plugin, found 2026-11-24). An output style for lanes (the bottom line, then the four parts, twelve
-lines) is proposed in dreamteam #284 *(open at the time of writing)*; whether it saves what it should is to
-be measured from transcripts before the fleet is switched.
+lines) merged in dreamteam #284 on 2026-11-24 and is wired to NO lane: `.laneStyle.lanes` ships empty, the lead
+is excluded by its session record, and the fleet-wide switch stays off until JP or the lead says otherwise.
+Measured before the merge on three fixed prompts, output tokens with the style against without: a fix 1147 → 778
+(−32 %), an explanation 990 → 750 (−24 %), a failing build 530 → 426 (−19 %). Those are three prompts on one
+model, not the fleet: what it saves in real lane transcripts is still to be measured after a first lane is
+switched.
+
+**The lead's own continuity became a contract, not a habit** (dreamteam #281, merged 2026-11-24). Practice 3
+watches lanes; nothing watched the lead, and a lead that died took the fleet's attention with it. The contract
+has three parts, and each is a record someone can read back. (1) Who the lead is gets WRITTEN DOWN at every session start (`scripts/lead-session-write.sh`: session id, pane,
+working directory), and the lead is STARTED by `scripts/lead-launch.sh`, which puts it in its own unit,
+`lead-<session>.scope`; a lead started by hand outside that launcher is not in that unit, and both scripts'
+headers say so. (2) `scripts/lead-watchdog.sh` brings a dead lead back FROM THAT RECORD, in the same scope, and checks
+and acts under one lock that the launcher also takes, so two runs racing for one dead lead produce one lead,
+never two. (3) The state directory is passed explicitly and a mismatch is refused before any lock is opened, so
+a watchdog and a launcher that disagree about where the record lives cannot both believe they hold it. Not yet
+done at the time of writing: the install on the lead's host and one run against a throwaway session before it
+watches the real one (the ruling's condition, on the lead's word).
 
 **A reading of the week** *(inference)*: the three corrections share one shape. Each replaced a judgement the
 lead or a lane had to make from what a screen showed (is it stuck, is it typing, is the pool empty, is this
