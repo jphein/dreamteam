@@ -663,6 +663,23 @@ what they ran>"` — the note is required, because the thing standing in for CI 
 a human and the record should say which one. It excuses the *absence* of checks,
 never a failing one.
 
+**A repo whose Actions are blocked marks its local gate on the head sha** (the
+failed-payment block on the private jphein repos, row 9e50f61f, Sat 2026-11-28:
+"we can do our own CI"). From the merge step, after the suite has run on the lane
+host and its rc is captured (never through a pipe):
+
+```
+bash ~/Projects/dreamteam/scripts/local-gate-status.sh <owner/repo> <head sha> success \
+  "<suite> (<passed>/<total>, ionice on <host>)" 0 <pr url>
+```
+
+posts a `local-gate` commit status on that sha (`failure` with the rc when it was
+red); the merge compares the sha with `git ls-remote` and goes by it, and the
+merged-by comment cites the status id. A status is per sha, so a push after the
+mark leaves the new head unmarked, as it should. The first real marks: ubox0 PRs
+192 to 196, 2026-11-28 (ids 60117161628, 60119807523, 60120982592, 60121426784,
+60121555890). `tests/test-local-gate-status.sh` is its gate (a recording gh stub).
+
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs
 manifest) resolves only while the branch ref survives. Deleting it is what
