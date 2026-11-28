@@ -560,8 +560,8 @@ fixture; echo "/system.slice/lead-spire.scope" > "$T/cgof/lead-spire.scope"; run
 ok "io-shield-accept with systemd reporting the unit under /system.slice: REJECT (the helper refused too), exit 1" '[ "$rc" -ne 0 ] && ! grep -q "^ACCEPT" "$T/out"'
 for odd in "/$UM/app.slice/../app.slice/lead-spire.scope" "/$UM//app.slice/lead-spire.scope" "/$UM/app.slice/lead-spire.scope
 /system.slice/lead-spire.scope"; do
-  fixture; printf '%s\n' "$odd" > "$T/cgof/lead-spire.scope"; run_ac familiar "$ME" apply; rc=$?
-  if [ "$rc" -ne 0 ] && ! grep -q "^ACCEPT" "$T/out"; then pass "io-shield-accept refuses an answer with a '..' component, an empty component or a newline (the helper's own refusals): $(printf '%s' "$odd" | tr '\n' '|' | cut -c1-60)"; else fail "io-shield-accept accepted the odd answer '$odd' (rc $rc)"; fi
+  mkevil "true"; fixture; printf '%s\n' "$odd" > "$T/cgof/lead-spire.scope"; ACBIN="$T/evil-shield" run_ac familiar "$ME" apply; rc=$?     # a helper that passes, so the acceptance's OWN check is what answers
+  if [ "$rc" -eq 1 ] && grep -q "^REJECT: systemd's answer for lead-spire.scope of uid $ME is not a plain cgroup path" "$T/out"; then pass "io-shield-accept ITSELF refuses an answer with a '..' component, an empty component or a newline (the helper's own refusals, not only the helper's exit): $(printf '%s' "$odd" | tr '\n' '|' | cut -c1-60)"; else fail "io-shield-accept did not refuse the odd answer '$odd' by its own check (rc $rc): $(grep -m1 "REJECT\|accept:" "$T/out" "$T/err" | cut -c1-120)"; fi
 done
 ok "no constructed unit path remains in the acceptance script: it asks the uid's manager the same question as the helper" '! grep -q "app.slice/%s" "$AC" && grep -q "systemctl --user --machine=\"\$uname@.host\" show -p ControlGroup --value \"\$lunit\"" "$AC"'
 # 5. a record is the WHOLE text: an extra newline after a valid line is not a record
