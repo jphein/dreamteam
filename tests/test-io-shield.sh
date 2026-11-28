@@ -249,8 +249,8 @@ fixture; mv "$LD" "$LD.away"; before=$(sig 900 901 902 $STAY); run_op apply; mv 
 ok "the unit not existing (the lead is down): nobody is scored" '[ "$(sig 900 901 902 $STAY)" = "$before" ]'
 fixture; printf 'oomprotect %s lead-spire.scope -500\n' "$(( $(id -u) + 1 ))" > "$T/conf"; before=$(sig 900 901 902 $STAY); run_op apply; run_op off
 ok "a line for another uid writes to none of this user's processes (apply and off)" '[ "$(sig 900 901 902 $STAY)" = "$before" ]'
-O=$(( $(id -u) + 1 )); OD="$T/cg/user.slice/user-$O.slice/user@$O.service/app.slice/lead-spire.scope"; mkdir -p "$OD"
-fixture; fp 950 "/user.slice/user-$O.slice/user@$O.service/app.slice/lead-spire.scope" 0; echo 950 > "$OD/cgroup.procs"; printf 'oomprotect %s lead-spire.scope -500\n' "$O" > "$T/conf"; run_op apply
+O=$(getent passwd | awk -F: -v me="$(id -u)" '$3 != me {print $3; exit}'); OD="$T/cg/user.slice/user-$O.slice/user@$O.service/app.slice/lead-spire.scope"; mkdir -p "$OD"   # a uid WITH an account (its manager can be asked), so only the owner check can refuse below
+fixture; fp 950 "/user.slice/user-$O.slice/user@$O.service/app.slice/lead-spire.scope" 0; echo 950 > "$OD/cgroup.procs"; printf 'oomprotect %s lead-spire.scope -500\n' "$O" > "$T/conf"; printf '/user.slice/user-%s.slice/user@%s.service/app.slice/lead-spire.scope\n' "$O" "$O" > "$T/cgof/lead-spire.scope"; run_op apply
 ok "a process sitting in that uid's lead unit but OWNED by another user is not scored (the owner is read from /proc/<pid> itself)" '[ "$(scores 950)" = "0 " ] && [ ! -e "$LG/950" ]'
 rm -rf "$T/cg/user.slice/user-$O.slice"
 printf 'oomprotect %s lead-spire.scope -500\n' "$(id -u)" > "$T/conf"; fixture; run_op apply; run_op status
@@ -508,7 +508,7 @@ damaged "a record whose score is below -1000" 'printf "start=5000900 unit=lead-s
 fixture; run_op on; run_op apply; printf "start=5000900 unit=lead-spire.scope score=-1000 prev=1000 uid=%s\n" "$ME" > "$LG/900"; echo -1000 > "$PR/900/oom_score_adj"; run_op off; rc=$?
 ok "the ends of the range (score -1000, prev 1000) are valid: off writes 1000 back" '[ "$rc" -eq 0 ] && [ "$(scores 900)" = "1000 " ]'
 # the one writable directory
-fixture; ln -s "$T/elsewhere2" "$T/runlink"; mkdir -p "$T/elsewhere2"; before=$(sig 900 901 902 $STAY); RUNDIR="$T/runlink" run_op apply; rc=$?; rm -f "$T/runlink"
+fixture; ln -s "$T/elsewhere2" "$T/runlink"; mkdir -p "$T/elsewhere2"; chmod 700 "$T/elsewhere2"; before=$(sig 900 901 902 $STAY); RUNDIR="$T/runlink" run_op apply; rc=$?; rm -f "$T/runlink"
 ok "a run directory that is a symlink: exit 1, nothing scored, nothing written behind it" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ -z "$(ls "$T/elsewhere2")" ]'
 fixture; mkdir -p "$T/runw"; chmod 777 "$T/runw"; before=$(sig 900 901 902 $STAY); RUNDIR="$T/runw" run_op apply; rc=$?
 ok "a run directory others can write: exit 1, nothing scored, no lock or ledger made in it" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ -z "$(ls "$T/runw")" ]'
