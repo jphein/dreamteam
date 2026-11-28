@@ -238,7 +238,7 @@ if python3 -I -c 'import os, sys; os.setxattr(sys.argv[1], "user.oomd_avoid", b"
   run_op apply; ok "a lane that MARKS its own scope (user.oomd_avoid) earns nothing" '[ "$(scores 100 101)" = "0 0 " ]'
 fi
 ok "no attribute is read anywhere in the tool, and no blanket reset is left in it" '! grep -q "getxattr\|oomd_avoid" "$SH" && ! grep -q "startswith(mine)\|wr_score(fd, \"0\")" "$SH"'
-ok "the helper has exactly ONE place that writes a score back: behind still_in() on a fresh read, through a descriptor opened BEFORE that read" '[ "$(grep -c "wr(sf, r\[\"prev\"\])" "$SH")" = 1 ] && grep -B6 "wr(sf, r\[\"prev\"\])" "$SH" | grep -q "if not still_in(place(fd), want):" && grep -B6 "wr(sf, r\[\"prev\"\])" "$SH" | grep -q "sf = open_score(fd)"'
+ok "the helper has exactly ONE place that writes a score back: behind still_in() on a fresh read, through a descriptor opened BEFORE that read" '[ "$(grep -c "wr(sf, r\[\"prev\"\])" "$SH")" = 1 ] && grep -B10 "wr(sf, r\[\"prev\"\])" "$SH" | grep -q "if not still_in(place(fd), want):" && grep -B10 "wr(sf, r\[\"prev\"\])" "$SH" | grep -q "sf = open_score(fd)"'
 fixture; mv "$LD" "$LD.away"; ln -s "$LD.away" "$LD"; before=$(sig 900 901 902 $STAY); run_op apply; rm -f "$LD"; mv "$LD.away" "$LD"
 ok "the unit path being a symlink (to a directory listing processes whose own cgroup IS the unit): nobody is scored" '[ "$(sig 900 901 902 $STAY)" = "$before" ] && [ ! -e "$LG/900" ]'
 fixture; run_op apply; mv "$LD" "$LD.away"; ln -s "$LD.away" "$LD"; s=$(sig 900 901 902 $STAY); run_op off; rm -f "$LD"; mv "$LD.away" "$LD"
@@ -522,6 +522,50 @@ done
 ok "…one ReadWritePaths, and it is the helper's one writable directory; no other write path, no capability beyond the two" '[ "$(grep -c "^ReadWritePaths=" "$SV")" -eq 1 ] && ! grep -q "^ReadWriteDirectories\|^ProtectProc\|^ProtectControlGroups\|^ProtectKernelTunables" "$SV" && [ "$(grep -c "^CapabilityBoundingSet=" "$SV")" -eq 1 ]'
 ok "the helper's default paths are all inside that directory" 'grep -q "RUN = E.get(\"IO_SHIELD_RUN_DIR\", \"/run/dreamteam-io-shield\")" "$SH" && grep -q "LEDGER = E.get(\"IO_SHIELD_LEDGER\", RUN + \"/ledger\") + SUF" "$SH" && grep -q "STAMP = RUN + \"/off\" + SUF" "$SH" && grep -q "^LOCKF = RUN + \"/lock\"" "$SH"'
 ok "the acceptance script looks for the ledger where the helper keeps it" 'grep -q "IO_SHIELD_RUN_DIR:-/run/dreamteam-io-shield}/ledger}\$SUF" "$AC"'
+
+echo "── xreview #291 r3, finding by finding (round 4) ────────────────"
+setconf "$OP"
+# 1. the stale-record path: the process VANISHES during the fresh cgroup read after its record was published. The first
+# look's cgroup answer goes through a FIFO; once it is taken, the server puts a DANGLING SYMLINK at the cgroup name
+# (the look immediately before the write then fails with ENOENT, whatever the timing) and only then answers the
+# first look's score read; oom_score_adj is a FIFO too, so the write descriptor (step 1) finds its partner and the
+# helper reaches step 2. No record may remain.
+seqvan() { local d="$PR/$1"; rm -f "$d/cgroup" "$d/oom_score_adj"; mkfifo "$d/cgroup" "$d/oom_score_adj"; ( echo "0::$IN" > "$d/cgroup"; rm -f "$d/cgroup"; ln -s "$d/vanished" "$d/cgroup"; echo 200 > "$d/oom_score_adj"; exec 4< "$d/oom_score_adj"; exec 4<&- ) & SEQ=$!; }
+fixture; run_op on; seqvan 901; run_op apply; rc=$?; seqend
+ok "apply: a process that VANISHES during the fresh cgroup read after its record was published: exit 0, NO record remains for it, nothing retired, the two others scored" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out" && [ "$(scores 900 902)" = "-500 -500 " ]'
+# the start time, read again immediately before the write, and after it: stat is a FIFO, one answer per look
+seqstat() { local p=$1 f="$PR/$1/stat"; shift; rm -f "$f"; mkfifo "$f"; ( for st in "$@"; do echo "$p (fixture) S 1 $p $p 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 $st 0 0" > "$f"; sleep 0.1; done ) & SEQ=$!; }
+fixture; run_op on; seqstat 901 5000901 7777777; s=$(sig 901); run_op apply; rc=$?; seqend
+ok "apply: another start time at the look immediately BEFORE the write: NOT written (content, mtime, inode the same), no record, the two others scored" '[ "$rc" -eq 0 ] && [ "$(sig 901)" = "$s" ] && [ ! -e "$LG/901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
+fixture; run_op on; seqstat 901 5000901 5000901 7777777; run_op apply; rc=$?; seqend
+ok "apply: a start time that changes AFTER the score write (injected at the look after it, not before): the write landed, but it is not counted and its record is dropped" '[ "$rc" -eq 0 ] && [ "$(scores 901)" = "-500 " ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
+fixture; run_op on; run_op apply; seqstat 901 5000901 7777777; s=$(sig 901); run_op off; rc=$?; seqend
+ok "off: another start time at the look immediately before the write: NOT written back, the record dropped, counted as ended at the write" '[ "$rc" -eq 0 ] && [ "$(sig 901)" = "$s" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "3 of OUR recorded score(s), each still in its lead unit, put back to what they were (1 of them ended at the write" "$T/out"'
+fixture; run_op on; run_op apply; seqstat 901 5000901 5000901 7777777; run_op off; rc=$?; seqend
+ok "off: a start time that changes AFTER the write back: the old score landed, the record dropped, counted as ended at the write" '[ "$rc" -eq 0 ] && [ "$(scores 901)" = "200 " ] && [ ! -e "$LG/901" ] && grep -q "(1 of them ended at the write" "$T/out"'
+fixture; run_op on; run_op apply; FIFO_OF="$PR/901/cgroup" seqcg 901 "$IN" "$IN" "/system.slice/adopted.service"; run_op off; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
+ok "off: the cgroup is read again AFTER the write back, like apply: a process found outside as its old score landed is counted (1 left the unit), its record dropped, nothing retired" '[ "$rc" -eq 0 ] && [ "$(scores 901)" = "200 " ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "; 1 left the unit as the write landed)" "$T/out"'
+ok "the start time is read immediately before the write in BOTH branches, and after it in both" 'grep -q "if not inside(place(fd)) or starttime(fd) != start:" "$SH" && grep -q "if starttime(fd) != start:       # 2. the start time, read again immediately before the write" "$SH" && [ "$(grep -c "starttime(fd) != start:   # 4\.\|starttime(fd) != start:           # 4\." "$SH")" -eq 2 ]'
+ok "the header no longer documents a constructed unit path" '! grep -q "app.slice/lead-<name>.scope" "$SH" && ! grep -q "app.slice/%s" "$SH"'
+# 2. the lookups come BEFORE any change: a failing one is exit 1 with nothing written, in apply and in off
+fixture; run_op on; setconf "device nvme0n1" "unit foreign.service 20" "$OP"; touch "$T/cgof/lead-spire.scope.fail"; : > "$T/qos"; : > "$LOG"; run_op apply; rc=$?
+ok "apply with a mixed config and the lead unit's lookup FAILING: exit 1 and NOTHING written: io.cost.qos empty, no set-property, no record of any kind" '[ "$rc" -eq 1 ] && [ ! -s "$T/qos" ] && ! grep -q "set-property" "$LOG" && [ -z "$(ls "$LG" 2>/dev/null)" ] && grep -q "show lead-spire.scope failed" "$T/err"'
+fixture; run_op on; : > "$T/qos"; : > "$LOG"; run_op apply; touch "$T/cgof/lead-spire.scope.fail"; cp "$T/qos" "$T/qos.b"; : > "$LOG"; run_op off; rc=$?
+ok "off with the lookup FAILING: exit 1, NO stamp, the device's io.cost and the unit's weight NOT restored, every record kept" '[ "$rc" -eq 1 ] && [ ! -e "$T/run/off" ] && cmp -s "$T/qos" "$T/qos.b" && grep -q "enable=1" "$T/qos" && ! grep -q "set-property" "$LOG" && [ -e "$LG/dev.259_0" ] && [ -e "$LG/unit.foreign.service" ] && [ -e "$LG/900" ]'
+setconf "$OP"
+# io-shield-accept counts the leads in the cgroup systemd reports, never in a guessed app.slice path
+LSD="$T/cg/$UM/lanes.slice/lead-spire.scope"; fixture; echo "/$UM/lanes.slice/lead-spire.scope" > "$T/cgof/lead-spire.scope"; echo 201 > "$LSD/cgroup.procs"; run_ac familiar "$ME" apply; rc=$?; rm -f "$LSD/cgroup.procs"
+ok "io-shield-accept: the lead unit reported by systemd under lanes.slice (not app.slice): the helper scores the process there and the acceptance COUNTS it (exit 0, 1 lead)" '[ "$rc" -eq 0 ] && [ "$(scores 201)" = "-500 " ] && grep -q "^lead unit  lead-spire.scope: 1 process(es) in it hold -500" "$T/out"'
+fixture; echo "/system.slice/lead-spire.scope" > "$T/cgof/lead-spire.scope"; run_ac familiar "$ME" apply; rc=$?
+ok "io-shield-accept with systemd reporting the unit under /system.slice: REJECT (the helper refused too), exit 1" '[ "$rc" -ne 0 ] && ! grep -q "^ACCEPT" "$T/out"'
+ok "no constructed unit path remains in the acceptance script: it asks the uid's manager the same question as the helper" '! grep -q "app.slice/%s" "$AC" && grep -q "systemctl --user --machine=\"\$uname@.host\" show -p ControlGroup --value \"\$lunit\"" "$AC"'
+# 5. a record is the WHOLE text: an extra newline after a valid line is not a record
+damaged "a record followed by an extra newline" 'printf "start=5000900 unit=lead-spire.scope score=-500 prev=0 uid=%s\n\n" "$ME" > "$LG/900"'
+damaged "a unit record followed by an extra newline" 'printf "ours=20 prev=unset\n\n" > "$LG/unit.foreign.service"'
+damaged "a device record followed by an extra newline" 'printf "prev=none\n\n" > "$LG/dev.259_0"'
+ok "the three record shapes are matched whole (fullmatch), never up to a line end" '[ "$(grep -c "LINE.fullmatch(text)" "$SH")" -eq 3 ] && ! grep -q "LINE.match(text)" "$SH"'
+# note 3: a refused ftruncate is loud
+ok "a refused ftruncate after the write is a failed write like any other, not swallowed" 'grep -q "^    os.ftruncate(sf, len(data))" "$SH" && ! grep -B2 -A2 "os.ftruncate(sf, len(data))" "$SH" | grep -q "except OSError"'
 
 echo "── units ────────────────────────────────────────────────────────"
 DD="$ROOT/systemd/system/user@.service.d/20-delegate-io.conf"

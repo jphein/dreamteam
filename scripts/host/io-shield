@@ -23,10 +23,10 @@ CONFIG  /etc/dreamteam/io-shield.conf (host data, never in this repo), one line 
                                       accepted: a slice, a scope (a lane's, the lead's) and user@<uid>.service are
                                       refused by the shape of the name, before anything is done.
   docker <container> <weight>         the same for that container's scope, docker-<full id>.scope
-  oomprotect <uid> lead-<name>.scope <score>     every process of <uid> in EXACTLY
-        <cgroup root>/user.slice/user-<uid>.slice/user@<uid>.service/app.slice/lead-<name>.scope  (and below)
-        whose score is not already negative gets <score> (-1000..0). No mark, attribute, other unit name or
-        parent slice earns it.
+  oomprotect <uid> lead-<name>.scope <score>     every process of <uid> in EXACTLY the cgroup that <uid>'s own
+        systemd reports for that unit (asked in the run; refused unless under user-<uid>.slice/user@<uid>.service
+        and ending in the unit's name), and below it, whose score is not already negative gets <score>
+        (-1000..0). No mark, attribute, other unit name or parent slice earns it; no path is constructed.
   Any other line, or a bad value, stops the run before anything is written (exit 22).
 
 THE LEDGER (default /run/dreamteam-io-shield/ledger, root only, 0700, gone at reboot like everything it speaks of).
@@ -52,14 +52,20 @@ THE BOUNDARY OF A WRITE (xreview #291 r2 finding 1, the lead's ruling). The kern
 a cgroup and writes a score, so every write is fenced on both sides through ONE descriptor on /proc/<pid>:
   1. oom_score_adj is OPENED through that descriptor BEFORE the check. The open descriptor belongs to that one
      process: when it ends, the write fails with ESRCH, a reused pid number included.
-  2. The cgroup is read through the descriptor immediately before the write and compared with the lead unit's
-     cgroup AS SYSTEMD REPORTS IT (`systemctl --user --machine=<user>@.host show -p ControlGroup`, asked in this
-     run), never with a path this tool constructs; the directory must also exist and not be a symlink.
+  2. The cgroup AND the start time are read through the descriptor immediately before the write. The cgroup is
+     compared with the lead unit's cgroup AS SYSTEMD REPORTS IT (`systemctl --user --machine=<user>@.host show -p
+     ControlGroup`, asked of every lead unit of the run BEFORE any change, so a lookup that fails is exit 1 with
+     nothing written), never with a path this tool constructs; the directory must also exist and not be a
+     symlink. Another start time means another process: nothing is written, the record is dropped.
   3. The write goes through the descriptor opened in 1.
-  4. The start time and the cgroup are read again after it. A start time that changed, or a write that failed
-     because the process is gone, means nobody holds anything of ours: the record is dropped (at `off` the undo
-     counts as done; at `apply` nothing counts as scored). A cgroup that changed means the process carried the
-     new score out of the unit DURING the write: the record is retired at once and `status` names it.
+  4. The start time and the cgroup are read again after it, at `apply` and at `off` alike. A start time that
+     changed, or a write that failed because the process is gone, means nobody holds anything of ours: the
+     record is dropped (at `off` the undo counts as done and the line says how many ended at the write; at
+     `apply` nothing counts as scored). A cgroup that changed means the process carried the score out of the
+     unit DURING the write: at `apply` the record is retired at once and `status` names it; at `off` it left with
+     its own old score, the record is dropped and the line counts it.
+  A record whose process vanishes at any step between its publication and the write is removed on that path:
+  no record outlives a score that was never written.
   What stays outside the fence: a same-uid process that moves itself between 2 and 3 is written once and then
   shows as "left"; a same-uid process that puts itself INTO the lead's cgroup earns the lead's score. Both need
   lanes under their own uid, not a check here.
@@ -313,7 +319,8 @@ def ledger_dir(create):
 
 def load_ledger():
     """({pid: score record}, {unit: (ours, prev)}, {maj:min: prev line or None}). STRICT: every entry is one of the
-    known names, a regular file of ours, one canonical line; anything else stops the run."""
+    known names, a regular file of ours, one canonical line and nothing after it (fullmatch: a record followed by
+    an extra newline is not a record); anything else stops the run."""
     scores, units, devs = {}, {}, {}
     for n in sorted(os.listdir(LEDGER)):
         p = os.path.join(LEDGER, n)
@@ -331,17 +338,17 @@ def load_ledger():
         except (OSError, UnicodeDecodeError) as e:
             raise Stop("ledger entry %s cannot be read (%s): nothing done" % (p, e))
         if n.isdigit():
-            m = SCORE_LINE.match(text)
+            m = SCORE_LINE.fullmatch(text)
             if m and not (-1000 <= int(m.group(3)) <= 0 and -1000 <= int(m.group(4)) <= 1000):
                 raise Stop("ledger entry %s holds a value outside the kernel's range (score %s, prev %s): the ledger is damaged, nothing done" % (p, m.group(3), m.group(4)))
             if m:
                 scores[n] = {"start": m.group(1), "unit": m.group(2), "score": m.group(3), "prev": m.group(4), "uid": m.group(5)}
         elif n.startswith("unit."):
-            m = UNIT_LINE.match(text) if (SERVICERE.match(n[5:]) or DOCKUNIT.match(n[5:])) else None
+            m = UNIT_LINE.fullmatch(text) if (SERVICERE.match(n[5:]) or DOCKUNIT.match(n[5:])) else None
             if m:
                 units[n[5:]] = (m.group(1), m.group(2))
         elif n.startswith("dev."):
-            m = DEV_LINE.match(text) if re.match(r"^[0-9]+_[0-9]+$", n[4:]) else None
+            m = DEV_LINE.fullmatch(text) if re.match(r"^[0-9]+_[0-9]+$", n[4:]) else None
             if m:
                 devs[n[4:].replace("_", ":")] = None if m.group(1) == "none" else m.group(1)
         else:
@@ -369,10 +376,8 @@ def open_score(fd):
 def wr(sf, value):
     data = (value + "\n").encode()
     os.write(sf, data)
-    try:
-        os.ftruncate(sf, len(data))                      # a regular file (a fixture) keeps no tail; procfs ignores or refuses it
-    except OSError:
-        pass
+    os.ftruncate(sf, len(data))                          # a regular file (a fixture) keeps no tail; procfs accepts it (measured on
+                                                         # serialhub 2026-11-28); a refusal is a failed write like any other, never swallowed
 
 
 def place(fd):
@@ -478,20 +483,18 @@ def sweep_left():
             rm_record(os.path.join(LEFT, n))
 
 
-def score_records(recs, reset, only=None):
-    """The records. A write happens in exactly one case: reset, the same process, our score, STILL in its lead unit
-    (as systemd reports it, asked once per unit in this call) at the moment before the write, through the
-    descriptor opened before that look. Returns (undone, retired, ended): ended counts the undos where the process
-    was gone, or another, at the look after the write (nobody holds our score; they are inside undone)."""
-    undone = retired = ended = 0
-    wants = {}
+def score_records(recs, reset, wants, only=None):
+    """The records. A write happens in exactly one case: reset, the same process (its start time read again
+    immediately before the write), our score, STILL in its lead unit (the cgroup systemd reported for it in this
+    run: `wants`) at the look before the write, through the descriptor opened before that look. Returns (undone,
+    retired, ended, moved): ended counts the undos whose process was gone, or another, at the write (nobody holds
+    our score; they are inside undone); moved counts those found outside the unit at the look after the write
+    (they carried their own old score out; inside undone too)."""
+    undone = retired = ended = moved = 0
     for pid, r in recs.items():
         if only and (r["uid"], r["unit"]) != only:
             continue
-        key = (r["uid"], r["unit"])
-        if key not in wants:
-            wants[key] = unit_cgroup(*key)
-        want = wants[key]
+        want = wants[(r["uid"], r["unit"])]
         h = hold(pid, r["uid"])
         if h is None:
             rm_record(os.path.join(LEDGER, pid))         # gone: nothing to undo, nobody written
@@ -506,14 +509,19 @@ def score_records(recs, reset, only=None):
             elif reset:
                 sf = open_score(fd)                      # 1. the write descriptor, opened BEFORE the check
                 try:
-                    if not still_in(place(fd), want):    # 2. read again, immediately before the write
+                    if not still_in(place(fd), want):    # 2. the cgroup, read again immediately before the write
                         retire(pid, r); retired += 1
                     else:
-                        writing = True
-                        wr(sf, r["prev"])                # 3. through the descriptor of 1
-                        if starttime(fd) != start:       # 4. another start time at that number: nobody holds our score
-                            ended += 1
-                        rm_record(os.path.join(LEDGER, pid)); undone += 1
+                        writing = True                   # from here on a process that is gone has ENDED holding our score: nothing is held
+                        if starttime(fd) != start:       # 2. the start time, read again immediately before the write
+                            rm_record(os.path.join(LEDGER, pid)); undone += 1; ended += 1     # another process: nobody holds our score
+                        else:
+                            wr(sf, r["prev"])            # 3. through the descriptor of 1
+                            if starttime(fd) != start:   # 4. the start time after the write
+                                ended += 1
+                            elif not still_in(place(fd), want):  # 4. the cgroup after the write: it left as its old score landed
+                                moved += 1
+                            rm_record(os.path.join(LEDGER, pid)); undone += 1
                 finally:
                     os.close(sf)
         except OSError as e:
@@ -525,13 +533,13 @@ def score_records(recs, reset, only=None):
                 raise Stop("undo for %s failed (%s): its record is kept, stopping" % (pid, e.strerror))
         finally:
             os.close(fd)
-    return undone, retired, ended
+    return undone, retired, ended, moved
 
 
-def score_unit(uid, unit, score, recs):
-    """Score the processes in the lead unit: only a score that is not already negative, the record first.
-    Returns (scored, left as found, retired)."""
-    rel = unit_cgroup(uid, unit)                         # as systemd reports it, in this run
+def score_unit(uid, unit, score, recs, want):
+    """Score the processes in the lead unit (the cgroup systemd reported for it in this run): only a score that is
+    not already negative, the record first. Returns (scored, left as found, retired)."""
+    rel = want
     unit_dir = CGROOT + rel
     scored = asfound = retired = 0
     if not rel or not (os.path.isdir(unit_dir) and not os.path.islink(unit_dir)):
@@ -566,23 +574,22 @@ def score_unit(uid, unit, score, recs):
                     rm_record(path)                      # nothing can be written: no record of a score may remain
                     raise
                 try:
-                    if not inside(place(fd)):            # 2. read again, immediately before the write
+                    if not inside(place(fd)) or starttime(fd) != start:    # 2. cgroup and start time, read again immediately before the write
                         rm_record(path)
                         continue
-                    try:
-                        wr(sf, score)                    # 3. through the descriptor of 1
-                    except OSError as e:
-                        rm_record(path)                  # no score was written: no record of one may remain
-                        if e.errno in GONE:
-                            continue                     # it ended between 1 and 3: nobody holds anything
-                        raise
+                    wr(sf, score)                        # 3. through the descriptor of 1
+                except OSError as e:
+                    rm_record(path)                      # nothing was written to the process of the record (it vanished during the look, or the write failed): no record may remain
+                    if e.errno in GONE:
+                        continue                         # it ended between 1 and 3: nobody holds anything
+                    raise
                 finally:
                     os.close(sf)
                 try:
-                    if starttime(fd) != start:           # 4. not the process of the record: nothing counts
+                    if starttime(fd) != start:           # 4. the start time after the write: not the process of the record, nothing counts
                         rm_record(path)
                         continue
-                    after = place(fd)
+                    after = place(fd)                    # 4. the cgroup after the write
                 except OSError as e:
                     if e.errno in GONE:
                         rm_record(path)                  # it ended at the write: nobody holds our score
@@ -703,6 +710,9 @@ def changing():
             return 3
         ledger_dir(True)
     scores, units, devs = load_ledger() if ledger_dir(False) else ({}, {}, {})          # STRICT, before any change
+    wants = {}                                           # the lead units' cgroups, asked of systemd BEFORE any change
+    for key in sorted({(uid, unit) for uid, unit, _ in OOM} | {(r["uid"], r["unit"]) for r in scores.values()}):
+        wants[key] = unit_cgroup(*key)                   # a lookup that fails is exit 1 here, with nothing written
     if MODE == "off":
         with open(STAMP, "w"):
             pass
@@ -732,9 +742,9 @@ def changing():
             if u not in units:
                 print("note: %s has no record of ours: not written" % u)
         for uid in sorted({r["uid"] for r in scores.values()} | {o[0] for o in OOM}):        # every record, whatever the config says now
-            undone, retired, ended = score_records({p: r for p, r in scores.items() if r["uid"] == uid}, True)
-            print("oom scores of uid %s: %d of OUR recorded score(s), each still in its lead unit, put back to what they were (%d of them ended at the write: nobody holds our score); %d recorded process(es) had LEFT their unit holding our score and were NOT written (status names them); nothing else is touched" % (
-                uid, undone, ended, retired))
+            undone, retired, ended, moved = score_records({p: r for p, r in scores.items() if r["uid"] == uid}, True, wants)
+            print("oom scores of uid %s: %d of OUR recorded score(s), each still in its lead unit, put back to what they were (%d of them ended at the write: nobody holds our score; %d left the unit as the write landed); %d recorded process(es) had LEFT their unit holding our score and were NOT written (status names them); nothing else is touched" % (
+                uid, undone, ended, moved, retired))
         if ledger_dir(False):
             sweep_left()
         return 0
@@ -773,9 +783,9 @@ def changing():
         units[u] = (w, "unset")
         print("IOWeight=%s on %s" % (w, label))
     for uid, unit, score in OOM:
-        _, retired, _ = score_records(scores, False, (uid, unit))
+        _, retired, _, _ = score_records(scores, False, wants, (uid, unit))
         scores = load_ledger()[0]
-        scored, asfound, ret2 = score_unit(uid, unit, score, scores)
+        scored, asfound, ret2 = score_unit(uid, unit, score, scores, wants[(uid, unit)])
         print("oomprotect uid %s unit %s: %d process(es) scored %s and recorded; %d in the unit left as found (a negative score we did not write); %d of ours have LEFT the unit holding our score and were NOT written (status names them)" % (
             uid, unit, scored, score, asfound, retired + ret2))
     sweep_left()

@@ -150,9 +150,12 @@ one_run() {
   while read -r w1 luid lunit lscore _; do
     [ "$w1" = oomprotect ] && [ "$luid" = "$UIDN" ] || continue
     nunits=$((nunits + 1))
+    # the unit's cgroup is what the uid's own systemd reports (the same question the helper asks), never a guess
+    uname=$(getent passwd "$UIDN" | cut -d: -f1); [ -n "$uname" ] || reject "uid $UIDN has no account on this host: its manager cannot be asked for $lunit"
+    want=$(systemctl --user --machine="$uname@.host" show -p ControlGroup --value "$lunit" 2>/dev/null) || reject "systemd could not be asked for the cgroup of $lunit (uid $UIDN)"
+    case "$want" in /user.slice/user-$UIDN.slice/user@$UIDN.service/*/"$lunit") ;; *) reject "systemd reports $lunit of uid $UIDN at '$want', which is not a cgroup under that user's manager ending in the unit's name" ;; esac
     n=$(python3 -I -c 'import os, sys
-procroot, ledger, uid, unit, score = sys.argv[1:6]
-want = "/user.slice/user-%s.slice/user@%s.service/app.slice/%s" % (uid, uid, unit)
+procroot, ledger, uid, unit, score, want = sys.argv[1:7]
 n = 0
 try: names = [x for x in os.listdir(ledger) if x.isdigit()]
 except OSError: names = []
@@ -167,7 +170,7 @@ for pid in names:
             n += 1
     except (OSError, ValueError, IndexError):
         continue
-print(n)' "$PROCROOT" "$LEDGER" "$UIDN" "$lunit" "$lscore")
+print(n)' "$PROCROOT" "$LEDGER" "$UIDN" "$lunit" "$lscore" "$want")
     echo "lead unit  $lunit: $n process(es) in it hold $lscore with a ledger record of ours"
     if [ "$hv" = apply ]; then [ "$n" -ge 1 ] || reject "ZERO protected processes in $lunit after apply: the lead is not in that unit, or was not scored; nothing to accept"; fi
     if [ "$hv" = off ]; then [ "$n" -eq 0 ] || reject "$n process(es) in $lunit still hold our score with a record after off: the undo did not happen"; fi
