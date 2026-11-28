@@ -558,6 +558,11 @@ LSD="$T/cg/$UM/lanes.slice/lead-spire.scope"; fixture; echo "/$UM/lanes.slice/le
 ok "io-shield-accept: the lead unit reported by systemd under lanes.slice (not app.slice): the helper scores the process there and the acceptance COUNTS it (exit 0, 1 lead)" '[ "$rc" -eq 0 ] && [ "$(scores 201)" = "-500 " ] && grep -q "^lead unit  lead-spire.scope: 1 process(es) in it hold -500" "$T/out"'
 fixture; echo "/system.slice/lead-spire.scope" > "$T/cgof/lead-spire.scope"; run_ac familiar "$ME" apply; rc=$?
 ok "io-shield-accept with systemd reporting the unit under /system.slice: REJECT (the helper refused too), exit 1" '[ "$rc" -ne 0 ] && ! grep -q "^ACCEPT" "$T/out"'
+for odd in "/$UM/app.slice/../app.slice/lead-spire.scope" "/$UM//app.slice/lead-spire.scope" "/$UM/app.slice/lead-spire.scope
+/system.slice/lead-spire.scope"; do
+  fixture; printf '%s\n' "$odd" > "$T/cgof/lead-spire.scope"; run_ac familiar "$ME" apply; rc=$?
+  if [ "$rc" -ne 0 ] && ! grep -q "^ACCEPT" "$T/out"; then pass "io-shield-accept refuses an answer with a '..' component, an empty component or a newline (the helper's own refusals): $(printf '%s' "$odd" | tr '\n' '|' | cut -c1-60)"; else fail "io-shield-accept accepted the odd answer '$odd' (rc $rc)"; fi
+done
 ok "no constructed unit path remains in the acceptance script: it asks the uid's manager the same question as the helper" '! grep -q "app.slice/%s" "$AC" && grep -q "systemctl --user --machine=\"\$uname@.host\" show -p ControlGroup --value \"\$lunit\"" "$AC"'
 # 5. a record is the WHOLE text: an extra newline after a valid line is not a record
 damaged "a record followed by an extra newline" 'printf "start=5000900 unit=lead-spire.scope score=-500 prev=0 uid=%s\n\n" "$ME" > "$LG/900"'

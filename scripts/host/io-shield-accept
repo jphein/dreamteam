@@ -153,6 +153,8 @@ one_run() {
     # the unit's cgroup is what the uid's own systemd reports (the same question the helper asks), never a guess
     uname=$(getent passwd "$UIDN" | cut -d: -f1); [ -n "$uname" ] || reject "uid $UIDN has no account on this host: its manager cannot be asked for $lunit"
     want=$(systemctl --user --machine="$uname@.host" show -p ControlGroup --value "$lunit" 2>/dev/null) || reject "systemd could not be asked for the cgroup of $lunit (uid $UIDN)"
+    # the same refusals as the helper's unit_cgroup(): a newline, an empty component or a '..' component is never a cgroup of ours
+    case "$want" in *$'\n'*|*//*|*/../*) reject "systemd's answer for $lunit of uid $UIDN is not a plain cgroup path: '$want'" ;; esac
     case "$want" in /user.slice/user-$UIDN.slice/user@$UIDN.service/*/"$lunit") ;; *) reject "systemd reports $lunit of uid $UIDN at '$want', which is not a cgroup under that user's manager ending in the unit's name" ;; esac
     n=$(python3 -I -c 'import os, sys
 procroot, ledger, uid, unit, score, want = sys.argv[1:7]
