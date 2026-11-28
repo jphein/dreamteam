@@ -55,7 +55,7 @@ ACCEPTED="${IO_SHIELD_ACCEPTED:-/var/lib/dreamteam/io-shield.accepted}"
 SUF=""; HARGS=()
 if [ "$VERB" = throwaway ]; then SUF="-throwaway"; HARGS=(--throwaway); CONF="${IO_SHIELD_THROWAWAY_CONF:-/etc/dreamteam/io-shield-throwaway.conf}"
 else CONF="${IO_SHIELD_CONF:-/etc/dreamteam/io-shield.conf}"; fi
-LEDGER="${IO_SHIELD_LEDGER:-${IO_SHIELD_RUN_DIR:-/run}/dreamteam-io-shield}$SUF"
+LEDGER="${IO_SHIELD_LEDGER:-${IO_SHIELD_RUN_DIR:-/run/dreamteam-io-shield}/ledger}$SUF"
 HOSTN="${IO_SHIELD_ACCEPT_HOST:-$(hostname -s 2>/dev/null || hostname)}"
 # THE LIST (the same as in the header; a test compares the two)
 case "$HOSTN" in

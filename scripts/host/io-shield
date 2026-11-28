@@ -29,7 +29,7 @@ CONFIG  /etc/dreamteam/io-shield.conf (host data, never in this repo), one line 
         parent slice earns it.
   Any other line, or a bad value, stops the run before anything is written (exit 22).
 
-THE LEDGER (default /run/dreamteam-io-shield, root only, 0700, gone at reboot like everything it speaks of).
+THE LEDGER (default /run/dreamteam-io-shield/ledger, root only, 0700, gone at reboot like everything it speaks of).
 EVERYTHING this tool changes is recorded there FIRST, durably (written whole, fsync, rename, fsync of the
 directory), and `off` undoes ONLY what is recorded:
   <pid>               start=<starttime> unit=<lead unit> score=<n> prev=<n> uid=<n>      an OOM score we wrote
@@ -48,15 +48,28 @@ THE UNDO OF A SCORE IS NARROWER THAN THE WRITE. A score is written back in one c
 (pid and start time), still holding the score we wrote, its cgroup STILL the lead unit of its record. A recorded
 process found anywhere else is not written, under /system.slice first of all: its record is retired to left/ and
 `status` names it. A negative score this tool has no record of is never written to, wherever the process lives.
-  The placement is read again immediately before every write, through the same /proc/<pid> descriptor, and once
-  more after a new score: a process that left meanwhile has its fresh record retired at once. WHAT THAT IS NOT:
-  an atomic check-and-write. The kernel has none; a process moved by its owner between the last read and the
-  write (two system calls) is written once. It then shows as "left" and is never written again. Closing that
-  window needs lanes under their own uid, not a check here; the same goes for a same-uid process that puts
-  itself into the lead's cgroup.
+THE BOUNDARY OF A WRITE (xreview #291 r2 finding 1, the lead's ruling). The kernel has no single step that checks
+a cgroup and writes a score, so every write is fenced on both sides through ONE descriptor on /proc/<pid>:
+  1. oom_score_adj is OPENED through that descriptor BEFORE the check. The open descriptor belongs to that one
+     process: when it ends, the write fails with ESRCH, a reused pid number included.
+  2. The cgroup is read through the descriptor immediately before the write and compared with the lead unit's
+     cgroup AS SYSTEMD REPORTS IT (`systemctl --user --machine=<user>@.host show -p ControlGroup`, asked in this
+     run), never with a path this tool constructs; the directory must also exist and not be a symlink.
+  3. The write goes through the descriptor opened in 1.
+  4. The start time and the cgroup are read again after it. A start time that changed, or a write that failed
+     because the process is gone, means nobody holds anything of ours: the record is dropped (at `off` the undo
+     counts as done; at `apply` nothing counts as scored). A cgroup that changed means the process carried the
+     new score out of the unit DURING the write: the record is retired at once and `status` names it.
+  What stays outside the fence: a same-uid process that moves itself between 2 and 3 is written once and then
+  shows as "left"; a same-uid process that puts itself INTO the lead's cgroup earns the lead's score. Both need
+  lanes under their own uid, not a check here.
 
-ONE LOCK (/run/dreamteam-io-shield.lock) for apply, off and on, the timer's run and a run by hand alike; a run
-that cannot have it in time does nothing (exit 75). status takes none.
+ONE WRITABLE DIRECTORY, /run/dreamteam-io-shield (root, 0700, made by the unit's RuntimeDirectory= or by this
+tool): the lock, the stamps (off, off-throwaway) and the ledgers (ledger, ledger-throwaway) live there and
+nowhere else. The service unit mounts everything else read-only (ProtectSystem=strict, that one ReadWritePaths)
+and keeps two capabilities: CAP_DAC_OVERRIDE (open another uid's oom_score_adj) and CAP_SYS_RESOURCE (lower it).
+ONE LOCK (/run/dreamteam-io-shield/lock) for apply, off and on, production and --throwaway alike, the timer's
+run and a run by hand; a run that cannot have it in time does nothing (exit 75). status takes none.
 
 ROOT RUNS ARE NOT STEERABLE. As root every path above is fixed, PATH is /usr/sbin:/usr/bin:/sbin:/bin and every
 IO_SHIELD_* variable is ignored. The seams exist only for a caller that is NOT root (the tests), which can reach
@@ -66,8 +79,8 @@ FIRST USE IS A THROWAWAY UNIT, BY CONSTRUCTION. Production `apply` refuses (exit
 /var/lib/dreamteam/io-shield.accepted exists, is root's, and holds the sha256 of THIS file. Only
 `io-shield-accept <uid> throwaway` writes it, after a full apply-and-off on a throwaway lead unit with every
 named service untouched. `--throwaway` reads /etc/dreamteam/io-shield-throwaway.conf, which may hold nothing but
-`oomprotect <uid> lead-throwaway-<name>.scope <score>` lines, and keeps its own ledger, lock and stamp
-(/run/dreamteam-io-shield-throwaway*). A production config may not name a lead-throwaway-* unit.
+`oomprotect <uid> lead-throwaway-<name>.scope <score>` lines, keeps its own ledger and stamp (ledger-throwaway,
+off-throwaway) and shares the one lock. A production config may not name a lead-throwaway-* unit.
 
 Exit: 0 done · 1 something failed or could not be trusted (nothing further was changed) · 2 not root, or no
 config · 3 not accepted on this host yet · 22 bad argument or config line · 75 the lock stayed held.
@@ -76,6 +89,7 @@ import errno
 import fcntl
 import hashlib
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -122,15 +136,15 @@ if ROOT:
 else:
     E = {k: v for k, v in os.environ.items() if k.startswith("IO_SHIELD_")}
 SUF = "-throwaway" if THROW else ""
-RUN = E.get("IO_SHIELD_RUN_DIR", "/run")
+RUN = E.get("IO_SHIELD_RUN_DIR", "/run/dreamteam-io-shield")      # the ONE writable directory
 CONF = E.get("IO_SHIELD_THROWAWAY_CONF" if THROW else "IO_SHIELD_CONF", "/etc/dreamteam/io-shield%s.conf" % SUF)
 QOS = E.get("IO_SHIELD_QOS_FILE", "/sys/fs/cgroup/io.cost.qos")
 SYSBLOCK = E.get("IO_SHIELD_SYSBLOCK", "/sys/block")
 CGROOT = E.get("IO_SHIELD_CGROUP_ROOT", "/sys/fs/cgroup")
 PROC = E.get("IO_SHIELD_PROC", "/proc")
-LEDGER = E.get("IO_SHIELD_LEDGER", RUN + "/dreamteam-io-shield") + SUF
-STAMP = RUN + "/dreamteam-io-shield%s.off" % SUF
-LOCKF = RUN + "/dreamteam-io-shield%s.lock" % SUF
+LEDGER = E.get("IO_SHIELD_LEDGER", RUN + "/ledger") + SUF
+STAMP = RUN + "/off" + SUF
+LOCKF = RUN + "/lock"                                               # ONE lock: production and --throwaway alike
 ACCEPTED = E.get("IO_SHIELD_ACCEPTED", "/var/lib/dreamteam/io-shield.accepted")
 LEFT = os.path.join(LEDGER, "left")
 try:
@@ -200,11 +214,12 @@ for n, line in enumerate(open(CONF, encoding="utf-8", errors="replace").read().s
 
 # ── commands
 def run(*cmd):
-    """(exit status, stdout). The command is found through PATH: fixed for root, the caller's otherwise."""
+    """(exit status, stdout). The command is found through PATH: fixed for root, the caller's otherwise. A command
+    that does not answer in 20 s is a failed command (a user manager that is not there must not hang the run)."""
     try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, pass_fds=())
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, pass_fds=(), timeout=20)
         return r.returncode, r.stdout
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return 127, ""
 
 
@@ -266,6 +281,21 @@ def rm_record(path):
             raise Stop("cannot remove the record %s (%s): stopping" % (path, e.strerror))
 
 
+def run_dir(create):
+    """The one writable directory: there, a real directory, ours, writable by nobody else. Made here (0700) when
+    asked and absent; anything else that is there stops the run."""
+    if os.path.islink(RUN):
+        raise Stop("the run directory %s is a symlink: not trusted, nothing done" % RUN)
+    if not os.path.lexists(RUN):
+        if not create:
+            return False
+        os.makedirs(RUN, mode=0o700)
+    st = os.lstat(RUN)
+    if not os.path.isdir(RUN) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+        raise Stop("the run directory %s is not a directory of ours that only we can write: not trusted, nothing done" % RUN)
+    return True
+
+
 def ledger_dir(create):
     """True when there is a ledger of ours to read; False when there is none (and none was asked for).
     A ledger that is there and cannot be trusted stops the run."""
@@ -302,6 +332,8 @@ def load_ledger():
             raise Stop("ledger entry %s cannot be read (%s): nothing done" % (p, e))
         if n.isdigit():
             m = SCORE_LINE.match(text)
+            if m and not (-1000 <= int(m.group(3)) <= 0 and -1000 <= int(m.group(4)) <= 1000):
+                raise Stop("ledger entry %s holds a value outside the kernel's range (score %s, prev %s): the ledger is damaged, nothing done" % (p, m.group(3), m.group(4)))
             if m:
                 scores[n] = {"start": m.group(1), "unit": m.group(2), "score": m.group(3), "prev": m.group(4), "uid": m.group(5)}
         elif n.startswith("unit."):
@@ -328,16 +360,28 @@ def rd(fd, name):
         os.close(f)
 
 
-def wr_score(fd, value):
-    f = os.open("oom_score_adj", os.O_WRONLY | os.O_TRUNC, dir_fd=fd)
+def open_score(fd):
+    """The write descriptor on THIS process's oom_score_adj, opened BEFORE the check (step 1 of the boundary). Not
+    O_TRUNC: the open itself changes nothing (on a test fixture a truncating open would be a write without a check)."""
+    return os.open("oom_score_adj", os.O_WRONLY, dir_fd=fd)
+
+
+def wr(sf, value):
+    data = (value + "\n").encode()
+    os.write(sf, data)
     try:
-        os.write(f, (value + "\n").encode())
-    finally:
-        os.close(f)
+        os.ftruncate(sf, len(data))                      # a regular file (a fixture) keeps no tail; procfs ignores or refuses it
+    except OSError:
+        pass
 
 
 def place(fd):
     return rd(fd, "cgroup").strip().split("\n")[-1].split("::", 1)[-1]
+
+
+def starttime(fd):
+    stat = rd(fd, "stat")
+    return stat[stat.rindex(")") + 2:].split()[19]
 
 
 def hold(pid, uid):
@@ -353,8 +397,7 @@ def hold(pid, uid):
         if os.fstat(fd).st_uid != int(uid):
             os.close(fd)
             return None
-        stat = rd(fd, "stat")
-        return fd, stat[stat.rindex(")") + 2:].split()[19], place(fd), rd(fd, "oom_score_adj").strip()
+        return fd, starttime(fd), place(fd), rd(fd, "oom_score_adj").strip()
     except OSError as e:
         os.close(fd)
         if e.errno in GONE:
@@ -365,18 +408,38 @@ def hold(pid, uid):
         raise Stop("process %s: its stat line could not be parsed, stopping" % pid)
 
 
-def unit_path(uid, unit):
-    return "/user.slice/user-%s.slice/user@%s.service/app.slice/%s" % (uid, uid, unit)
+def unit_cgroup(uid, unit):
+    """The lead unit's cgroup AS SYSTEMD REPORTS IT: the uid's own manager is asked (as root through
+    --machine=<user>@.host, which needs no privilege transition and works under the service's capability set).
+    "" when the unit has no cgroup now (not running, or no such unit): nobody is in it. A name that is not a lead
+    unit name is never asked for. A uid without an account, a manager that cannot be asked, or an answer that is
+    not a path under that uid's manager ending in the unit's own name stops the run: nothing is scored or written
+    back on a guess."""
+    if not LEADRE.match(unit or ""):
+        return ""
+    try:
+        name = pwd.getpwuid(int(uid)).pw_name
+    except KeyError:
+        raise Stop("uid %s has no account on this host: there is no user manager to ask for %s" % (uid, unit))
+    rc, out = run("systemctl", "--user", "--machine=%s@.host" % name, "show", "-p", "ControlGroup", "--value", unit)
+    if rc != 0:
+        raise Stop("systemctl --user --machine=%s@.host show %s failed (exit %d): the unit's cgroup is unknown, nothing done for it" % (name, unit, rc))
+    cg = out.strip()
+    if cg == "":
+        return ""
+    under = "/user.slice/user-%s.slice/user@%s.service/" % (uid, uid)
+    if "\n" in cg or "//" in cg or "/../" in cg or not cg.startswith(under) or not cg.endswith("/" + unit):
+        raise Stop("systemd reports %s of uid %s at '%s', which is not a cgroup under that user's manager ending in the unit's name: nothing done for it" % (unit, uid, cg))
+    return cg
 
 
-def still_in(cg, uid, unit):
-    """Is this cgroup the lead unit (or below it)? Never under /system.slice, never for a name that is not a lead
-    unit name, never when that unit's directory is not a real directory."""
-    if cg.startswith("/system.slice") or not LEADRE.match(unit or ""):
+def still_in(cg, want):
+    """Is this process's cgroup the lead unit's cgroup as systemd reports it (or below it)? Never under
+    /system.slice, never when the unit has no cgroup now, never when that cgroup is not a real directory."""
+    if not want or cg.startswith("/system.slice"):
         return False
-    r = unit_path(uid, unit)
-    d = CGROOT + r
-    return os.path.isdir(d) and not os.path.islink(d) and (cg == r or cg.startswith(r + "/"))
+    d = CGROOT + want
+    return os.path.isdir(d) and not os.path.islink(d) and (cg == want or cg.startswith(want + "/"))
 
 
 def retire(pid, r):
@@ -417,44 +480,61 @@ def sweep_left():
 
 def score_records(recs, reset, only=None):
     """The records. A write happens in exactly one case: reset, the same process, our score, STILL in its lead unit
-    at the moment before the write. Returns (undone, retired)."""
-    undone = retired = 0
+    (as systemd reports it, asked once per unit in this call) at the moment before the write, through the
+    descriptor opened before that look. Returns (undone, retired, ended): ended counts the undos where the process
+    was gone, or another, at the look after the write (nobody holds our score; they are inside undone)."""
+    undone = retired = ended = 0
+    wants = {}
     for pid, r in recs.items():
         if only and (r["uid"], r["unit"]) != only:
             continue
+        key = (r["uid"], r["unit"])
+        if key not in wants:
+            wants[key] = unit_cgroup(*key)
+        want = wants[key]
         h = hold(pid, r["uid"])
         if h is None:
             rm_record(os.path.join(LEDGER, pid))         # gone: nothing to undo, nobody written
             continue
         fd, start, cg, cur = h
+        writing = False
         try:
             if start != r["start"] or cur != r["score"]:
                 rm_record(os.path.join(LEDGER, pid))     # another process has that number now, or someone changed the score: not ours
-            elif not still_in(cg, r["uid"], r["unit"]):
+            elif not still_in(cg, want):
                 retire(pid, r); retired += 1             # it left its lead unit holding our score: not written
             elif reset:
-                if not still_in(place(fd), r["uid"], r["unit"]):       # read again, immediately before the write
-                    retire(pid, r); retired += 1
-                else:
-                    wr_score(fd, r["prev"]); undone += 1
-                    rm_record(os.path.join(LEDGER, pid))
+                sf = open_score(fd)                      # 1. the write descriptor, opened BEFORE the check
+                try:
+                    if not still_in(place(fd), want):    # 2. read again, immediately before the write
+                        retire(pid, r); retired += 1
+                    else:
+                        writing = True
+                        wr(sf, r["prev"])                # 3. through the descriptor of 1
+                        if starttime(fd) != start:       # 4. another start time at that number: nobody holds our score
+                            ended += 1
+                        rm_record(os.path.join(LEDGER, pid)); undone += 1
+                finally:
+                    os.close(sf)
         except OSError as e:
             if e.errno in GONE:
                 rm_record(os.path.join(LEDGER, pid))
+                if writing:
+                    undone += 1; ended += 1              # the process ended at or after the write: nothing of ours is held
             else:
                 raise Stop("undo for %s failed (%s): its record is kept, stopping" % (pid, e.strerror))
         finally:
             os.close(fd)
-    return undone, retired
+    return undone, retired, ended
 
 
 def score_unit(uid, unit, score, recs):
     """Score the processes in the lead unit: only a score that is not already negative, the record first.
     Returns (scored, left as found, retired)."""
-    rel = unit_path(uid, unit)
+    rel = unit_cgroup(uid, unit)                         # as systemd reports it, in this run
     unit_dir = CGROOT + rel
     scored = asfound = retired = 0
-    if not (os.path.isdir(unit_dir) and not os.path.islink(unit_dir)):
+    if not rel or not (os.path.isdir(unit_dir) and not os.path.islink(unit_dir)):
         return 0, 0, 0
     inside = lambda cg: cg == rel or cg.startswith(rel + "/")
     for sub, _, _ in os.walk(unit_dir):
@@ -480,16 +560,36 @@ def score_unit(uid, unit, score, recs):
                 rec = {"start": start, "unit": unit, "score": score, "prev": cur, "uid": uid}
                 path = os.path.join(LEDGER, pid)
                 wr_durable(path, "start=%s unit=%s score=%s prev=%s uid=%s\n" % (start, unit, score, cur, uid))
-                if not inside(place(fd)):                # read again, immediately before the write
-                    rm_record(path)
-                    continue
                 try:
-                    wr_score(fd, score)
+                    sf = open_score(fd)                  # 1. the write descriptor, opened BEFORE the check
                 except OSError:
-                    rm_record(path)                      # no score was written: no record of one may remain
+                    rm_record(path)                      # nothing can be written: no record of a score may remain
+                    raise
+                try:
+                    if not inside(place(fd)):            # 2. read again, immediately before the write
+                        rm_record(path)
+                        continue
+                    try:
+                        wr(sf, score)                    # 3. through the descriptor of 1
+                    except OSError as e:
+                        rm_record(path)                  # no score was written: no record of one may remain
+                        if e.errno in GONE:
+                            continue                     # it ended between 1 and 3: nobody holds anything
+                        raise
+                finally:
+                    os.close(sf)
+                try:
+                    if starttime(fd) != start:           # 4. not the process of the record: nothing counts
+                        rm_record(path)
+                        continue
+                    after = place(fd)
+                except OSError as e:
+                    if e.errno in GONE:
+                        rm_record(path)                  # it ended at the write: nobody holds our score
+                        continue
                     raise
                 scored += 1
-                if not inside(place(fd)):                # it left while we wrote: it holds our score elsewhere now
+                if not inside(after):                    # it left while we wrote: it holds our score elsewhere now
                     retire(pid, rec); retired += 1; scored -= 1
             except OSError as e:
                 if e.errno not in GONE:
@@ -553,9 +653,10 @@ def status():
             print("docker %s: want %s, not running" % (c, w))
     for uid, unit, score in OOM:
         ins, gone = [], []
-        unit_dir = CGROOT + unit_path(uid, unit)
         try:
-            if os.path.isdir(unit_dir) and not os.path.islink(unit_dir):
+            want = unit_cgroup(uid, unit)
+            unit_dir = CGROOT + want
+            if want and os.path.isdir(unit_dir) and not os.path.islink(unit_dir):
                 for sub, _, _ in os.walk(unit_dir):
                     try:
                         pids = open(os.path.join(sub, "cgroup.procs")).read().split()
@@ -631,9 +732,9 @@ def changing():
             if u not in units:
                 print("note: %s has no record of ours: not written" % u)
         for uid in sorted({r["uid"] for r in scores.values()} | {o[0] for o in OOM}):        # every record, whatever the config says now
-            undone, retired = score_records({p: r for p, r in scores.items() if r["uid"] == uid}, True)
-            print("oom scores of uid %s: %d of OUR recorded score(s), each still in its lead unit, put back to what they were; %d recorded process(es) had LEFT their unit holding our score and were NOT written (status names them); nothing else is touched" % (
-                uid, undone, retired))
+            undone, retired, ended = score_records({p: r for p, r in scores.items() if r["uid"] == uid}, True)
+            print("oom scores of uid %s: %d of OUR recorded score(s), each still in its lead unit, put back to what they were (%d of them ended at the write: nobody holds our score); %d recorded process(es) had LEFT their unit holding our score and were NOT written (status names them); nothing else is touched" % (
+                uid, undone, ended, retired))
         if ledger_dir(False):
             sweep_left()
         return 0
@@ -672,7 +773,7 @@ def changing():
         units[u] = (w, "unset")
         print("IOWeight=%s on %s" % (w, label))
     for uid, unit, score in OOM:
-        _, retired = score_records(scores, False, (uid, unit))
+        _, retired, _ = score_records(scores, False, (uid, unit))
         scores = load_ledger()[0]
         scored, asfound, ret2 = score_unit(uid, unit, score, scores)
         print("oomprotect uid %s unit %s: %d process(es) scored %s and recorded; %d in the unit left as found (a negative score we did not write); %d of ours have LEFT the unit holding our score and were NOT written (status names them)" % (
@@ -685,7 +786,10 @@ def main():
     if MODE == "status":
         return status()
     try:
+        run_dir(True)
         lock = os.open(LOCKF, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)        # CLOEXEC: nothing we start holds it
+    except Stop as e:
+        die(1, str(e))
     except OSError as e:
         die(1, "cannot open the lock %s (%s)" % (LOCKF, e.strerror))
     end = time.monotonic() + LOCKWAIT

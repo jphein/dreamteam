@@ -61,7 +61,7 @@ names one of those and the host does not have it yet, the step waits for it.
 
 ### What the helper changes, and how it takes it back
 
-**One ledger for everything** (`/run/dreamteam-io-shield`, root only, gone at reboot). An OOM score, a unit's or
+**One ledger for everything** (`/run/dreamteam-io-shield/ledger`, root only, gone at reboot). An OOM score, a unit's or
 container's IOWeight, and io.cost on a device are each RECORDED FIRST, durably (written whole, fsync, rename,
 fsync of the directory), with what was there before. `off` undoes only what is recorded, and puts back what was
 there: the weight a unit had, the io.cost line a device had. A unit or device the config names but the ledger
@@ -83,14 +83,27 @@ line gives each process in exactly that cgroup whose score is not already negati
   until it ends; anything else is a person's decision, made with the unit's own `OOMScoreAdjust` in hand.
 - **A negative score the helper has no record of is never written to, anywhere.** (The rule is from 2026-11-23,
   when an earlier version reset three services' scores on serialhub.)
-- **The placement is read again immediately before every write**, and once more after a new score. That is not
-  an atomic check-and-write, and the helper's header says so: the kernel offers none, so a process moved by its
-  owner between the last look and the write is written once, then shows as "left" and is never written again.
-  Closing that window, like the fact that a same-uid process can put itself into the lead's cgroup, needs lanes
-  under their own uid. No check in a script closes it.
+- **Every write is fenced through one descriptor on `/proc/<pid>`** (xreview #291 round 2, the lead's ruling):
+  `oom_score_adj` is opened through it BEFORE the check; the cgroup is read through it immediately before the
+  write and compared with the unit's cgroup AS SYSTEMD REPORTS IT (`systemctl --user --machine=<user>@.host show
+  -p ControlGroup`, asked in that run; never a path the helper builds); the write goes through the descriptor
+  opened first; the start time and the cgroup are read again after it. A process that ended, or another start
+  time, means nobody holds anything of ours: the record is dropped. A cgroup that changed during the write means
+  the process carried the score out: the record is retired and `status` names it. What stays outside the fence
+  (a same-uid process moving itself between the look and the write, or putting itself INTO the lead's cgroup)
+  needs lanes under their own uid; the header says so.
 
-**One lock.** `apply`, `off` and `on` hold `/run/dreamteam-io-shield.lock` for the whole run, the timer's run and
-a run by hand alike. A run that cannot get it in time does nothing and exits 75.
+**One writable directory, one lock.** Everything the helper writes for itself is under `/run/dreamteam-io-shield`
+(root, 0700; the unit's `RuntimeDirectory=`): `lock`, the stamps `off` and `off-throwaway`, the ledgers `ledger`
+and `ledger-throwaway`. `apply`, `off` and `on` hold that ONE lock for the whole run, production and `--throwaway`,
+the timer's run and a run by hand alike. A run that cannot get it in time does nothing and exits 75.
+
+**The unit is root with the least of it.** `NoNewPrivileges`, `CapabilityBoundingSet=CAP_DAC_OVERRIDE
+CAP_SYS_RESOURCE` (open another uid's `oom_score_adj`, lower it: nothing else needs a capability as root),
+`ProtectSystem=strict` with that one `ReadWritePaths`, `PrivateTmp`, `ProtectHome=read-only`,
+`RestrictAddressFamilies=AF_UNIX` (D-Bus and the docker socket). Measured on serialhub 2026-11-28 in a transient
+unit with exactly these settings: the `--machine` lookup answers, a score of another uid's process is written,
+the ledger directory is writable, `/run` and `/var/lib` are otherwise read-only.
 
 **A root run cannot be steered.** As root the helper, the acceptance script and the installer drop every
 `IO_SHIELD_*` variable and use a fixed `PATH`; the acceptance script runs the INSTALLED helper only. The sudoers

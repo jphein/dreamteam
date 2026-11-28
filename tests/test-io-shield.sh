@@ -33,12 +33,13 @@ case "$*" in
   *"--user is-active --quiet"*) [ -e "'"$T"'/scope-up" ] ;;
   *"--user list-units lane-"*) cat "'"$T"'/lane-units" 2>/dev/null ;;
   *"--user list-units dreamteam-"*) cat "'"$T"'/fleet-units" 2>/dev/null ;;
+  *"--user --machine="*"@.host show -p ControlGroup --value "*) u="${@: -1}"; [ ! -e "'"$T"'/cgof/$u.fail" ] || exit 1; cat "'"$T"'/cgof/$u" 2>/dev/null ;;
   *"-p ControlGroup"*) cat "'"$T"'/controlgroup" 2>/dev/null ;;
   *"-p TasksCurrent"*) cat "'"$T"'/tasks" 2>/dev/null || echo 1 ;;
   *"--user daemon-reload"*) [ ! -e "'"$T"'/reload-fails" ] ;;
 esac'
-mkdir -p "$T/run0"
-run_sh() { rm -f "$T/run0/dreamteam-io-shield.off"; IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_RUN_DIR="$T/run0" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$@" > "$T/out" 2> "$T/err"; }
+mkdir -p "$T/run0"; chmod 700 "$T/run0"      # the one writable directory must be ours alone (the unit makes it 0700; a group-writable one is refused)
+run_sh() { rm -f "$T/run0/off"; IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_RUN_DIR="$T/run0" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$@" > "$T/out" 2> "$T/err"; }
 
 echo "── io-shield ────────────────────────────────────────────────────"
 # production apply needs the acceptance flag for THIS helper (its sha256); the tests hold one, and test its absence below
@@ -90,8 +91,8 @@ echo "── oomprotect: scores only the lead unit, records first, writes back O
 # "Untouched" is observed, not inferred from the final value: each such fixture file's content, mtime and inode
 # are compared before and after (sig), so a write of the very same value would be seen.
 LD="$T/cg/$UM/app.slice/lead-spire.scope"; XD="$T/cg/$UM/app.slice/tmux-spawn-x.scope"
-mkdir -p "$LD/sub" "$XD" "$T/cg/$UM/app.slice/lead-spire.scope-x" "$T/cg/$UM/lanes.slice/lead-spire.scope" "$T/cg/system.slice/adopted.service" "$T/run"
-PR="$T/fproc"; LG="$T/run/dreamteam-io-shield"
+mkdir -p "$LD/sub" "$XD" "$T/cg/$UM/app.slice/lead-spire.scope-x" "$T/cg/$UM/lanes.slice/lead-spire.scope" "$T/cg/system.slice/adopted.service" "$T/run"; chmod 700 "$T/run"
+PR="$T/fproc"; LG="$T/run/ledger"
 fp() {  # fp <pid> <cgroup path as in /proc> <score> [starttime]
   mkdir -p "$PR/$1"; echo "${3:-0}" > "$PR/$1/oom_score_adj"; echo "0::$2" > "$PR/$1/cgroup"
   echo "$1 (fix ture) S 1 $1 $1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${4:-5000$1} 0 0" > "$PR/$1/stat"
@@ -103,7 +104,7 @@ sig() { local p; for p in "$@"; do printf '%s:%s:%s ' "$p" "$(cat "$PR/$p/oom_sc
 # four and serialhub's octoprint), and two INSIDE the lead unit that already had one
 STAY="100 101 200 201 202 301 302 310 311 312 313 314 903 904"
 fixture() {
-  rm -rf "$PR" "$LG"; rm -f "$T/run/dreamteam-io-shield.off"
+  rm -rf "$PR" "$LG"; rm -f "$T/run/off"
   fp 900 "/$UM/app.slice/lead-spire.scope" 0; fp 901 "/$UM/app.slice/lead-spire.scope" 200; fp 902 "/$UM/app.slice/lead-spire.scope/sub" 0
   fp 903 "/$UM/app.slice/lead-spire.scope" -900; fp 904 "/$UM/app.slice/lead-spire.scope" -500
   fp 100 "/$UM/app.slice/tmux-spawn-x.scope" 0; fp 101 "/$UM/app.slice/tmux-spawn-x.scope" 0
@@ -112,9 +113,12 @@ fixture() {
   fp 310 /system.slice/palace-daemon.service -500; fp 311 /system.slice/qwen3-coder.service -500
   fp 312 /system.slice/familiar-loadguard.service -800; fp 313 /system.slice/donkey-llm.service -100; fp 314 /system.slice/octoprint.service -900
   printf '900\n901\n903\n904\n' > "$LD/cgroup.procs"; echo 902 > "$LD/sub/cgroup.procs"; printf '100\n101\n302\n' > "$XD/cgroup.procs"
+  # what the stub systemctl answers for `--user --machine=<user>@.host show -p ControlGroup --value <unit>`: the
+  # unit's cgroup AS SYSTEMD REPORTS IT (xreview #291 r2 finding 2); a <unit>.fail file makes the lookup fail
+  rm -rf "$T/cgof"; mkdir -p "$T/cgof"; echo "/$UM/app.slice/lead-spire.scope" > "$T/cgof/lead-spire.scope"; echo "/$UM/app.slice/lead-throwaway-a1.scope" > "$T/cgof/lead-throwaway-a1.scope"
   sleep 0.02   # so that a later write has a later mtime
 }
-run_op() { IO_SHIELD_THROWAWAY_CONF="$T/tconf" IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="$T/run" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$@" > "$T/out" 2> "$T/err"; }
+run_op() { IO_SHIELD_THROWAWAY_CONF="$T/tconf" IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="${RUNDIR:-$T/run}" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$@" > "$T/out" 2> "$T/err"; }
 moved() { echo "0::$2" > "$PR/$1/cgroup"; }   # the process now sits in another cgroup (its score file is not touched)
 printf 'oomprotect %s lead-spire.scope -500\n' "$(id -u)" > "$T/conf"
 
@@ -162,26 +166,26 @@ ok "a recorded process that has exited: record dropped, no error" '[ "$rc" -eq 0
 # off: every record still in its unit is undone, and STILL nothing unrecorded is touched
 printf 'device nvme0n1\nunit syncthing@jp.service 20\ndocker mempalace-db 20\noomprotect %s lead-spire.scope -500\n' "$(id -u)" > "$T/conf"
 fixture; run_op apply; before=$(sig $STAY); : > "$LOG"; run_op off; rc=$?
-ok "off: each score WE recorded, still in the unit, goes back to what it was (0, 200, 0); the ledger is empty; a stamp is written" '[ "$rc" -eq 0 ] && [ "$(scores 900 901 902)" = "0 200 0 " ] && [ -z "$(ls "$LG" | grep -v "^left$")" ] && [ -e "$T/run/dreamteam-io-shield.off" ]'
+ok "off: each score WE recorded, still in the unit, goes back to what it was (0, 200, 0); the ledger is empty; a stamp is written" '[ "$rc" -eq 0 ] && [ "$(scores 900 901 902)" = "0 200 0 " ] && [ -z "$(ls "$LG" | grep -v "^left$")" ] && [ -e "$T/run/off" ]'
 ok "off: the login session's -700, the user-slice -500, the five system services and the two unrecorded in-unit scores are NOT written" '[ "$(sig $STAY)" = "$before" ]'
 ok "off: io.cost disabled, unit and container weights reset" 'grep -qxF "259:0 enable=0" "$T/qos" && grep -qxF "systemctl set-property --runtime syncthing@jp.service IOWeight=" "$LOG" && grep -qxF "systemctl set-property --runtime docker-'"$ID"'.scope IOWeight=" "$LOG"'
 all=$(sig 900 901 902 $STAY); : > "$LOG"; run_op apply; rc=$?
 ok "after off, the timer's apply does NOTHING" '[ "$rc" -eq 0 ] && grep -q "nothing applied" "$T/out" && [ "$(sig 900 901 902 $STAY)" = "$all" ] && [ ! -s "$LOG" ]'
 run_op status; ok "status says it is off" 'grep -q "^OFF: " "$T/out"'
 run_op on; run_op apply
-ok "on, then apply: applied again" '[ ! -e "$T/run/dreamteam-io-shield.off" ] && grep -q "^259:0 enable=1" "$T/qos" && [ "$(scores 900)" = "-500 " ]'
+ok "on, then apply: applied again" '[ ! -e "$T/run/off" ] && grep -q "^259:0 enable=1" "$T/qos" && [ "$(scores 900)" = "-500 " ]'
 printf 'oomprotect %s lead-spire.scope -500\n' "$(id -u)" > "$T/conf"
 
 echo "── one lock for apply, off and on ───────────────────────────────"
-LK="$T/run/dreamteam-io-shield.lock"
+LK="$T/run/lock"
 fixture; ( exec 7>"$LK"; flock 7; sleep 8 ) & lh=$!; sleep 0.4; all=$(sig 900 901 902 $STAY)      # held through the four calls below (each waits 1 s at most)
 IO_SHIELD_LOCK_WAIT=1 run_op apply; rc=$?
 ok "apply while another run holds the lock past its wait: exit 75, NOTHING written, no ledger" '[ "$rc" -eq 75 ] && [ "$(sig 900 901 902 $STAY)" = "$all" ] && [ ! -e "$LG" ] && grep -q "another io-shield run holds" "$T/err"'
 IO_SHIELD_LOCK_WAIT=1 run_op off; rc=$?
-ok "off while the lock is held: exit 75, and NO stamp was written (the stamp is inside the lock)" '[ "$rc" -eq 75 ] && [ ! -e "$T/run/dreamteam-io-shield.off" ]'
-touch "$T/run/dreamteam-io-shield.off"; IO_SHIELD_LOCK_WAIT=1 run_op on; rc=$?
-ok "on while the lock is held: exit 75, the stamp still there" '[ "$rc" -eq 75 ] && [ -e "$T/run/dreamteam-io-shield.off" ]'
-rm -f "$T/run/dreamteam-io-shield.off"
+ok "off while the lock is held: exit 75, and NO stamp was written (the stamp is inside the lock)" '[ "$rc" -eq 75 ] && [ ! -e "$T/run/off" ]'
+touch "$T/run/off"; IO_SHIELD_LOCK_WAIT=1 run_op on; rc=$?
+ok "on while the lock is held: exit 75, the stamp still there" '[ "$rc" -eq 75 ] && [ -e "$T/run/off" ]'
+rm -f "$T/run/off"
 IO_SHIELD_LOCK_WAIT=1 run_op status; rc=$?
 ok "status takes no lock: it answers while the lock is held" '[ "$rc" -eq 0 ] && grep -q "oomprotect uid" "$T/out"'
 wait "$lh" 2>/dev/null
@@ -193,12 +197,13 @@ ok "a run that waits for the lock has written NOTHING while it is held, and appl
 # two applies and an off at the same moment: whatever the order, the end state is one of the two serial ones, and
 # no score is left behind without a record (the failure the lock exists for)
 for round in 1 2 3; do
-  fixture
-  for v in apply apply off; do ( IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="$T/run" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$v" > /dev/null 2>&1 ) & done; wait
+  fixture; pids=()
+  for v in apply apply off; do ( IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="$T/run" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$v" > /dev/null 2>&1 ) & pids+=($!); done
+  rcs=""; for p in "${pids[@]}"; do wait "$p"; rcs="$rcs$? "; done      # each run's own exit status (xreview #291 r2 finding 7): the lock serialises them, so each is 0, never 75 or 1
   orphan=0; for p in 900 901 902; do if [ "$(cat "$PR/$p/oom_score_adj")" = -500 ] && [ ! -e "$LG/$p" ]; then orphan=$((orphan + 1)); fi; done
   st="$(scores 900 901 902)"
-  if [ "$orphan" -eq 0 ] && { [ "$st" = "0 200 0 " ] || [ "$st" = "-500 -500 -500 " ]; }; then pass "overlapping apply, apply and off (round $round): a serial end state ($st), and no score without its record"
-  else fail "overlap round $round: scores '$st', $orphan score(s) without a record"; fi
+  if [ "$rcs" = "0 0 0 " ] && [ "$orphan" -eq 0 ] && { [ "$st" = "0 200 0 " ] || [ "$st" = "-500 -500 -500 " ]; }; then pass "overlapping apply, apply and off (round $round): each exits 0, a serial end state ($st), and no score without its record"
+  else fail "overlap round $round: exits '$rcs', scores '$st', $orphan score(s) without a record"; fi
 done
 ok "the lock's descriptor is close-on-exec: nothing the helper starts holds it" 'grep -q "os.open(LOCKF, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC" "$SH"'
 
@@ -233,7 +238,7 @@ if python3 -I -c 'import os, sys; os.setxattr(sys.argv[1], "user.oomd_avoid", b"
   run_op apply; ok "a lane that MARKS its own scope (user.oomd_avoid) earns nothing" '[ "$(scores 100 101)" = "0 0 " ]'
 fi
 ok "no attribute is read anywhere in the tool, and no blanket reset is left in it" '! grep -q "getxattr\|oomd_avoid" "$SH" && ! grep -q "startswith(mine)\|wr_score(fd, \"0\")" "$SH"'
-ok "the helper has exactly ONE place that writes a score back, and it is behind still_in()" '[ "$(grep -c "wr_score(fd, r\[\"prev\"\])" "$SH")" = 1 ] && grep -B4 "wr_score(fd, r\[\"prev\"\])" "$SH" | grep -q "if not still_in(place(fd), r\[\"uid\"\], r\[\"unit\"\]):"'
+ok "the helper has exactly ONE place that writes a score back: behind still_in() on a fresh read, through a descriptor opened BEFORE that read" '[ "$(grep -c "wr(sf, r\[\"prev\"\])" "$SH")" = 1 ] && grep -B6 "wr(sf, r\[\"prev\"\])" "$SH" | grep -q "if not still_in(place(fd), want):" && grep -B6 "wr(sf, r\[\"prev\"\])" "$SH" | grep -q "sf = open_score(fd)"'
 fixture; mv "$LD" "$LD.away"; ln -s "$LD.away" "$LD"; before=$(sig 900 901 902 $STAY); run_op apply; rm -f "$LD"; mv "$LD.away" "$LD"
 ok "the unit path being a symlink (to a directory listing processes whose own cgroup IS the unit): nobody is scored" '[ "$(sig 900 901 902 $STAY)" = "$before" ] && [ ! -e "$LG/900" ]'
 fixture; run_op apply; mv "$LD" "$LD.away"; ln -s "$LD.away" "$LD"; s=$(sig 900 901 902 $STAY); run_op off; rm -f "$LD"; mv "$LD.away" "$LD"
@@ -339,7 +344,7 @@ ok "…with the environment reset, no setenv, and a fixed path" 'grep -qx "Defau
 setconf "$OP"
 damaged() { # damaged <label> <command that damages the ledger after an apply>
   fixture; run_op on; run_op apply; eval "$2"; all=$(sig 900 901 902 $STAY); snap=$(ls -la "$LG" | md5sum); run_op off; a=$?
-  if [ "$a" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$all" ] && [ ! -e "$T/run/dreamteam-io-shield.off" ] && [ "$(ls -la "$LG" | md5sum)" = "$snap" ] && grep -q "ledger" "$T/err"; then pass "damaged ledger ($1): off exits 1, writes NO score back (not even the intact records'), no stamp, the ledger untouched"
+  if [ "$a" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$all" ] && [ ! -e "$T/run/off" ] && [ "$(ls -la "$LG" | md5sum)" = "$snap" ] && grep -q "ledger" "$T/err"; then pass "damaged ledger ($1): off exits 1, writes NO score back (not even the intact records'), no stamp, the ledger untouched"
   else fail "damaged ledger ($1): rc $a scores $(scores 900 901 902) stamp $(ls "$T/run" | tr '\n' ' ') err [$(head -c 150 "$T/err")]"; fi
   run_op apply; a=$?
   if [ "$a" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$all" ]; then pass "damaged ledger ($1): apply exits 1 too, nobody scored"; else fail "damaged ledger ($1): apply rc $a"; fi
@@ -385,7 +390,7 @@ fixture; run_op on; FIFO_OF="$PR/901/cgroup" seqcg 901 "$IN" "/$UM/app.slice/tmu
 ok "apply: a process that leaves between the first look and the look just before the write is NOT scored, and no record of it remains" '[ "$rc" -eq 0 ] && [ "$(sig 901)" = "$s" ] && [ ! -e "$LG/901" ] && [ "$(scores 900 902)" = "-500 -500 " ]'
 fixture; run_op on; FIFO_OF="$PR/901/cgroup" seqcg 901 "$IN" "$IN" "/system.slice/adopted.service"; run_op apply; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
 ok "apply: a process that leaves DURING the write is found at the look after it: its record is retired at once and the run says so (2 scored, 1 left)" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ -f "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded; 2 in the unit left as found (a negative score we did not write); 1 of ours have LEFT" "$T/out"'
-ok "the header does not claim an atomic check-and-write: it states the window" 'grep -q "WHAT THAT IS NOT:" "$SH" && grep -q "an atomic check-and-write" "$SH"'
+ok "the header states the boundary of a write (the descriptor opened before the check, systemd's cgroup, the look after) and no longer claims the window cannot be fenced" 'grep -q "THE BOUNDARY OF A WRITE" "$SH" && grep -q "OPENED through that descriptor BEFORE the check" "$SH" && grep -q "AS SYSTEMD REPORTS IT" "$SH" && ! grep -q "WHAT THAT IS NOT" "$SH"'
 # 7. first use is a throwaway unit, by construction
 fixture; run_op on; rm -f "$T/accepted"; : > "$LOG"; before=$(sig 900 901 902 $STAY); run_op apply; rc=$?
 ok "production apply WITHOUT the acceptance flag: exit 3, nothing scored, no ledger, nothing set" '[ "$rc" -eq 3 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ ! -e "$LG" ] && [ ! -s "$LOG" ] && grep -q "NOT ACCEPTED on this host" "$T/err"'
@@ -395,12 +400,12 @@ accept_flag; chmod 666 "$T/accepted"; run_op apply; rc=$?; ok "…with a flag ot
 accept_flag; mv "$T/accepted" "$T/accepted.real"; ln -s "$T/accepted.real" "$T/accepted"; run_op apply; rc=$?; rm -f "$T/accepted" "$T/accepted.real"
 ok "…with a flag that is a symlink: exit 3" '[ "$rc" -eq 3 ] && [ ! -e "$LG" ]'
 run_op status; rc=$?; ok "status says the host is not accepted; off and on need no flag" '[ "$rc" -eq 0 ] && grep -q "^NOT ACCEPTED on this host" "$T/out"'
-TD="$T/cg/$UM/app.slice/lead-throwaway-a1.scope"; mkdir -p "$TD"; TLG="$T/run/dreamteam-io-shield-throwaway"
-tfix() { fixture; rm -rf "$TLG" "$T/run/dreamteam-io-shield-throwaway.off"; fp 950 "/$UM/app.slice/lead-throwaway-a1.scope" 0; fp 951 "/$UM/app.slice/lead-throwaway-a1.scope" 0; printf '950\n951\n' > "$TD/cgroup.procs"; printf 'oomprotect %s lead-throwaway-a1.scope -500\n' "$ME" > "$T/tconf"; }
+TD="$T/cg/$UM/app.slice/lead-throwaway-a1.scope"; mkdir -p "$TD"; TLG="$T/run/ledger-throwaway"
+tfix() { fixture; rm -rf "$TLG" "$T/run/off-throwaway"; fp 950 "/$UM/app.slice/lead-throwaway-a1.scope" 0; fp 951 "/$UM/app.slice/lead-throwaway-a1.scope" 0; printf '950\n951\n' > "$TD/cgroup.procs"; printf 'oomprotect %s lead-throwaway-a1.scope -500\n' "$ME" > "$T/tconf"; }
 tfix; before=$(sig 900 901 902 $STAY); run_op --throwaway apply; rc=$?
 ok "--throwaway apply needs NO flag: it scores the throwaway unit only, in its OWN ledger; the production unit and ledger are untouched" '[ "$rc" -eq 0 ] && [ "$(scores 950 951)" = "-500 -500 " ] && [ -e "$TLG/950" ] && [ ! -e "$LG" ] && [ "$(sig 900 901 902 $STAY)" = "$before" ]'
 run_op --throwaway off; rc=$?
-ok "--throwaway off undoes it, with its own stamp" '[ "$rc" -eq 0 ] && [ "$(scores 950 951)" = "0 0 " ] && [ -e "$T/run/dreamteam-io-shield-throwaway.off" ] && [ ! -e "$T/run/dreamteam-io-shield.off" ]'
+ok "--throwaway off undoes it, with its own stamp" '[ "$rc" -eq 0 ] && [ "$(scores 950 951)" = "0 0 " ] && [ -e "$T/run/off-throwaway" ] && [ ! -e "$T/run/off" ]'
 for badt in "oomprotect $ME lead-spire.scope -500" "device nvme0n1" "unit foreign.service 20" "docker mempalace-db 20" "oomprotect $ME lead-throwaway-.scope -500" "oomprotect $ME lead-throwaway-A.scope -500"; do
   tfix; printf '%s\n' "$badt" > "$T/tconf"; : > "$T/qos"; : > "$LOG"; before=$(sig 900 901 902 950 951 $STAY); run_op --throwaway apply; rc=$?
   if [ "$rc" -eq 22 ] && [ "$(sig 900 901 902 950 951 $STAY)" = "$before" ] && [ ! -s "$T/qos" ] && [ ! -s "$LOG" ]; then pass "a throwaway config may hold nothing but lead-throwaway-<name>.scope lines: refused: $badt"; else fail "throwaway config '$badt': rc $rc"; fi
@@ -449,6 +454,74 @@ for badw in "" "Some One" "root;id" "../x"; do IO_SHIELD_ASSUME_ROOT=1 IO_SHIELD
 if [ "$ME" -ne 0 ]; then bash "$IN_" someone > /dev/null 2>&1; ok "installer without root: exit 2" '[ "$?" -eq 2 ]'; fi
 ok "the timer's service needs BOTH the config and the acceptance flag" 'grep -qx "ConditionPathExists=/etc/dreamteam/io-shield.conf" "$ROOT/systemd/system/dreamteam-io-shield.service" && grep -qx "ConditionPathExists=/var/lib/dreamteam/io-shield.accepted" "$ROOT/systemd/system/dreamteam-io-shield.service"'
 ok "the installer parses" 'bash -n "$IN_"'
+
+echo "── xreview #291 r2, finding by finding ──────────────────────────"
+setconf "$OP"
+# 1 + 7. THE BOUNDARY: the write descriptor is opened before the check, and the process ending at the check or at the
+# write is seen through it: nothing is counted, no record stays. seqdie answers the first look with <a>, and while
+# the SECOND look is being answered with <b> the process ENDS (its /proc entry is removed under the open descriptor).
+# (each server is ended by the test once the helper has returned: a helper that never comes for an answer must not hang the suite)
+seqdie() { local p=$1 f="$PR/$1/cgroup"; shift; rm -f "$f"; mkfifo "$f"; ( echo "0::$1" > "$f"; sleep 0.1; exec 3> "$f"; rm -rf "$PR/$p"; echo "0::$2" >&3; exec 3>&- ) & SEQ=$!; }
+seqend() { kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; }
+fixture; run_op on; run_op apply; seqdie 901 "$IN" "$IN"; run_op off; rc=$?; seqend
+ok "off: a recorded process that ENDS between the look before the write and the write: exit 0, its record is gone (not retired), the two others put back, and the undo of all three counts as done (nobody holds our score)" '[ "$rc" -eq 0 ] && [ ! -e "$PR/901" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && [ "$(scores 900 902)" = "0 0 " ] && grep -q "3 of OUR recorded score(s), each still in its lead unit, put back to what they were (1 of them ended at the write" "$T/out"'
+fixture; run_op on; seqdie 901 "$IN" "$IN"; run_op apply; rc=$?; seqend
+ok "apply: a process that ENDS between the look before the write and the write: not counted as scored, no record of it, the two others scored (2 scored, 0 left)" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && [ "$(scores 900 902)" = "-500 -500 " ] && grep -q "2 process(es) scored -500 and recorded; 2 in the unit left as found (a negative score we did not write); 0 of ours have LEFT" "$T/out"'
+# the look AFTER the write: another start time there means the write did not reach the process of the record
+seqst() { local p=$1 f="$PR/$1/cgroup"; shift; rm -f "$f"; mkfifo "$f"; ( echo "0::$1" > "$f"; sleep 0.1; exec 3> "$f"; echo "$p (fixture) S 1 $p $p 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 7777777 0 0" > "$PR/$p/stat"; echo "0::$2" >&3; exec 3>&-; sleep 0.1; echo "0::$2" > "$f" ) & SEQ=$!; }   # the third answer is for a helper that looks again after the write
+fixture; run_op on; seqst 901 "$IN" "$IN"; run_op apply; rc=$?; seqend
+ok "apply: a process whose start time is ANOTHER at the look after the write: not counted as scored, its record dropped (the write reached nobody of the record)" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
+ok "the write descriptor is opened BEFORE the look before the write, in apply as in off; the start time is read after the write in both" '[ "$(grep -c "sf = open_score(fd)" "$SH")" -eq 2 ] && grep -A6 "sf = open_score(fd)" "$SH" | grep -c "place(fd)" | grep -qx 2 && ! grep -B8 "sf = open_score(fd)" "$SH" | grep -q "place(fd)" && [ "$(grep -c "starttime(fd)" "$SH")" -ge 3 ]'
+# 2. the unit's cgroup is what SYSTEMD reports, never a path the tool builds
+fixture; before=$(sig 900 901 902 $STAY); : > "$LOG"; run_op apply; rc=$?
+ok "apply asks the uid's own manager for the unit's cgroup (systemctl --user --machine=<user>@.host show -p ControlGroup --value <unit>)" '[ "$rc" -eq 0 ] && grep -qxF "systemctl --user --machine=$(id -un)@.host show -p ControlGroup --value lead-spire.scope" "$LOG"'
+ok "no constructed unit path remains in the helper" '! grep -q "app.slice/%s" "$SH" && ! grep -q "def unit_path" "$SH" && grep -q "\"--machine=%s@.host\" % name" "$SH"'
+fixture; echo "/system.slice/lead-spire.scope" > "$T/cgof/lead-spire.scope"; before=$(sig 900 901 902 $STAY); run_op apply; rc=$?
+ok "systemd reporting the unit under /system.slice: exit 1, nobody scored, no ledger record, the answer named" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ ! -e "$LG/900" ] && grep -q "not a cgroup under that user.s manager" "$T/err"'
+fixture; echo "/$UM/app.slice/tmux-spawn-x.scope" > "$T/cgof/lead-spire.scope"; before=$(sig 900 901 902 100 101 $STAY); run_op apply; rc=$?
+ok "systemd reporting a cgroup that ends in ANOTHER unit's name (a lane's scope, whose directory exists and lists processes): exit 1, nobody scored" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 100 101 $STAY)" = "$before" ] && [ ! -e "$LG/100" ]'
+fixture; printf '/user.slice/user-%s.slice/user@%s.service/app.slice/lead-spire.scope\n' "$(( ME + 1 ))" "$(( ME + 1 ))" > "$T/cgof/lead-spire.scope"; before=$(sig 900 901 902 $STAY); run_op apply; rc=$?
+ok "systemd reporting a path under ANOTHER uid's manager: exit 1, nobody scored" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ]'
+fixture; : > "$T/cgof/lead-spire.scope"; before=$(sig 900 901 902 $STAY); run_op apply; rc=$?
+ok "systemd reporting NO cgroup (the unit is not running): exit 0, nobody scored, nothing recorded (the directory being there is not enough)" '[ "$rc" -eq 0 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ ! -e "$LG/900" ] && grep -q "0 process(es) scored" "$T/out"'
+fixture; run_op apply; : > "$T/cgof/lead-spire.scope"; before=$(sig 900 901 902 $STAY); run_op off; rc=$?
+ok "off while systemd reports no cgroup for the unit: no recorded score is written back (it cannot be placed), the three records retired" '[ "$rc" -eq 0 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ -f "$LG/left/900.5000900" ] && [ -f "$LG/left/902.5000902" ] && [ ! -e "$LG/900" ]'
+fixture; run_op on; touch "$T/cgof/lead-spire.scope.fail"; before=$(sig 900 901 902 $STAY); run_op apply; rc=$?
+ok "the lookup FAILING is not 'no cgroup': exit 1, nobody scored, the failure named" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ ! -e "$LG/900" ] && grep -q "ControlGroup --value lead-spire.scope\|show lead-spire.scope failed" "$T/err"'
+fixture; run_op apply; touch "$T/cgof/lead-spire.scope.fail"; before=$(sig 900 901 902 $STAY); run_op off; rc=$?
+ok "off with the lookup failing: exit 1, nothing written back, the records KEPT (not retired: nothing is known)" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ -e "$LG/900" ] && [ ! -e "$LG/left/900.5000900" ]'
+fixture; : > "$T/cgof/lead-spire.scope"; run_op status; rc=$?
+ok "status with no cgroup reported: the unit shows nobody in it, exit 0" '[ "$rc" -eq 0 ] && grep -q "want -500; in:none;" "$T/out"'
+ok "the helper reads the unit's cgroup through a command with a timeout, so a manager that does not answer cannot hang the timer's run" 'grep -q "timeout=20" "$SH" && grep -q "subprocess.TimeoutExpired" "$SH"'
+# 4. ONE lock, production and --throwaway alike
+fixture; tfix; ( exec 7>"$LK"; flock 7; sleep 3 ) & lh=$!; sleep 0.4; before=$(sig 950 951 900 901 902 $STAY); IO_SHIELD_LOCK_WAIT=1 run_op --throwaway apply; rc=$?
+ok "--throwaway apply while a PRODUCTION run holds the lock: exit 75, nothing written, no throwaway ledger" '[ "$rc" -eq 75 ] && [ "$(sig 950 951 900 901 902 $STAY)" = "$before" ] && [ ! -e "$TLG" ]'
+IO_SHIELD_LOCK_WAIT=1 run_op apply; rc=$?
+ok "…and a production apply at the same moment: exit 75 too (the same file)" '[ "$rc" -eq 75 ] && [ "$(sig 950 951 900 901 902 $STAY)" = "$before" ]'
+wait "$lh" 2>/dev/null
+ok "the lock path carries no mode suffix" 'grep -qx "LOCKF = RUN + \"/lock\" *#.*" "$SH" && ! grep -q "lock%s\|lock\" + SUF\|lock\" % SUF" "$SH"'
+# 5. rollback values are validated with the whole ledger, before any change
+setconf "$OP"
+damaged "a record whose prev is above the kernel's range (9999)" 'printf "start=5000900 unit=lead-spire.scope score=-500 prev=9999 uid=%s\n" "$ME" > "$LG/900"'
+damaged "a record whose prev is below it (-9999)" 'printf "start=5000900 unit=lead-spire.scope score=-500 prev=-9999 uid=%s\n" "$ME" > "$LG/900"'
+damaged "a record whose score is below -1000" 'printf "start=5000900 unit=lead-spire.scope score=-9999 prev=0 uid=%s\n" "$ME" > "$LG/900"'
+fixture; run_op on; run_op apply; printf "start=5000900 unit=lead-spire.scope score=-1000 prev=1000 uid=%s\n" "$ME" > "$LG/900"; echo -1000 > "$PR/900/oom_score_adj"; run_op off; rc=$?
+ok "the ends of the range (score -1000, prev 1000) are valid: off writes 1000 back" '[ "$rc" -eq 0 ] && [ "$(scores 900)" = "1000 " ]'
+# the one writable directory
+fixture; ln -s "$T/elsewhere2" "$T/runlink"; mkdir -p "$T/elsewhere2"; before=$(sig 900 901 902 $STAY); RUNDIR="$T/runlink" run_op apply; rc=$?; rm -f "$T/runlink"
+ok "a run directory that is a symlink: exit 1, nothing scored, nothing written behind it" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ -z "$(ls "$T/elsewhere2")" ]'
+fixture; mkdir -p "$T/runw"; chmod 777 "$T/runw"; before=$(sig 900 901 902 $STAY); RUNDIR="$T/runw" run_op apply; rc=$?
+ok "a run directory others can write: exit 1, nothing scored, no lock or ledger made in it" '[ "$rc" -eq 1 ] && [ "$(sig 900 901 902 $STAY)" = "$before" ] && [ -z "$(ls "$T/runw")" ]'
+fixture; rm -rf "$T/runnew"; before=$(sig 900 901 902 $STAY); RUNDIR="$T/runnew" run_op apply; rc=$?
+ok "an absent run directory is made (0700) by a changing verb, with the lock and the ledger inside it and nothing beside them" '[ "$rc" -eq 0 ] && [ "$(stat -c %a "$T/runnew")" = 700 ] && [ "$(ls "$T/runnew" | tr "\n" " ")" = "ledger lock " ]'
+# 3. the unit runs as root with the least of it
+SV="$ROOT/systemd/system/dreamteam-io-shield.service"
+for want in "NoNewPrivileges=yes" "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SYS_RESOURCE" "ProtectSystem=strict" "ReadWritePaths=/run/dreamteam-io-shield" "RuntimeDirectory=dreamteam-io-shield" "RuntimeDirectoryMode=0700" "RuntimeDirectoryPreserve=yes" "PrivateTmp=yes" "ProtectHome=read-only" "RestrictAddressFamilies=AF_UNIX"; do
+  ok "the service unit carries $want" 'grep -qxF "$want" "$SV"'
+done
+ok "…one ReadWritePaths, and it is the helper's one writable directory; no other write path, no capability beyond the two" '[ "$(grep -c "^ReadWritePaths=" "$SV")" -eq 1 ] && ! grep -q "^ReadWriteDirectories\|^ProtectProc\|^ProtectControlGroups\|^ProtectKernelTunables" "$SV" && [ "$(grep -c "^CapabilityBoundingSet=" "$SV")" -eq 1 ]'
+ok "the helper's default paths are all inside that directory" 'grep -q "RUN = E.get(\"IO_SHIELD_RUN_DIR\", \"/run/dreamteam-io-shield\")" "$SH" && grep -q "LEDGER = E.get(\"IO_SHIELD_LEDGER\", RUN + \"/ledger\") + SUF" "$SH" && grep -q "STAMP = RUN + \"/off\" + SUF" "$SH" && grep -q "^LOCKF = RUN + \"/lock\"" "$SH"'
+ok "the acceptance script looks for the ledger where the helper keeps it" 'grep -q "IO_SHIELD_RUN_DIR:-/run/dreamteam-io-shield}/ledger}\$SUF" "$AC"'
 
 echo "── units ────────────────────────────────────────────────────────"
 DD="$ROOT/systemd/system/user@.service.d/20-delegate-io.conf"

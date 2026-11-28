@@ -10,3 +10,20 @@ After=docker.service
 Type=oneshot
 ExecStart=/usr/local/sbin/dreamteam-io-shield apply
 TimeoutStartSec=60
+# Root with the least of it (xreview #291 r2 finding 3). What the writes need and nothing else:
+#   CAP_DAC_OVERRIDE  open another uid's /proc/<pid>/oom_score_adj for writing
+#   CAP_SYS_RESOURCE  lower an oom_score_adj below its current value
+# The cgroup files (/sys/fs/cgroup/io.cost.qos) are root's own; systemctl and docker speak over AF_UNIX sockets
+# (D-Bus, /var/run/docker.sock) and `systemctl --user --machine=<user>@.host` needs no privilege transition.
+# Everything but /run/dreamteam-io-shield (the lock, the stamps, the ledgers) is read-only to this unit; /proc and
+# /sys are the kernel's and stay writable through it as they must be.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SYS_RESOURCE
+ProtectSystem=strict
+RuntimeDirectory=dreamteam-io-shield
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/run/dreamteam-io-shield
+PrivateTmp=yes
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX
