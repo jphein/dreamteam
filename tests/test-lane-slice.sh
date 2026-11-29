@@ -342,7 +342,21 @@ python3 -I "$ROOT/scripts/lib/io_probe.py" "$T/probe" 0 > /dev/null 2>&1; ok "io
 echo "── units ────────────────────────────────────────────────────────"
 ok "the probe's unit is at normal priority and outside the lanes slice" '! grep -qE "^(Nice|IOSchedulingClass|Slice)=" "$ROOT/systemd/dreamteam-host-io.service"'
 ok "each timer has its service and a CHECKS.md row" 'for u in dreamteam-host-io dreamteam-lane-slice; do [ -f "$ROOT/systemd/$u.service" ] && [ -f "$ROOT/systemd/$u.timer" ] || exit 1; done; grep -q "dreamteam-host-io.timer" "$ROOT/docs/CHECKS.md" && grep -q "dreamteam-lane-slice.timer" "$ROOT/docs/CHECKS.md"'
-ok "NO root helper ships with this change: no scripts/host/io-shield*, no io-shield system unit, no user@ drop-in" '[ -z "$(ls "$ROOT"/scripts/host/io-shield* "$ROOT"/systemd/system/dreamteam-io-shield.* "$ROOT"/systemd/system/user@.service.d/* 2>/dev/null)" ]'
+# (PR A, #288, pinned here that no root helper shipped with it. PR B, #291, ships one. The boundary is kept as an
+# ALLOWLIST (xreview #291 r2 finding 6): the host-side files are exactly these, so another helper, system unit or
+# user-manager drop-in cannot arrive without this check turning red. A positive control proves the check sees one.)
+HOSTFILES="scripts/host/io-shield scripts/host/io-shield-accept scripts/host/io-shield-install scripts/host/reap-fambuild-agents systemd/system/README.md systemd/system/dreamteam-io-shield.service systemd/system/dreamteam-io-shield.timer systemd/system/reap-fambuild-agents.service systemd/system/reap-fambuild-agents.timer systemd/system/sudoers.d/dreamteam-io-shield.in systemd/system/user@.service.d/20-delegate-io.conf"
+# every entry is a REGULAR FILE: the listing carries the type (f) beside the name, so a symlink, a FIFO or a socket at an
+# allowed name is a different entry and the check is red (xreview #291 r3 finding 6)
+boundary() { [ "$(cd "$1" && find scripts/host systemd/system -mindepth 1 ! -type d -printf '%y %p\n' 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" = "$(printf 'f %s ' $HOSTFILES)" ]; }
+ok "the host-side files (scripts/host, systemd/system) are exactly the eleven listed here, each a regular file, nothing more" 'boundary "$ROOT"'
+BR="$T/boundary"; mkdir -p "$BR"; cp -r "$ROOT/scripts" "$ROOT/systemd" "$BR/"
+ok "…and the check is not vacuous: a planted user-manager drop-in in a copy turns it red" 'boundary "$BR" && { touch "$BR/systemd/system/user@.service.d/99-planted.conf"; ! boundary "$BR"; }'
+rm -f "$BR/systemd/system/user@.service.d/99-planted.conf"
+ok "…as does a planted root helper, and a planted system unit" 'boundary "$BR" && touch "$BR/scripts/host/other" && ! boundary "$BR" && rm "$BR/scripts/host/other" && touch "$BR/systemd/system/planted.service" && ! boundary "$BR" && rm "$BR/systemd/system/planted.service" && boundary "$BR"'
+ok "…and a SYMLINK in place of an allowed file is red at once (the type is checked, not only the name), green again with the file back" 'boundary "$BR" && mv "$BR/scripts/host/io-shield" "$BR/x" && ln -s "$BR/x" "$BR/scripts/host/io-shield" && ! boundary "$BR" && rm "$BR/scripts/host/io-shield" && ! boundary "$BR" && mv "$BR/x" "$BR/scripts/host/io-shield" && boundary "$BR"'
+ok "…and a FIFO at an allowed name is red too" 'boundary "$BR" && rm "$BR/systemd/system/dreamteam-io-shield.timer" && mkfifo "$BR/systemd/system/dreamteam-io-shield.timer" && ! boundary "$BR"'
+ok "the slice tool itself stays unprivileged: it never names the root helper or sudo" '! grep -qE "io-shield|sudo" "$ROOT/scripts/lane-slice.sh"'
 ok "…and neither script calls sudo, writes under /etc or /sys, or sets a SYSTEM unit's property" '! grep -nE "(^|[^[:alnum:]_])sudo |> */etc/|> */sys/|systemctl set-property|systemctl +(start|enable|daemon-reload)" "$LS" "$HC" | grep -v "^[^:]*:[0-9]*:[[:space:]]*#"'
 if command -v systemd-analyze > /dev/null 2>&1; then
   V="$T/v"; mkdir -p "$V"
