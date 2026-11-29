@@ -330,6 +330,14 @@ def rename_new(src_fd, src, dst_fd, dst):
         seen["c"] = 1
         os.mkdir(dst, dir_fd=dst_fd)                   # an EMPTY directory takes the clone's old name before the put-back
         open(extra + ".ino", "w").write(str(os.stat(dst, dir_fd=dst_fd).st_ino))
+    if mode == "retryq" and cross and not seen["c"]:
+        seen["c"] = 1
+        os.mkdir(dst, dir_fd=dst_fd)                   # the first destination name is TAKEN (EEXIST on this attempt)...
+        os.rename(qdir, qdir + ".away"); os.mkdir(qdir)   # ...and the quarantine is moved away before the numbered retry (#275)
+    if mode == "retrynight" and cross and not seen["c"]:
+        seen["c"] = 1
+        os.mkdir(dst, dir_fd=dst_fd)                   # the first destination name is TAKEN...
+        night = os.readlink(f"/proc/self/fd/{src_fd}"); os.rename(night, extra + ".night-away"); os.mkdir(night)   # ...and the night leaves the base before the retry (#275)
     return real_new(src_fd, src, dst_fd, dst)
 def expire(q, tonight, keep_days, dry):
     if mode == "basemoved":
@@ -385,6 +393,22 @@ mkclone $N6 backcollide; rm -f "$T/newcomer.txt.ino"; drv backcollide
 tb=$(ls -d "$B/$N6"/.pruning-backcollide-* 2>/dev/null | head -n 1); [ -n "$tb" ] && [ "$(cat "$tb/arrived.txt")" = "arrived later" ] && [ -d "$tb/.git" ] && ok || bad "the clone that could not be put back is not whole under its set-aside name"
 case "$(why $N6/backcollide)" in *"its name was taken meanwhile"*) ok ;; *) bad "backcollide why: $(why $N6/backcollide)" ;; esac
 rm -rf "$B/$N6/backcollide" "$B/$N6"/.pruning-backcollide-*
+# ── #275: a taken name is tried again under a numbered one, and the identity checks run before EVERY attempt ────
+# The rename runs through the night's and the quarantine's descriptors. Between the first attempt (EEXIST) and the
+# numbered retry the owner moves the quarantine away (a decoy at its path): the retry must be refused; neither the
+# relocated quarantine nor its replacement receives the clone, which is back in its night under its own name.
+mkclone $N6 retryq; drv retryq
+kept_as $N6/retryq "its quarantine dir was moved or replaced during the run"
+[ -d "$B/$N6/retryq/.git" ] && ! ls "$Q.away" | grep -q -- "__retryq__q[0-9]*-2" && [ -z "$(ls -A "$Q")" ] && [ "$(jq -c '.quarantine[0] | [.relocated, .refused]' "$T/out/res.json")" = '[true,true]' ] \
+  && ok || bad "the numbered retry went through the moved quarantine's descriptor: away=$(ls "$Q.away" | grep retryq | tr '\n' ' ') decoy=$(ls -A "$Q" | tr '\n' ' ') night=$(ls -a "$B/$N6" | tr '\n' ' ')"
+rmdir "$Q"; mv "$Q.away" "$Q"; rm -rf "$Q/${N6}__retryq__q20261120" "$B/$N6/retryq"
+# ...and the same with the NIGHT moved out of the base before the retry: the clone stays where the night went,
+# set aside, whole; nothing reaches the quarantine.
+mkclone $N6 retrynight; drv retrynight
+case "$(why $N6/retrynight)" in *"moved or replaced after being set aside"*) ok ;; *) bad "retrynight why: '$(why $N6/retrynight)'" ;; esac
+[ -n "$(ls -d "$T/newcomer.txt.night-away"/.pruning-retrynight-*/.git 2>/dev/null)" ] && ! ls "$Q" | grep -q -- "__retrynight__q[0-9]*-2" \
+  && ok || bad "the numbered retry took the clone out of a night that had left the base: q=$(ls "$Q" | grep retrynight | tr '\n' ' ') away=$(ls -a "$T/newcomer.txt.night-away" 2>/dev/null | tr '\n' ' ')"
+rm -rf "$T/newcomer.txt.night-away" "$Q/${N6}__retrynight__q20261120"; mkdir -p "$B/$N6"
 # ── round 5: the quarantine dir itself is re-checked before every move and every expiry ─────────────────────────
 mkclone $N6 qmoved; drv qmoved
 kept_as $N6/qmoved "its quarantine dir was moved or replaced during the run"

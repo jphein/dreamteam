@@ -605,12 +605,27 @@ def q_intact(q):
     return same_dir(q["fd"], q["path"])
 
 
-def to_quarantine(night_fd, tomb, q, label_night, name):
+MOVED_AFTER_SET_ASIDE = "it was moved or replaced after being set aside (left as it is)"
+Q_RELOCATED = "its quarantine dir was moved or replaced during the run"
+
+
+def to_quarantine(night_fd, night_path, tomb, tomb_fd, judged, q, label_night, name):
     """ONE rename from the night into the quarantine on the same filesystem. None when it is there; else why not
-    (and then nothing has changed: a rename either happens whole or not at all)."""
+    (and then nothing has changed: a rename either happens whole or not at all). A taken name is tried again under
+    a numbered one, and EVERY attempt is preceded by the identity checks (#275): the rename runs through the two
+    descriptors, so if the owner moved the night, the set-aside directory or the quarantine between two attempts,
+    the later one would land wherever the moved directory is. MOVED_AFTER_SET_ASIDE means nothing is put back (the
+    directory is no longer where it was); Q_RELOCATED marks the quarantine as taking nothing more this run."""
     clean = name[len(".pruning-"):] if name.startswith(".pruning-") else name
     for n in range(1, 51):
         final = f"{label_night}__{clean}__q{q['stamp']}" + ("" if n == 1 else f"-{n}")
+        if not still_there(night_fd, night_path, tomb, tomb_fd, judged):
+            return MOVED_AFTER_SET_ASIDE
+        if not q_intact(q):
+            q["report"]["relocated"] = True
+            q["report"]["refused"] = True
+            q["full"] = True
+            return Q_RELOCATED
         try:
             rename_new(night_fd, tomb, q["fd"], final)     # never replaces: a taken name is EEXIST, tried again
             return None
@@ -776,7 +791,7 @@ def consider(night_fd, night_path, night, name, now, dry, res, qs):
         try:
             if not os.path.samestat(os.fstat(tomb_fd), judged):
                 return keep("it was replaced while being judged" + put_back(night_fd, night_path, tomb, name))
-            moved = "it was moved or replaced after being set aside (left as it is)"
+            moved = MOVED_AFTER_SET_ASIDE
             if not still_there(night_fd, night_path, tomb, tomb_fd, judged):
                 return keep(moved)
             # set aside: scan, judge again in full, scan again; any "no" puts it back
@@ -798,14 +813,11 @@ def consider(night_fd, night_path, night, name, now, dry, res, qs):
                 q["report"]["refused"] = True
                 q["full"] = True
                 return keep("its quarantine went under the free-space floor" + put_back(night_fd, night_path, tomb, name))
-            if not still_there(night_fd, night_path, tomb, tomb_fd, judged):
-                return keep(moved)
-            if not q_intact(q):
-                q["report"]["relocated"] = True
-                q["report"]["refused"] = True
-                q["full"] = True
-                return keep("its quarantine dir was moved or replaced during the run" + put_back(night_fd, night_path, tomb, name))
-            why = to_quarantine(night_fd, tomb, q, night, name)
+            # the identity checks (the set-aside directory still in its night, the quarantine still at its path) run
+            # inside to_quarantine, immediately before EVERY rename attempt (#275), never only before the first
+            why = to_quarantine(night_fd, night_path, tomb, tomb_fd, judged, q, night, name)
+            if why == MOVED_AFTER_SET_ASIDE:
+                return keep(why)                       # not where it was: nothing to put back
             if why is not None:
                 return keep(why + put_back(night_fd, night_path, tomb, name))
             res["moved"].append(label)
