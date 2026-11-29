@@ -36,13 +36,24 @@ mkdir -p "$BIN"
 # to $REC, then either mimics a connection failure (FAKE_DAEMON=down → exit 7, no
 # output) or returns canned ollama JSON keyed on the endpoint. $REC is baked in at
 # write time; FAKE_DAEMON is read live from the env the script passes through.
+HDR="$TMP/curl-headers.log"   # what a `-H @file` header file held (the key must reach the request, never argv/stdout)
 cat > "$BIN/curl" <<CURL
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$REC"
+prev=""; for a in "\$@"; do [ "\$prev" = -H ] && case "\$a" in @*) cat "\${a#@}" >> "$HDR" 2>/dev/null;; esac; prev="\$a"; done
+case "\$*" in
+  *gateway.example*|*embed.example*) [ "\${FAKE_GATEWAY:-up}" = down ] && exit 7
+    [ "\${FAKE_GATEWAY:-up}" = 401 ] && { printf '%s' '{"error":{"message":"Invalid API Key","code":401}}'; exit 0; }
+    case "\$*" in
+      */v1/models*)           printf '%s' '{"data":[{"id":"brief-summary"},{"id":"mail-sort"}]}';;
+      */v1/chat/completions*) printf '%s' '{"choices":[{"message":{"role":"assistant","content":"GATEWAY COMPLETION"}}],"usage":{"prompt_tokens":40,"completion_tokens":12},"model":"local/katana-qwen35-9b"}';;
+      */v1/embeddings*)       printf '%s' '{"data":[{"embedding":[0.4,0.5]}],"usage":{"prompt_tokens":3}}';;
+    esac; exit 0;;
+esac
 [ "\${FAKE_DAEMON:-up}" = down ] && exit 7
 case "\$*" in
   */api/tags*)       printf '%s' '{"models":[{"name":"qwen2.5:14b-instruct-q4_K_M"},{"name":"nomic-embed-text:v1.5"}]}';;
-  */api/generate*)   printf '%s' '{"response":"MOCK COMPLETION","done":true}';;
+  */api/generate*)   printf '%s' '{"response":"MOCK COMPLETION","done":true,"prompt_eval_count":30,"eval_count":9,"eval_duration":150000000}';;
   */api/embeddings*) printf '%s' '{"embedding":[0.1,0.2,0.3]}';;
   *)                 exit 0;;
 esac
@@ -162,6 +173,92 @@ OVERLAY_FILE="$OVL" runlm "$CFG_OFF" up "hi"
 { [ "$RC" -eq 3 ] && [ ! -s "$REC" ]; } \
   && pass "overlay enabled:true cannot arm a lane config leaves off" \
   || fail "overlay must not arm (rc=$RC)"
+
+echo "── the gateway adapter (row 4159452b): OpenAI-compatible chat against the forge gateway, raw Ollama as the fallback ──"
+# the gateway URL and the model ALIAS come from the overlay (host data, never this repo); the key from a 0600 file.
+KEY="$TMP/gateway.key"; printf 'sk-sekrit-123\n' > "$KEY"; chmod 600 "$KEY"
+GW="$TMP/gw-overlay.json"; printf '%s' "{\"host\":\"http://gpu-box.example:11434\",\"gateway\":\"http://gateway.example:4000\",\"gatewayModel\":\"brief-summary\",\"gatewayKeyFile\":\"$KEY\"}" > "$GW"
+rungw(){  # rungw <cfg> <gateway up|down|401> <daemon up|down> [args…] → OUT, ERR, RC; resets the records
+  : > "$REC"; : > "$HDR"
+  OUT="$(env FAKE_GATEWAY="$2" FAKE_DAEMON="$3" PATH="$BIN:$PATH" DREAMTEAM_CONFIG="$1" DREAMTEAM_LOCAL_OVERLAY="${OVERLAY_FILE:-$GW}" \
+         CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LM" "${@:4}" </dev/null 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
+}
+# §15 gateway up → the chat completion, through /v1/chat/completions with the alias; Ollama NOT asked
+rungw "$CFG_ON" up up "summarize this"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "GATEWAY COMPLETION" ] && grep -q 'gateway.example:4000/v1/chat/completions' "$REC" \
+  && grep -q '"model":"brief-summary"' "$REC" && grep -q '"stream":false' "$REC" && ! grep -q '/api/generate' "$REC"; } \
+  && pass "gateway up → exit 0, the completion on stdout, /v1/chat/completions with the overlay's alias, Ollama not asked" \
+  || fail "gateway happy path (rc=$RC out=[$OUT] rec: $(cat "$REC"))"
+# §16 the key reaches the request as a Bearer header FROM A FILE: never on curl's argv, never on stdout/stderr
+{ grep -q '^Authorization: Bearer sk-sekrit-123$' "$HDR" && ! grep -q 'sk-sekrit-123' "$REC" && [ "$OUT" = "GATEWAY COMPLETION" ] && ! printf '%s' "$ERR" | grep -q 'sk-sekrit'; } \
+  && pass "the key is sent as 'Authorization: Bearer' from a header file: not in argv, not in the output" \
+  || fail "key handling (hdr: $(cat "$HDR") rec: $(cat "$REC") err: $ERR)"
+# §17 gateway down → the raw-Ollama path answers (fallback kept); both asked, in that order
+rungw "$CFG_ON" down up "summarize this"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "MOCK COMPLETION" ] && grep -q '/v1/chat/completions' "$REC" && grep -q '/api/generate' "$REC"; } \
+  && pass "gateway down → falls back to raw Ollama (exit 0, Ollama's completion)" \
+  || fail "gateway fallback (rc=$RC out=[$OUT] rec: $(cat "$REC"))"
+# §18 gateway down AND Ollama down → exit 3, nothing on stdout (the contract is unchanged)
+rungw "$CFG_ON" down down "summarize this"
+{ [ "$RC" -eq 3 ] && [ -z "$OUT" ]; } && pass "gateway down + Ollama down → exit 3, empty stdout (unchanged contract)" || fail "both down (rc=$RC out=[$OUT])"
+# §19 the gateway refuses the key (401) → not a hard stop: Ollama answers; --check names the refusal
+rungw "$CFG_ON" 401 up "summarize this"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "MOCK COMPLETION" ]; } && pass "gateway 401 → falls back to Ollama" || fail "gateway 401 (rc=$RC out=[$OUT])"
+rungw "$CFG_ON" 401 up --check
+printf '%s' "$ERR" | grep -q 'gateway: key refused' && pass "--check: a refused key is named ('gateway: key refused')" || fail "--check on 401: $ERR"
+# §20 no key file → the gateway is skipped (never called without a key), Ollama answers; a key file others can read is refused the same way
+NOKEY="$TMP/nokey.json"; printf '%s' '{"gateway":"http://gateway.example:4000","gatewayKeyFile":"/nonexistent/gateway.key"}' > "$NOKEY"
+OVERLAY_FILE="$NOKEY" rungw "$CFG_ON" up up "hi"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "MOCK COMPLETION" ] && ! grep -q 'gateway.example' "$REC"; } \
+  && pass "no key file → the gateway is not called; Ollama answers" || fail "no key file (rc=$RC out=[$OUT] rec: $(cat "$REC"))"
+LOOSE="$TMP/loose.key"; printf 'sk-loose\n' > "$LOOSE"; chmod 644 "$LOOSE"
+LK="$TMP/loose.json"; printf '%s' "{\"gateway\":\"http://gateway.example:4000\",\"gatewayKeyFile\":\"$LOOSE\"}" > "$LK"
+OVERLAY_FILE="$LK" rungw "$CFG_ON" up up "hi"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "MOCK COMPLETION" ] && ! grep -q 'gateway.example' "$REC"; } \
+  && pass "a key file readable by group/others (0644) is refused: the gateway is not called" || fail "loose key file (rc=$RC rec: $(cat "$REC"))"
+OVERLAY_FILE="$LK" rungw "$CFG_ON" up up --check
+printf '%s' "$ERR" | grep -q 'gateway: key file .* must be 0600' && pass "--check names the loose key file" || fail "--check on a loose key: $ERR"
+# §21 --stats: ONE JSON line on stderr per call (backend, model, tokens, tok_s), stdout untouched; for both backends
+rungw "$CFG_ON" up up --stats "summarize this"
+S="$(printf '%s\n' "$ERR" | grep '^{' | tail -1)"
+{ [ "$OUT" = "GATEWAY COMPLETION" ] && [ "$(printf '%s' "$S" | jq -r '.backend')" = gateway ] && [ "$(printf '%s' "$S" | jq -r '.model')" = brief-summary ] \
+  && [ "$(printf '%s' "$S" | jq -r '.served_by')" = "local/katana-qwen35-9b" ] && [ "$(printf '%s' "$S" | jq -r '.prompt_tokens')" = 40 ] && [ "$(printf '%s' "$S" | jq -r '.completion_tokens')" = 12 ] \
+  && printf '%s' "$S" | jq -e '.seconds >= 0 and .tok_s >= 0' >/dev/null; } \
+  && pass "--stats (gateway): one JSON line on stderr with backend, alias, the model that served, tokens, seconds, tok_s" \
+  || fail "--stats gateway (out=[$OUT] stats=[$S] err=[$ERR])"
+rungw "$CFG_ON" down up --stats "summarize this"
+S="$(printf '%s\n' "$ERR" | grep '^{' | tail -1)"
+{ [ "$OUT" = "MOCK COMPLETION" ] && [ "$(printf '%s' "$S" | jq -r '.backend')" = ollama ] && [ "$(printf '%s' "$S" | jq -r '.prompt_tokens')" = 30 ] && [ "$(printf '%s' "$S" | jq -r '.completion_tokens')" = 9 ] \
+  && [ "$(printf '%s' "$S" | jq -r '.tok_s')" = 60 ]; } \
+  && pass "--stats (ollama): tokens from the Ollama counters, tok_s from eval_duration (9 tokens in 0.15 s = 60)" \
+  || fail "--stats ollama (stats=[$S])"
+rungw "$CFG_ON" up up "summarize this"
+[ -z "$(printf '%s\n' "$ERR" | grep '^{')" ] && pass "without --stats nothing is printed on stderr" || fail "stats leak: $ERR"
+# §22 --embed through an OpenAI-compatible embedding server (embedApi openai, its own host and key file): /v1/embeddings, .data[0].embedding
+EK="$TMP/embed.key"; printf 'sk-embed-9\n' > "$EK"; chmod 600 "$EK"
+EO="$TMP/embed-overlay.json"; printf '%s' "{\"host\":\"http://gpu-box.example:11434\",\"embedHost\":\"http://embed.example:11435\",\"embedApi\":\"openai\",\"embedModel\":\"nomic-embed-text-v1.5\",\"embedKeyFile\":\"$EK\"}" > "$EO"
+OVERLAY_FILE="$EO" rungw "$CFG_ON" up up --embed "hello world"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "[0.4,0.5]" ] && grep -q 'embed.example:11435/v1/embeddings' "$REC" && grep -q '"model":"nomic-embed-text-v1.5"' "$REC" \
+  && grep -q '"input":"hello world"' "$REC" && grep -q '^Authorization: Bearer sk-embed-9$' "$HDR" && ! grep -q 'gpu-box.example' "$REC"; } \
+  && pass "--embed with embedApi openai → /v1/embeddings on the embed host with its own Bearer key; the generate host is not asked" \
+  || fail "openai embed (rc=$RC out=[$OUT] rec: $(cat "$REC") hdr: $(cat "$HDR"))"
+OVERLAY_FILE="$EO" rungw "$CFG_ON" up down --embed "hello world"
+[ "$RC" -eq 0 ] && [ "$OUT" = "[0.4,0.5]" ] && pass "…and it does not need the Ollama daemon up (the embed host is its own server)" || fail "embed without ollama (rc=$RC out=[$OUT])"
+OVERLAY_FILE="$GW" rungw "$CFG_ON" up up --embed "hello world"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "[0.1,0.2,0.3]" ] && grep -q 'gpu-box.example:11434/api/embeddings' "$REC"; } \
+  && pass "--embed without embedApi → the Ollama path on the generate host, unchanged" || fail "ollama embed default (rc=$RC out=[$OUT] rec: $(cat "$REC"))"
+# §23 --check names the gateway's state; env DREAMTEAM_LOCAL_GATEWAY beats the overlay
+rungw "$CFG_ON" up up --check
+printf '%s' "$ERR" | grep -q 'gateway: READY http://gateway.example:4000 alias brief-summary' && pass "--check: 'gateway: READY <url> alias <alias>'" || fail "--check gateway line: $ERR"
+rungw "$CFG_ON" down up --check
+printf '%s' "$ERR" | grep -q 'gateway: DOWN' && pass "--check: 'gateway: DOWN' when it does not answer (the lane is still READY through Ollama)" || fail "--check gateway down: $ERR"
+: > "$REC"
+env FAKE_GATEWAY=up FAKE_DAEMON=up DREAMTEAM_LOCAL_GATEWAY=http://env-gateway.example:4000 DREAMTEAM_LOCAL_GATEWAY_MODEL=mail-sort DREAMTEAM_LOCAL_GATEWAY_KEY_FILE="$KEY" PATH="$BIN:$PATH" \
+    DREAMTEAM_LOCAL_OVERLAY="$GW" DREAMTEAM_CONFIG="$CFG_ON" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LM" "hi" </dev/null >/dev/null 2>&1
+grep -q 'env-gateway.example:4000/v1/chat/completions' "$REC" && grep -q '"model":"mail-sort"' "$REC" && pass "env gateway + alias beat the overlay" || fail "env gateway (rec: $(cat "$REC"))"
+# §24 a disabled lane never touches the gateway either
+OVERLAY_FILE="$GW" rungw "$CFG_OFF" up up "hi"
+{ [ "$RC" -eq 3 ] && [ ! -s "$REC" ]; } && pass "disabled → the gateway is not called either (exit 3, curl untouched)" || fail "disabled with gateway (rc=$RC rec: $(cat "$REC"))"
 
 echo "─────────────────────────────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

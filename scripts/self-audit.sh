@@ -142,6 +142,12 @@ if [ "$TEST_RC" -ne 0 ]; then
   done
   echo "--- last 40 lines ---"
   printf '%s\n' "$TEST_OUT" | tail -n 40
+  # the digest (row 4159452b): the local lane's ≤3 sentences on the failing suites, printed as a draft after the
+  # record. It never touches the CHECK line (that is measured); the lane unavailable prints nothing.
+  JOBS="${DREAMTEAM_LOCAL_JOBS:-$ROOT/scripts/local-jobs.sh}"
+  if [ -f "$JOBS" ] && DIGEST=$(printf '%s\n' "$TEST_OUT" | bash "$JOBS" digest-audit 2>/dev/null) && [ -n "$DIGEST" ]; then
+    echo "--- digest (local lane, draft) ---"; printf '%s\n' "$DIGEST"
+  fi
 fi
 palace_card "self-audit" "$SUMMARY"
 exit 0

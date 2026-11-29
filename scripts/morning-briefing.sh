@@ -206,6 +206,18 @@ fi
   if [ -n "$OPEN_TITLES" ]; then echo ""; echo "## Open PRs"; printf '%s\n' "$OPEN_TITLES"; fi
 } | write_brief; [ "${PIPESTATUS[1]}" -eq 0 ] && BRIEF_OK=1
 
+# ── the digest (row 4159452b): the local lane's ≤3 sentences on the briefing just written, appended as a section marked
+# as a draft. The lane unavailable (exit 3) leaves the briefing exactly as composed; a cloud model is never asked for
+# this paragraph (SKILL.md, "Cron summaries"). The file is rewritten through write_brief, so it stays whole either way.
+JOBS="${DREAMTEAM_LOCAL_JOBS:-$ROOT/scripts/local-jobs.sh}"
+if [ "$BRIEF_OK" -eq 1 ] && [ -f "$JOBS" ]; then
+  if DIGEST=$(bash "$JOBS" digest-briefing "$BRIEF" 2>>"$STATE/local-jobs.log") && [ -n "$DIGEST" ]; then
+    { cat "$BRIEF"; echo ""; echo "## Digest (local lane, draft)"; printf '%s\n' "$DIGEST"; echo ""
+      echo "_Drafted by the local lane, not reviewed (SKILL.md, verification law)._"
+    } | write_brief; [ "${PIPESTATUS[1]}" -eq 0 ] && BRIEF_OK=1
+  fi
+fi
+
 # ── compose: spoken summary (≤4 sentences, davis) ────────────────────────────
 if [ "$OOMJ_RC" -ne 0 ]; then MEM_SENTENCE="Memory incidents could not be measured — the journal was unreadable"
 elif [ -n "$OOMD" ]; then MEM_SENTENCE="Heads up — there was an OOM kill overnight"

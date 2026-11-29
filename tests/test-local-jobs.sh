@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# dreamteam — tests for scripts/local-jobs.sh (row 4159452b): the MECHANICAL jobs the local lane carries
+# (briefing and audit digests, commit-message stubs, pre-filter triage), each behind the oracle-before-commit law.
+# Hermetic: local-model.sh is a stub (seam DREAMTEAM_LOCAL_MODEL_SH) that records its arguments and its stdin and
+# answers a canned text, or exits 3 (the lane unavailable). No model, no network.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LJ="$ROOT/scripts/local-jobs.sh"
+PASS=0; FAIL=0
+pass(){ echo "PASS: $1"; PASS=$((PASS+1)); }
+fail(){ echo "FAIL: $1"; FAIL=$((FAIL+1)); }
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+STUB="$TMP/local-model.sh"; ARGS="$TMP/args"; IN="$TMP/stdin"
+cat > "$STUB" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$STUB_ARGS"; cat > "$STUB_IN"
+[ "${STUB_RC:-0}" -ne 0 ] && exit "$STUB_RC"
+case " $* " in *" --stats "*) printf '%s\n' '{"backend":"gateway","model":"brief-summary","served_by":"local/katana-qwen35-9b","prompt_tokens":120,"completion_tokens":33,"seconds":0.5,"tok_s":66}' >&2;; esac
+printf '%s\n' "${STUB_REPLY-CANNED REPLY}"
+STUB
+chmod +x "$STUB"
+run(){  # run [env…] -- <job args…>: OUT, ERR, RC
+  local e=(); while [ "$1" != -- ]; do e+=("$1"); shift; done; shift
+  : > "$ARGS"; : > "$IN"
+  OUT="$(env "${e[@]}" STUB_ARGS="$ARGS" STUB_IN="$IN" DREAMTEAM_LOCAL_MODEL_SH="$STUB" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LJ" "$@" 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
+}
+bash -n "$LJ" && pass "local-jobs.sh passes bash -n" || fail "bash -n"
+
+echo "── digest-briefing ──"
+B="$TMP/briefing.md"; printf '%s\n' "# Dreamteam briefing — 2026-11-29" "- **PRs**: 2 merged (last 12h) · 1 open" "- **Memory**: ✓ no OOM kills overnight" > "$B"
+run STUB_REPLY="Two PRs merged, one open, no OOM." -- digest-briefing "$B"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "Two PRs merged, one open, no OOM." ] && grep -q "2 merged (last 12h)" "$IN" && grep -q -- '--system' "$ARGS"; } \
+  && pass "digest-briefing: the briefing's text reaches the model on stdin with a system prompt; the digest is stdout; exit 0" \
+  || fail "digest-briefing (rc=$RC out=[$OUT] args=[$(cat "$ARGS")] in=[$(head -c 80 "$IN")])"
+grep -q "sentences" "$ARGS" && grep -q -i "only facts" "$ARGS" && pass "…the system prompt bounds it (sentences, only facts in the input)" || fail "system prompt: $(cat "$ARGS")"
+run STUB_RC=3 -- digest-briefing "$B"
+{ [ "$RC" -eq 3 ] && [ -z "$OUT" ]; } && pass "digest-briefing: the lane unavailable → exit 3, nothing on stdout (the caller goes on without)" || fail "unavailable (rc=$RC out=[$OUT])"
+run -- digest-briefing "$TMP/absent.md"
+[ "$RC" -eq 22 ] && pass "digest-briefing: a missing file → 22" || fail "missing file rc=$RC"
+run STUB_REPLY="" -- digest-briefing "$B"
+{ [ "$RC" -eq 3 ] && [ -z "$OUT" ]; } && pass "an empty answer is 'unavailable' (3), never an empty digest" || fail "empty answer (rc=$RC out=[$OUT])"
+
+echo "── digest-audit ──"
+run STUB_REPLY="test-x.sh failed on one assertion." -- digest-audit <<'EOF'
+━━━ test-x.sh
+FAIL: the thing
+FAILED: 1/60 suites — test-x.sh
+EOF
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "test-x.sh failed on one assertion." ] && grep -q "FAIL: the thing" "$IN"; } \
+  && pass "digest-audit: the suite output on stdin reaches the model; the digest is stdout" || fail "digest-audit (rc=$RC out=[$OUT])"
+
+echo "── commit-stub ──"
+run STUB_REPLY=$'fix(x): do the thing\n\n- one line' -- commit-stub <<'EOF'
+diff --git a/x b/x
++added
+EOF
+first="$(printf '%s\n' "$OUT" | head -n 1)"
+{ [ "$RC" -eq 0 ] && [[ "$first" == "# DRAFT by the local lane"* ]] && [[ "$first" == *"oracle before commit"* ]] && printf '%s\n' "$OUT" | grep -qx 'fix(x): do the thing' && grep -q '^+added' "$IN"; } \
+  && pass "commit-stub: the diff reaches the model; the FIRST line is the DRAFT header naming the oracle-before-commit law; the stub follows" \
+  || fail "commit-stub (rc=$RC out=[$OUT])"
+run STUB_RC=3 -- commit-stub <<< "diff"
+{ [ "$RC" -eq 3 ] && [ -z "$OUT" ]; } && pass "commit-stub: unavailable → 3, no header, nothing" || fail "commit-stub unavailable (rc=$RC out=[$OUT])"
+
+echo "── triage ──"
+run STUB_REPLY=$'scripts/b.sh\nscripts/not-in-the-list.sh\nscripts/a.sh' -- triage "which files touch the timer" <<'EOF'
+scripts/a.sh
+scripts/b.sh
+scripts/c.sh
+EOF
+{ [ "$RC" -eq 0 ] && [ "$(printf '%s\n' "$OUT" | grep -v '^#')" = $'scripts/b.sh\nscripts/a.sh' ] && [[ "$(printf '%s\n' "$OUT" | head -n 1)" == "# DRAFT by the local lane"* ]] && grep -q "which files touch the timer" "$IN"; } \
+  && pass "triage: prints only names that were IN the input (a name the model invents is dropped), in the model's order, under the DRAFT header" \
+  || fail "triage (rc=$RC out=[$OUT])"
+run STUB_REPLY='nothing here' -- triage "q" <<< "scripts/a.sh"
+{ [ "$RC" -eq 3 ] && [ -z "$OUT" ]; } && pass "triage: an answer naming nothing from the list is 'unavailable' (3): the caller reads everything, as before" || fail "triage nothing (rc=$RC out=[$OUT])"
+
+echo "── --stats, the measured line per job ──"
+run STUB_REPLY="d" -- --stats digest-briefing "$B"
+S="$(printf '%s\n' "$ERR" | grep '^job=' | tail -1)"
+{ [ "$RC" -eq 0 ] && [[ "$S" == "job=digest-briefing backend=gateway model=brief-summary served_by=local/katana-qwen35-9b tok_s=66 prompt_tokens=120 completion_tokens=33 claude_tokens_replaced=153 seconds=0.5" ]]; } \
+  && pass "--stats: one 'job=…' line on stderr: backend, alias, the serving model, tok/s, tokens, and the Claude tokens the run replaced (prompt + completion)" \
+  || fail "--stats line: [$S] err=[$ERR]"
+grep -q -- '--stats' "$ARGS" && pass "--stats is passed down to local-model.sh" || fail "stats passthrough: $(cat "$ARGS")"
+run -- bogus
+[ "$RC" -eq 22 ] && pass "an unknown job → 22" || fail "unknown job rc=$RC"
+run --
+[ "$RC" -eq 22 ] && pass "no job → 22" || fail "no job rc=$RC"
+
+echo "─────────────────────────────────────────────────────────────────"
+echo "local-jobs: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ] || exit 1
+exit 0

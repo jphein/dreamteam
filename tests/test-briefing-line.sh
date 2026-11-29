@@ -88,6 +88,27 @@ guard oomfail no-work "nothing"; FAKE_OOM=fail brief oomfail
 grep -q "OOM unmeasured" "$TMP/oomfail/state/briefing-$DATE.md" && [[ "$(line oomfail)" == "CHECK dreamteam-briefing warn · "*"OOM unmeasured (journal unreadable) · "* ]] \
   && ok "journal unreadable → 'OOM unmeasured' in the briefing and a warn line (never 'no OOM')" || bad "oomfail: '$(line oomfail)'"
 
+# 5c. the digest (row 4159452b): on an active night the briefing gets a "## Digest (local lane, draft)" section when
+#     scripts/local-jobs.sh answers, byte-identical content otherwise (exit 3 = the lane unavailable); the CHECK line is
+#     the same in both cases. local-jobs.sh is a stub through DREAMTEAM_LOCAL_JOBS; its stdin/args are recorded.
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$*" > "$JOBS_ARGS"' '[ "${FAKE_DIGEST:-}" = none ] && exit 3' 'echo "Overnight: one PR merged, nothing else moved."' > "$TMP/bin/local-jobs.sh"; chmod +x "$TMP/bin/local-jobs.sh"
+mkdir -p "$TMP/digest/state"; touch "$TMP/digest/state/HANDOFF-auto.md"; guard digest no-work "nothing"
+JOBS_ARGS="$TMP/digest/jobs.args" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_OOM=0 brief digest
+bd="$TMP/digest/state/briefing-$DATE.md"
+grep -q '^## Digest (local lane, draft)$' "$bd" && grep -q 'Overnight: one PR merged, nothing else moved.' "$bd" && grep -q 'not reviewed' "$bd" \
+  && [ "$(cat "$TMP/digest/jobs.args")" = "digest-briefing $bd" ] && [[ "$(line digest)" == "CHECK dreamteam-briefing ok · briefing-$DATE.md written "* ]] \
+  && ok "digest: local-jobs.sh digest-briefing <the briefing> → a '## Digest (local lane, draft)' section marked not reviewed; the line stays ok" \
+  || bad "digest: args=[$(cat "$TMP/digest/jobs.args" 2>/dev/null)] brief=$(tr '\n' '|' < "$bd") line='$(line digest)'"
+head -n 1 "$bd" | grep -q "^# Dreamteam briefing" && ok "digest: the briefing's own first line is still first (the section is appended)" || bad "digest: first line: $(head -n 1 "$bd")"
+mkdir -p "$TMP/nodigest/state"; touch "$TMP/nodigest/state/HANDOFF-auto.md"; guard nodigest no-work "nothing"
+JOBS_ARGS="$TMP/nodigest/jobs.args" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_DIGEST=none FAKE_OOM=0 brief nodigest
+nd="$TMP/nodigest/state/briefing-$DATE.md"
+! grep -q 'Digest' "$nd" && [ -s "$TMP/nodigest/jobs.args" ] && [[ "$(line nodigest)" == "CHECK dreamteam-briefing ok · briefing-$DATE.md written "* ]] && [ "$(cat "$TMP/nodigest/rc")" = 0 ] \
+  && ok "digest: the lane unavailable (exit 3) → no Digest section, the briefing complete, the line ok, exit 0" \
+  || bad "nodigest: brief=$(tr '\n' '|' < "$nd") line='$(line nodigest)' rc=$(cat "$TMP/nodigest/rc")"
+grep -v '^## Digest' "$bd" | grep -v '^Overnight: one PR' | grep -v '^_Drafted' | grep -v '^$' > "$TMP/digest/stripped"; grep -v '^$' "$nd" > "$TMP/nodigest/stripped"
+cmp -s "$TMP/digest/stripped" "$TMP/nodigest/stripped" && ok "digest: apart from the section, the two briefings are the same text" || bad "digest changes the rest: $(diff "$TMP/digest/stripped" "$TMP/nodigest/stripped" | head -3 | tr '\n' '|')"
+
 # an ACTIVE (non-quiet) night whose journal is unreadable: the spoken sentence must not claim "no memory incidents"
 mkdir -p "$TMP/actfail/state"; touch "$TMP/actfail/state/HANDOFF-auto.md"; guard actfail no-work "nothing"
 printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$1" >> "$SPEECH_LOG"' > "$FX/scripts/speak.sh"
