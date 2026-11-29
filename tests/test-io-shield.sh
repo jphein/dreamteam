@@ -491,13 +491,15 @@ fence_arm() {   # fence_arm <server pid> <step>: run in the server, right before
 fence_disarm() { local w; w=$(cat "$T/fence.wd" 2>/dev/null) || return 0; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; rm -f "$T/fence.wd"; }
 stl() { echo "$1 (fixture) S 1 $1 $1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 $2 0 0"; }
 fence() { local p=$1 cur=$2 fname=$3 a1=$4 a2=$5 a3=$6; local d="$PR/$p" f="$PR/$p/$fname"; shift 6; [ "${1:-}" = -- ] && shift; : > "$T/wrote"
-  FF="$f"; FS="$d/oom_score_adj"; rm -f "$f" "$d/oom_score_adj" "$T/fence.expired" "$T/fence.wd" "$T/ack"; mkfifo "$f" "$d/oom_score_adj" "$T/ack"; exec 5>&- 2>/dev/null; exec 5<> "$T/ack"
+  FF="$f"; FS="$d/oom_score_adj"; rm -f "$f" "$d/oom_score_adj" "$T/fence.expired" "$T/fence.wd" "$T/ack" "$T/hold"; mkfifo "$f" "$d/oom_score_adj" "$T/ack" "$T/hold"; exec 5>&- 2>/dev/null; exec 5<> "$T/ack"
   ( S=$BASHPID
     fence_arm "$S" "open $fname for the first look"; printf '%s\n' "$a1" > "$f"; fence_disarm
     fence_arm "$S" "open oom_score_adj for the first look's score read"; echo "$cur" > "$d/oom_score_adj"; fence_disarm
     fence_arm "$S" "open oom_score_adj as the reader of the write descriptor"; exec 4< "$d/oom_score_adj"; fence_disarm
     fence_arm "$S" "open $fname for the look before the write"; exec 3> "$f"; fence_disarm; "$@"; printf '%s\n' "$a2" >&3; exec 3>&-
-    fence_arm "$S" "read the write"; IFS= read -r -t "$((FT * 2))" v <&4 || true; fence_disarm; [ -z "${FENCE_SLOW:-}" ] || sleep "$FENCE_SLOW"; printf '%s' "$v" > "$T/wrote"; echo saved >&5
+    fence_arm "$S" "read the write"; IFS= read -r -t "$((FT * 2))" v <&4 || true; fence_disarm
+    [ -z "${FENCE_HOLD:-}" ] || { fence_arm "$S" "the control's barrier before the save (FENCE_HOLD)"; IFS= read -r -t "$((FT * 2))" go < "$T/hold" || true; fence_disarm; }
+    printf '%s' "$v" > "$T/wrote"; echo saved >&5
     [ -z "$a3" ] || { fence_arm "$S" "open $fname for the look after the write"; exec 3> "$f"; fence_disarm; printf '%s\n' "$a3" >&3; exec 3>&-; }; exec 4<&- ) & SEQ=$!; }
 seqend() { kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm
   [ ! -e "$T/fence.expired" ] || { fail "fence: the server's watchdog expired after ${FT}s at: $(cat "$T/fence.expired") (the server was killed, the helper released; the suite went on)"; rm -f "$T/fence.expired"; }; }
@@ -637,15 +639,23 @@ fixture; run_op on; FT=2 jam 901; t0=$SECONDS; run_op apply; rc=$?; el=$((SECOND
 ok "control: a server and a helper waiting on each other (the round-4 hang) END: the watchdog expires at the named step, the server is killed, the released helper returns within FT + the release (FT 2 s here; took ${el}s), both FIFOs are plain files afterwards" '[ -e "$T/fence.expired" ] && grep -q "^open oom_score_adj as the reader of the write descriptor (before" "$T/fence.expired" && [ "$el" -le 6 ] && [ -f "$PR/901/cgroup" ] && [ ! -p "$PR/901/cgroup" ] && [ -f "$PR/901/oom_score_adj" ] && [ ! -p "$PR/901/oom_score_adj" ]'
 rm -f "$T/fence.expired"
 ok "every blocking step of the fence server is armed, and disarmed right after it: six FIFO opens and reads, the read with a bound of its own too" '[ "$(grep -c "fence_arm \"\$S\"" "$0")" -ge 7 ] && [ "$(grep -o "fence_disarm" "$0" | wc -l)" -ge 9 ] && grep -q "read -r -t \"\$((FT \* 2))\" v <&4" "$0"'
-# 2. a write the helper's os.write returned from is QUEUED in the FIFO, not saved: with the server's save delayed by
-# 1 s, the round-5 shape (the server ended as soon as the helper is back) reads an EMPTY $T/wrote although the
-# score landed in the reader; waiting for the ack reads the value. The helper returns right after the write here
-# (its look after the write finds ENOENT, the swapcg901 shape), so nothing but the ack holds the test back.
-fixture; run_op on; FENCE_SLOW=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; seqend; exec 5>&-
-ok "control (the race is real): the save delayed 1 s and the server ended as soon as the helper returned, round-5 style: \$T/wrote is EMPTY although the write landed (2 scored, exit 0, no record for 901)" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
-fixture; run_op on; FENCE_SLOW=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; fenceend
-ok "…the same run with the ack waited for (fenceend): \$T/wrote reads -500" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "-500" ] && [ ! -e "$LG/901" ]'
-ok "every fence run ends through fenceend (the ack, bounded, then the server); seqend alone is for the servers that have no write to save" '[ "$(grep -c "; rc=\$?; fenceend$" "$0")" -eq 12 ] && [ "$(grep -c "rc=\$?; seqend; exec 5>&-" "$0")" -eq 1 ] && grep -q "read -r -t \"\$FT\" -u 5 a" "$0"'
+# 2. a write the helper's os.write returned from is QUEUED in the FIFO, not saved. The control holds the server at a
+# BARRIER before its save (FENCE_HOLD: a read on the hold FIFO, under the watchdog like every other step, so a
+# control that never releases it is a named FAIL within FT, never a hang): the helper returns (its look after the
+# write finds ENOENT, the swapcg901 shape) while the server has not saved, and the control OBSERVES that state:
+# $T/wrote is empty although the write landed, which is what the round-5 shape (the server ended as soon as the
+# helper is back) would have asserted on. Only then does it release the barrier and wait for the ack, and the value
+# is there. No sleep: nothing here depends on what the helper or the shell took to get there (xreview r6).
+fixture; run_op on; FENCE_HOLD=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?
+ok "control (the race is real): the helper is back (2 scored, exit 0, no record for 901) while the server is held before its save: \$T/wrote is EMPTY although the write landed" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
+exec 6<> "$T/hold"; echo go >&6; exec 6>&-      # the barrier is released (read-write: never blocks, pairs with the server's open; if the server has gone, nothing waits)
+fenceend
+ok "…released, and the ack waited for (fenceend): \$T/wrote reads -500" '[ "$(cat "$T/wrote")" = "-500" ]'
+# the barrier is bounded like every other step: a control that never releases it is a named FAIL within FT, not a hang
+fixture; run_op on; FT=2 FENCE_HOLD=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; t0=$(date +%s); IFS= read -r -t 5 -u 5 a || true; exec 5>&-; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm; el=$(( $(stat -c %Y "$T/fence.expired" 2>/dev/null || echo 9999) - t0 ))
+ok "control: the barrier never released (FT 2 s): the watchdog expires AT THE BARRIER within FT of the helper's return (expired after ${el}s), no ack, the server is gone; the suite goes on" '[ "$rc" -eq 0 ] && [ "$a" != saved ] && [ "$el" -le 4 ] && grep -q "^the control.s barrier before the save (FENCE_HOLD)" "$T/fence.expired" && ! kill -0 "$SEQ" 2>/dev/null'
+rm -f "$T/fence.expired"
+ok "every fence run ends through fenceend (the ack, bounded, then the server); the servers that save nothing end through seqend; no sleep paces any fence step or control" '[ "$(grep -c "; rc=\$?; fenceend$" "$0")" -eq 11 ] && [ "$(grep -c "^fenceend$" "$0")" -eq 1 ] && grep -q "read -r -t \"\$FT\" -u 5 a" "$0" && [ "$(grep -c "FENCE_SL[O]W\|sleep \"\$FENCE" "$0")" -eq 0 ] && grep -q "fence_arm \"\$S\" \"the control.s barrier before the save (FENCE_HOLD)\"" "$0"'
 
 echo "── units ────────────────────────────────────────────────────────"
 DD="$ROOT/systemd/system/user@.service.d/20-delegate-io.conf"
