@@ -648,14 +648,18 @@ ok "every blocking step of the fence server is armed, and disarmed right after i
 # is there. No sleep: nothing here depends on what the helper or the shell took to get there (xreview r6).
 fixture; run_op on; FENCE_HOLD=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?
 ok "control (the race is real): the helper is back (2 scored, exit 0, no record for 901) while the server is held before its save: \$T/wrote is EMPTY although the write landed" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
-exec 6<> "$T/hold"; echo go >&6; exec 6>&-      # the barrier is released (read-write: never blocks, pairs with the server's open; if the server has gone, nothing waits)
-fenceend
+# the release: a read-write open (never blocks; the server's open pairs with it whether the server is already at
+# the barrier or not yet there), the word queued, and the descriptor HELD OPEN through fenceend: a FIFO discards
+# what is queued when its last descriptor closes before a reader has opened it (xreview r7), so closing here would
+# lose the release whenever the helper returned before the server reached the barrier.
+exec 6<> "$T/hold"; echo go >&6
+fenceend; exec 6>&-
 ok "…released, and the ack waited for (fenceend): \$T/wrote reads -500" '[ "$(cat "$T/wrote")" = "-500" ]'
 # the barrier is bounded like every other step: a control that never releases it is a named FAIL within FT, not a hang
 fixture; run_op on; FT=2 FENCE_HOLD=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; t0=$(date +%s); IFS= read -r -t 5 -u 5 a || true; exec 5>&-; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm; el=$(( $(stat -c %Y "$T/fence.expired" 2>/dev/null || echo 9999) - t0 ))
 ok "control: the barrier never released (FT 2 s): the watchdog expires AT THE BARRIER within FT of the helper's return (expired after ${el}s), no ack, the server is gone; the suite goes on" '[ "$rc" -eq 0 ] && [ "$a" != saved ] && [ "$el" -le 4 ] && grep -q "^the control.s barrier before the save (FENCE_HOLD)" "$T/fence.expired" && ! kill -0 "$SEQ" 2>/dev/null'
 rm -f "$T/fence.expired"
-ok "every fence run ends through fenceend (the ack, bounded, then the server); the servers that save nothing end through seqend; no sleep paces any fence step or control" '[ "$(grep -c "; rc=\$?; fenceend$" "$0")" -eq 11 ] && [ "$(grep -c "^fenceend$" "$0")" -eq 1 ] && grep -q "read -r -t \"\$FT\" -u 5 a" "$0" && [ "$(grep -c "FENCE_SL[O]W\|sleep \"\$FENCE" "$0")" -eq 0 ] && grep -q "fence_arm \"\$S\" \"the control.s barrier before the save (FENCE_HOLD)\"" "$0"'
+ok "every fence run ends through fenceend (the ack, bounded, then the server); the servers that save nothing end through seqend; no sleep paces any fence step or control" '[ "$(grep -c "; rc=\$?; fenceend$" "$0")" -eq 11 ] && [ "$(grep -c "^fenceend; exec 6>&-$" "$0")" -eq 1 ] && grep -q "read -r -t \"\$FT\" -u 5 a" "$0" && [ "$(grep -c "FENCE_SL[O]W\|sleep \"\$FENCE" "$0")" -eq 0 ] && grep -q "fence_arm \"\$S\" \"the control.s barrier before the save (FENCE_HOLD)\"" "$0"'
 
 echo "── units ────────────────────────────────────────────────────────"
 DD="$ROOT/systemd/system/user@.service.d/20-delegate-io.conf"
