@@ -41,7 +41,9 @@ names one of those and the host does not have it yet, the step waits for it.
    (that file can hold nothing else: no device, no unit, no real lead). Then
    `sudo dreamteam-io-shield-accept <uid> throwaway`. It runs a whole `apply` and a whole `off` on that unit
    with its own ledger, checks every named service before and after both, and only when all of it holds writes
-   **the acceptance flag**, `/var/lib/dreamteam/io-shield.accepted`, with the sha256 of the helper it ran.
+   **the acceptance flag**, `/var/lib/dreamteam/io-shield.accepted`, with the sha256 of the helper it ran. It can be
+   run again on the same host (every helper update needs that): its `off` leaves the throwaway stamp, and the
+   next throwaway acceptance clears that stamp itself before its apply (#307; production's stamp is never touched).
 3. **The flag is the gate.** Without it, for exactly this helper: the helper's own production `apply` exits 3,
    `io-shield-install --enable` exits 3, and the service unit's `ConditionPathExists` keeps a timer enabled by
    hand from doing anything. An updated helper has another sha256 and must be accepted again.

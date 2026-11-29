@@ -420,6 +420,17 @@ tfix; rm -f "$T/accepted"; run_ac familiar "$ME" throwaway; rc=$?
 ok "io-shield-accept throwaway: a whole apply and a whole off on the throwaway unit, the four services untouched in both, exit 0" '[ "$rc" -eq 0 ] && [ "$(grep -c "^untouched  palace-daemon.service pid 310 -500" "$T/out")" -eq 2 ] && grep -q "^lead unit  lead-throwaway-a1.scope: 2 process(es) in it hold -500" "$T/out" && grep -q "^ACCEPT (throwaway on familiar)" "$T/out" && [ "$(scores 950 951)" = "0 0 " ]'
 ok "…and ONLY THEN the flag: the sha256 of the helper that was run, 0600" 'grep -qx "sha256=$(sha256sum "$SH" | cut -d" " -f1)" "$T/accepted" && [ "$(stat -c %a "$T/accepted")" = 600 ]'
 run_op on; run_op apply; rc=$?; ok "…after which production apply is allowed" '[ "$rc" -eq 0 ] && [ "$(scores 900)" = "-500 " ]'
+# #307: a throwaway acceptance ends with its off, whose stamp made the NEXT throwaway apply a no-op (familiar 2026-11-29
+# 01:01: the second acceptance on the host REJECTed "ZERO protected processes"). Twice in a row, no fixture reset between:
+# the second run clears the stamp itself and ACCEPTs; the flag is written again.
+tfix; rm -f "$T/accepted"; run_ac familiar "$ME" throwaway; rc1=$?; [ -e "$T/run/off-throwaway" ] && st=stamp || st=nostamp; run_ac familiar "$ME" throwaway; rc2=$?
+ok "io-shield-accept throwaway TWICE IN A ROW on one host (the first one's off-stamp still there: $st): the second ACCEPTs too, scores the throwaway unit again, writes the flag again" '[ "$rc1" -eq 0 ] && [ "$st" = stamp ] && [ "$rc2" -eq 0 ] && grep -q "^== ON: .* --throwaway on (on: the stamp is gone" "$T/out" && grep -q "^lead unit  lead-throwaway-a1.scope: 2 process(es) in it hold -500" "$T/out" && grep -q "^ACCEPT (throwaway on familiar)" "$T/out" && grep -qx "sha256=$(sha256sum "$SH" | cut -d" " -f1)" "$T/accepted" && [ "$(scores 950 951)" = "0 0 " ]'
+ok "…and the throwaway path clears ONLY its own stamp: a production off-stamp survives a throwaway acceptance" ': > "$T/run/off"; run_ac familiar "$ME" throwaway; [ "$?" -eq 0 ] && [ -e "$T/run/off" ] && [ -e "$T/run/off-throwaway" ]'
+rm -f "$T/run/off"
+# the production acceptance after a production off: apply does nothing under the stamp; that is named, with the step that ends it, not reported as "the lead was not scored"
+fixture; run_op on; run_op apply; run_op off; [ -e "$T/run/off" ] || fail "fixture: no production off-stamp"; run_ac familiar "$ME" apply; rc=$?
+ok "io-shield-accept apply while the production off-stamp is present: REJECT naming the stamp and 'on', not 'ZERO protected processes'" '[ "$rc" -eq 1 ] && grep -q "^REJECT: the helper.s off-stamp is present (an earlier .off.), so apply did nothing: when the rollback is over, run .* on. first" "$T/out" && ! grep -q "ZERO protected" "$T/out"'
+rm -f "$T/run/off"
 tfix; rm -rf "$PR/312"; run_ac familiar "$ME" throwaway; rc=$?
 ok "accept throwaway with a named service ABSENT: exit 1, the helper not run, NO flag (the earlier flag is removed too)" '[ "$rc" -eq 1 ] && ! grep -q "== RUN" "$T/out" && [ ! -e "$T/accepted" ]'
 mkevil 'case "$*" in *apply*) exec python3 -I "'"$SH"'" "$@" ;; *) exit 0 ;; esac'; tfix; ACBIN="$T/evil-shield" run_ac familiar "$ME" throwaway; rc=$?
