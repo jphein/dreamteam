@@ -471,16 +471,44 @@ setconf "$OP"
 # look after it. No sleep anywhere, so no load can reorder it (the round-2 seqcg servers above pace themselves with
 # sleeps; the round-3 suite saw them flake under six parallel runs). An answer that is never asked for leaves the
 # server waiting; seqend ends it once the helper has returned.
+# Round 6 (xreview r5, two fixture findings):
+#   • every blocking step of the server (each FIFO open, the read of the write) runs under a WATCHDOG (fence_arm /
+#     fence_disarm, $FT seconds each). On expiry the step's name goes to $T/fence.expired, the server is killed, and
+#     the helper is RELEASED: each FIFO is held open read-write for a moment (an open the helper is blocked in
+#     returns at once: an O_RDWR open of a FIFO never blocks and pairs with any waiting opener), replaced at its path
+#     by an empty regular file (no later look of the helper can block), then let go (a pending read ends, a pending
+#     write fails). The helper returns on its own, the assertion fails on what it did, and seqend names the expired
+#     step. A server and a helper waiting on each other (the shape of this PR's 22-minute hang) end within $FT.
+#   • a write the helper's os.write returned from is QUEUED in the FIFO, not yet saved: the server ACKS on $T/ack
+#     once $T/wrote is written, and fenceend reads that ack with a bounded read -t BEFORE seqend kills the server.
+#     This shell holds the ack FIFO open read-write for the whole exchange, so the ack cannot be lost. Controls for
+#     both are in the round-6 section below.
+FT=${IO_SHIELD_FENCE_TIMEOUT:-20}
+fence_arm() {   # fence_arm <server pid> <step>: run in the server, right before one blocking step; fence_disarm right after it
+  ( trap 'kill "$s" 2>/dev/null; exit 0' TERM; sleep "$FT" & s=$!; wait "$s" 2>/dev/null; kill -0 "$1" 2>/dev/null || exit 0
+    echo "$2" > "$T/fence.expired"; kill "$1" 2>/dev/null; local x
+    for x in "$FF" "$FS"; do { rm -f "$x"; : > "$x"; sleep 1; } 8<> "$x" 2>/dev/null || { rm -f "$x"; : > "$x"; } 2>/dev/null; done ) & echo $! > "$T/fence.wd"; }
+fence_disarm() { local w; w=$(cat "$T/fence.wd" 2>/dev/null) || return 0; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; rm -f "$T/fence.wd"; }
 stl() { echo "$1 (fixture) S 1 $1 $1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 $2 0 0"; }
 fence() { local p=$1 cur=$2 fname=$3 a1=$4 a2=$5 a3=$6; local d="$PR/$p" f="$PR/$p/$fname"; shift 6; [ "${1:-}" = -- ] && shift; : > "$T/wrote"
-  rm -f "$f" "$d/oom_score_adj"; mkfifo "$f" "$d/oom_score_adj"
-  ( printf '%s\n' "$a1" > "$f"; echo "$cur" > "$d/oom_score_adj"; exec 4< "$d/oom_score_adj"; exec 3> "$f"; "$@"; printf '%s\n' "$a2" >&3; exec 3>&-
-    IFS= read -r v <&4 || true; printf '%s' "$v" > "$T/wrote"; [ -z "$a3" ] || { exec 3> "$f"; printf '%s\n' "$a3" >&3; exec 3>&-; }; exec 4<&- ) & SEQ=$!; }
-seqend() { kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; }
+  FF="$f"; FS="$d/oom_score_adj"; rm -f "$f" "$d/oom_score_adj" "$T/fence.expired" "$T/fence.wd" "$T/ack"; mkfifo "$f" "$d/oom_score_adj" "$T/ack"; exec 5>&- 2>/dev/null; exec 5<> "$T/ack"
+  ( S=$BASHPID
+    fence_arm "$S" "open $fname for the first look"; printf '%s\n' "$a1" > "$f"; fence_disarm
+    fence_arm "$S" "open oom_score_adj for the first look's score read"; echo "$cur" > "$d/oom_score_adj"; fence_disarm
+    fence_arm "$S" "open oom_score_adj as the reader of the write descriptor"; exec 4< "$d/oom_score_adj"; fence_disarm
+    fence_arm "$S" "open $fname for the look before the write"; exec 3> "$f"; fence_disarm; "$@"; printf '%s\n' "$a2" >&3; exec 3>&-
+    fence_arm "$S" "read the write"; IFS= read -r -t "$((FT * 2))" v <&4 || true; fence_disarm; [ -z "${FENCE_SLOW:-}" ] || sleep "$FENCE_SLOW"; printf '%s' "$v" > "$T/wrote"; echo saved >&5
+    [ -z "$a3" ] || { fence_arm "$S" "open $fname for the look after the write"; exec 3> "$f"; fence_disarm; printf '%s\n' "$a3" >&3; exec 3>&-; }; exec 4<&- ) & SEQ=$!; }
+seqend() { kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm
+  [ ! -e "$T/fence.expired" ] || { fail "fence: the server's watchdog expired after ${FT}s at: $(cat "$T/fence.expired") (the server was killed, the helper released; the suite went on)"; rm -f "$T/fence.expired"; }; }
+fenceend() {   # after a fence's helper run: wait, bounded, for the server's word that $T/wrote is saved, THEN end the server
+  local a=""; [ -e "$T/fence.expired" ] || IFS= read -r -t "$FT" -u 5 a || true
+  [ "$a" = saved ] || [ -e "$T/fence.expired" ] || fail "fence: no ack within ${FT}s that the write (or its absence) was saved in \$T/wrote"
+  exec 5>&-; seqend; }
 gone901() { rm -rf "$PR/901"; }                                                   # the process ENDS (its /proc entry is removed under the open descriptor)
-fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::$IN" "" -- gone901; run_op off; rc=$?; seqend
+fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::$IN" "" -- gone901; run_op off; rc=$?; fenceend
 ok "off: a recorded process that ENDS between the look before the write and the write: exit 0, nothing written, its record is gone (not retired), the two others put back, and the undo of all three counts as done (nobody holds our score)" '[ "$rc" -eq 0 ] && [ ! -e "$PR/901" ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && [ "$(scores 900 902)" = "0 0 " ] && grep -q "3 of OUR recorded score(s), each still in its lead unit, put back to what they were (1 of them ended at the write" "$T/out"'
-fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::$IN" "" -- gone901; run_op apply; rc=$?; seqend
+fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::$IN" "" -- gone901; run_op apply; rc=$?; fenceend
 ok "apply: a process that ENDS between the look before the write and the write: nothing written, not counted as scored, no record of it, the two others scored (2 scored, 0 left)" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && [ "$(scores 900 902)" = "-500 -500 " ] && grep -q "2 process(es) scored -500 and recorded; 2 in the unit left as found (a negative score we did not write); 0 of ours have LEFT" "$T/out"'
 # (the round-3 "another start time at the look after the write" case lived here; its injection was mistimed (xreview r3
 # finding 7) and the round-4 cases below inject before and after the write exactly)
@@ -547,15 +575,15 @@ seqvan() { local d="$PR/$1"; rm -f "$d/cgroup" "$d/oom_score_adj"; mkfifo "$d/cg
 fixture; run_op on; seqvan 901; run_op apply; rc=$?; seqend
 ok "apply: a process that VANISHES during the fresh cgroup read after its record was published: exit 0, NO record remains for it, nothing retired, the two others scored" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out" && [ "$(scores 900 902)" = "-500 -500 " ]'
 # the start time, read again immediately before the write, and after it: stat answered by the fence, one answer per look
-fixture; run_op on; fence 901 200 stat "$(stl 901 5000901)" "$(stl 901 7777777)" ""; run_op apply; rc=$?; seqend
+fixture; run_op on; fence 901 200 stat "$(stl 901 5000901)" "$(stl 901 7777777)" ""; run_op apply; rc=$?; fenceend
 ok "apply: another start time at the look immediately BEFORE the write: NOT written, no record, the two others scored" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
-fixture; run_op on; fence 901 200 stat "$(stl 901 5000901)" "$(stl 901 5000901)" "$(stl 901 7777777)"; run_op apply; rc=$?; seqend
+fixture; run_op on; fence 901 200 stat "$(stl 901 5000901)" "$(stl 901 5000901)" "$(stl 901 7777777)"; run_op apply; rc=$?; fenceend
 ok "apply: a start time that changes AFTER the score write (injected at the look after it, not before): the write landed (-500 read), but it is not counted and its record is dropped" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "-500" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
-fixture; run_op on; run_op apply; fence 901 -500 stat "$(stl 901 5000901)" "$(stl 901 7777777)" ""; run_op off; rc=$?; seqend
+fixture; run_op on; run_op apply; fence 901 -500 stat "$(stl 901 5000901)" "$(stl 901 7777777)" ""; run_op off; rc=$?; fenceend
 ok "off: another start time at the look immediately before the write: NOT written back, the record dropped, counted as ended at the write" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "3 of OUR recorded score(s), each still in its lead unit, put back to what they were (1 of them ended at the write" "$T/out"'
-fixture; run_op on; run_op apply; fence 901 -500 stat "$(stl 901 5000901)" "$(stl 901 5000901)" "$(stl 901 7777777)"; run_op off; rc=$?; seqend
+fixture; run_op on; run_op apply; fence 901 -500 stat "$(stl 901 5000901)" "$(stl 901 5000901)" "$(stl 901 7777777)"; run_op off; rc=$?; fenceend
 ok "off: a start time that changes AFTER the write back: the old score landed (200 read), the record dropped, counted as ended at the write" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "200" ] && [ ! -e "$LG/901" ] && grep -q "(1 of them ended at the write" "$T/out"'
-fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::$IN" "0::/system.slice/adopted.service"; run_op off; rc=$?; seqend
+fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::$IN" "0::/system.slice/adopted.service"; run_op off; rc=$?; fenceend
 ok "off: the cgroup is read again AFTER the write back, like apply: a process found outside as its old score landed is counted (1 left the unit), its record dropped, nothing retired" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "200" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "; 1 left the unit as the write landed)" "$T/out"'
 ok "the start time is read immediately before the write in BOTH branches, and after it in both" 'grep -q "if not inside(place(fd)) or starttime(fd) != start:" "$SH" && grep -q "if starttime(fd) != start:       # 2. the start time, read again immediately before the write" "$SH" && [ "$(grep -c "starttime(fd) != start:   # 4\.\|starttime(fd) != start:           # 4\." "$SH")" -eq 2 ]'
 ok "the header no longer documents a constructed unit path" '! grep -q "app.slice/lead-<name>.scope" "$SH" && ! grep -q "app.slice/%s" "$SH"'
@@ -585,19 +613,39 @@ echo "── xreview #291 r4, finding 1 (round 5): nothing can fail after the sc
 # the fence's score file is a FIFO with a reader: a write lands and is read by the server (what the kernel would hold);
 # any operation on the descriptor after it (a truncate: EINVAL on a FIFO) would fail. The score must land, be
 # recorded, and be restored by off through the same kind of descriptor.
-fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::$IN" "0::$IN"; run_op apply; rc=$?; seqend
+fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::$IN" "0::$IN"; run_op apply; rc=$?; fenceend
 ok "apply through a descriptor on which nothing but the write can succeed: the score LANDS (the reader got -500), the process is counted and its record KEPT (exit 0)" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "-500" ] && grep -qx "start=5000901 unit=lead-spire.scope score=-500 prev=200 uid=$ME" "$LG/901" && grep -q "3 process(es) scored -500 and recorded" "$T/out"'
-fence 901 -500 cgroup "0::$IN" "0::$IN" "0::$IN"; run_op off; rc=$?; seqend
+fence 901 -500 cgroup "0::$IN" "0::$IN" "0::$IN"; run_op off; rc=$?; fenceend
 ok "…and off restores it through the same kind of descriptor: the reader got 200, the record gone" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "200" ] && [ ! -e "$LG/901" ] && grep -q "3 of OUR recorded score(s)" "$T/out"'
 # a process that ENDS right after the write landed: the look AFTER the write fails, nothing counts, no record stays (the
 # vanish during the look BEFORE the write is seqvan above). The fence swaps a dangling symlink in at the cgroup name
 # before it hands over the answer for the look before the write, so the look after the write finds ENOENT.
 swapcg901() { rm -f "$PR/901/cgroup"; ln -s "$PR/901/vanished" "$PR/901/cgroup"; }
-fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; seqend
+fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; fenceend
 ok "apply: a process that ends right AFTER the write landed: the write reached it (-500 read), it is not counted, no record and nothing retired, the run goes on (2 scored, exit 0)" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "-500" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
-fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op off; rc=$?; seqend
+fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op off; rc=$?; fenceend
 ok "off: a process that ends right AFTER its old score landed (200 read): counted as ended at the write, record gone, exit 0" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "200" ] && [ ! -e "$LG/901" ] && grep -q "3 of OUR recorded score(s), each still in its lead unit, put back to what they were (1 of them ended at the write" "$T/out"'
 ok "the write is ONE write and nothing after it: no ftruncate in the helper; readers take the value's first line" '! grep -q "ftruncate" "$SH" && grep -q "rd(fd, \"oom_score_adj\").split(\"\\\\n\", 1)\[0\].strip()" "$SH" && [ "$(grep -c "oom_score_adj\").readline().strip()" "$AC")" -eq 3 ]'
+echo "── xreview #291 r5, the two fixture findings (round 6): every fence step is bounded; the save is acked ──"
+# 1. a server and a helper waiting on each other: this server waits for the reader of the write descriptor BEFORE it
+# has answered the first look, while the helper waits for that answer (the open of the cgroup FIFO). Without the
+# watchdog neither returns, ever (the shape of this PR's 22-minute hang in round 4). With it: the step is named, the
+# server killed, the helper released and back within FT, both FIFOs are plain files, the suite goes on.
+jam() { local d="$PR/$1"; FF="$d/cgroup"; FS="$d/oom_score_adj"; rm -f "$FF" "$FS" "$T/fence.expired" "$T/fence.wd"; mkfifo "$FF" "$FS"
+  ( S=$BASHPID; fence_arm "$S" "open oom_score_adj as the reader of the write descriptor (before the first look was answered)"; exec 4< "$FS"; fence_disarm ) & SEQ=$!; }
+fixture; run_op on; FT=2 jam 901; t0=$SECONDS; run_op apply; rc=$?; el=$((SECONDS - t0)); kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm
+ok "control: a server and a helper waiting on each other (the round-4 hang) END: the watchdog expires at the named step, the server is killed, the released helper returns within FT + the release (FT 2 s here; took ${el}s), both FIFOs are plain files afterwards" '[ -e "$T/fence.expired" ] && grep -q "^open oom_score_adj as the reader of the write descriptor (before" "$T/fence.expired" && [ "$el" -le 6 ] && [ -f "$PR/901/cgroup" ] && [ ! -p "$PR/901/cgroup" ] && [ -f "$PR/901/oom_score_adj" ] && [ ! -p "$PR/901/oom_score_adj" ]'
+rm -f "$T/fence.expired"
+ok "every blocking step of the fence server is armed, and disarmed right after it: six FIFO opens and reads, the read with a bound of its own too" '[ "$(grep -c "fence_arm \"\$S\"" "$0")" -ge 7 ] && [ "$(grep -o "fence_disarm" "$0" | wc -l)" -ge 9 ] && grep -q "read -r -t \"\$((FT \* 2))\" v <&4" "$0"'
+# 2. a write the helper's os.write returned from is QUEUED in the FIFO, not saved: with the server's save delayed by
+# 1 s, the round-5 shape (the server ended as soon as the helper is back) reads an EMPTY $T/wrote although the
+# score landed in the reader; waiting for the ack reads the value. The helper returns right after the write here
+# (its look after the write finds ENOENT, the swapcg901 shape), so nothing but the ack holds the test back.
+fixture; run_op on; FENCE_SLOW=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; seqend; exec 5>&-
+ok "control (the race is real): the save delayed 1 s and the server ended as soon as the helper returned, round-5 style: \$T/wrote is EMPTY although the write landed (2 scored, exit 0, no record for 901)" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
+fixture; run_op on; FENCE_SLOW=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; fenceend
+ok "…the same run with the ack waited for (fenceend): \$T/wrote reads -500" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "-500" ] && [ ! -e "$LG/901" ]'
+ok "every fence run ends through fenceend (the ack, bounded, then the server); seqend alone is for the servers that have no write to save" '[ "$(grep -c "; rc=\$?; fenceend$" "$0")" -eq 12 ] && [ "$(grep -c "rc=\$?; seqend; exec 5>&-" "$0")" -eq 1 ] && grep -q "read -r -t \"\$FT\" -u 5 a" "$0"'
 
 echo "── units ────────────────────────────────────────────────────────"
 DD="$ROOT/systemd/system/user@.service.d/20-delegate-io.conf"
