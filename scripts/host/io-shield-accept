@@ -128,6 +128,11 @@ one_run() {
   "$BIN" "${HARGS[@]}" "$hv" > "$T/helper.out" 2> "$T/helper.err"; hrc=$?
   sed 's/^/   /' "$T/helper.out"; sed 's/^/   stderr: /' "$T/helper.err"
   [ "$hrc" -eq 0 ] || { echo "io-shield-accept: the helper exited $hrc" >&2; exit 2; }
+  # an earlier `off` leaves the helper's stamp, and apply then does nothing: that is not "the lead was not scored",
+  # it is a rollback still in force (#307). Say so, and name the one step that ends it.
+  if [ "$hv" = apply ] && grep -q "exists): nothing applied" "$T/helper.out"; then
+    reject "the helper's off-stamp is present (an earlier 'off'), so apply did nothing: when the rollback is over, run '$BIN ${HARGS[*]:+${HARGS[*]} }on' first, then this acceptance again"
+  fi
 
   echo "== AFTER ($hv)"
   while read -r pid start score cg unit; do
@@ -189,6 +194,12 @@ if [ "$VERB" != throwaway ]; then
 fi
 # throwaway: a whole apply and a whole off, then nothing of ours left, then the flag
 rm -f -- "$ACCEPTED" 2>/dev/null || true          # a flag from an earlier acceptance does not survive a failed one
+# A throwaway always ends with its `off`, whose stamp makes the NEXT throwaway apply a no-op (#307: familiar
+# 2026-11-29 01:01, the second acceptance on the host REJECTed with "ZERO protected processes"). The stamp is this
+# run's own (the throwaway mode has its own stamp and ledger; production's are untouched): clear it first, so an
+# acceptance can be run again on the same host, as every helper update needs.
+"$BIN" --throwaway on > "$T/on.out" 2>&1 || { echo "io-shield-accept: the helper's '--throwaway on' failed: $(head -c 200 "$T/on.out")" >&2; exit 2; }
+echo "== ON: $BIN --throwaway on ($(head -n 1 "$T/on.out"))"
 one_run apply; A1=$SUMMARY
 one_run off
 if [ -d "$LEDGER" ]; then
