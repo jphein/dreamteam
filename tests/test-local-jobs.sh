@@ -13,7 +13,7 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 STUB="$TMP/local-model.sh"; ARGS="$TMP/args"; IN="$TMP/stdin"
 cat > "$STUB" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" > "$STUB_ARGS"; cat > "$STUB_IN"
+printf '%s\n' "$*" > "$STUB_ARGS"; readlink /proc/self/fd/0 > "$STUB_IN.path" 2>/dev/null; cat > "$STUB_IN"
 [ "${STUB_RC:-0}" -ne 0 ] && exit "$STUB_RC"
 case " $* " in *" --stats "*) printf '%s\n' '{"backend":"gateway","model":"brief-summary","served_by":"local/katana-qwen35-9b","prompt_tokens":120,"completion_tokens":33,"seconds":0.5,"tok_s":66}' >&2;; esac
 printf '%s\n' "${STUB_REPLY-CANNED REPLY}"
@@ -22,8 +22,10 @@ chmod +x "$STUB"
 run(){  # run [env…] -- <job args…>: OUT, ERR, RC
   local e=(); while [ "$1" != -- ]; do e+=("$1"); shift; done; shift
   : > "$ARGS"; : > "$IN"
-  OUT="$(env "${e[@]}" STUB_ARGS="$ARGS" STUB_IN="$IN" DREAMTEAM_LOCAL_MODEL_SH="$STUB" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LJ" "$@" 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
+  OUT="$(env "${e[@]}" STUB_ARGS="$ARGS" STUB_IN="$IN" DREAMTEAM_LOCAL_MODEL_SH="$STUB" XDG_RUNTIME_DIR="$XRD" TMPDIR="$DECOY" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LJ" "$@" 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
 }
+XRD="$TMP/xrd"; mkdir -p -m 700 "$XRD"       # a stand-in XDG_RUNTIME_DIR (the user's private tmpfs on a real host)
+DECOY="$TMP/decoy-tmp"; mkdir -p "$DECOY"       # a TMPDIR nothing may use
 bash -n "$LJ" && pass "local-jobs.sh passes bash -n" || fail "bash -n"
 
 echo "── digest-briefing ──"
@@ -72,6 +74,18 @@ EOF
   || fail "triage (rc=$RC out=[$OUT])"
 run STUB_REPLY='nothing here' -- triage "q" <<< "scripts/a.sh"
 { [ "$RC" -eq 3 ] && [ -z "$OUT" ]; } && pass "triage: an answer naming nothing from the list is 'unavailable' (3): the caller reads everything, as before" || fail "triage nothing (rc=$RC out=[$OUT])"
+
+echo "── scratch (xreview #313 r1): the prompt and the answer never touch a shared temp dir ──"
+run STUB_REPLY="d" -- digest-briefing "$B"
+ip="$(cat "$IN.path" 2>/dev/null)"
+{ [ "$RC" -eq 0 ] && [[ "$ip" == "$XRD/dreamteam-lj."*"/in" ]] && [ -z "$(ls -A "$DECOY")" ] && [ -z "$(ls -A "$XRD")" ]; } \
+  && pass "the prompt file the model read is under \$XDG_RUNTIME_DIR in a dreamteam-lj.* dir (0700 by mktemp); nothing under TMPDIR; the dir is gone on exit" \
+  || fail "scratch (stdin path=[$ip] decoy=[$(ls -A "$DECOY")] left=[$(ls -A "$XRD")])"
+H2="$TMP/home2"; mkdir -p "$H2"
+OUT="$(env -u XDG_RUNTIME_DIR HOME="$H2" STUB_ARGS="$ARGS" STUB_IN="$IN" DREAMTEAM_LOCAL_MODEL_SH="$STUB" TMPDIR="$DECOY" CLAUDE_PLUGIN_ROOT="$ROOT" STUB_REPLY=d bash "$LJ" digest-briefing "$B" 2>/dev/null)"; RC=$?
+ip="$(cat "$IN.path" 2>/dev/null)"
+{ [ "$RC" -eq 0 ] && [[ "$ip" == "$H2/.cache/dreamteam/run/dreamteam-lj."*"/in" ]] && [ "$(stat -c %a "$H2/.cache/dreamteam/run")" = 700 ] && [ -z "$(ls -A "$DECOY")" ] && [ -z "$(ls -A "$H2/.cache/dreamteam/run")" ]; } \
+  && pass "without a runtime dir: a 0700 dir under the user's cache, never TMPDIR; removed on exit" || fail "scratch fallback (path=[$ip] mode=[$(stat -c %a "$H2/.cache/dreamteam/run" 2>/dev/null)] decoy=[$(ls -A "$DECOY")])"
 
 echo "── --stats, the measured line per job ──"
 run STUB_REPLY="d" -- --stats digest-briefing "$B"

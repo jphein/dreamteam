@@ -121,7 +121,17 @@ if [ -z "$MODEL" ]; then
   fi
 fi
 [ -z "$TIMEOUT" ] && TIMEOUT="${DREAMTEAM_LOCAL_TIMEOUT:-$(getcfg timeoutSec 120)}"
-TIMEOUT="${TIMEOUT//[!0-9]/}"; [ -n "$TIMEOUT" ] || TIMEOUT=120   # curl --max-time needs an int
+# the deadline is clamped (xreview #313 r1): a missing, zero or non-numeric value is the DEFAULT, never a disabled
+# deadline (curl's --max-time 0 is "no limit", and a stripped "a5b" would be 5)
+[[ "$TIMEOUT" =~ ^[0-9]{1,6}$ ]] && [ "$TIMEOUT" -ge 1 ] || TIMEOUT=120
+trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"; printf '%s' "$s"; }
+# scratch (xreview #313 r1): a 0700 directory of our own under $XDG_RUNTIME_DIR (user-private tmpfs), never /tmp or
+# /var/tmp (RAM on these hosts, world-readable by name); without a runtime dir, under the user's cache. Removed in a trap.
+scratch_dir() {
+  local base="${XDG_RUNTIME_DIR:-}"
+  { [ -n "$base" ] && [ -d "$base" ] && [ -O "$base" ]; } || { base="${XDG_CACHE_HOME:-$HOME/.cache}/dreamteam/run"; mkdir -p -m 700 "$base" 2>/dev/null || return 1; }
+  mktemp -d "$base/dreamteam-lm.XXXXXX"
+}
 
 # ── the key file: a regular file, ours, 0600 (or tighter), one line. Its VALUE goes into a 0600 header file
 # that curl reads (-H @file): never on argv (visible to every process of the user), never in any output.
@@ -131,7 +141,7 @@ mkhdr() {  # mkhdr <keyfile> → sets HF to the header file path, or returns 1 w
   [ -f "$f" ] && [ ! -L "$f" ] || { KEYWHY="key file $f is missing (a 0600 file holding the key, placed by the lead)"; return 1; }
   mode=$(stat -c %a "$f" 2>/dev/null); case "$mode" in 400|600|200|000) ;; *) KEYWHY="key file $f must be 0600 (it is $mode)"; return 1;; esac
   k=$(head -n 1 "$f" 2>/dev/null | tr -d '\r'); [ -n "$k" ] || { KEYWHY="key file $f is empty"; return 1; }
-  [ -n "$HDRDIR" ] || { HDRDIR=$(mktemp -d) || { KEYWHY="no temp dir for the header"; return 1; }; }
+  [ -n "$HDRDIR" ] || { HDRDIR=$(scratch_dir) || { KEYWHY="no private scratch dir for the header"; return 1; }; }
   HF="$HDRDIR/$(basename "$f").hdr"
   ( umask 077; printf 'Authorization: Bearer %s\n' "$k" > "$HF" ) || { KEYWHY="could not write the header file"; return 1; }
 }
@@ -209,8 +219,8 @@ if [ -n "$GATEWAY" ] && mkhdr "$GW_KEYFILE" && hf=$HF; then
   body="$(jq -cn --arg m "$GW_MODEL" --argjson msgs "$msgs" '{model:$m, messages:$msgs, stream:false, temperature:0}')"
   t0=$(now)
   if resp="$(curl -s --connect-timeout 3 --max-time "$TIMEOUT" -H "@$hf" -H 'Content-Type: application/json' "$GATEWAY/v1/chat/completions" --data-binary "$body" 2>/dev/null)"; then
-    out="$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty' 2>/dev/null || true)"
-    if [ -n "$out" ]; then
+    out="$(trim "$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty' 2>/dev/null || true)")"
+    if [ -n "$out" ]; then                           # a whitespace-only answer is empty: fall through
       sec=$(jq -n --argjson a "$t0" --argjson b "$(now)" '($b - $a) * 1000 | round / 1000')
       stats gateway "$GW_MODEL" "$(printf '%s' "$resp" | jq -r '.model // "?"')" "$(printf '%s' "$resp" | jq -r '.usage.prompt_tokens // 0')" "$(printf '%s' "$resp" | jq -r '.usage.completion_tokens // 0')" "$sec"
       printf '%s\n' "$out"; exit $RC_OK
@@ -228,8 +238,8 @@ else
 fi
 t0=$(now)
 resp="$(curl -s --connect-timeout 3 --max-time "$TIMEOUT" "$HOST/api/generate" --data-binary "$body" 2>/dev/null)" || exit $RC_UNAVAIL
-out="$(printf '%s' "$resp" | jq -r '.response // empty' 2>/dev/null || true)"
-[ -n "$out" ] || exit $RC_UNAVAIL                    # empty/absent completion → fall back
+out="$(trim "$(printf '%s' "$resp" | jq -r '.response // empty' 2>/dev/null || true)")"
+[ -n "$out" ] || exit $RC_UNAVAIL                    # empty, absent or whitespace-only completion → fall back
 sec=$(jq -n --argjson a "$t0" --argjson b "$(now)" '($b - $a) * 1000 | round / 1000')
 ts=$(printf '%s' "$resp" | jq -r 'if (.eval_duration // 0) > 0 then ((.eval_count // 0) / (.eval_duration / 1e9) | round) else null end')
 stats ollama "$MODEL" "$MODEL" "$(printf '%s' "$resp" | jq -r '.prompt_eval_count // 0')" "$(printf '%s' "$resp" | jq -r '.eval_count // 0')" "$sec" "$ts"

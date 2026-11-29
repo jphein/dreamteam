@@ -46,14 +46,16 @@ case "\$*" in
     [ "\${FAKE_GATEWAY:-up}" = 401 ] && { printf '%s' '{"error":{"message":"Invalid API Key","code":401}}'; exit 0; }
     case "\$*" in
       */v1/models*)           printf '%s' '{"data":[{"id":"brief-summary"},{"id":"mail-sort"}]}';;
-      */v1/chat/completions*) printf '%s' '{"choices":[{"message":{"role":"assistant","content":"GATEWAY COMPLETION"}}],"usage":{"prompt_tokens":40,"completion_tokens":12},"model":"local/katana-qwen35-9b"}';;
+      */v1/chat/completions*) [ "\${FAKE_WS:-}" = gateway ] && { printf '%s' '{"choices":[{"message":{"role":"assistant","content":"  \n\t \n"}}],"usage":{"prompt_tokens":4,"completion_tokens":3}}'; exit 0; }
+                              printf '%s' '{"choices":[{"message":{"role":"assistant","content":"GATEWAY COMPLETION"}}],"usage":{"prompt_tokens":40,"completion_tokens":12},"model":"local/katana-qwen35-9b"}';;
       */v1/embeddings*)       printf '%s' '{"data":[{"embedding":[0.4,0.5]}],"usage":{"prompt_tokens":3}}';;
     esac; exit 0;;
 esac
 [ "\${FAKE_DAEMON:-up}" = down ] && exit 7
 case "\$*" in
   */api/tags*)       printf '%s' '{"models":[{"name":"qwen2.5:14b-instruct-q4_K_M"},{"name":"nomic-embed-text:v1.5"}]}';;
-  */api/generate*)   printf '%s' '{"response":"MOCK COMPLETION","done":true,"prompt_eval_count":30,"eval_count":9,"eval_duration":150000000}';;
+  */api/generate*)   [ "\${FAKE_WS:-}" = ollama ] && { printf '%s' '{"response":" \n\n  ","done":true}'; exit 0; }
+                     printf '%s' '{"response":"MOCK COMPLETION","done":true,"prompt_eval_count":30,"eval_count":9,"eval_duration":150000000}';;
   */api/embeddings*) printf '%s' '{"embedding":[0.1,0.2,0.3]}';;
   *)                 exit 0;;
 esac
@@ -178,10 +180,12 @@ echo "── the gateway adapter (row 4159452b): OpenAI-compatible chat against 
 # the gateway URL and the model ALIAS come from the overlay (host data, never this repo); the key from a 0600 file.
 KEY="$TMP/gateway.key"; printf 'sk-sekrit-123\n' > "$KEY"; chmod 600 "$KEY"
 GW="$TMP/gw-overlay.json"; printf '%s' "{\"host\":\"http://gpu-box.example:11434\",\"gateway\":\"http://gateway.example:4000\",\"gatewayModel\":\"brief-summary\",\"gatewayKeyFile\":\"$KEY\"}" > "$GW"
+XRD="$TMP/xrd"; mkdir -p -m 700 "$XRD"       # a stand-in XDG_RUNTIME_DIR: the user's private tmpfs on a real host
+DECOY="$TMP/decoy-tmp"; mkdir -p "$DECOY"       # a TMPDIR nothing may use
 rungw(){  # rungw <cfg> <gateway up|down|401> <daemon up|down> [args…] → OUT, ERR, RC; resets the records
   : > "$REC"; : > "$HDR"
   OUT="$(env FAKE_GATEWAY="$2" FAKE_DAEMON="$3" PATH="$BIN:$PATH" DREAMTEAM_CONFIG="$1" DREAMTEAM_LOCAL_OVERLAY="${OVERLAY_FILE:-$GW}" \
-         CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LM" "${@:4}" </dev/null 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
+         XDG_RUNTIME_DIR="$XRD" TMPDIR="$DECOY" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LM" "${@:4}" </dev/null 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
 }
 # §15 gateway up → the chat completion, through /v1/chat/completions with the alias; Ollama NOT asked
 rungw "$CFG_ON" up up "summarize this"
@@ -256,6 +260,34 @@ printf '%s' "$ERR" | grep -q 'gateway: DOWN' && pass "--check: 'gateway: DOWN' w
 env FAKE_GATEWAY=up FAKE_DAEMON=up DREAMTEAM_LOCAL_GATEWAY=http://env-gateway.example:4000 DREAMTEAM_LOCAL_GATEWAY_MODEL=mail-sort DREAMTEAM_LOCAL_GATEWAY_KEY_FILE="$KEY" PATH="$BIN:$PATH" \
     DREAMTEAM_LOCAL_OVERLAY="$GW" DREAMTEAM_CONFIG="$CFG_ON" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LM" "hi" </dev/null >/dev/null 2>&1
 grep -q 'env-gateway.example:4000/v1/chat/completions' "$REC" && grep -q '"model":"mail-sort"' "$REC" && pass "env gateway + alias beat the overlay" || fail "env gateway (rec: $(cat "$REC"))"
+# §25 (xreview #313 r1, 1) the key's header file lives in a 0700 dir of ours under $XDG_RUNTIME_DIR, never TMPDIR,
+#      and is gone when the call returns
+rungw "$CFG_ON" up up "summarize this"
+hp="$(grep -o -- '-H @[^ ]*' "$REC" | head -n 1 | cut -c5-)"
+{ [ "$OUT" = "GATEWAY COMPLETION" ] && [[ "$hp" == "$XRD/dreamteam-lm."* ]] && [ -z "$(ls -A "$DECOY")" ] && [ ! -e "$hp" ] && [ -z "$(ls -A "$XRD")" ]; } \
+  && pass "the header file is under \$XDG_RUNTIME_DIR in a dreamteam-lm.* dir (0700 by mktemp), nothing under TMPDIR, and it is removed on exit" \
+  || fail "scratch dir (hdr path=[$hp] decoy=[$(ls -A "$DECOY")] left=[$(ls -A "$XRD")])"
+# §26 (xreview #313 r1, 2) a whitespace-only completion is EMPTY: the gateway's falls through to Ollama, Ollama's is exit 3
+: > "$REC"
+OUT="$(env FAKE_GATEWAY=up FAKE_DAEMON=up FAKE_WS=gateway PATH="$BIN:$PATH" DREAMTEAM_CONFIG="$CFG_ON" DREAMTEAM_LOCAL_OVERLAY="$GW" XDG_RUNTIME_DIR="$XRD" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LM" "hi" </dev/null 2>/dev/null)"; RC=$?
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "MOCK COMPLETION" ] && grep -q '/v1/chat/completions' "$REC" && grep -q '/api/generate' "$REC"; } \
+  && pass "a whitespace-only gateway completion is empty → Ollama answers" || fail "whitespace gateway (rc=$RC out=[$OUT])"
+OUT="$(env FAKE_GATEWAY=down FAKE_DAEMON=up FAKE_WS=ollama PATH="$BIN:$PATH" DREAMTEAM_CONFIG="$CFG_ON" DREAMTEAM_LOCAL_OVERLAY="$GW" XDG_RUNTIME_DIR="$XRD" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LM" "hi" </dev/null 2>/dev/null)"; RC=$?
+{ [ "$RC" -eq 3 ] && [ -z "$OUT" ]; } && pass "a whitespace-only Ollama completion is empty → exit 3, nothing on stdout" || fail "whitespace ollama (rc=$RC out=[$OUT])"
+# §27 (xreview #313 r1, 3) the deadline is clamped: 0, empty, non-numeric, a digit-bearing word, and an overlay 0 are all the default (120), on BOTH curls
+for tv in 0 "" abc a5b; do
+  rungw "$CFG_ON" down up --timeout "$tv" "hi"
+  n=$(grep -c -- '--max-time 120 ' "$REC"); m=$(grep -c -- '--max-time 0 \|--max-time 5 \|--max-time  ' "$REC")
+  { [ "$OUT" = "MOCK COMPLETION" ] && [ "$n" -ge 2 ] && [ "$m" -eq 0 ]; } && pass "--timeout '$tv' → --max-time 120 on the gateway curl and the Ollama curl" || fail "timeout '$tv': rec: $(cat "$REC")"
+done
+: > "$REC"
+env FAKE_GATEWAY=down FAKE_DAEMON=up DREAMTEAM_LOCAL_TIMEOUT=0 PATH="$BIN:$PATH" DREAMTEAM_CONFIG="$CFG_ON" DREAMTEAM_LOCAL_OVERLAY="$GW" XDG_RUNTIME_DIR="$XRD" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$LM" "hi" </dev/null >/dev/null 2>&1
+[ "$(grep -c -- '--max-time 120 ' "$REC")" -ge 2 ] && ! grep -q -- '--max-time 0 ' "$REC" && pass "env DREAMTEAM_LOCAL_TIMEOUT=0 → 120" || fail "env timeout 0: $(cat "$REC")"
+T0="$TMP/t0.json"; printf '%s' '{"gateway":"http://gateway.example:4000","gatewayKeyFile":"'"$KEY"'","timeoutSec":0}' > "$T0"
+OVERLAY_FILE="$T0" rungw "$CFG_ON" down up "hi"
+[ "$(grep -c -- '--max-time 120 ' "$REC")" -ge 2 ] && ! grep -q -- '--max-time 0 ' "$REC" && pass "overlay timeoutSec 0 → 120" || fail "overlay timeout 0: $(cat "$REC")"
+rungw "$CFG_ON" down up --timeout 7 "hi"
+[ "$(grep -c -- '--max-time 7 ' "$REC")" -ge 2 ] && pass "a real --timeout (7) is used as given" || fail "timeout 7: $(cat "$REC")"
 # §24 a disabled lane never touches the gateway either
 OVERLAY_FILE="$GW" rungw "$CFG_OFF" up up "hi"
 { [ "$RC" -eq 3 ] && [ ! -s "$REC" ]; } && pass "disabled → the gateway is not called either (exit 3, curl untouched)" || fail "disabled with gateway (rc=$RC rec: $(cat "$REC"))"

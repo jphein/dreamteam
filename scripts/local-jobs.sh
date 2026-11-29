@@ -23,7 +23,15 @@ STATS=0; [ "${1:-}" = --stats ] && { STATS=1; shift; }
 JOB="${1:-}"; [ -n "$JOB" ] || { echo "usage: local-jobs.sh [--stats] digest-briefing <file> | digest-audit | commit-stub | triage <question>" >&2; exit 22; }
 shift
 HEADER="# DRAFT by the local lane (%s): not a judgement; oracle before commit (SKILL.md, verification law)"
-T=$(mktemp -d) || exit 3; trap 'rm -rf "$T"' EXIT
+# scratch (xreview #313 r1): the prompt and the answer live in a 0700 directory of our own under $XDG_RUNTIME_DIR (the
+# user's private tmpfs), never /tmp or /var/tmp (RAM on these hosts, world-readable by name); without a runtime dir,
+# under the user's cache. Removed in the EXIT trap.
+scratch_dir() {
+  local base="${XDG_RUNTIME_DIR:-}"
+  { [ -n "$base" ] && [ -d "$base" ] && [ -O "$base" ]; } || { base="${XDG_CACHE_HOME:-$HOME/.cache}/dreamteam/run"; mkdir -p -m 700 "$base" 2>/dev/null || return 1; }
+  mktemp -d "$base/dreamteam-lj.XXXXXX"
+}
+T=$(scratch_dir) || exit 3; trap 'rm -rf "$T"' EXIT
 
 ask() {  # ask <system> <prompt on stdin> → $T/out (the answer), $T/stats (the lane's JSON stats line: always asked for,
          # so the DRAFT header can name the model that served; printed as the job= line only under --stats); rc 3 when nothing came
