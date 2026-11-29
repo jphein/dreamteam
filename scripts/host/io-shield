@@ -374,10 +374,11 @@ def open_score(fd):
 
 
 def wr(sf, value):
-    data = (value + "\n").encode()
-    os.write(sf, data)
-    os.ftruncate(sf, len(data))                          # a regular file (a fixture) keeps no tail; procfs accepts it (measured on
-                                                         # serialhub 2026-11-28); a refusal is a failed write like any other, never swallowed
+    """ONE write and nothing after it: the kernel parses the token written to oom_score_adj and the file's content is
+    the task's value, so a plain write is the whole write. No truncate (xreview #291 r4: a failure after the score
+    had landed must not drop its record; there is no such failure now). A regular-file stand-in may keep a tail
+    after a shorter value: readers take the first line, as the kernel's one-line file is read anyway."""
+    os.write(sf, (value + "\n").encode())
 
 
 def place(fd):
@@ -402,7 +403,7 @@ def hold(pid, uid):
         if os.fstat(fd).st_uid != int(uid):
             os.close(fd)
             return None
-        return fd, starttime(fd), place(fd), rd(fd, "oom_score_adj").strip()
+        return fd, starttime(fd), place(fd), rd(fd, "oom_score_adj").split("\n", 1)[0].strip()      # the value is the first line
     except OSError as e:
         os.close(fd)
         if e.errno in GONE:

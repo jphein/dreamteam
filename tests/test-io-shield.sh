@@ -97,8 +97,10 @@ fp() {  # fp <pid> <cgroup path as in /proc> <score> [starttime]
   mkdir -p "$PR/$1"; echo "${3:-0}" > "$PR/$1/oom_score_adj"; echo "0::$2" > "$PR/$1/cgroup"
   echo "$1 (fix ture) S 1 $1 $1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${4:-5000$1} 0 0" > "$PR/$1/stat"
 }
-scores() { local p o=""; for p in "$@"; do o="$o$(cat "$PR/$p/oom_score_adj") "; done; printf '%s' "$o"; }
-sig() { local p; for p in "$@"; do printf '%s:%s:%s ' "$p" "$(cat "$PR/$p/oom_score_adj")" "$(stat -c '%y %i' "$PR/$p/oom_score_adj")"; done; }
+# a stand-in score file is read like the kernel's one-line file: its FIRST line is the value (the helper writes a plain
+# value with nothing after it, so a shorter value over a longer one leaves a tail on a regular file; procfs has none)
+scores() { local p o=""; for p in "$@"; do o="$o$(head -n 1 "$PR/$p/oom_score_adj") "; done; printf '%s' "$o"; }
+sig() { local p; for p in "$@"; do printf '%s:%s:%s ' "$p" "$(head -n 1 "$PR/$p/oom_score_adj")" "$(stat -c '%y %i' "$PR/$p/oom_score_adj")"; done; }
 # never to be written: a lane's, lookalike units, a login session with its own negative score, an unrelated
 # user-slice process with one, five system services running as the user with their units' own scores (familiar's
 # four and serialhub's octoprint), and two INSIDE the lead unit that already had one
@@ -200,7 +202,7 @@ for round in 1 2 3; do
   fixture; pids=()
   for v in apply apply off; do ( IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="$T/run" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$v" > /dev/null 2>&1 ) & pids+=($!); done
   rcs=""; for p in "${pids[@]}"; do wait "$p"; rcs="$rcs$? "; done      # each run's own exit status (xreview #291 r2 finding 7): the lock serialises them, so each is 0, never 75 or 1
-  orphan=0; for p in 900 901 902; do if [ "$(cat "$PR/$p/oom_score_adj")" = -500 ] && [ ! -e "$LG/$p" ]; then orphan=$((orphan + 1)); fi; done
+  orphan=0; for p in 900 901 902; do if [ "$(head -n 1 "$PR/$p/oom_score_adj")" = -500 ] && [ ! -e "$LG/$p" ]; then orphan=$((orphan + 1)); fi; done
   st="$(scores 900 901 902)"
   if [ "$rcs" = "0 0 0 " ] && [ "$orphan" -eq 0 ] && { [ "$st" = "0 200 0 " ] || [ "$st" = "-500 -500 -500 " ]; }; then pass "overlapping apply, apply and off (round $round): each exits 0, a serial end state ($st), and no score without its record"
   else fail "overlap round $round: exits '$rcs', scores '$st', $orphan score(s) without a record"; fi
@@ -569,8 +571,16 @@ damaged "a record followed by an extra newline" 'printf "start=5000900 unit=lead
 damaged "a unit record followed by an extra newline" 'printf "ours=20 prev=unset\n\n" > "$LG/unit.foreign.service"'
 damaged "a device record followed by an extra newline" 'printf "prev=none\n\n" > "$LG/dev.259_0"'
 ok "the three record shapes are matched whole (fullmatch), never up to a line end" '[ "$(grep -c "LINE.fullmatch(text)" "$SH")" -eq 3 ] && ! grep -q "LINE.match(text)" "$SH"'
-# note 3: a refused ftruncate is loud
-ok "a refused ftruncate after the write is a failed write like any other, not swallowed" 'grep -q "^    os.ftruncate(sf, len(data))" "$SH" && ! grep -B2 -A2 "os.ftruncate(sf, len(data))" "$SH" | grep -q "except OSError"'
+echo "── xreview #291 r4, finding 1 (round 5): nothing can fail after the score has landed ──"
+# oom_score_adj is a FIFO with a reader: a write lands and is read by the server (what the kernel would hold); any
+# operation on the descriptor after it (a truncate: EINVAL on a FIFO) would fail. The score must land, be recorded,
+# and be restored by off through the same kind of descriptor.
+fifo901() { local d="$PR/901"; rm -f "$d/oom_score_adj"; mkfifo "$d/oom_score_adj"; ( echo "$1" > "$d/oom_score_adj"; exec 4< "$d/oom_score_adj"; IFS= read -r v <&4; printf '%s' "$v" > "$T/$2"; exec 4<&- ) & SEQ=$!; }
+fixture; run_op on; rm -f "$T/landed" "$T/restored"; fifo901 200 landed; run_op apply; rc=$?; seqend
+ok "apply through a descriptor on which nothing but the write can succeed: the score LANDS (the reader got -500), the process is counted and its record KEPT (exit 0)" '[ "$rc" -eq 0 ] && [ "$(cat "$T/landed")" = "-500" ] && grep -qx "start=5000901 unit=lead-spire.scope score=-500 prev=200 uid=$ME" "$LG/901" && grep -q "3 process(es) scored -500 and recorded" "$T/out"'
+fifo901 -500 restored; run_op off; rc=$?; seqend
+ok "…and off restores it through the same kind of descriptor: the reader got 200, the record gone" '[ "$rc" -eq 0 ] && [ "$(cat "$T/restored")" = "200" ] && [ ! -e "$LG/901" ] && grep -q "3 of OUR recorded score(s)" "$T/out"'
+ok "the write is ONE write and nothing after it: no ftruncate in the helper; readers take the value's first line" '! grep -q "ftruncate" "$SH" && grep -q "rd(fd, \"oom_score_adj\").split(\"\\\\n\", 1)\[0\].strip()" "$SH" && [ "$(grep -c "oom_score_adj\").readline().strip()" "$AC")" -eq 3 ]'
 
 echo "── units ────────────────────────────────────────────────────────"
 DD="$ROOT/systemd/system/user@.service.d/20-delegate-io.conf"

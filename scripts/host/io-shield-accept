@@ -81,7 +81,7 @@ for pid in sorted((p for p in os.listdir(procroot) if p.isdigit()), key=int):
     try:
         if os.stat(d).st_uid != int(uid):
             continue
-        score = open(d + "/oom_score_adj").read().strip()
+        score = open(d + "/oom_score_adj").readline().strip()
         if not score.startswith("-"):
             continue
         stat = open(d + "/stat").read()
@@ -102,7 +102,7 @@ now_of() {  # now_of <pid> → "start score cgroup" of that pid now, or nothing
 d = sys.argv[1] + "/" + sys.argv[2]
 try:
     stat = open(d + "/stat").read()
-    print(stat[stat.rindex(")") + 2:].split()[19], open(d + "/oom_score_adj").read().strip(), open(d + "/cgroup").read().strip().split("\n")[-1].split("::", 1)[-1] or "/")
+    print(stat[stat.rindex(")") + 2:].split()[19], open(d + "/oom_score_adj").readline().strip(), open(d + "/cgroup").read().strip().split("\n")[-1].split("::", 1)[-1] or "/")
 except (OSError, ValueError, IndexError):
     pass' "$PROCROOT" "$1"
 }
@@ -168,7 +168,7 @@ for pid in names:
         stat = open(d + "/stat").read()
         cg = open(d + "/cgroup").read().strip().split("\n")[-1].split("::", 1)[-1]
         if (rec.get("start") == stat[stat.rindex(")") + 2:].split()[19] and rec.get("unit") == unit
-                and open(d + "/oom_score_adj").read().strip() == score and (cg == want or cg.startswith(want + "/"))):
+                and open(d + "/oom_score_adj").readline().strip() == score and (cg == want or cg.startswith(want + "/"))):
             n += 1
     except (OSError, ValueError, IndexError):
         continue
