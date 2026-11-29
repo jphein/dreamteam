@@ -580,6 +580,15 @@ fixture; run_op on; rm -f "$T/landed" "$T/restored"; fifo901 200 landed; run_op 
 ok "apply through a descriptor on which nothing but the write can succeed: the score LANDS (the reader got -500), the process is counted and its record KEPT (exit 0)" '[ "$rc" -eq 0 ] && [ "$(cat "$T/landed")" = "-500" ] && grep -qx "start=5000901 unit=lead-spire.scope score=-500 prev=200 uid=$ME" "$LG/901" && grep -q "3 process(es) scored -500 and recorded" "$T/out"'
 fifo901 -500 restored; run_op off; rc=$?; seqend
 ok "…and off restores it through the same kind of descriptor: the reader got 200, the record gone" '[ "$rc" -eq 0 ] && [ "$(cat "$T/restored")" = "200" ] && [ ! -e "$LG/901" ] && grep -q "3 of OUR recorded score(s)" "$T/out"'
+# a process that ENDS right after the write landed: the look AFTER the write fails, nothing counts, no record stays (the
+# vanish during the look BEFORE the write is seqvan above). Deterministic: the cgroup answer for the look before the
+# write is written only after a dangling symlink has replaced the FIFO, so the look after the write finds ENOENT
+# whatever the timing (the write itself goes to the regular stand-in file and is checked there).
+seqgone() { local d="$PR/901" f="$PR/901/cgroup"; rm -f "$f"; mkfifo "$f"; ( echo "0::$IN" > "$f"; exec 3> "$f"; rm -f "$f"; ln -s "$d/vanished" "$f"; echo "0::$IN" >&3; exec 3>&- ) & SEQ=$!; }
+fixture; run_op on; seqgone; run_op apply; rc=$?; seqend
+ok "apply: a process that ends right AFTER the write landed: the write reached it (-500 in its file), it is not counted, no record and nothing retired, the run goes on (2 scored, exit 0)" '[ "$rc" -eq 0 ] && [ "$(scores 901)" = "-500 " ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out"'
+fixture; run_op on; run_op apply; seqgone; run_op off; rc=$?; seqend
+ok "off: a process that ends right AFTER its old score landed (200 in its file): counted as ended at the write, record gone, exit 0" '[ "$rc" -eq 0 ] && [ "$(scores 901)" = "200 " ] && [ ! -e "$LG/901" ] && grep -q "3 of OUR recorded score(s), each still in its lead unit, put back to what they were (1 of them ended at the write" "$T/out"'
 ok "the write is ONE write and nothing after it: no ftruncate in the helper; readers take the value's first line" '! grep -q "ftruncate" "$SH" && grep -q "rd(fd, \"oom_score_adj\").split(\"\\\\n\", 1)\[0\].strip()" "$SH" && [ "$(grep -c "oom_score_adj\").readline().strip()" "$AC")" -eq 3 ]'
 
 echo "── units ────────────────────────────────────────────────────────"
