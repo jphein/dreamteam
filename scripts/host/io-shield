@@ -787,7 +787,7 @@ def changing():
         _, retired, _, _ = score_records(scores, False, wants, (uid, unit))
         scores = load_ledger()[0]
         scored, asfound, ret2 = score_unit(uid, unit, score, scores, wants[(uid, unit)])
-        print("oomprotect uid %s unit %s: %d process(es) scored %s and recorded; %d in the unit left as found (a negative score we did not write); %d of ours have LEFT the unit holding our score and were NOT written (status names them)" % (
+        print("oomprotect uid %s unit %s: %d process(es) scored %s and recorded; %d in the unit left as found (a negative score we did not write: inherited from a scored parent or set by someone else; not recorded, not undone); %d of ours have LEFT the unit holding our score and were NOT written (status names them)" % (
             uid, unit, scored, score, asfound, retired + ret2))
     sweep_left()
     return rc
