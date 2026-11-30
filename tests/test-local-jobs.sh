@@ -82,7 +82,7 @@ ip="$(cat "$IN.path" 2>/dev/null)"
   && pass "the prompt file the model read is under \$XDG_RUNTIME_DIR in a dreamteam-lj.* dir (0700 by mktemp); nothing under TMPDIR; the dir is gone on exit" \
   || fail "scratch (stdin path=[$ip] decoy=[$(ls -A "$DECOY")] left=[$(ls -A "$XRD")])"
 H2="$TMP/home2"; mkdir -p "$H2"
-OUT="$(env -u XDG_RUNTIME_DIR HOME="$H2" STUB_ARGS="$ARGS" STUB_IN="$IN" DREAMTEAM_LOCAL_MODEL_SH="$STUB" TMPDIR="$DECOY" CLAUDE_PLUGIN_ROOT="$ROOT" STUB_REPLY=d bash "$LJ" digest-briefing "$B" 2>/dev/null)"; RC=$?
+OUT="$(env -u XDG_RUNTIME_DIR -u XDG_CACHE_HOME HOME="$H2" STUB_ARGS="$ARGS" STUB_IN="$IN" DREAMTEAM_LOCAL_MODEL_SH="$STUB" TMPDIR="$DECOY" CLAUDE_PLUGIN_ROOT="$ROOT" STUB_REPLY=d bash "$LJ" digest-briefing "$B" 2>/dev/null)"; RC=$?
 ip="$(cat "$IN.path" 2>/dev/null)"
 { [ "$RC" -eq 0 ] && [[ "$ip" == "$H2/.cache/dreamteam/run/dreamteam-lj."*"/in" ]] && [ "$(stat -c %a "$H2/.cache/dreamteam/run")" = 700 ] && [ -z "$(ls -A "$DECOY")" ] && [ -z "$(ls -A "$H2/.cache/dreamteam/run")" ]; } \
   && pass "without a runtime dir: a 0700 dir under the user's cache, never TMPDIR; removed on exit" || fail "scratch fallback (path=[$ip] mode=[$(stat -c %a "$H2/.cache/dreamteam/run" 2>/dev/null)] decoy=[$(ls -A "$DECOY")])"
