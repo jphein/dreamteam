@@ -1228,6 +1228,18 @@ signals by **exit code** (unlike the hook scripts, which always exit 0):
 `exit 0` = completion/embedding on stdout · `exit 3` = lane unavailable (disabled, ollama
 down, model/API error) → **the caller MUST fall back to cloud** · `exit 1` = no prompt.
 
+**Backends (row 4159452b, 2026-11-29):** the forge **gateway** first (LiteLLM, OpenAI-compatible:
+`/v1/chat/completions` with a model *alias* such as `brief-summary`; the gateway's own chain picks the
+local box that serves it), raw Ollama as the fallback, exit 3 when neither answers. The gateway URL and
+the alias live in the private overlay (`~/.config/dreamteam/local.json`: `gateway`, `gatewayModel`);
+the key is a **0600 file** (`~/.config/dreamteam/gateway.key`) that the lead places on each host — never
+a value in config, env or argv, and a lane host has no vault to fetch it from. Embeddings go to the
+fleet's embedding server through `embedApi: openai` (`embedHost`, `embedKeyFile`). `--stats` gives the
+measured line per call. **The jobs** that belong here are in `scripts/local-jobs.sh`
+(`digest-briefing`, `digest-audit`, `commit-stub`, `triage`): a commit stub or a triage list starts
+with a `# DRAFT by the local lane …` header naming this law, a digest lands marked as a draft, and
+`triage` never names a file that was not in its input.
+
 **Verification law:** anything the local lane generates that will **land in a repo** goes
 through the **oracle** (Fable/Opus) before commit — treat local output as a draft, never as
 trusted. **Memory (#37):** a resident model is ~7-9 GB that mem-gate can't see (it counts
