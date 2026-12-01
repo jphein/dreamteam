@@ -259,14 +259,14 @@ g=$(sed -n 's/.*then KILL after \([0-9]*\) ms.*/\1/p' "$TMP/callout.log")
 allowed && one_line && [ -n "$g" ] && [ "$g" -le 1000 ] && [ "$t_hook" -le 2600 ] && pass "budget 2 s, a TERM-ignoring tmux: grace ${g} ms (at most what was left), the hook back in ${t_hook} ms" || fail "grace from the budget: g=${g:-none} hook=${t_hook}ms rc=$RC log=[$(cat "$TMP/callout.log")]"
 #      (B) the budget is SPENT before TERM: no grace at all, and no wait once the budget is gone. The budget is spent
 #          through the hook's CLOCK, not through real time (#309): a stand-in `date` answers the one form the hook
-#          reads its clock with (+%s%N) 3 s ahead once the stand-in tmux has answered (clock.jump), so the budget is
+#          reads its clock with (+%s%N) an hour ahead once the stand-in tmux has answered (clock.jump), so the budget is
 #          gone by the time the clean-up starts whatever the host's load. The old way, one slow `sleep` inside the
 #          clean-up's first 150 ms wait, failed whenever a loaded host used up those 150 ms before the hook slept:
 #          the budget was then NOT spent at TERM and the case read "KILL after 1000 ms". Any `sleep` the hook calls
 #          is still recorded (and slow): with the budget spent there must be none.
 REALDATE="$(command -v date)"
 mkdir -p "$TMP/slowsleep"; printf '#!/bin/sh\necho x >> "%s/sleep.calls"\nexec "%s" 2.5\n' "$TMP" "$REALSLEEP" > "$TMP/slowsleep/sleep"
-printf '#!/bin/sh\nif [ "$1" = "+%%s%%N" ] && [ -e "%s/clock.jump" ]; then echo $(( $("%s" +%%s%%N) + 3000000000 )); else exec "%s" "$@"; fi\n' "$TMP" "$REALDATE" "$REALDATE" > "$TMP/slowsleep/date"; chmod +x "$TMP/slowsleep/sleep" "$TMP/slowsleep/date"
+printf '#!/bin/sh\nif [ "$1" = "+%%s%%N" ] && [ -e "%s/clock.jump" ]; then echo $(( $("%s" +%%s%%N) + 3600000000000 )); else exec "%s" "$@"; fi\n' "$TMP" "$REALDATE" "$REALDATE" > "$TMP/slowsleep/date"; chmod +x "$TMP/slowsleep/sleep" "$TMP/slowsleep/date"
 reset; rm -f "$TMP/sleep.calls" "$TMP/ch.pid" "$TMP/clock.jump"; printf '#!/usr/bin/env bash\n(trap "" TERM; echo $BASHPID > "%s/ch.pid"; exec "%s" 20) &\n: > "%s/clock.jump"\necho example-lane\nwait\n' "$TMP" "$REALSLEEP" "$TMP" > "$TMP/bin/tmux"; list "$(row ffff0027 example-lane ordered $T0 null)"
 EXTRA_PATH="$TMP/slowsleep" ASK_WHO="" BUDGET=2 run
 g=$(sed -n 's/.*then KILL after \([0-9]*\) ms.*/\1/p' "$TMP/callout.log"); "$REALSLEEP" 0.3; ch=$(cat "$TMP/ch.pid" 2>/dev/null)
@@ -291,8 +291,26 @@ PROCV="$FP" ASK_WHO="" BUDGET=2 run
 [ "$RC" -eq 1 ] && one_line && grep -q 'tmux fallback overran its bound: 1 process(es) of its pid tree (root [0-9]*) signalled (TERM, then KILL after [0-9]* ms); STILL ALIVE: [0-9]' "$TMP/callout.log" && grep -q 'could not be cleaned up or checked' "$TMP/err" && pass "a process the table still shows after KILL: STILL ALIVE, exit 1, exactly one outcome line" || fail "still alive: rc=$RC log=[$(cat "$TMP/callout.log")] err=[$(head -c 120 "$TMP/err")]"
 #          …and on the same frozen table with the budget SPENT before TERM (the clock seam of (B)): nothing is waited
 #          for after KILL either. No sleep at all; with a wait that ignored the budget there would be one.
-reset; rm -f "$TMP/sleep.calls" "$TMP/clock.jump"; printf '#!/usr/bin/env bash\n(trap "" TERM; exec "%s" 20) &\n"%s" 0.1\n: > "%s/clock.jump"\necho example-lane\nwait\n' "$REALSLEEP" "$REALSLEEP" "$TMP" > "$TMP/bin/tmux"; list "$(row ffff002e example-lane ordered $T0 null)"
-EXTRA_PATH="$TMP/slowsleep" PROCV="$FP" ASK_WHO="" BUDGET=2 run
+#          The stand-in tmux answers (and jumps the clock) only once the MIRROR holds its child, itself and every
+#          ancestor up to the hook's own shell: the hook's first reading of the table proves itself by finding its own
+#          pid there, and with the clock jumped that reading comes at once, before a mirror pass may have copied it
+#          (a failed reading, "NOT CHECKED", in one full-suite run). The wait is on the mirror's state, not on a fixed
+#          time; the budget is 4 s so the hook waits up to 3 s for the answer.
+cat > "$TMP/bin/tmux" <<EOF
+#!/usr/bin/env bash
+(trap "" TERM; exec "$REALSLEEP" 20) & c=\$!
+n=0; until [ -e "$FP/\$c/stat" ] || [ "\$n" -ge 400 ]; do "$REALSLEEP" 0.02; n=\$((n+1)); done
+p=\$\$
+while [ "\${p:-0}" -gt 1 ] && [ "\$n" -lt 400 ]; do
+  if [ -e "$FP/\$p/stat" ]; then st=\$(cat "/proc/\$p/stat" 2>/dev/null) || break; st=\${st##*) }; set -- \$st; p=\$2
+  else "$REALSLEEP" 0.02; n=\$((n+1)); fi
+done
+: > "$TMP/clock.jump"
+echo example-lane
+wait
+EOF
+reset; rm -f "$TMP/sleep.calls" "$TMP/clock.jump"; list "$(row ffff002e example-lane ordered $T0 null)"
+EXTRA_PATH="$TMP/slowsleep" PROCV="$FP" ASK_WHO="" BUDGET=4 run
 one_line && [ -e "$TMP/clock.jump" ] && grep -q 'signalled (TERM, then KILL after 0 ms); STILL ALIVE: [0-9]' "$TMP/callout.log" && [ ! -s "$TMP/sleep.calls" ] && [ "$RC" -ne 0 ] && pass "budget spent and the table still showing the tree after KILL: no confirmation wait (no sleep at all), STILL ALIVE, a non-zero exit" || fail "spent budget on the frozen table: rc=$RC sleeps=$(grep -c x "$TMP/sleep.calls" 2>/dev/null) log=[$(cat "$TMP/callout.log")]"
 rm -f "$TMP/clock.jump"
 : > "$TMP/mirror.stop"; wait "$MIRROR" 2>/dev/null
