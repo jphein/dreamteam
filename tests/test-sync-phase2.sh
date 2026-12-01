@@ -196,6 +196,11 @@ export TRANSCRIPTS_SRC="$SRC" TRANSCRIPTS_MOUNT="$SHARE" TRANSCRIPTS_MOUNTPOINT_
 # the quiet period (a transcript changed in the last 120 s is left for the next pass) is off for the cases that
 # write a file and push it at once; it has its own cases in the ruling block
 export TRANSCRIPTS_QUIET_S=0
+# the free-space floor is off (0) for every case that is not about it: the fixture share lives under the suite's temp
+# dir, so with the shipped default (15 GB) the result depended on the HOST's temp filesystem (issue #311: familiar's
+# /tmp is a 512 MB tmpfs, seven unrelated cases failed there). The floor's own cases set it themselves, and the shipped
+# default is pinned below against a stub df, never against the host's real free space.
+export TRANSCRIPTS_MIN_FREE_GB=0
 ST="$XDG_STATE_HOME/dreamteam"
 echo old > "$SRC/projA/old.jsonl"; touch -d '2 hours ago' "$SRC/projA/old.jsonl"
 out=$(bash "$TP"); case "$out" in "CHECK transcripts-push fail · not initialised (run --init <dest> once) · "*) ok "before --init: fail, nothing sent" ;; *) bad "uninitialised: '$out'" ;; esac
@@ -336,6 +341,14 @@ rm -f "$H/huge.jsonl"
 echo after-low > "$H/low.jsonl"; out=$(TRANSCRIPTS_MIN_FREE_GB=999999 bash "$TP"); rc=$?
 [ "$rc" = 0 ] && [ ! -e "$HD/low.jsonl" ] && case "$out" in "CHECK transcripts-push warn · $DEST has "*" GB free, under 999999 GB: nothing sent this pass"*) true ;; *) false ;; esac && ok "under the free-space floor: NOTHING is sent, warn naming the free space" || bad "low space: rc=$rc '$out' $(ls "$HD")"
 out=$(TRANSCRIPTS_MIN_FREE_GB=0 bash "$TP"); [ -e "$HD/low.jsonl" ] && case "$out" in "CHECK transcripts-push ok · "*) true ;; *) false ;; esac && ok "above it the pass runs (ok)" || bad "space ok: '$out'"
+# the SHIPPED default floor (15 GB), with the suite's own setting removed and df answered by a stub: 14 GB free is
+# under it, 16 GB is not. This is the only place the default is read, and it reads no real filesystem (#311).
+mkdir -p "$TMP/df14" "$TMP/df16"
+printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "x 99999999 1 14680064 1%% /"\n' > "$TMP/df14/df"
+printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "x 99999999 1 16777216 1%% /"\n' > "$TMP/df16/df"; chmod +x "$TMP/df14/df" "$TMP/df16/df"
+echo d14 > "$H/def14.jsonl"; out=$(env -u TRANSCRIPTS_MIN_FREE_GB PATH="$TMP/df14:$PATH" bash "$TP")
+[ ! -e "$HD/def14.jsonl" ] && case "$out" in "CHECK transcripts-push warn · $DEST has 14 GB free, under 15 GB: nothing sent this pass"*) true ;; *) false ;; esac && ok "the shipped default floor is 15 GB: 14 GB free sends nothing (stub df)" || bad "default floor at 14 GB: '$out'"
+out=$(env -u TRANSCRIPTS_MIN_FREE_GB PATH="$TMP/df16:$PATH" bash "$TP"); [ -e "$HD/def14.jsonl" ] && case "$out" in "CHECK transcripts-push ok · "*) true ;; *) false ;; esac && ok "…and 16 GB free passes it" || bad "default floor at 16 GB: '$out'"
 mkdir -p "$TMP/nodf"; printf '#!/bin/sh\nexit 1\n' > "$TMP/nodf/df"; chmod +x "$TMP/nodf/df"; echo x > "$H/nodf.jsonl"
 out=$(PATH="$TMP/nodf:$PATH" bash "$TP"); [ ! -e "$HD/nodf.jsonl" ] && case "$out" in "CHECK transcripts-push warn · free space at $DEST unknown (df exit 1): nothing sent this pass"*) true ;; *) false ;; esac && ok "free space that cannot be measured: unknown, warn, nothing sent (never read as plenty)" || bad "no df: '$out'"
 printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "x 100 100 garbage 100%% /"\n' > "$TMP/nodf/df"
