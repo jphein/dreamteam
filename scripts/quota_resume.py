@@ -85,8 +85,13 @@ ERR = re.compile(r"● API Error: .*?(Server is temporarily limiting requests|al
 # A turn the proxy served from its local failover model: the mark is the first words of the block.
 FAILOVER = re.compile(r"^● ⚠ FAILOVER: local \S+ served this turn")
 FAILOVER_WAIT, FAILOVER_PER_HOUR = 120, 3
-# "resets in 42s" (older notices) or "Quota resets in 1h 55m" / "in 7m" (teamclaude since 2026-11)
-RESET = re.compile(r"resets in (?=\d)(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?")
+# A named reset past an hour (a weekly wall reads "2d 5h") holds the pane at most this long before the proxy is asked
+# again: a seat logged back in or a redeemed reset must not leave lanes held for days on an old notice (row 1a6f6b4e).
+# The once-per-sighting rule still bounds a wall no seat can clear for this model to one resume per hold.
+LONG_WAIT_CAP = 3600
+# "resets in 42s" (older notices) or "Quota resets in 1h 55m" / "in 7m" (teamclaude since 2026-11), and past a day
+# "in 2d 5h" / "in 3d" (teamclaude's formatWait on a weekly wall; row 1a6f6b4e)
+RESET = re.compile(r"resets in (?=\d)(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?")
 # A working agent shows a spinner line like "✢ Wibbling… (3m 49s · ↓ 17.0k tokens)" or "esc to interrupt".
 WORKING = re.compile(r"esc to interrupt|↓ [\d.]+k? tokens|^[✢✻✶✳✽]\s\S+…\s*\(")
 SGR = re.compile(r"\x1b\[[0-9;]*m")
@@ -309,12 +314,13 @@ def proxy_serves():
 
 
 def reset_wait(text):
-    """Seconds the notice says to wait: 'resets in 42s' or teamclaude's 'Quota resets in 1h 55m'; None if it names none."""
+    """Seconds the notice says to wait: 'resets in 42s', teamclaude's 'Quota resets in 1h 55m' or, past a day,
+    'Quota resets in 2d 5h'; None if it names none."""
     m = RESET.search(text)
     if not m or not any(m.groups()):
         return None
-    h, mi, s = (int(x) if x else 0 for x in m.groups())
-    return h * 3600 + mi * 60 + s
+    d, h, mi, s = (int(x) if x else 0 for x in m.groups())
+    return d * 86400 + h * 3600 + mi * 60 + s
 
 def look(raw):
     """What one capture of a pane shows. None when it is not a Claude Code pane at a prompt; else a dict:
@@ -413,8 +419,9 @@ for pid, cmd, raw in all_panes:
         continue
     collapsed = v["collapsed"]
     wait = None if failover else reset_wait(collapsed)
-    # a quota notice names its own reset, and gets 30 s of grace on top; a failover turn names none: 120 s, exactly
-    due = (FAILOVER_WAIT if failover else (300 if wait is None else wait) + 30)
+    # a quota notice names its own reset, and gets 30 s of grace on top, held at most LONG_WAIT_CAP before the proxy
+    # is asked; a failover turn names none: 120 s, exactly
+    due = (FAILOVER_WAIT if failover else min(300 if wait is None else wait, LONG_WAIT_CAP) + 30)
     # THE TURN, not its text and not the screen: the pane, the stall block, and the id of the transcript's last
     # assistant record. Without a transcript (mark ""), the block alone, and time decides below.
     mark = turn_mark(pid)
@@ -431,7 +438,8 @@ for pid, cmd, raw in all_panes:
     if failover and not mark:
         unmarked.add(name)
     if DRY:
-        print(f"match {pid} ({cmd}): wait={due - (0 if failover else 30)}s done={done} due_in={int(first + due - now)}s serves={proxy_serves()}")
+        named = FAILOVER_WAIT if failover else (300 if wait is None else wait)
+        print(f"match {pid} ({cmd}): wait={named}s hold={due - (0 if failover else 30)}s done={done} due_in={int(first + due - now)}s serves={proxy_serves()}")
         continue
     if done:
         walled.append((name, kind + "resumed once already, still on the same turn"))

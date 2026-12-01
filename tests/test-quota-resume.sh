@@ -40,6 +40,15 @@ t "no live_seats: an active seat with room serves" grep -q 'serves=True' <<<"$(r
 
 pane 'resets in 42s'
 t "the older 'resets in 42s' still reads 42 s" grep -q 'wait=42s' <<<"$(run)"
+# a weekly wall: teamclaude's formatWait names a wait over a day as "Nd Mh" or "Nd" (row 1a6f6b4e)
+pane 'Quota resets in 2d 5h.'
+out=$(run)
+t "'Quota resets in 2d 5h' is 190800 s" grep -q 'wait=190800s' <<<"$out"
+t "a multi-day reset holds the pane 1 h, then asks the proxy again" grep -q 'hold=3600s' <<<"$out"
+pane 'Quota resets in 3d.'
+t "'Quota resets in 3d' is 259200 s" grep -q 'wait=259200s' <<<"$(run)"
+pane 'Quota resets in 7m.'
+t "a reset under the cap holds exactly its own wait" grep -q 'hold=420s' <<<"$(run)"
 pane 'Try again later.'
 t "a notice naming no reset waits the 300 s default" grep -q 'wait=300s' <<<"$(run)"
 

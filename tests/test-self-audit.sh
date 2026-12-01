@@ -53,6 +53,22 @@ R=$(mkroot red "$BODY"); audit "$R"; L=$(line "$R")
 [[ "$L" == *"fix test-standards.sh, owner Sen" ]] && ok "red: next names the suite to fix" || bad "red: next: '$L'"
 grep -q "FAIL: wrong message: NOT inside tmux" "$R/out" && ok "red: the failing suite's FAIL line survives 80 later lines" || bad "red: FAIL line cut from the report"
 [ "$(cat "$R/rc")" = 0 ] && ok "red: still exit 0 (a report, not a gate)" || bad "red: rc $(cat "$R/rc")"
+# 2b. the digest (row 4159452b): on a red run, scripts/local-jobs.sh digest-audit gets the suite output on stdin and its
+#     answer is printed under "--- digest (local lane, draft) ---"; the CHECK line is byte-identical with and without it;
+#     on a green run the lane is never asked. local-jobs.sh is a stub through DREAMTEAM_LOCAL_JOBS.
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$*" > "$JOBS_ARGS"; cat > "$JOBS_IN"' '[ "${FAKE_DIGEST:-}" = none ] && exit 3' 'echo "One suite failed: test-standards.sh on a tmux message."' > "$TMP/bin/local-jobs.sh"; chmod +x "$TMP/bin/local-jobs.sh"
+L0=$(line "$R")
+R2=$(mkroot reddigest "$BODY"); JOBS_ARGS="$R2/jobs.args" JOBS_IN="$R2/jobs.in" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" audit "$R2"
+grep -q '^--- digest (local lane, draft) ---$' "$R2/out" && grep -q 'One suite failed: test-standards.sh on a tmux message.' "$R2/out" \
+  && [ "$(cat "$R2/jobs.args")" = "digest-audit" ] && grep -q "FAIL: wrong message: NOT inside tmux" "$R2/jobs.in" \
+  && ok "red + digest: the suite output reaches local-jobs.sh digest-audit; its answer is printed under the digest heading" \
+  || bad "red digest: args=[$(cat "$R2/jobs.args" 2>/dev/null)] out=$(grep -n digest "$R2/out" | head -2 | tr '\n' '|')"
+[ "$(line "$R2" | sed 's/(run [^)]*)//')" = "$(printf '%s' "$L0" | sed 's/(run [^)]*)//')" ] && ok "red + digest: the CHECK line is the same as without the digest (a digest never changes a measured line)" || bad "red digest line: '$(line "$R2")' vs '$L0'"
+R3=$(mkroot reddigestnone "$BODY"); JOBS_ARGS="$R3/jobs.args" JOBS_IN="$R3/jobs.in" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_DIGEST=none audit "$R3"
+! grep -q 'digest (local lane' "$R3/out" && grep -q "FAIL: wrong message: NOT inside tmux" "$R3/out" && [ "$(cat "$R3/rc")" = 0 ] \
+  && ok "red, lane unavailable: no digest heading, the report complete, exit 0" || bad "red no digest: $(grep -c digest "$R3/out") headings, rc $(cat "$R3/rc")"
+R4=$(mkroot greendigest "$GREEN"); JOBS_ARGS="$R4/jobs.args" JOBS_IN="$R4/jobs.in" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" audit "$R4"
+[ ! -e "$R4/jobs.args" ] && ! grep -q 'digest' "$R4/out" && ok "green: the lane is never asked (no digest of nothing)" || bad "green asked the lane: $(cat "$R4/jobs.args" 2>/dev/null)"
 
 # 3. unreadable summaries are fail, never ok: missing run.sh, no summary, success string NOT on the last line,
 #    inconsistent counts, zero suites, a pass summary with a non-zero exit

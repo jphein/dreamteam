@@ -667,6 +667,23 @@ what they ran>"` — the note is required, because the thing standing in for CI 
 a human and the record should say which one. It excuses the *absence* of checks,
 never a failing one.
 
+**A repo whose Actions are blocked marks its local gate on the head sha** (the
+failed-payment block on the private jphein repos, row 9e50f61f, Sat 2026-11-28:
+"we can do our own CI"). From the merge step, after the suite has run on the lane
+host and its rc is captured (never through a pipe):
+
+```
+bash ~/Projects/dreamteam/scripts/local-gate-status.sh <owner/repo> <head sha> success \
+  "<suite> (<passed>/<total>, ionice on <host>)" 0 <pr url>
+```
+
+posts a `local-gate` commit status on that sha (`failure` with the rc when it was
+red); the merge compares the sha with `git ls-remote` and goes by it, and the
+merged-by comment cites the status id. A status is per sha, so a push after the
+mark leaves the new head unmarked, as it should. The first real marks: ubox0 PRs
+192 to 196, 2026-11-28 (ids 60117161628, 60119807523, 60120982592, 60121426784,
+60121555890). `tests/test-local-gate-status.sh` is its gate (a recording gh stub).
+
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs
 manifest) resolves only while the branch ref survives. Deleting it is what
@@ -1249,6 +1266,18 @@ signals by **exit code** (unlike the hook scripts, which always exit 0):
 
 `exit 0` = completion/embedding on stdout · `exit 3` = lane unavailable (disabled, ollama
 down, model/API error) → **the caller MUST fall back to cloud** · `exit 1` = no prompt.
+
+**Backends (row 4159452b, 2026-11-29):** the forge **gateway** first (LiteLLM, OpenAI-compatible:
+`/v1/chat/completions` with a model *alias* such as `brief-summary`; the gateway's own chain picks the
+local box that serves it), raw Ollama as the fallback, exit 3 when neither answers. The gateway URL and
+the alias live in the private overlay (`~/.config/dreamteam/local.json`: `gateway`, `gatewayModel`);
+the key is a **0600 file** (`~/.config/dreamteam/gateway.key`) that the lead places on each host — never
+a value in config, env or argv, and a lane host has no vault to fetch it from. Embeddings go to the
+fleet's embedding server through `embedApi: openai` (`embedHost`, `embedKeyFile`). `--stats` gives the
+measured line per call. **The jobs** that belong here are in `scripts/local-jobs.sh`
+(`digest-briefing`, `digest-audit`, `commit-stub`, `triage`): a commit stub or a triage list starts
+with a `# DRAFT by the local lane …` header naming this law, a digest lands marked as a draft, and
+`triage` never names a file that was not in its input.
 
 **Verification law:** anything the local lane generates that will **land in a repo** goes
 through the **oracle** (Fable/Opus) before commit — treat local output as a draft, never as
