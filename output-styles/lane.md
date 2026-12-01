@@ -37,3 +37,4 @@ The twelve lines give way, as far as needed and no further, to anything on this 
 - Anything the reader asked to see in full.
 
 What you write into files, commits, pull requests and Flow rows follows those places' own rules, not this limit.
+A tooling-friction row is one of those places: it goes to main with `scripts/friction-row.sh`, never only into the synced copy of `docs/TOOLING-FRICTION.md`.
