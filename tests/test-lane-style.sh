@@ -262,7 +262,16 @@ ok "…with the shipped config itself NOBODY is styled (a lane, the lead, an own
 ok "the opt-in pieces of round 1 are gone (no per-directory script, no settings file to pass by hand)" '[ ! -e "$ROOT/scripts/lane-style.sh" ] && [ ! -e "$ROOT/config/lane.settings.json" ]'
 ok "the hook's own header says what it is: context injection at each event, not an outputStyle setting" 'grep -q "this is context INJECTION, repeated at each start, resume, clear and compaction" "$HOOK" && grep -q "not an .outputStyle. setting" "$HOOK"'
 if git -C "$ROOT" rev-parse --git-dir > /dev/null 2>&1; then
-  ok "the hook is committed executable" '[ "$(git -C "$ROOT" ls-files -s -- scripts/lane-style-hook.sh | cut -c1-6)" = 100755 ]'
+  # git can say what mode was committed only where its index entry IS this file: a Syncthing'd tree carries files
+  # newer than its host's .git, which never syncs (katana's audit 2026-11-29 ran with .git at 36da533 of 11-18, where
+  # the hook was not tracked yet). There the mode is unknowable from this host and the case says so; the content
+  # comparison ignores the mode, so a hook committed 100644 with the same bytes is still measured, and red.
+  e=$(git -C "$ROOT" ls-files -s -- scripts/lane-style-hook.sh); b=$(git -C "$ROOT" hash-object -- scripts/lane-style-hook.sh 2>/dev/null)
+  if [ -n "$e" ] && [ "$(cut -d' ' -f2 <<<"$e")" = "$b" ]; then
+    ok "the hook is committed executable" '[ "$(cut -c1-6 <<<"$e")" = 100755 ]'
+  else
+    echo "SKIP: the hook's committed mode: this tree's .git does not hold the hook's content (a .git that lags a synced tree)"
+  fi
 fi
 
 echo

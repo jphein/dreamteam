@@ -474,8 +474,19 @@ grep -q '^CHECK lead-liveness ok · relaunched 11111111 in lwtest:0.0 .* from le
 # 12. the unit can never again be stopped by a lost exec bit: ExecStart goes through bash, and git records 100755
 grep -q '^ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lead-watchdog.sh$' "$here/systemd/dreamteam-lead-watchdog.service" && ok "the unit starts the script through bash" || bad "unit ExecStart: $(grep ExecStart "$here/systemd/dreamteam-lead-watchdog.service")"
 if git -C "$here" rev-parse --git-dir >/dev/null 2>&1; then
-  m=$(git -C "$here" ls-files -s -- scripts/lead-watchdog.sh scripts/lead-session-write.sh scripts/lead-launch.sh | awk '{print $1, $4}' | tr '\n' '|')
-  [ "$m" = "100755 scripts/lead-launch.sh|100755 scripts/lead-session-write.sh|100755 scripts/lead-watchdog.sh|" ] && ok "exactly these three scripts, each committed executable (100755)" || bad "git modes: $m"
+  # git can say what mode was committed only where its index entry IS the file here: a Syncthing'd tree carries files
+  # newer than its host's .git, which never syncs (katana's audit 2026-11-29 ran with .git at 36da533 of 11-18, which
+  # held lead-watchdog.sh as 100644 and neither of the other two). The comparison is of content, never mode, so a
+  # script committed 100644 with these bytes is still measured, and red.
+  lag=""; for f in scripts/lead-launch.sh scripts/lead-session-write.sh scripts/lead-watchdog.sh; do
+    [ "$(git -C "$here" ls-files -s -- "$f" | cut -d' ' -f2)" = "$(git -C "$here" hash-object -- "$f" 2>/dev/null)" ] || lag="$lag $f"
+  done
+  if [ -n "$lag" ]; then
+    ok "git modes: skipped (this tree's .git does not hold the content of:$lag; a .git that lags a synced tree)"
+  else
+    m=$(git -C "$here" ls-files -s -- scripts/lead-watchdog.sh scripts/lead-session-write.sh scripts/lead-launch.sh | awk '{print $1, $4}' | tr '\n' '|')
+    [ "$m" = "100755 scripts/lead-launch.sh|100755 scripts/lead-session-write.sh|100755 scripts/lead-watchdog.sh|" ] && ok "exactly these three scripts, each committed executable (100755)" || bad "git modes: $m"
+  fi
 else
   ok "git modes: skipped (not a git checkout)"
 fi
