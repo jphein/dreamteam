@@ -6,6 +6,14 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'tmux -S "$T/lanes.sock" kill-server 2>/dev/null; rm -rf -- "$T"' EXIT
+# The script runs from a private copy (QR), so "nothing was written beside the script" is measured where ONLY this suite
+# could write. The repo's scripts/ holds the LIVE instance's state and log on a host that runs it (state defaults beside
+# the script, and those files sync to every host), and the old way of telling them apart, `git diff --quiet -- scripts`,
+# read the host's .git: on a host whose .git lags its Syncthing'd tree (katana, audit 2026-11-29: .git still at 36da533
+# of 11-18) every script committed since read as modified, and the case went red with nothing written.
+mkdir -p "$T/qr/scripts/lib" && cp "$ROOT/scripts/quota_resume.py" "$T/qr/scripts/" && cp "$ROOT/scripts/lib/check-line.sh" "$T/qr/scripts/lib/" \
+  || { echo "FAIL: cannot make the private copy of quota_resume.py"; exit 1; }
+QR="$T/qr/scripts/quota_resume.py"
 fail=0
 t() { local name="$1"; shift; if "$@"; then echo "PASS: $name"; else echo "FAIL: $name"; fail=1; fi; }
 
@@ -17,7 +25,7 @@ seat() {  # name status five week
     "$1" "$2" "$([ "$3" = null ] && echo null || echo "{\"utilization\":$3,\"remaining\":$(awk -v x="$3" 'BEGIN{print 1-x}')}")" "$4" "$(awk -v x="$4" 'BEGIN{print 1-x}')"
 }
 quota() { printf '{"aggregate":{"fiveHour":{"remaining":0.67}},%s"accounts":[%s]}' "$1" "$2" > "$T/q.json"; }
-run() { QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$ROOT/scripts/quota_resume.py" --dry-run --fixture "$T/pane" 2>&1; }
+run() { QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$QR" --dry-run --fixture "$T/pane" 2>&1; }
 
 pane 'Quota resets in 1h 55m.'
 # the 2026-11-21 shape: five week-spent seats with empty 5h windows (raw 5h 67% left), the two week-room seats
@@ -64,7 +72,7 @@ mk() {  # mk <name> <reset text> <box line> [extra line before the box]
 live() {  # live <fixture names…>   (env H = host name, default familiar)
   local fx=(); for f in "$@"; do fx+=("$T/$f"); done
   QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST="${H:-familiar}" \
-    python3 -I "$ROOT/scripts/quota_resume.py" --fixture "${fx[@]}" > "$T/out" 2>&1
+    python3 -I "$QR" --fixture "${fx[@]}" > "$T/out" 2>&1
 }
 line() { cat "$C/${1:-quota-resume}.line" 2>/dev/null; }
 seed() {  # make every wall in the state file 2 hours old, so its reset has passed
@@ -114,7 +122,7 @@ fresh_state; live busydialog
 t "…also with a dialog open: still walled and named for the marker" grep -q '1 walled: busydialog (a working marker is on screen above the input box' <<<"$(line)"
 for i in 1 2 3 4 5 6 7 8 9 10; do mk "fx-lane$i" 'Quota resets in 5m.' '❯ '; done
 fresh_state; live fx-lane1 fx-lane2 fx-lane3 fx-lane4 fx-lane5 fx-lane6 fx-lane7 fx-lane8 fx-lane9 fx-lane10
-t "nothing was written beside the script (state and log go to the state dir)" bash -c '[ -z "$(ls "$1"/scripts/quota_resume_state.* "$1"/scripts/quota_resume.*.log 2>/dev/null)" ] || git -C "$1" diff --quiet -- scripts' _ "$ROOT"
+t "nothing was written beside the script (state and log go to the state dir)" bash -c '[ -z "$(ls "$1"/quota_resume_state.* "$1"/quota_resume.*.log 2>/dev/null)" ]' _ "$(dirname "$QR")"
 
 # the REAL path, against a stub tmux: the line names the SESSION, the keys go to the PANE
 mkdir -p "$T/bin"; mk realpane 'Quota resets in 5m.' '❯ '
@@ -129,7 +137,7 @@ case "\$*" in
 esac
 EOF
 chmod +x "$T/bin/tmux"
-real() { PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub python3 -I "$ROOT/scripts/quota_resume.py" > "$T/out" 2>&1; }
+real() { PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub python3 -I "$QR" > "$T/out" 2>&1; }
 fresh_state; : > "$T/tmux.log"; real
 t "real path, first sighting: nothing typed, the SESSION named" bash -c 'grep -q "2 panes read, 1 walled: morpheus-topology (waits" <<<"$1" && ! grep -q "send-keys" "$2"' _ "$(line quota-resume-serialhub)" "$T/tmux.log"
 seed; real
@@ -193,7 +201,7 @@ esac
 EOF
 chmod +x "$T/bin/tmux"
 mkdir -p "$T/noclaude"
-real() { PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="${PROCFIX:-$T/noclaude}" python3 -I "$ROOT/scripts/quota_resume.py" > "$T/out" 2>&1; }
+real() { PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="${PROCFIX:-$T/noclaude}" python3 -I "$QR" > "$T/out" 2>&1; }
 age() {  # make every recorded stall <seconds> old
   python3 -I -c 'import json, sys, time, glob
 for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
@@ -421,7 +429,7 @@ t "every tmux call names the socket: the default one of this user, with no setti
 t "…and QUOTA_RESUME_TMUX_SOCKET when set, in every call" bash -c '[ "$(sort -u "$1")" = /run/user/77/lanes.sock ]' _ "$T/sock.log"
 echo "no server running on /run/user/77/lanes.sock" > "$T/tmux-mode"; fresh_state; QUOTA_RESUME_TMUX_SOCKET=/run/user/77/lanes.sock PROCFIX="$T/withclaude" real; rm -f "$T/tmux-mode"
 t "the wrong-socket warning NAMES the socket it looked at" grep -q 'warn · no tmux server for this user at /run/user/77/lanes.sock, yet claude processes run here' <<<"$(L)"
-out=$(PATH="$T/bin:$PATH" QUOTA_RESUME_TMUX_SOCKET=/run/user/77/lanes.sock QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$ROOT/scripts/quota_resume.py" --dry-run 2>&1)
+out=$(PATH="$T/bin:$PATH" QUOTA_RESUME_TMUX_SOCKET=/run/user/77/lanes.sock QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$QR" --dry-run 2>&1)
 t "a dry run ends by saying how many panes it read and through which socket" grep -qx 'dry-run: 2 panes read via /run/user/77/lanes.sock' <<<"$out"
 
 # the installer: finds the lanes' socket, proves the user manager reaches it, and only then enables
@@ -489,7 +497,7 @@ if systemd-run --user --wait --pipe --quiet --collect true 2>/dev/null && comman
   RS="$T/rstate"; RC="$T/rchecks"; mkdir -p "$RS" "$RC"; mk wallfx 'Quota resets in 5m.' '❯ '
   env -u TMUX tmux -S "$T/lanes.sock" new-session -d -s fx-sock -x 170 -y 30 "cat '$T/wallfx'; sleep 90" 2>/dev/null; sleep 0.8
   mgr() { systemd-run --user --wait --pipe --quiet --collect -E QUOTA_RESUME_TMUX_SOCKET="$1" -E QUOTA_RESUME_QUOTA_FILE="$T/q.json" -E QUOTA_RESUME_STATE_DIR="$RS" \
-            -E DREAMTEAM_CHECKS_DIR="$RC" -E DREAMTEAM_CHECK_HOST=fxhost -E QUOTA_RESUME_PROC="$T/noclaude" /usr/bin/python3 -I "$ROOT/scripts/quota_resume.py" "${@:2}" 2>&1; }
+            -E DREAMTEAM_CHECKS_DIR="$RC" -E DREAMTEAM_CHECK_HOST=fxhost -E QUOTA_RESUME_PROC="$T/noclaude" /usr/bin/python3 -I "$QR" "${@:2}" 2>&1; }
   out=$(mgr "$T/lanes.sock" --dry-run)
   if grep -qx "dry-run: 1 panes read via $T/lanes.sock" <<<"$out"; then
     echo "PASS: REAL: started by the user manager, the script reads the one pane of the server on the private socket"
