@@ -33,13 +33,14 @@ ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/lib/check-line.sh"
 
-LIST=0
+LIST=0; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS   # set by the argument only, never inherited
 case "${1:-}" in
   "") ;;
   --list) LIST=1 ;;
-  *) echo "usage: sync-conflicts-check.sh [--list]" >&2; exit 22 ;;
+  --json) CHECK_LINE_JSON=1 ;;                        # one JSON object on stdout in place of the line (check-line.sh)
+  *) echo "usage: sync-conflicts-check.sh [--list | --json]" >&2; exit 22 ;;
 esac
-[ "$#" -le 1 ] || { echo "usage: sync-conflicts-check.sh [--list]" >&2; exit 22; }
+[ "$#" -le 1 ] || { echo "usage: sync-conflicts-check.sh [--list | --json]" >&2; exit 22; }
 
 umask 077
 NAME="$(check_name sync-conflicts)"
@@ -137,6 +138,7 @@ else
   status=warn; fact="$total conflict copies ($parts), $age$skipnote"; next="list: ${listf/#$HOME/\~}"
 fi
 
+CHECK_LINE_ITEMS=$listf                              # this run's list: [path] per row
 check_line "$NAME" "$status" "$fact" "$next"; rc=$?
 [ "$LIST" = 1 ] && cat -- "$listf"
 

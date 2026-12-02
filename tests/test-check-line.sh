@@ -93,6 +93,43 @@ for t in demo-check.line.tmp .demo-check.line.tmp; do ln -s "$TMP/sentinel2" "$T
 check_line demo-check ok f n >/dev/null
 [ "$(cat "$TMP/sentinel2")" = SENTINEL ] && ok "predictable temp names not used" || bad "predictable temp followed"
 
+# 6. JSON (dreamteam#199): CHECK_LINE_JSON=1 gives ONE object in place of the text line; the .line file is the same text
+rm -rf "$TMP/checks"; printf 'ahead\t/p/one\t3\t100\nno-remote\t/p/t w o\t1\t200\n' > "$TMP/items.tsv"
+want=$(check_line demo-check warn "2 things" "list: x")
+out=$(CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$TMP/items.tsv" check_line demo-check warn "2 things" "list: x"); rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | wc -l)" = 1 ] && printf '%s' "$out" | jq -e --arg l "$want" \
+  '.check == "demo-check" and .status == "warn" and .fact == "2 things" and .next == "list: x" and .line == $l and .published == true
+   and .items == [["ahead","/p/one","3","100"],["no-remote","/p/t w o","1","200"]] and (keys | length) == 7' >/dev/null \
+  && ok "json: one object with the line's parts, the rows as arrays, published true" || bad "json object: rc=$rc '$out'"
+[ "$(cat "$TMP/checks/demo-check.line")" = "$want" ] && ok "json: the published file is the same text line" || bad "json: published file differs"
+case "$out" in CHECK*) bad "json: the text line was printed" ;; *) ok "json: the text line is not printed" ;; esac
+out=$(CHECK_LINE_JSON=1 check_line demo-check ok f n)
+printf '%s' "$out" | jq -e '.items == [] and .published == true' >/dev/null && ok "json: no items file is an empty list" || bad "json no items: '$out'"
+ln -s "$TMP/items.tsv" "$TMP/items.link"
+for it in "$TMP/absent.tsv" "$TMP/items.link" "$TMP"; do
+  out=$(CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$it" check_line demo-check ok f n)
+  printf '%s' "$out" | jq -e '.items == []' >/dev/null && ok "json: items from ${it##*/} (absent, symlink or directory) are an empty list" || bad "json items $it: '$out'"
+done
+out=$(CHECK_LINE_JSON=1 check_line demo-check ok $'say "hi" \\ a·b\nnext' 'n "q"'); printf '%s' "$out" | jq -e '.fact == "say \"hi\" \\ a,b next" and .next == "n \"q\""' >/dev/null \
+  && ok "json: quotes and backslashes survive; the fact is the sanitized one" || bad "json escaping: '$out'"
+out=$(CHECK_LINE_JSON=1 check_line demo-check maybe x y); printf '%s' "$out" | jq -e '.status == "fail"' >/dev/null && ok "json: an unknown status is fail" || bad "json status: '$out'"
+#    not published: the object says so (a refused name; a directory at the destination)
+out=$(CHECK_LINE_JSON=1 check_line "Bad Name" ok f n 2>/dev/null); rc=$?
+[ "$rc" = 1 ] && printf '%s' "$out" | jq -e '.published == false' >/dev/null && ok "json: a refused name: rc 1, published false" || bad "json refused name: rc=$rc '$out'"
+rm -rf "$TMP/checks"; mkdir -p "$TMP/checks/demo-check.line"
+out=$(CHECK_LINE_JSON=1 check_line demo-check ok f n 2>/dev/null); rc=$?
+[ "$rc" = 1 ] && printf '%s' "$out" | jq -e '.published == false' >/dev/null && ok "json: a line that could not be published: rc 1, published false" || bad "json unpublished: rc=$rc '$out'"
+#    no jq, or a jq that fails: nothing printed, nothing published, rc 1
+rm -rf "$TMP/checks" "$TMP/nojq"; mkdir -p "$TMP/nojq"
+out=$(PATH="$TMP/nojq" CHECK_LINE_JSON=1 check_line demo-check ok f n 2>"$TMP/err"); rc=$?
+[ "$rc" = 1 ] && [ -z "$out" ] && [ ! -e "$TMP/checks/demo-check.line" ] && grep -q "could not be built" "$TMP/err" \
+  && ok "json without jq: rc 1, nothing printed, nothing published, a reason on stderr" || bad "json no jq: rc=$rc out='$out'"
+printf '#!/bin/sh\necho "{broken"\nexit 0\n' > "$TMP/nojq/jq"; chmod +x "$TMP/nojq/jq"
+out=$(PATH="$TMP/nojq" CHECK_LINE_JSON=1 check_line demo-check ok f n 2>/dev/null); rc=$?
+[ "$rc" = 1 ] && [ -z "$out" ] && [ ! -e "$TMP/checks/demo-check.line" ] && ok "json with a jq that prints no object: rc 1, nothing printed, nothing published" || bad "json broken jq: rc=$rc out='$out'"
+#    off by default, and "0" is off
+out=$(CHECK_LINE_JSON=0 CHECK_LINE_ITEMS="$TMP/items.tsv" check_line demo-check ok f n); [ "$out" = "CHECK demo-check ok · f · n" ] && ok "json off: the text line" || bad "json off: '$out'"
+
 echo "─────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
 [ "$FAIL" -eq 0 ]

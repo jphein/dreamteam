@@ -40,10 +40,14 @@ ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 NAME="$(check_name interface-issues)"
 OWNER="weekly, owner Sen"
-DONE=0; W=""
+DONE=0; W=""; SAID=0; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS   # JSON only by the argument, never inherited
 finish() {   # the one publisher of last resort: any exit before a judged line publishes a fail line
   local rc=$?
-  if [ "$DONE" = 0 ]; then check_line "$NAME" fail "${WHY:-the check ended before its line (exit $rc)}" "$OWNER" >/dev/null || rc=1; fi
+  if [ "$DONE" = 0 ]; then   # silent on stdout as a line; with --json the fail OBJECT is the answer (no rows), unless
+    # the judged line already answered with its own object (published false): one object per run
+    if [ "${CHECK_LINE_JSON:-0}" = 1 ] && [ "$SAID" = 0 ]; then check_line "$NAME" fail "${WHY:-the check ended before its line (exit $rc)}" "$OWNER" || rc=1
+    else check_line "$NAME" fail "${WHY:-the check ended before its line (exit $rc)}" "$OWNER" >/dev/null || rc=1; fi
+  fi
   [ -n "$W" ] && rm -rf -- "$W"
   exit "$rc"
 }
@@ -52,11 +56,12 @@ trap 'WHY="stopped by a signal (the unit timed out or was stopped)"; exit 143' T
 die() { WHY=$2; exit "$1"; }                                # publish fail with this reason, exit with this code
 # a judged line counts only once it is PUBLISHED: a line that could not be written leaves the run failed, and nothing
 # is sent after it (the last-resort publisher tries the fail line, which likely fails too: exit 1 says so)
-judged() { if check_line "$NAME" "$1" "$2" "$3"; then DONE=1; return 0; fi; WHY="the line could not be published"; exit 1; }
+judged() { SAID=1; if check_line "$NAME" "$1" "$2" "$3"; then DONE=1; return 0; fi; WHY="the line could not be published"; exit 1; }
 
 umask 077
 LIST=0
 case "${1:-}" in
+  --json) [ "$#" -eq 1 ] || die 22 "bad arguments"; CHECK_LINE_JSON=1 ;;   # one JSON object in place of the line
   "") [ "$#" -eq 0 ] || die 22 "bad arguments" ;;
   --list) [ "$#" -eq 1 ] || die 22 "bad arguments"; LIST=1 ;;
   --unit-result)
@@ -132,12 +137,12 @@ done < "$W/all"
 sort -t $'\t' -k1,1 -k2,2 -o "$W/stale.sorted" "$W/stale" || die 0 "the stale list could not be sorted"
 cp -- "$W/stale.sorted" "$W/publish" && mv -T -f -- "$W/publish" "$listf" || die 0 "the stale list could not be published"
 
-# 4. the line
+# 4. the line (and, for --json, this run's rows: [lane, repo#n, days, title]; named for the judged line only)
 if [ "$S" -eq 0 ]; then
-  judged ok "0 of $N open interface issues untouched ${DAYS} d or more" "$OWNER"; rc=0
+  CHECK_LINE_ITEMS="$W/stale.sorted" judged ok "0 of $N open interface issues untouched ${DAYS} d or more" "$OWNER"; rc=0
 else
   per=$(cut -f1 "$W/stale.sorted" | sort | uniq -c | sort -k1,1nr -k2 | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $2, $1 }')
-  judged warn "$S of $N open interface issues untouched ${DAYS} d or more: $per" "list: ${listf/#$HOME/\~}"; rc=0
+  CHECK_LINE_ITEMS="$W/stale.sorted" judged warn "$S of $N open interface issues untouched ${DAYS} d or more: $per" "list: ${listf/#$HOME/\~}"; rc=0
 fi
 [ "$LIST" = 1 ] && cat -- "$W/stale.sorted"
 

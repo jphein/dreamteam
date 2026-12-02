@@ -9,6 +9,14 @@ fixed-shape line:
   so a fact never contains ` · `. `scripts/lib/check-line.sh` (and `check_line()` in `issues-queue.py`) turns any
   ` · ` in a fact into `, `, any other `·` into `,` (no `·` is left in a fact, so none can form a separator at
   either edge), and any newline into a space. A status other than ok, warn or fail is published as `fail`.
+- **As JSON (issue 199):** `unpushed-commits-check.sh`, `sync-conflicts-check.sh` and `interface-issues-check.sh` take
+  `--json`: the run is the same and the published line is the same text, but stdout gets ONE object in place of the
+  line, `{"check","status","fact","next","line","items":[[…],…],"published":true|false}`. `items` are this run's list
+  rows (unpushed: kind, path, commits, epoch; conflicts: path; interface: lane, repo#n, days, title) and `[]` on a
+  failed run. `published` is what happened to the line. The switch is the argument only (an inherited
+  `CHECK_LINE_JSON` is reset). Without a working `jq` nothing is printed and nothing is published (exit 1). It is
+  built in `scripts/lib/check-line.sh` (`CHECK_LINE_JSON=1`, `CHECK_LINE_ITEMS=<tsv>`), so another check gets it by
+  setting those two.
 - **Where it goes:** to `~/.local/state/checks/<name>.line` on the host that ran it. The audit and issues-queue also
   print it to stdout (their journal); the briefing, the nightly guard's own runs and retire-pilot do not (the nightly's
   no-work path is silent by contract); `overnight-guarded.sh --check-line` prints exactly the text that call published

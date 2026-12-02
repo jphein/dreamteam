@@ -135,6 +135,12 @@ case "$out" in "CHECK sync-conflicts-katana ok · "*) ok "off familiar the name 
 touch "$A/repo/src/f.sync-conflict-20261117-131313-ABCDEFG.txt"
 out=$(bash "$S" --list | tail -1)
 [ "$out" = "$A/repo/src/f.sync-conflict-20261117-131313-ABCDEFG.txt" ] && ok "--list prints the paths" || bad "--list: '$out'"
+out=$(bash "$S" --json); rc=$?
+[ "$rc" = 0 ] && printf '%s' "$out" | jq -e --arg p "$A/repo/src/f.sync-conflict-20261117-131313-ABCDEFG.txt" --arg l "$(cat "$DREAMTEAM_CHECKS_DIR/sync-conflicts.line")" \
+  '.check == "sync-conflicts" and .status == "warn" and .published == true and .line == $l and (.items | any(. == [$p])) and (.items | all(length == 1))' >/dev/null \
+  && [ "$(printf '%s\n' "$out" | wc -l)" = 1 ] && ok "--json: one object, the published line, one [path] per copy" || bad "--json: rc=$rc '$out'"
+out=$(CHECK_LINE_JSON=1 bash "$S"); case "$out" in "CHECK sync-conflicts "*) ok "an inherited CHECK_LINE_JSON does not switch the output" ;; *) bad "inherited json: '$out'" ;; esac
+bash "$S" --json extra >/dev/null 2>&1; [ $? = 22 ] && ok "--json with an extra argument: exit 22" || bad "--json extra rc"
 bash "$S" --nope >/dev/null 2>&1; [ $? = 22 ] && ok "unknown argument: exit 22" || bad "unknown argument rc"
 bash "$S" --list extra >/dev/null 2>&1; [ $? = 22 ] && ok "extra argument: exit 22" || bad "extra argument rc"
 
