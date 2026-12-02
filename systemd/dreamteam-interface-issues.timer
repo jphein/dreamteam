@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: CHECK interface-issues weekly, Monday 07:20 (lanes read their inbox at morning prep; the lead's brief is 08:11)
+[Timer]
+OnCalendar=Mon *-*-* 07:20:00
+Persistent=true
+[Install]
+WantedBy=timers.target
