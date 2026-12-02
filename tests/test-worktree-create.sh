@@ -29,6 +29,9 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
 if bash -n "$HOOK" 2>/dev/null; then pass "worktree-create-hook.sh passes bash -n"; else fail "syntax error in adapter"; fi
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# A private state dir, like the other hermetic suites: the hook logs each WorktreeCreate to state/events.log, and
+# without this every case below wrote into the REAL repo's log (#326). Case 8 points the seam at its own file.
+mkdir -p "$TMP/state"; export DREAMTEAM_STATE="$TMP/state" DREAMTEAM_EVENTS_LOG="$TMP/state/events.log"
 REPO="$TMP/repo"
 mkdir -p "$REPO/sub/dir"
 git -C "$REPO" init -q
@@ -149,6 +152,16 @@ fi
 [ "$OUT" = "$REPO/.claude/worktrees/logtest" ] \
   && pass "#66: stdout remains EXACTLY the path (event log did not leak to stdout)" \
   || fail "#66: stdout polluted — expected path, got [$OUT]"
+
+# ── (9) #326: no case writes the REAL event log. katana's state/events.log held six WorktreeCreate lines naming this
+#        suite's temp repo (audit run 2026-11-29 03:24:20). Measured by attribution (a line naming $TMP), not by bytes:
+#        the audit runs in the live tree, where live hooks append to the same log while the suite runs.
+REAL_EVL="$ROOT/state/events.log"
+if [ -f "$REAL_EVL" ] && grep -qF "\"path\":\"$TMP/" "$REAL_EVL"; then
+  fail "#326: the real $REAL_EVL got $(grep -cF "\"path\":\"$TMP/" "$REAL_EVL") line(s) from this suite"
+else
+  pass "#326: the real state/events.log holds no line from this suite"
+fi
 
 echo "── worktree-create: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
