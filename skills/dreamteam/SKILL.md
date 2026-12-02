@@ -866,6 +866,7 @@ Each one is a rule plus the incident that produced it. `~/.claude/CLAUDE.md` "De
     ```
     - The placeholders must be shell-safe: no spaces or quotes. Check that the prompt file is readable first, because a failed `cat` launches `claude` with an empty prompt.
     - `bash -lc` runs the login startup files. On familiar those put `claude` and `gh` on PATH.
+    - On **serialhub** the login files do NOT export the proxy variables and the shared tmux server's environment has none either: a lane launched or respawned there sources the lane's env file in the launch line itself (`. <lane-env> && claude --resume <id> …`), never inherits the tmux server's environment. A pane respawned without it came up "Not logged in · Please run /login" (Sen 2026-12-02 06:2x; raven `tests/peer-contract.sh` header, same finding for its receivers on 2026-12-01).
     - `claude -p` writes its report only when it exits, so `<lane>.log` ends with the report and `EXIT <code>`. While it runs, its commits, PR and notes file show progress.
 
     *Why:* the guards and nebula-lessons lanes both shipped this way on 09-29/30. This is the form nebula-lessons was launched with.
