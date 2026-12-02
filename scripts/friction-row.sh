@@ -89,7 +89,7 @@ BAD=$(grep -vnE '^\| .+ \| .+ \| .+ \| .+ \|$' "$W/rows" | head -1 || true)
 if grep -qE '(^|[^0-9.])(10\.[0-9]{1,3}|127\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)' "$W/rows"; then
   die 22 "a row holds a private network address: this repository is public, name the host instead"
 fi
-if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}' "$W/rows"; then
+if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$W/rows"; then
   die 22 "a row holds an e-mail address: this repository is public, leave it out"
 fi
 

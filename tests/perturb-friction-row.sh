@@ -36,6 +36,7 @@ m "the write carries no sha"     "'{message:\$m, sha:\$s, branch:\$b, content:\$
 m "another branch"               '--arg b "$BRANCH"' '--arg b "other"'
 m "private address allowed"      'die 22 "a row holds a private network address' 'true "a row holds a private network address'
 m "e-mail address allowed"       'die 22 "a row holds an e-mail address' 'true "a row holds an e-mail address'
+m "e-mail: one domain label only" "@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}'" "@[A-Za-z0-9-]+\\.[A-Za-z]{2,}'"
 m "pipes not escaped"            's=${s//\\|/|}; s=${s//|/\\|}' 's=$s'
 m "three cells pass as a row"    "'^\\| .+ \\| .+ \\| .+ \\| .+ \\|\$'" "'^\\| .+ \\| .+ \\| .+ \\|\$'"
 m "a line break allowed"         'die 22 "a cell holds a line break' 'true "a cell holds a line break'

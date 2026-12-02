@@ -68,6 +68,7 @@ base; run "tool" "  " "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep
 base; run "tool" "ssh to 10.0.6.107 timed out" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'private network address' "$T/err" && ok "a private network address: refused (22), nothing sent" || bad "private ip: rc=$rc err=[$(cat "$T/err")]"
 base; run "tool" "host 192.168.1.5 and 172.20.0.1" "open"; rc=$?; [ "$rc" = 22 ] && ok "192.168/16 and 172.16/12 are refused too" || bad "other private ranges: rc=$rc"
 base; run "tool" "mail to someone@example.org bounced" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'e-mail address' "$T/err" && ok "an e-mail address: refused (22), nothing sent" || bad "email: rc=$rc"
+base; run "tool" "mail to someone@a.b.example.org bounced" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'e-mail address' "$T/err" && ok "an e-mail address with a multi-label domain is refused too" || bad "multi-label email: rc=$rc"
 base; run "OpenSSH_10.2 on a host" "version 10.2.3 answered, 8.8.8.8 too" "open"; rc=$?; [ "$rc" = 0 ] && ok "a version number and a public address are not private addresses (allowed)" || bad "false refusal: rc=$rc err=[$(cat "$T/err")]"
 
 # 4. a row already on main
