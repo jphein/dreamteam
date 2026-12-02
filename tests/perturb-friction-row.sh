@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # By hand, not under run.sh: one mutation per rule of scripts/friction-row.sh, applied to a COPY, each of which must
 # turn tests/test-friction-row.sh red. A mutation whose text is not found prints NOT APPLIED and counts as a failure of
-# this harness (a mutant that was never applied tests nothing).
+# this harness (a mutant that was never applied tests nothing). Each run is bounded (120 s): a mutant that loops is red.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-friction-row.XXXXXX") || exit 2
@@ -16,7 +16,7 @@ if t.count(old) != 1: sys.exit(3)
 open(p, "w", encoding="utf-8").write(t.replace(old, os.environ["NEW"]))
 EOF
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
-  if bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
+  if timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
 }
 m "no blob-sha check"            '[ "$(git hash-object "$W/cur")" = "$sha" ] || die 3' 'true || die 3'
 m "duplicate not refused"        'if grep -qxF -- "$r" "$W/cur"; then die 4' 'if false; then die 4'
@@ -35,5 +35,5 @@ m "no newline before the row"    '[ ! -s "$W/new" ] || [ -z "$(tail -c1 "$W/new"
 m "symlinked row file read"      '[ -f "$ROWFILE" ] && [ ! -L "$ROWFILE" ] || die 22' '[ -f "$ROWFILE" ] || die 22'
 m "name not reduced"             "| tr -cd 'A-Za-z0-9._@-' | cut -c1-40" "| cut -c1-40"
 m "scratch left behind"          "trap 'rm -rf -- \"\${W:?}\"' EXIT" "trap ':' EXIT"
-m "a refused write retried"      'die 3 "the write was refused' 'continue; die 3 "the write was refused'
+m "a refused write reads as 5"   'die 3 "the write was refused' 'die 5 "the write was refused'
 echo "perturb-friction-row: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

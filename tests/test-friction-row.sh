@@ -60,8 +60,8 @@ grep -q 'as 1234567 ' "$T/out" && grep -q 'never append to the synced copy' "$T/
 
 # 2. cells
 base; run "a | b" "x" "y"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | a \| b | x | y |' ] && ok "a pipe in a cell is escaped (the row stays four cells)" || bad "pipe: [$(tail -n 1 "$T/fx/file")]"
-base; run "tool" $'two\nlines' "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && ok "a line break in a cell: refused (22), nothing sent" || bad "newline: rc=$rc puts=$(puts)"
-base; run "tool" "  " "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "an empty cell: refused (22), nothing sent" || bad "empty cell: rc=$rc puts=$(puts)"
+base; run "tool" $'two\nlines' "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'line break' "$T/err" && ok "a line break in a cell: refused (22) by name, nothing sent" || bad "newline: rc=$rc puts=$(puts)"
+base; run "tool" "  " "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'empty cell' "$T/err" && ok "an empty cell: refused (22) by name, nothing sent" || bad "empty cell: rc=$rc puts=$(puts)"
 
 # 3. what a public repository must not carry
 base; run "tool" "ssh to 10.0.6.107 timed out" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'private network address' "$T/err" && ok "a private network address: refused (22), nothing sent" || bad "private ip: rc=$rc err=[$(cat "$T/err")]"
@@ -81,7 +81,8 @@ run --row-file "$T/rows.md"; rc=$?
 base; printf '%s\nnot a row\n' '| 2026-12-01 | tool | what | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 2' "$T/err" && ok "a line that is not a whole table row: refused (22) naming the line, nothing sent" || bad "bad row file: rc=$rc err=[$(cat "$T/err")]"
 base; printf '%s\n' '| 2026-12-01 | tool | only three cells |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?; [ "$rc" = 22 ] && ok "a row with fewer than four cells is refused" || bad "three cells: rc=$rc"
-base; ln -s "$T/rows.md" "$T/link.md"; run --row-file "$T/link.md"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "a symlink as the row file: refused before any call" || bad "symlink row file: rc=$rc"
+# the link's target is a VALID row file: only the symlink rule can refuse it
+base; printf '%s\n' '| 2026-12-01 | tool | what | open |' > "$T/rows.md"; ln -s "$T/rows.md" "$T/link.md"; run --row-file "$T/link.md"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'not a regular file' "$T/err" && ok "a symlink to a valid row file: refused before any call" || bad "symlink row file: rc=$rc"
 
 # 6. --dry-run
 base; run --dry-run "the tool" "it blocked a read" "open"; rc=$?
