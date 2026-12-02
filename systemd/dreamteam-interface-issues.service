@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: CHECK interface-issues (open lexicon interface issues untouched a week, one line per owning lane)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/interface-issues-check.sh
+TimeoutStartSec=5min
