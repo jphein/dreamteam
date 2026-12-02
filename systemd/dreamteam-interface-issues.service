@@ -4,4 +4,6 @@ Description=dreamteam: CHECK interface-issues (open lexicon interface issues unt
 Type=oneshot
 WorkingDirectory=%h/Projects/dreamteam
 ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/interface-issues-check.sh
+# a run that failed or timed out publishes a fail line, so last week's line never stands
+ExecStopPost=/usr/bin/bash %h/Projects/dreamteam/scripts/interface-issues-check.sh --unit-result ${SERVICE_RESULT} ${EXIT_STATUS}
 TimeoutStartSec=5min
