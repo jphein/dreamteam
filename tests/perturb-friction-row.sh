@@ -19,8 +19,11 @@ EOF
   if timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
 }
 m "no blob-sha check"            '[ "$(git hash-object "$W/cur")" = "$sha" ] || die 3' 'true || die 3'
-m "duplicate not refused"        '{ f = 1; exit } END { exit !f }' '{ f = 0; exit } END { exit !f }'
-m "duplicate needs all four cells" 'key=${r% |}; key="${key% | *} | "' 'key="$r"'
+m "duplicate not refused"        '{ f = 1; exit } } END { exit !f }' '{ f = 0; exit } } END { exit !f }'
+m "duplicate by prefix"          'substr(s, 1, p - 1) == ENVIRON["KEY"]' 'index(s, ENVIRON["KEY"] " | ") == 1'
+m "a separator counts as a row"  'print (real ? n : 0)' 'print n + 0'
+m "the row goes above the separator" '{ n = NR; if ($0 !~' '{ if ($0 !~ /^[-:|[:space:]]+$/) n = NR; if ($0 !~'
+m "duplicate needs all four cells" 'key=${r% |}; key=${key% | *}' 'key=${r% |}'
 m "the row goes to the end of file" 'head -n "$last" "$W/cur" > "$W/new"' 'cat "$W/cur" > "$W/new"; last=999999'
 m "no table is accepted"         '[ "$last" -gt 0 ] || die 3' '[ "$last" -gt 0 ] || last=1 || die 3'
 m "status dropped on the read"   'on $BRANCH of $REPO ($(http_status))"' 'on $BRANCH of $REPO"'
@@ -43,4 +46,5 @@ m "symlinked row file read"      '[ -f "$ROWFILE" ] && [ ! -L "$ROWFILE" ] || di
 m "name not reduced"             "| tr -cd 'A-Za-z0-9._@-' | cut -c1-40" "| cut -c1-40"
 m "scratch left behind"          "trap 'rm -rf -- \"\${W:?}\"' EXIT" "trap ':' EXIT"
 m "a refused write reads as 5"   'die 3 "the write was refused' 'die 5 "the write was refused'
+m "the write error shows gh's text" 'die 3 "the write was refused ($(http_status))"' 'die 3 "the write was refused ($(http_status)): $(head -c 200 "$W/err")"'
 echo "perturb-friction-row: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

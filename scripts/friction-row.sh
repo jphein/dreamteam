@@ -107,11 +107,15 @@ while :; do
   [ "$(git hash-object "$W/cur")" = "$sha" ] || die 3 "the content read does not match its blob sha (a partial read): nothing sent"
   # the same incident = the same date, tool and what happened (everything before the last cell); the fix may differ
   while IFS= read -r r; do
-    key=${r% |}; key="${key% | *} | "
-    if KEY="$key" awk 'index($0, ENVIRON["KEY"]) == 1 { f = 1; exit } END { exit !f }' "$W/cur"; then die 4 "already on $BRANCH: $(printf '%s' "$r" | cut -c1-100)"; fi
+    key=${r% |}; key=${key% | *}
+    # each existing row's own key (all but its last cell) must EQUAL ours: a prefix match would let a longer row block
+    if KEY="$key" awk '/^\|.*\|[[:space:]]*$/ { s = $0; sub(/[[:space:]]*\|[[:space:]]*$/, "", s); p = 0
+         while ((i = index(substr(s, p + 1), " | ")) > 0) p += i
+         if (p > 0 && substr(s, 1, p - 1) == ENVIRON["KEY"]) { f = 1; exit } } END { exit !f }' "$W/cur"; then die 4 "already on $BRANCH: $(printf '%s' "$r" | cut -c1-100)"; fi
   done < "$W/rows"
   # the rows go right after the LAST table row, wherever the file ends; head and tail keep main's bytes as they are
-  last=$(awk '/^\|.*\|[[:space:]]*$/ { n = NR } END { print n + 0 }' "$W/cur")
+  # a separator line (|---|---|) holds a place in the table but is not a row: a file with only that has no table
+  last=$(awk '/^\|.*\|[[:space:]]*$/ { n = NR; if ($0 !~ /^[-:|[:space:]]+$/) real = 1 } END { print (real ? n : 0) }' "$W/cur")
   [ "$last" -gt 0 ] || die 3 "no table row in $FPATH on $BRANCH: nothing sent"
   head -n "$last" "$W/cur" > "$W/new" || die 3 "scratch copy failed"
   [ -z "$(tail -c1 "$W/new")" ] || echo >> "$W/new"
@@ -132,5 +136,5 @@ while :; do
   # 409 = the file changed since it was read (another lane's row): read again and append again; anything else is final
   if grep -qE 'HTTP 409|does not match|is at [0-9a-f]{40} but expected' "$W/err" && [ "$try" -lt 3 ]; then continue; fi
   if grep -qE 'HTTP 409|does not match|is at [0-9a-f]{40} but expected' "$W/err"; then die 5 "$FPATH kept changing on $BRANCH ($try tries): nothing sent, run it again"; fi
-  die 3 "the write was refused: $(head -c 200 "$W/err" | tr '\n' ' ')"
+  die 3 "the write was refused ($(http_status))"
 done

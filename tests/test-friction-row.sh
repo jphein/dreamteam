@@ -108,6 +108,12 @@ base; STUB_RAW=fail run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 
 base; printf '\nNotes below the table.\nA last line of prose.\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$ROW" ] && [ "$(tail -n 1 "$T/fx/file")" = "A last line of prose." ] && [ "$(wc -l < "$T/fx/file")" = 9 ] && { sed 6d "$T/fx/file" | cmp -s - "$T/fx/base"; } && ok "a ledger ending in prose: the row lands right after the last table row, the prose stays below, byte for byte" || bad "prose tail: rc=$rc $(cat -A "$T/fx/file" | tail -n 5)"
 base; printf 'no table here\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && ok "a file with no table row: 3, nothing sent" || bad "no table: rc=$rc"
+base; printf '|---|---|---|---|\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && ok "a file holding only a separator line: no table, 3, nothing sent" || bad "separator only: rc=$rc puts=$(puts)"
+base; printf '# Ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n\nProse.\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 5p "$T/fx/file")" = "$ROW" ] && [ "$(sed -n 4p "$T/fx/file")" = '|---|---|---|---|' ] && ok "a table with a header and separator but no row yet: the row lands below the separator" || bad "empty table: rc=$rc $(sed -n 3,6p "$T/fx/file")"
+# an existing FIVE-cell row must not block a four-cell row whose own key differs (keys are compared equal, not by prefix)
+base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' >> "$T/fx/file"; printf '%s\n' '| 2026-11-29 | t | w | x |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "a longer existing row that merely starts with our key is not a duplicate" || bad "prefix dup: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 # the same incident with ANOTHER fix text is still a duplicate; another incident of the same tool is not
 base; run "the tool" "it blocked a read" "open"; run "the tool" "it blocked a read" "fixed in PR 1"; rc=$?
 [ "$rc" = 4 ] && [ "$(puts)" = 1 ] && ! grep -q 'fixed in PR 1' "$T/fx/file" && ok "the same date, tool and incident with a different fix: refused (4), no second PUT" || bad "dup other fix: rc=$rc puts=$(puts)"
@@ -115,7 +121,7 @@ base; run "the tool" "it blocked a read" "open"; run "the tool" "it blocked a re
 [ "$rc" = 0 ] && [ "$(puts)" = 2 ] && ok "another incident of the same tool at the same time is not a duplicate" || bad "near dup: rc=$rc puts=$(puts)"
 base; run "tool" "it reached 127.0.0.1 only" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "a loopback address is refused too" || bad "loopback: rc=$rc"
 base; STUB_PUT=500 run "the tool" "it blocked a read" "open"; rc=$?
-[ "$rc" = 3 ] && [ "$(puts)" = 1 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'HTTP 500' "$T/err" && ok "a write refused for another reason: 3 at once (no retry), the reason shown" || bad "put 500: rc=$rc puts=$(puts)"
+[ "$rc" = 3 ] && [ "$(puts)" = 1 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q '(HTTP 500)' "$T/err" && ! grep -q 'Server Error' "$T/err" && ok "a write refused for another reason: 3 at once (no retry), the HTTP status kept and nothing else of gh's text" || bad "put 500: rc=$rc puts=$(puts)"
 
 # 10. who
 base; WHO="" ASKWHO="ask-lane" run "the tool" "it blocked a read" "open"; [ "$(cat "$T/fx/message")" = "docs(friction): one row from ask-lane (the tool)" ] && ok "with no explicit name the lane is \$ASK_WHO" || bad "who: [$(cat "$T/fx/message" 2>/dev/null)]"
