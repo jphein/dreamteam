@@ -19,7 +19,14 @@ EOF
   if timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
 }
 m "no blob-sha check"            '[ "$(git hash-object "$W/cur")" = "$sha" ] || die 3' 'true || die 3'
-m "duplicate not refused"        'if grep -qxF -- "$r" "$W/cur"; then die 4' 'if false; then die 4'
+m "duplicate not refused"        '{ f = 1; exit } END { exit !f }' '{ f = 0; exit } END { exit !f }'
+m "duplicate needs all four cells" 'key=${r% |}; key="${key% | *} | "' 'key="$r"'
+m "the row goes to the end of file" 'head -n "$last" "$W/cur" > "$W/new"' 'cat "$W/cur" > "$W/new"; last=999999'
+m "no table is accepted"         '[ "$last" -gt 0 ] || die 3' '[ "$last" -gt 0 ] || last=1 || die 3'
+m "status dropped on the read"   'on $BRANCH of $REPO ($(http_status))"' 'on $BRANCH of $REPO"'
+m "status dropped on the content read" 'the content of $FPATH ($(http_status))"' 'the content of $FPATH"'
+m "the whole gh text shown"      "s=\$(grep -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null | head -n 1)" 's=$(cat "$W/err")'
+m "loopback allowed"             '|127\.[0-9]{1,3}|' '|'
 m "no retry on a stale write"    '&& [ "$try" -lt 3 ]; then continue; fi' '&& [ "$try" -lt 1 ]; then continue; fi'
 m "retries without end"          '&& [ "$try" -lt 3 ]; then continue; fi' '&& [ "$try" -lt 99 ]; then continue; fi'
 m "the write carries no sha"     "'{message:\$m, sha:\$s, branch:\$b, content:\$c}'" "'{message:\$m, sha:\"\", branch:\$b, content:\$c}'"
@@ -31,7 +38,7 @@ m "three cells pass as a row"    "'^\\| .+ \\| .+ \\| .+ \\| .+ \\|\$'" "'^\\| .
 m "a line break allowed"         'die 22 "a cell holds a line break' 'true "a cell holds a line break'
 m "an empty cell allowed"        '[ -n "$s" ] || die 22 "an empty cell' '[ -n "$s" ] || true "an empty cell'
 m "dry run sends"                'if [ "$DRY" -eq 1 ]; then' 'if [ "$DRY" -eq 7 ]; then'
-m "no newline before the row"    '[ ! -s "$W/new" ] || [ -z "$(tail -c1 "$W/new")" ] || echo >> "$W/new"' ':'
+m "no newline before the row"    '[ -z "$(tail -c1 "$W/new")" ] || echo >> "$W/new"' ':'
 m "symlinked row file read"      '[ -f "$ROWFILE" ] && [ ! -L "$ROWFILE" ] || die 22' '[ -f "$ROWFILE" ] || die 22'
 m "name not reduced"             "| tr -cd 'A-Za-z0-9._@-' | cut -c1-40" "| cut -c1-40"
 m "scratch left behind"          "trap 'rm -rf -- \"\${W:?}\"' EXIT" "trap ':' EXIT"

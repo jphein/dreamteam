@@ -33,6 +33,7 @@ case " $* " in
     jq -r .message "$body" > "$FX/message"; jq -r .branch "$body" > "$FX/branch"
     echo '{"commit":{"sha":"1234567890abcdef1234567890abcdef12345678"}}' ;;
   *"application/vnd.github.raw"*)
+    [ "${STUB_RAW:-}" = fail ] && { echo "gh: Bad Gateway secret-looking-detail (HTTP 502)" >&2; exit 1; }
     if [ "${STUB_RAW:-}" = trunc ]; then head -c 10 "$FX/file"; else cat "$FX/file"; fi
     n=$(cat "$FX/race" 2>/dev/null || echo 0)
     if [ "$n" -gt 0 ]; then echo "| 2026-01-01 | another lane | a foreign row $n | open |" >> "$FX/file"; echo $((n-1)) > "$FX/race"; fi ;;
@@ -101,7 +102,18 @@ base; echo 9 > "$T/fx/race"; run "the tool" "it blocked a read" "open"; rc=$?
 # 9. reads and writes that fail
 base; STUB_RAW=trunc run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && grep -q 'partial read' "$T/err" && ok "a content that does not hash to its blob sha (a partial read): 3, nothing sent" || bad "partial read: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
-base; STUB_META=fail run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && ok "GitHub not answering the read: 3, nothing sent" || bad "meta fail: rc=$rc"
+base; STUB_META=fail run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && grep -q '(HTTP 404)' "$T/err" && ! grep -q 'Not Found' "$T/err" && ok "GitHub refusing the read: 3, nothing sent, the HTTP status kept and nothing else of gh's text" || bad "meta fail: rc=$rc err=[$(cat "$T/err")]"
+base; STUB_RAW=fail run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && grep -q '(HTTP 502)' "$T/err" && ! grep -q 'secret-looking' "$T/err" && ok "GitHub refusing the content read: 3, nothing sent, the HTTP status kept and nothing else" || bad "raw fail: rc=$rc err=[$(cat "$T/err")]"
+# the rows go after the LAST TABLE ROW, not at the end of the file
+base; printf '\nNotes below the table.\nA last line of prose.\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$ROW" ] && [ "$(tail -n 1 "$T/fx/file")" = "A last line of prose." ] && [ "$(wc -l < "$T/fx/file")" = 9 ] && { sed 6d "$T/fx/file" | cmp -s - "$T/fx/base"; } && ok "a ledger ending in prose: the row lands right after the last table row, the prose stays below, byte for byte" || bad "prose tail: rc=$rc $(cat -A "$T/fx/file" | tail -n 5)"
+base; printf 'no table here\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && ok "a file with no table row: 3, nothing sent" || bad "no table: rc=$rc"
+# the same incident with ANOTHER fix text is still a duplicate; another incident of the same tool is not
+base; run "the tool" "it blocked a read" "open"; run "the tool" "it blocked a read" "fixed in PR 1"; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 1 ] && ! grep -q 'fixed in PR 1' "$T/fx/file" && ok "the same date, tool and incident with a different fix: refused (4), no second PUT" || bad "dup other fix: rc=$rc puts=$(puts)"
+base; run "the tool" "it blocked a read" "open"; run "the tool" "it blocked a read twice" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 2 ] && ok "another incident of the same tool at the same time is not a duplicate" || bad "near dup: rc=$rc puts=$(puts)"
+base; run "tool" "it reached 127.0.0.1 only" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "a loopback address is refused too" || bad "loopback: rc=$rc"
 base; STUB_PUT=500 run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 3 ] && [ "$(puts)" = 1 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'HTTP 500' "$T/err" && ok "a write refused for another reason: 3 at once (no retry), the reason shown" || bad "put 500: rc=$rc puts=$(puts)"
 
