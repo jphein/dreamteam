@@ -108,7 +108,7 @@ injection starts with a stamp (`[lane style given <time> on <event> to <name>]`)
 
 The plugin enforces memory safety. The skill also carries the operating rules the fleet
 learned the hard way. [`skills/dreamteam/SKILL.md` § Fleet lessons](skills/dreamteam/SKILL.md)
-has all 19 with the incident behind each one (2026-09-29/30, and 2026-11-17 to 11-24). The short list:
+has all 20 with the incident behind each one (2026-09-29/30, 2026-11-17 to 11-24, and 2026-12-01). The short list:
 
 | Rule | Why |
 |---|---|

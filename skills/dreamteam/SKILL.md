@@ -916,6 +916,13 @@ These come from upstream garrytan/gstack (`/qa`, `/review`, `/test-audit`, `/cso
     And it stops TRYING at two points: three failed fixes for one failure (lesson 14), and a final review round (lesson 18).
     *Why:* an idle lane went quiet twice on 2026-11-17 without saying what had happened to an approved task, and on 11-21 five lanes on serialhub sat on a quota notice for 3.5 h after the pool could serve again, because nothing there resumed them and no line said they were waiting.
 
+20. **A friction row goes to main with one command, never only into the synced copy.** `scripts/friction-row.sh "<tool>" "<what happened>" "<fix, or open>"` appends the row to `docs/TOOLING-FRICTION.md` on main through GitHub's contents API: it reads the file, checks it against its blob sha, refuses a row that is already there, and reads again when another lane's row landed first.
+    - Never append to the copy in a Syncthing'd tree and stop there. That edit is uncommitted on every host, and the align script refuses on each of them until someone merges it by hand.
+    - The repository is public: the command refuses a row holding a private network address or an e-mail address. Name the host and the lane instead.
+    - After it, a synced tree is one docs commit behind main, like after any merge: the align script brings it up.
+
+    *Why:* on 2026-12-01 three lanes (ha, teamclaude, ubox0) appended rows to the synced copy within two hours. The align refused on familiar and katana three times that morning, and rows had been lost this way before.
+
 ## Org map — department, owner, escalation (optional)
 
 Every agent can answer *"what department am I in, who owns me, who do I escalate to?"*

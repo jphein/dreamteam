@@ -1,6 +1,9 @@
 # Tooling friction ledger (JP 2026-11-10: fix the tooling as we go, like any artefact)
 
 One row per time a hook, gate, plugin, skill, cron or palace query misfired, blocked wrongly or needed a workaround.
+**Add a row with `scripts/friction-row.sh "<tool>" "<what happened>" "<fix, or open>"`**: it appends to this file on main
+(one contents-API write). Never append only to a synced working copy: the edit stays uncommitted on every host and
+blocks the align script there (SKILL.md, Fleet lesson 20).
 The fix lands in the tool's own repo (branch, PR, red test, self-merge). `/housekeep` flags rows older than 7 days;
 the lead's 08:11 daily pass reports "tooling fixes shipped".
 
