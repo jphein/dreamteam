@@ -25,7 +25,7 @@ m "full name not looked up"    'local o="${MAP[$1]:-${MAP[${1#*/}]:-}}"' 'local 
 m "repo name not looked up"    'local o="${MAP[$1]:-${MAP[${1#*/}]:-}}"' 'local o="${MAP[$1]:-}"'
 m "a symlinked map read"       '[ -L "$owners" ] && die 1 "the owner map is a symlink"' ':'
 m "a missing map is empty"     '[ -f "$owners" ] || die 1 "the owner map is missing"' ':'
-m "an unreadable map is empty" '|| die 1 "the owner map could not be read"' '|| true'
+m "an unreadable map is empty" 'cat -- "$owners" > "$W/map" 2>/dev/null || die 1 "the owner map could not be read"' 'cat -- "$owners" > "$W/map" 2>/dev/null || true'
 m "no lead fallback"           "printf '%s' \"\$o\" || printf '%s' \"\$lead\"" "printf '%s' \"\$o\" || printf '%s' nobody"
 m "tell cannot be switched off" '[ "${DREAMTEAM_IFACE_TELL:-1}" = 0 ] && exit "$rc"' ':'
 m "a lane gets every issue"    '$1 == l { printf' '{ printf'
@@ -43,5 +43,8 @@ m "TERM not trapped"           "trap 'WHY=\"stopped by a signal (the unit timed 
 m "a unit failure is silent"   'st=${3:-none}; die 0 "the unit failed' 'DONE=1; exit 0; die 0 "the unit failed'
 m "any qualifier accepted"     '[[ "$q" =~ ^(user|org):' '[[ "user:$q" =~ ^(user|org):'
 m "stale days not validated"   '[[ "$DAYS" =~ ^[0-9]{1,3}$ ]] ||' 'true ||'
+m "the map's last record dropped" 'mapfile -t MAPLINES < "$W/map"' 'MAPLINES=(); while IFS= read -r x; do MAPLINES+=("$x"); done < "$W/map"'
+m "an unpublished line still mails" 'then DONE=1; return 0; fi; WHY="the line could not be published"; exit 1; }' 'then :; fi; DONE=1; return 0; }'
+m "days read as octal"         'DAYS=$((10#$DAYS))' 'DAYS=$((DAYS))'
 m "the label not asked"        'q="$q label:interface state:open"' 'q="$q state:open"'
 echo "perturb-interface-issues: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

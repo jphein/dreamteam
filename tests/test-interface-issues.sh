@@ -105,6 +105,7 @@ fixtures; seed_old; rm "$T/cfg/owners.tsv"; run; failed "a missing owner map" "o
 fixtures; seed_old; mv "$T/cfg/owners.tsv" "$T/cfg/real.tsv"; ln -s "$T/cfg/real.tsv" "$T/cfg/owners.tsv"; run; failed "a symlinked owner map" "owner map is a symlink"; rm -f "$T/cfg/owners.tsv" "$T/cfg/real.tsv"
 fixtures; seed_old; chmod 000 "$T/cfg/owners.tsv"; run; chmod 600 "$T/cfg/owners.tsv"
 if [ "$(id -u)" = 0 ]; then ok "an unreadable owner map (skipped: root reads anything)"; else failed "an unreadable owner map" "owner map could not be read"; fi
+fixtures; printf 'jphein/ha\tha' > "$T/cfg/owners.tsv"; run; grep -qP '^ha\tjphein/ha#185' "$L" && ok "a map whose last record has no newline: that record is read" || bad "unterminated map: $(head -2 "$L")"
 fixtures; : > "$T/cfg/owners.tsv"; run; line | grep -q 'warn · 6 of 7 .*: lead 6' && ok "an EMPTY map is a map: every repo to the lead" || bad "empty map: [$(line)]"
 # 9. the list: a failure to publish it is a fail, and nothing is sent
 fixtures; seed_old; mkdir -p "$L"; run; failed "a list that cannot be published" "could not be published"; rm -rf "$L"
@@ -125,6 +126,12 @@ failed "TERM during the search (the unit's timeout)" "stopped by a signal"
 fixtures; seed_old; run --unit-result timeout signal; failed "--unit-result timeout" "unit failed (result timeout, status signal)"
 fixtures; seed_old; run --unit-result exit-code; failed "--unit-result with no status word" "unit failed (result exit-code, status none)"
 fixtures; run; before=$(line); run --unit-result success 0; [ "$(line)" = "$before" ] && ok "--unit-result success: the run's own line stands" || bad "unit success changed the line: [$(line)]"
+# a line that cannot be PUBLISHED: exit 1, and nobody is mailed
+fixtures; rm -rf "$T/checks"; : > "$T/checks"; run; rc=$?; rm -f "$T/checks"; mkdir -p "$T/checks"
+[ "$rc" = 1 ] && [ "$(mails)" = 0 ] && ok "the line cannot be published: exit 1, nothing sent" || bad "unpublishable: rc=$rc mails=$(mails)"
+# a day setting with a leading zero is decimal: 010 is ten days (an issue 8 days old is fresh), never octal eight
+fixtures; page "$(item jphein/ha 185 "$(iso $((NOW - 8 * DAY)))")" > "$T/fx/user-jphein.json"; page > "$T/fx/org-techempower-org.json"
+EXTRA="DREAMTEAM_IFACE_STALE_DAYS=010" run; line | grep -q 'ok · 0 of 1 open interface issues untouched 10 d' && ok "STALE_DAYS=010 is ten days, not octal eight" || bad "octal: [$(line)]"
 # 11. a message that cannot be sent; the tell switched off; --list
 fixtures; touch "$T/mail.fail"; run; rc=$?
 [ "$rc" = 0 ] && line | grep -q '^CHECK interface-issues warn' && grep -q 'message to ha not sent' "$T/err" && ok "an unsent message is said on stderr; the line stands" || bad "mail fail: rc=$rc err=[$(cat "$T/err")]"

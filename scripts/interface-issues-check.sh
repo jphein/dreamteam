@@ -50,7 +50,9 @@ finish() {   # the one publisher of last resort: any exit before a judged line p
 trap finish EXIT
 trap 'WHY="stopped by a signal (the unit timed out or was stopped)"; exit 143' TERM INT HUP
 die() { WHY=$2; exit "$1"; }                                # publish fail with this reason, exit with this code
-judged() { check_line "$NAME" "$1" "$2" "$3"; local r=$?; DONE=1; return "$r"; }
+# a judged line counts only once it is PUBLISHED: a line that could not be written leaves the run failed, and nothing
+# is sent after it (the last-resort publisher tries the fail line, which likely fails too: exit 1 says so)
+judged() { if check_line "$NAME" "$1" "$2" "$3"; then DONE=1; return 0; fi; WHY="the line could not be published"; exit 1; }
 
 umask 077
 LIST=0
@@ -65,6 +67,7 @@ case "${1:-}" in
 esac
 DAYS="${DREAMTEAM_IFACE_STALE_DAYS:-7}"
 [[ "$DAYS" =~ ^[0-9]{1,3}$ ]] || die 22 "DREAMTEAM_IFACE_STALE_DAYS is not a whole number of days"
+DAYS=$((10#$DAYS))                                         # "010" is ten days, never octal eight
 NOW="${DREAMTEAM_NOW:-$(date +%s)}"
 [[ "$NOW" =~ ^[0-9]{9,11}$ ]] || die 22 "DREAMTEAM_NOW is not epoch seconds"
 lead="${DREAMTEAM_LEAD_MAIL:-sen}"
@@ -84,8 +87,13 @@ owners="${DREAMTEAM_REPO_OWNERS:-$HOME/.config/dreamteam/repo-owners.tsv}"
 [ -L "$owners" ] && die 1 "the owner map is a symlink"
 [ -f "$owners" ] || die 1 "the owner map is missing"
 declare -A MAP=()
-{ while IFS=$'\t' read -r k v _; do [ -n "$k" ] && [ -z "${MAP[$k]+x}" ] && MAP[$k]=$v; done; } < "$owners" 2>/dev/null \
-  || die 1 "the owner map could not be read"
+# a checked snapshot first (cat reports a read error), then every record of it, the last one too without a newline
+cat -- "$owners" > "$W/map" 2>/dev/null || die 1 "the owner map could not be read"
+mapfile -t MAPLINES < "$W/map" || die 1 "the owner map could not be read"
+for rec in "${MAPLINES[@]}"; do
+  IFS=$'\t' read -r k v _ <<< "$rec"
+  [ -n "$k" ] && [ -z "${MAP[$k]+x}" ] && MAP[$k]=$v
+done
 owner_of() {   # owner/repo → lane: the full name's line, then the repo name's; a name not in the map → the lead
   local o="${MAP[$1]:-${MAP[${1#*/}]:-}}"
   [[ "$o" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] && printf '%s' "$o" || printf '%s' "$lead"
@@ -126,10 +134,10 @@ cp -- "$W/stale.sorted" "$W/publish" && mv -T -f -- "$W/publish" "$listf" || die
 
 # 4. the line
 if [ "$S" -eq 0 ]; then
-  judged ok "0 of $N open interface issues untouched ${DAYS} d or more" "$OWNER"; rc=$?
+  judged ok "0 of $N open interface issues untouched ${DAYS} d or more" "$OWNER"; rc=0
 else
   per=$(cut -f1 "$W/stale.sorted" | sort | uniq -c | sort -k1,1nr -k2 | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $2, $1 }')
-  judged warn "$S of $N open interface issues untouched ${DAYS} d or more: $per" "list: ${listf/#$HOME/\~}"; rc=$?
+  judged warn "$S of $N open interface issues untouched ${DAYS} d or more: $per" "list: ${listf/#$HOME/\~}"; rc=0
 fi
 [ "$LIST" = 1 ] && cat -- "$W/stale.sorted"
 
