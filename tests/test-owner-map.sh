@@ -18,7 +18,7 @@ baks() { ls "$T/cfg" | grep -c '^repo-owners\.tsv\.bak-' || true; }
 # are untouched". Written here, apart from the tool's own check, so the two cannot share a mistake.
 others() { KEY="$2" python3 -I -c 'import os,sys
 k=os.environ["KEY"].encode()
-sys.stdout.buffer.write(b"".join(r for r in open(sys.argv[1],"rb").read().splitlines(keepends=True) if r.rstrip(b"\r\n").split(b"\t")[0]!=k))' "$1"; }
+sys.stdout.buffer.write(b"\n".join(r for r in open(sys.argv[1],"rb").read().split(b"\n") if r.rstrip(b"\r").split(b"\t")[0]!=k))' "$1"; }
 same_others() { cmp -s <(others "$1" "$3") <(others "$2" "$3"); }   # same_others <before> <after> <key>
 
 bash -n "$S" && ok "bash -n" || bad "bash -n"
@@ -142,6 +142,25 @@ PATH="$T/nopy" om add nopy lane-n; rc=$?; [ "$rc" = 1 ] && cmp -s "$M" "$T/befor
 # 15. what the two checks read still works on a map with notes (third column ignored)
 seed; om set alpha lane-a "2026-12-03 a dated note"
 [ "$(awk -F '\t' '$1 == "alpha" { print $2; exit }' "$M")" = lane-a ] && ok "a noted line still reads as key and lane for the checks" || bad "noted line unreadable"
+
+# 17. a line ends at a newline and nowhere else; a note cannot carry a control byte
+# (a) another key's line holds a lone CR, a VT and an FF, each followed by text shaped like beta's line: none of them is
+#     a line of beta's, so add appends a real one and the odd line is carried over byte for byte
+printf 'alpha\tlane-a\t2026-11-01 x\rbeta\tlane-z\013beta\tlane-y\014beta\tlane-w\ngamma\tlane-c\n' > "$M"; cp "$M" "$T/before"
+om add beta lane-b; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$M")" = $'beta\tlane-b' ] && cmp -s -n "$(stat -c %s "$T/before")" "$T/before" "$M" && [ "$(wc -l < "$M")" = 3 ] \
+  && ok "a lone CR, VT or FF inside another line starts no line: beta is added, the odd line is byte-identical" || bad "odd-line add: rc=$rc $(cat -A "$M")"
+cp "$M" "$T/before"; om set alpha lane-a "2026-12-03 word"; rc=$?
+[ "$rc" = 0 ] && same_others "$T/before" "$M" alpha && [ "$(sed -n 1p "$M")" = $'alpha\tlane-a\t2026-11-01 x\rbeta\tlane-z\013beta\tlane-y\014beta\tlane-w; 2026-12-03 word' ] && [ "$(wc -l < "$M")" = 3 ] \
+  && ok "a note is appended to that line whole: its CR, VT and FF stay where they were" || bad "odd-line set: rc=$rc $(cat -A "$M")"
+# (b) every control byte in a note is refused, nothing written
+seed; cp "$M" "$T/before"; n=0
+for c in 001 007 010 013 014 033 034 035 036 037 177; do
+  om set beta lane-b "2026-12-03 a$(printf "\\$c")b"; [ "$?" = 22 ] && cmp -s "$M" "$T/before" && n=$((n + 1)) || bad "a note holding byte \\$c was accepted"
+done
+[ "$n" = 11 ] && grep -q "control byte" "$T/err" && [ "$(baks)" = 0 ] && ok "a note holding a control byte (VT, FF, 0x1c-0x1f, ESC, DEL and others): 22, nothing written" || bad "control bytes: $n of 11 refused"
+LC_ALL=C.UTF-8 om set beta lane-b "2026-12-03 café · ok"; rc=$?
+[ "$rc" = 0 ] && grep -q "café · ok" "$M" && ok "a note in UTF-8 is not a control byte" || bad "utf-8 note refused rc=$rc"
 
 # 16. the rule is written down
 grep -q "owner-map.sh" "$ROOT/docs/CHECKS.md" && grep -qi "nobody writes the file whole\|never written whole" "$ROOT/docs/CHECKS.md" && ok "docs/CHECKS.md carries the rule and the tool" || bad "docs/CHECKS.md lacks the rule"

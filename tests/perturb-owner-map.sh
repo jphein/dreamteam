@@ -39,7 +39,6 @@ m "a move needs no note"                 'if cur != lane and not note:' 'if Fals
 m "a note needs no date"                 '^([0-9]{4}-[0-9]{2}-[0-9]{2})\ [^[:space:]] ]]' '^(.*) ]]'
 m "the date alone is a note"             '^([0-9]{4}-[0-9]{2}-[0-9]{2})\ [^[:space:]] ]]' '^([0-9]{4}-[0-9]{2}-[0-9]{2}) ]]'
 m "February 30 is a date"                '[ "$(date -u -d "$d" +%Y-%m-%d 2>/dev/null)" = "$d" ] ||' 'true ||'
-m "a tab in the note accepted"           'fail "the note holds a tab or a newline" 22' ':'
 m "an identical call still writes"       'if cur == lane and not note and len(hits) == 1:' 'if False:'
 m "a set line moves to the end"          '    if i == first: out_lines.append(new + ending)           # the key'"'"'s line keeps its own ending, newline or none
     elif i in drop: continue' '    if i in hits: continue'
@@ -47,6 +46,9 @@ m "the target line gets a newline"       'out_lines.append(new + ending)' 'out_l
 m "an untargeted last record gets a newline" '    else: out_lines.append(raw)' '    else: out_lines.append(raw if raw.endswith(b"\n") else raw + b"\n")'
 m "an add always puts a newline first"   'sep = b"\n" if data and not data.endswith(b"\n") else b""' 'sep = b"\n" if data else b""'
 m "an add never puts a newline first"    'sep = b"\n" if data and not data.endswith(b"\n") else b""' 'sep = b""'
+m "a lone CR starts a line"              'lines = nl_lines(data)  ' 'lines = data.splitlines(keepends=True)  #'
+m "control bytes accepted in a note"     'has_control "$note" && fail' 'false && fail'
+m "only tab and newline refused in a note" '[[ "$1" == *[[:cntrl:]]* ]]' '[[ "$1" == *[$'"'"'\t\n\r'"'"']* ]]'
 m "any key accepted"                     '[[ "$key" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]] ||' 'true ||'
 m "dot-dot keys accepted"                'case "/$key/" in */./*|*/../*) fail "the key must not be . or .." 22 ;; esac' ':'
 m "any lane accepted"                    '[[ "$lane" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] ||' 'true ||'

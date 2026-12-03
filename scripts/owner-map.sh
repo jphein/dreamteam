@@ -48,13 +48,14 @@ case "$MAP" in /*) ;; *) fail "the map path must be absolute" 22 ;; esac
 if [ -e "$MAP" ] && [ ! -f "$MAP" ]; then fail "the map is not a plain file: refused"; fi
 
 key="${1:-}"; lane="${2:-}"; note="${3:-}"
+has_control() { local LC_ALL=C; [[ "$1" == *[[:cntrl:]]* ]]; }      # bytes, whatever the caller's locale
 if [ "$verb" != list ]; then
   [[ "$key" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]] || fail "the key must be a directory name or owner/repo ([A-Za-z0-9._-])" 22
   case "/$key/" in */./*|*/../*) fail "the key must not be . or .." 22 ;; esac
 fi
 if [ "$verb" = add ] || [ "$verb" = set ]; then
   [[ "$lane" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || fail "the lane must be a plain lane name ([a-z0-9-])" 22
-  case "$note" in *$'\t'*|*$'\n'*|*$'\r'*) fail "the note holds a tab or a newline" 22 ;; esac
+  has_control "$note" && fail "the note holds a tab, a newline or another control byte (0x01-0x1f, 0x7f): refused" 22
   if [ -n "$note" ]; then
     [[ "$note" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})\ [^[:space:]] ]] || fail "a note starts with its date: YYYY-MM-DD and then the words" 22
     d=${BASH_REMATCH[1]}
@@ -91,7 +92,11 @@ import os, sys
 verb, key, lane, note, merge = (os.environ[k] for k in ("VERB", "KEY", "LANE", "NOTE", "MERGE"))
 src, dst = sys.argv[1], sys.argv[2]
 data = open(src, "rb").read()
-lines = data.splitlines(keepends=True)                      # every byte of the file is in exactly one element
+def nl_lines(b):                                            # a line ends at \n and nowhere else (awk's reading too);
+    parts = b.split(b"\n"); last = parts.pop()              # splitlines() would also break at a lone \r
+    return [x + b"\n" for x in parts] + ([last] if last else [])
+lines = nl_lines(data)                                      # every byte of the file is in exactly one element
+assert b"".join(lines) == data
 bkey = key.encode()
 def fields(raw):                                            # (body without its line ending, the ending)
     body = raw.rstrip(b"\r\n"); return body, raw[len(body):]
@@ -131,13 +136,13 @@ for i, raw in enumerate(lines):
 # that line is carried over with its own ending
 out = b"".join(out_lines)
 others_before = [raw for i, raw in enumerate(lines) if i not in hits]
-others_after = [raw for i, raw in enumerate(out.splitlines(keepends=True)) if fields(raw)[0].split(b"\t")[0] != bkey]
+others_after = [raw for i, raw in enumerate(nl_lines(out)) if fields(raw)[0].split(b"\t")[0] != bkey]
 if others_before != others_after:
     print("the other lines would change: nothing written"); sys.exit(1)
 open(dst, "wb").write(out)
 what = "%s: %s → %s" % (key, cur or "?", lane) if cur != lane else "%s: %s, note added" % (key, lane)
 if drop: what += ", %d duplicate line(s) folded" % len(drop)
-print("%s (%d lines)" % (what, len(out.splitlines()))); sys.exit(0)
+print("%s (%d lines)" % (what, len(nl_lines(out)))); sys.exit(0)
 PY
 ); prc=$?
 case "$prc" in
@@ -152,7 +157,7 @@ esac
 cmp -s -- "$old" "$MAP" || fail "the map changed while the lock was held (someone wrote it without this tool): nothing written"
 strip() { KEY="$key" python3 -I -c 'import os,sys
 k=os.environ["KEY"].encode()
-sys.stdout.buffer.write(b"".join(r for r in sys.stdin.buffer.read().splitlines(keepends=True) if r.rstrip(b"\r\n").split(b"\t")[0]!=k))'; }
+sys.stdout.buffer.write(b"\n".join(r for r in sys.stdin.buffer.read().split(b"\n") if r.rstrip(b"\r").split(b"\t")[0]!=k))'; }
 if [ "$(LOOKUP="$key" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { c++ } END { print c + 0 }' "$old")" -gt 0 ]; then
   cmp -s <(strip < "$old") <(strip < "$tmp") || fail "the other lines would change: nothing written"
 else

@@ -15,7 +15,8 @@ fixed-shape line:
   (`get`, `list` to read). It works under a lock, from the live file read as bytes; every byte that is not the key's
   line is carried over and that is checked before the rename (a last record without a newline stays without one); a
   dated backup is kept. `add` refuses a key that has another lane (exit 3); `set` moves it, and a move needs a note.
-  A note starts with its date (`YYYY-MM-DD …`) and is appended to the line's note after `; `, never replacing it. A
+  A note starts with its date (`YYYY-MM-DD …`) and is appended to the line's note after `; `, never replacing it; it holds no control byte, and a line ends at a
+  newline and nowhere else. A
   key that already has two lines is refused with both named (exit 4) until someone has looked and says `--merge`.
   Why: on 2026-12-02 a whole-file write from a copy made hours earlier dropped six rows another lane had added, for
   four hours (Flow row 6e8d79a8). Mechanism: the tool and `tests/test-owner-map.sh`; nothing stops a hand edit, so
