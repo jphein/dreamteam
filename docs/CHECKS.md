@@ -9,6 +9,14 @@ fixed-shape line:
   so a fact never contains ` · `. `scripts/lib/check-line.sh` (and `check_line()` in `issues-queue.py`) turns any
   ` · ` in a fact into `, `, any other `·` into `,` (no `·` is left in a fact, so none can form a separator at
   either edge), and any newline into a space. A status other than ok, warn or fail is published as `fail`.
+- **The owner map is never written whole.** `~/.config/dreamteam/repo-owners.tsv` (`key<TAB>lane[<TAB>note]`; CHECK
+  unpushed-commits and CHECK interface-issues route by it) is one file written by several lanes. Nobody writes the file
+  whole, from a copy or an editor: a change is one line, made with `scripts/owner-map.sh add|set <key> <lane> [note]`
+  (`get`, `list` to read). It works under a lock, from the live file, carries every other line over byte for byte and
+  checks that before the rename, keeps a dated backup, and folds duplicates of the key. `add` refuses a key that has
+  another lane (exit 3); `set` moves it. Why: on 2026-12-02 a whole-file write from a copy made hours earlier dropped
+  six rows another lane had added, for four hours (Flow row 6e8d79a8). Mechanism: the tool and `tests/test-owner-map.sh`;
+  nothing stops a hand edit, so the rule is also this line.
 - **Where it goes:** to `~/.local/state/checks/<name>.line` on the host that ran it. The audit and issues-queue also
   print it to stdout (their journal); the briefing, the nightly guard's own runs and retire-pilot do not (the nightly's
   no-work path is silent by contract); `overnight-guarded.sh --check-line` prints exactly the text that call published
