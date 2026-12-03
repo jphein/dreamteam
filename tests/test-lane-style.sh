@@ -73,7 +73,7 @@ A tooling-friction row is one of those places: it goes to main with `scripts/fri
 
 ## Mail
 
-You reach the lead and other lanes by raven only: `agent-mail send <lane> "<text>"`. Never use the harness's SendMessage tool toward a session a person may sit at: there it becomes an allow/deny prompt on that person's screen, and your message waits behind it.
+You reach the lead and other lanes by raven only: `agent-mail send <lane> "<text>"`. Never use the harness's SendMessage tool toward any session. You cannot know who sits at a pane: there it becomes an allow/deny prompt on a person's screen, and your message waits behind it.
 LANE_STYLE_EOF
 ok "output-styles/lane.md is exactly the text above" 'cmp -s "$T/expected.md" "$STYLE"'
 fm() { awk '/^---$/ {n++; next} n == 1' "$STYLE"; }

@@ -141,8 +141,9 @@ any amount of care.
 
 ## 7. Lane mail never becomes a prompt on a person's screen (2026-12-03)
 
-**Rule (lead, 2026-12-03 08:23):** lanes reach the lead, and each other, by raven / `agent-mail` only. The harness's
-SendMessage tool is never used toward a session a human may sit at.
+**Rule (lead, 2026-12-03 08:23, made unconditional 08:34):** lanes reach the lead, and each other, by raven /
+`agent-mail` only. A lane never uses the harness's SendMessage tool toward any session: it cannot know who sits at
+a pane.
 
 **Why.** On 2026-12-03 at 08:20 the owner, sitting at the lead's terminal, got a harness dialog asking whether a
 message may be sent to an agent, allow or deny, while lane mail was arriving. A lane had been addressing the lead's
@@ -153,9 +154,9 @@ defect) with a new way to break it.
 
 **Mechanism.** (1) The lane output style carries the rule (`output-styles/lane.md`, "Mail"), so every styled lane is
 told at each start, resume and compaction; `tests/test-lane-style.sh` compares the style byte for byte. (2) The
-lead's sweep reads its own panes for that dialog and reports it as a defect naming the sender (the sweep script
-lives in the config repo; its change is tracked on the same Flow row). Until (2) is merged the detection is the
-owner noticing, which is the failure this rule exists to end.
+lead's sweep reads every pane, its own included, for that dialog and reports it once as a defect naming the sender:
+claude-config #175, tracked on Flow row `443f55aa`. Until (2) is merged the detection is the owner noticing, which
+is the failure this rule exists to end.
 
 ## Sources
 
