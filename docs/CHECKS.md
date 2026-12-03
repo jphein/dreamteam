@@ -9,14 +9,25 @@ fixed-shape line:
   so a fact never contains ` · `. `scripts/lib/check-line.sh` (and `check_line()` in `issues-queue.py`) turns any
   ` · ` in a fact into `, `, any other `·` into `,` (no `·` is left in a fact, so none can form a separator at
   either edge), and any newline into a space. A status other than ok, warn or fail is published as `fail`.
-- **As JSON (issue 199):** `unpushed-commits-check.sh`, `sync-conflicts-check.sh` and `interface-issues-check.sh` take
-  `--json`: the run is the same and the published line is the same text, but stdout gets ONE object in place of the
-  line, `{"check","status","fact","next","line","items":[[…],…],"published":true|false}`. `items` are this run's list
-  rows (unpushed: kind, path, commits, epoch; conflicts: path; interface: lane, repo#n, days, title) and `[]` on a
-  failed run. `published` is what happened to the line. The switch is the argument only (an inherited
-  `CHECK_LINE_JSON` is reset). Without a working `jq` nothing is printed and nothing is published (exit 1). It is
-  built in `scripts/lib/check-line.sh` (`CHECK_LINE_JSON=1`, `CHECK_LINE_ITEMS=<tsv>`), so another check gets it by
-  setting those two.
+- **The JSON sidecar (issue 199; schema 1, the one place it is written down):** `unpushed-commits-check.sh`,
+  `sync-conflicts-check.sh` and `interface-issues-check.sh` take `--json`. The run, stdout, the `.line` file and the
+  exit code are the same; the run ALSO writes `<name>.json` beside `<name>.line`, one object on one line:
+
+      {"schema":1,"name":"<check name>","status":"ok|warn|fail","fact":"…","next":"…",
+       "ts":"YYYY-MM-DDTHH:MM:SSZ","line":"CHECK <name> <status> · <fact> · <next>","items":[["…","…"],…]}
+
+  - `name`, `status`, `fact` and `next` are the line's own parts (same sanitizing), and `line` is the published line.
+  - `ts` is when the object was made, UTC.
+  - `items` are this run's list rows, each an array of strings: unpushed-commits `[kind, path, commits, epoch]`,
+    sync-conflicts `[path]`, interface-issues `[lane, repo#n, days, title]`; `[]` on a failed run.
+  - Text is UTF-8; a byte that is not becomes U+FFFD, never a raw byte.
+  - **Reader's rule:** the sidecar is current only when its `line` equals the `.line` file. A run without `--json`
+    (every timer today) leaves an older sidecar behind, and this rule shows it.
+  - **The line never depends on it:** when the sidecar cannot be written (no `jq`, a `jq` that fails, no room) the old
+    sidecar is removed, the line is published with its own status and `, json sidecar not written` added to the fact.
+  - The switch is the argument only (an inherited `CHECK_LINE_JSON` is reset). It is built in
+    `scripts/lib/check-line.sh` (`CHECK_LINE_JSON=1`, `CHECK_LINE_ITEMS=<tsv>`), so another check gets it by setting
+    those two. A field is added only with a new `schema` number.
 - **Where it goes:** to `~/.local/state/checks/<name>.line` on the host that ran it. The audit and issues-queue also
   print it to stdout (their journal); the briefing, the nightly guard's own runs and retire-pilot do not (the nightly's
   no-work path is silent by contract); `overnight-guarded.sh --check-line` prints exactly the text that call published

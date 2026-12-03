@@ -106,14 +106,16 @@ mkrepo "$P/side" side; git -C "$P/side" checkout -q -b feature; commit "$P/side"
 run --list > "$T/list.out"; ! grep -q "/side" "$T/list.out" && ok || bad "a not-checked-out branch was reported"
 git -C "$P/side" checkout -q feature; run --list > "$T/list.out"; grep -q $'^ahead\t'"$P/side"$'\t1\t' "$T/list.out" && ok || bad "the same commit on HEAD is not reported"
 head -n 1 "$T/list.out" | grep -q '^CHECK unpushed-commits warn' && ok || bad "--list does not print the line first"
-#    --json (dreamteam#199): one object in place of the line; the rows are this run's list
+#    --json (dreamteam#199): the same line, plus the sidecar unpushed-commits.json with this run's rows
+JS="$T/checks/unpushed-commits.json"
+run; [ ! -e "$JS" ] && ok || bad "a sidecar without --json"; plain=$(cat "$T/stdout")
 run --json; rc=$?
-[ "$rc" = 0 ] && [ "$(wc -l < "$T/stdout")" = 1 ] && jq -e --arg p "$P/side" --arg l "$(line)" --argjson n "$(wc -l < "$T/state/dreamteam/unpushed-commits.list")" \
-  '.check == "unpushed-commits" and .status == "warn" and .published == true and .line == $l and (.items | length) == $n
-   and (.items | any(.[0] == "ahead" and .[1] == $p and .[2] == "1")) and (.items | all(length == 4))' "$T/stdout" >/dev/null \
-  && ok || bad "--json: rc=$rc $(cat "$T/stdout")"
-CHECK_LINE_JSON=1 run; head -c 6 "$T/stdout" | grep -q '^CHECK ' && ok || bad "an inherited CHECK_LINE_JSON switched the output"
-ROOTS_OVERRIDE="relative/root" run --json; jq -e '.status == "fail" and .items == [] and .published == true' "$T/stdout" >/dev/null && ok || bad "--json on a failing run: $(cat "$T/stdout")"
+[ "$rc" = 0 ] && [ "$(cat "$T/stdout")" = "$plain" ] && [ "$(line)" = "$plain" ] && jq -e --arg p "$P/side" --arg l "$plain" --argjson n "$(wc -l < "$T/state/dreamteam/unpushed-commits.list")" \
+  '.schema == 1 and .name == "unpushed-commits" and .status == "warn" and .line == $l and (.items | length) == $n
+   and (.items | any(.[0] == "ahead" and .[1] == $p and .[2] == "1")) and (.items | all(length == 4))' "$JS" >/dev/null \
+  && ok || bad "--json: rc=$rc $(cat "$JS" 2>&1)"
+rm -f "$JS"; CHECK_LINE_JSON=1 run; [ ! -e "$JS" ] && ok || bad "an inherited CHECK_LINE_JSON wrote a sidecar"
+ROOTS_OVERRIDE="relative/root" run --json; jq -e --arg l "$(line)" '.status == "fail" and .items == [] and .line == $l' "$JS" >/dev/null && ok || bad "--json on a failing run: $(cat "$JS" 2>&1)"
 run --json extra 2>/dev/null; [ "$?" = 22 ] && ok || bad "--json extra not 22"
 
 # 10. a repository git cannot read is counted, makes the line warn, and is never part of an ok

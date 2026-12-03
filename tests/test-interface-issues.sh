@@ -136,13 +136,11 @@ EXTRA="DREAMTEAM_IFACE_STALE_DAYS=010" run; line | grep -q 'ok · 0 of 1 open in
 fixtures; touch "$T/mail.fail"; run; rc=$?
 [ "$rc" = 0 ] && line | grep -q '^CHECK interface-issues warn' && grep -q 'message to ha not sent' "$T/err" && ok "an unsent message is said on stderr; the line stands" || bad "mail fail: rc=$rc err=[$(cat "$T/err")]"
 fixtures; EXTRA="DREAMTEAM_IFACE_TELL=0" run; [ "$(mails)" = 0 ] && line | grep -q warn && ok "DREAMTEAM_IFACE_TELL=0: the line, no messages" || bad "tell off: mails=$(mails)"
-fixtures; run --json; jq -e --arg l "$(line)" '.check == "interface-issues" and .status == "warn" and .published == true and .line == $l and (.items | length) == 6 and (.items | all(length == 4)) and (.items | all(.[1] | test("^[^/]+/[^#]+#[0-9]+$")))' "$T/out" >/dev/null && [ "$(wc -l < "$T/out")" = 1 ] && ok "--json: one object, the published line, the six stale rows" || bad "--json: $(cat "$T/out")"
-fixtures; GH_FAIL=org:techempower-org run --json; jq -e '.status == "fail" and .items == [] and .published == true' "$T/out" >/dev/null && ok "--json on a failed search: a fail object with no rows" || bad "--json fail: $(cat "$T/out")"
-fixtures; rm -rf "$T/checks"; mkdir -p "$T/checks/interface-issues.line"; run --json; rc=$?
-[ "$rc" = 1 ] && [ "$(wc -l < "$T/out")" = 1 ] && jq -e '.status == "warn" and .published == false and (.items | length) == 6' "$T/out" >/dev/null && [ "$(mails)" = 0 ] \
-  && ok "--json when the line cannot be published: exit 1, ONE object saying published false, nothing mailed" || bad "--json unpublished: rc=$rc $(cat "$T/out")"
-rm -rf "$T/checks"
-fixtures; EXTRA="CHECK_LINE_JSON=1" run; head -c 6 "$T/out" | grep -q '^CHECK ' && ok "an inherited CHECK_LINE_JSON does not switch the output" || bad "inherited json: $(cat "$T/out")"
+JS="$T/checks/interface-issues.json"
+fixtures; run; [ ! -e "$JS" ] && ok "no --json: no sidecar" || bad "a sidecar without --json"; plain=$(cat "$T/out")
+fixtures; run --json; [ "$(cat "$T/out")" = "$plain" ] && [ "$(line)" = "$plain" ] && jq -e --arg l "$plain" '.schema == 1 and .name == "interface-issues" and .status == "warn" and .line == $l and (.items | length) == 6 and (.items | all(length == 4)) and (.items | all(.[1] | test("^[^/]+/[^#]+#[0-9]+$")))' "$JS" >/dev/null && ok "--json: the same line, and a sidecar with the line and the six stale rows" || bad "--json: $(cat "$T/out") $(cat "$JS" 2>&1)"
+fixtures; GH_FAIL=org:techempower-org run --json; jq -e --arg l "$(line)" '.status == "fail" and .items == [] and .line == $l' "$JS" >/dev/null && [ ! -s "$T/out" ] && ok "--json on a failed search: a fail sidecar with no rows; stdout as silent as without it" || bad "--json fail: $(cat "$JS" 2>&1)"
+rm -f "$JS"; fixtures; EXTRA="CHECK_LINE_JSON=1" run; [ ! -e "$JS" ] && ok "an inherited CHECK_LINE_JSON writes no sidecar" || bad "inherited switch wrote a sidecar"
 fixtures; run --json extra; [ "$?" = 22 ] && ok "--json with an extra argument: 22" || bad "--json extra"
 fixtures; run --list; [ "$(grep -c '#' "$T/out")" = 6 ] && head -n 1 "$T/out" | grep -q '^CHECK interface-issues warn · ' && ok "--list: the line, then the six stale issues" || bad "--list: $(cat "$T/out")"
 fixtures; EXTRA="DREAMTEAM_IFACE_STALE_DAYS=30" run; line | grep -q 'ok · 0 of 7 open interface issues untouched 30 d' && ok "the stale period is a setting (30 d: none stale)" || bad "days 30: [$(line)]"

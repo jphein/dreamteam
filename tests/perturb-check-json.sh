@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# By hand, not under run.sh: one mutation per rule of the checks' JSON output (dreamteam#199), applied to a COPY of the
+# By hand, not under run.sh: one mutation per rule of the checks' JSON sidecar (dreamteam#199), applied to a COPY of the
 # tree's scripts/ in a scratch root; each must turn the named suite red. A mutation whose text is not found prints
 # NOT APPLIED and fails the harness.
 set -uo pipefail
@@ -25,26 +25,32 @@ for s in check-line unpushed-commits sync-conflicts interface-issues; do
 done
 echo "control: the unmutated copy is green in 4 suites"
 L=lib/check-line.sh
-m "the text line is printed too"       check-line "$L" '[ "${CHECK_LINE_JSON:-0}" = 1 ] || echo "$line"' 'echo "$line"'
-m "a refused name says published"      check-line "$L" '_check_emit "$line" "${obj:-}" false; return 1' '_check_emit "$line" "${obj:-}" true; return 1'
-m "an unpublished line says published" check-line "$L" '[ "${CHECK_LINE_JSON:-0}" = 1 ] && _check_emit "$line" "$obj" false' '[ "${CHECK_LINE_JSON:-0}" = 1 ] && _check_emit "$line" "$obj" true'
+m "a sidecar without the switch"       check-line "$L" 'if [ "${CHECK_LINE_JSON:-0}" = 1 ] && ! _check_sidecar' 'if ! _check_sidecar'
+m "a failed sidecar leaves no fact"    check-line "$L" 'fact="$fact, json sidecar not written"; line=' 'line='
+m "a failed sidecar fails the line"    check-line "$L" 'fact="$fact, json sidecar not written"; line="CHECK ${name} ${st} · ${fact} · ${nxt}"' 'return 1'
+m "the old sidecar survives a failure" check-line "$L" 'rm -f -- "$dir/$name.json" 2>/dev/null' ':'
 m "a symlinked items file is read"     check-line "$L" ' && [ ! -L "$CHECK_LINE_ITEMS" ]' ''
 m "a directory as items is read"       check-line "$L" '[ -f "$CHECK_LINE_ITEMS" ] && ' ''
-m "no jq still publishes"              check-line "$L" 'nothing printed, nothing published" >&2; return 1; }' 'nothing printed, nothing published" >&2; obj="{}"; }'
-m "a non-object from jq accepted"      check-line "$L" ' && [[ "$obj" == \{*\} ]]' ''
+m "a non-object from jq accepted"      check-line "$L" '&& [[ "$obj" == \{*\} ]]' '&& true'
 m "rows not split into fields"         check-line "$L" 'split("\t")' '[.]'
 m "empty rows kept"                    check-line "$L" 'select(length > 0) | ' ''
-m "the sanitized fact not used"        check-line "$L" '--arg fact "$fact"' '--arg fact "$3"'
-m "published is not appended"          check-line "$L" "printf '%s,\"published\":%s}\\n' \"\${2%\\}}\" \"\$3\"" "printf '%s\\n' \"\$2\""
+m "no ts"                              check-line "$L" 'ts: $ts, ' ''
+m "ts in local time"                   check-line "$L" 'ts=$(date -u +%Y-%m-%dT%H:%M:%SZ' 'ts=$(TZ=Asia/Tokyo date +%Y-%m-%dT%H:%M:%SZ'
+m "no schema number"                   check-line "$L" 'schema: 1, ' ''
+m "the line is not in the sidecar"     check-line "$L" 'line: $line,' 'line: "",'
+m "a second source for the fact"       check-line "$L" '_check_sidecar "$dir" "$name" "$st" "$fact" "$nxt" "$line"' '_check_sidecar "$dir" "$name" "$st" "$3" "$nxt" "$line"'
+m "the sidecar written in place"       check-line "$L" 'mv -T -f "$tmp" "$dir/$name.json" 2>/dev/null' 'cat "$tmp" > "$dir/$name.json" && rm -f "$tmp"'
+m "the switch changes stdout"          check-line "$L" '  echo "$line"
+  mkdir -p "$dir"' '  [ "${CHECK_LINE_JSON:-0}" = 1 ] || echo "$line"
+  mkdir -p "$dir"'
 m "unpushed: inherited switch"         unpushed-commits unpushed-commits-check.sh 'LIST=0; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS' 'LIST=0'
 m "unpushed: --json not an argument"   unpushed-commits unpushed-commits-check.sh '  --json) CHECK_LINE_JSON=1 ;;' '  --json) ;;'
 m "unpushed: no rows"                  unpushed-commits unpushed-commits-check.sh 'CHECK_LINE_ITEMS=$listf ' ': '
 m "conflicts: inherited switch"        sync-conflicts sync-conflicts-check.sh 'LIST=0; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS' 'LIST=0'
 m "conflicts: --json not an argument"  sync-conflicts sync-conflicts-check.sh '  --json) CHECK_LINE_JSON=1 ;;' '  --json) ;;'
 m "conflicts: no rows"                 sync-conflicts sync-conflicts-check.sh 'CHECK_LINE_ITEMS=$listf ' ': '
-m "interface: inherited switch"        interface-issues interface-issues-check.sh 'SAID=0; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS' 'SAID=0'
+m "interface: inherited switch"        interface-issues interface-issues-check.sh 'W=""; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS' 'W=""'
 m "interface: no rows on warn"         interface-issues interface-issues-check.sh 'CHECK_LINE_ITEMS="$W/stale.sorted" judged warn' 'judged warn'
-m "interface: a failed run is silent"  interface-issues interface-issues-check.sh '[ "$SAID" = 0 ]; then check_line "$NAME" fail "${WHY:-the check ended before its line (exit $rc)}" "$OWNER" || rc=1' '[ "$SAID" = 0 ]; then check_line "$NAME" fail "${WHY:-the check ended before its line (exit $rc)}" "$OWNER" >/dev/null || rc=1'
-m "interface: two objects in one run"  interface-issues interface-issues-check.sh 'judged() { SAID=1; if' 'judged() { if'
+m "interface: --json not an argument"  interface-issues interface-issues-check.sh '"bad arguments"; CHECK_LINE_JSON=1 ;;' '"bad arguments" ;;'
 m "interface: --json takes extras"     interface-issues interface-issues-check.sh '--json) [ "$#" -eq 1 ] || die 22 "bad arguments"; CHECK_LINE_JSON=1 ;;' '--json) CHECK_LINE_JSON=1 ;;'
 echo "perturb-check-json: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

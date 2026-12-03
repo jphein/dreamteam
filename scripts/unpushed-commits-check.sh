@@ -37,7 +37,7 @@ LIST=0; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS   # set by the argument only, 
 case "${1:-}" in
   "") ;;
   --list) LIST=1 ;;
-  --json) CHECK_LINE_JSON=1 ;;                        # one JSON object on stdout in place of the line (check-line.sh)
+  --json) CHECK_LINE_JSON=1 ;;                        # also write the JSON sidecar <name>.json (check-line.sh)
   *) echo "usage: unpushed-commits-check.sh [--list | --json]" >&2; exit 22 ;;
 esac
 [ "$#" -le 1 ] || { echo "usage: unpushed-commits-check.sh [--list | --json]" >&2; exit 22; }

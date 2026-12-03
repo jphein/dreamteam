@@ -93,42 +93,66 @@ for t in demo-check.line.tmp .demo-check.line.tmp; do ln -s "$TMP/sentinel2" "$T
 check_line demo-check ok f n >/dev/null
 [ "$(cat "$TMP/sentinel2")" = SENTINEL ] && ok "predictable temp names not used" || bad "predictable temp followed"
 
-# 6. JSON (dreamteam#199): CHECK_LINE_JSON=1 gives ONE object in place of the text line; the .line file is the same text
+# 6. the JSON sidecar (dreamteam#199, schema 1): CHECK_LINE_JSON=1 ALSO writes <name>.json; the line is untouched
+J="$TMP/checks/demo-check.json"; L="$TMP/checks/demo-check.line"
 rm -rf "$TMP/checks"; printf 'ahead\t/p/one\t3\t100\nno-remote\t/p/t w o\t1\t200\n' > "$TMP/items.tsv"
-want=$(check_line demo-check warn "2 things" "list: x")
-out=$(CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$TMP/items.tsv" check_line demo-check warn "2 things" "list: x"); rc=$?
-[ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | wc -l)" = 1 ] && printf '%s' "$out" | jq -e --arg l "$want" \
-  '.check == "demo-check" and .status == "warn" and .fact == "2 things" and .next == "list: x" and .line == $l and .published == true
-   and .items == [["ahead","/p/one","3","100"],["no-remote","/p/t w o","1","200"]] and (keys | length) == 7' >/dev/null \
-  && ok "json: one object with the line's parts, the rows as arrays, published true" || bad "json object: rc=$rc '$out'"
-[ "$(cat "$TMP/checks/demo-check.line")" = "$want" ] && ok "json: the published file is the same text line" || bad "json: published file differs"
-case "$out" in CHECK*) bad "json: the text line was printed" ;; *) ok "json: the text line is not printed" ;; esac
-out=$(CHECK_LINE_JSON=1 check_line demo-check ok f n)
-printf '%s' "$out" | jq -e '.items == [] and .published == true' >/dev/null && ok "json: no items file is an empty list" || bad "json no items: '$out'"
+want=$(check_line demo-check warn "2 things" "list: x"); [ ! -e "$J" ] && ok "json is opt-in: no switch, no sidecar" || bad "a sidecar without the switch"
+out=$(CHECK_LINE_JSON=0 CHECK_LINE_ITEMS="$TMP/items.tsv" check_line demo-check warn "2 things" "list: x"); [ "$out" = "$want" ] && [ ! -e "$J" ] && ok "json switch 0 is off" || bad "switch 0 wrote a sidecar"
+out=$(CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$TMP/items.tsv" check_line demo-check warn "2 things" "list: x" 2>"$TMP/err"); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$want" ] && [ "$(cat "$L")" = "$want" ] && [ ! -s "$TMP/err" ] \
+  && ok "json on: stdout, the .line file and the rc are unchanged" || bad "json on changed the line: rc=$rc '$out'"
+jq -e --arg l "$want" '.schema == 1 and .name == "demo-check" and .status == "warn" and .fact == "2 things" and .next == "list: x" and .line == $l
+   and (.ts | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+   and .items == [["ahead","/p/one","3","100"],["no-remote","/p/t w o","1","200"]] and (keys | length) == 8' "$J" >/dev/null \
+  && [ "$(wc -l < "$J")" = 1 ] && ok "sidecar: one object, schema 1, the line's own parts, a UTC ts, the rows as arrays" || bad "sidecar: $(cat "$J" 2>&1)"
+now=$(date -u +%s); ts=$(date -u -d "$(jq -r .ts "$J")" +%s); [ $((now - ts)) -ge 0 ] && [ $((now - ts)) -le 120 ] && ok "sidecar ts is the current UTC time" || bad "ts off by $((now - ts)) s"
+[ "$(ls -A "$TMP/checks" | sort | tr '\n' ' ')" = "demo-check.json demo-check.line " ] && ok "sidecar: no temp file left" || bad "left: $(ls -A "$TMP/checks")"
+CHECK_LINE_JSON=1 check_line demo-check ok f n >/dev/null; jq -e '.items == []' "$J" >/dev/null && ok "sidecar: no items file is an empty list" || bad "no items: $(cat "$J")"
 ln -s "$TMP/items.tsv" "$TMP/items.link"
 for it in "$TMP/absent.tsv" "$TMP/items.link" "$TMP"; do
-  out=$(CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$it" check_line demo-check ok f n)
-  printf '%s' "$out" | jq -e '.items == []' >/dev/null && ok "json: items from ${it##*/} (absent, symlink or directory) are an empty list" || bad "json items $it: '$out'"
+  CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$it" check_line demo-check ok f n >/dev/null
+  jq -e '.items == []' "$J" >/dev/null && ok "sidecar: items from ${it##*/} (absent, symlink or directory) are an empty list" || bad "items $it: $(cat "$J")"
 done
-out=$(CHECK_LINE_JSON=1 check_line demo-check ok $'say "hi" \\ a·b\nnext' 'n "q"'); printf '%s' "$out" | jq -e '.fact == "say \"hi\" \\ a,b next" and .next == "n \"q\""' >/dev/null \
-  && ok "json: quotes and backslashes survive; the fact is the sanitized one" || bad "json escaping: '$out'"
-out=$(CHECK_LINE_JSON=1 check_line demo-check maybe x y); printf '%s' "$out" | jq -e '.status == "fail"' >/dev/null && ok "json: an unknown status is fail" || bad "json status: '$out'"
-#    not published: the object says so (a refused name; a directory at the destination)
-out=$(CHECK_LINE_JSON=1 check_line "Bad Name" ok f n 2>/dev/null); rc=$?
-[ "$rc" = 1 ] && printf '%s' "$out" | jq -e '.published == false' >/dev/null && ok "json: a refused name: rc 1, published false" || bad "json refused name: rc=$rc '$out'"
-rm -rf "$TMP/checks"; mkdir -p "$TMP/checks/demo-check.line"
-out=$(CHECK_LINE_JSON=1 check_line demo-check ok f n 2>/dev/null); rc=$?
-[ "$rc" = 1 ] && printf '%s' "$out" | jq -e '.published == false' >/dev/null && ok "json: a line that could not be published: rc 1, published false" || bad "json unpublished: rc=$rc '$out'"
-#    no jq, or a jq that fails: nothing printed, nothing published, rc 1
-rm -rf "$TMP/checks" "$TMP/nojq"; mkdir -p "$TMP/nojq"
-out=$(PATH="$TMP/nojq" CHECK_LINE_JSON=1 check_line demo-check ok f n 2>"$TMP/err"); rc=$?
-[ "$rc" = 1 ] && [ -z "$out" ] && [ ! -e "$TMP/checks/demo-check.line" ] && grep -q "could not be built" "$TMP/err" \
-  && ok "json without jq: rc 1, nothing printed, nothing published, a reason on stderr" || bad "json no jq: rc=$rc out='$out'"
-printf '#!/bin/sh\necho "{broken"\nexit 0\n' > "$TMP/nojq/jq"; chmod +x "$TMP/nojq/jq"
-out=$(PATH="$TMP/nojq" CHECK_LINE_JSON=1 check_line demo-check ok f n 2>/dev/null); rc=$?
-[ "$rc" = 1 ] && [ -z "$out" ] && [ ! -e "$TMP/checks/demo-check.line" ] && ok "json with a jq that prints no object: rc 1, nothing printed, nothing published" || bad "json broken jq: rc=$rc out='$out'"
-#    off by default, and "0" is off
-out=$(CHECK_LINE_JSON=0 CHECK_LINE_ITEMS="$TMP/items.tsv" check_line demo-check ok f n); [ "$out" = "CHECK demo-check ok · f · n" ] && ok "json off: the text line" || bad "json off: '$out'"
+#    one source of values: the sidecar's fact and next are the SANITIZED ones the line carries
+out=$(CHECK_LINE_JSON=1 check_line demo-check ok $'say "hi" \\ a·b\nnext' 'n "q"')
+jq -e --arg l "$out" '.fact == "say \"hi\" \\ a,b next" and .next == "n \"q\"" and .line == $l and ("CHECK " + .name + " " + .status + " · " + .fact + " · " + .next) == .line' "$J" >/dev/null \
+  && ok "sidecar: quotes and backslashes survive; its parts rebuild its line, which is the published line" || bad "one source: $(cat "$J")"
+CHECK_LINE_JSON=1 check_line demo-check maybe x y >/dev/null; jq -e '.status == "fail" and (.fact | startswith("unknown status"))' "$J" >/dev/null && ok "sidecar: an unknown status is fail, as in the line" || bad "status: $(cat "$J")"
+#    bytes that are not UTF-8 (in the fact, the next and a row) never reach the sidecar raw; the line still publishes
+printf 'ahead\t/p/caf\xe9\t1\t5\n' > "$TMP/bad.tsv"
+out=$(CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$TMP/bad.tsv" check_line demo-check warn $'na\xefve \xff fact' $'own\xe9r'); rc=$?
+[ "$rc" = 0 ] && iconv -f UTF-8 -t UTF-8 "$J" >/dev/null 2>&1 && jq -e '.status == "warn" and (.fact | test("^na.ve . fact$")) and (.items | length) == 1 and (.items[0][1] | startswith("/p/caf"))' "$J" >/dev/null \
+  && ! LC_ALL=C grep -q $'\xef\x76\\|\xff\\|\xe9\x72\\|\xe9\x09' "$J" && ok "non-UTF-8 bytes: the sidecar is valid UTF-8 JSON, the raw bytes are not in it, rc 0" || bad "non-UTF-8: rc=$rc $(cat "$J" 2>&1 | od -c | head -3)"
+[ "$(cat "$L")" = "$out" ] && case "$out" in "CHECK demo-check warn · "*) true ;; *) false ;; esac && ok "non-UTF-8 bytes: the text line is still published" || bad "non-UTF-8 line: '$out'"
+#    a sidecar that cannot be written never costs the line: no jq, a jq that fails, a jq that prints no object, a directory in the way
+mkdir -p "$TMP/nojq"; REAL_PATH=$PATH
+for case in nojq failing broken; do
+  rm -f "$TMP/nojq/jq"
+  case "$case" in failing) printf '#!/bin/sh\nexit 5\n' > "$TMP/nojq/jq" ;; broken) printf '#!/bin/sh\necho "[1,2"\n' > "$TMP/nojq/jq" ;; esac
+  [ -e "$TMP/nojq/jq" ] && chmod +x "$TMP/nojq/jq"
+  rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 check_line demo-check ok old n >/dev/null     # an older sidecar is there
+  for b in date mktemp mv rm mkdir cat; do ln -sf "$(command -v "$b")" "$TMP/nojq/$b"; done
+  out=$(PATH="$TMP/nojq" CHECK_LINE_JSON=1 check_line demo-check ok "7 things" n 2>"$TMP/err"); rc=$?
+  [ "$rc" = 0 ] && [ "$out" = "CHECK demo-check ok · 7 things, json sidecar not written · n" ] && [ "$(cat "$L")" = "$out" ] && [ ! -e "$J" ] && grep -q "could not be written" "$TMP/err" \
+    && ok "sidecar failure ($case): the line is published with its own status and the fact says so, the old sidecar is gone, rc 0" || bad "sidecar failure ($case): rc=$rc '$out' sidecar=$(ls "$J" 2>&1)"
+done
+PATH=$REAL_PATH
+rm -rf "$TMP/checks"; mkdir -p "$J"
+out=$(CHECK_LINE_JSON=1 check_line demo-check warn w n 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "CHECK demo-check warn · w, json sidecar not written · n" ] && [ -d "$J" ] && [ -z "$(ls -A "$J")" ] && [ "$(ls -A "$TMP/checks" | sort | tr '\n' ' ')" = "demo-check.json demo-check.line " ] \
+  && ok "a directory at the sidecar's path: refused, nothing written into it, no temp left, the line published" || bad "dir at sidecar: rc=$rc '$out' $(ls -A "$TMP/checks")"
+#    a symlink at the sidecar's path is replaced, never followed
+rm -rf "$TMP/checks"; mkdir -p "$TMP/checks"; echo SENTINEL > "$TMP/sentinel3"; ln -s "$TMP/sentinel3" "$J"
+CHECK_LINE_JSON=1 check_line demo-check ok f n >/dev/null
+[ "$(cat "$TMP/sentinel3")" = SENTINEL ] && [ -f "$J" ] && [ ! -L "$J" ] && ok "a symlink at the sidecar's path is replaced, never followed" || bad "sidecar symlink followed"
+#    a refused name writes no sidecar; a line that cannot be published still returns 1
+rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 check_line "Bad Name" ok f n >/dev/null 2>&1; rc=$?
+[ "$rc" = 1 ] && [ -z "$(ls -A "$TMP/checks" 2>/dev/null)" ] && ok "a refused name: rc 1, no sidecar" || bad "refused name wrote: $(ls -A "$TMP/checks" 2>&1)"
+rm -rf "$TMP/checks"; mkdir -p "$L"; CHECK_LINE_JSON=1 check_line demo-check ok f n >/dev/null 2>&1; rc=$?
+[ "$rc" = 1 ] && ok "json on and the line cannot be published: rc 1 as without the switch" || bad "unpublishable line rc=$rc"
+#    the reader's rule: a later run WITHOUT the switch leaves a sidecar whose line is not the .line file
+rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 check_line demo-check ok first n >/dev/null; check_line demo-check ok second n >/dev/null
+[ "$(jq -r .line "$J")" != "$(cat "$L")" ] && ok "a stale sidecar is visible: its line is not the .line file" || bad "stale sidecar not detectable"
 
 echo "─────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
