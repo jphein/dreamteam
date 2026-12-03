@@ -12,11 +12,14 @@ fixed-shape line:
 - **The owner map is never written whole.** `~/.config/dreamteam/repo-owners.tsv` (`key<TAB>lane[<TAB>note]`; CHECK
   unpushed-commits and CHECK interface-issues route by it) is one file written by several lanes. Nobody writes the file
   whole, from a copy or an editor: a change is one line, made with `scripts/owner-map.sh add|set <key> <lane> [note]`
-  (`get`, `list` to read). It works under a lock, from the live file, carries every other line over byte for byte and
-  checks that before the rename, keeps a dated backup, and folds duplicates of the key. `add` refuses a key that has
-  another lane (exit 3); `set` moves it. Why: on 2026-12-02 a whole-file write from a copy made hours earlier dropped
-  six rows another lane had added, for four hours (Flow row 6e8d79a8). Mechanism: the tool and `tests/test-owner-map.sh`;
-  nothing stops a hand edit, so the rule is also this line.
+  (`get`, `list` to read). It works under a lock, from the live file read as bytes; every byte that is not the key's
+  line is carried over and that is checked before the rename (a last record without a newline stays without one); a
+  dated backup is kept. `add` refuses a key that has another lane (exit 3); `set` moves it, and a move needs a note.
+  A note starts with its date (`YYYY-MM-DD …`) and is appended to the line's note after `; `, never replacing it. A
+  key that already has two lines is refused with both named (exit 4) until someone has looked and says `--merge`.
+  Why: on 2026-12-02 a whole-file write from a copy made hours earlier dropped six rows another lane had added, for
+  four hours (Flow row 6e8d79a8). Mechanism: the tool and `tests/test-owner-map.sh`; nothing stops a hand edit, so
+  the rule is also this line.
 - **Where it goes:** to `~/.local/state/checks/<name>.line` on the host that ran it. The audit and issues-queue also
   print it to stdout (their journal); the briefing, the nightly guard's own runs and retire-pilot do not (the nightly's
   no-work path is silent by contract); `overnight-guarded.sh --check-line` prints exactly the text that call published

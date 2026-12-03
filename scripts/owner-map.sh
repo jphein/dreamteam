@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # dreamteam — owner-map.sh: change ONE line of the owner map, under a lock, from the live file.
 #
-#   owner-map.sh get <key>                    print the key's lane (exit 1 when the key is not in the map)
-#   owner-map.sh list                         print the map
-#   owner-map.sh add <key> <lane> [note]      add the key; the same lane already there is "unchanged"; another lane
-#                                             already there is refused (exit 3): say `set` when you mean to move it
-#   owner-map.sh set <key> <lane> [note]      add the key, or replace its line where it stands
+#   owner-map.sh get <key>                             print the key's lane (exit 1 when the key is not in the map)
+#   owner-map.sh list                                  print the map
+#   owner-map.sh add [--merge] <key> <lane> [note]     add the key; the same lane already there with no new note is
+#                                                      "unchanged"; another lane already there is refused (exit 3):
+#                                                      say `set` when you mean to move it
+#   owner-map.sh set [--merge] <key> <lane> [note]     add the key, or change its line where it stands; moving a key
+#                                                      to another lane needs a note (who ruled it)
 #
 # The map (`~/.config/dreamteam/repo-owners.tsv`, or $DREAMTEAM_REPO_OWNERS) is `key<TAB>lane[<TAB>note]` per line; the
 # key is a directory name or `owner/repo`. CHECK unpushed-commits and CHECK interface-issues route by it.
@@ -15,30 +17,37 @@
 # for four hours. A dated backup did not help: nobody knew rows were missing. So nobody writes the file whole. A
 # change is one line, made here:
 #   - under `flock` on <map>.lock for the read, the change and the rename (waits up to 10 s, then exit 75);
-#   - from the LIVE file, read inside the lock; every other line is carried over byte for byte, and that is CHECKED
-#     before the rename (the lines that are not the key's must be identical before and after, in order);
-#   - a dated copy first (<map>.bak-YYYYMMDD-HHMMSS-<pid>), then a temp file in the same directory and `mv -T`;
-#   - duplicates of the key are folded into its first line (append + dedupe); other keys are never touched.
-# Refused: a map that is a symlink or not a plain file, a key or lane that is not plain (below), a tab or newline
-# in the note. Exit: 0 done or unchanged · 1 not in the map (get) or a failure · 3 the key has another lane (add) ·
-# 22 bad arguments · 75 the lock is held.
+#   - from the LIVE file, read once inside the lock, as BYTES: every byte that is not the key's line is carried over
+#     unchanged, and that is CHECKED before the rename. A last record without a newline stays without one unless it
+#     is the key's own line or a new line has to follow it (then exactly one newline separates them);
+#   - a NOTE is history, never replaced: it must start with its date (`YYYY-MM-DD `, a real date) and is APPENDED to
+#     the line's existing note as `; <note>`. A change that gives no note keeps the note that is there;
+#   - a key that already has MORE THAN ONE line is refused (exit 4) with both lines named: someone must look. With
+#     `--merge` the later lines are folded into the first (their notes are kept, joined in order);
+#   - a dated copy first (<map>.bak-YYYYMMDD-HHMMSS-<pid>), then a temp file in the same directory and `mv -T`.
+# Refused: a map that is a symlink or not a plain file, a key or lane that is not plain (below), a tab or newline in
+# the note, a note without its date. Exit: 0 done or unchanged · 1 not in the map (get) or a failure · 3 the key has
+# another lane (add) · 4 the key has more than one line (no --merge) · 22 bad arguments · 75 the lock is held.
 set -uo pipefail
 MAP="${DREAMTEAM_REPO_OWNERS:-$HOME/.config/dreamteam/repo-owners.tsv}"
-usage() { echo "usage: owner-map.sh get <key> | list | add <key> <lane> [note] | set <key> <lane> [note]" >&2; exit 22; }
+usage() { echo "usage: owner-map.sh get <key> | list | add [--merge] <key> <lane> [note] | set [--merge] <key> <lane> [note]   (a note starts with its date: YYYY-MM-DD …)" >&2; exit 22; }
 fail() { echo "owner-map: $1" >&2; exit "${2:-1}"; }
 
 verb="${1:-}"; [ -n "$verb" ] || usage
+shift
+MERGE=0
+case "$verb" in add|set) if [ "${1:-}" = --merge ]; then MERGE=1; shift; fi ;; esac
 case "$verb" in
-  list) [ "$#" -eq 1 ] || usage ;;
-  get)  [ "$#" -eq 2 ] || usage ;;
-  add|set) [ "$#" -ge 3 ] && [ "$#" -le 4 ] || usage ;;
+  list) [ "$#" -eq 0 ] || usage ;;
+  get)  [ "$#" -eq 1 ] || usage ;;
+  add|set) [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage ;;
   *) usage ;;
 esac
 case "$MAP" in /*) ;; *) fail "the map path must be absolute" 22 ;; esac
 [ ! -L "$MAP" ] || fail "the map is a symlink: refused"
 if [ -e "$MAP" ] && [ ! -f "$MAP" ]; then fail "the map is not a plain file: refused"; fi
 
-key="${2:-}"; lane="${3:-}"; note="${4:-}"
+key="${1:-}"; lane="${2:-}"; note="${3:-}"
 if [ "$verb" != list ]; then
   [[ "$key" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]] || fail "the key must be a directory name or owner/repo ([A-Za-z0-9._-])" 22
   case "/$key/" in */./*|*/../*) fail "the key must not be . or .." 22 ;; esac
@@ -46,6 +55,11 @@ fi
 if [ "$verb" = add ] || [ "$verb" = set ]; then
   [[ "$lane" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || fail "the lane must be a plain lane name ([a-z0-9-])" 22
   case "$note" in *$'\t'*|*$'\n'*|*$'\r'*) fail "the note holds a tab or a newline" 22 ;; esac
+  if [ -n "$note" ]; then
+    [[ "$note" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})\ [^[:space:]] ]] || fail "a note starts with its date: YYYY-MM-DD and then the words" 22
+    d=${BASH_REMATCH[1]}
+    [ "$(date -u -d "$d" +%Y-%m-%d 2>/dev/null)" = "$d" ] || fail "the note's date $d is not a real date" 22
+  fi
 fi
 
 lookup() { LOOKUP="$1" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { print $2; found = 1; exit } END { exit found ? 0 : 1 }' "$MAP"; }
@@ -70,33 +84,84 @@ old=$(mktemp "$dir/.repo-owners.XXXXXX") || { rm -f -- "$tmp"; fail "no temp fil
 trap 'rm -f -- "$tmp" "$old"' EXIT
 cat -- "$MAP" > "$old" || fail "the map could not be read"         # ONE read of the live file; all work is on it
 
-cur=$(LOOKUP="$key" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { print $2; exit }' "$old")
-n=$(LOOKUP="$key" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { c++ } END { print c + 0 }' "$old")
-if [ "$verb" = add ] && [ "$n" -gt 0 ]; then
-  if [ "$cur" = "$lane" ] && [ "$n" -eq 1 ]; then echo "owner-map: unchanged ($key is $lane)"; exit 0; fi
-  [ "$cur" = "$lane" ] || fail "$key is $cur in the map; use set to move it to $lane" 3
-fi
-new="$key"$'\t'"$lane"; [ -n "$note" ] && new="$new"$'\t'"$note"
-if [ "$n" -eq 1 ] && LOOKUP="$key" NEW="$new" awk -F '\t' '$1 == ENVIRON["LOOKUP"] && $0 == ENVIRON["NEW"] { same = 1 } END { exit same ? 0 : 1 }' "$old"; then
-  echo "owner-map: unchanged ($key is $lane)"; exit 0
-fi
-# the key's first line is replaced where it stands, its later duplicates are dropped, a new key goes last; a last line
-# without a newline is completed, never joined to the new one
-LOOKUP="$key" NEW="$new" awk -F '\t' '
-  $1 == ENVIRON["LOOKUP"] { if (!done) { print ENVIRON["NEW"]; done = 1 } ; next }
-  { print }
-  END { if (!done) print ENVIRON["NEW"] }' "$old" > "$tmp" || fail "the new map could not be written"
+# The change itself, on BYTES (a line's own ending is part of it). Prints one line saying what it did; exit codes are
+# this tool's: 0 written to $tmp · 10 unchanged · 3 another lane (add) · 4 duplicates without --merge · 1 anything else.
+msg=$(VERB="$verb" KEY="$key" LANE="$lane" NOTE="$note" MERGE="$MERGE" python3 -I - "$old" "$tmp" <<'PY'
+import os, sys
+verb, key, lane, note, merge = (os.environ[k] for k in ("VERB", "KEY", "LANE", "NOTE", "MERGE"))
+src, dst = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+lines = data.splitlines(keepends=True)                      # every byte of the file is in exactly one element
+bkey = key.encode()
+def fields(raw):                                            # (body without its line ending, the ending)
+    body = raw.rstrip(b"\r\n"); return body, raw[len(body):]
+hits = [i for i, raw in enumerate(lines) if fields(raw)[0].split(b"\t")[0] == bkey]
+def show(i): return "line %d: %s" % (i + 1, fields(lines[i])[0].decode("utf-8", "replace"))
+if len(hits) > 1 and merge != "1":
+    print("%s has %d lines in the map (%s); look at them, then say --merge to fold them into the first" % (key, len(hits), "; ".join(show(i) for i in hits)))
+    sys.exit(4)
+if not hits:
+    new = bkey + b"\t" + lane.encode() + ((b"\t" + note.encode()) if note else b"")
+    sep = b"\n" if data and not data.endswith(b"\n") else b""          # exactly one newline, only when one is needed
+    out = data + sep + new + b"\n"
+    assert out.startswith(data)                                         # the old file is a prefix: nothing else moved
+    open(dst, "wb").write(out)
+    print("added %s → %s (%d lines)" % (key, lane, out.count(b"\n"))); sys.exit(0)
+first = hits[0]
+body, ending = fields(lines[first])
+parts = body.split(b"\t")
+cur = parts[1].decode("utf-8", "replace") if len(parts) > 1 else ""
+notes = [b"\t".join(fields(lines[i])[0].split(b"\t")[2:]) for i in hits]   # every duplicate's note, in order
+notes = [n for n in notes if n]
+if verb == "add" and cur != lane:
+    print("%s is %s in the map; use set to move it to %s" % (key, cur or "?", lane)); sys.exit(3)
+if cur != lane and not note:
+    print("moving %s from %s to %s needs a note that starts with its date (who ruled it)" % (key, cur or "?", lane)); sys.exit(22)
+if cur == lane and not note and len(hits) == 1:
+    print("unchanged (%s is %s)" % (key, lane)); sys.exit(10)
+if note: notes.append(note.encode())
+new = bkey + b"\t" + lane.encode() + ((b"\t" + b"; ".join(notes)) if notes else b"")
+drop = set(hits[1:])
+out_lines = []
+for i, raw in enumerate(lines):
+    if i == first: out_lines.append(new + ending)           # the key's line keeps its own ending, newline or none
+    elif i in drop: continue
+    else: out_lines.append(raw)
+# a dropped duplicate that was the unterminated last line would leave the file's end as the line before it: fine,
+# that line is carried over with its own ending
+out = b"".join(out_lines)
+others_before = [raw for i, raw in enumerate(lines) if i not in hits]
+others_after = [raw for i, raw in enumerate(out.splitlines(keepends=True)) if fields(raw)[0].split(b"\t")[0] != bkey]
+if others_before != others_after:
+    print("the other lines would change: nothing written"); sys.exit(1)
+open(dst, "wb").write(out)
+what = "%s: %s → %s" % (key, cur or "?", lane) if cur != lane else "%s: %s, note added" % (key, lane)
+if drop: what += ", %d duplicate line(s) folded" % len(drop)
+print("%s (%d lines)" % (what, len(out.splitlines()))); sys.exit(0)
+PY
+); prc=$?
+case "$prc" in
+  0) ;;
+  10) echo "owner-map: $msg"; exit 0 ;;
+  3|4|22) fail "$msg" "$prc" ;;
+  *) fail "${msg:-the change could not be computed (python3 missing or failed)}: nothing written" ;;
+esac
 
-# checked before the rename: every line that is not the key's is carried over, in order; the key has exactly one line
-if ! cmp -s <(LOOKUP="$key" awk -F '\t' '$1 != ENVIRON["LOOKUP"]' "$old") <(LOOKUP="$key" awk -F '\t' '$1 != ENVIRON["LOOKUP"]' "$tmp"); then
-  fail "the other lines would change: nothing written"
+# checked again here, by other means, before the rename: the file as read is still the file, and every byte outside
+# the key's lines is where it was (cmp of the two files with the key's lines taken out, byte for byte)
+cmp -s -- "$old" "$MAP" || fail "the map changed while the lock was held (someone wrote it without this tool): nothing written"
+strip() { KEY="$key" python3 -I -c 'import os,sys
+k=os.environ["KEY"].encode()
+sys.stdout.buffer.write(b"".join(r for r in sys.stdin.buffer.read().splitlines(keepends=True) if r.rstrip(b"\r\n").split(b"\t")[0]!=k))'; }
+if [ "$(LOOKUP="$key" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { c++ } END { print c + 0 }' "$old")" -gt 0 ]; then
+  cmp -s <(strip < "$old") <(strip < "$tmp") || fail "the other lines would change: nothing written"
+else
+  cmp -s -n "$(stat -c %s -- "$old")" -- "$old" "$tmp" || fail "the old file is not a prefix of the new one: nothing written"
 fi
 [ "$(LOOKUP="$key" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { c++ } END { print c + 0 }' "$tmp")" = 1 ] || fail "the key would not have exactly one line: nothing written"
-cmp -s -- "$old" "$MAP" || fail "the map changed while the lock was held (someone wrote it without this tool): nothing written"
 
 bak="$MAP.bak-$(date +%Y%m%d-%H%M%S)-$$"
-if [ -s "$old" ]; then cp -p -- "$MAP" "$bak" || fail "the backup could not be made: nothing written"; fi
+if [ -s "$old" ]; then cp -p -- "$MAP" "$bak" || fail "the backup could not be made: nothing written"; msg="$msg; backup ${bak##*/}"; fi
 chmod --reference="$MAP" -- "$tmp" 2>/dev/null || true
 mv -T -f -- "$tmp" "$MAP" || fail "the map could not be replaced"
-if [ "$n" -eq 0 ]; then echo "owner-map: added $key → $lane ($(wc -l < "$MAP") lines; backup ${bak##*/})"
-else echo "owner-map: $key: ${cur:-?} → $lane$([ "$n" -gt 1 ] && echo ", $((n - 1)) duplicate line(s) folded") ($(wc -l < "$MAP") lines; backup ${bak##*/})"; fi
+echo "owner-map: $msg"
