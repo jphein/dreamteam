@@ -139,6 +139,24 @@ lead or a lane had to make from what a screen showed (is it stuck, is it typing,
 review done) with a number or a record someone can read back. That is practice 8 again, and it is cheaper than
 any amount of care.
 
+## 7. Lane mail never becomes a prompt on a person's screen (2026-12-03)
+
+**Rule (lead, 2026-12-03 08:23):** lanes reach the lead, and each other, by raven / `agent-mail` only. The harness's
+SendMessage tool is never used toward a session a human may sit at.
+
+**Why.** On 2026-12-03 at 08:20 the owner, sitting at the lead's terminal, got a harness dialog asking whether a
+message may be sent to an agent, allow or deny, while lane mail was arriving. A lane had been addressing the lead's
+raven socket with SendMessage; the harness treats that as a cross-session message and holds it for the receiving
+session's user when the two sessions run in different permission modes. Mail sent with `agent-mail` is typed into
+the pane and asks nothing. This is practice 2 ("one list, one tap each": anything else that reaches him is a
+defect) with a new way to break it.
+
+**Mechanism.** (1) The lane output style carries the rule (`output-styles/lane.md`, "Mail"), so every styled lane is
+told at each start, resume and compaction; `tests/test-lane-style.sh` compares the style byte for byte. (2) The
+lead's sweep reads its own panes for that dialog and reports it as a defect naming the sender (the sweep script
+lives in the config repo; its change is tracked on the same Flow row). Until (2) is merged the detection is the
+owner noticing, which is the failure this rule exists to end.
+
 ## Sources
 
 1. Andrew S. Grove, *High Output Management*, Random House, 1983 (leverage, task-relevant maturity, indicators, one-on-ones).

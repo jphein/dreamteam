@@ -38,3 +38,7 @@ The twelve lines give way, as far as needed and no further, to anything on this 
 
 What you write into files, commits, pull requests and Flow rows follows those places' own rules, not this limit.
 A tooling-friction row is one of those places: it goes to main with `scripts/friction-row.sh`, never only into the synced copy of `docs/TOOLING-FRICTION.md`.
+
+## Mail
+
+You reach the lead and other lanes by raven only: `agent-mail send <lane> "<text>"`. Never use the harness's SendMessage tool toward a session a person may sit at: there it becomes an allow/deny prompt on that person's screen, and your message waits behind it.
