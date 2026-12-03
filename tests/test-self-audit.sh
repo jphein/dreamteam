@@ -44,6 +44,33 @@ R=$(mkroot green "$GREEN"); audit "$R"; L=$(line "$R")
 [ "$(wc -l < "$R/checks/dreamteam-audit.line")" = 1 ] && ok "green: exactly one line" || bad "green: line count"
 [ "$(ls -A "$R/checks")" = "dreamteam-audit.line" ] && ok "green: no temp file left in the checks dir" || bad "green: leftovers: $(ls -A "$R/checks" | tr '\n' ' ')"
 
+# 1b. a mixed tree (tracked files that are not HEAD's: a synced tree whose refs are behind) is NAMED, before the suites
+gitroot() {  # gitroot <name> <run.sh body>  → a fake root that is a git work tree with everything committed
+  local r; r=$(mkroot "$1" "$2"); git -C "$r" init -q -b main 2>/dev/null; printf 'state/\nchecks/\nhome/\nout\nrc\n' > "$r/.gitignore"
+  git -C "$r" add -A >/dev/null 2>&1; git -C "$r" -c user.name=t -c user.email=t@t.invalid commit -q -m base >/dev/null 2>&1; echo "$r"
+}
+R=$(gitroot onecommit "$GREEN"); audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "a clean git tree: ok, the tree is not mentioned" || bad "clean tree: '$L'"
+R=$(gitroot mixedgreen "$GREEN"); echo "# newer" >> "$R/scripts/lib/check-line.sh"; echo x > "$R/tests/extra.txt"; git -C "$R" add tests/extra.txt 2>/dev/null; echo untracked > "$R/untracked.txt"; audit "$R"; L=$(line "$R")
+[[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit warn · tree not at its upstream (2 files out of step), suites 40/40, "* ]] \
+  && ok "green suites on a mixed tree: warn, the tree named first with its count (a modified and a staged file; an untracked one is not counted)" || bad "mixed green: '$L'"
+[[ "$L" == *" · check tree, owner Sen" ]] && ok "mixed green: the next step says check tree" || bad "mixed green next: '$L'"
+git -C "$R" status --porcelain | grep -q 'check-line.sh' && ok "the audit changed nothing in the tree it measured" || bad "the tree was changed"
+MB='echo "━━━ test-a.sh"; echo "FAIL: x"; echo "═══"; echo "FAILED: 1/40 suites — test-a.sh"; exit 1'
+R=$(gitroot mixedred "$MB"); echo "# newer" >> "$R/tests/run.sh"; audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit fail · tree not at its upstream (1 files out of step), suites 39/40, failing test-a.sh, "* ]] && [[ "$L" == *" · align the tree first, then fix test-a.sh, owner Sen" ]] \
+  && ok "failing suites on a mixed tree: still fail, the tree named first, the next step is to align" || bad "mixed red: '$L'"
+R=$(gitroot cleanred "$MB"); audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit fail · suites 39/40, failing test-a.sh, "* ]] && [[ "$L" == *" · fix test-a.sh, owner Sen" ]] && ok "failing suites on a clean tree: the line is as before" || bad "clean red: '$L'"
+#     a root that is only INSIDE some other repository is not our tree: nothing is counted
+O="$TMP/outer"; mkdir -p "$O"; git -C "$O" init -q -b main 2>/dev/null; echo y > "$O/f"; git -C "$O" add f 2>/dev/null
+mkdir -p "$O/in"; R=$(mkroot "outer/in/root" "$GREEN"); audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "a root inside another repository's tree is not measured" || bad "nested root: '$L'"
+#     git missing: said nothing, counted nothing (the suites still decide)
+R=$(gitroot nogit "$GREEN"); echo "# newer" >> "$R/tests/run.sh"; mkdir -p "$TMP/nogit-bin"; for b in bash cat awk grep date mkdir mktemp mv rm wc tr xargs printf hostname realpath sed head tail sort env dirname basename ls find stat cut; do c=$(command -v "$b" 2>/dev/null) && ln -sf "$c" "$TMP/nogit-bin/$b"; done
+HOME="$R/home" PATH="$TMP/bin:$TMP/nogit-bin" CLAUDE_PLUGIN_ROOT="$R" DREAMTEAM_STATE="$R/state" DREAMTEAM_CHECKS_DIR="$R/checks" DREAMTEAM_CHECK_NAME=dreamteam-audit bash "$R/scripts/self-audit.sh" > "$R/out" 2>&1
+L=$(line "$R"); [[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "no git on PATH: the tree is not measured and the audit still runs" || bad "no git: '$L' $(head -3 "$R/out")"
+
 # 2. one suite failed → fail naming it; the failing suite's FAIL line survives 80 later lines in the report
 BODY='echo "━━━ test-standards.sh"; echo "PASS: s1"; echo "FAIL: wrong message: NOT inside tmux"; echo "  → test-standards.sh: FAILED (exit 1)"'
 BODY="$BODY"'; for i in $(seq 1 80); do echo "PASS: later suite line $i"; done; echo "═══"; echo "FAILED: 1/39 suites — test-standards.sh"; exit 1'

@@ -9,6 +9,13 @@ fixed-shape line:
   so a fact never contains ` · `. `scripts/lib/check-line.sh` (and `check_line()` in `issues-queue.py`) turns any
   ` · ` in a fact into `, `, any other `·` into `,` (no `·` is left in a fact, so none can form a separator at
   either edge), and any newline into a space. A status other than ok, warn or fail is published as `fail`.
+- **A mixed tree is named, not read as test failures.** The weekly audit runs in a Syncthing'd tree, whose working
+  files can be newer than its own refs, so tests and scripts may come from different commits. Before the suites,
+  `scripts/self-audit.sh` counts the tracked files that are not HEAD's (read-only, no fetch) and, when there are any,
+  puts `tree not at its upstream (N files out of step)` first in the fact: green suites become `warn` (next: check
+  tree), failing suites stay `fail` with `align the tree first, then fix …`. The fix is the align script
+  (`~/.claude/scripts/align-synced-tree.sh`), never a checkout or pull in the tree. Why: katana 2026-11-29, three
+  suites red, all three among eight files out of step; aligned, they passed.
 - **Where it goes:** to `~/.local/state/checks/<name>.line` on the host that ran it. The audit and issues-queue also
   print it to stdout (their journal); the briefing, the nightly guard's own runs and retire-pilot do not (the nightly's
   no-work path is silent by contract); `overnight-guarded.sh --check-line` prints exactly the text that call published

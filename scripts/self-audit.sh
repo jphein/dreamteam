@@ -34,6 +34,20 @@ palace_card() {  # morpheus: scripts/palace-file.sh --topic <t> "<entry>"
   [ -f "$ROOT/scripts/palace-file.sh" ] && bash "$ROOT/scripts/palace-file.sh" --topic "$1" "$2" >/dev/null 2>&1 || true
 }
 
+# ── 0. is the tree one commit? (measured BEFORE the suites; read-only, no fetch) ─────────────────────────────
+# A Syncthing'd tree gets its working files from another host while its own refs stay behind, so tests and scripts
+# can come from different commits and suites "fail" that pass at any one commit (katana 2026-11-29: three suites red,
+# all three among eight files out of step; aligned, they passed). The audit names that state instead of leaving it
+# to be read as test failures. Counted: tracked files whose content is not HEAD's. Only when ROOT is itself the top
+# of a git work tree; anything else (an installed copy, git missing, a tree git cannot read) says so and counts 0.
+TREE_N=0; TREE="n/a"
+if top=$(GIT_OPTIONAL_LOCKS=0 git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null) && [ "$(realpath -- "$top" 2>/dev/null)" = "$(realpath -- "$ROOT" 2>/dev/null)" ]; then
+  if st=$(GIT_OPTIONAL_LOCKS=0 git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null); then
+    TREE_N=$(printf '%s' "$st" | grep -c . || true); TREE="one commit"
+    [ "$TREE_N" -gt 0 ] && TREE="tree not at its upstream ($TREE_N files out of step)"
+  else TREE="unreadable"; fi
+fi
+
 # ── 1. regression suite ──────────────────────────────────────────────────────
 TEST_OUT=""; TEST_RC=0
 if [ -f "$ROOT/tests/run.sh" ]; then
@@ -122,13 +136,14 @@ fi
 HEALTH=""
 case "$STATUSLINE" in ok|"n/a(no capture)") ;; *) HEALTH="${HEALTH}statusline " ;; esac
 case "$PALACE" in "reachable(HTTP 2"*) ;; *) HEALTH="${HEALTH}palace " ;; esac
+MIXED=""; [ "$TREE_N" -gt 0 ] && { MIXED="$TREE, "; HEALTH="${HEALTH}tree "; }
 [ "$STATUS" = ok ] && [ -n "$HEALTH" ] && STATUS=warn
 case "$STATUS" in
   ok)   NEXT="next Sun 03:07, owner Sen" ;;
   warn) NEXT="check $(echo $HEALTH | tr ' ' '+'), owner Sen" ;;
-  *)    NEXT="fix ${FAILING:-the suite run}, owner Sen" ;;
+  *)    NEXT="fix ${FAILING:-the suite run}, owner Sen"; [ "$TREE_N" -gt 0 ] && NEXT="align the tree first, then ${NEXT}" ;;
 esac
-check_line "$CHECK_NAME" "$STATUS" "${SUITES}, statusline ${STATUSLINE}, palace ${PALACE} (run $(date '+%m-%d %H:%M'))" "$NEXT" \
+check_line "$CHECK_NAME" "$STATUS" "${MIXED}${SUITES}, statusline ${STATUSLINE}, palace ${PALACE} (run $(date '+%m-%d %H:%M'))" "$NEXT" \
   || echo "self-audit: the CHECK line was not published (the line above is the record)" >&2
 
 # On failure, surface the suite output so the weekly cron can file a useful issue: each failing suite's own
