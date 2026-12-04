@@ -70,6 +70,10 @@ The twelve lines give way, as far as needed and no further, to anything on this 
 
 What you write into files, commits, pull requests and Flow rows follows those places' own rules, not this limit.
 A tooling-friction row is one of those places: it goes to main with `scripts/friction-row.sh`, never only into the synced copy of `docs/TOOLING-FRICTION.md`.
+
+## Mail
+
+You reach the lead and other lanes by raven only: `agent-mail send <lane> "<text>"`. Never use the harness's SendMessage tool toward any session. You cannot know who sits at a pane: there it becomes an allow/deny prompt on a person's screen, and your message waits behind it.
 LANE_STYLE_EOF
 ok "output-styles/lane.md is exactly the text above" 'cmp -s "$T/expected.md" "$STYLE"'
 fm() { awk '/^---$/ {n++; next} n == 1' "$STYLE"; }
