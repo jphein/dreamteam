@@ -254,8 +254,9 @@ RACE_PATH="$T/fixdate:$PATH" race before-backup 'for n in "" -1 -2 -3 -4 -5 -6 -
 seed; om set alpha lane-b "2026-12-04 n"; b=$(ls "$T/cfg" | grep '^repo-owners\.tsv\.bak-'); [ "$(stat -c %a "$T/cfg/$b")" = "$(stat -c %a "$M")" ] && [ ! -L "$T/cfg/$b" ] && ok "the backup has the map's mode" || bad "backup mode"
 
 # 21. queued and concurrent writers, and what a reader sees. Every overlap is FORCED and every process is ours by pid:
-#     each writer has its OWN barrier (a FIFO at a named point of the tool), each background job's pid is kept and
-#     waited for by that pid, and "it is waiting for the lock" is read from that writer's own flock child.
+#     each writer has its OWN barrier (a FIFO pair at a named point of the tool), each background job's pid is kept
+#     and waited for by that pid, and "it is waiting for the lock" is said by the queued writer ITSELF: its barrier
+#     is about-to-wait, a point the tool reaches only after it has found the lock held and before it waits for it.
 declare -A BG=()
 start() {  # start <tag> <point> <owner-map args…>: a writer that stops at <point>; returns once it is there
   local tag="$1" point="$2"; shift 2; rm -f "$T/fifo.$tag" "$T/fifo.$tag.go" "$T/rc.$tag" "$T/pid.$tag"; mkfifo "$T/fifo.$tag" "$T/fifo.$tag.go"
@@ -265,21 +266,22 @@ start() {  # start <tag> <point> <owner-map args…>: a writer that stops at <po
   timeout 10 cat "$T/fifo.$tag" > /dev/null          # returns when the tool has said it is at the point
 }
 go() { timeout 10 bash -c 'echo go > "$0"' "$T/fifo.$1.go"; }
-waiting() {  # waiting <tag>: that writer's own flock child is there (it is queued on the lock)
-  local i; for i in $(seq 1 200); do pgrep -P "$(cat "$T/pid.$1")" -x flock >/dev/null 2>&1 && return 0; sleep 0.05; done; return 1
-}
 done_() { wait "${BG[$1]}"; RC=$(cat "$T/rc.$1" 2>/dev/null); }   # the job's own pid (waited for in THIS shell), then the tool's exit code in RC
-#     (a) the same key added by two: A holds the lock, stopped just before it publishes; B is let past its own barrier
-#         and seen queued; then one line, both exit 0, and B SAYS it found the key there
+#     (a) the same key added by two: A holds the lock, stopped just before it publishes; B finds the lock held and
+#         says so at its own barrier, then waits; then one line, both exit 0, and B SAYS it found the key there
 seed
-start A before-publish add same lane-s; sa=$?; start B before-lock-open add same lane-s; sb=$?; go B; waiting B; q=$?
+start A before-publish add same lane-s; sa=$?; start B about-to-wait add same lane-s; sb=$?; q=$sb; go B
 mid=$(grep -c -P '^same\t' "$M"); go A; done_ A; ra=$RC; done_ B; rb=$RC
 [ "$sa$sb$q" = 000 ] && [ "$mid" = 0 ] && [ "$ra$rb" = 00 ] && [ "$(grep -c -P '^same\t' "$M")" = 1 ] && [ "$(wc -l < "$M")" = 4 ] && grep -q "unchanged (same is lane-s)" "$T/out.B" \
   && ok "the same key added by two writers, each behind its own barrier, overlap forced: one line, both exit 0, the queued one finds it there" || bad "same-key adds: barriers=$sa$sb queued=$q rc=$ra/$rb lines=$(grep -c -P '^same\t' "$M") out.B=$(cat "$T/out.B" 2>&1)"
+#         control: a writer that finds the lock FREE never stops at about-to-wait (nobody says "go" here)
+seed; rm -f "$T/fifo.F" "$T/fifo.F.go"; mkfifo "$T/fifo.F" "$T/fifo.F.go"
+DREAMTEAM_OWNER_MAP_TEST_PAUSE=about-to-wait DREAMTEAM_OWNER_MAP_TEST_FIFO="$T/fifo.F" timeout 10 bash "$S" add free lane-f > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 0 ] && grep -q -P '^free\tlane-f$' "$M" && ok "a writer that finds the lock free does not stop at about-to-wait" || bad "free lock: rc=$rc (124 = it waited at the barrier)"
 #     (b) a queued writer works from the map as it is AFTER its wait: A publishes a row for one key while B, already
 #         queued, changes another; both changes are there
 seed
-start A before-publish add held lane-h; sa=$?; start B before-lock-open set alpha lane-q "2026-12-04 queued"; sb=$?; go B; waiting B; q=$?
+start A before-publish add held lane-h; sa=$?; start B about-to-wait set alpha lane-q "2026-12-04 queued"; sb=$?; q=$sb; go B
 go A; done_ A; ra=$RC; done_ B; rb=$RC
 [ "$sa$sb$q" = 000 ] && [ "$ra$rb" = 00 ] && grep -q -P '^held\tlane-h$' "$M" && [ "$(sed -n 1p "$M")" = $'alpha\tlane-q\t2026-12-04 queued' ] && [ "$(wc -l < "$M")" = 4 ] \
   && ok "a queued writer reads the map after its wait: the holder's row and its own change are both there" || bad "queued writer: barriers=$sa$sb queued=$q rc=$ra/$rb $(cat -A "$M" | tr '\n' ' ')"

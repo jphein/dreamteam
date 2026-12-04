@@ -173,7 +173,9 @@ nofollow_open lock "$LOCK" || fail "the lock file could not be opened without fo
 exec 9>> "/proc/$NFP/fd/$NFD" || { nofollow_close; fail "the lock file could not be opened"; }
 nofollow_close
 opened_plain 9 "$LOCK" && [ -O "$LOCK" ] || fail "the lock file is not a plain file of ours (it changed while being opened): refused"
-flock -w "${DREAMTEAM_OWNER_MAP_WAIT:-10}" 9 || fail "the lock is held (another change is being made)" 75
+# taken at once when it is free. When it is HELD, this writer says so itself before it waits (the suite's seam
+# about-to-wait: its own barrier at the point of waiting, not something read off a process list)
+flock -n 9 || { pause about-to-wait; flock -w "${DREAMTEAM_OWNER_MAP_WAIT:-10}" 9 || fail "the lock is held (another change is being made)" 75; }
 
 [ ! -L "$BASE" ] || fail "the map is a symlink: refused"
 if [ ! -e "$BASE" ]; then nofollow_open new "$BASE" || [ "$NFE" = exists ] || fail "the map could not be created (${NFE})"; nofollow_close; fi

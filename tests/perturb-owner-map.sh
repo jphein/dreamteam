@@ -83,4 +83,7 @@ m "r4: path components are split by an unquoted expansion" '  for c in "${comps[
     case "$c" in ""|.) continue ;;' '  local IFS=/; set +f
   for c in $orig; do
     case "$c" in ""|.) continue ;;'
+# round 5 (the lead's in-branch fix on the round-4 MERGE)
+m "r5: a queued writer never says it is about to wait" 'flock -n 9 || { pause about-to-wait; flock -w' 'flock -n 9 || { flock -w'
+m "r5: every writer stops at about-to-wait, queued or not" 'flock -n 9 || { pause about-to-wait; flock -w' 'false || { pause about-to-wait; flock -w'
 echo "perturb-owner-map: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
