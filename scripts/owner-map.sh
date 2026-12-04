@@ -54,9 +54,19 @@ BASE=${MAP##*/}; [ -n "$BASE" ] || fail "the map path names no file" 22
 # way, and from then on every file is named relative to it: the working directory is a handle on that one directory,
 # so nothing swapped into the path later can move a read, the lock, the backup or the rename somewhere else.
 enter_dir() {   # enter_dir <create: 0|1>
-  local want a rest
-  want=$(realpath -m -s -- "$(dirname -- "$MAP")") || fail "the map's directory could not be named"
+  local want a rest orig c p=""
+  # every ORIGINAL component is looked at before the path is normalised: `link/..` is where the kernel says it is
+  # (the parent of the link's target), not where the text says, and normalising the text first would hide the link
+  orig=$(dirname -- "$MAP")
+  local IFS=/
+  for c in $orig; do
+    case "$c" in ""|.) continue ;; ..) p=${p%/*} ;; *) p="$p/$c" ;; esac
+    [ ! -L "${p:-/}" ] || fail "a component of the map's directory is a symlink (${p}): refused"
+  done
+  unset IFS
+  want=$(realpath -m -s -- "$orig") || fail "the map's directory could not be named"
   a=$want; while [ "$a" != / ] && [ ! -e "$a" ] && [ ! -L "$a" ]; do a=$(dirname -- "$a"); done
+  pause before-enter
   cd -- "$a" 2>/dev/null || fail "no directory $a"
   [ "$(pwd -P)" = "$a" ] || fail "a component of the map's directory is a symlink ($a is $(pwd -P)): refused"
   rest=${want#"$a"}; rest=${rest#/}
@@ -77,6 +87,31 @@ enter_dir() {   # enter_dir <create: 0|1>
 opened_plain() {
   [ ! -L "$2" ] && [ -f "$2" ] && [ "$(stat -L -c '%d:%i' "/proc/self/fd/$1" 2>/dev/null)" = "$(stat -c '%d:%i' -- "$2" 2>/dev/null)" ]
 }
+# nofollow_open <lock|new> <name>: open (lock: create when absent; new: create, and only when the name is free) WITHOUT
+# following a symlink at the name, which no shell redirection can promise: a helper holds the file open with
+# O_NOFOLLOW and the shell opens that same open file through /proc/<helper>/fd/<n>. Nothing is created behind a
+# symlink, dangling or not. Sets NFP and NFD; on failure returns 1 with the reason in NFE (exists, symlink, …).
+NF_PY='import os, stat, sys, errno
+how, name = sys.argv[1], sys.argv[2]
+flags = {"lock": os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,
+         "new":  os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW}[how]
+try:
+    fd = os.open(name, flags | os.O_NONBLOCK, 0o644)
+except OSError as e:
+    print("no", {errno.EEXIST: "exists", errno.ELOOP: "symlink"}.get(e.errno, "errno-%d" % e.errno), flush=True); sys.exit(1)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    print("no not-a-plain-file", flush=True); sys.exit(1)
+print("ok", fd, flush=True)
+sys.stdin.read()'
+nofollow_open() {
+  local ans n; NFE="python3 missing or failed"; NFP=""; NFD=""
+  coproc NF { exec python3 -I -c "$NF_PY" "$1" "$2"; } 2>/dev/null || return 1
+  NFP=$NF_PID
+  if IFS=' ' read -r ans n <&"${NF[0]}" && [ "$ans" = ok ] && [[ "$n" =~ ^[0-9]+$ ]]; then NFD=$n; return 0; fi
+  [ "${ans:-}" = no ] && NFE=${n:-failed}
+  wait "$NFP" 2>/dev/null; NFP=""; return 1
+}
+nofollow_close() { [ -z "$NFP" ] || { kill "$NFP" 2>/dev/null; wait "$NFP" 2>/dev/null; NFP=""; }; return 0; }
 # the suite's seam: wait at one named point until the test has opened and written the FIFO (no command is ever taken
 # from the environment; unset, or anything but a FIFO, it does nothing)
 pause() {
@@ -121,12 +156,14 @@ enter_dir 1
 LOCK="$BASE.lock"
 if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && { [ ! -f "$LOCK" ] || [ ! -O "$LOCK" ]; }; }; then fail "the lock file is not a plain file of ours: refused"; fi
 pause before-lock-open
-exec 9>> "$LOCK" || fail "the lock file could not be opened"
+nofollow_open lock "$LOCK" || fail "the lock file could not be opened without following a symlink (${NFE}): refused"
+exec 9>> "/proc/$NFP/fd/$NFD" || { nofollow_close; fail "the lock file could not be opened"; }
+nofollow_close
 opened_plain 9 "$LOCK" && [ -O "$LOCK" ] || fail "the lock file is not a plain file of ours (it changed while being opened): refused"
 flock -w "${DREAMTEAM_OWNER_MAP_WAIT:-10}" 9 || fail "the lock is held (another change is being made)" 75
 
 [ ! -L "$BASE" ] || fail "the map is a symlink: refused"
-if [ ! -e "$BASE" ]; then ( set -o noclobber; : > "$BASE" ) 2>/dev/null || [ -f "$BASE" ] || fail "the map could not be created"; fi
+if [ ! -e "$BASE" ]; then nofollow_open new "$BASE" || [ "$NFE" = exists ] || fail "the map could not be created (${NFE})"; nofollow_close; fi
 open_map
 tmp=$(mktemp "./.repo-owners.XXXXXX") || fail "no temp file in $(pwd -P)"
 old=$(mktemp "./.repo-owners.XXXXXX") || { rm -f -- "$tmp"; fail "no temp file in $(pwd -P)"; }
@@ -213,18 +250,18 @@ else
 fi
 [ "$(LOOKUP="$key" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { c++ } END { print c + 0 }' "$tmp")" = 1 ] || fail "the key would not have exactly one line: nothing written"
 
-# the dated copy is CREATED, never opened over something: noclobber makes the open exclusive, a name that is taken
-# gets a counter, and what was opened is then proven to be a plain file of that name (a symlink to a device passes
-# noclobber). The bytes are the ones read above; mode and time are the map's, set on the open file.
+# the dated copy is CREATED, never opened over something and never through a symlink (O_CREAT|O_EXCL|O_NOFOLLOW in
+# the helper; a shell redirection, noclobber or not, follows a symlink before anything can be checked). A name that
+# is taken, by a file or by a symlink, gets a counter. The bytes are the ones read above; mode and time are the map's, set on the open file.
 if [ -s "$old" ]; then
   stamp="$(date +%Y%m%d-%H%M%S)-$$"; n=0; bak="$BASE.bak-$stamp"
   pause before-backup
-  set -o noclobber
-  until { exec 7> "$bak"; } 2>/dev/null; do
-    { [ -e "$bak" ] || [ -L "$bak" ]; } && [ "$n" -lt 9 ] || { set +o noclobber; fail "the backup could not be made: nothing written"; }
+  until nofollow_open new "$bak"; do
+    [ "$NFE" = exists ] && [ "$n" -lt 9 ] || fail "the backup could not be made (${NFE}): nothing written"
     n=$((n + 1)); bak="$BASE.bak-$stamp-$n"
   done
-  set +o noclobber
+  exec 7>> "/proc/$NFP/fd/$NFD" || { nofollow_close; fail "the backup could not be made: nothing written"; }
+  nofollow_close
   opened_plain 7 "$bak" || fail "the backup's name is not a plain new file: nothing written"
   cat -- "$old" >&7 && chmod --reference="$BASE" /proc/self/fd/7 2>/dev/null && touch -r "$BASE" /proc/self/fd/7 2>/dev/null \
     || fail "the backup could not be made: nothing written"
@@ -233,5 +270,6 @@ if [ -s "$old" ]; then
   msg="$msg; backup $bak"
 fi
 chmod --reference="$BASE" -- "$tmp" 2>/dev/null || true
+pause before-publish
 mv -T -f -- "$tmp" "$BASE" || fail "the map could not be replaced"
 echo "owner-map: $msg"

@@ -192,7 +192,7 @@ race before-map-open 'mv "$M" "$T/aside"; ln -s "$T/sent" "$M"' set alpha lane-b
   && ok "the map swapped for a symlink between the check and the open: refused, the target neither read into the map nor written" || bad "map substitution: rc=$(cat "$T/rc") $(cat "$T/err")"
 seed; cp "$M" "$T/before"; echo SENTINEL > "$T/sent"; rm -f "$M.lock"
 race before-lock-open 'ln -s "$T/sent" "$M.lock"' add raced lane-r
-[ "$(cat "$T/rc")" = 1 ] && [ "$(cat "$T/sent")" = SENTINEL ] && cmp -s "$M" "$T/before" && grep -q "changed while being opened" "$T/err" \
+[ "$(cat "$T/rc")" = 1 ] && [ "$(cat "$T/sent")" = SENTINEL ] && cmp -s "$M" "$T/before" && grep -q "without following a symlink (symlink)" "$T/err" \
   && ok "the lock swapped for a symlink between the check and the open: refused, the map untouched" || bad "lock substitution: rc=$(cat "$T/rc") $(cat "$M" | tr '\n' ' ')"
 seed; cp "$M" "$T/before"
 race before-map-open ':' set alpha lane-b "2026-12-04 n"; [ "$(cat "$T/rc")" = 0 ] && [ "$(sed -n 1p "$M")" = $'alpha\tlane-b\t2026-12-04 n' ] && ok "the seam itself changes nothing: paused and released, the change is made" || bad "seam control: rc=$(cat "$T/rc")"
@@ -207,6 +207,26 @@ rm -rf "$T/mk"; mkdir -p "$T/mk"; DREAMTEAM_REPO_OWNERS="$T/mk/new/deep/repo-own
 #     a lock that is a DANGLING symlink: the open would create its target; refused before any open
 seed; cp "$M" "$T/before"; rm -f "$M.lock" "$T/nolock"; ln -s "$T/nolock" "$M.lock"; om add s lane-s; rc=$?
 [ "$rc" = 1 ] && [ ! -e "$T/nolock" ] && cmp -s "$M" "$T/before" && ok "a lock that is a dangling symlink: refused, its target is not created" || bad "dangling lock: rc=$rc target=$(ls "$T/nolock" 2>&1)"
+
+#     round 3: the map's DIRECTORY swapped for a symlink after its components were looked at and before it is entered
+rm -rf "$T/cfg" "$T/realcfg"; mkdir -p "$T/cfg" "$T/realcfg"; printf 'alpha\tlane-a\n' > "$T/realcfg/repo-owners.tsv"; cp "$T/realcfg/repo-owners.tsv" "$T/before"
+race before-enter 'rmdir "$T/cfg"; ln -s "$T/realcfg" "$T/cfg"' add raced lane-r
+[ "$(cat "$T/rc")" = 1 ] && cmp -s "$T/realcfg/repo-owners.tsv" "$T/before" && [ "$(ls -A "$T/realcfg")" = repo-owners.tsv ] && grep -q "is a symlink" "$T/err" \
+  && ok "the map's directory swapped for a symlink just before it is entered: refused, nothing made or written behind it" || bad "dir substitution: rc=$(cat "$T/rc") $(ls -A "$T/realcfg" | tr '\n' ' ') $(cat "$T/err")"
+rm -f "$T/cfg"
+#     round 3: the same swap with a DANGLING symlink: an open that follows it would CREATE its target before any
+#     check could refuse; the no-follow open creates nothing
+seed; cp "$M" "$T/before"; rm -f "$M.lock" "$T/nolock"
+race before-lock-open 'ln -s "$T/nolock" "$M.lock"' add raced lane-r
+[ "$(cat "$T/rc")" = 1 ] && [ ! -e "$T/nolock" ] && [ -L "$M.lock" ] && cmp -s "$M" "$T/before" && grep -q "(symlink)" "$T/err" \
+  && ok "the lock swapped for a DANGLING symlink before the open: refused, its target is never created" || bad "dangling lock race: rc=$(cat "$T/rc") target=$(ls "$T/nolock" 2>&1) $(cat "$T/err")"
+#     round 3: a symlink hidden by `..`: the text link/.. collapses to its parent, the kernel goes to the parent of the
+#     link's TARGET. Every original component is looked at before the path is normalised.
+rm -rf "$T/safe" "$T/far"; mkdir -p "$T/safe" "$T/far/sub"; ln -s "$T/far/sub" "$T/safe/link"; printf 'alpha\tlane-a\n' > "$T/safe/repo-owners.tsv"; cp "$T/safe/repo-owners.tsv" "$T/before"
+DREAMTEAM_REPO_OWNERS="$T/safe/link/../repo-owners.tsv" om set alpha lane-b "2026-12-04 n"; rc=$?
+[ "$rc" = 1 ] && grep -q "is a symlink ($T/safe/link)" "$T/err" && cmp -s "$T/safe/repo-owners.tsv" "$T/before" && [ "$(ls -A "$T/safe" | tr '\n' ' ')" = "link repo-owners.tsv " ] && [ -z "$(ls -A "$T/far" | grep -v '^sub$')" ] \
+  && ok "a symlink followed by .. in the path: refused by name, nothing written at the collapsed path nor at the real one" || bad "link/..: rc=$rc $(cat "$T/err") safe=[$(ls -A "$T/safe" | tr '\n' ' ')] far=[$(ls -A "$T/far" | tr '\n' ' ')]"
+DREAMTEAM_REPO_OWNERS="$T/safe/link/../repo-owners.tsv" om get alpha; [ "$?" = 1 ] && [ ! -s "$T/out" ] && ok "get refuses that path too" || bad "get through link/.."
 
 # 20. the backup is created, never opened over something: a taken name gets a counter, a symlink there is not followed
 mkdir -p "$T/fixdate"; printf '#!/bin/sh\n[ "$1" = "+%%Y%%m%%d-%%H%%M%%S" ] && { echo 20260101-000000; exit 0; }\nexec %s "$@"\n' "$(command -v date)" > "$T/fixdate/date"; chmod +x "$T/fixdate/date"
@@ -224,26 +244,45 @@ RACE_PATH="$T/fixdate:$PATH" race before-backup 'for n in "" -1 -2 -3 -4 -5 -6 -
 [ "$(cat "$T/rc")" = 1 ] && cmp -s "$M" "$T/before" && grep -q "backup" "$T/err" && ok "symlinks to a device at every backup name (they pass a no-clobber open): no backup, so nothing written" || bad "device backup: rc=$(cat "$T/rc") $(cat "$T/err")"
 seed; om set alpha lane-b "2026-12-04 n"; b=$(ls "$T/cfg" | grep '^repo-owners\.tsv\.bak-'); [ "$(stat -c %a "$T/cfg/$b")" = "$(stat -c %a "$M")" ] && [ ! -L "$T/cfg/$b" ] && ok "the backup has the map's mode" || bad "backup mode"
 
-# 21. queued and concurrent writers, and what a reader sees
-#     (a) the same key added by two at once, five rounds: one line, both succeed (the second finds it there)
-n=0; for round in 1 2 3 4 5; do seed
-  ( DREAMTEAM_OWNER_MAP_WAIT=20 bash "$S" add same lane-s >/dev/null 2>&1; echo $? > "$T/r1" ) & ( DREAMTEAM_OWNER_MAP_WAIT=20 bash "$S" add same lane-s >/dev/null 2>&1; echo $? > "$T/r2" ) & wait
-  [ "$(grep -c -P '^same\t' "$M")" = 1 ] && [ "$(cat "$T/r1")$(cat "$T/r2")" = 00 ] && [ "$(wc -l < "$M")" = 4 ] && n=$((n + 1))
-done; [ "$n" = 5 ] && ok "the same key added by two writers at once: one line, both exit 0, five rounds" || bad "same-key adds: $n of 5 rounds"
-#     (b) a writer that had to wait works from the map as it is AFTER the wait: the holder's change, made while the
-#         writer was queued, is still there afterwards
+# 21. queued and concurrent writers, and what a reader sees. Every overlap is FORCED: one process is held at a named
+#     point with the lock in its hand (the seam), and the other is seen waiting by ITS OWN flock child, never by a
+#     process list that could show a stranger.
+held() {   # held <point> <owner-map args…>: start a writer and return once it waits at <point> (its pid in $T/pid)
+  local point="$1"; shift; rm -f "$T/fifo" "$T/rc"; mkfifo "$T/fifo"
+  ( DREAMTEAM_OWNER_MAP_TEST_PAUSE="$point" DREAMTEAM_OWNER_MAP_TEST_FIFO="$T/fifo" bash -c 'echo $$ > "$0"; exec bash "$@"' "$T/pid" "$S" "$@" > "$T/out" 2> "$T/err"; echo $? > "$T/rc" ) &
+  timeout 10 bash -c 'echo at > "$0"' "$T/fifo"
+}
+release() { timeout 10 bash -c 'echo go > "$0"' "$T/fifo"; }
+queued() {  # queued <tag> <owner-map args…>: start a second writer and return once ITS flock is waiting
+  local tag="$1" i; shift; rm -f "$T/pid.$tag" "$T/rc.$tag"
+  ( DREAMTEAM_OWNER_MAP_WAIT=30 bash -c 'echo $$ > "$0"; exec bash "$@"' "$T/pid.$tag" "$S" "$@" > "$T/out.$tag" 2> "$T/err.$tag"; echo $? > "$T/rc.$tag" ) &
+  for i in $(seq 1 200); do [ -s "$T/pid.$tag" ] && pgrep -P "$(cat "$T/pid.$tag")" -x flock >/dev/null 2>&1 && return 0; sleep 0.05; done; return 1
+}
+#     (a) the same key added by two: the first holds the lock (stopped just before it publishes), the second is seen
+#         waiting on it; then one line, both exit 0, and the second SAYS it found the key there
 seed
-( exec 8>> "$M.lock"; flock 8
-  ( DREAMTEAM_OWNER_MAP_WAIT=20 bash "$S" set alpha lane-q "2026-12-04 queued" >/dev/null 2>&1; echo $? > "$T/rq" ) 8>&- &      # without the holder's lock descriptor
-  for _ in $(seq 1 100); do pgrep -x flock -a 2>/dev/null | grep -q -- "-w 20 9" && break; sleep 0.05; done
-  pgrep -x flock -a 2>/dev/null | grep -q -- "-w 20 9" && echo queued > "$T/was-queued"
-  printf 'held\tlane-h\n' >> "$M"                     # the lock's holder changes the map while the other waits
-  exec 8>&-; wait )
-[ -e "$T/was-queued" ] && [ "$(cat "$T/rq")" = 0 ] && grep -q -P '^held\tlane-h$' "$M" && [ "$(sed -n 1p "$M")" = $'alpha\tlane-q\t2026-12-04 queued' ] && [ "$(wc -l < "$M")" = 4 ] \
-  && ok "a queued writer reads the map after its wait: the holder's row and its own change are both there" || bad "queued writer: queued=$(ls "$T/was-queued" 2>&1) rc=$(cat "$T/rq") $(cat -A "$M" | tr '\n' ' ')"
-#     (c) a reader holds either the old file or the new one, whole: the map is replaced by a rename, never written in place
-seed; cp "$M" "$T/before"; exec 6< "$M"; i0=$(stat -c %i "$M"); om set alpha lane-b "2026-12-04 n"
-[ "$(stat -c %i "$M")" != "$i0" ] && cmp -s "$T/before" /proc/self/fd/6 && ! cmp -s "$M" "$T/before" && ok "a reader that opened the map before a change still reads the whole old file; the name now holds the whole new one" || bad "reader snapshot: the open file changed under the reader"
+held before-publish add same lane-s && queued b add same lane-s; q=$?
+before_pub=$(grep -c -P '^same\t' "$M"); release; wait
+[ "$q" = 0 ] && [ "$before_pub" = 0 ] && [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/rc.b")" = 0 ] && [ "$(grep -c -P '^same\t' "$M")" = 1 ] && [ "$(wc -l < "$M")" = 4 ] && grep -q "unchanged (same is lane-s)" "$T/out.b" \
+  && ok "the same key added by two writers, overlap forced: one line, both exit 0, the queued one finds it there" || bad "same-key adds: queued=$q rc=$(cat "$T/rc" 2>&1)/$(cat "$T/rc.b" 2>&1) lines=$(grep -c -P '^same\t' "$M") out.b=$(cat "$T/out.b" 2>&1)"
+#     (b) a queued writer works from the map as it is AFTER its wait: the holder publishes a row for one key while the
+#         other, already waiting, changes another; both changes are there
+seed
+held before-publish add held lane-h && queued b set alpha lane-q "2026-12-04 queued"; q=$?
+release; wait
+[ "$q" = 0 ] && [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/rc.b")" = 0 ] && grep -q -P '^held\tlane-h$' "$M" && [ "$(sed -n 1p "$M")" = $'alpha\tlane-q\t2026-12-04 queued' ] && [ "$(wc -l < "$M")" = 4 ] \
+  && ok "a queued writer reads the map after its wait: the holder's row and its own change are both there" || bad "queued writer: queued=$q rc=$(cat "$T/rc" 2>&1)/$(cat "$T/rc.b" 2>&1) $(cat -A "$M" | tr '\n' ' ')"
+#     (c) a reader DURING publication: with the writer stopped just before it publishes, the name holds the whole old
+#         file (list and a fresh open agree, byte for byte); after it, the whole new one; the descriptor opened during
+#         the stop still reads the whole old file. There is no third state.
+seed; cp "$M" "$T/before"
+held before-publish set alpha lane-b "2026-12-04 n"; h=$?
+bash "$S" list > "$T/during.list" 2>/dev/null; rl=$?; exec 6< "$M"; cmp -s "$M" "$T/before"; during=$?; i0=$(stat -c %i "$M")
+release; wait
+bash "$S" list > "$T/after.list" 2>/dev/null
+[ "$h" = 0 ] && [ "$rl" = 0 ] && cmp -s "$T/during.list" "$T/before" && [ "$during" = 0 ] && [ "$(cat "$T/rc")" = 0 ] && cmp -s "$T/before" /proc/self/fd/6 \
+  && [ "$(stat -c %i "$M")" != "$i0" ] && cmp -s "$T/after.list" "$M" && [ "$(sed -n 1p "$M")" = $'alpha\tlane-b\t2026-12-04 n' ] && [ "$(tail -n +2 "$M")" = "$(tail -n +2 "$T/before")" ] \
+  && ok "a reader during publication sees the whole old file, after it the whole new one; a descriptor opened in between still reads the old one whole" || bad "reader during publication: held=$h list=$rl during=$during rc=$(cat "$T/rc" 2>&1)"
 exec 6<&-
 
 # 16. the rule is written down

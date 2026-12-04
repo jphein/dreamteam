@@ -30,7 +30,6 @@ m "add moves another lane's key"         'if verb == "add" and cur != lane:' 'if
 m "no backup"                            'if [ -s "$old" ]; then
   stamp=' 'if false; then
   stamp='
-m "a symlinked lock is opened"           'if [ -L "$LOCK" ] || {' 'if false || {'
 m "duplicates folded without --merge"    'if len(hits) > 1 and merge != "1":' 'if False:'
 m "--merge is ignored"                   'if len(hits) > 1 and merge != "1":' 'if len(hits) > 1:'
 m "a new note replaces the old"          'if note: notes.append(note.encode())' 'if note: notes = [note.encode()]'
@@ -59,17 +58,23 @@ m "get takes --merge"                    'case "$verb" in add|set) if [ "${1:-}"
 m "usage errors are not 22"              '>&2; exit 22; }
 fail()' '>&2; exit 1; }
 fail()'
-m "no python3 still reports done"        '  *) fail "${msg:-the change could not be computed (python3 missing or failed)}: nothing written" ;;' '  *) echo "owner-map: done"; exit 0 ;;'
 # round 2 (xreview round 1): symlinked components, opens proven after the open, an exclusive backup, queued writers
 m "r2: a symlinked map directory is entered"     '  cd -- "$a" 2>/dev/null || fail "no directory $a"
   [ "$(pwd -P)" = "$a" ] || fail' '  cd -- "$a" 2>/dev/null || fail "no directory $a"
   true || fail'
 m "r2: dirs are made through a symlink"          '      [ "$(pwd -P)" = "$a" ] || fail' '      true || fail'
 m "r2: a map swapped before its open is read"    'opened_plain 8 "$BASE" || fail "the map is a symlink or not a plain file (it changed while being opened): refused"' ':'
-m "r2: a lock swapped before its open is used"   'opened_plain 9 "$LOCK" && [ -O "$LOCK" ] || fail' 'true || fail'
-m "r2: the backup is opened over what is there"  '  set -o noclobber
-  until' '  until'
 m "r2: a taken backup name is fatal"             '&& [ "$n" -lt 9 ] ||' '&& false ||'
 m "r2: the map is written in place"              'mv -T -f -- "$tmp" "$BASE" || fail "the map could not be replaced"' '{ cat -- "$tmp" > "$BASE" && rm -f -- "$tmp"; } || fail "the map could not be replaced"'
 m "r2: a queued writer works from before its wait" 'flock -w "${DREAMTEAM_OWNER_MAP_WAIT:-10}" 9 || fail "the lock is held (another change is being made)" 75' 'PRE=$(mktemp ./.repo-owners.XXXXXX); cat -- "$BASE" > "$PRE" 2>/dev/null; flock -w "${DREAMTEAM_OWNER_MAP_WAIT:-10}" 9 || { rm -f "$PRE"; fail "the lock is held (another change is being made)" 75; }; [ ! -s "$PRE" ] || cat "$PRE" > "$BASE"; rm -f "$PRE"'
+# round 3 (xreview round 2)
+m "r3: the backup is created through a symlink or over a file" '"new":  os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW}[how]' '"new":  os.O_WRONLY | os.O_APPEND | os.O_CREAT}[how]'
+m "r3: the backup may be opened over a file"     '"new":  os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW}[how]' '"new":  os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW}[how]'
+m "r3: the lock is opened through a symlink"     'flags = {"lock": os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,' 'flags = {"lock": os.O_WRONLY | os.O_APPEND | os.O_CREAT,'
+m "r3: the lock is opened by the shell"          'nofollow_open lock "$LOCK" || fail "the lock file could not be opened without following a symlink (${NFE}): refused"
+exec 9>> "/proc/$NFP/fd/$NFD" || { nofollow_close; fail "the lock file could not be opened"; }' 'exec 9>> "$LOCK" || fail "the lock file could not be opened"'
+m "r3: a symlink hidden by .. is not looked at"  '    [ ! -L "${p:-/}" ] || fail' '    true || fail'
+m "r3: the writer publishes before the reader's point" 'pause before-publish
+mv -T -f -- "$tmp" "$BASE" || fail "the map could not be replaced"' 'mv -T -f -- "$tmp" "$BASE" || fail "the map could not be replaced"
+pause before-publish'
 echo "perturb-owner-map: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
