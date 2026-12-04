@@ -471,6 +471,27 @@ hook "$T/home" "bad id" lwtest; rc=$?; [ "$rc" = 0 ] && [ ! -e "$T/state/lead.se
 hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
 grep -q '^CHECK lead-liveness ok · relaunched 11111111 in lwtest:0.0 .* from lead.session' <<<"$out" && [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$(cd "$T/home" && pwd -P)" ] && ok "round trip: the hook's file is enough for the watchdog to relaunch, in the directory the hook recorded" || bad "round trip: $out"
 
+# 11b. the model follows settings.json on every relaunch. `claude --resume` keeps the session's own last model, so on
+#      2026-12-04 the lead came back on the Opus its session was spawned with while familiar's settings.json said Mythos
+#      (JP 07:5x: "sen is running opus it should be mythos"). A model that is not in a plain form, or no settings file,
+#      means no --model (the session's own choice stands), never a broken command line.
+#      The launch runs in the pane's shell, whose environment is the tmux server's (fresh() recreates it from this
+#      shell's), so the settings path goes through the launcher's seam, exported before the server is made.
+export LEAD_LAUNCH_SETTINGS="$T/home/.claude/settings.json"
+mkdir -p "$T/home/.claude"; printf '{"model":"claude-test-5-9"}\n' > "$T/home/.claude/settings.json"
+hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions --model claude-test-5-9" "$T/claude.args" 2>/dev/null \
+  && ok "the relaunch passes the configured model (settings.json .model) after the fixed arguments" || bad "model from settings: $(cat "$T/claude.args" 2>&1)"
+printf '{"model":"claude; rm -rf /"}\n' > "$T/home/.claude/settings.json"
+hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions$" "$T/claude.args" 2>/dev/null && ! grep -q -- "--model" "$T/claude.args" \
+  && ok "a model that is not in a plain form is not passed (the session's own choice stands)" || bad "odd model: $(cat "$T/claude.args" 2>&1)"
+rm -f "$T/home/.claude/settings.json"
+hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
+unset LEAD_LAUNCH_SETTINGS
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions$" "$T/claude.args" 2>/dev/null \
+  && ok "no settings file: no --model, the command line is still whole" || bad "no settings: $(cat "$T/claude.args" 2>&1)"
+
 # 12. the unit can never again be stopped by a lost exec bit: ExecStart goes through bash, and git records 100755
 grep -q '^ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lead-watchdog.sh$' "$here/systemd/dreamteam-lead-watchdog.service" && ok "the unit starts the script through bash" || bad "unit ExecStart: $(grep ExecStart "$here/systemd/dreamteam-lead-watchdog.service")"
 if git -C "$here" rev-parse --git-dir >/dev/null 2>&1; then
