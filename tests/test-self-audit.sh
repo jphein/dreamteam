@@ -52,18 +52,50 @@ gitroot() {  # gitroot <name> <run.sh body>  → a fake root that is a git work 
 R=$(gitroot onecommit "$GREEN"); audit "$R"; L=$(line "$R")
 [[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "a clean git tree: ok, the tree is not mentioned" || bad "clean tree: '$L'"
 R=$(gitroot mixedgreen "$GREEN"); echo "# newer" >> "$R/scripts/lib/check-line.sh"; echo x > "$R/tests/extra.txt"; git -C "$R" add tests/extra.txt 2>/dev/null; echo untracked > "$R/untracked.txt"; audit "$R"; L=$(line "$R")
-[[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit warn · tree not at its upstream (2 files out of step), suites 40/40, "* ]] \
+H=$(git -C "$R" rev-parse --short HEAD)
+[[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit warn · tree not at its upstream (2 files out of step, HEAD $H, no upstream, compared with HEAD), suites 40/40, "* ]] \
   && ok "green suites on a mixed tree: warn, the tree named first with its count (a modified and a staged file; an untracked one is not counted)" || bad "mixed green: '$L'"
 [[ "$L" == *" · check tree, owner Sen" ]] && ok "mixed green: the next step says check tree" || bad "mixed green next: '$L'"
 git -C "$R" status --porcelain | grep -q 'check-line.sh' && ok "the audit changed nothing in the tree it measured" || bad "the tree was changed"
 MB='echo "━━━ test-a.sh"; echo "FAIL: x"; echo "═══"; echo "FAILED: 1/40 suites — test-a.sh"; exit 1'
 R=$(gitroot mixedred "$MB"); echo "# newer" >> "$R/tests/run.sh"; audit "$R"; L=$(line "$R")
-[[ "$L" == "CHECK dreamteam-audit fail · tree not at its upstream (1 files out of step), suites 39/40, failing test-a.sh, "* ]] && [[ "$L" == *" · align the tree first, then fix test-a.sh, owner Sen" ]] \
-  && ok "failing suites on a mixed tree: still fail, the tree named first, the next step is to align" || bad "mixed red: '$L'"
+H=$(git -C "$R" rev-parse --short HEAD)
+[[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit warn · tree not at its upstream (1 files out of step, HEAD $H, no upstream, compared with HEAD), suites 39/40, failing test-a.sh, "* ]] && [[ "$L" == *" · align the tree first, then run again (failing now: test-a.sh), owner Sen" ]] \
+  && ok "failing suites on a mixed tree: WARN (the tree is the cause), the tree named first, the next step is to align" || bad "mixed red: '$L'"
+#     an unreadable summary on a mixed tree stays fail: nothing says which suites, so nothing is excused
+R=$(gitroot mixedunread 'echo garbage; exit 1'); echo "# newer" >> "$R/tests/run.sh"; audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit fail · tree not at its upstream (1 files out of step, "*"suites unreadable"* ]] && [[ "$L" == *" · align the tree first, then fix the suite run, owner Sen" ]] && ok "an unreadable summary on a mixed tree: still fail" || bad "mixed unreadable: '$L'"
+#     the comparison is with the UPSTREAM ref, not HEAD
+uproot() {  # uproot <name> <run.sh body>  → a gitroot whose main tracks origin/main in a bare repository beside it
+  local r; r=$(gitroot "$1" "$2"); git clone -q --bare "$r" "$r.origin.git" 2>/dev/null; git -C "$r" remote add origin "$r.origin.git"
+  git -C "$r" fetch -q origin 2>/dev/null; git -C "$r" branch -q -u origin/main main >/dev/null 2>&1; echo "$r"
+}
+R=$(uproot upclean "$GREEN"); audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "a tree at its upstream: ok, the tree is not mentioned" || bad "upstream clean: '$L'"
+R=$(uproot uplag "$GREEN"); U=$(git -C "$R" rev-parse --short origin/main); echo "# from another host" >> "$R/scripts/lib/check-line.sh"; audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit warn · tree not at its upstream (1 files out of step, HEAD $U, upstream $U), suites 40/40, "* ]] && ok "upstream lag: working files moved ahead of the refs: named with HEAD's and the upstream's sha" || bad "upstream lag: '$L'"
+R=$(uproot upahead "$GREEN"); U=$(git -C "$R" rev-parse --short origin/main); echo "# local" >> "$R/tests/run.sh"; git -C "$R" -c user.name=t -c user.email=t@t.invalid commit -q -a -m local >/dev/null 2>&1
+H=$(git -C "$R" rev-parse --short HEAD); [ -z "$(git -C "$R" status --porcelain --untracked-files=no)" ] || bad "fixture: the tree should be clean against HEAD"
+audit "$R"; L=$(line "$R")
+[ "$H" != "$U" ] && [[ "$L" == "CHECK dreamteam-audit warn · tree not at its upstream (1 files out of step, HEAD $H, upstream $U), suites 40/40, "* ]] && ok "a commit the upstream lacks, tree clean against HEAD: still out of step (git status would say nothing)" || bad "upstream ahead: '$L'"
+R=$(uproot detached "$GREEN"); git -C "$R" checkout -q --detach 2>/dev/null; H=$(git -C "$R" rev-parse --short HEAD); audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "a detached HEAD with nothing changed: ok" || bad "detached clean: '$L'"
+echo "# newer" >> "$R/tests/run.sh"; audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit warn · tree not at its upstream (1 files out of step, HEAD $H, detached HEAD, compared with HEAD), suites 40/40, "* ]] && ok "a detached HEAD with a changed file: named, compared with HEAD and said so" || bad "detached mixed: '$L'"
+#     the tree's state is on the line BEFORE the suites end: a hung suite still leaves it
+R=$(gitroot hung 'sleep 15'); echo "# newer" >> "$R/scripts/lib/check-line.sh"; H=$(git -C "$R" rev-parse --short HEAD)
+( audit "$R" ) & AP=$!
+for _ in $(seq 1 50); do [ -s "$R/checks/dreamteam-audit.line" ] && break; sleep 0.1; done
+L=$(line "$R"); kill "$AP" 2>/dev/null; wait "$AP" 2>/dev/null
+[[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit warn · tree not at its upstream (1 files out of step, HEAD $H, no upstream, compared with HEAD), suites not finished (started "*" · align the tree, owner Sen" ]] \
+  && ok "a mixed tree is published before the suites run: a hung suite leaves the line" || bad "early line: '$L'"
+R=$(gitroot hungclean 'sleep 3'); ( audit "$R" ) & AP=$!; sleep 1; [ ! -e "$R/checks/dreamteam-audit.line" ] && ok "a clean tree publishes nothing early (one line, at the end)" || bad "early line on a clean tree: '$(line "$R")'"; kill "$AP" 2>/dev/null; wait "$AP" 2>/dev/null
 R=$(gitroot cleanred "$MB"); audit "$R"; L=$(line "$R")
 [[ "$L" == "CHECK dreamteam-audit fail · suites 39/40, failing test-a.sh, "* ]] && [[ "$L" == *" · fix test-a.sh, owner Sen" ]] && ok "failing suites on a clean tree: the line is as before" || bad "clean red: '$L'"
 #     a root that is only INSIDE some other repository is not our tree: nothing is counted
 O="$TMP/outer"; mkdir -p "$O"; git -C "$O" init -q -b main 2>/dev/null; echo y > "$O/f"; git -C "$O" add f 2>/dev/null
+git -C "$O" -c user.name=t -c user.email=t@t.invalid commit -q -m base >/dev/null 2>&1; echo changed >> "$O/f"   # the OUTER tree is out of step
+[ -n "$(git -C "$O" diff --name-only HEAD)" ] || bad "fixture: the outer repository should have a changed tracked file"
 mkdir -p "$O/in"; R=$(mkroot "outer/in/root" "$GREEN"); audit "$R"; L=$(line "$R")
 [[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "a root inside another repository's tree is not measured" || bad "nested root: '$L'"
 #     git missing: said nothing, counted nothing (the suites still decide)

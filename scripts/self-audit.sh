@@ -34,18 +34,33 @@ palace_card() {  # morpheus: scripts/palace-file.sh --topic <t> "<entry>"
   [ -f "$ROOT/scripts/palace-file.sh" ] && bash "$ROOT/scripts/palace-file.sh" --topic "$1" "$2" >/dev/null 2>&1 || true
 }
 
-# ── 0. is the tree one commit? (measured BEFORE the suites; read-only, no fetch) ─────────────────────────────
+# ── 0. is the tree at its upstream? (measured BEFORE the suites; read-only, no fetch) ─────────────────────────
 # A Syncthing'd tree gets its working files from another host while its own refs stay behind, so tests and scripts
 # can come from different commits and suites "fail" that pass at any one commit (katana 2026-11-29: three suites red,
 # all three among eight files out of step; aligned, they passed). The audit names that state instead of leaving it
-# to be read as test failures. Counted: tracked files whose content is not HEAD's. Only when ROOT is itself the top
-# of a git work tree; anything else (an installed copy, git missing, a tree git cannot read) says so and counts 0.
+# to be read as test failures. Counted: tracked files whose content in the working tree is not the UPSTREAM ref's
+# (`git diff --name-only @{u}`: uncommitted changes and commits the upstream does not have alike). With no upstream,
+# or a detached HEAD, the comparison is with HEAD and the fact says so. Only when ROOT is itself the top of a git
+# work tree; anything else (an installed copy, git missing, a tree git cannot read) counts 0.
 TREE_N=0; TREE="n/a"
-if top=$(GIT_OPTIONAL_LOCKS=0 git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null) && [ "$(realpath -- "$top" 2>/dev/null)" = "$(realpath -- "$ROOT" 2>/dev/null)" ]; then
-  if st=$(GIT_OPTIONAL_LOCKS=0 git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null); then
-    TREE_N=$(printf '%s' "$st" | grep -c . || true); TREE="one commit"
-    [ "$TREE_N" -gt 0 ] && TREE="tree not at its upstream ($TREE_N files out of step)"
+G() { GIT_OPTIONAL_LOCKS=0 git -C "$ROOT" "$@"; }
+if top=$(G rev-parse --show-toplevel 2>/dev/null) && [ "$(realpath -- "$top" 2>/dev/null)" = "$(realpath -- "$ROOT" 2>/dev/null)" ]; then
+  tree_head=$(G rev-parse --short HEAD 2>/dev/null) || tree_head="?"
+  if ! G symbolic-ref -q HEAD >/dev/null 2>&1; then tree_base=HEAD; tree_vs="detached HEAD, compared with HEAD"
+  elif tree_up=$(G rev-parse --short '@{u}' 2>/dev/null); then tree_base='@{u}'; tree_vs="upstream $tree_up"
+  else tree_base=HEAD; tree_vs="no upstream, compared with HEAD"; fi
+  if tree_names=$(G diff --name-only "$tree_base" -- 2>/dev/null); then
+    TREE_N=$(printf '%s' "$tree_names" | grep -c . || true); TREE="at its upstream"
+    [ "$TREE_N" -gt 0 ] && TREE="tree not at its upstream ($TREE_N files out of step, HEAD $tree_head, $tree_vs)"
   else TREE="unreadable"; fi
+fi
+. "$ROOT/scripts/lib/check-line.sh"
+CHECK_NAME="${DREAMTEAM_CHECK_NAME-$(check_name dreamteam-audit)}"
+[ -n "$CHECK_NAME" ] || CHECK_NAME=$(check_name dreamteam-audit)
+# published NOW, before the suites: a suite that hangs or is killed still leaves the tree's state on the line
+if [ "$TREE_N" -gt 0 ]; then
+  check_line "$CHECK_NAME" warn "$TREE, suites not finished (started $(date '+%m-%d %H:%M'))" "align the tree, owner Sen" >/dev/null \
+    || echo "self-audit: the early CHECK line was not published" >&2
 fi
 
 # ── 1. regression suite ──────────────────────────────────────────────────────
@@ -115,9 +130,6 @@ echo "$SUMMARY"
 # "FAILED: k/n suites — names", 0<k<=n); anything else, or no run.sh, is "suites unreadable" → fail. An audit that
 # could not tell must never print ok (xreview r1, 2026-11-17). Health: ok needs the statusline ok or not captured
 # (n/a is by design: the audit never arms a capture) AND the palace answering; otherwise warn, naming what.
-. "$ROOT/scripts/lib/check-line.sh"
-CHECK_NAME="${DREAMTEAM_CHECK_NAME-$(check_name dreamteam-audit)}"
-[ -n "$CHECK_NAME" ] || CHECK_NAME=$(check_name dreamteam-audit)
 LAST=$(printf '%s\n' "$TEST_OUT" | awk 'NF {l=$0} END {print l}')
 FAILING=""; STATUS=fail; SUITES="suites unreadable (run.sh rc=${TEST_RC})"
 if [[ "$LAST" =~ ^ALL\ SUITES\ PASS\ \(([0-9]+)/([0-9]+)\)$ ]] && [ "$TEST_RC" -eq 0 ] \
@@ -138,9 +150,12 @@ case "$STATUSLINE" in ok|"n/a(no capture)") ;; *) HEALTH="${HEALTH}statusline " 
 case "$PALACE" in "reachable(HTTP 2"*) ;; *) HEALTH="${HEALTH}palace " ;; esac
 MIXED=""; [ "$TREE_N" -gt 0 ] && { MIXED="$TREE, "; HEALTH="${HEALTH}tree "; }
 [ "$STATUS" = ok ] && [ -n "$HEALTH" ] && STATUS=warn
+# named suites failing on a tree that is not at its upstream: the tree is the cause until it is aligned, so warn
+MIXED_RED=0; [ "$STATUS" = fail ] && [ -n "$FAILING" ] && [ "$TREE_N" -gt 0 ] && { STATUS=warn; MIXED_RED=1; }
 case "$STATUS" in
   ok)   NEXT="next Sun 03:07, owner Sen" ;;
-  warn) NEXT="check $(echo $HEALTH | tr ' ' '+'), owner Sen" ;;
+  warn) NEXT="check $(echo $HEALTH | tr ' ' '+'), owner Sen"
+        [ "$MIXED_RED" = 1 ] && NEXT="align the tree first, then run again (failing now: ${FAILING}), owner Sen" ;;
   *)    NEXT="fix ${FAILING:-the suite run}, owner Sen"; [ "$TREE_N" -gt 0 ] && NEXT="align the tree first, then ${NEXT}" ;;
 esac
 check_line "$CHECK_NAME" "$STATUS" "${MIXED}${SUITES}, statusline ${STATUSLINE}, palace ${PALACE} (run $(date '+%m-%d %H:%M'))" "$NEXT" \
