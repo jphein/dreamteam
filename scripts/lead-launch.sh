@@ -87,7 +87,21 @@ launch() {
         python3 -I -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true
         while IFS= read -r -s -t 0.05 _typed; do :; done
     fi
-    exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions
+    # 4c. the model: `claude --resume` keeps the session's own last model, so a relaunch would bring the lead back on
+    #     whatever its session was spawned with (2026-12-04: Opus, while settings.json said Mythos). The configured
+    #     model (settings.json .model, what `cc <model>` writes) is passed each time; nothing readable, or a value not
+    #     in a plain form, means no --model (the session's own choice stands), never a broken command line.
+    MODEL=""; SETTINGS="${LEAD_LAUNCH_SETTINGS:-$HOME/.claude/settings.json}"     # the seam is for tests
+    if [[ "$SETTINGS" =~ $LR_PLAIN ]] && [ -r "$SETTINGS" ]; then
+        MODEL=$(python3 -I -c 'import json, sys
+try:
+    m = json.load(open(sys.argv[1])).get("model")
+except Exception:
+    m = None
+print(m if isinstance(m, str) else "")' "$SETTINGS" 2>/dev/null) || MODEL=""
+    fi
+    [[ "$MODEL" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || MODEL=""
+    exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions ${MODEL:+--model "$MODEL"}
     refuse 126 "the scope runner could not be started"
 }
 launch 8>&-
