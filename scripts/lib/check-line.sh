@@ -58,16 +58,20 @@ check_line() {   # check_line <name> <status> <fact> <next>
 }
 
 _check_sidecar() {   # _check_sidecar <dir> <name> <status> <fact> <next> <line>: <dir>/<name>.json, or rc 1 and no sidecar
-  local dir="$1" name="$2" items=/dev/null obj tmp ts
+  local dir="$1" name="$2" items=/dev/null obj tmp ts raw="" lossy
   [ -n "${CHECK_LINE_ITEMS:-}" ] && [ -f "$CHECK_LINE_ITEMS" ] && [ ! -L "$CHECK_LINE_ITEMS" ] && [ -r "$CHECK_LINE_ITEMS" ] && items=$CHECK_LINE_ITEMS
   if mkdir -p "$dir" 2>/dev/null && [ -d "$dir" ] \
      && ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) && [[ "$ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
-     && obj=$(jq -Rsc --arg name "$name" --arg status "$3" --arg fact "$4" --arg next "$5" --arg ts "$ts" --arg line "$6" \
+     && { lossy=$(jq -Rs 'contains("\ufffd")' < "$items" 2>/dev/null); [ "$lossy" != true ] || { raw=$(base64 -w0 < "$items" 2>/dev/null) && [ -n "$raw" ]; }; } \
+     && obj=$(jq -Rsc --arg raw "$raw" --arg name "$name" --arg status "$3" --arg fact "$4" --arg next "$5" --arg ts "$ts" --arg line "$6" \
           '{schema: 1, name: $name, status: $status, fact: $fact, next: $next, ts: $ts, line: $line,
-            items: (split("\n") | map(select(length > 0) | split("\t")))}' < "$items" 2>/dev/null) \
+            items: (split("\n") | map(select(length > 0) | split("\t")))}
+           + (if $raw == "" then {} else {items_lossy: true, items_raw_b64: $raw} end)' < "$items" 2>/dev/null) \
      && [[ "$obj" == \{*\} ]] \
      && tmp=$(mktemp "$dir/.$name.json.XXXXXX" 2>/dev/null); then
-    if printf '%s\n' "$obj" > "$tmp" && mv -T -f "$tmp" "$dir/$name.json" 2>/dev/null; then return 0; fi
+    # mktemp makes it 0600 and a rename keeps that: readable by the group like the other published files, set BEFORE
+    # the rename so no reader ever meets it closed
+    if printf '%s\n' "$obj" > "$tmp" && chmod 0640 "$tmp" 2>/dev/null && mv -T -f "$tmp" "$dir/$name.json" 2>/dev/null; then return 0; fi
     rm -f "$tmp"
   fi
   rm -f -- "$dir/$name.json" 2>/dev/null   # an old sidecar would describe another run; a directory there stays

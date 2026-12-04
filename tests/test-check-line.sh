@@ -131,7 +131,7 @@ for case in nojq failing broken; do
   case "$case" in failing) printf '#!/bin/sh\nexit 5\n' > "$TMP/nojq/jq" ;; broken) printf '#!/bin/sh\necho "[1,2"\n' > "$TMP/nojq/jq" ;; esac
   [ -e "$TMP/nojq/jq" ] && chmod +x "$TMP/nojq/jq"
   rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 check_line demo-check ok old n >/dev/null     # an older sidecar is there
-  for b in date mktemp mv rm mkdir cat; do ln -sf "$(command -v "$b")" "$TMP/nojq/$b"; done
+  for b in date mktemp mv rm mkdir cat chmod; do ln -sf "$(command -v "$b")" "$TMP/nojq/$b"; done
   out=$(PATH="$TMP/nojq" CHECK_LINE_JSON=1 check_line demo-check ok "7 things" n 2>"$TMP/err"); rc=$?
   [ "$rc" = 0 ] && [ "$out" = "CHECK demo-check ok · 7 things, json sidecar not written · n" ] && [ "$(cat "$L")" = "$out" ] && [ ! -e "$J" ] && grep -q "could not be written" "$TMP/err" \
     && ok "sidecar failure ($case): the line is published with its own status and the fact says so, the old sidecar is gone, rc 0" || bad "sidecar failure ($case): rc=$rc '$out' sidecar=$(ls "$J" 2>&1)"
@@ -150,9 +150,20 @@ rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 check_line "Bad Name" ok f n >/dev/null 
 [ "$rc" = 1 ] && [ -z "$(ls -A "$TMP/checks" 2>/dev/null)" ] && ok "a refused name: rc 1, no sidecar" || bad "refused name wrote: $(ls -A "$TMP/checks" 2>&1)"
 rm -rf "$TMP/checks"; mkdir -p "$L"; CHECK_LINE_JSON=1 check_line demo-check ok f n >/dev/null 2>&1; rc=$?
 [ "$rc" = 1 ] && ok "json on and the line cannot be published: rc 1 as without the switch" || bad "unpublishable line rc=$rc"
-#    the reader's rule: a later run WITHOUT the switch leaves a sidecar whose line is not the .line file
-rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 check_line demo-check ok first n >/dev/null; check_line demo-check ok second n >/dev/null
-[ "$(jq -r .line "$J")" != "$(cat "$L")" ] && ok "a stale sidecar is visible: its line is not the .line file" || bad "stale sidecar not detectable"
+#    round 3: the mode is 0640 (mktemp's 0600 would be kept by the rename)
+rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$TMP/items.tsv" check_line demo-check warn "2 things" "list: x" >/dev/null
+[ "$(stat -c %a "$J")" = 640 ] && ok "the sidecar's mode is 0640" || bad "sidecar mode $(stat -c %a "$J")"
+jq -e 'has("items_lossy") or has("items_raw_b64") | not' "$J" >/dev/null && ok "rows that are UTF-8: no lossy flag, no raw field" || bad "valid rows flagged: $(cat "$J")"
+#    two DIFFERENT rows that differ only in a byte that is not UTF-8 read alike in items; the raw field tells them apart
+printf 'dir/a\351b\tx\ndir/a\352b\tx\n' > "$TMP/bad.tsv"
+CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$TMP/bad.tsv" check_line demo-check warn "2 things" "list: x" >/dev/null; rc=$?
+[ "$rc" = 0 ] && jq -e '.items_lossy == true and (.items | length == 2) and .items[0] == .items[1]' "$J" >/dev/null && jq -r .items_raw_b64 "$J" | base64 -d | cmp -s - "$TMP/bad.tsv" \
+  && ok "rows with bytes that are not UTF-8: items_lossy is true and items_raw_b64 decodes to the rows' exact bytes (the two rows differ there)" || bad "lossy rows: rc=$rc $(cat "$J")"
+#    no freshness rule (round 3): a later run WITHOUT the switch that prints the same line leaves the older sidecar,
+#    and nothing in the line tells them apart: pinned as the documented limit, not offered as a rule
+rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 check_line demo-check ok same n >/dev/null; before=$(cat "$J"); check_line demo-check ok same n >/dev/null
+[ "$(cat "$J")" = "$before" ] && [ "$(jq -r .line "$J")" = "$(cat "$L")" ] && grep -q "No freshness rule" "$ROOT/docs/CHECKS.md" && ! grep -q "Reader's rule" "$ROOT/docs/CHECKS.md" \
+  && ok "known limit: a same-text run without the switch leaves the older sidecar; the docs state no freshness rule" || bad "freshness limit not as documented"
 
 echo "─────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

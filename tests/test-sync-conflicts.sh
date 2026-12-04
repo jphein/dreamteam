@@ -23,6 +23,10 @@ chmod +x "$TMP/bin/mail-stub"
 export DREAMTEAM_MAIL_CMD="$TMP/bin/mail-stub send"
 LINE="$TMP/checks/sync-conflicts.line"
 mails() { [ -f "$TMP/mail.log" ] && wc -l < "$TMP/mail.log" || echo 0; }
+golden() {  # golden <check> <line>: the line with --json off is, byte for byte, the line main's scripts gave on this fixture
+  local f="$ROOT/tests/golden/$1.line"; [ -z "${GOLDEN_WRITE:-}" ] || { mkdir -p "$ROOT/tests/golden"; printf '%s\n' "$2" > "$f"; }
+  cmp -s "$f" <(printf '%s\n' "$2") && ok "golden: $1's line without --json is byte-identical to the line before the sidecar change" || bad "golden $1: [$2] is not [$(cat "$f" 2>&1)]"
+}
 
 T0=1000000000; export DREAMTEAM_NOW=$T0     # a fixed clock: the mail rule is tested in whole hours
 # --- 1. a clean tree is ok, and nobody is mailed -------------------------------------------------------------
@@ -44,6 +48,8 @@ case "$out" in
   *) bad "3 copies: got '$out'" ;;
 esac
 [ "$rc" = 0 ] && ok "warn still exits 0 (the line was published)" || bad "warn rc=$rc"
+golden sync-conflicts "${out//"$TMP"/<TMP>}"          # the fixture's own temp dir is the only thing replaced
+[ "$(cat "$LINE")" = "$out" ] && [ ! -e "$TMP/checks/sync-conflicts.json" ] && ok "the published line is that line; no sidecar without --json" || bad "published line or a sidecar without --json"
 [ "$(wc -l < "$XDG_STATE_HOME/dreamteam/sync-conflicts.list")" = 3 ] && ok "list file holds the 3 paths" || bad "list file count wrong"
 grep -q -e '/\.git/' -e node_modules -e '\.stversions' "$XDG_STATE_HOME/dreamteam/sync-conflicts.list" \
   && bad "a pruned dir's copy is in the list" || ok ".git, node_modules and .stversions are pruned"

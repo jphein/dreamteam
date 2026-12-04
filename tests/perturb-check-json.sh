@@ -53,4 +53,11 @@ m "interface: inherited switch"        interface-issues interface-issues-check.s
 m "interface: no rows on warn"         interface-issues interface-issues-check.sh 'CHECK_LINE_ITEMS="$W/stale.sorted" judged warn' 'judged warn'
 m "interface: --json not an argument"  interface-issues interface-issues-check.sh '"bad arguments"; CHECK_LINE_JSON=1 ;;' '"bad arguments" ;;'
 m "interface: --json takes extras"     interface-issues interface-issues-check.sh '--json) [ "$#" -eq 1 ] || die 22 "bad arguments"; CHECK_LINE_JSON=1 ;;' '--json) CHECK_LINE_JSON=1 ;;'
+m "r3: the sidecar keeps mktemp's 0600"  check-line lib/check-line.sh  '&& chmod 0640 "$tmp" 2>/dev/null && mv -T' '&& mv -T'
+m "r3: lossy rows carry no raw bytes"    check-line lib/check-line.sh  '(if $raw == "" then {} else {items_lossy: true, items_raw_b64: $raw} end)' '{}'
+m "r3: every sidecar is flagged lossy"   check-line lib/check-line.sh  '[ "$lossy" != true ] || {' 'false || {'
+m "r3: a run without --json writes a sidecar (sync)" sync-conflicts lib/check-line.sh 'if [ "${CHECK_LINE_JSON:-0}" = 1 ] && ! _check_sidecar' 'if ! _check_sidecar'
+m "r3: the line without --json differs from main's (sync)" sync-conflicts sync-conflicts-check.sh 'fact="$total conflict copies ($parts), $age$skipnote"' 'fact="$total conflict copies ($parts),  $age$skipnote"'
+m "r3: the line without --json differs from main's (unpushed)" unpushed-commits lib/check-line.sh 'if [ "${CHECK_LINE_JSON:-0}" = 1 ] && ! _check_sidecar' 'if ! _check_sidecar'
+m "r3: the line without --json differs from main's (interface)" interface-issues lib/check-line.sh 'if [ "${CHECK_LINE_JSON:-0}" = 1 ] && ! _check_sidecar' 'if ! _check_sidecar'
 echo "perturb-check-json: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

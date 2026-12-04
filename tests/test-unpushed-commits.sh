@@ -27,6 +27,10 @@ run_lead() { DREAMTEAM_UNPUSHED_ROOTS="$T/onlyok" DREAMTEAM_NOW="$NOW" XDG_STATE
         DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL="$1" DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
         HOME="$T" bash "$S" > /dev/null 2>&1; }
 line() { cat "$T"/checks/unpushed-commits*.line 2>/dev/null; }
+golden() {  # golden <check> <line>: the line with --json off is, byte for byte, the line main's scripts gave on this fixture
+  local f="$ROOT/tests/golden/$1.line"; [ -z "${GOLDEN_WRITE:-}" ] || { mkdir -p "$ROOT/tests/golden"; printf '%s\n' "$2" > "$f"; }
+  cmp -s "$f" <(printf '%s\n' "$2") && ok "golden: $1's line without --json is byte-identical to the line before the sidecar change" || bad "golden $1: [$2] is not [$(cat "$f" 2>&1)]"
+}
 mails() { wc -l < "$T/mail.log"; }
 commit() { # repo, message, age in days
   local at=$(( NOW - $3 * DAY ))
@@ -57,6 +61,8 @@ run; case "$(line)" in "CHECK unpushed-commits ok · 0 of 3 "*) ok ;; *) bad "yo
 # 3. the same commit a day later IS one; the lead hears once
 NOW=$(( NOW + DAY + 60 )); run
 case "$(line)" in "CHECK unpushed-commits warn · 1 of 3 repos ahead for a day or more (oldest: alpha, 1 d), 0 without a remote · list: ~/state/dreamteam/unpushed-commits.list") ok ;; *) bad "ahead line: $(line)" ;; esac
+golden unpushed-commits "$(line)"
+[ ! -e "$T/checks/unpushed-commits.json" ] && ok || bad "a run without --json wrote a sidecar"
 [ "$(mails)" = 1 ] && grep -q $'^lead\t.*alpha (ahead, 1 commits)' "$T/mail.log" && ok || bad "lead not told once: $(cat "$T/mail.log")"
 grep -q "history on familiar only" "$T/mail.log" && ok || bad "the message does not say where the only copy is"
 run; [ "$(mails)" = 1 ] && ok || bad "told twice for the same finding"

@@ -20,9 +20,13 @@ fixed-shape line:
   - `ts` is when the object was made, UTC.
   - `items` are this run's list rows, each an array of strings: unpushed-commits `[kind, path, commits, epoch]`,
     sync-conflicts `[path]`, interface-issues `[lane, repo#n, days, title]`; `[]` on a failed run.
-  - Text is UTF-8; a byte that is not becomes U+FFFD, never a raw byte.
-  - **Reader's rule:** the sidecar is current only when its `line` equals the `.line` file. A run without `--json`
-    (every timer today) leaves an older sidecar behind, and this rule shows it.
+  - Text is UTF-8; a byte that is not becomes U+FFFD, never a raw byte. Two different rows can then read alike, so
+    when the rows hold any such byte the object ALSO carries `"items_lossy":true` and `"items_raw_b64":"…"`: the
+    rows' exact bytes (tab-separated, one row per line) in base64. Both fields are absent otherwise.
+  - The sidecar's mode is 0640, set before it is renamed into place.
+  - **No freshness rule:** the line has no time field, so nothing in the line says which run a sidecar belongs
+    to. A run without `--json` (every timer today) leaves an older sidecar in place, and when its line happens to be
+    the same text the two cannot be told apart by content. A reader takes the sidecar as "the rows at `ts`", no more.
   - **The line never depends on it:** when the sidecar cannot be written (no `jq`, a `jq` that fails, no room) the old
     sidecar is removed, the line is published with its own status and `, json sidecar not written` added to the fact.
   - The switch is the argument only (an inherited `CHECK_LINE_JSON` is reset). It is built in
