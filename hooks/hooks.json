@@ -242,6 +242,11 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/lane-slice.sh\" attach --hook",
             "timeout": 8
+          },
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/lane-registry.sh\" record --hook",
+            "timeout": 8
           }
         ]
       },

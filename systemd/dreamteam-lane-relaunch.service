@@ -1,0 +1,17 @@
+[Unit]
+Description=Bring back every registered, unparked lane of this host after a boot (dreamteam scripts/lane-relaunch.sh, issue 336)
+# the lanes' directories and the plugin itself live under ~/Projects: not before that is mounted
+RequiresMountsFor=%h/Projects
+ConditionPathExists=%h/Projects/dreamteam/scripts/lane-relaunch.sh
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lane-relaunch.sh
+Nice=10
+# Nothing this unit starts may live in ITS control group past the run (a oneshot's group is ended when it
+# finishes): the script starts tmux through `systemd-run --user --scope`. KillMode stays the default on purpose.
+# Each lane may wait up to 90 s for its prompt; ten lanes fit.
+TimeoutStartSec=1200
+
+[Install]
+WantedBy=default.target
