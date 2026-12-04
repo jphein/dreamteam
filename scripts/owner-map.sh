@@ -58,12 +58,14 @@ enter_dir() {   # enter_dir <create: 0|1>
   # every ORIGINAL component is looked at before the path is normalised: `link/..` is where the kernel says it is
   # (the parent of the link's target), not where the text says, and normalising the text first would hide the link
   orig=$(dirname -- "$MAP")
-  local IFS=/
-  for c in $orig; do
+  # split with read, never with an unquoted expansion: `for c in $orig` would also EXPAND a component such as `*`
+  # against the caller's directory, and the real link of that name would go unlooked at
+  local -a comps=()
+  IFS=/ read -r -d '' -a comps < <(printf '%s\0' "$orig") || true
+  for c in "${comps[@]}"; do
     case "$c" in ""|.) continue ;; ..) p=${p%/*} ;; *) p="$p/$c" ;; esac
     [ ! -L "${p:-/}" ] || fail "a component of the map's directory is a symlink (${p}): refused"
   done
-  unset IFS
   want=$(realpath -m -s -- "$orig") || fail "the map's directory could not be named"
   a=$want; while [ "$a" != / ] && [ ! -e "$a" ] && [ ! -L "$a" ]; do a=$(dirname -- "$a"); done
   pause before-enter
@@ -73,8 +75,9 @@ enter_dir() {   # enter_dir <create: 0|1>
   if [ -n "$rest" ]; then
     [ "$1" = 1 ] || fail "no map at $MAP"
     pause before-mkdir
-    local c IFS=/                                      # one component at a time, each made INSIDE the directory just
-    for c in $rest; do                                 # proven: mkdir -p would follow a symlink that appeared meanwhile
+    comps=(); IFS=/ read -r -d '' -a comps < <(printf '%s\0' "$rest") || true
+    for c in "${comps[@]}"; do                         # one component at a time, each made INSIDE the directory just
+      [ -n "$c" ] || continue                          # proven: mkdir -p would follow a symlink that appeared meanwhile
       a="${a%/}/$c"
       mkdir -- "$c" 2>/dev/null || [ -d "$c" ] || fail "no directory $a"
       cd -- "$c" 2>/dev/null || fail "no directory $a"
@@ -112,12 +115,13 @@ nofollow_open() {
   wait "$NFP" 2>/dev/null; NFP=""; return 1
 }
 nofollow_close() { [ -z "$NFP" ] || { kill "$NFP" 2>/dev/null; wait "$NFP" 2>/dev/null; NFP=""; }; return 0; }
-# the suite's seam: wait at one named point until the test has opened and written the FIFO (no command is ever taken
-# from the environment; unset, or anything but a FIFO, it does nothing)
+# the suite's seam: at one named point, tell the test "I am here" and wait for its "go on". Two FIFOs, each opened
+# once (<fifo> to say it, <fifo>.go to hear it): with one FIFO opened twice a quick test could write its second word
+# into the first open and leave the tool waiting for ever. No command is ever taken from the environment; unset, or
+# anything but two FIFOs, it does nothing.
 pause() {
-  [ "${DREAMTEAM_OWNER_MAP_TEST_PAUSE:-}" = "$1" ] && [ -p "${DREAMTEAM_OWNER_MAP_TEST_FIFO:-}" ] || return 0
-  local _; read -r _ < "$DREAMTEAM_OWNER_MAP_TEST_FIFO" || true    # the test's "you are there"
-  read -r _ < "$DREAMTEAM_OWNER_MAP_TEST_FIFO" || true             # the test's "go on"
+  [ "${DREAMTEAM_OWNER_MAP_TEST_PAUSE:-}" = "$1" ] && [ -p "${DREAMTEAM_OWNER_MAP_TEST_FIFO:-}" ] && [ -p "${DREAMTEAM_OWNER_MAP_TEST_FIFO}.go" ] || return 0
+  local _; echo at > "$DREAMTEAM_OWNER_MAP_TEST_FIFO"; read -r _ < "${DREAMTEAM_OWNER_MAP_TEST_FIFO}.go" || true
 }
 
 key="${1:-}"; lane="${2:-}"; note="${3:-}"
@@ -142,8 +146,17 @@ open_map() {    # fd 8 on the map, proven to be the plain file of that name
   [ -e "$BASE" ] || fail "no map at $MAP"
   [ -f "$BASE" ] || fail "the map is not a plain file: refused"
   pause before-map-open
-  exec 8< "$BASE" || fail "the map could not be read"
-  opened_plain 8 "$BASE" || fail "the map is a symlink or not a plain file (it changed while being opened): refused"
+  # a writer may publish (rename a new file onto the name) between this open and its check: then the open file is
+  # the whole OLD map and the name holds the whole new one. That is not a symlink; look again, a few times.
+  local try
+  for try in 1 2 3 4 5; do
+    exec 8< "$BASE" || fail "the map could not be read"
+    [ "$try" != 1 ] || pause after-map-open
+    opened_plain 8 "$BASE" && return 0
+    exec 8<&-
+    [ ! -L "$BASE" ] && [ -f "$BASE" ] || break
+  done
+  fail "the map is a symlink or not a plain file (it changed while being opened): refused"
 }
 
 case "$verb" in

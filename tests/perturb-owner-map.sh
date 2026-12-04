@@ -63,7 +63,8 @@ m "r2: a symlinked map directory is entered"     '  cd -- "$a" 2>/dev/null || fa
   [ "$(pwd -P)" = "$a" ] || fail' '  cd -- "$a" 2>/dev/null || fail "no directory $a"
   true || fail'
 m "r2: dirs are made through a symlink"          '      [ "$(pwd -P)" = "$a" ] || fail' '      true || fail'
-m "r2: a map swapped before its open is read"    'opened_plain 8 "$BASE" || fail "the map is a symlink or not a plain file (it changed while being opened): refused"' ':'
+m "r2: a map swapped before its open is read"    '    opened_plain 8 "$BASE" && return 0' '    return 0'
+m "r4: a reader fails when a writer publishes under it" '    [ ! -L "$BASE" ] && [ -f "$BASE" ] || break' '    break'
 m "r2: a taken backup name is fatal"             '&& [ "$n" -lt 9 ] ||' '&& false ||'
 m "r2: the map is written in place"              'mv -T -f -- "$tmp" "$BASE" || fail "the map could not be replaced"' '{ cat -- "$tmp" > "$BASE" && rm -f -- "$tmp"; } || fail "the map could not be replaced"'
 m "r2: a queued writer works from before its wait" 'flock -w "${DREAMTEAM_OWNER_MAP_WAIT:-10}" 9 || fail "the lock is held (another change is being made)" 75' 'PRE=$(mktemp ./.repo-owners.XXXXXX); cat -- "$BASE" > "$PRE" 2>/dev/null; flock -w "${DREAMTEAM_OWNER_MAP_WAIT:-10}" 9 || { rm -f "$PRE"; fail "the lock is held (another change is being made)" 75; }; [ ! -s "$PRE" ] || cat "$PRE" > "$BASE"; rm -f "$PRE"'
@@ -77,4 +78,9 @@ m "r3: a symlink hidden by .. is not looked at"  '    [ ! -L "${p:-/}" ] || fail
 m "r3: the writer publishes before the reader's point" 'pause before-publish
 mv -T -f -- "$tmp" "$BASE" || fail "the map could not be replaced"' 'mv -T -f -- "$tmp" "$BASE" || fail "the map could not be replaced"
 pause before-publish'
+# round 4 (xreview round 3)
+m "r4: path components are split by an unquoted expansion" '  for c in "${comps[@]}"; do
+    case "$c" in ""|.) continue ;;' '  local IFS=/; set +f
+  for c in $orig; do
+    case "$c" in ""|.) continue ;;'
 echo "perturb-owner-map: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
