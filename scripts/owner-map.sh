@@ -24,7 +24,11 @@
 #     the line's existing note as `; <note>`. A change that gives no note keeps the note that is there;
 #   - a key that already has MORE THAN ONE line is refused (exit 4) with both lines named: someone must look. With
 #     `--merge` the later lines are folded into the first (their notes are kept, joined in order);
-#   - a dated copy first (<map>.bak-YYYYMMDD-HHMMSS-<pid>), then a temp file in the same directory and `mv -T`.
+#   - a dated copy first (<map>.bak-YYYYMMDD-HHMMSS-<pid>[-<n>], created exclusively: an existing name is never
+#     written over or followed), then a temp file in the same directory and `mv -T`: a reader sees the old file or
+#     the new one, whole, never a part;
+#   - no symlink anywhere: a symlinked component of the map's directory is refused, the tool works from inside that
+#     directory by relative names, and the lock, the map and the backup are each checked AFTER they are opened.
 # Refused: a map that is a symlink or not a plain file, a key or lane that is not plain (below), a tab or newline in
 # the note, a note without its date. Exit: 0 done or unchanged · 1 not in the map (get) or a failure · 3 the key has
 # another lane (add) · 4 the key has more than one line (no --merge) · 22 bad arguments · 75 the lock is held.
@@ -44,8 +48,42 @@ case "$verb" in
   *) usage ;;
 esac
 case "$MAP" in /*) ;; *) fail "the map path must be absolute" 22 ;; esac
-[ ! -L "$MAP" ] || fail "the map is a symlink: refused"
-if [ -e "$MAP" ] && [ ! -f "$MAP" ]; then fail "the map is not a plain file: refused"; fi
+BASE=${MAP##*/}; [ -n "$BASE" ] || fail "the map path names no file" 22
+
+# Where the map lives. enter_dir makes the map's directory the working directory with NO symlinked component on the
+# way, and from then on every file is named relative to it: the working directory is a handle on that one directory,
+# so nothing swapped into the path later can move a read, the lock, the backup or the rename somewhere else.
+enter_dir() {   # enter_dir <create: 0|1>
+  local want a rest
+  want=$(realpath -m -s -- "$(dirname -- "$MAP")") || fail "the map's directory could not be named"
+  a=$want; while [ "$a" != / ] && [ ! -e "$a" ] && [ ! -L "$a" ]; do a=$(dirname -- "$a"); done
+  cd -- "$a" 2>/dev/null || fail "no directory $a"
+  [ "$(pwd -P)" = "$a" ] || fail "a component of the map's directory is a symlink ($a is $(pwd -P)): refused"
+  rest=${want#"$a"}; rest=${rest#/}
+  if [ -n "$rest" ]; then
+    [ "$1" = 1 ] || fail "no map at $MAP"
+    pause before-mkdir
+    local c IFS=/                                      # one component at a time, each made INSIDE the directory just
+    for c in $rest; do                                 # proven: mkdir -p would follow a symlink that appeared meanwhile
+      a="${a%/}/$c"
+      mkdir -- "$c" 2>/dev/null || [ -d "$c" ] || fail "no directory $a"
+      cd -- "$c" 2>/dev/null || fail "no directory $a"
+      [ "$(pwd -P)" = "$a" ] || fail "a component of the map's directory is a symlink ($a is $(pwd -P)): refused"
+    done
+  fi
+}
+# opened_plain <fd> <name>: <name> is a plain file, not a symlink, and <fd> is open on THAT file. A test of the name
+# before an open proves nothing about what the open then reached; this is asked after it, of the open file itself.
+opened_plain() {
+  [ ! -L "$2" ] && [ -f "$2" ] && [ "$(stat -L -c '%d:%i' "/proc/self/fd/$1" 2>/dev/null)" = "$(stat -c '%d:%i' -- "$2" 2>/dev/null)" ]
+}
+# the suite's seam: wait at one named point until the test has opened and written the FIFO (no command is ever taken
+# from the environment; unset, or anything but a FIFO, it does nothing)
+pause() {
+  [ "${DREAMTEAM_OWNER_MAP_TEST_PAUSE:-}" = "$1" ] && [ -p "${DREAMTEAM_OWNER_MAP_TEST_FIFO:-}" ] || return 0
+  local _; read -r _ < "$DREAMTEAM_OWNER_MAP_TEST_FIFO" || true    # the test's "you are there"
+  read -r _ < "$DREAMTEAM_OWNER_MAP_TEST_FIFO" || true             # the test's "go on"
+}
 
 key="${1:-}"; lane="${2:-}"; note="${3:-}"
 has_control() { local LC_ALL=C; [[ "$1" == *[[:cntrl:]]* ]]; }      # bytes, whatever the caller's locale
@@ -63,27 +101,37 @@ if [ "$verb" = add ] || [ "$verb" = set ]; then
   fi
 fi
 
-lookup() { LOOKUP="$1" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { print $2; found = 1; exit } END { exit found ? 0 : 1 }' "$MAP"; }
+lookup() { LOOKUP="$1" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { print $2; found = 1; exit } END { exit found ? 0 : 1 }' <&8; }
+open_map() {    # fd 8 on the map, proven to be the plain file of that name
+  [ ! -L "$BASE" ] || fail "the map is a symlink: refused"
+  [ -e "$BASE" ] || fail "no map at $MAP"
+  [ -f "$BASE" ] || fail "the map is not a plain file: refused"
+  pause before-map-open
+  exec 8< "$BASE" || fail "the map could not be read"
+  opened_plain 8 "$BASE" || fail "the map is a symlink or not a plain file (it changed while being opened): refused"
+}
 
 case "$verb" in
-  list) [ -f "$MAP" ] || fail "no map at $MAP"; cat -- "$MAP" || fail "the map could not be read"; exit 0 ;;
-  get)  [ -f "$MAP" ] || fail "no map at $MAP"; lookup "$key"; exit $? ;;
+  list) enter_dir 0; open_map; cat <&8 || fail "the map could not be read"; exit 0 ;;
+  get)  enter_dir 0; open_map; lookup "$key"; exit $? ;;
 esac
 
 # --- add / set: everything below happens under the lock -----------------------------------------------------------
-dir=$(dirname -- "$MAP"); mkdir -p -- "$dir" 2>/dev/null && [ -d "$dir" ] || fail "no directory $dir"
-LOCK="$MAP.lock"
+enter_dir 1
+LOCK="$BASE.lock"
 if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && { [ ! -f "$LOCK" ] || [ ! -O "$LOCK" ]; }; }; then fail "the lock file is not a plain file of ours: refused"; fi
+pause before-lock-open
 exec 9>> "$LOCK" || fail "the lock file could not be opened"
+opened_plain 9 "$LOCK" && [ -O "$LOCK" ] || fail "the lock file is not a plain file of ours (it changed while being opened): refused"
 flock -w "${DREAMTEAM_OWNER_MAP_WAIT:-10}" 9 || fail "the lock is held (another change is being made)" 75
 
-[ ! -L "$MAP" ] || fail "the map is a symlink: refused"
-[ -e "$MAP" ] || : >> "$MAP" || fail "the map could not be created"
-[ -f "$MAP" ] || fail "the map is not a plain file: refused"
-tmp=$(mktemp "$dir/.repo-owners.XXXXXX") || fail "no temp file in $dir"
-old=$(mktemp "$dir/.repo-owners.XXXXXX") || { rm -f -- "$tmp"; fail "no temp file in $dir"; }
+[ ! -L "$BASE" ] || fail "the map is a symlink: refused"
+if [ ! -e "$BASE" ]; then ( set -o noclobber; : > "$BASE" ) 2>/dev/null || [ -f "$BASE" ] || fail "the map could not be created"; fi
+open_map
+tmp=$(mktemp "./.repo-owners.XXXXXX") || fail "no temp file in $(pwd -P)"
+old=$(mktemp "./.repo-owners.XXXXXX") || { rm -f -- "$tmp"; fail "no temp file in $(pwd -P)"; }
 trap 'rm -f -- "$tmp" "$old"' EXIT
-cat -- "$MAP" > "$old" || fail "the map could not be read"         # ONE read of the live file; all work is on it
+cat <&8 > "$old" || fail "the map could not be read"               # ONE read of the live file; all work is on it
 
 # The change itself, on BYTES (a line's own ending is part of it). Prints one line saying what it did; exit codes are
 # this tool's: 0 written to $tmp · 10 unchanged · 3 another lane (add) · 4 duplicates without --merge · 1 anything else.
@@ -154,7 +202,7 @@ esac
 
 # checked again here, by other means, before the rename: the file as read is still the file, and every byte outside
 # the key's lines is where it was (cmp of the two files with the key's lines taken out, byte for byte)
-cmp -s -- "$old" "$MAP" || fail "the map changed while the lock was held (someone wrote it without this tool): nothing written"
+opened_plain 8 "$BASE" && cmp -s -- "$old" "$BASE" || fail "the map changed while the lock was held (someone wrote it without this tool): nothing written"
 strip() { KEY="$key" python3 -I -c 'import os,sys
 k=os.environ["KEY"].encode()
 sys.stdout.buffer.write(b"\n".join(r for r in sys.stdin.buffer.read().split(b"\n") if r.rstrip(b"\r").split(b"\t")[0]!=k))'; }
@@ -165,8 +213,25 @@ else
 fi
 [ "$(LOOKUP="$key" awk -F '\t' '$1 == ENVIRON["LOOKUP"] { c++ } END { print c + 0 }' "$tmp")" = 1 ] || fail "the key would not have exactly one line: nothing written"
 
-bak="$MAP.bak-$(date +%Y%m%d-%H%M%S)-$$"
-if [ -s "$old" ]; then cp -p -- "$MAP" "$bak" || fail "the backup could not be made: nothing written"; msg="$msg; backup ${bak##*/}"; fi
-chmod --reference="$MAP" -- "$tmp" 2>/dev/null || true
-mv -T -f -- "$tmp" "$MAP" || fail "the map could not be replaced"
+# the dated copy is CREATED, never opened over something: noclobber makes the open exclusive, a name that is taken
+# gets a counter, and what was opened is then proven to be a plain file of that name (a symlink to a device passes
+# noclobber). The bytes are the ones read above; mode and time are the map's, set on the open file.
+if [ -s "$old" ]; then
+  stamp="$(date +%Y%m%d-%H%M%S)-$$"; n=0; bak="$BASE.bak-$stamp"
+  pause before-backup
+  set -o noclobber
+  until { exec 7> "$bak"; } 2>/dev/null; do
+    { [ -e "$bak" ] || [ -L "$bak" ]; } && [ "$n" -lt 9 ] || { set +o noclobber; fail "the backup could not be made: nothing written"; }
+    n=$((n + 1)); bak="$BASE.bak-$stamp-$n"
+  done
+  set +o noclobber
+  opened_plain 7 "$bak" || fail "the backup's name is not a plain new file: nothing written"
+  cat -- "$old" >&7 && chmod --reference="$BASE" /proc/self/fd/7 2>/dev/null && touch -r "$BASE" /proc/self/fd/7 2>/dev/null \
+    || fail "the backup could not be made: nothing written"
+  exec 7>&-
+  cmp -s -- "$old" "$bak" || fail "the backup is not the map as read: nothing written"
+  msg="$msg; backup $bak"
+fi
+chmod --reference="$BASE" -- "$tmp" 2>/dev/null || true
+mv -T -f -- "$tmp" "$BASE" || fail "the map could not be replaced"
 echo "owner-map: $msg"

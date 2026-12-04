@@ -136,7 +136,7 @@ rm -rf "$T/cfg"; om add first lane-f; rc=$?
 seed; chmod 640 "$M"; om add mode lane-m; [ "$(stat -c %a "$M")" = 640 ] && ok "the map's mode is kept" || bad "mode $(stat -c %a "$M")"
 
 # 14. python3 missing: nothing written, exit 1 (the change is never guessed)
-seed; cp "$M" "$T/before"; mkdir -p "$T/nopy"; for b in bash cat awk mktemp mkdir dirname flock rm date stat cmp cp chmod mv wc; do ln -sf "$(command -v "$b")" "$T/nopy/$b"; done
+seed; cp "$M" "$T/before"; mkdir -p "$T/nopy"; for b in bash cat awk mktemp mkdir dirname flock rm date stat cmp cp chmod mv wc realpath touch; do ln -sf "$(command -v "$b")" "$T/nopy/$b"; done
 PATH="$T/nopy" om add nopy lane-n; rc=$?; [ "$rc" = 1 ] && cmp -s "$M" "$T/before" && [ "$(baks)" = 0 ] && ok "no python3: exit 1, nothing written" || bad "no python3: rc=$rc"
 
 # 15. what the two checks read still works on a map with notes (third column ignored)
@@ -161,6 +161,90 @@ done
 [ "$n" = 11 ] && grep -q "control byte" "$T/err" && [ "$(baks)" = 0 ] && ok "a note holding a control byte (VT, FF, 0x1c-0x1f, ESC, DEL and others): 22, nothing written" || bad "control bytes: $n of 11 refused"
 LC_ALL=C.UTF-8 om set beta lane-b "2026-12-03 café · ok"; rc=$?
 [ "$rc" = 0 ] && grep -q "café · ok" "$M" && ok "a note in UTF-8 is not a control byte" || bad "utf-8 note refused rc=$rc"
+
+# 18. no symlink anywhere on the way (xreview round 1): a symlinked map directory or ancestor is refused before
+#     anything is created or opened; nothing is made through it
+rm -rf "$T/cfg" "$T/realcfg"; mkdir -p "$T/realcfg"; printf 'alpha\tlane-a\n' > "$T/realcfg/repo-owners.tsv"; cp "$T/realcfg/repo-owners.tsv" "$T/before"; ln -s "$T/realcfg" "$T/cfg"
+om add s lane-s; rc=$?
+[ "$rc" = 1 ] && grep -q "component of the map's directory is a symlink" "$T/err" && cmp -s "$T/realcfg/repo-owners.tsv" "$T/before" && [ "$(ls -A "$T/realcfg")" = repo-owners.tsv ] \
+  && ok "a symlinked map DIRECTORY: refused, the real file untouched, no lock, temp or backup made through it" || bad "symlinked dir: rc=$rc $(ls -A "$T/realcfg" | tr '\n' ' ') $(cat "$T/err")"
+om get alpha; r1=$?; om list; r2=$?; [ "$r1" = 1 ] && [ "$r2" = 1 ] && [ ! -s "$T/out" ] && ok "get and list refuse a symlinked directory too (nothing printed)" || bad "read through a symlinked dir: $r1 $r2"
+rm -f "$T/cfg"; mkdir -p "$T/anc-real/cfg"; printf 'alpha\tlane-a\n' > "$T/anc-real/cfg/repo-owners.tsv"; ln -s "$T/anc-real" "$T/anc"
+DREAMTEAM_REPO_OWNERS="$T/anc/cfg/repo-owners.tsv" om set alpha lane-b "2026-12-04 n"; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/anc-real/cfg/repo-owners.tsv")" = $'alpha\tlane-a' ] && [ "$(ls -A "$T/anc-real/cfg")" = repo-owners.tsv ] && ok "a symlinked ANCESTOR: refused, nothing written through it" || bad "symlinked ancestor: rc=$rc"
+mkdir -p "$T/tgt"; ln -s "$T/tgt" "$T/lnk"
+DREAMTEAM_REPO_OWNERS="$T/lnk/new/deep/repo-owners.tsv" om add s lane-s; rc=$?
+[ "$rc" = 1 ] && [ -z "$(ls -A "$T/tgt")" ] && ok "missing directories under a symlink are not created through it" || bad "mkdir through a symlink: rc=$rc $(ls -A "$T/tgt")"
+seed; DREAMTEAM_REPO_OWNERS="$T/cfg/../cfg//repo-owners.tsv" om add dots lane-d; rc=$?
+[ "$rc" = 0 ] && grep -q -P '^dots\tlane-d$' "$M" && ok "a path with .. and // that names a real directory is not mistaken for a symlink" || bad "dotted path: rc=$rc $(cat "$T/err")"
+
+# 19. substitution races, made deterministic: the tool waits at a named point (its test seam), the suite swaps the
+#     file, the tool goes on. What was tested BEFORE the open proves nothing; the open file itself is asked.
+race() {  # race <point> <swap command> <owner-map args…>   → rc in $T/rc; "stuck" when the point was never reached
+  local point="$1" swap="$2"; shift 2; rm -f "$T/fifo" "$T/rc"; mkfifo "$T/fifo"
+  ( DREAMTEAM_OWNER_MAP_TEST_PAUSE="$point" DREAMTEAM_OWNER_MAP_TEST_FIFO="$T/fifo" PATH="${RACE_PATH:-$PATH}" bash -c 'echo $$ > "$0"; exec bash "$@"' "$T/pid" "$S" "$@" > "$T/out" 2> "$T/err"; echo $? > "$T/rc" ) &
+  if timeout 10 bash -c 'echo at > "$0"' "$T/fifo"; then eval "$swap"; timeout 10 bash -c 'echo go > "$0"' "$T/fifo" || echo stuck > "$T/rc"; else echo stuck > "$T/rc"; fi
+  wait
+}
+seed; printf 'alpha\tlane-zzz\t2026-01-01 not ours\n' > "$T/sent"; cp "$T/sent" "$T/sent.before"; cp "$M" "$T/before"
+race before-map-open 'mv "$M" "$T/aside"; ln -s "$T/sent" "$M"' set alpha lane-b "2026-12-04 n"
+[ "$(cat "$T/rc")" = 1 ] && [ -L "$M" ] && cmp -s "$T/sent" "$T/sent.before" && cmp -s "$T/aside" "$T/before" && [ "$(baks)" = 0 ] && grep -q "changed while being opened" "$T/err" \
+  && ok "the map swapped for a symlink between the check and the open: refused, the target neither read into the map nor written" || bad "map substitution: rc=$(cat "$T/rc") $(cat "$T/err")"
+seed; cp "$M" "$T/before"; echo SENTINEL > "$T/sent"; rm -f "$M.lock"
+race before-lock-open 'ln -s "$T/sent" "$M.lock"' add raced lane-r
+[ "$(cat "$T/rc")" = 1 ] && [ "$(cat "$T/sent")" = SENTINEL ] && cmp -s "$M" "$T/before" && grep -q "changed while being opened" "$T/err" \
+  && ok "the lock swapped for a symlink between the check and the open: refused, the map untouched" || bad "lock substitution: rc=$(cat "$T/rc") $(cat "$M" | tr '\n' ' ')"
+seed; cp "$M" "$T/before"
+race before-map-open ':' set alpha lane-b "2026-12-04 n"; [ "$(cat "$T/rc")" = 0 ] && [ "$(sed -n 1p "$M")" = $'alpha\tlane-b\t2026-12-04 n' ] && ok "the seam itself changes nothing: paused and released, the change is made" || bad "seam control: rc=$(cat "$T/rc")"
+DREAMTEAM_OWNER_MAP_TEST_PAUSE=before-map-open DREAMTEAM_OWNER_MAP_TEST_FIFO="$T/before" om get alpha; [ "$?" = 0 ] && ok "the seam does nothing unless it is given a FIFO" || bad "seam without a fifo"
+
+#     a directory component that becomes a symlink while the tool is about to create it: nothing is made behind it
+rm -rf "$T/mk" "$T/tgt2"; mkdir -p "$T/mk" "$T/tgt2"
+DREAMTEAM_REPO_OWNERS="$T/mk/new/deep/repo-owners.tsv" race before-mkdir 'ln -s "$T/tgt2" "$T/mk/new"' add raced lane-r
+[ "$(cat "$T/rc")" = 1 ] && [ -z "$(ls -A "$T/tgt2")" ] && grep -q "is a symlink" "$T/err" && ok "a directory swapped for a symlink before it is created: refused, nothing made behind the symlink" || bad "mkdir race: rc=$(cat "$T/rc") tgt2=[$(ls -A "$T/tgt2" | tr '\n' ' ')] $(cat "$T/err")"
+rm -rf "$T/mk"; mkdir -p "$T/mk"; DREAMTEAM_REPO_OWNERS="$T/mk/new/deep/repo-owners.tsv" om add made lane-m
+[ "$?" = 0 ] && [ "$(cat "$T/mk/new/deep/repo-owners.tsv")" = $'made\tlane-m' ] && ok "missing directories that are plain are still created" || bad "plain mkdir: $(cat "$T/err")"
+#     a lock that is a DANGLING symlink: the open would create its target; refused before any open
+seed; cp "$M" "$T/before"; rm -f "$M.lock" "$T/nolock"; ln -s "$T/nolock" "$M.lock"; om add s lane-s; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$T/nolock" ] && cmp -s "$M" "$T/before" && ok "a lock that is a dangling symlink: refused, its target is not created" || bad "dangling lock: rc=$rc target=$(ls "$T/nolock" 2>&1)"
+
+# 20. the backup is created, never opened over something: a taken name gets a counter, a symlink there is not followed
+mkdir -p "$T/fixdate"; printf '#!/bin/sh\n[ "$1" = "+%%Y%%m%%d-%%H%%M%%S" ] && { echo 20260101-000000; exit 0; }\nexec %s "$@"\n' "$(command -v date)" > "$T/fixdate/date"; chmod +x "$T/fixdate/date"
+seed; cp "$M" "$T/before"
+RACE_PATH="$T/fixdate:$PATH" race before-backup 'B="$M.bak-20260101-000000-$(cat "$T/pid")"; echo OLDER-BACKUP > "$B"' set alpha lane-b "2026-12-04 n"
+B="$M.bak-20260101-000000-$(cat "$T/pid")"
+[ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$B")" = OLDER-BACKUP ] && cmp -s "$B-1" "$T/before" && [ "$(baks)" = 2 ] && grep -q "backup ${B##*/}-1" "$T/out" \
+  && ok "a backup name that is taken: the older backup is untouched, this one goes beside it with a counter and is named" || bad "backup collision: rc=$(cat "$T/rc") $(ls "$T/cfg" | tr '\n' ' ')"
+seed; cp "$M" "$T/before"; echo SENTINEL > "$T/sent"
+RACE_PATH="$T/fixdate:$PATH" race before-backup 'ln -s "$T/sent" "$M.bak-20260101-000000-$(cat "$T/pid")"' set alpha lane-b "2026-12-04 n"
+B="$M.bak-20260101-000000-$(cat "$T/pid")"
+[ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/sent")" = SENTINEL ] && [ -L "$B" ] && cmp -s "$B-1" "$T/before" && ok "a symlink at the backup's name: not followed, its target untouched, the backup made beside it" || bad "backup symlink: rc=$(cat "$T/rc") sent=$(cat "$T/sent")"
+seed; cp "$M" "$T/before"
+RACE_PATH="$T/fixdate:$PATH" race before-backup 'for n in "" -1 -2 -3 -4 -5 -6 -7 -8 -9; do ln -s /dev/null "$M.bak-20260101-000000-$(cat "$T/pid")$n"; done' set alpha lane-b "2026-12-04 n"
+[ "$(cat "$T/rc")" = 1 ] && cmp -s "$M" "$T/before" && grep -q "backup" "$T/err" && ok "symlinks to a device at every backup name (they pass a no-clobber open): no backup, so nothing written" || bad "device backup: rc=$(cat "$T/rc") $(cat "$T/err")"
+seed; om set alpha lane-b "2026-12-04 n"; b=$(ls "$T/cfg" | grep '^repo-owners\.tsv\.bak-'); [ "$(stat -c %a "$T/cfg/$b")" = "$(stat -c %a "$M")" ] && [ ! -L "$T/cfg/$b" ] && ok "the backup has the map's mode" || bad "backup mode"
+
+# 21. queued and concurrent writers, and what a reader sees
+#     (a) the same key added by two at once, five rounds: one line, both succeed (the second finds it there)
+n=0; for round in 1 2 3 4 5; do seed
+  ( DREAMTEAM_OWNER_MAP_WAIT=20 bash "$S" add same lane-s >/dev/null 2>&1; echo $? > "$T/r1" ) & ( DREAMTEAM_OWNER_MAP_WAIT=20 bash "$S" add same lane-s >/dev/null 2>&1; echo $? > "$T/r2" ) & wait
+  [ "$(grep -c -P '^same\t' "$M")" = 1 ] && [ "$(cat "$T/r1")$(cat "$T/r2")" = 00 ] && [ "$(wc -l < "$M")" = 4 ] && n=$((n + 1))
+done; [ "$n" = 5 ] && ok "the same key added by two writers at once: one line, both exit 0, five rounds" || bad "same-key adds: $n of 5 rounds"
+#     (b) a writer that had to wait works from the map as it is AFTER the wait: the holder's change, made while the
+#         writer was queued, is still there afterwards
+seed
+( exec 8>> "$M.lock"; flock 8
+  ( DREAMTEAM_OWNER_MAP_WAIT=20 bash "$S" set alpha lane-q "2026-12-04 queued" >/dev/null 2>&1; echo $? > "$T/rq" ) 8>&- &      # without the holder's lock descriptor
+  for _ in $(seq 1 100); do pgrep -x flock -a 2>/dev/null | grep -q -- "-w 20 9" && break; sleep 0.05; done
+  pgrep -x flock -a 2>/dev/null | grep -q -- "-w 20 9" && echo queued > "$T/was-queued"
+  printf 'held\tlane-h\n' >> "$M"                     # the lock's holder changes the map while the other waits
+  exec 8>&-; wait )
+[ -e "$T/was-queued" ] && [ "$(cat "$T/rq")" = 0 ] && grep -q -P '^held\tlane-h$' "$M" && [ "$(sed -n 1p "$M")" = $'alpha\tlane-q\t2026-12-04 queued' ] && [ "$(wc -l < "$M")" = 4 ] \
+  && ok "a queued writer reads the map after its wait: the holder's row and its own change are both there" || bad "queued writer: queued=$(ls "$T/was-queued" 2>&1) rc=$(cat "$T/rq") $(cat -A "$M" | tr '\n' ' ')"
+#     (c) a reader holds either the old file or the new one, whole: the map is replaced by a rename, never written in place
+seed; cp "$M" "$T/before"; exec 6< "$M"; i0=$(stat -c %i "$M"); om set alpha lane-b "2026-12-04 n"
+[ "$(stat -c %i "$M")" != "$i0" ] && cmp -s "$T/before" /proc/self/fd/6 && ! cmp -s "$M" "$T/before" && ok "a reader that opened the map before a change still reads the whole old file; the name now holds the whole new one" || bad "reader snapshot: the open file changed under the reader"
+exec 6<&-
 
 # 16. the rule is written down
 grep -q "owner-map.sh" "$ROOT/docs/CHECKS.md" && grep -qi "nobody writes the file whole\|never written whole" "$ROOT/docs/CHECKS.md" && ok "docs/CHECKS.md carries the rule and the tool" || bad "docs/CHECKS.md lacks the rule"
