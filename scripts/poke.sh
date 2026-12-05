@@ -109,7 +109,10 @@ rssh() { if [ -n "${POKE_SSH:-}" ]; then $POKE_SSH "$@"; else ssh -o BatchMode=y
 if [ -z "$pane" ] && [[ "$agent" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   raven="${POKE_RAVEN:-}"
   if [ -z "$raven" ]; then if command -v raven >/dev/null 2>&1; then raven=raven; else raven="$HOME/.local/bin/raven"; fi; fi
-  rh="$($raven presence 2>/dev/null | awk -v n="$agent" '$1 == n { print $2; exit }')" || rh=""
+  # awk reads the table TO ITS END (no early exit): leaving at the first match closes the pipe on a presence that
+  # is still printing, and under pipefail that failure emptied the answer for every lane not near the table's end
+  # (found live 2026-12-05: one lane resolved, the lane listed above it did not). The first matching row counts.
+  rh="$($raven presence 2>/dev/null | awk -v n="$agent" '$1 == n && !seen { print $2; seen = 1 }')" || rh=""
   if [[ "$rh" =~ ^[a-z0-9][a-z0-9.-]*$ ]] && [ "$rh" != "$HOST" ]; then
     # the lane's pane: the ONE pane of the tmux session of its exact name (two panes = not guessed). -s counts the
     # WHOLE session: without it only the current window is listed, and a session with a second window would still
