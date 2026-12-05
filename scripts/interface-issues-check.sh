@@ -40,7 +40,7 @@ ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 NAME="$(check_name interface-issues)"
 OWNER="weekly, owner Sen"
-DONE=0; W=""
+DONE=0; W=""; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS   # the JSON sidecar only by the argument, never inherited
 finish() {   # the one publisher of last resort: any exit before a judged line publishes a fail line
   local rc=$?
   if [ "$DONE" = 0 ]; then check_line "$NAME" fail "${WHY:-the check ended before its line (exit $rc)}" "$OWNER" >/dev/null || rc=1; fi
@@ -57,6 +57,7 @@ judged() { if check_line "$NAME" "$1" "$2" "$3"; then DONE=1; return 0; fi; WHY=
 umask 077
 LIST=0
 case "${1:-}" in
+  --json) [ "$#" -eq 1 ] || die 22 "bad arguments"; CHECK_LINE_JSON=1 ;;   # also write the JSON sidecar
   "") [ "$#" -eq 0 ] || die 22 "bad arguments" ;;
   --list) [ "$#" -eq 1 ] || die 22 "bad arguments"; LIST=1 ;;
   --unit-result)
@@ -132,12 +133,12 @@ done < "$W/all"
 sort -t $'\t' -k1,1 -k2,2 -o "$W/stale.sorted" "$W/stale" || die 0 "the stale list could not be sorted"
 cp -- "$W/stale.sorted" "$W/publish" && mv -T -f -- "$W/publish" "$listf" || die 0 "the stale list could not be published"
 
-# 4. the line
+# 4. the line (and, for --json, the sidecar's rows: [lane, repo#n, days, title]; named for the judged line only)
 if [ "$S" -eq 0 ]; then
-  judged ok "0 of $N open interface issues untouched ${DAYS} d or more" "$OWNER"; rc=0
+  CHECK_LINE_ITEMS="$W/stale.sorted" judged ok "0 of $N open interface issues untouched ${DAYS} d or more" "$OWNER"; rc=0
 else
   per=$(cut -f1 "$W/stale.sorted" | sort | uniq -c | sort -k1,1nr -k2 | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $2, $1 }')
-  judged warn "$S of $N open interface issues untouched ${DAYS} d or more: $per" "list: ${listf/#$HOME/\~}"; rc=0
+  CHECK_LINE_ITEMS="$W/stale.sorted" judged warn "$S of $N open interface issues untouched ${DAYS} d or more: $per" "list: ${listf/#$HOME/\~}"; rc=0
 fi
 [ "$LIST" = 1 ] && cat -- "$W/stale.sorted"
 

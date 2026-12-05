@@ -9,6 +9,29 @@ fixed-shape line:
   so a fact never contains ` · `. `scripts/lib/check-line.sh` (and `check_line()` in `issues-queue.py`) turns any
   ` · ` in a fact into `, `, any other `·` into `,` (no `·` is left in a fact, so none can form a separator at
   either edge), and any newline into a space. A status other than ok, warn or fail is published as `fail`.
+- **The JSON sidecar (issue 199; schema 1, the one place it is written down):** `unpushed-commits-check.sh`,
+  `sync-conflicts-check.sh` and `interface-issues-check.sh` take `--json`. The run, stdout, the `.line` file and the
+  exit code are the same; the run ALSO writes `<name>.json` beside `<name>.line`, one object on one line:
+
+      {"schema":1,"name":"<check name>","status":"ok|warn|fail","fact":"…","next":"…",
+       "ts":"YYYY-MM-DDTHH:MM:SSZ","line":"CHECK <name> <status> · <fact> · <next>","items":[["…","…"],…]}
+
+  - `name`, `status`, `fact` and `next` are the line's own parts (same sanitizing), and `line` is the published line.
+  - `ts` is when the object was made, UTC.
+  - `items` are this run's list rows, each an array of strings: unpushed-commits `[kind, path, commits, epoch]`,
+    sync-conflicts `[path]`, interface-issues `[lane, repo#n, days, title]`; `[]` on a failed run.
+  - Text is UTF-8; a byte that is not becomes U+FFFD, never a raw byte. Two different rows can then read alike, so
+    when the rows hold any such byte the object ALSO carries `"items_lossy":true` and `"items_raw_b64":"…"`: the
+    rows' exact bytes (tab-separated, one row per line) in base64. Both fields are absent otherwise.
+  - The sidecar's mode is 0640, set before it is renamed into place.
+  - **No freshness rule:** the line has no time field, so nothing in the line says which run a sidecar belongs
+    to. A run without `--json` (every timer today) leaves an older sidecar in place, and when its line happens to be
+    the same text the two cannot be told apart by content. A reader takes the sidecar as "the rows at `ts`", no more.
+  - **The line never depends on it:** when the sidecar cannot be written (no `jq`, a `jq` that fails, no room) the old
+    sidecar is removed, the line is published with its own status and `, json sidecar not written` added to the fact.
+  - The switch is the argument only (an inherited `CHECK_LINE_JSON` is reset). It is built in
+    `scripts/lib/check-line.sh` (`CHECK_LINE_JSON=1`, `CHECK_LINE_ITEMS=<tsv>`), so another check gets it by setting
+    those two. A field is added only with a new `schema` number.
 - **A mixed tree is named, not read as test failures.** The weekly audit runs in a Syncthing'd tree, whose working
   files can be newer than its own refs, so tests and scripts may come from different commits. Before the suites,
   `scripts/self-audit.sh` counts the tracked files whose content is not the UPSTREAM ref's (`git diff --name-only
