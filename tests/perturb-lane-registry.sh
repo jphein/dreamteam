@@ -22,7 +22,7 @@ P
 }
 copy; timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1 || { echo "control: the suite is RED on the unmutated copy"; exit 2; }
 echo "control: the suite is green on the unmutated copy"
-G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh
+G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py
 # the registry
 m "an unknown key is accepted"                   $G '      *)       echo "lane-registry: $f: unknown key '"'"'$k'"'"': refused" >&2; return 1 ;;' '      *)       : ;;'
 m "a doubled key is accepted"                    $G '    case "$seen" in *" $k "*) echo "lane-registry: $f holds $k twice: refused" >&2; return 1 ;; esac' ':'
@@ -44,9 +44,25 @@ m "hook: any session gets a record"              $G '        listed "$name" || e
 m "hook: the lead gets a record"                 $G '      [[ "$name" =~ $RX_NAME ]] && [ "$name" != "$LEAD" ] && [ "$name" != spire ] || exit 0' '      [[ "$name" =~ $RX_NAME ]] || exit 0'
 m "hook: another host's record is rewritten" $G '        [ "$R_host" = "$HOST" ] || exit 0                      # another host' '        :                      # another host'
 m "hook: a bad record is overwritten"            $G '        read_record "$name" || exit 0                          # a bad record' '        read_record "$name" || { R_name=$name; R_host=$HOST; R_parked=no; R_model=""; }   # a bad record'
+m "hook: its own directory is recorded"          $G '      R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid;' '      R_pane=$pane; R_cwd=$(pwd -P); R_sid=$sid;'
+m "hook: the old record's directory is kept"     $G '      R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid;' '      R_pane=$pane; R_cwd=${R_cwd:-$SD_CWD}; R_sid=$sid;'
+m "hook: writes although the directory is unknown" $G '|| { hooklog "$name" "session ${sid%%-*}: $SD_WHY: the record is left as it was"; exit 0; }' '|| { SD_CWD=$(pwd -P); }'
+m "hook: says nothing when it writes nothing"    $G '|| { hooklog "$name" "session ${sid%%-*}: $SD_WHY: the record is left as it was"; exit 0; }' '|| { exit 0; }'
+m "hook: the first of two transcripts is taken"  $G '    *) SD_WHY="${#f[@]} transcripts carry its id"; return 1 ;;' '    *) SD_CWD=$(python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "${f[0]}") ;;'
+m "hook: a symlinked project dir is read through" $G '    1) [ ! -L "${f[0]%/*}" ] || {' '    1) true || {'
+m "reader: a symlinked transcript is followed"   $TC 'os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)' 'os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)'
+m "reader: the open can block on a FIFO"         $TC 'os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)' 'os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)'
+m "reader: the descriptor is inherited"          $TC 'os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)' 'os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)'
+m "reader: what was opened is not checked"       $TC '        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():' '        if False:'
+m "reader: a file of another user is read"        $TC '        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():' '        if not stat.S_ISREG(st.st_mode):'
+m "reader: a FIFO is read"                       $TC '        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():' '        if st.st_uid != os.geteuid():'
+m "hook: a resume without a transcript takes the payload" $G '    0) [ "$4" = startup ] || {' '    0) true || {'
+m "hook: a new session's payload cwd is taken unchecked" $G '       [ -n "$2" ] && [ "$3" = "$PROJECTS/$key/$1.jsonl" ] || {' '       [ -n "$2" ] || {'
+m "hook: a new session is never recorded"        $G '       SD_CWD=$2 ;;' '       SD_WHY="x"; return 1 ;;'
+m "hook: the payload cwd beats the transcript"   $G '       SD_CWD=$(timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "${f[0]}" 2>/dev/null) || {' '       SD_CWD=$2; false || {'
 m "hook: runs outside tmux"                      $G '      [ -n "${TMUX_PANE:-}" ] || exit 0' '      :'
 m "hook: the session id is not checked"          $G '      [[ "$sid" =~ $RX_SID ]] || exit 0' '      :'
-m "hook: the model is not taken"                 $G 'R_pane=$pane; R_cwd=$cwd; R_sid=$sid; [ -z "$model" ] || R_model=$model' 'R_pane=$pane; R_cwd=$cwd; R_sid=$sid'
+m "hook: the model is not taken"                 $G 'R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid; [ -z "$model" ] || R_model=$model' 'R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid'
 # alive and the check
 m "alive: a session name is enough"              $G '          exit found ? 0 : 1 }'"'"'' '          exit 0 }'"'"''
 m "alive: any claude on the host counts"         $G 'if (c in root) { found = 1; break } c = par[c] }' 'found = 1; break }'
@@ -98,14 +114,15 @@ m "trust: a writable record file is read"        $G '(( (8#${line##* } & 8#022) 
 m "trust: a group-writable record file is read"  $G '(( (8#${line##* } & 8#022) == 0 ))' '(( (8#${line##* } & 8#002) == 0 ))'
 m "a planted record of the lead is read"         $G '  [ "$R_name" != "$LEAD" ] && [ "$R_name" != spire ] || { echo "lane-registry: $f names the lead' '  true || { echo "lane-registry: $f names the lead'
 m "sid: a foreign session is resumed"            $L '    *) echo "lane $name: skipped: session ${sid%%-*} was not made in this lane'"'"'s directory $cwd (a stale or foreign record)"; rc=1; continue ;;' '    *) ;;'
-m "sid: a symlinked transcript counts"           $LB '  if [ ! -f "$t" ] || [ -L "$t" ] || [ -L "$PROJECTS/$proj" ]; then' '  if [ ! -f "$t" ] || [ -L "$PROJECTS/$proj" ]; then'
+# not a mutant since PR 341: "sid: a symlinked transcript counts" (the lib's [ -L "$t" ] removed) is EQUIVALENT: the
+# reader opens with O_NOFOLLOW and refuses the symlink by itself, with the same "foreign record" result; the reader's
+# own mutant "reader: a symlinked transcript is followed" holds the rule now
 m "sid: a symlinked project dir counts"          $LB '  if [ ! -f "$t" ] || [ -L "$t" ] || [ -L "$PROJECTS/$proj" ]; then' '  if [ ! -f "$t" ] || [ -L "$t" ]; then'
 m "sid: only slashes become dashes"              $LB "LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')" "LC_ALL=C sed 's/\//-/g')"
 # round 2 of the review
-TC=scripts/lib/transcript_cwd.py
 m "A: the transcript's own cwd is not compared"  $LB '  [ "$got" = "$1" ] || return 2' '  :'
 m "A: a transcript without a cwd is resumed"     $LB 'transcript_cwd.py" "$t" 2>/dev/null) || return 2' 'transcript_cwd.py" "$t" 2>/dev/null) || return 0'
-m "A: a cwd that is not a path is skipped over"  $TC '            return None                                   # a first cwd that is not a plain path' '            continue                                   # a first cwd that is not a plain path'
+m "A: a cwd that is not a path is skipped over"  $TC '        return None                                   # a first cwd that is not a plain path' '        continue                                   # a first cwd that is not a plain path'
 m "B: getent is not asked"                       $TP '        out = capped_output(["getent", "group", str(gid)])' '        out = (me.pw_name + ":x:" + str(gid) + ":" + chr(10)).encode()'
 m "B: a failing getent is believed"              $TP '                ok = p.wait(timeout=max(0.0, end - time.monotonic())) == 0' '                ok = p.wait(timeout=max(0.0, end - time.monotonic())) is not None'
 m "B: any group name is the private group"       $TP 'if len(f) != 4 or f[0] != me.pw_name or f[2] != str(gid):' 'if len(f) != 4 or f[2] != str(gid):'
@@ -129,7 +146,7 @@ m "C: the lead can be launched as a lane"        $LA '[ "$name" != "$LEAD" ] && 
 m "C: lane-launch types a brief nobody gave"     $LA '[ -n "$BRIEF" ] || exit 0' 'BRIEF=${BRIEF:-hello}'
 m "C: lane-launch records a session whose pane it does not know" $LA '[[ "$pane" =~ ^%[0-9]+$ ]] || fail' 'true || fail'
 # round 3 of the review
-m "R3: an oversized transcript line is parsed"   $TC '            if len(raw) > MAX_LINE:' '            if False:'
+m "R3: an oversized transcript line is parsed"   $TC '        if len(raw) > MAX_LINE:' '        if False:'
 m "R3: a transcript line is read without a bound" $TC 'raw = f.readline(MAX_LINE + 1)' 'raw = f.readline()'
 m "R3: a null cwd is passed over"                $TC 'if not isinstance(d, dict) or "cwd" not in d:' 'if not isinstance(d, dict) or d.get("cwd") is None:'
 m "R3: lane-launch registers after the launch"   $LA 'bash "$REG" record "$name" --cwd "$cwd" --sid "" --pane "" --model "$model" --parked no >/dev/null || fail "$name could not be registered: nothing started"' ':'
