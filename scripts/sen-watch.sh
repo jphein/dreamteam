@@ -13,6 +13,24 @@ except Exception: d={}
 for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then printf '%s\n' "$id" >> "$sentseen"; printf '[sent] %s\n' "$l"; fi; done; sleep 120; done ) &
 # Dispatcher liveness (2026-11-10, money: "alive" = the wz-dispatch.sh process is running; STATE DOWN [Steward] is the held wakizashi lane, expected while .hold-1 exists; the log is event-only, so its age means nothing overnight): once an hour, 07–22, say so if the process is gone.
 ( lastwarn=""; while true; do h=$(date +%H); if [ "$h" -ge 7 ] && [ "$h" -le 22 ]; then n=$(ps -C bash -o args= 2>/dev/null | grep -c 'wz-dispatch.sh'); if [ "$n" -eq 0 ] && [ "$lastwarn" != "$h" ]; then lastwarn=$h; printf '[dispatch] DOWN: no wz-dispatch.sh process on familiar (money owns it; tmux wz-dispatch)\n'; fi; fi; sleep 600; done ) &
-# sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only
-( sleep 20; while true; do bash ~/.claude/scripts/sen-sweep.sh 2>/dev/null | tee >(sed "s/^/$(date +%H:%M) /" > ~/srv/plan.realm.watch/data/sweep-last.txt) | sed -u 's/^/[sweep] /'; sleep 900; done ) &
+# sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
+# Its stderr is the instrument itself failing, never noise: 2026-11-12→12-05 three SyntaxErrors in the sweep's inline
+# python went to /dev/null here and 23 days of silence read as "no mail, no languishing ask" (Flow 16c8a7f9, friction
+# f9011fc). So every stderr line is kept, folded to ONE line per failure (a python error's File/source/caret/XError
+# lines become one; a bash error is one already), a non-zero exit is a line too, and the lines reach both the watch
+# ([sweep] stderr: …) and the plan's sweep-last.txt. Seams for the test only: SEN_SWEEP, SWEEP_LAST.
+SEN_SWEEP="${SEN_SWEEP:-$HOME/.claude/scripts/sen-sweep.sh}"; SWEEP_LAST="${SWEEP_LAST:-$HOME/srv/plan.realm.watch/data/sweep-last.txt}"
+fold_stderr() {   # stdin: the sweep's stderr; stdout: "stderr: <one line per failure>", flushed per line
+  awk 'function flush() { if (buf != "") { print "stderr: " buf; buf = ""; fflush() } }
+       { line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+       buf != "" { buf = buf " · " line; if (line ~ /^[A-Za-z_.]*(Error|Exception|Warning)(: |$)/) flush(); next }
+       /^Traceback \(most recent call last\):/ || /^  File "/ { buf = line; next }
+       { print "stderr: " line; fflush() }
+       END { flush() }'
+}
+sweep_once() {    # stdout lines as they are; stderr lines through fold_stderr; both into sweep-last.txt and the watch
+  { ( bash "$SEN_SWEEP" 2>&1 1>&3 || echo "sen-sweep.sh exited $?" ) | fold_stderr; } 3>&1 \
+    | tee >(sed "s/^/$(date +%H:%M) /" > "$SWEEP_LAST") | sed -u 's/^/[sweep] /'
+}
+( sleep 20; while true; do sweep_once; sleep 900; done ) &
 wait
