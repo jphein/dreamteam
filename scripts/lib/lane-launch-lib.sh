@@ -13,14 +13,27 @@
 
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 
+# The ONE reader of the box is scripts/lib/pane_plain.py, which ships beside this lib: a missing parser is a broken
+# install, not a mode (#340 round 3: the no-parser grep/awk fallbacks misread the hint and multibyte borders and are
+# gone). Without it typed() and ready() answer unknown (exit 4) with one log line naming the missing file.
+parser() {
+  [ -f "$PANE_PLAIN" ] && return 0
+  echo "lane-launch-lib: no parser at $PANE_PLAIN (scripts/lib/pane_plain.py ships beside this lib)" >&2
+  return 4
+}
 # the box as a person sees it: what is really typed on the input line (nothing when it is empty or only a suggestion)
 typed() {
-  local raw; raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
-  if [ -f "$PANE_PLAIN" ]; then printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --typed 2>/dev/null
-  else printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' | grep -E '^(│ )?❯ \S' | tail -n 1 | sed -E 's/^(│ )?❯ //'; fi
+  local raw
+  parser || return 4
+  raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
+  printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --typed 2>/dev/null
 }
-ready() {   # the prompt is on the screen
-  tm capture-pane -p -t "$1" 2>/dev/null | grep -qE '^(│ )?❯'
+ready() {   # the input box is on the screen: only a box state the parser recognises is a yes (#340 round 2); a ❯ line in
+  local raw st  # conversation text, a failed interpreter or an empty answer is not; no parser is 4
+  parser || return 4
+  raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
+  st=$(printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --state 2>/dev/null) || return 1
+  case "$st" in typed|queued|ghost|empty) return 0;; *) return 1;; esac
 }
 
 # resumable <cwd> <sid>: may this session id be resumed in this directory?
@@ -56,10 +69,11 @@ launch() {
 
 # brief <pane id>: type $BRIEF into THAT pane and see it taken.
 #   0 taken · 1 Claude never showed its prompt (nothing typed) · 2 the line is still in the box
-#   3 no input box on the screen afterwards (an empty read there proves nothing)
+#   3 no input box on the screen afterwards (an empty read there proves nothing) · 4 no parser (nothing typed)
 brief() {
-  local waited=0 left
+  local waited=0 left r
   until ready "$1"; do
+    r=$?; [ "$r" = 4 ] && return 4
     [ "$waited" -lt "$READY_S" ] || return 1
     sleep "$STEP_S"; waited=$((waited + 1))
   done
@@ -68,11 +82,13 @@ brief() {
   sleep "$PAUSE_S"                                      # the pause: without it the line does not submit
   tm send-keys -t "$1" Enter 2>/dev/null || return 1
   sleep "$STEP_S"
-  ready "$1" || return 3                                # no input box to read: "empty" would not mean "taken"
+  ready "$1"; r=$?; [ "$r" = 4 ] && return 4
+  [ "$r" = 0 ] || return 3                              # no input box to read: "empty" would not mean "taken"
   left=$(typed "$1") || return 2
   [ -z "$left" ] && return 0
   sleep "$PAUSE_S"; tm send-keys -t "$1" Enter 2>/dev/null; sleep "$STEP_S"
-  ready "$1" || return 3
+  ready "$1"; r=$?; [ "$r" = 4 ] && return 4
+  [ "$r" = 0 ] || return 3
   left=$(typed "$1") || return 2
   [ -z "$left" ]  && return 0
   return 2
