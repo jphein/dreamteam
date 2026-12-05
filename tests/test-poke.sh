@@ -70,13 +70,14 @@ case "$sub" in
     enters=$(cat "$S/enters" 2>/dev/null || echo 0)
     thr=$(cat "$S/threshold" 2>/dev/null || echo 1)
     mode=$(cat "$S/mode" 2>/dev/null || echo normal)
+    grep -q '^LIT ' "$S/keys.log" 2>/dev/null || { [ "$mode" = ghost ] || mode=untyped; }   # nothing typed yet: an empty box
     if [ "$mode" = ghost ]; then                       # input box EMPTY; the message text is only a faint suggestion
       printf '  ...transcript...\n──── @%s ──\n❯ \033[2m%s\033[0m\n────\n  Opus 4.8 · max\n' "$ag" "$m"
     elif [ "$mode" = typedghost ] && [ "$enters" -lt "$thr" ]; then   # really typed, with a faint completion after it
       printf '  ...transcript...\n──── @%s ──\n❯ %s\033[2m and more\033[0m\n────\n  Opus 4.8 · max\n' "$ag" "$m"
     elif [ "$mode" = queued ]; then
       printf '  ...transcript...\n──── @%s ──\n❯ %s\n  ↑ press up to edit queued message\n────\n  Opus 4.8 · max\n' "$ag" "$m"
-    elif [ "$enters" -ge "$thr" ]; then
+    elif [ "$mode" = untyped ] || [ "$enters" -ge "$thr" ]; then
       printf '  ...transcript...\n──── @%s ──\n❯ \n────\n  Opus 4.8 · max\n' "$ag"
     else
       printf '  ...transcript...\n──── @%s ──\n❯ %s\n────\n  Opus 4.8 · max\n' "$ag" "$m"
@@ -89,7 +90,7 @@ chmod +x "$TMP/bin/tmux"
 
 # reset per-scenario state
 reset() { rm -f "$S/enters" "$S/keys.log" "$S/peek.log" "$S/capture.log"; echo "$1" > "$S/threshold"; echo "${2:-normal}" > "$S/mode"; echo "${3:-found}" > "$S/peekmode"; }
-run() { POKE_TEST_AGENT="$AG" POKE_TEST_MSG="$MSG" POKE_SETTLE=0 POKE_SUBMIT_RETRIES=3 \
+run() { POKE_TEST_AGENT="$AG" POKE_TEST_MSG="$MSG" POKE_PAUSE=0 POKE_STEP=0 POKE_READBACK_POLLS=2 POKE_SUBMIT_RETRIES=3 POKE_RAVEN=false \
         DREAMTEAM_PANE_PEEK="$TMP/bin/peek-stub.sh" CLAUDE_PLUGIN_ROOT="$ROOT" \
         PATH="$TMP/bin:$PATH" bash "$POKE" "$@"; }
 enters() { cat "$S/enters" 2>/dev/null || echo 0; }
@@ -120,7 +121,7 @@ echo "$out" | grep -q '^poked ' && ok "#28 retry: success line only after real s
 reset 99
 out="$(run "$AG" $MSG 2>&1)"; rc=$?
 [ "$rc" = 4 ] && ok "#28 never-submits: exits 4 (real failure)" || bad "#28 fail exit=$rc"
-echo "$out" | grep -qi 'FAILED to submit' && ok "#28 never-submits: reports a REAL failure" || bad "#28 fail msg: $out"
+echo "$out" | grep -q 'typed, NOT submitted' && ok "#28 never-submits: says typed, NOT submitted" || bad "#28 fail msg: $out"
 echo "$out" | grep -q '^poked ' && bad "#28 never-submits: printed a SILENT success (bug!)" || ok "#28 never-submits: NO silent 'poked'"
 [ "$(enters)" = 3 ] && ok "#28 never-submits: exhausted all RETRIES (3) before failing" || bad "#28 retries=$(enters)"
 
@@ -161,7 +162,7 @@ run "$AG" >/dev/null 2>&1; [ $? = 22 ] && ok "empty message → exit 22" || bad 
 
 # ── resilience: pane-peek ABSENT ⇒ embedded @handle scan still resolves ─────────
 reset 1
-out="$(POKE_TEST_AGENT="$AG" POKE_TEST_MSG="$MSG" POKE_SETTLE=0 POKE_SUBMIT_RETRIES=3 \
+out="$(POKE_TEST_AGENT="$AG" POKE_TEST_MSG="$MSG" POKE_PAUSE=0 POKE_STEP=0 POKE_READBACK_POLLS=2 POKE_SUBMIT_RETRIES=3 POKE_RAVEN=false \
      DREAMTEAM_PANE_PEEK="$TMP/bin/DOES-NOT-EXIST" CLAUDE_PLUGIN_ROOT="$ROOT" \
      PATH="$TMP/bin:$PATH" bash "$POKE" "$AG" $MSG)"; rc=$?
 [ "$rc" = 0 ] && ok "pane-peek absent: embedded @handle scan resolves + submits" || bad "fallback exit=$rc ($out)"
