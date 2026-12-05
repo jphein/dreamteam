@@ -69,13 +69,35 @@ ROUND 2 of that review (7125633596):
   default, and refuses to enable the timer unless a process started BY THE USER MANAGER lists the same panes.
   One timer watches one socket; lanes on a second server need a second instance.
 
+2026-12-05 (Sen, Flow row efbe60b2; TOOLING-FRICTION 12-04 13:1x, "friction row 11"): THE PER-SEAT WALL. Three
+times that day a serialhub lane sat on Claude Code's own notice while the proxy read live_seats ≥ 1: the pool was
+not walled, one seat was, and the typed line bounced back into the box (nebula-management 11:1x and 11:51,
+morpheus-raven 11:1x; plan-62's retry moved seats on its own). That notice is not the proxy's ● block this script
+knew: it is the FOOTER line below the input box, "⚠ Usage limit reached · limit resets 1pm · clau.de/wrap-up", and
+the bounced message sits in the box rendered faint (pane_plain --state: ghost). Since the seat is not the pool there
+is nothing to wait for when another seat serves: such a pane gets Enter on that line AT ONCE (an empty box gets
+"continue", 2 s, Enter), is read back after 5 s (resumed when the notice is gone, the box changed or the agent
+works; else "bounced", named), at most once per 10 min per pane, never while a working marker shows, and never
+when the words stand above the box (a quote). The box is read through scripts/lib/pane_plain.py, the one reader.
+The fixture in tests/ is the real capture of that pane. The line is the same CHECK, quota-resume-<host>; the lead's
+sweep reads familiar's and serialhub's (docs/CHECKS.md). Round 1 of PR 349: a pane walled MID-TURN carries a second
+footer line, "Continuing automatically at <time> · Esc to cancel" (Claude Code's own resume; money's and plan-62's
+panes on familiar that day), and is never typed into: the line says "Claude Code resumes it at <time>". On the
+empty-box path the pane is captured again between the text and Enter and must hold exactly our text under the same
+notice; else the text is left and no Enter is sent. The seat question is proxy_serves(): seats_serving(q) > 0 from
+/teamclaude/quota, the proxy's own live_seats (the instrument CLAUDE.md names), and an answer that cannot be read is
+"no seat can serve": no key. A limit, by design: the state file is this user's own; a planted timestamp or a reused
+pane id costs at most one 10-min debounce.
+
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
-QUOTA_RESUME_TMUX_SOCKET.
+QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
 A fixture pane is never typed into: the run goes through every decision and logs what it would have typed.
 """
 import hashlib, json, os, re, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "lib"))
+from pane_plain import process as pane_state   # the one reader of the input box (typed | queued | ghost | empty | none)
 HOST = socket.gethostname()
 SDIR = os.environ.get("QUOTA_RESUME_STATE_DIR") or HERE
 STATE = os.path.join(SDIR, f"quota_resume_state.{HOST}.json")   # host-suffixed: the dir may be mirrored
@@ -96,6 +118,22 @@ RESET = re.compile(r"resets in (?=\d)(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?(
 WORKING = re.compile(r"esc to interrupt|↓ [\d.]+k? tokens|^[✢✻✶✳✽]\s\S+…\s*\(")
 SGR = re.compile(r"\x1b\[[0-9;]*m")
 BLANKISH = re.compile(r"^[\s│─┃┆┊╎┊]*$")   # whitespace or leftover split borders only
+# THE PER-SEAT WALL (Flow row efbe60b2, TOOLING-FRICTION 12-04 13:1x; three on 2026-12-05 with live_seats ≥ 1). Not the
+# proxy's ● block: Claude Code's own footer line below the input box, "⚠ Usage limit reached · limit resets 1pm ·
+# clau.de/wrap-up", with the message that bounced put back in the box rendered FAINT (pane_plain reads it as ghost).
+# The seat is not the pool: there is no reset to wait for when another seat serves, so the pane gets Enter on that
+# line AT ONCE (or "continue" then Enter when the box is empty), SEAT_KEY_GAP seconds between text and Enter, a
+# read-back of SEAT_READBACK seconds that decides resumed or bounced, at most once per SEAT_RETRY seconds per pane.
+# Only the footer counts: the same words above the box are a quote (a report, an echo), never a wall.
+SEAT = re.compile(r"Usage limit reached")
+# Claude Code's OWN resume (PR 349 round 1 S1; measured on money and plan-62 on familiar 2026-12-05): a pane walled
+# MID-TURN shows a second footer line, "Continuing automatically at 1pm · Esc to cancel", and resumes by itself at the
+# reset. A key would submit a new message and cancel that, and a pane the seat affinity keeps on its walled seat
+# would then be bounced AND un-resumed. Such a pane is never typed into; the line names the time.
+CONTINUING = re.compile(r"Continuing automatically at (\S+)")
+SEAT_RETRY = 600
+SEAT_KEY_GAP = float(os.environ.get("QUOTA_RESUME_KEY_GAP") or 2)
+SEAT_READBACK = float(os.environ.get("QUOTA_RESUME_READBACK") or 5)
 
 TMUX_SOCKET = os.environ.get("QUOTA_RESUME_TMUX_SOCKET") or f"/tmp/tmux-{os.getuid()}/default"
 TMUX = ["tmux", "-S", TMUX_SOCKET]        # the ONE way tmux is called here: always this socket, never a guess
@@ -349,6 +387,8 @@ def look(raw):
     elif block and ERR.search(collapsed):
         kind = "wall"
     return {"kind": kind, "collapsed": collapsed, "context": context,
+            "seat": any(SEAT.search(l) for l in lines[box + 1:]),           # the per-seat wall: the footer's notice
+            "continuing": next((m.group(1) for l in lines[box + 1:] for m in [CONTINUING.search(l)] if m), ""),
             "working": any(WORKING.search(l) for l in lines[box + 1:]),      # the footer, below the box: the live UI
             "above": any(WORKING.search(l) for l in lines[:box]),          # anywhere in the transcript body: not judged
             "dialog": "Do you want" in text or "Enter to select" in text or "Enter to confirm" in text,
@@ -371,6 +411,95 @@ def keys(pid, *args):
         return subprocess.run([*TMUX, "send-keys", "-t", pid, *args], capture_output=True, timeout=20).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def seat_wall(pid, cmd, name, raw, v):
+    """The per-seat wall on one pane (row efbe60b2): the footer's notice with no working marker. Decides, types at
+    most Enter (or the text, a gap, Enter), reads the pane back and names the outcome in the line."""
+    why = "seat wall: "
+    if v["continuing"]:   # Claude Code resumes this one itself; a key would cancel that
+        walled.append((name, why + f"Claude Code resumes it at {v['continuing']}: not typed into"))
+        return
+    if v["dialog"]:
+        walled.append((name, why + "a dialog is open"))
+        return
+    st = pane_state(raw)[3]
+    if st == "none":
+        if DRY: print(f"skip {pid}: seat notice with no input box on screen")
+        return
+    if st == "queued":
+        walled.append((name, why + "input is queued behind a turn: not typed into"))
+        return
+    key = "_seat:" + pid
+    last = state.get(key)
+    if isinstance(last, (int, float)) and now < last + SEAT_RETRY:
+        walled.append((name, why + f"tried {int((now - last) / 60)} min ago, next try in {int((last + SEAT_RETRY - now + 59) / 60)} min"))
+        return
+    if DRY:
+        print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves()}")
+        return
+    # 1. a seat first: with none, the pane is not touched at all
+    if not proxy_serves():
+        log(f"hold {pid}: seat wall, no seat can serve; no key sent")
+        walled.append((name, why + "no seat can serve"))
+        return
+    # 2. the pane again, right before the key: the same wall, the same box, nobody working
+    again_raw = capture(pid)
+    again = look(again_raw)
+    if (again is None or again["kind"] is not None or not again["seat"] or again["working"] or again["dialog"] or again["continuing"]
+            or pane_state(again_raw)[3] != st or pane_state(again_raw)[1:3] != pane_state(raw)[1:3]):
+        log(f"skip {pid}: the pane changed between the first look and the key; no key sent")
+        walled.append((name, why + "changed while being looked at: left alone, looked at again next run"))
+        return
+    # 3. the keys: Enter on the line in the box (typed or the bounced message rendered faint); an empty box gets the
+    #    text, SEAT_KEY_GAP seconds, then Enter. Each key checked; a refused key is reported and is not a try.
+    did = "Enter pressed on the line in its box"
+    failed = None
+    if st == "empty":
+        did = "continue typed"
+        message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
+        if not keys(pid, "-l", message):
+            failed = "the text was refused: nothing sent"
+        else:
+            time.sleep(SEAT_KEY_GAP)
+            # the pane AGAIN before Enter (round 1 X3): the box must hold exactly our text, the notice still in the
+            # footer, nobody working, no dialog; else the text is left where it is and nothing is sent
+            gap_raw = capture(pid)
+            gap = look(gap_raw)
+            if (gap is None or gap["kind"] is not None or not gap["seat"] or gap["working"] or gap["dialog"] or gap["continuing"]
+                    or pane_state(gap_raw)[1] != message):
+                log(f"changed during the gap {pid}: text left in the box, no Enter")
+                walled.append((name, why + did + ", changed during the gap: text left in the box, no Enter"))
+                return
+            if not keys(pid, "Enter"):
+                failed = "the text is typed but Enter was refused: it sits in the box"
+    elif not keys(pid, "Enter"):
+        failed = "Enter was refused: nothing sent"
+    if failed:
+        log(f"send failed {pid}: seat wall, {failed}")
+        global refused
+        refused += 1
+        walled.append((name, why + "send failed (" + failed + ")"))
+        return
+    state[key] = now
+    if FIXTURES:
+        log(f"would resume {pid} (seat wall; a fixture is never typed into)")
+    # 4. the read-back: the pane after SEAT_READBACK seconds decides what the line says
+    time.sleep(SEAT_READBACK)
+    after_raw = capture(pid)
+    after = look(after_raw)
+    if after is not None and after["continuing"]:
+        # Claude Code took the key as its own resume and scheduled it (round 2 R2-1): resumed by itself, not bounced
+        walled.append((name, why + did + f", Claude Code resumes it at {after['continuing']}"))
+        log(f"resumed by itself {pid} ({cmd}): seat wall, {did}, Claude Code continues at {after['continuing']}")
+        return
+    gone = after is None or after["working"] or not after["seat"] or pane_state(after_raw)[3] != st or pane_state(after_raw)[1:3] != pane_state(raw)[1:3]
+    if gone:
+        walled.append((name, why + did + ", resumed"))
+        log(f"resumed {pid} ({cmd}) from a seat wall: {did}")
+    else:
+        walled.append((name, why + did + f", bounced: the notice is still up, next try in {SEAT_RETRY // 60} min"))
+        log(f"bounced {pid} ({cmd}): seat wall, {did}, the notice is still up after {SEAT_READBACK:g} s")
 
 
 try:
@@ -396,6 +525,9 @@ for pid, cmd, raw in all_panes:
     read += 1
     name = NAMES.get(pid, pid)
     v = look(raw)
+    if v is not None and v["kind"] is None and v["seat"] and not v["working"]:
+        seat_wall(pid, cmd, name, raw, v)
+        continue
     if v is None or v["kind"] is None:
         if DRY and v and v["dialog"]: print(f"skip {pid}: dialog on screen")
         continue
@@ -494,8 +626,10 @@ for pid, cmd, raw in all_panes:
     log(f"resumed {pid} ({cmd}) after {'a failover turn' if failover else 'quota error'}, waited {int(now-first)}s")
 if DRY:
     print(f"dry-run: {read} panes read via {TMUX_SOCKET}" + (" (no server on that socket)" if NO_SERVER else ""))
+    print(f"dry-run: seat wall gap={SEAT_KEY_GAP:g}s readback={SEAT_READBACK:g}s retry={SEAT_RETRY}s")
 if not DRY:
-    state = {k: v for k, v in state.items() if k in seen_now or (k.startswith("_failover:") and any(t > now - 3600 for t in v))}
+    state = {k: v for k, v in state.items() if k in seen_now or (k.startswith("_failover:") and any(t > now - 3600 for t in v))
+             or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)}
     json.dump(state, open(STATE, "w"))
     if walled:
         # EVERY walled pane is named, with its reason: the line exists so that none of them sits unseen
