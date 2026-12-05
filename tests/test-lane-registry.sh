@@ -43,7 +43,8 @@ case "$1" in
                ( sleep 60 > /dev/null 2>&1 & echo $! >> "$ST/../bgpids" ) ;;
   capture-pane) n=$(box "$@"); [ -n "$n" ] || exit 1
                if [ -e "$ST/gone-after-enter" ] && [ -e "$ST/submitted.$n" ]; then echo "a screen this tool has never seen"
-               elif [ -e "$ST/ready/$n" ]; then printf 'some output\n❯ %s\n' "$(cat "$ST/typed/$n" 2>/dev/null)"; else echo "starting…"; fi ;;
+               elif [ -e "$ST/unframed-after-enter" ] && [ -e "$ST/submitted.$n" ]; then printf 'some output\n❯ %s\n  working\n' "$(cat "$ST/submitted.$n")"
+               elif [ -e "$ST/ready/$n" ]; then printf 'some output\n──── @%s ──\n❯ %s\n────\n' "$n" "$(cat "$ST/typed/$n" 2>/dev/null)"; else echo "starting…"; fi ;;
   send-keys)   n=$(box "$@"); [ -n "$n" ] || exit 1
                case " $* " in
                  *" C-u "*) : > "$ST/typed/$n"
@@ -315,6 +316,21 @@ fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/no-pane-id"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: tmux did not name the new pane" ] && [ "$(calls '^send-keys')" = 0 ] && ok "tmux does not name the new pane: nothing is typed anywhere, said" || bad "no pane id: rc=$rc $(cat "$T/out")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/gone-after-enter"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "a screen without an input box after Enter is never read as 'taken'" || bad "unknown screen: rc=$rc $(cat "$T/out")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/unframed-after-enter"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "a ❯ line with no frame after Enter (the echo of the sent line) is no input box: never read as 'taken' (#340)" || bad "unframed echo: rc=$rc $(cat "$T/out")"
+# #340 round 2 (7): only a box state the parser recognises makes the pane ready
+relp() { "${E[@]}" "DREAMTEAM_PANE_PLAIN=$1" bash "$REL" > "$T/out" 2> "$T/err"; }
+printf '#!/usr/bin/env python3\nimport sys; sys.exit(1)\n' > "$T/bad-parser.py"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+relp "$T/bad-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: no prompt after 3 s" ] && [ "$(calls '^send-keys')" = 0 ] && ok "a parser that fails is not a ready pane: nothing is typed" || bad "failed parser: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
+printf '#!/usr/bin/env python3\nimport sys; sys.stdin.buffer.read()\n' > "$T/mute-parser.py"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+relp "$T/mute-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: no prompt after 3 s" ] && [ "$(calls '^send-keys')" = 0 ] && ok "a parser that answers nothing is not a ready pane either" || bad "mute parser: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
+# #340 round 3: there is no no-parser mode: pane_plain.py ships beside the lib, a missing parser is a broken install
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+relp "$T/no-such-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no parser" ] && [ "$(calls '^send-keys')" = 0 ] && grep -q "no parser at $T/no-such-parser.py" "$T/err" && ok "no parser: not ready, nothing typed, the line says so and the log names the missing file" || bad "no parser: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys') err=$(head -c 200 "$T/err")"
+out=$(PANE_PLAIN="$T/no-such-parser.py" bash -c 'source "$1"; typed %40' _ "${REL%/*}/lib/lane-launch-lib.sh" 2>"$T/err2"); rc=$?
+[ "$rc" = 4 ] && [ -z "$out" ] && grep -q "no parser at $T/no-such-parser.py" "$T/err2" && ok "typed() without the parser answers unknown (exit 4, nothing on stdout, the missing file in one log line)" || bad "typed() no parser: rc=$rc out='$out' err=$(head -c 200 "$T/err2")"
 
 #    round 2 (A): the project dir's name is a lossy key; the transcript's own first cwd decides
 fresh; mkdir -p "$T/work/a_b" "$T/work/a-b"; K="$T/projects/$(proj "$T/work/a-b")"; mkdir -p "$K"; trx "$T/work/a-b" > "$K/$SID4.jsonl"

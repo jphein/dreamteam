@@ -16,7 +16,9 @@
 #                                  NOT under the project dir of the record's own directory (see "What may be resumed")
 #   relaunched, brief submitted    started in its own tmux session, and the one-line brief was typed and taken
 #   relaunched, brief NOT …        started, but Claude did not show its prompt in time, the line is still in the box,
-#                                  or no input box could be found on the screen afterwards (never read as "taken")
+#                                  or no input box could be found on the screen afterwards (never read as "taken"),
+#                                  or the box reader scripts/lib/pane_plain.py is missing (a broken install: nothing
+#                                  is typed; the lib's log line names the file)
 # How a lane is started (the lead's 12-04 procedure, verbatim):
 #   tmux new-session -d -s <name> -c <cwd> "bash -lc '. ~/.config/claude-code/env.sh; claude --resume <sid>
 #                                                     --permission-mode bypassPermissions [--model <model>]'"
@@ -114,6 +116,7 @@ while IFS= read -r name; do
     0) echo "lane $name: relaunched (resume ${sid%%-*}), brief submitted" ;;
     1) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: no prompt after ${READY_S} s"; rc=1 ;;
     3) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT confirmed: no input box on its screen after Enter"; rc=1 ;;
+    4) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT confirmed: no parser"; rc=1 ;;
     *) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT submitted: the line is still in the input box"; rc=1 ;;
   esac
 done < <(for f in "$DIR"/*.lane; do [ -e "$f" ] || [ -L "$f" ] || continue; b=${f##*/}; printf '%s\n' "${b%.lane}"; done | LC_ALL=C sort)
