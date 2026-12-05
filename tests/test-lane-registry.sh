@@ -134,6 +134,11 @@ hook money:1.2 "$J"; reg get money
 [ ! -s "$T/err" ] && ok "hook: silent" || bad "hook printed: $(cat "$T/err")"
 ln -s "$T/work/a" "$T/work/link-a"; reg record money --cwd "$T/work/link-a"; hook money:1.2 "$J"; reg get money
 grep -qx "cwd=$T/work/link-a" "$T/out" && grep -qx "sid=$SID2" "$T/out" && ok "hook: a lane recorded with a path that reaches its directory through a symlink keeps that path (the session's transcript is keyed on it); the rest is refreshed" || bad "hook symlinked cwd: $(cat "$T/out")"
+mkdir -p "$T/projects/$(proj "$T/work/link-a")"; trx "$T/work/link-a" > "$T/projects/$(proj "$T/work/link-a")/$SID2.jsonl"      # Claude Code keyed the session on the path it was started with
+before=$(grep -v '^updated=' "$T/lanes/money.lane"); hook money:1.2 "$J"; rel --dry-run
+[ "$(grep -v '^updated=' "$T/lanes/money.lane")" = "$before" ] && [ "$(cat "$T/out")" = "lane money: would relaunch (resume aaaaaaaa in $T/work/link-a, model opus-x)" ] \
+  && ok "hook from the physical path, again: the record is unchanged, and the relaunch would resume the session on the recorded (symlink) path, not call it foreign" || bad "symlink record after the hook: $(cat "$T/out") / $(cat "$T/lanes/money.lane")"
+rm -f "$T/lanes/.relaunch.lock"
 hook money:1.2 "$J" "$T/work/b"; reg get money; grep -qx "cwd=$T/work/b" "$T/out" && ok "hook: started in ANOTHER directory, the record gets the new one" || bad "hook other dir: $(cat "$T/out")"
 reg record money --cwd "$T/work/b" --sid "$SID1"; rm -f "$T/work/link-a"
 hook stranger:0.0 "$J"; [ "$(lsl "$T/lanes")" = money.lane ] && ok "hook: a session nobody registered is never written down" || bad "hook wrote: $(lsl "$T/lanes")"
