@@ -32,6 +32,30 @@ fixed-shape line:
   - The switch is the argument only (an inherited `CHECK_LINE_JSON` is reset). It is built in
     `scripts/lib/check-line.sh` (`CHECK_LINE_JSON=1`, `CHECK_LINE_ITEMS=<tsv>`), so another check gets it by setting
     those two. A field is added only with a new `schema` number.
+- **A mixed tree is named, not read as test failures.** The weekly audit runs in a Syncthing'd tree, whose working
+  files can be newer than its own refs, so tests and scripts may come from different commits. Before the suites,
+  `scripts/self-audit.sh` counts the tracked files whose content is not the UPSTREAM ref's (`git diff --name-only
+  @{u}`, read-only, no fetch; with no upstream or a detached HEAD it compares with HEAD and says so) and, when there
+  are any, publishes `tree not at its upstream (N files out of step, HEAD <sha>, upstream <sha>)` at once, before
+  the suites run, and puts it first in the final fact: green suites become `warn` (next: check tree), named failing
+  suites read `warn` too (the tree is the cause until it is aligned: `align the tree first, then run again`), and
+  only an unreadable summary stays `fail`. The fix is the align script
+  (`~/.claude/scripts/align-synced-tree.sh`), never a checkout or pull in the tree. Why: katana 2026-11-29, three
+  suites red, all three among eight files out of step; aligned, they passed.
+- **The owner map is never written whole.** `~/.config/dreamteam/repo-owners.tsv` (`key<TAB>lane[<TAB>note]`; CHECK
+  unpushed-commits and CHECK interface-issues route by it) is one file written by several lanes. Nobody writes the file
+  whole, from a copy or an editor: a change is one line, made with `scripts/owner-map.sh add|set <key> <lane> [note]`
+  (`get`, `list` to read). It works under a lock, from the live file read as bytes; every byte that is not the key's
+  line is carried over and that is checked before the rename (a last record without a newline stays without one); a
+  dated backup is kept. `add` refuses a key that has another lane (exit 3); `set` moves it, and a move needs a note.
+  A note starts with its date (`YYYY-MM-DD …`) and is appended to the line's note after `; `, never replacing it; it holds no control byte, and a line ends at a
+  newline and nowhere else. No symlink is followed: a symlinked component of the map's directory is refused, the lock, the map
+  and the backup are checked after they are opened, the backup is created exclusively (a taken name gets a counter)
+  and the map is replaced by a rename, so a reader has the old file or the new one, whole. A
+  key that already has two lines is refused with both named (exit 4) until someone has looked and says `--merge`.
+  Why: on 2026-12-02 a whole-file write from a copy made hours earlier dropped six rows another lane had added, for
+  four hours (Flow row 6e8d79a8). Mechanism: the tool and `tests/test-owner-map.sh`; nothing stops a hand edit, so
+  the rule is also this line.
 - **Where it goes:** to `~/.local/state/checks/<name>.line` on the host that ran it. The audit and issues-queue also
   print it to stdout (their journal); the briefing, the nightly guard's own runs and retire-pilot do not (the nightly's
   no-work path is silent by contract); `overnight-guarded.sh --check-line` prints exactly the text that call published
@@ -61,7 +85,7 @@ this PR (the other six). The owner of every row is **Sen**.
 
 | name | host | timer | cadence | measures | line shape | lands at | owner | mechanism |
 |---|---|---|---|---|---|---|---|---|
-| dreamteam-audit | familiar | dreamteam-audit.timer → `scripts/self-audit.sh` | weekly Sun 03:07 | the full suite (`tests/run.sh`, every suite with `TMUX` unset so the timer and an interactive run agree), statusline and palace health, log prune. The 11-15 run failed `test-standards.sh`: its `run()` read the caller's tmux (fixed in #221). The journal also keeps each failing suite's own section | `CHECK dreamteam-audit <ok\|warn\|fail> · suites <pass>/<total>[, failing <names>], statusline <…>, palace <…> (run <MM-DD HH:MM>) · <next Sun 03:07 \| check <statusline+palace> \| fix <suite>>, owner Sen`. Only run.sh's LAST line counts (anchored, consistent decimal counts, exactly k named `test-*.sh` suites), otherwise `fail · suites unreadable`. `warn` = suites green but the palace is not answering 2xx or the statusline drifted | familiar `~/.local/state/checks/dreamteam-audit.line` | Sen | **live** 2026-11-17 (#221): `scripts/self-audit.sh`, `tests/test-self-audit.sh` |
+| dreamteam-audit | familiar | dreamteam-audit.timer → `scripts/self-audit.sh` | weekly Sun 03:07 | the full suite (`tests/run.sh`, every suite with `TMUX` unset so the timer and an interactive run agree), statusline and palace health, log prune. The 11-15 run failed `test-standards.sh`: its `run()` read the caller's tmux (fixed in #221). The journal also keeps each failing suite's own section | `CHECK dreamteam-audit <ok\|warn\|fail> · [tree not at its upstream (<n> files out of step, HEAD <sha>, upstream <sha>), ]suites <pass>/<total>[, failing <names>], statusline <…>, palace <…> (run <MM-DD HH:MM>) · <next Sun 03:07 \| check <statusline+palace> \| fix <suite>>, owner Sen`. Only run.sh's LAST line counts (anchored, consistent decimal counts, exactly k named `test-*.sh` suites), otherwise `fail · suites unreadable`. `warn` = suites green but the palace is not answering 2xx or the statusline drifted | familiar `~/.local/state/checks/dreamteam-audit.line` | Sen | **live** 2026-11-17 (#221): `scripts/self-audit.sh`, `tests/test-self-audit.sh` |
 | dreamteam-audit-katana | katana | dreamteam-audit.timer → `scripts/self-audit.sh` | weekly Sun 03:07 | the same audit on katana | the same, name `dreamteam-audit-katana` | katana `~/.local/state/checks/dreamteam-audit-katana.line` (not read by the Watch yet, see above) | Sen | **live** (same script; the first katana line comes from Sun 11-22 03:07, or a hand run) |
 | dreamteam-briefing | familiar | dreamteam-briefing.timer → `scripts/morning-briefing.sh` | daily 07:03 | THIS run wrote today's briefing (an atomic write whose success is tracked, not an mtime) and it carries the "Nightly sweep" line. `--check-only` judges today's file without rewriting it. A real run (not `--check-only`) also re-reads the nightly record after its 06:30 cap (`overnight-guarded.sh --check-line`) on the host whose guarded timer is enabled, so a dead night's line turns to fail | `CHECK dreamteam-briefing <ok\|warn\|fail> · briefing-<date>.md written <HH:MM>, <n> lines, nightly sweep: <the decision>[, OOM kill overnight] · next 07:03, owner Sen`. `warn` = no nightly record in the last 12 h, an OOM kill, or an unreadable journal (`OOM unmeasured`, never "no OOM"; also when journalctl exits 0 but hides system messages from a user without journal access). `fail` = no briefing today, or this run's write failed (an older briefing on disk does not count) | familiar `…/dreamteam-briefing.line` | Sen | **live** 2026-11-17: an EXIT trap in `scripts/morning-briefing.sh` (both exit paths), `tests/test-briefing-line.sh` |
 | dreamteam-briefing-katana | katana | dreamteam-briefing.timer | daily 07:03 | the same, on katana. **Both hosts write one synced `state/briefing-<date>.md`**; each line names its own host's run | the same, name `dreamteam-briefing-katana` | katana `…/dreamteam-briefing-katana.line` (not read by the Watch yet) | Sen | **live** (same script) |
