@@ -8,7 +8,10 @@
 #   lane-registry.sh record <name> [--cwd DIR] [--sid UUID] [--pane S:W.P] [--model M] [--parked yes|no]
 #                                    register a lane or change its record (lane-launch.sh; by hand). A field that
 #                                    is not named keeps its value; --sid "", --pane "" and --model "" clear theirs
-#   lane-registry.sh record --hook   SessionStart hook: refresh the record of the lane THIS session runs as
+#   lane-registry.sh record --hook   SessionStart hook: refresh the record of the lane THIS session runs as (its
+#                                    session id, pane, model, and the directory that session's TRANSCRIPT is keyed
+#                                    on; when that cannot be read nothing is written and one line goes to
+#                                    ~/.claude/state/dreamteam/lane-registry.log)
 #   lane-registry.sh list [--all]    this host's records, one tab-separated line each (name, parked, sid, cwd, model)
 #   lane-registry.sh get <name>      one record as it is stored
 #   lane-registry.sh forget <name>   remove a record
@@ -60,6 +63,8 @@ PARKED_FILE="${DREAMTEAM_PARKED_LANES:-$HOME/.claude/scripts/parked-lanes.txt}"
 LEAD="${DREAMTEAM_LEAD_SESSION:-spire}"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 TRUST="$ROOT/scripts/lib/trusted_path.py"; MYUID=$(id -u)
+PROJECTS="${DREAMTEAM_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
+HOOKLOG="${DREAMTEAM_LANE_REGISTRY_LOG:-$HOME/.claude/state/dreamteam/lane-registry.log}"
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 
 RX_NAME='^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$'
@@ -93,6 +98,41 @@ record_lock() {
   exec 8>> "$DIR/.record.lock" || return 1
   flock -w 10 8
 }
+# Three facts about Claude Code, MEASURED 2026-12-05 on version 2.1.334 (two real `claude -p` runs with a hook that
+# logged its payload); the rule below rests on them, so measure again when the version moves:
+#   1. At the SessionStart of a NEW session (source "startup") its transcript file does not exist yet.
+#   2. A session started through a path that reaches its directory by a symlink is keyed on the PHYSICAL path, and
+#      the payload's cwd is the physical path. (A transcript keyed on a symlink spelling is an older start's
+#      artefact; it corrects itself the next time that lane starts a new session.)
+#   3. `claude --resume <sid>` from ANOTHER directory works: the session is found by its id, goes on appending to
+#      its ORIGINAL transcript under the original key, and the payload's transcript_path then names a file that is
+#      never made. So the file found by the session id is the key, never the payload's path on a resume.
+# session_dir <sid> <payload cwd> <payload transcript_path> <payload source>: sets SD_CWD to the directory that
+# session is keyed on, or returns 1 with the reason in SD_WHY.
+#   - exactly ONE transcript <projects>/*/<sid>.jsonl exists, a plain file in a plain dir: its first recorded cwd
+#     (scripts/lib/transcript_cwd.py). Measured 2026-12-05 on Claude Code 2.1.334: a session resumed from another
+#     directory keeps appending to that one file, and the hook's own transcript_path then names a file that is
+#     never made; so the file found by its id is the key, not the payload and not this process's directory.
+#   - NO transcript exists and the payload says source "startup": a new session, whose transcript is not written
+#     yet when this hook runs (measured, same day). Then Claude Code's own statement is taken: the payload cwd,
+#     and only when the payload transcript_path is exactly <projects>/<the key derived from that cwd>/<sid>.jsonl.
+#   - anything else (two transcripts with that id, an unreadable one, a resume with none): nothing.
+session_dir() {
+  local -a f=(); local x key
+  SD_CWD=""; SD_WHY=""
+  for x in "$PROJECTS"/*/"$1.jsonl"; do [ -e "$x" ] || [ -L "$x" ] || continue; f+=("$x"); done
+  case "${#f[@]}" in
+    1) [ -f "${f[0]}" ] && [ ! -L "${f[0]}" ] && [ ! -L "${f[0]%/*}" ] || { SD_WHY="its transcript is not a plain file in a plain directory"; return 1; }
+       SD_CWD=$(timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "${f[0]}" 2>/dev/null) || { SD_WHY="its transcript names no starting directory"; return 1; } ;;
+    0) [ "$4" = startup ] || { SD_WHY="no transcript of it on this host, and it is not a new session"; return 1; }
+       key=$(printf '%s' "$2" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
+       [ -n "$2" ] && [ "$3" = "$PROJECTS/$key/$1.jsonl" ] || { SD_WHY="a new session whose payload does not say where it will be keyed"; return 1; }
+       SD_CWD=$2 ;;
+    *) SD_WHY="${#f[@]} transcripts carry its id"; return 1 ;;
+  esac
+  [[ "$SD_CWD" =~ $RX_CWD ]] && [[ "$SD_CWD" != *..* ]] || { SD_WHY="its directory is not a plain path"; SD_CWD=""; return 1; }
+}
+hooklog() { printf '%s hook %s: %s\n' "$(date +%Y-%m-%dT%H:%M:%S%:z)" "$1" "$2" >> "$HOOKLOG" 2>/dev/null || true; }
 # read_record <name>: sets R_name … R_updated from $DIR/<name>.lane; returns 1 (reason on stderr) when it is not a
 # record in the exact form. Nothing is sourced or evaluated: each line is matched, key by key.
 read_record() {
@@ -181,29 +221,31 @@ case "$verb" in
       got=$(printf '%s' "$input" | timeout --kill-after=1 2 python3 -I -c 'import json, sys
 try:
     d = json.load(sys.stdin); m = d.get("model"); m = m.get("id") if isinstance(m, dict) else m
-    print(d.get("session_id") or ""); print(m if isinstance(m, str) else "")
+    one = lambda v: v if isinstance(v, str) and "\n" not in v and "\r" not in v else ""
+    print(one(d.get("session_id"))); print(one(m)); print(one(d.get("cwd"))); print(one(d.get("transcript_path"))); print(one(d.get("source")))
 except Exception:
     pass' 2>/dev/null) || exit 0
       sid=$(printf '%s\n' "$got" | sed -n 1p); model=$(printf '%s\n' "$got" | sed -n 2p)
+      pcwd=$(printf '%s\n' "$got" | sed -n 3p); ptp=$(printf '%s\n' "$got" | sed -n 4p); psrc=$(printf '%s\n' "$got" | sed -n 5p)
       [[ "$sid" =~ $RX_SID ]] || exit 0
       [[ "$model" =~ $RX_MODEL ]] || model=""
       pane=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "$TMUX_PANE" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || exit 0
       [[ "$pane" =~ $RX_PANE ]] || exit 0
       name=${pane%%:*}
       [[ "$name" =~ $RX_NAME ]] && [ "$name" != "$LEAD" ] && [ "$name" != spire ] || exit 0
-      cwd=$(pwd -P); [[ "$cwd" =~ $RX_CWD ]] && [[ "$cwd" != *..* ]] || exit 0
       if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then
         read_record "$name" || exit 0                          # a bad record is left for a person, never overwritten
         [ "$R_host" = "$HOST" ] || exit 0                      # another host's lane of the same name: not ours to touch
-        # A lane started in a directory reached through a symlink: Claude Code keys the session's transcript on the
-        # path it was STARTED with, and the relaunch resumes only from that path. The physical path read here names
-        # the same directory, so the recorded one is kept (found at the first install, 2026-12-05: the plan lane).
-        if [ "$R_cwd" != "$cwd" ] && [ "$(cd -- "$R_cwd" 2>/dev/null && pwd -P)" = "$cwd" ]; then cwd=$R_cwd; fi
       else
         listed "$name" || exit 0                               # nobody registered this session: nothing is written
         R_name=$name; R_host=$HOST; R_parked=no; R_model=""
       fi
-      R_pane=$pane; R_cwd=$cwd; R_sid=$sid; [ -z "$model" ] || R_model=$model
+      # The directory is the one THIS session's transcript is keyed on, read from the transcript: the record must
+      # hold a (directory, session id) pair the relaunch can resume. Never this process's own directory (a session
+      # resumed from elsewhere keeps its transcript where it was made, and a path through a symlink is spelled as
+      # the session was started), never the old record's.
+      session_dir "$sid" "$pcwd" "$ptp" "$psrc" || { hooklog "$name" "session ${sid%%-*}: $SD_WHY: the record is left as it was"; exit 0; }
+      R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid; [ -z "$model" ] || R_model=$model
       write_record; exit 0
     fi
     name="${1:-}"; [[ "$name" =~ $RX_NAME ]] || fail "record needs a plain lane name" 22; shift
