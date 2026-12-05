@@ -117,13 +117,19 @@ record_lock() {
 #     yet when this hook runs (measured, same day). Then Claude Code's own statement is taken: the payload cwd,
 #     and only when the payload transcript_path is exactly <projects>/<the key derived from that cwd>/<sid>.jsonl.
 #   - anything else (two transcripts with that id, an unreadable one, a resume with none): nothing.
+# The trust boundary. The payload on stdin is Claude Code's own, as for every SessionStart hook. An actor running as
+# this user who forges it can already resume any of the user's sessions without this hook; nothing here defends
+# against that. The transcript_path equality guards against a STALE or inconsistent payload (a path that is not
+# where that cwd is keyed), it is not authentication.
 session_dir() {
   local -a f=(); local x key
   SD_CWD=""; SD_WHY=""
   for x in "$PROJECTS"/*/"$1.jsonl"; do [ -e "$x" ] || [ -L "$x" ] || continue; f+=("$x"); done
   case "${#f[@]}" in
-    1) [ -f "${f[0]}" ] && [ ! -L "${f[0]}" ] && [ ! -L "${f[0]%/*}" ] || { SD_WHY="its transcript is not a plain file in a plain directory"; return 1; }
-       SD_CWD=$(timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "${f[0]}" 2>/dev/null) || { SD_WHY="its transcript names no starting directory"; return 1; } ;;
+    1) [ ! -L "${f[0]%/*}" ] || { SD_WHY="its transcript's project dir is a symlink"; return 1; }
+       # the reader gets the exact path enumerated above and opens it ONCE, without following a symlink, and checks
+       # what it opened (a regular file of this user): nothing checked here about the name is relied on there
+       SD_CWD=$(timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "${f[0]}" 2>/dev/null) || { SD_WHY="its transcript cannot be read as this user's plain file, or names no starting directory"; return 1; } ;;
     0) [ "$4" = startup ] || { SD_WHY="no transcript of it on this host, and it is not a new session"; return 1; }
        key=$(printf '%s' "$2" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
        [ -n "$2" ] && [ "$3" = "$PROJECTS/$key/$1.jsonl" ] || { SD_WHY="a new session whose payload does not say where it will be keyed"; return 1; }

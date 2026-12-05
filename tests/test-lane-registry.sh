@@ -129,10 +129,10 @@ hook() {  # hook <display answer> <stdin> [cwd]   (in tmux pane %7)
   printf '%s' "$1" > "$T/st/display"; ( cd "${3:-$T/work/a}" && printf '%s' "$2" | "${E[@]}" TMUX=x TMUX_PANE=%7 bash "$REG" record --hook > "$T/out" 2> "$T/err" ); echo $? > "$T/rc"
 }
 J="{\"session_id\":\"$SID5\",\"model\":\"opus-x\",\"cwd\":\"/elsewhere\",\"source\":\"resume\"}"     # SID5 was made in work/a; the payload's cwd is NOT what is recorded
-fresh; reg record money --cwd "$T/work/b" --sid "$SID1"
-hook money:1.2 "$J"; reg get money
+fresh; reg record money --cwd "$T/work/b" --sid "$SID1"       # seeded: SID1 in work/b. The hook runs in a THIRD place ($T/work); SID5 was made in work/a
+hook money:1.2 "$J" "$T/work"; reg get money
 [ "$(cat "$T/rc")" = 0 ] && grep -qx "sid=$SID5" "$T/out" && grep -qx "pane=money:1.2" "$T/out" && grep -qx "cwd=$T/work/a" "$T/out" && grep -qx "model=opus-x" "$T/out" && grep -qx "parked=no" "$T/out" \
-  && ok "hook: a registered lane's record (seeded with another session id and directory) gets the new session id, pane and model, and the directory THAT session's transcript is keyed on" || bad "hook refresh: $(cat "$T/out")"
+  && ok "hook: a registered lane's record (seeded with SID1 in work/b, the hook itself running in a third directory) gets the new session id, pane and model, and the directory THAT session's transcript is keyed on: not the hook's own, not the old one" || bad "hook refresh: $(cat "$T/out")"
 [ ! -s "$T/err" ] && ok "hook: silent" || bad "hook printed: $(cat "$T/err")"
 #    PR 341: the directory is the transcript's, never the hook's own and never the old record's
 hook money:1.2 "$J" "$T/work/b"; reg get money; grep -qx "cwd=$T/work/a" "$T/out" && ok "hook fired from ANOTHER directory (a session resumed elsewhere): the record still gets the directory the session was made in" || bad "hook from elsewhere: $(cat "$T/out")"
@@ -147,21 +147,30 @@ grep -qx "cwd=$T/work/a" "$T/lanes/money.lane" && grep -qx "sid=$SID5" "$T/lanes
 rm -f "$T/lanes/.relaunch.lock" "$T/work/link-a"
 #    no transcript yet: only a NEW session, and only on Claude Code's own word of where it will be keyed
 before=$(cat "$T/lanes/money.lane"); : > "$T/hook.log"
+one() { [ "$(cat "$T/lanes/money.lane")" = "$before" ] && [ "$(wc -l < "$T/hook.log")" = 1 ] && grep -q "$1" "$T/hook.log"; }     # nothing written, exactly ONE log line, the reason
 J8() { printf '{"session_id":"%s","cwd":"%s","transcript_path":"%s","source":"%s"}' "$SID8" "$1" "$2" "$3"; }
 hook money:1.2 "$(J8 "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" resume)"
-[ "$(cat "$T/lanes/money.lane")" = "$before" ] && [ "$(wc -l < "$T/hook.log")" = 1 ] && grep -q " hook money: session 88888888: no transcript of it on this host, and it is not a new session: the record is left as it was$" "$T/hook.log" \
+one " hook money: session 88888888: no transcript of it on this host, and it is not a new session: the record is left as it was$" \
   && ok "a resumed session with no transcript on this host: nothing written, ONE log line" || bad "resume without transcript: $(cat "$T/hook.log") / $(cat "$T/lanes/money.lane")"
-n=0; for tp in "$T/projects/-elsewhere/$SID8.jsonl" "$T/projects/$(proj "$T/work/b")/other.jsonl" "/x/$(proj "$T/work/b")/$SID8.jsonl" ""; do hook money:1.2 "$(J8 "$T/work/b" "$tp" startup)"; [ "$(cat "$T/lanes/money.lane")" = "$before" ] && n=$((n + 1)); done
-hook money:1.2 "$(J8 "" "$T/projects/-/$SID8.jsonl" startup)"; [ "$(cat "$T/lanes/money.lane")" = "$before" ] && n=$((n + 1))
-[ "$n" = 5 ] && [ "$(wc -l < "$T/hook.log")" = 6 ] && ok "a new session whose payload does not place its transcript under the key of its own cwd (another key, another name, another projects dir, no path, no cwd): nothing written, a log line each" || bad "startup payload forms: $n of 5, log $(wc -l < "$T/hook.log")"
+n=0; for tp in "$T/projects/-elsewhere/$SID8.jsonl" "$T/projects/$(proj "$T/work/b")/other.jsonl" "/x/$(proj "$T/work/b")/$SID8.jsonl" ""; do : > "$T/hook.log"; hook money:1.2 "$(J8 "$T/work/b" "$tp" startup)"; one "a new session whose payload does not say where it will be keyed: the record is left as it was$" && n=$((n + 1)); done
+: > "$T/hook.log"; hook money:1.2 "$(J8 "" "$T/projects/-/$SID8.jsonl" startup)"; one "a new session whose payload does not say where it will be keyed" && n=$((n + 1)); : > "$T/hook.log"
+[ "$n" = 5 ] && ok "a new session whose payload does not place its transcript under the key of its own cwd (another key, another name, another projects dir, no path, no cwd): nothing written, exactly one log line each" || bad "startup payload forms: $n of 5"
 hook money:1.2 "$(J8 "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" startup)"; reg get money
-grep -qx "cwd=$T/work/b" "$T/out" && grep -qx "sid=$SID8" "$T/out" && [ "$(wc -l < "$T/hook.log")" = 6 ] && ok "a NEW session (no transcript yet, source startup, the payload's path is the key of the payload's cwd): recorded with that directory and its session id" || bad "new session: $(cat "$T/out")"
+grep -qx "cwd=$T/work/b" "$T/out" && grep -qx "sid=$SID8" "$T/out" && [ ! -s "$T/hook.log" ] && ok "a NEW session (no transcript yet, source startup, the payload's path is the key of the payload's cwd): recorded with that directory and its session id" || bad "new session: $(cat "$T/out")"
 before=$(cat "$T/lanes/money.lane"); : > "$T/hook.log"; cp "$T/projects/$(proj "$T/work/a")/$SID5.jsonl" "$T/projects/-elsewhere/$SID5.jsonl"; hook money:1.2 "$J"
-[ "$(cat "$T/lanes/money.lane")" = "$before" ] && grep -q "2 transcripts carry its id" "$T/hook.log" && ok "two transcripts with one session id: no guess, nothing written, said" || bad "two transcripts: $(cat "$T/hook.log")"
+one "session 55555555: 2 transcripts carry its id: the record is left as it was$" && ok "two transcripts with one session id: no guess, nothing written, said" || bad "two transcripts: $(cat "$T/hook.log")"
 rm -f "$T/projects/-elsewhere/$SID5.jsonl"; printf '{"type":"mode"}\n' > "$T/projects/$(proj "$T/work/b")/$SID6.jsonl"; : > "$T/hook.log"
-hook money:1.2 "{\"session_id\":\"$SID6\",\"source\":\"resume\"}"; [ "$(cat "$T/lanes/money.lane")" = "$before" ] && grep -q "its transcript names no starting directory" "$T/hook.log" && ok "a transcript that names no starting directory: nothing written, said" || bad "unreadable transcript: $(cat "$T/hook.log")"
+J6="{\"session_id\":\"$SID6\",\"source\":\"resume\"}"; K6="$T/projects/$(proj "$T/work/b")/$SID6.jsonl"; n=0
+hook money:1.2 "$J6"; one "names no starting directory: the record is left as it was$" && n=$((n + 1))                                   # a transcript without a cwd
+rm -f "$K6"; mkdir "$K6"; : > "$T/hook.log"; hook money:1.2 "$J6"; one "cannot be read as this user's plain file" && n=$((n + 1)); rmdir "$K6"      # a DIRECTORY at the transcript's name
+trx "$T/work/b" > "$K6"; chmod 000 "$K6"; : > "$T/hook.log"; hook money:1.2 "$J6"; one "cannot be read as this user's plain file" && n=$((n + 1)); chmod 600 "$K6"   # mode 000
+rm -f "$K6"; mkfifo "$K6"; : > "$T/hook.log"; t0=$(date +%s); hook money:1.2 "$J6"; one "cannot be read as this user's plain file" && [ $(( $(date +%s) - t0 )) -le 3 ] && n=$((n + 1)); rm -f "$K6"   # a FIFO: no hang
+mkdir -p "$T/outside"; trx "$T/work/b" > "$T/outside/$SID6.jsonl"; mv "$T/projects/$(proj "$T/work/b")" "$T/projects/keep-b"; ln -s "$T/outside" "$T/projects/$(proj "$T/work/b")"; : > "$T/hook.log"
+hook money:1.2 "$J6"; one "session 66666666: its transcript's project dir is a symlink: the record is left as it was$" && n=$((n + 1))                # the project dir itself is a symlink to somewhere else
+rm -f "$T/projects/$(proj "$T/work/b")"; mv "$T/projects/keep-b" "$T/projects/$(proj "$T/work/b")"; rm -rf "$T/outside"
+[ "$n" = 5 ] && ok "a transcript that names no starting directory, a directory at its name, a file of mode 000, a FIFO (no hang) and a project dir that is a symlink: nothing written, exactly ONE log line each with its reason" || bad "unreadable transcripts: $n of 5: $(cat "$T/hook.log")"
 ln -s "$T/projects/$(proj "$T/work/a")/$SID5.jsonl" "$T/projects/-elsewhere/$SID7.jsonl"; rm -f "$T/projects/$(proj "$T/work/link-a")/$SID7.jsonl"; : > "$T/hook.log"
-hook money:1.2 "$J7"; [ "$(cat "$T/lanes/money.lane")" = "$before" ] && grep -q "not a plain file" "$T/hook.log" && ok "a transcript that is a symlink is not read: nothing written, said" || bad "symlinked transcript in the hook: $(cat "$T/hook.log")"
+hook money:1.2 "$J7"; one "session 77777777: its transcript cannot be read as this user's plain file" && ok "a transcript that is a symlink (to a real transcript) is never followed by the reader: nothing written, one line" || bad "symlinked transcript in the hook: $(cat "$T/hook.log")"
 rm -f "$T/projects/-elsewhere/$SID7.jsonl"; trx "$T/work/b" > "$T/projects/$(proj "$T/work/b")/$SID6.jsonl"; reg record money --cwd "$T/work/b" --sid "$SID1"
 hook stranger:0.0 "$J"; [ "$(lsl "$T/lanes")" = money.lane ] && ok "hook: a session nobody registered is never written down" || bad "hook wrote: $(lsl "$T/lanes")"
 echo '{"laneRegistry":{"lanes":["listed-lane"]}}' > "$T/cfg.json"; hook listed-lane:0.0 "$J"; reg get listed-lane
@@ -443,7 +452,7 @@ grep -qx "sid=" "$T/out" && grep -qx "pane=" "$T/out" && grep -qx "model=" "$T/o
 ( exec 7>> "$T/lanes/.record.lock"; flock 7; "${E[@]}" bash "$REG" record keep --parked yes > /dev/null 2> "$T/err" & p=$!; sleep 0.5; kill -0 "$p" 2>/dev/null && echo waiting > "$T/rc"; flock -u 7; wait "$p"; echo "$?" >> "$T/rc" )
 [ "$(tr '\n' ' ' < "$T/rc")" = "waiting 0 " ] && grep -qx "parked=yes" "$T/lanes/keep.lane" && ok "two writers of the registry take turns: a record waits for the other writer's lock, then writes" || bad "record lock: $(cat "$T/rc")"
 #    round 3 (1) (2): the transcript reader is bounded and strict
-python3 -I - "$ROOT/scripts/lib/transcript_cwd.py" "$T" <<'PY' && ok "transcript_cwd.py: a line over the limit is refused before it is parsed (with and without a newline, also when it is valid JSON with the right cwd); a present cwd that is null, a number, a list or relative refuses; a line without the key is passed over" || bad "transcript_cwd bounds"
+python3 -I - "$ROOT/scripts/lib/transcript_cwd.py" "$T" <<'PY' && ok "transcript_cwd.py: a line over the limit is refused before it is parsed (with and without a newline, also when it is valid JSON with the right cwd); a present cwd that is null, a number, a list or relative refuses; a line without the key is passed over; ONE open with O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC: a symlink is never followed, a directory and a FIFO are refused without blocking, a file fstat shows as another user's is refused" || bad "transcript_cwd bounds"
 import importlib.util, json, os, sys
 sp = importlib.util.spec_from_file_location("tc", sys.argv[1]); tc = importlib.util.module_from_spec(sp); sp.loader.exec_module(tc)
 T = sys.argv[2]; f = os.path.join(T, "tc.jsonl")
@@ -461,17 +470,35 @@ assert w(b"x" * 63 + b"\n" + good) == "/x/y"                                    
 calls = []
 class F:
     def __init__(s): s.lines = [b"x" * 65]
-    def __enter__(s): return s
-    def __exit__(s, *a): return False
     def readline(s, n): calls.append(n); return s.lines.pop(0)[:n] if s.lines else b""
     def __iter__(s): raise AssertionError("the file is iterated: a line would be read without a bound")
     def read(s, *a): raise AssertionError("read() without a bound")
-orig = open
-tc.open = lambda *a, **k: F()
+assert tc.scan(F()) is None and calls == [65], calls                                # asked for the limit plus one byte, no more
+# one descriptor, opened without following a symlink and without blocking; what was OPENED is what is checked
+tc.MAX_LINE = 16 << 20
+import stat as st_
+def raises(p):
+    try: tc.first_cwd(p)
+    except OSError: return True
+    return False
+open(f, "wb").write(good); ln = os.path.join(T, "tc-link.jsonl")
+if os.path.lexists(ln): os.unlink(ln)
+os.symlink(f, ln); assert raises(ln); os.unlink(ln)                                 # a symlink to a perfectly good transcript: never followed
+d = os.path.join(T, "tc-dir.jsonl"); os.mkdir(d); assert tc.first_cwd(d) is None or raises(d); os.rmdir(d)
+ff = os.path.join(T, "tc-fifo.jsonl"); os.mkfifo(ff); assert tc.first_cwd(ff) is None; os.unlink(ff)     # no writer: the open does not block, and a FIFO is not a transcript
+flags = []
+real_open, real_fstat = os.open, os.fstat
+tc.os.open = lambda p, fl, *a: (flags.append(fl), real_open(p, fl, *a))[1]
 try:
-    assert tc.first_cwd("whatever") is None and calls == [65], calls                # asked for the limit plus one byte, no more
+    assert tc.first_cwd(f) == "/x/y"
+    want = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    assert flags == [want], (flags, want)                                            # ONE open, with exactly these flags
+    class S:                                                                         # the same file, but fstat says another user's
+        def __init__(s, r): s.st_mode, s.st_uid = r.st_mode, r.st_uid + 1
+    tc.os.fstat = lambda fd: S(real_fstat(fd))
+    assert tc.first_cwd(f) is None
 finally:
-    del tc.open
+    tc.os.open, tc.os.fstat = real_open, real_fstat
 PY
 head -c $((16 * 1024 * 1024 + 1)) /dev/zero | LC_ALL=C tr '\0' x > "$T/huge.jsonl"; printf '\n{"cwd":"/x/y"}\n' >> "$T/huge.jsonl"
 python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "$T/huge.jsonl" > "$T/out" 2>&1; [ "$?" = 1 ] && [ ! -s "$T/out" ] && ok "the shipped limit, for real: a 16 MiB + 1 line with no newline in it refuses the transcript, silently" || bad "huge line: $(head -c 100 "$T/out")"
