@@ -26,7 +26,7 @@ copy; suites || { echo "control: the suites are RED on the unmutated copy"; exit
 echo "control: the three suites are green on the unmutated copy"
 m "no pause before Enter"                        'sleep "$PAUSE"   ' ':   '
 m "the pause is 0.3 s"                           'PAUSE="${POKE_PAUSE:-2}"' 'PAUSE="${POKE_PAUSE:-0.3}"'
-m "Enter goes in the text's command"             'tmux_s send-keys -t "$pane" -l "$msg" ||' 'tmux_s send-keys -t "$pane" -l "$msg" \; send-keys -t "$pane" Enter ||'
+m "Enter goes in the text's command"             'tmux_s send-keys -t "$pane" -l -- "$msg" ||' 'tmux_s send-keys -t "$pane" -l -- "$msg" \; send-keys -t "$pane" Enter ||'
 m "the box is not read before typing"            'if [ "$st" = none ]; then' 'if false; then'
 m "typed text in the box is not cleared"         'if [ "$st" = typed ]; then' 'if false; then'
 m "the cleared text is not printed"              'held typed text, cleared first: $(typed_on_input | head -c 300)' 'held typed text, cleared first'
@@ -53,9 +53,12 @@ m "remote: this host's own lane goes over ssh"   ' && [ "$rh" != "$HOST" ]; then
 m "remote: any host name is taken"               'if [[ "$rh" =~ ^[a-z0-9][a-z0-9.-]*$ ]] &&' 'if [ -n "$rh" ] &&'
 m "remote: the first of several panes is taken"  'if [ "${#rp[@]}" = 1 ] &&' 'if [ "${#rp[@]}" -ge 1 ] &&'
 m "remote: the pane id is not checked"           'if [ "${#rp[@]}" = 1 ] && [[ "${rp[0]}" =~ ^%[0-9]+$ ]]; then' 'if [ "${#rp[@]}" = 1 ]; then'
-m "remote: the session name is a prefix match"   "printf '%q' \"=\$agent:\"" "printf '%q' \"\$agent:\""
+m "remote: the session name is a prefix match"   'shq "=$agent:"' 'shq "$agent:"'
 m "remote: the presence name is a prefix match"  '$1 == n { print $2; exit }' 'index($1, n) == 1 { print $2; exit }'
-m "remote: the command is not quoted for ssh"    'rssh "$remote" "tmux $(printf '"'"'%q '"'"' "$@")"' 'rssh "$remote" "tmux $*"'
+m "remote: the command is not quoted for ssh"    'for a in "$@"; do line+=$(shq "$a")" "; done' 'for a in "$@"; do line+="$a "; done'
+m "remote: the words are quoted with bash's %q"  'for a in "$@"; do line+=$(shq "$a")" "; done' 'for a in "$@"; do line+=$(printf "%q" "$a")" "; done'
+m "a control character is typed"                 'one plain line only, nothing typed" >&2; exit 22 ;; esac' 'one plain line only, nothing typed" >&2 ;; esac'
+m "the text can be read as an option"            'tmux_s send-keys -t "$pane" -l -- "$msg" ||' 'tmux_s send-keys -t "$pane" -l "$msg" ||'
 m "remote: the presence is asked although a local pane was found" 'if [ -z "$pane" ] && [[ "$agent" =~' 'if [[ "$agent" =~'
 m "remote: the success line does not name the host" 'disp="${remote:+${remote}:}${socket' 'disp="${socket'
 P=scripts/lib/pane_plain.py

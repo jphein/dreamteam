@@ -69,6 +69,9 @@ agent="${1:?usage: poke.sh [--dry-run] <agent-name> <message...>}"; shift
 agent="${agent#@}"                                   # tolerate `@name`
 msg="$*"
 [ -n "$msg" ] || { echo "poke: empty message" >&2; exit 22; }
+# one line of text: a control character (a newline, a tab, ESC) is a key to the pane, not text, and has no safe
+# spelling for a remote shell either
+case "$msg" in *[[:cntrl:]]*) echo "poke: the message holds a control character (a line break, a tab, an escape): one plain line only, nothing typed" >&2; exit 22 ;; esac
 
 # ── resolve the pane FRESH (#35) ─────────────────────────────────────────────
 socket=""; pane=""
@@ -99,6 +102,9 @@ if [ -z "$pane" ] && [ ! -f "$PANE_PEEK" ]; then
 fi
 # ── a lane on ANOTHER host: the bridge's presence answer names the host; tmux runs there over ssh ──────────
 remote=""
+# one word for the REMOTE shell, whatever shell that is: POSIX single quotes, a quote inside spelled '\'' (bash's
+# printf %q may answer in $'…' form, which sh and dash do not read: a quoting difference is an injection)
+shq() { local w=${1//\'/\'\\\'\'}; printf "'%s' " "$w"; }
 rssh() { if [ -n "${POKE_SSH:-}" ]; then $POKE_SSH "$@"; else ssh -o BatchMode=yes -o ConnectTimeout=8 "$@"; fi; }
 if [ -z "$pane" ] && [[ "$agent" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   raven="${POKE_RAVEN:-}"
@@ -106,7 +112,7 @@ if [ -z "$pane" ] && [[ "$agent" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   rh="$($raven presence 2>/dev/null | awk -v n="$agent" '$1 == n { print $2; exit }')" || rh=""
   if [[ "$rh" =~ ^[a-z0-9][a-z0-9.-]*$ ]] && [ "$rh" != "$HOST" ]; then
     # the lane's pane: the ONE pane of the tmux session of its exact name (two panes = not guessed)
-    mapfile -t rp < <(rssh "$rh" "tmux list-panes -t $(printf '%q' "=$agent:") -F '#{pane_id}'" 2>/dev/null)
+    mapfile -t rp < <(rssh "$rh" "tmux list-panes -t $(shq "=$agent:")-F '#{pane_id}'" 2>/dev/null)
     if [ "${#rp[@]}" = 1 ] && [[ "${rp[0]}" =~ ^%[0-9]+$ ]]; then remote="$rh"; pane="${rp[0]}"
     else echo "poke: @${agent} is on ${rh} by the bridge's presence, but its tmux session there has ${#rp[@]} panes (exactly one is needed): not typed" >&2; exit 3; fi
   fi
@@ -115,7 +121,7 @@ fi
 
 # tmux addressed at the resolved socket (empty ⇒ default server), or on the lane's host over ssh.
 tmux_s() {
-  if [ -n "$remote" ]; then rssh "$remote" "tmux $(printf '%q ' "$@")"
+  if [ -n "$remote" ]; then local a line="tmux "; for a in "$@"; do line+=$(shq "$a")" "; done; rssh "$remote" "$line"
   elif [ -n "$socket" ]; then tmux -S "$socket" "$@"; else tmux "$@"; fi
 }
 disp="${remote:+${remote}:}${socket:+$(basename "$socket")@}${pane}"
@@ -167,7 +173,7 @@ if [ "$st" = typed ]; then
   echo "poke: the box of @${agent} at ${disp} held typed text, cleared first: $(typed_on_input | head -c 300)" >&2
   tmux_s send-keys -t "$pane" C-u || { echo "poke: tmux could not clear the box of @${agent} at ${disp}: nothing typed" >&2; exit 3; }
 fi
-tmux_s send-keys -t "$pane" -l "$msg" || { echo "poke: tmux could not type into @${agent} at ${disp}: nothing sent (part of the text may be in the box; pane-peek ${agent})" >&2; exit 3; }
+tmux_s send-keys -t "$pane" -l -- "$msg" || { echo "poke: tmux could not type into @${agent} at ${disp}: nothing sent (part of the text may be in the box; pane-peek ${agent})" >&2; exit 3; }
 sleep "$PAUSE"                                        # the pause: text and Enter in one burst are a paste, Enter a newline
 ok=0; last=typed
 for _ in $(seq 1 "$RETRIES"); do

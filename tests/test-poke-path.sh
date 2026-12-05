@@ -2,8 +2,8 @@
 # dreamteam tests — poke.sh as THE ONE TYPING PATH (issue 339): the pause between the text and Enter, Enter as
 # its own tmux command, the polled read-back, the box read before typing, and a lane on another host.
 # Hermetic: a stub tmux that MODELS the measured behaviour of Claude Code's input box, a stub `sleep` that is the
-# clock (it logs the seconds asked for and returns at once), a stub ssh that hands ONE joined string to a real
-# shell (as ssh does), a stub raven that prints a presence table, a stub pane-peek.
+# clock (it logs the seconds asked for and returns at once), a stub ssh that hands ONE joined string to a POSIX
+# shell, never assumed to be bash (as ssh does to the far login shell), a stub raven that prints a presence table, a stub pane-peek.
 #   the model: text typed and Enter in ONE tmux command is a paste, Enter a newline: the text stays typed.
 #   Enter submits only when the entry before it in the log is a pause of at least `need` seconds (default 2).
 #   After a submit the box still SHOWS the text for `late` more captures (measured: a long line is still there 3 s
@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     send-keys|capture-pane|list-panes) [ -n "$sub" ] || sub="$1" ;;
     -t) t="$2"; shift ;;
-    -l) lit="$2"; haslit=1; shift ;;
+    -l) shift; [ "$1" = -- ] && shift || echo "NODASHDASH" >> "$S/keys.log"; lit="$1"; haslit=1 ;;   # the text follows "-l --"
     Enter) enter=1 ;;
     C-u) cu=1 ;;
   esac
@@ -82,7 +82,7 @@ cat > "$TMP/bin/ssh-stub" <<'EOF'
 #!/bin/bash
 host="$1"; shift
 echo "SSH $host" >> "$PPT_STATE/ssh.log"
-PPT_VIA="$host" bash -c "$*"
+PPT_VIA="$host" sh -c "$*"          # a POSIX shell on the far side (sh), never assumed to be bash
 EOF
 cat > "$TMP/bin/raven-stub" <<'EOF'
 #!/bin/bash
@@ -183,6 +183,17 @@ grep -q '^TMUX via hostb: list-panes -t =lane-far: ' "$S/calls.log" && ok "the p
 far; EVIL='it'"'"'s "quoted"; touch '"$S"'/INJECTED $(touch '"$S"'/INJECTED2) `id` | & * ~ \ end'
 out=$(run lane-far "$EVIL" 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$S/lit.bytes")" = "$EVIL" ] && [ ! -e "$S/INJECTED" ] && [ ! -e "$S/INJECTED2" ] && ok "a message full of shell characters arrives over ssh byte for byte and runs nothing" || bad "quoting: rc=$rc typed=[$(cat "$S/lit.bytes" 2>/dev/null)] $(ls "$S" | tr '\n' ' ')"
+far; UNI='naïve — ❯ café'
+out=$(LC_ALL=C run lane-far "$UNI" 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$S/lit.bytes")" = "$UNI" ] && ok "text that is not ASCII, from a C locale, through a remote sh: byte for byte (no \$'…' spelling reaches the far shell)" || bad "non-ASCII: rc=$rc typed=[$(cat "$S/lit.bytes" 2>/dev/null)]"
+far; DASH='-t %99 not an option'
+out=$(run lane-far "$DASH" 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$S/lit.bytes")" = "$DASH" ] && ! grep -q NODASHDASH "$S/keys.log" && ok "a message that starts with a dash is text: the options end (--) before it" || bad "dash: rc=$rc typed=[$(cat "$S/lit.bytes" 2>/dev/null)] $(keys)"
+for bad_ in $'two\nlines' $'a\ttab' $'an\033[2mescape' $'cr\rhere'; do
+  far; out=$(run lane-far "$bad_" 2>&1); rc=$?; [ "$rc" = 22 ] && [ ! -s "$S/keys.log" ] && [ ! -s "$S/ssh.log" ] || { bad "control character accepted: rc=$rc $(printf '%q' "$bad_")"; continue; }
+  reset; out=$(run lane-x "$bad_" 2>&1); rc=$?; [ "$rc" = 22 ] && [ ! -s "$S/keys.log" ] || { bad "control character accepted locally: rc=$rc"; continue; }
+  ok "a message with a control character ($(printf '%q' "$bad_")) is refused before any call, here and for a remote lane: exit 22"
+done
 far; printf '%%7\n%%8\n' > "$S/panes"
 out=$(run lane-far "$MSG" 2>&1); rc=$?
 [ "$rc" = 3 ] && [ "$(n LIT)" = 0 ] && grep -q 'exactly one is needed' <<<"$out" && ok "two panes in the lane's session there: exit 3, nothing typed (a pane is never guessed)" || bad "two panes: rc=$rc $out"
