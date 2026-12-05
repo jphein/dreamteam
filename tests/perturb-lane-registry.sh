@@ -22,7 +22,7 @@ P
 }
 copy; timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1 || { echo "control: the suite is RED on the unmutated copy"; exit 2; }
 echo "control: the suite is green on the unmutated copy"
-G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh
+G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py
 # the registry
 m "an unknown key is accepted"                   $G '      *)       echo "lane-registry: $f: unknown key '"'"'$k'"'"': refused" >&2; return 1 ;;' '      *)       : ;;'
 m "a doubled key is accepted"                    $G '    case "$seen" in *" $k "*) echo "lane-registry: $f holds $k twice: refused" >&2; return 1 ;; esac' ':'
@@ -120,7 +120,6 @@ m "sid: a foreign session is resumed"            $L '    *) echo "lane $name: sk
 m "sid: a symlinked project dir counts"          $LB '  if [ ! -f "$t" ] || [ -L "$t" ] || [ -L "$PROJECTS/$proj" ]; then' '  if [ ! -f "$t" ] || [ -L "$t" ]; then'
 m "sid: only slashes become dashes"              $LB "LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')" "LC_ALL=C sed 's/\//-/g')"
 # round 2 of the review
-TC=scripts/lib/transcript_cwd.py
 m "A: the transcript's own cwd is not compared"  $LB '  [ "$got" = "$1" ] || return 2' '  :'
 m "A: a transcript without a cwd is resumed"     $LB 'transcript_cwd.py" "$t" 2>/dev/null) || return 2' 'transcript_cwd.py" "$t" 2>/dev/null) || return 0'
 m "A: a cwd that is not a path is skipped over"  $TC '            return None                                   # a first cwd that is not a plain path' '            continue                                   # a first cwd that is not a plain path'
