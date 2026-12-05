@@ -12,28 +12,41 @@ registry in its place. So EVERY component must be
   - a real directory, never a symlink (the path is taken as written: nothing is resolved);
   - owned by this user or by root;
   - writable by its owner only, with two exceptions: a sticky directory (/tmp: others can add entries, but cannot
-    rename or remove ours), and group write when the group is the owner's PRIVATE group (the group that is the
-    user's primary group, has no other member and is no other account's primary group: write access for that group
-    is write access for the same one person; home directories on the fleet are made 775 this way).
+    rename or remove ours), and group write when the group is PROVEN, at this run, to be the owner's private group:
+    `getent group <gid>` answers ONE line `<name>:<x>:<gid>:<members>` whose name is the user's own name, whose gid
+    is that gid and the user's primary gid, and whose member list is empty or exactly the user (the owner of a
+    primary group is not listed among its members), and no other account has that primary group. A getent that
+    is missing, fails, hangs, or answers anything else means NOT private: refused. (Home directories on the fleet
+    are made 775 with such a group; write access for it is write access for the same one person.)
 Other-writable without sticky is never accepted.
 """
-import grp
 import os
 import pwd
 import stat
+import subprocess
 import sys
 
 
 def private_group(gid, uid):
-    """True when gid is uid's primary group and nobody else is in it."""
+    """True only when getent, asked now, shows gid as uid's own one-person group."""
     try:
         me = pwd.getpwuid(uid)
         if me.pw_gid != gid:
             return False
-        if any(m != me.pw_name for m in grp.getgrgid(gid).gr_mem):
+        r = subprocess.run(["getent", "group", str(gid)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=3)
+        if r.returncode != 0:
+            return False
+        lines = r.stdout.decode("utf-8", "strict").split("\n")
+        if len(lines) != 2 or lines[1] != "":
+            return False
+        f = lines[0].split(":")
+        if len(f) != 4 or f[0] != me.pw_name or f[2] != str(gid):
+            return False
+        if f[3] not in ("", me.pw_name):
             return False
         return not any(p.pw_gid == gid and p.pw_uid != uid for p in pwd.getpwall())
-    except (KeyError, OSError):
+    except Exception:
         return False
 
 

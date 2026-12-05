@@ -25,13 +25,17 @@
 # ce77238, bbec73a); if the text is still in the box after Enter, Enter is pressed once more, and what is true then
 # is what the line says. The box is read through scripts/lib/pane_plain.py (a faint suggestion is not typed text).
 #
-# What may be resumed. A session id in a record is a claim, not a permission: anyone who can write a record could
-# name another lane's session. Claude Code keeps a session's transcript at
+# What may be resumed, and what this is NOT. The registry is a convenience for ONE user id, never an authorization
+# boundary: every process of this user can run `claude --resume <any of its session ids>` by itself, so the
+# relaunch grants nothing the user id does not already have, and nothing here can keep one lane of this user from
+# another's session. What the check below does is keep a STALE or MISTAKEN record from starting the wrong session
+# in the wrong place. Claude Code keeps a session's transcript at
 #   <projects>/<the directory it runs in, every character that is not a letter or a digit turned into ->/<sid>.jsonl
-# so the relaunch resumes a session ONLY when its transcript is a plain file under the project dir derived from the
-# record's own cwd. A transcript found under any other project dir is "a stale or foreign record": skipped, named.
-# A record cannot point one lane's name at another directory's session. (Lanes that share this user id AND a
-# directory are not told apart by this; nothing here isolates same-uid lanes from each other.)
+# The relaunch resumes a session ONLY when its transcript is a plain file under the project dir derived from the
+# record's cwd AND the transcript's own first recorded cwd equals the record's cwd byte for byte (the dir name is
+# a lossy key: /x/a_b and /x/a-b share one). Anything else is "a stale or foreign record": skipped, named.
+# (`resumable` in scripts/lib/lane-launch-lib.sh, shared with scripts/lane-launch.sh, which is how a lane is
+# started and REGISTERED in the first place.)
 #
 # The pane. The new session's pane id (%N, from `new-session -P -F '#{pane_id}'`) is taken once and EVERY capture
 # and keystroke targets it: a window or pane that becomes active in that session meanwhile is never typed into, and
@@ -60,8 +64,8 @@ PANE_PLAIN="${DREAMTEAM_PANE_PLAIN:-$ROOT/scripts/lib/pane_plain.py}"
 READY_S="${LANE_RELAUNCH_READY_S:-90}"; PAUSE_S="${LANE_RELAUNCH_PAUSE_S:-2}"; STEP_S="${LANE_RELAUNCH_STEP_S:-1}"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 BRIEF="${LANE_RELAUNCH_BRIEF:-You were relaunched after a restart of $HOST ($(date '+%a %m-%d %H:%M')). Read your HANDOFF and your mail, then continue where you were.}"
-tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 fail() { echo "lane-relaunch: $1" >&2; exit "${2:-1}"; }
+. "$ROOT/scripts/lib/lane-launch-lib.sh" || fail "no lane-launch-lib.sh beside this script"     # tm, typed, ready, resumable, launch, brief
 
 DRY=0; ONLY=""
 while [ "$#" -gt 0 ]; do
@@ -82,47 +86,6 @@ LOCK="$DIR/.relaunch.lock"
 exec 9>> "$LOCK" || fail "the lock file could not be opened"
 flock -n 9 || fail "another relaunch run holds the lock" 75
 
-# the box as a person sees it: what is really typed on the input line (nothing when it is empty or only a suggestion)
-typed() {
-  local raw; raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
-  if [ -f "$PANE_PLAIN" ]; then printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --typed 2>/dev/null
-  else printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' | grep -E '^(│ )?❯ \S' | tail -n 1 | sed -E 's/^(│ )?❯ //'; fi
-}
-ready() {   # the prompt is on the screen
-  tm capture-pane -p -t "$1" 2>/dev/null | grep -qE '^(│ )?❯'
-}
-launch() {  # launch <name> <cwd> <sid> <model>: prints the new pane's id (%N)
-  local cmd="bash -lc '. $ENVF; claude --resume $3 --permission-mode bypassPermissions${4:+ --model \"$4\"}'"
-  local -a run=()
-  if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
-    run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
-  fi
-  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -P -F '#{pane_id}' -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
-  # 9>&-: a tmux SERVER started here lives on after this run and would otherwise keep the run's lock descriptor
-  # open for ever; every later run would then be refused as "another run holds the lock" (found on a real tmux)
-}
-brief() {   # brief <pane id>: 0 taken · 1 Claude never showed its prompt · 2 the line is still in the box
-            #                   · 3 no input box on the screen afterwards (an empty read there proves nothing)
-  local waited=0 left
-  until ready "$1"; do
-    [ "$waited" -lt "$READY_S" ] || return 1
-    sleep "$STEP_S"; waited=$((waited + 1))
-  done
-  tm send-keys -t "$1" C-u 2>/dev/null || return 1
-  tm send-keys -t "$1" -l "$BRIEF" 2>/dev/null || return 1
-  sleep "$PAUSE_S"                                      # the pause: without it the line does not submit
-  tm send-keys -t "$1" Enter 2>/dev/null || return 1
-  sleep "$STEP_S"
-  ready "$1" || return 3                                # no input box to read: "empty" would not mean "taken"
-  left=$(typed "$1") || return 2
-  [ -z "$left" ] && return 0
-  sleep "$PAUSE_S"; tm send-keys -t "$1" Enter 2>/dev/null; sleep "$STEP_S"
-  ready "$1" || return 3
-  left=$(typed "$1") || return 2
-  [ -z "$left" ]  && return 0
-  return 2
-}
-
 rc=0; n=0
 while IFS= read -r name; do
   [ -n "$name" ] || continue
@@ -137,12 +100,12 @@ while IFS= read -r name; do
   if tm has-session -t "=$name" 2>/dev/null; then echo "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi
   [ -n "$sid" ] || { echo "lane $name: skipped: no session id recorded"; rc=1; continue; }
   [ -d "$cwd" ] || { echo "lane $name: skipped: its directory $cwd is not there"; rc=1; continue; }
-  proj=$(printf '%s' "$cwd" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')       # the project dir name, the way Claude Code makes it
-  if [ ! -f "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then
-    if compgen -G "$PROJECTS/*/$sid.jsonl" >/dev/null 2>&1; then echo "lane $name: skipped: session ${sid%%-*} was not made in this lane's directory $cwd (a stale or foreign record)"
-    else echo "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)"; fi
-    rc=1; continue
-  fi
+  resumable "$cwd" "$sid"
+  case "$?" in
+    0) ;;
+    1) echo "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)"; rc=1; continue ;;
+    *) echo "lane $name: skipped: session ${sid%%-*} was not made in this lane's directory $cwd (a stale or foreign record)"; rc=1; continue ;;
+  esac
   if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model})"; continue; fi
   if ! pane=$(launch "$name" "$cwd" "$sid" "$model"); then echo "lane $name: tmux could not start its session"; rc=1; continue; fi
   [[ "$pane" =~ ^%[0-9]+$ ]] || { echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: tmux did not name the new pane"; rc=1; continue; }

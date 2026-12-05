@@ -11,7 +11,7 @@ T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/lane-live.XXXXXX") || exit 2
 trap 'tmux -L "$SOCK" kill-server 2>/dev/null; rm -rf -- "${T:?}"' EXIT
 SID=12345678-aaaa-bbbb-cccc-1234567890ab
 P="$T/projects/$(printf '%s' "$T/work" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')"       # where Claude Code keeps a session made in $T/work
-mkdir -p "$T/bin" "$T/work" "$P" "$T/home"; : > "$P/$SID.jsonl"
+mkdir -p "$T/bin" "$T/work" "$P" "$T/home"; printf '{"type":"user","cwd":"%s"}\n' "$T/work" > "$P/$SID.jsonl"
 OK=0; BAD=0
 want() { if [ "$2" = "$3" ]; then OK=$((OK + 1)); echo "ok   $1"; else BAD=$((BAD + 1)); echo "BAD  $1: got [$2], want [$3]"; fi; }
 cat > "$T/bin/claude" <<EOS
@@ -40,4 +40,16 @@ out=$("${E[@]}" bash "$R/scripts/lane-relaunch.sh"); want "second run exit code 
 want "second run line" "$out" "lane probe-lane: already running"
 want "lines after the second run" "$(wc -l < "$T/claude.lines")" 1
 want "sessions on the private server" "$(tmux -L "$SOCK" list-sessions 2>/dev/null | wc -l)" 1
+# lane-launch.sh on the same real server: a NEW session (no --sid), registered, briefed in the pane it names
+mkdir -p "$T/work2"
+pane=$("${E[@]}" bash "$R/scripts/lane-launch.sh" probe-two --cwd "$T/work2" --brief "second brief" 2> "$T/launch.err"); want "lane-launch exit code" "$?" 0
+want "lane-launch prints a pane id" "$([[ "$pane" =~ ^%[0-9]+$ ]] && echo yes)" yes
+sleep 1
+want "the new lane's argv (no --resume)" "$(cat "$T/claude.argv" 2>&1)" "--permission-mode bypassPermissions"
+want "the new lane's cwd" "$(cat "$T/claude.cwd" 2>&1)" "$T/work2"
+want "the line the second stand-in was given" "$(tail -n 1 "$T/claude.lines" 2>&1)" "second brief"
+want "the record's pane is where tmux says that pane is" "$("${E[@]}" bash "$R/scripts/lane-registry.sh" get probe-two | sed -n 's/^pane=//p')" "$(tmux -L "$SOCK" display -p -t "$pane" '#{session_name}:#{window_index}.#{pane_index}')"
+"${E[@]}" bash "$R/scripts/lane-registry.sh" alive probe-two; want "the launched lane is alive" "$?" 0
+"${E[@]}" bash "$R/scripts/lane-launch.sh" probe-two --cwd "$T/work2" > /dev/null 2>&1; want "a second launch of that name is refused" "$?" 1
+want "sessions on the private server after the launch" "$(tmux -L "$SOCK" list-sessions 2>/dev/null | wc -l)" 2
 echo "probe: $OK ok, $BAD bad"; [ "$BAD" = 0 ]

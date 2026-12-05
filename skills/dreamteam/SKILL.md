@@ -729,6 +729,23 @@ finally breaks the check, long after the merge that caused it.
 This covers merge-wave traffic only. The lane's single completion report still
 ends with Changed / Checked / Evidence / Not verified (§ Fleet lessons 1).
 
+## Starting a lane: `scripts/lane-launch.sh`, never tmux by hand (lead only, 2026-12-04)
+
+A lane that was started by hand is written down nowhere, so a reboot loses it (2026-12-04: seven lanes gone, two and
+a half hours until the lead rebuilt them from memory, and the mail bridge showed them present throughout). From now
+on the lead starts every long-lived lane with ONE command, which starts it and registers it:
+
+```bash
+scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--model <m>] [--brief "one line"]
+```
+
+- It prints the new pane's id; what happened goes to stderr. It refuses a name whose tmux session already exists.
+- The record (`scripts/lane-registry.sh list`) is what `scripts/lane-relaunch.sh` brings back at boot. A lane you
+  retire: `lane-registry.sh forget <name>`. A lane you pause: `record <name> --parked yes`, or the parked-lanes file.
+- **Is a lane there?** `scripts/lane-registry.sh alive <name>` (a tmux session of that name WITH a Claude process in
+  it). A mailbox, a socket or a session name alone never answers that. It is an instrument, not a permission.
+- The registry is a convenience for one user id, never an authorization boundary.
+
 ## 🔴 REACHING JP: ALL THREE CHANNELS, EVERY AGENT (JP, 2026-09-06)
 
 > ### **SPEECH + SLACK + AN UNMISSABLE TEXT BLOCK. Not one of them. All three.**

@@ -28,7 +28,8 @@
 #   parked=  yes|no. A lane named in the parked-lanes file is parked whatever the record says
 #   updated= when the record was last written
 #
-# Who gets a record. REGISTRATION IS EXPLICIT: `record <name>` (the lead's launch does it), or the name stands in
+# Who gets a record. REGISTRATION IS EXPLICIT: `record <name>` (scripts/lane-launch.sh, the lead's way to start a
+# lane, does it), or the name stands in
 # `.laneRegistry.lanes` of the host's config. The hook only REFRESHES such a lane: a tmux session nobody registered
 # (one a person opened) is never written down, so the boot relaunch can never start something nobody asked for.
 # The lead is never a lane (`spire`, $DREAMTEAM_LEAD_SESSION). The session's name comes from tmux, asked about the
@@ -47,7 +48,9 @@
 # itself the name `claude`, and a process fact says nothing about which session it is or whether it answers.
 # Nothing may be allowed because `alive` said yes. What the relaunch may resume is decided by the record's
 # directory (lane-relaunch.sh: the session's transcript must live under THAT directory's project dir), never by
-# this verb. Lanes that share this user id are not isolated from each other by anything in this file.
+# this verb. The registry is a convenience for ONE user id, never an authorization boundary: every process of this
+# user can write a record and can resume any of the user's sessions without it. The checks here keep a stale,
+# damaged or foreign-host record from being acted on; they do not protect one lane of this user from another.
 # Exit: 0 ok · 1 not there / not alive / a failed write · 22 bad arguments. The hook form always exits 0.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"

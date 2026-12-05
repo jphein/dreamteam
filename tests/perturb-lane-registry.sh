@@ -7,8 +7,9 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lanes.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
 red=0; notred=0; na=0
-copy() { rm -rf "$T/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$R/systemd" "$R/docs" "$R/hooks" "$R/config.json" "$T/root/" || exit 2; }
-m() {   # m <label> <file under the root> <old> <new>
+copy() { rm -rf "$T/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$R/systemd" "$R/docs" "$R/hooks" "$R/skills" "$R/config.json" "$T/root/" || exit 2; }
+m() {   # m <label> <file under the root> <old> <new>      (ONLY=<regex> runs just the labels that match)
+  [ -z "${ONLY:-}" ] || [[ "$1" =~ $ONLY ]] || return 0
   copy
   OLD="$3" NEW="$4" python3 -I - "$T/root/$2" <<'P'
 import os, sys
@@ -21,7 +22,7 @@ P
 }
 copy; timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1 || { echo "control: the suite is RED on the unmutated copy"; exit 2; }
 echo "control: the suite is green on the unmutated copy"
-G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh
+G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh
 # the registry
 m "an unknown key is accepted"                   $G '      *)       echo "lane-registry: $f: unknown key '"'"'$k'"'"': refused" >&2; return 1 ;;' '      *)       : ;;'
 m "a doubled key is accepted"                    $G '    case "$seen" in *" $k "*) echo "lane-registry: $f holds $k twice: refused" >&2; return 1 ;; esac' ':'
@@ -58,21 +59,21 @@ m "relaunch: a parked lane is started"           $L '= yes ]; then echo "lane $n
 m "relaunch: a running lane is started again"    $L '  if bash "$REG" alive "$name"; then echo "lane $name: already running"; continue; fi' ':'
 m "relaunch: a session without Claude is typed into" $L '  if tm has-session -t "=$name" 2>/dev/null; then echo "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi' ':'
 m "relaunch: another host's lane is started" $L '  [ "$(val host)" = "$HOST" ] || continue' ':'
-m "relaunch: a stale session id is resumed"      $L '  if [ ! -f "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then' '  if false; then'
+m "relaunch: a stale session id is resumed"      $L '    1) echo "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)"; rc=1; continue ;;' '    1) ;;'
 m "relaunch: a missing directory is used"        $L '  [ -d "$cwd" ] || { echo "lane $name: skipped: its directory' '  true || { echo "lane $name: skipped: its directory'
 m "relaunch: a refused record is acted on"       $L 'rec=$(bash "$REG" get "$name" 2>/dev/null) || { n=$((n + 1)); echo "lane $name: record refused, skipped (lane-registry.sh get $name says why)"; rc=1; continue; }' 'rec=$(cat "$DIR/$name.lane" 2>/dev/null)'
-m "relaunch: no pause before Enter"              $L '  sleep "$PAUSE_S"                                      # the pause: without it the line does not submit' '  :'
-m "relaunch: the box is not read back"           $L '  left=$(typed "$1") || return 2
+m "relaunch: no pause before Enter"              $LB '  sleep "$PAUSE_S"                                      # the pause: without it the line does not submit' '  :'
+m "relaunch: the box is not read back"           $LB '  left=$(typed "$1") || return 2
   [ -z "$left" ] && return 0
   sleep "$PAUSE_S"' '  return 0
   sleep "$PAUSE_S"'
-m "relaunch: Enter is not tried again"           $L '  sleep "$PAUSE_S"; tm send-keys -t "$1" Enter 2>/dev/null; sleep "$STEP_S"' '  :'
-m "relaunch: typed before the prompt is there"   $L '    [ "$waited" -lt "$READY_S" ] || return 1' '    [ "$waited" -lt "$READY_S" ] || break'
-m "relaunch: no C-u before the text"             $L '  tm send-keys -t "$1" C-u 2>/dev/null || return 1' ':'
-m "relaunch: another permission mode"            $L '--permission-mode bypassPermissions${4' '--permission-mode default${4'
-m "relaunch: the env file is not sourced"        $L "bash -lc '. \$ENVF; claude --resume" "bash -lc 'claude --resume"
-m "relaunch: the model is not passed"            $L '${4:+ --model \"$4\"}' ''
-m "relaunch: what it starts keeps the run's lock"  $L '"$cmd" 2>/dev/null 9>&-' '"$cmd" 2>/dev/null'
+m "relaunch: Enter is not tried again"           $LB '  sleep "$PAUSE_S"; tm send-keys -t "$1" Enter 2>/dev/null; sleep "$STEP_S"' '  :'
+m "relaunch: typed before the prompt is there"   $LB '    [ "$waited" -lt "$READY_S" ] || return 1' '    [ "$waited" -lt "$READY_S" ] || break'
+m "relaunch: no C-u before the text"             $LB '  tm send-keys -t "$1" C-u 2>/dev/null || return 1' ':'
+m "relaunch: another permission mode"            $LB '--permission-mode bypassPermissions${4' '--permission-mode default${4'
+m "relaunch: the env file is not sourced"        $LB "bash -lc '. \$ENVF; claude\${3:+" "bash -lc 'claude\${3:+"
+m "relaunch: the model is not passed"            $LB '${4:+ --model \"$4\"}' ''
+m "relaunch: what it starts keeps the run's lock"  $LB '"$cmd" 2>/dev/null 9>&-' '"$cmd" 2>/dev/null'
 m "relaunch: no lock"                            $L 'flock -n 9 || fail "another relaunch run holds the lock" 75' ':'
 m "relaunch: --dry-run starts lanes"             $L '  if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model})"; continue; fi' ':'
 m "relaunch: failures still exit 0"              $L 'exit "$rc"' 'exit 0'
@@ -96,14 +97,46 @@ m "trust: a missing part passes for readers"     $TP '            if existing_on
 m "trust: a writable record file is read"        $G '(( (8#${line##* } & 8#022) == 0 ))' 'true'
 m "trust: a group-writable record file is read"  $G '(( (8#${line##* } & 8#022) == 0 ))' '(( (8#${line##* } & 8#002) == 0 ))'
 m "a planted record of the lead is read"         $G '  [ "$R_name" != "$LEAD" ] && [ "$R_name" != spire ] || { echo "lane-registry: $f names the lead' '  true || { echo "lane-registry: $f names the lead'
-m "sid: a transcript anywhere is enough"         $L '  if [ ! -f "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then' '  if ! compgen -G "$PROJECTS/*/$sid.jsonl" >/dev/null 2>&1; then'
-m "sid: a symlinked transcript counts"           $L ' || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then' ' || [ -L "$PROJECTS/$proj" ]; then'
-m "sid: a symlinked project dir counts"          $L ' || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then' ' || [ -L "$PROJECTS/$proj/$sid.jsonl" ]; then'
-m "sid: only slashes become dashes"              $L "LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')       # the project dir name" "LC_ALL=C sed 's/\\//-/g')       # the project dir name"
+m "sid: a foreign session is resumed"            $L '    *) echo "lane $name: skipped: session ${sid%%-*} was not made in this lane'"'"'s directory $cwd (a stale or foreign record)"; rc=1; continue ;;' '    *) ;;'
+m "sid: a symlinked transcript counts"           $LB '  if [ ! -f "$t" ] || [ -L "$t" ] || [ -L "$PROJECTS/$proj" ]; then' '  if [ ! -f "$t" ] || [ -L "$PROJECTS/$proj" ]; then'
+m "sid: a symlinked project dir counts"          $LB '  if [ ! -f "$t" ] || [ -L "$t" ] || [ -L "$PROJECTS/$proj" ]; then' '  if [ ! -f "$t" ] || [ -L "$t" ]; then'
+m "sid: only slashes become dashes"              $LB "LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')" "LC_ALL=C sed 's/\//-/g')"
+# round 2 of the review
+TC=scripts/lib/transcript_cwd.py
+m "A: the transcript's own cwd is not compared"  $LB '  [ "$got" = "$1" ] || return 2' '  :'
+m "A: a transcript without a cwd is resumed"     $LB 'transcript_cwd.py" "$t" 2>/dev/null) || return 2' 'transcript_cwd.py" "$t" 2>/dev/null) || return 0'
+m "A: a cwd that is not a path is skipped over"  $TC '            return None                                   # a first cwd that is not a plain path' '            continue                                   # a first cwd that is not a plain path'
+m "B: getent is not asked"                       $TP '        if r.returncode != 0:
+            return False
+        lines' '        return True
+        lines'
+m "B: a failing getent is believed"              $TP '        if r.returncode != 0:' '        if False:'
+m "B: any group name is the private group"       $TP 'if len(f) != 4 or f[0] != me.pw_name or f[2] != str(gid):' 'if len(f) != 4 or f[2] != str(gid):'
+m "B: another gid in the answer is accepted"     $TP 'if len(f) != 4 or f[0] != me.pw_name or f[2] != str(gid):' 'if len(f) != 4 or f[0] != me.pw_name:'
+m "B: other members are accepted"                $TP '        if f[3] not in ("", me.pw_name):' '        if False:'
+m "B: two answer lines are accepted"             $TP '        if len(lines) != 2 or lines[1] != "":' '        if len(lines) < 2:'
+m "C: lane-launch does not record"               $LA 'bash "$REG" record "$@" >/dev/null || fail' 'true || fail'
+m "C: lane-launch records no pane"               $LA '[ -z "$where" ] || set -- "$@" --pane "$where";' ''
+m "C: lane-launch records no session id"         $LA '[ -z "$sid" ] || set -- "$@" --sid "$sid";' ''
+m "C: lane-launch records no model"              $LA ' [ -z "$model" ] || set -- "$@" --model "$model"' ''
+m "C: lane-launch starts over an existing session" $LA 'if tm has-session -t "=$name" 2>/dev/null; then fail' 'if false; then fail'
+m "C: lane-launch resumes any session id"        $LA '  resumable "$cwd" "$sid"
+  case "$?" in' '  true
+  case "$?" in'
+m "C: lane-launch takes no lock"                 $LA 'flock -w "$LOCK_WAIT_S" 9 || fail' 'true || fail'
+m "C: lane-launch does not ask about the dir"    $LA 'why=$(bash "$REG" trust 2>&1) || fail "${why#lane-registry: }"' 'mkdir -p -- "$DIR"'
+m "C: lane-launch starts beside another host's record" $LA '= "$HOST" ] || fail "$name is recorded for another host' '= "$HOST" ] || true "$name is recorded for another host'
+# not a mutant: "lane-launch starts on a refused record" is EQUIVALENT (with the refusal gone the record's host reads
+# empty, and the host comparison on the next line refuses the launch all the same); dropped, named on the PR
+m "C: the lead can be launched as a lane"        $LA '[ "$name" != "$LEAD" ] && [ "$name" != spire ] || fail "the lead is not a lane: refused" 22' ':'
+m "C: lane-launch types a brief nobody gave"     $LA '[ -n "$BRIEF" ] || exit 0' 'BRIEF=${BRIEF:-hello}'
+m "C: lane-launch records a session whose pane it does not know" $LA '[[ "$pane" =~ ^%[0-9]+$ ]] || fail' 'true || fail'
+m "C: the relaunch has a launch of its own"      $L '. "$ROOT/scripts/lib/lane-launch-lib.sh" || fail' 'launch() { :; }; . "$ROOT/scripts/lib/lane-launch-lib.sh" || fail'
+m "C: the skill does not name lane-launch"       skills/dreamteam/SKILL.md 'scripts/lane-launch.sh <name> --cwd <dir>' 'tmux new-session -d -s <name> -c <dir>'
 m "pane: the session's active pane is typed into" $L '  brief "$pane"' '  brief "=$name:"'
 m "pane: any answer is taken as the pane id"     $L '  [[ "$pane" =~ ^%[0-9]+$ ]] || {' '  true || {'
-m "pane: tmux is not asked for the pane id"      $L "new-session -d -P -F '#{pane_id}' -s" "new-session -d -s"
-m "brief: an unknown screen reads as taken"      $L '  ready "$1" || return 3                                # no input box to read' '  :                                # no input box to read'
+m "pane: tmux is not asked for the pane id"      $LB "new-session -d -P -F '#{pane_id}' -s" "new-session -d -s"
+m "brief: an unknown screen reads as taken"      $LB '  ready "$1" || return 3                                # no input box to read' '  :                                # no input box to read'
 m "unit: the wait is not 120 s"                  $U '[ "$$n" -lt 120 ]' '[ "$$n" -lt 5 ]'
 m "unit: a missing script fails the unit"        $U 'nothing relaunched"; exit 0; }' 'nothing relaunched"; exit 1; }'
 m "unit: the wait says nothing"                  $U 'echo "lane-relaunch: $$f is not there after 120 s: nothing relaunched"; ' ''
