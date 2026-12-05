@@ -11,11 +11,28 @@ fixed-shape line:
   either edge), and any newline into a space. A status other than ok, warn or fail is published as `fail`.
 - **A mixed tree is named, not read as test failures.** The weekly audit runs in a Syncthing'd tree, whose working
   files can be newer than its own refs, so tests and scripts may come from different commits. Before the suites,
-  `scripts/self-audit.sh` counts the tracked files that are not HEAD's (read-only, no fetch) and, when there are any,
-  puts `tree not at its upstream (N files out of step)` first in the fact: green suites become `warn` (next: check
-  tree), failing suites stay `fail` with `align the tree first, then fix …`. The fix is the align script
+  `scripts/self-audit.sh` counts the tracked files whose content is not the UPSTREAM ref's (`git diff --name-only
+  @{u}`, read-only, no fetch; with no upstream or a detached HEAD it compares with HEAD and says so) and, when there
+  are any, publishes `tree not at its upstream (N files out of step, HEAD <sha>, upstream <sha>)` at once, before
+  the suites run, and puts it first in the final fact: green suites become `warn` (next: check tree), named failing
+  suites read `warn` too (the tree is the cause until it is aligned: `align the tree first, then run again`), and
+  only an unreadable summary stays `fail`. The fix is the align script
   (`~/.claude/scripts/align-synced-tree.sh`), never a checkout or pull in the tree. Why: katana 2026-11-29, three
   suites red, all three among eight files out of step; aligned, they passed.
+- **The owner map is never written whole.** `~/.config/dreamteam/repo-owners.tsv` (`key<TAB>lane[<TAB>note]`; CHECK
+  unpushed-commits and CHECK interface-issues route by it) is one file written by several lanes. Nobody writes the file
+  whole, from a copy or an editor: a change is one line, made with `scripts/owner-map.sh add|set <key> <lane> [note]`
+  (`get`, `list` to read). It works under a lock, from the live file read as bytes; every byte that is not the key's
+  line is carried over and that is checked before the rename (a last record without a newline stays without one); a
+  dated backup is kept. `add` refuses a key that has another lane (exit 3); `set` moves it, and a move needs a note.
+  A note starts with its date (`YYYY-MM-DD …`) and is appended to the line's note after `; `, never replacing it; it holds no control byte, and a line ends at a
+  newline and nowhere else. No symlink is followed: a symlinked component of the map's directory is refused, the lock, the map
+  and the backup are checked after they are opened, the backup is created exclusively (a taken name gets a counter)
+  and the map is replaced by a rename, so a reader has the old file or the new one, whole. A
+  key that already has two lines is refused with both named (exit 4) until someone has looked and says `--merge`.
+  Why: on 2026-12-02 a whole-file write from a copy made hours earlier dropped six rows another lane had added, for
+  four hours (Flow row 6e8d79a8). Mechanism: the tool and `tests/test-owner-map.sh`; nothing stops a hand edit, so
+  the rule is also this line.
 - **Where it goes:** to `~/.local/state/checks/<name>.line` on the host that ran it. The audit and issues-queue also
   print it to stdout (their journal); the briefing, the nightly guard's own runs and retire-pilot do not (the nightly's
   no-work path is silent by contract); `overnight-guarded.sh --check-line` prints exactly the text that call published
