@@ -76,7 +76,9 @@ launch() {  # launch <name> <cwd> <sid> <model>
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
   fi
-  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null
+  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
+  # 9>&-: a tmux SERVER started here lives on after this run and would otherwise keep the run's lock descriptor
+  # open for ever; every later run would then be refused as "another run holds the lock" (found on a real tmux)
 }
 brief() {   # brief <name>: 0 taken · 1 Claude never showed its prompt · 2 the line is still in the box
   local waited=0 left

@@ -7,11 +7,11 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REG="$ROOT/scripts/lane-registry.sh"; REL="$ROOT/scripts/lane-relaunch.sh"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/test-lane-registry.XXXXXX") || exit 2
-trap 'rm -rf "$T"' EXIT
+trap 'for p in $(cat "$T/bgpids" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
-SID1=11111111-2222-3333-4444-555555555555; SID2=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee; SID3=99999999-8888-7777-6666-555555555555
+SID1=3a1e0000-2222-4333-8444-5e5e5e5e5e5e; SID2=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee; SID3=99999999-8888-7777-6666-555555555555
 
 mkdir -p "$T/bin" "$T/st"
 cat > "$T/bin/tmux" <<'EOS'
@@ -28,7 +28,9 @@ case "$1" in
                [ ! -e "$ST/sess/$n" ] || exit 1
                pid=$((7000 + $(ls "$ST/sess" | wc -l))); echo "$pid" > "$ST/sess/$n"
                [ -e "$ST/no-claude" ] || printf '%s %s claude\n' "$((pid + 500))" "$pid" >> "$ST/ps"
-               [ -e "$ST/never-ready" ] || : > "$ST/ready/$n"; : > "$ST/typed/$n" ;;
+               [ -e "$ST/never-ready" ] || : > "$ST/ready/$n"; : > "$ST/typed/$n"
+               # like a real tmux server, something started here lives on with whatever descriptors it was given
+               ( sleep 60 > /dev/null 2>&1 & echo $! >> "$ST/../bgpids" ) ;;
   capture-pane) n=$(tgt "$@"); [ -e "$ST/sess/$n" ] || exit 1
                if [ -e "$ST/ready/$n" ]; then printf 'some output\n❯ %s\n' "$(cat "$ST/typed/$n" 2>/dev/null)"; else echo "starting…"; fi ;;
   send-keys)   n=$(tgt "$@"); [ -e "$ST/sess/$n" ] || exit 1
@@ -116,8 +118,12 @@ hook stranger:0.0 "$J"; [ "$(ls -A "$T/lanes")" = money.lane ] && ok "hook: a se
 echo '{"laneRegistry":{"lanes":["listed-lane"]}}' > "$T/cfg.json"; hook listed-lane:0.0 "$J"; reg get listed-lane
 grep -qx "sid=$SID2" "$T/out" && grep -qx "host=hosta" "$T/out" && ok "hook: a session named in the host's .laneRegistry.lanes gets its first record" || bad "hook listed: $(cat "$T/out") $(ls -A "$T/lanes")"
 rm -f "$T/lanes/listed-lane.lane" "$T/cfg.json"; before=$(cat "$T/lanes/money.lane")
-hook spire:0.0 "$J"; [ "$(ls -A "$T/lanes")" = money.lane ] && ok "hook: the lead is never a lane" || bad "hook recorded the lead"
-( cd "$T/work/a" && printf '%s' "$J" | "${E[@]}" bash "$REG" record --hook >/dev/null 2>&1 ); [ "$?" = 0 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: outside tmux nothing is read or written" || bad "hook outside tmux"
+echo '{"laneRegistry":{"lanes":["spire"]}}' > "$T/cfg.json"
+hook spire:0.0 "$J"; [ "$(ls -A "$T/lanes")" = money.lane ] && ok "hook: the lead is never a lane, also when a config lists it" || bad "hook recorded the lead"
+rm -f "$T/cfg.json"; printf 'money:1.2' > "$T/st/display"; J1="{\"session_id\":\"$SID1\"}"
+( cd "$T/work/a" && printf '%s' "$J1" | "${E[@]}" bash "$REG" record --hook >/dev/null 2>&1 ); r1=$?
+( cd "$T/work/a" && printf '%s' "$J1" | "${E[@]}" TMUX_PANE= bash "$REG" record --hook >/dev/null 2>&1 ); r2=$?
+[ "$r1$r2" = 00 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: outside tmux (no pane variable, or an empty one) nothing is read or written" || bad "hook outside tmux"
 n=0; for in_ in 'not json' '{}' '{"session_id":"x"}' '{"session_id":["a"]}' ''; do hook money:1.2 "$in_"; [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && n=$((n + 1)); done
 [ "$n" = 5 ] && ok "hook: input that is not JSON or holds no session id: exit 0, the record untouched" || bad "hook bad input: $n of 5"
 hook 'money;x:0.0' "$J"; hook '' "$J"; [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: a pane answer that is not session:window.pane writes nothing" || bad "hook bad pane"
@@ -138,13 +144,13 @@ fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
 rel; rc=$?
 want="new-session -d -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\"'"
 [ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "a registered lane that is not running is started with the documented command, word for word" || bad "launch: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] $(cat "$T/out")"
-[ "$(cat "$T/out")" = "lane money: relaunched (resume 11111111), brief submitted" ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] && ok "the brief is typed and taken; one line says so" || bad "brief: $(cat "$T/out") / $(cat "$T/st/submitted.money" 2>&1)"
+[ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] && ok "the brief is typed and taken; one line says so" || bad "brief: $(cat "$T/out") / $(cat "$T/st/submitted.money" 2>&1)"
 keys=$(cut -f2- "$T/st/log" | grep '^send-keys' | tr '\n' '|')
 [ "$keys" = "send-keys -t =money: C-u|send-keys -t =money: -l read your handoff|send-keys -t =money: Enter|" ] && ok "the keys: C-u, the text typed literally, Enter; nothing else" || bad "keys: $keys"
 t1=$(grep -P '\tsend-keys -t =money: -l ' "$T/st/log" | cut -f1); t2=$(grep -P '\tsend-keys -t =money: Enter' "$T/st/log" | head -n 1 | cut -f1)
 awk -v a="$t1" -v b="$t2" 'BEGIN { exit (b - a >= 0.38) ? 0 : 1 }' && ok "the pause between the typed line and Enter is there (0.4 s set, $(awk -v a="$t1" -v b="$t2" 'BEGIN { printf "%.2f", b - a }') s measured)" || bad "no pause before Enter: $(awk -v a="$t1" -v b="$t2" 'BEGIN { print b - a }')"
 grep -q '^CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running · ' "$T/checks/lane-liveness-hosta.line" && ok "the run leaves the CHECK line: 1 of 1 running" || bad "check line: $(cat "$T/checks/lane-liveness-hosta.line" 2>&1)"
-rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ "$(calls '^new-session')" = 1 ] && [ "$(wc -l < "$T/st/submitted.money")" = 1 ] && ok "a second run starts nothing and types nothing: a running lane is never launched twice" || bad "second run: $(cat "$T/out") new=$(calls '^new-session')"
+rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ "$(calls '^new-session')" = 1 ] && [ "$(wc -l < "$T/st/submitted.money")" = 1 ] && ok "a second run is not locked out by what the first one started, starts nothing and types nothing: a running lane is never launched twice" || bad "second run: $(cat "$T/out") new=$(calls '^new-session')"
 #    parked, by the record and by the parked-lanes file
 fresh; reg record p1 --cwd "$T/work/a" --sid "$SID1" --parked yes; reg record p2 --cwd "$T/work/a" --sid "$SID2"; printf '# parked by the owner\n  p2  # note\n' > "$T/parked"
 rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane p1: parked
@@ -167,14 +173,14 @@ rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: session exists, 
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; echo 1 > "$T/st/eat-enter"
 rel; [ "$?" = 0 ] && grep -q "brief submitted" "$T/out" && [ "$(calls 'send-keys -t =money: Enter')" = 2 ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] && ok "Enter not taken the first time: the box is read back, Enter pressed once more, then submitted" || bad "eaten once: $(cat "$T/out") enters=$(calls 'send-keys -t =money: Enter')"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; echo 5 > "$T/st/eat-enter"
-rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 11111111), brief NOT submitted: the line is still in the input box" ] && [ "$(calls 'send-keys -t =money: Enter')" = 2 ] && [ ! -e "$T/st/submitted.money" ] && ok "Enter never taken: two tries, then the line says the brief is still in the box; exit 1" || bad "never taken: rc=$rc $(cat "$T/out")"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT submitted: the line is still in the input box" ] && [ "$(calls 'send-keys -t =money: Enter')" = 2 ] && [ ! -e "$T/st/submitted.money" ] && ok "Enter never taken: two tries, then the line says the brief is still in the box; exit 1" || bad "never taken: rc=$rc $(cat "$T/out")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/never-ready"
-rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 11111111), brief NOT typed: no prompt after 3 s" ] && [ "$(calls '^send-keys')" = 0 ] && ok "Claude never shows its prompt: nothing is typed into the pane, and the line says so" || bad "never ready: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: no prompt after 3 s" ] && [ "$(calls '^send-keys')" = 0 ] && ok "Claude never shows its prompt: nothing is typed into the pane, and the line says so" || bad "never ready: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/new.fail"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: tmux could not start its session" ] && [ "$(calls '^send-keys')" = 0 ] && ok "tmux cannot start the session: said, nothing typed" || bad "new-session failure: rc=$rc $(cat "$T/out")"
 #    --dry-run, --only, the lock, arguments
 fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"; reg record b1 --cwd "$T/work/b" --sid "$SID2"
-rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (resume 11111111 in $T/work/a)
+rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (resume 3a1e0000 in $T/work/a)
 lane b1: would relaunch (resume aaaaaaaa in $T/work/b)" ] && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/checks/lane-liveness-hosta.line" ] && ok "--dry-run names what it would start and starts nothing, writes no CHECK line" || bad "dry run: $(cat "$T/out")"
 rel --only b1; [ "$(cat "$T/out")" = "lane b1: relaunched (resume aaaaaaaa), brief submitted" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only starts that one lane" || bad "--only: $(cat "$T/out")"
 ( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel; echo $? > "$T/rc" ); [ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 1 ] && ok "a second run while one holds the lock: 75, nothing started" || bad "lock: $(cat "$T/rc")"
