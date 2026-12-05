@@ -108,6 +108,32 @@ HINTBOX="──── @lane ──
 ❯ example in output"
 is "r2 #2: a rule pair around only the queued hint is no frame: nothing typed" "$(typed "$HINTBOX")" ""
 is "r2 #2: and no box: state none (never queued, never the transcript line below)" "$(state "$HINTBOX")" "none"
+# issue 339, measured on a real pane (Claude Code 2.1.337) while a turn ran and a line waited behind it: the frame
+# holds ONLY the hint, as the box's FAINT placeholder after a no-break space; the queued line stands above the frame
+E=$'\033'; NB=$' '
+REALQUEUED="  three hundred fifty-four
+${E}[38;5;246m${E}[48;5;237m❯ probe mid: reply with the single word ok${E}[39m
+${E}[38;5;246m${E}[49m  ⎿  Queued · ctrl+x ctrl+s to send now${E}[39m
+────────────────
+${E}[38;5;246m❯${NB}${E}[2m${E}[39mPress up to edit queued messages${E}[0m
+────────────────
+  Haiku 5.5 · effort:medium
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"
+is "339: a box that shows only the FAINT queued hint (a line waits behind a running turn) is state queued" "$(state "$REALQUEUED")" "queued"
+is "339: nothing is typed there" "$(typed "$REALQUEUED")" ""
+is "339: and the hint is no suggestion to report" "$(ghost "$REALQUEUED")" ""
+printf '%s' "$REALQUEUED" | python3 -I "$PP" | grep -q '^❯$' && ok || bad "339: the plain text still shows the faint hint in the box"
+is "339: the same frame with the hint in NORMAL weight stays no box (#340 round 2)" "$(state "${REALQUEUED//${E}\[2m/}")" "none"
+is "339: the faint hint after typed text is typed text, never queued" "$(state "${REALQUEUED//❯${NB}${E}\[2m/❯ my words ${E}[2m}")" "typed"
+is "339: a faint line that only STARTS with the hint is a suggestion, not the hint" "$(state "${REALQUEUED//queued messages${E}\[0m/queued messages please${E}[0m}")" "ghost"
+is "339: a frame with a real prompt wins over a faint-hint frame" "$(typed "$REALQUEUED
+────
+❯ real input
+────")" "real input"
+is "339: and its state is the real box's (typed), not queued" "$(state "$REALQUEUED
+────
+❯ real input
+────")" "typed"
 PHRASE="──── @lane ──
 ❯ Press up to edit queued messages is the phrase I want explained
 ────

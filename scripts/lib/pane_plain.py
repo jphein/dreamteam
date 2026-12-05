@@ -28,8 +28,9 @@ Everything else is only stripped. The capture MUST be taken with `-e`: without e
 typed from suggested, and the text passes through unchanged.
 
 --state: `typed` (typed and not sent), `queued` (the queued hint "Press up to edit queued messages", as a WHOLE
-line, stands IN ITS PLACE: under the box inside the frame, or on the first line under the frame; input waits
-behind the turn, and on an idle lane the lane is walled, L318), `ghost` (only a faint suggestion), `empty`, `none`
+line, stands IN ITS PLACE: under the box inside the frame, or on the first line under the frame; or the box holds
+nothing but that hint rendered FAINT, its placeholder while a line waits behind a running turn, measured on
+2.1.337; input waits behind the turn, and on an idle lane the lane is walled, L318), `ghost` (only a faint suggestion), `empty`, `none`
 (no input box on screen). Typed text that contains the hint's words, or starts with them, is typed text.
 
 Never hides typed text by mistake: bytes that are not valid UTF-8 are kept, and if anything in here raises, the
@@ -111,6 +112,23 @@ def box_index(wholes):
     return None
 
 
+def hint_box(raws, wholes):
+    """Index of an input box that shows ONLY the queued hint as its FAINT placeholder, or None. Measured on a real
+    pane 2026-12-05 (Claude Code 2.1.337, issue 339): while a turn runs and a line waits behind it, the frame holds
+    one prompt line, `❯` + a no-break space + the hint rendered faint (SGR 2); the queued line itself stands above
+    the frame. Faint is what tells it from text: a hint in NORMAL weight between two rules (typed words, quoted
+    output) is still no frame (#340 round 2). Only asked when no frame holds a real prompt line."""
+    rules = [i for i, w in enumerate(wholes) if RULE.match(w)]
+    for top, bottom in reversed(list(zip(rules, rules[1:]))):
+        inside = [i for i in range(top + 1, bottom) if is_prompt(wholes[i])]
+        if len(inside) != 1:
+            continue
+        normal, faint = split_line(raws[inside[0]])
+        if QUEUED.match(faint.strip()):                # the hint, faint (the line is nothing but the hint: there is
+            return inside[0]                           # no frame with a real prompt line, or this is not asked)
+    return None
+
+
 def queued_here(wholes, box):
     """The hint in its place: a line under the box inside the frame, or the first line under the frame's bottom
     rule (the box itself is never the hint: a rule pair around only the hint is no frame)."""
@@ -135,7 +153,11 @@ def process(text):
         body = normal.lstrip(BORDER)
         typed = body[1:].strip(PAD) if body.startswith("❯") else body.strip(PAD)   # Flow row 82e40dd7: an NBSP
         ghost = faint.strip()                              # alone is no text; str.strip() already drops NBSP, and a
-    if box is None:
+    hint = hint_box(raws, wholes) if box is None else None
+    if hint is not None:                               # the box shows only the faint hint: input waits behind the turn
+        out[hint] = split_line(raws[hint])[0].rstrip()
+        state = "queued"
+    elif box is None:
         state = "none"
     elif queued_here(wholes, box):                     # input waits behind the turn (L318); the hint is not typed
         state = "queued"
