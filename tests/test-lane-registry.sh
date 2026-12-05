@@ -132,6 +132,10 @@ hook money:1.2 "$J"; reg get money
 [ "$(cat "$T/rc")" = 0 ] && grep -qx "sid=$SID2" "$T/out" && grep -qx "pane=money:1.2" "$T/out" && grep -qx "cwd=$T/work/a" "$T/out" && grep -qx "model=opus-x" "$T/out" && grep -qx "parked=no" "$T/out" \
   && ok "hook: a registered lane's record gets the new session id, pane, directory and model" || bad "hook refresh: $(cat "$T/out")"
 [ ! -s "$T/err" ] && ok "hook: silent" || bad "hook printed: $(cat "$T/err")"
+ln -s "$T/work/a" "$T/work/link-a"; reg record money --cwd "$T/work/link-a"; hook money:1.2 "$J"; reg get money
+grep -qx "cwd=$T/work/link-a" "$T/out" && grep -qx "sid=$SID2" "$T/out" && ok "hook: a lane recorded with a path that reaches its directory through a symlink keeps that path (the session's transcript is keyed on it); the rest is refreshed" || bad "hook symlinked cwd: $(cat "$T/out")"
+hook money:1.2 "$J" "$T/work/b"; reg get money; grep -qx "cwd=$T/work/b" "$T/out" && ok "hook: started in ANOTHER directory, the record gets the new one" || bad "hook other dir: $(cat "$T/out")"
+reg record money --cwd "$T/work/b" --sid "$SID1"; rm -f "$T/work/link-a"
 hook stranger:0.0 "$J"; [ "$(lsl "$T/lanes")" = money.lane ] && ok "hook: a session nobody registered is never written down" || bad "hook wrote: $(lsl "$T/lanes")"
 echo '{"laneRegistry":{"lanes":["listed-lane"]}}' > "$T/cfg.json"; hook listed-lane:0.0 "$J"; reg get listed-lane
 grep -qx "sid=$SID2" "$T/out" && grep -qx "host=hosta" "$T/out" && ok "hook: a session named in the host's .laneRegistry.lanes gets its first record" || bad "hook listed: $(cat "$T/out") $(lsl "$T/lanes")"

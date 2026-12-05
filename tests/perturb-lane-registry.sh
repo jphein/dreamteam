@@ -44,6 +44,8 @@ m "hook: any session gets a record"              $G '        listed "$name" || e
 m "hook: the lead gets a record"                 $G '      [[ "$name" =~ $RX_NAME ]] && [ "$name" != "$LEAD" ] && [ "$name" != spire ] || exit 0' '      [[ "$name" =~ $RX_NAME ]] || exit 0'
 m "hook: another host's record is rewritten" $G '        [ "$R_host" = "$HOST" ] || exit 0                      # another host' '        :                      # another host'
 m "hook: a bad record is overwritten"            $G '        read_record "$name" || exit 0                          # a bad record' '        read_record "$name" || { R_name=$name; R_host=$HOST; R_parked=no; R_model=""; }   # a bad record'
+m "hook: a symlinked start path is replaced"     $G '        if [ "$R_cwd" != "$cwd" ] && [ "$(cd -- "$R_cwd" 2>/dev/null && pwd -P)" = "$cwd" ]; then cwd=$R_cwd; fi' ':'
+m "hook: any recorded directory is kept"         $G '&& [ "$(cd -- "$R_cwd" 2>/dev/null && pwd -P)" = "$cwd" ]; then cwd=$R_cwd; fi' '; then cwd=$R_cwd; fi'
 m "hook: runs outside tmux"                      $G '      [ -n "${TMUX_PANE:-}" ] || exit 0' '      :'
 m "hook: the session id is not checked"          $G '      [[ "$sid" =~ $RX_SID ]] || exit 0' '      :'
 m "hook: the model is not taken"                 $G 'R_pane=$pane; R_cwd=$cwd; R_sid=$sid; [ -z "$model" ] || R_model=$model' 'R_pane=$pane; R_cwd=$cwd; R_sid=$sid'

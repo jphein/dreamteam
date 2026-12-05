@@ -195,6 +195,10 @@ except Exception:
       if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then
         read_record "$name" || exit 0                          # a bad record is left for a person, never overwritten
         [ "$R_host" = "$HOST" ] || exit 0                      # another host's lane of the same name: not ours to touch
+        # A lane started in a directory reached through a symlink: Claude Code keys the session's transcript on the
+        # path it was STARTED with, and the relaunch resumes only from that path. The physical path read here names
+        # the same directory, so the recorded one is kept (found at the first install, 2026-12-05: the plan lane).
+        if [ "$R_cwd" != "$cwd" ] && [ "$(cd -- "$R_cwd" 2>/dev/null && pwd -P)" = "$cwd" ]; then cwd=$R_cwd; fi
       else
         listed "$name" || exit 0                               # nobody registered this session: nothing is written
         R_name=$name; R_host=$HOST; R_parked=no; R_model=""
