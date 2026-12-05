@@ -19,12 +19,72 @@ registry in its place. So EVERY component must be
     is missing, fails, hangs, or answers anything else means NOT private: refused. (Home directories on the fleet
     are made 775 with such a group; write access for it is write access for the same one person.)
 Other-writable without sticky is never accepted.
+  - without an extended POSIX ACL: a directory that carries the attribute system.posix_acl_access is refused,
+    whatever it grants (stricter and simpler than reading the grants: the mode bits above are then the whole story).
+The getent answer is read with a cap: at most 4 KiB from the pipe and at most 3 s; on more, or later, the child's
+whole process group is killed and reaped and the group is not private.
 """
+import errno
 import os
 import pwd
+import select
+import signal
 import stat
 import subprocess
 import sys
+import time
+
+GETENT_BYTES, GETENT_S = 4096, 3.0
+
+
+def capped_output(argv, limit=GETENT_BYTES, seconds=GETENT_S):
+    """The command's stdout (bytes) when it exits 0 within the time and the size; None otherwise. The child runs in
+    a process group of its own, which is killed and reaped on overflow, on the timeout and on any error."""
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    except OSError:
+        return None
+    buf, ok, end = b"", False, time.monotonic() + seconds
+    try:
+        fd = p.stdout.fileno()
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            r, _, _ = select.select([fd], [], [], left)
+            if not r:
+                break
+            chunk = os.read(fd, limit + 1 - len(buf))
+            if not chunk:
+                ok = p.wait(timeout=max(0.0, end - time.monotonic())) == 0
+                break
+            buf += chunk
+            if len(buf) > limit:
+                break
+    except Exception:
+        ok = False
+    finally:
+        if p.poll() is None or not ok:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=5)
+        except Exception:
+            pass
+        p.stdout.close()
+    return buf if ok else None
+
+
+def has_acl(path, getxattr=os.getxattr):
+    """True when the directory carries an extended access ACL, or when that cannot be told."""
+    try:
+        getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+        return True
+    except OSError as e:
+        return e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)
 
 
 def private_group(gid, uid):
@@ -33,11 +93,10 @@ def private_group(gid, uid):
         me = pwd.getpwuid(uid)
         if me.pw_gid != gid:
             return False
-        r = subprocess.run(["getent", "group", str(gid)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, timeout=3)
-        if r.returncode != 0:
+        out = capped_output(["getent", "group", str(gid)])
+        if out is None:
             return False
-        lines = r.stdout.decode("utf-8", "strict").split("\n")
+        lines = out.decode("utf-8", "strict").split("\n")
         if len(lines) != 2 or lines[1] != "":
             return False
         f = lines[0].split(":")
@@ -50,7 +109,7 @@ def private_group(gid, uid):
         return False
 
 
-def refusal(path, uid, lstat=os.lstat, private=private_group, existing_only=False):
+def refusal(path, uid, lstat=os.lstat, private=private_group, existing_only=False, acl=has_acl):
     """None when the chain is trusted, else the reason."""
     if not path.startswith("/") or "\n" in path:
         return "%r is not an absolute path" % path
@@ -75,6 +134,8 @@ def refusal(path, uid, lstat=os.lstat, private=private_group, existing_only=Fals
             return "%s is not a directory" % cur
         if st.st_uid not in (uid, 0):
             return "%s belongs to uid %d, not to this user or root" % (cur, st.st_uid)
+        if acl(cur):
+            return "%s carries an extended ACL (or its ACL cannot be read)" % cur
         if st.st_mode & stat.S_ISVTX:
             continue
         if st.st_mode & stat.S_IWOTH:

@@ -6,7 +6,8 @@
 # them "present" (a mailbox is a file, not a session), so mail to them sat unread for two hours.
 #
 #   lane-registry.sh record <name> [--cwd DIR] [--sid UUID] [--pane S:W.P] [--model M] [--parked yes|no]
-#                                    register a lane or change its record (the lead's launch; by hand)
+#                                    register a lane or change its record (lane-launch.sh; by hand). A field that
+#                                    is not named keeps its value; --sid "", --pane "" and --model "" clear theirs
 #   lane-registry.sh record --hook   SessionStart hook: refresh the record of the lane THIS session runs as
 #   lane-registry.sh list [--all]    this host's records, one tab-separated line each (name, parked, sid, cwd, model)
 #   lane-registry.sh get <name>      one record as it is stored
@@ -69,7 +70,7 @@ RX_SID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 RX_MODEL='^[A-Za-z0-9][][A-Za-z0-9_.:-]{0,62}$'
 RX_TIME='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:?[0-9]{2}$'
 
-usage() { sed -n '8,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
+usage() { sed -n '8,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
 fail() { echo "lane-registry: $1" >&2; exit "${2:-1}"; }
 case "$HOST" in *[!a-z0-9.-]*|"") fail "the host name '$HOST' is not plain" 22 ;; esac
 
@@ -83,6 +84,14 @@ trust_dir() {
     ( umask 077; mkdir -p -- "$DIR" ) 2>/dev/null || { echo "lane-registry: no registry dir $DIR" >&2; return 1; }
   fi
   why=$(timeout --kill-after=1 5 python3 -I "$TRUST" dir "$DIR" 2>&1) || { echo "lane-registry: the registry dir $DIR: ${why:-the check did not run}: refused" >&2; return 1; }
+}
+# record_lock: a record is read, changed and written back; two writers (the lead's launch and the lane's own
+# SessionStart hook) must not interleave, or the later write silently undoes the earlier one's field.
+record_lock() {
+  [ -d "$DIR" ] || return 0            # no registry yet: there is no record to read, and the first write makes the dir
+  [ ! -L "$DIR/.record.lock" ] || return 1
+  exec 8>> "$DIR/.record.lock" || return 1
+  flock -w 10 8
 }
 # read_record <name>: sets R_name … R_updated from $DIR/<name>.lane; returns 1 (reason on stderr) when it is not a
 # record in the exact form. Nothing is sourced or evaluated: each line is matched, key by key.
@@ -167,6 +176,7 @@ case "$verb" in
       if [ -z "${LANE_REGISTRY_INNER:-}" ]; then LANE_REGISTRY_INNER=1 timeout --kill-after=1 6 bash "${BASH_SOURCE[0]}" record --hook >/dev/null 2>&1; exit 0; fi
       [ -n "${TMUX_PANE:-}" ] || exit 0
       trust_dir || exit 0
+      record_lock || exit 0
       input=$(timeout --kill-after=1 2 cat 2>/dev/null || true)
       got=$(printf '%s' "$input" | timeout --kill-after=1 2 python3 -I -c 'import json, sys
 try:
@@ -194,6 +204,7 @@ except Exception:
     fi
     name="${1:-}"; [[ "$name" =~ $RX_NAME ]] || fail "record needs a plain lane name" 22; shift
     [ "$name" != "$LEAD" ] && [ "$name" != spire ] || fail "the lead is not a lane: refused" 22
+    record_lock || fail "another writer held the registry for 10 s: nothing written"
     if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then
       read_record "$name" || fail "the record that is there is refused: look at it, then forget $name and record again"
       [ "$R_host" = "$HOST" ] || fail "$name is recorded for host $R_host, not $HOST: refused (forget it here first)"
@@ -202,8 +213,8 @@ except Exception:
       [ "$#" -ge 2 ] || fail "$1 needs a value" 22
       case "$1" in
         --cwd)    [[ "$2" =~ $RX_CWD ]] && [[ "$2" != *..* ]] || fail "the cwd must be an absolute plain path" 22; R_cwd=$2 ;;
-        --sid)    [[ "$2" =~ $RX_SID ]] || fail "the session id is not a uuid" 22; R_sid=$2 ;;
-        --pane)   [[ "$2" =~ $RX_PANE ]] || fail "the pane must be session:window.pane" 22; R_pane=$2 ;;
+        --sid)    [ -z "$2" ] || [[ "$2" =~ $RX_SID ]] || fail "the session id is not a uuid" 22; R_sid=$2 ;;      # "" clears it
+        --pane)   [ -z "$2" ] || [[ "$2" =~ $RX_PANE ]] || fail "the pane must be session:window.pane" 22; R_pane=$2 ;;
         --model)  [ -z "$2" ] || [[ "$2" =~ $RX_MODEL ]] || fail "the model name is not plain" 22; R_model=$2 ;;
         --parked) [ "$2" = yes ] || [ "$2" = no ] || fail "--parked takes yes or no" 22; R_parked=$2 ;;
         *) fail "unknown option $1" 22 ;;

@@ -8,6 +8,8 @@
 # by itself; nothing here grants anything the user id does not already have, and nothing here can stop one lane of
 # this user from resuming another's session. The checks below exist so that a STALE or MISTAKEN record does not
 # start the wrong session in the wrong place: they are correctness, not security.
+# Same-uid tmux interference is outside the claim: a pane id pins where the brief is typed, but any process of
+# this user can kill, rename or type into that pane meanwhile, and nothing here detects or prevents it.
 
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 

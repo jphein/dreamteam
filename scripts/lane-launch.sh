@@ -17,15 +17,20 @@
 #
 # It starts the lane EXACTLY as the relaunch does: both source scripts/lib/lane-launch-lib.sh (launch, brief,
 # resumable). Stdout is ONE line, the new pane's id (%N); what happened is said on stderr.
-# Order: the checks, the launch, the record (name, host, pane as session:window.pane, cwd, session id, model,
-# parked no), then the brief. The record is written the moment the session exists, before the brief, so a lane
-# whose brief did not land is still registered.
+# Order: the checks; the RECORD (name, host, cwd, model, parked no; session id and pane cleared); the launch; the
+# session id (when one was given) and the pane (session:window.pane) added to the record; the brief. Registered
+# before it is started, so the new lane's SessionStart hook always finds a record to write its session id into,
+# and a lane whose brief did not land is still registered. When tmux cannot start the session the registry is
+# put back as it was. A launch without --sid or --model CLEARS those fields of an older record.
 # Refused, nothing started: a tmux session of that name already exists (running or not: never a second one, never
 # someone's shell taken over) · a record of that name for another host · a --sid that is not a session started in
 # --cwd (see resumable in the lib) · a registry dir that is not trusted.
 # It takes the relaunch's lock (waiting up to 30 s), so a boot relaunch and a launch by the lead never race for
 # one name.
 # Not an authorization boundary: this user can start or resume any of its sessions without this script.
+# Outside the claim: another process of the same user that acts on the tmux server meanwhile (kills the session,
+# renames it, types into the pane). The pane id pins WHERE this script types; it cannot stop the same user's other
+# processes from touching that pane.
 # Exit: 0 started and recorded (and the brief taken, when one was given) · 1 refused, not started, not recorded,
 # or the brief did not land (the line on stderr says which) · 22 bad arguments · 75 the lock stayed held.
 set -uo pipefail
@@ -82,12 +87,27 @@ if [ -n "$sid" ]; then
   esac
 fi
 
-pane=$(launch "$name" "$cwd" "$sid" "$model") || fail "tmux could not start the session $name"
-[[ "$pane" =~ ^%[0-9]+$ ]] || fail "the session $name was started, but tmux did not name its pane: NOT recorded, nothing typed (look at it: tmux attach -t $name)"
-where=$(tm display -p -t "$pane" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || where=""
-[[ "$where" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] && [ "${where%%:*}" = "$name" ] || where=""
-set -- "$name" --cwd "$cwd" --parked no; [ -z "$sid" ] || set -- "$@" --sid "$sid"; [ -z "$where" ] || set -- "$@" --pane "$where"; [ -z "$model" ] || set -- "$@" --model "$model"
-bash "$REG" record "$@" >/dev/null || fail "the lane $name is RUNNING in pane $pane but its record could not be written: record it by hand (lane-registry.sh record $name --cwd $cwd)"
+# REGISTER FIRST. The lane's own SessionStart hook only refreshes a lane that has a record, and it can fire before
+# this script gets to its next line: a record written after the launch would lose a new session's id for good.
+# The record says what is being started NOW: an old session id, pane or model never survives a fresh launch.
+had=0; prev=""
+if [ -e "$DIR/$name.lane" ]; then had=1; prev=$(cat -- "$DIR/$name.lane") || fail "the record of $name could not be read: nothing started"; fi
+bash "$REG" record "$name" --cwd "$cwd" --sid "" --pane "" --model "$model" --parked no >/dev/null || fail "$name could not be registered: nothing started"
+undo() {    # the launch did not happen: the registry is put back as it was
+  if [ "$had" = 1 ]; then ( umask 077; t=$(mktemp "$DIR/.lane.XXXXXX") && printf '%s\n' "$prev" > "$t" && mv -T -f -- "$t" "$DIR/$name.lane" ) 2>/dev/null
+  else bash "$REG" forget "$name" >/dev/null 2>&1; fi
+}
+pane=$(launch "$name" "$cwd" "$sid" "$model") || { undo; fail "tmux could not start the session $name: nothing recorded"; }
+where=""
+if [[ "$pane" =~ ^%[0-9]+$ ]]; then
+  where=$(tm display -p -t "$pane" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || where=""
+  [[ "$where" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] && [ "${where%%:*}" = "$name" ] || where=""
+fi
+# afterwards only what the launch itself told us: the session id when one was GIVEN (a new session's id is the
+# hook's to write, and may be there already), and the pane
+set -- "$name"; [ -z "$sid" ] || set -- "$@" --sid "$sid"; [ -z "$where" ] || set -- "$@" --pane "$where"
+[ "$#" -eq 1 ] || bash "$REG" record "$@" >/dev/null || fail "the lane $name is RUNNING and registered, but its session id or pane could not be added to the record (lane-registry.sh get $name)"
+[[ "$pane" =~ ^%[0-9]+$ ]] || fail "the session $name was started and recorded, but tmux did not name its pane: nothing typed (look at it: tmux attach -t $name)"
 echo "$pane"
 echo "lane-launch: $name started in $cwd (pane $pane${sid:+, resume ${sid%%-*}}${model:+, model $model}) and recorded" >&2
 [ -n "$BRIEF" ] || exit 0
