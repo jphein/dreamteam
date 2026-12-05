@@ -1,12 +1,16 @@
 [Unit]
 Description=Bring back every registered, unparked lane of this host after a boot (dreamteam scripts/lane-relaunch.sh, issue 336)
-# the lanes' directories and the plugin itself live under ~/Projects: not before that is mounted
-RequiresMountsFor=%h/Projects
-ConditionPathExists=%h/Projects/dreamteam/scripts/lane-relaunch.sh
+# The lanes' directories and the plugin itself live under ~/Projects, which the SYSTEM manager mounts. A user
+# manager cannot order itself on that mount (RequiresMountsFor= here would name a unit this manager does not
+# have), so the unit WAITS for the script to be there: up to 120 s, then one line in the journal and a clean exit
+# (a late mount is not a failed unit; CHECK lane-liveness then names the lanes that are down, and its "next" is
+# this script). This unit file must be COPIED into the user unit dir, not linked from the mount.
+# Starting at boot with nobody logged in needs lingering for this user (loginctl enable-linger).
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lane-relaunch.sh
+ExecStartPre=/usr/bin/bash -c 'f="$$1"; n=0; until [ -f "$$f" ]; do [ "$$n" -lt 120 ] || { echo "lane-relaunch: $$f is not there after 120 s: nothing relaunched"; exit 0; }; sleep 1; n=$$((n + 1)); done' wait %h/Projects/dreamteam/scripts/lane-relaunch.sh
+ExecStart=/usr/bin/bash -c '[ -f "$$1" ] || exit 0; exec /usr/bin/bash "$$1"' run %h/Projects/dreamteam/scripts/lane-relaunch.sh
 Nice=10
 # Nothing this unit starts may live in ITS control group past the run (a oneshot's group is ended when it
 # finishes): the script starts tmux through `systemd-run --user --scope`. KillMode stays the default on purpose.

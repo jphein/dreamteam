@@ -58,17 +58,17 @@ m "relaunch: a parked lane is started"           $L '= yes ]; then echo "lane $n
 m "relaunch: a running lane is started again"    $L '  if bash "$REG" alive "$name"; then echo "lane $name: already running"; continue; fi' ':'
 m "relaunch: a session without Claude is typed into" $L '  if tm has-session -t "=$name" 2>/dev/null; then echo "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi' ':'
 m "relaunch: another host's lane is started" $L '  [ "$(val host)" = "$HOST" ] || continue' ':'
-m "relaunch: a stale session id is resumed"      $L '  compgen -G "$PROJECTS/*/$sid.jsonl" >/dev/null 2>&1 || {' '  true || {'
+m "relaunch: a stale session id is resumed"      $L '  if [ ! -f "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then' '  if false; then'
 m "relaunch: a missing directory is used"        $L '  [ -d "$cwd" ] || { echo "lane $name: skipped: its directory' '  true || { echo "lane $name: skipped: its directory'
-m "relaunch: a refused record is acted on"       $L 'rec=$(bash "$REG" get "$name" 2>/dev/null) || { echo "lane $name: record refused, skipped (lane-registry.sh get $name says why)"; rc=1; continue; }' 'rec=$(cat "$DIR/$name.lane" 2>/dev/null)'
+m "relaunch: a refused record is acted on"       $L 'rec=$(bash "$REG" get "$name" 2>/dev/null) || { n=$((n + 1)); echo "lane $name: record refused, skipped (lane-registry.sh get $name says why)"; rc=1; continue; }' 'rec=$(cat "$DIR/$name.lane" 2>/dev/null)'
 m "relaunch: no pause before Enter"              $L '  sleep "$PAUSE_S"                                      # the pause: without it the line does not submit' '  :'
 m "relaunch: the box is not read back"           $L '  left=$(typed "$1") || return 2
   [ -z "$left" ] && return 0
   sleep "$PAUSE_S"' '  return 0
   sleep "$PAUSE_S"'
-m "relaunch: Enter is not tried again"           $L '  sleep "$PAUSE_S"; tm send-keys -t "=$1:" Enter 2>/dev/null; sleep "$STEP_S"' '  :'
+m "relaunch: Enter is not tried again"           $L '  sleep "$PAUSE_S"; tm send-keys -t "$1" Enter 2>/dev/null; sleep "$STEP_S"' '  :'
 m "relaunch: typed before the prompt is there"   $L '    [ "$waited" -lt "$READY_S" ] || return 1' '    [ "$waited" -lt "$READY_S" ] || break'
-m "relaunch: no C-u before the text"             $L '  tm send-keys -t "=$1:" C-u 2>/dev/null || return 1' ':'
+m "relaunch: no C-u before the text"             $L '  tm send-keys -t "$1" C-u 2>/dev/null || return 1' ':'
 m "relaunch: another permission mode"            $L '--permission-mode bypassPermissions${4' '--permission-mode default${4'
 m "relaunch: the env file is not sourced"        $L "bash -lc '. \$ENVF; claude --resume" "bash -lc 'claude --resume"
 m "relaunch: the model is not passed"            $L '${4:+ --model \"$4\"}' ''
@@ -79,6 +79,37 @@ m "relaunch: failures still exit 0"              $L 'exit "$rc"' 'exit 0'
 m "relaunch: a brief of two lines is typed"      $L 'case "$BRIEF" in *$'"'"'\n'"'"'*|*$'"'"'\r'"'"'*|"") fail "the brief must be one line" 22 ;; esac' ':'
 # wiring
 m "the hook is wired to every event"             hooks/hooks.json '"matcher": "startup|resume",' '"matcher": "startup|resume|clear",'
-m "the boot unit does not wait for the mount"    systemd/dreamteam-lane-relaunch.service 'RequiresMountsFor=%h/Projects' '# no mount requirement'
+# round 1 of the review (PR 337)
+TP=scripts/lib/trusted_path.py; U=systemd/dreamteam-lane-relaunch.service
+m "trust: readers do not ask about the dir"      $G '  *) trust_dir || exit 1 ;;' '  *) : ;;'
+# not a mutant: "record does not ask about the dir at its start" is EQUIVALENT (write_record asks again before it
+# writes, and that second question is what the writable-ancestor and symlink tests reach); dropped, named on the PR
+m "trust: the relaunch does not ask"             $L 'why=$(bash "$REG" trust 2>&1) || fail "${why#lane-registry: }"' 'mkdir -p -- "$DIR"'
+m "trust: symlinks in the path are followed"     $TP 'why = refusal(rest[0], os.geteuid(), existing_only=existing)' 'why = refusal(rest[0], os.geteuid(), existing_only=existing, lstat=os.stat)'
+m "trust: another user's directory passes"       $TP '        if st.st_uid not in (uid, 0):' '        if False:'
+m "trust: an everyone-writable directory passes" $TP '        if st.st_mode & stat.S_IWOTH:' '        if False:'
+m "trust: any group may write"                   $TP '        if st.st_mode & stat.S_IWGRP and not (' '        if False and not ('
+m "trust: sticky is not an exception"            $TP '        if st.st_mode & stat.S_ISVTX:' '        if False:'
+m "trust: our group on root's dir counts as private" $TP '(st.st_uid == uid and private(st.st_gid, uid))' '(private(st.st_gid, uid))'
+m "trust: a missing part passes for readers"     $TP '            if existing_only:
+                return None' '            return None'
+m "trust: a writable record file is read"        $G '(( (8#${line##* } & 8#022) == 0 ))' 'true'
+m "trust: a group-writable record file is read"  $G '(( (8#${line##* } & 8#022) == 0 ))' '(( (8#${line##* } & 8#002) == 0 ))'
+m "a planted record of the lead is read"         $G '  [ "$R_name" != "$LEAD" ] && [ "$R_name" != spire ] || { echo "lane-registry: $f names the lead' '  true || { echo "lane-registry: $f names the lead'
+m "sid: a transcript anywhere is enough"         $L '  if [ ! -f "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then' '  if ! compgen -G "$PROJECTS/*/$sid.jsonl" >/dev/null 2>&1; then'
+m "sid: a symlinked transcript counts"           $L ' || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then' ' || [ -L "$PROJECTS/$proj" ]; then'
+m "sid: a symlinked project dir counts"          $L ' || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then' ' || [ -L "$PROJECTS/$proj/$sid.jsonl" ]; then'
+m "sid: only slashes become dashes"              $L "LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')       # the project dir name" "LC_ALL=C sed 's/\\//-/g')       # the project dir name"
+m "pane: the session's active pane is typed into" $L '  brief "$pane"' '  brief "=$name:"'
+m "pane: any answer is taken as the pane id"     $L '  [[ "$pane" =~ ^%[0-9]+$ ]] || {' '  true || {'
+m "pane: tmux is not asked for the pane id"      $L "new-session -d -P -F '#{pane_id}' -s" "new-session -d -s"
+m "brief: an unknown screen reads as taken"      $L '  ready "$1" || return 3                                # no input box to read' '  :                                # no input box to read'
+m "unit: the wait is not 120 s"                  $U '[ "$$n" -lt 120 ]' '[ "$$n" -lt 5 ]'
+m "unit: a missing script fails the unit"        $U 'nothing relaunched"; exit 0; }' 'nothing relaunched"; exit 1; }'
+m "unit: the wait says nothing"                  $U 'echo "lane-relaunch: $$f is not there after 120 s: nothing relaunched"; ' ''
+m "unit: the run step does not look first"       $U '[ -f "$$1" ] || exit 0; exec' 'exec'
+m "unit: orders itself on the mount again"       $U '[Service]' 'RequiresMountsFor=%h/Projects
+[Service]'
+m "unit: the wait line is gone"                  $U 'ExecStartPre=/usr/bin/bash' '#ExecStartPre=/usr/bin/bash\'
 m "the boot unit is not wanted at boot"          systemd/dreamteam-lane-relaunch.service 'WantedBy=default.target' 'WantedBy=timers.target'
 echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

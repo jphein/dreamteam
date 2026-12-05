@@ -14,6 +14,7 @@
 #   lane-registry.sh alive <name>    exit 0 only when that lane's tmux session exists AND a Claude process runs in
 #                                    one of its panes; 1 otherwise. THE instrument for "is this lane there": a
 #                                    mailbox, a socket or a session name alone never answers it
+#   lane-registry.sh trust           exit 0 only when the registry dir and every directory above it can be believed
 #   lane-registry.sh check           CHECK lane-liveness[-<host>]: every registered, unparked lane of this host is
 #                                    alive, else fail naming the ones that are not (docs/CHECKS.md)
 #
@@ -34,7 +35,19 @@
 # hook's own pane; no variable can say who a session is.
 #
 # A record that is not in this exact form (a symlink, an unknown or doubled key, a value outside its pattern, a
-# name that is not the file's) is REFUSED by every reader, named on stderr, and never acted on.
+# name that is not the file's, the lead's name, a file that is not this user's or that others can write) is REFUSED
+# by every reader, named on stderr, and never acted on.
+#
+# The registry dir is trusted or nothing is read (scripts/lib/trusted_path.py, every verb but `alive`, and the
+# relaunch through the verb `trust`): the dir and EVERY directory above it must be a real directory (a symlink
+# anywhere refuses), this user's or root's, and writable by nobody else (sticky and the user's private group are
+# the two stated exceptions there). Whoever could rename one component could hand us another registry.
+#
+# What `alive` is NOT: an authorization. It is an instrument for "is a Claude process there": a process can give
+# itself the name `claude`, and a process fact says nothing about which session it is or whether it answers.
+# Nothing may be allowed because `alive` said yes. What the relaunch may resume is decided by the record's
+# directory (lane-relaunch.sh: the session's transcript must live under THAT directory's project dir), never by
+# this verb. Lanes that share this user id are not isolated from each other by anything in this file.
 # Exit: 0 ok · 1 not there / not alive / a failed write · 22 bad arguments. The hook form always exits 0.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -42,6 +55,7 @@ DIR="${DREAMTEAM_LANE_REGISTRY:-$HOME/.claude/state/dreamteam/lanes}"
 PARKED_FILE="${DREAMTEAM_PARKED_LANES:-$HOME/.claude/scripts/parked-lanes.txt}"
 LEAD="${DREAMTEAM_LEAD_SESSION:-spire}"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
+TRUST="$ROOT/scripts/lib/trusted_path.py"; MYUID=$(id -u)
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 
 RX_NAME='^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$'
@@ -52,16 +66,29 @@ RX_SID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 RX_MODEL='^[A-Za-z0-9][][A-Za-z0-9_.:-]{0,62}$'
 RX_TIME='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:?[0-9]{2}$'
 
-usage() { sed -n '8,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
+usage() { sed -n '8,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
 fail() { echo "lane-registry: $1" >&2; exit "${2:-1}"; }
 case "$HOST" in *[!a-z0-9.-]*|"") fail "the host name '$HOST' is not plain" 22 ;; esac
 
+# trust_dir [--create]: 0 when the registry dir can be believed. With no dir yet there is nothing to read (0), and
+# --create makes it (0700) after the part of the chain that exists has passed.
+trust_dir() {
+  local why
+  if [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; then
+    [ "${1:-}" = --create ] || return 0
+    why=$(timeout --kill-after=1 5 python3 -I "$TRUST" dir --existing "$DIR" 2>&1) || { echo "lane-registry: the registry dir $DIR: ${why:-the check did not run}: refused" >&2; return 1; }
+    ( umask 077; mkdir -p -- "$DIR" ) 2>/dev/null || { echo "lane-registry: no registry dir $DIR" >&2; return 1; }
+  fi
+  why=$(timeout --kill-after=1 5 python3 -I "$TRUST" dir "$DIR" 2>&1) || { echo "lane-registry: the registry dir $DIR: ${why:-the check did not run}: refused" >&2; return 1; }
+}
 # read_record <name>: sets R_name … R_updated from $DIR/<name>.lane; returns 1 (reason on stderr) when it is not a
 # record in the exact form. Nothing is sourced or evaluated: each line is matched, key by key.
 read_record() {
   local f="$DIR/$1.lane" line k v n=0 seen=" "
   R_name=""; R_host=""; R_pane=""; R_cwd=""; R_sid=""; R_model=""; R_parked=""; R_updated=""
   [ ! -L "$f" ] && [ -f "$f" ] && [ -r "$f" ] || { echo "lane-registry: $f is not a plain readable file: refused" >&2; return 1; }
+  line=$(stat -c '%u %a' -- "$f" 2>/dev/null) && [ "${line%% *}" = "$MYUID" ] && [[ "${line##* }" =~ ^[0-7]+$ ]] && (( (8#${line##* } & 8#022) == 0 )) || {
+    echo "lane-registry: $f is not this user's file, or others can write it: refused" >&2; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1)); [ "$n" -le 16 ] || { echo "lane-registry: $f has too many lines: refused" >&2; return 1; }
     k=${line%%=*}; v=${line#*=}
@@ -81,11 +108,12 @@ read_record() {
     esac
   done < "$f"
   [ "$R_name" = "$1" ] || { echo "lane-registry: $f names '$R_name', not $1: refused" >&2; return 1; }
+  [ "$R_name" != "$LEAD" ] && [ "$R_name" != spire ] || { echo "lane-registry: $f names the lead, which is never a lane: refused" >&2; return 1; }
   [ -n "$R_host" ] && [ -n "$R_cwd" ] && [ -n "$R_parked" ] || { echo "lane-registry: $f lacks host, cwd or parked: refused" >&2; return 1; }
 }
 write_record() {   # from the R_ variables; atomic, 0600
   local tmp
-  umask 077; mkdir -p -- "$DIR" 2>/dev/null && [ -d "$DIR" ] && [ ! -L "$DIR" ] || { echo "lane-registry: no registry dir $DIR" >&2; return 1; }
+  umask 077; trust_dir --create || return 1
   tmp=$(mktemp "$DIR/.lane.XXXXXX" 2>/dev/null) || { echo "lane-registry: no temp file in $DIR" >&2; return 1; }
   printf 'name=%s\nhost=%s\npane=%s\ncwd=%s\nsid=%s\nmodel=%s\nparked=%s\nupdated=%s\n' \
     "$R_name" "$R_host" "$R_pane" "$R_cwd" "$R_sid" "$R_model" "$R_parked" "$(date +%Y-%m-%dT%H:%M:%S%:z)" > "$tmp" \
@@ -125,11 +153,17 @@ sys.exit(0 if isinstance(l, list) and os.environ["NAME"] in l else 1)' 2>/dev/nu
 
 verb="${1:-}"; [ -n "$verb" ] || usage; shift
 case "$verb" in
+  alive|trust) ;;
+  record) [ "${1:-}" = --hook ] || trust_dir || exit 1 ;;      # the hook checks for itself: it is silent and always 0
+  *) trust_dir || exit 1 ;;
+esac
+case "$verb" in
   record)
     if [ "${1:-}" = --hook ]; then
       # a hook never blocks or fails a session start: bounded, silent, always 0
       if [ -z "${LANE_REGISTRY_INNER:-}" ]; then LANE_REGISTRY_INNER=1 timeout --kill-after=1 6 bash "${BASH_SOURCE[0]}" record --hook >/dev/null 2>&1; exit 0; fi
       [ -n "${TMUX_PANE:-}" ] || exit 0
+      trust_dir || exit 0
       input=$(timeout --kill-after=1 2 cat 2>/dev/null || true)
       got=$(printf '%s' "$input" | timeout --kill-after=1 2 python3 -I -c 'import json, sys
 try:
@@ -195,6 +229,9 @@ except Exception:
     [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
     [ -e "$DIR/$1.lane" ] || [ -L "$DIR/$1.lane" ] || fail "no record for $1"
     rm -f -- "$DIR/$1.lane" && echo "lane-registry: $1 forgotten" ;;
+  trust)           # for lane-relaunch.sh: the registry dir exists and can be believed (made 0700 when it is not there)
+    [ "$#" -eq 0 ] || usage
+    trust_dir --create ;;
   alive)
     [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
     alive "$1" ;;

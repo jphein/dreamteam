@@ -12,9 +12,11 @@
 #   already running                its tmux session has a Claude process: nothing is touched (never started twice)
 #   session exists, no Claude      a tmux session of that name is there without Claude in it: LEFT ALONE and said
 #                                  (it may be a person's shell; this tool never types into or ends what it did not start)
-#   skipped: …                     no session id, a session id whose transcript is gone, a cwd that is gone
+#   skipped: …                     no session id, a cwd that is gone, a session id whose transcript is gone or is
+#                                  NOT under the project dir of the record's own directory (see "What may be resumed")
 #   relaunched, brief submitted    started in its own tmux session, and the one-line brief was typed and taken
-#   relaunched, brief NOT …        started, but Claude did not show its prompt in time, or the line is still in the box
+#   relaunched, brief NOT …        started, but Claude did not show its prompt in time, the line is still in the box,
+#                                  or no input box could be found on the screen afterwards (never read as "taken")
 # How a lane is started (the lead's 12-04 procedure, verbatim):
 #   tmux new-session -d -s <name> -c <cwd> "bash -lc '. ~/.config/claude-code/env.sh; claude --resume <sid>
 #                                                     --permission-mode bypassPermissions [--model <model>]'"
@@ -22,6 +24,25 @@
 # read back. A line typed without the pause does not submit on Claude Code 2.1.335 and later (TOOLING-FRICTION rows
 # ce77238, bbec73a); if the text is still in the box after Enter, Enter is pressed once more, and what is true then
 # is what the line says. The box is read through scripts/lib/pane_plain.py (a faint suggestion is not typed text).
+#
+# What may be resumed. A session id in a record is a claim, not a permission: anyone who can write a record could
+# name another lane's session. Claude Code keeps a session's transcript at
+#   <projects>/<the directory it runs in, every character that is not a letter or a digit turned into ->/<sid>.jsonl
+# so the relaunch resumes a session ONLY when its transcript is a plain file under the project dir derived from the
+# record's own cwd. A transcript found under any other project dir is "a stale or foreign record": skipped, named.
+# A record cannot point one lane's name at another directory's session. (Lanes that share this user id AND a
+# directory are not told apart by this; nothing here isolates same-uid lanes from each other.)
+#
+# The pane. The new session's pane id (%N, from `new-session -P -F '#{pane_id}'`) is taken once and EVERY capture
+# and keystroke targets it: a window or pane that becomes active in that session meanwhile is never typed into, and
+# "brief submitted" is said only about the pane this run started.
+#
+# The lock covers relaunch runs only. The lead's own launch does not take it and does not need to: tmux refuses a
+# second session of the same name, a lane that is already running is never touched, and a session of the lane's
+# name without Claude in it is left alone and said. If this run wins the race against a launch by hand, the lane
+# is running, resumed from its record, and the hand launch's new-session fails with "duplicate session".
+# The lock file is opened only after the registry dir has passed `lane-registry.sh trust`, so nobody else can have
+# put a symlink or another file at its name.
 #
 # Under systemd the tmux SERVER this may have to start must not live in the unit's control group (a oneshot's group
 # is ended when it finishes): tmux is started through `systemd-run --user --scope` when that is available.
@@ -55,7 +76,7 @@ done
 case "$BRIEF" in *$'\n'*|*$'\r'*|"") fail "the brief must be one line" 22 ;; esac
 [ -x "$REG" ] || [ -f "$REG" ] || fail "no lane-registry.sh beside this script"
 
-mkdir -p -- "$DIR" 2>/dev/null && [ -d "$DIR" ] || fail "no registry dir $DIR"
+why=$(bash "$REG" trust 2>&1) || fail "${why#lane-registry: }"
 LOCK="$DIR/.relaunch.lock"
 [ ! -L "$LOCK" ] || fail "the lock file is a symlink: refused"
 exec 9>> "$LOCK" || fail "the lock file could not be opened"
@@ -63,37 +84,40 @@ flock -n 9 || fail "another relaunch run holds the lock" 75
 
 # the box as a person sees it: what is really typed on the input line (nothing when it is empty or only a suggestion)
 typed() {
-  local raw; raw=$(tm capture-pane -p -e -t "=$1:" 2>/dev/null) || return 1
+  local raw; raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
   if [ -f "$PANE_PLAIN" ]; then printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --typed 2>/dev/null
   else printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' | grep -E '^(│ )?❯ \S' | tail -n 1 | sed -E 's/^(│ )?❯ //'; fi
 }
 ready() {   # the prompt is on the screen
-  tm capture-pane -p -t "=$1:" 2>/dev/null | grep -qE '^(│ )?❯'
+  tm capture-pane -p -t "$1" 2>/dev/null | grep -qE '^(│ )?❯'
 }
-launch() {  # launch <name> <cwd> <sid> <model>
+launch() {  # launch <name> <cwd> <sid> <model>: prints the new pane's id (%N)
   local cmd="bash -lc '. $ENVF; claude --resume $3 --permission-mode bypassPermissions${4:+ --model \"$4\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
   fi
-  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
+  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -P -F '#{pane_id}' -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
   # 9>&-: a tmux SERVER started here lives on after this run and would otherwise keep the run's lock descriptor
   # open for ever; every later run would then be refused as "another run holds the lock" (found on a real tmux)
 }
-brief() {   # brief <name>: 0 taken · 1 Claude never showed its prompt · 2 the line is still in the box
+brief() {   # brief <pane id>: 0 taken · 1 Claude never showed its prompt · 2 the line is still in the box
+            #                   · 3 no input box on the screen afterwards (an empty read there proves nothing)
   local waited=0 left
   until ready "$1"; do
     [ "$waited" -lt "$READY_S" ] || return 1
     sleep "$STEP_S"; waited=$((waited + 1))
   done
-  tm send-keys -t "=$1:" C-u 2>/dev/null || return 1
-  tm send-keys -t "=$1:" -l "$BRIEF" 2>/dev/null || return 1
+  tm send-keys -t "$1" C-u 2>/dev/null || return 1
+  tm send-keys -t "$1" -l "$BRIEF" 2>/dev/null || return 1
   sleep "$PAUSE_S"                                      # the pause: without it the line does not submit
-  tm send-keys -t "=$1:" Enter 2>/dev/null || return 1
+  tm send-keys -t "$1" Enter 2>/dev/null || return 1
   sleep "$STEP_S"
+  ready "$1" || return 3                                # no input box to read: "empty" would not mean "taken"
   left=$(typed "$1") || return 2
   [ -z "$left" ] && return 0
-  sleep "$PAUSE_S"; tm send-keys -t "=$1:" Enter 2>/dev/null; sleep "$STEP_S"
+  sleep "$PAUSE_S"; tm send-keys -t "$1" Enter 2>/dev/null; sleep "$STEP_S"
+  ready "$1" || return 3
   left=$(typed "$1") || return 2
   [ -z "$left" ]  && return 0
   return 2
@@ -103,7 +127,7 @@ rc=0; n=0
 while IFS= read -r name; do
   [ -n "$name" ] || continue
   [ -z "$ONLY" ] || [ "$name" = "$ONLY" ] || continue
-  rec=$(bash "$REG" get "$name" 2>/dev/null) || { echo "lane $name: record refused, skipped (lane-registry.sh get $name says why)"; rc=1; continue; }
+  rec=$(bash "$REG" get "$name" 2>/dev/null) || { n=$((n + 1)); echo "lane $name: record refused, skipped (lane-registry.sh get $name says why)"; rc=1; continue; }
   val() { printf '%s\n' "$rec" | sed -n "s/^$1=//p" | head -n 1; }
   [ "$(val host)" = "$HOST" ] || continue                 # another host's lane: not a word, not a keystroke
   n=$((n + 1))
@@ -112,14 +136,21 @@ while IFS= read -r name; do
   if bash "$REG" alive "$name"; then echo "lane $name: already running"; continue; fi
   if tm has-session -t "=$name" 2>/dev/null; then echo "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi
   [ -n "$sid" ] || { echo "lane $name: skipped: no session id recorded"; rc=1; continue; }
-  compgen -G "$PROJECTS/*/$sid.jsonl" >/dev/null 2>&1 || { echo "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)"; rc=1; continue; }
   [ -d "$cwd" ] || { echo "lane $name: skipped: its directory $cwd is not there"; rc=1; continue; }
+  proj=$(printf '%s' "$cwd" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')       # the project dir name, the way Claude Code makes it
+  if [ ! -f "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj/$sid.jsonl" ] || [ -L "$PROJECTS/$proj" ]; then
+    if compgen -G "$PROJECTS/*/$sid.jsonl" >/dev/null 2>&1; then echo "lane $name: skipped: session ${sid%%-*} was not made in this lane's directory $cwd (a stale or foreign record)"
+    else echo "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)"; fi
+    rc=1; continue
+  fi
   if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model})"; continue; fi
-  if ! launch "$name" "$cwd" "$sid" "$model"; then echo "lane $name: tmux could not start its session"; rc=1; continue; fi
-  brief "$name"
+  if ! pane=$(launch "$name" "$cwd" "$sid" "$model"); then echo "lane $name: tmux could not start its session"; rc=1; continue; fi
+  [[ "$pane" =~ ^%[0-9]+$ ]] || { echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: tmux did not name the new pane"; rc=1; continue; }
+  brief "$pane"
   case "$?" in
     0) echo "lane $name: relaunched (resume ${sid%%-*}), brief submitted" ;;
     1) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: no prompt after ${READY_S} s"; rc=1 ;;
+    3) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT confirmed: no input box on its screen after Enter"; rc=1 ;;
     *) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT submitted: the line is still in the input box"; rc=1 ;;
   esac
 done < <(for f in "$DIR"/*.lane; do [ -e "$f" ] || [ -L "$f" ] || continue; b=${f##*/}; printf '%s\n' "${b%.lane}"; done | LC_ALL=C sort)
