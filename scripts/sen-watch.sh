@@ -13,6 +13,34 @@ except Exception: d={}
 for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then printf '%s\n' "$id" >> "$sentseen"; printf '[sent] %s\n' "$l"; fi; done; sleep 120; done ) &
 # Dispatcher liveness (2026-11-10, money: "alive" = the wz-dispatch.sh process is running; STATE DOWN [Steward] is the held wakizashi lane, expected while .hold-1 exists; the log is event-only, so its age means nothing overnight): once an hour, 07–22, say so if the process is gone.
 ( lastwarn=""; while true; do h=$(date +%H); if [ "$h" -ge 7 ] && [ "$h" -le 22 ]; then n=$(ps -C bash -o args= 2>/dev/null | grep -c 'wz-dispatch.sh'); if [ "$n" -eq 0 ] && [ "$lastwarn" != "$h" ]; then lastwarn=$h; printf '[dispatch] DOWN: no wz-dispatch.sh process on familiar (money owns it; tmux wz-dispatch)\n'; fi; fi; sleep 600; done ) &
-# sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only
-( sleep 20; while true; do bash ~/.claude/scripts/sen-sweep.sh 2>/dev/null | tee >(sed "s/^/$(date +%H:%M) /" > ~/srv/plan.realm.watch/data/sweep-last.txt) | sed -u 's/^/[sweep] /'; sleep 900; done ) &
+# sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
+# Its stderr is the instrument itself failing, never noise: 2026-11-12→12-05 three SyntaxErrors in the sweep's inline
+# python went to /dev/null here and 23 days of silence read as "no mail, no languishing ask" (Flow 16c8a7f9, friction
+# f9011fc). sweep_once: the sweep runs under a timeout, its stdout flowing as before (every line newline-terminated),
+# its stderr collected to a file; when the sweep has ended the file is emitted as records, then a non-zero exit as a
+# record of its own (exit 124 = the timeout). ONE record per Python error group (a Traceback or File header, its
+# indented lines, and the line that closes it: the exception line or any other non-indented line) and ONE record per
+# other stderr LINE (a two-line bash diagnostic is two records); nothing is dropped, a group cut off by a kill is
+# still emitted. Every non-printable byte in a record becomes visible text (^M ^[ ^H ^?) before it is emitted, so
+# stderr can never repaint a [sweep] line. The records reach the watch ([sweep] stderr: …) and the plan's
+# sweep-last.txt. Seams for the test only: SEN_SWEEP, SWEEP_LAST, SWEEP_TIMEOUT.
+SEN_SWEEP="${SEN_SWEEP:-$HOME/.claude/scripts/sen-sweep.sh}"; SWEEP_LAST="${SWEEP_LAST:-$HOME/srv/plan.realm.watch/data/sweep-last.txt}"; SWEEP_TIMEOUT="${SWEEP_TIMEOUT:-600}"
+fold_stderr() {   # stdin: the sweep's stderr after the run; stdout: "stderr: <record>" lines, controls made visible
+  sed -e 's/\r/^M/g' -e 's/\x1b/^[/g' -e 's/\x08/^H/g' -e 's/[\x01-\x07\x0b\x0c\x0e-\x1f\x7f]/^?/g' \
+  | awk 'function flush() { if (buf != "") { print "stderr: " buf; buf = "" } }
+         { raw = $0; line = raw; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+         raw ~ /^Traceback \(most recent call last\):/ { flush(); buf = line; next }
+         raw ~ /^  File "/ { buf = (buf == "" ? line : buf " · " line); next }
+         buf != "" && raw ~ /^[ \t]/ { buf = buf " · " line; next }
+         buf != "" { buf = buf " · " line; flush(); next }
+         { print "stderr: " line }
+         END { flush() }'
+}
+sweep_once() {    # stdout as it comes; then the stderr records; then the exit record; all into sweep-last.txt and the watch
+  local err="${STATE:-${TMPDIR:-/tmp}}/sweep-stderr.$$" rc
+  { timeout -k 10 "$SWEEP_TIMEOUT" bash "$SEN_SWEEP" 2> "$err" | awk '{ print; fflush() }'; rc=${PIPESTATUS[0]}
+    fold_stderr < "$err"; [ "$rc" -eq 0 ] || echo "stderr: sen-sweep.sh exited $rc"; rm -f "$err"; } \
+    | tee >(sed "s/^/$(date +%H:%M) /" > "$SWEEP_LAST") | sed -u 's/^/[sweep] /'
+}
+( sleep 20; while true; do sweep_once; sleep 900; done ) &
 wait
