@@ -54,6 +54,8 @@ m "remote: any host name is taken"               'if [[ "$rh" =~ ^[a-z0-9][a-z0-
 m "remote: the first of several panes is taken"  'if [ "${#rp[@]}" = 1 ] &&' 'if [ "${#rp[@]}" -ge 1 ] &&'
 m "remote: the pane id is not checked"           'if [ "${#rp[@]}" = 1 ] && [[ "${rp[0]}" =~ ^%[0-9]+$ ]]; then' 'if [ "${#rp[@]}" = 1 ]; then'
 m "remote: the session name is a prefix match"   'shq "=$agent:"' 'shq "$agent:"'
+m "remote: the session name loses its colon"     'shq "=$agent:"' 'shq "=$agent"'
+m "remote: only the current window is counted"   'tmux list-panes -s -t' 'tmux list-panes -t'
 m "remote: the presence name is a prefix match"  '$1 == n { print $2; exit }' 'index($1, n) == 1 { print $2; exit }'
 m "remote: the command is not quoted for ssh"    'for a in "$@"; do line+=$(shq "$a")" "; done' 'for a in "$@"; do line+="$a "; done'
 m "remote: the words are quoted with bash's %q"  'for a in "$@"; do line+=$(shq "$a")" "; done' 'for a in "$@"; do line+=$(printf "%q" "$a")" "; done'

@@ -111,10 +111,13 @@ if [ -z "$pane" ] && [[ "$agent" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   if [ -z "$raven" ]; then if command -v raven >/dev/null 2>&1; then raven=raven; else raven="$HOME/.local/bin/raven"; fi; fi
   rh="$($raven presence 2>/dev/null | awk -v n="$agent" '$1 == n { print $2; exit }')" || rh=""
   if [[ "$rh" =~ ^[a-z0-9][a-z0-9.-]*$ ]] && [ "$rh" != "$HOST" ]; then
-    # the lane's pane: the ONE pane of the tmux session of its exact name (two panes = not guessed)
-    mapfile -t rp < <(rssh "$rh" "tmux list-panes -t $(shq "=$agent:")-F '#{pane_id}'" 2>/dev/null)
+    # the lane's pane: the ONE pane of the tmux session of its exact name (two panes = not guessed). -s counts the
+    # WHOLE session: without it only the current window is listed, and a session with a second window would still
+    # answer one pane. The colon stays: measured on tmux 3.4, `-t =name` with no colon also matches a session whose
+    # name only STARTS with name, with or without -s; `-t =name:` is the exact session.
+    mapfile -t rp < <(rssh "$rh" "tmux list-panes -s -t $(shq "=$agent:")-F '#{pane_id}'" 2>/dev/null)
     if [ "${#rp[@]}" = 1 ] && [[ "${rp[0]}" =~ ^%[0-9]+$ ]]; then remote="$rh"; pane="${rp[0]}"
-    else echo "poke: @${agent} is on ${rh} by the bridge's presence, but its tmux session there has ${#rp[@]} panes (exactly one is needed): not typed" >&2; exit 3; fi
+    else echo "poke: @${agent} is on ${rh} by the bridge's presence, but its tmux session there has ${#rp[@]} panes in all its windows (exactly one is needed): not typed" >&2; exit 3; fi
   fi
 fi
 [ -n "$pane" ] || { echo "poke: no live pane found for @${agent}" >&2; exit 3; }
