@@ -122,7 +122,7 @@ m "sid: only slashes become dashes"              $LB "LC_ALL=C sed 's/[^A-Za-z0-
 # round 2 of the review
 m "A: the transcript's own cwd is not compared"  $LB '  [ "$got" = "$1" ] || return 2' '  :'
 m "A: a transcript without a cwd is resumed"     $LB 'transcript_cwd.py" "$t" 2>/dev/null) || return 2' 'transcript_cwd.py" "$t" 2>/dev/null) || return 0'
-m "A: a cwd that is not a path is skipped over"  $TC '            return None                                   # a first cwd that is not a plain path' '            continue                                   # a first cwd that is not a plain path'
+m "A: a cwd that is not a path is skipped over"  $TC '        return None                                   # a first cwd that is not a plain path' '        continue                                   # a first cwd that is not a plain path'
 m "B: getent is not asked"                       $TP '        out = capped_output(["getent", "group", str(gid)])' '        out = (me.pw_name + ":x:" + str(gid) + ":" + chr(10)).encode()'
 m "B: a failing getent is believed"              $TP '                ok = p.wait(timeout=max(0.0, end - time.monotonic())) == 0' '                ok = p.wait(timeout=max(0.0, end - time.monotonic())) is not None'
 m "B: any group name is the private group"       $TP 'if len(f) != 4 or f[0] != me.pw_name or f[2] != str(gid):' 'if len(f) != 4 or f[2] != str(gid):'
