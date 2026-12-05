@@ -42,6 +42,7 @@ CSI = re.compile(r"(\x1b\[[0-9;:?]*[ -/]*[@-~])")
 SGR = re.compile(r"^\x1b\[([0-9;:]*)m$")
 OTHER_ESC = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 BORDER = "│┃|╎┆┊ \t"
+PAD = BORDER + "\u00a0"                                # the box's padding: Claude Code draws an EMPTY box as ❯ + NBSP
 RULE = re.compile(r"^\s*[╭╰]?─{3,}")                  # a frame rule above or below the input box
 QUEUED = re.compile(r"^[❯↑]?\s*press up to edit queued messages?\s*$", re.I)   # Claude Code's hint, whole
 
@@ -130,8 +131,8 @@ def process(text):
         normal, faint = split_line(raws[box])
         out[box] = normal.rstrip()
         body = normal.lstrip(BORDER)
-        typed = body[1:].strip(BORDER) if body.startswith("❯") else body.strip()
-        ghost = faint.strip()
+        typed = body[1:].strip(PAD) if body.startswith("❯") else body.strip(PAD)   # (Flow row 82e40dd7: an
+        ghost = faint.strip(PAD)                                                     # NBSP alone is no text)
     if box is None:
         state = "none"
     elif queued_here(wholes, box):                     # input waits behind the turn (L318); the hint is not typed

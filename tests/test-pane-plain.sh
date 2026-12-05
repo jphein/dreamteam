@@ -203,5 +203,14 @@ is "r1 #5: a bare 2 after a colour still sets faint" "$(typed "$(boxed2 "❯ ${E
 is "r2 #5: a bare 2 after a colon colour still sets faint" "$(typed "$(boxed2 "❯ ${E}[38:5:2;2mghost${E}[0m")")" ""
 is "r2 #6: the colour fixtures' box is not the last prompt: the transcript line below stays" "$(plain "$(boxed2 "❯ ${E}[38;5;2mreal${E}[0m")" | sed -n 4p)" "❯ example in output"
 
+# --- Flow row 82e40dd7 (2026-12-05 09:53, the sweep from main on every idle pane): Claude Code draws an EMPTY input
+# box as ❯ + U+00A0 (a non-breaking space), which strip(BORDER) left in place: every idle pane read as typed
+NB=$(printf '\302\240')
+is "82e40dd7: an empty box drawn as ❯ + NBSP holds no typed text" "$(typed "$(boxed "❯${NB}")")" ""
+is "82e40dd7: and its state is empty" "$(state "$(boxed "❯${NB}")")" "empty"
+is "82e40dd7: ❯ + NBSP + a faint suggestion: the suggestion, nothing typed" "$(typed "$(boxed "❯${NB}${E}[2mghost${E}[0m")")" ""
+is "82e40dd7: the suggestion's own NBSP padding is stripped" "$(ghost "$(boxed "❯${NB}${E}[2m${NB}ghost${NB}${E}[0m")")" "ghost"
+is "82e40dd7: an NBSP inside real typed text survives (control)" "$(typed "$(boxed "❯ run${NB}the tests")")" "run${NB}the tests"
+is "82e40dd7: a bordered empty box with NBSP" "$(typed "$(boxed "│ ❯${NB}   │")")" ""
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]
