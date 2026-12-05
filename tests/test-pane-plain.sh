@@ -73,5 +73,42 @@ def boom(t): raise RuntimeError("x")
 m.process=boom; sys.argv=["pane_plain.py"]; sys.exit(m.main(sys.argv))' "$PP"); rc=$?
 [ "$rc" = 0 ] && [ "$out" = "❯ ghost" ] && ok || bad "on an internal error the text was not passed through whole: rc=$rc out='$out'"
 
+# --- J13 row 10 (2026-12-02): the box is the last ❯ INSIDE the frame (dreamteam ledger L315, L318) ---
+state() { printf '%s' "$1" | python3 -I "$PP" --state; }
+ECHO="❯ ${E}[38;5;246mSen 23:16: poke: re-run the gate${E}[39m
+● Done.
+──── @lane ──
+❯
+────
+  Fable 5.2 · max"
+is "L315: the echo of a sent prompt above the frame is not the box" "$(typed "$ECHO")" ""
+is "L315: an empty framed box is state empty" "$(state "$ECHO")" "empty"
+is "L315: the plain view still shows the echo" "$(plain "$ECHO" | sed -n 1p)" "❯ Sen 23:16: poke: re-run the gate"
+BOXED="❯ sent earlier
+──── @lane ──
+❯ run the tests now
+────"
+is "typed text in the frame, an echo above it" "$(typed "$BOXED")" "run the tests now"
+is "state typed" "$(state "$BOXED")" "typed"
+is "a faint suggestion in the frame is state ghost" "$(state "$FAINT")" "ghost"
+QUEUEDP="──── @lane ──
+❯ ${E}[2m/xreview 93${E}[0m
+────
+  ❯ Press up to edit queued messages"
+is "L318: a dim command with the queued hint under the box is state queued" "$(state "$QUEUEDP")" "queued"
+is "L318: the hint line under the frame is not typed text" "$(typed "$QUEUEDP")" ""
+is "L318: the dim command is the box's faint text" "$(ghost "$QUEUEDP")" "/xreview 93"
+HINTBOX="──── @lane ──
+❯ Press up to edit queued messages
+────"
+is "the queued hint as the box's own text is not typed" "$(typed "$HINTBOX")" ""
+is "the queued hint as the box's own text is state queued" "$(state "$HINTBOX")" "queued"
+is "no input box: state none" "$(state "just output")" "none"
+CORNER="│ ❯ old echo │
+╭──────────╮
+│ ❯ real   │
+╰──────────╯"
+is "a cornered frame: the box is inside it" "$(typed "$CORNER")" "real"
+
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]
