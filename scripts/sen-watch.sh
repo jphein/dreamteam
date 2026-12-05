@@ -16,20 +16,30 @@ for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '-
 # sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
 # Its stderr is the instrument itself failing, never noise: 2026-11-12→12-05 three SyntaxErrors in the sweep's inline
 # python went to /dev/null here and 23 days of silence read as "no mail, no languishing ask" (Flow 16c8a7f9, friction
-# f9011fc). So every stderr line is kept, folded to ONE line per failure (a python error's File/source/caret/XError
-# lines become one; a bash error is one already), a non-zero exit is a line too, and the lines reach both the watch
-# ([sweep] stderr: …) and the plan's sweep-last.txt. Seams for the test only: SEN_SWEEP, SWEEP_LAST.
-SEN_SWEEP="${SEN_SWEEP:-$HOME/.claude/scripts/sen-sweep.sh}"; SWEEP_LAST="${SWEEP_LAST:-$HOME/srv/plan.realm.watch/data/sweep-last.txt}"
-fold_stderr() {   # stdin: the sweep's stderr; stdout: "stderr: <one line per failure>", flushed per line
-  awk 'function flush() { if (buf != "") { print "stderr: " buf; buf = ""; fflush() } }
-       { line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
-       buf != "" { buf = buf " · " line; if (line ~ /^[A-Za-z_.]*(Error|Exception|Warning)(: |$)/) flush(); next }
-       /^Traceback \(most recent call last\):/ || /^  File "/ { buf = line; next }
-       { print "stderr: " line; fflush() }
-       END { flush() }'
+# f9011fc). sweep_once: the sweep runs under a timeout, its stdout flowing as before (every line newline-terminated),
+# its stderr collected to a file; when the sweep has ended the file is emitted as records, then a non-zero exit as a
+# record of its own (exit 124 = the timeout). ONE record per Python error group (a Traceback or File header, its
+# indented lines, and the line that closes it: the exception line or any other non-indented line) and ONE record per
+# other stderr LINE (a two-line bash diagnostic is two records); nothing is dropped, a group cut off by a kill is
+# still emitted. Every non-printable byte in a record becomes visible text (^M ^[ ^H ^?) before it is emitted, so
+# stderr can never repaint a [sweep] line. The records reach the watch ([sweep] stderr: …) and the plan's
+# sweep-last.txt. Seams for the test only: SEN_SWEEP, SWEEP_LAST, SWEEP_TIMEOUT.
+SEN_SWEEP="${SEN_SWEEP:-$HOME/.claude/scripts/sen-sweep.sh}"; SWEEP_LAST="${SWEEP_LAST:-$HOME/srv/plan.realm.watch/data/sweep-last.txt}"; SWEEP_TIMEOUT="${SWEEP_TIMEOUT:-600}"
+fold_stderr() {   # stdin: the sweep's stderr after the run; stdout: "stderr: <record>" lines, controls made visible
+  sed -e 's/\r/^M/g' -e 's/\x1b/^[/g' -e 's/\x08/^H/g' -e 's/[\x01-\x07\x0b\x0c\x0e-\x1f\x7f]/^?/g' \
+  | awk 'function flush() { if (buf != "") { print "stderr: " buf; buf = "" } }
+         { raw = $0; line = raw; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+         raw ~ /^Traceback \(most recent call last\):/ { flush(); buf = line; next }
+         raw ~ /^  File "/ { buf = (buf == "" ? line : buf " · " line); next }
+         buf != "" && raw ~ /^[ \t]/ { buf = buf " · " line; next }
+         buf != "" { buf = buf " · " line; flush(); next }
+         { print "stderr: " line }
+         END { flush() }'
 }
-sweep_once() {    # stdout lines as they are; stderr lines through fold_stderr; both into sweep-last.txt and the watch
-  { ( bash "$SEN_SWEEP" 2>&1 1>&3 || echo "sen-sweep.sh exited $?" ) | fold_stderr; } 3>&1 \
+sweep_once() {    # stdout as it comes; then the stderr records; then the exit record; all into sweep-last.txt and the watch
+  local err="${STATE:-${TMPDIR:-/tmp}}/sweep-stderr.$$" rc
+  { timeout -k 10 "$SWEEP_TIMEOUT" bash "$SEN_SWEEP" 2> "$err" | awk '{ print; fflush() }'; rc=${PIPESTATUS[0]}
+    fold_stderr < "$err"; [ "$rc" -eq 0 ] || echo "stderr: sen-sweep.sh exited $rc"; rm -f "$err"; } \
     | tee >(sed "s/^/$(date +%H:%M) /" > "$SWEEP_LAST") | sed -u 's/^/[sweep] /'
 }
 ( sleep 20; while true; do sweep_once; sleep 900; done ) &
