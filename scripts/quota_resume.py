@@ -80,7 +80,14 @@ is nothing to wait for when another seat serves: such a pane gets Enter on that 
 works; else "bounced", named), at most once per 10 min per pane, never while a working marker shows, and never
 when the words stand above the box (a quote). The box is read through scripts/lib/pane_plain.py, the one reader.
 The fixture in tests/ is the real capture of that pane. The line is the same CHECK, quota-resume-<host>; the lead's
-sweep reads familiar's and serialhub's (docs/CHECKS.md).
+sweep reads familiar's and serialhub's (docs/CHECKS.md). Round 1 of PR 349: a pane walled MID-TURN carries a second
+footer line, "Continuing automatically at <time> · Esc to cancel" (Claude Code's own resume; money's and plan-62's
+panes on familiar that day), and is never typed into: the line says "Claude Code resumes it at <time>". On the
+empty-box path the pane is captured again between the text and Enter and must hold exactly our text under the same
+notice; else the text is left and no Enter is sent. The seat question is proxy_serves(): seats_serving(q) > 0 from
+/teamclaude/quota, the proxy's own live_seats (the instrument CLAUDE.md names), and an answer that cannot be read is
+"no seat can serve": no key. A limit, by design: the state file is this user's own; a planted timestamp or a reused
+pane id costs at most one 10-min debounce.
 
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
@@ -119,6 +126,11 @@ BLANKISH = re.compile(r"^[\s│─┃┆┊╎┊]*$")   # whitespace or leftove
 # read-back of SEAT_READBACK seconds that decides resumed or bounced, at most once per SEAT_RETRY seconds per pane.
 # Only the footer counts: the same words above the box are a quote (a report, an echo), never a wall.
 SEAT = re.compile(r"Usage limit reached")
+# Claude Code's OWN resume (PR 349 round 1 S1; measured on money and plan-62 on familiar 2026-12-05): a pane walled
+# MID-TURN shows a second footer line, "Continuing automatically at 1pm · Esc to cancel", and resumes by itself at the
+# reset. A key would submit a new message and cancel that, and a pane the seat affinity keeps on its walled seat
+# would then be bounced AND un-resumed. Such a pane is never typed into; the line names the time.
+CONTINUING = re.compile(r"Continuing automatically at (\S+)")
 SEAT_RETRY = 600
 SEAT_KEY_GAP = float(os.environ.get("QUOTA_RESUME_KEY_GAP") or 2)
 SEAT_READBACK = float(os.environ.get("QUOTA_RESUME_READBACK") or 5)
@@ -376,6 +388,7 @@ def look(raw):
         kind = "wall"
     return {"kind": kind, "collapsed": collapsed, "context": context,
             "seat": any(SEAT.search(l) for l in lines[box + 1:]),           # the per-seat wall: the footer's notice
+            "continuing": next((m.group(1) for l in lines[box + 1:] for m in [CONTINUING.search(l)] if m), ""),
             "working": any(WORKING.search(l) for l in lines[box + 1:]),      # the footer, below the box: the live UI
             "above": any(WORKING.search(l) for l in lines[:box]),          # anywhere in the transcript body: not judged
             "dialog": "Do you want" in text or "Enter to select" in text or "Enter to confirm" in text,
@@ -404,6 +417,9 @@ def seat_wall(pid, cmd, name, raw, v):
     """The per-seat wall on one pane (row efbe60b2): the footer's notice with no working marker. Decides, types at
     most Enter (or the text, a gap, Enter), reads the pane back and names the outcome in the line."""
     why = "seat wall: "
+    if v["continuing"]:   # Claude Code resumes this one itself; a key would cancel that
+        walled.append((name, why + f"Claude Code resumes it at {v['continuing']}: not typed into"))
+        return
     if v["dialog"]:
         walled.append((name, why + "a dialog is open"))
         return
@@ -445,6 +461,15 @@ def seat_wall(pid, cmd, name, raw, v):
             failed = "the text was refused: nothing sent"
         else:
             time.sleep(SEAT_KEY_GAP)
+            # the pane AGAIN before Enter (round 1 X3): the box must hold exactly our text, the notice still in the
+            # footer, nobody working, no dialog; else the text is left where it is and nothing is sent
+            gap_raw = capture(pid)
+            gap = look(gap_raw)
+            if (gap is None or gap["kind"] is not None or not gap["seat"] or gap["working"] or gap["dialog"] or gap["continuing"]
+                    or pane_state(gap_raw)[1] != message):
+                log(f"changed during the gap {pid}: text left in the box, no Enter")
+                walled.append((name, why + did + ", changed during the gap: text left in the box, no Enter"))
+                return
             if not keys(pid, "Enter"):
                 failed = "the text is typed but Enter was refused: it sits in the box"
     elif not keys(pid, "Enter"):
