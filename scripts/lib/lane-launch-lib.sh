@@ -19,8 +19,10 @@ typed() {
   if [ -f "$PANE_PLAIN" ]; then printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --typed 2>/dev/null
   else printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' | grep -E '^(│ )?❯ \S' | tail -n 1 | sed -E 's/^(│ )?❯ //'; fi
 }
-ready() {   # the prompt is on the screen
-  tm capture-pane -p -t "$1" 2>/dev/null | grep -qE '^(│ )?❯'
+ready() {   # the input box is on the screen: the parser finds one (a ❯ line in conversation text is none, #340)
+  local raw; raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
+  if [ -f "$PANE_PLAIN" ]; then [ "$(printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --state 2>/dev/null)" != none ]
+  else printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' | grep -qE '^(│ )?❯'; fi
 }
 
 # resumable <cwd> <sid>: may this session id be resumed in this directory?

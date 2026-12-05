@@ -2,6 +2,8 @@
 # scripts/lib/pane_plain.py: a FAINT line in the input box is Claude Code's suggestion, not typed text.
 # Fixtures are `tmux capture-pane -p -e` shaped text (escape codes kept). 2026-11-21: four "lines signed by the
 # lead, typed but never sent" were such placeholders; a capture without -e cannot tell them from typed text.
+# The input box is the last ❯ line inside the last FRAME (two rules enclosing a prompt); with no frame there is no
+# box (xreview #340 round 1), so a one-line fixture is framed with `boxed`.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PP="${PANE_PLAIN:-$ROOT/scripts/lib/pane_plain.py}"
@@ -12,6 +14,8 @@ E=$'\033'
 typed() { printf '%s' "$1" | python3 -I "$PP" --typed; }
 ghost() { printf '%s' "$1" | python3 -I "$PP" --ghost; }
 plain() { printf '%s' "$1" | python3 -I "$PP"; }
+state() { printf '%s' "$1" | python3 -I "$PP" --state; }
+boxed() { printf '%s\n%s\n%s' "──── @lane ──" "$1" "────"; }
 is() { [ "$2" = "$3" ] && ok || bad "$1: got '$2', want '$3'"; }
 
 FAINT="  ...transcript...
@@ -34,34 +38,35 @@ is "typed text has no suggestion" "$(ghost "$TYPED")" ""
 is "the plain view keeps typed text" "$(plain "$TYPED" | sed -n 2p)" "❯ run the tests now"
 
 # typed text followed by a faint completion: the typed part stays, the completion goes
-MIXED="❯ run the${E}[2m tests now and report${E}[22m"
+MIXED="$(boxed "❯ run the${E}[2m tests now and report${E}[22m")"
 is "typed + faint completion: only the typed part" "$(typed "$MIXED")" "run the"
 is "typed + faint completion: the completion is the suggestion" "$(ghost "$MIXED")" "tests now and report"
 
 # the ways faint is switched on and off
-is "SGR 2 with other parameters (2;37)" "$(typed "❯ ${E}[2;37mghost${E}[0m")" ""
-is "SGR with colons (38:5:8 then 2)" "$(typed "❯ ${E}[38:5:8m${E}[2mghost${E}[m")" ""
-is "an empty SGR resets faint" "$(typed "❯ ${E}[2mghost${E}[mreal")" "real"
-is "SGR 22 resets faint" "$(typed "❯ ${E}[2mghost${E}[22mreal")" "real"
-is "SGR 0 resets faint" "$(typed "❯ ${E}[2mghost${E}[0mreal")" "real"
-is "bold (1) is not faint" "$(typed "❯ ${E}[1mloud${E}[0m")" "loud"
+is "SGR 2 with other parameters (2;37)" "$(typed "$(boxed "❯ ${E}[2;37mghost${E}[0m")")" ""
+is "SGR with colons (38:5:8 then 2)" "$(typed "$(boxed "❯ ${E}[38:5:8m${E}[2mghost${E}[m")")" ""
+is "an empty SGR resets faint" "$(typed "$(boxed "❯ ${E}[2mghost${E}[mreal")")" "real"
+is "SGR 22 resets faint" "$(typed "$(boxed "❯ ${E}[2mghost${E}[22mreal")")" "real"
+is "SGR 0 resets faint" "$(typed "$(boxed "❯ ${E}[2mghost${E}[0mreal")")" "real"
+is "bold (1) is not faint" "$(typed "$(boxed "❯ ${E}[1mloud${E}[0m")")" "loud"
 is "faint does not leak into the next line" "$(typed "${E}[2mdim footer
-❯ real")" "real"
+$(boxed "❯ real")")" "real"
 # a bordered input box, as Claude Code draws it
-is "a box border before the prompt" "$(typed "│ ❯ ${E}[2mghost${E}[0m                │")" ""
-is "a box border, typed" "$(typed "│ ❯ real text   │")" "real text"
-# the LAST prompt line is the live one
-is "the last prompt line wins" "$(typed "❯ old typed line
-output
-❯ ${E}[2mghost${E}[0m")" ""
+is "a box border before the prompt" "$(typed "$(boxed "│ ❯ ${E}[2mghost${E}[0m                │")")" ""
+is "a box border, typed" "$(typed "$(boxed "│ ❯ real text   │")")" "real text"
+# the LAST prompt line inside the frame is the live one
+is "the last prompt line in the frame wins" "$(typed "──── @lane ──
+❯ old typed line
+❯ ${E}[2mghost${E}[0m
+────")" ""
 # faint text on a line that is NOT the input box is real output and stays
 is "faint text elsewhere is kept" "$(plain "${E}[2m  ? for shortcuts${E}[0m")" "  ? for shortcuts"
 # no escape codes at all (a capture taken without -e): nothing can be told apart, nothing is hidden
-is "without escape codes the text passes through" "$(typed "❯ Sen 17:00: looks typed")" "Sen 17:00: looks typed"
+is "without escape codes the text passes through" "$(typed "$(boxed "❯ Sen 17:00: looks typed")")" "Sen 17:00: looks typed"
 # other control sequences are stripped, not shown
 is "cursor and OSC sequences are dropped" "$(plain "${E}[?25l${E}]0;title${E}\\hello${E}[K")" "hello"
 # bytes that are not UTF-8 survive
-printf '\xe2\x9d\xaf real \xff\xfe' | python3 -I "$PP" --typed | od -An -c | grep -q '377 376' && ok || bad "non-UTF-8 bytes were lost"
+printf '\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\n\xe2\x9d\xaf real \xff\xfe\n\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80' | python3 -I "$PP" --typed | od -An -c | grep -q '377 376' && ok || bad "non-UTF-8 bytes were lost"
 # no prompt line at all
 is "no input box: nothing typed" "$(typed "just output")" ""
 is "no input box: no suggestion" "$(ghost "just output")" ""
@@ -74,7 +79,6 @@ m.process=boom; sys.argv=["pane_plain.py"]; sys.exit(m.main(sys.argv))' "$PP"); 
 [ "$rc" = 0 ] && [ "$out" = "❯ ghost" ] && ok || bad "on an internal error the text was not passed through whole: rc=$rc out='$out'"
 
 # --- J13 row 10 (2026-12-02): the box is the last ❯ INSIDE the frame (dreamteam ledger L315, L318) ---
-state() { printf '%s' "$1" | python3 -I "$PP" --state; }
 ECHO="❯ ${E}[38;5;246mSen 23:16: poke: re-run the gate${E}[39m
 ● Done.
 ──── @lane ──
@@ -103,12 +107,84 @@ HINTBOX="──── @lane ──
 ────"
 is "the queued hint as the box's own text is not typed" "$(typed "$HINTBOX")" ""
 is "the queued hint as the box's own text is state queued" "$(state "$HINTBOX")" "queued"
+HINTIN="──── @lane ──
+❯ run the gate
+  ↑ press up to edit queued message
+────"
+is "the hint under the box inside the frame: queued, the typed text kept" "$(state "$HINTIN") $(typed "$HINTIN")" "queued run the gate"
 is "no input box: state none" "$(state "just output")" "none"
 CORNER="│ ❯ old echo │
 ╭──────────╮
 │ ❯ real   │
 ╰──────────╯"
 is "a cornered frame: the box is inside it" "$(typed "$CORNER")" "real"
+
+# --- xreview #340 round 1 (2026-12-05): the frame decides; every fixture's wanted box is NOT the last ❯ line ---
+# (1) a ❯ line in conversation text is never the live box; with no frame there is no box
+NOFRAME="Example of a prompt:
+❯ delete everything
+  (never type that)"
+is "r1 #1: a prompt line in output with no frame is not typed text" "$(typed "$NOFRAME")" ""
+is "r1 #1: no frame, state none" "$(state "$NOFRAME")" "none"
+EMPTYFRAME="❯ a prompt in the transcript
+────
+  Fable 5.2 · max
+────"
+is "r1 #1: a rule pair enclosing no prompt is no frame: the transcript prompt is not the box" "$(state "$EMPTYFRAME")" "none"
+# (2) a frame is two rules enclosing a prompt; a lone separator or a hint-only pair cannot steal the selection
+FOOTERFRAME="────
+❯ real input
+────
+❯ Press up to edit queued messages
+────"
+is "r1 #2: a rule pair around the queued hint does not steal the box" "$(typed "$FOOTERFRAME")" "real input"
+is "r1 #2: and the hint under the frame makes it queued" "$(state "$FOOTERFRAME")" "queued"
+SEPARATOR="──── @lane ──
+❯ real input
+────
+● output with a separator
+────
+❯ example in output"
+is "r1 #2: a lone separator below the frame and a later prompt line: the framed one is the box" "$(typed "$SEPARATOR")" "real input"
+LONEABOVE="────
+❯ sent earlier
+● Done.
+──── @lane ──
+❯ ${E}[2mghost${E}[0m
+────
+❯ example in output"
+is "r1 #2: the box is the LAST frame's prompt, not the last prompt" "$(typed "$LONEABOVE") $(state "$LONEABOVE")" " ghost"
+# (3) the queued hint is matched as the box's own text in its place; typed text containing the words stays typed
+QUOTED="──── @lane ──
+❯ Explain \"Press up to edit queued messages\"
+────
+❯ example in output"
+is "r1 #3: typed text that contains the hint's words is typed text" "$(typed "$QUOTED")" "Explain \"Press up to edit queued messages\""
+is "r1 #3: and its state is typed" "$(state "$QUOTED")" "typed"
+BELOW="──── @lane ──
+❯ real input
+────
+  Fable 5.2 · max
+  tip: Press up to edit queued messages when a turn is running
+❯ example in output"
+is "r1 #3: the hint's words further below the box are not the hint" "$(state "$BELOW")" "typed"
+# (4) faint suppression only at the selected box: a faint prompt-looking line elsewhere is plain text
+FAINTECHO="❯ ${E}[2mhistorical example${E}[0m
+──── @lane ──
+❯
+────
+❯ ${E}[2mexample in output${E}[0m"
+is "r1 #4: a faint transcript prompt above the box keeps its text in the plain view" "$(plain "$FAINTECHO" | sed -n 1p)" "❯ historical example"
+is "r1 #4: a faint prompt line below the frame too" "$(plain "$FAINTECHO" | sed -n 5p)" "❯ example in output"
+is "r1 #4: the empty box is still the box" "$(state "$FAINTECHO")" "empty"
+# (5) extended-colour operands are operands: palette index 2 and an RGB 2 never set faint
+is "r1 #5: 38:5:2 (palette 2, colons) is not faint" "$(typed "$(boxed "❯ ${E}[38:5:2mreal${E}[0m")")" "real"
+is "r1 #5: 38;5;2 (semicolons) is not faint" "$(typed "$(boxed "❯ ${E}[38;5;2mreal${E}[0m")")" "real"
+is "r1 #5: 48;5;2 background is not faint" "$(typed "$(boxed "❯ ${E}[48;5;2mreal${E}[0m")")" "real"
+is "r1 #5: 38;2;2;2;2 (RGB) is not faint" "$(typed "$(boxed "❯ ${E}[38;2;2;2;2mreal${E}[0m")")" "real"
+is "r1 #5: 38:2::2:2:2 (RGB with a colour-space id) is not faint" "$(typed "$(boxed "❯ ${E}[38:2::2:2:2mreal${E}[0m")")" "real"
+is "r1 #5: an RGB component of 0 does not clear faint" "$(typed "$(boxed "❯ ${E}[2m${E}[38;2;0;0;0mghost${E}[0m")")" ""
+is "r1 #5: a bare 2 after a colour still sets faint" "$(typed "$(boxed "❯ ${E}[38;5;2;2mghost${E}[0m")")" ""
 
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

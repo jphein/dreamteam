@@ -43,7 +43,8 @@ case "$1" in
                ( sleep 60 > /dev/null 2>&1 & echo $! >> "$ST/../bgpids" ) ;;
   capture-pane) n=$(box "$@"); [ -n "$n" ] || exit 1
                if [ -e "$ST/gone-after-enter" ] && [ -e "$ST/submitted.$n" ]; then echo "a screen this tool has never seen"
-               elif [ -e "$ST/ready/$n" ]; then printf 'some output\n❯ %s\n' "$(cat "$ST/typed/$n" 2>/dev/null)"; else echo "starting…"; fi ;;
+               elif [ -e "$ST/unframed-after-enter" ] && [ -e "$ST/submitted.$n" ]; then printf 'some output\n❯ %s\n  working\n' "$(cat "$ST/submitted.$n")"
+               elif [ -e "$ST/ready/$n" ]; then printf 'some output\n──── @%s ──\n❯ %s\n────\n' "$n" "$(cat "$ST/typed/$n" 2>/dev/null)"; else echo "starting…"; fi ;;
   send-keys)   n=$(box "$@"); [ -n "$n" ] || exit 1
                case " $* " in
                  *" C-u "*) : > "$ST/typed/$n"
@@ -315,6 +316,8 @@ fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/no-pane-id"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: tmux did not name the new pane" ] && [ "$(calls '^send-keys')" = 0 ] && ok "tmux does not name the new pane: nothing is typed anywhere, said" || bad "no pane id: rc=$rc $(cat "$T/out")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/gone-after-enter"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "a screen without an input box after Enter is never read as 'taken'" || bad "unknown screen: rc=$rc $(cat "$T/out")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/unframed-after-enter"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "a ❯ line with no frame after Enter (the echo of the sent line) is no input box: never read as 'taken' (#340)" || bad "unframed echo: rc=$rc $(cat "$T/out")"
 
 #    round 2 (A): the project dir's name is a lossy key; the transcript's own first cwd decides
 fresh; mkdir -p "$T/work/a_b" "$T/work/a-b"; K="$T/projects/$(proj "$T/work/a-b")"; mkdir -p "$K"; trx "$T/work/a-b" > "$K/$SID4.jsonl"
