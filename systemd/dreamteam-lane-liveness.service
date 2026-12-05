@@ -1,0 +1,8 @@
+[Unit]
+Description=CHECK lane-liveness: every registered, unparked lane of this host has a running session (dreamteam scripts/lane-registry.sh check, docs/CHECKS.md)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lane-registry.sh check
+Nice=10
+TimeoutStartSec=60

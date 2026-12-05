@@ -1,0 +1,11 @@
+[Unit]
+Description=CHECK lane-liveness every 10 min (dreamteam scripts/lane-registry.sh check)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

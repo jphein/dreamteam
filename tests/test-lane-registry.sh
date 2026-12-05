@@ -1,0 +1,515 @@
+#!/usr/bin/env bash
+# dreamteam tests — scripts/lane-registry.sh and scripts/lane-relaunch.sh (issue 336: a reboot ended every lane on
+# the fleet host and nothing brought them back). Hermetic: the registry, the parked file, the projects dir and the
+# checks dir are in a temp dir; tmux and ps are stubs on PATH. The tmux stub keeps a tiny model of sessions and of
+# an input box (what is typed, whether Enter takes it), logs every call with its time, and never starts anything.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REG="$ROOT/scripts/lane-registry.sh"; REL="$ROOT/scripts/lane-relaunch.sh"; LAU="$ROOT/scripts/lane-launch.sh"
+T=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/test-lane-registry.XXXXXX") || exit 2
+trap 'for p in $(cat "$T/bgpids" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
+umask 077     # records made by hand below are this user's alone, like the tool's own (a record others can write
+              # is refused before its content is read, which would hide every content rule; that rule has its own test)
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
+SID1=3a1e0000-2222-4333-8444-5e5e5e5e5e5e; SID2=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee; SID3=99999999-8888-7777-6666-555555555555; SID4=4f4f4f4f-0000-4111-8222-333333333333
+
+mkdir -p "$T/bin" "$T/st"
+cat > "$T/bin/tmux" <<'EOS'
+#!/usr/bin/env bash
+# stub tmux: sessions are files in $ST/sess (content: the pane's pid). A session's first pane has an id (%N, in
+# $ST/pane/%N: the session's name) and an input box $ST/typed/<box>. A target `=name:` means the session's ACTIVE
+# pane, which is the first pane until $ST/active/<name> names another box; a target %N is always that pane.
+ST="$TMUX_STUB"; mkdir -p "$ST/sess" "$ST/typed" "$ST/ready" "$ST/pane" "$ST/active"
+printf '%s\t%s\n' "$(date +%s.%N)" "$*" >> "$ST/log"
+tgt() { local a; for a in "$@"; do case "$a" in =*) a=${a#=}; printf '%s' "${a%%:*}"; return;; %[0-9]*) cat "$ST/pane/$a" 2>/dev/null; return;; esac; done; }
+box() { local a s; for a in "$@"; do case "$a" in
+          =*) a=${a#=}; s=${a%%:*}; if [ -s "$ST/active/$s" ]; then cat "$ST/active/$s"; else printf '%s' "$s"; fi; return;;
+          %[0-9]*) cat "$ST/pane/$a" 2>/dev/null; return;; esac; done; }
+case "$1" in
+  has-session) [ -e "$ST/sess/$(tgt "$@")" ] ;;
+  list-panes)  n=$(tgt "$@"); [ -e "$ST/sess/$n" ] && cat "$ST/sess/$n" ;;
+  new-session) [ ! -e "$ST/new.fail" ] || exit 1
+               all=" $* "
+               while [ "$#" -gt 0 ]; do [ "$1" = -s ] && { n=$2; break; }; shift; done
+               [ ! -e "$ST/sess/$n" ] || exit 1
+               pid=$((7000 + $(ls "$ST/sess" | wc -l))); id="%$((40 + $(ls "$ST/sess" | wc -l)))"; echo "$pid" > "$ST/sess/$n"
+               printf '%s' "$n" > "$ST/pane/$id"; case "$all" in *" -P "*) [ -e "$ST/no-pane-id" ] || echo "$id";; esac
+               [ -e "$ST/no-claude" ] || printf '%s %s claude\n' "$((pid + 500))" "$pid" >> "$ST/ps"
+               [ -e "$ST/never-ready" ] || : > "$ST/ready/$n"; : > "$ST/typed/$n"
+               [ ! -s "$ST/on-new" ] || bash "$ST/on-new" >/dev/null 2>&1
+               # like a real tmux server, something started here lives on with whatever descriptors it was given
+               ( sleep 60 > /dev/null 2>&1 & echo $! >> "$ST/../bgpids" ) ;;
+  capture-pane) n=$(box "$@"); [ -n "$n" ] || exit 1
+               if [ -e "$ST/gone-after-enter" ] && [ -e "$ST/submitted.$n" ]; then echo "a screen this tool has never seen"
+               elif [ -e "$ST/ready/$n" ]; then printf 'some output\n❯ %s\n' "$(cat "$ST/typed/$n" 2>/dev/null)"; else echo "starting…"; fi ;;
+  send-keys)   n=$(box "$@"); [ -n "$n" ] || exit 1
+               case " $* " in
+                 *" C-u "*) : > "$ST/typed/$n"
+                            # a person (or a hook) opens another pane in that session right now: it becomes the active one
+                            if [ -e "$ST/move-active" ]; then s=$(tgt "$@"); printf 'decoy' > "$ST/active/$s"; : > "$ST/ready/decoy"; : > "$ST/typed/decoy"; fi ;;
+                 *" -l "*)  printf '%s' "${@: -1}" >> "$ST/typed/$n" ;;
+                 *" Enter "*) if [ -s "$ST/eat-enter" ] && [ "$(cat "$ST/eat-enter")" -gt 0 ]; then echo $(( $(cat "$ST/eat-enter") - 1 )) > "$ST/eat-enter"
+                              else printf '%s\n' "$(cat "$ST/typed/$n")" >> "$ST/submitted.$n"; : > "$ST/typed/$n"; fi ;;
+               esac ;;
+  display)     [ -s "$ST/display" ] && cat "$ST/display" ;;
+  *) exit 1 ;;
+esac
+EOS
+printf '#!/usr/bin/env bash\ncat "$TMUX_STUB/ps" 2>/dev/null\n' > "$T/bin/ps"
+chmod +x "$T/bin/tmux" "$T/bin/ps"
+
+proj() { printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g'; }   # Claude Code's project dir name for a directory
+fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SID4 was made somewhere else
+  rm -rf "$T/st" "$T/lanes" "$T/projects" "$T/checks" "$T/parked" "$T/cfg.json"; mkdir -p "$T/st/sess" "$T/projects/-elsewhere" "$T/checks" "$T/work/a" "$T/work/b"
+  : > "$T/st/log"; : > "$T/st/ps"; : > "$T/parked"
+  for d in a b; do mkdir -p "$T/projects/$(proj "$T/work/$d")"; trx "$T/work/$d" > "$T/projects/$(proj "$T/work/$d")/$SID1.jsonl"; trx "$T/work/$d" > "$T/projects/$(proj "$T/work/$d")/$SID2.jsonl"; done
+  trx /elsewhere > "$T/projects/-elsewhere/$SID4.jsonl"
+}
+trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
+E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
+   "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
+   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home")
+reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
+rel() { "${E[@]}" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
+lau() { "${E[@]}" bash "$LAU" "$@" > "$T/out" 2> "$T/err"; }
+lsl() { ls -A "$1" 2>/dev/null | grep -vx '.record.lock'; }   # what is in a registry dir, its writers' lock file aside
+calls() { cut -f2- "$T/st/log" | grep -c -- "$1" || true; }
+running() { mkdir -p "$T/st/ready"; echo 4242 > "$T/st/sess/$1"; printf '4300 4242 bash\n4301 4300 claude\n' >> "$T/st/ps"; : > "$T/st/ready/$1"; }
+
+bash -n "$REG" && bash -n "$REL" && bash -n "$LAU" && bash -n "$ROOT/scripts/lib/lane-launch-lib.sh" && ok "bash -n the three scripts and the lib" || bad "bash -n"
+
+# 1. the registry round trip
+fresh
+reg record money --cwd "$T/work/a" --sid "$SID1" --pane money:0.0 --model 'claude-fable-5-2[1m]'; rc=$?
+[ "$rc" = 0 ] && [ "$(stat -c %a "$T/lanes/money.lane")" = 600 ] && [ "$(lsl "$T/lanes")" = money.lane ] && ok "record writes one 0600 file and leaves no temp file" || bad "record: rc=$rc $(lsl "$T/lanes" 2>&1) $(cat "$T/err")"
+reg get money; [ "$(sed -n 1,7p "$T/out")" = "name=money
+host=hosta
+pane=money:0.0
+cwd=$T/work/a
+sid=$SID1
+model=claude-fable-5-2[1m]
+parked=no" ] && grep -qE '^updated=[0-9T:+-]+$' "$T/out" && ok "get gives back every field as recorded, with the host and the time" || bad "get: $(cat "$T/out")"
+reg record money --parked yes; reg get money; grep -qx "parked=yes" "$T/out" && grep -qx "sid=$SID1" "$T/out" && grep -qx "cwd=$T/work/a" "$T/out" && ok "a later record changes what it names and keeps the rest" || bad "partial record: $(cat "$T/out")"
+reg record money --parked no; reg record ha --cwd "$T/work/b"; reg list
+[ "$(cat "$T/out")" = "ha	hosta	no	-	$T/work/b	-
+money	hosta	no	$SID1	$T/work/a	claude-fable-5-2[1m]" ] && ok "list: one tab-separated line per lane of this host, in name order" || bad "list: $(cat -A "$T/out")"
+reg forget ha; r1=$?; reg get ha; r2=$?; reg forget ha; r3=$?; [ "$r1$r2$r3" = 011 ] && [ "$(lsl "$T/lanes")" = money.lane ] && ok "forget removes the record; get and a second forget then say there is none" || bad "forget: $r1$r2$r3"
+
+# 2. what record refuses (22, nothing written)
+fresh; n=0
+for a in "record" "record bad/name --cwd /x" "record -x --cwd /x" "record new" "record new --cwd rel/path" "record new --cwd /a/../b" "record new --cwd /x --sid nope" \
+         "record new --cwd /x --pane nopane" "record new --cwd /x --model ;rm" "record new --cwd /x --parked maybe" "record new --cwd /x --what y" "record new --cwd" \
+         "record spire --cwd /x" "nonsense" "list extra" "get" "alive" "forget a b" "check x"; do
+  reg $a; [ "$?" = 22 ] && n=$((n + 1)) || bad "not 22: '$a' ($?)"
+done
+[ "$n" = 19 ] && [ -z "$(lsl "$T/lanes" 2>/dev/null)" ] && ok "bad names, paths, ids, panes, models, options, the lead's name and bad verbs: 22, nothing written" || bad "refusals: $n of 19, left: $(lsl "$T/lanes" 2>&1)"
+DREAMTEAM_LEAD_SESSION=tower "${E[@]}" DREAMTEAM_LEAD_SESSION=tower bash "$REG" record tower --cwd /x >/dev/null 2>&1; [ "$?" = 22 ] && ok "the configured lead session is not a lane either" || bad "lead by variable recorded"
+
+# 3. a record that is not in the exact form is refused by every reader and never acted on
+badrec() { fresh; reg record good --cwd "$T/work/a" --sid "$SID1"; printf '%b' "$2" > "$T/lanes/$1.lane"; }
+n=0
+for body in 'name=x\nhost=hosta\ncwd=/w\nparked=no\nextra=1\n' 'name=x\nhost=hosta\ncwd=/w\ncwd=/v\nparked=no\n' 'name=other\nhost=hosta\ncwd=/w\nparked=no\n' \
+            'name=x\nhost=hosta\ncwd=/w\nsid=not-a-uuid\nparked=no\n' 'name=x\ncwd=/w\nparked=no\n' 'name=x\nhost=hosta\ncwd=/w; rm -rf /\nparked=no\n' \
+            'name=x\nhost=hosta\ncwd=/w\nparked=perhaps\n' 'just words\n' 'name=x\nhost=hosta\ncwd=/a/../b\nparked=no\n' 'name=x\nhost=HOSTA!\ncwd=/w\nparked=no\n' \
+            'name=x\nhost=hosta\ncwd=/w\nparked=no\nmodel=$(id)\n' ''; do
+  badrec x "$body"
+  reg get x; g=$?; reg list; l=$?; lo=$(cat "$T/out"); rel; r=$?
+  [ "$g" = 1 ] && [ "$l" = 1 ] && [ "$lo" = "good	hosta	no	$SID1	$T/work/a	-" ] && [ "$r" = 1 ] && grep -q "lane x: record refused, skipped" "$T/out" && grep -q "lane good: relaunched" "$T/out" && [ "$(calls 'new-session -d -s x ')" = 0 ] && n=$((n + 1)) \
+    || bad "bad record accepted or mishandled: $(printf '%q' "$body") get=$g list=$l rel=$r out=$(cat "$T/out")"
+done
+[ "$n" = 12 ] && ok "twelve malformed records (unknown, doubled or missing keys, a name that is not the file's, values outside their pattern, empty): refused by get, list and the relaunch, which still serves the good one" || bad "malformed: $n of 12"
+badrec x ''; rm -f "$T/lanes/x.lane"; ln -s "$T/lanes/good.lane" "$T/lanes/x.lane"; reg get x; [ "$?" = 1 ] && grep -q "not a plain readable file" "$T/err" && ok "a symlinked record is refused" || bad "symlinked record read"
+
+# 4. the SessionStart hook refreshes a REGISTERED lane and writes nothing for anyone else
+hook() {  # hook <display answer> <stdin> [cwd]   (in tmux pane %7)
+  printf '%s' "$1" > "$T/st/display"; ( cd "${3:-$T/work/a}" && printf '%s' "$2" | "${E[@]}" TMUX=x TMUX_PANE=%7 bash "$REG" record --hook > "$T/out" 2> "$T/err" ); echo $? > "$T/rc"
+}
+J="{\"session_id\":\"$SID2\",\"model\":\"opus-x\",\"cwd\":\"/elsewhere\"}"
+fresh; reg record money --cwd "$T/work/b" --sid "$SID1"
+hook money:1.2 "$J"; reg get money
+[ "$(cat "$T/rc")" = 0 ] && grep -qx "sid=$SID2" "$T/out" && grep -qx "pane=money:1.2" "$T/out" && grep -qx "cwd=$T/work/a" "$T/out" && grep -qx "model=opus-x" "$T/out" && grep -qx "parked=no" "$T/out" \
+  && ok "hook: a registered lane's record gets the new session id, pane, directory and model" || bad "hook refresh: $(cat "$T/out")"
+[ ! -s "$T/err" ] && ok "hook: silent" || bad "hook printed: $(cat "$T/err")"
+hook stranger:0.0 "$J"; [ "$(lsl "$T/lanes")" = money.lane ] && ok "hook: a session nobody registered is never written down" || bad "hook wrote: $(lsl "$T/lanes")"
+echo '{"laneRegistry":{"lanes":["listed-lane"]}}' > "$T/cfg.json"; hook listed-lane:0.0 "$J"; reg get listed-lane
+grep -qx "sid=$SID2" "$T/out" && grep -qx "host=hosta" "$T/out" && ok "hook: a session named in the host's .laneRegistry.lanes gets its first record" || bad "hook listed: $(cat "$T/out") $(lsl "$T/lanes")"
+rm -f "$T/lanes/listed-lane.lane" "$T/cfg.json"; before=$(cat "$T/lanes/money.lane")
+echo '{"laneRegistry":{"lanes":["spire"]}}' > "$T/cfg.json"
+hook spire:0.0 "$J"; [ "$(lsl "$T/lanes")" = money.lane ] && ok "hook: the lead is never a lane, also when a config lists it" || bad "hook recorded the lead"
+rm -f "$T/cfg.json"; printf 'money:1.2' > "$T/st/display"; J1="{\"session_id\":\"$SID1\"}"
+( cd "$T/work/a" && printf '%s' "$J1" | "${E[@]}" bash "$REG" record --hook >/dev/null 2>&1 ); r1=$?
+( cd "$T/work/a" && printf '%s' "$J1" | "${E[@]}" TMUX_PANE= bash "$REG" record --hook >/dev/null 2>&1 ); r2=$?
+[ "$r1$r2" = 00 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: outside tmux (no pane variable, or an empty one) nothing is read or written" || bad "hook outside tmux"
+n=0; for in_ in 'not json' '{}' '{"session_id":"x"}' '{"session_id":["a"]}' ''; do hook money:1.2 "$in_"; [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && n=$((n + 1)); done
+[ "$n" = 5 ] && ok "hook: input that is not JSON or holds no session id: exit 0, the record untouched" || bad "hook bad input: $n of 5"
+hook 'money;x:0.0' "$J"; hook '' "$J"; [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: a pane answer that is not session:window.pane writes nothing" || bad "hook bad pane"
+sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/money.lane"; before=$(cat "$T/lanes/money.lane"); hook money:1.2 "$J"
+[ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: a record that belongs to another host is not touched" || bad "hook rewrote another host's record"
+printf 'garbage\n' > "$T/lanes/money.lane"; hook money:1.2 "$J"; [ "$(cat "$T/lanes/money.lane")" = garbage ] && [ "$(cat "$T/rc")" = 0 ] && ok "hook: a record it cannot read is left for a person, never overwritten" || bad "hook overwrote a bad record"
+
+# 5. alive: a session AND a Claude process under one of its panes; nothing less
+fresh; reg alive nobody; [ "$?" = 1 ] && ok "alive: no tmux session: 1" || bad "alive without a session"
+echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"; reg alive money; [ "$?" = 1 ] && ok "alive: a session with only a shell in it: 1" || bad "alive on a bare shell"
+printf '4300 4242 bash\n4301 4300 claude\n' > "$T/st/ps"; reg alive money; [ "$?" = 0 ] && ok "alive: Claude as a grandchild of the pane's process: 0" || bad "alive missed claude"
+printf '4242 1 claude\n' > "$T/st/ps"; reg alive money; [ "$?" = 0 ] && ok "alive: Claude as the pane's own process: 0" || bad "alive missed an exec'd claude"
+printf '4300 4242 bash\n9001 1 claude\n9002 9001 claude\n' > "$T/st/ps"; reg alive money; [ "$?" = 1 ] && ok "alive: a Claude that runs somewhere else on the host does not count" || bad "alive counted a stranger"
+printf '4300 4242 claude-helper\n' > "$T/st/ps"; reg alive money; [ "$?" = 1 ] && ok "alive: a process whose name only starts with claude does not count" || bad "alive counted a look-alike"
+
+# 6. the relaunch
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
+rel; rc=$?
+want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\"'"
+[ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "a registered lane that is not running is started with the documented command, word for word" || bad "launch: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] $(cat "$T/out")"
+[ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] && ok "the brief is typed and taken; one line says so" || bad "brief: $(cat "$T/out") / $(cat "$T/st/submitted.money" 2>&1)"
+keys=$(cut -f2- "$T/st/log" | grep '^send-keys' | tr '\n' '|')
+[ "$keys" = "send-keys -t %40 C-u|send-keys -t %40 -l read your handoff|send-keys -t %40 Enter|" ] && ok "the keys: C-u, the text typed literally, Enter; nothing else" || bad "keys: $keys"
+t1=$(grep -P '\tsend-keys -t %40 -l ' "$T/st/log" | cut -f1); t2=$(grep -P '\tsend-keys -t %40 Enter' "$T/st/log" | head -n 1 | cut -f1)
+awk -v a="$t1" -v b="$t2" 'BEGIN { exit (b - a >= 0.38) ? 0 : 1 }' && ok "the pause between the typed line and Enter is there (0.4 s set, $(awk -v a="$t1" -v b="$t2" 'BEGIN { printf "%.2f", b - a }') s measured)" || bad "no pause before Enter: $(awk -v a="$t1" -v b="$t2" 'BEGIN { print b - a }')"
+grep -q '^CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running · ' "$T/checks/lane-liveness-hosta.line" && ok "the run leaves the CHECK line: 1 of 1 running" || bad "check line: $(cat "$T/checks/lane-liveness-hosta.line" 2>&1)"
+rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ "$(calls '^new-session')" = 1 ] && [ "$(wc -l < "$T/st/submitted.money")" = 1 ] && ok "a second run is not locked out by what the first one started, starts nothing and types nothing: a running lane is never launched twice" || bad "second run: $(cat "$T/out") new=$(calls '^new-session')"
+#    parked, by the record and by the parked-lanes file
+fresh; reg record p1 --cwd "$T/work/a" --sid "$SID1" --parked yes; reg record p2 --cwd "$T/work/a" --sid "$SID2"; printf '# parked by the owner\n  p2  # note\n' > "$T/parked"
+rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane p1: parked
+lane p2: parked" ] && [ "$(calls '^new-session')" = 0 ] && [ "$(calls '^send-keys')" = 0 ] && ok "a parked lane (by its record, or named in the parked-lanes file) is never started" || bad "parked: $(cat "$T/out") new=$(calls '^new-session')"
+grep -q 'ok · 0 of 0 registered lanes running, 2 parked · ' "$T/checks/lane-liveness-hosta.line" && ok "parked lanes are counted apart in the CHECK line and never make it fail" || bad "parked check: $(cat "$T/checks/lane-liveness-hosta.line")"
+#    another host's record
+fresh; reg record far --cwd "$T/work/a" --sid "$SID1"; sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/far.lane"
+rel; [ "$(cat "$T/out")" = "lane-relaunch: no lane is registered for hosta" ] && [ "$(calls '^new-session')" = 0 ] && reg list && [ ! -s "$T/out" ] && reg list --all && grep -q "^far	hostb	" "$T/out" && ok "a record from another host is ignored here (list shows it only with --all)" || bad "other host: $(cat "$T/out")"
+reg record far --parked yes; [ "$?" = 1 ] && grep -q "recorded for host hostb" "$T/err" && ok "record refuses to change another host's lane" || bad "record changed another host's lane"
+#    stale and incomplete records
+fresh; reg record gone --cwd "$T/work/a" --sid "$SID3"; reg record nosid --cwd "$T/work/a"; reg record nodir --cwd "$T/work/missing" --sid "$SID1"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane gone: skipped: session 99999999 has no transcript on this host (a stale record)
+lane nodir: skipped: its directory $T/work/missing is not there
+lane nosid: skipped: no session id recorded" ] && [ "$(calls '^new-session')" = 0 ] && ok "a stale session id, a missing directory and a record without a session id are each skipped with one line; exit 1" || bad "stale: rc=$rc $(cat "$T/out")"
+grep -q 'fail · 0 of 3 registered lanes running, not running: gone, nodir, nosid · run scripts/lane-relaunch.sh' "$T/checks/lane-liveness-hosta.line" && ok "the CHECK line then fails and names the lanes that are not running" || bad "fail line: $(cat "$T/checks/lane-liveness-hosta.line")"
+#    a session of that name without Claude in it is left alone
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: session exists, no Claude in it: left alone" ] && [ "$(calls '^new-session')" = 0 ] && [ "$(calls '^send-keys')" = 0 ] && ok "a tmux session of the lane's name without Claude: nothing started, nothing typed, said" || bad "bare session: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
+#    the typed-not-sent quirk: Enter not taken once, then taken; never taken
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; echo 1 > "$T/st/eat-enter"
+rel; [ "$?" = 0 ] && grep -q "brief submitted" "$T/out" && [ "$(calls 'send-keys -t %40 Enter')" = 2 ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] && ok "Enter not taken the first time: the box is read back, Enter pressed once more, then submitted" || bad "eaten once: $(cat "$T/out") enters=$(calls 'send-keys -t %40 Enter')"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; echo 5 > "$T/st/eat-enter"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT submitted: the line is still in the input box" ] && [ "$(calls 'send-keys -t %40 Enter')" = 2 ] && [ ! -e "$T/st/submitted.money" ] && ok "Enter never taken: two tries, then the line says the brief is still in the box; exit 1" || bad "never taken: rc=$rc $(cat "$T/out")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/never-ready"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: no prompt after 3 s" ] && [ "$(calls '^send-keys')" = 0 ] && ok "Claude never shows its prompt: nothing is typed into the pane, and the line says so" || bad "never ready: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/new.fail"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: tmux could not start its session" ] && [ "$(calls '^send-keys')" = 0 ] && ok "tmux cannot start the session: said, nothing typed" || bad "new-session failure: rc=$rc $(cat "$T/out")"
+#    --dry-run, --only, the lock, arguments
+fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"; reg record b1 --cwd "$T/work/b" --sid "$SID2"
+rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (resume 3a1e0000 in $T/work/a)
+lane b1: would relaunch (resume aaaaaaaa in $T/work/b)" ] && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/checks/lane-liveness-hosta.line" ] && ok "--dry-run names what it would start and starts nothing, writes no CHECK line" || bad "dry run: $(cat "$T/out")"
+rel --only b1; [ "$(cat "$T/out")" = "lane b1: relaunched (resume aaaaaaaa), brief submitted" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only starts that one lane" || bad "--only: $(cat "$T/out")"
+( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel; echo $? > "$T/rc" ); [ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 1 ] && ok "a second run while one holds the lock: 75, nothing started" || bad "lock: $(cat "$T/rc")"
+n=0; for a in "--what" "--only" "--only bad/name" "extra"; do rel $a; [ "$?" = 22 ] && n=$((n + 1)); done
+LANE_RELAUNCH_BRIEF=$'two\nlines' "${E[@]}" LANE_RELAUNCH_BRIEF=$'two\nlines' bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
+"${E[@]}" LANE_RELAUNCH_PAUSE_S=soon bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
+"${E[@]}" "LEAD_LAUNCH_ENV=/etc/x; rm" bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
+[ "$n" = 7 ] && ok "bad arguments, a brief of two lines, a wait that is not a number, an env path that is not plain: 22" || bad "relaunch arguments: $n of 7"
+
+# 6b. round 1 of the review (PR 337): what the relaunch may believe and what it may type into
+#    the registry dir: every directory above it is ours alone, or nothing in it is read
+fresh; mkdir -p "$T/open"; OPEN=("${E[@]}" "DREAMTEAM_LANE_REGISTRY=$T/open/lanes")
+"${OPEN[@]}" bash "$REG" record money --cwd "$T/work/a" --sid "$SID1" >/dev/null 2>&1; r0=$?; chmod 777 "$T/open"
+"${OPEN[@]}" bash "$REG" get money > "$T/out" 2> "$T/err"; r1=$?; e1=$(cat "$T/err")
+"${OPEN[@]}" bash "$REG" list > "$T/out2" 2>/dev/null; r2=$?
+"${OPEN[@]}" bash "$REG" record other --cwd "$T/work/a" >/dev/null 2>&1; r3=$?
+"${OPEN[@]}" bash "$REG" check > "$T/out3" 2>/dev/null; r4=$?
+"${OPEN[@]}" bash "$REL" > "$T/out4" 2> "$T/err4"; r5=$?
+[ "$r0$r1$r2$r3$r4$r5" = 011111 ] && [[ "$e1" == *"$T/open is writable by everyone: refused" ]] && [ ! -s "$T/out" ] && [ ! -s "$T/out2" ] && [ ! -s "$T/out3" ] && [ "$(lsl "$T/open/lanes")" = money.lane ] \
+  && grep -q "is writable by everyone: refused" "$T/err4" && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/open/lanes/.relaunch.lock" ] \
+  && ok "a registry under a directory everyone can write: get, list, record, check and the relaunch all refuse; nothing read, written, locked or started" || bad "writable ancestor: $r0$r1$r2$r3$r4$r5 [$e1] $(cat "$T/out4" "$T/err4")"
+chmod 1777 "$T/open"; "${OPEN[@]}" bash "$REG" get money >/dev/null 2>&1 && ok "control: the same directory with the sticky bit (like /tmp) is accepted" || bad "sticky ancestor refused"
+chmod 755 "$T/open"; chmod 770 "$T/open/lanes"; "${OPEN[@]}" bash "$REG" get money >/dev/null 2>&1 && ok "control: group write for the user's own private group is accepted" || echo "SKIP: this user's primary group is not private here"
+G2=$(id -G | tr ' ' '\n' | grep -vx "$(id -g)" | head -n 1)
+if [ -n "$G2" ] && chgrp "$G2" "$T/open/lanes" 2>/dev/null; then
+  "${OPEN[@]}" bash "$REG" get money > "$T/out" 2> "$T/err"; [ "$?" = 1 ] && grep -q "is writable by group $G2, which is not this user's private group" "$T/err" && ok "a registry dir a SHARED group can write is refused" || bad "shared group: $(cat "$T/err")"
+else echo "SKIP: no second group to give the directory to (the rule is driven below with a stand-in stat)"; fi
+rm -rf "$T/open"
+fresh; mkdir -p "$T/real"; LNK=("${E[@]}" "DREAMTEAM_LANE_REGISTRY=$T/real/lanes"); "${LNK[@]}" bash "$REG" record money --cwd "$T/work/a" --sid "$SID1" >/dev/null 2>&1
+ln -s "$T/real" "$T/link"; LNK=("${E[@]}" "DREAMTEAM_LANE_REGISTRY=$T/link/lanes"); n=0
+"${LNK[@]}" bash "$REG" get money > "$T/out" 2> "$T/err"; [ "$?" = 1 ] && grep -q "$T/link is a symlink: refused" "$T/err" && [ ! -s "$T/out" ] && n=$((n + 1))
+"${LNK[@]}" bash "$REG" record x --cwd "$T/work/a" >/dev/null 2>&1; [ "$?" = 1 ] && [ ! -e "$T/real/lanes/x.lane" ] && n=$((n + 1))
+"${LNK[@]}" bash "$REL" > "$T/out" 2> "$T/err"; [ "$?" = 1 ] && grep -q "is a symlink: refused" "$T/err" && [ "$(calls '^new-session')" = 0 ] && n=$((n + 1))
+rm -f "$T/link"; ln -s "$T/real/lanes" "$T/lanes"; reg get money; [ "$?" = 1 ] && grep -q "$T/lanes is a symlink: refused" "$T/err" && n=$((n + 1))
+rel; [ "$?" = 1 ] && [ "$(calls '^new-session')" = 0 ] && n=$((n + 1)); rm -f "$T/lanes"; rm -rf "$T/real"
+[ "$n" = 5 ] && ok "a symlink anywhere in the registry's path (an ancestor, or the dir itself): refused by get, record and the relaunch" || bad "symlinked ancestor: $n of 5 $(cat "$T/err")"
+#    the rule itself, with a stand-in stat (a directory of another user cannot be made without root)
+python3 -I - "$ROOT/scripts/lib/trusted_path.py" <<'PY' && ok "the ancestor rule on a stand-in stat: another user's directory, a shared group, everyone-writable, a file in the path, a missing part and an extended ACL on any component (or one that cannot be read) are refused; root's, sticky and the private group pass" || bad "trusted_path rule"
+import importlib.util, os, stat, sys
+sp = importlib.util.spec_from_file_location("tp", sys.argv[1]); tp = importlib.util.module_from_spec(sp); sp.loader.exec_module(tp)
+class S:
+    def __init__(s, mode, uid, gid=1000): s.st_mode, s.st_uid, s.st_gid = mode, uid, gid
+D = stat.S_IFDIR
+def world(over):
+    base = {"/": S(D | 0o755, 0), "/home": S(D | 0o755, 0), "/home/me": S(D | 0o750, 1000), "/home/me/reg": S(D | 0o700, 1000)}
+    base.update(over)
+    def lstat(p):
+        if p not in base or base[p] is None: raise FileNotFoundError(p)
+        return base[p]
+    return lstat
+priv = lambda gid, uid: gid == 1000
+noacl = lambda p: False
+r = lambda over, **k: tp.refusal("/home/me/reg", 1000, lstat=world(over), private=priv, **dict({"acl": noacl}, **k))
+assert r({}) is None
+assert "belongs to uid 1001" in r({"/home/me": S(D | 0o755, 1001)})
+assert "belongs to uid 1001" in r({"/home/me/reg": S(D | 0o700, 1001)})
+assert r({"/home": S(D | 0o755, 0)}) is None
+assert "writable by everyone" in r({"/home": S(D | 0o777, 0)})
+assert r({"/home": S(D | 0o1777, 0)}) is None
+assert "writable by group 50" in r({"/home/me": S(D | 0o775, 1000, 50)})
+assert r({"/home/me": S(D | 0o775, 1000, 1000)}) is None
+assert "writable by group 1000" in r({"/home": S(D | 0o775, 0, 1000)})          # root's dir, our group: not private to root
+assert "is a symlink" in r({"/home/me": S(stat.S_IFLNK | 0o777, 1000)})
+assert "is not a directory" in r({"/home/me": S(stat.S_IFREG | 0o644, 1000)})
+assert "is not there" in r({"/home/me/reg": None})
+assert r({"/home/me/reg": None}, existing_only=True) is None
+assert "belongs to uid 1001" in r({"/home/me": S(D | 0o755, 1001), "/home/me/reg": None}, existing_only=True)
+assert ".." in tp.refusal("/home/me/../x", 1000) and "absolute" in tp.refusal("rel/path", 1000)
+# round 3 (5): an extended ACL anywhere on the chain refuses, whatever it grants; the reader is a stand-in
+import errno
+for where in ("/", "/home", "/home/me", "/home/me/reg"):
+    assert "%s carries an extended ACL" % where in r({}, acl=lambda p, w=where: p == w), where
+def xattr(answer):
+    def f(path, name, follow_symlinks=True):
+        assert name == "system.posix_acl_access" and follow_symlinks is False
+        if isinstance(answer, int): raise OSError(answer, "x")
+        return answer
+    return f
+assert tp.has_acl("/d", getxattr=xattr(b"\x02\x00\x00\x00")) is True          # the attribute is there
+assert tp.has_acl("/d", getxattr=xattr(b"")) is True                          # there, even when empty
+assert tp.has_acl("/d", getxattr=xattr(errno.ENODATA)) is False               # no such attribute: no ACL
+assert tp.has_acl("/d", getxattr=xattr(errno.ENOTSUP)) is False               # a filesystem without ACLs
+assert tp.has_acl("/d", getxattr=xattr(errno.EACCES)) is True                 # cannot be told: refused
+assert tp.has_acl("/d", getxattr=xattr(errno.EIO)) is True
+PY
+python3 -I "$ROOT/scripts/lib/trusted_path.py" dir; [ "$?" = 22 ] && ok "trusted_path.py without a path: 22" || bad "trusted_path arguments"
+#    a record others can write is not a record
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; chmod 660 "$T/lanes/money.lane"; reg get money; r0=$?; chmod 606 "$T/lanes/money.lane"; reg get money; r1=$?; grep -q "others can write it: refused" "$T/err" || r1=x; rel; r2=$?
+[ "$r0$r1$r2" = 111 ] && [ "$(cat "$T/out")" = "lane money: record refused, skipped (lane-registry.sh get money says why)" ] && [ "$(calls '^new-session')" = 0 ] && ok "a record file its group or everyone can write is refused by get and never relaunched" || bad "writable record: $r0$r1$r2 $(cat "$T/out")"
+#    a session id is a claim: only a session made in the record's own directory is resumed
+fresh; reg record thief --cwd "$T/work/a" --sid "$SID4"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane thief: skipped: session 4f4f4f4f was not made in this lane's directory $T/work/a (a stale or foreign record)" ] && [ "$(calls '^new-session')" = 0 ] \
+  && ok "a valid session id whose transcript lives under ANOTHER project dir is never resumed: skipped and named" || bad "foreign sid: rc=$rc $(cat "$T/out")"
+trx "$T/work/a" > "$T/projects/-elsewhere/$SID4.jsonl"      # it even claims the lane's directory as its own
+ln -s "$T/projects/-elsewhere/$SID4.jsonl" "$T/projects/$(proj "$T/work/a")/$SID4.jsonl"; : > "$T/st/log"
+rel; [ "$?" = 1 ] && grep -q "was not made in this lane's directory" "$T/out" && [ "$(calls '^new-session')" = 0 ] && ok "a symlink to that transcript planted in the lane's project dir does not make it the lane's session" || bad "symlinked transcript: $(cat "$T/out")"
+fresh; rmdir "$T/projects/$(proj "$T/work/b")" 2>/dev/null || rm -f "$T/projects/$(proj "$T/work/b")"/*.jsonl; rmdir "$T/projects/$(proj "$T/work/b")"; ln -s "$T/projects/-elsewhere" "$T/projects/$(proj "$T/work/b")"; trx "$T/work/b" > "$T/projects/-elsewhere/$SID4.jsonl"; reg record thief --cwd "$T/work/b" --sid "$SID4"
+rel; [ "$?" = 1 ] && grep -q "was not made in this lane's directory" "$T/out" && [ "$(calls '^new-session')" = 0 ] && ok "a project dir that is itself a symlink to another one is not the lane's project dir" || bad "symlinked project dir: $(cat "$T/out")"
+fresh; mkdir -p "$T/work/my.lane_dir" "$T/projects/$(proj "$T/work/my.lane_dir")"; trx "$T/work/my.lane_dir" > "$T/projects/$(proj "$T/work/my.lane_dir")/$SID4.jsonl"; reg record dotted --cwd "$T/work/my.lane_dir" --sid "$SID4"
+rel; [ "$?" = 0 ] && grep -q "^lane dotted: relaunched (resume 4f4f4f4f), brief submitted$" "$T/out" && [[ "$(proj /a/b.c_d/e)" = -a-b-c-d-e ]] && ok "the project dir is derived the way Claude Code names it (a dot and an underscore become dashes too)" || bad "derived project dir: $(cat "$T/out")"
+#    a planted record of the lead
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; sed 's/^name=money$/name=spire/' "$T/lanes/money.lane" > "$T/lanes/spire.lane"; chmod 600 "$T/lanes/spire.lane"; rm -f "$T/lanes/money.lane"
+reg get spire; r1=$?; e1=$(cat "$T/err"); rel; r2=$?
+[ "$r1$r2" = 11 ] && [[ "$e1" == *"names the lead, which is never a lane: refused" ]] && [ "$(cat "$T/out")" = "lane spire: record refused, skipped (lane-registry.sh get spire says why)" ] && [ "$(calls '^new-session')" = 0 ] \
+  && ok "a record of the lead written by hand into the registry is refused by every reader: the lead is never relaunched from here" || bad "planted lead: $r1$r2 [$e1] $(cat "$T/out")"
+sed 's/^name=spire$/name=tower/' "$T/lanes/spire.lane" > "$T/lanes/tower.lane"; chmod 600 "$T/lanes/tower.lane"; rm -f "$T/lanes/spire.lane"
+"${E[@]}" DREAMTEAM_LEAD_SESSION=tower bash "$REL" > "$T/out" 2>/dev/null; [ "$?" = 1 ] && grep -q "^lane tower: record refused" "$T/out" && [ "$(calls '^new-session')" = 0 ] && ok "the same for the lead named by the variable" || bad "planted lead by variable: $(cat "$T/out")"
+#    the pane: the one this run started, whatever becomes active meanwhile
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/move-active"
+rel; rc=$?; [ "$rc" = 0 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] && [ "$(cat "$T/st/submitted.money" 2>/dev/null)" = "read your handoff" ] && [ ! -e "$T/st/submitted.decoy" ] && [ ! -s "$T/st/typed/decoy" ] \
+  && [ "$(cut -f2- "$T/st/log" | grep -cE '^(send-keys|capture-pane) .*-t %40( |$)')" = "$(cut -f2- "$T/st/log" | grep -cE '^(send-keys|capture-pane) ')" ] \
+  && ok "another pane becomes the active one mid-brief: every key and every read still goes to the pane this run started; the other pane gets nothing" || bad "active pane moved: rc=$rc $(cat "$T/out") decoy=[$(cat "$T/st/typed/decoy" "$T/st/submitted.decoy" 2>&1)]"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/no-pane-id"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: tmux did not name the new pane" ] && [ "$(calls '^send-keys')" = 0 ] && ok "tmux does not name the new pane: nothing is typed anywhere, said" || bad "no pane id: rc=$rc $(cat "$T/out")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/gone-after-enter"
+rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "a screen without an input box after Enter is never read as 'taken'" || bad "unknown screen: rc=$rc $(cat "$T/out")"
+
+#    round 2 (A): the project dir's name is a lossy key; the transcript's own first cwd decides
+fresh; mkdir -p "$T/work/a_b" "$T/work/a-b"; K="$T/projects/$(proj "$T/work/a-b")"; mkdir -p "$K"; trx "$T/work/a-b" > "$K/$SID4.jsonl"
+[ "$(proj "$T/work/a_b")" = "$(proj "$T/work/a-b")" ] || bad "fixture: a_b and a-b do not share a project dir"
+reg record under --cwd "$T/work/a_b" --sid "$SID4"; rel; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane under: skipped: session 4f4f4f4f was not made in this lane's directory $T/work/a_b (a stale or foreign record)" ] && [ "$(calls '^new-session')" = 0 ] \
+  && ok "a session made in a-b is not resumed for a lane in a_b, although both directories share one project dir: the transcript's own cwd decides" || bad "a_b/a-b: rc=$rc $(cat "$T/out")"
+reg forget under; reg record dash --cwd "$T/work/a-b" --sid "$SID4"; rel; [ "$?" = 0 ] && grep -q "^lane dash: relaunched (resume 4f4f4f4f), brief submitted$" "$T/out" && ok "control: the lane whose directory IS a-b gets that session" || bad "a-b control: $(cat "$T/out")"
+fresh; n=0
+for body in '' '{"type":"mode"}\n' '{"cwd":17}\n' "{\"cwd\":null}\n{\"cwd\":\"$T/work/a\"}\n" "{\"cwd\":17}\n{\"cwd\":\"$T/work/a\"}\n" '{"cwd":"relative/dir"}\n' "{\"cwd\":\"$T/work/a/\"}\n" "{\"cwd\":\"$T/work/b\"}\n{\"cwd\":\"$T/work/a\"}\n" '[1,2]\n'; do
+  printf "$body" > "$T/projects/$(proj "$T/work/a")/$SID1.jsonl"; rm -f "$T/lanes/money.lane"; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/log"
+  rel; [ "$?" = 1 ] && grep -q "was not made in this lane's directory" "$T/out" && [ "$(calls '^new-session')" = 0 ] && n=$((n + 1))
+done
+[ "$n" = 9 ] && ok "a transcript that is empty, carries no cwd, a cwd that is not a plain path (17, or null, also when a good one follows), a cwd with a trailing slash, or ANOTHER first cwd (the lane's only later): never resumed" || bad "transcript cwd forms: $n of 9"
+python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "$T/nope.jsonl" > "$T/out" 2>&1; [ "$?" = 1 ] && [ ! -s "$T/out" ] && trx /x/y > "$T/t.jsonl" && [ "$(python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "$T/t.jsonl")" = /x/y ] && ok "transcript_cwd.py: the FIRST recorded cwd, past lines that are not JSON; a missing file is 1 and silent" || bad "transcript_cwd.py"
+#    round 2 (B): the private group is proven by getent at run time, or it is not private
+fresh; mkdir -p "$T/open/lanes" "$T/gbin"; chmod 770 "$T/open/lanes"; ME=$(id -un); GID=$(id -g)
+printf '#!/bin/bash\necho "$*" >> "%s/getent.args"; cat "%s/getent.out"; [ ! -e "%s/getent.rc" ] || exit "$(cat "%s/getent.rc")"\n' "$T" "$T" "$T" "$T" > "$T/gbin/getent"; chmod +x "$T/gbin/getent"
+gq() { rm -f "$T/getent.rc"; printf "$1" > "$T/getent.out"; "${E[@]}" "PATH=$T/gbin:$T/bin:$PATH" "DREAMTEAM_LANE_REGISTRY=$T/open/lanes" bash "$REG" list > "$T/out" 2> "$T/err"; }
+n=0
+gq "$ME:x:$GID:\n"; [ "$?" = 0 ] && [ "$(cat "$T/getent.args" | sort -u)" = "group $GID" ] && n=$((n + 1))
+gq "$ME:x:$GID:$ME\n"; [ "$?" = 0 ] && n=$((n + 1))
+[ "$n" = 2 ] && ok "group write is accepted when getent, asked for that gid, shows the user's own group with no member or only the user" || bad "private group accepted: $n of 2 $(cat "$T/err")"
+n=0
+for ans in "$ME:x:$GID:someone\n" "$ME:x:$GID:$ME,someone\n" "staff:x:$GID:\n" "$ME:x:$((GID + 1)):\n" "$ME:x:$GID:\n$ME:x:$GID:\n" "$ME:x:$GID\n" ""; do
+  gq "$ans"; [ "$?" = 1 ] && grep -q "is writable by group $GID, which is not this user's private group: refused" "$T/err" && n=$((n + 1))
+done
+gq "$ME:x:$GID:\n"; echo 2 > "$T/getent.rc"; "${E[@]}" "PATH=$T/gbin:$T/bin:$PATH" "DREAMTEAM_LANE_REGISTRY=$T/open/lanes" bash "$REG" list >/dev/null 2>&1; [ "$?" = 1 ] && n=$((n + 1))
+[ "$n" = 8 ] && ok "another member, a group of another name, another gid, two lines, a short line, no answer, or getent failing: the group is not private, the registry is refused" || bad "private group refused: $n of 8"
+rm -rf "$T/open" "$T/gbin"
+
+# 6c. round 2 (C): lane-launch.sh starts a lane the way the relaunch does AND registers it
+fresh; printf 'money:0.0' > "$T/st/display"
+lau money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]' --brief "hello lane"; rc=$?
+want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\"'"
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "%40" ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "lane-launch: the same launch command as the relaunch, word for word; stdout is the pane id and nothing else" || bad "lane-launch: rc=$rc out=[$(cat "$T/out")] $(cat "$T/err") [$(cut -f2- "$T/st/log" | grep '^new-session')]"
+reg get money; [ "$(sed -n 1,7p "$T/out")" = "name=money
+host=hosta
+pane=money:0.0
+cwd=$T/work/a
+sid=$SID1
+model=opus[1m]
+parked=no" ] && ok "lane-launch leaves a record whose fields match the live session: name, host, pane, directory, session id, model, not parked" || bad "lane-launch record: $(cat "$T/out")"
+[ "$(cat "$T/st/submitted.money" 2>/dev/null)" = "hello lane" ] && [ "$(cut -f2- "$T/st/log" | grep '^send-keys' | tr '\n' '|')" = "send-keys -t %40 C-u|send-keys -t %40 -l hello lane|send-keys -t %40 Enter|" ] && ok "lane-launch: the brief goes to the started pane with the same keys" || bad "lane-launch brief: $(cut -f2- "$T/st/log" | grep '^send-keys' | tr '\n' '|')"
+rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ "$(calls '^new-session')" = 1 ] && ok "the relaunch then sees that lane as registered and running, and starts nothing" || bad "relaunch after launch: $(cat "$T/out")"
+lau money --cwd "$T/work/a" --sid "$SID1"; [ "$?" = 1 ] && grep -q "a tmux session named money already exists: nothing started" "$T/err" && [ "$(calls '^new-session')" = 1 ] && ok "lane-launch never starts a lane twice" || bad "second launch: $(cat "$T/err")"
+#    a new session (no --sid): the record has no session id until the lane's own SessionStart hook brings it
+fresh; printf 'fresh1:0.0' > "$T/st/display"; lau fresh1 --cwd "$T/work/b"; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; claude --permission-mode bypassPermissions'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
+  && ok "lane-launch without --sid starts a NEW session (no --resume), types nothing without --brief, and records the lane without a session id" || bad "new session: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session') $(cat "$T/out")"
+( cd "$T/work/b" && printf '{"session_id":"%s","model":"opus-x"}' "$SID2" | "${E[@]}" TMUX=x TMUX_PANE=%7 bash "$REG" record --hook ); reg get fresh1
+grep -qx "sid=$SID2" "$T/out" && ok "the new lane's own SessionStart hook then writes its session id into that record: a lane started this way can be brought back" || bad "hook after launch: $(cat "$T/out")"
+#    refused, nothing started, nothing recorded
+fresh; n=0; printf 'x:0.0' > "$T/st/display"
+echo 4242 > "$T/st/sess/shell"; lau shell --cwd "$T/work/a"; [ "$?" = 1 ] && [ ! -e "$T/lanes/shell.lane" ] && n=$((n + 1))
+lau thief --cwd "$T/work/a" --sid "$SID4"; [ "$?" = 1 ] && grep -q "session 4f4f4f4f was not started in $T/work/a: nothing started" "$T/err" && n=$((n + 1))
+lau ghost --cwd "$T/work/a" --sid "$SID3"; [ "$?" = 1 ] && grep -q "has no transcript on this host" "$T/err" && n=$((n + 1))
+lau nodir --cwd "$T/work/missing"; [ "$?" = 1 ] && grep -q "is not there: nothing started" "$T/err" && n=$((n + 1))
+reg record far --cwd "$T/work/a"; sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/far.lane"; lau far --cwd "$T/work/a"; [ "$?" = 1 ] && grep -q "recorded for another host" "$T/err" && grep -qx "host=hostb" "$T/lanes/far.lane" && n=$((n + 1))
+printf 'junk\n' > "$T/lanes/odd.lane"; lau odd --cwd "$T/work/a"; [ "$?" = 1 ] && [ "$(cat "$T/lanes/odd.lane")" = junk ] && n=$((n + 1))
+: > "$T/st/new.fail"; lau nope --cwd "$T/work/a"; [ "$?" = 1 ] && grep -q "tmux could not start the session nope" "$T/err" && [ ! -e "$T/lanes/nope.lane" ] && n=$((n + 1)); rm -f "$T/st/new.fail"
+: > "$T/st/no-pane-id"; lau blind --cwd "$T/work/a" --brief hi; [ "$?" = 1 ] && grep -q "was started and recorded, but tmux did not name its pane: nothing typed" "$T/err" && grep -qx "pane=" "$T/lanes/blind.lane" && [ "$(calls '^send-keys')" = 0 ] && n=$((n + 1)); rm -f "$T/st/no-pane-id"
+[ "$n" = 8 ] && [ "$(calls '^new-session')" = 2 ] && [ ! -s "$T/out" ] && ok "lane-launch refuses, with nothing started and nothing recorded: an existing session of that name, a session id from another directory, one with no transcript, a missing directory, another host's record, a record the registry refuses; tmux failing leaves no record; tmux not naming the pane leaves the running lane registered and nothing typed" || bad "lane-launch refusals: $n of 8, new=$(calls '^new-session') $(cat "$T/err")"
+n=0; for a in "" "spire --cwd /x" "bad/name --cwd /x" "ok1" "ok1 --cwd relative" "ok1 --cwd /x --sid nope" "ok1 --cwd /x --what y" "ok1 --cwd /x --brief"; do lau $a; [ "$?" = 22 ] && n=$((n + 1)); done
+lau ok1 --cwd /x --brief $'two\nlines'; [ "$?" = 22 ] && n=$((n + 1)); "${E[@]}" DREAMTEAM_LEAD_SESSION=tower bash "$LAU" tower --cwd /x >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
+[ "$n" = 10 ] && [ "$(calls '^new-session')" = 2 ] && ok "lane-launch: no name, the lead (by name and by variable), bad names, paths, ids, options and a brief of two lines: 22, nothing started" || bad "lane-launch arguments: $n of 10"
+fresh; mkdir -p "$T/lanes"; ( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; "${E[@]}" LANE_LAUNCH_LOCK_WAIT_S=1 bash "$LAU" money --cwd "$T/work/a" > "$T/out" 2> "$T/err"; echo $? > "$T/rc" )
+[ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 0 ] && ok "lane-launch waits for a relaunch run's lock and gives up with 75, nothing started: the two never race for one name" || bad "lane-launch lock: $(cat "$T/rc") $(cat "$T/err")"
+fresh; mkdir -p "$T/open"; chmod 777 "$T/open"; "${E[@]}" "DREAMTEAM_LANE_REGISTRY=$T/open/lanes" bash "$LAU" money --cwd "$T/work/a" > "$T/out" 2> "$T/err"; [ "$?" = 1 ] && grep -q "is writable by everyone: refused" "$T/err" && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/open/lanes" ] && [ -z "$(ls -A "$T/open")" ] && ok "lane-launch asks the trust question about the registry FIRST: under an untrusted chain no registry dir is made, no lock file is opened, nothing is started" || bad "lane-launch trust: $(cat "$T/err") left: $(ls -A "$T/open" "$T/open/lanes" 2>&1)"
+rm -rf "$T/open"
+#    ONE implementation: neither script has a launch or a brief of its own
+! grep -qE '^(launch|brief|typed|ready|resumable)\(\)' "$REL" "$LAU" && [ "$(grep -c '^\. "\$ROOT/scripts/lib/lane-launch-lib.sh"' "$REL" "$LAU" | tr '\n' ' ')" = "$REL:1 $LAU:1 " ] && grep -q '^scripts/lane-launch.sh <name> --cwd <dir>' "$ROOT/skills/dreamteam/SKILL.md" \
+  && ok "the launch and the brief exist once, in the lib both scripts source; the skill tells the lead to start lanes with lane-launch.sh" || bad "shared lib / skill text"
+
+#    round 3 (3): registered BEFORE it is started, so a hook that fires at once finds its record
+fresh; printf 'early:0.0' > "$T/st/display"
+printf 'cd "%s" && printf %s | env -u LANE_REGISTRY_INNER TMUX=x TMUX_PANE=%%7 bash "%s" record --hook\n' "$T/work/b" "'{\"session_id\":\"$SID2\",\"model\":\"opus-x\"}'" "$REG" > "$T/st/on-new"
+lau early --cwd "$T/work/b" --model first-model; rc=$?; reg get early
+[ "$rc" = 0 ] && grep -qx "sid=$SID2" "$T/out" && grep -qx "pane=early:0.0" "$T/out" && grep -qx "model=opus-x" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" \
+  && ok "the new lane's SessionStart hook fires DURING the launch (before lane-launch's next line): its session id is in the record afterwards, with the pane the launch added" || bad "hook during launch: rc=$rc $(cat "$T/out")"
+#    round 3 (4): the record says what was started: nothing of an older launch survives a fresh one
+fresh; printf 'money:0.0' > "$T/st/display"; reg record money --cwd "$T/work/a" --sid "$SID1" --pane money:3.1 --model old-model --parked yes
+lau money --cwd "$T/work/b"; rc=$?; reg get money
+[ "$rc" = 0 ] && grep -qx "sid=" "$T/out" && grep -qx "model=" "$T/out" && grep -qx "pane=money:0.0" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" && grep -qx "parked=no" "$T/out" \
+  && ok "a fresh launch (no --sid, no --model) over an old record: the old session id, model and pane are gone, the directory is the new one, not parked" || bad "old fields survive: rc=$rc $(cat "$T/out")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model old-model; before=$(grep -v '^updated=' "$T/lanes/money.lane"); : > "$T/st/new.fail"
+lau money --cwd "$T/work/b"; [ "$?" = 1 ] && [ "$(grep -v '^updated=' "$T/lanes/money.lane")" = "$before" ] && [ "$(stat -c %a "$T/lanes/money.lane")" = 600 ] && [ "$(lsl "$T/lanes" | grep -v '^\.relaunch\.lock$')" = money.lane ] \
+  && ok "tmux cannot start the session: the registry is put back as it was (an older record keeps its session id), nothing left behind" || bad "undo: $(cat "$T/lanes/money.lane") / $(ls -A "$T/lanes")"
+fresh; reg record money --cwd "$T/work/a" --pane money:3.1; : > "$T/st/no-pane-id"; lau money --cwd "$T/work/a"; rc=$?
+[ "$rc" = 1 ] && grep -qx "pane=" "$T/lanes/money.lane" && ok "an old pane does not survive either, also when tmux tells the launch nothing about the new one" || bad "old pane survives: rc=$rc $(cat "$T/lanes/money.lane")"
+rm -f "$T/st/no-pane-id"
+reg record keep --cwd "$T/work/a" --sid "$SID1" --pane keep:1.1 --model m1; reg record keep --sid "" --pane "" --model ""; reg get keep
+grep -qx "sid=" "$T/out" && grep -qx "pane=" "$T/out" && grep -qx "model=" "$T/out" && grep -qx "cwd=$T/work/a" "$T/out" && ok "record: an empty --sid, --pane or --model clears that field and keeps the rest" || bad "clearing: $(cat "$T/out")"
+( exec 7>> "$T/lanes/.record.lock"; flock 7; "${E[@]}" bash "$REG" record keep --parked yes > /dev/null 2> "$T/err" & p=$!; sleep 0.5; kill -0 "$p" 2>/dev/null && echo waiting > "$T/rc"; flock -u 7; wait "$p"; echo "$?" >> "$T/rc" )
+[ "$(tr '\n' ' ' < "$T/rc")" = "waiting 0 " ] && grep -qx "parked=yes" "$T/lanes/keep.lane" && ok "two writers of the registry take turns: a record waits for the other writer's lock, then writes" || bad "record lock: $(cat "$T/rc")"
+#    round 3 (1) (2): the transcript reader is bounded and strict
+python3 -I - "$ROOT/scripts/lib/transcript_cwd.py" "$T" <<'PY' && ok "transcript_cwd.py: a line over the limit is refused before it is parsed (with and without a newline, also when it is valid JSON with the right cwd); a present cwd that is null, a number, a list or relative refuses; a line without the key is passed over" || bad "transcript_cwd bounds"
+import importlib.util, json, os, sys
+sp = importlib.util.spec_from_file_location("tc", sys.argv[1]); tc = importlib.util.module_from_spec(sp); sp.loader.exec_module(tc)
+T = sys.argv[2]; f = os.path.join(T, "tc.jsonl")
+def w(b):
+    open(f, "wb").write(b); return tc.first_cwd(f)
+good = b'{"cwd":"/x/y"}\n'
+assert w(good) == "/x/y" and w(b'{"type":"mode"}\n' + good) == "/x/y" and w(b'{"cwd":"/x/y"}') == "/x/y"
+for v in (b'null', b'17', b'["/x/y"]', b'"rel"', b'""', b'{}', b'true'):
+    assert w(b'{"cwd":' + v + b'}\n' + good) is None, v                       # present and not a path: refused, not skipped
+tc.MAX_LINE = 64
+big = json.dumps({"cwd": "/x/y", "pad": "p" * 100}).encode()
+assert w(big + b"\n") is None and w(big) is None                                # even a line that WOULD give the right answer
+assert w(b"x" * 65) is None and w(b"x" * 65 + b"\n" + good) is None           # newline-free, and oversized before a good line
+assert w(b"x" * 63 + b"\n" + good) == "/x/y"                                    # exactly at the limit (64 bytes with its newline) passes
+calls = []
+class F:
+    def __init__(s): s.lines = [b"x" * 65]
+    def __enter__(s): return s
+    def __exit__(s, *a): return False
+    def readline(s, n): calls.append(n); return s.lines.pop(0)[:n] if s.lines else b""
+    def __iter__(s): raise AssertionError("the file is iterated: a line would be read without a bound")
+    def read(s, *a): raise AssertionError("read() without a bound")
+orig = open
+tc.open = lambda *a, **k: F()
+try:
+    assert tc.first_cwd("whatever") is None and calls == [65], calls                # asked for the limit plus one byte, no more
+finally:
+    del tc.open
+PY
+head -c $((16 * 1024 * 1024 + 1)) /dev/zero | LC_ALL=C tr '\0' x > "$T/huge.jsonl"; printf '\n{"cwd":"/x/y"}\n' >> "$T/huge.jsonl"
+python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "$T/huge.jsonl" > "$T/out" 2>&1; [ "$?" = 1 ] && [ ! -s "$T/out" ] && ok "the shipped limit, for real: a 16 MiB + 1 line with no newline in it refuses the transcript, silently" || bad "huge line: $(head -c 100 "$T/out")"
+rm -f "$T/huge.jsonl"
+#    round 3 (6): the getent answer is capped in size and in time, and the child is gone afterwards
+fresh; mkdir -p "$T/open/lanes" "$T/gbin"; chmod 770 "$T/open/lanes"; ME=$(id -un); GID=$(id -g)
+GQ=("${E[@]}" "PATH=$T/gbin:$T/bin:$PATH" "DREAMTEAM_LANE_REGISTRY=$T/open/lanes")
+printf '#!/bin/bash\nprintf "%%s:x:%%s:\\n" "%s" "%s"; head -c 5000 /dev/zero | tr "\\0" "#"\n' "$ME" "$GID" > "$T/gbin/getent"; chmod +x "$T/gbin/getent"
+"${GQ[@]}" bash "$REG" list > "$T/out" 2> "$T/err"; [ "$?" = 1 ] && grep -q "which is not this user's private group: refused" "$T/err" && ok "a getent answer over 4 KiB is not believed, even when it starts with the right line" || bad "oversized getent: $(cat "$T/err")"
+printf '#!/bin/bash\nprintf "%%s:x:%%s:\\n" "%s" "%s"; echo $$ > "%s/getent.pid"; sleep 300 & echo $! > "%s/getent.child"; wait\n' "$ME" "$GID" "$T" "$T" > "$T/gbin/getent"
+t0=$(date +%s); "${GQ[@]}" bash "$REG" list > "$T/out" 2> "$T/err"; rc=$?; t1=$(date +%s)
+[ "$rc" = 1 ] && [ $((t1 - t0)) -le 5 ] && [ -s "$T/getent.pid" ] && ! kill -0 "$(cat "$T/getent.pid")" 2>/dev/null && ! kill -0 "$(cat "$T/getent.child")" 2>/dev/null \
+  && ok "a getent that prints the right line and then hangs: refused after 3 s ($((t1 - t0)) s measured), and neither it nor the process it started is left running" || { bad "hanging getent: rc=$rc $((t1 - t0)) s $(cat "$T/err")"; kill "$(cat "$T/getent.pid" 2>/dev/null)" "$(cat "$T/getent.child" 2>/dev/null)" 2>/dev/null; }
+python3 -I - "$ROOT/scripts/lib/trusted_path.py" <<'PY' && ok "the capped read by itself: a short answer comes back whole, exactly 4096 bytes pass, 4097 do not, a non-zero exit and a missing program are no answer" || bad "capped_output"
+import importlib.util, sys
+sp = importlib.util.spec_from_file_location("tp", sys.argv[1]); tp = importlib.util.module_from_spec(sp); sp.loader.exec_module(tp)
+assert tp.capped_output(["/bin/sh", "-c", "printf ok"]) == b"ok"
+assert tp.capped_output(["/bin/sh", "-c", "head -c 4096 /dev/zero"]) == b"\0" * 4096
+assert tp.capped_output(["/bin/sh", "-c", "head -c 4097 /dev/zero"]) is None
+assert tp.capped_output(["/bin/sh", "-c", "printf ok; exit 3"]) is None
+assert tp.capped_output(["/nonexistent/getent"]) is None
+PY
+rm -rf "$T/open" "$T/gbin"
+
+# 7. the CHECK line by itself
+fresh; reg record up --cwd "$T/work/a" --sid "$SID1"; reg record down --cwd "$T/work/a" --sid "$SID2"; running up
+reg check; L=$(cat "$T/checks/lane-liveness-hosta.line")
+[ "$L" = "CHECK lane-liveness-hosta fail · 1 of 2 registered lanes running, not running: down · run scripts/lane-relaunch.sh, owner Sen" ] && [ "$(cat "$T/out")" = "$L" ] && ok "check: one of two running is fail, the missing lane named, three segments" || bad "check fail: $L"
+reg forget down; printf 'junk\n' > "$T/lanes/odd.lane"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line")
+[ "$L" = "CHECK lane-liveness-hosta warn · 1 of 1 registered lanes running, 1 records refused · look at the records in the lane registry, owner Sen" ] && ok "check: every lane running but a record refused is warn" || bad "check warn: $L"
+rm -f "$T/lanes/odd.lane"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line"); [ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running · every 10 min, owner Sen" ] && ok "check: all running is ok" || bad "check ok: $L"
+
+# 8. wiring: the hook entry, the units, the docs
+python3 -I -c 'import json, sys
+h = json.load(open(sys.argv[1]))["hooks"]["SessionStart"]
+e = [x for g in h for x in g["hooks"] if "lane-registry.sh" in x["command"]]
+g = [g["matcher"] for g in h for x in g["hooks"] if "lane-registry.sh" in x["command"]]
+assert len(e) == 1 and e[0]["command"].endswith("lane-registry.sh\" record --hook") and 1 <= e[0]["timeout"] <= 30 and g == ["startup|resume"]' "$ROOT/hooks/hooks.json" \
+  && ok "hooks.json runs the hook once, at startup and resume, with a timeout in seconds" || bad "hooks.json entry"
+U="$ROOT/systemd"
+! grep -qE '^(RequiresMountsFor|ConditionPathExists|After)=' "$U/dreamteam-lane-relaunch.service" && grep -qx 'WantedBy=default.target' "$U/dreamteam-lane-relaunch.service" && grep -qx 'Type=oneshot' "$U/dreamteam-lane-relaunch.service" \
+  && [ "$(grep -c '^ExecStartPre=' "$U/dreamteam-lane-relaunch.service")" = 1 ] && [ "$(grep -c '^ExecStart=' "$U/dreamteam-lane-relaunch.service")" = 1 ] && grep -q 'enable-linger' "$U/dreamteam-lane-relaunch.service" \
+  && ok "the boot unit: a oneshot of the user manager, no ordering on a mount it cannot see, one wait line and one run line, lingering named" || bad "relaunch unit"
+#    the unit's own two command lines, run as systemd would run them ($$ is systemd's escape for $, %h the home dir),
+#    with a stand-in `sleep` as the clock: the mount is "there" when the script file exists
+unitcmd() { local l; l=$(sed -n "s/^$1=//p" "$U/dreamteam-lane-relaunch.service"); l=${l//\$\$/\$}; printf '%s' "${l//%h/$T/uh}"; }
+mkdir -p "$T/sbin"; cat > "$T/sbin/sleep" <<EOS
+#!/bin/bash
+n=\$(( \$(cat "$T/sleeps" 2>/dev/null || echo 0) + 1 )); echo \$n > "$T/sleeps"; echo "\$*" >> "$T/sleep.args"
+[ "\$n" != "\$(cat "$T/appear-at" 2>/dev/null)" ] || { mkdir -p "$T/uh/Projects/dreamteam/scripts"; printf 'echo ran > "%s/ran"\n' "$T" > "$T/uh/Projects/dreamteam/scripts/lane-relaunch.sh"; }
+EOS
+chmod +x "$T/sbin/sleep"
+world() { rm -rf "$T/uh" "$T/sleeps" "$T/sleep.args" "$T/ran" "$T/appear-at"; mkdir -p "$T/uh"; }
+pre() { PATH="$T/sbin:$PATH" bash -c "$(unitcmd ExecStartPre)" > "$T/out" 2>&1; }
+run() { PATH="$T/sbin:$PATH" bash -c "$(unitcmd ExecStart)" > "$T/out2" 2>&1; }
+world; echo 3 > "$T/appear-at"; pre; r1=$?; run; r2=$?
+[ "$r1$r2" = 00 ] && [ "$(cat "$T/sleeps")" = 3 ] && [ ! -s "$T/out" ] && [ "$(cat "$T/ran" 2>/dev/null)" = ran ] && [ "$(sort -u "$T/sleep.args")" = 1 ] && ok "the mount comes late (after 3 s): the unit waits one second at a time, says nothing, then runs the script" || bad "late mount: $r1$r2 sleeps=$(cat "$T/sleeps" 2>&1) $(cat "$T/out" "$T/out2")"
+world; pre; r1=$?; run; r2=$?
+[ "$r1$r2" = 00 ] && [ "$(cat "$T/sleeps")" = 120 ] && [ "$(wc -l < "$T/out")" = 1 ] && grep -q "is not there after 120 s: nothing relaunched" "$T/out" && [ ! -e "$T/ran" ] && [ ! -s "$T/out2" ] \
+  && ok "the mount never comes: 120 waits, ONE line for the journal, both steps exit 0 (not a failed unit) and nothing is run" || bad "absent mount: $r1$r2 sleeps=$(cat "$T/sleeps" 2>&1) $(cat "$T/out")"
+world; echo 0 > "$T/appear-at"; mkdir -p "$T/uh/Projects/dreamteam/scripts"; printf 'echo ran > "%s/ran"; exit 7\n' "$T" > "$T/uh/Projects/dreamteam/scripts/lane-relaunch.sh"; pre; r1=$?; run; r2=$?
+[ "$r1$r2" = 07 ] && [ ! -e "$T/sleeps" ] && [ -e "$T/ran" ] && ok "the script is there at once: no wait, and the unit's result is the script's own exit code" || bad "mount present: $r1$r2"
+grep -q 'scripts/lane-registry.sh check$' "$U/dreamteam-lane-liveness.service" && grep -qx 'OnUnitActiveSec=10min' "$U/dreamteam-lane-liveness.timer" && grep -qx 'WantedBy=timers.target' "$U/dreamteam-lane-liveness.timer" && ok "the liveness pair: the check every 10 min" || bad "liveness units"
+if command -v systemd-analyze >/dev/null 2>&1; then
+  V="$T/verify"; mkdir -p "$V"; cp "$U/dreamteam-lane-relaunch.service" "$V/"       # verified exactly as shipped: both command lines run /usr/bin/bash
+  for u in dreamteam-lane-liveness.service dreamteam-lane-liveness.timer; do sed 's|^ExecStart=.*|ExecStart=/bin/true|; /^ConditionPathExists=/d' "$U/$u" > "$V/$u"; done
+  cmp -s "$U/dreamteam-lane-relaunch.service" "$V/dreamteam-lane-relaunch.service" && grep -q '^ExecStartPre=' "$V/dreamteam-lane-relaunch.service" || bad "the verified boot unit is not the shipped one"
+  out=$(systemd-analyze --user verify "$V"/dreamteam-lane-relaunch.service "$V"/dreamteam-lane-liveness.timer 2>&1); [ "$?" = 0 ] && ok "the units pass systemd-analyze verify" || bad "verify: $out"
+  printf '[Unit]\nDescription=x\n[Timer]\nOnCalendar=not a time\n' > "$V/dreamteam-lane-liveness.timer"; systemd-analyze --user verify "$V/dreamteam-lane-liveness.timer" >/dev/null 2>&1 && bad "the verifier accepts a broken unit: the check above proves nothing" || ok "control: a broken unit is refused by the verifier"
+else ok "systemd-analyze not on this host: unit verification skipped (the key checks above still ran)"; ok "(no verifier control)"; fi
+grep -q '| lane-liveness |' "$ROOT/docs/CHECKS.md" && grep -q 'lane-relaunch.sh' "$ROOT/docs/CHECKS.md" && grep -q 'lane-registry.sh' "$ROOT/docs/CHECKS.md" && ok "docs/CHECKS.md has the lane-liveness row and names both scripts" || bad "docs/CHECKS.md row"
+
+echo "lane-registry: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

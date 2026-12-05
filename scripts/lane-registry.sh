@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# lane-registry.sh — one record per lane: where it runs and how to bring it back (dreamteam issue 336).
+#
+# Why (2026-12-04 07:37): a reboot of the fleet host ended every lane session there and nothing brought them back.
+# The lead's own session had a record and a watchdog; the lanes had neither, and the mail bridge went on showing
+# them "present" (a mailbox is a file, not a session), so mail to them sat unread for two hours.
+#
+#   lane-registry.sh record <name> [--cwd DIR] [--sid UUID] [--pane S:W.P] [--model M] [--parked yes|no]
+#                                    register a lane or change its record (lane-launch.sh; by hand). A field that
+#                                    is not named keeps its value; --sid "", --pane "" and --model "" clear theirs
+#   lane-registry.sh record --hook   SessionStart hook: refresh the record of the lane THIS session runs as
+#   lane-registry.sh list [--all]    this host's records, one tab-separated line each (name, parked, sid, cwd, model)
+#   lane-registry.sh get <name>      one record as it is stored
+#   lane-registry.sh forget <name>   remove a record
+#   lane-registry.sh alive <name>    exit 0 only when that lane's tmux session exists AND a Claude process runs in
+#                                    one of its panes; 1 otherwise. THE instrument for "is this lane there": a
+#                                    mailbox, a socket or a session name alone never answers it
+#   lane-registry.sh trust           exit 0 only when the registry dir and every directory above it can be believed
+#   lane-registry.sh check           CHECK lane-liveness[-<host>]: every registered, unparked lane of this host is
+#                                    alive, else fail naming the ones that are not (docs/CHECKS.md)
+#
+# A record is $DIR/<name>.lane (0600, written whole to a temp file and renamed), KEY=VALUE lines that nobody sources:
+#   name=    the lane's name = its tmux session name
+#   host=    the host it runs on (a record synced or copied from another host is never acted on here)
+#   pane=    the tmux pane it was last seen in (session:window.pane)
+#   cwd=     the directory its Claude Code runs in
+#   sid=     its Claude Code session id (what `claude --resume` takes)
+#   model=   the model it was last started with, or empty (resume then keeps the session's own)
+#   parked=  yes|no. A lane named in the parked-lanes file is parked whatever the record says
+#   updated= when the record was last written
+#
+# Who gets a record. REGISTRATION IS EXPLICIT: `record <name>` (scripts/lane-launch.sh, the lead's way to start a
+# lane, does it), or the name stands in
+# `.laneRegistry.lanes` of the host's config. The hook only REFRESHES such a lane: a tmux session nobody registered
+# (one a person opened) is never written down, so the boot relaunch can never start something nobody asked for.
+# The lead is never a lane (`spire`, $DREAMTEAM_LEAD_SESSION). The session's name comes from tmux, asked about the
+# hook's own pane; no variable can say who a session is.
+#
+# A record that is not in this exact form (a symlink, an unknown or doubled key, a value outside its pattern, a
+# name that is not the file's, the lead's name, a file that is not this user's or that others can write) is REFUSED
+# by every reader, named on stderr, and never acted on.
+#
+# The registry dir is trusted or nothing is read (scripts/lib/trusted_path.py, every verb but `alive`, and the
+# relaunch through the verb `trust`): the dir and EVERY directory above it must be a real directory (a symlink
+# anywhere refuses), this user's or root's, and writable by nobody else (sticky and the user's private group are
+# the two stated exceptions there). Whoever could rename one component could hand us another registry.
+#
+# What `alive` is NOT: an authorization. It is an instrument for "is a Claude process there": a process can give
+# itself the name `claude`, and a process fact says nothing about which session it is or whether it answers.
+# Nothing may be allowed because `alive` said yes. What the relaunch may resume is decided by the record's
+# directory (lane-relaunch.sh: the session's transcript must live under THAT directory's project dir), never by
+# this verb. The registry is a convenience for ONE user id, never an authorization boundary: every process of this
+# user can write a record and can resume any of the user's sessions without it. The checks here keep a stale,
+# damaged or foreign-host record from being acted on; they do not protect one lane of this user from another.
+# Exit: 0 ok · 1 not there / not alive / a failed write · 22 bad arguments. The hook form always exits 0.
+set -uo pipefail
+ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+DIR="${DREAMTEAM_LANE_REGISTRY:-$HOME/.claude/state/dreamteam/lanes}"
+PARKED_FILE="${DREAMTEAM_PARKED_LANES:-$HOME/.claude/scripts/parked-lanes.txt}"
+LEAD="${DREAMTEAM_LEAD_SESSION:-spire}"
+HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
+TRUST="$ROOT/scripts/lib/trusted_path.py"; MYUID=$(id -u)
+tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
+
+RX_NAME='^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$'
+RX_HOST='^[a-z0-9][a-z0-9.-]{0,62}$'
+RX_PANE='^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$'
+RX_CWD='^/[A-Za-z0-9_./ +@-]*$'
+RX_SID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+RX_MODEL='^[A-Za-z0-9][][A-Za-z0-9_.:-]{0,62}$'
+RX_TIME='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:?[0-9]{2}$'
+
+usage() { sed -n '8,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
+fail() { echo "lane-registry: $1" >&2; exit "${2:-1}"; }
+case "$HOST" in *[!a-z0-9.-]*|"") fail "the host name '$HOST' is not plain" 22 ;; esac
+
+# trust_dir [--create]: 0 when the registry dir can be believed. With no dir yet there is nothing to read (0), and
+# --create makes it (0700) after the part of the chain that exists has passed.
+trust_dir() {
+  local why
+  if [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; then
+    [ "${1:-}" = --create ] || return 0
+    why=$(timeout --kill-after=1 5 python3 -I "$TRUST" dir --existing "$DIR" 2>&1) || { echo "lane-registry: the registry dir $DIR: ${why:-the check did not run}: refused" >&2; return 1; }
+    ( umask 077; mkdir -p -- "$DIR" ) 2>/dev/null || { echo "lane-registry: no registry dir $DIR" >&2; return 1; }
+  fi
+  why=$(timeout --kill-after=1 5 python3 -I "$TRUST" dir "$DIR" 2>&1) || { echo "lane-registry: the registry dir $DIR: ${why:-the check did not run}: refused" >&2; return 1; }
+}
+# record_lock: a record is read, changed and written back; two writers (the lead's launch and the lane's own
+# SessionStart hook) must not interleave, or the later write silently undoes the earlier one's field.
+record_lock() {
+  [ -d "$DIR" ] || return 0            # no registry yet: there is no record to read, and the first write makes the dir
+  [ ! -L "$DIR/.record.lock" ] || return 1
+  exec 8>> "$DIR/.record.lock" || return 1
+  flock -w 10 8
+}
+# read_record <name>: sets R_name … R_updated from $DIR/<name>.lane; returns 1 (reason on stderr) when it is not a
+# record in the exact form. Nothing is sourced or evaluated: each line is matched, key by key.
+read_record() {
+  local f="$DIR/$1.lane" line k v n=0 seen=" "
+  R_name=""; R_host=""; R_pane=""; R_cwd=""; R_sid=""; R_model=""; R_parked=""; R_updated=""
+  [ ! -L "$f" ] && [ -f "$f" ] && [ -r "$f" ] || { echo "lane-registry: $f is not a plain readable file: refused" >&2; return 1; }
+  line=$(stat -c '%u %a' -- "$f" 2>/dev/null) && [ "${line%% *}" = "$MYUID" ] && [[ "${line##* }" =~ ^[0-7]+$ ]] && (( (8#${line##* } & 8#022) == 0 )) || {
+    echo "lane-registry: $f is not this user's file, or others can write it: refused" >&2; return 1; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1)); [ "$n" -le 16 ] || { echo "lane-registry: $f has too many lines: refused" >&2; return 1; }
+    k=${line%%=*}; v=${line#*=}
+    [ "$k" != "$line" ] || { echo "lane-registry: $f line $n is not KEY=VALUE: refused" >&2; return 1; }
+    case "$seen" in *" $k "*) echo "lane-registry: $f holds $k twice: refused" >&2; return 1 ;; esac
+    seen="$seen$k "
+    case "$k" in
+      name)    [[ "$v" =~ $RX_NAME ]] || { echo "lane-registry: $f: bad name: refused" >&2; return 1; }; R_name=$v ;;
+      host)    [[ "$v" =~ $RX_HOST ]] || { echo "lane-registry: $f: bad host: refused" >&2; return 1; }; R_host=$v ;;
+      pane)    [ -z "$v" ] || [[ "$v" =~ $RX_PANE ]] || { echo "lane-registry: $f: bad pane: refused" >&2; return 1; }; R_pane=$v ;;
+      cwd)     [[ "$v" =~ $RX_CWD ]] && [[ "$v" != *..* ]] || { echo "lane-registry: $f: bad cwd: refused" >&2; return 1; }; R_cwd=$v ;;
+      sid)     [ -z "$v" ] || [[ "$v" =~ $RX_SID ]] || { echo "lane-registry: $f: bad sid: refused" >&2; return 1; }; R_sid=$v ;;
+      model)   [ -z "$v" ] || [[ "$v" =~ $RX_MODEL ]] || { echo "lane-registry: $f: bad model: refused" >&2; return 1; }; R_model=$v ;;
+      parked)  [ "$v" = yes ] || [ "$v" = no ] || { echo "lane-registry: $f: parked is not yes or no: refused" >&2; return 1; }; R_parked=$v ;;
+      updated) [[ "$v" =~ $RX_TIME ]] || { echo "lane-registry: $f: bad updated: refused" >&2; return 1; }; R_updated=$v ;;
+      *)       echo "lane-registry: $f: unknown key '$k': refused" >&2; return 1 ;;
+    esac
+  done < "$f"
+  [ "$R_name" = "$1" ] || { echo "lane-registry: $f names '$R_name', not $1: refused" >&2; return 1; }
+  [ "$R_name" != "$LEAD" ] && [ "$R_name" != spire ] || { echo "lane-registry: $f names the lead, which is never a lane: refused" >&2; return 1; }
+  [ -n "$R_host" ] && [ -n "$R_cwd" ] && [ -n "$R_parked" ] || { echo "lane-registry: $f lacks host, cwd or parked: refused" >&2; return 1; }
+}
+write_record() {   # from the R_ variables; atomic, 0600
+  local tmp
+  umask 077; trust_dir --create || return 1
+  tmp=$(mktemp "$DIR/.lane.XXXXXX" 2>/dev/null) || { echo "lane-registry: no temp file in $DIR" >&2; return 1; }
+  printf 'name=%s\nhost=%s\npane=%s\ncwd=%s\nsid=%s\nmodel=%s\nparked=%s\nupdated=%s\n' \
+    "$R_name" "$R_host" "$R_pane" "$R_cwd" "$R_sid" "$R_model" "$R_parked" "$(date +%Y-%m-%dT%H:%M:%S%:z)" > "$tmp" \
+    && mv -T -f -- "$tmp" "$DIR/$R_name.lane" 2>/dev/null || { rm -f -- "$tmp"; echo "lane-registry: the record could not be written" >&2; return 1; }
+}
+names() {          # every record file's name, sorted (the file's name, not what it claims)
+  local f b
+  for f in "$DIR"/*.lane; do [ -e "$f" ] || [ -L "$f" ] || continue; b=${f##*/}; b=${b%.lane}; [[ "$b" =~ $RX_NAME ]] && printf '%s\n' "$b"; done | LC_ALL=C sort
+}
+is_parked() {      # is_parked <name>: the record says so (R_parked), or the parked-lanes file names it
+  [ "${R_parked:-no}" = yes ] && return 0
+  [ -f "$PARKED_FILE" ] && [ ! -L "$PARKED_FILE" ] && grep -qxF -- "$1" <(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*//' "$PARKED_FILE" 2>/dev/null)
+}
+# alive <name>: the tmux session of that exact name exists and a Claude process runs under one of its panes
+alive() {
+  local pids
+  tm has-session -t "=$1" 2>/dev/null || return 1
+  pids=$(tm list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ') || return 1
+  [ -n "${pids// /}" ] || return 1
+  ps -e -o pid=,ppid=,comm= 2>/dev/null | PANES="$pids" awk '
+    BEGIN { n = split(ENVIRON["PANES"], p, " "); for (i = 1; i <= n; i++) root[p[i]] = 1 }
+    { pid[NR] = $1; par[$1] = $2; comm[$1] = $3 }
+    END { for (i = 1; i <= NR; i++) { c = pid[i]; if (comm[c] != "claude") continue
+            for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c in root) { found = 1; break } c = par[c] } }
+          exit found ? 0 : 1 }'
+}
+listed() {         # listed <name>: the host's config names it in .laneRegistry.lanes
+  local py="$ROOT/scripts/lib/config_merge.py"
+  [ -f "$py" ] || return 1
+  timeout --kill-after=1 3 python3 -I "$py" "${DREAMTEAM_CONFIG:-$ROOT/config.json}" 2>/dev/null | NAME="$1" timeout --kill-after=1 3 python3 -I -c 'import json, os, sys
+try:
+    l = (json.load(sys.stdin).get("laneRegistry") or {}).get("lanes")
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(l, list) and os.environ["NAME"] in l else 1)' 2>/dev/null
+}
+
+verb="${1:-}"; [ -n "$verb" ] || usage; shift
+case "$verb" in
+  alive|trust) ;;
+  record) [ "${1:-}" = --hook ] || trust_dir || exit 1 ;;      # the hook checks for itself: it is silent and always 0
+  *) trust_dir || exit 1 ;;
+esac
+case "$verb" in
+  record)
+    if [ "${1:-}" = --hook ]; then
+      # a hook never blocks or fails a session start: bounded, silent, always 0
+      if [ -z "${LANE_REGISTRY_INNER:-}" ]; then LANE_REGISTRY_INNER=1 timeout --kill-after=1 6 bash "${BASH_SOURCE[0]}" record --hook >/dev/null 2>&1; exit 0; fi
+      [ -n "${TMUX_PANE:-}" ] || exit 0
+      trust_dir || exit 0
+      record_lock || exit 0
+      input=$(timeout --kill-after=1 2 cat 2>/dev/null || true)
+      got=$(printf '%s' "$input" | timeout --kill-after=1 2 python3 -I -c 'import json, sys
+try:
+    d = json.load(sys.stdin); m = d.get("model"); m = m.get("id") if isinstance(m, dict) else m
+    print(d.get("session_id") or ""); print(m if isinstance(m, str) else "")
+except Exception:
+    pass' 2>/dev/null) || exit 0
+      sid=$(printf '%s\n' "$got" | sed -n 1p); model=$(printf '%s\n' "$got" | sed -n 2p)
+      [[ "$sid" =~ $RX_SID ]] || exit 0
+      [[ "$model" =~ $RX_MODEL ]] || model=""
+      pane=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "$TMUX_PANE" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || exit 0
+      [[ "$pane" =~ $RX_PANE ]] || exit 0
+      name=${pane%%:*}
+      [[ "$name" =~ $RX_NAME ]] && [ "$name" != "$LEAD" ] && [ "$name" != spire ] || exit 0
+      cwd=$(pwd -P); [[ "$cwd" =~ $RX_CWD ]] && [[ "$cwd" != *..* ]] || exit 0
+      if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then
+        read_record "$name" || exit 0                          # a bad record is left for a person, never overwritten
+        [ "$R_host" = "$HOST" ] || exit 0                      # another host's lane of the same name: not ours to touch
+      else
+        listed "$name" || exit 0                               # nobody registered this session: nothing is written
+        R_name=$name; R_host=$HOST; R_parked=no; R_model=""
+      fi
+      R_pane=$pane; R_cwd=$cwd; R_sid=$sid; [ -z "$model" ] || R_model=$model
+      write_record; exit 0
+    fi
+    name="${1:-}"; [[ "$name" =~ $RX_NAME ]] || fail "record needs a plain lane name" 22; shift
+    [ "$name" != "$LEAD" ] && [ "$name" != spire ] || fail "the lead is not a lane: refused" 22
+    record_lock || fail "another writer held the registry for 10 s: nothing written"
+    if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then
+      read_record "$name" || fail "the record that is there is refused: look at it, then forget $name and record again"
+      [ "$R_host" = "$HOST" ] || fail "$name is recorded for host $R_host, not $HOST: refused (forget it here first)"
+    else R_name=$name; R_host=$HOST; R_pane=""; R_cwd=""; R_sid=""; R_model=""; R_parked=no; fi
+    while [ "$#" -gt 0 ]; do
+      [ "$#" -ge 2 ] || fail "$1 needs a value" 22
+      case "$1" in
+        --cwd)    [[ "$2" =~ $RX_CWD ]] && [[ "$2" != *..* ]] || fail "the cwd must be an absolute plain path" 22; R_cwd=$2 ;;
+        --sid)    [ -z "$2" ] || [[ "$2" =~ $RX_SID ]] || fail "the session id is not a uuid" 22; R_sid=$2 ;;      # "" clears it
+        --pane)   [ -z "$2" ] || [[ "$2" =~ $RX_PANE ]] || fail "the pane must be session:window.pane" 22; R_pane=$2 ;;
+        --model)  [ -z "$2" ] || [[ "$2" =~ $RX_MODEL ]] || fail "the model name is not plain" 22; R_model=$2 ;;
+        --parked) [ "$2" = yes ] || [ "$2" = no ] || fail "--parked takes yes or no" 22; R_parked=$2 ;;
+        *) fail "unknown option $1" 22 ;;
+      esac; shift 2
+    done
+    [ -n "$R_cwd" ] || fail "a new lane needs --cwd" 22
+    write_record || exit 1
+    echo "lane-registry: $name recorded on $HOST (cwd $R_cwd, sid ${R_sid:-none}, parked $R_parked)" ;;
+  list)
+    all=0; [ "${1:-}" != --all ] || { all=1; shift; }; [ "$#" -eq 0 ] || usage
+    rc=0
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      read_record "$n" || { rc=1; continue; }
+      [ "$all" = 1 ] || [ "$R_host" = "$HOST" ] || continue
+      p=no; is_parked "$n" && p=yes
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$R_host" "$p" "${R_sid:--}" "$R_cwd" "${R_model:--}"
+    done < <(names)
+    exit "$rc" ;;
+  get)
+    [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
+    [ -e "$DIR/$1.lane" ] || [ -L "$DIR/$1.lane" ] || fail "no record for $1"
+    read_record "$1" || exit 1
+    cat -- "$DIR/$1.lane" ;;
+  forget)
+    [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
+    [ -e "$DIR/$1.lane" ] || [ -L "$DIR/$1.lane" ] || fail "no record for $1"
+    rm -f -- "$DIR/$1.lane" && echo "lane-registry: $1 forgotten" ;;
+  trust)           # for lane-relaunch.sh: the registry dir exists and can be believed (made 0700 when it is not there)
+    [ "$#" -eq 0 ] || usage
+    trust_dir --create ;;
+  alive)
+    [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
+    alive "$1" ;;
+  check)
+    [ "$#" -eq 0 ] || usage
+    . "$ROOT/scripts/lib/check-line.sh"
+    NAME=$(check_name lane-liveness)
+    total=0; up=0; parked=0; down=""; bad=0
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      if ! read_record "$n" 2>/dev/null; then bad=$((bad + 1)); continue; fi
+      [ "$R_host" = "$HOST" ] || continue
+      if is_parked "$n"; then parked=$((parked + 1)); continue; fi
+      total=$((total + 1))
+      if alive "$n"; then up=$((up + 1)); else down="$down${down:+, }$n"; fi
+    done < <(names)
+    fact="$up of $total registered lanes running"; [ "$parked" = 0 ] || fact="$fact, $parked parked"
+    refused=""; [ "$bad" = 0 ] || refused=", $bad records refused"
+    if [ -n "$down" ]; then check_line "$NAME" fail "$fact, not running: $down$refused" "run scripts/lane-relaunch.sh, owner Sen"
+    elif [ "$bad" -gt 0 ]; then check_line "$NAME" warn "$fact, $bad records refused" "look at the records in the lane registry, owner Sen"
+    else check_line "$NAME" ok "$fact" "every 10 min, owner Sen"; fi ;;
+  *) usage ;;
+esac

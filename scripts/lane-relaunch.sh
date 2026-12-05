@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# lane-relaunch.sh — bring back every registered lane of THIS host that is not running (dreamteam issue 336).
+#
+# Why (2026-12-04 07:37): the fleet host rebooted, seven lane sessions ended, and nothing started them again until
+# the lead did it by hand two and a half hours later. This is that hand procedure as a script: at boot (the user unit
+# dreamteam-lane-relaunch.service) and by hand.
+#
+#   lane-relaunch.sh [--dry-run] [--only <name>]
+#
+# For every record of scripts/lane-registry.sh whose host is this host, in name order, ONE line says what happened:
+#   parked                         never started (the record says so, or the parked-lanes file names it)
+#   already running                its tmux session has a Claude process: nothing is touched (never started twice)
+#   session exists, no Claude      a tmux session of that name is there without Claude in it: LEFT ALONE and said
+#                                  (it may be a person's shell; this tool never types into or ends what it did not start)
+#   skipped: …                     no session id, a cwd that is gone, a session id whose transcript is gone or is
+#                                  NOT under the project dir of the record's own directory (see "What may be resumed")
+#   relaunched, brief submitted    started in its own tmux session, and the one-line brief was typed and taken
+#   relaunched, brief NOT …        started, but Claude did not show its prompt in time, the line is still in the box,
+#                                  or no input box could be found on the screen afterwards (never read as "taken")
+# How a lane is started (the lead's 12-04 procedure, verbatim):
+#   tmux new-session -d -s <name> -c <cwd> "bash -lc '. ~/.config/claude-code/env.sh; claude --resume <sid>
+#                                                     --permission-mode bypassPermissions [--model <model>]'"
+# then, once the prompt is there, the brief: C-u, the text typed literally, a PAUSE of 2 s, Enter, and the input box
+# read back. A line typed without the pause does not submit on Claude Code 2.1.335 and later (TOOLING-FRICTION rows
+# ce77238, bbec73a); if the text is still in the box after Enter, Enter is pressed once more, and what is true then
+# is what the line says. The box is read through scripts/lib/pane_plain.py (a faint suggestion is not typed text).
+#
+# What may be resumed, and what this is NOT. The registry is a convenience for ONE user id, never an authorization
+# boundary: every process of this user can run `claude --resume <any of its session ids>` by itself, so the
+# relaunch grants nothing the user id does not already have, and nothing here can keep one lane of this user from
+# another's session. What the check below does is keep a STALE or MISTAKEN record from starting the wrong session
+# in the wrong place. Claude Code keeps a session's transcript at
+#   <projects>/<the directory it runs in, every character that is not a letter or a digit turned into ->/<sid>.jsonl
+# The relaunch resumes a session ONLY when its transcript is a plain file under the project dir derived from the
+# record's cwd AND the transcript's own first recorded cwd equals the record's cwd byte for byte (the dir name is
+# a lossy key: /x/a_b and /x/a-b share one). Anything else is "a stale or foreign record": skipped, named.
+# (`resumable` in scripts/lib/lane-launch-lib.sh, shared with scripts/lane-launch.sh, which is how a lane is
+# started and REGISTERED in the first place.)
+#
+# The pane. The new session's pane id (%N, from `new-session -P -F '#{pane_id}'`) is taken once and EVERY capture
+# and keystroke targets it: a window or pane that becomes active in that session meanwhile is never typed into, and
+# "brief submitted" is said only about the pane this run started.
+#
+# The lock covers relaunch runs only. The lead's own launch does not take it and does not need to: tmux refuses a
+# second session of the same name, a lane that is already running is never touched, and a session of the lane's
+# name without Claude in it is left alone and said. If this run wins the race against a launch by hand, the lane
+# is running, resumed from its record, and the hand launch's new-session fails with "duplicate session".
+# The lock file is opened only after the registry dir has passed `lane-registry.sh trust`, so nobody else can have
+# put a symlink or another file at its name.
+#
+# Under systemd the tmux SERVER this may have to start must not live in the unit's control group (a oneshot's group
+# is ended when it finishes): tmux is started through `systemd-run --user --scope` when that is available.
+# One run at a time (a lock in the registry dir; a second run exits 75). Records that are refused are named and
+# skipped. The CHECK line lane-liveness is written at the end by `lane-registry.sh check`.
+# Exit: 0 every lane is running, parked or was relaunched with its brief · 1 at least one lane could not be brought
+# back or its brief did not land · 22 bad arguments · 75 another run holds the lock.
+set -uo pipefail
+ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+REG="$ROOT/scripts/lane-registry.sh"
+DIR="${DREAMTEAM_LANE_REGISTRY:-$HOME/.claude/state/dreamteam/lanes}"
+ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
+PROJECTS="${DREAMTEAM_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
+PANE_PLAIN="${DREAMTEAM_PANE_PLAIN:-$ROOT/scripts/lib/pane_plain.py}"
+READY_S="${LANE_RELAUNCH_READY_S:-90}"; PAUSE_S="${LANE_RELAUNCH_PAUSE_S:-2}"; STEP_S="${LANE_RELAUNCH_STEP_S:-1}"
+HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
+BRIEF="${LANE_RELAUNCH_BRIEF:-You were relaunched after a restart of $HOST ($(date '+%a %m-%d %H:%M')). Read your HANDOFF and your mail, then continue where you were.}"
+fail() { echo "lane-relaunch: $1" >&2; exit "${2:-1}"; }
+. "$ROOT/scripts/lib/lane-launch-lib.sh" || fail "no lane-launch-lib.sh beside this script"     # tm, typed, ready, resumable, launch, brief
+
+DRY=0; ONLY=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1; shift ;;
+    --only) [ "$#" -ge 2 ] && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] || fail "--only needs a plain lane name" 22; ONLY=$2; shift 2 ;;
+    *) fail "usage: lane-relaunch.sh [--dry-run] [--only <name>]" 22 ;;
+  esac
+done
+[[ "$ENVF" =~ ^/[A-Za-z0-9_./-]+$ ]] || fail "the env file path is not plain" 22
+[[ "$READY_S" =~ ^[0-9]+$ ]] && [[ "$PAUSE_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$STEP_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "the wait settings must be numbers" 22
+case "$BRIEF" in *$'\n'*|*$'\r'*|"") fail "the brief must be one line" 22 ;; esac
+[ -x "$REG" ] || [ -f "$REG" ] || fail "no lane-registry.sh beside this script"
+
+why=$(bash "$REG" trust 2>&1) || fail "${why#lane-registry: }"
+LOCK="$DIR/.relaunch.lock"
+[ ! -L "$LOCK" ] || fail "the lock file is a symlink: refused"
+exec 9>> "$LOCK" || fail "the lock file could not be opened"
+flock -n 9 || fail "another relaunch run holds the lock" 75
+
+rc=0; n=0
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  [ -z "$ONLY" ] || [ "$name" = "$ONLY" ] || continue
+  rec=$(bash "$REG" get "$name" 2>/dev/null) || { n=$((n + 1)); echo "lane $name: record refused, skipped (lane-registry.sh get $name says why)"; rc=1; continue; }
+  val() { printf '%s\n' "$rec" | sed -n "s/^$1=//p" | head -n 1; }
+  [ "$(val host)" = "$HOST" ] || continue                 # another host's lane: not a word, not a keystroke
+  n=$((n + 1))
+  cwd=$(val cwd); sid=$(val sid); model=$(val model)
+  if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then echo "lane $name: parked"; continue; fi
+  if bash "$REG" alive "$name"; then echo "lane $name: already running"; continue; fi
+  if tm has-session -t "=$name" 2>/dev/null; then echo "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi
+  [ -n "$sid" ] || { echo "lane $name: skipped: no session id recorded"; rc=1; continue; }
+  [ -d "$cwd" ] || { echo "lane $name: skipped: its directory $cwd is not there"; rc=1; continue; }
+  resumable "$cwd" "$sid"
+  case "$?" in
+    0) ;;
+    1) echo "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)"; rc=1; continue ;;
+    *) echo "lane $name: skipped: session ${sid%%-*} was not made in this lane's directory $cwd (a stale or foreign record)"; rc=1; continue ;;
+  esac
+  if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model})"; continue; fi
+  if ! pane=$(launch "$name" "$cwd" "$sid" "$model"); then echo "lane $name: tmux could not start its session"; rc=1; continue; fi
+  [[ "$pane" =~ ^%[0-9]+$ ]] || { echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: tmux did not name the new pane"; rc=1; continue; }
+  brief "$pane"
+  case "$?" in
+    0) echo "lane $name: relaunched (resume ${sid%%-*}), brief submitted" ;;
+    1) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: no prompt after ${READY_S} s"; rc=1 ;;
+    3) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT confirmed: no input box on its screen after Enter"; rc=1 ;;
+    *) echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT submitted: the line is still in the input box"; rc=1 ;;
+  esac
+done < <(for f in "$DIR"/*.lane; do [ -e "$f" ] || [ -L "$f" ] || continue; b=${f##*/}; printf '%s\n' "${b%.lane}"; done | LC_ALL=C sort)
+[ "$n" -gt 0 ] || echo "lane-relaunch: no lane is registered for $HOST"
+[ "$DRY" = 1 ] || bash "$REG" check >/dev/null 2>&1 || true
+exit "$rc"
