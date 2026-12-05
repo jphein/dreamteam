@@ -184,6 +184,11 @@ grep -q '^TMUX via hostb: list-panes -s -t =lane-far: ' "$S/calls.log" && ok "th
 far; EVIL='it'"'"'s "quoted"; touch '"$S"'/INJECTED $(touch '"$S"'/INJECTED2) `id` | & * ~ \ end'
 out=$(run lane-far "$EVIL" 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$S/lit.bytes")" = "$EVIL" ] && [ ! -e "$S/INJECTED" ] && [ ! -e "$S/INJECTED2" ] && ok "a message full of shell characters arrives over ssh byte for byte and runs nothing" || bad "quoting: rc=$rc typed=[$(cat "$S/lit.bytes" 2>/dev/null)] $(ls "$S" | tr '\n' ' ')"
+# found live: a presence table that is still printing when the lane's row has been read (the real one has ~40 rows
+# and a slow tail). The stub prints the lane FIRST and then 20000 more rows: the answer must not depend on that.
+far; { printf 'lane-far  hostb  present\n'; for i in $(seq 1 20000); do printf 'filler-%d  hostz  present  beat 1s ago  inbox 0 waiting, 0 unacked\n' "$i"; done; printf 'lane-far  hostq  present\n'; } > "$S/presence"
+out=$(run lane-far "$MSG" 2>&1); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "poked @lane-far -> hostb:%7: $MSG" ]] && ok "a long presence table with the lane in its FIRST row: found (the table is read to its end), and the first row for a name counts" || bad "long presence: rc=$rc $out"
 far; UNI='naïve — ❯ café'
 out=$(LC_ALL=C run lane-far "$UNI" 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$S/lit.bytes")" = "$UNI" ] && ok "text that is not ASCII, from a C locale, through a remote sh: byte for byte (no \$'…' spelling reaches the far shell)" || bad "non-ASCII: rc=$rc typed=[$(cat "$S/lit.bytes" 2>/dev/null)]"
