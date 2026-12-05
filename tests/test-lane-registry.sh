@@ -318,6 +318,18 @@ fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/gone-after-e
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "a screen without an input box after Enter is never read as 'taken'" || bad "unknown screen: rc=$rc $(cat "$T/out")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/unframed-after-enter"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "a ❯ line with no frame after Enter (the echo of the sent line) is no input box: never read as 'taken' (#340)" || bad "unframed echo: rc=$rc $(cat "$T/out")"
+# #340 round 2 (7): only a box state the parser recognises makes the pane ready
+relp() { "${E[@]}" "DREAMTEAM_PANE_PLAIN=$1" bash "$REL" > "$T/out" 2> "$T/err"; }
+printf '#!/usr/bin/env python3\nimport sys; sys.exit(1)\n' > "$T/bad-parser.py"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+relp "$T/bad-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: no prompt after 3 s" ] && [ "$(calls '^send-keys')" = 0 ] && ok "a parser that fails is not a ready pane: nothing is typed" || bad "failed parser: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
+printf '#!/usr/bin/env python3\nimport sys; sys.stdin.buffer.read()\n' > "$T/mute-parser.py"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+relp "$T/mute-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: no prompt after 3 s" ] && [ "$(calls '^send-keys')" = 0 ] && ok "a parser that answers nothing is not a ready pane either" || bad "mute parser: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/unframed-after-enter"
+relp "$T/no-such-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "without the parser, the grep path wants a frame too: the unframed echo after Enter is no input box" || bad "no parser, unframed echo: rc=$rc $(cat "$T/out")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+relp "$T/no-such-parser.py"; rc=$?; [ "$rc" = 0 ] && grep -q "brief submitted" "$T/out" && ok "without the parser, a framed box is ready and the brief goes in" || bad "no parser, framed: rc=$rc $(cat "$T/out")"
 
 #    round 2 (A): the project dir's name is a lossy key; the transcript's own first cwd decides
 fresh; mkdir -p "$T/work/a_b" "$T/work/a-b"; K="$T/projects/$(proj "$T/work/a-b")"; mkdir -p "$K"; trx "$T/work/a-b" > "$K/$SID4.jsonl"

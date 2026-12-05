@@ -104,9 +104,16 @@ is "L318: the hint line under the frame is not typed text" "$(typed "$QUEUEDP")"
 is "L318: the dim command is the box's faint text" "$(ghost "$QUEUEDP")" "/xreview 93"
 HINTBOX="──── @lane ──
 ❯ Press up to edit queued messages
-────"
-is "the queued hint as the box's own text is not typed" "$(typed "$HINTBOX")" ""
-is "the queued hint as the box's own text is state queued" "$(state "$HINTBOX")" "queued"
+────
+❯ example in output"
+is "r2 #2: a rule pair around only the queued hint is no frame: nothing typed" "$(typed "$HINTBOX")" ""
+is "r2 #2: and no box: state none (never queued, never the transcript line below)" "$(state "$HINTBOX")" "none"
+PHRASE="──── @lane ──
+❯ Press up to edit queued messages is the phrase I want explained
+────
+❯ example in output"
+is "r2 #3: the hint matches only as its whole line: a longer line is typed text" "$(typed "$PHRASE")" "Press up to edit queued messages is the phrase I want explained"
+is "r2 #3: and its state is typed" "$(state "$PHRASE")" "typed"
 HINTIN="──── @lane ──
 ❯ run the gate
   ↑ press up to edit queued message
@@ -177,14 +184,24 @@ FAINTECHO="❯ ${E}[2mhistorical example${E}[0m
 is "r1 #4: a faint transcript prompt above the box keeps its text in the plain view" "$(plain "$FAINTECHO" | sed -n 1p)" "❯ historical example"
 is "r1 #4: a faint prompt line below the frame too" "$(plain "$FAINTECHO" | sed -n 5p)" "❯ example in output"
 is "r1 #4: the empty box is still the box" "$(state "$FAINTECHO")" "empty"
-# (5) extended-colour operands are operands: palette index 2 and an RGB 2 never set faint
-is "r1 #5: 38:5:2 (palette 2, colons) is not faint" "$(typed "$(boxed "❯ ${E}[38:5:2mreal${E}[0m")")" "real"
-is "r1 #5: 38;5;2 (semicolons) is not faint" "$(typed "$(boxed "❯ ${E}[38;5;2mreal${E}[0m")")" "real"
-is "r1 #5: 48;5;2 background is not faint" "$(typed "$(boxed "❯ ${E}[48;5;2mreal${E}[0m")")" "real"
-is "r1 #5: 38;2;2;2;2 (RGB) is not faint" "$(typed "$(boxed "❯ ${E}[38;2;2;2;2mreal${E}[0m")")" "real"
-is "r1 #5: 38:2::2:2:2 (RGB with a colour-space id) is not faint" "$(typed "$(boxed "❯ ${E}[38:2::2:2:2mreal${E}[0m")")" "real"
-is "r1 #5: an RGB component of 0 does not clear faint" "$(typed "$(boxed "❯ ${E}[2m${E}[38;2;0;0;0mghost${E}[0m")")" ""
-is "r1 #5: a bare 2 after a colour still sets faint" "$(typed "$(boxed "❯ ${E}[38;5;2;2mghost${E}[0m")")" ""
+# (5) extended-colour operands are operands: palette index 2 and an RGB 2 never set faint; every fixture has a
+# transcript prompt line after the frame, so the wanted box is never the last ❯ line (round 2 #6)
+boxed2() { printf '%s\n%s\n%s\n%s' "──── @lane ──" "$1" "────" "❯ example in output"; }
+is "r1 #5: 38:5:2 (palette 2, colons) is not faint" "$(typed "$(boxed2 "❯ ${E}[38:5:2mreal${E}[0m")")" "real"
+is "r1 #5: 38;5;2 (semicolons) is not faint" "$(typed "$(boxed2 "❯ ${E}[38;5;2mreal${E}[0m")")" "real"
+is "r1 #5: 48;5;2 background is not faint" "$(typed "$(boxed2 "❯ ${E}[48;5;2mreal${E}[0m")")" "real"
+is "r1 #5: 58;5;2 underline colour is not faint" "$(typed "$(boxed2 "❯ ${E}[58;5;2mreal${E}[0m")")" "real"
+is "r1 #5: 38;2;2;2;2 (RGB) is not faint" "$(typed "$(boxed2 "❯ ${E}[38;2;2;2;2mreal${E}[0m")")" "real"
+is "r1 #5: 38:2::2:2:2 (RGB with an empty colour-space id) is not faint" "$(typed "$(boxed2 "❯ ${E}[38:2::2:2:2mreal${E}[0m")")" "real"
+is "r2 #5: 38:2:0:2:2:2 (an explicit colour-space id) is not faint" "$(typed "$(boxed2 "❯ ${E}[38:2:0:2:2:2mreal${E}[0m")")" "real"
+is "r2 #5: 48:2:0:2:2:2 is not faint" "$(typed "$(boxed2 "❯ ${E}[48:2:0:2:2:2mreal${E}[0m")")" "real"
+is "r2 #5: 58:2:0:2:2:2 is not faint" "$(typed "$(boxed2 "❯ ${E}[58:2:0:2:2:2mreal${E}[0m")")" "real"
+is "r2 #5: 4:3 (an underline style) is not faint and does not clear it" "$(typed "$(boxed2 "❯ ${E}[2m${E}[4:3mghost${E}[0m")")" ""
+is "r1 #5: an RGB component of 0 does not clear faint" "$(typed "$(boxed2 "❯ ${E}[2m${E}[38;2;0;0;0mghost${E}[0m")")" ""
+is "r2 #5: a colon colour's 0 operand does not clear faint" "$(typed "$(boxed2 "❯ ${E}[2m${E}[38:2:0:0:0:0mghost${E}[0m")")" ""
+is "r1 #5: a bare 2 after a colour still sets faint" "$(typed "$(boxed2 "❯ ${E}[38;5;2;2mghost${E}[0m")")" ""
+is "r2 #5: a bare 2 after a colon colour still sets faint" "$(typed "$(boxed2 "❯ ${E}[38:5:2;2mghost${E}[0m")")" ""
+is "r2 #6: the colour fixtures' box is not the last prompt: the transcript line below stays" "$(plain "$(boxed2 "❯ ${E}[38;5;2mreal${E}[0m")" | sed -n 4p)" "❯ example in output"
 
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

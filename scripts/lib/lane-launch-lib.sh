@@ -17,12 +17,23 @@ tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 typed() {
   local raw; raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
   if [ -f "$PANE_PLAIN" ]; then printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --typed 2>/dev/null
-  else printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' | grep -E '^(│ )?❯ \S' | tail -n 1 | sed -E 's/^(│ )?❯ //'; fi
+  else   # no parser: the last ❯ line inside a frame, its text (an empty box is an empty answer, exit 0: a grep that
+         # matched nothing failed the pipeline under pipefail and read as "still in the box", #340 round 2)
+    printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' \
+      | awk '/^[[:space:]]*[╭╰]?───/ { if (p != "") last = p; r = 1; p = ""; next } /^(│ )?❯/ { if (r) p = $0 }
+             END { sub(/^(│ )?❯ ?/, "", last); sub(/[[:space:]]*│?[[:space:]]*$/, "", last); print last }'
+  fi
 }
-ready() {   # the input box is on the screen: the parser finds one (a ❯ line in conversation text is none, #340)
-  local raw; raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
-  if [ -f "$PANE_PLAIN" ]; then [ "$(printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --state 2>/dev/null)" != none ]
-  else printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' | grep -qE '^(│ )?❯'; fi
+ready() {   # the input box is on the screen: only a box state the parser recognises is a yes (#340 round 2); a ❯ line in
+  local raw st  # conversation text, a failed interpreter or an empty answer is not
+  raw=$(tm capture-pane -p -e -t "$1" 2>/dev/null) || return 1
+  if [ -f "$PANE_PLAIN" ]; then
+    st=$(printf '%s' "$raw" | python3 -I "$PANE_PLAIN" --state 2>/dev/null) || return 1
+    case "$st" in typed|queued|ghost|empty) return 0;; *) return 1;; esac
+  fi
+  # no parser: a ❯ line counts only inside a frame (a rule above it and a rule below it), as Claude Code draws the box
+  printf '%s' "$raw" | LC_ALL=C sed 's/\x1b\[[0-9;:?]*[ -\/]*[@-~]//g' \
+    | awk '/^[[:space:]]*[╭╰]?───/ { if (p) found = 1; r = 1; p = 0; next } /^(│ )?❯/ { if (r) p = 1 } END { exit !found }'
 }
 
 # resumable <cwd> <sid>: may this session id be resumed in this directory?
