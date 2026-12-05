@@ -446,7 +446,8 @@ def seat_wall(pid, cmd, name, raw, v):
     # 2. the pane again, right before the key: the same wall, the same box, nobody working
     again_raw = capture(pid)
     again = look(again_raw)
-    if again is None or again["kind"] is not None or not again["seat"] or again["working"] or again["dialog"] or pane_state(again_raw)[3] != st or pane_state(again_raw)[1:3] != pane_state(raw)[1:3]:
+    if (again is None or again["kind"] is not None or not again["seat"] or again["working"] or again["dialog"] or again["continuing"]
+            or pane_state(again_raw)[3] != st or pane_state(again_raw)[1:3] != pane_state(raw)[1:3]):
         log(f"skip {pid}: the pane changed between the first look and the key; no key sent")
         walled.append((name, why + "changed while being looked at: left alone, looked at again next run"))
         return
@@ -487,6 +488,11 @@ def seat_wall(pid, cmd, name, raw, v):
     time.sleep(SEAT_READBACK)
     after_raw = capture(pid)
     after = look(after_raw)
+    if after is not None and after["continuing"]:
+        # Claude Code took the key as its own resume and scheduled it (round 2 R2-1): resumed by itself, not bounced
+        walled.append((name, why + did + f", Claude Code resumes it at {after['continuing']}"))
+        log(f"resumed by itself {pid} ({cmd}): seat wall, {did}, Claude Code continues at {after['continuing']}")
+        return
     gone = after is None or after["working"] or not after["seat"] or pane_state(after_raw)[3] != st or pane_state(after_raw)[1:3] != pane_state(raw)[1:3]
     if gone:
         walled.append((name, why + did + ", resumed"))
