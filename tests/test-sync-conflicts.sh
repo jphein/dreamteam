@@ -23,6 +23,10 @@ chmod +x "$TMP/bin/mail-stub"
 export DREAMTEAM_MAIL_CMD="$TMP/bin/mail-stub send"
 LINE="$TMP/checks/sync-conflicts.line"
 mails() { [ -f "$TMP/mail.log" ] && wc -l < "$TMP/mail.log" || echo 0; }
+golden() {  # golden <check> <line>: the line with --json off is, byte for byte, the line main's scripts gave on this fixture
+  local f="$ROOT/tests/golden/$1.line"; [ -z "${GOLDEN_WRITE:-}" ] || { mkdir -p "$ROOT/tests/golden"; printf '%s\n' "$2" > "$f"; }
+  cmp -s "$f" <(printf '%s\n' "$2") && ok "golden: $1's line without --json is byte-identical to the line before the sidecar change" || bad "golden $1: [$2] is not [$(cat "$f" 2>&1)]"
+}
 
 T0=1000000000; export DREAMTEAM_NOW=$T0     # a fixed clock: the mail rule is tested in whole hours
 # --- 1. a clean tree is ok, and nobody is mailed -------------------------------------------------------------
@@ -44,6 +48,8 @@ case "$out" in
   *) bad "3 copies: got '$out'" ;;
 esac
 [ "$rc" = 0 ] && ok "warn still exits 0 (the line was published)" || bad "warn rc=$rc"
+golden sync-conflicts "${out//"$TMP"/<TMP>}"          # the fixture's own temp dir is the only thing replaced
+[ "$(cat "$LINE")" = "$out" ] && [ ! -e "$TMP/checks/sync-conflicts.json" ] && ok "the published line is that line; no sidecar without --json" || bad "published line or a sidecar without --json"
 [ "$(wc -l < "$XDG_STATE_HOME/dreamteam/sync-conflicts.list")" = 3 ] && ok "list file holds the 3 paths" || bad "list file count wrong"
 grep -q -e '/\.git/' -e node_modules -e '\.stversions' "$XDG_STATE_HOME/dreamteam/sync-conflicts.list" \
   && bad "a pruned dir's copy is in the list" || ok ".git, node_modules and .stversions are pruned"
@@ -135,6 +141,13 @@ case "$out" in "CHECK sync-conflicts-katana ok · "*) ok "off familiar the name 
 touch "$A/repo/src/f.sync-conflict-20261117-131313-ABCDEFG.txt"
 out=$(bash "$S" --list | tail -1)
 [ "$out" = "$A/repo/src/f.sync-conflict-20261117-131313-ABCDEFG.txt" ] && ok "--list prints the paths" || bad "--list: '$out'"
+plain=$(bash "$S"); [ ! -e "$TMP/checks/sync-conflicts.json" ] && ok "no --json: no sidecar" || bad "a sidecar without --json"
+out=$(bash "$S" --json); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$plain" ] && [ "$(cat "$LINE")" = "$plain" ] && jq -e --arg p "$A/repo/src/f.sync-conflict-20261117-131313-ABCDEFG.txt" --arg l "$plain" \
+  '.schema == 1 and .name == "sync-conflicts" and .status == "warn" and .line == $l and (.items | any(. == [$p])) and (.items | all(length == 1))' "$TMP/checks/sync-conflicts.json" >/dev/null \
+  && ok "--json: the same line on stdout and in the file, and a sidecar with the line and one [path] per copy" || bad "--json: rc=$rc '$out' $(cat "$TMP/checks/sync-conflicts.json" 2>&1)"
+rm -f "$TMP/checks/sync-conflicts.json"; CHECK_LINE_JSON=1 bash "$S" >/dev/null; [ ! -e "$TMP/checks/sync-conflicts.json" ] && ok "an inherited CHECK_LINE_JSON writes no sidecar" || bad "inherited switch wrote a sidecar"
+bash "$S" --json extra >/dev/null 2>&1; [ $? = 22 ] && ok "--json with an extra argument: exit 22" || bad "--json extra rc"
 bash "$S" --nope >/dev/null 2>&1; [ $? = 22 ] && ok "unknown argument: exit 22" || bad "unknown argument rc"
 bash "$S" --list extra >/dev/null 2>&1; [ $? = 22 ] && ok "extra argument: exit 22" || bad "extra argument rc"
 

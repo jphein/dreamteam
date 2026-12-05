@@ -49,6 +49,10 @@ run() { env -i HOME="$T" PATH="$T/bin:/usr/bin:/bin" FX="$T/fx" GH_FAIL="${GH_FA
           DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar ${EXTRA:-} \
           bash "$S" "$@" > "$T/out" 2> "$T/err"; }
 line() { cat "$T/checks/interface-issues.line" 2>/dev/null; }
+golden() {  # golden <check> <line>: the line with --json off is, byte for byte, the line main's scripts gave on this fixture
+  local f="$ROOT/tests/golden/$1.line"; [ -z "${GOLDEN_WRITE:-}" ] || { mkdir -p "$ROOT/tests/golden"; printf '%s\n' "$2" > "$f"; }
+  cmp -s "$f" <(printf '%s\n' "$2") && ok "golden: $1's line without --json is byte-identical to the line before the sidecar change" || bad "golden $1: [$2] is not [$(cat "$f" 2>&1)]"
+}
 mails() { [ -e "$T/mail.log" ] && wc -l < "$T/mail.log" || echo 0; }
 mailto() { awk -F '\t' -v l="$1" '$1 == l { print $2 }' "$T/mail.log" 2>/dev/null; }
 L="$T/state/dreamteam/interface-issues.list"
@@ -61,6 +65,8 @@ seed_old() { printf 'CHECK interface-issues warn · an old line · list: x\n' > 
 fixtures; run; rc=$?
 [ "$rc" = 0 ] && [ "$(line)" = "CHECK interface-issues warn · 6 of 7 open interface issues untouched 7 d or more: ha 2, realmwatch 2, lead 1, palace-nemotron 1 · list: ~/state/dreamteam/interface-issues.list" ] \
   && ok "the line: stale of open, per lane, the busiest first, the list named" || bad "line: rc=$rc [$(line)] err=[$(cat "$T/err")]"
+golden interface-issues "$(line)"
+[ ! -e "$T/checks/interface-issues.json" ] && ok "no sidecar without --json" || bad "a sidecar without --json"
 grep -q 'jphein/edge#3' "$L" && ! grep -q 'jphein/fresh#9' "$L" && ok "exactly 7 days old is stale; two days old is not" || bad "edge/fresh: $(cat "$L")"
 # 2. owners: by owner/repo first, then by the repo's name, else the lead
 grep -qP '^palace-nemotron\ttechempower-org/mempalace#617' "$L" && ok "a full owner/repo key wins over the repo name's key" || bad "full-name owner"
@@ -136,6 +142,12 @@ EXTRA="DREAMTEAM_IFACE_STALE_DAYS=010" run; line | grep -q 'ok · 0 of 1 open in
 fixtures; touch "$T/mail.fail"; run; rc=$?
 [ "$rc" = 0 ] && line | grep -q '^CHECK interface-issues warn' && grep -q 'message to ha not sent' "$T/err" && ok "an unsent message is said on stderr; the line stands" || bad "mail fail: rc=$rc err=[$(cat "$T/err")]"
 fixtures; EXTRA="DREAMTEAM_IFACE_TELL=0" run; [ "$(mails)" = 0 ] && line | grep -q warn && ok "DREAMTEAM_IFACE_TELL=0: the line, no messages" || bad "tell off: mails=$(mails)"
+JS="$T/checks/interface-issues.json"
+fixtures; run; [ ! -e "$JS" ] && ok "no --json: no sidecar" || bad "a sidecar without --json"; plain=$(cat "$T/out")
+fixtures; run --json; [ "$(cat "$T/out")" = "$plain" ] && [ "$(line)" = "$plain" ] && jq -e --arg l "$plain" '.schema == 1 and .name == "interface-issues" and .status == "warn" and .line == $l and (.items | length) == 6 and (.items | all(length == 4)) and (.items | all(.[1] | test("^[^/]+/[^#]+#[0-9]+$")))' "$JS" >/dev/null && ok "--json: the same line, and a sidecar with the line and the six stale rows" || bad "--json: $(cat "$T/out") $(cat "$JS" 2>&1)"
+fixtures; GH_FAIL=org:techempower-org run --json; jq -e --arg l "$(line)" '.status == "fail" and .items == [] and .line == $l' "$JS" >/dev/null && [ ! -s "$T/out" ] && ok "--json on a failed search: a fail sidecar with no rows; stdout as silent as without it" || bad "--json fail: $(cat "$JS" 2>&1)"
+rm -f "$JS"; fixtures; EXTRA="CHECK_LINE_JSON=1" run; [ ! -e "$JS" ] && ok "an inherited CHECK_LINE_JSON writes no sidecar" || bad "inherited switch wrote a sidecar"
+fixtures; run --json extra; [ "$?" = 22 ] && ok "--json with an extra argument: 22" || bad "--json extra"
 fixtures; run --list; [ "$(grep -c '#' "$T/out")" = 6 ] && head -n 1 "$T/out" | grep -q '^CHECK interface-issues warn · ' && ok "--list: the line, then the six stale issues" || bad "--list: $(cat "$T/out")"
 fixtures; EXTRA="DREAMTEAM_IFACE_STALE_DAYS=30" run; line | grep -q 'ok · 0 of 7 open interface issues untouched 30 d' && ok "the stale period is a setting (30 d: none stale)" || bad "days 30: [$(line)]"
 # 12. the timer and its service; the CHECKS.md row with a cadence the Watch reads (stale after 1.5 weeks)

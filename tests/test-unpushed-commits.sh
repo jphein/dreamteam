@@ -27,6 +27,10 @@ run_lead() { DREAMTEAM_UNPUSHED_ROOTS="$T/onlyok" DREAMTEAM_NOW="$NOW" XDG_STATE
         DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL="$1" DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
         HOME="$T" bash "$S" > /dev/null 2>&1; }
 line() { cat "$T"/checks/unpushed-commits*.line 2>/dev/null; }
+golden() {  # golden <check> <line>: the line with --json off is, byte for byte, the line main's scripts gave on this fixture
+  local f="$ROOT/tests/golden/$1.line"; [ -z "${GOLDEN_WRITE:-}" ] || { mkdir -p "$ROOT/tests/golden"; printf '%s\n' "$2" > "$f"; }
+  cmp -s "$f" <(printf '%s\n' "$2") && ok "golden: $1's line without --json is byte-identical to the line before the sidecar change" || bad "golden $1: [$2] is not [$(cat "$f" 2>&1)]"
+}
 mails() { wc -l < "$T/mail.log"; }
 commit() { # repo, message, age in days
   local at=$(( NOW - $3 * DAY ))
@@ -57,6 +61,8 @@ run; case "$(line)" in "CHECK unpushed-commits ok · 0 of 3 "*) ok ;; *) bad "yo
 # 3. the same commit a day later IS one; the lead hears once
 NOW=$(( NOW + DAY + 60 )); run
 case "$(line)" in "CHECK unpushed-commits warn · 1 of 3 repos ahead for a day or more (oldest: alpha, 1 d), 0 without a remote · list: ~/state/dreamteam/unpushed-commits.list") ok ;; *) bad "ahead line: $(line)" ;; esac
+golden unpushed-commits "$(line)"
+[ ! -e "$T/checks/unpushed-commits.json" ] && ok || bad "a run without --json wrote a sidecar"
 [ "$(mails)" = 1 ] && grep -q $'^lead\t.*alpha (ahead, 1 commits)' "$T/mail.log" && ok || bad "lead not told once: $(cat "$T/mail.log")"
 grep -q "history on familiar only" "$T/mail.log" && ok || bad "the message does not say where the only copy is"
 run; [ "$(mails)" = 1 ] && ok || bad "told twice for the same finding"
@@ -106,6 +112,17 @@ mkrepo "$P/side" side; git -C "$P/side" checkout -q -b feature; commit "$P/side"
 run --list > "$T/list.out"; ! grep -q "/side" "$T/list.out" && ok || bad "a not-checked-out branch was reported"
 git -C "$P/side" checkout -q feature; run --list > "$T/list.out"; grep -q $'^ahead\t'"$P/side"$'\t1\t' "$T/list.out" && ok || bad "the same commit on HEAD is not reported"
 head -n 1 "$T/list.out" | grep -q '^CHECK unpushed-commits warn' && ok || bad "--list does not print the line first"
+#    --json (dreamteam#199): the same line, plus the sidecar unpushed-commits.json with this run's rows
+JS="$T/checks/unpushed-commits.json"
+run; [ ! -e "$JS" ] && ok || bad "a sidecar without --json"; plain=$(cat "$T/stdout")
+run --json; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/stdout")" = "$plain" ] && [ "$(line)" = "$plain" ] && jq -e --arg p "$P/side" --arg l "$plain" --argjson n "$(wc -l < "$T/state/dreamteam/unpushed-commits.list")" \
+  '.schema == 1 and .name == "unpushed-commits" and .status == "warn" and .line == $l and (.items | length) == $n
+   and (.items | any(.[0] == "ahead" and .[1] == $p and .[2] == "1")) and (.items | all(length == 4))' "$JS" >/dev/null \
+  && ok || bad "--json: rc=$rc $(cat "$JS" 2>&1)"
+rm -f "$JS"; CHECK_LINE_JSON=1 run; [ ! -e "$JS" ] && ok || bad "an inherited CHECK_LINE_JSON wrote a sidecar"
+ROOTS_OVERRIDE="relative/root" run --json; jq -e --arg l "$(line)" '.status == "fail" and .items == [] and .line == $l' "$JS" >/dev/null && ok || bad "--json on a failing run: $(cat "$JS" 2>&1)"
+run --json extra 2>/dev/null; [ "$?" = 22 ] && ok || bad "--json extra not 22"
 
 # 10. a repository git cannot read is counted, makes the line warn, and is never part of an ok
 mkdir -p "$T/only/broken/.git" "$T/onlyok"; mkrepo "$T/onlyok/fine" fine
