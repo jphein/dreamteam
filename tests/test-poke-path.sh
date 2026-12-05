@@ -26,20 +26,21 @@ cat > "$TMP/bin/tmux" <<'EOF'
 #!/bin/bash
 S="$PPT_STATE"; echo "TMUX${PPT_VIA:+ via $PPT_VIA}: $*" >> "$S/calls.log"
 trap 'exit 0' EXIT
-sub=""; t=""; lit=""; haslit=0; enter=0; cu=0
+sub=""; t=""; lit=""; haslit=0; enter=0; cu=0; whole=0
 while [ $# -gt 0 ]; do
   case "$1" in
     send-keys|capture-pane|list-panes) [ -n "$sub" ] || sub="$1" ;;
     -t) t="$2"; shift ;;
     -l) shift; [ "$1" = -- ] && shift || echo "NODASHDASH" >> "$S/keys.log"; lit="$1"; haslit=1 ;;   # the text follows "-l --"
     Enter) enter=1 ;;
+    -s) [ "$sub" = list-panes ] && whole=1 ;;
     C-u) cu=1 ;;
   esac
   shift
 done
 last() { tail -n 1 "$S/keys.log" 2>/dev/null; }
 case "$sub" in
-  list-panes) cat "$S/panes" 2>/dev/null ;;
+  list-panes) cat "$S/panes" 2>/dev/null; [ "$whole" = 1 ] && cat "$S/panes.otherwindows" 2>/dev/null ;;   # without -s: the current window only
   send-keys)
     if [ "$(cat "$S/hasbox" 2>/dev/null)" = no ]; then                  # keys sent at a screen with no box: logged, and lost
       [ "$haslit" = 1 ] && echo "LIT $t" >> "$S/keys.log"; [ "$enter" = 1 ] && echo "ENTER $t" >> "$S/keys.log"; [ "$cu" = 1 ] && echo "CU $t" >> "$S/keys.log"
@@ -179,7 +180,7 @@ out=$(run lane-far "$MSG" 2>&1); rc=$?
 [ "$rc" = 0 ] && [[ "$out" == "poked @lane-far -> hostb:%7: $MSG" ]] && ok "a lane on another host: taken, and the line names host and pane" || bad "remote: rc=$rc $out"
 [[ "$(keys)" == "LIT %7 SLEEP 2 ENTER %7 SLEEP 0.5 " ]] && ok "the same protocol there: the text, 2 s, Enter, the read-back, all to the pane the host named" || bad "remote order: $(keys)"
 [ "$(grep -c . "$S/calls.log")" = "$(grep -c '^TMUX via hostb: ' "$S/calls.log")" ] && [ "$(grep -vc '^SSH hostb$' "$S/ssh.log")" = 0 ] && ok "every tmux call ran on that host through ssh, none here" || bad "calls: $(cat "$S/calls.log")"
-grep -q '^TMUX via hostb: list-panes -t =lane-far: ' "$S/calls.log" && ok "the pane is asked of the tmux session of the lane's EXACT name (=name:)" || bad "list-panes: $(grep list-panes "$S/calls.log")"
+grep -q '^TMUX via hostb: list-panes -s -t =lane-far: ' "$S/calls.log" && ok "the pane is asked of the WHOLE tmux session (-s) of the lane's EXACT name (=name: with its colon)" || bad "list-panes: $(grep list-panes "$S/calls.log")"
 far; EVIL='it'"'"'s "quoted"; touch '"$S"'/INJECTED $(touch '"$S"'/INJECTED2) `id` | & * ~ \ end'
 out=$(run lane-far "$EVIL" 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$S/lit.bytes")" = "$EVIL" ] && [ ! -e "$S/INJECTED" ] && [ ! -e "$S/INJECTED2" ] && ok "a message full of shell characters arrives over ssh byte for byte and runs nothing" || bad "quoting: rc=$rc typed=[$(cat "$S/lit.bytes" 2>/dev/null)] $(ls "$S" | tr '\n' ' ')"
@@ -197,6 +198,9 @@ done
 far; printf '%%7\n%%8\n' > "$S/panes"
 out=$(run lane-far "$MSG" 2>&1); rc=$?
 [ "$rc" = 3 ] && [ "$(n LIT)" = 0 ] && grep -q 'exactly one is needed' <<<"$out" && ok "two panes in the lane's session there: exit 3, nothing typed (a pane is never guessed)" || bad "two panes: rc=$rc $out"
+far; printf '%%9\n' > "$S/panes.otherwindows"
+out=$(run lane-far "$MSG" 2>&1); rc=$?
+[ "$rc" = 3 ] && [ "$(n LIT)" = 0 ] && grep -q '2 panes in all its windows' <<<"$out" && ok "one pane in the current window and one in ANOTHER window of the lane's session: exit 3, nothing typed" || bad "second window: rc=$rc $(keys) $out"
 far; : > "$S/panes"
 run lane-far "$MSG" >/dev/null 2>&1; rc=$?
 [ "$rc" = 3 ] && [ "$(n LIT)" = 0 ] && ok "no such session on that host: exit 3, nothing typed" || bad "no session: rc=$rc"

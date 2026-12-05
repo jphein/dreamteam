@@ -13,6 +13,7 @@
 #   3. a line full of shell characters      → in the transcript byte for byte; nothing ran here or there
 #   4. a session with no Claude (a shell)   → exit 5, nothing typed
 #   5. a line typed WHILE A TURN RUNS       → exit 0, and in the transcript once the turn has ended
+#   6. the session given a second window    → exit 3, nothing typed
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; D=${1:?usage: probe-poke-remote.sh <driver-host>}
 [[ "$D" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "bad host" >&2; exit 22; }
@@ -79,5 +80,9 @@ else
   idle
   [ "$busy" = yes ] && [ "$r" = 0 ] && intr "$E" && say ok "5 a line typed while a turn was running (seen running before: $busy, still running after the poke: $still): exit 0 and in the transcript" || say FAIL "5 mid-turn: busy=$busy still=$still rc=$r out=$out"
 fi
-[ "$rc" = 0 ] && echo "probe-poke-remote: OK (5 of 5)" || echo "probe-poke-remote: FAILED"
+idle; tmux new-window -d -t "=$N:" "sleep 300"
+before=$(tmux capture-pane -p -t "=$N:0" | md5sum)
+out=$(poke "$N" "probe six: must not be typed"); r=$?
+[ "$r" = 3 ] && grep -q '2 panes in all its windows' <<<"$out" && [ "$(tmux capture-pane -p -t "=$N:0" | md5sum)" = "$before" ] && say ok "6 the lane's session given a SECOND WINDOW: exit 3, nothing typed (the whole session is counted)" || say FAIL "6 second window: rc=$r out=$out"
+[ "$rc" = 0 ] && echo "probe-poke-remote: OK (6 of 6)" || echo "probe-poke-remote: FAILED"
 exit "$rc"
