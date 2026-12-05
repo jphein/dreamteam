@@ -326,10 +326,11 @@ relp "$T/bad-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane mon
 printf '#!/usr/bin/env python3\nimport sys; sys.stdin.buffer.read()\n' > "$T/mute-parser.py"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
 relp "$T/mute-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT typed: no prompt after 3 s" ] && [ "$(calls '^send-keys')" = 0 ] && ok "a parser that answers nothing is not a ready pane either" || bad "mute parser: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
-fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; : > "$T/st/unframed-after-enter"
-relp "$T/no-such-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no input box on its screen after Enter" ] && ok "without the parser, the grep path wants a frame too: the unframed echo after Enter is no input box" || bad "no parser, unframed echo: rc=$rc $(cat "$T/out")"
+# #340 round 3: there is no no-parser mode: pane_plain.py ships beside the lib, a missing parser is a broken install
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
-relp "$T/no-such-parser.py"; rc=$?; [ "$rc" = 0 ] && grep -q "brief submitted" "$T/out" && ok "without the parser, a framed box is ready and the brief goes in" || bad "no parser, framed: rc=$rc $(cat "$T/out")"
+relp "$T/no-such-parser.py"; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief NOT confirmed: no parser" ] && [ "$(calls '^send-keys')" = 0 ] && grep -q "no parser at $T/no-such-parser.py" "$T/err" && ok "no parser: not ready, nothing typed, the line says so and the log names the missing file" || bad "no parser: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys') err=$(head -c 200 "$T/err")"
+out=$(PANE_PLAIN="$T/no-such-parser.py" bash -c 'source "$1"; typed %40' _ "${REL%/*}/lib/lane-launch-lib.sh" 2>"$T/err2"); rc=$?
+[ "$rc" = 4 ] && [ -z "$out" ] && grep -q "no parser at $T/no-such-parser.py" "$T/err2" && ok "typed() without the parser answers unknown (exit 4, nothing on stdout, the missing file in one log line)" || bad "typed() no parser: rc=$rc out='$out' err=$(head -c 200 "$T/err2")"
 
 #    round 2 (A): the project dir's name is a lossy key; the transcript's own first cwd decides
 fresh; mkdir -p "$T/work/a_b" "$T/work/a-b"; K="$T/projects/$(proj "$T/work/a-b")"; mkdir -p "$K"; trx "$T/work/a-b" > "$K/$SID4.jsonl"
