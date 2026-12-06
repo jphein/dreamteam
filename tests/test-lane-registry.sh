@@ -55,7 +55,10 @@ case "$1" in
                  *" Enter "*) if [ -s "$ST/eat-enter" ] && [ "$(cat "$ST/eat-enter")" -gt 0 ]; then echo $(( $(cat "$ST/eat-enter") - 1 )) > "$ST/eat-enter"
                               else printf '%s\n' "$(cat "$ST/typed/$n")" >> "$ST/submitted.$n"; : > "$ST/typed/$n"; fi ;;
                esac ;;
-  display)     [ -s "$ST/display" ] && cat "$ST/display" ;;
+  display)     case " $* " in
+                 *pane_pid*) for a in "$@"; do case "$a" in =*) cat "$ST/panepid/${a#=}" 2>/dev/null; exit $?;; esac; done; exit 1 ;;   # the pid of ONE named pane (=session:w.p), or no such pane
+                 *) [ -s "$ST/display" ] && cat "$ST/display" ;;
+               esac ;;
   *) exit 1 ;;
 esac
 EOS
@@ -71,7 +74,7 @@ fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SI
   trx "$T/work/a" > "$T/projects/$(proj "$T/work/a")/$SID5.jsonl"; trx "$T/work/b" > "$T/projects/$(proj "$T/work/b")/$SID6.jsonl"   # ONE transcript each, as a real session has
 }
 trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
-E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
+E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER -u CLAUDE_CODE_ENTRYPOINT -u DREAMTEAM_LANE_HOOK_SELF -u DREAMTEAM_LANE_PROC_ROOT "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
    "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log")
 reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
@@ -126,8 +129,24 @@ done
 badrec x ''; rm -f "$T/lanes/x.lane"; ln -s "$T/lanes/good.lane" "$T/lanes/x.lane"; reg get x; [ "$?" = 1 ] && grep -q "not a plain readable file" "$T/err" && ok "a symlinked record is refused" || bad "symlinked record read"
 
 # 4. the SessionStart hook refreshes a REGISTERED lane and writes nothing for anyone else
-hook() {  # hook <display answer> <stdin> [cwd]   (in tmux pane %7)
-  printf '%s' "$1" > "$T/st/display"; ( cd "${3:-$T/work/a}" && printf '%s' "$2" | "${E[@]}" TMUX=x TMUX_PANE=%7 bash "$REG" record --hook > "$T/out" 2> "$T/err" ); echo $? > "$T/rc"
+# The hook asks the process table which Claude Code process it runs under. HOOK_SELF is "this process" for it:
+#   900100  a shell under an INTERACTIVE session (comm claude, started with --resume, nothing above it)
+#   900200  a shell under a run that an interactive session STARTED (a Claude above a Claude)
+#   900300  a shell under a HEADLESS run alone: comm claude, its command line holds -p (as 2.1.337 shows it)
+#   900350  the same with --print
+#   900400  a shell under a headless run whose comm is a version number (as other installs show it)
+#   900500  a process in no row of the table
+#   900600  a shell under a Claude whose command line cannot be read
+proctable() {
+  grep -q '^900100 ' "$T/st/ps" 2>/dev/null || printf '%s\n' '900100 900050 bash' '900050 1 claude' '900200 900150 bash' '900150 900060 claude' '900060 1 claude' \
+    '900300 900250 bash' '900250 1 claude' '900350 900340 bash' '900340 1 claude' '900400 900390 bash' '900390 1 2.1.336' '900600 900590 bash' '900590 1 claude' >> "$T/st/ps"
+  mkdir -p "$T/proc/900050" "$T/proc/900150" "$T/proc/900060" "$T/proc/900250" "$T/proc/900340" "$T/proc/900390"
+  printf 'claude\0--resume\0x\0--model\0print-p\0' > "$T/proc/900050/cmdline"; cp "$T/proc/900050/cmdline" "$T/proc/900060/cmdline"; printf 'claude\0' > "$T/proc/900150/cmdline"
+  printf 'claude\0--model\0m\0-p\0say ok\0' > "$T/proc/900250/cmdline"; printf 'claude\0--print\0say ok\0' > "$T/proc/900340/cmdline"; printf 'claude\0' > "$T/proc/900390/cmdline"
+}
+hook() {  # hook <display answer> <stdin> [cwd]   (in tmux pane %7; HOOK_SELF picks the process it runs as, default interactive; HOOK_ENTRY the entrypoint variable)
+  printf '%s' "$1" > "$T/st/display"; proctable
+  ( cd "${3:-$T/work/a}" && printf '%s' "$2" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF="${HOOK_SELF:-900100}" DREAMTEAM_LANE_PROC_ROOT="$T/proc" ${HOOK_ENTRY:+CLAUDE_CODE_ENTRYPOINT="$HOOK_ENTRY"} bash "$REG" record --hook > "$T/out" 2> "$T/err" ); echo $? > "$T/rc"
 }
 J="{\"session_id\":\"$SID5\",\"model\":\"opus-x\",\"cwd\":\"/elsewhere\",\"source\":\"resume\"}"     # SID5 was made in work/a; the payload's cwd is NOT what is recorded
 fresh; reg record money --cwd "$T/work/b" --sid "$SID1"       # seeded: SID1 in work/b. The hook runs in a THIRD place ($T/work); SID5 was made in work/a
@@ -160,6 +179,38 @@ hook money:1.2 "$(J8 "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" s
 grep -qx "cwd=$T/work/b" "$T/out" && grep -qx "sid=$SID8" "$T/out" && [ ! -s "$T/hook.log" ] && ok "a NEW session (no transcript yet, source startup, the payload's path is the key of the payload's cwd): recorded with that directory and its session id" || bad "new session: $(cat "$T/out")"
 before=$(cat "$T/lanes/money.lane"); : > "$T/hook.log"; cp "$T/projects/$(proj "$T/work/a")/$SID5.jsonl" "$T/projects/-elsewhere/$SID5.jsonl"; hook money:1.2 "$J"
 one "session 55555555: 2 transcripts carry its id: the record is left as it was$" && ok "two transcripts with one session id: no guess, nothing written, said" || bad "two transcripts: $(cat "$T/hook.log")"
+#    Flow row 84bc46d3 (found 2026-12-05 on two of nine lanes): only the lane's OWN interactive session refreshes its
+#    record. A headless run started from the lane's pane, and a session in another pane, wrote theirs.
+for d in lanes st projects work; do cp -a "$T/$d" "$T/keep.$d"; done; keepbefore=${before:-}; cp "$T/hook.log" "$T/keep.hook.log" 2>/dev/null || : > "$T/keep.hook.log"   # this block makes its own worlds
+JH() { printf '{"session_id":"%s","model":"probe-m","cwd":"%s","source":"resume"}' "$SID6" "$T/work/b"; }      # SID6: ONE transcript, made in work/b
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0 --model lane-model; before=$(cat "$T/lanes/money.lane"); : > "$T/hook.log"
+n=0; for c in "900200:child" "900300:headless" "900350:headless" "900400:headless" "900500:unknown" "900600:unknown"; do
+  : > "$T/hook.log"; HOOK_SELF=${c%%:*} hook money:0.0 "$(JH)"
+  one " hook money: session 66666666: not the lane's own interactive session (${c#*:}): the record is left as it was$" && n=$((n + 1)) || echo "  (${c}: $(cat "$T/hook.log"))"
+done
+[ "$n" = 6 ] && ok "the hook fired by something that is not the lane's own interactive session writes nothing and says which, one line each: a run an interactive session started (a Claude above a Claude), a headless run by -p, by --print and by a version number as its comm, no Claude above the hook, a command line that cannot be read" || bad "who fired the hook: $n of 6"
+: > "$T/hook.log"; HOOK_ENTRY=sdk-cli hook money:0.0 "$(JH)"
+one "not the lane's own interactive session (headless)" && ok "the entrypoint variable says sdk-cli (what a real headless run on 2.1.337 carries): nothing written, said" || bad "entrypoint: $(cat "$T/hook.log")"
+: > "$T/hook.log"; mv "$T/bin/ps" "$T/bin/ps.real"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/ps"; chmod +x "$T/bin/ps"; hook money:0.0 "$(JH)"; mv "$T/bin/ps.real" "$T/bin/ps"
+one "not the lane's own interactive session (unknown)" && ok "a process table that cannot be read: nothing written, said" || bad "ps fails: $(cat "$T/hook.log")"
+: > "$T/hook.log"; HOOK_ENTRY=cli hook money:0.0 "$(JH)"; reg get money
+grep -qx "sid=$SID6" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" && [ ! -s "$T/hook.log" ] && ok "control: the SAME payload from the interactive session of that pane is written (an argument that merely contains -p, like a model name, is no -p)" || bad "interactive control: $(cat "$T/out") $(cat "$T/hook.log")"
+#    another pane of the lane's tmux session
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; before=$(cat "$T/lanes/money.lane"); : > "$T/hook.log"
+mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 7100 claude\n' >> "$T/st/ps"
+hook money:1.1 "$(JH)"
+one " hook money: session 66666666 runs in money:1.1, and the recorded pane money:0.0 still holds the lane's interactive session: the record is left as it was$" \
+  && ok "an interactive session in ANOTHER pane of the lane's tmux session, while the recorded pane still holds the lane: nothing written, one log line naming both panes" || bad "other pane: $(cat "$T/hook.log") / $(cat "$T/lanes/money.lane")"
+grep -q "display -p -t =money:0.0 #{pane_pid}" "$T/st/log" && ok "the recorded pane is asked of the session by its EXACT name (=money:0.0)" || bad "pane_live target: $(grep display "$T/st/log" | tail -2)"
+: > "$T/st/ps"; proctable; printf '7600 7100 bash\n7700 7600 2.1.336\n' >> "$T/st/ps"; : > "$T/hook.log"; hook money:1.1 "$(JH)"; reg get money
+grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane now holds only a shell and a headless run: the lane has moved, the new pane and session are taken" || bad "moved (no interactive left): $(cat "$T/out") $(cat "$T/hook.log")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; : > "$T/hook.log"
+hook money:1.1 "$(JH)"; reg get money
+grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane is gone: the new pane and session are taken" || bad "moved (pane gone): $(cat "$T/out") $(cat "$T/hook.log")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 7100 claude\n' >> "$T/st/ps"; : > "$T/hook.log"
+hook money:0.0 "$(JH)"; reg get money
+grep -qx "sid=$SID6" "$T/out" && [ ! -s "$T/hook.log" ] && ok "the lane's own pane, its interactive session restarted or resumed there: refreshed as before" || bad "own pane: $(cat "$T/out") $(cat "$T/hook.log")"
+for d in lanes st projects work; do rm -rf "${T:?}/$d"; mv "$T/keep.$d" "$T/$d"; done; before=$keepbefore; cp "$T/keep.hook.log" "$T/hook.log"     # the world as it was before this block
 rm -f "$T/projects/-elsewhere/$SID5.jsonl"; printf '{"type":"mode"}\n' > "$T/projects/$(proj "$T/work/b")/$SID6.jsonl"; : > "$T/hook.log"
 J6="{\"session_id\":\"$SID6\",\"source\":\"resume\"}"; K6="$T/projects/$(proj "$T/work/b")/$SID6.jsonl"; n=0
 hook money:1.2 "$J6"; one "names no starting directory: the record is left as it was$" && n=$((n + 1))                                   # a transcript without a cwd
@@ -422,7 +473,7 @@ lau money --cwd "$T/work/a" --sid "$SID1"; [ "$?" = 1 ] && grep -q "a tmux sessi
 fresh; printf 'fresh1:0.0' > "$T/st/display"; lau fresh1 --cwd "$T/work/b"; rc=$?
 [ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; claude --permission-mode bypassPermissions'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
   && ok "lane-launch without --sid starts a NEW session (no --resume), types nothing without --brief, and records the lane without a session id" || bad "new session: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session') $(cat "$T/out")"
-( cd "$T/work/b" && printf '{"session_id":"%s","model":"opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 bash "$REG" record --hook ); reg get fresh1
+proctable; ( cd "$T/work/b" && printf '{"session_id":"%s","model":"opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT="$T/proc" bash "$REG" record --hook ); reg get fresh1
 grep -qx "sid=$SID8" "$T/out" && ok "the new lane's own SessionStart hook then writes its session id into that record: a lane started this way can be brought back" || bad "hook after launch: $(cat "$T/out")"
 #    refused, nothing started, nothing recorded
 fresh; n=0; printf 'x:0.0' > "$T/st/display"
@@ -447,8 +498,8 @@ rm -rf "$T/open"
   && ok "the launch and the brief exist once, in the lib both scripts source; the skill tells the lead to start lanes with lane-launch.sh" || bad "shared lib / skill text"
 
 #    round 3 (3): registered BEFORE it is started, so a hook that fires at once finds its record
-fresh; printf 'early:0.0' > "$T/st/display"
-printf 'cd "%s" && printf %s | env -u LANE_REGISTRY_INNER TMUX=x TMUX_PANE=%%7 bash "%s" record --hook\n' "$T/work/b" "'{\"session_id\":\"$SID8\",\"model\":\"opus-x\",\"source\":\"startup\",\"cwd\":\"$T/work/b\",\"transcript_path\":\"$T/projects/$(proj "$T/work/b")/$SID8.jsonl\"}'" "$REG" > "$T/st/on-new"
+fresh; proctable; printf 'early:0.0' > "$T/st/display"
+printf 'cd "%s" && printf %s | env -u LANE_REGISTRY_INNER TMUX=x TMUX_PANE=%%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT=%s bash "%s" record --hook\n' "$T/work/b" "'{\"session_id\":\"$SID8\",\"model\":\"opus-x\",\"source\":\"startup\",\"cwd\":\"$T/work/b\",\"transcript_path\":\"$T/projects/$(proj "$T/work/b")/$SID8.jsonl\"}'" "$T/proc" "$REG" > "$T/st/on-new"
 lau early --cwd "$T/work/b" --model first-model; rc=$?; reg get early
 [ "$rc" = 0 ] && grep -qx "sid=$SID8" "$T/out" && grep -qx "pane=early:0.0" "$T/out" && grep -qx "model=opus-x" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" \
   && ok "the new lane's SessionStart hook fires DURING the launch (before lane-launch's next line): its session id is in the record afterwards, with the pane the launch added" || bad "hook during launch: rc=$rc $(cat "$T/out")"

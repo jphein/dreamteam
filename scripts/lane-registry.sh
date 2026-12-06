@@ -198,6 +198,54 @@ alive() {
             for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c in root) { found = 1; break } c = par[c] } }
           exit found ? 0 : 1 }'
 }
+# Which Claude Code process is this hook running under, and is it the kind that IS a lane? The NEAREST Claude Code
+# process above the hook in the process table decides:
+#   interactive  a session a person or the lead types into: comm `claude`, started without -p/--print, with no
+#                other Claude Code process above it, and CLAUDE_CODE_ENTRYPOINT (when set) is `cli`
+#   headless     a `claude -p` run: its command line holds -p or --print, or the entrypoint variable says something
+#                other than `cli` (measured 2026-12-05 on 2.1.337: `sdk-cli`), or its comm is a version number
+#                (how some installs show it). On 2.1.337 a headless run's comm is `claude` like any other, and
+#                Claude Code's own sessions/<pid>.json calls it "interactive": neither can tell them apart.
+#   child        another Claude Code process stands above it: a run one session started, never the lane itself
+#   unknown      no Claude Code process above this hook, or the table or the command line cannot be read
+# Found 2026-12-05 on two of nine lanes, and reproduced: a headless run started from a lane's own pane (a probe, a
+# tool's `claude -p`) inherits the pane, fires SessionStart, and the hook wrote ITS session id and directory into
+# the lane's record; a second Claude in another pane of the lane's tmux session did the same with its pane. A
+# relaunch at boot would then resume the wrong session, or none. (DREAMTEAM_LANE_HOOK_SELF and
+# DREAMTEAM_LANE_PROC_ROOT are the tests' seams for "this process" and /proc; they prove nothing to anyone: any
+# process of the user can write a record without them.)
+session_kind() {
+  local chain p c a f
+  chain=$(ps -e -o pid=,ppid=,comm= 2>/dev/null | SELF="${DREAMTEAM_LANE_HOOK_SELF:-$$}" awk '
+    { par[$1] = $2; comm[$1] = $3 }
+    END { c = ENVIRON["SELF"]
+          for (d = 0; d < 64 && c != "" && c != 0; d++) {
+            if (comm[c] == "claude" || comm[c] ~ /^[0-9]+\.[0-9]+(\.[0-9]+)*$/) printf "%s:%s ", c, comm[c]
+            c = par[c] } }') || { echo unknown; return; }
+  # shellcheck disable=SC2086
+  set -- $chain
+  [ "$#" -ge 1 ] || { echo unknown; return; }
+  p=${1%%:*}; c=${1#*:}
+  [ "$c" = claude ] || { echo headless; return; }
+  [ "$#" -eq 1 ] || { echo child; return; }
+  [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = cli ] || { echo headless; return; }
+  f="${DREAMTEAM_LANE_PROC_ROOT:-/proc}/$p/cmdline"
+  [ -r "$f" ] || { echo unknown; return; }
+  while IFS= read -r -d '' a; do case "$a" in -p|--print) echo headless; return ;; esac; done < "$f"
+  echo interactive
+}
+# pane_live <session:window.pane>: that pane exists (the session by its EXACT name) and an interactive Claude Code
+# runs under it
+pane_live() {
+  local pp
+  pp=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "=$1" '#{pane_pid}' 2>/dev/null) || return 1
+  [[ "$pp" =~ ^[0-9]+$ ]] || return 1
+  ps -e -o pid=,ppid=,comm= 2>/dev/null | ROOT_PID="$pp" awk '
+    { pid[NR] = $1; par[$1] = $2; comm[$1] = $3 }
+    END { for (i = 1; i <= NR; i++) { c = pid[i]; if (comm[c] != "claude") continue
+            for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c == ENVIRON["ROOT_PID"]) { found = 1; break } c = par[c] } }
+          exit found ? 0 : 1 }'
+}
 listed() {         # listed <name>: the host's config names it in .laneRegistry.lanes
   local py="$ROOT/scripts/lib/config_merge.py"
   [ -f "$py" ] || return 1
@@ -244,7 +292,17 @@ except Exception:
         [ "$R_host" = "$HOST" ] || exit 0                      # another host's lane of the same name: not ours to touch
       else
         listed "$name" || exit 0                               # nobody registered this session: nothing is written
-        R_name=$name; R_host=$HOST; R_parked=no; R_model=""
+        R_name=$name; R_host=$HOST; R_parked=no; R_model=""; R_pane=""
+      fi
+      # Only the lane's OWN interactive session refreshes its record (see session_kind):
+      #   - a headless run, a run another session started, or a hook with no Claude Code process above it, never does;
+      #   - a session in ANOTHER pane of the lane's tmux session does not, while the recorded pane still holds an
+      #     interactive session. When that pane is gone, or holds no interactive session any more, the lane has
+      #     moved or was restarted elsewhere, and the new pane is taken.
+      kind=$(session_kind) || kind=unknown
+      [ "$kind" = interactive ] || { hooklog "$name" "session ${sid%%-*}: not the lane's own interactive session (${kind:-unknown}): the record is left as it was"; exit 0; }
+      if [ -n "$R_pane" ] && [ "$R_pane" != "$pane" ] && pane_live "$R_pane"; then
+        hooklog "$name" "session ${sid%%-*} runs in $pane, and the recorded pane $R_pane still holds the lane's interactive session: the record is left as it was"; exit 0
       fi
       # The directory is the one THIS session's transcript is keyed on, read from the transcript: the record must
       # hold a (directory, session id) pair the relaunch can resume. Never this process's own directory (a session
