@@ -44,6 +44,7 @@
 #      need): empty, a faint suggestion or the queued hint = taken; our text still typed after the whole poll =
 #      one more Enter and one more poll (POKE_SUBMIT_RETRIES); then "typed, NOT submitted" (exit 4). A box that
 #      went away during the poll is "no box, submission unknown" (exit 5): unknown is never reported as taken.
+# A LANE THAT IS NO TEAMMATE, ON THIS HOST: the one pane of the tmux session of its exact name (all windows).
 # A LANE ON ANOTHER HOST: when no local pane is found, the mail bridge's presence answer (`raven presence`) names
 # the lane's host; the same protocol then runs tmux THERE over ssh, against the one pane of the tmux session that
 # carries the lane's exact name. The box is read here, from the capture ssh brings back.
@@ -98,6 +99,19 @@ if [ -z "$pane" ] && [ ! -f "$PANE_PEEK" ]; then
   pr_sweep_panes
   if hit="$(pr_resolve_footer "$agent")"; then
     socket="${hit%%$'\t'*}"; pane="${hit##*$'\t'}"
+  fi
+fi
+# ── a lane on THIS host that is no teammate: the tmux session of its exact name ─────────────────────────────
+# A lane the lead started (scripts/lane-launch.sh) is a tmux session named after the lane; it is in no team roster
+# and may have no presence row (found 2026-12-05: a lane signing its mail through the host's own mailbox had none,
+# and poke answered "no live pane" from the host it runs on). The rule is the remote one: the ONE pane of the
+# session of that exact name, counted over all its windows, on the default tmux server. Several panes are a
+# refusal; no such session goes on to the presence answer.
+if [ -z "$pane" ] && [[ "$agent" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+  mapfile -t lp < <(tmux list-panes -s -t "=$agent:" -F '#{pane_id}' 2>/dev/null)
+  if [ "${#lp[@]}" = 1 ] && [[ "${lp[0]}" =~ ^%[0-9]+$ ]]; then socket=""; pane="${lp[0]}"
+  elif [ "${#lp[@]}" -gt 1 ]; then
+    echo "poke: the tmux session '${agent}' on this host has ${#lp[@]} panes in all its windows (exactly one is needed): not typed" >&2; exit 3
   fi
 fi
 # ── a lane on ANOTHER host: the bridge's presence answer names the host; tmux runs there over ssh ──────────
