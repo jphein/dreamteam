@@ -1059,7 +1059,8 @@ on another team's agents defeats the per-team scope. Pin `--team` on every read 
   pane, resolves it by `@handle` footer), never a raw `send-keys … Enter`: text and Enter in one
   tmux command are a paste to Claude Code, Enter a newline, and the line stays typed and unsent
   (issue 339: six such lines in one day). `poke.sh` is the ONE typing path, for a lane on another
-  host too (the bridge's presence names the host; tmux runs there over ssh): it reads the box
+  host too (the bridge's presence names the host; tmux runs there over ssh) and for a lane on this
+  host that is only a tmux session of its name (one pane): it reads the box
   first, types the text alone, waits 2 s, sends Enter as its own command, and polls the box for
   8 s. Exit 0 taken · 4 typed, NOT submitted · 5 no input box (nothing typed, or unknown after
   Enter) · 3 no pane. A non-zero exit is never "delivered". Pane indexes drift as teammates

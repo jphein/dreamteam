@@ -40,7 +40,9 @@ while [ $# -gt 0 ]; do
 done
 last() { tail -n 1 "$S/keys.log" 2>/dev/null; }
 case "$sub" in
-  list-panes) cat "$S/panes" 2>/dev/null; [ "$whole" = 1 ] && cat "$S/panes.otherwindows" 2>/dev/null ;;   # without -s: the current window only
+  list-panes)                                    # the far host's sessions and THIS host's are two tables
+    f=panes; [ -n "${PPT_VIA:-}" ] || f=panes.local
+    cat "$S/$f" 2>/dev/null; [ "$whole" = 1 ] && cat "$S/$f.otherwindows" 2>/dev/null ;;   # without -s: the current window only
   send-keys)
     if [ "$(cat "$S/hasbox" 2>/dev/null)" = no ]; then                  # keys sent at a screen with no box: logged, and lost
       [ "$haslit" = 1 ] && echo "LIT $t" >> "$S/keys.log"; [ "$enter" = 1 ] && echo "ENTER $t" >> "$S/keys.log"; [ "$cu" = 1 ] && echo "CU $t" >> "$S/keys.log"
@@ -179,7 +181,7 @@ far
 out=$(run lane-far "$MSG" 2>&1); rc=$?
 [ "$rc" = 0 ] && [[ "$out" == "poked @lane-far -> hostb:%7: $MSG" ]] && ok "a lane on another host: taken, and the line names host and pane" || bad "remote: rc=$rc $out"
 [[ "$(keys)" == "LIT %7 SLEEP 2 ENTER %7 SLEEP 0.5 " ]] && ok "the same protocol there: the text, 2 s, Enter, the read-back, all to the pane the host named" || bad "remote order: $(keys)"
-[ "$(grep -c . "$S/calls.log")" = "$(grep -c '^TMUX via hostb: ' "$S/calls.log")" ] && [ "$(grep -vc '^SSH hostb$' "$S/ssh.log")" = 0 ] && ok "every tmux call ran on that host through ssh, none here" || bad "calls: $(cat "$S/calls.log")"
+[ "$(grep -vc '^TMUX via hostb: ' "$S/calls.log")" = 1 ] && [ "$(sed -n 1p "$S/calls.log")" = 'TMUX: list-panes -s -t =lane-far: -F #{pane_id}' ] && [ "$(grep -vc '^SSH hostb$' "$S/ssh.log")" = 0 ] && ok "this host's tmux is asked ONCE (is there a session of that name here? no), then every tmux call runs on that host through ssh" || bad "calls: $(cat "$S/calls.log")"
 grep -q '^TMUX via hostb: list-panes -s -t =lane-far: ' "$S/calls.log" && ok "the pane is asked of the WHOLE tmux session (-s) of the lane's EXACT name (=name: with its colon)" || bad "list-panes: $(grep list-panes "$S/calls.log")"
 far; EVIL='it'"'"'s "quoted"; touch '"$S"'/INJECTED $(touch '"$S"'/INJECTED2) `id` | & * ~ \ end'
 out=$(run lane-far "$EVIL" 2>&1); rc=$?
@@ -233,6 +235,32 @@ out=$(run --dry-run lane-far "$MSG" 2>&1); rc=$?
 far; echo no > "$S/hasbox"
 out=$(run lane-far "$MSG" 2>&1); rc=$?
 [ "$rc" = 5 ] && [ "$(n LIT)" = 0 ] && ok "no input box on the remote pane: exit 5, nothing typed" || bad "remote no box: rc=$rc"
+
+# ── 9b. a lane on THIS host that is no teammate: the tmux session of its exact name ────────────────────────
+here() { reset; echo notfound > "$S/peekmode"; printf '%s\n' "$PRES" > "$S/presence"; printf '%%11\n' > "$S/panes.local"; }
+here
+out=$(run lane-here "$MSG" 2>&1); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "poked @lane-here -> %11: $MSG" ]] && [[ "$(keys)" == "LIT %11 SLEEP 2 ENTER %11 SLEEP 0.5 " ]] && ok "a lane with no roster entry and no presence row, in a tmux session of its name on THIS host: found, the same protocol, to that pane" || bad "local session: rc=$rc $out $(keys)"
+[ ! -s "$S/ssh.log" ] && ! grep -q ' via ' "$S/calls.log" && ok "nothing went over ssh for it" || bad "ssh used: $(cat "$S/ssh.log")"
+grep -q '^TMUX: list-panes -s -t =lane-here: ' "$S/calls.log" && ok "the local session is asked whole (-s) and by its EXACT name (=name: with its colon)" || bad "local list-panes: $(grep list-panes "$S/calls.log")"
+here; printf '%%12\n' > "$S/panes.local.otherwindows"
+out=$(run lane-here "$MSG" 2>&1); rc=$?
+[ "$rc" = 3 ] && [ "$(n LIT)" = 0 ] && grep -q "2 panes in all its windows" <<<"$out" && [ ! -s "$S/ssh.log" ] && ok "two panes in that local session (one in another window): exit 3, nothing typed, no ssh" || bad "local two panes: rc=$rc $out"
+here; printf 'not-a-pane\n' > "$S/panes.local"
+out=$(run lane-here "$MSG" 2>&1); rc=$?
+[ "$rc" = 3 ] && [ "$(n LIT)" = 0 ] && ok "an answer that is not a pane id is no session: exit 3, nothing typed" || bad "local bad id: rc=$rc $out"
+here; printf '%%7\n' > "$S/panes"
+out=$(run lane-far "$MSG" 2>&1); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "poked @lane-far -> %11: $MSG" ]] && [ ! -s "$S/ssh.log" ] && ok "a session of the lane's name on THIS host wins over a presence row that names another host (no ssh)" || bad "local over presence: rc=$rc $out ssh=$(cat "$S/ssh.log")"
+here; : > "$S/panes.local"; printf '%%7\n' > "$S/panes"
+out=$(run lane-far "$MSG" 2>&1); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "poked @lane-far -> hostb:%7: $MSG" ]] && ok "no such session here: the presence answer is asked next, as before" || bad "fall through: rc=$rc $out"
+here; echo found > "$S/peekmode"
+out=$(run lane-here "$MSG" 2>&1); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "poked @lane-here -> sess:9.9: $MSG" ]] && ! grep -q 'list-panes' "$S/calls.log" && ok "a teammate's pane found by the roster wins: tmux is not asked for a session" || bad "roster first: rc=$rc $out"
+here
+out=$(run --dry-run lane-here "$MSG" 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q '%11' <<<"$out" && [ "$(n LIT)" = 0 ] && ok "--dry-run names the local session's pane and types nothing" || bad "local dry-run: rc=$rc $out"
 
 # ── 10. the shipped numbers ────────────────────────────────────────────────────────────────────────────────
 grep -q '^PAUSE="${POKE_PAUSE:-2}"' "$POKE" && grep -q '^STEP="${POKE_STEP:-0.5}"' "$POKE" && grep -q '^POLLS="${POKE_READBACK_POLLS:-16}"' "$POKE" \
