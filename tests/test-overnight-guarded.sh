@@ -548,7 +548,7 @@ reset; mkqueue jphein/realmwatch:2; mkdir -p "$TMP/failbin"; printf '#!/bin/bash
 DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/state" DREAMTEAM_CONFIG="$TMP/config.json" CLAUDE_PLUGIN_ROOT="$ROOT" DREAMTEAM_WT_BASE="$TMP/wt" \
   DREAMTEAM_CLAUDE_BIN="$BIN/claude-rec" DREAMTEAM_PLAN_DATA="$TMP/plan-data" DREAMTEAM_DEADLINE_EPOCH=$(( $(date +%s) + 6*3600 )) DREAMTEAM_PREV_LIVE=0 \
   FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" GH_LOG="$TMP/gh.log" PATH="$TMP/failbin:$BIN:$PATH" bash "$G" >/dev/null 2>&1
-{ [ ! -e "$TMP/state/overnight-night" ] && [ "$(gj .decision)" = "no-start" ] && gj .reason | grep -q 'launch failed' && grep -q '^LAUNCH FAILED' "$TMP/state/overnight-pending.md"; } \
+{ [ ! -e "$TMP/state/overnight-night" ] && [ "$(gj .decision)" = "no-start" ] && gj .reason | grep -q 'launch failed' && grep -q '^LAUNCH FAILED' "$TMP/state/overnight-pending.md" && grep -q '^STARTED' "$TMP/state/overnight-pending.md" && ! grep -q '^NO-START' "$TMP/state/overnight-pending.md"; } \
   && pass "a failed launch is recorded and does NOT mark the night (a retry can still start)" || fail "failed launch: marker=$([ -e "$TMP/state/overnight-night" ] && echo yes || echo no) $(gj .reason)"
 
 echo "── 07:03 morning briefing reports the night ─────────────────────"
@@ -582,7 +582,7 @@ b=$(brief); echo "$b" | grep -q 'Nightly sweep\*\*: no-start: 7-day pool' && ! e
 # the other direction: a record's own run still gets its FINISHED, and another run's line is not taken for it
 reset; mkqueue jphein/realmwatch:2
 FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g >/dev/null; RID=$(gj .run_id)
-printf 'FINISHED nightly-20200101-233000 at 2020-01-02 02:19 PST: 1 of 1 repo(s) swept.\n' >> "$P"
+{ printf 'FINISHED nightly-20200101-233000 at 2020-01-02 02:19 PST: 1 of 1 repo(s) swept.\n'; cat "$P"; } > "$P.new" && mv "$P.new" "$P"   # the OTHER run's line comes first
 b=$(brief); echo "$b" | grep -q "FINISHED $RID at" && ! echo "$b" | grep -q 'FINISHED nightly-2020' \
   && pass "briefing: a started run shows its own FINISHED, not another run's" || fail "own/other FINISHED: $b"
 # a pending file that cannot be written costs the record nothing
