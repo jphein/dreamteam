@@ -135,7 +135,10 @@ if [ -f "$GREC" ]; then
     NIGHTLY=$(jq -r 'if .decision=="started" then "started \(.run_id): \(.issues) dream issue(s) in \((.repos // []) | map(split("/")[1]) | join(", "))"
                      elif .decision=="no-work" then "nothing queued (no open dream issues)"
                      else "\(.decision): \(.reason)" end' "$GREC" 2>/dev/null || true)
-    FIN=$(grep -m1 '^FINISHED' "$STATE/overnight-pending.md" 2>/dev/null || true)
+    # only the FINISHED line of THIS record's run: a record with no run id (no-start, no-work) has none, and an older
+    # night's FINISHED must never be shown as last night's (Flow row 22388c03: 11-24's line sat beside seven no-start nights)
+    GRID=$(jq -r '.run_id // empty' "$GREC" 2>/dev/null || true); FIN=""
+    [ -n "$GRID" ] && FIN=$(grep -m1 -F -- "FINISHED $GRID " "$STATE/overnight-pending.md" 2>/dev/null || true)
     [ -n "$FIN" ] && NIGHTLY="$NIGHTLY; ${FIN%%:*}"
     # one clause per repo from the guard record's .runs lines
     PER=$(jq -r '[(.runs // [])[] | (.repo | split("/")[1]) + " " + .status

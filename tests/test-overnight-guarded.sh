@@ -240,8 +240,8 @@ jq -e '.quota_guard.skipped == 2 and (.quota_guard.reason|length>0)' "$TMP/plan-
 echo "── (b) work gate ────────────────────────────────────────────────"
 reset; mkqueue jphein/starcharts:0
 FAKE_QUOTA="$Q_OK" run_g >"$TMP/out"; rc=$?
-{ [ "$rc" -eq 0 ] && [ ! -s "$TMP/out" ] && [ "$(gj .decision)" = "no-work" ] && [ ! -f "$TMP/state/overnight-pending.md" ] && [ ! -s "$TMP/claude.log" ]; } \
-  && pass "no dream issues → silent exit 0, decision no-work, no pending, no coordinator" || fail "no-work path (rc=$rc decision=$(gj .decision) out=$(cat "$TMP/out"))"
+{ [ "$rc" -eq 0 ] && [ ! -s "$TMP/out" ] && [ "$(gj .decision)" = "no-work" ] && grep -q "^NO-WORK .*no open dream-labelled issue" "$TMP/state/overnight-pending.md" && ! grep -q "^STARTED" "$TMP/state/overnight-pending.md" && [ ! -s "$TMP/claude.log" ]; } \
+  && pass "no dream issues → silent exit 0, decision no-work, a NO-WORK line in pending (no STARTED), no coordinator" || fail "no-work path (rc=$rc decision=$(gj .decision) out=$(cat "$TMP/out"))"
 reset; mkqueue jphein/starcharts:2   # queue says 2, live REST says 0 (closed since)
 FAKE_GH_starcharts='[]' FAKE_QUOTA="$Q_OK" run_g >/dev/null
 [ "$(gj .decision)" = "no-work" ] && pass "queue stale (live REST shows none open) → no-work" || fail "stale queue started ($(gj .decision))"
@@ -563,6 +563,34 @@ reset; mkqueue jphein/realmwatch:2
 FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW5" run_g >/dev/null
 b=$(brief); echo "$b" | grep -q 'Nightly sweep\*\*: no-start: 5-hour pool at 0.69' \
   && pass "briefing: a held night says why" || fail "briefing on hold: $b"
+
+echo "── a night that does not start leaves its reason where the briefing reads (Flow row 22388c03) ──"
+reset; mkqueue jphein/realmwatch:2
+printf '# Overnight guarded sweep — 2020-01-01\n\nSTARTED nightly-20200101-233000 at 2020-01-01 23:30 PST — 1 issue(s):\n\nFINISHED nightly-20200101-233000 at 2020-01-02 02:19 PST: 1 of 1 repo(s) swept.\n' > "$TMP/state/overnight-pending.md"
+FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW7" run_g >/dev/null
+P="$TMP/state/overnight-pending.md"
+{ grep -q '^NO-START [0-9-]* [0-9:]* [A-Z]*: 7-day pool' "$P" && grep -q '(2 issue(s) held back)' "$P"; } \
+  && pass "a held night: pending.md says NO-START with the reason and the held-back count" || fail "no NO-START line: $(cat "$P")"
+{ ! grep -q '^FINISHED\|^STARTED' "$P"; } && pass "the held night replaces an older night's STARTED/FINISHED lines" || fail "an old night's lines survive: $(cat "$P")"
+ls "$TMP/state" | grep -q '^\.overnight-pending\.md\.' && fail "a temp file is left" || pass "no temp file is left beside pending.md"
+b=$(brief); echo "$b" | grep -q 'Nightly sweep\*\*: no-start: 7-day pool' && ! echo "$b" | grep -q 'FINISHED' \
+  && pass "briefing: a held night shows its reason and no FINISHED" || fail "briefing on a held night: $b"
+# the briefing must not show an older night's FINISHED even when the file still holds it (a record with no run id has none)
+printf 'FINISHED nightly-20200101-233000 at 2020-01-02 02:19 PST: 1 of 1 repo(s) swept.\n' > "$P"
+b=$(brief); echo "$b" | grep -q 'Nightly sweep\*\*: no-start: 7-day pool' && ! echo "$b" | grep -q 'FINISHED' \
+  && pass "briefing: another night's FINISHED line is never attached to a no-start record" || fail "stale FINISHED shown: $b"
+# the other direction: a record's own run still gets its FINISHED, and another run's line is not taken for it
+reset; mkqueue jphein/realmwatch:2
+FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g >/dev/null; RID=$(gj .run_id)
+printf 'FINISHED nightly-20200101-233000 at 2020-01-02 02:19 PST: 1 of 1 repo(s) swept.\n' >> "$P"
+b=$(brief); echo "$b" | grep -q "FINISHED $RID at" && ! echo "$b" | grep -q 'FINISHED nightly-2020' \
+  && pass "briefing: a started run shows its own FINISHED, not another run's" || fail "own/other FINISHED: $b"
+# a pending file that cannot be written costs the record nothing
+reset; mkqueue jphein/realmwatch:2; mkdir "$TMP/state/overnight-pending.md"
+FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW7" run_g >/dev/null
+{ [ "$(gj .decision)" = "no-start" ] && grep -q 'could not write the pending note' "$TMP/state/dreamteam.log"; } \
+  && pass "a pending file that cannot be replaced: the guard record is still written, one log line says so" || fail "unwritable pending: $(gj .decision) $(tail -2 "$TMP/state/dreamteam.log")"
+rmdir "$TMP/state/overnight-pending.md" 2>/dev/null || true
 
 echo "── per-repo records in the guard JSON (Sen's note 2) ────────────"
 reset; mkqueue jphein/realmwatch:2 techempower-org/starcharts:2 jphein/unknownrepo:2
