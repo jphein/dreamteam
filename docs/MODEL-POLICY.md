@@ -24,7 +24,7 @@ cost on the other lanes: haiku, sonnet, opus, fable". Supersedes "Opus at max ef
 | techempower | familiar | admin docs, forms, drafts, site | Sonnet 5.5 | templated writing, reviewed by the lane's gates |
 | luna-deadlines | familiar | deadlines, cards, filings | Sonnet 5.5 | tracking and drafting |
 | nebula-management | serialhub | research, docs, audits | Sonnet 5.5 | reading and synthesis; a hard multi-source row may name Fable on the row |
-| Squire (web agent) | katana | browser driving in JP's Brave | Sonnet 5.5 | page judgment needed; Haiku misreads forms |
+| Squire (web agent) | katana | browser driving in JP's Brave | Opus 5.5 | JP 2026-12-08 09:4x "squire should be opus": his-hands pages, no misreads; Sonnet tried 12-08 09:35–09:4x |
 | plan-62 | familiar | plan site code, CHECKs, UI | Opus 5.5 | code JP sees daily; the visual gate |
 | realmwatch | familiar | infra, deploys, fleet checks | Opus 5.5 | deployed infrastructure |
 | ubox0 | familiar | host/infra | Opus 5.5 | deployed infrastructure |
