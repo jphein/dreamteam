@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: CHECK claude-md-size daily at 06:10
+[Timer]
+OnCalendar=*-*-* 06:10:00
+Persistent=true
+[Install]
+WantedBy=timers.target
