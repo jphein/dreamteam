@@ -545,6 +545,8 @@ grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$ou
 { [ "$(stat -c %i "$T/state/lead.session")" = "$ino" ] && [ ! -s "$T/mail.log" ]; } && ok "a record that already matches is not rewritten and nobody is told" || bad "matching record touched: ino $ino -> $(stat -c %i "$T/state/lead.session"), mail $(cat "$T/mail.log")"
 mkdir -p "$T/resumed"; RCWD=$(cd "$T/resumed" && pwd -P); sfile "$K" interactive "$LIVE" "$RCWD"; out=$(wd)
 grep -qx "cwd=$RCWD" "$T/state/lead.session" && ok "a changed working directory alone is enough to rewrite" || bad "cwd drift: $(cat "$T/state/lead.session")"
+sess_file lwtest:1.1 "$RCWD"; sed -i "s/^session=.*/session=$LIVE/" "$T/state/lead.session"; out=$(wd)
+grep -qx "pane=lwtest:0.0" "$T/state/lead.session" && ok "a record that is right except for the PANE is rewritten (the original fault: spire:1.1 for spire:0.0)" || bad "pane-only drift: $(cat "$T/state/lead.session")"
 printf 'garbage\n' > "$T/state/lead.session"; out=$(wd)
 grep -qx "session=$LIVE" "$T/state/lead.session" && ok "an unreadable record is repaired from the live lead" || bad "invalid record: $(cat "$T/state/lead.session")"
 # the instrument must be able to say NO: each of these leaves the record exactly as it was
