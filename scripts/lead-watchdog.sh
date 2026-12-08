@@ -108,8 +108,61 @@ gate() {
 }
 stop_alive() { line warn "$alive: nothing made, nothing typed${1:+ ($1)}"; tell "$alive; not relaunching"; exit 0; }
 
+# RECONCILE (Flow row 0adf5ec4, 2026-12-08): the record is written by a hook at a session's start, and a hook can miss or
+# be fooled (the record said spire:1.1 for three days while the lead ran in spire:0.0, so the watchdog guarded a worker's
+# pane). Each tick, before the record is read for anything else, the lead's own pane is looked at: when it holds an
+# interactive Claude whose own sessions file names a session id and a directory, and the record does not say exactly that,
+# the record is rewritten (atomically, 0600) and Sen is told once. The lead's pane is ONE place, `$DREAMTEAM_LEAD_PANE`
+# (default `<lead session>:0.0`), the same pane the writer hook accepts. The process nearest the pane's shell wins (a
+# headless run the lead started is deeper, and its sessions file also says interactive); two at that depth, no sessions
+# file, a file that is not ours or not whole, or no jq: nothing is rewritten and the record stands as it is.
+SESSIONS_DIR="${LEAD_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"
+LEAD_HOME_PANE="${DREAMTEAM_LEAD_PANE:-${DREAMTEAM_LEAD_SESSION:-spire}:0.0}"
+live_lead() {   # → 0 with LV_SID and LV_CWD set; else 1
+    LV_SID=""; LV_CWD=""
+    [[ "$LEAD_HOME_PANE" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    local ses=${LEAD_HOME_PANE%%:*} pp frontier next d p k f row n=0 sid="" cwd="" kind pid
+    pp=$(tm list-panes -s -t "=$ses" -F '#{session_name}:#{window_index}.#{pane_index} #{pane_pid}' 2>/dev/null \
+         | while read -r nm pid; do [ "$nm" = "$LEAD_HOME_PANE" ] && { echo "$pid"; break; }; done)
+    [[ "$pp" =~ ^[0-9]+$ ]] || return 1
+    frontier=$pp
+    for d in 1 2 3 4 5; do
+        next=""; for p in $frontier; do next="$next $(pgrep -P "$p" 2>/dev/null | tr '\n' ' ')"; done
+        frontier=""
+        for k in $next; do
+            [[ "$k" =~ ^[0-9]+$ ]] || continue
+            frontier="$frontier $k"
+            f="$SESSIONS_DIR/$k.json"
+            [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || continue
+            row=$(jq -r '[.kind, (.pid|tostring), .sessionId, .cwd] | join("\t")' "$f" 2>/dev/null) || continue
+            IFS=$'\t' read -r kind pid sid cwd <<< "$row"
+            [ "$kind" = interactive ] && [ "$pid" = "$k" ] && [[ "$sid" =~ ^$LR_UUID$ ]] && [[ "$cwd" =~ $LR_PLAIN ]] && [ -d "$cwd" ] || continue
+            n=$((n + 1)); LV_SID=$sid; LV_CWD=$cwd
+        done
+        [ "$n" -eq 1 ] && return 0          # the nearest depth with a candidate decides, and only when it is one
+        [ "$n" -gt 1 ] && { LV_SID=""; LV_CWD=""; return 1; }
+        [ -n "${frontier// /}" ] || return 1
+    done
+    return 1
+}
+reconcile() {
+    live_lead || return 0
+    local was
+    if lead_record_read "$STATE/lead.session" && [ "$LR_SID" = "$LV_SID" ] && [ "$LR_PANE" = "$LEAD_HOME_PANE" ] && [ "$LR_CWD" = "$LV_CWD" ]; then return 0; fi
+    was="${LR_ERR:-it said session ${LR_SID:0:8} in $LR_PANE, directory $LR_CWD}"
+    local tmp; tmp=$(mktemp "$STATE/.lead.session.XXXXXX" 2>/dev/null) || { line warn "lead.session does not match the live lead and could not be rewritten (no temp file)"; return 0; }
+    if printf 'session=%s\npane=%s\ncwd=%s\nlaunch=bash %s\n' "$LV_SID" "$LEAD_HOME_PANE" "$LV_CWD" "$LAUNCHER" > "$tmp" && mv -T -f "$tmp" "$STATE/lead.session" 2>/dev/null; then
+        tell "lead.session corrected: $was; the live lead is ${LV_SID:0:8} in $LEAD_HOME_PANE, directory $LV_CWD"
+    else
+        rm -f -- "$tmp"; line warn "lead.session does not match the live lead and could not be rewritten"
+    fi
+    return 0
+}
+
 typed=0
 act() {
+    reconcile
     # 0. THE RECORD FIRST. Not valid → fail, before any pane, session or process is looked at.
     if ! lead_record_read "$STATE/lead.session"; then
         line fail "no valid lead.session ($LR_ERR): the record is the only source of the lead's id, pane and directory, so nothing is looked at, made or typed"

@@ -12,8 +12,8 @@
 #   cwd=<absolute path>  the directory this session runs in (the watchdog restores the lead there)
 #   launch=bash <this repo>/scripts/lead-launch.sh    (for a person: the one way to start the lead again; the
 #                        launcher reads this file itself, checks that no lead is alive, and starts it in its scope)
-# "The lead" = a session inside tmux whose tmux session is $DREAMTEAM_LEAD_SESSION (default `spire`) and whose
-# working directory is $HOME (FOR-AGENTS: the fleet lead is tmux `spire`, Claude in ~). Any other session: nothing.
+# "The lead" = the session in pane 0.0 of the tmux session $DREAMTEAM_LEAD_SESSION (default `spire`), in whatever directory
+# it runs (FOR-AGENTS: the fleet lead is tmux `spire`, pane 0.0). Any other session: nothing.
 # A hook must never block a session start: every path exits 0 and prints nothing, every wait is bounded (2 s each
 # for stdin, the id parse and tmux), and the script runs itself under `timeout 5` with an outer exit 0.
 set -u
@@ -36,8 +36,13 @@ except Exception: pass' 2>/dev/null)
 [[ "$sid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || exit 0
 pane=$(timeout --kill-after=1 2 tmux ${LEAD_TMUX_SOCKET:+-L "$LEAD_TMUX_SOCKET"} display -p -t "$TMUX_PANE" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || exit 0
 [[ "$pane" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] || exit 0
-[ "${pane%%:*}" = "$LEAD_SESSION" ] || exit 0
-[ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ] || exit 0
+# The lead is the session in ONE pane: the lead session's window 0, pane 0 ($DREAMTEAM_LEAD_PANE replaces it). Not "any pane of
+# that tmux session whose directory is $HOME" (Flow row 0adf5ec4, 2026-12-08: a worker started in a pane of `spire` with
+# its directory at $HOME overwrote the record with its own pane for three days, while the real lead, resumed from another
+# directory, wrote nothing at all). The directory is whatever the lead runs in: the watchdog restores it there.
+LEAD_PANE="${DREAMTEAM_LEAD_PANE:-$LEAD_SESSION:0.0}"
+[[ "$LEAD_PANE" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] || exit 0
+[ "$pane" = "$LEAD_PANE" ] || exit 0
 [[ "$ENVF" =~ ^[A-Za-z0-9_./-]+$ ]] || exit 0
 umask 077
 mkdir -p "$STATE" 2>/dev/null || exit 0
