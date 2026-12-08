@@ -150,6 +150,9 @@ session_meta() {  # session_meta <pid> → 0 with LV_SID and LV_CWD set when its
     # jq reads a raw NUL after a number as the end of the number (xreview round 4): a NUL byte anywhere refuses the file, counted
     # on a second read of the open file (/dev/fd/4 opens it again from the start), never through a shell variable
     [ "$(timeout 2 tr -cd '\000' < /dev/fd/4 2>/dev/null | wc -c)" = 0 ] || { exec 4<&-; return 1; }
+    # jq turns an invalid UTF-8 byte inside a string into U+FFFD instead of failing (xreview round 5): the bytes must be valid UTF-8
+    # (iconv, on a read of the open file; no iconv means no reconcile)
+    timeout 2 iconv -f UTF-8 -t UTF-8 < /dev/fd/4 > /dev/null 2>&1 || { exec 4<&-; return 1; }
     row=$(timeout 2 head -c 65537 < /dev/fd/4 2>/dev/null | timeout 2 jq -rs --arg k "$k" '
         select(length == 1) | .[0]
         | select(type == "object" and .kind == "interactive" and (.pid | type) == "number" and (.pid | tostring) == $k
