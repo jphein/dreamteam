@@ -116,7 +116,7 @@ stop_alive() { line warn "$alive: nothing made, nothing typed${1:+ ($1)}"; tell 
 # (default `<lead session>:0.0`), the same pane the writer hook accepts.
 # What is believed (xreview round 1, gpt-6.1-sol, 2026-12-08): a process counts only when its comm is `claude` (or a version
 # number, as on some installs) AND its sessions file (a plain file, opened once and read from the open descriptor, owned by
-# us, at most 64 KB, read under a timeout, every value validated by jq and again by bash) names this very pid AND carries
+# us, at most 64 KB, read under a timeout, parsed by the strict lib/session_meta.py and every value validated again by bash) names this very pid AND carries
 # a `procStart` equal to the process's own start time in /proc: a file left by a dead process, or written for a `sleep`,
 # does not pass. The Claude NEAREST the pane's shell (the shell's own children, or the pane's process itself) decides: when
 # that depth holds more than one Claude, or its one Claude has no valid file, nothing is rewritten, and a deeper Claude
@@ -142,24 +142,13 @@ session_meta() {  # session_meta <pid> → 0 with LV_SID and LV_CWD set when its
     [ -f "$f" ] && [ ! -L "$f" ] || return 1
     exec 4< "$f" 2>/dev/null || return 1
     if [ ! -f /dev/fd/4 ] || [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$(id -u)" ]; then exec 4<&-; return 1; fi
-    # the whole file or nothing (xreview rounds 2 and 3): its size is asked of the OPEN descriptor and a file over the cap is
-    # refused; at most cap+1 bytes are read and go to jq as they are (never through a shell variable, which drops NUL
-    # bytes), and jq slurps, so garbage, a NUL byte or a second document anywhere in the file fails the parse
+    # the whole file or nothing (xreview rounds 2 to 6): its size is asked of the OPEN descriptor and a file over the cap is
+    # refused; at most cap+1 bytes go, unchanged and never through a shell variable (which drops NUL bytes), to
+    # lib/session_meta.py, a strict reader (strict UTF-8, one JSON document, no NUL, plain values: jq and iconv each let one
+    # more kind of malformed file through); it prints the one validated line or nothing
     size=$(stat -L -c %s /dev/fd/4 2>/dev/null)
     if ! { [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -le 65536 ]; }; then exec 4<&-; return 1; fi
-    # jq reads a raw NUL after a number as the end of the number (xreview round 4): a NUL byte anywhere refuses the file, counted
-    # on a second read of the open file (/dev/fd/4 opens it again from the start), never through a shell variable
-    [ "$(timeout 2 tr -cd '\000' < /dev/fd/4 2>/dev/null | wc -c)" = 0 ] || { exec 4<&-; return 1; }
-    # jq turns an invalid UTF-8 byte inside a string into U+FFFD instead of failing (xreview round 5): the bytes must be valid UTF-8
-    # (iconv, on a read of the open file; no iconv means no reconcile)
-    timeout 2 iconv -f UTF-8 -t UTF-8 < /dev/fd/4 > /dev/null 2>&1 || { exec 4<&-; return 1; }
-    row=$(timeout 2 head -c 65537 < /dev/fd/4 2>/dev/null | timeout 2 jq -rs --arg k "$k" '
-        select(length == 1) | .[0]
-        | select(type == "object" and .kind == "interactive" and (.pid | type) == "number" and (.pid | tostring) == $k
-               and (.sessionId | type) == "string" and (.sessionId | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z"))
-               and (.cwd | type) == "string" and (.cwd | test("^/[A-Za-z0-9_./-]+\\z"))
-               and (.procStart | type) == "string" and (.procStart | test("^[0-9]+\\z")))
-        | "\(.pid) \(.sessionId) \(.cwd) \(.procStart)"' 2>/dev/null) || { exec 4<&-; return 1; }
+    row=$(timeout 2 head -c 65537 < /dev/fd/4 2>/dev/null | timeout 3 python3 -I "$here/lib/session_meta.py" "$k" 2>/dev/null) || { exec 4<&-; return 1; }
     exec 4<&-
     [ -n "$row" ] && [ "$(printf '%s\n' "$row" | wc -l)" = 1 ] || return 1
     read -r pid sid cwd pst <<< "$row"
@@ -170,7 +159,7 @@ session_meta() {  # session_meta <pid> → 0 with LV_SID and LV_CWD set when its
 live_lead() {   # → 0 with LV_SID and LV_CWD set; else 1
     LV_SID=""; LV_CWD=""
     [[ "$LEAD_HOME_PANE" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] || return 1
-    command -v jq >/dev/null 2>&1 || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
     local ses=${LEAD_HOME_PANE%%:*} pp frontier next d p k seen
     pp=$(tm list-panes -s -t "=$ses" -F '#{session_name}:#{window_index}.#{pane_index} #{pane_pid}' 2>/dev/null \
          | while read -r nm pid; do [ "$nm" = "$LEAD_HOME_PANE" ] && { echo "$pid"; break; }; done)
