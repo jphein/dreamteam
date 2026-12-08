@@ -464,7 +464,23 @@ mkdir -p "$T/home/sub"
 hook "$T/home" "$SID2" lwtest; rc=$?
 [ "$rc" = 0 ] && grep -qx "session=$SID2" "$T/state/lead.session" && grep -qx "pane=lwtest:0.0" "$T/state/lead.session" && grep -qx "cwd=$(cd "$T/home" && pwd -P)" "$T/state/lead.session" && grep -qx "launch=bash $(cd "$here/scripts" && pwd -P)/lead-launch.sh" "$T/state/lead.session" \
   && [ "$(stat -c %a "$T/state/lead.session")" = 600 ] && ok "the lead's SessionStart writes lead.session (0600: session, pane, cwd, launch)" || bad "writer: rc=$rc $(cat "$T/state/lead.session" 2>&1)"
-rm -f "$T/state/lead.session"; hook "$T/home/sub" "$SID2" lwtest; [ ! -e "$T/state/lead.session" ] && ok "a session in another directory writes nothing" || bad "writer wrote from a non-HOME cwd"
+rm -f "$T/state/lead.session"; hook "$T/home/sub" "$SID2" lwtest
+{ grep -qx "session=$SID2" "$T/state/lead.session" && grep -qx "pane=lwtest:0.0" "$T/state/lead.session" && grep -qx "cwd=$(cd "$T/home/sub" && pwd -P)" "$T/state/lead.session"; } \
+  && ok "the lead resumed from another directory still writes, with the directory it runs in (row 0adf5ec4)" || bad "writer from a non-HOME cwd: $(cat "$T/state/lead.session" 2>&1)"
+# a worker in ANOTHER pane of the lead's tmux session, its directory at HOME, is not the lead (row 0adf5ec4: spire:1.1
+# overwrote the record for three days)
+rm -f "$T/state/lead.session"; tmux -L lwtest split-window -d -t lwtest:0 "sleep 30"; sleep 0.3
+pane2=$(tmux -L lwtest list-panes -t lwtest:0 -F '#{pane_index} #{pane_id}' | awk '$1 == 1 { print $2 }')
+tmux -L lwtest new-window -d -t lwtest "sleep 30"; sleep 0.3
+pane3=$(tmux -L lwtest list-panes -t lwtest:1 -F '#{pane_id}' | head -1)
+hook2() { ( cd "$1" && printf '{"session_id":"%s"}' "$2" | HOME="$T/home" TMUX_PANE="$3" DREAMTEAM_LEAD_SESSION=lwtest bash "$WR" ); }
+{ [ -n "$pane2" ] && [ -n "$pane3" ] && hook2 "$T/home" "$SID2" "$pane2" && hook2 "$T/home" "$SID2" "$pane3" && [ ! -e "$T/state/lead.session" ]; } \
+  && ok "a session in another pane of the lead's tmux session (same window, or another window), directory HOME, writes nothing" || bad "writer wrote for a worker pane ($pane2 $pane3): $(cat "$T/state/lead.session" 2>&1)"
+hook2 "$T/home" "$SID2" "$pane_id"; [ -e "$T/state/lead.session" ] && ok "…while the lead's own pane (0.0) still writes" || bad "the lead's pane no longer writes"
+rm -f "$T/state/lead.session"
+( cd "$T/home" && printf '{"session_id":"%s"}' "$SID2" | HOME="$T/home" TMUX_PANE="$pane2" DREAMTEAM_LEAD_SESSION=lwtest DREAMTEAM_LEAD_PANE=lwtest:0.1 bash "$WR" )
+grep -qx "pane=lwtest:0.1" "$T/state/lead.session" && ok "DREAMTEAM_LEAD_PANE names the lead's pane" || bad "DREAMTEAM_LEAD_PANE ignored"
+rm -f "$T/state/lead.session"
 hook "$T/home" "$SID2" othersession; [ ! -e "$T/state/lead.session" ] && ok "a session in another tmux session writes nothing" || bad "writer wrote for a non-lead session"
 hook "$T/home" "bad id" lwtest; rc=$?; [ "$rc" = 0 ] && [ ! -e "$T/state/lead.session" ] && ok "a bad session id writes nothing and still exits 0" || bad "writer with a bad id"
 # round trip: what the writer wrote is what the watchdog relaunches from
@@ -491,6 +507,91 @@ hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.
 unset LEAD_LAUNCH_SETTINGS
 grep -q -- "--resume $SID2 --permission-mode bypassPermissions$" "$T/claude.args" 2>/dev/null \
   && ok "no settings file: no --model, the command line is still whole" || bad "no settings: $(cat "$T/claude.args" 2>&1)"
+
+# 11c. RECONCILE (Flow row 0adf5ec4, 2026-12-08): the record said spire:1.1 for three days while the lead ran in spire:0.0.
+#      Each tick the lead's own pane is looked at; when a Claude runs in it and that process's own sessions file names the
+#      session id and the directory, and the record says anything else, the record is rewritten and Sen is told once.
+#      What is believed (xreview round 1): the process is named claude, its file names ITS pid and carries a procStart equal
+#      to its start time in /proc, the file is a plain one of ours, and the Claude nearest the pane's shell decides alone.
+LIVE=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee; INNER=bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee
+export LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0
+printf '#!/bin/bash\necho "$*" >> "%s/mail.log"\nexit 0\n' "$T" > "$T/bin/log-mail"; chmod +x "$T/bin/log-mail"
+# a Claude that runs a second Claude (both comm `claude`): the outer one is the lead, the inner a headless run it started
+mkdir -p "$T/bin-outer"; printf '#!/bin/bash\n"%s/bin/claude" </dev/null >/dev/null 2>&1 &\nsleep 41\n' "$T" > "$T/bin-outer/claude"; chmod +x "$T/bin-outer/claude"
+pstart() { local s rest; s=$(cat "/proc/$1/stat"); rest=${s##*) }; set -- $rest; echo "${20}"; }
+sfile() {  # sfile <pid> <kind> <sid> <cwd> [procStart]: a sessions file as Claude Code writes it
+    mkdir -p "$T/sessions"
+    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"%s","entrypoint":"cli","procStart":"%s"}\n' "$1" "$3" "$4" "$2" "${5:-$(pstart "$1")}" > "$T/sessions/$1.json"
+}
+pane_kids() { local pp; pp=$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}'); pgrep -P "$pp" | head -${1:-1} | tr '\n' ' '; }
+live() {  # live <command>: run it in the lead's pane and wait until it is a child of the pane's shell
+    tmux -L lwtest send-keys -t lwtest:0.0 -l "$1"; tmux -L lwtest send-keys -t lwtest:0.0 Enter
+    for _i in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(pane_kids)" ] && break; sleep 0.3; done; sleep 0.3
+}
+stale() { sess_file lwtest:0.0 "$CWDR"; sed -i "s/^session=.*/session=$OTHER/" "$T/state/lead.session"; STALE=$(cat "$T/state/lead.session"); : > "$T/mail.log"; }
+keep() {  # keep <label>: the record is still the stale one and nobody was told
+    if [ "$(cat "$T/state/lead.session")" = "$STALE" ] && [ ! -s "$T/mail.log" ]; then ok "reconcile leaves the record alone: $1"; else bad "reconcile touched it ($1): $(cat "$T/state/lead.session") mail=$(cat "$T/mail.log")"; fi
+}
+wd() { LEAD_WATCHDOG_MAIL="$T/bin/log-mail" run; }
+rm -rf "$T/sessions"; : > "$T/mail.log"
+fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"
+sess_file lwtest:1.1 "$CWDR"; sed -i "s/^session=.*/session=$OTHER/" "$T/state/lead.session"
+out=$(wd)
+{ grep -qx "session=$LIVE" "$T/state/lead.session" && grep -qx "pane=lwtest:0.0" "$T/state/lead.session" && grep -qx "cwd=$CWDR" "$T/state/lead.session" && [ "$(stat -c %a "$T/state/lead.session")" = 600 ]; } \
+  && ok "reconcile: a record naming another pane and session is rewritten from the live lead (0600)" || bad "reconcile rewrite: $(cat "$T/state/lead.session")"
+grep -q "lead.session corrected: .*the live lead is aaaaaaaa in lwtest:0.0" "$T/mail.log" && [ "$(wc -l < "$T/mail.log")" = 1 ] && ok "…and Sen is told, once" || bad "reconcile mail: $(cat "$T/mail.log")"
+grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ok "…and the same tick judges liveness by the corrected pane" || bad "reconcile line: $out"
+: > "$T/mail.log"; ino=$(stat -c %i "$T/state/lead.session"); out=$(wd)
+{ [ "$(stat -c %i "$T/state/lead.session")" = "$ino" ] && [ ! -s "$T/mail.log" ]; } && ok "a record that already matches is not rewritten and nobody is told" || bad "matching record touched: ino $ino -> $(stat -c %i "$T/state/lead.session"), mail $(cat "$T/mail.log")"
+mkdir -p "$T/resumed"; RCWD=$(cd "$T/resumed" && pwd -P); sfile "$K" interactive "$LIVE" "$RCWD"; out=$(wd)
+grep -qx "cwd=$RCWD" "$T/state/lead.session" && ok "a changed working directory alone is enough to rewrite" || bad "cwd drift: $(cat "$T/state/lead.session")"
+sess_file lwtest:1.1 "$RCWD"; sed -i "s/^session=.*/session=$LIVE/" "$T/state/lead.session"; out=$(wd)
+grep -qx "pane=lwtest:0.0" "$T/state/lead.session" && ok "a record that is right except for the PANE is rewritten (the original fault: spire:1.1 for spire:0.0)" || bad "pane-only drift: $(cat "$T/state/lead.session")"
+printf 'garbage\n' > "$T/state/lead.session"; out=$(wd)
+grep -qx "session=$LIVE" "$T/state/lead.session" && ok "an unreadable record is repaired from the live lead" || bad "invalid record: $(cat "$T/state/lead.session")"
+# the instrument must be able to say NO: each of these leaves the record exactly as it was
+stale; rm -f "$T/sessions/$K.json"; out=$(wd); keep "no sessions file for the pane's process"
+stale; sfile "$K" sdk "$LIVE" "$CWDR"; out=$(wd); keep "a session that is not interactive"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; sed -i "s/\"pid\":$K/\"pid\":1/" "$T/sessions/$K.json"; out=$(wd); keep "a sessions file whose pid is not the file's own name"
+stale; sfile "$K" interactive "not-a-uuid" "$CWDR"; out=$(wd); keep "a session id that is not a uuid"
+stale; sfile "$K" interactive "$LIVE" "$T/no/such/dir"; out=$(wd); keep "a directory that does not exist"
+stale; sfile "$K" interactive "$LIVE" "$CWDR" 1; out=$(wd); keep "a procStart that is not the process's own start time (a file left by another process)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; sed -i 's/,"procStart":"[0-9]*"//' "$T/sessions/$K.json"; out=$(wd); keep "a sessions file with no procStart"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; { printf '{"pad":"'; head -c 70000 /dev/zero | tr '\0' x; printf '",'; tail -c +2 "$T/sessions/$K.json"; } > "$T/sessions/big"; mv "$T/sessions/big" "$T/sessions/$K.json"; out=$(wd); keep "a sessions file over 64 KB"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf '{"kind":"interactive\\t%s\\t%s\\t%s\\n","pid":0,"sessionId":null,"cwd":null}\n' "$K" "$LIVE" "$CWDR" > "$T/sessions/$K.json"; out=$(wd); keep "tabs and a line break inside a JSON string (the fields are not split by tabs)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; mkdir -p "$T/sessions-real"; mv "$T/sessions/$K.json" "$T/sessions-real/$K.json"; ln -s "$T/sessions-real/$K.json" "$T/sessions/$K.json"; out=$(wd); keep "a sessions file that is a symlink (to a file that is otherwise perfect)"
+rm -rf "$T/sessions-real"; rm -f "$T/sessions/$K.json"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf 'garbage\n' >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by garbage (the whole file must parse, xreview round 2)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; head -c 70000 /dev/zero | tr '\0' ' ' >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by padding past 64 KB (a prefix is never taken for the file)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; head -c 100 /dev/zero >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by NUL bytes (a shell variable would drop them: xreview round 3)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; head -c 65600 /dev/zero >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by NUL bytes past 64 KB"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf '{"kind":"interactive","pid":%s\0,"sessionId":"%s","cwd":"%s","procStart":"%s"}\n' "$K" "$LIVE" "$CWDR" "$(pstart "$K")" > "$T/sessions/$K.json"; out=$(wd); keep "a raw NUL byte right after the pid number (jq reads it as the end of the number: xreview round 4)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","extra":"\377"}\n' "$K" "$LIVE" "$CWDR" "$(pstart "$K")" > "$T/sessions/$K.json"; out=$(wd); keep "an invalid UTF-8 byte inside a string (jq would turn it into U+FFFD: xreview round 5)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","extra":"\364\220\200\200"}\n' "$K" "$LIVE" "$CWDR" "$(pstart "$K")" > "$T/sessions/$K.json"; out=$(wd); keep "UTF-8 beyond U+10FFFF (glibc iconv lets it through: xreview round 6)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","note":"\303\251"}\n' "$K" "$LIVE" "$CWDR" "$(pstart "$K")" > "$T/sessions/$K.json"; out=$(wd)
+grep -qx "session=$LIVE" "$T/state/lead.session" && ok "…while valid non-ASCII text elsewhere in the file (an accented name) is fine" || bad "valid UTF-8 refused: $(cat "$T/state/lead.session")"
+sfile "$K" interactive "$LIVE" "$CWDR"; stale; rm -f "$T/state/lead.session"; mkfifo "$T/state/lead.session"; t0=$(date +%s); out=$(timeout 30 env LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" 2>&1); t1=$(date +%s)
+{ [ "$((t1 - t0))" -le 15 ] && [ -f "$T/state/lead.session" ] && grep -qx "session=$LIVE" "$T/state/lead.session"; } && ok "a FIFO where the record should be does not hang the tick: bounded read, then the record is made again from the live lead" || bad "FIFO record: $((t1 - t0)) s, $(ls -l "$T/state/lead.session" | cut -c1-10), $out"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; out=$(DREAMTEAM_LEAD_PANE=lwtest:5.5 wd); keep "the lead's pane is not there (another pane is never looked at)"
+# a process that is not a Claude, with a perfect file of its own, is not the lead (xreview round 1, finding 1)
+fresh ""; live "sleep 44"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; stale; out=$(wd); keep "a sleep with a sessions file of its own is not a Claude"
+# two Claudes at the same depth are ambiguous
+fresh ""; live "claude & claude & wait"
+KS=($(pane_kids 2)); rm -rf "$T/sessions"; sfile "${KS[0]%% }" interactive "$LIVE" "$CWDR"; sfile "${KS[1]}" interactive "$INNER" "$CWDR"
+stale; out=$(wd); keep "two Claudes at the same depth in the pane"
+# the nearest Claude decides alone: with ITS file missing a deeper Claude's perfect file is never used (finding 2)
+fresh ""; live "$T/bin-outer/claude"
+OUTER=$(pane_kids); OUTER=${OUTER% }; for _i in 1 2 3 4 5 6 7 8 9 10; do INNERPID=$(pgrep -P "$OUTER" -x claude | head -1); [ -n "$INNERPID" ] && break; sleep 0.3; done
+rm -rf "$T/sessions"; sfile "$INNERPID" interactive "$INNER" "$CWDR"
+stale; out=$(wd); keep "the nearest Claude has no sessions file: the deeper Claude's file is not used"
+sfile "$OUTER" interactive "$LIVE" "$CWDR"; stale; out=$(wd)
+grep -qx "session=$LIVE" "$T/state/lead.session" && ok "the Claude nearest the pane wins over a deeper Claude that also says interactive" || bad "nearest wins: $(cat "$T/state/lead.session")"
+# the pane's own process is the Claude (a pane started with the command itself, no shell between)
+tmux -L lwtest kill-server 2>/dev/null; reset; sleep 0.5
+for _try in 1 2 3 4 5 6 7 8 9 10; do tmux -L lwtest new-session -d -s lwtest -x 160 -y 30 "claude" 2>/dev/null; sleep 0.4; tmux -L lwtest has-session -t =lwtest 2>/dev/null && break; done
+PP=$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}'); rm -rf "$T/sessions"; sfile "$PP" interactive "$LIVE" "$CWDR"; stale; out=$(wd)
+grep -qx "session=$LIVE" "$T/state/lead.session" && ok "a Claude that IS the pane's process (no shell between) is found" || bad "pane process: $(cat "$T/state/lead.session")"
+unset LEAD_CLAUDE_SESSIONS DREAMTEAM_LEAD_PANE; rm -rf "$T/sessions" "$T/mail.log" "$T/bin-outer"; rm -f "$T/state/lead.session"
 
 # 12. the unit can never again be stopped by a lost exec bit: ExecStart goes through bash, and git records 100755
 grep -q '^ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lead-watchdog.sh$' "$here/systemd/dreamteam-lead-watchdog.service" && ok "the unit starts the script through bash" || bad "unit ExecStart: $(grep ExecStart "$here/systemd/dreamteam-lead-watchdog.service")"
