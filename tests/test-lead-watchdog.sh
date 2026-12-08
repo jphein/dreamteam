@@ -561,6 +561,8 @@ stale; sfile "$K" interactive "$LIVE" "$CWDR"; mkdir -p "$T/sessions-real"; mv "
 rm -rf "$T/sessions-real"; rm -f "$T/sessions/$K.json"
 stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf 'garbage\n' >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by garbage (the whole file must parse, xreview round 2)"
 stale; sfile "$K" interactive "$LIVE" "$CWDR"; head -c 70000 /dev/zero | tr '\0' ' ' >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by padding past 64 KB (a prefix is never taken for the file)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; head -c 100 /dev/zero >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by NUL bytes (a shell variable would drop them: xreview round 3)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; head -c 65600 /dev/zero >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by NUL bytes past 64 KB"
 sfile "$K" interactive "$LIVE" "$CWDR"; stale; rm -f "$T/state/lead.session"; mkfifo "$T/state/lead.session"; t0=$(date +%s); out=$(timeout 30 env LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" 2>&1); t1=$(date +%s)
 { [ "$((t1 - t0))" -le 15 ] && [ -f "$T/state/lead.session" ] && grep -qx "session=$LIVE" "$T/state/lead.session"; } && ok "a FIFO where the record should be does not hang the tick: bounded read, then the record is made again from the live lead" || bad "FIFO record: $((t1 - t0)) s, $(ls -l "$T/state/lead.session" | cut -c1-10), $out"
 stale; sfile "$K" interactive "$LIVE" "$CWDR"; out=$(DREAMTEAM_LEAD_PANE=lwtest:5.5 wd); keep "the lead's pane is not there (another pane is never looked at)"

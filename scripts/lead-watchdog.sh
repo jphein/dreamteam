@@ -137,22 +137,24 @@ proc_start() {    # proc_start <pid> → field 22 of /proc/<pid>/stat (read afte
     rest=${s##*) }; set -- $rest; [[ "${20:-}" =~ ^[0-9]+$ ]] && printf '%s' "${20}"
 }
 session_meta() {  # session_meta <pid> → 0 with LV_SID and LV_CWD set when its sessions file is whole and is this process's
-    local k=$1 f row pid sid cwd pst now data LC_ALL=C
+    local k=$1 f row pid sid cwd pst now size
     f="$SESSIONS_DIR/$k.json"
     [ -f "$f" ] && [ ! -L "$f" ] || return 1
     exec 4< "$f" 2>/dev/null || return 1
     if [ ! -f /dev/fd/4 ] || [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$(id -u)" ]; then exec 4<&-; return 1; fi
-    # the whole file or nothing (xreview round 2): one more byte than the cap is read, so a file over the cap is refused
-    # (never its prefix taken for the file), and jq slurps the input, so garbage after a good object fails the parse
-    data=$(LC_ALL=C timeout 2 head -c 65537 <&4 2>/dev/null; printf x); exec 4<&-
-    data=${data%x}; [ "${#data}" -le 65536 ] || return 1
-    row=$(printf '%s' "$data" | timeout 2 jq -rs --arg k "$k" '
+    # the whole file or nothing (xreview rounds 2 and 3): its size is asked of the OPEN descriptor and a file over the cap is
+    # refused; at most cap+1 bytes are read and go to jq as they are (never through a shell variable, which drops NUL
+    # bytes), and jq slurps, so garbage, a NUL byte or a second document anywhere in the file fails the parse
+    size=$(stat -L -c %s /dev/fd/4 2>/dev/null)
+    if ! { [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -le 65536 ]; }; then exec 4<&-; return 1; fi
+    row=$(timeout 2 head -c 65537 <&4 2>/dev/null | timeout 2 jq -rs --arg k "$k" '
         select(length == 1) | .[0]
         | select(type == "object" and .kind == "interactive" and (.pid | type) == "number" and (.pid | tostring) == $k
                and (.sessionId | type) == "string" and (.sessionId | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z"))
                and (.cwd | type) == "string" and (.cwd | test("^/[A-Za-z0-9_./-]+\\z"))
                and (.procStart | type) == "string" and (.procStart | test("^[0-9]+\\z")))
-        | "\(.pid) \(.sessionId) \(.cwd) \(.procStart)"' 2>/dev/null) || return 1
+        | "\(.pid) \(.sessionId) \(.cwd) \(.procStart)"' 2>/dev/null) || { exec 4<&-; return 1; }
+    exec 4<&-
     [ -n "$row" ] && [ "$(printf '%s\n' "$row" | wc -l)" = 1 ] || return 1
     read -r pid sid cwd pst <<< "$row"
     [ "$pid" = "$k" ] && [[ "$sid" =~ $LV_UUID_RE ]] && [[ "$cwd" =~ $LR_PLAIN ]] && [ -d "$cwd" ] && [[ "$pst" =~ ^[0-9]+$ ]] || return 1
