@@ -147,7 +147,10 @@ session_meta() {  # session_meta <pid> → 0 with LV_SID and LV_CWD set when its
     # bytes), and jq slurps, so garbage, a NUL byte or a second document anywhere in the file fails the parse
     size=$(stat -L -c %s /dev/fd/4 2>/dev/null)
     if ! { [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -le 65536 ]; }; then exec 4<&-; return 1; fi
-    row=$(timeout 2 head -c 65537 <&4 2>/dev/null | timeout 2 jq -rs --arg k "$k" '
+    # jq reads a raw NUL after a number as the end of the number (xreview round 4): a NUL byte anywhere refuses the file, counted
+    # on a second read of the open file (/dev/fd/4 opens it again from the start), never through a shell variable
+    [ "$(timeout 2 tr -cd '\000' < /dev/fd/4 2>/dev/null | wc -c)" = 0 ] || { exec 4<&-; return 1; }
+    row=$(timeout 2 head -c 65537 < /dev/fd/4 2>/dev/null | timeout 2 jq -rs --arg k "$k" '
         select(length == 1) | .[0]
         | select(type == "object" and .kind == "interactive" and (.pid | type) == "number" and (.pid | tostring) == $k
                and (.sessionId | type) == "string" and (.sessionId | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z"))
