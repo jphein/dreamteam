@@ -110,52 +110,88 @@ stop_alive() { line warn "$alive: nothing made, nothing typed${1:+ ($1)}"; tell 
 
 # RECONCILE (Flow row 0adf5ec4, 2026-12-08): the record is written by a hook at a session's start, and a hook can miss or
 # be fooled (the record said spire:1.1 for three days while the lead ran in spire:0.0, so the watchdog guarded a worker's
-# pane). Each tick, before the record is read for anything else, the lead's own pane is looked at: when it holds an
-# interactive Claude whose own sessions file names a session id and a directory, and the record does not say exactly that,
+# pane). Each tick, before the record is read for anything else, the lead's own pane is looked at: when a Claude runs in
+# it and that process's own sessions file names a session id and a directory, and the record does not say exactly that,
 # the record is rewritten (atomically, 0600) and Sen is told once. The lead's pane is ONE place, `$DREAMTEAM_LEAD_PANE`
-# (default `<lead session>:0.0`), the same pane the writer hook accepts. The process nearest the pane's shell wins (a
-# headless run the lead started is deeper, and its sessions file also says interactive); two at that depth, no sessions
-# file, a file that is not ours or not whole, or no jq: nothing is rewritten and the record stands as it is.
+# (default `<lead session>:0.0`), the same pane the writer hook accepts.
+# What is believed (xreview round 1, gpt-6.1-sol, 2026-12-08): a process counts only when its comm is `claude` (or a version
+# number, as on some installs) AND its sessions file (a plain file, opened once and read from the open descriptor, owned by
+# us, at most 64 KB, read under a timeout, every value validated by jq and again by bash) names this very pid AND carries
+# a `procStart` equal to the process's own start time in /proc: a file left by a dead process, or written for a `sleep`,
+# does not pass. The Claude NEAREST the pane's shell (the shell's own children, or the pane's process itself) decides: when
+# that depth holds more than one Claude, or its one Claude has no valid file, nothing is rewritten, and a deeper Claude
+# (a headless run the lead started) is never looked at. Same-uid processes are not isolated from each other (the record is
+# a convenience for one user id, never an authorization boundary: docs/CHECKS.md); what this prevents is a stale or odd
+# record, not a hostile user. The record is compared again just before it is replaced: a hook that wrote meanwhile wins,
+# and the next tick looks again. Known limit: when the lead is DEAD and the record still names another pane, there is
+# no live process to learn the session id from, so the record stands (the pane check can then take a worker's pane for the lead's).
 SESSIONS_DIR="${LEAD_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"
 LEAD_HOME_PANE="${DREAMTEAM_LEAD_PANE:-${DREAMTEAM_LEAD_SESSION:-spire}:0.0}"
+LV_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+claude_like() {   # claude_like <pid>: the process's comm is `claude` or a version number
+    local c; c=$(cat "/proc/$1/comm" 2>/dev/null) || return 1
+    [[ "$c" =~ ^(claude|[0-9]+\.[0-9]+\.[0-9]+)$ ]]
+}
+proc_start() {    # proc_start <pid> → field 22 of /proc/<pid>/stat (read after the comm's closing parenthesis)
+    local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    rest=${s##*) }; set -- $rest; [[ "${20:-}" =~ ^[0-9]+$ ]] && printf '%s' "${20}"
+}
+session_meta() {  # session_meta <pid> → 0 with LV_SID and LV_CWD set when its sessions file is whole and is this process's
+    local k=$1 f row pid sid cwd pst now
+    f="$SESSIONS_DIR/$k.json"
+    [ -f "$f" ] && [ ! -L "$f" ] || return 1
+    exec 4< "$f" 2>/dev/null || return 1
+    if [ ! -f /dev/fd/4 ] || [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$(id -u)" ]; then exec 4<&-; return 1; fi
+    row=$(timeout 2 head -c 65536 <&4 2>/dev/null | timeout 2 jq -r --arg k "$k" '
+        select(type == "object" and .kind == "interactive" and (.pid | type) == "number" and (.pid | tostring) == $k
+               and (.sessionId | type) == "string" and (.sessionId | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z"))
+               and (.cwd | type) == "string" and (.cwd | test("^/[A-Za-z0-9_./-]+\\z"))
+               and (.procStart | type) == "string" and (.procStart | test("^[0-9]+\\z")))
+        | "\(.pid) \(.sessionId) \(.cwd) \(.procStart)"' 2>/dev/null)
+    exec 4<&-
+    [ -n "$row" ] && [ "$(printf '%s\n' "$row" | wc -l)" = 1 ] || return 1
+    read -r pid sid cwd pst <<< "$row"
+    [ "$pid" = "$k" ] && [[ "$sid" =~ $LV_UUID_RE ]] && [[ "$cwd" =~ $LR_PLAIN ]] && [ -d "$cwd" ] && [[ "$pst" =~ ^[0-9]+$ ]] || return 1
+    now=$(proc_start "$k") && [ "$now" = "$pst" ] || return 1
+    LV_SID=$sid; LV_CWD=$cwd
+}
 live_lead() {   # → 0 with LV_SID and LV_CWD set; else 1
     LV_SID=""; LV_CWD=""
     [[ "$LEAD_HOME_PANE" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] || return 1
     command -v jq >/dev/null 2>&1 || return 1
-    local ses=${LEAD_HOME_PANE%%:*} pp frontier next d p k f row n=0 sid="" cwd="" kind pid
+    local ses=${LEAD_HOME_PANE%%:*} pp frontier next d p k seen
     pp=$(tm list-panes -s -t "=$ses" -F '#{session_name}:#{window_index}.#{pane_index} #{pane_pid}' 2>/dev/null \
          | while read -r nm pid; do [ "$nm" = "$LEAD_HOME_PANE" ] && { echo "$pid"; break; }; done)
     [[ "$pp" =~ ^[0-9]+$ ]] || return 1
     frontier=$pp
-    for d in 1 2 3 4 5; do
-        next=""; for p in $frontier; do next="$next $(pgrep -P "$p" 2>/dev/null | tr '\n' ' ')"; done
-        frontier=""
-        for k in $next; do
-            [[ "$k" =~ ^[0-9]+$ ]] || continue
-            frontier="$frontier $k"
-            f="$SESSIONS_DIR/$k.json"
-            [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || continue
-            row=$(jq -r '[.kind, (.pid|tostring), .sessionId, .cwd] | join("\t")' "$f" 2>/dev/null) || continue
-            IFS=$'\t' read -r kind pid sid cwd <<< "$row"
-            [ "$kind" = interactive ] && [ "$pid" = "$k" ] && [[ "$sid" =~ ^$LR_UUID$ ]] && [[ "$cwd" =~ $LR_PLAIN ]] && [ -d "$cwd" ] || continue
-            n=$((n + 1)); LV_SID=$sid; LV_CWD=$cwd
+    for d in 0 1 2 3 4 5; do
+        seen=0; LV_SID=""; LV_CWD=""
+        for k in $frontier; do
+            [[ "$k" =~ ^[0-9]+$ ]] && claude_like "$k" || continue
+            seen=$((seen + 1))
+            session_meta "$k" || { LV_SID=""; LV_CWD=""; }
         done
-        [ "$n" -eq 1 ] && return 0          # the nearest depth with a candidate decides, and only when it is one
-        [ "$n" -gt 1 ] && { LV_SID=""; LV_CWD=""; return 1; }
-        [ -n "${frontier// /}" ] || return 1
+        # the nearest depth that holds a Claude decides: exactly one, with a whole sessions file of its own
+        if [ "$seen" -gt 0 ]; then [ "$seen" -eq 1 ] && [ -n "$LV_SID" ] && return 0; LV_SID=""; LV_CWD=""; return 1; fi
+        next=""; for p in $frontier; do next="$next $(pgrep -P "$p" 2>/dev/null | tr '\n' ' ')"; done
+        frontier=$next; [ -n "${frontier// /}" ] || return 1
     done
     return 1
 }
 reconcile() {
     live_lead || return 0
-    local was
-    if lead_record_read "$STATE/lead.session" && [ "$LR_SID" = "$LV_SID" ] && [ "$LR_PANE" = "$LEAD_HOME_PANE" ] && [ "$LR_CWD" = "$LV_CWD" ]; then return 0; fi
+    local was before sid=$LV_SID cwd=$LV_CWD tmp
+    before=$(cat "$STATE/lead.session" 2>/dev/null)
+    if lead_record_read "$STATE/lead.session" && [ "$LR_SID" = "$sid" ] && [ "$LR_PANE" = "$LEAD_HOME_PANE" ] && [ "$LR_CWD" = "$cwd" ]; then return 0; fi
     was="${LR_ERR:-it said session ${LR_SID:0:8} in $LR_PANE, directory $LR_CWD}"
-    local tmp; tmp=$(mktemp "$STATE/.lead.session.XXXXXX" 2>/dev/null) || { line warn "lead.session does not match the live lead and could not be rewritten (no temp file)"; return 0; }
-    if printf 'session=%s\npane=%s\ncwd=%s\nlaunch=bash %s\n' "$LV_SID" "$LEAD_HOME_PANE" "$LV_CWD" "$LAUNCHER" > "$tmp" && mv -T -f "$tmp" "$STATE/lead.session" 2>/dev/null; then
-        tell "lead.session corrected: $was; the live lead is ${LV_SID:0:8} in $LEAD_HOME_PANE, directory $LV_CWD"
+    tmp=$(mktemp "$STATE/.lead.session.XXXXXX" 2>/dev/null) || { line warn "lead.session does not match the live lead and could not be rewritten (no temp file)"; return 0; }
+    # last look before the write: the same lead, and the record as read (a hook that wrote meanwhile wins; the next tick looks again)
+    if live_lead && [ "$LV_SID" = "$sid" ] && [ "$LV_CWD" = "$cwd" ] && [ "$(cat "$STATE/lead.session" 2>/dev/null)" = "$before" ] \
+       && printf 'session=%s\npane=%s\ncwd=%s\nlaunch=bash %s\n' "$sid" "$LEAD_HOME_PANE" "$cwd" "$LAUNCHER" > "$tmp" \
+       && mv -T -f "$tmp" "$STATE/lead.session" 2>/dev/null; then
+        tell "lead.session corrected: $was; the live lead is ${sid:0:8} in $LEAD_HOME_PANE, directory $cwd"
     else
-        rm -f -- "$tmp"; line warn "lead.session does not match the live lead and could not be rewritten"
+        rm -f -- "$tmp"
     fi
     return 0
 }
