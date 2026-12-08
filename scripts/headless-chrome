@@ -19,6 +19,11 @@
 # google-chrome-stable, chromium, chromium-browser with
 #   --headless=new          (unless the caller passed any --headless…)
 #   --disable-extensions --no-first-run
+#   --password-store=basic --use-mock-keychain (unless the caller passed --password-store…): a bare
+#                           headless run otherwise waits on the desktop keyring before its first request
+#                           and returns blank shots (TOOLING-FRICTION 2026-11-21 17:2x)
+#   no *_proxy env, and --no-proxy-server when one was set (unless the caller passed a proxy flag or
+#                           HEADLESS_CHROME_KEEP_PROXY=1): a lane's API proxy is not a web proxy (2026-11-17 17:4x)
 #   --user-data-dir=<fresh> (unless the caller passed one; under $XDG_RUNTIME_DIR when
 #                            it is a writable dir, else ~/.cache; removed afterwards)
 # prepended to the caller's args. Chrome runs as a CHILD, not exec'd, so the fresh
@@ -35,16 +40,28 @@ done
 [ -n "$browser" ] || { echo "headless-chrome: no google-chrome/chromium on PATH (or set HEADLESS_CHROME_BIN)" >&2; exit 127; }
 
 has_headless=0; has_profile=0
+has_store=0; has_proxy_flag=0
 for a in "$@"; do
   case "$a" in
     --headless|--headless=*) has_headless=1 ;;
     --user-data-dir|--user-data-dir=*) has_profile=1 ;;
+    --password-store|--password-store=*) has_store=1 ;;
+    --proxy-server|--proxy-server=*|--no-proxy-server|--proxy-pac-url|--proxy-pac-url=*|--proxy-auto-detect) has_proxy_flag=1 ;;
   esac
 done
 
 pre=()
 [ "$has_headless" = 1 ] || pre+=(--headless=new)
 pre+=(--disable-extensions --no-first-run)
+[ "$has_store" = 1 ] || pre+=(--password-store=basic --use-mock-keychain)
+if [ "${HEADLESS_CHROME_KEEP_PROXY:-}" != 1 ]; then
+  had_proxy=0
+  for v in http_proxy https_proxy all_proxy ftp_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY FTP_PROXY; do
+    [ -n "${!v:-}" ] && had_proxy=1
+    unset "$v"
+  done
+  [ "$had_proxy" = 1 ] && [ "$has_proxy_flag" = 0 ] && pre+=(--no-proxy-server)
+fi
 made=""
 if [ "$has_profile" = 0 ]; then
   base=${XDG_RUNTIME_DIR:-}
