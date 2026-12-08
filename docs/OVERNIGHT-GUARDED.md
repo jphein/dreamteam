@@ -127,7 +127,10 @@ the clone's real default branch (`origin/HEAD`) and main/master/trunk/production
      apart in `prs_reviewed`. A repo the night never reached is `skipped`, with the reason the night stopped.
    - Every step is logged to `state/dreamteam.log`.
    - `state/overnight-pending.md` gets "STARTED <run_id> at <time>" with the issue list, and the runner appends
-     "FINISHED <run_id> …".
+     "FINISHED <run_id> …". A night that does NOT start replaces the file with one line, `NO-START <time>: <reason>
+     (N issue(s) held back)` or `NO-WORK <time>: <reason>` (Flow row 22388c03: seven nights held by the 7-day guard
+     left nothing in the file, and the briefing showed 11-24's FINISHED beside them). The briefing attaches only the
+     FINISHED line of the guard record's own run id, so a record with no run id shows none.
    - `sweep-results.json` goes to `state/` and to the plan's data folder (the `/hearth/issues` contract):
      - a held night publishes `quota_guard.skipped` (the number of fixes held back) with the reason;
      - each coordinator's closing `SWEEP-RESULT {…}` line fills `fixed`, `reviewed_not_merged` and `too_large`.

@@ -735,6 +735,18 @@ NOW_ISO=$(date -Iseconds)
 NIGHT=$(date -d '12 hours ago' +%F)   # a 00:20 restart belongs to the night that began the evening before
 RUN_ID="nightly-$(date +%Y%m%d-%H%M%S)"
 GUARD="$STATE/overnight-guard.json"
+# pending_note <decision> <reason> <held-back issues>: the night's line in state/overnight-pending.md for a night that did NOT start
+# (Flow row 22388c03, 2026-12-08: seven nights of "7-day pool below the guard" left no line anywhere the briefing reads, and the
+# briefing then showed the last night that DID run (11-24) as if it were last night's). Like STARTED, it replaces the file: the
+# file is the latest night's record. A failure to write it is logged and never costs the guard record.
+pending_note() {
+  local tmp word r
+  case "$1" in no-work) word=NO-WORK ;; no-start) word=NO-START ;; *) return 0 ;; esac
+  r=${2//[$'\n\r']/ }; [ "${3:-0}" -gt 0 ] 2>/dev/null && r="$r ($3 issue(s) held back)"
+  tmp=$(mktemp "$STATE/.overnight-pending.md.XXXXXX" 2>/dev/null) || { log "could not write the pending note ($word): no temp file"; return 1; }
+  { echo "# Overnight guarded sweep — $NIGHT"; echo; echo "$word $(date '+%F %H:%M %Z'): $r"; } > "$tmp" 2>/dev/null \
+    && mv -T -f "$tmp" "$STATE/overnight-pending.md" 2>/dev/null || { rm -f -- "$tmp"; log "could not write the pending note ($word)"; return 1; }
+}
 record() { # decision reason repos_json issues_n run_id
   local tmp
   # an exclusively created temp file beside the record (a planted symlink at a predictable name is never followed)
@@ -743,7 +755,7 @@ record() { # decision reason repos_json issues_n run_id
      --argjson repos "$3" --argjson n "$4" --arg rid "$5" \
      '{at:$at, quota_remaining:{five_hour:($f|tonumber? // null), seven_day:($w|tonumber? // null)},
        decision:$d, reason:$r, issues:$n, repos:$repos, run_id:(if $rid=="" then null else $rid end)}' \
-     > "$tmp" 2>/dev/null && mv -T -f "$tmp" "$GUARD" 2>/dev/null && { guard_line; return 0; }
+     > "$tmp" 2>/dev/null && mv -T -f "$tmp" "$GUARD" 2>/dev/null && { [ -n "$5" ] || pending_note "$1" "$2" "$4" || true; guard_line; return 0; }
   [ -n "$tmp" ] && rm -f -- "$tmp"
   log "could not write the guard record $GUARD (decision $1)"
   if nightly_lock; then publish_nightly fail "could not write the guard record for decision $1 ($GUARD)"; nightly_unlock
