@@ -559,6 +559,10 @@ stale; sfile "$K" interactive "$LIVE" "$CWDR"; { printf '{"pad":"'; head -c 7000
 stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf '{"kind":"interactive\\t%s\\t%s\\t%s\\n","pid":0,"sessionId":null,"cwd":null}\n' "$K" "$LIVE" "$CWDR" > "$T/sessions/$K.json"; out=$(wd); keep "tabs and a line break inside a JSON string (the fields are not split by tabs)"
 stale; sfile "$K" interactive "$LIVE" "$CWDR"; mkdir -p "$T/sessions-real"; mv "$T/sessions/$K.json" "$T/sessions-real/$K.json"; ln -s "$T/sessions-real/$K.json" "$T/sessions/$K.json"; out=$(wd); keep "a sessions file that is a symlink (to a file that is otherwise perfect)"
 rm -rf "$T/sessions-real"; rm -f "$T/sessions/$K.json"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; printf 'garbage\n' >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by garbage (the whole file must parse, xreview round 2)"
+stale; sfile "$K" interactive "$LIVE" "$CWDR"; head -c 70000 /dev/zero | tr '\0' ' ' >> "$T/sessions/$K.json"; out=$(wd); keep "a good object followed by padding past 64 KB (a prefix is never taken for the file)"
+sfile "$K" interactive "$LIVE" "$CWDR"; stale; rm -f "$T/state/lead.session"; mkfifo "$T/state/lead.session"; t0=$(date +%s); out=$(timeout 30 env LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" 2>&1); t1=$(date +%s)
+{ [ "$((t1 - t0))" -le 15 ] && [ -f "$T/state/lead.session" ] && grep -qx "session=$LIVE" "$T/state/lead.session"; } && ok "a FIFO where the record should be does not hang the tick: bounded read, then the record is made again from the live lead" || bad "FIFO record: $((t1 - t0)) s, $(ls -l "$T/state/lead.session" | cut -c1-10), $out"
 stale; sfile "$K" interactive "$LIVE" "$CWDR"; out=$(DREAMTEAM_LEAD_PANE=lwtest:5.5 wd); keep "the lead's pane is not there (another pane is never looked at)"
 # a process that is not a Claude, with a perfect file of its own, is not the lead (xreview round 1, finding 1)
 fresh ""; live "sleep 44"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; stale; out=$(wd); keep "a sleep with a sessions file of its own is not a Claude"
