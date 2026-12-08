@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: CHECK claude-md-size (is the repo's instructions file still small enough to carry every turn?)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/claude-md-size-check.sh
+TimeoutStartSec=1min
