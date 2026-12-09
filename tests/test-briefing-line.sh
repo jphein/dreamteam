@@ -15,7 +15,7 @@ bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 mkdir -p "$TMP/bin"
 printf '%s\n' '#!/bin/bash' 'echo "[]"' > "$TMP/bin/gh"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "$TMP/bin/notify-send"
-printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$SYSCTL_LOG"' '[ "${FAKE_TIMER_ENABLED:-0}" = 1 ]' > "$TMP/bin/systemctl"; chmod +x "$TMP/bin/systemctl"
+printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$SYSCTL_LOG"' '[ -z "${FAKE_TIMER_STATE:-}" ] || echo "$FAKE_TIMER_STATE"' '[ "${FAKE_TIMER_ENABLED:-0}" = 1 ]' > "$TMP/bin/systemctl"; chmod +x "$TMP/bin/systemctl"
 # journalctl stub: the oomd journal is a fixture (FAKE_OOM=1 → one kill line), never the host's real journal
 printf '%s\n' '#!/bin/bash' '[ "${FAKE_OOM:-0}" = fail ] && { echo "Failed to open journal" >&2; exit 1; }' '[ "${FAKE_OOM:-0}" = hint ] && { echo "Hint: You are currently not seeing messages from other users and the system." >&2; exit 0; }' '[ "${FAKE_OOM:-0}" = 1 ] && echo "Nov 17 03:12:00 familiar systemd-oomd[811]: Killed /user.slice/user-1000.slice/x.scope due to memory pressure for /user.slice being 91% > 80%"' 'exit 0' > "$TMP/bin/journalctl"; chmod +x "$TMP/bin/journalctl"
 chmod +x "$TMP/bin/gh" "$TMP/bin/notify-send"
@@ -47,6 +47,22 @@ L=$(line nw)
 # 2. a run with NO nightly record → warn (the briefing exists, the nightly said nothing)
 brief norec
 [[ "$(line norec)" == "CHECK dreamteam-briefing warn · "*"nightly sweep: no record in the last 12 h · "* ]] && ok "no nightly record → warn" || bad "norec: '$(line norec)'"
+# 2b. Flow row f6b6f0b8 (2026-12-09): a host that does not run the guarded nightly has no record, and that is not a warning.
+#     Only when systemd answers that the timer is not here; every other answer keeps "no record" and the warn.
+RECON=auto FAKE_TIMER_STATE=not-found brief nsh1
+[[ "$(line nsh1)" == "CHECK dreamteam-briefing ok · "*"nightly sweep: not scheduled on this host (the guarded nightly runs on familiar) · "* ]] \
+  && ok "no record, timer not-found here → ok, says it is not scheduled on this host" || bad "nsh1: '$(line nsh1)'"
+RECON=auto FAKE_TIMER_STATE=disabled brief nsh2
+[[ "$(line nsh2)" == "CHECK dreamteam-briefing ok · "*"not scheduled on this host"* ]] && ok "…also when the timer is disabled" || bad "nsh2: '$(line nsh2)'"
+RECON=auto FAKE_TIMER_STATE=enabled FAKE_TIMER_ENABLED=1 brief nsh3
+[[ "$(line nsh3)" == "CHECK dreamteam-briefing warn · "*"nightly sweep: no record in the last 12 h · "* ]] && ok "an ENABLED timer with no record still warns (the night did not write one)" || bad "nsh3: '$(line nsh3)'"
+RECON=auto brief nsh4
+[[ "$(line nsh4)" == "CHECK dreamteam-briefing warn · "*"nightly sweep: no record in the last 12 h · "* ]] && ok "systemd gives no answer → still warns (an instrument that cannot see says nothing is fine)" || bad "nsh4: '$(line nsh4)'"
+RECON=auto FAKE_TIMER_STATE=not-found; guard nsh5 started "guard passed"
+RECON=auto FAKE_TIMER_STATE=not-found brief nsh5
+[[ "$(line nsh5)" != *"not scheduled on this host"* ]] && ok "a record that exists is shown, never replaced by the not-scheduled text" || bad "nsh5: '$(line nsh5)'"
+RECON=0 FAKE_TIMER_STATE=not-found brief nsh6
+[[ "$(line nsh6)" == "CHECK dreamteam-briefing warn · "*"nightly sweep: no record in the last 12 h · "* ]] && ok "an explicit DREAMTEAM_RECONCILE_NIGHTLY (0 or 1) does not ask systemd: still warns" || bad "nsh6: '$(line nsh6)'"
 
 # 3. --check-only: no briefing today → fail; nothing is written into state
 brief none --check-only
