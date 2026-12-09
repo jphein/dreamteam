@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: CHECK mail-from (mail of the last 24 h that came from the bare sender "agent")
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/mail-from-check.sh
+TimeoutStartSec=1min

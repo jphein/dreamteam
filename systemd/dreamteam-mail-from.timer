@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: CHECK mail-from daily at 06:12
+[Timer]
+OnCalendar=*-*-* 06:12:00
+Persistent=true
+[Install]
+WantedBy=timers.target

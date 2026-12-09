@@ -253,7 +253,7 @@ printf '4300 4242 claude-helper\n' > "$T/st/ps"; reg alive money; [ "$?" = 1 ] &
 # 6. the relaunch
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
 rel; rc=$?
-want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\"'"
+want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=money; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\"'"
 [ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "a registered lane that is not running is started with the documented command, word for word" || bad "launch: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] $(cat "$T/out")"
 [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] && ok "the brief is typed and taken; one line says so" || bad "brief: $(cat "$T/out") / $(cat "$T/st/submitted.money" 2>&1)"
 keys=$(cut -f2- "$T/st/log" | grep '^send-keys' | tr '\n' '|')
@@ -459,7 +459,7 @@ rm -rf "$T/open" "$T/gbin"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'; printf '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}\n' > "$T/lanes/money.settings"
 rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: would relaunch (resume 3a1e0000 in $T/work/a, model opus[1m], settings $T/lanes/money.settings)" ] && [ "$(calls '^new-session')" = 0 ] && ok "sidecar: a dry run names the settings file it would pass and starts nothing" || bad "sidecar dry run: $(cat "$T/out")"
 rel; rc=$?
-want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\" --settings \"$T/lanes/money.settings\"'"
+want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=money; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\" --settings \"$T/lanes/money.settings\"'"
 [ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "sidecar: the relaunch passes it as --settings, word for word" || bad "sidecar relaunch: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] $(cat "$T/out")"
 fresh; printf 'money:0.0' > "$T/st/display"; mkdir -p "$T/lanes"; chmod 700 "$T/lanes"; printf '{"env":{}}\n' > "$T/lanes/money.settings"
 lau money --cwd "$T/work/a" --sid "$SID1"; rc=$?
@@ -487,7 +487,7 @@ fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; printf '{}\n' > "$T/lan
 # 6c. round 2 (C): lane-launch.sh starts a lane the way the relaunch does AND registers it
 fresh; printf 'money:0.0' > "$T/st/display"
 lau money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]' --brief "hello lane"; rc=$?
-want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\"'"
+want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=money; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\"'"
 [ "$rc" = 0 ] && [ "$(cat "$T/out")" = "%40" ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "lane-launch: the same launch command as the relaunch, word for word; stdout is the pane id and nothing else" || bad "lane-launch: rc=$rc out=[$(cat "$T/out")] $(cat "$T/err") [$(cut -f2- "$T/st/log" | grep '^new-session')]"
 reg get money; [ "$(sed -n 1,7p "$T/out")" = "name=money
 host=hosta
@@ -501,7 +501,7 @@ rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ 
 lau money --cwd "$T/work/a" --sid "$SID1"; [ "$?" = 1 ] && grep -q "a tmux session named money already exists: nothing started" "$T/err" && [ "$(calls '^new-session')" = 1 ] && ok "lane-launch never starts a lane twice" || bad "second launch: $(cat "$T/err")"
 #    a new session (no --sid): the record has no session id until the lane's own SessionStart hook brings it
 fresh; printf 'fresh1:0.0' > "$T/st/display"; lau fresh1 --cwd "$T/work/b"; rc=$?
-[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; claude --permission-mode bypassPermissions'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=fresh1; claude --permission-mode bypassPermissions'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
   && ok "lane-launch without --sid starts a NEW session (no --resume), types nothing without --brief, and records the lane without a session id" || bad "new session: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session') $(cat "$T/out")"
 proctable; ( cd "$T/work/b" && printf '{"session_id":"%s","model":"opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT="$T/proc" bash "$REG" record --hook ); reg get fresh1
 grep -qx "sid=$SID8" "$T/out" && ok "the new lane's own SessionStart hook then writes its session id into that record: a lane started this way can be brought back" || bad "hook after launch: $(cat "$T/out")"
