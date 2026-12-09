@@ -96,6 +96,10 @@ else
 fi
 # The retirement is documented (so a reader who remembers Argus/Iona understands).
 present 'retired'                                   "retirement: documented in the overnight section"
+# ── REACHING JP: the push sign-in pointer (Flow df56f9dd; plan FOR-AGENTS rule 29) ──
+present 'FOR-AGENTS\.md. rule 29'                   "REACHING JP: points at FOR-AGENTS rule 29"
+present "Push now\*=push-2m"                        "REACHING JP: names the Push now choice (push-<N>m)"
+present 'why-jp hardware-key'                       "REACHING JP: names --why-jp hardware-key"
 
 echo ""
 echo "test-manager-skill: PASS=$PASS FAIL=$FAIL"

@@ -828,6 +828,7 @@ the real ones get ignored.** ⭐ **The test is JP's own wording: does this REALL
 - **A gate's exit code gates the next step** (ubox0 2026-11-11 12:5x: #212 merged while static-checks reported FAIL because the chain echoed the result and went on; `cmd; echo` instead of `cmd &&`): run gate steps under `set -e` or chain them with `&&`, read the exit code, never print a result and continue past it.
 - Don't use "[for JP]", "HOLD for JP" or "JP's call" labels, and don't demand JP's yes in your own pane. JP's words relayed by the lead, quoted verbatim with a time, count as his.
 - Only the floor reaches him: money, legal signatures and filings, messages sent as JP to outside people, and his logins or hands. Prepare each of those to a single click.
+- **A sign-in whose second step is a push to his phone fires only on his word** (plan `docs/FOR-AGENTS.md` rule 29, FRICTION 228): stage up to the step before it, then file the card with `--choices 'Push now*=push-2m,Later=snooze:+1d'`, `--why-jp hardware-key`, `--owner` the lane that drives the browser; when the word lands, fire within a minute, and only if that lane is up.
 
 ## ✅ Fleet lessons — every lead, every lane (measured 2026-09-29/30)
 
