@@ -61,4 +61,26 @@ env -i HOME="$T/home" PATH="$T/bin:/usr/bin:/bin" HEADLESS_CHROME_BIN="$T/alt/my
 mkdir -p "$T/empty"; env -i HOME="$T/home" PATH="$T/empty" /bin/bash "$W" x 2>/dev/null; rc=$?
 [ "$rc" = 127 ] && ok "no browser on PATH: exit 127" || bad "no-browser rc=$rc"
 
+# J13/W2 row 7 (TOOLING-FRICTION 2026-11-21 17:2x keyring wait; 2026-11-17 17:4x proxy env). Each check is RED on main.
+run "$W" about:blank
+grep -qx -- --password-store=basic "$T/argv" && grep -qx -- --use-mock-keychain "$T/argv" \
+  && ok "adds --password-store=basic --use-mock-keychain (no keyring wait)" || bad "keyring flags $(tr '\n' ' ' < "$T/argv")"
+run "$W" --password-store=gnome about:blank
+[ "$(grep -c -- '^--password-store' "$T/argv")" = 1 ] && grep -qx -- --password-store=gnome "$T/argv" \
+  && ok "the caller's --password-store wins" || bad "password-store override $(tr '\n' ' ' < "$T/argv")"
+mkdir -p "$T/pbin"; cat > "$T/pbin/google-chrome" <<S
+#!/usr/bin/env bash
+env > "$T/env"; printf '%s\n' "\$@" > "$T/argv2"
+S
+chmod +x "$T/pbin/google-chrome"
+penv() { env -i HOME="$T/home" PATH="$T/pbin:/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" "$@"; }
+penv https_proxy=http://127.0.0.1:3456 HTTP_PROXY=http://127.0.0.1:3456 "$W" about:blank
+! grep -qi '_proxy=' "$T/env" && grep -qx -- --no-proxy-server "$T/argv2" \
+  && ok "a lane's *_proxy env is stripped and --no-proxy-server added" || bad "proxy env: $(grep -i _proxy "$T/env" | tr '\n' ' ') argv: $(tr '\n' ' ' < "$T/argv2")"
+penv https_proxy=http://127.0.0.1:3456 HEADLESS_CHROME_KEEP_PROXY=1 "$W" about:blank
+grep -q '^https_proxy=' "$T/env" && ! grep -qx -- --no-proxy-server "$T/argv2" && ok "HEADLESS_CHROME_KEEP_PROXY=1 keeps the proxy" || bad "keep proxy"
+penv "$W" about:blank
+! grep -qx -- --no-proxy-server "$T/argv2" && ok "no proxy env: no --no-proxy-server" || bad "--no-proxy-server added without a proxy"
+penv https_proxy=http://p:1 "$W" --proxy-server=http://real:8080 about:blank
+! grep -qx -- --no-proxy-server "$T/argv2" && grep -qx -- --proxy-server=http://real:8080 "$T/argv2" && ok "the caller's --proxy-server wins" || bad "proxy flag override"
 echo "headless-chrome: $pass passed, $fail failed"; [ "$fail" = 0 ]
