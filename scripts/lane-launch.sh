@@ -97,7 +97,9 @@ undo() {    # the launch did not happen: the registry is put back as it was
   if [ "$had" = 1 ]; then ( umask 077; t=$(mktemp "$DIR/.lane.XXXXXX") && printf '%s\n' "$prev" > "$t" && mv -T -f -- "$t" "$DIR/$name.lane" ) 2>/dev/null
   else bash "$REG" forget "$name" >/dev/null 2>&1; fi
 }
-pane=$(launch "$name" "$cwd" "$sid" "$model") || { undo; fail "tmux could not start the session $name: nothing recorded"; }
+pane=$(launch "$name" "$cwd" "$sid" "$model"); lrc=$?
+[ "$lrc" != 3 ] || { undo; fail "the settings file $DIR/$name.settings is refused: nothing started"; }
+[ "$lrc" = 0 ] || { undo; fail "tmux could not start the session $name: nothing recorded"; }
 where=""
 if [[ "$pane" =~ ^%[0-9]+$ ]]; then
   where=$(tm display -p -t "$pane" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || where=""

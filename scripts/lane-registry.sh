@@ -14,7 +14,7 @@
 #                                    ~/.claude/state/dreamteam/lane-registry.log)
 #   lane-registry.sh list [--all]    this host's records, one tab-separated line each (name, parked, sid, cwd, model)
 #   lane-registry.sh get <name>      one record as it is stored
-#   lane-registry.sh forget <name>   remove a record
+#   lane-registry.sh forget <name>   remove a record (and its settings sidecar <name>.settings, lane-launch-lib.sh)
 #   lane-registry.sh alive <name>    exit 0 only when that lane's tmux session exists AND a Claude process runs in
 #                                    one of its panes; 1 otherwise. THE instrument for "is this lane there": a
 #                                    mailbox, a socket or a session name alone never answers it
@@ -352,7 +352,7 @@ except Exception:
   forget)
     [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
     [ -e "$DIR/$1.lane" ] || [ -L "$DIR/$1.lane" ] || fail "no record for $1"
-    rm -f -- "$DIR/$1.lane" && echo "lane-registry: $1 forgotten" ;;
+    rm -f -- "$DIR/$1.lane" "$DIR/$1.settings" && echo "lane-registry: $1 forgotten" ;;   # its sidecar too: a new lane of that name never inherits it
   trust)           # for lane-relaunch.sh: the registry dir exists and can be believed (made 0700 when it is not there)
     [ "$#" -eq 0 ] || usage
     trust_dir --create ;;
