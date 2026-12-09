@@ -54,10 +54,34 @@ resumable() {
   [ "$got" = "$1" ] || return 2
 }
 
+# lane_settings <name>: the lane's own settings file, if it has one: the sidecar $DIR/<name>.settings beside its
+# record. Why (Flow 66ef3aa9, 2026-12-08): some Claude Code settings are read ONCE at startup and ONLY from
+# --settings or ~/.claude/settings.json (Code Mode on 2.1.336 refuses a project's own settings, why=own_settings),
+# so a per-lane setting must ride on the launch command, and must survive a boot relaunch. A sidecar, not a record
+# key: every reader refuses a record with an unknown key, and older copies glob only *.lane and never see this file.
+# Prints the path when there is one to pass; prints nothing when there is none.
+#   0 none, or a usable one (printed) · 1 refused, with one line on stderr: a symlink, not a regular file, not this
+#   user's, writable by group or others, a path that is not plain, or not a JSON object. A refused sidecar starts
+#   NOTHING: a lane started without the settings it was given would be a silent change of what it runs as.
+lane_settings() {
+  local f="$DIR/$1.settings" m
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ -L "$f" ] || [ ! -f "$f" ]; then echo "lane-launch-lib: $f is not a plain file: refused" >&2; return 1; fi
+  [[ "$f" =~ ^/[A-Za-z0-9_./-]+$ ]] || { echo "lane-launch-lib: the path $f is not plain: refused" >&2; return 1; }
+  [ "$(stat -c %u -- "$f" 2>/dev/null)" = "$(id -u)" ] || { echo "lane-launch-lib: $f is not this user's: refused" >&2; return 1; }
+  m=$(stat -c %a -- "$f" 2>/dev/null) || { echo "lane-launch-lib: $f could not be read: refused" >&2; return 1; }
+  (( (8#$m & 8#022) == 0 )) || { echo "lane-launch-lib: $f is writable by others: refused" >&2; return 1; }
+  python3 -I -c 'import json, sys; sys.exit(0 if isinstance(json.load(open(sys.argv[1])), dict) else 1)' "$f" 2>/dev/null \
+    || { echo "lane-launch-lib: $f is not a JSON object: refused" >&2; return 1; }
+  printf '%s' "$f"
+}
+
 # launch <name> <cwd> <sid or ""> <model or "">: a detached tmux session of that name in that directory running
-# Claude Code (resuming <sid> when one is given); prints the new pane's id (%N). Exit: tmux's.
+# Claude Code (resuming <sid> when one is given, with --settings <its sidecar> when lane_settings names one);
+# prints the new pane's id (%N). Exit: tmux's, or 3 when the sidecar is refused (nothing is started).
 launch() {
-  local cmd="bash -lc '. $ENVF; claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}'"
+  local s; s=$(lane_settings "$1") || return 3
+  local cmd="bash -lc '. $ENVF; claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")

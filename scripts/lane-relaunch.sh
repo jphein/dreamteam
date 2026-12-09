@@ -12,6 +12,7 @@
 #   already running                its tmux session has a Claude process: nothing is touched (never started twice)
 #   session exists, no Claude      a tmux session of that name is there without Claude in it: LEFT ALONE and said
 #                                  (it may be a person's shell; this tool never types into or ends what it did not start)
+#   not started: its settings …    the lane's sidecar <name>.settings is refused (lane_settings in the lib says why)
 #   skipped: …                     no session id, a cwd that is gone, a session id whose transcript is gone or is
 #                                  NOT under the project dir of the record's own directory (see "What may be resumed")
 #   relaunched, brief submitted    started in its own tmux session, and the one-line brief was typed and taken
@@ -21,7 +22,8 @@
 #                                  is typed; the lib's log line names the file)
 # How a lane is started (the lead's 12-04 procedure, verbatim):
 #   tmux new-session -d -s <name> -c <cwd> "bash -lc '. ~/.config/claude-code/env.sh; claude --resume <sid>
-#                                                     --permission-mode bypassPermissions [--model <model>]'"
+#                                                     --permission-mode bypassPermissions [--model <model>]
+#                                                     [--settings <registry dir>/<name>.settings]'"
 # then, once the prompt is there, the brief: C-u, the text typed literally, a PAUSE of 2 s, Enter, and the input box
 # read back. A line typed without the pause does not submit on Claude Code 2.1.335 and later (TOOLING-FRICTION rows
 # ce77238, bbec73a); if the text is still in the box after Enter, Enter is pressed once more, and what is true then
@@ -108,7 +110,8 @@ while IFS= read -r name; do
     1) echo "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)"; rc=1; continue ;;
     *) echo "lane $name: skipped: session ${sid%%-*} was not made in this lane's directory $cwd (a stale or foreign record)"; rc=1; continue ;;
   esac
-  if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model})"; continue; fi
+  if ! st=$(lane_settings "$name"); then echo "lane $name: not started: its settings file $DIR/$name.settings is refused"; rc=1; continue; fi
+  if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model}${st:+, settings $st})"; continue; fi
   if ! pane=$(launch "$name" "$cwd" "$sid" "$model"); then echo "lane $name: tmux could not start its session"; rc=1; continue; fi
   [[ "$pane" =~ ^%[0-9]+$ ]] || { echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: tmux did not name the new pane"; rc=1; continue; }
   brief "$pane"

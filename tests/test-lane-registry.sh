@@ -454,6 +454,36 @@ gq "$ME:x:$GID:\n"; echo 2 > "$T/getent.rc"; "${E[@]}" "PATH=$T/gbin:$T/bin:$PAT
 [ "$n" = 8 ] && ok "another member, a group of another name, another gid, two lines, a short line, no answer, or getent failing: the group is not private, the registry is refused" || bad "private group refused: $n of 8"
 rm -rf "$T/open" "$T/gbin"
 
+# 6s. a lane's settings sidecar <name>.settings rides on the launch as --settings (Flow 66ef3aa9: Code Mode is read
+#     only at startup and only from --settings or the user's settings, never from a project's own)
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'; printf '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}\n' > "$T/lanes/money.settings"
+rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: would relaunch (resume 3a1e0000 in $T/work/a, model opus[1m], settings $T/lanes/money.settings)" ] && [ "$(calls '^new-session')" = 0 ] && ok "sidecar: a dry run names the settings file it would pass and starts nothing" || bad "sidecar dry run: $(cat "$T/out")"
+rel; rc=$?
+want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -lc '. /etc/lane-env.sh; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\" --settings \"$T/lanes/money.settings\"'"
+[ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "sidecar: the relaunch passes it as --settings, word for word" || bad "sidecar relaunch: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] $(cat "$T/out")"
+fresh; printf 'money:0.0' > "$T/st/display"; mkdir -p "$T/lanes"; chmod 700 "$T/lanes"; printf '{"env":{}}\n' > "$T/lanes/money.settings"
+lau money --cwd "$T/work/a" --sid "$SID1"; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q -- "--permission-mode bypassPermissions --settings \"$T/lanes/money.settings\"'$" && ok "sidecar: lane-launch passes it too (one launch for both)" || bad "sidecar lane-launch: rc=$rc $(cat "$T/err") [$(cut -f2- "$T/st/log" | grep '^new-session')]"
+#    refused: a symlink, writable by others, not a JSON object. Nothing starts, one line says why
+for kind in symlink open array; do
+  fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; f="$T/lanes/money.settings"
+  case "$kind" in
+    symlink) printf '{}\n' > "$T/real.json"; ln -s "$T/real.json" "$f"; why="is not a plain file" ;;
+    open)    printf '{}\n' > "$f"; chmod 622 "$f"; why="is writable by others" ;;
+    array)   printf '[1]\n' > "$f"; why="is not a JSON object" ;;
+  esac
+  rel; rc=$?
+  [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: not started: its settings file $f is refused" ] && grep -q "$why: refused" "$T/err" && [ "$(calls '^new-session')" = 0 ] \
+    && ok "sidecar refused ($kind): nothing starts, the line and the reason say so" || bad "sidecar $kind: rc=$rc out=[$(cat "$T/out")] err=[$(cat "$T/err")] starts=$(calls '^new-session')"
+  rm -f "$T/real.json"
+done
+fresh; mkdir -p "$T/lanes"; chmod 700 "$T/lanes"; printf '[1]\n' > "$T/lanes/fresh1.settings"
+lau fresh1 --cwd "$T/work/b"; rc=$?
+[ "$rc" = 1 ] && grep -q "the settings file $T/lanes/fresh1.settings is refused: nothing started" "$T/err" && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/lanes/fresh1.lane" ] \
+  && ok "sidecar refused at lane-launch: nothing starts and the registry is put back (no record left)" || bad "lane-launch refused sidecar: rc=$rc $(cat "$T/err") $(lsl "$T/lanes")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; printf '{}\n' > "$T/lanes/money.settings"; reg forget money
+[ "$?" = 0 ] && [ -z "$(lsl "$T/lanes")" ] && ok "forget removes the sidecar with the record: a new lane of that name never inherits it" || bad "forget left: $(lsl "$T/lanes")"
+
 # 6c. round 2 (C): lane-launch.sh starts a lane the way the relaunch does AND registers it
 fresh; printf 'money:0.0' > "$T/st/display"
 lau money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]' --brief "hello lane"; rc=$?
