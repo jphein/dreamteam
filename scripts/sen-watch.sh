@@ -42,5 +42,12 @@ sweep_once() {    # stdout as it comes; then the stderr records; then the exit r
     fold_stderr < "$err"; [ "$rc" -eq 0 ] || echo "stderr: sen-sweep.sh exited $rc"; rm -f "$err"; } \
     | tee >(sed "s/^/$(date +%H:%M) /" > "$SWEEP_LAST") | sed -u 's/^/[sweep] /'
 }
-( sleep 20; while true; do sweep_once; sleep 900; done ) &
+# item 2 for lanes on OTHER hosts (Flow 19f0b211, friction a5db679): the sweep above walks this host's panes only; this
+# reads each registered lane of another host over ssh and keys /compact through poke.sh (scripts/sweep-remote-compact.sh).
+# Its lines go to the watch like the sweep's; a failure or a timeout is a line, never silence.
+REMOTE_COMPACT="${REMOTE_COMPACT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sweep-remote-compact.sh}"
+remote_compact_once() {
+  local rc; { timeout -k 10 "${REMOTE_COMPACT_TIMEOUT:-240}" bash "$REMOTE_COMPACT" 2>&1; rc=$?; [ "$rc" -eq 0 ] || echo "stderr: sweep-remote-compact.sh exited $rc"; } | sed -u 's/^/[sweep] /'
+}
+( sleep 20; while true; do sweep_once; remote_compact_once; sleep 900; done ) &
 wait
