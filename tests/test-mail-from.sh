@@ -40,6 +40,7 @@ line $((NOW-70000)) agent@serialhub e > "$M/plan-chat.md"
 run; chk "warn: rc 0 (a line was published)" "$RC" 0
 has "warn: status and total" "$OUT" "CHECK mail-from warn · 4 mails in the last 24 h came from=agent (sen 3, plan-chat 1)"
 has "warn: says what to do" "$OUT" "lane-launch.sh"
+has "warn: says a lane sends from its OWN host (the ssh-through case, found 12-09 13:0x)" "$OUT" "send from the lane's OWN host"
 
 # 3 only the bare sender counts
 fresh

@@ -4,11 +4,14 @@
 #
 #   mail-from-check.sh
 #
-# agent-mail names the sender from AGENT_MAIL_FROM and falls back to `agent`. A lane that sent with it unset (a session
-# started by hand, a resume, an `ssh familiar agent-mail send` that did not pass it on) leaves a line nobody can tell from
-# any other lane's: on 2026-12-09 2273 of sen.md's mails read from=agent, and ubox0 lost money's reply for 25 minutes in
-# agent-familiar.md. lane-launch.sh and lane-relaunch.sh now export AGENT_MAIL_FROM=<lane>; this check shows what still
-# slips past them.
+# agent-mail names the sender from AGENT_MAIL_FROM and falls back to `agent`. Two ways to leave a bare-agent line that
+# nobody can tell from any other lane's: the variable is unset (a session started by hand, a resume), or the lane sends
+# THROUGH ssh from another host: agent-mail resolves the sender with `raven where <name> --host <the host agent-mail
+# RUNS on>`, so over `ssh familiar agent-mail send` a lane that lives on serialhub is not found and the mail goes out as
+# the host's default agent (found 2026-12-09 13:0x: the variable set INSIDE the ssh command changed nothing). On
+# 2026-12-09 2273 of sen.md's mails read from=agent, and ubox0 lost money's reply for 25 minutes in agent-familiar.md.
+# lane-launch.sh and lane-relaunch.sh now export AGENT_MAIL_FROM=<lane>; a lane sends from its own host
+# (`AGENT_MAIL_FROM=<lane> agent-mail send sen@familiar …`); this check shows what still slips past both.
 #
 # Line:  CHECK mail-from[-<host>] ok   · no mail from=agent in the last 24 h (N mailboxes read) · daily, owner Sen
 #        CHECK …                  warn · N mails in 24 h came from=agent (sen 12, plan-chat 1): <what to do> · …
@@ -54,5 +57,5 @@ if [ "$total" -eq 0 ]; then
   check_line "$NAME" ok "no mail from=agent in the last ${HOURS} h ($files mailboxes read)" "$OWNER"; exit $?
 fi
 top=$(printf '%s\n' "$out" | awk -F'\t' '$1!="TOTAL"{print $2" "$1}' | sort -rn | head -5 | awk '{printf "%s%s %s", (NR>1?", ":""), $2, $1}')
-check_line "$NAME" warn "$total mails in the last ${HOURS} h came from=agent ($top): a session that sent with AGENT_MAIL_FROM unset; start the lane with lane-launch.sh (it exports the lane's name) or set it in the sender's environment, and pass it through ssh" "$OWNER"
+check_line "$NAME" warn "$total mails in the last ${HOURS} h came from=agent ($top): a sender with AGENT_MAIL_FROM unset, or one that sent through ssh from another host; start the lane with lane-launch.sh (it exports the lane's name) and send from the lane's OWN host (AGENT_MAIL_FROM=<lane> agent-mail send <to>@<host>), because the sender must be a raven agent registered where agent-mail runs" "$OWNER"
 exit $?
