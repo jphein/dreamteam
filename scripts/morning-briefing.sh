@@ -147,6 +147,15 @@ if [ -f "$GREC" ]; then
     [ -n "$PER" ] && NIGHTLY="$NIGHTLY — $PER"
   fi
 fi
+# A host that does not run the guarded nightly has no record to show: saying "no record in the last 12 h" made katana's
+# CHECK warn every morning (Flow row f6b6f0b8, 2026-12-09: the night had run, 3 of 3 repos finished, on familiar). Only
+# when systemd ANSWERS that the timer is not here ("not-found" or "disabled"; no answer, or an enabled timer with no
+# record, still reads "no record" and warns) and only when the tests' 0 and 1 are not set.
+if [ -z "$NIGHTLY" ] && [ "${DREAMTEAM_RECONCILE_NIGHTLY:-auto}" = auto ]; then
+  case "$(systemctl --user is-enabled dreamteam-nightly-guarded.timer 2>/dev/null)" in
+    not-found|disabled) NIGHTLY="not scheduled on this host (the guarded nightly runs on familiar)" ;;
+  esac
+fi
 
 # last systemd-oomd kill overnight (same source as incident-report.sh). Measured BEFORE the quiet-night exit below, so
 # an OOM night with no other activity still says so (and its CHECK line warns).
