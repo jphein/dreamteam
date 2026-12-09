@@ -81,7 +81,10 @@ lane_settings() {
 # prints the new pane's id (%N). Exit: tmux's, or 3 when the sidecar is refused (nothing is started).
 launch() {
   local s; s=$(lane_settings "$1") || return 3
-  local cmd="bash -lc '. $ENVF; claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
+  # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
+  # 2273 of sen.md's mails read from=agent, and a lane's reply could not be told from any other's). The lane name is the
+  # tmux session name and already matches RX_NAME (letters, digits . _ -), so it is safe inside the single quotes.
+  local cmd="bash -lc '. $ENVF; export AGENT_MAIL_FROM=$1; claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
