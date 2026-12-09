@@ -160,3 +160,5 @@ for f in scripts/*.sh; do bash -n "$f" && echo "OK: $f"; done
 python3 -c "import json; json.load(open('hooks/hooks.json')); print('hooks OK')"
 CLAUDE_PLUGIN_ROOT=$PWD scripts/mem-budget.sh   # set CLAUDE_PLUGIN_ROOT so it reads config.json, not baked-in defaults
 ```
+
+- **tests/test-sweep-remote-compact.sh** (12 checks, Flow 19f0b211, friction a5db679): the lead sweep's item 2 for a lane on another host (`scripts/sweep-remote-compact.sh`: registry host, ONE pane over ssh, `poke.sh <lane> /compact`). Pins: ≥45 % boundary (45 yes, 44 no), same-host and parked lanes skipped, typed box and busy pane skipped, 6 h hold with an older marker letting a nudge through, two panes or a failed capture said as UNREAD (never guessed), a failed poke said with no marker, `--dry-run` types nothing, an unreadable registry exits 1. 9 mutants red. Not covered: a real remote pane (live check is by hand from familiar).
