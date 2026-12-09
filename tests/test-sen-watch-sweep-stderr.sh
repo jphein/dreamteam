@@ -26,7 +26,7 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 finish() { echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exit; }
 
 grep -q 'sen-sweep.sh 2>/dev/null' "$W" && fail "the sweep's stderr is still dropped (2>/dev/null on the call)" || pass "no 2>/dev/null on the sweep call"
-grep -q '^( sleep 20; while true; do sweep_once; sleep 900; done ) &$' "$W" && pass "the 15-min loop runs sweep_once" || fail "the 15-min loop does not run sweep_once"
+grep -q '^( sleep 20; while true; do sweep_once; remote_compact_once; sleep 900; done ) &$' "$W" && pass "the 15-min loop runs sweep_once, then remote_compact_once" || fail "the 15-min loop does not run sweep_once and remote_compact_once"
 grep -q 'timeout -k 10 "$SWEEP_TIMEOUT" bash "$SEN_SWEEP" 2> "$err"' "$W" && pass "the sweep runs under timeout -k 10 with its stderr to a file" || fail "the sweep call is not bounded by timeout -k 10 with stderr to a file"
 grep -q '^SWEEP_TIMEOUT="${SWEEP_TIMEOUT:-600}"\|SWEEP_TIMEOUT="${SWEEP_TIMEOUT:-600}"$' "$W" && pass "the bound is 600 s by default" || fail "the default bound is not 600 s"
 source <(sed -n '/^fold_stderr() {/,/^}/p; /^sweep_once() {/,/^}/p' "$W")
@@ -112,5 +112,18 @@ stub hang 'echo "before the hang"; sleep 20'; t0=$(date +%s); run "$TMP/hang.sh"
 # 11. a header cut off before its exception line, no kill: still one record, flushed at the end
 stub cut 'printf "%s\n" "Traceback (most recent call last):" "  File \"x.py\", line 1, in <module>" >&2'; run "$TMP/cut.sh"
 [ "$(cat "$OUT")" = '[sweep] stderr: Traceback (most recent call last): · File "x.py", line 1, in <module>' ] && pass "a cut-off traceback is still one record (flushed at the end)" || fail "cut-off traceback output: $(cat "$OUT")"
+
+# 12. remote_compact_once (Flow 19f0b211): the remote-lane item 2 runs beside the sweep; its lines reach the watch
+# prefixed, a failing or timed-out run is a line of its own, and a run that prints nothing adds nothing
+source <(sed -n '/^remote_compact_once() {/,/^}/p' "$W")
+declare -F remote_compact_once >/dev/null && pass "remote_compact_once is defined in sen-watch.sh" || fail "remote_compact_once is not defined"
+stub rc1 'echo "pane nebula@serialhub: ctx 47% → /compact sent (item 2)"'
+[ "$(REMOTE_COMPACT="$TMP/rc1.sh" remote_compact_once)" = "[sweep] pane nebula@serialhub: ctx 47% → /compact sent (item 2)" ] && pass "a remote /compact line reaches the watch, prefixed" || fail "remote line not prefixed"
+stub rc2 'echo partial; exit 3'
+[ "$(REMOTE_COMPACT="$TMP/rc2.sh" remote_compact_once | tail -1)" = "[sweep] stderr: sweep-remote-compact.sh exited 3" ] && pass "a failing remote run is a line, not silence" || fail "failure not said"
+stub rc3 'sleep 30'
+[ "$(REMOTE_COMPACT="$TMP/rc3.sh" REMOTE_COMPACT_TIMEOUT=1 remote_compact_once | tail -1)" = "[sweep] stderr: sweep-remote-compact.sh exited 124" ] && pass "a hung remote run is cut and said (exit 124)" || fail "timeout not said"
+stub rc4 'true'
+[ -z "$(REMOTE_COMPACT="$TMP/rc4.sh" remote_compact_once)" ] && pass "a quiet run adds nothing" || fail "quiet run printed"
 
 finish
