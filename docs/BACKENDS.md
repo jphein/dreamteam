@@ -8,13 +8,13 @@ Optional and off by default (`.local.enabled`). Only for work that needs no fron
 mechanical bulk, cron summaries, embeddings, pre-filter triage. Its output goes through the oracle
 before any commit.
 
-| Backend | API | Needs | Status |
-|---|---|---|---|
-| Ollama on a desktop GPU box (RTX 2080 Ti, 11 GiB, Turing sm_75) | Ollama `/api/generate`, `/api/tags` | Ollama >= 0.40 as a user unit; host and model in the private overlay `~/.config/dreamteam/local.json` on each consumer; the box's firewall allows only the consumer host | **live 2026-11-12**: `qwen3.5:9b-q4_K_M` (6.6 GB, all in VRAM, 16k context, unloads after 5 idle minutes); 61-65 tok/s, summaries pass, code fails (table below) |
-| Ollama embeddings | `/api/embeddings` | `nomic-embed-text:v1.5` pulled on the same box | the default `embedApi`; `--embed` exits 3 where it is not pulled and the caller falls back |
-| The forge gateway (LiteLLM on the always-on box; OpenAI-compatible) | `/v1/chat/completions`, `/v1/models` | the URL and a model alias in the private overlay (`gateway`, `gatewayModel`); a 0600 key file the lead places (`gatewayKeyFile`) | **live since 2026-11-29 (row 4159452b)**: the FIRST backend of `local-model.sh`; its chain (e.g. `brief-summary` → the desktop 9B, the server's 35B, a cloud fallback) picks the box; raw Ollama is the fallback |
-| The fleet's embedding server (an OpenAI-compatible llama-server serving nomic-embed-text-v1.5) | `/v1/embeddings` | `embedApi: openai`, `embedHost` in the overlay, a 0600 key file (`embedKeyFile`) | adapter live 2026-11-29 (row 4159452b); each host needs the key file placed |
-| OpenAI-compatible llama-server (a server GPU, qwen3.6-35B-A3B) | `/v1/chat/completions` | reached through the gateway's chains above | served through the gateway since 2026-11-29; no direct adapter |
+| Backend | API | Needs | Status | Token | Token-less by |
+|---|---|---|---|---|---|
+| Ollama on a desktop GPU box (RTX 2080 Ti, 11 GiB, Turing sm_75) | Ollama `/api/generate`, `/api/tags` | Ollama >= 0.40 as a user unit; host and model in the private overlay `~/.config/dreamteam/local.json` on each consumer; the box's firewall allows only the consumer host | **live 2026-11-12**: `qwen3.5:9b-q4_K_M` (6.6 GB, all in VRAM, 16k context, unloads after 5 idle minutes); 61-65 tok/s, summaries pass, code fails (table below) | none | — |
+| Ollama embeddings | `/api/embeddings` | `nomic-embed-text:v1.5` pulled on the same box | the default `embedApi`; `--embed` exits 3 where it is not pulled and the caller falls back | none | — |
+| The forge gateway (LiteLLM on the always-on box; OpenAI-compatible) | `/v1/chat/completions`, `/v1/models` | the URL and a model alias in the private overlay (`gateway`, `gatewayModel`); a 0600 key file the lead places (`gatewayKeyFile`) | **live since 2026-11-29 (row 4159452b)**: the FIRST backend of `local-model.sh`; its chain (e.g. `brief-summary` → the desktop 9B, the server's 35B, a cloud fallback) picks the box; raw Ollama is the fallback | unclear | — |
+| The fleet's embedding server (an OpenAI-compatible llama-server serving nomic-embed-text-v1.5) | `/v1/embeddings` | `embedApi: openai`, `embedHost` in the overlay, a 0600 key file (`embedKeyFile`) | adapter live 2026-11-29 (row 4159452b); each host needs the key file placed | unclear | — |
+| OpenAI-compatible llama-server (a server GPU, qwen3.6-35B-A3B) | `/v1/chat/completions` | reached through the gateway's chains above | served through the gateway since 2026-11-29; no direct adapter | unclear | — |
 
 ### Model choice for an 11 GiB Turing card (2026-11-12)
 
