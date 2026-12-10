@@ -109,7 +109,12 @@ guard_line() {
     dry-run) st=ok;   fact="night $night: dry run, nothing started" ;;
     no-start)
       fact="night $night: held, $(jq -r '.reason // ""' <<<"$snap" | cut -c1-120)"
-      if jq -e '.reason | test("launch failed")' <<<"$snap" >/dev/null 2>&1; then st=fail; else st=warn; fi ;;
+      # a pool under its floor is the guard doing its job (Sen 12-10: ok with the note); a fail-closed hold (proxy
+      # silent, no figure) is something to read (warn); a failed launch is a fail
+      if jq -e '.reason | test("launch failed")' <<<"$snap" >/dev/null 2>&1; then st=fail
+      elif jq -e '.reason | test("pool at [0-9.]+, below the [0-9.]+ (start )?guard")' <<<"$snap" >/dev/null 2>&1; then
+        st=ok; fact="night $night: held by the quota guard as designed ($(jq -r '.reason // ""' <<<"$snap" | cut -c1-100))"
+      else st=warn; fi ;;
     started)
       plan="$STATE/overnight-runs/${rid//[^A-Za-z0-9-]/}/plan.json"
       # a deadline is a JSON number in [1e9, 4102444800) (2001–2100), floored to whole seconds (jq normalizes 1e9 or

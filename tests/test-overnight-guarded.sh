@@ -653,8 +653,17 @@ reset; rm -rf "$TMP/checks"; mkqueue jphein/starcharts:0
 FAKE_QUOTA="$Q_OK" run_g >/dev/null
 [[ "$(cl)" =~ $NSHAPE ]] && [[ "$(cl)" == "CHECK nightly-guarded ok · night "*": nothing queued (no open dream issues) · "* ]] && pass "line: no-work → ok, nothing queued" || fail "line no-work: '$(cl)'"
 reset; rm -rf "$TMP/checks"; mkqueue jphein/starcharts:2
+FAKE_GH_starcharts="$I2" FAKE_QUOTA="$Q_LOW7" run_g >/dev/null
+[[ "$(cl)" == "CHECK nightly-guarded ok · night "*": held by the quota guard as designed (7-day pool at 0.29, below the "*" guard)"* ]] && pass "line: 7-day pool under its floor → ok, held by the guard + reason" || fail "line held 7d: '$(cl)' decision=$(gj .decision)"
+reset; rm -rf "$TMP/checks"; mkqueue jphein/starcharts:2
+FAKE_GH_starcharts="$I2" FAKE_QUOTA="$Q_LOW5" run_g >/dev/null
+[[ "$(cl)" == "CHECK nightly-guarded ok · night "*": held by the quota guard as designed (5-hour pool at 0.69, below the "*" start guard)"* ]] && pass "line: 5-hour pool under the start guard → ok, held by the guard" || fail "line held 5h: '$(cl)' decision=$(gj .decision)"
+reset; rm -rf "$TMP/checks"; mkqueue jphein/starcharts:2
 FAKE_GH_starcharts="$I2" FAKE_QUOTA='{"aggregate":{"fiveHour":{"utilization":0.31},"sevenDay":{"utilization":0.2}}}' run_g >/dev/null
-[[ "$(cl)" == "CHECK nightly-guarded warn · night "*": held, "* ]] && pass "line: quota-held night → warn, held + reason" || fail "line held: '$(cl)' decision=$(gj .decision)"
+[[ "$(cl)" == "CHECK nightly-guarded warn · night "*": held, the proxy answered without a 5-hour remaining figure (fail closed)"* ]] && pass "line: utilization-only quota (no remaining figure) → warn, fail closed" || fail "line util-only: '$(cl)' decision=$(gj .decision)"
+reset; rm -rf "$TMP/checks"; mkqueue jphein/starcharts:2
+FAKE_GH_starcharts="$I2" FAKE_QUOTA='{"aggregate":{}}' run_g >/dev/null
+[[ "$(cl)" == "CHECK nightly-guarded warn · night "*": held, "*"fail closed"* ]] && pass "line: fail-closed hold (no figure) → still warn" || fail "line fail-closed: '$(cl)' decision=$(gj .decision)"
 reset; rm -rf "$TMP/checks"; mkqueue jphein/realmwatch:2
 FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g >/dev/null
 [[ "$(cl)" == "CHECK nightly-guarded ok · night "*"finished 1, stopped 0, skipped 0"* ]] && pass "line: INLINE run finished → ok after the runner's finish" || fail "line finished: '$(cl)'"
