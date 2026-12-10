@@ -21,7 +21,10 @@ env_() { DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" DR
 helper() { env_ bash "$H" "$@"; }
 bundle() { env_ bash "$B" > "$T/out" 2>&1; }
 mk() { git init -q -b main "$1"; git -C "$1" commit -q --allow-empty -m first; }
-files() { ls "$BD" 2>/dev/null | grep -c "^$1-[0-9]\{8\}\.bundle$"; }
+st() { local r; r=$(realpath "$1"); printf "%s-%s" "$(basename "$r")" "$(printf %s "$r" | sha256sum | cut -c1-8)"; }
+bf() { printf "%s/%s-%s.bundle" "$BD" "$(st "$1")" "$2"; }
+files() { ls "$BD" 2>/dev/null | grep -c "^$(st "$1")-[0-9]\{8\}\.bundle$"; }
+leftovers() { find "$1" -mindepth 1 -maxdepth 1 \( -name ".*" -o -name "*.tmp*" \); }
 day() { date -u -d "@$NOW" +%Y%m%d; }
 
 # --- the helper
@@ -60,38 +63,38 @@ printf '%s\tletters\t2026-12-10\tjp\n%s\tfork\t2026-12-10\tjp\tahead\n' "$(realp
 bundle; rc=$?
 [ "$rc" = 0 ] && ok || bad "bundle rc $rc: $(cat "$T/out")"
 D0=$(day)
-[ -f "$BD/r1-$D0.bundle" ] && [ -f "$BD/r3-$D0.bundle" ] && ok || bad "bundles missing (every listed repo, either kind): $(ls "$BD" 2>&1)"
-git -C "$P/r1" bundle verify "$BD/r1-$D0.bundle" >/dev/null 2>&1 && ok || bad "the bundle does not verify"
-sz=$(stat -c %s "$BD/r1-$D0.bundle"); grep -q "r1 .*$sz" "$LOG" && ok || bad "log has no size line for r1: $(cat "$LOG" 2>&1)"
-ls "$BD" | grep -q '\.tmp\|^\.' && bad "a temp file was left behind" || ok
-cp "$BD/r1-$D0.bundle" "$T/first.bundle"
+[ -f "$(bf "$P/r1" $D0)" ] && [ -f "$(bf "$V/r3" $D0)" ] && ok || bad "bundles missing (every listed repo, either kind): $(ls "$BD" 2>&1)"
+git -C "$P/r1" bundle verify "$(bf "$P/r1" $D0)" >/dev/null 2>&1 && ok || bad "the bundle does not verify"
+sz=$(stat -c %s "$(bf "$P/r1" $D0)"); grep -q "r1 .*$sz" "$LOG" && ok || bad "log has no size line for r1: $(cat "$LOG" 2>&1)"
+[ -z "$(leftovers "$BD")" ] && ok || bad "a temp file was left behind: $(ls -A "$BD")"
+cp "$(bf "$P/r1" $D0)" "$T/first.bundle"
 # a repo with a new commit: the next bundle differs and verifies
 git -C "$P/r1" commit -q --allow-empty -m second; NOW=$((NOW + DAY)); D1=$(day); bundle
-[ -f "$BD/r1-$D1.bundle" ] && ! cmp -s "$T/first.bundle" "$BD/r1-$D1.bundle" && ok || bad "the new bundle is missing or equals the last"
-git -C "$P/r1" bundle verify "$BD/r1-$D1.bundle" >/dev/null 2>&1 && ok || bad "the new bundle does not verify"
+[ -f "$(bf "$P/r1" $D1)" ] && ! cmp -s "$T/first.bundle" "$(bf "$P/r1" $D1)" && ok || bad "the new bundle is missing or equals the last"
+git -C "$P/r1" bundle verify "$(bf "$P/r1" $D1)" >/dev/null 2>&1 && ok || bad "the new bundle does not verify"
 # keep two: only that repo's own older bundles go, a foreign file stays
-: > "$BD/r1-notes.txt"; : > "$BD/r1-2020.bundle"; : > "$BD/other-20200101.bundle"; : > "$BD/r11-20200101.bundle"
+S1=$(st "$P/r1"); : > "$BD/$S1-notes.txt"; : > "$BD/$S1-2020.bundle"; : > "$BD/other-20200101.bundle"; : > "$BD/r1-20200101.bundle"; : > "$BD/${S1}1-20200101.bundle"
 NOW=$((NOW + DAY)); D2=$(day); bundle
-[ "$(files r1)" = 2 ] && [ ! -e "$BD/r1-$D0.bundle" ] && [ -e "$BD/r1-$D1.bundle" ] && [ -e "$BD/r1-$D2.bundle" ] && ok || bad "keep-two: $(ls "$BD")"
-[ -e "$BD/r1-notes.txt" ] && [ -e "$BD/r1-2020.bundle" ] && [ -e "$BD/other-20200101.bundle" ] && [ -e "$BD/r11-20200101.bundle" ] && ok || bad "a foreign file was touched: $(ls "$BD")"
-[ "$(files r3)" = 2 ] && ok || bad "r3 keep-two: $(ls "$BD")"
+[ "$(files "$P/r1")" = 2 ] && [ ! -e "$(bf "$P/r1" $D0)" ] && [ -e "$(bf "$P/r1" $D1)" ] && [ -e "$(bf "$P/r1" $D2)" ] && ok || bad "keep-two: $(ls "$BD")"
+[ -e "$BD/$S1-notes.txt" ] && [ -e "$BD/$S1-2020.bundle" ] && [ -e "$BD/other-20200101.bundle" ] && [ -e "$BD/r1-20200101.bundle" ] && [ -e "$BD/${S1}1-20200101.bundle" ] && ok || bad "a foreign file was touched: $(ls "$BD")"
+[ "$(files "$V/r3")" = 2 ] && ok || bad "r3 keep-two: $(ls "$BD")"
 # over the cap: not kept, named, not a failure; the older bundles stay
 git -C "$P/r1" commit -q --allow-empty -m third; NOW=$((NOW + DAY)); D3=$(day)
 DREAMTEAM_BUNDLE_MAX_MB=0 env_ bash "$B" > "$T/out" 2>&1; rc=$?
-[ ! -e "$BD/r1-$D3.bundle" ] && ok || bad "an over-cap bundle was kept"
+[ ! -e "$(bf "$P/r1" $D3)" ] && ok || bad "an over-cap bundle was kept"
 grep -q "r1 held (size)" "$LOG" && ok || bad "an over-cap repo is not named in the log: $(tail -3 "$LOG")"
 [ "$rc" = 0 ] && ok || bad "held is not a failure (rc $rc)"
-grep -qx r1 "$T/state/dreamteam/unpushed-bundle.held" && ok || bad "no held file: $(cat "$T/state/dreamteam/unpushed-bundle.held" 2>&1)"
-[ "$(files r1)" = 2 ] && ok || bad "a held run pruned bundles: $(ls "$BD")"
+grep -qx "$(st "$P/r1")" "$T/state/dreamteam/unpushed-bundle.held" && ok || bad "no held file: $(cat "$T/state/dreamteam/unpushed-bundle.held" 2>&1)"
+[ "$(files "$P/r1")" = 2 ] && ok || bad "a held run pruned bundles: $(ls "$BD")"
 bundle; [ ! -s "$T/state/dreamteam/unpushed-bundle.held" ] && ok || bad "the held file was not cleared by a run that fits"
 # the cap at a real size: 1 MB holds a 2 MB (incompressible) history and keeps a small one; the default 200 MB keeps both
 mk "$P/big"; head -c 2200000 /dev/urandom > "$P/big/blob"; git -C "$P/big" add blob; git -C "$P/big" commit -q -m blob
 printf '%s\tbig\t2026-12-10\tjp\n' "$(realpath "$P/big")" >> "$LO"
 NOW=$((NOW + DAY)); DB=$(day)
 DREAMTEAM_BUNDLE_MAX_MB=1 env_ bash "$B" > "$T/out" 2>&1; rc=$?
-[ ! -e "$BD/big-$DB.bundle" ] && grep -q "big held (size)" "$LOG" && grep -qx big "$T/state/dreamteam/unpushed-bundle.held" && ok || bad "a 2 MB bundle was not held at a 1 MB cap: $(ls "$BD")"
-[ -e "$BD/r3-$DB.bundle" ] && [ "$rc" = 0 ] && ok || bad "a small bundle was held at 1 MB (rc $rc)"
-bundle; [ -e "$BD/big-$DB.bundle" ] && ok || bad "the 2 MB bundle was not kept at the default cap"
+[ ! -e "$(bf "$P/big" $DB)" ] && grep -q "big held (size)" "$LOG" && grep -qx "$(st "$P/big")" "$T/state/dreamteam/unpushed-bundle.held" && ok || bad "a 2 MB bundle was not held at a 1 MB cap: $(ls "$BD")"
+[ -e "$(bf "$V/r3" $DB)" ] && [ "$rc" = 0 ] && ok || bad "a small bundle was held at 1 MB (rc $rc)"
+bundle; [ -e "$(bf "$P/big" $DB)" ] && ok || bad "the 2 MB bundle was not kept at the default cap"
 helper remove "$P/big" >/dev/null 2>&1
 # a bundle that does not verify is removed and the run fails
 cat > "$T/bin/git" <<EOS
@@ -103,16 +106,99 @@ chmod +x "$T/bin/git"
 git -C "$P/r1" commit -q --allow-empty -m fourth; NOW=$((NOW + DAY)); D4=$(day)
 PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1; rc=$?
 [ "$rc" != 0 ] && ok || bad "a failed verify did not fail the run"
-[ ! -e "$BD/r1-$D4.bundle" ] && ok || bad "the unverified bundle was kept"
+[ ! -e "$(bf "$P/r1" $D4)" ] && ok || bad "the unverified bundle was kept"
 grep -q "r1 failed" "$LOG" && ok || bad "failure not logged: $(tail -3 "$LOG")"
 # a held lock: 75
 ( exec 8>> "$T/state/dreamteam/unpushed-bundle.lock"; flock -n 8; bundle; [ "$?" = 75 ] ) && ok || bad "overlapping runs were not stopped with 75"
 # an entry the helper would refuse is not bundled; a repo with no commit is skipped; no list is not an error
 mk "$P/r4"; git init -q -b main "$P/empty"
 printf '%s\tx\tnot-a-date\tjp\n%s\tno commits\t2026-12-10\tjp\n' "$(realpath "$P/r4")" "$(realpath "$P/empty")" > "$LO"
-bundle; rc=$?; [ "$rc" = 0 ] && [ "$(files r4)" = 0 ] && [ "$(files empty)" = 0 ] && ok || bad "refused/empty entries: rc $rc $(cat "$T/out")"
+bundle; rc=$?; [ "$rc" = 0 ] && [ "$(files "$P/r4")" = 0 ] && [ "$(files "$P/empty")" = 0 ] && ok || bad "refused/empty entries: rc $rc $(cat "$T/out")"
 rm -f "$LO"; bundle; [ "$?" = 0 ] && ok || bad "a missing list was an error"
 
+# --- review round 1 (xreview 375 r1)
+# (7) the leftover assertion can see a hidden temp file: plant one in a scratch dir and require it to be found
+mkdir "$T/ctl"; : > "$T/ctl/.v1-12345678-20270101.tmp.AbC123"
+[ -n "$(leftovers "$T/ctl")" ] && ok || bad "positive control: the leftover assertion cannot see a hidden temp file"
+rm -rf "$T/ctl/.v1-12345678-20270101.tmp.AbC123"; [ -z "$(leftovers "$T/ctl")" ] && ok || bad "negative control: an empty dir has leftovers"
+# (3) one directory name in two roots: separate names, never each other's bundle, across runs
+rm -rf "$BD"; mkdir "$BD"; mk "$P/same"; mk "$V/same"; git -C "$V/same" commit -q --allow-empty -m other
+printf '%s\tp\t2026-12-10\tjp\n%s\tv\t2026-12-10\tjp\n' "$(realpath "$P/same")" "$(realpath "$V/same")" > "$LO"
+NOW=$((NOW + DAY)); DS=$(day); bundle; rc=$?
+[ "$rc" = 0 ] && [ -f "$(bf "$P/same" $DS)" ] && [ -f "$(bf "$V/same" $DS)" ] && [ "$(bf "$P/same" $DS)" != "$(bf "$V/same" $DS)" ] && ok || bad "two listed repos with one name: rc $rc, $(ls "$BD")"
+git -C "$P/same" bundle verify "$(bf "$P/same" $DS)" >/dev/null 2>&1 && git -C "$V/same" bundle verify "$(bf "$V/same" $DS)" >/dev/null 2>&1 && ok || bad "a same-named repo's bundle does not verify against its own repo"
+cp "$(bf "$P/same" $DS)" "$T/same-p.bundle"
+# the entry is replaced by the other repo, same day: the first repo's bundle is not overwritten
+printf '%s\tv only\t2026-12-10\tjp\n' "$(realpath "$V/same")" > "$LO"; git -C "$V/same" commit -q --allow-empty -m third; bundle
+cmp -s "$T/same-p.bundle" "$(bf "$P/same" $DS)" && ok || bad "replacing the listed repo by a same-named one overwrote the first one's bundle"
+for k in 1 2 3; do NOW=$((NOW + DAY)); git -C "$V/same" commit -q --allow-empty -m "v$k"; bundle; done
+[ "$(files "$P/same")" = 1 ] && cmp -s "$T/same-p.bundle" "$(bf "$P/same" $DS)" && [ "$(files "$V/same")" = 2 ] && ok || bad "a later run pruned or touched the other same-named repo: $(ls "$BD")"
+# (2) a RESOLVED path that is a delimiter or starts with a dash is refused; the unlisted look-alike is not bundled
+rm -rf "$BD"; mkdir "$BD"; mk "$P/victim"; mkdir "$P/victim"$'\t'"suffix"; mk "$P/victim"$'\t'"suffix"
+ln -s "$P/victim"$'\t'"suffix" "$P/tablink"
+mkdir "$P/nl"$'\n'"dir"; mk "$P/nl"$'\n'"dir"; ln -s "$P/nl"$'\n'"dir" "$P/nllink"
+mk "$P/-dash"
+printf '%s\tt\t2026-12-10\tjp\n%s\tn\t2026-12-10\tjp\n%s\td\t2026-12-10\tjp\n' "$P/tablink" "$P/nllink" "$P/-dash" > "$LO"
+bundle; rc=$?
+[ -z "$(ls "$BD" | grep "^victim")" ] && ok || bad "a symlink resolving to victim<TAB>suffix selected the unlisted victim: $(ls "$BD")"
+[ -z "$(ls "$BD")" ] && ok || bad "a refused resolved path was bundled: $(ls "$BD")"
+n=$(grep -c "allowlist.*refused" "$LOG"); [ "$n" -ge 3 ] && ok || bad "refusals not logged ($n): $(tail -5 "$LOG")"
+printf '%s\tt\t2026-12-10\tjp\n' "$P/tablink" > "$LO"; echo "$(env_ python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" entries 2>&1 >/dev/null)" | grep -q "refused" && ok || bad "entries did not refuse the tab-resolving path on stderr"
+# (1) the log: a symlink, a directory, or a file that is not ours is never written through
+rm -rf "$BD"; mk "$P/lg"; printf '%s\tlg\t2026-12-10\tjp\n' "$(realpath "$P/lg")" > "$LO"
+: > "$T/victim.file"; rm -f "$LOG"; ln -s "$T/victim.file" "$LOG"; bundle; rc=$?
+[ "$rc" != 0 ] && [ ! -s "$T/victim.file" ] && ok || bad "the log symlink was written through or the run went on (rc $rc, victim: $(cat "$T/victim.file"))"
+rm -f "$LOG"; ln -s "$T/nowhere.file" "$LOG"; bundle; rc=$?
+[ "$rc" != 0 ] && [ ! -e "$T/nowhere.file" ] && ok || bad "a dangling log symlink created its target (rc $rc)"
+rm -f "$LOG"; mkdir "$LOG"; bundle; rc=$?; [ "$rc" != 0 ] && ok || bad "a directory as the log was accepted"
+rmdir "$LOG"; bundle; [ -s "$LOG" ] && ok || bad "no log written on a clean path"
+rm -f "$T/state/dreamteam/unpushed-bundle.lock"; ln -s "$T/victim.file" "$T/state/dreamteam/unpushed-bundle.lock"; bundle; rc=$?
+[ "$rc" != 0 ] && ok || bad "a symlinked lock file was accepted"; rm -f "$T/state/dreamteam/unpushed-bundle.lock"
+# (4)(5) a rename that fails; a verify that fails; nothing unverified ever has a final name
+rm -rf "$BD"; mkdir "$BD"; mk "$P/m1"; printf '%s\tm\t2026-12-10\tjp\n' "$(realpath "$P/m1")" > "$LO"
+NOW=$((NOW + DAY)); DM=$(day); bundle; cp "$(bf "$P/m1" $DM)" "$T/m1.before"
+git -C "$P/m1" commit -q --allow-empty -m newer
+rm -f "$T/bin/git"   # no leftover verify-failing stub: the rename must be the only failure here
+cat > "$T/bin/mv" <<EOS
+#!/usr/bin/env bash
+case "\$*" in *.bundle) exit 1 ;; esac
+exec /usr/bin/mv "\$@"
+EOS
+chmod +x "$T/bin/mv"
+PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && ok || bad "a failed rename did not fail the run"
+tail -n 1 "$LOG" | grep -q " m1 failed" && ok || bad "a failed rename was not logged as a failure: $(tail -2 "$LOG")"
+[ -z "$(leftovers "$BD")" ] && ok || bad "a failed rename left a temp file: $(ls -A "$BD")"
+cmp -s "$T/m1.before" "$(bf "$P/m1" $DM)" && ok || bad "a failed rename disturbed the previous bundle"
+rm -f "$T/bin/mv"
+cat > "$T/bin/git" <<EOS
+#!/usr/bin/env bash
+case " \$* " in *" bundle verify "*) ls -A "$BD" > "$T/seen.during.verify"; exit 1 ;; esac
+exec "$REALGIT" "\$@"
+EOS
+chmod +x "$T/bin/git"
+PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && cmp -s "$T/m1.before" "$(bf "$P/m1" $DM)" && ok || bad "a failed verify (rc $rc) destroyed or replaced the same-day verified bundle"
+[ -z "$(leftovers "$BD")" ] && ok || bad "a failed verify left a temp file: $(ls -A "$BD")"
+rm -rf "$BD"; mkdir "$BD"; mk "$P/v1"; printf '%s\tv\t2026-12-10\tjp\n' "$(realpath "$P/v1")" > "$LO"; rm -f "$T/seen.during.verify"
+PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1
+grep -q -- '-[0-9]\{8\}\.bundle' "$T/seen.during.verify" && bad "a final bundle name was visible while its bundle was still unverified: $(cat "$T/seen.during.verify")" || ok
+[ -s "$T/seen.during.verify" ] && ok || bad "the stub saw nothing (it cannot prove the control): verify was not reached"
+rm -f "$T/bin/git"
+# (5) a run killed during verify leaves no temp file and no final name
+rm -rf "$BD"; mkdir "$BD"; mk "$P/k1"; printf '%s\tk\t2026-12-10\tjp\n' "$(realpath "$P/k1")" > "$LO"
+cat > "$T/bin/git" <<EOS
+#!/usr/bin/env bash
+case " \$* " in *" bundle verify "*) kill -TERM \$PPID; sleep 2; exit 1 ;; esac
+exec "$REALGIT" "\$@"
+EOS
+chmod +x "$T/bin/git"; NOW=$((NOW + DAY)); DK=$(day)
+PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ -z "$(leftovers "$BD")" ] && [ ! -e "$(bf "$P/k1" $DK)" ] && ok || bad "a run killed during verify left files (rc $rc): $(ls -A "$BD")"
+rm -f "$T/bin/git"
+# a killed run's temp file is swept at the next run; a foreign hidden file is not
+: > "$BD/.v1-12345678-20270101.tmp.AbC123"; : > "$BD/.keep"; bundle
+[ ! -e "$BD/.v1-12345678-20270101.tmp.AbC123" ] && [ -e "$BD/.keep" ] && ok || bad "stale temp not swept or foreign hidden file removed: $(ls -A "$BD")"
 # --- units
 if command -v systemd-analyze >/dev/null 2>&1; then
   d="$T/units"; mkdir "$d"; cp "$ROOT/systemd/dreamteam-unpushed-bundle.service" "$ROOT/systemd/dreamteam-unpushed-bundle.timer" "$d/"
@@ -124,7 +210,10 @@ if command -v systemd-analyze >/dev/null 2>&1; then
 fi
 u="$ROOT/systemd/dreamteam-unpushed-bundle"
 grep -q '^OnCalendar=Sun \*-\*-\* 04:30' "$u.timer" 2>/dev/null && grep -q '^Persistent=true' "$u.timer" 2>/dev/null && ok || bad "timer is not weekly Sun 04:30 persistent"
-grep -q '^IOSchedulingClass=idle' "$u.service" 2>/dev/null && grep -q '^Nice=15' "$u.service" 2>/dev/null && grep -q '^TimeoutStartSec=45min' "$u.service" 2>/dev/null && grep -q '^Type=oneshot' "$u.service" 2>/dev/null && ok || bad "service hardening"
+grep -q "^IOSchedulingClass=idle" "$u.service" && grep -q "^Nice=15" "$u.service" && grep -q "^TimeoutStartSec=45min" "$u.service" && grep -q "^Type=oneshot" "$u.service" && ok || bad "service scheduling: idle I/O, Nice 15, 45 min, oneshot"
+sb=1; for d in NoNewPrivileges=yes RestrictAddressFamilies=AF_UNIX SystemCallFilter=@system-service RestrictNamespaces=yes LockPersonality=yes RestrictRealtime=yes RestrictSUIDSGID=yes UMask=0077; do grep -qx "$d" "$u.service" || { sb=0; bad "the service does not set $d"; }; done; [ "$sb" = 1 ] && ok
+# a user unit on a host with no mount namespace ignores these silently: the service must not claim them (see its comment and tests/probe-unpushed-bundle-unit.sh)
+! grep -qE "^(ProtectSystem|PrivateTmp|ReadWritePaths|InaccessiblePaths)=" "$u.service" && ok || bad "the service lists a filesystem directive that a user unit here silently ignores"
 
 echo "unpushed-bundle: $pass passed, $fail failed"
 [ "$fail" = 0 ]

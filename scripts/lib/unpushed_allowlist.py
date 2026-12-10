@@ -16,7 +16,7 @@ A missing file is an empty list.
                                                         4 refused · 22 usage · 75 lock held)
     unpushed_allowlist.py list                          print the file
     unpushed_allowlist.py remove <path>                 drop the path's line; every other byte stays (exit 1 not listed)
-    unpushed_allowlist.py entries                       valid entries as `<realpath>\\t<reason>\\t<kind>`; refusals on stderr
+    unpushed_allowlist.py entries                       valid entries as NUL-terminated `<realpath> <reason> <kind> <stem>` (no byte of a path is a delimiter); refusals on stderr
     unpushed_allowlist.py status <bundle-dir> <held-file> <list-file>
                                                         what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
                                                         list excuses), LISTED n, LOCALONLY n,
@@ -26,6 +26,7 @@ Read-only except add/remove, which write only the list's own directory (temp fil
 import datetime
 import fcntl
 import os
+import hashlib
 import re
 import subprocess
 import sys
@@ -39,6 +40,11 @@ for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
     ENV.pop(_k, None)
 KINDS = ("no-remote", "ahead")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def stem_of(real):
+    """the bundle name's stem: <directory name>-<8 hex of sha256 of the canonical path>; stable for one repo, distinct for two"""
+    return os.path.basename(real) + "-" + hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:8]
 
 
 def roots_real():
@@ -61,6 +67,10 @@ def check_line(fields, seen):
     if not os.path.isabs(path):
         return None, None, "path is not absolute"
     real = os.path.realpath(path)
+    if any(ord(c) < 32 or ord(c) == 127 for c in real):
+        return None, None, "resolved path holds a control character (tab, newline, CR ...)"
+    if os.path.basename(real).startswith("-"):
+        return None, None, "resolved directory name starts with a dash"
     if not any(real.startswith(r.rstrip("/") + "/") for r in roots_real()):
         return None, None, "path is not under a root (~/Projects, ~/srv)"
     if real in seen:
@@ -140,17 +150,18 @@ def cmd_status(bdir, heldf, listf):
         if not os.path.isdir(real):
             continue
         name = os.path.basename(real)
-        have = bundles_of(bdir, name)
+        stem = stem_of(real)
+        have = bundles_of(bdir, stem)
         if have and have[0] > newest:
             newest = have[0]
-        if name in held:
+        if stem in held:
             print(f"WARN\theld (size): {name}")
         elif not have:
             if git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}") is not None:
                 print(f"WARN\tnot bundled: {name}")
         else:
             head = git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}")
-            heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{name}-{have[0]}.bundle"))
+            heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{stem}-{have[0]}.bundle"))
             if head is not None and (heads is None or head.strip() not in heads):
                 print(f"WARN\tstale bundle: {name}")
     print(f"LISTED\t{len(entries)}")
@@ -283,7 +294,7 @@ def main(a):
         if note:
             print(note, file=sys.stderr)
         for real, reason, kind in entries:
-            print(f"{real}\t{reason}\t{kind}")
+            sys.stdout.buffer.write(b"\0".join(x.encode("utf-8", "surrogateescape") for x in (real, reason, kind, stem_of(real))) + b"\0")
         return 0
     if verb == "status" and len(a) == 5:
         return cmd_status(a[2], a[3], a[4])
