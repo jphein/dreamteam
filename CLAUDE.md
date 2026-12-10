@@ -54,7 +54,7 @@ production script or file is touched). It exits non-zero on any failure; its las
   has passed while the live path was broken (worktree, poke, hook load): run the probe for any change to those paths.
 - **Merge gate:** the full suite ALONE at the PR head (one at a time per host, ~13 min), the PR's own suites, mutants red,
   gitleaks, `scripts/local-gate-status.sh`.
-- **What each suite pins, per PR, is in `docs/TESTING-LOG.md`.** Read the entry for the suite you change. Add your
+- **What each suite pins, per PR, is in `docs/TESTING-LOG.md`.** Read the entry for the suite you change. Add your Mechanism: `scripts/claude-md-size-check.sh` (CHECK `claude-md-size`); it covers size only, nothing checks that the entry is read (2026-12-10).
   suite's entry there, not here: CHECK `claude-md-size` warns when this file passes 30 KB.
 
 Quick static checks:
