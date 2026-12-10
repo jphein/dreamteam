@@ -20,7 +20,7 @@ cat > "$T/bin/mail" <<EOS
 printf '%s\t%s\n' "\$1" "\$2" >> "$T/mail.log"
 EOS
 chmod +x "$T/bin/mail"; : > "$T/mail.log"
-run() { DREAMTEAM_UNPUSHED_ROOTS="${ROOTS_OVERRIDE:-$P:$V}" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
+run() { DREAMTEAM_UNPUSHED_LOCAL_ONLY="$T/cfg/lo.tsv" DREAMTEAM_BUNDLE_DIR="$T/bundles" DREAMTEAM_UNPUSHED_ROOTS="${ROOTS_OVERRIDE:-$P:$V}" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
         DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
         HOME="$T" bash "$S" "$@" > "$T/stdout"; local rc=$?; case "${1:-}" in --list) cat "$T/stdout" ;; esac; return "$rc"; }
 run_lead() { DREAMTEAM_UNPUSHED_ROOTS="$T/onlyok" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
@@ -293,6 +293,71 @@ case "$(line)" in "CHECK unpushed-commits fail · DREAMTEAM_UNPUSHED_MIN_AGE is 
 # 14. arguments, lock, units
 run --nope 2>/dev/null; [ "$?" = 22 ] && ok || bad "bad argument not 22"
 run --list extra 2>/dev/null; [ "$?" = 22 ] && ok || bad "extra argument not 22"
+# 5. the local-only allowlist and the bundle status (issue 372)
+LO="$T/cfg/lo.tsv"; BD="$T/bundles"; mkdir -p "$BD"; HELD="$T/state/dreamteam/unpushed-bundle.held"
+lst() { cat "$T/state/dreamteam/unpushed-commits.list"; }
+has() { lst | grep -q $'^'"$1"$'\t'"$2"$'\t'; }   # has <kind> <path>: the finding is in the list
+git init -q -b main "$P/lo1"; commit "$P/lo1" only 30
+rm -f "$LO"; run
+has no-remote "$P/lo1" && ok || bad "baseline: no finding for a repo with no remote and no list: $(lst)"
+case "$(line)" in *"local-only"*|*"bundled"*) bad "no list, yet the line talks of it: $(line)" ;; *) ok ;; esac
+printf '%s\tpersonal letters\t2026-12-10\tjp\n' "$P/lo1" > "$LO"; run
+has no-remote "$P/lo1" && bad "an allowlisted no-remote repo is still a finding" || ok
+case "$(line)" in *", 1 local-only by decision"*) ok ;; *) bad "the line does not count the local-only repo: $(line)" ;; esac
+case "$(line)" in "CHECK unpushed-commits warn · "*"not bundled: lo1"*) ok ;; *) bad "an unbundled listed repo does not warn: $(line)" ;; esac
+git -C "$P/lo1" bundle create "$BD/lo1-20261210.bundle" --all >/dev/null 2>&1; run
+case "$(line)" in *"stale"*|*"not bundled"*) bad "bundled and current, yet a warning: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "the line has no bundled date: $(line)" ;; esac
+commit "$P/lo1" later 0; run
+case "$(line)" in *"stale bundle: lo1"*) ok ;; *) bad "a bundle that lacks HEAD does not warn: $(line)" ;; esac
+git -C "$P/lo1" bundle create "$BD/lo1-20261211.bundle" --all >/dev/null 2>&1; run
+case "$(line)" in *"stale"*|*"not bundled"*) bad "the newest bundle holds HEAD, yet: $(line)" ;; *) ok ;; esac
+printf 'lo1\n' > "$HELD"; run
+case "$(line)" in *"held (size): lo1"*) ok ;; *) bad "a held repo is not named: $(line)" ;; esac
+rm -f "$HELD"
+: > "$LO"; run
+has no-remote "$P/lo1" && ok || bad "removed from the list, the repo is not a finding again"
+# refused lines: a warn, never silent, and the repo stays a finding
+printf '%s\t\t2026-12-10\tjp\n' "$P/lo1" > "$LO"; run
+case "$(line)" in *"allowlist line 1 refused: no reason"*) ok ;; *) bad "no reason not refused with a warn: $(line)" ;; esac
+has no-remote "$P/lo1" && ok || bad "a refused line excused the repo"
+mkdir -p "$T/outside/lo9"; git init -q -b main "$T/outside/lo9"
+printf '# a comment\n\n%s\tnot under a root\t2026-12-10\tjp\n' "$T/outside/lo9" > "$LO"; run
+case "$(line)" in *"allowlist line 3 refused: path is not under a root"*) ok ;; *) bad "outside path not refused (line number 3 expected): $(line)" ;; esac
+printf '%s\tbad date\t2026-13-45\tjp\n' "$P/lo1" > "$LO"; run
+case "$(line)" in *"allowlist line 1 refused: bad date"*) ok ;; *) bad "bad date not refused: $(line)" ;; esac
+has no-remote "$P/lo1" && ok || bad "a bad-date line excused the repo"
+printf '%s\tx\t2026-12-10\tjp\tsideways\n' "$P/lo1" > "$LO"; run
+case "$(line)" in *"allowlist line 1 refused: bad kind"*) ok ;; *) bad "bad kind not refused: $(line)" ;; esac
+printf '%s\tfirst\t2026-12-10\tjp\n%s\tsecond\t2026-12-10\tjp\n' "$P/lo1" "$P/lo1" > "$LO"; run
+case "$(line)" in *"allowlist line 2 refused: duplicate path"*) ok ;; *) bad "duplicate not refused: $(line)" ;; esac
+has no-remote "$P/lo1" && bad "the first of two duplicate lines did not count" || ok
+# a listed repo WITH a remote and an unpushed commit is an ahead finding, whichever kind-less line names it
+mkrepo "$P/lo2" lo2; commit "$P/lo2" unpushed 3
+printf '%s\tonce had no remote\t2026-12-10\tjp\n' "$P/lo2" > "$LO"; run
+has ahead "$P/lo2" && ok || bad "a no-remote-kind repo with a remote and an unpushed commit is not an ahead finding: $(lst)"
+# kind ahead: the ahead finding of a fork with a remote is excused; the same line as no-remote kind does not excuse it
+printf '%s\tthird-party fork\t2026-12-10\tjp\tahead\n' "$P/lo2" > "$LO"; run
+has ahead "$P/lo2" && bad "an ahead-kind repo is still an ahead finding" || ok
+case "$(line)" in *", 1 local-only by decision"*) ok ;; *) bad "the ahead-kind repo is not counted: $(line)" ;; esac
+printf '%s\tfork\t2026-12-10\tjp\tno-remote\n' "$P/lo2" > "$LO"; run
+has ahead "$P/lo2" && ok || bad "an explicit no-remote kind excused an ahead finding"
+# kind ahead does not excuse a no-remote finding
+printf '%s\tnot a fork\t2026-12-10\tjp\tahead\n' "$P/lo1" > "$LO"; run
+has no-remote "$P/lo1" && ok || bad "an ahead-kind line excused a no-remote finding"
+# the list is only read: the file is byte-identical after a run
+cp "$LO" "$T/lo.before"; run; cmp -s "$LO" "$T/lo.before" && ok || bad "the check wrote the allowlist"
+: > "$LO"
+# a clean root of its own: here ONLY the allowlist can move the status
+CL="$T/cl"; mkdir -p "$CL"; git init -q -b main "$CL/c1"; commit "$CL/c1" only 30
+rm -f "$T/bundles/c1-"*; printf '%s\tby decision\t2026-12-10\tjp\n' "$CL/c1" > "$LO"
+ROOTS_OVERRIDE="$CL" run
+[ "$(line)" = "CHECK unpushed-commits warn · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision; not bundled: c1 · list: ~/state/dreamteam/unpushed-commits.list" ] && ok || bad "listed but not bundled, alone in its root: $(line)"
+git -C "$CL/c1" bundle create "$BD/c1-20261210.bundle" --all >/dev/null 2>&1
+ROOTS_OVERRIDE="$CL" run
+[ "$(line)" = "CHECK unpushed-commits ok · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision, bundled 2026-12-10 · daily, owner Sen" ] && ok || bad "listed and bundled, alone in its root: $(line)"
+git init -q -b main "$CL/plainf"; commit "$CL/plainf" x 30; ROOTS_OVERRIDE="$CL" run   # a second repo with no remote and no listing is a finding
+case "$(line)" in "CHECK unpushed-commits warn · 0 of 2 repos ahead for a day or more, 1 without a remote, 1 local-only"*) ok ;; *) bad "an unlisted repo beside a listed one: $(line)" ;; esac
+
 ( exec 9>> "$T/state/dreamteam/unpushed-commits.lock"; flock -n 9; before=$(line); run 2>/dev/null; rc=$?; [ "$rc" = 75 ] && [ "$before" = "$(line)" ] ) && ok || bad "a held lock did not stop the run with 75"
 python3 -I "$ROOT/scripts/lib/unpushed_commits.py" x y z >/dev/null 2>&1; [ "$?" = 22 ] && ok || bad "measurer bad arguments not 22"
 python3 -I "$ROOT/scripts/lib/unpushed_commits.py" "$NOW" "$DAY" "$T/nowhere" >/dev/null 2>&1; [ "$?" = 2 ] && ok || bad "measurer missing root not 2"

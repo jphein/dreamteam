@@ -1,0 +1,10 @@
+[Unit]
+Description=dreamteam: weekly git bundles of the repos that are local-only by decision (unpushed-local-only.tsv)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/unpushed-bundle.sh
+# bundles read whole histories: idle I/O and low CPU priority (the server's copy is on a slow disk)
+IOSchedulingClass=idle
+Nice=15
+TimeoutStartSec=45min

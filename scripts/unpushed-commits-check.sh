@@ -25,6 +25,10 @@
 #        default `sen`). Sent with $DREAMTEAM_MAIL_CMD (default `agent-mail send`). A finding that goes away and
 #        comes back is told again. A message that cannot be sent is tried again at the next run. Nothing is sent
 #        for a finding already told: a daily repeat is noise.
+# Allowlist (issue 372): ${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-~/.config/dreamteam/unpushed-local-only.tsv}, read here, never written
+#   (scripts/lib/unpushed_allowlist.py, edited by scripts/unpushed-local-only.sh); a listed repo no longer counts as a finding of
+#   its kind (no-remote, or ahead for a fork with a remote) and the fact gains `, L local-only by decision, bundled <date>` and
+#   warns for a refused line, a stale or missing bundle, a held repo (scripts/unpushed-bundle.sh). Docs: docs/CHECKS.md.
 # Writes nothing into any repository: no fetch, no status, GIT_OPTIONAL_LOCKS=0.
 # State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/unpushed-commits.{list,told,lock} (0600).
 # Exit:  0 line published (any status) · 1 line not published · 22 bad argument · 75 another run holds the lock.
@@ -122,6 +126,38 @@ rows=$(wc -l < "$newlist")
 if [ "$rows" != $(( ahead + noremote + errors )) ] || grep -qvE $'^(ahead|no-remote|error)\t/[^\t]*\t[0-9]+\t[0-9]+$' "$newlist"; then
   check_line "$NAME" fail "the findings do not match their own counts: nothing is reported" "$OWNER"; exit $?
 fi
+# The local-only allowlist (issue 372; scripts/lib/unpushed_allowlist.py): READ here, never written. A row it excuses
+# (kind no-remote: a no-remote row; kind ahead: an ahead row) leaves the list and the counts; the line then says how many
+# repos are local-only by decision, the newest bundle's date, and warns for a refused line, a stale or missing bundle
+# and a repo held for its size. A missing list is an empty one and adds nothing to the line.
+allow="${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-$HOME/.config/dreamteam/unpushed-local-only.tsv}"
+extra=""; warns=""
+if [ -e "$allow" ] || [ -L "$allow" ]; then
+  ast=$(DREAMTEAM_UNPUSHED_ROOTS="$roots_raw" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$allow" "${pre[@]}" python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" \
+        status "${DREAMTEAM_BUNDLE_DIR:-$HOME/backups/git-bundles}" "$STATE/unpushed-bundle.held" "$newlist" 2>/dev/null 9>&-) \
+    || { check_line "$NAME" fail "the allowlist was not read: nothing was counted" "$OWNER"; exit $?; }
+  sup=$(mktemp "$STATE/.unpushed-commits.sup.XXXXXX") || { check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
+  listed=0; lo=0; bdate=""
+  while IFS=$'\t' read -r k a b; do
+    case "$k" in
+      SUPPRESS) printf '%s\t%s\n' "$a" "$b" >> "$sup"; [ "$a" = ahead ] && ahead=$((ahead-1)) || noremote=$((noremote-1)) ;;
+      LISTED) listed=$a ;;
+      LOCALONLY) lo=$a ;;
+      BUNDLED) bdate=$a ;;
+      WARN) warns="$warns; $a" ;;
+    esac
+  done <<< "$ast"
+  if [ -s "$sup" ]; then
+    kept=$(mktemp "$STATE/.unpushed-commits.kept.XXXXXX") || { rm -f -- "$sup"; check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
+    awk -F '\t' 'NR==FNR { drop[$1 "\t" $2]=1; next } !(($1 "\t" $2) in drop)' "$sup" "$newlist" > "$kept" && cat -- "$kept" > "$newlist"
+    rm -f -- "$kept"
+  fi
+  rm -f -- "$sup"
+  if [ "$listed" -gt 0 ]; then
+    extra=", $lo local-only by decision"
+    [ -n "$bdate" ] && extra="$extra, bundled $bdate"
+  fi
+fi
 mv -T -f -- "$newlist" "$listf" || { check_line "$NAME" fail "could not write the list" "$OWNER"; exit $?; }
 
 if [ "$ahead" = 0 ] && [ "$noremote" = 0 ] && [ "$errors" = 0 ]; then
@@ -140,6 +176,8 @@ else
   [ "$errors" -gt 0 ] && fact="$fact, $errors unreadable"
   nxt="list: ${listf/#$HOME/\~}"
 fi
+fact="$fact$extra$warns"
+[ -z "$warns" ] || { status=warn; nxt="list: ${listf/#$HOME/\~}"; }
 CHECK_LINE_ITEMS=$listf                              # this run's list: [kind, path, commits, epoch] per row
 check_line "$NAME" "$status" "$fact" "$nxt"; rc=$?
 [ "$LIST" = 1 ] && cat -- "$listf"
