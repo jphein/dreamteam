@@ -261,9 +261,13 @@ session_kind() {
       # 12-11: pid 2449 on familiar), and is no Claude; a process whose command line names Claude Code, or cannot be
       # read either, could be a Claude above: no guess.
       [ -r "$root/$p/cmdline" ] || { echo unknown; return; }
+      args=0
       while IFS= read -r -d '' a; do
+        args=$((args + 1))
         [[ "$a" =~ (^|/)claude$ ]] || [[ "$a" =~ /claude/versions/[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && { echo unknown; return; }
       done < "$root/$p/cmdline"
+      [ "$args" -gt 0 ] || { echo unknown; return; }   # an empty read is no "not Claude" (xreview r2 #1)
+      args=0
     fi
   done
   [ "$n" -ge 1 ] || { echo unknown; return; }

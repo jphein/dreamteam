@@ -157,6 +157,7 @@ proctable() {
   ln -sfn /usr/bin/sleep "$T/proc/900390/exe"          # a version-shaped comm on something that is not Claude Code
   if [ -e "$T/st/emptycmd" ]; then : > "$T/proc/900050/cmdline"; else printf 'claude\0--resume\0x\0--model\0print-p\0' > "$T/proc/900050/cmdline"; fi; cp "$T/proc/900050/cmdline" "$T/proc/900060/cmdline"; printf 'claude\0' > "$T/proc/900150/cmdline"
   printf 'claude\0--model\0m\0-p\0say ok\0' > "$T/proc/900250/cmdline"; printf 'claude\0--print\0say ok\0' > "$T/proc/900340/cmdline"; printf 'claude\0' > "$T/proc/900390/cmdline"
+  [ ! -e "$T/st/emptycmd.900060" ] || : > "$T/proc/900060/cmdline"; [ ! -e "$T/st/nocmd.900060" ] || rm -f "$T/proc/900060/cmdline"
 }
 hook() {  # hook <display answer> <stdin> [cwd]   (in tmux pane %7; HOOK_SELF picks the process it runs as, default interactive; HOOK_ENTRY the entrypoint variable)
   printf '%s' "$1" > "$T/st/display"; proctable
@@ -215,6 +216,11 @@ fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0 --model
 #    an ancestor of ours whose exe cannot be read, and a command line that reads empty: unknown, nothing written (xreview r1 #2, #3)
 : > "$T/st/noexe.900060"; rm -f "$T/proc/900060/exe"; HOOK_SELF=900200 hook money:0.0 "$(JH)"; rm -f "$T/st/noexe.900060"
 one "not the lane's own interactive session (unknown)" && ok "a Claude whose outer ancestor (ours) has an exe that cannot be read: unknown, not interactive" || bad "unreadable outer exe: $(cat "$T/hook.log")"
+n=0; for mk in emptycmd nocmd; do
+  : > "$T/hook.log"; : > "$T/st/noexe.900060"; : > "$T/st/$mk.900060"; rm -f "$T/proc/900060/exe"; HOOK_SELF=900200 hook money:0.0 "$(JH)"; rm -f "$T/st/noexe.900060" "$T/st/$mk.900060"
+  one "not the lane's own interactive session (unknown)" && n=$((n + 1)) || echo "  ($mk: $(cat "$T/hook.log"))"
+done; proctable
+[ "$n" = 2 ] && ok "an outer ancestor of ours with an unreadable exe AND an empty or unreadable command line: unknown (xreview r2 #1)" || bad "outer exe+cmdline unknown: $n of 2"
 : > "$T/hook.log"; : > "$T/st/emptycmd"; hook money:0.0 "$(JH)"; rm -f "$T/st/emptycmd"; proctable
 one "not the lane's own interactive session (unknown)" && ok "an interactive-looking Claude whose command line reads empty: unknown" || bad "empty cmdline: $(cat "$T/hook.log")"
 #    the user's own systemd manager above the lane: ours, exe unreadable (non-dumpable), command line not Claude's: no Claude
