@@ -37,7 +37,8 @@ LIST = os.environ.get("DREAMTEAM_UNPUSHED_LOCAL_ONLY") or os.path.join(
 ROOTS = [r for r in (os.environ.get("DREAMTEAM_UNPUSHED_ROOTS") or
                      os.path.expanduser("~/Projects") + ":" + os.path.expanduser("~/srv")).split(":") if r]
 ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
-for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
     ENV.pop(_k, None)
 KINDS = ("no-remote", "ahead")
 NAME_RE = re.compile(r"^[A-Za-z0-9_+][A-Za-z0-9._+-]*\Z")   # \Z, not $: a trailing newline is not a name
@@ -157,8 +158,6 @@ def cmd_status(bdir, heldf, listf):
         name = os.path.basename(real)
         stem = stem_of(real)
         have = bundles_of(bdir, stem)
-        if have and have[0] > newest:
-            newest = have[0]
         own = os.path.join(bdir, stem + ".path")
         owner = None
         try:
@@ -169,6 +168,10 @@ def cmd_status(bdir, heldf, listf):
         if owner is not None and owner != real:       # the stem's recorded owner is another path: never read its bundles as ours
             print(f"WARN\tbundle owner differs: {name}")
             continue
+        if owner is None:                             # no readable owner record (or a symlink): its bundles are nobody's we can name
+            have = []
+        if have and have[0] > newest:                 # only a bundle whose owner record names this repo counts
+            newest = have[0]
         if stem in held:
             print(f"WARN\theld (size): {name}")
         elif not have:

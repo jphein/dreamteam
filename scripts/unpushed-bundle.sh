@@ -39,6 +39,7 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam"
 DEST="${DREAMTEAM_BUNDLE_DIR:-$HOME/backups/git-bundles}"
 MAXMB="${DREAMTEAM_BUNDLE_MAX_MB:-200}"
 [[ "$MAXMB" =~ ^[0-9]{1,6}$ ]] || { echo "DREAMTEAM_BUNDLE_MAX_MB is not a number" >&2; exit 22; }
+MAXMB=$((10#$MAXMB))   # base ten: bash arithmetic reads 010 as octal 8 and 08 as an error
 case "$DEST" in /*) ;; *) echo "DREAMTEAM_BUNDLE_DIR must be absolute" >&2; exit 22 ;; esac
 now="${DREAMTEAM_NOW:-$(date +%s)}"; [[ "$now" =~ ^[0-9]{1,12}$ ]] || now=$(date +%s)
 stamp=$(date -u -d "@$now" +%Y%m%d)
@@ -72,6 +73,7 @@ trap cleanup EXIT   # every temp name this run makes
 held=$(mktemp "$STATE/.unpushed-bundle.held.XXXXXX") || exit 1
 ents=$(mktemp "$STATE/.unpushed-bundle.ents.XXXXXX") || exit 1
 refusals=$(mktemp "$STATE/.unpushed-bundle.refused.XXXXXX") || exit 1
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE   # a caller's repository selection must not change what is bundled
 export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
 
 # The script's own temp directory: made by us, mode 0700, never a symlink, never someone else's. Swept here, and only here.
@@ -138,10 +140,18 @@ else
 fi
 while IFS= read -r l; do [ -n "$l" ] && logline "allowlist" "$(shown "$l")"; done < "$refusals"
 [ "$erc" = 0 ] || { logline allowlist "failed (could not read the list)"; fails=1; recs=/dev/null; }
-nuls=$(tr -cd '\0' < "$recs" | wc -c)
-[ $(( nuls % 4 )) = 0 ] || { logline allowlist "failed malformed record stream ($nuls separators)"; fails=$((fails+1)); }
 
-while IFS= read -r -d '' repo && IFS= read -r -d '' reason && IFS= read -r -d '' kind && IFS= read -r -d '' stem; do
+# Each record is four NUL-terminated fields. The end of the stream is checked where it happens: a read that fails with
+# bytes left over is an unterminated field, and a record cut short is not a record. (Counting NULs proves neither.)
+while :; do
+  IFS= read -r -d '' repo; rrc=$?
+  if [ "$rrc" != 0 ]; then
+    [ -z "$repo" ] || { logline allowlist "failed malformed record stream (unterminated field)"; fails=$((fails+1)); }
+    break
+  fi
+  if ! { IFS= read -r -d '' reason && IFS= read -r -d '' kind && IFS= read -r -d '' stem; }; then
+    logline allowlist "failed malformed record stream (a record ends early)"; fails=$((fails+1)); break
+  fi
   if ! check_record "$repo" "$reason" "$kind" "$stem"; then
     logline "record" "failed refused record ($rwhy): $(shown "$repo")"; fails=$((fails+1)); continue
   fi

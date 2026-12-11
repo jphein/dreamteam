@@ -327,6 +327,37 @@ env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ddd" "by decision" jp >/dev/null 2>
 [ "$rc" = 0 ] && [ "$(cat "$T/plant.target")" = precious ] && grep -q "ddd" "$LO" && ok || bad "the editor wrote through a planted symlink at its old temp name (rc $rc): $(cat "$T/plant.target")"
 rm -f "${LO:?}"; DRV_FAIL_REPLACE=1 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ddd" "by decision" jp >/dev/null 2>&1; rc=$?
 [ "$rc" != 0 ] && [ -z "$(find "$T/cfg" -name '.unpushed-local-only.*' ! -name '.unpushed-local-only.4242.tmp' ! -name '*.lock')" ] && ok || bad "a failed edit left its temp file (rc $rc): $(ls -A "$T/cfg")"
+# --- review round 4 (xreview r3 on 61e4a95)
+# (1) a foreign repository selection in the environment cannot change what is bundled
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/gd"; mk "$P/gother"; git -C "$P/gother" commit -q --allow-empty -m "other history"
+printf '%s\tg\t2026-12-10\tjp\n' "$(realpath "$P/gd")" > "$LO"
+GIT_DIR="$(realpath "$P/gother")/.git" GIT_WORK_TREE="$(realpath "$P/gother")" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+GD_HEAD=$(git -C "$P/gd" rev-parse HEAD); GO_HEAD=$(git -C "$P/gother" rev-parse HEAD)
+BH=$(git bundle list-heads "$(bf "$P/gd" "$(day)")" 2>/dev/null)
+[ "$rc" = 0 ] && printf '%s\n' "$BH" | grep -q "$GD_HEAD" && ! printf '%s\n' "$BH" | grep -q "$GO_HEAD" && ok || bad "a GIT_DIR in the environment changed what was bundled (rc $rc): $BH"
+# (2) the end of the record stream is checked where it happens
+{ rec "$HB" "$(stem32 "$HB")"; printf 'unterminated-path'; } > "$T/records"; : > "$LOG"
+DREAMTEAM_BUNDLE_RECORDS="$T/records" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q "malformed" "$LOG" && ok || bad "a complete record then an unterminated path was accepted (rc $rc)"
+printf 'no separators at all' > "$T/records"; : > "$LOG"
+DREAMTEAM_BUNDLE_RECORDS="$T/records" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q "malformed" "$LOG" && ok || bad "a non-empty stream with no NULs passed and did nothing (rc $rc)"
+{ rec "$HB" "$(stem32 "$HB")"; printf '%s\0%s\0%s' "$HB" "r" "no-remote"; } > "$T/records"; : > "$LOG"
+DREAMTEAM_BUNDLE_RECORDS="$T/records" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q "malformed" "$LOG" && ok || bad "a record cut after its third field was accepted (rc $rc)"
+: > "$T/records"; DREAMTEAM_BUNDLE_RECORDS="$T/records" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && ok || bad "an empty stream is not a failure (negative control; rc $rc)"
+# (4) the size cap is a decimal number: 010 is ten, 08 is eight (bash arithmetic reads them as octal and as an error)
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/big"; head -c 7340032 /dev/urandom > "$P/big/blob.bin"; git -C "$P/big" add blob.bin; git -C "$P/big" commit -q -m blob
+printf '%s\tb\t2026-12-10\tjp\n' "$(realpath "$P/big")" > "$LO"
+DREAMTEAM_BUNDLE_MAX_MB=1000 env_ bash "$B" > "$T/out" 2>&1; sz=$(stat -c %s "$(bf "$P/big" "$(day)")" 2>/dev/null || echo 0)
+[ "$sz" -gt 8388608 ] && [ "$sz" -lt 10485760 ] && ok || bad "positive control: the test bundle is $sz bytes, not between 8 and 10 MiB (octal 010 = 8 and decimal 10 cannot be told apart)"
+rm -rf "${BD:?}"; mkdir "$BD"
+DREAMTEAM_BUNDLE_MAX_MB=010 env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ -f "$(bf "$P/big" "$(day)")" ] && ok || bad "a 9 MB-class bundle under a cap of 010 (ten) MB was not kept (rc $rc; BD: $(ls -A "$BD" | tr "\n" " "); LO: $(cat "$LO")): $(tail -c 300 "$T/out") / $(tail -2 "$LOG")"
+rm -rf "${BD:?}"; mkdir "$BD"; DREAMTEAM_BUNDLE_MAX_MB=08 env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && grep -q "big held (size)" "$LOG" && ok || bad "a cap of 08 was an error or did not hold a 9 MB-class bundle (rc $rc): $(tail -2 "$LOG")"
+rm -rf "${P:?}/big"
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
 printf '%s\n' 'rm -f -- "$bad"' > "$T/rg.pos"; python3 -I "$RG" "$T/rg.pos" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "positive control: the rm guard check cannot see an unguarded rm"
