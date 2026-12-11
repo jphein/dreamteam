@@ -51,13 +51,18 @@ NAME="$(check_name unpushed-commits)"
 OWNER="daily, owner Sen"
 case "${XDG_STATE_HOME:-/}" in /*) ;; *) echo "XDG_STATE_HOME must be absolute" >&2; exit 22 ;; esac
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam"
-# FIRST of all, before any line can be published or any file written (argument errors above only print to stderr): the
-# allowlist is READ here, never written, so it may not be (or lie inside) anything this run writes. Resolved through every
-# symlink, and refused if it lies inside the checks dir (the line, the sidecar and their temp files) or is the same file as
-# the line or the sidecar (a hard link); the same for the state dir (the list, the told memory, the lock, the temp files).
-# A collision with the checks dir cannot be reported through the checks dir (that would overwrite the allowlist): stderr and
-# exit 1. A collision with the state dir is published as a fail line, nothing else. From here on EVERY publication goes
-# through check_line below, which refuses to write onto the allowlist whatever failure is being reported.
+roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
+# ---- PREFLIGHT BEGIN ----
+# ONE block decides, before ANY line can be published or any file written (argument and XDG errors above it only print to
+# stderr). The checks dir, the state dir, the allowlist and EVERY root are resolved with `realpath -m` (relative roots resolve
+# against the cwd for the containment tests only; they are refused later with a published line). Then, on stderr with exit 1 and
+# nothing published or written:
+#   - a root that cannot be resolved (containment cannot be proved),
+#   - the allowlist inside, or the same file (a hard link) as, a checks file (the line, the sidecar, their temp files) or a state
+#     file (the list, the told memory, the lock, the temp files): this check READS the allowlist and never writes it,
+#   - the checks dir, or the state dir, inside any root: this check never writes into what it inspects.
+# Everything after this block may publish a line, and does so only through the one check_line wrapper below. The structural
+# test in tests/test-unpushed-commits.sh proves no check_line call precedes the end of this block.
 checks_dir="${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}"
 checks_real=$(realpath -m -- "$checks_dir" 2>/dev/null) && [ -n "$checks_real" ] \
   || { echo "unpushed-commits-check: cannot resolve the checks dir; nothing written" >&2; exit 1; }
@@ -66,6 +71,13 @@ state_real=$(realpath -m -- "$STATE" 2>/dev/null) && [ -n "$state_real" ] \
 allow="${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-$HOME/.config/dreamteam/unpushed-local-only.tsv}"
 allow_real=$(realpath -m -- "$allow" 2>/dev/null) && [ -n "$allow_real" ] \
   || { echo "unpushed-commits-check: cannot resolve the allowlist path; nothing written" >&2; exit 1; }
+ROOTS=(); IFS=: read -r -d '' -a ROOTS < <(printf '%s' "$roots_raw") || true   # split on ':' only: a newline stays in its element
+ROOTS_REAL=()
+for r in "${ROOTS[@]}"; do
+  rr=$(realpath -m -- "$r" 2>/dev/null) && [ -n "$rr" ] \
+    || { echo "unpushed-commits-check: cannot resolve a root, so containment cannot be proved; nothing written" >&2; exit 1; }
+  ROOTS_REAL+=("$rr")
+done
 allow_hits_checks() {   # 0 when publishing a line (or its sidecar) would write onto the allowlist
   local f
   case "$allow_real/" in "$checks_real/"*) return 0 ;; esac
@@ -74,29 +86,31 @@ allow_hits_checks() {   # 0 when publishing a line (or its sidecar) would write 
   done
   return 1
 }
+allow_hits_state() {    # 0 when the allowlist is, or lies inside, what this run writes in the state dir
+  local f
+  case "$allow_real/" in "$state_real/"*) return 0 ;; esac
+  for f in "$state_real/unpushed-commits.list" "$state_real/unpushed-commits.told" "$state_real/unpushed-commits.lock"; do
+    [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || return 0
+  done
+  return 1
+}
 if allow_hits_checks; then
   echo "unpushed-commits-check: the allowlist path collides with a checks file (it lies inside the checks dir or is one of its files); nothing written" >&2; exit 1
 fi
+if allow_hits_state; then
+  echo "unpushed-commits-check: the allowlist path collides with a state file (it lies inside the state dir or is one of its files); nothing written" >&2; exit 1
+fi
+for rr in "${ROOTS_REAL[@]}"; do
+  case "$checks_real/" in "$rr/"*) echo "unpushed-commits-check: the checks dir lies inside an inspected root; nothing written" >&2; exit 1 ;; esac
+  case "$state_real/" in "$rr/"*) echo "unpushed-commits-check: the state dir lies inside an inspected root; nothing written" >&2; exit 1 ;; esac
+done
+# ---- PREFLIGHT END ----
 eval "$(declare -f check_line | sed '1s/^check_line /_lib_check_line /')"
 check_line() {   # the one publication path: never onto the allowlist, whatever is being reported
   if allow_hits_checks; then echo "unpushed-commits-check: refusing to publish onto the allowlist; nothing written" >&2; return 1; fi
   _lib_check_line "$@"
 }
-case "$allow_real/" in "$state_real/"*) check_line "$NAME" fail "allowlist path collides with a state file (it lies inside the state dir): nothing was written" "$OWNER"; exit $? ;; esac
-for f in "$state_real/unpushed-commits.list" "$state_real/unpushed-commits.told" "$state_real/unpushed-commits.lock"; do
-  [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || { check_line "$NAME" fail "allowlist path collides with a state file: nothing was written" "$OWNER"; exit $?; }
-done
-roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
 case "$roots_raw" in *$'\n'*|*$'\r'*) check_line "$NAME" fail "DREAMTEAM_UNPUSHED_ROOTS holds a newline" "$OWNER"; exit $? ;; esac
-IFS=: read -r -a ROOTS <<< "$roots_raw"
-# Where the line is published is settled BEFORE the first line can be published, against ALL roots: this check
-# never writes into what it inspects, and that includes its own failure lines. A checks dir inside a root (through
-# any symlink) means no line can be written safely: stderr and exit 1.
-for r in "${ROOTS[@]}"; do
-  case "$r" in /*) ;; *) continue ;; esac              # a relative root is refused below, with a line
-  rr=$(realpath -m -- "$r" 2>/dev/null) && [ -n "$rr" ] || { echo "unpushed-commits-check: cannot resolve a root; nothing written" >&2; exit 1; }
-  case "$checks_real/" in "$rr/"*) echo "unpushed-commits-check: the checks dir lies inside an inspected root; nothing written" >&2; exit 1 ;; esac
-done
 [ "${#ROOTS[@]}" -ge 1 ] || { check_line "$NAME" fail "no roots given" "$OWNER"; exit $?; }
 min_age="${DREAMTEAM_UNPUSHED_MIN_AGE:-86400}"
 [[ "$min_age" =~ ^[0-9]{1,9}$ ]] || { check_line "$NAME" fail "DREAMTEAM_UNPUSHED_MIN_AGE is not a number of seconds" "$OWNER"; exit $?; }
@@ -108,15 +122,6 @@ lead="${DREAMTEAM_LEAD_MAIL:-sen}"
 for r in "${ROOTS[@]}"; do
   case "$r" in /*) ;; *) check_line "$NAME" fail "a root is not an absolute path" "$OWNER"; exit $? ;; esac
   [ -d "$r" ] && [ -r "$r" ] && [ -x "$r" ] || { check_line "$NAME" fail "${r/#$HOME/\~} is not a readable directory" "$OWNER"; exit $?; }
-done
-# The state dir likewise: resolved through every symlink BEFORE anything is created in it, and it may not lie
-# inside a root (the checks dir was settled above, before the first line). A symlinked ancestor pointing into a
-# repository is caught here, not after the first file exists.
-state_real=$(realpath -m -- "$STATE" 2>/dev/null) && [ -n "$state_real" ] \
-  || { echo "unpushed-commits-check: cannot resolve the state dir; nothing written" >&2; exit 1; }
-for r in "${ROOTS[@]}"; do
-  rr=$(realpath -- "$r" 2>/dev/null) && [ -n "$rr" ] || { echo "unpushed-commits-check: cannot resolve a root; nothing written" >&2; exit 1; }
-  case "$state_real/" in "$rr/"*) check_line "$NAME" fail "the state dir lies inside an inspected root: nothing was written there" "$OWNER"; exit $? ;; esac
 done
 mkdir -p "$STATE" 2>/dev/null && [ -d "$STATE" ] || { check_line "$NAME" fail "no state dir $STATE" "$OWNER"; exit $?; }
 LOCK="$STATE/unpushed-commits.lock"
