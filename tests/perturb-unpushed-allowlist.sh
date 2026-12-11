@@ -169,5 +169,17 @@ mut "an unmeasured bundle does not fail the run" $BUN '(no verdict; left in plac
 mut "the CHECK reports an unmeasured bundle as invalid" $LIB '            (unmeasured if st_ == BUNDLE_UNMEASURED else bad).append(d)' '            bad.append(d)'
 mut "an existing invalid/ is not made private first" $BUN '  chmod 0700 -- "$d" 2>/dev/null' '  :'
 mut "the mode of an existing invalid/ is neither set nor read back" $BUN '  chmod 0700 -- "$d" 2>/dev/null' '  :' '  [ "$(stat -c %a -- "$d" 2>/dev/null)" = 700 ] && [ -O "$d" ] || return 1' '  :'
+mut "a read error on a valid bundle is read as invalid" $LIB '        return BUNDLE_UNMEASURED                       # the read itself failed: no verdict about the payload' '        return BUNDLE_INVALID                          # the read itself failed: no verdict about the payload'
+mut "an unreadable (EACCES) regular bundle is read as invalid" $LIB '        except OSError:
+            pass
+        return BUNDLE_UNMEASURED' '        except OSError:
+            pass
+        return BUNDLE_INVALID'
+mut "a crash inside bundle-ok is exit 1" $LIB '        except Exception:                                                                 # a crash is no verdict about the bundle either
+            return 2' '        except Exception:                                                                 # a crash is no verdict about the bundle either
+            return 1'
+mut "the measurement failure is hidden behind held (size)" $LIB '        if unmeasured:
+            print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad)' '        if unmeasured and stem not in held:
+            print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad)'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

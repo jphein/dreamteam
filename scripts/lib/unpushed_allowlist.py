@@ -199,30 +199,46 @@ def bundles_of(bdir, name):
     return found
 
 
-def bundle_pack_ok(path):
-    """True when the file is a git bundle whose PACK payload is complete: the header ends with an empty line, the payload starts
-    with PACK, and the pack's own trailing checksum (the hash of everything before it) matches. `git bundle verify` and `list-heads`
-    read the header and the prerequisites only: a bundle cut off right after its header, or an empty file, passes none of this."""
+def bundle_pack_state(path):
+    """BUNDLE_OK, BUNDLE_INVALID or BUNDLE_UNMEASURED for the file's PACK payload. OK: a git bundle whose header ends with an empty
+    line, whose payload starts with PACK and whose pack trailing checksum (the hash of everything before it) matches. `git bundle
+    verify` and `list-heads` read the header and prerequisites only: a bundle cut off right after its header passes neither check.
+    INVALID is a MEASURED verdict: a refused FILE TYPE (a symlink, a FIFO or anything not regular, decided by lstat/fstat, never by
+    an errno alone) or a payload that is malformed, cut off or damaged. UNMEASURED: any OSError while looking at or reading a regular
+    file (EACCES, EIO, a vanished file ...) is no verdict about the payload and must never be read as corruption."""
     try:
-        # Opened like every file here that another party can pre-create: O_NOFOLLOW (a symlink is not ours), O_NONBLOCK (a FIFO
-        # with no writer must not hang the open), and only a REGULAR file, checked on the descriptor, is ever read.
+        st0 = os.lstat(path)
+    except OSError:
+        return BUNDLE_UNMEASURED
+    if not stat.S_ISREG(st0.st_mode):                 # a symlink, a FIFO, a directory ...: not ours to read, invalid at once
+        return BUNDLE_INVALID
+    try:
+        # O_NOFOLLOW (a symlink is not ours), O_NONBLOCK (a FIFO with no writer must not hang the open)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                os.close(fd)
-                return False
+    except OSError:
+        try:                                          # replaced since the lstat? then it is a refused type, otherwise it is just unreadable
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                return BUNDLE_INVALID
         except OSError:
+            pass
+        return BUNDLE_UNMEASURED
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             os.close(fd)
-            return False
+            return BUNDLE_INVALID
+    except OSError:
+        os.close(fd)
+        return BUNDLE_UNMEASURED
+    try:
         with os.fdopen(fd, "rb") as f:
             first = f.readline()
             if first not in (b"# v2 git bundle\n", b"# v3 git bundle\n"):
-                return False
+                return BUNDLE_INVALID
             algo = hashlib.sha1
             while True:
                 line = f.readline()
                 if not line:
-                    return False
+                    return BUNDLE_INVALID
                 if line == b"\n":
                     break
                 if line.startswith(b"@object-format=") and line.strip() == b"@object-format=sha256":
@@ -232,19 +248,19 @@ def bundle_pack_ok(path):
             dlen = algo().digest_size
             total = size - start - dlen
             if total < 12 or f.read(4) != b"PACK":
-                return False
+                return BUNDLE_INVALID
             f.seek(start)
             h = algo()
             left = total
             while left > 0:
                 chunk = f.read(min(1 << 20, left))
                 if not chunk:
-                    return False
+                    return BUNDLE_INVALID
                 h.update(chunk)
                 left -= len(chunk)
-            return f.read(dlen) == h.digest() and f.read(1) == b""
+            return BUNDLE_OK if f.read(dlen) == h.digest() and f.read(1) == b"" else BUNDLE_INVALID
     except OSError:
-        return False
+        return BUNDLE_UNMEASURED                       # the read itself failed: no verdict about the payload
 
 
 BUNDLE_OK, BUNDLE_INVALID, BUNDLE_UNMEASURED = "ok", "invalid", "unmeasured"
@@ -252,11 +268,12 @@ BUNDLE_OK, BUNDLE_INVALID, BUNDLE_UNMEASURED = "ok", "invalid", "unmeasured"
 
 def bundle_state(repo, path):
     """BUNDLE_OK, BUNDLE_INVALID or BUNDLE_UNMEASURED. INVALID is a MEASURED verdict: the pack payload is incomplete or damaged
-    (bundle_pack_ok), or `git bundle verify` ran and rejected the file. UNMEASURED means the verdict could not be reached: the
+    (bundle_pack_state), or `git bundle verify` ran and rejected the file. UNMEASURED means the verdict could not be reached: the
     verifier timed out or could not be run at all. An unmeasured bundle is NOT evidence of corruption and must never be treated
     as invalid (quarantined, deleted, called corrupt): the caller reports a measurement failure and leaves the file alone."""
-    if not bundle_pack_ok(path):
-        return BUNDLE_INVALID
+    ps = bundle_pack_state(path)
+    if ps != BUNDLE_OK:
+        return ps                                      # INVALID (a measured bad payload / refused type) or UNMEASURED (could not read it)
     try:
         p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", repo, "bundle", "verify", path], env=ENV,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
@@ -266,7 +283,7 @@ def bundle_state(repo, path):
 
 
 def bundle_ok(repo, path):
-    """a bundle that can be trusted as a backup of <repo>: its pack payload is complete (bundle_pack_ok) AND `git bundle verify` accepts it"""
+    """a bundle that can be trusted as a backup of <repo>: its pack payload is complete (bundle_pack_state) AND `git bundle verify` accepts it"""
     return bundle_state(repo, path) == BUNDLE_OK
 
 
@@ -326,24 +343,22 @@ def cmd_status(bdir, heldf, listf):
             (unmeasured if st_ == BUNDLE_UNMEASURED else bad).append(d)
         if usable is not None and usable > newest:    # only a bundle whose owner record names this repo counts
             newest = usable
+        # A measurement failure is said WHATEVER else is true of the repo (held over the size cap, no usable bundle, a good older one):
+        # it is not a verdict, never "invalid", and never hidden behind the held / missing / usable summary below.
+        if unmeasured:
+            print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad): {name} ({', '.join(f'{stem}-{d}.bundle' for d in unmeasured)})")
         if stem in held:
             print(f"WARN\theld (size): {name}")
         elif not have:
             if git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}") is not None:
                 print(f"WARN\tnot bundled: {name}")
         elif usable is None:
-            if unmeasured:
-                # not a verdict: the verifier could not be run or timed out. Never called corrupt.
-                print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad): {name} ({', '.join(f'{stem}-{d}.bundle' for d in unmeasured)})")
             if bad:
                 print(f"WARN\tinvalid bundle (truncated or corrupt, no usable backup): {name}")
         else:
             newer_bad = ", ".join(f"{stem}-{d}.bundle" for d in bad if d > usable)
-            newer_unm = ", ".join(f"{stem}-{d}.bundle" for d in unmeasured if d > usable)
             if newer_bad:
                 print(f"WARN\tinvalid bundle newer than the last good one: {name} ({newer_bad})")
-            if newer_unm:
-                print(f"WARN\tmeasurement failed (a newer bundle could not be verified): {name} ({newer_unm})")
             head = git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}")
             heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{stem}-{usable}.bundle"))
             adv = {}
@@ -526,7 +541,10 @@ def main(a):
             sys.stdout.buffer.write(b"\0".join(x.encode("utf-8", "surrogateescape") for x in (real, reason, kind, stem_of(real))) + b"\0")
         return 0
     if verb == "bundle-ok" and len(a) == 4:      # bundle-ok <repo> <bundle file>: exit 0 only for a trustworthy bundle (bundle_ok)
-        return {BUNDLE_OK: 0, BUNDLE_INVALID: 1}.get(bundle_state(a[2], a[3]), 2)   # 0 ok, 1 invalid (measured), 2 could not be measured
+        try:
+            return {BUNDLE_OK: 0, BUNDLE_INVALID: 1}.get(bundle_state(a[2], a[3]), 2)   # 0 ok, 1 invalid (measured), 2 could not be measured
+        except Exception:                                                                 # a crash is no verdict about the bundle either
+            return 2
     if verb == "status" and len(a) == 5:
         return cmd_status(a[2], a[3], a[4])
     print("usage: unpushed-local-only.sh add [--kind no-remote|ahead] <path> <reason> [who] | list", file=sys.stderr)

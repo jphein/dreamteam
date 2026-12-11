@@ -471,6 +471,18 @@ case "$(line)" in *"measurement failed (a bundle could not be verified"*"c7"*) o
 case "$(line)" in *"invalid bundle"*) bad "a timed-out bundle verification was called an invalid bundle: $(line)" ;; *) ok ;; esac
 PATH="$T/gstub:$PATH" GSTUB_MODE=none run
 case "$(line)" in *"measurement failed"*|*"invalid bundle"*) bad "control: the same good bundle warned once the verifier works: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "control: the good bundle is not bundled: $(line)" ;; esac
+# round 4: the measurement failure is said even when the repo is HELD over the size cap (it was hidden behind `held (size)`)
+HST=$(st "$P/c7"); printf '%s\n' "$HST" > "$HELD"
+PATH="$T/gstub:$PATH" GSTUB_MODE=verifyhang DREAMTEAM_GIT_TIMEOUT=1 run
+case "$(line)" in *"held (size): c7"*"measurement failed (a bundle could not be verified"*|*"measurement failed (a bundle could not be verified"*"held (size): c7"*) ok ;; *) bad "held plus a verify timeout: the measurement failure was hidden or the held warning lost: $(line)" ;; esac
+rm -f "${HELD:?}"
+# an unreadable (EACCES) valid bundle is a measurement failure, never an invalid bundle
+if [ "$(id -u)" != 0 ]; then
+  C7B=$(bf "$P/c7" 20261210); chmod 000 "$C7B"; run; chmod 600 "$C7B"
+  case "$(line)" in *"measurement failed (a bundle could not be verified"*"c7"*) ok ;; *) bad "an unreadable valid bundle was not reported as a measurement failure: $(line)" ;; esac
+  case "$(line)" in *"invalid bundle"*) bad "an unreadable valid bundle was called invalid: $(line)" ;; *) ok ;; esac
+  run; case "$(line)" in *"measurement failed"*|*"invalid bundle"*) bad "control: readable again, still warning: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "control: readable again but not bundled: $(line)" ;; esac
+fi
 rm -rf "${P:?}/c7"; : > "$LO"; fresh7
 
 

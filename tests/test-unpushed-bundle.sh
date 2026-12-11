@@ -503,6 +503,28 @@ for mode in 755 777; do
   mkdir "$BD/invalid"; chmod "$mode" "$BD/invalid"; bundle; rc=$?
   [ "$rc" = 0 ] && [ "$(stat -c %a "$BD/invalid")" = 700 ] && [ "$(find "$BD/invalid" -type f | wc -l)" = 3 ] && [ "$(find "$BD" -maxdepth 1 -type f -name "$S8-*.bundle" -size 0 | wc -l)" = 3 ] && ok || bad "an existing invalid/ of mode $mode was not made 0700 before the move (rc $rc, mode $(stat -c %a "$BD/invalid")): $(ls "$BD" "$BD/invalid" | tr '\n' ' ')"
 done
+# --- round 4 on PR 379 (xreview round 4: Sen's fix A carried through: an unmeasured PAYLOAD is no verdict either)
+printf '%s\n' 'import importlib.util, os, sys, errno' 's = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
+  'if os.environ.get("DRV_READ_EIO"):' '    def _fd(*a, **k): raise OSError(errno.EIO, "injected read error")' '    m.os.fdopen = _fd' 'if os.environ.get("DRV_CRASH"):' '    def _boom(*a, **k): raise RuntimeError("injected crash")' '    m.bundle_state = _boom' 'sys.exit(m.main(["x"] + sys.argv[2:]))' > "$T/drv9.py"
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ret9"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret9")" > "$LO"
+S9=$(st "$P/ret9"); bundle; cur=$(basename "$(bf "$P/ret9" "$(day)")"); cp "$BD/$cur" "$T/ret9.good"; rm -f "${BD:?}/${cur:?}"
+# an OSError while READING a valid bundle (EIO, injected into the payload reader) is exit 2, never 1; without the injection the same file is 0
+DRV_READ_EIO=1 python3 -I "$T/drv9.py" "$PYLIB" bundle-ok "$P/ret9" "$T/ret9.good"; [ "$?" = 2 ] && ok || bad "an EIO while reading a valid bundle was not 'could not be measured' (exit 2)"
+python3 -I "$T/drv9.py" "$PYLIB" bundle-ok "$P/ret9" "$T/ret9.good"; [ "$?" = 0 ] && ok || bad "negative control: the same valid bundle without the injected read error is not accepted"
+DRV_CRASH=1 python3 -I "$T/drv9.py" "$PYLIB" bundle-ok "$P/ret9" "$T/ret9.good" 2>/dev/null; [ "$?" = 2 ] && ok || bad "a crash inside bundle-ok was not 'could not be measured' (exit 2): a traceback must not read as invalid (exit 1)"
+if [ "$(id -u)" != 0 ]; then
+  # a real EACCES: four valid older bundles that cannot be read. No verdict: none moves, none is deleted, none is called invalid, the run FAILS naming them
+  for d in 20200101 20190101 20180101 20170101; do cp "$T/ret9.good" "$BD/$S9-$d.bundle"; chmod 000 "$BD/$S9-$d.bundle"; done
+  python3 -I "$PYLIB" bundle-ok "$P/ret9" "$BD/$S9-20200101.bundle"; [ "$?" = 2 ] && ok || bad "an unreadable (EACCES) valid bundle was not 'could not be measured' (exit 2)"
+  : > "$LOG"; bundle; rc=$?
+  for d in 20200101 20190101 20180101 20170101; do chmod 600 "$BD/$S9-$d.bundle"; done
+  n=0; for d in 20200101 20190101 20180101 20170101; do cmp -s "$BD/$S9-$d.bundle" "$T/ret9.good" && n=$((n+1)); done
+  [ "$rc" != 0 ] && [ "$n" = 4 ] && [ ! -e "$BD/invalid" ] && grep -q "could not be verified" "$LOG" && ! grep -q "invalid bundle" "$LOG" && ok || bad "unreadable valid bundles were moved, deleted, called invalid, or the run succeeded (rc $rc, $n of 4 intact): $(tail -5 "$LOG")"
+  bundle; [ "$?" = 0 ] && ok || bad "negative control: once readable again the same directory is a successful run"
+fi
+# the refused FILE TYPES stay invalid (decided by lstat/fstat, not by an errno): a FIFO and a symlink answer 1
+mkfifo "$T/neg9.fifo"; timeout 5 python3 -I "$PYLIB" bundle-ok "$P/ret9" "$T/neg9.fifo"; [ "$?" = 1 ] && ok || bad "a FIFO is no longer invalid (exit 1)"
+ln -sf "$T/ret9.good" "$T/neg9.link"; timeout 5 python3 -I "$PYLIB" bundle-ok "$P/ret9" "$T/neg9.link"; [ "$?" = 1 ] && ok || bad "a symlink is no longer invalid (exit 1)"
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
 printf '%s\n' 'rm -f -- "$bad"' > "$T/rg.pos"; python3 -I "$RG" "$T/rg.pos" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "positive control: the rm guard check cannot see an unguarded rm"
