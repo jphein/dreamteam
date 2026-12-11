@@ -457,7 +457,7 @@ case "$(line)" in *", bundled 2026-12-10"*"invalid bundle newer than the last go
 BF1=$(bf "$P/c7" 20270101); BF2=$(bf "$P/c7" 20270102); rm -f "${BF1:?}" "${BF2:?}"; run_t; rc=$?
 [ "$rc" != 124 ] && case "$(line)" in *"invalid"*) bad "negative control: a good bundle alone warned: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "negative control: a good bundle is not bundled: $(line)" ;; esac
 # (2) a failed or timed-out branch listing is NOT "zero branches": it is said, never read as ok
-mkdir -p "$T/gstub"; printf '%s\n' '#!/bin/sh' 'case " $* " in *"--format=%(objectname) %(refname)"*)' '  [ "$GSTUB_MODE" = fail ] && exit 1' '  [ "$GSTUB_MODE" = hang ] && sleep 5 ;; esac' "exec \"$GITREAL\" \"\$@\"" > "$T/gstub/git"; chmod +x "$T/gstub/git"
+mkdir -p "$T/gstub"; printf '%s\n' '#!/bin/sh' 'case " $* " in *"--format=%(objectname) %(refname)"*)' '  [ "$GSTUB_MODE" = fail ] && exit 1' '  [ "$GSTUB_MODE" = hang ] && sleep 5 ;; *" bundle verify "*)' '  [ "$GSTUB_MODE" = verifyhang ] && sleep 5 ;; esac' "exec \"$GITREAL\" \"\$@\"" > "$T/gstub/git"; chmod +x "$T/gstub/git"
 git -C "$P/c7" branch side8; mkb "$P/c7" 20261210
 PATH="$T/gstub:$PATH" GSTUB_MODE=none run
 case "$(line)" in *"measurement failed"*|*"stale"*) bad "control: a working listing warned: $(line)" ;; *) ok ;; esac
@@ -465,6 +465,12 @@ PATH="$T/gstub:$PATH" GSTUB_MODE=fail run
 case "$(line)" in *"measurement failed (the branch tips could not be read"*"c7"*) ok ;; *) bad "ONLY for-each-ref failed (verify and HEAD fine) and the CHECK did not say so: $(line)" ;; esac
 PATH="$T/gstub:$PATH" GSTUB_MODE=hang DREAMTEAM_GIT_TIMEOUT=1 run
 case "$(line)" in *"measurement failed (the branch tips could not be read"*"c7"*) ok ;; *) bad "a timed-out for-each-ref was read as zero branches: $(line)" ;; esac
+# a verifier that times out is NO verdict: a measurement failure is said, the good bundle is never called invalid
+PATH="$T/gstub:$PATH" GSTUB_MODE=verifyhang DREAMTEAM_GIT_TIMEOUT=1 run
+case "$(line)" in *"measurement failed (a bundle could not be verified"*"c7"*) ok ;; *) bad "a timed-out bundle verification was not reported as a measurement failure: $(line)" ;; esac
+case "$(line)" in *"invalid bundle"*) bad "a timed-out bundle verification was called an invalid bundle: $(line)" ;; *) ok ;; esac
+PATH="$T/gstub:$PATH" GSTUB_MODE=none run
+case "$(line)" in *"measurement failed"*|*"invalid bundle"*) bad "control: the same good bundle warned once the verifier works: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "control: the good bundle is not bundled: $(line)" ;; esac
 rm -rf "${P:?}/c7"; : > "$LO"; fresh7
 
 

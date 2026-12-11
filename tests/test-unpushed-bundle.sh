@@ -482,6 +482,27 @@ S6=$(st "$P/ret6"); bundle; ln -s "$T/elsewhere6" "$BD/invalid"
 for d in 20990101 20990102 20990103 20990104 20990105; do : > "$BD/$S6-$d.bundle"; done
 bundle; rc=$?
 [ "$rc" = 0 ] && [ -z "$(ls -A "$T/elsewhere6")" ] && [ "$(find "$BD" -maxdepth 1 -type f -name "$S6-*.bundle" -size 0 | wc -l)" = 5 ] && grep -q "could not be moved to invalid/" "$LOG" && ok || bad "invalid/ as a symlink was followed, or the run failed (rc $rc): $(ls -A "$T/elsewhere6")"
+# --- round 3 on PR 379 (xreview round 3; Sen 08:33: findings 1 and 3)
+# (1) a verifier that TIMES OUT is no verdict: the existing good bundles stay where they are, are not moved, not called invalid; the run FAILS naming them
+mkdir -p "$T/gstub3"; printf '%s\n' '#!/bin/sh' 'case " $* " in *" bundle verify "*) case "$*" in *.unpushed-bundle-tmp*) ;; *) sleep 5 ;; esac ;; esac' "exec \"$REALGIT\" \"\$@\"" > "$T/gstub3/git"; chmod +x "$T/gstub3/git"
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ret7"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret7")" > "$LO"
+S7=$(st "$P/ret7"); bundle; cur=$(basename "$(bf "$P/ret7" "$(day)")"); cp "$BD/$cur" "$T/ret7.good"; rm -f "${BD:?}/${cur:?}"
+for d in 20200101 20190101 20180101 20170101; do cp "$T/ret7.good" "$BD/$S7-$d.bundle"; done
+: > "$LOG"; PATH="$T/gstub3:$PATH" DREAMTEAM_GIT_TIMEOUT=1 env_ timeout 120 bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ "$rc" != 124 ] && ok || bad "a verifier that timed out on existing bundles did not fail the run loudly (rc $rc)"
+n=0; for d in 20200101 20190101 20180101 20170101; do cmp -s "$BD/$S7-$d.bundle" "$T/ret7.good" && n=$((n+1)); done
+[ "$n" = 4 ] && [ ! -e "$BD/invalid" ] && ok || bad "an unmeasured good bundle was moved, deleted or changed ($n of 4 intact): $(ls -A "$BD" | tr '\n' ' ')"
+[ -e "$(bf "$P/ret7" "$(day)")" ] && grep -q "could not be verified" "$LOG" && grep -q "$S7-20200101.bundle" "$LOG" && ! grep -q "invalid bundle" "$LOG" && ok || bad "the unmeasured files were not named, or were logged as invalid: $(tail -5 "$LOG")"
+python3 -I "$PYLIB" bundle-ok "$P/ret7" "$BD/$S7-20200101.bundle"; [ "$?" = 0 ] && ok || bad "negative control: without the failing verifier the good bundle is not accepted"
+PATH="$T/gstub3:$PATH" DREAMTEAM_GIT_TIMEOUT=1 python3 -I "$PYLIB" bundle-ok "$P/ret7" "$BD/$S7-20200101.bundle"; [ "$?" = 2 ] && ok || bad "bundle-ok on a timed-out verification must answer 2 (could not be measured), not 0 or 1"
+bundle; [ "$?" = 0 ] && ok || bad "negative control: the run without the failing verifier did not succeed"
+# (3) an EXISTING invalid/ is made private first: 0755 and 0777 become 0700 (read back) before anything moves
+for mode in 755 777; do
+  rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ret8"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret8")" > "$LO"
+  S8=$(st "$P/ret8"); bundle; for d in 20990101 20990102 20990103 20990104 20990105 20990106; do : > "$BD/$S8-$d.bundle"; done
+  mkdir "$BD/invalid"; chmod "$mode" "$BD/invalid"; bundle; rc=$?
+  [ "$rc" = 0 ] && [ "$(stat -c %a "$BD/invalid")" = 700 ] && [ "$(find "$BD/invalid" -type f | wc -l)" = 3 ] && [ "$(find "$BD" -maxdepth 1 -type f -name "$S8-*.bundle" -size 0 | wc -l)" = 3 ] && ok || bad "an existing invalid/ of mode $mode was not made 0700 before the move (rc $rc, mode $(stat -c %a "$BD/invalid")): $(ls "$BD" "$BD/invalid" | tr '\n' ' ')"
+done
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
 printf '%s\n' 'rm -f -- "$bad"' > "$T/rg.pos"; python3 -I "$RG" "$T/rg.pos" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "positive control: the rm guard check cannot see an unguarded rm"

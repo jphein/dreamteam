@@ -161,5 +161,13 @@ mut "the NEWEST invalid files move instead of the oldest" $BUN 'for ((i = INVALI
 mut "invalid files are removed instead of moved" $BUN '  mv -T -n -- "${DEST:?}/${f:?}" "${t:?}" 2>/dev/null' '  rm -f -- "${DEST:?}/${f:?}"'
 mut "invalid/ collisions are not renamed" $BUN '  while [ -e "$t" ] || [ -L "$t" ]; do' '  while false; do'
 mut "invalid/ as a symlink is followed" $BUN '  if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then return 1; fi' '  :' '  [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || return 1' '  :'
+mut "a verifier that times out is read as corruption" $LIB '        return BUNDLE_UNMEASURED
+    return BUNDLE_OK if p.returncode == 0 else BUNDLE_INVALID' '        return BUNDLE_INVALID
+    return BUNDLE_OK if p.returncode == 0 else BUNDLE_INVALID'
+mut "the weekly run reads exit 2 as invalid" $BUN '      1) INV+=("$f"); logline' '      1|2) INV+=("$f"); logline'
+mut "an unmeasured bundle does not fail the run" $BUN '(no verdict; left in place, not moved, not counted) $f"; fails=$((fails+1)); continue ;;' '(no verdict; left in place, not moved, not counted) $f"; continue ;;'
+mut "the CHECK reports an unmeasured bundle as invalid" $LIB '            (unmeasured if st_ == BUNDLE_UNMEASURED else bad).append(d)' '            bad.append(d)'
+mut "an existing invalid/ is not made private first" $BUN '  chmod 0700 -- "$d" 2>/dev/null' '  :'
+mut "the mode of an existing invalid/ is neither set nor read back" $BUN '  chmod 0700 -- "$d" 2>/dev/null' '  :' '  [ "$(stat -c %a -- "$d" 2>/dev/null)" = 700 ] && [ -O "$d" ] || return 1' '  :'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

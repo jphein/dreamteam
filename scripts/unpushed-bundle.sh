@@ -16,7 +16,8 @@
 #   A bundle larger than ${DREAMTEAM_BUNDLE_MAX_MB:-200} MB is NOT kept: `held (size)`, named in the log and its stem in
 #   $STATE/unpushed-bundle.held (rewritten every run, the CHECK reads it); a held list that cannot be published is a failure.
 #   The TWO newest VERIFIED bundles per stem are kept (a file that is empty, truncated or corrupt takes no slot, evicts nothing and
-#   is left in place and logged, at most 3 per repo: the oldest beyond that are MOVED into $DEST/invalid/, never deleted): only files named exactly <stem>-<8 digits>.bundle. The pin is the repository's real git directory
+#   is left in place and logged (a file the verifier could not judge at all, e.g. a timeout, is NO verdict: left alone, never moved,
+#   and the run FAILS naming it), at most 3 per repo: the oldest beyond that are MOVED into $DEST/invalid/, never deleted): only files named exactly <stem>-<8 digits>.bundle. The pin is the repository's real git directory
 #   (a bare repository has no .git child).
 #   A repo with no commit is skipped ONLY when it is genuinely unborn: `git rev-parse --git-dir` works, HEAD is a symbolic ref
 #   that resolves to nothing, and `git for-each-ref` shows no ref at all. Any other git failure (a corrupt HEAD, unreadable
@@ -123,7 +124,7 @@ check_record() {
 # directory: no pipeline, so no exit status to misread. The stem was validated (no glob character in it).
 INVALID_KEEP=3   # invalid files per stem that stay beside the bundles; the oldest beyond this move to $DEST/invalid/
 # mv_invalid <file name>: move one invalid bundle file of this stem into $DEST/invalid/ (mv, never rm): the directory is made 0700 by
-# us, must be a real directory of ours (never a symlink), the name is collision-safe (a numeric suffix), and only a bare file NAME
+# us or, if it exists, chmod 0700 with mode AND owner read back before any move (else nothing moves); never a symlink; the name is collision-safe (a numeric suffix), and only a bare file NAME
 # of the glob in $DEST is ever moved (the caller takes it from bundles_of). rc 1 and nothing moved if anything is not as expected.
 mv_invalid() {
   local f=$1 d="$DEST/invalid" n=0 t
@@ -131,9 +132,15 @@ mv_invalid() {
   if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then return 1; fi
   [ -d "$d" ] || mkdir -m 700 -- "$d" 2>/dev/null || return 1
   [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || return 1
+  # An existing directory is made private BEFORE anything moves into it (mkdir -m only covers one we just made): chmod 0700, then
+  # the mode and the owner are READ BACK; if 0700 and ours cannot be established, nothing moves.
+  chmod 0700 -- "$d" 2>/dev/null
+  [ "$(stat -c %a -- "$d" 2>/dev/null)" = 700 ] && [ -O "$d" ] || return 1
   t="$d/$f"
   while [ -e "$t" ] || [ -L "$t" ]; do n=$((n+1)); t="$d/$f.$n"; [ "$n" -lt 10000 ] || return 1; done
+  # mv -n never overwrites; it can silently SKIP when the name appeared meanwhile, so the move is confirmed, not assumed
   mv -T -n -- "${DEST:?}/${f:?}" "${t:?}" 2>/dev/null
+  [ ! -e "$DEST/$f" ] && [ ! -L "$DEST/$f" ] && { [ -e "$t" ] || [ -L "$t" ]; }
 }
 bundles_of() {
   local f; BLIST=()
@@ -257,9 +264,14 @@ while :; do
   while [ "$i" -gt 0 ]; do
     i=$((i-1)); f=${BLIST[$i]##*/}
     [ "$f" = "$cur" ] && continue
-    if ! python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" bundle-ok "$repo" "$DEST/$f" >/dev/null 2>&1 9>&- </dev/null; then
-      INV+=("$f"); logline "$name" "invalid bundle left in place (not counted, not deleted) $f"; continue
-    fi
+    python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" bundle-ok "$repo" "$DEST/$f" >/dev/null 2>&1 9>&- </dev/null; vrc=$?
+    case "$vrc" in
+      0) ;;
+      1) INV+=("$f"); logline "$name" "invalid bundle left in place (not counted, not deleted) $f"; continue ;;
+      *) # exit 2 (the verifier timed out or could not run) or anything else: NO verdict, so never corruption. The file stays
+         # where it is, is not counted as invalid, not moved, not deleted, takes no slot; the run fails and says which file.
+         logline "$name" "failed bundle could not be verified (no verdict; left in place, not moved, not counted) $f"; fails=$((fails+1)); continue ;;
+    esac
     if [ "$kept" -lt 2 ]; then kept=$((kept+1)); continue; fi
     rm -f -- "${DEST:?}/${f:?}"
   done

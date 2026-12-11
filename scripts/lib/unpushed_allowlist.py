@@ -26,7 +26,7 @@ A missing file is an empty list.
     unpushed_allowlist.py add [--kind no-remote|ahead] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
                                                         4 refused · 22 usage · 75 lock held)
     unpushed_allowlist.py list                          print the file
-    unpushed_allowlist.py bundle-ok <repo> <bundle>     exit 0 only when the bundle's pack payload is complete (its trailing checksum) and `git bundle verify` accepts it
+    unpushed_allowlist.py bundle-ok <repo> <bundle>     exit 0 ok · 1 INVALID (measured) · 2 could not be MEASURED (the verifier timed out or could not run); ok only when the bundle's pack payload is complete (its trailing checksum) and `git bundle verify` accepts it
     unpushed_allowlist.py entries                       valid entries as NUL-terminated `<realpath> <reason> <kind> <stem>` (no byte of a path is a delimiter); refusals on stderr
     unpushed_allowlist.py status <bundle-dir> <held-file> <list-file>
                                                         what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
@@ -247,9 +247,27 @@ def bundle_pack_ok(path):
         return False
 
 
+BUNDLE_OK, BUNDLE_INVALID, BUNDLE_UNMEASURED = "ok", "invalid", "unmeasured"
+
+
+def bundle_state(repo, path):
+    """BUNDLE_OK, BUNDLE_INVALID or BUNDLE_UNMEASURED. INVALID is a MEASURED verdict: the pack payload is incomplete or damaged
+    (bundle_pack_ok), or `git bundle verify` ran and rejected the file. UNMEASURED means the verdict could not be reached: the
+    verifier timed out or could not be run at all. An unmeasured bundle is NOT evidence of corruption and must never be treated
+    as invalid (quarantined, deleted, called corrupt): the caller reports a measurement failure and leaves the file alone."""
+    if not bundle_pack_ok(path):
+        return BUNDLE_INVALID
+    try:
+        p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", repo, "bundle", "verify", path], env=ENV,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return BUNDLE_UNMEASURED
+    return BUNDLE_OK if p.returncode == 0 else BUNDLE_INVALID
+
+
 def bundle_ok(repo, path):
     """a bundle that can be trusted as a backup of <repo>: its pack payload is complete (bundle_pack_ok) AND `git bundle verify` accepts it"""
-    return bundle_pack_ok(path) and git(repo, "bundle", "verify", path) is not None
+    return bundle_state(repo, path) == BUNDLE_OK
 
 
 def cmd_status(bdir, heldf, listf):
@@ -299,10 +317,13 @@ def cmd_status(bdir, heldf, listf):
         # only a VERIFIED bundle counts: the newest one that is complete (its pack checksum) and that `git bundle verify` accepts;
         # a truncated, empty or corrupt file is nobody's backup, however new its name says it is
         usable = None
+        bad, unmeasured = [], []                      # newest first: measured-invalid files, and files whose verdict could not be reached
         for d in have:
-            if bundle_ok(real, os.path.join(bdir, f"{stem}-{d}.bundle")):
+            st_ = bundle_state(real, os.path.join(bdir, f"{stem}-{d}.bundle"))
+            if st_ == BUNDLE_OK:
                 usable = d
                 break
+            (unmeasured if st_ == BUNDLE_UNMEASURED else bad).append(d)
         if usable is not None and usable > newest:    # only a bundle whose owner record names this repo counts
             newest = usable
         if stem in held:
@@ -311,11 +332,18 @@ def cmd_status(bdir, heldf, listf):
             if git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}") is not None:
                 print(f"WARN\tnot bundled: {name}")
         elif usable is None:
-            print(f"WARN\tinvalid bundle (truncated or corrupt, no usable backup): {name}")
+            if unmeasured:
+                # not a verdict: the verifier could not be run or timed out. Never called corrupt.
+                print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad): {name} ({', '.join(f'{stem}-{d}.bundle' for d in unmeasured)})")
+            if bad:
+                print(f"WARN\tinvalid bundle (truncated or corrupt, no usable backup): {name}")
         else:
-            if have[0] != usable:
-                newer = ", ".join(f"{stem}-{d}.bundle" for d in have if d > usable)
-                print(f"WARN\tinvalid bundle newer than the last good one: {name} ({newer})")
+            newer_bad = ", ".join(f"{stem}-{d}.bundle" for d in bad if d > usable)
+            newer_unm = ", ".join(f"{stem}-{d}.bundle" for d in unmeasured if d > usable)
+            if newer_bad:
+                print(f"WARN\tinvalid bundle newer than the last good one: {name} ({newer_bad})")
+            if newer_unm:
+                print(f"WARN\tmeasurement failed (a newer bundle could not be verified): {name} ({newer_unm})")
             head = git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}")
             heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{stem}-{usable}.bundle"))
             adv = {}
@@ -498,7 +526,7 @@ def main(a):
             sys.stdout.buffer.write(b"\0".join(x.encode("utf-8", "surrogateescape") for x in (real, reason, kind, stem_of(real))) + b"\0")
         return 0
     if verb == "bundle-ok" and len(a) == 4:      # bundle-ok <repo> <bundle file>: exit 0 only for a trustworthy bundle (bundle_ok)
-        return 0 if bundle_ok(a[2], a[3]) else 1
+        return {BUNDLE_OK: 0, BUNDLE_INVALID: 1}.get(bundle_state(a[2], a[3]), 2)   # 0 ok, 1 invalid (measured), 2 could not be measured
     if verb == "status" and len(a) == 5:
         return cmd_status(a[2], a[3], a[4])
     print("usage: unpushed-local-only.sh add [--kind no-remote|ahead] <path> <reason> [who] | list", file=sys.stderr)
