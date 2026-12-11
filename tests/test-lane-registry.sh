@@ -206,6 +206,9 @@ hook money:1.1 "$(JH)"
 one " hook money: session 66666666 runs in money:1.1, and the recorded pane money:0.0 still holds the lane's interactive session: the record is left as it was$" \
   && ok "an interactive session in ANOTHER pane of the lane's tmux session, while the recorded pane still holds the lane: nothing written, one log line naming both panes" || bad "other pane: $(cat "$T/hook.log") / $(cat "$T/lanes/money.lane")"
 grep -q "display -p -t =money:0.0 #{pane_pid}" "$T/st/log" && ok "the recorded pane is asked of the session by its EXACT name (=money:0.0)" || bad "pane_live target: $(grep display "$T/st/log" | tail -2)"
+exe 7600 "$CC" 2.1.345 --resume x -- -p; : > "$T/hook.log"; hook money:1.1 "$(JH)"
+one " hook money: session 66666666 runs in money:1.1, and the recorded pane money:0.0 still holds the lane's interactive session: the record is left as it was$" \
+  && ok "an interactive session whose prompt after -- is the word -p still holds its pane (options end at --)" || bad "-- then -p: $(cat "$T/hook.log")"
 : > "$T/st/ps"; proctable; printf '7600 7100 bash\n7700 7600 2.1.336\n' >> "$T/st/ps"; exe 7600 /usr/bin/bash; exe 7700 "$CC" 2.1.336 -p ok; : > "$T/hook.log"; hook money:1.1 "$(JH)"; reg get money
 grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane now holds only a shell and a headless run: the lane has moved, the new pane and session are taken" || bad "moved (no interactive left): $(cat "$T/out") $(cat "$T/hook.log")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; : > "$T/hook.log"
@@ -258,6 +261,9 @@ printf '4242 1 claude\n' > "$T/st/ps"; exe 4242 /usr/bin/python3.12; reg alive m
 printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; exe 4301 /usr/bin/sleep; reg alive money; [ "$?" = 1 ] && ok "alive: a version-shaped comm whose exe is not Claude Code does not count" || bad "alive counted a version-named stranger"
 printf '4300 4242 bash\n9001 1 2.1.345\n9002 9001 2.1.345\n' > "$T/st/ps"; exe 9001 "$CC"; exe 9002 "$CC"; reg alive money; [ "$?" = 1 ] && ok "alive: a Claude that runs somewhere else on the host does not count" || bad "alive counted a stranger"
 printf '4300 4242 claude-helper\n' > "$T/st/ps"; exe 4300 /opt/x/claude-helper; reg alive money; [ "$?" = 1 ] && ok "alive: a binary whose name only starts with claude does not count" || bad "alive counted a look-alike"
+printf '4300 4242 bash\n4301 4300 node\n' > "$T/st/ps"; exe 4301 /usr/bin/node node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume x; reg alive money; [ "$?" = 0 ] && ok "alive: an npm install (exe node, argv .../@anthropic-ai/claude-code/cli.js): 0" || bad "alive missed an npm claude"
+exe 4301 /usr/bin/node node /srv/app/server.js; reg alive money; [ "$?" = 1 ] && ok "alive: node running anything else does not count" || bad "alive counted a node app"
+exe 4301 /opt/claude/versions/2.1; reg alive money; [ "$?" = 1 ] && ok "alive: a versions/ path that is not N.N.N does not count" || bad "alive took a two-part version"
 printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; rm -f "$T/proc/4301/exe"; reg alive money; [ "$?" = 1 ] && ok "alive: an exe that cannot be read is not a Claude (no guess from the name)" || bad "alive guessed without an exe"
 
 # 6. the relaunch

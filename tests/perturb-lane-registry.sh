@@ -27,6 +27,8 @@ G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-laun
 m "the exe is never read (any pid is a Claude)"  $G '  x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1' '  x=/a/claude'
 m "an updated binary (exe ' (deleted)') is not a Claude" $G '  x=${x% (deleted)}' '  :'
 m "a headless run holds the lane's pane"         $G '-p|--print) return 1 ;;' '-p|--print) return 0 ;;'
+m "an npm install (node + cli.js) is not a Claude" $G '    while IFS= read -r -d '"'"''"'"' a; do [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && { cli=1; break; }; done < "$root/$1/cmdline"' '    :'
+m "options do not end at --"                     $G '--) return 0 ;; -p|--print) return 1 ;;' '-p|--print) return 1 ;;'
 m "an unknown key is accepted"                   $G '      *)       echo "lane-registry: $f: unknown key '"'"'$k'"'"': refused" >&2; return 1 ;;' '      *)       : ;;'
 m "a doubled key is accepted"                    $G '    case "$seen" in *" $k "*) echo "lane-registry: $f holds $k twice: refused" >&2; return 1 ;; esac' ':'
 m "a record may name another lane"               $G '  [ "$R_name" = "$1" ] || { echo' '  true || { echo'

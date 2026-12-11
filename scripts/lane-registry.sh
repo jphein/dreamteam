@@ -186,19 +186,25 @@ is_parked() {      # is_parked <name>: the record says so (R_parked), or the par
   [ -f "$PARKED_FILE" ] && [ ! -L "$PARKED_FILE" ] && grep -qxF -- "$1" <(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*//' "$PARKED_FILE" 2>/dev/null)
 }
 # cc_pid <pid> [interactive]: that process is Claude Code, known by what /proc/<pid>/exe points at: a binary named
-# claude, or <...>/claude/versions/<version> (how the native install runs it), with the " (deleted)" the kernel adds once
+# claude, or <...>/claude/versions/<N.N.N> (how the native install runs it), or node running
+# .../@anthropic-ai/claude-code/cli.js (an npm install), with the " (deleted)" the kernel adds once
 # an update replaced the file. NEVER by its comm: since 2.1.334 the comm IS the version (2.1.345 on 2026-12-11), and
 # the comm == "claude" test read 0 of 7 lanes running while all 7 ran (lane-liveness 2026-12-10 23:56 to 12-11 08:0x;
 # memory reference_claude_process_comm_is_version). An exe that cannot be read is not a Claude: nothing is guessed
-# from a name. With "interactive", a run whose command line holds -p or --print (a headless run) does not count.
+# from a name. With "interactive", a run whose command line holds -p or --print before any -- (a headless run) does not count.
 cc_pid() {
-  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" x a
+  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" x a cli=0
   x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1
   x=${x% (deleted)}
-  [[ "$x" =~ ^/.*/claude$ ]] || [[ "$x" =~ ^/.*/claude/versions/[0-9]+(\.[0-9]+)*$ ]] || return 1
+  if [[ "$x" =~ ^/.*/claude$ ]] || [[ "$x" =~ ^/.*/claude/versions/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then cli=1
+  elif [[ "$x" =~ ^/.*/node[0-9.]*$ ]]; then        # an npm install: node running the package's cli.js (xreview r1 #1)
+    [ -r "$root/$1/cmdline" ] || return 1
+    while IFS= read -r -d '' a; do [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && { cli=1; break; }; done < "$root/$1/cmdline"
+  fi
+  [ "$cli" = 1 ] || return 1
   [ "${2:-}" = interactive ] || return 0
   [ -r "$root/$1/cmdline" ] || return 1
-  while IFS= read -r -d '' a; do case "$a" in -p|--print) return 1 ;; esac; done < "$root/$1/cmdline"
+  while IFS= read -r -d '' a; do case "$a" in --) return 0 ;; -p|--print) return 1 ;; esac; done < "$root/$1/cmdline"
   return 0
 }
 # under <root pids> [interactive]: some Claude Code process (cc_pid) is one of these pids or descends from one
