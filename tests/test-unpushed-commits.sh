@@ -367,15 +367,20 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   { [ "$rc" != 0 ] || printf '%s\n' "$out" | grep -q 'unpushed-commits'; } && ok || bad "verify accepted a broken timer (control)"
 fi
 grep -q '^| unpushed-commits |' "$ROOT/docs/CHECKS.md" && ok || bad "docs/CHECKS.md has no row"
-# 6. the allowlist is read, never written: it may not be, or lie inside, a file the CHECK itself writes (xreview on Part 1 at 872ed9c)
+# 6. the allowlist is read, never written: it may not be, or lie inside, a file the CHECK itself writes, and the check is made FIRST
+#    (before any line can be published, so no early failure can overwrite it either). xreview on Part 1 at 872ed9c and at e2ff2d0.
 STD="$T/state/dreamteam"; CHD="$T/checks"
+XENV=(); CARGS=()   # extra environment (VAR=value ...) and arguments for the next run_allow
 run_allow() {   # run_allow <allowlist path>: one run, stdout and stderr kept
-  DREAMTEAM_UNPUSHED_LOCAL_ONLY="$1" DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
+  env DREAMTEAM_UNPUSHED_LOCAL_ONLY="$1" DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
     DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
-    HOME="$T" bash "$S" > "$T/stdout" 2> "$T/stderr"
+    HOME="$T" "${XENV[@]}" bash "$S" "${CARGS[@]}" > "$T/stdout" 2> "$T/stderr"
 }
 printf '%s\tby decision\t2026-12-10\tjp\n' "$P/lo1" > "$T/allow.golden"
-collide() {   # collide <label> <allowlist path> <state|checks>: valid records AT that path; the file must survive byte for byte
+# collide <label> <allowlist path> <state|checks> [ro]: valid records AT that path; the file must survive byte for byte and the collision must
+# be refused. `ro` marks a refusal-only case: the unguarded CHECK would not change those bytes (an append-only open, an unused name), so the
+# byte comparison alone proves nothing there; the refusal assertion is what counts.
+collide() {
   cp "$T/allow.golden" "$2"; cp "$2" "$T/allow.before"; rm -f "${T:?}/stderr"
   run_allow "$2"; local rc=$?
   cmp -s "$2" "$T/allow.before" && ok || bad "$1: the allowlist was overwritten or changed"
@@ -385,23 +390,56 @@ collide() {   # collide <label> <allowlist path> <state|checks>: valid records A
     [ "$rc" = 1 ] && grep -q "collides with a checks file" "$T/stderr" && ok || bad "$1: a checks-dir collision was not refused on stderr with rc 1 (rc $rc): $(cat "$T/stderr")"
   fi
 }
-for nm in unpushed-commits.list unpushed-commits.told unpushed-commits.lock unpushed-commits.mine.tsv .unpushed-commits.raw.fixed; do collide "state file $nm" "$STD/$nm" state; done
+# destructive (the unguarded CHECK replaces these files): the findings list and the told memory, and the published line
+collide "the findings list" "$STD/unpushed-commits.list" state
+collide "the told memory" "$STD/unpushed-commits.told" state
+# refusal-only: the lock is opened for append and nothing is written to it; the other names are never touched by the CHECK
+collide "the lock (refusal-only: append-only open)" "$STD/unpushed-commits.lock" state ro
+collide "another name in the state dir (refusal-only)" "$STD/unpushed-commits.mine.tsv" state ro
+collide "a temp-like name in the state dir (refusal-only)" "$STD/.unpushed-commits.raw.fixed" state ro
 ln -sf "$STD/unpushed-commits.list" "$T/alias.tsv"; collide "a symlink alias of the findings list" "$T/alias.tsv" state
+ln -sf "$STD/unpushed-commits.mine.tsv" "$T/alias3.tsv"; collide "a symlink alias of another name inside the state dir (refusal-only)" "$T/alias3.tsv" state ro
 ln -f "$STD/unpushed-commits.told" "$T/hard.tsv"; cp "$T/allow.golden" "$T/hard.tsv"; cp "$T/hard.tsv" "$T/allow.before"; rm -f "${T:?}/stderr"; run_allow "$T/hard.tsv"
 cmp -s "$T/hard.tsv" "$T/allow.before" && cmp -s "$STD/unpushed-commits.told" "$T/allow.before" && ok || bad "a hard-linked alias of the told memory was overwritten"
 case "$(line)" in *"allowlist path collides with a state file"*) ok ;; *) bad "a hard-linked alias was not refused: $(line)" ;; esac
-ln -sf "$STD/unpushed-commits.mine.tsv" "$T/alias3.tsv"; collide "a symlink alias of another name inside the state dir" "$T/alias3.tsv" state
-: > "$CHD/mine.tsv"; ln -sf "$CHD/mine.tsv" "$T/alias4.tsv"; collide "a symlink alias of another name inside the checks dir" "$T/alias4.tsv" checks
+: > "$CHD/mine.tsv"; ln -sf "$CHD/mine.tsv" "$T/alias4.tsv"; collide "a symlink alias of another name inside the checks dir (refusal-only)" "$T/alias4.tsv" checks ro
+collide "another name inside the checks dir (refusal-only)" "$CHD/mine.tsv" checks ro
 [ -e "$CHD/unpushed-commits.line" ] || printf 'x\n' > "$CHD/unpushed-commits.line"; ln -f "$CHD/unpushed-commits.line" "$T/hard2.tsv"
 collide "a hard link to the published line" "$T/hard2.tsv" checks
-collide "the published line file" "$CHD/unpushed-commits.line" checks
-collide "the JSON sidecar" "$CHD/unpushed-commits.json" checks
-collide "a file inside the checks dir" "$CHD/mine.tsv" checks
 ln -sf "$CHD/unpushed-commits.line" "$T/alias2.tsv"; collide "a symlink alias of the published line" "$T/alias2.tsv" checks
+collide "the published line file" "$CHD/unpushed-commits.line" checks
+CARGS=(--json); collide "the JSON sidecar, with --json" "$CHD/unpushed-commits.json" checks
+collide "the published line, with --json" "$CHD/unpushed-commits.line" checks
+# every EARLY failure, combined with the line and the sidecar: the unguarded CHECK published these failures before the collision check and
+# so replaced the allowlist with a CHECK line (or a sidecar). Now the allowlist survives byte for byte and the collision is what is reported.
+early() {   # early <label> <XENV entry> : each target, with and without --json
+  local tgt
+  for tgt in "$CHD/unpushed-commits.line" "$CHD/unpushed-commits.json"; do
+    XENV=("$2"); CARGS=(--json); collide "early failure ($1) with the allowlist at ${tgt##*/}, --json" "$tgt" checks
+    XENV=("$2"); CARGS=(); [ "${tgt##*.}" = json ] || collide "early failure ($1) with the allowlist at ${tgt##*/}" "$tgt" checks
+  done
+  XENV=("$2"); CARGS=(--json); collide "early failure ($1) inside the state dir" "$STD/unpushed-commits.list" state
+  XENV=(); CARGS=()
+}
+early "a bad MIN_AGE" "DREAMTEAM_UNPUSHED_MIN_AGE=soon"
+early "a newline in the roots" "DREAMTEAM_UNPUSHED_ROOTS=$P"$'\n'"$V"
+early "a relative root" "DREAMTEAM_UNPUSHED_ROOTS=relative/dir"
+early "a missing root" "DREAMTEAM_UNPUSHED_ROOTS=$T/no-such-root"
+early "an invalid lead" "DREAMTEAM_LEAD_MAIL=Bad Lead"
+# a bad argument only prints usage to stderr (no line is published): the allowlist is untouched either way
+cp "$T/allow.golden" "$CHD/unpushed-commits.line"; cp "$CHD/unpushed-commits.line" "$T/allow.before"; XENV=(); CARGS=(--nope); run_allow "$CHD/unpushed-commits.line"; rc=$?
+[ "$rc" = 22 ] && cmp -s "$CHD/unpushed-commits.line" "$T/allow.before" && ok || bad "a bad argument: rc $rc, or the allowlist changed"
+XENV=(); CARGS=()
+# the publication path itself: a late failure (a state dir lying inside a root) with the allowlist at the line must not overwrite it either
+# (this is what the single check_line wrapper guarantees even if an earlier check were missed)
 # negative control: an allowlist anywhere else works, and the line shows it
 mkdir -p "$T/elsewhere"; cp "$T/allow.golden" "$T/elsewhere/allow.tsv"; run_allow "$T/elsewhere/allow.tsv"
 case "$(line)" in *"1 local-only by decision"*) ok ;; *) bad "negative control: a normal allowlist path was refused or ignored: $(line)" ;; esac
 case "$(line)" in *"collides"*) bad "negative control: a collision was reported for a normal path" ;; *) ok ;; esac
+# negative control for the early failures: the same failures with a NORMAL allowlist path still publish their line
+XENV=("DREAMTEAM_UNPUSHED_MIN_AGE=soon"); CARGS=(); run_allow "$T/elsewhere/allow.tsv"
+case "$(line)" in *"fail"*"DREAMTEAM_UNPUSHED_MIN_AGE is not a number"*) ok ;; *) bad "negative control: an early failure was not published with a normal allowlist: $(line)" ;; esac
+XENV=()
 
 echo "unpushed-commits: $pass passed, $fail failed"
 [ "$fail" = 0 ]
