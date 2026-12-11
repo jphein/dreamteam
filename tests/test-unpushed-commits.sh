@@ -402,6 +402,41 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   { [ "$rc" != 0 ] || printf '%s\n' "$out" | grep -q 'unpushed-commits'; } && ok || bad "verify accepted a broken timer (control)"
 fi
 grep -q '^| unpushed-commits |' "$ROOT/docs/CHECKS.md" && ok || bad "docs/CHECKS.md has no row"
+# 6. the allowlist is read, never written: it may not be, or lie inside, a file the CHECK itself writes (xreview on Part 1 at 872ed9c)
+STD="$T/state/dreamteam"; CHD="$T/checks"
+run_allow() {   # run_allow <allowlist path>: one run, stdout and stderr kept
+  DREAMTEAM_UNPUSHED_LOCAL_ONLY="$1" DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
+    DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
+    HOME="$T" bash "$S" > "$T/stdout" 2> "$T/stderr"
+}
+printf '%s\tby decision\t2026-12-10\tjp\n' "$P/lo1" > "$T/allow.golden"
+collide() {   # collide <label> <allowlist path> <state|checks>: valid records AT that path; the file must survive byte for byte
+  cp "$T/allow.golden" "$2"; cp "$2" "$T/allow.before"; rm -f "${T:?}/stderr"
+  run_allow "$2"; local rc=$?
+  cmp -s "$2" "$T/allow.before" && ok || bad "$1: the allowlist was overwritten or changed"
+  if [ "$3" = state ]; then
+    case "$(line)" in "CHECK unpushed-commits fail"*"allowlist path collides with a state file"*) ok ;; *) bad "$1: no collision line published (rc $rc): $(line)" ;; esac
+  else
+    [ "$rc" = 1 ] && grep -q "collides with a checks file" "$T/stderr" && ok || bad "$1: a checks-dir collision was not refused on stderr with rc 1 (rc $rc): $(cat "$T/stderr")"
+  fi
+}
+for nm in unpushed-commits.list unpushed-commits.told unpushed-commits.lock unpushed-commits.mine.tsv .unpushed-commits.raw.fixed; do collide "state file $nm" "$STD/$nm" state; done
+ln -sf "$STD/unpushed-commits.list" "$T/alias.tsv"; collide "a symlink alias of the findings list" "$T/alias.tsv" state
+ln -f "$STD/unpushed-commits.told" "$T/hard.tsv"; cp "$T/allow.golden" "$T/hard.tsv"; cp "$T/hard.tsv" "$T/allow.before"; rm -f "${T:?}/stderr"; run_allow "$T/hard.tsv"
+cmp -s "$T/hard.tsv" "$T/allow.before" && cmp -s "$STD/unpushed-commits.told" "$T/allow.before" && ok || bad "a hard-linked alias of the told memory was overwritten"
+case "$(line)" in *"allowlist path collides with a state file"*) ok ;; *) bad "a hard-linked alias was not refused: $(line)" ;; esac
+ln -sf "$STD/unpushed-commits.mine.tsv" "$T/alias3.tsv"; collide "a symlink alias of another name inside the state dir" "$T/alias3.tsv" state
+: > "$CHD/mine.tsv"; ln -sf "$CHD/mine.tsv" "$T/alias4.tsv"; collide "a symlink alias of another name inside the checks dir" "$T/alias4.tsv" checks
+[ -e "$CHD/unpushed-commits.line" ] || printf 'x\n' > "$CHD/unpushed-commits.line"; ln -f "$CHD/unpushed-commits.line" "$T/hard2.tsv"
+collide "a hard link to the published line" "$T/hard2.tsv" checks
+collide "the published line file" "$CHD/unpushed-commits.line" checks
+collide "the JSON sidecar" "$CHD/unpushed-commits.json" checks
+collide "a file inside the checks dir" "$CHD/mine.tsv" checks
+ln -sf "$CHD/unpushed-commits.line" "$T/alias2.tsv"; collide "a symlink alias of the published line" "$T/alias2.tsv" checks
+# negative control: an allowlist anywhere else works, and the line shows it
+mkdir -p "$T/elsewhere"; cp "$T/allow.golden" "$T/elsewhere/allow.tsv"; run_allow "$T/elsewhere/allow.tsv"
+case "$(line)" in *"1 local-only by decision"*) ok ;; *) bad "negative control: a normal allowlist path was refused or ignored: $(line)" ;; esac
+case "$(line)" in *"collides"*) bad "negative control: a collision was reported for a normal path" ;; *) ok ;; esac
 
 echo "unpushed-commits: $pass passed, $fail failed"
 [ "$fail" = 0 ]

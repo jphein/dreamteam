@@ -86,6 +86,22 @@ for r in "${ROOTS[@]}"; do
   rr=$(realpath -- "$r" 2>/dev/null) && [ -n "$rr" ] || { echo "unpushed-commits-check: cannot resolve a root; nothing written" >&2; exit 1; }
   case "$state_real/" in "$rr/"*) check_line "$NAME" fail "the state dir lies inside an inspected root: nothing was written there" "$OWNER"; exit $? ;; esac
 done
+# The allowlist is READ here, never written, so it may not be (or lie inside) anything this run writes: resolved through every
+# symlink BEFORE any state file is created or replaced, and refused if it lies inside the checks dir (the line, the sidecar and
+# their temp files) or inside the state dir (the list, the told memory, the lock, the temp files), or is the same file as one of
+# those through a hard link. A collision with the checks dir cannot be reported through the checks dir (that would overwrite
+# the allowlist): stderr and exit 1, nothing written. A collision with the state dir is published as a fail line, nothing else.
+allow="${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-$HOME/.config/dreamteam/unpushed-local-only.tsv}"
+allow_real=$(realpath -m -- "$allow" 2>/dev/null) && [ -n "$allow_real" ] \
+  || { echo "unpushed-commits-check: cannot resolve the allowlist path; nothing written" >&2; exit 1; }
+case "$allow_real/" in "$checks_real/"*) echo "unpushed-commits-check: the allowlist path collides with a checks file (it lies inside the checks dir); nothing written" >&2; exit 1 ;; esac
+for f in "$checks_real/$NAME.line" "$checks_real/$NAME.json"; do
+  [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || { echo "unpushed-commits-check: the allowlist path collides with a checks file; nothing written" >&2; exit 1; }
+done
+case "$allow_real/" in "$state_real/"*) check_line "$NAME" fail "allowlist path collides with a state file (it lies inside the state dir): nothing was written" "$OWNER"; exit $? ;; esac
+for f in "$state_real/unpushed-commits.list" "$state_real/unpushed-commits.told" "$state_real/unpushed-commits.lock"; do
+  [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || { check_line "$NAME" fail "allowlist path collides with a state file: nothing was written" "$OWNER"; exit $?; }
+done
 mkdir -p "$STATE" 2>/dev/null && [ -d "$STATE" ] || { check_line "$NAME" fail "no state dir $STATE" "$OWNER"; exit $?; }
 LOCK="$STATE/unpushed-commits.lock"
 if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && { [ ! -f "$LOCK" ] || [ ! -O "$LOCK" ]; }; }; then
@@ -131,7 +147,6 @@ fi
 # (kind no-remote: a no-remote row; kind ahead: an ahead row) leaves the list and the counts; the line then says how many
 # repos are local-only by decision, the newest bundle's date, and warns for a refused line, a stale or missing bundle
 # and a repo held for its size. A missing list is an empty one and adds nothing to the line.
-allow="${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-$HOME/.config/dreamteam/unpushed-local-only.tsv}"
 extra=""; warns=""
 if [ -e "$allow" ] || [ -L "$allow" ]; then
   ast=$(DREAMTEAM_UNPUSHED_ROOTS="$roots_raw" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$allow" "${pre[@]}" python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" \
