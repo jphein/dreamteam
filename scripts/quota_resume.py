@@ -89,6 +89,18 @@ notice; else the text is left and no Enter is sent. The seat question is proxy_s
 "no seat can serve": no key. A limit, by design: the state file is this user's own; a planted timestamp or a reused
 pane id costs at most one 10-min debounce.
 
+2026-12-10 (Flow row 5392d858): THE HOLD IS PER MODEL. teamclaude PR 130 gives /teamclaude/quota a live_by_model map,
+one entry per model family (opus, haiku, sonnet, fable, mythos: {model, live_seats, next_reset, barred}). The default
+live_seats is the verdict for the default model only, so a haiku lane whose haiku was barred on every seat was told to
+continue into the wall, and an opus wall held a lane running sonnet. The seat question now names the pane: its model is
+the model of the last assistant record in its transcript that is a claude- id (a failover turn records the local model,
+Claude Code's own error records "<synthetic>", a record marked isSidechain is a subagent's), else claude's --model
+argument (no session id on the command line); a fixture's is '<fixture>.model'. With a family the map carries, its
+live_seats decides and a hold reads "no seat for haiku until <reset>" (this host's local time, a weekday when it is not
+today; "no reset known" when the proxy names none or one that cannot be read). An entry whose count cannot be read is
+doubt: held, "its count cannot be read". A model not known, a family the map does not carry, or no map at all (an older
+proxy): the default live_seats, as before, and the hold reads "no seat can serve".
+
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
 A fixture pane is never typed into: the run goes through every decision and logs what it would have typed.
@@ -213,6 +225,12 @@ def claude_running():
 
 def session_of(pane_pid):
     """(cwd, session id) of the claude process under a pane's shell, or None. Walks the process table once."""
+    c = claude_of(pane_pid)
+    return (c[0], c[1]) if c and c[0] and c[1] else None
+
+
+def claude_of(pane_pid):
+    """(cwd or None, session id or None, argv) of the first claude process under a pane's shell, or None."""
     try:
         kids = {}
         for n in os.listdir(PROCROOT):
@@ -237,9 +255,13 @@ def session_of(pane_pid):
                             sid = argv[i + 1]
                         elif a.startswith("--resume=") or a.startswith("--session-id="):
                             sid = a.split("=", 1)[1]
-                    if sid and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid):
-                        return os.readlink(f"{PROCROOT}/{q}/cwd"), sid
-                    return None
+                    if not (sid and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid)):
+                        sid = None
+                    try:
+                        cwd = os.readlink(f"{PROCROOT}/{q}/cwd")
+                    except OSError:
+                        cwd = None
+                    return cwd, sid, argv
             except OSError:
                 pass
             todo.extend(kids.get(q, []))
@@ -248,18 +270,21 @@ def session_of(pane_pid):
     return None
 
 
-def turn_mark(pid):
-    """The DURABLE identity of the pane's current turn: the uuid of the last assistant record in the session's
-    transcript ('' when it cannot be read). A fixture's mark is the content of '<fixture>.turn' beside it."""
-    if FIXTURES:
-        f = next((x for x in FIXTURES if os.path.basename(x) == pid), None)
-        try:
-            return open(f + ".turn", encoding="utf-8").read().strip() if f else ""
-        except OSError:
-            return ""
+def fixture_note(pid, ext):
+    """The content of '<fixture>.<ext>' beside a fixture pane ('' when there is none)."""
+    f = next((x for x in FIXTURES if os.path.basename(x) == pid), None)
+    try:
+        return open(f + "." + ext, encoding="utf-8").read().strip() if f else ""
+    except OSError:
+        return ""
+
+
+def assistant_records(pid):
+    """The session's assistant records, newest first (dicts), read from the last 4 MB of its transcript; nothing when
+    the transcript cannot be found or read."""
     who = session_of(PANE_PID.get(pid, "")) if PANE_PID.get(pid) else None
     if not who:
-        return ""
+        return
     cwd, sid = who
     path = os.path.join(PROJECTS, re.sub(r"[^A-Za-z0-9]", "-", cwd), sid + ".jsonl")
     try:
@@ -268,20 +293,61 @@ def turn_mark(pid):
             size = f.tell()
             f.seek(max(0, size - 4_000_000))
             lines = f.read().split(b"\n")
-        if size > 4_000_000:
-            lines = lines[1:]                               # the first piece may be half a record
-        for raw in reversed(lines):
-            if b'"assistant"' not in raw:
-                continue
-            try:
-                r = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(r, dict) and r.get("type") == "assistant" and isinstance(r.get("uuid"), str) and r["uuid"]:
-                return r["uuid"]
     except OSError:
-        pass
+        return
+    if size > 4_000_000:
+        lines = lines[1:]                               # the first piece may be half a record
+    for raw in reversed(lines):
+        if b'"assistant"' not in raw:
+            continue
+        try:
+            r = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("type") == "assistant":
+            yield r
+
+
+def turn_mark(pid):
+    """The DURABLE identity of the pane's current turn: the uuid of the last assistant record in the session's
+    transcript ('' when it cannot be read). A fixture's mark is the content of '<fixture>.turn' beside it."""
+    if FIXTURES:
+        return fixture_note(pid, "turn")
+    for r in assistant_records(pid):
+        if isinstance(r.get("uuid"), str) and r["uuid"]:
+            return r["uuid"]
     return ""
+
+
+FAMILIES = ("mythos", "fable", "sonnet", "opus", "haiku")   # teamclaude's modelFamily(), in its order
+
+
+def model_family(model):
+    """The family teamclaude files a model id or alias under (its modelFamily()), or None."""
+    if not isinstance(model, str):
+        return None
+    return next((f for f in FAMILIES if f in model.lower()), None)
+
+
+def pane_family(pid):
+    """The model family the pane's lane runs, or None when it cannot be told. The transcript first: the last assistant
+    record whose model is a claude- id and that is not a subagent's (a failover turn records the local model, Claude
+    Code's own errors "<synthetic>"). Else claude's --model argument. A fixture's: '<fixture>.model'."""
+    if FIXTURES:
+        return model_family(fixture_note(pid, "model"))
+    for r in assistant_records(pid):
+        m = r.get("message")
+        model = m.get("model") if isinstance(m, dict) else None
+        if isinstance(model, str) and model.startswith("claude-") and r.get("isSidechain") is not True:
+            return model_family(model)
+    c = claude_of(PANE_PID.get(pid, "")) if PANE_PID.get(pid) else None
+    argv = c[2] if c else []
+    for i, a in enumerate(argv):
+        if a == "--model" and i + 1 < len(argv):
+            return model_family(argv[i + 1])
+        if a.startswith("--model="):
+            return model_family(a.split("=", 1)[1])
+    return None
 
 
 def panes():
@@ -334,8 +400,37 @@ def seats_serving(q):
     return n
 
 
-def proxy_serves():
-    """True when the proxy says a seat can serve; False on any doubt (dead fleet → don't type)."""
+def reset_words(iso):
+    """'until 14:05' (today, this host's local time), 'until Fri 03:04' (another day), or ', no reset known' when
+    the proxy names none or one that cannot be read (never the raw text: it goes into the CHECK line)."""
+    import datetime as _d
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z", iso) if isinstance(iso, str) else None
+    if not m:
+        return ", no reset known"
+    try:
+        at = _d.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=_d.timezone.utc).astimezone()
+    except (ValueError, OverflowError, OSError):
+        return ", no reset known"
+    return " until " + at.strftime("%H:%M" if at.date() == _d.datetime.now().astimezone().date() else "%a %H:%M")
+
+
+def family_seats(q, family):
+    """(seats, why held) for one model family from the proxy's live_by_model; None when the proxy gives no entry for
+    it (no family, no map, an older proxy): then the default live_seats decides. An entry whose count cannot be read
+    is doubt: 0."""
+    lbm = q.get("live_by_model")
+    if not family or not isinstance(lbm, dict) or family not in lbm:
+        return None
+    e = lbm[family]
+    live = e.get("live_seats") if isinstance(e, dict) else None
+    if not isinstance(live, int) or isinstance(live, bool):
+        return 0, f"no seat for {family}: its count cannot be read"
+    return max(live, 0), f"no seat for {family}" + reset_words(e.get("next_reset"))
+
+
+def proxy_serves(pid=None):
+    """(True, '') when the proxy says a seat can serve the pane's model; else (False, why) on any doubt (dead fleet →
+    don't type). With a pane, its model family's live_by_model entry decides when the proxy gives one."""
     try:
         import urllib.request, json as _j
         src = os.environ.get("QUOTA_RESUME_QUOTA_FILE")   # tests read a file instead of the endpoint
@@ -345,10 +440,13 @@ def proxy_serves():
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # loopback, never via a proxy
             with opener.open("http://127.0.0.1:3456/teamclaude/quota", timeout=5) as r:
                 q = _j.load(r)
-        return seats_serving(q) > 0
+        per = family_seats(q, pane_family(pid)) if pid is not None else None
+        if per is not None:
+            return (True, "") if per[0] > 0 else (False, per[1])
+        return (True, "") if seats_serving(q) > 0 else (False, "no seat can serve")
     except Exception as e:
         log(f"proxy quota unreadable ({type(e).__name__}); not resuming")
-        return False
+        return False, "no seat can serve"
 
 
 def reset_wait(text):
@@ -436,12 +534,13 @@ def seat_wall(pid, cmd, name, raw, v):
         walled.append((name, why + f"tried {int((now - last) / 60)} min ago, next try in {int((last + SEAT_RETRY - now + 59) / 60)} min"))
         return
     if DRY:
-        print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves()}")
+        print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves(pid)[0]} model={pane_family(pid)}")
         return
-    # 1. a seat first: with none, the pane is not touched at all
-    if not proxy_serves():
-        log(f"hold {pid}: seat wall, no seat can serve; no key sent")
-        walled.append((name, why + "no seat can serve"))
+    # 1. a seat first (for the pane's model): with none, the pane is not touched at all
+    serves, held = proxy_serves(pid)
+    if not serves:
+        log(f"hold {pid}: seat wall, {held}; no key sent")
+        walled.append((name, why + held))
         return
     # 2. the pane again, right before the key: the same wall, the same box, nobody working
     again_raw = capture(pid)
@@ -571,7 +670,7 @@ for pid, cmd, raw in all_panes:
         unmarked.add(name)
     if DRY:
         named = FAILOVER_WAIT if failover else (300 if wait is None else wait)
-        print(f"match {pid} ({cmd}): wait={named}s hold={due - (0 if failover else 30)}s done={done} due_in={int(first + due - now)}s serves={proxy_serves()}")
+        print(f"match {pid} ({cmd}): wait={named}s hold={due - (0 if failover else 30)}s done={done} due_in={int(first + due - now)}s serves={proxy_serves(pid)[0]} model={pane_family(pid)}")
         continue
     if done:
         walled.append((name, kind + "resumed once already, still on the same turn"))
@@ -585,10 +684,11 @@ for pid, cmd, raw in all_panes:
         state[fo_key] = recent
         walled.append((name, f"failover turn, {FAILOVER_PER_HOUR} resumes already this hour: held"))
         continue
-    # 1. Can a seat serve? Asked BEFORE any key: with no seat, the pane is not touched at all.
-    if not proxy_serves():
-        log(f"hold {pid}: no seat can serve; no key sent")
-        walled.append((name, kind + "no seat can serve"))
+    # 1. Can a seat serve the pane's model? Asked BEFORE any key: with no seat, the pane is not touched at all.
+    serves, held = proxy_serves(pid)
+    if not serves:
+        log(f"hold {pid}: {held}; no key sent")
+        walled.append((name, kind + held))
         continue
     # 2. Look at the pane AGAIN, now. The first capture is as old as the walk over every other pane and the quota
     #    call: someone may have typed, a dialog may have opened, the agent may be working. Only a pane that still
