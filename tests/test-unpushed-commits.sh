@@ -5,7 +5,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 S="${UNPUSHED_SCRIPT:-$ROOT/scripts/unpushed-commits-check.sh}"
 T=$(mktemp -d "${TMPDIR:-/tmp}/unpushed.XXXXXX") || { echo "no temp dir"; exit 1; }
-trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "$T"' EXIT
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "${T:?}"' EXIT
 pass=0; fail=0
 ok() { pass=$((pass+1)); }
 bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
@@ -20,7 +20,7 @@ cat > "$T/bin/mail" <<EOS
 printf '%s\t%s\n' "\$1" "\$2" >> "$T/mail.log"
 EOS
 chmod +x "$T/bin/mail"; : > "$T/mail.log"
-run() { DREAMTEAM_UNPUSHED_ROOTS="${ROOTS_OVERRIDE:-$P:$V}" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
+run() { DREAMTEAM_UNPUSHED_LOCAL_ONLY="$T/cfg/lo.tsv" DREAMTEAM_UNPUSHED_ROOTS="${ROOTS_OVERRIDE:-$P:$V}" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
         DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
         HOME="$T" bash "$S" "$@" > "$T/stdout"; local rc=$?; case "${1:-}" in --list) cat "$T/stdout" ;; esac; return "$rc"; }
 run_lead() { DREAMTEAM_UNPUSHED_ROOTS="$T/onlyok" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
@@ -104,7 +104,7 @@ case "$(line)" in *"2 of 13 repos ahead for a day or more"*", 8 without a remote
 # 8. a message that cannot be sent is owed: tried again, then remembered
 mkrepo "$P/late"; : > "$T/mail.log"; touch "$T/mail.fail"; run 2>/dev/null
 [ "$(mails)" = 0 ] && ! grep -q "late" "$T/state/dreamteam/unpushed-commits.told" && ok || bad "an unsent message was remembered as told"
-rm -f "$T/mail.fail"; run; grep -q "late (no-remote" "$T/mail.log" && ok || bad "the owed message was not retried"
+rm -f "${T:?}/mail.fail"; run; grep -q "late (no-remote" "$T/mail.log" && ok || bad "the owed message was not retried"
 m=$(mails); run; [ "$(mails)" = "$m" ] && ok || bad "retried message sent again"
 
 # 9. only HEAD is asked: an unpushed commit on a branch that is not checked out is not a finding (pinned limit)
@@ -120,7 +120,7 @@ run --json; rc=$?
   '.schema == 1 and .name == "unpushed-commits" and .status == "warn" and .line == $l and (.items | length) == $n
    and (.items | any(.[0] == "ahead" and .[1] == $p and .[2] == "1")) and (.items | all(length == 4))' "$JS" >/dev/null \
   && ok || bad "--json: rc=$rc $(cat "$JS" 2>&1)"
-rm -f "$JS"; CHECK_LINE_JSON=1 run; [ ! -e "$JS" ] && ok || bad "an inherited CHECK_LINE_JSON wrote a sidecar"
+rm -f "${JS:?}"; CHECK_LINE_JSON=1 run; [ ! -e "$JS" ] && ok || bad "an inherited CHECK_LINE_JSON wrote a sidecar"
 ROOTS_OVERRIDE="relative/root" run --json; jq -e --arg l "$(line)" '.status == "fail" and .items == [] and .line == $l' "$JS" >/dev/null && ok || bad "--json on a failing run: $(cat "$JS" 2>&1)"
 run --json extra 2>/dev/null; [ "$?" = 22 ] && ok || bad "--json extra not 22"
 
@@ -175,9 +175,9 @@ n=$(wc -l < "$T/git.calls"); g=$(grep -c -- '-c protocol.allow=never .* | lazy=1
 [ "$(sed -E 's/.* -C [^ ]+ ([a-z-]+).*/\1/' "$T/git.calls" | sort -u | tr '\n' ' ')" = "config remote rev-list rev-parse " ] && ok || bad "git subcommands used: $(sed -E 's/.* -C [^ ]+ ([a-z-]+).*/\1/' "$T/git.calls" | sort -u | tr '\n' ' ')"
 # a HEAD that exists but cannot be resolved is unreadable, never "empty"
 mkdir "$T/hd"; mkrepo "$T/hd/gone" gone2; mkrepo "$T/hd/tree" tree2; git init -q -b main "$T/hd/unborn"
-printf '%s\n' 1111111111111111111111111111111111111111 > "$T/hd/gone/.git/refs/heads/main"; rm -f "$T/hd/gone/.git/packed-refs"
+printf '%s\n' 1111111111111111111111111111111111111111 > "$T/hd/gone/.git/refs/heads/main"; rm -f "${T:?}/hd/gone/.git/packed-refs"
 tr=$(git -C "$T/hd/tree" rev-parse 'HEAD^{tree}'); [ "${#tr}" = 40 ] || bad "fixture: no tree id"   # read BEFORE the ref is overwritten
-printf '%s\n' "$tr" > "$T/hd/tree/.git/refs/heads/main"; rm -f "$T/hd/tree/.git/packed-refs"
+printf '%s\n' "$tr" > "$T/hd/tree/.git/refs/heads/main"; rm -f "${T:?}/hd/tree/.git/packed-refs"
 [ "$(git -C "$T/hd/tree" cat-file -t "$(cat "$T/hd/tree/.git/refs/heads/main")")" = tree ] && ok || bad "fixture: HEAD's ref does not name a tree"
 ROOTS_OVERRIDE="$T/hd" run
 case "$(line)" in "CHECK unpushed-commits warn · 0 of 3 repos ahead for a day or more, 0 without a remote, 2 unreadable · list: "*) ok ;; *) bad "broken HEADs: $(line)" ;; esac
@@ -218,14 +218,14 @@ case "$(line)" in "CHECK unpushed-commits ok · 0 of 1 "*) ok ;; *) bad "a plain
 # a symlink where the memory or the list should be is refused BEFORE anything is opened: nothing is written through it
 mkdir "$T/sl"; mkrepo "$T/sl/victim" victim; echo "sentinel" > "$T/sl/victim/keepme.txt"; mkdir -p "$T/slstate/dreamteam"
 for f in unpushed-commits.told unpushed-commits.list; do
-  rm -f "$T/slstate/dreamteam/"unpushed-commits.*; ln -s "$T/sl/victim/keepme.txt" "$T/slstate/dreamteam/$f"
+  rm -f "${T:?}/slstate/dreamteam/"unpushed-commits.*; ln -s "$T/sl/victim/keepme.txt" "$T/slstate/dreamteam/$f"
   DREAMTEAM_UNPUSHED_ROOTS="$T/sl" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/slstate" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_MAIL_CMD="$T/bin/mail" \
     DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_CHECK_HOST=familiar HOME="$T" bash "$S" >/dev/null 2>&1
   case "$(line)" in "CHECK unpushed-commits fail · a state file is a symlink or not a plain file of ours: $f"*) : ;; *) bad "symlinked $f not refused: $(line)" ;; esac
   [ "$(cat "$T/sl/victim/keepme.txt")" = "sentinel" ] && [ -L "$T/slstate/dreamteam/$f" ] || bad "something was written through the symlinked $f"
 done
 [ "$(cat "$T/sl/victim/keepme.txt")" = "sentinel" ] && ok || bad "the repository file behind the symlink changed"
-rm -f "$T/slstate/dreamteam/"unpushed-commits.*
+rm -f "${T:?}/slstate/dreamteam/"unpushed-commits.*
 # a first run with no memory file creates it by rename and works
 DREAMTEAM_UNPUSHED_ROOTS="$T/sl" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/slstate" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_MAIL_CMD="$T/bin/mail" \
   DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_CHECK_HOST=familiar HOME="$T" bash "$S" >/dev/null 2>&1
@@ -293,6 +293,68 @@ case "$(line)" in "CHECK unpushed-commits fail · DREAMTEAM_UNPUSHED_MIN_AGE is 
 # 14. arguments, lock, units
 run --nope 2>/dev/null; [ "$?" = 22 ] && ok || bad "bad argument not 22"
 run --list extra 2>/dev/null; [ "$?" = 22 ] && ok || bad "extra argument not 22"
+# 5. the local-only allowlist (issue 372, part 1)
+LO="$T/cfg/lo.tsv"
+lst() { cat "$T/state/dreamteam/unpushed-commits.list"; }
+has() { lst | grep -q $'^'"$1"$'\t'"$2"$'\t'; }   # has <kind> <path>: the finding is in the list
+git init -q -b main "$P/lo1"; commit "$P/lo1" only 30
+rm -f "${LO:?}"; run
+has no-remote "$P/lo1" && ok || bad "baseline: no finding for a repo with no remote and no list: $(lst)"
+case "$(line)" in *"local-only"*|*"allowlist"*) bad "no list, yet the line talks of it: $(line)" ;; *) ok ;; esac
+printf '%s\tpersonal letters\t2026-12-10\tjp\n' "$P/lo1" > "$LO"; run
+has no-remote "$P/lo1" && bad "an allowlisted no-remote repo is still a finding" || ok
+case "$(line)" in *", 1 local-only by decision"*) ok ;; *) bad "the line does not count the local-only repo: $(line)" ;; esac
+: > "$LO"; run
+has no-remote "$P/lo1" && ok || bad "removed from the list, the repo is not a finding again"
+# refused lines: a warn, never silent, and the repo stays a finding
+printf '%s\t\t2026-12-10\tjp\n' "$P/lo1" > "$LO"; run
+case "$(line)" in *"allowlist line 1 refused: no reason"*) ok ;; *) bad "no reason not refused with a warn: $(line)" ;; esac
+has no-remote "$P/lo1" && ok || bad "a refused line excused the repo"
+mkdir -p "$T/outside/lo9"; git init -q -b main "$T/outside/lo9"
+printf '# a comment\n\n%s\tnot under a root\t2026-12-10\tjp\n' "$T/outside/lo9" > "$LO"; run
+case "$(line)" in *"allowlist line 3 refused: path is not under a root"*) ok ;; *) bad "outside path not refused (line number 3 expected): $(line)" ;; esac
+printf '%s\tbad date\t2026-13-45\tjp\n' "$P/lo1" > "$LO"; run
+case "$(line)" in *"allowlist line 1 refused: bad date"*) ok ;; *) bad "bad date not refused: $(line)" ;; esac
+has no-remote "$P/lo1" && ok || bad "a bad-date line excused the repo"
+printf '%s\tx\t2026-12-10\tjp\tsideways\n' "$P/lo1" > "$LO"; run
+case "$(line)" in *"allowlist line 1 refused: bad kind"*) ok ;; *) bad "bad kind not refused: $(line)" ;; esac
+printf '%s\tfirst\t2026-12-10\tjp\n%s\tsecond\t2026-12-10\tjp\n' "$P/lo1" "$P/lo1" > "$LO"; run
+case "$(line)" in *"allowlist line 2 refused: duplicate path"*) ok ;; *) bad "duplicate not refused: $(line)" ;; esac
+has no-remote "$P/lo1" && bad "the first of two duplicate lines did not count" || ok
+# a malformed record (no who, an empty who, an extra column, an empty kind, a trailing CR pair) never suppresses a finding and warns
+for shape in '%s\tx\t2026-12-10\n' '%s\tx\t2026-12-10\t\n' '%s\tx\t2026-12-10\tjp\tahead\textra\n' '%s\tx\t2026-12-10\tjp\t\n' '%s\tx\t2026-12-10\tjp\r\r\n'; do
+  printf "$shape" "$P/lo1" > "$LO"; run
+  has no-remote "$P/lo1" && ok || bad "a malformed record excused the repo: $shape"
+  case "$(line)" in *"allowlist line 1 refused"*) ok ;; *) bad "a malformed record was not refused with a warn ($shape): $(line)" ;; esac
+done
+# a listed repo WITH a remote and an unpushed commit is an ahead finding, whichever kind-less line names it
+mkrepo "$P/lo2" lo2; commit "$P/lo2" unpushed 3
+printf '%s\tonce had no remote\t2026-12-10\tjp\n' "$P/lo2" > "$LO"; run
+has ahead "$P/lo2" && ok || bad "a no-remote-kind repo with a remote and an unpushed commit is not an ahead finding: $(lst)"
+# kind ahead: the ahead finding of a fork with a remote is excused; the same line as no-remote kind does not excuse it
+printf '%s\tthird-party fork\t2026-12-10\tjp\tahead\n' "$P/lo2" > "$LO"; run
+has ahead "$P/lo2" && bad "an ahead-kind repo is still an ahead finding" || ok
+case "$(line)" in *", 1 local-only by decision"*) ok ;; *) bad "the ahead-kind repo is not counted: $(line)" ;; esac
+printf '%s\tfork\t2026-12-10\tjp\tno-remote\n' "$P/lo2" > "$LO"; run
+has ahead "$P/lo2" && ok || bad "an explicit no-remote kind excused an ahead finding"
+# kind ahead does not excuse a no-remote finding
+printf '%s\tnot a fork\t2026-12-10\tjp\tahead\n' "$P/lo1" > "$LO"; run
+has no-remote "$P/lo1" && ok || bad "an ahead-kind line excused a no-remote finding"
+# the list is only read: the file is byte-identical after a run
+cp "$LO" "$T/lo.before"; run; cmp -s "$LO" "$T/lo.before" && ok || bad "the check wrote the allowlist"
+: > "$LO"
+# a clean root of its own: here ONLY the allowlist can move the status
+CL="$T/cl"; mkdir -p "$CL"; git init -q -b main "$CL/c1"; commit "$CL/c1" only 30
+printf '%s\tby decision\t2026-12-10\tjp\n' "$CL/c1" > "$LO"
+ROOTS_OVERRIDE="$CL" run
+[ "$(line)" = "CHECK unpushed-commits ok · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision · daily, owner Sen" ] && ok || bad "listed, alone in its root: $(line)"
+# a refused line alone (no finding anywhere) is enough to move the status ok -> warn
+printf '%s\tby decision\t2026-12-10\tjp\n%s\t\t2026-12-10\tjp\n' "$CL/c1" "$CL/nowhere" > "$LO"; ROOTS_OVERRIDE="$CL" run
+case "$(line)" in "CHECK unpushed-commits warn · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision; allowlist line 2 refused: no reason · list:"*) ok ;; *) bad "a refused line alone did not make the line warn: $(line)" ;; esac
+printf '%s\tby decision\t2026-12-10\tjp\n' "$CL/c1" > "$LO"
+git init -q -b main "$CL/plainf"; commit "$CL/plainf" x 30; ROOTS_OVERRIDE="$CL" run   # a second repo with no remote and no listing is a finding
+case "$(line)" in "CHECK unpushed-commits warn · 0 of 2 repos ahead for a day or more, 1 without a remote, 1 local-only"*) ok ;; *) bad "an unlisted repo beside a listed one: $(line)" ;; esac
+
 ( exec 9>> "$T/state/dreamteam/unpushed-commits.lock"; flock -n 9; before=$(line); run 2>/dev/null; rc=$?; [ "$rc" = 75 ] && [ "$before" = "$(line)" ] ) && ok || bad "a held lock did not stop the run with 75"
 python3 -I "$ROOT/scripts/lib/unpushed_commits.py" x y z >/dev/null 2>&1; [ "$?" = 22 ] && ok || bad "measurer bad arguments not 22"
 python3 -I "$ROOT/scripts/lib/unpushed_commits.py" "$NOW" "$DAY" "$T/nowhere" >/dev/null 2>&1; [ "$?" = 2 ] && ok || bad "measurer missing root not 2"
@@ -305,6 +367,120 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   { [ "$rc" != 0 ] || printf '%s\n' "$out" | grep -q 'unpushed-commits'; } && ok || bad "verify accepted a broken timer (control)"
 fi
 grep -q '^| unpushed-commits |' "$ROOT/docs/CHECKS.md" && ok || bad "docs/CHECKS.md has no row"
+# 6. the ALLOWLIST GUARD: the allowlist is READ, never written, so it may not be, lie inside, or be a hard link to a file this run writes; the check is
+#    made FIRST, before any line can be published, so none of the CHECK's own early failures can overwrite it either (xreview on Part 1). It is a
+#    simple early check (realpath -m of the allowlist, the checks dir, the state dir); the older guard that the checks dir and the state dir may not
+#    lie inside an inspected root is unchanged (tests near "the state dir and the checks dir may not lie inside an inspected root" above).
+MX="$T/mx"; mxn=0
+mx_new() {   # a fresh world under $MX/cN: state dir, checks dir (both with sentinel files), an other/ dir, a zroot/ dir
+  mxn=$((mxn+1)); C="$MX/c$mxn"; rm -rf "${C:?}"; mkdir -p "$C/state/dreamteam" "$C/checks" "$C/o" "$C/zroot"
+  local f; for f in list told lock; do printf 'SENTINEL\n' > "$C/state/dreamteam/unpushed-commits.$f"; done
+  printf 'SENTINEL\n' > "$C/checks/unpushed-commits.line"; printf '{}\n' > "$C/checks/unpushed-commits.json"
+  ALLOW="$C/o/allow.tsv"; ROOTBASE="$P:$V"; CHK="$C/checks"; XDG="$C/state"; XENV=(); CARGS=(); WANT=""
+}
+printf '%s\tby decision\t2026-12-10\tjp\n' "$P/lo1" > "$T/allow.golden"
+mx_layout() {   # mx_layout <name>: puts valid allowlist records at the unsafe place and sets WANT (the phrase stderr must carry)
+  local s="$C/state/dreamteam" k="$C/checks"
+  case "$1" in
+    safe)      cp "$T/allow.golden" "$ALLOW" ;;
+    line)      ALLOW="$k/unpushed-commits.line"; WANT="collides with a checks file" ;;
+    json)      ALLOW="$k/unpushed-commits.json"; WANT="collides with a checks file" ;;
+    json-j)    ALLOW="$k/unpushed-commits.json"; WANT="collides with a checks file"; CARGS=(--json) ;;
+    told)      ALLOW="$s/unpushed-commits.told"; WANT="collides with a state file" ;;
+    list)      ALLOW="$s/unpushed-commits.list"; WANT="collides with a state file" ;;
+    lock)      ALLOW="$s/unpushed-commits.lock"; WANT="collides with a state file" ;;
+    instate)   ALLOW="$s/other.tsv"; WANT="collides with a state file" ;;
+    inchk)     ALLOW="$k/mine.tsv"; WANT="collides with a checks file" ;;
+    sym-inchk) : > "$k/mine.tsv"; ALLOW="$C/o/sym3.tsv"; ln -sf "$k/mine.tsv" "$ALLOW"; WANT="collides with a checks file" ;;
+    sym-instate) : > "$s/mine.tsv"; ALLOW="$C/o/sym4.tsv"; ln -sf "$s/mine.tsv" "$ALLOW"; WANT="collides with a state file" ;;
+    hard-line) ALLOW="$C/o/hard1.tsv"; ln -f "$k/unpushed-commits.line" "$ALLOW"; WANT="collides with a checks file" ;;
+    hard-told) ALLOW="$C/o/hard2.tsv"; ln -f "$s/unpushed-commits.told" "$ALLOW"; WANT="collides with a state file" ;;
+    sym-line)  ALLOW="$C/o/sym1.tsv"; ln -sf "$k/unpushed-commits.line" "$ALLOW"; WANT="collides with a checks file" ;;
+    sym-list)  ALLOW="$C/o/sym2.tsv"; ln -sf "$s/unpushed-commits.list" "$ALLOW"; WANT="collides with a state file" ;;
+    chk-root-allow) CHK="$C/zroot/checks"; mkdir -p "$CHK"; ALLOW="$CHK/unpushed-commits.line"; ROOTBASE="$C/zroot"; WANT="collides with a checks file" ;;
+  esac
+  case "$1" in line|json|json-j|told|list|lock|instate|inchk|chk-root-allow) mkdir -p "$(dirname "$ALLOW")"; cp "$T/allow.golden" "$ALLOW" ;; esac
+}
+mx_ef() {   # mx_ef <name>: one of the CHECK's existing early failures, added to whatever the layout set up
+  case "$1" in
+    none) ;;
+    age) XENV+=("DREAMTEAM_UNPUSHED_MIN_AGE=soon") ;;
+    nlroots) ROOTBASE="$ROOTBASE:bad"$'\n'"root" ;;
+    relroot) ROOTBASE="$ROOTBASE:relative/dir" ;;
+    missroot) ROOTBASE="$ROOTBASE:$C/no-such-root" ;;
+    lead) XENV+=("DREAMTEAM_LEAD_MAIL=Bad Lead") ;;
+    stateprob) : > "$C/stfile"; XDG="$C/stfile" ;;
+    badarg) CARGS+=(--nope) ;;
+  esac
+}
+mx_snap() { ( cd "$C" && find . | sort && find . -type f -printf '%p %i %s\n' | sort && find . -type f -exec sha256sum {} + | sort && find . -type l -printf '%p -> %l\n' | sort ); }
+mx_run() {
+  env DREAMTEAM_UNPUSHED_LOCAL_ONLY="$ALLOW" DREAMTEAM_UNPUSHED_ROOTS="$ROOTBASE" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$XDG" DREAMTEAM_CHECKS_DIR="$CHK" \
+    DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
+    HOME="$T" "${XENV[@]}" bash "$S" "${CARGS[@]}" > "$T/mx.out" 2> "$T/mx.err"
+}
+# (a) the matrix: every early failure the CHECK already had x every allowlist collision. Nothing created or changed anywhere in the world, stderr
+# says why, exit 1 (a bad argument is refused before the guard: usage on stderr, exit 22, nothing touched).
+for lay in line json json-j told list lock instate inchk sym-inchk sym-instate hard-line hard-told sym-line sym-list chk-root-allow; do
+  for ef in none age nlroots relroot missroot lead stateprob badarg; do
+    # a state problem replaces the state dir: layouts that point INTO the state dir would no longer be there
+    case "$lay:$ef" in told:stateprob|list:stateprob|lock:stateprob|instate:stateprob|sym-instate:stateprob|hard-told:stateprob|sym-list:stateprob) continue ;; esac
+    mx_new; mx_layout "$lay"; mx_ef "$ef"; snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap)
+    [ "$snap0" = "$snap1" ] && ok || bad "$lay x $ef: something was created or changed: $(diff <(printf '%s\n' "$snap0") <(printf '%s\n' "$snap1") | head -4)"
+    if [ "$ef" = badarg ]; then
+      [ "$rc" = 22 ] && grep -q "^usage:" "$T/mx.err" && ok || bad "$lay x $ef: a bad argument was not usage + exit 22 (rc $rc): $(cat "$T/mx.err")"
+    else
+      [ "$rc" = 1 ] && grep -q "$WANT" "$T/mx.err" && [ ! -s "$T/mx.out" ] && ok || bad "$lay x $ef: not refused on stderr with exit 1 and nothing on stdout (rc $rc, want '$WANT'): $(cat "$T/mx.err") / $(cat "$T/mx.out")"
+    fi
+  done
+done
+# (a1) an allowlist path that cannot be resolved at all is refused on stderr (the guard needs a resolved path): a symlink loop with a resolver that
+# fails on it (uutils); GNU `realpath -m` SUCCEEDS on a loop, so there the path simply does not exist and the allowlist is an empty list.
+if realpath --version 2>&1 | head -n 1 | grep -qi 'GNU coreutils'; then RP=gnu; else RP=other; fi
+mx_new; mx_layout safe; ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; ALLOW="$C/loopa/allow.tsv"; snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap)
+if [ "$rc" = 1 ] && grep -q "cannot resolve the allowlist path" "$T/mx.err"; then
+  [ "$snap0" = "$snap1" ] && ok || bad "an unresolvable allowlist path ($RP realpath) changed the world"
+elif [ "$RP" = gnu ]; then
+  case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits "*) ok ;; *) bad "GNU realpath, an allowlist under a symlink loop: neither refused nor published (rc $rc): $(cat "$T/mx.err")" ;; esac
+else
+  bad "an allowlist path under a symlink loop was neither refused on stderr nor reported (rc $rc, $RP realpath): $(cat "$T/mx.err")"
+fi
+# (a2) the root cases that predate the guard keep their old behaviour whatever the resolver: a root that is a symlink loop is refused either on stderr
+# (the resolver fails: `cannot resolve a root`, exit 1, nothing written) or, where the resolver succeeds on a loop (GNU), by the older readable-directory
+# check (a published `is not a readable directory` fail line); the allowlist is untouched either way. Run with the real resolver (whichever this host has)
+# and with a stub that behaves like GNU `realpath -m` (prints the absolute argument), which runs everywhere.
+mkdir -p "$T/rpstub"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do last=$a; done' 'case "$last" in /*) printf "%s\n" "$last" ;; *) printf "%s/%s\n" "$PWD" "$last" ;; esac' > "$T/rpstub/realpath"; chmod +x "$T/rpstub/realpath"
+for res in real stub; do
+  mx_new; mx_layout safe; ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; ROOTBASE="$P:$C/loopa"; [ "$res" = stub ] && XENV+=("PATH=$T/rpstub:$PATH")
+  cp "$ALLOW" "$T/allow.before"; mx_run; rc=$?
+  cmp -s "$ALLOW" "$T/allow.before" && ok || bad "unresolvable root ($res resolver): the allowlist changed"
+  stderr_ok=0; [ "$rc" = 1 ] && grep -q "cannot resolve a root" "$T/mx.err" && stderr_ok=1
+  line_ok=0; case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"is not a readable directory"*) line_ok=1 ;; esac
+  if [ "$res" = stub ]; then [ "$line_ok" = 1 ] && ok || bad "unresolvable root (stub resolver that succeeds on a loop): no 'is not a readable directory' line (rc $rc): $(cat "$C/checks/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")"
+  else [ "$stderr_ok" = 1 ] || [ "$line_ok" = 1 ] && ok || bad "unresolvable root ($RP realpath): neither wording (rc $rc): $(cat "$C/checks/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")"; fi
+done
+# (b) the control: a SAFE layout still publishes each early failure line
+declare -A WANTLINE=([age]="DREAMTEAM_UNPUSHED_MIN_AGE is not a number" [nlroots]="DREAMTEAM_UNPUSHED_ROOTS holds a newline" [relroot]="a root is not an absolute path" \
+  [missroot]="is not a readable directory" [lead]="DREAMTEAM_LEAD_MAIL is not a plain lane name" [stateprob]="no state dir")
+for ef in age nlroots relroot missroot lead stateprob; do
+  mx_new; mx_layout safe; mx_ef "$ef"; mx_run; rc=$?
+  case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"${WANTLINE[$ef]}"*) ok ;; *) bad "control: a safe layout did not publish the $ef failure (rc $rc): $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
+done
+mx_new; mx_layout safe; mx_run; case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "control: a normal allowlist path was refused or ignored: $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
+# (c) STRUCTURAL: no publication (a check_line call, a temp file, an mkdir, a lock, a move) appears at a line before the end of the allowlist guard
+pf_begin=$(grep -n '^# ---- ALLOWLIST GUARD BEGIN ----' "$S" | head -n 1 | cut -d: -f1); pf_end=$(grep -n '^# ---- ALLOWLIST GUARD END ----' "$S" | head -n 1 | cut -d: -f1)
+early_writes() {   # early_writes <file> <end line>: the non-comment lines before it that publish or write
+  awk -v e="$2" 'NR < e && $0 !~ /^[[:space:]]*#/ && /check_line|mktemp|mkdir|exec 9|mv -|rm -|tee |>> |> "/ { print NR ": " $0 }' "$1"
+}
+[ -n "$pf_begin" ] && [ -n "$pf_end" ] && [ "$pf_begin" -lt "$pf_end" ] && ok || bad "the allowlist guard markers are missing or out of order ($pf_begin, $pf_end)"
+[ -z "$(early_writes "$S" "${pf_end:-0}")" ] && ok || bad "a publication or write precedes the end of the allowlist guard: $(early_writes "$S" "${pf_end:-0}")"
+printf '%s\n' 'a=1' 'check_line "$NAME" fail "x" "$OWNER"' '# ---- ALLOWLIST GUARD END ----' > "$T/early.pos"
+[ -n "$(early_writes "$T/early.pos" 3)" ] && ok || bad "positive control: the structural check cannot see a check_line before the marker"
+printf '%s\n' 'a=1' '# check_line is mentioned in a comment' 'realpath -m -- "$x"' '# ---- ALLOWLIST GUARD END ----' 'check_line "$NAME" fail "x" "$OWNER"' > "$T/early.neg"
+[ -z "$(early_writes "$T/early.neg" 4)" ] && ok || bad "negative control: a comment or a call after the marker was flagged"
+# (d) allow_real is the allowlist everywhere: an allowlist reached through a symlink alias is read through the resolved path the guard checked
+mx_new; cp "$T/allow.golden" "$C/o/real.tsv"; ln -s "$C/o/real.tsv" "$C/o/alias.tsv"; ALLOW="$C/o/alias.tsv"; mx_run
+case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "an allowlist reached through a symlink alias was not read via its resolved path: $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
 
 echo "unpushed-commits: $pass passed, $fail failed"
 [ "$fail" = 0 ]

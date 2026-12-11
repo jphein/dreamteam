@@ -25,6 +25,14 @@
 #        default `sen`). Sent with $DREAMTEAM_MAIL_CMD (default `agent-mail send`). A finding that goes away and
 #        comes back is told again. A message that cannot be sent is tried again at the next run. Nothing is sent
 #        for a finding already told: a daily repeat is noise.
+# Allowlist (issue 372): ${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-~/.config/dreamteam/unpushed-local-only.tsv}, read here, never written
+#   (scripts/lib/unpushed_allowlist.py, edited by scripts/unpushed-local-only.sh); a listed repo no longer counts as a finding of
+#   its kind (no-remote, or ahead for a fork with a remote) and the fact gains `, L local-only by decision` and warns for a
+#   refused line. Docs: docs/CHECKS.md.
+# Allowlist guard (see the ALLOWLIST GUARD block): first of all, before anything is published or written, the allowlist may not be,
+#   lie inside, or be a hard link to, a file this run writes (the line, the sidecar, the list, the told memory, the lock, temp
+#   files): stderr and exit 1. (The older guard that the checks dir and the state dir may not lie inside an inspected root is
+#   unchanged below.)
 # Writes nothing into any repository: no fetch, no status, GIT_OPTIONAL_LOCKS=0.
 # State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/unpushed-commits.{list,told,lock} (0600).
 # Exit:  0 line published (any status) · 1 line not published · 22 bad argument · 75 another run holds the lock.
@@ -47,6 +55,50 @@ NAME="$(check_name unpushed-commits)"
 OWNER="daily, owner Sen"
 case "${XDG_STATE_HOME:-/}" in /*) ;; *) echo "XDG_STATE_HOME must be absolute" >&2; exit 22 ;; esac
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam"
+# ---- ALLOWLIST GUARD BEGIN ----
+# FIRST of all, before any line can be published or any file written (argument and XDG errors above only print to stderr): the
+# allowlist is READ here, never written, so it may not be, or lie inside, or be a hard link to, anything this run writes: the
+# line and the sidecar in the checks dir (and their temp files), the list, the told memory, the lock and the temp files in the
+# state dir. A simple check: `realpath -m` of the allowlist, the checks dir and the state dir (a path that cannot be resolved:
+# stderr, exit 1), then a path-prefix test and an inode test. On a collision: stderr and exit 1, nothing published or written (a
+# line cannot be published through the checks dir when that would overwrite the allowlist). `allow_real` is the allowlist
+# EVERYWHERE below: in the inode tests, in the existence test and in the path handed to the Python reader. The guard about
+# the checks dir or the state dir lying inside an inspected root is the older one below, unchanged.
+al_checks=$(realpath -m -- "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" 2>/dev/null) && [ -n "$al_checks" ] \
+  || { echo "unpushed-commits-check: cannot resolve the checks dir; nothing written" >&2; exit 1; }
+al_state=$(realpath -m -- "$STATE" 2>/dev/null) && [ -n "$al_state" ] \
+  || { echo "unpushed-commits-check: cannot resolve the state dir; nothing written" >&2; exit 1; }
+allow="${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-$HOME/.config/dreamteam/unpushed-local-only.tsv}"
+allow_real=$(realpath -m -- "$allow" 2>/dev/null) && [ -n "$allow_real" ] \
+  || { echo "unpushed-commits-check: cannot resolve the allowlist path; nothing written" >&2; exit 1; }
+allow_hits_checks() {   # 0 when publishing a line (or its sidecar) would write onto the allowlist
+  local f
+  case "$allow_real/" in "$al_checks/"*) return 0 ;; esac
+  for f in "$al_checks/$NAME.line" "$al_checks/$NAME.json"; do
+    [ ! -e "$f" ] || [ ! "$allow_real" -ef "$f" ] || return 0
+  done
+  return 1
+}
+allow_hits_state() {    # 0 when the allowlist is, or lies inside, what this run writes in the state dir
+  local f
+  case "$allow_real/" in "$al_state/"*) return 0 ;; esac
+  for f in "$al_state/unpushed-commits.list" "$al_state/unpushed-commits.told" "$al_state/unpushed-commits.lock"; do
+    [ ! -e "$f" ] || [ ! "$allow_real" -ef "$f" ] || return 0
+  done
+  return 1
+}
+if allow_hits_checks; then
+  echo "unpushed-commits-check: the allowlist path collides with a checks file (it lies inside the checks dir or is one of its files); nothing written" >&2; exit 1
+fi
+if allow_hits_state; then
+  echo "unpushed-commits-check: the allowlist path collides with a state file (it lies inside the state dir or is one of its files); nothing written" >&2; exit 1
+fi
+# ---- ALLOWLIST GUARD END ----
+eval "$(declare -f check_line | sed '1s/^check_line /_lib_check_line /')"
+check_line() {   # the one publication path: never onto the allowlist, whatever is being reported
+  if allow_hits_checks; then echo "unpushed-commits-check: refusing to publish onto the allowlist; nothing written" >&2; return 1; fi
+  _lib_check_line "$@"
+}
 roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
 case "$roots_raw" in *$'\n'*|*$'\r'*) check_line "$NAME" fail "DREAMTEAM_UNPUSHED_ROOTS holds a newline" "$OWNER"; exit $? ;; esac
 IFS=: read -r -a ROOTS <<< "$roots_raw"
@@ -104,7 +156,8 @@ pre=()
 command -v ionice >/dev/null 2>&1 && pre+=(ionice -c3)
 command -v nice >/dev/null 2>&1 && pre+=(nice -n 15)
 raw=$(mktemp "$STATE/.unpushed-commits.raw.XXXXXX") || { check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
-trap 'rm -f -- "$raw" "${newlist:-}" "${newtold:-}"' EXIT
+cleanup() { local x; for x in "$raw" "${newlist:-}" "${newtold:-}"; do [ -z "$x" ] || rm -f -- "${x:?}"; done; }
+trap cleanup EXIT
 "${pre[@]}" python3 -I "$ROOT/scripts/lib/unpushed_commits.py" "$now" "$min_age" "${ROOTS[@]}" > "$raw" 2>/dev/null 9>&-
 mrc=$?
 res=$(grep -c '^RESULT ' "$raw" 2>/dev/null || true)
@@ -122,7 +175,35 @@ rows=$(wc -l < "$newlist")
 if [ "$rows" != $(( ahead + noremote + errors )) ] || grep -qvE $'^(ahead|no-remote|error)\t/[^\t]*\t[0-9]+\t[0-9]+$' "$newlist"; then
   check_line "$NAME" fail "the findings do not match their own counts: nothing is reported" "$OWNER"; exit $?
 fi
-mv -T -f -- "$newlist" "$listf" || { check_line "$NAME" fail "could not write the list" "$OWNER"; exit $?; }
+# The local-only allowlist (issue 372; scripts/lib/unpushed_allowlist.py): READ here, never written. A row it excuses
+# (kind no-remote: a no-remote row; kind ahead: an ahead row) leaves the list and the counts; the line then says how many
+# repos are local-only by decision and warns for a refused line. A missing list is an empty one and adds nothing to the line.
+extra=""; warns=""
+if [ -e "$allow_real" ] || [ -L "$allow_real" ]; then
+  ast=$(DREAMTEAM_UNPUSHED_ROOTS="$roots_raw" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$allow_real" "${pre[@]}" python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" \
+        status "$newlist" 2>/dev/null 9>&-) \
+    || { check_line "$NAME" fail "the allowlist was not read: nothing was counted" "$OWNER"; exit $?; }
+  sup=$(mktemp "$STATE/.unpushed-commits.sup.XXXXXX") || { check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
+  listed=0; lo=0
+  while IFS=$'\t' read -r k a b; do
+    case "$k" in
+      SUPPRESS) printf '%s\t%s\n' "$a" "$b" >> "$sup"; [ "$a" = ahead ] && ahead=$((ahead-1)) || noremote=$((noremote-1)) ;;
+      LISTED) listed=$a ;;
+      LOCALONLY) lo=$a ;;
+      WARN) warns="$warns; $a" ;;
+    esac
+  done <<< "$ast"
+  if [ -s "$sup" ]; then
+    kept=$(mktemp "$STATE/.unpushed-commits.kept.XXXXXX") || { rm -f -- "${sup:?}"; check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
+    awk -F '\t' 'NR==FNR { drop[$1 "\t" $2]=1; next } !(($1 "\t" $2) in drop)' "$sup" "$newlist" > "$kept" && cat -- "$kept" > "$newlist"
+    rm -f -- "${kept:?}"
+  fi
+  rm -f -- "${sup:?}"
+  if [ "$listed" -gt 0 ]; then
+    extra=", $lo local-only by decision"
+  fi
+fi
+mv -T -f -- "${newlist:?}" "${listf:?}" || { check_line "$NAME" fail "could not write the list" "$OWNER"; exit $?; }
 
 if [ "$ahead" = 0 ] && [ "$noremote" = 0 ] && [ "$errors" = 0 ]; then
   status=ok
@@ -140,6 +221,8 @@ else
   [ "$errors" -gt 0 ] && fact="$fact, $errors unreadable"
   nxt="list: ${listf/#$HOME/\~}"
 fi
+fact="$fact$extra$warns"
+[ -z "$warns" ] || { status=warn; nxt="list: ${listf/#$HOME/\~}"; }
 CHECK_LINE_ITEMS=$listf                              # this run's list: [kind, path, commits, epoch] per row
 check_line "$NAME" "$status" "$fact" "$nxt"; rc=$?
 [ "$LIST" = 1 ] && cat -- "$listf"
@@ -147,7 +230,7 @@ check_line "$NAME" "$status" "$fact" "$nxt"; rc=$?
 # Tell each NEW finding's owner once. `told` holds "<kind>\t<path>" for findings already told.
 # (The memory file was checked before the measurement: a plain file of ours, or absent. It is only ever replaced by
 # a rename, never opened for writing, so nothing can be written through it.)
-[ -e "$told" ] || { nt=$(mktemp "$STATE/.unpushed-commits.told.XXXXXX") && mv -T -f -- "$nt" "$told"; } \
+[ -e "$told" ] || { nt=$(mktemp "$STATE/.unpushed-commits.told.XXXXXX") && mv -T -f -- "${nt:?}" "${told:?}"; } \
   || { echo "unpushed-commits-check: told memory could not be created; nobody is told this run" >&2; exit "$rc"; }
 owners="${DREAMTEAM_REPO_OWNERS:-$HOME/.config/dreamteam/repo-owners.tsv}"
 owner_of() {   # directory name → lane (a plain lane name from the map), else the lead
@@ -191,5 +274,5 @@ for o in "${!news[@]}"; do
     echo "unpushed-commits-check: message to $o not sent (will retry next run)" >&2
   fi
 done
-mv -T -f -- "$newtold" "$told" || echo "unpushed-commits-check: told memory not recorded" >&2
+mv -T -f -- "${newtold:?}" "${told:?}" || echo "unpushed-commits-check: told memory not recorded" >&2
 exit "$rc"
