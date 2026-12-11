@@ -20,7 +20,7 @@ cat > "$T/bin/mail" <<EOS
 printf '%s\t%s\n' "\$1" "\$2" >> "$T/mail.log"
 EOS
 chmod +x "$T/bin/mail"; : > "$T/mail.log"
-run() { DREAMTEAM_UNPUSHED_LOCAL_ONLY="$T/cfg/lo.tsv" DREAMTEAM_UNPUSHED_ROOTS="${ROOTS_OVERRIDE:-$P:$V}" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
+run() { DREAMTEAM_UNPUSHED_LOCAL_ONLY="$T/cfg/lo.tsv" DREAMTEAM_BUNDLE_DIR="$T/bundles" DREAMTEAM_UNPUSHED_ROOTS="${ROOTS_OVERRIDE:-$P:$V}" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
         DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
         HOME="$T" bash "$S" "$@" > "$T/stdout"; local rc=$?; case "${1:-}" in --list) cat "$T/stdout" ;; esac; return "$rc"; }
 run_lead() { DREAMTEAM_UNPUSHED_ROOTS="$T/onlyok" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
@@ -293,17 +293,45 @@ case "$(line)" in "CHECK unpushed-commits fail · DREAMTEAM_UNPUSHED_MIN_AGE is 
 # 14. arguments, lock, units
 run --nope 2>/dev/null; [ "$?" = 22 ] && ok || bad "bad argument not 22"
 run --list extra 2>/dev/null; [ "$?" = 22 ] && ok || bad "extra argument not 22"
-# 5. the local-only allowlist (issue 372, part 1)
-LO="$T/cfg/lo.tsv"
+# 5. the local-only allowlist and the bundle status (issue 372)
+st() { local r; r=$(realpath "$1"); printf "%s-%s" "$(basename "$r")" "$(printf %s "$r" | sha256sum | cut -c1-32)"; }
+bf() { printf "%s/%s-%s.bundle" "$BD" "$(st "$1")" "$2"; }
+own() { printf '%s\n' "$(realpath "$1")" > "$BD/$(st "$1").path"; }   # the owner record the weekly run writes; the CHECK counts no bundle without it
+mkb() { git -C "$1" bundle create "$(bf "$1" "$2")" --all >/dev/null 2>&1; own "$1"; }
+LO="$T/cfg/lo.tsv"; BD="$T/bundles"; mkdir -p "$BD"; HELD="$T/state/dreamteam/unpushed-bundle.held"
 lst() { cat "$T/state/dreamteam/unpushed-commits.list"; }
 has() { lst | grep -q $'^'"$1"$'\t'"$2"$'\t'; }   # has <kind> <path>: the finding is in the list
 git init -q -b main "$P/lo1"; commit "$P/lo1" only 30
 rm -f "${LO:?}"; run
 has no-remote "$P/lo1" && ok || bad "baseline: no finding for a repo with no remote and no list: $(lst)"
-case "$(line)" in *"local-only"*|*"allowlist"*) bad "no list, yet the line talks of it: $(line)" ;; *) ok ;; esac
+case "$(line)" in *"local-only"*|*"bundled"*) bad "no list, yet the line talks of it: $(line)" ;; *) ok ;; esac
 printf '%s\tpersonal letters\t2026-12-10\tjp\n' "$P/lo1" > "$LO"; run
 has no-remote "$P/lo1" && bad "an allowlisted no-remote repo is still a finding" || ok
 case "$(line)" in *", 1 local-only by decision"*) ok ;; *) bad "the line does not count the local-only repo: $(line)" ;; esac
+case "$(line)" in "CHECK unpushed-commits warn · "*"not bundled: lo1"*) ok ;; *) bad "an unbundled listed repo does not warn: $(line)" ;; esac
+mkb "$P/lo1" 20261210; run
+case "$(line)" in *"stale"*|*"not bundled"*) bad "bundled and current, yet a warning: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "the line has no bundled date: $(line)" ;; esac
+commit "$P/lo1" later 0; run
+case "$(line)" in *"stale bundle: lo1"*) ok ;; *) bad "a bundle that lacks HEAD does not warn: $(line)" ;; esac
+mkb "$P/lo1" 20261211; run
+case "$(line)" in *"stale"*|*"not bundled"*) bad "the newest bundle holds HEAD, yet: $(line)" ;; *) ok ;; esac
+printf "%s\n" "$(st "$P/lo1")" > "$HELD"; run
+case "$(line)" in *"held (size): lo1"*) ok ;; *) bad "a held repo is not named: $(line)" ;; esac
+rm -f "${HELD:?}"
+# a bundle with no readable owner record (absent, or a symlink) counts for nothing: not bundled, no bundled date
+slo=$(st "$P/lo1"); rm -f "${BD:?}/${slo:?}.path"; run
+case "$(line)" in *"not bundled: lo1"*) ok ;; *) bad "a matching bundle with no owner record was counted: $(line)" ;; esac
+case "$(line)" in *", bundled "*) bad "a bundle with no owner record set the bundled date: $(line)" ;; *) ok ;; esac
+ln -s "$T/nowhere.record" "$BD/$slo.path"; run
+case "$(line)" in *"not bundled: lo1"*) ok ;; *) bad "a symlinked owner record was believed: $(line)" ;; esac
+rm -f "${BD:?}/${slo:?}.path"
+# a stem whose owner record names another path: the CHECK does not read its bundles as this repo's
+printf '%s\n' "/somewhere/else/lo1" > "$BD/$(st "$P/lo1").path"; run
+case "$(line)" in *"bundle owner differs: lo1"*) ok ;; *) bad "an owner record naming another path is not flagged: $(line)" ;; esac
+case "$(line)" in *", bundled "*) bad "a mismatched owner set the bundled date: $(line)" ;; *) ok ;; esac
+printf '%s\n' "$(realpath "$P/lo1")" > "$BD/$(st "$P/lo1").path"; run
+case "$(line)" in *"owner differs"*) bad "the rightful owner record was flagged: $(line)" ;; *) ok ;; esac
+slo=$(st "$P/lo1"); rm -f "${BD:?}/${slo:?}.path"
 : > "$LO"; run
 has no-remote "$P/lo1" && ok || bad "removed from the list, the repo is not a finding again"
 # refused lines: a warn, never silent, and the repo stays a finding
@@ -343,15 +371,22 @@ has no-remote "$P/lo1" && ok || bad "an ahead-kind line excused a no-remote find
 # the list is only read: the file is byte-identical after a run
 cp "$LO" "$T/lo.before"; run; cmp -s "$LO" "$T/lo.before" && ok || bad "the check wrote the allowlist"
 : > "$LO"
+# one directory name in two roots: a bundle made for one repo never satisfies the other
+mkrepo "$P/dup" dup; mkrepo "$V/dup" dup2; commit "$P/dup" a 30; commit "$V/dup" b 30
+printf '%s\tp\t2026-12-10\tjp\n%s\tv\t2026-12-10\tjp\n' "$P/dup" "$V/dup" > "$LO"
+mkb "$P/dup" 20261210; run
+[ "$(line | grep -o 'not bundled: dup' | wc -l)" = 1 ] && ok || bad "one of two same-named listed repos is bundled, the other not: $(line)"
+cp "$(bf "$P/dup" 20261210)" "$(bf "$V/dup" 20261210)"; own "$V/dup"; run
+case "$(line)" in *"stale bundle: dup"*) ok ;; *) bad "another repo's bundle under this repo's name satisfied the check: $(line)" ;; esac
+: > "$LO"
 # a clean root of its own: here ONLY the allowlist can move the status
 CL="$T/cl"; mkdir -p "$CL"; git init -q -b main "$CL/c1"; commit "$CL/c1" only 30
-printf '%s\tby decision\t2026-12-10\tjp\n' "$CL/c1" > "$LO"
+rm -f "${T:?}/bundles/"c1-*; printf '%s\tby decision\t2026-12-10\tjp\n' "$CL/c1" > "$LO"
 ROOTS_OVERRIDE="$CL" run
-[ "$(line)" = "CHECK unpushed-commits ok · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision · daily, owner Sen" ] && ok || bad "listed, alone in its root: $(line)"
-# a refused line alone (no finding anywhere) is enough to move the status ok -> warn
-printf '%s\tby decision\t2026-12-10\tjp\n%s\t\t2026-12-10\tjp\n' "$CL/c1" "$CL/nowhere" > "$LO"; ROOTS_OVERRIDE="$CL" run
-case "$(line)" in "CHECK unpushed-commits warn · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision; allowlist line 2 refused: no reason · list:"*) ok ;; *) bad "a refused line alone did not make the line warn: $(line)" ;; esac
-printf '%s\tby decision\t2026-12-10\tjp\n' "$CL/c1" > "$LO"
+[ "$(line)" = "CHECK unpushed-commits warn · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision; not bundled: c1 · list: ~/state/dreamteam/unpushed-commits.list" ] && ok || bad "listed but not bundled, alone in its root: $(line)"
+mkb "$CL/c1" 20261210
+ROOTS_OVERRIDE="$CL" run
+[ "$(line)" = "CHECK unpushed-commits ok · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision, bundled 2026-12-10 · daily, owner Sen" ] && ok || bad "listed and bundled, alone in its root: $(line)"
 git init -q -b main "$CL/plainf"; commit "$CL/plainf" x 30; ROOTS_OVERRIDE="$CL" run   # a second repo with no remote and no listing is a finding
 case "$(line)" in "CHECK unpushed-commits warn · 0 of 2 repos ahead for a day or more, 1 without a remote, 1 local-only"*) ok ;; *) bad "an unlisted repo beside a listed one: $(line)" ;; esac
 
@@ -367,6 +402,90 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   { [ "$rc" != 0 ] || printf '%s\n' "$out" | grep -q 'unpushed-commits'; } && ok || bad "verify accepted a broken timer (control)"
 fi
 grep -q '^| unpushed-commits |' "$ROOT/docs/CHECKS.md" && ok || bad "docs/CHECKS.md has no row"
+# 7. what the CHECK believes about a bundle (xreview round 1 on PR 379; Sen 23:29 ruling B)
+cut_after_header() {   # cut_after_header <bundle> <out>: cut a few bytes into the PACK payload (`git bundle verify` and `list-heads` still accept that)
+  local off; off=$(grep -a -b -m1 -o '^PACK' "$1" | head -n 1 | cut -d: -f1); head -c $((off + 16)) "$1" > "$2"
+}
+mkrepo7() { rm -rf "${P:?}/${1:?}"; git init -q -b main "$P/$1"; commit "$P/$1" first 30; }
+fresh7() { rm -rf "${BD:?}"; mkdir -p "$BD"; rm -f "${HELD:?}"; }
+# (1) a bundle whose payload is cut off, or that is empty, is NOT a backup: it is warned about and never read as `bundled <date>`
+mkrepo7 b7; printf '%s\tx\t2026-12-10\tjp\n' "$P/b7" > "$LO"; fresh7; mkb "$P/b7" 20261210; run
+case "$(line)" in *", bundled 2026-12-10"*) case "$(line)" in *"invalid"*|*"stale"*|*"not bundled"*) bad "control: a good bundle warned: $(line)" ;; *) ok ;; esac ;; *) bad "control: a good bundle is not read as bundled: $(line)" ;; esac
+B7=$(bf "$P/b7" 20261210); cp "$B7" "$T/b7.good"; cut_after_header "$T/b7.good" "$B7"; run
+git -C "$P/b7" bundle verify "$B7" >/dev/null 2>&1 && ok || bad "positive control: git bundle verify no longer accepts a bundle cut after its header (the premise of this fix)"
+case "$(line)" in *"invalid bundle"*"b7"*) ok ;; *) bad "a truncated bundle was not warned about: $(line)" ;; esac
+case "$(line)" in *", bundled "*) bad "a truncated bundle was read as bundled: $(line)" ;; *) ok ;; esac
+: > "$B7"; run
+case "$(line)" in *"invalid bundle"*"b7"*) ok ;; *) bad "an empty bundle file was not warned about: $(line)" ;; esac
+case "$(line)" in *", bundled "*) bad "an empty bundle file was read as bundled: $(line)" ;; *) ok ;; esac
+# a corrupt NEWER file does not hide a good older one: the good one is what counts (and the corrupt one is named)
+cp "$T/b7.good" "$B7"; : > "$(bf "$P/b7" 20270101)"; run
+case "$(line)" in *", bundled 2026-12-10"*) ok ;; *) bad "a corrupt newer file hid the good older bundle: $(line)" ;; esac
+case "$(line)" in *"invalid bundle newer than the last good one: b7"*) ok ;; *) bad "a corrupt newer file was not named: $(line)" ;; esac
+# (3) a branch other than HEAD's, with commits the bundle does not hold, makes the bundle stale
+fresh7; mkb "$P/b7" 20261210; run
+case "$(line)" in *"stale"*) bad "control: a current bundle is stale: $(line)" ;; *) ok ;; esac
+git -C "$P/b7" checkout -q -b side7; commit "$P/b7" "only on the side branch" 0; git -C "$P/b7" checkout -q main; run
+case "$(line)" in *"stale bundle: b7"*) ok ;; *) bad "a new local branch with unique commits did not make the bundle stale: $(line)" ;; esac
+mkb "$P/b7" 20261210; run
+case "$(line)" in *"stale"*) bad "negative control: a bundle made after the branch is stale: $(line)" ;; *) ok ;; esac
+commit "$P/b7" "moves main only" 0; mkb "$P/b7" 20261210; run
+git -C "$P/b7" checkout -q side7; commit "$P/b7" "side moves on" 0; git -C "$P/b7" checkout -q main; run
+case "$(line)" in *"stale bundle: b7"*) ok ;; *) bad "a branch tip that moved since the bundle did not make it stale: $(line)" ;; esac
+mkb "$P/b7" 20261210; git -C "$P/b7" checkout -q --detach; commit "$P/b7" "detached work" 0; run
+case "$(line)" in *"stale bundle: b7"*) ok ;; *) bad "commits on a detached HEAD did not make the bundle stale: $(line)" ;; esac
+git -C "$P/b7" checkout -q main
+# (2) an allowlisted repository that was moved or deleted is named, never skipped silently
+fresh7; mkrepo7 gone7; mkrepo7 mv7; printf '%s\tx\t2026-12-10\tjp\n%s\tx\t2026-12-10\tjp\n' "$P/gone7" "$P/mv7" > "$LO"
+rm -rf "${P:?}/gone7"; mv "$P/mv7" "$P/mv7.moved"; run
+case "$(line)" in *"allowlisted repository missing (moved or deleted): "*"/gone7"*) ok ;; *) bad "a deleted allowlisted repository was not named: $(line)" ;; esac
+case "$(line)" in *"allowlisted repository missing (moved or deleted): "*"/mv7"*) ok ;; *) bad "a moved allowlisted repository was not named: $(line)" ;; esac
+rm -rf "${P:?}/mv7.moved" "${P:?}/b7"; : > "$LO"; fresh7
+# --- round 2 on PR 379 (xreview round 2; Sen's recommendation A)
+GITREAL=$(command -v git)
+run_t() {   # one CHECK run under an EXTERNAL timeout: a hang is rc 124, never a stuck suite
+  env DREAMTEAM_UNPUSHED_LOCAL_ONLY="$T/cfg/lo.tsv" DREAMTEAM_BUNDLE_DIR="$T/bundles" DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
+    DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar HOME="$T" \
+    timeout 60 bash "$S" "$@" > "$T/stdout"
+}
+# (1) a FIFO, or a symlink to one, named like a bundle never blocks the CHECK; a good older bundle still counts
+mkrepo7 c7; printf '%s\tx\t2026-12-10\tjp\n' "$P/c7" > "$LO"; fresh7; mkb "$P/c7" 20261210
+mkfifo "$(bf "$P/c7" 20270101)"; mkfifo "$T/c7.fifo"; ln -s "$T/c7.fifo" "$(bf "$P/c7" 20270102)"
+run_t; rc=$?
+[ "$rc" != 124 ] && ok || bad "the CHECK hung on a FIFO named like a bundle (rc 124)"
+case "$(line)" in *", bundled 2026-12-10"*"invalid bundle newer than the last good one: c7"*|*"invalid bundle newer than the last good one: c7"*", bundled 2026-12-10"*) ok ;; *) bad "a FIFO and a symlink-to-FIFO were not named, or hid the good bundle (rc $rc): $(line)" ;; esac
+BF1=$(bf "$P/c7" 20270101); BF2=$(bf "$P/c7" 20270102); rm -f "${BF1:?}" "${BF2:?}"; run_t; rc=$?
+[ "$rc" != 124 ] && case "$(line)" in *"invalid"*) bad "negative control: a good bundle alone warned: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "negative control: a good bundle is not bundled: $(line)" ;; esac
+# (2) a failed or timed-out branch listing is NOT "zero branches": it is said, never read as ok
+mkdir -p "$T/gstub"; printf '%s\n' '#!/bin/sh' 'case " $* " in *"--format=%(objectname) %(refname)"*)' '  [ "$GSTUB_MODE" = fail ] && exit 1' '  [ "$GSTUB_MODE" = hang ] && sleep 5 ;; *" bundle verify "*)' '  [ "$GSTUB_MODE" = verifyhang ] && sleep 5 ;; esac' "exec \"$GITREAL\" \"\$@\"" > "$T/gstub/git"; chmod +x "$T/gstub/git"
+git -C "$P/c7" branch side8; mkb "$P/c7" 20261210
+PATH="$T/gstub:$PATH" GSTUB_MODE=none run
+case "$(line)" in *"measurement failed"*|*"stale"*) bad "control: a working listing warned: $(line)" ;; *) ok ;; esac
+PATH="$T/gstub:$PATH" GSTUB_MODE=fail run
+case "$(line)" in *"measurement failed (the branch tips could not be read"*"c7"*) ok ;; *) bad "ONLY for-each-ref failed (verify and HEAD fine) and the CHECK did not say so: $(line)" ;; esac
+PATH="$T/gstub:$PATH" GSTUB_MODE=hang DREAMTEAM_GIT_TIMEOUT=1 run
+case "$(line)" in *"measurement failed (the branch tips could not be read"*"c7"*) ok ;; *) bad "a timed-out for-each-ref was read as zero branches: $(line)" ;; esac
+# a verifier that times out is NO verdict: a measurement failure is said, the good bundle is never called invalid
+PATH="$T/gstub:$PATH" GSTUB_MODE=verifyhang DREAMTEAM_GIT_TIMEOUT=1 run
+case "$(line)" in *"measurement failed (a bundle could not be verified"*"c7"*) ok ;; *) bad "a timed-out bundle verification was not reported as a measurement failure: $(line)" ;; esac
+case "$(line)" in *"invalid bundle"*) bad "a timed-out bundle verification was called an invalid bundle: $(line)" ;; *) ok ;; esac
+PATH="$T/gstub:$PATH" GSTUB_MODE=none run
+case "$(line)" in *"measurement failed"*|*"invalid bundle"*) bad "control: the same good bundle warned once the verifier works: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "control: the good bundle is not bundled: $(line)" ;; esac
+# round 4: the measurement failure is said even when the repo is HELD over the size cap (it was hidden behind `held (size)`)
+HST=$(st "$P/c7"); printf '%s\n' "$HST" > "$HELD"
+PATH="$T/gstub:$PATH" GSTUB_MODE=verifyhang DREAMTEAM_GIT_TIMEOUT=1 run
+case "$(line)" in *"held (size): c7"*"measurement failed (a bundle could not be verified"*|*"measurement failed (a bundle could not be verified"*"held (size): c7"*) ok ;; *) bad "held plus a verify timeout: the measurement failure was hidden or the held warning lost: $(line)" ;; esac
+rm -f "${HELD:?}"
+# an unreadable (EACCES) valid bundle is a measurement failure, never an invalid bundle
+if [ "$(id -u)" != 0 ]; then
+  C7B=$(bf "$P/c7" 20261210); chmod 000 "$C7B"; run; chmod 600 "$C7B"
+  case "$(line)" in *"measurement failed (a bundle could not be verified"*"c7"*) ok ;; *) bad "an unreadable valid bundle was not reported as a measurement failure: $(line)" ;; esac
+  case "$(line)" in *"invalid bundle"*) bad "an unreadable valid bundle was called invalid: $(line)" ;; *) ok ;; esac
+  run; case "$(line)" in *"measurement failed"*|*"invalid bundle"*) bad "control: readable again, still warning: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "control: readable again but not bundled: $(line)" ;; esac
+fi
+rm -rf "${P:?}/c7"; : > "$LO"; fresh7
+
+
 # 6. the ALLOWLIST GUARD: the allowlist is READ, never written, so it may not be, lie inside, or be a hard link to a file this run writes; the check is
 #    made FIRST, before any line can be published, so none of the CHECK's own early failures can overwrite it either (xreview on Part 1). It is a
 #    simple early check (realpath -m of the allowlist, the checks dir, the state dir); the older guard that the checks dir and the state dir may not

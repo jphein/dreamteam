@@ -17,7 +17,7 @@ P="$T/Projects"; V="$T/srv"; mkdir -p "$P" "$V" "$T/cfg"
 LO="$T/cfg/lo.tsv"
 env_() { DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" "$@"; }
 helper() { env_ bash "$H" "$@"; }
-status() { env_ python3 -I "$PYLIB" status "$LO"; }   # the reader's answer: WARN refusals, SUPPRESS rows, LISTED n, LOCALONLY n
+status() { env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$LO"; }   # the reader's answer: WARN refusals, SUPPRESS rows, LISTED n, LOCALONLY n (part 2: the bundle dir and held file come first)
 mk() { git init -q -b main "$1"; git -C "$1" commit -q --allow-empty -m first; }
 
 # --- the helper
@@ -53,7 +53,7 @@ n=$(helper list | grep -c $'\tconcurrent '); [ "$n" = 8 ] && ok || bad "concurre
 
 # --- the reader: what it refuses, and the control that a good line is kept
 printf '%s\tfine\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"
-out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q '^WARN' && ok || bad "negative control: a good line was not read cleanly: $out"
+out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q 'refused' && ok || bad "negative control: a good line was not read cleanly: $out"
 # a RESOLVED path that is a delimiter or starts with a dash is refused (the unlisted look-alike is never used)
 mk "$P/victim"; mkdir "$P/victim"$'\t'"suffix"; mk "$P/victim"$'\t'"suffix"
 ln -s "$P/victim"$'\t'"suffix" "$P/tablink"
@@ -65,7 +65,7 @@ out=$(status); rc=$?
 # a control character in a PARENT directory (the directory's own name is clean): refused, cleanly (status 0, a warn on stdout)
 mkdir "$P/par"$'\t'"dir"; mk "$P/par"$'\t'"dir/child"; ln -s "$P/par"$'\t'"dir/child" "$P/parlink"
 printf '%s\tp\t2026-12-10\tjp\n' "$P/parlink" > "$LO"
-env_ python3 -I "$PYLIB" status "$LO" > "$T/st.out" 2> "$T/st.err"; rc=$?   # status and stderr too: a crash would also list nothing
+env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$LO" > "$T/st.out" 2> "$T/st.err"; rc=$?   # status and stderr too: a crash would also list nothing
 [ "$rc" = 0 ] && grep -qx $'LISTED\t0' "$T/st.out" && grep -q "refused" "$T/st.out" && [ ! -s "$T/st.err" ] && ok || bad "a tab in a parent directory was not refused cleanly (rc $rc): $(cat "$T/st.out" "$T/st.err")"
 # a NUL (or any control character) in ANY field is refused
 mk "$P/nul"; mk "$P/ok1"; EVIL=$(realpath "$P/nul")
@@ -147,7 +147,7 @@ for kind_ in symlink regular; do
 done
 # a FIFO as the list is refused by both and never blocks
 mkfifo "$LO"
-: > "$T/empty.findings"; out=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/empty.findings" 2>&1); printf '%s\n' "$out" | grep -q "not a regular file" && ok || bad "a FIFO list was read: $out"
+: > "$T/empty.findings"; out=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/empty.findings" 2>&1); printf '%s\n' "$out" | grep -q "not a regular file" && ok || bad "a FIFO list was read: $out"
 helper_rc=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" bash "$H" add "$P/ok1" "x" jp >/dev/null 2>&1; echo $?)
 [ "$helper_rc" = 1 ] && ok || bad "the editor on a FIFO list: rc $helper_rc"
 rm -f "${LO:?}"
@@ -187,7 +187,7 @@ DRV_SWAP_BEFORE_REPLACE=1 DRV_SWAP_NEW="$T/swap.foreign" env_ python3 -I "$T/drv
 rm -f "${LO:?}"
 # the findings file handed to `status` is opened like the list: a FIFO there is not waited on
 printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"; rm -f "${T:?}/findings.fifo"; mkfifo "$T/findings.fifo"
-out=$(timeout 5 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/findings.fifo" 2>&1); rc=$?
+out=$(timeout 5 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/findings.fifo" 2>&1); rc=$?
 [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ok || bad "status hung or failed on a FIFO findings file (rc $rc; 124 is a hang): $out"
 rm -f "${T:?}/findings.fifo" "${LO:?}"
 # the list as a symlink is refused by the editor and ignored (with a warn) by the reader
