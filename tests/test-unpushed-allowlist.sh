@@ -97,6 +97,8 @@ printf '%s\n' 'import importlib.util, os, sys' 'os.getpid = lambda: 4242' \
   '    def _flock(fd, op):' '        r = _fl(fd, op)' '        if op & m.fcntl.LOCK_EX: _swap()' '        return r' '    m.fcntl.flock = _flock' \
   'if os.environ.get("DRV_SWAP_AFTER_READ"):' '    _mk = m.tempfile.mkstemp' \
   '    def _mkstemp(*a, **k):' '        r = _mk(*a, **k); _swap(); return r' '    m.tempfile.mkstemp = _mkstemp' \
+  'if os.environ.get("DRV_REALPATH_RAISES"):   # what realpath does with an embedded NUL on some Python versions' '    _rp = m.os.path.realpath' \
+  '    def _realpath(p, *a, **k):' '        if "\0" in str(p): raise ValueError("embedded null byte")' '        return _rp(p, *a, **k)' '    m.os.path.realpath = _realpath' \
   'sys.exit(m.main(["x"] + sys.argv[2:]))' > "$T/drv.py"
 rm -f "${LO:?}"; printf 'precious\n' > "$T/plant.target"; ln -s "$T/plant.target" "$T/cfg/.unpushed-local-only.4242.tmp"
 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "by decision" jp >/dev/null 2>&1; rc=$?
@@ -146,6 +148,41 @@ mkfifo "$LO"
 helper_rc=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" bash "$H" add "$P/ok1" "x" jp >/dev/null 2>&1; echo $?)
 [ "$helper_rc" = 1 ] && ok || bad "the editor on a FIFO list: rc $helper_rc"
 rm -f "${LO:?}"
+# --- review round 6 (xreview round 2 on Part 1 at aa5fa2e)
+# (1) the lock file: a FIFO (no reader), a directory, a hard link and a symlink are refused, never waited on (timeout 2: a hang is rc 124)
+printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"; : > "$T/lock.victim"
+for lk in fifo dir hardlink symlink; do
+  rm -rf "${LO:?}.lock"
+  case "$lk" in fifo) mkfifo "$LO.lock" ;; dir) mkdir "$LO.lock" ;; hardlink) ln "$T/lock.victim" "$LO.lock" ;; symlink) ln -s "$T/lock.victim" "$LO.lock" ;; esac
+  timeout 2 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" bash "$H" add "$P/ok1" "x" jp >/dev/null 2>"$T/lk.err"; rc=$?
+  [ "$rc" = 1 ] && [ -s "$T/lk.err" ] && ! grep -q "ok1" "$LO" && [ ! -s "$T/lock.victim" ] && ok || bad "a $lk lock file was not refused cleanly (rc $rc; 124 is a hang): $(cat "$T/lk.err")"
+  rm -rf "${LO:?}.lock"
+done
+timeout 2 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" bash "$H" add "$P/ok1" "x" jp >/dev/null 2>&1; [ "$?" = 0 ] && ok || bad "negative control: a plain lock file did not work"
+helper remove "$P/ok1" >/dev/null 2>&1
+# (2) an existing record is validated before anything is done with it: a NUL in its PATH, a bad date, a malformed line
+printf '# keep me\n\n%s\0x\treason\t2026-12-10\tjp\n%s\tr\t2026-13-45\tjp\n%s\tr\t2026-12-10\tjp\r\nnot a record\n%s\tfirst\t2026-12-10\tjp\n%s\tsecond\t2026-12-10\tjp\tahead\n' \
+  "$(realpath "$P/ok1")" "$(realpath "$P/ok1")" "$(realpath "$P/r2")" "$(realpath "$P/r1")" "$(realpath "$V/r3")" > "$LO"
+cp "$LO" "$T/lo.orig"
+# a valid add of a repo whose only existing row is a refused one (bad date) is not a duplicate; a NUL-path row cannot crash the editor
+DRV_REALPATH_RAISES=1 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "now decided" jp >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && grep -q $'\tnow decided\t' "$LO" && ok || bad "a valid add was blocked by a refused record (rc $rc): exit 3 is the bad-date row counted as listed, 1 is a crash"
+# remove of a valid entry with malformed lines around it: every other byte identical
+cp "$T/lo.orig" "$LO"
+DRV_REALPATH_RAISES=1 env_ python3 -I "$T/drv.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
+grep -a -v "^$(realpath "$P/r1")"$'\t'first "$T/lo.orig" > "$T/lo.expect"
+[ "$rc" = 0 ] && cmp -s "$LO" "$T/lo.expect" && ok || bad "remove with malformed lines present: rc $rc, bytes differ: $(diff "$T/lo.expect" "$LO" | head -5 | od -c | head -4)"
+# a refused record can not be removed through the helper (it is not listed) and stays untouched
+cp "$T/lo.orig" "$LO"; DRV_REALPATH_RAISES=1 env_ python3 -I "$T/drv.py" "$PYLIB" remove "$P/r2" >/dev/null 2>&1; rc=$?
+[ "$rc" = 1 ] && cmp -s "$LO" "$T/lo.orig" && ok || bad "a refused record was removed or counted as listed (rc $rc)"
+# the reader agrees: the refused rows are warned about and only the valid ones are listed
+cp "$T/lo.orig" "$LO"; out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t2' && [ "$(printf '%s\n' "$out" | grep -c refused)" = 4 ] && ok || bad "the reader's view of the mixed list differs: $out"
+rm -f "${LO:?}"
+# the findings file handed to `status` is opened like the list: a FIFO there is not waited on
+printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"; rm -f "${T:?}/findings.fifo"; mkfifo "$T/findings.fifo"
+out=$(timeout 5 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/findings.fifo" 2>&1); rc=$?
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ok || bad "status hung or failed on a FIFO findings file (rc $rc; 124 is a hang): $out"
+rm -f "${T:?}/findings.fifo" "${LO:?}"
 # the list as a symlink is refused by the editor and ignored (with a warn) by the reader
 rm -f "${LO:?}"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ok1")" > "$T/real.tsv"; ln -s "$T/real.tsv" "$LO"
 helper add "$P/r1" "x" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "the editor wrote through a symlinked list"
