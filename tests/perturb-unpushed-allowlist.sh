@@ -115,13 +115,13 @@ mut "refused records counted as listed" $LIB 'return {rec[1] for _n, rec in pars
 mut "remove verb still answered" $LIB '    if verb == "list" and len(a) == 2:' '    if verb == "remove" and len(a) == 3:
         return 0
     if verb == "list" and len(a) == 2:'
-mut "allowlist inside the checks dir accepted" $CHK 'case "$allow_real/" in "$checks_real/"*) return 0 ;; esac' 'case "$allow_real/" in "/nonexistent-never/"*) return 0 ;; esac'
-mut "allowlist inside the state dir accepted" $CHK 'case "$allow_real/" in "$state_real/"*) return 0 ;; esac' 'case "$allow_real/" in "/nonexistent-never/"*) return 0 ;; esac'
+mut "allowlist inside the checks dir accepted" $CHK '  path_inside "$allow_real" "$checks_real" && return 0' '  false && return 0'
+mut "allowlist inside the state dir accepted" $CHK '  path_inside "$allow_real" "$state_real" && return 0' '  false && return 0'
 mut "hard link to a state file not compared" $CHK '"$state_real/unpushed-commits.lock"; do
     [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || return 0' '"$state_real/unpushed-commits.lock"; do
     [ ! -e "$f" ] || true || return 0'
 mut "hard link to a checks file not compared" $CHK '    [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || return 0' '    [ ! -e "$f" ] || true || return 0'
-mut "allowlist path not resolved through symlinks" $CHK 'allow_real=$(realpath -m -- "$allow" 2>/dev/null)' 'allow_real=$(printf "%s" "$allow" 2>/dev/null)'
+mut "allowlist path not resolved through symlinks" $CHK 'resolve_path allow_real "$allow"' 'allow_real="$allow"'
 mut "collision guard first: disabled (the publication wrapper alone remains)" $CHK 'if allow_hits_checks; then
   echo "unpushed-commits-check: the allowlist path collides' 'if false; then
   echo "unpushed-commits-check: the allowlist path collides'
@@ -132,11 +132,16 @@ mut "preflight moved after the first publication (newline roots published before
 # ---- PREFLIGHT BEGIN ----' 'roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
 case "$roots_raw" in *$'"'"'\n'"'"'*) check_line "$NAME" fail "DREAMTEAM_UNPUSHED_ROOTS holds a newline" "$OWNER"; exit $? ;; esac
 # ---- PREFLIGHT BEGIN ----'
-mut "checks dir inside a root accepted" $CHK '"$rr/"*) echo "unpushed-commits-check: the checks dir lies inside' '"/nonexistent-never/"*) echo "unpushed-commits-check: the checks dir lies inside'
-mut "state dir inside a root accepted" $CHK '"$rr/"*) echo "unpushed-commits-check: the state dir lies inside' '"/nonexistent-never/"*) echo "unpushed-commits-check: the state dir lies inside'
+mut "checks dir inside a root accepted" $CHK '  path_inside "$checks_real" "$rr" &&' '  false &&'
+mut "state dir inside a root accepted" $CHK '  path_inside "$state_real" "$rr" &&' '  false &&'
 mut "allowlist state-file test dropped" $CHK 'if allow_hits_state; then' 'if false; then'
 mut "unresolvable root ignored" $CHK '|| { echo "unpushed-commits-check: cannot resolve a root, so containment cannot be proved; nothing written" >&2; exit 1; }' '|| rr="$r"'
 mut "preflight end marker moved before the resolution" $CHK '# ---- PREFLIGHT BEGIN ----' '# ---- PREFLIGHT END ----
 # ---- PREFLIGHT BEGIN ----'
+mut "root / contains nothing (the doubled-slash prefix)" $CHK '  [ "$2" = / ] && return 0' '  false && return 0'
+mut "symlink loop walk dropped" $CHK '  if has_loop "$rr"; then' '  if false; then'
+mut "resolved path loses a trailing newline" $CHK '  o=${o%x}; o=${o%$'"'"'\n'"'"'}' '  o=${o%x}; o=${o%$'"'"'\n'"'"'}; o=${o%$'"'"'\n'"'"'}'
+mut "state dir written by the given spelling" $CHK 'STATE="$state_real"' ':'
+mut "checks dir published by the given spelling" $CHK 'export DREAMTEAM_CHECKS_DIR="$checks_real"' ':'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

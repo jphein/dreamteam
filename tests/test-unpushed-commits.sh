@@ -413,6 +413,10 @@ mx_new() {   # a fresh world under $MX/cN: state dir, checks dir (both with sent
   ALLOW="$C/o/allow.tsv"; ROOTBASE="$P:$V"; CHK="$C/checks"; XDG="$C/state"; XENV=(); CARGS=(); WANT=""
 }
 printf '%s\tby decision\t2026-12-10\tjp\n' "$P/lo1" > "$T/allow.golden"
+mx_loop() { ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; }   # a symlink loop inside the world
+# GNU realpath -m SUCCEEDS on a symlink loop (the uutils one on this host fails): a stub that, like it, prints the absolute argument
+# without looking at the filesystem, so the CHECK's own loop walk is what the loop layouts exercise
+mkdir -p "$T/rpstub"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do last=$a; done' 'case "$last" in /*) printf "%s\n" "$last" ;; *) printf "%s/%s\n" "$PWD" "$last" ;; esac' > "$T/rpstub/realpath"; chmod +x "$T/rpstub/realpath"
 mx_layout() {   # mx_layout <name>: puts valid allowlist records at the unsafe place and sets WANT (the phrase stderr must carry)
   local s="$C/state/dreamteam" k="$C/checks"
   case "$1" in
@@ -435,6 +439,12 @@ mx_layout() {   # mx_layout <name>: puts valid allowlist records at the unsafe p
     chk-root-allow) CHK="$C/zroot/checks"; mkdir -p "$CHK"; ALLOW="$CHK/unpushed-commits.line"; ROOTBASE="$C/zroot"; WANT="collides with a checks file" ;;
     state-root) cp "$T/allow.golden" "$ALLOW"; XDG="$C/zroot/st"; ROOTBASE="$C/zroot"; WANT="the state dir lies inside an inspected root" ;;
     unres-root) cp "$T/allow.golden" "$ALLOW"; ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; ROOTBASE="$P:$C/loopa"; WANT="cannot resolve a root" ;;
+    root-slash) cp "$T/allow.golden" "$ALLOW"; ROOTBASE="/"; WANT="the checks dir lies inside an inspected root" ;;
+    root-nl)   mkdir -p "$C/rn"$'\n'"/checks"; cp "$T/allow.golden" "$ALLOW"; CHK="$C/rn"$'\n'"/checks"; ROOTBASE="$C/rn"$'\n'; WANT="the checks dir lies inside an inspected root" ;;
+    loop-root) cp "$T/allow.golden" "$ALLOW"; mx_loop; XENV+=("PATH=$T/rpstub:$PATH"); ROOTBASE="$P:$C/loopa/sub"; WANT="a symlink loop" ;;
+    loop-chk)  cp "$T/allow.golden" "$ALLOW"; mx_loop; XENV+=("PATH=$T/rpstub:$PATH"); CHK="$C/loopa/checks"; WANT="a symlink loop" ;;
+    loop-state) cp "$T/allow.golden" "$ALLOW"; mx_loop; XENV+=("PATH=$T/rpstub:$PATH"); XDG="$C/loopa/st"; WANT="a symlink loop" ;;
+    loop-allow) mx_loop; XENV+=("PATH=$T/rpstub:$PATH"); ALLOW="$C/loopa/allow.tsv"; WANT="a symlink loop" ;;
   esac
   case "$1" in line|json|json-j|told|list|lock|instate|inchk|chk-root-allow) mkdir -p "$(dirname "$ALLOW")"; cp "$T/allow.golden" "$ALLOW" ;; esac
 }
@@ -458,10 +468,10 @@ mx_run() {
 }
 # (a) the matrix: every early failure x every unsafe layout. Nothing created or changed anywhere in the world, stderr says why, exit 1
 # (a bad argument is refused before the preflight: usage on stderr, exit 22, nothing touched).
-for lay in line json json-j told list lock instate inchk sym-inchk sym-instate hard-line hard-told sym-line sym-list chk-root chk-root-allow state-root unres-root; do
+for lay in line json json-j told list lock instate inchk sym-inchk sym-instate hard-line hard-told sym-line sym-list chk-root chk-root-allow state-root unres-root root-slash root-nl loop-root loop-chk loop-state loop-allow; do
   for ef in none age nlroots relroot missroot lead stateprob badarg; do
     # a state problem replaces the state dir: layouts that point INTO the state dir would no longer be there
-    case "$lay:$ef" in told:stateprob|list:stateprob|lock:stateprob|instate:stateprob|sym-instate:stateprob|hard-told:stateprob|sym-list:stateprob|state-root:stateprob) continue ;; esac
+    case "$lay:$ef" in told:stateprob|list:stateprob|lock:stateprob|instate:stateprob|sym-instate:stateprob|hard-told:stateprob|sym-list:stateprob|state-root:stateprob|loop-state:stateprob) continue ;; esac
     # layouts that fix the roots to a single root can only take early failures that do not replace them
     mx_new; mx_layout "$lay"; mx_ef "$ef"; snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap)
     [ "$snap0" = "$snap1" ] && ok || bad "$lay x $ef: something was created or changed: $(diff <(printf '%s\n' "$snap0") <(printf '%s\n' "$snap1") | head -4)"
@@ -472,6 +482,15 @@ for lay in line json json-j told list lock instate inchk sym-inchk sym-instate h
     fi
   done
 done
+# (a2) canonical values for every write (xreview on the preflight at 575431a): a state or checks dir SPELLED through a path that does not exist
+# (`new/../..`) must not make `mkdir` create `new` inside a root; the state dir is made, and the line published, at the canonical place
+mx_new; ALLOW="$C/o/allow.tsv"; cp "$T/allow.golden" "$ALLOW"; ROOTBASE="$C/zroot"; XDG="$C/zroot/new/../../fresh"; mx_run; rc=$?
+[ ! -e "$C/zroot/new" ] && [ -d "$C/fresh/dreamteam" ] && [ -f "$C/fresh/dreamteam/unpushed-commits.list" ] && ok || bad "a state dir spelled through an absent path created or used the wrong place (rc $rc): $(ls -A "$C/zroot" "$C" | tr '\n' ' ') / $(cat "$T/mx.err")"
+mx_new; ALLOW="$C/o/allow.tsv"; cp "$T/allow.golden" "$ALLOW"; ROOTBASE="$C/zroot"; mkdir -p "$C/chk2"; CHK="$C/zroot/new/../../chk2"; mx_run; rc=$?
+[ ! -e "$C/zroot/new" ] && [ -s "$C/chk2/unpushed-commits.line" ] && ok || bad "a checks dir spelled through an absent path was not used canonically (rc $rc): $(ls -A "$C/zroot" "$C/chk2" | tr '\n' ' ') / $(cat "$T/mx.err")"
+# (a3) a resolved name that ends in a newline keeps it: a checks dir named `chk<newline>` beside a root named `chk` is NOT inside that root
+mx_new; ALLOW="$C/o/allow.tsv"; cp "$T/allow.golden" "$ALLOW"; mkdir -p "$C/chk" "$C/chk"$'\n'; CHK="$C/chk"$'\n'; ROOTBASE="$C/chk:$P"; mx_run; rc=$?
+[ "$rc" = 0 ] && [ -s "$C/chk"$'\n'"/unpushed-commits.line" ] && [ -z "$(ls -A "$C/chk")" ] && ok || bad "a checks dir whose name ends in a newline was refused as inside a root named without it, or published elsewhere (rc $rc): $(cat "$T/mx.err")"
 # (b) the control: a SAFE layout still publishes each early failure line
 declare -A WANTLINE=([age]="DREAMTEAM_UNPUSHED_MIN_AGE is not a number" [nlroots]="DREAMTEAM_UNPUSHED_ROOTS holds a newline" [relroot]="a root is not an absolute path" \
   [missroot]="is not a readable directory" [lead]="DREAMTEAM_LEAD_MAIL is not a plain lane name" [stateprob]="no state dir")
