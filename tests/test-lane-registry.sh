@@ -293,6 +293,7 @@ rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: tmux could not s
 fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"; reg record b1 --cwd "$T/work/b" --sid "$SID2"
 rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (resume 3a1e0000 in $T/work/a)
 lane b1: would relaunch (resume aaaaaaaa in $T/work/b)" ] && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/checks/lane-liveness-hosta.line" ] && ok "--dry-run names what it would start and starts nothing, writes no CHECK line" || bad "dry run: $(cat "$T/out")"
+mkdir -p "$T/work/b/scratch"; printf 'none\n' > "$T/work/b/scratch/rearm-crons-$(date +%F).md"
 rel --only b1; [ "$(cat "$T/out")" = "lane b1: relaunched (resume aaaaaaaa), brief submitted" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only starts that one lane" || bad "--only: $(cat "$T/out")"
 ( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel; echo $? > "$T/rc" ); [ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 1 ] && ok "a second run while one holds the lock: 75, nothing started" || bad "lock: $(cat "$T/rc")"
 n=0; for a in "--what" "--only" "--only bad/name" "extra"; do rel $a; [ "$?" = 22 ] && n=$((n + 1)); done
@@ -484,6 +485,39 @@ lau fresh1 --cwd "$T/work/b"; rc=$?
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; printf '{}\n' > "$T/lanes/money.settings"; reg forget money
 [ "$?" = 0 ] && [ -z "$(lsl "$T/lanes")" ] && ok "forget removes the sidecar with the record: a new lane of that name never inherits it" || bad "forget left: $(lsl "$T/lanes")"
 
+# 6r. Flow 7fbc9806 (Sen 2026-12-10 20:10): a relaunch BY HAND (--only) ends a session that was running, and its
+#     session crons (CronCreate, in memory only) end with it; money held five on 12-10 and Esc saved them. So --only
+#     starts a lane only when the lane has dumped them first, to <its cwd>/scratch/rearm-crons-<today>.md (a regular file
+#     of ours, not empty, at most LANE_RELAUNCH_REARM_MAX_S old, default 7200 s; a lane with none writes "none"), and
+#     the brief tells it to re-arm from that file. The boot path (no --only) is unchanged: after a reboot no dump exists.
+D="$T/work/a/scratch/rearm-crons-$(date +%F).md"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+rel --only money; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: not started: no fresh cron dump at $D (the lane writes its CronList there before it is ended; none: write none)" ] && [ "$(calls '^new-session')" = 0 ] && [ "$(calls '^send-keys')" = 0 ] \
+  && ok "--only without a cron dump: nothing starts, one line names the file it wants" || bad "no dump: rc=$rc [$(cat "$T/out")] starts=$(calls '^new-session')"
+rel --dry-run --only money; rc=$?
+[ "$rc" = 1 ] && grep -q "^lane money: not started: no fresh cron dump at $D" "$T/out" && ok "--dry-run --only says the same refusal" || bad "dry no dump: rc=$rc $(cat "$T/out")"
+mkdir -p "$T/work/a/scratch"; printf '## 1. X: cron `52 * * * *`\n' > "$D"; touch -d '-3 hours' "$D"
+rel --only money; rc=$?
+[ "$rc" = 1 ] && grep -q "no fresh cron dump" "$T/out" && [ "$(calls '^new-session')" = 0 ] && ok "a dump older than 2 h: refused" || bad "stale dump: rc=$rc $(cat "$T/out")"
+rm -f "$D"; : > "$D"
+rel --only money; rc=$?
+[ "$rc" = 1 ] && grep -q "no fresh cron dump" "$T/out" && [ "$(calls '^new-session')" = 0 ] && ok "an empty dump: refused" || bad "empty dump: rc=$rc $(cat "$T/out")"
+rm -f "$D"; printf 'x\n' > "$T/real-dump.md"; ln -s "$T/real-dump.md" "$D"
+rel --only money; rc=$?
+[ "$rc" = 1 ] && grep -q "no fresh cron dump" "$T/out" && [ "$(calls '^new-session')" = 0 ] && ok "a dump that is a symlink: refused" || bad "symlink dump: rc=$rc $(cat "$T/out")"
+rm -f "$D" "$T/real-dump.md"; printf '## 1. X: cron `52 * * * *`\n' > "$D"
+rel --dry-run --only money; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "lane money: would relaunch (resume 3a1e0000 in $T/work/a, crons from $D)" ] && ok "--dry-run --only with a fresh dump names it" || bad "dry with dump: rc=$rc $(cat "$T/out")"
+rel --only money; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] \
+  && [ "$(cat "$T/st/submitted.money")" = "read your handoff Re-arm your session crons from $D now, then CronList to confirm." ] \
+  && ok "--only with a fresh dump: started, and the brief says to re-arm from it" || bad "with dump: rc=$rc [$(cat "$T/out")] [$(cat "$T/st/submitted.money" 2>&1)]"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+rel; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] \
+  && ok "the boot path (no --only) needs no dump and keeps its brief" || bad "boot path: rc=$rc [$(cat "$T/out")] [$(cat "$T/st/submitted.money" 2>&1)]"
+"${E[@]}" LANE_RELAUNCH_REARM_MAX_S=soon bash "$REL" --only money >/dev/null 2>&1; [ "$?" = 22 ] && ok "a non-numeric LANE_RELAUNCH_REARM_MAX_S: 22" || bad "max age not checked"
 # 6c. round 2 (C): lane-launch.sh starts a lane the way the relaunch does AND registers it
 fresh; printf 'money:0.0' > "$T/st/display"
 lau money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]' --brief "hello lane"; rc=$?
