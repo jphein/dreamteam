@@ -742,6 +742,16 @@ scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--mode
 - It prints the new pane's id; what happened goes to stderr. It refuses a name whose tmux session already exists.
 - The record (`scripts/lane-registry.sh list`) is what `scripts/lane-relaunch.sh` brings back at boot. A lane you
   retire: `lane-registry.sh forget <name>`. A lane you pause: `record <name> --parked yes`, or the parked-lanes file.
+- **Relaunching one lane by hand** (`scripts/lane-relaunch.sh --only <name>`, e.g. to drop a lost `--settings` file;
+  Flow 7fbc9806, money 2026-12-10). Its CronCreate jobs live only in its session and end with it, so:
+  1. Ask the lane to write its CronList (each job's schedule, recurring or one-shot, and the exact prompt) to
+     `<its cwd>/scratch/rearm-crons-<today>.md`. A lane with no jobs writes `none`.
+  2. Move any background helper that must survive (a watcher in its Bash tool) to `systemd-run --user`. The
+     exit stops its in-process tasks and subagents.
+  3. At its idle prompt, `/exit`. When it has tasks running, a dialog opens; answer `1` (exit and stop tasks),
+     typed then Enter, and wait until its pid is gone.
+  4. `--only` (dry run first) refuses without that file (a regular file of yours, not empty, at most 2 h old).
+     The brief then tells the lane to re-arm from it; check its CronList answer. The boot path needs no file.
 - **Is a lane there?** `scripts/lane-registry.sh alive <name>` (a tmux session of that name WITH a Claude process in
   it). A mailbox, a socket or a session name alone never answers that. It is an instrument, not a permission.
 - The registry is a convenience for one user id, never an authorization boundary.
