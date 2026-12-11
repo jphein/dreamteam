@@ -63,7 +63,13 @@ case "$1" in
   *) exit 1 ;;
 esac
 EOS
-printf '#!/usr/bin/env bash\ncat "$TMUX_STUB/ps" 2>/dev/null\n' > "$T/bin/ps"
+cat > "$T/bin/ps" <<'EOP'
+#!/usr/bin/env bash
+cat "$TMUX_STUB/ps" 2>/dev/null
+# ps-self: the stub's first four ancestors (the subshells of $(...) and the script whose $$ the walk starts from) become children of the interactive fixture
+if [ -e "$TMUX_STUB/ps-self" ]; then a=$PPID; for i in 1 2 3 4; do [ "$a" -gt 1 ] 2>/dev/null || break; printf '%s 900050 bash\n' "$a"; a=$(awk '{print $4}' "/proc/$a/stat" 2>/dev/null); done; fi
+exit 0
+EOP
 chmod +x "$T/bin/tmux" "$T/bin/ps"
 
 proj() { printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g'; }   # Claude Code's project dir name for a directory
@@ -147,9 +153,9 @@ proctable() {
   grep -q '^900100 ' "$T/st/ps" 2>/dev/null || printf '%s\n' '900100 900050 bash' '900050 1 2.1.345' '900200 900150 bash' '900150 900060 2.1.345' '900060 1 2.1.345' \
     '900300 900250 bash' '900250 1 2.1.345' '900350 900340 bash' '900340 1 2.1.345' '900400 900390 bash' '900390 1 2.1.336' '900600 900590 bash' '900590 1 2.1.345' >> "$T/st/ps"
   mkdir -p "$T/proc/900050" "$T/proc/900150" "$T/proc/900060" "$T/proc/900250" "$T/proc/900340" "$T/proc/900390"
-  local q; for q in 900050 900150 900060 900250 900340 900590; do mkdir -p "$T/proc/$q"; ln -sfn -- "$CC" "$T/proc/$q/exe"; done
+  local q; for q in 900050 900150 900060 900250 900340 900590; do mkdir -p "$T/proc/$q"; [ -e "$T/st/noexe.$q" ] || ln -sfn -- "$CC" "$T/proc/$q/exe"; done
   ln -sfn /usr/bin/sleep "$T/proc/900390/exe"          # a version-shaped comm on something that is not Claude Code
-  printf 'claude\0--resume\0x\0--model\0print-p\0' > "$T/proc/900050/cmdline"; cp "$T/proc/900050/cmdline" "$T/proc/900060/cmdline"; printf 'claude\0' > "$T/proc/900150/cmdline"
+  if [ -e "$T/st/emptycmd" ]; then : > "$T/proc/900050/cmdline"; else printf 'claude\0--resume\0x\0--model\0print-p\0' > "$T/proc/900050/cmdline"; fi; cp "$T/proc/900050/cmdline" "$T/proc/900060/cmdline"; printf 'claude\0' > "$T/proc/900150/cmdline"
   printf 'claude\0--model\0m\0-p\0say ok\0' > "$T/proc/900250/cmdline"; printf 'claude\0--print\0say ok\0' > "$T/proc/900340/cmdline"; printf 'claude\0' > "$T/proc/900390/cmdline"
 }
 hook() {  # hook <display answer> <stdin> [cwd]   (in tmux pane %7; HOOK_SELF picks the process it runs as, default interactive; HOOK_ENTRY the entrypoint variable)
@@ -201,6 +207,22 @@ done
 one "not the lane's own interactive session (headless)" && ok "the entrypoint variable says sdk-cli (what a real headless run on 2.1.337 carries): nothing written, said" || bad "entrypoint: $(cat "$T/hook.log")"
 : > "$T/hook.log"; mv "$T/bin/ps" "$T/bin/ps.real"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/ps"; chmod +x "$T/bin/ps"; hook money:0.0 "$(JH)"; mv "$T/bin/ps.real" "$T/bin/ps"
 one "not the lane's own interactive session (unknown)" && ok "a process table that cannot be read: nothing written, said" || bad "ps fails: $(cat "$T/hook.log")"
+#    the hook's own process by default ($$, no DREAMTEAM_LANE_HOOK_SELF): only the stub makes it a child of the fixture
+: > "$T/hook.log"; : > "$T/st/ps-self"; printf 'money:0.0' > "$T/st/display"; proctable
+( cd "$T/work/a" && JH | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_PROC_ROOT="$T/proc" CLAUDE_CODE_ENTRYPOINT=cli bash "$REG" record --hook > "$T/out" 2> "$T/err" ); rm -f "$T/st/ps-self"; reg get money
+grep -qx "sid=$SID6" "$T/out" && [ ! -s "$T/hook.log" ] && ok "with no DREAMTEAM_LANE_HOOK_SELF the hook walks up from its own process and finds the lane's interactive session" || bad "default self: $(cat "$T/out") log=[$(cat "$T/hook.log")] err=[$(cat "$T/err")]"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0 --model lane-model; before=$(cat "$T/lanes/money.lane"); : > "$T/hook.log"
+#    an ancestor of ours whose exe cannot be read, and a command line that reads empty: unknown, nothing written (xreview r1 #2, #3)
+: > "$T/st/noexe.900060"; rm -f "$T/proc/900060/exe"; HOOK_SELF=900200 hook money:0.0 "$(JH)"; rm -f "$T/st/noexe.900060"
+one "not the lane's own interactive session (unknown)" && ok "a Claude whose outer ancestor (ours) has an exe that cannot be read: unknown, not interactive" || bad "unreadable outer exe: $(cat "$T/hook.log")"
+: > "$T/hook.log"; : > "$T/st/emptycmd"; hook money:0.0 "$(JH)"; rm -f "$T/st/emptycmd"; proctable
+one "not the lane's own interactive session (unknown)" && ok "an interactive-looking Claude whose command line reads empty: unknown" || bad "empty cmdline: $(cat "$T/hook.log")"
+#    the user's own systemd manager above the lane: ours, exe unreadable (non-dumpable), command line not Claude's: no Claude
+printf '%s\n' '900700 900650 bash' '900650 900640 2.1.345' '900640 1 systemd' >> "$T/st/ps"; mkdir -p "$T/proc/900650" "$T/proc/900640"
+ln -sfn -- "$CC" "$T/proc/900650/exe"; printf '2.1.345\0--resume\0x\0' > "$T/proc/900650/cmdline"; printf '/usr/lib/systemd/systemd\0--user\0' > "$T/proc/900640/cmdline"
+: > "$T/hook.log"; HOOK_SELF=900700 hook money:0.0 "$(JH)"; reg get money
+grep -qx "sid=$SID6" "$T/out" && [ ! -s "$T/hook.log" ] && ok "a lane under the user's systemd manager (ours, exe unreadable, not Claude by its command line): interactive, refreshed" || bad "systemd above: $(cat "$T/hook.log")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0 --model lane-model; before=$(cat "$T/lanes/money.lane"); : > "$T/hook.log"
 : > "$T/hook.log"; HOOK_ENTRY=cli hook money:0.0 "$(JH)"; reg get money
 grep -qx "sid=$SID6" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" && [ ! -s "$T/hook.log" ] && ok "control: the SAME payload from the interactive session of that pane is written (an argument that merely contains -p, like a model name, is no -p)" || bad "interactive control: $(cat "$T/out") $(cat "$T/hook.log")"
 #    another pane of the lane's tmux session

@@ -245,21 +245,34 @@ alive() {
 # DREAMTEAM_LANE_PROC_ROOT are the tests' seams for "this process" and /proc; they prove nothing to anyone: any
 # process of the user can write a record without them.)
 session_kind() {
-  local chain p a f first="" n=0
-  chain=$(ps -e -o pid=,ppid= 2>/dev/null | SELF="${DREAMTEAM_LANE_HOOK_SELF:-$}" awk '
+  local chain p a f first="" n=0 args=0 root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" me
+  me=$(id -u)
+  chain=$(ps -e -o pid=,ppid= 2>/dev/null | SELF="${DREAMTEAM_LANE_HOOK_SELF:-$$}" awk '
     { par[$1] = $2 }
     END { c = ENVIRON["SELF"]
-          for (d = 0; d < 64 && c != "" && c != 0; d++) { printf "%s ", c; c = par[c] } }') || { echo unknown; return; }
-  for p in $chain; do                     # pids only (awk prints the chain of numbers it walked)
+          for (d = 0; d < 64 && c != "" && c != 0; d++) { printf "%s ", c; c = par[c] }
+          if (c != "" && c != 0) printf "DEEP" }') || { echo unknown; return; }
+  for p in $chain; do                     # the pids awk walked; DEEP: the walk hit its limit before the top
+    [ "$p" != DEEP ] || { echo unknown; return; }
     [[ "$p" =~ ^[0-9]+$ ]] || continue
-    cc_pid "$p" && { n=$((n + 1)); [ -n "$first" ] || first=$p; }
+    if cc_pid "$p"; then n=$((n + 1)); [ -n "$first" ] || first=$p
+    elif [ -d "$root/$p" ] && [ "$(stat -c %u -- "$root/$p" 2>/dev/null)" = "$me" ] && ! readlink -- "$root/$p/exe" >/dev/null 2>&1; then
+      # one of OURS whose exe cannot be read (xreview r1 #2). The user's systemd manager is one (non-dumpable, measured
+      # 12-11: pid 2449 on familiar), and is no Claude; a process whose command line names Claude Code, or cannot be
+      # read either, could be a Claude above: no guess.
+      [ -r "$root/$p/cmdline" ] || { echo unknown; return; }
+      while IFS= read -r -d '' a; do
+        [[ "$a" =~ (^|/)claude$ ]] || [[ "$a" =~ /claude/versions/[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && { echo unknown; return; }
+      done < "$root/$p/cmdline"
+    fi
   done
   [ "$n" -ge 1 ] || { echo unknown; return; }
   [ "$n" -eq 1 ] || { echo child; return; }
   [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = cli ] || { echo headless; return; }
-  f="${DREAMTEAM_LANE_PROC_ROOT:-/proc}/$first/cmdline"
+  f="$root/$first/cmdline"
   [ -r "$f" ] || { echo unknown; return; }
-  while IFS= read -r -d '' a; do case "$a" in --) break ;; -p|--print) echo headless; return ;; esac; done < "$f"
+  while IFS= read -r -d '' a; do args=$((args + 1)); case "$a" in --) break ;; -p|--print) echo headless; return ;; esac; done < "$f"
+  [ "$args" -gt 0 ] || { echo unknown; return; }   # an empty read (it exited, or the read failed) is no interactive (r1 #3)
   echo interactive
 }
 # pane_live <session:window.pane>: that pane exists (the session by its EXACT name) and an interactive Claude Code
