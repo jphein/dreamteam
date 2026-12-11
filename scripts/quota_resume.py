@@ -99,7 +99,10 @@ argument (no session id on the command line); a fixture's is '<fixture>.model'. 
 live_seats decides and a hold reads "no seat for haiku until <reset>" (this host's local time, a weekday when it is not
 today; "no reset known" when the proxy names none or one that cannot be read). An entry whose count cannot be read is
 doubt: held, "its count cannot be read". A model not known, a family the map does not carry, or no map at all (an older
-proxy): the default live_seats, as before, and the hold reads "no seat can serve".
+proxy): the default live_seats, as before, and the hold reads "no seat can serve". A default live_seats that is there but
+cannot be read is doubt too (0); the per-seat walk is only for a proxy that sends no live_seats at all. The family is
+read from the transcript's last 4 MB: a lane whose last claude- record lies further back falls back to --model, then to
+the default count (bounded: a hold is asked again every run, never kept).
 
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
@@ -302,7 +305,7 @@ def assistant_records(pid):
             continue
         try:
             r = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):   # a deeply nested line raises RecursionError (xreview PR 381 r1)
             continue
         if isinstance(r, dict) and r.get("type") == "assistant":
             yield r
@@ -388,6 +391,8 @@ def seats_serving(q):
     live = q.get("live_seats")
     if isinstance(live, int) and not isinstance(live, bool):
         return max(live, 0)
+    if "live_seats" in q:
+        return 0          # the proxy gave its count and it cannot be read: doubt (xreview PR 381 r1), not the seat walk
     n = 0
     for a in q.get("accounts") or []:
         if not isinstance(a, dict) or a.get("disabled") or a.get("status") != "active":

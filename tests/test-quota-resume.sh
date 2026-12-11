@@ -691,9 +691,16 @@ lbm 3 "opus:3:$RST" "haiku:0:$RST" "sonnet:3:$RST"
 fresh_state; TZ=UTC live fx-hk; seed; TZ=UTC live fx-hk
 t "PER MODEL: the default live_seats 3 but haiku 0, a haiku pane: held, the line says 'no seat for haiku until <reset>'" bash -c 'grep -q "fx-hk (no seat for haiku until Fri 03:04)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
 t "…and the log says the same, no key" grep -q 'hold fx-hk: no seat for haiku until Fri 03:04; no key sent' "$S"/quota_resume.familiar.log
-NEAR=$(python3 -I -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) + d.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z"))')
+# a reset two minutes ahead (UTC); near midnight that is tomorrow, and then the weekday is right: the expected text is
+# worked out here from the same instant, so the case is exact either way (xreview PR 381 r1: it accepted both forms)
+read -r NEAR NEARW < <(python3 -I -c 'import datetime as d; n = d.datetime.now(d.timezone.utc); r = n + d.timedelta(minutes=2)
+print(r.strftime("%Y-%m-%dT%H:%M:%S.000Z"), r.strftime("%H:%M" if r.date() == n.date() else "%a_%H:%M"))')
 lbm 3 "haiku:0:$NEAR"; fresh_state; TZ=UTC live fx-hk; seed; TZ=UTC live fx-hk
-t "…a reset later today is the bare time (HH:MM, no weekday)" grep -qE 'fx-hk \(no seat for haiku until ([0-9]{2}:[0-9]{2}|[A-Z][a-z]{2} [0-9]{2}:[0-9]{2})\)' <<<"$(line)"
+t "…a reset later today is the bare time (HH:MM, no weekday)" grep -qF "fx-hk (no seat for haiku until ${NEARW/_/ })" <<<"$(line)"
+lbm 3 "haiku:0:2099-01-02T03:04:05Z"; fresh_state; TZ=UTC live fx-hk; seed; TZ=UTC live fx-hk
+t "…a reset with no fraction of a second reads the same" grep -q 'fx-hk (no seat for haiku until Fri 03:04)' <<<"$(line)"
+lbm 3 "haiku:0:2099-01-02T03:04:05.961Z"; fresh_state; TZ=America/Los_Angeles live fx-hk; seed; TZ=America/Los_Angeles live fx-hk
+t "…in this host's local time (Los Angeles: Thu 19:04)" grep -q 'fx-hk (no seat for haiku until Thu 19:04)' <<<"$(line)"
 lbm 3 "haiku:0:-"; fresh_state; live fx-hk; seed; live fx-hk
 t "…no reset known: said so, still held" grep -q 'fx-hk (no seat for haiku, no reset known)' <<<"$(line)"
 lbm 3 "haiku:0:not-a-time"; fresh_state; live fx-hk; seed; live fx-hk
@@ -703,6 +710,13 @@ t "PER MODEL: the default 0 but haiku 2, a haiku pane: resumed (an opus wall doe
 mk fx-op 'Quota resets in 5m.' '❯ '; echo claude-opus-5-5 > "$T/fx-op.model"
 lbm 3 "opus:3:$RST" "haiku:0:$RST"; fresh_state; live fx-op; seed; live fx-op
 t "NEGATIVE CONTROL: the same map, an opus pane: resumed" grep -q 'fx-op (resumed)' <<<"$(line)"
+for idm in 'claude-opus-5-5[1m]:opus' 'claude-fable-5-1:fable' 'claude-mythos-5-1:mythos' 'claude-sonnet-5-5:sonnet' 'opus:opus'; do
+  IFS=: read -r id fam <<<"$idm"; echo "$id" > "$T/fx-op.model"
+  lbm 3 "opus:3:$RST" "haiku:3:$RST" "sonnet:3:$RST" "fable:3:$RST" "mythos:3:$RST" "$fam:0:$RST"
+  fresh_state; TZ=UTC live fx-op; seed; TZ=UTC live fx-op
+  t "the id $id is the $fam family: held on $fam alone" grep -q "fx-op (no seat for $fam until Fri 03:04)" <<<"$(line)"
+done
+echo claude-opus-5-5 > "$T/fx-op.model"
 mk fx-nomodel 'Quota resets in 5m.' '❯ '
 lbm 3 "haiku:0:$RST"; fresh_state; live fx-nomodel; seed; live fx-nomodel
 t "a pane whose model is unknown: the default live_seats decides (3: resumed)" grep -q 'fx-nomodel (resumed)' <<<"$(line)"
@@ -719,6 +733,10 @@ quota '"live_seats":3,"live_by_model":{"haiku":7},' "$(seat claude active 0.2 0.
 t "a haiku entry that is not an object: held the same way, no crash" bash -c 'grep -q "fx-hk (no seat for haiku: its count cannot be read)" <<<"$1" && ! grep -q Traceback "$2"' _ "$(line)" "$T/out"
 quota '"live_seats":3,"live_by_model":[1,2],' "$(seat claude active 0.2 0.4)"; fresh_state; live fx-hk; seed; live fx-hk
 t "a live_by_model that is not a map: the default decides, no crash" bash -c 'grep -q "fx-hk (resumed)" <<<"$1" && ! grep -q Traceback "$2"' _ "$(line)" "$T/out"
+for bad in '"3"' null true; do
+  quota "\"live_seats\":$bad," "$(seat claude active 0.2 0.4)"; fresh_state; live fx-nomodel; seed; live fx-nomodel
+  t "a DEFAULT live_seats of $bad beside a seat with room: doubt, held (the seat walk is only for a proxy with no live_seats)" bash -c 'grep -q "fx-nomodel (no seat can serve)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+done
 # a failover turn holds per model too
 fo fx-fohk 'I cannot run tools.' '❯ '; echo claude-haiku-5-5 > "$T/fx-fohk.model"; echo rec-1 > "$T/fx-fohk.turn"
 lbm 3 "haiku:0:$RST"; fresh_state; TZ=UTC live fx-fohk; seed; TZ=UTC live fx-fohk
@@ -761,5 +779,18 @@ pfix claude --model=claude-haiku-5-5; rstart; TZ=UTC mreal
 t "REAL path: --model=<id> is read too" grep -q 'morpheus-topology (no seat for haiku until Fri 03:04)' <<<"$(L)"
 pfix claude --resume "$SIDX"; { mrec m-7 qwen36-coder; mrec m-8 '<synthetic>'; } > "$TX"; rstart; mreal
 t "REAL path: no claude- record and no --model: the default decides (resumed)" grep -q 'morpheus-topology (resumed)' <<<"$(L)"
+{ mrec m-9 claude-haiku-5-5; printf '{"type":"assistant","uuid":"m-10","message":{"model":"claude-opus-5-5"\n'; printf '%s\n' 'not json "assistant"'; } > "$TX"
+lbm 3 "opus:3:$RST" "haiku:0:$RST"; rstart; TZ=UTC mreal
+t "REAL path: a truncated record and a line that is not JSON after the last good one: skipped, haiku read, held" bash -c 'grep -q "morpheus-topology (no seat for haiku until Fri 03:04)" <<<"$1" && [ "$2" = 0 ]' _ "$(L)" "$(sent)"
+{ mrec m-11 claude-haiku-5-5; python3 -I -c 'print("{\"type\":\"assistant\",\"x\":" + "[" * 200000 + "]" * 200000 + "}")'; } > "$TX"
+rstart; TZ=UTC mreal
+t "REAL path: a deeply nested line (RecursionError in the JSON reader): no crash, the line published, haiku read, held" bash -c 'grep -q "morpheus-topology (no seat for haiku until Fri 03:04)" <<<"$1" && ! grep -q Traceback "$2"' _ "$(L)" "$T/out"
+# the SEAT WALL's send path with opposing counts: the default 0, haiku 2, a haiku lane (--model): Enter is pressed
+cp "$SEATFX" "$T/seatpane"; pfix claude --model haiku; lbm 0 "haiku:2:$RST"; sstart; working_pane "$T/seatpane.second"
+PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="$T/pf" QUOTA_RESUME_PROJECTS_DIR="$T/proj" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" > "$T/out" 2>&1
+t "SEAT WALL send path: default 0 but haiku 2, a haiku lane: Enter pressed, resumed" bash -c 'grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+lbm 3 "haiku:0:$RST"; sstart
+TZ=UTC PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="$T/pf" QUOTA_RESUME_PROJECTS_DIR="$T/proj" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" > "$T/out" 2>&1
+t "…and the default 3 but haiku 0: no key at all, held per model" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: no seat for haiku until Fri 03:04)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 
 exit $fail
