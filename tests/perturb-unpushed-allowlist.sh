@@ -21,17 +21,18 @@ mut() {  # mut <label> <file> <old> <new> [<old2> <new2>]   (literal text; the s
   cmp -s "$W/t/$f" "$ROOT/$f" && { echo "NOT APPLIED  $n $label (no change)"; notapplied=$((notapplied+1)); return; }
   case "$f" in *.py) python3 -I -m py_compile "$W/t/$f" 2>/dev/null || { echo "NOT APPLIED  $n $label (build error)"; notapplied=$((notapplied+1)); return; } ;;
                *) bash -n "$W/t/$f" || { echo "NOT APPLIED  $n $label (build error)"; notapplied=$((notapplied+1)); return; } ;; esac
-  local a b
+  local a b c
   UNPUSHED_SCRIPT="$W/t/$CHK" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-commits.sh" >"$W/o1" 2>&1; a=$?
   UNPUSHED_LIB="$W/t/$LIB" UNPUSHED_HELPER="$W/t/scripts/unpushed-local-only.sh" UNPUSHED_BUNDLE="$W/t/$BUN" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-bundle.sh" >"$W/o2" 2>&1; b=$?
-  if [ "$a" != 0 ] || [ "$b" != 0 ]; then echo "red          $n $label  ($(grep -h FAIL "$W/o1" "$W/o2" | head -n 1 | cut -c1-90))"; red=$((red+1))
+  UNPUSHED_LIB="$W/t/$LIB" UNPUSHED_HELPER="$W/t/scripts/unpushed-local-only.sh" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-allowlist.sh" >"$W/o3" 2>&1; c=$?
+  if [ "$a" != 0 ] || [ "$b" != 0 ] || [ "$c" != 0 ]; then echo "red          $n $label  ($(grep -h FAIL "$W/o1" "$W/o2" "$W/o3" | head -n 1 | cut -c1-90))"; red=$((red+1))
   else echo "NOT RED      $n $label"; notred=$((notred+1)); fi
 }
 mut "no reason accepted"            $LIB 'if len(fields) < 2 or not fields[1].strip():' 'if len(fields) < 2:'
 mut "bad date accepted"             $LIB 'datetime.date.fromisoformat(fields[2])' 'pass'
 mut "path outside the roots accepted" $LIB 'if not any(real.startswith(' 'if False and not any(real.startswith('
 mut "duplicate path accepted"       $LIB '    if real in seen:' '    if False:'
-mut "bad kind accepted"             $LIB 'if len(fields) > 4 and fields[4] and fields[4] not in KINDS:' 'if False:'
+mut "bad kind accepted"             $LIB 'if len(fields) == 5 and fields[4] not in KINDS:' 'if False:'
 mut "helper lists a path twice"     $LIB 'if real in listed_reals(old):' 'if False:'
 mut "helper takes no lock"          $LIB 'fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)' 'pass'
 mut "helper rewrites from nothing"  $LIB 'return old + line, 0' 'return line, 0'
@@ -97,5 +98,12 @@ mut "a symlinked repo path accepted at use" $BUN '[ ! -L "$repo" ] && [ -d "$rep
 mut "repo change before bundling ignored" $BUN 'logline "$name" "failed repository changed before bundling (path or .git identity)"; fails=$((fails+1)); continue' ':'
 mut "repo change during bundling ignored" $BUN 'logline "$name" "failed repository changed during bundling (path or .git identity)"; fails=$((fails+1)); continue' ':'
 mut "hard-linked log or lock accepted" $BUN '[ -f "$p" ] && [ -O "$p" ] && [ "$(stat -c %h -- "$p" 2>/dev/null)" = 1 ] || return 1' '[ -f "$p" ] && [ -O "$p" ] || return 1' '&& [ "$(stat -L -c %h "/proc/self/fd/$fd" 2>/dev/null)" = 1 ]' '&& true'
+mut "wrong field count accepted"    $LIB 'if len(fields) not in (4, 5):' 'if False:'
+mut "empty who accepted"            $LIB 'if not fields[3].strip():' 'if False:'
+mut "empty kind column accepted"    $LIB 'if len(fields) == 5 and fields[4] not in KINDS:' 'if len(fields) == 5 and fields[4] and fields[4] not in KINDS:'
+mut "trailing CRs trimmed before validation" $LIB '        fields = line.split("\t")' '        fields = line.rstrip("\r").split("\t")'
+mut "live list opened following symlinks" $LIB 'os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK' 'os.O_RDONLY | os.O_NONBLOCK'
+mut "non-regular list accepted"     $LIB 'if not stat.S_ISREG(st.st_mode):' 'if False:'
+mut "replace without the identity check" $LIB 'if not same:' 'if False:'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]
