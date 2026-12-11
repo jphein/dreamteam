@@ -184,12 +184,15 @@ m "pane: the session's active pane is typed into" $L '  brief "$pane"' '  brief 
 m "pane: any answer is taken as the pane id"     $L '  [[ "$pane" =~ ^%[0-9]+$ ]] || {' '  true || {'
 # Flow 7fbc9806: --only needs a fresh cron dump, and the brief re-arms from it
 m "crons: --only needs no dump"                 $L '    if ! dump=$(rearm_dump "$cwd"); then' '    if ! dump=$(rearm_dump "$cwd"; true); then'
-m "crons: a stale dump is fresh"               $L '[ $(( $(date +%s) - m )) -le "$REARM_MAX_S" ]; }' 'true; }'
-m "crons: an empty dump is enough"             $L '[ -O "$f" ] && [ -s "$f" ] || return 1' '[ -O "$f" ] || return 1'
+m "crons: a stale dump is fresh"               $L '[ "$m" -le "$now" ] && [ $(( now - m )) -le "$REARM_MAX_S" ]' '[ "$m" -le "$now" ]'
+m "crons: a future dump is fresh"              $L '[ "$m" -le "$now" ] && [ $(( now - m ))' '[ $(( now - m ))'
+m "crons: yesterday's dump is not looked at"   $L '"$(date -d "@$((now - 86400))" +%F)"; do' '; do'
+m "crons: boot reads the --only setting"       $L '[ -z "$ONLY" ] || [[ "$REARM_MAX_S"' '[[ "$REARM_MAX_S"'
+m "crons: an empty dump is enough"             $L '[ -O "$f" ] && [ -s "$f" ] || continue' '[ -O "$f" ] || continue'
 m "crons: a symlinked dump is read"            $L '[ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ]' '[ -f "$f" ] && [ -O "$f" ]'
 m "crons: the brief does not re-arm"           $L '    BRIEF="$BRIEF0 Re-arm your session crons from $dump now, then CronList to confirm."' '    :'
 m "crons: the boot path needs a dump too"      $L '  if [ -n "$ONLY" ]; then' '  if true; then'
-m "crons: the max age is not checked"          $L ' && [[ "$REARM_MAX_S" =~ ^[0-9]+$ ]] ||' ' ||'
+m "crons: the max age is not checked"          $L '[ -z "$ONLY" ] || [[ "$REARM_MAX_S" =~ ^[0-9]+$ ]] ||' 'true ||'
 m "pane: tmux is not asked for the pane id"      $LB "new-session -d -P -F '#{pane_id}' -s" "new-session -d -s"
 m "brief: an unknown screen reads as taken"      $LB '  ready "$1" || return 3                                # no input box to read' '  :                                # no input box to read'
 m "unit: the wait is not 120 s"                  $U '[ "$$n" -lt 120 ]' '[ "$$n" -lt 5 ]'

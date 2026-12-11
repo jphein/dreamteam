@@ -88,7 +88,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [[ "$ENVF" =~ ^/[A-Za-z0-9_./-]+$ ]] || fail "the env file path is not plain" 22
-[[ "$READY_S" =~ ^[0-9]+$ ]] && [[ "$PAUSE_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$STEP_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$REARM_MAX_S" =~ ^[0-9]+$ ]] || fail "the wait settings must be numbers" 22
+[[ "$READY_S" =~ ^[0-9]+$ ]] && [[ "$PAUSE_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$STEP_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "the wait settings must be numbers" 22
+# read only by --only (xreview r1 on PR 380: a bad value must not stop the boot path, which never uses it)
+[ -z "$ONLY" ] || [[ "$REARM_MAX_S" =~ ^[0-9]+$ ]] || fail "LANE_RELAUNCH_REARM_MAX_S must be a number of seconds" 22
 case "$BRIEF" in *$'\n'*|*$'\r'*|"") fail "the brief must be one line" 22 ;; esac
 [ -x "$REG" ] || [ -f "$REG" ] || fail "no lane-registry.sh beside this script"
 
@@ -98,10 +100,18 @@ LOCK="$DIR/.relaunch.lock"
 exec 9>> "$LOCK" || fail "the lock file could not be opened"
 flock -n 9 || fail "another relaunch run holds the lock" 75
 
-# rearm_dump <cwd>: the path of a fresh cron dump the lane wrote before it was ended, or nothing (exit 1)
-rearm_dump() { local f m; f="$1/scratch/rearm-crons-$(date +%F).md"; printf '%s' "$f"
-  [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && [ -s "$f" ] || return 1
-  m=$(stat -c %Y -- "$f" 2>/dev/null) || return 1; [ $(( $(date +%s) - m )) -le "$REARM_MAX_S" ]; }
+# rearm_dump <cwd>: prints the cron dump the lane wrote before it was ended and exits 0, or prints today's name and
+# exits 1. Fresh: a regular file of ours, not a link, not empty, written between now and REARM_MAX_S ago (never in
+# the future: xreview r1 on PR 380). Yesterday's name counts too, under the same age limit, so a dump written just
+# before midnight still serves a relaunch just after it.
+rearm_dump() { local f d m now; now=$(date +%s)
+  for d in "$(date -d "@$now" +%F)" "$(date -d "@$((now - 86400))" +%F)"; do
+    f="$1/scratch/rearm-crons-$d.md"
+    [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && [ -s "$f" ] || continue
+    m=$(stat -c %Y -- "$f" 2>/dev/null) || continue
+    [ "$m" -le "$now" ] && [ $(( now - m )) -le "$REARM_MAX_S" ] && { printf '%s' "$f"; return 0; }
+  done
+  printf '%s' "$1/scratch/rearm-crons-$(date -d "@$now" +%F).md"; return 1; }
 BRIEF0=$BRIEF
 rc=0; n=0
 while IFS= read -r name; do
@@ -130,6 +140,7 @@ while IFS= read -r name; do
       echo "lane $name: not started: no fresh cron dump at $dump (the lane writes its CronList there before it is ended; none: write none)"; rc=1; continue
     fi
     BRIEF="$BRIEF0 Re-arm your session crons from $dump now, then CronList to confirm."
+    case "$BRIEF" in *[[:cntrl:]]*) echo "lane $name: not started: the brief with the dump path is not one plain line"; rc=1; continue ;; esac
   fi
   if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model}${st:+, settings $st}${dump:+, crons from $dump})"; continue; fi
   if ! pane=$(launch "$name" "$cwd" "$sid" "$model"); then echo "lane $name: tmux could not start its session"; rc=1; continue; fi

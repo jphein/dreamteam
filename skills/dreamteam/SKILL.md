@@ -750,7 +750,7 @@ scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--mode
      exit stops its in-process tasks and subagents.
   3. At its idle prompt, `/exit`. When it has tasks running, a dialog opens; answer `1` (exit and stop tasks),
      typed then Enter, and wait until its pid is gone.
-  4. `--only` (dry run first) refuses without that file (a regular file of yours, not empty, at most 2 h old).
+  4. `--only` (dry run first) refuses without that file (today's name, or yesterday's across midnight; a regular file of yours, not empty, written in the last 2 h).
      The brief then tells the lane to re-arm from it; check its CronList answer. The boot path needs no file.
 - **Is a lane there?** `scripts/lane-registry.sh alive <name>` (a tmux session of that name WITH a Claude process in
   it). A mailbox, a socket or a session name alone never answers that. It is an instrument, not a permission.
