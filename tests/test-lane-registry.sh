@@ -533,6 +533,20 @@ rel --only money; rc=$?
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
 "${E[@]}" LANE_RELAUNCH_REARM_MAX_S=soon bash "$REL" > "$T/out" 2> "$T/err"; rc=$?
 [ "$rc" = 0 ] && grep -q "brief submitted" "$T/out" && ok "the boot path ignores a bad LANE_RELAUNCH_REARM_MAX_S (only --only reads it)" || bad "boot with bad max: rc=$rc $(cat "$T/out") $(cat "$T/err")"
+#    xreview r2 on PR 380: (1) "yesterday" is the previous CALENDAR date, also across a spring-forward night: a stub
+#    `date` pins the clock at 2027-03-15 00:30 New York time (DST began 03-14), where now - 86400 s is 03-13;
+#    (2) a brief that holds a control character after the dump path is appended is refused, nothing typed
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; mkdir -p "$T/work/a/scratch" "$T/datebin"
+NOW=$(TZ=America/New_York date -d '2027-03-15 00:30' +%s); RD=$(command -v date)
+printf '#!/usr/bin/env bash\n[ "$*" = "+%%s" ] && { echo %s; exit 0; }\nexec %s "$@"\n' "$NOW" "$RD" > "$T/datebin/date"; chmod +x "$T/datebin/date"
+DY="$T/work/a/scratch/rearm-crons-2027-03-14.md"; printf 'none\n' > "$DY"; touch -d "@$((NOW - 2400))" "$DY"
+"${E[@]}" TZ=America/New_York "PATH=$T/datebin:$T/bin:$PATH" bash "$REL" --only money > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 0 ] && grep -q "brief submitted" "$T/out" && grep -qF "rearm-crons-2027-03-14.md now" "$T/st/submitted.money" \
+  && ok "across a spring-forward midnight, yesterday's calendar date is the one looked at" || bad "DST yesterday: rc=$rc [$(cat "$T/out")] [$(cat "$T/err")]"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; mkdir -p "$T/work/a/scratch"; printf 'none\n' > "$D"
+"${E[@]}" LANE_RELAUNCH_BRIEF=$'hello\tworld' bash "$REL" --only money > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: not started: the brief with the dump path is not one plain line" ] && [ "$(calls '^new-session')" = 0 ] && [ "$(calls '^send-keys')" = 0 ] \
+  && ok "a brief holding a control character (with the dump path appended): refused, nothing started or typed" || bad "cntrl brief: rc=$rc [$(cat "$T/out")] starts=$(calls '^new-session')"
 # 6c. round 2 (C): lane-launch.sh starts a lane the way the relaunch does AND registers it
 fresh; printf 'money:0.0' > "$T/st/display"
 lau money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]' --brief "hello lane"; rc=$?
