@@ -20,6 +20,7 @@ LO="$T/cfg/lo.tsv"; BD="$T/bundles"; LOG="$T/state/dreamteam/unpushed-bundle.log
 env_() { DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" DREAMTEAM_BUNDLE_DIR="$BD" \
          XDG_STATE_HOME="$T/state" DREAMTEAM_NOW="$NOW" HOME="$T" "$@"; }
 helper() { env_ bash "$H" "$@"; }
+unlist() { grep -a -v "^$(realpath "$1")"$'\t' "$LO" > "$T/lo.keep"; cat -- "$T/lo.keep" > "$LO"; }   # a hand edit: there is no remove verb
 bundle() { env_ bash "$B" > "$T/out" 2>&1; }
 mk() { git init -q -b main "$1"; git -C "$1" commit -q --allow-empty -m first; }
 st() { local r; r=$(realpath "$1"); printf "%s-%s" "$(basename "$r")" "$(printf %s "$r" | sha256sum | cut -c1-32)"; }
@@ -42,21 +43,20 @@ helper add --kind sideways "$P/r2" "x" >/dev/null 2>&1; [ "$?" = 4 ] && ok || ba
 helper add --kind ahead "$P/r2" "third-party fork" jp >/dev/null 2>&1; [ "$?" = 0 ] && ok || bad "--kind ahead refused"
 awk -F '\t' '$5=="ahead"{f=1} END{exit !f}' "$LO" && ok || bad "the kind column is missing"
 [ "$(helper list | wc -l)" = 2 ] && ok || bad "list: $(helper list)"
-helper remove "$P/r2" >/dev/null 2>&1; [ "$?" = 0 ] && [ "$(helper list | wc -l)" = 1 ] && ok || bad "remove"
-helper remove "$P/r2" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "removing an unlisted path was not 1"
+unlist "$P/r2"; [ "$(helper list | wc -l)" = 1 ] && ok || bad "unlist"
 helper >/dev/null 2>&1; [ "$?" = 22 ] && ok || bad "no verb was not 22"
 # comments and foreign lines survive an edit byte for byte
 printf '# decided by jp\n\nnot a real line\n' >> "$LO"; before=$(cat "$LO")
 helper add "$P/r2" "again, with reason" jp >/dev/null 2>&1
 { head -c ${#before} "$LO" | cmp -s - <(printf '%s' "$before"); } && ok || bad "an edit changed bytes it does not own"
-helper remove "$P/r2" >/dev/null 2>&1
+unlist "$P/r2"
 # a held lock: exit 75
 ( exec 8>> "$LO.lock"; flock -n 8; DREAMTEAM_UNPUSHED_LOCK_WAIT=0.2 helper add "$P/r2" "x" >/dev/null 2>&1; [ "$?" = 75 ] ) && ok || bad "a held lock was not 75"
 # two (here eight) concurrent edits all land
 for i in 1 2 3 4 5 6 7 8; do mk "$P/c$i"; done
 for i in 1 2 3 4 5 6 7 8; do helper add "$P/c$i" "concurrent $i" jp >/dev/null 2>&1 & done; wait
 n=$(helper list | grep -c $'\tconcurrent '); [ "$n" = 8 ] && ok || bad "concurrent adds: $n of 8 landed"
-for i in 1 2 3 4 5 6 7 8; do helper remove "$P/c$i" >/dev/null 2>&1 & done; wait
+for i in 1 2 3 4 5 6 7 8; do unlist "$P/c$i"; done
 [ "$(helper list | grep -c $'\tconcurrent ')" = 0 ] && ok || bad "concurrent removes left lines"
 
 # --- the bundle run
@@ -96,7 +96,7 @@ DREAMTEAM_BUNDLE_MAX_MB=1 env_ bash "$B" > "$T/out" 2>&1; rc=$?
 [ ! -e "$(bf "$P/big" $DB)" ] && grep -q "big held (size)" "$LOG" && grep -qx "$(st "$P/big")" "$T/state/dreamteam/unpushed-bundle.held" && ok || bad "a 2 MB bundle was not held at a 1 MB cap: $(ls "$BD")"
 [ -e "$(bf "$V/r3" $DB)" ] && [ "$rc" = 0 ] && ok || bad "a small bundle was held at 1 MB (rc $rc)"
 bundle; [ -e "$(bf "$P/big" $DB)" ] && ok || bad "the 2 MB bundle was not kept at the default cap"
-helper remove "$P/big" >/dev/null 2>&1
+unlist "$P/big"
 # a bundle that does not verify is removed and the run fails
 cat > "$T/bin/git" <<EOS
 #!/usr/bin/env bash
