@@ -54,5 +54,10 @@ mut "trailing CRs trimmed before validation" $LIB '        fields = line.split("
 mut "live list opened following symlinks" $LIB 'os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK' 'os.O_RDONLY | os.O_NONBLOCK'
 mut "non-regular list accepted"     $LIB 'if not stat.S_ISREG(st.st_mode):' 'if False:'
 mut "replace without the identity check" $LIB 'if not same:' 'if False:'
+mut "lock opened blocking"          $LIB 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)' 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)'
+mut "hard-linked lock accepted"     $LIB 'if st.st_nlink != 1:' 'if False:'
+mut "refused records counted as listed" $LIB 'return {real for _raw, real in valid_records(old)}' 'return {os.path.realpath(l.split(b"\t")[0].decode("utf-8", "surrogateescape")) for l in old.split(b"\n") if l.strip() and not l.startswith(b"#")}'
+mut "remove touches refused records" $LIB 'drop = {raw for raw, real in valid_records(old) if real == target}' 'drop = {raw for raw in old.split(b"\n") if raw.split(b"\t")[0].decode("utf-8", "surrogateescape").startswith("/") and os.path.realpath(raw.split(b"\t")[0].decode("utf-8", "surrogateescape")) == target}'
+mut "findings file opened by name" $LIB 'raw_rows, _ident = read_live(listf)' 'raw_rows = open(listf, "rb").read()'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

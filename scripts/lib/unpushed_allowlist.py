@@ -68,7 +68,10 @@ def check_line(fields, seen):
         return None, None, "bad date (not a real date)"
     if not os.path.isabs(path):
         return None, None, "path is not absolute"
-    real = os.path.realpath(path)
+    try:
+        real = os.path.realpath(path)
+    except (ValueError, OSError):
+        return None, None, "path cannot be resolved"
     if any(ord(c) < 32 or ord(c) == 127 for c in real):
         return None, None, "resolved path holds a control character (tab, newline, CR ...)"
     if not NAME_RE.match(os.path.basename(real)):
@@ -100,6 +103,8 @@ def read_live(path):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise NotRegular("not a regular file")
+        if st.st_uid != os.getuid():
+            raise NotRegular("owned by someone else")
         with os.fdopen(fd, "rb", closefd=False) as f:
             return f.read(), (st.st_dev, st.st_ino)
     finally:
@@ -139,11 +144,12 @@ def cmd_status(listf):
         print(f"WARN\t{note}")
     rows = []
     try:
-        for line in open(listf, "rb").read().decode("utf-8", "surrogateescape").split("\n"):
+        raw_rows, _ident = read_live(listf)   # opened like the list: no FIFO to hang on, no symlink followed
+        for line in raw_rows.decode("utf-8", "surrogateescape").split("\n"):
             p = line.split("\t")
             if len(p) == 4 and p[0] in KINDS:
                 rows.append((p[0], p[1]))
-    except OSError:
+    except (OSError, NotRegular):
         pass
     by_real = {os.path.realpath(p): (k, p) for k, p in rows}
     kinds = {real: k for real, _, k in entries}
@@ -159,12 +165,35 @@ def plain(s):
     return not any(ord(c) < 32 or ord(c) == 127 for c in s)
 
 
+def open_lock(path):
+    """the lock file, opened so that nothing another party pre-created can hang or mislead us: O_NONBLOCK (a FIFO with no reader
+    is an error, not a wait), O_NOFOLLOW, then fstat on the descriptor: a regular file, ours, with ONE link. Anything else raises
+    NotRegular (or OSError from the open itself). O_NONBLOCK is cleared again before the descriptor is returned."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise NotRegular("not a regular file")
+        if st.st_uid != os.getuid():
+            raise NotRegular("owned by someone else")
+        if st.st_nlink != 1:
+            raise NotRegular("a hard link (more than one name)")
+        fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def locked_edit(mutate):
     """one change, from the live file read inside the lock; temp file in the same directory, then rename."""
     d = os.path.dirname(os.path.abspath(LIST))
     try:
         os.makedirs(d, exist_ok=True)
-        lockfd = os.open(LIST + ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        lockfd = open_lock(LIST + ".lock")
+    except NotRegular as e:
+        print(f"unpushed-local-only: the lock file is {e}: refused", file=sys.stderr)
+        return 1
     except OSError as e:
         print(f"unpushed-local-only: cannot open the lock: {e}", file=sys.stderr)
         return 1
@@ -223,13 +252,23 @@ def locked_edit(mutate):
         os.close(lockfd)
 
 
+def valid_records(old):
+    """→ [(raw line bytes, realpath)] for the existing records that are VALID by themselves (check_line, the same shape and
+    validation the reader applies, without its duplicate rule). A refused record (malformed, bad date, a NUL in its path...)
+    is never resolved, never counted as listed and never touched by an edit; blank lines and comments are not records."""
+    out = []
+    for raw in old.split(b"\n"):
+        line = raw.decode("utf-8", "surrogateescape")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        real, _reason, why = check_line(line.split("\t"), set())
+        if not why:
+            out.append((raw, real))
+    return out
+
+
 def listed_reals(old):
-    seen = set()
-    for line in old.decode("utf-8", "surrogateescape").split("\n"):
-        if line.strip() and not line.lstrip().startswith("#"):
-            p = line.split("\t")
-            seen.add(os.path.realpath(p[0]) if p[0].startswith("/") else p[0])
-    return seen
+    return {real for _raw, real in valid_records(old)}
 
 
 def cmd_add(path, reason, who, kind=""):
@@ -259,13 +298,15 @@ def cmd_add(path, reason, who, kind=""):
 
 def cmd_remove(path):
     def mutate(old):
-        target = os.path.realpath(path) if path.startswith("/") else path   # resolved under the lock, with the list
+        try:
+            target = os.path.realpath(path) if path.startswith("/") else path   # resolved under the lock, with the list
+        except (ValueError, OSError):
+            print(f"unpushed-local-only: {path} cannot be resolved", file=sys.stderr)
+            return None, 4
+        drop = {raw for raw, real in valid_records(old) if real == target}   # only VALID records can be removed
         out, hit = [], False
         for line in old.split(b"\n"):
-            txt = line.decode("utf-8", "surrogateescape")
-            first = txt.split("\t")[0]
-            if txt.strip() and not txt.lstrip().startswith("#") and first.startswith("/") \
-                    and os.path.realpath(first) == target:
+            if line in drop:
                 hit = True
                 continue
             out.append(line)
