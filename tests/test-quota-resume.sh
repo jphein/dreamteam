@@ -690,7 +690,7 @@ mk fx-hk 'Quota resets in 5m.' '❯ '; echo claude-haiku-5-5 > "$T/fx-hk.model"
 lbm 3 "opus:3:$RST" "haiku:0:$RST" "sonnet:3:$RST"
 fresh_state; TZ=UTC live fx-hk; seed; TZ=UTC live fx-hk
 t "PER MODEL: the default live_seats 3 but haiku 0, a haiku pane: held, the line says 'no seat for haiku until <reset>'" bash -c 'grep -q "fx-hk (no seat for haiku until Fri 03:04)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
-t "…and the log says the same, no key" grep -q 'hold fx-hk: no seat for haiku until Fri 03:04; no key sent' "$S"/quota_resume.familiar.log
+t "…and the log says the same, no key" grep -q 'hold fx-hk: no seat for haiku until Fri 03:04; no key sent' "$S"/quota_resume.*.log
 # a reset two minutes ahead (UTC); near midnight that is tomorrow, and then the weekday is right: the expected text is
 # worked out here from the same instant, so the case is exact either way (xreview PR 381 r1: it accepted both forms)
 read -r NEAR NEARW < <(python3 -I -c 'import datetime as d; n = d.datetime.now(d.timezone.utc); r = n + d.timedelta(minutes=2)
