@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 U="$ROOT/systemd/dreamteam-unpushed-bundle.service"
 case "${TMPDIR:-/tmp}" in /tmp|/tmp/*|/var/tmp|/var/tmp/*) echo "TMPDIR must not be /tmp or /var/tmp" >&2; exit 22 ;; esac
 W=$(mktemp -d "${TMPDIR:?set TMPDIR}/probe-bundle-unit.XXXXXX") || exit 1
-trap 'rm -rf -- "$W"' EXIT
+trap 'rm -rf -- "${W:?}"' EXIT
 fail=0; bad() { echo "FAIL: $1"; fail=1; }
 mkdir -p "$W/Projects" "$W/bundles" "$W/state" "$W/cfg"
 git init -q -b main "$W/Projects/r"; git -C "$W/Projects/r" -c user.name=t -c user.email=t@x.invalid commit -q --allow-empty -m a

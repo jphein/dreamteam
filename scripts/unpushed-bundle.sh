@@ -25,7 +25,8 @@
 # at the next run and nowhere else; no other file name in $DEST is ever matched or removed.
 # Dir:   ${DREAMTEAM_BUNDLE_DIR:-~/backups/git-bundles}.   Log: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/unpushed-bundle.log
 #        (one line per repo: `<UTC time> <repo> ok|held (size)|failed|skipped <bytes or reason>`).
-#        The log and the lock are opened without following a symlink and must be plain files of ours, or the run stops (1).
+#        The log and the lock must be plain files of ours, or the run stops (1): a symlink is refused BEFORE the open, and
+#        after it the descriptor's inode must equal the name's (a swap in between is detected, not prevented).
 # Roots: $DREAMTEAM_UNPUSHED_ROOTS, as the CHECK. Clock: $DREAMTEAM_NOW (epoch). Idle I/O. flock: a second run exits 75.
 # Test seam: DREAMTEAM_BUNDLE_RECORDS=<file> reads the record stream from that file instead of the reader.
 # Writes only the bundle dir and the state dir; nothing in a repository (git bundle reads it).
@@ -85,7 +86,6 @@ find "${TMPD:?}" -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null   # a kille
 
 fails=0
 IFS=: read -r -a RROOTS <<< "${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
-rx() { printf '%s' "$1" | sed 's/[][\.*^$+?(){}|/]/\\&/g'; }
 # check_record <path> <reason> <kind> <stem>: the decoded record, judged again here. Sets rwhy.
 check_record() {
   local p=$1 reason=$2 kind=$3 stem=$4 base rp r rr under=0 h
@@ -107,15 +107,24 @@ check_record() {
   case "$kind" in no-remote|ahead) ;; *) rwhy="kind"; return 1 ;; esac
   return 0
 }
+# bundles_of <stem>: BLIST = this stem's bundle files (exactly <stem>-<8 digits>.bundle), ascending by name. A glob over the
+# directory: no pipeline, so no exit status to misread. The stem was validated (no glob character in it).
+bundles_of() {
+  local f; BLIST=()
+  shopt -s nullglob
+  for f in "$DEST/$1"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].bundle; do BLIST+=("$f"); done
+  shopt -u nullglob
+}
 # ensure_owner <stem> <repo>: the stem's owner record names this repo; written exclusively the first time.
 ensure_owner() {
   local stem=$1 repo=$2 own="$DEST/$1.path" t
   [ ! -L "$own" ] || return 1
   if [ ! -e "$own" ]; then
     # bundles of this stem with no record are nobody's we can name: not adopted
-    ls -1 -- "$DEST" | grep -qx -E "$(rx "$stem")-[0-9]{8}\.bundle" && return 1
+    # (a bash glob, no pipeline: `ls | grep -q` under pipefail answered 141 on a big listing and adopted them)
+    bundles_of "$stem"; [ "${#BLIST[@]}" = 0 ] || return 1
     t=$(mktemp "$TMPD/owner.XXXXXX") || return 1
-    printf '%s\n' "$repo" > "$t" && ln -- "$t" "$own" 2>/dev/null
+    printf '%s\n' "$repo" > "$t" && ln -T -- "$t" "$own" 2>/dev/null
     rm -f -- "${t:?}"
   fi
   [ -f "$own" ] && [ ! -L "$own" ] && [ "$(cat -- "$own" 2>/dev/null)" = "$repo" ]
@@ -160,11 +169,15 @@ while IFS= read -r -d '' repo && IFS= read -r -d '' reason && IFS= read -r -d ''
   fi
   tmp=""
   logline "$name" "ok $size"
-  # keep the two newest of this stem: exactly <stem>-<8 digits>.bundle, nothing else
-  n=0
-  while IFS= read -r f; do
-    n=$((n+1)); [ "$n" -gt 2 ] && rm -f -- "${DEST:?}/${f:?}"
-  done < <(ls -1 -- "$DEST" | grep -x -E "$(rx "$stem")-[0-9]{8}\.bundle" | sort -r)
+  # keep the two newest of this stem by the date in the name (exactly <stem>-<8 digits>.bundle, nothing else), and ALWAYS the
+  # one made in this run, whatever its date (a clock behind a newer-dated older bundle must not delete what was just made)
+  cur="$stem-$stamp.bundle"; kept=1; bundles_of "$stem"; i=${#BLIST[@]}
+  while [ "$i" -gt 0 ]; do
+    i=$((i-1)); f=${BLIST[$i]##*/}
+    [ "$f" = "$cur" ] && continue
+    if [ "$kept" -lt 2 ]; then kept=$((kept+1)); continue; fi
+    rm -f -- "${DEST:?}/${f:?}"
+  done
 done < "$recs"
 
 if mv -T -f -- "${held:?}" "${STATE:?}/unpushed-bundle.held" 2>/dev/null; then held=""

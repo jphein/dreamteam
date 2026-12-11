@@ -321,7 +321,7 @@ printf '%s\n' "/somewhere/else/lo1" > "$BD/$(st "$P/lo1").path"; run
 case "$(line)" in *"bundle owner differs: lo1"*) ok ;; *) bad "an owner record naming another path is not flagged: $(line)" ;; esac
 printf '%s\n' "$(realpath "$P/lo1")" > "$BD/$(st "$P/lo1").path"; run
 case "$(line)" in *"owner differs"*) bad "the rightful owner record was flagged: $(line)" ;; *) ok ;; esac
-rm -f "${BD:?}/$(st "$P/lo1").path"
+slo=$(st "$P/lo1"); rm -f "${BD:?}/${slo:?}.path"
 : > "$LO"; run
 has no-remote "$P/lo1" && ok || bad "removed from the list, the repo is not a finding again"
 # refused lines: a warn, never silent, and the repo stays a finding

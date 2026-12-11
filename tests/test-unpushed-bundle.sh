@@ -153,7 +153,7 @@ rm -rf "${BD:?}"; mk "$P/lg"; printf '%s\tlg\t2026-12-10\tjp\n' "$(realpath "$P/
 rm -f "${LOG:?}"; ln -s "$T/nowhere.file" "$LOG"; bundle; rc=$?
 [ "$rc" != 0 ] && [ ! -e "$T/nowhere.file" ] && ok || bad "a dangling log symlink created its target (rc $rc)"
 rm -f "${LOG:?}"; mkdir "$LOG"; bundle; rc=$?; [ "$rc" != 0 ] && ok || bad "a directory as the log was accepted"
-rmdir "$LOG"; bundle; [ -s "$LOG" ] && ok || bad "no log written on a clean path"
+rmdir "${LOG:?}"; bundle; [ -s "$LOG" ] && ok || bad "no log written on a clean path"
 rm -f "${T:?}/state/dreamteam/unpushed-bundle.lock"; ln -s "$T/victim.file" "$T/state/dreamteam/unpushed-bundle.lock"; bundle; rc=$?
 [ "$rc" != 0 ] && ok || bad "a symlinked lock file was accepted"; rm -f "${T:?}/state/dreamteam/unpushed-bundle.lock"
 # (4)(5) a rename that fails; a verify that fails; nothing unverified ever has a final name
@@ -201,7 +201,8 @@ rm -f "${T:?}/bin/git"
 # a control character in a PARENT directory (the directory's own name is clean): the reader refuses it, the entry is never emitted
 mkdir "$P/par"$'\t'"dir"; mk "$P/par"$'\t'"dir/child"; ln -s "$P/par"$'\t'"dir/child" "$P/parlink"
 printf '%s\tp\t2026-12-10\tjp\n' "$P/parlink" > "$LO"
-out=$(env_ python3 -I "$PYLIB" entries 2>/dev/null | tr -d '\0' | wc -c); [ "$out" = 0 ] && ok || bad "the reader emitted a record whose resolved path has a tab in a parent directory"
+env_ python3 -I "$PYLIB" entries > "$T/ent.out" 2> "$T/ent.err"; rc=$?   # the reader's own status and stderr, not only its stdout byte count (a crash would also print nothing)
+[ "$rc" = 0 ] && [ ! -s "$T/ent.out" ] && grep -q "refused" "$T/ent.err" && ok || bad "the reader did not refuse a tab in a parent directory cleanly (rc $rc, stdout $(wc -c < "$T/ent.out") bytes, stderr: $(head -c 200 "$T/ent.err"))"
 # --- review round 2 (xreview 375 r2)
 TD=.unpushed-bundle-tmp
 stem32() { printf '%s' "$(basename "$1")-$(printf %s "$1" | sha256sum | cut -c1-32)"; }
@@ -282,7 +283,56 @@ rm -rf "${BD:?}"; mkdir "$BD"; rm -rf "${T:?}/state/dreamteam/unpushed-bundle.he
 bundle; rc=$?
 [ "$rc" != 0 ] && grep -q "held list failed" "$LOG" && ok || bad "a held-list publish that failed did not fail the run (rc $rc): $(tail -2 "$LOG")"
 [ -f "$(bf "$P/v1" "$(day)")" ] && ok || bad "the bundle itself was not made while the held list failed"
-rmdir "$T/state/dreamteam/unpushed-bundle.held"; bundle; [ "$?" = 0 ] && ok || bad "the run did not recover once the held path was free"
+rmdir "${T:?}/state/dreamteam/unpushed-bundle.held"; bundle; [ "$?" = 0 ] && ok || bad "the run did not recover once the held path was free"
+# --- review round 3 (oracle on 8f849c5)
+# (1) the ownership decision with a listing larger than the pipe buffer: `ls | grep -q` under pipefail died on SIGPIPE (141) and adopted
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/aaa"; printf '%s\ta\t2026-12-10\tjp\n' "$(realpath "$P/aaa")" > "$LO"
+SA=$(st "$P/aaa"); : > "$BD/$SA-20200101.bundle"
+fill=$(printf 'z%.0s' $(seq 1 150))
+( cd "$BD" && for i in $(seq 1 1500); do printf 'zfill%05d-%s.dat\0' "$i" "$fill"; done | xargs -0 touch -- )
+[ "$(ls -1 "$BD" | wc -c)" -gt 131072 ] && ok || bad "positive control: the listing is not larger than the pipe buffer"
+bundle; rc=$?
+[ "$rc" != 0 ] && grep -q "aaa failed owner" "$LOG" && [ ! -e "$BD/$SA.path" ] && [ ! -e "$(bf "$P/aaa" "$(day)")" ] && ok || bad "a big listing made the ownership check adopt bundles with no record (rc $rc): $(tail -2 "$LOG")"
+# (3) a clock behind a newer-dated older bundle: the bundle made in this run is never the one pruned
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ccc"; printf '%s\tc\t2026-12-10\tjp\n' "$(realpath "$P/ccc")" > "$LO"
+SC=$(st "$P/ccc"); bundle
+cur=$(basename "$(bf "$P/ccc" "$(day)")"); rm -f "${BD:?}/${cur:?}"
+for d in 20990101 20980101; do : > "$BD/$SC-$d.bundle"; done
+bundle; rc=$?
+[ "$rc" = 0 ] && [ -e "$(bf "$P/ccc" "$(day)")" ] && ok || bad "the bundle made in this run was pruned or the run failed (rc $rc): $(ls "$BD")"
+[ -e "$BD/$SC-20990101.bundle" ] && [ ! -e "$BD/$SC-20980101.bundle" ] && ok || bad "the two newest by name date are not this run's and the newest other: $(ls "$BD")"
+# (6) a file whose NAME holds a newline and then a valid bundle name takes no keep slot, and is left alone
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ddd"; printf '%s\td\t2026-12-10\tjp\n' "$(realpath "$P/ddd")" > "$LO"
+SD=$(st "$P/ddd"); bundle; cur=$(basename "$(bf "$P/ddd" "$(day)")"); rm -f "${BD:?}/${cur:?}"
+for d in 20200101 20200102; do : > "$BD/$SD-$d.bundle"; done
+FAKE="junk"$'\n'"$SD-99999999.bundle"; : > "$BD/$FAKE"
+bundle; rc=$?
+[ -e "$BD/$SD-20200102.bundle" ] && [ ! -e "$BD/$SD-20200101.bundle" ] && [ -e "$BD/$FAKE" ] && ok || bad "a newline in a file name faked a bundle or was deleted: $(ls -A "$BD" | od -c | head -3)"
+# the same name in the ownership decision: only the fake, no real bundle and no record: the stem is NOT owned by it, so the run owns it
+rm -rf "${BD:?}"; mkdir "$BD"; : > "$BD/$FAKE"; bundle; rc=$?
+[ "$rc" = 0 ] && [ -f "$BD/$SD.path" ] && ok || bad "a newline-named file counted as bundles of the stem (rc $rc): $(tail -2 "$LOG")"
+# (5) a directory appearing at the owner record's name must not receive a stray link (ln -T)
+rm -rf "${BD:?}"; mkdir "$BD"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do last=$a; done' 'mkdir -p -- "$last"' 'exec /usr/bin/ln "$@"' > "$T/bin/ln"; chmod +x "$T/bin/ln"
+PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ -d "$BD/$SD.path" ] && [ -z "$(ls -A "$BD/$SD.path")" ] && ok || bad "a link was put inside a directory that appeared at the owner record: $(ls -A "$BD/$SD.path" 2>&1)"
+[ "$rc" != 0 ] && grep -q "ddd failed owner" "$LOG" && ok || bad "a directory at the owner record did not fail the run (rc $rc)"
+rm -f "${T:?}/bin/ln"
+# (F4) the list editor never writes through a predictable temp name: a symlink planted there is left alone, and a failed edit leaves no temp
+printf '%s\n' 'import importlib.util, os, sys' 'os.getpid = lambda: 4242' \
+  'if os.environ.get("DRV_FAIL_REPLACE"):' '    def _boom(*a, **k): raise OSError("boom")' '    os.replace = _boom' \
+  's = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
+  'sys.exit(m.main(["x"] + sys.argv[2:]))' > "$T/drv.py"
+rm -f "${LO:?}"; mkdir -p "$T/cfg"; printf 'precious\n' > "$T/plant.target"; ln -s "$T/plant.target" "$T/cfg/.unpushed-local-only.4242.tmp"
+env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ddd" "by decision" jp >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/plant.target")" = precious ] && grep -q "ddd" "$LO" && ok || bad "the editor wrote through a planted symlink at its old temp name (rc $rc): $(cat "$T/plant.target")"
+rm -f "${LO:?}"; DRV_FAIL_REPLACE=1 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ddd" "by decision" jp >/dev/null 2>&1; rc=$?
+[ "$rc" != 0 ] && [ -z "$(find "$T/cfg" -name '.unpushed-local-only.*' ! -name '.unpushed-local-only.4242.tmp' ! -name '*.lock')" ] && ok || bad "a failed edit left its temp file (rc $rc): $(ls -A "$T/cfg")"
+# Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written ${VAR:?}
+RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
+printf '%s\n' 'rm -f -- "$bad"' > "$T/rg.pos"; python3 -I "$RG" "$T/rg.pos" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "positive control: the rm guard check cannot see an unguarded rm"
+printf '%s\n' 'rm -f -- "${good:?}/${x:?}"; mkdir "$y"' 'mv -T -f -- "${a:?}" "${b:?}"' 'rm -f "${G:?}/$(date)"' > "$T/rg.neg"; python3 -I "$RG" "$T/rg.neg" >/dev/null 2>&1; [ "$?" = 0 ] && ok || bad "negative control: the rm guard check flagged guarded lines"
+out=$(python3 -I "$RG" "$SR/scripts/unpushed-bundle.sh" "$SR/scripts/unpushed-commits-check.sh" "$ROOT/tests/test-unpushed-bundle.sh" "$ROOT/tests/test-unpushed-commits.sh" "$ROOT/tests/perturb-unpushed-allowlist.sh" "$ROOT/tests/probe-unpushed-bundle-unit.sh" 2>&1); rc=$?
+[ "$rc" = 0 ] && ok || bad "an unguarded deleting line: $out"
 # --- units
 if command -v systemd-analyze >/dev/null 2>&1; then
   d="$T/units"; mkdir "$d"; cp "$ROOT/systemd/dreamteam-unpushed-bundle.service" "$ROOT/systemd/dreamteam-unpushed-bundle.timer" "$d/"

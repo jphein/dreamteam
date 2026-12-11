@@ -30,6 +30,7 @@ import hashlib
 import re
 import subprocess
 import sys
+import tempfile
 
 LIST = os.environ.get("DREAMTEAM_UNPUSHED_LOCAL_ONLY") or os.path.join(
     os.path.expanduser("~"), ".config", "dreamteam", "unpushed-local-only.tsv")
@@ -221,12 +222,21 @@ def locked_edit(mutate):
         new, rc = mutate(old)
         if new is None:
             return rc
-        tmp = os.path.join(d, f".unpushed-local-only.{os.getpid()}.tmp")
-        with open(tmp, "wb") as f:
-            f.write(new)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, LIST)
+        # a fresh, exclusively created temp file (never a predictable name: that one could be a planted symlink),
+        # removed again if anything fails before the rename
+        fd, tmp = tempfile.mkstemp(prefix=".unpushed-local-only.", suffix=".tmp", dir=d)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(new)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, LIST)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         return rc
     finally:
         os.close(lockfd)

@@ -108,7 +108,8 @@ pre=()
 command -v ionice >/dev/null 2>&1 && pre+=(ionice -c3)
 command -v nice >/dev/null 2>&1 && pre+=(nice -n 15)
 raw=$(mktemp "$STATE/.unpushed-commits.raw.XXXXXX") || { check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
-trap 'rm -f -- "$raw" "${newlist:-}" "${newtold:-}"' EXIT
+cleanup() { local x; for x in "$raw" "${newlist:-}" "${newtold:-}"; do [ -z "$x" ] || rm -f -- "${x:?}"; done; }
+trap cleanup EXIT
 "${pre[@]}" python3 -I "$ROOT/scripts/lib/unpushed_commits.py" "$now" "$min_age" "${ROOTS[@]}" > "$raw" 2>/dev/null 9>&-
 mrc=$?
 res=$(grep -c '^RESULT ' "$raw" 2>/dev/null || true)
@@ -148,17 +149,17 @@ if [ -e "$allow" ] || [ -L "$allow" ]; then
     esac
   done <<< "$ast"
   if [ -s "$sup" ]; then
-    kept=$(mktemp "$STATE/.unpushed-commits.kept.XXXXXX") || { rm -f -- "$sup"; check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
+    kept=$(mktemp "$STATE/.unpushed-commits.kept.XXXXXX") || { rm -f -- "${sup:?}"; check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
     awk -F '\t' 'NR==FNR { drop[$1 "\t" $2]=1; next } !(($1 "\t" $2) in drop)' "$sup" "$newlist" > "$kept" && cat -- "$kept" > "$newlist"
-    rm -f -- "$kept"
+    rm -f -- "${kept:?}"
   fi
-  rm -f -- "$sup"
+  rm -f -- "${sup:?}"
   if [ "$listed" -gt 0 ]; then
     extra=", $lo local-only by decision"
     [ -n "$bdate" ] && extra="$extra, bundled $bdate"
   fi
 fi
-mv -T -f -- "$newlist" "$listf" || { check_line "$NAME" fail "could not write the list" "$OWNER"; exit $?; }
+mv -T -f -- "${newlist:?}" "${listf:?}" || { check_line "$NAME" fail "could not write the list" "$OWNER"; exit $?; }
 
 if [ "$ahead" = 0 ] && [ "$noremote" = 0 ] && [ "$errors" = 0 ]; then
   status=ok
@@ -185,7 +186,7 @@ check_line "$NAME" "$status" "$fact" "$nxt"; rc=$?
 # Tell each NEW finding's owner once. `told` holds "<kind>\t<path>" for findings already told.
 # (The memory file was checked before the measurement: a plain file of ours, or absent. It is only ever replaced by
 # a rename, never opened for writing, so nothing can be written through it.)
-[ -e "$told" ] || { nt=$(mktemp "$STATE/.unpushed-commits.told.XXXXXX") && mv -T -f -- "$nt" "$told"; } \
+[ -e "$told" ] || { nt=$(mktemp "$STATE/.unpushed-commits.told.XXXXXX") && mv -T -f -- "${nt:?}" "${told:?}"; } \
   || { echo "unpushed-commits-check: told memory could not be created; nobody is told this run" >&2; exit "$rc"; }
 owners="${DREAMTEAM_REPO_OWNERS:-$HOME/.config/dreamteam/repo-owners.tsv}"
 owner_of() {   # directory name → lane (a plain lane name from the map), else the lead
@@ -229,5 +230,5 @@ for o in "${!news[@]}"; do
     echo "unpushed-commits-check: message to $o not sent (will retry next run)" >&2
   fi
 done
-mv -T -f -- "$newtold" "$told" || echo "unpushed-commits-check: told memory not recorded" >&2
+mv -T -f -- "${newtold:?}" "${told:?}" || echo "unpushed-commits-check: told memory not recorded" >&2
 exit "$rc"
