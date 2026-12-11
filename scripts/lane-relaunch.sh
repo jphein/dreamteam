@@ -54,6 +54,13 @@
 #
 # Under systemd the tmux SERVER this may have to start must not live in the unit's control group (a oneshot's group
 # is ended when it finishes): tmux is started through `systemd-run --user --scope` when that is available.
+# Session crons (Flow 7fbc9806, Sen 2026-12-10 20:10). Claude Code keeps a CronCreate job in the session's memory only,
+# so it ends with the session. A relaunch BY HAND (--only) follows a session someone ended on purpose, and on
+# 2026-12-10 money held five crons that the exit would have dropped. So --only starts a lane only when it has dumped
+# them first to <its cwd>/scratch/rearm-crons-<today>.md: a regular file of ours, not empty, at most
+# LANE_RELAUNCH_REARM_MAX_S old (default 7200 s); a lane that holds none writes "none". Its brief then ends with
+# "Re-arm your session crons from <that file> now, then CronList to confirm." The boot path (no --only) is unchanged:
+# after a reboot no dump can exist.
 # One run at a time (a lock in the registry dir; a second run exits 75). Records that are refused are named and
 # skipped. The CHECK line lane-liveness is written at the end by `lane-registry.sh check`.
 # Exit: 0 every lane is running, parked or was relaunched with its brief · 1 at least one lane could not be brought
@@ -66,6 +73,7 @@ ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 PROJECTS="${DREAMTEAM_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
 PANE_PLAIN="${DREAMTEAM_PANE_PLAIN:-$ROOT/scripts/lib/pane_plain.py}"
 READY_S="${LANE_RELAUNCH_READY_S:-90}"; PAUSE_S="${LANE_RELAUNCH_PAUSE_S:-2}"; STEP_S="${LANE_RELAUNCH_STEP_S:-1}"
+REARM_MAX_S="${LANE_RELAUNCH_REARM_MAX_S:-7200}"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 BRIEF="${LANE_RELAUNCH_BRIEF:-You were relaunched after a restart of $HOST ($(date '+%a %m-%d %H:%M')). Read your HANDOFF and your mail, then continue where you were.}"
 fail() { echo "lane-relaunch: $1" >&2; exit "${2:-1}"; }
@@ -81,6 +89,8 @@ while [ "$#" -gt 0 ]; do
 done
 [[ "$ENVF" =~ ^/[A-Za-z0-9_./-]+$ ]] || fail "the env file path is not plain" 22
 [[ "$READY_S" =~ ^[0-9]+$ ]] && [[ "$PAUSE_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$STEP_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "the wait settings must be numbers" 22
+# read only by --only (xreview r1 on PR 380: a bad value must not stop the boot path, which never uses it)
+[ -z "$ONLY" ] || [[ "$REARM_MAX_S" =~ ^[0-9]+$ ]] || fail "LANE_RELAUNCH_REARM_MAX_S must be a number of seconds" 22
 case "$BRIEF" in *$'\n'*|*$'\r'*|"") fail "the brief must be one line" 22 ;; esac
 [ -x "$REG" ] || [ -f "$REG" ] || fail "no lane-registry.sh beside this script"
 
@@ -90,6 +100,21 @@ LOCK="$DIR/.relaunch.lock"
 exec 9>> "$LOCK" || fail "the lock file could not be opened"
 flock -n 9 || fail "another relaunch run holds the lock" 75
 
+# rearm_dump <cwd>: prints the cron dump the lane wrote before it was ended and exits 0, or prints today's name and
+# exits 1. Fresh: a regular file of ours, not a link, not empty, written between now and REARM_MAX_S ago (never in
+# the future: xreview r1 on PR 380). Yesterday's name counts too, under the same age limit, so a dump written just
+# before midnight still serves a relaunch just after it.
+rearm_dump() { local f d m now; now=$(date +%s)
+  # yesterday as a CALENDAR date (r2 on 380): now - 86400 s skips one across a spring-forward night
+  local today; today=$(date -d "@$now" +%F)
+  for d in "$today" "$(date -d "$today -1 day" +%F)"; do
+    f="$1/scratch/rearm-crons-$d.md"
+    [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && [ -s "$f" ] || continue
+    m=$(stat -c %Y -- "$f" 2>/dev/null) || continue
+    [ "$m" -le "$now" ] && [ $(( now - m )) -le "$REARM_MAX_S" ] && { printf '%s' "$f"; return 0; }
+  done
+  printf '%s' "$1/scratch/rearm-crons-$today.md"; return 1; }
+BRIEF0=$BRIEF
 rc=0; n=0
 while IFS= read -r name; do
   [ -n "$name" ] || continue
@@ -111,7 +136,15 @@ while IFS= read -r name; do
     *) echo "lane $name: skipped: session ${sid%%-*} was not made in this lane's directory $cwd (a stale or foreign record)"; rc=1; continue ;;
   esac
   if ! st=$(lane_settings "$name"); then echo "lane $name: not started: its settings file $DIR/$name.settings is refused"; rc=1; continue; fi
-  if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model}${st:+, settings $st})"; continue; fi
+  BRIEF=$BRIEF0; dump=""
+  if [ -n "$ONLY" ]; then
+    if ! dump=$(rearm_dump "$cwd"); then
+      echo "lane $name: not started: no fresh cron dump at $dump (the lane writes its CronList there before it is ended; none: write none)"; rc=1; continue
+    fi
+    BRIEF="$BRIEF0 Re-arm your session crons from $dump now, then CronList to confirm."
+    case "$BRIEF" in *[[:cntrl:]]*) echo "lane $name: not started: the brief with the dump path is not one plain line"; rc=1; continue ;; esac
+  fi
+  if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model}${st:+, settings $st}${dump:+, crons from $dump})"; continue; fi
   if ! pane=$(launch "$name" "$cwd" "$sid" "$model"); then echo "lane $name: tmux could not start its session"; rc=1; continue; fi
   [[ "$pane" =~ ^%[0-9]+$ ]] || { echo "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: tmux did not name the new pane"; rc=1; continue; }
   brief "$pane"
