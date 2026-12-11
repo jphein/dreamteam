@@ -446,6 +446,42 @@ git -C "$P/ret1" bundle verify "$BD/$SR-20980101.bundle" >/dev/null 2>&1 && ok |
 rm -rf "${BD:?}" "${P:?}/bare5.git"; mkdir "$BD"; mk "$P/src5"; git clone -q --bare "$P/src5" "$P/bare5.git"; printf '%s\tb\t2026-12-10\tjp\n' "$(realpath "$P/bare5.git")" > "$LO"
 bundle; rc=$?
 [ "$rc" = 0 ] && [ -f "$(bf "$P/bare5.git" "$(day)")" ] && git -C "$P/bare5.git" bundle verify "$(bf "$P/bare5.git" "$(day)")" >/dev/null 2>&1 && ok || bad "a bare repository was not bundled (rc $rc): $(tail -2 "$LOG")"
+# --- round 2 on PR 379 (xreview round 2; Sen's recommendation A)
+bundle_t() { env_ timeout 60 bash "$B" > "$T/out" 2>&1; }   # a run under an EXTERNAL timeout: a hang is rc 124
+# (1) a FIFO, or a symlink to one (or to a regular file), named like a bundle never blocks the run and is invalid; a good older bundle survives
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ret4"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret4")" > "$LO"
+S4=$(st "$P/ret4"); bundle; cur=$(basename "$(bf "$P/ret4" "$(day)")"); cp "$BD/$cur" "$T/ret4.good"; rm -f "${BD:?}/${cur:?}"
+cp "$T/ret4.good" "$BD/$S4-20200101.bundle"; mkfifo "$BD/$S4-20990101.bundle"; mkfifo "$T/ff4.fifo"; ln -s "$T/ff4.fifo" "$BD/$S4-20980101.bundle"
+ln -s "$T/ret4.good" "$BD/$S4-20970101.bundle"
+bundle_t; rc=$?
+[ "$rc" != 124 ] && ok || bad "the weekly run hung on a FIFO named like a bundle (rc 124)"
+[ "$rc" = 0 ] && [ -e "$(bf "$P/ret4" "$(day)")" ] && [ -e "$BD/$S4-20200101.bundle" ] && ok || bad "a FIFO / symlink named like a bundle failed the run or evicted the good older bundle (rc $rc): $(ls "$BD" | tr '\n' ' ')"
+[ -p "$BD/$S4-20990101.bundle" ] && [ -L "$BD/$S4-20980101.bundle" ] && [ -L "$BD/$S4-20970101.bundle" ] && ok || bad "a FIFO or a symlink was removed or replaced"
+for badb in "$BD/$S4-20990101.bundle" "$BD/$S4-20980101.bundle" "$BD/$S4-20970101.bundle"; do
+  timeout 5 python3 -I "$PYLIB" bundle-ok "$P/ret4" "$badb"; rc=$?
+  [ "$rc" = 1 ] && ok || bad "bundle-ok on $(basename "$badb") (a FIFO or a symlink): rc $rc, want 1 (124 is a hang)"
+done
+timeout 5 python3 -I "$PYLIB" bundle-ok "$P/ret4" "$T/ret4.good" && ok || bad "negative control: a valid regular bundle was refused"
+# (3) the invalid files are BOUNDED: at most 3 stay; the oldest beyond that MOVE (never deleted) into invalid/ under collision-safe names;
+# the verified bundles and their two slots are never touched; a second run changes nothing
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ret5"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret5")" > "$LO"
+S5=$(st "$P/ret5"); bundle; cur=$(basename "$(bf "$P/ret5" "$(day)")"); cp "$BD/$cur" "$T/ret5.good"; rm -f "${BD:?}/${cur:?}"
+cp "$T/ret5.good" "$BD/$S5-20200101.bundle"
+for d in 20990101 20990102 20990103 20990104 20990105 20990106; do : > "$BD/$S5-$d.bundle"; done
+mkdir -m 700 "$BD/invalid"; : > "$BD/invalid/$S5-20990101.bundle"        # a name that is already taken in invalid/
+bundle; rc=$?
+top=$(find "$BD" -maxdepth 1 -type f -name "$S5-*.bundle" -size 0 | wc -l); moved=$(find "$BD/invalid" -type f | wc -l)
+[ "$rc" = 0 ] && [ "$top" = 3 ] && [ "$moved" = 4 ] && ok || bad "the bound of 3 invalid files did not hold (rc $rc): $top beside, $moved in invalid/: $(ls "$BD" "$BD/invalid" | tr '\n' ' ')"
+[ -e "$BD/$S5-20990106.bundle" ] && [ -e "$BD/$S5-20990105.bundle" ] && [ -e "$BD/$S5-20990104.bundle" ] && [ ! -e "$BD/$S5-20990103.bundle" ] && [ -e "$BD/invalid/$S5-20990103.bundle" ] && [ -e "$BD/invalid/$S5-20990101.bundle.1" ] && ok || bad "the wrong invalid files moved, or a name collided: $(ls "$BD" "$BD/invalid" | tr '\n' ' ')"
+cmp -s "$BD/$S5-20200101.bundle" "$T/ret5.good" && [ -e "$(bf "$P/ret5" "$(day)")" ] && ok || bad "a verified bundle was touched"
+grep -q "invalid bundle moved to invalid/" "$LOG" && ok || bad "the move was not logged: $(tail -4 "$LOG")"
+before=$(ls -R "$BD" | md5sum); bundle; after=$(ls -R "$BD" | md5sum); [ "$before" = "$after" ] && ok || bad "a second run changed the directory (not idempotent)"
+# invalid/ as a symlink (not ours to fill): nothing moves, the run still succeeds, and it says so
+rm -rf "${BD:?}" "${T:?}/elsewhere6"; mkdir "$BD" "$T/elsewhere6"; mk "$P/ret6"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret6")" > "$LO"
+S6=$(st "$P/ret6"); bundle; ln -s "$T/elsewhere6" "$BD/invalid"
+for d in 20990101 20990102 20990103 20990104 20990105; do : > "$BD/$S6-$d.bundle"; done
+bundle; rc=$?
+[ "$rc" = 0 ] && [ -z "$(ls -A "$T/elsewhere6")" ] && [ "$(find "$BD" -maxdepth 1 -type f -name "$S6-*.bundle" -size 0 | wc -l)" = 5 ] && grep -q "could not be moved to invalid/" "$LOG" && ok || bad "invalid/ as a symlink was followed, or the run failed (rc $rc): $(ls -A "$T/elsewhere6")"
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
 printf '%s\n' 'rm -f -- "$bad"' > "$T/rg.pos"; python3 -I "$RG" "$T/rg.pos" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "positive control: the rm guard check cannot see an unguarded rm"

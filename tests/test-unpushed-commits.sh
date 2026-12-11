@@ -441,6 +441,32 @@ rm -rf "${P:?}/gone7"; mv "$P/mv7" "$P/mv7.moved"; run
 case "$(line)" in *"allowlisted repository missing (moved or deleted): "*"/gone7"*) ok ;; *) bad "a deleted allowlisted repository was not named: $(line)" ;; esac
 case "$(line)" in *"allowlisted repository missing (moved or deleted): "*"/mv7"*) ok ;; *) bad "a moved allowlisted repository was not named: $(line)" ;; esac
 rm -rf "${P:?}/mv7.moved" "${P:?}/b7"; : > "$LO"; fresh7
+# --- round 2 on PR 379 (xreview round 2; Sen's recommendation A)
+GITREAL=$(command -v git)
+run_t() {   # one CHECK run under an EXTERNAL timeout: a hang is rc 124, never a stuck suite
+  env DREAMTEAM_UNPUSHED_LOCAL_ONLY="$T/cfg/lo.tsv" DREAMTEAM_BUNDLE_DIR="$T/bundles" DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
+    DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar HOME="$T" \
+    timeout 60 bash "$S" "$@" > "$T/stdout"
+}
+# (1) a FIFO, or a symlink to one, named like a bundle never blocks the CHECK; a good older bundle still counts
+mkrepo7 c7; printf '%s\tx\t2026-12-10\tjp\n' "$P/c7" > "$LO"; fresh7; mkb "$P/c7" 20261210
+mkfifo "$(bf "$P/c7" 20270101)"; mkfifo "$T/c7.fifo"; ln -s "$T/c7.fifo" "$(bf "$P/c7" 20270102)"
+run_t; rc=$?
+[ "$rc" != 124 ] && ok || bad "the CHECK hung on a FIFO named like a bundle (rc 124)"
+case "$(line)" in *", bundled 2026-12-10"*"invalid bundle newer than the last good one: c7"*|*"invalid bundle newer than the last good one: c7"*", bundled 2026-12-10"*) ok ;; *) bad "a FIFO and a symlink-to-FIFO were not named, or hid the good bundle (rc $rc): $(line)" ;; esac
+BF1=$(bf "$P/c7" 20270101); BF2=$(bf "$P/c7" 20270102); rm -f "${BF1:?}" "${BF2:?}"; run_t; rc=$?
+[ "$rc" != 124 ] && case "$(line)" in *"invalid"*) bad "negative control: a good bundle alone warned: $(line)" ;; *", bundled 2026-12-10"*) ok ;; *) bad "negative control: a good bundle is not bundled: $(line)" ;; esac
+# (2) a failed or timed-out branch listing is NOT "zero branches": it is said, never read as ok
+mkdir -p "$T/gstub"; printf '%s\n' '#!/bin/sh' 'case " $* " in *"--format=%(objectname) %(refname)"*)' '  [ "$GSTUB_MODE" = fail ] && exit 1' '  [ "$GSTUB_MODE" = hang ] && sleep 5 ;; esac' "exec \"$GITREAL\" \"\$@\"" > "$T/gstub/git"; chmod +x "$T/gstub/git"
+git -C "$P/c7" branch side8; mkb "$P/c7" 20261210
+PATH="$T/gstub:$PATH" GSTUB_MODE=none run
+case "$(line)" in *"measurement failed"*|*"stale"*) bad "control: a working listing warned: $(line)" ;; *) ok ;; esac
+PATH="$T/gstub:$PATH" GSTUB_MODE=fail run
+case "$(line)" in *"measurement failed (the branch tips could not be read"*"c7"*) ok ;; *) bad "ONLY for-each-ref failed (verify and HEAD fine) and the CHECK did not say so: $(line)" ;; esac
+PATH="$T/gstub:$PATH" GSTUB_MODE=hang DREAMTEAM_GIT_TIMEOUT=1 run
+case "$(line)" in *"measurement failed (the branch tips could not be read"*"c7"*) ok ;; *) bad "a timed-out for-each-ref was read as zero branches: $(line)" ;; esac
+rm -rf "${P:?}/c7"; : > "$LO"; fresh7
+
 
 # 6. the ALLOWLIST GUARD: the allowlist is READ, never written, so it may not be, lie inside, or be a hard link to a file this run writes; the check is
 #    made FIRST, before any line can be published, so none of the CHECK's own early failures can overwrite it either (xreview on Part 1). It is a

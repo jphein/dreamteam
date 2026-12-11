@@ -16,7 +16,7 @@
 #   A bundle larger than ${DREAMTEAM_BUNDLE_MAX_MB:-200} MB is NOT kept: `held (size)`, named in the log and its stem in
 #   $STATE/unpushed-bundle.held (rewritten every run, the CHECK reads it); a held list that cannot be published is a failure.
 #   The TWO newest VERIFIED bundles per stem are kept (a file that is empty, truncated or corrupt takes no slot, evicts nothing and
-#   is left in place and logged): only files named exactly <stem>-<8 digits>.bundle. The pin is the repository's real git directory
+#   is left in place and logged, at most 3 per repo: the oldest beyond that are MOVED into $DEST/invalid/, never deleted): only files named exactly <stem>-<8 digits>.bundle. The pin is the repository's real git directory
 #   (a bare repository has no .git child).
 #   A repo with no commit is skipped ONLY when it is genuinely unborn: `git rev-parse --git-dir` works, HEAD is a symbolic ref
 #   that resolves to nothing, and `git for-each-ref` shows no ref at all. Any other git failure (a corrupt HEAD, unreadable
@@ -121,6 +121,20 @@ check_record() {
 }
 # bundles_of <stem>: BLIST = this stem's bundle files (exactly <stem>-<8 digits>.bundle), ascending by name. A glob over the
 # directory: no pipeline, so no exit status to misread. The stem was validated (no glob character in it).
+INVALID_KEEP=3   # invalid files per stem that stay beside the bundles; the oldest beyond this move to $DEST/invalid/
+# mv_invalid <file name>: move one invalid bundle file of this stem into $DEST/invalid/ (mv, never rm): the directory is made 0700 by
+# us, must be a real directory of ours (never a symlink), the name is collision-safe (a numeric suffix), and only a bare file NAME
+# of the glob in $DEST is ever moved (the caller takes it from bundles_of). rc 1 and nothing moved if anything is not as expected.
+mv_invalid() {
+  local f=$1 d="$DEST/invalid" n=0 t
+  case "$f" in */*|"") return 1 ;; esac
+  if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then return 1; fi
+  [ -d "$d" ] || mkdir -m 700 -- "$d" 2>/dev/null || return 1
+  [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || return 1
+  t="$d/$f"
+  while [ -e "$t" ] || [ -L "$t" ]; do n=$((n+1)); t="$d/$f.$n"; [ "$n" -lt 10000 ] || return 1; done
+  mv -T -n -- "${DEST:?}/${f:?}" "${t:?}" 2>/dev/null
+}
 bundles_of() {
   local f; BLIST=()
   shopt -s nullglob
@@ -236,16 +250,23 @@ while :; do
   # one made in this run, whatever its date (a clock behind a newer-dated older bundle must not delete what was just made)
   # Only a VERIFIED bundle takes one of the two slots (complete pack payload and `git bundle verify`, the lib's bundle-ok): an
   # empty, truncated or corrupt file, future-dated or not, neither takes a slot nor evicts a good older bundle. An invalid file
-  # is never deleted here (it is not ours to judge lost) and is logged every run; the CHECK warns about it.
-  cur="$stem-$stamp.bundle"; kept=1; bundles_of "$stem"; i=${#BLIST[@]}
+  # is never DELETED here (it is not ours to judge lost) and is logged; the CHECK warns about it. Their number is bounded: at
+  # most INVALID_KEEP (3) stay beside the bundles; the OLDEST ones beyond that are MOVED (mv, never rm) into $DEST/invalid/ under a
+  # collision-safe name, where nothing reads them again (no retention run, no CHECK) and a person can look.
+  cur="$stem-$stamp.bundle"; kept=1; INV=(); bundles_of "$stem"; i=${#BLIST[@]}
   while [ "$i" -gt 0 ]; do
     i=$((i-1)); f=${BLIST[$i]##*/}
     [ "$f" = "$cur" ] && continue
     if ! python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" bundle-ok "$repo" "$DEST/$f" >/dev/null 2>&1 9>&- </dev/null; then
-      logline "$name" "invalid bundle left in place (not counted, not deleted) $f"; continue
+      INV+=("$f"); logline "$name" "invalid bundle left in place (not counted, not deleted) $f"; continue
     fi
     if [ "$kept" -lt 2 ]; then kept=$((kept+1)); continue; fi
     rm -f -- "${DEST:?}/${f:?}"
+  done
+  # INV is newest first (the walk above is newest first): the entries from index INVALID_KEEP on are the oldest
+  for ((i = INVALID_KEEP; i < ${#INV[@]}; i++)); do
+    if mv_invalid "${INV[$i]}"; then logline "$name" "invalid bundle moved to invalid/ (bound of $INVALID_KEEP exceeded) ${INV[$i]}"
+    else logline "$name" "invalid bundle could not be moved to invalid/ (left in place) ${INV[$i]}"; fi
   done
 done <&7
 exec 7<&-

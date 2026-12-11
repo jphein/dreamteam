@@ -144,5 +144,22 @@ mut "the newest bundle file counts even when it is invalid" $LIB '            if
 mut "invalid files take retention slots" $BUN '    if ! python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" bundle-ok "$repo" "$DEST/$f" >/dev/null 2>&1 9>&- </dev/null; then' '    if false; then'
 mut "invalid files are deleted by retention" $BUN 'logline "$name" "invalid bundle left in place (not counted, not deleted) $f"; continue' 'rm -f -- "${DEST:?}/${f:?}"; continue'
 mut "the pin is the .git child (bare repositories rejected)" $BUN 'gitdir=$(git -C "$repo" rev-parse --absolute-git-dir 2>/dev/null </dev/null) && [ -d "$gitdir" ] \' 'gitdir="$repo/.git"; [ -d "$gitdir" ] \'
+mut "pack validation open can block on a FIFO" $LIB 'fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(' 'fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG('
+mut "pack validation follows a symlink" $LIB 'fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(' 'fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG('
+mut "a failed branch listing is read as zero branches" $LIB 'tips = git(real, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")' 'tips = git(real, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads") or ""'
+mut "git calls have a fixed timeout (no seam)" $LIB 'timeout=GIT_TIMEOUT)' 'timeout=120)'
+mut "invalid files are unbounded (never moved)" $BUN 'for ((i = INVALID_KEEP; i < ${#INV[@]}; i++)); do' 'for ((i = 1000; i < ${#INV[@]}; i++)); do'
+mut "the NEWEST invalid files move instead of the oldest" $BUN 'for ((i = INVALID_KEEP; i < ${#INV[@]}; i++)); do' 'for ((i = 0; i < ${#INV[@]} - INVALID_KEEP; i++)); do'
+mut "invalid files are removed instead of moved" $BUN '  mv -T -n -- "${DEST:?}/${f:?}" "${t:?}" 2>/dev/null' '  rm -f -- "${DEST:?}/${f:?}"'
+mut "invalid/ collisions are not renamed" $BUN '  while [ -e "$t" ] || [ -L "$t" ]; do' '  while false; do'
+mut "invalid/ as a symlink is followed" $BUN '  if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then return 1; fi' '  :' '  [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || return 1' '  :'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

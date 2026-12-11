@@ -172,10 +172,18 @@ def read_list():
     return entries, refused, None
 
 
+try:
+    GIT_TIMEOUT = float(os.environ.get("DREAMTEAM_GIT_TIMEOUT", "120"))   # a test seam: how long one git call may take
+except ValueError:
+    GIT_TIMEOUT = 120.0
+
+
 def git(repo, *args):
+    """the stdout of a git call, or None when it FAILED or timed out: an empty string is a real, empty answer. Callers must not
+    treat None as "nothing" (an empty list of branches is not a failed listing)."""
     try:
         p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", repo] + list(args), env=ENV,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
@@ -196,7 +204,17 @@ def bundle_pack_ok(path):
     with PACK, and the pack's own trailing checksum (the hash of everything before it) matches. `git bundle verify` and `list-heads`
     read the header and the prerequisites only: a bundle cut off right after its header, or an empty file, passes none of this."""
     try:
-        with open(path, "rb") as f:
+        # Opened like every file here that another party can pre-create: O_NOFOLLOW (a symlink is not ours), O_NONBLOCK (a FIFO
+        # with no writer must not hang the open), and only a REGULAR file, checked on the descriptor, is ever read.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                return False
+        except OSError:
+            os.close(fd)
+            return False
+        with os.fdopen(fd, "rb") as f:
             first = f.readline()
             if first not in (b"# v2 git bundle\n", b"# v3 git bundle\n"):
                 return False
@@ -296,7 +314,8 @@ def cmd_status(bdir, heldf, listf):
             print(f"WARN\tinvalid bundle (truncated or corrupt, no usable backup): {name}")
         else:
             if have[0] != usable:
-                print(f"WARN\tinvalid bundle newer than the last good one: {name}")
+                newer = ", ".join(f"{stem}-{d}.bundle" for d in have if d > usable)
+                print(f"WARN\tinvalid bundle newer than the last good one: {name} ({newer})")
             head = git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}")
             heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{stem}-{usable}.bundle"))
             adv = {}
@@ -309,12 +328,16 @@ def cmd_status(bdir, heldf, listf):
                 # the tips of every local branch, not only HEAD's: a branch the bundle does not carry, or carries at another
                 # commit, leaves local-only commits unprotected (a detached HEAD is covered by the HEAD test above)
                 tips = git(real, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
-                for ln in (tips or "").split("\n"):
-                    if " " in ln:
-                        sha, ref = ln.split(" ", 1)
-                        if adv.get(ref) != sha:
-                            stale = True
-                            break
+                if tips is None:
+                    # the listing FAILED or timed out: that is not "zero branches". Protection of every local branch is unproven.
+                    print(f"WARN\tmeasurement failed (the branch tips could not be read, so protection of every local branch is unproven): {name}")
+                else:
+                    for ln in tips.split("\n"):
+                        if " " in ln:
+                            sha, ref = ln.split(" ", 1)
+                            if adv.get(ref) != sha:
+                                stale = True
+                                break
             if stale:
                 print(f"WARN\tstale bundle: {name}")
     print(f"LISTED\t{len(entries)}")
