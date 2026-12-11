@@ -185,18 +185,47 @@ is_parked() {      # is_parked <name>: the record says so (R_parked), or the par
   [ "${R_parked:-no}" = yes ] && return 0
   [ -f "$PARKED_FILE" ] && [ ! -L "$PARKED_FILE" ] && grep -qxF -- "$1" <(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*//' "$PARKED_FILE" 2>/dev/null)
 }
+# cc_pid <pid> [interactive]: that process is Claude Code, known by what /proc/<pid>/exe points at: a binary named
+# claude, or <...>/claude/versions/<N.N.N> (how the native install runs it), or node running
+# .../@anthropic-ai/claude-code/cli.js (an npm install), with the " (deleted)" the kernel adds once
+# an update replaced the file. NEVER by its comm: since 2.1.334 the comm IS the version (2.1.345 on 2026-12-11), and
+# the comm == "claude" test read 0 of 7 lanes running while all 7 ran (lane-liveness 2026-12-10 23:56 to 12-11 08:0x;
+# memory reference_claude_process_comm_is_version). An exe that cannot be read is not a Claude: nothing is guessed
+# from a name. With "interactive", a run whose command line holds -p or --print before any -- (a headless run) does not count.
+cc_pid() {
+  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" x a cli=0
+  x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1
+  x=${x% (deleted)}
+  if [[ "$x" =~ ^/.*/claude$ ]] || [[ "$x" =~ ^/.*/claude/versions/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then cli=1
+  elif [[ "$x" =~ ^/.*/node[0-9.]*$ ]]; then        # an npm install: node running the package's cli.js (xreview r1 #1)
+    [ -r "$root/$1/cmdline" ] || return 1
+    while IFS= read -r -d '' a; do [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && { cli=1; break; }; done < "$root/$1/cmdline"
+  fi
+  [ "$cli" = 1 ] || return 1
+  [ "${2:-}" = interactive ] || return 0
+  [ -r "$root/$1/cmdline" ] || return 1
+  while IFS= read -r -d '' a; do case "$a" in --) return 0 ;; -p|--print) return 1 ;; esac; done < "$root/$1/cmdline"
+  return 0
+}
+# under <root pids> [interactive]: some Claude Code process (cc_pid) is one of these pids or descends from one
+under() {
+  local p
+  for p in $(ps -e -o pid=,ppid= 2>/dev/null | PANES="$1" awk '
+      BEGIN { n = split(ENVIRON["PANES"], r, " "); for (i = 1; i <= n; i++) root[r[i]] = 1 }
+      { pid[NR] = $1; par[$1] = $2 }
+      END { for (i = 1; i <= NR; i++) { c = pid[i]
+              for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c in root) { print pid[i]; break } c = par[c] } } }'); do
+    cc_pid "$p" "${2:-}" && return 0
+  done
+  return 1
+}
 # alive <name>: the tmux session of that exact name exists and a Claude process runs under one of its panes
 alive() {
   local pids
   tm has-session -t "=$1" 2>/dev/null || return 1
   pids=$(tm list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ') || return 1
   [ -n "${pids// /}" ] || return 1
-  ps -e -o pid=,ppid=,comm= 2>/dev/null | PANES="$pids" awk '
-    BEGIN { n = split(ENVIRON["PANES"], p, " "); for (i = 1; i <= n; i++) root[p[i]] = 1 }
-    { pid[NR] = $1; par[$1] = $2; comm[$1] = $3 }
-    END { for (i = 1; i <= NR; i++) { c = pid[i]; if (comm[c] != "claude") continue
-            for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c in root) { found = 1; break } c = par[c] } }
-          exit found ? 0 : 1 }'
+  under "$pids"
 }
 # Which Claude Code process is this hook running under, and is it the kind that IS a lane? The NEAREST Claude Code
 # process above the hook in the process table decides:
@@ -240,11 +269,7 @@ pane_live() {
   local pp
   pp=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "=$1" '#{pane_pid}' 2>/dev/null) || return 1
   [[ "$pp" =~ ^[0-9]+$ ]] || return 1
-  ps -e -o pid=,ppid=,comm= 2>/dev/null | ROOT_PID="$pp" awk '
-    { pid[NR] = $1; par[$1] = $2; comm[$1] = $3 }
-    END { for (i = 1; i <= NR; i++) { c = pid[i]; if (comm[c] != "claude") continue
-            for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c == ENVIRON["ROOT_PID"]) { found = 1; break } c = par[c] } }
-          exit found ? 0 : 1 }'
+  under "$pp" interactive
 }
 listed() {         # listed <name>: the host's config names it in .laneRegistry.lanes
   local py="$ROOT/scripts/lib/config_merge.py"
