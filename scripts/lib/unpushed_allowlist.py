@@ -15,6 +15,12 @@ Only "\n" ends a record and NOTHING is trimmed from a record before it is valida
 control character anywhere in it refuses the line. The live list is opened with O_NOFOLLOW (a symlink or a non-regular file
 is refused, by the reader and by the editor) and the editor opens it only after it holds the lock; before the replace the
 name must still be the file that was read, or the edit is refused and nothing is written.
+The lock covers cooperating invocations of this helper only: an external same-user swap of the list, or a writer that does not
+take the lock, in the window between the last lstat and the replace is outside the contract (the identity check narrows that
+window and cannot close it); the replace then wins and the swapped-in content is overwritten, never merged.
+Records are judged in order by ONE function (parse_records) used by the reader, add's duplicate check and remove: the first
+valid record for a resolved path is the accepted one, a later one is refused. remove deletes only the accepted record and
+rebuilds the file by concatenation, so every other byte (an unterminated last record, refused lines, comments) is unchanged.
 A missing file is an empty list.
 
     unpushed_allowlist.py add [--kind no-remote|ahead] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
@@ -126,6 +132,39 @@ def read_live(path):
         os.close(fd)
 
 
+def split_keepends(data):
+    """the file's lines with their terminators: only b"\n" ends a line (never \r, \x0b, ...); the last line may have none.
+    b"".join(result) == data, always."""
+    parts = data.split(b"\n")
+    lines = [p + b"\n" for p in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
+def parse_records(data):
+    """THE one reading of the list, used by the reader, by add's duplicate check and by remove: → [(lineno, raw line bytes WITH
+    its terminator, rec)] where rec is None for a blank line or a comment, else (fields, realpath, reason, why). `why` is None
+    for an ACCEPTED record. Records are judged in order with one shared duplicate rule: the first valid record for a resolved
+    path is the accepted one, a later one is refused ("duplicate path"). Only "\n" ends a record and a CR is a control character
+    like any other: a record ending in one (CRLF files included) is REFUSED, never trimmed: nothing is stripped from a record
+    before it is validated."""
+    out, seen = [], set()
+    for n, raw in enumerate(split_keepends(data), 1):
+        line = raw.decode("utf-8", "surrogateescape")
+        if line.endswith("\n"):
+            line = line[:-1]
+        if not line.strip() or line.lstrip().startswith("#"):
+            out.append((n, raw, None))
+            continue
+        fields = line.split("\t")
+        real, reason, why = check_line(fields, seen)
+        if not why:
+            seen.add(real)
+        out.append((n, raw, (fields, real, reason, why)))
+    return out
+
+
 def read_list():
     """→ (entries [(realpath, reason, kind)], refusals [(lineno, why)], note) of the live file."""
     try:
@@ -134,19 +173,14 @@ def read_list():
         return [], [], f"allowlist is {e}: ignored"
     except OSError:
         return [], [], "allowlist unreadable"
-    data = raw.decode("utf-8", "surrogateescape")
-    entries, refused, seen = [], [], set()
-    # Only "\n" ends a record. A CR is a control character like any other: a record ending in one (CRLF files included) is
-    # REFUSED by check_line, never trimmed: nothing is stripped from a record before it is validated.
-    for n, line in enumerate(data.split("\n"), 1):
-        if not line.strip() or line.lstrip().startswith("#"):
+    entries, refused = [], []
+    for n, _raw, rec in parse_records(raw):
+        if rec is None:
             continue
-        fields = line.split("\t")
-        real, reason, why = check_line(fields, seen)
+        fields, real, reason, why = rec
         if why:
             refused.append((n, why))
         else:
-            seen.add(real)
             entries.append((real, reason, (fields[4] if len(fields) == 5 else "no-remote")))
     return entries, refused, None
 
@@ -301,7 +335,11 @@ def locked_edit(mutate):
                 f.write(new)
                 f.flush()
                 os.fsync(f.fileno())
-            # the name must still be the file that was read (or still absent): a swap since is a refusal, nothing replaced
+            # CONTRACT: the lock covers cooperating invocations of this helper. The name must still be the file that was read (or
+            # still absent): a swap since is a refusal, nothing replaced. That check NARROWS the window and cannot close it: a
+            # rename protocol in one directory has no compare-and-swap, so an external same-user swap, or a writer that does not
+            # take the lock, between this lstat and the os.replace below is OUT of the contract. What happens then is defined:
+            # the replace wins, the swapped-in content is overwritten (never merged into ours), and no temp file is left.
             try:
                 now = os.lstat(LIST)
                 same = ident is not None and stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == ident
@@ -323,23 +361,15 @@ def locked_edit(mutate):
         os.close(lockfd)
 
 
-def valid_records(old):
-    """→ [(raw line bytes, realpath)] for the existing records that are VALID by themselves (check_line, the same shape and
-    validation the reader applies, without its duplicate rule). A refused record (malformed, bad date, a NUL in its path...)
-    is never resolved, never counted as listed and never touched by an edit; blank lines and comments are not records."""
-    out = []
-    for raw in old.split(b"\n"):
-        line = raw.decode("utf-8", "surrogateescape")
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        real, _reason, why = check_line(line.split("\t"), set())
-        if not why:
-            out.append((raw, real))
-    return out
+def accepted_records(old):
+    """→ [(index in parse_records(old), realpath)] of the ACCEPTED records, by the reader's own ordered rule (parse_records).
+    A refused record (malformed, bad date, a NUL in its path, a later duplicate...) is never resolved, never counted as listed
+    and never touched by an edit."""
+    return [(i, rec[1]) for i, (_n, _raw, rec) in enumerate(parse_records(old)) if rec is not None and rec[3] is None]
 
 
 def listed_reals(old):
-    return {real for _raw, real in valid_records(old)}
+    return {real for _i, real in accepted_records(old)}
 
 
 def cmd_add(path, reason, who, kind=""):
@@ -374,17 +404,15 @@ def cmd_remove(path):
         except (ValueError, OSError):
             print(f"unpushed-local-only: {path} cannot be resolved", file=sys.stderr)
             return None, 4
-        drop = {raw for raw, real in valid_records(old) if real == target}   # only VALID records can be removed
-        out, hit = [], False
-        for line in old.split(b"\n"):
-            if line in drop:
-                hit = True
-                continue
-            out.append(line)
-        if not hit:
+        # only the ACCEPTED record for this path can be removed (the first valid one, the reader's rule): a refused record,
+        # a later duplicate included, is left byte for byte. The file is rebuilt by concatenating the kept lines WITH their
+        # own terminators, so every other byte stays exactly where it was (an unterminated last record included).
+        recs = parse_records(old)
+        hit = next((i for i, real in accepted_records(old) if real == target), None)
+        if hit is None:
             print(f"unpushed-local-only: {path} is not listed", file=sys.stderr)
             return None, 1
-        return b"\n".join(out), 0
+        return b"".join(raw for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0
     return locked_edit(mutate)
 
 
