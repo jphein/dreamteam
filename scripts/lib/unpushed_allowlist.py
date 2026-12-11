@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""dreamteam — the local-only allowlist of CHECK unpushed-commits (issue 372, part 1 of 2), read by the CHECK, edited one
-line at a time by scripts/unpushed-local-only.sh. (Part 2 adds the weekly bundle timer that reads the same list.)
+"""dreamteam — the local-only allowlist of CHECK unpushed-commits (issue 372), read by the CHECK and the weekly
+bundle timer, edited one line at a time by scripts/unpushed-local-only.sh.
 
 The list: ${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-~/.config/dreamteam/unpushed-local-only.tsv}
     <absolute path> TAB <reason> TAB <YYYY-MM-DD decided> TAB <who> [TAB <kind>]   (# comment lines and blank lines are ignored)
 kind: `no-remote` (default when absent) excuses only the no-remote finding; `ahead` excuses only the ahead finding of a repo
 that HAS a remote (a third-party fork with no push right). A listed no-remote repo that gains a remote and an unpushed
-commit is still an ahead finding. Any other kind is refused.
+commit is still an ahead finding. Any other kind is refused. Every listed repo is bundled, whatever its kind.
 A path must be absolute and, after realpath, lie under one of the roots ($DREAMTEAM_UNPUSHED_ROOTS, default
 ~/Projects:~/srv). A line with no reason, a date that is not a real date, a path outside the roots, or a path the list
 already names is REFUSED: it is never used, and the CHECK line says `allowlist line N refused: <why>`.
@@ -16,14 +16,19 @@ A missing file is an empty list.
                                                         4 refused · 22 usage · 75 lock held)
     unpushed_allowlist.py list                          print the file
     unpushed_allowlist.py remove <path>                 drop the path's line; every other byte stays (exit 1 not listed)
-    unpushed_allowlist.py status <list-file>            what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
-                                                        list excuses), LISTED n, LOCALONLY n, WARN <text> (a refused line)
-Read-only except add/remove, which write only the list's own directory (a fresh exclusive temp file + rename, lock file beside it).
+    unpushed_allowlist.py entries                       valid entries as NUL-terminated `<realpath> <reason> <kind> <stem>` (no byte of a path is a delimiter); refusals on stderr
+    unpushed_allowlist.py status <bundle-dir> <held-file> <list-file>
+                                                        what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
+                                                        list excuses), LISTED n, LOCALONLY n,
+                                                        BUNDLED <YYYY-MM-DD>, WARN <text>
+Read-only except add/remove, which write only the list's own directory (temp file + rename, lock file beside it).
 """
 import datetime
 import fcntl
 import os
+import hashlib
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -31,9 +36,19 @@ LIST = os.environ.get("DREAMTEAM_UNPUSHED_LOCAL_ONLY") or os.path.join(
     os.path.expanduser("~"), ".config", "dreamteam", "unpushed-local-only.tsv")
 ROOTS = [r for r in (os.environ.get("DREAMTEAM_UNPUSHED_ROOTS") or
                      os.path.expanduser("~/Projects") + ":" + os.path.expanduser("~/srv")).split(":") if r]
+ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+    ENV.pop(_k, None)
 KINDS = ("no-remote", "ahead")
 NAME_RE = re.compile(r"^[A-Za-z0-9_+][A-Za-z0-9._+-]*\Z")   # \Z, not $: a trailing newline is not a name
+STEM_DIGITS = 32
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def stem_of(real):
+    """the bundle name's stem: <directory name>-<32 hex = 128 bits of sha256 of the canonical path>; stable for one repo, distinct for two"""
+    return os.path.basename(real) + "-" + hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:STEM_DIGITS]
 
 
 def roots_real():
@@ -94,12 +109,35 @@ def read_list():
     return entries, refused, None
 
 
-def cmd_status(listf):
+def git(repo, *args):
+    try:
+        p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", repo] + list(args), env=ENV,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+
+
+def bundles_of(bdir, name):
+    """the repo's bundles, newest first: only files named exactly <name>-<8 digits>.bundle"""
+    rx = re.compile("^" + re.escape(name) + r"-(\d{8})\.bundle$")
+    try:
+        found = sorted((m.group(1) for m in map(rx.match, os.listdir(bdir)) if m), reverse=True)
+    except OSError:
+        found = []
+    return found
+
+
+def cmd_status(bdir, heldf, listf):
     entries, refused, note = read_list()
     for n, why in refused:
         print(f"WARN\tallowlist line {n} refused: {why}")
     if note:
         print(f"WARN\t{note}")
+    try:
+        held = set(open(heldf).read().split("\n")) if not os.path.islink(heldf) else set()
+    except OSError:
+        held = set()
     rows = []
     try:
         for line in open(listf, "rb").read().decode("utf-8", "surrogateescape").split("\n"):
@@ -113,8 +151,41 @@ def cmd_status(listf):
     sup = [(by_real[r][0], by_real[r]) for r, k in kinds.items() if r in by_real and by_real[r][0] == k]
     for k, p in sup:
         print(f"SUPPRESS\t{k}\t{p[1]}")
+    newest = ""
+    for real, _, _ in entries:
+        if not os.path.isdir(real):
+            continue
+        name = os.path.basename(real)
+        stem = stem_of(real)
+        have = bundles_of(bdir, stem)
+        own = os.path.join(bdir, stem + ".path")
+        owner = None
+        try:
+            if os.path.isfile(own) and not os.path.islink(own):
+                owner = open(own, "rb").read().decode("utf-8", "surrogateescape").rstrip("\n")
+        except OSError:
+            owner = None
+        if owner is not None and owner != real:       # the stem's recorded owner is another path: never read its bundles as ours
+            print(f"WARN\tbundle owner differs: {name}")
+            continue
+        if owner is None:                             # no readable owner record (or a symlink): its bundles are nobody's we can name
+            have = []
+        if have and have[0] > newest:                 # only a bundle whose owner record names this repo counts
+            newest = have[0]
+        if stem in held:
+            print(f"WARN\theld (size): {name}")
+        elif not have:
+            if git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}") is not None:
+                print(f"WARN\tnot bundled: {name}")
+        else:
+            head = git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+            heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{stem}-{have[0]}.bundle"))
+            if head is not None and (heads is None or head.strip() not in heads):
+                print(f"WARN\tstale bundle: {name}")
     print(f"LISTED\t{len(entries)}")
     print(f"LOCALONLY\t{len(sup)}")
+    if newest:
+        print(f"BUNDLED\t{newest[:4]}-{newest[4:6]}-{newest[6:]}")
     return 0
 
 
@@ -243,8 +314,17 @@ def main(a):
         return 0
     if verb == "remove" and len(a) == 3:
         return cmd_remove(a[2])
-    if verb == "status" and len(a) == 3:
-        return cmd_status(a[2])
+    if verb == "entries" and len(a) == 2:
+        entries, refused, note = read_list()
+        for n, why in refused:
+            print(f"allowlist line {n} refused: {why}", file=sys.stderr)
+        if note:
+            print(note, file=sys.stderr)
+        for real, reason, kind in entries:
+            sys.stdout.buffer.write(b"\0".join(x.encode("utf-8", "surrogateescape") for x in (real, reason, kind, stem_of(real))) + b"\0")
+        return 0
+    if verb == "status" and len(a) == 5:
+        return cmd_status(a[2], a[3], a[4])
     print("usage: unpushed-local-only.sh add <path> <reason> [who] | list | remove <path>", file=sys.stderr)
     return 22
 

@@ -17,7 +17,7 @@ P="$T/Projects"; V="$T/srv"; mkdir -p "$P" "$V" "$T/cfg"
 LO="$T/cfg/lo.tsv"
 env_() { DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" "$@"; }
 helper() { env_ bash "$H" "$@"; }
-status() { env_ python3 -I "$PYLIB" status "$LO"; }   # the reader's answer: WARN refusals, SUPPRESS rows, LISTED n, LOCALONLY n
+status() { env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$LO"; }   # the reader's answer: WARN refusals, SUPPRESS rows, LISTED n, LOCALONLY n (part 2: the bundle dir and held file come first)
 mk() { git init -q -b main "$1"; git -C "$1" commit -q --allow-empty -m first; }
 
 # --- the helper
@@ -53,7 +53,7 @@ for i in 1 2 3 4 5 6 7 8; do helper remove "$P/c$i" >/dev/null 2>&1 & done; wait
 
 # --- the reader: what it refuses, and the control that a good line is kept
 printf '%s\tfine\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"
-out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q '^WARN' && ok || bad "negative control: a good line was not read cleanly: $out"
+out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q 'refused' && ok || bad "negative control: a good line was not read cleanly: $out"
 # a RESOLVED path that is a delimiter or starts with a dash is refused (the unlisted look-alike is never used)
 mk "$P/victim"; mkdir "$P/victim"$'\t'"suffix"; mk "$P/victim"$'\t'"suffix"
 ln -s "$P/victim"$'\t'"suffix" "$P/tablink"
@@ -65,7 +65,7 @@ out=$(status); rc=$?
 # a control character in a PARENT directory (the directory's own name is clean): refused, cleanly (status 0, a warn on stdout)
 mkdir "$P/par"$'\t'"dir"; mk "$P/par"$'\t'"dir/child"; ln -s "$P/par"$'\t'"dir/child" "$P/parlink"
 printf '%s\tp\t2026-12-10\tjp\n' "$P/parlink" > "$LO"
-env_ python3 -I "$PYLIB" status "$LO" > "$T/st.out" 2> "$T/st.err"; rc=$?   # status and stderr too: a crash would also list nothing
+env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$LO" > "$T/st.out" 2> "$T/st.err"; rc=$?   # status and stderr too: a crash would also list nothing
 [ "$rc" = 0 ] && grep -qx $'LISTED\t0' "$T/st.out" && grep -q "refused" "$T/st.out" && [ ! -s "$T/st.err" ] && ok || bad "a tab in a parent directory was not refused cleanly (rc $rc): $(cat "$T/st.out" "$T/st.err")"
 # a NUL (or any control character) in ANY field is refused
 mk "$P/nul"; mk "$P/ok1"; EVIL=$(realpath "$P/nul")
