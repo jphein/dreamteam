@@ -740,6 +740,13 @@ scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--mode
 ```
 
 - It prints the new pane's id; what happened goes to stderr. It refuses a name whose tmux session already exists.
+- **Both entries before the brief** (Sen 2026-12-10 21:55, the ha lane started at 21:19 without one): a lane needs its
+  `lane-registry` record (lane-launch.sh writes it) AND a raven wake entry on its host, `wake: {<agent>: <tmux
+  session>}` in `~/.config/raven/config.yaml`. Without the wake entry, mail to the lane sits unseen in its mailbox,
+  and its replies to a peer's socket are refused (`not-a-wake-target`; the sender's tool shows a timeout). The bridge
+  reads the file only at start: back it up, edit it, check `raven wake --dry-run <agent>` names the new pane,
+  restart the bridge with a 2-minute announce to `team:fleet`, then prove it with one raven that lands on the
+  lane's screen. Only then send the brief.
 - The record (`scripts/lane-registry.sh list`) is what `scripts/lane-relaunch.sh` brings back at boot. A lane you
   retire: `lane-registry.sh forget <name>`. A lane you pause: `record <name> --parked yes`, or the parked-lanes file.
 - **Relaunching one lane by hand** (`scripts/lane-relaunch.sh --only <name>`, e.g. to drop a lost `--settings` file;
