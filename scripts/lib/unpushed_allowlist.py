@@ -39,12 +39,14 @@ ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="
 for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
     ENV.pop(_k, None)
 KINDS = ("no-remote", "ahead")
+NAME_RE = re.compile(r"^[A-Za-z0-9_+][A-Za-z0-9._+-]*\Z")   # \Z, not $: a trailing newline is not a name
+STEM_DIGITS = 32
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def stem_of(real):
-    """the bundle name's stem: <directory name>-<8 hex of sha256 of the canonical path>; stable for one repo, distinct for two"""
-    return os.path.basename(real) + "-" + hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:8]
+    """the bundle name's stem: <directory name>-<32 hex = 128 bits of sha256 of the canonical path>; stable for one repo, distinct for two"""
+    return os.path.basename(real) + "-" + hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:STEM_DIGITS]
 
 
 def roots_real():
@@ -53,6 +55,8 @@ def roots_real():
 
 def check_line(fields, seen):
     """→ (realpath, reason, None) for a good line, or (None, None, why)."""
+    if any(ord(c) < 32 or ord(c) == 127 for f in fields for c in f):
+        return None, None, "a field holds a control character (NUL, CR ...)"
     if len(fields) < 2 or not fields[1].strip():
         return None, None, "no reason"
     path, reason = fields[0], fields[1].strip()
@@ -69,8 +73,8 @@ def check_line(fields, seen):
     real = os.path.realpath(path)
     if any(ord(c) < 32 or ord(c) == 127 for c in real):
         return None, None, "resolved path holds a control character (tab, newline, CR ...)"
-    if os.path.basename(real).startswith("-"):
-        return None, None, "resolved directory name starts with a dash"
+    if not NAME_RE.match(os.path.basename(real)):
+        return None, None, "directory name must match [A-Za-z0-9._+-] and not start with a dot or dash"
     if not any(real.startswith(r.rstrip("/") + "/") for r in roots_real()):
         return None, None, "path is not under a root (~/Projects, ~/srv)"
     if real in seen:
@@ -154,6 +158,16 @@ def cmd_status(bdir, heldf, listf):
         have = bundles_of(bdir, stem)
         if have and have[0] > newest:
             newest = have[0]
+        own = os.path.join(bdir, stem + ".path")
+        owner = None
+        try:
+            if os.path.isfile(own) and not os.path.islink(own):
+                owner = open(own, "rb").read().decode("utf-8", "surrogateescape").rstrip("\n")
+        except OSError:
+            owner = None
+        if owner is not None and owner != real:       # the stem's recorded owner is another path: never read its bundles as ours
+            print(f"WARN\tbundle owner differs: {name}")
+            continue
         if stem in held:
             print(f"WARN\theld (size): {name}")
         elif not have:
@@ -172,7 +186,7 @@ def cmd_status(bdir, heldf, listf):
 
 
 def plain(s):
-    return "\t" not in s and "\n" not in s and "\r" not in s
+    return not any(ord(c) < 32 or ord(c) == 127 for c in s)
 
 
 def locked_edit(mutate):

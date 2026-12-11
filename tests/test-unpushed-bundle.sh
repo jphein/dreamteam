@@ -5,8 +5,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 H="${UNPUSHED_HELPER:-$ROOT/scripts/unpushed-local-only.sh}"
 B="${UNPUSHED_BUNDLE:-$ROOT/scripts/unpushed-bundle.sh}"
+PYLIB="${UNPUSHED_LIB:-$ROOT/scripts/lib/unpushed_allowlist.py}"
 T=$(mktemp -d "${TMPDIR:-/tmp}/unpushed-bundle.XXXXXX") || { echo "no temp dir"; exit 1; }
-trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "$T"' EXIT
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "${T:?}"' EXIT
 pass=0; fail=0
 ok() { pass=$((pass+1)); }
 bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
@@ -21,10 +22,10 @@ env_() { DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" DR
 helper() { env_ bash "$H" "$@"; }
 bundle() { env_ bash "$B" > "$T/out" 2>&1; }
 mk() { git init -q -b main "$1"; git -C "$1" commit -q --allow-empty -m first; }
-st() { local r; r=$(realpath "$1"); printf "%s-%s" "$(basename "$r")" "$(printf %s "$r" | sha256sum | cut -c1-8)"; }
+st() { local r; r=$(realpath "$1"); printf "%s-%s" "$(basename "$r")" "$(printf %s "$r" | sha256sum | cut -c1-32)"; }
 bf() { printf "%s/%s-%s.bundle" "$BD" "$(st "$1")" "$2"; }
 files() { ls "$BD" 2>/dev/null | grep -c "^$(st "$1")-[0-9]\{8\}\.bundle$"; }
-leftovers() { find "$1" -mindepth 1 -maxdepth 1 \( -name ".*" -o -name "*.tmp*" \); }
+leftovers() { find "$1" -mindepth 1 -maxdepth 1 \( -name ".*" ! -name .unpushed-bundle-tmp -o -name "*.tmp*" \); find "$1/.unpushed-bundle-tmp" -mindepth 1 2>/dev/null; }
 day() { date -u -d "@$NOW" +%Y%m%d; }
 
 # --- the helper
@@ -114,15 +115,16 @@ grep -q "r1 failed" "$LOG" && ok || bad "failure not logged: $(tail -3 "$LOG")"
 mk "$P/r4"; git init -q -b main "$P/empty"
 printf '%s\tx\tnot-a-date\tjp\n%s\tno commits\t2026-12-10\tjp\n' "$(realpath "$P/r4")" "$(realpath "$P/empty")" > "$LO"
 bundle; rc=$?; [ "$rc" = 0 ] && [ "$(files "$P/r4")" = 0 ] && [ "$(files "$P/empty")" = 0 ] && ok || bad "refused/empty entries: rc $rc $(cat "$T/out")"
-rm -f "$LO"; bundle; [ "$?" = 0 ] && ok || bad "a missing list was an error"
+rm -f "${LO:?}"; bundle; [ "$?" = 0 ] && ok || bad "a missing list was an error"
 
 # --- review round 1 (xreview 375 r1)
 # (7) the leftover assertion can see a hidden temp file: plant one in a scratch dir and require it to be found
-mkdir "$T/ctl"; : > "$T/ctl/.v1-12345678-20270101.tmp.AbC123"
+mkdir -p "$T/ctl/.unpushed-bundle-tmp"; : > "$T/ctl/.v1-12345678-20270101.tmp.AbC123"
 [ -n "$(leftovers "$T/ctl")" ] && ok || bad "positive control: the leftover assertion cannot see a hidden temp file"
-rm -rf "$T/ctl/.v1-12345678-20270101.tmp.AbC123"; [ -z "$(leftovers "$T/ctl")" ] && ok || bad "negative control: an empty dir has leftovers"
+: > "$T/ctl/.unpushed-bundle-tmp/v1.AbC123"; rm -f "${T:?}/ctl/.v1-12345678-20270101.tmp.AbC123"; [ -n "$(leftovers "$T/ctl")" ] && ok || bad "positive control: the leftover assertion cannot see a file in the temp dir"
+rm -f "${T:?}/ctl/.unpushed-bundle-tmp/v1.AbC123"; [ -z "$(leftovers "$T/ctl")" ] && ok || bad "negative control: an empty temp dir has leftovers"
 # (3) one directory name in two roots: separate names, never each other's bundle, across runs
-rm -rf "$BD"; mkdir "$BD"; mk "$P/same"; mk "$V/same"; git -C "$V/same" commit -q --allow-empty -m other
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/same"; mk "$V/same"; git -C "$V/same" commit -q --allow-empty -m other
 printf '%s\tp\t2026-12-10\tjp\n%s\tv\t2026-12-10\tjp\n' "$(realpath "$P/same")" "$(realpath "$V/same")" > "$LO"
 NOW=$((NOW + DAY)); DS=$(day); bundle; rc=$?
 [ "$rc" = 0 ] && [ -f "$(bf "$P/same" $DS)" ] && [ -f "$(bf "$V/same" $DS)" ] && [ "$(bf "$P/same" $DS)" != "$(bf "$V/same" $DS)" ] && ok || bad "two listed repos with one name: rc $rc, $(ls "$BD")"
@@ -134,7 +136,7 @@ cmp -s "$T/same-p.bundle" "$(bf "$P/same" $DS)" && ok || bad "replacing the list
 for k in 1 2 3; do NOW=$((NOW + DAY)); git -C "$V/same" commit -q --allow-empty -m "v$k"; bundle; done
 [ "$(files "$P/same")" = 1 ] && cmp -s "$T/same-p.bundle" "$(bf "$P/same" $DS)" && [ "$(files "$V/same")" = 2 ] && ok || bad "a later run pruned or touched the other same-named repo: $(ls "$BD")"
 # (2) a RESOLVED path that is a delimiter or starts with a dash is refused; the unlisted look-alike is not bundled
-rm -rf "$BD"; mkdir "$BD"; mk "$P/victim"; mkdir "$P/victim"$'\t'"suffix"; mk "$P/victim"$'\t'"suffix"
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/victim"; mkdir "$P/victim"$'\t'"suffix"; mk "$P/victim"$'\t'"suffix"
 ln -s "$P/victim"$'\t'"suffix" "$P/tablink"
 mkdir "$P/nl"$'\n'"dir"; mk "$P/nl"$'\n'"dir"; ln -s "$P/nl"$'\n'"dir" "$P/nllink"
 mk "$P/-dash"
@@ -143,22 +145,22 @@ bundle; rc=$?
 [ -z "$(ls "$BD" | grep "^victim")" ] && ok || bad "a symlink resolving to victim<TAB>suffix selected the unlisted victim: $(ls "$BD")"
 [ -z "$(ls "$BD")" ] && ok || bad "a refused resolved path was bundled: $(ls "$BD")"
 n=$(grep -c "allowlist.*refused" "$LOG"); [ "$n" -ge 3 ] && ok || bad "refusals not logged ($n): $(tail -5 "$LOG")"
-printf '%s\tt\t2026-12-10\tjp\n' "$P/tablink" > "$LO"; echo "$(env_ python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" entries 2>&1 >/dev/null)" | grep -q "refused" && ok || bad "entries did not refuse the tab-resolving path on stderr"
+printf '%s\tt\t2026-12-10\tjp\n' "$P/tablink" > "$LO"; echo "$(env_ python3 -I "$PYLIB" entries 2>&1 >/dev/null)" | grep -q "refused" && ok || bad "entries did not refuse the tab-resolving path on stderr"
 # (1) the log: a symlink, a directory, or a file that is not ours is never written through
-rm -rf "$BD"; mk "$P/lg"; printf '%s\tlg\t2026-12-10\tjp\n' "$(realpath "$P/lg")" > "$LO"
-: > "$T/victim.file"; rm -f "$LOG"; ln -s "$T/victim.file" "$LOG"; bundle; rc=$?
+rm -rf "${BD:?}"; mk "$P/lg"; printf '%s\tlg\t2026-12-10\tjp\n' "$(realpath "$P/lg")" > "$LO"
+: > "$T/victim.file"; rm -f "${LOG:?}"; ln -s "$T/victim.file" "$LOG"; bundle; rc=$?
 [ "$rc" != 0 ] && [ ! -s "$T/victim.file" ] && ok || bad "the log symlink was written through or the run went on (rc $rc, victim: $(cat "$T/victim.file"))"
-rm -f "$LOG"; ln -s "$T/nowhere.file" "$LOG"; bundle; rc=$?
+rm -f "${LOG:?}"; ln -s "$T/nowhere.file" "$LOG"; bundle; rc=$?
 [ "$rc" != 0 ] && [ ! -e "$T/nowhere.file" ] && ok || bad "a dangling log symlink created its target (rc $rc)"
-rm -f "$LOG"; mkdir "$LOG"; bundle; rc=$?; [ "$rc" != 0 ] && ok || bad "a directory as the log was accepted"
+rm -f "${LOG:?}"; mkdir "$LOG"; bundle; rc=$?; [ "$rc" != 0 ] && ok || bad "a directory as the log was accepted"
 rmdir "$LOG"; bundle; [ -s "$LOG" ] && ok || bad "no log written on a clean path"
-rm -f "$T/state/dreamteam/unpushed-bundle.lock"; ln -s "$T/victim.file" "$T/state/dreamteam/unpushed-bundle.lock"; bundle; rc=$?
-[ "$rc" != 0 ] && ok || bad "a symlinked lock file was accepted"; rm -f "$T/state/dreamteam/unpushed-bundle.lock"
+rm -f "${T:?}/state/dreamteam/unpushed-bundle.lock"; ln -s "$T/victim.file" "$T/state/dreamteam/unpushed-bundle.lock"; bundle; rc=$?
+[ "$rc" != 0 ] && ok || bad "a symlinked lock file was accepted"; rm -f "${T:?}/state/dreamteam/unpushed-bundle.lock"
 # (4)(5) a rename that fails; a verify that fails; nothing unverified ever has a final name
-rm -rf "$BD"; mkdir "$BD"; mk "$P/m1"; printf '%s\tm\t2026-12-10\tjp\n' "$(realpath "$P/m1")" > "$LO"
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/m1"; printf '%s\tm\t2026-12-10\tjp\n' "$(realpath "$P/m1")" > "$LO"
 NOW=$((NOW + DAY)); DM=$(day); bundle; cp "$(bf "$P/m1" $DM)" "$T/m1.before"
 git -C "$P/m1" commit -q --allow-empty -m newer
-rm -f "$T/bin/git"   # no leftover verify-failing stub: the rename must be the only failure here
+rm -f "${T:?}/bin/git"   # no leftover verify-failing stub: the rename must be the only failure here
 cat > "$T/bin/mv" <<EOS
 #!/usr/bin/env bash
 case "\$*" in *.bundle) exit 1 ;; esac
@@ -170,7 +172,7 @@ PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1; rc=$?
 tail -n 1 "$LOG" | grep -q " m1 failed" && ok || bad "a failed rename was not logged as a failure: $(tail -2 "$LOG")"
 [ -z "$(leftovers "$BD")" ] && ok || bad "a failed rename left a temp file: $(ls -A "$BD")"
 cmp -s "$T/m1.before" "$(bf "$P/m1" $DM)" && ok || bad "a failed rename disturbed the previous bundle"
-rm -f "$T/bin/mv"
+rm -f "${T:?}/bin/mv"
 cat > "$T/bin/git" <<EOS
 #!/usr/bin/env bash
 case " \$* " in *" bundle verify "*) ls -A "$BD" > "$T/seen.during.verify"; exit 1 ;; esac
@@ -180,13 +182,13 @@ chmod +x "$T/bin/git"
 PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1; rc=$?
 [ "$rc" != 0 ] && cmp -s "$T/m1.before" "$(bf "$P/m1" $DM)" && ok || bad "a failed verify (rc $rc) destroyed or replaced the same-day verified bundle"
 [ -z "$(leftovers "$BD")" ] && ok || bad "a failed verify left a temp file: $(ls -A "$BD")"
-rm -rf "$BD"; mkdir "$BD"; mk "$P/v1"; printf '%s\tv\t2026-12-10\tjp\n' "$(realpath "$P/v1")" > "$LO"; rm -f "$T/seen.during.verify"
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/v1"; printf '%s\tv\t2026-12-10\tjp\n' "$(realpath "$P/v1")" > "$LO"; rm -f "${T:?}/seen.during.verify"
 PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1
 grep -q -- '-[0-9]\{8\}\.bundle' "$T/seen.during.verify" && bad "a final bundle name was visible while its bundle was still unverified: $(cat "$T/seen.during.verify")" || ok
 [ -s "$T/seen.during.verify" ] && ok || bad "the stub saw nothing (it cannot prove the control): verify was not reached"
-rm -f "$T/bin/git"
+rm -f "${T:?}/bin/git"
 # (5) a run killed during verify leaves no temp file and no final name
-rm -rf "$BD"; mkdir "$BD"; mk "$P/k1"; printf '%s\tk\t2026-12-10\tjp\n' "$(realpath "$P/k1")" > "$LO"
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/k1"; printf '%s\tk\t2026-12-10\tjp\n' "$(realpath "$P/k1")" > "$LO"
 cat > "$T/bin/git" <<EOS
 #!/usr/bin/env bash
 case " \$* " in *" bundle verify "*) kill -TERM \$PPID; sleep 2; exit 1 ;; esac
@@ -195,10 +197,92 @@ EOS
 chmod +x "$T/bin/git"; NOW=$((NOW + DAY)); DK=$(day)
 PATH="$T/bin:$PATH" env_ bash "$B" > "$T/out" 2>&1; rc=$?
 [ "$rc" != 0 ] && [ -z "$(leftovers "$BD")" ] && [ ! -e "$(bf "$P/k1" $DK)" ] && ok || bad "a run killed during verify left files (rc $rc): $(ls -A "$BD")"
-rm -f "$T/bin/git"
-# a killed run's temp file is swept at the next run; a foreign hidden file is not
-: > "$BD/.v1-12345678-20270101.tmp.AbC123"; : > "$BD/.keep"; bundle
-[ ! -e "$BD/.v1-12345678-20270101.tmp.AbC123" ] && [ -e "$BD/.keep" ] && ok || bad "stale temp not swept or foreign hidden file removed: $(ls -A "$BD")"
+rm -f "${T:?}/bin/git"
+# a control character in a PARENT directory (the directory's own name is clean): the reader refuses it, the entry is never emitted
+mkdir "$P/par"$'\t'"dir"; mk "$P/par"$'\t'"dir/child"; ln -s "$P/par"$'\t'"dir/child" "$P/parlink"
+printf '%s\tp\t2026-12-10\tjp\n' "$P/parlink" > "$LO"
+out=$(env_ python3 -I "$PYLIB" entries 2>/dev/null | tr -d '\0' | wc -c); [ "$out" = 0 ] && ok || bad "the reader emitted a record whose resolved path has a tab in a parent directory"
+# --- review round 2 (xreview 375 r2)
+TD=.unpushed-bundle-tmp
+stem32() { printf '%s' "$(basename "$1")-$(printf %s "$1" | sha256sum | cut -c1-32)"; }
+# (1) a NUL (or any control character) in ANY allowlist field is refused, so no record can be forged through the stream
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/nul"; mk "$P/ok1"; mk "$T/outside-repo"
+EVIL=$(realpath "$P/nul")
+{ printf '%s\tx\0no-remote\0first-1234\0%s\0x\t2026-12-10\tjp\n' "$EVIL" "$(realpath "$T/outside-repo")"; printf '%s\tfine\t2026-12-10\tjp\n' "$(realpath "$P/ok1")"; } > "$LO"
+bundle; rc=$?
+[ "$(ls "$BD" | grep -c -- '-[0-9a-f]\{32\}-[0-9]\{8\}\.bundle$')" = 1 ] && [ -f "$(bf "$P/ok1" "$(day)")" ] && ok || bad "a NUL-bearing reason reached the filesystem or the good line was lost: $(ls -A "$BD")"
+grep -q "refused: .*control character" "$LOG" && ok || bad "a NUL in a reason is not refused with a warn: $(tail -3 "$LOG")"
+for bad_line in "$(printf '%s\tr\2x\t2026-12-10\tjp' "$EVIL")" "$(printf '%s\tr\t2026-12-10\tj\rp' "$EVIL")" "$(printf '%s\tr\t2026-12-10\tjp\tno-remote\1' "$EVIL")"; do
+  printf '%s\n' "$bad_line" > "$LO"; env_ python3 -I "$PYLIB" entries 2>&1 >/dev/null | grep -q "refused" && ok || bad "a control character in another field was accepted: $(printf '%s' "$bad_line" | od -c | head -2)"
+done
+out=$(helper add "$P/ok1" "a$(printf '\001')b" jp 2>&1); rc=$?; [ "$rc" = 4 ] && ok || bad "the helper accepted a control character in the reason"
+printf '%s' "$out" | grep -q "tab or newline" && ok || bad "the helper's own field check did not refuse (message: $out)"
+helper add "$P/ok1" "fine" "j$(printf '\001')p" >/dev/null 2>&1; [ "$?" = 4 ] && ok || bad "the helper accepted a control character in who"
+# the reader's directory-name grammar: a name with a space (or a leading dot) is refused up front
+mk "$P/with space"; mk "$P/.dotrepo"
+printf '%s\ts\t2026-12-10\tjp\n%s\td\t2026-12-10\tjp\n' "$(realpath "$P/with space")" "$(realpath "$P/.dotrepo")" > "$LO"
+env_ python3 -I "$PYLIB" entries 2>&1 >/dev/null | grep -c "refused" | grep -qx 2 && ok || bad "a directory name outside [A-Za-z0-9._+-] or starting with a dot was accepted"
+# nothing is trusted from the reader: a hand-built record stream (path, reason, kind, stem; NUL-terminated) is re-validated
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/hb"; HB=$(realpath "$P/hb"); mk "$T/hbout"; HO=$(realpath "$T/hbout")
+rec() { printf '%s\0%s\0%s\0%s\0' "$1" "r" "${3:-no-remote}" "$2"; }
+mk "$P/hb2"; HB2=$(realpath "$P/hb2"); mk "$P/hb3"; HB3=$(realpath "$P/hb3")
+{ rec "$HO" "$(stem32 "$HO")"                       # a repo outside the roots, with a correct stem
+  rec "$HB" "../../victim-$(printf %032d 0)"        # a stem with a slash
+  rec "$HB" ".hidden-$(printf %032d 0)"             # a stem starting with a dot
+  rec "$HB" "-dash-$(printf %032d 0)"               # a stem starting with a dash
+  rec "$HB" "hb-$(printf %032d 0)"                  # a well-formed stem that is not this path's
+  rec "$HB" "hb-$(printf %031d 0)"                  # too short
+  rec "hb" "hb-$(printf %032d 0)"                   # a relative path
+  rec "$P/../Projects/hb" "$(stem32 "$P/../Projects/hb")"   # not canonical
+  rec "$HB3" "$(stem32 "$HB3")" sideways            # a kind that does not exist (its own repo: it must leave no bundle)
+  printf '%s\0%s\0%s\0%s\0' "$HB2" $'r\002x' no-remote "$(stem32 "$HB2")"   # a control character in the reason
+  rec "$HB" "$(stem32 "$HB")"                       # the one good record
+} > "$T/records"
+DREAMTEAM_BUNDLE_RECORDS="$T/records" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$(ls "$BD" | grep -c '\.bundle$')" = 1 ] && [ -f "$(bf "$P/hb" "$(day)")" ] && ok || bad "a forged record reached the filesystem, or the good record was lost: $(ls -A "$BD")"
+[ "$rc" != 0 ] && ok || bad "refused records did not fail the run (rc $rc)"
+[ "$(grep -c 'refused record' "$LOG")" -ge 8 ] && ok || bad "refused records are not logged ($(grep -c 'refused record' "$LOG")): $(tail -12 "$LOG")"
+[ -z "$(find "$T" -maxdepth 1 -name 'victim-*')" ] && [ ! -e "$BD/../victim-00000000000000000000000000000000-$(day).bundle" ] && ok || bad "a record escaped DEST"
+# a stream that stops in the middle of a record is a failure, not a silent drop
+{ rec "$HB" "$(stem32 "$HB")"; printf '%s\0%s\0' "$HB" "half"; } > "$T/records"
+DREAMTEAM_BUNDLE_RECORDS="$T/records" env_ bash "$B" > "$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q "malformed" "$LOG" && ok || bad "a truncated record stream was accepted (rc $rc)"
+# (2) temp files live in one directory of the script's own; only that directory is swept
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/v1"; printf '%s\tv\t2026-12-10\tjp\n' "$(realpath "$P/v1")" > "$LO"
+: > "$BD/.notes.tmp.ABCDEF"; : > "$BD/.v1-12345678-20270101.tmp.AbC123"; : > "$BD/.keep"; : > "$BD/foo.tmp.QWERTY"
+bundle
+[ -d "$BD/$TD" ] && [ "$(stat -c %a "$BD/$TD")" = 700 ] && ok || bad "no private temp dir $TD (mode $(stat -c %a "$BD/$TD" 2>&1))"
+[ -e "$BD/.notes.tmp.ABCDEF" ] && [ -e "$BD/.v1-12345678-20270101.tmp.AbC123" ] && [ -e "$BD/.keep" ] && [ -e "$BD/foo.tmp.QWERTY" ] && ok || bad "a file outside the temp dir was removed: $(ls -A "$BD")"
+: > "$BD/$TD/stale.AbC123"; bundle
+[ ! -e "$BD/$TD/stale.AbC123" ] && ok || bad "a stale temp file inside the temp dir was not swept"
+[ -e "$BD/.notes.tmp.ABCDEF" ] && ok || bad "the sweep touched a foreign file again"
+[ -z "$(leftovers "$BD")" ] || [ "$(leftovers "$BD" | grep -vc 'notes\|AbC123\|keep\|foo.tmp')" = 0 ] && ok || bad "temp leftovers: $(leftovers "$BD")"
+# the temp dir is never a symlink, never someone else's
+rm -rf "${BD:?}/${TD:?}"; mkdir "$T/elsewhere"; : > "$T/elsewhere/precious"; ln -s "$T/elsewhere" "$BD/$TD"; bundle; rc=$?
+[ "$rc" != 0 ] && [ -e "$T/elsewhere/precious" ] && [ -z "$(ls -A "$T/elsewhere" | grep -v precious)" ] && ok || bad "a symlinked temp dir was followed (rc $rc): $(ls -A "$T/elsewhere")"
+rm -f "${BD:?}/${TD:?}"; bundle; [ -d "$BD/$TD" ] && [ ! -L "$BD/$TD" ] && ok || bad "the temp dir was not recreated"
+# (3) 128-bit stems and a recorded owner
+S=$(st "$P/v1"); [[ "$S" =~ ^v1-[0-9a-f]{32}$ ]] && ok || bad "the stem is not name-32hex: $S"
+[ -f "$BD/$S.path" ] && [ "$(cat "$BD/$S.path")" = "$(realpath "$P/v1")" ] && ok || bad "no owner record $S.path naming the canonical path: $(ls -A "$BD")"
+# a stem whose record names another path is a failure, not an overwrite; its bundles are not pruned
+D1=$(day); cp "$(bf "$P/v1" $D1)" "$T/v1.same"
+printf '%s\n' "/somewhere/else/v1" > "$BD/$S.path"
+for d in 20260101 20260102 20260103; do : > "$BD/$S-$d.bundle"; done
+NOW=$((NOW + DAY)); git -C "$P/v1" commit -q --allow-empty -m more; bundle; rc=$?
+[ "$rc" != 0 ] && ok || bad "a stem owned by another path did not fail the run"
+grep -q "v1 failed owner" "$LOG" && ok || bad "the owner mismatch is not logged: $(tail -2 "$LOG")"
+[ ! -e "$(bf "$P/v1" "$(day)")" ] && cmp -s "$T/v1.same" "$(bf "$P/v1" $D1)" && [ -e "$BD/$S-20260101.bundle" ] && ok || bad "an owner mismatch overwrote or pruned: $(ls -A "$BD")"
+printf '%s\n' "$(realpath "$P/v1")" > "$BD/$S.path"; bundle; [ "$?" = 0 ] && [ -e "$(bf "$P/v1" "$(day)")" ] && ok || bad "the rightful owner was refused"
+# bundles of a stem with no owner record at all are not adopted
+rm -f "${BD:?}/${S:?}.path"; NOW=$((NOW + DAY)); bundle; rc=$?
+[ "$rc" != 0 ] && [ ! -e "$(bf "$P/v1" "$(day)")" ] && grep -q "v1 failed owner" "$LOG" && ok || bad "bundles with no owner record were adopted (rc $rc)"
+rm -rf "${BD:?}"; mkdir "$BD"; bundle; [ -f "$BD/$S.path" ] && ok || bad "a first run did not write the owner record"
+# (4) the held-state publish is its own failure
+rm -rf "${BD:?}"; mkdir "$BD"; rm -rf "${T:?}/state/dreamteam/unpushed-bundle.held"; mkdir "$T/state/dreamteam/unpushed-bundle.held"
+bundle; rc=$?
+[ "$rc" != 0 ] && grep -q "held list failed" "$LOG" && ok || bad "a held-list publish that failed did not fail the run (rc $rc): $(tail -2 "$LOG")"
+[ -f "$(bf "$P/v1" "$(day)")" ] && ok || bad "the bundle itself was not made while the held list failed"
+rmdir "$T/state/dreamteam/unpushed-bundle.held"; bundle; [ "$?" = 0 ] && ok || bad "the run did not recover once the held path was free"
 # --- units
 if command -v systemd-analyze >/dev/null 2>&1; then
   d="$T/units"; mkdir "$d"; cp "$ROOT/systemd/dreamteam-unpushed-bundle.service" "$ROOT/systemd/dreamteam-unpushed-bundle.timer" "$d/"

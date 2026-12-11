@@ -6,21 +6,23 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 W=$(mktemp -d "${TMPDIR:-/tmp}/perturb-unpushed.XXXXXX") || exit 1
-trap 'rm -rf -- "$W"' EXIT
+trap 'rm -rf -- "${W:?}"' EXIT
 LIB=scripts/lib/unpushed_allowlist.py; CHK=scripts/unpushed-commits-check.sh; BUN=scripts/unpushed-bundle.sh
 red=0; notred=0; notapplied=0; n=0
-mut() {  # mut <label> <file> <old> <new>   (literal text)
+mut() {  # mut <label> <file> <old> <new> [<old2> <new2>]   (literal text; the second pair for two guards that cover each other)
   local label=$1 f=$2 old=$3 new=$4 c
-  n=$((n+1)); case " ${PERTURB_ONLY:-$n} " in *" $n "*) ;; *) return ;; esac; rm -rf "$W/t"; mkdir -p "$W/t"; cp -r "$ROOT/scripts" "$ROOT/tests" "$ROOT/systemd" "$W/t/" 2>/dev/null
+  n=$((n+1)); case " ${PERTURB_ONLY:-$n} " in *" $n "*) ;; *) return ;; esac; rm -rf "${W:?}/t"; mkdir -p "$W/t"; cp -r "$ROOT/scripts" "$ROOT/tests" "$ROOT/systemd" "$W/t/" 2>/dev/null
   c=$(cat "$W/t/$f"; echo x); c=${c%x}
   case "$c" in *"$old"*) ;; *) echo "NOT APPLIED  $n $label (pattern absent)"; notapplied=$((notapplied+1)); return ;; esac
-  printf '%s' "${c/"$old"/"$new"}" > "$W/t/$f"
+  c=${c/"$old"/"$new"}
+  if [ -n "${5:-}" ]; then case "$c" in *"$5"*) c=${c/"$5"/"$6"} ;; *) echo "NOT APPLIED  $n $label (second pattern absent)"; notapplied=$((notapplied+1)); return ;; esac; fi
+  printf '%s' "$c" > "$W/t/$f"
   cmp -s "$W/t/$f" "$ROOT/$f" && { echo "NOT APPLIED  $n $label (no change)"; notapplied=$((notapplied+1)); return; }
   case "$f" in *.py) python3 -I -m py_compile "$W/t/$f" 2>/dev/null || { echo "NOT APPLIED  $n $label (build error)"; notapplied=$((notapplied+1)); return; } ;;
                *) bash -n "$W/t/$f" || { echo "NOT APPLIED  $n $label (build error)"; notapplied=$((notapplied+1)); return; } ;; esac
   local a b
   UNPUSHED_SCRIPT="$W/t/$CHK" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-commits.sh" >"$W/o1" 2>&1; a=$?
-  UNPUSHED_HELPER="$W/t/scripts/unpushed-local-only.sh" UNPUSHED_BUNDLE="$W/t/$BUN" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-bundle.sh" >"$W/o2" 2>&1; b=$?
+  UNPUSHED_LIB="$W/t/$LIB" UNPUSHED_HELPER="$W/t/scripts/unpushed-local-only.sh" UNPUSHED_BUNDLE="$W/t/$BUN" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-bundle.sh" >"$W/o2" 2>&1; b=$?
   if [ "$a" != 0 ] || [ "$b" != 0 ]; then echo "red          $n $label  ($(grep -h FAIL "$W/o1" "$W/o2" | head -n 1 | cut -c1-90))"; red=$((red+1))
   else echo "NOT RED      $n $label"; notred=$((notred+1)); fi
 }
@@ -40,21 +42,36 @@ mut "the check ignores the list"    $CHK '[ -e "$allow" ] || [ -L "$allow" ]' 'f
 mut "an allowlist warn leaves the status"  $CHK '[ -z "$warns" ] || { status=warn;' ': || { status=warn;'
 mut "counts not reduced"            $CHK '[ "$a" = ahead ] && ahead=$((ahead-1)) || noremote=$((noremote-1))' ':'
 mut "keeps three bundles"           $BUN '[ "$n" -gt 2 ]' '[ "$n" -gt 3 ]'
-mut "prune takes foreign files"     $BUN '-[0-9]{8}\.bundle"' '-.*\.bundle"'
+mut "prune takes foreign files"     $BUN 'grep -x -E "$(rx "$stem")-[0-9]{8}\.bundle" | sort -r' 'grep -x -E "$(rx "$stem")-.*\.bundle" | sort -r'
 mut "no size cap"                   $BUN '-gt $(( MAXMB * 1048576 ))' '-gt $(( MAXMB * 1048576 * 100000 ))'
-mut "a failed verify leaks its temp file" $BUN 'rm -f -- "$tmp"; tmp=""; logline "$name" "failed verify' 'tmp=""; logline "$name" "failed verify'
+mut "a failed verify leaks its temp file" $BUN 'rm -f -- "${tmp:?}"; tmp=""; logline "$name" "failed verify' 'tmp=""; logline "$name" "failed verify'
 mut "failure exits 0"               $BUN '[ "$fails" = 0 ]' 'true'
 mut "no lock"                       $BUN 'flock -n 9 || {' 'true || {'
-mut "held list never rewritten"     $BUN 'mv -T -f -- "$held" "$STATE/unpushed-bundle.held"' 'true'
+mut "held list never rewritten"     $BUN 'mv -T -f -- "${held:?}" "${STATE:?}/unpushed-bundle.held"' 'true'
 mut "log opened by plain append"    $BUN 'open_plain 8 "$LOG" || {' 'exec 8>>"$LOG" || {'
 mut "lock opened by plain append"   $BUN 'open_plain 9 "$STATE/unpushed-bundle.lock" || {' 'exec 9>>"$STATE/unpushed-bundle.lock" || {'
 mut "control chars in a resolved path accepted" $LIB 'if any(ord(c) < 32 or ord(c) == 127 for c in real):' 'if False:'
-mut "dash-leading name accepted"    $LIB 'if os.path.basename(real).startswith("-"):' 'if False:'
-mut "stem is the basename only"     $LIB 'hexdigest()[:8]' 'hexdigest()[:0]'
-mut "rename status ignored"         $BUN 'if ! mv -T -f -- "$tmp" "$final" 2>/dev/null; then' 'mv -T -f -- "$tmp" "$final" 2>/dev/null; if false; then'
+mut "bad directory name accepted"   $LIB 'if not NAME_RE.match(os.path.basename(real)):' 'if False:'
+mut "stem is the basename only"     $LIB 'STEM_DIGITS = 32' 'STEM_DIGITS = 0'
+mut "rename status ignored"         $BUN 'if ! mv -T -f -- "${tmp:?}" "${final:?}" 2>/dev/null; then' 'mv -T -f -- "${tmp:?}" "${final:?}" 2>/dev/null; if false; then'
 mut "verify result ignored"         $BUN '  if ! "${pre[@]}" git -C "$repo" bundle verify "$tmp"' '  if false && "${pre[@]}" git -C "$repo" bundle verify "$tmp"'
-mut "bundle written under its final name" $BUN 'tmp=$(mktemp "$DEST/.$stem-$stamp.tmp.XXXXXX") ||' 'tmp="$DEST/$stem-$stamp.bundle"; : > "$tmp" ||'
-mut "trap forgets the temp bundle"  $BUN 'rm -f -- "$held" "$tmp" "$ents" "$refusals"' 'rm -f -- "$held" "$ents" "$refusals"'
-mut "stale temp sweep takes every hidden file" $BUN '"$DEST"/.*.tmp.??????' '"$DEST"/.*'
+mut "bundle written under its final name" $BUN 'tmp=$(mktemp "$TMPD/$stem.XXXXXX") ||' 'tmp="$DEST/$stem-$stamp.bundle"; : > "$tmp" ||'
+mut "trap forgets the temp bundle"  $BUN 'for f in "$held" "$tmp" "$ents" "$refusals"; do' 'for f in "$held" "$ents" "$refusals"; do'
+mut "stale temp sweep reaches into the bundle dir" $BUN 'find "${TMPD:?}" -mindepth 1 -maxdepth 1 -type f -delete' 'find "$DEST" -mindepth 1 -maxdepth 1 -type f -name "*.tmp.*" -delete'
+mut "a control character in ANY field accepted" $LIB 'if any(ord(c) < 32 or ord(c) == 127 for f in fields for c in f):' 'if False:'
+mut "helper takes a control character" $LIB 'return not any(ord(c) < 32 or ord(c) == 127 for c in s)' 'return True'
+mut "stem truncated to 8 digits"    $LIB 'STEM_DIGITS = 32' 'STEM_DIGITS = 8'
+mut "records not re-validated"      $BUN 'if ! check_record "$repo" "$reason" "$kind" "$stem"; then' 'if false; then'
+mut "stem not recomputed"           $BUN '[ "$stem" = "$base-$h" ] ||' 'true ||'
+mut "roots not checked in bash"     $BUN '[ "$under" = 1 ] ||' 'true ||'
+mut "canonical form not checked"    $BUN '[ "$rp" = "$p" ] ||' 'true ||'
+mut "control characters in a record not checked" $BUN '[[ "$p$reason$kind$stem" != *[[:cntrl:]]* ]] ||' 'true ||'
+mut "kind not checked in bash"      $BUN '*) rwhy="kind"; return 1 ;; esac' '*) ;; esac'
+mut "truncated stream accepted"     $BUN '[ $(( nuls % 4 )) = 0 ] ||' 'true ||'
+mut "temp dir symlink followed"     $BUN 'if [ -L "$TMPD" ] || { [ -e "$TMPD" ] && { [ ! -d "$TMPD" ] || [ ! -O "$TMPD" ]; }; }; then' 'if false; then' '{ [ -d "$TMPD" ] && [ ! -L "$TMPD" ] && [ -O "$TMPD" ] && chmod 700 -- "$TMPD"; }' '{ [ -d "$TMPD" ] && chmod 700 -- "$TMPD"; }'
+mut "owner record not compared"     $BUN '[ -f "$own" ] && [ ! -L "$own" ] && [ "$(cat -- "$own" 2>/dev/null)" = "$repo" ]' 'true'
+mut "bundles with no owner record adopted" $BUN 'ls -1 -- "$DEST" | grep -qx -E "$(rx "$stem")-[0-9]{8}\.bundle" && return 1' ':'
+mut "CHECK ignores a foreign owner" $LIB 'if owner is not None and owner != real:' 'if False:'
+mut "held publish not counted"      $BUN '(could not publish $STATE/unpushed-bundle.held)"; fails=$((fails+1)); fi' '(could not publish $STATE/unpushed-bundle.held)"; fi'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

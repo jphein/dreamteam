@@ -5,7 +5,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 S="${UNPUSHED_SCRIPT:-$ROOT/scripts/unpushed-commits-check.sh}"
 T=$(mktemp -d "${TMPDIR:-/tmp}/unpushed.XXXXXX") || { echo "no temp dir"; exit 1; }
-trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "$T"' EXIT
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "${T:?}"' EXIT
 pass=0; fail=0
 ok() { pass=$((pass+1)); }
 bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
@@ -104,7 +104,7 @@ case "$(line)" in *"2 of 13 repos ahead for a day or more"*", 8 without a remote
 # 8. a message that cannot be sent is owed: tried again, then remembered
 mkrepo "$P/late"; : > "$T/mail.log"; touch "$T/mail.fail"; run 2>/dev/null
 [ "$(mails)" = 0 ] && ! grep -q "late" "$T/state/dreamteam/unpushed-commits.told" && ok || bad "an unsent message was remembered as told"
-rm -f "$T/mail.fail"; run; grep -q "late (no-remote" "$T/mail.log" && ok || bad "the owed message was not retried"
+rm -f "${T:?}/mail.fail"; run; grep -q "late (no-remote" "$T/mail.log" && ok || bad "the owed message was not retried"
 m=$(mails); run; [ "$(mails)" = "$m" ] && ok || bad "retried message sent again"
 
 # 9. only HEAD is asked: an unpushed commit on a branch that is not checked out is not a finding (pinned limit)
@@ -120,7 +120,7 @@ run --json; rc=$?
   '.schema == 1 and .name == "unpushed-commits" and .status == "warn" and .line == $l and (.items | length) == $n
    and (.items | any(.[0] == "ahead" and .[1] == $p and .[2] == "1")) and (.items | all(length == 4))' "$JS" >/dev/null \
   && ok || bad "--json: rc=$rc $(cat "$JS" 2>&1)"
-rm -f "$JS"; CHECK_LINE_JSON=1 run; [ ! -e "$JS" ] && ok || bad "an inherited CHECK_LINE_JSON wrote a sidecar"
+rm -f "${JS:?}"; CHECK_LINE_JSON=1 run; [ ! -e "$JS" ] && ok || bad "an inherited CHECK_LINE_JSON wrote a sidecar"
 ROOTS_OVERRIDE="relative/root" run --json; jq -e --arg l "$(line)" '.status == "fail" and .items == [] and .line == $l' "$JS" >/dev/null && ok || bad "--json on a failing run: $(cat "$JS" 2>&1)"
 run --json extra 2>/dev/null; [ "$?" = 22 ] && ok || bad "--json extra not 22"
 
@@ -175,9 +175,9 @@ n=$(wc -l < "$T/git.calls"); g=$(grep -c -- '-c protocol.allow=never .* | lazy=1
 [ "$(sed -E 's/.* -C [^ ]+ ([a-z-]+).*/\1/' "$T/git.calls" | sort -u | tr '\n' ' ')" = "config remote rev-list rev-parse " ] && ok || bad "git subcommands used: $(sed -E 's/.* -C [^ ]+ ([a-z-]+).*/\1/' "$T/git.calls" | sort -u | tr '\n' ' ')"
 # a HEAD that exists but cannot be resolved is unreadable, never "empty"
 mkdir "$T/hd"; mkrepo "$T/hd/gone" gone2; mkrepo "$T/hd/tree" tree2; git init -q -b main "$T/hd/unborn"
-printf '%s\n' 1111111111111111111111111111111111111111 > "$T/hd/gone/.git/refs/heads/main"; rm -f "$T/hd/gone/.git/packed-refs"
+printf '%s\n' 1111111111111111111111111111111111111111 > "$T/hd/gone/.git/refs/heads/main"; rm -f "${T:?}/hd/gone/.git/packed-refs"
 tr=$(git -C "$T/hd/tree" rev-parse 'HEAD^{tree}'); [ "${#tr}" = 40 ] || bad "fixture: no tree id"   # read BEFORE the ref is overwritten
-printf '%s\n' "$tr" > "$T/hd/tree/.git/refs/heads/main"; rm -f "$T/hd/tree/.git/packed-refs"
+printf '%s\n' "$tr" > "$T/hd/tree/.git/refs/heads/main"; rm -f "${T:?}/hd/tree/.git/packed-refs"
 [ "$(git -C "$T/hd/tree" cat-file -t "$(cat "$T/hd/tree/.git/refs/heads/main")")" = tree ] && ok || bad "fixture: HEAD's ref does not name a tree"
 ROOTS_OVERRIDE="$T/hd" run
 case "$(line)" in "CHECK unpushed-commits warn · 0 of 3 repos ahead for a day or more, 0 without a remote, 2 unreadable · list: "*) ok ;; *) bad "broken HEADs: $(line)" ;; esac
@@ -218,14 +218,14 @@ case "$(line)" in "CHECK unpushed-commits ok · 0 of 1 "*) ok ;; *) bad "a plain
 # a symlink where the memory or the list should be is refused BEFORE anything is opened: nothing is written through it
 mkdir "$T/sl"; mkrepo "$T/sl/victim" victim; echo "sentinel" > "$T/sl/victim/keepme.txt"; mkdir -p "$T/slstate/dreamteam"
 for f in unpushed-commits.told unpushed-commits.list; do
-  rm -f "$T/slstate/dreamteam/"unpushed-commits.*; ln -s "$T/sl/victim/keepme.txt" "$T/slstate/dreamteam/$f"
+  rm -f "${T:?}/slstate/dreamteam/"unpushed-commits.*; ln -s "$T/sl/victim/keepme.txt" "$T/slstate/dreamteam/$f"
   DREAMTEAM_UNPUSHED_ROOTS="$T/sl" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/slstate" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_MAIL_CMD="$T/bin/mail" \
     DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_CHECK_HOST=familiar HOME="$T" bash "$S" >/dev/null 2>&1
   case "$(line)" in "CHECK unpushed-commits fail · a state file is a symlink or not a plain file of ours: $f"*) : ;; *) bad "symlinked $f not refused: $(line)" ;; esac
   [ "$(cat "$T/sl/victim/keepme.txt")" = "sentinel" ] && [ -L "$T/slstate/dreamteam/$f" ] || bad "something was written through the symlinked $f"
 done
 [ "$(cat "$T/sl/victim/keepme.txt")" = "sentinel" ] && ok || bad "the repository file behind the symlink changed"
-rm -f "$T/slstate/dreamteam/"unpushed-commits.*
+rm -f "${T:?}/slstate/dreamteam/"unpushed-commits.*
 # a first run with no memory file creates it by rename and works
 DREAMTEAM_UNPUSHED_ROOTS="$T/sl" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/slstate" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_MAIL_CMD="$T/bin/mail" \
   DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_CHECK_HOST=familiar HOME="$T" bash "$S" >/dev/null 2>&1
@@ -294,13 +294,13 @@ case "$(line)" in "CHECK unpushed-commits fail · DREAMTEAM_UNPUSHED_MIN_AGE is 
 run --nope 2>/dev/null; [ "$?" = 22 ] && ok || bad "bad argument not 22"
 run --list extra 2>/dev/null; [ "$?" = 22 ] && ok || bad "extra argument not 22"
 # 5. the local-only allowlist and the bundle status (issue 372)
-st() { local r; r=$(realpath "$1"); printf "%s-%s" "$(basename "$r")" "$(printf %s "$r" | sha256sum | cut -c1-8)"; }
+st() { local r; r=$(realpath "$1"); printf "%s-%s" "$(basename "$r")" "$(printf %s "$r" | sha256sum | cut -c1-32)"; }
 bf() { printf "%s/%s-%s.bundle" "$BD" "$(st "$1")" "$2"; }
 LO="$T/cfg/lo.tsv"; BD="$T/bundles"; mkdir -p "$BD"; HELD="$T/state/dreamteam/unpushed-bundle.held"
 lst() { cat "$T/state/dreamteam/unpushed-commits.list"; }
 has() { lst | grep -q $'^'"$1"$'\t'"$2"$'\t'; }   # has <kind> <path>: the finding is in the list
 git init -q -b main "$P/lo1"; commit "$P/lo1" only 30
-rm -f "$LO"; run
+rm -f "${LO:?}"; run
 has no-remote "$P/lo1" && ok || bad "baseline: no finding for a repo with no remote and no list: $(lst)"
 case "$(line)" in *"local-only"*|*"bundled"*) bad "no list, yet the line talks of it: $(line)" ;; *) ok ;; esac
 printf '%s\tpersonal letters\t2026-12-10\tjp\n' "$P/lo1" > "$LO"; run
@@ -315,7 +315,13 @@ git -C "$P/lo1" bundle create "$(bf "$P/lo1" 20261211)" --all >/dev/null 2>&1; r
 case "$(line)" in *"stale"*|*"not bundled"*) bad "the newest bundle holds HEAD, yet: $(line)" ;; *) ok ;; esac
 printf "%s\n" "$(st "$P/lo1")" > "$HELD"; run
 case "$(line)" in *"held (size): lo1"*) ok ;; *) bad "a held repo is not named: $(line)" ;; esac
-rm -f "$HELD"
+rm -f "${HELD:?}"
+# a stem whose owner record names another path: the CHECK does not read its bundles as this repo's
+printf '%s\n' "/somewhere/else/lo1" > "$BD/$(st "$P/lo1").path"; run
+case "$(line)" in *"bundle owner differs: lo1"*) ok ;; *) bad "an owner record naming another path is not flagged: $(line)" ;; esac
+printf '%s\n' "$(realpath "$P/lo1")" > "$BD/$(st "$P/lo1").path"; run
+case "$(line)" in *"owner differs"*) bad "the rightful owner record was flagged: $(line)" ;; *) ok ;; esac
+rm -f "${BD:?}/$(st "$P/lo1").path"
 : > "$LO"; run
 has no-remote "$P/lo1" && ok || bad "removed from the list, the repo is not a finding again"
 # refused lines: a warn, never silent, and the repo stays a finding
@@ -359,7 +365,7 @@ case "$(line)" in *"stale bundle: dup"*) ok ;; *) bad "another repo's bundle und
 : > "$LO"
 # a clean root of its own: here ONLY the allowlist can move the status
 CL="$T/cl"; mkdir -p "$CL"; git init -q -b main "$CL/c1"; commit "$CL/c1" only 30
-rm -f "$T/bundles/"c1-*; printf '%s\tby decision\t2026-12-10\tjp\n' "$CL/c1" > "$LO"
+rm -f "${T:?}/bundles/"c1-*; printf '%s\tby decision\t2026-12-10\tjp\n' "$CL/c1" > "$LO"
 ROOTS_OVERRIDE="$CL" run
 [ "$(line)" = "CHECK unpushed-commits warn · 0 of 1 repos ahead for a day or more, 0 without a remote, 1 local-only by decision; not bundled: c1 · list: ~/state/dreamteam/unpushed-commits.list" ] && ok || bad "listed but not bundled, alone in its root: $(line)"
 git -C "$CL/c1" bundle create "$(bf "$CL/c1" 20261210)" --all >/dev/null 2>&1
