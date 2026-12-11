@@ -37,7 +37,8 @@ case "$1" in
                [ ! -e "$ST/sess/$n" ] || exit 1
                pid=$((7000 + $(ls "$ST/sess" | wc -l))); id="%$((40 + $(ls "$ST/sess" | wc -l)))"; echo "$pid" > "$ST/sess/$n"
                printf '%s' "$n" > "$ST/pane/$id"; case "$all" in *" -P "*) [ -e "$ST/no-pane-id" ] || echo "$id";; esac
-               [ -e "$ST/no-claude" ] || printf '%s %s claude\n' "$((pid + 500))" "$pid" >> "$ST/ps"
+               [ -e "$ST/no-claude" ] || { c=$((pid + 500)); printf '%s %s 2.1.345\n' "$c" "$pid" >> "$ST/ps"     # as 2.1.345 runs: comm = version
+                 mkdir -p "$ST/../proc/$c"; ln -sfn /home/u/.local/share/claude/versions/2.1.345 "$ST/../proc/$c/exe"; printf '2.1.345\0--resume\0x\0' > "$ST/../proc/$c/cmdline"; }
                [ -e "$ST/never-ready" ] || : > "$ST/ready/$n"; : > "$ST/typed/$n"
                [ ! -s "$ST/on-new" ] || bash "$ST/on-new" >/dev/null 2>&1
                # like a real tmux server, something started here lives on with whatever descriptors it was given
@@ -75,14 +76,17 @@ fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SI
 }
 trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
 E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER -u CLAUDE_CODE_ENTRYPOINT -u DREAMTEAM_LANE_HOOK_SELF -u DREAMTEAM_LANE_PROC_ROOT "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
-   "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
+   "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "DREAMTEAM_LANE_PROC_ROOT=$T/proc" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
    "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log")
 reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
 rel() { "${E[@]}" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
 lau() { "${E[@]}" bash "$LAU" "$@" > "$T/out" 2> "$T/err"; }
 lsl() { ls -A "$1" 2>/dev/null | grep -vx '.record.lock'; }   # what is in a registry dir, its writers' lock file aside
 calls() { cut -f2- "$T/st/log" | grep -c -- "$1" || true; }
-running() { mkdir -p "$T/st/ready"; echo 4242 > "$T/st/sess/$1"; printf '4300 4242 bash\n4301 4300 claude\n' >> "$T/st/ps"; : > "$T/st/ready/$1"; }
+exe() {   # exe <pid> <what /proc/<pid>/exe points at> [argv...]: the fake /proc entry the Claude identity is read from
+  local p=$1 t=$2; shift 2; mkdir -p "$T/proc/$p"; ln -sfn -- "$t" "$T/proc/$p/exe"; [ "$#" = 0 ] || printf '%s\0' "$@" > "$T/proc/$p/cmdline"; }
+CC=/home/u/.local/share/claude/versions/2.1.345                   # how Claude Code 2.1.334+ runs: comm is the version
+running() { mkdir -p "$T/st/ready"; echo 4242 > "$T/st/sess/$1"; printf '4300 4242 bash\n4301 4300 2.1.345\n' >> "$T/st/ps"; exe 4301 "$CC" 2.1.345 --resume x; : > "$T/st/ready/$1"; }
 
 bash -n "$REG" && bash -n "$REL" && bash -n "$LAU" && bash -n "$ROOT/scripts/lib/lane-launch-lib.sh" && ok "bash -n the three scripts and the lib" || bad "bash -n"
 
@@ -197,17 +201,17 @@ one "not the lane's own interactive session (unknown)" && ok "a process table th
 grep -qx "sid=$SID6" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" && [ ! -s "$T/hook.log" ] && ok "control: the SAME payload from the interactive session of that pane is written (an argument that merely contains -p, like a model name, is no -p)" || bad "interactive control: $(cat "$T/out") $(cat "$T/hook.log")"
 #    another pane of the lane's tmux session
 fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; before=$(cat "$T/lanes/money.lane"); : > "$T/hook.log"
-mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 7100 claude\n' >> "$T/st/ps"
+mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 7100 2.1.345\n' >> "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x
 hook money:1.1 "$(JH)"
 one " hook money: session 66666666 runs in money:1.1, and the recorded pane money:0.0 still holds the lane's interactive session: the record is left as it was$" \
   && ok "an interactive session in ANOTHER pane of the lane's tmux session, while the recorded pane still holds the lane: nothing written, one log line naming both panes" || bad "other pane: $(cat "$T/hook.log") / $(cat "$T/lanes/money.lane")"
 grep -q "display -p -t =money:0.0 #{pane_pid}" "$T/st/log" && ok "the recorded pane is asked of the session by its EXACT name (=money:0.0)" || bad "pane_live target: $(grep display "$T/st/log" | tail -2)"
-: > "$T/st/ps"; proctable; printf '7600 7100 bash\n7700 7600 2.1.336\n' >> "$T/st/ps"; : > "$T/hook.log"; hook money:1.1 "$(JH)"; reg get money
+: > "$T/st/ps"; proctable; printf '7600 7100 bash\n7700 7600 2.1.336\n' >> "$T/st/ps"; exe 7600 /usr/bin/bash; exe 7700 "$CC" 2.1.336 -p ok; : > "$T/hook.log"; hook money:1.1 "$(JH)"; reg get money
 grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane now holds only a shell and a headless run: the lane has moved, the new pane and session are taken" || bad "moved (no interactive left): $(cat "$T/out") $(cat "$T/hook.log")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; : > "$T/hook.log"
 hook money:1.1 "$(JH)"; reg get money
 grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane is gone: the new pane and session are taken" || bad "moved (pane gone): $(cat "$T/out") $(cat "$T/hook.log")"
-fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 7100 claude\n' >> "$T/st/ps"; : > "$T/hook.log"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 7100 2.1.345\n' >> "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x; : > "$T/hook.log"
 hook money:0.0 "$(JH)"; reg get money
 grep -qx "sid=$SID6" "$T/out" && [ ! -s "$T/hook.log" ] && ok "the lane's own pane, its interactive session restarted or resumed there: refreshed as before" || bad "own pane: $(cat "$T/out") $(cat "$T/hook.log")"
 for d in lanes st projects work; do rm -rf "${T:?}/$d"; mv "$T/keep.$d" "$T/$d"; done; before=$keepbefore; cp "$T/keep.hook.log" "$T/hook.log"     # the world as it was before this block
@@ -242,13 +246,19 @@ sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/money.lane"; before=$(cat "$T/lane
 [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: a record that belongs to another host is not touched" || bad "hook rewrote another host's record"
 printf 'garbage\n' > "$T/lanes/money.lane"; hook money:1.2 "$J"; [ "$(cat "$T/lanes/money.lane")" = garbage ] && [ "$(cat "$T/rc")" = 0 ] && ok "hook: a record it cannot read is left for a person, never overwritten" || bad "hook overwrote a bad record"
 
-# 5. alive: a session AND a Claude process under one of its panes; nothing less
-fresh; reg alive nobody; [ "$?" = 1 ] && ok "alive: no tmux session: 1" || bad "alive without a session"
-echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"; reg alive money; [ "$?" = 1 ] && ok "alive: a session with only a shell in it: 1" || bad "alive on a bare shell"
-printf '4300 4242 bash\n4301 4300 claude\n' > "$T/st/ps"; reg alive money; [ "$?" = 0 ] && ok "alive: Claude as a grandchild of the pane's process: 0" || bad "alive missed claude"
-printf '4242 1 claude\n' > "$T/st/ps"; reg alive money; [ "$?" = 0 ] && ok "alive: Claude as the pane's own process: 0" || bad "alive missed an exec'd claude"
-printf '4300 4242 bash\n9001 1 claude\n9002 9001 claude\n' > "$T/st/ps"; reg alive money; [ "$?" = 1 ] && ok "alive: a Claude that runs somewhere else on the host does not count" || bad "alive counted a stranger"
-printf '4300 4242 claude-helper\n' > "$T/st/ps"; reg alive money; [ "$?" = 1 ] && ok "alive: a process whose name only starts with claude does not count" || bad "alive counted a look-alike"
+# 5. alive: a session AND a Claude process under one of its panes; nothing less. A Claude process is known by what
+#    /proc/<pid>/exe points at (a claude binary, or claude/versions/<v>), never by its comm: since 2.1.334 the comm is
+#    the version (2.1.345 on 12-11), and a comm test read 0 of 7 lanes running while all 7 ran (lane-liveness 23:56).
+fresh; rm -rf "$T/proc"; reg alive nobody; [ "$?" = 1 ] && ok "alive: no tmux session: 1" || bad "alive without a session"
+echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"; exe 4300 /usr/bin/bash; reg alive money; [ "$?" = 1 ] && ok "alive: a session with only a shell in it: 1" || bad "alive on a bare shell"
+printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; exe 4301 "$CC"; reg alive money; [ "$?" = 0 ] && ok "alive: Claude Code 2.1.345 (comm 2.1.345, exe claude/versions/2.1.345) as a grandchild of the pane's process: 0" || bad "alive missed a version-named claude"
+exe 4301 "$CC (deleted)"; reg alive money; [ "$?" = 0 ] && ok "alive: the same after an update removed its binary (exe ends in ' (deleted)'): 0" || bad "alive missed a claude whose binary was replaced"
+printf '4242 1 claude\n' > "$T/st/ps"; exe 4242 /usr/local/bin/claude; reg alive money; [ "$?" = 0 ] && ok "alive: a claude binary as the pane's own process: 0" || bad "alive missed an exec'd claude"
+printf '4242 1 claude\n' > "$T/st/ps"; exe 4242 /usr/bin/python3.12; reg alive money; [ "$?" = 1 ] && ok "alive: a process that only CALLS itself claude (comm claude, exe python) does not count" || bad "alive believed a comm"
+printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; exe 4301 /usr/bin/sleep; reg alive money; [ "$?" = 1 ] && ok "alive: a version-shaped comm whose exe is not Claude Code does not count" || bad "alive counted a version-named stranger"
+printf '4300 4242 bash\n9001 1 2.1.345\n9002 9001 2.1.345\n' > "$T/st/ps"; exe 9001 "$CC"; exe 9002 "$CC"; reg alive money; [ "$?" = 1 ] && ok "alive: a Claude that runs somewhere else on the host does not count" || bad "alive counted a stranger"
+printf '4300 4242 claude-helper\n' > "$T/st/ps"; exe 4300 /opt/x/claude-helper; reg alive money; [ "$?" = 1 ] && ok "alive: a binary whose name only starts with claude does not count" || bad "alive counted a look-alike"
+printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; rm -f "$T/proc/4301/exe"; reg alive money; [ "$?" = 1 ] && ok "alive: an exe that cannot be read is not a Claude (no guess from the name)" || bad "alive guessed without an exe"
 
 # 6. the relaunch
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
