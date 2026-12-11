@@ -91,9 +91,9 @@ After week 8 the Sunday card stays, and the daily line draws on whichever muscle
 
 | Piece | Mechanism | State |
 |---|---|---|
-| Weekly exercise card | `ask add --key training:week-N`, filed Monday by the lead's 08:11 pass. Tap exercises use `--why-jp his-decision` with two `--choices`; typed ones use one `--answer text`. Both shapes pass the gateway today. | none yet (2026-11-17); Flow row `0dc150be` |
-| Daily coaching line | The 08:11 pass reads the current week from this file's lesson headings and yesterday's log, and prints one line in the morning brief. No real moment → the prompt form. | none yet (2026-11-17); Flow row `0dc150be` |
-| Kept moments | One line per finished week, kept by the plan and shown under the lesson list. | none yet (2026-11-17); Flow row `0dc150be` |
+| Weekly exercise card | `ask add --key training:week-N`, filed Monday by the lead's 08:11 pass. Tap exercises use `--why-jp his-decision` with two `--choices`; typed ones use one `--answer text`. Both shapes pass the gateway today. | live (plan 7a01ece, 2026-12-10): the 08:11 pass on familiar files `training:week-N` over the plan API each Monday, week 1 on Mon 12-14; weeks 2–6 and 8 wait for their data step (next plan row); Flow rows `0dc150be` → `12442178` |
+| Daily coaching line | The 08:11 pass reads the current week from this file's lesson headings and yesterday's log, and prints one line in the morning brief. No real moment → the prompt form. | none yet (2026-12-10): needs the card to have run twice; next plan row after `12442178` |
+| Kept moments | One line per finished week, kept by the plan and shown under the lesson list. | none yet (2026-12-10): needs the card to have run twice; next plan row after `12442178` |
 | Skip or swap | The weekly card's hand-back: "skip" moves to the next lesson, "later" keeps the week. | uses the existing hand-back |
 
 **Start:** week 1 is the week of Monday 2026-11-23, or the first Monday after the mechanisms above are live.

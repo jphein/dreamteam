@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""dreamteam — the local-only allowlist of CHECK unpushed-commits (issue 372, part 1 of 2), read by the CHECK, edited one
-line at a time by scripts/unpushed-local-only.sh. (Part 2 adds the weekly bundle timer that reads the same list.)
+"""dreamteam — the local-only allowlist of CHECK unpushed-commits (issue 372), read by the CHECK and the weekly
+bundle timer, edited one line at a time by scripts/unpushed-local-only.sh.
 
 The list: ${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-~/.config/dreamteam/unpushed-local-only.tsv}
     <absolute path> TAB <reason> TAB <YYYY-MM-DD decided> TAB <who> [TAB <kind>]   (# comment lines and blank lines are ignored)
 kind: `no-remote` (default when absent) excuses only the no-remote finding; `ahead` excuses only the ahead finding of a repo
 that HAS a remote (a third-party fork with no push right). A listed no-remote repo that gains a remote and an unpushed
-commit is still an ahead finding. Any other kind is refused.
+commit is still an ahead finding. Any other kind is refused. Every listed repo is bundled, whatever its kind.
 A path must be absolute and, after realpath, lie under one of the roots ($DREAMTEAM_UNPUSHED_ROOTS, default
 ~/Projects:~/srv). A line with no reason, no who, a field count other than 4 (or 5 with a valid kind), a date that is not a
 real date, a path outside the roots, or a path the list already names is REFUSED: it is never used and never suppresses a
@@ -20,21 +20,27 @@ take the lock, in the window between the last lstat and the replace is outside t
 window and cannot close it); the replace then wins and the swapped-in content is overwritten, never merged.
 Records are judged in order by ONE function (parse_records) used by the reader and by add's duplicate check: the first valid
 record for a resolved path is the accepted one, a later one is refused; a refused record is never counted as listed.
-There is no remove verb in this part (it comes back as its own change): to drop a line, edit the file by hand.
+There is no remove verb in these parts (it comes back as its own change): to drop a line, edit the file.
 A missing file is an empty list.
 
     unpushed_allowlist.py add [--kind no-remote|ahead] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
                                                         4 refused · 22 usage · 75 lock held)
     unpushed_allowlist.py list                          print the file
-    unpushed_allowlist.py status <list-file>            what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
-                                                        list excuses), LISTED n, LOCALONLY n, WARN <text> (a refused line)
+    unpushed_allowlist.py bundle-ok <repo> <bundle>     exit 0 ok · 1 INVALID (measured) · 2 could not be MEASURED (the verifier timed out or could not run); ok only when the bundle's pack payload is complete (its trailing checksum) and `git bundle verify` accepts it
+    unpushed_allowlist.py entries                       valid entries as NUL-terminated `<realpath> <reason> <kind> <stem>` (no byte of a path is a delimiter); refusals on stderr
+    unpushed_allowlist.py status <bundle-dir> <held-file> <list-file>
+                                                        what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
+                                                        list excuses), LISTED n, LOCALONLY n,
+                                                        BUNDLED <YYYY-MM-DD>, WARN <text>
 Read-only except add, which writes only the list's own directory (a fresh exclusive temp file + rename, lock file beside it).
 """
 import datetime
 import fcntl
+import hashlib
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -42,9 +48,19 @@ LIST = os.environ.get("DREAMTEAM_UNPUSHED_LOCAL_ONLY") or os.path.join(
     os.path.expanduser("~"), ".config", "dreamteam", "unpushed-local-only.tsv")
 ROOTS = [r for r in (os.environ.get("DREAMTEAM_UNPUSHED_ROOTS") or
                      os.path.expanduser("~/Projects") + ":" + os.path.expanduser("~/srv")).split(":") if r]
+ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+    ENV.pop(_k, None)
 KINDS = ("no-remote", "ahead")
 NAME_RE = re.compile(r"^[A-Za-z0-9_+][A-Za-z0-9._+-]*\Z")   # \Z, not $: a trailing newline is not a name
+STEM_DIGITS = 32
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def stem_of(real):
+    """the bundle name's stem: <directory name>-<32 hex = 128 bits of sha256 of the canonical path>; stable for one repo, distinct for two"""
+    return os.path.basename(real) + "-" + hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:STEM_DIGITS]
 
 
 def roots_real():
@@ -156,12 +172,131 @@ def read_list():
     return entries, refused, None
 
 
-def cmd_status(listf):
+try:
+    GIT_TIMEOUT = float(os.environ.get("DREAMTEAM_GIT_TIMEOUT", "120"))   # a test seam: how long one git call may take
+except ValueError:
+    GIT_TIMEOUT = 120.0
+
+
+def git(repo, *args):
+    """the stdout of a git call, or None when it FAILED or timed out: an empty string is a real, empty answer. Callers must not
+    treat None as "nothing" (an empty list of branches is not a failed listing)."""
+    try:
+        p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", repo] + list(args), env=ENV,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+
+
+def bundles_of(bdir, name):
+    """the repo's bundles, newest first: only files named exactly <name>-<8 digits>.bundle"""
+    rx = re.compile("^" + re.escape(name) + r"-(\d{8})\.bundle$")
+    try:
+        found = sorted((m.group(1) for m in map(rx.match, os.listdir(bdir)) if m), reverse=True)
+    except OSError:
+        found = []
+    return found
+
+
+def bundle_pack_state(path):
+    """BUNDLE_OK, BUNDLE_INVALID or BUNDLE_UNMEASURED for the file's PACK payload. OK: a git bundle whose header ends with an empty
+    line, whose payload starts with PACK and whose pack trailing checksum (the hash of everything before it) matches. `git bundle
+    verify` and `list-heads` read the header and prerequisites only: a bundle cut off right after its header passes neither check.
+    INVALID is a MEASURED verdict: a refused FILE TYPE (a symlink, a FIFO or anything not regular, decided by lstat/fstat, never by
+    an errno alone) or a payload that is malformed, cut off or damaged. UNMEASURED: any OSError while looking at or reading a regular
+    file (EACCES, EIO, a vanished file ...) is no verdict about the payload and must never be read as corruption."""
+    try:
+        st0 = os.lstat(path)
+    except OSError:
+        return BUNDLE_UNMEASURED
+    if not stat.S_ISREG(st0.st_mode):                 # a symlink, a FIFO, a directory ...: not ours to read, invalid at once
+        return BUNDLE_INVALID
+    try:
+        # O_NOFOLLOW (a symlink is not ours), O_NONBLOCK (a FIFO with no writer must not hang the open)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        try:                                          # replaced since the lstat? then it is a refused type, otherwise it is just unreadable
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                return BUNDLE_INVALID
+        except OSError:
+            pass
+        return BUNDLE_UNMEASURED
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return BUNDLE_INVALID
+    except OSError:
+        os.close(fd)
+        return BUNDLE_UNMEASURED
+    try:
+        with os.fdopen(fd, "rb") as f:
+            first = f.readline()
+            if first not in (b"# v2 git bundle\n", b"# v3 git bundle\n"):
+                return BUNDLE_INVALID
+            algo = hashlib.sha1
+            while True:
+                line = f.readline()
+                if not line:
+                    return BUNDLE_INVALID
+                if line == b"\n":
+                    break
+                if line.startswith(b"@object-format=") and line.strip() == b"@object-format=sha256":
+                    algo = hashlib.sha256
+            start = f.tell()
+            size = os.fstat(f.fileno()).st_size
+            dlen = algo().digest_size
+            total = size - start - dlen
+            if total < 12 or f.read(4) != b"PACK":
+                return BUNDLE_INVALID
+            f.seek(start)
+            h = algo()
+            left = total
+            while left > 0:
+                chunk = f.read(min(1 << 20, left))
+                if not chunk:
+                    return BUNDLE_INVALID
+                h.update(chunk)
+                left -= len(chunk)
+            return BUNDLE_OK if f.read(dlen) == h.digest() and f.read(1) == b"" else BUNDLE_INVALID
+    except OSError:
+        return BUNDLE_UNMEASURED                       # the read itself failed: no verdict about the payload
+
+
+BUNDLE_OK, BUNDLE_INVALID, BUNDLE_UNMEASURED = "ok", "invalid", "unmeasured"
+
+
+def bundle_state(repo, path):
+    """BUNDLE_OK, BUNDLE_INVALID or BUNDLE_UNMEASURED. INVALID is a MEASURED verdict: the pack payload is incomplete or damaged
+    (bundle_pack_state), or `git bundle verify` ran and rejected the file. UNMEASURED means the verdict could not be reached: the
+    verifier timed out or could not be run at all. An unmeasured bundle is NOT evidence of corruption and must never be treated
+    as invalid (quarantined, deleted, called corrupt): the caller reports a measurement failure and leaves the file alone."""
+    ps = bundle_pack_state(path)
+    if ps != BUNDLE_OK:
+        return ps                                      # INVALID (a measured bad payload / refused type) or UNMEASURED (could not read it)
+    try:
+        p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", repo, "bundle", "verify", path], env=ENV,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return BUNDLE_UNMEASURED
+    return BUNDLE_OK if p.returncode == 0 else BUNDLE_INVALID
+
+
+def bundle_ok(repo, path):
+    """a bundle that can be trusted as a backup of <repo>: its pack payload is complete (bundle_pack_state) AND `git bundle verify` accepts it"""
+    return bundle_state(repo, path) == BUNDLE_OK
+
+
+def cmd_status(bdir, heldf, listf):
     entries, refused, note = read_list()
     for n, why in refused:
         print(f"WARN\tallowlist line {n} refused: {why}")
     if note:
         print(f"WARN\t{note}")
+    try:
+        held = set(open(heldf).read().split("\n")) if not os.path.islink(heldf) else set()
+    except OSError:
+        held = set()
     rows = []
     try:
         raw_rows, _ident = read_live(listf)   # opened like the list: no FIFO to hang on, no symlink followed
@@ -176,8 +311,82 @@ def cmd_status(listf):
     sup = [(by_real[r][0], by_real[r]) for r, k in kinds.items() if r in by_real and by_real[r][0] == k]
     for k, p in sup:
         print(f"SUPPRESS\t{k}\t{p[1]}")
+    newest = ""
+    for real, _, _ in entries:
+        if not os.path.isdir(real):             # moved or deleted since it was listed: said, never skipped silently
+            print(f"WARN\tallowlisted repository missing (moved or deleted): {real}")
+            continue
+        name = os.path.basename(real)
+        stem = stem_of(real)
+        have = bundles_of(bdir, stem)
+        own = os.path.join(bdir, stem + ".path")
+        owner = None
+        try:
+            if os.path.isfile(own) and not os.path.islink(own):
+                owner = open(own, "rb").read().decode("utf-8", "surrogateescape").rstrip("\n")
+        except OSError:
+            owner = None
+        if owner is not None and owner != real:       # the stem's recorded owner is another path: never read its bundles as ours
+            print(f"WARN\tbundle owner differs: {name}")
+            continue
+        if owner is None:                             # no readable owner record (or a symlink): its bundles are nobody's we can name
+            have = []
+        # only a VERIFIED bundle counts: the newest one that is complete (its pack checksum) and that `git bundle verify` accepts;
+        # a truncated, empty or corrupt file is nobody's backup, however new its name says it is
+        usable = None
+        bad, unmeasured = [], []                      # newest first: measured-invalid files, and files whose verdict could not be reached
+        for d in have:
+            st_ = bundle_state(real, os.path.join(bdir, f"{stem}-{d}.bundle"))
+            if st_ == BUNDLE_OK:
+                usable = d
+                break
+            (unmeasured if st_ == BUNDLE_UNMEASURED else bad).append(d)
+        if usable is not None and usable > newest:    # only a bundle whose owner record names this repo counts
+            newest = usable
+        # A measurement failure is said WHATEVER else is true of the repo (held over the size cap, no usable bundle, a good older one):
+        # it is not a verdict, never "invalid", and never hidden behind the held / missing / usable summary below.
+        if unmeasured:
+            print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad): {name} ({', '.join(f'{stem}-{d}.bundle' for d in unmeasured)})")
+        if stem in held:
+            print(f"WARN\theld (size): {name}")
+        elif not have:
+            if git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}") is not None:
+                print(f"WARN\tnot bundled: {name}")
+        elif usable is None:
+            if bad:
+                print(f"WARN\tinvalid bundle (truncated or corrupt, no usable backup): {name}")
+        else:
+            newer_bad = ", ".join(f"{stem}-{d}.bundle" for d in bad if d > usable)
+            if newer_bad:
+                print(f"WARN\tinvalid bundle newer than the last good one: {name} ({newer_bad})")
+            head = git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+            heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{stem}-{usable}.bundle"))
+            adv = {}
+            for ln in (heads or "").split("\n"):
+                if " " in ln:
+                    sha, ref = ln.split(" ", 1)
+                    adv[ref] = sha
+            stale = head is not None and (heads is None or head.strip() not in adv.values())
+            if not stale and heads is not None:
+                # the tips of every local branch, not only HEAD's: a branch the bundle does not carry, or carries at another
+                # commit, leaves local-only commits unprotected (a detached HEAD is covered by the HEAD test above)
+                tips = git(real, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+                if tips is None:
+                    # the listing FAILED or timed out: that is not "zero branches". Protection of every local branch is unproven.
+                    print(f"WARN\tmeasurement failed (the branch tips could not be read, so protection of every local branch is unproven): {name}")
+                else:
+                    for ln in tips.split("\n"):
+                        if " " in ln:
+                            sha, ref = ln.split(" ", 1)
+                            if adv.get(ref) != sha:
+                                stale = True
+                                break
+            if stale:
+                print(f"WARN\tstale bundle: {name}")
     print(f"LISTED\t{len(entries)}")
     print(f"LOCALONLY\t{len(sup)}")
+    if newest:
+        print(f"BUNDLED\t{newest[:4]}-{newest[4:6]}-{newest[6:]}")
     return 0
 
 
@@ -322,8 +531,22 @@ def main(a):
             return 1
         sys.stdout.write(raw.decode("utf-8", "surrogateescape"))
         return 0
-    if verb == "status" and len(a) == 3:
-        return cmd_status(a[2])
+    if verb == "entries" and len(a) == 2:
+        entries, refused, note = read_list()
+        for n, why in refused:
+            print(f"allowlist line {n} refused: {why}", file=sys.stderr)
+        if note:
+            print(note, file=sys.stderr)
+        for real, reason, kind in entries:
+            sys.stdout.buffer.write(b"\0".join(x.encode("utf-8", "surrogateescape") for x in (real, reason, kind, stem_of(real))) + b"\0")
+        return 0
+    if verb == "bundle-ok" and len(a) == 4:      # bundle-ok <repo> <bundle file>: exit 0 only for a trustworthy bundle (bundle_ok)
+        try:
+            return {BUNDLE_OK: 0, BUNDLE_INVALID: 1}.get(bundle_state(a[2], a[3]), 2)   # 0 ok, 1 invalid (measured), 2 could not be measured
+        except Exception:                                                                 # a crash is no verdict about the bundle either
+            return 2
+    if verb == "status" and len(a) == 5:
+        return cmd_status(a[2], a[3], a[4])
     print("usage: unpushed-local-only.sh add [--kind no-remote|ahead] <path> <reason> [who] | list", file=sys.stderr)
     return 22
 
