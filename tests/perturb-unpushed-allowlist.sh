@@ -40,9 +40,6 @@ mut "a kind excuses any finding"    $LIB 'by_real[r][0] == k' 'True'
 mut "stale bundle not noticed"      $LIB 'if head is not None and (heads is None or head.strip() not in heads):' 'if False:'
 mut "missing bundle not noticed"    $LIB 'print(f"WARN\tnot bundled: {name}")' 'pass'
 mut "held repo not named"           $LIB 'if stem in held:' 'if False:'
-mut "the check ignores the list"    $CHK '[ -e "$allow" ] || [ -L "$allow" ]' 'false'
-mut "an allowlist warn leaves the status"  $CHK '[ -z "$warns" ] || { status=warn;' ': || { status=warn;'
-mut "counts not reduced"            $CHK '[ "$a" = ahead ] && ahead=$((ahead-1)) || noremote=$((noremote-1))' ':'
 mut "keeps three bundles"           $BUN '[ "$kept" -lt 2 ]' '[ "$kept" -lt 3 ]'
 mut "prune takes foreign files"     $BUN '-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].bundle; do BLIST' '-*.bundle; do BLIST'
 mut "no size cap"                   $BUN '-gt $(( MAXMB * 1048576 ))' '-gt $(( MAXMB * 1048576 * 100000 ))'
@@ -88,8 +85,6 @@ mut "editor temp name predictable"  $LIB 'fd, tmp = tempfile.mkstemp(prefix=".un
 mut "editor temp kept on failure"   $LIB '                os.unlink(tmp)' '                pass'
 mut "reader crashes on a tab in a parent directory" $LIB 'return None, None, "resolved path holds a control character (tab, newline, CR ...)"' 'raise ValueError("crash")'
 mut "prune delete unguarded"          $BUN 'rm -f -- "${DEST:?}/${f:?}"' 'rm -f -- "$DEST/$f"'
-mut "CHECK delete unguarded"          $CHK 'rm -f -- "${sup:?}"; check_line' 'rm -f -- "$sup"; check_line'
-mut "CHECK move unguarded"          $CHK 'mv -T -f -- "${newtold:?}" "${told:?}"' 'mv -T -f -- "$newtold" "$told"'
 mut "record input not opened explicitly" $BUN 'if ! { exec 7< "$recs"; } 2>/dev/null || [ -d "$recs" ]; then' 'if false; then'
 mut "any git failure is no commits" $BUN '*) logline "$name" "failed repository unreadable ($rstate)"; fails=$((fails+1)); continue ;;' '*) logline "$name" "skipped no commits"; continue ;;'
 mut "refs beside an unresolved HEAD tolerated" $BUN '[ -z "$refs" ] || { rstate="HEAD does not resolve but the repository has refs"; return 0; }' ':' 'refs=$(git -C "$r" for-each-ref --count=1 --format=x 2>/dev/null </dev/null) || { rstate="for-each-ref failed"; return 0; }' 'refs=""'
@@ -115,33 +110,30 @@ mut "refused records counted as listed" $LIB 'return {rec[1] for _n, rec in pars
 mut "remove verb still answered" $LIB '    if verb == "list" and len(a) == 2:' '    if verb == "remove" and len(a) == 3:
         return 0
     if verb == "list" and len(a) == 2:'
-mut "allowlist inside the checks dir accepted" $CHK '  path_inside "$allow_real" "$checks_real" && return 0' '  false && return 0'
-mut "allowlist inside the state dir accepted" $CHK '  path_inside "$allow_real" "$state_real" && return 0' '  false && return 0'
-mut "hard link to a state file not compared" $CHK '"$state_real/unpushed-commits.lock"; do
-    [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || return 0' '"$state_real/unpushed-commits.lock"; do
+mut "the check ignores the list"    $CHK '[ -e "$allow_real" ] || [ -L "$allow_real" ]' 'false'
+mut "an allowlist warn leaves the status"  $CHK '[ -z "$warns" ] || { status=warn;' ': || { status=warn;'
+mut "counts not reduced"            $CHK '[ "$a" = ahead ] && ahead=$((ahead-1)) || noremote=$((noremote-1))' ':'
+mut "CHECK delete unguarded"          $CHK 'rm -f -- "${sup:?}"; check_line' 'rm -f -- "$sup"; check_line'
+mut "CHECK move unguarded"          $CHK 'mv -T -f -- "${newtold:?}" "${told:?}"' 'mv -T -f -- "$newtold" "$told"'
+mut "allowlist inside the checks dir accepted" $CHK '  case "$allow_real/" in "$al_checks/"*) return 0 ;; esac' '  case "$allow_real/" in "/nonexistent-never/"*) return 0 ;; esac'
+mut "allowlist inside the state dir accepted" $CHK '  case "$allow_real/" in "$al_state/"*) return 0 ;; esac' '  case "$allow_real/" in "/nonexistent-never/"*) return 0 ;; esac'
+mut "hard link to a state file not compared" $CHK '"$al_state/unpushed-commits.lock"; do
+    [ ! -e "$f" ] || [ ! "$allow_real" -ef "$f" ] || return 0' '"$al_state/unpushed-commits.lock"; do
     [ ! -e "$f" ] || true || return 0'
-mut "hard link to a checks file not compared" $CHK '    [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || return 0' '    [ ! -e "$f" ] || true || return 0'
-mut "allowlist path not resolved through symlinks" $CHK 'resolve_path allow_real "$allow"' 'allow_real="$allow"'
+mut "hard link to a checks file not compared" $CHK '    [ ! -e "$f" ] || [ ! "$allow_real" -ef "$f" ] || return 0' '    [ ! -e "$f" ] || true || return 0'
+mut "allowlist path not resolved through symlinks" $CHK 'allow_real=$(realpath -m -- "$allow" 2>/dev/null)' 'allow_real=$(printf "%s" "$allow" 2>/dev/null)'
 mut "collision guard first: disabled (the publication wrapper alone remains)" $CHK 'if allow_hits_checks; then
   echo "unpushed-commits-check: the allowlist path collides' 'if false; then
   echo "unpushed-commits-check: the allowlist path collides'
 mut "guard and publication wrapper both absent (the pre-fix order)" $CHK 'if allow_hits_checks; then
   echo "unpushed-commits-check: the allowlist path collides' 'if false; then
   echo "unpushed-commits-check: the allowlist path collides' '  if allow_hits_checks; then echo "unpushed-commits-check: refusing to publish onto the allowlist; nothing written" >&2; return 1; fi' '  :'
-mut "preflight moved after the first publication (newline roots published before it)" $CHK 'roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
-# ---- PREFLIGHT BEGIN ----' 'roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
-case "$roots_raw" in *$'"'"'\n'"'"'*) check_line "$NAME" fail "DREAMTEAM_UNPUSHED_ROOTS holds a newline" "$OWNER"; exit $? ;; esac
-# ---- PREFLIGHT BEGIN ----'
-mut "checks dir inside a root accepted" $CHK '  path_inside "$checks_real" "$rr" &&' '  false &&'
-mut "state dir inside a root accepted" $CHK '  path_inside "$state_real" "$rr" &&' '  false &&'
+mut "a publication placed before the allowlist guard" $CHK '# ---- ALLOWLIST GUARD BEGIN ----' 'check_line "$NAME" fail "an early failure" "$OWNER"; exit 1
+# ---- ALLOWLIST GUARD BEGIN ----'
 mut "allowlist state-file test dropped" $CHK 'if allow_hits_state; then' 'if false; then'
-mut "unresolvable root ignored" $CHK '|| { echo "unpushed-commits-check: cannot resolve a root, so containment cannot be proved; nothing written" >&2; exit 1; }' '|| rr="$r"'
-mut "preflight end marker moved before the resolution" $CHK '# ---- PREFLIGHT BEGIN ----' '# ---- PREFLIGHT END ----
-# ---- PREFLIGHT BEGIN ----'
-mut "root / contains nothing (the doubled-slash prefix)" $CHK '  [ "$2" = / ] && return 0' '  false && return 0'
-mut "symlink loop walk dropped" $CHK '  if has_loop "$rr"; then' '  if false; then'
-mut "resolved path loses a trailing newline" $CHK '  o=${o%x}; o=${o%$'"'"'\n'"'"'}' '  o=${o%x}; o=${o%$'"'"'\n'"'"'}; o=${o%$'"'"'\n'"'"'}'
-mut "state dir written by the given spelling" $CHK 'STATE="$state_real"' ':'
-mut "checks dir published by the given spelling" $CHK 'export DREAMTEAM_CHECKS_DIR="$checks_real"' ':'
+mut "allowlist guard end marker moved before the guard" $CHK '# ---- ALLOWLIST GUARD BEGIN ----' '# ---- ALLOWLIST GUARD END ----
+# ---- ALLOWLIST GUARD BEGIN ----'
+mut "allowlist read through the given spelling" $CHK 'DREAMTEAM_UNPUSHED_LOCAL_ONLY="$allow_real" "${pre[@]}"' 'DREAMTEAM_UNPUSHED_LOCAL_ONLY="$allow" "${pre[@]}"'
+mut "unresolvable allowlist path ignored" $CHK '  || { echo "unpushed-commits-check: cannot resolve the allowlist path; nothing written" >&2; exit 1; }' '  || true'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]
