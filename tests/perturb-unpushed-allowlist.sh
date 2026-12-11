@@ -116,8 +116,10 @@ mut "remove verb still answered" $LIB '    if verb == "list" and len(a) == 2:' '
         return 0
     if verb == "list" and len(a) == 2:'
 mut "allowlist inside the checks dir accepted" $CHK 'case "$allow_real/" in "$checks_real/"*) return 0 ;; esac' 'case "$allow_real/" in "/nonexistent-never/"*) return 0 ;; esac'
-mut "allowlist inside the state dir accepted" $CHK 'case "$allow_real/" in "$state_real/"*) check_line' 'case "$allow_real/" in "/nonexistent-never/"*) check_line'
-mut "hard link to a state file not compared" $CHK '[ ! "$allow" -ef "$f" ] || { check_line "$NAME" fail "allowlist path collides with a state file: nothing' 'true || { check_line "$NAME" fail "allowlist path collides with a state file: nothing'
+mut "allowlist inside the state dir accepted" $CHK 'case "$allow_real/" in "$state_real/"*) return 0 ;; esac' 'case "$allow_real/" in "/nonexistent-never/"*) return 0 ;; esac'
+mut "hard link to a state file not compared" $CHK '"$state_real/unpushed-commits.lock"; do
+    [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || return 0' '"$state_real/unpushed-commits.lock"; do
+    [ ! -e "$f" ] || true || return 0'
 mut "hard link to a checks file not compared" $CHK '    [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || return 0' '    [ ! -e "$f" ] || true || return 0'
 mut "allowlist path not resolved through symlinks" $CHK 'allow_real=$(realpath -m -- "$allow" 2>/dev/null)' 'allow_real=$(printf "%s" "$allow" 2>/dev/null)'
 mut "collision guard first: disabled (the publication wrapper alone remains)" $CHK 'if allow_hits_checks; then
@@ -126,5 +128,15 @@ mut "collision guard first: disabled (the publication wrapper alone remains)" $C
 mut "guard and publication wrapper both absent (the pre-fix order)" $CHK 'if allow_hits_checks; then
   echo "unpushed-commits-check: the allowlist path collides' 'if false; then
   echo "unpushed-commits-check: the allowlist path collides' '  if allow_hits_checks; then echo "unpushed-commits-check: refusing to publish onto the allowlist; nothing written" >&2; return 1; fi' '  :'
+mut "preflight moved after the first publication (newline roots published before it)" $CHK 'roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
+# ---- PREFLIGHT BEGIN ----' 'roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
+case "$roots_raw" in *$'"'"'\n'"'"'*) check_line "$NAME" fail "DREAMTEAM_UNPUSHED_ROOTS holds a newline" "$OWNER"; exit $? ;; esac
+# ---- PREFLIGHT BEGIN ----'
+mut "checks dir inside a root accepted" $CHK '"$rr/"*) echo "unpushed-commits-check: the checks dir lies inside' '"/nonexistent-never/"*) echo "unpushed-commits-check: the checks dir lies inside'
+mut "state dir inside a root accepted" $CHK '"$rr/"*) echo "unpushed-commits-check: the state dir lies inside' '"/nonexistent-never/"*) echo "unpushed-commits-check: the state dir lies inside'
+mut "allowlist state-file test dropped" $CHK 'if allow_hits_state; then' 'if false; then'
+mut "unresolvable root ignored" $CHK '|| { echo "unpushed-commits-check: cannot resolve a root, so containment cannot be proved; nothing written" >&2; exit 1; }' '|| rr="$r"'
+mut "preflight end marker moved before the resolution" $CHK '# ---- PREFLIGHT BEGIN ----' '# ---- PREFLIGHT END ----
+# ---- PREFLIGHT BEGIN ----'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]
