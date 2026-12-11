@@ -64,5 +64,10 @@ mut "refused records counted as listed" $LIB 'return {rec[1] for _n, rec in pars
 mut "remove verb still answered" $LIB '    if verb == "status" and len(a) == 3:' '    if verb == "remove" and len(a) == 3:
         return 0
     if verb == "status" and len(a) == 3:'
+mut "allowlist inside the checks dir accepted" $CHK 'case "$allow_real/" in "$checks_real/"*) echo' 'case "$allow_real/" in "/nonexistent-never/"*) echo'
+mut "allowlist inside the state dir accepted" $CHK 'case "$allow_real/" in "$state_real/"*) check_line' 'case "$allow_real/" in "/nonexistent-never/"*) check_line'
+mut "hard link to a state file not compared" $CHK '[ ! "$allow" -ef "$f" ] || { check_line "$NAME" fail "allowlist path collides with a state file: nothing' 'true || { check_line "$NAME" fail "allowlist path collides with a state file: nothing'
+mut "hard link to a checks file not compared" $CHK '[ ! "$allow" -ef "$f" ] || { echo "unpushed-commits-check: the allowlist path collides with a checks file; nothing written"' 'true || { echo "unpushed-commits-check: the allowlist path collides with a checks file; nothing written"'
+mut "allowlist path not resolved through symlinks" $CHK 'allow_real=$(realpath -m -- "$allow" 2>/dev/null)' 'allow_real=$(printf "%s" "$allow" 2>/dev/null)'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]
