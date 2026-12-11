@@ -57,12 +57,12 @@ mut "replace without the identity check" $LIB 'if not same:' 'if False:'
 mut "lock opened blocking"          $LIB 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)' 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)'
 mut "hard-linked lock accepted"     $LIB 'if st.st_nlink != 1:' 'if False:'
 mut "findings file opened by name" $LIB 'raw_rows, _ident = read_live(listf)' 'raw_rows = open(listf, "rb").read()'
-mut "refused records counted as listed" $LIB 'return {real for _i, real in accepted_records(old)}' 'return {os.path.realpath(l.split("\t")[0]) for l in old.decode("utf-8", "surrogateescape").split("\n") if l.strip() and not l.startswith("#")}'
-mut "remove touches refused records" $LIB 'hit = next((i for i, real in accepted_records(old) if real == target), None)' 'hit = next((i for i, (_n, _raw, rec) in enumerate(recs) if rec is not None and os.path.realpath(rec[0][0]) == target), None)'
-mut "remove rebuilds with newline joins" $LIB 'return b"".join(raw for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0' 'return b"\n".join(raw.rstrip(b"\n") for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0'
-mut "line terminators dropped on split" $LIB 'lines = [p + b"\n" for p in parts[:-1]]' 'lines = [p for p in parts[:-1]]'
 mut "duplicate rule not shared (seen never filled)" $LIB '        if not why:
             seen.add(real)' '        if False:
             seen.add(real)'
+mut "refused records counted as listed" $LIB 'return {rec[1] for _n, rec in parse_records(old) if rec is not None and rec[3] is None}' 'return {os.path.realpath(l.split("\t")[0]) for l in old.decode("utf-8", "surrogateescape").split("\n") if l.strip() and not l.startswith("#")}'
+mut "remove verb still answered" $LIB '    if verb == "status" and len(a) == 3:' '    if verb == "remove" and len(a) == 3:
+        return 0
+    if verb == "status" and len(a) == 3:'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

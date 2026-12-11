@@ -34,22 +34,22 @@ helper add --kind sideways "$P/r2" "x" >/dev/null 2>&1; [ "$?" = 4 ] && ok || ba
 helper add --kind ahead "$P/r2" "third-party fork" jp >/dev/null 2>&1; [ "$?" = 0 ] && ok || bad "--kind ahead refused"
 awk -F '\t' '$5=="ahead"{f=1} END{exit !f}' "$LO" && ok || bad "the kind column is missing"
 [ "$(helper list | wc -l)" = 2 ] && ok || bad "list: $(helper list)"
-helper remove "$P/r2" >/dev/null 2>&1; [ "$?" = 0 ] && [ "$(helper list | wc -l)" = 1 ] && ok || bad "remove"
-helper remove "$P/r2" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "removing an unlisted path was not 1"
+# there is no remove verb in this part: usage, exit 22 (a hand edit drops a line)
+helper remove "$P/r2" >/dev/null 2>"$T/rm.err"; [ "$?" = 22 ] && grep -q "usage: .*add .*| list" "$T/rm.err" && ! grep -q remove "$T/rm.err" && ok || bad "remove did not exit 22 with the add | list usage line: $(cat "$T/rm.err")"
+[ "$(helper list | wc -l)" = 2 ] && ok || bad "a refused remove changed the list"
+grep -a -v "third-party fork" "$LO" > "$T/lo.keep"; cat -- "$T/lo.keep" > "$LO"; [ "$(helper list | wc -l)" = 1 ] && ok || bad "list after a hand edit"
 helper >/dev/null 2>&1; [ "$?" = 22 ] && ok || bad "no verb was not 22"
 # comments and foreign lines survive an edit byte for byte
 printf '# decided by jp\n\nnot a real line\n' >> "$LO"; before=$(cat "$LO")
 helper add "$P/r2" "again, with reason" jp >/dev/null 2>&1
 { head -c ${#before} "$LO" | cmp -s - <(printf '%s' "$before"); } && ok || bad "an edit changed bytes it does not own"
-helper remove "$P/r2" >/dev/null 2>&1
+grep -a -v "again, with reason" "$LO" > "$T/lo.keep"; cat -- "$T/lo.keep" > "$LO"
 # a held lock: exit 75
 ( exec 8>> "$LO.lock"; flock -n 8; DREAMTEAM_UNPUSHED_LOCK_WAIT=0.2 helper add "$P/r2" "x" >/dev/null 2>&1; [ "$?" = 75 ] ) && ok || bad "a held lock was not 75"
 # eight concurrent edits all land
 for i in 1 2 3 4 5 6 7 8; do mk "$P/c$i"; done
 for i in 1 2 3 4 5 6 7 8; do helper add "$P/c$i" "concurrent $i" jp >/dev/null 2>&1 & done; wait
 n=$(helper list | grep -c $'\tconcurrent '); [ "$n" = 8 ] && ok || bad "concurrent adds: $n of 8 landed"
-for i in 1 2 3 4 5 6 7 8; do helper remove "$P/c$i" >/dev/null 2>&1 & done; wait
-[ "$(helper list | grep -c $'\tconcurrent ')" = 0 ] && ok || bad "concurrent removes left lines"
 
 # --- the reader: what it refuses, and the control that a good line is kept
 printf '%s\tfine\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"
@@ -128,9 +128,9 @@ done
 printf '%s\treason\t2026-12-10\tjp\n' "$RP" > "$LO"; [ "$(status | grep -c '^LISTED.1$')" = 1 ] && ok || bad "negative control: a plain record was refused"
 # (3) the editor opens the live list under the lock, O_NOFOLLOW: a symlink swapped in after the lock was taken is a refusal
 printf '%s\tforeign\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$T/lock.target"; LT=$(cat "$T/lock.target"); ln -sf "$T/lock.target" "$T/swap.link"
-for verb in add remove; do
+for verb in add; do
   printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"
-  if [ "$verb" = add ]; then args=("$P/ok1" "by decision" jp); else args=("$P/r1"); fi
+  args=("$P/ok1" "by decision" jp)
   ln -sf "$T/lock.target" "$T/swap.link"
   DRV_SWAP_AFTER_LOCK=1 DRV_SWAP_NEW="$T/swap.link" env_ python3 -I "$T/drv.py" "$PYLIB" "$verb" "${args[@]}" >/dev/null 2>&1; rc=$?
   [ "$rc" != 0 ] && [ "$(cat "$T/lock.target")" = "$LT" ] && [ -L "$LO" ] && ok || bad "$verb: a symlink swapped in after the lock was followed or replaced (rc $rc; symlink still there: $([ -L "$LO" ] && echo yes || echo no); target: $(cat "$T/lock.target"))"
@@ -162,7 +162,7 @@ for lk in fifo dir hardlink symlink; do
   rm -rf "${LO:?}.lock"
 done
 timeout 2 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" bash "$H" add "$P/ok1" "x" jp >/dev/null 2>&1; [ "$?" = 0 ] && ok || bad "negative control: a plain lock file did not work"
-helper remove "$P/ok1" >/dev/null 2>&1
+rm -f "${LO:?}"
 # (2) an existing record is validated before anything is done with it: a NUL in its PATH, a bad date, a malformed line
 printf '# keep me\n\n%s\0x\treason\t2026-12-10\tjp\n%s\tr\t2026-13-45\tjp\n%s\tr\t2026-12-10\tjp\r\nnot a record\n%s\tfirst\t2026-12-10\tjp\n%s\tsecond\t2026-12-10\tjp\tahead\n' \
   "$(realpath "$P/ok1")" "$(realpath "$P/ok1")" "$(realpath "$P/r2")" "$(realpath "$P/r1")" "$(realpath "$V/r3")" > "$LO"
@@ -170,37 +170,16 @@ cp "$LO" "$T/lo.orig"
 # a valid add of a repo whose only existing row is a refused one (bad date) is not a duplicate; a NUL-path row cannot crash the editor
 DRV_REALPATH_RAISES=1 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "now decided" jp >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && grep -q $'\tnow decided\t' "$LO" && ok || bad "a valid add was blocked by a refused record (rc $rc): exit 3 is the bad-date row counted as listed, 1 is a crash"
-# remove of a valid entry with malformed lines around it: every other byte identical
-cp "$T/lo.orig" "$LO"
-DRV_REALPATH_RAISES=1 env_ python3 -I "$T/drv.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
-grep -a -v "^$(realpath "$P/r1")"$'\t'first "$T/lo.orig" > "$T/lo.expect"
-[ "$rc" = 0 ] && cmp -s "$LO" "$T/lo.expect" && ok || bad "remove with malformed lines present: rc $rc, bytes differ: $(diff "$T/lo.expect" "$LO" | head -5 | od -c | head -4)"
-# a refused record can not be removed through the helper (it is not listed) and stays untouched
-cp "$T/lo.orig" "$LO"; DRV_REALPATH_RAISES=1 env_ python3 -I "$T/drv.py" "$PYLIB" remove "$P/r2" >/dev/null 2>&1; rc=$?
-[ "$rc" = 1 ] && cmp -s "$LO" "$T/lo.orig" && ok || bad "a refused record was removed or counted as listed (rc $rc)"
 # the reader agrees: the refused rows are warned about and only the valid ones are listed
 cp "$T/lo.orig" "$LO"; out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t2' && [ "$(printf '%s\n' "$out" | grep -c refused)" = 4 ] && ok || bad "the reader's view of the mixed list differs: $out"
 rm -f "${LO:?}"
-# --- review round 7 (xreview round 3 on Part 1 at 8170fe5): the remove path
+# --- review round 7 (xreview round 3 on Part 1 at 8170fe5): one duplicate rule, and the documented swap limit
 R1=$(realpath "$P/r1"); R2=$(realpath "$P/r2"); R3=$(realpath "$P/ok1")
 A1="$R1\ta\t2026-12-10\tjp"; A2="$R2\tb\t2026-12-10\tjp"; A3="$R3\tc\t2026-12-10\tjp"
-rmcase() {   # rmcase <label> <initial (printf format)> <path to remove> <expected bytes (printf format)>
-  printf "$2" > "$LO"; printf "$4" > "$T/rm.expect"
-  helper remove "$3" >/dev/null 2>&1; rc=$?
-  [ "$rc" = 0 ] && cmp -s "$LO" "$T/rm.expect" && ok || bad "remove ($1): rc $rc, bytes differ: $(od -c "$LO" | head -3) vs $(od -c "$T/rm.expect" | head -3)"
-}
-rmcase "the unterminated last record keeps the newline before it" "$A1\n$A2" "$P/r2" "$A1\n"
-rmcase "a middle record"            "$A1\n$A2\n$A3\n" "$P/r2" "$A1\n$A3\n"
-rmcase "the first record"           "$A1\n$A2\n$A3\n" "$P/r1" "$A2\n$A3\n"
-rmcase "the only record"            "$A1\n" "$P/r1" ""
-rmcase "the only record, unterminated" "$A1" "$P/r1" ""
-rmcase "CRLF-refused and blank lines, comments and an unterminated tail untouched" "\n\n$A2\r\n# c\n$A1\n\n$A3\r\nlast\tline" "$P/r1" "\n\n$A2\r\n# c\n\n$A3\r\nlast\tline"
-# one duplicate rule: the first valid record for a path is the accepted one; remove deletes only that one and leaves the refused duplicate
+# one duplicate rule: the first valid record for a path is the accepted one, a later one is refused; add sees the accepted one
 printf "$A1\n$R1\tsecond\t2026-12-10\tjp\n" > "$LO"; out=$(status)
 printf '%s\n' "$out" | grep -qx $'LISTED\t1' && printf '%s\n' "$out" | grep -q "line 2 refused: duplicate path" && ok || bad "status on a duplicate pair: $out"
 helper add "$P/r1" "again" >/dev/null 2>&1; [ "$?" = 3 ] && ok || bad "add did not see the accepted record as a duplicate"
-rmcase "the accepted record of a duplicate pair (the refused duplicate stays byte for byte)" "$A1\n$R1\tsecond\t2026-12-10\tjp\n" "$P/r1" "$R1\tsecond\t2026-12-10\tjp\n"
-out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q refused && ok || bad "status after removing the accepted record of a pair: $out"
 # the documented limit: a swap right after the final lstat is overwritten, never merged, and leaves no temp (outside the lock's contract)
 printf "$A1\n" > "$LO"; printf 'FOREIGN\n' > "$T/swap.foreign"
 DRV_SWAP_BEFORE_REPLACE=1 DRV_SWAP_NEW="$T/swap.foreign" env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "c" jp >/dev/null 2>&1; rc=$?
