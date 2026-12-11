@@ -92,13 +92,16 @@ printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ok || bad "only the one good lin
 printf '%s\n' 'import importlib.util, os, sys' 'os.getpid = lambda: 4242' \
   'if os.environ.get("DRV_FAIL_REPLACE"):' '    def _boom(*a, **k): raise OSError("boom")' '    os.replace = _boom' \
   's = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
-  'def _swap(): os.replace(os.environ["DRV_SWAP_NEW"], m.LIST)   # put the prepared file or symlink in the list'"'"'s place' \
+  '_REAL_REPLACE = os.replace' \
+  'def _swap(): _REAL_REPLACE(os.environ["DRV_SWAP_NEW"], m.LIST)   # put the prepared file or symlink in the list'"'"'s place' \
   'if os.environ.get("DRV_SWAP_AFTER_LOCK"):' '    _fl = m.fcntl.flock' \
   '    def _flock(fd, op):' '        r = _fl(fd, op)' '        if op & m.fcntl.LOCK_EX: _swap()' '        return r' '    m.fcntl.flock = _flock' \
   'if os.environ.get("DRV_SWAP_AFTER_READ"):' '    _mk = m.tempfile.mkstemp' \
   '    def _mkstemp(*a, **k):' '        r = _mk(*a, **k); _swap(); return r' '    m.tempfile.mkstemp = _mkstemp' \
   'if os.environ.get("DRV_REALPATH_RAISES"):   # what realpath does with an embedded NUL on some Python versions' '    _rp = m.os.path.realpath' \
   '    def _realpath(p, *a, **k):' '        if "\0" in str(p): raise ValueError("embedded null byte")' '        return _rp(p, *a, **k)' '    m.os.path.realpath = _realpath' \
+  'if os.environ.get("DRV_SWAP_BEFORE_REPLACE"):   # an external swap right after the final lstat' '    _rep = m.os.replace' \
+  '    def _replace(a, b):' '        _swap(); return _rep(a, b)' '    m.os.replace = _replace' \
   'sys.exit(m.main(["x"] + sys.argv[2:]))' > "$T/drv.py"
 rm -f "${LO:?}"; printf 'precious\n' > "$T/plant.target"; ln -s "$T/plant.target" "$T/cfg/.unpushed-local-only.4242.tmp"
 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "by decision" jp >/dev/null 2>&1; rc=$?
@@ -177,6 +180,31 @@ cp "$T/lo.orig" "$LO"; DRV_REALPATH_RAISES=1 env_ python3 -I "$T/drv.py" "$PYLIB
 [ "$rc" = 1 ] && cmp -s "$LO" "$T/lo.orig" && ok || bad "a refused record was removed or counted as listed (rc $rc)"
 # the reader agrees: the refused rows are warned about and only the valid ones are listed
 cp "$T/lo.orig" "$LO"; out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t2' && [ "$(printf '%s\n' "$out" | grep -c refused)" = 4 ] && ok || bad "the reader's view of the mixed list differs: $out"
+rm -f "${LO:?}"
+# --- review round 7 (xreview round 3 on Part 1 at 8170fe5): the remove path
+R1=$(realpath "$P/r1"); R2=$(realpath "$P/r2"); R3=$(realpath "$P/ok1")
+A1="$R1\ta\t2026-12-10\tjp"; A2="$R2\tb\t2026-12-10\tjp"; A3="$R3\tc\t2026-12-10\tjp"
+rmcase() {   # rmcase <label> <initial (printf format)> <path to remove> <expected bytes (printf format)>
+  printf "$2" > "$LO"; printf "$4" > "$T/rm.expect"
+  helper remove "$3" >/dev/null 2>&1; rc=$?
+  [ "$rc" = 0 ] && cmp -s "$LO" "$T/rm.expect" && ok || bad "remove ($1): rc $rc, bytes differ: $(od -c "$LO" | head -3) vs $(od -c "$T/rm.expect" | head -3)"
+}
+rmcase "the unterminated last record keeps the newline before it" "$A1\n$A2" "$P/r2" "$A1\n"
+rmcase "a middle record"            "$A1\n$A2\n$A3\n" "$P/r2" "$A1\n$A3\n"
+rmcase "the first record"           "$A1\n$A2\n$A3\n" "$P/r1" "$A2\n$A3\n"
+rmcase "the only record"            "$A1\n" "$P/r1" ""
+rmcase "the only record, unterminated" "$A1" "$P/r1" ""
+rmcase "CRLF-refused and blank lines, comments and an unterminated tail untouched" "\n\n$A2\r\n# c\n$A1\n\n$A3\r\nlast\tline" "$P/r1" "\n\n$A2\r\n# c\n\n$A3\r\nlast\tline"
+# one duplicate rule: the first valid record for a path is the accepted one; remove deletes only that one and leaves the refused duplicate
+printf "$A1\n$R1\tsecond\t2026-12-10\tjp\n" > "$LO"; out=$(status)
+printf '%s\n' "$out" | grep -qx $'LISTED\t1' && printf '%s\n' "$out" | grep -q "line 2 refused: duplicate path" && ok || bad "status on a duplicate pair: $out"
+helper add "$P/r1" "again" >/dev/null 2>&1; [ "$?" = 3 ] && ok || bad "add did not see the accepted record as a duplicate"
+rmcase "the accepted record of a duplicate pair (the refused duplicate stays byte for byte)" "$A1\n$R1\tsecond\t2026-12-10\tjp\n" "$P/r1" "$R1\tsecond\t2026-12-10\tjp\n"
+out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q refused && ok || bad "status after removing the accepted record of a pair: $out"
+# the documented limit: a swap right after the final lstat is overwritten, never merged, and leaves no temp (outside the lock's contract)
+printf "$A1\n" > "$LO"; printf 'FOREIGN\n' > "$T/swap.foreign"
+DRV_SWAP_BEFORE_REPLACE=1 DRV_SWAP_NEW="$T/swap.foreign" env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "c" jp >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && ! grep -q FOREIGN "$LO" && grep -q "^$R1"$'\t' "$LO" && grep -q "^$R3"$'\t' "$LO" && [ -z "$(find "$T/cfg" -name '.unpushed-local-only.*' ! -name '.unpushed-local-only.4242.tmp' ! -name '*.lock')" ] && ok || bad "a swap after the final lstat: rc $rc, content: $(cat "$LO"), temps: $(ls -A "$T/cfg")"
 rm -f "${LO:?}"
 # the findings file handed to `status` is opened like the list: a FIFO there is not waited on
 printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"; rm -f "${T:?}/findings.fifo"; mkfifo "$T/findings.fifo"

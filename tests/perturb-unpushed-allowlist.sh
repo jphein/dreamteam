@@ -56,8 +56,13 @@ mut "non-regular list accepted"     $LIB 'if not stat.S_ISREG(st.st_mode):' 'if 
 mut "replace without the identity check" $LIB 'if not same:' 'if False:'
 mut "lock opened blocking"          $LIB 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)' 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)'
 mut "hard-linked lock accepted"     $LIB 'if st.st_nlink != 1:' 'if False:'
-mut "refused records counted as listed" $LIB 'return {real for _raw, real in valid_records(old)}' 'return {os.path.realpath(l.split(b"\t")[0].decode("utf-8", "surrogateescape")) for l in old.split(b"\n") if l.strip() and not l.startswith(b"#")}'
-mut "remove touches refused records" $LIB 'drop = {raw for raw, real in valid_records(old) if real == target}' 'drop = {raw for raw in old.split(b"\n") if raw.split(b"\t")[0].decode("utf-8", "surrogateescape").startswith("/") and os.path.realpath(raw.split(b"\t")[0].decode("utf-8", "surrogateescape")) == target}'
 mut "findings file opened by name" $LIB 'raw_rows, _ident = read_live(listf)' 'raw_rows = open(listf, "rb").read()'
+mut "refused records counted as listed" $LIB 'return {real for _i, real in accepted_records(old)}' 'return {os.path.realpath(l.split("\t")[0]) for l in old.decode("utf-8", "surrogateescape").split("\n") if l.strip() and not l.startswith("#")}'
+mut "remove touches refused records" $LIB 'hit = next((i for i, real in accepted_records(old) if real == target), None)' 'hit = next((i for i, (_n, _raw, rec) in enumerate(recs) if rec is not None and os.path.realpath(rec[0][0]) == target), None)'
+mut "remove rebuilds with newline joins" $LIB 'return b"".join(raw for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0' 'return b"\n".join(raw.rstrip(b"\n") for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0'
+mut "line terminators dropped on split" $LIB 'lines = [p + b"\n" for p in parts[:-1]]' 'lines = [p for p in parts[:-1]]'
+mut "duplicate rule not shared (seen never filled)" $LIB '        if not why:
+            seen.add(real)' '        if False:
+            seen.add(real)'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]
