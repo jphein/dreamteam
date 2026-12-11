@@ -229,11 +229,12 @@ alive() {
 }
 # Which Claude Code process is this hook running under, and is it the kind that IS a lane? The NEAREST Claude Code
 # process above the hook in the process table decides:
-#   interactive  a session a person or the lead types into: comm `claude`, started without -p/--print, with no
+#   interactive  a session a person or the lead types into: Claude Code by its exe (cc_pid), started without -p/--print, with no
 #                other Claude Code process above it, and CLAUDE_CODE_ENTRYPOINT (when set) is `cli`
 #   headless     a `claude -p` run: its command line holds -p or --print, or the entrypoint variable says something
-#                other than `cli` (measured 2026-12-05 on 2.1.337: `sdk-cli`), or its comm is a version number
-#                (how some installs show it). On 2.1.337 a headless run's comm is `claude` like any other, and
+#                other than `cli` (measured 2026-12-05 on 2.1.337: `sdk-cli`). A version-number comm says nothing: since
+#                2.1.334 EVERY Claude Code process has one (read as headless until 12-11, the hook refused all 7 lanes' own
+#                sessions at the 12-10 23:47 relaunch). On 2.1.337 a headless run looked like any other process, and
 #                Claude Code's own sessions/<pid>.json calls it "interactive": neither can tell them apart.
 #   child        another Claude Code process stands above it: a run one session started, never the lane itself
 #   unknown      no Claude Code process above this hook, or the table or the command line cannot be read
@@ -244,23 +245,21 @@ alive() {
 # DREAMTEAM_LANE_PROC_ROOT are the tests' seams for "this process" and /proc; they prove nothing to anyone: any
 # process of the user can write a record without them.)
 session_kind() {
-  local chain p c a f
-  chain=$(ps -e -o pid=,ppid=,comm= 2>/dev/null | SELF="${DREAMTEAM_LANE_HOOK_SELF:-$$}" awk '
-    { par[$1] = $2; comm[$1] = $3 }
+  local chain p a f first="" n=0
+  chain=$(ps -e -o pid=,ppid= 2>/dev/null | SELF="${DREAMTEAM_LANE_HOOK_SELF:-$}" awk '
+    { par[$1] = $2 }
     END { c = ENVIRON["SELF"]
-          for (d = 0; d < 64 && c != "" && c != 0; d++) {
-            if (comm[c] == "claude" || comm[c] ~ /^[0-9]+\.[0-9]+(\.[0-9]+)*$/) printf "%s:%s ", c, comm[c]
-            c = par[c] } }') || { echo unknown; return; }
-  # shellcheck disable=SC2086
-  set -- $chain
-  [ "$#" -ge 1 ] || { echo unknown; return; }
-  p=${1%%:*}; c=${1#*:}
-  [ "$c" = claude ] || { echo headless; return; }
-  [ "$#" -eq 1 ] || { echo child; return; }
+          for (d = 0; d < 64 && c != "" && c != 0; d++) { printf "%s ", c; c = par[c] } }') || { echo unknown; return; }
+  for p in $chain; do                     # pids only (awk prints the chain of numbers it walked)
+    [[ "$p" =~ ^[0-9]+$ ]] || continue
+    cc_pid "$p" && { n=$((n + 1)); [ -n "$first" ] || first=$p; }
+  done
+  [ "$n" -ge 1 ] || { echo unknown; return; }
+  [ "$n" -eq 1 ] || { echo child; return; }
   [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = cli ] || { echo headless; return; }
-  f="${DREAMTEAM_LANE_PROC_ROOT:-/proc}/$p/cmdline"
+  f="${DREAMTEAM_LANE_PROC_ROOT:-/proc}/$first/cmdline"
   [ -r "$f" ] || { echo unknown; return; }
-  while IFS= read -r -d '' a; do case "$a" in -p|--print) echo headless; return ;; esac; done < "$f"
+  while IFS= read -r -d '' a; do case "$a" in --) break ;; -p|--print) echo headless; return ;; esac; done < "$f"
   echo interactive
 }
 # pane_live <session:window.pane>: that pane exists (the session by its EXACT name) and an interactive Claude Code

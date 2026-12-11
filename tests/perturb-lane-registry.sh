@@ -29,6 +29,8 @@ m "an updated binary (exe ' (deleted)') is not a Claude" $G '  x=${x% (deleted)}
 m "a headless run holds the lane's pane"         $G '-p|--print) return 1 ;;' '-p|--print) return 0 ;;'
 m "an npm install (node + cli.js) is not a Claude" $G '    while IFS= read -r -d '"'"''"'"' a; do [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && { cli=1; break; }; done < "$root/$1/cmdline"' '    :'
 m "options do not end at --"                     $G '--) return 0 ;; -p|--print) return 1 ;;' '-p|--print) return 1 ;;'
+m "session_kind knows no Claude by its exe"      $G '    cc_pid "$p" && { n=$((n + 1)); [ -n "$first" ] || first=$p; }' '    [ "$p" = x ] && { n=$((n + 1)); [ -n "$first" ] || first=$p; }'
+m "session_kind takes the first Claude as the only one" $G '  [ "$n" -eq 1 ] || { echo child; return; }' '  :'
 m "an unknown key is accepted"                   $G '      *)       echo "lane-registry: $f: unknown key '"'"'$k'"'"': refused" >&2; return 1 ;;' '      *)       : ;;'
 m "a doubled key is accepted"                    $G '    case "$seen" in *" $k "*) echo "lane-registry: $f holds $k twice: refused" >&2; return 1 ;; esac' ':'
 m "a record may name another lane"               $G '  [ "$R_name" = "$1" ] || { echo' '  true || { echo'
