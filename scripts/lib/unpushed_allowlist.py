@@ -26,6 +26,7 @@ A missing file is an empty list.
     unpushed_allowlist.py add [--kind no-remote|ahead] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
                                                         4 refused · 22 usage · 75 lock held)
     unpushed_allowlist.py list                          print the file
+    unpushed_allowlist.py bundle-ok <repo> <bundle>     exit 0 only when the bundle's pack payload is complete (its trailing checksum) and `git bundle verify` accepts it
     unpushed_allowlist.py entries                       valid entries as NUL-terminated `<realpath> <reason> <kind> <stem>` (no byte of a path is a delimiter); refusals on stderr
     unpushed_allowlist.py status <bundle-dir> <held-file> <list-file>
                                                         what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
@@ -190,6 +191,49 @@ def bundles_of(bdir, name):
     return found
 
 
+def bundle_pack_ok(path):
+    """True when the file is a git bundle whose PACK payload is complete: the header ends with an empty line, the payload starts
+    with PACK, and the pack's own trailing checksum (the hash of everything before it) matches. `git bundle verify` and `list-heads`
+    read the header and the prerequisites only: a bundle cut off right after its header, or an empty file, passes none of this."""
+    try:
+        with open(path, "rb") as f:
+            first = f.readline()
+            if first not in (b"# v2 git bundle\n", b"# v3 git bundle\n"):
+                return False
+            algo = hashlib.sha1
+            while True:
+                line = f.readline()
+                if not line:
+                    return False
+                if line == b"\n":
+                    break
+                if line.startswith(b"@object-format=") and line.strip() == b"@object-format=sha256":
+                    algo = hashlib.sha256
+            start = f.tell()
+            size = os.fstat(f.fileno()).st_size
+            dlen = algo().digest_size
+            total = size - start - dlen
+            if total < 12 or f.read(4) != b"PACK":
+                return False
+            f.seek(start)
+            h = algo()
+            left = total
+            while left > 0:
+                chunk = f.read(min(1 << 20, left))
+                if not chunk:
+                    return False
+                h.update(chunk)
+                left -= len(chunk)
+            return f.read(dlen) == h.digest() and f.read(1) == b""
+    except OSError:
+        return False
+
+
+def bundle_ok(repo, path):
+    """a bundle that can be trusted as a backup of <repo>: its pack payload is complete (bundle_pack_ok) AND `git bundle verify` accepts it"""
+    return bundle_pack_ok(path) and git(repo, "bundle", "verify", path) is not None
+
+
 def cmd_status(bdir, heldf, listf):
     entries, refused, note = read_list()
     for n, why in refused:
@@ -216,7 +260,8 @@ def cmd_status(bdir, heldf, listf):
         print(f"SUPPRESS\t{k}\t{p[1]}")
     newest = ""
     for real, _, _ in entries:
-        if not os.path.isdir(real):
+        if not os.path.isdir(real):             # moved or deleted since it was listed: said, never skipped silently
+            print(f"WARN\tallowlisted repository missing (moved or deleted): {real}")
             continue
         name = os.path.basename(real)
         stem = stem_of(real)
@@ -233,17 +278,44 @@ def cmd_status(bdir, heldf, listf):
             continue
         if owner is None:                             # no readable owner record (or a symlink): its bundles are nobody's we can name
             have = []
-        if have and have[0] > newest:                 # only a bundle whose owner record names this repo counts
-            newest = have[0]
+        # only a VERIFIED bundle counts: the newest one that is complete (its pack checksum) and that `git bundle verify` accepts;
+        # a truncated, empty or corrupt file is nobody's backup, however new its name says it is
+        usable = None
+        for d in have:
+            if bundle_ok(real, os.path.join(bdir, f"{stem}-{d}.bundle")):
+                usable = d
+                break
+        if usable is not None and usable > newest:    # only a bundle whose owner record names this repo counts
+            newest = usable
         if stem in held:
             print(f"WARN\theld (size): {name}")
         elif not have:
             if git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}") is not None:
                 print(f"WARN\tnot bundled: {name}")
+        elif usable is None:
+            print(f"WARN\tinvalid bundle (truncated or corrupt, no usable backup): {name}")
         else:
+            if have[0] != usable:
+                print(f"WARN\tinvalid bundle newer than the last good one: {name}")
             head = git(real, "rev-parse", "--verify", "-q", "HEAD^{commit}")
-            heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{stem}-{have[0]}.bundle"))
-            if head is not None and (heads is None or head.strip() not in heads):
+            heads = git(real, "bundle", "list-heads", os.path.join(bdir, f"{stem}-{usable}.bundle"))
+            adv = {}
+            for ln in (heads or "").split("\n"):
+                if " " in ln:
+                    sha, ref = ln.split(" ", 1)
+                    adv[ref] = sha
+            stale = head is not None and (heads is None or head.strip() not in adv.values())
+            if not stale and heads is not None:
+                # the tips of every local branch, not only HEAD's: a branch the bundle does not carry, or carries at another
+                # commit, leaves local-only commits unprotected (a detached HEAD is covered by the HEAD test above)
+                tips = git(real, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+                for ln in (tips or "").split("\n"):
+                    if " " in ln:
+                        sha, ref = ln.split(" ", 1)
+                        if adv.get(ref) != sha:
+                            stale = True
+                            break
+            if stale:
                 print(f"WARN\tstale bundle: {name}")
     print(f"LISTED\t{len(entries)}")
     print(f"LOCALONLY\t{len(sup)}")
@@ -402,6 +474,8 @@ def main(a):
         for real, reason, kind in entries:
             sys.stdout.buffer.write(b"\0".join(x.encode("utf-8", "surrogateescape") for x in (real, reason, kind, stem_of(real))) + b"\0")
         return 0
+    if verb == "bundle-ok" and len(a) == 4:      # bundle-ok <repo> <bundle file>: exit 0 only for a trustworthy bundle (bundle_ok)
+        return 0 if bundle_ok(a[2], a[3]) else 1
     if verb == "status" and len(a) == 5:
         return cmd_status(a[2], a[3], a[4])
     print("usage: unpushed-local-only.sh add [--kind no-remote|ahead] <path> <reason> [who] | list", file=sys.stderr)

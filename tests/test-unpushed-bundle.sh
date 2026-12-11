@@ -297,15 +297,15 @@ bundle; rc=$?
 # (3) a clock behind a newer-dated older bundle: the bundle made in this run is never the one pruned
 rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ccc"; printf '%s\tc\t2026-12-10\tjp\n' "$(realpath "$P/ccc")" > "$LO"
 SC=$(st "$P/ccc"); bundle
-cur=$(basename "$(bf "$P/ccc" "$(day)")"); rm -f "${BD:?}/${cur:?}"
-for d in 20990101 20980101; do : > "$BD/$SC-$d.bundle"; done
+cur=$(basename "$(bf "$P/ccc" "$(day)")"); cp "$BD/$cur" "$T/good.bundle"; rm -f "${BD:?}/${cur:?}"
+for d in 20990101 20980101; do cp "$T/good.bundle" "$BD/$SC-$d.bundle"; done   # VERIFIED bundles (copies of a good one): only these may take or lose retention slots
 bundle; rc=$?
 [ "$rc" = 0 ] && [ -e "$(bf "$P/ccc" "$(day)")" ] && ok || bad "the bundle made in this run was pruned or the run failed (rc $rc): $(ls "$BD")"
 [ -e "$BD/$SC-20990101.bundle" ] && [ ! -e "$BD/$SC-20980101.bundle" ] && ok || bad "the two newest by name date are not this run's and the newest other: $(ls "$BD")"
 # (6) a file whose NAME holds a newline and then a valid bundle name takes no keep slot, and is left alone
 rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ddd"; printf '%s\td\t2026-12-10\tjp\n' "$(realpath "$P/ddd")" > "$LO"
-SD=$(st "$P/ddd"); bundle; cur=$(basename "$(bf "$P/ddd" "$(day)")"); rm -f "${BD:?}/${cur:?}"
-for d in 20200101 20200102; do : > "$BD/$SD-$d.bundle"; done
+SD=$(st "$P/ddd"); bundle; cur=$(basename "$(bf "$P/ddd" "$(day)")"); cp "$BD/$cur" "$T/good2.bundle"; rm -f "${BD:?}/${cur:?}"
+for d in 20200101 20200102; do cp "$T/good2.bundle" "$BD/$SD-$d.bundle"; done
 FAKE="junk"$'\n'"$SD-99999999.bundle"; : > "$BD/$FAKE"
 bundle; rc=$?
 [ -e "$BD/$SD-20200102.bundle" ] && [ ! -e "$BD/$SD-20200101.bundle" ] && [ -e "$BD/$FAKE" ] && ok || bad "a newline in a file name faked a bundle or was deleted: $(ls -A "$BD" | od -c | head -3)"
@@ -419,6 +419,33 @@ swap_case create gitdir
 rm -f "${T:?}/bin/git"
 # negative control: the same flow with no swap bundles normally
 rm -rf "${BD:?}"; mkdir "$BD"; bundle; [ "$?" = 0 ] && [ -f "$(bf "$P/sw" "$(day)")" ] && ok || bad "negative control: an unswapped repo was not bundled (rc $?)"
+# --- review round 6 on PR 379 (xreview round 1; Sen 23:29 ruling B)
+cut_after_header() {   # cut_after_header <bundle> <out>: the file cut a few bytes into its PACK payload (what `git bundle verify` and `list-heads` still accept)
+  local off; off=$(grep -a -b -m1 -o '^PACK' "$1" | head -n 1 | cut -d: -f1); head -c $((off + 16)) "$1" > "$2"
+}
+# (5) an invalid file (empty, truncated; future-dated) takes none of the two retention slots and cannot evict a good older bundle
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ret1"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret1")" > "$LO"
+SR=$(st "$P/ret1"); bundle; cur=$(basename "$(bf "$P/ret1" "$(day)")"); cp "$BD/$cur" "$T/ret.good"; rm -f "${BD:?}/${cur:?}"
+cp "$T/ret.good" "$BD/$SR-20200101.bundle"; cp "$T/ret.good" "$BD/$SR-20190101.bundle"      # a good older bundle, and a still older one (the one that may go)
+: > "$BD/$SR-20990101.bundle"; cut_after_header "$T/ret.good" "$BD/$SR-20980101.bundle"      # a zero-byte and a truncated file, both future-dated
+bundle; rc=$?
+[ "$rc" = 0 ] && [ -e "$(bf "$P/ret1" "$(day)")" ] && [ -e "$BD/$SR-20200101.bundle" ] && ok || bad "an invalid newer file evicted the good older bundle or failed the run (rc $rc): $(ls "$BD" | tr '\n' ' ')"
+[ ! -e "$BD/$SR-20190101.bundle" ] && ok || bad "negative control: a verified third bundle was not pruned: $(ls "$BD" | tr '\n' ' ')"
+[ -e "$BD/$SR-20990101.bundle" ] && [ -e "$BD/$SR-20980101.bundle" ] && grep -q "invalid bundle left in place" "$LOG" && ok || bad "the invalid files were deleted or not logged: $(ls "$BD" | tr '\n' ' ') / $(tail -3 "$LOG")"
+# the lib's bundle-ok verb: complete bundle yes; empty, cut off after the header, garbage no
+python3 -I "$PYLIB" bundle-ok "$P/ret1" "$T/ret.good" && ok || bad "bundle-ok refused a good bundle"
+for badb in "$BD/$SR-20990101.bundle" "$BD/$SR-20980101.bundle"; do python3 -I "$PYLIB" bundle-ok "$P/ret1" "$badb" && bad "bundle-ok accepted $(basename "$badb")" || ok; done
+printf 'not a bundle at all\n' > "$T/ret.garbage"; python3 -I "$PYLIB" bundle-ok "$P/ret1" "$T/ret.garbage" && bad "bundle-ok accepted garbage" || ok
+# the pack's trailing checksum is what catches a payload cut or damaged late (a cut near the header is already too short): drop the last bytes, flip a byte
+head -c $(( $(stat -c %s "$T/ret.good") - 5 )) "$T/ret.good" > "$T/ret.cut5"; python3 -I "$PYLIB" bundle-ok "$P/ret1" "$T/ret.cut5" && bad "bundle-ok accepted a bundle missing its last 5 bytes" || ok
+off=$(grep -a -b -m1 -o '^PACK' "$T/ret.good" | head -n 1 | cut -d: -f1); { head -c $((off + 20)) "$T/ret.good"; printf 'X'; tail -c +$((off + 22)) "$T/ret.good"; } > "$T/ret.flip"
+[ "$(stat -c %s "$T/ret.flip")" = "$(stat -c %s "$T/ret.good")" ] && ! cmp -s "$T/ret.flip" "$T/ret.good" && ok || bad "test setup: the flipped bundle must differ in content and not in size"
+python3 -I "$PYLIB" bundle-ok "$P/ret1" "$T/ret.flip" && bad "bundle-ok accepted a bundle with a damaged payload byte" || ok
+git -C "$P/ret1" bundle verify "$BD/$SR-20980101.bundle" >/dev/null 2>&1 && ok || bad "positive control: git bundle verify no longer accepts a bundle cut after its header (the premise of this fix)"
+# (4) a BARE repository is bundled (it has no .git child to pin: the pin is the real git directory)
+rm -rf "${BD:?}" "${P:?}/bare5.git"; mkdir "$BD"; mk "$P/src5"; git clone -q --bare "$P/src5" "$P/bare5.git"; printf '%s\tb\t2026-12-10\tjp\n' "$(realpath "$P/bare5.git")" > "$LO"
+bundle; rc=$?
+[ "$rc" = 0 ] && [ -f "$(bf "$P/bare5.git" "$(day)")" ] && git -C "$P/bare5.git" bundle verify "$(bf "$P/bare5.git" "$(day)")" >/dev/null 2>&1 && ok || bad "a bare repository was not bundled (rc $rc): $(tail -2 "$LOG")"
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
 printf '%s\n' 'rm -f -- "$bad"' > "$T/rg.pos"; python3 -I "$RG" "$T/rg.pos" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "positive control: the rm guard check cannot see an unguarded rm"

@@ -402,6 +402,46 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   { [ "$rc" != 0 ] || printf '%s\n' "$out" | grep -q 'unpushed-commits'; } && ok || bad "verify accepted a broken timer (control)"
 fi
 grep -q '^| unpushed-commits |' "$ROOT/docs/CHECKS.md" && ok || bad "docs/CHECKS.md has no row"
+# 7. what the CHECK believes about a bundle (xreview round 1 on PR 379; Sen 23:29 ruling B)
+cut_after_header() {   # cut_after_header <bundle> <out>: cut a few bytes into the PACK payload (`git bundle verify` and `list-heads` still accept that)
+  local off; off=$(grep -a -b -m1 -o '^PACK' "$1" | head -n 1 | cut -d: -f1); head -c $((off + 16)) "$1" > "$2"
+}
+mkrepo7() { rm -rf "${P:?}/${1:?}"; git init -q -b main "$P/$1"; commit "$P/$1" first 30; }
+fresh7() { rm -rf "${BD:?}"; mkdir -p "$BD"; rm -f "${HELD:?}"; }
+# (1) a bundle whose payload is cut off, or that is empty, is NOT a backup: it is warned about and never read as `bundled <date>`
+mkrepo7 b7; printf '%s\tx\t2026-12-10\tjp\n' "$P/b7" > "$LO"; fresh7; mkb "$P/b7" 20261210; run
+case "$(line)" in *", bundled 2026-12-10"*) case "$(line)" in *"invalid"*|*"stale"*|*"not bundled"*) bad "control: a good bundle warned: $(line)" ;; *) ok ;; esac ;; *) bad "control: a good bundle is not read as bundled: $(line)" ;; esac
+B7=$(bf "$P/b7" 20261210); cp "$B7" "$T/b7.good"; cut_after_header "$T/b7.good" "$B7"; run
+git -C "$P/b7" bundle verify "$B7" >/dev/null 2>&1 && ok || bad "positive control: git bundle verify no longer accepts a bundle cut after its header (the premise of this fix)"
+case "$(line)" in *"invalid bundle"*"b7"*) ok ;; *) bad "a truncated bundle was not warned about: $(line)" ;; esac
+case "$(line)" in *", bundled "*) bad "a truncated bundle was read as bundled: $(line)" ;; *) ok ;; esac
+: > "$B7"; run
+case "$(line)" in *"invalid bundle"*"b7"*) ok ;; *) bad "an empty bundle file was not warned about: $(line)" ;; esac
+case "$(line)" in *", bundled "*) bad "an empty bundle file was read as bundled: $(line)" ;; *) ok ;; esac
+# a corrupt NEWER file does not hide a good older one: the good one is what counts (and the corrupt one is named)
+cp "$T/b7.good" "$B7"; : > "$(bf "$P/b7" 20270101)"; run
+case "$(line)" in *", bundled 2026-12-10"*) ok ;; *) bad "a corrupt newer file hid the good older bundle: $(line)" ;; esac
+case "$(line)" in *"invalid bundle newer than the last good one: b7"*) ok ;; *) bad "a corrupt newer file was not named: $(line)" ;; esac
+# (3) a branch other than HEAD's, with commits the bundle does not hold, makes the bundle stale
+fresh7; mkb "$P/b7" 20261210; run
+case "$(line)" in *"stale"*) bad "control: a current bundle is stale: $(line)" ;; *) ok ;; esac
+git -C "$P/b7" checkout -q -b side7; commit "$P/b7" "only on the side branch" 0; git -C "$P/b7" checkout -q main; run
+case "$(line)" in *"stale bundle: b7"*) ok ;; *) bad "a new local branch with unique commits did not make the bundle stale: $(line)" ;; esac
+mkb "$P/b7" 20261210; run
+case "$(line)" in *"stale"*) bad "negative control: a bundle made after the branch is stale: $(line)" ;; *) ok ;; esac
+commit "$P/b7" "moves main only" 0; mkb "$P/b7" 20261210; run
+git -C "$P/b7" checkout -q side7; commit "$P/b7" "side moves on" 0; git -C "$P/b7" checkout -q main; run
+case "$(line)" in *"stale bundle: b7"*) ok ;; *) bad "a branch tip that moved since the bundle did not make it stale: $(line)" ;; esac
+mkb "$P/b7" 20261210; git -C "$P/b7" checkout -q --detach; commit "$P/b7" "detached work" 0; run
+case "$(line)" in *"stale bundle: b7"*) ok ;; *) bad "commits on a detached HEAD did not make the bundle stale: $(line)" ;; esac
+git -C "$P/b7" checkout -q main
+# (2) an allowlisted repository that was moved or deleted is named, never skipped silently
+fresh7; mkrepo7 gone7; mkrepo7 mv7; printf '%s\tx\t2026-12-10\tjp\n%s\tx\t2026-12-10\tjp\n' "$P/gone7" "$P/mv7" > "$LO"
+rm -rf "${P:?}/gone7"; mv "$P/mv7" "$P/mv7.moved"; run
+case "$(line)" in *"allowlisted repository missing (moved or deleted): "*"/gone7"*) ok ;; *) bad "a deleted allowlisted repository was not named: $(line)" ;; esac
+case "$(line)" in *"allowlisted repository missing (moved or deleted): "*"/mv7"*) ok ;; *) bad "a moved allowlisted repository was not named: $(line)" ;; esac
+rm -rf "${P:?}/mv7.moved" "${P:?}/b7"; : > "$LO"; fresh7
+
 # 6. the ALLOWLIST GUARD: the allowlist is READ, never written, so it may not be, lie inside, or be a hard link to a file this run writes; the check is
 #    made FIRST, before any line can be published, so none of the CHECK's own early failures can overwrite it either (xreview on Part 1). It is a
 #    simple early check (realpath -m of the allowlist, the checks dir, the state dir); the older guard that the checks dir and the state dir may not

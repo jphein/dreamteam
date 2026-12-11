@@ -135,5 +135,14 @@ mut "allowlist guard end marker moved before the guard" $CHK '# ---- ALLOWLIST G
 # ---- ALLOWLIST GUARD BEGIN ----'
 mut "allowlist read through the given spelling" $CHK 'DREAMTEAM_UNPUSHED_LOCAL_ONLY="$allow_real" "${pre[@]}"' 'DREAMTEAM_UNPUSHED_LOCAL_ONLY="$allow" "${pre[@]}"'
 mut "unresolvable allowlist path ignored" $CHK '  || { echo "unpushed-commits-check: cannot resolve the allowlist path; nothing written" >&2; exit 1; }' '  || true'
+mut "CHECK believes a bundle on git bundle verify alone (the pack payload unchecked)" $LIB 'return bundle_pack_ok(path) and git(repo, "bundle", "verify", path) is not None' 'return git(repo, "bundle", "verify", path) is not None'
+mut "the pack trailing checksum is not compared" $LIB 'return f.read(dlen) == h.digest() and f.read(1) == b""' 'return True'
+mut "a missing allowlisted repository is skipped silently" $LIB '            print(f"WARN\tallowlisted repository missing (moved or deleted): {real}")' '            pass'
+mut "staleness compares HEAD only" $LIB '            if not stale and heads is not None:' '            if False:'
+mut "a moved branch tip is not seen (name only)" $LIB '                        if adv.get(ref) != sha:' '                        if ref not in adv:'
+mut "the newest bundle file counts even when it is invalid" $LIB '            if bundle_ok(real, os.path.join(bdir, f"{stem}-{d}.bundle")):' '            if True:'
+mut "invalid files take retention slots" $BUN '    if ! python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" bundle-ok "$repo" "$DEST/$f" >/dev/null 2>&1 9>&- </dev/null; then' '    if false; then'
+mut "invalid files are deleted by retention" $BUN 'logline "$name" "invalid bundle left in place (not counted, not deleted) $f"; continue' 'rm -f -- "${DEST:?}/${f:?}"; continue'
+mut "the pin is the .git child (bare repositories rejected)" $BUN 'gitdir=$(git -C "$repo" rev-parse --absolute-git-dir 2>/dev/null </dev/null) && [ -d "$gitdir" ] \' 'gitdir="$repo/.git"; [ -d "$gitdir" ] \'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

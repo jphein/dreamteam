@@ -15,7 +15,9 @@
 #   or that has bundles and no record, is a failure `failed owner`: nothing is written, replaced or pruned for it.
 #   A bundle larger than ${DREAMTEAM_BUNDLE_MAX_MB:-200} MB is NOT kept: `held (size)`, named in the log and its stem in
 #   $STATE/unpushed-bundle.held (rewritten every run, the CHECK reads it); a held list that cannot be published is a failure.
-#   The TWO newest bundles per stem are kept: only files named exactly <stem>-<8 digits>.bundle.
+#   The TWO newest VERIFIED bundles per stem are kept (a file that is empty, truncated or corrupt takes no slot, evicts nothing and
+#   is left in place and logged): only files named exactly <stem>-<8 digits>.bundle. The pin is the repository's real git directory
+#   (a bare repository has no .git child).
 #   A repo with no commit is skipped ONLY when it is genuinely unborn: `git rev-parse --git-dir` works, HEAD is a symbolic ref
 #   that resolves to nothing, and `git for-each-ref` shows no ref at all. Any other git failure (a corrupt HEAD, unreadable
 #   metadata, a HEAD that does not resolve while refs exist) is `failed repository unreadable` and fails the run.
@@ -159,7 +161,7 @@ repo_state() {
 # same directory (st_dev:st_ino) recorded right after validation.
 pin_ok() {
   [ ! -L "$repo" ] && [ -d "$repo" ] && [ "$(realpath -m -- "$repo" 2>/dev/null)" = "$repo" ] \
-    && [ "$(stat -c %d:%i -- "$repo/.git" 2>/dev/null)" = "$pin" ]
+    && [ "$(stat -c %d:%i -- "$gitdir" 2>/dev/null)" = "$pin" ]
 }
 
 # NUL-separated records (path, reason, kind, stem): no byte of a path is a delimiter. A refused line is on stderr.
@@ -192,7 +194,11 @@ while :; do
   fi
   name=${repo##*/}
   if [ -L "$repo" ] || [ ! -d "$repo" ]; then logline "$name" "failed $repo is not a plain directory"; fails=$((fails+1)); continue; fi
-  pin=$(stat -c %d:%i -- "$repo/.git" 2>/dev/null) || { logline "$name" "failed $repo has no .git to pin"; fails=$((fails+1)); continue; }
+  # The pin is the real git directory, asked of git itself: `<repo>/.git` for an ordinary repository, the repository directory
+  # for a BARE one (which has no .git child), the target of a `.git` file for a linked worktree or submodule.
+  gitdir=$(git -C "$repo" rev-parse --absolute-git-dir 2>/dev/null </dev/null) && [ -d "$gitdir" ] \
+    || { logline "$name" "failed repository unreadable (no git directory to pin)"; fails=$((fails+1)); continue; }
+  pin=$(stat -c %d:%i -- "$gitdir" 2>/dev/null) || { logline "$name" "failed $gitdir cannot be pinned"; fails=$((fails+1)); continue; }
   repo_state "$repo"
   case "$rstate" in
     born) ;;
@@ -228,10 +234,16 @@ while :; do
   logline "$name" "ok $size"
   # keep the two newest of this stem by the date in the name (exactly <stem>-<8 digits>.bundle, nothing else), and ALWAYS the
   # one made in this run, whatever its date (a clock behind a newer-dated older bundle must not delete what was just made)
+  # Only a VERIFIED bundle takes one of the two slots (complete pack payload and `git bundle verify`, the lib's bundle-ok): an
+  # empty, truncated or corrupt file, future-dated or not, neither takes a slot nor evicts a good older bundle. An invalid file
+  # is never deleted here (it is not ours to judge lost) and is logged every run; the CHECK warns about it.
   cur="$stem-$stamp.bundle"; kept=1; bundles_of "$stem"; i=${#BLIST[@]}
   while [ "$i" -gt 0 ]; do
     i=$((i-1)); f=${BLIST[$i]##*/}
     [ "$f" = "$cur" ] && continue
+    if ! python3 -I "$ROOT/scripts/lib/unpushed_allowlist.py" bundle-ok "$repo" "$DEST/$f" >/dev/null 2>&1 9>&- </dev/null; then
+      logline "$name" "invalid bundle left in place (not counted, not deleted) $f"; continue
+    fi
     if [ "$kept" -lt 2 ]; then kept=$((kept+1)); continue; fi
     rm -f -- "${DEST:?}/${f:?}"
   done
