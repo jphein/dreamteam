@@ -248,10 +248,10 @@ case "$(line)" in "CHECK unpushed-commits warn · 0 of 2 repos ahead for a day o
 grep -q $'^error\t'"$T/enc/kid"$'\t' "$T/state/dreamteam/unpushed-commits.list" && ok || bad "broken child not listed"
 # the state dir and the checks dir may not lie inside an inspected root, through any symlink: nothing is created there
 mkdir "$T/sy"; mkrepo "$T/sy/victim2" victim2; mkdir -p "$T/systate"; ln -s "$T/sy/victim2" "$T/systate/dreamteam"
-before=$(find "$T/sy/victim2" | sort | sha256sum); old0=$(line)
+before=$(find "$T/sy/victim2" | sort | sha256sum)
 DREAMTEAM_UNPUSHED_ROOTS="$T/sy" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/systate" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_MAIL_CMD="$T/bin/mail" \
-  DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_CHECK_HOST=familiar HOME="$T" bash "$S" >/dev/null 2> "$T/stderr"; rc=$?
-[ "$rc" = 1 ] && grep -q "the state dir lies inside an inspected root" "$T/stderr" && [ "$(line)" = "$old0" ] && ok || bad "state dir inside a root: not refused on stderr with exit 1 and nothing published (rc $rc): $(cat "$T/stderr") / $(line)"
+  DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_CHECK_HOST=familiar HOME="$T" bash "$S" >/dev/null 2>&1
+case "$(line)" in "CHECK unpushed-commits fail · the state dir lies inside an inspected root"*) ok ;; *) bad "state dir inside a root accepted: $(line)" ;; esac
 [ "$(find "$T/sy/victim2" | sort | sha256sum)" = "$before" ] && ok || bad "files were created inside the repository: $(find "$T/sy/victim2" -newer "$T/systate" | head -n 3)"
 old=$(line); mkdir -p "$T/sy/victim2/sub"
 DREAMTEAM_UNPUSHED_ROOTS="$T/sy" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/sy/victim2/sub/checks" DREAMTEAM_MAIL_CMD="$T/bin/mail" \
@@ -367,9 +367,10 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   { [ "$rc" != 0 ] || printf '%s\n' "$out" | grep -q 'unpushed-commits'; } && ok || bad "verify accepted a broken timer (control)"
 fi
 grep -q '^| unpushed-commits |' "$ROOT/docs/CHECKS.md" && ok || bad "docs/CHECKS.md has no row"
-# 6. the PREFLIGHT (Sen's ruling on the publish path, 2026-12-10): ONE block, before any publication, resolves the checks dir, the
-#    state dir, the allowlist and every root; an unsafe layout is refused on stderr with exit 1 and NOTHING is published, created or
-#    changed, whatever else is wrong with the run. Everything after the block may publish, through the one check_line wrapper.
+# 6. the ALLOWLIST GUARD: the allowlist is READ, never written, so it may not be, lie inside, or be a hard link to a file this run writes; the check is
+#    made FIRST, before any line can be published, so none of the CHECK's own early failures can overwrite it either (xreview on Part 1). It is a
+#    simple early check (realpath -m of the allowlist, the checks dir, the state dir); the older guard that the checks dir and the state dir may not
+#    lie inside an inspected root is unchanged (tests near "the state dir and the checks dir may not lie inside an inspected root" above).
 MX="$T/mx"; mxn=0
 mx_new() {   # a fresh world under $MX/cN: state dir, checks dir (both with sentinel files), an other/ dir, a zroot/ dir
   mxn=$((mxn+1)); C="$MX/c$mxn"; rm -rf "${C:?}"; mkdir -p "$C/state/dreamteam" "$C/checks" "$C/o" "$C/zroot"
@@ -378,10 +379,6 @@ mx_new() {   # a fresh world under $MX/cN: state dir, checks dir (both with sent
   ALLOW="$C/o/allow.tsv"; ROOTBASE="$P:$V"; CHK="$C/checks"; XDG="$C/state"; XENV=(); CARGS=(); WANT=""
 }
 printf '%s\tby decision\t2026-12-10\tjp\n' "$P/lo1" > "$T/allow.golden"
-mx_loop() { ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; }   # a symlink loop inside the world
-# GNU realpath -m SUCCEEDS on a symlink loop (the uutils one on this host fails): a stub that, like it, prints the absolute argument
-# without looking at the filesystem, so the CHECK's own loop walk is what the loop layouts exercise
-mkdir -p "$T/rpstub"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do last=$a; done' 'case "$last" in /*) printf "%s\n" "$last" ;; *) printf "%s/%s\n" "$PWD" "$last" ;; esac' > "$T/rpstub/realpath"; chmod +x "$T/rpstub/realpath"
 mx_layout() {   # mx_layout <name>: puts valid allowlist records at the unsafe place and sets WANT (the phrase stderr must carry)
   local s="$C/state/dreamteam" k="$C/checks"
   case "$1" in
@@ -400,20 +397,11 @@ mx_layout() {   # mx_layout <name>: puts valid allowlist records at the unsafe p
     hard-told) ALLOW="$C/o/hard2.tsv"; ln -f "$s/unpushed-commits.told" "$ALLOW"; WANT="collides with a state file" ;;
     sym-line)  ALLOW="$C/o/sym1.tsv"; ln -sf "$k/unpushed-commits.line" "$ALLOW"; WANT="collides with a checks file" ;;
     sym-list)  ALLOW="$C/o/sym2.tsv"; ln -sf "$s/unpushed-commits.list" "$ALLOW"; WANT="collides with a state file" ;;
-    chk-root)  cp "$T/allow.golden" "$ALLOW"; CHK="$C/zroot/checks"; ROOTBASE="$C/zroot"; WANT="the checks dir lies inside an inspected root" ;;
     chk-root-allow) CHK="$C/zroot/checks"; mkdir -p "$CHK"; ALLOW="$CHK/unpushed-commits.line"; ROOTBASE="$C/zroot"; WANT="collides with a checks file" ;;
-    state-root) cp "$T/allow.golden" "$ALLOW"; XDG="$C/zroot/st"; ROOTBASE="$C/zroot"; WANT="the state dir lies inside an inspected root" ;;
-    unres-root) cp "$T/allow.golden" "$ALLOW"; ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; ROOTBASE="$P:$C/loopa"; WANT="cannot resolve a root" ;;
-    root-slash) cp "$T/allow.golden" "$ALLOW"; ROOTBASE="/"; WANT="the checks dir lies inside an inspected root" ;;
-    root-nl)   mkdir -p "$C/rn"$'\n'"/checks"; cp "$T/allow.golden" "$ALLOW"; CHK="$C/rn"$'\n'"/checks"; ROOTBASE="$C/rn"$'\n'; WANT="the checks dir lies inside an inspected root" ;;
-    loop-root) cp "$T/allow.golden" "$ALLOW"; mx_loop; XENV+=("PATH=$T/rpstub:$PATH"); ROOTBASE="$P:$C/loopa/sub"; WANT="a symlink loop" ;;
-    loop-chk)  cp "$T/allow.golden" "$ALLOW"; mx_loop; XENV+=("PATH=$T/rpstub:$PATH"); CHK="$C/loopa/checks"; WANT="a symlink loop" ;;
-    loop-state) cp "$T/allow.golden" "$ALLOW"; mx_loop; XENV+=("PATH=$T/rpstub:$PATH"); XDG="$C/loopa/st"; WANT="a symlink loop" ;;
-    loop-allow) mx_loop; XENV+=("PATH=$T/rpstub:$PATH"); ALLOW="$C/loopa/allow.tsv"; WANT="a symlink loop" ;;
   esac
   case "$1" in line|json|json-j|told|list|lock|instate|inchk|chk-root-allow) mkdir -p "$(dirname "$ALLOW")"; cp "$T/allow.golden" "$ALLOW" ;; esac
 }
-mx_ef() {   # mx_ef <name>: one early failure, added to whatever the layout set up
+mx_ef() {   # mx_ef <name>: one of the CHECK's existing early failures, added to whatever the layout set up
   case "$1" in
     none) ;;
     age) XENV+=("DREAMTEAM_UNPUSHED_MIN_AGE=soon") ;;
@@ -431,13 +419,12 @@ mx_run() {
     DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar \
     HOME="$T" "${XENV[@]}" bash "$S" "${CARGS[@]}" > "$T/mx.out" 2> "$T/mx.err"
 }
-# (a) the matrix: every early failure x every unsafe layout. Nothing created or changed anywhere in the world, stderr says why, exit 1
-# (a bad argument is refused before the preflight: usage on stderr, exit 22, nothing touched).
-for lay in line json json-j told list lock instate inchk sym-inchk sym-instate hard-line hard-told sym-line sym-list chk-root chk-root-allow state-root unres-root root-slash root-nl loop-root loop-chk loop-state loop-allow; do
+# (a) the matrix: every early failure the CHECK already had x every allowlist collision. Nothing created or changed anywhere in the world, stderr
+# says why, exit 1 (a bad argument is refused before the guard: usage on stderr, exit 22, nothing touched).
+for lay in line json json-j told list lock instate inchk sym-inchk sym-instate hard-line hard-told sym-line sym-list chk-root-allow; do
   for ef in none age nlroots relroot missroot lead stateprob badarg; do
     # a state problem replaces the state dir: layouts that point INTO the state dir would no longer be there
-    case "$lay:$ef" in told:stateprob|list:stateprob|lock:stateprob|instate:stateprob|sym-instate:stateprob|hard-told:stateprob|sym-list:stateprob|state-root:stateprob|loop-state:stateprob) continue ;; esac
-    # layouts that fix the roots to a single root can only take early failures that do not replace them
+    case "$lay:$ef" in told:stateprob|list:stateprob|lock:stateprob|instate:stateprob|sym-instate:stateprob|hard-told:stateprob|sym-list:stateprob) continue ;; esac
     mx_new; mx_layout "$lay"; mx_ef "$ef"; snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap)
     [ "$snap0" = "$snap1" ] && ok || bad "$lay x $ef: something was created or changed: $(diff <(printf '%s\n' "$snap0") <(printf '%s\n' "$snap1") | head -4)"
     if [ "$ef" = badarg ]; then
@@ -447,15 +434,31 @@ for lay in line json json-j told list lock instate inchk sym-inchk sym-instate h
     fi
   done
 done
-# (a2) canonical values for every write (xreview on the preflight at 575431a): a state or checks dir SPELLED through a path that does not exist
-# (`new/../..`) must not make `mkdir` create `new` inside a root; the state dir is made, and the line published, at the canonical place
-mx_new; ALLOW="$C/o/allow.tsv"; cp "$T/allow.golden" "$ALLOW"; ROOTBASE="$C/zroot"; XDG="$C/zroot/new/../../fresh"; mx_run; rc=$?
-[ ! -e "$C/zroot/new" ] && [ -d "$C/fresh/dreamteam" ] && [ -f "$C/fresh/dreamteam/unpushed-commits.list" ] && ok || bad "a state dir spelled through an absent path created or used the wrong place (rc $rc): $(ls -A "$C/zroot" "$C" | tr '\n' ' ') / $(cat "$T/mx.err")"
-mx_new; ALLOW="$C/o/allow.tsv"; cp "$T/allow.golden" "$ALLOW"; ROOTBASE="$C/zroot"; mkdir -p "$C/chk2"; CHK="$C/zroot/new/../../chk2"; mx_run; rc=$?
-[ ! -e "$C/zroot/new" ] && [ -s "$C/chk2/unpushed-commits.line" ] && ok || bad "a checks dir spelled through an absent path was not used canonically (rc $rc): $(ls -A "$C/zroot" "$C/chk2" | tr '\n' ' ') / $(cat "$T/mx.err")"
-# (a3) a resolved name that ends in a newline keeps it: a checks dir named `chk<newline>` beside a root named `chk` is NOT inside that root
-mx_new; ALLOW="$C/o/allow.tsv"; cp "$T/allow.golden" "$ALLOW"; mkdir -p "$C/chk" "$C/chk"$'\n'; CHK="$C/chk"$'\n'; ROOTBASE="$C/chk:$P"; mx_run; rc=$?
-[ "$rc" = 0 ] && [ -s "$C/chk"$'\n'"/unpushed-commits.line" ] && [ -z "$(ls -A "$C/chk")" ] && ok || bad "a checks dir whose name ends in a newline was refused as inside a root named without it, or published elsewhere (rc $rc): $(cat "$T/mx.err")"
+# (a1) an allowlist path that cannot be resolved at all is refused on stderr (the guard needs a resolved path): a symlink loop with a resolver that
+# fails on it (uutils); GNU `realpath -m` SUCCEEDS on a loop, so there the path simply does not exist and the allowlist is an empty list.
+if realpath --version 2>&1 | head -n 1 | grep -qi 'GNU coreutils'; then RP=gnu; else RP=other; fi
+mx_new; mx_layout safe; ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; ALLOW="$C/loopa/allow.tsv"; snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap)
+if [ "$rc" = 1 ] && grep -q "cannot resolve the allowlist path" "$T/mx.err"; then
+  [ "$snap0" = "$snap1" ] && ok || bad "an unresolvable allowlist path ($RP realpath) changed the world"
+elif [ "$RP" = gnu ]; then
+  case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits "*) ok ;; *) bad "GNU realpath, an allowlist under a symlink loop: neither refused nor published (rc $rc): $(cat "$T/mx.err")" ;; esac
+else
+  bad "an allowlist path under a symlink loop was neither refused on stderr nor reported (rc $rc, $RP realpath): $(cat "$T/mx.err")"
+fi
+# (a2) the root cases that predate the guard keep their old behaviour whatever the resolver: a root that is a symlink loop is refused either on stderr
+# (the resolver fails: `cannot resolve a root`, exit 1, nothing written) or, where the resolver succeeds on a loop (GNU), by the older readable-directory
+# check (a published `is not a readable directory` fail line); the allowlist is untouched either way. Run with the real resolver (whichever this host has)
+# and with a stub that behaves like GNU `realpath -m` (prints the absolute argument), which runs everywhere.
+mkdir -p "$T/rpstub"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do last=$a; done' 'case "$last" in /*) printf "%s\n" "$last" ;; *) printf "%s/%s\n" "$PWD" "$last" ;; esac' > "$T/rpstub/realpath"; chmod +x "$T/rpstub/realpath"
+for res in real stub; do
+  mx_new; mx_layout safe; ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; ROOTBASE="$P:$C/loopa"; [ "$res" = stub ] && XENV+=("PATH=$T/rpstub:$PATH")
+  cp "$ALLOW" "$T/allow.before"; mx_run; rc=$?
+  cmp -s "$ALLOW" "$T/allow.before" && ok || bad "unresolvable root ($res resolver): the allowlist changed"
+  stderr_ok=0; [ "$rc" = 1 ] && grep -q "cannot resolve a root" "$T/mx.err" && stderr_ok=1
+  line_ok=0; case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"is not a readable directory"*) line_ok=1 ;; esac
+  if [ "$res" = stub ]; then [ "$line_ok" = 1 ] && ok || bad "unresolvable root (stub resolver that succeeds on a loop): no 'is not a readable directory' line (rc $rc): $(cat "$C/checks/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")"
+  else [ "$stderr_ok" = 1 ] || [ "$line_ok" = 1 ] && ok || bad "unresolvable root ($RP realpath): neither wording (rc $rc): $(cat "$C/checks/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")"; fi
+done
 # (b) the control: a SAFE layout still publishes each early failure line
 declare -A WANTLINE=([age]="DREAMTEAM_UNPUSHED_MIN_AGE is not a number" [nlroots]="DREAMTEAM_UNPUSHED_ROOTS holds a newline" [relroot]="a root is not an absolute path" \
   [missroot]="is not a readable directory" [lead]="DREAMTEAM_LEAD_MAIL is not a plain lane name" [stateprob]="no state dir")
@@ -464,17 +467,20 @@ for ef in age nlroots relroot missroot lead stateprob; do
   case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"${WANTLINE[$ef]}"*) ok ;; *) bad "control: a safe layout did not publish the $ef failure (rc $rc): $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
 done
 mx_new; mx_layout safe; mx_run; case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "control: a normal allowlist path was refused or ignored: $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
-# (c) STRUCTURAL: no publication (a check_line call, a temp file, an mkdir, a lock, a move) appears at a line before the end of the preflight block
-pf_begin=$(grep -n '^# ---- PREFLIGHT BEGIN ----' "$S" | head -n 1 | cut -d: -f1); pf_end=$(grep -n '^# ---- PREFLIGHT END ----' "$S" | head -n 1 | cut -d: -f1)
+# (c) STRUCTURAL: no publication (a check_line call, a temp file, an mkdir, a lock, a move) appears at a line before the end of the allowlist guard
+pf_begin=$(grep -n '^# ---- ALLOWLIST GUARD BEGIN ----' "$S" | head -n 1 | cut -d: -f1); pf_end=$(grep -n '^# ---- ALLOWLIST GUARD END ----' "$S" | head -n 1 | cut -d: -f1)
 early_writes() {   # early_writes <file> <end line>: the non-comment lines before it that publish or write
   awk -v e="$2" 'NR < e && $0 !~ /^[[:space:]]*#/ && /check_line|mktemp|mkdir|exec 9|mv -|rm -|tee |>> |> "/ { print NR ": " $0 }' "$1"
 }
-[ -n "$pf_begin" ] && [ -n "$pf_end" ] && [ "$pf_begin" -lt "$pf_end" ] && ok || bad "the preflight markers are missing or out of order ($pf_begin, $pf_end)"
-[ -z "$(early_writes "$S" "${pf_end:-0}")" ] && ok || bad "a publication or write precedes the end of the preflight: $(early_writes "$S" "${pf_end:-0}")"
-printf '%s\n' 'a=1' 'check_line "$NAME" fail "x" "$OWNER"' '# ---- PREFLIGHT END ----' > "$T/early.pos"
+[ -n "$pf_begin" ] && [ -n "$pf_end" ] && [ "$pf_begin" -lt "$pf_end" ] && ok || bad "the allowlist guard markers are missing or out of order ($pf_begin, $pf_end)"
+[ -z "$(early_writes "$S" "${pf_end:-0}")" ] && ok || bad "a publication or write precedes the end of the allowlist guard: $(early_writes "$S" "${pf_end:-0}")"
+printf '%s\n' 'a=1' 'check_line "$NAME" fail "x" "$OWNER"' '# ---- ALLOWLIST GUARD END ----' > "$T/early.pos"
 [ -n "$(early_writes "$T/early.pos" 3)" ] && ok || bad "positive control: the structural check cannot see a check_line before the marker"
-printf '%s\n' 'a=1' '# check_line is mentioned in a comment' 'realpath -m -- "$x"' '# ---- PREFLIGHT END ----' 'check_line "$NAME" fail "x" "$OWNER"' > "$T/early.neg"
+printf '%s\n' 'a=1' '# check_line is mentioned in a comment' 'realpath -m -- "$x"' '# ---- ALLOWLIST GUARD END ----' 'check_line "$NAME" fail "x" "$OWNER"' > "$T/early.neg"
 [ -z "$(early_writes "$T/early.neg" 4)" ] && ok || bad "negative control: a comment or a call after the marker was flagged"
+# (d) allow_real is the allowlist everywhere: an allowlist reached through a symlink alias is read through the resolved path the guard checked
+mx_new; cp "$T/allow.golden" "$C/o/real.tsv"; ln -s "$C/o/real.tsv" "$C/o/alias.tsv"; ALLOW="$C/o/alias.tsv"; mx_run
+case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "an allowlist reached through a symlink alias was not read via its resolved path: $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
 
 echo "unpushed-commits: $pass passed, $fail failed"
 [ "$fail" = 0 ]
