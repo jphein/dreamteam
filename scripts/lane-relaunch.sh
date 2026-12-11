@@ -105,13 +105,15 @@ flock -n 9 || fail "another relaunch run holds the lock" 75
 # the future: xreview r1 on PR 380). Yesterday's name counts too, under the same age limit, so a dump written just
 # before midnight still serves a relaunch just after it.
 rearm_dump() { local f d m now; now=$(date +%s)
-  for d in "$(date -d "@$now" +%F)" "$(date -d "@$((now - 86400))" +%F)"; do
+  # yesterday as a CALENDAR date (r2 on 380): now - 86400 s skips one across a spring-forward night
+  local today; today=$(date -d "@$now" +%F)
+  for d in "$today" "$(date -d "$today -1 day" +%F)"; do
     f="$1/scratch/rearm-crons-$d.md"
     [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && [ -s "$f" ] || continue
     m=$(stat -c %Y -- "$f" 2>/dev/null) || continue
     [ "$m" -le "$now" ] && [ $(( now - m )) -le "$REARM_MAX_S" ] && { printf '%s' "$f"; return 0; }
   done
-  printf '%s' "$1/scratch/rearm-crons-$(date -d "@$now" +%F).md"; return 1; }
+  printf '%s' "$1/scratch/rearm-crons-$today.md"; return 1; }
 BRIEF0=$BRIEF
 rc=0; n=0
 while IFS= read -r name; do
