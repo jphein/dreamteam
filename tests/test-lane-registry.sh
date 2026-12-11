@@ -518,6 +518,21 @@ rel; rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] \
   && ok "the boot path (no --only) needs no dump and keeps its brief" || bad "boot path: rc=$rc [$(cat "$T/out")] [$(cat "$T/st/submitted.money" 2>&1)]"
 "${E[@]}" LANE_RELAUNCH_REARM_MAX_S=soon bash "$REL" --only money >/dev/null 2>&1; [ "$?" = 22 ] && ok "a non-numeric LANE_RELAUNCH_REARM_MAX_S: 22" || bad "max age not checked"
+#    xreview r1 on PR 380: (1) a dump stamped in the future is not fresh; (2) a dump written just before midnight still
+#    counts after it (yesterday's name, inside the same age limit); (3) the boot path ignores the --only-only setting
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; mkdir -p "$T/work/a/scratch"; printf 'none\n' > "$D"; touch -d '+1 year' "$D"
+rel --only money; rc=$?
+[ "$rc" = 1 ] && grep -q "no fresh cron dump" "$T/out" && [ "$(calls '^new-session')" = 0 ] && ok "a dump stamped in the future: refused" || bad "future dump: rc=$rc $(cat "$T/out")"
+rm -f "$D"; DY="$T/work/a/scratch/rearm-crons-$(date -d yesterday +%F).md"; printf 'none\n' > "$DY"; touch -d '-10 minutes' "$DY"
+rel --only money; rc=$?
+[ "$rc" = 0 ] && grep -q "brief submitted" "$T/out" && [ "$(cat "$T/st/submitted.money")" = "read your handoff Re-arm your session crons from $DY now, then CronList to confirm." ] \
+  && ok "a dump written before midnight (yesterday's name, 10 min old) is used across it" || bad "midnight: rc=$rc [$(cat "$T/out")] [$(cat "$T/st/submitted.money" 2>&1)]"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; mkdir -p "$T/work/a/scratch"; DY="$T/work/a/scratch/rearm-crons-$(date -d yesterday +%F).md"; printf 'none\n' > "$DY"; touch -d '-3 hours' "$DY"
+rel --only money; rc=$?
+[ "$rc" = 1 ] && grep -q "no fresh cron dump at $D" "$T/out" && [ "$(calls '^new-session')" = 0 ] && ok "yesterday's dump older than the limit: refused, the line names today's file" || bad "old yesterday: rc=$rc $(cat "$T/out")"
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+"${E[@]}" LANE_RELAUNCH_REARM_MAX_S=soon bash "$REL" > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 0 ] && grep -q "brief submitted" "$T/out" && ok "the boot path ignores a bad LANE_RELAUNCH_REARM_MAX_S (only --only reads it)" || bad "boot with bad max: rc=$rc $(cat "$T/out") $(cat "$T/err")"
 # 6c. round 2 (C): lane-launch.sh starts a lane the way the relaunch does AND registers it
 fresh; printf 'money:0.0' > "$T/st/display"
 lau money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]' --brief "hello lane"; rc=$?
