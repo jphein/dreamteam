@@ -321,6 +321,12 @@ case "$(line)" in *"allowlist line 1 refused: bad kind"*) ok ;; *) bad "bad kind
 printf '%s\tfirst\t2026-12-10\tjp\n%s\tsecond\t2026-12-10\tjp\n' "$P/lo1" "$P/lo1" > "$LO"; run
 case "$(line)" in *"allowlist line 2 refused: duplicate path"*) ok ;; *) bad "duplicate not refused: $(line)" ;; esac
 has no-remote "$P/lo1" && bad "the first of two duplicate lines did not count" || ok
+# a malformed record (no who, an empty who, an extra column, an empty kind, a trailing CR pair) never suppresses a finding and warns
+for shape in '%s\tx\t2026-12-10\n' '%s\tx\t2026-12-10\t\n' '%s\tx\t2026-12-10\tjp\tahead\textra\n' '%s\tx\t2026-12-10\tjp\t\n' '%s\tx\t2026-12-10\tjp\r\r\n'; do
+  printf "$shape" "$P/lo1" > "$LO"; run
+  has no-remote "$P/lo1" && ok || bad "a malformed record excused the repo: $shape"
+  case "$(line)" in *"allowlist line 1 refused"*) ok ;; *) bad "a malformed record was not refused with a warn ($shape): $(line)" ;; esac
+done
 # a listed repo WITH a remote and an unpushed commit is an ahead finding, whichever kind-less line names it
 mkrepo "$P/lo2" lo2; commit "$P/lo2" unpushed 3
 printf '%s\tonce had no remote\t2026-12-10\tjp\n' "$P/lo2" > "$LO"; run

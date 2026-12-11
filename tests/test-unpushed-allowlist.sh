@@ -92,12 +92,60 @@ printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ok || bad "only the one good lin
 printf '%s\n' 'import importlib.util, os, sys' 'os.getpid = lambda: 4242' \
   'if os.environ.get("DRV_FAIL_REPLACE"):' '    def _boom(*a, **k): raise OSError("boom")' '    os.replace = _boom' \
   's = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
+  'def _swap(): os.replace(os.environ["DRV_SWAP_NEW"], m.LIST)   # put the prepared file or symlink in the list'"'"'s place' \
+  'if os.environ.get("DRV_SWAP_AFTER_LOCK"):' '    _fl = m.fcntl.flock' \
+  '    def _flock(fd, op):' '        r = _fl(fd, op)' '        if op & m.fcntl.LOCK_EX: _swap()' '        return r' '    m.fcntl.flock = _flock' \
+  'if os.environ.get("DRV_SWAP_AFTER_READ"):' '    _mk = m.tempfile.mkstemp' \
+  '    def _mkstemp(*a, **k):' '        r = _mk(*a, **k); _swap(); return r' '    m.tempfile.mkstemp = _mkstemp' \
   'sys.exit(m.main(["x"] + sys.argv[2:]))' > "$T/drv.py"
 rm -f "${LO:?}"; printf 'precious\n' > "$T/plant.target"; ln -s "$T/plant.target" "$T/cfg/.unpushed-local-only.4242.tmp"
 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "by decision" jp >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$T/plant.target")" = precious ] && grep -q "ok1" "$LO" && ok || bad "the editor wrote through a planted symlink at its old temp name (rc $rc): $(cat "$T/plant.target")"
 rm -f "${LO:?}"; DRV_FAIL_REPLACE=1 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "by decision" jp >/dev/null 2>&1; rc=$?
 [ "$rc" != 0 ] && [ -z "$(find "$T/cfg" -name '.unpushed-local-only.*' ! -name '.unpushed-local-only.4242.tmp' ! -name '*.lock')" ] && ok || bad "a failed edit left its temp file (rc $rc): $(ls -A "$T/cfg")"
+# --- review round 5 (xreview on Part 1 at 325af99)
+# (1) the documented shape: 4 fields, or 5 with a valid kind, and a non-empty who; a malformed record never lists a repo
+RP=$(realpath "$P/ok1")
+for shape in "$(printf '%s\treason\t2026-12-10' "$RP")" "$(printf '%s\treason\t2026-12-10\t' "$RP")" "$(printf '%s\treason\t2026-12-10\t \t' "$RP")" \
+             "$(printf '%s\treason\t2026-12-10\tjp\tahead\textra' "$RP")" "$(printf '%s\treason\t2026-12-10\tjp\t' "$RP")" "$(printf '%s\treason\t2026-12-10\tjp\tahead\t' "$RP")"; do
+  printf '%s\n' "$shape" > "$LO"; out=$(status)
+  printf '%s\n' "$out" | grep -qx $'LISTED\t0' && printf '%s\n' "$out" | grep -q "refused" && ok || bad "a malformed record was accepted: $(printf '%s' "$shape" | od -c | tail -3 | head -2) -> $out"
+done
+printf '%s\treason\t2026-12-10\tjp\n%s\treason\t2026-12-10\tjp\tahead\n' "$RP" "$(realpath "$P/r1")" > "$LO"; out=$(status)
+printf '%s\n' "$out" | grep -qx $'LISTED\t2' && ! printf '%s\n' "$out" | grep -q refused && ok || bad "negative control: a 4-field and a 5-field record were not both read: $out"
+# the helper never writes a record without a who
+helper add "$P/r3x" "x" "" >/dev/null 2>&1; [ "$?" = 4 ] && ok || bad "the helper wrote a record with an empty who"
+# (2) nothing is trimmed before validation: a trailing CR is a control character (one before the newline too: CRLF is refused, by design)
+for tail_ in 'jp\r\r\n' 'jp\r\n' 'jp\r'; do
+  printf "%s\\treason\\t2026-12-10\\t$tail_" "$RP" > "$LO"; out=$(status)
+  printf '%s\n' "$out" | grep -qx $'LISTED\t0' && printf '%s\n' "$out" | grep -q "control character" && ok || bad "a record ending in $tail_ was accepted: $out"
+done
+printf '%s\treason\t2026-12-10\tjp\n' "$RP" > "$LO"; [ "$(status | grep -c '^LISTED.1$')" = 1 ] && ok || bad "negative control: a plain record was refused"
+# (3) the editor opens the live list under the lock, O_NOFOLLOW: a symlink swapped in after the lock was taken is a refusal
+printf '%s\tforeign\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$T/lock.target"; LT=$(cat "$T/lock.target"); ln -sf "$T/lock.target" "$T/swap.link"
+for verb in add remove; do
+  printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"
+  if [ "$verb" = add ]; then args=("$P/ok1" "by decision" jp); else args=("$P/r1"); fi
+  ln -sf "$T/lock.target" "$T/swap.link"
+  DRV_SWAP_AFTER_LOCK=1 DRV_SWAP_NEW="$T/swap.link" env_ python3 -I "$T/drv.py" "$PYLIB" "$verb" "${args[@]}" >/dev/null 2>&1; rc=$?
+  [ "$rc" != 0 ] && [ "$(cat "$T/lock.target")" = "$LT" ] && [ -L "$LO" ] && ok || bad "$verb: a symlink swapped in after the lock was followed or replaced (rc $rc; symlink still there: $([ -L "$LO" ] && echo yes || echo no); target: $(cat "$T/lock.target"))"
+  rm -f "${LO:?}"
+done
+# a swap between the read and the replace (a symlink, or another regular file) is a refusal and writes nothing
+for kind_ in symlink regular; do
+  printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"; printf 'other\n' > "$T/other.reg"
+  if [ "$kind_" = symlink ]; then ln -sf "$T/lock.target" "$T/swap.new"; else cp "$T/other.reg" "$T/swap.new"; fi
+  DRV_SWAP_AFTER_READ=1 DRV_SWAP_NEW="$T/swap.new" env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "by decision" jp >/dev/null 2>&1; rc=$?
+  if [ "$kind_" = symlink ]; then keep=$([ -L "$LO" ] && echo yes); else keep=$([ "$(cat "$LO")" = other ] && echo yes); fi
+  [ "$rc" != 0 ] && [ "$keep" = yes ] && [ "$(cat "$T/lock.target")" = "$LT" ] && [ -z "$(find "$T/cfg" -name '.unpushed-local-only.*' ! -name '.unpushed-local-only.4242.tmp' ! -name '*.lock')" ] && ok || bad "a $kind_ swapped in after the read was replaced or left a temp (rc $rc): $(ls -A "$T/cfg")"
+  rm -f "${LO:?}"
+done
+# a FIFO as the list is refused by both and never blocks
+mkfifo "$LO"
+: > "$T/empty.findings"; out=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/empty.findings" 2>&1); printf '%s\n' "$out" | grep -q "not a regular file" && ok || bad "a FIFO list was read: $out"
+helper_rc=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" bash "$H" add "$P/ok1" "x" jp >/dev/null 2>&1; echo $?)
+[ "$helper_rc" = 1 ] && ok || bad "the editor on a FIFO list: rc $helper_rc"
+rm -f "${LO:?}"
 # the list as a symlink is refused by the editor and ignored (with a warn) by the reader
 rm -f "${LO:?}"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ok1")" > "$T/real.tsv"; ln -s "$T/real.tsv" "$LO"
 helper add "$P/r1" "x" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "the editor wrote through a symlinked list"

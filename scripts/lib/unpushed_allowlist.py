@@ -8,8 +8,13 @@ kind: `no-remote` (default when absent) excuses only the no-remote finding; `ahe
 that HAS a remote (a third-party fork with no push right). A listed no-remote repo that gains a remote and an unpushed
 commit is still an ahead finding. Any other kind is refused.
 A path must be absolute and, after realpath, lie under one of the roots ($DREAMTEAM_UNPUSHED_ROOTS, default
-~/Projects:~/srv). A line with no reason, a date that is not a real date, a path outside the roots, or a path the list
-already names is REFUSED: it is never used, and the CHECK line says `allowlist line N refused: <why>`.
+~/Projects:~/srv). A line with no reason, no who, a field count other than 4 (or 5 with a valid kind), a date that is not a
+real date, a path outside the roots, or a path the list already names is REFUSED: it is never used and never suppresses a
+finding, and the CHECK line says `allowlist line N refused: <why>`.
+Only "\n" ends a record and NOTHING is trimmed from a record before it is validated: a CR (CRLF files too) or any other
+control character anywhere in it refuses the line. The live list is opened with O_NOFOLLOW (a symlink or a non-regular file
+is refused, by the reader and by the editor) and the editor opens it only after it holds the lock; before the replace the
+name must still be the file that was read, or the edit is refused and nothing is written.
 A missing file is an empty list.
 
     unpushed_allowlist.py add [--kind no-remote|ahead] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
@@ -24,6 +29,7 @@ import datetime
 import fcntl
 import os
 import re
+import stat
 import sys
 import tempfile
 
@@ -46,10 +52,15 @@ def check_line(fields, seen):
         return None, None, "a field holds a control character (NUL, CR ...)"
     if len(fields) < 2 or not fields[1].strip():
         return None, None, "no reason"
+    # the documented shape, before any field is interpreted: path, reason, date, who, and optionally a valid kind
+    if len(fields) not in (4, 5):
+        return None, None, "wrong number of fields (want path, reason, date, who[, kind])"
+    if not fields[3].strip():
+        return None, None, "no who"
     path, reason = fields[0], fields[1].strip()
-    if len(fields) > 4 and fields[4] and fields[4] not in KINDS:
+    if len(fields) == 5 and fields[4] not in KINDS:
         return None, None, "bad kind (want no-remote or ahead)"
-    if len(fields) < 3 or not DATE_RE.match(fields[2]):
+    if not DATE_RE.match(fields[2]):
         return None, None, "bad date (want YYYY-MM-DD)"
     try:
         datetime.date.fromisoformat(fields[2])
@@ -69,28 +80,54 @@ def check_line(fields, seen):
     return real, reason, None
 
 
+class NotRegular(Exception):
+    """the list is a symlink or some other non-regular file: never read through"""
+
+
+def read_live(path):
+    """→ (bytes, (st_dev, st_ino)) of the live file, opened with O_NOFOLLOW; (b"", None) when it is absent. A symlink or a
+    non-regular file raises NotRegular. The descriptor is the one fstat'ed and read: nothing is checked by name first."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return b"", None
+    except OSError as e:
+        import errno
+        if e.errno == errno.ELOOP:
+            raise NotRegular("a symlink")
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise NotRegular("not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read(), (st.st_dev, st.st_ino)
+    finally:
+        os.close(fd)
+
+
 def read_list():
     """→ (entries [(realpath, reason, kind)], refusals [(lineno, why)], note) of the live file."""
-    if os.path.islink(LIST):
-        return [], [], "allowlist is a symlink: ignored"
     try:
-        with open(LIST, "rb") as f:
-            data = f.read().decode("utf-8", "surrogateescape")
-    except FileNotFoundError:
-        return [], [], None
+        raw, _ident = read_live(LIST)
+    except NotRegular as e:
+        return [], [], f"allowlist is {e}: ignored"
     except OSError:
         return [], [], "allowlist unreadable"
+    data = raw.decode("utf-8", "surrogateescape")
     entries, refused, seen = [], [], set()
+    # Only "\n" ends a record. A CR is a control character like any other: a record ending in one (CRLF files included) is
+    # REFUSED by check_line, never trimmed: nothing is stripped from a record before it is validated.
     for n, line in enumerate(data.split("\n"), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        fields = line.rstrip("\r").split("\t")
+        fields = line.split("\t")
         real, reason, why = check_line(fields, seen)
         if why:
             refused.append((n, why))
         else:
             seen.add(real)
-            entries.append((real, reason, (fields[4] if len(fields) > 4 and fields[4] else "no-remote")))
+            entries.append((real, reason, (fields[4] if len(fields) == 5 else "no-remote")))
     return entries, refused, None
 
 
@@ -125,9 +162,6 @@ def plain(s):
 def locked_edit(mutate):
     """one change, from the live file read inside the lock; temp file in the same directory, then rename."""
     d = os.path.dirname(os.path.abspath(LIST))
-    if os.path.islink(LIST):
-        print("unpushed-local-only: the list is a symlink: refused", file=sys.stderr)
-        return 1
     try:
         os.makedirs(d, exist_ok=True)
         lockfd = os.open(LIST + ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -146,11 +180,16 @@ def locked_edit(mutate):
                 return 75
             time.sleep(0.05)
     try:
+        # The live list is opened HERE, under the lock, with O_NOFOLLOW (a symlink or a non-regular file is a refusal):
+        # nothing about it was decided before the lock was held.
         try:
-            with open(LIST, "rb") as f:
-                old = f.read()
-        except FileNotFoundError:
-            old = b""
+            old, ident = read_live(LIST)
+        except NotRegular as e:
+            print(f"unpushed-local-only: the list is {e}: refused", file=sys.stderr)
+            return 1
+        except OSError as e:
+            print(f"unpushed-local-only: cannot read the list: {e}", file=sys.stderr)
+            return 1
         new, rc = mutate(old)
         if new is None:
             return rc
@@ -162,6 +201,16 @@ def locked_edit(mutate):
                 f.write(new)
                 f.flush()
                 os.fsync(f.fileno())
+            # the name must still be the file that was read (or still absent): a swap since is a refusal, nothing replaced
+            try:
+                now = os.lstat(LIST)
+                same = ident is not None and stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == ident
+            except FileNotFoundError:
+                same = ident is None
+            if not same:
+                print("unpushed-local-only: the list changed while it was being edited: refused", file=sys.stderr)
+                os.unlink(tmp)
+                return 1
             os.replace(tmp, LIST)
         except BaseException:
             try:
@@ -178,7 +227,7 @@ def listed_reals(old):
     seen = set()
     for line in old.decode("utf-8", "surrogateescape").split("\n"):
         if line.strip() and not line.lstrip().startswith("#"):
-            p = line.rstrip("\r").split("\t")
+            p = line.split("\t")
             seen.add(os.path.realpath(p[0]) if p[0].startswith("/") else p[0])
     return seen
 
@@ -193,7 +242,7 @@ def cmd_add(path, reason, who, kind=""):
     today = os.environ.get("DREAMTEAM_TODAY") or datetime.date.today().isoformat()
 
     def mutate(old):
-        real, rsn, why = check_line([path, reason, today, who, kind], set())
+        real, rsn, why = check_line([path, reason, today, who] + ([kind] if kind else []), set())
         if why:
             print(f"unpushed-local-only: refused: {why}", file=sys.stderr)
             return None, 4
@@ -209,9 +258,8 @@ def cmd_add(path, reason, who, kind=""):
 
 
 def cmd_remove(path):
-    target = os.path.realpath(path) if path.startswith("/") else path
-
     def mutate(old):
+        target = os.path.realpath(path) if path.startswith("/") else path   # resolved under the lock, with the list
         out, hit = [], False
         for line in old.split(b"\n"):
             txt = line.decode("utf-8", "surrogateescape")
@@ -237,9 +285,11 @@ def main(a):
         return cmd_add(a[2], a[3], a[4] if len(a) == 5 else os.environ.get("USER", "unknown"), kind)
     if verb == "list" and len(a) == 2:
         try:
-            sys.stdout.write(open(LIST).read())
-        except FileNotFoundError:
-            pass
+            raw, _ident = read_live(LIST)
+        except NotRegular as e:
+            print(f"unpushed-local-only: the list is {e}: refused", file=sys.stderr)
+            return 1
+        sys.stdout.write(raw.decode("utf-8", "surrogateescape"))
         return 0
     if verb == "remove" and len(a) == 3:
         return cmd_remove(a[2])
