@@ -115,10 +115,16 @@ mut "refused records counted as listed" $LIB 'return {rec[1] for _n, rec in pars
 mut "remove verb still answered" $LIB '    if verb == "list" and len(a) == 2:' '    if verb == "remove" and len(a) == 3:
         return 0
     if verb == "list" and len(a) == 2:'
-mut "allowlist inside the checks dir accepted" $CHK 'case "$allow_real/" in "$checks_real/"*) echo' 'case "$allow_real/" in "/nonexistent-never/"*) echo'
+mut "allowlist inside the checks dir accepted" $CHK 'case "$allow_real/" in "$checks_real/"*) return 0 ;; esac' 'case "$allow_real/" in "/nonexistent-never/"*) return 0 ;; esac'
 mut "allowlist inside the state dir accepted" $CHK 'case "$allow_real/" in "$state_real/"*) check_line' 'case "$allow_real/" in "/nonexistent-never/"*) check_line'
 mut "hard link to a state file not compared" $CHK '[ ! "$allow" -ef "$f" ] || { check_line "$NAME" fail "allowlist path collides with a state file: nothing' 'true || { check_line "$NAME" fail "allowlist path collides with a state file: nothing'
-mut "hard link to a checks file not compared" $CHK '[ ! "$allow" -ef "$f" ] || { echo "unpushed-commits-check: the allowlist path collides with a checks file; nothing written"' 'true || { echo "unpushed-commits-check: the allowlist path collides with a checks file; nothing written"'
+mut "hard link to a checks file not compared" $CHK '    [ ! -e "$f" ] || [ ! "$allow" -ef "$f" ] || return 0' '    [ ! -e "$f" ] || true || return 0'
 mut "allowlist path not resolved through symlinks" $CHK 'allow_real=$(realpath -m -- "$allow" 2>/dev/null)' 'allow_real=$(printf "%s" "$allow" 2>/dev/null)'
+mut "collision guard first: disabled (the publication wrapper alone remains)" $CHK 'if allow_hits_checks; then
+  echo "unpushed-commits-check: the allowlist path collides' 'if false; then
+  echo "unpushed-commits-check: the allowlist path collides'
+mut "guard and publication wrapper both absent (the pre-fix order)" $CHK 'if allow_hits_checks; then
+  echo "unpushed-commits-check: the allowlist path collides' 'if false; then
+  echo "unpushed-commits-check: the allowlist path collides' '  if allow_hits_checks; then echo "unpushed-commits-check: refusing to publish onto the allowlist; nothing written" >&2; return 1; fi' '  :'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]
