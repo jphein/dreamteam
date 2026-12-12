@@ -1,13 +1,15 @@
 # dreamteam — the one name a lane's systemd scope carries (Flow cfcc5233, Sen 2026-12-11 20:40). Sourced by
-# scripts/lane-slice.sh (which attaches or names a running lane's processes) and by launch() in
-# scripts/lib/lane-launch-lib.sh (which starts a lane in it), so the two can never diverge.
+# scripts/lane-slice.sh, which attaches or names a lane's processes; launch() in scripts/lib/lane-launch-lib.sh
+# names a lane it starts by calling `lane-slice.sh name <lane>`, so there is one creator and one name.
 #
 # unit_for <prefix> <raw tmux session name>  (prefix: lane or out)
 #   • a plain name, ^[a-z0-9][a-z0-9-]{0,79}$ (every lane today: money, ubox0, plan-62 …) → <prefix>-<name>.scope.
 #     A reader of /proc/<pid>/cgroup (plan.realm.watch's iostall, ^lane-([a-z0-9-]+)\.scope$) reads the lane off it.
 #   • any other name → <prefix>-<safe name, cut to 80>-<8 hex of sha256(RAW name)>.scope. safe() folds every
 #     character but letters, digits, _ and - to "_", so "a.b" and "a_b" would share a unit; the hash of the raw name
-#     keeps them apart.
+#     keeps them apart, with 32 bits: two different raw names that fold to the same stem share a unit only if their
+#     8 hex collide (about 1 in 4e9 per pair; xreview #389 r1 item 3). Low odds, not a guarantee, and only ever for
+#     a name that is not plain; a plain name is the unit's name exactly.
 #   The two forms never meet: a hashed name that LOOKS plain would need safe(raw) of at most 71 characters with no
 #   "_" and no capital, and then raw itself was plain (safe() changes no character of a plain name) and was never
 #   hashed. A folded name carries an "_" or a capital, which the iostall pattern does not match; the only hashed

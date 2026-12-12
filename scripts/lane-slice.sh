@@ -38,12 +38,14 @@
 #   lane-slice.sh attach      place every lane session; move excluded sessions out; set each lane's budget
 #   lane-slice.sh attach --hook   the same, silent, always exit 0 (SessionStart)
 #   lane-slice.sh status      the slice's settings, each session's place, what IOWeight still waits for
-#   lane-slice.sh name        ONLY where lanes are NOT enabled (Flow cfcc5233, Sen 2026-12-11 20:40): give each lane
+#   lane-slice.sh name [<session>]  ONLY where lanes are NOT enabled (Flow cfcc5233, Sen 2026-12-11 20:40): give each lane
 #                             session's processes its own scope NAME, lane-<session>.scope in app.slice, and nothing
 #                             else: no slice, no weights, no budget, no timer, no hook. Only a process in tmux's own
 #                             anonymous per-pane scope (tmux-spawn-*.scope) is moved; a session holding a lead-*.scope
-#                             is the lead's and is not named. So a reader of /proc/<pid>/cgroup (plan.realm.watch's
+#                             is the lead's and is not named, and a process such a session or an excluded one also
+#                             lists (a linked window) is never moved. So a reader of /proc/<pid>/cgroup (plan.realm.watch's
 #                             iostall) can tell which lane a process is. Where lanes are enabled, attach does this.
+#                             With <session>: that session only (launch() names the lane it just started this way).
 #   lane-slice.sh uninstall   THE ROLLBACK, of what this tool did and nothing else: move the processes of each
 #                             lane scope IT CREATED out of the slice (into an out-* scope) and stop that scope;
 #                             reset the weights on each fleet scope IT WEIGHTED; remove the unit and drop-ins
@@ -66,11 +68,12 @@ CGROOT="${DREAMTEAM_CGROUP_ROOT:-/sys/fs/cgroup}"
 MARK="# written by dreamteam lane-slice.sh; edit config.json .lanes and run install again"
 SLICE=lanes
 
-USAGE="usage: lane-slice.sh install|attach [--hook]|status|uninstall|name"
-HOOK=0
+USAGE="usage: lane-slice.sh install|attach [--hook]|status|uninstall|name [<session>]"
+HOOK=0; ONLY=""
 case "$#:${1:-}:${2:-}" in
   1:install:|1:attach:|1:status:|1:uninstall:|1:name:) ;;
   2:attach:--hook) HOOK=1 ;;
+  2:name:?*) ONLY=$2 ;;          # name ONE session (launch() calls this for the lane it just started)
   *) echo "$USAGE" >&2; exit 22 ;;
 esac
 MODE=$1
@@ -99,7 +102,7 @@ command -v jq >/dev/null 2>&1 || { echo "lane-slice: jq is needed" >&2; exit 1; 
 uc() { systemctl --user "$@"; }
 ours() { [ -f "$1" ] && [ ! -L "$1" ] && head -n 1 "$1" 2>/dev/null | grep -qxF "$MARK"; }
 cg() { local l; l=$(tail -n 1 "$PROC/$1/cgroup" 2>/dev/null) && printf '%s' "${l#*::}"; }
-# unit_for <lane|out> <raw session name> and safe(): ONE definition, shared with launch() in lib/lane-launch-lib.sh
+# unit_for <lane|out> <raw session name> and safe(): ONE definition, in lib/lane-unit.sh; launch() names no unit itself
 # (Flow cfcc5233): lane-<name>.scope for a plain name, <prefix>-<safe name>-<8 hex of sha256(RAW name)>.scope otherwise.
 . "$ROOT/scripts/lib/lane-unit.sh" || { echo "lane-slice: no scripts/lib/lane-unit.sh beside this script" >&2; exit 1; }
 OURSCOPE='^(lane|out)-[A-Za-z0-9_-]{1,90}\.scope$'
@@ -129,8 +132,13 @@ in_mine() { local c; c=$(uc show "$1" -p ControlGroup --value 2>/dev/null); case
 # never reused. A new one is started with a random token in its Description, and is recorded only when the unit
 # that came up carries that token: a unit of the same name started by someone else in the same moment does not.
 move() {
-  local unit=$1 slice=$2 tok both d id; shift 2
+  local unit=$1 slice=$2; shift 2
   [ "$#" -gt 0 ] || return 0
+  ensure_scope "$unit" "$slice" && attach_pids "$unit" "$@"
+}
+# ensure_scope <unit.scope> <slice or "">: the scope, ours by record, is up (started now if it was not); else 1.
+ensure_scope() {
+  local unit=$1 slice=$2 tok both d id
   [[ "$unit" =~ $OURSCOPE ]] || { echo "lane-slice: '$unit' is not a unit name this tool makes: refused" >&2; return 1; }
   if uc is-active --quiet "$unit" 2>/dev/null; then
     rec_is scope "$unit" || { echo "lane-slice: $unit is running and was NOT created by this tool (no record of this start of it): refused, never reused" >&2; return 1; }
@@ -148,6 +156,10 @@ move() {
     # and the unit about to be acted on is still that start
     rec_is scope "$unit" || { echo "lane-slice: $unit was replaced after this run started it (another start of that name now): refused, nothing moved into it" >&2; return 1; }
   fi
+}
+# attach_pids <unit.scope> <pid>...: ONE AttachProcessesToUnit call
+attach_pids() {
+  local unit=$1; shift
   busctl call --user org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
     AttachProcessesToUnit "ssau" "$unit" "/" "$#" "$@" > /dev/null 2>&1
 }
@@ -262,7 +274,8 @@ fi
 
 # ── attach and status both need the sessions ─────────────────────────────────────────────────────────────
 command -v tmux >/dev/null 2>&1 || { echo "lane-slice: no tmux here; nothing to place"; exit 0; }
-mapfile -t SESSIONS < <(tmux list-sessions -F '#{session_name}' 2>/dev/null)
+tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }   # the server launch() starts lanes on
+mapfile -t SESSIONS < <(tm list-sessions -F '#{session_name}' 2>/dev/null)
 declare -A KIDS=()
 while read -r p pp; do [ -n "${p:-}" ] && KIDS[$pp]="${KIDS[$pp]:-} $p"; done < <(ps -eo pid=,ppid= 2>/dev/null)
 tree() {   # tree <pid>...: the pids and all their descendants, sorted
@@ -273,7 +286,7 @@ tree() {   # tree <pid>...: the pids and all their descendants, sorted
   done
   printf '%s\n' "${out[@]}" | sort -n
 }
-session_pids() { tree $(tmux list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null); }
+session_pids() { tree $(tm list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null); }
 
 if [ "$MODE" = status ]; then
   echo "slice $SLICE.slice: CPUWeight=$(uc show "$SLICE.slice" -p CPUWeight --value 2>/dev/null) IOWeight=$(uc show "$SLICE.slice" -p IOWeight --value 2>/dev/null) MemoryHigh=$(uc show "$SLICE.slice" -p MemoryHigh --value 2>/dev/null); per lane: MemoryHigh=${PLHIGH:-not set} MemorySwapMax=${PLSWAP:-not set}"
@@ -316,25 +329,48 @@ reap() {
 # lane-<name>.scope from its launch, a service, another user's tree) is where something put it on purpose and stays.
 # A session any of whose processes is in a lead-*.scope is the lead's: not named at all. The scope is made by move()
 # in app.slice (no --slice), delegated, recorded as ours; no property is set on it.
+# PROTECTED FIRST (xreview #389 r1 item 2): tmux can link one window into several sessions, so one pane process can
+# be listed under an excluded or lead session AND under a lane. Every process of an excluded session or of a session
+# holding a lead scope is collected before anything moves, and is never moved, whichever session lists it.
+# CHECKED AGAIN AT THE MOVE (item 4): starting a scope takes up to 2 s; a candidate whose start time or cgroup has
+# changed since it was found (it exited and its pid was reused, or something placed it) is dropped, right before
+# the one AttachProcessesToUnit call.
+# `name <session>` names that one session; the protected set is still built from every session.
+anon() { local c rest; c=$(cg "$1") || return 1; rest=${c#"$MINE"}; [ "$rest" != "$c" ] && [[ "$rest" =~ ^app\.slice/tmux-spawn-[0-9a-f-]{1,64}\.scope$ ]]; }
+started() { local l; l=$(cat "$PROC/$1/stat" 2>/dev/null) || { printf -; return 0; }; l=${l##*") "}; set -f; set -- $l; set +f; printf '%s' "${20:--}"; }   # field 22
 if [ "$MODE" = name ]; then
   command -v busctl >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1 || { echo "lane-slice: busctl and systemd-run are needed" >&2; exit 1; }
   rc=0
-  declare -A LIVE=()
+  declare -A LIVE=() PROT=() SP=() LEAD=()
   for s in "${SESSIONS[@]}"; do
-    if excluded "$s"; then echo "session $s: in .lanes.exclude or .lanes.lead: not named"; continue; fi
-    unit=$(unit_for lane "$s"); pend=(); lead=0
+    SP[$s]=$(session_pids "$s"); LIVE[$(unit_for lane "$s")]=1; keep=0
+    excluded "$s" && keep=1
     while read -r p; do
       [ -n "$p" ] || continue
       c=$(cg "$p") || continue
-      [ -n "$c" ] || continue
-      case "$c" in */lead-*.scope|*/lead-*.scope/*) lead=1; continue ;; esac
-      rest=${c#"$MINE"}
-      [ "$rest" != "$c" ] && [[ "$rest" =~ ^app\.slice/tmux-spawn-[0-9a-f-]{1,64}\.scope$ ]] && pend+=("$p")
-    done < <(session_pids "$s")
-    if [ "$lead" -eq 1 ]; then echo "session $s: holds a lead scope, the lead's: not named"; continue; fi
-    LIVE[$unit]=1
+      case "$c" in */lead-*.scope|*/lead-*.scope/*) LEAD[$s]=1; keep=1; break ;; esac
+    done <<< "${SP[$s]}"
+    [ "$keep" -eq 1 ] && while read -r p; do [ -n "$p" ] && PROT[$p]=1; done <<< "${SP[$s]}"
+  done
+  if [ -n "$ONLY" ] && [ -z "${SP[$ONLY]+x}" ]; then echo "session $ONLY: no such tmux session: nothing named"; fi
+  for s in "${SESSIONS[@]}"; do
+    [ -z "$ONLY" ] || [ "$s" = "$ONLY" ] || continue
+    if excluded "$s"; then echo "session $s: in .lanes.exclude or .lanes.lead: not named"; continue; fi
+    if [ -n "${LEAD[$s]:-}" ]; then echo "session $s: holds a lead scope, the lead's: not named"; continue; fi
+    unit=$(unit_for lane "$s"); pend=(); held=0
+    while read -r p; do
+      [ -n "$p" ] || continue
+      [ -n "${PROT[$p]:-}" ] && { held=$((held + 1)); continue; }
+      anon "$p" && pend+=("$p:$(started "$p")")
+    done <<< "${SP[$s]}"
+    [ "$held" -gt 0 ] && echo "session $s: $held process(es) also listed under an excluded or lead session: left where they are"
     if [ "${#pend[@]}" -eq 0 ]; then echo "session $s: nothing in an anonymous tmux scope (named already, or placed elsewhere)"; continue; fi
-    if move "$unit" "" "${pend[@]}"; then echo "session $s: ${#pend[@]} process(es) → $unit"
+    if ! ensure_scope "$unit" ""; then echo "lane-slice: could not name session $s ($unit)" >&2; rc=1; continue; fi
+    go=()
+    for e in "${pend[@]}"; do p=${e%%:*}; [ "$(started "$p")" = "${e#*:}" ] && anon "$p" && go+=("$p"); done
+    if [ "${#go[@]}" -lt "${#pend[@]}" ]; then echo "session $s: $(( ${#pend[@]} - ${#go[@]} )) process(es) changed before the move (gone, reused or placed): not moved"; fi
+    [ "${#go[@]}" -gt 0 ] || continue
+    if attach_pids "$unit" "${go[@]}"; then echo "session $s: ${#go[@]} process(es) → $unit"
     else echo "lane-slice: could not name session $s ($unit)" >&2; rc=1; fi
   done
   reap

@@ -298,8 +298,9 @@ exe 4301 /usr/bin/node node /srv/app/server.js; reg alive money; [ "$?" = 1 ] &&
 exe 4301 /opt/claude/versions/2.1; reg alive money; [ "$?" = 1 ] && ok "alive: a versions/ path that is not N.N.N does not count" || bad "alive took a two-part version"
 printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; rm -f "$T/proc/4301/exe"; reg alive money; [ "$?" = 1 ] && ok "alive: an exe that cannot be read is not a Claude (no guess from the name)" || bad "alive guessed without an exe"
 
-# 6a. the lane's own scope (Flow cfcc5233, Sen 2026-12-11 20:40): with LANE_RELAUNCH_SCOPE on, the pane's command
-# runs in lane-<name>.scope (unit_for, shared with lane-slice.sh); a unit of that name already up is not started twice
+# 6a. the lane's own scope (Flow cfcc5233, Sen 2026-12-11 20:40; xreview #389 r1 item 1): with LANE_RELAUNCH_SCOPE
+# on, launch() starts the pane's command as it is (no scope of its own) and then asks lane-slice.sh, the ONE creator
+# of lane-<name>.scope, to name that one session; a naming that fails never changes the launch's result
 mkdir -p "$T/bin2"
 cat > "$T/bin2/systemd-run" <<'EOS'
 #!/usr/bin/env bash
@@ -307,24 +308,26 @@ printf '%s\n' "$*" >> "$TMUX_STUB/srun.log"
 while [ "$#" -gt 0 ]; do case "$1" in --) shift; break ;; --*) shift ;; *) break ;; esac; done
 exec "$@"
 EOS
-cat > "$T/bin2/systemctl" <<'EOS'
+cat > "$T/bin2/lane-slice-stub" <<'EOS'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$TMUX_STUB/sctl.log"
-case "$*" in *"is-active --quiet lane-money.scope"*) [ -e "$TMUX_STUB/../unit-up" ] ;; *) exit 1 ;; esac
+printf '%s|%s\n' "$*" "$(cut -f2- "$TMUX_STUB/log" | grep -c '^new-session')" >> "$TMUX_STUB/slice.log"
+[ ! -e "$TMUX_STUB/../slice-fails" ]
 EOS
-chmod +x "$T/bin2/systemd-run" "$T/bin2/systemctl"
-relS() { "${E[@]}" LANE_RELAUNCH_SCOPE=auto "PATH=$T/bin2:$T/bin:$PATH" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
+chmod +x "$T/bin2/systemd-run" "$T/bin2/lane-slice-stub"
+relS() { "${E[@]}" LANE_RELAUNCH_SCOPE=auto "DREAMTEAM_LANE_SLICE=$T/bin2/lane-slice-stub" "PATH=$T/bin2:$T/bin:$PATH" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
 lc="bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=money; claude --resume $SID1 --permission-mode bypassPermissions --model \"opus[1m]\"'"
-fresh; rm -f "$T/unit-up"; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
-relS; rc=$?
-want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a systemd-run --user --scope --quiet --collect --unit=lane-money -- $lc"
-[ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "scope on: the pane's command runs in lane-money.scope, the name lane-slice.sh gives it, word for word" || bad "scope on: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] $(cat "$T/err")"
-grep -q -- '--unit=lane-tmux-money-[0-9]* tmux new-session' "$T/st/srun.log" && grep -qx -- '--user is-active --quiet lane-money.scope' "$T/st/sctl.log" && ok "…the tmux server keeps its own scope, and the lane's unit was looked for first" || bad "scope on: srun [$(cat "$T/st/srun.log" 2>&1)] sctl [$(cat "$T/st/sctl.log" 2>&1)]"
-fresh; touch "$T/unit-up"; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
+fresh; rm -f "$T/slice-fails" "$T/st/slice.log"; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
 relS; rc=$?
 want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a $lc"
-[ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "scope on, lane-money.scope already up: the command is NOT wrapped (no second start of that unit); lane-slice.sh name moves the pane later" || bad "unit up: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')]"
-rm -f "$T/unit-up"
+[ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ! grep -q -- '--unit=lane-money' "$T/st/srun.log" && ok "scope on: the pane's command is started as it is, no scope of launch's own (lane-slice.sh is the one creator)" || bad "scope on: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] srun=[$(cat "$T/st/srun.log" 2>/dev/null)]"
+[ "$(cat "$T/st/slice.log" 2>/dev/null)" = "name money|1" ] && grep -q -- '--unit=lane-tmux-money-[0-9]* tmux new-session' "$T/st/srun.log" && ok "…then lane-slice.sh name money, once, AFTER the session exists; the tmux server keeps its own scope" || bad "slice calls: [$(cat "$T/st/slice.log" 2>/dev/null)]"
+fresh; touch "$T/slice-fails"; rm -f "$T/st/slice.log"; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
+relS; rc=$?
+[ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep -c '^new-session')" = 1 ] && [ -s "$T/st/slice.log" ] && ok "a naming that fails does not fail the launch (the lane runs, unnamed until the next name)" || bad "naming failure: rc=$rc err=[$(head -c 300 "$T/err")]"
+rm -f "$T/slice-fails" "$T/st/slice.log"; fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'
+"${E[@]}" "DREAMTEAM_LANE_SLICE=$T/bin2/lane-slice-stub" "PATH=$T/bin2:$T/bin:$PATH" bash "$REL" > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$T/st/slice.log" ] && ok "scope off (LANE_RELAUNCH_SCOPE=off): lane-slice.sh is not called" || bad "scope off: rc=$rc slice=[$(cat "$T/st/slice.log" 2>/dev/null)]"
+rm -f "$T/st/slice.log" "$T/st/srun.log"
 
 # 6. the relaunch
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'

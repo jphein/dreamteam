@@ -12,8 +12,7 @@
 # this user can kill, rename or type into that pane meanwhile, and nothing here detects or prevents it.
 
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
-# unit_for(): the lane scope name, shared with lane-slice.sh (Flow cfcc5233)
-. "${BASH_SOURCE[0]%/*}/lane-unit.sh" || return 1      # beside this lib, whatever ROOT the caller set
+LANE_SLICE_SH="${DREAMTEAM_LANE_SLICE:-${BASH_SOURCE[0]%/*}/../lane-slice.sh}"   # beside this lib's dir (seam: tests)
 
 # The ONE reader of the box is scripts/lib/pane_plain.py, which ships beside this lib: a missing parser is a broken
 # install, not a mode (#340 round 3: the no-parser grep/awk fallbacks misread the hint and multibyte borders and are
@@ -90,17 +89,21 @@ launch() {
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
-    # The lane's OWN processes in lane-<name>.scope (Flow cfcc5233, Sen 2026-12-11 20:40), the name unit_for() gives
-    # lane-slice.sh too. tmux 3.6 puts every pane in an anonymous tmux-spawn-<uuid>.scope, so the scope around the
-    # tmux server above never reaches the lane; the pane's command makes its own. A unit of that name already up
-    # (lane-slice's, from an earlier run of this lane) is not started twice: the pane then stays in tmux's scope
-    # and the next `lane-slice.sh name` moves it into that unit.
-    local u; u=$(unit_for lane "$1")
-    systemctl --user is-active --quiet "$u" 2>/dev/null || cmd="systemd-run --user --scope --quiet --collect --unit=${u%.scope} -- $cmd"
   fi
   "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -P -F '#{pane_id}' -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
+  local rc=$?
   # 9>&-: a tmux SERVER started here lives on after this run and would otherwise keep the run's lock descriptor
   # open for ever; every later run would then be refused as "another run holds the lock" (found on a real tmux)
+  # The lane's OWN processes get their name, lane-<name>.scope (Flow cfcc5233, Sen 2026-12-11 20:40): tmux 3.6 puts
+  # every pane in an anonymous tmux-spawn-<uuid>.scope, so the scope around the server above never reaches the lane.
+  # lane-slice.sh is the ONE creator of that scope (xreview #389 r1 item 1: a scope started here carried no record,
+  # so a pane split later could never be named into it). Time-boxed, silent, and never the launch's result: a lane
+  # that could not be named still runs, in tmux's scope, until the next `lane-slice.sh name`.
+  if [ "$rc" = 0 ] && [ "${#run[@]}" -gt 0 ]; then
+    timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$1" > /dev/null 2>&1 9>&- \
+      || echo "lane-launch-lib: lane $1 is not named yet (lane-slice.sh name did not finish); it runs in tmux's own scope" >&2
+  fi
+  return "$rc"
 }
 
 # brief <pane id>: type $BRIEF into THAT pane and see it taken.
