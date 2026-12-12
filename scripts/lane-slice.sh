@@ -131,17 +131,46 @@ in_mine() { local c; c=$(uc show "$1" -p ControlGroup --value 2>/dev/null); case
 # A unit of that name that is ALREADY RUNNING is used only when it is ours by record; otherwise it is refused,
 # never reused. A new one is started with a random token in its Description, and is recorded only when the unit
 # that came up carries that token: a unit of the same name started by someone else in the same moment does not.
+# (uninstall's evacuation uses move() with pids read just before: it empties a scope it then stops, so a candidate
+# dropped there would be killed by the stop. attach and name use move_checked below.)
 move() {
   local unit=$1 slice=$2; shift 2
   [ "$#" -gt 0 ] || return 0
   ensure_scope "$unit" "$slice" && attach_pids "$unit" "$@"
 }
+# cand <pid>: "<pid>|<start time>|<cgroup>" of a process as found NOW; 1 when it is gone or its start time cannot be
+# read as a number (xreview #389 r2 item 1: two failed reads must never compare equal).
+# anon <pid>: the process sits in tmux's own anonymous per-pane scope inside THIS user's manager
+anon() { local c rest; c=$(cg "$1") || return 1; rest=${c#"$MINE"}; [ "$rest" != "$c" ] && [[ "$rest" =~ ^app\.slice/tmux-spawn-[0-9a-f-]{1,64}\.scope$ ]]; }
+# started <pid>: its start time (/proc/<pid>/stat field 22, read after the LAST ") " so a comm holding one is safe)
+started() { local l; l=$(cat "$PROC/$1/stat" 2>/dev/null) || { printf -; return 0; }; l=${l##*") "}; set -f; set -- $l; set +f; printf '%s' "${20:--}"; }
+cand() { local s c; s=$(started "$1"); [[ "$s" =~ ^[0-9]+$ ]] || return 1; c=$(cg "$1") || return 1; [ -n "$c" ] || return 1; printf '%s|%s|%s' "$1" "$s" "$c"; }
+# move_checked <unit.scope> <slice or ""> <cand>...: the scope is made (or found ours) first; THEN every candidate
+# whose start time and cgroup are not still EXACTLY what they were when it was found (it exited and the pid was
+# reused, or something placed it, even into another anonymous scope) is dropped, and the rest go in ONE call.
+# Starting a scope takes up to 2 s; this closes that window (xreview #389 r1 item 4, r2 items 1 and 4). The last
+# microseconds between the check and the call are not closable without pidfds, which AttachProcessesToUnit lacks.
+# Sets MOVED and CHANGED.
+move_checked() {
+  local unit=$1 slice=$2 e go=(); shift 2; MOVED=0; CHANGED=0
+  [ "$#" -gt 0 ] || return 0
+  ensure_scope "$unit" "$slice" || return 1
+  for e in "$@"; do [ "$(cand "${e%%|*}")" = "$e" ] && go+=("${e%%|*}"); done
+  CHANGED=$(( $# - ${#go[@]} )); MOVED=${#go[@]}
+  [ "${#go[@]}" -gt 0 ] || return 0
+  attach_pids "$unit" "${go[@]}"
+}
 # ensure_scope <unit.scope> <slice or "">: the scope, ours by record, is up (started now if it was not); else 1.
+# One of ours that is up must ALSO be in the slice asked for (xreview #389 r2 item 2): a lane scope `name` made in
+# app.slice is never reused by an enabled attach as if it were in lanes.slice. Moving a running lane's scope
+# between slices is the enabling step's (Flow 178508db), not done here: refused, said, nothing moved.
 ensure_scope() {
-  local unit=$1 slice=$2 tok both d id
+  local unit=$1 slice=$2 tok both d id c
   [[ "$unit" =~ $OURSCOPE ]] || { echo "lane-slice: '$unit' is not a unit name this tool makes: refused" >&2; return 1; }
   if uc is-active --quiet "$unit" 2>/dev/null; then
     rec_is scope "$unit" || { echo "lane-slice: $unit is running and was NOT created by this tool (no record of this start of it): refused, never reused" >&2; return 1; }
+    c=$(uc show "$unit" -p ControlGroup --value 2>/dev/null)
+    [ "$c" = "$MINE${slice:-app.slice}/$unit" ] || { echo "lane-slice: $unit is ours but sits at '${c:-unknown}', not in ${slice:-app.slice}: refused, nothing moved (moving a running lane between slices is the enabling step's)" >&2; return 1; }
   else
     tok="dreamteam lane-slice $(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
     systemd-run --user --quiet --scope --unit="${unit%.scope}" ${slice:+--slice="$slice"} -p Delegate=yes --description="$tok" sleep infinity > /dev/null 2>&1 &
@@ -332,12 +361,8 @@ reap() {
 # PROTECTED FIRST (xreview #389 r1 item 2): tmux can link one window into several sessions, so one pane process can
 # be listed under an excluded or lead session AND under a lane. Every process of an excluded session or of a session
 # holding a lead scope is collected before anything moves, and is never moved, whichever session lists it.
-# CHECKED AGAIN AT THE MOVE (item 4): starting a scope takes up to 2 s; a candidate whose start time or cgroup has
-# changed since it was found (it exited and its pid was reused, or something placed it) is dropped, right before
-# the one AttachProcessesToUnit call.
+# CHECKED AGAIN AT THE MOVE (item 4): move_checked (above; attach uses it too).
 # `name <session>` names that one session; the protected set is still built from every session.
-anon() { local c rest; c=$(cg "$1") || return 1; rest=${c#"$MINE"}; [ "$rest" != "$c" ] && [[ "$rest" =~ ^app\.slice/tmux-spawn-[0-9a-f-]{1,64}\.scope$ ]]; }
-started() { local l; l=$(cat "$PROC/$1/stat" 2>/dev/null) || { printf -; return 0; }; l=${l##*") "}; set -f; set -- $l; set +f; printf '%s' "${20:--}"; }   # field 22
 if [ "$MODE" = name ]; then
   command -v busctl >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1 || { echo "lane-slice: busctl and systemd-run are needed" >&2; exit 1; }
   rc=0
@@ -361,16 +386,13 @@ if [ "$MODE" = name ]; then
     while read -r p; do
       [ -n "$p" ] || continue
       [ -n "${PROT[$p]:-}" ] && { held=$((held + 1)); continue; }
-      anon "$p" && pend+=("$p:$(started "$p")")
+      anon "$p" && e=$(cand "$p") && pend+=("$e")
     done <<< "${SP[$s]}"
     [ "$held" -gt 0 ] && echo "session $s: $held process(es) also listed under an excluded or lead session: left where they are"
     if [ "${#pend[@]}" -eq 0 ]; then echo "session $s: nothing in an anonymous tmux scope (named already, or placed elsewhere)"; continue; fi
-    if ! ensure_scope "$unit" ""; then echo "lane-slice: could not name session $s ($unit)" >&2; rc=1; continue; fi
-    go=()
-    for e in "${pend[@]}"; do p=${e%%:*}; [ "$(started "$p")" = "${e#*:}" ] && anon "$p" && go+=("$p"); done
-    if [ "${#go[@]}" -lt "${#pend[@]}" ]; then echo "session $s: $(( ${#pend[@]} - ${#go[@]} )) process(es) changed before the move (gone, reused or placed): not moved"; fi
-    [ "${#go[@]}" -gt 0 ] || continue
-    if attach_pids "$unit" "${go[@]}"; then echo "session $s: ${#go[@]} process(es) → $unit"
+    if move_checked "$unit" "" "${pend[@]}"; then
+      [ "$CHANGED" -gt 0 ] && echo "session $s: $CHANGED process(es) changed before the move (gone, reused or placed): not moved"
+      [ "$MOVED" -gt 0 ] && echo "session $s: $MOVED process(es) → $unit"
     else echo "lane-slice: could not name session $s ($unit)" >&2; rc=1; fi
   done
   reap
@@ -389,27 +411,38 @@ fleet_unit() {
   case "$c" in "$MINE"*) ;; *) return 1 ;; esac
   f=${c##*/dreamteam-}; printf '%s' "dreamteam-${f%%/*}"
 }
+# PROTECTED FIRST, as in name (xreview #389 r2 item 3): every process an excluded session lists is collected before
+# anything moves, and is never moved INTO a lane, whichever session lists it (a linked window); the excluded
+# session's own turn still moves it OUT if it is inside the slice, in either order.
+declare -A PROT=()
+for s in "${SESSIONS[@]}"; do
+  excluded "$s" || continue
+  while read -r p; do [ -n "$p" ] && PROT[$p]=1; done < <(session_pids "$s")
+done
 for s in "${SESSIONS[@]}"; do
   if excluded "$s"; then
     # never a lane: anything of it found inside the slice is moved OUT
     out=()
     while read -r p; do [ -n "$p" ] || continue; c=$(cg "$p") || continue
       case "$c" in
-        */"$SLICE.slice"/*) out+=("$p") ;;
+        */"$SLICE.slice"/*) e=$(cand "$p") && out+=("$e") ;;
         */dreamteam-*.scope*) fu=$(fleet_unit "$c") && LEADFLEET[$fu]=1 ;;      # a fleet scope the lead (or an excluded session) lives in
       esac
     done < <(session_pids "$s")
     if [ "${#out[@]}" -gt 0 ]; then
       ou=$(unit_for out "$s")
-      if move "$ou" "" "${out[@]}"; then echo "session $s is not a lane: ${#out[@]} process(es) moved OUT of $SLICE.slice ($ou)"
+      if move_checked "$ou" "" "${out[@]}"; then
+        echo "session $s is not a lane: $MOVED process(es) moved OUT of $SLICE.slice ($ou)"
+        [ "$CHANGED" -gt 0 ] && echo "session $s: $CHANGED process(es) changed before the move (gone, reused or placed): not moved"
       else echo "lane-slice: session $s is not a lane but its processes could not be moved out of $SLICE.slice" >&2; rc=1; fi
     fi
     continue
   fi
   unit=$(unit_for lane "$s"); LIVE[$unit]=1
-  pend=()
+  pend=(); held=0
   while read -r p; do
     [ -n "$p" ] || continue
+    [ -n "${PROT[$p]:-}" ] && { held=$((held + 1)); continue; }
     c=$(cg "$p") || continue
     [ -n "$c" ] || continue                              # gone already
     case "$c" in
@@ -420,10 +453,13 @@ for s in "${SESSIONS[@]}"; do
         if fu=$(fleet_unit "$c"); then FLEET[$fu]=1; else echo "note: pid $p of session $s is in '$c': not a fleet scope of this user by its path or name, left alone"; fi
         continue ;;
     esac
-    pend+=("$p")
+    e=$(cand "$p") && pend+=("$e")
   done < <(session_pids "$s")
+  [ "$held" -gt 0 ] && echo "session $s: $held process(es) also listed under an excluded session: not moved into $unit"
   if [ "${#pend[@]}" -gt 0 ]; then
-    if move "$unit" "$SLICE.slice" "${pend[@]}"; then echo "session $s: ${#pend[@]} process(es) → $unit"
+    if move_checked "$unit" "$SLICE.slice" "${pend[@]}"; then
+      [ "$CHANGED" -gt 0 ] && echo "session $s: $CHANGED process(es) changed before the move (gone, reused or placed): not moved"
+      [ "$MOVED" -gt 0 ] && echo "session $s: $MOVED process(es) → $unit"
     else echo "lane-slice: could not move session $s into $unit" >&2; rc=1; continue; fi
   fi
   # the lane's own budget, set on its scope every time (a changed config reaches a running lane)

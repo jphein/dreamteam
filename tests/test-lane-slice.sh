@@ -69,8 +69,12 @@ printf "100 1\n101 100\n102 101\n110 1\n200 1\n300 1\n301 300\n900 1\n901 900\n5
 stub busctl 'echo "busctl $*" >> "'"$LOG"'"; [ ! -e "'"$T"'/busctl-fails" ]'
 stub systemd-run 'echo "systemd-run $*" >> "'"$LOG"'"; touch "'"$T"'/scope-up"
 [ -e "'"$T"'/migrate-110" ] && echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-other.scope" > "'"$T"'/proc/110/cgroup"
+[ -e "'"$T"'/migrate2-110" ] && echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tmux-spawn-0000aaaa-bbbb.scope" > "'"$T"'/proc/110/cgroup"
 [ -e "'"$T"'/reuse-110" ] && printf "110 (bash) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 99\n" > "'"$T"'/proc/110/stat"
 for a in "$@"; do case "$a" in --unit=*) mkdir -p "'"$T"'/up"; touch "'"$T"'/up/${a#--unit=}.scope" ;; esac; done
+# the cgroup the manager gives the scope it starts: <manager>/<slice, app.slice by default>/<unit>
+u=""; sl=app.slice; for a in "$@"; do case "$a" in --unit=*) u="${a#--unit=}.scope" ;; --slice=*) sl="${a#--slice=}" ;; esac; done
+[ -n "$u" ] && mkdir -p "'"$T"'/cgof" && echo "/user.slice/user-1000.slice/user@1000.service/$sl/$u" > "'"$T"'/cgof/$u"
 for a in "$@"; do case "$a" in --description=*) if [ -e "'"$T"'/desc-foreign" ]; then echo "someone else" > "'"$T"'/desc"; else printf "%s\n" "${a#--description=}" > "'"$T"'/desc"; fi ;; esac; done'
 # the unit names (scripts/lib/lane-unit.sh, Flow cfcc5233): <prefix>-<name>.scope for a plain name; a folded name
 # keeps <prefix>-<safe name>-<8 hex of sha256 of the raw name>.scope (its own cases further down)
@@ -80,7 +84,9 @@ UO="lane-oldsession.scope"; OL="out-lead.scope"; OA="out-alpha.scope"
 ST="$T/state"; INV0=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 own() { mkdir -p -m 700 "$ST"; local u; for u in "$@"; do echo "$INV0" > "$ST/scope.$u"; done; }      # as if this tool had created these scopes
 disown_() { local u; for u in "$@"; do rm -f "$ST/scope.$u"; done; }
-pcg() { mkdir -p "$P/$1"; echo "0::/user.slice/user-1000.slice/user@1000.service/$2" > "$P/$1/cgroup"; }
+# pst <pid>: a /proc/<pid>/stat whose start time (field 22) is 1000 (lane-slice reads it to tell a reused pid)
+pst() { printf '%s (x) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1000\n' "$1" > "$P/$1/stat"; }
+pcg() { mkdir -p "$P/$1"; echo "0::/user.slice/user-1000.slice/user@1000.service/$2" > "$P/$1/cgroup"; pst "$1"; }
 for p in 100 101 102 110 900 901 555; do pcg $p "app.slice/tmux-spawn-x.scope"; done
 pcg 200 "lanes.slice/$UB"; pcg 300 "lanes.slice/$UG"; pcg 301 "app.slice/dreamteam-proj.scope"
 
@@ -174,7 +180,7 @@ rm -f "$T/scope-up"
 cfg '{"lanes":{"enabled":true,"exclude":["lead"],"cpuWeight":40,"ioWeight":20}}'; : > "$LOG"; run_ls attach
 ok "a dreamteam-*.scope with a lane's processes gets the slice's CPUWeight and IOWeight" 'grep -qxF "systemctl --user set-property --runtime dreamteam-proj.scope CPUWeight=40 IOWeight=20" "$LOG"'
 # ── xreview #288 r1 / Sen 09:46: what is NEVER moved or weighted, and the name that reaches systemctl ──────────
-raw() { mkdir -p "$P/$1"; echo "0::$2" > "$P/$1/cgroup"; }      # a cgroup path given whole
+raw() { mkdir -p "$P/$1"; echo "0::$2" > "$P/$1/cgroup"; pst "$1"; }      # a cgroup path given whole
 restore() { for p in 100 101 102 110 900 901 555; do pcg $p "app.slice/tmux-spawn-x.scope"; done; pcg 200 "lanes.slice/$UB"; pcg 300 "lanes.slice/$UG"; pcg 301 "app.slice/dreamteam-proj.scope"; }
 raw 301 "/system.slice/dreamteam-proj.scope"; : > "$LOG"; run_ls attach
 ok "a lane's process under /system.slice, in a unit NAMED like a fleet scope: never weighted (no set-property for it), never moved, and said" '! grep -q "set-property --runtime dreamteam-proj.scope" "$LOG" && ! grep "AttachProcessesToUnit" "$LOG" | grep -q " 301" && grep -q "pid 301 of session gamma is under system.slice" "$T/out"'
@@ -290,7 +296,7 @@ fresh; up "$UA"; run_ls attach; rc=$?
 ok "a RUNNING $UA that this tool did not create: REFUSED (exit 1, said), no process moved into it, none started, no budget set on it" '[ "$rc" -eq 1 ] && grep -q "$UA is running and was NOT created by this tool" "$T/err" && ! grep -q "AttachProcessesToUnit ssau $UA" "$LOG" && ! grep -q "systemd-run" "$LOG" && ! grep -q "set-property --runtime $UA" "$LOG"'
 fresh; up "$UA"; own "$UA"; echo cccccccccccccccccccccccccccccccc > "$T/inv/$UA"; run_ls attach; rc=$?
 ok "…the same when our record is of an EARLIER start of that name (another InvocationID)" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau $UA" "$LOG" && ! grep -q "set-property --runtime $UA" "$LOG"'
-fresh; up "$UA"; own "$UA"; run_ls attach; rc=$?
+fresh; up "$UA"; own "$UA"; mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/lanes.slice/$UA" > "$T/cgof/$UA"; run_ls attach; rc=$?
 ok "(control: with a record of this start it is used: moved into, budget set)" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $UA / 4 100 101 102 110$" "$LOG" && grep -qxF "systemctl --user set-property --runtime $UA MemoryHigh=5G" "$LOG"'
 # a running, unowned unit of the lane's name whose processes are ALREADY in it (nothing to move): still no budget on it
 fresh; up "$UA"; for q in 100 101 102 110; do pcg $q "lanes.slice/$UA"; done; run_ls attach
@@ -415,6 +421,12 @@ ok "name: a lane-alpha.scope already up and NOT ours (someone else made it) is r
 name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; run_ls name
 ok "name: a lane scope of ours whose session is gone, holding only its anchor, is stopped" 'grep -qxF "systemctl --user stop $UO" "$LOG"'
 rm -f "$T/tasks" "$T/lane-units"
+name_fixture; cfg '{}'; up "$UA"; own "$UA"; mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/lanes.slice/$UA" > "$T/cgof/$UA"; run_ls name; rc=$?
+ok "name: a lane scope of OURS that sits in lanes.slice (an earlier attach) is not reused in app.slice: refused, exit 1" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau $UA" "$LOG" && grep -q "$UA is ours but sits at" "$T/err"'
+name_fixture; printf 'alpha\n' > "$T/sessions"; cfg '{}'; touch "$T/migrate2-110"; run_ls name; rc=$?; rm -f "$T/migrate2-110"
+ok "name: a candidate moved to ANOTHER anonymous tmux scope while the scope starts is dropped (the cgroup is compared exactly)" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau lane-alpha.scope / 2 100 101$" "$LOG" && grep -q "1 process(es) changed before the move" "$T/out"'
+name_fixture; printf 'alpha\n' > "$T/sessions"; cfg '{}'; rm -f "$P/110/stat"; run_ls name; rc=$?
+ok "name: a process whose start time cannot be read is not a candidate (two failed reads never compare equal)" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau lane-alpha.scope / 2 100 101$" "$LOG"'
 name_fixture; cfg '{}'; run_ls name alpha; rc=$?
 ok "name <session>: names that one session only (alpha), exit 0" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau lane-alpha.scope / 3 100 101 110$" "$LOG" && ! grep -q "lane-gamma" "$LOG"'
 name_fixture; cfg '{}'; run_ls name nosuch; rc=$?
@@ -433,6 +445,22 @@ name_fixture; printf 'alpha\n' > "$T/sessions"; cfg '{}'; printf '110 (ba) sh) S
 ok "name: a candidate whose pid was REUSED while the scope starts (start time 42 → 99) is dropped at the move" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau lane-alpha.scope / 2 100 101$" "$LOG" && grep -q "1 process(es) changed before the move" "$T/out"'
 name_fixture; printf 'alpha\n' > "$T/sessions"; cfg '{}'; printf '110 (ba) sh) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 42\n' > "$P/110/stat"; run_ls name; rm -f "$P/110/stat"
 ok "name: an unchanged start time (a comm holding a close paren) keeps the candidate" 'grep -q "AttachProcessesToUnit ssau lane-alpha.scope / 3 100 101 110$" "$LOG"'
+fresh; rm -f "$T/strict"; restore
+
+echo "── attach: a scope in the wrong slice, linked windows, the recheck at the move (xreview #389 r2) ─────"
+fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"exclude":[]}}'
+up "$UA"; own "$UA"; mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/app.slice/$UA" > "$T/cgof/$UA"; run_ls attach; rc=$?
+ok "attach: a lane scope of OURS that \`name\` made in app.slice is NOT reused as if in lanes.slice: refused, exit 1, nothing moved, said" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau $UA" "$LOG" && grep -q "$UA is ours but sits at .*app.slice/$UA., not in lanes.slice" "$T/err"'
+for order in "ex alpha" "alpha ex"; do
+  fresh; touch "$T/strict"; printf '%s\n' $order > "$T/sessions"; cfg '{"lanes":{"enabled":true,"exclude":["ex"]}}'; run_ls attach
+  ok "attach, linked window ($order): a pane an EXCLUDED session also lists (100 and its tree) is never moved INTO the lane; 110 is" 'grep -q "AttachProcessesToUnit ssau $UA / 1 110$" "$LOG" && ! grep "AttachProcessesToUnit ssau $UA" "$LOG" | grep -qE " (100|101|102)( |$)" && grep -q "session alpha: 3 process(es) also listed under an excluded session" "$T/out"'
+  fresh; touch "$T/strict"; printf '%s\n' $order > "$T/sessions"; pcg 100 "lanes.slice/$UA"; pcg 101 "lanes.slice/$UA"; cfg '{"lanes":{"enabled":true,"exclude":["ex"]}}'; run_ls attach
+  ok "attach, linked window ($order): those already INSIDE the slice are moved OUT by the excluded session's turn" 'grep -q "AttachProcessesToUnit ssau out-ex.scope / 2 100 101$" "$LOG" && ! grep "AttachProcessesToUnit ssau $UA" "$LOG" | grep -qE " (100|101)( |$)"'
+done
+fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"exclude":[]}}'; touch "$T/migrate-110"; run_ls attach; rc=$?; rm -f "$T/migrate-110"
+ok "attach: a candidate placed elsewhere while the scope starts (110) is dropped at the move; the rest go" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $UA / 3 100 101 102$" "$LOG" && grep -q "session alpha: 1 process(es) changed before the move" "$T/out"'
+fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"exclude":[]}}'; touch "$T/reuse-110"; run_ls attach; rc=$?; rm -f "$T/reuse-110"
+ok "attach: a candidate whose pid was REUSED while the scope starts (110) is dropped at the move" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $UA / 3 100 101 102$" "$LOG"'
 fresh; rm -f "$T/strict"; restore
 
 echo ""
