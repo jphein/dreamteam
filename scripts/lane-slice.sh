@@ -6,9 +6,13 @@
 # where the process lives.
 #
 # WHAT IS COVERED, exactly:
-#   • Every tmux session that is not in `.lanes.exclude` or `.lanes.lead`: its panes and all their descendants
-#     are moved into `lane-<session>-<hash>.scope` (the hash is of the raw session name), a scope of that lane alone, inside `lanes.slice`. Whatever a lane
-#     starts afterwards (a test suite, a gate it runs as a child) is born there.
+#   • `attach` places the ELIGIBLE processes of each tmux session that is not in `.lanes.exclude` or `.lanes.lead`
+#     (its panes and their descendants) into that lane's own scope inside `lanes.slice`: `lane-<name>.scope` for a
+#     safe name (`^[a-z0-9][a-z0-9-]{0,79}$`), else the folded name plus 8 hex of the sha256 of the RAW session name
+#     (`scripts/lib/lane-unit.sh`; collision-resistant, not a uniqueness proof). Not placed: a process an excluded
+#     or lead session also lists (linked window), one in system.slice, in a lead-*.scope or an agent fleet's scope,
+#     one already inside lanes.slice, and any whose checks or move fail. Whatever a lane starts afterwards (a test
+#     suite, a gate it runs as a child) is born where its parent is.
 #       - lanes.slice carries the AGGREGATE: CPUWeight, IOWeight, MemoryHigh, MemorySwapMax for all lanes together.
 #       - each lane scope carries its OWN budget (`.lanes.perLane`: memoryHigh, memorySwapMax), so one lane's
 #         runaway is throttled before it spends the aggregate.
@@ -35,7 +39,8 @@
 #
 #   lane-slice.sh install     write the slice unit and the Slice= drop-ins from config; REMOVE drop-ins of ours
 #                             for units no longer listed; reload the user manager
-#   lane-slice.sh attach      place every lane session; move excluded sessions out; set each lane's budget
+#   lane-slice.sh attach      place each lane session's eligible processes; move excluded sessions out; set each
+#                             lane's budget
 #   lane-slice.sh attach --hook   the same, silent, always exit 0 (SessionStart)
 #   lane-slice.sh status      the slice's settings, each session's place, what IOWeight still waits for
 #   lane-slice.sh name [<session>]  ONLY where lanes are NOT enabled (Flow cfcc5233, Sen 2026-12-11 20:40): give each lane
@@ -64,18 +69,25 @@
 #      sets no resource property. A scope lives as long as the processes in it and is gone when they exit; one whose
 #      anchor ends before any move is collected empty and the move fails (exit 1). Each candidate's pid, start time and
 #      cgroup, and the unit's InvocationID, are read again right before the one D-Bus call; a pid reused, or a scope of
-#      that name started again, inside that last window puts a process under that scope's NAME (a wrong iostall label).
-#  (b) WHERE LANES ARE ENABLED (`attach`, `install`): the same moves, and a process attached by that race also gets
-#      that scope's weights and limits. lane-slice's set-property calls (weights, MemoryHigh/MemorySwapMax) and its
-#      gate-unit Slice= drop-ins apply there; they predate this PR and are not changed by it.
+#      that name started again, inside that last window puts a process in that scope: it gets the scope's name (a
+#      wrong iostall label) and is subject to that cgroup's effective settings. `name` itself sets none; a scope
+#      started again by someone else may carry its creator's or external configuration's settings (see (c)).
+#  (b) WHERE LANES ARE ENABLED (`attach`, `install`): the same moves, and a raced process is subject to its
+#      destination's effective settings: lanes.slice's aggregate and, when it lands in a lane scope, that lane's
+#      configured budget, which attach sets after the move when configured and when its checks pass. A move OUT to
+#      an out-*.scope (app.slice) carries no lane budget. lane-slice's set-property calls (weights,
+#      MemoryHigh/MemorySwapMax) and its gate-unit Slice= drop-ins predate this PR and are not changed by it.
 #  In both modes: there is no reap and no scope or slice stop; uninstall leaves every process where it is and
 #  disables or stops no unit (the attach timer, which this tool never installs, is only named). The SessionStart time
-#  box (`timeout`, 6 s + 1 s, inside the hook runner's 8 s) signals only its own process group (this script, its
-#  busctl/systemctl/systemd-run children, the anchor it started); AttachProcessesToUnit changes a cgroup, never a
-#  process group, so a moved process is never in it. The runner's own kill is Claude Code's, outside this repo.
-#  (c) OUT OF SCOPE: starting a unit can pull in systemd dependencies (Conflicts=, Wants=, PropagatesStopTo= and the
-#      like) from configuration outside this tool, e.g. a drop-in for lane-*.scope or app.slice; this tool installs
-#      none for its scopes. Stopping or reaping, if ever wanted, belongs with enabling lane-slice (Flow 178508db).
+#  box (`timeout`, 6 s + 1 s, inside the hook runner's 8 s) signals its own process group: this script and the
+#  processes it started (busctl/systemctl/systemd-run, the anchor). Attaching a process changes its cgroup, never
+#  its process group, so a move adds no process to that group; a process of the group itself (this script runs
+#  under a lane pane and may move its own helpers) is still in it, as it was before. The runner's own kill is
+#  Claude Code's, outside this repo.
+#  (c) OUT OF SCOPE: configuration outside this tool, e.g. a drop-in for lane-*.scope or app.slice, or a scope of
+#      that name started by someone else: starting a unit can pull in its systemd dependencies (Conflicts=, Wants=,
+#      PropagatesStopTo= and the like), and a cgroup can carry resource settings this tool did not set. This tool
+#      installs none for its scopes. Stopping or reaping, if ever wanted, belongs with enabling lane-slice (Flow 178508db).
 # Exit: 0 done (also: not enabled) · 1 something could not be done · 2 refused (config) · 22 bad argument.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
