@@ -58,21 +58,24 @@
 # cpuWeight 50 · ioWeight 25 · memoryHigh "" · memorySwapMax "" (the aggregate; empty = not set) ·
 # perLane {memoryHigh "", memorySwapMax ""} · units [].
 #
-# NOTHING HERE STOPS A SCOPE OR SIGNALS A PROCESS IT DID NOT START (Sen 2026-12-11 23:51, PR 389 r4): no reap, no
-# scope or slice stop, no kill, no restart. Two things are bounded on purpose and are not exceptions to that: the
-# SessionStart time box (`timeout` signals its own process group: this script, its busctl/systemctl calls and the
-# anchor it just started; AttachProcessesToUnit changes a process's cgroup, never its process group, so a pane or a
-# lane process moved here is never in that group). The inner bound (6 s + 1 s) ends before the hook runner's 8 s;
-# the runner's own kill is Claude Code's, outside this repo. uninstall never disables or stops a unit, the attach
-# timer included. A scope is made with --collect and a bounded anchor (sleep 30), so it lives as
-# long as the processes moved into it and is gone once they exit; an anchor that ends before any move leaves an
-# empty scope that is collected, and the move then fails (exit 1; attach --hook never fails a session start).
-# What a move can still get wrong, with every check above: a pid reused between the recheck and the one
-# AttachProcessesToUnit call, or a scope of that name started again between the InvocationID read and the call
-# (only this tool starts lane-* scopes), puts a process in the wrong scope. In app.slice (`name`) that is a wrong
-# iostall label; where lanes are enabled it is also that lane's weights and budget (MemoryHigh throttles, it does
-# not kill). Neither path stops a scope or signals a process. Stopping or reaping, if ever wanted, belongs with
-# enabling lane-slice (Flow 178508db).
+# WHAT THIS TOOL DOES TO PROCESSES AND UNITS (Sen 2026-12-11/12, PR 389 r4-r8), by mode:
+#  (a) ATTACH-ONLY MODE (`name`; no slice, as on familiar): it starts a scope (--collect, a bounded `sleep 30`
+#      anchor) and moves processes into it with AttachProcessesToUnit. It issues no stop, disable, kill or signal and
+#      sets no resource property. A scope lives as long as the processes in it and is gone when they exit; one whose
+#      anchor ends before any move is collected empty and the move fails (exit 1). Each candidate's pid, start time and
+#      cgroup, and the unit's InvocationID, are read again right before the one D-Bus call; a pid reused, or a scope of
+#      that name started again, inside that last window puts a process under that scope's NAME (a wrong iostall label).
+#  (b) WHERE LANES ARE ENABLED (`attach`, `install`): the same moves, and a process attached by that race also gets
+#      that scope's weights and limits. lane-slice's set-property calls (weights, MemoryHigh/MemorySwapMax) and its
+#      gate-unit Slice= drop-ins apply there; they predate this PR and are not changed by it.
+#  In both modes: there is no reap and no scope or slice stop; uninstall leaves every process where it is and
+#  disables or stops no unit (the attach timer, which this tool never installs, is only named). The SessionStart time
+#  box (`timeout`, 6 s + 1 s, inside the hook runner's 8 s) signals only its own process group (this script, its
+#  busctl/systemctl/systemd-run children, the anchor it started); AttachProcessesToUnit changes a cgroup, never a
+#  process group, so a moved process is never in it. The runner's own kill is Claude Code's, outside this repo.
+#  (c) OUT OF SCOPE: starting a unit can pull in systemd dependencies (Conflicts=, Wants=, PropagatesStopTo= and the
+#      like) from configuration outside this tool, e.g. a drop-in for lane-*.scope or app.slice; this tool installs
+#      none for its scopes. Stopping or reaping, if ever wanted, belongs with enabling lane-slice (Flow 178508db).
 # Exit: 0 done (also: not enabled) · 1 something could not be done · 2 refused (config) · 22 bad argument.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
