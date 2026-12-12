@@ -681,5 +681,22 @@ if command -v strace >/dev/null 2>&1 && strace -qq -o /dev/null true 2>/dev/null
   case "$(cat "$C/real-ck/unpushed-commits.line")" in *"list: ~"*"alias-st/dreamteam/unpushed-commits.list"*|*"list: $C/alias-st"*) ok ;; *) bad "the list path shown to people should keep the original spelling: $(cat "$C/real-ck/unpushed-commits.line")" ;; esac
 else echo "  (strace unavailable: the canonical-write test is skipped)"; fi
 
+# xreview round 1 on PR 395: a RELATIVE spelling is walked as given under the physical cwd (nothing normalised), then resolved and walked again.
+# `hidden/../checks` collapses to <cwd>/checks under `realpath -m`, whose own components are fine; walking the given spelling meets EACCES at `hidden/..`.
+if [ "$(id -u)" != 0 ]; then
+  mx_new; mx_layout safe; mkdir "$C/hidden"; CHK="hidden/../checks"; mx_ef age
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; ( cd "$C" && mx_run ); rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "relative checks dir through an unsearchable directory (hidden/../checks)" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ALLOW="hidden/../o/allow.tsv"
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; ( cd "$C" && mx_run ); rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "relative allowlist through an unsearchable directory" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ROOTBASE="$P:hidden/../x"
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; ( cd "$C" && mx_run ); rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "relative root through an unsearchable directory" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; XDG="$C/state"; CHK="hidden/../checks"; mx_ef age; ( cd "$C" && mx_run ); rc=$?
+  case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"MIN_AGE is not a number"*) ok ;; *) bad "control: the same relative spelling through a SEARCHABLE directory did not publish (rc $rc): $(cat "$T/mx.err")" ;; esac
+fi
+mx_new; mx_layout safe; CHK="checks"; ( cd "$C" && mx_run ); rc=$?
+case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "a plain relative checks dir (relative to a writable cwd) is no longer supported (rc $rc): $(cat "$T/mx.err")" ;; esac
 echo "unpushed-commits: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -62,6 +62,8 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam"
 # decisions, so no write goes through the spelling that was not judged. The allowlist is READ here, never written, so it may not
 # be, or lie inside, or be a hard link to, anything this run writes: the line and the sidecar in the checks dir (and their temp
 # files), the list, the told memory, the lock and the temp files in the state dir. `allow_real` is the allowlist EVERYWHERE below.
+GUARD_CWD=$(pwd -P 2>/dev/null && printf x) || { echo "unpushed-commits-check: cannot read the working directory; nothing written" >&2; exit 1; }
+GUARD_CWD=${GUARD_CWD%x}; GUARD_CWD=${GUARD_CWD%$'\n'}; GUARD_CWD=${GUARD_CWD%/}
 refuse() { echo "unpushed-commits-check: $1; nothing written" >&2; exit 1; }
 path_inside() {   # path_inside <a> <b>: 0 when a is b or lies inside b (both canonical, absolute). The one containment test.
   [ "$2" = / ] && return 0                              # everything lies inside the root directory (no `//*` pattern)
@@ -93,8 +95,9 @@ walk_class() {   # walk_class <absolute path>: every component three ways. 0 saf
   return 0
 }
 guard_walk() {   # guard_walk <path>: refuse, on stderr, a path with a loop or an unclassifiable component
-  case "$1" in /*) ;; *) return 0 ;; esac
-  walk_class "$1"
+  local gp=$1                                           # a relative spelling is walked as GIVEN, under the physical cwd, nothing normalised
+  case "$gp" in /*) ;; *) gp="$GUARD_CWD/$gp" ;; esac
+  walk_class "$gp"
   case $? in
     1) refuse "a symlink loop in a path component" ;;
     2) refuse "cannot classify a path component (not searchable, name too long or unreadable)" ;;
@@ -136,7 +139,7 @@ while :; do ROOTS+=("${rest%%:*}"); case "$rest" in *:*) rest=${rest#*:} ;; *) b
 [ -n "${ROOTS[${#ROOTS[@]}-1]}" ] || unset 'ROOTS[${#ROOTS[@]}-1]'   # a trailing empty field is no root (as `read -a` did)
 state_in_root=0
 for r in "${ROOTS[@]}"; do
-  case "$r" in /*) ;; *) continue ;; esac               # a relative root is refused below, with a line
+  case "$r" in /*) ;; *) guard_walk "$r"; continue ;; esac   # a relative root is walked as given, then refused below, with a line
   guard_canon "a root" "$r" rr
   path_inside "$al_checks" "$rr" && refuse "the checks dir lies inside an inspected root"
   ! path_inside "$al_state" "$rr" || state_in_root=1
