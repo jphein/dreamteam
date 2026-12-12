@@ -56,63 +56,101 @@ OWNER="daily, owner Sen"
 case "${XDG_STATE_HOME:-/}" in /*) ;; *) echo "XDG_STATE_HOME must be absolute" >&2; exit 22 ;; esac
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam"
 # ---- ALLOWLIST GUARD BEGIN ----
-# FIRST of all, before any line can be published or any file written (argument and XDG errors above only print to stderr): the
-# allowlist is READ here, never written, so it may not be, or lie inside, or be a hard link to, anything this run writes: the
-# line and the sidecar in the checks dir (and their temp files), the list, the told memory, the lock and the temp files in the
-# state dir. A simple check: `realpath -m` of the allowlist, the checks dir and the state dir (a path that cannot be resolved:
-# stderr, exit 1), then a path-prefix test and an inode test. On a collision: stderr and exit 1, nothing published or written (a
-# line cannot be published through the checks dir when that would overwrite the allowlist). `allow_real` is the allowlist
-# EVERYWHERE below: in the inode tests, in the existence test and in the path handed to the Python reader. The guard about
-# the checks dir or the state dir lying inside an inspected root is the older one below, unchanged.
-al_checks=$(realpath -m -- "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" 2>/dev/null) && [ -n "$al_checks" ] \
-  || { echo "unpushed-commits-check: cannot resolve the checks dir; nothing written" >&2; exit 1; }
-al_state=$(realpath -m -- "$STATE" 2>/dev/null) && [ -n "$al_state" ] \
-  || { echo "unpushed-commits-check: cannot resolve the state dir; nothing written" >&2; exit 1; }
+# FIRST of all, before any line can be published or any file written (argument and XDG errors above only print to stderr): every
+# guard decision, against ALL roots, is made here; nothing is published until the END marker has passed. A path is judged and
+# then WRITTEN by ONE spelling: the canonical one (`canon`, below), which replaces DREAMTEAM_CHECKS_DIR and STATE after the
+# decisions, so no write goes through the spelling that was not judged. The allowlist is READ here, never written, so it may not
+# be, or lie inside, or be a hard link to, anything this run writes: the line and the sidecar in the checks dir (and their temp
+# files), the list, the told memory, the lock and the temp files in the state dir. `allow_real` is the allowlist EVERYWHERE below.
+refuse() { echo "unpushed-commits-check: $1; nothing written" >&2; exit 1; }
+path_inside() {   # path_inside <a> <b>: 0 when a is b or lies inside b (both canonical, absolute). The one containment test.
+  [ "$2" = / ] && return 0                              # everything lies inside the root directory (no `//*` pattern)
+  [ "$1" = "$2" ] && return 0
+  case "$1" in "$2"/*) return 0 ;; esac                 # `/a/b` is not inside `/a/bc`: the separator is part of the pattern
+  return 1
+}
+canon() {   # canon <path> <var>: the canonical path into <var>, trailing newlines of the NAME kept (a sentinel guards them)
+  local cpath
+  cpath=$(realpath -m -- "$1" 2>/dev/null && printf x) || return 1
+  cpath=${cpath%x}; cpath=${cpath%$'\n'}                # exactly the one newline realpath prints, never the name's own
+  [ -n "$cpath" ] || return 1
+  printf -v "$2" '%s' "$cpath"
+}
+walk_class() {   # walk_class <absolute path>: every component three ways. 0 safe or missing · 1 symlink loop · 2 cannot be classified
+  local rest=${1#/} acc="" comp err
+  while [ -n "$rest" ]; do
+    comp=${rest%%/*}; case "$rest" in */*) rest=${rest#*/} ;; *) rest="" ;; esac
+    case "$comp" in ""|.) continue ;; esac
+    acc="$acc/$comp"
+    [ -e "$acc" ] && continue                           # followed, exists: safe
+    err=$(LC_ALL=C stat -L -- "$acc" 2>&1 >/dev/null) && continue
+    case "$err" in
+      *": No such file or directory"|*": Not a directory") ;;                    # missing: the deliberately supported layouts
+      *": Too many levels of symbolic links") return 1 ;;
+      *) return 2 ;;                                    # EACCES, ENAMETOOLONG, anything else: not safe, never "no loop"
+    esac
+  done
+  return 0
+}
+guard_walk() {   # guard_walk <path>: refuse, on stderr, a path with a loop or an unclassifiable component
+  case "$1" in /*) ;; *) return 0 ;; esac
+  walk_class "$1"
+  case $? in
+    1) refuse "a symlink loop in a path component" ;;
+    2) refuse "cannot classify a path component (not searchable, name too long or unreadable)" ;;
+  esac
+}
+guard_canon() {   # guard_canon <what> <path> <var>: classify the spelling given, resolve it, classify the resolved path
+  guard_walk "$2"
+  canon "$2" "$3" || refuse "cannot resolve $1"
+  guard_walk "${!3}"
+}
+guard_canon "the checks dir" "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" al_checks
+guard_canon "the state dir" "$STATE" al_state
 allow="${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-$HOME/.config/dreamteam/unpushed-local-only.tsv}"
-allow_real=$(realpath -m -- "$allow" 2>/dev/null) && [ -n "$allow_real" ] \
-  || { echo "unpushed-commits-check: cannot resolve the allowlist path; nothing written" >&2; exit 1; }
+guard_canon "the allowlist path" "$allow" allow_real
 allow_hits_checks() {   # 0 when publishing a line (or its sidecar) would write onto the allowlist
   local f
-  case "$allow_real/" in "$al_checks/"*) return 0 ;; esac
-  for f in "$al_checks/$NAME.line" "$al_checks/$NAME.json"; do
+  path_inside "$allow_real" "$al_checks" && return 0
+  for f in "${al_checks%/}/$NAME.line" "${al_checks%/}/$NAME.json"; do
     [ ! -e "$f" ] || [ ! "$allow_real" -ef "$f" ] || return 0
   done
   return 1
 }
 allow_hits_state() {    # 0 when the allowlist is, or lies inside, what this run writes in the state dir
   local f
-  case "$allow_real/" in "$al_state/"*) return 0 ;; esac
-  for f in "$al_state/unpushed-commits.list" "$al_state/unpushed-commits.told" "$al_state/unpushed-commits.lock"; do
+  path_inside "$allow_real" "$al_state" && return 0
+  for f in "${al_state%/}/unpushed-commits.list" "${al_state%/}/unpushed-commits.told" "${al_state%/}/unpushed-commits.lock"; do
     [ ! -e "$f" ] || [ ! "$allow_real" -ef "$f" ] || return 0
   done
   return 1
 }
-if allow_hits_checks; then
-  echo "unpushed-commits-check: the allowlist path collides with a checks file (it lies inside the checks dir or is one of its files); nothing written" >&2; exit 1
-fi
-if allow_hits_state; then
-  echo "unpushed-commits-check: the allowlist path collides with a state file (it lies inside the state dir or is one of its files); nothing written" >&2; exit 1
-fi
+if allow_hits_checks; then refuse "the allowlist path collides with a checks file (it lies inside the checks dir or is one of its files)"; fi
+if allow_hits_state; then refuse "the allowlist path collides with a state file (it lies inside the state dir or is one of its files)"; fi
+# The roots: split without `read` (a root may hold a newline: that is a published failure line, but only AFTER every decision),
+# then, for ALL of them: classified, resolved, and the checks dir may not lie inside one (stderr, exit 1). A state dir inside a
+# root is decided here too and published later, at its old place, so the earlier failure lines keep their precedence.
+roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
+ROOTS=(); rest=$roots_raw
+while :; do ROOTS+=("${rest%%:*}"); case "$rest" in *:*) rest=${rest#*:} ;; *) break ;; esac; done
+[ -n "${ROOTS[${#ROOTS[@]}-1]}" ] || unset 'ROOTS[${#ROOTS[@]}-1]'   # a trailing empty field is no root (as `read -a` did)
+state_in_root=0
+for r in "${ROOTS[@]}"; do
+  case "$r" in /*) ;; *) continue ;; esac               # a relative root is refused below, with a line
+  guard_canon "a root" "$r" rr
+  path_inside "$al_checks" "$rr" && refuse "the checks dir lies inside an inspected root"
+  ! path_inside "$al_state" "$rr" || state_in_root=1
+done
 # ---- ALLOWLIST GUARD END ----
+# From here every write goes through the path that was judged above, never through the spelling it was given in.
+DREAMTEAM_CHECKS_DIR="$al_checks"; export DREAMTEAM_CHECKS_DIR
+STATE_SHOWN="$STATE"; STATE="$al_state"
 eval "$(declare -f check_line | sed '1s/^check_line /_lib_check_line /')"
 check_line() {   # the one publication path: never onto the allowlist, whatever is being reported
   if allow_hits_checks; then echo "unpushed-commits-check: refusing to publish onto the allowlist; nothing written" >&2; return 1; fi
   _lib_check_line "$@"
 }
-roots_raw="${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
 case "$roots_raw" in *$'\n'*|*$'\r'*) check_line "$NAME" fail "DREAMTEAM_UNPUSHED_ROOTS holds a newline" "$OWNER"; exit $? ;; esac
-IFS=: read -r -a ROOTS <<< "$roots_raw"
-# Where the line is published is settled BEFORE the first line can be published, against ALL roots: this check
-# never writes into what it inspects, and that includes its own failure lines. A checks dir inside a root (through
-# any symlink) means no line can be written safely: stderr and exit 1.
-checks_dir="${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}"
-checks_real=$(realpath -m -- "$checks_dir" 2>/dev/null) && [ -n "$checks_real" ] \
-  || { echo "unpushed-commits-check: cannot resolve the checks dir; nothing written" >&2; exit 1; }
-for r in "${ROOTS[@]}"; do
-  case "$r" in /*) ;; *) continue ;; esac               # a relative root is refused below, with a line
-  rr=$(realpath -m -- "$r" 2>/dev/null) && [ -n "$rr" ] || { echo "unpushed-commits-check: cannot resolve a root; nothing written" >&2; exit 1; }
-  case "$checks_real/" in "$rr/"*) echo "unpushed-commits-check: the checks dir lies inside an inspected root; nothing written" >&2; exit 1 ;; esac
-done
 [ "${#ROOTS[@]}" -ge 1 ] || { check_line "$NAME" fail "no roots given" "$OWNER"; exit $?; }
 min_age="${DREAMTEAM_UNPUSHED_MIN_AGE:-86400}"
 [[ "$min_age" =~ ^[0-9]{1,9}$ ]] || { check_line "$NAME" fail "DREAMTEAM_UNPUSHED_MIN_AGE is not a number of seconds" "$OWNER"; exit $?; }
@@ -125,16 +163,10 @@ for r in "${ROOTS[@]}"; do
   case "$r" in /*) ;; *) check_line "$NAME" fail "a root is not an absolute path" "$OWNER"; exit $? ;; esac
   [ -d "$r" ] && [ -r "$r" ] && [ -x "$r" ] || { check_line "$NAME" fail "${r/#$HOME/\~} is not a readable directory" "$OWNER"; exit $?; }
 done
-# The state dir likewise: resolved through every symlink BEFORE anything is created in it, and it may not lie
-# inside a root (the checks dir was settled above, before the first line). A symlinked ancestor pointing into a
-# repository is caught here, not after the first file exists.
-state_real=$(realpath -m -- "$STATE" 2>/dev/null) && [ -n "$state_real" ] \
-  || { echo "unpushed-commits-check: cannot resolve the state dir; nothing written" >&2; exit 1; }
-for r in "${ROOTS[@]}"; do
-  rr=$(realpath -- "$r" 2>/dev/null) && [ -n "$rr" ] || { echo "unpushed-commits-check: cannot resolve a root; nothing written" >&2; exit 1; }
-  case "$state_real/" in "$rr/"*) check_line "$NAME" fail "the state dir lies inside an inspected root: nothing was written there" "$OWNER"; exit $? ;; esac
-done
-mkdir -p "$STATE" 2>/dev/null && [ -d "$STATE" ] || { check_line "$NAME" fail "no state dir $STATE" "$OWNER"; exit $?; }
+# The state dir may not lie inside a root: decided in the guard block above (resolved through every symlink, against ALL
+# roots) and said here, BEFORE anything is created in it.
+[ "$state_in_root" = 0 ] || { check_line "$NAME" fail "the state dir lies inside an inspected root: nothing was written there" "$OWNER"; exit $?; }
+mkdir -p "$STATE" 2>/dev/null && [ -d "$STATE" ] || { check_line "$NAME" fail "no state dir $STATE_SHOWN" "$OWNER"; exit $?; }
 LOCK="$STATE/unpushed-commits.lock"
 if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && { [ ! -f "$LOCK" ] || [ ! -O "$LOCK" ]; }; }; then
   check_line "$NAME" fail "lock file is a symlink or not ours" "$OWNER"; exit $?
@@ -169,6 +201,7 @@ repos=${BASH_REMATCH[1]}; ahead=${BASH_REMATCH[2]}; noremote=${BASH_REMATCH[3]};
 
 # The list: every finding line, in the measurer's order, minus the RESULT line. Its row count must equal the counts.
 listf="$STATE/unpushed-commits.list"
+listshown="$STATE_SHOWN/unpushed-commits.list"   # shown to people in the original spelling; every write uses $listf
 newlist=$(mktemp "$STATE/.unpushed-commits.list.XXXXXX") || { check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
 grep -v '^RESULT ' "$raw" > "$newlist" || true
 rows=$(wc -l < "$newlist")
@@ -222,10 +255,10 @@ else
   fi
   fact="$fact, $noremote without a remote"
   [ "$errors" -gt 0 ] && fact="$fact, $errors unreadable"
-  nxt="list: ${listf/#$HOME/\~}"
+  nxt="list: ${listshown/#$HOME/\~}"
 fi
 fact="$fact$extra$warns"
-[ -z "$warns" ] || { status=warn; nxt="list: ${listf/#$HOME/\~}"; }
+[ -z "$warns" ] || { status=warn; nxt="list: ${listshown/#$HOME/\~}"; }
 CHECK_LINE_ITEMS=$listf                              # this run's list: [kind, path, commits, epoch] per row
 check_line "$NAME" "$status" "$fact" "$nxt"; rc=$?
 [ "$LIST" = 1 ] && cat -- "$listf"
@@ -266,7 +299,7 @@ while IFS= read -r line; do
 done < "$told"
 for o in "${!news[@]}"; do
   more=""; [ "${count[$o]}" -gt 5 ] && more="; and $(( ${count[$o]} - 5 )) more"
-  msg="CHECK $NAME: history on ${host:-?} only, yours to push or give a remote: ${news[$o]}$more. List: ${listf/#$HOME/\~}"
+  msg="CHECK $NAME: history on ${host:-?} only, yours to push or give a remote: ${news[$o]}$more. List: ${listshown/#$HOME/\~}"
   if "${mailcmd[@]}" "$o" "$msg" >/dev/null 2>&1 9>&-; then
     while IFS=$'\t' read -r kind path _; do
       [ "$kind" = error ] && continue
