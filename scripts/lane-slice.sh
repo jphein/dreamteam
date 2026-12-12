@@ -66,8 +66,10 @@
 #
 # WHAT THIS TOOL DOES TO PROCESSES AND UNITS (Sen 2026-12-11/12, PR 389 r4-r8), by mode:
 #  (a) ATTACH-ONLY MODE (`name`; no slice, as on familiar): it starts a scope (--collect, a bounded `sleep 30`
-#      anchor) and moves processes into it with AttachProcessesToUnit. It issues no stop, disable, kill or signal and
-#      sets no resource property. A scope lives as long as the processes in it and is gone when they exit; one whose
+#      anchor) and moves processes into it with AttachProcessesToUnit. It issues no stop or disable, signals no
+#      process it did not start, and sets no resource property. The time boxes around a run (launch()'s
+#      `timeout --kill-after=1 LANE_NAME_SECS`, the hook's below, the attach service's TimeoutStartSec) SIGTERM and
+#      then SIGKILL only that run: its own process group or cgroup, which a moved process never joins. A scope lives as long as the processes in it and is gone when they exit; one whose
 #      anchor ends before any move is collected empty and the move fails (exit 1). Each candidate's pid, start time and
 #      cgroup, and the unit's InvocationID, are read again right before the one D-Bus call; a pid reused, or a scope of
 #      that name started again, inside that last window puts a process in that scope: it gets the scope's name (a
@@ -80,7 +82,7 @@
 #      MemoryHigh/MemorySwapMax) and its gate-unit Slice= drop-ins predate this PR and are not changed by it.
 #  In both modes: there is no reap and no scope or slice stop; uninstall leaves every process where it is and
 #  disables or stops no unit (the attach timer, which this tool never installs, is only named). The SessionStart time
-#  box (`timeout`, by default 6 s + 1 s, inside the hook runner's 8 s; see the hook form below) signals its own process group: this script and the
+#  box (`timeout`, by default 6 s + 1 s, inside the hook runner's 8 s; see the hook form below) sends SIGTERM, then SIGKILL, to its own process group: this script and the
 #  processes it started (busctl/systemctl/systemd-run, the anchor). Attaching a process changes its cgroup, never
 #  its process group, so a move adds no process to that group; a process of the group itself (this script runs
 #  under a lane pane and may move its own helpers) is still in it, as it was before. The runner's own kill is

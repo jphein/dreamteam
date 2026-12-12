@@ -90,10 +90,7 @@ UO="lane-oldsession.scope"; OL="out-lead.scope"; OA="out-alpha.scope"
 ST="$T/state"; INV0=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; UM="user.slice/user-1000.slice/user@1000.service"
 own() { mkdir -p -m 700 "$ST"; local u; for u in "$@"; do echo "$INV0" > "$ST/scope.$u"; done; }      # as if this tool had created these scopes
 disown_() { local u; for u in "$@"; do rm -f "$ST/scope.$u"; done; }
-# anch <unit> <pid> <cgroup>: the unit's anchor as this tool records it at creation (pid|start|cgroup), that process
-# in /proc, the unit's ControlGroup, and the pid in that cgroup's procs (added to what is there)
-anch() { mkdir -p -m 700 "$ST" "$P/$2" "$T/cgof" "$T/cg$3"; echo "0::$3" > "$P/$2/cgroup"; pst "$2"; echo "$2|1000|$3" > "$ST/anchor.$1"
-  echo "$3" > "$T/cgof/$1"; grep -qx "$2" "$T/cg$3/cgroup.procs" 2>/dev/null || echo "$2" >> "$T/cg$3/cgroup.procs"; }
+# (the anchor-record fixture went with the anchor records, Sen 2026-12-11 23:51)
 # pst <pid>: a /proc/<pid>/stat whose start time (field 22) is 1000 (lane-slice reads it to tell a reused pid)
 pst() { printf '%s (x) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1000\n' "$1" > "$P/$1/stat"; }
 pcg() { mkdir -p "$P/$1"; echo "0::/user.slice/user-1000.slice/user@1000.service/$2" > "$P/$1/cgroup"; pst "$1"; }
@@ -144,9 +141,9 @@ ok "attach: a process in a dreamteam-*.scope stays there" '! grep "AttachProcess
 ok "attach: an unrelated process of the user is never moved" '! grep "AttachProcessesToUnit" "$LOG" | grep -q " 555"'
 touch "$T/busctl-fails"; run_ls attach; rc=$?; rm -f "$T/busctl-fails"
 ok "attach: a move the manager refuses is exit 1 and says which session" '[ "$rc" -eq 1 ] && grep -q "could not move session alpha" "$T/err"'
-printf '%s loaded active running x\n' "$UA" "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; own "$UO"; anch "$UO" 778 "/$UM/lanes.slice/$UO"; : > "$LOG"; run_ls attach
+printf '%s loaded active running x\n' "$UA" "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; own "$UO"; : > "$LOG"; run_ls attach
 ok "attach: a lane scope of ours whose session is gone is NOT stopped (nothing here stops a scope; --collect ends it when empty)" '! grep -q "stop $UO" "$LOG" && ! grep -q "stop $UA" "$LOG"'
-echo 3 > "$T/tasks"; : > "$LOG"; own "$UO"; run_ls attach      # ours again (the run above stopped it and dropped its record)
+echo 3 > "$T/tasks"; : > "$LOG"; own "$UO"; run_ls attach      # (the run above left $UO as it was: nothing here stops a scope)
 ok "attach: …but not while it still holds processes" '! grep -q "systemctl --user stop" "$LOG"'
 rm -f "$T/lane-units"
 mkdir -p "$T/cg/user.slice/user-$(id -u).slice/user@$(id -u).service"; M="$T/cg/user.slice/user-$(id -u).slice/user@$(id -u).service"
@@ -243,7 +240,7 @@ rm -rf "$U/c-gate.service.d"
 # uninstall is the rollback, and works with a config that cannot be read
 run_ls install
 LC="$T/cg/$UM/lanes.slice/$UA"; mkdir -p "$LC"; printf '100\n101\n777\n' > "$LC/cgroup.procs"; echo "/$UM/lanes.slice/$UA" > "$T/controlgroup"
-echo 1 > "$T/tasks"; anch "$UA" 777 "/$UM/lanes.slice/$UA"; for p in 100 101; do echo claude > "$P/$p/comm"; printf 'claude\0' > "$P/$p/cmdline"; done
+echo 1 > "$T/tasks"; for p in 100 101; do echo claude > "$P/$p/comm"; printf 'claude\0' > "$P/$p/cmdline"; done
 printf '%s loaded active running x\n' "$UA" > "$T/lane-units"; printf 'dreamteam-proj.scope loaded active running x\ndreamteam-leadonly.scope loaded active running x\ndreamteam-other.scope loaded active running x\n' > "$T/fleet-units"
 mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/app.slice/dreamteam-proj.scope" > "$T/cgof/dreamteam-proj.scope"
 echo '{ this is not json' > "$T/config.json"; : > "$LOG"; rm -f "$T/scope-up"; echo "$ROOT/systemd/dreamteam-lane-slice.timer" > "$T/timer-fp"; run_ls uninstall; rc=$?; rm -f "$T/timer-fp"
