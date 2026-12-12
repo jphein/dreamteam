@@ -3,6 +3,9 @@ Description=CHECK lead-liveness: bring the fleet lead's Claude Code back in its 
 
 [Service]
 Type=oneshot
+# A user unit runs with systemd's boot PATH, which has none of the user bin dirs (fleetwatch CHECK unit_path, Flow
+# row 3149cd70). System dirs FIRST, user dirs after: a file in ~/.local/bin can only add a name, never shadow one.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.npm-global/bin
 ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lead-watchdog.sh
 Nice=10
 # Nothing this unit starts may live in ITS cgroup past the run: a oneshot's control group is ended when it
