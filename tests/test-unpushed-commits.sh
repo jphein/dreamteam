@@ -553,30 +553,24 @@ for lay in line json json-j told list lock instate inchk sym-inchk sym-instate h
     fi
   done
 done
-# (a1) an allowlist path that cannot be resolved at all is refused on stderr (the guard needs a resolved path): a symlink loop with a resolver that
-# fails on it (uutils); GNU `realpath -m` SUCCEEDS on a loop, so there the path simply does not exist and the allowlist is an empty list.
+# (a1) a symlink loop in the allowlist path is refused on stderr with the loop-walk diagnostic whatever the resolver does (GNU `realpath -m` SUCCEEDS on a
+# loop, uutils fails): the walk classifies every component of the spelling BEFORE the resolver is asked. The resolver FAILING is a separate refusal.
 if realpath --version 2>&1 | head -n 1 | grep -qi 'GNU coreutils'; then RP=gnu; else RP=other; fi
 mx_new; mx_layout safe; ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; ALLOW="$C/loopa/allow.tsv"; snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap)
-if [ "$rc" = 1 ] && grep -q "cannot resolve the allowlist path" "$T/mx.err"; then
-  [ "$snap0" = "$snap1" ] && ok || bad "an unresolvable allowlist path ($RP realpath) changed the world"
-elif [ "$RP" = gnu ]; then
-  case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits "*) ok ;; *) bad "GNU realpath, an allowlist under a symlink loop: neither refused nor published (rc $rc): $(cat "$T/mx.err")" ;; esac
-else
-  bad "an allowlist path under a symlink loop was neither refused on stderr nor reported (rc $rc, $RP realpath): $(cat "$T/mx.err")"
-fi
-# (a2) the root cases that predate the guard keep their old behaviour whatever the resolver: a root that is a symlink loop is refused either on stderr
-# (the resolver fails: `cannot resolve a root`, exit 1, nothing written) or, where the resolver succeeds on a loop (GNU), by the older readable-directory
-# check (a published `is not a readable directory` fail line); the allowlist is untouched either way. Run with the real resolver (whichever this host has)
-# and with a stub that behaves like GNU `realpath -m` (prints the absolute argument), which runs everywhere.
+[ "$rc" = 1 ] && grep -q "a symlink loop" "$T/mx.err" && [ ! -s "$T/mx.out" ] && ok || bad "an allowlist path under a symlink loop ($RP realpath) was not refused with the loop diagnostic (rc $rc): $(cat "$T/mx.err")"
+[ "$snap0" = "$snap1" ] && ok || bad "an allowlist path under a symlink loop ($RP realpath) changed the world"
+mkdir -p "$T/rpfail"; printf '%s\n' '#!/bin/sh' 'exit 1' > "$T/rpfail/realpath"; chmod +x "$T/rpfail/realpath"
+mx_new; mx_layout safe; XENV+=("PATH=$T/rpfail:$PATH"); snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap)
+[ "$rc" = 1 ] && grep -q "cannot resolve the checks dir" "$T/mx.err" && [ "$snap0" = "$snap1" ] && ok || bad "a resolver that fails was not refused on stderr with nothing written (rc $rc): $(cat "$T/mx.err")"
+# (a2) a root that is a symlink loop is refused on stderr by the loop walk, before anything is published, with the real resolver AND with a stub that
+# behaves like GNU `realpath -m` (prints the absolute argument), which runs everywhere. Removing the walk turns both red.
 mkdir -p "$T/rpstub"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do last=$a; done' 'case "$last" in /*) printf "%s\n" "$last" ;; *) printf "%s/%s\n" "$PWD" "$last" ;; esac' > "$T/rpstub/realpath"; chmod +x "$T/rpstub/realpath"
 for res in real stub; do
   mx_new; mx_layout safe; ln -s "$C/loopb" "$C/loopa"; ln -s "$C/loopa" "$C/loopb"; ROOTBASE="$P:$C/loopa"; [ "$res" = stub ] && XENV+=("PATH=$T/rpstub:$PATH")
-  cp "$ALLOW" "$T/allow.before"; mx_run; rc=$?
-  cmp -s "$ALLOW" "$T/allow.before" && ok || bad "unresolvable root ($res resolver): the allowlist changed"
-  stderr_ok=0; [ "$rc" = 1 ] && grep -q "cannot resolve a root" "$T/mx.err" && stderr_ok=1
-  line_ok=0; case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"is not a readable directory"*) line_ok=1 ;; esac
-  if [ "$res" = stub ]; then [ "$line_ok" = 1 ] && ok || bad "unresolvable root (stub resolver that succeeds on a loop): no 'is not a readable directory' line (rc $rc): $(cat "$C/checks/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")"
-  else [ "$stderr_ok" = 1 ] || [ "$line_ok" = 1 ] && ok || bad "unresolvable root ($RP realpath): neither wording (rc $rc): $(cat "$C/checks/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")"; fi
+  cp "$ALLOW" "$T/allow.before"; snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap)
+  cmp -s "$ALLOW" "$T/allow.before" && ok || bad "root loop ($res resolver): the allowlist changed"
+  [ "$snap0" = "$snap1" ] && ok || bad "root loop ($res resolver): something was created or changed"
+  [ "$rc" = 1 ] && grep -q "a symlink loop" "$T/mx.err" && ok || bad "root loop ($res resolver, $RP realpath): no loop-walk diagnostic on stderr (rc $rc): $(cat "$C/checks/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")"
 done
 # (b) the control: a SAFE layout still publishes each early failure line
 declare -A WANTLINE=([age]="DREAMTEAM_UNPUSHED_MIN_AGE is not a number" [nlroots]="DREAMTEAM_UNPUSHED_ROOTS holds a newline" [relroot]="a root is not an absolute path" \
@@ -601,5 +595,133 @@ printf '%s\n' 'a=1' '# check_line is mentioned in a comment' 'realpath -m -- "$x
 mx_new; cp "$T/allow.golden" "$C/o/real.tsv"; ln -s "$C/o/real.tsv" "$C/o/alias.tsv"; ALLOW="$C/o/alias.tsv"; mx_run
 case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "an allowlist reached through a symlink alias was not read via its resolved path: $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
 
+# 7. publication safety (Flow row a289069f; xreview on PR 375 rounds 8 and 9): a path is judged and written by ONE spelling, and a path that cannot be
+#    classified is never treated as safe. Findings 1-6 of the PR body; each block names the finding it pins.
+mx_expect() {   # mx_expect <label> <want phrase>: the last mx_run refused on stderr, exit 1, nothing on stdout, and snap0 = snap1
+  [ "$rc" = 1 ] && grep -q -- "$2" "$T/mx.err" && [ ! -s "$T/mx.out" ] && ok || bad "$1: not refused with '$2' (rc $rc): $(cat "$T/mx.err") / $(cat "$T/mx.out")"
+  [ "$snap0" = "$snap1" ] && ok || bad "$1: something was created or changed: $(diff <(printf '%s\n' "$snap0") <(printf '%s\n' "$snap1") | head -4)"
+}
+mx_go() { snap0=$(mx_snap); mx_run; rc=$?; snap1=$(mx_snap); }
+if [ "$(id -u)" != 0 ]; then
+  # finding 1 (r8 #1): a component that cannot be classified (here EACCES on an ancestor) is refused BEFORE any publication; the reviewer's layout is a symlink
+  # `hidden/root` inside an unsearchable directory that points at the real checks dir, configured as the inspected root.
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ln -s "$C/checks" "$C/hidden/root"; ROOTBASE="$P:$C/hidden/root"
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; mx_run; rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "unsearchable ancestor of a root that points at the checks dir" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ln -s "$C/checks" "$C/hidden/root"; ROOTBASE="$P:$C/hidden/root"; mx_go
+  mx_expect "control: the same layout with a searchable ancestor is the checks-dir-in-a-root refusal" "the checks dir lies inside an inspected root"
+  # (ordering) a LATER root that cannot be classified is refused before an EARLIER missing root publishes its failure line
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ln -s "$C/checks" "$C/hidden/root"; ROOTBASE="$P:$C/no-such-root:$C/hidden/root"
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; mx_run; rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "ordering: an earlier missing root and a later unclassifiable one" "cannot classify a path component"
+  [ "$(cat "$C/checks/unpushed-commits.line")" = SENTINEL ] && ok || bad "ordering: a line was published before the later root was judged"
+  # an allowlist behind an unsearchable directory
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ALLOW="$C/hidden/allow.tsv"
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; mx_run; rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "an allowlist inside an unsearchable directory" "cannot classify a path component"
+fi
+# any other errno is unclassifiable too (ENAMETOOLONG here, through a stat that says so); a missing component is the supported layout
+mkdir -p "$T/statstub"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do last=$a; done' \
+  'case "$last" in */toolong) echo "stat: cannot statx '"'"'$last'"'"': File name too long" >&2; exit 1 ;; esac' "exec $(command -v stat) \"\$@\"" > "$T/statstub/stat"; chmod +x "$T/statstub/stat"
+mx_new; mx_layout safe; ROOTBASE="$P:$C/toolong"; XENV+=("PATH=$T/statstub:$PATH"); mx_go
+mx_expect "a root whose component stat answers ENAMETOOLONG" "cannot classify a path component"
+mx_new; mx_layout safe; ROOTBASE="$P:$C/no-such-root"; XENV+=("PATH=$T/statstub:$PATH"); mx_run
+case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"is not a readable directory"*) ok ;; *) bad "control: a missing root through the same stat stub no longer publishes its failure line: $(cat "$T/mx.err")" ;; esac
+# finding 2 (r8 #2): the identity checks and the existence check use allow_real. The spelling `new/../..` cannot be traversed (new is absent); its canonical path is outside the state dir.
+for hl in told list lock; do
+  mx_new; mx_layout none; ln -f "$C/state/dreamteam/unpushed-commits.$hl" "$C/o/allow.tsv"; ALLOW="$C/zroot/new/../../o/allow.tsv"; mx_go
+  mx_expect "allowlist spelled through an absent dir, canonical path a hard link to the state $hl" "collides with a state file"
+done
+mx_new; mx_layout none; ln -f "$C/checks/unpushed-commits.line" "$C/o/allow.tsv"; ALLOW="$C/zroot/new/../../o/allow.tsv"; mx_go
+mx_expect "allowlist spelled through an absent dir, canonical path a hard link to the line" "collides with a checks file"
+mx_new; mx_layout safe; ALLOW="$C/zroot/new/../../o/allow.tsv"; mx_run
+case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "control: a legitimate canonical allowlist with that spelling was silently skipped: $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
+# finding 4 (r9 #1): the bytes of a path are kept, a trailing newline of the NAME included
+NL=$'\n'
+mx_new; mx_layout safe; CHK="$C/nlchk$NL"; mkdir -p "$CHK"; ALLOW="$CHK/unpushed-commits.line"; cp "$T/allow.golden" "$ALLOW"; mx_go
+mx_expect "checks dir named with a trailing newline, allowlist is its line" "collides with a checks file"
+mx_new; mx_layout safe; CHK="$C/nlchk$NL"; mkdir -p "$CHK"; ALLOW="$CHK/mine.tsv"; cp "$T/allow.golden" "$ALLOW"; mx_go
+mx_expect "checks dir named with a trailing newline, allowlist inside it" "collides with a checks file"
+mx_new; mx_layout safe; mkdir -p "$C/stnl$NL" "$C/st2"; ln -s "$C/stnl$NL" "$C/st2/dreamteam"; XDG="$C/st2"; ALLOW="$C/stnl$NL/unpushed-commits.list"; cp "$T/allow.golden" "$ALLOW"; mx_go
+mx_expect "state dir (a symlink to a dir named with a trailing newline), allowlist is its list" "collides with a state file"
+mx_new; mx_layout none; ALLOW="$C/o/allow.tsv$NL"; cp "$T/allow.golden" "$ALLOW"; mx_run
+case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "an allowlist whose NAME ends in a newline was not read (its name was changed before the existence test): $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
+mx_new; mx_layout none; cp "$T/allow.golden" "$C/o/allow.tsv$NL"; ALLOW="$C/o/allow.tsv"; mx_run
+case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"local-only by decision"*) bad "negative control: allow.tsv was read as allow.tsv<newline>" ;; *) ok ;; esac
+# finding 5 (r9 #2): the root directory. Everything lies inside `/`; `/a/b` is not inside `/a/bc` (control). Only as a non-root user: the bug would write there.
+if [ "$(id -u)" != 0 ]; then
+  mx_new; mx_layout safe; CHK=/; ALLOW=/unpushed-commits.line; mx_go
+  mx_expect "checks dir /, allowlist absent at /unpushed-commits.line" "collides with a checks file"
+  mx_new; mx_layout safe; mkdir -p "$C/rs"; ln -s / "$C/rs/dreamteam"; XDG="$C/rs"; ALLOW=/unpushed-commits.list; mx_go
+  mx_expect "state dir resolving to /, allowlist absent at /unpushed-commits.list" "collides with a state file"
+  mkdir -p "$T/py3fail"; printf '%s\n' '#!/bin/sh' 'exit 1' > "$T/py3fail/python3"; chmod +x "$T/py3fail/python3"
+  mx_new; mx_layout safe; ROOTBASE=/; XENV+=("PATH=$T/py3fail:$PATH"); mx_go
+  mx_expect "an inspected root of /, the checks dir lies inside it" "the checks dir lies inside an inspected root"
+fi
+mx_new; mx_layout safe; CHK="$C/o/ab"; mkdir -p "$CHK" "$C/o/abc"; ALLOW="$C/o/abc/allow.tsv"; cp "$T/allow.golden" "$ALLOW"; mx_run
+case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "control: /a/ab is not /a/abc (a sibling with a common prefix was refused): $(cat "$CHK/unpushed-commits.line" 2>&1) / $(cat "$T/mx.err")" ;; esac
+mx_new; mx_layout safe; mkdir -p "$C/o/ab" "$C/o/abc"; CHK="$C/o/abc"; ROOTBASE="$P:$C/o/ab"; mx_run
+case "$(cat "$CHK/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits "*) ok ;; *) bad "control: a checks dir /a/abc was taken for lying inside the root /a/ab: $(cat "$T/mx.err")" ;; esac
+# finding 6: every write goes through the canonical path that was judged. Instrument: strace of every open-for-write, mkdir, rename and link of the whole run
+# (the lock is an `exec 9>>` redirection that no stub could see). A positive control first: the same trace must SHOW the writes under the canonical names.
+if command -v strace >/dev/null 2>&1 && strace -qq -o /dev/null true 2>/dev/null; then
+  mx_new; mx_layout safe; mkdir -p "$C/real-st" "$C/real-ck"; ln -s "$C/real-st" "$C/alias-st"; ln -s "$C/real-ck" "$C/alias-ck"; XDG="$C/alias-st"; CHK="$C/alias-ck"; CARGS=(--json)
+  mkdir -p "$T/mkstub"; : > "$T/mkdir.log"
+  { echo '#!/bin/sh'; echo "echo \"\$*\" >> \"$T/mkdir.log\""; echo "$(command -v mkdir) \"\$@\""; } > "$T/mkstub/mkdir"; chmod +x "$T/mkstub/mkdir"
+  PATH="$T/mkstub:$PATH" strace -f -qq -e trace=openat,open,creat,mkdir,mkdirat,rename,renameat,renameat2,link,linkat,symlink,unlink,unlinkat -o "$T/mx.strace" \
+    env DREAMTEAM_UNPUSHED_LOCAL_ONLY="$ALLOW" DREAMTEAM_UNPUSHED_ROOTS="$ROOTBASE" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$XDG" DREAMTEAM_CHECKS_DIR="$CHK" \
+    DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar HOME="$T" bash "$S" --json > "$T/mx.out" 2> "$T/mx.err"
+  writes=$(grep -E 'O_WRONLY|O_RDWR|O_CREAT|mkdir|rename|link|unlink' "$T/mx.strace" | grep -v ENOENT)
+  printf '%s\n' "$writes" | grep -q "$C/real-ck/unpushed-commits" && printf '%s\n' "$writes" | grep -q "$C/real-st/dreamteam/unpushed-commits" && ok || bad "positive control: the strace shows no write under the canonical names (the instrument is blind): $(printf '%s\n' "$writes" | head -n 3)"
+  # mkdir -p walks relative components in the kernel, so strace cannot name its path: the argument it was given is logged by a stub (positive control: the canonical one)
+  grep -qF "$C/real-st/dreamteam" "$T/mkdir.log" && ok || bad "positive control: the mkdir stub did not see the canonical state dir: $(cat "$T/mkdir.log")"
+  grep -qF -e "alias-st" -e "alias-ck" "$T/mkdir.log" && bad "mkdir was given the spelling that was not judged: $(cat "$T/mkdir.log")" || ok
+  [ -s "$C/real-ck/unpushed-commits.line" ] && [ -s "$C/real-ck/unpushed-commits.json" ] && ok || bad "the line and its sidecar did not land in the canonical checks dir"
+  [ -z "$(printf '%s\n' "$writes" | grep -F -e "$C/alias-st" -e "$C/alias-ck")" ] && ok || bad "a write went through the spelling that was not judged: $(printf '%s\n' "$writes" | grep -F -e "$C/alias-st" -e "$C/alias-ck" | head -n 3)"
+  case "$(cat "$C/real-ck/unpushed-commits.line")" in *"list: ~"*"alias-st/dreamteam/unpushed-commits.list"*|*"list: $C/alias-st"*) ok ;; *) bad "the list path shown to people should keep the original spelling: $(cat "$C/real-ck/unpushed-commits.line")" ;; esac
+else echo "  (strace unavailable: the canonical-write test is skipped)"; fi
+
+# xreview round 1 on PR 395: a RELATIVE spelling is walked as given under the physical cwd (nothing normalised), then resolved and walked again.
+# `hidden/../checks` collapses to <cwd>/checks under `realpath -m`, whose own components are fine; walking the given spelling meets EACCES at `hidden/..`.
+if [ "$(id -u)" != 0 ]; then
+  mx_new; mx_layout safe; mkdir "$C/hidden"; CHK="hidden/../checks"; mx_ef age
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; ( cd "$C" && mx_run ); rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "relative checks dir through an unsearchable directory (hidden/../checks)" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ALLOW="hidden/../o/allow.tsv"
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; ( cd "$C" && mx_run ); rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "relative allowlist through an unsearchable directory" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ROOTBASE="$P:hidden/../x"
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; ( cd "$C" && mx_run ); rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "relative root through an unsearchable directory" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; XDG="$C/state"; CHK="hidden/../checks"; mx_ef age; ( cd "$C" && mx_run ); rc=$?
+  case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"MIN_AGE is not a number"*) ok ;; *) bad "control: the same relative spelling through a SEARCHABLE directory did not publish (rc $rc): $(cat "$T/mx.err")" ;; esac
+fi
+mx_new; mx_layout safe; CHK="checks"; ( cd "$C" && mx_run ); rc=$?
+case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "a plain relative checks dir (relative to a writable cwd) is no longer supported (rc $rc): $(cat "$T/mx.err")" ;; esac
+# xreview round 2 on PR 395: the GIVEN spelling is classified exactly as supplied (every cumulative prefix with `.`, `//`, `..` and a trailing `/` kept, then the whole
+# string once), so `hidden/.` (EACCES) and a spelling over PATH_MAX (ENAMETOOLONG) refuse even though `realpath -m` reduces both to a safe path.
+if [ "$(id -u)" != 0 ]; then
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ALLOW="$C/hidden/."
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; mx_run; rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "allowlist spelled hidden/. (hidden mode 000)" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; CHK="$C/hidden/."; mx_ef age
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; mx_run; rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "checks dir spelled hidden/. (hidden mode 000)" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/open"; CHK="$C/open/."; mx_ef age; mx_run; rc=$?
+  case "$(cat "$C/open/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"MIN_AGE is not a number"*) ok ;; *) bad "control: open/. (searchable) did not publish (rc $rc): $(cat "$T/mx.err")" ;; esac
+  # a REAL overlong spelling of a short, safe dir (4200 bytes of `./`), and the same dir spelled in 3000 bytes
+  rep4200=$(printf './%.0s' $(seq 1 2100)); rep3000=$(printf './%.0s' $(seq 1 1500))
+  mx_new; mx_layout safe; CHK="$C/${rep4200}checks"; mx_ef age; mx_go
+  mx_expect "a checks dir spelled in more than PATH_MAX bytes (./ repeated)" "cannot classify a path component"
+  mx_new; mx_layout safe; CHK="$C/${rep3000}checks"; mx_ef age; mx_run; rc=$?
+  case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"MIN_AGE is not a number"*) ok ;; *) bad "control: a 3000-byte spelling of the same dir did not publish (rc $rc): $(cat "$T/mx.err" | cut -c1-200)" ;; esac
+fi
+# doubled and trailing slashes of a good dir still publish; a `.`-only checks dir is the cwd; an EMPTY value is the default (unchanged)
+mx_new; mx_layout safe; CHK="$C//checks//"; ALLOW="$C//o//allow.tsv"; cp "$T/allow.golden" "$C/o/allow.tsv"; mx_run; rc=$?
+case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "a//b and trailing-slash spellings of good paths no longer publish/read (rc $rc): $(cat "$T/mx.err")" ;; esac
+mx_new; mx_layout safe; CHK="."; ALLOW="$T/cfg/none.tsv"; mx_ef age; ( cd "$C" && mx_run ); rc=$?
+case "$(cat "$C/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*) ok ;; *) bad "a dot-only checks dir (= the cwd) did not publish there (rc $rc): $(cat "$T/mx.err")" ;; esac
+mx_new; mx_layout safe; CHK=""; mx_ef age; mx_run; rc=$?
+case "$(cat "$T/.local/state/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*) ok ;; *) bad "an empty checks dir value is no longer the default under HOME (rc $rc): $(cat "$T/mx.err")" ;; esac
 echo "unpushed-commits: $pass passed, $fail failed"
 [ "$fail" = 0 ]
