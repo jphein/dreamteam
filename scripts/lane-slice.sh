@@ -47,8 +47,8 @@
 #                             iostall) can tell which lane a process is. Where lanes are enabled, attach does this.
 #                             With <session>: that session only (launch() names the lane it just started this way).
 #   lane-slice.sh uninstall   THE ROLLBACK, of what this tool did and nothing else: reset the weights on each fleet
-#                             scope IT WEIGHTED; remove the unit and drop-ins it wrote; disable the attach timer;
-#                             forget its lane-scope records. Every process stays where it is: a lane scope it made
+#                             scope IT WEIGHTED; remove the unit and drop-ins it wrote; forget its lane-scope
+#                             records. The attach timer (never installed by this tool) is named, not touched. Every process stays where it is: a lane scope it made
 #                             ends by itself when its last process exits (--collect). A lane-*.scope or
 #                             dreamteam-*.scope it has no record of is left exactly as it is. Works without a
 #                             readable config.
@@ -61,8 +61,10 @@
 # NOTHING HERE STOPS A SCOPE OR SIGNALS A PROCESS IT DID NOT START (Sen 2026-12-11 23:51, PR 389 r4): no reap, no
 # scope or slice stop, no kill, no restart. Two things are bounded on purpose and are not exceptions to that: the
 # SessionStart time box (`timeout` signals its own process group: this script, its busctl/systemctl calls and the
-# anchor it just started; tmux panes and lane processes are never in that group), and uninstall's `disable --now`
-# of the attach timer, only when the unit loaded under that name is this repo's own file. A scope is made with --collect and a bounded anchor (sleep 30), so it lives as
+# anchor it just started; AttachProcessesToUnit changes a process's cgroup, never its process group, so a pane or a
+# lane process moved here is never in that group). The inner bound (6 s + 1 s) ends before the hook runner's 8 s;
+# the runner's own kill is Claude Code's, outside this repo. uninstall never disables or stops a unit, the attach
+# timer included. A scope is made with --collect and a bounded anchor (sleep 30), so it lives as
 # long as the processes moved into it and is gone once they exit; an anchor that ends before any move leaves an
 # empty scope that is collected, and the move then fails (exit 1; attach --hook never fails a session start).
 # What a move can still get wrong, with every check above: a pid reused between the recheck and the one
@@ -208,13 +210,11 @@ lane_units() { uc list-units 'lane-*.scope' --no-legend --plain 2>/dev/null | aw
 # ── uninstall: the rollback. Before the config is read, so a broken config cannot keep the slice in place. ────
 if [ "$MODE" = uninstall ]; then
   rc=0
-  # the attach timer, only when the unit loaded under that name IS this repo's file (xreview #389 r6, Sen 00:48): a
-  # timer of that name from anywhere else is not this tool's to disable or stop
+  # the attach timer is NOT touched (Sen 00:48, xreview #389 r6-r7): this tool never installs it, and no check of a unit
+  # file can prove a disable --now is harmless (a drop-in may carry Also= or PropagatesStopTo=). It is named, for the
+  # operator, when it is loaded.
   tfp=$(uc show dreamteam-lane-slice.timer -p FragmentPath --value 2>/dev/null)
-  if [ -n "$tfp" ] && [ -f "$tfp" ] && cmp -s -- "$tfp" "$ROOT/systemd/dreamteam-lane-slice.timer"; then
-    uc disable --now dreamteam-lane-slice.timer > /dev/null 2>&1 && echo "disabled dreamteam-lane-slice.timer" || echo "note: dreamteam-lane-slice.timer was not enabled here"
-  elif [ -n "$tfp" ]; then echo "lane-slice: dreamteam-lane-slice.timer is loaded from $tfp, which is not this repo's unit file: left alone (not disabled, not stopped)" >&2; rc=1
-  else echo "note: dreamteam-lane-slice.timer is not installed here"; fi
+  [ -z "$tfp" ] || echo "note: dreamteam-lane-slice.timer is loaded (from $tfp); this tool never disables or stops a unit: set .lanes.enabled false, or disable that timer yourself"
   # lane scopes: nothing moved, nothing stopped (Sen 2026-12-11 23:51); only our records of them are forgotten
   while read -r u; do
     [ -n "$u" ] || continue

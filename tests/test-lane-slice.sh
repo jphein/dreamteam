@@ -248,7 +248,7 @@ printf '%s loaded active running x\n' "$UA" > "$T/lane-units"; printf 'dreamteam
 mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/app.slice/dreamteam-proj.scope" > "$T/cgof/dreamteam-proj.scope"
 echo '{ this is not json' > "$T/config.json"; : > "$LOG"; rm -f "$T/scope-up"; echo "$ROOT/systemd/dreamteam-lane-slice.timer" > "$T/timer-fp"; run_ls uninstall; rc=$?; rm -f "$T/timer-fp"
 ok "uninstall with an unreadable config still runs (exit 0)" '[ "$rc" -eq 0 ]'
-ok "uninstall: the attach timer is disabled when the unit loaded under its name is this repo's file" 'grep -qxF "systemctl --user disable --now dreamteam-lane-slice.timer" "$LOG"'
+ok "uninstall: the attach timer is NOT disabled or stopped, even when it is this repo's own file; it is named for the operator" '! grep -qE "(disable|stop).*dreamteam-lane-slice.timer" "$LOG" && grep -q "dreamteam-lane-slice.timer is loaded (from $ROOT/systemd/dreamteam-lane-slice.timer)" "$T/out"'
 ok "uninstall: no process is moved, no scope is started (every process stays where it is)" '! grep -q "AttachProcessesToUnit" "$LOG" && ! grep -q "systemd-run" "$LOG"'
 ok "uninstall: the lane scope is NOT stopped; our record of it is dropped, and said" '! grep -q "stop $UA" "$LOG" && grep -q "$UA: left as it is" "$T/out" && [ ! -e "$ST/scope.$UA" ]'
 ok "uninstall: the weights THIS TOOL set on a fleet scope are reset (it holds the record of that start of it)" 'grep -qxF "systemctl --user set-property --runtime dreamteam-proj.scope CPUWeight= IOWeight=" "$LOG" && [ ! -e "$ST/weight.dreamteam-proj.scope" ]'
@@ -256,9 +256,9 @@ ok "uninstall: a lead-only fleet scope and an unrelated one, both running, are N
 ok "uninstall: the slice file and drop-ins are gone" '[ ! -e "$U/lanes.slice" ] && [ ! -e "$U/a-gate.service.d/20-lanes-slice.conf" ]'
 # xreview #389 r6 (Sen 00:48): a FOREIGN timer of that name (another file) is left alone; none installed is a note
 printf '[Timer]\nOnCalendar=daily\n' > "$T/foreign.timer"; echo "$T/foreign.timer" > "$T/timer-fp"; echo '{ broken' > "$T/config.json"; : > "$LOG"; run_ls uninstall; rc=$?; rm -f "$T/timer-fp"
-ok "uninstall: a dreamteam-lane-slice.timer loaded from ANOTHER file is not disabled or stopped; exit 1, said" '[ "$rc" -eq 1 ] && ! grep -q "disable.*dreamteam-lane-slice.timer\|stop dreamteam-lane-slice.timer" "$LOG" && grep -q "not this repo.s unit file: left alone" "$T/err"'
+ok "uninstall: a dreamteam-lane-slice.timer loaded from ANOTHER file is not disabled or stopped either, and uninstall goes on (exit 0)" '[ "$rc" -eq 0 ] && ! grep -qE "(disable|stop).*dreamteam-lane-slice.timer" "$LOG" && grep -q "dreamteam-lane-slice.timer is loaded (from $T/foreign.timer)" "$T/out"'
 : > "$LOG"; run_ls uninstall
-ok "uninstall: with no such timer loaded, nothing is disabled and it says so" '! grep -q "disable" "$LOG" && grep -q "dreamteam-lane-slice.timer is not installed here" "$T/out"'
+ok "uninstall: no unit is disabled or stopped anywhere in it" '! grep -qE "systemctl --user (disable|stop|kill|reset-failed)" "$LOG"'
 # Sen 2026-12-11 23:51 (PR 389 r4): uninstall never moves and never stops, whatever the scope holds (a child
 # cgroup, a sleep infinity, anything): exit 0, every process where it was
 own "$UA"; printf '%s loaded active running x\n' "$UA" > "$T/lane-units"; rm -rf "$LC"; mkdir -p "$LC/sub"; printf '100\n782\n' > "$LC/cgroup.procs"; echo 781 > "$LC/sub/cgroup.procs"
@@ -407,7 +407,7 @@ IOS='^lane-([a-z0-9-]+)\.scope$'     # plan.realm.watch iostall (e529ed7): the l
 ok "plan's iostall pattern reads the lane off a plain unit, and never off a folded one" '[[ "$(UF lane money)" =~ $IOS ]] && [ "${BASH_REMATCH[1]}" = money ] && ! [[ "$(UF lane a.b)" =~ $IOS ]] && ! [[ "$(UF lane a_b)" =~ $IOS ]] && ! [[ "$(UF lane Money)" =~ $IOS ]]'
 ok "ONE definition and ONE creator: lane-slice.sh sources lib/lane-unit.sh; launch() names no unit and starts no lane scope, it calls lane-slice.sh name" '! grep -qE "^ *(unit_for|safe)\(\)" "$LS" "$ROOT/scripts/lib/lane-launch-lib.sh" && grep -q "lib/lane-unit.sh" "$LS" && ! grep -qE "unit_for|--unit=lane-\\\$|--unit=\\\$\{u" "$ROOT/scripts/lib/lane-launch-lib.sh" && grep -q "\"\$LANE_SLICE_SH\" name \"\$1\"" "$ROOT/scripts/lib/lane-launch-lib.sh"'
 ok "launch() finds lane-slice.sh beside its lib dir, and that file is there" '[ -f "$ROOT/scripts/lib/../lane-slice.sh" ] && grep -qF "\${BASH_SOURCE[0]%/*}/../lane-slice.sh" "$ROOT/scripts/lib/lane-launch-lib.sh"'
-ok "NOTHING stops a scope or signals a process it did not start: no stop, kill, signal or reset-failed in lane-slice.sh; its only timeout is the SessionStart time box (Sen 2026-12-11 23:51)" '! grep -vE "^[[:space:]]*#" "$LS" | grep -v "timeout --kill-after" | grep -qE "(uc|systemctl[^|]*) +stop|[^-]\bkill\b|pkill|--signal|kill-mode|reset-failed"'
+ok "NOTHING stops a scope or signals a process it did not start: no stop, disable, kill, signal or reset-failed in lane-slice.sh; its only timeout is the SessionStart time box (Sen 2026-12-11 23:51)" '! grep -vE "^[[:space:]]*#" "$LS" | grep -v "timeout --kill-after" | grep -qE "(uc|systemctl[^|]*) +(stop|disable)|[^-]\bkill\b|pkill|--signal|kill-mode|reset-failed"'
 ok "…a scope is made with --collect and a bounded anchor (sleep 30), never sleep infinity" 'grep -q -- "--scope --collect --unit=" "$LS" && grep -q "Delegate=yes --description=\"\$tok\" sleep 30 " "$LS" && ! grep -vE "^[[:space:]]*#" "$LS" | grep -q "sleep infinity"'
 
 echo "── lane-slice.sh name: the scope's NAME only, where lanes are not enabled (Flow cfcc5233) ─────"
