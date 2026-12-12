@@ -78,21 +78,23 @@ canon() {   # canon <path> <var>: the canonical path into <var>, trailing newlin
   [ -n "$cpath" ] || return 1
   printf -v "$2" '%s' "$cpath"
 }
-walk_class() {   # walk_class <absolute path>: every component three ways. 0 safe or missing · 1 symlink loop · 2 cannot be classified
-  local rest=${1#/} acc="" comp err
-  while [ -n "$rest" ]; do
-    comp=${rest%%/*}; case "$rest" in */*) rest=${rest#*/} ;; *) rest="" ;; esac
-    case "$comp" in ""|.) continue ;; esac
-    acc="$acc/$comp"
-    [ -e "$acc" ] && continue                           # followed, exists: safe
-    err=$(LC_ALL=C stat -L -- "$acc" 2>&1 >/dev/null) && continue
-    case "$err" in
-      *": No such file or directory"|*": Not a directory") ;;                    # missing: the deliberately supported layouts
-      *": Too many levels of symbolic links") return 1 ;;
-      *) return 2 ;;                                    # EACCES, ENAMETOOLONG, anything else: not safe, never "no loop"
-    esac
+probe_class() {   # probe_class <path exactly as spelled>: ask the kernel once. 0 safe or missing · 1 symlink loop · 2 cannot be classified
+  local err
+  [ -e "$1" ] && return 0                               # followed, exists: safe
+  err=$(LC_ALL=C stat -L -- "$1" 2>&1 >/dev/null) && return 0
+  case "$err" in
+    *": No such file or directory"|*": Not a directory") return 0 ;;            # missing: the deliberately supported layouts
+    *": Too many levels of symbolic links") return 1 ;;
+    *) return 2 ;;                                      # EACCES, ENAMETOOLONG, anything else: not safe, never "no loop"
+  esac
+}
+walk_class() {   # walk_class <absolute spelling>: every cumulative prefix EXACTLY as supplied (`.`, `//`, `..` and a trailing `/` kept), then the whole
+  local LC_ALL=C s=$1 i pre rc                          # string once. Nothing is dropped, split, joined or collapsed before the kernel is asked.
+  for (( i = 1; i < ${#s}; i++ )); do
+    [ "${s:i:1}" = / ] || continue
+    pre=${s:0:i}; probe_class "$pre"; rc=$?; [ "$rc" = 0 ] || return "$rc"
   done
-  return 0
+  probe_class "$s"
 }
 guard_walk() {   # guard_walk <path>: refuse, on stderr, a path with a loop or an unclassifiable component
   local gp=$1                                           # a relative spelling is walked as GIVEN, under the physical cwd, nothing normalised

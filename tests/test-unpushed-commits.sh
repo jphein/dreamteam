@@ -698,5 +698,30 @@ if [ "$(id -u)" != 0 ]; then
 fi
 mx_new; mx_layout safe; CHK="checks"; ( cd "$C" && mx_run ); rc=$?
 case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "a plain relative checks dir (relative to a writable cwd) is no longer supported (rc $rc): $(cat "$T/mx.err")" ;; esac
+# xreview round 2 on PR 395: the GIVEN spelling is classified exactly as supplied (every cumulative prefix with `.`, `//`, `..` and a trailing `/` kept, then the whole
+# string once), so `hidden/.` (EACCES) and a spelling over PATH_MAX (ENAMETOOLONG) refuse even though `realpath -m` reduces both to a safe path.
+if [ "$(id -u)" != 0 ]; then
+  mx_new; mx_layout safe; mkdir "$C/hidden"; ALLOW="$C/hidden/."
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; mx_run; rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "allowlist spelled hidden/. (hidden mode 000)" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/hidden"; CHK="$C/hidden/."; mx_ef age
+  snap0=$(mx_snap); chmod 000 "$C/hidden"; mx_run; rc=$?; chmod 755 "$C/hidden"; snap1=$(mx_snap)
+  mx_expect "checks dir spelled hidden/. (hidden mode 000)" "cannot classify a path component"
+  mx_new; mx_layout safe; mkdir "$C/open"; CHK="$C/open/."; mx_ef age; mx_run; rc=$?
+  case "$(cat "$C/open/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"MIN_AGE is not a number"*) ok ;; *) bad "control: open/. (searchable) did not publish (rc $rc): $(cat "$T/mx.err")" ;; esac
+  # a REAL overlong spelling of a short, safe dir (4200 bytes of `./`), and the same dir spelled in 3000 bytes
+  rep4200=$(printf './%.0s' $(seq 1 2100)); rep3000=$(printf './%.0s' $(seq 1 1500))
+  mx_new; mx_layout safe; CHK="$C/${rep4200}checks"; mx_ef age; mx_go
+  mx_expect "a checks dir spelled in more than PATH_MAX bytes (./ repeated)" "cannot classify a path component"
+  mx_new; mx_layout safe; CHK="$C/${rep3000}checks"; mx_ef age; mx_run; rc=$?
+  case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*"MIN_AGE is not a number"*) ok ;; *) bad "control: a 3000-byte spelling of the same dir did not publish (rc $rc): $(cat "$T/mx.err" | cut -c1-200)" ;; esac
+fi
+# doubled and trailing slashes of a good dir still publish; a `.`-only checks dir is the cwd; an EMPTY value is the default (unchanged)
+mx_new; mx_layout safe; CHK="$C//checks//"; ALLOW="$C//o//allow.tsv"; cp "$T/allow.golden" "$C/o/allow.tsv"; mx_run; rc=$?
+case "$(cat "$C/checks/unpushed-commits.line" 2>/dev/null)" in *"1 local-only by decision"*) ok ;; *) bad "a//b and trailing-slash spellings of good paths no longer publish/read (rc $rc): $(cat "$T/mx.err")" ;; esac
+mx_new; mx_layout safe; CHK="."; ALLOW="$T/cfg/none.tsv"; mx_ef age; ( cd "$C" && mx_run ); rc=$?
+case "$(cat "$C/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*) ok ;; *) bad "a dot-only checks dir (= the cwd) did not publish there (rc $rc): $(cat "$T/mx.err")" ;; esac
+mx_new; mx_layout safe; CHK=""; mx_ef age; mx_run; rc=$?
+case "$(cat "$T/.local/state/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*) ok ;; *) bad "an empty checks dir value is no longer the default under HOME (rc $rc): $(cat "$T/mx.err")" ;; esac
 echo "unpushed-commits: $pass passed, $fail failed"
 [ "$fail" = 0 ]
