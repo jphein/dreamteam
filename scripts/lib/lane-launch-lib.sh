@@ -94,7 +94,10 @@ launch() {
   local rc=$?
   # 9>&-: a tmux SERVER started here lives on after this run and would otherwise keep the run's lock descriptor
   # open for ever; every later run would then be refused as "another run holds the lock" (found on a real tmux)
-  # The lane's OWN processes get their name, lane-<name>.scope (Flow cfcc5233, Sen 2026-12-11 20:40): tmux 3.6 puts
+  # The lane's OWN processes get their name, lane-<name>.scope, when the branch below runs: tmux started the lane,
+  # LANE_RELAUNCH_SCOPE is not off and systemd-run is on PATH (Flow cfcc5233, Sen 2026-12-11 20:40). The script run
+  # is lane-slice.sh beside this lib, or DREAMTEAM_LANE_SLICE when set; it names nothing where lanes are enabled
+  # (attach places the lane there). tmux 3.6 puts
   # every pane in an anonymous tmux-spawn-<uuid>.scope, so the scope around the server above never reaches the lane.
   # lane-slice.sh is the ONE creator of that scope (xreview #389 r1 item 1: a scope started here carried no record,
   # so a pane split later could never be named into it). Time-boxed, silent, and never the launch's result: a lane

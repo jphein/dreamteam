@@ -1,6 +1,7 @@
 # dreamteam — the one name a lane's systemd scope carries (Flow cfcc5233, Sen 2026-12-11 20:40). Sourced by
 # scripts/lane-slice.sh, which attaches or names a lane's processes; launch() in scripts/lib/lane-launch-lib.sh
-# names a lane it starts by calling `lane-slice.sh name <lane>`, so there is one creator and one name.
+# names a lane it starts by calling `lane-slice.sh name <lane>` (when tmux started it, LANE_RELAUNCH_SCOPE is not off and systemd-run is on PATH),
+# so there is one creator and one name.
 #
 # unit_for <prefix> <raw tmux session name>  (prefix: lane or out)
 #   • a plain name, ^[a-z0-9][a-z0-9-]{0,79}$ (every lane today: money, ubox0, plan-62 …) → <prefix>-<name>.scope.

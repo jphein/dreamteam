@@ -50,7 +50,8 @@
 #                             is the lead's and is not named, and a process such a session or an excluded one also
 #                             lists (a linked window) is never moved. So a reader of /proc/<pid>/cgroup (plan.realm.watch's
 #                             iostall) can tell which lane a process is. Where lanes are enabled, attach does this.
-#                             With <session>: that session only (launch() names the lane it just started this way).
+#                             With <session>: that session only (launch() calls this for the lane it just started,
+#                             when tmux started it, LANE_RELAUNCH_SCOPE is not off and systemd-run is on PATH).
 #   lane-slice.sh uninstall   THE ROLLBACK, of what this tool did and nothing else: reset the weights on each fleet
 #                             scope IT WEIGHTED; remove the unit and drop-ins it wrote; forget its lane-scope
 #                             records. The attach timer (never installed by this tool) is named, not touched. Every process stays where it is: a lane scope it made
@@ -79,7 +80,7 @@
 #      MemoryHigh/MemorySwapMax) and its gate-unit Slice= drop-ins predate this PR and are not changed by it.
 #  In both modes: there is no reap and no scope or slice stop; uninstall leaves every process where it is and
 #  disables or stops no unit (the attach timer, which this tool never installs, is only named). The SessionStart time
-#  box (`timeout`, 6 s + 1 s, inside the hook runner's 8 s) signals its own process group: this script and the
+#  box (`timeout`, by default 6 s + 1 s, inside the hook runner's 8 s; see the hook form below) signals its own process group: this script and the
 #  processes it started (busctl/systemctl/systemd-run, the anchor). Attaching a process changes its cgroup, never
 #  its process group, so a move adds no process to that group; a process of the group itself (this script runs
 #  under a lane pane and may move its own helpers) is still in it, as it was before. The runner's own kill is
@@ -103,13 +104,15 @@ HOOK=0; ONLY=""
 case "$#:${1:-}:${2:-}" in
   1:install:|1:attach:|1:status:|1:uninstall:|1:name:) ;;
   2:attach:--hook) HOOK=1 ;;
-  2:name:?*) ONLY=$2 ;;          # name ONE session (launch() calls this for the lane it just started)
+  2:name:?*) ONLY=$2 ;;          # name ONE session (launch() calls this for the lane it just started, under its conditions)
   *) echo "$USAGE" >&2; exit 22 ;;
 esac
 MODE=$1
 # The hook form time-boxes ITSELF (hooks.json keeps the plain `bash <script>` form every hook uses): the whole run
-# once more under `timeout`, SIGKILL one second after an ignored SIGTERM, and this outer call always exits 0. A
-# session start is never held or failed by this.
+# once more under `timeout` (LANE_SLICE_HOOK_SECS, default 6), SIGKILL one second after an ignored SIGTERM, and
+# this outer call exits 0. With the default the bound ends inside the hook runner's 8 s, so a session start is not
+# held or failed by this; a LANE_SLICE_HOOK_SECS of 7 or more, or LANE_SLICE_HOOK_INNER already set in the
+# environment (which skips the box), gives that up. The inner run's hook form also exits 0 (its EXIT trap).
 if [ "$HOOK" -eq 1 ] && [ -z "${LANE_SLICE_HOOK_INNER:-}" ]; then
   LANE_SLICE_HOOK_INNER=1 timeout --kill-after=1 "${LANE_SLICE_HOOK_SECS:-6}" bash "${BASH_SOURCE[0]}" attach --hook > /dev/null 2>&1
   exit 0
@@ -474,7 +477,8 @@ for s in "${SESSIONS[@]}"; do
       [ "$MOVED" -gt 0 ] && echo "session $s: $MOVED process(es) → $unit"
     else echo "lane-slice: could not move session $s into $unit" >&2; rc=1; continue; fi
   fi
-  # the lane's own budget, set on its scope every time (a changed config reaches a running lane)
+  # the lane's own budget, set on its scope on every attach when .lanes.perLane sets one (a changed config reaches a
+  # running lane)
   # (only on a scope that is ours by record: a running unit of that name that we did not create gets nothing)
   if { [ -n "$PLHIGH" ] || [ -n "$PLSWAP" ]; } && uc is-active --quiet "$unit" 2>/dev/null && rec_is scope "$unit"; then
     uc set-property --runtime "$unit" ${PLHIGH:+MemoryHigh=$PLHIGH} ${PLSWAP:+MemorySwapMax=$PLSWAP} 2>/dev/null || { echo "lane-slice: could not set the budget on $unit" >&2; rc=1; }
