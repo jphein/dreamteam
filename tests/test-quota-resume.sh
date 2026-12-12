@@ -114,6 +114,12 @@ t "quota unreadable (no file): held, and the line says TeamClaude is not answeri
 printf 'not json' > "$T/q.json"
 fresh_state; live fx-luna; seed; live fx-luna
 t "quota unreadable (not JSON): held, the same connection-fault words with the exception type" bash -c 'grep -qF "fx-luna (TeamClaude not answering (JSONDecodeError): a connection fault, not a usage limit)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+printf '[]' > "$T/q.json"
+fresh_state; live fx-luna; seed; live fx-luna
+t "quota read but not an object: held, 'quota answer not understood (the answer is not an object)', never a wall" bash -c 'grep -qF "fx-luna (TeamClaude quota answer not understood (the answer is not an object): not a usage limit)" <<<"$1" && ! grep -q "no seat can serve" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+printf '{"accounts":5}' > "$T/q.json"
+fresh_state; live fx-luna; seed; live fx-luna
+t "quota read, no live_seats and accounts not a list: held, the field named (accounts)" bash -c 'grep -qF "fx-luna (TeamClaude quota answer not understood (accounts): not a usage limit)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
 mv "$T/q.keep" "$T/q.json"
 quota '"live_seats":0,' "$(seat claude active 0.99 1)"
 fresh_state; live fx-luna; seed; live fx-luna
