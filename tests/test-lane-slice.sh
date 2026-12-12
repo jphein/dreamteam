@@ -435,16 +435,16 @@ name_fixture; cfg '{}'; run_ls name; rc=$?
 ok "name with no .lanes at all: names the lanes (it needs no config), exit 0" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau lane-alpha.scope" "$LOG"'
 name_fixture; cfg '{}'; up lane-alpha.scope; run_ls name; rc=$?
 ok "name: a lane-alpha.scope already up and NOT ours (someone else made it) is refused, never reused: exit 1, says so" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau lane-alpha.scope" "$LOG" && grep -q "could not name session alpha" "$T/err" && grep -q "AttachProcessesToUnit ssau lane-gamma.scope" "$LOG"'
-name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"; run_ls name
+name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; rm -rf "$T/cg/$UM/app.slice/$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"; run_ls name
 ok "name: a lane scope of ours whose session is gone, holding only its anchor, is stopped" 'grep -qxF "systemctl --user stop $UO" "$LOG"'
 # xreview #389 r3 item 4: one task is a COUNT; the anchor gone and one real process left: never stopped
-name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"
+name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; rm -rf "$T/cg/$UM/app.slice/$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"
 printf '779\n' > "$T/cg/$UM/app.slice/$UO/cgroup.procs"; rm -rf "$P/778"; run_ls name
 ok "reap: one task left that is NOT the recorded anchor (the anchor died, a real process remains): not stopped" '! grep -q "stop $UO" "$LOG"'
-name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"
+name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; rm -rf "$T/cg/$UM/app.slice/$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"
 printf '778 (sleep) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 5555\n' > "$P/778/stat"; run_ls name
 ok "reap: the anchor's pid reused by another process (start time differs): not stopped" '! grep -q "stop $UO" "$LOG"'
-name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; run_ls name
+name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; rm -rf "$T/cg/$UM/app.slice/$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"; rm -f "$ST/anchor.$UO"; run_ls name
 ok "reap: a scope of ours with NO anchor on record is never stopped" '! grep -q "stop $UO" "$LOG"'
 rm -rf "$T/cg/$UM/app.slice/$UO"
 rm -f "$T/tasks" "$T/lane-units"
