@@ -38,6 +38,12 @@
 #   lane-slice.sh attach      place every lane session; move excluded sessions out; set each lane's budget
 #   lane-slice.sh attach --hook   the same, silent, always exit 0 (SessionStart)
 #   lane-slice.sh status      the slice's settings, each session's place, what IOWeight still waits for
+#   lane-slice.sh name        ONLY where lanes are NOT enabled (Flow cfcc5233, Sen 2026-12-11 20:40): give each lane
+#                             session's processes its own scope NAME, lane-<session>.scope in app.slice, and nothing
+#                             else: no slice, no weights, no budget, no timer, no hook. Only a process in tmux's own
+#                             anonymous per-pane scope (tmux-spawn-*.scope) is moved; a session holding a lead-*.scope
+#                             is the lead's and is not named. So a reader of /proc/<pid>/cgroup (plan.realm.watch's
+#                             iostall) can tell which lane a process is. Where lanes are enabled, attach does this.
 #   lane-slice.sh uninstall   THE ROLLBACK, of what this tool did and nothing else: move the processes of each
 #                             lane scope IT CREATED out of the slice (into an out-* scope) and stop that scope;
 #                             reset the weights on each fleet scope IT WEIGHTED; remove the unit and drop-ins
@@ -60,10 +66,10 @@ CGROOT="${DREAMTEAM_CGROUP_ROOT:-/sys/fs/cgroup}"
 MARK="# written by dreamteam lane-slice.sh; edit config.json .lanes and run install again"
 SLICE=lanes
 
-USAGE="usage: lane-slice.sh install|attach [--hook]|status|uninstall"
+USAGE="usage: lane-slice.sh install|attach [--hook]|status|uninstall|name"
 HOOK=0
 case "$#:${1:-}:${2:-}" in
-  1:install:|1:attach:|1:status:|1:uninstall:) ;;
+  1:install:|1:attach:|1:status:|1:uninstall:|1:name:) ;;
   2:attach:--hook) HOOK=1 ;;
   *) echo "$USAGE" >&2; exit 22 ;;
 esac
@@ -93,10 +99,9 @@ command -v jq >/dev/null 2>&1 || { echo "lane-slice: jq is needed" >&2; exit 1; 
 uc() { systemctl --user "$@"; }
 ours() { [ -f "$1" ] && [ ! -L "$1" ] && head -n 1 "$1" 2>/dev/null | grep -qxF "$MARK"; }
 cg() { local l; l=$(tail -n 1 "$PROC/$1/cgroup" 2>/dev/null) && printf '%s' "${l#*::}"; }
-safe() { printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_'; }
-# unit_for <lane|out> <raw session name> → <prefix>-<safe name>-<8 hex of sha256(RAW name)>.scope. safe() folds
-# every other character to "_", so "a.b" and "a_b" would share a unit; the hash of the raw name keeps them apart.
-unit_for() { printf '%s-%s-%s.scope' "$1" "$(safe "$2" | cut -c1-80)" "$(printf '%s' "$2" | sha256sum | cut -c1-8)"; }
+# unit_for <lane|out> <raw session name> and safe(): ONE definition, shared with launch() in lib/lane-launch-lib.sh
+# (Flow cfcc5233): lane-<name>.scope for a plain name, <prefix>-<safe name>-<8 hex of sha256(RAW name)>.scope otherwise.
+. "$ROOT/scripts/lib/lane-unit.sh" || { echo "lane-slice: no scripts/lib/lane-unit.sh beside this script" >&2; exit 1; }
 OURSCOPE='^(lane|out)-[A-Za-z0-9_-]{1,90}\.scope$'
 LANERE='^lane-[A-Za-z0-9_-]{1,90}\.scope$'
 FLEETRE='^dreamteam-[A-Za-z0-9_.-]{1,80}\.scope$'
@@ -190,10 +195,17 @@ fi
 
 MERGED="$(python3 -I "$ROOT/scripts/lib/config_merge.py" "$CFG" 2>/dev/null)" || { echo "lane-slice: the config or this host's overlay is not valid; nothing done" >&2; exit 2; }
 get() { printf '%s' "$MERGED" | jq -r "$1" 2>/dev/null; }
-if [ "$(get 'if .lanes.enabled == true then "true" else "false" end')" != true ]; then
+ENABLED=$(get 'if .lanes.enabled == true then "true" else "false" end')
+if [ "$MODE" = name ]; then
+  [ "$ENABLED" = true ] && { echo "lanes are enabled on this host: attach places and names them; name does nothing here"; exit 0; }
+  [ "$(get '(.lanes.exclude // []) | type')" = array ] && [ "$(get '(.lanes.lead // []) | type')" = array ] \
+    || { echo "lane-slice: .lanes.exclude and .lanes.lead must be lists of tmux session names" >&2; exit 2; }
+  mapfile -t EXCLUDE < <(get '((.lanes.exclude // []) + (.lanes.lead // [])) | .[] | strings')
+elif [ "$ENABLED" != true ]; then
   [ "$MODE" = status ] && echo "lanes: not enabled on this host (config .lanes.enabled)"
   exit 0
 fi
+if [ "$MODE" != name ]; then
 [ "$(get '.lanes | has("exclude")')" = true ] && [ "$(get '.lanes.exclude | type')" = array ] \
   || { echo "lane-slice: .lanes.exclude is required when enabled (a list, may be empty): name the sessions that are not lanes" >&2; exit 2; }
 [ "$(get '.lanes.lead // [] | type')" = array ] || { echo "lane-slice: .lanes.lead must be a list of tmux session names" >&2; exit 2; }
@@ -207,6 +219,7 @@ size() { [[ "$1" =~ ^([0-9]{1,6}[KMGT]?|[0-9]{1,3}%|infinity)$ ]]; }
 weight "$CPUW" && weight "$IOW" || { echo "lane-slice: cpuWeight and ioWeight must be 1-10000" >&2; exit 2; }
 for v in "$MHIGH" "$MSWAP" "$PLHIGH" "$PLSWAP"; do [ -z "$v" ] || size "$v" || { echo "lane-slice: a memory setting must look like 12G, 800M, 40% or infinity (got '$v')" >&2; exit 2; }; done
 for u in "${UNITS[@]}"; do [[ "$u" =~ ^[A-Za-z0-9][A-Za-z0-9@_.:-]{0,120}\.(service|scope)$ ]] || { echo "lane-slice: '$u' in .lanes.units is not a plain unit name" >&2; exit 2; }; done
+fi
 excluded() { local e; for e in "${EXCLUDE[@]}"; do [ "$e" = "$1" ] && return 0; done; return 1; }
 
 put() {   # put <path> <content>: write a file of ours; refuse to replace one that is not
@@ -282,6 +295,50 @@ if [ "$MODE" = status ]; then
     fi
   done
   exit 0
+fi
+
+# reap: a lane scope whose session is gone and that holds only its anchor is stopped (LIVE: the units of the
+# sessions seen in this run). A lane-*.scope this tool did not create is not ours to stop.
+reap() {
+  local u
+  while read -r u; do
+    [ -n "$u" ] || continue
+    [ -n "${LIVE[$u]:-}" ] && continue
+    [[ "$u" =~ $LANERE ]] && rec_is scope "$u" || continue
+    [ "$(uc show "$u" -p TasksCurrent --value 2>/dev/null)" = 1 ] || continue
+    uc stop "$u" 2>/dev/null && echo "stopped $u (its session is gone)" && rec_drop scope "$u"
+  done < <(lane_units)
+}
+
+# ── name (Flow cfcc5233): the scope's NAME only, where lanes are not enabled ─────────────────────────────────
+# Moved: a process of a lane session that sits in tmux's own anonymous per-pane scope, app.slice/tmux-spawn-*.scope,
+# inside THIS user's manager. Anything else (the lead's lead-*.scope, a fleet's dreamteam-*.scope, the lane's own
+# lane-<name>.scope from its launch, a service, another user's tree) is where something put it on purpose and stays.
+# A session any of whose processes is in a lead-*.scope is the lead's: not named at all. The scope is made by move()
+# in app.slice (no --slice), delegated, recorded as ours; no property is set on it.
+if [ "$MODE" = name ]; then
+  command -v busctl >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1 || { echo "lane-slice: busctl and systemd-run are needed" >&2; exit 1; }
+  rc=0
+  declare -A LIVE=()
+  for s in "${SESSIONS[@]}"; do
+    if excluded "$s"; then echo "session $s: in .lanes.exclude or .lanes.lead: not named"; continue; fi
+    unit=$(unit_for lane "$s"); pend=(); lead=0
+    while read -r p; do
+      [ -n "$p" ] || continue
+      c=$(cg "$p") || continue
+      [ -n "$c" ] || continue
+      case "$c" in */lead-*.scope|*/lead-*.scope/*) lead=1; continue ;; esac
+      rest=${c#"$MINE"}
+      [ "$rest" != "$c" ] && [[ "$rest" =~ ^app\.slice/tmux-spawn-[0-9a-f-]{1,64}\.scope$ ]] && pend+=("$p")
+    done < <(session_pids "$s")
+    if [ "$lead" -eq 1 ]; then echo "session $s: holds a lead scope, the lead's: not named"; continue; fi
+    LIVE[$unit]=1
+    if [ "${#pend[@]}" -eq 0 ]; then echo "session $s: nothing in an anonymous tmux scope (named already, or placed elsewhere)"; continue; fi
+    if move "$unit" "" "${pend[@]}"; then echo "session $s: ${#pend[@]} process(es) → $unit"
+    else echo "lane-slice: could not name session $s ($unit)" >&2; rc=1; fi
+  done
+  reap
+  exit "$rc"
 fi
 
 # ── attach ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -361,12 +418,5 @@ for u in "${!FLEET[@]}"; do
     rc=1
   fi
 done
-# a lane scope whose session is gone and that holds only its anchor
-while read -r u; do
-  [ -n "$u" ] || continue
-  [ -n "${LIVE[$u]:-}" ] && continue
-  [[ "$u" =~ $LANERE ]] && rec_is scope "$u" || continue          # a lane-*.scope this tool did not create is not ours to stop
-  [ "$(uc show "$u" -p TasksCurrent --value 2>/dev/null)" = 1 ] || continue
-  uc stop "$u" 2>/dev/null && echo "stopped $u (its session is gone)" && rec_drop scope "$u"
-done < <(lane_units)
+reap
 exit "$rc"

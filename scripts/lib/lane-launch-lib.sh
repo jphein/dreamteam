@@ -12,6 +12,8 @@
 # this user can kill, rename or type into that pane meanwhile, and nothing here detects or prevents it.
 
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
+# unit_for(): the lane scope name, shared with lane-slice.sh (Flow cfcc5233)
+. "${BASH_SOURCE[0]%/*}/lane-unit.sh" || return 1      # beside this lib, whatever ROOT the caller set
 
 # The ONE reader of the box is scripts/lib/pane_plain.py, which ships beside this lib: a missing parser is a broken
 # install, not a mode (#340 round 3: the no-parser grep/awk fallbacks misread the hint and multibyte borders and are
@@ -88,6 +90,13 @@ launch() {
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
+    # The lane's OWN processes in lane-<name>.scope (Flow cfcc5233, Sen 2026-12-11 20:40), the name unit_for() gives
+    # lane-slice.sh too. tmux 3.6 puts every pane in an anonymous tmux-spawn-<uuid>.scope, so the scope around the
+    # tmux server above never reaches the lane; the pane's command makes its own. A unit of that name already up
+    # (lane-slice's, from an earlier run of this lane) is not started twice: the pane then stays in tmux's scope
+    # and the next `lane-slice.sh name` moves it into that unit.
+    local u; u=$(unit_for lane "$1")
+    systemctl --user is-active --quiet "$u" 2>/dev/null || cmd="systemd-run --user --scope --quiet --collect --unit=${u%.scope} -- $cmd"
   fi
   "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -P -F '#{pane_id}' -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
   # 9>&-: a tmux SERVER started here lives on after this run and would otherwise keep the run's lock descriptor

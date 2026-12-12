@@ -68,10 +68,11 @@ stub busctl 'echo "busctl $*" >> "'"$LOG"'"; [ ! -e "'"$T"'/busctl-fails" ]'
 stub systemd-run 'echo "systemd-run $*" >> "'"$LOG"'"; touch "'"$T"'/scope-up"
 for a in "$@"; do case "$a" in --unit=*) mkdir -p "'"$T"'/up"; touch "'"$T"'/up/${a#--unit=}.scope" ;; esac; done
 for a in "$@"; do case "$a" in --description=*) if [ -e "'"$T"'/desc-foreign" ]; then echo "someone else" > "'"$T"'/desc"; else printf "%s\n" "${a#--description=}" > "'"$T"'/desc"; fi ;; esac; done'
-# the unit names: <prefix>-<safe name>-<8 hex of sha256 of the raw name>.scope
+# the unit names (scripts/lib/lane-unit.sh, Flow cfcc5233): <prefix>-<name>.scope for a plain name; a folded name
+# keeps <prefix>-<safe name>-<8 hex of sha256 of the raw name>.scope (its own cases further down)
 h8() { printf '%s' "$1" | sha256sum | cut -c1-8; }
-UA="lane-alpha-$(h8 alpha).scope"; UB="lane-beta-$(h8 beta).scope"; UG="lane-gamma-$(h8 gamma).scope"; UL="lane-lead-$(h8 lead).scope"
-UO="lane-oldsession-$(h8 oldsession).scope"; OL="out-lead-$(h8 lead).scope"; OA="out-alpha-$(h8 alpha).scope"
+UA="lane-alpha.scope"; UB="lane-beta.scope"; UG="lane-gamma.scope"; UL="lane-lead.scope"
+UO="lane-oldsession.scope"; OL="out-lead.scope"; OA="out-alpha.scope"
 ST="$T/state"; INV0=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 own() { mkdir -p -m 700 "$ST"; local u; for u in "$@"; do echo "$INV0" > "$ST/scope.$u"; done; }      # as if this tool had created these scopes
 disown_() { local u; for u in "$@"; do rm -f "$ST/scope.$u"; done; }
@@ -364,6 +365,51 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   if systemd-analyze --user verify "$V"/dreamteam-host-io.timer "$V"/dreamteam-lane-slice.timer > "$T/v.out" 2>&1; then pass "systemd-analyze accepts the four user unit files"
   else fail "unit files rejected: $(grep -v '^$' "$T/v.out" | head -3)"; fi
 fi
+
+echo "── the lane scope name, shared (scripts/lib/lane-unit.sh; Flow cfcc5233, Sen 2026-12-11 20:40) ─────"
+UF() { ( . "$ROOT/scripts/lib/lane-unit.sh" && unit_for "$@" ); }
+L80=$(printf 'a%.0s' $(seq 1 80)); L81="${L80}a"
+ok "a plain name is the unit's name: lane-money.scope, lane-plan-62.scope, out-ubox0.scope" '[ "$(UF lane money)" = lane-money.scope ] && [ "$(UF lane plan-62)" = lane-plan-62.scope ] && [ "$(UF out ubox0)" = out-ubox0.scope ]'
+ok "a folded name keeps the hash of its RAW name: a.b and a_b stay apart" '[ "$(UF lane a.b)" = "lane-a_b-$(h8 a.b).scope" ] && [ "$(UF lane a_b)" = "lane-a_b-$(h8 a_b).scope" ] && [ "$(UF lane a.b)" != "$(UF lane a_b)" ]'
+ok "a capital, a leading dash or 81 characters is not plain: hashed; 80 plain characters still are" '[ "$(UF lane Money)" = "lane-Money-$(h8 Money).scope" ] && [ "$(UF lane -x)" = "lane--x-$(h8 -x).scope" ] && [ "$(UF lane "$L81")" = "lane-${L80}-$(h8 "$L81").scope" ] && [ "$(UF lane "$L80")" = "lane-$L80.scope" ]'
+IOS='^lane-([a-z0-9-]+)\.scope$'     # plan.realm.watch iostall (e529ed7): the lane is group 1
+ok "plan's iostall pattern reads the lane off a plain unit, and never off a folded one" '[[ "$(UF lane money)" =~ $IOS ]] && [ "${BASH_REMATCH[1]}" = money ] && ! [[ "$(UF lane a.b)" =~ $IOS ]] && ! [[ "$(UF lane a_b)" =~ $IOS ]] && ! [[ "$(UF lane Money)" =~ $IOS ]]'
+ok "ONE definition: lane-slice.sh and launch() both source lib/lane-unit.sh, neither defines its own" '! grep -qE "^ *(unit_for|safe)\(\)" "$LS" "$ROOT/scripts/lib/lane-launch-lib.sh" && grep -q "lib/lane-unit.sh" "$LS" && grep -q "lane-unit.sh" "$ROOT/scripts/lib/lane-launch-lib.sh"'
+
+echo "── lane-slice.sh name: the scope's NAME only, where lanes are not enabled (Flow cfcc5233) ─────"
+TS="app.slice/tmux-spawn-4e870de0-7a17-4cbe-a7f1-d1e6bf15d86b.scope"
+name_fixture() {
+  fresh
+  printf 'lead\nalpha\nbeta\ngamma\n' > "$T/sessions"
+  for p in 100 101 110 900 300; do pcg $p "$TS"; done
+  pcg 102 "app.slice/app-something.scope"                    # a lane's child somebody put in a unit of its own
+  pcg 901 "app.slice/lead-spire.scope"                       # the lead's Claude, in its own lead scope
+  pcg 301 "app.slice/dreamteam-proj.scope"
+  mkdir -p "$P/200"; echo "0::/user.slice/user-1001.slice/user@1001.service/$TS" > "$P/200/cgroup"   # another user's tree
+}
+name_fixture; cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; run_ls name; rc=$?
+ok "name where lanes ARE enabled: does nothing (attach does it), exit 0" '[ "$rc" -eq 0 ] && ! grep -qE "AttachProcessesToUnit|systemd-run|set-property" "$LOG" && grep -q "attach places and names them" "$T/out"'
+name_fixture; cfg '{"lanes":{"enabled":false}}'; run_ls name; rc=$?
+ok "name: exit 0" '[ "$rc" -eq 0 ]'
+ok "name: alpha's processes in tmux's anonymous scope go to lane-alpha.scope in ONE call (100 101 110)" 'grep -q "AttachProcessesToUnit ssau lane-alpha.scope / 3 100 101 110$" "$LOG"'
+ok "name: the scope is made in app.slice (NO --slice), delegated" 'grep -q "systemd-run --user --quiet --scope --unit=lane-alpha -p Delegate=yes" "$LOG" && ! grep -q -- "--slice" "$LOG"'
+ok "name: a process in a unit of its own (102) is never moved" '! grep "AttachProcessesToUnit" "$LOG" | grep -q " 102\b"'
+ok "name: a session holding a lead-*.scope is the lead's and is not named at all" '! grep -q "lane-lead" "$LOG" && grep -q "session lead: holds a lead scope" "$T/out"'
+ok "name: a process in ANOTHER user's tmux scope is never moved (beta: nothing named)" '! grep -q "lane-beta" "$LOG"'
+ok "name: gamma's pane process is named, its dreamteam-*.scope child stays" 'grep -q "AttachProcessesToUnit ssau lane-gamma.scope / 1 300$" "$LOG"'
+ok "name: no property is set anywhere (no weights, no budget), no slice file written" '! grep -q "set-property" "$LOG" && [ ! -e "$U/lanes.slice" ]'
+ok "name: each scope it makes is recorded as its own" '[ "$(cat "$ST/scope.lane-alpha.scope")" = "$INV0" ] && [ "$(cat "$ST/scope.lane-gamma.scope")" = "$INV0" ]'
+name_fixture; cfg '{"lanes":{"enabled":false,"exclude":["alpha"]}}'; run_ls name
+ok "name: a session in .lanes.exclude is not named" '! grep -q "lane-alpha" "$LOG" && grep -q "AttachProcessesToUnit ssau lane-gamma.scope" "$LOG"'
+name_fixture; cfg '{"lanes":{"exclude":"alpha"}}'; run_ls name; rc=$?
+ok "name: an exclude that is not a list is refused (exit 2), nothing moved" '[ "$rc" -eq 2 ] && ! grep -q "AttachProcessesToUnit" "$LOG"'
+name_fixture; cfg '{}'; run_ls name; rc=$?
+ok "name with no .lanes at all: names the lanes (it needs no config), exit 0" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau lane-alpha.scope" "$LOG"'
+name_fixture; cfg '{}'; up lane-alpha.scope; run_ls name; rc=$?
+ok "name: a lane-alpha.scope already up and NOT ours (a launch made it) is refused, never reused: exit 1, says so" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau lane-alpha.scope" "$LOG" && grep -q "could not name session alpha" "$T/err" && grep -q "AttachProcessesToUnit ssau lane-gamma.scope" "$LOG"'
+name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; run_ls name
+ok "name: a lane scope of ours whose session is gone, holding only its anchor, is stopped" 'grep -qxF "systemctl --user stop $UO" "$LOG"'
+rm -f "$T/tasks" "$T/lane-units"; fresh; rm -f "$T/strict"; restore
 
 echo ""
 echo "lane-slice: $PASS passed, $FAIL failed"
