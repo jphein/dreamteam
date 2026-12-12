@@ -55,6 +55,10 @@
 #   exports the share: `--set-dest host:/path/of/the/export/...` keeps the cut. Readers keep using the mount.
 #   Every command run AT the destination (the sweep's find, df) is bounded by TRANSCRIPTS_DEST_TIMEOUT (60 s), and
 #   over ssh each argument is quoted for the remote shell.
+#   ONE LOGIN PER RUN (Flow row fca5321c): over ssh every pass used to log in once per rsync batch plus once per
+#   command at the destination (34 a pass, 1,790 a day from serialhub). Now one explicit master (scripts/lib/ssh-mux.sh)
+#   is opened first and the probe, every at_dest command and every rsync -e ride it; if it cannot be opened the pass
+#   runs exactly as before (one login per call, the same CHECK line, one line on stderr). A local destination opens none.
 #   Why --partial-dir and not --append-verify or --inplace: --append-verify sends only the new tail of an
 #   append-only file, but a transcript that is rewritten (a compaction) fails its check and is sent whole;
 #   --inplace leaves a half-written transcript under its real name when a pass stops, and rsync refuses it
@@ -75,6 +79,15 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam"
 DESTF="$STATE/transcripts-push.dest"; CUT="$STATE/transcripts-push.cut"; LOCK="$STATE/transcripts-push.lock"
 SSH="${TRANSCRIPTS_SSH:-ssh}"
 umask 077
+# ONE ssh login per run (Flow row fca5321c): a remote destination opens one explicit master (scripts/lib/ssh-mux.sh)
+# and every ssh call and every rsync -e of the pass rides it; MUX/MUXE are empty when it cannot be opened, and then
+# every call logs in on its own exactly as before. The master's remote `sleep` is held PAST the unit's own deadline
+# (TimeoutStartSec=45min = 2700 s, +60 s), so the master of a killed run still ends by itself; a leftover run dir is
+# reclaimed only after the master's sleep is long gone (50 min > 2760 s).
+MUX_SLEEP_S=2760; MUX_STALE_MIN=50; MUX_NS=dreamteam-transcripts-push-mux
+MUX=(); MUXE=""
+# shellcheck disable=SC1090
+. "${TRANSCRIPTS_MUX_LIB:-$ROOT/scripts/lib/ssh-mux.sh}" 2>/dev/null || { mux_open() { return 1; }; mux_close() { :; }; }
 # These two reach rsync, which reads `host:path` as a REMOTE source and re-parses its -e string on spaces: so the
 # source is an absolute plain path (never something rsync could read as remote or as an option), and the ssh command
 # is the word `ssh` or an absolute plain path (no spaces, nothing a second parser could split).
@@ -161,7 +174,9 @@ case "$DEST" in
     ;;
   *)
     rhost="${DEST%%:*}"; rpath="${DEST#*:}"
-    "$SSH" -o BatchMode=yes -o ConnectTimeout=15 -- "$rhost" test -d "$rpath" -a -w "$rpath" </dev/null >/dev/null 2>&1 \
+    BOX="$rhost"; trap 'mux_close' EXIT
+    mux_open "${XDG_RUNTIME_DIR:-$HOME/.cache}" || echo "transcripts-push: no shared ssh master this run; each ssh call logs in on its own" >&2
+    "$SSH" -o BatchMode=yes -o ConnectTimeout=15 "${MUX[@]+"${MUX[@]}"}" -- "$rhost" test -d "$rpath" -a -w "$rpath" </dev/null >/dev/null 2>&1 \
       || { check_line "$CHECK" fail "destination $DEST unreachable or not a writable directory" "$OWNER"; exit $?; }
     ;;
 esac
@@ -184,7 +199,7 @@ at_dest() {
   case "$DEST" in
     /*) timeout -k 5 "$DTO" "$@" ;;
     *)  local q; q=$(printf '%q ' "$@")
-        timeout -k 5 "$DTO" "$SSH" -o BatchMode=yes -o ConnectTimeout=15 -- "${DEST%%:*}" "$q" </dev/null ;;
+        timeout -k 5 "$DTO" "$SSH" -o BatchMode=yes -o ConnectTimeout=15 "${MUX[@]+"${MUX[@]}"}" -- "${DEST%%:*}" "$q" </dev/null ;;
   esac
 }
 DPATH="$DEST"; case "$DEST" in /*) ;; *) DPATH="${DEST#*:}" ;; esac
@@ -232,7 +247,7 @@ list="$(mktemp "$STATE/.transcripts-push.list.XXXXXX")" || { check_line "$CHECK"
 big="$(mktemp "$STATE/.transcripts-push.big.XXXXXX")" || { rm -f -- "$list"; check_line "$CHECK" fail "cannot create a temp file" "$OWNER"; exit $?; }
 rout="$(mktemp "$STATE/.transcripts-push.out.XXXXXX")" || { rm -f -- "$list" "$big"; check_line "$CHECK" fail "cannot create a temp file" "$OWNER"; exit $?; }
 act="$(mktemp "$STATE/.transcripts-push.act.XXXXXX")" || { rm -f -- "$list" "$big" "$rout"; check_line "$CHECK" fail "cannot create a temp file" "$OWNER"; exit $?; }
-trap 'rm -f -- "$list" "$big" "$rout" "$act"' EXIT
+trap 'rm -f -- "$list" "$big" "$rout" "$act"; mux_close' EXIT
 # regular files only, changed since the cut; a walk that could not read a directory is not a complete list.
 # STILL BEING WRITTEN (lead's ruling on #295): a transcript changed within the last TRANSCRIPTS_QUIET_S (120 s) is
 #   left out of this pass and named; the next pass takes it once it has been quiet. A session appends to its
@@ -277,7 +292,7 @@ while [ "$i" -lt "${#RECS[@]}" ]; do
     rec=${RECS[$i]}; i=$((i + 1)); printf '%s\0' "${rec#* }" >> "$batch"; given["${rec#* }"]=1; bsz=$(( bsz + ${rec%% *} ))
     [ "$bsz" -lt $(( BATCHMB * 1048576 )) ] || break
   done
-  rsync -a --no-owner --no-group --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout=120 --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
+  rsync -a --no-owner --no-group --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout=120 --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
   started=$((started + 1)); sent=$(( sent + $(grep -cE '^[<>]f[^ ]{9} [0-9]+ ' "$rout") ))
   case "$brc" in 0) ;; 24) vanished=1 ;; *) rc=$brc; break ;; esac
 done
