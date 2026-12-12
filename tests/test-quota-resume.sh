@@ -105,6 +105,27 @@ quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
 live fx-luna
 t "…and it is resumed on the run after a seat is back" grep -q 'fx-luna (resumed)' <<<"$(line)"
 
+# 2026-12-12 (Sen 2026-12-11 20:05; mirrors plan 030f094, FRICTION 267): a quota that cannot be READ is a connection
+# fault, not a usage wall. It still holds (doubt holds), but the CHECK line and the lead must not read it as "no seat
+# can serve". The seam raises here (the file is gone, then it is not JSON); a real 0-seat quota keeps its own words.
+mv "$T/q.json" "$T/q.keep"
+fresh_state; live fx-luna; seed; live fx-luna
+t "quota unreadable (no file): held, and the line says TeamClaude is not answering, a connection fault" bash -c 'grep -qF "fx-luna (TeamClaude not answering (FileNotFoundError): a connection fault, not a usage limit)" <<<"$1" && ! grep -q "no seat can serve" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+printf 'not json' > "$T/q.json"
+fresh_state; live fx-luna; seed; live fx-luna
+t "quota unreadable (not JSON): held, the same connection-fault words with the exception type" bash -c 'grep -qF "fx-luna (TeamClaude not answering (JSONDecodeError): a connection fault, not a usage limit)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+printf '[]' > "$T/q.json"
+fresh_state; live fx-luna; seed; live fx-luna
+t "quota read but not an object: held, 'quota answer not understood (the answer is not an object)', never a wall" bash -c 'grep -qF "fx-luna (TeamClaude quota answer not understood (the answer is not an object): not a usage limit)" <<<"$1" && ! grep -q "no seat can serve" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+printf '{"accounts":5}' > "$T/q.json"
+fresh_state; live fx-luna; seed; live fx-luna
+t "quota read, no live_seats and accounts not a list: held, the field named (accounts)" bash -c 'grep -qF "fx-luna (TeamClaude quota answer not understood (accounts): not a usage limit)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+mv "$T/q.keep" "$T/q.json"
+quota '"live_seats":0,' "$(seat claude active 0.99 1)"
+fresh_state; live fx-luna; seed; live fx-luna
+t "control: a REAL 0-seat quota still reads no seat can serve, never the connection-fault words" bash -c 'grep -q "fx-luna (no seat can serve)" <<<"$1" && ! grep -q "TeamClaude not answering" <<<"$1"' _ "$(line)"
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+
 mk fx-roam 'Quota resets in 5m.' '❯ half a sentence someone typed'
 fresh_state; live fx-roam; seed; live fx-roam
 t "typed text in the box: never resumed, and the line says why (the case that sat unseen)" bash -c 'grep -q "1 walled: fx-roam (typed text in its box)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"

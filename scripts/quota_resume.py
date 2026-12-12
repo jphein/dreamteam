@@ -85,8 +85,12 @@ footer line, "Continuing automatically at <time> · Esc to cancel" (Claude Code'
 panes on familiar that day), and is never typed into: the line says "Claude Code resumes it at <time>". On the
 empty-box path the pane is captured again between the text and Enter and must hold exactly our text under the same
 notice; else the text is left and no Enter is sent. The seat question is proxy_serves(): seats_serving(q) > 0 from
-/teamclaude/quota, the proxy's own live_seats (the instrument CLAUDE.md names), and an answer that cannot be read is
-"no seat can serve": no key. A limit, by design: the state file is this user's own; a planted timestamp or a reused
+/teamclaude/quota, the proxy's own live_seats (the instrument CLAUDE.md names), and an answer that cannot be read
+(the endpoint down, a timeout, not JSON) holds too, but reads "TeamClaude not answering (<ExceptionType>): a connection
+fault, not a usage limit", never "no seat can serve", which the CHECK line and the lead read as a usage wall
+(2026-12-12, Sen 2026-12-11 20:05; mirrors plan 030f094, FRICTION 267); an answer that is read but whose shape
+this script does not know reads "TeamClaude quota answer not understood (<field>): not a usage limit" (Sen 08:29);
+no key either way. A limit, by design: the state file is this user's own; a planted timestamp or a reused
 pane id costs at most one 10-min debounce.
 
 2026-12-10 (Flow row 5392d858): THE HOLD IS PER MODEL. teamclaude PR 130 gives /teamclaude/quota a live_by_model map,
@@ -445,13 +449,28 @@ def proxy_serves(pid=None):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # loopback, never via a proxy
             with opener.open("http://127.0.0.1:3456/teamclaude/quota", timeout=5) as r:
                 q = _j.load(r)
-        per = family_seats(q, pane_family(pid)) if pid is not None else None
+    except Exception as e:
+        # the quota could not be READ: doubt holds, but this is a connection fault, never a usage wall, and the CHECK
+        # line and the lead read these words (Sen 2026-12-11 20:05; mirrors plan 030f094, FRICTION 267)
+        log(f"proxy quota unreadable ({type(e).__name__}); not resuming")
+        return False, f"TeamClaude not answering ({type(e).__name__}): a connection fault, not a usage limit"
+    try:   # the pane's model is read from its own transcript, not the quota: a failure there is "model unknown"
+        fam = pane_family(pid) if pid is not None else None
+    except Exception as e:
+        log(f"pane {pid}: its model could not be read ({type(e).__name__}); the default seat count decides")
+        fam = None
+    try:
+        per = family_seats(q, fam) if pid is not None else None
         if per is not None:
             return (True, "") if per[0] > 0 else (False, per[1])
         return (True, "") if seats_serving(q) > 0 else (False, "no seat can serve")
     except Exception as e:
-        log(f"proxy quota unreadable ({type(e).__name__}); not resuming")
-        return False, "no seat can serve"
+        # the quota was read but its shape is not one this script knows: doubt holds, and it is no wall either (Sen
+        # 2026-12-12 08:29 on dreamteam #390): the field is named where it can be
+        what = ("the answer is not an object" if not isinstance(q, dict)
+                else "accounts" if "accounts" in q else type(e).__name__)
+        log(f"proxy quota read, but not understood ({what}: {type(e).__name__}); not resuming")
+        return False, f"TeamClaude quota answer not understood ({what}): not a usage limit"
 
 
 def reset_wait(text):
