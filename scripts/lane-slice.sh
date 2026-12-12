@@ -62,7 +62,7 @@
 # scope or slice stop, no kill, no restart. Two things are bounded on purpose and are not exceptions to that: the
 # SessionStart time box (`timeout` signals its own process group: this script, its busctl/systemctl calls and the
 # anchor it just started; tmux panes and lane processes are never in that group), and uninstall's `disable --now`
-# of this tool's own attach timer. A scope is made with --collect and a bounded anchor (sleep 30), so it lives as
+# of the attach timer, only when the unit loaded under that name is this repo's own file. A scope is made with --collect and a bounded anchor (sleep 30), so it lives as
 # long as the processes moved into it and is gone once they exit; an anchor that ends before any move leaves an
 # empty scope that is collected, and the move then fails (exit 1; attach --hook never fails a session start).
 # What a move can still get wrong, with every check above: a pid reused between the recheck and the one
@@ -208,7 +208,13 @@ lane_units() { uc list-units 'lane-*.scope' --no-legend --plain 2>/dev/null | aw
 # ── uninstall: the rollback. Before the config is read, so a broken config cannot keep the slice in place. ────
 if [ "$MODE" = uninstall ]; then
   rc=0
-  uc disable --now dreamteam-lane-slice.timer > /dev/null 2>&1 && echo "disabled dreamteam-lane-slice.timer" || echo "note: dreamteam-lane-slice.timer was not enabled here"
+  # the attach timer, only when the unit loaded under that name IS this repo's file (xreview #389 r6, Sen 00:48): a
+  # timer of that name from anywhere else is not this tool's to disable or stop
+  tfp=$(uc show dreamteam-lane-slice.timer -p FragmentPath --value 2>/dev/null)
+  if [ -n "$tfp" ] && [ -f "$tfp" ] && cmp -s -- "$tfp" "$ROOT/systemd/dreamteam-lane-slice.timer"; then
+    uc disable --now dreamteam-lane-slice.timer > /dev/null 2>&1 && echo "disabled dreamteam-lane-slice.timer" || echo "note: dreamteam-lane-slice.timer was not enabled here"
+  elif [ -n "$tfp" ]; then echo "lane-slice: dreamteam-lane-slice.timer is loaded from $tfp, which is not this repo's unit file: left alone (not disabled, not stopped)" >&2; rc=1
+  else echo "note: dreamteam-lane-slice.timer is not installed here"; fi
   # lane scopes: nothing moved, nothing stopped (Sen 2026-12-11 23:51); only our records of them are forgotten
   while read -r u; do
     [ -n "$u" ] || continue

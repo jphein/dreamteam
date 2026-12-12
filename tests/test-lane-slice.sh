@@ -25,6 +25,7 @@ ID=7d65ba827db467c06a6c9432b76d9bef1b9aa4255035aee5a0e7d593d1d399a4
 stub docker 'echo "docker $*" >> "'"$LOG"'"; [ "$1" = inspect ] && [ "${4:-}" = mempalace-db ] && { echo '"$ID"'; exit 0; }; exit 1'
 stub systemctl 'echo "systemctl $*" >> "'"$LOG"'"
 case "$*" in
+  *"show dreamteam-lane-slice.timer -p FragmentPath"*) cat "'"$T"'/timer-fp" 2>/dev/null ;;
   *"--user set-property --runtime"*) [ ! -e "'"$T"'/setfail/$4" ] ;;
   *"-p Description -p InvocationID"*) printf "Description=%s\nInvocationID=%s\n" "$(cat "'"$T"'/desc" 2>/dev/null)" "$(cat "'"$T"'/inv/$3" 2>/dev/null || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
     # swap: the unit is REPLACED right after this answer (another start of that name: another InvocationID)
@@ -245,14 +246,19 @@ LC="$T/cg/$UM/lanes.slice/$UA"; mkdir -p "$LC"; printf '100\n101\n777\n' > "$LC/
 echo 1 > "$T/tasks"; anch "$UA" 777 "/$UM/lanes.slice/$UA"; for p in 100 101; do echo claude > "$P/$p/comm"; printf 'claude\0' > "$P/$p/cmdline"; done
 printf '%s loaded active running x\n' "$UA" > "$T/lane-units"; printf 'dreamteam-proj.scope loaded active running x\ndreamteam-leadonly.scope loaded active running x\ndreamteam-other.scope loaded active running x\n' > "$T/fleet-units"
 mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/app.slice/dreamteam-proj.scope" > "$T/cgof/dreamteam-proj.scope"
-echo '{ this is not json' > "$T/config.json"; : > "$LOG"; rm -f "$T/scope-up"; run_ls uninstall; rc=$?
+echo '{ this is not json' > "$T/config.json"; : > "$LOG"; rm -f "$T/scope-up"; echo "$ROOT/systemd/dreamteam-lane-slice.timer" > "$T/timer-fp"; run_ls uninstall; rc=$?; rm -f "$T/timer-fp"
 ok "uninstall with an unreadable config still runs (exit 0)" '[ "$rc" -eq 0 ]'
-ok "uninstall: the attach timer is disabled" 'grep -qxF "systemctl --user disable --now dreamteam-lane-slice.timer" "$LOG"'
+ok "uninstall: the attach timer is disabled when the unit loaded under its name is this repo's file" 'grep -qxF "systemctl --user disable --now dreamteam-lane-slice.timer" "$LOG"'
 ok "uninstall: no process is moved, no scope is started (every process stays where it is)" '! grep -q "AttachProcessesToUnit" "$LOG" && ! grep -q "systemd-run" "$LOG"'
 ok "uninstall: the lane scope is NOT stopped; our record of it is dropped, and said" '! grep -q "stop $UA" "$LOG" && grep -q "$UA: left as it is" "$T/out" && [ ! -e "$ST/scope.$UA" ]'
 ok "uninstall: the weights THIS TOOL set on a fleet scope are reset (it holds the record of that start of it)" 'grep -qxF "systemctl --user set-property --runtime dreamteam-proj.scope CPUWeight= IOWeight=" "$LOG" && [ ! -e "$ST/weight.dreamteam-proj.scope" ]'
 ok "uninstall: a lead-only fleet scope and an unrelated one, both running, are NOT touched: nothing is listed from the manager, nothing set on them" '! grep -q "dreamteam-leadonly\|dreamteam-other" "$LOG" && ! grep -q "list-units dreamteam-" "$LOG"'
 ok "uninstall: the slice file and drop-ins are gone" '[ ! -e "$U/lanes.slice" ] && [ ! -e "$U/a-gate.service.d/20-lanes-slice.conf" ]'
+# xreview #389 r6 (Sen 00:48): a FOREIGN timer of that name (another file) is left alone; none installed is a note
+printf '[Timer]\nOnCalendar=daily\n' > "$T/foreign.timer"; echo "$T/foreign.timer" > "$T/timer-fp"; echo '{ broken' > "$T/config.json"; : > "$LOG"; run_ls uninstall; rc=$?; rm -f "$T/timer-fp"
+ok "uninstall: a dreamteam-lane-slice.timer loaded from ANOTHER file is not disabled or stopped; exit 1, said" '[ "$rc" -eq 1 ] && ! grep -q "disable.*dreamteam-lane-slice.timer\|stop dreamteam-lane-slice.timer" "$LOG" && grep -q "not this repo.s unit file: left alone" "$T/err"'
+: > "$LOG"; run_ls uninstall
+ok "uninstall: with no such timer loaded, nothing is disabled and it says so" '! grep -q "disable" "$LOG" && grep -q "dreamteam-lane-slice.timer is not installed here" "$T/out"'
 # Sen 2026-12-11 23:51 (PR 389 r4): uninstall never moves and never stops, whatever the scope holds (a child
 # cgroup, a sleep infinity, anything): exit 0, every process where it was
 own "$UA"; printf '%s loaded active running x\n' "$UA" > "$T/lane-units"; rm -rf "$LC"; mkdir -p "$LC/sub"; printf '100\n782\n' > "$LC/cgroup.procs"; echo 781 > "$LC/sub/cgroup.procs"
