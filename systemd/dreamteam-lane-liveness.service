@@ -3,6 +3,9 @@ Description=CHECK lane-liveness: every registered, unparked lane of this host ha
 
 [Service]
 Type=oneshot
+# A user unit runs with systemd's boot PATH, which has none of the user bin dirs (fleetwatch CHECK unit_path, Flow
+# row 3149cd70). System dirs FIRST, user dirs after: a file in ~/.local/bin can only add a name, never shadow one.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.npm-global/bin
 ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lane-registry.sh check
 Nice=10
 TimeoutStartSec=60

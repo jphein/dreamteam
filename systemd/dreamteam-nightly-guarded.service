@@ -9,7 +9,8 @@ Type=oneshot
 WorkingDirectory=%h/Projects/dreamteam
 Environment=CLAUDE_PLUGIN_ROOT=%h/Projects/dreamteam
 # The systemd user PATH has no ~/.cargo/bin (the teamclaude claude wrapper) or ~/.local/bin (gh, jq live in /usr/bin).
-Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# ~/.npm-global/bin is last (teamclaude lives there; fleetwatch CHECK unit_path, Flow row 3149cd70): it only adds names.
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin:%h/.npm-global/bin
 ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/overnight-guarded.sh
 # The guard itself is quick (one quota GET + a few REST reads). The sweep runs in its own
 # systemd-run scope (MemoryHigh/Max from config.json .scope, RuntimeMaxSec to 06:30), not here.
