@@ -58,11 +58,19 @@
 # cpuWeight 50 · ioWeight 25 · memoryHigh "" · memorySwapMax "" (the aggregate; empty = not set) ·
 # perLane {memoryHigh "", memorySwapMax ""} · units [].
 #
-# NOTHING HERE STOPS A SCOPE OR KILLS A PROCESS (Sen 2026-12-11 23:51, PR 389 r4): no reap, no stop, no signal, no
-# restart. A scope is made with --collect and a bounded anchor (sleep 30, long enough to receive the move), so it
-# lives exactly as long as the processes moved into it and is gone once they exit. The worst a wrong move can do is
-# a wrong LABEL (iostall routes that process's IO to the wrong lane), never a kill. Stopping or reaping, if ever
-# wanted, belongs with enabling lane-slice (Flow 178508db).
+# NOTHING HERE STOPS A SCOPE OR SIGNALS A PROCESS IT DID NOT START (Sen 2026-12-11 23:51, PR 389 r4): no reap, no
+# scope or slice stop, no kill, no restart. Two things are bounded on purpose and are not exceptions to that: the
+# SessionStart time box (`timeout` signals its own process group: this script, its busctl/systemctl calls and the
+# anchor it just started; tmux panes and lane processes are never in that group), and uninstall's `disable --now`
+# of this tool's own attach timer. A scope is made with --collect and a bounded anchor (sleep 30), so it lives as
+# long as the processes moved into it and is gone once they exit; an anchor that ends before any move leaves an
+# empty scope that is collected, and the move then fails (exit 1; attach --hook never fails a session start).
+# What a move can still get wrong, with every check above: a pid reused between the recheck and the one
+# AttachProcessesToUnit call, or a scope of that name started again between the InvocationID read and the call
+# (only this tool starts lane-* scopes), puts a process in the wrong scope. In app.slice (`name`) that is a wrong
+# iostall label; where lanes are enabled it is also that lane's weights and budget (MemoryHigh throttles, it does
+# not kill). Neither path stops a scope or signals a process. Stopping or reaping, if ever wanted, belongs with
+# enabling lane-slice (Flow 178508db).
 # Exit: 0 done (also: not enabled) · 1 something could not be done · 2 refused (config) · 22 bad argument.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -146,8 +154,8 @@ cand_cg() { local e=${1#*|}; printf '%s' "${e#*|}"; }
 # reused, or something placed it, even into another anonymous scope) is dropped, and the rest go in ONE call.
 # Starting a scope takes up to 2 s; this closes that window (xreview #389 r1 item 4, r2 items 1 and 4). The check
 # runs right before the one D-Bus call, which NARROWS the last window and does not close it: AttachProcessesToUnit
-# takes pids, not pidfds. Its worst case is a wrong label (a reused pid, or a process placed in that instant, put in
-# this lane's scope), never a kill: nothing here stops a scope (Sen 2026-12-11 23:51).
+# takes pids, not pidfds. Its worst case is a process in the wrong scope (see the header), never a stop or a
+# signal: nothing here stops a scope (Sen 2026-12-11 23:51).
 # Sets MOVED and CHANGED.
 move_checked() {
   local unit=$1 slice=$2 e go=(); shift 2; MOVED=0; CHANGED=0
@@ -156,6 +164,9 @@ move_checked() {
   for e in "$@"; do [ "$(cand "${e%%|*}")" = "$e" ] && go+=("${e%%|*}"); done
   CHANGED=$(( $# - ${#go[@]} )); MOVED=${#go[@]}
   [ "${#go[@]}" -gt 0 ] || return 0
+  # and the unit is still the start we recorded (xreview #389 r5 item 4: attach addresses a NAME, so a scope of that
+  # name started again since ensure_scope looked would receive the processes)
+  rec_is scope "$unit" || { MOVED=0; echo "lane-slice: $unit was replaced before the move (another start of that name): refused, nothing moved" >&2; return 1; }
   attach_pids "$unit" "${go[@]}"
 }
 # ensure_scope <unit.scope> <slice or "">: the scope, ours by record, is up (started now if it was not); else 1.

@@ -29,7 +29,10 @@ case "$*" in
   *"-p Description -p InvocationID"*) printf "Description=%s\nInvocationID=%s\n" "$(cat "'"$T"'/desc" 2>/dev/null)" "$(cat "'"$T"'/inv/$3" 2>/dev/null || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
     # swap: the unit is REPLACED right after this answer (another start of that name: another InvocationID)
     if [ -e "'"$T"'/swap" ]; then mkdir -p "'"$T"'/inv"; echo dddddddddddddddddddddddddddddddd > "'"$T"'/inv/$3"; fi ;;
-  *"-p InvocationID"*) cat "'"$T"'/inv/$3" 2>/dev/null || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  *"-p InvocationID"*) n=$(( $(cat "'"$T"'/invn.$3" 2>/dev/null || echo 0) + 1 )); echo "$n" > "'"$T"'/invn.$3"
+    # inv-swap-at N: from the Nth read of this unit on, it is ANOTHER start of that name
+    if [ -e "'"$T"'/inv-swap-at" ] && [ "$n" -ge "$(cat "'"$T"'/inv-swap-at")" ]; then echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+    else cat "'"$T"'/inv/$3" 2>/dev/null || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; fi ;;
   *"-p Description"*) cat "'"$T"'/desc" 2>/dev/null ;;
   *"-p ControlGroup"*) cat "'"$T"'/cgof/$3" 2>/dev/null || cat "'"$T"'/controlgroup" 2>/dev/null ;;
   *"show nosuch.service -p LoadState"*) echo not-found ;;
@@ -307,6 +310,9 @@ fresh; up "$UA"; own "$UA"; echo cccccccccccccccccccccccccccccccc > "$T/inv/$UA"
 ok "…the same when our record is of an EARLIER start of that name (another InvocationID)" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau $UA" "$LOG" && ! grep -q "set-property --runtime $UA" "$LOG"'
 fresh; up "$UA"; own "$UA"; mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/lanes.slice/$UA" > "$T/cgof/$UA"; run_ls attach; rc=$?
 ok "(control: with a record of this start it is used: moved into, budget set)" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $UA / 4 100 101 102 110$" "$LOG" && grep -qxF "systemctl --user set-property --runtime $UA MemoryHigh=5G" "$LOG"'
+# xreview #389 r5 item 4: attach addresses a NAME; a scope of that name started again after ensure_scope's check
+fresh; up "$UA"; own "$UA"; mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/lanes.slice/$UA" > "$T/cgof/$UA"; rm -f "$T"/invn.*; echo 2 > "$T/inv-swap-at"; run_ls attach; rc=$?; rm -f "$T/inv-swap-at" "$T"/invn.*
+ok "…but a scope of that name STARTED AGAIN after its check and before the move (another InvocationID at the read right before the call): nothing moved into it, exit 1, said" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau $UA" "$LOG" && grep -q "$UA was replaced before the move" "$T/err"'
 # a running, unowned unit of the lane's name whose processes are ALREADY in it (nothing to move): still no budget on it
 fresh; up "$UA"; for q in 100 101 102 110; do pcg $q "lanes.slice/$UA"; done; run_ls attach
 ok "a running $UA we did not create, holding the lane's processes already: no budget is set on it" '! grep -q "set-property --runtime $UA" "$LOG"'
@@ -395,7 +401,7 @@ IOS='^lane-([a-z0-9-]+)\.scope$'     # plan.realm.watch iostall (e529ed7): the l
 ok "plan's iostall pattern reads the lane off a plain unit, and never off a folded one" '[[ "$(UF lane money)" =~ $IOS ]] && [ "${BASH_REMATCH[1]}" = money ] && ! [[ "$(UF lane a.b)" =~ $IOS ]] && ! [[ "$(UF lane a_b)" =~ $IOS ]] && ! [[ "$(UF lane Money)" =~ $IOS ]]'
 ok "ONE definition and ONE creator: lane-slice.sh sources lib/lane-unit.sh; launch() names no unit and starts no lane scope, it calls lane-slice.sh name" '! grep -qE "^ *(unit_for|safe)\(\)" "$LS" "$ROOT/scripts/lib/lane-launch-lib.sh" && grep -q "lib/lane-unit.sh" "$LS" && ! grep -qE "unit_for|--unit=lane-\\\$|--unit=\\\$\{u" "$ROOT/scripts/lib/lane-launch-lib.sh" && grep -q "\"\$LANE_SLICE_SH\" name \"\$1\"" "$ROOT/scripts/lib/lane-launch-lib.sh"'
 ok "launch() finds lane-slice.sh beside its lib dir, and that file is there" '[ -f "$ROOT/scripts/lib/../lane-slice.sh" ] && grep -qF "\${BASH_SOURCE[0]%/*}/../lane-slice.sh" "$ROOT/scripts/lib/lane-launch-lib.sh"'
-ok "NOTHING stops a scope or kills a process: no stop, kill, signal or reset-failed in lane-slice.sh (Sen 2026-12-11 23:51)" '! grep -vE "^[[:space:]]*#" "$LS" | grep -v "timeout --kill-after" | grep -qE "(uc|systemctl[^|]*) +stop|[^-]\bkill\b|pkill|--signal|kill-mode|reset-failed"'
+ok "NOTHING stops a scope or signals a process it did not start: no stop, kill, signal or reset-failed in lane-slice.sh; its only timeout is the SessionStart time box (Sen 2026-12-11 23:51)" '! grep -vE "^[[:space:]]*#" "$LS" | grep -v "timeout --kill-after" | grep -qE "(uc|systemctl[^|]*) +stop|[^-]\bkill\b|pkill|--signal|kill-mode|reset-failed"'
 ok "…a scope is made with --collect and a bounded anchor (sleep 30), never sleep infinity" 'grep -q -- "--scope --collect --unit=" "$LS" && grep -q "Delegate=yes --description=\"\$tok\" sleep 30 " "$LS" && ! grep -vE "^[[:space:]]*#" "$LS" | grep -q "sleep infinity"'
 
 echo "── lane-slice.sh name: the scope's NAME only, where lanes are not enabled (Flow cfcc5233) ─────"
