@@ -46,18 +46,23 @@
 #                             lists (a linked window) is never moved. So a reader of /proc/<pid>/cgroup (plan.realm.watch's
 #                             iostall) can tell which lane a process is. Where lanes are enabled, attach does this.
 #                             With <session>: that session only (launch() names the lane it just started this way).
-#   lane-slice.sh uninstall   THE ROLLBACK, of what this tool did and nothing else: move the processes of each
-#                             lane scope IT CREATED out of the slice (into an out-* scope) and stop that scope;
-#                             reset the weights on each fleet scope IT WEIGHTED; remove the unit and drop-ins
-#                             it wrote; disable the attach timer. A lane-*.scope or dreamteam-*.scope it has
-#                             no record of is left exactly as it is. Works without a readable config.
+#   lane-slice.sh uninstall   THE ROLLBACK, of what this tool did and nothing else: reset the weights on each fleet
+#                             scope IT WEIGHTED; remove the unit and drop-ins it wrote; disable the attach timer;
+#                             forget its lane-scope records. Every process stays where it is: a lane scope it made
+#                             ends by itself when its last process exits (--collect). A lane-*.scope or
+#                             dreamteam-*.scope it has no record of is left exactly as it is. Works without a
+#                             readable config.
 #
 # CONFIG (config.json `.lanes`, per-host overlay config.<host>.json; this repo is public, so session names live
 # in the overlay): enabled (false) · exclude (REQUIRED when enabled, may be []) · lead ([]) ·
 # cpuWeight 50 · ioWeight 25 · memoryHigh "" · memorySwapMax "" (the aggregate; empty = not set) ·
 # perLane {memoryHigh "", memorySwapMax ""} · units [].
 #
-# Nothing here signals or restarts a session.
+# NOTHING HERE STOPS A SCOPE OR KILLS A PROCESS (Sen 2026-12-11 23:51, PR 389 r4): no reap, no stop, no signal, no
+# restart. A scope is made with --collect and a bounded anchor (sleep 30, long enough to receive the move), so it
+# lives exactly as long as the processes moved into it and is gone once they exit. The worst a wrong move can do is
+# a wrong LABEL (iostall routes that process's IO to the wrong lane), never a kill. Stopping or reaping, if ever
+# wanted, belongs with enabling lane-slice (Flow 178508db).
 # Exit: 0 done (also: not enabled) · 1 something could not be done · 2 refused (config) · 22 bad argument.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -124,22 +129,8 @@ inv() { local i; i=$(uc show "$1" -p InvocationID --value 2>/dev/null) && [[ "$i
 rec_put() { state_ok && [[ "$3" =~ ^[0-9a-f]{32}$ ]] && printf '%s\n' "$3" > "$STATE/$1.$2.tmp.$$" && mv -f "$STATE/$1.$2.tmp.$$" "$STATE/$1.$2"; }   # rec_put <kind> <unit> <invocation id>
 rec_write() { local i; i=$(inv "$2") && rec_put "$1" "$2" "$i"; }
 rec_is() { local f="$STATE/$1.$2" i; state_ok && [ -f "$f" ] && [ ! -L "$f" ] && i=$(inv "$2") && [ "$(head -n 1 "$f" 2>/dev/null)" = "$i" ]; }
-rec_drop() { rm -f -- "$STATE/$1.$2"; [ "$1" = scope ] && rm -f -- "$STATE/anchor.$2"; return 0; }
+rec_drop() { rm -f -- "$STATE/$1.$2"; }
 in_mine() { local c; c=$(uc show "$1" -p ControlGroup --value 2>/dev/null); case "$c" in "$MINE"?*) return 0 ;; esac; return 1; }
-# move <unit.scope> <slice or ""> <pid>...: make the scope if it is not there (delegated: the manager refuses to
-# move processes into a scope that is not), then move the processes with AttachProcessesToUnit.
-# A unit of that name that is ALREADY RUNNING is used only when it is ours by record; otherwise it is refused,
-# never reused. A new one is started with a random token in its Description, and is recorded only when the unit
-# that came up carries that token: a unit of the same name started by someone else in the same moment does not.
-# (uninstall's evacuation uses move() with pids read just before: it empties a scope it then stops, so a candidate
-# dropped there would be killed by the stop. attach and name use move_checked below.)
-move() {
-  local unit=$1 slice=$2; shift 2
-  [ "$#" -gt 0 ] || return 0
-  ensure_scope "$unit" "$slice" && attach_pids "$unit" "$@"
-}
-# cand <pid>: "<pid>|<start time>|<cgroup>" of a process as found NOW; 1 when it is gone or its start time cannot be
-# read as a number (xreview #389 r2 item 1: two failed reads must never compare equal).
 # anon <cgroup>: that cgroup is tmux's own anonymous per-pane scope inside THIS user's manager
 anon() { local rest=${1#"$MINE"}; [ "$rest" != "$1" ] && [[ "$rest" =~ ^app\.slice/tmux-spawn-[0-9a-f-]{1,64}\.scope$ ]]; }
 # started <pid>: its start time (/proc/<pid>/stat field 22, read after the LAST ") " so a comm holding one is safe)
@@ -148,11 +139,15 @@ cand() { local s c; s=$(started "$1"); [[ "$s" =~ ^[0-9]+$ ]] || return 1; c=$(c
 # cand_cg <cand>: its cgroup. ELIGIBILITY IS DECIDED ON THIS, the same snapshot move_checked compares against
 # (xreview #389 r3 item 1): a separate earlier read could pass a process that cand() then records somewhere else.
 cand_cg() { local e=${1#*|}; printf '%s' "${e#*|}"; }
-# move_checked <unit.scope> <slice or ""> <cand>...: the scope is made (or found ours) first; THEN every candidate
+# move_checked <unit.scope> <slice or ""> <cand>...: the scope is made (or found ours) first: a unit of that name
+# that is ALREADY RUNNING is used only when it is ours by record (otherwise refused, never reused); a new one is
+# started with a random token in its Description and recorded only when the unit that came up carries it. THEN every candidate
 # whose start time and cgroup are not still EXACTLY what they were when it was found (it exited and the pid was
 # reused, or something placed it, even into another anonymous scope) is dropped, and the rest go in ONE call.
-# Starting a scope takes up to 2 s; this closes that window (xreview #389 r1 item 4, r2 items 1 and 4). The last
-# microseconds between the check and the call are not closable without pidfds, which AttachProcessesToUnit lacks.
+# Starting a scope takes up to 2 s; this closes that window (xreview #389 r1 item 4, r2 items 1 and 4). The check
+# runs right before the one D-Bus call, which NARROWS the last window and does not close it: AttachProcessesToUnit
+# takes pids, not pidfds. Its worst case is a wrong label (a reused pid, or a process placed in that instant, put in
+# this lane's scope), never a kill: nothing here stops a scope (Sen 2026-12-11 23:51).
 # Sets MOVED and CHANGED.
 move_checked() {
   local unit=$1 slice=$2 e go=(); shift 2; MOVED=0; CHANGED=0
@@ -168,7 +163,7 @@ move_checked() {
 # app.slice is never reused by an enabled attach as if it were in lanes.slice. Moving a running lane's scope
 # between slices is the enabling step's (Flow 178508db), not done here: refused, said, nothing moved.
 ensure_scope() {
-  local unit=$1 slice=$2 tok both d id c apid a
+  local unit=$1 slice=$2 tok both d id c
   [[ "$unit" =~ $OURSCOPE ]] || { echo "lane-slice: '$unit' is not a unit name this tool makes: refused" >&2; return 1; }
   if uc is-active --quiet "$unit" 2>/dev/null; then
     rec_is scope "$unit" || { echo "lane-slice: $unit is running and was NOT created by this tool (no record of this start of it): refused, never reused" >&2; return 1; }
@@ -176,8 +171,10 @@ ensure_scope() {
     [ "$c" = "$MINE${slice:-app.slice}/$unit" ] || { echo "lane-slice: $unit is ours but sits at '${c:-unknown}', not in ${slice:-app.slice}: refused, nothing moved (moving a running lane between slices is the enabling step's)" >&2; return 1; }
   else
     tok="dreamteam lane-slice $(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-    systemd-run --user --quiet --scope --unit="${unit%.scope}" ${slice:+--slice="$slice"} -p Delegate=yes --description="$tok" sleep infinity > /dev/null 2>&1 &
-    apid=$!; disown 2>/dev/null || true
+    # --collect and a bounded anchor: the scope ends by itself when the last process in it exits (nothing here ever
+    # stops it); one that received no process is gone in 30 s.
+    systemd-run --user --quiet --scope --collect --unit="${unit%.scope}" ${slice:+--slice="$slice"} -p Delegate=yes --description="$tok" sleep 30 > /dev/null 2>&1 &
+    disown 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do uc is-active --quiet "$unit" 2>/dev/null && break; sleep 0.2; done
     # ONE call for both properties (lead ruling on #288): the token and the id that gets recorded are of the same
     # unit at the same moment. Read apart, a unit replaced between the two reads would be recorded as ours.
@@ -187,12 +184,6 @@ ensure_scope() {
     rec_put scope "$unit" "$id" || { echo "lane-slice: could not record $unit as ours; nothing moved into it" >&2; return 1; }
     # and the unit about to be acted on is still that start
     rec_is scope "$unit" || { echo "lane-slice: $unit was replaced after this run started it (another start of that name now): refused, nothing moved into it" >&2; return 1; }
-    # the ANCHOR's identity, recorded beside the scope's (xreview #389 r3 items 2-4): pid, start time and cgroup,
-    # and only when that cgroup IS this unit's. reap and uninstall stop a scope only when its one remaining task is
-    # this process; a scope with no anchor record is never stopped by this tool (uninstall empties it instead).
-    a=$(cand "$apid") && [ "$(cand_cg "$a")" = "$(uc show "$unit" -p ControlGroup --value 2>/dev/null)" ] \
-      && printf '%s\n' "$a" > "$STATE/anchor.$unit.tmp.$$" && mv -f "$STATE/anchor.$unit.tmp.$$" "$STATE/anchor.$unit" \
-      || rm -f -- "$STATE/anchor.$unit"
   fi
 }
 # attach_pids <unit.scope> <pid>...: ONE AttachProcessesToUnit call
@@ -202,41 +193,18 @@ attach_pids() {
     AttachProcessesToUnit "ssau" "$unit" "/" "$#" "$@" > /dev/null 2>&1
 }
 lane_units() { uc list-units 'lane-*.scope' --no-legend --plain 2>/dev/null | awk '{print $1}'; }
-# unit_pids <unit>: every process in the unit's cgroup AND its child cgroups (a delegated scope can have them)
-unit_pids() { local c; c=$(uc show "$1" -p ControlGroup --value 2>/dev/null); [ -n "$c" ] && [ -d "$CGROOT$c" ] && find "$CGROOT$c" -name cgroup.procs -type f -exec cat {} + 2>/dev/null; }
-# anchor_ok <unit>: our record of this start, and the recorded anchor is that same process (pid, start time) still
-# in the unit's own cgroup
-anchor_ok() { local f="$STATE/anchor.$1" a; rec_is scope "$1" && [ -f "$f" ] && [ ! -L "$f" ] && a=$(head -n 1 "$f" 2>/dev/null) && [ -n "$a" ] \
-  && [ "$(cand "${a%%|*}")" = "$a" ] && [ "$(cand_cg "$a")" = "$(uc show "$1" -p ControlGroup --value 2>/dev/null)" ]; }
-anchor_pid() { local a; a=$(head -n 1 "$STATE/anchor.$1" 2>/dev/null) && printf '%s' "${a%%|*}"; }
-# only_anchor <unit>: the unit holds exactly one task, in its whole subtree, and it is the verified anchor
-only_anchor() { local l; anchor_ok "$1" || return 1; [ "$(uc show "$1" -p TasksCurrent --value 2>/dev/null)" = 1 ] || return 1
-  mapfile -t l < <(unit_pids "$1"); [ "${#l[@]}" -eq 1 ] && [ "${l[0]}" = "$(anchor_pid "$1")" ]; }
 
 # ── uninstall: the rollback. Before the config is read, so a broken config cannot keep the slice in place. ────
 if [ "$MODE" = uninstall ]; then
   rc=0
   uc disable --now dreamteam-lane-slice.timer > /dev/null 2>&1 && echo "disabled dreamteam-lane-slice.timer" || echo "note: dreamteam-lane-slice.timer was not enabled here"
-  if command -v busctl >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1; then
-    while read -r u; do
-      [ -n "$u" ] || continue
-      [[ "$u" =~ $LANERE ]] || { echo "note: '$u' is not a lane unit name: left alone"; continue; }
-      rec_is scope "$u" || { echo "note: $u was not created by this tool (no record of this start of it): left alone, nothing moved, not stopped"; continue; }
-      s=${u#lane-}; s=${s%.scope}
-      # Every process of its subtree goes out but the VERIFIED anchor (xreview #389 r3 items 2-3: never by command
-      # line; child cgroups included). With no verified anchor, the anchor goes out too and the empty scope ends.
-      ap=""; anchor_ok "$u" && ap=$(anchor_pid "$u")
-      mapfile -t pids < <(unit_pids "$u" | grep -vxF -- "${ap:-none}")
-      if [ "${#pids[@]}" -gt 0 ]; then
-        if move "out-$s.scope" "" "${pids[@]}"; then echo "moved ${#pids[@]} process(es) of $u out of the slice (out-$s.scope)"; else echo "lane-slice: could not move $u's processes out" >&2; rc=1; continue; fi
-      fi
-      # stopped ONLY when what is left is the anchor alone, or nothing: a process that forked meanwhile, or one
-      # that would not move, is never killed by the stop
-      if only_anchor "$u"; then uc stop "$u" 2>/dev/null && echo "stopped $u" && rec_drop scope "$u"
-      elif ! uc is-active --quiet "$u" 2>/dev/null || [ -z "$(unit_pids "$u")" ]; then echo "$u is empty: it ends by itself"; rec_drop scope "$u"
-      else echo "lane-slice: $u still holds processes other than its anchor: NOT stopped (nothing is killed); run uninstall again" >&2; rc=1; fi
-    done < <(lane_units)
-  fi
+  # lane scopes: nothing moved, nothing stopped (Sen 2026-12-11 23:51); only our records of them are forgotten
+  while read -r u; do
+    [ -n "$u" ] || continue
+    [[ "$u" =~ $LANERE ]] || { echo "note: '$u' is not a lane unit name: left alone"; continue; }
+    rec_is scope "$u" || { echo "note: $u was not created by this tool (no record of this start of it): left alone"; continue; }
+    rec_drop scope "$u"; echo "$u: left as it is (its processes stay where they are; it ends by itself when empty); record dropped"
+  done < <(lane_units)
   # the fleet scopes: ONLY those this tool weighted, each by its record. Nothing is listed from the manager: a
   # dreamteam-*.scope we never weighted (the lead's own fleet, somebody else's) is not looked at, let alone set.
   if state_ok; then
@@ -364,19 +332,6 @@ if [ "$MODE" = status ]; then
   exit 0
 fi
 
-# reap: a lane scope whose session is gone and that holds only its anchor is stopped (LIVE: the units of the
-# sessions seen in this run). A lane-*.scope this tool did not create is not ours to stop.
-reap() {
-  local u
-  while read -r u; do
-    [ -n "$u" ] || continue
-    [ -n "${LIVE[$u]:-}" ] && continue
-    [[ "$u" =~ $LANERE ]] && rec_is scope "$u" || continue
-    only_anchor "$u" || continue                 # its one task is the recorded anchor (xreview #389 r3 item 4)
-    uc stop "$u" 2>/dev/null && echo "stopped $u (its session is gone)" && rec_drop scope "$u"
-  done < <(lane_units)
-}
-
 # ── name (Flow cfcc5233): the scope's NAME only, where lanes are not enabled ─────────────────────────────────
 # Moved: a process of a lane session that sits in tmux's own anonymous per-pane scope, app.slice/tmux-spawn-*.scope,
 # inside THIS user's manager. Anything else (the lead's lead-*.scope, a fleet's dreamteam-*.scope, the lane's own
@@ -391,9 +346,9 @@ reap() {
 if [ "$MODE" = name ]; then
   command -v busctl >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1 || { echo "lane-slice: busctl and systemd-run are needed" >&2; exit 1; }
   rc=0
-  declare -A LIVE=() PROT=() SP=() LEAD=()
+  declare -A PROT=() SP=() LEAD=()
   for s in "${SESSIONS[@]}"; do
-    SP[$s]=$(session_pids "$s"); LIVE[$(unit_for lane "$s")]=1; keep=0
+    SP[$s]=$(session_pids "$s"); keep=0
     excluded "$s" && keep=1
     while read -r p; do
       [ -n "$p" ] || continue
@@ -420,14 +375,13 @@ if [ "$MODE" = name ]; then
       [ "$MOVED" -gt 0 ] && echo "session $s: $MOVED process(es) → $unit"
     else echo "lane-slice: could not name session $s ($unit)" >&2; rc=1; fi
   done
-  reap
   exit "$rc"
 fi
 
 # ── attach ───────────────────────────────────────────────────────────────────────────────────────────────
 command -v busctl >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1 || { echo "lane-slice: busctl and systemd-run are needed" >&2; exit 1; }
 rc=0
-declare -A LIVE=() FLEET=() LEADFLEET=()
+declare -A FLEET=() LEADFLEET=()
 # fleet_unit <cgroup path> → the dreamteam-*.scope name in it, ONLY when the path is inside this user's own
 # manager; nothing otherwise. The NAME comes from a cgroup path, so it is validated against the fleet-scope shape
 # at the one place it is handed to systemctl (the weights loop below), never trusted before.
@@ -463,7 +417,7 @@ for s in "${SESSIONS[@]}"; do
     fi
     continue
   fi
-  unit=$(unit_for lane "$s"); LIVE[$unit]=1
+  unit=$(unit_for lane "$s")
   pend=(); held=0
   while read -r p; do
     [ -n "$p" ] || continue
@@ -516,5 +470,4 @@ for u in "${!FLEET[@]}"; do
     rc=1
   fi
 done
-reap
 exit "$rc"

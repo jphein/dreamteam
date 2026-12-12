@@ -133,7 +133,7 @@ ok "uninstall removes the slice and the drop-in it wrote" '[ "$rc" -eq 0 ] && [ 
 cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; : > "$LOG"; rm -f "$T/scope-up"; run_ls attach; rc=$?
 ok "attach: exit 0" '[ "$rc" -eq 0 ]'
 ok "attach: alpha's panes AND their descendants go in one call (4 pids: 100 101 102 110)" 'grep -q "AttachProcessesToUnit ssau $UA / 4 100 101 102 110$" "$LOG"'
-ok "attach: the scope is created inside lanes.slice, delegated" 'grep -q "systemd-run --user --quiet --scope --unit=${UA%.scope} --slice=lanes.slice -p Delegate=yes" "$LOG"'
+ok "attach: the scope is created inside lanes.slice, delegated" 'grep -q "systemd-run --user --quiet --scope --collect --unit=${UA%.scope} --slice=lanes.slice -p Delegate=yes" "$LOG"'
 ok "attach: the excluded session (the lead) is never moved" '! grep -q "lane-lead\|[ /]900\b\|[ /]901\b" "$LOG"'
 ok "attach: a process already in the slice is not moved again" '! grep -q "lane-beta" "$LOG"'
 ok "attach: a process in a dreamteam-*.scope stays there" '! grep "AttachProcessesToUnit" "$LOG" | grep -q " 301"'
@@ -141,7 +141,7 @@ ok "attach: an unrelated process of the user is never moved" '! grep "AttachProc
 touch "$T/busctl-fails"; run_ls attach; rc=$?; rm -f "$T/busctl-fails"
 ok "attach: a move the manager refuses is exit 1 and says which session" '[ "$rc" -eq 1 ] && grep -q "could not move session alpha" "$T/err"'
 printf '%s loaded active running x\n' "$UA" "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; own "$UO"; anch "$UO" 778 "/$UM/lanes.slice/$UO"; : > "$LOG"; run_ls attach
-ok "attach: a lane scope whose session is gone and that holds only its anchor is stopped, by name" 'grep -qxF "systemctl --user stop $UO" "$LOG" && ! grep -q "stop $UA" "$LOG"'
+ok "attach: a lane scope of ours whose session is gone is NOT stopped (nothing here stops a scope; --collect ends it when empty)" '! grep -q "stop $UO" "$LOG" && ! grep -q "stop $UA" "$LOG"'
 echo 3 > "$T/tasks"; : > "$LOG"; own "$UO"; run_ls attach      # ours again (the run above stopped it and dropped its record)
 ok "attach: …but not while it still holds processes" '! grep -q "systemctl --user stop" "$LOG"'
 rm -f "$T/lane-units"
@@ -162,7 +162,7 @@ pcg 900 "lanes.slice/$UL"; pcg 901 "lanes.slice/$UL"
 cfg '{"lanes":{"enabled":true,"exclude":[],"lead":["lead"]}}'; : > "$LOG"; rm -f "$T/scope-up"; run_ls status
 ok "status: a lead session found inside the slice is said so" 'grep -qx "session lead: NOT a lane, but 2 of 2 processes are in lanes.slice (the next attach moves them out)" "$T/out"'
 run_ls attach; rc=$?
-ok "attach: a .lanes.lead session's processes inside the slice are moved OUT, into a scope outside it" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $OL / 2 900 901$" "$LOG" && grep -q "systemd-run --user --quiet --scope --unit=${OL%.scope} -p Delegate=yes" "$LOG" && ! grep -q -- "--unit=${OL%.scope} --slice" "$LOG"'
+ok "attach: a .lanes.lead session's processes inside the slice are moved OUT, into a scope outside it" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $OL / 2 900 901$" "$LOG" && grep -q "systemd-run --user --quiet --scope --collect --unit=${OL%.scope} -p Delegate=yes" "$LOG" && ! grep -q -- "--unit=${OL%.scope} --slice" "$LOG"'
 ok "…and it is never placed in a lane scope" '! grep -q "$UL / " "$LOG"'
 cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; : > "$LOG"; run_ls attach
 ok "the same for a session named only in .lanes.exclude" 'grep -q "AttachProcessesToUnit ssau $OL / 2 900 901$" "$LOG"'
@@ -245,24 +245,16 @@ mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/app.slic
 echo '{ this is not json' > "$T/config.json"; : > "$LOG"; rm -f "$T/scope-up"; run_ls uninstall; rc=$?
 ok "uninstall with an unreadable config still runs (exit 0)" '[ "$rc" -eq 0 ]'
 ok "uninstall: the attach timer is disabled" 'grep -qxF "systemctl --user disable --now dreamteam-lane-slice.timer" "$LOG"'
-ok "uninstall: each lane's processes are moved out of the slice (the anchor is not)" 'grep -q "AttachProcessesToUnit ssau $OA / 2 100 101$" "$LOG" && ! grep "AttachProcessesToUnit" "$LOG" | grep -q " 777"'
-ok "uninstall: the lane scope is stopped, by name" 'grep -qxF "systemctl --user stop $UA" "$LOG"'
+ok "uninstall: no process is moved, no scope is started (every process stays where it is)" '! grep -q "AttachProcessesToUnit" "$LOG" && ! grep -q "systemd-run" "$LOG"'
+ok "uninstall: the lane scope is NOT stopped; our record of it is dropped, and said" '! grep -q "stop $UA" "$LOG" && grep -q "$UA: left as it is" "$T/out" && [ ! -e "$ST/scope.$UA" ]'
 ok "uninstall: the weights THIS TOOL set on a fleet scope are reset (it holds the record of that start of it)" 'grep -qxF "systemctl --user set-property --runtime dreamteam-proj.scope CPUWeight= IOWeight=" "$LOG" && [ ! -e "$ST/weight.dreamteam-proj.scope" ]'
 ok "uninstall: a lead-only fleet scope and an unrelated one, both running, are NOT touched: nothing is listed from the manager, nothing set on them" '! grep -q "dreamteam-leadonly\|dreamteam-other" "$LOG" && ! grep -q "list-units dreamteam-" "$LOG"'
 ok "uninstall: the slice file and drop-ins are gone" '[ ! -e "$U/lanes.slice" ] && [ ! -e "$U/a-gate.service.d/20-lanes-slice.conf" ]'
-# xreview #389 r3 items 2-3: the anchor by IDENTITY (a user's own `sleep infinity` goes out like any process), the
-# whole subtree (a child cgroup's process goes out), and no stop while anything but the anchor is left
-uset() { own "$UA"; echo 1 > "$T/tasks"; printf '%s loaded active running x\n' "$UA" > "$T/lane-units"; rm -rf "$LC"; mkdir -p "$LC/sub"
-  printf '100\n782\n' > "$LC/cgroup.procs"; echo 781 > "$LC/sub/cgroup.procs"; anch "$UA" 777 "/$UM/lanes.slice/$UA"
-  for q in 781 782; do mkdir -p "$P/$q"; pst $q; echo "0::/$UM/lanes.slice/$UA" > "$P/$q/cgroup"; done
-  echo sleep > "$P/782/comm"; printf 'sleep\0infinity\0' > "$P/782/cmdline"; echo '{ broken' > "$T/config.json"; : > "$LOG"; }
-uset; run_ls uninstall; rc=$?
-ok "uninstall: a user's own sleep infinity (not the recorded anchor) and a child cgroup's process are moved out too; then stopped" '[ "$rc" -eq 0 ] && grep "AttachProcessesToUnit ssau $OA" "$LOG" | grep -q " 782" && grep "AttachProcessesToUnit ssau $OA" "$LOG" | grep -q " 781" && ! grep "AttachProcessesToUnit" "$LOG" | grep -q " 777" && grep -qxF "systemctl --user stop $UA" "$LOG"'
-uset; echo 790 > "$T/fork-after"; echo "$LC/cgroup.procs" > "$T/fork-into"; run_ls uninstall; rc=$?; rm -f "$T/fork-after" "$T/fork-into"
-ok "uninstall: a process that forked into the lane scope during the move: NOT stopped (nothing killed), exit 1, said" '[ "$rc" -eq 1 ] && ! grep -q "stop $UA" "$LOG" && grep -q "$UA still holds processes other than its anchor" "$T/err" && [ -e "$ST/scope.$UA" ]'
-rm -rf "$LC/sub"; printf "100\n101\n" > "$LC/cgroup.procs"; rm -f "$T/tasks"
-touch "$T/busctl-fails"; own "$UA"; cfg '{"lanes":{"enabled":true,"exclude":[]}}'; run_ls install; echo '{ broken' > "$T/config.json"; : > "$LOG"; run_ls uninstall; rc=$?; rm -f "$T/busctl-fails"
-ok "uninstall: a lane that cannot be moved out is NOT stopped (its processes would be ended), exit 1" '[ "$rc" -eq 1 ] && ! grep -q "stop $UA" "$LOG"'
+# Sen 2026-12-11 23:51 (PR 389 r4): uninstall never moves and never stops, whatever the scope holds (a child
+# cgroup, a sleep infinity, anything): exit 0, every process where it was
+own "$UA"; printf '%s loaded active running x\n' "$UA" > "$T/lane-units"; rm -rf "$LC"; mkdir -p "$LC/sub"; printf '100\n782\n' > "$LC/cgroup.procs"; echo 781 > "$LC/sub/cgroup.procs"
+echo '{ broken' > "$T/config.json"; : > "$LOG"; run_ls uninstall; rc=$?
+ok "uninstall with a child cgroup and a sleep infinity inside: exit 0, nothing moved, nothing stopped" '[ "$rc" -eq 0 ] && ! grep -qE "AttachProcessesToUnit|systemd-run|stop $UA" "$LOG" && [ "$(cat "$LC/cgroup.procs" "$LC/sub/cgroup.procs" | tr "\n" " ")" = "100 782 781 " ]'
 rm -f "$T/lane-units" "$T/fleet-units" "$T/controlgroup"; rm -rf "$T/cg/$UM/lanes.slice"
 
 echo "── ownership is a record, never a name (xreview #288 r2; lead 17:02 Tue) ─────────────────"
@@ -321,7 +313,7 @@ ok "a running $UA we did not create, holding the lane's processes already: no bu
 fresh; touch "$T/desc-foreign"; run_ls attach; rc=$?
 ok "a unit of that name that came up WITHOUT this run's token (started by someone else in the same moment): refused, not recorded, nothing moved in" '[ "$rc" -eq 1 ] && [ ! -e "$ST/scope.$UA" ] && ! grep -q "AttachProcessesToUnit ssau $UA" "$LOG" && grep -q "did not come up as the scope this run started" "$T/err"'
 fresh; run_ls attach
-ok "the scope this tool starts carries a random token in its Description" 'grep -Eq "systemd-run --user --quiet --scope --unit=${UA%.scope} --slice=lanes.slice -p Delegate=yes --description=dreamteam lane-slice [0-9a-f]{16} sleep infinity" "$LOG"'
+ok "the scope this tool starts carries a random token in its Description" 'grep -Eq "systemd-run --user --quiet --scope --collect --unit=${UA%.scope} --slice=lanes.slice -p Delegate=yes --description=dreamteam lane-slice [0-9a-f]{16} sleep 30" "$LOG"'
 # a foreign lane-*.scope and the rollback, and the orphan sweep
 fresh; up "$UA" lane-foreign-12345678.scope "$UO"; own "$UA"; printf '%s loaded active running x\n' "$UA" "lane-foreign-12345678.scope" "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"
 LCF="$T/cg/$UM/lanes.slice/x"; mkdir -p "$LCF"; printf '100\n101\n' > "$LCF/cgroup.procs"; echo "/$UM/lanes.slice/x" > "$T/controlgroup"; for q in 100 101; do echo claude > "$P/$q/comm"; printf 'claude\0' > "$P/$q/cmdline"; done
@@ -329,7 +321,7 @@ LCF="$T/cg/$UM/lanes.slice/x"; mkdir -p "$LCF"; printf '100\n101\n' > "$LCF/cgro
 ok "attach's orphan sweep: a lane-*.scope this tool did not create is never stopped, though its session is gone and it holds one task" '! grep -q "stop lane-foreign-12345678.scope" "$LOG" && ! grep -q "stop $UO" "$LOG"'
 : > "$LOG"; run_ls uninstall
 ok "rollback: a FOREIGN lane-*.scope is left alone: nothing moved out of it, not stopped, and said" '! grep -q "lane-foreign-12345678\|out-foreign" "$LOG" && ! grep -q "stop $UO" "$LOG" && grep -q "lane-foreign-12345678.scope was not created by this tool" "$T/out"'
-ok "…while the lane scope that IS ours is emptied in the same run (no anchor on record: all of it goes out, the empty scope ends by itself, nothing is stopped)" 'grep -q "AttachProcessesToUnit ssau $OA / 2 100 101$" "$LOG" && ! grep -qxF "systemctl --user stop $UA" "$LOG" && grep -q "$UA is empty: it ends by itself" "$T/out" && [ ! -e "$ST/scope.$UA" ]'
+ok "…while the lane scope that IS ours is left as it is in the same run (nothing moved out, not stopped, its record dropped)" '! grep -q "AttachProcessesToUnit ssau $OA" "$LOG" && ! grep -qxF "systemctl --user stop $UA" "$LOG" && grep -q "$UA: left as it is" "$T/out" && [ ! -e "$ST/scope.$UA" ]'
 rm -rf "$T/cg/$UM/lanes.slice"
 # two session names that safe() folds to the same text get two units
 fresh; printf 'a.b\na_b\n' > "$T/sessions"; pcg 400 "app.slice/tmux-spawn-x.scope"; pcg 410 "app.slice/tmux-spawn-x.scope"; run_ls attach
@@ -403,6 +395,8 @@ IOS='^lane-([a-z0-9-]+)\.scope$'     # plan.realm.watch iostall (e529ed7): the l
 ok "plan's iostall pattern reads the lane off a plain unit, and never off a folded one" '[[ "$(UF lane money)" =~ $IOS ]] && [ "${BASH_REMATCH[1]}" = money ] && ! [[ "$(UF lane a.b)" =~ $IOS ]] && ! [[ "$(UF lane a_b)" =~ $IOS ]] && ! [[ "$(UF lane Money)" =~ $IOS ]]'
 ok "ONE definition and ONE creator: lane-slice.sh sources lib/lane-unit.sh; launch() names no unit and starts no lane scope, it calls lane-slice.sh name" '! grep -qE "^ *(unit_for|safe)\(\)" "$LS" "$ROOT/scripts/lib/lane-launch-lib.sh" && grep -q "lib/lane-unit.sh" "$LS" && ! grep -qE "unit_for|--unit=lane-\\\$|--unit=\\\$\{u" "$ROOT/scripts/lib/lane-launch-lib.sh" && grep -q "\"\$LANE_SLICE_SH\" name \"\$1\"" "$ROOT/scripts/lib/lane-launch-lib.sh"'
 ok "launch() finds lane-slice.sh beside its lib dir, and that file is there" '[ -f "$ROOT/scripts/lib/../lane-slice.sh" ] && grep -qF "\${BASH_SOURCE[0]%/*}/../lane-slice.sh" "$ROOT/scripts/lib/lane-launch-lib.sh"'
+ok "NOTHING stops a scope or kills a process: no stop, kill, signal or reset-failed in lane-slice.sh (Sen 2026-12-11 23:51)" '! grep -vE "^[[:space:]]*#" "$LS" | grep -v "timeout --kill-after" | grep -qE "(uc|systemctl[^|]*) +stop|[^-]\bkill\b|pkill|--signal|kill-mode|reset-failed"'
+ok "…a scope is made with --collect and a bounded anchor (sleep 30), never sleep infinity" 'grep -q -- "--scope --collect --unit=" "$LS" && grep -q "Delegate=yes --description=\"\$tok\" sleep 30 " "$LS" && ! grep -vE "^[[:space:]]*#" "$LS" | grep -q "sleep infinity"'
 
 echo "── lane-slice.sh name: the scope's NAME only, where lanes are not enabled (Flow cfcc5233) ─────"
 TS="app.slice/tmux-spawn-4e870de0-7a17-4cbe-a7f1-d1e6bf15d86b.scope"
@@ -420,7 +414,7 @@ ok "name where lanes ARE enabled: does nothing (attach does it), exit 0" '[ "$rc
 name_fixture; cfg '{"lanes":{"enabled":false}}'; run_ls name; rc=$?
 ok "name: exit 0" '[ "$rc" -eq 0 ]'
 ok "name: alpha's processes in tmux's anonymous scope go to lane-alpha.scope in ONE call (100 101 110)" 'grep -q "AttachProcessesToUnit ssau lane-alpha.scope / 3 100 101 110$" "$LOG"'
-ok "name: the scope is made in app.slice (NO --slice), delegated" 'grep -q "systemd-run --user --quiet --scope --unit=lane-alpha -p Delegate=yes" "$LOG" && ! grep -q -- "--slice" "$LOG"'
+ok "name: the scope is made in app.slice (NO --slice), delegated" 'grep -q "systemd-run --user --quiet --scope --collect --unit=lane-alpha -p Delegate=yes" "$LOG" && ! grep -q -- "--slice" "$LOG"'
 ok "name: a process in a unit of its own (102) is never moved" '! grep "AttachProcessesToUnit" "$LOG" | grep -q " 102\b"'
 ok "name: a session holding a lead-*.scope is the lead's and is not named at all" '! grep -q "lane-lead" "$LOG" && grep -q "session lead: holds a lead scope" "$T/out"'
 ok "name: a process in ANOTHER user's tmux scope is never moved (beta: nothing named)" '! grep -q "lane-beta" "$LOG"'
@@ -435,17 +429,8 @@ name_fixture; cfg '{}'; run_ls name; rc=$?
 ok "name with no .lanes at all: names the lanes (it needs no config), exit 0" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau lane-alpha.scope" "$LOG"'
 name_fixture; cfg '{}'; up lane-alpha.scope; run_ls name; rc=$?
 ok "name: a lane-alpha.scope already up and NOT ours (someone else made it) is refused, never reused: exit 1, says so" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau lane-alpha.scope" "$LOG" && grep -q "could not name session alpha" "$T/err" && grep -q "AttachProcessesToUnit ssau lane-gamma.scope" "$LOG"'
-name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; rm -rf "$T/cg/$UM/app.slice/$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"; run_ls name
-ok "name: a lane scope of ours whose session is gone, holding only its anchor, is stopped" 'grep -qxF "systemctl --user stop $UO" "$LOG"'
-# xreview #389 r3 item 4: one task is a COUNT; the anchor gone and one real process left: never stopped
-name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; rm -rf "$T/cg/$UM/app.slice/$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"
-printf '779\n' > "$T/cg/$UM/app.slice/$UO/cgroup.procs"; rm -rf "$P/778"; run_ls name
-ok "reap: one task left that is NOT the recorded anchor (the anchor died, a real process remains): not stopped" '! grep -q "stop $UO" "$LOG"'
-name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; rm -rf "$T/cg/$UM/app.slice/$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"
-printf '778 (sleep) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 5555\n' > "$P/778/stat"; run_ls name
-ok "reap: the anchor's pid reused by another process (start time differs): not stopped" '! grep -q "stop $UO" "$LOG"'
-name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; rm -rf "$T/cg/$UM/app.slice/$UO"; anch "$UO" 778 "/$UM/app.slice/$UO"; rm -f "$ST/anchor.$UO"; run_ls name
-ok "reap: a scope of ours with NO anchor on record is never stopped" '! grep -q "stop $UO" "$LOG"'
+name_fixture; cfg '{}'; printf '%s loaded active running x\n' "$UO" > "$T/lane-units"; echo 1 > "$T/tasks"; up "$UO"; own "$UO"; run_ls name
+ok "name: a lane scope of ours whose session is gone, holding one task, is NOT stopped (nothing here stops a scope)" '! grep -q "stop $UO" "$LOG"'
 rm -rf "$T/cg/$UM/app.slice/$UO"
 rm -f "$T/tasks" "$T/lane-units"
 name_fixture; cfg '{}'; up "$UA"; own "$UA"; mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/lanes.slice/$UA" > "$T/cgof/$UA"; run_ls name; rc=$?
