@@ -21,10 +21,11 @@ LOG="$TMP/st/compactions-$HOST.jsonl"
 pre() { jq -cn --arg sid "$1" --arg cwd "$2" --arg tr "${3:-auto}" \
           '{hook_event_name:"PreCompact", trigger:$tr, session_id:$sid, cwd:$cwd, transcript_path:"/x/secret-transcript.jsonl", custom_instructions:"TRANSCRIPT TEXT"}'; }
 run() { local t0=$SECONDS
-  OUT="$(printf '%s' "$1" | bash "$CG" 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"; SECS=$((SECONDS - t0))
-  BASE="$(printf '%s' "$1" | bash "$TMP/cg-base.sh" 2>/dev/null)"; }
-same() { [ "$OUT" = "$BASE" ] && [ -n "$OUT" ]; }
-errn() { [ -z "$ERR" ] && echo 0 || printf '%s\n' "$ERR" | wc -l; }
+  printf '%s' "$1" | bash "$CG" >"$TMP/out" 2>"$TMP/err"; RC=$?; SECS=$((SECONDS - t0))
+  OUT="$(cat "$TMP/out")"; ERR="$(cat "$TMP/err")"
+  printf '%s' "$1" | bash "$TMP/cg-base.sh" >"$TMP/base" 2>/dev/null; }
+same() { cmp -s "$TMP/out" "$TMP/base" && [ -s "$TMP/out" ]; }          # byte for byte, trailing newlines too
+errn() { wc -l < "$TMP/err" | tr -d ' '; }
 
 # 1. one line with exactly the seven fields; stdout byte for byte main's
 run "$(pre 7c1e-sid /home/jp/srv/plan.realm.watch manual)"
@@ -96,6 +97,32 @@ for i in $(seq 1 20); do (pre "par-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG
 miss=0; for i in $(seq 1 20); do grep -q "\"par-$i\"" "$LOG" || miss=$((miss+1)); done
 [ "$miss" = 0 ] && ok "20 at once across a trim: no line lost" || bad "20 at once: $miss lost; $(sort "$TMP/par.err" | uniq -c | head -3)"
 jq -e . "$LOG" >/dev/null 2>&1 && [ "$(wc -l < "$LOG")" -le 1200 ] && ok "every line valid JSON, under the soft cap" || bad "corrupt or over: $(wc -l < "$LOG")"
+
+# 10. DREAMTEAM_STATE unset (the usual case): the hook's own state dir, $ROOT/state
+mkdir -p "$TMP/root"; cp -r "$ROOT/scripts" "$TMP/root/"
+printf '%s' "$(pre s10 /tmp/u)" | env -u DREAMTEAM_STATE CLAUDE_PLUGIN_ROOT="$TMP/root" bash "$TMP/root/scripts/compact-guard.sh" >/dev/null 2>"$TMP/err10"
+tail -1 "$TMP/root/state/compactions-$HOST.jsonl" 2>/dev/null | jq -e '.session_id=="s10"' >/dev/null && [ ! -s "$TMP/err10" ] \
+  && ok "DREAMTEAM_STATE unset: logged in the hook's own state dir" || bad "unset state: $(cat "$TMP/err10")"
+
+# 11. no flock on the host: the line is skipped with one stderr line, never written unlocked
+mkdir -p "$TMP/noflock"; for b in bash jq hostname uname tr cut date basename cat wc tail mv mktemp rm sleep timeout head; do
+  p="$(command -v "$b" 2>/dev/null)" && ln -sf "$p" "$TMP/noflock/$b"; done
+n0="$(wc -l < "$LOG")"
+printf '%s' "$(pre s11 /tmp/n)" | PATH="$TMP/noflock" "$TMP/noflock/bash" "$ROOT/scripts/compaction-log.sh" >/dev/null 2>"$TMP/err11"
+[ "$(wc -l < "$LOG")" = "$n0" ] && [ "$(wc -l < "$TMP/err11" | tr -d ' ')" = 1 ] && grep -q "no flock on this host" "$TMP/err11" \
+  && ok "no flock: skipped, one stderr line" || bad "no flock: $(cat "$TMP/err11")"
+
+# 12. the deadline's TERM lands mid-trim: no temp file left, the log intact
+: > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
+COMPACT_LOG_MAX=10 COMPACT_LOG_TEST_DELAY=5 run "$(pre s12 /tmp/t)"
+[ "$RC" = 0 ] && same && grep -q "didn't finish" <<< "$ERR" && ok "TERM mid-trim: exit 0, same stdout, said ($SECS s)" || bad "TERM mid-trim: rc $RC err $ERR"
+ls "$TMP/st" | grep -q 'jsonl\.[A-Za-z0-9]\{6\}$' && bad "TERM mid-trim left a temp file" || ok "TERM mid-trim: no temp file left"
+[ "$(wc -l < "$LOG")" = 14 ] && head -1 "$LOG" | jq -e '.n==1' >/dev/null && ok "TERM mid-trim: log intact (13 + the new line)" || bad "log after TERM: $(wc -l < "$LOG")"
+
+# 13. the delay seam is inert outside tests
+: > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
+t0=$SECONDS; printf '%s' "$(pre s13 /tmp/d)" | env -u DREAMTEAM_TEST COMPACT_LOG_MAX=10 COMPACT_LOG_TEST_DELAY=5 DREAMTEAM_STATE="$TMP/st" bash "$ROOT/scripts/compaction-log.sh" >/dev/null 2>&1
+[ $((SECONDS - t0)) -le 2 ] && [ "$(wc -l < "$LOG")" = 10 ] && ok "delay ignored without DREAMTEAM_TEST" || bad "delay seam live outside tests: $((SECONDS - t0)) s"
 
 echo "compact-log: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

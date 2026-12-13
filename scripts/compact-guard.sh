@@ -28,10 +28,12 @@ CWD="$(jf '.cwd')"; [ -n "$CWD" ] || CWD="$PWD"
 TEAM="$(jf '.team_name')"
 TS=$(date +%FT%T)
 
-# One line per compaction (plan FRICTION 265, Sen 2026-12-12 18:58): scripts/compaction-log.sh, under a hard deadline
-# (3 s, then KILL), stdout discarded, so it can never block, fail or change this hook's systemMessage.
+# One line per compaction (plan FRICTION 265, Sen 2026-12-12 18:58): scripts/compaction-log.sh under a 3 s deadline
+# (then KILL), its stdout discarded and the payload passed as a here-string, so it can't change this hook's
+# systemMessage or exit code, and a hung logger (FIFO, lock, tmux) ends at the deadline. Limits, stated: SIGKILL can't
+# end uninterruptible I/O at once, and the older snapshot steps below (mkdir, roster, git) have no deadline of their own.
 compaction_log() {
-  printf '%s' "$IN" | timeout -k 1 3 bash "$ROOT/scripts/compaction-log.sh" >/dev/null \
+  DREAMTEAM_STATE="$STATE" timeout -k 1 3 bash "$ROOT/scripts/compaction-log.sh" <<< "$IN" >/dev/null \
     || echo "compact-guard: compaction log: didn't finish (timed out or failed)" >&2
   return 0
 }
