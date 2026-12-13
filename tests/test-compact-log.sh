@@ -130,6 +130,7 @@ COMPACT_LOG_MAX=10 run "$(pre s14 /tmp/k)"
 [ ! -e "$LOG.trim.Ab12Cd" ] && [ "$(wc -l < "$LOG")" = 10 ] && ! grep -q stale "$LOG" && ok "a leftover trim file is cleared, never merged" || bad "leftover: $(ls "$TMP/st")"
 
 # 14b. (xreview r4) symlinks at the trim names pointing at the live log, in a dir we can't write: the log is never truncated
+if [ "$(id -u)" = 0 ]; then echo "SKIP: 14b needs a non-root runner (root ignores the read-only dir)"; else
 : > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
 ln -s "$LOG" "$LOG.trim"; ln -s "$LOG" "$LOG.trim.Zz99Yy"; chmod a-w "$TMP/st"
 printf '%s' "$(pre s14b /tmp/s)" | COMPACT_LOG_MAX=10 bash "$ROOT/scripts/compaction-log.sh" >/dev/null 2>"$TMP/err14"
@@ -138,6 +139,7 @@ chmod u+w "$TMP/st"
   && ok "symlinked trim names: the log is intact (13 + the new line)" || bad "symlink truncated the log: $(wc -l < "$LOG") lines"
 [ "$(wc -l < "$TMP/err14" | tr -d ' ')" = 1 ] && grep -q "couldn't trim" "$TMP/err14" && ok "symlinked trim names: one stderr line" || bad "14b stderr: $(cat "$TMP/err14")"
 rm -f "$LOG.trim" "$LOG.trim.Zz99Yy"
+fi
 
 # 14c. the log itself is a symlink: skipped, the target untouched
 echo keep > "$TMP/target"; mv "$LOG" "$LOG.real"; ln -s "$TMP/target" "$LOG"
