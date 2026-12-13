@@ -62,9 +62,10 @@ lane_requests_once() {   # stdout: the run's lines, each "[lanes] ...", then its
   # The run writes to a file, not a pipe: the bound ends the wait even if a stray child keeps the descriptor (xreview
   # r1 #3); at most LANES_CAP bytes are read back (#4); every byte outside printable ASCII becomes "?", a tab a space,
   # a NUL nothing (#2); awk ends every record with a newline, so the exit line is always its own (#1).
-  local f rc size cap=${LANES_CAP:-8192}
+  local f rc size cap=${LANES_CAP:-8192} kb=${LANES_FILE_KB:-64}
   f=$(mktemp "${STATE:-${TMPDIR:-/tmp}}/lanes.XXXXXX") || { echo "[lanes] cannot make a temp file"; return 0; }
-  timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" > "$f" 2>&1 < /dev/null; rc=$?
+  # ulimit -f bounds what the run (and any child it leaves) can write to the file, not only what is read back (r2 #1)
+  ( ulimit -f "$kb"; exec timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" > "$f" 2>&1 < /dev/null ); rc=$?
   size=$(stat -c %s "$f" 2>/dev/null || echo 0)
   head -c "$cap" "$f" | LC_ALL=C tr -d '\000' | LC_ALL=C tr '\011' ' ' | LC_ALL=C tr '\001-\010\013-\037\177-\377' '?' \
     | awk '{ sub(/^\[lanes\] /, ""); print "[lanes] " $0 }'
@@ -72,15 +73,18 @@ lane_requests_once() {   # stdout: the run's lines, each "[lanes] ...", then its
   [ "$rc" -eq 0 ] || echo "[lanes] lane_requests.py exited $rc"
   rm -f -- "$f"
 }
-lanes_emit() {           # $1: one run's output. A failure (it ends "exited N") that repeats the last printed one within
-  # the hour is held; anything else always prints, a "took" line included (xreview r1 #5). A quiet run resets.
-  local out=$1 now; now=$(date +%s)
-  [ -n "$out" ] || { LANES_LAST=""; return 0; }
-  case "$out" in
+lanes_emit() {           # $1: one run's output. Its "took" lines always print (r1 #5, r2 #2); the rest, a failure that
+  # ends "exited N", is held when it repeats the last printed failure within the hour. A run with no failure resets.
+  local out=$1 now acts rest; now=$(date +%s)
+  acts=$(printf '%s\n' "$out" | grep '^\[lanes\] took ' || true)
+  rest=$(printf '%s\n' "$out" | grep -v '^\[lanes\] took ' | grep -v '^$' || true)
+  [ -z "$acts" ] || printf '%s\n' "$acts"
+  [ -n "$rest" ] || { LANES_LAST=""; return 0; }
+  case "$rest" in
     *"lane_requests.py exited "*)
-      if [ "$out" = "${LANES_LAST:-}" ] && [ $((now - ${LANES_AT:-0})) -lt 3600 ]; then return 0; fi ;;
+      if [ "$rest" = "${LANES_LAST:-}" ] && [ $((now - ${LANES_AT:-0})) -lt 3600 ]; then return 0; fi ;;
   esac
-  printf '%s\n' "$out"; LANES_LAST=$out; LANES_AT=$now
+  printf '%s\n' "$rest"; LANES_LAST=$rest; LANES_AT=$now
 }
 ( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
 wait

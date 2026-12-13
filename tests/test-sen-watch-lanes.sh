@@ -71,7 +71,14 @@ SECONDS=0; out=$(LANES_TIMEOUT=1 lane_requests_once)
 stub 'head -c 100000 /dev/zero | tr "\\000" "x"; echo; exit 0'
 out=$(LANES_CAP=500 lane_requests_once)
 n=$(printf '%s' "$out" | wc -c)
-[ "$n" -lt 700 ] && case "$out" in *"[lanes] output cut at 500 bytes (it wrote 100001)") true;; *) false;; esac && pass "a flood is cut at the cap and says so" || fail "$n bytes: ${out: -80}"
+[ "$n" -lt 700 ] && case "$out" in *"[lanes] output cut at 500 bytes (it wrote 65536)"$'\n'"[lanes] lane_requests.py exited 153") true;; *) false;; esac && pass "a flood stops at the file limit (exit 153), is cut at the cap, and says so" || fail "$n bytes: ${out: -120}"
+# a child left behind writes after the run has returned: the file limit still stops it (its head dies of SIGXFSZ, 153);
+# control: the same child with no limit in force finishes its write (0), so the probe can see both outcomes
+stub "(setsid bash -c 'sleep 1; head -c 200000 /dev/zero; echo \$? > $TMP/side' 2>/dev/null &) ; exit 0"   # its own notice off the capped file
+rm -f "$TMP/side"; out=$(LANES_FILE_KB=16 LANES_TIMEOUT=3 lane_requests_once); sleep 3
+[ "$(cat "$TMP/side" 2>/dev/null)" = 153 ] && pass "a child left behind is stopped at the file limit" || fail "stray child exit: $(cat "$TMP/side" 2>/dev/null)"
+rm -f "$TMP/side"; ( bash "$TMP/runner" > "$TMP/ctl.out" 2>&1 ); sleep 3
+[ "$(cat "$TMP/side" 2>/dev/null)" = 0 ] && pass "control: without the limit the same child writes it all" || fail "control exit: $(cat "$TMP/side" 2>/dev/null)"
 
 # lanes_emit: consecutive calls in THIS shell, as the loop runs them; output to files, state read after each
 E="$TMP/emit"; LANES_LAST=""; LANES_AT=0
@@ -85,6 +92,9 @@ lanes_emit "$T" > "$E.4"; lanes_emit "$T" > "$E.5"
 [ "$(cat "$E.4")" = "$T" ] && [ "$(cat "$E.5")" = "$T" ] && pass "a took line always prints, even twice" || fail "took held: $(cat "$E.5")"
 lanes_emit "$F" > "$E.6"
 [ "$(cat "$E.6")" = "$F" ] && pass "a failure after a different line prints again" || fail "held after a took line"
+M="$(printf '[lanes] took 1: 44 park parked\n[lanes] lane_requests.py exited 5')"
+lanes_emit "$M" > "$E.m1"; lanes_emit "$M" > "$E.m2"
+[ "$(cat "$E.m1")" = "$M" ] && [ "$(cat "$E.m2")" = "[lanes] took 1: 44 park parked" ] && pass "a took line beside a repeated failure still prints; the failure is held" || fail "mixed: $(cat "$E.m2")"
 lanes_emit "" > "$E.7"; lanes_emit "$F" > "$E.8"
 [ -z "$(cat "$E.7")" ] && [ "$(cat "$E.8")" = "$F" ] && pass "a quiet run resets, so a returning failure prints again" || fail "not reset"
 finish
