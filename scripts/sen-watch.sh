@@ -50,4 +50,25 @@ remote_compact_once() {
   local rc; { timeout -k 10 "${REMOTE_COMPACT_TIMEOUT:-240}" bash "$REMOTE_COMPACT" 2>&1; rc=$?; [ "$rc" -eq 0 ] || echo "stderr: sweep-remote-compact.sh exited $rc"; } | sed -u 's/^/[sweep] /'
 }
 ( sleep 20; while true; do sweep_once; remote_compact_once; sleep 900; done ) &
+# Hearth's lane requests (plan FRICTION d6bdefa; shape Sen 12-12 20:24): since the plan moved to ubox0, Park, Resume and
+# "Run the sweep now" on Hearth queue a request there; every 60 s the plan's own scripts/lane_requests.py takes them,
+# applies each HERE with the plan's lanectl (the files the sweep reads) and answers. A sweep request touches sweep-now,
+# which the next sweep tick notes, as before. Its output: one [lanes] line when it took something or failed, request
+# ids and kinds only (never a device id, never the key). A non-zero exit is a line of its own, never silence; the same
+# failure line repeats at most hourly (before the key is installed it would say so every minute). Seams for the test
+# only: LANE_PY, LANE_REQUESTS, LANES_TIMEOUT.
+LANE_PY="${LANE_PY:-$HOME/srv/plan.realm.watch/.venv/bin/python}"; LANE_REQUESTS="${LANE_REQUESTS:-$HOME/srv/plan.realm.watch/scripts/lane_requests.py}"
+lane_requests_once() {   # stdout: the run's lines, each "[lanes] ...", controls made visible, then its exit if non-zero
+  local rc
+  { timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" 2>&1; rc=$?; [ "$rc" -eq 0 ] || echo "lane_requests.py exited $rc"; } \
+    | sed -e 's/\r/^M/g' -e 's/\x1b/^[/g' -e 's/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/^?/g' -e 's/^\[lanes\] //' -e 's/^/[lanes] /'
+}
+lanes_emit() {           # $1: one run's output; printed unless it repeats the last printed output within the hour
+  local out=$1 now; now=$(date +%s)
+  [ -n "$out" ] || { LANES_LAST=""; return 0; }
+  if [ "$out" != "${LANES_LAST:-}" ] || [ $((now - ${LANES_AT:-0})) -ge 3600 ]; then
+    printf '%s\n' "$out"; LANES_LAST=$out; LANES_AT=$now
+  fi
+}
+( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
 wait
