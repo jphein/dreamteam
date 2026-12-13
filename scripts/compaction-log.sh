@@ -5,7 +5,8 @@
 # cwd's base name). Never transcript text or its path. Append, count and trim run under one lock on a separate stable
 # file ($log.lock; the state dir is trusted: replacing the lock file under a writer would split the lock), so a trim
 # can't drop another session's line; with no flock on the host the line is skipped (said), never written unlocked. Past COMPACT_LOG_MAX plus a fifth (a soft cap, so it
-# isn't rewritten every time) it keeps the newest COMPACT_LOG_MAX. Prints nothing on stdout; any failure is ONE line
+# isn't rewritten every time) it keeps the newest COMPACT_LOG_MAX, through a mktemp file beside the log (exclusive create,
+# never a redirect over a path it didn't just create; a KILL's leftover .trim.* is removed by the next trim). Prints nothing on stdout; any failure is ONE line
 # on stderr and exit 0. Limits, stated: the host name is the short name, sanitised (two hosts with one short name
 # would share a file); a lock not taken within 1 s skips this line (said on stderr) rather than wait.
 set -uo pipefail
@@ -35,13 +36,16 @@ line="$(jq -cn --arg ts "$(date -Iseconds)" --arg ev "$(jf '.hook_event_name')" 
 { exec 9>>"$log.lock"; } 2>/dev/null || say "couldn't open $log.lock"   # the group: stderr stays ours
 command -v flock >/dev/null 2>&1 || say "no flock on this host; this line skipped"
 flock -w 1 9 2>/dev/null || say "another session holds $log.lock; this line skipped"
+[ ! -L "$log" ] || say "$log is a symlink; this line skipped"
 [ ! -e "$log" ] || [ -f "$log" ] || say "$log is not a regular file"
 { printf '%s\n' "$line" >> "$log"; } 2>/dev/null || say "couldn't append to $log"
 n="$({ wc -l < "$log"; } 2>/dev/null)" || n=0
 if [ "${n:-0}" -gt $((max + max / 5)) ]; then
-  tmp="$log.trim"                                         # a fixed name: we hold the lock; a leftover (a KILL mid-trim)
-  trap 'rm -f -- "$tmp"; exit 0' TERM INT HUP              # is removed by the next trim, so at most one, never a pile
-  rm -f -- "$tmp" 2>/dev/null
+  tmp=""                                                   # cleanup is ours before the temp exists
+  trap 'case "$tmp" in "$log".trim.*) rm -f -- "$tmp";; esac; exit 0' TERM INT HUP
+  rm -f -- "$log".trim.* 2>/dev/null                       # we hold the lock: any left are a KILL's leftovers
+  tmp="$(mktemp "$log.trim.XXXXXX" 2>/dev/null)" || say "couldn't trim $log (no temp file)"   # O_EXCL: never follows a link
+  [ -f "$tmp" ] && [ ! -L "$tmp" ] && [ ! -s "$tmp" ] || { rm -f -- "$tmp"; say "couldn't trim $log (temp file not ours)"; }
   d=""                                                     # tests only (DREAMTEAM_TEST=1): widen the trim window
   [ "${DREAMTEAM_TEST:-}" != 1 ] || case "${COMPACT_LOG_TEST_DELAY:-}" in 0.[0-9]|0.[0-9][0-9]|[1-5]) d="$COMPACT_LOG_TEST_DELAY";; esac
   if { tail -n "$max" "$log" > "$tmp" && { [ -z "$d" ] || sleep "$d"; } && mv -f "$tmp" "$log"; } 2>/dev/null; then :; else

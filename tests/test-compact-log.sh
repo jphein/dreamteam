@@ -81,7 +81,7 @@ COMPACT_LOG_MAX=08 run "$(pre s6 /tmp/z)"
 [ "$RC" = 0 ] && [ "$(errn)" = 0 ] && tail -1 "$LOG" | jq -e '.session_id=="s6"' >/dev/null && ok "COMPACT_LOG_MAX=08: no octal error" || bad "08: rc $RC err $ERR"
 COMPACT_LOG_MAX=0 run "$(pre s7 /tmp/z)"
 [ "$(wc -l < "$LOG")" -ge 10 ] && ok "COMPACT_LOG_MAX=0: never empties the log" || bad "0 emptied: $(wc -l < "$LOG")"
-ls "$TMP/st" | grep -q -e 'jsonl\.[A-Za-z0-9]\{6\}$' -e 'jsonl\.trim$' && bad "a trim temp file was left" || ok "no temp file left"
+ls "$TMP/st" | grep -q -e 'jsonl\.[A-Za-z0-9]\{6\}$' -e 'jsonl\.trim' && bad "a trim temp file was left" || ok "no temp file left"
 
 # 8. jq fails only for the line (the hook's own jq works): exit 0, same stdout, one stderr line
 mkdir -p "$TMP/shim"; RJQ="$(command -v jq)"
@@ -116,7 +116,7 @@ printf '%s' "$(pre s11 /tmp/n)" | PATH="$TMP/noflock" "$TMP/noflock/bash" "$ROOT
 : > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
 COMPACT_LOG_MAX=10 COMPACT_LOG_TEST_DELAY=5 run "$(pre s12 /tmp/t)"
 [ "$RC" = 0 ] && same && grep -q "didn't finish" <<< "$ERR" && ok "TERM mid-trim: exit 0, same stdout, said ($SECS s)" || bad "TERM mid-trim: rc $RC err $ERR"
-ls "$TMP/st" | grep -q -e 'jsonl\.[A-Za-z0-9]\{6\}$' -e 'jsonl\.trim$' && bad "TERM mid-trim left a temp file" || ok "TERM mid-trim: no temp file left"
+ls "$TMP/st" | grep -q -e 'jsonl\.[A-Za-z0-9]\{6\}$' -e 'jsonl\.trim' && bad "TERM mid-trim left a temp file" || ok "TERM mid-trim: no temp file left"
 [ "$(wc -l < "$LOG")" = 14 ] && head -1 "$LOG" | jq -e '.n==1' >/dev/null && ok "TERM mid-trim: log intact (13 + the new line)" || bad "log after TERM: $(wc -l < "$LOG")"
 
 # 13. the delay seam is inert outside tests
@@ -125,9 +125,25 @@ t0=$SECONDS; printf '%s' "$(pre s13 /tmp/d)" | env -u DREAMTEAM_TEST COMPACT_LOG
 [ $((SECONDS - t0)) -le 2 ] && [ "$(wc -l < "$LOG")" = 10 ] && ok "delay ignored without DREAMTEAM_TEST" || bad "delay seam live outside tests: $((SECONDS - t0)) s"
 
 # 14. a KILL's leftover trim file is cleared by the next trim
-: > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done; echo stale > "$LOG.trim"
+: > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done; echo stale > "$LOG.trim.Ab12Cd"
 COMPACT_LOG_MAX=10 run "$(pre s14 /tmp/k)"
-[ ! -e "$LOG.trim" ] && [ "$(wc -l < "$LOG")" = 10 ] && ! grep -q stale "$LOG" && ok "a leftover trim file is cleared, never merged" || bad "leftover: $(ls "$TMP/st")"
+[ ! -e "$LOG.trim.Ab12Cd" ] && [ "$(wc -l < "$LOG")" = 10 ] && ! grep -q stale "$LOG" && ok "a leftover trim file is cleared, never merged" || bad "leftover: $(ls "$TMP/st")"
+
+# 14b. (xreview r4) symlinks at the trim names pointing at the live log, in a dir we can't write: the log is never truncated
+: > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
+ln -s "$LOG" "$LOG.trim"; ln -s "$LOG" "$LOG.trim.Zz99Yy"; chmod a-w "$TMP/st"
+printf '%s' "$(pre s14b /tmp/s)" | COMPACT_LOG_MAX=10 bash "$ROOT/scripts/compaction-log.sh" >/dev/null 2>"$TMP/err14"
+chmod u+w "$TMP/st"
+[ "$(wc -l < "$LOG")" = 14 ] && head -1 "$LOG" | jq -e '.n==1' >/dev/null && tail -1 "$LOG" | jq -e '.session_id=="s14b"' >/dev/null \
+  && ok "symlinked trim names: the log is intact (13 + the new line)" || bad "symlink truncated the log: $(wc -l < "$LOG") lines"
+[ "$(wc -l < "$TMP/err14" | tr -d ' ')" = 1 ] && grep -q "couldn't trim" "$TMP/err14" && ok "symlinked trim names: one stderr line" || bad "14b stderr: $(cat "$TMP/err14")"
+rm -f "$LOG.trim" "$LOG.trim.Zz99Yy"
+
+# 14c. the log itself is a symlink: skipped, the target untouched
+echo keep > "$TMP/target"; mv "$LOG" "$LOG.real"; ln -s "$TMP/target" "$LOG"
+run "$(pre s14c /tmp/c)"
+[ "$(cat "$TMP/target")" = keep ] && same && [ "$(errn)" = 1 ] && grep -q "is a symlink" <<< "$ERR" && ok "symlinked log: skipped, target untouched, one line" || bad "14c: $(cat "$TMP/target") / $ERR"
+rm -f "$LOG"; mv "$LOG.real" "$LOG"
 
 # 15. the launcher can't start (no timeout; no logger script): exit 0, same stdout, exactly one stderr line
 mkdir -p "$TMP/notimeout"; for b in bash jq hostname uname tr cut date basename cat wc tail mv mktemp rm sleep head sed git dirname mkdir seq ls grep flock tmux; do
@@ -137,6 +153,14 @@ PATH="$TMP/notimeout" run "$(pre s15 /tmp/l)"
 mkdir -p "$TMP/root2"; cp -r "$ROOT/scripts" "$TMP/root2/"; rm -f "$TMP/root2/scripts/compaction-log.sh"
 printf '%s' "$(pre s16 /tmp/m)" | CLAUDE_PLUGIN_ROOT="$TMP/root2" bash "$TMP/root2/scripts/compact-guard.sh" >/dev/null 2>"$TMP/err16"; RC=$?
 [ "$RC" = 0 ] && [ "$(wc -l < "$TMP/err16" | tr -d ' ')" = 1 ] && grep -q "can't start" "$TMP/err16" && ok "no logger script: one stderr line" || bad "no script: $(cat "$TMP/err16")"
+
+# 15b. (xreview r4) timeout present but no bash on PATH (the hook run by an absolute bash): exactly one compaction-log line
+mkdir -p "$TMP/nobash"; for b in jq hostname uname tr cut date basename cat wc tail mv mktemp rm sleep head sed git dirname mkdir seq ls grep flock tmux timeout ps awk; do
+  p="$(command -v "$b" 2>/dev/null)" && ln -sf "$p" "$TMP/nobash/$b"; done
+BASHP="$(command -v bash)"
+printf '%s' "$(pre s15b /tmp/b)" | PATH="$TMP/nobash" "$BASHP" "$CG" >/dev/null 2>"$TMP/err15"; RC=$?
+[ "$RC" = 0 ] && [ "$(grep -c 'compaction log' "$TMP/err15")" = 1 ] && ! grep -q '^timeout:' "$TMP/err15" \
+  && ok "no bash on PATH: one compaction-log line, no raw timeout line" || bad "15b: $(cat "$TMP/err15")"
 
 echo "compact-log: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

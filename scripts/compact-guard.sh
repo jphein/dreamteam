@@ -33,11 +33,15 @@ TS=$(date +%FT%T)
 # systemMessage or exit code, and a hung logger (FIFO, lock, tmux) ends at the deadline. Limits, stated: SIGKILL can't
 # end uninterruptible I/O at once, and the older snapshot steps below (mkdir, roster, git) have no deadline of their own.
 compaction_log() {
+  local err rc p="compact-guard: compaction log: "
   if ! command -v timeout >/dev/null 2>&1 || [ ! -r "$ROOT/scripts/compaction-log.sh" ]; then
-    echo "compact-guard: compaction log: can't start (no timeout command or no logger script)" >&2; return 0
+    echo "${p}can't start (no timeout command or no logger script)" >&2; return 0
   fi
-  DREAMTEAM_STATE="$STATE" timeout -k 1 3 bash "$ROOT/scripts/compaction-log.sh" <<< "$IN" >/dev/null \
-    || echo "compact-guard: compaction log: didn't finish (timed out or failed)" >&2
+  # every launcher or logger diagnostic, squeezed to ONE stderr line (the logger's own line passes as it is)
+  err="$(DREAMTEAM_STATE="$STATE" timeout -k 1 3 bash "$ROOT/scripts/compaction-log.sh" <<< "$IN" 2>&1 >/dev/null)"; rc=$?
+  err="$(printf '%s' "$err" | tr '\n\r' '  ' | cut -c1-400)"
+  if [ -n "$err" ]; then case "$err" in "$p"*) ;; *) err="$p$err";; esac; printf '%s\n' "$err" >&2
+  elif [ "$rc" != 0 ]; then echo "${p}didn't finish (timed out or failed, rc $rc)" >&2; fi
   return 0
 }
 
