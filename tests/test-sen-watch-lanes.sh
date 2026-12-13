@@ -97,4 +97,14 @@ lanes_emit "$M" > "$E.m1"; lanes_emit "$M" > "$E.m2"
 [ "$(cat "$E.m1")" = "$M" ] && [ "$(cat "$E.m2")" = "[lanes] took 1: 44 park parked" ] && pass "a took line beside a repeated failure still prints; the failure is held" || fail "mixed: $(cat "$E.m2")"
 lanes_emit "" > "$E.7"; lanes_emit "$F" > "$E.8"
 [ -z "$(cat "$E.7")" ] && [ "$(cat "$E.8")" = "$F" ] && pass "a quiet run resets, so a returning failure prints again" || fail "not reset"
+# xreview r3 on #399: nothing reaches the watch's stderr unprefixed when a run is forced down: TERM ignored (-k 5),
+# the file limit (SIGXFSZ), and the supervisor itself killed (SIGKILL to timeout); measured clean 12-13 10:27
+stub 'trap "" TERM; sleep 30'
+out=$(LANES_TIMEOUT=1 lane_requests_once 2>"$TMP/e1")
+stub 'head -c 100000 /dev/zero'
+out=$(LANES_CAP=100 LANES_FILE_KB=4 lane_requests_once 2>"$TMP/e2")
+stub 'echo "[lanes] about to go"; kill -9 $PPID; sleep 2'
+out=$(LANES_TIMEOUT=5 lane_requests_once 2>"$TMP/e3")
+[ "$out" = "$(printf '[lanes] about to go\n[lanes] lane_requests.py exited 137')" ] && pass "a killed supervisor is a [lanes] exit line" || fail "got: $out"
+[ ! -s "$TMP/e1" ] && [ ! -s "$TMP/e2" ] && [ ! -s "$TMP/e3" ] && pass "no unprefixed stderr on a forced end" || fail "stderr leaked: $(cat "$TMP/e1" "$TMP/e2" "$TMP/e3")"
 finish
