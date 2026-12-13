@@ -50,4 +50,50 @@ remote_compact_once() {
   local rc; { timeout -k 10 "${REMOTE_COMPACT_TIMEOUT:-240}" bash "$REMOTE_COMPACT" 2>&1; rc=$?; [ "$rc" -eq 0 ] || echo "stderr: sweep-remote-compact.sh exited $rc"; } | sed -u 's/^/[sweep] /'
 }
 ( sleep 20; while true; do sweep_once; remote_compact_once; sleep 900; done ) &
+# Hearth's lane requests (plan FRICTION d6bdefa; shape Sen 12-12 20:24): since the plan moved to ubox0, Park, Resume and
+# "Run the sweep now" on Hearth queue a request there; every 60 s the plan's own scripts/lane_requests.py takes them,
+# applies each HERE with the plan's lanectl (the files the sweep reads) and answers. A sweep request touches sweep-now,
+# which the next sweep tick notes, as before. Its output: one [lanes] line when it took something or failed, request
+# ids and kinds only (never a device id, never the key). A non-zero exit is a line of its own, never silence; the same
+# failure repeats at most hourly (before the key is installed it would say so every minute). Seams for the test only:
+# LANE_PY, LANE_REQUESTS, LANES_TIMEOUT, LANES_CAP.
+LANE_PY="${LANE_PY:-$HOME/srv/plan.realm.watch/.venv/bin/python}"; LANE_REQUESTS="${LANE_REQUESTS:-$HOME/srv/plan.realm.watch/scripts/lane_requests.py}"
+lane_requests_once() {   # stdout: the run's lines, each "[lanes] ...", then its exit as a line of its own if non-zero
+  # The run writes to a file, not a pipe: the bound ends the wait even if a stray child keeps the descriptor (xreview
+  # r1 #3); at most LANES_CAP bytes are read back (#4); every byte outside printable ASCII becomes "?", a tab a space,
+  # a NUL nothing (#2); awk ends every record with a newline, so the exit line is always its own (#1).
+  local f rc pid size cap=${LANES_CAP:-8192} kb=${LANES_FILE_KB:-64}
+  # No setup step writes to the watch's stderr: each failure is one fixed [lanes] line, held hourly like an exit (r5 #1)
+  f=$(mktemp "${STATE:-${TMPDIR:-/tmp}}/lanes.XXXXXX" 2>/dev/null) || { echo "[lanes] cannot make a temp file"; return 0; }
+  { : > "$f"; } 2>/dev/null || { echo "[lanes] cannot write its temp file"; rm -f -- "$f" 2>/dev/null; return 0; }
+  ( ulimit -f "$kb" ) 2>/dev/null || { echo "[lanes] cannot set the file limit; nothing was run"; rm -f -- "$f" 2>/dev/null; return 0; }
+  # ulimit -f bounds what the run (and any child it leaves) can write to the file, not only what is read back (r2 #1).
+  # The run is its own session and process group (setsid; timeout leads it): when the wait ends, however it ends (the
+  # timeout supervisor itself killed included), the whole group is killed, so no worker or child of it outlives the
+  # run (r5 #2). A child that makes its own session leaves the group; the file limit still bounds it. A shell notice
+  # about a killed job goes to /dev/null, never the watch.
+  { ( ulimit -f "$kb" || exit 125; exec setsid timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" ) > "$f" 2>&1 < /dev/null &
+    pid=$!; wait "$pid"; rc=$?; kill -KILL -- "-$pid"; } 2>/dev/null
+  size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+  head -c "$cap" "$f" 2>/dev/null | LC_ALL=C tr -d '\000' | LC_ALL=C tr '\011' ' ' | LC_ALL=C tr '\001-\010\013-\037\177-\377' '?' \
+    | awk '{ sub(/^\[lanes\] /, ""); print "[lanes] " $0 }'
+  [ "$size" -le "$cap" ] || echo "[lanes] output cut at $cap bytes (it wrote $size)"
+  [ "$rc" -eq 0 ] || echo "[lanes] lane_requests.py exited $rc"
+  rm -f -- "$f" 2>/dev/null
+}
+lanes_emit() {           # $1: one run's output. Its "took" lines always print (r1 #5, r2 #2); the rest, a failure that
+  # ends "exited N" or is a setup failure ("cannot ..."), is held when it repeats the last printed failure within the
+  # hour. A run with no failure resets.
+  local out=$1 now acts rest; now=$(date +%s)
+  acts=$(printf '%s\n' "$out" | grep '^\[lanes\] took ' || true)
+  rest=$(printf '%s\n' "$out" | grep -v '^\[lanes\] took ' | grep -v '^$' || true)
+  [ -z "$acts" ] || printf '%s\n' "$acts"
+  [ -n "$rest" ] || { LANES_LAST=""; return 0; }
+  case "$rest" in
+    *"lane_requests.py exited "*|"[lanes] cannot "*)
+      if [ "$rest" = "${LANES_LAST:-}" ] && [ $((now - ${LANES_AT:-0})) -lt 3600 ]; then return 0; fi ;;
+  esac
+  printf '%s\n' "$rest"; LANES_LAST=$rest; LANES_AT=$now
+}
+( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
 wait
