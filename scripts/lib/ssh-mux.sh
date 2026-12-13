@@ -22,6 +22,14 @@
 #     mid-run each call opens its own connection, as before.
 #   - Every control exchange (-O check, -O exit) and the open run under timeout: a wedged master that accepts the
 #     socket but never answers cannot hang the run or its EXIT trap.
+#     That bounds the CONTROL calls only. An ordinary client riding a master that answered -O check and then wedges is
+#     not covered by ConnectTimeout: the CALLER bounds every client (transcripts-push.sh `rssh`: outer timeout, one
+#     retry without MUX, MUX dropped; rsync: its own --timeout, one retry without MUXE).
+#   - The base must be a trusted path (mux_trusted: its own realpath, every ancestor ours or root's and not writable by
+#     others, except a sticky root-owned dir) or there is no mux at all. The namespace's device+inode is read after the
+#     check and compared again after mktemp, with the base re-checked and the new dir confirmed inside the namespace:
+#     a swap in between means the dir just made is removed and there is no mux. With a trusted parent chain only this
+#     user or root could swap anything, so this is a second line, not the first.
 #   - mux_close (the caller's EXIT trap) closes the master and removes the directory. A SIGKILLed run cannot run its
 #     trap, so mux_open first reclaims old run dirs, but ONLY inside its own namespace <base>/<MUX_NS>/ (a 0700 dir
 #     this library creates and owns; a symlink, a foreign owner or any mode but 0700 there means no mux at all),
@@ -38,15 +46,44 @@ mux_close() {
   mux_ctl exit || true
   rm -rf -- "$MUX_DIR"; MUX_DIR=""; MUX=(); MUXE=""
 }
+mux_seam_after_verify() { :; }   # a test seam only: tests/test-transcripts-push-mux.sh redefines it to race the check
+# mux_trusted <abs path>: the path is its own realpath (no symlink component), and every component up to / is a
+# directory owned by this user or root that nobody else can write to; a group/other-writable one passes only when it
+# is sticky AND root's (like /tmp), where nobody can rename an entry that is not theirs. Else the base is not trusted.
+# (ACLs are not read: a base on a filesystem with ACL grants to others is outside the claim.)
+mux_trusted() {
+  local p=$1 d o m me; me=$(id -u)
+  case "$p" in /*) ;; *) return 1 ;; esac
+  [ "$(realpath -e -- "$p" 2>/dev/null)" = "$p" ] || return 1
+  d=$p
+  while :; do
+    [ -d "$d" ] || return 1
+    read -r o m < <(stat -c '%u %a' -- "$d" 2>/dev/null) || return 1
+    [ "$o" = "$me" ] || [ "$o" = 0 ] || return 1
+    if [ $(( 8#$m & 8#022 )) -ne 0 ]; then { [ $(( 8#$m & 8#1000 )) -ne 0 ] && [ "$o" = 0 ]; } || return 1; fi
+    [ "$d" = / ] && break
+    d=$(dirname -- "$d")
+  done
+  return 0
+}
 mux_open() {
-  local base=${1:-${XDG_RUNTIME_DIR:-$HOME/.cache}} ns
+  local base=${1:-${XDG_RUNTIME_DIR:-$HOME/.cache}} ns id1 rd
   MUX=(); MUXE=""; MUX_DIR=""
   ns="$base/${MUX_NS:-dreamteam-ssh-mux}"
   [ -d "$base" ] || mkdir -p -- "$base" 2>/dev/null || return 1
+  mux_trusted "$base" || return 1
   [ -e "$ns" ] || [ -L "$ns" ] || mkdir -m 700 -- "$ns" 2>/dev/null || return 1
   [ -d "$ns" ] && [ ! -L "$ns" ] && [ -O "$ns" ] && [ "$(stat -c %a -- "$ns" 2>/dev/null)" = 700 ] || return 1
+  id1=$(stat -c %d:%i -- "$ns" 2>/dev/null) && [ -n "$id1" ] || return 1
+  mux_seam_after_verify
   find "$ns" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -user "$(id -u)" -mmin +"${MUX_STALE_MIN:-50}" -exec rm -rf -- {} + 2>/dev/null || true
   MUX_DIR=$(mktemp -d "$ns/run.XXXXXX" 2>/dev/null) || { MUX_DIR=""; return 1; }
+  # the same namespace (device+inode), still under a trusted base, and the new dir really is inside it: otherwise
+  # something was swapped between the check and the use; take back what was made and use no mux
+  rd=$(realpath -e -- "$MUX_DIR" 2>/dev/null)
+  if [ "$(stat -c %d:%i -- "$ns" 2>/dev/null)" != "$id1" ] || ! mux_trusted "$base" || [ "$rd" != "$ns/${MUX_DIR##*/}" ]; then
+    rm -rf -- "$MUX_DIR"; MUX_DIR=""; return 1
+  fi
   # no master has been opened yet, so a path that fails the guard needs no -O exit: just drop the dir
   if ! [[ "$MUX_DIR/m" =~ ^[A-Za-z0-9/._-]+$ ]] || [ "${#MUX_DIR}" -gt 80 ]; then
     rm -rf -- "$MUX_DIR"; MUX_DIR=""; return 1

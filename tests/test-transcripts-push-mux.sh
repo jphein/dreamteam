@@ -4,6 +4,7 @@
 # every invocation is logged as master / login (a NEW connection) / shared (rides the ControlPath) / exit.
 # Seams for the mutant runner (tests/perturb-transcripts-push-mux.sh): TP (the script), TRANSCRIPTS_MUX_LIB (the lib).
 set -uo pipefail
+umask 077   # the namespaces and bases the suite makes are private, as XDG_RUNTIME_DIR is (the lib refuses a group-writable base)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TP="${TP:-$ROOT/scripts/transcripts-push.sh}"
 T="$(mktemp -d)"; trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "$T"' EXIT INT TERM
@@ -42,6 +43,7 @@ if [ -n "\$ctl" ]; then
   esac; exit 255
 fi
 if [ -n "\$f" ]; then   # the master open
+  [ -z "\${MSSH_MASTER_DELAY:-}" ] || sleep "\$MSSH_MASTER_DELAY"
   if [ -n "\${MSSH_FAIL_MASTER:-}" ]; then echo masterfail >> "\$T/log/logins"; exit 255; fi
   [ "\$cm" = yes ] || echo badmaster >> "\$T/log/logins"
   echo master >> "\$T/log/logins"; : > "\$cp"; exit 0
@@ -50,6 +52,7 @@ if [ -n "\$cp" ]; then
   [ "\$cm" = no ] || echo badrole >> "\$T/log/logins"
   if [ -e "\$cp" ]; then
     [ -e "\$cp.checked" ] || echo premature >> "\$T/log/logins"
+    if [ -n "\${MSSH_HANG_MATCH:-}" ]; then case "\${rest[*]:1}" in *"\$MSSH_HANG_MATCH"*) echo hung >> "\$T/log/logins"; exec sleep 8 9>&-;; esac; fi   # a wedged master: answers -O check, never completes a client exchange
     echo shared >> "\$T/log/logins"
     [ -n "\${MSSH_DIE_AFTER:-}" ] && [ "\$(grep -c '^shared' "\$T/log/logins")" -ge "\$MSSH_DIE_AFTER" ] && rm -f "\$cp"
   else echo login >> "\$T/log/logins"; fi
@@ -125,7 +128,7 @@ rm -rf "$HOME/.cache"
 
 # ===== 5. a killed run: its dir stays until it is old, and only then, and only inside the namespace
 reset; mkdir -p "$T/fakebin"
-printf '#!/bin/sh\necho $$ > "%s/rsync.pid"; sleep 30\n' "$T" > "$T/fakebin/rsync"; chmod +x "$T/fakebin/rsync"
+printf '#!/bin/sh\necho $$ > "%s/rsync.pid"; exec sleep 30\n' "$T" > "$T/fakebin/rsync"; chmod +x "$T/fakebin/rsync"
 rm -f "$T/rsync.pid"
 PATH="$T/fakebin:$PATH" TRANSCRIPTS_SSH="$T/bin/mssh" setsid bash "$TP" >/dev/null 2>&1 & KP=$!
 for i in $(seq 1 50); do [ -s "$T/rsync.pid" ] && break; sleep 0.2; done
@@ -149,6 +152,72 @@ PATH="$T/fakebin:$PATH" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" >/dev/null 2>&1
 for i in $(seq 1 50); do [ -s "$T/rsync.pid" ] && break; sleep 0.2; done
 kill -TERM "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null
 chk "a run stopped by TERM: the master is closed (-O exit) and the run dir is gone" '[ "$(lg exit)" = 1 ] && nsempty'
+
+# ===== 7. xreview r1 #1: a WEDGED master (answers -O check, never completes a client exchange) cannot hang a client
+#   Every ssh call that rides the master is bounded (MUX_CLIENT_SECS) and, on a timeout or an ssh failure, retried ONCE
+#   without the mux options (the old path); the probe's retry turns the mux off for the rest of the run.
+reset; s0=$(date +%s); MSSH_HANG_MATCH=test run; s1=$(date +%s)
+chk "wedged master, the destination probe hangs: bounded, retried without the mux, same line as the no-mux run, run done in time" \
+    '[ "$RC" = 0 ] && [ "$OUT" = "$WANT" ] && [ $((s1-s0)) -lt 40 ] && [ "$(lg hung)" = 1 ] && [ "$(lg login)" -ge 1 ] && nsempty'
+reset; s0=$(date +%s); MSSH_HANG_MATCH=find run; s1=$(date +%s)
+chk "wedged master, a command at the destination (the sweep) hangs: bounded, retried once without the mux, same line" \
+    '[ "$RC" = 0 ] && [ "$OUT" = "$WANT" ] && [ $((s1-s0)) -lt 40 ] && [ "$(lg hung)" -ge 1 ] && [ "$(lg login)" -ge 1 ] && [ "$(find "$T/remote/t" -name "*.jsonl" | wc -l)" = 30 ]'
+reset; s0=$(date +%s); MSSH_HANG_MATCH="rsync --server" TRANSCRIPTS_RSYNC_TIMEOUT=3 run; s1=$(date +%s)
+chk "wedged master, an rsync batch hangs: rsync's own timeout ends it, the batch is retried once without the mux and the mux is dropped for the rest; same line, all 30 files" \
+    '[ "$RC" = 0 ] && [ "$OUT" = "$WANT" ] && [ $((s1-s0)) -lt 60 ] && [ "$(lg hung)" = 1 ] && [ "$(find "$T/remote/t" -name "*.jsonl" | wc -l)" = 30 ]'
+
+reset; s0=$(date +%s); MSSH_HANG_MATCH=/ TRANSCRIPTS_RSYNC_TIMEOUT=3 run; s1=$(date +%s)
+chk "a master wedged for EVERY exchange: the first failed client drops the mux for the rest (one hung call, not one per call), same line" \
+    '[ "$RC" = 0 ] && [ "$OUT" = "$WANT" ] && [ "$(lg hung)" = 1 ] && [ $((s1-s0)) -lt 40 ] && [ "$(find "$T/remote/t" -name "*.jsonl" | wc -l)" = 30 ]'
+
+# ===== 8. xreview r1 #2: master setup time never moves the pass-budget decision
+#   6 batches, rsync takes 1 s each, budget 6 s, rsync 4 s a batch (integer SECONDS: keep one second of margin each side): starts batches at t=0 and t=4, stops at t=8. A master open
+#   that takes 3 s and then FAILS must change nothing: same line, same copied count as with the library disabled.
+RSY=$(command -v rsync); mkdir -p "$T/slowbin" "$T/src6/p"
+printf '#!/bin/sh\nsleep 4\nexec %s "$@"\n' "$RSY" > "$T/slowbin/rsync"; chmod +x "$T/slowbin/rsync"
+for n in 1 2 3 4 5 6; do head -c 1100000 /dev/zero | tr '\0' x > "$T/src6/p/b$n.jsonl"; done
+bud() { OUT=$(PATH="$T/slowbin:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=6 TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?; }
+reset; TRANSCRIPTS_MUX_LIB="$T/nonexistent.sh" bud; REF="$OUT"
+reset; MSSH_FAIL_MASTER=1 MSSH_MASTER_DELAY=3 bud; GOT="$OUT"
+chk "the reference run (library disabled) really is budget-limited: some batches not started, a warn" 'case "$REF" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 2 copied this pass to $DEST; 4 not started, left for the next pass"*) true;; *) false;; esac'
+chk "a master open that delays 3 s then fails: the very same line and count as with the library disabled" '[ "$GOT" = "$REF" ]'
+reset; MSSH_MASTER_DELAY=3 bud
+chk "a master open that delays 3 s and SUCCEEDS: the same budget decision too (setup is not part of the pass's clock)" '[ "$OUT" = "$REF" ]'
+reset; MSSH_EXIT_HANG=1 bud
+chk "a stalled -O exit at the end (teardown) is not counted either" '[ "$OUT" = "$REF" ]'
+
+# ===== 9. xreview r1 #3: the base must be a trusted, non-replaceable path
+reset; mkdir -p "$T/wa"; chmod 777 "$T/wa"; mkdir -m 700 "$T/wa/xrd"; XDG_RUNTIME_DIR="$T/wa/xrd" run
+chk "an ancestor that others can write to (777, not sticky) = no mux at all, the run is ok" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/wa/xrd")" ] && ! grep -q ControlPath "$T/log/calls"'
+reset; mkdir -p "$T/sb"; chmod 1777 "$T/sb"; mkdir -m 700 "$T/sb/xrd"; XDG_RUNTIME_DIR="$T/sb/xrd" run
+chk "a sticky ancestor that is OURS, not root's, is not trusted (only a sticky root-owned dir like /tmp is) = no mux" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/sb/xrd")" ]'
+reset; mkdir -p "$T/real/xrd"; chmod 700 "$T/real" "$T/real/xrd"; ln -s "$T/real" "$T/lnk"; XDG_RUNTIME_DIR="$T/lnk/xrd" run
+chk "a base reached through a symlinked component (realpath differs) = no mux, nothing created through it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/real/xrd")" ]'
+reset; mkdir -p "$T/ok/xrd"; chmod 700 "$T/ok" "$T/ok/xrd"; XDG_RUNTIME_DIR="$T/ok/xrd" run
+chk "negative control: a private base under our own 0700 dir (below the sticky root-owned /tmp) still gets its master" '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ "$OUT" = "$WANT" ]'
+# the replacement race, through a seam: scripts/lib/ssh-mux.sh calls mux_seam_after_verify between "verified" and "used"
+REALLIB="${TRANSCRIPTS_MUX_LIB:-$ROOT/scripts/lib/ssh-mux.sh}"; mkdir -p "$T/elsewhere2"; chmod 700 "$T/elsewhere2"
+cat > "$T/swaplib.sh" <<SW
+. "$REALLIB"
+mux_seam_after_verify() { mv "$NS" "$NS.moved" && ln -s "$T/elsewhere2" "$NS"; }
+SW
+reset; TRANSCRIPTS_MUX_LIB="$T/swaplib.sh" run
+chk "the verified namespace is renamed and replaced by a symlink between check and use: no mux, nothing left in the target, the run is ok" \
+    '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/elsewhere2")" ] && ! grep -q ControlPath "$T/log/calls"'
+mkdir -p "$T/pre/dreamteam-transcripts-push-mux"; chmod 700 "$T/pre" "$T/pre/dreamteam-transcripts-push-mux"
+cat > "$T/swaplib2.sh" <<SW
+. "$REALLIB"
+mux_seam_after_verify() { mv "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR.moved" && ln -s "$T/pre" "$XDG_RUNTIME_DIR"; }
+SW
+reset; TRANSCRIPTS_MUX_LIB="$T/swaplib2.sh" run
+chk "the BASE (an ancestor of the namespace) is replaced by a symlink between check and use: no mux, nothing left in the replacement" \
+    '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/pre/dreamteam-transcripts-push-mux")" ] && ! grep -q ControlPath "$T/log/calls"'
+reset
+
+# ===== 10. the numbers the reclaim age rests on (xreview r1 question)
+SL=$(sed -n 's/^MUX_SLEEP_S=\([0-9]*\);.*/\1/p' "$TP"); SM=$(sed -n 's/.*MUX_STALE_MIN=\([0-9]*\);.*/\1/p' "$TP")
+TM=$(sed -n 's/^TimeoutStartSec=\([0-9]*\)min$/\1/p' "$ROOT/systemd/dreamteam-transcripts-push.service")
+chk "unit TimeoutStartSec ($TM min) < the master's sleep ($SL s) < the reclaim age ($SM min): a reclaimed dir's master is long gone" '[ -n "$SL" ] && [ -n "$SM" ] && [ -n "$TM" ] && [ $((TM*60)) -lt "$SL" ] && [ "$SL" -lt $((SM*60)) ]'
 
 echo "----"; echo "transcripts-push-mux: $PASS passed, $FAIL failed (logins on the head: $LOGINS_HEAD; master+login total)"
 [ "$FAIL" -eq 0 ]

@@ -85,7 +85,22 @@ umask 077
 # (TimeoutStartSec=45min = 2700 s, +60 s), so the master of a killed run still ends by itself; a leftover run dir is
 # reclaimed only after the master's sleep is long gone (50 min > 2760 s).
 MUX_SLEEP_S=2760; MUX_STALE_MIN=50; MUX_NS=dreamteam-transcripts-push-mux
-MUX=(); MUXE=""
+MUX=(); MUXE=""; MUXSPENT=0
+# rssh <secs> <host> <remote command words…>: ONE ssh call, bounded. A call that rides the master is bounded first by
+# MUX_CLIENT_SECS (30, never above <secs>): ConnectTimeout does not cover the mux protocol, so a master that answered
+# -O check and then wedges would hold a client forever. On a timeout or an ssh failure (124, 137, 255) the call is
+# retried ONCE without the mux options (the old path, bounded by <secs>) and the mux is dropped from then on (in this
+# shell; a call inside $( ) cannot say so to its parent and just retries the same way).
+rssh() {
+  local secs=$1 host=$2 rc mc="${MUX_CLIENT_SECS:-30}"; shift 2
+  if [ "${#MUX[@]}" -gt 0 ]; then
+    [[ "$mc" =~ ^[0-9]{1,4}$ ]] && [ "$mc" -ge 1 ] || mc=30
+    [ "$mc" -le "$secs" ] || mc=$secs
+    timeout -k 2 "$mc" "$SSH" -o BatchMode=yes -o ConnectTimeout=15 "${MUX[@]}" -- "$host" "$@" </dev/null; rc=$?
+    case "$rc" in 124|137|255) MUX=(); MUXE="" ;; *) return "$rc" ;; esac
+  fi
+  timeout -k 5 "$secs" "$SSH" -o BatchMode=yes -o ConnectTimeout=15 -- "$host" "$@" </dev/null
+}
 # shellcheck disable=SC1090
 . "${TRANSCRIPTS_MUX_LIB:-$ROOT/scripts/lib/ssh-mux.sh}" 2>/dev/null || { mux_open() { return 1; }; mux_close() { :; }; }
 # These two reach rsync, which reads `host:path` as a REMOTE source and re-parses its -e string on spaces: so the
@@ -175,8 +190,11 @@ case "$DEST" in
   *)
     rhost="${DEST%%:*}"; rpath="${DEST#*:}"
     BOX="$rhost"; trap 'mux_close' EXIT
+    # the time the master takes to open (or to fail) is NOT part of the pass budget: MUXSPENT is taken off the clock
+    mx0=$SECONDS
     mux_open "${XDG_RUNTIME_DIR:-$HOME/.cache}" || echo "transcripts-push: no shared ssh master this run; each ssh call logs in on its own" >&2
-    "$SSH" -o BatchMode=yes -o ConnectTimeout=15 "${MUX[@]+"${MUX[@]}"}" -- "$rhost" test -d "$rpath" -a -w "$rpath" </dev/null >/dev/null 2>&1 \
+    MUXSPENT=$(( SECONDS - mx0 ))
+    rssh 60 "$rhost" test -d "$rpath" -a -w "$rpath" >/dev/null 2>&1 \
       || { check_line "$CHECK" fail "destination $DEST unreachable or not a writable directory" "$OWNER"; exit $?; }
     ;;
 esac
@@ -189,6 +207,8 @@ QUIET="${TRANSCRIPTS_QUIET_S:-120}"
 BUDGET="${TRANSCRIPTS_PASS_BUDGET_S:-360}"; BATCHMB="${TRANSCRIPTS_BATCH_MB:-32}"
 [[ "$BUDGET" =~ ^[0-9]{1,5}$ ]] && [ "$BUDGET" -ge 1 ] || { check_line "$CHECK" fail "TRANSCRIPTS_PASS_BUDGET_S must be a whole number of seconds, 1-99999 (got '$BUDGET')" "$OWNER"; exit $?; }
 [[ "$BATCHMB" =~ ^[0-9]{1,5}$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_BATCH_MB must be a whole number of MB (got '$BATCHMB')" "$OWNER"; exit $?; }
+RSYNCTO="${TRANSCRIPTS_RSYNC_TIMEOUT:-120}"
+[[ "$RSYNCTO" =~ ^[0-9]{1,4}$ ]] && [ "$RSYNCTO" -ge 1 ] || { check_line "$CHECK" fail "TRANSCRIPTS_RSYNC_TIMEOUT must be a whole number of seconds, 1-9999 (got '$RSYNCTO')" "$OWNER"; exit $?; }
 DTO="${TRANSCRIPTS_DEST_TIMEOUT:-60}"
 [[ "$DTO" =~ ^[0-9]{1,4}$ ]] && [ "$DTO" -ge 1 ] || { check_line "$CHECK" fail "TRANSCRIPTS_DEST_TIMEOUT must be a whole number of seconds, 1-9999 (got '$DTO')" "$OWNER"; exit $?; }
 # Where to run a command against the destination: here, or over ssh on the destination's host. Two rules:
@@ -199,7 +219,7 @@ at_dest() {
   case "$DEST" in
     /*) timeout -k 5 "$DTO" "$@" ;;
     *)  local q; q=$(printf '%q ' "$@")
-        timeout -k 5 "$DTO" "$SSH" -o BatchMode=yes -o ConnectTimeout=15 "${MUX[@]+"${MUX[@]}"}" -- "${DEST%%:*}" "$q" </dev/null ;;
+        rssh "$DTO" "${DEST%%:*}" "$q" ;;
   esac
 }
 DPATH="$DEST"; case "$DEST" in /*) ;; *) DPATH="${DEST#*:}" ;; esac
@@ -286,13 +306,18 @@ rc=0; sent=0; left=0; vanished=0; batch="$act"; declare -A given=()
 mapfile -d '' -t RECS < <(sort -z -n "$list")
 i=0; started=0
 while [ "$i" -lt "${#RECS[@]}" ]; do
-  if [ "$started" -gt 0 ] && [ "$SECONDS" -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
+  if [ "$started" -gt 0 ] && [ $(( SECONDS - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
   : > "$batch"; bsz=0
   while [ "$i" -lt "${#RECS[@]}" ]; do
     rec=${RECS[$i]}; i=$((i + 1)); printf '%s\0' "${rec#* }" >> "$batch"; given["${rec#* }"]=1; bsz=$(( bsz + ${rec%% *} ))
     [ "$bsz" -lt $(( BATCHMB * 1048576 )) ] || break
   done
-  rsync -a --no-owner --no-group --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout=120 --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
+  for attempt in 1 2; do
+    rsync -a --no-owner --no-group --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
+    # a batch that rode a wedged master ends by rsync's own I/O timeout (30, 35) or an ssh failure (255): once more
+    # without the mux, which is dropped for the rest of the pass (this loop runs in the main shell)
+    if [ "$attempt" = 1 ] && [ -n "$MUXE" ] && { [ "$brc" = 30 ] || [ "$brc" = 35 ] || [ "$brc" = 255 ]; }; then MUX=(); MUXE=""; else break; fi
+  done
   started=$((started + 1)); sent=$(( sent + $(grep -cE '^[<>]f[^ ]{9} [0-9]+ ' "$rout") ))
   case "$brc" in 0) ;; 24) vanished=1 ;; *) rc=$brc; break ;; esac
 done
