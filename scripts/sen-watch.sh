@@ -55,20 +55,32 @@ remote_compact_once() {
 # applies each HERE with the plan's lanectl (the files the sweep reads) and answers. A sweep request touches sweep-now,
 # which the next sweep tick notes, as before. Its output: one [lanes] line when it took something or failed, request
 # ids and kinds only (never a device id, never the key). A non-zero exit is a line of its own, never silence; the same
-# failure line repeats at most hourly (before the key is installed it would say so every minute). Seams for the test
-# only: LANE_PY, LANE_REQUESTS, LANES_TIMEOUT.
+# failure repeats at most hourly (before the key is installed it would say so every minute). Seams for the test only:
+# LANE_PY, LANE_REQUESTS, LANES_TIMEOUT, LANES_CAP.
 LANE_PY="${LANE_PY:-$HOME/srv/plan.realm.watch/.venv/bin/python}"; LANE_REQUESTS="${LANE_REQUESTS:-$HOME/srv/plan.realm.watch/scripts/lane_requests.py}"
-lane_requests_once() {   # stdout: the run's lines, each "[lanes] ...", controls made visible, then its exit if non-zero
-  local rc
-  { timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" 2>&1; rc=$?; [ "$rc" -eq 0 ] || echo "lane_requests.py exited $rc"; } \
-    | sed -e 's/\r/^M/g' -e 's/\x1b/^[/g' -e 's/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/^?/g' -e 's/^\[lanes\] //' -e 's/^/[lanes] /'
+lane_requests_once() {   # stdout: the run's lines, each "[lanes] ...", then its exit as a line of its own if non-zero
+  # The run writes to a file, not a pipe: the bound ends the wait even if a stray child keeps the descriptor (xreview
+  # r1 #3); at most LANES_CAP bytes are read back (#4); every byte outside printable ASCII becomes "?", a tab a space,
+  # a NUL nothing (#2); awk ends every record with a newline, so the exit line is always its own (#1).
+  local f rc size cap=${LANES_CAP:-8192}
+  f=$(mktemp "${STATE:-${TMPDIR:-/tmp}}/lanes.XXXXXX") || { echo "[lanes] cannot make a temp file"; return 0; }
+  timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" > "$f" 2>&1 < /dev/null; rc=$?
+  size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+  head -c "$cap" "$f" | LC_ALL=C tr -d '\000' | LC_ALL=C tr '\011' ' ' | LC_ALL=C tr '\001-\010\013-\037\177-\377' '?' \
+    | awk '{ sub(/^\[lanes\] /, ""); print "[lanes] " $0 }'
+  [ "$size" -le "$cap" ] || echo "[lanes] output cut at $cap bytes (it wrote $size)"
+  [ "$rc" -eq 0 ] || echo "[lanes] lane_requests.py exited $rc"
+  rm -f -- "$f"
 }
-lanes_emit() {           # $1: one run's output; printed unless it repeats the last printed output within the hour
+lanes_emit() {           # $1: one run's output. A failure (it ends "exited N") that repeats the last printed one within
+  # the hour is held; anything else always prints, a "took" line included (xreview r1 #5). A quiet run resets.
   local out=$1 now; now=$(date +%s)
   [ -n "$out" ] || { LANES_LAST=""; return 0; }
-  if [ "$out" != "${LANES_LAST:-}" ] || [ $((now - ${LANES_AT:-0})) -ge 3600 ]; then
-    printf '%s\n' "$out"; LANES_LAST=$out; LANES_AT=$now
-  fi
+  case "$out" in
+    *"lane_requests.py exited "*)
+      if [ "$out" = "${LANES_LAST:-}" ] && [ $((now - ${LANES_AT:-0})) -lt 3600 ]; then return 0; fi ;;
+  esac
+  printf '%s\n' "$out"; LANES_LAST=$out; LANES_AT=$now
 }
 ( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
 wait
