@@ -6,13 +6,13 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$(mktemp -d)"; trap 'rm -rf -- "$W"' EXIT
 LIB="$ROOT/scripts/lib/ssh-mux.sh"; TPS="$ROOT/scripts/transcripts-push.sh"
-n=0; dead=0
+n=0; dead=0; bad=0   # bad: a mutant that did not apply or did not build tests nothing: it fails the run
 mut() {   # mut <name> <lib|tp> <sed expression>
   local name="$1" what="$2" expr="$3" lib="$LIB" tp="$TPS" out
   [ -z "${ONLY:-}" ] || [[ "$name" =~ $ONLY ]] || return 0   # ONLY=<regex of mutant names>: run a few
   n=$((n+1))
-  if [ "$what" = lib ]; then sed -e "$expr" "$LIB" > "$W/m.sh"; cmp -s "$LIB" "$W/m.sh" && { echo "NOT APPLIED: $name"; return; }; lib="$W/m.sh"; bash -n "$lib" || { echo "BUILD ERROR: $name"; return; }
-  else sed -e "$expr" "$TPS" > "$W/tp.sh"; cmp -s "$TPS" "$W/tp.sh" && { echo "NOT APPLIED: $name"; return; }; tp="$W/tp.sh"; bash -n "$tp" || { echo "BUILD ERROR: $name"; return; }; fi
+  if [ "$what" = lib ]; then sed -e "$expr" "$LIB" > "$W/m.sh"; cmp -s "$LIB" "$W/m.sh" && { echo "NOT APPLIED: $name"; bad=$((bad+1)); return; }; lib="$W/m.sh"; bash -n "$lib" || { echo "BUILD ERROR: $name"; bad=$((bad+1)); return; }
+  else sed -e "$expr" "$TPS" > "$W/tp.sh"; cmp -s "$TPS" "$W/tp.sh" && { echo "NOT APPLIED: $name"; bad=$((bad+1)); return; }; tp="$W/tp.sh"; bash -n "$tp" || { echo "BUILD ERROR: $name"; bad=$((bad+1)); return; }; fi
   out=$(TP="$tp" TRANSCRIPTS_MUX_LIB="$lib" bash "$ROOT/tests/test-transcripts-push-mux.sh" 2>&1); local rc=$?
   if [ "$rc" -ne 0 ] && grep -q '^FAIL:' <<< "$out"; then dead=$((dead+1)); echo "RED  $name  <- $(grep -m1 '^FAIL:' <<< "$out" | cut -c7-90)"
   else echo "GREEN (SURVIVED) $name"; fi
@@ -48,5 +48,5 @@ mut "namespace identity not compared"       lib 's/if \[ "\$(stat -c %d:%i -- "\
 mut "failed attempt's partial output emitted"  tp  's/^    case "\$rc" in 124|137|255) MUX=(); MUXE="" ;;/    case "$rc" in 124|137|255) [ -z "$out" ] || printf "%s\\n" "$out"; MUX=(); MUXE="" ;;/'
 mut "first attempt's finished files lost"      tp  's/^      prev=\$(grep -E .*; MUX=(); MUXE=""$/      prev=""; MUX=(); MUXE=""/'
 mut "a file both attempts sent counted twice"  tp  's/if (!(n in s)) {/if (1) {/'
-echo "----"; echo "mutants: $n, red: $dead"
-[ "$dead" -eq "$n" ]
+echo "----"; echo "mutants: $n, red: $dead, not applied or not built: $bad"
+[ "$dead" -eq "$n" ] && [ "$bad" -eq 0 ]
