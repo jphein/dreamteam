@@ -9,7 +9,9 @@
 #     ASCII is "?", a tab a space, a NUL nothing; at most LANES_CAP bytes are read back, and a cut says so;
 #   • a non-zero exit is a line of its own even after a partial line, never silence; stderr (a traceback) is kept;
 #   • the run writes to a file, so a stray child holding the descriptor never stalls the loop; TERM ignored: -k 5;
-#   • the same FAILURE repeats at most hourly; a "took" line always prints; a quiet run resets (xreview r1 on #399).
+#   • the same FAILURE repeats at most hourly; a "took" line always prints; a quiet run resets (xreview r1 on #399);
+#   • a setup failure (temp file, file limit) is one fixed [lanes] line, nothing on stderr; when the run ends, however
+#     it ends, its process group is killed, so no worker or child outlives it (xreview r5 on #399).
 # ISOLATION: lane_requests_once and lanes_emit are cut out of the script and run against stub runners (LANE_PY,
 # LANE_REQUESTS, LANES_TIMEOUT); the REAL functions run unmodified. No plan, no network.
 #
@@ -24,7 +26,7 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 finish() { echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exit; }
 
 grep -q '^( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &$' "$W" && pass "the loop runs every 60 s" || fail "no 60 s lane-requests loop"
-grep -q 'timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" > "$f" 2>&1 < /dev/null' "$W" && pass "bounded by timeout -k 5 30, stderr kept, output to a file" || fail "the run is not bounded by timeout -k 5 30 with stdout and stderr to a file"
+grep -qF 'exec setsid timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" ) > "$f" 2>&1 < /dev/null &' "$W" && pass "bounded by timeout -k 5 30 in its own session, stderr kept, output to a file" || fail "the run is not bounded by setsid timeout -k 5 30 with stdout and stderr to a file"
 grep -q 'srv/plan.realm.watch/scripts/lane_requests.py' "$W" && pass "it runs the plan's own script" || fail "not the plan's scripts/lane_requests.py"
 bash -n "$W" && pass "sen-watch.sh parses" || fail "sen-watch.sh has a syntax error"
 source <(sed -n '/^lane_requests_once() {/,/^}/p; /^lanes_emit() {/,/^}/p' "$W")
@@ -107,4 +109,31 @@ stub 'echo "[lanes] about to go"; kill -9 $PPID; sleep 2'
 out=$(LANES_TIMEOUT=5 lane_requests_once 2>"$TMP/e3")
 [ "$out" = "$(printf '[lanes] about to go\n[lanes] lane_requests.py exited 137')" ] && pass "a killed supervisor is a [lanes] exit line" || fail "got: $out"
 [ ! -s "$TMP/e1" ] && [ ! -s "$TMP/e2" ] && [ ! -s "$TMP/e3" ] && pass "no unprefixed stderr on a forced end" || fail "stderr leaked: $(cat "$TMP/e1" "$TMP/e2" "$TMP/e3")"
+# xreview r5 on #399, item 1: a setup failure is one fixed [lanes] line and nothing reaches stderr
+stub 'touch "$0.ran"'
+rm -f "$TMP/runner.ran"
+out=$(STATE="$TMP/no/such/dir" lane_requests_once 2>"$TMP/s1")
+[ "$out" = "[lanes] cannot make a temp file" ] && [ ! -s "$TMP/s1" ] && [ ! -e "$TMP/runner.ran" ] && pass "no temp file: one fixed line, no stderr, not run" || fail "mktemp: out=$out err=$(cat "$TMP/s1")"
+out=$( mktemp() { echo "$TMP/no/such/dir/lanes.x"; }; lane_requests_once 2>"$TMP/s2")
+[ "$out" = "[lanes] cannot write its temp file" ] && [ ! -s "$TMP/s2" ] && [ ! -e "$TMP/runner.ran" ] && pass "an unwritable temp file: one fixed line, no stderr, not run" || fail "open: out=$out err=$(cat "$TMP/s2")"
+out=$(LANES_FILE_KB=x lane_requests_once 2>"$TMP/s3")
+[ "$out" = "[lanes] cannot set the file limit; nothing was run" ] && [ ! -s "$TMP/s3" ] && [ ! -e "$TMP/runner.ran" ] && pass "a file limit that cannot be set: one fixed line, no stderr, not run" || fail "ulimit: out=$out err=$(cat "$TMP/s3")"
+[ -z "$(ls "$TMP"/lanes.* 2>/dev/null)" ] && pass "no temp file is left behind" || fail "left: $(ls "$TMP"/lanes.*)"
+LANES_LAST=""; LANES_AT=0; C="[lanes] cannot make a temp file"
+lanes_emit "$C" > "$E.c1"; lanes_emit "$C" > "$E.c2"
+[ "$(cat "$E.c1")" = "$C" ] && [ ! -s "$E.c2" ] && pass "a repeated setup failure is held within the hour" || fail "setup failure: $(cat "$E.c1") / $(cat "$E.c2")"
+
+# item 2: the supervisor killed mid-run: the worker and its child are gone once the call returns. Control: the same
+# run under a bare timeout (no group kill) leaves the child alive, so the probe can see a survivor.
+alive() { local st; st=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$st" in Z*|"") return 1;; esac; }
+gone() { local i; for i in $(seq 20); do alive "$1" || return 0; sleep 0.1; done; return 1; }
+stub "sleep 300 & echo \$! > $TMP/kid; echo \$\$ > $TMP/worker; echo '[lanes] about to go'; kill -9 \$PPID; sleep 300"
+rm -f "$TMP/kid" "$TMP/worker"; SECONDS=0
+out=$(LANES_TIMEOUT=20 STATE="$TMP" lane_requests_once 2>"$TMP/s4"); kid=$(cat "$TMP/kid"); wk=$(cat "$TMP/worker")
+[ "$SECONDS" -lt 5 ] && [ -n "$kid" ] && [ -n "$wk" ] && gone "$wk" && gone "$kid" && [ ! -s "$TMP/s4" ] && pass "a killed supervisor leaves no worker or child behind" || { fail "survivors after $SECONDS s: worker $wk $(ps -o stat= -p "$wk"), child $kid $(ps -o stat= -p "$kid")"; kill -9 "$wk" "$kid" 2>/dev/null; }
+rm -f "$TMP/kid" "$TMP/worker"
+{ ( exec setsid timeout -k 5 20 bash "$TMP/runner" ) > "$TMP/ctl2.out" 2>&1; } 2>/dev/null; sleep 0.3; kid=$(cat "$TMP/kid"); wk=$(cat "$TMP/worker")
+pg=$(ps -o pgid= -p "$kid" 2>/dev/null | tr -d ' ')
+alive "$kid" && pass "control: under a bare timeout the same kill leaves the child alive" || fail "control saw no survivor (child $kid)"
+[ -n "$pg" ] && [ "$pg" -gt 1 ] && kill -9 -- "-$pg" 2>/dev/null; kill -9 "$wk" "$kid" 2>/dev/null
 finish
