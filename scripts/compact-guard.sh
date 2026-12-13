@@ -28,6 +28,37 @@ CWD="$(jf '.cwd')"; [ -n "$CWD" ] || CWD="$PWD"
 TEAM="$(jf '.team_name')"
 TS=$(date +%FT%T)
 
+# One line per compaction (plan FRICTION 265, Sen 2026-12-12 18:58): when did each session last compact, on which host.
+# The plan's Hearth reads it so JP can tell when a lead's picture is fresh. Per-host file (state/ syncs between hosts,
+# so one shared file would fork into conflict copies). Fields: ts, event, trigger, session id, host, tmux session:window
+# (when in tmux), project (the cwd's base name). Never transcript text. Capped at COMPACT_LOG_MAX lines. It can never
+# fail or slow the hook: every error is one line on stderr, the hook still exits 0 and prints the same systemMessage.
+compaction_log() {
+  local host log line tmx sid max n tmp
+  host="$(hostname -s 2>/dev/null || uname -n 2>/dev/null || echo unknown)"
+  host="$(printf '%s' "$host" | tr -cd 'A-Za-z0-9._-' | cut -c1-64)"; [ -n "$host" ] || host=unknown
+  log="$STATE/compactions-$host.jsonl"
+  max="${COMPACT_LOG_MAX:-2000}"; case "$max" in ''|*[!0-9]*) max=2000;; esac
+  tmx=""
+  if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
+    tmx="$(timeout 2 tmux display-message -p '#S:#I' 2>/dev/null | head -1 | cut -c1-80)" || tmx=""
+  fi
+  sid="$(jf '.session_id')"
+  line="$(jq -cn --arg ts "$(date -Iseconds)" --arg ev "$EVENT" --arg tr "${TRIGGER:-}" --arg sid "$sid" \
+            --arg host "$host" --arg tmux "$tmx" --arg project "$(basename -- "$CWD")" \
+            '{ts:$ts, event:$ev, trigger:$tr, session_id:$sid, host:$host, tmux:$tmux, project:$project}')" \
+    || { echo "compact-guard: compaction log: couldn't build the line" >&2; return 0; }
+  printf '%s\n' "$line" >> "$log" || { echo "compact-guard: compaction log: couldn't append to $log" >&2; return 0; }
+  n="$(wc -l < "$log" 2>/dev/null || echo 0)"
+  if [ "${n:-0}" -gt $((max + max / 5)) ]; then           # trim with headroom, so it isn't rewritten every time
+    tmp="$(mktemp "$log.XXXXXX" 2>/dev/null)" || { echo "compact-guard: compaction log: couldn't trim" >&2; return 0; }
+    if tail -n "$max" "$log" > "$tmp" 2>/dev/null && mv -f "$tmp" "$log" 2>/dev/null; then :; else
+      rm -f -- "$tmp"; echo "compact-guard: compaction log: couldn't trim $log" >&2
+    fi
+  fi
+  return 0
+}
+
 roster_json() { bash "$ROOT/scripts/roster.sh" ${TEAM:+--team "$TEAM"} --json 2>/dev/null || true; }
 roster_line() {
   roster_json | jq -r 'if (.agents|length) > 0 then [.agents[] | "\(.name)(\(.status))"] | join(" ") else "no team" end' 2>/dev/null || echo "n/a"
@@ -35,6 +66,7 @@ roster_line() {
 
 case "$EVENT" in
   PreCompact)
+    compaction_log >/dev/null || true
     {
       echo "# dreamteam HANDOFF (auto) — written by PreCompact hook"
       echo "Updated: $TS   trigger: ${TRIGGER:-?}   cwd: $CWD"
