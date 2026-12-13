@@ -35,7 +35,7 @@ CFG
 printf '#!/bin/sh\nexec ssh -F "%s/ssh_config" "$@"\n' "$T" > "$T/sshw"; chmod +x "$T/sshw"
 export HOME="$T/home" XDG_STATE_HOME="$T/state" XDG_RUNTIME_DIR="$T/xrd" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=familiar \
        CLAUDE_PLUGIN_ROOT="$ROOT" TRANSCRIPTS_SRC="$T/src" TRANSCRIPTS_QUIET_S=0 TRANSCRIPTS_MIN_FREE_GB=0 TRANSCRIPTS_BATCH_MB=1 TRANSCRIPTS_SSH="$T/sshw"
-mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$T/src/p" "$T/remote"
+mkdir -p -m 700 "$XDG_RUNTIME_DIR"; mkdir -p "$HOME" "$T/src/p" "$T/remote"
 bash "$ROOT/scripts/transcripts-push.sh" --init "far:$T/remote" >/dev/null; touch -d '1 hour ago' "$XDG_STATE_HOME/dreamteam/transcripts-push.cut"
 for n in $(seq 1 12); do head -c 1100000 /dev/zero | tr '\0' x > "$T/src/p/s$n.jsonl"; done
 out=$(bash "$ROOT/scripts/transcripts-push.sh" 2>"$T/err"); rc=$?
