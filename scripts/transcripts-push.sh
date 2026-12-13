@@ -96,8 +96,13 @@ rssh() {
   if [ "${#MUX[@]}" -gt 0 ]; then
     [[ "$mc" =~ ^[0-9]{1,4}$ ]] && [ "$mc" -ge 1 ] || mc=30
     [ "$mc" -le "$secs" ] || mc=$secs
-    timeout -k 2 "$mc" "$SSH" -o BatchMode=yes -o ConnectTimeout=15 "${MUX[@]}" -- "$host" "$@" </dev/null; rc=$?
-    case "$rc" in 124|137|255) MUX=(); MUXE="" ;; *) return "$rc" ;; esac
+    # the mux attempt's output is held back: if it fails halfway (a df header, then a stall) only the FINAL attempt's
+    # output reaches the caller, never the two joined. What a failed attempt did at the destination stays done: a
+    # sweep that deleted some temp files before it stalled leaves them deleted, and the retry's list (hence the line's
+    # "swept N") does not include them: an undercount of a harmless cleanup, never an overcount.
+    local out
+    out=$(timeout -k 2 "$mc" "$SSH" -o BatchMode=yes -o ConnectTimeout=15 "${MUX[@]}" -- "$host" "$@" </dev/null); rc=$?
+    case "$rc" in 124|137|255) MUX=(); MUXE="" ;; *) [ -z "$out" ] || printf '%s\n' "$out"; return "$rc" ;; esac
   fi
   timeout -k 5 "$secs" "$SSH" -o BatchMode=yes -o ConnectTimeout=15 -- "$host" "$@" </dev/null
 }
@@ -312,13 +317,18 @@ while [ "$i" -lt "${#RECS[@]}" ]; do
     rec=${RECS[$i]}; i=$((i + 1)); printf '%s\0' "${rec#* }" >> "$batch"; given["${rec#* }"]=1; bsz=$(( bsz + ${rec%% *} ))
     [ "$bsz" -lt $(( BATCHMB * 1048576 )) ] || break
   done
+  prev=""   # the finished-transfer lines of a failed first attempt: they count, the retry only finishes the rest
   for attempt in 1 2; do
     rsync -a --no-owner --no-group --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
     # a batch that rode a wedged master ends by rsync's own I/O timeout (30, 35) or an ssh failure (255): once more
     # without the mux, which is dropped for the rest of the pass (this loop runs in the main shell)
-    if [ "$attempt" = 1 ] && [ -n "$MUXE" ] && { [ "$brc" = 30 ] || [ "$brc" = 35 ] || [ "$brc" = 255 ]; }; then MUX=(); MUXE=""; else break; fi
+    if [ "$attempt" = 1 ] && [ -n "$MUXE" ] && { [ "$brc" = 30 ] || [ "$brc" = 35 ] || [ "$brc" = 255 ]; }; then
+      prev=$(grep -E '^[<>]f[^ ]{9} [0-9]+ ' "$rout"); MUX=(); MUXE=""
+    else break; fi
   done
-  started=$((started + 1)); sent=$(( sent + $(grep -cE '^[<>]f[^ ]{9} [0-9]+ ' "$rout") ))
+  # copied = DISTINCT names finished by either attempt (a file both sent is one), by rsync's own lines
+  started=$((started + 1)); sent=$(( sent + $( { [ -z "$prev" ] || printf '%s\n' "$prev"; grep -E '^[<>]f[^ ]{9} [0-9]+ ' "$rout"; } \
+    | awk '{ n = $0; sub(/^[^ ]+ [0-9]+ /, "", n); if (!(n in s)) { s[n] = 1; c++ } } END { print c + 0 }') ))
   case "$brc" in 0) ;; 24) vanished=1 ;; *) rc=$brc; break ;; esac
 done
 [ "$rc" -ne 0 ] || [ "$vanished" -eq 0 ] || rc=24

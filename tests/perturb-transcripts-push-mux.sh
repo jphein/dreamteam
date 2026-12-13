@@ -36,7 +36,7 @@ mut "rsync -e without the mux options"    tp  's/ConnectTimeout=15\$MUXE" --/Con
 mut "mux not dropped after a failed client" tp  's/124|137|255) MUX=(); MUXE=""/124|137|255) :/'
 mut "EXIT trap replaced, not combined"    tp  "s/; mux_close' EXIT/' EXIT/"
 mut "local destination opens a master"    tp  's/^  \/\*)$/  \/*) BOX=x; mux_open "$XDG_RUNTIME_DIR" || true/'
-mut "mux client without an outer timeout"   tp  's/^    timeout -k 2 "\$mc" "\$SSH"/    "$SSH"/'
+mut "mux client without an outer timeout"   tp  's/out=\$(timeout -k 2 "\$mc" "\$SSH"/out=$("$SSH"/'
 mut "no retry without the mux"              tp  's/^    case "\$rc" in 124|137|255)/    case "$rc" in 99)/'
 mut "rsync batch not retried"               tp  's/\[ "\$attempt" = 1 \] \&\& /[ "$attempt" = 9 ] \&\& /'
 mut "budget on the raw clock"               tp  's/\[ \$(( SECONDS - MUXSPENT )) -ge "\$BUDGET" \]/[ "$SECONDS" -ge "$BUDGET" ]/'
@@ -45,5 +45,8 @@ mut "others-writable ancestor accepted"     lib 's/8#022 )) -ne 0/8#000 )) -ne 0
 mut "sticky ancestor of any owner accepted" lib 's/ \&\& \[ "\$o" = 0 \]; } || return 1/; } || return 1/'
 mut "symlinked base component accepted"     lib 's/^  \[ "\$(realpath -e -- "\$p" 2>\/dev\/null)" = "\$p" \] || return 1/  true/; s/ || \[ "\$rd" != "\$ns\/\${MUX_DIR##\*\/}" \]//; s/ || ! mux_trusted "\$base"//; s/stat -c .%u %a. -- "\$d"/stat -L -c "%u %a" -- "$d"/'   # the other layers overlap (a symlink is mode 777 to lstat): off as well
 mut "namespace identity not compared"       lib 's/if \[ "\$(stat -c %d:%i -- "\$ns" 2>\/dev\/null)" != "\$id1" \] || /if false || /; s/ || \[ "\$rd" != "\$ns\/\${MUX_DIR##\*\/}" \]//'   # the realpath-inside check overlaps: off as well
+mut "failed attempt's partial output emitted"  tp  's/^    case "\$rc" in 124|137|255) MUX=(); MUXE="" ;;/    case "$rc" in 124|137|255) [ -z "$out" ] || printf "%s\\n" "$out"; MUX=(); MUXE="" ;;/'
+mut "first attempt's finished files lost"      tp  's/^      prev=\$(grep -E .*; MUX=(); MUXE=""$/      prev=""; MUX=(); MUXE=""/'
+mut "a file both attempts sent counted twice"  tp  's/if (!(n in s)) {/if (1) {/'
 echo "----"; echo "mutants: $n, red: $dead"
 [ "$dead" -eq "$n" ]

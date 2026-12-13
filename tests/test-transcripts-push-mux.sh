@@ -53,6 +53,12 @@ if [ -n "\$cp" ]; then
   if [ -e "\$cp" ]; then
     [ -e "\$cp.checked" ] || echo premature >> "\$T/log/logins"
     if [ -n "\${MSSH_HANG_MATCH:-}" ]; then case "\${rest[*]:1}" in *"\$MSSH_HANG_MATCH"*) echo hung >> "\$T/log/logins"; exec sleep 8 9>&-;; esac; fi   # a wedged master: answers -O check, never completes a client exchange
+    if [ -n "\${MSSH_PARTIAL:-}" ]; then   # a wedge that has already printed part of its answer
+      case "\${rest[*]:1}" in
+        *df*) echo hung >> "\$T/log/logins"; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; exec sleep 8 9>&-;;
+        *find*) echo hung >> "\$T/log/logins"; echo "/not/really/.swept.jsonl.AAAAAA"; exec sleep 8 9>&-;;
+      esac
+    fi
     echo shared >> "\$T/log/logins"
     [ -n "\${MSSH_DIE_AFTER:-}" ] && [ "\$(grep -c '^shared' "\$T/log/logins")" -ge "\$MSSH_DIE_AFTER" ] && rm -f "\$cp"
   else echo login >> "\$T/log/logins"; fi
@@ -169,6 +175,46 @@ chk "wedged master, an rsync batch hangs: rsync's own timeout ends it, the batch
 reset; s0=$(date +%s); MSSH_HANG_MATCH=/ TRANSCRIPTS_RSYNC_TIMEOUT=3 run; s1=$(date +%s)
 chk "a master wedged for EVERY exchange: the first failed client drops the mux for the rest (one hung call, not one per call), same line" \
     '[ "$RC" = 0 ] && [ "$OUT" = "$WANT" ] && [ "$(lg hung)" = 1 ] && [ $((s1-s0)) -lt 40 ] && [ "$(find "$T/remote/t" -name "*.jsonl" | wc -l)" = 30 ]'
+
+# ===== 7b. xreview r2 #2: a failed attempt's PARTIAL output never reaches the caller
+#   df prints its header and stalls; the sweep prints a name and stalls; both are retried without the mux and the caller
+#   sees ONLY the retry's output. A failed sweep attempt's output is discarded whole (its names are not counted as swept;
+#   anything it already deleted stays deleted: temp files, an undercount of "swept", never an overcount).
+reset; mkdir -p "$T/remote/t"; s0=$(date +%s); MSSH_PARTIAL=1 run; s1=$(date +%s)
+chk "partial output (a df header, a swept name) before a timeout: only the retry's output is read, the line equals the no-mux line" \
+    '[ "$RC" = 0 ] && [ "$OUT" = "$WANT" ] && [ "$(lg hung)" = 2 ] && [ $((s1-s0)) -lt 60 ]'
+reset; mkdir -p "$T/remote/t"; echo old > "$T/remote/t/.zz.jsonl.AAAAAA"; touch -d '30 minutes ago' "$T/remote/t/.zz.jsonl.AAAAAA"; MSSH_FAIL_MASTER=1 run; NOMUX="$OUT"
+reset; mkdir -p "$T/remote/t"; echo old > "$T/remote/t/.zz.jsonl.AAAAAA"; touch -d '30 minutes ago' "$T/remote/t/.zz.jsonl.AAAAAA"; MSSH_PARTIAL=1 run
+chk "with a real stale temp file to sweep: the swept count and the whole line equal the no-mux run's (1 swept, not 2)" '[ "$RC" = 0 ] && [ "$OUT" = "$NOMUX" ] && case "$OUT" in *"swept 1 stale rsync temp file(s)"*) true;; *) false;; esac'
+
+# ===== 7c. xreview r2 #1: files a failed mux attempt FINISHED are still counted; none is counted twice
+#   One batch of 4. The first (mux) rsync finishes file 1 and then exits 30; the retry finishes 2-4 (1 is up to date).
+RSY=$(command -v rsync); mkdir -p "$T/rsbin" "$T/src4/p"
+for n in 1 2 3 4; do head -c 1100000 /dev/zero | tr '\0' "$n" > "$T/src4/p/f$n.jsonl"; done
+cat > "$T/rsbin/rsync" <<RS
+#!/bin/bash
+# stand-in rsync: with RS_MODE set, the FIRST call that carries a ControlPath finishes only the first file of its list
+# and exits 30 (rsync's I/O timeout); RS_MODE=again also removes that file at the destination, so the retry sends it
+# again. Every other call is the real rsync.
+if [ -n "\${RS_MODE:-}" ] && [ ! -e "$T/rs.state" ] && [[ "\$*" == *ControlPath* ]]; then
+  : > "$T/rs.state"; args=(); ff=""
+  for a in "\$@"; do case "\$a" in --files-from=*) ff=\${a#--files-from=}; args+=("--files-from=$T/rs.one");; *) args+=("\$a");; esac; done
+  head -z -n1 "\$ff" > "$T/rs.one"; first=\$(tr -d '\0' < "$T/rs.one")
+  $RSY "\${args[@]}"
+  if [ "\$RS_MODE" = again ]; then dest=\${@: -1}; rm -f "\${dest#*:}\$first"; fi
+  exit 30
+fi
+exec $RSY "\$@"
+RS
+chmod +x "$T/rsbin/rsync"
+rs() { rm -f "$T/rs.state"; OUT=$(PATH="$T/rsbin:$PATH" TRANSCRIPTS_SRC="$T/src4" TRANSCRIPTS_BATCH_MB=100 TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?; }
+W4="CHECK transcripts-push ok · 4 transcripts changed since the cut, all at $DEST (4 copied this pass) · every 10 min, owner Sen"
+reset; MSSH_FAIL_MASTER=1 rs; REF4="$OUT"
+reset; RS_MODE=once rs; G1="$OUT"
+chk "the no-mux reference counts 4" '[ "$REF4" = "$W4" ]'
+chk "attempt 1 finishes file 1 then exits 30, the retry finishes 2-4: the line says 4 copied, equal to the no-mux run's" '[ "$G1" = "$REF4" ] && [ "$(find "$T/remote/t" -name "*.jsonl" | wc -l)" = 4 ] && [ -e "$T/rs.state" ]'
+reset; RS_MODE=again rs; G2="$OUT"
+chk "a file BOTH attempts transferred is counted once (4, not 5)" '[ "$G2" = "$REF4" ]'
 
 # ===== 8. xreview r1 #2: master setup time never moves the pass-budget decision
 #   6 batches, rsync takes 1 s each, budget 6 s, rsync 4 s a batch (integer SECONDS: keep one second of margin each side): starts batches at t=0 and t=4, stops at t=8. A master open
