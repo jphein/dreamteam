@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# dreamteam tests — compact-guard.sh's compaction log (plan FRICTION 265, Sen 2026-12-12 18:58): one JSON line per
-# PreCompact in state/compactions-<host>.jsonl (ts, event, trigger, session id, host, tmux, project; never transcript
-# text), capped, and an append that can never fail the hook or change its systemMessage. Hermetic: its own state dir.
+# dreamteam tests — the compaction log (scripts/compaction-log.sh, run by compact-guard.sh on PreCompact; plan FRICTION
+# 265, Sen 2026-12-12 18:58): one JSON line per compaction in state/compactions-<host>.jsonl (ts, event, trigger, session
+# id, host, tmux, project; never transcript text), capped, locked, and unable to fail, block or change the hook's
+# stdout: the hook's stdout is compared byte for byte with main's hook on the same input. Hermetic: its own state dir.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CG="$ROOT/scripts/compact-guard.sh"
@@ -10,18 +11,25 @@ trap 'rm -rf -- "${TMP:?}"' EXIT
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
-export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st"
-unset TMUX CLAUDE_PLUGIN_ROOT
+export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st" CLAUDE_PLUGIN_ROOT="$ROOT"
+unset TMUX COMPACT_LOG_MAX
+# main's hook without the log, for the byte-for-byte stdout check (the log is the only change to the hook)
+sed '/^compaction_log() {/,/^}/d; /compaction_log >\/dev\/null || true/d' "$CG" > "$TMP/cg-base.sh"
+grep -q -e compaction_log -e 'scripts/compaction-log.sh"' "$TMP/cg-base.sh" && { echo "the baseline still logs"; exit 2; }
 HOST="$(hostname -s 2>/dev/null || uname -n)"; HOST="$(printf '%s' "$HOST" | tr -cd 'A-Za-z0-9._-' | cut -c1-64)"
 LOG="$TMP/st/compactions-$HOST.jsonl"
 pre() { jq -cn --arg sid "$1" --arg cwd "$2" --arg tr "${3:-auto}" \
           '{hook_event_name:"PreCompact", trigger:$tr, session_id:$sid, cwd:$cwd, transcript_path:"/x/secret-transcript.jsonl", custom_instructions:"TRANSCRIPT TEXT"}'; }
-run() { OUT="$(printf '%s' "$1" | bash "$CG" 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"; }
-msg_ok() { printf '%s' "$OUT" | jq -e '.systemMessage | startswith("🕯 dreamteam: pre-compaction snapshot written")' >/dev/null 2>&1; }
+run() { local t0=$SECONDS
+  OUT="$(printf '%s' "$1" | bash "$CG" 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"; SECS=$((SECONDS - t0))
+  BASE="$(printf '%s' "$1" | bash "$TMP/cg-base.sh" 2>/dev/null)"; }
+same() { [ "$OUT" = "$BASE" ] && [ -n "$OUT" ]; }
+errn() { [ -z "$ERR" ] && echo 0 || printf '%s\n' "$ERR" | wc -l; }
 
-# 1. a PreCompact writes one line with exactly the seven fields; the systemMessage is unchanged
+# 1. one line with exactly the seven fields; stdout byte for byte main's
 run "$(pre 7c1e-sid /home/jp/srv/plan.realm.watch manual)"
-[ "$RC" = 0 ] && msg_ok && ok "exit 0 and the same systemMessage" || bad "rc $RC or message changed: $OUT"
+[ "$RC" = 0 ] && same && ok "exit 0, stdout identical to main's hook" || bad "rc $RC or stdout differs: [$OUT] vs [$BASE]"
+[ "$(errn)" = 0 ] && ok "nothing on stderr when it works" || bad "stderr: $ERR"
 [ "$(wc -l < "$LOG" 2>/dev/null)" = 1 ] && ok "one line" || bad "lines: $(cat "$LOG" 2>&1)"
 L="$(tail -1 "$LOG")"
 [ "$(printf '%s' "$L" | jq -c 'keys')" = '["event","host","project","session_id","tmux","trigger","ts"]' ] && ok "exactly the seven fields" || bad "keys: $L"
@@ -32,32 +40,62 @@ grep -q -e TRANSCRIPT -e secret-transcript "$LOG" && bad "transcript text or pat
 
 # 2. PostCompact adds nothing
 run '{"hook_event_name":"PostCompact"}'
-[ "$(wc -l < "$LOG")" = 1 ] && ok "PostCompact writes no line" || bad "PostCompact wrote: $(cat "$LOG")"
+[ "$(wc -l < "$LOG")" = 1 ] && same && ok "PostCompact: no line, stdout unchanged" || bad "PostCompact wrote or changed: $(cat "$LOG")"
 
-# 3. a session id with quotes and newlines stays one valid JSON line
-run "$(pre $'a"b\nc\\d' /tmp/x)"
-[ "$(wc -l < "$LOG")" = 2 ] && tail -1 "$LOG" | jq -e '.session_id == "a\"b\nc\\d"' >/dev/null && ok "odd session id: one escaped line" || bad "odd id: $(tail -2 "$LOG")"
+# 3. hostile session id, trigger and cwd: data, one valid line, nothing run
+cd "$TMP" || exit 2
+run "$(pre $'a"b\nc\\d$(touch pwned1)' $'/x/-rf $(touch pwned2)\n/evil' $'auto"; touch pwned3; "')"
+[ "$(wc -l < "$LOG")" = 2 ] && tail -1 "$LOG" | jq -e '(.session_id|startswith("a\"b\nc\\d")) and (.trigger|startswith("auto\";")) and (.project|endswith("evil"))' >/dev/null \
+  && ok "hostile values: one escaped line" || bad "hostile: $(tail -1 "$LOG")"
+ls "$TMP" | grep -q pwned && bad "a payload value ran" || ok "no payload value ran"
+cd - >/dev/null || exit 2
 
-# 4. the append can't happen (the log path is a directory): exit 0, same systemMessage, one stderr line
-rm -f "$LOG"; mkdir -p "$LOG"
+# 4. the log path is a directory: exit 0, same stdout, exactly one stderr line (ours), snapshot written
+mv "$LOG" "$LOG.keep"; mkdir -p "$LOG"
 run "$(pre s2 /tmp/y)"
-[ "$RC" = 0 ] && msg_ok && ok "failed append: still exit 0 and the same message" || bad "failed append: rc $RC out $OUT"
-grep -q "compact-guard: compaction log: couldn't append" <<< "$ERR" && ok "failed append: said on stderr" || bad "stderr: $ERR"
-[ -f "$TMP/st/HANDOFF-auto.md" ] && ok "failed append: the snapshot is still written" || bad "no snapshot"
+[ "$RC" = 0 ] && same && ok "log is a directory: exit 0, same stdout" || bad "dir: rc $RC out $OUT"
+[ "$(errn)" = 1 ] && grep -q "^compact-guard: compaction log: .* is not a regular file" <<< "$ERR" && ok "log is a directory: one stderr line" || bad "stderr ($(errn)): $ERR"
+[ -f "$TMP/st/HANDOFF-auto.md" ] && ok "the snapshot is still written" || bad "no snapshot"
 rmdir "$LOG"
 
-# 5. the cap: past max + a fifth it keeps the newest max lines, the new one last
-for i in $(seq 1 12); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
-COMPACT_LOG_MAX=10 run "$(pre s3 /tmp/z)"
-[ "$(wc -l < "$LOG")" = 10 ] && tail -1 "$LOG" | jq -e '.session_id=="s3"' >/dev/null && head -1 "$LOG" | jq -e '.n==4' >/dev/null \
-  && ok "capped to the newest 10" || bad "cap: $(wc -l < "$LOG") lines, first $(head -1 "$LOG")"
-ls "$TMP/st" | grep -q 'jsonl\.' && bad "a trim temp file was left" || ok "no temp file left"
+# 5. the log path is a FIFO with no reader: no hang
+mkfifo "$LOG"
+run "$(pre s3 /tmp/f)"
+[ "$RC" = 0 ] && same && [ "$SECS" -le 6 ] && ok "log is a FIFO: no hang ($SECS s), same stdout" || bad "fifo: rc $RC secs $SECS"
+rm -f "$LOG"
 
-# 6. no jq: the hook still exits 0 (the line can't be built; said on stderr)
-mkdir -p "$TMP/nojq"; for b in bash cat date hostname uname tr cut wc tail mv mktemp rm mkdir basename head sed git dirname printf seq ls grep; do
-  p="$(command -v "$b" 2>/dev/null)" && ln -sf "$p" "$TMP/nojq/$b"; done
-OUT="$(printf '%s' "$(pre s4 /tmp/q)" | PATH="$TMP/nojq" "$TMP/nojq/bash" "$CG" 2>"$TMP/err")"; RC=$?
-[ "$RC" = 0 ] && ok "no jq: exit 0" || bad "no jq: rc $RC"
+# 6. the lock path is a FIFO (the open blocks): the 3 s deadline ends it
+rm -f "$LOG.lock"; mkfifo "$LOG.lock"
+run "$(pre s4 /tmp/g)"
+[ "$RC" = 0 ] && same && [ "$SECS" -le 7 ] && ok "lock open blocks: deadline ends it ($SECS s)" || bad "lock fifo: rc $RC secs $SECS"
+[ "$(errn)" = 1 ] && grep -q "didn't finish" <<< "$ERR" && ok "deadline: one stderr line" || bad "deadline stderr: $ERR"
+rm -f "$LOG.lock"; mv "$LOG.keep" "$LOG"
+
+# 7. the cap: newest 10 kept; 08 is decimal; 0 never empties the log
+: > "$LOG"; for i in $(seq 1 12); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
+COMPACT_LOG_MAX=10 run "$(pre s5 /tmp/z)"
+[ "$(wc -l < "$LOG")" = 10 ] && tail -1 "$LOG" | jq -e '.session_id=="s5"' >/dev/null && head -1 "$LOG" | jq -e '.n==4' >/dev/null \
+  && ok "capped to the newest 10" || bad "cap: $(wc -l < "$LOG") lines, first $(head -1 "$LOG")"
+COMPACT_LOG_MAX=08 run "$(pre s6 /tmp/z)"
+[ "$RC" = 0 ] && [ "$(errn)" = 0 ] && tail -1 "$LOG" | jq -e '.session_id=="s6"' >/dev/null && ok "COMPACT_LOG_MAX=08: no octal error" || bad "08: rc $RC err $ERR"
+COMPACT_LOG_MAX=0 run "$(pre s7 /tmp/z)"
+[ "$(wc -l < "$LOG")" -ge 10 ] && ok "COMPACT_LOG_MAX=0: never empties the log" || bad "0 emptied: $(wc -l < "$LOG")"
+ls "$TMP/st" | grep -q 'jsonl\.[A-Za-z0-9]\{6\}$' && bad "a trim temp file was left" || ok "no temp file left"
+
+# 8. jq fails only for the line (the hook's own jq works): exit 0, same stdout, one stderr line
+mkdir -p "$TMP/shim"; RJQ="$(command -v jq)"
+printf '#!/bin/sh\n[ "$1" = -cn ] && exit 3\nexec %s "$@"\n' "$RJQ" > "$TMP/shim/jq"; chmod +x "$TMP/shim/jq"
+n0="$(wc -l < "$LOG")"
+PATH="$TMP/shim:$PATH" run "$(pre s8 /tmp/j)"
+[ "$RC" = 0 ] && same && [ "$(wc -l < "$LOG")" = "$n0" ] && ok "jq fails for the line: exit 0, same stdout, no line" || bad "jq shim: rc $RC"
+[ "$(errn)" = 1 ] && grep -q "couldn't build the line" <<< "$ERR" && ok "jq fails: one stderr line" || bad "jq stderr: $ERR"
+
+# 9. twenty sessions at once, across a trim: every new line kept, every line valid
+: > "$LOG"; for i in $(seq 1 1195); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
+for i in $(seq 1 20); do (pre "par-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=0.3 bash "$CG" >/dev/null 2>>"$TMP/par.err") & sleep 0.05; done; wait
+miss=0; for i in $(seq 1 20); do grep -q "\"par-$i\"" "$LOG" || miss=$((miss+1)); done
+[ "$miss" = 0 ] && ok "20 at once across a trim: no line lost" || bad "20 at once: $miss lost; $(sort "$TMP/par.err" | uniq -c | head -3)"
+jq -e . "$LOG" >/dev/null 2>&1 && [ "$(wc -l < "$LOG")" -le 1200 ] && ok "every line valid JSON, under the soft cap" || bad "corrupt or over: $(wc -l < "$LOG")"
 
 echo "compact-log: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
