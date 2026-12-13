@@ -33,6 +33,9 @@ TS=$(date +%FT%T)
 # systemMessage or exit code, and a hung logger (FIFO, lock, tmux) ends at the deadline. Limits, stated: SIGKILL can't
 # end uninterruptible I/O at once, and the older snapshot steps below (mkdir, roster, git) have no deadline of their own.
 compaction_log() {
+  if ! command -v timeout >/dev/null 2>&1 || [ ! -r "$ROOT/scripts/compaction-log.sh" ]; then
+    echo "compact-guard: compaction log: can't start (no timeout command or no logger script)" >&2; return 0
+  fi
   DREAMTEAM_STATE="$STATE" timeout -k 1 3 bash "$ROOT/scripts/compaction-log.sh" <<< "$IN" >/dev/null \
     || echo "compact-guard: compaction log: didn't finish (timed out or failed)" >&2
   return 0

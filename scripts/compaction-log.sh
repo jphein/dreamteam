@@ -39,8 +39,9 @@ flock -w 1 9 2>/dev/null || say "another session holds $log.lock; this line skip
 { printf '%s\n' "$line" >> "$log"; } 2>/dev/null || say "couldn't append to $log"
 n="$({ wc -l < "$log"; } 2>/dev/null)" || n=0
 if [ "${n:-0}" -gt $((max + max / 5)) ]; then
-  tmp="$(mktemp "$log.XXXXXX" 2>/dev/null)" || say "couldn't trim $log (no temp file)"
-  trap 'rm -f -- "$tmp"; exit 0' TERM INT HUP              # the deadline's TERM mid-trim leaves no temp file (KILL can)
+  tmp="$log.trim"                                         # a fixed name: we hold the lock; a leftover (a KILL mid-trim)
+  trap 'rm -f -- "$tmp"; exit 0' TERM INT HUP              # is removed by the next trim, so at most one, never a pile
+  rm -f -- "$tmp" 2>/dev/null
   d=""                                                     # tests only (DREAMTEAM_TEST=1): widen the trim window
   [ "${DREAMTEAM_TEST:-}" != 1 ] || case "${COMPACT_LOG_TEST_DELAY:-}" in 0.[0-9]|0.[0-9][0-9]|[1-5]) d="$COMPACT_LOG_TEST_DELAY";; esac
   if { tail -n "$max" "$log" > "$tmp" && { [ -z "$d" ] || sleep "$d"; } && mv -f "$tmp" "$log"; } 2>/dev/null; then :; else
