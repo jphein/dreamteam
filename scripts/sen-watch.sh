@@ -106,9 +106,21 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
 CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
 # The follower's test seams are honoured only with CHECK_FAIL_TEST_MODE=1; without it they are removed here too.
 [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF
-setsid bash "$CF_DIR/check-fail-follow.sh" &
+# CHECK_FAIL_SETSID_DELAY=N (test mode only) holds the child N s before it becomes a session leader, to test a shutdown in that window.
+if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ -n "${CHECK_FAIL_SETSID_DELAY:-}" ]; then
+  ( sleep "$CHECK_FAIL_SETSID_DELAY"; exec setsid bash "$CF_DIR/check-fail-follow.sh" ) &
+else
+  setsid bash "$CF_DIR/check-fail-follow.sh" &
+fi
 CF_PID=$!
-cf_cleanup() { [ -n "${CF_PID:-}" ] && kill -- "-$CF_PID" 2>/dev/null; CF_PID=; }
+# Before the child has made its session there is no group -$CF_PID yet, so the PID itself is signalled too; then wait
+# (bounded, 2 s) for it to go, so the lock is free when this returns.
+cf_cleanup() {
+  [ -n "${CF_PID:-}" ] || return 0
+  kill -TERM -- "-$CF_PID" 2>/dev/null; kill -TERM "$CF_PID" 2>/dev/null
+  local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$CF_PID" 2>/dev/null); case "$st" in ""|Z*) break;; esac; sleep 0.1; done
+  CF_PID=
+}
 trap cf_cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT

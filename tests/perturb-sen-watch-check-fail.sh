@@ -104,4 +104,9 @@ mutant fifo-left-after-term  $FF '[ -n "$fifo" ] && rm -f "$fifo";' ''
 mutant stale-fifo-kept       $FF 'rm -f "$STATE"/check-fail.fifo.* 2>/dev/null' ':'
 mutant fallback-last-digest-only $DD "_seen.setdefault(name, set()).add(dig)" "_seen[name] = {dig}"
 mutant stale-history-decides $DD "not (_unwritable and dig in _seen.get(name, ()))" "dig not in _seen.get(name, ())"
+# r5
+mutant effective-state-dropped $DD "                state[k] = v" "                pass"
+mutant cleanup-misses-child-pid $SW '; kill -TERM "$CF_PID" 2>/dev/null' ''
+mutant unreadable-state-crashes $DD "        warn_once('check-fail-dedupe: state unreadable (%s); treated as empty' % e.__class__.__name__)
+        return {}" "        raise"
 echo "bad=$bad"; exit "$bad"

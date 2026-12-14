@@ -64,6 +64,36 @@ chmod 500 "$TMP/ro"
 o4=$( { L 1 $N fail A; L 2 $N fail B; L 3 $N fail A; L 4 $N fail B; } | python3 -I "$D" "$TMP/ro/state.json" 2>/dev/null | wc -l)
 chmod 700 "$TMP/ro"
 eq "(r4 #4) unwritable state, details A,B,A,B: each printed once" "$o4" "2"
+# r5 #1: the state dir turns unwritable AFTER a saved fail: an observed ok must make the next identical fail new
+mkdir "$TMP/ro5"; mkfifo "$TMP/f5"
+python3 -I "$D" "$TMP/ro5/state.json" < "$TMP/f5" > "$TMP/o5" 2>/dev/null & pf5=$!
+exec 7> "$TMP/f5"
+L 1 $N fail down >&7; sleep 0.5
+chmod 500 "$TMP/ro5"
+L 2 $N ok fine >&7; L 3 $N fail down >&7; sleep 0.5
+chmod 700 "$TMP/ro5"
+L 4 $N fail down >&7; sleep 0.5
+exec 7>&-; wait "$pf5"
+eq "(r5 #1) fail saved, state unwritable, ok, the same fail again: it prints (2 prints, none doubled on recovery)" "$(wc -l < "$TMP/o5")" "2"
+eq "(r5 #1) the persisted state converged after permissions returned (it holds the latest line's time)" "$(python3 -I -c 'import json,sys,datetime;t=datetime.datetime.fromisoformat(sys.argv[3]);print(json.load(open(sys.argv[1]))[sys.argv[2]][0] == (t-datetime.datetime(1970,1,1,tzinfo=datetime.timezone.utc))//datetime.timedelta(microseconds=1))' "$TMP/ro5/state.json" "$N" "$(tsn 4)")" "True"
+eq "(r5 #1) and its record is the fail" "$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]][2][:4])' "$TMP/ro5/state.json" "$N")" "fail"
+# INVARIANT: every state failure mode prints; the only silence is an identical repeat this process printed or the file records
+FM="$(L 1 $N fail A; L 2 $N fail B; L 3 $N fail A; L 4 $N fail B)"
+fm_count() { printf '%s\n' "$FM" | python3 -I "$D" "$1" 2>/dev/null | wc -l; }
+mkdir "$TMP/fm1"; chmod 500 "$TMP/fm1"
+eq "(inv) unwritable dir, no file: A,B,A,B prints A and B once each" "$(fm_count "$TMP/fm1/state.json")" "2"
+chmod 700 "$TMP/fm1"
+mkdir "$TMP/fm2"; echo '{"x": ["bad"]}' > "$TMP/fm2/state.json"; chmod 000 "$TMP/fm2/state.json"
+eq "(inv) unreadable state file (dir writable): every changed state prints (A,B,A,B = 4), the file then converges" "$(fm_count "$TMP/fm2/state.json")" "4"
+chmod 600 "$TMP/fm2/state.json"
+mkdir "$TMP/fm3"; echo '{corrupt' > "$TMP/fm3/state.json"
+eq "(inv) corrupt state file: every changed state prints (A,B,A,B = 4), the file then converges" "$(fm_count "$TMP/fm3/state.json")" "4"
+mkdir "$TMP/fm4"; echo '{corrupt' > "$TMP/fm4/state.json"; chmod 000 "$TMP/fm4/state.json"; chmod 500 "$TMP/fm4"
+eq "(inv) unreadable file AND unwritable dir: A,B,A,B prints A and B once each" "$(fm_count "$TMP/fm4/state.json")" "2"
+chmod 700 "$TMP/fm4"; chmod 600 "$TMP/fm4/state.json"
+mkdir "$TMP/fm5"; printf '%s\n' "$(L 1 $N fail A)" | python3 -I "$D" "$TMP/fm5/state.json" > /dev/null 2>&1; chmod 500 "$TMP/fm5"
+eq "(inv) lock file cannot be opened, readable state: a NEW state prints (B), an identical recorded repeat (A) does not" "$( { L 2 $N fail A; L 3 $N fail B; L 4 $N fail B; } | python3 -I "$D" "$TMP/fm5/state.json" 2>/dev/null | wc -l)" "1"
+chmod 700 "$TMP/fm5"
 # r4 #5: with a working state the decision comes from the loaded record, never from this process's history
 mkfifo "$TMP/fa"; reset
 python3 -I "$D" "$S" < "$TMP/fa" > "$TMP/oa5" 2>/dev/null & pa5=$!
@@ -237,9 +267,19 @@ spid=$(cat "$TMP/srcpid" 2>/dev/null || echo 0)
 kill -TERM "$fpid"; wait "$fpid" 2>/dev/null
 for _ in $(seq 1 30); do kill -0 "$spid" 2>/dev/null || break; sleep 0.1; done
 kill -0 "$spid" 2>/dev/null && { fail "(2) TERM to the follower alone left its source"; kill -KILL "$spid" 2>/dev/null; } || pass "(2) TERM to the follower alone ends its pipeline"
+# r5 #2: TERM to sen-watch's block before the child has made its session (setsid delayed by a test-mode seam)
+mkdir "$TMP/st13"; rm -f "$TMP/src13"
+{ echo '#!/usr/bin/env bash'; cat "$TMP/cfblock.sh"; echo 'wait'; } > "$TMP/parent13.sh"
+CHECK_FAIL_SETSID_DELAY=2 CF_DIR="$ROOT/scripts/lib" SEN_WATCH_STATE="$TMP/st13" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/src13; exec sleep 300" bash "$TMP/parent13.sh" > /dev/null 2>&1 &
+p13=$!; sleep 0.4
+kill -TERM "$p13"; wait "$p13" 2>/dev/null
+sleep 3
+[ ! -e "$TMP/src13" ] && pass "(r5 #2) no follower started after TERM in the setsid window" || { fail "(r5 #2) the follower outlived sen-watch"; kill -KILL "$(cat "$TMP/src13")" 2>/dev/null; }
+e13=$(SEN_WATCH_STATE="$TMP/st13" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc13=$?
+[ "$rc13" = 0 ] && [ -z "$e13" ] && pass "(r5 #2) and no lock remains" || fail "(r5 #2) lock held: rc $rc13 $e13"
 # sen-watch wiring
 grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-follow.sh" || fail "sen-watch.sh does not reference check-fail-follow.sh"
-grep -q 'kill -- "-\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"
+grep -q 'kill -TERM -- "-\$CF_PID"' "$W" && grep -q 'kill -TERM "\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"
 grep -q 'unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT' "$W" && pass "(7) sen-watch.sh unsets the follower's seams unless in test mode" || fail "(7) sen-watch.sh does not unset the seams"
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
 grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"

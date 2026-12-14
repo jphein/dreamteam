@@ -19,11 +19,17 @@ Otherwise: fail -> printed unless the record is the identical fail; ok/warn -> r
 Delivery before commit: the line (with its "[check-fail] " prefix, flushed) is written BEFORE the state is saved; if
 the write fails (closed pipe) the process exits 1 without saving. A hard kill between print and save can at worst
 re-announce that one fail. While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
-name+digest (an in-memory SET of digests per name, cleared by an ok/warn; consulted only then, so with a working state
+name+digest (an in-memory SET of digests per name, and the latest unsaved state per name overriding the loaded record, cleared by an ok/warn; consulted only then, so with a working state
 the decision is always from the freshly loaded record, never from this process's history), with one stderr line per failure kind, so an unwritable state dir does not re-announce
 every check. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
 new name evicts the oldest non-fail record (else the oldest record), a new fail is never refused. Unreadable / corrupt /
 wrong-shape (including the older two-element shape) state is treated as empty, one stderr line.
+
+INVARIANT (Sen 2026-12-14 10:40): when in doubt, PRINT. A fail line yields one print per new observed state in the
+stream. The only silent case is an identical repeat of a state this process itself observed and printed, or one the
+state file records (loaded fine, so recorded successfully by some run). An unwritable dir, an unreadable or corrupt
+state file, or a lock file that cannot be opened never silences a fail: each is treated as "no record" (and the
+process's own memory of what it printed and saw takes over), so the fail prints.
 
 KNOWN GAPS (documented, not fixed; this is a watch, not a ledger):
  (a) A clock stepped BACKWARDS makes later journal lines look older than the record: they are ignored until the clock
@@ -49,6 +55,9 @@ CTRL = re.compile(r'[\x00-\x1f\x7f]')
 JLINE = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:[+-]\d\d:?\d\d|Z)) \S{1,64} \S{1,128}: (CHECK .*)$')
 _warned = set()
 _seen = {}            # name -> set of fail digests this process has printed; consulted ONLY while the state cannot be written
+_eff = {}             # name -> [ts, digest, text]: the latest state this process saw whose save FAILED; it overrides the
+                      # loaded record (a stale persisted fail must not hide a fail after an observed ok) and is merged into the
+                      # next save that works, so the file converges when permissions return
 _unwritable = False   # True from a failed save (or lock open) until a save succeeds
 
 
@@ -150,6 +159,9 @@ def handle(path, lockf, line):
     fcntl.flock(lockf, fcntl.LOCK_EX)
     try:
         state = load(path)
+        for k, v in _eff.items():
+            if k not in state or state[k][0] <= v[0]:
+                state[k] = v
         rec = state.get(name)
         if rec is not None and (t < rec[0] or (t == rec[0] and dig == rec[1])):
             return                                  # a replay or a duplicate: never overwrites a newer state
@@ -169,7 +181,10 @@ def handle(path, lockf, line):
             _seen.setdefault(name, set()).add(dig)
             if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT') == '1':
                 os._exit(9)
-        save(path, state)
+        if save(path, state):
+            _eff.clear()
+        elif name in _eff or len(_eff) < MAXNAMES:
+            _eff[name] = state[name]
     finally:
         fcntl.flock(lockf, fcntl.LOCK_UN)
 
