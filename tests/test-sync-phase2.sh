@@ -154,6 +154,30 @@ rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/de
 ln -s a.sh "$TMP/w/hooks/link.sh"; q -C "$TMP/w" add hooks/link.sh; q -C "$TMP/w" commit -m symlink; q -C "$TMP/w" push origin main
 out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*" local edits left alone, 1 tracked entries not handled (symlinks or odd names) · "*) ok "a tracked symlink: warn naming the unhandled entry, never 'all current'" ;; *) bad "tracked symlink: '$out'" ;; esac
 [ ! -e "$C/hooks/link.sh" ] && [ ! -L "$C/hooks/link.sh" ] && ok "and the symlink is not created in the live dir" || bad "tracked symlink was written"
+# a tracked symlink already in place with exactly the recorded target is current (read only: nothing is written)
+ln -s a.sh "$C/hooks/link.sh"; ino=$(stat -c %i "$C/hooks/link.sh"); asum=$(sha256sum < "$C/hooks/a.sh")
+out=$(bash "$CP"); case "$out" in *"not handled"*) bad "symlink in place: '$out'" ;; "CHECK config-pull "*", 0 files updated"*) ok "a tracked symlink in place as recorded: counted current, no entry left unhandled" ;; *) bad "symlink in place: '$out'" ;; esac
+# exact counts from the core: with the link in place it is one more 'total' and one fewer 'skipped' than without it
+lhead=$(git --git-dir="$stdir/repo.git" rev-parse refs/remotes/origin/main)
+res() { python3 -I "$ROOT/scripts/lib/config_deploy.py" "$stdir/repo.git" "$lhead" "$C" "$TMP/bk-count-$1" "projects/"; }
+with=$(res with); mv "$C/hooks/link.sh" "$TMP/link.aside"; without=$(res without); mv "$TMP/link.aside" "$C/hooks/link.sh"
+tw=$(sed -n 's/.*total=\([0-9]*\).*/\1/p' <<< "$with"); sw=$(sed -n 's/.*skipped=\([0-9]*\).*/\1/p' <<< "$with")
+to=$(sed -n 's/.*total=\([0-9]*\).*/\1/p' <<< "$without"); so=$(sed -n 's/.*skipped=\([0-9]*\).*/\1/p' <<< "$without")
+[ -n "$tw" ] && [ -n "$to" ] && [ "$tw" -eq $((to + 1)) ] && [ "$sw" -eq $((so - 1)) ] && [ "$sw" -eq 0 ] && ok "the link in place adds exactly one to total and removes it from skipped ($with)" || bad "counts: with='$with' without='$without'"
+[ "$(readlink "$C/hooks/link.sh")" = a.sh ] && [ "$(stat -c %i "$C/hooks/link.sh")" = "$ino" ] && [ "$(sha256sum < "$C/hooks/a.sh")" = "$asum" ] && ok "and neither the link nor its target was rewritten" || bad "symlink in place was rewritten"
+# a different target, or a regular file at that path: still not handled, and left exactly as it is
+rm "$C/hooks/link.sh"; ln -s b.sh "$C/hooks/link.sh"
+out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*"1 tracked entries not handled"*) [ "$(readlink "$C/hooks/link.sh")" = b.sh ] && ok "a symlink with another target: not handled, left pointing where it did" || bad "other target retargeted" ;; *) bad "other target: '$out'" ;; esac
+rm "$C/hooks/link.sh"; echo "a file, not a link" > "$C/hooks/link.sh"
+out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*"1 tracked entries not handled"*) [ "$(cat "$C/hooks/link.sh")" = "a file, not a link" ] && [ ! -L "$C/hooks/link.sh" ] && ok "a regular file where a link is tracked: not handled, the file is kept" || bad "file at link path changed" ;; *) bad "file at link path: '$out'" ;; esac
+rm "$C/hooks/link.sh"; ln -s a.sh "$C/hooks/link.sh"
+# the right link behind a symlinked directory is not current: no component on the way is followed or created
+mkdir -p "$TMP/w/deep"; ln -s ../hooks/a.sh "$TMP/w/deep/l.sh"; q -C "$TMP/w" add deep/l.sh; q -C "$TMP/w" commit -m deeplink; q -C "$TMP/w" push origin main
+mkdir -p "$TMP/deepreal"; ln -s ../hooks/a.sh "$TMP/deepreal/l.sh"; ln -s "$TMP/deepreal" "$C/deep"
+out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*"1 tracked entries not handled"*) ok "the recorded link behind a symlinked directory: not handled" ;; *) bad "link behind a linked dir: '$out'" ;; esac
+rm "$C/deep"; out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*"1 tracked entries not handled"*) [ ! -e "$C/deep" ] && [ ! -L "$C/deep" ] && ok "an absent directory on the way is not created for a link" || bad "deep/ was created" ;; *) bad "absent deep dir: '$out'" ;; esac
+q -C "$TMP/w" rm -q deep/l.sh; q -C "$TMP/w" commit -m nodeeplink; q -C "$TMP/w" push origin main
+rm -f "$C/hooks/link.sh"
 q -C "$TMP/w" rm -q hooks/link.sh; q -C "$TMP/w" commit -m nosymlink; q -C "$TMP/w" push origin main; bash "$CP" >/dev/null
 # a displaced edit turns the whole line to fail, naming where the bytes are
 mkdir -p "$TMP/fakeroot/scripts/lib"; cp "$ROOT/scripts/lib/check-line.sh" "$TMP/fakeroot/scripts/lib/"; cp "$CP" "$TMP/fakeroot/scripts/"
