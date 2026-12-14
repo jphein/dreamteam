@@ -96,4 +96,12 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
   printf '%s\n' "$rest"; LANES_LAST=$rest; LANES_AT=$now
 }
 ( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
+# CHECK fail watcher (friction a30cd43/3e8416e: a lane-liveness fail ran 17 h unseen). Follows THIS host's user journal
+# only (other hosts' fails are out of scope) and prints each NEW `CHECK <name> fail` state once as "[check-fail] ...";
+# state in $STATE/check-fail-state.json survives a restart (scripts/lib/check-fail-dedupe.py). Own session, so the EXIT
+# trap kills the whole pipeline (journalctl included), not just a subshell.
+CF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+setsid bash "$CF_DIR/check-fail-follow.sh" &
+CF_PID=$!
+trap '[ -n "${CF_PID:-}" ] && kill -- "-$CF_PID" 2>/dev/null' EXIT
 wait
