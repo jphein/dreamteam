@@ -38,12 +38,27 @@ run() {
 # 1 present and readable -> ok, and the claim is worded as presence
 world w1 '{}'; mkdir -p "$C/m/p/1.0.0"; echo x > "$C/m/p/1.0.0/f";
 printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$C/m/p/1.0.0")" > "$PJ"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"present and readable"* && "$out" == *"rc=0"* ]] && ok "present: ok, worded as present and readable" || bad "present" "$out"
+[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"1 present, unused (source loads)"* && "$out" != *"present and readable"* && "$out" == *"rc=0"* ]] && ok "present: ok, worded as present, unused (source loads)" || bad "present" "$out"
 [[ "$out" != *match* && "$out" != *intact* && "$out" != *stale* ]] && ok "the line claims no match, no intact, no stale" || bad "claim wording" "$out"
 
-# 2 missing -> warn
+# 2 absent cache of a DIRECTORY marketplace -> ok, counted (it loads from the source dir; the cache is no defect)
 world w2 "{\"p@m\":$(entry "$TMP/w2/home/plugins/cache/m/p/1.0.0")}"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m cache missing"* ]] && ok "missing: warn" || bad "missing" "$out"
+[[ "$out" == *"CHECK plugin-cache ok · 1 absent (directory marketplace loads from source) · every 10 min"* && "$out" != *missing* && "$out" == *"rc=0"* ]] && ok "absent cache, directory marketplace: ok, counted as absent" || bad "absent" "$out"
+# 2b mixed: one present, one absent -> ok naming both counts
+world w2b '{}'; mkdir -p "$C/m/p/1"
+printf '{"version":2,"plugins":{"p@m":%s,"q@m":%s}}' "$(entry "$C/m/p/1")" "$(entry "$C/m/q/1")" > "$PJ"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache ok · 1 present, unused (source loads), 1 absent (directory marketplace loads from source) ·"* ]] && ok "one present, one absent: ok, both counts" || bad "present+absent" "$out"
+# 2c mixed: one absent, one broken (a plain file) -> warn naming only the broken one
+world w2c '{}'; mkdir -p "$C/m/p"; : > "$C/m/p/afile"
+printf '{"version":2,"plugins":{"a@m":%s,"b@m":%s}}' "$(entry "$C/m/p/afile")" "$(entry "$C/m/gone/1")" > "$PJ"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"a@m unknown (installPath is not a directory)"* && "$out" != *"b@m"* && "$out" == *"1 absent (directory marketplace loads from source)"* ]] && ok "one absent, one broken: warn names only the broken one" || bad "absent+broken" "$out"
+# 2d an absent cache under a NON-directory marketplace is skipped, not counted absent
+world w2d "{\"p@m\":$(entry "$TMP/w2d/home/plugins/cache/m/p/1.0.0")}" '{"source":"git","url":"https://example.invalid/r.git"}'; out=$(run)
+[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"1 skipped (not a directory marketplace)"* && "$out" != *absent* ]] && ok "git marketplace, absent cache: skipped, not counted absent" || bad "git absent" "$out"
+# 2e a symlinked path component still warns
+world w2e '{}'; mkdir -p "$C/m/real/1"; ln -s real "$C/m/lnk"
+printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$C/m/lnk/1")" > "$PJ"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m unknown (installPath contains a symlink)"* ]] && ok "symlink component still warns" || bad "symlink warn" "$out"
 
 # 3 unreadable -> warn (not when root)
 world w3 "{\"p@m\":$(entry "$TMP/w3/home/plugins/cache/m/p/1.0.0")}"; mkdir -p "$C/m/p/1.0.0"; chmod 000 "$C/m/p/1.0.0"; out=$(run); chmod 755 "$C/m/p/1.0.0"
@@ -83,16 +98,16 @@ for case in "$C/m/linkdir/1.0.0" "$C/m/escape" "$C/m/lastlink"; do
 done
 
 # 9 every entry of every scope: the second is missing, the first is fine
-world w9 '{}'; mkdir -p "$C/m/p/1"
+world w9 '{}'; mkdir -p "$C/m/p/1"; : > "$C/m/p/2"
 printf '{"version":2,"plugins":{"p@m":[{"scope":"user","installPath":"%s","version":"1"},{"scope":"project","installPath":"%s","version":"2"}]}}' "$C/m/p/1" "$C/m/p/2" > "$PJ"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m#2 cache missing 2"* && "$out" == *"1 present and readable"* ]] && ok "two scopes, second missing: warn names entry 2" || bad "two scopes" "$out"
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m#2 unknown (installPath is not a directory)"* && "$out" == *"1 present, unused (source loads)"* ]] && ok "two scopes, second broken: warn names entry 2" || bad "two scopes" "$out"
 printf '{"version":2,"plugins":{"p@m":[{"scope":"user","installPath":"%s"},"junk"]}}' "$C/m/p/1" > "$PJ"; out=$(run)
 [[ "$out" == *"p@m#2 unknown (entry is not an object)"* ]] && ok "a non-object entry: unknown" || bad "junk entry" "$out"
 
 # 10 settings.json extraKnownMarketplaces is read when known_marketplaces.json lacks the name
 world w10 '{}'; mkdir -p "$C/m/p/1"; printf '{"version":2,"plugins":{"p@zz":%s}}' "$(entry "$C/m/p/1")" > "$PJ"
 printf '{"extraKnownMarketplaces":{"zz":{"source":{"source":"directory","path":"/x"}}}}' > "$H/settings.json"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"1 cache dir present"* ]] && ok "settings.json marketplace read" || bad "settings marketplace" "$out"
+[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"1 present, unused (source loads)"* ]] && ok "settings.json marketplace read" || bad "settings marketplace" "$out"
 
 # 11 hostile names: control characters in key, version and path stay one escaped line
 world w11 '{}'; mkdir -p "$C/m/p"
@@ -101,8 +116,8 @@ import json, sys
 pj, c = sys.argv[1:]
 bad = "p\nCHECK fake ok \x1b[31m\r\t\x7f\u0085@m"
 json.dump({"version": 2, "plugins": {
-  bad: [{"installPath": c + "/m/gone\nCHECK plugin-cache ok\x1b[2J", "version": "1\n2\x1b"}],
-  "q@m": [{"installPath": c + "/m/nothere", "version": "v\r\n"}]}}, open(pj, "w"))
+  bad: [{"installPath": "gone\nCHECK plugin-cache ok\x1b[2J", "version": "1\n2\x1b"}],
+  "q@m": [{"installPath": "nothere", "version": "v\r\n"}]}}, open(pj, "w"))
 PY
 out=$(run); line=$(printf '%s\n' "$out" | grep -a '^CHECK' | head -1)
 n=$(printf '%s\n' "$out" | grep -ac '^CHECK'); lf=$(wc -l < "$DREAMTEAM_CHECKS_DIR/plugin-cache.line")
@@ -165,8 +180,8 @@ done
 world w16 '{}'; python3 - "$PJ" "$C" <<'PY'
 import json, sys
 pj, c = sys.argv[1:]
-json.dump({"version": 2, "plugins": {"a" * 200 + "@m": [{"installPath": c + "/m/none", "version": "1"}],
-  "u v w‮⁦x‏@m": [{"installPath": c + "/m/none2", "version": "1"}]}}, open(pj, "w"))
+json.dump({"version": 2, "plugins": {"a" * 200 + "@m": [{"installPath": "none", "version": "1"}],
+  "u v w‮⁦x‏@m": [{"installPath": "none2", "version": "1"}]}}, open(pj, "w"))
 PY
 out=$(run)
 [[ "$out" == *"$(printf 'a%.0s' $(seq 97))..."* && "$out" != *"$(printf 'a%.0s' $(seq 98))"* ]] && ok "200-char value cut to 97 + marker = 100" || bad "truncation length" "$out"
@@ -191,18 +206,18 @@ world w17c "{\"p@zz\":$(entry "$TMP/w17c/home/plugins/cache/m/p/1")}"; printf '%
 W="$TMP/w18a"; H="$W/home"; mkdir -p "$H/plugins"; PJ="$W/installed.json"
 printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$H/plugins/cache/m/p/1")" > "$PJ"
 printf '{"m":{"source":{"source":"directory","path":"/x"}}}' > "$H/plugins/known_marketplaces.json"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m cache missing"* && "$out" != *"present and readable"* ]] && ok "no plugins/cache dir: warn, cache missing" || bad "no cache dir" "$out"
+[[ "$out" == *"CHECK plugin-cache ok · 1 absent (directory"* && "$out" != *missing* ]] && ok "no plugins/cache dir: ok, absent" || bad "no cache dir" "$out"
 W="$TMP/w18b"; H="$W/home"; mkdir -p "$H"; PJ="$W/installed.json"
 printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$H/plugins/cache/m/p/1")" > "$PJ"
 printf '{"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"/x"}}}}' > "$H/settings.json"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m cache missing"* && "$out" != *"present and readable"* ]] && ok "no plugins dir: warn, cache missing" || bad "no plugins dir" "$out"
+[[ "$out" == *"CHECK plugin-cache ok · 1 absent (directory"* && "$out" != *missing* ]] && ok "no plugins dir: ok, absent" || bad "no plugins dir" "$out"
 
 # 19 docs/CHECKS.md has the row, worded as presence and readability only (no freshness or integrity claim), naming the
 # shipped timer and its 10-minute cadence; the unit pair ships and the timer starts that service
 row_ok() { # stdin: the row; 0 when it names the timer, "every 10 min", presence and readability, and no stale wording
   local r; r=$(cat)
-  [[ "$r" == *"dreamteam-plugin-cache.timer"* && "$r" == *"every 10 min"* && "$r" == *"present and readable"* ]] || return 1
-  [[ "$r" != *"follow-up PR"* && "$r" != *"none yet"* ]] || return 1
+  [[ "$r" == *"dreamteam-plugin-cache.timer"* && "$r" == *"every 10 min"* && "$r" == *"readable"* ]] || return 1
+  [[ "$r" != *"follow-up PR"* && "$r" != *"none yet"* && "$r" == *"absent"* && "$r" == *"unused (source loads)"* ]] || return 1
   return 0
 }
 row=$(grep '^| plugin-cache | ' "$ROOT/docs/CHECKS.md")
@@ -213,6 +228,9 @@ U="$ROOT/systemd/dreamteam-plugin-cache"
 if [ -s "$U.timer" ] && [ -s "$U.service" ]; then ok "the unit pair ships"; else bad "the unit pair is missing"; fi
 # a timer with no Unit= starts the service of its own name; an explicit Unit= must name this one
 if grep -qx 'WantedBy=timers.target' "$U.timer" && { ! grep -q '^Unit=' "$U.timer" || grep -qx 'Unit=dreamteam-plugin-cache.service' "$U.timer"; }; then ok "the timer starts dreamteam-plugin-cache.service"; else bad "timer does not point at the service"; fi
+
+if printf '%s' "${row//absent/}" | row_ok; then bad "control: a row that does not say absent must fail"; else ok "control: a row without the absent wording fails"; fi
+if printf '%s' "${row//unused (source loads)/}" | row_ok; then bad "control: a row without unused must fail"; else ok "control: a row without the unused wording fails"; fi
 
 # 14 one line published; usage error
 n=$(grep -c . "$DREAMTEAM_CHECKS_DIR/plugin-cache.line" 2>/dev/null); [ "$n" = 1 ] && ok "one line published" || bad "one line published" "$n"
