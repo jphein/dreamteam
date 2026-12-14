@@ -23,9 +23,17 @@ PY
     echo "$1: red"; red=$((red+1))
   else echo "$1: STILL GREEN (or not built)"; notred=$((notred+1)); fi
 }
-m "a missing cache is present"                 'return "missing", ""' 'return "present", ""'
+m "a missing cache is present"                 '        except FileNotFoundError:
+            return "missing", ""
+        except OSError:
+            return "unreadable", "cannot stat a path component"' '        except FileNotFoundError:
+            return "present", ""
+        except OSError:
+            return "unreadable", "cannot stat a path component"'
 m "an unreadable dir is present"               '        os.listdir(p)' '        pass'
-m "a symlink component is followed"            'if stat.S_ISLNK(m):' 'if False:'
+m "a symlink component is followed"            '        if stat.S_ISLNK(m):
+            return "unknown", "installPath contains a symlink"' '        if False:
+            pass'
 m "a path outside the cache dir is judged"     'if p == root or not p.startswith(root + "/"):' 'if False:'
 m "a .. component is accepted and paths not normalised" '    if ".." in path.split("/"):
         return "unknown", "installPath has a .. component"
@@ -48,5 +56,11 @@ m "usage argument accepted"                    '[ "$#" -eq 0 ] ||' 'true ||'
 m "the script starts calling git"              'pj, ch = sys.argv[1], sys.argv[2]' 'pj, ch = sys.argv[1], sys.argv[2]; os.system("git --version >/dev/null 2>&1")'
 m "settings.json marketplaces not read"        'for src in (mk, extra):' 'for src in (mk,):'
 m "a non-object entry is ignored"              'bad.append("%s unknown (entry is not an object)" % label); continue' 'continue'
+m "the truncation marker is not counted"       's[:n - 3] + "..."' 's[:n] + "..."'
+m "the home, plugins and cache dirs may be symlinks" '        if stat.S_ISLNK(m):
+            return "unknown", "the claude home, plugins or cache dir is a symlink"' '        if False:
+            pass'
+m "only the cache dir itself is lstat-checked"  'for anc in (os.path.abspath(ch), os.path.join(os.path.abspath(ch), "plugins"), root):' 'for anc in (root,):'
+m "the cache dir itself may be a symlink"       'for anc in (os.path.abspath(ch), os.path.join(os.path.abspath(ch), "plugins"), root):' 'for anc in (os.path.abspath(ch), os.path.join(os.path.abspath(ch), "plugins")):'
 echo "----"; echo "perturb-plugin-cache-check: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

@@ -121,6 +121,38 @@ out=$(PATH="$TMP/w13/bin:$PATH" run)
 [ ! -e "$SENT" ] && ok "hostile git config and a git on PATH: sentinel never created" || bad "sentinel created"
 ! grep -vE '^\s*#' "$S" | grep -qE 'git |subprocess|os\.system|popen' && ok "the script's code calls no git and spawns nothing" || bad "script calls git or spawns"
 
+# 15 the claude home's own path: plugins/cache, plugins or the home itself a symlink to an outside dir holding m/p/1 -> unknown
+for which in cache plugins home; do
+  W="$TMP/w15$which"; mkdir -p "$W/outside/m/p/1" "$W/real"
+  case $which in
+    cache)   H="$W/home"; mkdir -p "$H/plugins"; ln -s "$W/outside" "$H/plugins/cache"; ip="$H/plugins/cache/m/p/1" ;;
+    plugins) H="$W/home"; mkdir -p "$H"; mkdir -p "$W/outside/cache/m/p/1"; ln -s "$W/outside" "$H/plugins"; ip="$H/plugins/cache/m/p/1" ;;
+    home)    mkdir -p "$W/real/plugins/cache/m/p/1"; ln -s "$W/real" "$W/home"; H="$W/home"; ip="$H/plugins/cache/m/p/1" ;;
+  esac
+  PJ="$W/installed.json"; printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$ip")" > "$PJ"
+  if [ "$which" = home ]; then printf '{"m":{"source":{"source":"directory","path":"/x"}}}' > "$W/real/plugins/known_marketplaces.json"
+  else mkdir -p "$W/outside"; printf '{"m":{"source":{"source":"directory","path":"/x"}}}' > "$W/outside/known_marketplaces.json"; [ "$which" = cache ] && printf '{"m":{"source":{"source":"directory","path":"/x"}}}' > "$H/plugins/known_marketplaces.json"; fi
+  out=$(run)
+  [[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"is a symlink"* ]] && ok "symlinked $which dir: unknown" || bad "symlinked $which" "$out"
+done
+
+# 16 truncation: at most 100 characters including the marker; U+2028/2029/bidi stay on one line
+world w16 '{}'; python3 - "$PJ" "$C" <<'PY'
+import json, sys
+pj, c = sys.argv[1:]
+json.dump({"version": 2, "plugins": {"a" * 200 + "@m": [{"installPath": c + "/m/none", "version": "1"}],
+  "u v w‮⁦x‏@m": [{"installPath": c + "/m/none2", "version": "1"}]}}, open(pj, "w"))
+PY
+out=$(run)
+[[ "$out" == *"$(printf 'a%.0s' $(seq 97))..."* && "$out" != *"$(printf 'a%.0s' $(seq 98))"* ]] && ok "200-char value cut to 97 + marker = 100" || bad "truncation length" "$out"
+python3 - "$DREAMTEAM_CHECKS_DIR/plugin-cache.line" <<'PY' && ok "U+2028/2029/bidi: one line, escaped as text" || bad "unicode line breaks"
+import sys
+raw = open(sys.argv[1], "rb").read()
+txt = raw.decode("utf-8")
+assert not any(c in txt for c in "\u2028\u2029\u202e\u2066\u200f\u0085"), txt
+assert len(txt.rstrip("\n").splitlines()) == 1 and "\\xe2\\x80\\xa8" in txt and "\\xe2\\x80\\xae" in txt, txt
+PY
+
 # 14 one line published; usage error
 n=$(grep -c . "$DREAMTEAM_CHECKS_DIR/plugin-cache.line" 2>/dev/null); [ "$n" = 1 ] && ok "one line published" || bad "one line published" "$n"
 bash "$S" extra >/dev/null 2>&1; [ $? -eq 22 ] && ok "usage error 22" || bad "usage error 22"

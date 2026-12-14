@@ -15,18 +15,24 @@
 #   present     installPath is a real directory under <claude home>/plugins/cache (no symlink below that root, no
 #               ".." component, no escape) that can be listed
 #   missing     installPath is lexically inside the cache dir but does not exist
+#               (also when <home>, <home>/plugins or the cache dir itself does not exist)
 #   unreadable  it exists as a directory but cannot be listed
 #   unknown     the reason: installPath absent, relative, outside the cache dir, containing a symlink or "..", not a
 #               directory; an entry that is not an object; the marketplace not resolvable in known_marketplaces.json
 #               or settings.json extraKnownMarketplaces, or its config unreadable
 # A marketplace POSITIVELY identified as not a directory (source.source is a string other than "directory": github,
 # git, url, ...) is skipped and counted. An unresolved marketplace is unknown, never skipped.
+# The claude home, <home>/plugins and <home>/plugins/cache must themselves be real directories (lstat, no symlink);
+# a symlink at any of them makes every entry unknown.
+# KNOWN GAPS, out of scope on purpose (a read-only informational check run by the home's owner): a mount or bind-mount
+# crossing under the cache dir is not detected; a check-to-use race (something replacing a path component during the run)
+# is not defended; any actor of the same uid is trusted. The line claims only "present and readable at the time of the read".
 # Marketplace config: <home>/plugins/known_marketplaces.json first, then <home>/settings.json.
 #
 # Line:  CHECK plugin-cache ok   · 2 plugins cache present and readable, 3 skipped (not a directory marketplace) · every 10 min, owner Sen
 #        CHECK plugin-cache warn · p@m cache missing (1.0.0); q@m unknown (installPath contains a symlink) · …
 #        warn covers missing, unreadable and unknown: an unjudged plugin is not an ok one.
-# Every value taken from JSON is escaped (C0, DEL, C1, ESC, CR, LF, tab become \xNN) and cut to 100 characters, so the
+# Every value taken from JSON is escaped (C0, DEL, C1, ESC, CR, LF, tab become \xNN) and cut to at most 100 characters including the "..." marker, so the
 # result is ONE physical line.
 # Seams: DREAMTEAM_PLUGINS_JSON (installed_plugins.json, default <home>/plugins/installed_plugins.json),
 #        DREAMTEAM_CLAUDE_HOME (default ~/.claude).
@@ -50,7 +56,7 @@ pj, ch = sys.argv[1], sys.argv[2]
 def esc(v, n=100):
     s = str(v).encode("utf-8", "backslashreplace").decode("ascii", "backslashreplace")
     s = "".join(c if 0x20 <= ord(c) < 0x7f else "\\x%02x" % ord(c) for c in s)
-    return s if len(s) <= n else s[:n] + "..."
+    return s if len(s) <= n else s[:n - 3] + "..."
 
 def load(p):
     try:
@@ -88,6 +94,17 @@ def judge(path):
     p = os.path.normpath(path)
     if p == root or not p.startswith(root + "/"):
         return "unknown", "installPath is not under the plugins cache dir"
+    for anc in (os.path.abspath(ch), os.path.join(os.path.abspath(ch), "plugins"), root):
+        try:
+            m = os.lstat(anc).st_mode
+        except FileNotFoundError:
+            return "missing", ""
+        except OSError:
+            return "unreadable", "cannot stat the plugins cache path"
+        if stat.S_ISLNK(m):
+            return "unknown", "the claude home, plugins or cache dir is a symlink"
+        if not stat.S_ISDIR(m):
+            return "unknown", "the claude home, plugins or cache dir is not a directory"
     cur = root
     for comp in p[len(root) + 1:].split("/"):
         cur = os.path.join(cur, comp)
