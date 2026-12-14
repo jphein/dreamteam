@@ -1,0 +1,12 @@
+[Unit]
+Description=dreamteam: CHECK plugin-cache (is each installed directory-marketplace plugin's cache directory present and readable?)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+# A user unit runs with systemd's boot PATH, which has none of the user bin dirs (Flow row 3149cd70). The script
+# needs python3 and timeout. System dirs FIRST, user dirs after: a file in ~/.local/bin can only add a name.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.npm-global/bin
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/plugin-cache-check.sh
+Nice=10
+TimeoutStartSec=1min
