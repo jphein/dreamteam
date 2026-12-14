@@ -62,7 +62,7 @@ def load(p):
     try:
         with open(p, encoding="utf-8") as f:
             return json.load(f), None
-    except (OSError, ValueError) as e:
+    except Exception as e:   # RecursionError, MemoryError, bad encodings: unreadable, never a traceback
         return None, type(e).__name__
 
 inst, err = load(pj)

@@ -3,6 +3,8 @@
 # in a scratch dir; each must turn tests/test-plugin-cache-check.sh red. A mutation whose text is not found exactly
 # once prints NOT APPLIED and fails the harness (a mutant that is not applied tests nothing).
 set -uo pipefail
+# The readability mutant needs a normal user: as root the unreadable-directory case is skipped by the suite, so this runner refuses to run as root.
+[ "$(id -u)" != 0 ] || { echo "perturb-plugin-cache-check: refusing to run as root (the unreadable-directory mutant cannot go red)"; exit 2; }
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-plugcache.XXXXXX") || exit 2
 trap 'rm -rf -- "${T:?}"' EXIT
@@ -54,7 +56,7 @@ m "an unresolved marketplace is skipped"       'bad.append("%s unknown (marketpl
 m "everything is skipped as not a directory"   'if src != "directory":' 'if src != "directory" or True:'
 m "control characters are not escaped"         's = "".join(c if 0x20 <= ord(c) < 0x7f else "\\x%02x" % ord(c) for c in s)' 's = s'
 m "DEL passes unescaped" '0x20 <= ord(c) < 0x7f' '0x20 <= ord(c) < 0x80'
-m "unreadable json is not caught"              'except (OSError, ValueError) as e:' 'except OSError as e:'
+m "unreadable json is not caught"              'except Exception as e:' 'except OSError as e:'
 m "problems are published ok"                  'print("warn\t" + "; ".join(bad)' 'print("ok\t" + "; ".join(bad)'
 m "usage argument accepted"                    '[ "$#" -eq 0 ] ||' 'true ||'
 m "the script starts calling git"              'pj, ch = sys.argv[1], sys.argv[2]' 'pj, ch = sys.argv[1], sys.argv[2]; os.system("git --version >/dev/null 2>&1")'
@@ -76,5 +78,6 @@ m "a surrogate path is not caught"             '    try:
 m "the registry file is truncated"             'inst, err = load(pj)' 'inst, err = load(pj); open(pj, "w").close()'
 m "a file is created next to the registry"     'inst, err = load(pj)' 'inst, err = load(pj); open(pj + ".x", "w").close()'
 m "the marketplaces json is truncated"         'st, _ = load(os.path.join(ch, "settings.json"))' 'st, _ = load(os.path.join(ch, "settings.json")); open(os.path.join(ch, "plugins", "known_marketplaces.json"), "w").close()'
+m "a deeply nested json file is not caught"    'except Exception as e:' 'except (OSError, ValueError) as e:'
 echo "----"; echo "perturb-plugin-cache-check: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

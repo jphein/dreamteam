@@ -47,7 +47,7 @@ world w2 "{\"p@m\":$(entry "$TMP/w2/home/plugins/cache/m/p/1.0.0")}"; out=$(run)
 
 # 3 unreadable -> warn (not when root)
 world w3 "{\"p@m\":$(entry "$TMP/w3/home/plugins/cache/m/p/1.0.0")}"; mkdir -p "$C/m/p/1.0.0"; chmod 000 "$C/m/p/1.0.0"; out=$(run); chmod 755 "$C/m/p/1.0.0"
-if [ "$(id -u)" = 0 ]; then ok "unreadable: skipped as root"; else
+if [ "$(id -u)" = 0 ]; then echo "SKIP (root): unreadable-directory case not exercised"; else
 [[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"cache unreadable"* ]] && ok "unreadable: warn" || bad "unreadable" "$out"; fi
 
 # 4 positively non-directory marketplace -> skipped, counted; unresolved marketplace -> unknown, never skipped
@@ -177,6 +177,15 @@ txt = raw.decode("utf-8")
 assert not any(c in txt for c in "\u2028\u2029\u202e\u2066\u200f\u0085"), txt
 assert len(txt.rstrip("\n").splitlines()) == 1 and "\\xe2\\x80\\xa8" in txt and "\\xe2\\x80\\xae" in txt, txt
 PY
+
+# 17 deeply nested json (RecursionError) in each of the three files: unknown, one CHECK line, no traceback, stderr merged
+deep=$(python3 -c 'print("["*100000+"]"*100000)')
+world w17a "{\"p@m\":$(entry "$TMP/w17a/home/plugins/cache/m/p/1")}"; printf '%s' "$deep" > "$PJ"; out=$(run)
+[[ "$out" == *"installed_plugins.json unknown (RecursionError)"* && "$out" != *Traceback* && "$(printf '%s\n' "$out" | grep -ac '^CHECK')" = 1 ]] && ok "deep registry json: unknown, one line, no traceback" || bad "deep registry" "$out"
+world w17b "{\"p@m\":$(entry "$TMP/w17b/home/plugins/cache/m/p/1")}"; printf '%s' "$deep" > "$H/plugins/known_marketplaces.json"; out=$(run)
+[[ "$out" == *"p@m unknown (marketplace m not resolved)"* && "$out" != *Traceback* && "$(printf '%s\n' "$out" | grep -ac '^CHECK')" = 1 ]] && ok "deep marketplaces json: unknown, one line, no traceback" || bad "deep marketplaces" "$out"
+world w17c "{\"p@zz\":$(entry "$TMP/w17c/home/plugins/cache/m/p/1")}"; printf '%s' "$deep" > "$H/settings.json"; out=$(run)
+[[ "$out" == *"p@zz unknown (marketplace zz not resolved)"* && "$out" != *Traceback* && "$(printf '%s\n' "$out" | grep -ac '^CHECK')" = 1 ]] && ok "deep settings json: unknown, one line, no traceback" || bad "deep settings" "$out"
 
 # 14 one line published; usage error
 n=$(grep -c . "$DREAMTEAM_CHECKS_DIR/plugin-cache.line" 2>/dev/null); [ "$n" = 1 ] && ok "one line published" || bad "one line published" "$n"
