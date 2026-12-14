@@ -21,9 +21,18 @@ world() {
   printf '{"m":{"source":%s}}\n' "${3:-{\"source\":\"directory\",\"path\":\"/nonexistent\"\}}" > "$H/plugins/known_marketplaces.json"
 }
 entry() { printf '[{"scope":"user","installPath":"%s","version":"1.0.0"}]' "$1"; }
-run() { DREAMTEAM_CLAUDE_HOME="$H" DREAMTEAM_PLUGINS_JSON="$PJ" bash "$S" 2>&1; echo "rc=$?"; }
 tree_hash() {   # names, types, modes, link targets, AND size + content hash of every regular file
   { find "$1" -printf '%p %y %m %s %l\n' | sort; find "$1" -type f -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum
+}
+
+# Every invocation is wrapped in a snapshot of the whole fixture dir around PJ (the registry file, the home with its
+# marketplaces and settings JSON, and anything created next to them): existence, type, mode, size, link target, content hash.
+# A change is logged to $TMP/snapdiffs and asserted empty at the end.
+run() {
+  local d b a o; d=$(dirname "$PJ"); b=$(tree_hash "$d" 2>/dev/null)
+  o=$(DREAMTEAM_CLAUDE_HOME="$H" DREAMTEAM_PLUGINS_JSON="$PJ" bash "$S" 2>&1; echo "rc=$?")
+  a=$(tree_hash "$d" 2>/dev/null); [ "$b" = "$a" ] || echo "changed around a run in $d" >> "$TMP/snapdiffs"
+  printf '%s\n' "$o"
 }
 
 # 1 present and readable -> ok, and the claim is worded as presence
@@ -172,6 +181,8 @@ PY
 # 14 one line published; usage error
 n=$(grep -c . "$DREAMTEAM_CHECKS_DIR/plugin-cache.line" 2>/dev/null); [ "$n" = 1 ] && ok "one line published" || bad "one line published" "$n"
 bash "$S" extra >/dev/null 2>&1; [ $? -eq 22 ] && ok "usage error 22" || bad "usage error 22"
+
+[ ! -s "$TMP/snapdiffs" ] && ok "no run changed the registry, the marketplace/settings json or anything beside them" || bad "a run changed its inputs" "$(cat "$TMP/snapdiffs")"
 
 echo "plugin-cache-check: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

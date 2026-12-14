@@ -73,5 +73,8 @@ m "a surrogate path is not caught"             '    try:
         os.fsencode(path)
     except (UnicodeError, ValueError, OverflowError):
         return "unknown", "installPath cannot be encoded as a file name"' '    pass'
+m "the registry file is truncated"             'inst, err = load(pj)' 'inst, err = load(pj); open(pj, "w").close()'
+m "a file is created next to the registry"     'inst, err = load(pj)' 'inst, err = load(pj); open(pj + ".x", "w").close()'
+m "the marketplaces json is truncated"         'st, _ = load(os.path.join(ch, "settings.json"))' 'st, _ = load(os.path.join(ch, "settings.json")); open(os.path.join(ch, "plugins", "known_marketplaces.json"), "w").close()'
 echo "----"; echo "perturb-plugin-cache-check: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
