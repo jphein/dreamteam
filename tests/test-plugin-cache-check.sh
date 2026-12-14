@@ -187,6 +187,20 @@ world w17b "{\"p@m\":$(entry "$TMP/w17b/home/plugins/cache/m/p/1")}"; printf '%s
 world w17c "{\"p@zz\":$(entry "$TMP/w17c/home/plugins/cache/m/p/1")}"; printf '%s' "$deep" > "$H/settings.json"; out=$(run)
 [[ "$out" == *"p@zz unknown (marketplace zz not resolved)"* && "$out" != *Traceback* && "$(printf '%s\n' "$out" | grep -ac '^CHECK')" = 1 ]] && ok "deep settings json: unknown, one line, no traceback" || bad "deep settings" "$out"
 
+# 18 ancestors missing: valid registry and marketplace config but NO plugins/cache dir, and no plugins dir -> warn, cache missing
+W="$TMP/w18a"; H="$W/home"; mkdir -p "$H/plugins"; PJ="$W/installed.json"
+printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$H/plugins/cache/m/p/1")" > "$PJ"
+printf '{"m":{"source":{"source":"directory","path":"/x"}}}' > "$H/plugins/known_marketplaces.json"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m cache missing"* && "$out" != *"present and readable"* ]] && ok "no plugins/cache dir: warn, cache missing" || bad "no cache dir" "$out"
+W="$TMP/w18b"; H="$W/home"; mkdir -p "$H"; PJ="$W/installed.json"
+printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$H/plugins/cache/m/p/1")" > "$PJ"
+printf '{"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"/x"}}}}' > "$H/settings.json"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m cache missing"* && "$out" != *"present and readable"* ]] && ok "no plugins dir: warn, cache missing" || bad "no plugins dir" "$out"
+
+# 19 docs/CHECKS.md has the row, worded as presence only, with no timer claimed
+grep -q '^| plugin-cache | ' "$ROOT/docs/CHECKS.md" && grep '^| plugin-cache | ' "$ROOT/docs/CHECKS.md" | grep -q 'timer: follow-up PR' && grep '^| plugin-cache | ' "$ROOT/docs/CHECKS.md" | grep -q 'present and readable' && ok "docs/CHECKS.md row: presence only, timer is a follow-up" || bad "CHECKS.md row"
+[ ! -e "$ROOT/systemd/dreamteam-plugin-cache.timer" ] && ok "no timer unit ships in this change" || bad "a timer unit exists"
+
 # 14 one line published; usage error
 n=$(grep -c . "$DREAMTEAM_CHECKS_DIR/plugin-cache.line" 2>/dev/null); [ "$n" = 1 ] && ok "one line published" || bad "one line published" "$n"
 bash "$S" extra >/dev/null 2>&1; [ $? -eq 22 ] && ok "usage error 22" || bad "usage error 22"
