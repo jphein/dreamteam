@@ -109,4 +109,10 @@ mutant effective-state-dropped $DD "                state[k] = v" "             
 mutant cleanup-misses-child-pid $SW '; kill -TERM "$CF_PID" 2>/dev/null' ''
 mutant unreadable-state-crashes $DD "        warn_once('check-fail-dedupe: state unreadable (%s); treated as empty' % e.__class__.__name__)
         return {}" "        raise"
+# r6: setup fails open
+mutant lock-setup-exits      $FF 'warn1 lock "no directory can hold the follower lock; running without it"' 'exit 1'
+mutant no-mktemp-fallback    $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" ""; do' 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}"; do'
+mutant no-xdg-fallback       $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" ""; do' 'for d in "$STATE" ""; do'
+mutant fifo-failure-loops    $FF 'mkfifo -m 600 "$fifo" 2>/dev/null || fifo=;' 'mkfifo -m 600 "$fifo" 2>/dev/null || { sleep "$BACKOFF" 9>&-; continue; };'
+mutant mktemp-dir-left       $FF '[ -n "$mkrt" ] && rm -rf "$mkrt";' ''
 echo "bad=$bad"; exit "$bad"

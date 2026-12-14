@@ -277,6 +277,33 @@ sleep 3
 [ ! -e "$TMP/src13" ] && pass "(r5 #2) no follower started after TERM in the setsid window" || { fail "(r5 #2) the follower outlived sen-watch"; kill -KILL "$(cat "$TMP/src13")" 2>/dev/null; }
 e13=$(SEN_WATCH_STATE="$TMP/st13" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc13=$?
 [ "$rc13" = 0 ] && [ -z "$e13" ] && pass "(r5 #2) and no lock remains" || fail "(r5 #2) lock held: rc $rc13 $e13"
+# r6: setup fails OPEN. An unwritable or missing state dir, or no lock/fifo location at all, never silences the follower
+mkdir "$TMP/tmpd"; E2E="$TMP/e2e.txt"; { L 1 $N fail A; L 2 $N fail A; L 3 $N fail B; } > "$E2E"
+e2e() {   # e2e <state dir> [extra env...]  -> stdout of one pass; stderr in $TMP/e2e.err
+  local sd=$1; shift
+  env -u XDG_RUNTIME_DIR "$@" TMPDIR="${E2E_TMPDIR:-$TMP/tmpd}" SEN_WATCH_STATE="$sd" SEN_WATCH_CHECK_SRC="cat $E2E" CHECK_FAIL_ONCE=1 timeout 20 bash "$F" 2>"$TMP/e2e.err"
+}
+two="$(P $N fail A)"$'\n'"$(P $N fail B)"
+mkdir "$TMP/e1"; chmod 500 "$TMP/e1"
+eq "(r6) unwritable state dir: the fail prints, its repeat does not, a changed state does" "$(e2e "$TMP/e1")" "$two"
+grep -q 'state dir unusable for the lock; using' "$TMP/e2e.err" && pass "(r6) the lock and fifo moved to a fallback dir (one stderr line)" || fail "(r6) no fallback-dir line"
+mkdir "$TMP/xdg" "$TMP/e5"; chmod 500 "$TMP/e5"
+e2e "$TMP/e5" XDG_RUNTIME_DIR="$TMP/xdg" > /dev/null; grep -q "using $TMP/xdg" "$TMP/e2e.err" && pass "(r6) XDG_RUNTIME_DIR is the second choice" || fail "(r6) XDG_RUNTIME_DIR not used"
+chmod 700 "$TMP/e5"
+chmod 700 "$TMP/e1"
+eq "(r6) permissions restored: the follower works and records the state" "$(e2e "$TMP/e1")" "$two"
+eq "(r6) and a repeat pass is then silent" "$(e2e "$TMP/e1")" ""
+mkdir "$TMP/e2"; chmod 500 "$TMP/e2"
+eq "(r6) missing state dir (parent unwritable): prints" "$(e2e "$TMP/e2/sub/state")" "$two"
+chmod 700 "$TMP/e2"
+mkdir "$TMP/e3" "$TMP/tmpro"; chmod 500 "$TMP/e3" "$TMP/tmpro"
+eq "(r6) no directory for the lock at all: prints, without the lock" "$(E2E_TMPDIR="$TMP/tmpro" e2e "$TMP/e3")" "$two"
+grep -q 'without it' "$TMP/e2e.err" && pass "(r6) and says so once on stderr" || fail "(r6) no stderr line for running without the lock"
+chmod 700 "$TMP/e3" "$TMP/tmpro"
+mkdir "$TMP/e4" "$TMP/bin2"; printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/bin2/mkfifo"; chmod +x "$TMP/bin2/mkfifo"
+eq "(r6) no fifo can be created: a plain pipe is used and the fail prints" "$(PATH="$TMP/bin2:$PATH" e2e "$TMP/e4")" "$two"
+grep -q 'plain pipe' "$TMP/e2e.err" && pass "(r6) with one stderr line" || fail "(r6) no stderr line for the pipe fallback"
+eq "(r6) a writable state dir leaves no stray runtime dir behind" "$(ls "$TMP/tmpd" | wc -l)" "0"
 # sen-watch wiring
 grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-follow.sh" || fail "sen-watch.sh does not reference check-fail-follow.sh"
 grep -q 'kill -TERM -- "-\$CF_PID"' "$W" && grep -q 'kill -TERM "\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"

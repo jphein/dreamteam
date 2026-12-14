@@ -14,9 +14,28 @@
 # command printing short-iso-precise lines), CHECK_FAIL_BACKOFF (seconds between restarts, default 5), CHECK_FAIL_ONCE=1
 # (one pass), CHECK_FAIL_PRINT_CMD=1 (print the source command and exit), CHECK_FAIL_HOLD_READER=N (delay the deduper N s). SEN_WATCH_STATE (the state dir) is not a hazard.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE"
-exec 9>"$STATE/check-fail.lock"
-flock -n 9 || { echo 'check-fail: another follower holds the lock' >&2; exit 1; }
+STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE" 2>/dev/null
+# SETUP FAILS OPEN (a fail never goes silent): a setup problem is one stderr line per kind, never an exit. The runtime dir
+# holding the single-follower lock and the fifo is the first of: $STATE, $XDG_RUNTIME_DIR, a fresh mktemp -d under
+# ${TMPDIR:-/var/tmp} where the lock file can be opened. With none, the follower runs WITHOUT the lock and with a plain
+# pipe instead of the fifo. The deduper is handed a state path that may be unwritable or missing: it prints regardless
+# (it keeps its own state in memory; see its INVARIANT). Only a real second follower on the same lock makes this exit.
+declare -A warned
+warn1() { [ -n "${warned[$1]:-}" ] || { warned[$1]=1; echo "check-fail: $2" >&2; }; }
+RT=; mkrt=
+for d in "$STATE" "${XDG_RUNTIME_DIR:-}" ""; do
+  if [ -z "$d" ]; then
+    d=$(mktemp -d "${TMPDIR:-/var/tmp}/check-fail.XXXXXX" 2>/dev/null) || break
+    mkrt=$d
+  fi
+  [ -d "$d" ] || continue
+  if { exec 9>"$d/check-fail.lock"; } 2>/dev/null; then RT=$d; break; fi
+done
+if [ -z "$RT" ]; then warn1 lock "no directory can hold the follower lock; running without it"
+else
+  [ "$RT" = "$STATE" ] || warn1 rt "state dir unusable for the lock; using $RT"
+  flock -n 9 || { echo 'check-fail: another follower holds the lock' >&2; exit 1; }
+fi
 SRC='journalctl --user -f -n 200 -o short-iso-precise'; BACKOFF=5
 if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ]; then
   SRC="${SEN_WATCH_CHECK_SRC:-$SRC}"; BACKOFF="${CHECK_FAIL_BACKOFF:-5}"
@@ -24,15 +43,26 @@ if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ]; then
 fi
 # On exit, when this shell leads its own process group (sen-watch starts it under setsid), the whole group is ended.
 fifo=
-cleanup() { trap - EXIT TERM; [ -n "$fifo" ] && rm -f "$fifo"; [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] && kill -TERM -- "-$$" 2>/dev/null; }
+cleanup() { trap - EXIT TERM; [ -n "$fifo" ] && rm -f "$fifo"; [ -n "$mkrt" ] && rm -rf "$mkrt"; [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] && kill -TERM -- "-$$" 2>/dev/null; }
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
-rm -f "$STATE"/check-fail.fifo.* 2>/dev/null     # we hold the lock: any other fifo is a stale one
+[ -n "$RT" ] && rm -f "$RT"/check-fail.fifo.* 2>/dev/null     # we hold the lock: any other fifo is a stale one
 while true; do
-  # the source writes into a fifo the deduper reads, so this shell holds both pids (a pipeline would hide them)
-  fifo="$STATE/check-fail.fifo.$$"; rm -f "$fifo"; mkfifo -m 600 "$fifo" || { sleep "$BACKOFF" 9>&-; continue; }
+  # the source writes into a fifo the deduper reads, so this shell holds both pids (a pipeline would hide them); with
+  # no usable fifo the plain pipe below is used (the deduper still ends the pipeline when its reader or writer goes)
+  fifo=
+  if [ -n "$RT" ]; then fifo="$RT/check-fail.fifo.$$"; rm -f "$fifo"; mkfifo -m 600 "$fifo" 2>/dev/null || fifo=; fi
+  if [ -z "$fifo" ]; then
+    warn1 fifo "no fifo can be created; following through a plain pipe"
+    { bash -c "$SRC" 2>/dev/null | python3 -I "$here/check-fail-dedupe.py" "$STATE/check-fail-state.json"; } 9>&- &
+    wait $!
+    [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ "${CHECK_FAIL_ONCE:-0}" = 1 ] && exit 0
+    sleep "$BACKOFF" 9>&- &
+    wait $!
+    continue
+  fi
   bash -c "$SRC" 9>&- > "$fifo" 2>/dev/null &
   spid=$!
   # CHECK_FAIL_HOLD_READER=N (test mode): wait N s before starting the deduper, so the source sits blocked on the fifo open
