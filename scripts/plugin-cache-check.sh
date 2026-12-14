@@ -6,7 +6,9 @@
 # WHAT THIS CHECK CLAIMS, exactly: "each cache dir that exists is a readable directory; absent ones are counted". Never "intact", never
 # "matches". OUT OF SCOPE AND NOT CLAIMED: comparing the cache with its source (recorded sha against contents, file
 # hashes, commits behind, staleness). A cache can be present, readable and months old and this check says ok; the
-# staleness half of the friction row stays open (Sen's ruling on PR 400). This script does not call git at all, so no
+# staleness is not a defect here (the 2026-11-11 friction row is closed by evidence, 2026-12-14): a directory marketplace
+# loads from its SOURCE dir (the plugin root), so a stale cache does not mean stale code is loaded; comparing the cache
+# with the source stays outside this check (Sen's ruling on PR 400). This script does not call git at all, so no
 # git config, hook, fsmonitor or lazy fetch can run from it.
 #
 #   plugin-cache-check.sh        judge every entry (ALL scopes, not the first) of every plugin in installed_plugins.json
