@@ -68,7 +68,7 @@ mutant bad-timestamp-printed $DD "    if t is None:
     if t > "
 # r2 #3: the lock
 mutant lock-fd-inherited     $FF '9>&- > "$fifo" 2>/dev/null &' '> "$fifo" 2>/dev/null &'
-mutant no-follower-lock      $FF "flock -n 9 ||" "true ||"
+mutant no-follower-lock      $FF 'flock -n -E 99 9; frc=$?' 'true; frc=0'
 mutant no-dedupe-lock        $DD "    fcntl.flock(lockf, fcntl.LOCK_EX)
     try:" "    try:"
 mutant term-leaves-group     $FF 'kill -TERM -- "-$$" 2>/dev/null' ':'
