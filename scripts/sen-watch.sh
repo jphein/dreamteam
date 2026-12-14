@@ -100,8 +100,16 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
 # only (other hosts' fails are out of scope) and prints each NEW `CHECK <name> fail` state once as "[check-fail] ...";
 # state in $STATE/check-fail-state.json survives a restart (scripts/lib/check-fail-dedupe.py). Own session, so the EXIT
 # trap kills the whole pipeline (journalctl included), not just a subshell.
-CF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+# A bash EXIT trap does not run on a fatal signal, so TERM/INT/HUP are routed to `exit` (status kept: 128+n) and
+# through the one EXIT cleanup. The siblings above are not touched.
+# CF-BEGIN
+CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
 setsid bash "$CF_DIR/check-fail-follow.sh" &
 CF_PID=$!
-trap '[ -n "${CF_PID:-}" ] && kill -- "-$CF_PID" 2>/dev/null' EXIT
+cf_cleanup() { [ -n "${CF_PID:-}" ] && kill -- "-$CF_PID" 2>/dev/null; CF_PID=; }
+trap cf_cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+# CF-END
 wait

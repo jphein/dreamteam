@@ -9,15 +9,27 @@ text, an unknown status, an empty line, a line over 4096 bytes, a line with a co
 The state file (JSON {name: "<status> · <rest>"}) holds the LAST state per name:
   fail  -> printed unless the record is the identical fail (same status and same text after it)
   ok/warn -> the record is updated, nothing is printed (so a later fail prints again)
-The state file is written atomically (temp + rename) only when a record changes; one that cannot be read or is not a
-{str: str} object is treated as empty, with one stderr line. Stdout is flushed per line.
+The line is printed BEFORE the state is saved (a crash in between can print a fail twice after the restart, never lose
+one), all under an flock on STATE_FILE.lock (load, decide, print, save per line), so two dedupers on one state file lose
+no entry and never both announce one new fail. The stream has no timestamps (-o cat): ordering across a restart is the
+follower's journal cursor (check-fail-follow.sh), not this script's job. The state file is written atomically (temp +
+rename) only when a record changes; one that cannot be read or is not a {str: str} object is treated as empty, with
+one stderr line. Stdout is flushed per line. CHECK_FAIL_FAULT_AFTER_PRINT=1 is a test seam: exit between print and save.
 """
-import json, os, re, sys
+import fcntl, json, os, re, sys
 
 MAXLINE = 4096
 NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 CTRL = re.compile(r'[\x00-\x1f\x7f]')
 MAXNAMES = 2000
+_warned = False
+
+
+def warn_once(msg):
+    global _warned
+    if not _warned:
+        _warned = True
+        print(msg, file=sys.stderr)
 
 
 def load(path):
@@ -27,7 +39,7 @@ def load(path):
     except FileNotFoundError:
         return {}
     except OSError as e:
-        print('check-fail-dedupe: state unreadable (%s); treated as empty' % e.__class__.__name__, file=sys.stderr)
+        warn_once('check-fail-dedupe: state unreadable (%s); treated as empty' % e.__class__.__name__)
         return {}
     try:
         d = json.loads(raw.decode('utf-8'))
@@ -35,7 +47,7 @@ def load(path):
             raise ValueError('shape')
         return d
     except Exception:
-        print('check-fail-dedupe: state file corrupt; treated as empty', file=sys.stderr)
+        warn_once('check-fail-dedupe: state file corrupt; treated as empty')
         return {}
 
 
@@ -65,12 +77,36 @@ def parse(line):
     return parts[0], parts[1], parts[2]
 
 
+def handle(path, lockf, line):
+    p = parse(line)
+    if p is None:
+        return
+    name, status, rest = p
+    cur = '%s %s' % (status, rest)
+    fcntl.flock(lockf, fcntl.LOCK_EX)
+    try:
+        state = load(path)
+        if state.get(name) == cur:
+            return
+        if name not in state and len(state) >= MAXNAMES:
+            return
+        state[name] = cur
+        if status == 'fail':
+            sys.stdout.write(line[:200] + '\n')
+            sys.stdout.flush()
+            if os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT') == '1':
+                os._exit(9)
+        save(path, state)
+    finally:
+        fcntl.flock(lockf, fcntl.LOCK_UN)
+
+
 def main(argv):
     if len(argv) != 2:
         print('usage: check-fail-dedupe.py STATE_FILE', file=sys.stderr)
         return 2
     path = argv[1]
-    state = load(path)
+    lockf = open(path + '.lock', 'a')
     inp = sys.stdin.buffer
     while True:
         raw = inp.readline(MAXLINE + 1)
@@ -85,20 +121,7 @@ def main(argv):
         line = raw.rstrip(b'\n').decode('utf-8', 'replace')
         if CTRL.search(line):
             continue
-        p = parse(line)
-        if p is None:
-            continue
-        name, status, rest = p
-        cur = '%s %s' % (status, rest)
-        if state.get(name) == cur:
-            continue
-        if name not in state and len(state) >= MAXNAMES:
-            continue
-        state[name] = cur
-        save(path, state)
-        if status == 'fail':
-            sys.stdout.write(line[:200] + '\n')
-            sys.stdout.flush()
+        handle(path, lockf, line)
     return 0
 
 
