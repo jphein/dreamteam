@@ -1,106 +1,128 @@
 #!/usr/bin/env bash
-# dreamteam tests — scripts/plugin-cache-check.sh, CHECK plugin-cache (TOOLING-FRICTION 2026-11-11 "dreamteam plugin
-# install"): does each directory-marketplace plugin's cache copy match its source repo's local origin/main?
-# Hermetic: fixture repos, fixture installed_plugins.json and claude home through DREAMTEAM_PLUGINS_JSON and
-# DREAMTEAM_CLAUDE_HOME; no network, no real ~/.claude path, the checks dir is private.
+# dreamteam tests — scripts/plugin-cache-check.sh, CHECK plugin-cache. The narrowed claim (Sen's ruling on PR 400): each
+# installed directory-marketplace plugin's cache dir is PRESENT and READABLE. Comparing the cache with its source
+# (sha, contents, staleness) is out of scope and not tested because it is not claimed. The safety items ARE pinned:
+# no git at all, no symlink/path escapes, escaped one-line output, every entry of every plugin, positive-only skips.
+# Hermetic: fixture claude home, installed_plugins.json through DREAMTEAM_PLUGINS_JSON, private checks dir, no network.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 S="${PLUGCACHE_SCRIPT:-$ROOT/scripts/plugin-cache-check.sh}"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT INT TERM
+TMP="$(mktemp -d)"; trap 'chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; [ -n "${2:-}" ] && echo "      got: $2"; }
 export DREAMTEAM_CHECKS_DIR="$TMP/checks" DREAMTEAM_CHECK_HOST=familiar
-export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
-mkrepo() {  # mkrepo <dir>: two files, one commit, origin/main = HEAD
-  mkdir -p "$1" && git -C "$1" init -q -b main && echo one > "$1/a.txt" && echo x > "$1/b.txt" \
-    && git -C "$1" add a.txt b.txt && git -C "$1" commit -qm c1 && git -C "$1" update-ref refs/remotes/origin/main HEAD
+# world <name> <installed.json body of "plugins"> [marketplace source json]
+#   sets H (claude home), C (cache root), PJ
+world() {
+  H="$TMP/$1/home"; C="$H/plugins/cache"; PJ="$TMP/$1/installed.json"; mkdir -p "$C"
+  printf '{"version":2,"plugins":%s}\n' "$2" > "$PJ"
+  printf '{"m":{"source":%s}}\n' "${3:-{\"source\":\"directory\",\"path\":\"/nonexistent\"\}}" > "$H/plugins/known_marketplaces.json"
 }
-commit() {  # commit <dir> <file> <text>: a new commit, origin/main moves with it
-  echo "$3" > "$1/$2" && git -C "$1" add "$2" && git -C "$1" commit -qm "edit $2 $3" && git -C "$1" update-ref refs/remotes/origin/main HEAD
-}
-snap() { rm -rf "$2"; mkdir -p "$2"; git -C "$1" archive HEAD | tar -x -C "$2"; }   # cache copy of HEAD
+entry() { printf '[{"scope":"user","installPath":"%s","version":"1.0.0"}]' "$1"; }
+run() { DREAMTEAM_CLAUDE_HOME="$H" DREAMTEAM_PLUGINS_JSON="$PJ" bash "$S" 2>&1; echo "rc=$?"; }
+tree_hash() { find "$1" -printf '%p %y %m %l\n' | sort | sha256sum; }
 
-# fixture world: <home>/plugins/known_marketplaces.json, installed_plugins.json
-world() {  # world <name> <repo> <cache> [sha]  -> sets HOME_D, PJ
-  HOME_D="$TMP/$1/home"; PJ="$TMP/$1/installed.json"; mkdir -p "$HOME_D/plugins"
-  local sha=""; [ -n "${4:-}" ] && sha=", \"gitCommitSha\": \"$4\""
-  cat > "$PJ" <<EOF
-{"version":2,"plugins":{"p@m":[{"scope":"user","installPath":"$3","version":"1.0.0"$sha}]}}
-EOF
-  cat > "$HOME_D/plugins/known_marketplaces.json" <<EOF
-{"m":{"source":{"source":"directory","path":"$2"}}}
-EOF
-}
-run() { DREAMTEAM_CLAUDE_HOME="$HOME_D" DREAMTEAM_PLUGINS_JSON="$PJ" bash "$S" 2>&1; echo "rc=$?"; }
+# 1 present and readable -> ok, and the claim is worded as presence
+world w1 '{}'; mkdir -p "$C/m/p/1.0.0"; echo x > "$C/m/p/1.0.0/f";
+printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$C/m/p/1.0.0")" > "$PJ"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"present and readable"* && "$out" == *"rc=0"* ]] && ok "present: ok, worded as present and readable" || bad "present" "$out"
+[[ "$out" != *match* && "$out" != *intact* && "$out" != *stale* ]] && ok "the line claims no match, no intact, no stale" || bad "claim wording" "$out"
 
-# 1 matching tree, no recorded sha -> ok
-R="$TMP/r1"; mkrepo "$R"; snap "$R" "$TMP/c1"; world w1 "$R" "$TMP/c1"
-out=$(run)
-[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"rc=0"* ]] && ok "matching tree: ok" || bad "matching tree: ok" "$out"
+# 2 missing -> warn
+world w2 "{\"p@m\":$(entry "$TMP/w2/home/plugins/cache/m/p/1.0.0")}"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m cache missing"* ]] && ok "missing: warn" || bad "missing" "$out"
 
-# 2 matching recorded sha -> ok
-R="$TMP/r2"; mkrepo "$R"; snap "$R" "$TMP/c2"; world w2 "$R" "$TMP/c2" "$(git -C "$R" rev-parse HEAD)"
-out=$(run)
-[[ "$out" == *"CHECK plugin-cache ok"* ]] && ok "matching sha: ok" || bad "matching sha: ok" "$out"
+# 3 unreadable -> warn (not when root)
+world w3 "{\"p@m\":$(entry "$TMP/w3/home/plugins/cache/m/p/1.0.0")}"; mkdir -p "$C/m/p/1.0.0"; chmod 000 "$C/m/p/1.0.0"; out=$(run); chmod 755 "$C/m/p/1.0.0"
+if [ "$(id -u)" = 0 ]; then ok "unreadable: skipped as root"; else
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"cache unreadable"* ]] && ok "unreadable: warn" || bad "unreadable" "$out"; fi
 
-# 3 recorded sha behind by 2 -> warn with the count
-R="$TMP/r3"; mkrepo "$R"; old=$(git -C "$R" rev-parse HEAD); snap "$R" "$TMP/c3"; commit "$R" a.txt two; commit "$R" b.txt three
-world w3 "$R" "$TMP/c3" "$old"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m stale (2 commits behind"* && "$out" == *"a.txt"* ]] && ok "sha behind: warn, 2 commits, files named" || bad "sha behind" "$out"
+# 4 positively non-directory marketplace -> skipped, counted; unresolved marketplace -> unknown, never skipped
+world w4 "{\"p@m\":$(entry "$TMP/w4/home/plugins/cache/m/p/1.0.0")}" '{"source":"github","repo":"o/r"}'; out=$(run)
+[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"1 skipped"* ]] && ok "github marketplace: skipped and counted" || bad "github skipped" "$out"
+world w4b "{\"p@nope\":$(entry "$TMP/w4b/home/plugins/cache/m/p/1.0.0")}"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@nope unknown (marketplace nope not resolved)"* && "$out" != *skipped* ]] && ok "unresolved marketplace: unknown, not skipped" || bad "unresolved" "$out"
+world w4c "{\"p@m\":$(entry "$TMP/x")}" '"junk"'; out=$(run)
+[[ "$out" == *"p@m unknown (marketplace m not resolved)"* ]] && ok "source that is not an object: unknown" || bad "junk source" "$out"
 
-# 4 no sha, tree differs, count found by content -> warn with the count
-R="$TMP/r4"; mkrepo "$R"; snap "$R" "$TMP/c4"; commit "$R" a.txt two; commit "$R" b.txt three; commit "$R" c.txt new
-world w4 "$R" "$TMP/c4"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m stale (3 commits behind"* && "$out" == *"3 files differ"* ]] && ok "tree differs: warn, 3 commits, 3 files" || bad "tree differs" "$out"
+# 5 malformed json: no crash
+world w5 '{}'; echo '{not json' > "$PJ"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *unknown* && "$out" == *"rc=0"* && "$out" != *Traceback* ]] && ok "malformed installed json: unknown, no crash" || bad "malformed installed" "$out"
+world w5b "{\"p@m\":$(entry "$TMP/w5b/home/plugins/cache/m/p/1.0.0")}"; echo '[[[' > "$H/plugins/known_marketplaces.json"; out=$(run)
+[[ "$out" == *"p@m unknown (marketplace m not resolved)"* && "$out" == *"rc=0"* && "$out" != *Traceback* ]] && ok "malformed marketplaces file: unknown, no crash" || bad "malformed marketplaces" "$out"
 
-# 5 cache dir missing -> warn
-R="$TMP/r5"; mkrepo "$R"; world w5 "$R" "$TMP/nope5"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m cache missing"* ]] && ok "cache dir missing: warn" || bad "cache dir missing" "$out"
+# 6 spaces in paths
+world w6 '{}'; mkdir -p "$C/m/the plugin/1.0.0"; printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$C/m/the plugin/1.0.0")" > "$PJ"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache ok"* ]] && ok "spaces in paths: ok" || bad "spaces" "$out"
 
-# 6 non-directory marketplace -> skipped, not stale
-R="$TMP/r6"; mkrepo "$R"; snap "$R" "$TMP/c6"; world w6 "$R" "$TMP/c6"
-echo '{"m":{"source":{"source":"github","repo":"o/r"}}}' > "$HOME_D/plugins/known_marketplaces.json"
-out=$(run)
-[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"1 skipped"* && "$out" != *stale* ]] && ok "github marketplace: skipped" || bad "github marketplace" "$out"
+# 7 installPath escapes: outside the cache dir, .. traversal, relative, the cache root itself, a plain file
+world w7 '{}'; mkdir -p "$C/m/p" "$TMP/w7/outside"; : > "$C/m/p/afile"
+for case in "$TMP/w7/outside" "$C/../../outside" "$C/m/../../../outside" "relative/path" "$C" "$C/m/p/afile"; do
+  printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$case")" > "$PJ"; out=$(run)
+  [[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m unknown ("* ]] && ok "installPath refused: $(basename "$case")" || bad "installPath escape: $case" "$out"
+done
 
-# 7 malformed installed_plugins.json -> unknown, no crash
-R="$TMP/r7"; mkrepo "$R"; world w7 "$R" "$TMP/c1"; echo '{not json' > "$PJ"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"unknown"* && "$out" == *"rc=0"* && "$out" != *Traceback* ]] && ok "malformed json: unknown, no crash" || bad "malformed json" "$out"
+# 8 symlinks: a component, the last component, an escape out of the cache
+world w8 '{}'; mkdir -p "$C/m/real/1.0.0" "$TMP/w8/outside"; ln -s real "$C/m/linkdir"; ln -s "$TMP/w8/outside" "$C/m/escape"; ln -s real/1.0.0 "$C/m/lastlink"
+for case in "$C/m/linkdir/1.0.0" "$C/m/escape" "$C/m/lastlink"; do
+  printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$case")" > "$PJ"; out=$(run)
+  [[ "$out" == *"p@m unknown (installPath contains a symlink)"* ]] && ok "symlink refused: $(basename "$case")" || bad "symlink: $case" "$out"
+done
 
-# 8 malformed marketplaces file -> unknown for the plugin, no crash
-R="$TMP/r8"; mkrepo "$R"; snap "$R" "$TMP/c8"; world w8 "$R" "$TMP/c8"; echo '[[[' > "$HOME_D/plugins/known_marketplaces.json"; out=$(run)
-[[ "$out" == *"p@m unknown"* && "$out" == *"rc=0"* && "$out" != *Traceback* ]] && ok "malformed marketplaces: unknown" || bad "malformed marketplaces" "$out"
+# 9 every entry of every scope: the second is missing, the first is fine
+world w9 '{}'; mkdir -p "$C/m/p/1"
+printf '{"version":2,"plugins":{"p@m":[{"scope":"user","installPath":"%s","version":"1"},{"scope":"project","installPath":"%s","version":"2"}]}}' "$C/m/p/1" "$C/m/p/2" > "$PJ"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m#2 cache missing 2"* && "$out" == *"1 present and readable"* ]] && ok "two scopes, second missing: warn names entry 2" || bad "two scopes" "$out"
+printf '{"version":2,"plugins":{"p@m":[{"scope":"user","installPath":"%s"},"junk"]}}' "$C/m/p/1" > "$PJ"; out=$(run)
+[[ "$out" == *"p@m#2 unknown (entry is not an object)"* ]] && ok "a non-object entry: unknown" || bad "junk entry" "$out"
 
-# 9 paths with spaces
-R="$TMP/r 9/the repo"; mkrepo "$R"; snap "$R" "$TMP/c 9/cache dir"; world w9 "$R" "$TMP/c 9/cache dir"; out=$(run)
-[[ "$out" == *"CHECK plugin-cache ok"* ]] && ok "spaces in paths: ok" || bad "spaces in paths" "$out"
-commit "$R" a.txt two; out=$(run)
-[[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"1 commits behind"* ]] && ok "spaces in paths: stale seen" || bad "spaces in paths stale" "$out"
+# 10 settings.json extraKnownMarketplaces is read when known_marketplaces.json lacks the name
+world w10 '{}'; mkdir -p "$C/m/p/1"; printf '{"version":2,"plugins":{"p@zz":%s}}' "$(entry "$C/m/p/1")" > "$PJ"
+printf '{"extraKnownMarketplaces":{"zz":{"source":{"source":"directory","path":"/x"}}}}' > "$H/settings.json"; out=$(run)
+[[ "$out" == *"CHECK plugin-cache ok"* && "$out" == *"1 cache dir present"* ]] && ok "settings.json marketplace read" || bad "settings marketplace" "$out"
 
-# 10 repo without origin/main -> unknown, says why
-R="$TMP/r10"; mkdir -p "$R"; git -C "$R" init -q -b dev; echo one > "$R/a.txt"; echo x > "$R/b.txt"; git -C "$R" add a.txt b.txt; git -C "$R" commit -qm c1; snap "$TMP/r1" "$TMP/c10"; world w10 "$R" "$TMP/c10"; out=$(run)
-[[ "$out" == *"p@m unknown"* && "$out" == *"origin/main"* ]] && ok "no origin/main: unknown with reason" || bad "no origin/main" "$out"
+# 11 hostile names: control characters in key, version and path stay one escaped line
+world w11 '{}'; mkdir -p "$C/m/p"
+python3 - "$PJ" "$C" <<'PY'
+import json, sys
+pj, c = sys.argv[1:]
+bad = "p\nCHECK fake ok \x1b[31m\r\t\x7f\u0085@m"
+json.dump({"version": 2, "plugins": {
+  bad: [{"installPath": c + "/m/gone\nCHECK plugin-cache ok\x1b[2J", "version": "1\n2\x1b"}],
+  "q@m": [{"installPath": c + "/m/nothere", "version": "v\r\n"}]}}, open(pj, "w"))
+PY
+out=$(run); line=$(printf '%s\n' "$out" | grep -a '^CHECK' | head -1)
+n=$(printf '%s\n' "$out" | grep -ac '^CHECK'); lf=$(wc -l < "$DREAMTEAM_CHECKS_DIR/plugin-cache.line")
+[ "$n" = 1 ] && [ "$lf" -le 1 ] && ok "hostile names: one CHECK line" || bad "hostile names one line" "n=$n lf=$lf $out"
+printf '%s' "$out" | LC_ALL=C grep -qP '[\x00-\x08\x0b-\x1f\x7f]' && bad "hostile names: raw control byte in output" || ok "hostile names: no raw control byte (only the line's own newline)"
+[[ "$line" == *'\x1b'* && "$line" == *'\x0a'* && "$line" == *'\x0d'* ]] && ok "hostile names: ESC, LF, CR escaped as text" || bad "hostile escapes" "$line"
+[[ "$line" == *"CHECK plugin-cache"*"warn"* ]] && ok "hostile names: still warn" || bad "hostile status" "$line"
+python3 - "$PJ" <<'PY'
+import json, sys
+json.dump({"version": 2, "plugins": {"a\ud800b@m": [{"installPath": "/x\udfff", "version": 1}]}}, open(sys.argv[1], "w"), ensure_ascii=True)
+PY
+out=$(run); [[ "$out" == *"rc=0"* && "$out" != *Traceback* && "$out" == *"CHECK plugin-cache warn"* ]] && ok "lone surrogate in json: no crash" || bad "surrogate" "$out"
 
-# 11 a recorded sha the repo does not know -> unknown
-R="$TMP/r11"; mkrepo "$R"; snap "$R" "$TMP/c11"; world w11 "$R" "$TMP/c11" "0123456789abcdef0123456789abcdef01234567"; out=$(run)
-[[ "$out" == *"p@m unknown"* && "$out" == *"sha"* ]] && ok "unknown recorded sha: unknown" || bad "unknown recorded sha" "$out"
+# 12 read-only: the cache tree (names, types, modes, link targets) is identical after a run
+world w12 '{}'; mkdir -p "$C/m/p/1/sub"; echo x > "$C/m/p/1/sub/f"; ln -s sub "$C/m/p/1/l"; chmod 750 "$C/m/p/1/sub"
+printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$C/m/p/1")" > "$PJ"; b=$(tree_hash "$H"); out=$(run); a=$(tree_hash "$H")
+[ "$b" = "$a" ] && ok "claude home untouched (types, modes, link targets)" || bad "home touched"
 
-# 12 read-only: the cache and repo are untouched; a settings.json extraKnownMarketplaces directory is honoured
-R="$TMP/r12"; mkrepo "$R"; snap "$R" "$TMP/c12"; world w12 "$R" "$TMP/c12"; rm "$HOME_D/plugins/known_marketplaces.json"
-cat > "$HOME_D/settings.json" <<EOF
-{"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"$R"}}}}
-EOF
-commit "$R" a.txt two; before=$(find "$TMP/c12" -type f | sort | xargs sha256sum | sha256sum); out=$(run)
-after=$(find "$TMP/c12" -type f | sort | xargs sha256sum | sha256sum)
-[[ "$out" == *"p@m stale"* ]] && ok "settings.json marketplace read" || bad "settings.json marketplace" "$out"
-[ "$before" = "$after" ] && ok "cache untouched" || bad "cache untouched"
+# 13 no git at all: a git on PATH that records any call, and a source repo with hostile config; neither fires
+world w13 '{}'; mkdir -p "$C/m/p/1" "$TMP/w13/bin" "$TMP/w13/repo"; SENT="$TMP/w13/sentinel"
+printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$SENT" > "$TMP/w13/bin/git"; chmod +x "$TMP/w13/bin/git"
+git init -q "$TMP/w13/repo" 2>/dev/null; printf '[core]\n\tsshCommand = touch %s\n\tfsmonitor = touch %s\n[remote "origin"]\n\turl = ext::touch %s\n\tpromisor = true\n' "$SENT" "$SENT" "$SENT" >> "$TMP/w13/repo/.git/config"
+printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$C/m/p/1")" > "$PJ"
+printf '{"m":{"source":{"source":"directory","path":"%s"}}}' "$TMP/w13/repo" > "$H/plugins/known_marketplaces.json"
+out=$(PATH="$TMP/w13/bin:$PATH" run)
+[[ "$out" == *"CHECK plugin-cache ok"* ]] && ok "hostile source repo: still just presence" || bad "hostile repo run" "$out"
+[ ! -e "$SENT" ] && ok "hostile git config and a git on PATH: sentinel never created" || bad "sentinel created"
+! grep -vE '^\s*#' "$S" | grep -qE 'git |subprocess|os\.system|popen' && ok "the script's code calls no git and spawns nothing" || bad "script calls git or spawns"
 
-# 13 the line has three segments, written to the checks dir
+# 14 one line published; usage error
 n=$(grep -c . "$DREAMTEAM_CHECKS_DIR/plugin-cache.line" 2>/dev/null); [ "$n" = 1 ] && ok "one line published" || bad "one line published" "$n"
-
-# 14 usage error
 bash "$S" extra >/dev/null 2>&1; [ $? -eq 22 ] && ok "usage error 22" || bad "usage error 22"
 
 echo "plugin-cache-check: $PASS passed, $FAIL failed"

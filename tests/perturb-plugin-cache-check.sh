@@ -23,17 +23,30 @@ PY
     echo "$1: red"; red=$((red+1))
   else echo "$1: STILL GREEN (or not built)"; notred=$((notred+1)); fi
 }
-m "commit count counted the wrong way round"   '"%s..%s" % (sha, ref)' '"%s..%s" % (ref, sha)'
-m "tree differences never recorded"            'if ch_h != h:' 'if False:'
-m "a missing cache dir is judged as a tree"    'if not os.path.isdir(cache):' 'if False:'
-m "a github marketplace is judged"             'if s.get("source") != "directory":' 'if False:'
-m "bad json is not caught"                     'except (OSError, ValueError) as e:' 'except OSError as e:'
-m "stale is published ok"                      'print("warn\t" + "; ".join(bad)' 'print("ok\t" + "; ".join(bad)'
+m "a missing cache is present"                 'return "missing", ""' 'return "present", ""'
+m "an unreadable dir is present"               '        os.listdir(p)' '        pass'
+m "a symlink component is followed"            'if stat.S_ISLNK(m):' 'if False:'
+m "a path outside the cache dir is judged"     'if p == root or not p.startswith(root + "/"):' 'if False:'
+m "a .. component is accepted and paths not normalised" '    if ".." in path.split("/"):
+        return "unknown", "installPath has a .. component"
+    p = os.path.normpath(path)' '    p = path'
+m "no path-shape or containment check at all" '    if "\0" in path or not os.path.isabs(path):
+        return "unknown", "installPath is not an absolute path"
+    if ".." in path.split("/"):
+        return "unknown", "installPath has a .. component"
+    p = os.path.normpath(path)
+    if p == root or not p.startswith(root + "/"):
+        return "unknown", "installPath is not under the plugins cache dir"' '    p = path'
+m "only the first entry is examined"           'for i, e in enumerate(entries):' 'for i, e in enumerate(entries[:1]):'
+m "an unresolved marketplace is skipped"       'bad.append("%s unknown (marketplace %s not resolved)" % (k, esc(m))); continue' 'skipped += len(entries); continue'
+m "everything is skipped as not a directory"   'if src != "directory":' 'if src != "directory" or True:'
+m "control characters are not escaped"         's = "".join(c if 0x20 <= ord(c) < 0x7f else "\\x%02x" % ord(c) for c in s)' 's = s'
+m "DEL passes unescaped" '0x20 <= ord(c) < 0x7f' '0x20 <= ord(c) < 0x80'
+m "unreadable json is not caught"              'except (OSError, ValueError) as e:' 'except OSError as e:'
+m "problems are published ok"                  'print("warn\t" + "; ".join(bad)' 'print("ok\t" + "; ".join(bad)'
 m "usage argument accepted"                    '[ "$#" -eq 0 ] ||' 'true ||'
-m "cache file read from the wrong path"        'blob_hash(os.path.join(cache, rel))' 'blob_hash(os.path.join(cache, "a.txt"))'
-m "count by content off by one"                'n = i; break' 'n = i + 1; break'
-m "an unknown recorded sha is stale"           'bad.append("%s unknown (recorded sha %s is not in the repo)" % (key, sha[:8])); continue' 'n = 0'
-m "no origin/main is ignored"                  'bad.append("%s unknown (repo has no origin/main)" % key); continue' 'ref = "HEAD"'
-m "settings.json marketplaces not read"        'for src in (mk if not mk_bad else None, extra):' 'for src in (mk if not mk_bad else None,):'
+m "the script starts calling git"              'pj, ch = sys.argv[1], sys.argv[2]' 'pj, ch = sys.argv[1], sys.argv[2]; os.system("git --version >/dev/null 2>&1")'
+m "settings.json marketplaces not read"        'for src in (mk, extra):' 'for src in (mk,):'
+m "a non-object entry is ignored"              'bad.append("%s unknown (entry is not an object)" % label); continue' 'continue'
 echo "----"; echo "perturb-plugin-cache-check: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
