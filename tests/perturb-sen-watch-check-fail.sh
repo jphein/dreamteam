@@ -19,6 +19,7 @@ reap() {   # end every process group whose leader's command line names this muta
 }
 mutant() {   # mutant <name> <file> <old> <new>
   local name=$1 file=$2 old=$3 new=$4 w="$r/$1"
+  [[ -z "${ONLY:-}" || $name =~ $ONLY ]] || return 0
   mkdir -p "$w/scripts/lib" "$w/tests"
   cp "$ROOT/scripts/sen-watch.sh" "$w/scripts/"
   cp "$ROOT"/scripts/lib/check-fail-dedupe.py "$ROOT"/scripts/lib/check-fail-follow.sh "$w/scripts/lib/"
@@ -63,8 +64,8 @@ mutant replay-overwrites     $DD "if rec is not None and (t < rec[0] or (t == re
 mutant replay-older-allowed  $DD "(t < rec[0] or " "(t < rec[0] - 600000000 or "
 mutant bad-timestamp-printed $DD "    if t is None:
         return None
-    msg" "    t = t or 0
-    msg"
+    if t > " "    t = t or 0
+    if t > "
 # r2 #3: the lock
 mutant lock-fd-inherited     $FF '> "$fifo" 2>/dev/null 9>&- &' '> "$fifo" 2>/dev/null &'
 mutant no-follower-lock      $FF "flock -n 9 ||" "true ||"
