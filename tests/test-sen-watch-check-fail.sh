@@ -323,6 +323,21 @@ eq "(r7 #2) flock status 1 (an error, not contention): the follower runs and pri
 grep -q 'flock failed' "$TMP/e2e.err" && pass "(r7 #2) with one stderr line" || fail "(r7 #2) no stderr line for the flock error"
 o15=$(PATH="$TMP/bin3:$PATH" STUB_FLOCK_RC=99 e2e "$TMP/st15"); rc15=$?
 [ "$rc15" = 1 ] && [ -z "$o15" ] && grep -q 'another follower holds the lock' "$TMP/e2e.err" && pass "(r7 #2) flock status 99 (contention): the follower exits 1" || fail "(r7 #2) contention: rc $rc15 out '$o15'"
+# r8 #1: a state lock that cannot be taken never kills the deduper
+reset; o81=$( { L 1 $N fail A; L 2 $N fail A; L 3 $N fail B; } | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_FAULT_LOCK=1 python3 -I "$D" "$S" 2>"$TMP/err81"); rc81=$?
+eq "(r8 #1) the lock call fails (ENOLCK): A prints once, its repeat does not, B prints" "$o81" "$(P $N fail A)"$'\n'"$(P $N fail B)"
+[ "$rc81" = 0 ] && grep -q 'cannot lock the state' "$TMP/err81" && pass "(r8 #1) exit 0 and one stderr line" || fail "(r8 #1) rc $rc81 / no stderr line"
+eq "(r8 #1) the stderr line is printed once" "$(grep -c 'cannot lock' "$TMP/err81")" "1"
+# r8 #2: a state file that is saved fine but cannot be read back (umask 0444 -> mode 0222) must not flood
+mkdir "$TMP/um"
+o82=$( { L 1 $N fail A; L 2 $N fail A; L 3 $N fail A; L 4 $N fail B; L 5 $N fail B; } | ( umask 0444; python3 -I "$D" "$TMP/um/state.json" 2>/dev/null ))
+eq "(r8 #2) an unreadable-but-saved state: identical repeats stay silent (A once, B once)" "$o82" "$(P $N fail A)"$'\n'"$(P $N fail B)"
+chmod 600 "$TMP/um/state.json" 2>/dev/null
+# r8 #3: the source dies before it opens the fifo: the follower must not block forever on the reader
+mkdir "$TMP/st16"
+CHECK_FAIL_KILL_SOURCE=1 CHECK_FAIL_HOLD_READER=0.5 SEN_WATCH_STATE="$TMP/st16" SEN_WATCH_CHECK_SRC="echo x" CHECK_FAIL_ONCE=1 timeout 10 bash "$F" > /dev/null 2>&1; rc83=$?
+[ "$rc83" = 0 ] && pass "(r8 #3) the source killed before it opened the fifo: the follower finished its pass (no permanent block)" || fail "(r8 #3) the follower blocked (rc $rc83)"
+eq "(r8 #3) and left no fifo behind" "$(ls "$TMP/st16" | grep -c 'check-fail.fifo')" "0"
 # sen-watch wiring
 grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-follow.sh" || fail "sen-watch.sh does not reference check-fail-follow.sh"
 grep -q 'kill -TERM -- "-\$CF_PID"' "$W" && grep -q 'kill -TERM "\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"

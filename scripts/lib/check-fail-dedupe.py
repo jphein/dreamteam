@@ -41,9 +41,12 @@ KNOWN GAPS (documented, not fixed; this is a watch, not a ledger):
  (c) At the 2000-name cap an eviction can forget an announced fail; a restart inside the replay window can then
      re-announce it, and a round-robin of more than 2000 simultaneously failing names would re-announce every pass (far
      above this fleet's size).
-Test seam (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 exits between print and save.
+A state lock that cannot be taken (ENOLCK, EOPNOTSUPP) is one stderr line and the run goes on without it. A state file that
+is saved fine but cannot be read back (an odd umask) is replaced, for decisions, by this process's own last state.
+Test seams (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 exits between print and save;
+CHECK_FAIL_FAULT_LOCK=1 makes the lock call fail.
 """
-import datetime, fcntl, hashlib, json, os, re, sys, time
+import datetime, errno, fcntl, hashlib, json, os, re, sys, time
 
 MAXLINE = 4096
 MAXNAMES = 2000
@@ -58,6 +61,8 @@ _seen = {}            # name -> set of fail digests this process has printed; co
 _eff = {}             # name -> [ts, digest, text]: the latest state this process saw whose save FAILED; it overrides the
                       # loaded record (a stale persisted fail must not hide a fail after an observed ok) and is merged into the
                       # next save that works, so the file converges when permissions return
+_last = {}            # the state this process last decided on; the base when the file cannot be read (saved fine but unreadable)
+_nolock = False       # True once the state lock could not be taken: carry on without it
 _unwritable = False   # True from a failed save (or lock open) until a save succeeds
 
 
@@ -74,8 +79,8 @@ def load(path):
     except FileNotFoundError:
         return {}
     except OSError as e:
-        warn_once('check-fail-dedupe: state unreadable (%s); treated as empty' % e.__class__.__name__)
-        return {}
+        warn_once('check-fail-dedupe: state unreadable (%s); using this process\'s own memory of it' % e.__class__.__name__)
+        return None
     try:
         if len(raw) > READMAX:
             raise ValueError('too big')
@@ -87,8 +92,8 @@ def load(path):
             raise ValueError('shape')
         return d
     except Exception:
-        warn_once('check-fail-dedupe: state file corrupt; treated as empty')
-        return {}
+        warn_once('check-fail-dedupe: state file corrupt; using this process\'s own memory of it')
+        return None
 
 
 def save(path, state):
@@ -156,9 +161,21 @@ def handle(path, lockf, line):
     full = '%s %s' % (status, rest)
     dig = hashlib.sha256(full.encode('utf-8', 'replace')).hexdigest()[:32]
     cur = full[:MAXCUR]
-    fcntl.flock(lockf, fcntl.LOCK_EX)
+    global _last, _nolock
+    locked = False
+    if not _nolock:
+        try:
+            if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_LOCK') == '1':
+                raise OSError(errno.ENOLCK, 'test fault')    # test seam: the lock call fails
+            fcntl.flock(lockf, fcntl.LOCK_EX)
+            locked = True
+        except OSError as e:           # ENOLCK, EOPNOTSUPP ...: print anyway, with this process's memory only
+            _nolock = True
+            warn_once('check-fail-dedupe: cannot lock the state (%s); running without the lock' % e.__class__.__name__)
     try:
         state = load(path)
+        if state is None:
+            state = {k: list(v) for k, v in _last.items()}
         for k, v in _eff.items():
             if k not in state or state[k][0] <= v[0]:
                 state[k] = v
@@ -181,12 +198,14 @@ def handle(path, lockf, line):
             _seen.setdefault(name, set()).add(dig)
             if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT') == '1':
                 os._exit(9)
+        _last = state
         if save(path, state):
             _eff.clear()
         elif name in _eff or len(_eff) < MAXNAMES:
             _eff[name] = state[name]
     finally:
-        fcntl.flock(lockf, fcntl.LOCK_UN)
+        if locked:
+            fcntl.flock(lockf, fcntl.LOCK_UN)
 
 
 def main(argv):

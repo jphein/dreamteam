@@ -132,4 +132,12 @@ mutant fallback-waits-for-source $FF 'dpid=$!
 mutant flock-error-exits     $FF '*) warn1 flock "flock failed (status $frc); running without the single-follower lock" ;;' '*) exit 1 ;;'
 mutant flock-contention-ignored $FF "99) echo 'check-fail: another follower holds the lock' >&2; exit 1 ;;" '99) warn1 flock "contention ignored" ;;'
 mutant flock-no-E            $FF 'flock -n -E 99 9; frc=$?' 'flock -n 9; frc=$?'
+# r8
+mutant lock-failure-kills    $DD "            _nolock = True
+" "            raise
+"
+mutant unreadable-forgets    $DD "            state = {k: list(v) for k, v in _last.items()}" "            state = {}"
+mutant no-nudge-for-reader   $FF "timeout 2 bash -c ': > \"\$1\"' _ \"\$fifo\" 2>/dev/null" ':'
+mutant source-wait-dropped   $FF 'kill -0 "$spid" 2>/dev/null && wait -n "$spid" "$dpid" 2>/dev/null' 'wait "$dpid"'
+mutant reaped-source-unseen  $FF 'kill -0 "$spid" 2>/dev/null && wait -n "$spid" "$dpid" 2>/dev/null' 'wait -n "$spid" "$dpid" 2>/dev/null'
 echo "bad=$bad"; exit "$bad"

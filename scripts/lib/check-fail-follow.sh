@@ -12,7 +12,8 @@
 # Stdout lines are "[check-fail] <CHECK line>", written by the deduper (no stage after it).
 # Test seams, honoured ONLY with CHECK_FAIL_TEST_MODE=1 (sen-watch.sh unsets them otherwise): SEN_WATCH_CHECK_SRC (a
 # command printing short-iso-precise lines), CHECK_FAIL_BACKOFF (seconds between restarts, default 5), CHECK_FAIL_ONCE=1
-# (one pass), CHECK_FAIL_PRINT_CMD=1 (print the source command and exit), CHECK_FAIL_HOLD_READER=N (delay the deduper N s). SEN_WATCH_STATE (the state dir) is not a hazard.
+# (one pass), CHECK_FAIL_PRINT_CMD=1 (print the source command and exit), CHECK_FAIL_HOLD_READER=N (delay the deduper N s),
+# CHECK_FAIL_KILL_SOURCE=1 (kill the source right after launch, before it opens the fifo). SEN_WATCH_STATE (the state dir) is not a hazard.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE" 2>/dev/null
 # SETUP FAILS OPEN (a fail never goes silent): a setup problem is one stderr line per kind, never an exit. The runtime dir
@@ -81,11 +82,22 @@ while true; do
   fi
   bash -c "$SRC" 9>&- > "$fifo" 2>/dev/null &
   spid=$!
+  # CHECK_FAIL_KILL_SOURCE=1 (test mode): the source dies before it has opened the fifo
+  [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ "${CHECK_FAIL_KILL_SOURCE:-0}" = 1 ] && kill -KILL "$spid" 2>/dev/null
   # CHECK_FAIL_HOLD_READER=N (test mode): wait N s before starting the deduper, so the source sits blocked on the fifo open
   if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ -n "${CHECK_FAIL_HOLD_READER:-}" ]; then sleep "$CHECK_FAIL_HOLD_READER" 9>&- & wait $!; fi
   # background + wait, so a TERM to this shell is handled at once, not after the deduper ends
   python3 -I "$here/check-fail-dedupe.py" "$STATE/check-fail-state.json" 9>&- < "$fifo" &
-  wait $!
+  dpid=$!
+  # Whichever ends first. If it is the source, the deduper may be blocked opening the fifo for reading (the source died
+  # before it opened for writing): open it for writing here, bounded, which lets the open complete and then gives EOF,
+  # and let the deduper drain and end. If it is the deduper, the source is ended below.
+  # (A source already gone and reaped is invisible to wait -n, so it is looked at first.)
+  kill -0 "$spid" 2>/dev/null && wait -n "$spid" "$dpid" 2>/dev/null
+  if kill -0 "$dpid" 2>/dev/null && ! kill -0 "$spid" 2>/dev/null; then
+    timeout 2 bash -c ': > "$1"' _ "$fifo" 2>/dev/null
+    wait "$dpid"
+  fi
   kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -f "$fifo"
   [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ "${CHECK_FAIL_ONCE:-0}" = 1 ] && exit 0
   sleep "$BACKOFF" 9>&- &
