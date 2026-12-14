@@ -35,7 +35,14 @@ done
 if [ -z "$RT" ]; then warn1 lock "no directory can hold the follower lock; running without it"
 else
   [ "$RT" = "$STATE" ] || warn1 rt "state dir unusable for the lock; using $RT"
-  flock -n 9 || { echo 'check-fail: another follower holds the lock' >&2; exit 1; }
+  # -E 99: exit 99 means a real holder; any other failure (ENOLCK, an fs without locks) is an operational error and the
+  # follower runs without the lock rather than treat it as a second follower.
+  flock -n -E 99 9; frc=$?
+  case $frc in
+    0) ;;
+    99) echo 'check-fail: another follower holds the lock' >&2; exit 1 ;;
+    *) warn1 flock "flock failed (status $frc); running without the single-follower lock" ;;
+  esac
 fi
 SRC='journalctl --user -f -n 200 -o short-iso-precise'; BACKOFF=5
 if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ]; then
@@ -57,8 +64,16 @@ while true; do
   if [ -n "$RT" ]; then fifo="$RT/check-fail.fifo.$$"; rm -f "$fifo"; mkfifo -m 600 "$fifo" 2>/dev/null || fifo=; fi
   if [ -z "$fifo" ]; then
     warn1 fifo "no fifo can be created; following through a plain pipe"
-    { bash -c "$SRC" 2>/dev/null | python3 -I "$here/check-fail-dedupe.py" "$STATE/check-fail-state.json"; } 9>&- &
-    wait $!
+    # same supervision as the fifo branch, bash only: the source is a process substitution that exec's the command, so $!
+    # right after it is the source's own pid; the deduper is a separate background job. When the deduper exits for any
+    # reason the source is ended and the backoff and restart run.
+    exec 8< <(exec bash -c "$SRC" 2>/dev/null 9>&-)
+    spid=$!
+    python3 -I "$here/check-fail-dedupe.py" "$STATE/check-fail-state.json" <&8 8<&- 9>&- &
+    dpid=$!
+    exec 8<&-
+    wait $dpid
+    kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
     [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ "${CHECK_FAIL_ONCE:-0}" = 1 ] && exit 0
     sleep "$BACKOFF" 9>&- &
     wait $!

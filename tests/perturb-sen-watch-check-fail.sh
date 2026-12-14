@@ -119,4 +119,17 @@ mutant no-mktemp-fallback    $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mkte
 mutant no-xdg-fallback       $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mktemp; do' 'for d in "$STATE" @mktemp; do'
 mutant fifo-failure-loops    $FF 'mkfifo -m 600 "$fifo" 2>/dev/null || fifo=;' 'mkfifo -m 600 "$fifo" 2>/dev/null || { sleep "$BACKOFF" 9>&-; continue; };'
 mutant mktemp-dir-left       $FF '[ -n "$mkrt" ] && rm -rf "$mkrt";' ''
+# r7
+mutant fallback-source-not-ended $FF 'wait $dpid
+    kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+' 'wait $dpid
+'
+mutant fallback-waits-for-source $FF 'dpid=$!
+    exec 8<&-
+    wait $dpid' 'dpid=$!
+    exec 8<&-
+    wait'
+mutant flock-error-exits     $FF '*) warn1 flock "flock failed (status $frc); running without the single-follower lock" ;;' '*) exit 1 ;;'
+mutant flock-contention-ignored $FF "99) echo 'check-fail: another follower holds the lock' >&2; exit 1 ;;" '99) warn1 flock "contention ignored" ;;'
+mutant flock-no-E            $FF 'flock -n -E 99 9; frc=$?' 'flock -n 9; frc=$?'
 echo "bad=$bad"; exit "$bad"

@@ -304,6 +304,25 @@ mkdir "$TMP/e4" "$TMP/bin2"; printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/bin2
 eq "(r6) no fifo can be created: a plain pipe is used and the fail prints" "$(PATH="$TMP/bin2:$PATH" e2e "$TMP/e4")" "$two"
 grep -q 'plain pipe' "$TMP/e2e.err" && pass "(r6) with one stderr line" || fail "(r6) no stderr line for the pipe fallback"
 eq "(r6) a writable state dir leaves no stray runtime dir behind" "$(ls "$TMP/tmpd" | wc -l)" "0"
+# r7 #1: the plain-pipe fallback is supervised too: when the deduper dies while the source idles, the follower restarts
+mkdir "$TMP/st14"; : > "$TMP/cnt14"; : > "$TMP/pids14"
+PATH="$TMP/bin2:$PATH" CHECK_FAIL_BACKOFF=1 SEN_WATCH_STATE="$TMP/st14" SEN_WATCH_CHECK_SRC="echo \$\$ >> $TMP/pids14; echo run >> $TMP/cnt14; exec sleep 300" setsid bash "$F" > /dev/null 2>&1 &
+f14=$!
+for _ in $(seq 1 50); do [ -s "$TMP/pids14" ] && break; sleep 0.1; done
+dp14=$(ps -eo pid=,args= | awk -v s="check-fail-dedupe.py $TMP/st14" 'index($0, s) && !/awk/ {print $1}' | head -1)
+[ -n "$dp14" ] && pass "(r7 #1) the fallback runs the deduper as its own process" || fail "(r7 #1) no deduper process found"
+kill -KILL "$dp14" 2>/dev/null
+for _ in $(seq 1 60); do [ "$(wc -l < "$TMP/cnt14")" -ge 2 ] && break; sleep 0.1; done
+[ "$(wc -l < "$TMP/cnt14")" -ge 2 ] && pass "(r7 #1) the follower restarted its source after the deduper died (plain-pipe fallback)" || fail "(r7 #1) the follower hung after the deduper died"
+p14=$(head -1 "$TMP/pids14"); kill -0 "$p14" 2>/dev/null && fail "(r7 #1) the first source is still alive" || pass "(r7 #1) the first source was ended"
+kill -TERM "$f14" 2>/dev/null; wait "$f14" 2>/dev/null; sleep 0.3
+# r7 #2: flock status: 99 is a real holder (exit 1); any other failure is an error and the follower runs without the lock
+mkdir "$TMP/bin3"; printf '#!/usr/bin/env bash\ncase " $* " in *" -E "*) exit "${STUB_FLOCK_RC:-0}";; *) exit 1;; esac\n' > "$TMP/bin3/flock"; chmod +x "$TMP/bin3/flock"
+mkdir "$TMP/st15"
+eq "(r7 #2) flock status 1 (an error, not contention): the follower runs and prints" "$(PATH="$TMP/bin3:$PATH" STUB_FLOCK_RC=1 e2e "$TMP/st15")" "$two"
+grep -q 'flock failed' "$TMP/e2e.err" && pass "(r7 #2) with one stderr line" || fail "(r7 #2) no stderr line for the flock error"
+o15=$(PATH="$TMP/bin3:$PATH" STUB_FLOCK_RC=99 e2e "$TMP/st15"); rc15=$?
+[ "$rc15" = 1 ] && [ -z "$o15" ] && grep -q 'another follower holds the lock' "$TMP/e2e.err" && pass "(r7 #2) flock status 99 (contention): the follower exits 1" || fail "(r7 #2) contention: rc $rc15 out '$o15'"
 # sen-watch wiring
 grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-follow.sh" || fail "sen-watch.sh does not reference check-fail-follow.sh"
 grep -q 'kill -TERM -- "-\$CF_PID"' "$W" && grep -q 'kill -TERM "\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"
