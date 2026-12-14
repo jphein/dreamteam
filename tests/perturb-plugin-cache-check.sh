@@ -25,10 +25,10 @@ PY
 }
 m "a missing cache is present"                 '        except FileNotFoundError:
             return "missing", ""
-        except OSError:
+        except (OSError, ValueError, OverflowError):
             return "unreadable", "cannot stat a path component"' '        except FileNotFoundError:
             return "present", ""
-        except OSError:
+        except (OSError, ValueError, OverflowError):
             return "unreadable", "cannot stat a path component"'
 m "an unreadable dir is present"               '        os.listdir(p)' '        pass'
 m "a symlink component is followed"            '        if stat.S_ISLNK(m):
@@ -40,6 +40,10 @@ m "a .. component is accepted and paths not normalised" '    if ".." in path.spl
     p = os.path.normpath(path)' '    p = path'
 m "no path-shape or containment check at all" '    if "\0" in path or not os.path.isabs(path):
         return "unknown", "installPath is not an absolute path"
+    try:
+        os.fsencode(path)
+    except (UnicodeError, ValueError, OverflowError):
+        return "unknown", "installPath cannot be encoded as a file name"
     if ".." in path.split("/"):
         return "unknown", "installPath has a .. component"
     p = os.path.normpath(path)
@@ -62,5 +66,12 @@ m "the home, plugins and cache dirs may be symlinks" '        if stat.S_ISLNK(m)
             pass'
 m "only the cache dir itself is lstat-checked"  'for anc in (os.path.abspath(ch), os.path.join(os.path.abspath(ch), "plugins"), root):' 'for anc in (root,):'
 m "the cache dir itself may be a symlink"       'for anc in (os.path.abspath(ch), os.path.join(os.path.abspath(ch), "plugins"), root):' 'for anc in (os.path.abspath(ch), os.path.join(os.path.abspath(ch), "plugins")):'
+m "a fixture file is truncated"                '        os.listdir(p)' '        os.listdir(p)
+        for d, _, fs in os.walk(p):
+            for f in fs: open(os.path.join(d, f), "w").close()'
+m "a surrogate path is not caught"             '    try:
+        os.fsencode(path)
+    except (UnicodeError, ValueError, OverflowError):
+        return "unknown", "installPath cannot be encoded as a file name"' '    pass'
 echo "----"; echo "perturb-plugin-cache-check: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

@@ -89,6 +89,10 @@ def judge(path):
         return "unknown", "no installPath"
     if "\0" in path or not os.path.isabs(path):
         return "unknown", "installPath is not an absolute path"
+    try:
+        os.fsencode(path)
+    except (UnicodeError, ValueError, OverflowError):
+        return "unknown", "installPath cannot be encoded as a file name"
     if ".." in path.split("/"):
         return "unknown", "installPath has a .. component"
     p = os.path.normpath(path)
@@ -99,7 +103,7 @@ def judge(path):
             m = os.lstat(anc).st_mode
         except FileNotFoundError:
             return "missing", ""
-        except OSError:
+        except (OSError, ValueError, OverflowError):
             return "unreadable", "cannot stat the plugins cache path"
         if stat.S_ISLNK(m):
             return "unknown", "the claude home, plugins or cache dir is a symlink"
@@ -112,7 +116,7 @@ def judge(path):
             m = os.lstat(cur).st_mode
         except FileNotFoundError:
             return "missing", ""
-        except OSError:
+        except (OSError, ValueError, OverflowError):
             return "unreadable", "cannot stat a path component"
         if stat.S_ISLNK(m):
             return "unknown", "installPath contains a symlink"
@@ -120,7 +124,7 @@ def judge(path):
             return "unknown", "installPath is not a directory"
     try:
         os.listdir(p)
-    except OSError:
+    except (OSError, ValueError, OverflowError):
         return "unreadable", ""
     return "present", ""
 

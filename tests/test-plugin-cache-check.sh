@@ -22,7 +22,9 @@ world() {
 }
 entry() { printf '[{"scope":"user","installPath":"%s","version":"1.0.0"}]' "$1"; }
 run() { DREAMTEAM_CLAUDE_HOME="$H" DREAMTEAM_PLUGINS_JSON="$PJ" bash "$S" 2>&1; echo "rc=$?"; }
-tree_hash() { find "$1" -printf '%p %y %m %l\n' | sort | sha256sum; }
+tree_hash() {   # names, types, modes, link targets, AND size + content hash of every regular file
+  { find "$1" -printf '%p %y %m %s %l\n' | sort; find "$1" -type f -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum
+}
 
 # 1 present and readable -> ok, and the claim is worded as presence
 world w1 '{}'; mkdir -p "$C/m/p/1.0.0"; echo x > "$C/m/p/1.0.0/f";
@@ -110,13 +112,27 @@ world w12 '{}'; mkdir -p "$C/m/p/1/sub"; echo x > "$C/m/p/1/sub/f"; ln -s sub "$
 printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$C/m/p/1")" > "$PJ"; b=$(tree_hash "$H"); out=$(run); a=$(tree_hash "$H")
 [ "$b" = "$a" ] && ok "claude home untouched (types, modes, link targets)" || bad "home touched"
 
+# 12b the same snapshot catches a truncated file (positive control for the instrument)
+b=$(tree_hash "$H"); : > "$C/m/p/1/sub/f"; a=$(tree_hash "$H"); [ "$b" != "$a" ] && ok "snapshot sees a truncated file (instrument control)" || bad "snapshot blind to truncation"
+
+# 12c a lone surrogate INSIDE the cache prefix: one CHECK line, no traceback, stderr merged
+world w12c '{}'; mkdir -p "$C/m"
+python3 - "$PJ" "$C" <<'PY'
+import json, sys
+pj, c = sys.argv[1:]
+json.dump({"version": 2, "plugins": {"p@m": [{"installPath": c + "/m/\ud800", "version": "1"}]}}, open(pj, "w"))
+PY
+out=$(run); n=$(printf '%s\n' "$out" | grep -ac '^CHECK')
+[ "$n" = 1 ] && [[ "$out" != *Traceback* && "$out" == *"rc=0"* && "$out" == *"cannot be encoded"* ]] && ok "surrogate inside the cache prefix: unknown, one line, no traceback" || bad "surrogate in cache prefix" "$out"
+
 # 13 no git at all: a git on PATH that records any call, and a source repo with hostile config; neither fires
 world w13 '{}'; mkdir -p "$C/m/p/1" "$TMP/w13/bin" "$TMP/w13/repo"; SENT="$TMP/w13/sentinel"
 printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$SENT" > "$TMP/w13/bin/git"; chmod +x "$TMP/w13/bin/git"
 git init -q "$TMP/w13/repo" 2>/dev/null; printf '[core]\n\tsshCommand = touch %s\n\tfsmonitor = touch %s\n[remote "origin"]\n\turl = ext::touch %s\n\tpromisor = true\n' "$SENT" "$SENT" "$SENT" >> "$TMP/w13/repo/.git/config"
 printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$C/m/p/1")" > "$PJ"
 printf '{"m":{"source":{"source":"directory","path":"%s"}}}' "$TMP/w13/repo" > "$H/plugins/known_marketplaces.json"
-out=$(PATH="$TMP/w13/bin:$PATH" run)
+rb=$(tree_hash "$TMP/w13/repo"); out=$(PATH="$TMP/w13/bin:$PATH" run); ra=$(tree_hash "$TMP/w13/repo")
+[ "$rb" = "$ra" ] && ok "hostile source repo fixture untouched (contents, sizes, modes)" || bad "source repo touched"
 [[ "$out" == *"CHECK plugin-cache ok"* ]] && ok "hostile source repo: still just presence" || bad "hostile repo run" "$out"
 [ ! -e "$SENT" ] && ok "hostile git config and a git on PATH: sentinel never created" || bad "sentinel created"
 ! grep -vE '^\s*#' "$S" | grep -qE 'git |subprocess|os\.system|popen' && ok "the script's code calls no git and spawns nothing" || bad "script calls git or spawns"
