@@ -104,6 +104,8 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
 # through the one EXIT cleanup. The siblings above are not touched.
 # CF-BEGIN
 CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
+# The follower's test seams are honoured only with CHECK_FAIL_TEST_MODE=1; without it they are removed here too.
+[ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF
 setsid bash "$CF_DIR/check-fail-follow.sh" &
 CF_PID=$!
 cf_cleanup() { [ -n "${CF_PID:-}" ] && kill -- "-$CF_PID" 2>/dev/null; CF_PID=; }

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # dreamteam - tests/test-sen-watch-check-fail.sh: sen-watch prints each NEW CHECK fail state once.
 # Friction a30cd43/3e8416e: a lane-liveness fail ran 17 h and nobody saw it. The logic is scripts/lib/check-fail-dedupe.py
-# (stdin lines + a state file), run by scripts/lib/check-fail-follow.sh, started by sen-watch.sh. Hermetic: lines come
-# from files/printf, state in a temp dir; no journal, no other sen-watch child.
+# (journal text on stdin, `journalctl --user -o short-iso-precise` shape, + a state file), run by
+# scripts/lib/check-fail-follow.sh, started by sen-watch.sh. Hermetic: lines come from files/printf, state in a temp
+# dir; no journal, no other sen-watch child. The follower's seams need CHECK_FAIL_TEST_MODE=1.
 # Run standalone:  bash tests/test-sen-watch-check-fail.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,84 +16,136 @@ S="$TMP/state.json"
 feed() { python3 -I "$D" "$S" 2>"$TMP/err"; }   # stdin -> stdout
 eq() { [ "$2" = "$3" ] && pass "$1" || fail "$1 (got: $(printf '%s' "$2" | head -c 200 | tr '\n' '|'))"; }
 reset() { rm -f "$S" "$S".tmp.*; }
-FA='CHECK lane-liveness-serialhub fail · 1 of 2 lanes down · every 10 min, owner Sen'
-FB='CHECK lane-liveness-serialhub fail · 2 of 2 lanes down · every 10 min, owner Sen'
-OK='CHECK lane-liveness-serialhub ok · 2 of 2 lanes running · every 10 min, owner Sen'
-WA='CHECK lane-liveness-serialhub warn · slow · every 10 min, owner Sen'
-FP="${FA/lane-liveness-serialhub/plugin-cache}"
-BIG="$(head -c 10240 /dev/zero | tr '\0' 'a')"
+# L <minute> <name> <status> <detail>  -> one journal line at 2026-12-14T08:<minute>:00 ; P <name> <status> <detail> -> the printed form
+tsn() { printf '2026-12-14T%02d:%02d:00.000000-08:00' $(( $1 / 60 + 8 )) $(( $1 % 60 )); }
+L() { printf '%s serialhub bash[42]: CHECK %s %s · %s · every 10 min, owner Sen\n' "$(tsn "$1")" "$2" "$3" "$4"; }
+P() { printf '[check-fail] CHECK %s %s · %s · every 10 min, owner Sen\n' "$1" "$2" "$3"; }
+N=lane-liveness-serialhub
+cat_() { cat; }
 
 [ -f "$D" ] && [ -f "$F" ] || { fail "scripts missing"; echo "$PASS passed, $FAIL failed"; exit 1; }
-reset; eq "(a) a fail prints once" "$(printf '%s\n' "$FA" | feed)" "$FA"
-reset; eq "(b) the identical fail again prints nothing" "$(printf '%s\n%s\n%s\n' "$FA" "$FA" "$FA" | feed)" "$FA"
-reset; eq "(c) a changed detail prints again" "$(printf '%s\n%s\n' "$FA" "$FB" | feed)" "$FA"$'\n'"$FB"
-reset; eq "(d) fail, ok, fail prints twice" "$(printf '%s\n%s\n%s\n' "$FA" "$OK" "$FA" | feed)" "$FA"$'\n'"$FA"
-reset; eq "(e1) warn then fail prints the fail" "$(printf '%s\n%s\n' "$WA" "$FA" | feed)" "$FA"
-reset; eq "(e2) fail, warn, fail: warn silent, the next fail prints" "$(printf '%s\n%s\n%s\n' "$FA" "$WA" "$FA" | feed)" "$FA"$'\n'"$FA"
-reset; eq "(f) two names do not interfere" "$(printf '%s\n%s\n%s\n' "$FA" "$FP" "$FA" | feed)" "$FA"$'\n'"$FP"
-reset; eq "(j) the host suffix is part of the name" "$(printf '%s\n%s\n' "${FA/-serialhub/}" "$FA" | feed)" "${FA/-serialhub/}"$'\n'"$FA"
-reset; eq "(ok first) an ok with no record prints nothing" "$(printf '%s\n' "$OK" | feed)" ""
+reset; eq "(a) a fail prints once" "$(L 1 $N fail down | feed)" "$(P $N fail down)"
+reset; eq "(b) the identical fail again prints nothing" "$( { L 1 $N fail down; L 2 $N fail down; L 3 $N fail down; } | feed)" "$(P $N fail down)"
+reset; eq "(c) a changed detail prints again" "$( { L 1 $N fail down; L 2 $N fail worse; } | feed)" "$(P $N fail down)"$'\n'"$(P $N fail worse)"
+reset; eq "(d) fail, ok, fail prints twice" "$( { L 1 $N fail down; L 2 $N ok fine; L 3 $N fail down; } | feed)" "$(P $N fail down)"$'\n'"$(P $N fail down)"
+reset; eq "(e1) warn then fail prints the fail" "$( { L 1 $N warn slow; L 2 $N fail down; } | feed)" "$(P $N fail down)"
+reset; eq "(e2) fail, warn, fail: warn silent, the next fail prints" "$( { L 1 $N fail down; L 2 $N warn slow; L 3 $N fail down; } | feed)" "$(P $N fail down)"$'\n'"$(P $N fail down)"
+reset; eq "(f) two names do not interfere" "$( { L 1 $N fail down; L 2 plugin-cache fail down; L 3 $N fail down; } | feed)" "$(P $N fail down)"$'\n'"$(P plugin-cache fail down)"
+reset; eq "(j) the host suffix is part of the name" "$( { L 1 lane-liveness fail down; L 2 $N fail down; } | feed)" "$(P lane-liveness fail down)"$'\n'"$(P $N fail down)"
+reset; eq "(ok first) an ok with no record prints nothing" "$(L 1 $N ok fine | feed)" ""
+# replay (xreview r2 #1/#2): timestamps order the lines; a replay can never overwrite a newer state
+STREAM="$( { L 1 $N ok fine; L 2 $N fail down; } )"
+reset; eq "(replay) the whole stream twice prints once" "$( { printf '%s\n' "$STREAM"; printf '%s\n' "$STREAM"; } | feed)" "$(P $N fail down)"
+reset; printf '%s\n' "$STREAM" | feed > /dev/null
+eq "(replay) a restart replaying ok then fail prints nothing" "$(printf '%s\n' "$STREAM" | feed)" ""
+reset; eq "(replay) an older ok never overwrites a newer fail" "$( { L 5 $N fail down; L 3 $N ok fine; L 6 $N fail down; } | feed)" "$(P $N fail down)"
+reset; eq "(replay) a same-timestamp line is ignored" "$( { L 5 $N fail down; L 5 $N ok fine; L 6 $N fail down; } | feed)" "$(P $N fail down)"
+reset; eq "(replay) a newer different fail still prints after a replay" "$( { printf '%s\n' "$STREAM"; L 3 $N fail worse; } | feed)" "$(P $N fail down)"$'\n'"$(P $N fail worse)"
+reset; eq "(ts) a line with no timestamp is ignored" "$(printf 'CHECK %s fail · down · n\nserialhub bash[1]: CHECK %s fail · down · n\n' $N $N | feed)" ""
+reset; eq "(ts) a bad timestamp is ignored" "$(printf '2026-13-99T99:99:99.000000-08:00 h bash[1]: CHECK %s fail · down · n\n' $N | feed)" ""
+reset; eq "(ts) a timestamp without zone is ignored" "$(printf '2026-12-14T08:00:00.000000 h bash[1]: CHECK %s fail · down · n\n' $N | feed)" ""
 # (g) junk
-reset; junk="$TMP/junk"
+reset; junk="$TMP/junk"; BIG="$(head -c 10240 /dev/zero | tr '\0' 'a')"
 {
-  echo 'some other journal text'; echo 'CHECK x unknown · y · z'; echo 'CHECK lane fail'; echo 'CHECK Bad_Name fail · a · b'; echo
-  echo 'CHECK lane fail ·no-space'
-  printf 'CHECK lane fail · %s · n\n' "$BIG"
-  printf 'CHECK lane fail · ctl\033[31m\r\001 · n\n'; printf 'CHECK lane fail · nul\000x · n\n'
+  echo 'some other journal text'; L 1 x unknown y | sed 's/ · n$//'; echo "$(tsn 1) h b[1]: CHECK lane fail"; L 1 Bad_Name fail a; echo
+  echo "$(tsn 1) h b[1]: CHECK lane fail ·no-space"
+  printf '%s h b[1]: CHECK lane fail · %s · n\n' "$(tsn 1)" "$BIG"
+  printf '%s h b[1]: CHECK lane fail · ctl\033[31m\r\001 · n\n' "$(tsn 1)"; printf '%s h b[1]: CHECK lane fail · nul\000x · n\n' "$(tsn 1)"
 } > "$junk"
 out=$(feed < "$junk"); rc=$?
 eq "(g) junk prints nothing" "$out" ""
 [ "$rc" = 0 ] && pass "(g) junk: no crash" || fail "(g) junk: exit $rc"
-reset; eq "a final line without a newline still counts" "$(printf 'CHECK lane fail · tail' | feed)" "CHECK lane fail · tail"
-reset; eq "(g) the line after a 10 KB line is still read" "$( { printf 'CHECK lane fail · %s · n\n' "$BIG"; echo "$FA"; } | feed)" "$FA"
-long="CHECK lane fail · $(head -c 300 /dev/zero | tr '\0' 'b') · n"
-reset; eq "a long-ish line is trimmed to 200 chars" "$(printf '%s\n' "$long" | feed | wc -m)" "201"
+reset; eq "(g) the line after a 10 KB line is still read" "$( { printf '%s h b[1]: CHECK lane fail · %s · n\n' "$(tsn 1)" "$BIG"; L 2 $N fail down; } | feed)" "$(P $N fail down)"
+reset; eq "a final line without a newline still counts" "$(L 1 $N fail tail | tr -d '\n' | feed)" "$(P $N fail tail)"
+long=$(printf '%s h b[1]: CHECK lane fail · %s · n' "$(tsn 1)" "$(head -c 300 /dev/zero | tr '\0' 'b')")
+reset; eq "a long-ish line is trimmed: 200 chars of the CHECK text plus the prefix" "$(printf '%s\n' "$long" | feed | wc -m)" "214"
 # (h) restart
-reset; printf '%s\n' "$FA" | feed >/dev/null
-eq "(h) after a restart the announced fail is silent" "$(printf '%s\n' "$FA" | feed)" ""
-eq "(h) after a restart a new fail prints" "$(printf '%s\n' "$FB" | feed)" "$FB"
-eq "(h) state is on disk as json" "$(python3 -I -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$S")" "1"
+reset; L 1 $N fail down | feed >/dev/null
+eq "(h) after a restart the announced fail is silent" "$(L 2 $N fail down | feed)" ""
+eq "(h) after a restart a new fail prints" "$(L 3 $N fail worse | feed)" "$(P $N fail worse)"
 # (i) corrupt
-echo '{not json' > "$S"; eq "(i) corrupt state treated as empty (prints)" "$(printf '%s\n' "$FA" | feed)" "$FA"
+echo '{not json' > "$S"; eq "(i) corrupt state treated as empty (prints)" "$(L 1 $N fail down | feed)" "$(P $N fail down)"
 grep -q 'corrupt' "$TMP/err" && pass "(i) one stderr line says so" || fail "(i) no stderr line for corrupt state"
-echo '[1,2]' > "$S"; eq "(i) wrong-shape state treated as empty" "$(printf '%s\n' "$FA" | feed)" "$FA"
+echo '[1,2]' > "$S"; eq "(i) wrong-shape state treated as empty" "$(L 1 $N fail down | feed)" "$(P $N fail down)"
+echo '{"a":"fail x"}' > "$S"; eq "(i) the old state shape is treated as empty" "$(L 1 $N fail down | feed)" "$(P $N fail down)"
 eq "no temp file left behind" "$(ls -a "$TMP" | grep -c 'state.json.tmp')" "0"
-# follow script: seam source, state dir, prefix, restart
-mkdir "$TMP/st"
-srcf="$TMP/src.txt"; printf '%s\n%s\nnoise\n' "$FA" "$FA" > "$srcf"
+# (4) delivery before commit
+reset
+o4=$(L 1 $N fail down | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_FAULT_AFTER_PRINT=1 python3 -I "$D" "$S" 2>/dev/null)
+eq "(4) the line was printed before the crash" "$o4" "$(P $N fail down)"
+[ ! -s "$S" ] && pass "(4) nothing was saved by the crashed run" || fail "(4) state exists after the crash"
+eq "(4) the restart reprints the unsaved fail" "$(L 1 $N fail down | feed)" "$(P $N fail down)"
+reset; L 1 $N fail down | python3 -I "$D" "$S" >&- 2>/dev/null; rc=$?
+[ "$rc" != 0 ] && pass "(4) a closed stdout makes the deduper exit non-zero ($rc)" || fail "(4) closed stdout: exit 0"
+[ ! -s "$S" ] && pass "(4) and nothing was saved" || fail "(4) state saved although the line could not be written"
+eq "(4) so the next run prints it" "$(L 1 $N fail down | feed)" "$(P $N fail down)"
+# a real broken pipe (the reader has gone), not a closed fd: EPIPE on write must not save either
+reset; { sleep 0.5; L 1 $N fail down; } | python3 -I "$D" "$S" 2>"$TMP/err" | true
+[ ! -s "$S" ] && pass "(4) a broken pipe: nothing saved" || fail "(4) a broken pipe still saved the state"
+grep -q 'cannot write stdout' "$TMP/err" && pass "(4) a broken pipe: the deduper said so on stderr" || fail "(4) no stderr line for the broken pipe"
+# (7) the fault seam is off without test mode
+reset; L 1 $N fail down | CHECK_FAIL_FAULT_AFTER_PRINT=1 python3 -I "$D" "$S" >/dev/null 2>&1
+[ -s "$S" ] && pass "(7) CHECK_FAIL_FAULT_AFTER_PRINT without test mode does nothing" || fail "(7) the fault seam fired without CHECK_FAIL_TEST_MODE"
+# (5) the name cap never drops a new fail
+reset; for i in $(seq 1 2000); do L $(( i % 50 )) "n$i" ok fine; done > "$TMP/many"
+printf '%s\n' "$(L 59 critical fail down)" >> "$TMP/many"
+eq "(5) 2000 ok names, then a new fail: it prints" "$(feed < "$TMP/many")" "$(P critical fail down)"
+eq "(5) the state stays at the cap" "$(python3 -I -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$S")" "2000"
+eq "(5) the new fail is recorded" "$(python3 -I -c 'import json,sys;print("critical" in json.load(open(sys.argv[1])))' "$S")" "True"
+eq "(5) and not printed again" "$(L 59 critical fail down | feed)" ""
+# (6) the worst case stays within the reader's bound
+reset; det="$(head -c 3900 /dev/zero | tr '\0' 'd')"
+for i in $(seq 1 2100); do printf '%s h b[1]: CHECK w%s fail · %s · n\n' "$(tsn $(( i % 50 )))" "$i" "$det"; done > "$TMP/worst"
+feed < "$TMP/worst" > /dev/null
+sz=$(stat -c %s "$S"); [ "$sz" -lt 1500000 ] && pass "(6) worst-case state is $sz bytes (under 1.5 MB, far below the 4 MiB bound)" || fail "(6) worst-case state is $sz bytes"
+eq "(6) the writer's own worst case loads: a new fail prints, no corrupt message" "$(L 59 fresh fail down | feed)" "$(P fresh fail down)"
+grep -q corrupt "$TMP/err" && fail "(6) the writer's file was read as corrupt" || pass "(6) no corrupt message"
+# concurrent dedupers
+reset
+for i in $(seq 1 40); do L $(( i )) "a$i" fail down; done > "$TMP/sa"
+for i in $(seq 1 40); do L $(( i )) "b$i" fail down; done > "$TMP/sb"
+python3 -I "$D" "$S" < "$TMP/sa" > "$TMP/oa" 2>/dev/null & pa=$!
+python3 -I "$D" "$S" < "$TMP/sb" > "$TMP/ob" 2>/dev/null & pb=$!
+wait "$pa" "$pb"
+eq "(3) two concurrent dedupers lose no entry" "$(python3 -I -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$S")" "80"
+eq "(3) and each printed its own 40 fails" "$(cat "$TMP/oa" "$TMP/ob" | wc -l)" "80"
+# follower: seam source, state dir
+export CHECK_FAIL_TEST_MODE=1
+mkdir "$TMP/st"; srcf="$TMP/src.txt"; { L 1 $N fail down; L 2 $N fail down; echo noise; } > "$srcf"
 o1=$(SEN_WATCH_STATE="$TMP/st" SEN_WATCH_CHECK_SRC="cat $srcf" CHECK_FAIL_ONCE=1 bash "$F")
-eq "follow: prefix and once" "$o1" "[check-fail] $FA"
+eq "follow: the deduper's prefix, printed once" "$o1" "$(P $N fail down)"
 o2=$(SEN_WATCH_STATE="$TMP/st" SEN_WATCH_CHECK_SRC="cat $srcf" CHECK_FAIL_ONCE=1 bash "$F")
-eq "follow: a second run on the same state dir is silent" "$o2" ""
-# restart loop: the source exits, the follower runs it again after the backoff (not a busy loop)
+eq "follow: a second run on the same state dir (a restart replay) is silent" "$o2" ""
+cmd=$(SEN_WATCH_STATE="$TMP/st0" CHECK_FAIL_PRINT_CMD=1 bash "$F")
+case "$cmd" in *short-iso-precise*'-n 200'*|*'-n 200'*short-iso-precise*) pass "(1) default source is journalctl -f -n 200 -o short-iso-precise";; *) fail "(1) default command: $cmd";; esac
+case "$cmd" in *cursor*) fail "(1) the command still uses a cursor";; *) pass "(1) no cursor file";; esac
 cnt="$TMP/cnt"; : > "$cnt"
 SEN_WATCH_STATE="$TMP/st2" SEN_WATCH_CHECK_SRC="echo x >> $cnt" CHECK_FAIL_BACKOFF=1 timeout 3.5 bash "$F" >/dev/null 2>&1
 n=$(wc -l < "$cnt"); [ "$n" -ge 2 ] && [ "$n" -le 5 ] && pass "follow: restarts with a backoff ($n runs in 3.5 s)" || fail "follow: restart count $n not in 2..5"
-# (1) replay: a stub journalctl with cursor semantics; a follower restart must not replay old lines
-mkdir "$TMP/bin" "$TMP/st3"
-cat > "$TMP/bin/journalctl" <<'STUB'
-#!/usr/bin/env bash
-# stand-in: prints lines of $STUB_JOURNAL; honours --cursor-file=F (resume after the saved line count, save at exit) and -n K
-cf=""; n=""; prev=""
-for a in "$@"; do case "$a" in --cursor-file=*) cf=${a#--cursor-file=};; esac; [ "$prev" = -n ] && n=$a; prev=$a; done
-total=$(wc -l < "$STUB_JOURNAL")
-if [ -n "$cf" ] && [ -s "$cf" ]; then skip=$(cat "$cf"); tail -n +$((skip + 1)) "$STUB_JOURNAL"
-elif [ -n "$n" ]; then tail -n "$n" "$STUB_JOURNAL"; else cat "$STUB_JOURNAL"; fi
-[ -n "$cf" ] && echo "$total" > "$cf"
-exit 0
-STUB
-chmod +x "$TMP/bin/journalctl"
-printf '%s\n%s\n' "$OK" "$FA" > "$TMP/journal"
-run1() { STUB_JOURNAL="$TMP/journal" PATH="$TMP/bin:$PATH" SEN_WATCH_STATE="$TMP/st3" CHECK_FAIL_ONCE=1 bash "$F" 2>/dev/null; }
-r1=$(run1); r2=$(run1)
-eq "(1) first run prints the fail" "$r1" "[check-fail] $FA"
-eq "(1) a follower restart (journal cursor) prints nothing: one print in total" "$r2" ""
-cmd0=$(SEN_WATCH_STATE="$TMP/st4" CHECK_FAIL_PRINT_CMD=1 bash "$F"); cmd1=$(SEN_WATCH_STATE="$TMP/st3" CHECK_FAIL_PRINT_CMD=1 bash "$F")
-case "$cmd0" in *'-n 50'*'--cursor-file='*) pass "(1) first run, no cursor: -n 50 and --cursor-file";; *) fail "(1) first-run command: $cmd0";; esac
-case "$cmd1" in *'-n 50'*) fail "(1) resume command still has -n 50: $cmd1";; *'--cursor-file='*) pass "(1) resume command has the cursor and no -n";; *) fail "(1) resume command: $cmd1";; esac
+# (7) without test mode the seams do nothing: a stub journalctl runs, the seam source does not, PRINT_CMD does not end the run
+unset CHECK_FAIL_TEST_MODE
+mkdir "$TMP/bin"; printf '#!/usr/bin/env bash\ntouch "%s/stub-ran"\nexit 0\n' "$TMP" > "$TMP/bin/journalctl"; chmod +x "$TMP/bin/journalctl"
+PATH="$TMP/bin:$PATH" SEN_WATCH_STATE="$TMP/st7" SEN_WATCH_CHECK_SRC="touch $TMP/src-ran" CHECK_FAIL_PRINT_CMD=1 CHECK_FAIL_ONCE=1 timeout 2 bash "$F" >/dev/null 2>&1; rc=$?
+[ -e "$TMP/stub-ran" ] && pass "(7) without test mode the real source command runs" || fail "(7) the journal source did not run"
+[ ! -e "$TMP/src-ran" ] && pass "(7) the SEN_WATCH_CHECK_SRC seam is ignored without test mode" || fail "(7) seam source ran without test mode"
+[ "$rc" = 124 ] && pass "(7) PRINT_CMD and ONCE are ignored (the follower kept looping)" || fail "(7) follower exited early (rc $rc)"
+export CHECK_FAIL_TEST_MODE=1
+# (3) lock: a second follower exits; kill -9 of the follower shell frees the lock even though the source lives on
+mkdir "$TMP/st6"
+SEN_WATCH_STATE="$TMP/st6" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/lsrc; exec sleep 40" bash "$F" > /dev/null 2>&1 &
+f1=$!
+for _ in $(seq 1 50); do [ -s "$TMP/lsrc" ] && break; sleep 0.1; done
+e2=$(SEN_WATCH_STATE="$TMP/st6" SEN_WATCH_CHECK_SRC="sleep 4" timeout 3 bash "$F" 2>&1 >/dev/null); rc2=$?
+eq "(3) the second follower says so" "$e2" "check-fail: another follower holds the lock"
+[ "$rc2" = 1 ] && pass "(3) and exits 1 at once" || fail "(3) second follower exit $rc2"
+kill -9 "$f1"; wait "$f1" 2>/dev/null
+lsp=$(cat "$TMP/lsrc"); kill -0 "$lsp" 2>/dev/null && pass "(3) the source outlived the killed follower shell" || fail "(3) the source died with the shell (the test proves nothing)"
+e3=$(SEN_WATCH_STATE="$TMP/st6" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc3=$?
+[ "$rc3" = 0 ] && [ -z "$e3" ] && pass "(3) after kill -9 of the shell a new follower starts at once" || fail "(3) new follower: rc $rc3 $e3"
+kill -KILL "$lsp" 2>/dev/null
 # (2) SIGTERM to a parent running the sen-watch.sh block: no follower of its group remains
 sed -n '/^# CF-BEGIN/,/^# CF-END/p' "$W" > "$TMP/cfblock.sh"
-{ echo '#!/usr/bin/env bash'; echo 'BASH_SOURCE=(x)'; cat "$TMP/cfblock.sh"; echo 'wait'; } > "$TMP/parent.sh"
+{ echo '#!/usr/bin/env bash'; cat "$TMP/cfblock.sh"; echo 'wait'; } > "$TMP/parent.sh"
 CF_DIR="$ROOT/scripts/lib" SEN_WATCH_STATE="$TMP/st5" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/srcpid; exec sleep 300" bash "$TMP/parent.sh" > /dev/null 2>&1 &
 ppid=$!
 for _ in $(seq 1 50); do [ -s "$TMP/srcpid" ] && break; sleep 0.1; done
@@ -102,31 +155,21 @@ kill -TERM "$ppid"; wait "$ppid"; prc=$?
 for _ in $(seq 1 30); do kill -0 "$spid" 2>/dev/null || break; sleep 0.1; done
 kill -0 "$spid" 2>/dev/null && { fail "(2) the source survived SIGTERM of the parent"; kill -KILL "$spid" 2>/dev/null; } || pass "(2) no follower process remains after SIGTERM"
 eq "(2) the parent exits 143" "$prc" "143"
-# (3) two followers on one state dir: the second exits at once; two dedupers lose no entry
-mkdir "$TMP/st6"
-SEN_WATCH_STATE="$TMP/st6" SEN_WATCH_CHECK_SRC="sleep 4" bash "$F" > /dev/null 2>&1 &
-f1=$!; sleep 0.7
-e2=$(SEN_WATCH_STATE="$TMP/st6" SEN_WATCH_CHECK_SRC="sleep 4" timeout 3 bash "$F" 2>&1 >/dev/null); rc2=$?
-eq "(3) the second follower says so" "$e2" "check-fail: another follower holds the lock"
-[ "$rc2" = 1 ] && pass "(3) and exits 1 at once" || fail "(3) second follower exit $rc2"
-kill "$f1" 2>/dev/null; wait "$f1" 2>/dev/null
-reset
-for i in $(seq 1 40); do printf 'CHECK a%s fail · down · n\n' "$i"; done > "$TMP/sa"
-for i in $(seq 1 40); do printf 'CHECK b%s fail · down · n\n' "$i"; done > "$TMP/sb"
-python3 -I "$D" "$S" < "$TMP/sa" > "$TMP/oa" 2>/dev/null & pa=$!
-python3 -I "$D" "$S" < "$TMP/sb" > "$TMP/ob" 2>/dev/null & pb=$!
-wait "$pa" "$pb"
-eq "(3) two concurrent dedupers lose no entry" "$(python3 -I -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$S")" "80"
-eq "(3) and each printed its own 40 fails" "$(cat "$TMP/oa" "$TMP/ob" | wc -l)" "80"
-# (4) crash between print and save: the restart reprints
-reset
-o4=$(printf '%s\n' "$FA" | CHECK_FAIL_FAULT_AFTER_PRINT=1 python3 -I "$D" "$S" 2>/dev/null)
-eq "(4) the line was printed before the crash" "$o4" "$FA"
-[ ! -s "$S" ] && pass "(4) nothing was saved by the crashed run" || fail "(4) state exists after the crash"
-eq "(4) the restart reprints the unsaved fail" "$(printf '%s\n' "$FA" | feed)" "$FA"
+# TERM to the follower shell alone (it leads its group under setsid): the group goes
+rm -f "$TMP/srcpid"
+CHECK_FAIL_TEST_MODE=1 SEN_WATCH_STATE="$TMP/st8" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/srcpid; exec sleep 300" setsid bash "$F" > /dev/null 2>&1 &
+fpid=$!
+for _ in $(seq 1 50); do [ -s "$TMP/srcpid" ] && break; sleep 0.1; done
+spid=$(cat "$TMP/srcpid" 2>/dev/null || echo 0)
+kill -TERM "$fpid"; wait "$fpid" 2>/dev/null
+for _ in $(seq 1 30); do kill -0 "$spid" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$spid" 2>/dev/null && { fail "(2) TERM to the follower alone left its source"; kill -KILL "$spid" 2>/dev/null; } || pass "(2) TERM to the follower alone ends its pipeline"
 # sen-watch wiring
 grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-follow.sh" || fail "sen-watch.sh does not reference check-fail-follow.sh"
 grep -q 'kill -- "-\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"
+grep -q 'unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT' "$W" && pass "(7) sen-watch.sh unsets the follower's seams unless in test mode" || fail "(7) sen-watch.sh does not unset the seams"
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
+grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"
+grep -q 'sed' "$F" && fail "(4) a sed stage follows the deduper" || pass "(4) no stage after the deduper"
 bash -n "$W" && bash -n "$F" && pass "bash -n" || fail "bash -n"
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

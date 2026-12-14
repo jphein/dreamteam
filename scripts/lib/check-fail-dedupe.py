@@ -1,27 +1,34 @@
 #!/usr/bin/env python3
 """dreamteam - scripts/lib/check-fail-dedupe.py: print each NEW CHECK fail state once.
 
-  python3 -I check-fail-dedupe.py STATE_FILE   < lines  >  "CHECK ..." lines (trimmed to 200 chars)
+  python3 -I check-fail-dedupe.py STATE_FILE   < journal lines  >  "[check-fail] CHECK ..." lines
 
-Reads journal text on stdin. A line counts only when it is exactly `CHECK <name> <ok|warn|fail> · <rest>` (the shape
-scripts/lib/check-line.sh publishes; name = [a-z0-9][a-z0-9-]{0,63}, a host suffix is part of it). Anything else (other
-text, an unknown status, an empty line, a line over 4096 bytes, a line with a control character) is ignored.
-The state file (JSON {name: "<status> · <rest>"}) holds the LAST state per name:
-  fail  -> printed unless the record is the identical fail (same status and same text after it)
-  ok/warn -> the record is updated, nothing is printed (so a later fail prints again)
-The line is printed BEFORE the state is saved (a crash in between can print a fail twice after the restart, never lose
-one), all under an flock on STATE_FILE.lock (load, decide, print, save per line), so two dedupers on one state file lose
-no entry and never both announce one new fail. The stream has no timestamps (-o cat): ordering across a restart is the
-follower's journal cursor (check-fail-follow.sh), not this script's job. The state file is written atomically (temp +
-rename) only when a record changes; one that cannot be read or is not a {str: str} object is treated as empty, with
-one stderr line. Stdout is flushed per line. CHECK_FAIL_FAULT_AFTER_PRINT=1 is a test seam: exit between print and save.
+Input is `journalctl --user -o short-iso-precise` text:
+  2026-12-14T08:47:21.138805-08:00 serialhub bash[187810]: CHECK lane-liveness-serialhub ok · 2 of 2 ... · ...
+A line counts only with a parseable leading ISO timestamp (no timestamp: ignored, nothing printed) and the message
+`CHECK <name> <ok|warn|fail> · <rest>` (the shape scripts/lib/check-line.sh publishes; name = [a-z0-9][a-z0-9-]{0,63},
+a host suffix is part of it). Anything else (other text, unknown status, empty line, a line over 4096 bytes, a control
+character) is ignored.
+State file: JSON {name: [timestamp_in_microseconds, "<status> · <rest>" (cut to 300 chars)]}: the LAST state per name
+with the time of its journal line. A line whose timestamp is OLDER than or EQUAL to the recorded one for its name is
+ignored, so a replay of the journal (a follower restart re-reads the last lines) can never overwrite a newer state.
+Otherwise: fail -> printed unless the record is the identical fail; ok/warn -> record updated, nothing printed.
+Delivery before commit: the line (with its "[check-fail] " prefix, flushed) is written BEFORE the state is saved; if
+the write fails (closed pipe) the process exits 1 without saving, so a fail the lead did not receive is replayed. A hard
+kill between print and save can at worst re-announce that one fail. All of load, decide, print, save run under an flock
+on STATE_FILE.lock. At most MAXNAMES names are kept: a new name evicts the oldest non-fail record (else the oldest
+record), a new fail is never refused. Unreadable / corrupt / wrong-shape state is treated as empty, one stderr line.
+Test seam (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 exits between print and save.
 """
-import fcntl, json, os, re, sys
+import datetime, fcntl, json, os, re, sys
 
 MAXLINE = 4096
+MAXNAMES = 2000
+MAXCUR = 300          # stored detail; 2000 * (64 + 300 + overhead) is under 1 MB, far below the 4 MiB read bound
+READMAX = 4 * 1024 * 1024
 NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 CTRL = re.compile(r'[\x00-\x1f\x7f]')
-MAXNAMES = 2000
+JLINE = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:[+-]\d\d:\d\d|Z)) \S{1,64} \S{1,128}: (CHECK .*)$')
 _warned = False
 
 
@@ -35,15 +42,19 @@ def warn_once(msg):
 def load(path):
     try:
         with open(path, 'rb') as f:
-            raw = f.read(4 * 1024 * 1024 + 1)
+            raw = f.read(READMAX + 1)
     except FileNotFoundError:
         return {}
     except OSError as e:
         warn_once('check-fail-dedupe: state unreadable (%s); treated as empty' % e.__class__.__name__)
         return {}
     try:
+        if len(raw) > READMAX:
+            raise ValueError('too big')
         d = json.loads(raw.decode('utf-8'))
-        if not isinstance(d, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in d.items()):
+        if not isinstance(d, dict) or not all(
+                isinstance(k, str) and isinstance(v, list) and len(v) == 2 and isinstance(v[0], int)
+                and not isinstance(v[0], bool) and isinstance(v[1], str) for k, v in d.items()):
             raise ValueError('shape')
         return d
     except Exception:
@@ -65,36 +76,63 @@ def save(path, state):
             pass
 
 
-def parse(line):
-    """-> (name, status, rest) or None"""
-    if not line.startswith('CHECK '):
+def micros(ts):
+    try:
+        d = datetime.datetime.fromisoformat(ts)
+    except ValueError:
         return None
-    parts = line[6:].split(' ', 2)
+    if d.tzinfo is None:
+        return None
+    return (d - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)) // datetime.timedelta(microseconds=1)
+
+
+def parse(line):
+    """-> (ts_micros, name, status, rest) or None"""
+    m = JLINE.match(line)
+    if not m:
+        return None
+    t = micros(m.group(1))
+    if t is None:
+        return None
+    msg = m.group(2)
+    parts = msg[6:].split(' ', 2)
     if len(parts) < 3 or not NAME.match(parts[0]) or parts[1] not in ('ok', 'warn', 'fail'):
         return None
     if not parts[2].startswith('· '):
         return None
-    return parts[0], parts[1], parts[2]
+    return t, parts[0], parts[1], parts[2]
+
+
+def evict_for(state):
+    """make room for one new name: the oldest non-fail record, else the oldest record"""
+    pool = [k for k, v in state.items() if not v[1].startswith('fail ')] or list(state)
+    del state[min(pool, key=lambda k: state[k][0])]
 
 
 def handle(path, lockf, line):
     p = parse(line)
     if p is None:
         return
-    name, status, rest = p
-    cur = '%s %s' % (status, rest)
+    t, name, status, rest = p
+    cur = ('%s %s' % (status, rest))[:MAXCUR]
     fcntl.flock(lockf, fcntl.LOCK_EX)
     try:
         state = load(path)
-        if state.get(name) == cur:
-            return
-        if name not in state and len(state) >= MAXNAMES:
-            return
-        state[name] = cur
-        if status == 'fail':
-            sys.stdout.write(line[:200] + '\n')
-            sys.stdout.flush()
-            if os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT') == '1':
+        rec = state.get(name)
+        if rec is not None and t <= rec[0]:
+            return                                  # a replay or a duplicate: never overwrites a newer state
+        announce = status == 'fail' and (rec is None or rec[1] != cur)
+        if rec is None and len(state) >= MAXNAMES:
+            evict_for(state)
+        state[name] = [t, cur]
+        if announce:
+            try:
+                sys.stdout.write('[check-fail] ' + ('CHECK %s %s %s' % (name, status, rest))[:200] + '\n')
+                sys.stdout.flush()
+            except (OSError, ValueError, AttributeError):   # EPIPE, a closed file, or no stdout at all (fd 1 closed)
+                print('check-fail-dedupe: cannot write stdout; not saved', file=sys.stderr)
+                os._exit(1)
+            if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT') == '1':
                 os._exit(9)
         save(path, state)
     finally:
