@@ -80,7 +80,7 @@ commit "$R" a.txt two; out=$(run)
 [[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"1 commits behind"* ]] && ok "spaces in paths: stale seen" || bad "spaces in paths stale" "$out"
 
 # 10 repo without origin/main -> unknown, says why
-R="$TMP/r10"; mkdir -p "$R"; git -C "$R" init -q -b main; snap "$TMP/r1" "$TMP/c10"; world w10 "$R" "$TMP/c10"; out=$(run)
+R="$TMP/r10"; mkdir -p "$R"; git -C "$R" init -q -b dev; echo one > "$R/a.txt"; echo x > "$R/b.txt"; git -C "$R" add a.txt b.txt; git -C "$R" commit -qm c1; snap "$TMP/r1" "$TMP/c10"; world w10 "$R" "$TMP/c10"; out=$(run)
 [[ "$out" == *"p@m unknown"* && "$out" == *"origin/main"* ]] && ok "no origin/main: unknown with reason" || bad "no origin/main" "$out"
 
 # 11 a recorded sha the repo does not know -> unknown
