@@ -46,9 +46,9 @@ mutant ok-does-not-reset     $DD "        state[name] = [t, dig, cur]
         if announce:" "        if status == 'fail':
             state[name] = [t, dig, cur]
         if announce:"
-mutant state-not-persisted   $DD "        save(path, state)
-    finally" "        pass
-    finally"
+mutant state-not-persisted   $DD "        if save(path, state):
+            _eff.clear()" "        if True:
+            _eff.clear()"
 mutant unknown-status-printed $DD "    if len(parts) < 3 or not NAME.match(parts[0]) or parts[1] not in ('ok', 'warn', 'fail'):
         return None" "    if len(parts) < 3 or not NAME.match(parts[0]):
         return None
