@@ -93,5 +93,15 @@ m "a missing ancestor is unknown, not missing" '        except FileNotFoundError
             return "unknown", "x"
         except (OSError, ValueError, OverflowError):
             return "unreadable", "cannot stat the plugins cache path"'
+m "an absent cache warns again"                '            absent += 1   # a directory marketplace loads from its source dir; an absent cache is no defect' '            bad.append("%s cache missing%s" % (label, v))'
+m "an absent cache is not counted"             '            absent += 1   # a directory' '            pass   # a directory'
+m "an absent cache is reported as present"     '            absent += 1   # a directory' '            ok_n += 1   # a directory'
+m "an existing cache keeps the old wording"    'parts.append("%d present, unused (source loads)" % ok_n)' 'parts.append("%d present and readable" % ok_n)'
+m "an existing cache is not counted in the detail" 'if ok_n:
+    parts.append' 'if False:
+    parts.append'
+m "the absent count is left out of the detail" 'if absent:
+    parts.append' 'if False:
+    parts.append'
 echo "----"; echo "perturb-plugin-cache-check: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
