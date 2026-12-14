@@ -39,7 +39,7 @@ PY
   reap "$w"
 }
 # the print rules
-mutant always-print          $DD "announce = status == 'fail' and (rec is None or rec[1] != dig) and _announced.get(name) != dig" "announce = status == 'fail'"
+mutant always-print          $DD "announce = status == 'fail' and (rec is None or rec[1] != dig) and not (_unwritable and dig in _seen.get(name, ()))" "announce = status == 'fail'"
 mutant never-print           $DD "announce = status == 'fail' and (" "announce = False and ("
 mutant dedupe-ignores-detail $DD "(rec is None or rec[1] != dig)" "(rec is None or rec[1] == '')"
 mutant ok-does-not-reset     $DD "        state[name] = [t, dig, cur]
@@ -67,7 +67,7 @@ mutant bad-timestamp-printed $DD "    if t is None:
     if t > " "    t = t or 0
     if t > "
 # r2 #3: the lock
-mutant lock-fd-inherited     $FF '> "$fifo" 2>/dev/null 9>&- &' '> "$fifo" 2>/dev/null &'
+mutant lock-fd-inherited     $FF '9>&- > "$fifo" 2>/dev/null &' '> "$fifo" 2>/dev/null &'
 mutant no-follower-lock      $FF "flock -n 9 ||" "true ||"
 mutant no-dedupe-lock        $DD "    fcntl.flock(lockf, fcntl.LOCK_EX)
     try:" "    try:"
@@ -93,8 +93,15 @@ mutant sen-watch-keeps-seams $SW '|| unset SEN_WATCH_CHECK_SRC' '|| true SEN_WAT
 mutant identity-on-display   $DD "dig = hashlib.sha256(full.encode('utf-8', 'replace')).hexdigest()[:32]" "dig = full[:MAXCUR][:32].ljust(32)"
 mutant equal-ts-ignored      $DD "(t < rec[0] or (t == rec[0] and dig == rec[1]))" "(t <= rec[0])"
 mutant future-believed       $DD "if t > (time.time() + FUTURE) * 1_000_000:" "if False:"
-mutant unwritable-reannounces $DD " and _announced.get(name) != dig" ""
+mutant unwritable-reannounces $DD " and not (_unwritable and dig in _seen.get(name, ()))" ""
 mutant unwritable-lock-crashes $DD "        lockf = open(os.devnull, 'a')" "        raise"
 mutant source-not-ended      $FF 'kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -f "$fifo"' 'rm -f "$fifo"'
 mutant backoff-holds-lock    $FF 'sleep "$BACKOFF" 9>&- &' 'sleep "$BACKOFF" &'
+# r4
+mutant offset-colonless-rejected $DD '(?:[+-]\d\d:?\d\d|Z)) \S{1,64}' '(?:[+-]\d\d:\d\d|Z)) \S{1,64}'
+mutant fifo-open-before-fd-close $FF 'bash -c "$SRC" 9>&- > "$fifo" 2>/dev/null &' 'bash -c "$SRC" > "$fifo" 2>/dev/null 9>&- &'
+mutant fifo-left-after-term  $FF '[ -n "$fifo" ] && rm -f "$fifo";' ''
+mutant stale-fifo-kept       $FF 'rm -f "$STATE"/check-fail.fifo.* 2>/dev/null' ':'
+mutant fallback-last-digest-only $DD "_seen.setdefault(name, set()).add(dig)" "_seen[name] = {dig}"
+mutant stale-history-decides $DD "not (_unwritable and dig in _seen.get(name, ()))" "dig not in _seen.get(name, ())"
 echo "bad=$bad"; exit "$bad"

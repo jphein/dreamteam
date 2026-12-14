@@ -55,6 +55,25 @@ eq "(r3 #7) an unwritable state dir: the fail is printed once per process" "$o7"
 eq "(r3 #7) and says so once on stderr" "$(grep -c 'cannot write state\|cannot' "$TMP/err7")" "1"
 eq "(r3 #7) an ok then a fail prints again in the same process" "$( { L 1 $N fail down; L 2 $N ok fine; L 3 $N fail down; } | python3 -I "$D" "$TMP/ro/state.json" 2>/dev/null | wc -l)" "2"
 chmod 700 "$TMP/ro"
+# r4 #1: both offset spellings (systemd 255 prints -08:00, older -0800) and Z; the same instant whatever the spelling
+reset; eq "(r4 #1) a -0800 timestamp is accepted" "$(printf '2026-12-14T08:05:00.000000-0800 h b[1]: CHECK %s fail · down · n\n' $N | feed)" "[check-fail] CHECK $N fail · down · n"
+reset; eq "(r4 #1) a Z timestamp is accepted" "$(printf '2026-12-14T16:05:00.000000Z h b[1]: CHECK %s fail · down · n\n' $N | feed)" "[check-fail] CHECK $N fail · down · n"
+reset; eq "(r4 #1) -0800, -08:00 and Z name the same instant (an older ok is ignored, a duplicate is ignored)" "$( { printf '2026-12-14T08:05:00.000000-0800 h b[1]: CHECK %s fail · down · n\n' $N; printf '2026-12-14T08:05:00.000000-08:00 h b[1]: CHECK %s fail · down · n\n' $N; printf '2026-12-14T16:04:00.000000Z h b[1]: CHECK %s ok · fine · n\n' $N; printf '2026-12-14T08:06:00.000000-0800 h b[1]: CHECK %s fail · down · n\n' $N; } | feed | wc -l)" "1"
+# r4 #4: unwritable state: a SET of announced digests per name (A,B,A,B prints each once)
+chmod 500 "$TMP/ro"
+o4=$( { L 1 $N fail A; L 2 $N fail B; L 3 $N fail A; L 4 $N fail B; } | python3 -I "$D" "$TMP/ro/state.json" 2>/dev/null | wc -l)
+chmod 700 "$TMP/ro"
+eq "(r4 #4) unwritable state, details A,B,A,B: each printed once" "$o4" "2"
+# r4 #5: with a working state the decision comes from the loaded record, never from this process's history
+mkfifo "$TMP/fa"; reset
+python3 -I "$D" "$S" < "$TMP/fa" > "$TMP/oa5" 2>/dev/null & pa5=$!
+exec 7> "$TMP/fa"
+L 1 $N fail down >&7; sleep 0.5
+L 2 $N ok fine | python3 -I "$D" "$S" > /dev/null 2>&1
+L 3 $N fail down >&7; sleep 0.5
+exec 7>&-; wait "$pa5"
+eq "(r4 #5) A prints, B saves ok, A gets the same fail again: A prints it" "$(wc -l < "$TMP/oa5")" "2"
+
 reset; eq "(replay) a newer different fail still prints after a replay" "$( { printf '%s\n' "$STREAM"; L 3 $N fail worse; } | feed)" "$(P $N fail down)"$'\n'"$(P $N fail worse)"
 reset; eq "(ts) a line with no timestamp is ignored" "$(printf 'CHECK %s fail · down · n\nserialhub bash[1]: CHECK %s fail · down · n\n' $N $N | feed)" ""
 reset; eq "(ts) a bad timestamp is ignored" "$(printf '2026-13-99T99:99:99.000000-08:00 h bash[1]: CHECK %s fail · down · n\n' $N | feed)" ""
@@ -177,6 +196,26 @@ kill -9 "$f4"; wait "$f4" 2>/dev/null
 e4=$(SEN_WATCH_STATE="$TMP/st10" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc4=$?
 [ "$rc4" = 0 ] && [ -z "$e4" ] && pass "(r3 #6) a replacement follower acquires the lock at once after kill -9 during the backoff" || fail "(r3 #6) replacement: rc $rc4 $e4"
 for g in $(ps -eo pgid=,args= | awk 'index($0, "sleep 30") && !/awk/ {print $1}' | sort -u); do :; done
+# r4 #2: the source blocked on the fifo open (no reader yet) must not hold the lock: kill -9 the follower then
+mkdir "$TMP/st11"
+CHECK_FAIL_HOLD_READER=20 SEN_WATCH_STATE="$TMP/st11" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/blk; sleep 1" bash "$F" > /dev/null 2>&1 &
+f5=$!; sleep 1.5
+[ ! -e "$TMP/blk" ] && pass "(r4 #2) the source is blocked on the fifo open (it has not run)" || fail "(r4 #2) the source was not blocked"
+kill -9 "$f5"; wait "$f5" 2>/dev/null
+e5=$(SEN_WATCH_STATE="$TMP/st11" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc5=$?
+[ "$rc5" = 0 ] && [ -z "$e5" ] && pass "(r4 #2) a replacement follower acquires the lock at once while a source was blocked on the fifo open" || fail "(r4 #2) replacement: rc $rc5 $e5"
+# r4 #3: TERM to the follower while it waits leaves no fifo; a stale fifo from an earlier run is removed at start
+mkdir "$TMP/st12"; mkfifo "$TMP/st12/check-fail.fifo.99999"; rm -f "$TMP/srcpid12"
+CHECK_FAIL_TEST_MODE=1 SEN_WATCH_STATE="$TMP/st12" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/srcpid12; exec sleep 300" setsid bash "$F" > /dev/null 2>&1 &
+f6=$!
+for _ in $(seq 1 50); do [ -s "$TMP/srcpid12" ] && break; sleep 0.1; done
+eq "(r4 #3) a stale fifo is removed at start" "$(ls "$TMP/st12" | grep -c 'fifo.99999')" "0"
+eq "(r4 #3) the live fifo exists while the follower runs" "$(ls "$TMP/st12" | grep -c 'check-fail.fifo')" "1"
+kill -TERM "$f6"; wait "$f6" 2>/dev/null; sleep 0.3
+eq "(r4 #3) after TERM no fifo is left behind" "$(ls "$TMP/st12" | grep -c 'check-fail.fifo')" "0"
+
+# end what the blocked source left behind: orphans (ppid 1) of THIS copy's follower script and the hold sleep
+for p in $(ps -eo pid=,ppid=,args= | awk -v s="$ROOT/scripts/lib/check-fail-follow.sh" '$2 == 1 && (index($0, s) || $3 " " $4 == "sleep 20") && !/awk/ {print $1}'); do kill -KILL "$p" 2>/dev/null; done
 # (2) SIGTERM to a parent running the sen-watch.sh block: no follower of its group remains
 sed -n '/^# CF-BEGIN/,/^# CF-END/p' "$W" > "$TMP/cfblock.sh"
 { echo '#!/usr/bin/env bash'; cat "$TMP/cfblock.sh"; echo 'wait'; } > "$TMP/parent.sh"
