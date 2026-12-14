@@ -327,6 +327,8 @@ o15=$(PATH="$TMP/bin3:$PATH" STUB_FLOCK_RC=99 e2e "$TMP/st15"); rc15=$?
 reset; o81=$( { L 1 $N fail A; L 2 $N fail A; L 3 $N fail B; } | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_FAULT_LOCK=1 python3 -I "$D" "$S" 2>"$TMP/err81"); rc81=$?
 eq "(r8 #1) the lock call fails (ENOLCK): A prints once, its repeat does not, B prints" "$o81" "$(P $N fail A)"$'\n'"$(P $N fail B)"
 [ "$rc81" = 0 ] && grep -q 'cannot lock the state' "$TMP/err81" && pass "(r8 #1) exit 0 and one stderr line" || fail "(r8 #1) rc $rc81 / no stderr line"
+reset; { L 1 $N fail A; L 2 $N fail A; } | env -u CHECK_FAIL_TEST_MODE CHECK_FAIL_FAULT_LOCK=1 python3 -I "$D" "$S" > /dev/null 2>"$TMP/err81b"
+grep -q 'cannot lock' "$TMP/err81b" && fail "(r8 #1) the lock fault seam fired without CHECK_FAIL_TEST_MODE" || pass "(r8 #1) the lock fault seam is off without test mode"
 eq "(r8 #1) the stderr line is printed once" "$(grep -c 'cannot lock' "$TMP/err81")" "1"
 # r8 #2: a state file that is saved fine but cannot be read back (umask 0444 -> mode 0222) must not flood
 mkdir "$TMP/um"

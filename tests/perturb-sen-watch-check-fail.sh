@@ -54,8 +54,15 @@ mutant unknown-status-printed $DD "    if len(parts) < 3 or not NAME.match(parts
         return None
     if parts[1] not in ('ok', 'warn', 'fail'):
         parts[1] = 'fail'"
-mutant corrupt-state-crashes $DD "        warn_once('check-fail-dedupe: state file corrupt; treated as empty')
-        return {}" "        raise"
+mutant corrupt-state-crashes $DD "own memory of it')
+        return None
+
+
+def save" "own memory of it')
+        raise
+
+
+def save"
 mutant name-suffix-dropped   $DD "    return t, parts[0], parts[1], parts[2]" "    return t, parts[0].replace('-serialhub', ''), parts[1], parts[2]"
 mutant control-chars-printed $DD "        if CTRL.search(line):
             continue" "        pass"
@@ -69,8 +76,8 @@ mutant bad-timestamp-printed $DD "    if t is None:
 # r2 #3: the lock
 mutant lock-fd-inherited     $FF '9>&- > "$fifo" 2>/dev/null &' '> "$fifo" 2>/dev/null &'
 mutant no-follower-lock      $FF 'flock -n -E 99 9; frc=$?' 'true; frc=0'
-mutant no-dedupe-lock        $DD "    fcntl.flock(lockf, fcntl.LOCK_EX)
-    try:" "    try:"
+mutant no-dedupe-lock        $DD "            fcntl.flock(lockf, fcntl.LOCK_EX)
+            locked = True" "            locked = True"
 mutant term-leaves-group     $FF 'kill -TERM -- "-$$" 2>/dev/null' ':'
 mutant sigterm-no-cleanup    $SW "trap cf_cleanup EXIT" ":"
 mutant sigterm-wrong-status  $SW "trap 'exit 143' TERM" "trap 'exit 0' TERM"
@@ -84,7 +91,8 @@ mutant write-failure-saves   $DD "                os._exit(1)" "                
 mutant cap-drops-new-name    $DD "            evict_for(state)" "            return"
 mutant no-truncate           $DD "cur = full[:MAXCUR]" "cur = full"
 # r2 #7: seams behind the test mode
-mutant fault-seam-ungated    $DD "os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and " ""
+mutant fault-seam-ungated    $DD "os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT')" "os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT')"
+mutant lock-fault-seam-ungated $DD "os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_LOCK')" "os.environ.get('CHECK_FAIL_FAULT_LOCK')"
 mutant src-seam-ungated      $FF 'if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ]; then
   SRC=' 'if true; then
   SRC='
@@ -111,8 +119,9 @@ mutant stale-history-decides $DD "not (_unwritable and dig in _seen.get(name, ()
 # r5
 mutant effective-state-dropped $DD "                state[k] = v" "                pass"
 mutant cleanup-misses-child-pid $SW '; kill -TERM "$CF_PID" 2>/dev/null' ''
-mutant unreadable-state-crashes $DD "        warn_once('check-fail-dedupe: state unreadable (%s); treated as empty' % e.__class__.__name__)
-        return {}" "        raise"
+mutant unreadable-state-crashes $DD "own memory of it' % e.__class__.__name__)
+        return None" "own memory of it' % e.__class__.__name__)
+        raise"
 # r6: setup fails open
 mutant lock-setup-exits      $FF 'warn1 lock "no directory can hold the follower lock; running without it"' 'exit 1'
 mutant no-mktemp-fallback    $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mktemp; do' 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}"; do'
