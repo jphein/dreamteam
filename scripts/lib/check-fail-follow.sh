@@ -23,8 +23,9 @@ STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE" 2>/d
 declare -A warned
 warn1() { [ -n "${warned[$1]:-}" ] || { warned[$1]=1; echo "check-fail: $2" >&2; }; }
 RT=; mkrt=
-for d in "$STATE" "${XDG_RUNTIME_DIR:-}" ""; do
-  if [ -z "$d" ]; then
+for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mktemp; do
+  [ -n "$d" ] || continue
+  if [ "$d" = @mktemp ]; then
     d=$(mktemp -d "${TMPDIR:-/var/tmp}/check-fail.XXXXXX" 2>/dev/null) || break
     mkrt=$d
   fi

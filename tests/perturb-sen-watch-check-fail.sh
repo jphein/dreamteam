@@ -96,12 +96,16 @@ mutant future-believed       $DD "if t > (time.time() + FUTURE) * 1_000_000:" "i
 mutant unwritable-reannounces $DD " and not (_unwritable and dig in _seen.get(name, ()))" ""
 mutant unwritable-lock-crashes $DD "        lockf = open(os.devnull, 'a')" "        raise"
 mutant source-not-ended      $FF 'kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -f "$fifo"' 'rm -f "$fifo"'
-mutant backoff-holds-lock    $FF 'sleep "$BACKOFF" 9>&- &' 'sleep "$BACKOFF" &'
+mutant backoff-holds-lock    $FF '  sleep "$BACKOFF" 9>&- &
+  wait $!
+done' '  sleep "$BACKOFF" &
+  wait $!
+done'
 # r4
 mutant offset-colonless-rejected $DD '(?:[+-]\d\d:?\d\d|Z)) \S{1,64}' '(?:[+-]\d\d:\d\d|Z)) \S{1,64}'
 mutant fifo-open-before-fd-close $FF 'bash -c "$SRC" 9>&- > "$fifo" 2>/dev/null &' 'bash -c "$SRC" > "$fifo" 2>/dev/null 9>&- &'
 mutant fifo-left-after-term  $FF '[ -n "$fifo" ] && rm -f "$fifo";' ''
-mutant stale-fifo-kept       $FF 'rm -f "$STATE"/check-fail.fifo.* 2>/dev/null' ':'
+mutant stale-fifo-kept       $FF 'rm -f "$RT"/check-fail.fifo.* 2>/dev/null' ':'
 mutant fallback-last-digest-only $DD "_seen.setdefault(name, set()).add(dig)" "_seen[name] = {dig}"
 mutant stale-history-decides $DD "not (_unwritable and dig in _seen.get(name, ()))" "dig not in _seen.get(name, ())"
 # r5
@@ -111,8 +115,8 @@ mutant unreadable-state-crashes $DD "        warn_once('check-fail-dedupe: state
         return {}" "        raise"
 # r6: setup fails open
 mutant lock-setup-exits      $FF 'warn1 lock "no directory can hold the follower lock; running without it"' 'exit 1'
-mutant no-mktemp-fallback    $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" ""; do' 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}"; do'
-mutant no-xdg-fallback       $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" ""; do' 'for d in "$STATE" ""; do'
+mutant no-mktemp-fallback    $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mktemp; do' 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}"; do'
+mutant no-xdg-fallback       $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mktemp; do' 'for d in "$STATE" @mktemp; do'
 mutant fifo-failure-loops    $FF 'mkfifo -m 600 "$fifo" 2>/dev/null || fifo=;' 'mkfifo -m 600 "$fifo" 2>/dev/null || { sleep "$BACKOFF" 9>&-; continue; };'
 mutant mktemp-dir-left       $FF '[ -n "$mkrt" ] && rm -rf "$mkrt";' ''
 echo "bad=$bad"; exit "$bad"
