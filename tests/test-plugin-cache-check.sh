@@ -197,9 +197,22 @@ printf '{"version":2,"plugins":{"p@m":%s}}' "$(entry "$H/plugins/cache/m/p/1")" 
 printf '{"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"/x"}}}}' > "$H/settings.json"; out=$(run)
 [[ "$out" == *"CHECK plugin-cache warn"* && "$out" == *"p@m cache missing"* && "$out" != *"present and readable"* ]] && ok "no plugins dir: warn, cache missing" || bad "no plugins dir" "$out"
 
-# 19 docs/CHECKS.md has the row, worded as presence only, with no timer claimed
-grep -q '^| plugin-cache | ' "$ROOT/docs/CHECKS.md" && grep '^| plugin-cache | ' "$ROOT/docs/CHECKS.md" | grep -q 'timer: follow-up PR' && grep '^| plugin-cache | ' "$ROOT/docs/CHECKS.md" | grep -q 'present and readable' && ok "docs/CHECKS.md row: presence only, timer is a follow-up" || bad "CHECKS.md row"
-[ ! -e "$ROOT/systemd/dreamteam-plugin-cache.timer" ] && ok "no timer unit ships in this change" || bad "a timer unit exists"
+# 19 docs/CHECKS.md has the row, worded as presence and readability only (no freshness or integrity claim), naming the
+# shipped timer and its 10-minute cadence; the unit pair ships and the timer starts that service
+row_ok() { # stdin: the row; 0 when it names the timer, "every 10 min", presence and readability, and no stale wording
+  local r; r=$(cat)
+  [[ "$r" == *"dreamteam-plugin-cache.timer"* && "$r" == *"every 10 min"* && "$r" == *"present and readable"* ]] || return 1
+  [[ "$r" != *"follow-up PR"* && "$r" != *"none yet"* ]] || return 1
+  return 0
+}
+row=$(grep '^| plugin-cache | ' "$ROOT/docs/CHECKS.md")
+if [ -n "$row" ] && printf '%s' "$row" | row_ok; then ok "docs/CHECKS.md row: presence only, names the timer, every 10 min"; else bad "CHECKS.md row"; fi
+if printf '%s' "${row//dreamteam-plugin-cache.timer/}" | row_ok; then bad "control: a row without the timer name must fail"; else ok "control: a row without the timer name fails"; fi
+if printf '%s timer: follow-up PR' "$row" | row_ok; then bad "control: the old follow-up wording must fail"; else ok "control: the old follow-up wording fails"; fi
+U="$ROOT/systemd/dreamteam-plugin-cache"
+if [ -s "$U.timer" ] && [ -s "$U.service" ]; then ok "the unit pair ships"; else bad "the unit pair is missing"; fi
+# a timer with no Unit= starts the service of its own name; an explicit Unit= must name this one
+if grep -qx 'WantedBy=timers.target' "$U.timer" && { ! grep -q '^Unit=' "$U.timer" || grep -qx 'Unit=dreamteam-plugin-cache.service' "$U.timer"; }; then ok "the timer starts dreamteam-plugin-cache.service"; else bad "timer does not point at the service"; fi
 
 # 14 one line published; usage error
 n=$(grep -c . "$DREAMTEAM_CHECKS_DIR/plugin-cache.line" 2>/dev/null); [ "$n" = 1 ] && ok "one line published" || bad "one line published" "$n"
