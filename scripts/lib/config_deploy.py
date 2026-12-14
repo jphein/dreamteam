@@ -234,6 +234,30 @@ class Deployer:
         finally:
             os.close(dfd)
 
+    def link_current(self, rootfd, blob, path):
+        """READ-ONLY: is the live <path> a symlink whose target is exactly the recorded one (the blob's bytes)?
+        Every directory on the way is opened with O_NOFOLLOW and none is created; nothing is ever written. A tracked
+        symlink that is absent, differs or sits behind a linked directory stays 'not handled' (counted skipped)."""
+        want = git(self.gitdir, "cat-file", "blob", blob)
+        if blob_id(want) != blob:
+            raise Unmeasured("cat-file returned other bytes")
+        fd = os.dup(rootfd)
+        try:
+            for comp in path.split("/")[:-1]:
+                try:
+                    nxt = os.open(comp, NOFOLLOW_DIR, dir_fd=fd)
+                except OSError:            # absent, a symlink (ELOOP), not a directory, unreadable
+                    return False
+                os.close(fd)
+                fd = nxt
+            try:
+                got = os.readlink(os.fsencode(path.rsplit("/", 1)[-1]), dir_fd=fd)
+            except OSError:                # absent (ENOENT) or not a symlink (EINVAL)
+                return False
+            return got == want
+        finally:
+            os.close(fd)
+
     def run(self):
         try:
             rootfd = os.open(self.live, NOFOLLOW_DIR)
@@ -254,8 +278,12 @@ class Deployer:
                 if path.startswith(self.skip):
                     continue
                 parts = path.split("/")
-                if typ != "blob" or mode not in ("100644", "100755") or any(p in ("", ".", "..") for p in parts) or "\n" in path:
-                    self.skipped += 1          # submodules, tracked symlinks, odd names: never written
+                odd = any(p in ("", ".", "..") for p in parts) or "\n" in path
+                if typ == "blob" and mode == "120000" and not odd and self.link_current(rootfd, blob, path):
+                    self.total += 1            # a tracked symlink already in place, exactly as recorded: current
+                    continue
+                if typ != "blob" or mode not in ("100644", "100755") or odd:
+                    self.skipped += 1          # submodules, tracked symlinks not in place, odd names: never written
                     continue
                 self.one(rootfd, mode, blob, path)
         finally:
