@@ -2,12 +2,13 @@
 # dreamteam - scripts/lib/check-fail-follow.sh: follow THIS host's user journal and print each new CHECK fail once.
 # Only this host's user journal is followed; other hosts' fails are out of scope here.
 # Source: `journalctl --user -f -n 200 -o short-iso-precise`. There is NO cursor file: every restart re-reads the last
-# 200 lines, and the deduper ignores any line whose timestamp is not newer than the recorded one for its name, so a
-# replay can neither overwrite a newer state nor re-announce a recorded fail (a fail never recorded, e.g. after a
-# crash, prints once: correct).
-# One follower per state dir: an flock on fd 9 held by THIS shell only; every child is started with 9>&- so a
-# surviving journalctl never holds the lock (kill -9 of this shell frees it at once). Stdout lines are
-# "[check-fail] <CHECK line>", written by the deduper (no stage after it).
+# 200 lines, and the deduper ignores any line older than the recorded one for its name (see its header for the rules and
+# the KNOWN GAPS: a clock stepped backwards, no durable pending position, the 2000-name cap).
+# One follower per state dir: an flock on fd 9 held by THIS shell only; every child (the source, the deduper, the
+# backoff sleep) is started with 9>&- so a survivor never holds the lock (kill -9 of this shell frees it at once).
+# Both halves are supervised: the source runs as a coprocess and when the deduper exits, for any reason, the source is
+# ended, so the backoff and restart always run (journalctl alone would only notice a broken pipe on its next write).
+# Stdout lines are "[check-fail] <CHECK line>", written by the deduper (no stage after it).
 # Test seams, honoured ONLY with CHECK_FAIL_TEST_MODE=1 (sen-watch.sh unsets them otherwise): SEN_WATCH_CHECK_SRC (a
 # command printing short-iso-precise lines), CHECK_FAIL_BACKOFF (seconds between restarts, default 5), CHECK_FAIL_ONCE=1
 # (one pass), CHECK_FAIL_PRINT_CMD=1 (print the source command and exit). SEN_WATCH_STATE (the state dir) is not a hazard.
@@ -27,9 +28,15 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
 while true; do
-  # background + wait, so a TERM to this shell is handled at once, not after the pipeline ends
-  { bash -c "$SRC" 2>/dev/null | python3 -I "$here/check-fail-dedupe.py" "$STATE/check-fail-state.json"; } 9>&- &
+  # the source writes into a fifo the deduper reads, so this shell holds both pids (a pipeline would hide them)
+  fifo="$STATE/check-fail.fifo.$$"; rm -f "$fifo"; mkfifo -m 600 "$fifo" || { sleep "$BACKOFF" 9>&-; continue; }
+  bash -c "$SRC" > "$fifo" 2>/dev/null 9>&- &
+  spid=$!
+  # background + wait, so a TERM to this shell is handled at once, not after the deduper ends
+  python3 -I "$here/check-fail-dedupe.py" "$STATE/check-fail-state.json" < "$fifo" 9>&- &
   wait $!
+  kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -f "$fifo"
   [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ "${CHECK_FAIL_ONCE:-0}" = 1 ] && exit 0
-  sleep "$BACKOFF"
+  sleep "$BACKOFF" 9>&- &
+  wait $!
 done

@@ -38,12 +38,12 @@ PY
   reap "$w"
 }
 # the print rules
-mutant always-print          $DD "(rec is None or rec[1] != cur)" "True"
+mutant always-print          $DD "announce = status == 'fail' and (rec is None or rec[1] != dig) and _announced.get(name) != dig" "announce = status == 'fail'"
 mutant never-print           $DD "announce = status == 'fail' and (" "announce = False and ("
-mutant dedupe-ignores-detail $DD "rec[1] != cur" "rec[1][:4] != cur[:4]"
-mutant ok-does-not-reset     $DD "        state[name] = [t, cur]
+mutant dedupe-ignores-detail $DD "(rec is None or rec[1] != dig)" "(rec is None or rec[1] == '')"
+mutant ok-does-not-reset     $DD "        state[name] = [t, dig, cur]
         if announce:" "        if status == 'fail':
-            state[name] = [t, cur]
+            state[name] = [t, dig, cur]
         if announce:"
 mutant state-not-persisted   $DD "        save(path, state)
     finally" "        pass
@@ -59,14 +59,14 @@ mutant name-suffix-dropped   $DD "    return t, parts[0], parts[1], parts[2]" " 
 mutant control-chars-printed $DD "        if CTRL.search(line):
             continue" "        pass"
 # r2 #1/#2: timestamps order a replay
-mutant replay-overwrites     $DD "if rec is not None and t <= rec[0]:" "if False:"
-mutant replay-equal-ts       $DD "if rec is not None and t <= rec[0]:" "if rec is not None and t < rec[0]:"
+mutant replay-overwrites     $DD "if rec is not None and (t < rec[0] or (t == rec[0] and dig == rec[1])):" "if False:"
+mutant replay-older-allowed  $DD "(t < rec[0] or " "(t < rec[0] - 600000000 or "
 mutant bad-timestamp-printed $DD "    if t is None:
         return None
     msg" "    t = t or 0
     msg"
 # r2 #3: the lock
-mutant lock-fd-inherited     $FF '"$STATE/check-fail-state.json"; } 9>&- &' '"$STATE/check-fail-state.json"; } &'
+mutant lock-fd-inherited     $FF '> "$fifo" 2>/dev/null 9>&- &' '> "$fifo" 2>/dev/null &'
 mutant no-follower-lock      $FF "flock -n 9 ||" "true ||"
 mutant no-dedupe-lock        $DD "    fcntl.flock(lockf, fcntl.LOCK_EX)
     try:" "    try:"
@@ -74,18 +74,26 @@ mutant term-leaves-group     $FF 'kill -TERM -- "-$$" 2>/dev/null' ':'
 mutant sigterm-no-cleanup    $SW "trap cf_cleanup EXIT" ":"
 mutant sigterm-wrong-status  $SW "trap 'exit 143' TERM" "trap 'exit 0' TERM"
 # r2 #4: delivery before commit
-mutant save-before-print     $DD "        state[name] = [t, cur]
-        if announce:" "        state[name] = [t, cur]
+mutant save-before-print     $DD "        state[name] = [t, dig, cur]
+        if announce:" "        state[name] = [t, dig, cur]
         save(path, state)
         if announce:"
 mutant write-failure-saves   $DD "                os._exit(1)" "                pass"
 # r2 #5, #6: the cap and the size
 mutant cap-drops-new-name    $DD "            evict_for(state)" "            return"
-mutant no-truncate           $DD "cur = ('%s %s' % (status, rest))[:MAXCUR]" "cur = ('%s %s' % (status, rest))"
+mutant no-truncate           $DD "cur = full[:MAXCUR]" "cur = full"
 # r2 #7: seams behind the test mode
 mutant fault-seam-ungated    $DD "os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and " ""
 mutant src-seam-ungated      $FF 'if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ]; then
   SRC=' 'if true; then
   SRC='
 mutant sen-watch-keeps-seams $SW '|| unset SEN_WATCH_CHECK_SRC' '|| true SEN_WATCH_CHECK_SRC'
+# r3
+mutant identity-on-display   $DD "dig = hashlib.sha256(full.encode('utf-8', 'replace')).hexdigest()[:32]" "dig = full[:MAXCUR][:32].ljust(32)"
+mutant equal-ts-ignored      $DD "(t < rec[0] or (t == rec[0] and dig == rec[1]))" "(t <= rec[0])"
+mutant future-believed       $DD "if t > (time.time() + FUTURE) * 1_000_000:" "if False:"
+mutant unwritable-reannounces $DD " and _announced.get(name) != dig" ""
+mutant unwritable-lock-crashes $DD "        lockf = open(os.devnull, 'a')" "        raise"
+mutant source-not-ended      $FF 'kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -f "$fifo"' 'rm -f "$fifo"'
+mutant backoff-holds-lock    $FF 'sleep "$BACKOFF" 9>&- &' 'sleep "$BACKOFF" &'
 echo "bad=$bad"; exit "$bad"

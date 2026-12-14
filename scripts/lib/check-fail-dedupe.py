@@ -5,37 +5,54 @@
 
 Input is `journalctl --user -o short-iso-precise` text:
   2026-12-14T08:47:21.138805-08:00 serialhub bash[187810]: CHECK lane-liveness-serialhub ok · 2 of 2 ... · ...
-A line counts only with a parseable leading ISO timestamp (no timestamp: ignored, nothing printed) and the message
+A line counts only with a parseable leading ISO timestamp (no timestamp, or one more than a day ahead of this host's
+clock: ignored, nothing printed, one stderr line for the future kind) and the message
 `CHECK <name> <ok|warn|fail> · <rest>` (the shape scripts/lib/check-line.sh publishes; name = [a-z0-9][a-z0-9-]{0,63},
 a host suffix is part of it). Anything else (other text, unknown status, empty line, a line over 4096 bytes, a control
 character) is ignored.
-State file: JSON {name: [timestamp_in_microseconds, "<status> · <rest>" (cut to 300 chars)]}: the LAST state per name
-with the time of its journal line. A line whose timestamp is OLDER than or EQUAL to the recorded one for its name is
-ignored, so a replay of the journal (a follower restart re-reads the last lines) can never overwrite a newer state.
+State file: JSON {name: [timestamp_in_microseconds, digest, "<status> · <rest>" cut to 300 chars]}: the LAST state per
+name. The digest is the first 32 hex chars of SHA-256 over the FULL status+detail, and is the identity (two fails that
+differ only after char 300 differ); the cut text is for display and eviction only. A line whose timestamp is OLDER than
+the recorded one, or EQUAL with the same digest, is ignored: a replay of the journal (a follower restart re-reads the
+last 200 lines) can never overwrite a newer state. An equal timestamp with a different digest is applied.
 Otherwise: fail -> printed unless the record is the identical fail; ok/warn -> record updated, nothing printed.
 Delivery before commit: the line (with its "[check-fail] " prefix, flushed) is written BEFORE the state is saved; if
-the write fails (closed pipe) the process exits 1 without saving, so a fail the lead did not receive is replayed. A hard
-kill between print and save can at worst re-announce that one fail. All of load, decide, print, save run under an flock
-on STATE_FILE.lock. At most MAXNAMES names are kept: a new name evicts the oldest non-fail record (else the oldest
-record), a new fail is never refused. Unreadable / corrupt / wrong-shape state is treated as empty, one stderr line.
+the write fails (closed pipe) the process exits 1 without saving. A hard kill between print and save can at worst
+re-announce that one fail. When the state cannot be WRITTEN, a fail is still printed once per process lifetime per
+name+digest (an in-memory set), with one stderr line per failure kind, so an unwritable state dir does not re-announce
+every check. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
+new name evicts the oldest non-fail record (else the oldest record), a new fail is never refused. Unreadable / corrupt /
+wrong-shape (including the older two-element shape) state is treated as empty, one stderr line.
+
+KNOWN GAPS (documented, not fixed; this is a watch, not a ledger):
+ (a) A clock stepped BACKWARDS makes later journal lines look older than the record: they are ignored until the clock
+     passes the record's time.
+ (b) There is no durable pending-delivery position. If this process dies after reading a fail but before the print+save,
+     and more than 200 further journal entries arrive before the follower restarts, the restart cannot replay it. A
+     fail that is still failing is announced at its next CHECK line (its record is absent or older, so it prints); a
+     fail that cleared in the meantime is never announced.
+ (c) At the 2000-name cap an eviction can forget an announced fail; a restart inside the replay window can then
+     re-announce it, and a round-robin of more than 2000 simultaneously failing names would re-announce every pass (far
+     above this fleet's size).
 Test seam (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 exits between print and save.
 """
-import datetime, fcntl, json, os, re, sys
+import datetime, fcntl, hashlib, json, os, re, sys, time
 
 MAXLINE = 4096
 MAXNAMES = 2000
-MAXCUR = 300          # stored detail; 2000 * (64 + 300 + overhead) is under 1 MB, far below the 4 MiB read bound
+MAXCUR = 300          # displayed/stored detail; 2000 * (64 + 300 + 32 + overhead) is under 1 MB, far below the 4 MiB read bound
 READMAX = 4 * 1024 * 1024
+FUTURE = 86400        # a line more than a day ahead of the host clock is not believed
 NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 CTRL = re.compile(r'[\x00-\x1f\x7f]')
 JLINE = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:[+-]\d\d:\d\d|Z)) \S{1,64} \S{1,128}: (CHECK .*)$')
-_warned = False
+_warned = set()
+_announced = {}       # name -> digest of the fail this process has printed (covers an unwritable state)
 
 
 def warn_once(msg):
-    global _warned
-    if not _warned:
-        _warned = True
+    if msg not in _warned:
+        _warned.add(msg)
         print(msg, file=sys.stderr)
 
 
@@ -53,8 +70,9 @@ def load(path):
             raise ValueError('too big')
         d = json.loads(raw.decode('utf-8'))
         if not isinstance(d, dict) or not all(
-                isinstance(k, str) and isinstance(v, list) and len(v) == 2 and isinstance(v[0], int)
-                and not isinstance(v[0], bool) and isinstance(v[1], str) for k, v in d.items()):
+                isinstance(k, str) and isinstance(v, list) and len(v) == 3 and isinstance(v[0], int)
+                and not isinstance(v[0], bool) and isinstance(v[1], str) and isinstance(v[2], str)
+                for k, v in d.items()):
             raise ValueError('shape')
         return d
     except Exception:
@@ -68,12 +86,14 @@ def save(path, state):
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(state, f)
         os.replace(tmp, path)
+        return True
     except OSError as e:
-        print('check-fail-dedupe: cannot write state (%s)' % e.__class__.__name__, file=sys.stderr)
+        warn_once('check-fail-dedupe: cannot write state (%s); fails are announced once per process' % e.__class__.__name__)
         try:
             os.unlink(tmp)
         except OSError:
             pass
+        return False
 
 
 def micros(ts):
@@ -94,6 +114,9 @@ def parse(line):
     t = micros(m.group(1))
     if t is None:
         return None
+    if t > (time.time() + FUTURE) * 1_000_000:
+        warn_once('check-fail-dedupe: a journal line dated more than a day ahead of this clock was ignored')
+        return None
     msg = m.group(2)
     parts = msg[6:].split(' ', 2)
     if len(parts) < 3 or not NAME.match(parts[0]) or parts[1] not in ('ok', 'warn', 'fail'):
@@ -105,7 +128,7 @@ def parse(line):
 
 def evict_for(state):
     """make room for one new name: the oldest non-fail record, else the oldest record"""
-    pool = [k for k, v in state.items() if not v[1].startswith('fail ')] or list(state)
+    pool = [k for k, v in state.items() if not v[2].startswith('fail ')] or list(state)
     del state[min(pool, key=lambda k: state[k][0])]
 
 
@@ -114,17 +137,21 @@ def handle(path, lockf, line):
     if p is None:
         return
     t, name, status, rest = p
-    cur = ('%s %s' % (status, rest))[:MAXCUR]
+    full = '%s %s' % (status, rest)
+    dig = hashlib.sha256(full.encode('utf-8', 'replace')).hexdigest()[:32]
+    cur = full[:MAXCUR]
     fcntl.flock(lockf, fcntl.LOCK_EX)
     try:
         state = load(path)
         rec = state.get(name)
-        if rec is not None and t <= rec[0]:
+        if rec is not None and (t < rec[0] or (t == rec[0] and dig == rec[1])):
             return                                  # a replay or a duplicate: never overwrites a newer state
-        announce = status == 'fail' and (rec is None or rec[1] != cur)
+        announce = status == 'fail' and (rec is None or rec[1] != dig) and _announced.get(name) != dig
+        if status != 'fail':
+            _announced.pop(name, None)
         if rec is None and len(state) >= MAXNAMES:
             evict_for(state)
-        state[name] = [t, cur]
+        state[name] = [t, dig, cur]
         if announce:
             try:
                 sys.stdout.write('[check-fail] ' + ('CHECK %s %s %s' % (name, status, rest))[:200] + '\n')
@@ -132,6 +159,7 @@ def handle(path, lockf, line):
             except (OSError, ValueError, AttributeError):   # EPIPE, a closed file, or no stdout at all (fd 1 closed)
                 print('check-fail-dedupe: cannot write stdout; not saved', file=sys.stderr)
                 os._exit(1)
+            _announced[name] = dig
             if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT') == '1':
                 os._exit(9)
         save(path, state)
@@ -144,7 +172,11 @@ def main(argv):
         print('usage: check-fail-dedupe.py STATE_FILE', file=sys.stderr)
         return 2
     path = argv[1]
-    lockf = open(path + '.lock', 'a')
+    try:
+        lockf = open(path + '.lock', 'a')
+    except OSError as e:
+        warn_once('check-fail-dedupe: cannot write state (%s); fails are announced once per process' % e.__class__.__name__)
+        lockf = open(os.devnull, 'a')
     inp = sys.stdin.buffer
     while True:
         raw = inp.readline(MAXLINE + 1)

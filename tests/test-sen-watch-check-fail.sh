@@ -39,7 +39,22 @@ reset; eq "(replay) the whole stream twice prints once" "$( { printf '%s\n' "$ST
 reset; printf '%s\n' "$STREAM" | feed > /dev/null
 eq "(replay) a restart replaying ok then fail prints nothing" "$(printf '%s\n' "$STREAM" | feed)" ""
 reset; eq "(replay) an older ok never overwrites a newer fail" "$( { L 5 $N fail down; L 3 $N ok fine; L 6 $N fail down; } | feed)" "$(P $N fail down)"
-reset; eq "(replay) a same-timestamp line is ignored" "$( { L 5 $N fail down; L 5 $N ok fine; L 6 $N fail down; } | feed)" "$(P $N fail down)"
+reset; eq "(replay) an identical same-timestamp line is ignored" "$( { L 5 $N fail down; L 5 $N fail down; L 6 $N fail down; } | feed)" "$(P $N fail down)"
+reset; eq "(r3 #1) an equal timestamp with a different state is applied (ok then fail)" "$( { L 5 $N fail down; L 5 $N ok fine; L 6 $N fail down; } | feed)" "$(P $N fail down)"$'\n'"$(P $N fail down)"
+reset; eq "(r3 #1) a line dated years ahead is ignored and does not freeze the name" "$( { printf '2099-01-01T00:00:00.000000+00:00 h b[1]: CHECK %s fail · future · n\n' $N; L 1 $N fail down; } | feed)" "$(P $N fail down)"
+grep -q 'more than a day ahead' "$TMP/err" && pass "(r3 #1) the future line leaves one stderr line" || fail "(r3 #1) no stderr line for a future timestamp"
+# r3 #5: identity is a digest of the FULL detail, not the 300-char display
+X="$(head -c 350 /dev/zero | tr '\0' 'x')"
+reset; eq "(r3 #5) fails differing only after char 350 both print" "$( { L 1 $N fail "${X}A"; L 2 $N fail "${X}B"; L 3 $N fail "${X}B"; } | feed | wc -l)" "2"
+python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));v=d[sys.argv[2]];print(len(v[1]),len(v[2])<=300)' "$S" "$N" > "$TMP/o5"
+eq "(r3 #5) the state holds a digest and a display text of at most 300 chars" "$(cat "$TMP/o5")" "32 True"
+# r3 #7: an unwritable state dir announces once per process, with one stderr line, not on every check
+mkdir "$TMP/ro"; chmod 500 "$TMP/ro"
+o7=$( { L 1 $N fail down; L 2 $N fail down; L 3 $N fail down; } | python3 -I "$D" "$TMP/ro/state.json" 2>"$TMP/err7")
+eq "(r3 #7) an unwritable state dir: the fail is printed once per process" "$o7" "$(P $N fail down)"
+eq "(r3 #7) and says so once on stderr" "$(grep -c 'cannot write state\|cannot' "$TMP/err7")" "1"
+eq "(r3 #7) an ok then a fail prints again in the same process" "$( { L 1 $N fail down; L 2 $N ok fine; L 3 $N fail down; } | python3 -I "$D" "$TMP/ro/state.json" 2>/dev/null | wc -l)" "2"
+chmod 700 "$TMP/ro"
 reset; eq "(replay) a newer different fail still prints after a replay" "$( { printf '%s\n' "$STREAM"; L 3 $N fail worse; } | feed)" "$(P $N fail down)"$'\n'"$(P $N fail worse)"
 reset; eq "(ts) a line with no timestamp is ignored" "$(printf 'CHECK %s fail · down · n\nserialhub bash[1]: CHECK %s fail · down · n\n' $N $N | feed)" ""
 reset; eq "(ts) a bad timestamp is ignored" "$(printf '2026-13-99T99:99:99.000000-08:00 h bash[1]: CHECK %s fail · down · n\n' $N | feed)" ""
@@ -143,6 +158,25 @@ lsp=$(cat "$TMP/lsrc"); kill -0 "$lsp" 2>/dev/null && pass "(3) the source outli
 e3=$(SEN_WATCH_STATE="$TMP/st6" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc3=$?
 [ "$rc3" = 0 ] && [ -z "$e3" ] && pass "(3) after kill -9 of the shell a new follower starts at once" || fail "(3) new follower: rc $rc3 $e3"
 kill -KILL "$lsp" 2>/dev/null
+# r3 #3: when the deduper exits (here: its stdout reader is gone) the source is ended and the backoff and restart run
+rm -f "$TMP/cnt3"; : > "$TMP/cnt3"; mkdir "$TMP/st9"
+FL="$(L 1 $N fail down)"
+{ CHECK_FAIL_BACKOFF=1 SEN_WATCH_STATE="$TMP/st9" SEN_WATCH_CHECK_SRC="echo \$\$ >> $TMP/pids3; echo run >> $TMP/cnt3; sleep 1; echo '$FL'; exec sleep 300" setsid bash "$F" 2>/dev/null; } | true &
+f3=$!
+for _ in $(seq 1 70); do [ "$(wc -l < "$TMP/cnt3")" -ge 2 ] && break; sleep 0.1; done
+[ "$(wc -l < "$TMP/cnt3")" -ge 2 ] && pass "(r3 #3) the source restarted after the deduper exited ($(wc -l < "$TMP/cnt3") runs)" || fail "(r3 #3) the follower hung on a source that idles after a failed print"
+p1=$(head -1 "$TMP/pids3" 2>/dev/null || echo 0)
+kill -0 "$p1" 2>/dev/null && fail "(r3 #3) the first source is still alive after the restart" || pass "(r3 #3) the first source was ended"
+for g in $(ps -eo pgid=,args= | awk -v p="$TMP/st9" 'index($0, "check-fail-follow") && !/awk/ {print $1}' | sort -u); do kill -TERM -- "-$g" 2>/dev/null; done
+kill "$f3" 2>/dev/null; wait "$f3" 2>/dev/null
+# r3 #6: kill -9 of the shell during the backoff: the sleeping child does not hold the lock
+mkdir "$TMP/st10"
+CHECK_FAIL_BACKOFF=30 SEN_WATCH_STATE="$TMP/st10" SEN_WATCH_CHECK_SRC="true" bash "$F" > /dev/null 2>&1 &
+f4=$!; sleep 1.2
+kill -9 "$f4"; wait "$f4" 2>/dev/null
+e4=$(SEN_WATCH_STATE="$TMP/st10" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc4=$?
+[ "$rc4" = 0 ] && [ -z "$e4" ] && pass "(r3 #6) a replacement follower acquires the lock at once after kill -9 during the backoff" || fail "(r3 #6) replacement: rc $rc4 $e4"
+for g in $(ps -eo pgid=,args= | awk 'index($0, "sleep 30") && !/awk/ {print $1}' | sort -u); do :; done
 # (2) SIGTERM to a parent running the sen-watch.sh block: no follower of its group remains
 sed -n '/^# CF-BEGIN/,/^# CF-END/p' "$W" > "$TMP/cfblock.sh"
 { echo '#!/usr/bin/env bash'; cat "$TMP/cfblock.sh"; echo 'wait'; } > "$TMP/parent.sh"
@@ -170,6 +204,6 @@ grep -q 'kill -- "-\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-w
 grep -q 'unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT' "$W" && pass "(7) sen-watch.sh unsets the follower's seams unless in test mode" || fail "(7) sen-watch.sh does not unset the seams"
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
 grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"
-grep -q 'sed' "$F" && fail "(4) a sed stage follows the deduper" || pass "(4) no stage after the deduper"
+grep -qE '\bsed\b' "$F" && fail "(4) a sed stage follows the deduper" || pass "(4) no stage after the deduper"
 bash -n "$W" && bash -n "$F" && pass "bash -n" || fail "bash -n"
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
