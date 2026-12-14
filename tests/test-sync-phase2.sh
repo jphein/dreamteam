@@ -157,6 +157,13 @@ out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*" local edits lef
 # a tracked symlink already in place with exactly the recorded target is current (read only: nothing is written)
 ln -s a.sh "$C/hooks/link.sh"; ino=$(stat -c %i "$C/hooks/link.sh"); asum=$(sha256sum < "$C/hooks/a.sh")
 out=$(bash "$CP"); case "$out" in *"not handled"*) bad "symlink in place: '$out'" ;; "CHECK config-pull "*", 0 files updated"*) ok "a tracked symlink in place as recorded: counted current, no entry left unhandled" ;; *) bad "symlink in place: '$out'" ;; esac
+# exact counts from the core: with the link in place it is one more 'total' and one fewer 'skipped' than without it
+lhead=$(git --git-dir="$stdir/repo.git" rev-parse refs/remotes/origin/main)
+res() { python3 -I "$ROOT/scripts/lib/config_deploy.py" "$stdir/repo.git" "$lhead" "$C" "$TMP/bk-count-$1" "projects/"; }
+with=$(res with); mv "$C/hooks/link.sh" "$TMP/link.aside"; without=$(res without); mv "$TMP/link.aside" "$C/hooks/link.sh"
+tw=$(sed -n 's/.*total=\([0-9]*\).*/\1/p' <<< "$with"); sw=$(sed -n 's/.*skipped=\([0-9]*\).*/\1/p' <<< "$with")
+to=$(sed -n 's/.*total=\([0-9]*\).*/\1/p' <<< "$without"); so=$(sed -n 's/.*skipped=\([0-9]*\).*/\1/p' <<< "$without")
+[ -n "$tw" ] && [ -n "$to" ] && [ "$tw" -eq $((to + 1)) ] && [ "$sw" -eq $((so - 1)) ] && [ "$sw" -eq 0 ] && ok "the link in place adds exactly one to total and removes it from skipped ($with)" || bad "counts: with='$with' without='$without'"
 [ "$(readlink "$C/hooks/link.sh")" = a.sh ] && [ "$(stat -c %i "$C/hooks/link.sh")" = "$ino" ] && [ "$(sha256sum < "$C/hooks/a.sh")" = "$asum" ] && ok "and neither the link nor its target was rewritten" || bad "symlink in place was rewritten"
 # a different target, or a regular file at that path: still not handled, and left exactly as it is
 rm "$C/hooks/link.sh"; ln -s b.sh "$C/hooks/link.sh"
