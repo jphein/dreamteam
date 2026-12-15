@@ -624,6 +624,26 @@ fixture; run_op on; run_op apply; fence 901 -500 stat "$(stl 901 5000901)" "$(st
 ok "off: a start time that changes AFTER the write back: the old score landed (200 read), the record dropped, counted as ended at the write" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "200" ] && [ ! -e "$LG/901" ] && grep -q "(1 of them ended at the write" "$T/out"'
 fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::$IN" "0::/system.slice/adopted.service"; run_op off; rc=$?; fenceend
 ok "off: the cgroup is read again AFTER the write back, like apply: a process found outside as its old score landed is counted (1 left the unit), its record dropped, nothing retired" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "200" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && grep -q "; 1 left the unit as the write landed)" "$T/out"'
+# an unparsable stat line at ANY start-time read is a Stop (exit 1, one line, NO traceback), never an uncaught ValueError / IndexError.
+# Per site, the ledger is left as it is (nothing is cleaned up on a Stop): apply before the write: record kept, nothing written; apply
+# after the write: record kept, the score landed (off can undo it); off before the write-back: record kept, nothing written; off after
+# it: record kept, the old score landed. Answers: "" (empty read), a line with no ")", a line with too few fields. The after-the-write
+# answer is a lone space where "" would be skipped by the fence (a3 "" means no look), which is just as unparsable.
+BADMSG="process 901: its stat line could not be parsed, stopping"
+stopok() {   # stopok <label> <wrote-expected> ; reads rc, $T/err, $LG/901
+  ok "$1" '[ "$rc" -eq 1 ] && ! grep -q Traceback "$T/err" && grep -q "$BADMSG" "$T/err" && [ -e "$LG/901" ] && [ "$(cat "$T/wrote" 2>/dev/null)" = "'"$2"'" ]'; }
+for bad in "" "901 no paren here 1 2 3" "901 (fixture) S 1 2 3"; do
+  case "$bad" in "") nm="empty";; "901 no"*) nm="no paren";; *) nm="too few fields";; esac
+  fixture; run_op on; fence 901 200 stat "$(stl 901 5000901)" "$bad" ""; run_op apply; rc=$?; fenceend
+  stopok "apply: a $nm stat line at the look BEFORE the write: exit 1, a Stop message, no traceback, nothing written, the record kept" ""
+  after=${bad:-" "}
+  fixture; run_op on; fence 901 200 stat "$(stl 901 5000901)" "$(stl 901 5000901)" "$after"; run_op apply; rc=$?; fenceend
+  stopok "apply: a $nm stat line at the look AFTER the write: exit 1, a Stop message, no traceback, the score landed, the record kept" "-500"
+  fixture; run_op on; run_op apply; fence 901 -500 stat "$(stl 901 5000901)" "$bad" ""; run_op off; rc=$?; fenceend
+  stopok "off: a $nm stat line at the look BEFORE the write-back: exit 1, a Stop message, no traceback, nothing written, the record kept" ""
+  fixture; run_op on; run_op apply; fence 901 -500 stat "$(stl 901 5000901)" "$(stl 901 5000901)" "$after"; run_op off; rc=$?; fenceend
+  stopok "off: a $nm stat line at the look AFTER the write-back: exit 1, a Stop message, no traceback, the old score landed, the record kept" "200"
+done
 ok "the start time is read immediately before the write in BOTH branches, and after it in both" 'grep -q "if not inside(place(fd)) or starttime(fd) != start:" "$SH" && grep -q "if starttime(fd) != start:       # 2. the start time, read again immediately before the write" "$SH" && [ "$(grep -c "starttime(fd) != start:   # 4\.\|starttime(fd) != start:           # 4\." "$SH")" -eq 2 ]'
 ok "the header no longer documents a constructed unit path" '! grep -q "app.slice/lead-<name>.scope" "$SH" && ! grep -q "app.slice/%s" "$SH"'
 # 2. the lookups come BEFORE any change: a failing one is exit 1 with nothing written, in apply and in off

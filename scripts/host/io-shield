@@ -385,9 +385,18 @@ def place(fd):
     return rd(fd, "cgroup").strip().split("\n")[-1].split("::", 1)[-1]
 
 
-def starttime(fd):
+def starttime(fd, pid="?"):
+    """Field 22 of /proc/<pid>/stat. A line that cannot be parsed (empty, no ")", too few fields) is a Stop at EVERY
+    call, never a traceback: the same message hold() gave. Ledger state when it fires, by site (nothing is cleaned up
+    here, the ordering of the apply/off boundary is untouched): apply, before the write: the record exists and nothing
+    was written, so the next run finds it and sorts it out; apply, after the write: the score landed and the record
+    is kept, so `off` can undo it; off, before the write-back: nothing written, record kept; off, after the
+    write-back: the old score landed and the record is still there, the next `off` finds the process and drops it."""
     stat = rd(fd, "stat")
-    return stat[stat.rindex(")") + 2:].split()[19]
+    try:
+        return stat[stat.rindex(")") + 2:].split()[19]
+    except (ValueError, IndexError):
+        raise Stop("process %s: its stat line could not be parsed, stopping" % pid)
 
 
 def hold(pid, uid):
@@ -403,13 +412,13 @@ def hold(pid, uid):
         if os.fstat(fd).st_uid != int(uid):
             os.close(fd)
             return None
-        return fd, starttime(fd), place(fd), rd(fd, "oom_score_adj").split("\n", 1)[0].strip()      # the value is the first line
+        return fd, starttime(fd, pid), place(fd), rd(fd, "oom_score_adj").split("\n", 1)[0].strip()      # the value is the first line
     except OSError as e:
         os.close(fd)
         if e.errno in GONE:
             return None
         raise Stop("cannot read process %s (%s): it is not known to be gone, stopping" % (pid, e.strerror))
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, Stop):
         os.close(fd)
         raise Stop("process %s: its stat line could not be parsed, stopping" % pid)
 
@@ -514,11 +523,11 @@ def score_records(recs, reset, wants, only=None):
                         retire(pid, r); retired += 1
                     else:
                         writing = True                   # from here on a process that is gone has ENDED holding our score: nothing is held
-                        if starttime(fd) != start:       # 2. the start time, read again immediately before the write
+                        if starttime(fd, pid) != start:       # 2. the start time, read again immediately before the write
                             rm_record(os.path.join(LEDGER, pid)); undone += 1; ended += 1     # another process: nobody holds our score
                         else:
                             wr(sf, r["prev"])            # 3. through the descriptor of 1
-                            if starttime(fd) != start:   # 4. the start time after the write
+                            if starttime(fd, pid) != start:   # 4. the start time after the write
                                 ended += 1
                             elif not still_in(place(fd), want):  # 4. the cgroup after the write: it left as its old score landed
                                 moved += 1
@@ -575,7 +584,7 @@ def score_unit(uid, unit, score, recs, want):
                     rm_record(path)                      # nothing can be written: no record of a score may remain
                     raise
                 try:
-                    if not inside(place(fd)) or starttime(fd) != start:    # 2. cgroup and start time, read again immediately before the write
+                    if not inside(place(fd)) or starttime(fd, pid) != start:    # 2. cgroup and start time, read again immediately before the write
                         rm_record(path)
                         continue
                     wr(sf, score)                        # 3. through the descriptor of 1
@@ -587,7 +596,7 @@ def score_unit(uid, unit, score, recs, want):
                 finally:
                     os.close(sf)
                 try:
-                    if starttime(fd) != start:           # 4. the start time after the write: not the process of the record, nothing counts
+                    if starttime(fd, pid) != start:           # 4. the start time after the write: not the process of the record, nothing counts
                         rm_record(path)
                         continue
                     after = place(fd)                    # 4. the cgroup after the write
