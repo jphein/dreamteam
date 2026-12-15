@@ -95,7 +95,7 @@ EOF
 
 run() {  # run [args…]: the instrument, hermetic, against the fixtures
   rm -f "$TMP/checks/"*
-  env OPEN_WORK_DIR="$TMP/state" DREAMTEAM_CHECKS_DIR="$TMP/checks" DREAMTEAM_NOW="${RUN_NOW:-$NOW}" \
+  env OPEN_WORK_DIR="${TEST_STATE:-$TMP/state}" DREAMTEAM_CHECKS_DIR="$TMP/checks" DREAMTEAM_NOW="${RUN_NOW:-$NOW}" \
     OPEN_WORK_TOOLING_FRICTION="$TMP/def/TF.md" OPEN_WORK_PLAN_FRICTION="$TMP/def/PF.md" \
     OPEN_WORK_DEFERRALS_DIR="$TMP/def/roll" OPEN_WORK_DEFERRALS_TRIAGE="$TMP/def/triage.md" \
     OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="$TMP/proj" OPEN_WORK_NO_IONICE=1 \
@@ -196,6 +196,34 @@ check "--json prints the document, then the line" 'python3 -I -c "
 import json,sys
 t=open(sys.argv[1]).read(); d,end=json.JSONDecoder().raw_decode(t)
 sys.exit(0 if d[\"schema\"]==1 and t[end:].strip().startswith(\"CHECK open-work\") else 1)" "$TMP/out"'
+
+# 7 xreview round 1 (a blind or partial read must never read as ok or zero)
+reset_fixtures; echo '[]' > "$S/flow-open.json"; echo '{"error":"unauthorized"}' > "$S/flow-all.json"; run
+check "flow: a control read that is an error object is no evidence: error" '[ "$(src flow "s[\"status\"]")" = error ]'
+reset_fixtures; echo '[]' > "$S/flow-open.json"; echo '[null]' > "$S/flow-all.json"; run
+check "flow: a control read of [null] is no evidence: error" '[ "$(src flow "s[\"status\"]")" = error ]'
+reset_fixtures; echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-org-pr-ctl.json"; run
+check "gh: an empty open list needs the control read of EVERY scope (org blind): error" '[ "$(src gh_issues "s[\"status\"]")" = ok ] && [ "$(src gh_prs "s[\"status\"]")" = ok ]'
+reset_fixtures; echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-org-issue-ctl.json"; run
+check "gh: org scope cannot see anything (empty control): the issues source is an error" '[ "$(src gh_issues "s[\"status\"]")" = error ]'
+reset_fixtures; printf '%s\n' '| 2026-12-11 | hookC | it half worked | Fix pending the review |' '| 2026-12-12 | hookD | blocked | Shipped partially; the rest is still open |' >> "$TMP/def/TF.md"; run
+check "closed rule: 'Fix pending' and 'Shipped partially; still open' are NOT closed" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+reset_fixtures; printf '%s\n' '| 12-12 | prose | /now | later | shipped partially; remaining work open |' >> "$TMP/def/PF.md"; run
+check "plan friction: 'shipped partially; remaining work open' is not closed" '[ "$(src plan_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '# no table here\n' > "$TMP/def/TF.md"; run
+check "ledger without its table header: error, not zero" '[ "$(src tooling_friction "s[\"status\"]")" = error ]'
+reset_fixtures; printf '%s\n' '|2026-12-13|hookE|bare pipes, no spaces|open|' >> "$TMP/def/TF.md"; run
+check "a table line written without spaces around the pipes still counts" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-13 | short row |' >> "$TMP/def/TF.md"; run
+check "a short table line is counted as skipped: the line says lower bound and is not ok" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ] && echo "$LINE" | grep -q "lower bound"'
+reset_fixtures; mkdir "$TMP/proj/bad$(printf '\t')dir"; git init -q "$TMP/proj/bad$(printf '\t')dir"; run
+check "branches: a repository git could not read is an error (a partial read is no count)" '[ "$(src branches "s[\"status\"]")" = error ]'
+reset_fixtures; mkdir -p "$TMP/proj/scratch/locked"; echo h > "$TMP/proj/scratch/locked/HANDOFF-x.md"; chmod 000 "$TMP/proj/scratch/locked"; run; chmod 755 "$TMP/proj/scratch/locked"
+check "handoffs: an unreadable directory is noted, the count is a lower bound, the line is warn not ok" '[ "$(src handoffs "s[\"status\"]")" = ok ] && echo "$LINE" | grep -q "^CHECK [a-z0-9-]* warn · .*lower bound"'
+reset_fixtures; mkdir -p "$TMP/wide"; chmod 777 "$TMP/wide"; TEST_STATE="$TMP/wide" run; unset TEST_STATE
+check "a world-writable state dir is refused (fail line)" 'echo "$LINE" | grep -q "^CHECK [a-z0-9-]* fail · "'
+reset_fixtures; rm -rf "$TMP/state"; mkdir -p "$TMP/state"; ln -s "$TMP/elsewhere" "$TMP/state/snapshots.jsonl"; run
+check "a symlinked ledger is refused and nothing is written through it" 'echo "$LINE" | grep -q "^CHECK [a-z0-9-]* fail · " && [ ! -e "$TMP/elsewhere" ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

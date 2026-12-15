@@ -43,7 +43,7 @@ class SourceError(Exception):
     pass
 
 
-NOTES = {}   # per source: something the reader could not do that does not make the count wrong (said in the JSON)
+NOTES = {}   # per source: something the reader could not see. The count is then a LOWER BOUND: said in the JSON, and the line cannot be ok
 
 
 def run(argv, timeout=TIMEOUT):
@@ -89,10 +89,12 @@ def need(row, keys, what):
             raise SourceError(f"{what}: row lacks '{k}' (the reader's schema changed?)")
 
 
-def control_empty(proof_items, what):
-    """An empty open list is believed only if the all-states read found something."""
-    if not proof_items:
-        raise SourceError(f"{what}: the open list is empty and the control read sees nothing either: the reader cannot see, so no zero")
+def control_empty(proof_items, what, key="id"):
+    """An empty open list is believed only if the all-states read found real items: a non-empty list of objects that
+    each carry <key>. An error object, a string or [null] is no evidence."""
+    ok = isinstance(proof_items, list) and proof_items and all(isinstance(i, dict) and key in i for i in proof_items)
+    if not ok:
+        raise SourceError(f"{what}: the open list is empty and the control read shows no valid items: the reader cannot see, so no zero")
 
 
 # ---------------------------------------------------------------- flow
@@ -136,7 +138,7 @@ def read_asks():
             seen.add(m.group(1))
             out.append(item("asks", m.group(1), m.group(3), m.group(5), None, None, m.group(2)))
     if not out:
-        control_empty(ask_lines("all"), "asks")
+        control_empty([{"id": m.group(1)} for m in ask_lines("all")], "asks")
     return out
 
 
@@ -190,26 +192,48 @@ def read_gh(kind):
             out.append(item(f"gh_{kind}s", key, it["title"], owner, parse_iso(it["created_at"]),
                             parse_iso(it["updated_at"]), "open"))
     if not out:
-        control_empty(gh_search(f"{quals[0]} is:{kind}")[:1], f"gh {kind}")
+        for qual in quals:
+            control_empty(gh_search(f"{qual} is:{kind}")[:1], f"gh {kind} {qual}", key="number")
     return out
 
 
 # ---------------------------------------------------------------- friction ledgers
-def table_rows(path, ncols_min):
+def table_rows(path, header_need, source):
+    """Rows of the first Markdown table whose header holds every word of header_need. Cells split on a bare pipe.
+    A table line with fewer cells than the header, or a header that is not found, is not silently dropped:
+    short lines are counted in NOTES (the count is then a lower bound), a missing header is an error."""
     if not os.path.isfile(path):
         raise SourceError(f"{path}: not a readable file")
-    rows = []
+    rows, ncols, skipped = [], None, 0
     for ln in open(path, errors="replace"):
         ln = ln.rstrip("\n")
-        if not ln.startswith("|") or re.match(r"^\|[\s:|-]+\|$", ln):
+        if not ln.lstrip().startswith("|"):
             continue
-        cells = [c.strip() for c in ln.strip().strip("|").split(" | ")]
-        if len(cells) >= ncols_min and not re.match(r"^(Date|Datum)\b", cells[0], re.I):
-            rows.append(cells)
+        if re.match(r"^\s*\|[\s:|-]+\|\s*$", ln):
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", ln.strip())[1:-1]]
+        if ncols is None:
+            if all(any(w.lower() in c.lower() for c in cells) for w in header_need):
+                ncols = len(cells)
+            continue
+        if len(cells) < ncols:
+            skipped += 1
+            continue
+        rows.append(cells)
+    if ncols is None:
+        raise SourceError(f"{path}: no table header with {header_need} (the file shape changed?)")
+    if skipped:
+        NOTES[source] = f"{skipped} table line(s) with too few cells skipped"
     return rows
 
 
+# A closed Fix/Status is a terminal word first AND no unfinished-work word anywhere in the cell.
+UNFINISHED = re.compile(r"\b(pending|required|not verified|remaining|partial(ly)?|todo|still|but|however|until|waiting|blocked|not yet|follow-?up)\b|\?", re.I)
 CLOSED_TF = re.compile(r"^\W*(fix(ed)?|shipped|merged|done|closed|resolved|declined|moot|wont\s*fix|won't fix)\b", re.I)
+
+
+def is_closed(cell, pattern=None):
+    return bool((pattern or CLOSED_TF).match(cell)) and not UNFINISHED.search(cell)
 
 
 def date_epoch(cell):
@@ -235,13 +259,13 @@ def date_epoch(cell):
 
 def read_tooling_friction():
     path = os.environ.get("OPEN_WORK_TOOLING_FRICTION", os.path.join(HOME, "Projects/dreamteam/docs/TOOLING-FRICTION.md"))
-    rows = table_rows(path, 4)
+    rows = table_rows(path, ["date", "tool", "fix"], "tooling_friction")
     if not rows:
         raise SourceError(f"{path}: no table rows found")
     out, closed = [], 0
     for c in rows:
         fix = c[-1]
-        if CLOSED_TF.match(fix):
+        if is_closed(fix):
             closed += 1
             continue
         born = date_epoch(c[0])
@@ -249,7 +273,7 @@ def read_tooling_friction():
         out.append(item("tooling_friction", rid, f"{c[1][:50]}: {' '.join(c[2:-1])}", "nebula-management", born, born,
                         "open" if re.match(r"^\W*open\b", fix, re.I) or not fix else "unclosed"))
     if not out:
-        control_empty([1] if closed else [], "tooling_friction")
+        control_empty([{"id": "closed-row"}] if closed else [], "tooling_friction")
     elif closed == 0:
         raise SourceError("tooling_friction: no row reads as closed: the closed-rule or the file shape is wrong")
     return out
@@ -257,20 +281,20 @@ def read_tooling_friction():
 
 def read_plan_friction():
     path = os.environ.get("OPEN_WORK_PLAN_FRICTION", os.path.join(HOME, "srv/plan.realm.watch/docs/FRICTION.md"))
-    rows = table_rows(path, 5)
+    rows = table_rows(path, ["date", "status"], "plan_friction")
     if not rows:
         raise SourceError(f"{path}: no table rows found")
     out, closed = [], 0
     for c in rows:
         status = c[-1]
-        if re.match(r"^\W*(shipped|declined)\b", status, re.I):
+        if is_closed(status, re.compile(r"^\W*(shipped|declined)\b", re.I)):
             closed += 1
             continue
         born = date_epoch(c[0])
         rid = "pf-" + hashlib.sha1("|".join(c[:2]).encode()).hexdigest()[:8]
         out.append(item("plan_friction", rid, c[1], "plan-62", born, born, status.split()[0].lower() if status else "open"))
     if not out:
-        control_empty([1] if closed else [], "plan_friction")
+        control_empty([{"id": "closed-row"}] if closed else [], "plan_friction")
     elif closed == 0:
         raise SourceError("plan_friction: no row reads as shipped/declined: the status rule or the file shape is wrong")
     return out
@@ -291,7 +315,10 @@ def read_deferrals():
         for ln in open(triage, errors="replace"):
             if re.search(r"\|\s*(CLOSE-DONE|CLOSE-MOOT|DUP|WONTDO)\s*\|", ln):
                 closed_ids.update(re.findall(r"`([0-9a-f]{8})`", ln))
-    rows = [c for c in table_rows(os.path.join(d, newest), 7) if re.fullmatch(r"[0-9a-f]{8}", c[1])]
+    allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
+    rows = [c for c in allrows if re.fullmatch(r"[0-9a-f]{8}", c[1])]
+    if len(rows) != len(allrows):
+        NOTES["deferrals"] = f"{len(allrows) - len(rows)} row(s) without a Flow id not counted (a lower bound)"
     if not rows:
         raise SourceError(f"{newest}: no rows with a Flow id parsed")
     out = []
@@ -325,11 +352,15 @@ def read_branches():
         raise SourceError("unpushed_commits: looked at 0 repositories: it cannot see (no zero)")
     out = []
     for ln in p.stdout.splitlines():
+        if ln.startswith("RESULT "):
+            continue
         f = ln.split("\t")
-        if f[0] in ("ahead", "no-remote", "error") and len(f) >= 4:
-            born = int(f[3]) or None
-            out.append(item("branches", f[1], f"{f[0]}: {f[2]} commit(s)" if f[0] != "error" else "git could not answer",
-                            "", born, born, f[0]))
+        if f[0] == "error":
+            raise SourceError(f"unpushed_commits: a repository could not be read ({f[1] if len(f) > 1 else '?'}): a partial read is no count")
+        if f[0] not in ("ahead", "no-remote") or len(f) < 4 or not f[3].isdigit():
+            raise SourceError(f"unpushed_commits: unparsed record {ln[:60]!r}")
+        born = int(f[3]) or None
+        out.append(item("branches", f[1], f"{f[0]}: {f[2]} commit(s)", "", born, born, f[0]))
     return out
 
 
@@ -348,13 +379,14 @@ def read_handoffs():
             raise SourceError(f"handoffs: {e}")
         errs = [ln for ln in p.stderr.splitlines() if ln.strip()]
         # find exits 1 for directories it may not enter. Those are counted and said; any other complaint is an error.
-        if p.returncode not in (0, 1) or any("Permission denied" not in ln for ln in errs):
+        if p.returncode not in (0, 1) or (p.returncode == 1 and not errs) or any("Permission denied" not in ln for ln in errs):
             raise SourceError(f"handoffs: find exit {p.returncode}: {(errs or [''])[0][:140]}")
         denied += len(errs)
         for ln in p.stdout.splitlines():
             t, _, path = ln.partition("\t")
             found.append((int(float(t)), path))
-    NOTES["handoffs"] = f"{denied} directories not readable, skipped" if denied else ""
+    if denied:
+        NOTES["handoffs"] = f"{denied} directories not readable, skipped (a lower bound)"
     if not found:
         raise SourceError("handoffs: no HANDOFF*.md of any age under the roots: the reader cannot see (no zero)")
     return [item("handoffs", p, os.path.basename(p), os.path.basename(os.path.dirname(os.path.dirname(p))) or "", t, t, "stale")
@@ -387,8 +419,11 @@ def summarize(doc):
             "stale_14d": stale, "unowned": unowned, "errors": errs}
     if errs:
         return "fail", f"{len(errs)} source(s) unreadable ({', '.join(errs)}): their counts are unknown, not zero; read: {parts or 'none'}", snap
-    status = "ok" if stale == 0 and unowned == 0 else "warn"
-    return status, f"{total} open: {parts}; {stale} untouched {STALE_DAYS} d or more, {unowned} without an owner", snap
+    notes = [n for n in srcs if srcs[n].get("note")]
+    status = "ok" if stale == 0 and unowned == 0 and not notes else "warn"
+    tail = f"; lower bound for {', '.join(notes)} ({srcs[notes[0]]['note'][:60]})" if notes else ""
+    snap["lower_bound"] = notes
+    return status, f"{total} open: {parts}; {stale} untouched {STALE_DAYS} d or more, {unowned} without an owner{tail}", snap
 
 
 def main(argv):

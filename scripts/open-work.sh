@@ -52,6 +52,10 @@ export OPEN_WORK_NOW="${DREAMTEAM_NOW:-$(date +%s)}"
 [[ "$OPEN_WORK_NOW" =~ ^[0-9]{9,11}$ ]] || die 22 "DREAMTEAM_NOW is not epoch seconds"
 DIR="${OPEN_WORK_DIR:-$HOME/.local/state/dreamteam/open-work}"
 mkdir -p -- "$DIR" || die 1 "cannot create $DIR"
+# the state dir must be ours and closed to others, and its files plain files: a planted symlink would redirect a write
+[ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ] || die 1 "$DIR is not a plain directory owned by this user"
+perm=$(stat -c %a -- "$DIR"); [ $(( 8#$perm & 8#002 )) -eq 0 ] || die 1 "$DIR is writable by others"
+for f in open-work.json snapshots.jsonl .lock; do [ ! -L "$DIR/$f" ] || die 1 "$DIR/$f is a symlink"; done
 W="$(mktemp -d "$DIR/.run.XXXXXX")" || die 1 "cannot create a scratch dir in $DIR"
 
 args=(); [ -n "$ONLY" ] && args=(--only "$ONLY")
@@ -61,12 +65,22 @@ mapfile -t S < <(python3 -I "$ROOT/scripts/lib/open_work.py" --summarize "$W/doc
 [ "${#S[@]}" -eq 3 ] || die 1 "the summary is not three lines"
 status=${S[0]}; fact=${S[1]}; snap=${S[2]}
 
+# publish and snapshot under one lock: two runs never both append today's line, and never publish each other's half
+exec 8> "$DIR/.lock" || die 1 "cannot open the lock"
+flock -w 60 8 || die 1 "could not take the lock in 60 s"
 mv -T -- "$W/doc.json" "$DIR/open-work.json" || die 1 "cannot publish $DIR/open-work.json"
 if [ "$SNAP" = 1 ] && [ "$status" != fail ]; then
   today=$(date -d "@$OPEN_WORK_NOW" +%F)
-  # one line per day: the first measurement of a day stands; a failed run is never a data point
-  if ! grep -q "\"date\": \"$today\"" "$DIR/snapshots.jsonl" 2>/dev/null; then
-    printf '%s\n' "$snap" >> "$DIR/snapshots.jsonl" || die 1 "cannot append to $DIR/snapshots.jsonl"
+  have=0
+  if [ -e "$DIR/snapshots.jsonl" ]; then
+    grep -q "\"date\": \"$today\"" "$DIR/snapshots.jsonl"; g=$?
+    [ "$g" -le 1 ] || die 1 "cannot read $DIR/snapshots.jsonl"
+    [ "$g" = 0 ] && have=1
+  fi
+  # one line per day (the first run of a day stands; a failed run is no data point); appended by whole-file rename
+  if [ "$have" = 0 ]; then
+    { [ ! -e "$DIR/snapshots.jsonl" ] || cat -- "$DIR/snapshots.jsonl"; printf '%s\n' "$snap"; } > "$W/snap" || die 1 "cannot build the snapshot ledger"
+    mv -T -- "$W/snap" "$DIR/snapshots.jsonl" || die 1 "cannot publish $DIR/snapshots.jsonl"
   fi
 fi
 [ "$PRINT" = 1 ] && cat "$DIR/open-work.json"
