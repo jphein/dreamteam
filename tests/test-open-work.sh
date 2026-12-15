@@ -99,7 +99,7 @@ run() {  # run [args…]: the instrument, hermetic, against the fixtures
   env OPEN_WORK_DIR="${TEST_STATE:-$TMP/state}" DREAMTEAM_CHECKS_DIR="$TMP/checks" DREAMTEAM_NOW="${RUN_NOW:-$NOW}" \
     OPEN_WORK_TOOLING_FRICTION="$TMP/def/TF.md" OPEN_WORK_PLAN_FRICTION="$TMP/def/PF.md" \
     OPEN_WORK_DEFERRALS_DIR="$TMP/def/roll" OPEN_WORK_DEFERRALS_TRIAGE="$TMP/def/triage.md" \
-    OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="$TMP/proj" OPEN_WORK_NO_IONICE=1 \
+    OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="${TEST_HANDOFF_ROOTS:-$TMP/proj}" OPEN_WORK_NO_IONICE=1 \
     DREAMTEAM_REPO_OWNERS="$TMP/owners.tsv" HOME="$TMP/home" \
     "$ROOT/scripts/open-work.sh" "$@" > "$TMP/out" 2> "$TMP/err"
   RC=$?
@@ -273,6 +273,11 @@ reset_fixtures; printf '| 2026-12-16 | cli | undecodable | \xffpen |\n' >> "$TMP
 check "bytes that are not UTF-8 make the source an error (no lossy decode into a believed 'closed' row)" '[ "$(src tooling_friction "s[\"status\"]")" = error ]'
 reset_fixtures; printf '| x | CLOSE-DONE | \xff `184ec1c9` |\n' >> "$TMP/def/triage.md"; run
 check "an undecodable deferrals triage file is an error, not a partial closure list" '[ "$(src deferrals "s[\"status\"]")" = error ]'
+
+# 12 xreview round 7
+reset_fixtures; mkdir -p "$TMP/real-stale"; echo h > "$TMP/real-stale/HANDOFF-stale.md"; touch -d "@$((NOW-60*86400))" "$TMP/real-stale/HANDOFF-stale.md"; ln -s "$TMP/real-stale" "$TMP/link-root"
+TEST_HANDOFF_ROOTS="$TMP/proj:$TMP/link-root" run; unset TEST_HANDOFF_ROOTS
+check "handoffs: a root that is a symlink is followed (its stale file is counted, not silently missed)" '[ "$(src handoffs "s[\"count\"]")" = 2 ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

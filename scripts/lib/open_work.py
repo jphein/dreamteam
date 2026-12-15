@@ -470,7 +470,7 @@ def read_handoffs():
     prune = ["(", "-name", ".git", "-o", "-name", "node_modules", "-o", "-name", ".venv", "-o", "-name", "venv", "-o",
              "-name", "vendor", "-o", "-name", "__pycache__", "-o", "-name", ".stversions", "-o", "-name", ".cache", ")", "-prune", "-o"]
     for r in rs:
-        argv = pre + ["find", r, "-maxdepth", HANDOFF_DEPTH] + prune + ["-name", "HANDOFF*.md", "-type", "f", "-printf", "%T@\t%p\n"]
+        argv = pre + ["find", "-H", r, "-maxdepth", HANDOFF_DEPTH] + prune + ["-name", "HANDOFF*.md", "-type", "f", "-printf", "%T@\t%p\n"]
         try:
             p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
