@@ -60,7 +60,7 @@ case "$out" in "whole=6000 bad=0") fail "CONTROL: the old sed -u writer lost not
 n=$(grep -c "sed -u 's/^/\[" "$W" || true)
 [ "$n" = 0 ] && pass "no writer in sen-watch.sh is a bare sed -u prefix" || fail "$n bare sed -u prefix writer(s) remain"
 for tag in plan-chat agent-mail; do
-  grep -q "supervise '\[$tag\] '" "$W" && pass "the [$tag] source is supervised into lineout" || fail "the [$tag] source is not supervised"
+  grep -q "lineout '\[$tag\] '" "$W" && pass "the [$tag] writer is lineout" || fail "the [$tag] writer is not lineout"
 done
 grep -q "lineout '\[sweep\] '" "$W" && pass "the [sweep] writer is lineout" || fail "the [sweep] writer is not lineout"
 
@@ -111,7 +111,15 @@ out=$(printf 'last line, no newline' | lineout '[e] ')
 [ "$out" = "[e] last line, no newline" ] && [ "$(printf 'last line, no newline' | lineout '[e] ' | wc -l)" = 1 ] && pass "a last line without a newline gets one" || fail "unterminated line: $out"
 out=$(printf '\n' | lineout '[e] ' | od -An -c | tr -s ' ' ); [ "$out" = " [ e ] \n" ] && pass "an empty line prints the prefix alone" || fail "empty line: $out"
 out=$(printf 'tail  \n' | lineout '' | od -An -c | tr -s ' '); [ "$out" = " t a i l \n" ] && pass "trailing spaces are kept" || fail "trailing space: $out"
-python3 -I -c 'print("p" * 100)' | lineout '' | head -c 0; [ "${PIPESTATUS[1]}" = 0 ] && pass "a closed pipe ends the writer quietly (exit 0)" || fail "writer failed on a closed pipe"
+python3 -I -c 'print("p" * 100)' | lineout '' 2>"$TMP/closed.err" | head -c 0; rcw=${PIPESTATUS[1]}
+[ "$rcw" = 1 ] && [ ! -s "$TMP/closed.err" ] && pass "a closed output pipe: the writer exits 1 (delivery lost), with no traceback" || fail "closed pipe: exit $rcw, stderr: $(head -c 200 "$TMP/closed.err")"
+# the record-after-emit chain: a lost delivery must not mark the line as seen (xreview #433 r3 finding 1)
+rm -f "$TMP/seen.t"; touch "$TMP/seen.t"
+{ printf 'a line\n' | lineout '[squire] ' && printf '%s\n' "a line" >> "$TMP/seen.t"; } | head -c 0
+[ ! -s "$TMP/seen.t" ] && pass "emit-then-record: a closed output leaves the seen file untouched (the line is sent again next loop)" || fail "the seen file advanced after a lost delivery"
+rm -f "$TMP/seen.t"; touch "$TMP/seen.t"
+{ printf 'a line\n' | lineout '[squire] ' && printf '%s\n' "a line" >> "$TMP/seen.t"; } > "$TMP/emitted.t"
+[ "$(cat "$TMP/seen.t")" = "a line" ] && [ "$(cat "$TMP/emitted.t")" = "[squire] a line" ] && pass "emit-then-record: an open output emits the line, then records it" || fail "record chain broken on a good write"
 
 # --- the rest of the shared-pipe writers go through lineout; the heartbeat dies with the watch -------------------
 for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "setsid bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
@@ -132,17 +140,7 @@ hp=$(cat "$TMP/hb.pid" 2>/dev/null)
 if [ -n "$hp" ] && ! kill -0 "$hp" 2>/dev/null; then pass "the heartbeat loop ended by itself within 2.5 s of its watch exiting"; else fail "the heartbeat loop (pid $hp) outlived its watch"; kill "$hp" 2>/dev/null; fi
 [ -s "$TMP/hb/heartbeat" ] && pass "and it had written the heartbeat while the watch lived" || fail "no heartbeat written by the loop"
 
-# --- round 2 (xreview on #433): supervised sources, emit-then-record, EAGAIN, the follower's writer in its group -----
-source <(sed -n '/^supervise() {/,/^}/p' "$W")
-declare -F supervise >/dev/null && pass "supervise is defined in sen-watch.sh" || { fail "supervise is missing"; finish; }
-src_fail() { echo "one line"; return 3; }
-out=$(SEN_WATCH_RESTART_BASE=0 SEN_WATCH_RESTART_MAX=0 SEN_WATCH_RESTART_TIMES=3 supervise '[x] ' src_fail 2>&1)
-[ "$(printf '%s\n' "$out" | grep -c '^\[x\] one line$')" = 3 ] && [ "$(printf '%s\n' "$out" | grep -c '^\[x\] source ended (status 3, writer 0); restarting in 0 s$')" = 3 ] \
-  && pass "an ended source is announced as ONE line and started again (3 runs, 3 lines)" || fail "supervise output: $out"
-t0=$SECONDS; SEN_WATCH_RESTART_BASE=1 SEN_WATCH_RESTART_MAX=2 SEN_WATCH_RESTART_TIMES=3 supervise '[x] ' src_fail >/dev/null 2>&1; dt=$((SECONDS - t0))
-[ "$dt" -ge 3 ] && [ "$dt" -le 5 ] && pass "the pause doubles up to the cap (1 s then 2 s: $dt s for three runs)" || fail "pauses took $dt s"
-out=$(SEN_WATCH_RESTART_BASE=0 SEN_WATCH_RESTART_TIMES=1 supervise '[x] ' true 2>&1)
-[ "$out" = "[x] source ended (status 0, writer 0); restarting in 0 s" ] && pass "a source that ends cleanly is also announced, never silent" || fail "clean end: $out"
+# --- rounds 2 and 3 (xreview on #433): emit-then-record, a lost delivery is exit 1, EAGAIN, the follower writer in its group ---
 grep -q 'command -v python3' "$W" && pass "a missing python3 stops the watch at the start with one plain line" || fail "no python3 check"
 cat > "$TMP/needle-squire" <<'EOT'
 printf '[squire] %s\n' "$l" | lineout '' && printf '%s\n' "$l" >> "$seen"
@@ -188,7 +186,7 @@ lines = [l for l in buf.split(b"\n") if l]
 ok = len(lines) == 60 and all(l.startswith(b"[nb] rec%05d " % i) and len(l) == 3000 + 9 + 5 for i, l in enumerate(lines))
 print("OK" if ok else "BAD n=%d first=%r" % (len(lines), lines[:1]))
 PY
-sed -n '/^lineout() {/,/^}/p' "$W" | sed -n "/python3 -I -c '/,/^    pass'/p" | sed "1s/.*python3 -I -c '//; \$s/'\$//" > "$TMP/lineout.py"
+sed -n '/^lineout() {/,/^}/p' "$W" | sed -n "/python3 -I -c '/,/^    sys.exit(130)'/p" | sed "1s/.*python3 -I -c '//; \$s/'\$//" > "$TMP/lineout.py"
 out=$(timeout 60 python3 -I "$TMP/nb.py" "$TMP/lineout.py" 2>&1 | tail -1)
 [ "$out" = OK ] && pass "a non-blocking, full pipe: the filter waits and retries; all 60 records arrive whole, in order" || fail "non-blocking pipe: $out"
 # the follower and its writer share ONE process group; a group kill ends both even when the output is full and undrained

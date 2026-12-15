@@ -13,7 +13,7 @@ lineout() {
   # Python, not awk: os.write(1, <whole line>) is ONE write(2) by construction (awk's print+fflush is not specified to be).
   # Prefix in $LINEOUT_P; the cap LINEOUT_MAX is clamped to 5..4095 so a line and its newline are at most PIPE_BUF (4096,
   # Linux; POSIX's floor is 512) whatever the environment says; a cut keeps a valid UTF-8 end (an incomplete trailing
-  # sequence is dropped before "[cut]"); a last line without a newline gets one; a closed pipe ends the writer quietly.
+  # sequence is dropped before "[cut]"); a last line without a newline gets one; a closed output pipe ends the writer with exit 1 (delivery lost: a caller that records the line as seen must not).
   LINEOUT_P="$1" python3 -I -c 'import os, select, sys
 p = os.environ.get("LINEOUT_P", "").encode()
 try:
@@ -32,32 +32,11 @@ try:
                 s = s[os.write(1, s):]
             except BlockingIOError:
                 select.select([], [1], [])
-except (BrokenPipeError, KeyboardInterrupt):
-    pass'
+except BrokenPipeError:
+    sys.exit(1)
+except KeyboardInterrupt:
+    sys.exit(130)'
 }
-# SUPERVISED SOURCES (xreview #433 r2 finding 2; friction row 361): a long-lived source pipeline that ends (the source
-# exits, python3 is killed, plan-chat's watch lock still held by the old watcher) used to leave its writer silent while
-# the other loops and the heartbeat went on. supervise PREFIX CMD... runs CMD into lineout PREFIX and, when the pipeline
-# ends, says so as one line and starts it again after a pause that doubles from SEN_WATCH_RESTART_BASE (10 s) to
-# SEN_WATCH_RESTART_MAX (300 s) and resets after a run of 60 s or more. SEN_WATCH_RESTART_TIMES (test seam) stops it
-# after that many restarts.
-supervise() {
-  local pfx=$1; shift
-  local base=${SEN_WATCH_RESTART_BASE:-10} max=${SEN_WATCH_RESTART_MAX:-300} times=${SEN_WATCH_RESTART_TIMES:-0} d t0 n=0 st
-  d=$base
-  while true; do
-    t0=$SECONDS
-    "$@" | lineout "$pfx"
-    st=("${PIPESTATUS[@]}")
-    [ $((SECONDS - t0)) -lt 60 ] || d=$base
-    printf '%ssource ended (status %s, writer %s); restarting in %s s\n' "$pfx" "${st[0]}" "${st[1]:-?}" "$d" | lineout ''
-    n=$((n + 1)); { [ "$times" -eq 0 ] || [ "$n" -lt "$times" ]; } || return 0
-    sleep "$d"
-    d=$((d * 2)); [ "$d" -le "$max" ] || d=$max
-  done
-}
-plan_chat_src() { ~/.local/bin/plan-chat watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening'; }
-agent_mail_src() { agent-mail watch sen; }
 # HEARTBEAT (friction row 320, 12-11: 30 quiet minutes could not be told from a dead watch). A file, not a line, so
 # the lead's Monitor gets no event: "$STATE/heartbeat" holds "<epoch> <pid>" and is replaced whole every
 # SEN_WATCH_HEARTBEAT_EVERY s (default 60); a reader that sees it older than a few minutes knows the watch is dead.
@@ -65,8 +44,8 @@ heartbeat_once() { printf '%s %s\n' "$(date +%s)" "$$" > "$STATE/heartbeat.tmp.$
 HB_WATCH=$$
 ( while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}"; done ) &
 HB_PID=$!
-( supervise '[plan-chat] ' plan_chat_src ) &
-( supervise '[agent-mail] ' agent_mail_src ) &
+( ~/.local/bin/plan-chat watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] ' ) &
+( agent-mail watch sen | lineout '[agent-mail] ' ) &
 ( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then printf '[squire] %s\n' "$l" | lineout '' && printf '%s\n' "$l" >> "$seen"; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
 ( sentseen="$STATE/sen-watch.sent-seen"; touch "$sentseen"; while true; do ~/.local/bin/gmail-fetch search 'in:sent newer_than:1d' 2>/dev/null | python3 -c "
