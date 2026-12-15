@@ -124,10 +124,7 @@ mutant unreadable-state-crashes $DD "own memory of it' % e.__class__.__name__)
         raise"
 # r6: setup fails open
 mutant lock-setup-exits      $FF 'warn1 lock "state dir cannot hold the follower lock; running without it (two followers could double-print)"' 'exit 1'
-mutant lock-outside-state    $FF 'RT=
-if [ -d "$STATE" ] &&' 'RT=
-[ -d "$STATE" ] || STATE=${XDG_RUNTIME_DIR:-$STATE}
-if [ -d "$STATE" ] &&'
+mutant lock-outside-state    $FF 'then RT=$STATE; fi' 'then RT=$STATE; elif [ -d "${XDG_RUNTIME_DIR:-}" ] && { exec 9>"$XDG_RUNTIME_DIR/check-fail.lock"; } 2>/dev/null; then RT=$XDG_RUNTIME_DIR; fi'
 mutant unusable-state-exits  $FF 'if [ -z "$RT" ]; then warn1 lock' 'if [ -z "$RT" ]; then exit 1; warn1 lock'
 mutant fifo-failure-loops    $FF 'mkfifo -m 600 "$fifo" 2>/dev/null || fifo=;' 'mkfifo -m 600 "$fifo" 2>/dev/null || { sleep "$BACKOFF" 9>&-; continue; };'
 # r7
