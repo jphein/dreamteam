@@ -246,6 +246,9 @@ check "tooling friction: unfinished wording beyond char 40 of a cell that does n
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookJ | the real fix | fixed: remaining details are in the PR but it is done |' >> "$TMP/def/TF.md"; run
 check "tooling friction: a terminal-led cell that mentions remaining work is NOT proven closed: it counts as open (conservative, round 6)" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookS | partial | Fixed parser; deployment failed |' '| 2026-12-15 | hookT | replay | CLOSED verified 2026-12-15 (nebula): an earlier attempt failed, this one is merged |' >> "$TMP/def/TF.md"; run
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookU | long | Fixed the parser and updated documentation for the entire command suite; partially implemented support for nested tables. |' >> "$TMP/def/TF.md"; run
+check "tooling friction: 'partially' after character 60 of a terminal-led cell still opens it" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookS | partial | Fixed parser; deployment failed |' '| 2026-12-15 | hookT | replay | CLOSED verified 2026-12-15 (nebula): an earlier attempt failed, this one is merged |' >> "$TMP/def/TF.md"; run
 check "tooling friction: 'Fixed parser; deployment failed' is open; the explicit CLOSED verified tag stays closed even with the word failed" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
 reset_fixtures; printf '%s\n' '2026-12-15 | Tool Open' >> "$TMP/def/TF.md"; run
 check "a damaged line inside the table block (one pipe) is counted: lower bound" 'echo "$LINE" | grep -q "lower bound"'
