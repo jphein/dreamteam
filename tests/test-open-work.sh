@@ -244,7 +244,9 @@ check "a symlinked ledger is refused and nothing is written through it" 'echo "$
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookI | wrapper | Implemented the wrapper and deployed the initial version; remaining failures are blocked |' >> "$TMP/def/TF.md"; run
 check "tooling friction: unfinished wording beyond char 40 of a cell that does not open with a terminal word: open" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookJ | the real fix | fixed: remaining details are in the PR but it is done |' >> "$TMP/def/TF.md"; run
-check "tooling friction: a cell opening with a terminal word stays closed even if it mentions remaining" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+check "tooling friction: a terminal-led cell that mentions remaining work is NOT proven closed: it counts as open (conservative, round 6)" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookS | partial | Fixed parser; deployment failed |' '| 2026-12-15 | hookT | replay | CLOSED verified 2026-12-15 (nebula): an earlier attempt failed, this one is merged |' >> "$TMP/def/TF.md"; run
+check "tooling friction: 'Fixed parser; deployment failed' is open; the explicit CLOSED verified tag stays closed even with the word failed" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
 reset_fixtures; printf '%s\n' '2026-12-15 | Tool Open' >> "$TMP/def/TF.md"; run
 check "a damaged line inside the table block (one pipe) is counted: lower bound" 'echo "$LINE" | grep -q "lower bound"'
 reset_fixtures; echo '{"total_count":3,"incomplete_results":false,"items":[{"number":7,"title":"a","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"},{"number":7,"title":"a","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"},{"number":8,"title":"b","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"}]}' > "$S/gh-user-pr-open.json"; run

@@ -439,7 +439,7 @@ def tf_open(fix):
             return False
         # ... unless it hedges at once ("Shipped partially", "Fixed? not verified") or names work left anywhere
         # ("Fixed parser; follow-up needed", "merged (PR pending)")
-        return bool(HEDGED.search(fix[:60]) or LEFT_TO_DO.search(fix))
+        return bool(HEDGED.search(fix[:60]) or LEFT_TO_DO.search(fix) or STRONG_UNFINISHED.search(fix))
     return bool(UNFINISHED.search(fix[:40]) or STRONG_UNFINISHED.search(fix))   # any other cell is read whole
 
 

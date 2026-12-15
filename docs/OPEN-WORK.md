@@ -50,7 +50,7 @@ A working copy can lag its remote, so a ledger that lives in git is never read f
 - **Tooling-friction closed rule:** a Fix cell is closed when it opens with a terminal word (fixed, shipped, merged, done,
   closed, resolved, declined, moot) and does not hedge or name work left (`pending`, `needed`, `todo`, `not yet`,
   `not verified`, `still open`, `follow-up needed|row|below|pending`); `CLOSED verified ...` (nebula's #428 replay tag) is
-  authoritative. Any other cell is open if it names unfinished work. On the merged ledger: 264 open of 568, all 65
+  authoritative. Any other cell is open if it names unfinished work (a terminal-led cell is read whole for the strong words too, including `failed` and `remaining`: not proven closed counts as open). On the merged ledger: 272 open of 568, all 65
   `CLOSED verified` rows closed, all 74 `STILL OPEN` rows open.
 - **DEFERRALS** (Syncthing'd, untracked, so nothing to fetch): a newest list last modified more than `OPEN_WORK_DEFERRALS_MAX_AGE_D` (14) days ago, a `.sync-conflict-` or partial `.syncthing.*.tmp` file in the
   folder, or an older-named list modified later than the newest-by-name one, makes the count a lower bound.
