@@ -2,8 +2,22 @@
 STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE"
 # One combined watch: plan-chat (JP), Squire's dispatch/pane, agent-mail inbox. Lines prefixed by source.
 seen=$STATE/squire-seen.txt; touch "$seen"
-( ~/.local/bin/plan-chat watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | sed -u 's/^/[plan-chat] /' ) &
-( agent-mail watch sen | sed -u 's/^/[agent-mail] /' ) &
+# LINE-ATOMIC OUTPUT (friction row 372, 12-12: a sweep line reached the Monitor as 7 bytes "[sweep]" with no newline).
+# Every background writer below shares this script's ONE stdout pipe. POSIX keeps a write of at most PIPE_BUF (4096)
+# bytes whole on a pipe, and nothing longer: two writers' long lines interleave, and a writer that issues the prefix
+# and the line as two writes can be cut between them. lineout PREFIX is the one writer: it puts PREFIX before each input
+# line, cuts a line to LINEOUT_MAX bytes (default 4000, "[cut]" says so) and flushes each line as ONE write. C locale:
+# lengths are bytes. Every sen-watch writer ends in it; test-sen-watch-lineatomic.sh pins that and races two writers.
+lineout() {
+  LC_ALL=C awk -v p="$1" -v max="${LINEOUT_MAX:-4000}" '{ s = p $0; if (length(s) > max) s = substr(s, 1, max - 5) "[cut]"; print s; fflush() }'
+}
+# HEARTBEAT (friction row 320, 12-11: 30 quiet minutes could not be told from a dead watch). A file, not a line, so
+# the lead's Monitor gets no event: "$STATE/heartbeat" holds "<epoch> <pid>" and is replaced whole every
+# SEN_WATCH_HEARTBEAT_EVERY s (default 60); a reader that sees it older than a few minutes knows the watch is dead.
+heartbeat_once() { printf '%s %s\n' "$(date +%s)" "$$" > "$STATE/heartbeat.tmp.$$" 2>/dev/null && mv -f "$STATE/heartbeat.tmp.$$" "$STATE/heartbeat" 2>/dev/null; }
+( while true; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}"; done ) &
+( ~/.local/bin/plan-chat watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] ' ) &
+( agent-mail watch sen | lineout '[agent-mail] ' ) &
 ( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then printf '%s\n' "$l" >> "$seen"; printf '[squire] %s\n' "$l"; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
 ( sentseen="$STATE/sen-watch.sent-seen"; touch "$sentseen"; while true; do ~/.local/bin/gmail-fetch search 'in:sent newer_than:1d' 2>/dev/null | python3 -c "
@@ -40,14 +54,14 @@ sweep_once() {    # stdout as it comes; then the stderr records; then the exit r
   local err="${STATE:-${TMPDIR:-/tmp}}/sweep-stderr.$$" rc
   { timeout -k 10 "$SWEEP_TIMEOUT" bash "$SEN_SWEEP" 2> "$err" | awk '{ print; fflush() }'; rc=${PIPESTATUS[0]}
     fold_stderr < "$err"; [ "$rc" -eq 0 ] || echo "stderr: sen-sweep.sh exited $rc"; rm -f "$err"; } \
-    | tee >(sed "s/^/$(date +%H:%M) /" > "$SWEEP_LAST") | sed -u 's/^/[sweep] /'
+    | tee >(sed "s/^/$(date +%H:%M) /" > "$SWEEP_LAST") | lineout '[sweep] '
 }
 # item 2 for lanes on OTHER hosts (Flow 19f0b211, friction a5db679): the sweep above walks this host's panes only; this
 # reads each registered lane of another host over ssh and keys /compact through poke.sh (scripts/sweep-remote-compact.sh).
 # Its lines go to the watch like the sweep's; a failure or a timeout is a line, never silence.
 REMOTE_COMPACT="${REMOTE_COMPACT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sweep-remote-compact.sh}"
 remote_compact_once() {
-  local rc; { timeout -k 10 "${REMOTE_COMPACT_TIMEOUT:-240}" bash "$REMOTE_COMPACT" 2>&1; rc=$?; [ "$rc" -eq 0 ] || echo "stderr: sweep-remote-compact.sh exited $rc"; } | sed -u 's/^/[sweep] /'
+  local rc; { timeout -k 10 "${REMOTE_COMPACT_TIMEOUT:-240}" bash "$REMOTE_COMPACT" 2>&1; rc=$?; [ "$rc" -eq 0 ] || echo "stderr: sweep-remote-compact.sh exited $rc"; } | lineout '[sweep] '
 }
 ( sleep 20; while true; do sweep_once; remote_compact_once; sleep 900; done ) &
 # Hearth's lane requests (plan FRICTION d6bdefa; shape Sen 12-12 20:24): since the plan moved to ubox0, Park, Resume and
@@ -87,13 +101,13 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
   local out=$1 now acts rest; now=$(date +%s)
   acts=$(printf '%s\n' "$out" | grep '^\[lanes\] took ' || true)
   rest=$(printf '%s\n' "$out" | grep -v '^\[lanes\] took ' | grep -v '^$' || true)
-  [ -z "$acts" ] || printf '%s\n' "$acts"
+  [ -z "$acts" ] || printf '%s\n' "$acts" | lineout ''
   [ -n "$rest" ] || { LANES_LAST=""; return 0; }
   case "$rest" in
     *"lane_requests.py exited "*|"[lanes] cannot "*)
       if [ "$rest" = "${LANES_LAST:-}" ] && [ $((now - ${LANES_AT:-0})) -lt 3600 ]; then return 0; fi ;;
   esac
-  printf '%s\n' "$rest"; LANES_LAST=$rest; LANES_AT=$now
+  printf '%s\n' "$rest" | lineout ''; LANES_LAST=$rest; LANES_AT=$now
 }
 ( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
 # CHECK fail watcher (friction a30cd43/3e8416e: a lane-liveness fail ran 17 h unseen). Follows THIS host's user journal

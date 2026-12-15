@@ -29,7 +29,7 @@ grep -q '^( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 6
 grep -qF 'exec setsid timeout -k 5 "${LANES_TIMEOUT:-30}" "$LANE_PY" "$LANE_REQUESTS" ) > "$f" 2>&1 < /dev/null &' "$W" && pass "bounded by timeout -k 5 30 in its own session, stderr kept, output to a file" || fail "the run is not bounded by setsid timeout -k 5 30 with stdout and stderr to a file"
 grep -q 'srv/plan.realm.watch/scripts/lane_requests.py' "$W" && pass "it runs the plan's own script" || fail "not the plan's scripts/lane_requests.py"
 bash -n "$W" && pass "sen-watch.sh parses" || fail "sen-watch.sh has a syntax error"
-source <(sed -n '/^lane_requests_once() {/,/^}/p; /^lanes_emit() {/,/^}/p' "$W")
+source <(sed -n '/^lineout() {/,/^}/p; /^lane_requests_once() {/,/^}/p; /^lanes_emit() {/,/^}/p' "$W")
 declare -F lane_requests_once >/dev/null && declare -F lanes_emit >/dev/null && pass "both functions are defined in sen-watch.sh" || { fail "lane_requests_once or lanes_emit is missing"; finish; }
 
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$1" > "$TMP/runner"; chmod +x "$TMP/runner"; }
