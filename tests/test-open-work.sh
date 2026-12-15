@@ -320,5 +320,9 @@ check "plan friction: shipped with incomplete / half-done / in progress is open 
 reset_fixtures; printf '%s\n' '| snippet `99999999` | DUP | duplicate of `06d5b83b`, same ask |' >> "$TMP/def/triage.md"; run
 check "deferrals: an id mentioned in the evidence of a DUP line does not close that other row (06d5b83b stays open; 184ec1c9 closed by its own line)" '[ "$(src deferrals "s[\"count\"]")" = 1 ] && src deferrals "[i[\"id\"] for i in s[\"items\"]]" | grep -q 06d5b83b'
 
+# 20 xreview round 12 of the timer PR
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookY | mig | In progress — parser migration |' >> "$TMP/def/TF.md"; run
+check "tooling friction: a non-terminal cell 'In progress — parser migration' is open (1 base + 1)" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
