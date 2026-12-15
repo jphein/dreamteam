@@ -148,10 +148,16 @@ def local_repo_text(repo, rel, source):
             raise SourceError(f"{source}: {rel} (modified {iso(mt)}) is older than the last gated merge ({iso(last)}) and differs from HEAD: a lagging checkout")
         # a restored older version gets a fresh mtime, so the mtime alone cannot prove the file is current: the bytes must
         # not be an exact earlier version of the file (anything else is HEAD plus edits)
-        for c in git_bytes(repo, "log", "-n", "200", "--format=%H", "--", rel).decode().split()[1:]:
-            old = git_bytes(repo, "rev-parse", "--verify", "--quiet", f"{c}:{rel}")
-            if old.decode().strip() == blob_id(raw):
-                raise SourceError(f"{source}: {rel} is an exact older version (commit {c[:9]}), not HEAD's: a restored or lagging file")
+        # every blob the file ever had, from the whole history, in one call (no depth limit: a limit would let a
+        # version from before it read as "edits")
+        history = set()
+        for ln in git_bytes(repo, "log", "--format=", "--raw", "--no-abbrev", "--", rel).decode("utf-8", "replace").splitlines():
+            parts = ln.split()
+            if ln.startswith(":") and len(parts) >= 5:
+                history.add(parts[3])
+        history.discard(head)
+        if blob_id(raw) in history:
+            raise SourceError(f"{source}: {rel} is an exact older version of the file, not HEAD's: a restored or lagging file")
         INFO[source] = f"{rel} has edits newer than the last gated merge ({iso(last)}); the working file was read"
     try:
         return raw.decode("utf-8")

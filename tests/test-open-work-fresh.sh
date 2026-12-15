@@ -91,6 +91,11 @@ G -C "$TMP/plan" add docs/FRICTION.md; GIT_COMMITTER_DATE="@$((NOW+100))" GIT_AU
 cp "$TMP/v1.md" "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+5000))" "$TMP/plan/docs/FRICTION.md"      # an older version restored: a FRESH mtime, stale bytes
 rd plan_friction
 check "plan: a restored older version with a fresh mtime is an error (bytes equal an earlier commit's)" '[ "$(f plan_friction "s[\"status\"]")" = error ] && f plan_friction "s.get(\"error\",\"\")" | grep -q "exact older version"'
+mkplan; cp "$TMP/plan/docs/FRICTION.md" "$TMP/v1.md"
+for i in $(seq 1 205); do printf '| 12-15 | row%s | /now | x | open |\n' "$i" >> "$TMP/plan/docs/FRICTION.md"; G -C "$TMP/plan" commit -q -am "c$i"; done
+cp "$TMP/v1.md" "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+9000))" "$TMP/plan/docs/FRICTION.md"      # the very first version, 205 commits back
+rd plan_friction
+check "plan: a version restored from MORE than 200 commits back is still an error (no history limit)" '[ "$(f plan_friction "s[\"status\"]")" = error ] && f plan_friction "s.get(\"error\",\"\")" | grep -q "exact older version"'
 mkplan; rm -rf "$TMP/plan/.git"
 rd plan_friction
 check "plan: not a git checkout is an error" '[ "$(f plan_friction "s[\"status\"]")" = error ]'
