@@ -73,6 +73,15 @@ post() {
 
 BODY="$(payload "$ENTRY" "$WING" "$TOPIC")"
 
+# ONE writer at a time for the whole send-drain-append transaction (xreview #420 r1 finding 1): a drain replaces the queue
+# file (mv), so a second writer appending a failed card meanwhile could have its card replaced away, and two drainers could
+# send a card twice. The detached SessionEnd writer (cleanup-marker.sh) made overlap possible across SEQUENTIAL sessions.
+# The wait is bounded (PALACE_LOCK_WAIT seconds, default 5: a hook that calls this synchronously must not stall past its own
+# limit; the detached writer passes more); on a timeout, or without flock, it goes on UNLOCKED exactly as it always did.
+if command -v flock >/dev/null 2>&1 && exec 9>>"$STATE/palace-file.lock" 2>/dev/null; then
+  flock -w "${PALACE_LOCK_WAIT:-5}" 9 2>/dev/null || true
+fi
+
 if post "$BODY"; then
   # Daemon is up → drain up to 10 queued cards. Stop at the first failure and
   # requeue everything not successfully sent (no card is ever lost or duplicated).

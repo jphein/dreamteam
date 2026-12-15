@@ -20,12 +20,16 @@ STATE="${DREAMTEAM_STATE:-$ROOT/state}"
 # the hook die at 5 s (rc 124) BEFORE the marker was cleared and BEFORE the scope was stopped: the next SessionStart's
 # crash-audit false-positived and the project's `sleep infinity` anchor stayed for days. Now the marker and the scopes are
 # dealt with in milliseconds, whatever the palace does; the card goes out from a process of its own (setsid, never the
-# hook's wait), and palace-file.sh still queues it on any failure, so no card is lost to a slow palace. A card the harness
-# kills mid-send (the whole host going down) is lost: it is telemetry, the marker/scope work is not.
+# hook's wait), and palace-file.sh ATTEMPTS to queue it when the send fails (a slow or refusing palace). NOT promised: a card
+# survives the host going down, the harness killing the writer's cgroup or process tree, a hook killed between the marker
+# removal and the launch (the local steps are bounded by `timeout 2` each, so that window is a few seconds at worst), or
+# palace-file.sh's own silent no-ops (no env file, no curl/jq). `setsid` takes the writer out of the hook's process group
+# and the stdout/stderr/stdin redirects keep it off the hook's pipes; it does not protect against a cgroup kill. The card
+# is telemetry; the marker and scope work is what the hook is for.
 _CARD=""
 if [ -f "$STATE/active" ]; then
   _MTEAM="$(jq -r '.team // "?"' "$STATE/active" 2>/dev/null || echo '?')"; [ -n "$_MTEAM" ] || _MTEAM="?"
-  _COUNTS="$(bash "$ROOT/scripts/roster.sh" --json 2>/dev/null \
+  _COUNTS="$(timeout 2 bash "$ROOT/scripts/roster.sh" --json 2>/dev/null \
     | jq -r '.counts | "\(.lead) lead, \(.active) active, \(.idle) idle, \(.dead) dead"' 2>/dev/null || true)"
   [ -n "$_COUNTS" ] || _COUNTS="roster unavailable"
   _CARD="clean shutdown — team ${_MTEAM} · roster: ${_COUNTS} · $(date +%FT%T)"
@@ -51,11 +55,11 @@ stop_scope_if_empty() {
   # tmux-spawn-*.scope, so the night's scope held only its tmux server, and stopping it killed the runner.
   case "$scope" in dreamteam-nightly-*) return 0;; esac
   [ "${DREAMTEAM_SCOPE_OWNED:-0}" = 1 ] && [ "$scope" = "${DREAMTEAM_SCOPE_NAME:-}" ] && return 0
-  systemctl --user is-active --quiet "$scope.scope" 2>/dev/null || return 0
-  for pid in $(pgrep -f 'claude/versions' 2>/dev/null); do
+  timeout 2 systemctl --user is-active --quiet "$scope.scope" 2>/dev/null || return 0
+  for pid in $(timeout 2 pgrep -f 'claude/versions' 2>/dev/null); do
     grep -q "$scope.scope" "/proc/$pid/cgroup" 2>/dev/null && return 0   # occupied — leave it
   done
-  systemctl --user stop "$scope.scope" 2>/dev/null || true
+  timeout 2 systemctl --user stop "$scope.scope" 2>/dev/null || true
 }
 if command -v systemctl >/dev/null 2>&1; then
   stop_scope_if_empty "$DT_SCOPE"
@@ -65,9 +69,9 @@ fi
 # The card, last and detached (see ORDER above): the hook never waits for the palace.
 if [ -n "$_CARD" ]; then
   if command -v setsid >/dev/null 2>&1; then
-    setsid bash "$ROOT/scripts/palace-file.sh" --topic dreamteam "$_CARD" >/dev/null 2>&1 </dev/null &
+    PALACE_LOCK_WAIT=30 setsid bash "$ROOT/scripts/palace-file.sh" --topic dreamteam "$_CARD" >/dev/null 2>&1 </dev/null &
   else
-    bash "$ROOT/scripts/palace-file.sh" --topic dreamteam "$_CARD" >/dev/null 2>&1 </dev/null &
+    PALACE_LOCK_WAIT=30 bash "$ROOT/scripts/palace-file.sh" --topic dreamteam "$_CARD" >/dev/null 2>&1 </dev/null &
   fi
   disown 2>/dev/null || true
 fi
