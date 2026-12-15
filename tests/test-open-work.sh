@@ -310,5 +310,11 @@ check "a table-ish line starting with # after the header is counted as unparsed:
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookP | partial | Fixed parser; follow-up needed |' '| 2026-12-15 | hookQ | pr | merged (PR pending) |' '| 2026-12-15 | hookR | replay | CLOSED verified 2026-12-15 (nebula): the guard is not yet needed elsewhere |' >> "$TMP/def/TF.md"; run
 check "tooling friction: 'Fixed parser; follow-up needed' and 'merged (PR pending)' are open; 'CLOSED verified ...' stays closed (1 base open + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
 
+# 18 xreview round 8 of the timer PR
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookV | x | Closed verified; follow-up implementation incomplete and in progress |' '| 2026-12-15 | hookW | y | CLOSED verified 2026-12-15 (nebula): partially applied |' '| 2026-12-15 | hookX | z | CLOSED verified 2026-12-15 (nebula): fully merged |' >> "$TMP/def/TF.md"; run
+check "tooling friction: an undated 'Closed verified' with incomplete/in progress is open; a dated CLOSED verified that says partially is open; a clean dated one is closed (1 base + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+reset_fixtures; printf '%s\n' '| 12-15 | a | /now | x | shipped; implementation incomplete |' '| 12-15 | b | /now | x | shipped, half-done |' '| 12-15 | c | /now | x | shipped; work in progress |' >> "$TMP/def/PF.md"; run
+check "plan friction: shipped with incomplete / half-done / in progress is open (1 base open + 3)" '[ "$(src plan_friction "s[\"count\"]")" = 4 ]'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

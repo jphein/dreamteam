@@ -422,7 +422,7 @@ UNFINISHED = re.compile(r"\b(pending|required|needed|failed|not verified|remaini
 
 
 TERMINAL_START = re.compile(r"^\W*(fixed\b|fix:|shipped\b|merged\b|done\b|closed\b|resolved\b|declined\b|moot\b|wont\s*fix\b|won't fix\b)", re.I)
-CLOSED_VERIFIED = re.compile(r"^\W*closed\s+verified\b", re.I)   # nebula's #428 convention: a replay on current main proved it, authoritative
+CLOSED_VERIFIED = re.compile(r"^\W*closed\s+verified\s+\d{4}-\d{2}-\d{2}\b", re.I)   # nebula's #428 shape (date included): a replay on current main proved it
 LEFT_TO_DO = re.compile(r"\b(pending|needed|todo|not yet|not verified|still open|follow-?up (needed|row|below|pending))\b", re.I)
 HEDGED_WORDS = re.compile(r"\b(partial(ly)?|incomplete|half[- ]done|in progress|work in progress|wip)\b", re.I)   # anywhere in the cell
 HEDGED = re.compile(r"\b(partial(ly)?|still open|not verified|remaining work|not done)\b|\?", re.I)
@@ -437,7 +437,7 @@ def tf_open(fix):
         return True
     if TERMINAL_START.match(fix):      # "Fixed ...", "fix: ...", "shipped ...": names what was done ("Fix needed" does not match)
         if CLOSED_VERIFIED.match(fix):
-            return False
+            return bool(HEDGED_WORDS.search(fix))   # authoritative, unless it says the work is partial or still in progress
         # ... unless it hedges at once ("Shipped partially", "Fixed? not verified") or names work left anywhere
         # ("Fixed parser; follow-up needed", "merged (PR pending)")
         return bool(HEDGED.search(fix[:60]) or HEDGED_WORDS.search(fix) or LEFT_TO_DO.search(fix) or STRONG_UNFINISHED.search(fix))
@@ -445,7 +445,7 @@ def tf_open(fix):
 
 
 def plan_closed(status):
-    return bool(re.match(r"^\W*(shipped|declined)\b", status, re.I)) and not UNFINISHED.search(status)
+    return bool(re.match(r"^\W*(shipped|declined)\b", status, re.I)) and not UNFINISHED.search(status) and not HEDGED_WORDS.search(status)
 
 
 def date_epoch(cell):
