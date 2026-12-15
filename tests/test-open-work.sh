@@ -316,5 +316,9 @@ check "tooling friction: an undated 'Closed verified' with incomplete/in progres
 reset_fixtures; printf '%s\n' '| 12-15 | a | /now | x | shipped; implementation incomplete |' '| 12-15 | b | /now | x | shipped, half-done |' '| 12-15 | c | /now | x | shipped; work in progress |' >> "$TMP/def/PF.md"; run
 check "plan friction: shipped with incomplete / half-done / in progress is open (1 base open + 3)" '[ "$(src plan_friction "s[\"count\"]")" = 4 ]'
 
+# 19 xreview round 11 of the timer PR: only the triaged row's own id closes
+reset_fixtures; printf '%s\n' '| snippet `99999999` | DUP | duplicate of `06d5b83b`, same ask |' >> "$TMP/def/triage.md"; run
+check "deferrals: an id mentioned in the evidence of a DUP line does not close that other row (06d5b83b stays open; 184ec1c9 closed by its own line)" '[ "$(src deferrals "s[\"count\"]")" = 1 ] && src deferrals "[i[\"id\"] for i in s[\"items\"]]" | grep -q 06d5b83b'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

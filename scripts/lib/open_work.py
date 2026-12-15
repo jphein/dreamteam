@@ -560,8 +560,13 @@ def read_deferrals():
     closed_ids = set()
     if os.path.isfile(triage):
         for ln in open(triage, encoding="utf-8"):
-            if re.search(r"\|\s*(CLOSE-DONE|CLOSE-MOOT|DUP|WONTDO)\s*\|", ln):
-                closed_ids.update(re.findall(r"`([0-9a-f]{8})`", ln))
+            # the triaged row is named in the FIRST cell ("row (snippet, id)") and its class is the SECOND: only that
+            # cell's last backticked id closes, never an id mentioned in the evidence ("duplicate of `bbbbbbbb`")
+            cells = [c.strip() for c in split_cells(ln.strip())[1:-1]] if ln.lstrip().startswith("|") else []
+            if len(cells) >= 2 and cells[1] in ("CLOSE-DONE", "CLOSE-MOOT", "DUP", "WONTDO"):
+                ids = re.findall(r"`([0-9a-f]{8})`", cells[0])
+                if ids:
+                    closed_ids.add(ids[-1])
     header, allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
     li, ri, si, ii = (col(header, w, "deferrals") for w in ("lane", "row", "state", "item"))
     rows = [c for c in allrows if re.fullmatch(r"[0-9a-f]{8}", c[ri])]
