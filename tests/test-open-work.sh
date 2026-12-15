@@ -339,5 +339,10 @@ check "random junk and unrecognised free text read OPEN: the default is open (1 
 reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | abc1234 the parser now rejects it |' '| 2026-12-15 | b | x | https://github.com/jphein/dreamteam/pull/428 |' '| 2026-12-15 | c | x | merged in dreamteam#9 |' '| 2026-12-15 | d | x | Done. |' >> "$TMP/def/TF.md"; run
 check "explicit terminal markers (a sha, a PR link, merged, done) with nothing unfinished are closed (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
 
+# 22 handoffs: an unreadable directory is a counted lower bound, never an error (the final familiar run failed the whole line on one)
+reset_fixtures; mkdir -p "$TMP/proj/locked/inner"; chmod 000 "$TMP/proj/locked"; run
+chmod 755 "$TMP/proj/locked"
+check "handoffs: a directory find cannot enter is a lower-bound note, the source stays ok" '[ "$(src handoffs "s[\"status\"]")" = ok ] && src handoffs "s.get(\"note\",\"\")" | grep -q "not readable"'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

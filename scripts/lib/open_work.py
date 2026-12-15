@@ -649,15 +649,20 @@ def read_handoffs():
             raise SourceError(f"handoffs: {e}")
         errs = [ln for ln in p.stderr.splitlines() if ln.strip()]
         # find exits 1 for directories it may not enter. Those are counted and said; any other complaint is an error.
-        if p.returncode not in (0, 1) or (p.returncode == 1 and not errs) or any("Permission denied" not in ln for ln in errs):
-            raise SourceError(f"handoffs: find exit {p.returncode}: {(errs or [''])[0][:140]}")
+        # A path that vanishes while find walks a busy tree ("No such file or directory") is counted the same way: it is gone,
+        # but a count taken during churn is not a complete census, so the note says lower bound. Anything else is an error,
+        # and the message names the line that tripped it (not just the first line).
+        tolerated = ("Permission denied", "No such file or directory")
+        bad = [ln for ln in errs if not any(t in ln for t in tolerated)]
+        if p.returncode not in (0, 1) or (p.returncode == 1 and not errs) or bad:
+            raise SourceError(f"handoffs: find exit {p.returncode}: {(bad or errs or [''])[0][:160]}")
         denied += len(errs)
         for ln in p.stdout.splitlines():
             t, _, path = ln.partition("\t")
             found.append((int(float(t)), path))
     SCOPE["handoffs"] = f"find -maxdepth {HANDOFF_DEPTH} under {':'.join(rs)}; pruned: .git node_modules .venv venv vendor __pycache__ .stversions .cache"
     if denied:
-        NOTES["handoffs"] = f"{denied} directories not readable, skipped (a lower bound)"
+        NOTES["handoffs"] = f"{denied} directories not readable or vanished during the walk, skipped (a lower bound)"
     if not found:
         raise SourceError("handoffs: no HANDOFF*.md of any age under the roots: the reader cannot see (no zero)")
     return [item("handoffs", p, os.path.basename(p), os.path.basename(os.path.dirname(os.path.dirname(p))) or "", t, t, "stale")
