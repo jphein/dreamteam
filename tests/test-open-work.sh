@@ -230,7 +230,7 @@ check "ledger without its table header: error, not zero" '[ "$(src tooling_frict
 reset_fixtures; printf '%s\n' '|2026-12-13|hookE|bare pipes, no spaces|open|' >> "$TMP/def/TF.md"; run
 check "a table line written without spaces around the pipes still counts" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
 reset_fixtures; printf '%s\n' '| 2026-12-13 | short row |' >> "$TMP/def/TF.md"; run
-check "a short table line is counted as skipped: the line says lower bound and is not ok" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ] && echo "$LINE" | grep -q "lower bound"'
+check "a row with missing cells is counted as OPEN (its status cannot be proven closed) and said in info, not dropped" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ] && src tooling_friction "s[\"info\"]" | grep -q "missing cells"'
 reset_fixtures; mkdir "$TMP/proj/bad$(printf '\t')dir"; git init -q "$TMP/proj/bad$(printf '\t')dir"; run
 check "branches: a repository git could not read is an error (a partial read is no count)" '[ "$(src branches "s[\"status\"]")" = error ]'
 reset_fixtures; mkdir -p "$TMP/proj/scratch/locked"; echo h > "$TMP/proj/scratch/locked/HANDOFF-x.md"; chmod 000 "$TMP/proj/scratch/locked"; run; chmod 755 "$TMP/proj/scratch/locked"
@@ -253,6 +253,14 @@ reset_fixtures; echo "0123456789ab  [handback] Decide the thing  due none  15m  
 check "asks: --status all says open, --status open says handback for the same id: error" '[ "$(src asks "s[\"status\"]")" = error ]'
 reset_fixtures; echo "deadbeef0001  [open] Not in the all read  due none  1m  f  a→b  key=n" >> "$S/ask-open.txt"; run
 check "asks: a filtered item the all-states read does not know: error" '[ "$(src asks "s[\"status\"]")" = error ]'
+
+# 9 xreview round 4
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookK | review | Implementation reviewed with the team; waiting for deployment |' >> "$TMP/def/TF.md"; run
+check "tooling friction: 'waiting for deployment' beyond char 40 is open" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '\n%s\n' '2026-12-15 | widget | Open |' >> "$TMP/def/TF.md"; run
+check "a damaged row after a blank line is still counted as unparsed: lower bound" 'echo "$LINE" | grep -q "lower bound"'
+reset_fixtures; rm -f "$TMP/state/open-work.json"; run --only asks
+check "--only prints a PARTIAL look and publishes no line and no file under the check's name" '[ "$RC" = 0 ] && grep -q "^PARTIAL open-work" "$TMP/out" && [ -z "$LINE" ] && [ ! -e "$TMP/state/open-work.json" ] && [ ! -s "$TMP/state/snapshots.jsonl" ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

@@ -6,7 +6,7 @@
 #   open-work.sh              measure, write the JSON, append today's snapshot, publish the CHECK line
 #   open-work.sh --json       also print the full JSON (every item: id, title, owner, age, last touch, state)
 #   open-work.sh --no-snapshot   measure and publish; do not append to the ledger (tests, dry looks)
-#   open-work.sh --only a,b   only those sources (flow asks gh_prs gh_issues tooling_friction plan_friction
+#   open-work.sh --only a,b   a look at some sources (flow asks gh_prs gh_issues tooling_friction plan_friction
 #                             deferrals branches handoffs); the snapshot is skipped, a partial count is no snapshot
 #
 # Line:  CHECK open-work ok   · N open: flow a, asks b, …; 0 untouched 14 d or more, 0 without an owner · daily, owner Sen
@@ -64,6 +64,14 @@ python3 -I "$ROOT/scripts/lib/open_work.py" "${args[@]}" > "$W/doc.json" 2> "$W/
 mapfile -t S < <(python3 -I "$ROOT/scripts/lib/open_work.py" --summarize "$W/doc.json") || die 1 "the summary did not finish"
 [ "${#S[@]}" -eq 3 ] || die 1 "the summary is not three lines"
 status=${S[0]}; fact=${S[1]}; snap=${S[2]}
+
+# --only is a look at some sources: it never publishes a line or a file under the full check's name (a partial
+# measurement must not read as the whole one), it prints what it saw and exits
+if [ -n "$ONLY" ]; then
+  echo "PARTIAL open-work (only $ONLY; nothing published): $status · $fact"
+  [ "$PRINT" = 1 ] && cat "$W/doc.json"
+  DONE=1; exit 0
+fi
 
 # publish and snapshot under one lock: two runs never both append today's line, and never publish each other's half
 exec 8> "$DIR/.lock" || die 1 "cannot open the lock"

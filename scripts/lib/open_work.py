@@ -45,6 +45,7 @@ class SourceError(Exception):
 
 
 SCOPE = {}   # per source: what was measured, when that is narrower than the name says (published in the JSON)
+INFO = {}    # per source: something worth knowing that does not make the count a lower bound (published in the JSON)
 NOTES = {}   # per source: something the reader could not see. The count is then a LOWER BOUND: said in the JSON, and the line cannot be ok
 
 
@@ -217,6 +218,28 @@ def read_gh(kind):
 
 
 # ---------------------------------------------------------------- friction ledgers
+def split_cells(line):
+    """Split a Markdown table line on its pipes, but not on an escaped pipe or one inside a `code span`."""
+    cells, cur, in_code, esc = [], [], False, False
+    for ch in line:
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\" and not in_code:
+            cur.append(ch)
+            esc = True
+        elif ch == "`":
+            in_code = not in_code
+            cur.append(ch)
+        elif ch == "|" and not in_code:
+            cells.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    cells.append("".join(cur))
+    return cells
+
+
 def table_rows(path, header_need, source):
     """(header, rows) of the first Markdown table whose header holds every word of header_need. Cells split on a bare
     pipe; a column is found by its header word (col()), never by position. A data line with too few cells, or a line
@@ -224,7 +247,7 @@ def table_rows(path, header_need, source):
     lower bound). A missing header is an error."""
     if not os.path.isfile(path):
         raise SourceError(f"{path}: not a readable file")
-    header, rows, skipped, in_block = None, [], 0, False
+    header, rows, skipped, padded, in_block = None, [], 0, 0, False
     for ln in open(path, errors="replace"):
         ln = ln.rstrip("\n")
         if not ln.strip() or ln.lstrip().startswith("#"):
@@ -233,21 +256,28 @@ def table_rows(path, header_need, source):
         if re.match(r"^\s*\|[\s:|-]+\|\s*$", ln):
             continue
         if not ln.lstrip().startswith("|"):
-            if header is not None and in_block:
-                skipped += 1      # a line inside the table block that is not a row: damaged or missing its outer pipe
+            if header is not None and (in_block or ln.count("|") >= 1):
+                skipped += 1      # after the header, a line with a pipe (or inside the block) that is not a row: damaged
             continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", ln.strip())[1:-1]]
+        cells = [c.strip() for c in split_cells(ln.strip())[1:-1]]
         if header is None:
             if all(any(w.lower() in c.lower() for c in cells) for w in header_need):
                 header, in_block = [c.lower() for c in cells], True
             continue
         in_block = True
         if len(cells) < len(header):
-            skipped += 1
-            continue
+            if len(cells) < 2:
+                skipped += 1
+                continue
+            # a row with missing cells (the real ledger has some): its status cannot be proven closed, so it is
+            # padded with empty cells (an empty Fix/Status reads as open) and counted in INFO, not dropped
+            padded += 1
+            cells = cells + [""] * (len(header) - len(cells))
         rows.append(cells)
     if header is None:
         raise SourceError(f"{path}: no table header with {header_need} (the file shape changed?)")
+    if padded:
+        INFO[source] = f"{padded} row(s) with missing cells counted as open (their status cannot be proven closed)"
     if skipped:
         NOTES[source] = f"{skipped} table line(s) not parsed as rows (a lower bound)"
     return header, rows
@@ -265,7 +295,7 @@ UNFINISHED = re.compile(r"\b(pending|required|needed|failed|not verified|remaini
 
 TERMINAL_START = re.compile(r"^\W*(fixed\b|fix:|shipped\b|merged\b|done\b|closed\b|resolved\b|declined\b|moot\b|wont\s*fix\b|won't fix\b)", re.I)
 HEDGED = re.compile(r"\b(partial(ly)?|still open|not verified|remaining work|not done)\b|\?", re.I)
-STRONG_UNFINISHED =re.compile(r"\b(pending|needed|not verified|remaining|todo|not yet|follow-?up|blocked|failed|still open)\b", re.I)
+STRONG_UNFINISHED = re.compile(r"\b(pending|needed|not verified|remaining|todo|not yet|follow-?up|blocked|failed|still open|waiting|awaiting|unresolved|not fixed|not done)\b", re.I)
 
 
 def tf_open(fix):
@@ -497,6 +527,8 @@ def main(argv):
             res[name] = {"status": "ok", "count": len(items), "items": items}
             if NOTES.get(name):
                 res[name]["note"] = NOTES[name]
+            if INFO.get(name):
+                res[name]["info"] = INFO[name]
             if SCOPE.get(name):
                 res[name]["scope"] = SCOPE[name]
         except SourceError as e:
