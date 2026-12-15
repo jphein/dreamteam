@@ -140,11 +140,40 @@ def heredoc_ops(line: str) -> list[tuple[bool, str]]:
                 k += 1
             word = line[j:k]
             if word:
-                out.append((q, re.sub(r"['\"\\]", "", word)))
+                out.append((q, unquote_word(word)))
             i = k
             continue
         i += 1
     return out
+
+
+def unquote_word(word: str) -> str:
+    """WORD with quote removal as bash does it (xreview dt#430 r4 #2): inside '…' every character is literal,
+    backslashes included; inside "…" a backslash escapes only $ ` " \\; outside, a backslash escapes the next
+    character."""
+    out, i, n, sq, dq = [], 0, len(word), False, False
+    while i < n:
+        c = word[i]
+        if sq:
+            if c == "'":
+                sq = False
+            else:
+                out.append(c)
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif c == "\\" and i + 1 < n:
+            nxt = word[i + 1]
+            if dq and nxt not in '$`"\\':
+                out.append(c)
+            else:
+                out.append(nxt)
+                i += 1
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def split_heredocs(cmd: str) -> tuple[str, list[str]]:
@@ -298,6 +327,10 @@ def segments(cmd: str, depth: int = 0) -> list[list[str]] | None:
             w = _word(seg[i])
             if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or w in KEYWORDS or w == "":
                 i += 1
+            elif w and set(w) <= set("<>&"):          # a leading redirection and its target (dt#430 r4 #3)
+                i += 2
+            elif w.isdigit() and i + 1 < len(seg) and seg[i + 1] and set(seg[i + 1]) <= set("<>&"):
+                i += 3                                  # 2> file
             elif os.path.basename(w) in WRAPPERS:
                 i += 1
                 while i < len(seg) and (seg[i].startswith("-") or re.fullmatch(r"[0-9.]+[smhd]?", seg[i])
@@ -406,11 +439,53 @@ def _ansi_c(t: str) -> str:
     not one."""
     if not t.startswith("$"):
         return ""
-    s = t[1:]
-    try:
-        return s.encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
-    except (UnicodeError, ValueError):
-        return s
+    return bash_ansi_c(t[1:])
+
+
+SIMPLE_ESC = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+              "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def bash_ansi_c(s: str) -> str:
+    """The body of a $'…' word decoded as bash does: \\a…\\v, \\nnn (1-3 octal), \\xHH (1-2 hex), \\uHHHH (1-4),
+    \\UHHHHHHHH (1-8), \\cX; an unknown escape keeps its backslash (xreview dt#430 r4 #1: Python's codec needs four
+    digits for \\u, so $'\\u78review' was missed). A trailing quote, if shlex left one, is dropped."""
+    out, i, n = [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c != "\\" or i + 1 >= n:
+            out.append(c)
+            i += 1
+            continue
+        e = s[i + 1]
+        i += 2
+        if e in SIMPLE_ESC:
+            out.append(SIMPLE_ESC[e])
+        elif e in "01234567":
+            j = i
+            while j < n and j < i + 2 and s[j] in "01234567":
+                j += 1
+            out.append(chr(int(e + s[i:j], 8) & 0xFF))
+            i = j
+        elif e in "xuU":
+            width = {"x": 2, "u": 4, "U": 8}[e]
+            j = i
+            while j < n and j < i + width and s[j] in "0123456789abcdefABCDEF":
+                j += 1
+            if j == i:
+                out.append("\\" + e)
+            else:
+                try:
+                    out.append(chr(int(s[i:j], 16)))
+                except (ValueError, OverflowError):
+                    out.append("?")
+                i = j
+        elif e == "c" and i < n:
+            out.append(chr(ord(s[i]) & 0x1F))
+            i += 1
+        else:
+            out.append("\\" + e)
+    return "".join(out)
 
 
 def _json_body(text: str) -> str:

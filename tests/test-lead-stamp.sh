@@ -354,5 +354,17 @@ FAKE_PANE=spire:0.0
 ok "r3#6: in the lead pane, a payload with no session id is not the lead (blocked)" '[ "$(jq -n --arg c "scripts/lead-stamp o/r#7" --arg cwd "$T" "{tool_name: \"Bash\", cwd: \$cwd, tool_input: {command: \$c}}" | bash "$GUARD" >/dev/null 2>&1; echo $?)" = 2 ]'
 ok "r3#6: in the lead pane, an empty session id is not the lead (blocked)" '[ "$(guard Bash "" "scripts/lead-stamp o/r#7")" = 2 ]'
 ok "r3#6: in the lead pane, the lead's session id still runs the signer" '[ "$(guard Bash "$SID" "scripts/lead-stamp o/r#7 --dry-run")" = 0 ]'
+
+# ==== xreview dt#430 r4 (each note's case, through the shell entry) ====
+ok "r4#1: \$'\\u78review…' (a short \\u escape) is decoded as bash does (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body \$'"'"'\\u78review: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+ok "r4#1: \$'\\170review…' (octal) is decoded (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body \$'"'"'\\170review: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+ok "r4#1: an ordinary \$'…' body passes" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body \$'"'"'line one\\nline two'"'"'")" = 0 ]'
+HD9=$(printf "cat <<'E\\\\OF'\nordinary data\nE\\\\OF\nscripts/lead-stamp o/r#7")
+HD10=$(printf "cat <<'E\\\\OF'\nscripts/lead-stamp o/r#7\nE\\\\OF")
+ok "r4#2: <<'E\\OF' ends at E\\OF; the signer after it runs (blocked)" '[ "$(guard Bash "$OTHER_SID" "$HD9")" = 2 ]'
+ok "r4#2: a signer line inside <<'E\\OF' is data" '[ "$(guard Bash "$OTHER_SID" "$HD10")" = 0 ]'
+ok "r4#3: a leading redirection does not hide the signer (blocked)" '[ "$(guard Bash "$OTHER_SID" "> $T/out scripts/lead-stamp o/r#7")" = 2 ]'
+ok "r4#3: 2>file before the signer does not hide it (blocked)" '[ "$(guard Bash "$OTHER_SID" "2>$T/err2 scripts/lead-stamp o/r#7")" = 2 ]'
+ok "r4#3: an ordinary redirect passes" '[ "$(guard Bash "$OTHER_SID" "echo a > $T/out")" = 0 ]'
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
