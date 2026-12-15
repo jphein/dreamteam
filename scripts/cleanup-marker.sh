@@ -12,17 +12,23 @@ ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 STATE="${DREAMTEAM_STATE:-$ROOT/state}"
 
 # #10: a marker present at SessionEnd means a team ran this session AND it's a
-# clean exit (an OOM/terminal-loss never fires SessionEnd). File a completion card
-# BEFORE clearing the marker. palace-file.sh self-gates (DREAMTEAM_TEST / no daemon
-# → silent queue) and writes no stdout. No marker → no team ran → no card.
+# clean exit (an OOM/terminal-loss never fires SessionEnd): a completion card is filed. No marker → no team ran → no card.
+#
+# ORDER (row ab30a809, measured 2026-12-15): everything LOCAL comes first, the palace card LAST and DETACHED. The hook runs
+# under the harness's SessionEnd limit (hooks.json: 5 s) while palace-file.sh may take up to ~16 s when the daemon is slow
+# or unreachable (familiar asleep: connect 3 s, max-time 8 s, one retry). With the card first, an unreachable palace made
+# the hook die at 5 s (rc 124) BEFORE the marker was cleared and BEFORE the scope was stopped: the next SessionStart's
+# crash-audit false-positived and the project's `sleep infinity` anchor stayed for days. Now the marker and the scopes are
+# dealt with in milliseconds, whatever the palace does; the card goes out from a process of its own (setsid, never the
+# hook's wait), and palace-file.sh still queues it on any failure, so no card is lost to a slow palace. A card the harness
+# kills mid-send (the whole host going down) is lost: it is telemetry, the marker/scope work is not.
+_CARD=""
 if [ -f "$STATE/active" ]; then
   _MTEAM="$(jq -r '.team // "?"' "$STATE/active" 2>/dev/null || echo '?')"; [ -n "$_MTEAM" ] || _MTEAM="?"
   _COUNTS="$(bash "$ROOT/scripts/roster.sh" --json 2>/dev/null \
     | jq -r '.counts | "\(.lead) lead, \(.active) active, \(.idle) idle, \(.dead) dead"' 2>/dev/null || true)"
   [ -n "$_COUNTS" ] || _COUNTS="roster unavailable"
-  bash "$ROOT/scripts/palace-file.sh" --topic dreamteam \
-    "clean shutdown — team ${_MTEAM} · roster: ${_COUNTS} · $(date +%FT%T)" \
-    >/dev/null 2>&1 || true
+  _CARD="clean shutdown — team ${_MTEAM} · roster: ${_COUNTS} · $(date +%FT%T)"
 fi
 
 rm -f "$STATE/active"
@@ -54,5 +60,15 @@ stop_scope_if_empty() {
 if command -v systemctl >/dev/null 2>&1; then
   stop_scope_if_empty "$DT_SCOPE"
   [ "$DT_SCOPE" != "dreamteam-agents" ] && stop_scope_if_empty "dreamteam-agents"
+fi
+
+# The card, last and detached (see ORDER above): the hook never waits for the palace.
+if [ -n "$_CARD" ]; then
+  if command -v setsid >/dev/null 2>&1; then
+    setsid bash "$ROOT/scripts/palace-file.sh" --topic dreamteam "$_CARD" >/dev/null 2>&1 </dev/null &
+  else
+    bash "$ROOT/scripts/palace-file.sh" --topic dreamteam "$_CARD" >/dev/null 2>&1 </dev/null &
+  fi
+  disown 2>/dev/null || true
 fi
 exit 0

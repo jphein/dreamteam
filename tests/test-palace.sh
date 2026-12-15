@@ -134,12 +134,15 @@ echo '{"hook_event_name":"PostCompact"}' | runscript compact-guard.sh >/dev/null
 reset
 printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
 runscript cleanup-marker.sh >/dev/null 2>&1
+# ROW ab30a809: the card is filed by a DETACHED writer after the hook's local work (so a slow palace cannot make the hook
+# miss its 5 s limit): wait, bounded, for it to land; the marker and scope work is already done when the hook returns.
+for _ in $(seq 50); do [ "$(nposts)" -ge 1 ] && break; sleep 0.1; done; sleep 0.3
 [ "$(nposts)" -eq 1 ] && ok "cleanup-marker files exactly one clean-shutdown card" || bad "cleanup-marker cards=$(nposts)"
 grep -qi 'clean shutdown' "$TMP/curl.bodies" && ok "cleanup-marker card says 'clean shutdown'" || bad "cleanup card ($(cat "$TMP/curl.bodies"))"
 [ ! -f "$TMP/state/active" ] && ok "cleanup-marker clears the marker after filing" || bad "marker not cleared"
 # no marker → no team ran → no card
 reset
-runscript cleanup-marker.sh >/dev/null 2>&1
+runscript cleanup-marker.sh >/dev/null 2>&1; sleep 1
 [ "$(nposts)" -eq 0 ] && ok "cleanup-marker files NO card when no team ran" || bad "cleanup-marker carded with no marker ($(nposts))"
 
 # ── 11. incident-report --save files one card and still prints the report ───
