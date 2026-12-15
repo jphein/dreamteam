@@ -43,9 +43,15 @@ A working copy can lag its remote, so a ledger that lives in git is never read f
   (`OPEN_WORK_LEDGER_REF` to change the ref). A failed fetch is an **error**. The bytes read must hash to the blob the
   ref names (blob control). A tip older than `OPEN_WORK_LEDGER_MAX_AGE_H` (24) makes the count a lower bound (`warn`):
   a quiet repo, or a fetch that sees nothing new. A working copy that differs from the ref is said in `info`.
-- **plan FRICTION** (`OPEN_WORK_PLAN_REPO`, default `~/srv/plan.realm.watch`, local-only, no remote to fetch): the file's
-  mtime is checked against the last commit that touched it (the last gated merge). A file older than that merge that
-  differs from HEAD is a lagging checkout: **error**. A file newer than the merge is uncommitted work: read, said in `info`.
+- **plan FRICTION** (`OPEN_WORK_PLAN_REPO`, default `~/srv/plan.realm.watch`, local-only, no remote to fetch): read from
+  `git show HEAD:docs/FRICTION.md`, the gated state, never from the working file (a restored older version with a trivial
+  edit and a fresh mtime defeats every mtime or history check, xreview round 3). The bytes must hash to HEAD's blob. When
+  the working file differs from HEAD the count is a lower bound (`warn`): rows only in the working file are not counted.
+- **Tooling-friction closed rule:** a Fix cell is closed when it opens with a terminal word (fixed, shipped, merged, done,
+  closed, resolved, declined, moot) and does not hedge or name work left (`pending`, `needed`, `todo`, `not yet`,
+  `not verified`, `still open`, `follow-up needed|row|below|pending`); `CLOSED verified ...` (nebula's #428 replay tag) is
+  authoritative. Any other cell is open if it names unfinished work. On the merged ledger: 264 open of 568, all 65
+  `CLOSED verified` rows closed, all 74 `STILL OPEN` rows open.
 - **DEFERRALS** (Syncthing'd, untracked, so nothing to fetch): a `.sync-conflict-` or partial `.syncthing.*.tmp` file in the
   folder, or an older-named list modified later than the newest-by-name one, makes the count a lower bound.
 - `OPEN_WORK_TOOLING_FRICTION` / `OPEN_WORK_PLAN_FRICTION` (a file path) bypass these controls and say so in `info`: for tests, not for the timer.

@@ -127,40 +127,30 @@ def fresh_repo_text(repo, rel, source, ref):
 
 
 def local_repo_text(repo, rel, source):
-    """A ledger in a local-only repo (no remote, so no fetch): the working file is the live one. Control: its mtime
-    against the last gated merge (the last commit that touched it). A working file OLDER than that commit is a lagging
-    checkout: an error. A file that differs from HEAD but is newer is uncommitted work: read, and said in INFO."""
-    path = os.path.join(repo, rel)
-    if not os.path.isfile(path):
-        raise SourceError(f"{path}: not a readable file")
+    """A ledger in a local-only repo (no remote, so no fetch). Its HEAD is the gated state: the text is read from
+    `git show HEAD:rel`, never from the working file, because a working file can be a restored older version or a
+    stale checkout whose mtime and bytes no freshness check can fully vouch for (xreview round 3 found the
+    "restore an old version, add a blank line, touch it" path). The bytes must hash to HEAD's blob. When the working
+    file differs from HEAD the count is a lower bound (uncommitted rows are not counted) and the note says so."""
     if not os.path.exists(os.path.join(repo, ".git")):
         raise SourceError(f"{source}: {repo} is not a git checkout")
-    raw = open(path, "rb").read()
-    mt = int(os.path.getmtime(path))
+    want = git_bytes(repo, "rev-parse", "--verify", f"HEAD:{rel}").decode().strip()
+    data = git_bytes(repo, "show", f"HEAD:{rel}")
+    if blob_id(data) != want:
+        raise SourceError(f"{source}: the bytes read do not hash to the blob {want[:12]} that HEAD names")
     last = git_bytes(repo, "log", "-1", "--format=%ct", "--", rel).decode().strip()
     if not last:
         raise SourceError(f"{source}: {rel} has no commit in {repo}")
-    last = int(last)
-    head = git_bytes(repo, "rev-parse", "--verify", f"HEAD:{rel}").decode().strip()
-    SCOPE[source] = f"{rel}, last gated change {iso(last)}, file modified {iso(mt)}"
-    if blob_id(raw) != head:
-        if mt < last:
-            raise SourceError(f"{source}: {rel} (modified {iso(mt)}) is older than the last gated merge ({iso(last)}) and differs from HEAD: a lagging checkout")
-        # a restored older version gets a fresh mtime, so the mtime alone cannot prove the file is current: the bytes must
-        # not be an exact earlier version of the file (anything else is HEAD plus edits)
-        # every blob the file ever had, from the whole history, in one call (no depth limit: a limit would let a
-        # version from before it read as "edits")
-        history = set()
-        for ln in git_bytes(repo, "log", "--format=", "--raw", "--no-abbrev", "--", rel).decode("utf-8", "replace").splitlines():
-            parts = ln.split()
-            if ln.startswith(":") and len(parts) >= 5:
-                history.add(parts[3])
-        history.discard(head)
-        if blob_id(raw) in history:
-            raise SourceError(f"{source}: {rel} is an exact older version of the file, not HEAD's: a restored or lagging file")
-        INFO[source] = f"{rel} has edits newer than the last gated merge ({iso(last)}); the working file was read"
+    SCOPE[source] = f"{rel} as of HEAD {git_bytes(repo, 'rev-parse', '--short=9', 'HEAD').decode().strip()}, last gated change {iso(int(last))}"
+    wc = os.path.join(repo, rel)
     try:
-        return raw.decode("utf-8")
+        differs = (not os.path.isfile(wc)) or blob_id(open(wc, "rb").read()) != want
+    except OSError:
+        differs = True
+    if differs:
+        add(NOTES, source, f"the working file of {rel} differs from HEAD (uncommitted edits or a lagging file): the gated HEAD was read, so rows only in the working file are not counted (a lower bound)")
+    try:
+        return data.decode("utf-8")
     except UnicodeDecodeError as e:
         raise SourceError(f"{source}: {rel} is not UTF-8 ({e})")
 
@@ -426,6 +416,8 @@ UNFINISHED = re.compile(r"\b(pending|required|needed|failed|not verified|remaini
 
 
 TERMINAL_START = re.compile(r"^\W*(fixed\b|fix:|shipped\b|merged\b|done\b|closed\b|resolved\b|declined\b|moot\b|wont\s*fix\b|won't fix\b)", re.I)
+CLOSED_VERIFIED = re.compile(r"^\W*closed\s+verified\b", re.I)   # nebula's #428 convention: a replay on current main proved it, authoritative
+LEFT_TO_DO = re.compile(r"\b(pending|needed|todo|not yet|not verified|still open|follow-?up (needed|row|below|pending))\b", re.I)
 HEDGED = re.compile(r"\b(partial(ly)?|still open|not verified|remaining work|not done)\b|\?", re.I)
 STRONG_UNFINISHED = re.compile(r"\b(pending|needed|not verified|remaining|todo|not yet|follow-?up|blocked|failed|still open|waiting|awaiting|unresolved|not fixed|not done)\b", re.I)
 
@@ -437,7 +429,11 @@ def tf_open(fix):
     if not fix.strip() or re.match(r"^\W*open\b", fix, re.I):
         return True
     if TERMINAL_START.match(fix):      # "Fixed ...", "fix: ...", "shipped ...": names what was done ("Fix needed" does not match)
-        return bool(HEDGED.search(fix[:60]))   # ... unless it hedges at once: "Shipped partially", "Fixed? not verified"
+        if CLOSED_VERIFIED.match(fix):
+            return False
+        # ... unless it hedges at once ("Shipped partially", "Fixed? not verified") or names work left anywhere
+        # ("Fixed parser; follow-up needed", "merged (PR pending)")
+        return bool(HEDGED.search(fix[:60]) or LEFT_TO_DO.search(fix))
     return bool(UNFINISHED.search(fix[:40]) or STRONG_UNFINISHED.search(fix))   # any other cell is read whole
 
 

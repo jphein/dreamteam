@@ -301,5 +301,9 @@ check "a row with no trailing pipe and a closed last cell is closed" '[ "$(src t
 reset_fixtures; printf '%s\n' '#123 | 2026-12-15 | Open' >> "$TMP/def/TF.md"; run
 check "a table-ish line starting with # after the header is counted as unparsed: lower bound, not ok" 'echo "$LINE" | grep -q "lower bound"'
 
+# 17 xreview round 3 of the timer PR: a terminal-led cell that names work left is open; nebula's CLOSED verified is authoritative
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookP | partial | Fixed parser; follow-up needed |' '| 2026-12-15 | hookQ | pr | merged (PR pending) |' '| 2026-12-15 | hookR | replay | CLOSED verified 2026-12-15 (nebula): the guard is not yet needed elsewhere |' >> "$TMP/def/TF.md"; run
+check "tooling friction: 'Fixed parser; follow-up needed' and 'merged (PR pending)' are open; 'CLOSED verified ...' stays closed (1 base open + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

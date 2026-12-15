@@ -3,7 +3,7 @@
 # from a freshly FETCHED ref, never from a working copy that can lag (familiar's dreamteam sat behind #428 on 2026-12-15
 # and tooling_friction moved the wrong way). Hermetic: a bare "origin" and a clone built in a temp dir, no network.
 # Rules under test: a failed fetch is an error; the fetched ref, not the working copy, is what is counted; a tip older
-# than the limit makes the count a lower bound; the plan ledger's file must not be older than its last gated merge;
+# than the limit makes the count a lower bound; the plan ledger is read from its HEAD (a differing working file is a lower bound);
 # Syncthing conflict or partial files make the deferrals count a lower bound.
 set -uo pipefail
 ROOT="${OPEN_WORK_TEST_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -77,28 +77,22 @@ mkplan() {  # mkplan: a repo with a committed FRICTION.md
   printf '%s\n' '# Friction log' '| Date | JP words | Page | Fix | Status |' '|---|---|---|---|---|' '| 10-27 | a thing | /now | did it | shipped abc1234 |' '| 12-14 | another | /now | will do | open |' > "$TMP/plan/docs/FRICTION.md"
   G -C "$TMP/plan" add docs/FRICTION.md; GIT_COMMITTER_DATE="@$NOW" GIT_AUTHOR_DATE="@$NOW" G -C "$TMP/plan" commit -q -m gated
 }
-mkplan; touch -d "@$((NOW-60))" "$TMP/plan/docs/FRICTION.md"
+mkplan
 rd plan_friction
-check "plan: a committed, unmodified file reads fine" '[ "$(f plan_friction "s[\"status\"]")" = ok ] && [ "$(f plan_friction "s[\"count\"]")" = 1 ]'
-mkplan; printf '| 12-15 | newer | /now | x | open |\n' >> "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+600))" "$TMP/plan/docs/FRICTION.md"
+check "plan: a clean repo reads HEAD: 1 open row, status ok, scope names HEAD" '[ "$(f plan_friction "s[\"status\"]")" = ok ] && [ "$(f plan_friction "s[\"count\"]")" = 1 ] && f plan_friction "s.get(\"scope\",\"\")" | grep -q "as of HEAD"'
+check "plan: a clean repo has no lower-bound note" '[ "$(f plan_friction "s.get(\"note\",\"\")")" = "" ]'
+mkplan; printf '| 12-15 | newer | /now | x | open |\n' >> "$TMP/plan/docs/FRICTION.md"
 rd plan_friction
-check "plan: edits NEWER than the last gated merge are read and said in info" '[ "$(f plan_friction "s[\"count\"]")" = 2 ] && f plan_friction "s.get(\"info\",\"\")" | grep -q "newer than the last gated merge"'
-mkplan; printf '| 12-15 | newer | /now | x | open |\n' >> "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW-86400))" "$TMP/plan/docs/FRICTION.md"
-rd plan_friction
-check "plan: a file OLDER than the last gated merge that differs from HEAD is a lagging checkout: error" '[ "$(f plan_friction "s[\"status\"]")" = error ] && f plan_friction "s.get(\"error\",\"\")" | grep -q "lagging checkout"'
-mkplan; cp "$TMP/plan/docs/FRICTION.md" "$TMP/v1.md"; printf '| 12-15 | later | /now | x | open |\n' >> "$TMP/plan/docs/FRICTION.md"
-G -C "$TMP/plan" add docs/FRICTION.md; GIT_COMMITTER_DATE="@$((NOW+100))" GIT_AUTHOR_DATE="@$((NOW+100))" G -C "$TMP/plan" commit -q -m gated2
-cp "$TMP/v1.md" "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+5000))" "$TMP/plan/docs/FRICTION.md"      # an older version restored: a FRESH mtime, stale bytes
-rd plan_friction
-check "plan: a restored older version with a fresh mtime is an error (bytes equal an earlier commit's)" '[ "$(f plan_friction "s[\"status\"]")" = error ] && f plan_friction "s.get(\"error\",\"\")" | grep -q "exact older version"'
+check "plan: uncommitted rows are NOT counted (HEAD is the gated truth) and the count is a lower bound" '[ "$(f plan_friction "s[\"count\"]")" = 1 ] && f plan_friction "s.get(\"note\",\"\")" | grep -q "differs from HEAD"'
 mkplan; cp "$TMP/plan/docs/FRICTION.md" "$TMP/v1.md"
-for i in $(seq 1 205); do printf '| 12-15 | row%s | /now | x | open |\n' "$i" >> "$TMP/plan/docs/FRICTION.md"; G -C "$TMP/plan" commit -q -am "c$i"; done
-cp "$TMP/v1.md" "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+9000))" "$TMP/plan/docs/FRICTION.md"      # the very first version, 205 commits back
+for i in 1 2 3; do printf '| 12-15 | row%s | /now | x | open |\n' "$i" >> "$TMP/plan/docs/FRICTION.md"; G -C "$TMP/plan" commit -q -am "c$i"; done
+cp "$TMP/v1.md" "$TMP/plan/docs/FRICTION.md"; printf '\n' >> "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+9000))" "$TMP/plan/docs/FRICTION.md"   # restored old version + a blank line + a fresh mtime
 rd plan_friction
-check "plan: a version restored from MORE than 200 commits back is still an error (no history limit)" '[ "$(f plan_friction "s[\"status\"]")" = error ] && f plan_friction "s.get(\"error\",\"\")" | grep -q "exact older version"'
+check "plan: a restored old version with a trivial edit and a fresh mtime cannot pass as current: HEAD's 4 open rows are counted, the note says the file differs" '[ "$(f plan_friction "s[\"count\"]")" = 4 ] && f plan_friction "s.get(\"note\",\"\")" | grep -q "differs from HEAD"'
 mkplan; rm -rf "$TMP/plan/.git"
 rd plan_friction
 check "plan: not a git checkout is an error" '[ "$(f plan_friction "s[\"status\"]")" = error ]'
+
 
 # ---- deferrals: Syncthing'd, untracked: what the folder shows
 mkroll() {
