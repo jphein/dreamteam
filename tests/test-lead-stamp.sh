@@ -237,6 +237,9 @@ rc=$(run_ls o/r#7); ok "r1#7: another key's .pub refuses before posting (rc $rc)
 mv "$T/pub.save" "$LEAD_STAMP_KEY.pub"
 mkdir -m 700 "$T/rsa"; ssh-keygen -q -t rsa -b 2048 -N "" -f "$T/rsa/id_rsa"
 rc=$(LEAD_STAMP_KEY="$T/rsa/id_rsa" run_ls o/r#7); ok "r1#7: a key pair that is not ed25519 refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
+cp "$LEAD_STAMP_KEY.pub" "$T/pub.save"; sed -i 's/^ssh-ed25519 /ssh-rsa /' "$LEAD_STAMP_KEY.pub"
+rc=$(run_ls o/r#7); ok "r1#7: the right blob under another key type refuses as not ed25519 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
+mv "$T/pub.save" "$LEAD_STAMP_KEY.pub"
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo 's/rounds 3/rounds 2/' > "$T/gh/tamper"
 rc=$(run_ls o/r#7); ok "r1#7: a read-back whose stamp line changed (token intact) is 4 (rc $rc)" '[ "$rc" = 4 ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo '/^xreview: MERGE/d' > "$T/gh/tamper"
