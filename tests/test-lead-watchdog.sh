@@ -44,7 +44,10 @@ for n in os.listdir("/proc"):
     finally: os.close(fd)
 PY
 }
-trap 'tmux -L lwtest kill-server 2>/dev/null; reap_stubs; rm -rf "$T"' EXIT
+# ROW (Sen 2026-12-15 03:38): a PRIVATE tmux socket per run, so two suites at once (or a run beside a live `lwtest`) never
+# share a server, a session or a pane. A fixed -L name made a second suite's sessions collide with the first's.
+LW="lwtest-$$"
+trap 'tmux -L $LW kill-server 2>/dev/null; reap_stubs; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/state" "$T/checks" "$T/leadcwd"
 cat > "$T/bin/claude" <<'EOF'
 #!/bin/bash
@@ -68,39 +71,40 @@ printf '#!/bin/bash\nsleep 40\n' > "$T/bin/claude-wrap"; chmod +x "$T/bin/claude
 : > "$T/env.sh"
 CWDR=$(cd "$T/leadcwd" && pwd -P)
 export STUB_OUT="$T" PATH="$T/bin:$PATH" LEAD_WATCHDOG_STATE="$T/state" CHECKS_DIR="$T/checks" \
-       LEAD_LAUNCH_ENV="$T/env.sh" LEAD_WATCHDOG_MAIL="$T/bin/true-mail" LEAD_TMUX_SOCKET=lwtest LEAD_WATCHDOG_WAIT=5 \
+       LEAD_LAUNCH_ENV="$T/env.sh" LEAD_WATCHDOG_MAIL="$T/bin/true-mail" LEAD_TMUX_SOCKET=$LW LEAD_WATCHDOG_WAIT=5 \
        LEAD_SHELL_CMD="bash --norc --noprofile" LEAD_SCOPE_RUN="$T/bin/scope-run" LEAD_SCOPE_UNIT="lead-lwtest$$"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "ok   $1"; }
 bad() { fail=$((fail+1)); echo "FAIL $1"; }
 run() { bash "$WD" 2>&1; }
-SID=11111111-2222-3333-4444-555555555555
+S8=$(printf "%08x" $(( ($$ * 65537 + RANDOM * 32768 + RANDOM) & 0xffffffff )))   # ROW: the id is UNIQUE PER RUN: the watchdog refuses to start a lead while ANY process on the host carries it in its command line, so a second suite at once (every stub carried the same fixed id) collided through the process table
+SID=${S8}-2222-3333-4444-555555555555
 OTHER=99999999-8888-7777-6666-555555555555
 reset() { reap_stubs; rm -f "$T/claude.args" "$T/claude.cwd" "$T/claude.pid" "$T/state/lead-watchdog.relaunches" "$T/state/lead-watchdog.off" "$T/scope-run.log" "$T/scope-fail.log" "$T/hook.count" "$T/hook.at" "$T/hook.send" "$T/hook.send-pane" "$T/hook.respawn" "$T/hook.pause" "$T/elsewhere.out" "$T/claude.fds" "$T/claude.stdin" "$T/claude.starts" "$T/state/lead-launch.last"; }
 sess_file() { printf 'session=%s\npane=%s\ncwd=%s\n' "$SID" "${1:-lwtest:0.0}" "${2:-$CWDR}" > "$T/state/lead.session"; }
 fresh() {  # a server with one session `lwtest`, one pane at a bash prompt; $1 = text to print first
-    tmux -L lwtest kill-server 2>/dev/null; reset
+    tmux -L $LW kill-server 2>/dev/null; reset
     # kill-server returns before the old server has gone; start, then WAIT until the session is there
     for _try in 1 2 3 4 5 6 7 8 9 10; do
-        tmux -L lwtest new-session -d -s lwtest -x 160 -y 30 "bash --norc --noprofile" 2>/dev/null
+        tmux -L $LW new-session -d -s lwtest -x 160 -y 30 "bash --norc --noprofile" 2>/dev/null
         sleep 0.4
-        tmux -L lwtest has-session -t =lwtest 2>/dev/null && break
+        tmux -L $LW has-session -t =lwtest 2>/dev/null && break
     done
     sleep 0.3
-    [ -n "${1:-}" ] && { tmux -L lwtest send-keys -t lwtest:0.0 -l "printf '%s\n' \"$1\""; tmux -L lwtest send-keys -t lwtest:0.0 Enter; sleep 0.5; }
+    [ -n "${1:-}" ] && { tmux -L $LW send-keys -t lwtest:0.0 -l "printf '%s\n' \"$1\""; tmux -L $LW send-keys -t lwtest:0.0 Enter; sleep 0.5; }
     rm -f "$T/state/lead.session"
 }
 resumed() { grep -q -- "--resume $SID --permission-mode bypassPermissions" "$T/claude.args" 2>/dev/null; }
 typed_nothing() { [ ! -e "$T/claude.args" ] && [ ! -s "$T/state/lead-watchdog.relaunches" ]; }
-panes() { tmux -L lwtest list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null | sort | tr '\n' ' '; }
+panes() { tmux -L $LW list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null | sort | tr '\n' ' '; }
 
 # ── alive, and the plain relaunch ───────────────────────────────────────────────────────────────────────────
-fresh ""; sess_file; tmux -L lwtest send-keys -t lwtest:0.0 -l "sleep 15"; tmux -L lwtest send-keys -t lwtest:0.0 Enter; sleep 0.5
+fresh ""; sess_file; tmux -L $LW send-keys -t lwtest:0.0 -l "sleep 15"; tmux -L $LW send-keys -t lwtest:0.0 Enter; sleep 0.5
 out=$(run); grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && typed_nothing && ok "alive → ok, nothing typed" || bad "alive: $out"
 
 fresh ""; sess_file; sleep 1.2
 out=$(run)
-grep -q "^CHECK lead-liveness ok · relaunched 11111111 in lwtest:0.0 .* from lead.session in scope lead-lwtest$$.scope" <<<"$out" && resumed && ok "dead at a prompt + lead.session → the lead is resumed from the file" || bad "relaunch: $out $(cat "$T/claude.args" 2>&1)"
+grep -q "^CHECK lead-liveness ok · relaunched ${S8} in lwtest:0.0 .* from lead.session in scope lead-lwtest$$.scope" <<<"$out" && resumed && ok "dead at a prompt + lead.session → the lead is resumed from the file" || bad "relaunch: $out $(cat "$T/claude.args" 2>&1)"
 [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && ok "relaunch recorded once" || bad "relaunch history"
 grep -q -- "^--unit=lead-lwtest$$ -p ManagedOOMPreference=avoid claude --resume $SID --permission-mode bypassPermissions relaunched by lead-watchdog at " "$T/scope-run.log" 2>/dev/null \
   && ok "the lead is launched through the scope runner: its own named unit, the oomd preference set at creation" || bad "scope call: $(cat "$T/scope-run.log" 2>&1)"
@@ -126,7 +130,7 @@ printf 'session=%s\npane=lwtest:0.0\ncwd=%s\nlaunch=. %s/evil-env.sh; claude --r
 # the launcher must be there before anything is typed: a copy of the watchdog with no launcher beside it
 mkdir -p "$T/nolaunch/lib"; cp "$WD" "$T/nolaunch/"; cp "$here/scripts/lib/lead-record.sh" "$T/nolaunch/lib/"
 fresh ""; sess_file; sleep 1.0; out=$(bash "$T/nolaunch/lead-watchdog.sh" 2>&1); sleep 0.4
-grep -q "^CHECK lead-liveness fail · the launcher (.*/nolaunch/lead-launch.sh) is missing" <<<"$out" && typed_nothing && ! tmux -L lwtest capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' \
+grep -q "^CHECK lead-liveness fail · the launcher (.*/nolaunch/lead-launch.sh) is missing" <<<"$out" && typed_nothing && ! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' \
   && ok "no launcher beside the watchdog: fail, nothing typed (not a command that cannot run)" || bad "missing launcher: $out"
 fresh ""; sess_file; out=$(LEAD_LAUNCH_ENV='/x; touch /nope' run)
 grep -q 'not in a plain form' <<<"$out" && typed_nothing && ok "a launch-env setting that is not a plain path: nothing typed" || bad "launch env: $out"
@@ -135,7 +139,7 @@ grep -q '^CHECK lead-liveness fail · no valid lead.session (its cwd= line is no
 # the record is COMPLETE and UNAMBIGUOUS or it is no record (xreview r2 finding 5)
 badrec() {  # <name> <expected reason, a grep pattern> <record text>
     fresh ""; printf '%b' "$3" > "$T/state/lead.session"; sleep 0.6; out=$(run); sleep 0.3
-    grep -q "^CHECK lead-liveness fail · no valid lead.session ($2" <<<"$out" && typed_nothing && [ -z "$(pgrep -P "$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}')")" ] \
+    grep -q "^CHECK lead-liveness fail · no valid lead.session ($2" <<<"$out" && typed_nothing && [ -z "$(pgrep -P "$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')")" ] \
       && ok "record: $1 → fail, nothing typed" || bad "record: $1: $out"
 }
 badrec "no cwd line (no default directory)" "session, pane and cwd must each be there exactly once" "session=$SID\npane=lwtest:0.0\n"
@@ -151,25 +155,25 @@ fresh ""; sess_file; chmod 666 "$T/state/lead.session"; sleep 0.6; out=$(run)
 grep -q 'no valid lead.session (lead.session can be written by others' <<<"$out" && typed_nothing && ok "record: a file others can write → fail, nothing typed" || bad "writable record: $out"
 rm -f "$T/state/lead.session"
 # a running child in the default-looking pane does NOT make a missing or corrupt record ok
-fresh ""; tmux -L lwtest send-keys -t lwtest:0.0 -l "sleep 15"; tmux -L lwtest send-keys -t lwtest:0.0 Enter; sleep 0.5; out=$(run)
+fresh ""; tmux -L $LW send-keys -t lwtest:0.0 -l "sleep 15"; tmux -L $LW send-keys -t lwtest:0.0 Enter; sleep 0.5; out=$(run)
 grep -q '^CHECK lead-liveness fail · no valid lead.session (there is no lead.session)' <<<"$out" && ! grep -q ' ok · ' <<<"$out" && ok "something runs in a pane but there is NO record: fail, never ok" || bad "ok without a record: $out"
 printf 'session=%s\npane=lwtest:0.0\ncwd=/x; touch /nope\n' "$SID" > "$T/state/lead.session"; out=$(run)
 grep -q '^CHECK lead-liveness fail · no valid lead.session' <<<"$out" && ! grep -q ' ok · ' <<<"$out" && ok "something runs in the recorded pane but the record is corrupt: fail, never ok" || bad "ok with a corrupt record: $out"
 
 # ── the prompt: pending text, continuation prompts, dead panes, live panes ──────────────────────────────────
-fresh ""; sess_file; tmux -L lwtest send-keys -t lwtest:0.0 -l "touch $T/UNINTENDED #"; sleep 1.2; out=$(run); sleep 0.5
+fresh ""; sess_file; tmux -L $LW send-keys -t lwtest:0.0 -l "touch $T/UNINTENDED #"; sleep 1.2; out=$(run); sleep 0.5
 [ ! -e "$T/UNINTENDED" ] && resumed && ok "pending text at the prompt is discarded (Ctrl-U); only the relaunch runs" || bad "pending input ran: $out"
-fresh ""; sess_file; tmux -L lwtest send-keys -t lwtest:0.0 -l "; touch $T/UNINTENDED2 #"; tmux -L lwtest send-keys -t lwtest:0.0 C-a; sleep 1.2; out=$(run); sleep 0.5
+fresh ""; sess_file; tmux -L $LW send-keys -t lwtest:0.0 -l "; touch $T/UNINTENDED2 #"; tmux -L $LW send-keys -t lwtest:0.0 C-a; sleep 1.2; out=$(run); sleep 0.5
 [ ! -e "$T/UNINTENDED2" ] && resumed && ok "pending text with the cursor at its start is discarded too (Ctrl-E, then Ctrl-U)" || bad "pending suffix ran: $out"
-fresh ""; sess_file; tmux -L lwtest send-keys -t lwtest:0.0 -l "if true; then touch $T/PS2RAN"; tmux -L lwtest send-keys -t lwtest:0.0 Enter; sleep 1.2; out=$(run); sleep 0.5
+fresh ""; sess_file; tmux -L $LW send-keys -t lwtest:0.0 -l "if true; then touch $T/PS2RAN"; tmux -L $LW send-keys -t lwtest:0.0 Enter; sleep 1.2; out=$(run); sleep 0.5
 grep -q 'pane respawned' <<<"$out" && [ ! -e "$T/PS2RAN" ] && resumed && ok "a pane at a continuation prompt is respawned and the lead resumed; the unfinished command never runs" || bad "not-a-prompt: $out"
 [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$CWDR" ] && ok "…the respawned pane is in the recorded directory" || bad "respawn cwd: $(cat "$T/claude.cwd" 2>&1)"
-fresh ""; sess_file; tmux -L lwtest set-option -t lwtest remain-on-exit on; tmux -L lwtest send-keys -t lwtest:0.0 -l "exit"; tmux -L lwtest send-keys -t lwtest:0.0 Enter; sleep 0.8
-[ "$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_dead}')" = 1 ] && ok "fixture: the pane is dead and kept" || bad "fixture: pane not dead"
+fresh ""; sess_file; tmux -L $LW set-option -t lwtest remain-on-exit on; tmux -L $LW send-keys -t lwtest:0.0 -l "exit"; tmux -L $LW send-keys -t lwtest:0.0 Enter; sleep 0.8
+[ "$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_dead}')" = 1 ] && ok "fixture: the pane is dead and kept" || bad "fixture: pane not dead"
 out=$(run); grep -q 'from lead.session, pane respawned' <<<"$out" && resumed && ok "a dead pane (remain-on-exit) is respawned and the lead resumed" || bad "dead pane: $out"
-fresh ""; sess_file; tmux -L lwtest send-keys -t lwtest:0.0 -l "sleep 20; echo not-a-prompt-line"; tmux -L lwtest send-keys -t lwtest:0.0 Enter; sleep 0.6
-pid_before=$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}'); out=$(run)
-grep -q 'has a running child' <<<"$out" && [ "$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}')" = "$pid_before" ] && typed_nothing && ok "a pane with something running is left alone (no respawn, nothing typed)" || bad "live pane touched: $out"
+fresh ""; sess_file; tmux -L $LW send-keys -t lwtest:0.0 -l "sleep 20; echo not-a-prompt-line"; tmux -L $LW send-keys -t lwtest:0.0 Enter; sleep 0.6
+pid_before=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}'); out=$(run)
+grep -q 'has a running child' <<<"$out" && [ "$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')" = "$pid_before" ] && typed_nothing && ok "a pane with something running is left alone (no respawn, nothing typed)" || bad "live pane touched: $out"
 
 # ── guards ──────────────────────────────────────────────────────────────────────────────────────────────────
 fresh ""; sess_file; touch "$T/state/lead-watchdog.off"; out=$(run)
@@ -183,34 +187,34 @@ grep -q 'exec 9>"\$LOCK"' "$WD" && grep -q '^LOCK="\$STATE/lead.lock"' "$WD" && 
   && ok "the watchdog and the launcher name the SAME lock file, <state>/lead.lock, and no other" || bad "lock path"
 
 # ── the place is restored as recorded ───────────────────────────────────────────────────────────────────────
-tmux -L lwtest kill-server 2>/dev/null; sleep 0.5; reset; sess_file lwtest:3.0
+tmux -L $LW kill-server 2>/dev/null; sleep 0.5; reset; sess_file lwtest:3.0
 out=$(run)
-grep -q '^CHECK lead-liveness ok · relaunched 11111111 in lwtest:3.0 .* from lead.session, session recreated' <<<"$out" && resumed && ok "no tmux server: the session is recreated and the lead resumed in the RECORDED window (lwtest:3.0)" || bad "recreate, no server: $out panes=$(panes)"
+grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:3.0 .* from lead.session, session recreated' <<<"$out" && resumed && ok "no tmux server: the session is recreated and the lead resumed in the RECORDED window (lwtest:3.0)" || bad "recreate, no server: $out panes=$(panes)"
 [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$CWDR" ] && ok "…in the recorded working directory" || bad "recreate cwd: $(cat "$T/claude.cwd" 2>&1)"
-grep -q -- '--unit=tmux-lwtest.* tmux -L lwtest new-session -d -s lwtest' "$T/scope-run.log" 2>/dev/null && ok "a tmux server the watchdog starts goes through the scope runner (never a child of the unit)" || bad "server scope: $(cat "$T/scope-run.log" 2>&1)"
+grep -q -- '--unit=tmux-lwtest.* tmux -L '"$LW"' new-session -d -s lwtest' "$T/scope-run.log" 2>/dev/null && ok "a tmux server the watchdog starts goes through the scope runner (never a child of the unit)" || bad "server scope: $(cat "$T/scope-run.log" 2>&1)"
 [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && ok "a recreation counts as one relaunch" || bad "recreate history"
 reset; sess_file lwtest:3.0; out=$(run)
 ! grep -q 'holds the lock' <<<"$out" && grep -q 'has a running child\|relaunched' <<<"$out" && ok "the lock is not leaked to the tmux server the watchdog started (the next tick runs)" || bad "lock leaked: $out"
 
-tmux -L lwtest kill-server 2>/dev/null; sleep 0.5
-for _try in 1 2 3 4 5; do tmux -L lwtest new-session -d -s other "bash --norc --noprofile" 2>/dev/null; sleep 0.4; tmux -L lwtest has-session -t =other 2>/dev/null && break; done
+tmux -L $LW kill-server 2>/dev/null; sleep 0.5
+for _try in 1 2 3 4 5; do tmux -L $LW new-session -d -s other "bash --norc --noprofile" 2>/dev/null; sleep 0.4; tmux -L $LW has-session -t =other 2>/dev/null && break; done
 reset; sess_file lwtest:3.0; out=$(run)
-grep -q 'relaunched 11111111 in lwtest:3.0 .* session recreated' <<<"$out" && ! grep -q 'new-session' "$T/scope-run.log" && tmux -L lwtest has-session -t =other 2>/dev/null \
+grep -q 'relaunched '"$S8"' in lwtest:3.0 .* session recreated' <<<"$out" && ! grep -q 'new-session' "$T/scope-run.log" && tmux -L $LW has-session -t =other 2>/dev/null \
   && ok "server alive, session gone: recreated by the running server at the recorded window; the other session untouched" || bad "recreate, server alive: $out $(cat "$T/scope-run.log" 2>&1)"
 
 # windows 0 and 5 exist; the lead is recorded in window 3, which is gone. The lowest free index is 1, so a
 # window made "anywhere" would not be 3.
-fresh ""; tmux -L lwtest new-window -d -t lwtest:5 "bash --norc --noprofile"; sleep 0.4; sess_file lwtest:3.0
+fresh ""; tmux -L $LW new-window -d -t lwtest:5 "bash --norc --noprofile"; sleep 0.4; sess_file lwtest:3.0
 out=$(run)
-grep -q 'relaunched 11111111 in lwtest:3.0 .* window 3 recreated' <<<"$out" && resumed && ok "window gone, session alive: the window is made again AT ITS RECORDED INDEX (3, not the lowest free) and the lead resumed there" || bad "window recreate: $out panes=$(panes)"
-[ -z "$(pgrep -P "$(tmux -L lwtest display -p -t lwtest:5.0 '#{pane_pid}')")" ] && [ -z "$(pgrep -P "$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}')")" ] && ok "…the session's other windows were not typed into" || bad "another window was touched"
-fresh ""; tmux -L lwtest split-window -d -t lwtest:0 "bash --norc --noprofile"; sleep 0.4; tmux -L lwtest kill-pane -t lwtest:0.1; sleep 0.4; sess_file lwtest:0.1
+grep -q 'relaunched '"$S8"' in lwtest:3.0 .* window 3 recreated' <<<"$out" && resumed && ok "window gone, session alive: the window is made again AT ITS RECORDED INDEX (3, not the lowest free) and the lead resumed there" || bad "window recreate: $out panes=$(panes)"
+[ -z "$(pgrep -P "$(tmux -L $LW display -p -t lwtest:5.0 '#{pane_pid}')")" ] && [ -z "$(pgrep -P "$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')")" ] && ok "…the session's other windows were not typed into" || bad "another window was touched"
+fresh ""; tmux -L $LW split-window -d -t lwtest:0 "bash --norc --noprofile"; sleep 0.4; tmux -L $LW kill-pane -t lwtest:0.1; sleep 0.4; sess_file lwtest:0.1
 out=$(run)
-grep -q 'relaunched 11111111 in lwtest:0.1 .* pane recreated in window 0' <<<"$out" && resumed && [ -z "$(pgrep -P "$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}')")" ] \
+grep -q 'relaunched '"$S8"' in lwtest:0.1 .* pane recreated in window 0' <<<"$out" && resumed && [ -z "$(pgrep -P "$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')")" ] \
   && ok "pane gone from a window that still has another pane: a pane is made in that window; the other pane is not typed into" || bad "pane recreate: $out panes=$(panes)"
 
 for why in "no id" "bad id" "kill-switch" "loop guard"; do
-  tmux -L lwtest kill-session -t =lwtest 2>/dev/null; tmux -L lwtest has-session -t =other 2>/dev/null || tmux -L lwtest new-session -d -s other "bash --norc --noprofile"; reset; sess_file lwtest:3.0
+  tmux -L $LW kill-session -t =lwtest 2>/dev/null; tmux -L $LW has-session -t =other 2>/dev/null || tmux -L $LW new-session -d -s other "bash --norc --noprofile"; reset; sess_file lwtest:3.0
   case "$why" in
     "no id") rm -f "$T/state/lead.session" ;;
     "bad id") printf 'session=zzz; touch %s/BADID\npane=lwtest:3.0\n' "$T" > "$T/state/lead.session" ;;
@@ -218,38 +222,38 @@ for why in "no id" "bad id" "kill-switch" "loop guard"; do
     "loop guard") now=$(date +%s); printf '%s\n%s\n%s\n' "$((now-100))" "$((now-200))" "$((now-300))" > "$T/state/lead-watchdog.relaunches" ;;
   esac
   out=$(run)
-  ! tmux -L lwtest has-session -t =lwtest 2>/dev/null && [ ! -e "$T/claude.args" ] && [ ! -e "$T/BADID" ] && ! grep -q '· ok ·\| ok · relaunched' <<<"$out" \
+  ! tmux -L $LW has-session -t =lwtest 2>/dev/null && [ ! -e "$T/claude.args" ] && [ ! -e "$T/BADID" ] && ! grep -q '· ok ·\| ok · relaunched' <<<"$out" \
     && ok "session gone, $why: nothing is made" || bad "session gone, $why: $out"
 done
-fresh ""; tmux -L lwtest new-window -d -t lwtest:5 "bash --norc --noprofile"; sleep 0.3; tmux -L lwtest kill-pane -t lwtest:0.0; sleep 0.3
+fresh ""; tmux -L $LW new-window -d -t lwtest:5 "bash --norc --noprofile"; sleep 0.3; tmux -L $LW kill-pane -t lwtest:0.0; sleep 0.3
 sess_file lwtest:0.0; now=$(date +%s); printf '%s\n%s\n%s\n' "$((now-100))" "$((now-200))" "$((now-300))" > "$T/state/lead-watchdog.relaunches"
-nw=$(tmux -L lwtest list-windows -t =lwtest | wc -l); out=$(run)
-grep -q '3 relaunches already' <<<"$out" && [ "$(tmux -L lwtest list-windows -t =lwtest | wc -l)" = "$nw" ] && ok "window gone, loop guard: no window made" || bad "loop, window: $out"
+nw=$(tmux -L $LW list-windows -t =lwtest | wc -l); out=$(run)
+grep -q '3 relaunches already' <<<"$out" && [ "$(tmux -L $LW list-windows -t =lwtest | wc -l)" = "$nw" ] && ok "window gone, loop guard: no window made" || bad "loop, window: $out"
 rm -f "$T/state/lead.session" "$T/state/lead-watchdog.relaunches"; out=$(run)
-grep -q 'fail · no valid lead.session (there is no lead.session)' <<<"$out" && [ "$(tmux -L lwtest list-windows -t =lwtest | wc -l)" = "$nw" ] && ok "window gone, no id: no window made" || bad "no id, window: $out"
+grep -q 'fail · no valid lead.session (there is no lead.session)' <<<"$out" && [ "$(tmux -L $LW list-windows -t =lwtest | wc -l)" = "$nw" ] && ok "window gone, no id: no window made" || bad "no id, window: $out"
 
 # ── NEVER TWO LEADS ─────────────────────────────────────────────────────────────────────────────────────────
 elsewhere() { ( cd "$T" && setsid "$T/bin/claude" --resume "${1:-$SID}" > /dev/null 2>&1 < /dev/null & ) 2>/dev/null; for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.pid" ] && break; sleep 0.2; done; rm -f "$T/claude.args"; }
-tmux -L lwtest kill-server 2>/dev/null; sleep 0.4; reset; sess_file lwtest:3.0; elsewhere
+tmux -L $LW kill-server 2>/dev/null; sleep 0.4; reset; sess_file lwtest:3.0; elsewhere
 out=$(run)
-grep -q "^CHECK lead-liveness warn · the lead's id 11111111 is in the command line of $(cat "$T/claude.pid")(claude), outside lwtest:3.0: nothing made, nothing typed" <<<"$out" \
-  && ! tmux -L lwtest has-session -t =lwtest 2>/dev/null && typed_nothing && ok "session gone but the lead is ALIVE elsewhere on the host: no session made, nothing typed" || bad "lead elsewhere, session gone: $out"
+grep -q "^CHECK lead-liveness warn · the lead's id ${S8} is in the command line of $(cat "$T/claude.pid")(claude), outside lwtest:3.0: nothing made, nothing typed" <<<"$out" \
+  && ! tmux -L $LW has-session -t =lwtest 2>/dev/null && typed_nothing && ok "session gone but the lead is ALIVE elsewhere on the host: no session made, nothing typed" || bad "lead elsewhere, session gone: $out"
 fresh ""; sess_file; elsewhere; sleep 0.8; out=$(run)
-grep -q "the lead's id 11111111 is in the command line of" <<<"$out" && typed_nothing && [ -z "$(pgrep -P "$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}')")" ] \
+grep -q "the lead's id ${S8} is in the command line of" <<<"$out" && typed_nothing && [ -z "$(pgrep -P "$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')")" ] \
   && ok "the lead's pane sits at a prompt but the lead is alive in another place: nothing typed" || bad "lead elsewhere, pane at prompt: $out"
 fresh ""; sess_file; elsewhere "$OTHER"; sleep 0.8; out=$(run)
 resumed && ok "a claude resuming ANOTHER id is not the lead: the relaunch goes ahead" || bad "other id blocked the relaunch: $out"
 # host-wide means ANY process whose command line holds the id: not named claude, the id in another argument form
 fresh ""; sess_file; ( cd "$T" && setsid "$T/bin/claude-wrap" "--session=$SID" > /dev/null 2>&1 < /dev/null & ); sleep 0.8; out=$(run)
-grep -q "the lead's id 11111111 is in the command line of [0-9]*(claude-wrap), outside lwtest:0.0: nothing made, nothing typed" <<<"$out" && typed_nothing \
+grep -q "the lead's id ${S8} is in the command line of [0-9]*(claude-wrap), outside lwtest:0.0: nothing made, nothing typed" <<<"$out" && typed_nothing \
   && ok "a process NOT named claude carrying the id as --session=<id>: it is the lead, nothing typed" || bad "another name / argument form: $out"
 fresh ""; sess_file; ( cd "$T" && setsid "$T/bin/claude-wrap" "prefix${SID}suffix" > /dev/null 2>&1 < /dev/null & ); sleep 0.8; out=$(run)
-grep -q "the lead's id 11111111 is in the command line of" <<<"$out" && typed_nothing && ok "…the id anywhere inside an argument counts too" || bad "id inside an argument: $out"
+grep -q "the lead's id ${S8} is in the command line of" <<<"$out" && typed_nothing && ok "…the id anywhere inside an argument counts too" || bad "id inside an argument: $out"
 # host-wide is not uid-wide: needs a second user, so only where sudo works without a password
 if sudo -n true 2>/dev/null; then
   fresh ""; sess_file; sudo -n -u nobody setsid bash -c 'sleep 25; :' lw-other "--resume=$SID" > /dev/null 2>&1 < /dev/null &
   sleep 1.2; out=$(run)
-  grep -q "the lead's id 11111111 is in the command line of" <<<"$out" && typed_nothing && ok "a process of ANOTHER USER carrying the id counts: nothing typed" || bad "another user's process: $out"
+  grep -q "the lead's id ${S8} is in the command line of" <<<"$out" && typed_nothing && ok "a process of ANOTHER USER carrying the id counts: nothing typed" || bad "another user's process: $out"
   sudo -n pkill -u nobody -f -- "lw-other --resume=$SID" 2>/dev/null; sleep 0.3
   fresh ""; sess_file; chmod 644 "$T/state/lead.session"; sudo -n chown nobody "$T/state/lead.session"; sleep 0.6; out=$(run)
   grep -q 'no valid lead.session (lead.session is not owned by this user)' <<<"$out" && typed_nothing && ok "record: a file owned by another user → fail, nothing typed" || bad "foreign-owned record: $out"
@@ -268,7 +272,7 @@ case "\$1" in
   send) echo sent >> "$T/hook.count"
         [ -e "$T/hook.send" ] && start
         # a LAUNCH typed into the lead's own pane at this very moment (a person, or another tool, using the launcher)
-        [ -e "$T/hook.send-pane" ] && { tmux -L lwtest send-keys -t "\$(cat "$T/hook.send-pane")" -l "bash $LA"; tmux -L lwtest send-keys -t "\$(cat "$T/hook.send-pane")" Enter; sleep 1; } ;;
+        [ -e "$T/hook.send-pane" ] && { tmux -L $LW send-keys -t "\$(cat "$T/hook.send-pane")" -l "bash $LA"; tmux -L $LW send-keys -t "\$(cat "$T/hook.send-pane")" Enter; sleep 1; } ;;
   respawn) echo respawn >> "$T/hook.count"
         # a launch started ELSEWHERE between the gate and respawn-pane: it must wait for the lock
         [ -e "$T/hook.respawn" ] && { ( cd "$T" && setsid bash "$LA" > "$T/elsewhere.out" 2>&1 < /dev/null & ); sleep 1; } ;;
@@ -278,17 +282,17 @@ EOF
 chmod +x "$T/bin/hook"
 # …at the LAST gate, with text waiting on the pane's input line: not one key may reach the pane (a Ctrl-U sent
 # before the gate would erase the text, so the text still being there is the proof)
-fresh ""; sess_file; tmux -L lwtest send-keys -t lwtest:0.0 -l 'PENDINGTEXT $'; echo 2 > "$T/hook.at"; sleep 1.0; out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" run)
-grep -q "the lead's id 11111111 is in the command line of .* nothing typed (it started while the pane was being prepared)" <<<"$out" && typed_nothing \
-  && ! tmux -L lwtest capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "RACE: a lead starts after the first check, before the keys: the last gate sees it, nothing is typed" || bad "race before typing: $out"
-tmux -L lwtest capture-pane -p -t lwtest:0.0 | grep -q 'PENDINGTEXT' && ! grep -q sent "$T/hook.count" && ok "…and NOT ONE key reached the pane before that gate: the text on its input line is still there" || bad "keys before the last gate: $(tmux -L lwtest capture-pane -p -t lwtest:0.0 | tail -3)"
+fresh ""; sess_file; tmux -L $LW send-keys -t lwtest:0.0 -l 'PENDINGTEXT $'; echo 2 > "$T/hook.at"; sleep 1.0; out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" run)
+grep -q "the lead's id ${S8} is in the command line of .* nothing typed (it started while the pane was being prepared)" <<<"$out" && typed_nothing \
+  && ! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "RACE: a lead starts after the first check, before the keys: the last gate sees it, nothing is typed" || bad "race before typing: $out"
+tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'PENDINGTEXT' && ! grep -q sent "$T/hook.count" && ok "…and NOT ONE key reached the pane before that gate: the text on its input line is still there" || bad "keys before the last gate: $(tmux -L $LW capture-pane -p -t lwtest:0.0 | tail -3)"
 # AFTER the last gate (the window no repeated check can close): the launcher's own look refuses the second lead
 holders() { pgrep -f -- "$SID" | wc -l; }   # pgrep leaves itself out
 fresh ""; sess_file; touch "$T/hook.send"; sleep 1.0; out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" run); sleep 0.5
-grep -q "^CHECK lead-liveness warn · the lead's id 11111111 is in the command line of .*: the launcher refused to start a second lead (a lead is already there" <<<"$out" \
-  && [ ! -e "$T/claude.args" ] && [ "$(holders)" = 1 ] && [ -z "$(pgrep -P "$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}')")" ] \
+grep -q "^CHECK lead-liveness warn · the lead's id ${S8} is in the command line of .*: the launcher refused to start a second lead (a lead is already there" <<<"$out" \
+  && [ ! -e "$T/claude.args" ] && [ "$(holders)" = 1 ] && [ -z "$(pgrep -P "$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')")" ] \
   && ok "RACE: a lead starts AFTER the last gate, before the keys land: the launcher refuses; exactly ONE lead on the host" || bad "race after the last gate: holders=$(holders) $out"
-grep -q sent "$T/hook.count" && tmux -L lwtest capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch: refused: a lead is already there' && ok "…the hook ran between the gate and the keys, and the pane shows the launcher's refusal" || bad "after-gate fixture: $(cat "$T/hook.count" 2>&1)"
+grep -q sent "$T/hook.count" && tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch: refused: a lead is already there' && ok "…the hook ran between the gate and the keys, and the pane shows the launcher's refusal" || bad "after-gate fixture: $(cat "$T/hook.count" 2>&1)"
 
 # ── TWO WATCHDOG RUNS AT ONCE, one dead lead (ruling 7139682014 item 1) ──────────────────────────────────────
 # (i) run A is held inside its locked check-and-act section; run B starts meanwhile. B must find the lock held and
@@ -298,7 +302,7 @@ reap_stubs; fresh ""; sess_file; touch "$T/hook.pause"; sleep 1.0
 sleep 1.5; outB=$(run); wait "$wa"; sleep 0.5
 grep -q '^CHECK lead-liveness warn · the lead lock is held (a launch of the lead, or another lead-watchdog run): nothing done this tick' <<<"$outB" \
   && ok "TWO WATCHDOGS: while run A is inside its locked section, run B finds the lock held and does NOTHING" || bad "second watchdog: $outB"
-grep -q '^CHECK lead-liveness ok · relaunched 11111111 in lwtest:0.0' "$T/A.out" && [ "$(wc -l < "$T/claude.starts")" = 1 ] && [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && [ "$(holders)" = 1 ] \
+grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:0.0' "$T/A.out" && [ "$(wc -l < "$T/claude.starts")" = 1 ] && [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && [ "$(holders)" = 1 ] \
   && ok "…run A relaunches: exactly ONE lead start, ONE history line, ONE process carrying the id" || bad "two watchdogs, A: $(cat "$T/A.out") starts=$(cat "$T/claude.starts" 2>/dev/null | wc -l)"
 # (ii) both started in the same instant, no hook, three times over: whichever wins, one launch
 for round in 1 2 3; do
@@ -312,13 +316,13 @@ done
 # ── THE SAME LOCK, NOT BY LUCK (ruling item 2): the pane's environment points at ANOTHER state directory ──────
 # The tmux server (and so the pane's shell) was started with LEAD_WATCHDOG_STATE=<other>, which even holds a valid
 # record of the same lead. The watchdog runs with the real one. The launcher must refuse: it would lock another file.
-reap_stubs; tmux -L lwtest kill-server 2>/dev/null; sleep 0.5; reset; mkdir -p "$T/otherstate"
-for _try in 1 2 3 4 5; do LEAD_WATCHDOG_STATE="$T/otherstate" tmux -L lwtest new-session -d -s lwtest -x 160 -y 30 "bash --norc --noprofile" 2>/dev/null; sleep 0.4; tmux -L lwtest has-session -t =lwtest 2>/dev/null && break; done
+reap_stubs; tmux -L $LW kill-server 2>/dev/null; sleep 0.5; reset; mkdir -p "$T/otherstate"
+for _try in 1 2 3 4 5; do LEAD_WATCHDOG_STATE="$T/otherstate" tmux -L $LW new-session -d -s lwtest -x 160 -y 30 "bash --norc --noprofile" 2>/dev/null; sleep 0.4; tmux -L $LW has-session -t =lwtest 2>/dev/null && break; done
 sess_file; cp "$T/state/lead.session" "$T/otherstate/lead.session"; sleep 1.0; out=$(run); sleep 0.5
-grep -q "^CHECK lead-liveness fail · typed the launcher for 11111111 in lwtest:0.0 but no lead started .*the launcher refused: state mismatch" <<<"$out" && [ ! -e "$T/claude.args" ] && [ "$(holders)" = 0 ] \
+grep -q "^CHECK lead-liveness fail · typed the launcher for ${S8} in lwtest:0.0 but no lead started .*the launcher refused: state mismatch" <<<"$out" && [ ! -e "$T/claude.args" ] && [ "$(holders)" = 0 ] \
   && ok "a pane whose environment gives ANOTHER state directory: the launcher REFUSES (state mismatch), no lead is started" || bad "state mismatch: $out"
-tmux -L lwtest capture-pane -p -t lwtest:0.0 | grep -q "refused: the caller.s state directory" && [ ! -e "$T/otherstate/lead.lock" ] \
-  && ok "…the pane shows the refusal, and the launcher opened NO lock in the other directory" || bad "state mismatch, pane: $(tmux -L lwtest capture-pane -p -t lwtest:0.0 | tail -3) lock=$(ls "$T/otherstate")"
+tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q "refused: the caller.s state directory" && [ ! -e "$T/otherstate/lead.lock" ] \
+  && ok "…the pane shows the refusal, and the launcher opened NO lock in the other directory" || bad "state mismatch, pane: $(tmux -L $LW capture-pane -p -t lwtest:0.0 | tail -3) lock=$(ls "$T/otherstate")"
 grep -q -- "-l bash $here/scripts/lead-launch.sh \$STATE_REAL\|bash \$LAUNCHER \$STATE_REAL" "$WD" && ok "the watchdog's typed line carries the state directory it locked" || bad "typed line"
 out=$( cd "$T" && timeout 10 bash "$LA" "$T/otherstate" 2>&1 ); rc=$?
 [ "$rc" = 3 ] && grep -q "refused: the caller.s state directory" <<<"$out" && [ ! -e "$T/claude.args" ] && ok "launcher alone, given a state directory that is not its own: exit 3, nothing started" || bad "launcher mismatch: rc=$rc $out"
@@ -338,24 +342,24 @@ reap_stubs
 reap_stubs; fresh ""; sess_file; echo lwtest:0.0 > "$T/hook.send-pane"; sleep 1.0; out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" run); sleep 4.5
 [ "$(holders)" = 1 ] && [ "$(wc -l < "$T/claude.starts" 2>/dev/null)" = 1 ] && ok "RACE in the pane, between the gate and the keys: exactly ONE lead, started once" || bad "race in the pane: holders=$(holders) starts=$(cat "$T/claude.starts" 2>/dev/null | wc -l) $out"
 [ -e "$T/claude.stdin" ] && [ ! -s "$T/claude.stdin" ] && ok "…and NOTHING was typed into it: the lead read no input (the launcher discarded the watchdog's line)" || bad "typed into the lead: '$(cat "$T/claude.stdin" 2>&1)'"
-grep -q "^CHECK lead-liveness ok · relaunched 11111111 in lwtest:0.0" <<<"$out" && ok "…the line reports the one lead in the pane" || bad "race in the pane, line: $out"
-! tmux -L lwtest capture-pane -p -t lwtest:0.0 | grep -q 'refused' && ok "…no second launch ran in that pane afterwards (the typed line was not left for a shell either)" || bad "a second launch ran: $(tmux -L lwtest capture-pane -p -t lwtest:0.0 | tail -3)"
+grep -q "^CHECK lead-liveness ok · relaunched ${S8} in lwtest:0.0" <<<"$out" && ok "…the line reports the one lead in the pane" || bad "race in the pane, line: $out"
+! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'refused' && ok "…no second launch ran in that pane afterwards (the typed line was not left for a shell either)" || bad "a second launch ran: $(tmux -L $LW capture-pane -p -t lwtest:0.0 | tail -3)"
 # (b) …elsewhere, between the gate and respawn-pane. The pane is at a continuation prompt, so it is respawned. A
 #     launch started at that moment waits for the lock; afterwards two launchers want to start the lead, one after
 #     the other under the lock: exactly one does.
-reap_stubs; fresh ""; sess_file; tmux -L lwtest send-keys -t lwtest:0.0 -l "if true; then echo x"; tmux -L lwtest send-keys -t lwtest:0.0 Enter; sleep 1.0
+reap_stubs; fresh ""; sess_file; tmux -L $LW send-keys -t lwtest:0.0 -l "if true; then echo x"; tmux -L $LW send-keys -t lwtest:0.0 Enter; sleep 1.0
 touch "$T/hook.respawn"; out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" run); sleep 3
 grep -q respawn "$T/hook.count" && [ "$(holders)" = 1 ] && [ "$(wc -l < "$T/claude.starts" 2>/dev/null)" = 1 ] && ok "RACE before the respawn: a launch started between the gate and respawn-pane waited; exactly ONE lead, started once" || bad "race before respawn: holders=$(holders) starts=$(cat "$T/claude.starts" 2>/dev/null | wc -l) $out"
-grep -q 'refused: a lead is already there' "$T/elsewhere.out" 2>/dev/null || tmux -L lwtest capture-pane -p -t lwtest:0.0 | grep -q 'refused: a lead is already there' \
+grep -q 'refused: a lead is already there' "$T/elsewhere.out" 2>/dev/null || tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'refused: a lead is already there' \
   && ok "…the other launcher was refused by name (a lead is already there)" || bad "no refusal seen: $(cat "$T/elsewhere.out" 2>&1 | head -2)"
 reap_stubs
-fresh ""; sess_file; tmux -L lwtest send-keys -t lwtest:0.0 -l "if true; then echo x"; tmux -L lwtest send-keys -t lwtest:0.0 Enter; sleep 1.0
-pid_before=$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}'); echo 2 > "$T/hook.at"; out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" run)
-grep -q 'nothing typed (before the respawn)' <<<"$out" && [ "$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}')" = "$pid_before" ] && typed_nothing \
+fresh ""; sess_file; tmux -L $LW send-keys -t lwtest:0.0 -l "if true; then echo x"; tmux -L $LW send-keys -t lwtest:0.0 Enter; sleep 1.0
+pid_before=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}'); echo 2 > "$T/hook.at"; out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" run)
+grep -q 'nothing typed (before the respawn)' <<<"$out" && [ "$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')" = "$pid_before" ] && typed_nothing \
   && ok "RACE: a lead starts before the respawn: the pane is NOT respawned" || bad "race before respawn: $out"
-tmux -L lwtest kill-server 2>/dev/null; sleep 0.4; reset; sess_file lwtest:3.0; echo 2 > "$T/hook.at"
+tmux -L $LW kill-server 2>/dev/null; sleep 0.4; reset; sess_file lwtest:3.0; echo 2 > "$T/hook.at"
 out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" run)
-grep -q "the lead's id 11111111 is in the command line of" <<<"$out" && ! tmux -L lwtest has-session -t =lwtest 2>/dev/null && typed_nothing \
+grep -q "the lead's id ${S8} is in the command line of" <<<"$out" && ! tmux -L $LW has-session -t =lwtest 2>/dev/null && typed_nothing \
   && ok "RACE: a lead starts before the session is recreated: no session is made" || bad "race before recreation: $out"
 reap_stubs; fresh ""; sess_file; sleep 1.0; out=$(run)
 ! grep -q 'holds the lock' <<<"$out" && resumed && ok "a process started while the lock was held does not keep it: the next tick runs (found by this suite)" || bad "lock kept by a child: $out"
@@ -409,11 +413,11 @@ out=$(la); rc=$?; [ "$rc" = 4 ] && [ "$(holders)" = 1 ] && ok "launcher: run a s
 reap_stubs
 
 # ── no systemd-run ──────────────────────────────────────────────────────────────────────────────────────────
-tmux -L lwtest kill-server 2>/dev/null; sleep 0.4; reset; sess_file lwtest:3.0; out=$(LEAD_SCOPE_RUN= run)
-grep -q "is gone from lwtest:3.0 and no systemd-run here: the lead is only ever started inside its named scope" <<<"$out" && ! tmux -L lwtest has-session -t =lwtest 2>/dev/null && typed_nothing && ok "no server and no scope runner: no tmux server is started under the unit" || bad "no runner: $out"
+tmux -L $LW kill-server 2>/dev/null; sleep 0.4; reset; sess_file lwtest:3.0; out=$(LEAD_SCOPE_RUN= run)
+grep -q "is gone from lwtest:3.0 and no systemd-run here: the lead is only ever started inside its named scope" <<<"$out" && ! tmux -L $LW has-session -t =lwtest 2>/dev/null && typed_nothing && ok "no server and no scope runner: no tmux server is started under the unit" || bad "no runner: $out"
 fresh ""; sess_file; sleep 1.0; out=$(LEAD_SCOPE_RUN= run); sleep 0.4
-grep -q '^CHECK lead-liveness fail · the lead (11111111) is gone from lwtest:0.0 and no systemd-run here: the lead is only ever started inside its named scope' <<<"$out" && typed_nothing \
-  && ! tmux -L lwtest capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "a live server and no scope runner: fail, NOTHING typed (the lead is never started outside its scope)" || bad "no runner, live server: $out"
+grep -q '^CHECK lead-liveness fail · the lead ('"$S8"') is gone from lwtest:0.0 and no systemd-run here: the lead is only ever started inside its named scope' <<<"$out" && typed_nothing \
+  && ! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "a live server and no scope runner: fail, NOTHING typed (the lead is never started outside its scope)" || bad "no runner, live server: $out"
 fresh ""; sess_file; out=$(LEAD_SCOPE_RUN='/x; touch /nope' run); grep -q 'the scope runner is not a plain path to a program' <<<"$out" && typed_nothing && ok "a scope runner that is not a plain path: nothing typed" || bad "runner form: $out"
 
 # ── REAL user systemd, where there is one: the cgroup the lead lands in, and survival past the unit's end ───
@@ -439,16 +443,16 @@ if systemd-run --user --scope --quiet --collect true 2>/dev/null; then
   [ "$rc" != 0 ] && [ ! -e "$T/claude.args" ] && ok "real systemd: a second scope of the lead's name cannot be created while the first lives (systemd-run exits $rc, the command never runs)" || bad "systemd let a second scope of the name start: rc=$rc"
   systemctl --user stop "$U.scope" 2>/dev/null; reap_stubs
   # the watchdog as a oneshot unit with NO tmux server: what it starts must outlive the unit
-  tmux -L lwtest kill-server 2>/dev/null; sleep 0.5; reset; sess_file lwtest:3.0
+  tmux -L $LW kill-server 2>/dev/null; sleep 0.5; reset; sess_file lwtest:3.0
   systemd-run --user --quiet --wait --collect --unit="lwtest-wd-$$" -p Type=oneshot \
     -E STUB_OUT -E PATH -E LEAD_WATCHDOG_STATE -E CHECKS_DIR -E LEAD_LAUNCH_ENV -E LEAD_WATCHDOG_MAIL -E LEAD_TMUX_SOCKET -E LEAD_WATCHDOG_WAIT -E LEAD_SHELL_CMD \
     -E LEAD_SCOPE_UNIT="$U" -E HOME -E TMUX_TMPDIR="${TMUX_TMPDIR:-/tmp}" bash "$WD" > "$T/unit.out" 2>&1
   sleep 1.5
-  if tmux -L lwtest has-session -t =lwtest 2>/dev/null && kill -0 "$(cat "$T/claude.pid" 2>/dev/null)" 2>/dev/null && ! systemctl --user is-active --quiet "lwtest-wd-$$.service"; then
+  if tmux -L $LW has-session -t =lwtest 2>/dev/null && kill -0 "$(cat "$T/claude.pid" 2>/dev/null)" 2>/dev/null && ! systemctl --user is-active --quiet "lwtest-wd-$$.service"; then
     ok "real systemd: the unit has ended; the tmux server it started and the lead in it are still alive"
-  else bad "survival past the unit: session=$(tmux -L lwtest has-session -t =lwtest 2>&1) line=$(cat "$T/checks/lead-liveness.line" 2>&1)"; fi
+  else bad "survival past the unit: session=$(tmux -L $LW has-session -t =lwtest 2>&1) line=$(cat "$T/checks/lead-liveness.line" 2>&1)"; fi
   case "$(cut -d: -f3- /proc/"$(cat "$T/claude.pid" 2>/dev/null)"/cgroup 2>/dev/null)" in */"$U.scope") ok "real systemd: …and that lead is in its named scope, not in the watchdog unit's cgroup" ;; *) bad "lead cgroup after unit run" ;; esac
-  systemctl --user stop "$U.scope" 2>/dev/null; tmux -L lwtest kill-server 2>/dev/null
+  systemctl --user stop "$U.scope" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null
   export LEAD_SCOPE_RUN="$STUBRUN" LEAD_SCOPE_UNIT="$STUBUNIT"
 else
   echo "skip real-systemd cases: no user systemd here (systemd-run --user --scope failed)"
@@ -459,7 +463,7 @@ rm -f "$T/state/lead.session"; SID2=$SID
 
 # 11. the writer hook: only the lead's session (tmux session name + cwd = HOME) writes the file
 WR="$here/scripts/lead-session-write.sh"
-fresh ""; pane_id=$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_id}')
+fresh ""; pane_id=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_id}')
 hook() { ( cd "$1" && printf '{"session_id":"%s"}' "$2" | HOME="$T/home" TMUX_PANE="$pane_id" DREAMTEAM_LEAD_SESSION="$3" bash "$WR" ); }
 mkdir -p "$T/home/sub"
 hook "$T/home" "$SID2" lwtest; rc=$?
@@ -470,10 +474,10 @@ rm -f "$T/state/lead.session"; hook "$T/home/sub" "$SID2" lwtest
   && ok "the lead resumed from another directory still writes, with the directory it runs in (row 0adf5ec4)" || bad "writer from a non-HOME cwd: $(cat "$T/state/lead.session" 2>&1)"
 # a worker in ANOTHER pane of the lead's tmux session, its directory at HOME, is not the lead (row 0adf5ec4: spire:1.1
 # overwrote the record for three days)
-rm -f "$T/state/lead.session"; tmux -L lwtest split-window -d -t lwtest:0 "sleep 30"; sleep 0.3
-pane2=$(tmux -L lwtest list-panes -t lwtest:0 -F '#{pane_index} #{pane_id}' | awk '$1 == 1 { print $2 }')
-tmux -L lwtest new-window -d -t lwtest "sleep 30"; sleep 0.3
-pane3=$(tmux -L lwtest list-panes -t lwtest:1 -F '#{pane_id}' | head -1)
+rm -f "$T/state/lead.session"; tmux -L $LW split-window -d -t lwtest:0 "sleep 30"; sleep 0.3
+pane2=$(tmux -L $LW list-panes -t lwtest:0 -F '#{pane_index} #{pane_id}' | awk '$1 == 1 { print $2 }')
+tmux -L $LW new-window -d -t lwtest "sleep 30"; sleep 0.3
+pane3=$(tmux -L $LW list-panes -t lwtest:1 -F '#{pane_id}' | head -1)
 hook2() { ( cd "$1" && printf '{"session_id":"%s"}' "$2" | HOME="$T/home" TMUX_PANE="$3" DREAMTEAM_LEAD_SESSION=lwtest bash "$WR" ); }
 { [ -n "$pane2" ] && [ -n "$pane3" ] && hook2 "$T/home" "$SID2" "$pane2" && hook2 "$T/home" "$SID2" "$pane3" && [ ! -e "$T/state/lead.session" ]; } \
   && ok "a session in another pane of the lead's tmux session (same window, or another window), directory HOME, writes nothing" || bad "writer wrote for a worker pane ($pane2 $pane3): $(cat "$T/state/lead.session" 2>&1)"
@@ -486,7 +490,7 @@ hook "$T/home" "$SID2" othersession; [ ! -e "$T/state/lead.session" ] && ok "a s
 hook "$T/home" "bad id" lwtest; rc=$?; [ "$rc" = 0 ] && [ ! -e "$T/state/lead.session" ] && ok "a bad session id writes nothing and still exits 0" || bad "writer with a bad id"
 # round trip: what the writer wrote is what the watchdog relaunches from
 hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
-grep -q '^CHECK lead-liveness ok · relaunched 11111111 in lwtest:0.0 .* from lead.session' <<<"$out" && [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$(cd "$T/home" && pwd -P)" ] && ok "round trip: the hook's file is enough for the watchdog to relaunch, in the directory the hook recorded" || bad "round trip: $out"
+grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:0.0 .* from lead.session' <<<"$out" && [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$(cd "$T/home" && pwd -P)" ] && ok "round trip: the hook's file is enough for the watchdog to relaunch, in the directory the hook recorded" || bad "round trip: $out"
 
 # 11b. the model follows settings.json on every relaunch. `claude --resume` keeps the session's own last model, so on
 #      2026-12-04 the lead came back on the Opus its session was spawned with while familiar's settings.json said Mythos
@@ -527,9 +531,9 @@ sfile() {  # sfile <pid> <kind> <sid> <cwd> [procStart]: a sessions file as Clau
     mkdir -p "$T/sessions"
     printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"%s","entrypoint":"cli","procStart":"%s"}\n' "$1" "$3" "$4" "$2" "${5:-$(pstart "$1")}" > "$T/sessions/$1.json"
 }
-pane_kids() { local pp; pp=$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}'); pgrep -P "$pp" | head -${1:-1} | tr '\n' ' '; }
+pane_kids() { local pp; pp=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}'); pgrep -P "$pp" | head -${1:-1} | tr '\n' ' '; }
 live() {  # live <command>: run it in the lead's pane and wait until it is a child of the pane's shell
-    tmux -L lwtest send-keys -t lwtest:0.0 -l "$1"; tmux -L lwtest send-keys -t lwtest:0.0 Enter
+    tmux -L $LW send-keys -t lwtest:0.0 -l "$1"; tmux -L $LW send-keys -t lwtest:0.0 Enter
     for _i in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(pane_kids)" ] && break; sleep 0.3; done; sleep 0.3
 }
 stale() { sess_file lwtest:0.0 "$CWDR"; sed -i "s/^session=.*/session=$OTHER/" "$T/state/lead.session"; STALE=$(cat "$T/state/lead.session"); : > "$T/mail.log"; }
@@ -591,9 +595,9 @@ stale; out=$(wd); keep "the nearest Claude has no sessions file: the deeper Clau
 sfile "$OUTER" interactive "$LIVE" "$CWDR"; stale; out=$(wd)
 grep -qx "session=$LIVE" "$T/state/lead.session" && ok "the Claude nearest the pane wins over a deeper Claude that also says interactive" || bad "nearest wins: $(cat "$T/state/lead.session")"
 # the pane's own process is the Claude (a pane started with the command itself, no shell between)
-tmux -L lwtest kill-server 2>/dev/null; reset; sleep 0.5
-for _try in 1 2 3 4 5 6 7 8 9 10; do tmux -L lwtest new-session -d -s lwtest -x 160 -y 30 "claude" 2>/dev/null; sleep 0.4; tmux -L lwtest has-session -t =lwtest 2>/dev/null && break; done
-PP=$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_pid}'); rm -rf "$T/sessions"; sfile "$PP" interactive "$LIVE" "$CWDR"; stale; out=$(wd)
+tmux -L $LW kill-server 2>/dev/null; reset; sleep 0.5
+for _try in 1 2 3 4 5 6 7 8 9 10; do tmux -L $LW new-session -d -s lwtest -x 160 -y 30 "claude" 2>/dev/null; sleep 0.4; tmux -L $LW has-session -t =lwtest 2>/dev/null && break; done
+PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}'); rm -rf "$T/sessions"; sfile "$PP" interactive "$LIVE" "$CWDR"; stale; out=$(wd)
 grep -qx "session=$LIVE" "$T/state/lead.session" && ok "a Claude that IS the pane's process (no shell between) is found" || bad "pane process: $(cat "$T/state/lead.session")"
 unset LEAD_CLAUDE_SESSIONS DREAMTEAM_LEAD_PANE; rm -rf "$T/sessions" "$T/mail.log" "$T/bin-outer"; rm -f "$T/state/lead.session"
 
@@ -630,7 +634,7 @@ mkdir -p "$T/killtmux"; printf '#!/bin/sh\nkill -9 $PPID\nsleep 5\n' > "$T/killt
 mkdir -p "$T/stubborn"; printf '#!/bin/bash\ntrap "" TERM\nsleep 40 & wait\nsleep 40\n' > "$T/stubborn/tmux"; chmod +x "$T/stubborn/tmux"
 t0=$(date +%s); ( cd "$T/home" && printf '{"session_id":"%s"}' "$SID2" | PATH="$T/stubborn:$PATH" HOME="$T/home" TMUX_PANE="%1" DREAMTEAM_LEAD_SESSION=lwtest CLAUDE_PLUGIN_ROOT="$here" timeout --kill-after=2 15 bash -c "$CMD" ); rc=$?; t1=$(date +%s)
 [ "$rc" = 0 ] && [ $((t1 - t0)) -le 7 ] && ok "a tmux that ignores SIGTERM: killed, exit 0 inside the harness's 8 s ($((t1 - t0)) s)" || bad "stubborn tmux: rc=$rc after $((t1 - t0)) s"
-fresh ""; pane_id=$(tmux -L lwtest display -p -t lwtest:0.0 '#{pane_id}'); rm -f "$T/state/lead.session"
+fresh ""; pane_id=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_id}'); rm -f "$T/state/lead.session"
 # stdin is a FIFO that a background writer keeps open and never writes to: only the HOOK is timed, not a pipeline
 mkfifo "$T/held"; sleep 30 > "$T/held" & holder=$!
 t0=$(date +%s); ( cd "$T/home" && HOME="$T/home" TMUX_PANE="$pane_id" DREAMTEAM_LEAD_SESSION=lwtest CLAUDE_PLUGIN_ROOT="$here" timeout --kill-after=2 15 bash -c "$CMD" < "$T/held" ); rc=$?; t1=$(date +%s)
