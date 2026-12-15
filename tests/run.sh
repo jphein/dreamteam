@@ -13,7 +13,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 # familiar's real ~/.local/state/checks). So every suite runs with a PRIVATE HOME and a private checks dir, both under
 # ONE dir this script creates itself; the cleanup target is only ever that dir, never a path from the environment,
 # and the trap is set only after the dir is known to exist. No suite runs if it cannot be made. The live roster check
-# reads the real team config through DREAMTEAM_REAL_HOME, read-only.
+# is opt-in (DREAMTEAM_ROSTER_LIVE=1) and reads the real team config through DREAMTEAM_REAL_HOME, read-only.
 PRIV="$(mktemp -d 2>/dev/null)"
 if [ -z "$PRIV" ] || [ ! -d "$PRIV" ] || ! mkdir -p "$PRIV/home/.config" "$PRIV/home/.local/state" "$PRIV/home/.local/share" "$PRIV/home/.cache" "$PRIV/checks"; then
   echo "run.sh: cannot create a private test home; no suite run"; exit 1
