@@ -10,8 +10,9 @@
 # 0 = do not wait), and says again whenever the holder changes. Not acquired in time: exit 75, CMD never ran.
 # Otherwise the exit status is CMD's own.
 #
-# The lock is held by CMD's processes too (fd 9 is inherited): if this wrapper is killed, the job it started still
-# holds the host until it ends, which is the point; the holder line then says the wrapper pid is gone.
+# Only this wrapper holds the lock; CMD runs with fd 9 closed. A job that leaves a process behind (a test suite's
+# stray `sleep infinity`, measured on serialhub 2026-12-15: it held the host for 45+ min after its suite ended) can
+# never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
 # Exit: CMD's status · 75 not acquired in time · 22 usage (also a lock path that is a symlink or not a regular file).
@@ -47,9 +48,9 @@ exec 9>>"$LOCK" || { echo "heavy-run: cannot open $LOCK" >&2; exit 22; }
 holder() {   # one line about the current holder, for people; a missing or junk file says so
   local h pid
   h=$(head -c 600 -- "$HOLDER" 2>/dev/null | head -n 1)
-  [ -n "$h" ] || { echo "holder unknown (no $HOLDER)"; return; }
+  [ -n "$h" ] || { echo "holder unknown (no $HOLDER: an older heavy-run, or a raw flock on the lock)"; return; }
   pid=$(sed -n 's/.*\bpid=\([0-9]\{1,9\}\)\b.*/\1/p' <<<"$h")
-  if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then h="$h (wrapper pid $pid gone; its job still holds the lock)"; fi
+  if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then h="$h (pid $pid gone: a stale holder file; the lock is held by something else)"; fi
   clean "$h" 600
 }
 
@@ -74,4 +75,4 @@ tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) $tok cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
 trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$"' EXIT
-"$@"
+"$@" 9>&-   # never the lock: a process the job leaves behind must not hold the host

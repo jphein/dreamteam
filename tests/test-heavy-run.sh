@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # scripts/heavy-run.sh: one heavy job per host through one shared flock (Sen 2026-12-15 00:24).
-# Covers: a free lock runs CMD and returns its status; the holder file names the run while it holds and is gone after;
+# Covers: a free lock runs CMD and returns its status; CMD and anything it leaves behind never hold the lock; the holder file names the run while it holds and is gone after;
 # a busy lock with --wait 0 is 75 and names the holder, CMD not run; a waiter runs after the holder ends, never beside
-# it; a wait that runs out is 75 and CMD never runs; three concurrent runs never overlap; the job keeps the lock after
-# its wrapper is SIGKILLed and the holder line says the wrapper is gone; a stale holder file with a free lock does not
+# it; a wait that runs out is 75 and CMD never runs; three concurrent runs never overlap; a lock with no holder file
+# or a stale one is said as such; a SIGKILLed wrapper frees the lock; a stale holder file with a free lock does not
 # block; control characters in --who and CMD never reach the holder line raw; the default path is ~/.cache/heavy-job.lock;
 # a symlinked or non-regular lock path is refused (22) and its target untouched; usage errors are 22.
 set -uo pipefail
@@ -67,14 +67,29 @@ seq6=$(awk '{print $1}' "$T/log6" | tr '\n' ' ')
 paired=$(awk '$1=="start"{s=$2} $1=="end"{if ($2!=s) print "x"}' "$T/log6")
 [ -z "$paired" ] && ok "each end follows its own start" || bad "interleaved pids"
 
-# 7. the job keeps the lock after its wrapper is SIGKILLed; the holder line says the wrapper is gone
+# 7. a process the job leaves behind never holds the lock (serialhub 2026-12-15: a suite's stray sleep held it 45+ min)
+bash "$S" --who leaky -- bash -c "sleep 30 & echo \$! > '$T/leak7'"; rc=$?
+[ $rc -eq 0 ] && ok "leaky job: rc 0" || bad "leaky job: rc $rc"
+bash "$S" --wait 0 -- true 2> "$T/err7"; rc=$?
+[ $rc -eq 0 ] && ok "a leaked child does not hold the lock" || bad "leaked child holds the lock: rc $rc $(cat "$T/err7")"
+LP=$(cat "$T/leak7" 2>/dev/null); [ -n "$LP" ] && kill "$LP" 2>/dev/null
+bash "$S" -- bash -c 'ls -l /proc/$$/fd' > "$T/fds7" 2>&1
+grep -qF "$L" "$T/fds7" && bad "CMD sees the lock fd" || ok "CMD runs without the lock fd"
+# a lock held by something with no holder file, or a stale holder file with a dead pid: said, never guessed
+flock "$L" sleep 3 & BG=$!
+waitfor "! flock -n '$L' true"
+rm -f "$H"
+bash "$S" --wait 0 -- true 2> "$T/err7b"
+grep -q 'holder unknown (no .*lock.holder: an older heavy-run, or a raw flock on the lock)' "$T/err7b" && ok "no holder file: said" || bad "no holder: $(cat "$T/err7b")"
+echo "who=ghost host=x pid=999999 start=2020 cwd=/ cmd=old" > "$H"
+bash "$S" --wait 0 -- true 2> "$T/err7c"
+grep -q 'pid 999999 gone: a stale holder file; the lock is held by something else' "$T/err7c" && ok "stale holder while held: said" || bad "stale: $(cat "$T/err7c")"
+wait $BG; BG=""; rm -f "$H"
+# the trade-off, pinned: a SIGKILLed wrapper frees the lock (its job may run on)
 bash "$S" --who killed-wrapper -- sleep 4 & W=$!
 waitfor "[ -s '$H' ]"
 kill -9 $W; wait $W 2>/dev/null
-bash "$S" --wait 0 -- true 2> "$T/err7"; rc=$?
-[ $rc -eq 75 ] && ok "job still holds after its wrapper died" || bad "lock freed by wrapper death: rc $rc"
-grep -q "wrapper pid $W gone; its job still holds the lock" "$T/err7" && ok "holder line says the wrapper is gone" || bad "gone note: $(cat "$T/err7")"
-bash "$S" --wait 10 -- true 2>/dev/null; [ $? -eq 0 ] && ok "free once the orphaned job ends" || bad "never freed"
+bash "$S" --wait 3 -- true 2>/dev/null; [ $? -eq 0 ] && ok "a SIGKILLed wrapper frees the lock" || bad "lock kept after wrapper died"
 
 # 8. a stale holder file with a free lock does not block
 echo "who=ghost host=x pid=999999 start=2020 cwd=/ cmd=old" > "$H"
