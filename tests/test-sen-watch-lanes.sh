@@ -77,12 +77,9 @@ n=$(printf '%s' "$out" | wc -c)
 # a child left behind writes after the run has returned: the file limit still stops it (its head dies of SIGXFSZ, 153);
 # control: the same child with no limit in force finishes its write (0), so the probe can see both outcomes
 stub "(setsid bash -c 'sleep 1; head -c 200000 /dev/zero; echo \$? > $TMP/side' 2>/dev/null &) ; exit 0"   # its own notice off the capped file
-# LOAD-PROOF (row 08e941f): the stray child sleeps 1 s and then writes; a fixed `sleep 3` for it read an empty file on
-# a loaded host. Wait for the child's own word ($TMP/side), bounded at 30 s, instead of for a guessed time.
-await_side() { local n=0; while [ ! -s "$TMP/side" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; }
-rm -f "$TMP/side"; out=$(LANES_FILE_KB=16 LANES_TIMEOUT=3 lane_requests_once); await_side
+rm -f "$TMP/side"; out=$(LANES_FILE_KB=16 LANES_TIMEOUT=3 lane_requests_once); sleep 3
 [ "$(cat "$TMP/side" 2>/dev/null)" = 153 ] && pass "a child left behind is stopped at the file limit" || fail "stray child exit: $(cat "$TMP/side" 2>/dev/null)"
-rm -f "$TMP/side"; ( bash "$TMP/runner" > "$TMP/ctl.out" 2>&1 ); await_side
+rm -f "$TMP/side"; ( bash "$TMP/runner" > "$TMP/ctl.out" 2>&1 ); sleep 3
 [ "$(cat "$TMP/side" 2>/dev/null)" = 0 ] && pass "control: without the limit the same child writes it all" || fail "control exit: $(cat "$TMP/side" 2>/dev/null)"
 
 # lanes_emit: consecutive calls in THIS shell, as the loop runs them; output to files, state read after each
