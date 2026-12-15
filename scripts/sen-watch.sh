@@ -96,4 +96,34 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
   printf '%s\n' "$rest"; LANES_LAST=$rest; LANES_AT=$now
 }
 ( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
+# CHECK fail watcher (friction a30cd43/3e8416e: a lane-liveness fail ran 17 h unseen). Follows THIS host's user journal
+# only (other hosts' fails are out of scope) and prints each NEW `CHECK <name> fail` state once as "[check-fail] ...";
+# state in $STATE/check-fail-state.json survives a restart (scripts/lib/check-fail-dedupe.py). Own session, so the EXIT
+# trap kills the whole pipeline (journalctl included), not just a subshell.
+# A bash EXIT trap does not run on a fatal signal, so TERM/INT/HUP are routed to `exit` (status kept: 128+n) and
+# through the one EXIT cleanup. The siblings above are not touched.
+# CF-BEGIN
+CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
+# The follower's test seams are honoured only with CHECK_FAIL_TEST_MODE=1; without it they are removed here too.
+[ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF
+# CHECK_FAIL_SETSID_DELAY=N (test mode only) holds the child N s before it becomes a session leader, to test a shutdown in that window.
+if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ -n "${CHECK_FAIL_SETSID_DELAY:-}" ]; then
+  ( sleep "$CHECK_FAIL_SETSID_DELAY"; exec setsid bash "$CF_DIR/check-fail-follow.sh" ) &
+else
+  setsid bash "$CF_DIR/check-fail-follow.sh" &
+fi
+CF_PID=$!
+# Before the child has made its session there is no group -$CF_PID yet, so the PID itself is signalled too; then wait
+# (bounded, 2 s) for it to go, so the lock is free when this returns.
+cf_cleanup() {
+  [ -n "${CF_PID:-}" ] || return 0
+  kill -TERM -- "-$CF_PID" 2>/dev/null; kill -TERM "$CF_PID" 2>/dev/null
+  local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$CF_PID" 2>/dev/null); case "$st" in ""|Z*) break;; esac; sleep 0.1; done
+  CF_PID=
+}
+trap cf_cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+# CF-END
 wait
