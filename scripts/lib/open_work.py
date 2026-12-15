@@ -284,7 +284,9 @@ def table_rows(path, header_need, source):
             if header is not None and (in_block or ln.count("|") >= 1):
                 skipped += 1      # after the header, a line with a pipe (or inside the block) that is not a row: damaged
             continue
-        cells = [c.strip() for c in split_cells(ln.strip())[1:-1]]
+        parts = split_cells(ln.strip())
+        # a table row may omit its trailing pipe (GFM): then the last part is a real cell, not the empty tail after a pipe
+        cells = [c.strip() for c in (parts[1:-1] if parts[-1].strip() == "" else parts[1:])]
         if header is None:
             if all(any(w.lower() in c.lower() for c in cells) for w in header_need):
                 header, in_block = [c.lower() for c in cells], True

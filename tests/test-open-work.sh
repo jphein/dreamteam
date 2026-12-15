@@ -291,5 +291,11 @@ check "flow: a non-empty --open that lost a blocked row the all-states read has:
 reset_fixtures; TEST_FLOW_CAP=1 run; unset TEST_FLOW_CAP
 check "flow: an --open answer as long as the CLI's cap may be cut off: error, not a count" '[ "$(src flow "s[\"status\"]")" = error ] && src flow "s[\"error\"]" | grep -q "cap"'
 
+# 15 xreview round 10
+reset_fixtures; printf '%s\n' '| 2026-12-15 | cli | issue | Fixed | Open' >> "$TMP/def/TF.md"; run
+check "a row with no trailing pipe keeps its last cell: the open row is counted, not lost" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | cli | issue | fixed by x' >> "$TMP/def/TF.md"; run
+check "a row with no trailing pipe and a closed last cell is closed" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
