@@ -254,9 +254,20 @@ one_line && grep -q 'tmux fallback: nothing left of its process tree (pid [0-9]*
 REALSLEEP="$(command -v sleep)"; REALSETSID="$(command -v setsid)"
 #      (A) the grace is min(1 s, what is left of the budget), and the hook is back inside budget + confirmation
 reset; printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 20\n' > "$TMP/bin/tmux"; list "$(row ffff0028 example-lane ordered $T0 null)"
-ASK_WHO="" BUDGET=2 run; t_hook=$ELAPSED_MS
+#      LOAD-PROOF BOUND (row 08e941f): the hook's budget and grace are read from ITS clock and stay exact, but the wall
+#      time of the whole process (bash start-up, jq, the clean-up's /proc walk) is not: a loaded host (load 7 to 9) took
+#      3561 ms where an idle one takes ~2100 against the old fixed 2600. What the bound pins is "back inside budget +
+#      grace + confirmation, never the stand-in's 20 s", so the allowance is the fixed 600 ms plus FOUR times the
+#      hook's own measured overhead on a trivial answer, taken just before and just after (the larger counts). A hook
+#      that waited out the 20 s sleep still fails by a wide margin (perturbation: 'hook-slow-after-cleanup').
+ovh() { reset; printf '#!/usr/bin/env bash\necho "%s"\n' "example-lane" > "$TMP/bin/tmux"; list "$(row ffff0e01 example-lane ordered $T0 null)"; show ffff0e01 "$(row ffff0e01 example-lane ordered $T0 null)" "[]"; ASK_WHO="" BUDGET=9 run; }
+ovh; o1=$ELAPSED_MS
+reset; printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 20\n' > "$TMP/bin/tmux"; list "$(row ffff0028 example-lane ordered $T0 null)"
+ASK_WHO="" BUDGET=2 run; t_hook=$ELAPSED_MS; g=$(sed -n 's/.*then KILL after \([0-9]*\) ms.*/\1/p' "$TMP/callout.log"); rc_g=$RC; log_g=$(cat "$TMP/callout.log")
+ovh; o2=$ELAPSED_MS; [ "$o2" -gt "$o1" ] && o1=$o2; hook_max=$(( 2000 + 600 + 4 * o1 ))
+RC=$rc_g; printf '%s\n' "$log_g" > "$TMP/callout.log"
 g=$(sed -n 's/.*then KILL after \([0-9]*\) ms.*/\1/p' "$TMP/callout.log")
-allowed && one_line && [ -n "$g" ] && [ "$g" -le 1000 ] && [ "$t_hook" -le 2600 ] && pass "budget 2 s, a TERM-ignoring tmux: grace ${g} ms (at most what was left), the hook back in ${t_hook} ms" || fail "grace from the budget: g=${g:-none} hook=${t_hook}ms rc=$RC log=[$(cat "$TMP/callout.log")]"
+allowed && one_line && [ -n "$g" ] && [ "$g" -le 1000 ] && [ "$t_hook" -le "$hook_max" ] && pass "budget 2 s, a TERM-ignoring tmux: grace ${g} ms (at most what was left), the hook back in ${t_hook} ms (bound ${hook_max}: 2600 + 4 x the measured ${o1} ms overhead)" || fail "grace from the budget: g=${g:-none} hook=${t_hook}ms bound=${hook_max}ms rc=$RC log=[$(cat "$TMP/callout.log")]"
 #      (B) the budget is SPENT before TERM: no grace at all, and no wait once the budget is gone. The budget is spent
 #          through the hook's CLOCK, not through real time (#309): a stand-in `date` answers the one form the hook
 #          reads its clock with (+%s%N) an hour ahead once the stand-in tmux has answered (clock.jump), so the budget is
