@@ -268,5 +268,11 @@ check "a double-backtick code span holding pipes is one cell: the row is open, n
 reset_fixtures; printf '%s\n' '| 2026-12-16 | cli | stray | pipe here | Open |' '| 2026-12-16 | cli | a | b | tracked elsewhere |' '| 2026-12-16 | cli | c | d | fixed by e |' >> "$TMP/def/TF.md"; run
 check "extra cells: Open stays open, a non-terminal last cell is open, 'fixed by' last cell is closed" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ] && src tooling_friction "s[\"info\"]" | grep -q "extra cells"'
 
+# 11 xreview round 6
+reset_fixtures; printf '| 2026-12-16 | cli | undecodable | \xffpen |\n' >> "$TMP/def/TF.md"; run
+check "bytes that are not UTF-8 make the source an error (no lossy decode into a believed 'closed' row)" '[ "$(src tooling_friction "s[\"status\"]")" = error ]'
+reset_fixtures; printf '| x | CLOSE-DONE | \xff `184ec1c9` |\n' >> "$TMP/def/triage.md"; run
+check "an undecodable deferrals triage file is an error, not a partial closure list" '[ "$(src deferrals "s[\"status\"]")" = error ]'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

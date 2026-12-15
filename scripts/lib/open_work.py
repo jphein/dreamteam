@@ -165,7 +165,7 @@ def owner_map():
     path = os.environ.get("DREAMTEAM_REPO_OWNERS", os.path.join(HOME, ".config/dreamteam/repo-owners.tsv"))
     m = {}
     if os.path.isfile(path):
-        for ln in open(path, errors="replace"):
+        for ln in open(path, encoding="utf-8"):
             p = ln.rstrip("\n").split("\t")
             if len(p) >= 2 and not p[0].startswith("#"):
                 m[p[0]] = p[1]
@@ -262,7 +262,7 @@ def table_rows(path, header_need, source):
     if not os.path.isfile(path):
         raise SourceError(f"{path}: not a readable file")
     header, rows, skipped, padded, extra, in_block = None, [], 0, 0, 0, False
-    for ln in open(path, errors="replace"):
+    for ln in open(path, encoding="utf-8"):
         ln = ln.rstrip("\n")
         if not ln.strip() or ln.lstrip().startswith("#"):
             in_block = False
@@ -409,7 +409,7 @@ def read_deferrals():
     triage = os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
     closed_ids = set()
     if os.path.isfile(triage):
-        for ln in open(triage, errors="replace"):
+        for ln in open(triage, encoding="utf-8"):
             if re.search(r"\|\s*(CLOSE-DONE|CLOSE-MOOT|DUP|WONTDO)\s*\|", ln):
                 closed_ids.update(re.findall(r"`([0-9a-f]{8})`", ln))
     header, allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
