@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # dreamteam-align.sh — keep a host's own ~/Projects/dreamteam at origin's head when nothing else updates it (Flow row
 # 50d389fc, Sen 2026-12-15 03:18). serialhub's ~/Projects Syncthing folder is paused, so its dreamteam checkout sat 5
-# commits behind and lacked scripts/heavy-run.sh until it was aligned by hand at 03:17.
+# commits behind and lacked scripts/heavy-run.sh until it was aligned by hand at 03:17; gpu0's and gpu1's were 324
+# behind (aligned 05:35). It runs on the three lane hosts, serialhub, gpu0 and gpu1 (Sen 05:34), whose ~/Projects
+# folders are paused; nothing in it names a host (the check name carries it through check_name).
 #
 #   dreamteam-align.sh              one tick (the user timer runs it every 15 min)
 #   dreamteam-align.sh --stop-post  the unit's ExecStopPost: publishes fail when the unit did not end in success
