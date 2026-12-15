@@ -86,7 +86,12 @@ check "plan: edits NEWER than the last gated merge are read and said in info" '[
 mkplan; printf '| 12-15 | newer | /now | x | open |\n' >> "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW-86400))" "$TMP/plan/docs/FRICTION.md"
 rd plan_friction
 check "plan: a file OLDER than the last gated merge that differs from HEAD is a lagging checkout: error" '[ "$(f plan_friction "s[\"status\"]")" = error ] && f plan_friction "s.get(\"error\",\"\")" | grep -q "lagging checkout"'
-rm -rf "$TMP/plan/.git"
+mkplan; cp "$TMP/plan/docs/FRICTION.md" "$TMP/v1.md"; printf '| 12-15 | later | /now | x | open |\n' >> "$TMP/plan/docs/FRICTION.md"
+G -C "$TMP/plan" add docs/FRICTION.md; GIT_COMMITTER_DATE="@$((NOW+100))" GIT_AUTHOR_DATE="@$((NOW+100))" G -C "$TMP/plan" commit -q -m gated2
+cp "$TMP/v1.md" "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+5000))" "$TMP/plan/docs/FRICTION.md"      # an older version restored: a FRESH mtime, stale bytes
+rd plan_friction
+check "plan: a restored older version with a fresh mtime is an error (bytes equal an earlier commit's)" '[ "$(f plan_friction "s[\"status\"]")" = error ] && f plan_friction "s.get(\"error\",\"\")" | grep -q "exact older version"'
+mkplan; rm -rf "$TMP/plan/.git"
 rd plan_friction
 check "plan: not a git checkout is an error" '[ "$(f plan_friction "s[\"status\"]")" = error ]'
 
@@ -101,6 +106,11 @@ mkroll; cp "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-12-10.s
 check "deferrals: a Syncthing conflict file makes the count a lower bound" 'f deferrals "s.get(\"note\",\"\")" | grep -q "mid-sync"'
 mkroll; cp "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-12-09.md"; touch -d "@$((NOW+100))" "$TMP/roll/DEFERRALS-2026-12-09.md"; rd deferrals
 check "deferrals: an older-named file modified later than the newest-by-name is flagged" 'f deferrals "s.get(\"note\",\"\")" | grep -q "which list is current is unclear"'
+
+mkroll; mkdir -p "$TMP/triagedir"; printf '%s\n' '| row | class | evidence |' '|---|---|---|' '| `06d5b83b` | CLOSE-DONE | done |' > "$TMP/triagedir/t.md"
+printf x > "$TMP/triagedir/.syncthing.t.md.tmp"
+rd deferrals OPEN_WORK_DEFERRALS_TRIAGE="$TMP/triagedir/t.md"
+check "deferrals: a partial Syncthing file beside the TRIAGE file (whose closures are subtracted) is a lower bound too" 'f deferrals "s.get(\"note\",\"\")" | grep -q "triagedir"'
 
 echo "open-work freshness tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

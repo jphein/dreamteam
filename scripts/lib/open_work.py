@@ -146,6 +146,12 @@ def local_repo_text(repo, rel, source):
     if blob_id(raw) != head:
         if mt < last:
             raise SourceError(f"{source}: {rel} (modified {iso(mt)}) is older than the last gated merge ({iso(last)}) and differs from HEAD: a lagging checkout")
+        # a restored older version gets a fresh mtime, so the mtime alone cannot prove the file is current: the bytes must
+        # not be an exact earlier version of the file (anything else is HEAD plus edits)
+        for c in git_bytes(repo, "log", "-n", "200", "--format=%H", "--", rel).decode().split()[1:]:
+            old = git_bytes(repo, "rev-parse", "--verify", "--quiet", f"{c}:{rel}")
+            if old.decode().strip() == blob_id(raw):
+                raise SourceError(f"{source}: {rel} is an exact older version (commit {c[:9]}), not HEAD's: a restored or lagging file")
         INFO[source] = f"{rel} has edits newer than the last gated merge ({iso(last)}); the working file was read"
     try:
         return raw.decode("utf-8")
@@ -521,11 +527,15 @@ def read_deferrals():
     latest_m = max(files, key=lambda f: os.path.getmtime(os.path.join(d, f)))
     if latest_m != newest:
         add(NOTES, "deferrals", f"{latest_m} was modified after the newest-by-name {newest}: which list is current is unclear (a lower bound)")
-    partial = [f for f in os.listdir(d) if ".sync-conflict-" in f or (f.startswith(".syncthing.") and f.endswith(".tmp"))]
-    if partial:
-        add(NOTES, "deferrals", f"{len(partial)} Syncthing conflict or partial file(s) in the folder: the list may be mid-sync (a lower bound)")
     add(INFO, "deferrals", f"{newest} modified {iso(int(os.path.getmtime(os.path.join(d, newest))))}")
     triage =os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
+    # both inputs are Syncthing'd and untracked, so neither can be fetched: a conflict or half-written file beside either
+    # one (the list, or the triage file whose closures are subtracted from it) makes the count a lower bound
+    for folder in sorted({d, os.path.dirname(os.path.abspath(triage))}):
+        if os.path.isdir(folder):
+            partial = [f for f in os.listdir(folder) if ".sync-conflict-" in f or (f.startswith(".syncthing.") and f.endswith(".tmp"))]
+            if partial:
+                add(NOTES, "deferrals", f"{len(partial)} Syncthing conflict or partial file(s) in {folder}: an input may be mid-sync (a lower bound)")
     closed_ids = set()
     if os.path.isfile(triage):
         for ln in open(triage, encoding="utf-8"):
