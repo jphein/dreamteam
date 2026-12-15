@@ -105,6 +105,48 @@ OPAQUE = {"case", "for", "select", "function", "coproc", "xargs", "find", "paral
           "runuser", "setsid", "unshare", "chroot", "systemd-run", "script", "busybox"}
 
 
+def heredoc_ops(line: str) -> list[tuple[bool, str]]:
+    """(quoted, delimiter) of each here-document OPERATOR on LINE: a << outside quotes and comments, not <<<
+    (xreview dt#430 r3 #3: a quoted '<<EOF' is text). A delimiter with any quote or backslash in it (<<'EOF', <<"EOF",
+    <<\\EOF, <<E"O"F) is quoted, and its body is literal; the delimiter is the word with those removed (r3 #4)."""
+    out, i, n, sq, dq = [], 0, len(line), False, False
+    while i < n:
+        c = line[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif not dq and c == "#" and (i == 0 or line[i - 1] in " \t;&|()"):
+            break
+        elif not dq and line.startswith("<<", i) and not line.startswith("<<<", i) and (i == 0 or line[i - 1] != "<"):
+            j = i + 2 + (line[i + 2:i + 3] == "-")
+            while j < n and line[j] in " \t":
+                j += 1
+            k, q, wsq, wdq = j, False, False, False
+            while k < n and (wsq or wdq or line[k] not in " \t;&|<>()"):
+                ch = line[k]
+                if wsq:
+                    wsq = ch != "'"
+                elif ch == "\\":
+                    q, k = True, k + 1
+                elif ch == "'" and not wdq:
+                    q = wsq = True
+                elif ch == '"':
+                    q, wdq = True, not wdq
+                k += 1
+            word = line[j:k]
+            if word:
+                out.append((q, re.sub(r"['\"\\]", "", word)))
+            i = k
+            continue
+        i += 1
+    return out
+
+
 def split_heredocs(cmd: str) -> tuple[str, list[str]]:
     """(CMD without here-document bodies, the bodies of the UNQUOTED ones). A quoted delimiter (<<'EOF') makes the
     body literal data; an unquoted one still expands $( ) and backticks, so its body is scanned for those
@@ -112,7 +154,7 @@ def split_heredocs(cmd: str) -> tuple[str, list[str]]:
     out, expanding, lines, i = [], [], cmd.split("\n"), 0
     while i < len(lines):
         out.append(lines[i])
-        docs = [(m.group(1), m.group(2)) for m in HEREDOC.finditer(lines[i])]
+        docs = heredoc_ops(lines[i])
         i += 1
         for quote, end in docs:
             body = []
@@ -317,6 +359,13 @@ def gh_post(seg: list[str]) -> tuple[str, list[str]] | None:
 def bodies(kind: str, args: list[str]) -> tuple[list[str], list[str], bool]:
     """(inline texts, named files, from stdin) of one gh post."""
     texts, files, stdin = [], [], False
+    norm = []   # an attached short operand (-Fstamp.md, -Fbody=@f, -bTEXT) is the flag and its operand (dt#430 r3 #1)
+    for x in args:
+        if len(x) > 2 and x[0] == "-" and x[1] in "fFb" and x[1] != "-":
+            norm += [x[:2], x[2:]]
+        else:
+            norm.append(x)
+    args = norm
 
     def take(i):
         return args[i + 1] if i + 1 < len(args) else ""
@@ -352,6 +401,18 @@ def bodies(kind: str, args: list[str]) -> tuple[list[str], list[str], bool]:
     return texts, files, stdin
 
 
+def _ansi_c(t: str) -> str:
+    """A $'…' word as bash expands it: shlex leaves the $ on and the escapes in (xreview dt#430 r3 #2). "" if T is
+    not one."""
+    if not t.startswith("$"):
+        return ""
+    s = t[1:]
+    try:
+        return s.encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
+    except (UnicodeError, ValueError):
+        return s
+
+
 def _json_body(text: str) -> str:
     """The "body" string of a JSON object (gh api --input), else "" (xreview dt#430 r2 #6)."""
     try:
@@ -381,8 +442,10 @@ def bash_touches_key(cmd: str, cwd: str, segs: list[list[str]] | None) -> bool:
     d, k = key_paths()
     if ".config/lead-stamp" in cmd or d in cmd or (k and (k in cmd or os.environ.get("LEAD_STAMP_KEY", "") in cmd)):
         return True
-    for s in segs or []:
-        for w in s:   # every word: a bare name resolves against the call's cwd (xreview dt#430 r2 #2)
+    # every word, from the segments AND the raw text (stripping env/assignments drops KEY=innocent: dt#430 r3 #5)
+    raw = [_tokens(cmd) or []] + [_tokens(x) or [] for x in substitutions(cmd)]
+    for s in list(segs or []) + raw:
+        for w in s:   # a bare name resolves against the call's cwd (xreview dt#430 r2 #2)
             for cand in (w, w.partition("=")[2]):
                 if not cand or len(cand) > 4096:
                     continue
@@ -402,7 +465,10 @@ def decide(payload: dict) -> tuple[str, str, str]:
     ti = payload.get("tool_input") or {}
 
     def lead() -> bool:
+        # the guard never takes the pane alone: a payload without a valid session id is not the lead (dt#430 r3 #6)
         try:
+            if not session or not LS.SID.match(session):
+                return False
             return LS.is_lead(session)
         except Exception:   # noqa: BLE001 — a check that cannot run is "not the lead"
             return False
@@ -439,7 +505,7 @@ def decide(payload: dict) -> tuple[str, str, str]:
         if kind == "unparsed":
             continue
         texts, files, stdin = bodies(kind, args)
-        if not hit and any(shaped(t) for t in texts):
+        if not hit and any(shaped(t) or shaped(_ansi_c(t)) for t in texts):
             hit = "the inline body"
         for f in files:
             if hit:
