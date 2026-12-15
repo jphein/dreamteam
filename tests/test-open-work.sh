@@ -99,7 +99,7 @@ run() {  # run [args…]: the instrument, hermetic, against the fixtures
   env OPEN_WORK_DIR="${TEST_STATE:-$TMP/state}" DREAMTEAM_CHECKS_DIR="$TMP/checks" DREAMTEAM_NOW="${RUN_NOW:-$NOW}" \
     OPEN_WORK_TOOLING_FRICTION="$TMP/def/TF.md" OPEN_WORK_PLAN_FRICTION="$TMP/def/PF.md" \
     OPEN_WORK_DEFERRALS_DIR="$TMP/def/roll" OPEN_WORK_DEFERRALS_TRIAGE="$TMP/def/triage.md" \
-    OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="${TEST_HANDOFF_ROOTS:-$TMP/proj}" OPEN_WORK_NO_IONICE=1 \
+    OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="${TEST_HANDOFF_ROOTS:-$TMP/proj}" OPEN_WORK_NO_IONICE=1 OPEN_WORK_FLOW_CAP="${TEST_FLOW_CAP:-500}" \
     DREAMTEAM_REPO_OWNERS="$TMP/owners.tsv" HOME="$TMP/home" \
     "$ROOT/scripts/open-work.sh" "$@" > "$TMP/out" 2> "$TMP/err"
   RC=$?
@@ -286,6 +286,10 @@ reset_fixtures; echo '[{"id":"aaaa1111","state":"in-progress"},{"id":"dddd4444",
 check "flow: a done row in the all-states read that --open rightly omits is fine" '[ "$(src flow "s[\"status\"]")" = ok ]'
 reset_fixtures; echo '[{"id":"aaaa1111","state":"in-progress"},{"id":"eeee5555","state":"blocked"}]' > "$S/flow-all.json"; run
 check "flow: a non-empty --open that lost a blocked row the all-states read has: error" '[ "$(src flow "s[\"status\"]")" = error ]'
+
+# 14 xreview round 9
+reset_fixtures; TEST_FLOW_CAP=1 run; unset TEST_FLOW_CAP
+check "flow: an --open answer as long as the CLI's cap may be cut off: error, not a count" '[ "$(src flow "s[\"status\"]")" = error ] && src flow "s[\"error\"]" | grep -q "cap"'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

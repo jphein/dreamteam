@@ -102,10 +102,13 @@ def control_empty(proof_items, what, key="id"):
 
 # ---------------------------------------------------------------- flow
 FLOW_OPEN = ("ordered", "in-progress", "blocked", "needs-jp")
+FLOW_CAP = int(os.environ.get("OPEN_WORK_FLOW_CAP", "500"))
 def read_flow():
     rows = run_json(["flow", "list", "--open", "--json"])
     if not isinstance(rows, list):
         raise SourceError("flow: not a list")
+    if len(rows) >= FLOW_CAP:   # the CLI caps a list at 500 rows (measured 2026-12-15): a cap-sized answer may be cut off
+        raise SourceError(f"flow: --open returned {len(rows)} rows, the CLI's cap; the list may be truncated, so the count is unknown")
     out = []
     for r in rows:
         need(r, ["id", "lane", "what", "state", "ordered_at"], "flow")
