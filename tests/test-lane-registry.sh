@@ -339,13 +339,13 @@ keys=$(cut -f2- "$T/st/log" | grep '^send-keys' | tr '\n' '|')
 [ "$keys" = "send-keys -t %40 C-u|send-keys -t %40 -l read your handoff|send-keys -t %40 Enter|" ] && ok "the keys: C-u, the text typed literally, Enter; nothing else" || bad "keys: $keys"
 t1=$(grep -P '\tsend-keys -t %40 -l ' "$T/st/log" | cut -f1); t2=$(grep -P '\tsend-keys -t %40 Enter' "$T/st/log" | head -n 1 | cut -f1)
 awk -v a="$t1" -v b="$t2" 'BEGIN { exit (b - a >= 0.38) ? 0 : 1 }' && ok "the pause between the typed line and Enter is there (0.4 s set, $(awk -v a="$t1" -v b="$t2" 'BEGIN { printf "%.2f", b - a }') s measured)" || bad "no pause before Enter: $(awk -v a="$t1" -v b="$t2" 'BEGIN { print b - a }')"
-grep -q '^CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running · ' "$T/checks/lane-liveness-hosta.line" && ok "the run leaves the CHECK line: 1 of 1 running" || bad "check line: $(cat "$T/checks/lane-liveness-hosta.line" 2>&1)"
+grep -q '^CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · ' "$T/checks/lane-liveness-hosta.line" && ok "the run leaves the CHECK line: 1 of 1 running" || bad "check line: $(cat "$T/checks/lane-liveness-hosta.line" 2>&1)"
 rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ "$(calls '^new-session')" = 1 ] && [ "$(wc -l < "$T/st/submitted.money")" = 1 ] && ok "a second run is not locked out by what the first one started, starts nothing and types nothing: a running lane is never launched twice" || bad "second run: $(cat "$T/out") new=$(calls '^new-session')"
 #    parked, by the record and by the parked-lanes file
 fresh; reg record p1 --cwd "$T/work/a" --sid "$SID1" --parked yes; reg record p2 --cwd "$T/work/a" --sid "$SID2"; printf '# parked by the owner\n  p2  # note\n' > "$T/parked"
 rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane p1: parked
 lane p2: parked" ] && [ "$(calls '^new-session')" = 0 ] && [ "$(calls '^send-keys')" = 0 ] && ok "a parked lane (by its record, or named in the parked-lanes file) is never started" || bad "parked: $(cat "$T/out") new=$(calls '^new-session')"
-grep -q 'ok · 0 of 0 registered lanes running, 2 parked · ' "$T/checks/lane-liveness-hosta.line" && ok "parked lanes are counted apart in the CHECK line and never make it fail" || bad "parked check: $(cat "$T/checks/lane-liveness-hosta.line")"
+grep -q 'ok · 0 of 0 registered lanes running, 2 parked, 0 of 0 lanes scoped · ' "$T/checks/lane-liveness-hosta.line" && ok "parked lanes are counted apart in the CHECK line and never make it fail" || bad "parked check: $(cat "$T/checks/lane-liveness-hosta.line")"
 #    another host's record
 fresh; reg record far --cwd "$T/work/a" --sid "$SID1"; sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/far.lane"
 rel; [ "$(cat "$T/out")" = "lane-relaunch: no lane is registered for hosta" ] && [ "$(calls '^new-session')" = 0 ] && reg list && [ ! -s "$T/out" ] && reg list --all && grep -q "^far	hostb	" "$T/out" && ok "a record from another host is ignored here (list shows it only with --all)" || bad "other host: $(cat "$T/out")"
@@ -355,7 +355,7 @@ fresh; reg record gone --cwd "$T/work/a" --sid "$SID3"; reg record nosid --cwd "
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane gone: skipped: session 99999999 has no transcript on this host (a stale record)
 lane nodir: skipped: its directory $T/work/missing is not there
 lane nosid: skipped: no session id recorded" ] && [ "$(calls '^new-session')" = 0 ] && ok "a stale session id, a missing directory and a record without a session id are each skipped with one line; exit 1" || bad "stale: rc=$rc $(cat "$T/out")"
-grep -q 'fail · 0 of 3 registered lanes running, not running: gone, nodir, nosid · run scripts/lane-relaunch.sh' "$T/checks/lane-liveness-hosta.line" && ok "the CHECK line then fails and names the lanes that are not running" || bad "fail line: $(cat "$T/checks/lane-liveness-hosta.line")"
+grep -q 'fail · 0 of 3 registered lanes running, 0 of 0 lanes scoped, not running: gone, nodir, nosid · run scripts/lane-relaunch.sh' "$T/checks/lane-liveness-hosta.line" && ok "the CHECK line then fails and names the lanes that are not running" || bad "fail line: $(cat "$T/checks/lane-liveness-hosta.line")"
 #    a session of that name without Claude in it is left alone
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: session exists, no Claude in it: left alone" ] && [ "$(calls '^new-session')" = 0 ] && [ "$(calls '^send-keys')" = 0 ] && ok "a tmux session of the lane's name without Claude: nothing started, nothing typed, said" || bad "bare session: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
@@ -765,10 +765,20 @@ rm -rf "$T/open" "$T/gbin"
 # 7. the CHECK line by itself
 fresh; reg record up --cwd "$T/work/a" --sid "$SID1"; reg record down --cwd "$T/work/a" --sid "$SID2"; running up
 reg check; L=$(cat "$T/checks/lane-liveness-hosta.line")
-[ "$L" = "CHECK lane-liveness-hosta fail · 1 of 2 registered lanes running, not running: down · run scripts/lane-relaunch.sh, owner Sen" ] && [ "$(cat "$T/out")" = "$L" ] && ok "check: one of two running is fail, the missing lane named, three segments" || bad "check fail: $L"
+[ "$L" = "CHECK lane-liveness-hosta fail · 1 of 2 registered lanes running, 0 of 1 lanes scoped, not running: down · run scripts/lane-relaunch.sh, owner Sen" ] && [ "$(cat "$T/out")" = "$L" ] && ok "check: one of two running is fail, the missing lane named, three segments" || bad "check fail: $L"
 reg forget down; printf 'junk\n' > "$T/lanes/odd.lane"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line")
-[ "$L" = "CHECK lane-liveness-hosta warn · 1 of 1 registered lanes running, 1 records refused · look at the records in the lane registry, owner Sen" ] && ok "check: every lane running but a record refused is warn" || bad "check warn: $L"
-rm -f "$T/lanes/odd.lane"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line"); [ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running · every 10 min, owner Sen" ] && ok "check: all running is ok" || bad "check ok: $L"
+[ "$L" = "CHECK lane-liveness-hosta warn · 1 of 1 registered lanes running, 0 of 1 lanes scoped, 1 records refused · look at the records in the lane registry, owner Sen" ] && ok "check: every lane running but a record refused is warn" || bad "check warn: $L"
+rm -f "$T/lanes/odd.lane"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line"); [ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · every 10 min, owner Sen" ] && ok "check: all running is ok" || bad "check ok: $L"
+# 7b. scope drift: a running lane whose Claude sits in its own lane-<name>.scope is counted; the count never moves the status
+printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/lane-up.scope\n' > "$T/proc/4301/cgroup"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line")
+[ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 1 of 1 lanes scoped · every 10 min, owner Sen" ] && ok "check: a lane in its own lane-<name>.scope is counted scoped" || bad "scoped: $L"
+printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/tmux-spawn-0b1c.scope\n' > "$T/proc/4301/cgroup"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line")
+[ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · every 10 min, owner Sen" ] && ok "check: tmux's anonymous scope is not scoped, and the status stays ok" || bad "anonymous scope: $L"
+printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/lane-other.scope\n' > "$T/proc/4301/cgroup"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line")
+[ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · every 10 min, owner Sen" ] && ok "check: another lane's scope does not count for this one" || bad "other lane's scope: $L"
+printf '0::/app.slice/lane-up.scope/sub\n1:name=x:/lane-up.scope\n' > "$T/proc/4301/cgroup"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line")
+[ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · every 10 min, owner Sen" ] && ok "check: only the last component of the v2 line counts (a child cgroup or a v1 line does not)" || bad "v2 last component: $L"
+rm -f "$T/proc/4301/cgroup"
 
 # 8. wiring: the hook entry, the units, the docs
 python3 -I -c 'import json, sys
