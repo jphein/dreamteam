@@ -133,18 +133,26 @@ def ask_lines(status):
 
 def read_asks():
     allowed = ("open", "snoozed", "handback")
+    accepts = {"open": ("open", "handback"), "snoozed": ("snoozed",), "handback": ("handback",)}   # "open includes hand-backs"
     allrows = ask_lines("all")
     control_empty([{"id": m.group(1)} for m in allrows], "asks")
+    truth = {}
+    for m in allrows:
+        if truth.setdefault(m.group(1), m.group(2)) != m.group(2):
+            raise SourceError(f"ask: --status all lists {m.group(1)} with two statuses")
     seen, out = set(), []
     for status in allowed:
         for m in ask_lines(status):
-            if m.group(2) not in allowed:
-                raise SourceError(f"ask list --status {status} returned an item with status {m.group(2)!r}")
-            if m.group(1) in seen:
+            i, st = m.group(1), m.group(2)
+            if st not in accepts[status]:
+                raise SourceError(f"ask list --status {status} returned {i} with status {st!r}")
+            if truth.get(i) != st:
+                raise SourceError(f"ask: {i} is {st!r} in --status {status} but {truth.get(i)!r} in --status all")
+            if i in seen:
                 continue
-            seen.add(m.group(1))
-            out.append(item("asks", m.group(1), m.group(3), m.group(5), None, None, m.group(2)))
-    lost = sorted(m.group(1) for m in allrows if m.group(2) in allowed and m.group(1) not in seen)
+            seen.add(i)
+            out.append(item("asks", i, m.group(3), m.group(5), None, None, st))
+    lost = sorted(i for i, st in truth.items() if st in allowed and i not in seen)
     if lost:
         raise SourceError(f"ask: the all-states read lists {len(lost)} open/snoozed/handback item(s) the filtered reads missed (e.g. {lost[0]})")
     return out
@@ -177,8 +185,9 @@ def gh_search(q):
         if len(items) >= total or not d["items"]:
             break
         page += 1
-    if len(items) != total:
-        raise SourceError(f"gh: read {len(items)} of {total} for {q!r}")
+    uniq = {(i.get("repository_url"), i.get("number")) for i in items}
+    if len(items) != total or len(uniq) != total:
+        raise SourceError(f"gh: read {len(items)} items, {len(uniq)} distinct, of {total} for {q!r} (results shifted between pages?)")
     return items
 
 
@@ -215,20 +224,24 @@ def table_rows(path, header_need, source):
     lower bound). A missing header is an error."""
     if not os.path.isfile(path):
         raise SourceError(f"{path}: not a readable file")
-    header, rows, skipped = None, [], 0
+    header, rows, skipped, in_block = None, [], 0, False
     for ln in open(path, errors="replace"):
         ln = ln.rstrip("\n")
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            in_block = False
+            continue
         if re.match(r"^\s*\|[\s:|-]+\|\s*$", ln):
             continue
         if not ln.lstrip().startswith("|"):
-            if header is not None and ln.count("|") >= len(header) - 1 and len(header) > 1:
-                skipped += 1
+            if header is not None and in_block:
+                skipped += 1      # a line inside the table block that is not a row: damaged or missing its outer pipe
             continue
         cells = [c.strip() for c in re.split(r"(?<!\\)\|", ln.strip())[1:-1]]
         if header is None:
             if all(any(w.lower() in c.lower() for c in cells) for w in header_need):
-                header = [c.lower() for c in cells]
+                header, in_block = [c.lower() for c in cells], True
             continue
+        in_block = True
         if len(cells) < len(header):
             skipped += 1
             continue
@@ -250,11 +263,20 @@ def col(header, word, source):
 UNFINISHED = re.compile(r"\b(pending|required|needed|failed|not verified|remaining|partial(ly)?|todo|still|but|however|until|waiting|blocked|not yet|follow-?up)\b|\?", re.I)
 
 
+TERMINAL_START = re.compile(r"^\W*(fixed\b|fix:|shipped\b|merged\b|done\b|closed\b|resolved\b|declined\b|moot\b|wont\s*fix\b|won't fix\b)", re.I)
+HEDGED = re.compile(r"\b(partial(ly)?|still open|not verified|remaining work|not done)\b|\?", re.I)
+STRONG_UNFINISHED =re.compile(r"\b(pending|needed|not verified|remaining|todo|not yet|follow-?up|blocked|failed|still open)\b", re.I)
+
+
 def tf_open(fix):
     """TOOLING-FRICTION: a row is open when its Fix cell starts with "open" (the ledger's own word), is empty, or its
     opening words say the work is unfinished. Every other Fix cell names what was done. (257 of 562 rows start with
     "Open", the number STRATEGY.md counted.)"""
-    return not fix.strip() or bool(re.match(r"^\W*open\b", fix, re.I)) or bool(UNFINISHED.search(fix[:40]))
+    if not fix.strip() or re.match(r"^\W*open\b", fix, re.I):
+        return True
+    if TERMINAL_START.match(fix):      # "Fixed ...", "fix: ...", "shipped ...": names what was done ("Fix needed" does not match)
+        return bool(HEDGED.search(fix[:60]))   # ... unless it hedges at once: "Shipped partially", "Fixed? not verified"
+    return bool(UNFINISHED.search(fix[:40]) or STRONG_UNFINISHED.search(fix))   # any other cell is read whole
 
 
 def plan_closed(status):

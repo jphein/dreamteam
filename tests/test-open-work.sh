@@ -39,6 +39,7 @@ chmod +x "$S/bin/"*
 export STUB="$S" PATH="$S/bin:$PATH"
 
 reset_fixtures() {
+  rm -rf "$TMP/state"; mkdir -p "$TMP/state"
   rm -f "$S"/*.json "$S"/*.txt
   # flow: one fresh owned row, one stale (ordered 20 d ago, untouched)
   cat > "$S/flow-open.json" <<EOF
@@ -53,7 +54,7 @@ EOF
   for w in user org; do
     for k in pr issue; do
       echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-$w-$k-open.json"
-      echo '{"total_count":5,"incomplete_results":false,"items":[{"number":1}]}' > "$S/gh-$w-$k-ctl.json"
+      echo '{"total_count":1,"incomplete_results":false,"items":[{"number":1,"repository_url":"https://api.github.com/repos/x/y"}]}' > "$S/gh-$w-$k-ctl.json"
     done
   done
   cat > "$S/gh-user-pr-open.json" <<EOF
@@ -238,6 +239,20 @@ reset_fixtures; mkdir -p "$TMP/wide"; chmod 777 "$TMP/wide"; TEST_STATE="$TMP/wi
 check "a world-writable state dir is refused (fail line)" 'echo "$LINE" | grep -q "^CHECK [a-z0-9-]* fail · "'
 reset_fixtures; rm -rf "$TMP/state"; mkdir -p "$TMP/state"; ln -s "$TMP/elsewhere" "$TMP/state/snapshots.jsonl"; run
 check "a symlinked ledger is refused and nothing is written through it" 'echo "$LINE" | grep -q "^CHECK [a-z0-9-]* fail · " && [ ! -e "$TMP/elsewhere" ]'
+
+# 8 xreview round 3
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookI | wrapper | Implemented the wrapper and deployed the initial version; remaining failures are blocked |' >> "$TMP/def/TF.md"; run
+check "tooling friction: unfinished wording beyond char 40 of a cell that does not open with a terminal word: open" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookJ | the real fix | fixed: remaining details are in the PR but it is done |' >> "$TMP/def/TF.md"; run
+check "tooling friction: a cell opening with a terminal word stays closed even if it mentions remaining" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '2026-12-15 | Tool Open' >> "$TMP/def/TF.md"; run
+check "a damaged line inside the table block (one pipe) is counted: lower bound" 'echo "$LINE" | grep -q "lower bound"'
+reset_fixtures; echo '{"total_count":3,"incomplete_results":false,"items":[{"number":7,"title":"a","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"},{"number":7,"title":"a","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"},{"number":8,"title":"b","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"}]}' > "$S/gh-user-pr-open.json"; run
+check "gh: three items, two the same (results shifted between pages): error, not a deduplicated 'complete' read" '[ "$(src gh_prs "s[\"status\"]")" = error ]'
+reset_fixtures; echo "0123456789ab  [handback] Decide the thing  due none  15m  family  wifey→spire  key=x:1" > "$S/ask-open.txt"; run
+check "asks: --status all says open, --status open says handback for the same id: error" '[ "$(src asks "s[\"status\"]")" = error ]'
+reset_fixtures; echo "deadbeef0001  [open] Not in the all read  due none  1m  f  a→b  key=n" >> "$S/ask-open.txt"; run
+check "asks: a filtered item the all-states read does not know: error" '[ "$(src asks "s[\"status\"]")" = error ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
