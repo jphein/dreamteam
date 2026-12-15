@@ -19,6 +19,19 @@ cat > "$TMP/teams/faketeam/config.json" <<'EOF'
   {"name":"ghost","agentId":"no-such-agent-id-000","isActive":false,"cwd":"/tmp","prompt":"task: haunt"}
 ]}
 EOF
+# Guard (friction cce39c2): NO real systemd-run may ever be reached from this suite. A spawn-accounting call once ran
+# scope-attach.sh for real and left a dreamteam-<clone>.scope with `sleep infinity` alive after every full run
+# (serialhub 2026-12-15, 19 such scopes swept). Every call is recorded here and the count must be 0 at the end.
+mkdir -p "$TMP/sr-bin"
+cat > "$TMP/sr-bin/systemd-run" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "$TMP/systemd-run.calls"
+exit 0
+EOF
+chmod +x "$TMP/sr-bin/systemd-run"
+export PATH="$TMP/sr-bin:$PATH"
+systemd-run --cce39c2-control   # positive control: the stub records a call (else a 0 at the end proves nothing)
+SR_CONTROL=$(cat "$TMP/systemd-run.calls" 2>/dev/null); rm -f "$TMP/systemd-run.calls"
 # Stub `free` so the memory-tier check is deterministic: default = plenty (20000 MiB)
 mkdir -p "$TMP/bin"
 printf '#!/bin/bash\necho "Mem: 32000 10000 2000 100 3000 ${FAKE_AVAIL:-20000}"\n' > "$TMP/bin/free"
@@ -231,11 +244,11 @@ grep -Eq 'speak\.sh.*--voice davis.*--timeout' "$ROOT/scripts/team-events.sh" \
 
 # spawn-accounting: first spawn writes the crash marker (incident-#2 fix);
 # a second spawn must not overwrite it
-OUT=$(echo '{"tool_name":"Agent","tool_input":{"name":"t"},"cwd":"/tmp/proj"}' | DREAMTEAM_STATE="$TMP/state" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/spawn-accounting.sh")
+OUT=$(echo '{"tool_name":"Agent","tool_input":{"name":"t"},"cwd":"/tmp/proj"}' | DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/state" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/spawn-accounting.sh")
 [ -f "$TMP/state/active" ] && ok "first spawn writes state/active crash marker" || bad "crash marker not written"
 grep -q '"repo":"/tmp/proj"' "$TMP/state/active" && ok "marker records cwd as repo" || bad "marker repo field"
 M1=$(cat "$TMP/state/active")
-echo '{"tool_name":"Agent","tool_input":{"name":"t2"},"cwd":"/elsewhere"}' | DREAMTEAM_STATE="$TMP/state" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/spawn-accounting.sh" >/dev/null
+echo '{"tool_name":"Agent","tool_input":{"name":"t2"},"cwd":"/elsewhere"}' | DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/state" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/spawn-accounting.sh" >/dev/null
 [ "$(cat "$TMP/state/active")" = "$M1" ] && ok "second spawn does not overwrite marker" || bad "marker overwritten"
 
 # compact-guard: PreCompact writes snapshot + systemMessage
@@ -318,7 +331,7 @@ case "$OUT" in
   *) bad "team-events team threading ($OUT)";;
 esac
 # The #4 fix (spawn-accounting): tool_input.team_name routes past newest-fallback.
-OUT=$(echo '{"tool_name":"Agent","tool_input":{"name":"t","team_name":"faketeam"},"cwd":"/tmp/proj"}' | DREAMTEAM_STATE="$TMP/state" DREAMTEAM_TEAMS_DIR="$TMP/teams" CLAUDE_PLUGIN_ROOT="$ROOT" PATH="$TMP/bin:$PATH" bash "$ROOT/scripts/spawn-accounting.sh")
+OUT=$(echo '{"tool_name":"Agent","tool_input":{"name":"t","team_name":"faketeam"},"cwd":"/tmp/proj"}' | DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/state" DREAMTEAM_TEAMS_DIR="$TMP/teams" CLAUDE_PLUGIN_ROOT="$ROOT" PATH="$TMP/bin:$PATH" bash "$ROOT/scripts/spawn-accounting.sh")
 case "$OUT" in
   *"team-lead(lead)"*) case "$OUT" in *decoy-lead*) bad "spawn-accounting leaked decoy ($OUT)";; *) ok "spawn-accounting: tool_input.team_name:faketeam → faketeam roster";; esac ;;
   *) bad "spawn-accounting team threading ($OUT)";;
@@ -375,6 +388,14 @@ case "$OUT" in *"DREAMTEAM CHECKOUT"*"feature/x"*) ok "#54: off-default shared c
 git -C "$CA_REPO" worktree add -q "$TMP/ca-wt" -b feature/wt >/dev/null 2>&1
 OUT=$(run_ca "$TMP/ca-wt")
 case "$OUT" in *"DREAMTEAM CHECKOUT"*) bad "#54: warned inside a linked worktree — should skip ($OUT)";; *) ok "#54: linked worktree on a feature branch → skipped";; esac
+
+# cce39c2: the stub is what a bare `systemd-run` resolves to and records what it is given (else a zero below proves
+# nothing), and it was never called by the suite
+[ "$SR_CONTROL" = "--cce39c2-control" ] && ok "cce39c2: the stub records a call (control)" || bad "cce39c2: the stub recorded '$SR_CONTROL'"
+[ "$(command -v systemd-run)" = "$TMP/sr-bin/systemd-run" ] && ok "cce39c2: systemd-run resolves to the recording stub" \
+  || bad "cce39c2: systemd-run resolves to $(command -v systemd-run), not the stub"
+if [ -s "$TMP/systemd-run.calls" ]; then bad "cce39c2: a real systemd-run would have run $(wc -l < "$TMP/systemd-run.calls") time(s): $(head -c 200 "$TMP/systemd-run.calls")"
+else ok "cce39c2: no systemd-run reached (0 calls)"; fi
 
 echo "────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

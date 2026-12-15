@@ -30,6 +30,9 @@ cat > "$TMP/bin/curl" <<EOF
 #!/bin/bash
 { printf 'CURL'; for a in "\$@"; do printf ' %s' "\$a"; done; printf '\n'; } >> "$TMP/curl.args"
 prev=""; for a in "\$@"; do [ "\$prev" = "--data-binary" ] && printf '%s\n' "\$a" >> "$TMP/curl.bodies"; prev="\$a"; done
+printf 'S %s\n' "\$(date +%s.%N)" >> "$TMP/curl.times"
+[ -n "\${CURL_DELAY:-}" ] && sleep "\$CURL_DELAY"
+printf 'E %s\n' "\$(date +%s.%N)" >> "$TMP/curl.times"
 [ -f "$TMP/curl-fail" ] && exit 7 || exit 0
 EOF
 # systemctl stub: scope always INACTIVE → cleanup-marker teardown short-circuits.
@@ -108,6 +111,43 @@ printf '%s\n' '{"entry":"old","wing":"dreamteam","agent_name":"Sandman","topic":
 runpf --topic dreamteam "new fail" >/dev/null
 { grep -q '"entry":"old"' "$QUEUE" && grep -q '"entry":"new fail"' "$QUEUE"; } && ok "fail+queue: preserves old, appends new" || bad "fail+queue: ($(cat "$QUEUE"))"
 
+# ── 6b. xreview #420 r1: the detached card writers of two SequentiaL SessionEnds do not overlap ──
+# A drain replaces the queue file, so two writers inside the send-drain-append transaction at once could lose or double a
+# card. cleanup-marker.sh serializes ITS OWN detached writers with one flock; palace-file.sh itself is unchanged.
+reset; rm -f "$TMP/curl.times"
+for n in 1 2; do
+  printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
+  CURL_DELAY=1 runscript cleanup-marker.sh >/dev/null 2>&1; sleep 0.2
+done
+for _ in $(seq 60); do [ "$(grep -c '^E' "$TMP/curl.times" 2>/dev/null || true)" -ge 2 ] && break; sleep 0.2; done
+OV=$(awk '$1=="S"{ if (open) bad=1; open=1 } $1=="E"{ open=0 } END{ print bad+0 }' "$TMP/curl.times")
+[ "$(grep -c '^S' "$TMP/curl.times")" -eq 2 ] && [ "$OV" = 0 ] && ok "two SessionEnds back to back: their detached card writers do not overlap" || bad "detached writers overlapped or one did not send (starts $(grep -c '^S' "$TMP/curl.times"), overlap=$OV)"
+
+# the writer does not enter the transaction without the lock (xreview #420 r3): a lock held past its wait means NO send
+reset; rm -f "$TMP/curl.times"
+printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
+( exec 9>>"$TMP/state/cleanup-card.lock"; flock -x 9; sleep 6 ) & HOLD=$!
+sleep 0.4
+CLEANUP_CARD_LOCK_WAIT=1 runscript cleanup-marker.sh >/dev/null 2>&1; sleep 3
+[ "$(nposts)" -eq 0 ] && ok "a writer that cannot get the lock within its wait sends NOTHING (it never enters the transaction unlocked)" || bad "writer without the lock sent $(nposts) post(s)"
+wait "$HOLD" 2>/dev/null
+# and one that gets the lock after the holder lets go DOES send
+reset
+printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
+( exec 9>>"$TMP/state/cleanup-card.lock"; flock -x 9; sleep 2 ) & HOLD=$!
+sleep 0.4
+CLEANUP_CARD_LOCK_WAIT=20 runscript cleanup-marker.sh >/dev/null 2>&1
+for _ in $(seq 60); do [ "$(nposts)" -ge 1 ] && break; sleep 0.2; done
+[ "$(nposts)" -eq 1 ] && ok "a writer that waits for the lock sends once the holder lets go" || bad "waiting writer sent $(nposts) post(s)"
+wait "$HOLD" 2>/dev/null
+
+# a lock file that cannot be opened is not "no lock": the writer exits without sending too (xreview #420 r4)
+reset; rm -rf "$TMP/state/cleanup-card.lock"; mkdir "$TMP/state/cleanup-card.lock"
+printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
+runscript cleanup-marker.sh >/dev/null 2>&1; sleep 2
+[ "$(nposts)" -eq 0 ] && ok "a lock file that cannot be opened: the writer sends NOTHING (fail closed)" || bad "unopenable lock file: $(nposts) post(s)"
+rm -rf "$TMP/state/cleanup-card.lock"
+
 # ── 7. Missing env → total no-op ────────────────────────────────────────────
 reset
 env -u DREAMTEAM_TEST PATH="$TMP/bin:$PATH" DREAMTEAM_STATE="$TMP/state" \
@@ -134,12 +174,15 @@ echo '{"hook_event_name":"PostCompact"}' | runscript compact-guard.sh >/dev/null
 reset
 printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
 runscript cleanup-marker.sh >/dev/null 2>&1
+# ROW ab30a809: the card is filed by a DETACHED writer after the hook's local work (so a slow palace cannot make the hook
+# miss its 5 s limit): wait, bounded, for it to land; the marker and scope work is already done when the hook returns.
+for _ in $(seq 50); do [ "$(nposts)" -ge 1 ] && break; sleep 0.1; done; sleep 0.3
 [ "$(nposts)" -eq 1 ] && ok "cleanup-marker files exactly one clean-shutdown card" || bad "cleanup-marker cards=$(nposts)"
 grep -qi 'clean shutdown' "$TMP/curl.bodies" && ok "cleanup-marker card says 'clean shutdown'" || bad "cleanup card ($(cat "$TMP/curl.bodies"))"
 [ ! -f "$TMP/state/active" ] && ok "cleanup-marker clears the marker after filing" || bad "marker not cleared"
 # no marker → no team ran → no card
 reset
-runscript cleanup-marker.sh >/dev/null 2>&1
+runscript cleanup-marker.sh >/dev/null 2>&1; sleep 1
 [ "$(nposts)" -eq 0 ] && ok "cleanup-marker files NO card when no team ran" || bad "cleanup-marker carded with no marker ($(nposts))"
 
 # ── 11. incident-report --save files one card and still prints the report ───
