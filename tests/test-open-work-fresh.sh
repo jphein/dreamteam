@@ -105,6 +105,8 @@ mkroll() {
 }
 mkroll; rd deferrals
 check "deferrals: a clean folder has no note" '[ "$(f deferrals "s[\"status\"]")" = ok ] && [ "$(f deferrals "s.get(\"note\",\"\")")" = "" ]'
+mkroll; touch -d "@$((NOW-30*86400))" "$TMP/roll/DEFERRALS-2026-12-10.md"; rd deferrals
+check "deferrals: a newest list last modified 30 d ago (limit 14) is a lower bound, not a complete read" 'f deferrals "s.get(\"note\",\"\")" | grep -q "last modified 30 d ago"'
 mkroll; cp "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-12-10.sync-conflict-20261215-101010-ABCDEFG.md"; rd deferrals
 check "deferrals: a Syncthing conflict file makes the count a lower bound" 'f deferrals "s.get(\"note\",\"\")" | grep -q "mid-sync"'
 mkroll; cp "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-12-09.md"; touch -d "@$((NOW+100))" "$TMP/roll/DEFERRALS-2026-12-09.md"; rd deferrals

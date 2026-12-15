@@ -537,7 +537,11 @@ def read_deferrals():
     latest_m = max(files, key=lambda f: os.path.getmtime(os.path.join(d, f)))
     if latest_m != newest:
         add(NOTES, "deferrals", f"{latest_m} was modified after the newest-by-name {newest}: which list is current is unclear (a lower bound)")
-    add(INFO, "deferrals", f"{newest} modified {iso(int(os.path.getmtime(os.path.join(d, newest))))}")
+    newest_m = int(os.path.getmtime(os.path.join(d, newest)))
+    add(INFO, "deferrals", f"{newest} modified {iso(newest_m)}")
+    max_d = int(os.environ.get("OPEN_WORK_DEFERRALS_MAX_AGE_D", "14"))
+    if (NOW - newest_m) / 86400 > max_d:
+        add(NOTES, "deferrals", f"the newest list, {newest}, was last modified {(NOW - newest_m) / 86400:.0f} d ago (limit {max_d} d): the sweep may have moved on to a list this host has not received (a lower bound)")
     triage =os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
     # both inputs are Syncthing'd and untracked, so neither can be fetched: a conflict or half-written file beside either
     # one (the list, or the triage file whose closures are subtracted from it) makes the count a lower bound
