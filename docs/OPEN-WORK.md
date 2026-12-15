@@ -9,13 +9,13 @@ JP 2026-12-15 10:43: "close out all open work". A tracker nobody can count is no
 | Source | Read by | Closed means |
 |---|---|---|
 | `flow` | `flow list --open --json` (the default list is capped at 500 recent rows; `--open` is the source of truth) | not in `--open` |
-| `asks` | `ask list --status open`, `snoozed`, `handback` (text; no timestamps, so age and last touch are null) | not listed |
+| `asks` | `ask list --status open`, `snoozed`, `handback` (text; no timestamps, so age and last touch are null); each filtered read is checked against `--status all` (an open/snoozed/handback item the filters missed, or a filtered item of another status, is an error) | not listed |
 | `gh_prs`, `gh_issues` | GitHub REST search `user:jphein`, `org:techempower-org`, `is:open archived:false` (cap 1000 per query, past it is an error) | not open |
-| `tooling_friction` | `docs/TOOLING-FRICTION.md` rows | Fix starts with fixed/shipped/merged/done/closed/resolved/declined/moot/wontfix |
+| `tooling_friction` | `docs/TOOLING-FRICTION.md` rows; columns found by header word | open = Fix cell starts with "Open" (the ledger's own word; 257 of 562 on 12-15, the number STRATEGY counted), is empty, or its first 40 characters say needed/failed/pending/todo/not yet/still/but…; every other Fix cell names what was done |
 | `plan_friction` | the plan's `docs/FRICTION.md` (familiar: `~/srv/plan.realm.watch/docs/`) | Status starts with shipped or declined |
 | `deferrals` | the newest `DEFERRALS-<date>.md` (familiar) | row id listed in `scratch/open-work/deferrals-triage.md` as CLOSE-DONE, CLOSE-MOOT, DUP or WONTDO |
 | `branches` | `scripts/lib/unpushed_commits.py` (ahead of every remote, or no remote) under `~/Projects:~/srv`, `ionice -c3`, read-only | pushed |
-| `handoffs` | `HANDOFF*.md` not modified for 7 d under `~/Projects:~/srv:~/.claude/projects` (depth 5; .git, node_modules, venvs, vendor and caches pruned; directories it may not enter are counted in the source note) | newer than 7 d or removed |
+| `handoffs` | `HANDOFF*.md` not modified for 7 d under `~/Projects:~/srv:~/.claude/projects` (find -maxdepth 8, published as the source's `scope`; .git, node_modules, venvs, vendor and caches pruned; directories it may not enter are counted in the source note and make the count a lower bound) | newer than 7 d or removed |
 
 The plan, DEFERRALS and the Flow ledger live on familiar: run the timer there. On another host those sources read
 as errors (the line fails), never as zero.

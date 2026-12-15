@@ -79,7 +79,8 @@ if [ "$SNAP" = 1 ] && [ "$status" != fail ]; then
   fi
   # one line per day (the first run of a day stands; a failed run is no data point); appended by whole-file rename
   if [ "$have" = 0 ]; then
-    { [ ! -e "$DIR/snapshots.jsonl" ] || cat -- "$DIR/snapshots.jsonl"; printf '%s\n' "$snap"; } > "$W/snap" || die 1 "cannot build the snapshot ledger"
+    if [ -e "$DIR/snapshots.jsonl" ]; then cat -- "$DIR/snapshots.jsonl" > "$W/snap" || die 1 "cannot read $DIR/snapshots.jsonl"; else : > "$W/snap"; fi
+    printf '%s\n' "$snap" >> "$W/snap" || die 1 "cannot build the snapshot ledger"
     mv -T -- "$W/snap" "$DIR/snapshots.jsonl" || die 1 "cannot publish $DIR/snapshots.jsonl"
   fi
 fi

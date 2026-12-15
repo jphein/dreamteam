@@ -49,7 +49,7 @@ EOF
   printf '%s\n' "0123456789ab  [open] Decide the thing  due none  15m  family  wifey→spire  key=x:1" > "$S/ask-open.txt"
   printf '%s\n' "ba98765432cd  [snoozed] Replug the strip  due 2026-12-19  2m  house  ha→spire  key=y:2" > "$S/ask-snoozed.txt"
   : > "$S/ask-handback.txt"
-  cp "$S/ask-open.txt" "$S/ask-all.txt"
+  cat "$S/ask-open.txt" "$S/ask-snoozed.txt" > "$S/ask-all.txt"
   for w in user org; do
     for k in pr issue; do
       echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-$w-$k-open.json"
@@ -136,7 +136,7 @@ reset_fixtures
 cat > "$S/flow-open.json" <<EOF
 [{"id":"aaaa1111","lane":"ha","what":"fresh","state":"in-progress","ordered_at":$((NOW-86400)),"last_checkpoint_at":$((NOW-60)),"state_at":$((NOW-60))}]
 EOF
-: > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; echo "0123456789ab  [open] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"
+: > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; echo "0123456789ab  [done] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"
 echo '| Date | Tool | What | Fix |' > "$TMP/def/TF.md"; echo '|---|---|---|---|' >> "$TMP/def/TF.md"; echo '| 2026-12-01 | t | w | fixed in x |' >> "$TMP/def/TF.md"
 sed -i '/| open |/d' "$TMP/def/PF.md"; sed -i '/184ec1c9/!{/06d5b83b/d}' "$TMP/def/roll/DEFERRALS-2026-12-10.md"
 echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-user-pr-open.json"
@@ -203,7 +203,21 @@ check "flow: a control read that is an error object is no evidence: error" '[ "$
 reset_fixtures; echo '[]' > "$S/flow-open.json"; echo '[null]' > "$S/flow-all.json"; run
 check "flow: a control read of [null] is no evidence: error" '[ "$(src flow "s[\"status\"]")" = error ]'
 reset_fixtures; echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-org-pr-ctl.json"; run
-check "gh: an empty open list needs the control read of EVERY scope (org blind): error" '[ "$(src gh_issues "s[\"status\"]")" = ok ] && [ "$(src gh_prs "s[\"status\"]")" = ok ]'
+check "gh: the user scope has an open item but the org scope is blind (empty open, empty control): error, not a zero for the org" '[ "$(src gh_prs "s[\"status\"]")" = error ] && [ "$(src gh_issues "s[\"status\"]")" = ok ]'
+reset_fixtures; OPEN_WORK_GH_QUALIFIERS="" run
+check "gh: no scope configured is an error, not a zero" '[ "$(src gh_prs "s[\"status\"]")" = error ]'
+reset_fixtures; echo "feedfacecafe  [snoozed] Lost one  due none  1m  f  ha→b  key=l" >> "$S/ask-all.txt"; run
+check "asks: an item the all-states read lists as snoozed but the filtered reads missed: error" '[ "$(src asks "s[\"status\"]")" = error ]'
+reset_fixtures; echo "feedfacecafe  [done] Wrong status in a filter  due none  1m  f  ha→b  key=l" >> "$S/ask-snoozed.txt"; run
+check "asks: a filtered read returning an item of another status is an error" '[ "$(src asks "s[\"status\"]")" = error ]'
+reset_fixtures; printf '%s\n' '| Date | Tool | Fix | Notes |' '|---|---|---|---|' '| 2026-12-13 | hookF | Open. owner x | Done |' '| 2026-12-13 | hookG | fixed in y | open |' > "$TMP/def/TF.md"; run
+check "ledger columns are mapped from the header: Fix=Open with Notes=Done is open, Fix=fixed with Notes=open is closed" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-13 | hookH | Fix needed | x |' > /dev/null; printf '%s\n' '| 2026-12-14 | hookH | it failed | Fix failed again |' >> "$TMP/def/TF.md"; run
+check "tooling friction: 'Fix failed again' is open, not closed" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf 'no outer pipes | 2026-12-14 | x | open\n' >> "$TMP/def/TF.md"; run
+check "a row written without outer pipes is counted as unparsed (lower bound), not dropped silently" 'echo "$LINE" | grep -q "lower bound"'
+reset_fixtures; mkdir -p "$TMP/proj/scratch/a/b/c/d/e/f"; echo h > "$TMP/proj/scratch/a/b/c/d/e/f/HANDOFF-deep.md"; touch -d "@$((NOW-40*86400))" "$TMP/proj/scratch/a/b/c/d/e/f/HANDOFF-deep.md"; run
+check "handoffs: a stale file at depth 8 is found (the measured scope is deeper), and the scope is published" '[ "$(src handoffs "s[\"count\"]")" = 2 ] && src handoffs "s[\"scope\"]" | grep -q maxdepth'
 reset_fixtures; echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-org-issue-ctl.json"; run
 check "gh: org scope cannot see anything (empty control): the issues source is an error" '[ "$(src gh_issues "s[\"status\"]")" = error ]'
 reset_fixtures; printf '%s\n' '| 2026-12-11 | hookC | it half worked | Fix pending the review |' '| 2026-12-12 | hookD | blocked | Shipped partially; the rest is still open |' >> "$TMP/def/TF.md"; run

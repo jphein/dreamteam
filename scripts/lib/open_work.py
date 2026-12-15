@@ -35,6 +35,7 @@ import time
 
 NOW = int(os.environ.get("OPEN_WORK_NOW") or time.time())
 HOME = os.path.expanduser("~")
+HANDOFF_DEPTH = os.environ.get("OPEN_WORK_HANDOFF_DEPTH", "8")   # the measured scope: find -maxdepth, plus the pruned names below
 TIMEOUT = int(os.environ.get("OPEN_WORK_TIMEOUT", "120"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -43,6 +44,7 @@ class SourceError(Exception):
     pass
 
 
+SCOPE = {}   # per source: what was measured, when that is narrower than the name says (published in the JSON)
 NOTES = {}   # per source: something the reader could not see. The count is then a LOWER BOUND: said in the JSON, and the line cannot be ok
 
 
@@ -130,15 +132,21 @@ def ask_lines(status):
 
 
 def read_asks():
+    allowed = ("open", "snoozed", "handback")
+    allrows = ask_lines("all")
+    control_empty([{"id": m.group(1)} for m in allrows], "asks")
     seen, out = set(), []
-    for status in ("open", "snoozed", "handback"):
+    for status in allowed:
         for m in ask_lines(status):
+            if m.group(2) not in allowed:
+                raise SourceError(f"ask list --status {status} returned an item with status {m.group(2)!r}")
             if m.group(1) in seen:
                 continue
             seen.add(m.group(1))
             out.append(item("asks", m.group(1), m.group(3), m.group(5), None, None, m.group(2)))
-    if not out:
-        control_empty([{"id": m.group(1)} for m in ask_lines("all")], "asks")
+    lost = sorted(m.group(1) for m in allrows if m.group(2) in allowed and m.group(1) not in seen)
+    if lost:
+        raise SourceError(f"ask: the all-states read lists {len(lost)} open/snoozed/handback item(s) the filtered reads missed (e.g. {lost[0]})")
     return out
 
 
@@ -176,9 +184,14 @@ def gh_search(q):
 
 def read_gh(kind):
     quals = os.environ.get("OPEN_WORK_GH_QUALIFIERS", "user:jphein org:techempower-org").split()
+    if not quals:
+        raise SourceError("gh: no search scope configured (OPEN_WORK_GH_QUALIFIERS is empty)")
     omap, out, ids = owner_map(), [], set()
     for qual in quals:
-        for it in gh_search(f"{qual} is:{kind} is:open archived:false"):
+        found = gh_search(f"{qual} is:{kind} is:open archived:false")
+        if not found:   # an empty scope is believed only when the same scope shows something (any state)
+            control_empty(gh_search(f"{qual} is:{kind}")[:1], f"gh {kind} {qual}", key="number")
+        for it in found:
             need(it, ["number", "title", "repository_url", "created_at", "updated_at"], "gh")
             m = re.search(r"/repos/([^/]+/[^/]+)$", it["repository_url"])
             if not m:
@@ -191,49 +204,61 @@ def read_gh(kind):
             owner = omap.get(repo) or omap.get(repo.split("/")[1]) or os.environ.get("DREAMTEAM_LEAD_MAIL", "sen")
             out.append(item(f"gh_{kind}s", key, it["title"], owner, parse_iso(it["created_at"]),
                             parse_iso(it["updated_at"]), "open"))
-    if not out:
-        for qual in quals:
-            control_empty(gh_search(f"{qual} is:{kind}")[:1], f"gh {kind} {qual}", key="number")
     return out
 
 
 # ---------------------------------------------------------------- friction ledgers
 def table_rows(path, header_need, source):
-    """Rows of the first Markdown table whose header holds every word of header_need. Cells split on a bare pipe.
-    A table line with fewer cells than the header, or a header that is not found, is not silently dropped:
-    short lines are counted in NOTES (the count is then a lower bound), a missing header is an error."""
+    """(header, rows) of the first Markdown table whose header holds every word of header_need. Cells split on a bare
+    pipe; a column is found by its header word (col()), never by position. A data line with too few cells, or a line
+    with the pipes of a row but no outer pipe, is not silently dropped: it is counted in NOTES (the count is then a
+    lower bound). A missing header is an error."""
     if not os.path.isfile(path):
         raise SourceError(f"{path}: not a readable file")
-    rows, ncols, skipped = [], None, 0
+    header, rows, skipped = None, [], 0
     for ln in open(path, errors="replace"):
         ln = ln.rstrip("\n")
-        if not ln.lstrip().startswith("|"):
-            continue
         if re.match(r"^\s*\|[\s:|-]+\|\s*$", ln):
             continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", ln.strip())[1:-1]]
-        if ncols is None:
-            if all(any(w.lower() in c.lower() for c in cells) for w in header_need):
-                ncols = len(cells)
+        if not ln.lstrip().startswith("|"):
+            if header is not None and ln.count("|") >= len(header) - 1 and len(header) > 1:
+                skipped += 1
             continue
-        if len(cells) < ncols:
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", ln.strip())[1:-1]]
+        if header is None:
+            if all(any(w.lower() in c.lower() for c in cells) for w in header_need):
+                header = [c.lower() for c in cells]
+            continue
+        if len(cells) < len(header):
             skipped += 1
             continue
         rows.append(cells)
-    if ncols is None:
+    if header is None:
         raise SourceError(f"{path}: no table header with {header_need} (the file shape changed?)")
     if skipped:
-        NOTES[source] = f"{skipped} table line(s) with too few cells skipped"
-    return rows
+        NOTES[source] = f"{skipped} table line(s) not parsed as rows (a lower bound)"
+    return header, rows
 
 
-# A closed Fix/Status is a terminal word first AND no unfinished-work word anywhere in the cell.
-UNFINISHED = re.compile(r"\b(pending|required|not verified|remaining|partial(ly)?|todo|still|but|however|until|waiting|blocked|not yet|follow-?up)\b|\?", re.I)
-CLOSED_TF = re.compile(r"^\W*(fix(ed)?|shipped|merged|done|closed|resolved|declined|moot|wont\s*fix|won't fix)\b", re.I)
+def col(header, word, source):
+    for i, h in enumerate(header):
+        if word in h:
+            return i
+    raise SourceError(f"{source}: no '{word}' column in the header {header}")
 
 
-def is_closed(cell, pattern=None):
-    return bool((pattern or CLOSED_TF).match(cell)) and not UNFINISHED.search(cell)
+UNFINISHED = re.compile(r"\b(pending|required|needed|failed|not verified|remaining|partial(ly)?|todo|still|but|however|until|waiting|blocked|not yet|follow-?up)\b|\?", re.I)
+
+
+def tf_open(fix):
+    """TOOLING-FRICTION: a row is open when its Fix cell starts with "open" (the ledger's own word), is empty, or its
+    opening words say the work is unfinished. Every other Fix cell names what was done. (257 of 562 rows start with
+    "Open", the number STRATEGY.md counted.)"""
+    return not fix.strip() or bool(re.match(r"^\W*open\b", fix, re.I)) or bool(UNFINISHED.search(fix[:40]))
+
+
+def plan_closed(status):
+    return bool(re.match(r"^\W*(shipped|declined)\b", status, re.I)) and not UNFINISHED.search(status)
 
 
 def date_epoch(cell):
@@ -259,40 +284,37 @@ def date_epoch(cell):
 
 def read_tooling_friction():
     path = os.environ.get("OPEN_WORK_TOOLING_FRICTION", os.path.join(HOME, "Projects/dreamteam/docs/TOOLING-FRICTION.md"))
-    rows = table_rows(path, ["date", "tool", "fix"], "tooling_friction")
-    if not rows:
-        raise SourceError(f"{path}: no table rows found")
+    header, rows = table_rows(path, ["date", "tool", "fix"], "tooling_friction")
+    di, ti, fi = col(header, "date", "tooling_friction"), col(header, "tool", "tooling_friction"), col(header, "fix", "tooling_friction")
     out, closed = [], 0
     for c in rows:
-        fix = c[-1]
-        if is_closed(fix):
+        if not tf_open(c[fi]):
             closed += 1
             continue
-        born = date_epoch(c[0])
+        born = date_epoch(c[di])
+        what = " ".join(c[i] for i in range(len(c)) if i not in (di, ti, fi))
         rid = "tf-" + hashlib.sha1("|".join(c[:3]).encode()).hexdigest()[:8]
-        out.append(item("tooling_friction", rid, f"{c[1][:50]}: {' '.join(c[2:-1])}", "nebula-management", born, born,
-                        "open" if re.match(r"^\W*open\b", fix, re.I) or not fix else "unclosed"))
+        out.append(item("tooling_friction", rid, f"{c[ti][:50]}: {what}", "nebula-management", born, born, "open"))
     if not out:
         control_empty([{"id": "closed-row"}] if closed else [], "tooling_friction")
     elif closed == 0:
-        raise SourceError("tooling_friction: no row reads as closed: the closed-rule or the file shape is wrong")
+        raise SourceError("tooling_friction: no row reads as closed: the open-rule or the file shape is wrong")
     return out
 
 
 def read_plan_friction():
     path = os.environ.get("OPEN_WORK_PLAN_FRICTION", os.path.join(HOME, "srv/plan.realm.watch/docs/FRICTION.md"))
-    rows = table_rows(path, ["date", "status"], "plan_friction")
-    if not rows:
-        raise SourceError(f"{path}: no table rows found")
+    header, rows = table_rows(path, ["date", "status"], "plan_friction")
+    di, si = col(header, "date", "plan_friction"), col(header, "status", "plan_friction")
+    gi = 1 if len(header) > 1 and si != 1 and di != 1 else (0 if di != 0 else 1)
     out, closed = [], 0
     for c in rows:
-        status = c[-1]
-        if is_closed(status, re.compile(r"^\W*(shipped|declined)\b", re.I)):
+        if plan_closed(c[si]):
             closed += 1
             continue
-        born = date_epoch(c[0])
+        born = date_epoch(c[di])
         rid = "pf-" + hashlib.sha1("|".join(c[:2]).encode()).hexdigest()[:8]
-        out.append(item("plan_friction", rid, c[1], "plan-62", born, born, status.split()[0].lower() if status else "open"))
+        out.append(item("plan_friction", rid, c[gi], "plan-62", born, born, c[si].split()[0].lower() if c[si] else "open"))
     if not out:
         control_empty([{"id": "closed-row"}] if closed else [], "plan_friction")
     elif closed == 0:
@@ -315,17 +337,18 @@ def read_deferrals():
         for ln in open(triage, errors="replace"):
             if re.search(r"\|\s*(CLOSE-DONE|CLOSE-MOOT|DUP|WONTDO)\s*\|", ln):
                 closed_ids.update(re.findall(r"`([0-9a-f]{8})`", ln))
-    allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
-    rows = [c for c in allrows if re.fullmatch(r"[0-9a-f]{8}", c[1])]
+    header, allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
+    li, ri, si, ii = (col(header, w, "deferrals") for w in ("lane", "row", "state", "item"))
+    rows = [c for c in allrows if re.fullmatch(r"[0-9a-f]{8}", c[ri])]
     if len(rows) != len(allrows):
         NOTES["deferrals"] = f"{len(allrows) - len(rows)} row(s) without a Flow id not counted (a lower bound)"
     if not rows:
         raise SourceError(f"{newest}: no rows with a Flow id parsed")
     out = []
     for c in rows:
-        if c[1] in closed_ids:
+        if c[ri] in closed_ids:
             continue
-        out.append(item("deferrals", c[1], c[5], c[0], None, None, c[2]))
+        out.append(item("deferrals", c[ri], c[ii], c[li], None, None, c[si]))
     return out
 
 
@@ -372,7 +395,7 @@ def read_handoffs():
     prune = ["(", "-name", ".git", "-o", "-name", "node_modules", "-o", "-name", ".venv", "-o", "-name", "venv", "-o",
              "-name", "vendor", "-o", "-name", "__pycache__", "-o", "-name", ".stversions", "-o", "-name", ".cache", ")", "-prune", "-o"]
     for r in rs:
-        argv = pre + ["find", r, "-maxdepth", "5"] + prune + ["-name", "HANDOFF*.md", "-type", "f", "-printf", "%T@\t%p\n"]
+        argv = pre + ["find", r, "-maxdepth", HANDOFF_DEPTH] + prune + ["-name", "HANDOFF*.md", "-type", "f", "-printf", "%T@\t%p\n"]
         try:
             p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
@@ -385,6 +408,7 @@ def read_handoffs():
         for ln in p.stdout.splitlines():
             t, _, path = ln.partition("\t")
             found.append((int(float(t)), path))
+    SCOPE["handoffs"] = f"find -maxdepth {HANDOFF_DEPTH} under {':'.join(rs)}; pruned: .git node_modules .venv venv vendor __pycache__ .stversions .cache"
     if denied:
         NOTES["handoffs"] = f"{denied} directories not readable, skipped (a lower bound)"
     if not found:
@@ -451,6 +475,8 @@ def main(argv):
             res[name] = {"status": "ok", "count": len(items), "items": items}
             if NOTES.get(name):
                 res[name]["note"] = NOTES[name]
+            if SCOPE.get(name):
+                res[name]["scope"] = SCOPE[name]
         except SourceError as e:
             res[name] = {"status": "error", "count": None, "error": str(e), "items": []}
         except Exception as e:  # a reader bug is an error, never a zero
