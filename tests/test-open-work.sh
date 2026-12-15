@@ -51,6 +51,8 @@ EOF
   printf '%s\n' "ba98765432cd  [snoozed] Replug the strip  due 2026-12-19  2m  house  ha→spire  key=y:2" > "$S/ask-snoozed.txt"
   : > "$S/ask-handback.txt"
   cat "$S/ask-open.txt" "$S/ask-snoozed.txt" > "$S/ask-all.txt"
+  printf '%s\n' '[{"id":"0123456789ab","status":"open","assignee":"jp","on_now":true,"household":false},{"id":"ba98765432cd","status":"snoozed","assignee":"cassandra","on_now":false,"household":true}]' > "$S/asks-api.json"
+  printf 'fixture-key-not-a-secret\n' > "$TMP/ask.key"
   for w in user org; do
     for k in pr issue; do
       echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-$w-$k-open.json"
@@ -99,7 +101,7 @@ run() {  # run [args…]: the instrument, hermetic, against the fixtures
   env OPEN_WORK_DIR="${TEST_STATE:-$TMP/state}" DREAMTEAM_CHECKS_DIR="$TMP/checks" DREAMTEAM_NOW="${RUN_NOW:-$NOW}" \
     OPEN_WORK_TOOLING_FRICTION="$TMP/def/TF.md" OPEN_WORK_PLAN_FRICTION="$TMP/def/PF.md" \
     OPEN_WORK_DEFERRALS_DIR="$TMP/def/roll" OPEN_WORK_DEFERRALS_TRIAGE="$TMP/def/triage.md" \
-    OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="${TEST_HANDOFF_ROOTS:-$TMP/proj}" OPEN_WORK_NO_IONICE=1 OPEN_WORK_ALLOW_OVERRIDE=1 OPEN_WORK_FLOW_CAP="${TEST_FLOW_CAP:-500}" \
+    OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="${TEST_HANDOFF_ROOTS:-$TMP/proj}" OPEN_WORK_NO_IONICE=1 OPEN_WORK_ALLOW_OVERRIDE=1 OPEN_WORK_ASK_KEY_FILE="$TMP/ask.key" OPEN_WORK_ASKS_API="${TEST_ASKS_API:-file://$S/asks-api.json}" OPEN_WORK_FLOW_CAP="${TEST_FLOW_CAP:-500}" \
     DREAMTEAM_REPO_OWNERS="$TMP/owners.tsv" HOME="$TMP/home" \
     "$ROOT/scripts/open-work.sh" "$@" > "$TMP/out" 2> "$TMP/err"
   RC=$?
@@ -137,7 +139,7 @@ reset_fixtures
 cat > "$S/flow-open.json" <<EOF
 [{"id":"aaaa1111","lane":"ha","what":"fresh","state":"in-progress","ordered_at":$((NOW-86400)),"last_checkpoint_at":$((NOW-60)),"state_at":$((NOW-60))}]
 EOF
-: > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; echo "0123456789ab  [done] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"
+: > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; echo "0123456789ab  [done] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"; echo '[]' > "$S/asks-api.json"
 echo '| Date | Tool | What | Fix |' > "$TMP/def/TF.md"; echo '|---|---|---|---|' >> "$TMP/def/TF.md"; echo '| 2026-12-01 | t | w | fixed in x |' >> "$TMP/def/TF.md"
 sed -i '/| open |/d' "$TMP/def/PF.md"; sed -i '/184ec1c9/!{/06d5b83b/d}' "$TMP/def/roll/DEFERRALS-2026-12-10.md"
 echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-user-pr-open.json"
@@ -343,6 +345,28 @@ check "explicit terminal markers (a sha, a PR link, merged, done) with nothing u
 reset_fixtures; mkdir -p "$TMP/proj/locked/inner"; chmod 000 "$TMP/proj/locked"; run
 chmod 755 "$TMP/proj/locked"
 check "handoffs: a directory find cannot enter is a lower-bound note, the source stays ok" '[ "$(src handoffs "s[\"status\"]")" = ok ] && src handoffs "s.get(\"note\",\"\")" | grep -q "not readable"'
+
+# 23 the JP / household split of the asks (plan.realm.watch /api/asks: on_now and household fields)
+reset_fixtures; run
+check "asks split: the fixture reads jp 1 (1 on now), household 1, other 0, and the line says so" '[ "$(src asks "s[\"split\"][\"jp\"]")" = 1 ] && [ "$(src asks "s[\"split\"][\"on_now_jp\"]")" = 1 ] && [ "$(src asks "s[\"split\"][\"household\"]")" = 1 ] && [ "$(src asks "s[\"split\"][\"other\"]")" = 0 ] && echo "$LINE" | grep -q "asks 2 (jp 1 of which 1 on now, household 1, other 0)"'
+check "asks split: items carry assignee, household and on_now; household does not touch the count of record" '[ "$(src asks "s[\"count\"]")" = 2 ] && [ "$(src asks "[i[\"household\"] for i in s[\"items\"]]")" = "[False, True]" ]'
+check "asks split: the snapshot line records it" 'grep -q "\"asks_split\"" "$TMP/state/snapshots.jsonl"'
+reset_fixtures; rm -f "$TMP/ask.key"; run
+check "asks split: no key on this host: the count stays, the split is NOT published, and the line is a lower bound" '[ "$(src asks "s[\"count\"]")" = 2 ] && [ "$(src asks "s.get(\"split\")")" = None ] && echo "$LINE" | grep -q "lower bound for asks"'
+reset_fixtures; echo '[]' > "$S/asks-api.json"; run
+check "asks split: a blind API that returns [] while the CLI lists 2 asks does not reconcile: no split, a lower bound" '[ "$(src asks "s.get(\"split\")")" = None ] && src asks "s.get(\"note\",\"\")" | grep -q "did not reconcile"'
+reset_fixtures; echo '[{"id":"0123456789ab","status":"open","assignee":"jp","on_now":true,"household":false},{"id":"ba98765432cd","status":"open","assignee":"cassandra","on_now":false,"household":true}]' > "$S/asks-api.json"; run
+check "asks split: a status that differs between the API and the CLI does not reconcile" 'src asks "s.get(\"note\",\"\")" | grep -q "status(es) differ"'
+reset_fixtures; echo '[{"id":"0123456789ab","status":"open","assignee":"jp","on_now":"yes","household":false},{"id":"ba98765432cd","status":"snoozed","assignee":"cassandra","on_now":false,"household":true}]' > "$S/asks-api.json"; run
+check "asks split: a household/on_now that is not a boolean does not reconcile" 'src asks "s.get(\"note\",\"\")" | grep -q "booleans"'
+reset_fixtures; echo 'not json' > "$S/asks-api.json"; run
+check "asks split: an API that does not return JSON is a note, not a crash and not a guess" '[ "$(src asks "s[\"status\"]")" = ok ] && [ "$(src asks "s.get(\"split\")")" = None ] && src asks "s.get(\"note\",\"\")" | grep -q "unavailable"'
+check "asks split: the key is never written to the output or the JSON" '! grep -rq "fixture-key-not-a-secret" "$TMP/out" "$TMP/err" "$TMP/state" "$TMP/checks" 2>/dev/null'
+# xreview round 1 of the split PR: a key with a newline makes http.client echo it in an exception: only a fixed message may be written
+reset_fixtures; printf 'leaky-token-123\nx\n' > "$TMP/ask.key"; TEST_ASKS_API="http://127.0.0.1:9/api/asks" run; unset TEST_ASKS_API
+check "asks split: a key that makes the HTTP client raise is never echoed (only the exception type is written)" '! grep -rq "leaky-token-123" "$TMP/out" "$TMP/err" "$TMP/state" "$TMP/checks" 2>/dev/null'
+reset_fixtures; : > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; : > "$S/ask-handback.txt"; echo "0123456789ab  [done] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"; echo '[]' > "$S/asks-api.json"; run
+check "asks split: with no active asks there is nothing to split: no split and no note (an empty API answer is not trusted as a control)" '[ "$(src asks "s.get(\"split\")")" = None ] && [ "$(src asks "s.get(\"note\",\"\")")" = "" ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

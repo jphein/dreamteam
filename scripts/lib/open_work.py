@@ -44,6 +44,7 @@ class SourceError(Exception):
     pass
 
 
+SPLIT = {}   # per source: a facet of the count (asks: jp / household / other), published in the JSON and the snapshot
 SCOPE = {}   # per source: what was measured, when that is narrower than the name says (published in the JSON)
 INFO = {}    # per source: something worth knowing that does not make the count a lower bound (published in the JSON)
 NOTES = {}   # per source: something the reader could not see. The count is then a LOWER BOUND: said in the JSON, and the line cannot be ok
@@ -263,7 +264,70 @@ def read_asks():
     lost = sorted(i for i, st in truth.items() if st in allowed and i not in seen)
     if lost:
         raise SourceError(f"ask: the all-states read lists {len(lost)} open/snoozed/handback item(s) the filtered reads missed (e.g. {lost[0]})")
+    asks_split(out)
     return out
+
+
+ASK_KEY_FILE = os.environ.get("OPEN_WORK_ASK_KEY_FILE", os.path.join(HOME, "Projects/plan.realm.watch/data/ask.key"))
+ASKS_API = os.environ.get("OPEN_WORK_ASKS_API", "https://plan.realm.watch/api/asks?assignees=all")
+
+
+def asks_split(items):
+    """Split the asks into JP, household and other from plan.realm.watch's own rule (its on_now and household fields:
+    household = assignee cassandra, or both-cassandra in hers_quiet_ids; plan-62, merged 3d57f37). The key is read from
+    its file inside this process, never put in argv or printed. The CLI read stays the count of record; the API read is
+    a facet and a control: its id set must equal the CLI's, with the same statuses and well-typed fields. If the facet
+    cannot be had or does not reconcile, NO split is published and the note says so (a lower bound: the count is complete,
+    the split is not). A bad facet is never guessed from the CLI's lines."""
+    import urllib.error
+    import urllib.request
+    if not items:   # nothing to split; an empty API answer here could be blindness, so no split is published either way
+        return
+    try:
+        key = open(ASK_KEY_FILE, encoding="utf-8").read().strip()
+        if not key:
+            raise ValueError("the key file is empty")
+        req = urllib.request.Request(ASKS_API, headers={"X-Ask-Key": key})
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            rows = json.load(r)
+    except Exception as e:   # no key on this host, no network, 4xx/5xx, not JSON: the facet is unavailable
+        # a FIXED message only: the exception text of a request that carries the key can contain the key (an invalid header
+        # value is echoed by http.client), so only the exception's type and an HTTP status code are ever written
+        code = f" HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else ""
+        add(NOTES, "asks", f"the JP/household split is unavailable ({type(e).__name__}{code}); the count is complete, the split is not (a lower bound)")
+        return
+    try:
+        if not isinstance(rows, list):
+            raise ValueError("not a list")   # an empty list is legitimate when there are no open asks; the id-set check below catches a blind API
+        api = {}
+        for x in rows:
+            if not (isinstance(x, dict) and isinstance(x.get("id"), str) and isinstance(x.get("assignee"), str)
+                    and isinstance(x.get("status"), str) and isinstance(x.get("on_now"), bool) and isinstance(x.get("household"), bool)):
+                raise ValueError("a row lacks id/assignee/status or on_now/household as booleans")
+            if x["id"] in api:
+                raise ValueError(f"id {x['id']} twice")
+            api[x["id"]] = x
+        cli = {i["id"]: i["state"] for i in items}
+        if set(api) != set(cli):
+            raise ValueError(f"id sets differ: {len(set(api) - set(cli))} only in the API, {len(set(cli) - set(api))} only in the CLI")
+        bad = [i for i in cli if api[i]["status"] != cli[i]]
+        if bad:
+            raise ValueError(f"{len(bad)} status(es) differ between the API and the CLI (e.g. {bad[0]})")
+    except ValueError as e:
+        add(NOTES, "asks", f"the JP/household split did not reconcile with the CLI read ({e}): no split published (a lower bound)")
+        return
+    n = {"jp": 0, "household": 0, "other": 0, "on_now_jp": 0}
+    for it in items:
+        x = api[it["id"]]
+        it["assignee"], it["household"], it["on_now"] = x["assignee"], x["household"], x["on_now"]
+        if x["household"]:
+            n["household"] += 1
+        elif x["assignee"] == "jp":
+            n["jp"] += 1
+            n["on_now_jp"] += 1 if x["on_now"] else 0
+        else:
+            n["other"] += 1
+    SPLIT["asks"] = n
 
 
 # ---------------------------------------------------------------- github
@@ -690,9 +754,14 @@ def summarize(doc):
             stale += 1 if it["age_days"] is not None and it["last_touch"] and (NOW - parse_iso(it["last_touch"])) > STALE_DAYS * 86400 else 0
             unowned += 1 if not it["owner"] else 0
     parts = ", ".join(f"{n} {c}" for n, c in counts.items())
+    asks_split_ = (srcs.get("asks") or {}).get("split")
+    if asks_split_ and "asks" in counts:
+        parts = parts.replace(f"asks {counts['asks']}", f"asks {counts['asks']} (jp {asks_split_['jp']} of which {asks_split_['on_now_jp']} on now, household {asks_split_['household']}, other {asks_split_['other']})", 1)
     total = sum(counts.values())
     snap = {"date": dt.datetime.fromtimestamp(NOW).strftime("%Y-%m-%d"), "ts": doc["ts"], "counts": counts, "total": total,
             "stale_14d": stale, "unowned": unowned, "errors": errs}
+    if asks_split_:
+        snap["asks_split"] = asks_split_
     if errs:
         return "fail", f"{len(errs)} source(s) unreadable ({', '.join(errs)}): their counts are unknown, not zero; read: {parts or 'none'}", snap
     notes = [n for n in srcs if srcs[n].get("note")]
@@ -731,6 +800,8 @@ def main(argv):
                 res[name]["info"] = INFO[name]
             if SCOPE.get(name):
                 res[name]["scope"] = SCOPE[name]
+            if SPLIT.get(name):
+                res[name]["split"] = SPLIT[name]
         except SourceError as e:
             res[name] = {"status": "error", "count": None, "error": str(e), "items": []}
         except Exception as e:  # a reader bug is an error, never a zero

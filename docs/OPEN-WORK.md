@@ -63,6 +63,23 @@ A working copy can lag its remote, so a ledger that lives in git is never read f
   folder, or an older-named list modified later than the newest-by-name one, makes the count a lower bound.
 - `OPEN_WORK_TOOLING_FRICTION` / `OPEN_WORK_PLAN_FRICTION` (a file path) bypass these controls, so they are refused (an error) unless `OPEN_WORK_ALLOW_OVERRIDE=1`: for tests, never for the timer.
 
+## Asks: JP and household
+
+The `asks` count is still the CLI's (all of open, snoozed, handback). The line and the JSON also say how it splits, from
+plan.realm.watch's own rule (plan-62, merged 3d57f37), read from `GET /api/asks?assignees=all` with the `X-Ask-Key` header:
+each row carries booleans `on_now` and `household`; `household` is assignee `cassandra`, or `both-cassandra` in
+`jpqueue.hers_quiet_ids`. The split is **jp** (assignee jp, not household, with how many are `on_now`), **household**
+(the flag) and **other** (jackson, jessi, realmwatch, both, a both-cassandra that is not quiet). Example:
+`asks 232 (jp 167 of which 120 on now, household 44, other 21)`.
+
+- The key is read from `OPEN_WORK_ASK_KEY_FILE` (default `~/Projects/plan.realm.watch/data/ask.key`, familiar only) inside the
+  process: never in argv, the output, the JSON or the snapshot.
+- The API is a facet and a control, not the count of record. Its id set must equal the CLI's, with the same status per id
+  and well-typed fields (`on_now`, `household` booleans). If the key is missing, the API is down, or anything does not
+  reconcile, **no split is published** and the asks note says so: the line is `warn` (a lower bound: the count is complete,
+  the split is not). A split is never guessed from the CLI's lines. An empty list is accepted only when the CLI also has none.
+- The snapshot line carries `asks_split` so the burn-down can chart JP's own number.
+
 ## Tests
 
 `tests/test-open-work.sh` (hermetic: stub `flow`, `ask`, `gh` on PATH; fixtures for the files),
