@@ -24,6 +24,19 @@ export DREAMTEAM_REAL_HOME="$HOME" HOME="$PRIV/home" DREAMTEAM_CHECKS_DIR="$PRIV
        XDG_DATA_HOME="$PRIV/home/.local/share" XDG_CACHE_HOME="$PRIV/home/.cache" \
        DREAMTEAM_HOST=dreamteam-test   # an inherited XDG dir never leaks in; no real host's config.<host>.json applies
 
+# No suite may reach a REAL systemd-run (friction cce39c2: test-lifecycle and then test-roster ran spawn-accounting.sh
+# unguarded, and each full run left a real dreamteam-<clone>.scope running `sleep infinity`; 23 swept on 2026-12-15).
+# A suite that stubs systemd-run puts its own stub first; anything that falls through to this one is recorded with the
+# suite's name, and the run fails. (A suite that sets its own PATH without this dir is not covered.)
+mkdir -p "$PRIV/sr-bin" || { echo "run.sh: cannot create the systemd-run stub; no suite run"; exit 1; }
+cat > "$PRIV/sr-bin/systemd-run" <<EOF
+#!/bin/bash
+printf '%s: systemd-run %s\n' "\${DREAMTEAM_RUN_SUITE:-?}" "\$*" >> "$PRIV/systemd-run.calls"
+exit 0
+EOF
+chmod +x "$PRIV/sr-bin/systemd-run"
+export PATH="$PRIV/sr-bin:$PATH"
+
 fail=0; ran=0; failed_suites=""
 for t in "$DIR"/test-*.sh; do
   [ -f "$t" ] || continue
@@ -32,7 +45,7 @@ for t in "$DIR"/test-*.sh; do
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ $name"
   # TMUX unset for every suite: the weekly audit runs this under a systemd timer, where TMUX is never set, so an
   # interactive run must see the same environment (self-audit 2026-11-15: test-standards.sh read the caller's tmux).
-  if env -u TMUX bash "$t"; then
+  if env -u TMUX DREAMTEAM_RUN_SUITE="$name" bash "$t"; then
     echo "  → $name: OK"
   else
     echo "  → $name: FAILED (exit $?)"
@@ -44,6 +57,11 @@ done
 echo "═══════════════════════════════════════════════"
 if [ "$ran" -eq 0 ]; then
   echo "no test suites found in $DIR"; exit 1
+fi
+if [ -s "$PRIV/systemd-run.calls" ]; then
+  echo "A REAL systemd-run would have run (friction cce39c2), from:"
+  sed 's/^/  /' "$PRIV/systemd-run.calls" | head -20
+  fail=$((fail + 1)); failed_suites="$failed_suites (systemd-run reached)"
 fi
 if [ "$fail" -eq 0 ]; then
   echo "ALL SUITES PASS ($ran/$ran)"; exit 0

@@ -97,7 +97,7 @@ chmod +x "$STUB/ps"
 if "$STUB/ps" >/dev/null 2>&1; then fail "stub ps must exit non-zero"; else pass "stub ps exits non-zero (fault injected)"; fi
 
 SA_OUT="$(
-  export PATH="$STUB:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" DREAMTEAM_STATE="$TMP/sa-state"
+  export PATH="$STUB:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" DREAMTEAM_STATE="$TMP/sa-state" DREAMTEAM_TEST=1
   printf '%s' '{"tool_name":"Agent","tool_input":{"name":"t"}}' \
     | bash "$ROOT/scripts/spawn-accounting.sh" 2>/dev/null
 )"; SARC=$?
