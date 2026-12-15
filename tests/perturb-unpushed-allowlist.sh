@@ -4,6 +4,8 @@
 # through their seams; a mutant is "red" only when a suite exits non-zero. A mutant not applied or not parsing tests
 # nothing and is reported as such. PERTURB_ONLY="9 14" runs those numbers only. Run with TMPDIR set to a directory that is not /tmp.
 set -uo pipefail
+# friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 W=$(mktemp -d "${TMPDIR:-/tmp}/perturb-unpushed.XXXXXX") || exit 1
 trap 'rm -rf -- "${W:?}"' EXIT

@@ -7,6 +7,8 @@
 #
 # Usage: bash tests/run.sh        # exit 0 iff every suite is green
 set -uo pipefail
+# friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # No suite may touch REAL state (2026-11-17: a mutated run.sh kept an inherited checks dir and its cleanup rm -rf'd
