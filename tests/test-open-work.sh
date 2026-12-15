@@ -262,5 +262,11 @@ check "a damaged row after a blank line is still counted as unparsed: lower boun
 reset_fixtures; rm -f "$TMP/state/open-work.json"; run --only asks
 check "--only prints a PARTIAL look and publishes no line and no file under the check's name" '[ "$RC" = 0 ] && grep -q "^PARTIAL open-work" "$TMP/out" && [ -z "$LINE" ] && [ ! -e "$TMP/state/open-work.json" ] && [ ! -s "$TMP/state/snapshots.jsonl" ]'
 
+# 10 xreview round 5
+reset_fixtures; printf '%s\n' '| 2026-12-15 | cli | ``a|fixed|b`` | Open |' >> "$TMP/def/TF.md"; run
+check "a double-backtick code span holding pipes is one cell: the row is open, not closed from a shifted 'fixed'" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-16 | cli | stray | pipe here | Open |' '| 2026-12-16 | cli | a | b | tracked elsewhere |' '| 2026-12-16 | cli | c | d | fixed by e |' >> "$TMP/def/TF.md"; run
+check "extra cells: Open stays open, a non-terminal last cell is open, 'fixed by' last cell is closed" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ] && src tooling_friction "s[\"info\"]" | grep -q "extra cells"'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

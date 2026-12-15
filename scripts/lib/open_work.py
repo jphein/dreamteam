@@ -220,23 +220,36 @@ def read_gh(kind):
 
 # ---------------------------------------------------------------- friction ledgers
 def split_cells(line):
-    """Split a Markdown table line on its pipes, but not on an escaped pipe or one inside a `code span`."""
-    cells, cur, in_code, esc = [], [], False, False
-    for ch in line:
+    """Split a Markdown table line on its pipes, but not on an escaped pipe or one inside a code span. A code span opens
+    with a run of N backticks and closes with the next run of exactly N (CommonMark), so ``a|b`` is one span."""
+    cells, cur, run, esc, i = [], [], 0, False, 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
         if esc:
             cur.append(ch)
             esc = False
-        elif ch == "\\" and not in_code:
+        elif ch == "\\" and not run:
             cur.append(ch)
             esc = True
         elif ch == "`":
-            in_code = not in_code
-            cur.append(ch)
-        elif ch == "|" and not in_code:
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            length = j - i
+            cur.append(line[i:j])
+            if not run:
+                run = length
+            elif run == length:
+                run = 0
+            i = j
+            continue
+        elif ch == "|" and not run:
             cells.append("".join(cur))
             cur = []
         else:
             cur.append(ch)
+        i += 1
     cells.append("".join(cur))
     return cells
 
@@ -248,7 +261,7 @@ def table_rows(path, header_need, source):
     lower bound). A missing header is an error."""
     if not os.path.isfile(path):
         raise SourceError(f"{path}: not a readable file")
-    header, rows, skipped, padded, in_block = None, [], 0, 0, False
+    header, rows, skipped, padded, extra, in_block = None, [], 0, 0, 0, False
     for ln in open(path, errors="replace"):
         ln = ln.rstrip("\n")
         if not ln.strip() or ln.lstrip().startswith("#"):
@@ -274,11 +287,20 @@ def table_rows(path, header_need, source):
             # padded with empty cells (an empty Fix/Status reads as open) and counted in INFO, not dropped
             padded += 1
             cells = cells + [""] * (len(header) - len(cells))
+        elif len(cells) > len(header):
+            # more cells than the header: a stray pipe (not in a code span) shifted the columns. Both ledgers keep their
+            # Fix/Status in the LAST column, so the extra cells are folded into the one before it and the last cell is
+            # the status. A shifted cell must never read as closed by accident: such a row is closed only when its
+            # last cell opens with a terminal word (fixed, shipped, ...), otherwise its status is blanked (= open).
+            extra += 1
+            cells = cells[:len(header) - 2] + [" | ".join(cells[len(header) - 2:-1])] + [cells[-1]]
+            if not TERMINAL_START.match(cells[-1]):
+                cells[-1] = ""
         rows.append(cells)
     if header is None:
         raise SourceError(f"{path}: no table header with {header_need} (the file shape changed?)")
-    if padded:
-        INFO[source] = f"{padded} row(s) with missing cells counted as open (their status cannot be proven closed)"
+    if padded or extra:
+        INFO[source] = (f"{padded} row(s) with missing cells counted as open; " if padded else "") + (f"{extra} row(s) with extra cells: closed only if the last cell opens with a terminal word" if extra else "")
     if skipped:
         NOTES[source] = f"{skipped} table line(s) not parsed as rows (a lower bound)"
     return header, rows
