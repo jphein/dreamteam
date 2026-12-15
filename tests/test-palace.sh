@@ -141,6 +141,13 @@ for _ in $(seq 60); do [ "$(nposts)" -ge 1 ] && break; sleep 0.2; done
 [ "$(nposts)" -eq 1 ] && ok "a writer that waits for the lock sends once the holder lets go" || bad "waiting writer sent $(nposts) post(s)"
 wait "$HOLD" 2>/dev/null
 
+# a lock file that cannot be opened is not "no lock": the writer exits without sending too (xreview #420 r4)
+reset; rm -rf "$TMP/state/cleanup-card.lock"; mkdir "$TMP/state/cleanup-card.lock"
+printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
+runscript cleanup-marker.sh >/dev/null 2>&1; sleep 2
+[ "$(nposts)" -eq 0 ] && ok "a lock file that cannot be opened: the writer sends NOTHING (fail closed)" || bad "unopenable lock file: $(nposts) post(s)"
+rm -rf "$TMP/state/cleanup-card.lock"
+
 # ── 7. Missing env → total no-op ────────────────────────────────────────────
 reset
 env -u DREAMTEAM_TEST PATH="$TMP/bin:$PATH" DREAMTEAM_STATE="$TMP/state" \

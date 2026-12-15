@@ -74,11 +74,12 @@ fi
 # take ONE lock among themselves: a drain in palace-file.sh replaces the queue file, so two sequential sessions' writers
 # must not overlap (xreview #420 r1). The wait is long (300 s, CLEANUP_CARD_LOCK_WAIT: a writer can hold the lock through a
 # send plus ten queued sends) and a writer that still has no lock then EXITS WITHOUT SENDING (a lost telemetry card, never a
-# second writer inside the transaction; xreview #420 r3). A host without flock goes on unlocked as it always did. The hook
+# second writer inside the transaction; xreview #420 r3), and so does one that cannot OPEN the lock file (r4). A host
+# without flock goes on unlocked as it always did. The hook
 # itself never waits for any of this. Other callers of palace-file.sh are not made to wait by this PR; their overlap with a
 # writer is the older, unchanged condition.
 if [ -n "$_CARD" ]; then
-  _W='if command -v flock >/dev/null 2>&1 && exec 9>>"$2/cleanup-card.lock" 2>/dev/null; then flock -w "${CLEANUP_CARD_LOCK_WAIT:-300}" 9 2>/dev/null || exit 0; fi; exec bash "$1/scripts/palace-file.sh" --topic dreamteam -- "$3"'
+  _W='if command -v flock >/dev/null 2>&1; then exec 9>>"$2/cleanup-card.lock" 2>/dev/null || exit 0; flock -w "${CLEANUP_CARD_LOCK_WAIT:-300}" 9 2>/dev/null || exit 0; fi; exec bash "$1/scripts/palace-file.sh" --topic dreamteam -- "$3"'
   if command -v setsid >/dev/null 2>&1; then
     setsid bash -c "$_W" _ "$ROOT" "$STATE" "$_CARD" >/dev/null 2>&1 </dev/null &
   else
