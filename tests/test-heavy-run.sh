@@ -22,18 +22,18 @@ unset AGENT_MAIL_FROM ASK_WHO
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 
 # 1. free lock: CMD runs, its status comes back
-bash "$S" -- true; [ $? -eq 0 ] && ok "free lock: rc 0" || bad "free lock: rc 0"
-bash "$S" -- bash -c 'exit 7'; [ $? -eq 7 ] && ok "CMD's own status (7)" || bad "CMD's own status (7)"
+bash "$S" --wait 20 -- true; [ $? -eq 0 ] && ok "free lock: rc 0" || bad "free lock: rc 0"
+bash "$S" --wait 20 -- bash -c 'exit 7'; [ $? -eq 7 ] && ok "CMD's own status (7)" || bad "CMD's own status (7)"
 
 # 2. the holder file names the run while it holds, and is gone after
-bash "$S" --who lane-a -- bash -c "cat '$H' > '$T/seen'"
+bash "$S" --wait 20 --who lane-a -- bash -c "cat '$H' > '$T/seen'"
 grep -q '^who=lane-a host=.* pid=[0-9]* start=20.* cwd=.* cmd=bash -c cat ' "$T/seen" && ok "holder line while held" || bad "holder line while held: $(cat "$T/seen")"
 [ ! -e "$H" ] && ok "holder file removed after" || bad "holder file removed after"
-AGENT_MAIL_FROM=lane-env bash "$S" -- bash -c "cat '$H' > '$T/seen2'"
+AGENT_MAIL_FROM=lane-env bash "$S" --wait 20 -- bash -c "cat '$H' > '$T/seen2'"
 grep -q '^who=lane-env ' "$T/seen2" && ok "who from AGENT_MAIL_FROM" || bad "who from AGENT_MAIL_FROM"
 
 # 3. busy + --wait 0: 75, names the holder, CMD not run
-bash "$S" --who holder-one -- sleep 3 & BG=$!
+bash "$S" --wait 20 --who holder-one -- sleep 3 & BG=$!
 waitfor "[ -s '$H' ]" || bad "holder never appeared"
 bash "$S" --wait 0 -- touch "$T/ran3" 2> "$T/err3"; rc=$?
 [ $rc -eq 75 ] && ok "busy, --wait 0: 75" || bad "busy, --wait 0: rc $rc"
@@ -47,7 +47,7 @@ wait $BG; BG=""; end1=$(date +%s.%N)
 grep -q 'waiting up to 30s (one heavy job per host): who=holder-one' "$T/err4" && ok "waiter says who it waits on" || bad "waiter message: $(cat "$T/err4")"
 
 # 5. a wait that runs out: 75, CMD never runs, the message names the holder
-bash "$S" --who long-one -- sleep 6 & BG=$!
+bash "$S" --wait 20 --who long-one -- sleep 6 & BG=$!
 waitfor "[ -s '$H' ]"
 t0=$SECONDS
 bash "$S" --wait 2 -- touch "$T/ran5" 2> "$T/err5"; rc=$?
@@ -70,12 +70,12 @@ paired=$(awk '$1=="start"{s=$2} $1=="end"{if ($2!=s) print "x"}' "$T/log6")
 [ -z "$paired" ] && ok "each end follows its own start" || bad "interleaved pids"
 
 # 7. a process the job leaves behind never holds the lock (serialhub 2026-12-15: a suite's stray sleep held it 45+ min)
-bash "$S" --who leaky -- bash -c "sleep 30 & echo \$! > '$T/leak7'"; rc=$?
+bash "$S" --wait 20 --who leaky -- bash -c "sleep 30 & echo \$! > '$T/leak7'"; rc=$?
 [ $rc -eq 0 ] && ok "leaky job: rc 0" || bad "leaky job: rc $rc"
 bash "$S" --wait 0 -- true 2> "$T/err7"; rc=$?
 [ $rc -eq 0 ] && ok "a leaked child does not hold the lock" || bad "leaked child holds the lock: rc $rc $(cat "$T/err7")"
 LP=$(cat "$T/leak7" 2>/dev/null); [ -n "$LP" ] && kill "$LP" 2>/dev/null
-bash "$S" -- bash -c 'ls -l /proc/$$/fd' > "$T/fds7" 2>&1
+bash "$S" --wait 20 -- bash -c 'ls -l /proc/$$/fd' > "$T/fds7" 2>&1
 grep -qF "$L" "$T/fds7" && bad "CMD sees the lock fd" || ok "CMD runs without the lock fd"
 # a lock held by something with no holder file, or a stale holder file with a dead pid: said, never guessed
 flock "$L" sleep 3 & BG=$!
@@ -88,7 +88,7 @@ bash "$S" --wait 0 -- true 2> "$T/err7c"
 grep -q 'pid 999999 gone: a stale holder file; the lock is held by something else' "$T/err7c" && ok "stale holder while held: said" || bad "stale: $(cat "$T/err7c")"
 wait $BG; BG=""; rm -f "$H"
 # the trade-off, pinned: a SIGKILLed wrapper frees the lock (its job may run on)
-bash "$S" --who killed-wrapper -- sleep 4 & W=$!
+bash "$S" --wait 20 --who killed-wrapper -- sleep 4 & W=$!
 waitfor "[ -s '$H' ]"
 kill -9 $W; wait $W 2>/dev/null
 bash "$S" --wait 3 -- true 2>/dev/null; [ $? -eq 0 ] && ok "a SIGKILLed wrapper frees the lock" || bad "lock kept after wrapper died"
@@ -98,7 +98,7 @@ echo "who=ghost host=x pid=999999 start=2020 cwd=/ cmd=old" > "$H"
 bash "$S" --wait 0 -- true; [ $? -eq 0 ] && ok "stale holder file, free lock: runs" || bad "stale holder blocked"
 
 # 9. control characters never reach the holder line raw
-bash "$S" --who "$(printf 'evil\033[31m\nwho=fake')" -- bash -c "cat '$H' > '$T/seen9'" "$(printf 'x\ry')"
+bash "$S" --wait 20 --who "$(printf 'evil\033[31m\nwho=fake')" -- bash -c "cat '$H' > '$T/seen9'" "$(printf 'x\ry')"
 lines=$(wc -l < "$T/seen9")
 if [ "$lines" -eq 1 ] && ! LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f]' "$T/seen9"; then ok "holder line: one line, no control byte"
 else bad "holder line not clean: $(od -c "$T/seen9" | head -3)"; fi
@@ -111,10 +111,10 @@ HOME="$T/home" HEAVY_RUN_LOCK= bash -c 'unset HEAVY_RUN_LOCK; bash "$0" -- true'
 
 # 11. a symlinked or non-regular lock path is refused, its target untouched
 echo keep > "$T/target"; ln -s "$T/target" "$T/link"
-HEAVY_RUN_LOCK="$T/link" bash "$S" -- touch "$T/ran11" 2>/dev/null; rc=$?
+HEAVY_RUN_LOCK="$T/link" bash "$S" --wait 20 -- touch "$T/ran11" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran11" ] && [ "$(cat "$T/target")" = keep ] && ok "symlinked lock refused (22)" || bad "symlink: rc $rc"
 mkdir "$T/dirlock"
-HEAVY_RUN_LOCK="$T/dirlock" bash "$S" -- touch "$T/ran11b" 2>/dev/null; rc=$?
+HEAVY_RUN_LOCK="$T/dirlock" bash "$S" --wait 20 -- touch "$T/ran11b" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran11b" ] && ok "directory as lock refused (22)" || bad "dir lock: rc $rc"
 
 # 12. usage
@@ -125,7 +125,7 @@ for args in "" "--" "true" "--wait -- true" "--wait x -- true" "--wait -1 -- tru
 done
 # --wait 009 is nine seconds, counted in base 10 (as octal it is an arithmetic error, and the wait would break)
 : > "$T/log12"
-bash "$S" --who octal-holder -- bash -c 'sleep 2; echo holder-end >> "$0"' "$T/log12" & BG=$!
+bash "$S" --wait 20 --who octal-holder -- bash -c 'sleep 2; echo holder-end >> "$0"' "$T/log12" & BG=$!
 waitfor "[ -s '$H' ]"
 bash "$S" --wait 009 -- bash -c 'echo waiter-ran >> "$0"' "$T/log12" 2>/dev/null; rc=$?
 wait $BG; BG=""
@@ -161,7 +161,7 @@ bash "$S" --wait 0 -- true 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ "$(qcount)" -eq 0 ] && ok "reused pid (start time differs): stale, removed" || bad "reused-pid ticket blocked: rc $rc, $(qcount) left"
 kill $SP 2>/dev/null; wait $SP 2>/dev/null; BG=""
 # a waiter's own ticket names its pid and that pid's start time, and is gone once it holds
-bash "$S" --who holder13 -- sleep 2 & BG=$!
+bash "$S" --wait 20 --who holder13 -- sleep 2 & BG=$!
 waitfor "[ -s '$H' ]"
 bash "$S" --wait 30 -- true 2>/dev/null & WP=$!
 waitfor "[ \"\$(qcount)\" -ge 1 ]"
@@ -170,10 +170,10 @@ tn=$(cd "$Q" && echo *)
 wait $WP; rc=$?; wait $BG; BG=""
 [ $rc -eq 0 ] && [ "$(qcount)" -eq 0 ] && ok "queue empty after the waiter ran" || bad "after run: rc $rc, $(qcount) tickets"
 # while a run holds, its own ticket is already gone (else the next in line would wait on a run that is not waiting)
-bash "$S" -- bash -c "ls -A '$Q' > '$T/q13own'"
+bash "$S" --wait 20 -- bash -c "ls -A '$Q' > '$T/q13own'"
 [ -e "$T/q13own" ] && [ ! -s "$T/q13own" ] && ok "a holding run has left the queue" || bad "holder still queued: $(cat "$T/q13own")"
 # Sen 2026-12-15: a waiter SIGKILLed in line must never block the one behind it
-bash "$S" --who holder13b -- sleep 2 & BG=$!
+bash "$S" --wait 20 --who holder13b -- sleep 2 & BG=$!
 waitfor "[ -s '$H' ]"
 bash "$S" --wait 30 -- touch "$T/ranA" 2>/dev/null & A=$!
 waitfor "[ \"\$(qcount)\" -ge 1 ]"
@@ -186,7 +186,7 @@ t0=$SECONDS; wait $B; rc=$?; el=$((SECONDS - t0)); wait $BG; BG=""
 [ "$(qcount)" -eq 0 ] && ok "no ticket left behind" || bad "$(qcount) tickets left"
 # arrival order is run order: four waiters, staggered, behind one holder
 : > "$T/log13"
-bash "$S" --who holder13c -- sleep 2 & BG=$!
+bash "$S" --wait 20 --who holder13c -- sleep 2 & BG=$!
 waitfor "[ -s '$H' ]"
 pids=""
 for i in 1 2 3 4; do
@@ -196,16 +196,16 @@ done
 wait $pids; wait $BG; BG=""
 [ "$(tr '\n' ' ' < "$T/log13")" = "1 2 3 4 " ] && ok "four waiters run in arrival order" || bad "order: $(tr '\n' ' ' < "$T/log13")"
 # a wait that runs out leaves no ticket; a symlinked or non-directory queue path is refused (22)
-bash "$S" --who holder13d -- sleep 4 & BG=$!
+bash "$S" --wait 20 --who holder13d -- sleep 4 & BG=$!
 waitfor "[ -s '$H' ]"
 bash "$S" --wait 1 -- true 2>/dev/null; rc=$?
 [ $rc -eq 75 ] && [ "$(qcount)" -eq 0 ] && ok "timeout: 75 and its ticket removed" || bad "timeout: rc $rc, $(qcount) tickets"
 kill $BG 2>/dev/null; wait $BG 2>/dev/null; BG=""
 mkdir "$T/qtarget"; touch "$T/q2lock"; ln -s "$T/qtarget" "$T/q2lock.queue"
-HEAVY_RUN_LOCK="$T/q2lock" bash "$S" -- touch "$T/ran13q" 2>/dev/null; rc=$?
+HEAVY_RUN_LOCK="$T/q2lock" bash "$S" --wait 20 -- touch "$T/ran13q" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran13q" ] && [ -z "$(ls -A "$T/qtarget")" ] && ok "symlinked queue refused (22)" || bad "symlinked queue: rc $rc"
 touch "$T/q3lock" "$T/q3lock.queue"
-HEAVY_RUN_LOCK="$T/q3lock" bash "$S" -- touch "$T/ran13r" 2>/dev/null; rc=$?
+HEAVY_RUN_LOCK="$T/q3lock" bash "$S" --wait 20 -- touch "$T/ran13r" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran13r" ] && ok "file as queue refused (22)" || bad "file queue: rc $rc"
 
 # 14. --probe (ubox0's --host auto, Flow 2c575e47): 0 only when no live run is queued AND the lock is free; takes no
@@ -213,7 +213,7 @@ HEAVY_RUN_LOCK="$T/q3lock" bash "$S" -- touch "$T/ran13r" 2>/dev/null; rc=$?
 rm -f "$H"; rm -f "$Q"/* 2>/dev/null
 out=$(bash "$S" --probe 2>&1); rc=$?
 [ $rc -eq 0 ] && [ "$out" = "heavy-run: free" ] && ok "probe: free host, 0" || bad "probe free: rc $rc $out"
-bash "$S" --who probe-holder -- sleep 2 & BG=$!
+bash "$S" --wait 20 --who probe-holder -- sleep 2 & BG=$!
 waitfor "[ -s '$H' ]"
 out=$(bash "$S" --probe 2>&1); rc=$?
 [ $rc -eq 75 ] && [[ "$out" == "heavy-run: busy: who=probe-holder "* ]] && ok "probe: held lock, 75 and who" || bad "probe held: rc $rc $out"
@@ -232,7 +232,7 @@ bash "$S" --wait 0 -- true 2>/dev/null; rc2=$?
 [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && ok "a probe leaves the lock free" || bad "after probe: probe $rc, run $rc2"
 bash "$S" --probe -- touch "$T/ran14" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran14" ] && ok "probe with a command: 22, nothing run" || bad "probe + cmd: rc $rc"
-PROBE=1 bash "$S" -- touch "$T/ran14b" 2>/dev/null; rc=$?
+PROBE=1 bash "$S" --wait 20 -- touch "$T/ran14b" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran14b" ] && ok "PROBE in the environment is ignored" || bad "env PROBE: rc $rc"
 
 echo "heavy-run: $pass passed, $fail failed"
