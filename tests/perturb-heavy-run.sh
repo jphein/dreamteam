@@ -24,8 +24,8 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
 Q="'"
-mutant "no lock at all"            'if flock -n 9; then'$'\n''  have=1'          'if true; then'$'\n''  have=1'
-mutant "never waits"               'if flock -w "$step" 9; then have=1; break; fi' 'break'
+mutant "no lock at all"            'flock -n 9 && { have=1; break; }'             'true && { have=1; break; }'
+mutant "never waits"               'else flock -w "$step" 9 && { have=1; break; }; fi' 'else break; fi'
 mutant "wait ignores its bound"    'deadline=$((SECONDS + WAIT))'                 'deadline=$((SECONDS + WAIT * 5))'
 mutant "fail-open after an error"  '[ "$have" = 1 ] ||'                           'true ||'
 mutant "busy --wait 0 waits"       'if [ "$WAIT" -eq 0 ]; then'                   'if false; then'
