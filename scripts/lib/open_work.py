@@ -49,6 +49,16 @@ INFO = {}    # per source: something worth knowing that does not make the count 
 NOTES = {}   # per source: something the reader could not see. The count is then a LOWER BOUND: said in the JSON, and the line cannot be ok
 
 
+def need_test_mode(var, source):
+    """An override path skips the freshness controls, so outside tests it is refused (an error, never an ok on a stale file)."""
+    if os.environ.get("OPEN_WORK_ALLOW_OVERRIDE") != "1":
+        raise SourceError(f"{source}: {var} bypasses the freshness controls and is for tests only (set OPEN_WORK_ALLOW_OVERRIDE=1 to use it)")
+
+
+def add(d, key, msg):
+    d[key] = f"{d[key]}; {msg}" if d.get(key) else msg
+
+
 def run(argv, timeout=TIMEOUT):
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -67,6 +77,91 @@ def run_json(argv):
         return json.loads(out)
     except ValueError as e:
         raise SourceError(f"{argv[0]}: not JSON ({e})")
+
+
+LEDGER_MAX_AGE_H = int(os.environ.get("OPEN_WORK_LEDGER_MAX_AGE_H", "24"))
+
+
+def git_bytes(repo, *args):
+    """Run git in repo and return stdout bytes; any failure (no git, timeout, non-zero exit) is a SourceError."""
+    try:
+        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise SourceError("git: command not found")
+    except subprocess.TimeoutExpired:
+        raise SourceError(f"git {args[0]}: timed out after {TIMEOUT}s")
+    if p.returncode != 0:
+        raise SourceError(f"git {' '.join(args[:3])}: exit {p.returncode}: {p.stderr.decode('utf-8', 'replace').strip()[:160]}")
+    return p.stdout
+
+
+def blob_id(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def fresh_repo_text(repo, rel, source, ref):
+    """The text of `rel` as it is on `ref` (remote/branch) of the repo AFTER a fetch, never the working copy: a working
+    copy can lag its remote (familiar's dreamteam sat behind #428 on 2026-12-15 and the count moved the wrong way).
+    Controls: a failed fetch is an error, not a stale read; the bytes read must hash to the blob the ref names; a tip
+    older than OPEN_WORK_LEDGER_MAX_AGE_H makes the count a lower bound (a quiet repo or a fetch that sees nothing new)."""
+    if not os.path.exists(os.path.join(repo, ".git")):
+        raise SourceError(f"{source}: {repo} is not a git checkout")
+    remote, _, branch = ref.partition("/")
+    if not remote or not branch:
+        raise SourceError(f"{source}: ref '{ref}' is not remote/branch")
+    git_bytes(repo, "fetch", "--quiet", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+    tip = git_bytes(repo, "rev-parse", "--verify", ref).decode().strip()
+    want = git_bytes(repo, "rev-parse", "--verify", f"{ref}:{rel}").decode().strip()
+    data = git_bytes(repo, "show", f"{ref}:{rel}")
+    if blob_id(data) != want:
+        raise SourceError(f"{source}: the bytes read do not hash to the blob {want[:12]} that {ref} names")
+    tip_t = int(git_bytes(repo, "log", "-1", "--format=%ct", ref).decode().strip())
+    age_h = (NOW - tip_t) / 3600
+    SCOPE[source] = f"{rel} as of {ref} {tip[:9]} ({iso(tip_t)}), fetched this run"
+    if age_h > LEDGER_MAX_AGE_H:
+        NOTES[source] = f"{ref} tip is {age_h:.0f} h old (limit {LEDGER_MAX_AGE_H} h): a quiet repo or a fetch that sees nothing new (a lower bound)"
+    wc = os.path.join(repo, rel)
+    try:
+        if os.path.isfile(wc) and blob_id(open(wc, "rb").read()) != want:
+            INFO[source] = f"the working copy of {rel} differs from {ref} (it lags or leads); the fetched {ref} was read"
+    except OSError:
+        pass
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SourceError(f"{source}: {rel} is not UTF-8 ({e})")
+
+
+def local_repo_text(repo, rel, source):
+    """A ledger in a local-only repo (no remote, so no fetch). Its HEAD is the gated state: the text is read from
+    `git show HEAD:rel`, never from the working file, because a working file can be a restored older version or a
+    stale checkout whose mtime and bytes no freshness check can fully vouch for (xreview round 3 found the
+    "restore an old version, add a blank line, touch it" path). The bytes must hash to HEAD's blob. When the working
+    file differs from HEAD the count is a lower bound (uncommitted rows are not counted) and the note says so."""
+    if not os.path.exists(os.path.join(repo, ".git")):
+        raise SourceError(f"{source}: {repo} is not a git checkout")
+    remotes = git_bytes(repo, "remote").decode().split()
+    if remotes:   # HEAD is the truth only where nothing else can have newer commits
+        raise SourceError(f"{source}: {repo} has a remote ({', '.join(remotes)}), so it is not local-only: HEAD can lag it; this reader does not apply")
+    want = git_bytes(repo, "rev-parse", "--verify", f"HEAD:{rel}").decode().strip()
+    data = git_bytes(repo, "show", f"HEAD:{rel}")
+    if blob_id(data) != want:
+        raise SourceError(f"{source}: the bytes read do not hash to the blob {want[:12]} that HEAD names")
+    last = git_bytes(repo, "log", "-1", "--format=%ct", "--", rel).decode().strip()
+    if not last:
+        raise SourceError(f"{source}: {rel} has no commit in {repo}")
+    SCOPE[source] = f"{rel} as of HEAD {git_bytes(repo, 'rev-parse', '--short=9', 'HEAD').decode().strip()}, last gated change {iso(int(last))}"
+    wc = os.path.join(repo, rel)
+    try:
+        differs = (not os.path.isfile(wc)) or blob_id(open(wc, "rb").read()) != want
+    except OSError:
+        differs = True
+    if differs:
+        add(NOTES, source, f"the working file of {rel} differs from HEAD (uncommitted edits or a lagging file): the gated HEAD was read, so rows only in the working file are not counted (a lower bound)")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SourceError(f"{source}: {rel} is not UTF-8 ({e})")
 
 
 def days(epoch):
@@ -265,15 +360,15 @@ def split_cells(line):
     return cells
 
 
-def table_rows(path, header_need, source):
+def table_rows(path, header_need, source, text=None):
     """(header, rows) of the first Markdown table whose header holds every word of header_need. Cells split on a bare
     pipe; a column is found by its header word (col()), never by position. A data line with too few cells, or a line
     with the pipes of a row but no outer pipe, is not silently dropped: it is counted in NOTES (the count is then a
     lower bound). A missing header is an error."""
-    if not os.path.isfile(path):
+    if text is None and not os.path.isfile(path):
         raise SourceError(f"{path}: not a readable file")
     header, rows, skipped, padded, extra, in_block = None, [], 0, 0, 0, False
-    for ln in open(path, encoding="utf-8"):
+    for ln in (text.splitlines() if text is not None else open(path, encoding="utf-8")):
         ln = ln.rstrip("\n")
         if not ln.strip() or (ln.lstrip().startswith("#") and not (header is not None and "|" in ln)):
             in_block = False
@@ -306,16 +401,21 @@ def table_rows(path, header_need, source):
             # the status. A shifted cell must never read as closed by accident: such a row is closed only when its
             # last cell opens with a terminal word (fixed, shipped, ...), otherwise its status is blanked (= open).
             extra += 1
-            cells = cells[:len(header) - 2] + [" | ".join(cells[len(header) - 2:-1])] + [cells[-1]]
-            if not TERMINAL_START.match(cells[-1]):
+            folded = " | ".join(cells[len(header) - 2:-1])
+            last = cells[-1]
+            cells = cells[:len(header) - 2] + [folded] + [last]
+            # the last cell is kept ONLY when it is explicitly terminal and the cells folded in front of it name nothing open
+            # or unfinished ("Open: investigate pending output | done" is open); otherwise the status is blanked (= open)
+            if (not EXPLICIT_TERMINAL.match(last) or re.search(r"\bopen\b", folded, re.I) or unfinished_anywhere(folded)
+                    or unfinished_anywhere(last)):
                 cells[-1] = ""
         rows.append(cells)
     if header is None:
         raise SourceError(f"{path}: no table header with {header_need} (the file shape changed?)")
     if padded or extra:
-        INFO[source] = (f"{padded} row(s) with missing cells counted as open; " if padded else "") + (f"{extra} row(s) with extra cells: closed only if the last cell opens with a terminal word" if extra else "")
+        add(INFO, source, ((f"{padded} row(s) with missing cells counted as open; " if padded else "") + (f"{extra} row(s) with extra cells: closed only if the last cell opens with a terminal word" if extra else "")).rstrip("; "))
     if skipped:
-        NOTES[source] = f"{skipped} table line(s) not parsed as rows (a lower bound)"
+        add(NOTES, source, f"{skipped} table line(s) not parsed as rows (a lower bound)")
     return header, rows
 
 
@@ -330,23 +430,42 @@ UNFINISHED = re.compile(r"\b(pending|required|needed|failed|not verified|remaini
 
 
 TERMINAL_START = re.compile(r"^\W*(fixed\b|fix:|shipped\b|merged\b|done\b|closed\b|resolved\b|declined\b|moot\b|wont\s*fix\b|won't fix\b)", re.I)
+CLOSED_VERIFIED = re.compile(r"^\W*closed\s+verified\s+\d{4}-\d{2}-\d{2}\b", re.I)   # nebula's #428 shape (date included): a replay on current main proved it
+LEFT_TO_DO = re.compile(r"\b(pending|needed|todo|not yet|not verified|still open|follow-?up (needed|row|below|pending))\b", re.I)
+HEDGED_WORDS = re.compile(r"\b(partial(ly)?|incomplete|half[- ]done|in progress|work in progress|wip)\b", re.I)   # anywhere in the cell
 HEDGED = re.compile(r"\b(partial(ly)?|still open|not verified|remaining work|not done)\b|\?", re.I)
 STRONG_UNFINISHED = re.compile(r"\b(pending|needed|not verified|remaining|todo|not yet|follow-?up|blocked|failed|still open|waiting|awaiting|unresolved|not fixed|not done)\b", re.I)
 
 
+# A Fix cell counts CLOSED only on positive evidence: it BEGINS with an explicit terminal marker and contains no unfinished
+# word anywhere. Everything else (free text, a state like "Investigating" or "In review", an empty cell, junk) is OPEN, so the
+# count errs high, never low (xreview rounds 1-13 each found another free-text shape that read closed by default).
+EXPLICIT_TERMINAL = re.compile(
+    r"^\W*(closed\b|fixed\b|fix:|done\b|merged\b|shipped\b|resolved\b|declined\b|moot\b|wont\s*fix\b|won't fix\b"
+    r"|[0-9a-f]{7,40}\b|https://github\.com/\S+/pull/\d+)", re.I)
+NOT_DONE_WORDS = re.compile(
+    r"\b(investigating|in review|under review|reviewing|queued|planned|scheduled|tbd|unknown|unsure|needs?|need to|"
+    r"should|will|to do|not started|open question)\b", re.I)
+
+
+def unfinished_anywhere(text):
+    return bool(HEDGED.search(text[:60]) or HEDGED_WORDS.search(text) or LEFT_TO_DO.search(text)
+                or STRONG_UNFINISHED.search(text) or NOT_DONE_WORDS.search(text))
+
+
 def tf_open(fix):
-    """TOOLING-FRICTION: a row is open when its Fix cell starts with "open" (the ledger's own word), is empty, or its
-    opening words say the work is unfinished. Every other Fix cell names what was done. (257 of 562 rows start with
-    "Open", the number STRATEGY.md counted.)"""
+    """TOOLING-FRICTION: OPEN unless the Fix cell begins with an explicit terminal marker (closed, fixed, done, merged,
+    shipped, resolved, declined, moot, a commit sha or a PR link) AND names no unfinished work anywhere. An empty cell,
+    "Open...", or anything unrecognised is open. (257 of 562 rows start with "Open", the number STRATEGY.md counted.)"""
     if not fix.strip() or re.match(r"^\W*open\b", fix, re.I):
         return True
-    if TERMINAL_START.match(fix):      # "Fixed ...", "fix: ...", "shipped ...": names what was done ("Fix needed" does not match)
-        return bool(HEDGED.search(fix[:60]))   # ... unless it hedges at once: "Shipped partially", "Fixed? not verified"
-    return bool(UNFINISHED.search(fix[:40]) or STRONG_UNFINISHED.search(fix))   # any other cell is read whole
+    if not EXPLICIT_TERMINAL.match(fix):
+        return True
+    return unfinished_anywhere(fix)
 
 
 def plan_closed(status):
-    return bool(re.match(r"^\W*(shipped|declined)\b", status, re.I)) and not UNFINISHED.search(status)
+    return bool(re.match(r"^\W*(shipped|declined)\b", status, re.I)) and not UNFINISHED.search(status) and not HEDGED_WORDS.search(status)
 
 
 def date_epoch(cell):
@@ -371,8 +490,16 @@ def date_epoch(cell):
 
 
 def read_tooling_friction():
-    path = os.environ.get("OPEN_WORK_TOOLING_FRICTION", os.path.join(HOME, "Projects/dreamteam/docs/TOOLING-FRICTION.md"))
-    header, rows = table_rows(path, ["date", "tool", "fix"], "tooling_friction")
+    override = os.environ.get("OPEN_WORK_TOOLING_FRICTION")
+    if override:   # a file path given by hand: test mode only, because no freshness control can apply to it
+        need_test_mode("OPEN_WORK_TOOLING_FRICTION", "tooling_friction")
+        add(INFO, "tooling_friction", f"read from the override path {override}, no fetch and no freshness control")
+        path, text = override, None
+    else:
+        repo = os.environ.get("OPEN_WORK_TF_REPO", os.path.join(HOME, "Projects/dreamteam"))
+        path = os.path.join(repo, "docs/TOOLING-FRICTION.md")
+        text = fresh_repo_text(repo, "docs/TOOLING-FRICTION.md", "tooling_friction", os.environ.get("OPEN_WORK_LEDGER_REF", "origin/main"))
+    header, rows = table_rows(path, ["date", "tool", "fix"], "tooling_friction", text)
     di, ti, fi = col(header, "date", "tooling_friction"), col(header, "tool", "tooling_friction"), col(header, "fix", "tooling_friction")
     out, closed = [], 0
     for c in rows:
@@ -391,8 +518,16 @@ def read_tooling_friction():
 
 
 def read_plan_friction():
-    path = os.environ.get("OPEN_WORK_PLAN_FRICTION", os.path.join(HOME, "srv/plan.realm.watch/docs/FRICTION.md"))
-    header, rows = table_rows(path, ["date", "status"], "plan_friction")
+    override = os.environ.get("OPEN_WORK_PLAN_FRICTION")
+    if override:
+        need_test_mode("OPEN_WORK_PLAN_FRICTION", "plan_friction")
+        add(INFO, "plan_friction", f"read from the override path {override}, no freshness control")
+        path, text = override, None
+    else:
+        repo = os.environ.get("OPEN_WORK_PLAN_REPO", os.path.join(HOME, "srv/plan.realm.watch"))
+        path = os.path.join(repo, "docs/FRICTION.md")
+        text = local_repo_text(repo, "docs/FRICTION.md", "plan_friction")
+    header, rows = table_rows(path, ["date", "status"], "plan_friction", text)
     di, si = col(header, "date", "plan_friction"), col(header, "status", "plan_friction")
     gi = 1 if len(header) > 1 and si != 1 and di != 1 else (0 if di != 0 else 1)
     out, closed = [], 0
@@ -419,17 +554,41 @@ def read_deferrals():
     if not files:
         raise SourceError(f"{d}: no DEFERRALS-<date>.md")
     newest = files[-1]
-    triage = os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
+    # Syncthing'd, untracked files cannot be fetched, so their freshness is checked from what the folder shows
+    latest_m = max(files, key=lambda f: os.path.getmtime(os.path.join(d, f)))
+    if latest_m != newest:
+        add(NOTES, "deferrals", f"{latest_m} was modified after the newest-by-name {newest}: which list is current is unclear (a lower bound)")
+    newest_m = int(os.path.getmtime(os.path.join(d, newest)))
+    add(INFO, "deferrals", f"{newest} modified {iso(newest_m)}")
+    max_d = int(os.environ.get("OPEN_WORK_DEFERRALS_MAX_AGE_D", "14"))
+    named = int(dt.datetime.strptime(newest[len("DEFERRALS-"):-len(".md")], "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp())
+    if (NOW - named) / 86400 > max_d:   # the snapshot's own date, which a copy or a touch cannot refresh
+        add(NOTES, "deferrals", f"the newest list is dated {newest[len('DEFERRALS-'):-3]}, {(NOW - named) / 86400:.0f} d old (limit {max_d} d): the sweep may have moved on to a list this host has not received (a lower bound)")
+    if (NOW - newest_m) / 86400 > max_d:
+        add(NOTES, "deferrals", f"the newest list, {newest}, was last modified {(NOW - newest_m) / 86400:.0f} d ago (limit {max_d} d): the sweep may have moved on to a list this host has not received (a lower bound)")
+    triage =os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
+    # both inputs are Syncthing'd and untracked, so neither can be fetched: a conflict or half-written file beside either
+    # one (the list, or the triage file whose closures are subtracted from it) makes the count a lower bound
+    for folder in sorted({d, os.path.dirname(os.path.abspath(triage))}):
+        if os.path.isdir(folder):
+            partial = [f for f in os.listdir(folder) if ".sync-conflict-" in f or (f.startswith(".syncthing.") and f.endswith(".tmp"))]
+            if partial:
+                add(NOTES, "deferrals", f"{len(partial)} Syncthing conflict or partial file(s) in {folder}: an input may be mid-sync (a lower bound)")
     closed_ids = set()
     if os.path.isfile(triage):
         for ln in open(triage, encoding="utf-8"):
-            if re.search(r"\|\s*(CLOSE-DONE|CLOSE-MOOT|DUP|WONTDO)\s*\|", ln):
-                closed_ids.update(re.findall(r"`([0-9a-f]{8})`", ln))
+            # the triaged row is named in the FIRST cell ("row (snippet, id)") and its class is the SECOND: only that
+            # cell's last backticked id closes, never an id mentioned in the evidence ("duplicate of `bbbbbbbb`")
+            cells = [c.strip() for c in split_cells(ln.strip())[1:-1]] if ln.lstrip().startswith("|") else []
+            if len(cells) >= 2 and cells[1] in ("CLOSE-DONE", "CLOSE-MOOT", "DUP", "WONTDO"):
+                ids = re.findall(r"`([0-9a-f]{8})`", cells[0])
+                if ids:
+                    closed_ids.add(ids[-1])
     header, allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
     li, ri, si, ii = (col(header, w, "deferrals") for w in ("lane", "row", "state", "item"))
     rows = [c for c in allrows if re.fullmatch(r"[0-9a-f]{8}", c[ri])]
     if len(rows) != len(allrows):
-        NOTES["deferrals"] = f"{len(allrows) - len(rows)} row(s) without a Flow id not counted (a lower bound)"
+        add(NOTES, "deferrals", f"{len(allrows) - len(rows)} row(s) without a Flow id not counted (a lower bound)")
     if not rows:
         raise SourceError(f"{newest}: no rows with a Flow id parsed")
     out = []
@@ -490,15 +649,20 @@ def read_handoffs():
             raise SourceError(f"handoffs: {e}")
         errs = [ln for ln in p.stderr.splitlines() if ln.strip()]
         # find exits 1 for directories it may not enter. Those are counted and said; any other complaint is an error.
-        if p.returncode not in (0, 1) or (p.returncode == 1 and not errs) or any("Permission denied" not in ln for ln in errs):
-            raise SourceError(f"handoffs: find exit {p.returncode}: {(errs or [''])[0][:140]}")
+        # A path that vanishes while find walks a busy tree ("No such file or directory") is counted the same way: it is gone,
+        # but a count taken during churn is not a complete census, so the note says lower bound. Anything else is an error,
+        # and the message names the line that tripped it (not just the first line).
+        tolerated = ("Permission denied", "No such file or directory")
+        bad = [ln for ln in errs if not any(t in ln for t in tolerated)]
+        if p.returncode not in (0, 1) or (p.returncode == 1 and not errs) or bad:
+            raise SourceError(f"handoffs: find exit {p.returncode}: {(bad or errs or [''])[0][:160]}")
         denied += len(errs)
         for ln in p.stdout.splitlines():
             t, _, path = ln.partition("\t")
             found.append((int(float(t)), path))
     SCOPE["handoffs"] = f"find -maxdepth {HANDOFF_DEPTH} under {':'.join(rs)}; pruned: .git node_modules .venv venv vendor __pycache__ .stversions .cache"
     if denied:
-        NOTES["handoffs"] = f"{denied} directories not readable, skipped (a lower bound)"
+        NOTES["handoffs"] = f"{denied} directories not readable or vanished during the walk, skipped (a lower bound)"
     if not found:
         raise SourceError("handoffs: no HANDOFF*.md of any age under the roots: the reader cannot see (no zero)")
     return [item("handoffs", p, os.path.basename(p), os.path.basename(os.path.dirname(os.path.dirname(p))) or "", t, t, "stale")
