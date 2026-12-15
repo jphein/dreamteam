@@ -83,7 +83,52 @@ sleep 1; heartbeat_once; read -r e2 _ < "$STATE/heartbeat"
 [ "$e2" -gt "$e" ] && pass "heartbeat_once replaces the file (a later epoch)" || fail "heartbeat not replaced ($e then $e2)"
 left=$(ls "$STATE" | grep -c 'heartbeat.tmp' || true)
 [ "$left" = 0 ] && pass "no temp file is left behind" || fail "$left temp file(s) left"
-grep -q '^( while true; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}"; done ) &$' "$W" && pass "the heartbeat loop is armed, every 60 s by default" || fail "no armed heartbeat loop"
+grep -q '^( while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}"; done ) &$' "$W" && pass "the heartbeat loop is armed, every 60 s by default, and runs only while the watch lives" || fail "no armed heartbeat loop"
 STATE="$TMP/nodir/none"; heartbeat_once 2>/dev/null; [ ! -e "$STATE/heartbeat" ] && pass "an unwritable state dir is no crash and writes nothing" || fail "wrote to a missing dir"
+
+# --- round 1 (xreview on #433): one write(2) per line, the cap is clamped, the cut is valid UTF-8, the rest -------
+if command -v strace >/dev/null 2>&1; then
+  python3 -I -c 'print("w" * 3990)' > "$TMP/one.in"
+  strace -f -e trace=write -o "$TMP/st.out" bash -c "$(declare -f lineout); lineout '[p] ' < '$TMP/one.in' > '$TMP/one.out'" 2>/dev/null
+  nw=$(grep -c 'write(1, "\[p\] w' "$TMP/st.out" || true)
+  [ "$nw" = 1 ] && [ "$(wc -c < "$TMP/one.out")" = 3995 ] && pass "a 3990-byte line (+prefix, +newline) is exactly ONE write(2) to stdout" || fail "write calls: $nw, bytes $(wc -c < "$TMP/one.out")"
+else
+  pass "(strace is not installed here: the one-write check ran on hosts that have it)"
+fi
+mx=$(python3 -I -c 'print("m" * 9000)' | LINEOUT_MAX=8192 lineout '' | awk '{ if (length($0) > m) m = length($0) } END { print m+0 }')
+[ "$mx" -le 4095 ] && [ "$mx" -gt 0 ] && pass "LINEOUT_MAX=8192 is clamped: the longest line is $mx bytes, so line + newline fit PIPE_BUF" || fail "LINEOUT_MAX=8192 let $mx bytes through"
+mx=$(python3 -I -c 'print("m" * 40)' | LINEOUT_MAX=2 lineout '' | awk '{ print length($0) }')
+[ "$mx" = 5 ] && pass "LINEOUT_MAX below 5 is raised to 5 (just the [cut] mark)" || fail "LINEOUT_MAX=2 gave $mx"
+mx=$(python3 -I -c 'print("m" * 5000)' | LINEOUT_MAX=junk lineout '' | awk '{ print length($0) }')
+[ "$mx" = 4000 ] && pass "a LINEOUT_MAX that is not a number falls back to 4000" || fail "LINEOUT_MAX=junk gave $mx"
+python3 -I -c 'print("€" * 3000)' | lineout '[u] ' > "$TMP/u.out"
+python3 -I -c 'import sys
+b = open(sys.argv[1], "rb").read()
+t = b.decode("utf-8")
+assert t.endswith("[cut]\n") and len(b) <= 4096, (len(b), t[-12:])' "$TMP/u.out" 2>/dev/null && pass "a cut through a 3-byte character leaves valid UTF-8 before [cut]" || fail "the cut left invalid UTF-8 or too long"
+out=$(printf 'last line, no newline' | lineout '[e] ')
+[ "$out" = "[e] last line, no newline" ] && [ "$(printf 'last line, no newline' | lineout '[e] ' | wc -l)" = 1 ] && pass "a last line without a newline gets one" || fail "unterminated line: $out"
+out=$(printf '\n' | lineout '[e] ' | od -An -c | tr -s ' ' ); [ "$out" = " [ e ] \n" ] && pass "an empty line prints the prefix alone" || fail "empty line: $out"
+out=$(printf 'tail  \n' | lineout '' | od -An -c | tr -s ' '); [ "$out" = " t a i l \n" ] && pass "trailing spaces are kept" || fail "trailing space: $out"
+python3 -I -c 'print("p" * 100)' | lineout '' | head -c 0; [ "${PIPESTATUS[1]}" = 0 ] && pass "a closed pipe ends the writer quietly (exit 0)" || fail "writer failed on a closed pipe"
+
+# --- the rest of the shared-pipe writers go through lineout; the heartbeat dies with the watch -------------------
+for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "setsid bash \"\$CF_DIR/check-fail-follow.sh\" > >(lineout '') &"; do
+  grep -q -- "$pat" "$W" && pass "writer converted: $pat" || fail "not converted: $pat"
+done
+grep -q 'kill "$HB_PID"' "$W" && pass "the EXIT cleanup stops the heartbeat loop" || fail "cleanup does not stop the heartbeat"
+cat > "$TMP/hbwatch.sh" <<EOT
+STATE="$TMP/hb"; mkdir -p "\$STATE"
+$(sed -n '/^heartbeat_once() /p' "$W")
+HB_WATCH=\$\$
+$(sed -n '/^( while kill -0 "\$HB_WATCH"/p' "$W")
+echo \$! > "$TMP/hb.pid"
+sleep 2
+EOT
+SEN_WATCH_HEARTBEAT_EVERY=1 bash "$TMP/hbwatch.sh"
+sleep 2.5
+hp=$(cat "$TMP/hb.pid" 2>/dev/null)
+if [ -n "$hp" ] && ! kill -0 "$hp" 2>/dev/null; then pass "the heartbeat loop ended by itself within 2.5 s of its watch exiting"; else fail "the heartbeat loop (pid $hp) outlived its watch"; kill "$hp" 2>/dev/null; fi
+[ -s "$TMP/hb/heartbeat" ] && pass "and it had written the heartbeat while the watch lived" || fail "no heartbeat written by the loop"
 
 finish

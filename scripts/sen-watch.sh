@@ -9,22 +9,44 @@ seen=$STATE/squire-seen.txt; touch "$seen"
 # line, cuts a line to LINEOUT_MAX bytes (default 4000, "[cut]" says so) and flushes each line as ONE write. C locale:
 # lengths are bytes. Every sen-watch writer ends in it; test-sen-watch-lineatomic.sh pins that and races two writers.
 lineout() {
-  LC_ALL=C awk -v p="$1" -v max="${LINEOUT_MAX:-4000}" '{ s = p $0; if (length(s) > max) s = substr(s, 1, max - 5) "[cut]"; print s; fflush() }'
+  # Python, not awk: os.write(1, <whole line>) is ONE write(2) by construction (awk's print+fflush is not specified to be).
+  # Prefix in $LINEOUT_P; the cap LINEOUT_MAX is clamped to 5..4095 so a line and its newline are at most PIPE_BUF (4096,
+  # Linux; POSIX's floor is 512) whatever the environment says; a cut keeps a valid UTF-8 end (an incomplete trailing
+  # sequence is dropped before "[cut]"); a last line without a newline gets one; a closed pipe ends the writer quietly.
+  LINEOUT_P="$1" python3 -I -c 'import os, sys
+p = os.environ.get("LINEOUT_P", "").encode()
+try:
+    mx = int(os.environ.get("LINEOUT_MAX", "4000"))
+except ValueError:
+    mx = 4000
+mx = max(5, min(mx, 4095))
+try:
+    for raw in sys.stdin.buffer:
+        s = p + (raw[:-1] if raw.endswith(b"\n") else raw)
+        if len(s) > mx:
+            s = s[:mx - 5].decode("utf-8", "ignore").encode() + b"[cut]"
+        s += b"\n"
+        while s:
+            s = s[os.write(1, s):]
+except (BrokenPipeError, KeyboardInterrupt):
+    pass'
 }
 # HEARTBEAT (friction row 320, 12-11: 30 quiet minutes could not be told from a dead watch). A file, not a line, so
 # the lead's Monitor gets no event: "$STATE/heartbeat" holds "<epoch> <pid>" and is replaced whole every
 # SEN_WATCH_HEARTBEAT_EVERY s (default 60); a reader that sees it older than a few minutes knows the watch is dead.
 heartbeat_once() { printf '%s %s\n' "$(date +%s)" "$$" > "$STATE/heartbeat.tmp.$$" 2>/dev/null && mv -f "$STATE/heartbeat.tmp.$$" "$STATE/heartbeat" 2>/dev/null; }
-( while true; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}"; done ) &
+HB_WATCH=$$
+( while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}"; done ) &
+HB_PID=$!
 ( ~/.local/bin/plan-chat watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] ' ) &
 ( agent-mail watch sen | lineout '[agent-mail] ' ) &
-( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then printf '%s\n' "$l" >> "$seen"; printf '[squire] %s\n' "$l"; fi; done; sleep 60; done ) &
+( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then printf '%s\n' "$l" >> "$seen"; printf '[squire] %s\n' "$l" | lineout ''; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
 ( sentseen="$STATE/sen-watch.sent-seen"; touch "$sentseen"; while true; do ~/.local/bin/gmail-fetch search 'in:sent newer_than:1d' 2>/dev/null | python3 -c "
 import sys,json
 try: d=json.load(sys.stdin)
 except Exception: d={}
-for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then printf '%s\n' "$id" >> "$sentseen"; printf '[sent] %s\n' "$l"; fi; done; sleep 120; done ) &
+for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then printf '%s\n' "$id" >> "$sentseen"; printf '[sent] %s\n' "$l" | lineout ''; fi; done; sleep 120; done ) &
 # Dispatcher liveness (2026-11-10, money: "alive" = the wz-dispatch.sh process is running; STATE DOWN [Steward] is the held wakizashi lane, expected while .hold-1 exists; the log is event-only, so its age means nothing overnight): once an hour, 07–22, say so if the process is gone.
 ( lastwarn=""; while true; do h=$(date +%H); if [ "$h" -ge 7 ] && [ "$h" -le 22 ]; then n=$(ps -C bash -o args= 2>/dev/null | grep -c 'wz-dispatch.sh'); if [ "$n" -eq 0 ] && [ "$lastwarn" != "$h" ]; then lastwarn=$h; printf '[dispatch] DOWN: no wz-dispatch.sh process on familiar (money owns it; tmux wz-dispatch)\n'; fi; fi; sleep 600; done ) &
 # sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
@@ -122,14 +144,15 @@ CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
 [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF
 # CHECK_FAIL_SETSID_DELAY=N (test mode only) holds the child N s before it becomes a session leader, to test a shutdown in that window.
 if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ -n "${CHECK_FAIL_SETSID_DELAY:-}" ]; then
-  ( sleep "$CHECK_FAIL_SETSID_DELAY"; exec setsid bash "$CF_DIR/check-fail-follow.sh" ) &
+  ( sleep "$CHECK_FAIL_SETSID_DELAY"; exec setsid bash "$CF_DIR/check-fail-follow.sh" ) > >(lineout '') &
 else
-  setsid bash "$CF_DIR/check-fail-follow.sh" &
+  setsid bash "$CF_DIR/check-fail-follow.sh" > >(lineout '') &
 fi
 CF_PID=$!
 # Before the child has made its session there is no group -$CF_PID yet, so the PID itself is signalled too; then wait
 # (bounded, 2 s) for it to go, so the lock is free when this returns.
 cf_cleanup() {
+  [ -z "${HB_PID:-}" ] || { kill "$HB_PID" 2>/dev/null; HB_PID=; }
   [ -n "${CF_PID:-}" ] || return 0
   kill -TERM -- "-$CF_PID" 2>/dev/null; kill -TERM "$CF_PID" 2>/dev/null
   local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$CF_PID" 2>/dev/null); case "$st" in ""|Z*) break;; esac; sleep 0.1; done
