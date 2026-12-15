@@ -17,25 +17,18 @@
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE" 2>/dev/null
 # SETUP FAILS OPEN (a fail never goes silent): a setup problem is one stderr line per kind, never an exit. The runtime dir
-# holding the single-follower lock and the fifo is the first of: $STATE, $XDG_RUNTIME_DIR, a fresh mktemp -d under
-# ${TMPDIR:-/var/tmp} where the lock file can be opened. With none, the follower runs WITHOUT the lock and with a plain
-# pipe instead of the fifo. The deduper is handed a state path that may be unwritable or missing: it prints regardless
-# (it keeps its own state in memory; see its INVARIANT). Only a real second follower on the same lock makes this exit.
+# lock and the fifo live ONLY in $STATE: ONE lock dir, no fallback, so two followers (and so two dedupers that could
+# disagree about one name) cannot exist. If $STATE cannot hold the lock (missing and not creatable, unwritable) the
+# follower warns once and runs WITHOUT the lock and through a plain pipe instead of the fifo: printing beats
+# exclusivity. Only in that one degraded case are two followers possible; they can only double-print (each deduper keeps
+# its own state in memory, see its INVARIANT). The deduper is handed a state path that may be unwritable or missing: it
+# prints regardless. Only a real second follower on the same lock makes this exit.
 declare -A warned
 warn1() { [ -n "${warned[$1]:-}" ] || { warned[$1]=1; echo "check-fail: $2" >&2; }; }
-RT=; mkrt=
-for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mktemp; do
-  [ -n "$d" ] || continue
-  if [ "$d" = @mktemp ]; then
-    d=$(mktemp -d "${TMPDIR:-/var/tmp}/check-fail.XXXXXX" 2>/dev/null) || break
-    mkrt=$d
-  fi
-  [ -d "$d" ] || continue
-  if { exec 9>"$d/check-fail.lock"; } 2>/dev/null; then RT=$d; break; fi
-done
-if [ -z "$RT" ]; then warn1 lock "no directory can hold the follower lock; running without it"
+RT=
+if [ -d "$STATE" ] && { exec 9>"$STATE/check-fail.lock"; } 2>/dev/null; then RT=$STATE; fi
+if [ -z "$RT" ]; then warn1 lock "state dir cannot hold the follower lock; running without it (two followers could double-print)"
 else
-  [ "$RT" = "$STATE" ] || warn1 rt "state dir unusable for the lock; using $RT"
   # -E 99: exit 99 means a real holder; any other failure (ENOLCK, an fs without locks) is an operational error and the
   # follower runs without the lock rather than treat it as a second follower.
   flock -n -E 99 9; frc=$?
@@ -52,7 +45,7 @@ if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ]; then
 fi
 # On exit, when this shell leads its own process group (sen-watch starts it under setsid), the whole group is ended.
 fifo=
-cleanup() { trap - EXIT TERM; [ -n "$fifo" ] && rm -f "$fifo"; [ -n "$mkrt" ] && rm -rf "$mkrt"; [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] && kill -TERM -- "-$$" 2>/dev/null; }
+cleanup() { trap - EXIT TERM; [ -n "$fifo" ] && rm -f "$fifo"; [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] && kill -TERM -- "-$$" 2>/dev/null; }
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
