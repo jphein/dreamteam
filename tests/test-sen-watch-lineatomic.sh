@@ -59,9 +59,10 @@ case "$out" in "whole=6000 bad=0") fail "CONTROL: the old sed -u writer lost not
 # --- the script no longer has a bare sed -u prefix writer ----------------------------------------------------
 n=$(grep -c "sed -u 's/^/\[" "$W" || true)
 [ "$n" = 0 ] && pass "no writer in sen-watch.sh is a bare sed -u prefix" || fail "$n bare sed -u prefix writer(s) remain"
-for tag in plan-chat agent-mail sweep; do
-  grep -q "lineout '\[$tag\] '" "$W" && pass "the [$tag] writer is lineout" || fail "the [$tag] writer is not lineout"
+for tag in plan-chat agent-mail; do
+  grep -q "supervise '\[$tag\] '" "$W" && pass "the [$tag] source is supervised into lineout" || fail "the [$tag] source is not supervised"
 done
+grep -q "lineout '\[sweep\] '" "$W" && pass "the [sweep] writer is lineout" || fail "the [sweep] writer is not lineout"
 
 # --- lanes_emit: an 8 KiB block leaves as lines of at most 4096 bytes ----------------------------------------
 big=$(python3 -I -c 'print("[lanes] took 1: " + "y" * 8000)')
@@ -113,7 +114,7 @@ out=$(printf 'tail  \n' | lineout '' | od -An -c | tr -s ' '); [ "$out" = " t a 
 python3 -I -c 'print("p" * 100)' | lineout '' | head -c 0; [ "${PIPESTATUS[1]}" = 0 ] && pass "a closed pipe ends the writer quietly (exit 0)" || fail "writer failed on a closed pipe"
 
 # --- the rest of the shared-pipe writers go through lineout; the heartbeat dies with the watch -------------------
-for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "setsid bash \"\$CF_DIR/check-fail-follow.sh\" > >(lineout '') &"; do
+for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "setsid bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
   grep -q -- "$pat" "$W" && pass "writer converted: $pat" || fail "not converted: $pat"
 done
 grep -q 'kill "$HB_PID"' "$W" && pass "the EXIT cleanup stops the heartbeat loop" || fail "cleanup does not stop the heartbeat"
@@ -130,5 +131,79 @@ sleep 2.5
 hp=$(cat "$TMP/hb.pid" 2>/dev/null)
 if [ -n "$hp" ] && ! kill -0 "$hp" 2>/dev/null; then pass "the heartbeat loop ended by itself within 2.5 s of its watch exiting"; else fail "the heartbeat loop (pid $hp) outlived its watch"; kill "$hp" 2>/dev/null; fi
 [ -s "$TMP/hb/heartbeat" ] && pass "and it had written the heartbeat while the watch lived" || fail "no heartbeat written by the loop"
+
+# --- round 2 (xreview on #433): supervised sources, emit-then-record, EAGAIN, the follower's writer in its group -----
+source <(sed -n '/^supervise() {/,/^}/p' "$W")
+declare -F supervise >/dev/null && pass "supervise is defined in sen-watch.sh" || { fail "supervise is missing"; finish; }
+src_fail() { echo "one line"; return 3; }
+out=$(SEN_WATCH_RESTART_BASE=0 SEN_WATCH_RESTART_MAX=0 SEN_WATCH_RESTART_TIMES=3 supervise '[x] ' src_fail 2>&1)
+[ "$(printf '%s\n' "$out" | grep -c '^\[x\] one line$')" = 3 ] && [ "$(printf '%s\n' "$out" | grep -c '^\[x\] source ended (status 3, writer 0); restarting in 0 s$')" = 3 ] \
+  && pass "an ended source is announced as ONE line and started again (3 runs, 3 lines)" || fail "supervise output: $out"
+t0=$SECONDS; SEN_WATCH_RESTART_BASE=1 SEN_WATCH_RESTART_MAX=2 SEN_WATCH_RESTART_TIMES=3 supervise '[x] ' src_fail >/dev/null 2>&1; dt=$((SECONDS - t0))
+[ "$dt" -ge 3 ] && [ "$dt" -le 5 ] && pass "the pause doubles up to the cap (1 s then 2 s: $dt s for three runs)" || fail "pauses took $dt s"
+out=$(SEN_WATCH_RESTART_BASE=0 SEN_WATCH_RESTART_TIMES=1 supervise '[x] ' true 2>&1)
+[ "$out" = "[x] source ended (status 0, writer 0); restarting in 0 s" ] && pass "a source that ends cleanly is also announced, never silent" || fail "clean end: $out"
+grep -q 'command -v python3' "$W" && pass "a missing python3 stops the watch at the start with one plain line" || fail "no python3 check"
+cat > "$TMP/needle-squire" <<'EOT'
+printf '[squire] %s\n' "$l" | lineout '' && printf '%s\n' "$l" >> "$seen"
+EOT
+cat > "$TMP/needle-sent" <<'EOT'
+printf '[sent] %s\n' "$l" | lineout '' && printf '%s\n' "$id" >> "$sentseen"
+EOT
+grep -qF -f "$TMP/needle-squire" "$W" && pass "squire: recorded as seen only after the line was emitted" || fail "squire records before it emits"
+grep -qF -f "$TMP/needle-sent" "$W" && pass "sent: recorded as seen only after the line was emitted" || fail "sent records before it emits"
+# EAGAIN: a NON-BLOCKING pipe filled to capacity: the filter waits and retries the same record, nothing is lost
+cat > "$TMP/nb.py" <<'PY'
+import os, subprocess, sys, time, fcntl
+r, w = os.pipe()
+fl = fcntl.fcntl(w, fcntl.F_GETFL); fcntl.fcntl(w, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+while True:
+    try: os.write(w, b"f" * 4096)
+    except BlockingIOError: break
+filled = 0
+src = "\n".join("rec%05d " % i + "z" * 3000 for i in range(60)) + "\n"
+env = dict(os.environ, LINEOUT_P="[nb] ")
+code = open(sys.argv[1]).read()
+pr = subprocess.Popen(["python3", "-I", "-c", code], stdin=subprocess.PIPE, stdout=w, env=env)
+import threading
+def feed():
+    pr.stdin.write(src.encode()); pr.stdin.close()
+threading.Thread(target=feed, daemon=True).start()
+time.sleep(1.0)
+if pr.poll() is not None: print("DIED rc=%s" % pr.returncode); sys.exit(1)
+os.set_blocking(r, False)
+buf = b""
+deadline = time.time() + 20
+while True:
+    try:
+        d = os.read(r, 65536)
+        if not d: break
+        buf += d
+    except BlockingIOError:
+        if pr.poll() is not None: break
+        time.sleep(0.01)
+    if time.time() > deadline: break
+buf = buf.replace(b"f" * 4096, b"")
+lines = [l for l in buf.split(b"\n") if l]
+ok = len(lines) == 60 and all(l.startswith(b"[nb] rec%05d " % i) and len(l) == 3000 + 9 + 5 for i, l in enumerate(lines))
+print("OK" if ok else "BAD n=%d first=%r" % (len(lines), lines[:1]))
+PY
+sed -n '/^lineout() {/,/^}/p' "$W" | sed -n "/python3 -I -c '/,/^    pass'/p" | sed "1s/.*python3 -I -c '//; \$s/'\$//" > "$TMP/lineout.py"
+out=$(timeout 60 python3 -I "$TMP/nb.py" "$TMP/lineout.py" 2>&1 | tail -1)
+[ "$out" = OK ] && pass "a non-blocking, full pipe: the filter waits and retries; all 60 records arrive whole, in order" || fail "non-blocking pipe: $out"
+# the follower and its writer share ONE process group; a group kill ends both even when the output is full and undrained
+cat > "$TMP/fakefollow.sh" <<'EOT'
+for i in $(seq 1 400); do printf 'line %s %s\n' "$i" "$(head -c 3000 /dev/zero | tr '\0' k)"; done
+sleep 60
+EOT
+export -f lineout
+( setsid bash -c 'bash "$0" | lineout ""' "$TMP/fakefollow.sh" & echo $! > "$TMP/cf.pid"; wait ) | sleep 4 &
+sleep 1.5
+cfp=$(cat "$TMP/cf.pid" 2>/dev/null)
+before=$(ps -eo pgid=,args= | awk -v g="$cfp" '$1 == g' | grep -c -E 'lineout|python3|fakefollow|sleep 60' || true)
+kill -TERM -- "-$cfp" 2>/dev/null; sleep 1
+after=$(ps -eo pgid= | awk -v g="$cfp" '$1 == g' | wc -l)
+[ "$before" -ge 2 ] && [ "$after" = 0 ] && pass "follower + writer are one group ($before processes while blocked on a full pipe); a group kill leaves 0" || fail "group before=$before after=$after"
+wait 2>/dev/null
 
 finish
