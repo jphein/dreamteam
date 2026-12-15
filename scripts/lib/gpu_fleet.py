@@ -949,7 +949,8 @@ def _install(host: str, name: str) -> str:
     ssh = os.environ.get("DREAMTEAM_GPU_SSH", "ssh")
     # An existing copy is reused only when its digest is right; otherwise the body goes to a temp file of its
     # own (mktemp: concurrent installs never share one), is checked BEFORE the rename (a truncated transfer is
-    # never published, so it cannot poison the cache), and the temp is removed on any failure. POSIX sh.
+    # never published, so it cannot poison the cache), and the temp is removed on failure, on exit and on
+    # HUP/INT/TERM (a dropped ssh session mid-transfer; xreview #425 r3). POSIX sh.
     # History: `[ -f f ] || cat > f.part && mv …` parsed as `([ -f f ] || cat) && mv`, which refused every run
     # after the first on a host (mv of a .part never written; xreview #425 r1; tests/test-gpu.sh "_install").
     # Every path is quoted (a HOME with spaces), and anything at the destination that is not a regular file (a
@@ -958,6 +959,7 @@ def _install(host: str, name: str) -> str:
            f"if [ -L \"$f\" ] || {{ [ -e \"$f\" ] && [ ! -f \"$f\" ]; }}; then echo \"not a regular file: $f\" >&2; exit 1; fi && "
            f"if [ -f \"$f\" ] && [ \"$(sha256sum < \"$f\" | cut -d' ' -f1)\" = {sha} ]; then :; else "
            f"t=$(mktemp \"$f.XXXXXX\") || exit 1; "
+           f"trap 'rm -f \"$t\"' EXIT; trap 'rm -f \"$t\"; exit 1' HUP INT TERM; "
            f"if cat > \"$t\" && [ \"$(sha256sum < \"$t\" | cut -d' ' -f1)\" = {sha} ] && chmod 644 \"$t\" "
            f"&& mv -f \"$t\" \"$f\"; then :; else rm -f \"$t\"; exit 1; fi; fi && "
            f"printf '%s %s\\n' \"$(sha256sum < \"$f\" | cut -d' ' -f1)\" \"$f\"")

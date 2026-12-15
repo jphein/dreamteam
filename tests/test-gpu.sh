@@ -854,6 +854,21 @@ for ISH in bash sh; do
       && pass "_install ($ISH): nothing written into or beside the $kind" || fail "_install ($ISH) $kind left files"
     [ "$kind" = dir ] && rmdir "$F" || rm -f "$F"
   done
+  # a session dropped mid-transfer (xreview #425 r3): the shell gets TERM while cat is still reading, the way
+  # sshd signals the session; the trap removes the temp. The stub cat records the shell's pid and its own.
+  mkdir -p "$TMP/slowcat"; PIDF="$TMP/slowcat/pids-$ISH"; rm -f "$PIDF"
+  printf '#!/bin/sh\necho "$PPID $$" > "$IPIDF"; exec sleep 30\n' > "$TMP/slowcat/cat"; chmod +x "$TMP/slowcat/cat"
+  ( IPATH="$TMP/slowcat:$PATH" IPIDF="$PIDF" inst > "$TMP/slowcat/out-$ISH" ) &
+  bg=$!; for _ in $(seq 50); do [ -s "$PIDF" ] && break; sleep 0.1; done
+  if [ -s "$PIDF" ]; then
+    read -r shpid catpid < "$PIDF"
+    [ -n "$(ls -A "$D" 2>/dev/null)" ] && pass "_install ($ISH): mid-transfer, the temp file exists (control)" || fail "_install ($ISH): no temp mid-transfer"
+    kill -TERM "$shpid"; kill "$catpid"; wait "$bg" 2>/dev/null
+    grep -q REFUSED "$TMP/slowcat/out-$ISH" && pass "_install ($ISH): an interrupted transfer is refused" || fail "_install ($ISH) interrupted: $(cat "$TMP/slowcat/out-$ISH")"
+    [ -z "$(ls -A "$D" 2>/dev/null)" ] && pass "_install ($ISH): an interrupted transfer leaves no temp file" || fail "_install ($ISH): interrupted left $(ls -A "$D")"
+  else
+    kill "$bg" 2>/dev/null; fail "_install ($ISH): the slow cat never started"
+  fi
 done
 unset ISH
 
