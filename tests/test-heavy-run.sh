@@ -5,7 +5,9 @@
 # it; a wait that runs out is 75 and CMD never runs; three concurrent runs never overlap; a lock with no holder file
 # or a stale one is said as such; a SIGKILLed wrapper frees the lock; a stale holder file with a free lock does not
 # block; control characters in --who and CMD never reach the holder line raw; the default path is ~/.cache/heavy-job.lock;
-# a symlinked or non-regular lock path is refused (22) and its target untouched; usage errors are 22.
+# a symlinked or non-regular lock path is refused (22) and its target untouched; usage errors are 22; waiters run first
+# come, first served (a live ticket ahead keeps a newcomer off even a free lock; a dead, reused-pid or SIGKILLed
+# waiter's ticket never blocks; four staggered waiters run in arrival order; no ticket outlives its run).
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -129,6 +131,82 @@ bash "$S" --wait 009 -- bash -c 'echo waiter-ran >> "$0"' "$T/log12" 2>/dev/null
 wait $BG; BG=""
 [ $rc -eq 0 ] && [ "$(tr '\n' ' ' < "$T/log12")" = "holder-end waiter-ran " ] && ok "--wait 009 waits (base 10), runs after the holder" \
   || bad "--wait 009: rc $rc, order: $(tr '\n' ' ' < "$T/log12")"
+
+# 13. first come, first served (realmwatch-dt, serialhub 2026-12-15: queued 04:42, three later arrivals took the lock
+# ahead of it, exit 75 after 2700 s). Tickets live in LOCK.queue/, named <20-digit ns>.<pid>.<pid start time>.
+Q="$L.queue"
+pst() { local s f; s=$(cat "/proc/$1/stat") || return 1; s=${s##*) }; read -r -a f <<<"$s"; printf '%s' "${f[19]}"; }
+qcount() { local f c=0; for f in "$Q"/*; do [ -e "$f" ] && c=$((c + 1)); done; echo $c; }
+rm -f "$H"
+# a live run queued ahead (its pid running, its start time matching) keeps a newcomer off a FREE lock
+sleep 3 & SP=$!; BG=$SP
+waitfor "[ -r /proc/$SP/stat ]"
+tk="$Q/00000000000000000001.$SP.$(pst $SP)"; mkdir -p "$Q"; : > "$tk"
+bash "$S" --wait 0 -- touch "$T/ran13" 2> "$T/err13"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran13" ] && ok "free lock, live run queued ahead, --wait 0: 75, CMD not run" || bad "jumped the queue: rc $rc"
+grep -q 'busy: no holder; 1 queued ahead; not waiting' "$T/err13" && ok "says the queue ahead" || bad "queue message: $(cat "$T/err13")"
+# ... and with a wait, the newcomer runs only once that run is gone
+bash "$S" --wait 15 -- bash -c "date +%s.%N > '$T/t13'" 2>/dev/null; rc=$?
+wait $SP 2>/dev/null; BG=""
+[ $rc -eq 0 ] && [ -s "$T/t13" ] && ok "runs after the run ahead leaves" || bad "never ran after the queue cleared: rc $rc"
+[ ! -e "$tk" ] && ok "the dead ticket was removed" || bad "dead ticket left in the queue"
+# a dead pid, and a reused pid (live, but a different start time), are stale: never waited on, removed
+: > "$Q/00000000000000000001.999999.12345"
+bash "$S" --wait 0 -- true 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ ! -e "$Q/00000000000000000001.999999.12345" ] && ok "dead-pid ticket: not waited on, removed" || bad "dead-pid ticket blocked: rc $rc"
+sleep 3 & SP=$!; BG=$SP
+waitfor "[ -r /proc/$SP/stat ]"
+: > "$Q/00000000000000000001.$SP.$(( $(pst $SP) + 1 ))"
+bash "$S" --wait 0 -- true 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ "$(qcount)" -eq 0 ] && ok "reused pid (start time differs): stale, removed" || bad "reused-pid ticket blocked: rc $rc, $(qcount) left"
+kill $SP 2>/dev/null; wait $SP 2>/dev/null; BG=""
+# a waiter's own ticket names its pid and that pid's start time, and is gone once it holds
+bash "$S" --who holder13 -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 -- true 2>/dev/null & WP=$!
+waitfor "[ \"\$(qcount)\" -ge 1 ]"
+tn=$(cd "$Q" && echo *)
+[ "$tn" = "$(printf '%s' "$tn" | grep -E '^[0-9]{20}\.'"$WP"'\.'"$(pst $WP)"'$')" ] && ok "ticket = ns.pid.start time of the waiter" || bad "ticket name: $tn (pid $WP)"
+wait $WP; rc=$?; wait $BG; BG=""
+[ $rc -eq 0 ] && [ "$(qcount)" -eq 0 ] && ok "queue empty after the waiter ran" || bad "after run: rc $rc, $(qcount) tickets"
+# while a run holds, its own ticket is already gone (else the next in line would wait on a run that is not waiting)
+bash "$S" -- bash -c "ls -A '$Q' > '$T/q13own'"
+[ -e "$T/q13own" ] && [ ! -s "$T/q13own" ] && ok "a holding run has left the queue" || bad "holder still queued: $(cat "$T/q13own")"
+# Sen 2026-12-15: a waiter SIGKILLed in line must never block the one behind it
+bash "$S" --who holder13b -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 -- touch "$T/ranA" 2>/dev/null & A=$!
+waitfor "[ \"\$(qcount)\" -ge 1 ]"
+bash "$S" --wait 30 -- bash -c "date +%s > '$T/ranB'" 2>/dev/null & B=$!
+waitfor "[ \"\$(qcount)\" -ge 2 ]"
+kill -9 $A; wait $A 2>/dev/null
+t0=$SECONDS; wait $B; rc=$?; el=$((SECONDS - t0)); wait $BG; BG=""
+[ ! -e "$T/ranA" ] && ok "the killed waiter never ran" || bad "killed waiter ran"
+[ $rc -eq 0 ] && [ -s "$T/ranB" ] && [ $el -le 8 ] && ok "the next waiter proceeds past a SIGKILLed one (${el}s)" || bad "blocked behind a killed waiter: rc $rc after ${el}s"
+[ "$(qcount)" -eq 0 ] && ok "no ticket left behind" || bad "$(qcount) tickets left"
+# arrival order is run order: four waiters, staggered, behind one holder
+: > "$T/log13"
+bash "$S" --who holder13c -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+pids=""
+for i in 1 2 3 4; do
+  bash "$S" --wait 60 -- bash -c 'echo "$1" >> "$0"; sleep 0.3' "$T/log13" "$i" 2>/dev/null & pids="$pids $!"
+  waitfor "[ \"\$(qcount)\" -ge $i ]"
+done
+wait $pids; wait $BG; BG=""
+[ "$(tr '\n' ' ' < "$T/log13")" = "1 2 3 4 " ] && ok "four waiters run in arrival order" || bad "order: $(tr '\n' ' ' < "$T/log13")"
+# a wait that runs out leaves no ticket; a symlinked or non-directory queue path is refused (22)
+bash "$S" --who holder13d -- sleep 4 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 1 -- true 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [ "$(qcount)" -eq 0 ] && ok "timeout: 75 and its ticket removed" || bad "timeout: rc $rc, $(qcount) tickets"
+kill $BG 2>/dev/null; wait $BG 2>/dev/null; BG=""
+mkdir "$T/qtarget"; touch "$T/q2lock"; ln -s "$T/qtarget" "$T/q2lock.queue"
+HEAVY_RUN_LOCK="$T/q2lock" bash "$S" -- touch "$T/ran13q" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran13q" ] && [ -z "$(ls -A "$T/qtarget")" ] && ok "symlinked queue refused (22)" || bad "symlinked queue: rc $rc"
+touch "$T/q3lock" "$T/q3lock.queue"
+HEAVY_RUN_LOCK="$T/q3lock" bash "$S" -- touch "$T/ran13r" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran13r" ] && ok "file as queue refused (22)" || bad "file queue: rc $rc"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

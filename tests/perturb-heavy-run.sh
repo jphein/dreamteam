@@ -41,5 +41,14 @@ mutant "stale note missing"        'h="$h (pid $pid gone: a stale holder file; t
 mutant "no-holder note vague"      'an older heavy-run, or a raw flock on the lock' 'unknown'
 mutant "usage accepts no command"  '[ $# -ge 1 ] || usage'                        ':'
 mutant "default path elsewhere"    'LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}' 'LOCK=${HEAVY_RUN_LOCK:-$HOME/heavy-job.lock}'
+mutant "no queue: any run tries"   'if [ "$n" = 0 ]; then   # first in line'      'if true; then   # first in line'
+mutant "newest first"              '[[ "$b" < "$ME" ]] || continue'                '[[ "$b" > "$ME" ]] || continue'
+mutant "pid alone (reuse)"         '[ "$2" = 0 ] || [ "$s" = "$2" ]; }'            'true; }'
+mutant "dead tickets block"        'if alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then c=$((c + 1)); else rm -f -- "$f"; fi' 'c=$((c + 1))'
+mutant "stale tickets kept"        'c=$((c + 1)); else rm -f -- "$f"; fi'         'c=$((c + 1)); fi'
+mutant "holder stays queued"       'rm -f -- "$QDIR/$ME"   # holding'              ':   # holding'
+mutant "ticket without start time" '.$$.$(pstart $$ || echo 0)"'                  '.$$.0"'
+mutant "symlink queue followed"    'if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then' 'if false; then'
+mutant "no ticket written"         ': > "$QDIR/$ME" ||'                           'true ||'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
