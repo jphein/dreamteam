@@ -78,11 +78,14 @@ ROUND_HDR = re.compile(r"^(?:xreview round|xreview log \(lane [A-Za-z0-9_.@-]+\)
 # a DECLARATION is any line that starts "model:" or "verdict:" in any case once the Markdown is off; its VALUE is then
 # checked strictly, so a malformed or second declaration refuses instead of being skipped (xreview dt#430 r1 #1)
 DECL = re.compile(r"^(model|verdict)\s*:", re.IGNORECASE)
-MODEL = re.compile(r"^model:\s*([-\w.]{1,80})$")
+# a model the gate can read: a non-Claude family name (xreview dt#430 r2 #7: a name CANONICAL rejects was signed and
+# posted, then failed its own read-back). One pattern, used by the declaration check and by CANONICAL.
+MODEL_NAME = r"(?i:(?:gpt|o[1-9]|gemini|grok|mistral|llama|deepseek|qwen|phi|command)[-\w.]*)"
+MODEL = re.compile(r"^model:\s*(" + MODEL_NAME + r")$")
 # the gate's canonical line (realmwatch fleetwatch_infra_prs._CANONICAL), for a ruling's cited verdict
 OUTCOME = r"(DO-NOT-MERGE|MERGE-AFTER-FIXES|MERGE|NO-GO|GO|BLOCK|APPROVED?|CLEAN)"
 CANONICAL = re.compile(r"^\s*(?i:x-?review):\s*" + OUTCOME + r"\s*[·|]\s*"
-                       r"((?i:(?:gpt|o[1-9]|gemini|grok|mistral|llama|deepseek|qwen|phi|command)[-\w.]*))\s*[·|]\s*"
+                       r"(" + MODEL_NAME + r")\s*[·|]\s*"
                        r"(?i:rounds?)\s*(\d+)\s*[·|]\s*([0-9a-fA-F]{7,40})\s*$")
 # the Markdown a declaration or a stamp can hide behind: block quotes, headings and list markers at the start, HTML
 # tags, *, `, ~ anywhere, and _ at a word's edge (a model name keeps its inner underscores). stamp-guard.py uses this
@@ -245,7 +248,7 @@ def last_round(cs: list[dict], n_rounds: int, head: str) -> tuple[int, str]:
         raise Refused(f"round {n_rounds}'s comment {c.get('id')} declares a model {len(decl['model'])} times, not once")
     m = MODEL.match(decl["model"][0])
     if not m:
-        raise Refused(f"round {n_rounds}'s model line {decl['model'][0][:60]!r} is not 'model: <plain name>'")
+        raise Refused(f"round {n_rounds}'s model line {decl['model'][0][:60]!r} is not 'model: <a non-Claude model the gate reads>'")
     if decl["verdict"] != ["VERDICT: MERGE"]:
         raise Refused(f"round {n_rounds}'s comment {c.get('id')} does not declare exactly one 'VERDICT: MERGE' "
                       f"({'; '.join(decl['verdict'])[:80] or 'no VERDICT line'}): nothing signed")

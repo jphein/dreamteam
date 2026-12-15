@@ -95,27 +95,64 @@ def _resolve(path: str, cwd: str) -> str:
 
 
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+SHELLS = re.compile(r"^(?:bash|sh|dash|zsh|ksh)$")
+PYTHON = re.compile(r"^python[0-9.]*$")
+SHELL_C = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")          # -c, -lc, -ec, -xec …: the next operand is a command string
+KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "fi", "done", "esac"}
+# syntax this parser does not model (case arms, loops' word lists, functions) and programs that run another program
+# from their arguments: inside these, ANY word that names the signer counts as running it (xreview dt#430 r2 #5)
+OPAQUE = {"case", "for", "select", "function", "coproc", "xargs", "find", "parallel", "watch", "flock", "su",
+          "runuser", "setsid", "unshare", "chroot", "systemd-run", "script", "busybox"}
 
 
-def strip_heredocs(cmd: str) -> str:
-    """CMD without its here-document bodies: they are data, not commands (shaped() still reads the whole text)."""
-    out, lines, i = [], cmd.split("\n"), 0
+def split_heredocs(cmd: str) -> tuple[str, list[str]]:
+    """(CMD without here-document bodies, the bodies of the UNQUOTED ones). A quoted delimiter (<<'EOF') makes the
+    body literal data; an unquoted one still expands $( ) and backticks, so its body is scanned for those
+    (xreview dt#430 r2 #4). shaped() reads the whole text either way."""
+    out, expanding, lines, i = [], [], cmd.split("\n"), 0
     while i < len(lines):
         out.append(lines[i])
-        ends = [m.group(2) for m in HEREDOC.finditer(lines[i])]
+        docs = [(m.group(1), m.group(2)) for m in HEREDOC.finditer(lines[i])]
         i += 1
-        for end in ends:
+        for quote, end in docs:
+            body = []
             while i < len(lines) and lines[i].strip() != end:
+                body.append(lines[i])
                 i += 1
             i += 1
-    return "\n".join(out)
+            if not quote:
+                expanding.append("\n".join(body))
+    return "\n".join(out), expanding
+
+
+def strip_comments(cmd: str) -> str:
+    """CMD without shell comments: a # that starts a word, outside quotes, to the end of its line. shlex's own
+    commenters would cut 'o/r#7' mid-word, which bash never does."""
+    out, i, n, sq, dq = [], 0, len(cmd), False, False
+    while i < n:
+        c = cmd[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif c == "#" and not dq and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            j = cmd.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def _tokens(cmd: str) -> list[str] | None:
-    # $( and backticks open a nested command: make them separators, so the nested command word is a command word
-    flat = cmd.replace("$(", " ( ").replace("`", " ; ")
     try:
-        lex = shlex.shlex(flat, posix=True, punctuation_chars=";&|()\n")
+        lex = shlex.shlex(strip_comments(cmd), posix=True, punctuation_chars=";&|\n<>")
         lex.whitespace = " \t\r"
         lex.whitespace_split = True
         lex.commenters = ""
@@ -124,45 +161,89 @@ def _tokens(cmd: str) -> list[str] | None:
         return None
 
 
-def substitutions(cmd: str) -> list[str]:
-    """The text of every $( … ) and ` … ` in CMD, nested ones too: inside double quotes they still run."""
-    out, i = [], 0
-    while i < len(cmd):
-        if cmd.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < len(cmd) and depth:
-                depth += {"(": 1, ")": -1}.get(cmd[j], 0)
-                j += 1
-            inner = cmd[i + 2:j - 1] if not depth else cmd[i + 2:]
-            out.append(inner)
-            out.extend(substitutions(inner))
-            i = j
-        elif cmd[i] == "`":
-            j = cmd.find("`", i + 1)
-            out.append(cmd[i + 1:j] if j > 0 else cmd[i + 1:])
-            i = j + 1 if j > 0 else len(cmd)
+def _close(text: str, i: int) -> int:
+    """Index of the ) that closes a $( whose body starts at I (quote- and escape-aware), or len(text)."""
+    depth, sq, dq, n = 1, False, False, len(text)
+    while i < n:
+        c = text[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif not dq and c == "(":
+            depth += 1
+        elif not dq and c == ")":
+            depth -= 1
+            if not depth:
+                return i
+        i += 1
+    return n
+
+
+def substitutions(text: str, doc: bool = False) -> list[str]:
+    """The text of every $( … ) and ` … ` the shell would EXPAND in TEXT: not inside single quotes, not escaped, not in
+    a comment (xreview dt#430 r2 #3). Inside double quotes they expand. DOC: an unquoted here-document body, where
+    quotes are literal and only escapes stop an expansion. Nested ones are found by the caller's recursion."""
+    out, i, n, sq, dq = [], 0, len(text), False, False
+    while i < n:
+        c = text[i]
+        if sq:
+            sq = c != "'"
+            i += 1
+        elif c == "\\":
+            i += 2
+        elif not doc and c == "'" and not dq:
+            sq, i = True, i + 1
+        elif not doc and c == '"':
+            dq, i = not dq, i + 1
+        elif not doc and not dq and c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("$((", i):
+            i += 3                                   # arithmetic, not a command
+        elif text.startswith("$(", i):
+            j = _close(text, i + 2)
+            out.append(text[i + 2:j])
+            i = j + 1
+        elif c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i + 1:j])
+            i = j + 1
         else:
             i += 1
     return out
 
 
+def _word(w: str) -> str:
+    """A command word as the shell would run it: a subshell's or a group's brackets are not part of the name."""
+    return w.lstrip("({").rstrip(")}")
+
+
 def segments(cmd: str, depth: int = 0) -> list[list[str]] | None:
-    """Simple commands of CMD, wrappers and assignments stripped; bash -c / sh -c / eval bodies and $( ) / backtick
-    substitutions split in turn. None when the text cannot be tokenised (unbalanced quotes)."""
-    cmd = strip_heredocs(cmd)
+    """The simple commands of CMD, each starting at its command word: assignments, keywords (if/then/do/!/{ …) and
+    wrappers (env, sudo, nice, timeout, xargs …) stripped; shell -c strings (any -…c… flag), eval, $( ), backticks and
+    unquoted here-documents split in turn. None when the text cannot be tokenised (unbalanced quotes)."""
+    cmd, docs = split_heredocs(cmd)
     toks = _tokens(cmd)
     if toks is None:
         return None
     extra = []
     if depth < 4:
-        for sub in substitutions(cmd):
+        subs = substitutions(cmd) + [s for d in docs for s in substitutions(d, doc=True)]
+        for sub in subs:
             inner = segments(sub, depth + 1)
             if inner is None:
                 return None
             extra.extend(inner)
     out, cur = [], []
     for t in toks + [";"]:
-        if t in SEPARATORS or (t and set(t) <= set(";&|()\n")):
+        if t and set(t) <= set(";&|\n"):
             if cur:
                 out.append(cur)
             cur = []
@@ -172,34 +253,44 @@ def segments(cmd: str, depth: int = 0) -> list[list[str]] | None:
     for seg in out:
         i = 0
         while i < len(seg):
-            w = seg[i]
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
+            w = _word(seg[i])
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or w in KEYWORDS or w == "":
                 i += 1
             elif os.path.basename(w) in WRAPPERS:
                 i += 1
                 while i < len(seg) and (seg[i].startswith("-") or re.fullmatch(r"[0-9.]+[smhd]?", seg[i])
                                         or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[i])):
-                    i += 1 + (seg[i] in ("-n", "-c", "-u", "-s", "-k", "-g", "-C"))
+                    i += 1 + (seg[i] in ("-n", "-c", "-u", "-s", "-k", "-g", "-C", "-I", "-L", "-P", "-d"))
             else:
                 break
-        seg = seg[i:]
+        seg = [_word(seg[i])] + seg[i + 1:] if i < len(seg) else []
         if not seg:
             continue
         base = os.path.basename(seg[0])
-        if depth < 4 and (INTERPRETERS.match(base) or base == "eval"):
+        if depth < 4 and (SHELLS.match(base) or base == "eval"):
             if base == "eval":
                 inner = segments(" ".join(seg[1:]), depth + 1)
-            elif "-c" in seg[1:]:
-                j = seg.index("-c", 1)
-                inner = segments(seg[j + 1], depth + 1) if j + 1 < len(seg) else []
-            else:   # python3 [-I] script …, bash script …: the script is the command word
-                rest = [a for a in seg[1:] if not a.startswith("-")]
-                inner = [rest] if rest else []
+            else:
+                j = next((k for k, a in enumerate(seg[1:], 1) if SHELL_C.match(a)), None)
+                if j is not None:   # bash -lc 'cmd': the first operand after the flag is the command string
+                    k = next((m for m in range(j + 1, len(seg)) if not seg[m].startswith("-")), None)
+                    inner = segments(seg[k], depth + 1) if k is not None else []
+                else:               # bash script …: the script is the command word
+                    rest = [a for a in seg[1:] if not a.startswith("-")]
+                    inner = [rest] if rest else []
             if inner is None:
                 return None
             done.extend(inner)
-            done.append(seg)
-            continue
+        elif PYTHON.match(base):
+            if "-c" in seg[1:]:     # Python source: a word naming the signer in it is taken as running it
+                if any("lead-stamp" in a for a in seg[1:]):
+                    done.append(["lead-stamp"])
+            else:
+                rest = [a for a in seg[1:] if not a.startswith("-")]
+                if rest:
+                    done.append(rest)
+        elif base in OPAQUE and any(os.path.basename(_word(a)) == "lead-stamp" for a in seg[1:]):
+            done.append(["lead-stamp"])
         done.append(seg)
     return done + extra
 
@@ -261,6 +352,16 @@ def bodies(kind: str, args: list[str]) -> tuple[list[str], list[str], bool]:
     return texts, files, stdin
 
 
+def _json_body(text: str) -> str:
+    """The "body" string of a JSON object (gh api --input), else "" (xreview dt#430 r2 #6)."""
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return ""
+    b = obj.get("body") if isinstance(obj, dict) else None
+    return b if isinstance(b, str) else ""
+
+
 # ── the decision ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def key_paths() -> tuple[str, str | None]:
@@ -281,10 +382,12 @@ def bash_touches_key(cmd: str, cwd: str, segs: list[list[str]] | None) -> bool:
     if ".config/lead-stamp" in cmd or d in cmd or (k and (k in cmd or os.environ.get("LEAD_STAMP_KEY", "") in cmd)):
         return True
     for s in segs or []:
-        for w in s:
-            if "/" in w or w.startswith(("~", ".")) or w.startswith("id_"):
+        for w in s:   # every word: a bare name resolves against the call's cwd (xreview dt#430 r2 #2)
+            for cand in (w, w.partition("=")[2]):
+                if not cand or len(cand) > 4096:
+                    continue
                 try:
-                    if touches_key(w, cwd):
+                    if touches_key(cand, cwd):
                         return True
                 except (OSError, ValueError):
                     continue
@@ -318,14 +421,14 @@ def decide(payload: dict) -> tuple[str, str, str]:
     segs = segments(cmd)
     # (B): unparsable text that names the signer counts as running it (fail closed)
     signer = runs_signer(segs) if segs is not None else bool(
-        re.search(r"(^|[^\w.-])lead-stamp(\s|$|[\"';|&)])", strip_heredocs(cmd)))
+        re.search(r"(^|[^\w.-])lead-stamp(\s|$|[\"';|&)])", cmd))
     if (signer or bash_touches_key(cmd, cwd, segs)) and not lead():
         if bypass:
             return "pass", "bypass=STAMP_GUARD_OK=1 (B)", cmd
         return "block", ALLOWED_B, cmd
     # (A): every comment post, whoever runs it, signer or not in the same command
     posts = [p for s in (segs or []) if (p := gh_post(s))]
-    if segs is None and re.search(r"\bgh\b.*\bcomment", cmd, re.S):
+    if segs is None and re.search(r"\bgh\b.*\b(?:comment|review)", cmd, re.S):
         posts = [("unparsed", [])]
     if not posts:
         return "pass", "", ""
@@ -348,7 +451,8 @@ def decide(payload: dict) -> tuple[str, str, str]:
             except OSError:
                 unread.append(f)
                 continue
-            if len(data) > MAX_BODY or shaped(data.decode("utf-8", "replace")):
+            text = data.decode("utf-8", "replace")
+            if len(data) > MAX_BODY or shaped(text) or shaped(_json_body(text)):
                 hit = r
         if not hit and stdin:
             if bypass:

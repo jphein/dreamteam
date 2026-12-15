@@ -3,20 +3,16 @@
 #
 # The speed bump in front of the lead's signed stamp (Sen 2026-12-15 12:03; TOOLING-FRICTION rows 476 and 571).
 # The decision lives in scripts/stamp-guard.py (what it blocks, who the lead is, the modes, the bypass: read its
-# docstring); this entry only keeps nearly every call from forking an interpreter, and FAILS CLOSED when the decision
-# cannot run: a call that names the signer or the key is then blocked (warn/off modes are still honoured), anything
-# else passes (xreview dt#430 r1 #6).
+# docstring). Every Bash and Read call reaches it: a substring prefilter missed `gh pr review`, a Read payload spelled
+# with other whitespace and a symlink to the key (xreview dt#430 r2 #1, #2); it costs about 40 ms a call. This entry
+# FAILS CLOSED when the decision cannot run: a call that names the signer or the key is then blocked (warn/off modes
+# are still honoured), anything else passes (xreview dt#430 r1 #6).
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CFG="${DREAMTEAM_CONFIG:-$ROOT/config.json}"
 
 INPUT="$(cat 2>/dev/null || true)"
 KEYNAME="${LEAD_STAMP_KEY:+${LEAD_STAMP_KEY##*/}}"
-case "$INPUT" in
-  # a Read always goes on: a symlink or a relative name can point at the key without naming it
-  *lead-stamp*|*comment*|*id_ed25519*|*'"tool_name":"Read"'*|*'"tool_name": "Read"'*) ;;
-  *) if [ -z "$KEYNAME" ] || [[ "$INPUT" != *"$KEYNAME"* ]]; then exit 0; fi ;;   # nearly every Bash call leaves here
-esac
 printf '%s' "$INPUT" | python3 -I "$ROOT/scripts/stamp-guard.py"
 rc=$?
 case "$rc" in 0|2) exit "$rc" ;; esac
