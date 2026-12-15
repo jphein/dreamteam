@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""dreamteam — the measuring half of scripts/open-work.sh: ONE instrument for all open work (Phase 0, STRATEGY.md).
+
+    open_work.py [--only a,b,c]            JSON on stdout
+
+Sources (each is read by its own reader; a reader that cannot read says so, it never answers zero):
+  flow              `flow list --open --json`
+  asks              `ask list --status open|snoozed|handback` (text), JP's queue
+  gh_prs, gh_issues GitHub REST search, `user:jphein` and `org:techempower-org`, open, not archived
+  tooling_friction  docs/TOOLING-FRICTION.md rows whose Fix is not closed
+  plan_friction     the plan's docs/FRICTION.md rows whose Status is not shipped/declined
+  deferrals         the newest DEFERRALS-*.md, minus rows the triage file closed
+  branches          scripts/lib/unpushed_commits.py findings (ahead, no-remote) under the roots
+  handoffs          HANDOFF*.md under the roots, not modified for HANDOFF_DAYS (7)
+
+Output: {"schema":1,"ts","sources":{name:{"status":"ok"|"error","count","error"?,"note"?,"items":[item]}}}
+item: {"source","id","title","owner","age_days","last_touch","state"}   age_days / last_touch are null when the
+source cannot say (the asks list carries no timestamps).
+
+POSITIVE CONTROL: every source must prove its reader can see items before a count is believed. An open list that has
+items proves it by its schema (every item must carry the fields, else error). An EMPTY open list is believed only when
+a second read of the same source, one that must be non-empty when the reader works (all states, any age), returns
+something; otherwise the source is an error ("reader sees nothing"), never a zero. A source that cannot be read
+(command missing or failing, bad JSON, a line that does not parse, truncated search, a missing file) is an error.
+Settings come from the environment (OPEN_WORK_*), so the tests run hermetic.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+NOW = int(os.environ.get("OPEN_WORK_NOW") or time.time())
+HOME = os.path.expanduser("~")
+TIMEOUT = int(os.environ.get("OPEN_WORK_TIMEOUT", "120"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class SourceError(Exception):
+    pass
+
+
+def run(argv, timeout=TIMEOUT):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise SourceError(f"{argv[0]}: command not found")
+    except subprocess.TimeoutExpired:
+        raise SourceError(f"{argv[0]}: timed out after {timeout}s")
+    if p.returncode != 0:
+        raise SourceError(f"{' '.join(argv[:3])}: exit {p.returncode}: {p.stderr.strip()[:160]}")
+    return p.stdout
+
+
+def run_json(argv):
+    out = run(argv)
+    try:
+        return json.loads(out)
+    except ValueError as e:
+        raise SourceError(f"{argv[0]}: not JSON ({e})")
+
+
+def days(epoch):
+    return None if epoch is None else round((NOW - epoch) / 86400, 1)
+
+
+def iso(epoch):
+    return None if epoch is None else dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s):
+    return int(dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp())
+
+
+def item(source, id_, title, owner, born, touch, state):
+    return {"source": source, "id": str(id_), "title": " ".join(str(title).split())[:160], "owner": owner or "",
+            "age_days": days(born), "last_touch": iso(touch), "state": state}
+
+
+def need(row, keys, what):
+    for k in keys:
+        if k not in row:
+            raise SourceError(f"{what}: row lacks '{k}' (the reader's schema changed?)")
+
+
+def control_empty(proof_items, what):
+    """An empty open list is believed only if the all-states read found something."""
+    if not proof_items:
+        raise SourceError(f"{what}: the open list is empty and the control read sees nothing either: the reader cannot see, so no zero")
+
+
+# ---------------------------------------------------------------- flow
+def read_flow():
+    rows = run_json(["flow", "list", "--open", "--json"])
+    if not isinstance(rows, list):
+        raise SourceError("flow: not a list")
+    out = []
+    for r in rows:
+        need(r, ["id", "lane", "what", "state", "ordered_at"], "flow")
+        touch = max(x for x in (r.get("last_checkpoint_at"), r.get("state_at"), r.get("ordered_at")) if x is not None)
+        out.append(item("flow", r["id"], r["what"], r["lane"], r["ordered_at"], touch, r["state"]))
+    if not out:
+        control_empty(run_json(["flow", "list", "--json", "--since", "2000-01-01"]), "flow")
+    return out
+
+
+# ---------------------------------------------------------------- asks
+ASK = re.compile(r"^([0-9a-f]{8,16})\s+\[(\w+)\]\s+(.*?)\s{2,}due (\S+)\s+\S+\s+\S+\s+(\S+?)→(\S+)")
+
+
+def ask_lines(status):
+    out = run(["ask", "list", "--status", status])
+    rows = []
+    for ln in out.splitlines():
+        if not ln.strip():
+            continue
+        m = ASK.match(ln)
+        if not m:
+            raise SourceError(f"ask: unparsed line: {ln[:80]!r}")
+        rows.append(m)
+    return rows
+
+
+def read_asks():
+    seen, out = set(), []
+    for status in ("open", "snoozed", "handback"):
+        for m in ask_lines(status):
+            if m.group(1) in seen:
+                continue
+            seen.add(m.group(1))
+            out.append(item("asks", m.group(1), m.group(3), m.group(5), None, None, m.group(2)))
+    if not out:
+        control_empty(ask_lines("all"), "asks")
+    return out
+
+
+# ---------------------------------------------------------------- github
+def owner_map():
+    path = os.environ.get("DREAMTEAM_REPO_OWNERS", os.path.join(HOME, ".config/dreamteam/repo-owners.tsv"))
+    m = {}
+    if os.path.isfile(path):
+        for ln in open(path, errors="replace"):
+            p = ln.rstrip("\n").split("\t")
+            if len(p) >= 2 and not p[0].startswith("#"):
+                m[p[0]] = p[1]
+    return m
+
+
+def gh_search(q):
+    items, page, total = [], 1, None
+    while True:
+        d = run_json(["gh", "api", "-X", "GET", "search/issues", "-f", f"q={q}", "-f", "per_page=100", "-f", f"page={page}"])
+        if not isinstance(d, dict) or "items" not in d or "total_count" not in d:
+            raise SourceError("gh: not the search shape")
+        if d.get("incomplete_results"):
+            raise SourceError(f"gh: incomplete results for {q!r}")
+        total = d["total_count"]
+        if total > 1000:
+            raise SourceError(f"gh: {total} results for {q!r}: past the search cap of 1000, split the query")
+        items += d["items"]
+        if len(items) >= total or not d["items"]:
+            break
+        page += 1
+    if len(items) != total:
+        raise SourceError(f"gh: read {len(items)} of {total} for {q!r}")
+    return items
+
+
+def read_gh(kind):
+    quals = os.environ.get("OPEN_WORK_GH_QUALIFIERS", "user:jphein org:techempower-org").split()
+    omap, out, ids = owner_map(), [], set()
+    for qual in quals:
+        for it in gh_search(f"{qual} is:{kind} is:open archived:false"):
+            need(it, ["number", "title", "repository_url", "created_at", "updated_at"], "gh")
+            m = re.search(r"/repos/([^/]+/[^/]+)$", it["repository_url"])
+            if not m:
+                raise SourceError("gh: item without a repository url")
+            repo = m.group(1)
+            key = f"{repo}#{it['number']}"
+            if key in ids:
+                continue
+            ids.add(key)
+            owner = omap.get(repo) or omap.get(repo.split("/")[1]) or os.environ.get("DREAMTEAM_LEAD_MAIL", "sen")
+            out.append(item(f"gh_{kind}s", key, it["title"], owner, parse_iso(it["created_at"]),
+                            parse_iso(it["updated_at"]), "open"))
+    if not out:
+        control_empty(gh_search(f"{quals[0]} is:{kind}")[:1], f"gh {kind}")
+    return out
+
+
+# ---------------------------------------------------------------- friction ledgers
+def table_rows(path, ncols_min):
+    if not os.path.isfile(path):
+        raise SourceError(f"{path}: not a readable file")
+    rows = []
+    for ln in open(path, errors="replace"):
+        ln = ln.rstrip("\n")
+        if not ln.startswith("|") or re.match(r"^\|[\s:|-]+\|$", ln):
+            continue
+        cells = [c.strip() for c in ln.strip().strip("|").split(" | ")]
+        if len(cells) >= ncols_min and not re.match(r"^(Date|Datum)\b", cells[0], re.I):
+            rows.append(cells)
+    return rows
+
+
+CLOSED_TF = re.compile(r"^\W*(fix(ed)?|shipped|merged|done|closed|resolved|declined|moot|wont\s*fix|won't fix)\b", re.I)
+
+
+def date_epoch(cell):
+    """YYYY-MM-DD, or MM-DD (the plan ledger's form: this year, last year if that would be in the future)."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", cell)
+    full = bool(m)
+    if m:
+        y, mo, d = map(int, m.groups())
+    else:
+        m = re.match(r"(\d{1,2})-(\d{1,2})\b", cell)
+        if not m:
+            return None
+        mo, d = map(int, m.groups())
+        y = dt.datetime.fromtimestamp(NOW, dt.timezone.utc).year
+    try:
+        e = int(dt.datetime(y, mo, d, tzinfo=dt.timezone.utc).timestamp())
+        if not full and e > NOW + 86400:
+            e = int(dt.datetime(y - 1, mo, d, tzinfo=dt.timezone.utc).timestamp())
+    except ValueError:
+        return None
+    return e
+
+
+def read_tooling_friction():
+    path = os.environ.get("OPEN_WORK_TOOLING_FRICTION", os.path.join(HOME, "Projects/dreamteam/docs/TOOLING-FRICTION.md"))
+    rows = table_rows(path, 4)
+    if not rows:
+        raise SourceError(f"{path}: no table rows found")
+    out, closed = [], 0
+    for c in rows:
+        fix = c[-1]
+        if CLOSED_TF.match(fix):
+            closed += 1
+            continue
+        born = date_epoch(c[0])
+        rid = "tf-" + hashlib.sha1("|".join(c[:3]).encode()).hexdigest()[:8]
+        out.append(item("tooling_friction", rid, f"{c[1][:50]}: {' '.join(c[2:-1])}", "nebula-management", born, born,
+                        "open" if re.match(r"^\W*open\b", fix, re.I) or not fix else "unclosed"))
+    if not out:
+        control_empty([1] if closed else [], "tooling_friction")
+    elif closed == 0:
+        raise SourceError("tooling_friction: no row reads as closed: the closed-rule or the file shape is wrong")
+    return out
+
+
+def read_plan_friction():
+    path = os.environ.get("OPEN_WORK_PLAN_FRICTION", os.path.join(HOME, "srv/plan.realm.watch/docs/FRICTION.md"))
+    rows = table_rows(path, 5)
+    if not rows:
+        raise SourceError(f"{path}: no table rows found")
+    out, closed = [], 0
+    for c in rows:
+        status = c[-1]
+        if re.match(r"^\W*(shipped|declined)\b", status, re.I):
+            closed += 1
+            continue
+        born = date_epoch(c[0])
+        rid = "pf-" + hashlib.sha1("|".join(c[:2]).encode()).hexdigest()[:8]
+        out.append(item("plan_friction", rid, c[1], "plan-62", born, born, status.split()[0].lower() if status else "open"))
+    if not out:
+        control_empty([1] if closed else [], "plan_friction")
+    elif closed == 0:
+        raise SourceError("plan_friction: no row reads as shipped/declined: the status rule or the file shape is wrong")
+    return out
+
+
+# ---------------------------------------------------------------- deferrals
+def read_deferrals():
+    d = os.environ.get("OPEN_WORK_DEFERRALS_DIR", os.path.join(HOME, "Projects/dreamteam/scratch/rollcall-2026-10-05"))
+    if not os.path.isdir(d):
+        raise SourceError(f"{d}: not a readable directory")
+    files = sorted(f for f in os.listdir(d) if re.fullmatch(r"DEFERRALS-\d{4}-\d{2}-\d{2}\.md", f))
+    if not files:
+        raise SourceError(f"{d}: no DEFERRALS-<date>.md")
+    newest = files[-1]
+    triage = os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
+    closed_ids = set()
+    if os.path.isfile(triage):
+        for ln in open(triage, errors="replace"):
+            if re.search(r"\|\s*(CLOSE-DONE|CLOSE-MOOT|DUP|WONTDO)\s*\|", ln):
+                closed_ids.update(re.findall(r"`([0-9a-f]{8})`", ln))
+    rows = [c for c in table_rows(os.path.join(d, newest), 7) if re.fullmatch(r"[0-9a-f]{8}", c[1])]
+    if not rows:
+        raise SourceError(f"{newest}: no rows with a Flow id parsed")
+    out = []
+    for c in rows:
+        if c[1] in closed_ids:
+            continue
+        out.append(item("deferrals", c[1], c[5], c[0], None, None, c[2]))
+    return out
+
+
+# ---------------------------------------------------------------- branches, handoffs
+def roots(name, default):
+    rs = [os.path.expanduser(r) for r in os.environ.get(name, default).split(":") if r]
+    for r in rs:
+        if not os.path.isdir(r):
+            raise SourceError(f"{r}: not a readable directory (root of {name})")
+    return rs
+
+
+def read_branches():
+    rs = roots("OPEN_WORK_UNPUSHED_ROOTS", f"{HOME}/Projects:{HOME}/srv")
+    pre = ["ionice", "-c3", "nice", "-n", "15"] if os.environ.get("OPEN_WORK_NO_IONICE") != "1" else []
+    argv = pre + ["python3", "-I", os.path.join(HERE, "unpushed_commits.py"), str(NOW), "0"] + rs
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        raise SourceError(f"unpushed_commits: {e}")
+    if p.returncode != 0 or not re.search(r"^RESULT repos=(\d+) ", p.stdout, re.M):
+        raise SourceError(f"unpushed_commits: exit {p.returncode}, no RESULT line")
+    if int(re.search(r"^RESULT repos=(\d+) ", p.stdout, re.M).group(1)) == 0:
+        raise SourceError("unpushed_commits: looked at 0 repositories: it cannot see (no zero)")
+    out = []
+    for ln in p.stdout.splitlines():
+        f = ln.split("\t")
+        if f[0] in ("ahead", "no-remote", "error") and len(f) >= 4:
+            born = int(f[3]) or None
+            out.append(item("branches", f[1], f"{f[0]}: {f[2]} commit(s)" if f[0] != "error" else "git could not answer",
+                            "", born, born, f[0]))
+    return out
+
+
+def read_handoffs():
+    rs = roots("OPEN_WORK_HANDOFF_ROOTS", f"{HOME}/Projects:{HOME}/srv:{HOME}/.claude/projects")
+    nd = int(os.environ.get("OPEN_WORK_HANDOFF_DAYS", "7"))
+    pre = ["ionice", "-c3", "nice", "-n", "15"] if os.environ.get("OPEN_WORK_NO_IONICE") != "1" else []
+    found = []
+    for r in rs:
+        out = run(pre + ["find", r, "-maxdepth", "6", "-name", "HANDOFF*.md", "-type", "f", "-not", "-path", "*/node_modules/*",
+                         "-not", "-path", "*/.git/*", "-printf", "%T@\t%p\n"], timeout=TIMEOUT * 3)
+        for ln in out.splitlines():
+            t, _, p = ln.partition("\t")
+            found.append((int(float(t)), p))
+    if not found:
+        raise SourceError("handoffs: no HANDOFF*.md of any age under the roots: the reader cannot see (no zero)")
+    return [item("handoffs", p, os.path.basename(p), os.path.basename(os.path.dirname(os.path.dirname(p))) or "", t, t, "stale")
+            for t, p in sorted(found) if NOW - t > nd * 86400]
+
+
+READERS = {"flow": read_flow, "asks": read_asks, "gh_prs": lambda: read_gh("pr"), "gh_issues": lambda: read_gh("issue"),
+           "tooling_friction": read_tooling_friction, "plan_friction": read_plan_friction, "deferrals": read_deferrals,
+           "branches": read_branches, "handoffs": read_handoffs}
+
+
+STALE_DAYS = 14
+
+
+def summarize(doc):
+    """(status, fact, snapshot): fail when any source errored, warn while any item is unowned or untouched for
+    STALE_DAYS, ok otherwise. Sources that cannot say when they were touched (asks, deferrals) are not counted stale."""
+    srcs, errs, counts, stale, unowned = doc["sources"], [], {}, 0, 0
+    for name, s in srcs.items():
+        if s["status"] != "ok":
+            errs.append(name)
+            continue
+        counts[name] = s["count"]
+        for it in s["items"]:
+            stale += 1 if it["age_days"] is not None and it["last_touch"] and (NOW - parse_iso(it["last_touch"])) > STALE_DAYS * 86400 else 0
+            unowned += 1 if not it["owner"] else 0
+    parts = ", ".join(f"{n} {c}" for n, c in counts.items())
+    total = sum(counts.values())
+    snap = {"date": dt.datetime.fromtimestamp(NOW).strftime("%Y-%m-%d"), "ts": doc["ts"], "counts": counts, "total": total,
+            "stale_14d": stale, "unowned": unowned, "errors": errs}
+    if errs:
+        return "fail", f"{len(errs)} source(s) unreadable ({', '.join(errs)}): their counts are unknown, not zero; read: {parts or 'none'}", snap
+    status = "ok" if stale == 0 and unowned == 0 else "warn"
+    return status, f"{total} open: {parts}; {stale} untouched {STALE_DAYS} d or more, {unowned} without an owner", snap
+
+
+def main(argv):
+    if argv[1:2] == ["--summarize"] and len(argv) == 3:
+        status, fact, snap = summarize(json.load(open(argv[2])))
+        print(status)
+        print(fact)
+        print(json.dumps(snap, sort_keys=True))
+        return 0
+    only = None
+    if argv[1:2] == ["--only"] and len(argv) == 3:
+        only = argv[2].split(",")
+        if any(o not in READERS for o in only):
+            print("open_work: unknown source in --only", file=sys.stderr)
+            return 22
+    elif len(argv) > 1:
+        print("usage: open_work.py [--only a,b]", file=sys.stderr)
+        return 22
+    res = {}
+    for name, fn in READERS.items():
+        if only and name not in only:
+            continue
+        try:
+            items = fn()
+            res[name] = {"status": "ok", "count": len(items), "items": items}
+        except SourceError as e:
+            res[name] = {"status": "error", "count": None, "error": str(e), "items": []}
+        except Exception as e:  # a reader bug is an error, never a zero
+            res[name] = {"status": "error", "count": None, "error": f"{type(e).__name__}: {e}", "items": []}
+    print(json.dumps({"schema": 1, "ts": iso(NOW), "sources": res}, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
