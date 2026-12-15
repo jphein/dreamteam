@@ -50,5 +50,8 @@ mutant "holder stays queued"       'rm -f -- "$QDIR/$ME"   # holding'           
 mutant "ticket without start time" '.$$.$(pstart $$ || echo 0)"'                  '.$$.0"'
 mutant "symlink queue followed"    'if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then' 'if false; then'
 mutant "no ticket written"         ': > "$QDIR/$ME" ||'                           'true ||'
+mutant "probe ignores the queue"   '[ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }' ':'
+mutant "probe ignores the lock"    'flock -n 9 || { echo "heavy-run: busy: $(holder)"; exit 75; }' ':'
+mutant "PROBE from the environment" 'WAIT=2700; PROBE=0   #'                       'WAIT=2700   #'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

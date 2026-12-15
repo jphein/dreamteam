@@ -208,5 +208,32 @@ touch "$T/q3lock" "$T/q3lock.queue"
 HEAVY_RUN_LOCK="$T/q3lock" bash "$S" -- touch "$T/ran13r" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran13r" ] && ok "file as queue refused (22)" || bad "file queue: rc $rc"
 
+# 14. --probe (ubox0's --host auto, Flow 2c575e47): 0 only when no live run is queued AND the lock is free; takes no
+# ticket and runs nothing; PROBE in the environment never turns a run into a probe
+rm -f "$H"; rm -f "$Q"/* 2>/dev/null
+out=$(bash "$S" --probe 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$out" = "heavy-run: free" ] && ok "probe: free host, 0" || bad "probe free: rc $rc $out"
+bash "$S" --who probe-holder -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+out=$(bash "$S" --probe 2>&1); rc=$?
+[ $rc -eq 75 ] && [[ "$out" == "heavy-run: busy: who=probe-holder "* ]] && ok "probe: held lock, 75 and who" || bad "probe held: rc $rc $out"
+wait $BG; BG=""
+sleep 3 & SP=$!; BG=$SP
+waitfor "[ -r /proc/$SP/stat ]"
+: > "$Q/00000000000000000001.$SP.$(pst $SP)"
+out=$(bash "$S" --probe 2>&1); rc=$?
+[ $rc -eq 75 ] && [ "$out" = "heavy-run: busy: no holder; 1 queued ahead" ] && ok "probe: free lock but a live run queued, 75" || bad "probe queued: rc $rc $out"
+[ "$(qcount)" -eq 1 ] && ok "probe takes no ticket" || bad "probe left $(qcount) tickets"
+kill $SP 2>/dev/null; wait $SP 2>/dev/null; BG=""
+out=$(bash "$S" --probe 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$(qcount)" -eq 0 ] && ok "probe: a dead queued run does not count, and is removed" || bad "probe dead: rc $rc $out, $(qcount) left"
+out=$(bash "$S" --probe 2>&1); rc=$?
+bash "$S" --wait 0 -- true 2>/dev/null; rc2=$?
+[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && ok "a probe leaves the lock free" || bad "after probe: probe $rc, run $rc2"
+bash "$S" --probe -- touch "$T/ran14" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran14" ] && ok "probe with a command: 22, nothing run" || bad "probe + cmd: rc $rc"
+PROBE=1 bash "$S" -- touch "$T/ran14b" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran14b" ] && ok "PROBE in the environment is ignored" || bad "env PROBE: rc $rc"
+
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

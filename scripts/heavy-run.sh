@@ -4,6 +4,8 @@
 # (realmwatch #653 run 1, 905 s under double load; it passed 5/5 alone); a per-lane lock queued only that lane's own runs.
 #
 #   heavy-run.sh [--wait SECS] [--who NAME] -- CMD [ARG...]
+#   heavy-run.sh --probe      is this host free for a heavy job? 0 free (no live run queued, the lock free) · 75 busy
+#                             (the line says who); takes no ticket, runs nothing. For a host picker (--host auto).
 #
 # One flock on one path per host (HEAVY_RUN_LOCK, default ~/.cache/heavy-job.lock). Free: CMD runs at once. Held:
 # it says who holds it (lane, host, pid, start time, working dir, command), waits up to SECS (default 2700 = 45 min;
@@ -23,20 +25,21 @@
 # checks while others are ahead, default 2).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--wait SECS] [--who NAME] -- CMD [ARG...]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 
-WAIT=2700
+WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
+    --probe) PROBE=1; shift ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
 [[ "$WAIT" =~ ^[0-9]{1,6}$ ]] || { echo "heavy-run: --wait must be whole seconds (0-999999)" >&2; exit 22; }
 WAIT=$((10#$WAIT))
 POLL=${HEAVY_RUN_POLL:-60}
@@ -90,6 +93,12 @@ if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then
   echo "heavy-run: $QDIR is not a directory; refusing to queue through it" >&2; exit 22
 fi
 mkdir -p -m 700 -- "$QDIR" || { echo "heavy-run: cannot create $QDIR" >&2; exit 22; }
+if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND the flock free; takes no ticket, runs nothing
+  ME=99999999999999999999; n=$(ahead)
+  [ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }
+  flock -n 9 || { echo "heavy-run: busy: $(holder)"; exit 75; }
+  flock -u 9; echo "heavy-run: free"; exit 0
+fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
