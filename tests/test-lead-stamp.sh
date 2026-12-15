@@ -138,13 +138,16 @@ reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · 
 printf 'Lead ruling (Sen, Tue 2026-12-15 12:3x) after xreview round 3, comment 7300000005 (DO-NOT-MERGE at f638847c).\nMerge once the two fixes land.\n' > "$T/ruling.md"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling is posted with its signature line (rc $rc)" '[ "$rc" = 0 ] && head -n 1 "$T/gh/posted.md" | grep -q "^Lead ruling (Sen"'
 RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md")
-ok "the ruling token verifies over the gate's ruling message (the contract)" 'verify lead-ruling "lead-ruling v1 o/r#7 7300000005 $VSHA" "$RTOK"'
+ok "the ruling token verifies over the gate's ruling message (the contract)" 'verify lead-ruling "lead-ruling v1 o/r#7 7300000005 DO-NOT-MERGE $MODEL 3 $VSHA" "$RTOK"'
+ok "and not over the old message without the verdict's fields" '! verify lead-ruling "lead-ruling v1 o/r#7 7300000005 $VSHA" "$RTOK"'
 reset; printf 'A ruling, comment 7300000005\n' > "$T/bad.md"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/bad.md"); ok "a ruling text not starting 'Lead ruling (Sen' is refused (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 reset; printf 'Lead ruling (Sen) without the citation\n' > "$T/bad.md"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/bad.md"); ok "a ruling that does not cite the verdict is refused (rc $rc)" '[ "$rc" = 3 ]'
 reset; comments 7300000005 OWNER "no verdict line here"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling on a comment with no canonical verdict is refused (rc $rc)" '[ "$rc" = 3 ]'
+reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"$'\n'"xreview: MERGE · $MODEL · round 3 · $VSHA"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling on a comment with two canonical lines is refused (rc $rc)" '[ "$rc" = 3 ] && grep -q "2 canonical" "$T/err"'
 
 # ---- --am-i-lead
 FAKE_PANE=lanes:0.0

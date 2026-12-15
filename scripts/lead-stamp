@@ -86,8 +86,9 @@ def stamp_message(repo: str, n: int, model: str, rounds: int, sha: str) -> str:
     return f"lead-stamp v1 {repo}#{n} MERGE {model} {rounds} {sha.lower()}"
 
 
-def ruling_message(repo: str, n: int, verdict_id: int, sha: str) -> str:
-    return f"lead-ruling v1 {repo}#{n} {verdict_id} {sha.lower()}"
+def ruling_message(repo: str, n: int, verdict_id: int, outcome: str, model: str, rounds: int, sha: str) -> str:
+    # binds the cited verdict's own fields: a verdict edited after the ruling stops matching (realmwatch#662 r1 #3)
+    return f"lead-ruling v1 {repo}#{n} {verdict_id} {outcome} {model} {rounds} {sha.lower()}"
 
 
 def _state() -> str:
@@ -303,11 +304,13 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
     v = next((c for c in comments(owner, repo, n) if str(c.get("id")) == verdict_id), None)
     if not v or str(v.get("author_association") or "").upper() not in TRUSTED:
         raise Refused(f"comment {verdict_id} is not a trusted comment on {target}")
-    sha = next((m.group(4).lower() for x in (v.get("body") or "").splitlines() if (m := CANONICAL.match(_plain(x)))),
-               None)
-    if not sha:
-        raise Refused(f"comment {verdict_id} carries no canonical 'xreview: <OUTCOME> · <model> · rounds N · <sha>' line")
-    msg = ruling_message(f"{owner}/{repo}", n, int(verdict_id), sha)
+    found = [m for x in (v.get("body") or "").splitlines() if (m := CANONICAL.match(_plain(x)))]
+    if len(found) != 1:
+        # exactly one: the gate rebuilds the message from that line, so two would leave which one was ruled on open
+        raise Refused(f"comment {verdict_id} carries {len(found)} canonical 'xreview: <OUTCOME> · <model> · rounds N · "
+                      "<sha>' lines, not one")
+    outcome, model, rounds, sha = found[0].group(1), found[0].group(2), int(found[0].group(3)), found[0].group(4)
+    msg = ruling_message(f"{owner}/{repo}", n, int(verdict_id), outcome, model, rounds, sha)
     tok = sign(msg, "lead-ruling", key)
     got = post(owner, repo, n, f"{text}\nlead-ruling: v1 {tok}", dry)
     if got is None:
