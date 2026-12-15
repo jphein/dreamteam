@@ -140,6 +140,9 @@ def local_repo_text(repo, rel, source):
     file differs from HEAD the count is a lower bound (uncommitted rows are not counted) and the note says so."""
     if not os.path.exists(os.path.join(repo, ".git")):
         raise SourceError(f"{source}: {repo} is not a git checkout")
+    remotes = git_bytes(repo, "remote").decode().split()
+    if remotes:   # HEAD is the truth only where nothing else can have newer commits
+        raise SourceError(f"{source}: {repo} has a remote ({', '.join(remotes)}), so it is not local-only: HEAD can lag it; this reader does not apply")
     want = git_bytes(repo, "rev-parse", "--verify", f"HEAD:{rel}").decode().strip()
     data = git_bytes(repo, "show", f"HEAD:{rel}")
     if blob_id(data) != want:

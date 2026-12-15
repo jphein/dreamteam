@@ -93,6 +93,9 @@ for i in 1 2 3; do printf '| 12-15 | row%s | /now | x | open |\n' "$i" >> "$TMP/
 cp "$TMP/v1.md" "$TMP/plan/docs/FRICTION.md"; printf '\n' >> "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+9000))" "$TMP/plan/docs/FRICTION.md"   # restored old version + a blank line + a fresh mtime
 rd plan_friction
 check "plan: a restored old version with a trivial edit and a fresh mtime cannot pass as current: HEAD's 4 open rows are counted, the note says the file differs" '[ "$(f plan_friction "s[\"count\"]")" = 4 ] && f plan_friction "s.get(\"note\",\"\")" | grep -q "differs from HEAD"'
+mkplan; git -C "$TMP/plan" remote add origin "$TMP/origin.git"
+rd plan_friction
+check "plan: a repo that has a remote is not local-only: error, not a possibly lagging HEAD read as ok" '[ "$(f plan_friction "s[\"status\"]")" = error ] && f plan_friction "s.get(\"error\",\"\")" | grep -q "has a remote"'
 mkplan; rm -rf "$TMP/plan/.git"
 rd plan_friction
 check "plan: not a git checkout is an error" '[ "$(f plan_friction "s[\"status\"]")" = error ]'
