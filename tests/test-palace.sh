@@ -123,6 +123,24 @@ for _ in $(seq 60); do [ "$(grep -c '^E' "$TMP/curl.times" 2>/dev/null || true)"
 OV=$(awk '$1=="S"{ if (open) bad=1; open=1 } $1=="E"{ open=0 } END{ print bad+0 }' "$TMP/curl.times")
 [ "$(grep -c '^S' "$TMP/curl.times")" -eq 2 ] && [ "$OV" = 0 ] && ok "two SessionEnds back to back: their detached card writers do not overlap" || bad "detached writers overlapped or one did not send (starts $(grep -c '^S' "$TMP/curl.times"), overlap=$OV)"
 
+# the writer does not enter the transaction without the lock (xreview #420 r3): a lock held past its wait means NO send
+reset; rm -f "$TMP/curl.times"
+printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
+( exec 9>>"$TMP/state/cleanup-card.lock"; flock -x 9; sleep 6 ) & HOLD=$!
+sleep 0.4
+CLEANUP_CARD_LOCK_WAIT=1 runscript cleanup-marker.sh >/dev/null 2>&1; sleep 3
+[ "$(nposts)" -eq 0 ] && ok "a writer that cannot get the lock within its wait sends NOTHING (it never enters the transaction unlocked)" || bad "writer without the lock sent $(nposts) post(s)"
+wait "$HOLD" 2>/dev/null
+# and one that gets the lock after the holder lets go DOES send
+reset
+printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
+( exec 9>>"$TMP/state/cleanup-card.lock"; flock -x 9; sleep 2 ) & HOLD=$!
+sleep 0.4
+CLEANUP_CARD_LOCK_WAIT=20 runscript cleanup-marker.sh >/dev/null 2>&1
+for _ in $(seq 60); do [ "$(nposts)" -ge 1 ] && break; sleep 0.2; done
+[ "$(nposts)" -eq 1 ] && ok "a writer that waits for the lock sends once the holder lets go" || bad "waiting writer sent $(nposts) post(s)"
+wait "$HOLD" 2>/dev/null
+
 # ── 7. Missing env → total no-op ────────────────────────────────────────────
 reset
 env -u DREAMTEAM_TEST PATH="$TMP/bin:$PATH" DREAMTEAM_STATE="$TMP/state" \
