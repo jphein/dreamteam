@@ -4,34 +4,42 @@
 # (realmwatch #653 run 1, 905 s under double load; it passed 5/5 alone); a per-lane lock queued only that lane's own runs.
 #
 #   heavy-run.sh [--wait SECS] [--who NAME] -- CMD [ARG...]
+#   heavy-run.sh --probe      is this host free for a heavy job? 0 free (no live run queued, the lock free) · 75 busy
+#                             (the line says who); takes no ticket, runs nothing. For a host picker (--host auto).
 #
 # One flock on one path per host (HEAVY_RUN_LOCK, default ~/.cache/heavy-job.lock). Free: CMD runs at once. Held:
 # it says who holds it (lane, host, pid, start time, working dir, command), waits up to SECS (default 2700 = 45 min;
 # 0 = do not wait), and says again whenever the holder changes. Not acquired in time: exit 75, CMD never ran.
-# Otherwise the exit status is CMD's own.
+# Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
+# (LOCK.queue/, below): a run never takes the lock while an earlier live run is still waiting for it. A heavy-run
+# older than the queue still shares the lock (one job at a time holds) but does not wait its turn.
 #
 # Only this wrapper holds the lock; CMD runs with fd 9 closed. A job that leaves a process behind (a test suite's
 # stray `sleep infinity`, measured on serialhub 2026-12-15: it held the host for 45+ min after its suite ended) can
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 75 not acquired in time · 22 usage (also a lock path that is a symlink or not a regular file).
+# Exit: CMD's status · 75 not acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
+# or a queue path that is a symlink or not a directory).
+# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
+# checks while others are ahead, default 2).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--wait SECS] [--who NAME] -- CMD [ARG...]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 
-WAIT=2700
+WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
+    --probe) PROBE=1; shift ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
 [[ "$WAIT" =~ ^[0-9]{1,6}$ ]] || { echo "heavy-run: --wait must be whole seconds (0-999999)" >&2; exit 22; }
 WAIT=$((10#$WAIT))
 POLL=${HEAVY_RUN_POLL:-60}
@@ -54,25 +62,75 @@ holder() {   # one line about the current holder, for people; a missing or junk 
   clean "$h" 600
 }
 
-have=0   # set ONLY by a flock that succeeded: any other way out of the block below (an error included) never runs CMD
-if flock -n 9; then
-  have=1
-else
-  last=$(holder)
-  if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; exit 75; fi
-  echo "heavy-run: waiting up to ${WAIT}s (one heavy job per host): $last" >&2
-  deadline=$((SECONDS + WAIT))
-  while [ $SECONDS -lt $deadline ]; do
-    step=$((deadline - SECONDS)); [ $step -gt "$POLL" ] && step=$POLL
-    if flock -w "$step" 9; then have=1; break; fi
-    now=$(holder); [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
+# The queue: one ticket file per waiting run, named <20-digit ns arrival>.<pid>.<pid's start time in clock ticks>.
+# Only the run whose ticket is the oldest LIVE one may try the flock, so the lock goes to waiters in arrival order and
+# a newcomer can never jump the line (realmwatch-dt, serialhub 2026-12-15: queued 04:42, waited 2700 s while three
+# later arrivals each took the lock; exit 75). A ticket is live only while its pid runs AND that pid's start time still
+# matches (a reused pid is a different process); a dead or stale ticket is removed by whoever meets it, never waited on.
+pstart() {   # field 22 of /proc/PID/stat (start time in clock ticks); the comm field may hold spaces or ')'
+  local s f; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  s=${s##*) }; read -r -a f <<<"$s"; [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1; printf '%s' "${f[19]}"
+}
+alive() { local s; s=$(pstart "$1") || return 1; [ "$2" = 0 ] || [ "$s" = "$2" ]; }
+ahead() {    # how many live tickets are before ours; dead or stale ones are removed on the way
+  local f b c=0
+  for f in "$QDIR"/*; do
+    b=${f##*/}
+    [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
+    [[ "$b" < "$ME" ]] || continue
+    if alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then c=$((c + 1)); else rm -f -- "$f"; fi
   done
+  printf '%s' "$c"
+}
+says() {     # the holder, plus the queue ahead of us when there is one
+  local n=$1
+  [ "$n" -gt 0 ] || { holder; return; }
+  if [ -s "$HOLDER" ]; then printf '%s; %s queued ahead' "$(holder)" "$n"; else printf 'no holder; %s queued ahead' "$n"; fi
+}
+
+QDIR="$LOCK.queue"
+if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then
+  echo "heavy-run: $QDIR is not a directory; refusing to queue through it" >&2; exit 22
 fi
-[ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(holder); CMD not run" >&2; exit 75; }
+mkdir -p -m 700 -- "$QDIR" || { echo "heavy-run: cannot create $QDIR" >&2; exit 22; }
+if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND the flock free; takes no ticket, runs nothing
+  ME=99999999999999999999; n=$(ahead)
+  [ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }
+  flock -n 9 || { echo "heavy-run: busy: $(holder)"; exit 75; }
+  flock -u 9; echo "heavy-run: free"; exit 0
+fi
+ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
+ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
+trap 'rm -f -- "$QDIR/$ME"' EXIT
+: > "$QDIR/$ME" || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }
+QPOLL=${HEAVY_RUN_QPOLL:-2}
+[[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
+
+have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
+deadline=$((SECONDS + WAIT)); said=0
+while :; do
+  n=$(ahead)
+  if [ "$n" = 0 ]; then   # first in line: only now may we try the lock
+    step=$((deadline - SECONDS)); [ $step -gt "$POLL" ] && step=$POLL
+    if [ "$said" = 0 ] || [ $step -le 0 ]; then flock -n 9 && { have=1; break; }
+    else flock -w "$step" 9 && { have=1; break; }; fi
+  fi
+  if [ "$said" = 0 ]; then
+    last=$(says "$n")
+    if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; exit 75; fi
+    echo "heavy-run: waiting up to ${WAIT}s (one heavy job per host): $last" >&2; said=1
+  else
+    now=$(says "$n"); [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
+  fi
+  [ $SECONDS -lt $deadline ] || break
+  if [ "$n" != 0 ]; then s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"; fi
+done
+rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
+[ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; exit 75; }
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) $tok cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
-trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$"' EXIT
+trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
 "$@" 9>&-   # never the lock: a process the job leaves behind must not hold the host

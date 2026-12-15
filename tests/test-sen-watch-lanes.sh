@@ -76,10 +76,16 @@ n=$(printf '%s' "$out" | wc -c)
 [ "$n" -lt 700 ] && case "$out" in *"[lanes] output cut at 500 bytes (it wrote 65536)"$'\n'"[lanes] lane_requests.py exited 153") true;; *) false;; esac && pass "a flood stops at the file limit (exit 153), is cut at the cap, and says so" || fail "$n bytes: ${out: -120}"
 # a child left behind writes after the run has returned: the file limit still stops it (its head dies of SIGXFSZ, 153);
 # control: the same child with no limit in force finishes its write (0), so the probe can see both outcomes
-stub "(setsid bash -c 'sleep 1; head -c 200000 /dev/zero; echo \$? > $TMP/side' 2>/dev/null &) ; exit 0"   # its own notice off the capped file
-rm -f "$TMP/side"; out=$(LANES_FILE_KB=16 LANES_TIMEOUT=3 lane_requests_once); sleep 3
+# ROW b20d9cd: the runner must not return until the child has MADE ITS OWN SESSION (it writes $TMP/started as its first
+# act, after setsid has run): lane_requests_once kills the run's whole process group the moment the run returns, and a
+# child still in that group (its setsid not yet run, the runner having exited at once) died of that KILL before it ever
+# wrote, so the side file stayed empty (measured: 3 of 3 empty by hand on serialhub, gpu0 and gpu1 alike; with the wait,
+# 5 of 5 gave 153). A child that has left the group is the case this probe is about; the bounded wait (10 s) only ends
+# the runner, never the assertion.
+stub "(setsid bash -c 'echo started > $TMP/started; sleep 1; head -c 200000 /dev/zero; echo \$? > $TMP/side' 2>/dev/null &) ; n=0; while [ ! -e $TMP/started ] && [ \$n -lt 200 ]; do sleep 0.05; n=\$((n+1)); done; exit 0"   # its own notice off the capped file
+rm -f "$TMP/side" "$TMP/started"; out=$(LANES_FILE_KB=16 LANES_TIMEOUT=3 lane_requests_once); sleep 3
 [ "$(cat "$TMP/side" 2>/dev/null)" = 153 ] && pass "a child left behind is stopped at the file limit" || fail "stray child exit: $(cat "$TMP/side" 2>/dev/null)"
-rm -f "$TMP/side"; ( bash "$TMP/runner" > "$TMP/ctl.out" 2>&1 ); sleep 3
+rm -f "$TMP/side" "$TMP/started"; ( bash "$TMP/runner" > "$TMP/ctl.out" 2>&1 ); sleep 3
 [ "$(cat "$TMP/side" 2>/dev/null)" = 0 ] && pass "control: without the limit the same child writes it all" || fail "control exit: $(cat "$TMP/side" 2>/dev/null)"
 
 # lanes_emit: consecutive calls in THIS shell, as the loop runs them; output to files, state read after each
