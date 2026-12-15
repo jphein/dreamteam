@@ -801,6 +801,77 @@ cw; [ ! -s "$DREC" ] && pass "callwatch: 1100 MiB free is above the line: nothin
 : > "$DREC"; echo 4000 > "$DS/free"
 cw; [ ! -s "$DREC" ] && pass "callwatch: ample free VRAM and no call touch nothing (negative control)" || fail "acted with no call: $(cat "$DREC")"
 
+# ── _install over ssh: content-addressed and idempotent ─────────────────────────────────────────────
+# ha 2026-12-15: `[ -f f ] || cat > f.part && mv f.part f` parses as `([ -f f ] || cat) && mv`, so once
+# remote_run.sh was on a host every later `run` there was REFUSED (mv: cannot stat …part). The dry run never
+# calls _install, and the stub ssh above never runs the command, so nothing saw it. This stub runs it.
+# The stub runs the command in $ISH (bash, or a POSIX sh), with HOME and PATH of the test's choosing, and with
+# stdin cut to $ITRUNC bytes when that is set (a transfer that ends early but cleanly: cat still exits 0).
+mkdir -p "$TMP/issh" "$TMP/nocp"
+cat > "$TMP/issh/ssh" <<'STUB'
+#!/usr/bin/env bash
+for a; do last="$a"; done
+if [ -n "${ITRUNC:-}" ]; then head -c "$ITRUNC" | HOME="$IHOME" PATH="${IPATH:-$PATH}" exec "$ISH" -c "$last"
+else HOME="$IHOME" PATH="${IPATH:-$PATH}" exec "$ISH" -c "$last"; fi
+STUB
+chmod +x "$TMP/issh/ssh"
+for t in cat mv; do printf '#!/bin/sh\necho "%s was called" >&2; exit 1\n' "$t" > "$TMP/nocp/$t"; chmod +x "$TMP/nocp/$t"; done
+inst() { IHOME="$IH" ISH="${ISH:-bash}" DREAMTEAM_GPU_SSH="$TMP/issh/ssh" python3 - "$ROOT" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+import gpu_fleet
+try:
+    print("OK", gpu_fleet._install("h", "remote_run.sh"))
+except gpu_fleet.Refused as e:
+    print("REFUSED", e)
+PY
+}
+SRC="$ROOT/scripts/gpu/remote_run.sh"; SHA8="$(sha256sum < "$SRC" | cut -c1-8)"
+for ISH in bash sh; do
+  command -v "$ISH" >/dev/null || { fail "_install: no $ISH to test with"; continue; }
+  # a HOME with a space in it (xreview #425 r2 #1): quoted throughout, and the whole path comes back
+  export ISH; IH="$TMP/i home-$ISH"; mkdir -p "$IH"; D="$IH/.local/lib/dreamteam-gpu"; F="$D/remote_run.sh.$SHA8"
+  o=$(inst); [ "$o" = "OK $F" ] && pass "_install ($ISH): the first run installs, and returns the whole path (HOME with a space)" || fail "_install ($ISH) first: $o"
+  cmp -s "$F" "$SRC" && pass "_install ($ISH): the installed copy is byte-identical" || fail "_install ($ISH): installed copy differs"
+  # reuse, proven: cat and mv fail if called (a helper that rewrote every time would pass a plain second call)
+  o=$(IPATH="$TMP/nocp:$PATH" inst); case "$o" in OK*) pass "_install ($ISH): a second run reuses the copy (no cat, no mv)" ;; *) fail "_install ($ISH) reuse: $o" ;; esac
+  # a poisoned copy (wrong bytes under the right name) is repaired, not trusted
+  printf 'truncated' > "$F"; o=$(inst)
+  case "$o" in OK*) cmp -s "$F" "$SRC" && pass "_install ($ISH): a corrupt existing copy is replaced" || fail "_install ($ISH): corrupt copy kept" ;; *) fail "_install ($ISH) repair: $o" ;; esac
+  # a transfer that ends early is refused and never published: the good copy stays, no temp is left
+  rm -f "$F"; o=$(ITRUNC=100 inst)
+  case "$o" in REFUSED*) pass "_install ($ISH): a truncated transfer is refused" ;; *) fail "_install ($ISH) truncated: $o" ;; esac
+  [ ! -e "$F" ] && pass "_install ($ISH): a truncated transfer publishes nothing" || fail "_install ($ISH): truncated body published"
+  [ -z "$(ls -A "$D" 2>/dev/null)" ] && pass "_install ($ISH): no temp file is left behind" || fail "_install ($ISH): left $(ls -A "$D")"
+  o=$(inst); case "$o" in OK*) pass "_install ($ISH): the next good transfer installs" ;; *) fail "_install ($ISH) after truncation: $o" ;; esac
+  # not a regular file at the destination (xreview #425 r2 #2): `mv t dir` would move INTO it; refused, nothing left
+  for kind in dir dirlink; do
+    rm -rf "$F"; mkdir -p "$TMP/elsewhere-$ISH"
+    [ "$kind" = dir ] && mkdir "$F" || ln -s "$TMP/elsewhere-$ISH" "$F"
+    o=$(inst)
+    case "$o" in *"not a regular file"*) pass "_install ($ISH): a $kind at the destination is refused" ;; *) fail "_install ($ISH) $kind: $o" ;; esac
+    [ -z "$(ls -A "$TMP/elsewhere-$ISH")" ] && [ -z "$(ls -A "$D" | grep -v "^remote_run.sh.$SHA8\$")" ] \
+      && pass "_install ($ISH): nothing written into or beside the $kind" || fail "_install ($ISH) $kind left files"
+    [ "$kind" = dir ] && rmdir "$F" || rm -f "$F"
+  done
+  # a session dropped mid-transfer (xreview #425 r3): the shell gets TERM while cat is still reading, the way
+  # sshd signals the session; the trap removes the temp. The stub cat records the shell's pid and its own.
+  mkdir -p "$TMP/slowcat"; PIDF="$TMP/slowcat/pids-$ISH"; rm -f "$PIDF"
+  printf '#!/bin/sh\necho "$PPID $$" > "$IPIDF"; exec sleep 30\n' > "$TMP/slowcat/cat"; chmod +x "$TMP/slowcat/cat"
+  ( IPATH="$TMP/slowcat:$PATH" IPIDF="$PIDF" inst > "$TMP/slowcat/out-$ISH" ) &
+  bg=$!; for _ in $(seq 50); do [ -s "$PIDF" ] && break; sleep 0.1; done
+  if [ -s "$PIDF" ]; then
+    read -r shpid catpid < "$PIDF"
+    [ -n "$(ls -A "$D" 2>/dev/null)" ] && pass "_install ($ISH): mid-transfer, the temp file exists (control)" || fail "_install ($ISH): no temp mid-transfer"
+    kill -TERM "$shpid"; kill "$catpid"; wait "$bg" 2>/dev/null
+    grep -q REFUSED "$TMP/slowcat/out-$ISH" && pass "_install ($ISH): an interrupted transfer is refused" || fail "_install ($ISH) interrupted: $(cat "$TMP/slowcat/out-$ISH")"
+    [ -z "$(ls -A "$D" 2>/dev/null)" ] && pass "_install ($ISH): an interrupted transfer leaves no temp file" || fail "_install ($ISH): interrupted left $(ls -A "$D")"
+  else
+    kill "$bg" 2>/dev/null; fail "_install ($ISH): the slow cat never started"
+  fi
+done
+unset ISH
+
 echo ""
 echo "test-gpu: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

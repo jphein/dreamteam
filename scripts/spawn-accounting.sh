@@ -43,8 +43,10 @@ fi
 
 # Automatic containment (incident-2 fix): attach THIS project's agent procs to
 # its capped dreamteam-<project>.scope (#19) so a runaway team is oomd's victim,
-# not the host — and not any OTHER project's fleet.
-bash "$ROOT/scripts/scope-attach.sh" 2>/dev/null || true
+# not the host — and not any OTHER project's fleet. DREAMTEAM_TEST guard, as team-events.sh has: the suite must never
+# create a REAL scope (it did: test-lifecycle left a dreamteam-<clone>.scope with `sleep infinity` after every full
+# run; 19 swept on serialhub and familiar 2026-12-15, friction cce39c2).
+[ -n "${DREAMTEAM_TEST:-}" ] || bash "$ROOT/scripts/scope-attach.sh" 2>/dev/null || true
 
 # Liveness stamp (#20): a spawn means "working" — first stamp lands here (idle/
 # stopped transitions come from team-events.sh). Same key scheme as fleet.sh.
