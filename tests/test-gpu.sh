@@ -805,13 +805,18 @@ cw; [ ! -s "$DREC" ] && pass "callwatch: ample free VRAM and no call touch nothi
 # ha 2026-12-15: `[ -f f ] || cat > f.part && mv f.part f` parses as `([ -f f ] || cat) && mv`, so once
 # remote_run.sh was on a host every later `run` there was REFUSED (mv: cannot stat …part). The dry run never
 # calls _install, and the stub ssh above never runs the command, so nothing saw it. This stub runs it.
-IH="$TMP/ihome"; mkdir -p "$IH" "$TMP/issh"
+# The stub runs the command in $ISH (bash, or a POSIX sh), with HOME and PATH of the test's choosing, and with
+# stdin cut to $ITRUNC bytes when that is set (a transfer that ends early but cleanly: cat still exits 0).
+mkdir -p "$TMP/issh" "$TMP/nocp"
 cat > "$TMP/issh/ssh" <<'STUB'
 #!/usr/bin/env bash
-for a; do last="$a"; done; HOME="$IHOME" exec bash -c "$last"
+for a; do last="$a"; done
+if [ -n "${ITRUNC:-}" ]; then head -c "$ITRUNC" | HOME="$IHOME" PATH="${IPATH:-$PATH}" exec "$ISH" -c "$last"
+else HOME="$IHOME" PATH="${IPATH:-$PATH}" exec "$ISH" -c "$last"; fi
 STUB
 chmod +x "$TMP/issh/ssh"
-inst() { IHOME="$IH" DREAMTEAM_GPU_SSH="$TMP/issh/ssh" python3 - "$ROOT" <<'PY' 2>&1
+for t in cat mv; do printf '#!/bin/sh\necho "%s was called" >&2; exit 1\n' "$t" > "$TMP/nocp/$t"; chmod +x "$TMP/nocp/$t"; done
+inst() { IHOME="$IH" ISH="${ISH:-bash}" DREAMTEAM_GPU_SSH="$TMP/issh/ssh" python3 - "$ROOT" <<'PY' 2>&1
 import sys
 sys.path.insert(0, sys.argv[1] + "/scripts/lib")
 import gpu_fleet
@@ -821,12 +826,25 @@ except gpu_fleet.Refused as e:
     print("REFUSED", e)
 PY
 }
-o1=$(inst); o2=$(inst)
-case "$o1" in OK*) pass "_install: the first run on a host installs remote_run.sh" ;; *) fail "_install first: $o1" ;; esac
-case "$o2" in OK*) pass "_install: a second run on the same host reuses the installed copy" ;; *) fail "_install second: $o2" ;; esac
-ls "$IH/.local/lib/dreamteam-gpu/" | grep -q '\.part$' && fail "_install left a .part behind" || pass "_install: no .part left behind"
-cmp -s "$IH/.local/lib/dreamteam-gpu/$(ls "$IH/.local/lib/dreamteam-gpu/" | grep '^remote_run\.sh\.' | head -1)" "$ROOT/scripts/gpu/remote_run.sh" \
-  && pass "_install: the installed copy is byte-identical" || fail "_install: installed copy differs"
+SRC="$ROOT/scripts/gpu/remote_run.sh"; SHA8="$(sha256sum < "$SRC" | cut -c1-8)"
+for ISH in bash sh; do
+  command -v "$ISH" >/dev/null || { fail "_install: no $ISH to test with"; continue; }
+  export ISH; IH="$TMP/ihome-$ISH"; mkdir -p "$IH"; D="$IH/.local/lib/dreamteam-gpu"; F="$D/remote_run.sh.$SHA8"
+  o=$(inst); case "$o" in OK*) pass "_install ($ISH): the first run on a host installs remote_run.sh" ;; *) fail "_install ($ISH) first: $o" ;; esac
+  cmp -s "$F" "$SRC" && pass "_install ($ISH): the installed copy is byte-identical" || fail "_install ($ISH): installed copy differs"
+  # reuse, proven: cat and mv fail if called (a helper that rewrote every time would pass a plain second call)
+  o=$(IPATH="$TMP/nocp:$PATH" inst); case "$o" in OK*) pass "_install ($ISH): a second run reuses the copy (no cat, no mv)" ;; *) fail "_install ($ISH) reuse: $o" ;; esac
+  # a poisoned copy (wrong bytes under the right name) is repaired, not trusted
+  printf 'truncated' > "$F"; o=$(inst)
+  case "$o" in OK*) cmp -s "$F" "$SRC" && pass "_install ($ISH): a corrupt existing copy is replaced" || fail "_install ($ISH): corrupt copy kept" ;; *) fail "_install ($ISH) repair: $o" ;; esac
+  # a transfer that ends early is refused and never published: the good copy stays, no temp is left
+  rm -f "$F"; o=$(ITRUNC=100 inst)
+  case "$o" in REFUSED*) pass "_install ($ISH): a truncated transfer is refused" ;; *) fail "_install ($ISH) truncated: $o" ;; esac
+  [ ! -e "$F" ] && pass "_install ($ISH): a truncated transfer publishes nothing" || fail "_install ($ISH): truncated body published"
+  [ -z "$(ls -A "$D" 2>/dev/null)" ] && pass "_install ($ISH): no temp file is left behind" || fail "_install ($ISH): left $(ls -A "$D")"
+  o=$(inst); case "$o" in OK*) pass "_install ($ISH): the next good transfer installs" ;; *) fail "_install ($ISH) after truncation: $o" ;; esac
+done
+unset ISH
 
 echo ""
 echo "test-gpu: $PASS passed, $FAIL failed"

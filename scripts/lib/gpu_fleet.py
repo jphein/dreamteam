@@ -948,11 +948,17 @@ def _install(host: str, name: str) -> str:
     sha = hashlib.sha256(body).hexdigest()
     dest = f"$HOME/.local/lib/dreamteam-gpu/{name}.{sha[:8]}"
     ssh = os.environ.get("DREAMTEAM_GPU_SSH", "ssh")
-    # The inner braces matter: `[ -f f ] || cat > f.part && mv …` is `([ -f f ] || cat) && mv`, which refused
-    # every run after the first on a host (mv of a .part never written; tests/test-gpu.sh "_install over ssh").
+    # An existing copy is reused only when its digest is right; otherwise the body goes to a temp file of its
+    # own (mktemp: concurrent installs never share one), is checked BEFORE the rename (a truncated transfer is
+    # never published, so it cannot poison the cache), and the temp is removed on any failure. POSIX sh.
+    # History: `[ -f f ] || cat > f.part && mv …` parsed as `([ -f f ] || cat) && mv`, which refused every run
+    # after the first on a host (mv of a .part never written; xreview #425 r1; tests/test-gpu.sh "_install").
     cmd = (f"mkdir -p $HOME/.local/lib/dreamteam-gpu && f={dest} && "
-           f"{{ [ -f \"$f\" ] || {{ cat > \"$f.part\" && mv \"$f.part\" \"$f\"; }}; }} && "
-           f"echo \"$(sha256sum \"$f\" | cut -d' ' -f1) $f\"")
+           f"if [ -f \"$f\" ] && [ \"$(sha256sum < \"$f\" | cut -d' ' -f1)\" = {sha} ]; then :; else "
+           f"t=$(mktemp \"$f.XXXXXX\") || exit 1; "
+           f"if cat > \"$t\" && [ \"$(sha256sum < \"$t\" | cut -d' ' -f1)\" = {sha} ] && chmod 644 \"$t\" "
+           f"&& mv -f \"$t\" \"$f\"; then :; else rm -f \"$t\"; exit 1; fi; fi && "
+           f"echo \"$(sha256sum < \"$f\" | cut -d' ' -f1) $f\"")
     r = subprocess.run([ssh, "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", host, cmd], input=body,
                        capture_output=True, timeout=30)
     got = r.stdout.decode().split()
