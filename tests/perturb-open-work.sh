@@ -58,5 +58,17 @@ EOF
   if OPEN_WORK_TEST_ROOT="$TMP/c" "$TMP/c/tests/test-open-work-fresh.sh" >/dev/null 2>&1; then bad "$P (freshness rule off): the freshness test stayed green"; else ok "$P (freshness rule off): the freshness test went red"; fi
 done
 
+# P5: the asks split no longer reconciles with the CLI read (a blind API that returns [] would publish a split)
+mkcopy
+python3 - "$TMP/c/scripts/lib/open_work.py" <<'EOF'
+import sys
+p = sys.argv[1]; s = open(p).read()
+a = "        if set(api) != set(cli):\n"
+assert a in s
+s = s.replace(a, "        if False:\n", 1)
+open(p, "w").write(s)
+EOF
+if OPEN_WORK_TEST_ROOT="$TMP/c" "$TMP/c/tests/test-open-work.sh" >/dev/null 2>&1; then bad "P5 (split reconcile off): the test stayed green"; else ok "P5 (split reconcile off): the test went red"; fi
+
 echo "open-work perturbation: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
