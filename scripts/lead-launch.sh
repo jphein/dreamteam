@@ -101,7 +101,11 @@ except Exception:
 print(m if isinstance(m, str) else "")' "$SETTINGS" 2>/dev/null) || MODEL=""
     fi
     [[ "$MODEL" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || MODEL=""
-    exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions ${MODEL:+--model "$MODEL"}
+    # 4d. the resume brief: one initial prompt, so a relaunched lead re-arms its watches without waiting to be asked
+    #     (row 0f36e0d9). Built here, from the clock only: never from the record, the env file or the session, so
+    #     nothing a record holds can reach the lead's input. One argv, after the options, never starting with `-`.
+    BRIEF="relaunched by lead-watchdog at $(date '+%Y-%m-%d %H:%M %Z'): re-arm your watches (sen-watch, plan-chat watch: scratch/lead/watch-once.sh <sen|serialhub>), then read the tail of your session and the mail since"
+    exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions ${MODEL:+--model "$MODEL"} "$BRIEF"
     refuse 126 "the scope runner could not be started"
 }
 launch 8>&-
