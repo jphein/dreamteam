@@ -123,11 +123,13 @@ mutant unreadable-state-crashes $DD "own memory of it' % e.__class__.__name__)
         return None" "own memory of it' % e.__class__.__name__)
         raise"
 # r6: setup fails open
-mutant lock-setup-exits      $FF 'warn1 lock "no directory can hold the follower lock; running without it"' 'exit 1'
-mutant no-mktemp-fallback    $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mktemp; do' 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}"; do'
-mutant no-xdg-fallback       $FF 'for d in "$STATE" "${XDG_RUNTIME_DIR:-}" @mktemp; do' 'for d in "$STATE" @mktemp; do'
+mutant lock-setup-exits      $FF 'warn1 lock "state dir cannot hold the follower lock; running without it (two followers could double-print)"' 'exit 1'
+mutant lock-outside-state    $FF 'RT=
+if [ -d "$STATE" ] &&' 'RT=
+[ -d "$STATE" ] || STATE=${XDG_RUNTIME_DIR:-$STATE}
+if [ -d "$STATE" ] &&'
+mutant unusable-state-exits  $FF 'if [ -z "$RT" ]; then warn1 lock' 'if [ -z "$RT" ]; then exit 1; warn1 lock'
 mutant fifo-failure-loops    $FF 'mkfifo -m 600 "$fifo" 2>/dev/null || fifo=;' 'mkfifo -m 600 "$fifo" 2>/dev/null || { sleep "$BACKOFF" 9>&-; continue; };'
-mutant mktemp-dir-left       $FF '[ -n "$mkrt" ] && rm -rf "$mkrt";' ''
 # r7
 mutant fallback-source-not-ended $FF 'wait $dpid
     kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null

@@ -200,6 +200,7 @@ SEN_WATCH_STATE="$TMP/st6" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/lsrc; exec slee
 f1=$!
 for _ in $(seq 1 50); do [ -s "$TMP/lsrc" ] && break; sleep 0.1; done
 e2=$(SEN_WATCH_STATE="$TMP/st6" SEN_WATCH_CHECK_SRC="sleep 4" timeout 3 bash "$F" 2>&1 >/dev/null); rc2=$?
+kill -0 "$f1" 2>/dev/null && pass "(one-lock-dir) the first follower is still running after the second one exited" || fail "(one-lock-dir) the first follower died"
 eq "(3) the second follower says so" "$e2" "check-fail: another follower holds the lock"
 [ "$rc2" = 1 ] && pass "(3) and exits 1 at once" || fail "(3) second follower exit $rc2"
 kill -9 "$f1"; wait "$f1" 2>/dev/null
@@ -286,9 +287,10 @@ e2e() {   # e2e <state dir> [extra env...]  -> stdout of one pass; stderr in $TM
 two="$(P $N fail A)"$'\n'"$(P $N fail B)"
 mkdir "$TMP/e1"; chmod 500 "$TMP/e1"
 eq "(r6) unwritable state dir: the fail prints, its repeat does not, a changed state does" "$(e2e "$TMP/e1")" "$two"
-grep -q 'state dir unusable for the lock; using' "$TMP/e2e.err" && pass "(r6) the lock and fifo moved to a fallback dir (one stderr line)" || fail "(r6) no fallback-dir line"
+eq "(one-lock-dir) unusable state dir: exactly one stderr line, saying it runs without the lock" "$(grep -c 'cannot hold the follower lock; running without it' "$TMP/e2e.err")" "1"
 mkdir "$TMP/xdg" "$TMP/e5"; chmod 500 "$TMP/e5"
-e2e "$TMP/e5" XDG_RUNTIME_DIR="$TMP/xdg" > /dev/null; grep -q "using $TMP/xdg" "$TMP/e2e.err" && pass "(r6) XDG_RUNTIME_DIR is the second choice" || fail "(r6) XDG_RUNTIME_DIR not used"
+eq "(one-lock-dir) XDG_RUNTIME_DIR is NOT a fallback: still prints, and no lock file appears there" "$(e2e "$TMP/e5" XDG_RUNTIME_DIR="$TMP/xdg")" "$two"
+eq "(one-lock-dir) nothing was created in XDG_RUNTIME_DIR or TMPDIR" "$(ls -A "$TMP/xdg" "$TMP/tmpd" | grep -v -e ':$' -e '^$' | wc -l)" "0"
 chmod 700 "$TMP/e5"
 chmod 700 "$TMP/e1"
 eq "(r6) permissions restored: the follower works and records the state" "$(e2e "$TMP/e1")" "$two"
@@ -296,14 +298,15 @@ eq "(r6) and a repeat pass is then silent" "$(e2e "$TMP/e1")" ""
 mkdir "$TMP/e2"; chmod 500 "$TMP/e2"
 eq "(r6) missing state dir (parent unwritable): prints" "$(e2e "$TMP/e2/sub/state")" "$two"
 chmod 700 "$TMP/e2"
-mkdir "$TMP/e3" "$TMP/tmpro"; chmod 500 "$TMP/e3" "$TMP/tmpro"
-eq "(r6) no directory for the lock at all: prints, without the lock" "$(E2E_TMPDIR="$TMP/tmpro" e2e "$TMP/e3")" "$two"
-grep -q 'without it' "$TMP/e2e.err" && pass "(r6) and says so once on stderr" || fail "(r6) no stderr line for running without the lock"
-chmod 700 "$TMP/e3" "$TMP/tmpro"
+mkdir "$TMP/e3"; chmod 500 "$TMP/e3"
+o3=$(e2e "$TMP/e3"); rc3x=$?
+eq "(one-lock-dir) state dir unusable: A once, B once, the repeat of A silent" "$o3" "$two"
+[ "$rc3x" = 0 ] && pass "(one-lock-dir) and the follower does not exit with an error (rc 0)" || fail "(one-lock-dir) rc $rc3x"
+chmod 700 "$TMP/e3"
 mkdir "$TMP/e4" "$TMP/bin2"; printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/bin2/mkfifo"; chmod +x "$TMP/bin2/mkfifo"
 eq "(r6) no fifo can be created: a plain pipe is used and the fail prints" "$(PATH="$TMP/bin2:$PATH" e2e "$TMP/e4")" "$two"
 grep -q 'plain pipe' "$TMP/e2e.err" && pass "(r6) with one stderr line" || fail "(r6) no stderr line for the pipe fallback"
-eq "(r6) a writable state dir leaves no stray runtime dir behind" "$(ls "$TMP/tmpd" | wc -l)" "0"
+eq "(r6) a plain-pipe run leaves nothing in TMPDIR" "$(ls "$TMP/tmpd" | wc -l)" "0"
 # r7 #1: the plain-pipe fallback is supervised too: when the deduper dies while the source idles, the follower restarts
 mkdir "$TMP/st14"; : > "$TMP/cnt14"; : > "$TMP/pids14"
 PATH="$TMP/bin2:$PATH" CHECK_FAIL_BACKOFF=1 SEN_WATCH_STATE="$TMP/st14" SEN_WATCH_CHECK_SRC="echo \$\$ >> $TMP/pids14; echo run >> $TMP/cnt14; exec sleep 300" setsid bash "$F" > /dev/null 2>&1 &
