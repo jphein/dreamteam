@@ -829,8 +829,9 @@ PY
 SRC="$ROOT/scripts/gpu/remote_run.sh"; SHA8="$(sha256sum < "$SRC" | cut -c1-8)"
 for ISH in bash sh; do
   command -v "$ISH" >/dev/null || { fail "_install: no $ISH to test with"; continue; }
-  export ISH; IH="$TMP/ihome-$ISH"; mkdir -p "$IH"; D="$IH/.local/lib/dreamteam-gpu"; F="$D/remote_run.sh.$SHA8"
-  o=$(inst); case "$o" in OK*) pass "_install ($ISH): the first run on a host installs remote_run.sh" ;; *) fail "_install ($ISH) first: $o" ;; esac
+  # a HOME with a space in it (xreview #425 r2 #1): quoted throughout, and the whole path comes back
+  export ISH; IH="$TMP/i home-$ISH"; mkdir -p "$IH"; D="$IH/.local/lib/dreamteam-gpu"; F="$D/remote_run.sh.$SHA8"
+  o=$(inst); [ "$o" = "OK $F" ] && pass "_install ($ISH): the first run installs, and returns the whole path (HOME with a space)" || fail "_install ($ISH) first: $o"
   cmp -s "$F" "$SRC" && pass "_install ($ISH): the installed copy is byte-identical" || fail "_install ($ISH): installed copy differs"
   # reuse, proven: cat and mv fail if called (a helper that rewrote every time would pass a plain second call)
   o=$(IPATH="$TMP/nocp:$PATH" inst); case "$o" in OK*) pass "_install ($ISH): a second run reuses the copy (no cat, no mv)" ;; *) fail "_install ($ISH) reuse: $o" ;; esac
@@ -843,6 +844,16 @@ for ISH in bash sh; do
   [ ! -e "$F" ] && pass "_install ($ISH): a truncated transfer publishes nothing" || fail "_install ($ISH): truncated body published"
   [ -z "$(ls -A "$D" 2>/dev/null)" ] && pass "_install ($ISH): no temp file is left behind" || fail "_install ($ISH): left $(ls -A "$D")"
   o=$(inst); case "$o" in OK*) pass "_install ($ISH): the next good transfer installs" ;; *) fail "_install ($ISH) after truncation: $o" ;; esac
+  # not a regular file at the destination (xreview #425 r2 #2): `mv t dir` would move INTO it; refused, nothing left
+  for kind in dir dirlink; do
+    rm -rf "$F"; mkdir -p "$TMP/elsewhere-$ISH"
+    [ "$kind" = dir ] && mkdir "$F" || ln -s "$TMP/elsewhere-$ISH" "$F"
+    o=$(inst)
+    case "$o" in *"not a regular file"*) pass "_install ($ISH): a $kind at the destination is refused" ;; *) fail "_install ($ISH) $kind: $o" ;; esac
+    [ -z "$(ls -A "$TMP/elsewhere-$ISH")" ] && [ -z "$(ls -A "$D" | grep -v "^remote_run.sh.$SHA8\$")" ] \
+      && pass "_install ($ISH): nothing written into or beside the $kind" || fail "_install ($ISH) $kind left files"
+    [ "$kind" = dir ] && rmdir "$F" || rm -f "$F"
+  done
 done
 unset ISH
 

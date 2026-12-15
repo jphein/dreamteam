@@ -946,23 +946,25 @@ def _install(host: str, name: str) -> str:
     with open(path, "rb") as f:
         body = f.read()
     sha = hashlib.sha256(body).hexdigest()
-    dest = f"$HOME/.local/lib/dreamteam-gpu/{name}.{sha[:8]}"
     ssh = os.environ.get("DREAMTEAM_GPU_SSH", "ssh")
     # An existing copy is reused only when its digest is right; otherwise the body goes to a temp file of its
     # own (mktemp: concurrent installs never share one), is checked BEFORE the rename (a truncated transfer is
     # never published, so it cannot poison the cache), and the temp is removed on any failure. POSIX sh.
     # History: `[ -f f ] || cat > f.part && mv …` parsed as `([ -f f ] || cat) && mv`, which refused every run
     # after the first on a host (mv of a .part never written; xreview #425 r1; tests/test-gpu.sh "_install").
-    cmd = (f"mkdir -p $HOME/.local/lib/dreamteam-gpu && f={dest} && "
+    # Every path is quoted (a HOME with spaces), and anything at the destination that is not a regular file (a
+    # directory, any symlink) is refused before the move, since `mv t dir` would move INTO it (xreview #425 r2).
+    cmd = (f"d=\"$HOME/.local/lib/dreamteam-gpu\" && mkdir -p \"$d\" && f=\"$d/{name}.{sha[:8]}\" && "
+           f"if [ -L \"$f\" ] || {{ [ -e \"$f\" ] && [ ! -f \"$f\" ]; }}; then echo \"not a regular file: $f\" >&2; exit 1; fi && "
            f"if [ -f \"$f\" ] && [ \"$(sha256sum < \"$f\" | cut -d' ' -f1)\" = {sha} ]; then :; else "
            f"t=$(mktemp \"$f.XXXXXX\") || exit 1; "
            f"if cat > \"$t\" && [ \"$(sha256sum < \"$t\" | cut -d' ' -f1)\" = {sha} ] && chmod 644 \"$t\" "
            f"&& mv -f \"$t\" \"$f\"; then :; else rm -f \"$t\"; exit 1; fi; fi && "
-           f"echo \"$(sha256sum < \"$f\" | cut -d' ' -f1) $f\"")
+           f"printf '%s %s\\n' \"$(sha256sum < \"$f\" | cut -d' ' -f1)\" \"$f\"")
     r = subprocess.run([ssh, "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", host, cmd], input=body,
                        capture_output=True, timeout=30)
-    got = r.stdout.decode().split()
-    if r.returncode != 0 or not got or got[0] != sha:
+    got = r.stdout.decode().rstrip("\n").split(" ", 1)  # "<sha> <path>": the path may contain spaces
+    if r.returncode != 0 or len(got) != 2 or got[0] != sha:
         raise Refused(f"could not install {name} on {host} (checksum {got[:1]} != {sha[:12]}): {r.stderr.decode()[:200]}", 5)
     return got[1]
 
@@ -1033,10 +1035,11 @@ def cmd_run(a, fleet, cfg) -> int:
         r = subprocess.run(["bash", "-c", f"setsid bash -c {shlex.quote(remote)}"], capture_output=True, text=True)
     else:
         path = _install(host, launcher)
+        qp = shlex.quote(path)
         if launcher == "remote_run.sh":  # it detaches its own job and exits
-            remote = f"{env} bash {path} {args}"
+            remote = f"{env} bash {qp} {args}"
         else:
-            remote = (f"mkdir -p \"$(dirname {log})\"; setsid nohup bash -c {shlex.quote(f'{env} bash {path} {args}')} "
+            remote = (f"mkdir -p \"$(dirname {log})\"; setsid nohup bash -c {shlex.quote(f'{env} bash {qp} {args}')} "
                       f"> {log} 2>&1 < /dev/null & echo $!")
         r = _ssh(host, remote, timeout=60)
     sys.stdout.write(r.stdout)
