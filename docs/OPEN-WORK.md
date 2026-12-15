@@ -47,11 +47,18 @@ A working copy can lag its remote, so a ledger that lives in git is never read f
   `git show HEAD:docs/FRICTION.md`, the gated state, never from the working file (a restored older version with a trivial
   edit and a fresh mtime defeats every mtime or history check, xreview round 3). The bytes must hash to HEAD's blob. When
   the working file differs from HEAD the count is a lower bound (`warn`): rows only in the working file are not counted.
-- **Tooling-friction closed rule:** a Fix cell is closed when it opens with a terminal word (fixed, shipped, merged, done,
-  closed, resolved, declined, moot) and does not hedge or name work left (`pending`, `needed`, `todo`, `not yet`,
-  `not verified`, `still open`, `follow-up needed|row|below|pending`); `CLOSED verified ...` (nebula's #428 replay tag) is
-  authoritative. Any other cell is open if it names unfinished work (a terminal-led cell is read whole for the strong words too, including `failed` and `remaining`: not proven closed counts as open). On the merged ledger: 272 open of 568, all 65
-  `CLOSED verified` rows closed, all 74 `STILL OPEN` rows open.
+- **Tooling-friction closed rule: the default is OPEN** (Sen, after xreview round 13: free-text cells kept reading closed
+  by default, one more shape per round). A Fix cell counts closed only when it BEGINS with an explicit terminal marker
+  (closed, fixed, `fix:`, done, merged, shipped, resolved, declined, moot, won't fix, a commit sha, or a GitHub PR link) AND
+  names no unfinished word anywhere (pending, needed, todo, not yet, not verified, still open, follow-up, failed, remaining,
+  blocked, waiting, partial, incomplete, in progress, investigating, in review, planned, `?`...). An empty cell, `Open...`,
+  and anything unrecognised is open, so the count errs high, never low. There is no special case: a dated
+  `CLOSED verified` cell that says "follow-up needed" or "failed" is open too. A row with extra cells keeps its last cell only
+  when that cell is explicitly terminal and the cells folded in front of it say nothing open or unfinished.
+  On the merged ledger (origin/main fce4579+, 568 rows) this reads 447 open: 175 start `Open`, 74 `STILL OPEN`, 71 NOT
+  VERIFIABLE or DUP, 68 empty cells and about 183 free-text cells (mostly prose "Lesson..." rows) that carry no terminal
+  marker. The cure for the high count is in the ledger, not the instrument: begin a closed row's Fix cell with `Fixed`,
+  `Closed` or a sha, and it drops out.
 - **DEFERRALS** (Syncthing'd, untracked, so nothing to fetch): a newest list last modified more than `OPEN_WORK_DEFERRALS_MAX_AGE_D` (14) days ago, a `.sync-conflict-` or partial `.syncthing.*.tmp` file in the
   folder, or an older-named list modified later than the newest-by-name one, makes the count a lower bound.
 - `OPEN_WORK_TOOLING_FRICTION` / `OPEN_WORK_PLAN_FRICTION` (a file path) bypass these controls, so they are refused (an error) unless `OPEN_WORK_ALLOW_OVERRIDE=1`: for tests, never for the timer.

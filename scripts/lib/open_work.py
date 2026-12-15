@@ -401,8 +401,13 @@ def table_rows(path, header_need, source, text=None):
             # the status. A shifted cell must never read as closed by accident: such a row is closed only when its
             # last cell opens with a terminal word (fixed, shipped, ...), otherwise its status is blanked (= open).
             extra += 1
-            cells = cells[:len(header) - 2] + [" | ".join(cells[len(header) - 2:-1])] + [cells[-1]]
-            if not TERMINAL_START.match(cells[-1]):
+            folded = " | ".join(cells[len(header) - 2:-1])
+            last = cells[-1]
+            cells = cells[:len(header) - 2] + [folded] + [last]
+            # the last cell is kept ONLY when it is explicitly terminal and the cells folded in front of it name nothing open
+            # or unfinished ("Open: investigate pending output | done" is open); otherwise the status is blanked (= open)
+            if (not EXPLICIT_TERMINAL.match(last) or re.search(r"\bopen\b", folded, re.I) or unfinished_anywhere(folded)
+                    or unfinished_anywhere(last)):
                 cells[-1] = ""
         rows.append(cells)
     if header is None:
@@ -432,19 +437,31 @@ HEDGED = re.compile(r"\b(partial(ly)?|still open|not verified|remaining work|not
 STRONG_UNFINISHED = re.compile(r"\b(pending|needed|not verified|remaining|todo|not yet|follow-?up|blocked|failed|still open|waiting|awaiting|unresolved|not fixed|not done)\b", re.I)
 
 
+# A Fix cell counts CLOSED only on positive evidence: it BEGINS with an explicit terminal marker and contains no unfinished
+# word anywhere. Everything else (free text, a state like "Investigating" or "In review", an empty cell, junk) is OPEN, so the
+# count errs high, never low (xreview rounds 1-13 each found another free-text shape that read closed by default).
+EXPLICIT_TERMINAL = re.compile(
+    r"^\W*(closed\b|fixed\b|fix:|done\b|merged\b|shipped\b|resolved\b|declined\b|moot\b|wont\s*fix\b|won't fix\b"
+    r"|[0-9a-f]{7,40}\b|https://github\.com/\S+/pull/\d+)", re.I)
+NOT_DONE_WORDS = re.compile(
+    r"\b(investigating|in review|under review|reviewing|queued|planned|scheduled|tbd|unknown|unsure|needs?|need to|"
+    r"should|will|to do|not started|open question)\b", re.I)
+
+
+def unfinished_anywhere(text):
+    return bool(HEDGED.search(text[:60]) or HEDGED_WORDS.search(text) or LEFT_TO_DO.search(text)
+                or STRONG_UNFINISHED.search(text) or NOT_DONE_WORDS.search(text))
+
+
 def tf_open(fix):
-    """TOOLING-FRICTION: a row is open when its Fix cell starts with "open" (the ledger's own word), is empty, or its
-    opening words say the work is unfinished. Every other Fix cell names what was done. (257 of 562 rows start with
-    "Open", the number STRATEGY.md counted.)"""
+    """TOOLING-FRICTION: OPEN unless the Fix cell begins with an explicit terminal marker (closed, fixed, done, merged,
+    shipped, resolved, declined, moot, a commit sha or a PR link) AND names no unfinished work anywhere. An empty cell,
+    "Open...", or anything unrecognised is open. (257 of 562 rows start with "Open", the number STRATEGY.md counted.)"""
     if not fix.strip() or re.match(r"^\W*open\b", fix, re.I):
         return True
-    if TERMINAL_START.match(fix):      # "Fixed ...", "fix: ...", "shipped ...": names what was done ("Fix needed" does not match)
-        if CLOSED_VERIFIED.match(fix):
-            return bool(HEDGED_WORDS.search(fix))   # authoritative, unless it says the work is partial or still in progress
-        # ... unless it hedges at once ("Shipped partially", "Fixed? not verified") or names work left anywhere
-        # ("Fixed parser; follow-up needed", "merged (PR pending)")
-        return bool(HEDGED.search(fix[:60]) or HEDGED_WORDS.search(fix) or LEFT_TO_DO.search(fix) or STRONG_UNFINISHED.search(fix))
-    return bool(UNFINISHED.search(fix[:40]) or STRONG_UNFINISHED.search(fix) or HEDGED_WORDS.search(fix))   # any other cell is read whole
+    if not EXPLICIT_TERMINAL.match(fix):
+        return True
+    return unfinished_anywhere(fix)
 
 
 def plan_closed(status):

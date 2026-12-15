@@ -249,7 +249,7 @@ reset_fixtures; printf '%s\n' '| 2026-12-15 | hookS | partial | Fixed parser; de
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookU | long | Fixed the parser and updated documentation for the entire command suite; partially implemented support for nested tables. |' >> "$TMP/def/TF.md"; run
 check "tooling friction: 'partially' after character 60 of a terminal-led cell still opens it" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookS | partial | Fixed parser; deployment failed |' '| 2026-12-15 | hookT | replay | CLOSED verified 2026-12-15 (nebula): an earlier attempt failed, this one is merged |' >> "$TMP/def/TF.md"; run
-check "tooling friction: 'Fixed parser; deployment failed' is open; the explicit CLOSED verified tag stays closed even with the word failed" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+check "tooling friction: 'Fixed parser; deployment failed' is open; a CLOSED verified cell that says failed is open too (no special exception, default flipped)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
 reset_fixtures; printf '%s\n' '2026-12-15 | Tool Open' >> "$TMP/def/TF.md"; run
 check "a damaged line inside the table block (one pipe) is counted: lower bound" 'echo "$LINE" | grep -q "lower bound"'
 reset_fixtures; echo '{"total_count":3,"incomplete_results":false,"items":[{"number":7,"title":"a","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"},{"number":7,"title":"a","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"},{"number":8,"title":"b","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"}]}' > "$S/gh-user-pr-open.json"; run
@@ -308,7 +308,7 @@ check "a table-ish line starting with # after the header is counted as unparsed:
 
 # 17 xreview round 3 of the timer PR: a terminal-led cell that names work left is open; nebula's CLOSED verified is authoritative
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookP | partial | Fixed parser; follow-up needed |' '| 2026-12-15 | hookQ | pr | merged (PR pending) |' '| 2026-12-15 | hookR | replay | CLOSED verified 2026-12-15 (nebula): the guard is not yet needed elsewhere |' >> "$TMP/def/TF.md"; run
-check "tooling friction: 'Fixed parser; follow-up needed' and 'merged (PR pending)' are open; 'CLOSED verified ...' stays closed (1 base open + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+check "tooling friction: 'Fixed parser; follow-up needed' and 'merged (PR pending)' are open; a CLOSED verified cell with 'not yet needed' is open too (1 base open + 3)" '[ "$(src tooling_friction "s[\"count\"]")" = 4 ]'
 
 # 18 xreview round 8 of the timer PR
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookV | x | Closed verified; follow-up implementation incomplete and in progress |' '| 2026-12-15 | hookW | y | CLOSED verified 2026-12-15 (nebula): partially applied |' '| 2026-12-15 | hookX | z | CLOSED verified 2026-12-15 (nebula): fully merged |' >> "$TMP/def/TF.md"; run
@@ -323,6 +323,21 @@ check "deferrals: an id mentioned in the evidence of a DUP line does not close t
 # 20 xreview round 12 of the timer PR
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookY | mig | In progress — parser migration |' >> "$TMP/def/TF.md"; run
 check "tooling friction: a non-terminal cell 'In progress — parser migration' is open (1 base + 1)" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+
+# 21 round 13 and the flipped default: a Fix cell is OPEN unless it BEGINS with an explicit terminal marker and names no
+# unfinished word anywhere; anything unrecognised is open (the count errs high, never low)
+reset_fixtures; printf '%s\n' '| 2026-12-15 | CLI | Incorrect output | Open: investigate pending output | done |' >> "$TMP/def/TF.md"; run
+check "r13 #1: an extra-cell row whose folded cells say Open/pending and whose last cell is 'done' is open (1 base + 1)" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | CLI | stray | pipe | fixed in dreamteam#12 |' >> "$TMP/def/TF.md"; run
+check "extra cells with a clean terminal last cell and nothing open in front stay closed (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | Closed verified 2026-12-15; follow-up needed |' '| 2026-12-15 | b | x | Closed verified 2026-12-15; verification failed |' >> "$TMP/def/TF.md"; run
+check "r13 #2: 'Closed verified ...; follow-up needed' and '...; verification failed' are open (1 base + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | Investigating |' '| 2026-12-15 | b | x | In review |' >> "$TMP/def/TF.md"; run
+check "r13 #3: 'Investigating' and 'In review' are open (1 base + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | qwerty zxcv 12345 |' '| 2026-12-15 | b | x | Lesson: judge by parsing |' '| 2026-12-15 | c | x | ??? |' >> "$TMP/def/TF.md"; run
+check "random junk and unrecognised free text read OPEN: the default is open (1 base + 3)" '[ "$(src tooling_friction "s[\"count\"]")" = 4 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | abc1234 the parser now rejects it |' '| 2026-12-15 | b | x | https://github.com/jphein/dreamteam/pull/428 |' '| 2026-12-15 | c | x | merged in dreamteam#9 |' '| 2026-12-15 | d | x | Done. |' >> "$TMP/def/TF.md"; run
+check "explicit terminal markers (a sha, a PR link, merged, done) with nothing unfinished are closed (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
