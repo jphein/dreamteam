@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# One mutant per rule of scripts/heavy-run.sh; tests/test-heavy-run.sh must go red for each. By hand, not under run.sh.
+# Each mutant must apply exactly once (else it tests nothing and the runner fails); the script is restored and its
+# sha256 checked after every mutant. ONLY=<regex> runs a few.
+set -uo pipefail
+R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"; T="$R/tests/test-heavy-run.sh"
+orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run.XXXXXX") || exit 1
+cp -p -- "$S" "$orig"; h0=$(sha256sum < "$S")
+trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"' EXIT
+problems=0; n=0
+mutant() {   # name, old text, new text (each must occur exactly once)
+  local name=$1
+  [ -n "${ONLY:-}" ] && ! [[ "$name" =~ $ONLY ]] && return
+  n=$((n + 1))
+  if ! OLD=$2 NEW=$3 python3 -c '
+import os, sys
+p = sys.argv[1]; s = open(p).read(); o, w = os.environ["OLD"], os.environ["NEW"]
+if s.count(o) != 1: sys.exit(3)
+open(p, "w").write(s.replace(o, w))' "$S"; then
+    echo "$name: NOT APPLIED"; problems=$((problems + 1)); return
+  fi
+  if bash "$T" > /dev/null 2>&1; then echo "$name: NOT RED"; problems=$((problems + 1)); else echo "$name: RED"; fi
+  cp -p -- "$orig" "$S"
+  [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
+}
+Q="'"
+mutant "no lock at all"            'if flock -n 9; then'$'\n''  have=1'          'if true; then'$'\n''  have=1'
+mutant "never waits"               'if flock -w "$step" 9; then have=1; break; fi' 'break'
+mutant "wait ignores its bound"    'deadline=$((SECONDS + WAIT))'                 'deadline=$((SECONDS + WAIT * 5))'
+mutant "fail-open after an error"  '[ "$have" = 1 ] ||'                           'true ||'
+mutant "busy --wait 0 waits"       'if [ "$WAIT" -eq 0 ]; then'                   'if false; then'
+mutant "holder file left behind"   'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; ' ''
+mutant "holder not written"        "printf ${Q}%s\\n${Q} \"\$line\" > \"\$HOLDER.\$\$\" && mv -f -- \"\$HOLDER.\$\$\" \"\$HOLDER\"" ':'
+mutant "no cleaning"               "| LC_ALL=C tr -c ${Q}[:print:]${Q} ${Q}?${Q} |"   '|'
+mutant "symlink lock followed"     'if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then' 'if false; then'
+mutant "job inherits the lock"     '"$@" 9>&-   #'                                 '"$@"   #'
+mutant "status not CMD's"          '"$@" 9>&-   #'                                 '"$@" 9>&-; exit 0   #'
+mutant "octal wait"                'WAIT=$((10#$WAIT))'                           'WAIT=$((WAIT))'
+mutant "who ignores env"           'WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"' 'WHO="${USER:-$(id -un)}"'
+mutant "stale note missing"        'h="$h (pid $pid gone: a stale holder file; the lock is held by something else)"' ':'
+mutant "no-holder note vague"      'an older heavy-run, or a raw flock on the lock' 'unknown'
+mutant "usage accepts no command"  '[ $# -ge 1 ] || usage'                        ':'
+mutant "default path elsewhere"    'LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}' 'LOCK=${HEAVY_RUN_LOCK:-$HOME/heavy-job.lock}'
+echo "$n mutants, problems=$problems"
+[ $problems -eq 0 ]
