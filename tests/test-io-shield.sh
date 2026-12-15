@@ -181,7 +181,15 @@ printf 'oomprotect %s lead-spire.scope -500\n' "$(id -u)" > "$T/conf"
 
 echo "── one lock for apply, off and on ───────────────────────────────"
 LK="$T/run/lock"
-fixture; ( exec 7>"$LK"; flock 7; sleep 8 ) & lh=$!; sleep 0.4; all=$(sig 900 901 902 $STAY)      # held through the four calls below (each waits 1 s at most)
+# LOAD-PROOF LOCK HOLDER (row 08e941f): the holder used to be `flock 7; sleep N` with N a guess at how long the calls
+# below would take (3 s over two 1 s waits, 8 s over four): on a loaded host the helper's python start-up plus its 1 s
+# wait outlasted the hold, the lock was free for the second call, and "exit 75" read 0. Now the holder keeps the lock
+# until the test releases it ($T/release), bounded at 60 s so a test that dies cannot leave it forever; lockhold
+# returns only when the lock is really held ($T/held), so no sleep is needed to let it get there either.
+lockhold() { rm -f "$T/held" "$T/release"; ( exec 7>"$LK"; flock 7; : > "$T/held"; n=0; while [ ! -e "$T/release" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done ) & lh=$!
+  n=0; while [ ! -e "$T/held" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done; }
+lockrelease() { : > "$T/release"; wait "$lh" 2>/dev/null; }
+fixture; lockhold; all=$(sig 900 901 902 $STAY)      # held through the four calls below (each waits 1 s at most)
 IO_SHIELD_LOCK_WAIT=1 run_op apply; rc=$?
 ok "apply while another run holds the lock past its wait: exit 75, NOTHING written, no ledger" '[ "$rc" -eq 75 ] && [ "$(sig 900 901 902 $STAY)" = "$all" ] && [ ! -e "$LG" ] && grep -q "another io-shield run holds" "$T/err"'
 IO_SHIELD_LOCK_WAIT=1 run_op off; rc=$?
@@ -191,11 +199,11 @@ ok "on while the lock is held: exit 75, the stamp still there" '[ "$rc" -eq 75 ]
 rm -f "$T/run/off"
 IO_SHIELD_LOCK_WAIT=1 run_op status; rc=$?
 ok "status takes no lock: it answers while the lock is held" '[ "$rc" -eq 0 ] && grep -q "oomprotect uid" "$T/out"'
-wait "$lh" 2>/dev/null
+lockrelease
 # a run that WAITS: nothing is written while the lock is held, everything after
-fixture; ( exec 7>"$LK"; flock 7; sleep 2 ) & lh=$!; sleep 0.4
+fixture; lockhold
 ( IO_SHIELD_LOCK_WAIT=20 IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="$T/run" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" apply > "$T/out.w" 2>&1 ) & ap=$!
-sleep 0.8; mid=$(scores 900 901 902); wait "$lh" 2>/dev/null; wait "$ap"; rc=$?
+sleep 0.8; mid=$(scores 900 901 902); lockrelease; wait "$ap"; rc=$?
 ok "a run that waits for the lock has written NOTHING while it is held, and applies once it is free" '[ "$mid" = "0 200 0 " ] && [ "$rc" -eq 0 ] && [ "$(scores 900 901 902)" = "-500 -500 -500 " ]'
 # two applies and an off at the same moment: whatever the order, the end state is one of the two serial ones, and
 # no score is left behind without a record (the failure the lock exists for)
@@ -557,11 +565,11 @@ fixture; : > "$T/cgof/lead-spire.scope"; run_op status; rc=$?
 ok "status with no cgroup reported: the unit shows nobody in it, exit 0" '[ "$rc" -eq 0 ] && grep -q "want -500; in:none;" "$T/out"'
 ok "the helper reads the unit's cgroup through a command with a timeout, so a manager that does not answer cannot hang the timer's run" 'grep -q "timeout=20" "$SH" && grep -q "subprocess.TimeoutExpired" "$SH"'
 # 4. ONE lock, production and --throwaway alike
-fixture; tfix; ( exec 7>"$LK"; flock 7; sleep 3 ) & lh=$!; sleep 0.4; before=$(sig 950 951 900 901 902 $STAY); IO_SHIELD_LOCK_WAIT=1 run_op --throwaway apply; rc=$?
+fixture; tfix; lockhold; before=$(sig 950 951 900 901 902 $STAY); IO_SHIELD_LOCK_WAIT=1 run_op --throwaway apply; rc=$?
 ok "--throwaway apply while a PRODUCTION run holds the lock: exit 75, nothing written, no throwaway ledger" '[ "$rc" -eq 75 ] && [ "$(sig 950 951 900 901 902 $STAY)" = "$before" ] && [ ! -e "$TLG" ]'
 IO_SHIELD_LOCK_WAIT=1 run_op apply; rc=$?
 ok "…and a production apply at the same moment: exit 75 too (the same file)" '[ "$rc" -eq 75 ] && [ "$(sig 950 951 900 901 902 $STAY)" = "$before" ]'
-wait "$lh" 2>/dev/null
+lockrelease
 ok "the lock path carries no mode suffix" 'grep -qx "LOCKF = RUN + \"/lock\" *#.*" "$SH" && ! grep -q "lock%s\|lock\" + SUF\|lock\" % SUF" "$SH"'
 # 5. rollback values are validated with the whole ledger, before any change
 setconf "$OP"
