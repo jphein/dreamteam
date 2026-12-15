@@ -948,8 +948,10 @@ def _install(host: str, name: str) -> str:
     sha = hashlib.sha256(body).hexdigest()
     dest = f"$HOME/.local/lib/dreamteam-gpu/{name}.{sha[:8]}"
     ssh = os.environ.get("DREAMTEAM_GPU_SSH", "ssh")
+    # The inner braces matter: `[ -f f ] || cat > f.part && mv …` is `([ -f f ] || cat) && mv`, which refused
+    # every run after the first on a host (mv of a .part never written; tests/test-gpu.sh "_install over ssh").
     cmd = (f"mkdir -p $HOME/.local/lib/dreamteam-gpu && f={dest} && "
-           f"{{ [ -f \"$f\" ] || cat > \"$f.part\" && mv \"$f.part\" \"$f\"; }} && "
+           f"{{ [ -f \"$f\" ] || {{ cat > \"$f.part\" && mv \"$f.part\" \"$f\"; }}; }} && "
            f"echo \"$(sha256sum \"$f\" | cut -d' ' -f1) $f\"")
     r = subprocess.run([ssh, "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", host, cmd], input=body,
                        capture_output=True, timeout=30)

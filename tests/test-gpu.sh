@@ -801,6 +801,33 @@ cw; [ ! -s "$DREC" ] && pass "callwatch: 1100 MiB free is above the line: nothin
 : > "$DREC"; echo 4000 > "$DS/free"
 cw; [ ! -s "$DREC" ] && pass "callwatch: ample free VRAM and no call touch nothing (negative control)" || fail "acted with no call: $(cat "$DREC")"
 
+# ── _install over ssh: content-addressed and idempotent ─────────────────────────────────────────────
+# ha 2026-12-15: `[ -f f ] || cat > f.part && mv f.part f` parses as `([ -f f ] || cat) && mv`, so once
+# remote_run.sh was on a host every later `run` there was REFUSED (mv: cannot stat …part). The dry run never
+# calls _install, and the stub ssh above never runs the command, so nothing saw it. This stub runs it.
+IH="$TMP/ihome"; mkdir -p "$IH" "$TMP/issh"
+cat > "$TMP/issh/ssh" <<'STUB'
+#!/usr/bin/env bash
+for a; do last="$a"; done; HOME="$IHOME" exec bash -c "$last"
+STUB
+chmod +x "$TMP/issh/ssh"
+inst() { IHOME="$IH" DREAMTEAM_GPU_SSH="$TMP/issh/ssh" python3 - "$ROOT" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+import gpu_fleet
+try:
+    print("OK", gpu_fleet._install("h", "remote_run.sh"))
+except gpu_fleet.Refused as e:
+    print("REFUSED", e)
+PY
+}
+o1=$(inst); o2=$(inst)
+case "$o1" in OK*) pass "_install: the first run on a host installs remote_run.sh" ;; *) fail "_install first: $o1" ;; esac
+case "$o2" in OK*) pass "_install: a second run on the same host reuses the installed copy" ;; *) fail "_install second: $o2" ;; esac
+ls "$IH/.local/lib/dreamteam-gpu/" | grep -q '\.part$' && fail "_install left a .part behind" || pass "_install: no .part left behind"
+cmp -s "$IH/.local/lib/dreamteam-gpu/$(ls "$IH/.local/lib/dreamteam-gpu/" | grep '^remote_run\.sh\.' | head -1)" "$ROOT/scripts/gpu/remote_run.sh" \
+  && pass "_install: the installed copy is byte-identical" || fail "_install: installed copy differs"
+
 echo ""
 echo "test-gpu: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
