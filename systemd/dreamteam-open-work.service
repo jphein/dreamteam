@@ -1,0 +1,11 @@
+[Unit]
+Description=dreamteam: CHECK open-work (every open item across Flow, asks, GitHub, ledgers, deferrals, branches and handoffs, counted by one instrument)
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/open-work.sh
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=15min

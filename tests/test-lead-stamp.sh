@@ -1,0 +1,370 @@
+#!/usr/bin/env bash
+# dreamteam — the lead's signed stamp (Sen 2026-12-15 12:03; TOOLING-FRICTION rows 476 and 571):
+#   • scripts/lead-stamp       signs and posts the stamp / a ruling, only from the lead's recorded pane, only on a
+#                              last round that says exactly "VERDICT: MERGE" at the PR's head
+#   • scripts/stamp-guard.sh   PreToolUse(Bash|Read): nobody posts the stamp or ruling shape by hand; only the lead
+#                              runs the signer or reads its key
+# Hermetic: a stub gh (files in $T/gh), a stub xreview (--rounds), a stub tmux (the pane), a lead.session fixture,
+# and the REAL ssh-keygen with throwaway keys: the signature is the thing under test. The message formats are the
+# contract with realmwatch's infra-PR gate (fleetwatch_infra_prs.stamp_message / ruling_message) and are checked here
+# by verifying the posted token against a message this test writes out itself.
+# Run standalone:  bash tests/test-lead-stamp.sh
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LS="$ROOT/scripts/lead-stamp"; GUARD="$ROOT/scripts/stamp-guard.sh"
+PASS=0; FAIL=0
+pass() { echo "PASS: $1"; PASS=$((PASS+1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
+ok() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)" || { echo "FAIL: no temp dir"; exit 1; }
+trap 'rm -rf -- "${T:?}"' EXIT
+unset TMUX TMUX_PANE LEAD_TMUX_SOCKET DREAMTEAM_LEAD_SESSION
+
+SID=74fa5f62-0000-4000-8000-000000000001
+OTHER_SID=11111111-0000-4000-8000-000000000002
+HEAD=c0ffee1111111111111111111111111111111111
+MODEL=gpt-6.1-sol-2026-09-29
+mkdir -p "$T/bin" "$T/gh" "$T/state" "$T/key"
+chmod 700 "$T/key"
+printf 'session=%s\npane=spire:0.0\ncwd=%s\n' "$SID" "$HOME" > "$T/state/lead.session"
+
+cat > "$T/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+# stub: gh api [-X POST] <path> [-F body=@file]
+[ "$1" = api ] || exit 9; shift
+if [ "$1" = -X ]; then shift 2; f="${3#body=@}"; cp -- "$f" "$FAKE_GH/posted.md"; echo '{"id": 9000000001}'; exit 0; fi
+case "$1" in
+  # pr.next.json / rounds.next: what the SECOND read sees (a head or a round that moved while the signer worked)
+  repos/o/r/pulls/7) cat "$FAKE_GH/pr.json"; if [ -f "$FAKE_GH/pr.next.json" ]; then mv "$FAKE_GH/pr.next.json" "$FAKE_GH/pr.json"; fi ;;
+  repos/o/r/issues/7/comments\?per_page=100\&page=1) cat "$FAKE_GH/comments.json"; if [ -f "$FAKE_GH/comments.next.json" ]; then mv "$FAKE_GH/comments.next.json" "$FAKE_GH/comments.json"; fi ;;
+  repos/o/r/issues/7/comments\?*) echo '[]' ;;
+  repos/o/r/issues/comments/9000000001)
+    [ -f "$FAKE_GH/readfail" ] && { echo "stub gh: 502" >&2; exit 1; }
+    if [ -f "$FAKE_GH/tamper" ]; then sed -f "$FAKE_GH/tamper" "$FAKE_GH/posted.md" | jq -Rs '{body: .}'
+    else jq -Rs '{body: .}' "$FAKE_GH/posted.md"; fi ;;
+  *) echo "stub gh: $1" >&2; exit 1 ;;
+esac
+EOF
+cat > "$T/bin/xreview" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = --rounds ] && [ "$2" = "o/r#7" ] && {
+  cat "$FAKE_GH/rounds"; [ -f "$FAKE_GH/rounds.next" ] && mv "$FAKE_GH/rounds.next" "$FAKE_GH/rounds"; exit 0; }
+exit 8
+EOF
+cat > "$T/bin/tmux" <<'EOF'
+#!/usr/bin/env bash
+[ -n "${FAKE_PANE:-}" ] && echo "$FAKE_PANE"
+EOF
+chmod +x "$T/bin/gh" "$T/bin/xreview" "$T/bin/tmux"
+export PATH="$T/bin:$PATH" FAKE_GH="$T/gh" GH="$T/bin/gh" XREVIEW="$T/bin/xreview" LEAD_WATCHDOG_STATE="$T/state"
+export LEAD_STAMP_KEY="$T/key/id_ed25519" TMUX_PANE=%11 FAKE_PANE=spire:0.0
+printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"
+
+# comments.json from (id, association, body) triples
+comments() {
+  local out='[]' id assoc body
+  while [ $# -ge 3 ]; do
+    id=$1 assoc=$2 body=$3; shift 3
+    out=$(jq --argjson id "$id" --arg a "$assoc" --arg b "$body" '. + [{id: $id, author_association: $a, body: $b}]' <<<"$out")
+  done
+  printf '%s' "$out" > "$T/gh/comments.json"
+}
+roundlog() {   # roundlog <n> <head> <verdict line> [model]
+  printf 'xreview log (lane realmwatch) round %s (head %s)\n\nmodel: %s\n`%s`\n- notes' "$1" "$2" "${4:-$MODEL}" "$3"
+}
+run_ls() { python3 -I "$LS" "$@" > "$T/out" 2> "$T/err"; echo $?; }
+reset() {
+  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json"
+  echo 3 > "$T/gh/rounds"; printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"; FAKE_PANE=spire:0.0
+}
+
+# ---- the key
+rc=$(run_ls --init); ok "--init makes the key from the lead's pane (rc $rc)" '[ "$rc" = 0 ] && [ -f "$LEAD_STAMP_KEY" ]'
+ok "--init key is 0600" '[ "$(stat -c %a "$LEAD_STAMP_KEY")" = 600 ]'
+ok "--init prints the allowed_signers line" 'grep -Eq "^lead-stamp@realm namespaces=\"lead-stamp,lead-ruling\",valid-after=\"[0-9]{14}Z\" ssh-ed25519 " "$T/out"'
+rc=$(run_ls --init); ok "--init refuses to replace a key (rc $rc)" '[ "$rc" = 3 ]'
+read -r KT KB _ < "$LEAD_STAMP_KEY.pub"
+printf 'lead-stamp@realm namespaces="lead-stamp,lead-ruling" %s %s\n' "$KT" "$KB" > "$T/allowed"
+verify() {   # verify <namespace> <message> <token>: the gate's check, written out independently
+  local a; a=$(printf '%s' "$3" | fold -w 70)
+  printf -- '-----BEGIN SSH SIGNATURE-----\n%s\n-----END SSH SIGNATURE-----\n' "$a" > "$T/v.sig"
+  printf '%s' "$2" | ssh-keygen -Y verify -f "$T/allowed" -I lead-stamp@realm -n "$1" -s "$T/v.sig" >/dev/null 2>&1
+}
+
+# ---- the stamp
+reset; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7); ok "a stamp is posted for a last round that says VERDICT: MERGE at the head (rc $rc)" '[ "$rc" = 0 ] && [ -f "$T/gh/posted.md" ]'
+ok "its first line is the canonical stamp at the full head" '[ "$(head -n 1 "$T/gh/posted.md")" = "xreview: MERGE · $MODEL · rounds 3 · $HEAD" ]'
+TOK=$(sed -n 's/^lead-stamp: v1 //p' "$T/gh/posted.md")
+ok "its second line is the signature" '[ "${#TOK}" -gt 100 ]'
+ok "the token verifies over the gate's message (the contract)" 'verify lead-stamp "lead-stamp v1 o/r#7 MERGE $MODEL 3 $HEAD" "$TOK"'
+ok "and not over another PR's message" '! verify lead-stamp "lead-stamp v1 o/r#8 MERGE $MODEL 3 $HEAD" "$TOK"'
+ok "and not in the ruling namespace" '! verify lead-ruling "lead-stamp v1 o/r#7 MERGE $MODEL 3 $HEAD" "$TOK"'
+
+reset; FAKE_PANE=lanes:0.0
+rc=$(run_ls o/r#7); ok "refused outside the lead's pane (rc $rc), nothing posted" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not the lead" "$T/err"'
+reset; FAKE_PANE=""
+rc=$(run_ls o/r#7); ok "refused when tmux names no pane (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+
+for case in "MERGE-AFTER-FIXES:VERDICT: MERGE-AFTER-FIXES" "HOLD:VERDICT: MERGE (HOLD)" "DO-NOT-MERGE:VERDICT: DO-NOT-MERGE"; do
+  reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" "${case#*:}")"
+  rc=$(run_ls o/r#7); ok "refused when the last round says ${case%%:*} (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+done
+reset; comments 7300000001 OWNER "$(roundlog 2 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7); ok "refused when the MERGE round is not the last counted round (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 decade2 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7); ok "refused when the round read another head (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+reset; comments 7300000001 NONE "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7); ok "refused when the round's comment is not by a trusted author (rc $rc)" '[ "$rc" = 3 ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\nmodel: gpt-other'
+rc=$(run_ls o/r#7); ok "refused when the round names two models (rc $rc)" '[ "$rc" = 3 ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\nVERDICT: DO-NOT-MERGE'
+rc=$(run_ls o/r#7); ok "refused when the round carries a second VERDICT line (rc $rc)" '[ "$rc" = 3 ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000002 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7); ok "refused when two comments claim the last round (rc $rc)" '[ "$rc" = 3 ]'
+reset; echo 0 > "$T/gh/rounds"; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7); ok "refused with no counted round, said as such (rc $rc)" '[ "$rc" = 3 ] && grep -q "has no counted xreview round" "$T/err"'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7 --dry-run); ok "--dry-run prints the stamp and posts nothing (rc $rc)" '[ "$rc" = 0 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "^lead-stamp: v1 " "$T/out"'
+chmod 644 "$LEAD_STAMP_KEY"; reset
+rc=$(run_ls o/r#7); ok "refused with a key that is not 0600 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not a plain 0600 file" "$T/err"'
+chmod 600 "$LEAD_STAMP_KEY"
+ln -s "$LEAD_STAMP_KEY" "$T/key/link"; reset
+rc=$(LEAD_STAMP_KEY="$T/key/link" run_ls o/r#7); ok "refused with a key that is a symlink (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+mkdir -m 600 "$T/key/dir"; reset
+rc=$(LEAD_STAMP_KEY="$T/key/dir" run_ls o/r#7); ok "refused with a key path that is a 0600 directory, not a file (rc $rc)" '[ "$rc" = 3 ] && grep -q "not a plain 0600 file" "$T/err"'
+chmod 700 "$T/key/dir"
+reset; cp "$T/state/lead.session" "$T/lead.ok"; printf 'session=%s\npane=spire:0.0\npane=lanes:0.0\n' "$SID" > "$T/state/lead.session"
+rc=$(run_ls o/r#7); ok "a lead record with two pane lines makes nobody the lead (rc $rc)" '[ "$rc" = 3 ]'
+rm -f "$T/state/lead.session"; ln -s "$T/lead.ok" "$T/state/lead.session"
+rc=$(run_ls o/r#7); ok "a lead record that is a symlink makes nobody the lead (rc $rc)" '[ "$rc" = 3 ]'
+rm -f "$T/state/lead.session"; cp "$T/lead.ok" "$T/state/lead.session"
+
+# ---- a ruling
+VSHA=f638847ced5d5b14e83ae9b44837d9159c21b2e7
+reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"
+printf 'Lead ruling (Sen, Tue 2026-12-15 12:3x) after xreview round 3, comment 7300000005 (DO-NOT-MERGE at f638847c).\nMerge once the two fixes land.\n' > "$T/ruling.md"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling is posted with its signature line (rc $rc)" '[ "$rc" = 0 ] && head -n 1 "$T/gh/posted.md" | grep -q "^Lead ruling (Sen"'
+RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md")
+ok "the ruling token verifies over the gate's ruling message (the contract)" 'verify lead-ruling "lead-ruling v1 o/r#7 7300000005 DO-NOT-MERGE $MODEL 3 $VSHA" "$RTOK"'
+ok "and not over the old message without the verdict's fields" '! verify lead-ruling "lead-ruling v1 o/r#7 7300000005 $VSHA" "$RTOK"'
+reset; printf 'A ruling, comment 7300000005\n' > "$T/bad.md"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/bad.md"); ok "a ruling text not starting 'Lead ruling (Sen' is refused (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+reset; printf 'Lead ruling (Sen) without the citation\n' > "$T/bad.md"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/bad.md"); ok "a ruling that does not cite the verdict is refused (rc $rc)" '[ "$rc" = 3 ]'
+reset; comments 7300000005 OWNER "no verdict line here"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling on a comment with no canonical verdict is refused (rc $rc)" '[ "$rc" = 3 ]'
+reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"$'\n'"xreview: MERGE · $MODEL · round 3 · $VSHA"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling on a comment with two canonical lines is refused (rc $rc)" '[ "$rc" = 3 ] && grep -q "2 canonical" "$T/err"'
+
+# ---- --am-i-lead
+FAKE_PANE=lanes:0.0
+ok "--am-i-lead: the record's session id is the lead from any pane" 'python3 -I "$LS" --am-i-lead --session "$SID"'
+ok "--am-i-lead: another session in another pane is not" '! python3 -I "$LS" --am-i-lead --session "$OTHER_SID"'
+FAKE_PANE=spire:0.0
+ok "--am-i-lead: the record's pane is the lead" 'python3 -I "$LS" --am-i-lead'
+
+# ---- the guard
+export DREAMTEAM_STAMPGUARD_LOG="$T/guard.log" DREAMTEAM_CONFIG="$T/none.json"
+guard() {   # guard <tool> <session> <command or file_path>: prints the exit code
+  local key=command; [ "$1" = Read ] && key=file_path
+  jq -n --arg t "$1" --arg s "$2" --arg c "$3" --arg k "$key" --arg cwd "$T" \
+     '{tool_name: $t, session_id: $s, cwd: $cwd, tool_input: {($k): $c}}' | bash "$GUARD" >/dev/null 2>"$T/gerr"; echo $?
+}
+FAKE_PANE=lanes:0.0
+printf 'xreview: MERGE · %s · rounds 3 · %s\n' "$MODEL" "$HEAD" > "$T/stamp.md"
+printf '**xreview: MERGE** · %s · rounds 3 · %s\n' "$MODEL" "$HEAD" > "$T/stamp2.md"
+roundlog 3 "$HEAD" 'VERDICT: MERGE' > "$T/log.md"
+cp "$T/ruling.md" "$T/ruling2.md"
+ok "guard: a lane posting a stamp file is blocked" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 2 ]'
+ok "guard: a bold stamp is the same shape" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@stamp2.md")" = 2 ]'
+ok "guard: the lead posting a hand-typed stamp is blocked too (use lead-stamp)" '[ "$(guard Bash "$SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 2 ] && grep -q "scripts/lead-stamp" "$T/gerr"'
+ok "guard: an inline -f body stamp is blocked" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -f body='"'"'xreview: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+ok "guard: gh pr comment --body-file with a stamp is blocked" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body-file $T/stamp.md")" = 2 ]'
+ok "guard: a hand-posted ruling is blocked" '[ "$(guard Bash "$SID" "gh api repos/o/r/issues/7/comments -F body=@$T/ruling2.md")" = 2 ]'
+ok "guard: a lane's round log posts" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/log.md")" = 0 ]'
+ok "guard: a comment that only mentions a stamp mid-line posts" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -f body=\"see the lead stamp, not xreview: MERGE\"")" = 0 ]'
+ok "guard: a lane running lead-stamp is blocked" '[ "$(guard Bash "$OTHER_SID" "~/Projects/dreamteam/scripts/lead-stamp o/r#7")" = 2 ]'
+ok "guard: a lane reading the key is blocked" '[ "$(guard Read "$OTHER_SID" "$HOME/.config/lead-stamp/id_ed25519")" = 2 ]'
+ok "guard: a lane catting the key is blocked" '[ "$(guard Bash "$OTHER_SID" "cat ~/.config/lead-stamp/id_ed25519")" = 2 ]'
+ok "guard: the lead runs lead-stamp" '[ "$(guard Bash "$SID" "scripts/lead-stamp o/r#7")" = 0 ]'
+ok "guard: the lead reads its key directory" '[ "$(guard Read "$SID" "$HOME/.config/lead-stamp/id_ed25519.pub")" = 0 ]'
+ok "guard: a path that only contains the word passes" '[ "$(guard Bash "$OTHER_SID" "ls ~/srv/wt/rw-lead-stamp-20261215 scratch/lead-stamp.log")" = 0 ]'
+ok "guard: STAMP_GUARD_OK=1 lets a deliberate post through and logs it" '[ "$(guard Bash "$OTHER_SID" "STAMP_GUARD_OK=1 gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 0 ] && grep -q "ALLOWED bypass=STAMP_GUARD_OK=1 (A)" "$T/guard.log"'
+echo '{"stampguard": {"mode": "off"}}' > "$T/off.json"
+ok "guard: mode off (the kill switch) lets it through and logs it" '[ "$(DREAMTEAM_CONFIG="$T/off.json" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 0 ] && grep -q "bypass=stampguard.mode=off" "$T/guard.log"'
+echo '{"stampguard": {"mode": "warn"}}' > "$T/warn.json"
+ok "guard: mode warn lets a stamp post run, logs WOULD-BLOCK and warns" '[ "$(DREAMTEAM_CONFIG="$T/warn.json" guard Bash "$SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 0 ] && grep -q "WOULD-BLOCK mode=warn" "$T/guard.log" && grep -q "warn mode, not blocking" "$T/gerr"'
+ok "guard: mode warn still lets a lane run the signer only with a warning" '[ "$(DREAMTEAM_CONFIG="$T/warn.json" guard Bash "$OTHER_SID" "scripts/lead-stamp o/r#7")" = 0 ] && grep -q "warn mode" "$T/gerr"'
+echo '{"stampguard": {"mode": "bogus"}}' > "$T/bogus.json"
+ok "guard: an unknown mode enforces" '[ "$(DREAMTEAM_CONFIG="$T/bogus.json" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 2 ]'
+ok "guard: the shipped config.json is in warn mode (rollout step 2)" '[ "$(jq -r .stampguard.mode "$ROOT/config.json")" = warn ]'
+ok "guard: an unrelated Bash call passes" '[ "$(guard Bash "$OTHER_SID" "git status")" = 0 ]'
+
+# ==== xreview dt#430 r1 (each note's negative cases) ====
+FAKE_PANE=spire:0.0
+stamp_ok() {  # stamp_ok <label> <comment body>: refused, nothing posted
+  reset; comments 7300000001 OWNER "$2"
+  rc=$(run_ls o/r#7); ok "r1#1: refused when $1 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+}
+# r1 #1 — declarations behind Markdown, malformed or doubled
+stamp_ok "a second verdict hides behind underscore emphasis" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n**_VERDICT: DO-NOT-MERGE_**'
+stamp_ok "a second verdict hides in a block quote" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n> VERDICT: DO-NOT-MERGE'
+stamp_ok "a second verdict is a heading in another case" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n## Verdict: HOLD'
+stamp_ok "a second verdict is a list item" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n- VERDICT: DO-NOT-MERGE'
+stamp_ok "a second verdict sits in an HTML tag" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n<b>VERDICT: HOLD</b>'
+stamp_ok "a second, malformed model line is added" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\nmodel: gpt-x extra'
+stamp_ok "the one model line is malformed" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE' 'gpt-x extra')"
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" '**VERDICT: MERGE**')"
+rc=$(run_ls o/r#7); ok "r1#1: a bold VERDICT: MERGE is still the one declaration (rc $rc)" '[ "$rc" = 0 ]'
+# r1 #2 — a later round, and a head or count that moves between the two reads
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000002 OWNER "$(roundlog 4 "$HEAD" 'VERDICT: DO-NOT-MERGE')"
+rc=$(run_ls o/r#7); ok "r1#2: refused when a trusted round 4 exists past the counter's 3 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "past the counter" "$T/err"'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo 4 > "$T/gh/rounds.next"
+rc=$(run_ls o/r#7); ok "r1#2: refused when the count moves while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE' gpt-other)"; mv "$T/gh/comments.json" "$T/gh/comments.next.json"; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7); ok "r1#2: refused when the last round's record changes while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "changed while signing" "$T/err"'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; printf '{"head": {"sha": "%s"}}' "${HEAD//c/d}" > "$T/gh/pr.next.json"
+rc=$(run_ls o/r#7); ok "r1#2: refused when the head moves while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+# r1 #7 — preflight of the public half; read-back rebuilt from the posted comment; failures after a post are 4
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+mv "$LEAD_STAMP_KEY.pub" "$T/pub.save"
+rc=$(run_ls o/r#7); ok "r1#7: a missing .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+echo "not a key" > "$LEAD_STAMP_KEY.pub"
+rc=$(run_ls o/r#7); ok "r1#7: a malformed .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+ssh-keygen -q -t ed25519 -N "" -f "$T/other" && cp "$T/other.pub" "$LEAD_STAMP_KEY.pub"
+rc=$(run_ls o/r#7); ok "r1#7: another key's .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not the public half" "$T/err"'
+mv "$T/pub.save" "$LEAD_STAMP_KEY.pub"
+mkdir -m 700 "$T/rsa"; ssh-keygen -q -t rsa -b 2048 -N "" -f "$T/rsa/id_rsa"
+rc=$(LEAD_STAMP_KEY="$T/rsa/id_rsa" run_ls o/r#7); ok "r1#7: a key pair that is not ed25519 refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
+cp "$LEAD_STAMP_KEY.pub" "$T/pub.save"; sed -i 's/^ssh-ed25519 /ssh-rsa /' "$LEAD_STAMP_KEY.pub"
+rc=$(run_ls o/r#7); ok "r1#7: the right blob under another key type refuses as not ed25519 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
+mv "$T/pub.save" "$LEAD_STAMP_KEY.pub"
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo 's/rounds 3/rounds 2/' > "$T/gh/tamper"
+rc=$(run_ls o/r#7); ok "r1#7: a read-back whose stamp line changed (token intact) is 4 (rc $rc)" '[ "$rc" = 4 ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo '/^xreview: MERGE/d' > "$T/gh/tamper"
+rc=$(run_ls o/r#7); ok "r1#7: a read-back without the stamp line is 4 (rc $rc)" '[ "$rc" = 4 ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; touch "$T/gh/readfail"
+rc=$(run_ls o/r#7); ok "r1#7: a read-back the API fails is 4, not 5 (rc $rc)" '[ "$rc" = 4 ] && grep -q "could not be checked" "$T/err"'
+reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"; echo 's/comment 7300000005/comment 7300000006/' > "$T/gh/tamper"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "r1#7: a ruling read-back that no longer cites the verdict is 4 (rc $rc)" '[ "$rc" = 4 ]'
+reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "r1#7: an untouched ruling read-back verifies (rc $rc)" '[ "$rc" = 0 ]'
+# r1 #3 — a given session id that is not the record's is final, even in the lead's pane
+FAKE_PANE=spire:0.0
+ok "r1#3: another session in the LEAD's pane is not the lead" '! python3 -I "$LS" --am-i-lead --session "$OTHER_SID"'
+ok "r1#3: and the guard blocks it running the signer" '[ "$(guard Bash "$OTHER_SID" "scripts/lead-stamp o/r#7")" = 2 ]'
+FAKE_PANE=lanes:0.0
+# r1 #4 — execution, not mention; comment posts are always read
+ok "r1#4: the lead's comment that mentions the signer is still read (stamp shape blocked)" '[ "$(guard Bash "$SID" "gh pr comment 7 --body '"'"'xreview: MERGE · gpt-x · rounds 2 · abc1234; use scripts/lead-stamp'"'"'")" = 2 ]'
+ok "r1#4: a lane explaining the signer in a comment posts" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body '"'"'the lead signs with scripts/lead-stamp, not by hand'"'"'")" = 0 ]'
+ok "r1#4: the lead running the signer AND hand-posting a stamp is blocked" '[ "$(guard Bash "$SID" "scripts/lead-stamp o/r#7 --dry-run && gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 2 ]'
+ok "r1#4: a lane running the signer through bash -c is blocked" '[ "$(guard Bash "$OTHER_SID" "bash -c '"'"'cd /x && scripts/lead-stamp o/r#7'"'"'")" = 2 ]'
+ok "r1#4: a lane running the signer in \$( ) is blocked" '[ "$(guard Bash "$OTHER_SID" "echo \"\$(python3 -I scripts/lead-stamp o/r#7)\"")" = 2 ]'
+ok "r1#4: a lane running the signer under nice/timeout is blocked" '[ "$(guard Bash "$OTHER_SID" "FOO=1 timeout 30 nice -n 5 ~/x/scripts/lead-stamp o/r#7")" = 2 ]'
+HD=$(printf "cat > %s/n.md <<'EOF'\nIt's signed by scripts/lead-stamp, the lead's tool\nEOF" "$T")
+ok "r1#4: a heredoc that mentions the signer (with an apostrophe) passes" '[ "$(guard Bash "$OTHER_SID" "$HD")" = 0 ]'
+HD2=$(printf "cat > %s/n.md <<EOF\nscripts/lead-stamp o/r#7 is how the lead signs\nEOF" "$T")
+ok "r1#4: a heredoc line that looks like a signer command is data, not a command" '[ "$(guard Bash "$OTHER_SID" "$HD2")" = 0 ]'
+mkdir -p "$T/broken/scripts"; cp "$ROOT/scripts/stamp-guard.py" "$T/broken/scripts/"; echo 'raise RuntimeError("broken")' > "$T/broken/scripts/lead-stamp"
+ok "r1#6: a lead check that cannot run is 'not the lead' (blocked)" '[ "$(CLAUDE_PLUGIN_ROOT="$T/broken" guard Bash "$SID" "scripts/lead-stamp o/r#7")" = 2 ]'
+# r1 #5 — Markdown, quoted names, stdin, global flags, whole files, --input
+printf '**xreview:** MERGE · %s · rounds 3 · %s\n' "$MODEL" "$HEAD" > "$T/stamp3.md"
+printf 'xreview: **MERGE** · %s · rounds 3 · %s\n' "$MODEL" "$HEAD" > "$T/stamp4.md"
+mkdir -p "$T/a b"; cp "$T/stamp.md" "$T/a b/s.md"
+{ head -c 300000 /dev/zero | tr '\0' 'x'; printf '\n'; cat "$T/stamp.md"; } > "$T/big.md"
+jq -n --arg b "note
+xreview: MERGE · gpt-x · rounds 2 · abc1234" '{body: $b}' > "$T/in.json"
+ok "r1#5: '**xreview:** MERGE' is the shape" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp3.md")" = 2 ]'
+ok "r1#5: 'xreview: **MERGE**' is the shape" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp4.md")" = 2 ]'
+ok "r1#5: a quoted body file with a space in its name is read" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body-file \"$T/a b/s.md\"")" = 2 ]'
+ok "r1#5: a body from stdin is blocked (cannot be read)" '[ "$(guard Bash "$OTHER_SID" "cat $T/stamp.md | gh pr comment 7 --body-file -")" = 2 ] && grep -q "stdin" "$T/gerr"'
+ok "r1#5: body=@- is blocked too" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@- < $T/log.md")" = 2 ]'
+ok "r1#5: gh --repo o/r pr comment is recognised" '[ "$(guard Bash "$OTHER_SID" "gh --repo o/r pr comment 7 --body-file $T/stamp.md")" = 2 ]'
+ok "r1#5: gh -R o/r issue comment is recognised" '[ "$(guard Bash "$OTHER_SID" "gh -R o/r issue comment 7 -F $T/stamp.md")" = 2 ]'
+ok "r1#5: a stamp past 300 kB of a body file is found" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/big.md")" = 2 ]'
+ok "r1#5: gh api --input with a stamp in its JSON body is blocked" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments --input $T/in.json")" = 2 ]'
+ok "r1#5: a body file not written yet passes with a note" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/later.md")" = 0 ] && grep -q "not read" "$T/gerr"'
+# r1 #6 — the key wherever it is configured, relative paths, and failing closed
+gcwd() {   # gcwd <tool> <session> <cwd> <command or file_path>
+  local key=command; [ "$1" = Read ] && key=file_path
+  jq -n --arg t "$1" --arg s "$2" --arg c "$4" --arg k "$key" --arg cwd "$3" \
+     '{tool_name: $t, session_id: $s, cwd: $cwd, tool_input: {($k): $c}}' | bash "$GUARD" >/dev/null 2>"$T/gerr"; echo $?
+}
+ok "r1#6: a Read of the key by a relative name in its directory is blocked" '[ "$(gcwd Read "$OTHER_SID" "$HOME/.config/lead-stamp" id_ed25519)" = 2 ]'
+ok "r1#6: a Read of .config/lead-stamp/… relative to home is blocked" '[ "$(gcwd Read "$OTHER_SID" "$HOME" .config/lead-stamp/id_ed25519)" = 2 ]'
+ok "r1#6: a Read of the configured LEAD_STAMP_KEY outside the default directory is blocked" '[ "$(guard Read "$OTHER_SID" "$LEAD_STAMP_KEY")" = 2 ]'
+ln -sf "$LEAD_STAMP_KEY" "$T/innocent"
+ok "r1#6: a Read through a symlink to the key is blocked" '[ "$(guard Read "$OTHER_SID" "$T/innocent")" = 2 ]'
+ok "r1#6: catting the configured key is blocked" '[ "$(guard Bash "$OTHER_SID" "cat $LEAD_STAMP_KEY")" = 2 ]'
+ok "r1#6: catting id_ed25519 from inside the key directory is blocked" '[ "$(gcwd Bash "$OTHER_SID" "$T/key" "cat id_ed25519")" = 2 ]'
+mkdir -p "$T/nopy"; printf '#!/bin/sh\nexit 127\n' > "$T/nopy/python3"; chmod +x "$T/nopy/python3"
+ok "r1#6: no python3: a lane naming the signer is blocked (fails closed)" '[ "$(PATH="$T/nopy:$PATH" guard Bash "$OTHER_SID" "scripts/lead-stamp o/r#7")" = 2 ] && grep -q "failing closed" "$T/gerr"'
+ok "r1#6: no python3: an unrelated comment post passes" '[ "$(PATH="$T/nopy:$PATH" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/log.md")" = 0 ]'
+ok "r1#6: a payload that is not JSON but names the signer is blocked" '[ "$(printf "not json lead-stamp" | bash "$GUARD" >/dev/null 2>&1; echo $?)" = 2 ]'
+
+
+# ==== xreview dt#430 r2 (each note's case, through the shell entry) ====
+ok "r2#1: gh pr review --body with a stamp is blocked" '[ "$(guard Bash "$OTHER_SID" "gh pr review 7 --approve --body '"'"'xreview: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+printf '{"tool_name":\n"Read","session_id":"%s","cwd":"%s","tool_input":{"file_path":"%s"}}' "$OTHER_SID" "$T" "$LEAD_STAMP_KEY" > "$T/nlread.json"
+ok "r2#1: a Read payload with a newline after the key is still decided (blocked)" '[ "$(bash "$GUARD" < "$T/nlread.json" >/dev/null 2>&1; echo $?)" = 2 ]'
+ok "r2#2: catting a symlink to the key, named nothing like it, is blocked" '[ "$(guard Bash "$OTHER_SID" "cat $T/innocent")" = 2 ]'
+mkdir -p "$T/keys"; : > "$T/keys/secret"
+ok "r2#2: a bare file name in the call's cwd that IS the configured key is blocked" '[ "$(LEAD_STAMP_KEY="$T/keys/secret" gcwd Bash "$OTHER_SID" "$T/keys" "cat secret")" = 2 ]'
+ok "r2#2: the same bare name elsewhere passes" '[ "$(LEAD_STAMP_KEY="$T/keys/secret" gcwd Bash "$OTHER_SID" "$T" "cat secret2")" = 0 ]'
+ok "r2#3: a single-quoted \$( ) naming the signer is text, not a command" '[ "$(guard Bash "$OTHER_SID" "printf '"'"'%s\n'"'"' '"'"'\$(scripts/lead-stamp o/r#7)'"'"'")" = 0 ]'
+ok "r2#3: an escaped \$( ) is text" '[ "$(guard Bash "$OTHER_SID" "echo \\\$(scripts/lead-stamp o/r#7)")" = 0 ]'
+ok "r2#3: a comment naming the signer is text" '[ "$(guard Bash "$OTHER_SID" "ls  # then \$(scripts/lead-stamp o/r#7)")" = 0 ]'
+ok "r2#3: a double-quoted \$( ) still runs (blocked)" '[ "$(guard Bash "$OTHER_SID" "echo \"\$(scripts/lead-stamp o/r#7)\"")" = 2 ]'
+HD3=$(printf 'cat <<EOF\n$(scripts/lead-stamp o/r#7)\nEOF')
+HD4=$(printf 'cat <<EOF\n`scripts/lead-stamp o/r#7`\nEOF')
+HD5=$(printf "cat <<'EOF'\n\$(scripts/lead-stamp o/r#7)\nEOF")
+ok "r2#4: \$( ) in an unquoted heredoc runs (blocked)" '[ "$(guard Bash "$OTHER_SID" "$HD3")" = 2 ]'
+ok "r2#4: backticks in an unquoted heredoc run (blocked)" '[ "$(guard Bash "$OTHER_SID" "$HD4")" = 2 ]'
+ok "r2#4: the same in a quoted heredoc is data" '[ "$(guard Bash "$OTHER_SID" "$HD5")" = 0 ]'
+ok "r2#5: bash -lc runs its string (blocked)" '[ "$(guard Bash "$OTHER_SID" "bash -lc '"'"'scripts/lead-stamp o/r#7'"'"'")" = 2 ]'
+ok "r2#5: a signer inside if/then is a command (blocked)" '[ "$(guard Bash "$OTHER_SID" "if true; then scripts/lead-stamp o/r#7; fi")" = 2 ]'
+ok "r2#5: a signer in a subshell is a command (blocked)" '[ "$(guard Bash "$OTHER_SID" "(scripts/lead-stamp o/r#7)")" = 2 ]'
+ok "r2#5: a signer in a for loop is a command (blocked)" '[ "$(guard Bash "$OTHER_SID" "for r in 7; do scripts/lead-stamp o/r#\$r; done")" = 2 ]'
+ok "r2#5: xargs running the signer is blocked" '[ "$(guard Bash "$OTHER_SID" "echo o/r#7 | xargs scripts/lead-stamp")" = 2 ]'
+ok "r2#5: a gh post inside if/then is read (blocked)" '[ "$(guard Bash "$OTHER_SID" "if true; then gh pr comment 7 --body-file $T/stamp.md; fi")" = 2 ]'
+ok "r2#5: an ordinary for loop passes" '[ "$(guard Bash "$OTHER_SID" "for f in a b; do echo \$f; done")" = 0 ]'
+jq -n '{body: "xreview: MERGE · gpt-x · rounds 2 · abc1234"}' > "$T/in2.json"
+ok "r2#6: --input JSON whose body STARTS with the stamp is blocked" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments --input $T/in2.json")" = 2 ]'
+FAKE_PANE=spire:0.0
+stamp_ok "r2#7: the model is one the gate cannot read (claude-…)" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE' 'claude-opus-4.5')"
+ok "r2#3: a comment holding '; signer' is text, not a second command" '[ "$(guard Bash "$OTHER_SID" "ls # see; scripts/lead-stamp o/r#7")" = 0 ]'
+ok "r2#5: a bare signer name in a subshell is a command (blocked)" '[ "$(guard Bash "$OTHER_SID" "(lead-stamp o/r#7)")" = 2 ]'
+
+# ==== xreview dt#430 r3 (each note's case, through the shell entry) ====
+ok "r3#1: gh pr comment -F<file> (attached) is read (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 -F$T/stamp.md")" = 2 ]'
+ok "r3#1: gh api -Fbody=@<file> (attached) is read (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -Fbody=@$T/stamp.md")" = 2 ]'
+ok "r3#1: gh pr comment -b<text> (attached) is read (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 -b'"'"'xreview: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+ok "r3#2: an ANSI-C quoted inline stamp is read (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body \$'"'"'xreview: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+ok "r3#2: an ANSI-C stamp behind an escape is read (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body \$'"'"'\\x78review: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+HD6=$(printf "printf '%%s\\\\n' '<<EOF'\nscripts/lead-stamp o/r#7\nEOF")
+HD7=$(printf 'cat <<\\EOF\n$(scripts/lead-stamp o/r#7)\nEOF')
+HD8=$(printf 'cat <<E"O"F\n$(scripts/lead-stamp o/r#7)\nEOF')
+ok "r3#3: a quoted '<<EOF' is text; the next line still runs (blocked)" '[ "$(guard Bash "$OTHER_SID" "$HD6")" = 2 ]'
+ok "r3#4: a <<\\EOF heredoc body is data" '[ "$(guard Bash "$OTHER_SID" "$HD7")" = 0 ]'
+ok "r3#4: a partly quoted delimiter (<<E\"O\"F) is quoted: data" '[ "$(guard Bash "$OTHER_SID" "$HD8")" = 0 ]'
+ln -sf "$LEAD_STAMP_KEY" "$T/innocent2"
+ok "r3#5: env KEY=<symlink to the key> is a key read (blocked)" '[ "$(gcwd Bash "$OTHER_SID" "$T" "env KEY=innocent2 python3 -c 0")" = 2 ]'
+FAKE_PANE=spire:0.0
+ok "r3#6: in the lead pane, a payload with no session id is not the lead (blocked)" '[ "$(jq -n --arg c "scripts/lead-stamp o/r#7" --arg cwd "$T" "{tool_name: \"Bash\", cwd: \$cwd, tool_input: {command: \$c}}" | bash "$GUARD" >/dev/null 2>&1; echo $?)" = 2 ]'
+ok "r3#6: in the lead pane, an empty session id is not the lead (blocked)" '[ "$(guard Bash "" "scripts/lead-stamp o/r#7")" = 2 ]'
+ok "r3#6: in the lead pane, the lead's session id still runs the signer" '[ "$(guard Bash "$SID" "scripts/lead-stamp o/r#7 --dry-run")" = 0 ]'
+
+# ==== xreview dt#430 r4 (each note's case, through the shell entry) ====
+ok "r4#1: \$'\\u78review…' (a short \\u escape) is decoded as bash does (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body \$'"'"'\\u78review: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+ok "r4#1: \$'\\170review…' (octal) is decoded (blocked)" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body \$'"'"'\\170review: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+ok "r4#1: an ordinary \$'…' body passes" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body \$'"'"'line one\\nline two'"'"'")" = 0 ]'
+HD9=$(printf "cat <<'E\\\\OF'\nordinary data\nE\\\\OF\nscripts/lead-stamp o/r#7")
+HD10=$(printf "cat <<'E\\\\OF'\nscripts/lead-stamp o/r#7\nE\\\\OF")
+ok "r4#2: <<'E\\OF' ends at E\\OF; the signer after it runs (blocked)" '[ "$(guard Bash "$OTHER_SID" "$HD9")" = 2 ]'
+ok "r4#2: a signer line inside <<'E\\OF' is data" '[ "$(guard Bash "$OTHER_SID" "$HD10")" = 0 ]'
+ok "r4#3: a leading redirection does not hide the signer (blocked)" '[ "$(guard Bash "$OTHER_SID" "> $T/out scripts/lead-stamp o/r#7")" = 2 ]'
+ok "r4#3: 2>file before the signer does not hide it (blocked)" '[ "$(guard Bash "$OTHER_SID" "2>$T/err2 scripts/lead-stamp o/r#7")" = 2 ]'
+ok "r4#3: an ordinary redirect passes" '[ "$(guard Bash "$OTHER_SID" "echo a > $T/out")" = 0 ]'
+echo "lead-stamp: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]

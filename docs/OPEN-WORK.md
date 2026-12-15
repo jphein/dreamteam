@@ -33,9 +33,65 @@ as errors (the line fails), never as zero.
   stale, unowned). The first run of a day stands; a failed run adds nothing.
 - Owners of GitHub items come from `~/.config/dreamteam/repo-owners.tsv` (`owner/repo` or repo name, else `sen`).
 
+## Freshness (why a count can move the wrong way)
+
+On 2026-12-15 `tooling_friction` rose 290 to 319 on the day #428 closed 65 rows: familiar's `~/Projects/dreamteam`
+had not fetched, so the run read a ledger from before #428 (the other 29 was a reader change, measured separately).
+A working copy can lag its remote, so a ledger that lives in git is never read from the working copy:
+
+- **TOOLING-FRICTION** (`OPEN_WORK_TF_REPO`, default `~/Projects/dreamteam`): `git fetch` then `git show origin/main:docs/TOOLING-FRICTION.md`
+  (`OPEN_WORK_LEDGER_REF` to change the ref). A failed fetch is an **error**. The bytes read must hash to the blob the
+  ref names (blob control). A tip older than `OPEN_WORK_LEDGER_MAX_AGE_H` (24) makes the count a lower bound (`warn`):
+  a quiet repo, or a fetch that sees nothing new. A working copy that differs from the ref is said in `info`.
+- **plan FRICTION** (`OPEN_WORK_PLAN_REPO`, default `~/srv/plan.realm.watch`, local-only, no remote to fetch): read from
+  `git show HEAD:docs/FRICTION.md`, the gated state, never from the working file (a restored older version with a trivial
+  edit and a fresh mtime defeats every mtime or history check, xreview round 3). The bytes must hash to HEAD's blob. When
+  the working file differs from HEAD the count is a lower bound (`warn`): rows only in the working file are not counted.
+- **Tooling-friction closed rule: the default is OPEN** (Sen, after xreview round 13: free-text cells kept reading closed
+  by default, one more shape per round). A Fix cell counts closed only when it BEGINS with an explicit terminal marker
+  (closed, fixed, `fix:`, done, merged, shipped, resolved, declined, moot, won't fix, a commit sha, or a GitHub PR link) AND
+  names no unfinished word anywhere (pending, needed, todo, not yet, not verified, still open, follow-up, failed, remaining,
+  blocked, waiting, partial, incomplete, in progress, investigating, in review, planned, `?`...). An empty cell, `Open...`,
+  and anything unrecognised is open, so the count errs high, never low. There is no special case: a dated
+  `CLOSED verified` cell that says "follow-up needed" or "failed" is open too. A row with extra cells keeps its last cell only
+  when that cell is explicitly terminal and the cells folded in front of it say nothing open or unfinished.
+  On the merged ledger (origin/main fce4579+, 568 rows) this reads 447 open: 175 start `Open`, 74 `STILL OPEN`, 71 NOT
+  VERIFIABLE or DUP, 68 empty cells and about 183 free-text cells (mostly prose "Lesson..." rows) that carry no terminal
+  marker. The cure for the high count is in the ledger, not the instrument: begin a closed row's Fix cell with `Fixed`,
+  `Closed` or a sha, and it drops out.
+- **DEFERRALS** (Syncthing'd, untracked, so nothing to fetch): a newest list last modified more than `OPEN_WORK_DEFERRALS_MAX_AGE_D` (14) days ago, a `.sync-conflict-` or partial `.syncthing.*.tmp` file in the
+  folder, or an older-named list modified later than the newest-by-name one, makes the count a lower bound.
+- `OPEN_WORK_TOOLING_FRICTION` / `OPEN_WORK_PLAN_FRICTION` (a file path) bypass these controls, so they are refused (an error) unless `OPEN_WORK_ALLOW_OVERRIDE=1`: for tests, never for the timer.
+
+## Asks: JP and household
+
+The `asks` count is still the CLI's (all of open, snoozed, handback). The line and the JSON also say how it splits, from
+plan.realm.watch's own rule (plan-62, merged 3d57f37), read from `GET /api/asks?assignees=all` with the `X-Ask-Key` header:
+each row carries booleans `on_now` and `household`; `household` is assignee `cassandra`, or `both-cassandra` in
+`jpqueue.hers_quiet_ids`. The split is **jp** (assignee jp, not household, with how many are `on_now`), **household**
+(the flag) and **other** (jackson, jessi, realmwatch, both, a both-cassandra that is not quiet). Example:
+`asks 232 (jp 167 of which 120 on now, household 44, other 21)`.
+
+- The key is read from `OPEN_WORK_ASK_KEY_FILE` (default `~/Projects/plan.realm.watch/data/ask.key`, familiar only) inside the
+  process: never in argv, the output, the JSON or the snapshot.
+- The API is a facet and a control, not the count of record. Its id set must equal the CLI's, with the same status per id
+  and well-typed fields (`on_now`, `household` booleans). If the key is missing, the API is down, or anything does not
+  reconcile, **no split is published** and the asks note says so: the line is `warn` (a lower bound: the count is complete,
+  the split is not). A split is never guessed from the CLI's lines. An empty list is accepted only when the CLI also has none.
+- The snapshot line carries `asks_split` so the burn-down can chart JP's own number.
+
 ## Tests
 
-`tests/test-open-work.sh` (hermetic: stub `flow`, `ask`, `gh` on PATH; fixtures for the files) and
-`tests/perturb-open-work.sh` (breaks the no-zero rule in a copy two ways; the test must go red on both).
+`tests/test-open-work.sh` (hermetic: stub `flow`, `ask`, `gh` on PATH; fixtures for the files),
+`tests/test-open-work-fresh.sh` (a bare origin and a clone left behind: the fetched ref is counted, a failed fetch is an
+error, an old tip warns, the plan file's age, Syncthing conflicts), `tests/test-open-work-units.sh` (the timer units) and
+`tests/perturb-open-work.sh` (breaks the no-zero rule two ways and the freshness rule two ways in a copy; the tests must go red on each).
 
-The systemd timer (daily) comes after this lands.
+## Timer
+
+`systemd/dreamteam-open-work.timer` (daily 07:55, `Persistent=true`) starts `dreamteam-open-work.service`, a oneshot that
+runs `scripts/open-work.sh` from the familiar checkout at idle I/O priority. This PR vendors the units; it does not
+install them (`scripts/timers-ctl.sh` manages only its own fixed list). Install on familiar with
+`systemctl --user link ~/Projects/dreamteam/systemd/dreamteam-open-work.{service,timer}` then
+`systemctl --user enable --now dreamteam-open-work.timer`. The run is ~4–5 minutes (`TimeoutStartSec=15min`).
+The CHECK line is published to the checks dir like every other CHECK.

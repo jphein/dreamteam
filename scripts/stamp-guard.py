@@ -1,0 +1,660 @@
+#!/usr/bin/env python3
+"""dreamteam — STAMP GUARD, the decision half (scripts/stamp-guard.sh is the PreToolUse(Bash|Read) entry).
+
+The speed bump in front of the lead's signed stamp (Sen 2026-12-15 12:03; TOOLING-FRICTION rows 476 and 571). Every
+lane posts to GitHub as the same user, and lanes posted the lead's stamp shape "xreview: MERGE · <model> · rounds N ·
+<sha>" by accident five times. scripts/lead-stamp now signs the stamp, and the infra-PR gate counts only a signed one;
+this hook stops the accident before it is posted.
+
+WHAT IT BLOCKS (exit 2, one line naming the allowed form):
+  (A) anyone posting a GitHub comment (gh [-R o/r] api …/comments, gh pr|issue comment, gh pr review) whose body has a
+      line in the stamp shape ("xreview: <OUTCOME>" at a line start) or starting "Lead ruling (Sen". Lines are read
+      through lead-stamp's own Markdown reader (_plain), so "**xreview:** MERGE" and "xreview: **MERGE**" are the
+      shape too. The body is read from: inline -f/-F body=…, --body/-b, the command text itself (a heredoc), and every
+      file named by body=@…, --body-file/-F (pr/issue comment) or --input (api), quoted names with spaces included,
+      relative names against the call's cwd, read whole. A body from stdin (body=@-, --body-file -) cannot be read
+      before the post: blocked, with the allowed form. A named file that does not exist yet (written earlier in the
+      same command) is not read; the command text, which holds a heredoc, still is, and stderr says the file was not.
+      Checked for every comment post, the lead's included, even in a command that also runs the signer.
+  (B) a session that is NOT the lead EXECUTING scripts/lead-stamp (the command word of a pipeline element, also inside
+      bash -c / sh -c / eval / $( ) / backticks, through env, sudo, nice, ionice, timeout, command, exec and python3),
+      or touching the key: ~/.config/lead-stamp/ or the configured $LEAD_STAMP_KEY in a Bash command or a Read, paths
+      resolved against the call's cwd and through symlinks. A mention of scripts/lead-stamp in text is not execution.
+THE LEAD is decided by its record, never a name: lead-stamp's is_lead(<the payload's session id>); a given session id
+that is not the record's is final, whatever the pane.
+
+A SPEED BUMP, NOT A BOUNDARY: it reads command text and named files. Every session runs as the same user with sudo; a
+lane that sets out to forge can. Its job is the accidents, and the signature's job is the evidence.
+Bypass for a deliberate post: lead the command with STAMP_GUARD_OK=1. One line per bypass in $DREAMTEAM_STAMPGUARD_LOG
+(default ~/.claude/state/dreamteam/stamp-guard.log).
+FAILS CLOSED where (B) is concerned: a payload that cannot be read, or a lead check that cannot run, is "not the lead"
+for any call that names the signer or the key. Otherwise a malformed payload passes.
+Mode: config `stampguard.mode` = warn (ships first: logs "WOULD-BLOCK" and lets the call run) | enforce | off (the kill
+switch, logged like a bypass). A missing config or any other value enforces.
+Exit: 0 pass · 2 block.
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shlex
+import sys
+import time
+
+ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CFG = os.environ.get("DREAMTEAM_CONFIG") or os.path.join(ROOT, "config.json")
+LOG = os.environ.get("DREAMTEAM_STAMPGUARD_LOG") or os.path.expanduser("~/.claude/state/dreamteam/stamp-guard.log")
+OUTCOMES = r"(?:MERGE|DO-NOT-MERGE|MERGE-AFTER-FIXES|NO-GO|GO|BLOCK|APPROVED?|CLEAN|HOLD)"
+STAMP = re.compile(r"^(?i:x-?review)\s*:\s*" + OUTCOMES + r"(?![A-Za-z-])")
+RULING = re.compile(r"^Lead ruling \(Sen")
+WRAPPERS = {"env", "sudo", "nice", "ionice", "timeout", "command", "exec", "nohup", "stdbuf", "time"}
+INTERPRETERS = re.compile(r"^(?:python[0-9.]*|bash|sh|dash|zsh)$")
+SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n", "|&", ";;"}
+MAX_BODY = 4 << 20
+ALLOWED_A = ("The lead posts it with scripts/lead-stamp <owner/repo#N> (or --ruling <id> --text-file <f>); a lane posts "
+             "'xreview log (lane <name>) round N (head <sha>)' with the VERDICT line verbatim")
+ALLOWED_B = ("scripts/lead-stamp and its key are the lead's (by lead.session); a lane posts its round as "
+             "'xreview log (lane <name>) round N (head <sha>)' with the VERDICT line verbatim")
+
+
+class _LeadStamp:
+    """scripts/lead-stamp as a module, loaded on first use (a Read of an ordinary file never needs it)."""
+    mod = None
+
+    def __getattr__(self, name):
+        if _LeadStamp.mod is None:
+            loader = importlib.machinery.SourceFileLoader("lead_stamp", os.path.join(ROOT, "scripts", "lead-stamp"))
+            spec = importlib.util.spec_from_loader("lead_stamp", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            _LeadStamp.mod = mod
+        return getattr(_LeadStamp.mod, name)
+
+
+LS = _LeadStamp()
+
+
+# ── reading a body ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+def shaped(text: str) -> bool:
+    for line in text.replace("\\n", "\n").splitlines():
+        p = LS._plain(line)
+        if STAMP.match(p) or RULING.match(p):
+            return True
+    return False
+
+
+def _resolve(path: str, cwd: str) -> str:
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path) and cwd:
+        path = os.path.join(cwd, path)
+    return os.path.realpath(path)
+
+
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+SHELLS = re.compile(r"^(?:bash|sh|dash|zsh|ksh)$")
+PYTHON = re.compile(r"^python[0-9.]*$")
+SHELL_C = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")          # -c, -lc, -ec, -xec …: the next operand is a command string
+KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "fi", "done", "esac"}
+# syntax this parser does not model (case arms, loops' word lists, functions) and programs that run another program
+# from their arguments: inside these, ANY word that names the signer counts as running it (xreview dt#430 r2 #5)
+OPAQUE = {"case", "for", "select", "function", "coproc", "xargs", "find", "parallel", "watch", "flock", "su",
+          "runuser", "setsid", "unshare", "chroot", "systemd-run", "script", "busybox"}
+
+
+def heredoc_ops(line: str) -> list[tuple[bool, str]]:
+    """(quoted, delimiter) of each here-document OPERATOR on LINE: a << outside quotes and comments, not <<<
+    (xreview dt#430 r3 #3: a quoted '<<EOF' is text). A delimiter with any quote or backslash in it (<<'EOF', <<"EOF",
+    <<\\EOF, <<E"O"F) is quoted, and its body is literal; the delimiter is the word with those removed (r3 #4)."""
+    out, i, n, sq, dq = [], 0, len(line), False, False
+    while i < n:
+        c = line[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif not dq and c == "#" and (i == 0 or line[i - 1] in " \t;&|()"):
+            break
+        elif not dq and line.startswith("<<", i) and not line.startswith("<<<", i) and (i == 0 or line[i - 1] != "<"):
+            j = i + 2 + (line[i + 2:i + 3] == "-")
+            while j < n and line[j] in " \t":
+                j += 1
+            k, q, wsq, wdq = j, False, False, False
+            while k < n and (wsq or wdq or line[k] not in " \t;&|<>()"):
+                ch = line[k]
+                if wsq:
+                    wsq = ch != "'"
+                elif ch == "\\":
+                    q, k = True, k + 1
+                elif ch == "'" and not wdq:
+                    q = wsq = True
+                elif ch == '"':
+                    q, wdq = True, not wdq
+                k += 1
+            word = line[j:k]
+            if word:
+                out.append((q, unquote_word(word)))
+            i = k
+            continue
+        i += 1
+    return out
+
+
+def unquote_word(word: str) -> str:
+    """WORD with quote removal as bash does it (xreview dt#430 r4 #2): inside '…' every character is literal,
+    backslashes included; inside "…" a backslash escapes only $ ` " \\; outside, a backslash escapes the next
+    character."""
+    out, i, n, sq, dq = [], 0, len(word), False, False
+    while i < n:
+        c = word[i]
+        if sq:
+            if c == "'":
+                sq = False
+            else:
+                out.append(c)
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif c == "\\" and i + 1 < n:
+            nxt = word[i + 1]
+            if dq and nxt not in '$`"\\':
+                out.append(c)
+            else:
+                out.append(nxt)
+                i += 1
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def split_heredocs(cmd: str) -> tuple[str, list[str]]:
+    """(CMD without here-document bodies, the bodies of the UNQUOTED ones). A quoted delimiter (<<'EOF') makes the
+    body literal data; an unquoted one still expands $( ) and backticks, so its body is scanned for those
+    (xreview dt#430 r2 #4). shaped() reads the whole text either way."""
+    out, expanding, lines, i = [], [], cmd.split("\n"), 0
+    while i < len(lines):
+        out.append(lines[i])
+        docs = heredoc_ops(lines[i])
+        i += 1
+        for quote, end in docs:
+            body = []
+            while i < len(lines) and lines[i].strip() != end:
+                body.append(lines[i])
+                i += 1
+            i += 1
+            if not quote:
+                expanding.append("\n".join(body))
+    return "\n".join(out), expanding
+
+
+def strip_comments(cmd: str) -> str:
+    """CMD without shell comments: a # that starts a word, outside quotes, to the end of its line. shlex's own
+    commenters would cut 'o/r#7' mid-word, which bash never does."""
+    out, i, n, sq, dq = [], 0, len(cmd), False, False
+    while i < n:
+        c = cmd[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif c == "#" and not dq and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            j = cmd.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _tokens(cmd: str) -> list[str] | None:
+    try:
+        lex = shlex.shlex(strip_comments(cmd), posix=True, punctuation_chars=";&|\n<>")
+        lex.whitespace = " \t\r"
+        lex.whitespace_split = True
+        lex.commenters = ""
+        return list(lex)
+    except ValueError:
+        return None
+
+
+def _close(text: str, i: int) -> int:
+    """Index of the ) that closes a $( whose body starts at I (quote- and escape-aware), or len(text)."""
+    depth, sq, dq, n = 1, False, False, len(text)
+    while i < n:
+        c = text[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif not dq and c == "(":
+            depth += 1
+        elif not dq and c == ")":
+            depth -= 1
+            if not depth:
+                return i
+        i += 1
+    return n
+
+
+def substitutions(text: str, doc: bool = False) -> list[str]:
+    """The text of every $( … ) and ` … ` the shell would EXPAND in TEXT: not inside single quotes, not escaped, not in
+    a comment (xreview dt#430 r2 #3). Inside double quotes they expand. DOC: an unquoted here-document body, where
+    quotes are literal and only escapes stop an expansion. Nested ones are found by the caller's recursion."""
+    out, i, n, sq, dq = [], 0, len(text), False, False
+    while i < n:
+        c = text[i]
+        if sq:
+            sq = c != "'"
+            i += 1
+        elif c == "\\":
+            i += 2
+        elif not doc and c == "'" and not dq:
+            sq, i = True, i + 1
+        elif not doc and c == '"':
+            dq, i = not dq, i + 1
+        elif not doc and not dq and c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("$((", i):
+            i += 3                                   # arithmetic, not a command
+        elif text.startswith("$(", i):
+            j = _close(text, i + 2)
+            out.append(text[i + 2:j])
+            i = j + 1
+        elif c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
+def _word(w: str) -> str:
+    """A command word as the shell would run it: a subshell's or a group's brackets are not part of the name."""
+    return w.lstrip("({").rstrip(")}")
+
+
+def segments(cmd: str, depth: int = 0) -> list[list[str]] | None:
+    """The simple commands of CMD, each starting at its command word: assignments, keywords (if/then/do/!/{ …) and
+    wrappers (env, sudo, nice, timeout, xargs …) stripped; shell -c strings (any -…c… flag), eval, $( ), backticks and
+    unquoted here-documents split in turn. None when the text cannot be tokenised (unbalanced quotes)."""
+    cmd, docs = split_heredocs(cmd)
+    toks = _tokens(cmd)
+    if toks is None:
+        return None
+    extra = []
+    if depth < 4:
+        subs = substitutions(cmd) + [s for d in docs for s in substitutions(d, doc=True)]
+        for sub in subs:
+            inner = segments(sub, depth + 1)
+            if inner is None:
+                return None
+            extra.extend(inner)
+    out, cur = [], []
+    for t in toks + [";"]:
+        if t and set(t) <= set(";&|\n"):
+            if cur:
+                out.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    done = []
+    for seg in out:
+        i = 0
+        while i < len(seg):
+            w = _word(seg[i])
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or w in KEYWORDS or w == "":
+                i += 1
+            elif w and set(w) <= set("<>&"):          # a leading redirection and its target (dt#430 r4 #3)
+                i += 2
+            elif w.isdigit() and i + 1 < len(seg) and seg[i + 1] and set(seg[i + 1]) <= set("<>&"):
+                i += 3                                  # 2> file
+            elif os.path.basename(w) in WRAPPERS:
+                i += 1
+                while i < len(seg) and (seg[i].startswith("-") or re.fullmatch(r"[0-9.]+[smhd]?", seg[i])
+                                        or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[i])):
+                    i += 1 + (seg[i] in ("-n", "-c", "-u", "-s", "-k", "-g", "-C", "-I", "-L", "-P", "-d"))
+            else:
+                break
+        seg = [_word(seg[i])] + seg[i + 1:] if i < len(seg) else []
+        if not seg:
+            continue
+        base = os.path.basename(seg[0])
+        if depth < 4 and (SHELLS.match(base) or base == "eval"):
+            if base == "eval":
+                inner = segments(" ".join(seg[1:]), depth + 1)
+            else:
+                j = next((k for k, a in enumerate(seg[1:], 1) if SHELL_C.match(a)), None)
+                if j is not None:   # bash -lc 'cmd': the first operand after the flag is the command string
+                    k = next((m for m in range(j + 1, len(seg)) if not seg[m].startswith("-")), None)
+                    inner = segments(seg[k], depth + 1) if k is not None else []
+                else:               # bash script …: the script is the command word
+                    rest = [a for a in seg[1:] if not a.startswith("-")]
+                    inner = [rest] if rest else []
+            if inner is None:
+                return None
+            done.extend(inner)
+        elif PYTHON.match(base):
+            if "-c" in seg[1:]:     # Python source: a word naming the signer in it is taken as running it
+                if any("lead-stamp" in a for a in seg[1:]):
+                    done.append(["lead-stamp"])
+            else:
+                rest = [a for a in seg[1:] if not a.startswith("-")]
+                if rest:
+                    done.append(rest)
+        elif base in OPAQUE and any(os.path.basename(_word(a)) == "lead-stamp" for a in seg[1:]):
+            done.append(["lead-stamp"])
+        done.append(seg)
+    return done + extra
+
+
+def runs_signer(segs: list[list[str]]) -> bool:
+    return any(os.path.basename(s[0]) == "lead-stamp" for s in segs if s)
+
+
+def gh_post(seg: list[str]) -> tuple[str, list[str]] | None:
+    """('api'|'comment', args) when SEG posts a comment with gh, else None."""
+    if not seg or os.path.basename(seg[0]) != "gh":
+        return None
+    a, i = seg[1:], 0
+    while i < len(a) and a[i].startswith("-"):   # global flags before the subcommand: -R o/r, --repo o/r, --repo=o/r
+        i += 1 if "=" in a[i] else 2
+    a = a[i:]
+    if a[:1] == ["api"] and any("comments" in x for x in a[1:]):
+        return "api", a[1:]
+    if a[:2] in (["pr", "comment"], ["issue", "comment"], ["pr", "review"]):
+        return "comment", a[2:]
+    return None
+
+
+def bodies(kind: str, args: list[str]) -> tuple[list[str], list[str], bool]:
+    """(inline texts, named files, from stdin) of one gh post."""
+    texts, files, stdin = [], [], False
+    norm = []   # an attached short operand (-Fstamp.md, -Fbody=@f, -bTEXT) is the flag and its operand (dt#430 r3 #1)
+    for x in args:
+        if len(x) > 2 and x[0] == "-" and x[1] in "fFb" and x[1] != "-":
+            norm += [x[:2], x[2:]]
+        else:
+            norm.append(x)
+    args = norm
+
+    def take(i):
+        return args[i + 1] if i + 1 < len(args) else ""
+    for i, x in enumerate(args):
+        flag, _, val = x.partition("=") if x.startswith("--") else (x, "", "")
+        has_eq = x.startswith("--") and "=" in x
+        if kind == "api" and x in ("-f", "-F", "--field", "--raw-field") or (kind == "api" and has_eq and
+                                                                            flag in ("--field", "--raw-field")):
+            v = val if has_eq else take(i)
+            if v.startswith("body="):
+                v = v[5:]
+                if v.startswith("@") and x != "-f" and flag != "--raw-field":
+                    if v == "@-":
+                        stdin = True
+                    else:
+                        files.append(v[1:])
+                else:
+                    texts.append(v)
+            elif v.startswith("body@"):
+                files.append(v[5:])
+        elif kind == "api" and flag == "--input":
+            v = val if has_eq else take(i)
+            stdin = stdin or v == "-"
+            if v != "-":
+                files.append(v)
+        elif kind == "comment" and (x in ("-b", "--body") or flag == "--body"):
+            texts.append(val if has_eq else take(i))
+        elif kind == "comment" and (x in ("-F", "--body-file") or flag == "--body-file"):
+            v = val if has_eq else take(i)
+            stdin = stdin or v == "-"
+            if v != "-":
+                files.append(v)
+    return texts, files, stdin
+
+
+def _ansi_c(t: str) -> str:
+    """A $'…' word as bash expands it: shlex leaves the $ on and the escapes in (xreview dt#430 r3 #2). "" if T is
+    not one."""
+    if not t.startswith("$"):
+        return ""
+    return bash_ansi_c(t[1:])
+
+
+SIMPLE_ESC = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+              "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def bash_ansi_c(s: str) -> str:
+    """The body of a $'…' word decoded as bash does: \\a…\\v, \\nnn (1-3 octal), \\xHH (1-2 hex), \\uHHHH (1-4),
+    \\UHHHHHHHH (1-8), \\cX; an unknown escape keeps its backslash (xreview dt#430 r4 #1: Python's codec needs four
+    digits for \\u, so $'\\u78review' was missed). A trailing quote, if shlex left one, is dropped."""
+    out, i, n = [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c != "\\" or i + 1 >= n:
+            out.append(c)
+            i += 1
+            continue
+        e = s[i + 1]
+        i += 2
+        if e in SIMPLE_ESC:
+            out.append(SIMPLE_ESC[e])
+        elif e in "01234567":
+            j = i
+            while j < n and j < i + 2 and s[j] in "01234567":
+                j += 1
+            out.append(chr(int(e + s[i:j], 8) & 0xFF))
+            i = j
+        elif e in "xuU":
+            width = {"x": 2, "u": 4, "U": 8}[e]
+            j = i
+            while j < n and j < i + width and s[j] in "0123456789abcdefABCDEF":
+                j += 1
+            if j == i:
+                out.append("\\" + e)
+            else:
+                try:
+                    out.append(chr(int(s[i:j], 16)))
+                except (ValueError, OverflowError):
+                    out.append("?")
+                i = j
+        elif e == "c" and i < n:
+            out.append(chr(ord(s[i]) & 0x1F))
+            i += 1
+        else:
+            out.append("\\" + e)
+    return "".join(out)
+
+
+def _json_body(text: str) -> str:
+    """The "body" string of a JSON object (gh api --input), else "" (xreview dt#430 r2 #6)."""
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return ""
+    b = obj.get("body") if isinstance(obj, dict) else None
+    return b if isinstance(b, str) else ""
+
+
+# ── the decision ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def key_paths() -> tuple[str, str | None]:
+    """(the default key directory, the configured key file or None), both resolved."""
+    default_dir = os.path.realpath(os.path.expanduser("~/.config/lead-stamp"))
+    k = os.environ.get("LEAD_STAMP_KEY")
+    return default_dir, (os.path.realpath(os.path.expanduser(k)) if k else None)
+
+
+def touches_key(path: str, cwd: str) -> bool:
+    d, k = key_paths()
+    r = _resolve(path, cwd)
+    return r == d or r.startswith(d + os.sep) or (k is not None and r == k)
+
+
+def bash_touches_key(cmd: str, cwd: str, segs: list[list[str]] | None) -> bool:
+    d, k = key_paths()
+    if ".config/lead-stamp" in cmd or d in cmd or (k and (k in cmd or os.environ.get("LEAD_STAMP_KEY", "") in cmd)):
+        return True
+    # every word, from the segments AND the raw text (stripping env/assignments drops KEY=innocent: dt#430 r3 #5)
+    raw = [_tokens(cmd) or []] + [_tokens(x) or [] for x in substitutions(cmd)]
+    for s in list(segs or []) + raw:
+        for w in s:   # a bare name resolves against the call's cwd (xreview dt#430 r2 #2)
+            for cand in (w, w.partition("=")[2]):
+                if not cand or len(cand) > 4096:
+                    continue
+                try:
+                    if touches_key(cand, cwd):
+                        return True
+                except (OSError, ValueError):
+                    continue
+    return False
+
+
+def decide(payload: dict) -> tuple[str, str, str]:
+    """('pass'|'block', message, logged text)."""
+    tool = payload.get("tool_name") or ""
+    session = payload.get("session_id") or ""
+    cwd = payload.get("cwd") or ""
+    ti = payload.get("tool_input") or {}
+
+    def lead() -> bool:
+        # the guard never takes the pane alone: a payload without a valid session id is not the lead (dt#430 r3 #6)
+        try:
+            if not session or not LS.SID.match(session):
+                return False
+            return LS.is_lead(session)
+        except Exception:   # noqa: BLE001 — a check that cannot run is "not the lead"
+            return False
+
+    if tool == "Read":
+        fp = str(ti.get("file_path") or "")
+        if fp and touches_key(fp, cwd) and not lead():
+            return "block", "the lead-stamp key is the lead's (by lead.session); only the lead reads it", fp
+        return "pass", "", ""
+    if tool != "Bash":
+        return "pass", "", ""
+    cmd = str(ti.get("command") or "")
+    if not cmd:
+        return "pass", "", ""
+    bypass = bool(re.match(r"^\s*STAMP_GUARD_OK=1\s", cmd))
+    segs = segments(cmd)
+    # (B): unparsable text that names the signer counts as running it (fail closed)
+    signer = runs_signer(segs) if segs is not None else bool(
+        re.search(r"(^|[^\w.-])lead-stamp(\s|$|[\"';|&)])", cmd))
+    if (signer or bash_touches_key(cmd, cwd, segs)) and not lead():
+        if bypass:
+            return "pass", "bypass=STAMP_GUARD_OK=1 (B)", cmd
+        return "block", ALLOWED_B, cmd
+    # (A): every comment post, whoever runs it, signer or not in the same command
+    posts = [p for s in (segs or []) if (p := gh_post(s))]
+    if segs is None and re.search(r"\bgh\b.*\b(?:comment|review)", cmd, re.S):
+        posts = [("unparsed", [])]
+    if not posts:
+        return "pass", "", ""
+    hit, unread = "", []
+    if shaped(cmd):
+        hit = "the command text"
+    for kind, args in posts:
+        if kind == "unparsed":
+            continue
+        texts, files, stdin = bodies(kind, args)
+        if not hit and any(shaped(t) or shaped(_ansi_c(t)) for t in texts):
+            hit = "the inline body"
+        for f in files:
+            if hit:
+                break
+            r = _resolve(f, cwd)
+            try:
+                with open(r, "rb") as fh:
+                    data = fh.read(MAX_BODY + 1)
+            except OSError:
+                unread.append(f)
+                continue
+            text = data.decode("utf-8", "replace")
+            if len(data) > MAX_BODY or shaped(text) or shaped(_json_body(text)):
+                hit = r
+        if not hit and stdin:
+            if bypass:
+                return "pass", "bypass=STAMP_GUARD_OK=1 (A, stdin)", cmd
+            return "block", ("a comment body from stdin cannot be read before it is posted; write the body to a file "
+                             "and post it with -F body=@<file> (or --body-file <file>)"), cmd
+    if hit:
+        if bypass:
+            return "pass", "bypass=STAMP_GUARD_OK=1 (A)", cmd
+        return "block", (f"this comment ({hit}) carries the lead's stamp or ruling shape, and a hand-typed one is "
+                         f"unsigned. {ALLOWED_A}"), cmd
+    if unread:
+        return "pass", f"note: body file(s) not read (not there yet?): {', '.join(unread)[:200]}", ""
+    return "pass", "", ""
+
+
+def mode() -> str:
+    try:
+        with open(CFG) as fh:
+            m = (json.load(fh).get("stampguard") or {}).get("mode")
+    except (OSError, ValueError, AttributeError):
+        m = None
+    return m if m in ("warn", "off") else "enforce"
+
+
+def note(why: str, text: str) -> None:
+    flat = re.sub(r"[\n\r\t]", " ", text)[:300]
+    line = f"{time.strftime('%F %T')} stamp-guard ALLOWED {why} cmd={flat}\n"
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        with open(LOG, "a") as fh:
+            fh.write(line)
+    except OSError:
+        sys.stderr.write(line)
+
+
+def main() -> int:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        if not isinstance(payload, dict):
+            raise ValueError("not an object")
+    except ValueError:
+        return 9   # the shell half decides: fail closed when the raw text names the signer or the key
+    verdict, msg, text = decide(payload)
+    if verdict == "pass":
+        if msg.startswith("bypass="):
+            note(msg, text)
+        elif msg.startswith("note:"):
+            print(f"⚠ DREAMTEAM STAMP GUARD — {msg[6:]}; the command text was checked", file=sys.stderr)
+        return 0
+    m = mode()
+    if m == "off":
+        note("bypass=stampguard.mode=off", text)
+        return 0
+    if m == "warn":
+        note("WOULD-BLOCK mode=warn", text)
+        print(f"⚠ DREAMTEAM STAMP GUARD (warn mode, not blocking) — {msg}", file=sys.stderr)
+        return 0
+    print(f"🛑 DREAMTEAM STAMP GUARD — {msg}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

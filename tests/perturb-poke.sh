@@ -4,6 +4,8 @@
 # tests/test-poke.sh or tests/test-pane-plain.sh red. A mutation
 # whose text is not found exactly once prints NOT APPLIED and fails the harness.
 set -uo pipefail
+# friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-poke.XXXXXX") || exit 2
 trap 'rm -rf -- "${T:?}"' EXIT

@@ -181,5 +181,9 @@
       "never_sweep": "Never read, never swept. plan.realm.watch is local-only and holds JP's plan state."
     }
   },
-  "_notes_per_host_overlay_2026_11_17": "Per-host overlays: config.<host>.json beside this file (host = hostname -s, lower-cased) is deep-merged over it by scripts/lib/config.sh (mem-gate, mem-budget, overnight-guarded, lane-check) and by dashboard-data.sh. Shared defaults stay here; a host's own floors go in its overlay (familiar: config.familiar.json). tests/run.sh pins DREAMTEAM_HOST=dreamteam-test. New keys: memory.minSwapFreeMB (mem-gate, default 0), lane.minAvailableMB/minSwapFreeMB (lane-check.sh, default 0), overnight.min_available_mb/min_swap_free_mb (the nightly guard, default 0)."
+  "_notes_per_host_overlay_2026_11_17": "Per-host overlays: config.<host>.json beside this file (host = hostname -s, lower-cased) is deep-merged over it by scripts/lib/config.sh (mem-gate, mem-budget, overnight-guarded, lane-check) and by dashboard-data.sh. Shared defaults stay here; a host's own floors go in its overlay (familiar: config.familiar.json). tests/run.sh pins DREAMTEAM_HOST=dreamteam-test. New keys: memory.minSwapFreeMB (mem-gate, default 0), lane.minAvailableMB/minSwapFreeMB (lane-check.sh, default 0), overnight.min_available_mb/min_swap_free_mb (the nightly guard, default 0).",
+  "stampguard": {
+    "mode": "warn",
+    "_notes": "stamp-guard.sh (PreToolUse Bash|Read, every session): nobody hand-posts the lead stamp or ruling shape, and only the lead (lead.session) runs scripts/lead-stamp or reads ~/.config/lead-stamp/. Rollout (Sen 2026-12-15 12:20): warn for a day (logs WOULD-BLOCK to ~/.claude/state/dreamteam/stamp-guard.log); enforce after the lead's first signed stamp verifies with realmwatch fleetwatch_infra_prs.py --verify-stamp. off = kill switch. A missing config enforces."
+  }
 }

@@ -51,6 +51,8 @@ EOF
   printf '%s\n' "ba98765432cd  [snoozed] Replug the strip  due 2026-12-19  2m  house  ha→spire  key=y:2" > "$S/ask-snoozed.txt"
   : > "$S/ask-handback.txt"
   cat "$S/ask-open.txt" "$S/ask-snoozed.txt" > "$S/ask-all.txt"
+  printf '%s\n' '[{"id":"0123456789ab","status":"open","assignee":"jp","on_now":true,"household":false},{"id":"ba98765432cd","status":"snoozed","assignee":"cassandra","on_now":false,"household":true}]' > "$S/asks-api.json"
+  printf 'fixture-key-not-a-secret\n' > "$TMP/ask.key"
   for w in user org; do
     for k in pr issue; do
       echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-$w-$k-open.json"
@@ -99,7 +101,7 @@ run() {  # run [args…]: the instrument, hermetic, against the fixtures
   env OPEN_WORK_DIR="${TEST_STATE:-$TMP/state}" DREAMTEAM_CHECKS_DIR="$TMP/checks" DREAMTEAM_NOW="${RUN_NOW:-$NOW}" \
     OPEN_WORK_TOOLING_FRICTION="$TMP/def/TF.md" OPEN_WORK_PLAN_FRICTION="$TMP/def/PF.md" \
     OPEN_WORK_DEFERRALS_DIR="$TMP/def/roll" OPEN_WORK_DEFERRALS_TRIAGE="$TMP/def/triage.md" \
-    OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="${TEST_HANDOFF_ROOTS:-$TMP/proj}" OPEN_WORK_NO_IONICE=1 OPEN_WORK_FLOW_CAP="${TEST_FLOW_CAP:-500}" \
+    OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="${TEST_HANDOFF_ROOTS:-$TMP/proj}" OPEN_WORK_NO_IONICE=1 OPEN_WORK_ALLOW_OVERRIDE=1 OPEN_WORK_ASK_KEY_FILE="$TMP/ask.key" OPEN_WORK_ASKS_API="${TEST_ASKS_API:-file://$S/asks-api.json}" OPEN_WORK_FLOW_CAP="${TEST_FLOW_CAP:-500}" \
     DREAMTEAM_REPO_OWNERS="$TMP/owners.tsv" HOME="$TMP/home" \
     "$ROOT/scripts/open-work.sh" "$@" > "$TMP/out" 2> "$TMP/err"
   RC=$?
@@ -137,7 +139,7 @@ reset_fixtures
 cat > "$S/flow-open.json" <<EOF
 [{"id":"aaaa1111","lane":"ha","what":"fresh","state":"in-progress","ordered_at":$((NOW-86400)),"last_checkpoint_at":$((NOW-60)),"state_at":$((NOW-60))}]
 EOF
-: > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; echo "0123456789ab  [done] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"
+: > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; echo "0123456789ab  [done] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"; echo '[]' > "$S/asks-api.json"
 echo '| Date | Tool | What | Fix |' > "$TMP/def/TF.md"; echo '|---|---|---|---|' >> "$TMP/def/TF.md"; echo '| 2026-12-01 | t | w | fixed in x |' >> "$TMP/def/TF.md"
 sed -i '/| open |/d' "$TMP/def/PF.md"; sed -i '/184ec1c9/!{/06d5b83b/d}' "$TMP/def/roll/DEFERRALS-2026-12-10.md"
 echo '{"total_count":0,"incomplete_results":false,"items":[]}' > "$S/gh-user-pr-open.json"
@@ -244,7 +246,12 @@ check "a symlinked ledger is refused and nothing is written through it" 'echo "$
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookI | wrapper | Implemented the wrapper and deployed the initial version; remaining failures are blocked |' >> "$TMP/def/TF.md"; run
 check "tooling friction: unfinished wording beyond char 40 of a cell that does not open with a terminal word: open" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
 reset_fixtures; printf '%s\n' '| 2026-12-15 | hookJ | the real fix | fixed: remaining details are in the PR but it is done |' >> "$TMP/def/TF.md"; run
-check "tooling friction: a cell opening with a terminal word stays closed even if it mentions remaining" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+check "tooling friction: a terminal-led cell that mentions remaining work is NOT proven closed: it counts as open (conservative, round 6)" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookS | partial | Fixed parser; deployment failed |' '| 2026-12-15 | hookT | replay | CLOSED verified 2026-12-15 (nebula): an earlier attempt failed, this one is merged |' >> "$TMP/def/TF.md"; run
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookU | long | Fixed the parser and updated documentation for the entire command suite; partially implemented support for nested tables. |' >> "$TMP/def/TF.md"; run
+check "tooling friction: 'partially' after character 60 of a terminal-led cell still opens it" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookS | partial | Fixed parser; deployment failed |' '| 2026-12-15 | hookT | replay | CLOSED verified 2026-12-15 (nebula): an earlier attempt failed, this one is merged |' >> "$TMP/def/TF.md"; run
+check "tooling friction: 'Fixed parser; deployment failed' is open; a CLOSED verified cell that says failed is open too (no special exception, default flipped)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
 reset_fixtures; printf '%s\n' '2026-12-15 | Tool Open' >> "$TMP/def/TF.md"; run
 check "a damaged line inside the table block (one pipe) is counted: lower bound" 'echo "$LINE" | grep -q "lower bound"'
 reset_fixtures; echo '{"total_count":3,"incomplete_results":false,"items":[{"number":7,"title":"a","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"},{"number":7,"title":"a","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"},{"number":8,"title":"b","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"}]}' > "$S/gh-user-pr-open.json"; run
@@ -300,6 +307,66 @@ check "a row with no trailing pipe and a closed last cell is closed" '[ "$(src t
 # 16 xreview round 11
 reset_fixtures; printf '%s\n' '#123 | 2026-12-15 | Open' >> "$TMP/def/TF.md"; run
 check "a table-ish line starting with # after the header is counted as unparsed: lower bound, not ok" 'echo "$LINE" | grep -q "lower bound"'
+
+# 17 xreview round 3 of the timer PR: a terminal-led cell that names work left is open; nebula's CLOSED verified is authoritative
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookP | partial | Fixed parser; follow-up needed |' '| 2026-12-15 | hookQ | pr | merged (PR pending) |' '| 2026-12-15 | hookR | replay | CLOSED verified 2026-12-15 (nebula): the guard is not yet needed elsewhere |' >> "$TMP/def/TF.md"; run
+check "tooling friction: 'Fixed parser; follow-up needed' and 'merged (PR pending)' are open; a CLOSED verified cell with 'not yet needed' is open too (1 base open + 3)" '[ "$(src tooling_friction "s[\"count\"]")" = 4 ]'
+
+# 18 xreview round 8 of the timer PR
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookV | x | Closed verified; follow-up implementation incomplete and in progress |' '| 2026-12-15 | hookW | y | CLOSED verified 2026-12-15 (nebula): partially applied |' '| 2026-12-15 | hookX | z | CLOSED verified 2026-12-15 (nebula): fully merged |' >> "$TMP/def/TF.md"; run
+check "tooling friction: an undated 'Closed verified' with incomplete/in progress is open; a dated CLOSED verified that says partially is open; a clean dated one is closed (1 base + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+reset_fixtures; printf '%s\n' '| 12-15 | a | /now | x | shipped; implementation incomplete |' '| 12-15 | b | /now | x | shipped, half-done |' '| 12-15 | c | /now | x | shipped; work in progress |' >> "$TMP/def/PF.md"; run
+check "plan friction: shipped with incomplete / half-done / in progress is open (1 base open + 3)" '[ "$(src plan_friction "s[\"count\"]")" = 4 ]'
+
+# 19 xreview round 11 of the timer PR: only the triaged row's own id closes
+reset_fixtures; printf '%s\n' '| snippet `99999999` | DUP | duplicate of `06d5b83b`, same ask |' >> "$TMP/def/triage.md"; run
+check "deferrals: an id mentioned in the evidence of a DUP line does not close that other row (06d5b83b stays open; 184ec1c9 closed by its own line)" '[ "$(src deferrals "s[\"count\"]")" = 1 ] && src deferrals "[i[\"id\"] for i in s[\"items\"]]" | grep -q 06d5b83b'
+
+# 20 xreview round 12 of the timer PR
+reset_fixtures; printf '%s\n' '| 2026-12-15 | hookY | mig | In progress — parser migration |' >> "$TMP/def/TF.md"; run
+check "tooling friction: a non-terminal cell 'In progress — parser migration' is open (1 base + 1)" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+
+# 21 round 13 and the flipped default: a Fix cell is OPEN unless it BEGINS with an explicit terminal marker and names no
+# unfinished word anywhere; anything unrecognised is open (the count errs high, never low)
+reset_fixtures; printf '%s\n' '| 2026-12-15 | CLI | Incorrect output | Open: investigate pending output | done |' >> "$TMP/def/TF.md"; run
+check "r13 #1: an extra-cell row whose folded cells say Open/pending and whose last cell is 'done' is open (1 base + 1)" '[ "$(src tooling_friction "s[\"count\"]")" = 2 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | CLI | stray | pipe | fixed in dreamteam#12 |' >> "$TMP/def/TF.md"; run
+check "extra cells with a clean terminal last cell and nothing open in front stay closed (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | Closed verified 2026-12-15; follow-up needed |' '| 2026-12-15 | b | x | Closed verified 2026-12-15; verification failed |' >> "$TMP/def/TF.md"; run
+check "r13 #2: 'Closed verified ...; follow-up needed' and '...; verification failed' are open (1 base + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | Investigating |' '| 2026-12-15 | b | x | In review |' >> "$TMP/def/TF.md"; run
+check "r13 #3: 'Investigating' and 'In review' are open (1 base + 2)" '[ "$(src tooling_friction "s[\"count\"]")" = 3 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | qwerty zxcv 12345 |' '| 2026-12-15 | b | x | Lesson: judge by parsing |' '| 2026-12-15 | c | x | ??? |' >> "$TMP/def/TF.md"; run
+check "random junk and unrecognised free text read OPEN: the default is open (1 base + 3)" '[ "$(src tooling_friction "s[\"count\"]")" = 4 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | abc1234 the parser now rejects it |' '| 2026-12-15 | b | x | https://github.com/jphein/dreamteam/pull/428 |' '| 2026-12-15 | c | x | merged in dreamteam#9 |' '| 2026-12-15 | d | x | Done. |' >> "$TMP/def/TF.md"; run
+check "explicit terminal markers (a sha, a PR link, merged, done) with nothing unfinished are closed (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+
+# 22 handoffs: an unreadable directory is a counted lower bound, never an error (the final familiar run failed the whole line on one)
+reset_fixtures; mkdir -p "$TMP/proj/locked/inner"; chmod 000 "$TMP/proj/locked"; run
+chmod 755 "$TMP/proj/locked"
+check "handoffs: a directory find cannot enter is a lower-bound note, the source stays ok" '[ "$(src handoffs "s[\"status\"]")" = ok ] && src handoffs "s.get(\"note\",\"\")" | grep -q "not readable"'
+
+# 23 the JP / household split of the asks (plan.realm.watch /api/asks: on_now and household fields)
+reset_fixtures; run
+check "asks split: the fixture reads jp 1 (1 on now), household 1, other 0, and the line says so" '[ "$(src asks "s[\"split\"][\"jp\"]")" = 1 ] && [ "$(src asks "s[\"split\"][\"on_now_jp\"]")" = 1 ] && [ "$(src asks "s[\"split\"][\"household\"]")" = 1 ] && [ "$(src asks "s[\"split\"][\"other\"]")" = 0 ] && echo "$LINE" | grep -q "asks 2 (jp 1 of which 1 on now, household 1, other 0)"'
+check "asks split: items carry assignee, household and on_now; household does not touch the count of record" '[ "$(src asks "s[\"count\"]")" = 2 ] && [ "$(src asks "[i[\"household\"] for i in s[\"items\"]]")" = "[False, True]" ]'
+check "asks split: the snapshot line records it" 'grep -q "\"asks_split\"" "$TMP/state/snapshots.jsonl"'
+reset_fixtures; rm -f "$TMP/ask.key"; run
+check "asks split: no key on this host: the count stays, the split is NOT published, and the line is a lower bound" '[ "$(src asks "s[\"count\"]")" = 2 ] && [ "$(src asks "s.get(\"split\")")" = None ] && echo "$LINE" | grep -q "lower bound for asks"'
+reset_fixtures; echo '[]' > "$S/asks-api.json"; run
+check "asks split: a blind API that returns [] while the CLI lists 2 asks does not reconcile: no split, a lower bound" '[ "$(src asks "s.get(\"split\")")" = None ] && src asks "s.get(\"note\",\"\")" | grep -q "did not reconcile"'
+reset_fixtures; echo '[{"id":"0123456789ab","status":"open","assignee":"jp","on_now":true,"household":false},{"id":"ba98765432cd","status":"open","assignee":"cassandra","on_now":false,"household":true}]' > "$S/asks-api.json"; run
+check "asks split: a status that differs between the API and the CLI does not reconcile" 'src asks "s.get(\"note\",\"\")" | grep -q "status(es) differ"'
+reset_fixtures; echo '[{"id":"0123456789ab","status":"open","assignee":"jp","on_now":"yes","household":false},{"id":"ba98765432cd","status":"snoozed","assignee":"cassandra","on_now":false,"household":true}]' > "$S/asks-api.json"; run
+check "asks split: a household/on_now that is not a boolean does not reconcile" 'src asks "s.get(\"note\",\"\")" | grep -q "booleans"'
+reset_fixtures; echo 'not json' > "$S/asks-api.json"; run
+check "asks split: an API that does not return JSON is a note, not a crash and not a guess" '[ "$(src asks "s[\"status\"]")" = ok ] && [ "$(src asks "s.get(\"split\")")" = None ] && src asks "s.get(\"note\",\"\")" | grep -q "unavailable"'
+check "asks split: the key is never written to the output or the JSON" '! grep -rq "fixture-key-not-a-secret" "$TMP/out" "$TMP/err" "$TMP/state" "$TMP/checks" 2>/dev/null'
+# xreview round 1 of the split PR: a key with a newline makes http.client echo it in an exception: only a fixed message may be written
+reset_fixtures; printf 'leaky-token-123\nx\n' > "$TMP/ask.key"; TEST_ASKS_API="http://127.0.0.1:9/api/asks" run; unset TEST_ASKS_API
+check "asks split: a key that makes the HTTP client raise is never echoed (only the exception type is written)" '! grep -rq "leaky-token-123" "$TMP/out" "$TMP/err" "$TMP/state" "$TMP/checks" 2>/dev/null'
+reset_fixtures; : > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; : > "$S/ask-handback.txt"; echo "0123456789ab  [done] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"; echo '[]' > "$S/asks-api.json"; run
+check "asks split: with no active asks there is nothing to split: no split and no note (an empty API answer is not trusted as a control)" '[ "$(src asks "s.get(\"split\")")" = None ] && [ "$(src asks "s.get(\"note\",\"\")")" = "" ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
