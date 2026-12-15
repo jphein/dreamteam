@@ -49,6 +49,10 @@ INFO = {}    # per source: something worth knowing that does not make the count 
 NOTES = {}   # per source: something the reader could not see. The count is then a LOWER BOUND: said in the JSON, and the line cannot be ok
 
 
+def add(d, key, msg):
+    d[key] = f"{d[key]}; {msg}" if d.get(key) else msg
+
+
 def run(argv, timeout=TIMEOUT):
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -67,6 +71,86 @@ def run_json(argv):
         return json.loads(out)
     except ValueError as e:
         raise SourceError(f"{argv[0]}: not JSON ({e})")
+
+
+LEDGER_MAX_AGE_H = int(os.environ.get("OPEN_WORK_LEDGER_MAX_AGE_H", "24"))
+
+
+def git_bytes(repo, *args):
+    """Run git in repo and return stdout bytes; any failure (no git, timeout, non-zero exit) is a SourceError."""
+    try:
+        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise SourceError("git: command not found")
+    except subprocess.TimeoutExpired:
+        raise SourceError(f"git {args[0]}: timed out after {TIMEOUT}s")
+    if p.returncode != 0:
+        raise SourceError(f"git {' '.join(args[:3])}: exit {p.returncode}: {p.stderr.decode('utf-8', 'replace').strip()[:160]}")
+    return p.stdout
+
+
+def blob_id(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def fresh_repo_text(repo, rel, source, ref):
+    """The text of `rel` as it is on `ref` (remote/branch) of the repo AFTER a fetch, never the working copy: a working
+    copy can lag its remote (familiar's dreamteam sat behind #428 on 2026-12-15 and the count moved the wrong way).
+    Controls: a failed fetch is an error, not a stale read; the bytes read must hash to the blob the ref names; a tip
+    older than OPEN_WORK_LEDGER_MAX_AGE_H makes the count a lower bound (a quiet repo or a fetch that sees nothing new)."""
+    if not os.path.exists(os.path.join(repo, ".git")):
+        raise SourceError(f"{source}: {repo} is not a git checkout")
+    remote, _, branch = ref.partition("/")
+    if not remote or not branch:
+        raise SourceError(f"{source}: ref '{ref}' is not remote/branch")
+    git_bytes(repo, "fetch", "--quiet", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+    tip = git_bytes(repo, "rev-parse", "--verify", ref).decode().strip()
+    want = git_bytes(repo, "rev-parse", "--verify", f"{ref}:{rel}").decode().strip()
+    data = git_bytes(repo, "show", f"{ref}:{rel}")
+    if blob_id(data) != want:
+        raise SourceError(f"{source}: the bytes read do not hash to the blob {want[:12]} that {ref} names")
+    tip_t = int(git_bytes(repo, "log", "-1", "--format=%ct", ref).decode().strip())
+    age_h = (NOW - tip_t) / 3600
+    SCOPE[source] = f"{rel} as of {ref} {tip[:9]} ({iso(tip_t)}), fetched this run"
+    if age_h > LEDGER_MAX_AGE_H:
+        NOTES[source] = f"{ref} tip is {age_h:.0f} h old (limit {LEDGER_MAX_AGE_H} h): a quiet repo or a fetch that sees nothing new (a lower bound)"
+    wc = os.path.join(repo, rel)
+    try:
+        if os.path.isfile(wc) and blob_id(open(wc, "rb").read()) != want:
+            INFO[source] = f"the working copy of {rel} differs from {ref} (it lags or leads); the fetched {ref} was read"
+    except OSError:
+        pass
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SourceError(f"{source}: {rel} is not UTF-8 ({e})")
+
+
+def local_repo_text(repo, rel, source):
+    """A ledger in a local-only repo (no remote, so no fetch): the working file is the live one. Control: its mtime
+    against the last gated merge (the last commit that touched it). A working file OLDER than that commit is a lagging
+    checkout: an error. A file that differs from HEAD but is newer is uncommitted work: read, and said in INFO."""
+    path = os.path.join(repo, rel)
+    if not os.path.isfile(path):
+        raise SourceError(f"{path}: not a readable file")
+    if not os.path.exists(os.path.join(repo, ".git")):
+        raise SourceError(f"{source}: {repo} is not a git checkout")
+    raw = open(path, "rb").read()
+    mt = int(os.path.getmtime(path))
+    last = git_bytes(repo, "log", "-1", "--format=%ct", "--", rel).decode().strip()
+    if not last:
+        raise SourceError(f"{source}: {rel} has no commit in {repo}")
+    last = int(last)
+    head = git_bytes(repo, "rev-parse", "--verify", f"HEAD:{rel}").decode().strip()
+    SCOPE[source] = f"{rel}, last gated change {iso(last)}, file modified {iso(mt)}"
+    if blob_id(raw) != head:
+        if mt < last:
+            raise SourceError(f"{source}: {rel} (modified {iso(mt)}) is older than the last gated merge ({iso(last)}) and differs from HEAD: a lagging checkout")
+        INFO[source] = f"{rel} has edits newer than the last gated merge ({iso(last)}); the working file was read"
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SourceError(f"{source}: {rel} is not UTF-8 ({e})")
 
 
 def days(epoch):
@@ -265,15 +349,15 @@ def split_cells(line):
     return cells
 
 
-def table_rows(path, header_need, source):
+def table_rows(path, header_need, source, text=None):
     """(header, rows) of the first Markdown table whose header holds every word of header_need. Cells split on a bare
     pipe; a column is found by its header word (col()), never by position. A data line with too few cells, or a line
     with the pipes of a row but no outer pipe, is not silently dropped: it is counted in NOTES (the count is then a
     lower bound). A missing header is an error."""
-    if not os.path.isfile(path):
+    if text is None and not os.path.isfile(path):
         raise SourceError(f"{path}: not a readable file")
     header, rows, skipped, padded, extra, in_block = None, [], 0, 0, 0, False
-    for ln in open(path, encoding="utf-8"):
+    for ln in (text.splitlines() if text is not None else open(path, encoding="utf-8")):
         ln = ln.rstrip("\n")
         if not ln.strip() or (ln.lstrip().startswith("#") and not (header is not None and "|" in ln)):
             in_block = False
@@ -313,9 +397,9 @@ def table_rows(path, header_need, source):
     if header is None:
         raise SourceError(f"{path}: no table header with {header_need} (the file shape changed?)")
     if padded or extra:
-        INFO[source] = (f"{padded} row(s) with missing cells counted as open; " if padded else "") + (f"{extra} row(s) with extra cells: closed only if the last cell opens with a terminal word" if extra else "")
+        add(INFO, source, ((f"{padded} row(s) with missing cells counted as open; " if padded else "") + (f"{extra} row(s) with extra cells: closed only if the last cell opens with a terminal word" if extra else "")).rstrip("; "))
     if skipped:
-        NOTES[source] = f"{skipped} table line(s) not parsed as rows (a lower bound)"
+        add(NOTES, source, f"{skipped} table line(s) not parsed as rows (a lower bound)")
     return header, rows
 
 
@@ -371,8 +455,15 @@ def date_epoch(cell):
 
 
 def read_tooling_friction():
-    path = os.environ.get("OPEN_WORK_TOOLING_FRICTION", os.path.join(HOME, "Projects/dreamteam/docs/TOOLING-FRICTION.md"))
-    header, rows = table_rows(path, ["date", "tool", "fix"], "tooling_friction")
+    override = os.environ.get("OPEN_WORK_TOOLING_FRICTION")
+    if override:   # a file path given by hand: read as is, and said so (no freshness control can apply)
+        add(INFO, "tooling_friction", f"read from the override path {override}, no fetch and no freshness control")
+        path, text = override, None
+    else:
+        repo = os.environ.get("OPEN_WORK_TF_REPO", os.path.join(HOME, "Projects/dreamteam"))
+        path = os.path.join(repo, "docs/TOOLING-FRICTION.md")
+        text = fresh_repo_text(repo, "docs/TOOLING-FRICTION.md", "tooling_friction", os.environ.get("OPEN_WORK_LEDGER_REF", "origin/main"))
+    header, rows = table_rows(path, ["date", "tool", "fix"], "tooling_friction", text)
     di, ti, fi = col(header, "date", "tooling_friction"), col(header, "tool", "tooling_friction"), col(header, "fix", "tooling_friction")
     out, closed = [], 0
     for c in rows:
@@ -391,8 +482,15 @@ def read_tooling_friction():
 
 
 def read_plan_friction():
-    path = os.environ.get("OPEN_WORK_PLAN_FRICTION", os.path.join(HOME, "srv/plan.realm.watch/docs/FRICTION.md"))
-    header, rows = table_rows(path, ["date", "status"], "plan_friction")
+    override = os.environ.get("OPEN_WORK_PLAN_FRICTION")
+    if override:
+        add(INFO, "plan_friction", f"read from the override path {override}, no freshness control")
+        path, text = override, None
+    else:
+        repo = os.environ.get("OPEN_WORK_PLAN_REPO", os.path.join(HOME, "srv/plan.realm.watch"))
+        path = os.path.join(repo, "docs/FRICTION.md")
+        text = local_repo_text(repo, "docs/FRICTION.md", "plan_friction")
+    header, rows = table_rows(path, ["date", "status"], "plan_friction", text)
     di, si = col(header, "date", "plan_friction"), col(header, "status", "plan_friction")
     gi = 1 if len(header) > 1 and si != 1 and di != 1 else (0 if di != 0 else 1)
     out, closed = [], 0
@@ -419,7 +517,15 @@ def read_deferrals():
     if not files:
         raise SourceError(f"{d}: no DEFERRALS-<date>.md")
     newest = files[-1]
-    triage = os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
+    # Syncthing'd, untracked files cannot be fetched, so their freshness is checked from what the folder shows
+    latest_m = max(files, key=lambda f: os.path.getmtime(os.path.join(d, f)))
+    if latest_m != newest:
+        add(NOTES, "deferrals", f"{latest_m} was modified after the newest-by-name {newest}: which list is current is unclear (a lower bound)")
+    partial = [f for f in os.listdir(d) if ".sync-conflict-" in f or (f.startswith(".syncthing.") and f.endswith(".tmp"))]
+    if partial:
+        add(NOTES, "deferrals", f"{len(partial)} Syncthing conflict or partial file(s) in the folder: the list may be mid-sync (a lower bound)")
+    add(INFO, "deferrals", f"{newest} modified {iso(int(os.path.getmtime(os.path.join(d, newest))))}")
+    triage =os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
     closed_ids = set()
     if os.path.isfile(triage):
         for ln in open(triage, encoding="utf-8"):
@@ -429,7 +535,7 @@ def read_deferrals():
     li, ri, si, ii = (col(header, w, "deferrals") for w in ("lane", "row", "state", "item"))
     rows = [c for c in allrows if re.fullmatch(r"[0-9a-f]{8}", c[ri])]
     if len(rows) != len(allrows):
-        NOTES["deferrals"] = f"{len(allrows) - len(rows)} row(s) without a Flow id not counted (a lower bound)"
+        add(NOTES, "deferrals", f"{len(allrows) - len(rows)} row(s) without a Flow id not counted (a lower bound)")
     if not rows:
         raise SourceError(f"{newest}: no rows with a Flow id parsed")
     out = []

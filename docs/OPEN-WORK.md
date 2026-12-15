@@ -33,9 +33,35 @@ as errors (the line fails), never as zero.
   stale, unowned). The first run of a day stands; a failed run adds nothing.
 - Owners of GitHub items come from `~/.config/dreamteam/repo-owners.tsv` (`owner/repo` or repo name, else `sen`).
 
+## Freshness (why a count can move the wrong way)
+
+On 2026-12-15 `tooling_friction` rose 290 to 319 on the day #428 closed 65 rows: familiar's `~/Projects/dreamteam`
+had not fetched, so the run read a ledger from before #428 (the other 29 was a reader change, measured separately).
+A working copy can lag its remote, so a ledger that lives in git is never read from the working copy:
+
+- **TOOLING-FRICTION** (`OPEN_WORK_TF_REPO`, default `~/Projects/dreamteam`): `git fetch` then `git show origin/main:docs/TOOLING-FRICTION.md`
+  (`OPEN_WORK_LEDGER_REF` to change the ref). A failed fetch is an **error**. The bytes read must hash to the blob the
+  ref names (blob control). A tip older than `OPEN_WORK_LEDGER_MAX_AGE_H` (24) makes the count a lower bound (`warn`):
+  a quiet repo, or a fetch that sees nothing new. A working copy that differs from the ref is said in `info`.
+- **plan FRICTION** (`OPEN_WORK_PLAN_REPO`, default `~/srv/plan.realm.watch`, local-only, no remote to fetch): the file's
+  mtime is checked against the last commit that touched it (the last gated merge). A file older than that merge that
+  differs from HEAD is a lagging checkout: **error**. A file newer than the merge is uncommitted work: read, said in `info`.
+- **DEFERRALS** (Syncthing'd, untracked, so nothing to fetch): a `.sync-conflict-` or partial `.syncthing.*.tmp` file in the
+  folder, or an older-named list modified later than the newest-by-name one, makes the count a lower bound.
+- `OPEN_WORK_TOOLING_FRICTION` / `OPEN_WORK_PLAN_FRICTION` (a file path) bypass these controls and say so in `info`: for tests, not for the timer.
+
 ## Tests
 
-`tests/test-open-work.sh` (hermetic: stub `flow`, `ask`, `gh` on PATH; fixtures for the files) and
-`tests/perturb-open-work.sh` (breaks the no-zero rule in a copy two ways; the test must go red on both).
+`tests/test-open-work.sh` (hermetic: stub `flow`, `ask`, `gh` on PATH; fixtures for the files),
+`tests/test-open-work-fresh.sh` (a bare origin and a clone left behind: the fetched ref is counted, a failed fetch is an
+error, an old tip warns, the plan file's age, Syncthing conflicts), `tests/test-open-work-units.sh` (the timer units) and
+`tests/perturb-open-work.sh` (breaks the no-zero rule two ways and the freshness rule two ways in a copy; the tests must go red on each).
 
-The systemd timer (daily) comes after this lands.
+## Timer
+
+`systemd/dreamteam-open-work.timer` (daily 07:55, `Persistent=true`) starts `dreamteam-open-work.service`, a oneshot that
+runs `scripts/open-work.sh` from the familiar checkout at idle I/O priority. This PR vendors the units; it does not
+install them (`scripts/timers-ctl.sh` manages only its own fixed list). Install on familiar with
+`systemctl --user link ~/Projects/dreamteam/systemd/dreamteam-open-work.{service,timer}` then
+`systemctl --user enable --now dreamteam-open-work.timer`. The run is ~4–5 minutes (`TimeoutStartSec=15min`).
+The CHECK line is published to the checks dir like every other CHECK.
