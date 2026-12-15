@@ -211,7 +211,6 @@ def rounds(target: str) -> int:
 
 def _plain(line: str) -> str:
     s = MD_TAG.sub("", line)
-    s = MD_LEAD.sub("", s)
     s = MD_MARK.sub("", s)
     s = MD_UNDERSCORE.sub("", s)
     return MD_LEAD.sub("", s).strip()

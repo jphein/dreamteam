@@ -127,7 +127,7 @@ rc=$(run_ls o/r#7); ok "refused with no counted round, said as such (rc $rc)" '[
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
 rc=$(run_ls o/r#7 --dry-run); ok "--dry-run prints the stamp and posts nothing (rc $rc)" '[ "$rc" = 0 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "^lead-stamp: v1 " "$T/out"'
 chmod 644 "$LEAD_STAMP_KEY"; reset
-rc=$(run_ls o/r#7); ok "refused with a key that is not 0600 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7); ok "refused with a key that is not 0600 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not a plain 0600 file" "$T/err"'
 chmod 600 "$LEAD_STAMP_KEY"
 ln -s "$LEAD_STAMP_KEY" "$T/key/link"; reset
 rc=$(LEAD_STAMP_KEY="$T/key/link" run_ls o/r#7); ok "refused with a key that is a symlink (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
@@ -235,6 +235,8 @@ rc=$(run_ls o/r#7); ok "r1#7: a malformed .pub refuses before posting (rc $rc)" 
 ssh-keygen -q -t ed25519 -N "" -f "$T/other" && cp "$T/other.pub" "$LEAD_STAMP_KEY.pub"
 rc=$(run_ls o/r#7); ok "r1#7: another key's .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not the public half" "$T/err"'
 mv "$T/pub.save" "$LEAD_STAMP_KEY.pub"
+mkdir -m 700 "$T/rsa"; ssh-keygen -q -t rsa -b 2048 -N "" -f "$T/rsa/id_rsa"
+rc=$(LEAD_STAMP_KEY="$T/rsa/id_rsa" run_ls o/r#7); ok "r1#7: a key pair that is not ed25519 refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo 's/rounds 3/rounds 2/' > "$T/gh/tamper"
 rc=$(run_ls o/r#7); ok "r1#7: a read-back whose stamp line changed (token intact) is 4 (rc $rc)" '[ "$rc" = 4 ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo '/^xreview: MERGE/d' > "$T/gh/tamper"
@@ -259,6 +261,10 @@ ok "r1#4: a lane running the signer in \$( ) is blocked" '[ "$(guard Bash "$OTHE
 ok "r1#4: a lane running the signer under nice/timeout is blocked" '[ "$(guard Bash "$OTHER_SID" "FOO=1 timeout 30 nice -n 5 ~/x/scripts/lead-stamp o/r#7")" = 2 ]'
 HD=$(printf "cat > %s/n.md <<'EOF'\nIt's signed by scripts/lead-stamp, the lead's tool\nEOF" "$T")
 ok "r1#4: a heredoc that mentions the signer (with an apostrophe) passes" '[ "$(guard Bash "$OTHER_SID" "$HD")" = 0 ]'
+HD2=$(printf "cat > %s/n.md <<EOF\nscripts/lead-stamp o/r#7 is how the lead signs\nEOF" "$T")
+ok "r1#4: a heredoc line that looks like a signer command is data, not a command" '[ "$(guard Bash "$OTHER_SID" "$HD2")" = 0 ]'
+mkdir -p "$T/broken/scripts"; cp "$ROOT/scripts/stamp-guard.py" "$T/broken/scripts/"; echo 'raise RuntimeError("broken")' > "$T/broken/scripts/lead-stamp"
+ok "r1#6: a lead check that cannot run is 'not the lead' (blocked)" '[ "$(CLAUDE_PLUGIN_ROOT="$T/broken" guard Bash "$SID" "scripts/lead-stamp o/r#7")" = 2 ]'
 # r1 #5 — Markdown, quoted names, stdin, global flags, whole files, --input
 printf '**xreview:** MERGE · %s · rounds 3 · %s\n' "$MODEL" "$HEAD" > "$T/stamp3.md"
 printf 'xreview: **MERGE** · %s · rounds 3 · %s\n' "$MODEL" "$HEAD" > "$T/stamp4.md"
