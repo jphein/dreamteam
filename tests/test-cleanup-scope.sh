@@ -38,6 +38,17 @@ run env DREAMTEAM_SCOPE_NAME=dreamteam-anything DREAMTEAM_SCOPE_OWNED=1
 ! grep -q 'dreamteam-anything' "$TMP/stop.log" && pass "DREAMTEAM_SCOPE_OWNED=1: the session does not own its scope, so it never stops it" || fail "owned scope stopped: $(cat "$TMP/stop.log")"
 
 
+# ── xreview #420 r2: a process scan that did not complete is "occupancy unknown", never "empty" ──
+mkdir -p "$TMP/pgbin"; cp "$BIN/systemctl" "$TMP/pgbin/systemctl"
+printf '#!/bin/bash\nexit 124\n' > "$TMP/pgbin/pgrep"; chmod +x "$TMP/pgbin/"*
+: > "$TMP/stop.log"; STOP_LOG="$TMP/stop.log" DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/state" CLAUDE_PLUGIN_ROOT="$ROOT" DREAMTEAM_SCOPE_NAME=dreamteam-scanfail \
+  PATH="$TMP/pgbin:$PATH" bash "$ROOT/scripts/cleanup-marker.sh" </dev/null >/dev/null 2>&1
+! grep -q 'dreamteam-scanfail' "$TMP/stop.log" && pass "a pgrep that timed out (124): the scope is NOT stopped (occupancy unknown)" || fail "scan timed out and the scope was stopped: $(cat "$TMP/stop.log")"
+printf '#!/bin/bash\nexit 2\n' > "$TMP/pgbin/pgrep"
+: > "$TMP/stop.log"; STOP_LOG="$TMP/stop.log" DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/state" CLAUDE_PLUGIN_ROOT="$ROOT" DREAMTEAM_SCOPE_NAME=dreamteam-scanfail \
+  PATH="$TMP/pgbin:$PATH" bash "$ROOT/scripts/cleanup-marker.sh" </dev/null >/dev/null 2>&1
+! grep -q 'dreamteam-scanfail' "$TMP/stop.log" && pass "a pgrep that errored (2): the scope is NOT stopped" || fail "scan errored and the scope was stopped"
+
 # ── ROW ab30a809: a slow or unreachable palace must never keep the hook from its LOCAL work ─────────────────────────────
 # The SessionEnd hook has a 5 s limit (hooks.json); palace-file.sh can take ~16 s against a daemon that answers nothing.
 # The card used to be filed BEFORE the marker was cleared and the scope stopped, so the hook died (rc 124) with both

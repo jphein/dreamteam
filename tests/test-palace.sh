@@ -111,22 +111,17 @@ printf '%s\n' '{"entry":"old","wing":"dreamteam","agent_name":"Sandman","topic":
 runpf --topic dreamteam "new fail" >/dev/null
 { grep -q '"entry":"old"' "$QUEUE" && grep -q '"entry":"new fail"' "$QUEUE"; } && ok "fail+queue: preserves old, appends new" || bad "fail+queue: ($(cat "$QUEUE"))"
 
-# ── 6b. xreview #420 r1: ONE writer at a time for the whole send-drain-append transaction ──
-# Two writers at once (the detached SessionEnd writers of two sequential sessions) must not overlap: a drain replaces the
-# queue file, so an append from a second writer in the middle could be replaced away, and a card could go out twice.
+# ── 6b. xreview #420 r1: the detached card writers of two SequentiaL SessionEnds do not overlap ──
+# A drain replaces the queue file, so two writers inside the send-drain-append transaction at once could lose or double a
+# card. cleanup-marker.sh serializes ITS OWN detached writers with one flock; palace-file.sh itself is unchanged.
 reset; rm -f "$TMP/curl.times"
-( CURL_DELAY=1 runpf --topic dreamteam "writer one" >/dev/null 2>&1 ) & W1=$!
-( sleep 0.3; CURL_DELAY=1 runpf --topic dreamteam "writer two" >/dev/null 2>&1 ) & W2=$!
-wait "$W1" "$W2"
+for n in 1 2; do
+  printf '{"team":"session-spawned","repo":"/tmp/x","started":"2026-07-02T00:00:00"}\n' > "$TMP/state/active"
+  CURL_DELAY=1 runscript cleanup-marker.sh >/dev/null 2>&1; sleep 0.2
+done
+for _ in $(seq 60); do [ "$(grep -c '^E' "$TMP/curl.times" 2>/dev/null || true)" -ge 2 ] && break; sleep 0.2; done
 OV=$(awk '$1=="S"{ if (open) bad=1; open=1 } $1=="E"{ open=0 } END{ print bad+0 }' "$TMP/curl.times")
-[ "$(grep -c '^S' "$TMP/curl.times")" -eq 2 ] && [ "$OV" = 0 ] && ok "two writers at once: their sends do not overlap (one transaction at a time)" || bad "two writers overlapped or one did not send (starts $(grep -c '^S' "$TMP/curl.times"), overlap=$OV)"
-# a lock that cannot be had in time does not stall the hook: the waiter goes on unlocked after PALACE_LOCK_WAIT
-reset; rm -f "$TMP/curl.times"
-( exec 9>>"$TMP/state/palace-file.lock"; flock -x 9; sleep 4 ) & HOLD=$!
-sleep 0.3; t0=$SECONDS
-PALACE_LOCK_WAIT=1 runpf --topic dreamteam "not stalled" >/dev/null 2>&1; el=$((SECONDS - t0))
-[ "$el" -le 3 ] && [ "$(nposts)" -eq 1 ] && ok "a busy lock is waited for at most PALACE_LOCK_WAIT, then the card still goes out (${el} s)" || bad "busy lock: ${el} s, posts $(nposts)"
-wait "$HOLD" 2>/dev/null
+[ "$(grep -c '^S' "$TMP/curl.times")" -eq 2 ] && [ "$OV" = 0 ] && ok "two SessionEnds back to back: their detached card writers do not overlap" || bad "detached writers overlapped or one did not send (starts $(grep -c '^S' "$TMP/curl.times"), overlap=$OV)"
 
 # ── 7. Missing env → total no-op ────────────────────────────────────────────
 reset
