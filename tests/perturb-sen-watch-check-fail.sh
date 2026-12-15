@@ -6,6 +6,8 @@
 # drops the cleanup does): after each one, processes whose command line names the mutant's copy are ended.
 # Run:  bash tests/perturb-sen-watch-check-fail.sh > log 2>&1; read the log: every mutant line must say RED.
 set -uo pipefail
+# friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 r=$(mktemp -d) || exit 1
 trap 'rm -rf "${r:?}"' EXIT

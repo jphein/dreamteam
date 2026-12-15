@@ -3,6 +3,8 @@
 # never a zero". Break that rule in a COPY of the scripts, two ways, and require tests/test-open-work.sh to go red on each.
 # A test that stays green here would not catch the regression it exists for.
 set -uo pipefail
+# friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT INT TERM
 PASS=0; FAIL=0

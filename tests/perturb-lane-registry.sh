@@ -3,6 +3,8 @@
 # to a COPY of the tree in a scratch root; each must turn tests/test-lane-registry.sh red. A mutation whose text is
 # not found prints NOT APPLIED and fails the harness.
 set -uo pipefail
+# friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lanes.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
