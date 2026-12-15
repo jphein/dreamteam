@@ -544,6 +544,9 @@ def read_deferrals():
     newest_m = int(os.path.getmtime(os.path.join(d, newest)))
     add(INFO, "deferrals", f"{newest} modified {iso(newest_m)}")
     max_d = int(os.environ.get("OPEN_WORK_DEFERRALS_MAX_AGE_D", "14"))
+    named = int(dt.datetime.strptime(newest[len("DEFERRALS-"):-len(".md")], "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp())
+    if (NOW - named) / 86400 > max_d:   # the snapshot's own date, which a copy or a touch cannot refresh
+        add(NOTES, "deferrals", f"the newest list is dated {newest[len('DEFERRALS-'):-3]}, {(NOW - named) / 86400:.0f} d old (limit {max_d} d): the sweep may have moved on to a list this host has not received (a lower bound)")
     if (NOW - newest_m) / 86400 > max_d:
         add(NOTES, "deferrals", f"the newest list, {newest}, was last modified {(NOW - newest_m) / 86400:.0f} d ago (limit {max_d} d): the sweep may have moved on to a list this host has not received (a lower bound)")
     triage =os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))

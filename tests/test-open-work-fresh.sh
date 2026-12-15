@@ -108,6 +108,8 @@ mkroll() {
 }
 mkroll; rd deferrals
 check "deferrals: a clean folder has no note" '[ "$(f deferrals "s[\"status\"]")" = ok ] && [ "$(f deferrals "s.get(\"note\",\"\")")" = "" ]'
+mkroll; mv "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-10-05.md"; touch -d "@$((NOW-60))" "$TMP/roll/DEFERRALS-2026-10-05.md"; rd deferrals
+check "deferrals: an old snapshot restored and touched (fresh mtime, dated 2026-10-05) is a lower bound by its own date" 'f deferrals "s.get(\"note\",\"\")" | grep -q "is dated 2026-10-05"'
 mkroll; touch -d "@$((NOW-30*86400))" "$TMP/roll/DEFERRALS-2026-12-10.md"; rd deferrals
 check "deferrals: a newest list last modified 30 d ago (limit 14) is a lower bound, not a complete read" 'f deferrals "s.get(\"note\",\"\")" | grep -q "last modified 30 d ago"'
 mkroll; cp "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-12-10.sync-conflict-20261215-101010-ABCDEFG.md"; rd deferrals
