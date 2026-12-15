@@ -134,7 +134,8 @@ def ask_lines(status):
 
 def read_asks():
     allowed = ("open", "snoozed", "handback")
-    accepts = {"open": ("open", "handback"), "snoozed": ("snoozed",), "handback": ("handback",)}   # "open includes hand-backs"
+    # measured 2026-12-15 on the real CLI: `--status open` returns open, handback AND snoozed (195 + 2 + 31); the other filters are exact
+    accepts = {"open": ("open", "handback", "snoozed"), "snoozed": ("snoozed",), "handback": ("handback",)}
     allrows = ask_lines("all")
     control_empty([{"id": m.group(1)} for m in allrows], "asks")
     truth = {}
