@@ -279,7 +279,10 @@ def asks_split(items):
     a facet and a control: its id set must equal the CLI's, with the same statuses and well-typed fields. If the facet
     cannot be had or does not reconcile, NO split is published and the note says so (a lower bound: the count is complete,
     the split is not). A bad facet is never guessed from the CLI's lines."""
+    import urllib.error
     import urllib.request
+    if not items:   # nothing to split; an empty API answer here could be blindness, so no split is published either way
+        return
     try:
         key = open(ASK_KEY_FILE, encoding="utf-8").read().strip()
         if not key:
@@ -288,7 +291,10 @@ def asks_split(items):
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             rows = json.load(r)
     except Exception as e:   # no key on this host, no network, 4xx/5xx, not JSON: the facet is unavailable
-        add(NOTES, "asks", f"the JP/household split is unavailable ({type(e).__name__}: {str(e)[:80]}); the count is complete, the split is not (a lower bound)")
+        # a FIXED message only: the exception text of a request that carries the key can contain the key (an invalid header
+        # value is echoed by http.client), so only the exception's type and an HTTP status code are ever written
+        code = f" HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else ""
+        add(NOTES, "asks", f"the JP/household split is unavailable ({type(e).__name__}{code}); the count is complete, the split is not (a lower bound)")
         return
     try:
         if not isinstance(rows, list):

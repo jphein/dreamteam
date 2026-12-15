@@ -70,5 +70,17 @@ open(p, "w").write(s)
 EOF
 if OPEN_WORK_TEST_ROOT="$TMP/c" "$TMP/c/tests/test-open-work.sh" >/dev/null 2>&1; then bad "P5 (split reconcile off): the test stayed green"; else ok "P5 (split reconcile off): the test went red"; fi
 
+# P6: the exception text of the authenticated request is written into the note again (the key can ride along)
+mkcopy
+python3 - "$TMP/c/scripts/lib/open_work.py" <<'EOF'
+import sys
+p = sys.argv[1]; s = open(p).read()
+a = 'f"the JP/household split is unavailable ({type(e).__name__}{code}); the count is complete'
+assert a in s
+s = s.replace(a, 'f"the JP/household split is unavailable ({type(e).__name__}: {str(e)[:80]}); the count is complete', 1)
+open(p, "w").write(s)
+EOF
+if OPEN_WORK_TEST_ROOT="$TMP/c" "$TMP/c/tests/test-open-work.sh" >/dev/null 2>&1; then bad "P6 (key can leak through an exception text): the test stayed green"; else ok "P6 (key can leak through an exception text): the test went red"; fi
+
 echo "open-work perturbation: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
