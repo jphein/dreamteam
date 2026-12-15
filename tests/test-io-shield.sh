@@ -519,16 +519,25 @@ fence_arm() {   # fence_arm <server pid> <step>: run in the server, right before
 fence_disarm() { local w; w=$(cat "$T/fence.wd" 2>/dev/null) || return 0; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; rm -f "$T/fence.wd"; }
 stl() { echo "$1 (fixture) S 1 $1 $1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 $2 0 0"; }
 fence() { local p=$1 cur=$2 fname=$3 a1=$4 a2=$5 a3=$6; [ -n "${FT_NOPAD:-}" ] || FT=$(fence_ft); local d="$PR/$p" f="$PR/$p/$fname"; shift 6; [ "${1:-}" = -- ] && shift; : > "$T/wrote"
-  FF="$f"; FS="$d/oom_score_adj"; rm -f "$f" "$d/oom_score_adj" "$T/fence.expired" "$T/fence.wd" "$T/ack" "$T/hold"; mkfifo "$f" "$d/oom_score_adj" "$T/ack" "$T/hold"; exec 5>&- 2>/dev/null; exec 5<> "$T/ack"
+  FF="$f"; FS="$d/oom_score_adj"; rm -f "$f" "$d/oom_score_adj" "$T/fence.expired" "$T/fence.wd" "$T/ack" "$T/hold" "$T/hold3"; mkfifo "$f" "$d/oom_score_adj" "$T/ack" "$T/hold" "$T/hold3"; exec 5>&- 2>/dev/null; exec 5<> "$T/ack"
   ( S=$BASHPID
     fence_arm "$S" "open $fname for the first look"; printf '%s\n' "$a1" > "$f"; fence_disarm
     fence_arm "$S" "open oom_score_adj for the first look's score read"; echo "$cur" > "$d/oom_score_adj"; fence_disarm
     fence_arm "$S" "open oom_score_adj as the reader of the write descriptor"; exec 4< "$d/oom_score_adj"; fence_disarm
-    fence_arm "$S" "open $fname for the look before the write"; exec 3> "$f"; fence_disarm; "$@"; printf '%s\n' "$a2" >&3; exec 3>&-
+    fence_arm "$S" "open $fname for the look before the write"; exec 3> "$f"; fence_disarm; "$@"; printf '%s\n' "$a2" >&3
+    # HAND-OFF (row fb143f9): when a third answer follows, the writer on <f> STAYS OPEN from the look before the write until
+    # the look after it, and the server opens its own read end beside it (fd 6, never read). Closing the writer here let the
+    # helper's NEXT open of <f> (the look after the write, which follows the write at once) pair with this stale writer
+    # while it was still open, return at once, and read EOF (an empty stat or cgroup) when the server's close landed first:
+    # an empty read at the look after the write (measured under load 7 to 14: the helper's open took 0.000 s and the read
+    # came back empty, 7 tracebacks in 5 runs). With the writer held, that open pairs with it, the read blocks until the
+    # third answer is written (a held writer is never EOF), and fd 6 keeps the pipe alive so the write cannot hit EPIPE
+    # when it comes before the helper's open.
+    if [ -n "$a3" ]; then exec 6< "$f"; else exec 3>&-; fi
     fence_arm "$S" "read the write"; IFS= read -r -t "$((FT * 2))" v <&4 || true; fence_disarm
     [ -z "${FENCE_HOLD:-}" ] || { fence_arm "$S" "the control's barrier before the save (FENCE_HOLD)"; IFS= read -r -t "$((FT * 2))" go < "$T/hold" || true; fence_disarm; }
     printf '%s' "$v" > "$T/wrote"; echo saved >&5
-    [ -z "$a3" ] || { fence_arm "$S" "open $fname for the look after the write"; exec 3> "$f"; fence_disarm; printf '%s\n' "$a3" >&3; exec 3>&-; }; exec 4<&- ) & SEQ=$!; }
+    [ -z "$a3" ] || { printf '%s\n' "$a3" >&3; exec 7<> "$T/hold3"; IFS= read -r -t "$((FT * 2))" _ <&7 || true; }; exec 4<&- ) & SEQ=$!; }
 seqend() { kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm
   [ ! -e "$T/fence.expired" ] || { fail "fence: the server's watchdog expired after ${FT}s at: $(cat "$T/fence.expired") (the server was killed, the helper released; the suite went on)"; rm -f "$T/fence.expired"; }; }
 fenceend() {   # after a fence's helper run: wait, bounded, for the server's word that $T/wrote is saved, THEN end the server
