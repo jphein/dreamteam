@@ -101,6 +101,7 @@ def control_empty(proof_items, what, key="id"):
 
 
 # ---------------------------------------------------------------- flow
+FLOW_OPEN = ("ordered", "in-progress", "blocked", "needs-jp")
 def read_flow():
     rows = run_json(["flow", "list", "--open", "--json"])
     if not isinstance(rows, list):
@@ -110,8 +111,15 @@ def read_flow():
         need(r, ["id", "lane", "what", "state", "ordered_at"], "flow")
         touch = max(x for x in (r.get("last_checkpoint_at"), r.get("state_at"), r.get("ordered_at")) if x is not None)
         out.append(item("flow", r["id"], r["what"], r["lane"], r["ordered_at"], touch, r["state"]))
+    # the all-states read is the control: it must show real rows (when the open list is empty), and every row it lists
+    # in an open state must be in the open list (a filtered read that lost an open item is an error, not a count)
+    allrows = run_json(["flow", "list", "--json"])
     if not out:
-        control_empty(run_json(["flow", "list", "--json", "--since", "2000-01-01"]), "flow")
+        control_empty(allrows, "flow")
+    have = {o["id"] for o in out}
+    lost = sorted(r["id"] for r in allrows if isinstance(r, dict) and r.get("state") in FLOW_OPEN and r.get("id") not in have)
+    if lost:
+        raise SourceError(f"flow: the all-states read lists {len(lost)} open row(s) the --open read missed (e.g. {lost[0]})")
     return out
 
 

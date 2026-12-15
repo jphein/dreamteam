@@ -18,7 +18,7 @@ cat > "$S/bin/flow" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   *"--open"*) cat "$STUB/flow-open.json" ;;
-  *"--since"*) cat "$STUB/flow-all.json" ;;
+  *"list --json") cat "$STUB/flow-all.json" ;;   # the real CLI rejects an old --since; the plain list is its all-states read (capped at 500)
   *) exit 2 ;;
 esac
 EOF
@@ -278,6 +278,14 @@ check "an undecodable deferrals triage file is an error, not a partial closure l
 reset_fixtures; mkdir -p "$TMP/real-stale"; echo h > "$TMP/real-stale/HANDOFF-stale.md"; touch -d "@$((NOW-60*86400))" "$TMP/real-stale/HANDOFF-stale.md"; ln -s "$TMP/real-stale" "$TMP/link-root"
 TEST_HANDOFF_ROOTS="$TMP/proj:$TMP/link-root" run; unset TEST_HANDOFF_ROOTS
 check "handoffs: a root that is a symlink is followed (its stale file is counted, not silently missed)" '[ "$(src handoffs "s[\"count\"]")" = 2 ]'
+
+# 13 xreview round 8
+reset_fixtures; echo '[]' > "$S/flow-open.json"; echo '[{"id":"cccc3333","state":"in-progress"}]' > "$S/flow-all.json"; run
+check "flow: empty --open while the all-states read lists an open row: error, not a zero" '[ "$(src flow "s[\"status\"]")" = error ]'
+reset_fixtures; echo '[{"id":"aaaa1111","state":"in-progress"},{"id":"dddd4444","state":"done"}]' > "$S/flow-all.json"; run
+check "flow: a done row in the all-states read that --open rightly omits is fine" '[ "$(src flow "s[\"status\"]")" = ok ]'
+reset_fixtures; echo '[{"id":"aaaa1111","state":"in-progress"},{"id":"eeee5555","state":"blocked"}]' > "$S/flow-all.json"; run
+check "flow: a non-empty --open that lost a blocked row the all-states read has: error" '[ "$(src flow "s[\"status\"]")" = error ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
