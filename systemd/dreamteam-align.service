@@ -3,6 +3,10 @@ Description=dreamteam: fast-forward this host's own ~/Projects/dreamteam to its 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/dreamteam-align.sh
+# after every end, a SIGKILL after the stop timeout included: a fail line naming how it ended (xreview #415 r1.2)
+ExecStopPost=/usr/bin/bash %h/Projects/dreamteam/scripts/dreamteam-align.sh --stop-post
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=10min
+# the stop timeout before systemd sends KILL; ExecStopPost runs after either
+TimeoutStopSec=30s

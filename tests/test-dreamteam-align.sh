@@ -6,7 +6,10 @@
 # ahead, ahead and behind (nothing changed, align never run); the lock held (skipped, nothing fetched, the skips
 # counted, a warn past the threshold, the count reset by the next run); fetch failing; detached; no upstream; the
 # align's exits 3/4/5/6/other; the wrapper missing (fail, nothing run); a stopped run (fail); the JSON sidecar's
-# items; usage (22).
+# items; usage (22). Round 2 (xreview #415 r1): the align called with --require-clean, and refused when the installed one
+# lacks it; a provisional fail at the start of each tick, so a tick killed outright never leaves an older ok; the
+# unit's ExecStopPost; exit 2 when fail is published, 1 when nothing is; every non-skip outcome resets the skips; a
+# state items file that can't be written publishes fail with no items.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/dreamteam-align.sh"
 pass=0; fail=0
@@ -27,8 +30,10 @@ SKIPS="$T/state/dreamteam/dreamteam-align/skips"
 # ALIGN_RC (default 0: a fast-forward, as the real one does)
 cat > "$T/align-stub.sh" <<EOF
 #!/usr/bin/env bash
+# (takes --require-clean first, as the real one does since claude-config #260)
 held=free; flock -n "$T/heavy.lock" true || held=held
 echo "called \$* lock=\$held" >> "$T/align.log"
+[ "\$1" = --require-clean ] && shift
 rc=\${ALIGN_RC:-0}
 [ "\$rc" = 0 ] && git -C "\$1" merge -q --ff-only "@{u}"
 echo "stub says rc \$rc"
@@ -67,7 +72,7 @@ fresh; rc=$(run)
 fresh; push_up 2; rc=$(run)
 [ "$rc" = 0 ] && [ "$(st)" = ok ] && grep -q 'aligned main .* (2 commits)' "$LINE" && ok "behind+clean: aligned" || bad "behind+clean: $(cat "$LINE")"
 [ "$(head_)" = "$(uptip)" ] && ok "behind+clean: HEAD at upstream" || bad "behind+clean: HEAD not moved"
-[ "$(calls)" = 1 ] && grep -q "called $T/co main lock=held" "$T/align.log" && ok "behind+clean: one align, under the lock" \
+[ "$(calls)" = 1 ] && grep -qx "called --require-clean $T/co main lock=held" "$T/align.log" && ok "behind+clean: one align, --require-clean, under the lock" \
   || bad "behind+clean: $(cat "$T/align.log" 2>/dev/null)"
 [ "$(item state)" = aligned ] && ok "behind+clean: sidecar state" || bad "behind+clean: sidecar"
 
@@ -103,7 +108,7 @@ DREAMTEAM_ALIGN_SKIP_WARN=3 bash "$S" > /dev/null 2>&1
 [ "$(st)" = warn ] && grep -q 'skipped 3 ticks in a row' "$LINE" && ok "lock held: warn at the threshold" || bad "threshold: $(cat "$LINE")"
 kill -- "-$BG" 2>/dev/null; wait "$BG" 2>/dev/null; BG=""
 rc=$(run)
-[ "$(st)" = ok ] && [ "$(cat "$SKIPS")" = 0 ] && [ "$(head_)" = "$(uptip)" ] && ok "lock free again: aligned, skips reset" || bad "after lock: $(cat "$LINE") skips $(cat "$SKIPS")"
+[ "$(st)" = ok ] && [ "$(cat "$SKIPS")" = 0 ] && [ "$(item skips)" = 0 ] && [ "$(head_)" = "$(uptip)" ] && ok "lock free again: aligned, skips reset" || bad "after lock: $(cat "$LINE") skips $(cat "$SKIPS")"
 
 # 8. fetch failing: nothing changed
 fresh; push_up 1; h0=$(head_); git -C "$T/co" remote set-url origin "$T/nowhere.git"; rc=$(run)
@@ -119,27 +124,34 @@ fresh; git -C "$T/co" switch -q -c lone; rc=$(run)
 [ "$(st)" = warn ] && [ "$(item state)" = no-upstream ] && [ "$(calls)" = 0 ] && ok "no upstream: warn" || bad "no upstream: $(cat "$LINE")"
 
 # 11. the align's own exits
-for c in "3 ok current" "4 warn refused" "5 warn partial" "6 fail moved" "9 fail error"; do
+for c in "3 ok current 0" "4 warn refused 0" "5 warn partial 0" "6 fail moved 2" "9 fail error 2"; do
   set -- $c
-  fresh; push_up 1; ALIGN_RC=$1 bash "$S" > /dev/null 2>&1
-  [ "$(st)" = "$2" ] && [ "$(item state)" = "$3" ] && [ "$(calls)" = 1 ] && ok "align exit $1: $2 $3" || bad "align exit $1: $(cat "$LINE")"
+  fresh; push_up 1; ALIGN_RC=$1 bash "$S" > /dev/null 2>&1; rc=$?
+  [ "$(st)" = "$2" ] && [ "$(item state)" = "$3" ] && [ "$(calls)" = 1 ] && [ "$rc" = "$4" ] && ok "align exit $1: $2 $3, exits $4" \
+    || bad "align exit $1: rc $rc $(cat "$LINE")"
 done
+# an installed align without --require-clean (before claude-config #260): never called, fail
+fresh; push_up 1; h0=$(head_); grep -v -e '--require-clean' "$T/align-stub.sh" > "$T/align-old.sh"
+DREAMTEAM_ALIGN_SCRIPT="$T/align-old.sh" bash "$S" > /dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && [ "$(st)" = fail ] && [ "$(item state)" = old-align ] && [ "$(head_)" = "$h0" ] && [ "$(calls)" = 0 ] \
+  && ok "an align without --require-clean: never called, fail, exits 2" || bad "old align: rc $rc $(cat "$LINE")"
 
 # 12. the heavy-job wrapper missing: fail, nothing run, never unguarded
-fresh; push_up 1; h0=$(head_); DREAMTEAM_ALIGN_HEAVY="$T/no-such-heavy-run.sh" bash "$S" > /dev/null 2>&1
-[ "$(st)" = fail ] && [ "$(item state)" = no-wrapper ] && [ "$(head_)" = "$h0" ] && [ "$(calls)" = 0 ] && ok "no wrapper: fail, nothing run" \
+fresh; push_up 1; h0=$(head_); DREAMTEAM_ALIGN_HEAVY="$T/no-such-heavy-run.sh" bash "$S" > /dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && [ "$(st)" = fail ] && [ "$(item state)" = no-wrapper ] && [ "$(head_)" = "$h0" ] && [ "$(calls)" = 0 ] && ok "no wrapper: fail, nothing run, exits 2" \
   || bad "no wrapper: $(cat "$LINE")"
 # and a wrapper that fails on its own (22: a bad lock path) is fail, never an older ok left standing
 fresh; push_up 1; bash "$S" > /dev/null 2>&1; [ "$(st)" = ok ] || bad "wrapper fails: the positive control is not ok"
 push_up 1; printf '#!/usr/bin/env bash\necho "heavy-run: lock path is a symlink" >&2; exit 22\n' > "$T/heavy-bad.sh"
-DREAMTEAM_ALIGN_HEAVY="$T/heavy-bad.sh" bash "$S" > /dev/null 2>&1
-[ "$(st)" = fail ] && [ "$(item state)" = wrapper-failed ] && grep -q 'exited 22 (heavy-run: lock path is a symlink' "$LINE" \
+DREAMTEAM_ALIGN_HEAVY="$T/heavy-bad.sh" bash "$S" > /dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && [ "$(st)" = fail ] && [ "$(item state)" = wrapper-failed ] && grep -q 'exited 22 (heavy-run: lock path is a symlink' "$LINE" \
   && ok "wrapper fails (22): fail" || bad "wrapper fails: $(cat "$LINE")"
 
 # 13. a run stopped by a signal publishes fail (an earlier ok must not stand)
 fresh; push_up 1
 cat > "$T/align-slow.sh" <<'EOF'
 #!/usr/bin/env bash
+# --require-clean (a stand-in that takes it)
 sleep 20
 EOF
 # its own process group, signalled as a whole, as systemd stops a unit (a bash waiting on a child defers its trap)
@@ -148,14 +160,79 @@ for i in $(seq 1 100); do pgrep -f "$T/align-slow.sh" > /dev/null && break; slee
 kill -TERM -- "-$BG"; wait "$BG" 2>/dev/null; rc=$?; BG=""
 [ "$(st)" = fail ] && grep -q 'stopped before it finished' "$LINE" && ok "stopped: fail" || bad "stopped: rc $rc $(cat "$LINE" 2>/dev/null)"
 
+# 13b. a tick killed outright (the align ignores TERM; the group then gets KILL, as systemd does after its stop
+# timeout): no trap runs, and the line is the tick's provisional fail, never the older ok. Then the unit's
+# ExecStopPost names how it ended; after a tick that ended well (or published its own fail) it changes nothing
+fresh; push_up 1; bash "$S" > /dev/null 2>&1; [ "$(st)" = ok ] || bad "killed: the positive control is not ok"
+push_up 1
+cat > "$T/align-deaf.sh" <<'EOF'
+#!/usr/bin/env bash
+# --require-clean (a stand-in that takes it)
+trap '' TERM; sleep 20
+EOF
+DREAMTEAM_ALIGN_SCRIPT="$T/align-deaf.sh" setsid bash "$S" > /dev/null 2>&1 & BG=$!
+for i in $(seq 1 100); do pgrep -f "$T/align-deaf.sh" > /dev/null && break; sleep 0.05; done
+[ "$(st)" = fail ] && grep -q 'tick started [0-9][0-9]:[0-9][0-9], not finished' "$LINE" && ok "a tick in flight reads its provisional fail" \
+  || bad "in flight: $(cat "$LINE")"
+kill -TERM -- "-$BG" 2>/dev/null; sleep 0.5
+pgrep -f "$T/align-deaf.sh" > /dev/null && ok "the align ignores TERM (positive control)" || bad "the deaf align ended on TERM"
+kill -KILL -- "-$BG" 2>/dev/null; wait "$BG" 2>/dev/null; BG=""
+[ "$(st)" = fail ] && grep -qE 'not finished|stopped before it finished' "$LINE" && ok "killed outright: the older ok is gone, fail stands" \
+  || bad "killed: $(cat "$LINE")"
+SERVICE_RESULT=timeout EXIT_CODE=killed EXIT_STATUS=KILL bash "$S" --stop-post > /dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(st)" = fail ] && grep -q 'the unit ended timeout (killed KILL)' "$LINE" && ok "ExecStopPost after a timeout: fail, said" \
+  || bad "stop-post timeout: rc $rc $(cat "$LINE")"
+fresh; push_up 1; bash "$S" > /dev/null 2>&1; before=$(cat "$LINE")
+SERVICE_RESULT=success EXIT_CODE=exited EXIT_STATUS=0 bash "$S" --stop-post > /dev/null 2>&1
+[ "$(cat "$LINE")" = "$before" ] && ok "ExecStopPost after success: the tick's line stands" || bad "stop-post success changed the line"
+push_up 1; ALIGN_RC=6 bash "$S" > /dev/null 2>&1; before=$(cat "$LINE")
+SERVICE_RESULT=exit-code EXIT_CODE=exited EXIT_STATUS=2 bash "$S" --stop-post > /dev/null 2>&1
+[ "$(cat "$LINE")" = "$before" ] && grep -q 'branch moved' "$LINE" && ok "ExecStopPost after a published fail (2): that fail stands" \
+  || bad "stop-post 2: $(cat "$LINE")"
+SERVICE_RESULT=exit-code EXIT_CODE=exited EXIT_STATUS=1 bash "$S" --stop-post > /dev/null 2>&1
+grep -q 'the unit ended exit-code (exited 1)' "$LINE" && ok "ExecStopPost after exit 1 (nothing published): fail" || bad "stop-post 1: $(cat "$LINE")"
+
+# 13c. exit 1 when no line could be published at all (the checks dir is a file)
+fresh; : > "$T/notadir"; rc=$(DREAMTEAM_CHECKS_DIR="$T/notadir" bash "$S" > /dev/null 2>&1; echo $?)
+[ "$rc" = 1 ] && ok "nothing published: exits 1" || bad "nothing published: rc $rc"
+
+# 13d. every outcome that is no skip resets the count: 7 skips, a missing wrapper, a skip reads 1; and 2 skips, a tick
+# stopped by a signal, a skip reads 1
+fresh; push_up 1
+setsid flock "$T/heavy.lock" sleep 60 & BG=$!
+for i in $(seq 1 50); do flock -n "$T/heavy.lock" true || break; sleep 0.05; done
+for i in 1 2 3 4 5 6 7; do bash "$S" > /dev/null 2>&1; done
+grep -q '(7 in a row' "$LINE" || bad "reset: 7 skips not counted: $(cat "$LINE")"
+DREAMTEAM_ALIGN_HEAVY="$T/no-such-heavy-run.sh" bash "$S" > /dev/null 2>&1
+bash "$S" > /dev/null 2>&1
+grep -q 'skipped: heavy job running (1 in a row' "$LINE" && [ "$(item skips)" = 1 ] && ok "a missing wrapper resets the skips" \
+  || bad "reset after no wrapper: $(cat "$LINE")"
+kill -- "-$BG" 2>/dev/null; wait "$BG" 2>/dev/null; BG=""
+bash "$S" > /dev/null 2>&1; [ "$(st)" = ok ] || bad "reset: the free tick did not align: $(cat "$LINE")"
+printf '5\n' > "$SKIPS"; push_up 1
+DREAMTEAM_ALIGN_SCRIPT="$T/align-slow.sh" setsid bash "$S" > /dev/null 2>&1 & BG=$!
+for i in $(seq 1 100); do pgrep -f "$T/align-slow.sh" > /dev/null && break; sleep 0.05; done
+kill -TERM -- "-$BG"; wait "$BG" 2>/dev/null; BG=""
+[ "$(cat "$SKIPS")" = 0 ] && ok "a stopped tick resets the skips" || bad "reset after a stop: skips $(cat "$SKIPS")"
+printf '4\n' > "$SKIPS"; SERVICE_RESULT=timeout EXIT_CODE=killed EXIT_STATUS=KILL bash "$S" --stop-post > /dev/null 2>&1
+[ "$(cat "$SKIPS")" = 0 ] && [ "$(item skips)" = 0 ] && ok "a unit that ended badly resets the skips" || bad "reset after stop-post: skips $(cat "$SKIPS")"
+
+# 13e. the state items can't be written (items.tmp is a directory): fail, published with no items, never the older ones
+fresh; push_up 1; bash "$S" > /dev/null 2>&1; [ "$(item state)" = aligned ] || bad "items: the positive control"
+mkdir -p "$T/state/dreamteam/dreamteam-align/items.tmp"
+rc=$(run)
+[ "$rc" = 2 ] && [ "$(st)" = fail ] && grep -q 'state items could not be written' "$LINE" \
+  && [ "$(jq -c .items "$JSON")" = "[]" ] && [ "$(jq -r .line "$JSON")" = "$(cat "$LINE")" ] \
+  && ok "items not written: fail, the sidecar current with no items, exits 2" || bad "items: rc $rc $(cat "$LINE") $(jq -c .items "$JSON" 2>/dev/null)"
+
 # 14. the real align-synced-tree.sh, where present: behind and clean is aligned by it
 real="${DREAMTEAM_REAL_HOME:-$HOME}/.claude/scripts/align-synced-tree.sh"
-if [ -f "$real" ]; then
+if [ -f "$real" ] && grep -q -e '--require-clean' "$real"; then
   fresh; push_up 2; DREAMTEAM_ALIGN_SCRIPT="$real" bash "$S" > /dev/null 2>&1
   [ "$(st)" = ok ] && [ "$(item state)" = aligned ] && [ "$(head_)" = "$(uptip)" ] && [ -z "$(git -C "$T/co" status --porcelain)" ] \
     && ok "real align: aligned, tree clean" || bad "real align: $(cat "$LINE")"
 else
-  echo "SKIP: real align-synced-tree.sh not present at $real"
+  echo "SKIP: real align-synced-tree.sh with --require-clean not present at $real (claude-config #260)"
 fi
 
 # 15. usage
@@ -166,7 +243,8 @@ rc=$(run extra); [ "$rc" = 22 ] && ok "usage: 22" || bad "usage: rc $rc"
 U="$R/systemd/dreamteam-align.service"; W="$R/systemd/dreamteam-align.timer"
 grep -qx 'Type=oneshot' "$U" && grep -qx 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/dreamteam-align.sh' "$U" \
   && grep -qx 'IOSchedulingClass=idle' "$U" && grep -qE '^TimeoutStartSec=' "$U" && ! grep -qE '/tmp|scratch' "$U" \
-  && ok "service: oneshot, the repo's script, idle, bounded" || bad "service shape"
+  && grep -qx 'ExecStopPost=/usr/bin/bash %h/Projects/dreamteam/scripts/dreamteam-align.sh --stop-post' "$U" \
+  && ok "service: oneshot, the repo's script, idle, bounded, ExecStopPost" || bad "service shape"
 grep -qx 'OnCalendar=\*:0/15' "$W" && grep -qx 'Persistent=true' "$W" && grep -qx 'WantedBy=timers.target' "$W" \
   && ok "timer: every 15 min, persistent" || bad "timer shape"
 
