@@ -15,7 +15,7 @@ JP 2026-12-15 10:43: "close out all open work". A tracker nobody can count is no
 | `plan_friction` | the plan's `docs/FRICTION.md` (familiar: `~/srv/plan.realm.watch/docs/`) | Status starts with shipped or declined |
 | `deferrals` | the newest `DEFERRALS-<date>.md` (familiar) | row id listed in `scratch/open-work/deferrals-triage.md` as CLOSE-DONE, CLOSE-MOOT, DUP or WONTDO |
 | `branches` | `scripts/lib/unpushed_commits.py` (ahead of every remote, or no remote) under `~/Projects:~/srv`, `ionice -c3`, read-only | pushed |
-| `handoffs` | `HANDOFF*.md` not modified for 7 d under `~/Projects:~/srv:~/.claude/projects` | newer than 7 d or removed |
+| `handoffs` | `HANDOFF*.md` not modified for 7 d under `~/Projects:~/srv:~/.claude/projects` (depth 5; .git, node_modules, venvs, vendor and caches pruned; directories it may not enter are counted in the source note) | newer than 7 d or removed |
 
 The plan, DEFERRALS and the Flow ledger live on familiar: run the timer there. On another host those sources read
 as errors (the line fails), never as zero.

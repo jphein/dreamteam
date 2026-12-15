@@ -18,6 +18,7 @@
 # rename) and snapshots.jsonl (one line per day: counts per source, total, stale, unowned; the burn-down ledger).
 # Exit: 0 line published (any status) · 1 line not published · 22 bad arguments.
 set -uo pipefail
+export PATH="$HOME/.local/bin:$PATH"   # flow and ask live there; a timer or a non-login ssh does not have it
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/lib/check-line.sh"

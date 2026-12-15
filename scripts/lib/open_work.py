@@ -43,6 +43,9 @@ class SourceError(Exception):
     pass
 
 
+NOTES = {}   # per source: something the reader could not do that does not make the count wrong (said in the JSON)
+
+
 def run(argv, timeout=TIMEOUT):
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -334,13 +337,24 @@ def read_handoffs():
     rs = roots("OPEN_WORK_HANDOFF_ROOTS", f"{HOME}/Projects:{HOME}/srv:{HOME}/.claude/projects")
     nd = int(os.environ.get("OPEN_WORK_HANDOFF_DAYS", "7"))
     pre = ["ionice", "-c3", "nice", "-n", "15"] if os.environ.get("OPEN_WORK_NO_IONICE") != "1" else []
-    found = []
+    found, denied = [], 0
+    prune = ["(", "-name", ".git", "-o", "-name", "node_modules", "-o", "-name", ".venv", "-o", "-name", "venv", "-o",
+             "-name", "vendor", "-o", "-name", "__pycache__", "-o", "-name", ".stversions", "-o", "-name", ".cache", ")", "-prune", "-o"]
     for r in rs:
-        out = run(pre + ["find", r, "-maxdepth", "6", "-name", "HANDOFF*.md", "-type", "f", "-not", "-path", "*/node_modules/*",
-                         "-not", "-path", "*/.git/*", "-printf", "%T@\t%p\n"], timeout=TIMEOUT * 3)
-        for ln in out.splitlines():
-            t, _, p = ln.partition("\t")
-            found.append((int(float(t)), p))
+        argv = pre + ["find", r, "-maxdepth", "5"] + prune + ["-name", "HANDOFF*.md", "-type", "f", "-printf", "%T@\t%p\n"]
+        try:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            raise SourceError(f"handoffs: {e}")
+        errs = [ln for ln in p.stderr.splitlines() if ln.strip()]
+        # find exits 1 for directories it may not enter. Those are counted and said; any other complaint is an error.
+        if p.returncode not in (0, 1) or any("Permission denied" not in ln for ln in errs):
+            raise SourceError(f"handoffs: find exit {p.returncode}: {(errs or [''])[0][:140]}")
+        denied += len(errs)
+        for ln in p.stdout.splitlines():
+            t, _, path = ln.partition("\t")
+            found.append((int(float(t)), path))
+    NOTES["handoffs"] = f"{denied} directories not readable, skipped" if denied else ""
     if not found:
         raise SourceError("handoffs: no HANDOFF*.md of any age under the roots: the reader cannot see (no zero)")
     return [item("handoffs", p, os.path.basename(p), os.path.basename(os.path.dirname(os.path.dirname(p))) or "", t, t, "stale")
@@ -400,6 +414,8 @@ def main(argv):
         try:
             items = fn()
             res[name] = {"status": "ok", "count": len(items), "items": items}
+            if NOTES.get(name):
+                res[name]["note"] = NOTES[name]
         except SourceError as e:
             res[name] = {"status": "error", "count": None, "error": str(e), "items": []}
         except Exception as e:  # a reader bug is an error, never a zero
