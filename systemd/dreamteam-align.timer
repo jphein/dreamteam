@@ -1,0 +1,8 @@
+[Unit]
+Description=dreamteam: dreamteam-align every 15 minutes (the lane hosts serialhub, gpu0, gpu1: their ~/Projects folders do not sync)
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=60
+Persistent=true
+[Install]
+WantedBy=timers.target
