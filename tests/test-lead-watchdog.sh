@@ -51,7 +51,7 @@ trap 'tmux -L $LW kill-server 2>/dev/null; reap_stubs; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/state" "$T/checks" "$T/leadcwd"
 cat > "$T/bin/claude" <<'EOF'
 #!/bin/bash
-echo "stub claude $*" > "${STUB_OUT:?}/claude.args"; pwd -P > "$STUB_OUT/claude.cwd"; ls -l /proc/$$/fd > "$STUB_OUT/claude.fds" 2>&1; echo $$ > "$STUB_OUT/claude.pid"; echo x >> "$STUB_OUT/claude.starts"
+echo "stub claude $*" > "${STUB_OUT:?}/claude.args"; echo "$#" > "$STUB_OUT/claude.argc"; printf '%s' "${!#}" > "$STUB_OUT/claude.last"; pwd -P > "$STUB_OUT/claude.cwd"; ls -l /proc/$$/fd > "$STUB_OUT/claude.fds" 2>&1; echo $$ > "$STUB_OUT/claude.pid"; echo x >> "$STUB_OUT/claude.starts"
 got=""; IFS= read -r -t 3 got; printf '%s' "$got" > "$STUB_OUT/claude.stdin"; sleep 40
 EOF
 chmod +x "$T/bin/claude"
@@ -106,7 +106,7 @@ fresh ""; sess_file; sleep 1.2
 out=$(run)
 grep -q "^CHECK lead-liveness ok · relaunched ${S8} in lwtest:0.0 .* from lead.session in scope lead-lwtest$$.scope" <<<"$out" && resumed && ok "dead at a prompt + lead.session → the lead is resumed from the file" || bad "relaunch: $out $(cat "$T/claude.args" 2>&1)"
 [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && ok "relaunch recorded once" || bad "relaunch history"
-grep -qx -- "--unit=lead-lwtest$$ -p ManagedOOMPreference=avoid claude --resume $SID --permission-mode bypassPermissions" "$T/scope-run.log" 2>/dev/null \
+grep -q -- "^--unit=lead-lwtest$$ -p ManagedOOMPreference=avoid claude --resume $SID --permission-mode bypassPermissions relaunched by lead-watchdog at " "$T/scope-run.log" 2>/dev/null \
   && ok "the lead is launched through the scope runner: its own named unit, the oomd preference set at creation" || bad "scope call: $(cat "$T/scope-run.log" 2>&1)"
 [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$CWDR" ] && ok "…in the RECORDED working directory, though the pane stood elsewhere" || bad "cwd: $(cat "$T/claude.cwd" 2>&1) want $CWDR"
 
@@ -123,6 +123,7 @@ grep -q 'no valid lead.session' <<<"$out" && typed_nothing && ok "a symlinked le
 rm -f "$T/state/lead.session"
 fresh ""; printf 'session=%s\npane=lwtest:0.0\ncwd=%s\nlaunch=touch %s/PWNED; claude --resume %s\n' "$SID" "$CWDR" "$T" "$SID" > "$T/state/lead.session"; out=$(run); sleep 0.4
 [ ! -e "$T/PWNED" ] && resumed && ok "a tampered launch= line is never typed; the command is built by the watchdog" || bad "tampered launch: $out"
+case "$(cat "$T/claude.last" 2>/dev/null)" in *PWNED*|*"touch "*) bad "the brief carries text from the record: $(cat "$T/claude.last")" ;; "relaunched by lead-watchdog at "*) ok "…and the brief is the launcher's own text, nothing from the record's launch= line" ;; *) bad "brief after a tampered record: $(cat "$T/claude.last" 2>&1)" ;; esac
 fresh ""; printf 'touch %s/SOURCED\n' "$T" > "$T/evil-env.sh"
 printf 'session=%s\npane=lwtest:0.0\ncwd=%s\nlaunch=. %s/evil-env.sh; claude --resume %s --permission-mode bypassPermissions\n' "$SID" "$CWDR" "$T" "$SID" > "$T/state/lead.session"; out=$(run); sleep 0.4
 [ ! -e "$T/SOURCED" ] && resumed && ok "a right-shaped launch= naming another env file is not typed either" || bad "evil env: $out"
@@ -500,17 +501,20 @@ grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:0.0 .* from lea
 export LEAD_LAUNCH_SETTINGS="$T/home/.claude/settings.json"
 mkdir -p "$T/home/.claude"; printf '{"model":"claude-test-5-9"}\n' > "$T/home/.claude/settings.json"
 hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
-grep -q -- "--resume $SID2 --permission-mode bypassPermissions --model claude-test-5-9" "$T/claude.args" 2>/dev/null \
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions --model claude-test-5-9 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null \
   && ok "the relaunch passes the configured model (settings.json .model) after the fixed arguments" || bad "model from settings: $(cat "$T/claude.args" 2>&1)"
 printf '{"model":"claude; rm -rf /"}\n' > "$T/home/.claude/settings.json"
 hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
-grep -q -- "--resume $SID2 --permission-mode bypassPermissions$" "$T/claude.args" 2>/dev/null && ! grep -q -- "--model" "$T/claude.args" \
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && ! grep -q -- "--model" "$T/claude.args" \
   && ok "a model that is not in a plain form is not passed (the session's own choice stands)" || bad "odd model: $(cat "$T/claude.args" 2>&1)"
 rm -f "$T/home/.claude/settings.json"
 hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
 unset LEAD_LAUNCH_SETTINGS
-grep -q -- "--resume $SID2 --permission-mode bypassPermissions$" "$T/claude.args" 2>/dev/null \
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null \
   && ok "no settings file: no --model, the command line is still whole" || bad "no settings: $(cat "$T/claude.args" 2>&1)"
+# 10d. the resume brief (row 0f36e0d9): ONE argv, last, built by the launcher from the clock only
+[ "$(cat "$T/claude.argc" 2>/dev/null)" = 5 ] && case "$(cat "$T/claude.last" 2>/dev/null)" in "relaunched by lead-watchdog at "[0-9][0-9][0-9][0-9]-*"re-arm your watches"*"scratch/lead/watch-once.sh"*"then read the tail of your session and the mail since") true ;; *) false ;; esac \
+  && ok "the relaunch ends in ONE brief argument (argc 5 without a model): the date, the watches to re-arm, the tail to read" || bad "brief: argc=$(cat "$T/claude.argc" 2>&1) last=$(cat "$T/claude.last" 2>&1)"
 
 # 11c. RECONCILE (Flow row 0adf5ec4, 2026-12-08): the record said spire:1.1 for three days while the lead ran in spire:0.0.
 #      Each tick the lead's own pane is looked at; when a Claude runs in it and that process's own sessions file names the

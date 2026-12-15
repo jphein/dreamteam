@@ -66,20 +66,29 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-echo "== roster.sh: real current team (live integration) =="
-# No DREAMTEAM_TEAMS_DIR override → reads the real ~/.claude/teams newest config.
-# tests/run.sh gives suites a private HOME; the live team config is read (only read) from the real one.
-RREAL="$(DREAMTEAM_TEAMS_DIR="${DREAMTEAM_REAL_HOME:-$HOME}/.claude/teams" bash "$ROOT/scripts/roster.sh" --json 2>/dev/null)"
+echo "== roster.sh: no --team given: the newest team config (hermetic; the live read is opt-in) =="
+# ROW (Sen 2026-12-15 05:53, test-roster read the host's REAL team config and was red on any idle host: "this check
+# requires an active dreamteam"): the check's subject is roster.sh's DEFAULT team choice (no --team: the newest config
+# in the teams dir) and its JSON, which a fixture teams dir tests as well as the real one, on any host. The real
+# ~/.claude/teams is read only when DREAMTEAM_ROSTER_LIVE=1 (a by-hand probe on a host that has an active team); tests/
+# run.sh gives suites a private HOME, the live read goes through DREAMTEAM_REAL_HOME, read-only.
+if [ "${DREAMTEAM_ROSTER_LIVE:-0}" = 1 ]; then
+  RTEAMS="${DREAMTEAM_REAL_HOME:-$HOME}/.claude/teams"; RWHICH="real (DREAMTEAM_ROSTER_LIVE=1)"
+else
+  RTEAMS="$TMP/teams"; RWHICH="fixture"
+fi
+RREAL="$(DREAMTEAM_TEAMS_DIR="$RTEAMS" bash "$ROOT/scripts/roster.sh" --json 2>/dev/null)"
 if jqok "$RREAL"; then
-  pass "roster real-team emits valid JSON"
+  pass "roster default team ($RWHICH) emits valid JSON"
   LEN="$(jqr "$RREAL" '.agents|length')"
   if [ "${LEN:-0}" -ge 1 ] 2>/dev/null; then
-    pass "roster real-team has >=1 agent (=$LEN)"
+    pass "roster default team ($RWHICH) has >=1 agent (=$LEN)"
   else
-    fail "roster real-team has >=1 agent (got '$LEN' — this check requires an active dreamteam)"
+    fail "roster default team ($RWHICH) has >=1 agent (got '$LEN'$([ "$RWHICH" = fixture ] || echo ' — the live read needs an active dreamteam'))"
   fi
+  [ "$RWHICH" != fixture ] || assert_eq "roster default team picked the fixture's newest config" "faketeam" "$(jqr "$RREAL" '.team')"
 else
-  fail "roster real-team emits valid JSON (got: ${RREAL:0:160})"
+  fail "roster default team ($RWHICH) emits valid JSON (got: ${RREAL:0:160})"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
