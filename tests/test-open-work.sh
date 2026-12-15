@@ -297,5 +297,9 @@ check "a row with no trailing pipe keeps its last cell: the open row is counted,
 reset_fixtures; printf '%s\n' '| 2026-12-15 | cli | issue | fixed by x' >> "$TMP/def/TF.md"; run
 check "a row with no trailing pipe and a closed last cell is closed" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
 
+# 16 xreview round 11
+reset_fixtures; printf '%s\n' '#123 | 2026-12-15 | Open' >> "$TMP/def/TF.md"; run
+check "a table-ish line starting with # after the header is counted as unparsed: lower bound, not ok" 'echo "$LINE" | grep -q "lower bound"'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

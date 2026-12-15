@@ -275,7 +275,7 @@ def table_rows(path, header_need, source):
     header, rows, skipped, padded, extra, in_block = None, [], 0, 0, 0, False
     for ln in open(path, encoding="utf-8"):
         ln = ln.rstrip("\n")
-        if not ln.strip() or ln.lstrip().startswith("#"):
+        if not ln.strip() or (ln.lstrip().startswith("#") and not (header is not None and "|" in ln)):
             in_block = False
             continue
         if re.match(r"^\s*\|[\s:|-]+\|\s*$", ln):
