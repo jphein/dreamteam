@@ -1,0 +1,8 @@
+[Unit]
+Description=dreamteam: fast-forward this host's own ~/Projects/dreamteam to its upstream when clean and 0 ahead, never under a heavy job; CHECK dreamteam-align
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/dreamteam-align.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=10min
