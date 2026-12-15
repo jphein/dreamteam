@@ -42,7 +42,7 @@ except KeyboardInterrupt:
 # SEN_WATCH_HEARTBEAT_EVERY s (default 60); a reader that sees it older than a few minutes knows the watch is dead.
 heartbeat_once() { printf '%s %s\n' "$(date +%s)" "$$" > "$STATE/heartbeat.tmp.$$" 2>/dev/null && mv -f "$STATE/heartbeat.tmp.$$" "$STATE/heartbeat" 2>/dev/null; }
 HB_WATCH=$$
-( while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}"; done ) &
+( trap 'kill "$HB_SLEEP" 2>/dev/null; exit 0' TERM; while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}" & HB_SLEEP=$!; wait "$HB_SLEEP"; done ) &
 HB_PID=$!
 ( ~/.local/bin/plan-chat watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] ' ) &
 ( agent-mail watch sen | lineout '[agent-mail] ' ) &
@@ -135,7 +135,8 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
     *"lane_requests.py exited "*|"[lanes] cannot "*)
       if [ "$rest" = "${LANES_LAST:-}" ] && [ $((now - ${LANES_AT:-0})) -lt 3600 ]; then return 0; fi ;;
   esac
-  printf '%s\n' "$rest" | lineout ''; LANES_LAST=$rest; LANES_AT=$now
+  printf '%s\n' "$rest" | lineout '' || return 1   # a lost delivery is not recorded: it is sent again next minute
+  LANES_LAST=$rest; LANES_AT=$now
 }
 ( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
 # CHECK fail watcher (friction a30cd43/3e8416e: a lane-liveness fail ran 17 h unseen). Follows THIS host's user journal

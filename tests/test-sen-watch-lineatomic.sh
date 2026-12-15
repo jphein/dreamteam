@@ -84,7 +84,10 @@ sleep 1; heartbeat_once; read -r e2 _ < "$STATE/heartbeat"
 [ "$e2" -gt "$e" ] && pass "heartbeat_once replaces the file (a later epoch)" || fail "heartbeat not replaced ($e then $e2)"
 left=$(ls "$STATE" | grep -c 'heartbeat.tmp' || true)
 [ "$left" = 0 ] && pass "no temp file is left behind" || fail "$left temp file(s) left"
-grep -q '^( while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}"; done ) &$' "$W" && pass "the heartbeat loop is armed, every 60 s by default, and runs only while the watch lives" || fail "no armed heartbeat loop"
+cat > "$TMP/needle-hb" <<'EOT'
+( trap 'kill "$HB_SLEEP" 2>/dev/null; exit 0' TERM; while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}" & HB_SLEEP=$!; wait "$HB_SLEEP"; done ) &
+EOT
+grep -qxF -f "$TMP/needle-hb" "$W" && pass "the heartbeat loop is armed, every 60 s by default, owns its sleep, and runs only while the watch lives" || fail "no armed heartbeat loop"
 STATE="$TMP/nodir/none"; heartbeat_once 2>/dev/null; [ ! -e "$STATE/heartbeat" ] && pass "an unwritable state dir is no crash and writes nothing" || fail "wrote to a missing dir"
 
 # --- round 1 (xreview on #433): one write(2) per line, the cap is clamped, the cut is valid UTF-8, the rest -------
@@ -130,7 +133,7 @@ cat > "$TMP/hbwatch.sh" <<EOT
 STATE="$TMP/hb"; mkdir -p "\$STATE"
 $(sed -n '/^heartbeat_once() /p' "$W")
 HB_WATCH=\$\$
-$(sed -n '/^( while kill -0 "\$HB_WATCH"/p' "$W")
+$(sed -n '/^( trap .kill "\$HB_SLEEP"/p' "$W")
 echo \$! > "$TMP/hb.pid"
 sleep 2
 EOT
@@ -203,5 +206,36 @@ kill -TERM -- "-$cfp" 2>/dev/null; sleep 1
 after=$(ps -eo pgid= | awk -v g="$cfp" '$1 == g' | wc -l)
 [ "$before" -ge 2 ] && [ "$after" = 0 ] && pass "follower + writer are one group ($before processes while blocked on a full pipe); a group kill leaves 0" || fail "group before=$before after=$after"
 wait 2>/dev/null
+
+# --- round 4 (xreview on #433): a lost lane delivery is not recorded; the heartbeat leaves no sleep behind ---------
+cat > "$TMP/lanes_lost.py" <<'PY'
+import os, subprocess, sys
+funcs, out = sys.argv[1], sys.argv[2]
+r, w = os.pipe()
+os.close(r)                       # nobody reads: every write to stdout is a broken pipe
+code = 'source "%s"; LANES_LAST=""; lanes_emit "[lanes] note held"; echo "last=[$LANES_LAST] at=[${LANES_AT:-}]" > "%s"' % (funcs, out)
+subprocess.run(["bash", "-c", code], stdout=w, stderr=subprocess.DEVNULL)
+PY
+sed -n '/^lineout() {/,/^}/p; /^lanes_emit() {/,/^}/p' "$W" > "$TMP/lanes_funcs.sh"
+python3 -I "$TMP/lanes_lost.py" "$TMP/lanes_funcs.sh" "$TMP/lanes_lost.out" 2>/dev/null
+[ "$(cat "$TMP/lanes_lost.out" 2>/dev/null)" = "last=[] at=[]" ] && pass "lanes_emit: a lost delivery leaves the held-failure state unset (the line is sent again next minute)" || fail "lanes state after a lost delivery: $(cat "$TMP/lanes_lost.out" 2>&1)"
+sed -n '/^lineout() {/,/^}/p; /^lanes_emit() {/,/^}/p' "$W" > "$TMP/lanes_funcs.sh"
+out=$(bash -c "source '$TMP/lanes_funcs.sh'; LANES_LAST=''; lanes_emit '[lanes] note held' >/dev/null; echo \"last=[\$LANES_LAST]\"")
+[ "$out" = "last=[[lanes] note held]" ] && pass "lanes_emit: a delivered line is recorded as held" || fail "lanes state after a good delivery: $out"
+# the heartbeat loop: TERM to its subshell takes its sleep with it
+cat > "$TMP/hbsleep.sh" <<EOT
+STATE="$TMP/hb2"; mkdir -p "\$STATE"
+$(sed -n '/^heartbeat_once() /p' "$W")
+HB_WATCH=\$\$
+$(sed -n '/^( trap .kill "\$HB_SLEEP"/p' "$W")
+HB_PID=\$!
+sleep 1
+kill "\$HB_PID"
+sleep 0.5
+ps -eo ppid=,args= | awk -v p="\$HB_PID" '\$1 == p' | grep -c 'sleep 33' || true
+EOT
+left=$(SEN_WATCH_HEARTBEAT_EVERY=33 bash "$TMP/hbsleep.sh" 2>/dev/null | tail -1)
+[ "$left" = 0 ] && pass "killing the heartbeat loop leaves no sleep behind" || fail "sleep processes left after the kill: $left"
+pgrep -f 'sleep 33' >/dev/null 2>&1 && { pkill -f 'sleep 33' 2>/dev/null; fail "a stray sleep 33 exists (the loop left it)"; } || pass "no stray sleep 33 anywhere"
 
 finish
