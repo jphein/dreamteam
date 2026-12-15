@@ -62,6 +62,8 @@ EOF
   cat > "$S/gh-user-pr-open.json" <<EOF
 {"total_count":1,"incomplete_results":false,"items":[{"number":7,"title":"Bump a thing","repository_url":"https://api.github.com/repos/jphein/ha","created_at":"2026-12-10T10:00:00Z","updated_at":"2026-12-15T10:00:00Z"}]}
 EOF
+  # fork-drift.json (the `forks` source): one fork that owes 4 (unconfirmed), one that owes nothing by decision
+  printf '{"name":"fork-drift","state":"warn","ran_at":%s,"rows":[{"repo":"fa","state":"ok","decision":"","ahead":4,"owed":"","owner":"ha"},{"repo":"fb","state":"ok","decision":"fork-only","ahead":9,"owed":"","owner":"ha"}]}\n' "$((NOW-86400))" > "$TMP/def/fd.json"
   cat > "$TMP/def/TF.md" <<'EOF'
 # Tooling friction
 | Date | Tool | What happened | Fix |
@@ -99,7 +101,7 @@ EOF
 run() {  # run [args…]: the instrument, hermetic, against the fixtures
   rm -f "$TMP/checks/"*
   env OPEN_WORK_DIR="${TEST_STATE:-$TMP/state}" DREAMTEAM_CHECKS_DIR="$TMP/checks" DREAMTEAM_NOW="${RUN_NOW:-$NOW}" \
-    OPEN_WORK_TOOLING_FRICTION="$TMP/def/TF.md" OPEN_WORK_PLAN_FRICTION="$TMP/def/PF.md" \
+    OPEN_WORK_TOOLING_FRICTION="$TMP/def/TF.md" OPEN_WORK_PLAN_FRICTION="$TMP/def/PF.md" OPEN_WORK_FORK_DRIFT="$TMP/def/fd.json" \
     OPEN_WORK_DEFERRALS_DIR="$TMP/def/roll" OPEN_WORK_DEFERRALS_TRIAGE="$TMP/def/triage.md" \
     OPEN_WORK_UNPUSHED_ROOTS="$TMP/proj" OPEN_WORK_HANDOFF_ROOTS="${TEST_HANDOFF_ROOTS:-$TMP/proj}" OPEN_WORK_NO_IONICE=1 OPEN_WORK_ALLOW_OVERRIDE=1 OPEN_WORK_ASK_KEY_FILE="$TMP/ask.key" OPEN_WORK_ASKS_API="${TEST_ASKS_API:-file://$S/asks-api.json}" OPEN_WORK_FLOW_CAP="${TEST_FLOW_CAP:-500}" \
     DREAMTEAM_REPO_OWNERS="$TMP/owners.tsv" HOME="$TMP/home" \
@@ -122,6 +124,7 @@ check "line names the check and a status" 'echo "$LINE" | grep -qE "^CHECK open-
 check "flow counted 2" '[ "$(src flow "s[\"count\"]")" = 2 ]'
 check "asks counted 2 (open + snoozed)" '[ "$(src asks "s[\"count\"]")" = 2 ]'
 check "gh_prs counted 1, owner from the repo map" '[ "$(src gh_prs "s[\"count\"]")" = 1 ] && [ "$(src gh_prs "s[\"items\"][0][\"owner\"]")" = ha ]'
+check "forks: the fork that owes counts, the fork-only one does not (4 of 13 ahead)" '[ "$(src forks "s[\"count\"]")" = 1 ] && [ "$(src forks "s[\"items\"][0][\"owner\"]")" = ha ]'
 check "tooling friction: the fixed row is closed, the open one counts" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
 check "plan friction: shipped is closed, open counts" '[ "$(src plan_friction "s[\"count\"]")" = 1 ]'
 check "deferrals: the triaged row is closed, one open" '[ "$(src deferrals "s[\"count\"]")" = 1 ]'
