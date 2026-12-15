@@ -21,6 +21,8 @@
 #   lane-registry.sh trust           exit 0 only when the registry dir and every directory above it can be believed
 #   lane-registry.sh check           CHECK lane-liveness[-<host>]: every registered, unparked lane of this host is
 #                                    alive, else fail naming the ones that are not (docs/CHECKS.md)
+#                                    (the line also counts 'N of M lanes scoped': running lanes in their own
+#                                    lane-<name>.scope; a count only, it never changes the status)
 #
 # A record is $DIR/<name>.lane (0600, written whole to a temp file and renamed), KEY=VALUE lines that nobody sources:
 #   name=    the lane's name = its tmux session name
@@ -207,16 +209,31 @@ cc_pid() {
   while IFS= read -r -d '' a; do case "$a" in --) return 0 ;; -p|--print) return 1 ;; esac; done < "$root/$1/cmdline"
   return 0
 }
-# under <root pids> [interactive]: some Claude Code process (cc_pid) is one of these pids or descends from one
+# under <root pids> [interactive]: some Claude Code process (cc_pid) is one of these pids or descends from one;
+# the one found is left in UNDER_PID (empty when none)
 under() {
   local p
+  UNDER_PID=""
   for p in $(ps -e -o pid=,ppid= 2>/dev/null | PANES="$1" awk '
       BEGIN { n = split(ENVIRON["PANES"], r, " "); for (i = 1; i <= n; i++) root[r[i]] = 1 }
       { pid[NR] = $1; par[$1] = $2 }
       END { for (i = 1; i <= NR; i++) { c = pid[i]
               for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c in root) { print pid[i]; break } c = par[c] } } }'); do
-    cc_pid "$p" "${2:-}" && return 0
+    cc_pid "$p" "${2:-}" && { UNDER_PID=$p; return 0; }
   done
+  return 1
+}
+# scoped <name>: the Claude process alive() last found (UNDER_PID) sits in that lane's own named scope,
+# lane-<name>.scope (lane-launch-lib.sh), read from the cgroup v2 line of /proc/<pid>/cgroup. A lane started
+# before the launcher named scopes sits in tmux's anonymous tmux-spawn-<uuid>.scope until its next natural
+# relaunch (Sen 2026-12-14 17:01): this is the count that keeps that drift visible, never a reason to relaunch.
+scoped() {
+  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" line cg
+  [ -n "${UNDER_PID:-}" ] || return 1
+  [ -r "$root/$UNDER_PID/cgroup" ] || return 1
+  while IFS= read -r line; do
+    case "$line" in 0::/*) cg=${line#0::}; [ "${cg##*/}" = "lane-$1.scope" ] && return 0 ;; esac
+  done < "$root/$UNDER_PID/cgroup"
   return 1
 }
 # alive <name>: the tmux session of that exact name exists and a Claude process runs under one of its panes
@@ -404,16 +421,18 @@ except Exception:
     [ "$#" -eq 0 ] || usage
     . "$ROOT/scripts/lib/check-line.sh"
     NAME=$(check_name lane-liveness)
-    total=0; up=0; parked=0; down=""; bad=0
+    total=0; up=0; parked=0; down=""; bad=0; inscope=0
     while IFS= read -r n; do
       [ -n "$n" ] || continue
       if ! read_record "$n" 2>/dev/null; then bad=$((bad + 1)); continue; fi
       [ "$R_host" = "$HOST" ] || continue
       if is_parked "$n"; then parked=$((parked + 1)); continue; fi
       total=$((total + 1))
-      if alive "$n"; then up=$((up + 1)); else down="$down${down:+, }$n"; fi
+      if alive "$n"; then up=$((up + 1)); ! scoped "$n" || inscope=$((inscope + 1)); else down="$down${down:+, }$n"; fi
     done < <(names)
     fact="$up of $total registered lanes running"; [ "$parked" = 0 ] || fact="$fact, $parked parked"
+    # scope drift, a count only: it never changes the status (lanes take their scope at a natural relaunch, Sen 12-14)
+    fact="$fact, $inscope of $up lanes scoped"
     refused=""; [ "$bad" = 0 ] || refused=", $bad records refused"
     if [ -n "$down" ]; then check_line "$NAME" fail "$fact, not running: $down$refused" "run scripts/lane-relaunch.sh, owner Sen"
     elif [ "$bad" -gt 0 ]; then check_line "$NAME" warn "$fact, $bad records refused" "look at the records in the lane registry, owner Sen"

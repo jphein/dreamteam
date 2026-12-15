@@ -33,7 +33,7 @@ want "argv" "$(cat "$T/claude.argv" 2>&1)" "--resume $SID --permission-mode bypa
 want "cwd" "$(cat "$T/claude.cwd" 2>&1)" "$T/work"
 want "the line the stand-in was given" "$(cat "$T/claude.lines" 2>&1)" "probe brief: read your handoff"
 "${E[@]}" bash "$R/scripts/lane-registry.sh" alive probe-lane; want "alive after" "$?" 0
-want "CHECK line" "$(sed -E 's/^CHECK [^ ]+ //; s/ · every.*//' "$T/checks"/lane-liveness*.line 2>&1)" "ok · 1 of 1 registered lanes running"
+want "CHECK line" "$(sed -E 's/^CHECK [^ ]+ //; s/, [0-9]+ of [0-9]+ lanes scoped//; s/ · every.*//' "$T/checks"/lane-liveness*.line 2>&1)" "ok · 1 of 1 registered lanes running"
 # a second pane becomes the active one: a later run must still see the lane, start nothing and type nowhere
 tmux -L "$SOCK" split-window -t "=probe-lane:" 'cat > /dev/null' 2>/dev/null; want "a second pane was opened" "$?" 0
 out=$("${E[@]}" bash "$R/scripts/lane-relaunch.sh"); want "second run exit code (not locked out by what the first started)" "$?" 0
