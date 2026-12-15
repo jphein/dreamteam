@@ -89,6 +89,12 @@ run() {
       DREAMTEAM_FLOW_LOG="${LOGV-$TMP/callout.log}" DREAMTEAM_FLOW_PROC="${PROCV-/proc}" bash "$HOOK" >"$TMP/out" 2>"$TMP/err" || RC=$?
   ELAPSED=$(( $(date +%s) - t0 )); ELAPSED_MS=$(( ($(date +%s%N) - t0ns) / 1000000 ))
 }
+# LOAD SLACK (row 08e941f): the whole-second wall bounds below (`ELAPSED -le 3`, `-le 4`) pin "the hook is back inside its
+# budget, not after the stand-in's 8 or 20 s". They are wall time of a bash + jq process, so a loaded host (load 10)
+# reads 4 s where an idle one reads 2 and the fixed `-le 3` failed ("child-only timeout: elapsed=4s"). Each bound is
+# its old value plus ls_ = half the 1-minute load average, whole seconds (0 on an idle host, 5 at load 10): a hook
+# that really waits out the stand-in's sleep (8 or 20 s) is still red by a wide margin.
+ls_() { local l; l=$(cut -d. -f1 /proc/loadavg 2>/dev/null); case "$l" in ''|*[!0-9]*) l=0 ;; esac; echo $(( l / 2 )); }
 blocked() { [ "$RC" -eq 2 ] && grep -q 'FLOW CALLOUT' "$TMP/err"; }
 allowed() { [ "$RC" -eq 0 ]; }
 one_line() { [ "$(grep -c 'tmux fallback' "$TMP/callout.log")" -eq 1 ]; }      # EXACTLY one outcome line of the clean-up
@@ -189,7 +195,7 @@ reset; H1=$(row 88880001 example-lane in-progress $((T0+3)) $((T0+9))); H2=$(row
 SPOKE="[{\"ts\":$T0,\"who\":\"sen\",\"event\":\"ordered\",\"note\":\"x\"},{\"ts\":$((T0+9)),\"who\":\"example-lane\",\"event\":\"checkpoint\",\"note\":\"ok\"}]"
 list "$H1" "$H2" "$H3"; show 88880001 "$H1" "$SPOKE"; show 88880002 "$H2" "$SPOKE"; show 88880003 "$H3" "$SPOKE"; echo 1 > "$FIX/delay"
 BUDGET=2 run
-allowed && [ "$ELAPSED" -le 4 ] && [ "$(calls)" -le 2 ] && [ "$(loglines)" -eq 1 ] && grep -q 'budget' "$TMP/callout.log" \
+allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -le 2 ] && [ "$(loglines)" -eq 1 ] && grep -q 'budget' "$TMP/callout.log" \
   && pass "a slow ledger: stops at the budget (${ELAPSED}s, $(calls) calls), the unchecked rows logged once" \
   || fail "budget: rc=$RC elapsed=${ELAPSED}s calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 rm -f "$FIX/delay"
@@ -199,7 +205,7 @@ rm -f "$FIX/delay"
 reset; printf '#!/usr/bin/env bash\nsleep 1; echo example-lane\n' > "$TMP/bin/tmux"
 list "$H1"; show 88880001 "$H1" "$SPOKE"; echo 2 > "$FIX/delay"
 ASK_WHO="" BUDGET=3 run
-allowed && [ "$ELAPSED" -le 4 ] && [ "$(calls)" -eq 1 ] && grep -q 'budget' "$TMP/callout.log" \
+allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -eq 1 ] && grep -q 'budget' "$TMP/callout.log" \
   && pass "a slow tmux fallback spends the same budget: list only (${ELAPSED}s, $(calls) call), the row logged as past the budget" \
   || fail "tmux on the clock: rc=$RC elapsed=${ELAPSED}s calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 rm -f "$FIX/delay"; printf '#!/usr/bin/env bash\necho "%s"\n' "example-lane" > "$TMP/bin/tmux"
@@ -207,7 +213,7 @@ rm -f "$FIX/delay"; printf '#!/usr/bin/env bash\necho "%s"\n' "example-lane" > "
 #      plus that grace (BUDGET 2: the tmux call gets at most 2 s, then -k 1), with no identity → allowed
 reset; printf '#!/usr/bin/env bash\necho $$ > "%s"\ntrap "" TERM\nsleep 20\n' "$TMP/tmux.pid" > "$TMP/bin/tmux"; rm -f "$TMP/tmux.pid"; list "$(row ffff0022 example-lane ordered $T0 null)"
 ASK_WHO="" BUDGET=2 run
-allowed && [ "$ELAPSED" -le 3 ] && [ "$(calls)" -eq 0 ] && pass "a TERM-ignoring tmux does not hold the hook: back in ${ELAPSED}s, nothing asked" || fail "TERM-ignoring tmux: rc=$RC elapsed=${ELAPSED}s calls=$(calls)"
+allowed && [ "$ELAPSED" -le "$(( 3 + $(ls_) ))" ] && [ "$(calls)" -eq 0 ] && pass "a TERM-ignoring tmux does not hold the hook: back in ${ELAPSED}s, nothing asked" || fail "TERM-ignoring tmux: rc=$RC elapsed=${ELAPSED}s calls=$(calls)"
 #      …and it is KILLED by the hook itself before the hook returns: checked the moment the hook is back, no waiting
 if [ -s "$TMP/tmux.pid" ] && ! kill -0 "$(cat "$TMP/tmux.pid")" 2>/dev/null; then pass "the TERM-ignoring tmux is gone when the hook returns"; else fail "the TERM-ignoring tmux is still alive when the hook returns (pid $(cat "$TMP/tmux.pid" 2>/dev/null))"; fi
 one_line && grep -q 'tmux fallback overran its bound: .* signalled (TERM, then KILL after [0-9]* ms); none left' "$TMP/callout.log" && pass "…and the outcome is one logged line: what was signalled, and that none is left" || fail "no clean-up outcome in the log: [$(cat "$TMP/callout.log")]"
@@ -237,7 +243,7 @@ echo late-name
 S
 list "$(row ffff0023 example-lane ordered $T0 null)"
 EXTRA_PATH="$TMP/uu" ASK_WHO="" BUDGET=2 run
-allowed && [ "$ELAPSED" -le 3 ] && [ "$(calls)" -eq 0 ] && pass "a timeout that kills only its child (uutils): a tmux whose forked child keeps the pipe does not hold the hook (${ELAPSED}s)" || fail "child-only timeout: rc=$RC elapsed=${ELAPSED}s calls=$(calls)"
+allowed && [ "$ELAPSED" -le "$(( 3 + $(ls_) ))" ] && [ "$(calls)" -eq 0 ] && pass "a timeout that kills only its child (uutils): a tmux whose forked child keeps the pipe does not hold the hook (${ELAPSED}s)" || fail "child-only timeout: rc=$RC elapsed=${ELAPSED}s calls=$(calls)"
 w=$(cat "$TMP/w.id" 2>/dev/null); c=$(cat "$TMP/c.id" 2>/dev/null)
 if [ -n "$w" ] && [ -n "$c" ] && [ "$w" != "$c" ] && ! kill -0 "$w" 2>/dev/null && ! kill -0 "$c" 2>/dev/null; then pass "…and BOTH the wrapper and its forked child are gone when the hook returns (recorded pids $w and $c)"
 else fail "left behind after the hook returned: wrapper ${w:-?} $(kill -0 "$w" 2>/dev/null && echo ALIVE || echo gone), forked child ${c:-?} $(kill -0 "$c" 2>/dev/null && echo ALIVE || echo gone)"; fi
@@ -254,9 +260,20 @@ one_line && grep -q 'tmux fallback: nothing left of its process tree (pid [0-9]*
 REALSLEEP="$(command -v sleep)"; REALSETSID="$(command -v setsid)"
 #      (A) the grace is min(1 s, what is left of the budget), and the hook is back inside budget + confirmation
 reset; printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 20\n' > "$TMP/bin/tmux"; list "$(row ffff0028 example-lane ordered $T0 null)"
-ASK_WHO="" BUDGET=2 run; t_hook=$ELAPSED_MS
+#      LOAD-PROOF BOUND (row 08e941f): the hook's budget and grace are read from ITS clock and stay exact, but the wall
+#      time of the whole process (bash start-up, jq, the clean-up's /proc walk) is not: a loaded host (load 7 to 9) took
+#      3561 ms where an idle one takes ~2100 against the old fixed 2600. What the bound pins is "back inside budget +
+#      grace + confirmation, never the stand-in's 20 s", so the allowance is the fixed 600 ms plus FOUR times the
+#      hook's own measured overhead on a trivial answer, taken just before and just after (the larger counts). A hook
+#      that waited out the 20 s sleep still fails by a wide margin (perturbation: 'hook-slow-after-cleanup').
+ovh() { reset; printf '#!/usr/bin/env bash\necho "%s"\n' "example-lane" > "$TMP/bin/tmux"; list "$(row ffff0e01 example-lane ordered $T0 null)"; show ffff0e01 "$(row ffff0e01 example-lane ordered $T0 null)" "[]"; ASK_WHO="" BUDGET=9 run; }
+ovh; o1=$ELAPSED_MS
+reset; printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 20\n' > "$TMP/bin/tmux"; list "$(row ffff0028 example-lane ordered $T0 null)"
+ASK_WHO="" BUDGET=2 run; t_hook=$ELAPSED_MS; g=$(sed -n 's/.*then KILL after \([0-9]*\) ms.*/\1/p' "$TMP/callout.log"); rc_g=$RC; log_g=$(cat "$TMP/callout.log")
+ovh; o2=$ELAPSED_MS; [ "$o2" -gt "$o1" ] && o1=$o2; hook_max=$(( 2000 + 600 + 4 * o1 ))
+RC=$rc_g; printf '%s\n' "$log_g" > "$TMP/callout.log"
 g=$(sed -n 's/.*then KILL after \([0-9]*\) ms.*/\1/p' "$TMP/callout.log")
-allowed && one_line && [ -n "$g" ] && [ "$g" -le 1000 ] && [ "$t_hook" -le 2600 ] && pass "budget 2 s, a TERM-ignoring tmux: grace ${g} ms (at most what was left), the hook back in ${t_hook} ms" || fail "grace from the budget: g=${g:-none} hook=${t_hook}ms rc=$RC log=[$(cat "$TMP/callout.log")]"
+allowed && one_line && [ -n "$g" ] && [ "$g" -le 1000 ] && [ "$t_hook" -le "$hook_max" ] && pass "budget 2 s, a TERM-ignoring tmux: grace ${g} ms (at most what was left), the hook back in ${t_hook} ms (bound ${hook_max}: 2600 + 4 x the measured ${o1} ms overhead)" || fail "grace from the budget: g=${g:-none} hook=${t_hook}ms bound=${hook_max}ms rc=$RC log=[$(cat "$TMP/callout.log")]"
 #      (B) the budget is SPENT before TERM: no grace at all, and no wait once the budget is gone. The budget is spent
 #          through the hook's CLOCK, not through real time (#309): a stand-in `date` answers the one form the hook
 #          reads its clock with (+%s%N) an hour ahead once the stand-in tmux has answered (clock.jump), so the budget is
@@ -354,7 +371,7 @@ blocked && grep -q 5555000c "$TMP/err" && ! grep -q 5555000d "$TMP/err" && pass 
 #     should be (no reader), and the hook is back within the budget
 reset; mkfifo "$TMP/key.fifo"; list "$(row 5555000e example-lane ordered $T0 null)"
 ASK_KEY="" KEYFILE="$TMP/key.fifo" BUDGET=2 run
-allowed && [ "$ELAPSED" -le 4 ] && [ "$(calls)" -eq 0 ] && pass "a FIFO at the key path: no hang (${ELAPSED}s), no key, allowed" || fail "key fifo: rc=$RC elapsed=${ELAPSED}s calls=$(calls)"
+allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -eq 0 ] && pass "a FIFO at the key path: no hang (${ELAPSED}s), no key, allowed" || fail "key fifo: rc=$RC elapsed=${ELAPSED}s calls=$(calls)"
 rm -f "$TMP/key.fifo"
 # a SYMLINK at the key path pointing at a real key file: the regular-file-and-not-a-link rule refuses it (no key, the
 # hook steps aside) even though the read itself would succeed. This pins the type check on its own now that the 1 s
@@ -369,7 +386,7 @@ allowed && [ "$(calls)" -eq 0 ] && [ "$(loglines)" -eq 1 ] && pass "a symlink at
 # does not depend on identity (the tmux fallback is skipped when the runner's own agent id is found, note above).
 reset; list "$(row 55550014 example-lane ordered $T0 null)"
 EXTRA_PATH="$TMP/slow" SLOW_PATH="$TMP/on.json" BUDGET=0 run
-allowed && [ "$ELAPSED_MS" -le 600 ] && [ "$(calls)" -eq 0 ] && grep -q "timed out" "$TMP/callout.log" && pass "a stalled read with no budget left is cut at the 0.1 s floor (${ELAPSED_MS} ms), not a full second" || fail "budget-capped read: rc=$RC elapsed=${ELAPSED_MS}ms calls=$(calls) log=[$(cat "$TMP/callout.log")]"
+allowed && [ "$ELAPSED_MS" -le "$(( 600 + $(ls_) * 500 ))" ] && [ "$(calls)" -eq 0 ] && grep -q "timed out" "$TMP/callout.log" && pass "a stalled read with no budget left is cut at the 0.1 s floor (${ELAPSED_MS} ms), not a full second" || fail "budget-capped read: rc=$RC elapsed=${ELAPSED_MS}ms calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 
 # 6l) xreview #237 r5: the reads are TIME-bounded too, not only byte-bounded: a stalled mount at the key path or at the
 #     config (the head stub on EXTRA_PATH sleeps 30 s when its arguments name SLOW_PATH, else runs the real head), and
@@ -377,27 +394,27 @@ allowed && [ "$ELAPSED_MS" -le 600 ] && [ "$(calls)" -eq 0 ] && grep -q "timed o
 printf '%s' "$FAKEKEY" > "$TMP/key.ok"
 reset; list "$(row 5555000f example-lane ordered $T0 null)"
 EXTRA_PATH="$TMP/slow" SLOW_PATH="$TMP/key.ok" ASK_KEY="" KEYFILE="$TMP/key.ok" BUDGET=2 run
-allowed && [ "$ELAPSED" -le 4 ] && [ "$(calls)" -eq 0 ] && pass "a stalled key read is cut at 1 s (${ELAPSED}s): no key, allowed" || fail "stalled key: rc=$RC elapsed=${ELAPSED}s calls=$(calls)"
+allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -eq 0 ] && pass "a stalled key read is cut at 1 s (${ELAPSED}s): no key, allowed" || fail "stalled key: rc=$RC elapsed=${ELAPSED}s calls=$(calls)"
 reset; list "$(row 55550010 example-lane ordered $T0 null)"
 EXTRA_PATH="$TMP/slow" SLOW_PATH="$TMP/on.json" BUDGET=2 run
-allowed && [ "$ELAPSED" -le 4 ] && [ "$(calls)" -eq 0 ] && grep -q "timed out" "$TMP/callout.log" && pass "a stalled config read is cut at 1 s (${ELAPSED}s): said, allowed" || fail "stalled config: rc=$RC elapsed=${ELAPSED}s calls=$(calls) log=[$(cat "$TMP/callout.log")]"
+allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -eq 0 ] && grep -q "timed out" "$TMP/callout.log" && pass "a stalled config read is cut at 1 s (${ELAPSED}s): said, allowed" || fail "stalled config: rc=$RC elapsed=${ELAPSED}s calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 reset; mkfifo "$TMP/cfg.fifo"; list "$(row 55550011 example-lane ordered $T0 null)"
 CFG="$TMP/cfg.fifo" BUDGET=2 run
-allowed && [ "$ELAPSED" -le 4 ] && [ "$(calls)" -eq 0 ] && grep -q "not a regular file" "$TMP/callout.log" && pass "a FIFO at the config is never opened: said, allowed" || fail "config fifo: rc=$RC elapsed=${ELAPSED}s log=[$(cat "$TMP/callout.log")]"
+allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -eq 0 ] && grep -q "not a regular file" "$TMP/callout.log" && pass "a FIFO at the config is never opened: said, allowed" || fail "config fifo: rc=$RC elapsed=${ELAPSED}s log=[$(cat "$TMP/callout.log")]"
 rm -f "$TMP/cfg.fifo"
 reset; list "$(row 55550012 example-lane ordered $T0 null)"
 EXTRA_PATH="$TMP/slow" SLOW_PATH="$TMP/unrelated" run
 blocked && grep -q 55550012 "$TMP/err" && pass "the slow head stub on an unrelated path changes nothing: the row still blocks (control)" || fail "slow stub control: rc=$RC"
 reset; mkfifo "$TMP/log.fifo"; echo 7 > "$FIX/rc"
 : > "$TMP/callout.log"; LOGV="$TMP/log.fifo" BUDGET=2 run; rm -f "$FIX/rc"
-allowed && [ "$ELAPSED" -le 4 ] && pass "a FIFO at the log path: the outage note does not hang (${ELAPSED}s), allowed" || fail "log fifo: rc=$RC elapsed=${ELAPSED}s"
+allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && pass "a FIFO at the log path: the outage note does not hang (${ELAPSED}s), allowed" || fail "log fifo: rc=$RC elapsed=${ELAPSED}s"
 rm -f "$TMP/log.fifo"
 
 # 6i) xreview #237 r3: ordered rows cost no request, but a flood of them must not run past the deadline either: at
 #     most MAX_ROWS rows (newest first) are judged at all, the rest reported, and the whole thing stays quick
 reset; flood=(); for i in $(seq 1000 1299); do flood+=("$(row "6666$i" example-lane ordered $((T0+i)) null)"); done
 list "${flood[@]}"; MAXROWS=50 run
-blocked && [ "$ELAPSED" -le 4 ] && [ "$(loglines)" -eq 1 ] && grep -q 'row cap' "$TMP/callout.log" && grep -q '66661299' "$TMP/err" && ! grep -q '66661000' "$TMP/err" \
+blocked && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(loglines)" -eq 1 ] && grep -q 'row cap' "$TMP/callout.log" && grep -q '66661299' "$TMP/err" && ! grep -q '66661000' "$TMP/err" \
   && pass "300 ordered rows, row cap 50: blocked on the newest 50 in ${ELAPSED}s, 250 reported past the row cap" \
   || fail "ordered flood: rc=$RC elapsed=${ELAPSED}s log=[$(cat "$TMP/callout.log")] named=$(grep -c '^  6666' "$TMP/err")"
 

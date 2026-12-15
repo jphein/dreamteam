@@ -181,7 +181,15 @@ printf 'oomprotect %s lead-spire.scope -500\n' "$(id -u)" > "$T/conf"
 
 echo "── one lock for apply, off and on ───────────────────────────────"
 LK="$T/run/lock"
-fixture; ( exec 7>"$LK"; flock 7; sleep 8 ) & lh=$!; sleep 0.4; all=$(sig 900 901 902 $STAY)      # held through the four calls below (each waits 1 s at most)
+# LOAD-PROOF LOCK HOLDER (row 08e941f): the holder used to be `flock 7; sleep N` with N a guess at how long the calls
+# below would take (3 s over two 1 s waits, 8 s over four): on a loaded host the helper's python start-up plus its 1 s
+# wait outlasted the hold, the lock was free for the second call, and "exit 75" read 0. Now the holder keeps the lock
+# until the test releases it ($T/release), bounded at 60 s so a test that dies cannot leave it forever; lockhold
+# returns only when the lock is really held ($T/held), so no sleep is needed to let it get there either.
+lockhold() { rm -f "$T/held" "$T/release"; ( exec 7>"$LK"; flock 7; : > "$T/held"; n=0; while [ ! -e "$T/release" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done ) & lh=$!
+  n=0; while [ ! -e "$T/held" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done; }
+lockrelease() { : > "$T/release"; wait "$lh" 2>/dev/null; }
+fixture; lockhold; all=$(sig 900 901 902 $STAY)      # held through the four calls below (each waits 1 s at most)
 IO_SHIELD_LOCK_WAIT=1 run_op apply; rc=$?
 ok "apply while another run holds the lock past its wait: exit 75, NOTHING written, no ledger" '[ "$rc" -eq 75 ] && [ "$(sig 900 901 902 $STAY)" = "$all" ] && [ ! -e "$LG" ] && grep -q "another io-shield run holds" "$T/err"'
 IO_SHIELD_LOCK_WAIT=1 run_op off; rc=$?
@@ -191,11 +199,11 @@ ok "on while the lock is held: exit 75, the stamp still there" '[ "$rc" -eq 75 ]
 rm -f "$T/run/off"
 IO_SHIELD_LOCK_WAIT=1 run_op status; rc=$?
 ok "status takes no lock: it answers while the lock is held" '[ "$rc" -eq 0 ] && grep -q "oomprotect uid" "$T/out"'
-wait "$lh" 2>/dev/null
+lockrelease
 # a run that WAITS: nothing is written while the lock is held, everything after
-fixture; ( exec 7>"$LK"; flock 7; sleep 2 ) & lh=$!; sleep 0.4
+fixture; lockhold
 ( IO_SHIELD_LOCK_WAIT=20 IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="$T/run" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" apply > "$T/out.w" 2>&1 ) & ap=$!
-sleep 0.8; mid=$(scores 900 901 902); wait "$lh" 2>/dev/null; wait "$ap"; rc=$?
+sleep 0.8; mid=$(scores 900 901 902); lockrelease; wait "$ap"; rc=$?
 ok "a run that waits for the lock has written NOTHING while it is held, and applies once it is free" '[ "$mid" = "0 200 0 " ] && [ "$rc" -eq 0 ] && [ "$(scores 900 901 902)" = "-500 -500 -500 " ]'
 # two applies and an off at the same moment: whatever the order, the end state is one of the two serial ones, and
 # no score is left behind without a record (the failure the lock exists for)
@@ -496,13 +504,21 @@ setconf "$OP"
 #     This shell holds the ack FIFO open read-write for the whole exchange, so the ack cannot be lost. Controls for
 #     both are in the round-6 section below.
 FT=${IO_SHIELD_FENCE_TIMEOUT:-20}
+#   * LOAD-PROOF WATCHDOG (row 08e941f): the watchdog only has to tell a DEADLOCK (forever) from a slow helper, so its
+#     bound grows with the host's load: on a loaded serialhub (load 7 to 9, other lanes running pytest) the helper did
+#     not reach its first FIFO open within the fixed 20 s, the watchdog expired at "open cgroup for the first look",
+#     and three assertions failed with it (the LANDS case, its fence line, and the off case). fence_ft is the base
+#     (IO_SHIELD_FENCE_TIMEOUT, default 20 s) + 10 s per unit of the 1-minute load average (/proc/loadavg), read at
+#     each fence. A real deadlock still ends, a little later. The controls that PIN the watchdog set FT_NOPAD=1 and
+#     their own FT (2 s): they test expiry itself and must not scale.
+fence_ft() { local l; l=$(cut -d. -f1 /proc/loadavg 2>/dev/null); case "$l" in ''|*[!0-9]*) l=0 ;; esac; echo $(( ${IO_SHIELD_FENCE_TIMEOUT:-20} + 10 * l )); }
 fence_arm() {   # fence_arm <server pid> <step>: run in the server, right before one blocking step; fence_disarm right after it
   ( trap 'kill "$s" 2>/dev/null; exit 0' TERM; sleep "$FT" & s=$!; wait "$s" 2>/dev/null; kill -0 "$1" 2>/dev/null || exit 0
     echo "$2" > "$T/fence.expired"; kill "$1" 2>/dev/null; local x
     for x in "$FF" "$FS"; do { rm -f "$x"; : > "$x"; sleep 1; } 8<> "$x" 2>/dev/null || { rm -f "$x"; : > "$x"; } 2>/dev/null; done ) & echo $! > "$T/fence.wd"; }
 fence_disarm() { local w; w=$(cat "$T/fence.wd" 2>/dev/null) || return 0; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; rm -f "$T/fence.wd"; }
 stl() { echo "$1 (fixture) S 1 $1 $1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 $2 0 0"; }
-fence() { local p=$1 cur=$2 fname=$3 a1=$4 a2=$5 a3=$6; local d="$PR/$p" f="$PR/$p/$fname"; shift 6; [ "${1:-}" = -- ] && shift; : > "$T/wrote"
+fence() { local p=$1 cur=$2 fname=$3 a1=$4 a2=$5 a3=$6; [ -n "${FT_NOPAD:-}" ] || FT=$(fence_ft); local d="$PR/$p" f="$PR/$p/$fname"; shift 6; [ "${1:-}" = -- ] && shift; : > "$T/wrote"
   FF="$f"; FS="$d/oom_score_adj"; rm -f "$f" "$d/oom_score_adj" "$T/fence.expired" "$T/fence.wd" "$T/ack" "$T/hold"; mkfifo "$f" "$d/oom_score_adj" "$T/ack" "$T/hold"; exec 5>&- 2>/dev/null; exec 5<> "$T/ack"
   ( S=$BASHPID
     fence_arm "$S" "open $fname for the first look"; printf '%s\n' "$a1" > "$f"; fence_disarm
@@ -549,11 +565,11 @@ fixture; : > "$T/cgof/lead-spire.scope"; run_op status; rc=$?
 ok "status with no cgroup reported: the unit shows nobody in it, exit 0" '[ "$rc" -eq 0 ] && grep -q "want -500; in:none;" "$T/out"'
 ok "the helper reads the unit's cgroup through a command with a timeout, so a manager that does not answer cannot hang the timer's run" 'grep -q "timeout=20" "$SH" && grep -q "subprocess.TimeoutExpired" "$SH"'
 # 4. ONE lock, production and --throwaway alike
-fixture; tfix; ( exec 7>"$LK"; flock 7; sleep 3 ) & lh=$!; sleep 0.4; before=$(sig 950 951 900 901 902 $STAY); IO_SHIELD_LOCK_WAIT=1 run_op --throwaway apply; rc=$?
+fixture; tfix; lockhold; before=$(sig 950 951 900 901 902 $STAY); IO_SHIELD_LOCK_WAIT=1 run_op --throwaway apply; rc=$?
 ok "--throwaway apply while a PRODUCTION run holds the lock: exit 75, nothing written, no throwaway ledger" '[ "$rc" -eq 75 ] && [ "$(sig 950 951 900 901 902 $STAY)" = "$before" ] && [ ! -e "$TLG" ]'
 IO_SHIELD_LOCK_WAIT=1 run_op apply; rc=$?
 ok "…and a production apply at the same moment: exit 75 too (the same file)" '[ "$rc" -eq 75 ] && [ "$(sig 950 951 900 901 902 $STAY)" = "$before" ]'
-wait "$lh" 2>/dev/null
+lockrelease
 ok "the lock path carries no mode suffix" 'grep -qx "LOCKF = RUN + \"/lock\" *#.*" "$SH" && ! grep -q "lock%s\|lock\" + SUF\|lock\" % SUF" "$SH"'
 # 5. rollback values are validated with the whole ledger, before any change
 setconf "$OP"
@@ -647,7 +663,7 @@ echo "── xreview #291 r5, the two fixture findings (round 6): every fence st
 # server killed, the helper released and back within FT, both FIFOs are plain files, the suite goes on.
 jam() { local d="$PR/$1"; FF="$d/cgroup"; FS="$d/oom_score_adj"; rm -f "$FF" "$FS" "$T/fence.expired" "$T/fence.wd"; mkfifo "$FF" "$FS"
   ( S=$BASHPID; fence_arm "$S" "open oom_score_adj as the reader of the write descriptor (before the first look was answered)"; exec 4< "$FS"; fence_disarm ) & SEQ=$!; }
-fixture; run_op on; FT=2 jam 901; t0=$SECONDS; run_op apply; rc=$?; el=$((SECONDS - t0)); kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm
+fixture; run_op on; FT_NOPAD=1 FT=2 jam 901; t0=$SECONDS; run_op apply; rc=$?; el=$((SECONDS - t0)); kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm
 ok "control: a server and a helper waiting on each other (the round-4 hang) END: the watchdog expires at the named step, the server is killed, the released helper returns within FT + the release (FT 2 s here; took ${el}s), both FIFOs are plain files afterwards" '[ -e "$T/fence.expired" ] && grep -q "^open oom_score_adj as the reader of the write descriptor (before" "$T/fence.expired" && [ "$el" -le 6 ] && [ -f "$PR/901/cgroup" ] && [ ! -p "$PR/901/cgroup" ] && [ -f "$PR/901/oom_score_adj" ] && [ ! -p "$PR/901/oom_score_adj" ]'
 rm -f "$T/fence.expired"
 ok "every blocking step of the fence server is armed, and disarmed right after it: six FIFO opens and reads, the read with a bound of its own too" '[ "$(grep -c "fence_arm \"\$S\"" "$0")" -ge 7 ] && [ "$(grep -o "fence_disarm" "$0" | wc -l)" -ge 9 ] && grep -q "read -r -t \"\$((FT \* 2))\" v <&4" "$0"'
@@ -668,7 +684,7 @@ exec 6<> "$T/hold"; echo go >&6
 fenceend; exec 6>&-
 ok "…released, and the ack waited for (fenceend): \$T/wrote reads -500" '[ "$(cat "$T/wrote")" = "-500" ]'
 # the barrier is bounded like every other step: a control that never releases it is a named FAIL within FT, not a hang
-fixture; run_op on; FT=2 FENCE_HOLD=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; t0=$(date +%s); IFS= read -r -t 5 -u 5 a || true; exec 5>&-; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm; el=$(( $(stat -c %Y "$T/fence.expired" 2>/dev/null || echo 9999) - t0 ))
+fixture; run_op on; FT_NOPAD=1 FT=2 FENCE_HOLD=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; t0=$(date +%s); IFS= read -r -t 5 -u 5 a || true; exec 5>&-; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm; el=$(( $(stat -c %Y "$T/fence.expired" 2>/dev/null || echo 9999) - t0 ))
 ok "control: the barrier never released (FT 2 s): the watchdog expires AT THE BARRIER within FT of the helper's return (expired after ${el}s), no ack, the server is gone; the suite goes on" '[ "$rc" -eq 0 ] && [ "$a" != saved ] && [ "$el" -le 4 ] && grep -q "^the control.s barrier before the save (FENCE_HOLD)" "$T/fence.expired" && ! kill -0 "$SEQ" 2>/dev/null'
 rm -f "$T/fence.expired"
 ok "every fence run ends through fenceend (the ack, bounded, then the server); the servers that save nothing end through seqend; no sleep paces any fence step or control" '[ "$(grep -c "; rc=\$?; fenceend$" "$0")" -eq 11 ] && [ "$(grep -c "^fenceend; exec 6>&-$" "$0")" -eq 1 ] && grep -q "read -r -t \"\$FT\" -u 5 a" "$0" && [ "$(grep -c "FENCE_SL[O]W\|sleep \"\$FENCE" "$0")" -eq 0 ] && grep -q "fence_arm \"\$S\" \"the control.s barrier before the save (FENCE_HOLD)\"" "$0"'

@@ -23,6 +23,7 @@ MUTATIONS=(
   'detail-stream-accepted|s/if length != 1 or (\.\[0\] | type) != "object"/if length < 1 or (.[0] | type) != "object"/'
   'tmux-read-unbounded|s/if IFS= read -r -t "\$(rem)" -u "\$tfd" tname; then/if IFS= read -r -u "$tfd" tname; then/'
   'tmux-no-cleanup|s/^      reap_tree "\$tpid" "\$tpst" "\$tgot" || true$/      :/'
+  'hook-slow-after-cleanup|s/^  note "tmux fallback overran its bound: \$n process(es)/  sleep 8; note "tmux fallback overran its bound: $n process(es)/'
   'tmux-no-kill-after-grace|s/^    sig KILL$/    :/'
   'tmux-cleanup-unreported|s/^  note "tmux fallback overran its bound: \$n process(es) of its pid tree (root \$root) signalled (\$sent); none left"$/  :/'
   'tmux-gone-unreported|s/if \[ -z "\$CUR" \]; then note "tmux fallback: nothing left of its process tree (pid \$root): nothing signalled"; return 0; fi/if [ -z "$CUR" ]; then return 0; fi/'
