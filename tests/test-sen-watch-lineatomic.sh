@@ -85,7 +85,7 @@ sleep 1; heartbeat_once; read -r e2 _ < "$STATE/heartbeat"
 left=$(ls "$STATE" | grep -c 'heartbeat.tmp' || true)
 [ "$left" = 0 ] && pass "no temp file is left behind" || fail "$left temp file(s) left"
 cat > "$TMP/needle-hb" <<'EOT'
-( trap 'kill "$HB_SLEEP" 2>/dev/null; exit 0' TERM; while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}" & HB_SLEEP=$!; wait "$HB_SLEEP"; done ) &
+( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM; while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}" & wait $!; done ) &
 EOT
 grep -qxF -f "$TMP/needle-hb" "$W" && pass "the heartbeat loop is armed, every 60 s by default, owns its sleep, and runs only while the watch lives" || fail "no armed heartbeat loop"
 STATE="$TMP/nodir/none"; heartbeat_once 2>/dev/null; [ ! -e "$STATE/heartbeat" ] && pass "an unwritable state dir is no crash and writes nothing" || fail "wrote to a missing dir"
@@ -133,7 +133,7 @@ cat > "$TMP/hbwatch.sh" <<EOT
 STATE="$TMP/hb"; mkdir -p "\$STATE"
 $(sed -n '/^heartbeat_once() /p' "$W")
 HB_WATCH=\$\$
-$(sed -n '/^( trap .kill "\$HB_SLEEP"/p' "$W")
+$(sed -n '/^( trap .kill /p' "$W")
 echo \$! > "$TMP/hb.pid"
 sleep 2
 EOT
@@ -227,7 +227,7 @@ cat > "$TMP/hbsleep.sh" <<EOT
 STATE="$TMP/hb2"; mkdir -p "\$STATE"
 $(sed -n '/^heartbeat_once() /p' "$W")
 HB_WATCH=\$\$
-$(sed -n '/^( trap .kill "\$HB_SLEEP"/p' "$W")
+$(sed -n '/^( trap .kill /p' "$W")
 HB_PID=\$!
 sleep 1
 kill "\$HB_PID"
@@ -237,5 +237,24 @@ EOT
 left=$(SEN_WATCH_HEARTBEAT_EVERY=33 bash "$TMP/hbsleep.sh" 2>/dev/null | tail -1)
 [ "$left" = 0 ] && pass "killing the heartbeat loop leaves no sleep behind" || fail "sleep processes left after the kill: $left"
 pgrep -f 'sleep 33' >/dev/null 2>&1 && { pkill -f 'sleep 33' 2>/dev/null; fail "a stray sleep 33 exists (the loop left it)"; } || pass "no stray sleep 33 anywhere"
+
+# the TERM race (xreview #433 r5): a TERM landing between the sleep's launch and its pid being recorded must not orphan it.
+# 60 starts of the real loop, each killed after a different 0-59 ms, then no `sleep 34` may exist.
+cat > "$TMP/hbrace.sh" <<EOT
+STATE="$TMP/hb3"; mkdir -p "\$STATE"
+$(sed -n '/^heartbeat_once() /p' "$W")
+HB_WATCH=\$\$
+for i in \$(seq 0 59); do
+  $(sed -n '/^( trap .kill /p' "$W" | sed 's/ ) &$/ ) \&/')
+  P=\$!
+  python3 -I -c 'import time,sys; time.sleep(int(sys.argv[1]) / 1000.0)' \$i
+  kill \$P 2>/dev/null
+  wait \$P 2>/dev/null
+done
+sleep 0.5
+EOT
+SEN_WATCH_HEARTBEAT_EVERY=34 bash "$TMP/hbrace.sh" >/dev/null 2>&1
+n34=$(ps -eo args= | grep -c '^sleep 34$' || true)
+[ "$n34" = 0 ] && pass "60 starts killed at 0-59 ms: no sleep is orphaned (the launch/record window is closed)" || { fail "$n34 orphaned sleep 34 after 60 racy kills"; pkill -x -f 'sleep 34' 2>/dev/null; }
 
 finish
