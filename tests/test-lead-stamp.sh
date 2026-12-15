@@ -180,8 +180,14 @@ ok "guard: the lead runs lead-stamp" '[ "$(guard Bash "$SID" "scripts/lead-stamp
 ok "guard: the lead reads its key directory" '[ "$(guard Read "$SID" "$HOME/.config/lead-stamp/id_ed25519.pub")" = 0 ]'
 ok "guard: a path that only contains the word passes" '[ "$(guard Bash "$OTHER_SID" "ls ~/srv/wt/rw-lead-stamp-20261215 scratch/lead-stamp.log")" = 0 ]'
 ok "guard: STAMP_GUARD_OK=1 lets a deliberate post through and logs it" '[ "$(guard Bash "$OTHER_SID" "STAMP_GUARD_OK=1 gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 0 ] && grep -q "ALLOWED bypass=STAMP_GUARD_OK=1 (A)" "$T/guard.log"'
-echo '{"stampguard": {"enforce": false}}' > "$T/off.json"
-ok "guard: the kill switch lets it through and logs it" '[ "$(DREAMTEAM_CONFIG="$T/off.json" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 0 ] && grep -q "bypass=stampguard.enforce=false" "$T/guard.log"'
+echo '{"stampguard": {"mode": "off"}}' > "$T/off.json"
+ok "guard: mode off (the kill switch) lets it through and logs it" '[ "$(DREAMTEAM_CONFIG="$T/off.json" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 0 ] && grep -q "bypass=stampguard.mode=off" "$T/guard.log"'
+echo '{"stampguard": {"mode": "warn"}}' > "$T/warn.json"
+ok "guard: mode warn lets a stamp post run, logs WOULD-BLOCK and warns" '[ "$(DREAMTEAM_CONFIG="$T/warn.json" guard Bash "$SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 0 ] && grep -q "WOULD-BLOCK mode=warn" "$T/guard.log" && grep -q "warn mode, not blocking" "$T/gerr"'
+ok "guard: mode warn still lets a lane run the signer only with a warning" '[ "$(DREAMTEAM_CONFIG="$T/warn.json" guard Bash "$OTHER_SID" "scripts/lead-stamp o/r#7")" = 0 ] && grep -q "warn mode" "$T/gerr"'
+echo '{"stampguard": {"mode": "bogus"}}' > "$T/bogus.json"
+ok "guard: an unknown mode enforces" '[ "$(DREAMTEAM_CONFIG="$T/bogus.json" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 2 ]'
+ok "guard: the shipped config.json is in warn mode (rollout step 2)" '[ "$(jq -r .stampguard.mode "$ROOT/config.json")" = warn ]'
 ok "guard: an unrelated Bash call passes" '[ "$(guard Bash "$OTHER_SID" "git status")" = 0 ]'
 
 echo "lead-stamp: $PASS passed, $FAIL failed"

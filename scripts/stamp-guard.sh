@@ -23,7 +23,8 @@
 # $DREAMTEAM_STAMPGUARD_LOG (default ~/.claude/state/dreamteam/stamp-guard.log).
 # FAIL OPEN only where nothing can be read (a malformed payload, no jq); a body file that cannot be read is let
 # through (the post itself would fail). FAIL CLOSED on (B): a lead check that cannot run is "not the lead".
-# Kill switch: config `stampguard.enforce=false` (logged like a bypass).
+# Mode: config `stampguard.mode` = warn (ships first: logs "WOULD-BLOCK" and lets the call run) | enforce | off
+# (the kill switch, logged like a bypass). A missing config or any other value enforces.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CFG="${DREAMTEAM_CONFIG:-$ROOT/config.json}"
@@ -35,7 +36,11 @@ TOOL=$(printf '%s' "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null) || exit 0
 SESSION=$(printf '%s' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null) || SESSION=""
 CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // ""' 2>/dev/null) || CWD=""
 LOG="${DREAMTEAM_STAMPGUARD_LOG:-$HOME/.claude/state/dreamteam/stamp-guard.log}"
-ENFORCE=$(jq -r 'if .stampguard.enforce == false then "false" else "true" end' "$CFG" 2>/dev/null || echo true)
+# mode (Sen 12:20 rollout): "warn" ships first, for a day, so the lead's hand stamps are not blocked before the signer
+# has proven itself; "enforce" after the lead's first signed stamp verifies; "off" is the kill switch. A missing config,
+# a missing key or any other value ENFORCES.
+MODE=$(jq -r '.stampguard.mode // "enforce"' "$CFG" 2>/dev/null || echo enforce)
+case "$MODE" in warn|off) ;; *) MODE=enforce ;; esac
 
 is_lead() { python3 -I "$ROOT/scripts/lead-stamp" --am-i-lead --session "$SESSION" >/dev/null 2>&1; }
 note() {   # note <why> <text>: the one line a bypass leaves
@@ -45,7 +50,12 @@ note() {   # note <why> <text>: the one line a bypass leaves
     || printf '%s stamp-guard ALLOWED %s\n' "$now" "$1" >&2
 }
 block() {  # block <message> <text>
-  if [ "$ENFORCE" = "false" ]; then note "bypass=stampguard.enforce=false" "$2"; exit 0; fi
+  if [ "$MODE" = off ]; then note "bypass=stampguard.mode=off" "$2"; exit 0; fi
+  if [ "$MODE" = warn ]; then   # would block: logged, and said on stderr, but the call runs
+    note "WOULD-BLOCK mode=warn" "$2"
+    echo "⚠ DREAMTEAM STAMP GUARD (warn mode, not blocking) — $1" >&2
+    exit 0
+  fi
   echo "🛑 DREAMTEAM STAMP GUARD — $1" >&2
   exit 2
 }
