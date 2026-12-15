@@ -69,7 +69,11 @@ check "a directory that is not a git checkout is an error" '[ "$(f tooling_frict
 
 mkrepos; RUN_NOW=$(G -C "$TMP/seed" log -1 --format=%ct)
 rd tooling_friction OPEN_WORK_TOOLING_FRICTION="$TMP/clone/docs/TOOLING-FRICTION.md"
-check "an override path is read as given and says so (no freshness control)" 'f tooling_friction "s.get(\"info\",\"\")" | grep -q "override path"'
+check "an override path WITHOUT test mode is an error: no stale file can read ok past the freshness controls" '[ "$(f tooling_friction "s[\"status\"]")" = error ] && f tooling_friction "s.get(\"error\",\"\")" | grep -q "for tests only"'
+rd plan_friction OPEN_WORK_PLAN_FRICTION="$TMP/clone/docs/TOOLING-FRICTION.md"
+check "the plan override without test mode is an error too" '[ "$(f plan_friction "s[\"status\"]")" = error ]'
+rd tooling_friction OPEN_WORK_TOOLING_FRICTION="$TMP/clone/docs/TOOLING-FRICTION.md" OPEN_WORK_ALLOW_OVERRIDE=1
+check "with test mode the override is read as given and says so (no freshness control)" 'f tooling_friction "s.get(\"info\",\"\")" | grep -q "override path"'
 
 # ---- plan friction: a local-only repo, file mtime against the last gated merge
 mkplan() {  # mkplan: a repo with a committed FRICTION.md

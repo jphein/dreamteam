@@ -54,7 +54,7 @@ A working copy can lag its remote, so a ledger that lives in git is never read f
   `CLOSED verified` rows closed, all 74 `STILL OPEN` rows open.
 - **DEFERRALS** (Syncthing'd, untracked, so nothing to fetch): a `.sync-conflict-` or partial `.syncthing.*.tmp` file in the
   folder, or an older-named list modified later than the newest-by-name one, makes the count a lower bound.
-- `OPEN_WORK_TOOLING_FRICTION` / `OPEN_WORK_PLAN_FRICTION` (a file path) bypass these controls and say so in `info`: for tests, not for the timer.
+- `OPEN_WORK_TOOLING_FRICTION` / `OPEN_WORK_PLAN_FRICTION` (a file path) bypass these controls, so they are refused (an error) unless `OPEN_WORK_ALLOW_OVERRIDE=1`: for tests, never for the timer.
 
 ## Tests
 

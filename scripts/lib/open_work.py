@@ -49,6 +49,12 @@ INFO = {}    # per source: something worth knowing that does not make the count 
 NOTES = {}   # per source: something the reader could not see. The count is then a LOWER BOUND: said in the JSON, and the line cannot be ok
 
 
+def need_test_mode(var, source):
+    """An override path skips the freshness controls, so outside tests it is refused (an error, never an ok on a stale file)."""
+    if os.environ.get("OPEN_WORK_ALLOW_OVERRIDE") != "1":
+        raise SourceError(f"{source}: {var} bypasses the freshness controls and is for tests only (set OPEN_WORK_ALLOW_OVERRIDE=1 to use it)")
+
+
 def add(d, key, msg):
     d[key] = f"{d[key]}; {msg}" if d.get(key) else msg
 
@@ -464,7 +470,8 @@ def date_epoch(cell):
 
 def read_tooling_friction():
     override = os.environ.get("OPEN_WORK_TOOLING_FRICTION")
-    if override:   # a file path given by hand: read as is, and said so (no freshness control can apply)
+    if override:   # a file path given by hand: test mode only, because no freshness control can apply to it
+        need_test_mode("OPEN_WORK_TOOLING_FRICTION", "tooling_friction")
         add(INFO, "tooling_friction", f"read from the override path {override}, no fetch and no freshness control")
         path, text = override, None
     else:
@@ -492,6 +499,7 @@ def read_tooling_friction():
 def read_plan_friction():
     override = os.environ.get("OPEN_WORK_PLAN_FRICTION")
     if override:
+        need_test_mode("OPEN_WORK_PLAN_FRICTION", "plan_friction")
         add(INFO, "plan_friction", f"read from the override path {override}, no freshness control")
         path, text = override, None
     else:
