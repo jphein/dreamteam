@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# dreamteam perturbation — the open-work rule is "a source that cannot be read, or cannot prove it sees, is an error,
+# never a zero". Break that rule in a COPY of the scripts, two ways, and require tests/test-open-work.sh to go red on each.
+# A test that stays green here would not catch the regression it exists for.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT INT TERM
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
+
+mkcopy() { rm -rf "$TMP/c"; mkdir -p "$TMP/c/scripts/lib" "$TMP/c/tests"
+  cp "$ROOT/scripts/open-work.sh" "$TMP/c/scripts/"; cp "$ROOT/scripts/lib/"{open_work.py,unpushed_commits.py,check-line.sh} "$TMP/c/scripts/lib/"
+  cp "$ROOT/tests/test-open-work.sh" "$TMP/c/tests/"; }
+
+mkcopy
+if OPEN_WORK_TEST_ROOT="$TMP/c" "$TMP/c/tests/test-open-work.sh" >/dev/null 2>&1; then ok "control run: the unmodified copy is green"; else bad "control run: the unmodified copy is red"; fi
+
+# P1: the control read no longer matters: an empty open list from a blind reader becomes a zero
+mkcopy
+python3 - "$TMP/c/scripts/lib/open_work.py" <<'EOF'
+import sys
+p = sys.argv[1]; s = open(p).read()
+a = s.index("def control_empty"); b = s.index("# ----", a)
+s = s[:a] + "def control_empty(proof_items, what):\n    return\n\n\n" + s[b:]
+open(p, "w").write(s)
+EOF
+if OPEN_WORK_TEST_ROOT="$TMP/c" "$TMP/c/tests/test-open-work.sh" >/dev/null 2>&1; then bad "P1 (a blind reader's zero is believed): the test stayed green"; else ok "P1 (a blind reader's zero is believed): the test went red"; fi
+
+# P2: an unreadable source is reported as ok with count 0 instead of an error
+mkcopy
+python3 - "$TMP/c/scripts/lib/open_work.py" <<'EOF'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace('res[name] = {"status": "error", "count": None, "error": str(e), "items": []}',
+              'res[name] = {"status": "ok", "count": 0, "items": []}')
+open(p, "w").write(s)
+EOF
+if OPEN_WORK_TEST_ROOT="$TMP/c" "$TMP/c/tests/test-open-work.sh" >/dev/null 2>&1; then bad "P2 (an unreadable source reads as zero): the test stayed green"; else ok "P2 (an unreadable source reads as zero): the test went red"; fi
+
+echo "open-work perturbation: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]

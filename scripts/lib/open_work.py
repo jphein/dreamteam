@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+"""dreamteam — the measuring half of scripts/open-work.sh: ONE instrument for all open work (Phase 0, STRATEGY.md).
+
+    open_work.py [--only a,b,c]            JSON on stdout
+
+Sources (each is read by its own reader; a reader that cannot read says so, it never answers zero):
+  flow              `flow list --open --json`
+  asks              `ask list --status open|snoozed|handback` (text), JP's queue
+  gh_prs, gh_issues GitHub REST search, `user:jphein` and `org:techempower-org`, open, not archived
+  tooling_friction  docs/TOOLING-FRICTION.md rows whose Fix is not closed
+  plan_friction     the plan's docs/FRICTION.md rows whose Status is not shipped/declined
+  deferrals         the newest DEFERRALS-*.md, minus rows the triage file closed
+  branches          scripts/lib/unpushed_commits.py findings (ahead, no-remote) under the roots
+  handoffs          HANDOFF*.md under the roots, not modified for HANDOFF_DAYS (7)
+
+Output: {"schema":1,"ts","sources":{name:{"status":"ok"|"error","count","error"?,"note"?,"items":[item]}}}
+item: {"source","id","title","owner","age_days","last_touch","state"}   age_days / last_touch are null when the
+source cannot say (the asks list carries no timestamps).
+
+POSITIVE CONTROL: every source must prove its reader can see items before a count is believed. An open list that has
+items proves it by its schema (every item must carry the fields, else error). An EMPTY open list is believed only when
+a second read of the same source, one that must be non-empty when the reader works (all states, any age), returns
+something; otherwise the source is an error ("reader sees nothing"), never a zero. A source that cannot be read
+(command missing or failing, bad JSON, a line that does not parse, truncated search, a missing file) is an error.
+Settings come from the environment (OPEN_WORK_*), so the tests run hermetic.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+NOW = int(os.environ.get("OPEN_WORK_NOW") or time.time())
+HOME = os.path.expanduser("~")
+HANDOFF_DEPTH = os.environ.get("OPEN_WORK_HANDOFF_DEPTH", "8")   # the measured scope: find -maxdepth, plus the pruned names below
+TIMEOUT = int(os.environ.get("OPEN_WORK_TIMEOUT", "120"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class SourceError(Exception):
+    pass
+
+
+SCOPE = {}   # per source: what was measured, when that is narrower than the name says (published in the JSON)
+INFO = {}    # per source: something worth knowing that does not make the count a lower bound (published in the JSON)
+NOTES = {}   # per source: something the reader could not see. The count is then a LOWER BOUND: said in the JSON, and the line cannot be ok
+
+
+def run(argv, timeout=TIMEOUT):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise SourceError(f"{argv[0]}: command not found")
+    except subprocess.TimeoutExpired:
+        raise SourceError(f"{argv[0]}: timed out after {timeout}s")
+    if p.returncode != 0:
+        raise SourceError(f"{' '.join(argv[:3])}: exit {p.returncode}: {p.stderr.strip()[:160]}")
+    return p.stdout
+
+
+def run_json(argv):
+    out = run(argv)
+    try:
+        return json.loads(out)
+    except ValueError as e:
+        raise SourceError(f"{argv[0]}: not JSON ({e})")
+
+
+def days(epoch):
+    return None if epoch is None else round((NOW - epoch) / 86400, 1)
+
+
+def iso(epoch):
+    return None if epoch is None else dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s):
+    return int(dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp())
+
+
+def item(source, id_, title, owner, born, touch, state):
+    return {"source": source, "id": str(id_), "title": " ".join(str(title).split())[:160], "owner": owner or "",
+            "age_days": days(born), "last_touch": iso(touch), "state": state}
+
+
+def need(row, keys, what):
+    for k in keys:
+        if k not in row:
+            raise SourceError(f"{what}: row lacks '{k}' (the reader's schema changed?)")
+
+
+def control_empty(proof_items, what, key="id"):
+    """An empty open list is believed only if the all-states read found real items: a non-empty list of objects that
+    each carry <key>. An error object, a string or [null] is no evidence."""
+    ok = isinstance(proof_items, list) and proof_items and all(isinstance(i, dict) and key in i for i in proof_items)
+    if not ok:
+        raise SourceError(f"{what}: the open list is empty and the control read shows no valid items: the reader cannot see, so no zero")
+
+
+# ---------------------------------------------------------------- flow
+FLOW_OPEN = ("ordered", "in-progress", "blocked", "needs-jp")
+FLOW_CAP = int(os.environ.get("OPEN_WORK_FLOW_CAP", "500"))
+def read_flow():
+    rows = run_json(["flow", "list", "--open", "--json"])
+    if not isinstance(rows, list):
+        raise SourceError("flow: not a list")
+    if len(rows) >= FLOW_CAP:   # the CLI caps a list at 500 rows (measured 2026-12-15): a cap-sized answer may be cut off
+        raise SourceError(f"flow: --open returned {len(rows)} rows, the CLI's cap; the list may be truncated, so the count is unknown")
+    out = []
+    for r in rows:
+        need(r, ["id", "lane", "what", "state", "ordered_at"], "flow")
+        touch = max(x for x in (r.get("last_checkpoint_at"), r.get("state_at"), r.get("ordered_at")) if x is not None)
+        out.append(item("flow", r["id"], r["what"], r["lane"], r["ordered_at"], touch, r["state"]))
+    # the all-states read is the control: it must show real rows (when the open list is empty), and every row it lists
+    # in an open state must be in the open list (a filtered read that lost an open item is an error, not a count)
+    allrows = run_json(["flow", "list", "--json"])
+    if not out:
+        control_empty(allrows, "flow")
+    have = {o["id"] for o in out}
+    lost = sorted(r["id"] for r in allrows if isinstance(r, dict) and r.get("state") in FLOW_OPEN and r.get("id") not in have)
+    if lost:
+        raise SourceError(f"flow: the all-states read lists {len(lost)} open row(s) the --open read missed (e.g. {lost[0]})")
+    return out
+
+
+# ---------------------------------------------------------------- asks
+ASK = re.compile(r"^([0-9a-f]{8,16})\s+\[(\w+)\]\s+(.*?)\s{2,}due (\S+)\s+\S+\s+\S+\s+(\S+?)→(\S+)")
+
+
+def ask_lines(status):
+    out = run(["ask", "list", "--status", status])
+    rows = []
+    for ln in out.splitlines():
+        if not ln.strip():
+            continue
+        m = ASK.match(ln)
+        if not m:
+            raise SourceError(f"ask: unparsed line: {ln[:80]!r}")
+        rows.append(m)
+    return rows
+
+
+def read_asks():
+    allowed = ("open", "snoozed", "handback")
+    # measured 2026-12-15 on the real CLI: `--status open` returns open, handback AND snoozed (195 + 2 + 31); the other filters are exact
+    accepts = {"open": ("open", "handback", "snoozed"), "snoozed": ("snoozed",), "handback": ("handback",)}
+    allrows = ask_lines("all")
+    control_empty([{"id": m.group(1)} for m in allrows], "asks")
+    truth = {}
+    for m in allrows:
+        if truth.setdefault(m.group(1), m.group(2)) != m.group(2):
+            raise SourceError(f"ask: --status all lists {m.group(1)} with two statuses")
+    seen, out = set(), []
+    for status in allowed:
+        for m in ask_lines(status):
+            i, st = m.group(1), m.group(2)
+            if st not in accepts[status]:
+                raise SourceError(f"ask list --status {status} returned {i} with status {st!r}")
+            if truth.get(i) != st:
+                raise SourceError(f"ask: {i} is {st!r} in --status {status} but {truth.get(i)!r} in --status all")
+            if i in seen:
+                continue
+            seen.add(i)
+            out.append(item("asks", i, m.group(3), m.group(5), None, None, st))
+    lost = sorted(i for i, st in truth.items() if st in allowed and i not in seen)
+    if lost:
+        raise SourceError(f"ask: the all-states read lists {len(lost)} open/snoozed/handback item(s) the filtered reads missed (e.g. {lost[0]})")
+    return out
+
+
+# ---------------------------------------------------------------- github
+def owner_map():
+    path = os.environ.get("DREAMTEAM_REPO_OWNERS", os.path.join(HOME, ".config/dreamteam/repo-owners.tsv"))
+    m = {}
+    if os.path.isfile(path):
+        for ln in open(path, encoding="utf-8"):
+            p = ln.rstrip("\n").split("\t")
+            if len(p) >= 2 and not p[0].startswith("#"):
+                m[p[0]] = p[1]
+    return m
+
+
+def gh_search(q):
+    items, page, total = [], 1, None
+    while True:
+        d = run_json(["gh", "api", "-X", "GET", "search/issues", "-f", f"q={q}", "-f", "per_page=100", "-f", f"page={page}"])
+        if not isinstance(d, dict) or "items" not in d or "total_count" not in d:
+            raise SourceError("gh: not the search shape")
+        if d.get("incomplete_results"):
+            raise SourceError(f"gh: incomplete results for {q!r}")
+        total = d["total_count"]
+        if total > 1000:
+            raise SourceError(f"gh: {total} results for {q!r}: past the search cap of 1000, split the query")
+        items += d["items"]
+        if len(items) >= total or not d["items"]:
+            break
+        page += 1
+    uniq = {(i.get("repository_url"), i.get("number")) for i in items}
+    if len(items) != total or len(uniq) != total:
+        raise SourceError(f"gh: read {len(items)} items, {len(uniq)} distinct, of {total} for {q!r} (results shifted between pages?)")
+    return items
+
+
+def read_gh(kind):
+    quals = os.environ.get("OPEN_WORK_GH_QUALIFIERS", "user:jphein org:techempower-org").split()
+    if not quals:
+        raise SourceError("gh: no search scope configured (OPEN_WORK_GH_QUALIFIERS is empty)")
+    omap, out, ids = owner_map(), [], set()
+    for qual in quals:
+        found = gh_search(f"{qual} is:{kind} is:open archived:false")
+        if not found:   # an empty scope is believed only when the same scope shows something (any state)
+            control_empty(gh_search(f"{qual} is:{kind}")[:1], f"gh {kind} {qual}", key="number")
+        for it in found:
+            need(it, ["number", "title", "repository_url", "created_at", "updated_at"], "gh")
+            m = re.search(r"/repos/([^/]+/[^/]+)$", it["repository_url"])
+            if not m:
+                raise SourceError("gh: item without a repository url")
+            repo = m.group(1)
+            key = f"{repo}#{it['number']}"
+            if key in ids:
+                continue
+            ids.add(key)
+            owner = omap.get(repo) or omap.get(repo.split("/")[1]) or os.environ.get("DREAMTEAM_LEAD_MAIL", "sen")
+            out.append(item(f"gh_{kind}s", key, it["title"], owner, parse_iso(it["created_at"]),
+                            parse_iso(it["updated_at"]), "open"))
+    return out
+
+
+# ---------------------------------------------------------------- friction ledgers
+def split_cells(line):
+    """Split a Markdown table line on its pipes, but not on an escaped pipe or one inside a code span. A code span opens
+    with a run of N backticks and closes with the next run of exactly N (CommonMark), so ``a|b`` is one span."""
+    cells, cur, run, esc, i = [], [], 0, False, 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\" and not run:
+            cur.append(ch)
+            esc = True
+        elif ch == "`":
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            length = j - i
+            cur.append(line[i:j])
+            if not run:
+                run = length
+            elif run == length:
+                run = 0
+            i = j
+            continue
+        elif ch == "|" and not run:
+            cells.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    cells.append("".join(cur))
+    return cells
+
+
+def table_rows(path, header_need, source):
+    """(header, rows) of the first Markdown table whose header holds every word of header_need. Cells split on a bare
+    pipe; a column is found by its header word (col()), never by position. A data line with too few cells, or a line
+    with the pipes of a row but no outer pipe, is not silently dropped: it is counted in NOTES (the count is then a
+    lower bound). A missing header is an error."""
+    if not os.path.isfile(path):
+        raise SourceError(f"{path}: not a readable file")
+    header, rows, skipped, padded, extra, in_block = None, [], 0, 0, 0, False
+    for ln in open(path, encoding="utf-8"):
+        ln = ln.rstrip("\n")
+        if not ln.strip() or (ln.lstrip().startswith("#") and not (header is not None and "|" in ln)):
+            in_block = False
+            continue
+        if re.match(r"^\s*\|[\s:|-]+\|\s*$", ln):
+            continue
+        if not ln.lstrip().startswith("|"):
+            if header is not None and (in_block or ln.count("|") >= 1):
+                skipped += 1      # after the header, a line with a pipe (or inside the block) that is not a row: damaged
+            continue
+        parts = split_cells(ln.strip())
+        # a table row may omit its trailing pipe (GFM): then the last part is a real cell, not the empty tail after a pipe
+        cells = [c.strip() for c in (parts[1:-1] if parts[-1].strip() == "" else parts[1:])]
+        if header is None:
+            if all(any(w.lower() in c.lower() for c in cells) for w in header_need):
+                header, in_block = [c.lower() for c in cells], True
+            continue
+        in_block = True
+        if len(cells) < len(header):
+            if len(cells) < 2:
+                skipped += 1
+                continue
+            # a row with missing cells (the real ledger has some): its status cannot be proven closed, so it is
+            # padded with empty cells (an empty Fix/Status reads as open) and counted in INFO, not dropped
+            padded += 1
+            cells = cells + [""] * (len(header) - len(cells))
+        elif len(cells) > len(header):
+            # more cells than the header: a stray pipe (not in a code span) shifted the columns. Both ledgers keep their
+            # Fix/Status in the LAST column, so the extra cells are folded into the one before it and the last cell is
+            # the status. A shifted cell must never read as closed by accident: such a row is closed only when its
+            # last cell opens with a terminal word (fixed, shipped, ...), otherwise its status is blanked (= open).
+            extra += 1
+            cells = cells[:len(header) - 2] + [" | ".join(cells[len(header) - 2:-1])] + [cells[-1]]
+            if not TERMINAL_START.match(cells[-1]):
+                cells[-1] = ""
+        rows.append(cells)
+    if header is None:
+        raise SourceError(f"{path}: no table header with {header_need} (the file shape changed?)")
+    if padded or extra:
+        INFO[source] = (f"{padded} row(s) with missing cells counted as open; " if padded else "") + (f"{extra} row(s) with extra cells: closed only if the last cell opens with a terminal word" if extra else "")
+    if skipped:
+        NOTES[source] = f"{skipped} table line(s) not parsed as rows (a lower bound)"
+    return header, rows
+
+
+def col(header, word, source):
+    for i, h in enumerate(header):
+        if word in h:
+            return i
+    raise SourceError(f"{source}: no '{word}' column in the header {header}")
+
+
+UNFINISHED = re.compile(r"\b(pending|required|needed|failed|not verified|remaining|partial(ly)?|todo|still|but|however|until|waiting|blocked|not yet|follow-?up)\b|\?", re.I)
+
+
+TERMINAL_START = re.compile(r"^\W*(fixed\b|fix:|shipped\b|merged\b|done\b|closed\b|resolved\b|declined\b|moot\b|wont\s*fix\b|won't fix\b)", re.I)
+HEDGED = re.compile(r"\b(partial(ly)?|still open|not verified|remaining work|not done)\b|\?", re.I)
+STRONG_UNFINISHED = re.compile(r"\b(pending|needed|not verified|remaining|todo|not yet|follow-?up|blocked|failed|still open|waiting|awaiting|unresolved|not fixed|not done)\b", re.I)
+
+
+def tf_open(fix):
+    """TOOLING-FRICTION: a row is open when its Fix cell starts with "open" (the ledger's own word), is empty, or its
+    opening words say the work is unfinished. Every other Fix cell names what was done. (257 of 562 rows start with
+    "Open", the number STRATEGY.md counted.)"""
+    if not fix.strip() or re.match(r"^\W*open\b", fix, re.I):
+        return True
+    if TERMINAL_START.match(fix):      # "Fixed ...", "fix: ...", "shipped ...": names what was done ("Fix needed" does not match)
+        return bool(HEDGED.search(fix[:60]))   # ... unless it hedges at once: "Shipped partially", "Fixed? not verified"
+    return bool(UNFINISHED.search(fix[:40]) or STRONG_UNFINISHED.search(fix))   # any other cell is read whole
+
+
+def plan_closed(status):
+    return bool(re.match(r"^\W*(shipped|declined)\b", status, re.I)) and not UNFINISHED.search(status)
+
+
+def date_epoch(cell):
+    """YYYY-MM-DD, or MM-DD (the plan ledger's form: this year, last year if that would be in the future)."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", cell)
+    full = bool(m)
+    if m:
+        y, mo, d = map(int, m.groups())
+    else:
+        m = re.match(r"(\d{1,2})-(\d{1,2})\b", cell)
+        if not m:
+            return None
+        mo, d = map(int, m.groups())
+        y = dt.datetime.fromtimestamp(NOW, dt.timezone.utc).year
+    try:
+        e = int(dt.datetime(y, mo, d, tzinfo=dt.timezone.utc).timestamp())
+        if not full and e > NOW + 86400:
+            e = int(dt.datetime(y - 1, mo, d, tzinfo=dt.timezone.utc).timestamp())
+    except ValueError:
+        return None
+    return e
+
+
+def read_tooling_friction():
+    path = os.environ.get("OPEN_WORK_TOOLING_FRICTION", os.path.join(HOME, "Projects/dreamteam/docs/TOOLING-FRICTION.md"))
+    header, rows = table_rows(path, ["date", "tool", "fix"], "tooling_friction")
+    di, ti, fi = col(header, "date", "tooling_friction"), col(header, "tool", "tooling_friction"), col(header, "fix", "tooling_friction")
+    out, closed = [], 0
+    for c in rows:
+        if not tf_open(c[fi]):
+            closed += 1
+            continue
+        born = date_epoch(c[di])
+        what = " ".join(c[i] for i in range(len(c)) if i not in (di, ti, fi))
+        rid = "tf-" + hashlib.sha1("|".join(c[:3]).encode()).hexdigest()[:8]
+        out.append(item("tooling_friction", rid, f"{c[ti][:50]}: {what}", "nebula-management", born, born, "open"))
+    if not out:
+        control_empty([{"id": "closed-row"}] if closed else [], "tooling_friction")
+    elif closed == 0:
+        raise SourceError("tooling_friction: no row reads as closed: the open-rule or the file shape is wrong")
+    return out
+
+
+def read_plan_friction():
+    path = os.environ.get("OPEN_WORK_PLAN_FRICTION", os.path.join(HOME, "srv/plan.realm.watch/docs/FRICTION.md"))
+    header, rows = table_rows(path, ["date", "status"], "plan_friction")
+    di, si = col(header, "date", "plan_friction"), col(header, "status", "plan_friction")
+    gi = 1 if len(header) > 1 and si != 1 and di != 1 else (0 if di != 0 else 1)
+    out, closed = [], 0
+    for c in rows:
+        if plan_closed(c[si]):
+            closed += 1
+            continue
+        born = date_epoch(c[di])
+        rid = "pf-" + hashlib.sha1("|".join(c[:2]).encode()).hexdigest()[:8]
+        out.append(item("plan_friction", rid, c[gi], "plan-62", born, born, c[si].split()[0].lower() if c[si] else "open"))
+    if not out:
+        control_empty([{"id": "closed-row"}] if closed else [], "plan_friction")
+    elif closed == 0:
+        raise SourceError("plan_friction: no row reads as shipped/declined: the status rule or the file shape is wrong")
+    return out
+
+
+# ---------------------------------------------------------------- deferrals
+def read_deferrals():
+    d = os.environ.get("OPEN_WORK_DEFERRALS_DIR", os.path.join(HOME, "Projects/dreamteam/scratch/rollcall-2026-10-05"))
+    if not os.path.isdir(d):
+        raise SourceError(f"{d}: not a readable directory")
+    files = sorted(f for f in os.listdir(d) if re.fullmatch(r"DEFERRALS-\d{4}-\d{2}-\d{2}\.md", f))
+    if not files:
+        raise SourceError(f"{d}: no DEFERRALS-<date>.md")
+    newest = files[-1]
+    triage = os.environ.get("OPEN_WORK_DEFERRALS_TRIAGE", os.path.join(HOME, "Projects/dreamteam/scratch/open-work/deferrals-triage.md"))
+    closed_ids = set()
+    if os.path.isfile(triage):
+        for ln in open(triage, encoding="utf-8"):
+            if re.search(r"\|\s*(CLOSE-DONE|CLOSE-MOOT|DUP|WONTDO)\s*\|", ln):
+                closed_ids.update(re.findall(r"`([0-9a-f]{8})`", ln))
+    header, allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
+    li, ri, si, ii = (col(header, w, "deferrals") for w in ("lane", "row", "state", "item"))
+    rows = [c for c in allrows if re.fullmatch(r"[0-9a-f]{8}", c[ri])]
+    if len(rows) != len(allrows):
+        NOTES["deferrals"] = f"{len(allrows) - len(rows)} row(s) without a Flow id not counted (a lower bound)"
+    if not rows:
+        raise SourceError(f"{newest}: no rows with a Flow id parsed")
+    out = []
+    for c in rows:
+        if c[ri] in closed_ids:
+            continue
+        out.append(item("deferrals", c[ri], c[ii], c[li], None, None, c[si]))
+    return out
+
+
+# ---------------------------------------------------------------- branches, handoffs
+def roots(name, default):
+    rs = [os.path.expanduser(r) for r in os.environ.get(name, default).split(":") if r]
+    for r in rs:
+        if not os.path.isdir(r):
+            raise SourceError(f"{r}: not a readable directory (root of {name})")
+    return rs
+
+
+def read_branches():
+    rs = roots("OPEN_WORK_UNPUSHED_ROOTS", f"{HOME}/Projects:{HOME}/srv")
+    pre = ["ionice", "-c3", "nice", "-n", "15"] if os.environ.get("OPEN_WORK_NO_IONICE") != "1" else []
+    argv = pre + ["python3", "-I", os.path.join(HERE, "unpushed_commits.py"), str(NOW), "0"] + rs
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        raise SourceError(f"unpushed_commits: {e}")
+    if p.returncode != 0 or not re.search(r"^RESULT repos=(\d+) ", p.stdout, re.M):
+        raise SourceError(f"unpushed_commits: exit {p.returncode}, no RESULT line")
+    if int(re.search(r"^RESULT repos=(\d+) ", p.stdout, re.M).group(1)) == 0:
+        raise SourceError("unpushed_commits: looked at 0 repositories: it cannot see (no zero)")
+    out = []
+    for ln in p.stdout.splitlines():
+        if ln.startswith("RESULT "):
+            continue
+        f = ln.split("\t")
+        if f[0] == "error":
+            raise SourceError(f"unpushed_commits: a repository could not be read ({f[1] if len(f) > 1 else '?'}): a partial read is no count")
+        if f[0] not in ("ahead", "no-remote") or len(f) < 4 or not f[3].isdigit():
+            raise SourceError(f"unpushed_commits: unparsed record {ln[:60]!r}")
+        born = int(f[3]) or None
+        out.append(item("branches", f[1], f"{f[0]}: {f[2]} commit(s)", "", born, born, f[0]))
+    return out
+
+
+def read_handoffs():
+    rs = roots("OPEN_WORK_HANDOFF_ROOTS", f"{HOME}/Projects:{HOME}/srv:{HOME}/.claude/projects")
+    nd = int(os.environ.get("OPEN_WORK_HANDOFF_DAYS", "7"))
+    pre = ["ionice", "-c3", "nice", "-n", "15"] if os.environ.get("OPEN_WORK_NO_IONICE") != "1" else []
+    found, denied = [], 0
+    prune = ["(", "-name", ".git", "-o", "-name", "node_modules", "-o", "-name", ".venv", "-o", "-name", "venv", "-o",
+             "-name", "vendor", "-o", "-name", "__pycache__", "-o", "-name", ".stversions", "-o", "-name", ".cache", ")", "-prune", "-o"]
+    for r in rs:
+        argv = pre + ["find", "-H", r, "-maxdepth", HANDOFF_DEPTH] + prune + ["-name", "HANDOFF*.md", "-type", "f", "-printf", "%T@\t%p\n"]
+        try:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            raise SourceError(f"handoffs: {e}")
+        errs = [ln for ln in p.stderr.splitlines() if ln.strip()]
+        # find exits 1 for directories it may not enter. Those are counted and said; any other complaint is an error.
+        if p.returncode not in (0, 1) or (p.returncode == 1 and not errs) or any("Permission denied" not in ln for ln in errs):
+            raise SourceError(f"handoffs: find exit {p.returncode}: {(errs or [''])[0][:140]}")
+        denied += len(errs)
+        for ln in p.stdout.splitlines():
+            t, _, path = ln.partition("\t")
+            found.append((int(float(t)), path))
+    SCOPE["handoffs"] = f"find -maxdepth {HANDOFF_DEPTH} under {':'.join(rs)}; pruned: .git node_modules .venv venv vendor __pycache__ .stversions .cache"
+    if denied:
+        NOTES["handoffs"] = f"{denied} directories not readable, skipped (a lower bound)"
+    if not found:
+        raise SourceError("handoffs: no HANDOFF*.md of any age under the roots: the reader cannot see (no zero)")
+    return [item("handoffs", p, os.path.basename(p), os.path.basename(os.path.dirname(os.path.dirname(p))) or "", t, t, "stale")
+            for t, p in sorted(found) if NOW - t > nd * 86400]
+
+
+READERS = {"flow": read_flow, "asks": read_asks, "gh_prs": lambda: read_gh("pr"), "gh_issues": lambda: read_gh("issue"),
+           "tooling_friction": read_tooling_friction, "plan_friction": read_plan_friction, "deferrals": read_deferrals,
+           "branches": read_branches, "handoffs": read_handoffs}
+
+
+STALE_DAYS = 14
+
+
+def summarize(doc):
+    """(status, fact, snapshot): fail when any source errored, warn while any item is unowned or untouched for
+    STALE_DAYS, ok otherwise. Sources that cannot say when they were touched (asks, deferrals) are not counted stale."""
+    srcs, errs, counts, stale, unowned = doc["sources"], [], {}, 0, 0
+    for name, s in srcs.items():
+        if s["status"] != "ok":
+            errs.append(name)
+            continue
+        counts[name] = s["count"]
+        for it in s["items"]:
+            stale += 1 if it["age_days"] is not None and it["last_touch"] and (NOW - parse_iso(it["last_touch"])) > STALE_DAYS * 86400 else 0
+            unowned += 1 if not it["owner"] else 0
+    parts = ", ".join(f"{n} {c}" for n, c in counts.items())
+    total = sum(counts.values())
+    snap = {"date": dt.datetime.fromtimestamp(NOW).strftime("%Y-%m-%d"), "ts": doc["ts"], "counts": counts, "total": total,
+            "stale_14d": stale, "unowned": unowned, "errors": errs}
+    if errs:
+        return "fail", f"{len(errs)} source(s) unreadable ({', '.join(errs)}): their counts are unknown, not zero; read: {parts or 'none'}", snap
+    notes = [n for n in srcs if srcs[n].get("note")]
+    status = "ok" if stale == 0 and unowned == 0 and not notes else "warn"
+    tail = f"; lower bound for {', '.join(notes)} ({srcs[notes[0]]['note'][:60]})" if notes else ""
+    snap["lower_bound"] = notes
+    return status, f"{total} open: {parts}; {stale} untouched {STALE_DAYS} d or more, {unowned} without an owner{tail}", snap
+
+
+def main(argv):
+    if argv[1:2] == ["--summarize"] and len(argv) == 3:
+        status, fact, snap = summarize(json.load(open(argv[2])))
+        print(status)
+        print(fact)
+        print(json.dumps(snap, sort_keys=True))
+        return 0
+    only = None
+    if argv[1:2] == ["--only"] and len(argv) == 3:
+        only = argv[2].split(",")
+        if any(o not in READERS for o in only):
+            print("open_work: unknown source in --only", file=sys.stderr)
+            return 22
+    elif len(argv) > 1:
+        print("usage: open_work.py [--only a,b]", file=sys.stderr)
+        return 22
+    res = {}
+    for name, fn in READERS.items():
+        if only and name not in only:
+            continue
+        try:
+            items = fn()
+            res[name] = {"status": "ok", "count": len(items), "items": items}
+            if NOTES.get(name):
+                res[name]["note"] = NOTES[name]
+            if INFO.get(name):
+                res[name]["info"] = INFO[name]
+            if SCOPE.get(name):
+                res[name]["scope"] = SCOPE[name]
+        except SourceError as e:
+            res[name] = {"status": "error", "count": None, "error": str(e), "items": []}
+        except Exception as e:  # a reader bug is an error, never a zero
+            res[name] = {"status": "error", "count": None, "error": f"{type(e).__name__}: {e}", "items": []}
+    print(json.dumps({"schema": 1, "ts": iso(NOW), "sources": res}, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
