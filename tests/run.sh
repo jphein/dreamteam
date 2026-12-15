@@ -24,18 +24,33 @@ export DREAMTEAM_REAL_HOME="$HOME" HOME="$PRIV/home" DREAMTEAM_CHECKS_DIR="$PRIV
        XDG_DATA_HOME="$PRIV/home/.local/share" XDG_CACHE_HOME="$PRIV/home/.cache" \
        DREAMTEAM_HOST=dreamteam-test   # an inherited XDG dir never leaks in; no real host's config.<host>.json applies
 
-# No suite may reach a REAL systemd-run (friction cce39c2: test-lifecycle and then test-roster ran spawn-accounting.sh
-# unguarded, and each full run left a real dreamteam-<clone>.scope running `sleep infinity`; 23 swept on 2026-12-15).
-# A suite that stubs systemd-run puts its own stub first; anything that falls through to this one is recorded with the
-# suite's name, and the run fails. (A suite that sets its own PATH without this dir is not covered.)
-mkdir -p "$PRIV/sr-bin" || { echo "run.sh: cannot create the systemd-run stub; no suite run"; exit 1; }
-cat > "$PRIV/sr-bin/systemd-run" <<EOF
+# No suite may start a REAL dreamteam-* scope (friction cce39c2: test-lifecycle and then test-roster ran
+# spawn-accounting.sh unguarded, and each full run left a real dreamteam-<clone>.scope running `sleep infinity`; 23
+# swept on 2026-12-15). A systemd-run shim is first on PATH under every suite: a call naming a dreamteam-* unit is
+# recorded with the suite's name and NOT run, and the run fails. Every other call goes to the real systemd-run, because
+# some suites use it on purpose (lead-watchdog's and quota-resume's real-user-manager checks, with units of their own
+# and --collect). A suite's own stub still comes first. No shim where the host has no systemd-run.
+REAL_SR=$(command -v systemd-run 2>/dev/null || true)
+if [ -n "$REAL_SR" ]; then
+  mkdir -p "$PRIV/sr-bin" || { echo "run.sh: cannot create the systemd-run shim; no suite run"; exit 1; }
+  cat > "$PRIV/sr-bin/systemd-run" <<EOF
 #!/bin/bash
-printf '%s: systemd-run %s\n' "\${DREAMTEAM_RUN_SUITE:-?}" "\$*" >> "$PRIV/systemd-run.calls"
-exit 0
+for a in "\$@"; do
+  case "\$a" in
+    --unit=dreamteam-*|dreamteam-*.scope|dreamteam-*.service) blocked=1 ;;
+  esac
+  [ "\${prev:-}" = --unit ] && case "\$a" in dreamteam-*) blocked=1 ;; esac
+  prev=\$a
+done
+if [ "\${blocked:-0}" = 1 ]; then
+  printf '%s: systemd-run %s\n' "\${DREAMTEAM_RUN_SUITE:-?}" "\$*" >> "$PRIV/systemd-run.calls"
+  exit 0
+fi
+exec "$REAL_SR" "\$@"
 EOF
-chmod +x "$PRIV/sr-bin/systemd-run"
-export PATH="$PRIV/sr-bin:$PATH"
+  chmod +x "$PRIV/sr-bin/systemd-run"
+  export PATH="$PRIV/sr-bin:$PATH"
+fi
 
 fail=0; ran=0; failed_suites=""
 for t in "$DIR"/test-*.sh; do
@@ -59,9 +74,9 @@ if [ "$ran" -eq 0 ]; then
   echo "no test suites found in $DIR"; exit 1
 fi
 if [ -s "$PRIV/systemd-run.calls" ]; then
-  echo "A REAL systemd-run would have run (friction cce39c2), from:"
+  echo "A REAL dreamteam-* scope would have started (friction cce39c2), from:"
   sed 's/^/  /' "$PRIV/systemd-run.calls" | head -20
-  fail=$((fail + 1)); failed_suites="$failed_suites (systemd-run reached)"
+  fail=$((fail + 1)); failed_suites="$failed_suites (a dreamteam scope reached)"
 fi
 if [ "$fail" -eq 0 ]; then
   echo "ALL SUITES PASS ($ran/$ran)"; exit 0
