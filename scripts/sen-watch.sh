@@ -51,21 +51,25 @@ HB_PID=$!
 # more resets it. A streak of exits is said once ("[plan-chat] watch ended ...") and then at most hourly; within a
 # streak the lock-held line is not repeated. No line is lost in the gap: plan-chat keeps its cursor in watch.json and
 # the next start replays from it ("listening for JP (after #N)").
-# Lifetime (xreview r1 and r2 on #473): each run (plan-chat, the filter and the line writer) is ONE process group in its
-# own session (setsid; as for the CHECK-fail follower below, this subshell is never a group leader, so setsid does not
-# fork and the run's pid is its group). The run is looked at every second; when the watch is gone (gone or a zombie)
-# or the loop has had a TERM, the whole group gets TERM, then KILL after 5 s, so a descendant that kept the output
-# pipe open goes with it (one that makes its own session leaves the group: out of scope). A TERM or a HUP to the loop
-# (r4: a HUP to the watch's group reaches the loop, never the run in its own session) only sets a flag, so it can never
-# land between starting a run and recording it, and never ends the loop with its run left behind; the loop acts on it
-# within a second. A group-wide signal can also kill the loop's own `ps` probe, which then reads as "the run is gone"
-# (r5): so a stopping loop always stops its run before it lets go of it, and the stop always ends with KILL. The
-# backoff looks at the watch and the flag every second. A run is alive while its pid OR its group is (r3: before setsid
-# has run there is no group yet, and the loop must not fall into a blocking wait then); the loop's wait only reaps a run
-# that has ended or been stopped. The "watch ended" line is bounded (5 s, then KILL): a full output pipe nobody reads
-# cannot hold the loop past the watch. The three timings are whole seconds without a leading zero
-# (bash arithmetic would read 010 as octal) in range (MIN and MAX 1..3600, HEALTHY 1..86400, MIN <= MAX), else their
-# defaults. Seams for the test only: PLAN_CHAT, the three timings, PC_PARENT.
+# Lifetime (xreview r1-r7 on #473). Each run (plan-chat, the filter and the line writer) is held by pc_hold, a small
+# Python holder that is the loop's coprocess:
+#   - the holder forks the run into a NEW PROCESS GROUP, set by the holder and by the run both (the job-control way),
+#     so the group exists before the holder does anything else: the run never has a moment without its group (r3, r6);
+#   - the holder never reaps the run's leader before it has finished signalling: an unreaped leader (a zombie too) keeps
+#     its pid, so the group's number cannot be handed to another process while the holder signals it. The loop itself
+#     signals NO process number (r6, r7): bash reaps its children on its own, so any number it signals may be reused;
+#   - the stop is a pipe, never a signal: the loop closes the holder's stdin, and the holder sends the group TERM, then
+#     KILL after 5 s (sooner once no member lives; always, r5), reaps the leader and exits with the run's status. A
+#     loop that is KILLed closes the pipe too, so even then its run is stopped;
+#   - the holder ignores TERM, HUP and INT (the run gets them back as they were): a signal to the watch's group (r4, r5)
+#     reaches the loop, which only sets a flag, and never the run, which is in a group of its own;
+#   - a run counts as running while its leader lives or any live process is in its group (a descendant that kept the
+#     output pipe open, r1); one that makes its own session leaves the group: out of scope.
+# The loop looks at the watch and the flag every second, while a run is held and in the backoff. The "watch ended"
+# line is bounded (5 s, then KILL): a full output pipe nobody reads cannot hold the loop past the watch. The three
+# timings are whole seconds without a leading zero (bash arithmetic would read 010 as octal) in range (MIN and MAX
+# 1..3600, HEALTHY 1..86400, MIN <= MAX), else their defaults. Seams for the test only: PLAN_CHAT, the three timings,
+# PC_PARENT, PC_HOLD_DELAY (the run's side of the fork waits that long first, TERM ignored, before it sets its group).
 PLAN_CHAT="${PLAN_CHAT:-$HOME/.local/bin/plan-chat}"
 pc_int() {        # pc_int <value> <lo> <hi> <default>: the value when it is a whole number in lo..hi, else the default
   case "$1" in ''|0*|*[!0-9]*) echo "$4"; return ;; esac
@@ -75,18 +79,83 @@ pc_alive() {      # pc_alive <pid>: the process exists and is not a zombie
   local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
   case "$s" in ""|Z*) return 1 ;; esac
 }
-pc_group_alive() {   # pc_group_alive <pgid>: a live (not zombie) process is in that group
-  ps -eo pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'
-}
-pc_run_alive() {  # pc_run_alive <pid>: the run lives, by its pid (before setsid has made its group) or by its group
-  pc_alive "$1" || pc_group_alive "$1"
-}
 pc_done() {       # the loop should stop: the watch is gone (or a zombie), or the loop has had a TERM
   [ -n "${pc_term:-}" ] || ! pc_alive "$parent"
 }
+pc_hold() {       # pc_hold <outfd> <cmd...>: exec the holder (see Lifetime): <cmd> in its own group, its stdout <outfd>
+  exec python3 -I -c 'import os, select, signal, sys, time
+out, argv = int(sys.argv[1]), sys.argv[2:]
+sigs = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+was = {s: signal.getsignal(s) for s in sigs}
+for s in sigs:
+    signal.signal(s, signal.SIG_IGN)
+def live(g):      # live (not zombie) processes in process group g
+    n = 0
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open("/proc/" + d + "/stat", "rb") as f:
+                    st = f.read()
+            except OSError:
+                continue
+            x = st[st.rfind(b")") + 2:].split()
+            if len(x) > 2 and x[0] != b"Z" and int(x[2]) == g:
+                n += 1
+    return n
+pid = os.fork()
+if pid == 0:
+    try:
+        time.sleep(float(os.environ.get("PC_HOLD_DELAY") or 0))
+        os.setpgid(0, 0)
+        for s in sigs:
+            signal.signal(s, signal.SIG_IGN if was[s] == signal.SIG_IGN else signal.SIG_DFL)
+        nul = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nul, 0)
+        os.dup2(out, 1)
+        os.close(nul)
+        if out != 1:
+            os.close(out)
+        os.execvp(argv[0], argv)
+    finally:
+        os._exit(127)
+try:
+    os.setpgid(pid, pid)      # here too: the group exists from now on, whatever the run has done yet
+except OSError:
+    pass                      # the run has set it already and exec-ed (EACCES)
+def sig(s):
+    try:
+        os.killpg(pid, s)
+    except OSError:
+        pass
+def eof():
+    try:
+        return not os.read(0, 512)
+    except OSError:
+        return True
+ended = False
+while True:
+    if not ended:             # WNOWAIT: look, never reap; the leader keeps the group number ours until the end
+        ended = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    if ended and not live(pid):
+        break
+    if select.select([0], [], [], 0.5)[0] and eof():
+        sig(signal.SIGTERM)
+        t = time.monotonic() + 5
+        while live(pid) and time.monotonic() < t:
+            time.sleep(0.25)
+        sig(signal.SIGKILL)   # always (r5), and before the reap below
+        break
+c = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+sys.exit(128 - c if c < 0 else c)' "$@"
+}
+pc_stop() {       # stop the held run: close the holder's stdin (a pipe, never a signal to a number; see Lifetime)
+  [ -n "${PCRUN[1]:-}" ] || return 0   # bash has reaped the holder already, and closed its pipes with it
+  exec {PCRUN[1]}>&- 2>/dev/null
+}
 plan_chat_loop() {
-  local parent=${PC_PARENT:-$$} min max healthy delay streak=0 said=0 t0 rc dur skip i
-  cpid=""; pc_term=""; pcj=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/sen-watch-pcjobs.XXXXXX" 2>/dev/null) || pcj=""
+  local parent=${PC_PARENT:-$$} min max healthy delay streak=0 said=0 t0 rc dur skip i pcout
+  cpid=""; pc_term=""
+  exec {pcout}>&1     # the run writes here; the holder's own stdout is the pipe the loop reads for its end
   min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)
   healthy=$(pc_int "${PLAN_CHAT_HEALTHY:-}" 1 86400 60); [ "$min" -le "$max" ] || max=$min
   delay=$min
@@ -96,14 +165,15 @@ plan_chat_loop() {
     skip='^plan-chat watch: listening'
     [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"
     t0=$(date +%s)
-    setsid bash -c '"$0" watch 2>&1 | grep -E --line-buffered -v "$1" | lineout "[plan-chat] "; exit "${PIPESTATUS[0]}"' "$PLAN_CHAT" "$skip" &
-    cpid=$!
-    while pc_run_alive "$cpid"; do
+    coproc PCRUN { pc_hold "$pcout" bash -c '"$0" watch 2>&1 | grep -E --line-buffered -v "$1" | lineout "[plan-chat] "; exit "${PIPESTATUS[0]}"' "$PLAN_CHAT" "$skip"; }
+    cpid=$PCRUN_PID
+    while :; do         # held until the holder ends: EOF on its pipe, or bash has reaped it (and closed the pipe)
       pc_done && break
-      sleep 1
+      [ -n "${PCRUN[0]:-}" ] || break
+      read -r -t 1 -u "${PCRUN[0]}" _ 2>/dev/null; [ "$?" -gt 128 ] || break
     done
-    pc_done && pc_stop   # r5: the ONE stop; a probe cut short by a signal to the watch's group reads as "gone", so a stopping loop stops its run anyway
-    wait "$cpid" 2>/dev/null; rc=$?; cpid=""   # the run has ended (or been stopped): this only reaps it
+    pc_done && pc_stop   # r5: the ONE stop
+    wait "$cpid" 2>/dev/null; rc=$?; cpid=""   # the holder's exit is the run's status
     pc_done && break
     dur=$(( $(date +%s) - t0 ))
     if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi
@@ -116,29 +186,8 @@ plan_chat_loop() {
     for ((i = 0; i < delay; i++)); do pc_done && break 2; sleep 1; done
     delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max
   done
-  rm -f -- "${pcj:-}"
+  exec {pcout}>&-
   [ -z "$pc_term" ] || exit 143
-}
-pc_job_running() {   # pc_job_running <pid>: bash's own job table still holds this run as running (r6)
-  # Read without a fork (a builtin into a file, read back by a builtin), so a signal to the group cannot cut it short.
-  # Until bash has reaped the run its pid is not free; once bash has, the number may be handed out again. A table
-  # that cannot be read answers "running" (the r5 rule: when in doubt, the stop is sent).
-  local p
-  { [ -n "${pcj:-}" ] && jobs -rp > "$pcj"; } 2>/dev/null || return 0
-  while IFS= read -r p; do [ "$p" = "$1" ] && return 0; done < "$pcj"
-  return 1
-}
-pc_stop() {       # end the running run: TERM, then KILL (after 5 s, or at once when it reads as gone)
-  [ -n "${cpid:-}" ] || return 0
-  local g="-$cpid" i
-  # r6: the PID first, and only while bash's job table holds it (a reaped run's number may belong to someone else by
-  # now); then the GROUP. Pid first closes the window before setsid: a run killed before it has made its session cannot
-  # fork any more, and whatever it forked after setsid is in the group the next signal reaches. The group signal needs
-  # no table: a group number stays taken while any member lives, and Linux hands numbers out cyclically, so one freed
-  # in the last few seconds comes back only after pid_max (4194304 on these hosts) further processes.
-  ! pc_job_running "$cpid" || kill -TERM "$cpid" 2>/dev/null; kill -TERM -- "$g" 2>/dev/null
-  for i in 1 2 3 4 5 6 7 8 9 10; do pc_run_alive "$cpid" || break; sleep 0.5; done
-  ! pc_job_running "$cpid" || kill -KILL "$cpid" 2>/dev/null; kill -KILL -- "$g" 2>/dev/null   # always (r5): a probe a signal cut short proves nothing
 }
 ( plan_chat_loop ) &
 ( agent-mail watch sen | lineout '[agent-mail] ' ) &

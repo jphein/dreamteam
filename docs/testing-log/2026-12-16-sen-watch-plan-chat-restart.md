@@ -43,7 +43,7 @@ sleep).
 | P6 | the loop ignores its parent |
 | P7 | a healthy run keeps the streak |
 | P8 | a running child is not supervised |
-| P9 | a TERM to the loop leaves its child |
+| P9 | no TERM/HUP trap: the loop ends before its run (was: a TERM to the loop leaves its child; re-pointed at round 7) |
 | P10 | no KILL after TERM |
 | P11 | the backoff ignores the parent |
 | P12 | the timings are not checked |
@@ -161,6 +161,46 @@ The cause was not found; the gate run is the full suite alone.
   - the exit-status check accepts any whole number of seconds (the duration is not what it pins);
   - the healthy-run check accepts 2 s or more (HEALTHY is 2, so its lower bound still matters).
 - P7 and P13 are still red against the widened checks.
+
+**Review round 7 (HOLD on the round-6 fix), redesigned in the round-7 commit.**
+- **The findings:**
+  - The job-table guard was a check-then-use race: bash reaps its children on its own, so the run can be reaped between the
+    table being written and the `kill`, and the number signalled may by then be someone else's.
+  - The "unreadable table counts as running" fallback signalled the number with no guard at all.
+- **The conclusion:** a bash loop cannot signal a process number safely. So the loop now signals none.
+- **The design (`pc_hold`, a Python holder run as the loop's coprocess):**
+  - The holder forks the run into a new process group, set in both the holder and the run (the job-control way), so the group
+    exists before the holder does anything else. `setsid` is gone, and so is the window before it.
+  - The holder never reaps the run's leader until it has finished signalling (it looks with `waitid(WNOWAIT)`). An unreaped
+    leader keeps its pid, so the group's number stays the run's while the holder signals it.
+  - The stop is a pipe: the loop closes the holder's stdin. The holder then sends the group TERM, waits up to 5 s, always sends
+    KILL, reaps, and exits with the run's status.
+  - A loop that is KILLed closes the pipe too, so its run is stopped even then. Before, that was out of scope.
+  - The holder ignores TERM, HUP and INT; the run gets them back as they were.
+  - The loop learns that a run has ended from EOF on the holder's stdout pipe, or from bash having reaped the holder (bash then
+    closes and unsets the coprocess's fds; a probe on serialhub showed this, so the loop reads `PCRUN` live and never keeps a
+    copy of an fd number).
+- **The tests (34, then 36 with check 2d below):**
+  - The pre-setsid shim tests became a seam test: `PC_HOLD_DELAY` keeps the run's side waiting 8 s, TERM ignored, before it sets
+    its group. With the parent gone or a TERM to the loop, the run is still stopped and plan-chat never starts (checked at 10 s).
+  - Section 8 is new:
+    - the loop and its stop contain no `kill`;
+    - with the holder alone, a leader that exits at once stays a zombie while a TERM-ignoring descendant holds the group, and
+      through the stop's grace; then the descendant is KILLed, the leader is reaped, and the holder's exit is the leader's (0);
+    - the run's process group differs from the loop's;
+    - a KILLed loop's run is stopped.
+- **The mutants:**
+  - P22 to P25 of round 6 are retired.
+  - New P22 to P26: the leader reaped before the signals (no `WNOWAIT`); the holder dying on TERM or HUP; the holder not setting
+    the group; the holder ignoring its stdin closing; the stop signalling the holder by number.
+  - P10, P16 and P17 were re-pointed to the holder.
+  - P2 was re-anchored: its old text also matched the inner loop's line.
+  - **P9 and P20 survived the first full run** (23 of 25 red): with the holder, a loop that dies of TERM or HUP closes the
+    pipe anyway, so its run is still stopped and the old checks stayed green. What the trap still adds is ORDER: the loop ends
+    only after its run is gone, so a sen-watch restarted at once never meets the old watch still holding watch.lock. New
+    check 2d (TERM and HUP, so 36 checks): a run that ignores TERM; at the moment the loop has ended, the run must already be
+    gone, with no settling sleep. P9 and P20 are renamed to that property and are red (`ONLY='^P(9|20) '`). The other 23 were
+    red in the full run before 2d; adding checks cannot turn a red mutant green, and the gate runs the suite at the head.
 
 **Not covered:**
 - **The plan half of the row:** plan-chat itself retrying its lock for 30 s lives in plan.realm.watch, not here.

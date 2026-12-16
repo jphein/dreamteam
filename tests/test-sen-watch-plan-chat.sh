@@ -34,8 +34,8 @@ finish() { echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exi
 bash -n "$W" && pass "sen-watch.sh parses" || fail "sen-watch.sh has a syntax error"
 grep -q '^( plan_chat_loop ) &$' "$W" && pass "the watch runs plan-chat through the restart loop" || fail "plan_chat_loop is not started by the watch"
 ! grep -q '^( ~/.local/bin/plan-chat watch' "$W" && pass "the one-shot plan-chat child is gone" || fail "the one-shot plan-chat child is still there"
-FUNCS="lineout pc_int pc_alive pc_group_alive pc_run_alive pc_done plan_chat_loop pc_job_running pc_stop"
-source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^pc_group_alive() {/,/^}/p; /^pc_run_alive() {/,/^}/p; /^pc_done() {/,/^}/p; /^plan_chat_loop() {/,/^}/p; /^pc_job_running() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W")
+FUNCS="lineout pc_int pc_alive pc_done pc_hold pc_stop plan_chat_loop"
+source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^pc_done() {/,/^}/p; /^pc_hold() {/,/^}/p; /^pc_stop() {/,/^}/p; /^plan_chat_loop() {/,/^}/p' "$W")
 for f in $FUNCS; do declare -F "$f" >/dev/null || { fail "$f is missing from sen-watch.sh"; finish; }; done
 pass "lineout and the plan-chat functions are defined in sen-watch.sh"
 
@@ -88,6 +88,20 @@ stub "trap '' TERM; echo '[#7] JP: stubborn'; while :; do sleep 0.2; done"
 parent; loop PLAN_CHAT_BACKOFF_MIN=1
 await 4 'JP: stubborn'; child=$(lastpid); endparent
 loop_ended_within 9 && ! alive "$child" && pass "a child that ignores TERM is killed and the loop ends" || fail "a TERM-ignoring child survived (pid $child)"
+
+# 2d. ORDER (r7): the holder stops the run whenever the loop's pipe closes, however the loop dies, so what the loop's
+#     TERM/HUP trap adds is that the loop ends only AFTER its run is gone: a sen-watch restarted at once never meets
+#     the old watch still holding watch.lock. A run that ignores TERM (KILL after the 5 s grace) shows it: at the moment
+#     the loop has ended, the run must already be gone (no settling sleep).
+for sig in TERM HUP; do
+  stub "trap '' TERM HUP; echo '[#6d] JP: order'; while :; do sleep 0.2; done"
+  parent; loop PLAN_CHAT_BACKOFF_MIN=1
+  await 4 'JP: order'; child=$(lastpid)
+  kill -"$sig" "$LOOP"; loop_ended_within 10; ended=$?
+  [ "$ended" -eq 0 ] && ! alive "$child" && pass "a $sig to the loop: the loop ends only after its run is gone" \
+    || fail "a $sig to the loop: loop ended=$((1 - ended)), run still alive when it did=$(alive "$child" && echo yes || echo no) (pid $child)"
+  endparent; { kill -KILL "$child"; } 2>/dev/null
+done
 
 # 2b. A HUP to the loop (the watch's group hung up: the run, in its own session, never sees it) ends the run too, and
 #     the loop (xreview r4 on #473).
@@ -153,23 +167,21 @@ for d in 0.02 0.05 0.1 0.15 0.2 0.3 0.5; do
 done
 [ -z "$left" ] && pass "a TERM during start-up (7 moments, 0.02 to 0.5 s) leaves no child and no loop" || fail "left behind after an early TERM:$left"
 
-# 3e. Before setsid has run, the run has no group yet (xreview r3 on #473). A setsid shim on PATH waits first (a
-#     builtin read, so no child of its own; 10 s, past the stop's KILL at about 7 s) with TERM ignored, as a TERM lost
-#     right after a fork would leave it. With the parent gone, or a TERM to the loop, in that window: the run is still
-#     supervised (by its pid), KILLed after 5 s, the loop ends, and plan-chat never starts.
-REAL_SETSID=$(command -v setsid)
-mkdir -p "$TMP/bin"; mkfifo "$TMP/hold"
-printf '#!/usr/bin/env bash\ntrap "" TERM\necho $$ > "%s/shim.pid"\nread -t 10 <> "%s/hold"\nexec %s "$@"\n' "$TMP" "$TMP" "$REAL_SETSID" > "$TMP/bin/setsid"
-chmod +x "$TMP/bin/setsid"
+# 3e. A run slow to reach its own setpgid (xreview r3 and r6 on #473): the PC_HOLD_DELAY seam keeps the run's side of
+#     the fork waiting 8 s (TERM ignored, as a TERM lost right after a fork would leave it) BEFORE it sets its group.
+#     The holder sets the group too, at once, so the stop still reaches it: with the parent gone, or a TERM to the loop,
+#     in that window, the run is KILLed after 5 s, the loop ends, and plan-chat never starts (checked at 9.5 s, past
+#     the moment the delayed run would have started it).
 for how in "parent gone" "TERM to the loop"; do
-  stub "exec sleep 300"; rm -f "$TMP/shim.pid"
-  parent; loop PATH="$TMP/bin:$PATH" PLAN_CHAT_BACKOFF_MIN=1
-  for i in $(seq 1 30); do [ -s "$TMP/shim.pid" ] && break; sleep 0.1; done
-  shim=$(cat "$TMP/shim.pid" 2>/dev/null); PIDS+=("${shim:-0}")
+  stub "exec sleep 300"
+  parent; loop PC_HOLD_DELAY=8 PLAN_CHAT_BACKOFF_MIN=1; t0=$SECONDS
+  sleep 0.5
   if [ "$how" = "parent gone" ]; then endparent; else kill -TERM "$LOOP"; fi
-  if loop_ended_within 9 && [ -n "$shim" ] && ! alive "$shim" && sleep 1 && [ "$(starts)" -eq 0 ]; then
-    pass "before setsid, $how: the run is stopped by its pid, the loop ends and plan-chat never starts"
-  else fail "before setsid ($how): loop or run left behind (shim ${shim:-none}, $(starts) starts)"; fi
+  loop_ended_within 9; ended=$?
+  while [ $(( SECONDS - t0 )) -lt 10 ]; do sleep 0.5; done
+  if [ "$ended" -eq 0 ] && [ "$(starts)" -eq 0 ]; then
+    pass "a run not yet in its own group, $how: it is still stopped, the loop ends and plan-chat never starts"
+  else fail "a run not yet in its own group ($how): loop ended=$((1 - ended)), $(starts) starts"; fi
   endparent
 done
 
@@ -238,25 +250,48 @@ stub "echo started; exit 0"
 loop PLAN_CHAT_BACKOFF_MIN=1
 loop_ended_within 2 && [ "$(starts)" -eq 0 ] && pass "with the parent gone, no child is started" || fail "a child started with no parent ($(starts) starts)"
 
-# 8. xreview r6 on #473: the stop signals a PID only while the loop shell's own job table holds it running. A pid that
-#    is not its running job (here: a process of the test, as a reaped run's number handed to someone else would be)
-#    gets neither TERM nor KILL; its group signal finds no such group. Then the order: the pid before the group, for
-#    TERM and for KILL (a run killed before setsid cannot fork into a new group). Then a table that cannot be read
-#    still stops a run that has no group yet (no setsid): only the pid signal can reach it.
-sleep 30 & OTHER=$!; PIDS+=("$OTHER")
-bash -c "$(declare -f $FUNCS); pcj=\$(mktemp '$TMP/pcj.XXXXXX'); cpid=$OTHER; pc_stop" 2>/dev/null
-alive "$OTHER" && pass "a pid that is not the loop's running job gets no signal (a reaped run's number may be someone else's)" || fail "pc_stop signalled pid $OTHER, which was not its job"
-kill -KILL "$OTHER" 2>/dev/null; wait "$OTHER" 2>/dev/null
-: > "$TMP/kills"
-bash -c "$(declare -f $FUNCS); kill() { echo \"\$*\" >> '$TMP/kills'; builtin kill \"\$@\"; }; pcj=\$(mktemp '$TMP/pcj.XXXXXX')
-  setsid bash -c 'trap \"\" TERM; while :; do sleep 1; done' & cpid=\$!; echo \$cpid > '$TMP/ord.pid'; sleep 0.3; pc_stop" 2>/dev/null
-OP=$(cat "$TMP/ord.pid" 2>/dev/null)
-want=$(printf -- '-TERM %s\n-TERM -- -%s\n-KILL %s\n-KILL -- -%s' "$OP" "$OP" "$OP" "$OP")
-[ -n "$OP" ] && [ "$(cat "$TMP/kills")" = "$want" ] && pass "the stop signals the pid before the group, TERM then KILL" || fail "signal order: $(tr '\n' '|' < "$TMP/kills") (want $(printf '%s' "$want" | tr '\n' '|'))"
-[ -n "$OP" ] && ! alive "$OP" && pass "the TERM-ignoring run is gone after the stop" || fail "the run $OP outlived the stop"
-bash -c "$(declare -f $FUNCS); pcj=''
-  bash -c 'trap \"\" TERM; while :; do sleep 1; done' & cpid=\$!; echo \$cpid > '$TMP/nt.pid'; sleep 0.3; pc_stop" 2>/dev/null
-NP=$(cat "$TMP/nt.pid" 2>/dev/null)
-[ -n "$NP" ] && ! alive "$NP" && pass "no readable job table: a run with no group yet is still stopped (by its pid)" || { fail "unreadable table: run $NP left alive"; kill -KILL "$NP" 2>/dev/null; }
+# 8. xreview r6 and r7 on #473: no process NUMBER is ever signalled by the loop (bash reaps its children on its own, so a
+#    number may belong to someone else by the time a signal is sent); the holder signals the run's GROUP only while the
+#    run's leader is still unreaped, so that number is still the run's.
+# 8a. The loop and its stop contain no signal at all.
+sed -n '/^plan_chat_loop() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W" | grep -vE '^\s*#' | grep -qE '(^|[^a-z_-])kill([^a-z_]|$)' \
+  && fail "the loop or its stop signals a process number" || pass "the loop and its stop send no signal (the stop is a pipe)"
+# 8b. The holder alone, as the loop runs it: the run's leader exits at once and leaves a TERM-ignoring descendant in its
+#     group. The leader must stay a zombie (unreaped) while the group lives AND through the stop (TERM, 5 s, KILL); then
+#     the descendant is gone, the leader is reaped, and the holder exits with the leader's status (0).
+mkfifo "$TMP/hin"
+( pc_hold 1 bash -c "bash -c 'trap \"\" TERM; while :; do sleep 0.2; done' & echo \$! > '$TMP/h.heir'; echo \$\$ > '$TMP/h.lead'; exit 0" < "$TMP/hin" > /dev/null 2>&1 ) &
+HOLD=$!; PIDS+=("$HOLD"); exec 8> "$TMP/hin"
+for i in $(seq 1 50); do [ -s "$TMP/h.lead" ] && [ -s "$TMP/h.heir" ] && break; sleep 0.1; done
+LEAD=$(cat "$TMP/h.lead" 2>/dev/null); HEIR=$(cat "$TMP/h.heir" 2>/dev/null); PIDS+=("${HEIR:-0}")
+sleep 0.6
+zstat() { ps -o stat= -p "$1" 2>/dev/null | tr -d ' '; }
+z1=$(zstat "$LEAD"); h1=$(alive "$HEIR" && echo alive)
+exec 8>&-
+sleep 1.5
+z2=$(zstat "$LEAD"); h2=$(alive "$HEIR" && echo alive)
+case "$z1/$z2" in Z*/Z*) [ "$h1/$h2" = "alive/alive" ] && pass "the run's leader stays unreaped while its group lives and through the stop's grace" \
+  || fail "control: the TERM-ignoring descendant did not live through the grace ($h1/$h2)" ;;
+  *) fail "the leader was reaped before the group was signalled (stat '$z1' then '$z2')" ;; esac
+for i in $(seq 1 80); do kill -0 "$HOLD" 2>/dev/null || break; sleep 0.1; done
+wait "$HOLD" 2>/dev/null; hrc=$?
+! alive "$HEIR" && [ -z "$(zstat "$LEAD")" ] && [ "$hrc" -eq 0 ] \
+  && pass "after the stop: the descendant is KILLed, the leader reaped, and the holder exits with the run's status" \
+  || fail "after the stop: descendant alive=$(alive "$HEIR" && echo yes || echo no), leader stat '$(zstat "$LEAD")', holder exit $hrc"
+# 8c. The run is in a group of its own, not the loop's: a signal to the watch's group never reaches it.
+stub "ps -o pgid= -p \$\$ > \"$TMP/run.pgid\"; echo '[#10] JP: group'; exec sleep 300"
+parent; loop PLAN_CHAT_BACKOFF_MIN=1
+await 4 'JP: group'
+rg=$(tr -d ' ' < "$TMP/run.pgid" 2>/dev/null); lg=$(ps -o pgid= -p "$LOOP" 2>/dev/null | tr -d ' ')
+[ -n "$rg" ] && [ -n "$lg" ] && [ "$rg" != "$lg" ] && pass "the run is in a process group of its own (not the loop's)" || fail "run group '$rg', loop group '$lg'"
+endparent; loop_ended_within 8 || fail "the loop outlived its parent (own-group case)"
+# 8d. A loop that is KILLed (no trap can run): the holder sees its stdin close and stops the run.
+stub "echo '[#11] JP: orphan'; exec sleep 300"
+parent; loop PLAN_CHAT_BACKOFF_MIN=1
+await 4 'JP: orphan'; child=$(lastpid)
+kill -KILL "$LOOP"
+for i in $(seq 1 80); do alive "$child" || break; sleep 0.1; done
+! alive "$child" && pass "a KILLed loop: its run is stopped all the same (the holder's stdin closes)" || fail "the run outlived a KILLed loop (pid $child)"
+endparent
 
 finish
