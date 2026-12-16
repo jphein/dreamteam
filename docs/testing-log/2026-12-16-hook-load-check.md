@@ -58,3 +58,28 @@ queued behind its running turn, and spire had not reloaded.
   line.
 - A session whose transcript file is somewhere other than `<projects>/<cwd with non-alphanumerics as ->/<session>.jsonl` reads
   as "(no transcript)".
+
+## Review round 1 (xreview HOLD, 7 findings; all taken)
+
+The judgement moved to `scripts/lib/hook_load.py`, which parses JSON as JSON. The shell wrapper validates settings and
+publishes; any failure of the reader is a fail line.
+1. **Unknown is never ok:**
+   - an unreadable or malformed record, a pid that cannot be read, a missing pid, procStart or kind: the line warns and
+     names it ("could not be judged");
+   - only CONFIRMED facts drop a record: gone, not Claude's comm, procStart differs, not interactive.
+2. **No positional TSV:** fields come from the parsed object. A missing procStart is unknown, not a pass. An empty tmux
+   shifts nothing.
+3. **The margin applies however the session is judged:** a start within the margin is stale with or without a readable
+   transcript; only a verified reload after the change clears it. The margin is a validated setting
+   (`DREAMTEAM_HOOK_LOAD_MARGIN`, default 1 s), so the test can prove it deterministically (margin 3600).
+4. **A reload is an event:** top-level `type` system, `subtype` local_command, `content` starting with
+   `<local-command-stdout>Reloaded: `. Spaced JSON counts. A user line carrying the subtype does not, and neither does the
+   command echo.
+5. **A transcript read is whole or said:** short read, unreadable, not a plain file. A window-cut first line is dropped.
+6. **A reload stamped more than 60 s in the future is no evidence.**
+7. **New checks** for each of the above, plus the reader's own failures: a crash, no fact, two lines, a good line then
+   exit 3, an empty fact.
+
+55 checks. Mutants H1-H24 (H13-H24 new: unknowns skipped, a missing procStart or kind passing, unknowns not stopping
+ok, no margin, future reloads, any local_command text, an unreadable transcript passing, the reader's failure and line
+shape accepted, the margin setting unchecked).

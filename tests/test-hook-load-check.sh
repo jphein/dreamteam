@@ -85,6 +85,77 @@ has "... with alpha (its reload is older than this change) also stale" "$OUT" "2
 reload_line "$AT" "$(( $(date +%s) + 2 ))"; sleep 3.1
 touch -d '2020-01-01 00:00' "$HJ"   # mtime far back; ctime is now
 run; has "an old mtime on a file that changed now: still stale (ctime)" "$OUT" "alpha ("
+# 8c. xreview #475 r1: unknown is never ok, the margin holds with a readable transcript, a reload is an EVENT of the
+#     right shape, a reload stamped in the future is no evidence, a transcript that cannot be read is said. Own dirs.
+S2="$T/s2"; P2="$T/p2"; H2="$T/h2.json"; mkdir -p "$S2" "$P2"; echo '{}' > "$H2"
+run2() { run DREAMTEAM_HOOK_LOAD_SESSIONS="$S2" DREAMTEAM_HOOK_LOAD_PROJECTS="$P2" DREAMTEAM_HOOK_LOAD_HOOKS="$H2" "$@"; }
+rec2() {   # rec2 <name> <jq filter over the full record>: a live stand-in whose record is the filter's output
+  "$T/bin/claude" 300 & SP=$!; PIDS+=("$SP"); sleep 0.2
+  local cwd="$T/work2/$1" sid="11111111-0000-0000-0000-$(printf '%012d' "$SP")"
+  jq -n --argjson pid "$SP" --arg sid "$sid" --arg cwd "$cwd" --arg ps "$(tick "$SP")" --arg tm "$1:@1.%1" \
+    "{pid:\$pid, sessionId:\$sid, cwd:\$cwd, procStart:\$ps, kind:\"interactive\", tmux:\$tm} | $2" > "$S2/$SP.json"
+  TR="$P2/$(printf '%s' "$cwd" | sed 's/[^A-Za-z0-9]/-/g')/$sid.jsonl"; mkdir -p "$(dirname "$TR")"
+  echo '{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}' > "$TR"
+}
+echo '{not json' > "$S2/999999998.json"
+run2; has "an unreadable record: warn, never ok" "$OUT" "CHECK hook-load warn · 1 session record(s) could not be judged: record 999999998.json unreadable"
+rm -f "$S2/999999998.json"
+rec2 nops 'del(.procStart)'; NP=$SP
+run2; has "a live Claude with no procStart: warn, named" "$OUT" "record $NP.json has no procStart"
+rm -f "$S2/$NP.json"
+rec2 nokind 'del(.kind)'; NK=$SP
+run2; has "a live Claude with no kind: warn, named" "$OUT" "record $NK.json has no kind"
+rm -f "$S2/$NK.json"
+sleep 2.1; rec2 empt '.tmux = "" | .name = "named-one"'
+run2; has "an empty tmux field shifts nothing: counted, ok" "$OUT" "CHECK hook-load ok · 1 live sessions"
+sleep 2.1; touch "$H2"; run2; has "... and named by its name when stale" "$OUT" "named-one ("
+rm -f "$S2"/*.json
+# the 1 s margin with a readable transcript and no reload: a start right after the change is still stale
+touch "$H2"; rec2 margin '.'
+run2; has "a start within 1 s of the change, transcript readable, no reload: stale" "$OUT" "1 of 1 live sessions loaded before"
+MT=$TR; MC=$(stat -c %Z "$H2")
+sleep 2.1; rm -f "$S2"/*.json; rec2 later '.'; LT=$TR
+run2; has "margin control: a start 2 s after the change, margin 1: ok" "$OUT" "CHECK hook-load ok · 1 live sessions"
+run2 DREAMTEAM_HOOK_LOAD_MARGIN=3600; has "the margin is applied: the same start with margin 3600 is stale" "$OUT" "1 of 1 live sessions loaded before"
+reload_line "$LT" "$(( $(date +%s) - 1 ))"
+run2 DREAMTEAM_HOOK_LOAD_MARGIN=3600; has "... and a verified reload after the change clears it" "$OUT" "CHECK hook-load ok · 1 live sessions"
+for v in x -1 1.5 ''; do run2 DREAMTEAM_HOOK_LOAD_MARGIN="$v"; has "margin setting '$v': fail" "$OUT" "CHECK hook-load fail · the margin setting"; done
+for f in "$S2"/*.json; do [ "$(jq -r .tmux "$f")" = "later:@1.%1" ] && rm -f "$f"; done
+rec2 margin '.'; MT=$TR   # back to one stale session for the shape tests below
+sleep 2.1; touch "$H2"; MC=$(stat -c %Z "$H2")
+# a system local_command line that carries "Reloaded: " but is not the reload report (the command echo) does not count
+jq -nc --arg ts "$(date -u -d "@$((MC + 1))" +%Y-%m-%dT%H:%M:%S.000Z)" \
+  '{type:"system", subtype:"local_command", content:"<command-name>/reload-plugins</command-name> Reloaded: 1 hooks", timestamp:$ts}' >> "$MT"
+run2; has "a local_command line that is not the stdout report: not a reload" "$OUT" "1 of 1 live sessions loaded before"
+# a nested subtype in a user line does not count; a real event with spaced JSON does
+jq -nc --arg ts "$(date -u -d "@$((MC + 1))" +%Y-%m-%dT%H:%M:%S.000Z)" \
+  '{type:"user", subtype:"local_command", message:{subtype:"local_command", content:"<local-command-stdout>Reloaded: 1 hooks"}, timestamp:$ts}' >> "$MT"
+jq -nc --arg ts "$(date -u -d "@$((MC + 1))" +%Y-%m-%dT%H:%M:%S.000Z)" \
+  '{type:"user", subtype:"local_command", content:"<local-command-stdout>Reloaded: 1 hooks", timestamp:$ts}' >> "$MT"
+run2; has "a user record carrying subtype and the reload text: not a reload" "$OUT" "1 of 1 live sessions loaded before"
+# a reload stamped an hour ahead is no evidence
+jq -nc --arg ts "$(date -u -d "@$(( $(date +%s) + 3600 ))" +%Y-%m-%dT%H:%M:%S.000Z)" \
+  '{type:"system", subtype:"local_command", content:"<local-command-stdout>Reloaded: 1 hooks", timestamp:$ts}' >> "$MT"
+run2; has "a reload stamped an hour in the future: not evidence" "$OUT" "1 of 1 live sessions loaded before"
+printf '{"type": "system", "subtype": "local_command", "content": "<local-command-stdout>Reloaded: 1 hooks", "timestamp": "%s"}\n' \
+  "$(date -u -d "@$((MC + 1))" +%Y-%m-%dT%H:%M:%S.000Z)" >> "$MT"
+run2; has "a real reload event written with spaces after the colons: counted" "$OUT" "CHECK hook-load ok · 1 live sessions"
+# a transcript that cannot be read is said, never passed
+sleep 2.1; touch "$H2"; chmod 000 "$MT"
+run2; has "an unreadable transcript: stale, said" "$OUT" ", transcript unreadable)"
+chmod 600 "$MT"
+# the reader failing is a fail line, never ok: a copy of the scripts whose reader crashes, then one that prints garbage
+mkdir -p "$T/root/scripts/lib"; cp "$HERE/scripts/hook-load-check.sh" "$T/root/scripts/"; cp "$HERE/scripts/lib/check-line.sh" "$T/root/scripts/lib/"
+echo 'raise SystemExit(3)' > "$T/root/scripts/lib/hook_load.py"
+run2 CLAUDE_PLUGIN_ROOT="$T/root"; has "a reader that crashes: fail" "$OUT" "CHECK hook-load fail · the reader failed (exit 3)"
+echo 'print("ok")' > "$T/root/scripts/lib/hook_load.py"
+run2 CLAUDE_PLUGIN_ROOT="$T/root"; has "a reader that prints no fact: fail" "$OUT" "CHECK hook-load fail · the reader failed"
+printf 'print("ok\\tfine")\nprint("ok\\tagain")\n' > "$T/root/scripts/lib/hook_load.py"
+run2 CLAUDE_PLUGIN_ROOT="$T/root"; has "a reader that prints two lines: fail" "$OUT" "CHECK hook-load fail · the reader failed"
+printf 'print("ok\\tfine")\nraise SystemExit(3)\n' > "$T/root/scripts/lib/hook_load.py"
+run2 CLAUDE_PLUGIN_ROOT="$T/root"; has "a reader that prints a good line, then exits 3: fail" "$OUT" "CHECK hook-load fail · the reader failed (exit 3)"
+printf 'print("ok\\t")\n' > "$T/root/scripts/lib/hook_load.py"
+run2 CLAUDE_PLUGIN_ROOT="$T/root"; has "a reader that prints a status and an empty fact: fail" "$OUT" "CHECK hook-load fail · the reader failed"
 # 9. Fails, never ok.
 run DREAMTEAM_HOOK_LOAD_HOOKS="$T/none.json"; has "hooks.json missing: fail" "$OUT" "CHECK hook-load fail · hooks.json is missing"
 ln -s "$HJ" "$T/link.json"; run DREAMTEAM_HOOK_LOAD_HOOKS="$T/link.json"; has "hooks.json a symlink: fail" "$OUT" "CHECK hook-load fail · hooks.json is missing, a symlink"

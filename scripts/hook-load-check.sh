@@ -25,7 +25,8 @@
 #
 # Seams (tests): DREAMTEAM_HOOK_LOAD_HOOKS (default <repo>/hooks/hooks.json), DREAMTEAM_HOOK_LOAD_SESSIONS
 # (~/.claude/sessions), DREAMTEAM_HOOK_LOAD_PROJECTS (~/.claude/projects), DREAMTEAM_HOOK_LOAD_SCAN_MB (64: how much of
-# a transcript's END is searched for its last reload; a reload further back is not seen and the line says so).
+# a transcript's END is searched for its last reload; a reload further back is not seen and the line says so),
+# DREAMTEAM_HOOK_LOAD_MARGIN (1: seconds after the change within which a process start still counts as before it).
 # Exit:  0 line published (any status) · 1 line not published · 22 bad argument.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -39,57 +40,20 @@ HOOKS="${DREAMTEAM_HOOK_LOAD_HOOKS:-$ROOT/hooks/hooks.json}"
 SESS="${DREAMTEAM_HOOK_LOAD_SESSIONS:-$HOME/.claude/sessions}"
 PROJ="${DREAMTEAM_HOOK_LOAD_PROJECTS:-$HOME/.claude/projects}"
 SCAN="${DREAMTEAM_HOOK_LOAD_SCAN_MB-64}"
+MARGIN="${DREAMTEAM_HOOK_LOAD_MARGIN-1}"
 if ! { [[ "$SCAN" =~ ^[1-9][0-9]{0,4}$ ]]; }; then
   check_line "$NAME" fail "the scan setting is not a whole number of MB from 1 to 99999" "$OWNER"; exit $?
 fi
-
-if [ -L "$HOOKS" ] || [ ! -f "$HOOKS" ] || [ ! -r "$HOOKS" ]; then
-  check_line "$NAME" fail "hooks.json is missing, a symlink or unreadable ($HOOKS)" "$OWNER"; exit $?
+if ! [[ "$MARGIN" =~ ^(0|[1-9][0-9]{0,4})$ ]]; then
+  check_line "$NAME" fail "the margin setting is not a whole number of seconds from 0 to 99999" "$OWNER"; exit $?
 fi
-changed=$(stat -c %Z -- "$HOOKS" 2>/dev/null)
-[[ "$changed" =~ ^[0-9]+$ ]] || { check_line "$NAME" fail "could not read when hooks.json last changed" "$OWNER"; exit $?; }
-[ -d "$SESS" ] && [ -r "$SESS" ] && [ -x "$SESS" ] || { check_line "$NAME" fail "the sessions dir is missing or unreadable ($SESS)" "$OWNER"; exit $?; }
-btime=$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)
-tck=$(getconf CLK_TCK 2>/dev/null)
-[[ "$btime" =~ ^[0-9]+$ ]] && [[ "$tck" =~ ^[1-9][0-9]*$ ]] || { check_line "$NAME" fail "could not read the boot time or clock tick" "$OWNER"; exit $?; }
-when() { date -d "@$1" '+%m-%d %H:%M'; }
 
-starttick() {   # starttick <pid>: field 22 of /proc/<pid>/stat (after the command name, which may hold spaces)
-  local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
-  s=${s##*) }; set -- $s; [ "$#" -ge 20 ] || return 1; printf '%s' "${20}"
-}
-
-total=0; stale=0; names=""
-shopt -s nullglob
-for f in "$SESS"/*.json; do
-  rec=$(jq -r '[(.pid // "" | tostring), (.sessionId // ""), (.cwd // ""), (.procStart // "" | tostring), (.kind // ""), ((.tmux // "") | split(":")[0]), (.name // "")] | @tsv' "$f" 2>/dev/null) || continue
-  IFS=$'\t' read -r pid sid cwd pstart kind tm nm <<< "$rec"
-  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ -d "/proc/$pid" ] || continue
-  comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
-  [[ "$comm" == claude || "$comm" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
-  [ "$kind" = interactive ] || continue
-  st=$(starttick "$pid") || continue
-  [ -z "$pstart" ] || [ "$pstart" = "$st" ] || continue   # the pid was reused: not that session
-  total=$((total + 1))
-  started=$(( btime + st / tck ))   # whole seconds, about +-1 s (btime is rounded): within 1 s of the change is stale
-  [ "$started" -gt $(( changed + 1 )) ] && continue
-  # started before the change: did it reload after it?
-  who=${tm:-${nm:-pid $pid}}
-  t="$PROJ/$(printf '%s' "$cwd" | sed 's/[^A-Za-z0-9]/-/g')/$sid.jsonl"
-  if [ -z "$sid" ] || [ -L "$t" ] || [ ! -f "$t" ] || [ ! -r "$t" ]; then
-    stale=$((stale + 1)); names="${names:+$names, }$who ($(when "$started"), no transcript)"; continue
-  fi
-  ts=$(tail -c "$((SCAN * 1048576))" -- "$t" 2>/dev/null | grep -F '"subtype":"local_command"' | grep -F 'Reloaded: ' \
-       | tail -n 1 | jq -r '.timestamp // empty' 2>/dev/null)
-  loaded=$started
-  if [ -n "$ts" ]; then r=$(date -d "$ts" +%s 2>/dev/null) && [ "$r" -gt "$loaded" ] && loaded=$r; fi
-  [ "$loaded" -gt "$changed" ] && continue
-  stale=$((stale + 1)); names="${names:+$names, }$who ($(when "$loaded"))"
-done
-
-if [ "$stale" -eq 0 ]; then
-  check_line "$NAME" ok "$total live sessions, all loaded after hooks.json changed ($(when "$changed"))" "$OWNER"
-else
-  check_line "$NAME" warn "$stale of $total live sessions loaded before hooks.json changed ($(when "$changed")): $names; type /reload-plugins in each (a reload older than the last ${SCAN} MB of a transcript is not seen)" "$OWNER"
+# The judgement is scripts/lib/hook_load.py (JSON parsed as JSON, unknown kept apart from "not live"; xreview #475 r1).
+# Its own failure (no python3, a crash, no line, a line of another shape) is a fail line, never ok.
+out=$(python3 -I "$ROOT/scripts/lib/hook_load.py" "$HOOKS" "$SESS" "$PROJ" "$SCAN" "$MARGIN" 2>/dev/null); rc=$?
+st=${out%%$'\t'*}; fact=${out#*$'\t'}
+if [ "$rc" -ne 0 ] || [ "$out" = "$st" ] || [[ "$out" == *$'\n'* ]] || ! [[ "$st" =~ ^(ok|warn|fail)$ ]] || [ -z "$fact" ]; then
+  check_line "$NAME" fail "the reader failed (exit $rc), so nothing was judged" "$OWNER"; exit $?
 fi
+check_line "$NAME" "$st" "$fact" "$OWNER"
 exit $?
