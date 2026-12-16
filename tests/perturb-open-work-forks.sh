@@ -3,6 +3,8 @@
 # test-open-work-forks.sh must go red on every one. A mutant that is not applied tests nothing: each edit asserts its
 # anchor is present, and a control run of the unmodified copy must be green first.
 set -uo pipefail
+# friction row 537: a mutant must run its own source, never a cached one
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT INT TERM
 PASS=0; FAIL=0
