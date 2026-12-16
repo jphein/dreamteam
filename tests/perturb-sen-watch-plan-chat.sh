@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# dreamteam - tests/perturb-sen-watch-plan-chat.sh: one mutant per rule of the plan-chat restart loop (by hand, not run.sh).
+# Each mutant is a python string replace on a COPY of sen-watch.sh and the suite; a mutant whose pattern is not found
+# is NOT APPLIED and FAILS the runner (it tests nothing); a mutant must turn tests/test-sen-watch-plan-chat.sh red.
+# After each one, processes whose command line names the mutant's copy are ended.
+# Run:  bash tests/perturb-sen-watch-plan-chat.sh > log 2>&1; read the log: every mutant line must say RED.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+r=$(mktemp -d) || exit 1
+trap 'rm -rf "${r:?}"' EXIT
+bad=0
+reap() {   # end every process group whose leader's command line names this mutant's copy
+  local g me; me=$(ps -o pgid= -p $$ | tr -d ' ')
+  for g in $(ps -eo pgid=,args= | awk -v p="$1/" 'index($0, p) { print $1 }' | sort -u); do
+    [ "$g" = "$me" ] || kill -KILL -- "-$g" 2>/dev/null
+  done
+}
+mutant() {   # mutant <name> <old> <new>   (in scripts/sen-watch.sh)
+  local name=$1 old=$2 new=$3 w="$r/$1"
+  [[ -z "${ONLY:-}" || $name =~ $ONLY ]] || return 0
+  mkdir -p "$w/scripts" "$w/tests"
+  cp "$ROOT/scripts/sen-watch.sh" "$w/scripts/"
+  cp "$ROOT/tests/test-sen-watch-plan-chat.sh" "$w/tests/"
+  if ! OLD="$old" NEW="$new" python3 -I - "$w/scripts/sen-watch.sh" <<'PY'
+import os, sys
+p = sys.argv[1]; s = open(p).read(); o = os.environ['OLD']
+if o not in s: sys.exit(1)
+open(p, 'w').write(s.replace(o, os.environ['NEW'], 1))
+PY
+  then echo "NOT APPLIED: $name"; bad=1; return; fi
+  if timeout -k 5 120 bash "$w/tests/test-sen-watch-plan-chat.sh" > "$w/log" 2>&1; then
+    echo "SURVIVED: $name (suite stayed green)"; bad=1
+  else
+    echo "RED: $name ($(grep -c '^FAIL' "$w/log") failing: $(grep '^FAIL' "$w/log" | head -2 | cut -c1-70 | tr '\n' ';'))"
+  fi
+  reap "$w"
+}
+mutant "P1 the one-shot child is back" '( plan_chat_loop ) &' '( "$PLAN_CHAT" watch 2>&1 | grep --line-buffered -v '"'"'^plan-chat watch: listening'"'"' | lineout '"'"'[plan-chat] '"'"' ) &'
+mutant "P2 no restart: the loop ends after the first exit" '    kill -0 "$parent" 2>/dev/null || break' '    break'
+mutant "P3 no backoff: the delay stays at the minimum" '    delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max' '    :'
+mutant "P4 every exit is said" '    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then' '    if true; then'
+mutant "P5 the lock-held line repeats within a streak" "-e '^plan-chat watch: another watch is already running'" "-e '^plan-chat watch: NEVER'"
+mutant "P6 the loop ignores its parent" '  while kill -0 "$parent" 2>/dev/null; do' '  while true; do'
+mutant "P7 a healthy run does not start a new streak" '    if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi' '    :'
+[ "$bad" -eq 0 ] && echo "ALL MUTANTS RED" || { echo "SOME MUTANTS NOT RED"; exit 1; }

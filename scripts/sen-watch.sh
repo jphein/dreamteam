@@ -44,7 +44,37 @@ heartbeat_once() { printf '%s %s\n' "$(date +%s)" "$$" > "$STATE/heartbeat.tmp.$
 HB_WATCH=$$
 ( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM; while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}" & wait $!; done ) &
 HB_PID=$!
-( ~/.local/bin/plan-chat watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] ' ) &
+# PLAN-CHAT CHILD RESTART (friction row 361, 12-04 18:01: the watch was re-armed at once, the new child found watch.lock
+# still held by the dying old watcher, printed "another watch is already running" and exited; JP's plan-chat lines went
+# unwatched for 7 minutes). The child now restarts whenever it ends while this watch lives, after a backoff:
+# PLAN_CHAT_BACKOFF_MIN (5 s) doubling to PLAN_CHAT_BACKOFF_MAX (300 s); a run that lasted PLAN_CHAT_HEALTHY (60 s) or
+# more resets it. A streak of exits is said once ("[plan-chat] watch ended ...") and then at most hourly; within a
+# streak the lock-held line is not repeated. Seams for the test only: PLAN_CHAT, the three above, PC_PARENT.
+PLAN_CHAT="${PLAN_CHAT:-$HOME/.local/bin/plan-chat}"
+plan_chat_loop() {
+  local parent=${PC_PARENT:-$$} min=${PLAN_CHAT_BACKOFF_MIN:-5} max=${PLAN_CHAT_BACKOFF_MAX:-300} healthy=${PLAN_CHAT_HEALTHY:-60}
+  local delay streak=0 said=0 t0 rc dur
+  delay=$min
+  while kill -0 "$parent" 2>/dev/null; do
+    t0=$(date +%s)
+    if [ "$streak" -eq 0 ]; then
+      "$PLAN_CHAT" watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] '
+    else
+      "$PLAN_CHAT" watch 2>&1 | grep --line-buffered -v -e '^plan-chat watch: listening' -e '^plan-chat watch: another watch is already running' | lineout '[plan-chat] '
+    fi
+    rc=${PIPESTATUS[0]}; dur=$(( $(date +%s) - t0 ))
+    if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi
+    streak=$((streak + 1))
+    kill -0 "$parent" 2>/dev/null || break
+    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then
+      echo "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds" | lineout '[plan-chat] '
+      said=$(date +%s)
+    fi
+    sleep "$delay" & wait $!
+    delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max
+  done
+}
+( plan_chat_loop ) &
 ( agent-mail watch sen | lineout '[agent-mail] ' ) &
 ( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then printf '[squire] %s\n' "$l" | lineout '' && printf '%s\n' "$l" >> "$seen"; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
