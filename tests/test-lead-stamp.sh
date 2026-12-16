@@ -316,6 +316,7 @@ ok "#470 r3#4: a slow decision on cd then an innocent name fails closed" '[ "$(P
 ok "#470 r3#4: a slow decision on a Read of an unrelated file passes" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Read "$OTHER_SID" "$T/stamp.md")" = 0 ]'
 ok "#470 r3#4: a slow decision on a Read through an innocent symlink to the key fails closed" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Read "$OTHER_SID" "sgk")" = 2 ]'
 ok "#470 r3#4: a slow decision on a Read of the signer fails closed" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Read "$OTHER_SID" "$T/sa")" = 2 ]'
+ok "#470 r4#5: a slow decision on a relative Read with no cwd it can parse fails closed" '[ "$(printf %s "{\"tool_name\":\"Read\",\"session_id\":\"$OTHER_SID\",\"cwd\":\"/tmp/sg\\\"d\",\"tool_input\":{\"file_path\":\"k\"}}" | PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 bash "$GUARD" >/dev/null 2>"$T/gerr"; echo $?)" = 2 ] && grep -q "absolute path" "$T/gerr"'
 ok "#470 r1#4: a glob too wide to expand decides inside the bound and fails closed, saying so" 's=$(date +%s); r=$(guard Bash "$OTHER_SID" "ls /*/*/*/*/*.md"); [ "$r" = 2 ] && [ $(( $(date +%s) - s )) -lt 4 ] && grep -q "too wide to check" "$T/gerr"'
 ok "#470 r1#4: an ordinary narrow glob passes" '[ "$(gcwd Bash "$OTHER_SID" "$T" "ls *.md */*.md")" = 0 ]'
 # deeper than any key path (so the component match cannot be what catches it; perturbation 2026-12-15 caught that)

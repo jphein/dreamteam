@@ -1028,6 +1028,13 @@ GIT_TEXT_FLAGS = {"-p", "--patch", "--stat", "--numstat", "--shortstat", "--summ
 FILTERS = {"cut", "head", "tail", "sort", "uniq", "wc", "fold", "rev"}
 
 
+# the options of the filters and producers above that take a separate value (head/tail -n -c, cut -d -f -c -b, sort -k -t,
+# fold -w, uniq -f -s -w, wc none): any other option is a flag, and an operand after it is a file
+VALUE_OPTS = {"-n", "-c", "-b", "-d", "-f", "-k", "-t", "-w", "-s", "--lines", "--bytes", "--characters",
+              "--delimiter", "--fields", "--key", "--field-separator", "--width", "--skip-fields", "--skip-chars",
+              "--check-chars"}
+
+
 def _value_args(args: list[str]) -> bool:
     """ARGS (after the command word) are options and option values (`-n 1`, `-c1-7`, `-d ' '`, `-f 3`), output
     redirections skipped: no operand of its own, which is a file whose content would be the output
@@ -1041,9 +1048,9 @@ def _value_args(args: list[str]) -> bool:
         if re.fullmatch(r"\d", a) and i + 1 < len(args) and args[i + 1] in REDIRECTS:
             i += 1
             continue
-        # a value only right after a bare option (-n, --lines), and only a number or one character
-        if not a.startswith("-") and not (re.fullmatch(r"-[A-Za-z]|--[a-z][a-z-]*", prev)
-                                          and re.fullmatch(r"[+-]?[0-9][0-9,.:+-]*|.", a, re.S)):
+        # a value only right after an option that takes one (-n, --lines; not -q: `head -q 5` reads a file named 5,
+        # xreview #470 r4 #1), and only a number or one character
+        if not a.startswith("-") and not (prev in VALUE_OPTS and re.fullmatch(r"[+-]?[0-9][0-9,.:+-]*|.", a, re.S)):
             return False
         prev = a
         i += 1

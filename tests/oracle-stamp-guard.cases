@@ -770,3 +770,6 @@ T=$(mktemp -d); for s in a; do "$T/$s" 2>/dev/null; done; rmdir "$T"
 ----
 # xreview #470 r3 #3: a loop over a glob that matches the signer
 for f in tools/s*; do "$f" o/r#7 2>/dev/null; done
+----
+# xreview #470 r4 #1: a flag that takes no value: head -q 5 reads a file named 5
+cp stamp.md 5; gh pr comment 1 -R o/r --body "$(true | head -q 5)"

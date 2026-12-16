@@ -41,7 +41,11 @@ if [[ "$INPUT" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"Read\" ]]; then
   if [[ "$INPUT" =~ \"file_path\"[[:space:]]*:[[:space:]]*\"([^\"\\]*)\" ]]; then
     fp="${BASH_REMATCH[1]}" cwd=""
     [[ "$INPUT" =~ \"cwd\"[[:space:]]*:[[:space:]]*\"([^\"\\]*)\" ]] && cwd="${BASH_REMATCH[1]}"
-    protected "$fp" "$cwd" || exit 0
+    if [[ "$fp" != /* && "$fp" != "~"* && -z "$cwd" ]]; then
+      WHAT="a Read of a relative path whose cwd this fallback cannot parse (use an absolute path)"   # r4 #5
+    else
+      protected "$fp" "$cwd" || exit 0
+    fi
   else
     WHAT="a Read whose path this fallback cannot parse"
   fi
