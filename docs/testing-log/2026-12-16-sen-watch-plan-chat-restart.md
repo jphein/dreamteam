@@ -15,7 +15,7 @@ minutes. Sen 2026-12-16 04:18 ordered the lane's own friction rows, oldest first
 - **No line lost in the gap:** plan-chat keeps its cursor in `watch.json`, and the next start replays from it (plan-chat's own
   `watch()`, read 2026-12-16).
 
-**The suite (new; 19 checks at round 1, 28 now)** cuts `lineout`, the `pc_*` helpers, `plan_chat_loop` and `pc_stop` out of the script and runs them
+**The suite (new; 19 checks at round 1, 29 now)** cuts `lineout`, the `pc_*` helpers, `plan_chat_loop` and `pc_stop` out of the script and runs them
 unmodified. A stub plan-chat stands in (`PLAN_CHAT`; every start counted, its pid written), with a stand-in parent (`PC_PARENT`, a
 sleep).
 - **Takeover:** two lock-held exits, then the third start hears JP. His line arrives, the lock-held line once, "watch ended" once, no
@@ -49,7 +49,7 @@ sleep).
 | P12 | the timings are not checked |
 | P13 | the exit status is not the child's |
 
-All 20 mutants (P1 to P20) are applied and red at the round-4 head; the counts are in the PR.
+Mutants P1 to P21 (P19 retired at round 5) are applied and red at the round-5 head; the counts are in the PR.
 
 **Review round 2 (HOLD), fixed in the third commit.**
 - **Inherited writer:** a descendant that inherited the output pipe could hang the drain and outlive the watch. Each run (plan-chat, the
@@ -105,6 +105,19 @@ Mutants added:
 
 One new check, 28 in all: a HUP to the loop ends its run and the loop. Mutant P20 (HUP not trapped) is red.
 
+**Review round 5 (HOLD), fixed in the round-5 commit.**
+- **A probe killed by a group-wide signal:** a HUP or TERM to the watch's whole process group can kill the loop's own `ps` probe,
+  which then reads as "the run is gone". In the review's case, plan-chat had exited and left a descendant (output sent elsewhere)
+  keeping its group alive. The loop let go of the run without stopping it, and the descendant lived on.
+- **The fix:** a stopping loop now always stops its run before it lets go of it, and the stop always ends with KILL to the group.
+
+One new check, 29 in all: a `ps` shim on the loop's PATH marks each probe and pauses 3 s. The HUP goes to the loop's group during
+that pause, and the surviving descendant must be stopped and the loop must end.
+
+Mutants:
+- P21 (no stop after the supervision loop) is red. Applied to this commit's code, it reproduces the reported bug.
+- P19 (the stop waiting on the group only) is retired: the KILL that ends every stop is unconditional now, and P10 pins it.
+
 **A test-harness trap, found here:** a TERM sent to a `sleep &` right after the fork can be lost (the first draft's last case then
 waited 120 s in `wait`). The stand-in parents are ended with SIGKILL and reaped, and the "parent gone" case uses a parent that has
 already exited.
@@ -114,3 +127,6 @@ already exited.
 - **The re-arm habit:** the lead stopping the old Monitor before arming the new one is a practice, with no mechanism here.
 - **The live watch:** the suite runs the functions, not a live sen-watch under a Monitor, and the replay-from-cursor contract is read
   from plan-chat's source, not tested here.
+- **Timing under load:** check 5 expects a quick exit to read "after 0s" or "after 1s". One run on serialhub at 08:37 on 2026-12-16
+  (15-min load 7.3, right after the full mutant run) read "after 2s" and failed; two reruns at 08:40 were 29/29. That check is older
+  than round 5 and has no margin for a loaded host.

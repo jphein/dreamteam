@@ -56,5 +56,6 @@ mutant "P15 a zombie parent counts as alive" '  [ -n "${pc_term:-}" ] || ! pc_al
 mutant "P16 the stop reaches the run's pid, not its group" '  local g="-$cpid" i' '  local g="$cpid" i'
 mutant "P17 the run is supervised by its group only (none before setsid)" '    while pc_run_alive "$cpid"; do' '    while pc_group_alive "$cpid"; do'
 mutant "P18 the watch-ended line is not bounded" "        | timeout -k 1 5 bash -c 'lineout \"\$0\"' '[plan-chat] '" "        | lineout '[plan-chat] '"
-mutant "P19 the stop waits on the group only (no KILL before setsid)" '  for i in 1 2 3 4 5 6 7 8 9 10; do pc_run_alive "$cpid" || return 0; sleep 0.5; done' '  for i in 1 2 3 4 5 6 7 8 9 10; do pc_group_alive "$cpid" || return 0; sleep 0.5; done'
+# P19 (the stop waiting on the group only) retired at r5: the stop now always ends with KILL, which P10 pins.
+mutant "P21 a stopping loop lets go of a run a killed probe called gone" '    pc_done && pc_stop   # r5' '    :   # r5'
 [ "$bad" -eq 0 ] && echo "ALL MUTANTS RED" || { echo "SOME MUTANTS NOT RED"; exit 1; }

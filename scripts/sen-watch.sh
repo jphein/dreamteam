@@ -58,7 +58,8 @@ HB_PID=$!
 # pipe open goes with it (one that makes its own session leaves the group: out of scope). A TERM or a HUP to the loop
 # (r4: a HUP to the watch's group reaches the loop, never the run in its own session) only sets a flag, so it can never
 # land between starting a run and recording it, and never ends the loop with its run left behind; the loop acts on it
-# within a second. The
+# within a second. A group-wide signal can also kill the loop's own `ps` probe, which then reads as "the run is gone"
+# (r5): so a stopping loop always stops its run before it lets go of it, and the stop always ends with KILL. The
 # backoff looks at the watch and the flag every second. A run is alive while its pid OR its group is (r3: before setsid
 # has run there is no group yet, and the loop must not fall into a blocking wait then); the loop's wait only reaps a run
 # that has ended or been stopped. The "watch ended" line is bounded (5 s, then KILL): a full output pipe nobody reads
@@ -101,6 +102,7 @@ plan_chat_loop() {
       if pc_done; then pc_stop; break; fi
       sleep 1
     done
+    pc_done && pc_stop   # r5: a probe cut short by a signal to the watch's group reads as "gone"; a stopping loop stops its run anyway
     wait "$cpid" 2>/dev/null; rc=$?; cpid=""   # the run has ended (or been stopped): this only reaps it
     pc_done && break
     dur=$(( $(date +%s) - t0 ))
@@ -116,12 +118,12 @@ plan_chat_loop() {
   done
   [ -z "$pc_term" ] || exit 143
 }
-pc_stop() {       # end the running group: TERM, then KILL after 5 s
+pc_stop() {       # end the running group: TERM, then KILL (after 5 s, or at once when it reads as gone)
   [ -n "${cpid:-}" ] || return 0
   local g="-$cpid" i
   kill -TERM -- "$g" 2>/dev/null; kill -TERM "$cpid" 2>/dev/null
-  for i in 1 2 3 4 5 6 7 8 9 10; do pc_run_alive "$cpid" || return 0; sleep 0.5; done
-  kill -KILL -- "$g" 2>/dev/null; kill -KILL "$cpid" 2>/dev/null
+  for i in 1 2 3 4 5 6 7 8 9 10; do pc_run_alive "$cpid" || break; sleep 0.5; done
+  kill -KILL -- "$g" 2>/dev/null; kill -KILL "$cpid" 2>/dev/null   # always (r5): a probe a signal cut short proves nothing
 }
 ( plan_chat_loop ) &
 ( agent-mail watch sen | lineout '[agent-mail] ' ) &

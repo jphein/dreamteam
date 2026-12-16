@@ -98,6 +98,26 @@ kill -HUP "$LOOP"; loop_ended_within 8; ended=$?; sleep 0.5
 [ "$ended" -eq 0 ] && ! alive "$child" && pass "a HUP to the loop ends its run and the loop" || fail "after a HUP: loop ended=$((1 - ended)), run alive=$(alive "$child" && echo yes || echo no) (pid $child)"
 endparent
 
+# 2c. A HUP to the loop's whole GROUP while a probe runs (xreview r5 on #473): the run's leader has exited and only a
+#     descendant (output sent elsewhere) keeps its group alive. A `ps` shim on the loop's PATH marks each probe and
+#     pauses 3 s; the HUP lands during that pause, kills the probe, and the probe reads as "the run is gone". The loop
+#     must still stop the run (the descendant dies) and end.
+mkdir -p "$TMP/pbin"
+printf '#!/usr/bin/env bash\n: > "%s/inprobe"\nsleep 3\nexec %s "$@"\n' "$TMP" "$(command -v ps)" > "$TMP/pbin/ps"; chmod +x "$TMP/pbin/ps"
+stub "sleep 300 >/dev/null 2>&1 </dev/null & echo \$! > \"$TMP/heir2\"; echo '[#6c] JP: grouphup'; exit 0"
+parent
+setsid env PATH="$TMP/pbin:$PATH" PC_PARENT="$PARENT" PLAN_CHAT="$TMP/pc" PLAN_CHAT_BACKOFF_MIN=1 \
+  bash -c "$(declare -f $FUNCS); plan_chat_loop" > "$TMP/out" 2>&1 &
+LOOP=$!; PIDS+=("$LOOP")
+await 15 'JP: grouphup'; heir=$(cat "$TMP/heir2" 2>/dev/null); PIDS+=("${heir:-0}")
+rm -f "$TMP/inprobe"; for i in $(seq 1 100); do [ -e "$TMP/inprobe" ] && break; sleep 0.1; done
+[ -e "$TMP/inprobe" ] && kill -HUP -- "-$LOOP" 2>/dev/null
+loop_ended_within 30; ended=$?
+[ -e "$TMP/inprobe" ] && [ "$ended" -eq 0 ] && [ -n "$heir" ] && ! alive "$heir" \
+  && pass "a HUP to the loop's group during a probe: the surviving descendant is stopped and the loop ends" \
+  || fail "group HUP during a probe: loop ended=$((1 - ended)), descendant ${heir:-none} alive=$(alive "${heir:-0}" && echo yes || echo no)"
+endparent
+
 # 3b. A descendant that inherited the output pipe (the run's own child ends at once) goes with the run's group when the
 #     parent is gone: nothing hangs on the drain and nothing outlives the watch.
 stub "sleep 300 & echo \$! > \"$TMP/heir\"; echo '[#8] JP: inherit'; exit 0"
