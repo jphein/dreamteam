@@ -83,5 +83,14 @@ printf 'scripts/vault-x.sh\n' > "$t/files"; printf -- '- Example:\n\n    ```\n  
 printf 'src/app.py\n' > "$t/files"; : > "$t/comments"; run
 grep -q 'compare/main...abc1234def5678' "$t/calls" && ok "the file list is read by the head SHA (compare), not the PR's current head" || bad "compare-by-sha"
 
+# friction row 68c073a: a gate that says NO CHECKS (exit 4, a repo without CI) must tell the caller the way through
+printf '#!/bin/sh\nexit 4\n' > "$t/gate4"; chmod +x "$t/gate4"
+printf 'src/app.py\n' > "$t/files"; : > "$t/comments"
+DREAMTEAM_PR_GATE="$t/gate4" run
+[ "$rc" = 1 ] && ! merged && grep -q -- "--gated-sha $HEAD" <<<"$out" && ok "NO CHECKS refusal names --gated-sha and the head" || bad "gated-sha hint [$rc $out]"
+printf '#!/bin/sh\nexit 1\n' > "$t/gate1"; chmod +x "$t/gate1"
+DREAMTEAM_PR_GATE="$t/gate1" run
+[ "$rc" = 1 ] && ! grep -q -- "--gated-sha" <<<"$out" && ok "a red gate (exit 1) gets no gated-sha hint" || bad "red gate hint [$rc $out]"
+
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
