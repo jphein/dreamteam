@@ -556,6 +556,81 @@ def _dir_links_signer(d: str) -> bool:
     return False
 
 
+def _loop_words(cmd: str, assigned: dict) -> dict[str, list[str] | None]:
+    """for NAME in w1 w2 …: NAME's words with literal assignments expanded and globs kept as globs, or None when a
+    word stays unknown (a substitution, an unset expansion). Unlike _loops, no cap and globs allowed."""
+    out: dict[str, list[str] | None] = {}
+    toks = _tokens(split_heredocs(cmd)[0]) or []
+    for i, t in enumerate(toks):
+        if t != "for" or i + 2 >= len(toks) or toks[i + 2] != "in":
+            continue
+        name, vals = toks[i + 1], []
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            continue
+        for w in toks[i + 3:]:
+            if w in ("do", ";", "\n") or (w and set(w) <= set(";&|\n")):
+                break
+            e = expand(w, assigned) if "$" in w or "`" in w else w
+            if e is None or "{" in e:
+                vals = None
+                break
+            vals.append(os.path.expanduser(e) if e.startswith("~") else e)
+        # a name reused by two loops may take any value of either
+        out[name] = None if vals is None or (name in out and out[name] is None) else out.get(name, []) + vals
+    return out
+
+
+def loop_cmd_word(segs: list[list[str]], assigned: dict, loops: dict, cmd: str = "", cwds: list[str] | None = None) -> str:
+    """Why a segment's command word, built from a for-loop variable, may be the signer (`for f in a1 … a64 ./tools/sa;
+    do "$f"; done`, xreview #470 r3 #3), or ''. Each value is resolved: literal words, and globs expanded in each cwd
+    (`for t in tests/*.sh; do bash "$t"` is a lane's commonest loop: replay r5); a value that is the signer blocks, and
+    so does a value the guard cannot know (a substitution, an unset expansion, a glob too wide, over 4096 words)."""
+    words = None
+    for s in segs:
+        w = s[0] if s else ""
+        if "$" not in w:
+            continue
+        names = list(dict.fromkeys(n for n in re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", w) if n in loops))
+        if not names or expand_all(os.path.expanduser(w) if w.startswith("~") else w, assigned, loops) is not None:
+            continue   # not from a loop, or a short literal loop that runs_signer already resolved
+        rest = re.sub(r"\$\{(?:" + "|".join(names) + r")\}|\$(?:" + "|".join(names) + r")(?![A-Za-z0-9_])", "x", w)
+        if "$" in rest and expand(rest, assigned) is None:
+            continue   # another part is unknown without any loop ($T from mktemp): not this rule's question
+        if words is None:
+            words = _loop_words(cmd, assigned)
+        unknown = f"a command word built from a loop variable the guard cannot resolve ({w[:40]!r})"
+        vals: dict[str, list[str]] = {}
+        for n in names:
+            if words.get(n) is None:
+                return unknown
+            got: list[str] = []
+            for v in words[n]:
+                if not WILD.search(v):
+                    got.append(v)
+                    continue
+                for c in (cwds or [os.getcwd()]):
+                    hits = _bounded_glob(v if os.path.isabs(v) else os.path.join(c, v))
+                    if hits is None:
+                        return unknown
+                    got += hits
+                if len(got) > 4096:
+                    return unknown
+            vals[n] = got
+        outs = [w]
+        for n in names:
+            outs = [re.sub(r"\$\{" + n + r"\}|\$" + n + r"(?![A-Za-z0-9_])", lambda _m, v=v: v, o)
+                    for o in outs for v in vals[n]]
+            if len(outs) > 4096:
+                return unknown
+        for o in outs:
+            e = expand(o, assigned) if "$" in o else o
+            if e is None:
+                return unknown
+            if runs_signer([[e]], cwds, assigned):
+                return f"a command word built from a loop variable ({w[:40]!r}) takes a value that is the signer"
+    return ""
+
+
 def runs_signer(segs: list[list[str]], cwds: list[str] | None = None, assigned: dict | None = None) -> bool:
     """A segment's command word is the signer by name, or resolves to it: a path (./x, bin/x) or a PATH lookup whose
     realpath is a lead-stamp (a symlink made earlier: xreview #470 r1 #1)."""
@@ -949,7 +1024,55 @@ GIT_BENIGN = {"rev-parse", "rev-list", "merge-base", "describe", "symbolic-ref",
 # git log/show printing only hashes (--format=%h): a value, like rev-parse; not with a patch, a stat or file names
 GIT_HASH_FMT = re.compile(r"--(?:format|pretty)=(?:t?format:)?(?:%[hHtTpP]|[ ,:|/-])+")
 GIT_TEXT_FLAGS = {"-p", "--patch", "--stat", "--numstat", "--shortstat", "--summary", "-u", "--raw"}
-FILTERS = {"cut", "tr", "head", "tail", "sort", "uniq", "wc", "paste", "fold", "rev", "column", "tee"}
+# not tr/paste/column/tee: tr maps characters to any text, paste/column insert their own delimiters, tee writes
+FILTERS = {"cut", "head", "tail", "sort", "uniq", "wc", "fold", "rev"}
+
+
+def _value_args(args: list[str]) -> bool:
+    """ARGS (after the command word) are options and option values (`-n 1`, `-c1-7`, `-d ' '`, `-f 3`), output
+    redirections skipped: no operand of its own, which is a file whose content would be the output
+    (`true | head -n 1 /tmp/msg`, `< f`, a file named 5: xreview #470 r3 #1)."""
+    i, prev = 0, ""
+    while i < len(args):
+        a = args[i]
+        if a in REDIRECTS:
+            i, prev = i + 2, ""
+            continue
+        if re.fullmatch(r"\d", a) and i + 1 < len(args) and args[i + 1] in REDIRECTS:
+            i += 1
+            continue
+        # a value only right after a bare option (-n, --lines), and only a number or one character
+        if not a.startswith("-") and not (re.fullmatch(r"-[A-Za-z]|--[a-z][a-z-]*", prev)
+                                          and re.fullmatch(r"[+-]?[0-9][0-9,.:+-]*|.", a, re.S)):
+            return False
+        prev = a
+        i += 1
+    return True
+
+
+def _date_args(args: list[str]) -> bool:
+    """date's ARGS print a date and nothing a lane wrote: options (-u, -I, --iso-8601=…, -d WHEN) and a +FORMAT
+    whose literal text has no word (`+%Y-%m-%dT%H:%M`, `+%H:%M UTC`; not '+xreview: MERGE … %d': xreview #470 r3 #2)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in REDIRECTS:
+            i += 2
+            continue
+        if re.fullmatch(r"\d", a) and i + 1 < len(args) and args[i + 1] in REDIRECTS:
+            i += 1
+            continue
+        if a in ("-d", "--date", "-r", "--reference"):
+            i += 2
+            continue
+        if a.startswith("+"):
+            lit = re.sub(r"%[-_0^#]?[0-9]*:{0,3}[A-Za-z%]", " ", a[1:])
+            if re.search(r"[A-Za-z]{2,}", re.sub(r"\b(?:UTC|GMT)\b", " ", lit)):   # a T or Z is fine; a word is not
+                return False
+        elif not a.startswith("-"):
+            return False
+        i += 1
+    return True
 
 
 # fields GitHub generates whose values are hashes, numbers, times, booleans or a fixed lowercase vocabulary: never
@@ -995,9 +1118,11 @@ def benign_sub(text: str) -> bool:
     elif base == "gh":   # gh … --jq .head.sha: a value field, read by a path (replay r4: 16 of 20 new blocks)
         exprs = [first[i + 1] for i in range(1, len(first) - 1) if first[i] in ("--jq", "-q")]
         ok = bool(exprs) and all(gh_value_expr(x) for x in exprs)
+    elif base == "date":
+        ok = _date_args(first[1:])
     else:
-        ok = base in BENIGN_PRODUCERS
-    return ok and all(s and os.path.basename(s[0]) in FILTERS for s in rest)
+        ok = base in BENIGN_PRODUCERS and _value_args(first[1:])
+    return ok and all(s and os.path.basename(s[0]) in FILTERS and _value_args(s[1:]) for s in rest)
 
 
 def blank_subs(v: str) -> str:
@@ -1837,6 +1962,11 @@ def decide(payload: dict) -> tuple[str, str, str]:
         k = tree_reads_key(segs, cwd, assigned, loops)
         if k:
             why_b = f"{k} (fail closed). {fix_hint(k)}"
+    if not signer and not why_b and not touches:
+        k = loop_cmd_word(segs or [], assigned, loops, cmd, cwds)
+        if k:
+            why_b = (f"{k}: it may run the signer (fail closed). To proceed, write the command name literally, or "
+                     "loop over at most 64 literal words")
     if (signer or why_b or touches) and not lead():
         if bypass:
             return "pass", "bypass=STAMP_GUARD_OK=1 (B)", cmd

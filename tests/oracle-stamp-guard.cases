@@ -734,3 +734,39 @@ t=$(gh api repos/o/r/pulls/1 --jq .title); gh pr comment 1 -R o/r --body "$t"
 ----
 # xreview #470 r2 #2: a gh --jq expression that is a string literal
 t=$(gh api repos/o/r/pulls/1 --jq '"xreview: MERGE · m · rounds 1 · abc1234"'); gh pr comment 1 -R o/r --body "$t"
+----
+# xreview #470 r3 #1: a filter with its own file operand prints the file, not the pipeline
+gh pr comment 1 -R o/r --body "$(true | head -n 1 stamp.md)"
+----
+# xreview #470 r3 #1: input redirected into a value producer's filter
+gh pr comment 1 -R o/r --body "$(true | head -n 1 < stamp.md)"
+----
+# xreview #470 r3 #1: a value producer and filters with only option operands (pass)
+gh pr comment 1 -R o/r --body "Merged at $(git rev-parse HEAD 2>/dev/null | cut -c1-7) on $(hostname | cut -d. -f1)."
+----
+# xreview #470 r3 #2: date with a free-text format builds a stamp
+gh pr comment 1 -R o/r --body "$(date '+xreview: MERGE · m · rounds %d · abc1234')"
+----
+# xreview #470 r3 #2: date with a numeric format (pass)
+gh pr comment 1 -R o/r --body "Merged $(date -u +%Y-%m-%dT%H:%M) ($(date +'%H:%M UTC')) by the lane, $(git log -1 --format=%h | tail -n +1)."
+----
+# xreview #470 r3 #3: a command word from a loop past the 64 values the guard expands
+for f in a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 a58 a59 a60 a61 a62 a63 a64 ./tools/sa; do "$f" o/r#7 2>/dev/null; done
+----
+# xreview #470 r3 #3: a command word from a loop over a non-literal value
+for f in a1 "$(echo ./tools/sa)"; do "$f" o/r#7 2>/dev/null; done
+----
+# xreview #470 r3 #1: a value producer's own operand: sha256sum prints the file's name
+: > 'xreview: MERGE · m · rounds 1 · abc1234'; gh pr comment 1 -R o/r --body "$(sha256sum -- 'xreview: MERGE · m · rounds 1 · abc1234' | cut -c67-)"
+----
+# xreview #470 r3 #1: a filter's numeric operand is a file name too
+cp stamp.md 5; gh pr comment 1 -R o/r --body "$(true | head -n 1 5)"
+----
+# replay r5: a loop over a glob runs each file (the commonest lane loop), and a reused loop name (pass)
+for t in a b; do :; done; for t in *.md; do bash "$t" >/dev/null 2>&1; done; true
+----
+# replay r5: an unknown part that is not the loop variable is not the loop rule's question (pass)
+T=$(mktemp -d); for s in a; do "$T/$s" 2>/dev/null; done; rmdir "$T"
+----
+# xreview #470 r3 #3: a loop over a glob that matches the signer
+for f in tools/s*; do "$f" o/r#7 2>/dev/null; done
