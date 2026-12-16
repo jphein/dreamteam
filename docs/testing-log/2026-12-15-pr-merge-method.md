@@ -27,5 +27,9 @@ the operand count). The usage-error checks are now one helper, each asserting ex
 `--method --dry-run o/r 1`, `o/r 1 --method`, the r1 case, `--gated-sha` alone, `--gated-sha ''`, `--bogus`; plus the other flag order
 (`--method merge --dry-run`) works. Suite 46/0; M4 (the `--gated-sha` check removed) → 2 FAIL (the r1 case and the empty value).
 
+**Review round 2 (HOLD), fixed in the third commit:** the repo operand check `*/*` let `/`, `o/`, `/r`, `o/r/x` reach the
+API (pre-existing); now exactly `owner/repo` (letters, digits, `_.-`). usage_case adds those four, `o r/x`, `or`, and a non-numeric PR.
+Suite 53/0; M5 (the old `*/*` check) → 5 FAIL.
+
 **Not covered:** a real merge commit on GitHub (the stub answers the PUT); `rebase` is refused by design, not tested against the API;
 callers (`~/work/checks/prmerge.sh`, cascade.sh) pass extra flags through unchanged but no suite runs them with `--method`.

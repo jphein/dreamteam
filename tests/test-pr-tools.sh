@@ -255,6 +255,8 @@ usage_case "--gated-sha followed by a flag (r1 case)"  --method merge --gated-sh
 usage_case "--gated-sha with no value"                 --gated-sha
 usage_case "--gated-sha empty"                         --gated-sha '' o/r 1
 usage_case "an unknown option"                         --bogus o/r 1
+for badrepo in / o/ /r o/r/x 'o r/x' or; do usage_case "repo operand '$badrepo' (r2)" "$badrepo" 1; done
+usage_case "a PR number that is not a number"          o/r 1a
 : > "$TMP/calls.log"
 run "$MERGE" --method merge --dry-run o/r 1
 if [ "$RC" -eq 0 ] && ! grep -q '^PUT' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'DRY RUN: would merge (merge commit) o/r#1'; then

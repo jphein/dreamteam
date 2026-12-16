@@ -59,7 +59,8 @@ done
 [ $# -eq 2 ] || usage
 repo="$1"; pr="$2"
 LABEL=squash; [ "$METHOD" = merge ] && LABEL="merge commit"
-case "$repo" in */*) ;; *) usage ;; esac
+# exactly owner/repo, both parts non-empty (xreview #471 r2: `/`, `o/`, `/r`, `o/r/x` reached the API)
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage
 case "$pr" in ''|*[!0-9]*) usage ;; esac
 
 meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha] | @tsv' 2>/dev/null) \
