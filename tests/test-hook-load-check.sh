@@ -144,6 +144,38 @@ run2; has "a real reload event written with spaces after the colons: counted" "$
 sleep 2.1; touch "$H2"; chmod 000 "$MT"
 run2; has "an unreadable transcript: stale, said" "$OUT" ", transcript unreadable)"
 chmod 600 "$MT"
+# xreview #475 r2: the LAST reload event in transcript order decides, never the greatest stamp; an untrusted last
+# stamp is said, and an earlier good reload is not used in its place.
+sleep 2.1; touch "$H2"; MC=$(stat -c %Z "$H2")
+rl() { jq -nc --arg ts "$2" '{type:"system", subtype:"local_command", content:"<local-command-stdout>Reloaded: 1 hooks", timestamp:$ts}' >> "$1"; }
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
+rl "$MT" "$(iso $((MC + 1)))"; rl "$MT" "$(iso $((MC - 10)))"
+run2; has "two reloads, the later in the file stamped before the change: stale (the last event decides)" "$OUT" "1 of 1 live sessions loaded before"
+rl "$MT" "$(iso $((MC + 1)))"; rl "$MT" "$(iso $(( $(date +%s) + 3600 )))"
+run2; has "a good reload followed by a future-stamped one: stale, said" "$OUT" ", last reload stamp unreadable or in the future)"
+rl "$MT" "$(iso $((MC + 1)))"; rl "$MT" "not-a-time"
+run2; has "a good reload followed by an unreadable stamp: stale, said" "$OUT" ", last reload stamp unreadable or in the future)"
+rl "$MT" "$(iso $((MC + 1)))"
+run2; has "control: the last reload good and after the change: ok" "$OUT" "CHECK hook-load ok · 1 live sessions"
+# ENOENT from /proc is "gone" only when signal 0 agrees (hidepid hides live processes): a /proc that holds only stat
+mkdir -p "$T/proc"; cp /proc/stat "$T/proc/stat"
+run2 DREAMTEAM_HOOK_LOAD_PROC="$T/proc"; has "a live pid hidden from /proc: unknown, named, never ok" "$OUT" "alive but hidden from /proc"
+for f in "$S2"/*.json; do HP=$(jq -r .pid "$f"); done; kill -KILL "$HP"; wait "$HP" 2>/dev/null
+run2 DREAMTEAM_HOOK_LOAD_PROC="$T/proc"; has "control: a dead pid absent from /proc is gone: ok, 0" "$OUT" "CHECK hook-load ok · 0 live sessions"
+# a short read (the file shrank between its size and its read) is said: the reader's function, with fstat made to lie
+cat > "$T/shortread.py" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import hook_load
+real = os.fstat
+class Big:
+    def __init__(self, st): self.st_size = st.st_size + 100
+hook_load.os.fstat = lambda fd: Big(real(fd))
+import time
+print(hook_load.last_reload(sys.argv[2], 1048576, time.time())[1])
+PY
+python3 -I "$T/shortread.py" "$HERE/scripts/lib" "$MT" > "$T/sr.out" 2>&1
+chk "a short read is said, never read as whole" "$(cat "$T/sr.out")" "transcript read short"
 # the reader failing is a fail line, never ok: a copy of the scripts whose reader crashes, then one that prints garbage
 mkdir -p "$T/root/scripts/lib"; cp "$HERE/scripts/hook-load-check.sh" "$T/root/scripts/"; cp "$HERE/scripts/lib/check-line.sh" "$T/root/scripts/lib/"
 echo 'raise SystemExit(3)' > "$T/root/scripts/lib/hook_load.py"

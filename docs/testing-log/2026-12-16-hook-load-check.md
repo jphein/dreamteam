@@ -83,3 +83,27 @@ publishes; any failure of the reader is a fail line.
 55 checks. Mutants H1-H24 (H13-H24 new: unknowns skipped, a missing procStart or kind passing, unknowns not stopping
 ok, no margin, future reloads, any local_command text, an unreadable transcript passing, the reader's failure and line
 shape accepted, the margin setting unchecked).
+
+## Review round 2 (xreview HOLD, 3 findings; all taken)
+
+1. **The last reload EVENT in transcript order decides, never the greatest stamp.** If that last event's stamp is unreadable
+   or more than 60 s in the future, the session is stale and the line says "last reload stamp unreadable or in the
+   future". An earlier good reload is never used in its place.
+2. **ENOENT from `/proc/<pid>` means gone only when signal 0 says no such process** (`hidepid` hides live processes of other
+   users). EPERM, or any sign that the process exists, makes the record unknown: "alive but hidden from /proc". New seam
+   `DREAMTEAM_HOOK_LOAD_PROC` (default `/proc`).
+3. **New checks:**
+   - two reloads where the later one in the file is stamped before the change;
+   - a good reload followed by a future stamp, and by an unreadable stamp;
+   - the control;
+   - a live pid hidden from a /proc that holds only `stat`, plus the dead-pid control;
+   - a short read: `last_reload` called with `os.fstat` made to report 100 bytes more, which must say "transcript read short".
+     H20 had pinned only the OSError branch.
+
+62 checks. Mutants H25-H28 are new: a short read read as whole; the greatest stamp deciding; ENOENT trusted as gone; an
+untrusted last stamp passed over.
+
+How the round-2 count was taken: the full run gave 27 of 28 red, with H18 NOT APPLIED (its line had moved into
+`last_reload` with new indentation). H18 was re-pointed, and the short-read helper was given the real clock (with
+`now=0` H25 went red on the stamp, not on the read). Then `ONLY='^H(18|25) '` gave both red for the right reason. The
+runner takes `ONLY=<regex>`.

@@ -8,12 +8,13 @@ judgement needs, a process that cannot be inspected, or a transcript that cannot
 Only CONFIRMED facts drop a record: the pid is gone, its comm is not Claude's, its start differs from the record's
 (a reused pid), or the record says it is not interactive.
 """
-import json, os, re, stat, sys, time
+import errno, json, os, re, stat, sys, time
 from datetime import datetime
 
 # MARGIN (argv 5, default 1 s): a process start is btime + ticks, about +-1 s; a start within it of the change is stale
 SKEW = 60.0       # a reload stamped later than now + SKEW is not evidence (a clock that runs ahead proves nothing)
 RELOAD = "<local-command-stdout>Reloaded: "
+PROC = os.environ.get("DREAMTEAM_HOOK_LOAD_PROC", "/proc")   # a seam for tests
 
 
 def when(t):
@@ -28,7 +29,8 @@ def ts_epoch(s):
 
 
 def last_reload(path, scan_bytes, now):
-    """(epoch or None, None) on a complete read; (None, why) when the transcript could not be read whole."""
+    """(epoch or None, None) on a complete read; (None, why) when the transcript could not be read whole or its last
+    reload's stamp cannot be trusted."""
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -50,7 +52,7 @@ def last_reload(path, scan_bytes, now):
     lines = data.split(b"\n")
     if start > 0:
         lines = lines[1:]          # the first line was cut by the window
-    best = None
+    last = None                    # the LAST reload event in transcript order (xreview #475 r2), never the greatest stamp
     for raw in lines:
         if b"Reloaded: " not in raw:
             continue
@@ -63,11 +65,24 @@ def last_reload(path, scan_bytes, now):
         c = o.get("content")
         if not (isinstance(c, str) and c.startswith(RELOAD)):
             continue
-        t = ts_epoch(o.get("timestamp"))
-        if t is None or t > now + SKEW:
-            continue
-        best = t if best is None or t > best else best
-    return best, None
+        last = o
+    if last is None:
+        return None, None
+    t = ts_epoch(last.get("timestamp"))
+    if t is None or t > now + SKEW:  # an untrusted last stamp is said; an earlier reload is never used in its place
+        return None, "last reload stamp unreadable or in the future"
+    return t, None
+
+
+def pid_gone(pid):
+    """True only when signal 0 says there is no such process. EPERM, or any answer that it exists, is not gone."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def main():
@@ -87,7 +102,7 @@ def main():
     except OSError:
         print("fail\tthe sessions dir is missing or unreadable (%s)" % sessdir); return
     try:
-        with open("/proc/stat") as f:
+        with open(PROC + "/stat") as f:
             btime = int(next(l.split()[1] for l in f if l.startswith("btime ")))
         tck = os.sysconf("SC_CLK_TCK")
     except (OSError, StopIteration, ValueError):
@@ -108,12 +123,14 @@ def main():
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
             unknown.append("record %s has no pid" % name); continue
         try:
-            with open("/proc/%d/comm" % pid) as f:
+            with open("%s/%d/comm" % (PROC, pid)) as f:
                 comm = f.read().strip()
-            with open("/proc/%d/stat" % pid, "rb") as f:
+            with open("%s/%d/stat" % (PROC, pid), "rb") as f:
                 pst = f.read()
         except FileNotFoundError:
-            continue                                    # gone: confirmed not live
+            if pid_gone(pid):
+                continue                                # gone: /proc and signal 0 agree
+            unknown.append("pid %d alive but hidden from /proc" % pid); continue
         except OSError:
             unknown.append("pid %d not readable" % pid); continue
         if not (comm == "claude" or re.fullmatch(r"\d+\.\d+\.\d+", comm)):

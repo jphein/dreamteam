@@ -12,6 +12,7 @@ mkcopy
 if bash "$W/r/tests/test-hook-load-check.sh" >/dev/null 2>&1; then echo "CONTROL GREEN: the unchanged copy passes"
 else echo "CONTROL RED: the unchanged copy fails; no mutant result means anything"; exit 1; fi
 mut() {   # mut <name> <file under scripts/> <old text> <new text>
+  [[ -z "${ONLY:-}" || $1 =~ $ONLY ]] || return 0   # ONLY=<regex>: rerun some mutants by name
   local name="$1" f="$W/r/scripts/$2" out rc; n=$((n+1)); mkcopy
   if ! python3 -I - "$f" "$3" "$4" <<'PY'
 import sys
@@ -46,7 +47,7 @@ mut "H14 a missing procStart passes" $PY '            unknown.append("record %s 
 mut "H15 a missing kind passes" $PY '            unknown.append("record %s has no kind" % name); continue' '            kind = "interactive"'
 mut "H16 unknowns do not stop ok" $PY '    if not stale and not unknown:' '    if not stale:'
 mut "H17 no margin on the start" $PY '        if started > changed + margin:' '        if started > changed:'
-mut "H18 a future reload is evidence" $PY '        if t is None or t > now + SKEW:' '        if t is None:'
+mut "H18 a future reload is evidence" $PY '    if t is None or t > now + SKEW:' '    if t is None:'
 mut "H19 the reload text need not be the stdout report" $PY '        if not (isinstance(c, str) and c.startswith(RELOAD)):' '        if False:'
 mut "H20 an unreadable transcript passes" $PY '    except OSError:
         return None, "transcript unreadable"
@@ -57,5 +58,11 @@ mut "H21 the reader's failure is published as its line" $SH 'if [ "$rc" -ne 0 ] 
 mut "H22 two reader lines are accepted" $SH ' || [[ "$out" == *$'"'"'\n'"'"'* ]]' ''
 mut "H23 a fact-less reader line is accepted" $SH ' || [ -z "$fact" ]; then' '; then'
 mut "H24 the margin setting not checked" $SH 'if ! [[ "$MARGIN" =~ ^(0|[1-9][0-9]{0,4})$ ]]; then' 'if false; then'
+mut "H25 a short read is read as whole" $PY '    if len(data) != size - start:' '    if False:'
+mut "H26 the greatest reload stamp decides, not the last event" $PY '        last = o
+' '        last = o if last is None or (ts_epoch(o.get("timestamp")) or 0) > (ts_epoch(last.get("timestamp")) or 0) else last
+'
+mut "H27 ENOENT from /proc is trusted as gone" $PY '            if pid_gone(pid):' '            if True:'
+mut "H28 an untrusted last stamp is passed over" $PY '        return None, "last reload stamp unreadable or in the future"' '        return None, None'
 echo "----"; echo "mutants: $n, red: $dead, not applied or not built: $bad"
 [ "$dead" -eq "$n" ] && [ "$bad" -eq 0 ]
