@@ -213,8 +213,9 @@ stub "if [ \"\$(wc -l < \"$TMP/n\")\" -le 2 ]; then exit 3; fi; sleep 2; exit 0"
 parent; loop PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=4 PLAN_CHAT_HEALTHY=2
 await 9 'exit 0 after'
 endparent
-grep -qE '^\[plan-chat\] watch ended \(exit 3 after [01]s\); restarting it in 1s' "$TMP/out" && pass "a non-zero exit is reported with its status" || fail "exit 3 not reported: $(show)"
-grep -qE '^\[plan-chat\] watch ended \(exit 0 after [23]s\); restarting it in 1s' "$TMP/out" && pass "a healthy run after a grown delay resets it to the minimum and is said" || fail "no reset after a healthy run: $(show)"
+# the duration is not what this pins (a loaded host read "after 2s" twice on 2026-12-16): any whole number of seconds
+grep -qE '^\[plan-chat\] watch ended \(exit 3 after [0-9]+s\); restarting it in 1s' "$TMP/out" && pass "a non-zero exit is reported with its status" || fail "exit 3 not reported: $(show)"
+grep -qE '^\[plan-chat\] watch ended \(exit 0 after ([2-9]|[1-9][0-9]+)s\); restarting it in 1s' "$TMP/out" && pass "a healthy run after a grown delay resets it to the minimum and is said" || fail "no reset after a healthy run: $(show)"
 loop_ended_within 3 || fail "the loop outlived its parent (reset case)"
 
 # 6. Timings out of range or not numbers take their defaults: MIN 0 (would spin) and MAX abc give 5 s and 300 s.

@@ -153,8 +153,14 @@ P8 and P10 were re-pointed to the new lines, and both are red.
 supervised by its group only) survived once. It was red alone, and red three times out of three with a parallel suite running.
 The cause was not found; the gate run is the full suite alone.
 
-**The suite at the round-6 head (serialhub, 10:12-10:27 on 2026-12-16, load 1.1-2.1):** 8 runs. The first run failed one check
-(32/33), and its output was not kept, so which check failed is not known. The next 7 runs, each with its output kept, were 33/33.
+**The suite at the round-6 head (serialhub, 2026-12-16 10:12-10:44):**
+- 15 runs; 3 failed one check each.
+- The first two failures' output was not kept.
+- The third, kept (10:42, load 8.7), was check 5 again: "exit 3 after 2s" where the pattern allowed 0 or 1 s.
+- **Fixed in this commit:**
+  - the exit-status check accepts any whole number of seconds (the duration is not what it pins);
+  - the healthy-run check accepts 2 s or more (HEALTHY is 2, so its lower bound still matters).
+- P7 and P13 are still red against the widened checks.
 
 **Not covered:**
 - **The plan half of the row:** plan-chat itself retrying its lock for 30 s lives in plan.realm.watch, not here.
@@ -163,4 +169,5 @@ The cause was not found; the gate run is the full suite alone.
   from plan-chat's source, not tested here.
 - **Timing under load:** check 5 expects a quick exit to read "after 0s" or "after 1s". One run on serialhub at 08:37 on 2026-12-16
   (15-min load 7.3, right after the full mutant run) read "after 2s" and failed; two reruns at 08:40 were 29/29. That check is older
-  than round 5 and has no margin for a loaded host.
+  than round 5 and had no margin for a loaded host. Its duration bound was dropped at round 6 (see above). The other timed checks
+  (backoff counts, "within 2 s") still have fixed margins.
