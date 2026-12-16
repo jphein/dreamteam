@@ -15,7 +15,7 @@ minutes. Sen 2026-12-16 04:18 ordered the lane's own friction rows, oldest first
 - **No line lost in the gap:** plan-chat keeps its cursor in `watch.json`, and the next start replays from it (plan-chat's own
   `watch()`, read 2026-12-16).
 
-**The suite (new; 19 checks at round 1, 27 now)** cuts `lineout`, the `pc_*` helpers, `plan_chat_loop` and `pc_stop` out of the script and runs them
+**The suite (new; 19 checks at round 1, 28 now)** cuts `lineout`, the `pc_*` helpers, `plan_chat_loop` and `pc_stop` out of the script and runs them
 unmodified. A stub plan-chat stands in (`PLAN_CHAT`; every start counted, its pid written), with a stand-in parent (`PC_PARENT`, a
 sleep).
 - **Takeover:** two lock-held exits, then the third start hears JP. His line arrives, the lock-held line once, "watch ended" once, no
@@ -49,7 +49,7 @@ sleep).
 | P12 | the timings are not checked |
 | P13 | the exit status is not the child's |
 
-All 19 mutants (P1 to P19) are applied and red at the round-3 head; the counts are in the PR.
+All 20 mutants (P1 to P20) are applied and red at the round-4 head; the counts are in the PR.
 
 **Review round 2 (HOLD), fixed in the third commit.**
 - **Inherited writer:** a descendant that inherited the output pipe could hang the drain and outlive the watch. Each run (plan-chat, the
@@ -96,6 +96,14 @@ Mutants added:
 | P17 | the run supervised by its group only |
 | P18 | the "watch ended" line not bounded |
 | P19 | the stop waiting on the group only |
+
+**Review round 4 (HOLD), fixed in the sixth commit.**
+- **HUP:** a HUP to the watch's process group reached the loop, which trapped only TERM. The loop died and left the run alive in its own
+  session. HUP now sets the same stop flag as TERM.
+- **Out of scope:** INT cannot reach the loop (an asynchronous job of a non-interactive shell ignores it), and a KILL to the loop
+  cannot be handled at all.
+
+One new check, 28 in all: a HUP to the loop ends its run and the loop. Mutant P20 (HUP not trapped) is red.
 
 **A test-harness trap, found here:** a TERM sent to a `sleep &` right after the fork can be lost (the first draft's last case then
 waited 120 s in `wait`). The stand-in parents are ended with SIGKILL and reaped, and the "parent gone" case uses a parent that has

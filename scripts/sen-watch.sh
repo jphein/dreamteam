@@ -55,8 +55,10 @@ HB_PID=$!
 # own session (setsid; as for the CHECK-fail follower below, this subshell is never a group leader, so setsid does not
 # fork and the run's pid is its group). The run is looked at every second; when the watch is gone (gone or a zombie)
 # or the loop has had a TERM, the whole group gets TERM, then KILL after 5 s, so a descendant that kept the output
-# pipe open goes with it (one that makes its own session leaves the group: out of scope). A TERM to the loop only sets
-# a flag, so it can never land between starting a run and recording it; the loop acts on it within a second. The
+# pipe open goes with it (one that makes its own session leaves the group: out of scope). A TERM or a HUP to the loop
+# (r4: a HUP to the watch's group reaches the loop, never the run in its own session) only sets a flag, so it can never
+# land between starting a run and recording it, and never ends the loop with its run left behind; the loop acts on it
+# within a second. The
 # backoff looks at the watch and the flag every second. A run is alive while its pid OR its group is (r3: before setsid
 # has run there is no group yet, and the loop must not fall into a blocking wait then); the loop's wait only reaps a run
 # that has ended or been stopped. The "watch ended" line is bounded (5 s, then KILL): a full output pipe nobody reads
@@ -88,7 +90,7 @@ plan_chat_loop() {
   healthy=$(pc_int "${PLAN_CHAT_HEALTHY:-}" 1 86400 60); [ "$min" -le "$max" ] || max=$min
   delay=$min
   export -f lineout
-  trap 'pc_term=1' TERM
+  trap 'pc_term=1' TERM HUP
   while ! pc_done; do
     skip='^plan-chat watch: listening'
     [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"

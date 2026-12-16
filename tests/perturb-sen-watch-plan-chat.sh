@@ -45,7 +45,8 @@ mutant "P5 the lock-held line repeats within a streak" '    [ "$streak" -eq 0 ] 
 mutant "P6 the loop ignores its parent" '  while ! pc_done; do' '  while true; do'
 mutant "P7 a healthy run does not start a new streak" '    if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi' '    :'
 mutant "P8 a running child is not supervised" '      if pc_done; then pc_stop; break; fi' '      :'
-mutant "P9 a TERM to the loop leaves its child" "  trap 'pc_term=1' TERM" '  :'
+mutant "P9 a TERM to the loop leaves its child" "  trap 'pc_term=1' TERM HUP" '  :'
+mutant "P20 a HUP to the loop leaves its run" "  trap 'pc_term=1' TERM HUP" "  trap 'pc_term=1' TERM"
 mutant "P10 no KILL after TERM" '  kill -KILL -- "$g" 2>/dev/null; kill -KILL "$cpid" 2>/dev/null' '  :'
 mutant "P11 the backoff ignores the parent" '    for ((i = 0; i < delay; i++)); do pc_done && break 2; sleep 1; done' '    sleep "$delay"'
 mutant "P12 the timings are not checked" '  min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)' '  min=${PLAN_CHAT_BACKOFF_MIN:-5}; max=${PLAN_CHAT_BACKOFF_MAX:-300}'

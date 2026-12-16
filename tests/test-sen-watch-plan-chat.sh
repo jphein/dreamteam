@@ -89,6 +89,15 @@ parent; loop PLAN_CHAT_BACKOFF_MIN=1
 await 4 'JP: stubborn'; child=$(lastpid); endparent
 loop_ended_within 9 && ! alive "$child" && pass "a child that ignores TERM is killed and the loop ends" || fail "a TERM-ignoring child survived (pid $child)"
 
+# 2b. A HUP to the loop (the watch's group hung up: the run, in its own session, never sees it) ends the run too, and
+#     the loop (xreview r4 on #473).
+stub "echo '[#6b] JP: hup'; exec sleep 300"
+parent; loop PLAN_CHAT_BACKOFF_MIN=1
+await 4 'JP: hup'; child=$(lastpid)
+kill -HUP "$LOOP"; loop_ended_within 8; ended=$?; sleep 0.5
+[ "$ended" -eq 0 ] && ! alive "$child" && pass "a HUP to the loop ends its run and the loop" || fail "after a HUP: loop ended=$((1 - ended)), run alive=$(alive "$child" && echo yes || echo no) (pid $child)"
+endparent
+
 # 3b. A descendant that inherited the output pipe (the run's own child ends at once) goes with the run's group when the
 #     parent is gone: nothing hangs on the drain and nothing outlives the watch.
 stub "sleep 300 & echo \$! > \"$TMP/heir\"; echo '[#8] JP: inherit'; exit 0"
