@@ -44,20 +44,20 @@ cat > "$TMP/gh" <<'GHEOF'
 #!/usr/bin/env bash
 set -uo pipefail
 FIX="${STUB_FIX:?}"; LOG="${STUB_LOG:?}"
-method="GET"; path=""; jqf="."; seen_api=0
+method="GET"; path=""; jqf="."; seen_api=0; extra=""
 while [ $# -gt 0 ]; do
   case "$1" in
     api)        seen_api=1; shift ;;
     -X)         method="$2"; shift 2 ;;
     --jq)       jqf="$2"; shift 2 ;;
-    -f|-F)      shift 2 ;;
+    -f|-F)      case "${2:-}" in merge_method=*) extra=" $2" ;; esac; shift 2 ;;
     --paginate|--silent) shift ;;
     -*)         shift ;;
     *)          [ -z "$path" ] && path="$1"; shift ;;
   esac
 done
 [ "$seen_api" = "1" ] || { echo "stub: only 'gh api' is supported (got: $path)" >&2; exit 1; }
-echo "$method $path" >> "$LOG"
+echo "$method $path$extra" >> "$LOG"
 key=$(printf '%s' "${path%%\?*}" | tr '/' '_')
 f="$FIX/${method}_${key}.json"
 [ -f "$f" ] || f="$FIX/GET_${key}.json"
@@ -215,6 +215,37 @@ run "$MERGE" --delete-branch o/r 1
 if grep -q 'DELETE repos/o/r/git/refs/heads/feat/x' "$TMP/calls.log"; then
   pass "--delete-branch is honoured when explicitly asked for"
 else fail "--delete-branch did not delete; calls: $(cat "$TMP/calls.log")"; fi
+
+# --method (friction row 2026-12-15 21:56, Sen): squash stays the default; merge keeps a merge commit (teamclaude's
+# upstream-sync history). The stub logs the merge_method field, so these assert what was SENT, not only what was printed.
+: > "$TMP/calls.log"
+run "$MERGE" o/r 1
+if grep -q 'PUT repos/o/r/pulls/1/merge merge_method=squash$' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'MERGED o/r#1 into main by squash'; then
+  pass "--method: no flag sends merge_method=squash and says so"
+else fail "--method default — calls: $(cat "$TMP/calls.log") out: $OUT"; fi
+: > "$TMP/calls.log"
+run "$MERGE" --method merge o/r 1
+if [ "$RC" -eq 0 ] && grep -q 'PUT repos/o/r/pulls/1/merge merge_method=merge$' "$TMP/calls.log" \
+   && printf '%s' "$OUT" | grep -q 'MERGED o/r#1 into main by merge commit' && printf '%s' "$OUT" | grep -q 'new main head: 9999abcd'; then
+  pass "--method merge sends merge_method=merge and the MERGED line names it"
+else fail "--method merge — exit $RC; calls: $(cat "$TMP/calls.log") out: $OUT"; fi
+: > "$TMP/calls.log"
+run "$MERGE" --dry-run --method merge o/r 1
+if [ "$RC" -eq 0 ] && ! grep -q '^PUT' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'DRY RUN: would merge (merge commit) o/r#1'; then
+  pass "--dry-run --method merge names the method and merges nothing"
+else fail "--dry-run --method merge — exit $RC; calls: $(cat "$TMP/calls.log") out: $OUT"; fi
+for bad in rebase SQUASH ''; do
+  : > "$TMP/calls.log"
+  run "$MERGE" --method "$bad" o/r 1
+  if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then
+    pass "--method '$bad' is a usage error before any API call"
+  else fail "--method '$bad' — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+done
+: > "$TMP/calls.log"
+run "$MERGE" o/r 1 --method
+if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then
+  pass "--method with no value (after the operands) is a usage error"
+else fail "--method missing value — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
 
 : > "$TMP/calls.log"
 run "$MERGE" o/r 3       # the red PR

@@ -1,0 +1,24 @@
+# pr-merge.sh --method squash|merge (tests/test-pr-tools.sh)
+
+Order: friction row 2026-12-15 21:56 PST (Sen): pr-merge.sh always squash-merged, and teamclaude keeps merge commits for its
+upstream-sync history, so a lane had to ask before merging teamclaude #188. Lane: nebula-management.
+
+**What changed in the suite.** The `gh` stub in `tests/test-pr-tools.sh` now appends the `merge_method=` field it was sent to the
+call line in `calls.log` (`PUT repos/o/r/pulls/1/merge merge_method=squash`), so a check asserts what was SENT to the merge API,
+not only what the script printed. Earlier greps on `PUT repos/o/r/pulls/1/merge` still match.
+
+**New checks (8):**
+- no flag sends `merge_method=squash` and the MERGED line says `by squash` (red before the change: the line had no method);
+- `--method merge` sends `merge_method=merge`, the MERGED line says `by merge commit`, and `new main head:` is still printed (the
+  cascade reads it) (red before: usage error);
+- `--dry-run --method merge` names the method and issues no PUT (red before: usage error);
+- `--method rebase`, `--method SQUASH` and `--method ''` are usage errors (exit 2) before ANY API call (calls.log empty);
+- `--method` with no value after the operands is a usage error before any call.
+The four usage-error checks passed before the change too (an unknown option was already a usage error): they are the controls.
+
+**Mutants (red, by hand, restored and cmp-checked):** M1 the PUT ignores `$METHOD` (1 FAIL); M2 the method is not validated (3
+FAIL: rebase, SQUASH, '' reach the API); M3 the label is always squash (2 FAIL). Suite 39/0 at the head; `test-pr-merge-stamp.sh`
+all ok (45).
+
+**Not covered:** a real merge commit on GitHub (the stub answers the PUT); `rebase` is refused by design, not tested against the API;
+callers (`~/work/checks/prmerge.sh`, cascade.sh) pass extra flags through unchanged but no suite runs them with `--method`.
