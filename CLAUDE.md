@@ -54,8 +54,10 @@ production script or file is touched). It exits non-zero on any failure; its las
   has passed while the live path was broken (worktree, poke, hook load): run the probe for any change to those paths.
 - **Merge gate:** the full suite ALONE at the PR head (one at a time per host, ~13 min), the PR's own suites, mutants red,
   gitleaks, `scripts/local-gate-status.sh`.
-- **What each suite pins, per PR, is in `docs/TESTING-LOG.md`.** Read the entry for the suite you change. Add your
-  suite's entry there, not here: CHECK `claude-md-size` warns when this file passes 30 KB. Mechanism: `scripts/claude-md-size-check.sh` (CHECK `claude-md-size`) covers size only; nothing checks that the entry is read: none yet (2026-12-10).
+- **What each suite pins, per PR, is in `docs/testing-log/` (one file per PR, from 2026-12-15; the entries up to then are in
+  `docs/TESTING-LOG.md`, frozen).** Read the entry for the suite you change. Add your suite's entry as its own file there
+  (`docs/testing-log/README.md` has the name rule), never in this file and never appended to the old log (two PRs appending to one
+  file conflicted on almost every PR on 2026-12-15): CHECK `claude-md-size` warns when this file passes 30 KB. Mechanism: `scripts/claude-md-size-check.sh` (CHECK `claude-md-size`) covers size only; `tests/test-testing-log.sh` pins the directory, the file-name rule and the freeze notice, but nothing detects an entry appended to the frozen log or checks that an entry is read: none yet (2026-12-15).
 
 Quick static checks:
 
