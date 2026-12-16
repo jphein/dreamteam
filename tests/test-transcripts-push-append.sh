@@ -50,8 +50,8 @@ touch -d '10 minutes ago' "$SRC/projA/s1.jsonl"
 # ---- the control: the default mode writes a NEW copy of a grown file (a new inode under the real name) ----
 rm -f "$TMP/rsync.args"
 out=$(TRANSCRIPTS_QUIET_S=0 run); case "$out" in "CHECK transcripts-push ok · 1 transcripts changed since the cut, all at $DEST (1 copied this pass) · "*) ok "default mode: the first pass copies the transcript" ;; *) bad "default first pass: '$out'" ;; esac
-grep -qx -- "--no-whole-file" "$TMP/rsync.args" && grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--append-verify" "$TMP/rsync.args" \
-  && ok "default mode: rsync runs --partial-dir --no-whole-file, no --append-verify" || bad "default flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
+grep -qx -- "--no-whole-file" "$TMP/rsync.args" && grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--append-verify" "$TMP/rsync.args" && ! grep -qx -- "--append" "$TMP/rsync.args" \
+  && ok "default mode: rsync runs --partial-dir --no-whole-file, no --append or --append-verify" || bad "default flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
 grep -qx -- "--max-size=300M" "$TMP/rsync.args" && ok "default mode: the 300 MB cap reaches rsync" || bad "default cap: $(grep max-size "$TMP/rsync.args")"
 [ -d "$PDIR_ROOT" ] && ok "default mode: the partial directory exists" || bad "default mode made no partial dir"
 ino0=$(stat -c %i "$DEST/projA/s1.jsonl")
@@ -81,8 +81,8 @@ ino3=$(stat -c %i "$DEST/projA/s1.jsonl"); fsz=$(stat -c %s "$SRC/projA/s1.jsonl
 # its processes) wrote far less than s1 holds; a copy of s1 in place would write at least $fsz bytes
 [ "$wapp" -gt 0 ] && [ "$wapp" -lt $(( fsz / 4 )) ] && ok "append mode: only the tail is written ($wapp bytes written for a $fsz-byte file; the default mode wrote $wdef)" \
   || bad "append mode wrote $wapp bytes for a $fsz-byte file (want under $(( fsz / 4 )))"
-grep -qx -- "--append-verify" "$TMP/rsync.args" && ! grep -q -- "^--partial-dir" "$TMP/rsync.args" && ! grep -qx -- "--no-whole-file" "$TMP/rsync.args" && ! grep -qx -- "--checksum" "$TMP/rsync.args" \
-  && ok "append mode: rsync runs --append-verify, without --partial-dir, --no-whole-file or --checksum" || bad "append flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
+grep -qx -- "--append" "$TMP/rsync.args" && ! grep -qx -- "--append-verify" "$TMP/rsync.args" && ! grep -q -- "^--partial-dir" "$TMP/rsync.args" && ! grep -qx -- "--no-whole-file" "$TMP/rsync.args" && ! grep -qx -- "--checksum" "$TMP/rsync.args" \
+  && ok "append mode: rsync runs --append (never --append-verify, which resends in place), without --partial-dir, --no-whole-file or --checksum" || bad "append flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
 [ ! -e "$PDIR_ROOT" ] && ok "append mode: an append pass creates no partial directory" || bad "append mode created $PDIR_ROOT"
 grep -qx -- "--max-size=999999M" "$TMP/rsync.args" && ok "append mode: the cap is lifted (999999 MB reaches rsync)" || bad "append cap: $(grep max-size "$TMP/rsync.args")"
 case "$out" in *"fresh.jsonl"*"still being written"*|*"still being written"*"fresh.jsonl"*) bad "append mode held the fresh file back: '$out'" ;;
@@ -94,11 +94,14 @@ rm -f "$TMP/rsync.args"; echo '{"n":2}' >> "$SRC/projA/fresh.jsonl"; line 2003 >
 out=$(TRANSCRIPTS_MAX_MB=50 TRANSCRIPTS_QUIET_S=120 run)
 grep -qx -- "--max-size=50M" "$TMP/rsync.args" && ok "append mode: TRANSCRIPTS_MAX_MB still sets a cap when given" || bad "given cap: $(grep max-size "$TMP/rsync.args" 2>/dev/null)"
 case "$out" in *"still being written, left for the next pass: projA/fresh.jsonl"*) ok "append mode: TRANSCRIPTS_QUIET_S still holds a fresh file back when given" ;; *) bad "given quiet: '$out'" ;; esac
-# rsync's whole-file resend: a destination copy whose START differs (shorter, other bytes) ends equal to the source
-printf '{"n":0,"other":"start"}\n' > "$DEST/projA/s2.jsonl"
+# an append pass only ADDS at the end (xreview r2): a destination copy whose START differs (shorter, other bytes) keeps
+# its start, untouched, and gets the source's bytes from its own length on; never a rewrite under a reader
+printf '{"n":0,"other":"start"}\n' > "$DEST/projA/s2.jsonl"; s2head=$(cat "$DEST/projA/s2.jsonl"); s2len=$(stat -c %s "$DEST/projA/s2.jsonl")
 for i in $(seq 1 50); do line "$i"; done > "$SRC/projA/s2.jsonl"; touch -d '5 minutes ago' "$SRC/projA/s2.jsonl"
-run >/dev/null
-cmp -s "$SRC/projA/s2.jsonl" "$DEST/projA/s2.jsonl" && ok "append mode: a destination copy with a different start is resent whole by rsync (ends equal)" || bad "verify fallback: not equal"
+s2ino=$(stat -c %i "$DEST/projA/s2.jsonl"); run >/dev/null
+[ "$(head -c "$s2len" "$DEST/projA/s2.jsonl")" = "$s2head" ] && [ "$(stat -c %i "$DEST/projA/s2.jsonl")" = "$s2ino" ] \
+  && [ "$(stat -c %s "$DEST/projA/s2.jsonl")" = "$(stat -c %s "$SRC/projA/s2.jsonl")" ] \
+  && ok "append mode: a copy with a wrong start keeps its bytes (no in-place resend) and only grows to the source's size" || bad "append pass rewrote a wrong-start copy"
 # what an append pass does NOT repair (rsync's --append rule): a destination copy the same size with other bytes, and a longer one
 for i in $(seq 1 60); do line "$i"; done > "$DEST/projA/s3.jsonl"
 for i in $(seq 1 10); do line "$i"; done > "$SRC/projA/s3.jsonl"; touch -d '4 minutes ago' "$SRC/projA/s3.jsonl"
@@ -107,20 +110,21 @@ for i in $(seq 101 120); do line "$i"; done > "$DEST/projA/s4.jsonl"            
 want3=$(sha256sum < "$DEST/projA/s3.jsonl"); want4=$(sha256sum < "$DEST/projA/s4.jsonl"); run >/dev/null
 [ "$(sha256sum < "$DEST/projA/s3.jsonl")" = "$want3" ] && [ "$(sha256sum < "$DEST/projA/s4.jsonl")" = "$want4" ] \
   && ok "control: an append pass leaves a longer copy and a same-size wrong copy as they are (what the verify pass is for)" || bad "append pass changed s3/s4"
+cmp -s "$SRC/projA/s2.jsonl" "$DEST/projA/s2.jsonl" && bad "precondition: s2 already equal" || ok "control: the wrong-start copy still differs from its source before the verify pass"
 
 # ---- the verify pass (xreview #474 r1) ----
 # due (stamp 25 h old): whole-file checksums, the default mode's copy, the two wrong copies replaced by a new file each
 touch -d '25 hours ago' "$VST"; rm -f "$TMP/rsync.args"; ino4=$(stat -c %i "$DEST/projA/s4.jsonl")
 out=$(run); rc=$?
-grep -qx -- "--checksum" "$TMP/rsync.args" && grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--append-verify" "$TMP/rsync.args" \
-  && ok "verify pass: rsync runs --checksum with the partial directory, no --append-verify" || bad "verify flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
-cmp -s "$SRC/projA/s3.jsonl" "$DEST/projA/s3.jsonl" && cmp -s "$SRC/projA/s4.jsonl" "$DEST/projA/s4.jsonl" \
-  && ok "verify pass: the longer copy and the same-size wrong copy now equal their sources" || bad "verify pass did not repair: '$out'"
+grep -qx -- "--checksum" "$TMP/rsync.args" && grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--append-verify" "$TMP/rsync.args" && ! grep -qx -- "--append" "$TMP/rsync.args" \
+  && ok "verify pass: rsync runs --checksum with the partial directory, no --append or --append-verify" || bad "verify flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
+cmp -s "$SRC/projA/s3.jsonl" "$DEST/projA/s3.jsonl" && cmp -s "$SRC/projA/s4.jsonl" "$DEST/projA/s4.jsonl" && cmp -s "$SRC/projA/s2.jsonl" "$DEST/projA/s2.jsonl" \
+  && ok "verify pass: the longer copy, the same-size wrong copy and the wrong-start copy now equal their sources" || bad "verify pass did not repair: '$out'"
 [ "$(stat -c %i "$DEST/projA/s4.jsonl")" != "$ino4" ] && ok "verify pass: a repaired file is a new file renamed over the old (a reader never sees a mix)" || bad "verify repaired in place"
 case "$out" in "CHECK transcripts-push ok · "*"verify pass (whole-file checksums): "*" replaced or updated"*) ok "verify pass: the line says so" ;; *) bad "verify line: '$out'" ;; esac
 [ -n "$(find "$VST" -maxdepth 0 -mmin -1)" ] && ok "verify pass: a complete pass renews the stamp" || bad "stamp not renewed"
 rm -f "$TMP/rsync.args"; out=$(run)
-grep -qx -- "--append-verify" "$TMP/rsync.args" && ok "after a verify pass the next pass appends again" || bad "next pass flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
+grep -qx -- "--append" "$TMP/rsync.args" && ok "after a verify pass the next pass appends again" || bad "next pass flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
 # no stamp at all: due
 rm -f "$VST" "$TMP/rsync.args"; out=$(run)
 grep -qx -- "--checksum" "$TMP/rsync.args" && [ -f "$VST" ] && ok "no stamp: the pass verifies and writes one" || bad "no stamp: $(tr '\n' ' ' < "$TMP/rsync.args")"
@@ -131,15 +135,30 @@ out=$(SHIM_FAIL=12 run)
   && ok "a failed verify pass keeps the old stamp and says so" || bad "failed verify: '$out' stamp=$(stat -c %y "$VST")"
 rm -f "$TMP/rsync.args"; run >/dev/null
 grep -qx -- "--checksum" "$TMP/rsync.args" && ok "after a failed verify pass the next pass verifies again" || bad "re-verify flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
-# a verify pass that leaves a file over the cap does not renew the stamp
+# a file over the cap is never this tool's to copy: it does not keep the verify pass due (xreview r2: else every pass
+# would verify, copying whole files, while that file stays big)
 touch -d "25 hours ago" "$VST"
 for i in $(seq 1 6000); do line "$i"; done > "$SRC/projA/big.jsonl"; touch -d '3 minutes ago' "$SRC/projA/big.jsonl"
 out=$(TRANSCRIPTS_MAX_MB=1 run)
-[ -z "$(find "$VST" -maxdepth 0 -mmin -1)" ] && ok "a verify pass with a file left over the cap keeps the old stamp" || bad "over-cap verify renewed the stamp: '$out'"
+[ -n "$(find "$VST" -maxdepth 0 -mmin -1)" ] && case "$out" in *"over 1 MB not copied (token item): projA/big.jsonl"*"verify pass (whole-file checksums)"*) true ;; *) false ;; esac \
+  && ok "a verify pass with a file over the cap renews the stamp and still names the file" || bad "over-cap verify: '$out'"
+rm -f "$TMP/rsync.args"; TRANSCRIPTS_MAX_MB=1 run >/dev/null
+grep -qx -- "--append" "$TMP/rsync.args" && ok "with that file still over the cap, the next pass appends (no verify lockout)" || bad "over-cap lockout: $(tr '\n' ' ' < "$TMP/rsync.args")"
 rm -f "$SRC/projA/big.jsonl" "$DEST/projA/big.jsonl"
+# the verify pass is ONE rsync over the whole list, whatever the batch size and the budget (xreview r2: a budget-cut
+# verify restarting from the top could starve the files at the end); an append pass with the same settings batches
+for i in 5 6 7 8; do line "$i" >> "$SRC/projA/s$i.jsonl"; touch -d '2 minutes ago' "$SRC/projA/s$i.jsonl"; done
+touch -d "25 hours ago" "$VST"; rm -f "$TMP/rsync.args"
+out=$(TRANSCRIPTS_BATCH_MB=0 TRANSCRIPTS_PASS_BUDGET_S=1 run)
+calls=$(grep -c -- "^--files-from=" "$TMP/rsync.args")
+[ "$calls" = 1 ] && [ -n "$(find "$VST" -maxdepth 0 -mmin -1)" ] && ok "a verify pass is one rsync (batch 0 MB, budget 1 s: 1 call) and renews the stamp" || bad "verify batches: $calls calls '$out'"
+for i in 5 6 7 8; do line 9 >> "$SRC/projA/s$i.jsonl"; touch -d '1 minute ago' "$SRC/projA/s$i.jsonl"; done
+rm -f "$TMP/rsync.args"; TRANSCRIPTS_BATCH_MB=0 run >/dev/null
+calls=$(grep -c -- "^--files-from=" "$TMP/rsync.args")
+[ "$calls" -gt 1 ] && ok "control: an append pass with batch 0 MB makes one rsync per file ($calls calls)" || bad "append batches: $calls calls"
 # TRANSCRIPTS_VERIFY_H=0: never, even with no stamp; a symlinked stamp is never followed
 rm -f "$VST" "$TMP/rsync.args"; out=$(TRANSCRIPTS_VERIFY_H=0 run)
-grep -qx -- "--append-verify" "$TMP/rsync.args" && [ ! -e "$VST" ] && ok "TRANSCRIPTS_VERIFY_H=0: no verify pass, no stamp" || bad "VERIFY_H=0: $(tr '\n' ' ' < "$TMP/rsync.args")"
+grep -qx -- "--append" "$TMP/rsync.args" && [ ! -e "$VST" ] && ok "TRANSCRIPTS_VERIFY_H=0: no verify pass, no stamp" || bad "VERIFY_H=0: $(tr '\n' ' ' < "$TMP/rsync.args")"
 echo keep > "$TMP/vtarget"; ln -s "$TMP/vtarget" "$VST"; out=$(run)
 [ "$(cat "$TMP/vtarget")" = keep ] && [ -f "$VST" ] && [ ! -L "$VST" ] && ok "a symlinked stamp: the pass verifies and replaces the link, its target untouched" || bad "symlink stamp: target=$(cat "$TMP/vtarget") '$out'"
 # the default mode never verifies (no --checksum), stamp or no stamp
@@ -150,8 +169,8 @@ grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--checksum" "$T
 for v in yes 2 true " 1" -1 ""; do
   out=$(TRANSCRIPTS_APPEND="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_APPEND must be 0 or 1 (got '$v') · "*) ok "TRANSCRIPTS_APPEND='$v' is a fail line" ;; *) bad "bad mode '$v': '$out'" ;; esac
 done
-for v in x -1 "" 12345; do
-  out=$(TRANSCRIPTS_VERIFY_H="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_VERIFY_H must be a whole number of hours, 0-9999 (got '$v') · "*) ok "TRANSCRIPTS_VERIFY_H='$v' is a fail line" ;; *) bad "bad VERIFY_H '$v': '$out'" ;; esac
+for v in x -1 "" 12345 010 08 00; do
+  out=$(TRANSCRIPTS_VERIFY_H="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_VERIFY_H must be a whole number of hours, 0-9999, no leading zero (got '$v') · "*) ok "TRANSCRIPTS_VERIFY_H='$v' is a fail line" ;; *) bad "bad VERIFY_H '$v': '$out'" ;; esac
 done
 
 echo "passed $PASS failed $FAIL"

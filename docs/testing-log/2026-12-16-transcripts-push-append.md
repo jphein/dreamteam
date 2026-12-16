@@ -7,7 +7,7 @@ approved as design; deploy after the palace freeze ends (09:45). Lane nebula-man
 shipper's default mode) writes a whole new copy of a file and renames it over the old one on every update. One 435 MB
 transcript was rewritten 7 times in 10 min (3.05 GB).
 
-**Suite:** `tests/test-transcripts-push-append.sh` (new; 23 checks at round 1, 43 at round 2). It is hermetic: a temp share with a stub mountpoint, and
+**Suite:** `tests/test-transcripts-push-append.sh` (new; 23 checks at round 1, 43 at round 2, 50 at round 3). It is hermetic: a temp share with a stub mountpoint, and
 a logging shim in front of the real rsync. It pins:
 - **Control (default mode):**
   - a grown transcript is replaced by a new copy (its inode changes);
@@ -23,7 +23,7 @@ a logging shim in front of the real rsync. It pins:
   - a destination copy that is longer is left as it is (rsync's `--append` rule, stated as a limit);
   - `yes`, `2`, `true`, ` 1` and `-1` are each a fail line, and `0` is the default mode.
 
-**Mutants:** `tests/perturb-transcripts-push-append.sh` A1 to A19, all red (A1 to A9 at round 1). An unchanged copy runs first as the control and
+**Mutants:** `tests/perturb-transcripts-push-append.sh` A1 to A21, all red (A1 to A9 at round 1, to A19 at round 2). An unchanged copy runs first as the control and
 stays green.
 - A1: whole-file flags in append mode. Red on the inode check, and also on the longer-copy check.
 - A9: `--append` without the verify. Red on the flags check, and also on the different-start resend.
@@ -55,6 +55,27 @@ stays green.
   (`/proc/<pid>/io` wchar, which counts reaped children). Positive control: the default mode wrote 446,614 bytes for a
   439,113-byte file. Append mode wrote 896 bytes for the same file grown by 211.
 
+**Round 3 (xreview #474 r2 HOLD):**
+- **Append passes run `--append`, not `--append-verify`.** `--append-verify` resends a file in place when its whole-file check
+  fails, which rewrites bytes a reader may already have read, and a resend stopped halfway leaves a copy that is no prefix
+  of its source. It also reads both whole files every time a file grows. `--append` only adds at the end, so the verify pass
+  is the one repair, and it repairs by rename.
+  - New check: a wrong-start copy keeps its first bytes and its inode, and only grows to the source's size. The verify pass
+    then makes it equal.
+  - Mutant A9 is now "`--append-verify`".
+- **A file over the cap no longer keeps the verify pass due.** Before, every pass verified, copying whole files, while that
+  file stayed big.
+  - New checks: the stamp is renewed and the file is still named; the next pass appends.
+  - Mutant A15 is now "over the cap keeps it due".
+- **The verify pass is one rsync over the whole list.** The pass budget only stops new batches, so it can never cut a
+  verify pass short and make it restart from the top.
+  - New check: batch 0 MB and budget 1 s give 1 call. Control: an append pass with batch 0 MB makes one call per file.
+  - Mutant A20.
+- **`TRANSCRIPTS_VERIFY_H` refuses a leading zero** (`010` would be octal 8; `08` is an arithmetic error).
+  - Mutant A21.
+- **Seen, not changed here:** the older settings (`TRANSCRIPTS_MAX_MB`, `_QUIET_S`, `_PASS_BUDGET_S`, `_BATCH_MB`,
+  `_RSYNC_TIMEOUT`, `_DEST_TIMEOUT`) accept a leading zero the same way. That predates this PR and is left as a friction row.
+
 **Also green at this change:**
 - `tests/test-sync-phase2.sh`: 178 passed.
 - `tests/test-transcripts-push-mux.sh`: 46 passed.
@@ -62,7 +83,7 @@ stays green.
 **Not covered:**
 - Append mode over ssh to a real familiar. The suite uses a local share. The live probe is the first deploy on one host,
   with familiar's NVMe write counter read before and after.
-- A reader that keeps a byte offset per file, when rsync's in-place resend rewrites earlier bytes. That happens only when the destination copy was already not a prefix of its source, and the daily verify pass replaces such a copy by rename. Stated in the script, not tested.
+- A reader that keeps a byte offset per file and meets a verify pass's rename: it sees a new file (new inode) with the corrected content. How palace's miner treats a replaced file was not checked here.
 - A reader meeting a half-appended last record. Palace's readers skip a line that does not parse (`json.JSONDecodeError`
   in `clients/hook.py`), as they already do for a live session's own transcript. That was read in the code, not tested here.
 - The `.stignore` change that takes transcripts out of Syncthing. That is host configuration, done at deploy, after
