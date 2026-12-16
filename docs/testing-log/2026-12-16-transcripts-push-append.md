@@ -7,7 +7,7 @@ approved as design; deploy after the palace freeze ends (09:45). Lane nebula-man
 shipper's default mode) writes a whole new copy of a file and renames it over the old one on every update. One 435 MB
 transcript was rewritten 7 times in 10 min (3.05 GB).
 
-**Suite:** `tests/test-transcripts-push-append.sh` (new; 23 checks at round 1, 43 at round 2, 50 at round 3, 62 at round 4). It is hermetic: a temp share with a stub mountpoint, and
+**Suite:** `tests/test-transcripts-push-append.sh` (new; 23 checks at round 1, 43 at round 2, 50 at round 3, 62 at round 4, 76 at round 5). It is hermetic: a temp share with a stub mountpoint, and
 a logging shim in front of the real rsync. It pins:
 - **Control (default mode):**
   - a grown transcript is replaced by a new copy (its inode changes);
@@ -23,7 +23,7 @@ a logging shim in front of the real rsync. It pins:
   - a destination copy that is longer is left as it is (rsync's `--append` rule, stated as a limit);
   - `yes`, `2`, `true`, ` 1` and `-1` are each a fail line, and `0` is the default mode.
 
-**Mutants:** `tests/perturb-transcripts-push-append.sh` A1 to A27, all red at round 4 (the runner now makes each mutant by literal replacement). An unchanged copy runs first as the control and
+**Mutants:** `tests/perturb-transcripts-push-append.sh` A1 to A36, all red at round 5 (since round 4 the runner makes each mutant by literal replacement). An unchanged copy runs first as the control and
 stays green.
 - A1: whole-file flags in append mode. Red on the inode check, and also on the longer-copy check.
 - A9: `--append` without the verify. Red on the flags check, and also on the different-start resend.
@@ -99,6 +99,31 @@ stays green.
   - a cycle with a file over the cap completes, and the next pass only appends;
   - bad `TRANSCRIPTS_VERIFY_CHUNK_MB` values are fail lines.
 
+**Round 5 (xreview #474 r4 HOLD):**
+- **The findings:**
+  - a single slow file was retried forever;
+  - the chunk's partial directory was made before the appends, so a failure of it blocked them;
+  - any append failure blocked every chunk;
+  - an unchecked sort or chunk-list write could advance or complete a cycle;
+  - a cursor that could not be removed went unsaid.
+- **The fixes:**
+  - each chunk is bounded by `TRANSCRIPTS_VERIFY_CHUNK_S` (1200 s, inside the unit's 45 min);
+  - a chunk gets at most two tries a cycle (`transcripts-push.verify-retry`): a second failure of the chunk starting at that name
+    moves the cursor past it, and the line names it;
+  - the partial directory is made inside the chunk step, after the appends;
+  - a chunk runs whatever the appends returned, except when the destination was out of reach (rsync 10, 12, 30, 35, 255; said);
+  - the sorted list is built whole and counted against the list, and the chunk file is counted, before any progress;
+  - a cursor that stays after a complete cycle is a warn.
+- **New checks:**
+  - first failure retried, and the second passes the chunk over and names it;
+  - a chunk past its time bound ends (exit 124) and is retried, not waited out;
+  - an append failure (23) still lets the chunk run, while 255 skips it and says so;
+  - no partial directory: the appends still ran, with a warn;
+  - a failed sort: no chunk, cursor or stamp, with a warn;
+  - a cursor that cannot be removed: warn;
+  - bad `TRANSCRIPTS_VERIFY_CHUNK_S` values are fail lines.
+- **Mutants:** A28 to A36.
+
 **Also green at this change:**
 - `tests/test-sync-phase2.sh`: 178 passed.
 - `tests/test-transcripts-push-mux.sh`: 46 passed.
@@ -109,5 +134,6 @@ stays green.
 - A reader that keeps a byte offset per file and meets a verify pass's rename: it sees a new file (new inode) with the corrected content. How palace's miner treats a replaced file was not checked here.
 - A reader meeting a half-appended last record. Palace's readers skip a line that does not parse (`json.JSONDecodeError`
   in `clients/hook.py`), as they already do for a live session's own transcript. That was read in the code, not tested here.
+- The chunk file's write check: the suite cannot make one `printf` into the chunk file fail, so no mutant pins it (read in the code).
 - The `.stignore` change that takes transcripts out of Syncthing. That is host configuration, done at deploy, after
   append mode is proven on one host.

@@ -22,7 +22,8 @@ export TRANSCRIPTS_SRC="$SRC" TRANSCRIPTS_MOUNT="$SHARE" TRANSCRIPTS_MOUNTPOINT_
 # and records the bytes that child and its own children (sender, receiver) passed to write() in total: /proc/<pid>/io
 # wchar of the shim, which counts reaped children. That is the instrument for "only the tail is written": a copy of
 # the whole file cannot write fewer bytes than the file holds. SHIM_FAIL=<rc> makes it fail without running rsync;
-# SHIM_FAIL_CHECKSUM=<rc> fails only a verify chunk (a --checksum call) that way; SHIM_RC_CHECKSUM=<rc> runs it, then exits <rc>.
+# SHIM_FAIL_CHECKSUM=<rc> fails only a verify chunk (a --checksum call) that way; SHIM_RC_CHECKSUM=<rc> runs it, then exits <rc>;
+# SHIM_SLOW_CHECKSUM=<s> sleeps before a chunk; SHIM_FAIL_MAIN=<rc> fails only the appends (calls without --checksum).
 export SHIMDIR="$TMP" REALRSYNC="$(command -v rsync)"; mkdir -p "$TMP/bin"
 cat > "$TMP/bin/rsync" <<'SHIM'
 #!/bin/sh
@@ -32,6 +33,9 @@ ck=0; for a in "$@"; do [ "$a" = --checksum ] && ck=1; done
 if [ "$ck" = 1 ]; then   # a verify chunk: its file list is logged, one chunk per line (names joined by |)
   for a in "$@"; do case "$a" in --files-from=*) tr '\0' '|' < "${a#--files-from=}" >> "$SHIMDIR/vfiles"; echo >> "$SHIMDIR/vfiles" ;; esac; done
   [ -z "${SHIM_FAIL_CHECKSUM:-}" ] || exit "$SHIM_FAIL_CHECKSUM"
+  [ -z "${SHIM_SLOW_CHECKSUM:-}" ] || sleep "$SHIM_SLOW_CHECKSUM"
+else
+  [ -z "${SHIM_FAIL_MAIN:-}" ] || exit "$SHIM_FAIL_MAIN"
 fi
 w0=$(awk '/^wchar:/{print $2}' /proc/$$/io)
 "$REALRSYNC" "$@"; rc=$?
@@ -188,6 +192,50 @@ firstname=$(cd "$SRC" && find . -type f -name '*.jsonl' -newer "$ST/transcripts-
   && ok "a symlinked cursor: target untouched, the cycle starts from the first name, the link is replaced" || bad "symlink cursor: $(sed -n 1p "$TMP/vfiles") want $firstname"
 run >/dev/null
 
+# AT MOST TWO TRIES a cycle (xreview r4): a chunk that fails twice is passed over and named; a cycle always ends
+VRT="$ST/transcripts-push.verify-retry"
+touch -d '25 hours ago' "$VST"; rm -f "$VCUR" "$VRT"
+out1=$(SHIM_FAIL_CHECKSUM=12 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
+[ ! -e "$VCUR" ] && case "$out1" in *"verify: rsync exit 12 on a chunk of 1 file(s), checked again next pass"*) true ;; *) false ;; esac \
+  && ok "a first failure keeps the cursor and says the chunk is checked again" || bad "first failure: '$out1'"
+out2=$(SHIM_FAIL_CHECKSUM=12 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
+[ "$(cat "$VCUR" 2>/dev/null)" = "$firstname" ] && [ ! -e "$VRT" ] && case "$out2" in *"verify: a chunk of 1 file(s) from $firstname failed twice (rsync exit 12), not checked this cycle"*) true ;; *) false ;; esac \
+  && ok "a second failure of the same chunk moves the cursor past it and names it" || bad "second failure: cursor=$(cat "$VCUR" 2>&1) '$out2'"
+run >/dev/null
+# the time bound: a chunk slower than TRANSCRIPTS_VERIFY_CHUNK_S ends (timeout 124) and counts as a failure
+touch -d '25 hours ago' "$VST"; rm -f "$VCUR" "$VRT"; t0=$SECONDS
+out=$(SHIM_SLOW_CHECKSUM=8 TRANSCRIPTS_VERIFY_CHUNK_S=1 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
+case "$out" in *"verify: rsync exit 124 on a chunk of 1 file(s), checked again next pass"*) [ $(( SECONDS - t0 )) -lt 8 ] && ok "a chunk past its time bound is ended (exit 124) and retried, not waited out" || bad "time bound not enforced ($(( SECONDS - t0 )) s)" ;; *) bad "slow chunk: '$out'" ;; esac
+rm -f "$VRT"; run >/dev/null
+# the appends' failure does not block the chunk, unless the destination was out of reach
+touch -d '25 hours ago' "$VST"; rm -f "$VCUR" "$TMP/rsync.args"
+out=$(SHIM_FAIL_MAIN=23 run)
+[ "$(ckcalls)" = 1 ] && case "$out" in "CHECK transcripts-push fail · FAILED: rsync exit 23"*"verify: "*"cycle complete"*) true ;; *) false ;; esac \
+  && ok "an append failure (rsync 23) still lets the chunk run, and the line stays fail" || bad "append 23: ckcalls=$(ckcalls) '$out'"
+touch -d '25 hours ago' "$VST"; rm -f "$TMP/rsync.args"
+out=$(SHIM_FAIL_MAIN=255 run)
+[ "$(ckcalls)" = 0 ] && case "$out" in *"verify: no chunk this pass (the destination was out of reach: rsync exit 255)"*) true ;; *) false ;; esac \
+  && ok "the destination out of reach (255): no chunk, and the line says so" || bad "append 255: ckcalls=$(ckcalls) '$out'"
+# the partial directory that cannot be made: the appends still run, the line warns
+rm -rf "$PDIR_ROOT"; : > "$PDIR_ROOT"; line 2004 >> "$SRC/projA/s1.jsonl"; touch -d '1 minute ago' "$SRC/projA/s1.jsonl"; rm -f "$TMP/rsync.args"
+out=$(run)
+grep -qx -- "--append" "$TMP/rsync.args" && cmp -s "$SRC/projA/s1.jsonl" "$DEST/projA/s1.jsonl" && case "$out" in "CHECK transcripts-push warn · "*"verify: cannot create the partial directory for $DEST, chunk not checked"*) true ;; *) false ;; esac \
+  && ok "no partial directory for a chunk: the appends still ran (s1 is current), and the line warns" || bad "pdir blocked appends: '$out'"
+rm -f "$PDIR_ROOT"; run >/dev/null
+# a chunk list that cannot be built (sort fails) makes no progress and is said
+mkdir -p "$TMP/sortbin"; REALSORT=$(command -v sort)
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = -k2 ] && exit 2; done\nexec "%s" "$@"\n' "$REALSORT" > "$TMP/sortbin/sort"; chmod +x "$TMP/sortbin/sort"
+touch -d '25 hours ago' "$VST"; rm -f "$VCUR" "$TMP/rsync.args"
+out=$(PATH="$TMP/sortbin:$TMP/bin:$PATH" bash "$TP")
+[ "$(ckcalls)" = 0 ] && [ ! -e "$VCUR" ] && ! fresh_stamp && case "$out" in "CHECK transcripts-push warn · "*"verify: the chunk list could not be built, no progress this pass"*) true ;; *) false ;; esac \
+  && ok "a failed sort: no chunk, no cursor, no stamp, and a warn" || bad "sort failure: '$out'"
+run >/dev/null
+# a cursor that cannot be removed (a directory there) at the end of a cycle is said
+touch -d '25 hours ago' "$VST"; rm -f "$VCUR"; mkdir -p "$VCUR/x"
+out=$(run)
+case "$out" in "CHECK transcripts-push warn · "*"verify: the cursor could not be removed"*) ok "a cursor that cannot be removed: warn, said" ;; *) bad "cursor removal: '$out'" ;; esac
+rm -rf "$VCUR"
+
 # a file over the cap is never this tool's to copy: it does not hold the cycle up (xreview r2: else every pass would
 # verify while that file stays big)
 touch -d "25 hours ago" "$VST"
@@ -210,6 +258,9 @@ grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--checksum" "$T
 # the settings themselves
 for v in yes 2 true " 1" -1 ""; do
   out=$(TRANSCRIPTS_APPEND="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_APPEND must be 0 or 1 (got '$v') · "*) ok "TRANSCRIPTS_APPEND='$v' is a fail line" ;; *) bad "bad mode '$v': '$out'" ;; esac
+done
+for v in x 0 -1 "" 010 12345; do
+  out=$(TRANSCRIPTS_VERIFY_CHUNK_S="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_VERIFY_CHUNK_S must be a whole number of seconds, 1-9999, no leading zero (got '$v') · "*) ok "TRANSCRIPTS_VERIFY_CHUNK_S='$v' is a fail line" ;; *) bad "bad CHUNK_S '$v': '$out'" ;; esac
 done
 for v in x -1 "" 010 1234567; do
   out=$(TRANSCRIPTS_VERIFY_CHUNK_MB="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_VERIFY_CHUNK_MB must be a whole number of MB, 0-999999, no leading zero (got '$v') · "*) ok "TRANSCRIPTS_VERIFY_CHUNK_MB='$v' is a fail line" ;; *) bad "bad CHUNK '$v': '$out'" ;; esac

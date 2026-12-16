@@ -66,7 +66,7 @@
 #   That holds for the SHARE. For a destination read in place on an NVMe (familiar's ~/.claude/projects), the
 #   whole-file rewrite is the cost: TRANSCRIPTS_APPEND=1 switches to --append (see APPEND MODE below).
 # Environment: TRANSCRIPTS_SRC (default ~/.claude/projects), TRANSCRIPTS_MOUNT, TRANSCRIPTS_APPEND (0; 1 = append mode),
-#   TRANSCRIPTS_VERIFY_H (24; append mode: hours between verify cycles, 0 = never), TRANSCRIPTS_VERIFY_CHUNK_MB (2048), TRANSCRIPTS_MAX_MB (300; append mode 999999),
+#   TRANSCRIPTS_VERIFY_H (24; append mode: hours between verify cycles, 0 = never), TRANSCRIPTS_VERIFY_CHUNK_MB (2048), TRANSCRIPTS_VERIFY_CHUNK_S (1200), TRANSCRIPTS_MAX_MB (300; append mode 999999),
 #   TRANSCRIPTS_MIN_FREE_GB (15), TRANSCRIPTS_DEST_TIMEOUT (60), TRANSCRIPTS_QUIET_S (120; append mode 0), TRANSCRIPTS_PASS_BUDGET_S (360), TRANSCRIPTS_BATCH_MB (32), TRANSCRIPTS_PARTIAL_DIR (a remote destination only). Test seams: TRANSCRIPTS_MOUNTPOINT_CMD,
 #   TRANSCRIPTS_SSH. State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/transcripts-push.{dest,cut,lock}.
 # Exit: 0 line published (any status) / init done · 1 line not published · 22 bad arguments · 75 lock held.
@@ -234,11 +234,19 @@ esac
 #     pass first appends as always, then checks ONE CHUNK, the next files by name (C order) after a saved cursor
 #     (transcripts-push.verify-cursor) up to TRANSCRIPTS_VERIFY_CHUNK_MB (2048; at least one file), in one rsync. A
 #     chunk that rsync finished (exit 0, or 24: a file that vanished at the source has nothing left to check) moves
-#     the cursor past it; any other end leaves the cursor where it was and the next pass checks that chunk again, so
-#     a pass the unit's limit kills loses one chunk of work, never the cycle. When no file is left after the cursor
+#     the cursor past it. A chunk is bounded by TRANSCRIPTS_VERIFY_CHUNK_S (1200 s, inside the unit's 45 min), and it
+#     gets AT MOST TWO TRIES a cycle (xreview r4): the first failure (an rsync error or the time bound) keeps the
+#     cursor and the next pass checks it again (transcripts-push.verify-retry names it); a second failure of the chunk
+#     that starts at that name moves the cursor past it, and the line names it as not checked this cycle. So a cycle
+#     always ends: no file, slow or failing, holds it. A chunk runs after the appends WHATEVER they returned, unless
+#     the destination was out of reach (rsync 10, 12, 30, 35, 255: said in the line); its partial directory is made
+#     there, after the appends, so a failure of it never keeps them from running. The chunk list is built whole and
+#     counted before use: a sort or a write that failed makes no progress (said). A name that appears at or before the
+#     cursor during a cycle waits for the next cycle: a cycle is not a snapshot. When no file is left after the cursor
 #     the cycle is complete: its time goes to transcripts-push.verified and the cursor is removed. A file over the cap
 #     or held back as still being written is not in the list (it is named in the line) and does not hold the cycle
-#     up. A cursor or stamp that cannot be written is said in the line (warn). Neither is ever followed as a symlink:
+#     up. A cursor or stamp that cannot be written, or a cursor that cannot be removed, is said in the line (warn).
+#     None of the three state files is ever followed as a symlink:
 #     a state path that is not a plain file reads as absent and is replaced by a rename. The interval is nominal, not
 #     a bound on how long a wrong copy can stay: a cycle takes as many passes as it has chunks.
 #   - the 300 MB cap is lifted (default 999999 MB): the cap kept a large transcript from being copied whole every
@@ -250,10 +258,11 @@ esac
 APPEND="${TRANSCRIPTS_APPEND-0}"
 case "$APPEND" in 0|1) ;; *) check_line "$CHECK" fail "TRANSCRIPTS_APPEND must be 0 or 1 (got '$APPEND')" "$OWNER"; exit $? ;; esac
 DEFMAX=300; DEFQUIET=120; [ "$APPEND" = 1 ] && { DEFMAX=999999; DEFQUIET=0; }
-VERIFYH="${TRANSCRIPTS_VERIFY_H-24}"; VCHUNK="${TRANSCRIPTS_VERIFY_CHUNK_MB-2048}"; VERIFY=0
-VSTAMP="$STATE/transcripts-push.verified"; VCUR="$STATE/transcripts-push.verify-cursor"
+VERIFYH="${TRANSCRIPTS_VERIFY_H-24}"; VCHUNK="${TRANSCRIPTS_VERIFY_CHUNK_MB-2048}"; VCHUNKS="${TRANSCRIPTS_VERIFY_CHUNK_S-1200}"; VERIFY=0
+VSTAMP="$STATE/transcripts-push.verified"; VCUR="$STATE/transcripts-push.verify-cursor"; VRETRY="$STATE/transcripts-push.verify-retry"
 [[ "$VERIFYH" =~ ^(0|[1-9][0-9]{0,3})$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_VERIFY_H must be a whole number of hours, 0-9999, no leading zero (got '$VERIFYH')" "$OWNER"; exit $?; }
 [[ "$VCHUNK" =~ ^(0|[1-9][0-9]{0,5})$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_VERIFY_CHUNK_MB must be a whole number of MB, 0-999999, no leading zero (got '$VCHUNK')" "$OWNER"; exit $?; }
+[[ "$VCHUNKS" =~ ^[1-9][0-9]{0,3}$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_VERIFY_CHUNK_S must be a whole number of seconds, 1-9999, no leading zero (got '$VCHUNKS')" "$OWNER"; exit $?; }
 plainstate() { [ -f "$1" ] && [ ! -L "$1" ]; }   # a state file that is really one (a symlink, even to a file, is not)
 if [ "$APPEND" = 1 ] && [ "$VERIFYH" -gt 0 ]; then
   # a chunk is due while a cycle is under way (a cursor), when there is no stamp, or when the stamp is older than VERIFYH
@@ -304,7 +313,7 @@ case "$PDIR/" in "$DPATH"/*) check_line "$CHECK" fail "the partial directory wou
 # the copy's own flags: the default mode keeps a stopped copy in the partial directory; an append pass needs none
 # (a verify chunk, which does, has its own rsync below)
 if [ "$APPEND" = 1 ]; then CPFLAGS=(--append); else CPFLAGS=(--partial-dir="$PDIR" --no-whole-file); fi
-if [ "$APPEND" = 0 ] || [ "$VERIFY" = 1 ]; then
+if [ "$APPEND" = 0 ]; then   # a verify chunk makes its own, after the appends (it must never keep them from running)
   at_dest mkdir -p -- "$PDIR" >/dev/null 2>&1 || { check_line "$CHECK" fail "cannot create the partial directory for $DEST" "$OWNER"; exit $?; }
 fi
 # 1. the sweep: before the free-space check, because it is what frees the space. find does not follow symlinks;
@@ -415,34 +424,65 @@ publish_state() {   # publish_state <path> <content>: a new file renamed over <p
   rm -f -- "${t:-}"; return 1
 }
 verify_chunk() {
-  local LC_ALL=C cur="" rec p sz vb=0 taken=0 rest=0 full=0 lastp="" vrc vsent chunkf
+  local LC_ALL=C cur="" rec p sz vb=0 taken=0 rest=0 full=0 firstp="" lastp="" vrc vsent chunkf sorted nrec=0 wbad=0 retry=""
   if plainstate "$VCUR"; then IFS= read -r -d '' cur < "$VCUR" || true; fi   # the whole file is the path (no NUL in it)
-  chunkf=$(mktemp "$STATE/.transcripts-push.vchunk.XXXXXX") || { VWARN="; verify: cannot create a temp file, chunk not checked"; return; }
+  if plainstate "$VRETRY"; then IFS= read -r -d '' retry < "$VRETRY" || true; fi
+  at_dest mkdir -p -- "$PDIR" >/dev/null 2>&1 || { VWARN="; verify: cannot create the partial directory for $DEST, chunk not checked"; return; }
+  chunkf=$(mktemp "$STATE/.transcripts-push.vchunk.XXXXXX") && sorted=$(mktemp "$STATE/.transcripts-push.vsorted.XXXXXX") \
+    || { rm -f -- "${chunkf:-}"; VWARN="; verify: cannot create a temp file, chunk not checked"; return; }
+  # the sorted list is made whole first and counted against the list: a sort that failed or came back short is not a
+  # list to make progress on (it could read as "nothing left": a cycle complete with nothing checked)
+  if ! LC_ALL=C sort -z -t " " -k2 "$list" > "$sorted" 2>/dev/null || [ "$(tr -cd '\0' < "$sorted" | wc -c)" != "$n" ]; then
+    rm -f -- "$chunkf" "$sorted"; VWARN="; verify: the chunk list could not be built, no progress this pass"; return
+  fi
   while IFS= read -r -d '' rec; do
     p=${rec#* }; sz=${rec%% *}
     if [ -n "$cur" ] && ! [[ "$p" > "$cur" ]]; then continue; fi
     if [ "$full" = 1 ] || { [ "$taken" -gt 0 ] && [ $(( vb + sz )) -gt $(( VCHUNK * 1048576 )) ]; }; then full=1; rest=$((rest + 1)); continue; fi
-    printf '%s\0' "$p" >> "$chunkf"; vb=$(( vb + sz )); taken=$((taken + 1)); lastp=$p
-  done < <(LC_ALL=C sort -z -t " " -k2 "$list")
+    printf '%s\0' "$p" >> "$chunkf" || wbad=1
+    vb=$(( vb + sz )); taken=$((taken + 1)); lastp=$p; [ -n "$firstp" ] || firstp=$p
+  done < "$sorted"
+  rm -f -- "$sorted"
+  if [ "$wbad" = 1 ] || [ "$(tr -cd '\0' < "$chunkf" | wc -c)" != "$taken" ]; then
+    rm -f -- "$chunkf"; VWARN="; verify: the chunk's file list could not be written, no progress this pass"; return
+  fi
   if [ "$taken" -gt 0 ]; then
-    rsync -a --no-owner --no-group --checksum --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$chunkf" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; vrc=$?
+    # bounded (TRANSCRIPTS_VERIFY_CHUNK_S, 1200): a chunk never runs into the unit's own limit
+    timeout -k 10 "$VCHUNKS" rsync -a --no-owner --no-group --checksum --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$chunkf" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; vrc=$?
     rm -f -- "$chunkf"
     vsent=$(grep -cE '^[<>]f[^ ]{9} [0-9]+ ' "$rout")
-    case "$vrc" in 0|24) ;; *) VWARN="; verify: rsync exit $vrc on a chunk of $taken file(s), checked again next pass"; return ;; esac
-    VLINE="; verify: $taken checked this pass ($vsent replaced)"
+    case "$vrc" in
+      0|24) rm -f -- "$VRETRY" 2>/dev/null; VLINE="; verify: $taken checked this pass ($vsent replaced)" ;;
+      *)  # AT MOST TWO TRIES a cycle: the first failure keeps the cursor (checked again next pass); a second failure of the
+          # chunk that starts at the same name moves on past it, naming it as not checked this cycle
+          if [ "$retry" != "$firstp" ]; then
+            publish_state "$VRETRY" "$firstp" || true
+            VWARN="; verify: rsync exit $vrc on a chunk of $taken file(s), checked again next pass"; return
+          fi
+          rm -f -- "$VRETRY" 2>/dev/null
+          VWARN="; verify: a chunk of $taken file(s) from $(enc "$firstp") failed twice (rsync exit $vrc), not checked this cycle" ;;
+    esac
   else
     rm -f -- "$chunkf"
   fi
   if [ "$rest" -gt 0 ]; then
-    VLINE="$VLINE, $rest left for later passes"
-    publish_state "$VCUR" "$lastp" || VWARN="; verify: the cursor could not be written ($VCUR): this chunk is checked again"
+    if [ -n "$VLINE" ]; then VLINE="$VLINE, $rest left for later passes"; else VLINE="; verify: $rest left for later passes"; fi
+    publish_state "$VCUR" "$lastp" || VWARN="$VWARN; verify: the cursor could not be written ($VCUR): this chunk is checked again"
   else
     if [ -n "$VLINE" ]; then VLINE="$VLINE, cycle complete"; else VLINE="; verify: cycle complete"; fi
     rm -f -- "$VCUR" 2>/dev/null
-    publish_state "$VSTAMP" "" || VWARN="; verify: the cycle is complete but its stamp could not be written ($VSTAMP): the next pass starts a new cycle"
+    if [ -e "$VCUR" ] || [ -L "$VCUR" ]; then VWARN="$VWARN; verify: the cursor could not be removed ($VCUR): the next pass checks again"; fi
+    publish_state "$VSTAMP" "" || VWARN="$VWARN; verify: the cycle is complete but its stamp could not be written ($VSTAMP): the next pass starts a new cycle"
   fi
 }
-if [ "$VERIFY" = 1 ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 24 ]; }; then verify_chunk; fi
+# a chunk runs after the appends whatever they returned, unless the destination itself was out of reach (then it is
+# said): one file the appends could not send (rsync 23) must not keep every other copy from its check
+if [ "$VERIFY" = 1 ]; then
+  case "$rc" in
+    10|12|30|35|255) VWARN="; verify: no chunk this pass (the destination was out of reach: rsync exit $rc)" ;;
+    *) verify_chunk ;;
+  esac
+fi
 ACT="$ACT$VLINE$VWARN"
 case "$rc" in
   0)  if [ "$nover" -gt 0 ] || [ "$nlate" -gt 0 ] || [ "$left" -gt 0 ] || [ -n "$SWBAD" ] || [ -n "$VWARN" ]; then check_line "$CHECK" warn "$n transcripts changed since the cut, $sent copied this pass to $DEST$LEFT$BIG$ACT$SW$SWBAD" "$OWNER"
