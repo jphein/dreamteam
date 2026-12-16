@@ -67,15 +67,23 @@ IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 # same GitHub user, so the gate proves a stamp LINE exists at the head, not who wrote it; Sen's own raven message (his words) is the evidence the lane cites when it posts the line.
 SENSITIVE_RE='(^|/)systemd/|\.(service|timer|socket|mount|path)$|(^|/)(hooks?)/|(^|/)scripts/vault|(^|/)vault[^/]*\.(sh|py)$|(^|/)\.github/(workflows|actions)/|(^|/)\.env($|\.)|(^|/)Caddyfile|(^|/)docker-compose[^/]*\.ya?ml$|\.tf$|(^|/)sudoers|(^|/)settings(\.local)?\.json$|(^|/)scripts/host/|(^|/)(secret|credential)[^/]*$'
 SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)tests/test-pr-merge-stamp\.sh\$"   # the enforcement scripts protect themselves (xreview #457 r2)
-# the file list is the diff of THAT head against the base (compare by sha), never the PR's current head, so a push-and-restore between the
-# metadata read and this read cannot show a different revision (xreview #457 r2)
-files=$("$GH" api --paginate "repos/$repo/compare/$base...$headsha" --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
-  || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
-# the files endpoint caps at 3000: refuse when the list cannot be shown complete (xreview #457 r1)
+# the file list: up to 300 changed files it is the diff of THAT head against the base (compare by sha: a push-and-restore between the
+# metadata read and this read cannot show another revision; the compare endpoint lists at most 300 files). Above 300 the PR files endpoint
+# is the only complete list (3000 cap), and the head is re-read afterwards and must not have moved. Over 3000, or any unreadable answer,
+# refuses (xreview #457 r1-r3).
 nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
+if [ "$nchanged" -le 300 ]; then
+  files=$("$GH" api --paginate "repos/$repo/compare/$base...$headsha" --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
+    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+else
+  files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
+    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+  head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
+  [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
+fi
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 if [ -n "$hits" ]; then
   cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR")) | (.body | @base64)' 2>/dev/null) \
@@ -86,8 +94,8 @@ if [ -n "$hits" ]; then
   done < <(while IFS= read -r b64; do   # each comment on its own: its fence state never leaks into the next (xreview #457 r2)
       printf '%s' "$b64" | base64 -d 2>/dev/null | awk '
         { line = $0 }
-        fc == "" && line ~ /^ {0,3}(```|~~~)/ { sub(/^ */, "", line); fc = substr(line, 1, 1); fl = 0; while (substr(line, fl + 1, 1) == fc) fl++; next }
-        fc != "" { l2 = line; sub(/^ {0,3}/, "", l2); n = 0; while (substr(l2, n + 1, 1) == fc) n++; if (n >= fl && substr(l2, n + 1) ~ /^[ \t]*$/) fc = ""; next }
+        fc == "" && line ~ /^[ \t]*(```|~~~)/ { sub(/^[ \t]*/, "", line); fc = substr(line, 1, 1); fl = 0; while (substr(line, fl + 1, 1) == fc) fl++; next }
+        fc != "" { l2 = line; sub(/^[ \t]*/, "", l2); n = 0; while (substr(l2, n + 1, 1) == fc) n++; if (n >= fl && substr(l2, n + 1) ~ /^[ \t]*$/) fc = ""; next }
         { print line }'; printf '\n'
     done <<< "$cm" | sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
   if [ "$stamped" != 1 ]; then

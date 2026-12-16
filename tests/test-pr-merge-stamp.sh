@@ -18,6 +18,8 @@ case "$*" in
     [ -s "$T/comments" ] && awk -v RS='\n----\n' '{ printf "%s", $0 | "base64 -w0"; close("base64 -w0"); print "" }' "$T/comments"; exit 0 ;;
   *"-X PUT"*"/pulls/7/merge"*) echo MERGESHA ;;
   *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
+  *"--jq .head.sha"*) echo "${HEAD2-$HEAD}" ;;
+  *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the big-PR path (over 300 files)
   *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
   *"/commits/main"*) echo 1111111111 ;;
 esac
@@ -72,6 +74,13 @@ for p in scripts/pr-merge.sh scripts/pr-gate.sh scripts/cascade.sh tests/test-pr
   printf 'src/app.py\n%s\n' "$p" > "$t/files"; : > "$t/comments"; run
   [ "$rc" = 4 ] && ok "the enforcement itself needs a stamp: $p" || bad "self $p [$rc]"
 done
+printf 'src/app.py\nsystemd/x.service\n' > "$t/files"; : > "$t/comments"; CHANGED=301 run
+[ "$rc" = 4 ] && grep -q '/pulls/7/files' "$t/calls" && ok "over 300 files the complete PR file list is used and a sensitive path still needs a stamp (xreview #457 r3)" || bad "big-sensitive [$rc]"
+printf 'src/app.py\n' > "$t/files"; CHANGED=301 run; [ "$rc" = 0 ] && ok "an ordinary PR over 300 files merges" || bad "big-ordinary [$rc]"
+CHANGED=301 HEAD2=ffffffffffffffffffffffffffffffffffffffff run; [ "$rc" = 3 ] && ! merged && ok "over 300 files, a head that moved during the read fails closed" || bad "big-moved [$rc]"
+printf 'scripts/vault-x.sh\n' > "$t/files"; printf -- '- Example:\n\n    ```\n    sen-stamp: abc1234\n    ```\n' > "$t/comments"; run
+[ "$rc" = 4 ] && ok "a stamp inside an indented fence (a list item) is refused (xreview #457 r3)" || bad "indented-fence [$rc]"
+printf 'src/app.py\n' > "$t/files"; : > "$t/comments"; run
 grep -q 'compare/main...abc1234def5678' "$t/calls" && ok "the file list is read by the head SHA (compare), not the PR's current head" || bad "compare-by-sha"
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
