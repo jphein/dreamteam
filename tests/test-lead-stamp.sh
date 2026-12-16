@@ -305,7 +305,8 @@ mkdir -p "$T/slowpy"; printf '#!/bin/sh\nsleep 30\n' > "$T/slowpy/python3"; chmo
 ok "oracle: a decision slower than the bound fails closed on the key (a timed-out hook would pass it)" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "cat ~/.config/lead-stamp/id_ed25519")" = 2 ] && grep -q "rc 124" "$T/gerr"'
 ok "oracle: a slow decision on an unrelated command passes" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "ls /")" = 0 ]'
 ok "oracle: a glob too wide to expand decides inside the bound and passes when it cannot name the key" 's=$(date +%s); r=$(guard Bash "$OTHER_SID" "ls /*/*/*/*/*.md"); [ "$r" = 0 ] && [ $(( $(date +%s) - s )) -lt 3 ]'
-ok "oracle: a glob too wide to expand fails closed when its last part could name the key" '[ "$(guard Bash "$OTHER_SID" "cat /*/*/*/*/id_ed*")" = 2 ]'
+# deeper than any key path (so the component match cannot be what catches it; perturbation 2026-12-15 caught that)
+ok "oracle: a glob too wide to expand fails closed when its last part could name the key" '[ "$(guard Bash "$OTHER_SID" "cat /*/*/*/*/*/*/*/id_ed*")" = 2 ] && grep -q "matches the key" "$T/gerr"'
 ok "oracle: a wildcard directory through a symlink to the key directory is blocked" 'ln -sfn "$HOME/.config/lead-stamp" "$T/kd"; [ "$(guard Bash "$OTHER_SID" "cat $T/k?/id_ed25519")" = 2 ]'
 ok "r1#6: a payload that is not JSON but names the signer is blocked" '[ "$(printf "not json lead-stamp" | bash "$GUARD" >/dev/null 2>&1; echo $?)" = 2 ]'
 
