@@ -255,8 +255,16 @@ usage_case "--gated-sha followed by a flag (r1 case)"  --method merge --gated-sh
 usage_case "--gated-sha with no value"                 --gated-sha
 usage_case "--gated-sha empty"                         --gated-sha '' o/r 1
 usage_case "an unknown option"                         --bogus o/r 1
-for badrepo in / o/ /r o/r/x 'o r/x' or o/.. o/. ../r ./r o_/r o./r -o/r; do usage_case "repo operand '$badrepo' (r2)" "$badrepo" 1; done
+long40=$(printf 'a%.0s' $(seq 40)); name101=$(printf 'n%.0s' $(seq 101))
+for badrepo in / o/ /r o/r/x 'o r/x' or o/.. o/. ../r ./r o_/r o./r -o/r o-/r o--x/r "$long40/r" "o/$name101"; do usage_case "repo operand '$badrepo' (r2)" "$badrepo" 1; done
 usage_case "a PR number that is not a number"          o/r 1a
+# negative control: valid edge names are NOT usage errors (they reach the API: a GET, no exit 2)
+long39=$(printf 'a%.0s' $(seq 39)); name100=$(printf 'n%.0s' $(seq 100))
+for goodrepo in a-b/r "$long39/r" "o/$name100" jphein/r.name_x-1 A1-b2-C3/.github; do
+  : > "$TMP/calls.log"; run "$MERGE" --dry-run "$goodrepo" 1
+  if [ "$RC" -ne 2 ] && grep -q "^GET repos/$goodrepo/pulls/1" "$TMP/calls.log"; then pass "valid repo '${goodrepo:0:24}' reaches the API"
+  else fail "valid repo '$goodrepo' refused — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+done
 for badpr in 0 000 01; do usage_case "PR number '$badpr' (r3)" o/r "$badpr"; done
 : > "$TMP/calls.log"
 run "$MERGE" --method merge --dry-run o/r 1

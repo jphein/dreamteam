@@ -60,8 +60,9 @@ done
 repo="$1"; pr="$2"
 LABEL=squash; [ "$METHOD" = merge ] && LABEL="merge commit"
 # exactly owner/repo, both parts non-empty (xreview #471 r2: `/`, `o/`, `/r`, `o/r/x` reached the API)
-# owner: letters, digits, hyphens, not starting with a hyphen (r4: o_/r and o./r reached the API); name: also _ and .
-[[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ ]] || usage
+# GitHub's owner rule: letters and digits, single hyphens between them, at most 39 (r4: o_/r; r5: o-/r, o--x/r, 40
+# chars); the name: letters, digits, _ . -, at most 100.
+[[ "$repo" =~ ^[A-Za-z0-9](-?[A-Za-z0-9]){0,38}/[A-Za-z0-9_.-]{1,100}$ ]] || usage
 # and neither part is a dot segment (xreview #471 r3: o/.. and ../r would be normalised away in the URL)
 case "/$repo/" in */./*|*/../*) usage ;; esac
 # a positive decimal PR number, no leading zero (r3: 0 and 000 reached the API)

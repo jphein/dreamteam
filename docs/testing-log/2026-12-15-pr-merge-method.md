@@ -39,5 +39,11 @@ M6 (dot check removed) 4 FAIL, M7 (zero allowed) 3 FAIL.
 owner is now letters, digits and hyphens, not starting with a hyphen; tests add `o_/r`, `o./r`, `-o/r`. Suite 63/0; M8 (old
 owner rule) 2 FAIL; all eight mutants red.
 
+**Review round 5 (HOLD), fixed in the sixth commit:** owners ending in a hyphen, with a double hyphen, or over 39
+characters reached the API. The owner is now GitHub's rule (single hyphens between letters and digits, 1-39) and the name is
+capped at 100. Tests add `o-/r`, `o--x/r`, a 40-character owner, a 101-character name, and a negative control: five valid
+edge names (`a-b/r`, a 39-character owner, a 100-character name, `jphein/r.name_x-1`, `A1-b2-C3/.github`) still reach the
+API. Suite 72/0; M8 (r4 owner rule) 3 FAIL, M9 (no length caps) 2 FAIL; all nine mutants red.
+
 **Not covered:** a real merge commit on GitHub (the stub answers the PUT); `rebase` is refused by design, not tested against the API;
 callers (`~/work/checks/prmerge.sh`, cascade.sh) pass extra flags through unchanged but no suite runs them with `--method`.
