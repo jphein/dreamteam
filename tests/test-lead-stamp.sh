@@ -307,6 +307,11 @@ ok "oracle: a decision slower than the bound fails closed on the key (a timed-ou
 ok "#470 r1#3: a timeout above 4 s is clamped (the hook itself stops at 6)" 's=$(date +%s); r=$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=30 guard Bash "$OTHER_SID" "ls /"); [ "$r" = 0 ] && [ $(( $(date +%s) - s )) -le 6 ]'
 ok "#470 r1#3: a slow decision on a comment post fails closed" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "gh pr comment 1 --body-file /tmp/sg.fifo")" = 2 ]'
 ok "oracle: a slow decision on an unrelated command passes" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "ls /")" = 0 ]'
+ln -sfn "$LEAD_STAMP_KEY" "$T/sgk"; ln -sfn "$LS" "$T/sa"
+ok "#470 r2#5: a slow decision on an innocently named symlink to the key fails closed" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "cat sgk")" = 2 ]'
+ok "#470 r2#5: a slow decision on an innocently named symlink to the signer fails closed" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "./sa o/r#7")" = 2 ]'
+ok "#470 r2#5: a slow decision on an expansion the fallback cannot resolve fails closed" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "cat \$F")" = 2 ]'
+ok "#470 r2#5: a slow decision on an existing unrelated file passes" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "cat stamp.md")" = 0 ]'
 ok "#470 r1#4: a glob too wide to expand decides inside the bound and fails closed, saying so" 's=$(date +%s); r=$(guard Bash "$OTHER_SID" "ls /*/*/*/*/*.md"); [ "$r" = 2 ] && [ $(( $(date +%s) - s )) -lt 4 ] && grep -q "too wide to check" "$T/gerr"'
 ok "#470 r1#4: an ordinary narrow glob passes" '[ "$(gcwd Bash "$OTHER_SID" "$T" "ls *.md */*.md")" = 0 ]'
 # deeper than any key path (so the component match cannot be what catches it; perturbation 2026-12-15 caught that)

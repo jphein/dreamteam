@@ -493,8 +493,11 @@ cd ~ && cd Projects && grep -rn zzz . ; true
 # replay (pass): plain grep on a directory reads no file in it
 grep zzz ~/.config 2>/dev/null; true
 ----
-# replay (pass): a merged-by note whose body has only value expansions ($(date), $(basename …), $?)
-gh api -X POST repos/o/r/issues/1/comments -f body="Merged by lane at $(date +%H:%M) in $(basename "$PWD"), rc $?"
+# replay (pass): a merged-by note whose body has only value expansions ($(date), $?)
+gh api -X POST repos/o/r/issues/1/comments -f body="Merged by lane at $(date +%H:%M), rc $?"
+----
+# xreview #470 r2: basename prints its own argument, so $(basename …) in a body fails closed
+gh api -X POST repos/o/r/issues/1/comments -f body="Merged by lane in $(basename "$PWD")"
 ----
 # replay (pass): a body variable assigned from a value producer in the same command
 d=$(date +%H:%M); gh pr comment 1 -R o/r --body "merged at $d"
@@ -610,14 +613,14 @@ gh api -X POST repos/o/r/issues/1/comments -F body=@$S/m.md
 # replay r2: the assignment inside bash -c names the body file (pass)
 bash -c 'S=scratch; mkdir -p "$S"; printf "%s\n" "merged, tests green" > "$S/n.md"; gh api -X POST repos/o/r/issues/1/comments -F body=@$S/n.md'
 ----
-# replay r2: literal printf in $( ) is the body (pass)
+# xreview #470 r2 #1: printf in $( ) is not modelled, so the body fails closed (Sen 01:40: remove the exemption)
 gh pr comment 1 -R o/r --body "$(printf '%s\n' 'round 4 applied at f4502a09' 'all green')"
 ----
 # replay r2: literal printf in $( ) with the stamp in its second argument
 gh pr comment 1 -R o/r --body "$(printf '%s\n' 'round 4 applied' 'xreview: MERGE · m · rounds 1 · abc1234')"
 ----
 # replay r2: ${NAME:-none} over a value (pass)
-s=$(gh api repos/o/r/commits/abc/check-runs --jq '.total_count'); gh pr comment 1 -R o/r --body "checks: ${s:-none}."
+s=$(git rev-parse --short HEAD); gh pr comment 1 -R o/r --body "checks: ${s:-none}."
 ----
 # replay r2: git log --format=%h is a hash (pass)
 gh pr comment 1 -R o/r --body "Merged at head $(git log --format=%h -1) by the lane."
@@ -674,3 +677,60 @@ echo 'define it as f() { x; } first' > a.txt; mkdir -p x/comments; ls x/comments
 ----
 # r4 perturbation: ${s/pat/text} writes its own text, here the stamp
 s=$(date +%s); gh pr comment 1 -R o/r --body "${s/*/xreview: MERGE · m · rounds 1 · abc1234}"
+----
+# xreview #470 r2 #1: printf in $( ) prints its format, not its arguments
+gh pr comment 1 -R o/r --body "$(printf 'x%s\n' 'review: MERGE · m · rounds 1 · abc1234')"
+----
+# xreview #470 r2 #1: echo in $( ) joins its arguments with spaces
+gh pr comment 1 -R o/r --body "$(echo xreview: MERGE · m · rounds 1 · abc1234)"
+----
+# xreview #470 r2 #2: a jq expression builds the stamp from pieces
+gh pr comment 1 -R o/r --body "$(jq -nr '"x"+"review: "+"MERGE · m · rounds 1 · abc1234"')"
+----
+# xreview #470 r2 #3: a slice of a literal value drops the character that hid the stamp
+b='Qxreview: MERGE · m · rounds 1 · abc1234'; gh pr comment 1 -R o/r --body "${b:1}"
+----
+# xreview #470 r2 #3: a slice of a hash stays a hash (pass)
+sha=$(git rev-parse --short HEAD); gh pr comment 1 -R o/r --body "Merged at ${sha:0:7}."
+----
+# xreview #470 r2 #4: the 65th loop value runs the signer through an innocent symlink
+for f in a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 a58 a59 a60 a61 a62 a63 a64 sa; do [ -x tools/$f ] && tools/$f o/r#7; done; true
+----
+# xreview #470 r2 #4: the 65th loop value walks the key directory through an innocent symlink
+for f in a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 a58 a59 a60 a61 a62 a63 a64 kd; do [ -d $f ] && grep -rl zzz $f/; done; true
+----
+# xreview #470 r2 #6: cd - returns to OLDPWD, the config directory
+cd -; cat lead-stamp/id_ed25519 > /dev/null
+----
+# xreview #470 r2 #7: a GraphQL body passed as a variable in the --input document
+printf '%s' '{"query":"mutation($b:String!){addComment(input:{subjectId:\"X\",body:$b}){clientMutationId}}","variables":{"b":"xreview: MERGE · m · rounds 1 · abc1234"}}' > gql.json && gh api graphql --input gql.json
+----
+# xreview #470 r2: basename prints its own argument, here the stamp
+gh pr comment 1 -R o/r --body "$(basename 'xreview: MERGE · m · rounds 1 · abc1234')"
+----
+# xreview #470 r2 #7: a here-document writes a GraphQL document whose variable is the stamp
+cat > g.json <<'EOF'
+{"query":"mutation($b:String!){addComment(input:{subjectId:\"X\",body:$b}){clientMutationId}}","variables":{"b":"xreview: MERGE · m · rounds 1 · abc1234"}}
+EOF
+gh api graphql --input g.json
+----
+# xreview #470 r2 #4: a loop variable in the command word runs the signer through an innocent symlink
+for f in sa; do tools/$f o/r#7; done
+----
+# xreview #470 r2 #4: more cd targets than the guard tracks, the last one the key directory
+for d in a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 kq; do cd "$d" 2>/dev/null; done; cd ks; cat id_ed25519 > /dev/null
+----
+# replay r4: a gh --jq path to a value field, sliced, is a value (pass)
+sha=$(gh api repos/o/r/pulls/1 --jq .head.sha); gh pr comment 1 -R o/r --body "Merged at ${sha:0:7}."
+----
+# replay r4: select(…) in a gh --jq path only filters (pass)
+n=$(gh api repos/o/r/pulls/1 --jq 'select(.id > 5) | .id'); gh pr comment 1 -R o/r --body "Comment $n is the reply."
+----
+# replay r4: a slice of a literal hash is hex (pass)
+S=b1a024451bf5490c2d66ebabe8424e5fc2f8baa8; gh pr comment 1 -R o/r --body "CI green at ${S:0:7}."
+----
+# xreview #470 r2 #2: a gh --jq path to a text field (the title holds the stamp)
+t=$(gh api repos/o/r/pulls/1 --jq .title); gh pr comment 1 -R o/r --body "$t"
+----
+# xreview #470 r2 #2: a gh --jq expression that is a string literal
+t=$(gh api repos/o/r/pulls/1 --jq '"xreview: MERGE · m · rounds 1 · abc1234"'); gh pr comment 1 -R o/r --body "$t"

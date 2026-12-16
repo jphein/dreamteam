@@ -22,10 +22,33 @@ printf '%s' "$INPUT" | timeout -k 1 "$T" python3 -I "$ROOT/scripts/stamp-guard.p
 rc=$?
 case "$rc" in 0|2) exit "$rc" ;; esac
 # the decision did not run (no python3, a crash, a timeout, a payload it cannot read): fail closed on the signer, a
-# key-like path and any comment post; everything else passes
+# key-like path and any comment post; on an expansion or glob this fallback cannot resolve; and on any word that is
+# an existing path resolving to the key directory, the key or the signer, whatever its name (xreview #470 r2 #5: an
+# innocently named symlink). Everything else passes.
+opaque() {   # 0 when a word of the payload resolves to a protected path, or the payload has $ ` * ? [ in it
+  case "$INPUT" in *'$'*|*'`'*|*'*'*|*'?'*|*'['*) return 0 ;; esac
+  local cwd="" d k s w r n=0
+  [[ "$INPUT" =~ \"cwd\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && cwd="${BASH_REMATCH[1]}"
+  d="$(readlink -f -- "$HOME/.config/lead-stamp" 2>/dev/null)"
+  k="${LEAD_STAMP_KEY:+$(readlink -f -- "$LEAD_STAMP_KEY" 2>/dev/null)}"
+  s="$(readlink -f -- "$ROOT/scripts/lead-stamp" 2>/dev/null)"
+  local IFS=$' \t\n"'"'"';|&()<>=,{}'
+  local P="${INPUT//\\n/ }"; P="${P//\\t/ }"   # JSON's \n and \t separate words too
+  for w in $P; do
+    n=$((n + 1)); [ "$n" -gt 400 ] && return 0   # too many words to check inside the bound: fail closed
+    case "$w" in "~"|"~/"*) w="$HOME${w#\~}" ;; esac
+    [[ "$w" = /* ]] || w="${cwd:-.}/$w"
+    [ -e "$w" ] || [ -L "$w" ] || continue
+    r="$(readlink -f -- "$w" 2>/dev/null)" || continue
+    if [ -n "$d" ] && { [ "$r" = "$d" ] || [[ "$r" = "$d"/* ]]; }; then return 0; fi
+    if [ -n "$k" ] && { [ "$r" = "$k" ] || [ "$r" = "${k%/*}" ]; }; then return 0; fi
+    if [ -n "$s" ] && [ "$r" = "$s" ]; then return 0; fi
+  done
+  return 1
+}
 case "$INPUT" in
   *lead-stamp*|*id_ed25519*|*.config*|*comment*|*review*|*graphql*|*api.github.com*) ;;
-  *) if [ -z "$KEYNAME" ] || [[ "$INPUT" != *"$KEYNAME"* ]]; then exit 0; fi ;;
+  *) if { [ -z "$KEYNAME" ] || [[ "$INPUT" != *"$KEYNAME"* ]]; } && ! opaque; then exit 0; fi ;;
 esac
 MODE=enforce
 grep -Eq '"mode"[[:space:]]*:[[:space:]]*"off"' "$CFG" 2>/dev/null && MODE=off

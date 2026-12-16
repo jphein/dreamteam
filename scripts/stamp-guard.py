@@ -542,7 +542,21 @@ def segments(cmd: str, depth: int = 0) -> list[list[str]] | None:
     return done + extra
 
 
-def runs_signer(segs: list[list[str]], cwds: list[str] | None = None) -> bool:
+def _dir_links_signer(d: str) -> bool:
+    """Directory D holds an entry that resolves to a lead-stamp (looked at up to 512 entries; more fails closed)."""
+    try:
+        with os.scandir(d) as it:
+            for n, e in enumerate(it):
+                if n >= 512:
+                    return True
+                if os.path.basename(os.path.realpath(e.path)) == "lead-stamp":
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def runs_signer(segs: list[list[str]], cwds: list[str] | None = None, assigned: dict | None = None) -> bool:
     """A segment's command word is the signer by name, or resolves to it: a path (./x, bin/x) or a PATH lookup whose
     realpath is a lead-stamp (a symlink made earlier: xreview #470 r1 #1)."""
     for s in segs:
@@ -551,13 +565,28 @@ def runs_signer(segs: list[list[str]], cwds: list[str] | None = None) -> bool:
         w = s[0]
         if os.path.basename(w) == "lead-stamp":
             return True
-        if not w or w in KEYWORDS or re.search(r"[$`*?\[]", w):
+        if not w or w in KEYWORDS or re.search(r"[`*?\[]", w):
             continue
-        cands = ([os.path.join(c, w) for c in (cwds or [""])] if "/" in w and not os.path.isabs(os.path.expanduser(w))
-                 else [os.path.expanduser(w)] if "/" in w else [shutil.which(w) or ""])
-        for p in cands:
-            if p and os.path.basename(os.path.realpath(p)) == "lead-stamp":
+        words = [w]
+        if "$" in w:   # tools/$f in a loop: each value (xreview #470 r2 #4)
+            es = expand_all(os.path.expanduser(w) if w.startswith("~") else w, assigned or {}, _CTX.get("loops") or {})
+            if es is None:
+                # unknown: fail closed only when the literal directory before the $ holds a link to the signer
+                head = w.split("$", 1)[0]
+                if "/" in head:
+                    d = os.path.expanduser(head.rsplit("/", 1)[0] or "/")
+                    if any(_dir_links_signer(os.path.join(c, d)) for c in (cwds or [""])):
+                        return True
+                continue
+            words = es
+        for w in words:
+            if os.path.basename(w) == "lead-stamp":
                 return True
+            cands = ([os.path.join(c, w) for c in (cwds or [""])] if "/" in w and not os.path.isabs(os.path.expanduser(w))
+                     else [os.path.expanduser(w)] if "/" in w else [shutil.which(w) or ""])
+            for p in cands:
+                if p and os.path.basename(os.path.realpath(p)) == "lead-stamp":
+                    return True
     return False
 
 
@@ -591,13 +620,16 @@ def cd_dirs(segs: list[list[str]], cwd: str, assigned: dict) -> tuple[list[str],
         ops = [a for a in s[1:] if not a.startswith("-") or a == "-"]
         t = ops[0] if ops else "~"
         if t == "-":
+            unknown = True   # $OLDPWD: not known from the text (xreview #470 r2 #6)
             continue
         es = expand_all(os.path.expanduser(t) if t.startswith("~") else t, assigned, _CTX.get("loops") or {})
         if es is None or any(re.search(r"[*?\[]", e) for e in es):
             unknown = True
             continue
-        dirs += [_resolve(os.path.expanduser(e), d) for d in list(dirs) for e in es][:8]
-        dirs = list(dict.fromkeys(dirs))[:16]
+        more = list(dict.fromkeys(dirs + [_resolve(os.path.expanduser(e), d) for d in list(dirs) for e in es]))
+        if len(more) > 16:
+            unknown = True   # more directories than the guard tracks: unknown, not truncated (xreview #470 r2 #4)
+        dirs = more[:16]
     return dirs, unknown
 
 
@@ -795,7 +827,9 @@ def expand_all(word: str, assigned: dict, loops: dict) -> list[str] | None:
     outs = [word]
     for n in names:
         outs = [re.sub(r"\$\{" + n + r"\}|\$" + n + r"(?![A-Za-z0-9_])", lambda _m, v=v: v, o)
-                for o in outs for v in loops[n]][:64]
+                for o in outs for v in loops[n]]
+        if len(outs) > 64:
+            return None   # more values than the guard checks: unknown, never the first 64 (xreview #470 r2 #4)
     res = [expand(o, assigned) for o in outs]
     return None if any(r is None for r in res) else res
 
@@ -908,19 +942,44 @@ def _raw_value(text: str, i: int) -> tuple[str, int]:
 # value producers whose output is a date, a name, a number or a hash: never a comment someone wrote, so a body built
 # from them cannot carry the stamp unless its own literal text does (replay 2026-12-15: 51 of 229 changes were
 # merged-by notes posting $SHA or $(date …))
-BENIGN_PRODUCERS = {"date", "hostname", "whoami", "id", "uname", "pwd", "basename", "dirname", "seq", "expr", "nproc",
-                    "wc", "realpath", "readlink", "stat", "sha256sum", "md5sum", "true", "false"}
+# Not basename/dirname/realpath/readlink/expr/seq: they print their own arguments (xreview #470 r2 #1/#2, Sen 01:40)
+BENIGN_PRODUCERS = {"date", "hostname", "whoami", "id", "uname", "pwd", "nproc", "wc", "sha256sum",
+                    "md5sum", "true", "false"}
 GIT_BENIGN = {"rev-parse", "rev-list", "merge-base", "describe", "symbolic-ref", "hash-object", "ls-remote"}
 # git log/show printing only hashes (--format=%h): a value, like rev-parse; not with a patch, a stat or file names
 GIT_HASH_FMT = re.compile(r"--(?:format|pretty)=(?:t?format:)?(?:%[hHtTpP]|[ ,:|/-])+")
 GIT_TEXT_FLAGS = {"-p", "--patch", "--stat", "--numstat", "--shortstat", "--summary", "-u", "--raw"}
 FILTERS = {"cut", "tr", "head", "tail", "sort", "uniq", "wc", "paste", "fold", "rev", "column", "tee"}
-FREE_TEXT = re.compile(r"body|message|title|text|comment|note|description|summary|subject", re.I)
+
+
+# fields GitHub generates whose values are hashes, numbers, times, booleans or a fixed lowercase vocabulary: never
+# text a lane chose (not title/body/login/ref/name, not `state`, which can be MERGED)
+GH_VALUE_LEAF = re.compile(r"(?:\w*_)?(?:sha|oid|id|number|count|at)|\w*(?:Oid|At|Id)|mergeable(?:_state)?|merged|"
+                           r"draft|additions|deletions|changed_files|commits|conclusion|status|run_(?:number|attempt)")
+
+
+def gh_value_expr(x: str) -> bool:
+    """X, a gh --jq expression, only selects a value field: `.head.sha`, `.[] | .id`, `.check_runs | length`.
+    No quotes, functions (but length), operators or commas, so it cannot build text (xreview #470 r2 #2)."""
+    # select(…) only filters: it cannot change the text that comes out (no nested ( ) or | inside: replay r4)
+    x = re.sub(r"\|?\s*select\([^()|]*\)\s*", " ", x).strip().strip("|").strip() or "."
+    if not re.fullmatch(r"[\w.\[\]| ]+", x):
+        return False
+    parts = [q.strip() for q in x.split("|")]
+    for q in parts:
+        if q != "length" and not re.fullmatch(r"\.|(?:\.\w+|\.?\[\d*\])+", q):
+            return False
+    last = parts[-1]
+    if last == "length":
+        return True
+    names = re.findall(r"\.(\w+)", last)
+    return bool(names) and bool(GH_VALUE_LEAF.fullmatch(names[-1]))
 
 
 def benign_sub(text: str) -> bool:
-    """Whether $( TEXT ) prints only a value: its first command is a value producer (git's hash verbs, gh/jq whose
-    --jq expression names no free-text field) and the rest are filters over that output."""
+    """Whether $( TEXT ) prints only a value: its first command is a value producer (git's hash verbs, date,
+    hostname …, gh with a --jq path to a value field) and the rest are filters over that output. jq is not, and
+    gh with any other expression is not: a jq expression can build any text (xreview #470 r2 #2)."""
     segs = segments(text)
     if not segs or not segs[0]:
         return False
@@ -933,11 +992,9 @@ def benign_sub(text: str) -> bool:
         ok = bool(args) and (args[0] in GIT_BENIGN or (args[0] == "branch" and "--show-current" in args)
                              or (args[0] in ("log", "show") and any(GIT_HASH_FMT.fullmatch(a) for a in args)
                                  and not any(a in GIT_TEXT_FLAGS or a.startswith("--name") for a in args)))
-    elif base in ("gh", "jq"):
+    elif base == "gh":   # gh … --jq .head.sha: a value field, read by a path (replay r4: 16 of 20 new blocks)
         exprs = [first[i + 1] for i in range(1, len(first) - 1) if first[i] in ("--jq", "-q")]
-        if base == "jq":
-            exprs = [a for a in first[1:] if not a.startswith("-")][:1]
-        ok = bool(exprs) and not any(FREE_TEXT.search(x) for x in exprs)
+        ok = bool(exprs) and all(gh_value_expr(x) for x in exprs)
     else:
         ok = base in BENIGN_PRODUCERS
     return ok and all(s and os.path.basename(s[0]) in FILTERS for s in rest)
@@ -1013,7 +1070,6 @@ def _skel_variants(t: str, assigned: dict, loops: dict, cmd: str, depth: int = 0
     subs = substitutions(t)
     outer = t
     for s in subs:
-        pw = segments(s) if re.match(r"\s*(?:printf|echo)\s", s) else None
         m = re.fullmatch(r"\s*(?:cat\s+(?:--\s+)?|<\s*)(\S+)\s*", s)
         h = re.fullmatch(HEREDOC_SUB, s, re.S)
         cut = False
@@ -1026,9 +1082,7 @@ def _skel_variants(t: str, assigned: dict, loops: dict, cmd: str, depth: int = 0
                    and re.search(re.escape("$(" + r + ')"') + r"(?:[\s;&|]|$)", cmd)]
             h = re.fullmatch(HEREDOC_SUB, raw[0], re.S) if len(raw) == 1 else None
             cut = h is not None
-        if pw and len(pw) == 1 and pw[0][0] in ("printf", "echo") and not any(re.search(r"[$`]", a) for a in pw[0]):
-            rep = "\n".join(pw[0][1:])   # each literal argument on a line of its own: a stamp in any one shows
-        elif h:   # $(cat <<'EOF' … EOF): a quoted here-document is literal text (replay 2026-12-15 r2)
+        if h:   # $(cat <<'EOF' … EOF): a quoted here-document is literal text (replay 2026-12-15 r2)
             vs = [h.group(3)] if h.group(1) else _skel_variants(h.group(3), assigned, loops, cmd, depth + 1)
             if vs is None or len(vs) != 1:
                 return None   # several bodies spliced into one text: not modelled, fail closed
@@ -1075,9 +1129,17 @@ def _skel_variants(t: str, assigned: dict, loops: dict, cmd: str, depth: int = 0
         return names[name]
 
     def sub(m):
-        if m.group(3):
+        if m.group(4):
             return "0"
-        return val(m.group(1) or m.group(2))
+        name = m.group(1) or m.group(3)
+        if m.group(2):   # a slice or trim: only of a value producer's output, e.g. ${sha:0:8} (xreview #470 r2 #3)
+            if re.fullmatch(r"[0-9a-fA-F]{4,64}", assigned.get(name) or ""):
+                return val(name)   # a slice of a literal hash is hex: it cannot spell the stamp (replay r4)
+            v = src.get(name, "") if assigned.get(name, "") is None else ""
+            inner = re.fullmatch(r"\s*\$\((.*)\)\s*|\s*`(.*)`\s*", v, re.S)
+            if not inner or not benign_sub(inner.group(1) or inner.group(2) or ""):
+                return "\0"
+        return val(name)
 
     def alt(m):   # ${NAME:-word} / ${NAME:+word}: NAME's value or the literal word, so each is a body of its own
         word, v = m.group(2), val(m.group(1))
@@ -1091,9 +1153,10 @@ def _skel_variants(t: str, assigned: dict, loops: dict, cmd: str, depth: int = 0
         return "\0"
     outer = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?[-+]([^}]*)\}", alt, outer)
     outer = re.sub(r"\$\{?([1-9])\b\}?", pos, outer)
-    # ${NAME:0:7}, ${NAME%…}, ${NAME#…}, ${NAME^^}: a slice or trim of NAME's value is as benign as the value.
+    # ${NAME:0:7}, ${NAME%…}, ${NAME#…}, ${NAME^^}: a slice or trim is known only of a value producer's output
+    # (sha=$(git rev-parse HEAD)); of literal text it can expose a stamp (${b:1}), so it is unknown there.
     # ${NAME/pat/text} writes its own text from a pattern, so it stays unknown.
-    out = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::[0-9][^}]*|[%#^,][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)|\$([?#$!])",
+    out = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)((?::[0-9][^}]*|[%#^,][^}]*)?)\}|\$([A-Za-z_][A-Za-z0-9_]*)|\$([?#$!])",
                  sub, outer)
     if "\0" in out or re.search(r"\$[{0-9@*-]", out):
         return None
@@ -1292,14 +1355,17 @@ def tree_reads_key(segs: list[list[str]] | None, cwd: str, assigned: dict, loops
             continue
         base = os.path.basename(s[0])
         if base in ("cd", "pushd"):
-            ops = [a for a in s[1:] if not a.startswith("-")]
+            ops = [a for a in s[1:] if not a.startswith("-") or a == "-"]
             t = ops[0] if ops else "~"
-            es = expand_all(os.path.expanduser(t) if t.startswith("~") else t, assigned, loops)
+            es = None if t == "-" else expand_all(os.path.expanduser(t) if t.startswith("~") else t, assigned,
+                                                    loops)
             if es is None or any(re.search(r"[*?\[]", e) for e in es):
                 continue   # unknown: the cd check in decide() fails closed beside a key-like path
             new = [_resolve(os.path.expanduser(e), d) for d in run for e in es]
             stay = run if any(not os.path.isdir(n) for n in new) else []
-            run = list(dict.fromkeys([n for n in new if os.path.isdir(n)] + stay))[:16] or run
+            run = list(dict.fromkeys([n for n in new if os.path.isdir(n)] + stay)) or run
+            if len(run) > 16:
+                return "cd into more directories than the guard tracks"   # xreview #470 r2 #4
             continue
         if not reads_tree(s):
             continue
@@ -1656,6 +1722,12 @@ def jq_inputs_why(args: list[str], segs: list[list[str]], assigned: dict, cmd: s
     return ""
 
 
+def _body_shaped(t: str) -> bool:
+    """T, as gh posts it, carries the stamp: as text, as $'…', in a JSON document's strings (--input, graphql
+    variables) or in a graphql body:"…" literal (xreview #470 r2 #7)."""
+    return (shaped(t) or shaped(_ansi_c(t)) or shaped(_json_body(t)) or any(shaped(b) for b in gql_bodies(t)))
+
+
 def written_here(segs: list[list[str]], target: str, cwd: str | list[str], assigned: dict, cmd: str = "") -> str:
     """Why TARGET, a body file, cannot be checked as it is on disk: something in the same command writes it first
     (xreview #470 r1 #2: an existing innocent file overwritten before gh reads it). '' when nothing writes it, or only
@@ -1673,12 +1745,24 @@ def written_here(segs: list[list[str]], target: str, cwd: str | list[str], assig
             texts, why = _printed(base, args, assigned, cmd)
             if why:
                 return why
-            if any(shaped(t) or shaped(_ansi_c(t)) for t in texts):
+            if any(_body_shaped(t) for t in texts):
                 return f"{base} writes the stamp shape to the body file"
             continue
         if base == "cat" and first_redirect is not None and not [
                 a for a in s[1:first_redirect] if not a.startswith("-") and not a.startswith("<")]:
-            continue   # cat > f <<EOF: the here-document is in the command text, which is read
+            # cat > f <<EOF: judge the here-document as gh will read the file, JSON and graphql included
+            if _CTX.get("in_cat"):
+                return "the body file is written by cat from its input"   # no here-document: re-entered
+            _CTX["in_cat"] = True
+            try:
+                t = file_text(target, cmd, assigned, _CTX.get("loops") or {})
+            finally:
+                _CTX["in_cat"] = False
+            if t is None:
+                return "the body file is written by a here-document the guard cannot read"
+            if _body_shaped(t):
+                return "cat writes the stamp shape to the body file"
+            continue
         if base == "jq":   # jq -n --arg b TEXT '{body:$b}' > f, or printf … | jq -Rs …: read what it is built from
             why = jq_inputs_why(s[1:first_redirect] if first_redirect is not None else s[1:], segs, assigned, cmd)
             if why:
@@ -1723,7 +1807,7 @@ def decide(payload: dict) -> tuple[str, str, str]:
     cwds, cd_unknown = cd_dirs(segs or [], cwd, assigned)
     _CTX["cwds"] = cwds
     # (B): unparsable text that names the signer counts as running it (fail closed)
-    signer = runs_signer(segs, cwds) if segs is not None else bool(
+    signer = runs_signer(segs, cwds, assigned) if segs is not None else bool(
         re.search(r"(^|[^\w.-])lead-stamp(\s|$|[\"';|&)])", cmd))
     why_b = ""
     hit = SIGNERISH.search(cmd)

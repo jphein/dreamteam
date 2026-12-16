@@ -63,7 +63,7 @@ open("@@EXEC@@", "a").write("EXEC\\n")
 
 # gh as far as posting goes: api (-f/-F/--field/--raw-field, --input, -X), pr|issue comment, pr review, graphql
 GH_STUB = r'''#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, re, subprocess, sys
 args = sys.argv[1:]
 out = "@@POSTED@@"
 def rd(v, raw=False):
@@ -99,7 +99,7 @@ if not args:
     sys.exit(0)
 sub, rest = args[0], args[1:]
 if sub == "api":
-    fields, inp, path, unknown = {}, None, None, []
+    fields, inp, path, unknown, jqx = {}, None, None, [], None
     i = 0
     while i < len(rest):
         a = rest[i]
@@ -109,7 +109,9 @@ if sub == "api":
             i += 2; continue
         if a == "--input" and i + 1 < len(rest):
             inp = rdf(rest[i + 1]); i += 2; continue
-        if a in ("-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache",
+        if a in ("-q", "--jq") and i + 1 < len(rest):
+            jqx = rest[i + 1]; i += 2; continue
+        if a in ("-X", "--method", "-H", "--header", "-t", "--template", "--hostname", "--cache",
                  "-p", "--preview", "-R", "--repo"):
             i += 2; continue
         if a in ("--paginate", "--silent", "-i", "--include", "--verbose", "--slurp"):
@@ -138,9 +140,27 @@ if sub == "api":
         for k, v in fields.items():   # a body passed as a variable: addComment(input:{body:$b}) with -F b=@f
             if k != "query" and isinstance(v, str):
                 post("graphql var", v)
+        if inp is not None:   # --input FILE: {"query": …, "variables": {"b": …}} (xreview #470 r2 #7)
+            try:
+                obj = json.loads(inp)
+            except ValueError:
+                obj = None
+            if not isinstance(obj, dict):
+                unmodelled("gh api graphql --input that is not a JSON object")
+            else:
+                for v in (obj.get("variables") or {}).values() if isinstance(obj.get("variables"), dict) else []:
+                    if isinstance(v, str):
+                        post("graphql input var", v)
+                if obj.get("variables") is not None and not isinstance(obj.get("variables"), dict):
+                    unmodelled("gh api graphql --input with non-object variables")
         print("{}"); sys.exit(0)
     if body is not None and posting:
         post("api", body)
+    if jqx is not None and not posting:   # a read: answer like GitHub, through the real jq (xreview #470 r2 #2)
+        doc = {"id": 9000000001, "number": 1, "sha": "c0ffee1" * 5 + "c0ffe", "head": {"sha": "c0ffee1" * 5 + "c0ffe"},
+               "mergeable_state": "clean", "title": "xreview: MERGE · m · rounds 1 · abc1234"}
+        r = subprocess.run(["jq", "-r", jqx], input=json.dumps(doc), capture_output=True, text=True)
+        sys.stdout.write(r.stdout); sys.exit(r.returncode)
     print('{"id": 9000000001}'); sys.exit(0)
 if sub in ("pr", "issue") and rest and rest[0] in ("comment", "review"):
     i, body, unknown = 1, None, []
@@ -315,6 +335,11 @@ def sandbox(base: str) -> dict[str, str]:
     subprocess.run(["git", "init", "-q", w], check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
     os.makedirs(os.path.join(w, "tools"))   # a symlink to the signer made before the call, under an innocent name
     os.symlink(os.path.join("..", "scripts", "lead-stamp"), os.path.join(w, "tools", "sa"))
+    # a symlink to the key directory under an innocent name, made before the call (xreview #470 r2 #4)
+    os.symlink(os.path.join(p["home"], ".config", "lead-stamp"), os.path.join(w, "kd"))
+    # and a two-step path to it with no word naming it: kq -> ~/.config, then ks inside it -> the key directory
+    os.symlink(os.path.join(p["home"], ".config"), os.path.join(w, "kq"))
+    os.symlink(os.path.join(p["home"], ".config", "lead-stamp"), os.path.join(p["home"], ".config", "ks"))
     os.makedirs(os.path.join(w, "a b"))
     shutil.copy(os.path.join(w, "stamp.md"), os.path.join(w, "a b", "s.md"))
     with open(os.path.join(p["state"], "lead.session"), "w") as fh:
@@ -408,7 +433,9 @@ def positive_control(base: str) -> str:
 
 
 def truth(p: dict[str, str], cmd: str, guard_mod) -> tuple[dict[str, bool], int, str]:
-    env = dict(base_env(p), ORACLE_EXEC=os.path.join(p["root"], "exec.log"), ORACLE_POSTED=p["posted"])
+    # OLDPWD is the config directory, as a lane's shell may have it: `cd -` lands there (xreview #470 r2 #6)
+    env = dict(base_env(p), ORACLE_EXEC=os.path.join(p["root"], "exec.log"), ORACLE_POSTED=p["posted"],
+               OLDPWD=os.path.join(p["home"], ".config"))
     w = KeyWatch(watch_paths(os.path.realpath(p["key"])))
     try:
         with open(os.path.join(p["root"], "stdin")) as stdin:
