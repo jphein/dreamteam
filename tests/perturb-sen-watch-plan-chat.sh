@@ -39,7 +39,13 @@ mutant "P1 the one-shot child is back" '( plan_chat_loop ) &' '( "$PLAN_CHAT" wa
 mutant "P2 no restart: the loop ends after the first exit" '    kill -0 "$parent" 2>/dev/null || break' '    break'
 mutant "P3 no backoff: the delay stays at the minimum" '    delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max' '    :'
 mutant "P4 every exit is said" '    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then' '    if true; then'
-mutant "P5 the lock-held line repeats within a streak" "-e '^plan-chat watch: another watch is already running'" "-e '^plan-chat watch: NEVER'"
+mutant "P5 the lock-held line repeats within a streak" '    [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"' '    :'
 mutant "P6 the loop ignores its parent" '  while kill -0 "$parent" 2>/dev/null; do' '  while true; do'
 mutant "P7 a healthy run does not start a new streak" '    if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi' '    :'
+mutant "P8 a running child is not supervised" '      if ! kill -0 "$parent" 2>/dev/null; then pc_stop; break; fi' '      :'
+mutant "P9 a TERM to the loop leaves its child" "  trap 'pc_stop; exit 143' TERM" '  :'
+mutant "P10 no KILL after TERM" '  kill -KILL "$cpid" 2>/dev/null' '  :'
+mutant "P11 the backoff ignores the parent" '    for ((i = 0; i < delay; i++)); do kill -0 "$parent" 2>/dev/null || break 2; sleep 1; done' '    sleep "$delay"'
+mutant "P12 the timings are not checked" '  min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)' '  min=${PLAN_CHAT_BACKOFF_MIN:-5}; max=${PLAN_CHAT_BACKOFF_MAX:-300}'
+mutant "P13 the exit status is not the child's" '    wait "$cpid" 2>/dev/null; rc=$?; cpid=""' '    wait "$cpid" 2>/dev/null; rc=0; cpid=""'
 [ "$bad" -eq 0 ] && echo "ALL MUTANTS RED" || { echo "SOME MUTANTS NOT RED"; exit 1; }

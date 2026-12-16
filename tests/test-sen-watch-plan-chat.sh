@@ -6,12 +6,16 @@
 # What sen-watch must hold:
 #   • the child is restarted whenever it ends while the watch (its parent) lives, and the restart takes over the lock
 #     once the old holder is gone;
-#   • the restarts back off: the delay doubles from PLAN_CHAT_BACKOFF_MIN up to PLAN_CHAT_BACKOFF_MAX;
-#   • a streak of exits is said once ("[plan-chat] watch ended ..."), and within it the lock-held line is not repeated;
-#   • a run that lasted PLAN_CHAT_HEALTHY or more starts a new streak (said again, delay back to the minimum);
-#   • the loop ends when the parent is gone, and never starts a child then.
-# ISOLATION: lineout and plan_chat_loop are cut out of the script and run unmodified against a stub plan-chat
-# (PLAN_CHAT) and a stand-in parent (PC_PARENT, a sleep). No plan, no network.
+#   • the restarts back off: the delay doubles from PLAN_CHAT_BACKOFF_MIN up to PLAN_CHAT_BACKOFF_MAX; a run that lasted
+#     PLAN_CHAT_HEALTHY or more starts a new streak with the delay back at the minimum;
+#   • a streak of exits is said once ("[plan-chat] watch ended (exit N ...)"), and within it the lock-held line is not
+#     repeated;
+#   • nothing outlives the watch (xreview r1 on #473): when the parent goes while a child runs, the child gets TERM, then
+#     KILL, and the loop ends; a TERM to the loop ends its child; the backoff ends with the parent; with the parent
+#     already gone no child starts;
+#   • the timings are whole seconds in range, else their defaults (MIN 0 does not spin).
+# ISOLATION: lineout and the plan-chat functions are cut out of the script and run unmodified against a stub plan-chat
+# (PLAN_CHAT; every start counted, its pid written) and a stand-in parent (PC_PARENT, a sleep). No plan, no network.
 #
 # Run standalone:  bash tests/test-sen-watch-plan-chat.sh
 set -uo pipefail
@@ -19,7 +23,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/scripts/sen-watch.sh"
 TMP="$(mktemp -d)"
 PIDS=()
-cleanup() { local p; for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done; [ -f "$TMP/stub.pid" ] && kill "$(cat "$TMP/stub.pid")" 2>/dev/null; rm -rf "$TMP"; }
+cleanup() { local p; for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done
+  for p in $(cat "$TMP"/stub.pid.* 2>/dev/null); do kill -KILL "$p" 2>/dev/null; done; rm -rf "$TMP"; }
 trap cleanup EXIT
 PASS=0; FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
@@ -29,55 +34,95 @@ finish() { echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exi
 bash -n "$W" && pass "sen-watch.sh parses" || fail "sen-watch.sh has a syntax error"
 grep -q '^( plan_chat_loop ) &$' "$W" && pass "the watch runs plan-chat through the restart loop" || fail "plan_chat_loop is not started by the watch"
 ! grep -q '^( ~/.local/bin/plan-chat watch' "$W" && pass "the one-shot plan-chat child is gone" || fail "the one-shot plan-chat child is still there"
-source <(sed -n '/^lineout() {/,/^}/p; /^plan_chat_loop() {/,/^}/p' "$W")
-declare -F plan_chat_loop >/dev/null && declare -F lineout >/dev/null && pass "plan_chat_loop and lineout are defined in sen-watch.sh" || { fail "plan_chat_loop or lineout is missing"; finish; }
+FUNCS="lineout pc_int pc_alive plan_chat_loop pc_stop"
+source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^plan_chat_loop() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W")
+for f in $FUNCS; do declare -F "$f" >/dev/null || { fail "$f is missing from sen-watch.sh"; finish; }; done
+pass "lineout and the plan-chat functions are defined in sen-watch.sh"
 
 LOCKED='plan-chat watch: another watch is already running; this one exits'
-# stub BODY: a plan-chat whose `watch` runs BODY; every start is counted in $TMP/n.
-stub() { printf '#!/usr/bin/env bash\necho x >> "%s/n"\n%s\n' "$TMP" "$1" > "$TMP/pc"; chmod +x "$TMP/pc"; : > "$TMP/n"; rm -f "$TMP/stub.pid"; }
+# stub BODY: a plan-chat whose `watch` runs BODY; every start appends to $TMP/n and writes its pid to $TMP/stub.pid.<n>.
+stub() { printf '#!/usr/bin/env bash\necho x >> "%s/n"; echo $$ > "%s/stub.pid.$(wc -l < "%s/n")"\n%s\n' "$TMP" "$TMP" "$TMP" "$1" > "$TMP/pc"
+  chmod +x "$TMP/pc"; : > "$TMP/n"; rm -f "$TMP"/stub.pid.*; }
 starts() { wc -l < "$TMP/n" | tr -d ' '; }
-parent() { sleep 120 & PARENT=$!; PIDS+=("$PARENT"); }
+lastpid() { cat "$TMP/stub.pid.$(starts)" 2>/dev/null; }
+alive() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$s" in ""|Z*) return 1;; esac; }
+parent() { sleep 300 & PARENT=$!; PIDS+=("$PARENT"); }
+endparent() { { kill -KILL "$PARENT"; wait "$PARENT"; } 2>/dev/null; }
 loop() {  # env assignments for the loop; output in $TMP/out
-  ( env "$@" PC_PARENT="$PARENT" PLAN_CHAT="$TMP/pc" bash -c "$(declare -f lineout plan_chat_loop); plan_chat_loop" ) > "$TMP/out" 2>&1 &
+  ( env "$@" PC_PARENT="$PARENT" PLAN_CHAT="$TMP/pc" bash -c "$(declare -f $FUNCS); plan_chat_loop" ) > "$TMP/out" 2>&1 &
   LOOP=$!; PIDS+=("$LOOP")
 }
-ended_within() {  # secs: the loop process is gone within that many seconds
+loop_ended_within() {  # secs
   local i; for i in $(seq 1 $(( $1 * 10 ))); do kill -0 "$LOOP" 2>/dev/null || return 0; sleep 0.1; done; return 1
 }
+await() {  # secs, fixed string: wait for it in the output
+  local i; for i in $(seq 1 $(( $1 * 10 ))); do grep -qF -- "$2" "$TMP/out" && return 0; sleep 0.1; done; return 1
+}
 count() { grep -cF -- "$1" "$TMP/out"; }
+show() { tr '\n' '|' < "$TMP/out" | cut -c1-300; }
 
-# 1. Takeover: the first two starts find the lock held (the dying old watcher); the third gets it and hears JP.
-stub "c=\$(wc -l < \"$TMP/n\")
-if [ \"\$c\" -le 2 ]; then echo '$LOCKED'; exit 0; fi
-echo 'plan-chat watch: listening for JP (after #4)'; echo '[#5] JP: hi'; echo \$\$ > \"$TMP/stub.pid\"; exec sleep 60"
+# 1. Takeover: the first two starts find the lock held; the third gets it and hears JP. Then ONLY the parent goes, with
+#    that child still running: the child must be ended and the loop must end.
+stub "if [ \"\$(wc -l < \"$TMP/n\")\" -le 2 ]; then echo '$LOCKED'; exit 0; fi
+echo 'plan-chat watch: listening for JP (after #4)'; echo '[#5] JP: hi'; exec sleep 300"
 parent; loop PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=4 PLAN_CHAT_HEALTHY=30
-for i in $(seq 1 80); do grep -q 'JP: hi' "$TMP/out" && break; sleep 0.1; done
-grep -qx '\[plan-chat\] \[#5\] JP: hi' "$TMP/out" && pass "the restart takes over the lock and JP's line reaches the watch ($(starts) starts)" || fail "JP's line never arrived: $(tr '\n' '|' < "$TMP/out")"
+await 8 'JP: hi'
+grep -qx '\[plan-chat\] \[#5\] JP: hi' "$TMP/out" && pass "the restart takes over the lock and JP's line reaches the watch ($(starts) starts)" || fail "JP's line never arrived: $(show)"
 [ "$(count "$LOCKED")" -eq 1 ] && pass "the lock-held line is said once in a streak" || fail "lock-held line count $(count "$LOCKED")"
 [ "$(count '[plan-chat] watch ended')" -eq 1 ] && pass "the streak of exits is said once" || fail "'watch ended' count $(count '[plan-chat] watch ended')"
 [ "$(count 'listening for JP')" -eq 0 ] && pass "the listening line is still dropped" || fail "the listening line reached the watch"
-{ kill -KILL "$PARENT"; wait "$PARENT"; } 2>/dev/null; kill "$(cat "$TMP/stub.pid")" 2>/dev/null
-ended_within 3 && pass "the loop ends once the parent is gone" || fail "the loop outlived its parent"
+child=$(lastpid); endparent
+loop_ended_within 4 && pass "the parent gone while a child runs: the loop ends" || fail "the loop outlived its parent while a child ran"
+! alive "$child" && pass "... and the running child is ended with it" || fail "the child outlived the watch (pid $child)"
 
-# 2. Backoff: the lock stays held; starts at 0, 1, 3, 7 s with MIN 1 and MAX 4 (a constant 1 s would be about 8).
+# 2. A TERM to the loop while a child runs ends the child too.
+stub "echo '[#6] JP: there'; exec sleep 300"
+parent; loop PLAN_CHAT_BACKOFF_MIN=1
+await 4 'JP: there'; child=$(lastpid)
+kill -TERM "$LOOP"; loop_ended_within 4; sleep 0.5
+! alive "$child" && pass "a TERM to the loop ends its child" || fail "the child outlived a TERM to the loop (pid $child)"
+endparent
+
+# 3. A child that ignores TERM is killed (KILL after 5 s) once the parent is gone.
+stub "trap '' TERM; echo '[#7] JP: stubborn'; while :; do sleep 0.2; done"
+parent; loop PLAN_CHAT_BACKOFF_MIN=1
+await 4 'JP: stubborn'; child=$(lastpid); endparent
+loop_ended_within 9 && ! alive "$child" && pass "a child that ignores TERM is killed and the loop ends" || fail "a TERM-ignoring child survived (pid $child)"
+
+# 4. Backoff: the lock stays held; starts at 0, 1, 3, 7 s with MIN 1 and MAX 4 (a constant 1 s would be about 8).
 stub "echo '$LOCKED'; exit 0"
 parent; loop PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=4 PLAN_CHAT_HEALTHY=30
-sleep 8.5; n=$(starts); { kill -KILL "$PARENT"; wait "$PARENT"; } 2>/dev/null
+sleep 8.5; n=$(starts); endparent
 [ "$n" -ge 3 ] && [ "$n" -le 5 ] && pass "the restarts back off ($n starts in 8.5 s)" || fail "no backoff: $n starts in 8.5 s"
 [ "$(count '[plan-chat] watch ended')" -eq 1 ] && pass "a long streak is still said once (hourly at most)" || fail "'watch ended' count $(count '[plan-chat] watch ended') in one streak"
-ended_within 6 && pass "the loop ends after its current delay once the parent is gone" || fail "the loop outlived its parent (backoff)"
+loop_ended_within 6 || fail "the loop outlived its parent (backoff case)"
+# 4b. The parent gone in the middle of a long backoff (30 s): the loop ends within a second or two, not at its end.
+stub "echo '$LOCKED'; exit 0"
+parent; loop PLAN_CHAT_BACKOFF_MIN=30 PLAN_CHAT_BACKOFF_MAX=30
+sleep 1.5; endparent
+loop_ended_within 2 && pass "the parent gone during a 30 s backoff: the loop ends within 2 s" || fail "the loop slept out its backoff after the parent was gone"
 
-# 3. A run that lasted PLAN_CHAT_HEALTHY or more starts a new streak: each such exit is said.
-stub "sleep 2; exit 0"
-parent; loop PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=4 PLAN_CHAT_HEALTHY=1
-sleep 5.5; { kill -KILL "$PARENT"; wait "$PARENT"; } 2>/dev/null
-[ "$(count '[plan-chat] watch ended (exit 0 after 2s); restarting it in 1s')" -ge 2 ] && pass "each healthy run's exit is said, delay back to the minimum" || fail "healthy runs not reset: $(tr '\n' '|' < "$TMP/out")"
-ended_within 4 || fail "the loop outlived its parent (healthy)"
+# 5. The exit status is the child's own, and a healthy run after a grown delay resets it: two quick exits (3), then a
+#    run of 2 s (HEALTHY 2) that exits 0: said again, with the delay back at 1 s.
+stub "if [ \"\$(wc -l < \"$TMP/n\")\" -le 2 ]; then exit 3; fi; sleep 2; exit 0"
+parent; loop PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=4 PLAN_CHAT_HEALTHY=2
+await 9 'exit 0 after'
+endparent
+grep -qF '[plan-chat] watch ended (exit 3 after 0s); restarting it in 1s' "$TMP/out" && pass "a non-zero exit is reported with its status" || fail "exit 3 not reported: $(show)"
+grep -qF '[plan-chat] watch ended (exit 0 after 2s); restarting it in 1s' "$TMP/out" && pass "a healthy run after a grown delay resets it to the minimum and is said" || fail "no reset after a healthy run: $(show)"
+loop_ended_within 3 || fail "the loop outlived its parent (reset case)"
 
-# 4. The parent already gone: no child is ever started.
+# 6. Timings out of range or not numbers take their defaults: MIN 0 (would spin) and MAX abc give 5 s and 300 s.
+stub "echo '$LOCKED'; exit 0"
+parent; loop PLAN_CHAT_BACKOFF_MIN=0 PLAN_CHAT_BACKOFF_MAX=abc PLAN_CHAT_HEALTHY=-1
+sleep 3; n=$(starts); endparent
+[ "$n" -eq 1 ] && grep -qF 'restarting it in 5s, then backing off to 300s' "$TMP/out" && pass "bad timings take their defaults (MIN 0 does not spin)" || fail "bad timings used: $n starts in 3 s: $(show)"
+loop_ended_within 3 || fail "the loop outlived its parent (bad timings)"
+
+# 7. The parent already gone: no child is ever started.
 stub "echo started; exit 0"
 ( exit 0 ) & PARENT=$!; wait "$PARENT"   # a parent that has already exited (a TERM sent right after a fork can be lost)
 loop PLAN_CHAT_BACKOFF_MIN=1
-ended_within 2 && [ "$(starts)" -eq 0 ] && pass "with the parent gone, no child is started" || fail "a child started with no parent ($(starts) starts)"
+loop_ended_within 2 && [ "$(starts)" -eq 0 ] && pass "with the parent gone, no child is started" || fail "a child started with no parent ($(starts) starts)"
 
 finish

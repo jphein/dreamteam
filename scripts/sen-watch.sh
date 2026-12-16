@@ -49,20 +49,45 @@ HB_PID=$!
 # unwatched for 7 minutes). The child now restarts whenever it ends while this watch lives, after a backoff:
 # PLAN_CHAT_BACKOFF_MIN (5 s) doubling to PLAN_CHAT_BACKOFF_MAX (300 s); a run that lasted PLAN_CHAT_HEALTHY (60 s) or
 # more resets it. A streak of exits is said once ("[plan-chat] watch ended ...") and then at most hourly; within a
-# streak the lock-held line is not repeated. Seams for the test only: PLAN_CHAT, the three above, PC_PARENT.
+# streak the lock-held line is not repeated. No line is lost in the gap: plan-chat keeps its cursor in watch.json and
+# the next start replays from it ("listening for JP (after #N)").
+# Lifetime (xreview r1 on #473): the child runs in the background and is looked at every second; when the watch is
+# gone it gets TERM (plan-chat stops within a second on TERM), then KILL after 5 s, and the loop ends. The backoff
+# looks at the watch every second too. A TERM to the loop ends its child the same way. The three timings are whole
+# seconds in range (MIN and MAX 1..3600, HEALTHY 1..86400, MIN <= MAX), else their defaults.
+# Seams for the test only: PLAN_CHAT, the three timings, PC_PARENT.
 PLAN_CHAT="${PLAN_CHAT:-$HOME/.local/bin/plan-chat}"
+pc_int() {        # pc_int <value> <lo> <hi> <default>: the value when it is a whole number in lo..hi, else the default
+  case "$1" in ''|*[!0-9]*) echo "$4"; return ;; esac
+  if [ "${#1}" -le 6 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo "$1"; else echo "$4"; fi
+}
+pc_alive() {      # pc_alive <pid>: the process exists and is not a zombie
+  local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  case "$s" in ""|Z*) return 1 ;; esac
+}
 plan_chat_loop() {
-  local parent=${PC_PARENT:-$$} min=${PLAN_CHAT_BACKOFF_MIN:-5} max=${PLAN_CHAT_BACKOFF_MAX:-300} healthy=${PLAN_CHAT_HEALTHY:-60}
-  local delay streak=0 said=0 t0 rc dur
+  local parent=${PC_PARENT:-$$} min max healthy delay streak=0 said=0 t0 rc dur skip fd opid i
+  cpid=""
+  min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)
+  healthy=$(pc_int "${PLAN_CHAT_HEALTHY:-}" 1 86400 60); [ "$min" -le "$max" ] || max=$min
   delay=$min
+  trap 'pc_stop; exit 143' TERM
   while kill -0 "$parent" 2>/dev/null; do
+    skip='^plan-chat watch: listening'
+    [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"
     t0=$(date +%s)
-    if [ "$streak" -eq 0 ]; then
-      "$PLAN_CHAT" watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] '
-    else
-      "$PLAN_CHAT" watch 2>&1 | grep --line-buffered -v -e '^plan-chat watch: listening' -e '^plan-chat watch: another watch is already running' | lineout '[plan-chat] '
-    fi
-    rc=${PIPESTATUS[0]}; dur=$(( $(date +%s) - t0 ))
+    exec {fd}> >(grep -E --line-buffered -v "$skip" | lineout '[plan-chat] ')
+    opid=$!
+    "$PLAN_CHAT" watch >&"$fd" 2>&1 &
+    cpid=$!
+    exec {fd}>&-
+    while pc_alive "$cpid"; do
+      if ! kill -0 "$parent" 2>/dev/null; then pc_stop; break; fi
+      sleep 1
+    done
+    wait "$cpid" 2>/dev/null; rc=$?; cpid=""
+    wait "$opid" 2>/dev/null   # every line of this run is out before the next line is said
+    dur=$(( $(date +%s) - t0 ))
     if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi
     streak=$((streak + 1))
     kill -0 "$parent" 2>/dev/null || break
@@ -70,9 +95,15 @@ plan_chat_loop() {
       echo "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds" | lineout '[plan-chat] '
       said=$(date +%s)
     fi
-    sleep "$delay" & wait $!
+    for ((i = 0; i < delay; i++)); do kill -0 "$parent" 2>/dev/null || break 2; sleep 1; done
     delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max
   done
+}
+pc_stop() {       # end the running child: TERM, then KILL after 5 s
+  [ -n "${cpid:-}" ] || return 0
+  kill -TERM "$cpid" 2>/dev/null
+  local i; for i in 1 2 3 4 5 6 7 8 9 10; do pc_alive "$cpid" || return 0; sleep 0.5; done
+  kill -KILL "$cpid" 2>/dev/null
 }
 ( plan_chat_loop ) &
 ( agent-mail watch sen | lineout '[agent-mail] ' ) &

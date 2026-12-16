@@ -2,41 +2,61 @@
 
 Order: friction row 361 (2026-12-04 18:0x). The watch was re-armed at once, and the new plan-chat child found watch.lock still held by
 the dying old watcher. It printed "another watch is already running" and exited, and JP's plan-chat lines went unwatched for 7
-minutes. Sen 2026-12-16 04:18 ordered the lane's own friction rows, oldest first, one PR each. Lane: nebula-management.
+minutes. Sen 2026-12-16 04:18 ordered the lane's own friction rows, oldest first, one PR each. Lane: nebula-management. PR #473.
 
-**What changed.** `scripts/sen-watch.sh` runs plan-chat through `plan_chat_loop`:
-- the child restarts whenever it ends while the watch lives;
-- the delay starts at `PLAN_CHAT_BACKOFF_MIN` (5 s) and doubles up to `PLAN_CHAT_BACKOFF_MAX` (300 s);
-- a run of `PLAN_CHAT_HEALTHY` (60 s) or more resets the delay and starts a new streak;
-- a streak is said once (`[plan-chat] watch ended (exit N after Ds); restarting it in Xs ...`), then at most hourly, and within a streak
-  plan-chat's lock-held line is dropped.
+**What changed.** `scripts/sen-watch.sh` runs plan-chat through `plan_chat_loop`.
+- **Restart:** the child restarts whenever it ends while the watch lives. The delay starts at `PLAN_CHAT_BACKOFF_MIN` (5 s) and doubles
+  up to `PLAN_CHAT_BACKOFF_MAX` (300 s). A run of `PLAN_CHAT_HEALTHY` (60 s) or more resets the delay and starts a new streak.
+- **Lines:** a streak is said once (`[plan-chat] watch ended (exit N after Ds); restarting it in Xs ...`), then at most hourly. Within a
+  streak, plan-chat's lock-held line is dropped.
+- **Lifetime (review round 1):** the child runs in the background and is looked at every second. When the watch is gone, the child gets
+  TERM, then KILL after 5 s. A TERM to the loop ends its child too, and the backoff checks the watch every second.
+- **Timings:** each must be a whole number in range, else its default.
+- **No line lost in the gap:** plan-chat keeps its cursor in `watch.json`, and the next start replays from it (plan-chat's own
+  `watch()`, read 2026-12-16).
 
-**The suite (new, 14 checks)** cuts `lineout` and `plan_chat_loop` out of the script and runs them unmodified. A stub plan-chat stands in
-(`PLAN_CHAT`, its starts counted), with a stand-in parent (`PC_PARENT`, a sleep):
-- takeover: two lock-held exits, then the third start hears JP; his line arrives, the lock-held line once, "watch ended" once, no
-  listening line, and the loop ends once the parent is gone;
-- backoff: the lock held throughout, MIN 1, MAX 4: 3 to 5 starts in 8.5 s (4 measured; a constant delay gives 9), "watch ended" once;
-- a healthy run (HEALTHY 1, each run 2 s): each exit is said, with the delay back to 1 s;
-- the parent already gone: no child starts;
-- static: the watch starts `( plan_chat_loop ) &` and the old one-shot child line is gone.
+**The suite (new, 19 checks)** cuts `lineout`, `pc_int`, `pc_alive`, `plan_chat_loop` and `pc_stop` out of the script and runs them
+unmodified. A stub plan-chat stands in (`PLAN_CHAT`; every start counted, its pid written), with a stand-in parent (`PC_PARENT`, a
+sleep).
+- **Takeover:** two lock-held exits, then the third start hears JP. His line arrives, the lock-held line once, "watch ended" once, no
+  listening line. Then only the parent is killed: the loop ends and the running child is ended with it.
+- **TERM:** a TERM to the loop ends its running child.
+- **TERM ignored:** a child that ignores TERM is killed, and the loop ends.
+- **Backoff:** the lock held throughout, MIN 1, MAX 4: 3 to 5 starts in 8.5 s (4 measured). With no backoff, 9; and when the first
+  draft's suite ran with empty timings, 555. "watch ended" is said once, and the loop ends within seconds of the parent going during a
+  backoff.
+- **Exit status and reset:** exit 3 is reported as exit 3. After two quick exits, a run that lasted HEALTHY resets the delay to 1 s and
+  is said.
+- **Bad timings:** MIN 0, MAX abc and HEALTHY -1 take 5 s and 300 s (1 start in 3 s).
+- **No parent:** with the parent already gone, no child starts.
+- **Static:** the watch starts `( plan_chat_loop ) &`, and the old one-shot child line is gone.
 
-**Mutants (`tests/perturb-sen-watch-plan-chat.sh`, by hand, all RED):**
+**Mutants (`tests/perturb-sen-watch-plan-chat.sh`, by hand):**
 
-| Mutant | What it breaks | Failing |
-|---|---|---|
-| P1 | the one-shot child is back | 1 |
-| P2 | no restart | 5 |
-| P3 | no backoff | 1 (9 starts) |
-| P4 | every exit is said | 2 |
-| P5 | the lock-held line repeats | 1 |
-| P6 | the loop ignores its parent | 1 |
-| P7 | a healthy run keeps the streak | 1 |
+| Mutant | What it breaks |
+|---|---|
+| P1 | the one-shot child is back |
+| P2 | no restart |
+| P3 | no backoff |
+| P4 | every exit is said |
+| P5 | the lock-held line repeats |
+| P6 | the loop ignores its parent |
+| P7 | a healthy run keeps the streak |
+| P8 | a running child is not supervised |
+| P9 | a TERM to the loop leaves its child |
+| P10 | no KILL after TERM |
+| P11 | the backoff ignores the parent |
+| P12 | the timings are not checked |
+| P13 | the exit status is not the child's |
 
-**A test-harness trap, found here:** a TERM sent to a `sleep &` right after the fork can be lost (the first draft's case 4 then waited
-120 s in `wait`). The stand-in parents are now ended with SIGKILL and reaped, and the "parent gone" case uses a parent that has already
-exited.
+Results are in the PR.
+
+**A test-harness trap, found here:** a TERM sent to a `sleep &` right after the fork can be lost (the first draft's last case then
+waited 120 s in `wait`). The stand-in parents are ended with SIGKILL and reaped, and the "parent gone" case uses a parent that has
+already exited.
 
 **Not covered:**
 - **The plan half of the row:** plan-chat itself retrying its lock for 30 s lives in plan.realm.watch, not here.
 - **The re-arm habit:** the lead stopping the old Monitor before arming the new one is a practice, with no mechanism here.
-- **The live watch:** the suite runs the function, not a live sen-watch under a Monitor.
+- **The live watch:** the suite runs the functions, not a live sen-watch under a Monitor, and the replay-from-cursor contract is read
+  from plan-chat's source, not tested here.
