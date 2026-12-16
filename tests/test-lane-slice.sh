@@ -374,11 +374,13 @@ ok "each timer has its service and a CHECKS.md row" 'for u in dreamteam-host-io 
 # (PR A, #288, pinned here that no root helper shipped with it. PR B, #291, ships one. The boundary is kept as an
 # ALLOWLIST (xreview #291 r2 finding 6): the host-side files are exactly these, so another helper, system unit or
 # user-manager drop-in cannot arrive without this check turning red. A positive control proves the check sees one.)
-HOSTFILES="scripts/host/io-shield scripts/host/io-shield-accept scripts/host/io-shield-install scripts/host/reap-fambuild-agents systemd/system/README.md systemd/system/dreamteam-io-shield.service systemd/system/dreamteam-io-shield.timer systemd/system/reap-fambuild-agents.service systemd/system/reap-fambuild-agents.timer systemd/system/sudoers.d/dreamteam-io-shield.in systemd/system/user@.service.d/20-delegate-io.conf"
+# (30-projects-mount.conf, #450 (user manager after home-jp-Projects.mount), merged 2026-12-15 16:00 without a stamp and accepted by Sen
+# after the fact: the allowlist matches what he accepted, so the twelfth entry is his ruling, not a loophole.)
+HOSTFILES="scripts/host/io-shield scripts/host/io-shield-accept scripts/host/io-shield-install scripts/host/reap-fambuild-agents systemd/system/README.md systemd/system/dreamteam-io-shield.service systemd/system/dreamteam-io-shield.timer systemd/system/reap-fambuild-agents.service systemd/system/reap-fambuild-agents.timer systemd/system/sudoers.d/dreamteam-io-shield.in systemd/system/user@.service.d/20-delegate-io.conf systemd/system/user@.service.d/30-projects-mount.conf"
 # every entry is a REGULAR FILE: the listing carries the type (f) beside the name, so a symlink, a FIFO or a socket at an
 # allowed name is a different entry and the check is red (xreview #291 r3 finding 6)
 boundary() { [ "$(cd "$1" && find scripts/host systemd/system -mindepth 1 ! -type d -printf '%y %p\n' 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" = "$(printf 'f %s ' $HOSTFILES)" ]; }
-ok "the host-side files (scripts/host, systemd/system) are exactly the eleven listed here, each a regular file, nothing more" 'boundary "$ROOT"'
+ok "the host-side files (scripts/host, systemd/system) are exactly the twelve listed here, each a regular file, nothing more" 'boundary "$ROOT"'
 BR="$T/boundary"; mkdir -p "$BR"; cp -r "$ROOT/scripts" "$ROOT/systemd" "$BR/"
 ok "…and the check is not vacuous: a planted user-manager drop-in in a copy turns it red" 'boundary "$BR" && { touch "$BR/systemd/system/user@.service.d/99-planted.conf"; ! boundary "$BR"; }'
 rm -f "$BR/systemd/system/user@.service.d/99-planted.conf"
