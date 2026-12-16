@@ -124,6 +124,27 @@ stays green.
   - bad `TRANSCRIPTS_VERIFY_CHUNK_S` values are fail lines.
 - **Mutants:** A28 to A36.
 
+**Round 6 (xreview #474 r5 HOLD):**
+- **The findings:**
+  - a retry marker that could not be written (a directory there, say) made every failure a first failure, so a failing chunk
+    was retried on every pass and the cycle never ended;
+  - a marker left when a cycle completed without its chunk was not cleared, so the next cycle's first failure of that chunk
+    was passed over with no retry;
+  - a marker that could not be removed went unsaid.
+- **The fixes:**
+  - a first failure whose marker cannot be written counts as the second: the chunk is passed over, and the line says why;
+  - the marker is cleared (`clear_retry`) after a chunk succeeds, after its second failure, and when a cycle completes;
+  - a marker that stays after a removal is a warn.
+- **New checks (79 in all):**
+  - a directory as the marker: the failed chunk is passed over at once, and both the write and the removal are said;
+  - a stale marker is cleared when the cycle completes (cursor past every name);
+  - the next cycle's first failure is then retried, not passed over (the marker is not removed by the test between them).
+- **Mutants:**
+  - A37: an unwritten marker still means a retry;
+  - A38: a stale marker survives completion;
+  - A39: a marker that stays is not said.
+  - A14 was re-pointed to the new success line.
+
 **Also green at this change:**
 - `tests/test-sync-phase2.sh`: 178 passed.
 - `tests/test-transcripts-push-mux.sh`: 46 passed.

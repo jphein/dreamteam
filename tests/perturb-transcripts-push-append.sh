@@ -46,7 +46,7 @@ mut "A10 an empty mode value accepted as 0" 'APPEND="${TRANSCRIPTS_APPEND-0}"' '
 mut "A11 never a cycle" 'if [ "$APPEND" = 1 ] && [ "$VERIFYH" -gt 0 ]; then' 'if false; then'
 mut "A12 a chunk without --checksum" 'rsync -a --no-owner --no-group --checksum --partial-dir' 'rsync -a --no-owner --no-group --partial-dir'
 mut "A13 a failed chunk moves the cursor" 'file(s), checked again next pass"; return' 'file(s), checked again next pass"'
-mut "A14 exit 24 retried forever" '      0|24) rm -f -- "$VRETRY"' '      0) rm -f -- "$VRETRY"'
+mut "A14 exit 24 retried forever" '      0|24) clear_retry;' '      0) clear_retry;'
 mut "A15 a cycle pass stops the appends" 'if [ "$APPEND" = 1 ]; then CPFLAGS=(--append);' 'if [ "$APPEND" = 1 ] && [ "$VERIFY" = 0 ]; then CPFLAGS=(--append);'
 mut "A16 the stamp age ignored (a cycle every pass)" ' || [ -n "$(find "$VSTAMP" -maxdepth 0 -mmin +$(( VERIFYH * 60 )) 2>/dev/null)" ]; then VERIFY=1; fi' ' || true; then VERIFY=1; fi'
 mut "A17 an old stamp never due" ' || [ -n "$(find "$VSTAMP" -maxdepth 0 -mmin +$(( VERIFYH * 60 )) 2>/dev/null)" ]; then VERIFY=1; fi' '; then VERIFY=1; fi'
@@ -70,5 +70,8 @@ mut "A33 a chunk runs with the destination out of reach" '    10|12|30|35|255) V
 mut "A34 the chunk list's sort result ignored" 'if ! LC_ALL=C sort -z -t " " -k2 "$list" > "$sorted" 2>/dev/null || [' 'if ! { LC_ALL=C sort -z -t " " -k2 "$list" > "$sorted" 2>/dev/null; true; } && ['
 mut "A35 a cursor that stays is not said" '    if [ -e "$VCUR" ] || [ -L "$VCUR" ]; then VWARN=' '    if false; then VWARN='
 mut "A36 CHUNK_S not checked" '[[ "$VCHUNKS" =~ ^[1-9][0-9]{0,3}$ ]] ||' 'true ||'
+mut "A37 an unwritten retry marker still means a retry" '            if publish_state "$VRETRY" "$firstp"; then' '            if publish_state "$VRETRY" "$firstp" || true; then'
+mut "A38 a stale marker survives the cycle's completion" '    [ ! -e "$VRETRY" ] && [ ! -L "$VRETRY" ] || clear_retry' '    true'
+mut "A39 a marker that stays is not said" '  if [ -e "$VRETRY" ] || [ -L "$VRETRY" ]; then VWARN=' '  if false; then VWARN='
 echo "----"; echo "mutants: $n, red: $dead, not applied or not built: $bad"
 [ "$dead" -eq "$n" ] && [ "$bad" -eq 0 ]

@@ -423,6 +423,10 @@ publish_state() {   # publish_state <path> <content>: a new file renamed over <p
   local t; t=$(mktemp "$STATE/.transcripts-push.vstate.XXXXXX") && printf '%s' "$2" > "$t" && mv -fT -- "$t" "$1" 2>/dev/null && return 0
   rm -f -- "${t:-}"; return 1
 }
+clear_retry() {   # the retry marker names one chunk; it goes when that chunk is done with, and one that stays is said
+  rm -f -- "$VRETRY" 2>/dev/null
+  if [ -e "$VRETRY" ] || [ -L "$VRETRY" ]; then VWARN="$VWARN; verify: the retry marker could not be removed ($VRETRY)"; fi
+}
 verify_chunk() {
   local LC_ALL=C cur="" rec p sz vb=0 taken=0 rest=0 full=0 firstp="" lastp="" vrc vsent chunkf sorted nrec=0 wbad=0 retry=""
   if plainstate "$VCUR"; then IFS= read -r -d '' cur < "$VCUR" || true; fi   # the whole file is the path (no NUL in it)
@@ -452,15 +456,22 @@ verify_chunk() {
     rm -f -- "$chunkf"
     vsent=$(grep -cE '^[<>]f[^ ]{9} [0-9]+ ' "$rout")
     case "$vrc" in
-      0|24) rm -f -- "$VRETRY" 2>/dev/null; VLINE="; verify: $taken checked this pass ($vsent replaced)" ;;
+      0|24) clear_retry; VLINE="; verify: $taken checked this pass ($vsent replaced)" ;;
       *)  # AT MOST TWO TRIES a cycle: the first failure keeps the cursor (checked again next pass); a second failure of the
-          # chunk that starts at the same name moves on past it, naming it as not checked this cycle
+          # chunk that starts at the same name moves on past it, naming it as not checked this cycle. A first failure
+          # whose marker cannot be written counts as the second (xreview r5): a retry that is never recorded would
+          # otherwise be retried on every pass, the cycle never ending
           if [ "$retry" != "$firstp" ]; then
-            publish_state "$VRETRY" "$firstp" || true
-            VWARN="; verify: rsync exit $vrc on a chunk of $taken file(s), checked again next pass"; return
-          fi
-          rm -f -- "$VRETRY" 2>/dev/null
-          VWARN="; verify: a chunk of $taken file(s) from $(enc "$firstp") failed twice (rsync exit $vrc), not checked this cycle" ;;
+            if publish_state "$VRETRY" "$firstp"; then
+              VWARN="; verify: rsync exit $vrc on a chunk of $taken file(s), checked again next pass"; return
+            fi
+            VWARN="; verify: the retry marker could not be written ($VRETRY), so the chunk is not tried again"
+            clear_retry
+            VWARN="$VWARN; verify: a chunk of $taken file(s) from $(enc "$firstp") failed (rsync exit $vrc), not checked this cycle"
+          else
+            clear_retry
+            VWARN="$VWARN; verify: a chunk of $taken file(s) from $(enc "$firstp") failed twice (rsync exit $vrc), not checked this cycle"
+          fi ;;
     esac
   else
     rm -f -- "$chunkf"
@@ -472,6 +483,8 @@ verify_chunk() {
     if [ -n "$VLINE" ]; then VLINE="$VLINE, cycle complete"; else VLINE="; verify: cycle complete"; fi
     rm -f -- "$VCUR" 2>/dev/null
     if [ -e "$VCUR" ] || [ -L "$VCUR" ]; then VWARN="$VWARN; verify: the cursor could not be removed ($VCUR): the next pass checks again"; fi
+    # a marker left from this cycle (its chunk gone from the list, say) must not cut the next cycle's first try (xreview r5)
+    [ ! -e "$VRETRY" ] && [ ! -L "$VRETRY" ] || clear_retry
     publish_state "$VSTAMP" "" || VWARN="$VWARN; verify: the cycle is complete but its stamp could not be written ($VSTAMP): the next pass starts a new cycle"
   fi
 }

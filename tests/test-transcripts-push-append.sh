@@ -202,6 +202,23 @@ out2=$(SHIM_FAIL_CHECKSUM=12 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
 [ "$(cat "$VCUR" 2>/dev/null)" = "$firstname" ] && [ ! -e "$VRT" ] && case "$out2" in *"verify: a chunk of 1 file(s) from $firstname failed twice (rsync exit 12), not checked this cycle"*) true ;; *) false ;; esac \
   && ok "a second failure of the same chunk moves the cursor past it and names it" || bad "second failure: cursor=$(cat "$VCUR" 2>&1) '$out2'"
 run >/dev/null
+# xreview r5: a retry marker that cannot be written (a directory there) counts as the second failure, so the chunk is
+# passed over at once, never retried on every pass; the marker that cannot be removed is said
+touch -d '25 hours ago' "$VST"; rm -f "$VCUR" "$VRT"; mkdir "$VRT"
+out=$(SHIM_FAIL_CHECKSUM=12 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
+[ "$(cat "$VCUR" 2>/dev/null)" = "$firstname" ] && case "$out" in *"verify: the retry marker could not be written ($VRT), so the chunk is not tried again"*"the retry marker could not be removed"*"verify: a chunk of 1 file(s) from $firstname failed (rsync exit 12), not checked this cycle"*) true ;; *) false ;; esac \
+  && ok "an unwritable retry marker: the failed chunk is passed over at once and the marker is said" || bad "unwritable marker: cursor=$(cat "$VCUR" 2>&1) '$out'"
+rmdir "$VRT"; rm -f "$VCUR"; run >/dev/null
+# xreview r5: a marker left when a cycle completes without its chunk (the cursor already past every name) is cleared,
+# so the next cycle's first failure gets its retry
+touch -d '25 hours ago' "$VST"; printf '%s' '~~past-every-name' > "$VCUR"; printf '%s' "$firstname" > "$VRT"
+out=$(run)
+[ ! -e "$VRT" ] && [ ! -e "$VCUR" ] && case "$out" in *"verify: cycle complete"*) true ;; *) false ;; esac \
+  && ok "a stale retry marker is cleared when the cycle completes" || bad "stale marker: retry=$(cat "$VRT" 2>&1) '$out'"
+touch -d '25 hours ago' "$VST"; rm -f "$VCUR"   # the marker is NOT removed here: the cycle's completion must have done it
+out=$(SHIM_FAIL_CHECKSUM=12 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
+case "$out" in *"verify: rsync exit 12 on a chunk of 1 file(s), checked again next pass"*) ok "... and the next cycle's first failure is retried, not passed over" ;; *) bad "after a stale marker: '$out'" ;; esac
+rm -f "$VRT"; run >/dev/null
 # the time bound: a chunk slower than TRANSCRIPTS_VERIFY_CHUNK_S ends (timeout 124) and counts as a failure
 touch -d '25 hours ago' "$VST"; rm -f "$VCUR" "$VRT"; t0=$SECONDS
 out=$(SHIM_SLOW_CHECKSUM=8 TRANSCRIPTS_VERIFY_CHUNK_S=1 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
