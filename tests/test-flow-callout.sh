@@ -21,6 +21,21 @@
 # Run standalone:  bash tests/test-flow-callout.sh
 set -uo pipefail
 
+# HERMETIC IDENTITY (friction 2026-12-15 15:49, nebula-excelsior-road). With DREAMTEAM_AGENT_ID empty, lib/agent-id.sh walks the
+# hook's ANCESTORS for an `--agent-id` flag, so a suite started from inside a teammate's shell saw that teammate: 22 of 99 checks
+# failed with mine=<the caller>, while the same suite under systemd-run passed 99/99 for the same reason. The suite therefore
+# re-runs ITSELF once, detached (`setsid -f`, parent init): every hook it starts then has an ancestor chain that ends at init and
+# carries no flag, exactly the systemd-run condition. Output and exit status come back through files. FLOW_CALLOUT_DETACHED marks the
+# inner run (and a perturbation runner may set it to 1 to keep its own process tree).
+if [ -z "${FLOW_CALLOUT_DETACHED:-}" ]; then
+  W="$(mktemp -d "${TMPDIR:-/tmp}/flowcallout-detach.XXXXXX")" || exit 1
+  trap 'rm -rf "$W"' EXIT
+  FLOW_CALLOUT_DETACHED=1 setsid -f bash -c 'bash "$0" > "$1/out" 2>&1; echo $? > "$1/rc.tmp"; mv "$1/rc.tmp" "$1/rc"' "$0" "$W" < /dev/null > /dev/null 2>&1
+  n=0; while [ ! -f "$W/rc" ] && [ "$n" -lt 24000 ]; do sleep 0.05; n=$((n + 1)); done
+  [ -f "$W/rc" ] || { echo "FAIL: the detached run did not finish in 20 min"; exit 124; }
+  cat "$W/out"; exit "$(cat "$W/rc")"
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOOK="${FLOW_CALLOUT_HOOK:-$ROOT/scripts/flow-callout.sh}"   # tests/perturb-flow-callout.sh points this at a mutated copy
 
@@ -104,6 +119,14 @@ calls() { if [ -f "$FIX/curl.log" ]; then wc -l < "$FIX/curl.log" | tr -d ' '; e
 urls() { if [ -f "$FIX/curl.log" ]; then cut -f1 "$FIX/curl.log" | tr '\n' ' '; fi; }
 
 T0=1763430000   # an epoch in 2026-11
+
+# HERMETIC CONTROL (identity leak): with a fake teammate ancestor (argv carries --agent-id leaky-mate@team) the walk DOES resolve it
+# (the leak that used to fail 22 checks), and this suite's own ancestry resolves no teammate (it runs detached, see the top).
+printf '#!/usr/bin/env bash\n. "%s/scripts/lib/agent-id.sh"; dt_agent_id; echo\n' "$ROOT" > "$TMP/idprobe.sh"
+leak_direct=$(IDP="$TMP/idprobe.sh" env -u DREAMTEAM_AGENT_ID bash -c 'bash "$IDP"; true' x --agent-id leaky-mate@team 2>/dev/null | tr -d '\n')
+own_id=$(env -u DREAMTEAM_AGENT_ID bash "$TMP/idprobe.sh" 2>/dev/null | tr -d '\n')
+[ "$leak_direct" = "leaky-mate@team" ] && pass "CONTROL: under a teammate ancestor the walk resolves that teammate (the leak exists)" || fail "control: the walk gave '$leak_direct' (expected leaky-mate@team): the fixture cannot see the leak"
+[ -z "$own_id" ] && pass "this suite's own ancestry resolves no teammate: the caller's identity cannot leak into a check" || fail "the suite runs under teammate '$own_id': the detached re-run did not take"
 
 echo "── flow-callout.sh (Stop hook: say where your open rows stand) ──────────"
 
