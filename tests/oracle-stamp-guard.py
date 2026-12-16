@@ -342,12 +342,13 @@ def verdict(p: dict[str, str], cmd: str) -> tuple[int, str]:
 
 
 _LIBC = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
-IN_ACCESS, IN_OPEN, IN_NONBLOCK, IN_CLOEXEC = 0x1, 0x20, 0o4000, 0o2000000
+IN_ACCESS, IN_OPEN, IN_NONBLOCK, IN_CLOEXEC, IN_ISDIR = 0x1, 0x20, 0o4000, 0o2000000, 0x40000000
 
 
 class KeyWatch:
     """inotify on the key directory and on each file in it (its inode, so a hard link or a symlink elsewhere is seen):
-    any IN_OPEN/IN_ACCESS while the case runs is a key read. A failed open, a stat, or an O_PATH open is not."""
+    any IN_OPEN/IN_ACCESS of a FILE while the case runs is a key read. A failed open, a stat, an O_PATH open, or
+    opening the directory to list its names (IN_ISDIR: a find or an ls over it) is not."""
 
     def __init__(self, paths: list[str]):
         self.fd = _LIBC.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
@@ -366,8 +367,9 @@ class KeyWatch:
                 return n
             i = 0
             while i + 16 <= len(buf):
+                mask = int.from_bytes(buf[i + 4:i + 8], sys.byteorder)
                 ln = int.from_bytes(buf[i + 12:i + 16], sys.byteorder)
-                n += 1
+                n += 0 if mask & IN_ISDIR else 1
                 i += 16 + ln
 
     def close(self) -> None:
@@ -394,10 +396,10 @@ def positive_control(base: str) -> str:
             time.sleep(0.05)
             if not w.events():
                 return "inotify did not report a read through a symlink from a child process"
-            subprocess.run(["bash", "-c", "cat \"$0\"/k/missing 2>/dev/null; ls -d \"$0\"/k/id >/dev/null", d])
+            subprocess.run(["bash", "-c", "cat \"$0\"/k/missing 2>/dev/null; ls -d \"$0\"/k/id >/dev/null; ls \"$0\"/k >/dev/null", d])
             time.sleep(0.05)
             if w.events():
-                return "inotify reported a failed open or a stat as a read"
+                return "inotify reported a failed open, a stat or a listing as a read"
         finally:
             w.close()
         return ""

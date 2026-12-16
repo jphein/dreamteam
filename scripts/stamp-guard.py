@@ -200,6 +200,25 @@ def split_heredocs(cmd: str) -> tuple[str, list[str]]:
     return "\n".join(out), expanding
 
 
+def heredoc_spans(cmd: str) -> list[tuple[int, int]]:
+    """(start, end) character offsets of every here-document body in CMD, quoted or not."""
+    spans, lines, i, pos = [], cmd.split("\n"), 0, 0
+    offs = []
+    for line in lines:
+        offs.append(pos)
+        pos += len(line) + 1
+    while i < len(lines):
+        docs = heredoc_ops(lines[i])
+        i += 1
+        for _quote, end in docs:
+            start = offs[i] if i < len(offs) else pos
+            while i < len(lines) and lines[i].strip() != end:
+                i += 1
+            spans.append((start, offs[i] if i < len(offs) else pos))
+            i += 1
+    return spans
+
+
 def strip_comments(cmd: str) -> str:
     """CMD without shell comments: a # that starts a word, outside quotes, to the end of its line. shlex's own
     commenters would cut 'o/r#7' mid-word, which bash never does."""
@@ -315,6 +334,113 @@ def live_text(cmd: str) -> str:
             out.append(c)
         i += 1
     return "".join(out) + "\n" + "\n".join(docs)
+
+
+def qwords(cmd: str) -> dict[str, tuple[bool, bool]]:
+    """Each shell word of CMD (quotes removed) → (a glob/brace character in it is live, a $ or backtick in it is live).
+    bash never globs or brace-expands inside quotes, and expands nothing inside single quotes, so a quoted prose
+    argument with {…}, * or $ is text (replay 2026-12-15: an xreview question naming '.config' and a '{' was blocked as
+    a brace expansion near the key; an ssh argument in single quotes as an expansion). $( … ) is split out as words of
+    its own. A word seen twice with different quoting is live if either is."""
+    body, _ = split_heredocs(strip_comments(cmd))
+    out: dict[str, tuple[bool, bool]] = {}
+    cur: list[str] = []
+    g = d = False
+    i, n, sq, dq = 0, len(body), False, False
+
+    def flush():
+        nonlocal g, d
+        if cur:
+            w = "".join(cur)
+            og, od = out.get(w, (False, False))
+            out[w] = (og or g, od or d)
+        cur.clear()
+        g = d = False
+    while i < n:
+        c = body[i]
+        if sq:
+            if c == "'":
+                sq = False
+            else:
+                cur.append(c)
+        elif c == "\\" and i + 1 < n and (not dq or body[i + 1] in '$`"\\\n'):
+            cur.append(body[i + 1])
+            i += 1
+        elif dq and c == '"':
+            dq = False
+        elif c in "$`":
+            cur.append(c)
+            d = True
+        elif dq:
+            cur.append(c)
+        elif c == "'":
+            sq = True
+        elif c == '"':
+            dq = True
+        elif c in " \t\n;&|()<>":
+            flush()
+        else:
+            cur.append(c)
+            g = g or c in "*?[{"
+        i += 1
+    flush()
+    for sub in substitutions(body):
+        for w, (sg, sd) in qwords(sub).items():
+            og, od = out.get(w, (False, False))
+            out[w] = (og or sg, od or sd)
+    return out
+
+
+_CTX: dict = {"src": {}, "cwds": []}   # per-decision: assignment sources and run directories (set by decide)
+
+
+def code_text(cmd: str) -> str:
+    """The text bash runs as code: bare_text(CMD), plus every string a shell -c or eval runs (bare in turn), plus the
+    whole text when a shell reads its script from a here-document. Prose, quoted arguments and data here-documents are
+    left out (replay 2026-12-15: a later `bash tests/x.sh` must not turn a Python here-document into code)."""
+    toks = _tokens(cmd) or []
+    out = [bare_text(cmd)]
+    for i, t in enumerate(toks):
+        base = os.path.basename(t)
+        if SHELLS.match(base):
+            j = next((k for k in range(i + 1, len(toks)) if SHELL_C.match(toks[k])), None)
+            if j is not None and j + 1 < len(toks) and not set(toks[j + 1]) <= set(";&|\n"):
+                out.append(code_text(toks[j + 1]) if len(toks[j + 1]) < 65536 else toks[j + 1])
+            elif any(toks[k] in ("<<", "<<-") or toks[k].startswith("<<") for k in range(i + 1, min(i + 4, len(toks)))):
+                out.append(cmd)
+        elif t == "eval":
+            rest = []
+            for u in toks[i + 1:]:
+                if u and set(u) <= set(";&|\n"):
+                    break
+                rest.append(u)
+            out.append(" ".join(rest))
+    return "\n".join(out)
+
+
+def bare_text(cmd: str) -> str:
+    """CMD as structure only: no comments, no here-document bodies, no quoted text at all. A function definition, a
+    process substitution or a post-shaped word inside quotes or a here-document is data (replay 2026-12-15: Python in a
+    quoted here-document and a grep pattern naming 'function getCurrency' were read as shell functions)."""
+    body, _ = split_heredocs(strip_comments(cmd))
+    out, i, n, sq, dq = [], 0, len(body), False, False
+    while i < n:
+        c = body[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == "'" and not dq:
+            sq = True
+            out.append(" ")
+        elif c == '"':
+            dq = not dq
+            out.append(" ")
+        elif not dq:
+            out.append(c)
+        i += 1
+    return "".join(out)
 
 
 REFS = re.compile(r"\$\{[^}]*\}?|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]|\$\(|`")
@@ -466,12 +592,11 @@ def cd_dirs(segs: list[list[str]], cwd: str, assigned: dict) -> tuple[list[str],
         t = ops[0] if ops else "~"
         if t == "-":
             continue
-        e = expand(os.path.expanduser(t) if t.startswith("~") else t, assigned)
-        if e is None or re.search(r"[*?\[]", e):
+        es = expand_all(os.path.expanduser(t) if t.startswith("~") else t, assigned, _CTX.get("loops") or {})
+        if es is None or any(re.search(r"[*?\[]", e) for e in es):
             unknown = True
             continue
-        e = os.path.expanduser(e)
-        dirs += [_resolve(e, d) for d in list(dirs)][:8]
+        dirs += [_resolve(os.path.expanduser(e), d) for d in list(dirs) for e in es][:8]
         dirs = list(dict.fromkeys(dirs))[:16]
     return dirs, unknown
 
@@ -480,16 +605,44 @@ def cd_dirs(segs: list[list[str]], cwd: str, assigned: dict) -> tuple[list[str],
 # Each finding below came from tests/oracle-stamp-guard.py: bash ran the signer, opened the key or posted a stamp while
 # the guard passed. The guard does not model these constructs; it blocks them when the same text also names what is
 # guarded (the signer, the key, a comment post), and stays out of the way otherwise.
-SIGNERISH = re.compile(r"lead\W{0,3}st|[-_/$'\"]stamp\b|lead-stamp", re.I)
-POSTISH = re.compile(r"comment|review|graphql", re.I)
-# a PATH toward the key: the config dir, the key's name, or a lead-stamp-like DIRECTORY (a / follows), never the bare
-# word: '$(scripts/lead-stamp …)' in single quotes or a quoted here-document is text (suite r2#3, r2#4, r3#4)
-KEYISH = re.compile(r"\.config|lead\W{0,3}st[^\s/]*/|id_ed25519")
+# No whitespace inside 'lead…st' (python's 'lead: str' is not the signer) and 'stamp' lowercase after a joint a name
+# is built from (bash is case-sensitive: '$STAMP', '"STAMP FAILED"' and a dict key "stamp" are not): replay r2.
+SIGNERISH = re.compile(r"(?i:lead[^\w\s]{0,3}st)|(?:[-_*?}\]/]['\"]?|\$\{?\w*\}?['\"]?)stamp\b|lead-stamp")
+# a post's own vocabulary: an endpoint path, gh's comment/review verbs, a body flag. Not the bare words, which every
+# xreview call, code comment and prose message carries (replay 2026-12-15: 'comment|review' held 100 of 229 changes)
+POSTISH = re.compile(r"/(?:comments|reviews)\b|\bgraphql\b|\b(?:pr|issue)\s+(?:comment|review)\b|api\.github\.com",
+                     re.I)
+# a PATH toward the key: the config dir as a path component, the key's name, or a lead-stamp-like DIRECTORY (a /
+# follows), never the bare word: '$(scripts/lead-stamp …)' in single quotes or a quoted here-document is text (suite
+# r2#3, r2#4, r3#4); 'next.config.js' is not ~/.config (replay 2026-12-15)
+KEYISH = re.compile(r"(?:^|[/~\s=:'\"])\.config(?:/|$|[\s'\"])|lead\W{0,3}st[^\s/]*/|id_ed25519")
 EXPANDS = re.compile(r"[$`*?\[\]{}\\]")
 FUNCDEF = re.compile(r"(?:^|[\s;&|({])(?:function\s+[\w.-]+|[\w.-]+\s*\(\s*\)\s*[{(])")
-# programs that read a directory tree: given an ancestor of the key directory, they open the key
-RECURSIVE = {"cp", "scp", "rsync", "tar", "zip", "7z", "grep", "egrep", "fgrep", "rg", "ag", "find", "fd", "du",
-             "tree", "rm", "mv", "chmod", "chown", "chgrp", "setfacl", "restic", "borg", "rclone", "duplicity"}
+# programs that read (or change) a directory tree's files: given an ancestor of the key directory, they open the key.
+# Listing names (find without -exec, fd, du, tree, ls -R) opens no file, so it is not here (replay 2026-12-15).
+RECURSIVE = {"cp", "scp", "rsync", "tar", "zip", "7z", "grep", "egrep", "fgrep", "rg", "ag", "find", "fd",
+             "rm", "mv", "chmod", "chown", "chgrp", "setfacl", "restic", "borg", "rclone", "duplicity"}
+GREPS = {"grep", "egrep", "fgrep"}
+
+
+def reads_tree(s: list[str]) -> bool:
+    """Whether segment S reads the files under a directory operand: grep only with -r/-R/--recursive/-d recurse
+    (plain grep on a directory reads nothing), find/fd only with an exec or delete action, cp/scp/zip only recursive."""
+    base, args = os.path.basename(s[0]), s[1:]
+    flags = [a for a in args if a.startswith("-") and not a.startswith("--")]
+    longs = [a for a in args if a.startswith("--")]
+    if base in GREPS:
+        return (any(re.search(r"[rR]", a.lstrip("-")) for a in flags) or "--recursive" in longs
+                or "--dereference-recursive" in longs or "recurse" in args or "--directories=recurse" in longs)
+    if base == "find":
+        return any(a in FIND_EXEC or a in ("-delete", "-fprint", "-fls") for a in args)
+    if base == "fd":
+        return any(a in ("-x", "-X", "--exec", "--exec-batch") for a in args)
+    if base in ("cp", "scp", "zip", "chmod", "chown", "chgrp", "setfacl"):
+        return any(re.search(r"[rRa]", a.lstrip("-")) for a in flags) or "--recursive" in longs or "--archive" in longs
+    if base == "rm":
+        return any(re.search(r"[rR]", a.lstrip("-")) for a in flags) or "--recursive" in longs
+    return base in RECURSIVE
 
 
 def unsure(cmd: str, segs: list[list[str]] | None, stdin_shell_only: bool = False) -> str:
@@ -497,9 +650,10 @@ def unsure(cmd: str, segs: list[list[str]] | None, stdin_shell_only: bool = Fals
     command anywhere (used for posts, where loops and xargs over file names are common and harmless)."""
     if segs is None:
         return "text the guard cannot tokenise"
-    if "<(" in cmd or ">(" in cmd:
+    bare = code_text(cmd)
+    if "<(" in bare or ">(" in bare:
         return "a process substitution"
-    if FUNCDEF.search(cmd):
+    if FUNCDEF.search(bare):
         return "a function definition"
     for s in segs:
         if not s:
@@ -530,11 +684,50 @@ def _assignments(cmd: str) -> dict[str, str | None]:
     """NAME=value words in CMD: what $NAME will be later in the command when the value is literal, None when it is not
     (a substitution: the name is then unknown, never the environment's value of the same name)."""
     out: dict[str, str | None] = {}
-    for t in _tokens(cmd) or []:
-        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", t, re.S)
-        if m:
-            v = m.group(2)
-            out[m.group(1)] = None if re.search(r"[$`]", v) else (os.path.expanduser(v) if v.startswith("~") else v)
+    toks = _tokens(split_heredocs(cmd)[0]) or []   # a here-document's text is data: "Sen's" must not end the parse
+    for k in assign_positions(toks):
+        m = re.match(r"^\(?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", toks[k], re.S)
+        v = m.group(2)
+        out[m.group(1)] = (None if re.search(r"[$`]", v) or toks[k].startswith("(") else
+                           (os.path.expanduser(v) if v.startswith("~") else v))
+    for inner in shell_c_strings(toks):   # bash -c 'S=/x; gh … -F body=@$S/f.md': the string's own assignments
+        for name, v in _assignments(inner).items():
+            out[name] = v if out.get(name, v) == v else None
+    return out
+
+
+ASSIGN_LEADS = {"export", "local", "declare", "readonly", "typeset"}
+
+
+def assign_positions(toks: list[str]) -> list[int]:
+    """Indices of the NAME=value tokens bash runs as assignments: at the start of a simple command (after ; & | or a
+    newline, a keyword such as do/then, or another assignment) or after export/local/declare. `echo X=0` and
+    `gh api -f sha=$sha` pass NAME=value to a program; X and sha keep their values (2026-12-15)."""
+    out, pos, lead = [], True, False
+    for k, t in enumerate(toks):
+        if t and set(t) <= set(";&|\n"):
+            pos, lead = True, False
+            continue
+        if t and set(t) <= set("<>&|"):
+            continue   # a redirection operator; its target word follows
+        if re.match(r"^\(?[A-Za-z_][A-Za-z0-9_]*=", t) and (pos or lead):
+            out.append(k)
+            continue
+        if lead and t.startswith("-"):
+            continue   # declare -x NAME=…
+        lead = t in ASSIGN_LEADS
+        pos = t in KEYWORDS or t == "(" or lead
+    return out
+
+
+def shell_c_strings(toks: list[str]) -> list[str]:
+    """The command strings of every `bash -c STRING` (sh, dash, zsh, ksh; -lc, -ec …) among TOKS."""
+    out = []
+    for i, t in enumerate(toks):
+        if SHELLS.match(os.path.basename(t)):
+            j = next((k for k in range(i + 1, min(i + 6, len(toks))) if SHELL_C.match(toks[k])), None)
+            if j is not None and j + 1 < len(toks) and not set(toks[j + 1]) <= set(";&|\n"):
+                out.append(toks[j + 1])
     return out
 
 
@@ -555,6 +748,382 @@ def expand(word: str, assigned: dict[str, str]) -> str | None:
         return "\0" if v is None else v
     out = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", sub, word)
     return None if "\0" in out or "$" in out else out
+
+
+def _loops(cmd: str, assigned: dict) -> dict[str, list[str] | None]:
+    """for NAME in w1 w2 …: NAME's values when every word is literal (or a literal assignment), else None. A loop over
+    named scripts or hosts is the commonest $NAME in a lane's command (replay 2026-12-15)."""
+    out: dict[str, list[str] | None] = {}
+    toks = _tokens(split_heredocs(cmd)[0]) or []
+    for i, t in enumerate(toks):
+        if t != "for" or i + 2 >= len(toks) or toks[i + 2] != "in":
+            continue
+        name, vals = toks[i + 1], []
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            continue
+        for w in toks[i + 3:]:
+            if w in ("do", ";", "\n") or (w and set(w) <= set(";&|\n")):
+                break
+            e = expand(w, assigned) if "$" in w or "`" in w else w
+            if e is None or re.search(r"[*?\[{]", e):
+                vals = None
+                break
+            vals.append(os.path.expanduser(e) if e.startswith("~") else e)
+        out[name] = None if name in out and out[name] != vals else vals
+    return out
+
+
+def expand_all(word: str, assigned: dict, loops: dict) -> list[str] | None:
+    """WORD expanded with literal assignments, the environment and each value of a literal for-loop (at most 64
+    combinations), or None when any part stays unknown."""
+    src = _CTX.get("src") or {}
+    names = [n for n in dict.fromkeys(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", word))
+             if n not in assigned and loops.get(n)]
+    # d=~/Projects/$r inside `for r in a b`: a name assigned from other known names takes their values
+    derived = {n: v for n in dict.fromkeys(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", word))
+               if assigned.get(n, "") is None and n in src and not re.search(r"\$\(|`", src[n])
+               and _CTX.get("depth", 0) < 3
+               and (v := _derived(src[n], assigned, loops)) is not None}
+    if derived:
+        loops = dict(loops, **derived)
+        assigned = {k: v for k, v in assigned.items() if k not in derived}
+        names = [n for n in dict.fromkeys(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", word))
+                 if n not in assigned and loops.get(n)]
+    if not names:
+        e = expand(word, assigned)
+        return None if e is None else [e]
+    outs = [word]
+    for n in names:
+        outs = [re.sub(r"\$\{" + n + r"\}|\$" + n + r"(?![A-Za-z0-9_])", lambda _m, v=v: v, o)
+                for o in outs for v in loops[n]][:64]
+    res = [expand(o, assigned) for o in outs]
+    return None if any(r is None for r in res) else res
+
+
+def _derived(value: str, assigned: dict, loops: dict) -> list[str] | None:
+    """The values of an assignment VALUE built from other names (no substitution), or None."""
+    _CTX["depth"] = _CTX.get("depth", 0) + 1
+    try:
+        v = os.path.expanduser(value) if value.startswith("~") else value
+        return expand_all(v, assigned, loops)
+    finally:
+        _CTX["depth"] -= 1
+
+
+def reaches_key_dir(prefix: str, cwd: str) -> bool:
+    """Whether a path whose literal start is PREFIX (the text before an unknown expansion) can name the key: PREFIX's
+    directory is the key directory, inside it, or one of its ancestors. '~/.config/systemd/user/x-$n' cannot without
+    a '..' in $n, which is a deliberate act, not an accident (the threat model on #662)."""
+    d, k = key_paths()
+    p = os.path.expanduser(prefix)
+    base = p if p.endswith("/") or not p else os.path.dirname(p)
+    r = _resolve(base or ".", cwd).rstrip(os.sep) or os.sep
+    return (r == d or r.startswith(d + os.sep) or (d + os.sep).startswith(r + os.sep)
+            or (k is not None and (k + os.sep).startswith(r + os.sep)))
+
+
+def _assign_src(cmd: str) -> dict[str, str]:
+    """NAME=value in CMD → the value's text as written, substitutions intact, the last one winning. Read from the raw
+    text: shlex splits an unquoted d=$(date +%H:%M) at its space."""
+    text, out = strip_comments(cmd), {}
+    spans = heredoc_spans(text)
+    i, n, pos, lead = 0, len(text), True, False
+    while i < n:
+        span = next((b for a, b in spans if a <= i < b), None)
+        if span is not None:   # a here-document's text is data, not assignments
+            i, pos, lead = span, True, False
+            continue
+        c = text[i]
+        if c in " \t":
+            i += 1
+            continue
+        if c in ";&|\n(":
+            i, pos, lead = i + 1, True, False
+            continue
+        if c == ")":
+            i += 1
+            continue
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=", text[i:i + 256])
+        if m and (pos or lead):   # echo X=0, "the X=0 case" and gh's -f sha=$sha are arguments, not assignments
+            out[m.group(1)], i = _raw_value(text, i + m.end())
+            continue
+        j = _word_end(text, i)
+        w, i = text[i:j], j
+        if lead and w.startswith("-"):
+            continue
+        lead = w in ASSIGN_LEADS
+        pos = w in KEYWORDS or lead
+    for inner in shell_c_strings(_tokens(split_heredocs(cmd)[0]) or []):
+        for name, v in _assign_src(inner).items():
+            out[name] = v if out.get(name, v) == v else "`\0`"   # two shells disagree: unknown
+    return out
+
+
+def _word_end(text: str, i: int) -> int:
+    """The end of the shell word starting at I: quotes, $( ), backticks and escapes are inside it."""
+    n, start = len(text), i
+    while i < n and text[i] not in " \t\n;&|()":
+        if text.startswith("$(", i):
+            i = _close(text, i + 2) + 1
+        elif text[i] == "`":
+            j = text.find("`", i + 1)
+            i = n if j < 0 else j + 1
+        elif text[i] == "\\":
+            i += 2
+        elif text[i] in "\"'":
+            q, j = text[i], i + 1
+            while j < n and text[j] != q:
+                if q == '"' and text[j] == "\\":
+                    j += 1
+                elif q == '"' and text.startswith("$(", j):
+                    j = _close(text, j + 2)
+                j += 1
+            i = j + 1
+        else:
+            i += 1
+    return max(i, start + 1)
+
+
+def _raw_value(text: str, i: int) -> tuple[str, int]:
+    """The value text of an assignment whose value starts at I (quotes removed, $( ) kept whole), and where it ends."""
+    v = ""
+    while i < len(text) and text[i] not in " \t\n;&|)":
+        if text.startswith("$(", i):
+            j = _close(text, i + 2)
+            v, i = v + text[i:j + 1], j + 1
+        elif text[i] in "\"'":
+            q, j = text[i], i + 1
+            while j < len(text) and text[j] != q:
+                if q == '"' and text[j] == "\\":
+                    j += 1
+                elif q == '"' and text.startswith("$(", j):
+                    j = _close(text, j + 2)
+                j += 1
+            v, i = v + text[i + 1:j], j + 1
+        else:
+            v, i = v + text[i], i + 1
+    return v, i
+
+
+# value producers whose output is a date, a name, a number or a hash: never a comment someone wrote, so a body built
+# from them cannot carry the stamp unless its own literal text does (replay 2026-12-15: 51 of 229 changes were
+# merged-by notes posting $SHA or $(date …))
+BENIGN_PRODUCERS = {"date", "hostname", "whoami", "id", "uname", "pwd", "basename", "dirname", "seq", "expr", "nproc",
+                    "wc", "realpath", "readlink", "stat", "sha256sum", "md5sum", "true", "false"}
+GIT_BENIGN = {"rev-parse", "rev-list", "merge-base", "describe", "symbolic-ref", "hash-object", "ls-remote"}
+# git log/show printing only hashes (--format=%h): a value, like rev-parse; not with a patch, a stat or file names
+GIT_HASH_FMT = re.compile(r"--(?:format|pretty)=(?:t?format:)?(?:%[hHtTpP]|[ ,:|/-])+")
+GIT_TEXT_FLAGS = {"-p", "--patch", "--stat", "--numstat", "--shortstat", "--summary", "-u", "--raw"}
+FILTERS = {"cut", "tr", "head", "tail", "sort", "uniq", "wc", "paste", "fold", "rev", "column", "tee"}
+FREE_TEXT = re.compile(r"body|message|title|text|comment|note|description|summary|subject", re.I)
+
+
+def benign_sub(text: str) -> bool:
+    """Whether $( TEXT ) prints only a value: its first command is a value producer (git's hash verbs, gh/jq whose
+    --jq expression names no free-text field) and the rest are filters over that output."""
+    segs = segments(text)
+    if not segs or not segs[0]:
+        return False
+    first, rest = segs[0], segs[1:]
+    base = os.path.basename(first[0])
+    if base == "git":
+        args = first[1:]
+        while args and args[0] in ("-C", "-c"):
+            args = args[2:]
+        ok = bool(args) and (args[0] in GIT_BENIGN or (args[0] == "branch" and "--show-current" in args)
+                             or (args[0] in ("log", "show") and any(GIT_HASH_FMT.fullmatch(a) for a in args)
+                                 and not any(a in GIT_TEXT_FLAGS or a.startswith("--name") for a in args)))
+    elif base in ("gh", "jq"):
+        exprs = [first[i + 1] for i in range(1, len(first) - 1) if first[i] in ("--jq", "-q")]
+        if base == "jq":
+            exprs = [a for a in first[1:] if not a.startswith("-")][:1]
+        ok = bool(exprs) and not any(FREE_TEXT.search(x) for x in exprs)
+    else:
+        ok = base in BENIGN_PRODUCERS
+    return ok and all(s and os.path.basename(s[0]) in FILTERS for s in rest)
+
+
+def blank_subs(v: str) -> str:
+    """V with each $( … ) and ` … ` replaced by '0': what an assignment holds is the output, not the command text (a jq
+    filter naming 'xreview: MERGE' in a $( ) is not a stamp: replay 2026-12-15)."""
+    for s in substitutions(v):
+        v = v.replace("$(" + s + ")", "0").replace("`" + s + "`", "0")
+    return v
+
+
+def file_text(word: str, cmd: str, assigned: dict, loops: dict, depth: int = 0) -> str | None:
+    """The text a file named by WORD will hold when the command reads it: a cat > FILE here-document in the same
+    command, else the file on disk (regular, at most MAX_BODY). None when that cannot be known."""
+    vals = expand_all(os.path.expanduser(word) if word.startswith("~") else word, assigned, loops)
+    if not vals or len(vals) != 1:
+        return None
+    for m in re.finditer(r"(?:cat|tee)\s+>\s*(['\"]?)(\S+?)\1\s*<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\3[^\n]*\n",
+                         cmd):
+        tgt = expand(m.group(2), assigned)
+        dirs = _CTX.get("cwds") or [""]
+        if tgt is not None and any(_resolve(os.path.expanduser(tgt), c) == _resolve(os.path.expanduser(vals[0]), c)
+                                   for c in dirs):
+            body, rest = [], cmd[m.end():].split("\n")
+            for line in rest:
+                if line.strip() == m.group(4):
+                    # an unquoted delimiter expands the text: judge what it will hold, not its $names
+                    if m.group(3):
+                        return "\n".join(body)
+                    vs = _skel_variants("\n".join(body), assigned, loops, cmd, depth + 1)
+                    return vs[0] if vs is not None and len(vs) == 1 else None
+                body.append(line)
+            return None
+    for c in _CTX.get("cwds") or [""]:
+        r = _resolve(os.path.expanduser(vals[0]), c)
+        if any(_writes(s, r, assigned) for s in _CTX.get("segs") or []):
+            w = written_here(_CTX.get("segs") or [], r, _CTX.get("cwds") or [c], assigned, cmd)
+            return None if w else "0"   # printf/echo rebuilt and unshaped: its text is not the stamp; else unknown
+        try:
+            st = os.stat(r)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BODY:
+                return None
+            fd = os.open(r, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as fh:
+                return fh.read(MAX_BODY).decode("utf-8", "replace")
+        except OSError:
+            continue
+    return None
+
+
+HEREDOC_SUB = r"\s*cat\s*<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n(.*)\n\s*\2\s*"
+
+
+def benign_skeleton(t: str, assigned: dict, loops: dict, cmd: str, depth: int = 0) -> str | None:
+    """T with every expansion replaced by what it yields when the guard can know it: '0' for a value (a benign
+    substitution, a $NAME assigned from one in the same command, $? $# $$ $!), a literal loop word, and the file's
+    text for $(cat FILE) or $(< FILE). None when any expansion stays unknown. A name with several values (a loop
+    word, $N after set --, ${N:-word}) gives one body per combination, each complete, one per line group: shaped()
+    reads line by line, so a stamp in any one body shows."""
+    v = _skel_variants(t, assigned, loops, cmd, depth)
+    return None if v is None else "\n".join(v)
+
+
+def _skel_variants(t: str, assigned: dict, loops: dict, cmd: str, depth: int = 0) -> list[str] | None:
+    """The bodies T can be (at most 64), or None when one expansion is unknown: see benign_skeleton."""
+    if depth > 3:
+        return None
+    lits = ["`", "$"]
+    # \` and \$ in a double-quoted body are text (bash passes ` and $; shlex keeps the backslash): replay r2
+    t = t.replace("\\`", "\x010\x02").replace("\\$", "\x011\x02")
+    subs = substitutions(t)
+    outer = t
+    for s in subs:
+        pw = segments(s) if re.match(r"\s*(?:printf|echo)\s", s) else None
+        m = re.fullmatch(r"\s*(?:cat\s+(?:--\s+)?|<\s*)(\S+)\s*", s)
+        h = re.fullmatch(HEREDOC_SUB, s, re.S)
+        cut = False
+        if not h and re.match(r"\s*cat\s*<<", s) and outer.startswith("$(" + s) and "$(" + s + ")" not in outer:
+            # --body "$(cat <<'EOF' … "quoted" … EOF\n)": shlex ended the "…" word at the inner ", so S is cut and
+            # dequoted. Take the whole $( ) from the raw text: the one here-document whose dequoted text starts with
+            # S, and only when its ) closes the word ()" then a space or the end), so no text after it goes unread.
+            raw = [r for r in substitutions(cmd) if re.fullmatch(HEREDOC_SUB, r, re.S)
+                   and r.replace('"', "").startswith(s)
+                   and re.search(re.escape("$(" + r + ')"') + r"(?:[\s;&|]|$)", cmd)]
+            h = re.fullmatch(HEREDOC_SUB, raw[0], re.S) if len(raw) == 1 else None
+            cut = h is not None
+        if pw and len(pw) == 1 and pw[0][0] in ("printf", "echo") and not any(re.search(r"[$`]", a) for a in pw[0]):
+            rep = "\n".join(pw[0][1:])   # each literal argument on a line of its own: a stamp in any one shows
+        elif h:   # $(cat <<'EOF' … EOF): a quoted here-document is literal text (replay 2026-12-15 r2)
+            vs = [h.group(3)] if h.group(1) else _skel_variants(h.group(3), assigned, loops, cmd, depth + 1)
+            if vs is None or len(vs) != 1:
+                return None   # several bodies spliced into one text: not modelled, fail closed
+            rep = vs[0]
+        elif m:
+            ft = file_text(m.group(1).strip("'\""), cmd, assigned, loops, depth + 1)
+            if ft is None:
+                return None
+            rep = ft
+        elif benign_sub(s):
+            rep = "0"
+        else:
+            return None
+        # file or here-document text is spliced in after the expansions are resolved: a backtick or a $ in it is
+        # text, not an expansion of this command (a markdown body with `code` in it: replay 2026-12-15 r2)
+        lits.append(rep)
+        ph = f"\x01{len(lits) - 1}\x02"
+        if cut:
+            outer = outer.replace("$(" + s, ph)
+        outer = outer.replace("$(" + s + ")", ph).replace("`" + s + "`", ph)
+    if "$(" in outer or "`" in outer:
+        return None
+    src = _assign_src(cmd)
+    alts: list[list[str]] = []   # \x03K\x04 in the text stands for one of alts[K]; one marker per name, so every
+    names: dict[str, str] = {}   # use of $b in one body takes the same value
+
+    def choice(options: list[str]) -> str:
+        alts.append(options)
+        return f"\x03{len(alts) - 1}\x04"
+
+    def val(name):
+        if name not in names:
+            r = "\0"
+            if name in assigned and assigned[name] is not None:
+                r = choice([assigned[name]])
+            elif loops.get(name):
+                r = choice(list(loops[name]))
+            elif name in src:
+                vs = _skel_variants(src[name], assigned, loops, cmd, depth + 1)
+                r = "\0" if vs is None else choice(vs)
+            elif name not in assigned and name in os.environ:
+                r = choice([os.environ[name]])
+            names[name] = r
+        return names[name]
+
+    def sub(m):
+        if m.group(3):
+            return "0"
+        return val(m.group(1) or m.group(2))
+
+    def alt(m):   # ${NAME:-word} / ${NAME:+word}: NAME's value or the literal word, so each is a body of its own
+        word, v = m.group(2), val(m.group(1))
+        return "\0" if re.search(r"[$`]", word) or v == "\0" else choice([v, word])
+
+    def pos(m):   # $1…$9 after `set -- $V` in a loop over literal words: the Nth word of one of V's values
+        for v in re.findall(r"\bset\s+--\s+\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(?=[\s;]|$)", cmd):
+            if loops.get(v):
+                n = int(m.group(1))
+                return choice([w.split()[n - 1] if len(w.split()) >= n else "" for w in loops[v]])
+        return "\0"
+    outer = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?[-+]([^}]*)\}", alt, outer)
+    outer = re.sub(r"\$\{?([1-9])\b\}?", pos, outer)
+    # ${NAME:0:7}, ${NAME%…}, ${NAME#…}, ${NAME^^}: a slice or trim of NAME's value is as benign as the value.
+    # ${NAME/pat/text} writes its own text from a pattern, so it stays unknown.
+    out = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::[0-9][^}]*|[%#^,][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)|\$([?#$!])",
+                 sub, outer)
+    if "\0" in out or re.search(r"\$[{0-9@*-]", out):
+        return None
+    bodies, done = [out], []
+    while bodies:
+        b = bodies.pop()
+        m = re.search(r"\x03(\d+)\x04", b)
+        if not m:
+            done.append(re.sub(r"\x01(\d+)\x02", lambda k: lits[int(k.group(1))], b))
+        else:
+            bodies.extend(b.replace(m.group(0), o) for o in alts[int(m.group(1))])
+        if len(bodies) + len(done) > 64:
+            return None   # too many combinations to judge: unknown
+    return done
+
+
+def fix_hint(why: str) -> str:
+    """The form that passes, for a fail-closed key reason (Sen 21:40: every block names its allowed form)."""
+    if "too wide" in why:
+        return "To proceed, narrow the glob to the directory you mean"
+    if "matches the key" in why or "expands to the key" in why:
+        return "To proceed, leave ~/.config/lead-stamp out of the path or pattern"
+    if "brace expansion" in why:
+        return "To proceed, write the paths out without {…}"
+    if "holds the key directory" in why:
+        return ("To proceed, point it at the directory you mean (the repo, not ~ or ~/.config), or cd there "
+                "first with a literal path")
+    if "expansion the guard cannot resolve" in why:
+        return "To proceed, write the path literally, or assign the variable a literal value in this command"
+    return "To proceed, write the path literally"
 
 
 def _ancestor(path: str) -> bool:
@@ -625,42 +1194,128 @@ def glob_names_key(pattern: str, cwd: str) -> str:
         return ""
 
 
-def key_by_expansion(cmd: str, cwd: str, segs: list[list[str]] | None) -> str:
-    """Why CMD reaches the key in a way the literal check misses, or ''."""
+def key_by_expansion(cmd: str, cwd: str, segs: list[list[str]] | None, qw: dict | None = None,
+                     loops: dict | None = None) -> str:
+    """Why CMD reaches the key in a way the literal check misses, or ''. Only what bash expands counts: a $ or a glob
+    inside single quotes (and a glob inside double quotes) is text, prose is read word by word, a for-loop's literal
+    words are its variable's values, and an unknown expansion matters only where its literal start can still name
+    the key (replay 2026-12-15: 53 of 229 changes were '.config' in prose, ssh arguments and loop paths)."""
     assigned = _assignments(cmd)
+    qw = qwords(cmd) if qw is None else qw
+    loops = _loops(cmd, assigned) if loops is None else loops
     words = [w for s in list(segs or []) + [_tokens(cmd) or []] for w in s]
+    seen: set[str] = set()
     for w in words:
-        for cand in (w, w.partition("=")[2]):
-            if not cand or len(cand) > 4096:
-                continue
-            e = expand(os.path.expanduser(cand) if cand.startswith("~") else cand, assigned)
-            if e is None:
-                if KEYISH.search(cand):
-                    return f"a key-like path through an expansion the guard cannot resolve ({cand[:60]!r})"
-                continue
-            e = os.path.expanduser(e)
-            if e != cand and touches_key(e, cwd):
-                return f"{cand[:60]!r} expands to the key"
-            if re.search(r"[*?\[{]", e):
-                if "{" in e and KEYISH.search(e):
-                    return f"a brace expansion near the key ({cand[:60]!r})"
-                g = glob_names_key(e, cwd)
-                if g == "matches":
-                    return f"the glob {cand[:60]!r} matches the key"
-                if g == "wide":
-                    return (f"the glob {cand[:60]!r} is too wide to check inside the hook (over {GLOB_ENTRY_BUDGET} "
-                            f"entries or {GLOB_SECONDS:g} s); narrow it")
+        if not w or len(w) > 4096 or w in seen:
+            continue
+        seen.add(w)
+        g_live, d_live = qw.get(w, (True, True))   # a word the table does not know (inside bash -c) counts as live
+        for piece in (w.split() if re.search(r"\s", w) else [w]):
+            for cand in dict.fromkeys((piece, piece.partition("=")[2])):
+                if not cand:
+                    continue
+                c0 = os.path.expanduser(cand) if cand.startswith("~") else cand
+                if d_live and re.search(r"[$`]", c0):
+                    es = expand_all(c0, assigned, loops)
+                    if es is None:
+                        prefix = c0[:re.search(r"[$`]", c0).start()]
+                        if KEYISH.search(cand) and reaches_key_dir(prefix, cwd):
+                            return f"a key-like path through an expansion the guard cannot resolve ({cand[:60]!r})"
+                        continue
+                else:
+                    es = [c0]
+                for e in es:
+                    e = os.path.expanduser(e)
+                    if e != cand and touches_key(e, cwd):
+                        return f"{cand[:60]!r} expands to the key"
+                    if g_live and re.search(r"[*?\[{]", e):
+                        if "{" in e and KEYISH.search(e):
+                            return f"a brace expansion near the key ({cand[:60]!r})"
+                        g = glob_names_key(e, cwd)
+                        if g == "matches":
+                            return f"the glob {cand[:60]!r} matches the key"
+                        if g == "wide":
+                            return (f"the glob {cand[:60]!r} is too wide to check inside the hook (over "
+                                    f"{GLOB_ENTRY_BUDGET} entries or {GLOB_SECONDS:g} s); narrow it")
+    return ""
+
+
+def tar_operands(args: list[str]) -> list[str]:
+    """The paths tar reads, each joined to the -C/--directory in force where it appears: `tar -C ~/.config -cf out.tar
+    claude-code` reads ~/.config/claude-code, not ~/.config (replay 2026-12-15 r2). The -f archive is not an operand.
+    A name list (-T FILE) cannot be read here, so it counts as the whole directory; an operand from an expansion is
+    kept both as written and joined to the -C directory, since its value may be absolute."""
+    out, cdir, i, n = [], None, 0, len(args)
+    while i < n:
+        a = args[i]
+        nxt = args[i + 1] if i + 1 < n else None
+        if a in ("-C", "--directory"):
+            cdir, i = (nxt if cdir is None or nxt is None or nxt.startswith(("/", "~", "$")) else
+                       os.path.join(cdir, nxt)), i + 2
+            continue
+        if a.startswith("--directory="):
+            cdir, i = a.split("=", 1)[1], i + 1
+            continue
+        if a.startswith(("-T", "--files-from")):
+            out.append(cdir or ".")
+        if a in ("-f", "--file") or a.startswith(("-T", "--files-from", "-X", "--exclude-from")):
+            i += 1 if "=" in a or (a[:2] in ("-T", "-X") and len(a) > 2) else 2
+            continue
+        if a.startswith("--"):
+            i += 1
+            continue
+        if re.fullmatch(r"-?[A-Za-z]+", a) and (a.startswith("-") or i == 0):   # -czf, or old-style czf first
+            letters = a.lstrip("-")
+            i += 1
+            for ch in letters:   # each of f, C, T, X in the bundle takes the next word, in order
+                if ch in "fCTX" and i < n:
+                    if ch == "C":
+                        cdir = args[i]
+                    elif ch == "T":
+                        out.append(cdir or ".")
+                    i += 1
+            continue
+        if cdir is not None and a.startswith("$"):
+            out.append(a)
+        out.append(a if cdir is None or a.startswith(("/", "~")) else os.path.join(cdir, a))
+        i += 1
+    return out
+
+
+def tree_reads_key(segs: list[list[str]] | None, cwd: str, assigned: dict, loops: dict) -> str:
+    """Why a segment reads the files of a tree that holds the key directory, or ''. The directory each segment runs
+    in follows the cd/pushd before it (a cd to a directory that exists moves the shell; one that does not leaves it
+    where it was): `cd repo && grep -r x .` searches the repo, not the call's cwd (replay 2026-12-15)."""
+    run = [cwd]
     for s in segs or []:
         if not s:
             continue
         base = os.path.basename(s[0])
-        rec = base in RECURSIVE or (base == "ls" and any(re.match(r"^-[A-Za-z]*R", a) for a in s[1:]))
-        if not rec:
+        if base in ("cd", "pushd"):
+            ops = [a for a in s[1:] if not a.startswith("-")]
+            t = ops[0] if ops else "~"
+            es = expand_all(os.path.expanduser(t) if t.startswith("~") else t, assigned, loops)
+            if es is None or any(re.search(r"[*?\[]", e) for e in es):
+                continue   # unknown: the cd check in decide() fails closed beside a key-like path
+            new = [_resolve(os.path.expanduser(e), d) for d in run for e in es]
+            stay = run if any(not os.path.isdir(n) for n in new) else []
+            run = list(dict.fromkeys([n for n in new if os.path.isdir(n)] + stay))[:16] or run
             continue
-        for a in s[1:]:
-            e = expand(os.path.expanduser(a), assigned) if not a.startswith("-") else None
-            if e and _ancestor(_resolve(e, cwd)):
-                return f"{base} over {a[:60]!r}, which holds the key directory"
+        if not reads_tree(s):
+            continue
+        ops = [a for a in s[1:] if a and not a.startswith("-")]
+        if base == "tar":
+            ops = tar_operands(s[1:])
+        if base in GREPS:
+            if not any(a in ("-e", "-f") or a.startswith(("--regexp", "--file")) for a in s[1:]) and ops:
+                ops = ops[1:]          # the first operand is the pattern, not a path
+            ops = ops or ["."]         # grep -r with no path searches the cwd
+        for a in ops:
+            es = expand_all(os.path.expanduser(a) if a.startswith("~") else a, assigned, loops)
+            for e in es or []:
+                for d in run:
+                    if _ancestor(_resolve(os.path.expanduser(e), d)):
+                        return f"{base} over {a[:60]!r}, which holds the key directory"
     return ""
 
 
@@ -892,8 +1547,11 @@ def _printed(base: str, args: list[str], assigned: dict, cmd: str) -> tuple[list
             vals.append(bash_ansi_c(a[1:]))
         elif live_refs(a, live):
             e = expand(a, assigned)
+            if e is None:   # a value expansion ($(date), $SHA from git rev-parse): judge the text around it
+                e = benign_skeleton(a, assigned, _CTX.get("loops") or {}, cmd)
             if e is None:
-                return [], f"{base} writes an expansion the guard cannot read to the body file"
+                return [], (f"{base} writes an expansion the guard cannot read to the body file; write the text "
+                            "with values only ($(date …), a hash) or literally")
             vals.append(e)
         else:
             vals.append(a)
@@ -910,6 +1568,94 @@ def _printed(base: str, args: list[str], assigned: dict, cmd: str) -> tuple[list
     return vals + [bash_ansi_c(v) for v in vals] + [out + "".join(tail), out + "\n".join(tail)], ""
 
 
+def _dests(s: list[str]) -> tuple[list[str], int | None]:
+    """(the files segment S writes: redirect targets, cp/mv/… destinations, tee and dd outputs; its first redirect)."""
+    base = os.path.basename(s[0])
+    dests, first_redirect = [], None
+    for i, a in enumerate(s):
+        if a in REDIRECTS and i + 1 < len(s):
+            dests.append(s[i + 1])
+            first_redirect = i if first_redirect is None else first_redirect
+    if base in ("cp", "mv", "install", "ln", "rsync", "scp") and len(s) > 2:
+        dests.append(s[-1])
+    if base == "tee":
+        dests += [a for a in s[1:] if not a.startswith("-")]
+    if base == "dd":
+        dests += [a[3:] for a in s[1:] if a.startswith("of=")]
+    return dests, first_redirect
+
+
+def _writes(s: list[str], target: str, assigned: dict) -> bool:
+    """Whether segment S writes TARGET (resolved) in any of the run directories; an unknown destination counts."""
+    if not s:
+        return False
+    dirs = _CTX.get("cwds") or [""]
+    return any((e := expand(d, assigned)) is None or any(_resolve(e, c) == target for c in dirs)
+               for d in _dests(s)[0])
+
+
+def jq_inputs_why(args: list[str], segs: list[list[str]], assigned: dict, cmd: str) -> str:
+    """Why jq's output (a JSON body) cannot be checked, '' when everything it is built from is read and unshaped: its
+    literal arguments (--arg values, the filter), --rawfile/--slurpfile files and file operands, and, with no file
+    operand, every printf/echo in the command (its stdin from a pipe; replay 2026-12-15: 8 merged-by JSON bodies)."""
+    texts, i, operands, filt = [], 0, [], None
+    loops = _CTX.get("loops") or {}
+    while i < len(args):
+        a = args[i]
+        if a in ("--arg", "--argjson") and i + 2 < len(args):
+            texts.append(args[i + 2])
+            i += 3
+            continue
+        if a in ("--rawfile", "--slurpfile") and i + 2 < len(args):
+            ft = file_text(args[i + 2], cmd, assigned, loops)
+            if ft is None:
+                return f"the body file is built by jq from {args[i + 2][:60]!r}, which the guard cannot read"
+            texts.append(ft)
+            i += 3
+            continue
+        if a == "<" and i + 1 < len(args):
+            operands.append(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        if filt is None:
+            filt = a
+            texts.append(a)
+        else:
+            operands.append(a)
+        i += 1
+    for f in operands:
+        ft = file_text(f, cmd, assigned, loops)
+        if ft is None:
+            return f"the body file is built by jq from {f[:60]!r}, which the guard cannot read"
+        texts.append(ft)
+    if not operands and "-n" not in args and "--null-input" not in args:
+        bare = bare_text(cmd)
+        piped = len(re.findall(r"\|\s*(?:\S*/)?jq\b", bare))
+        if not piped or piped != len(re.findall(r"\b(?:printf|echo)\b[^|;&\n]*\|\s*(?:\S*/)?jq\b", bare)):
+            return ("the body file is built by jq from stdin the guard cannot read; pipe printf/echo straight into "
+                    "jq, or use jq -n --arg/--rawfile")
+        for s in segs:
+            if s and os.path.basename(s[0]) in ("printf", "echo"):
+                fr = _dests(s)[1]
+                pt, why = _printed(os.path.basename(s[0]), s[1:fr] if fr is not None else s[1:], assigned, cmd)
+                if why:
+                    return why
+                texts += pt
+    live = live_text(cmd)
+    for t in texts:
+        if live_refs(t, live) and expand(t, assigned) is None:
+            sk = benign_skeleton(t, assigned, loops, cmd)
+            if sk is None:
+                return "the body file is built by jq from an expansion the guard cannot read"
+            t = sk
+        if shaped(t) or shaped(_ansi_c(t)) or shaped(_json_body(t)):
+            return "jq writes the stamp shape to the body file"
+    return ""
+
+
 def written_here(segs: list[list[str]], target: str, cwd: str | list[str], assigned: dict, cmd: str = "") -> str:
     """Why TARGET, a body file, cannot be checked as it is on disk: something in the same command writes it first
     (xreview #470 r1 #2: an existing innocent file overwritten before gh reads it). '' when nothing writes it, or only
@@ -918,17 +1664,7 @@ def written_here(segs: list[list[str]], target: str, cwd: str | list[str], assig
         if not s:
             continue
         base = os.path.basename(s[0])
-        dests, first_redirect = [], None
-        for i, a in enumerate(s):
-            if a in REDIRECTS and i + 1 < len(s):
-                dests.append(s[i + 1])
-                first_redirect = i if first_redirect is None else first_redirect
-        if base in ("cp", "mv", "install", "ln", "rsync", "scp") and len(s) > 2:
-            dests.append(s[-1])
-        if base == "tee":
-            dests += [a for a in s[1:] if not a.startswith("-")]
-        if base == "dd":
-            dests += [a[3:] for a in s[1:] if a.startswith("of=")]
+        dests, first_redirect = _dests(s)
         dirs = cwd if isinstance(cwd, list) else [cwd]
         if not any((e := expand(d, assigned)) is None or any(_resolve(e, c) == target for c in dirs) for d in dests):
             continue
@@ -943,6 +1679,11 @@ def written_here(segs: list[list[str]], target: str, cwd: str | list[str], assig
         if base == "cat" and first_redirect is not None and not [
                 a for a in s[1:first_redirect] if not a.startswith("-") and not a.startswith("<")]:
             continue   # cat > f <<EOF: the here-document is in the command text, which is read
+        if base == "jq":   # jq -n --arg b TEXT '{body:$b}' > f, or printf … | jq -Rs …: read what it is built from
+            why = jq_inputs_why(s[1:first_redirect] if first_redirect is not None else s[1:], segs, assigned, cmd)
+            if why:
+                return why
+            continue
         return f"the body file is written by {base} in the same command"
     return ""
 
@@ -975,25 +1716,43 @@ def decide(payload: dict) -> tuple[str, str, str]:
     bypass = bool(re.match(r"^\s*STAMP_GUARD_OK=1\s", cmd))
     segs = segments(cmd)
     assigned = _assignments(cmd)
+    _CTX.clear()
+    _CTX.update(src=_assign_src(cmd), cwds=[cwd], segs=segs or [], depth=0)
+    _CTX["loops"] = _loops(cmd, assigned)
     # every directory the command may run in: the call's cwd and each cd target (xreview #470 r1 #1)
     cwds, cd_unknown = cd_dirs(segs or [], cwd, assigned)
+    _CTX["cwds"] = cwds
     # (B): unparsable text that names the signer counts as running it (fail closed)
     signer = runs_signer(segs, cwds) if segs is not None else bool(
         re.search(r"(^|[^\w.-])lead-stamp(\s|$|[\"';|&)])", cmd))
     why_b = ""
-    if not signer and SIGNERISH.search(cmd):   # a construct bash resolves and this parser does not (oracle eb161bd7)
+    hit = SIGNERISH.search(cmd)
+    if not signer and hit:   # a construct bash resolves and this parser does not (oracle eb161bd7)
         u = unsure(cmd, segs) or copies_signer(segs or [], assigned)
         if u:
-            why_b = f"{u} in a command that names the signer: the guard cannot tell whether it runs (fail closed)"
+            # name the text that matched: a path such as dt-stamp-oracle matches the *-stamp* pattern (Sen 23:57)
+            why_b = (f"{u} in a command whose text matches the signer pattern ({hit.group(0)[:24]!r}: lead-stamp, "
+                     "lead…st, or a *-stamp*/*_stamp*/$VARstamp word, paths included): the guard cannot tell whether "
+                     "it runs the signer (fail closed). To proceed, run that construct in a separate call whose text "
+                     "has no such word (for a path, cd into it in an earlier call and use relative paths)")
     touches = any(bash_touches_key(cmd, c, segs) for c in cwds)
-    if not signer and not why_b and not touches and cd_unknown and KEYISH.search(cmd):
-        why_b = "a cd the guard cannot resolve, in a command that names a key-like path (fail closed)"
+    # after a cd the guard cannot resolve, only a RELATIVE key-like path can land in the key directory
+    rel_keyish = any(KEYISH.search(w) and not re.match(r"^(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:/|~|\$HOME\b|\$\{HOME\})", w)
+                     for w in qwords(cmd) if not re.search(r"\s", w))   # K=~/.config/… is absolute too (replay r2)
+    if not signer and not why_b and not touches and cd_unknown and rel_keyish:
+        why_b = ("a cd the guard cannot resolve, in a command that names a key-like path (fail closed). "
+                 "To proceed, cd to a literal path (no $VAR, no glob)")
+    qw, loops = qwords(cmd), _loops(cmd, assigned)
     if not signer and not why_b and not touches:
         for c in cwds:
-            k = key_by_expansion(cmd, c, segs)
+            k = key_by_expansion(cmd, c, segs, qw, loops)
             if k:
-                why_b = f"{k} (fail closed)"
+                why_b = f"{k} (fail closed). {fix_hint(k)}"
                 break
+    if not signer and not why_b and not touches:
+        k = tree_reads_key(segs, cwd, assigned, loops)
+        if k:
+            why_b = f"{k} (fail closed). {fix_hint(k)}"
     if (signer or why_b or touches) and not lead():
         if bypass:
             return "pass", "bypass=STAMP_GUARD_OK=1 (B)", cmd
@@ -1002,7 +1761,7 @@ def decide(payload: dict) -> tuple[str, str, str]:
     posts = [p for s in (segs or []) if (p := gh_post(s) or curl_post(s))]
     if segs is None and re.search(r"\b(?:gh|curl)\b.*(?:comment|review|graphql)", cmd, re.S):
         posts = [("unparsed", [])]
-    if not posts and POSTISH.search(cmd):
+    if not posts and POSTISH.search(code_text(cmd)):
         u = unsure(cmd, segs, stdin_shell_only=True)
         if u:   # gh from a variable, an alias, a function, a shell reading stdin: the post cannot be read
             posts = [("unsure", [u])]
@@ -1012,7 +1771,7 @@ def decide(payload: dict) -> tuple[str, str, str]:
     live = live_text(cmd)
     if shaped(cmd):
         hit = "the command text"
-    elif any(shaped(v) or shaped(_ansi_c(v)) for v in assigned_values(cmd)):
+    elif any(shaped(v) or shaped(_ansi_c(v)) for v in map(blank_subs, assigned_values(cmd))):
         hit = "a variable assigned in the command"   # parked in $b, posted as --body "$b" (xreview #470 r1 #2)
     for kind, args in posts:
         if kind == "unparsed":
@@ -1034,7 +1793,12 @@ def decide(payload: dict) -> tuple[str, str, str]:
                     continue   # every $ in it is literal ('The fee is $5.': xreview #470 r1 #5)
                 e = None if any(r in ("$(", "`") for r in refs) else expand(t, assigned)
                 if e is None:
-                    why_a = why_a or "the body comes from an expansion the guard cannot read"
+                    skel = benign_skeleton(t, assigned, loops, cmd)
+                    if skel is None:
+                        why_a = why_a or "the body comes from an expansion the guard cannot read"
+                    elif (shaped(skel) or shaped(_ansi_c(skel)) or any(shaped(b) for b in gql_bodies(skel))
+                          or shaped(_json_body(skel))):
+                        hit = "the inline body, around its expansions"
                 elif (shaped(e) or shaped(_ansi_c(e)) or any(shaped(b) for b in gql_bodies(e))
                       or shaped(_json_body(e))):
                     hit = "the inline body, expanded"   # a known value is read, not trusted (xreview #470 r1 #2)
@@ -1043,7 +1807,10 @@ def decide(payload: dict) -> tuple[str, str, str]:
                 break
             e = expand(f, assigned)
             if e is None:
-                why_a = why_a or f"the body file {f[:60]!r} is named through an expansion the guard cannot resolve"
+                why_a = why_a or (f"the body file {f[:60]!r} is named through an expansion the guard cannot "
+                                  "resolve; name its path literally (-F body=@/full/path.md or --body-file "
+                                  "/full/path.md, no $VAR in it), or assign the variable a literal value in "
+                                  "this same command")
                 continue
             found = False
             for r in dict.fromkeys(_resolve(e, c) for c in cwds):   # after a cd, gh reads it from the new directory
