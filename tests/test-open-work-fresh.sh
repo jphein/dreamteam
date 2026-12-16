@@ -105,6 +105,9 @@ check "plan: not a git checkout is an error" '[ "$(f plan_friction "s[\"status\"
 mkroll() {
   rm -rf "$TMP/roll"; mkdir -p "$TMP/roll"
   printf '%s\n' '# DEFERRALS' '| lane | row | state | when | clock | item | tracker |' '|---|---|---|---|---|---|---|' '| ha | 06d5b83b | needs-jp | 14:39 | OVERDUE | wait | row 06d5b83b |' > "$TMP/roll/DEFERRALS-2026-12-10.md"
+  # its mtime is the suite's clock, never the wall clock: with the real one, "older-named but modified later" (NOW+100)
+  # stopped being later once the wall clock passed NOW+100 (2026-12-15 21:48 PST), and the check went red on main
+  touch -d "@$NOW" "$TMP/roll/DEFERRALS-2026-12-10.md"
 }
 mkroll; rd deferrals
 check "deferrals: a clean folder has no note" '[ "$(f deferrals "s[\"status\"]")" = ok ] && [ "$(f deferrals "s.get(\"note\",\"\")")" = "" ]'
