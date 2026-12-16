@@ -114,8 +114,11 @@ if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" = "$headsha" ]; then
 else
   [ -n "$GATED_SHA" ] && echo "head moved since it was gated (${GATED_SHA:0:8} → ${headsha:0:8}) — re-gating"
   # The gate's verdict is its EXIT CODE. Do not pipe it; do not read its stdout.
-  if ! bash "$GATE" "$repo" "$pr"; then
+  bash "$GATE" "$repo" "$pr"; grc=$?
+  if [ "$grc" -ne 0 ]; then
     echo "NOT MERGED: gate refused $repo#$pr" >&2
+    # exit 4 = no check runs (a repo without CI, e.g. Actions out): the way through is a local gate, then --gated-sha at this head
+    [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha $repo $pr" >&2
     exit 1
   fi
 fi

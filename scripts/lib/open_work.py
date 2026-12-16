@@ -581,6 +581,71 @@ def read_tooling_friction():
     return out
 
 
+# ---------------------------------------------------------------- forks
+FORK_DRIFT_MAX_DAYS = 9          # the CHECK runs weekly (Sun 06:40); a file older than this is a dead timer, not a zero
+FORK_NO_DEBT = ("fork-only", "dormant")
+
+
+def read_forks():
+    """Our commits that upstream lacks, one item per fork that still owes some (JP 2026-12-15 14:38 "upstreaming all our
+    fixes for all our forks"). The list is the catalog's and the count is realmwatch's fork-drift: this reader only reads
+    ~/.realmwatch/fleetwatch/fork-drift.json, no new list of forks. A fork owes what its row says:
+      decision fork-only or dormant (the catalog's `upstreaming`)  -> nothing, by decision (Sen 15:16);
+      `owed` (the owner-confirmed count)                           -> that, and the item says confirmed;
+      otherwise `ahead` (ours, patch-absent upstream, unconfirmed) -> that, and the item says unconfirmed.
+    A retired fork owes nothing. Fail closed: a file that is missing, unparsable, older than FORK_DRIFT_MAX_DAYS, a row
+    without the `decision`/`ahead` keys (realmwatch #666 not deployed: the count is then the old raw one), a fork the
+    check could not measure, or a count that is not a plain integer, is an error, never a zero."""
+    override = os.environ.get("OPEN_WORK_FORK_DRIFT")
+    if override:
+        need_test_mode("OPEN_WORK_FORK_DRIFT", "forks")
+        add(INFO, "forks", f"read from the override path {override}, no staleness control from the host")
+        path = override
+    else:
+        base = os.environ.get("REALM_FLEETWATCH_DIR") or os.path.join(os.environ.get("REALM_STATE_DIR") or os.path.join(HOME, ".realmwatch"), "fleetwatch")
+        path = os.path.join(base, "fork-drift.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError) as e:
+        raise SourceError(f"forks: {path} unreadable ({type(e).__name__}): the fork-drift CHECK has not written it here")
+    if not isinstance(doc, dict) or not isinstance(doc.get("rows"), list) or not doc["rows"]:
+        raise SourceError("forks: fork-drift.json has no rows: the reader cannot see any fork, so no zero")
+    ran = doc.get("ran_at")
+    if not isinstance(ran, (int, float)) or isinstance(ran, bool):
+        raise SourceError("forks: fork-drift.json carries no ran_at: its age cannot be told")
+    if (NOW - ran) > FORK_DRIFT_MAX_DAYS * 86400:
+        raise SourceError(f"forks: fork-drift.json is {round((NOW - ran) / 86400, 1)} d old (limit {FORK_DRIFT_MAX_DAYS}): the weekly CHECK is not running")
+    out, decided = [], 0
+    for r in doc["rows"]:
+        if not isinstance(r, dict) or "repo" not in r or "state" not in r:
+            raise SourceError("forks: a fork-drift row lacks repo/state (the reader's schema changed?)")
+        need(r, ["decision", "ahead"], f"forks: {r['repo']}")
+        if r["state"] == "retired":
+            continue
+        if r["state"] == "fail" or r.get("timeout"):
+            raise SourceError(f"forks: {r['repo']} was not measured ({r.get('error') or r['state']}): its debt is unknown")
+        if r["decision"] in FORK_NO_DEBT:
+            decided += 1
+            continue
+        owed, ahead = r.get("owed"), r["ahead"]
+        for name, v in (("owed", owed), ("ahead", ahead)):
+            if v not in ("", None) and (not isinstance(v, int) or isinstance(v, bool) or v < 0):
+                raise SourceError(f"forks: {r['repo']} {name}={v!r} is not a count")
+        if owed not in ("", None):
+            n, how = owed, "owner-confirmed"
+        elif isinstance(ahead, int):
+            n, how = ahead, "unconfirmed (ours, patch-absent upstream; brand layers and fixes upstream took rewritten are not removed)"
+        else:
+            raise SourceError(f"forks: {r['repo']} has no ahead count")
+        if n > 0:
+            basis = f"; basis {r['ahead_basis']}" if r.get("ahead_basis") else ""
+            out.append(item("forks", f"fork-{r['repo']}", f"{r['repo']}: {n} commits to upstream, {how}{basis}",
+                            r.get("owner") or "", int(ran), int(ran), "open"))
+    add(INFO, "forks", f"{decided} fork(s) owe nothing by decision (fork-only or dormant); the file is from {iso(int(ran))}")
+    return out
+
+
 def read_plan_friction():
     override = os.environ.get("OPEN_WORK_PLAN_FRICTION")
     if override:
@@ -735,7 +800,7 @@ def read_handoffs():
 
 READERS = {"flow": read_flow, "asks": read_asks, "gh_prs": lambda: read_gh("pr"), "gh_issues": lambda: read_gh("issue"),
            "tooling_friction": read_tooling_friction, "plan_friction": read_plan_friction, "deferrals": read_deferrals,
-           "branches": read_branches, "handoffs": read_handoffs}
+           "branches": read_branches, "handoffs": read_handoffs, "forks": read_forks}
 
 
 STALE_DAYS = 14
