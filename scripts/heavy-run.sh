@@ -3,9 +3,17 @@
 # heavy job is running (Sen 2026-12-15 00:24). Two full suites at once on serialhub turned a timing test red
 # (realmwatch #653 run 1, 905 s under double load; it passed 5/5 alone); a per-lane lock queued only that lane's own runs.
 #
-#   heavy-run.sh [--wait SECS] [--who NAME] -- CMD [ARG...]
+#   heavy-run.sh [--wait SECS] [--who NAME] [--side SHELLCMD]... [--side-max SECS] -- CMD [ARG...]
 #   heavy-run.sh --probe      is this host free for a heavy job? 0 free (no live run queued, the lock free) · 75 busy
 #                             (the line says who); takes no ticket, runs nothing. For a host picker (--host auto).
+#
+# --side: a load generator or other side process to run beside CMD (repeatable; each is a `bash -c` string). The
+# sides start once the lock is held, all in ONE process group of their own (setsid), without the lock fd. When CMD
+# ends, whatever its status, the group gets TERM, then KILL, and the run checks that 0 of its processes survive. A
+# watchdog inside the group KILLs the group when this wrapper is gone (SIGKILL included) or after --side-max SECS
+# (default 3600). Why (TOOLING-FRICTION 2026-12-16 08:28): a load test's 8 CPU hogs, started as `timeout 900 sh -c
+# loop` and stopped by SIGKILL to the timeout pids, never reached the loops; they ran orphaned on serialhub
+# 06:44-08:24 and skewed every timed job there. A side that calls setsid itself leaves the group and is not covered.
 #
 # One flock on one path per host (HEAVY_RUN_LOCK, default ~/.cache/heavy-job.lock). Free: CMD runs at once. Held:
 # it says who holds it (lane, host, pid, start time, working dir, command), waits up to SECS (default 2700 = 45 min;
@@ -20,7 +28,8 @@
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
 # Exit: CMD's status · 75 not acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
-# or a queue path that is a symlink or not a directory).
+# or a queue path that is a symlink or not a directory) · 70 a side group could not be set up (CMD not run) or a
+# process of it survived the KILL (the message gives CMD's own status).
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
 # checks while others are ahead, default 2).
 #
@@ -39,16 +48,18 @@
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] [--side SHELLCMD]... [--side-max SECS] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 
-WAIT=2700; PROBE=0   # never from the environment
+WAIT=2700; PROBE=0; SIDES=(); SIDEMAX=3600   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
+    --side) [ $# -ge 2 ] || usage; SIDES+=("$2"); shift 2 ;;
+    --side-max) [ $# -ge 2 ] || usage; SIDEMAX=$2; shift 2 ;;
     --probe) PROBE=1; shift ;;
     --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
@@ -56,8 +67,9 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
-if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
+if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] && [ ${#SIDES[@]} -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
 [[ "$WAIT" =~ ^[0-9]{1,6}$ ]] || { echo "heavy-run: --wait must be whole seconds (0-999999)" >&2; exit 22; }
+[[ "$SIDEMAX" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "heavy-run: --side-max must be whole seconds (1-999999)" >&2; exit 22; }
 WAIT=$((10#$WAIT))
 [ "$DIRSET" = 0 ] || [ -n "$HOST" ] || { echo "heavy-run: --dir goes with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
@@ -188,5 +200,49 @@ rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the lin
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) $tok cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
-trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+trap 'sides_stop; grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+
+# side processes (--side): one process group, stopped when CMD ends; 0 of its processes may survive
+SPG=""
+pgstate() {  # "<pgrp> <state>" of pid $1, read without a fork (fields 5 and 3 of /proc/PID/stat)
+  local s st g; read -r s 2>/dev/null < "/proc/$1/stat" || return 1
+  s=${s##*) }; read -r st _ g _ <<<"$s"; printf '%s %s' "$g" "$st"
+}
+members() {  # live (non-zombie) processes in process group $1; no fork per process
+  local d s st g c=0
+  for d in /proc/[0-9]*; do
+    read -r s 2>/dev/null < "$d/stat" || continue
+    s=${s##*) }; read -r st _ g _ <<<"$s"
+    [ "$g" = "$1" ] && [ "$st" != Z ] && c=$((c + 1))
+  done
+  printf '%s' "$c"
+}
+sides_stop() {   # TERM the group, KILL what is left, reap the leader, then check that none survives
+  local g=$SPG i n; [ -n "$g" ] || return 0; SPG=""
+  kill -TERM -- "-$g" 2>/dev/null
+  for i in $(seq 20); do [ "$(members "$g")" = 0 ] && break; sleep 0.1; done
+  kill -KILL -- "-$g" 2>/dev/null
+  wait "$g" 2>/dev/null
+  for i in $(seq 50); do n=$(members "$g"); [ "$n" = 0 ] && return 0; sleep 0.1; done
+  echo "heavy-run: $n side process(es) of group $g survive the group KILL" >&2; return 1
+}
+if [ ${#SIDES[@]} -gt 0 ]; then
+  HS=$(pstart $$) || { echo "heavy-run: cannot read this run's start time for the side watchdog; CMD not run" >&2; exit 70; }
+  # the group leader: a watchdog (KILL the group when this wrapper is gone or SIDEMAX runs out), then each side
+  setsid bash -c "$(declare -f pstart)"'
+    hr=$1 hs=$2 max=$3; shift 3
+    { end=$((SECONDS + max)); while [ $SECONDS -lt $end ] && [ "$(pstart "$hr")" = "$hs" ]; do sleep 1; done; kill -KILL 0; } &
+    for c; do bash -c "$c" & done
+    wait' heavy-run-sides "$$" "$HS" "$SIDEMAX" "${SIDES[@]}" 9>&- &
+  SPG=$!
+  for i in $(seq 50); do read -r g _ <<<"$(pgstate "$SPG")"; [ "$g" = "$SPG" ] && break; sleep 0.1; done
+  if [ "$g" != "$SPG" ]; then   # setsid forked, or the leader died at once: no group we can name, so no CMD
+    kill -KILL "$SPG" 2>/dev/null; SPG=""
+    echo "heavy-run: the side processes did not get a process group of their own; CMD not run" >&2; exit 70
+  fi
+  echo "heavy-run: ${#SIDES[@]} side(s) in process group $SPG; stopped when CMD ends, at most ${SIDEMAX}s" >&2
+fi
 "$@" 9>&-   # never the lock: a process the job leaves behind must not hold the host
+rc=$?
+sides_stop || { echo "heavy-run: CMD's own status was $rc" >&2; rc=70; }
+exit "$rc"
