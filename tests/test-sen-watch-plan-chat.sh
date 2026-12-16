@@ -34,8 +34,8 @@ finish() { echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exi
 bash -n "$W" && pass "sen-watch.sh parses" || fail "sen-watch.sh has a syntax error"
 grep -q '^( plan_chat_loop ) &$' "$W" && pass "the watch runs plan-chat through the restart loop" || fail "plan_chat_loop is not started by the watch"
 ! grep -q '^( ~/.local/bin/plan-chat watch' "$W" && pass "the one-shot plan-chat child is gone" || fail "the one-shot plan-chat child is still there"
-FUNCS="lineout pc_int pc_alive pc_group_alive pc_done plan_chat_loop pc_stop"
-source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^pc_group_alive() {/,/^}/p; /^pc_done() {/,/^}/p; /^plan_chat_loop() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W")
+FUNCS="lineout pc_int pc_alive pc_group_alive pc_run_alive pc_done plan_chat_loop pc_stop"
+source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^pc_group_alive() {/,/^}/p; /^pc_run_alive() {/,/^}/p; /^pc_done() {/,/^}/p; /^plan_chat_loop() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W")
 for f in $FUNCS; do declare -F "$f" >/dev/null || { fail "$f is missing from sen-watch.sh"; finish; }; done
 pass "lineout and the plan-chat functions are defined in sen-watch.sh"
 
@@ -123,6 +123,46 @@ for d in 0.02 0.05 0.1 0.15 0.2 0.3 0.5; do
   endparent
 done
 [ -z "$left" ] && pass "a TERM during start-up (7 moments, 0.02 to 0.5 s) leaves no child and no loop" || fail "left behind after an early TERM:$left"
+
+# 3e. Before setsid has run, the run has no group yet (xreview r3 on #473). A setsid shim on PATH waits first (a
+#     builtin read, so no child of its own; 10 s, past the stop's KILL at about 7 s) with TERM ignored, as a TERM lost
+#     right after a fork would leave it. With the parent gone, or a TERM to the loop, in that window: the run is still
+#     supervised (by its pid), KILLed after 5 s, the loop ends, and plan-chat never starts.
+REAL_SETSID=$(command -v setsid)
+mkdir -p "$TMP/bin"; mkfifo "$TMP/hold"
+printf '#!/usr/bin/env bash\ntrap "" TERM\necho $$ > "%s/shim.pid"\nread -t 10 <> "%s/hold"\nexec %s "$@"\n' "$TMP" "$TMP" "$REAL_SETSID" > "$TMP/bin/setsid"
+chmod +x "$TMP/bin/setsid"
+for how in "parent gone" "TERM to the loop"; do
+  stub "exec sleep 300"; rm -f "$TMP/shim.pid"
+  parent; loop PATH="$TMP/bin:$PATH" PLAN_CHAT_BACKOFF_MIN=1
+  for i in $(seq 1 30); do [ -s "$TMP/shim.pid" ] && break; sleep 0.1; done
+  shim=$(cat "$TMP/shim.pid" 2>/dev/null); PIDS+=("${shim:-0}")
+  if [ "$how" = "parent gone" ]; then endparent; else kill -TERM "$LOOP"; fi
+  if loop_ended_within 9 && [ -n "$shim" ] && ! alive "$shim" && sleep 1 && [ "$(starts)" -eq 0 ]; then
+    pass "before setsid, $how: the run is stopped by its pid, the loop ends and plan-chat never starts"
+  else fail "before setsid ($how): loop or run left behind (shim ${shim:-none}, $(starts) starts)"; fi
+  endparent
+done
+
+# 3f. The "watch ended" line cannot hold the loop on a full output pipe that nobody reads (xreview r3 on #473): the
+#     loop's output is a FIFO held open by the test, never read and filled up front; the run ends at once, so the line
+#     is written into the full pipe. The parent gone a moment later: the loop still ends (the line is given up after 5 s).
+mkfifo "$TMP/full"; exec 7<>"$TMP/full"
+python3 -I -c 'import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK)
+for n in (4096, 1):        # whole pages, then single bytes: not even a short line fits
+    try:
+        while True:
+            os.write(fd, b"x" * n)
+    except BlockingIOError:
+        pass' "$TMP/full"
+stub "exit 0"
+parent
+( env PC_PARENT="$PARENT" PLAN_CHAT="$TMP/pc" PLAN_CHAT_BACKOFF_MIN=1 bash -c "$(declare -f $FUNCS); plan_chat_loop" ) >&7 2>&7 &
+LOOP=$!; PIDS+=("$LOOP")
+sleep 1.5; endparent
+loop_ended_within 9 && pass "a full, unread output pipe does not hold the loop past the watch" || fail "the loop hung writing 'watch ended' into a full pipe"
+exec 7>&-
 
 # 4. Backoff: the lock stays held. Each run is seen ending within a second (the poll), so with MIN 1 and MAX 8 the
 #    starts are at about 0, 2, 5 and 10 s; a constant 1 s delay would start one every 2 s (7 in 12.5 s).

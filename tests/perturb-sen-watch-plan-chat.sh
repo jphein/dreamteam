@@ -53,4 +53,7 @@ mutant "P13 the exit status is not the child's" '    wait "$cpid" 2>/dev/null; r
 mutant "P14 a leading zero is accepted" "  case \"\$1\" in ''|0*|*[!0-9]*) echo \"\$4\"; return ;; esac" "  case \"\$1\" in ''|*[!0-9]*) echo \"\$4\"; return ;; esac"
 mutant "P15 a zombie parent counts as alive" '  [ -n "${pc_term:-}" ] || ! pc_alive "$parent"' '  [ -n "${pc_term:-}" ] || ! kill -0 "$parent" 2>/dev/null'
 mutant "P16 the stop reaches the run's pid, not its group" '  local g="-$cpid" i' '  local g="$cpid" i'
+mutant "P17 the run is supervised by its group only (none before setsid)" '    while pc_run_alive "$cpid"; do' '    while pc_group_alive "$cpid"; do'
+mutant "P18 the watch-ended line is not bounded" "        | timeout -k 1 5 bash -c 'lineout \"\$0\"' '[plan-chat] '" "        | lineout '[plan-chat] '"
+mutant "P19 the stop waits on the group only (no KILL before setsid)" '  for i in 1 2 3 4 5 6 7 8 9 10; do pc_run_alive "$cpid" || return 0; sleep 0.5; done' '  for i in 1 2 3 4 5 6 7 8 9 10; do pc_group_alive "$cpid" || return 0; sleep 0.5; done'
 [ "$bad" -eq 0 ] && echo "ALL MUTANTS RED" || { echo "SOME MUTANTS NOT RED"; exit 1; }

@@ -57,7 +57,10 @@ HB_PID=$!
 # or the loop has had a TERM, the whole group gets TERM, then KILL after 5 s, so a descendant that kept the output
 # pipe open goes with it (one that makes its own session leaves the group: out of scope). A TERM to the loop only sets
 # a flag, so it can never land between starting a run and recording it; the loop acts on it within a second. The
-# backoff looks at the watch and the flag every second. The three timings are whole seconds without a leading zero
+# backoff looks at the watch and the flag every second. A run is alive while its pid OR its group is (r3: before setsid
+# has run there is no group yet, and the loop must not fall into a blocking wait then); the loop's wait only reaps a run
+# that has ended or been stopped. The "watch ended" line is bounded (5 s, then KILL): a full output pipe nobody reads
+# cannot hold the loop past the watch. The three timings are whole seconds without a leading zero
 # (bash arithmetic would read 010 as octal) in range (MIN and MAX 1..3600, HEALTHY 1..86400, MIN <= MAX), else their
 # defaults. Seams for the test only: PLAN_CHAT, the three timings, PC_PARENT.
 PLAN_CHAT="${PLAN_CHAT:-$HOME/.local/bin/plan-chat}"
@@ -71,6 +74,9 @@ pc_alive() {      # pc_alive <pid>: the process exists and is not a zombie
 }
 pc_group_alive() {   # pc_group_alive <pgid>: a live (not zombie) process is in that group
   ps -eo pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'
+}
+pc_run_alive() {  # pc_run_alive <pid>: the run lives, by its pid (before setsid has made its group) or by its group
+  pc_alive "$1" || pc_group_alive "$1"
 }
 pc_done() {       # the loop should stop: the watch is gone (or a zombie), or the loop has had a TERM
   [ -n "${pc_term:-}" ] || ! pc_alive "$parent"
@@ -89,17 +95,18 @@ plan_chat_loop() {
     t0=$(date +%s)
     setsid bash -c '"$0" watch 2>&1 | grep -E --line-buffered -v "$1" | lineout "[plan-chat] "; exit "${PIPESTATUS[0]}"' "$PLAN_CHAT" "$skip" &
     cpid=$!
-    while pc_group_alive "$cpid"; do
+    while pc_run_alive "$cpid"; do
       if pc_done; then pc_stop; break; fi
       sleep 1
     done
-    wait "$cpid" 2>/dev/null; rc=$?; cpid=""
+    wait "$cpid" 2>/dev/null; rc=$?; cpid=""   # the run has ended (or been stopped): this only reaps it
     pc_done && break
     dur=$(( $(date +%s) - t0 ))
     if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi
     streak=$((streak + 1))
     if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then
-      echo "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds" | lineout '[plan-chat] '
+      echo "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds" \
+        | timeout -k 1 5 bash -c 'lineout "$0"' '[plan-chat] '
       said=$(date +%s)
     fi
     for ((i = 0; i < delay; i++)); do pc_done && break 2; sleep 1; done
@@ -111,7 +118,7 @@ pc_stop() {       # end the running group: TERM, then KILL after 5 s
   [ -n "${cpid:-}" ] || return 0
   local g="-$cpid" i
   kill -TERM -- "$g" 2>/dev/null; kill -TERM "$cpid" 2>/dev/null
-  for i in 1 2 3 4 5 6 7 8 9 10; do pc_group_alive "$cpid" || return 0; sleep 0.5; done
+  for i in 1 2 3 4 5 6 7 8 9 10; do pc_run_alive "$cpid" || return 0; sleep 0.5; done
   kill -KILL -- "$g" 2>/dev/null; kill -KILL "$cpid" 2>/dev/null
 }
 ( plan_chat_loop ) &

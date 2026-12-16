@@ -15,7 +15,7 @@ minutes. Sen 2026-12-16 04:18 ordered the lane's own friction rows, oldest first
 - **No line lost in the gap:** plan-chat keeps its cursor in `watch.json`, and the next start replays from it (plan-chat's own
   `watch()`, read 2026-12-16).
 
-**The suite (new, 19 checks)** cuts `lineout`, `pc_int`, `pc_alive`, `plan_chat_loop` and `pc_stop` out of the script and runs them
+**The suite (new; 19 checks at round 1, 27 now)** cuts `lineout`, the `pc_*` helpers, `plan_chat_loop` and `pc_stop` out of the script and runs them
 unmodified. A stub plan-chat stands in (`PLAN_CHAT`; every start counted, its pid written), with a stand-in parent (`PC_PARENT`, a
 sleep).
 - **Takeover:** two lock-held exits, then the third start hears JP. His line arrives, the lock-held line once, "watch ended" once, no
@@ -49,7 +49,7 @@ sleep).
 | P12 | the timings are not checked |
 | P13 | the exit status is not the child's |
 
-Results are in the PR.
+All 19 mutants (P1 to P19) are applied and red at the round-3 head; the counts are in the PR.
 
 **Review round 2 (HOLD), fixed in the third commit.**
 - **Inherited writer:** a descendant that inherited the output pipe could hang the drain and outlive the watch. Each run (plan-chat, the
@@ -76,6 +76,26 @@ Mutants added:
 | P16 | the stop reaching the run's pid, not its group |
 
 No mutant is claimed for the TERM race: that check is probabilistic.
+
+**Review round 3 (HOLD), fixed in the fifth commit.**
+- **Before setsid:** until the run's `setsid` has executed, no group with the run's number exists. The loop then fell into a blocking
+  `wait`, saw neither the watch go nor its TERM, and cleared `cpid` with the run still alive. A run is now alive while its pid OR its
+  group is (`pc_run_alive`), for the supervision and for the stop, so the loop's `wait` only reaps a run that has ended or been stopped.
+- **The "watch ended" line:** it was written synchronously, so a full output pipe that nobody read could hold the loop past the watch.
+  It is now bounded (`timeout -k 1 5`): given up after 5 s.
+
+Three new checks, 27 in all:
+- **Before setsid (parent gone; TERM to the loop):** a `setsid` shim on PATH waits 10 s with TERM ignored before it runs the real one. The run
+  is stopped by its pid, the loop ends, and plan-chat never starts.
+- **Full pipe:** the loop writes into a FIFO filled up front and never read; the parent goes, and the loop still ends.
+
+Mutants added:
+
+| Mutant | What it breaks |
+|---|---|
+| P17 | the run supervised by its group only |
+| P18 | the "watch ended" line not bounded |
+| P19 | the stop waiting on the group only |
 
 **A test-harness trap, found here:** a TERM sent to a `sleep &` right after the fork can be lost (the first draft's last case then
 waited 120 s in `wait`). The stand-in parents are ended with SIGKILL and reaped, and the "parent gone" case uses a parent that has
