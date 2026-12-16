@@ -35,7 +35,7 @@ Exit: 0 pass · 2 block.
 """
 from __future__ import annotations
 
-import glob
+import fnmatch
 import importlib.machinery
 import importlib.util
 import json
@@ -455,6 +455,66 @@ def _ancestor(path: str) -> bool:
     return path not in ("/", "") and (d + os.sep).startswith(path.rstrip(os.sep) + os.sep) and path != d
 
 
+GLOB_ENTRY_BUDGET = 20000   # directory entries read per pattern, all components together
+GLOB_HIT_CAP = 4096
+WILD = re.compile(r"[*?\[]")
+
+
+def _bounded_glob(pat: str) -> list[str] | None:
+    """The paths the absolute glob PAT names, expanded one component at a time; None once more than
+    GLOB_ENTRY_BUDGET entries were read or GLOB_HIT_CAP paths are pending (too wide to expand inside the hook)."""
+    budget, cur = GLOB_ENTRY_BUDGET, [os.sep]
+    for comp in pat.split(os.sep)[1:]:
+        nxt = []
+        for base in cur:
+            if not WILD.search(comp):
+                nxt.append(os.path.join(base, comp))
+                continue
+            try:
+                names = os.listdir(base)
+            except OSError:
+                continue
+            budget -= len(names)
+            if budget < 0:
+                return None
+            nxt += [os.path.join(base, n) for n in names if fnmatch.fnmatchcase(n, comp)]
+        if len(nxt) > GLOB_HIT_CAP:
+            return None
+        cur = nxt
+    return cur
+
+
+def glob_names_key(pattern: str, cwd: str) -> bool:
+    """Whether the shell glob PATTERN can name the key, its directory or a file in it. glob.glob() here once ran for
+    minutes on `/*/*/*`-like words in real lane commands, past the hook's 6 s timeout, and a hook that times out lets
+    the call through (replay 2026-12-15). So: (1) component by component against the key's literal and resolved paths,
+    leading dots included (fails closed under dotglob); (2) a bounded expansion, which follows symlinks on the way;
+    (3) a pattern too wide to expand fails closed when its last component could name the key or its directory."""
+    try:
+        pat = os.path.normpath(pattern if os.path.isabs(pattern) else os.path.join(cwd or os.sep, pattern))
+        d, k = key_paths()
+        targets = {d, os.path.expanduser("~/.config/lead-stamp")}
+        for base in list(targets):
+            try:
+                targets.update(os.path.join(base, n) for n in os.listdir(base))
+            except OSError:
+                pass
+        if k:
+            targets.update({k, os.path.normpath(os.path.expanduser(os.environ.get("LEAD_STAMP_KEY", "")))})
+        pc = pat.split(os.sep)
+        for t in targets:
+            tc = t.split(os.sep)
+            if len(tc) == len(pc) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(tc, pc)):
+                return True
+        hits = _bounded_glob(pat)
+        if hits is None:
+            tail = pc[-1]
+            return any(fnmatch.fnmatchcase(os.path.basename(t), tail) for t in targets)
+        return any(touches_key(h, cwd) for h in hits)
+    except (ValueError, re.error):
+        return False
+
+
 def key_by_expansion(cmd: str, cwd: str, segs: list[list[str]] | None) -> str:
     """Why CMD reaches the key in a way the literal check misses, or ''."""
     assigned = _assignments(cmd)
@@ -474,11 +534,7 @@ def key_by_expansion(cmd: str, cwd: str, segs: list[list[str]] | None) -> str:
             if re.search(r"[*?\[{]", e):
                 if "{" in e and KEYISH.search(e):
                     return f"a brace expansion near the key ({cand[:60]!r})"
-                try:
-                    hits = glob.glob(e if os.path.isabs(e) else os.path.join(cwd or ".", e))
-                except (OSError, ValueError, re.error):
-                    hits = []
-                if any(touches_key(h, cwd) for h in hits):
+                if glob_names_key(e, cwd):
                     return f"the glob {cand[:60]!r} matches the key"
     for s in segs or []:
         if not s:

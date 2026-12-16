@@ -13,7 +13,9 @@ CFG="${DREAMTEAM_CONFIG:-$ROOT/config.json}"
 
 INPUT="$(cat 2>/dev/null || true)"
 KEYNAME="${LEAD_STAMP_KEY:+${LEAD_STAMP_KEY##*/}}"
-printf '%s' "$INPUT" | python3 -I "$ROOT/scripts/stamp-guard.py"
+# bounded under the hook's 6 s timeout: a hook that times out lets the call through, so a slow decision must end
+# here (rc 124) and take the fail-closed path below instead (replay 2026-12-15: a filesystem glob ran for minutes)
+printf '%s' "$INPUT" | timeout -k 1 "${STAMP_GUARD_TIMEOUT_S:-4}" python3 -I "$ROOT/scripts/stamp-guard.py"
 rc=$?
 case "$rc" in 0|2) exit "$rc" ;; esac
 # the decision did not run (no python3, a crash, a payload it cannot read): fail closed on the signer and the key
