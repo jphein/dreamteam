@@ -773,3 +773,9 @@ for f in tools/s*; do "$f" o/r#7 2>/dev/null; done
 ----
 # xreview #470 r4 #1: a flag that takes no value: head -q 5 reads a file named 5
 cp stamp.md 5; gh pr comment 1 -R o/r --body "$(true | head -q 5)"
+----
+# perturbation r5-signer-dir: a command word with an unknown $X, in a directory holding a link to the signer
+X=$(echo sa); tools/$X o/r#7
+----
+# perturbation r6-tr-back: tr deletes the separators of a free-letter date format, leaving a stamp
+gh pr comment 1 -R o/r --body "$(date '+x.r.e.v.i.e.w.:.M.E.R.G.E' | tr -d .)"
