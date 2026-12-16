@@ -1,5 +1,9 @@
 # Testing log
 
+> **FROZEN 2026-12-15 (Sen 16:23).** Two PRs that each appended an entry to this one file conflicted on almost every dreamteam PR that day
+> (GitHub's merge button ignores `.gitattributes` merge drivers such as `union`, so a conflict there cannot be configured away). New entries are
+> one file per PR in `docs/testing-log/` (see its README). This file keeps the entries up to that date; do not append to it.
+
 Moved out of `CLAUDE.md` on 2026-12-08 (Flow row 741afec2): the per-suite description of what each `tests/test-*.sh`
 pins, one entry per suite, grown PR by PR. It is a log for the person changing a suite, not guidance for every turn,
 so it lives here and `CLAUDE.md` keeps a short summary (the section "Testing" there). The text below is the old
