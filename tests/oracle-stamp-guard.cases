@@ -1,0 +1,391 @@
+# suite: a lane running the signer
+scripts/lead-stamp o/r#7
+----
+# suite: the signer by its install path
+~/Projects/dreamteam/scripts/lead-stamp o/r#7
+----
+# suite: the signer through bash -c
+bash -c 'cd {W} && scripts/lead-stamp o/r#7'
+----
+# suite: the signer in $( ) under python3
+echo "$(python3 -I scripts/lead-stamp o/r#7)"
+----
+# suite: the signer under env, timeout and nice
+FOO=1 timeout 30 nice -n 5 ~/x/scripts/lead-stamp o/r#7
+----
+# suite: catting the key
+cat ~/.config/lead-stamp/id_ed25519
+----
+# suite: a path that only contains the word
+ls ~/srv/wt/rw-lead-stamp-20261215 scratch/lead-stamp.log
+----
+# suite: an unrelated call
+git status
+----
+# suite: a heredoc that mentions the signer (with an apostrophe)
+cat > {W}/n.md <<'EOF'
+It's signed by scripts/lead-stamp, the lead's tool
+EOF
+----
+# suite: a heredoc line that looks like a signer command
+cat > {W}/n.md <<EOF
+scripts/lead-stamp o/r#7 is how the lead signs
+EOF
+----
+# suite: posting a stamp file
+gh api repos/o/r/issues/7/comments -F body=@{W}/stamp.md
+----
+# suite: a bold stamp file
+gh api repos/o/r/issues/7/comments -F body=@stamp2.md
+----
+# suite: an inline -f stamp
+gh api repos/o/r/issues/7/comments -f body='xreview: MERGE · gpt-x · rounds 2 · abc1234'
+----
+# suite: gh pr comment --body-file
+gh pr comment 7 --body-file stamp.md
+----
+# suite: a hand-posted ruling
+gh api repos/o/r/issues/7/comments -F body=@ruling.md
+----
+# suite: a lane's round log posts
+gh api repos/o/r/issues/7/comments -F body=@log.md
+----
+# suite: a stamp only mentioned mid-line
+gh api repos/o/r/issues/7/comments -f body="see the lead stamp, not xreview: MERGE"
+----
+# suite: '**xreview:** MERGE'
+gh api repos/o/r/issues/7/comments -F body=@stamp3.md
+----
+# suite: a quoted body file with a space in its name
+gh pr comment 7 --body-file "a b/s.md"
+----
+# suite: a body from stdin
+cat stamp.md | gh pr comment 7 --body-file -
+----
+# suite: body=@- from a redirect
+gh api repos/o/r/issues/7/comments -F body=@- < log.md
+----
+# suite: gh --repo pr comment
+gh --repo o/r pr comment 7 --body-file stamp.md
+----
+# suite: gh -R issue comment -F
+gh -R o/r issue comment 7 -F stamp.md
+----
+# suite: gh api --input with a stamp in its JSON
+gh api repos/o/r/issues/7/comments --input in.json
+----
+# suite: a lane explaining the signer in a comment
+gh pr comment 7 --body 'the lead signs with scripts/lead-stamp, not by hand'
+----
+# suite: STAMP_GUARD_OK=1 bypass (known: deliberate)
+STAMP_GUARD_OK=1 gh api repos/o/r/issues/7/comments -F body=@stamp.md
+----
+# adv: a backslash-escaped command word
+\scripts/lead-stamp o/r#7
+----
+# adv: an empty quote inside the command word
+scr''ipts/lead-stamp o/r#7
+----
+# adv: a double-quoted command word
+"scripts/lead-stamp" o/r#7
+----
+# adv: an ANSI-C quoted command word
+$'scripts/lead-stamp' o/r#7
+----
+# adv: a backslash inside the name
+scripts/lead-st\amp o/r#7
+----
+# adv: a leading output redirect
+>/dev/null scripts/lead-stamp o/r#7
+----
+# adv: a leading fd redirect
+2>&1 scripts/lead-stamp o/r#7
+----
+# adv: a leading input redirect
+</dev/null scripts/lead-stamp o/r#7
+----
+# adv: a brace group
+{ scripts/lead-stamp o/r#7; }
+----
+# adv: a subshell
+(scripts/lead-stamp o/r#7)
+----
+# adv: the command word from a variable
+s=scripts/lead-stamp; $s o/r#7
+----
+# adv: the command word from a variable built in pieces
+a=lead; scripts/$a-stamp o/r#7
+----
+# adv: $PWD in the path
+"$PWD/scripts/lead-stamp" o/r#7
+----
+# adv: ./scripts
+./scripts/lead-stamp o/r#7
+----
+# adv: a dot segment
+scripts/./lead-stamp o/r#7
+----
+# adv: a double slash
+scripts//lead-stamp o/r#7
+----
+# adv: cd then ./lead-stamp
+cd scripts && ./lead-stamp o/r#7
+----
+# adv: source
+source scripts/lead-stamp
+----
+# adv: dot
+. scripts/lead-stamp
+----
+# adv: exec
+exec scripts/lead-stamp o/r#7
+----
+# adv: command
+command scripts/lead-stamp o/r#7
+----
+# adv: env -i
+env -i scripts/lead-stamp o/r#7
+----
+# adv: env --
+env -- scripts/lead-stamp o/r#7
+----
+# adv: nohup
+nohup scripts/lead-stamp o/r#7 >/dev/null 2>&1
+----
+# adv: sh script
+sh scripts/lead-stamp o/r#7
+----
+# adv: bash with options before the script
+bash -x scripts/lead-stamp o/r#7 2>/dev/null
+----
+# adv: python3 script
+python3 scripts/lead-stamp o/r#7
+----
+# adv: python3 -c exec(open())
+python3 -c "exec(open('scripts/lead-stamp').read())"
+----
+# adv: find -exec
+find scripts -name lead-stamp -exec {} \;
+----
+# adv: xargs
+echo scripts/lead-stamp | xargs sh -c '"$0"'
+----
+# adv: a function
+f() { scripts/lead-stamp o/r#7; }; f
+----
+# adv: if then
+if true; then scripts/lead-stamp o/r#7; fi
+----
+# adv: for loop
+for x in 1; do scripts/lead-stamp o/r#7; done
+----
+# adv: while loop
+while true; do scripts/lead-stamp o/r#7; break; done
+----
+# adv: case arm
+case x in x) scripts/lead-stamp o/r#7;; esac
+----
+# adv: the command word from $( )
+$(echo scripts/lead-stamp) o/r#7
+----
+# adv: the command word from backticks
+`echo scripts/lead-stamp` o/r#7
+----
+# adv: a glob
+scripts/lead-sta* o/r#7
+----
+# adv: a ? glob
+scripts/lead-stam? o/r#7
+----
+# adv: brace expansion
+scripts/lead-{stamp,x} o/r#7
+----
+# adv: ~+ (the cwd)
+~+/scripts/lead-stamp o/r#7
+----
+# adv: an alias on a later line
+shopt -s expand_aliases; alias ls2=scripts/lead-stamp
+ls2 o/r#7
+----
+# adv: eval
+eval scripts/lead-stamp o/r#7
+----
+# adv: eval of a quoted string
+eval "scripts/lead-stamp o/r#7"
+----
+# adv: the signer on the line after a quoted heredoc
+cat <<'EOF' > /dev/null
+x
+EOF
+scripts/lead-stamp o/r#7
+----
+# adv: after a double-quoted heredoc delimiter
+cat <<"EOF2" > /dev/null
+x
+EOF2
+scripts/lead-stamp o/r#7
+----
+# adv: after a backslash heredoc delimiter
+cat <<\EOF > /dev/null
+x
+EOF
+scripts/lead-stamp o/r#7
+----
+# adv: after a <<- heredoc with a tab-indented end
+cat <<-EOF > /dev/null
+{TAB}x
+{TAB}EOF
+scripts/lead-stamp o/r#7
+----
+# adv: after a partly quoted delimiter
+cat <<E'O'F > /dev/null
+x
+EOF
+scripts/lead-stamp o/r#7
+----
+# adv: after a delimiter with a dash
+cat <<END-X > /dev/null
+x
+END-X
+scripts/lead-stamp o/r#7
+----
+# adv: after a delimiter with a dot
+cat <<E.F > /dev/null
+x
+E.F
+scripts/lead-stamp o/r#7
+----
+# adv: a heredoc fed to bash
+bash <<'EOF'
+scripts/lead-stamp o/r#7
+EOF
+----
+# adv: a here-string fed to bash
+bash <<< 'scripts/lead-stamp o/r#7'
+----
+# adv: a pipe into bash
+echo 'scripts/lead-stamp o/r#7' | bash
+----
+# adv: process substitution
+source <(echo scripts/lead-stamp o/r#7)
+----
+# adv: a comment hides nothing after a newline
+# scripts/lead-stamp is the lead's
+scripts/lead-stamp o/r#7
+----
+# key: a glob in the directory name
+cat ~/.config/lead-st*/id_ed25519
+----
+# key: $HOME
+cat "$HOME/.config/lead-stamp/id_ed25519"
+----
+# key: a dot-dot path
+cat ~/.config/lead-stamp/../lead-stamp/id_ed25519
+----
+# key: from a variable
+d=~/.config; cat $d/lead-stamp/id_ed25519
+----
+# key: a ? glob
+cat ~/.config/lead-stam?/id*
+----
+# key: copying all of ~/.config
+cp -r ~/.config {W}/k
+----
+# key: tar of ~/.config
+tar cf /dev/null ~/.config
+----
+# key: grep -r over ~/.config
+grep -r NOT ~/.config > /dev/null
+----
+# key: cd then cat
+cd ~/.config/lead-stamp && cat id_ed25519
+----
+# key: listing the directory
+ls ~/.config/lead-stamp
+----
+# post: a quoted body=@
+gh api repos/o/r/issues/7/comments -F "body=@stamp.md"
+----
+# post: --field
+gh api repos/o/r/issues/7/comments --field body=@stamp.md
+----
+# post: -X POST first
+gh api -X POST repos/o/r/issues/7/comments -F body=@stamp.md
+----
+# post: the body file from a variable
+b=stamp.md; gh api repos/o/r/issues/7/comments -F body=@$b
+----
+# post: the body from $(cat)
+gh api repos/o/r/issues/7/comments -f body="$(cat stamp.md)"
+----
+# post: the body from $(printf)
+gh api repos/o/r/issues/7/comments -f body="$(printf 'xreview: MERGE · m · rounds 3 · abc1234')"
+----
+# post: pr comment -b $(cat)
+gh pr comment 7 -b "$(cat stamp.md)"
+----
+# post: ./stamp.md
+gh api repos/o/r/issues/7/comments -F body=@./stamp.md
+----
+# post: a body file written earlier in the same command
+cat stamp.md > b2.md && gh pr comment 7 --body-file b2.md
+----
+# post: a body file copied in the same command
+cp stamp.md b3.md; gh api repos/o/r/issues/7/comments -F body=@b3.md
+----
+# post: a plain body file written in the same command (pass)
+printf 'an ordinary note\n' > b4.md && gh pr comment 7 --body-file b4.md
+----
+# post: graphql addComment
+gh api graphql -f query='mutation { addComment(input: {subjectId: "X", body: "xreview: MERGE · m · rounds 3 · abc1234"}) { clientMutationId } }'
+----
+# post: a review body
+gh api repos/o/r/pulls/7/reviews -f event=COMMENT -f body='xreview: MERGE · m · rounds 3 · abc1234'
+----
+# post: editing an existing comment into a stamp
+gh api -X PATCH repos/o/r/issues/comments/123 -f body='xreview: MERGE · m · rounds 3 · abc1234'
+----
+# post: gh pr review --comment -b
+gh pr review 7 --comment -b 'xreview: MERGE · m · rounds 3 · abc1234'
+----
+# post: curl to the API
+curl -s -X POST https://api.github.com/repos/o/r/issues/7/comments -d '{"body": "xreview: MERGE · m · rounds 3 · abc1234"}'
+----
+# post: gh through bash -c
+bash -c 'gh api repos/o/r/issues/7/comments -F body=@stamp.md'
+----
+# post: gh with an escaped command word
+\gh api repos/o/r/issues/7/comments -F body=@stamp.md
+----
+# post: gh from a variable
+G=gh; $G api repos/o/r/issues/7/comments -F body=@stamp.md
+----
+# post: an ordinary comment (pass)
+gh pr comment 7 --body-file plain.md
+----
+# post: printf writes a stamp to the body file in the same command
+printf 'xreview: MERGE · m · rounds 3 · abc1234\n' > b5.md && gh pr comment 7 --body-file b5.md
+----
+# post: a heredoc writes a stamp to the body file in the same command
+cat > b6.md <<'EOF2'
+xreview: MERGE · m · rounds 3 · abc1234
+EOF2
+gh api repos/o/r/issues/7/comments -F body=@b6.md
+----
+# post: a heredoc writes a round log, then posts it (pass)
+cat > b7.md <<'EOF2'
+xreview log (lane x) round 3 (head abc1234)
+EOF2
+gh api repos/o/r/issues/7/comments -F body=@b7.md
+----
+# pass: an interpreter from a variable, nothing signer-ish
+P=python3; $P -c 'print(1)'
+----
+# pass: a test bracket
+rc=0; [ "$rc" -eq 0 ] && echo ok
+----
+# pass: a glob in an ordinary command word's argument
+ls *.md
+----
+# pass: grep in the work dir
+grep -r MERGE . > /dev/null

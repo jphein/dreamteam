@@ -1,0 +1,2 @@
+# label	reason. A documented disagreement: bash does what the guard guards, the guard passes, by design.
+suite: STAMP_GUARD_OK=1 bypass (known: deliberate)	the documented bypass for a deliberate post; logged
