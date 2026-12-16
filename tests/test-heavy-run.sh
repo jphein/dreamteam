@@ -355,12 +355,15 @@ live() {   # how many recorded side pids still run (a zombie does not)
 upto() {   # CMD text: wait for N sides, then exit R (R "-": go on); none in 10 s exits 9
   local then="exit $2"; [ "$2" = - ] && then=break
   echo "for i in \$(seq 200); do [ \$(wc -l < '$SP') -ge $1 ] && $then; sleep 0.05; [ \$i = 200 ] && exit 9; done"; }
-# control: the old shape leaks, and live() sees it (a positive control for the instrument)
+# control: SIGKILL to a loop's parent leaves the loop running, and live() sees it (a positive control for the
+# instrument). The parent is a plain bash, not timeout: GNU coreutils 9.4's timeout (serialhub, the 08:28 incident)
+# leaves its child running when SIGKILLed, but uutils coreutils 0.10.0's (gpu0, 2026-12-16) takes its child down
+# with it, so a timeout parent made this control host-dependent.
 : > "$SP"
-timeout 60 bash -c "$side" & TP=$!
+bash -c "bash -c \"\$0\" & wait" "$side" & TP=$!
 waitfor "[ -s '$SP' ]"
 kill -KILL $TP; wait $TP 2>/dev/null; sleep 0.3
-[ "$(live "$SP")" -ge 1 ] && ok "control: SIGKILL to timeout leaves its loop running" || bad "control: live() saw no orphan"
+[ "$(live "$SP")" -ge 1 ] && ok "control: SIGKILL to its parent leaves the loop running" || bad "control: live() saw no orphan"
 while read -r p _; do kill -KILL "$p" 2>/dev/null; done < "$SP"
 waitfor "[ \$(live '$SP') -eq 0 ]" || bad "control: orphan not cleaned"
 # three sides, CMD ends: rc 0, none survives, all in one group that is not the caller's
