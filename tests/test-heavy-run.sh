@@ -18,7 +18,10 @@ pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-run.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
-cleanup() { [ -n "${BG:-}" ] && kill $BG 2>/dev/null; wait 2>/dev/null; rm -rf -- "$T"; }
+cleanup() {   # also any side loop a red run leaves behind (section 15 records each one's pid)
+  [ -n "${BG:-}" ] && kill $BG 2>/dev/null
+  [ -s "$T/sidepids" ] && while read -r p _; do kill -KILL "$p" 2>/dev/null; done < "$T/sidepids"
+  wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 # run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd to the test's own directory"; exit 1; }
@@ -335,6 +338,75 @@ bash "$S" --probe --host auto >/dev/null 2> "$T/e15o"; rc=$?
 [ $rc -eq 22 ] && [ ! -s "$STUB_LOG" ] && grep -q 'does not go with --host' "$T/e15o" \
   && ok "--probe with --host: 22, said, no host asked" || bad "15o: rc $rc ssh log [$(cat "$STUB_LOG")] $(cat "$T/e15o")"
 unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
+
+# 15. --side: load or side processes beside the job (TOOLING-FRICTION 2026-12-16 08:28: a load test's 8 CPU hogs,
+# started as `timeout 900 sh -c loop` and stopped by SIGKILL to the timeout pids, ran orphaned on serialhub
+# 06:44-08:24 and skewed every timed job there). Each side runs in one process group of its own, started only once the
+# lock is held, without the lock fd; the group is stopped (TERM, then KILL) when CMD ends, whatever its status; a
+# watchdog inside the group ends it when the wrapper dies or --side-max runs out; no group process outlives the run.
+SP="$T/sidepids"
+side="echo \"\$\$ \$(cut -d' ' -f5 /proc/\$\$/stat)\" >> '$SP'; while :; do sleep 0.2; done"   # pid, pgid
+live() {   # how many recorded side pids still run (a zombie does not)
+  local p s c=0
+  [ -s "$1" ] || { echo 0; return; }
+  while read -r p _; do s=$(cat "/proc/$p/stat" 2>/dev/null) || continue; s=${s##*) }; [ "${s%% *}" = Z ] || c=$((c + 1)); done < "$1"
+  echo "$c"
+}
+upto() {   # CMD text: wait for N sides, then exit R (R "-": go on); none in 10 s exits 9
+  local then="exit $2"; [ "$2" = - ] && then=break
+  echo "for i in \$(seq 200); do [ \$(wc -l < '$SP') -ge $1 ] && $then; sleep 0.05; [ \$i = 200 ] && exit 9; done"; }
+# control: the old shape leaks, and live() sees it (a positive control for the instrument)
+: > "$SP"
+timeout 60 bash -c "$side" & TP=$!
+waitfor "[ -s '$SP' ]"
+kill -KILL $TP; wait $TP 2>/dev/null; sleep 0.3
+[ "$(live "$SP")" -ge 1 ] && ok "control: SIGKILL to timeout leaves its loop running" || bad "control: live() saw no orphan"
+while read -r p _; do kill -KILL "$p" 2>/dev/null; done < "$SP"
+waitfor "[ \$(live '$SP') -eq 0 ]" || bad "control: orphan not cleaned"
+# three sides, CMD ends: rc 0, none survives, all in one group that is not the caller's
+: > "$SP"
+bash "$S" --wait 20 --side "$side" --side "$side" --side "$side" -- bash -c "$(upto 3 0)"; rc=$?
+[ $rc -eq 0 ] && ok "side: 3 sides ran beside CMD (rc 0)" || bad "side: rc $rc"
+[ "$(live "$SP")" -eq 0 ] && ok "side: no side outlives the run" || bad "side: $(live "$SP") sides survive"
+g=$(awk '{print $2}' "$SP" | sort -u)
+[ "$(wc -l <<<"$g")" -eq 1 ] && [ -n "$g" ] && [ "$g" != "$(cut -d' ' -f5 /proc/$$/stat)" ] \
+  && ok "side: one group of their own" || bad "side: groups '$g' (caller $(cut -d' ' -f5 /proc/$$/stat))"
+# CMD's own status comes back, and the sides still stop
+: > "$SP"
+bash "$S" --wait 20 --side "$side" -- bash -c "$(upto 1 7)"; rc=$?
+[ $rc -eq 7 ] && [ "$(live "$SP")" -eq 0 ] && ok "side: CMD's status (7), sides stopped" || bad "side rc 7: rc $rc, $(live "$SP") live"
+# a side that ignores TERM is KILLed
+: > "$SP"
+bash "$S" --wait 20 --side "trap '' TERM; $side" -- bash -c "$(upto 1 0)"; rc=$?
+[ $rc -eq 0 ] && [ "$(live "$SP")" -eq 0 ] && ok "side: a TERM-proof side is killed" || bad "TERM-proof: rc $rc, $(live "$SP") live"
+# the wrapper SIGKILLed mid-job: the watchdog inside the group ends the sides
+: > "$SP"
+bash "$S" --wait 20 --side "$side" -- sleep 8 & W=$!
+waitfor "[ -s '$SP' ]"
+kill -KILL $W; wait $W 2>/dev/null
+waitfor "[ \$(live '$SP') -eq 0 ]" && ok "side: wrapper SIGKILLed, the watchdog ends the sides" || bad "wrapper killed: $(live "$SP") sides survive"
+# --side-max bounds the sides even while CMD runs on
+: > "$SP"
+bash "$S" --wait 20 --side-max 1 --side "$side" -- bash -c "$(upto 1 -); sleep 3.5; read -r p _ < '$SP'; s=\$(cat /proc/\$p/stat 2>/dev/null); s=\${s##*) }; [ -n \"\$s\" ] && [ \"\${s%% *}\" != Z ] && echo alive > '$T/mid' || echo gone > '$T/mid'"
+[ "$(cat "$T/mid" 2>/dev/null)" = gone ] && ok "side: --side-max 1 ends the sides while CMD runs" || bad "side-max: $(cat "$T/mid" 2>/dev/null)"
+# a side never holds the lock fd
+bash "$S" --wait 20 --side "ls -l /proc/\$\$/fd > '$T/sfd'; sleep 30" -- bash -c "for i in \$(seq 100); do [ -s '$T/sfd' ] && exit 0; sleep 0.05; done; exit 9"; rc=$?
+[ $rc -eq 0 ] && ! grep -qF "$L" "$T/sfd" && ok "side: runs without the lock fd" || bad "side fd: rc $rc $(grep -F "$L" "$T/sfd")"
+# a side starts only once the lock is held: busy + --wait 0 runs neither CMD nor side
+bash "$S" --wait 20 --who side-holder -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+: > "$SP"
+bash "$S" --wait 0 --side "$side" -- touch "$T/ran15" 2>/dev/null; rc=$?
+sleep 0.3
+[ $rc -eq 75 ] && [ ! -s "$SP" ] && [ ! -e "$T/ran15" ] && ok "side: busy lock, no side started" || bad "busy side: rc $rc, $(wc -l < "$SP") sides"
+wait $BG; BG=""
+# usage
+bash "$S" --wait 20 --side 2>/dev/null; rc=$?; [ $rc -eq 22 ] && ok "side: --side without a command is 22" || bad "--side bare: rc $rc"
+for m in 0 x 1234567; do
+  bash "$S" --wait 20 --side-max "$m" --side true -- touch "$T/ran15m" 2>/dev/null; rc=$?
+  [ $rc -eq 22 ] && [ ! -e "$T/ran15m" ] && ok "side: --side-max $m is 22" || bad "--side-max $m: rc $rc"
+done
+bash "$S" --probe --side true 2>/dev/null; rc=$?; [ $rc -eq 22 ] && ok "side: --probe with --side is 22" || bad "probe + side: rc $rc"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
