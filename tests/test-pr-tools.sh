@@ -90,8 +90,11 @@ checks() { # checks <sha> <name@conclusion@status> …
 pull() { # pull <pr> <sha> <draft> <state> <merged> <branch> <base>
   fixture "GET_repos_o_r_pulls_$1" <<JSON
 {"number":$1,"title":"a change","head":{"sha":"$2","ref":"$6"},"base":{"ref":"$7"},
- "draft":$3,"state":"$4","merged":$5}
+ "draft":$3,"state":"$4","merged":$5,"changed_files":1}
 JSON
+  # pr-merge.sh's Sen-stamp gate (#457) reads the PR's file list by head sha: one ordinary file, no sensitive path, so
+  # this suite keeps testing the CI gate and the merge path; the stamp gate has its own suite (test-pr-merge-stamp.sh)
+  fixture "GET_repos_o_r_compare_$7...$2" <<< '{"files":[{"filename":"README.md"}]}'
 }
 
 RC=0; OUT=""
