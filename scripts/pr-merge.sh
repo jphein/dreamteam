@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] <owner/repo> <pr>
+# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
 #
-# Squash-merge a PR via REST, but only after pr-gate.sh says it is green.
+# Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.
 # REST, not GraphQL, for the reason in pr-gate.sh's header.
 #
 # Prints the NEW head sha of the base branch on success — the cascade needs it,
@@ -24,6 +24,10 @@
 #   AND saves a check-runs round trip, so it is both cheaper and safer than the
 #   double gate it replaces.
 #
+# --method squash|merge (default squash; friction row 2026-12-15 21:56): `merge` keeps a merge commit, for a repo whose
+#   history must show its branches (teamclaude's upstream-sync merges). Anything else, rebase included, is a usage
+#   error before any API call. The method is named in the DRY RUN and MERGED lines, which callers quote on the PR.
+#
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
@@ -34,13 +38,18 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""
+usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
+DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
-    --gated-sha)     GATED_SHA="${2:-}"; shift 2 || usage ;;
+    --gated-sha)     [ $# -ge 2 ] || usage; GATED_SHA="$2"; shift 2
+                     # a sha, never the next flag: `--gated-sha --dry-run` must not eat --dry-run (xreview #471 r1)
+                     # (any other value that is not the head just re-gates, below)
+                     case "$GATED_SHA" in ''|-*) usage ;; esac ;;
+    --method)        [ $# -ge 2 ] || usage; METHOD="$2"; shift 2
+                     case "$METHOD" in squash|merge) ;; *) usage ;; esac ;;
     -h|--help)       usage ;;
     --) shift; break ;;
     -*) usage ;;
@@ -49,8 +58,16 @@ while [ $# -gt 0 ]; do
 done
 [ $# -eq 2 ] || usage
 repo="$1"; pr="$2"
-case "$repo" in */*) ;; *) usage ;; esac
-case "$pr" in ''|*[!0-9]*) usage ;; esac
+LABEL=squash; [ "$METHOD" = merge ] && LABEL="merge commit"
+# exactly owner/repo, both parts non-empty (xreview #471 r2: `/`, `o/`, `/r`, `o/r/x` reached the API)
+# GitHub's owner rule: letters and digits, single hyphens between them, at most 39 (r4: o_/r; r5: o-/r, o--x/r, 40
+# chars); the name: letters, digits, _ . -, at most 100.
+[[ "$repo" =~ ^[A-Za-z0-9](-?[A-Za-z0-9])*/[A-Za-z0-9_.-]{1,100}$ ]] || usage
+owner=${repo%%/*}; [ "${#owner}" -le 39 ] || usage   # the length counts hyphens too (r6: a-a-…a, 41 chars, passed)
+# and neither part is a dot segment (xreview #471 r3: o/.. and ../r would be normalised away in the URL)
+case "/$repo/" in */./*|*/../*) usage ;; esac
+# a positive decimal PR number, no leading zero (r3: 0 and 000 reached the API)
+case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
 
 meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha] | @tsv' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
@@ -124,17 +141,17 @@ else
 fi
 
 if [ "$DRY" -eq 1 ]; then
-  echo "DRY RUN: would squash-merge $repo#$pr \"$title\" into $base (head branch: $branch)"
+  echo "DRY RUN: would merge ($LABEL) $repo#$pr \"$title\" into $base (head branch: $branch)"
   [ "$DELETE" -eq 1 ] && echo "DRY RUN: would then delete branch $branch"
   exit 0
 fi
 
 "$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
-  -f merge_method=squash -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '.sha' >/dev/null 2>&1 \
+  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '.sha' >/dev/null 2>&1 \
   || { echo "NOT MERGED: the merge API rejected $repo#$pr (conflict, protection, or already merged)" >&2; exit 3; }
 
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
-echo "MERGED $repo#$pr into $base — new $base head: ${newsha:0:8}"
+echo "MERGED $repo#$pr into $base by $LABEL — new $base head: ${newsha:0:8}"
 
 if [ "$DELETE" -eq 1 ]; then
   if "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then

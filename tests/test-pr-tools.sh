@@ -44,20 +44,20 @@ cat > "$TMP/gh" <<'GHEOF'
 #!/usr/bin/env bash
 set -uo pipefail
 FIX="${STUB_FIX:?}"; LOG="${STUB_LOG:?}"
-method="GET"; path=""; jqf="."; seen_api=0
+method="GET"; path=""; jqf="."; seen_api=0; extra=""
 while [ $# -gt 0 ]; do
   case "$1" in
     api)        seen_api=1; shift ;;
     -X)         method="$2"; shift 2 ;;
     --jq)       jqf="$2"; shift 2 ;;
-    -f|-F)      shift 2 ;;
+    -f|-F)      case "${2:-}" in merge_method=*) extra=" $2" ;; esac; shift 2 ;;
     --paginate|--silent) shift ;;
     -*)         shift ;;
     *)          [ -z "$path" ] && path="$1"; shift ;;
   esac
 done
 [ "$seen_api" = "1" ] || { echo "stub: only 'gh api' is supported (got: $path)" >&2; exit 1; }
-echo "$method $path" >> "$LOG"
+echo "$method $path$extra" >> "$LOG"
 key=$(printf '%s' "${path%%\?*}" | tr '/' '_')
 f="$FIX/${method}_${key}.json"
 [ -f "$f" ] || f="$FIX/GET_${key}.json"
@@ -215,6 +215,62 @@ run "$MERGE" --delete-branch o/r 1
 if grep -q 'DELETE repos/o/r/git/refs/heads/feat/x' "$TMP/calls.log"; then
   pass "--delete-branch is honoured when explicitly asked for"
 else fail "--delete-branch did not delete; calls: $(cat "$TMP/calls.log")"; fi
+
+# --method (friction row 2026-12-15 21:56, Sen): squash stays the default; merge keeps a merge commit (teamclaude's
+# upstream-sync history). The stub logs the merge_method field, so these assert what was SENT, not only what was printed.
+: > "$TMP/calls.log"
+run "$MERGE" o/r 1
+if grep -q 'PUT repos/o/r/pulls/1/merge merge_method=squash$' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'MERGED o/r#1 into main by squash'; then
+  pass "--method: no flag sends merge_method=squash and says so"
+else fail "--method default — calls: $(cat "$TMP/calls.log") out: $OUT"; fi
+: > "$TMP/calls.log"
+run "$MERGE" --method merge o/r 1
+if [ "$RC" -eq 0 ] && grep -q 'PUT repos/o/r/pulls/1/merge merge_method=merge$' "$TMP/calls.log" \
+   && printf '%s' "$OUT" | grep -q 'MERGED o/r#1 into main by merge commit' && printf '%s' "$OUT" | grep -q 'new main head: 9999abcd'; then
+  pass "--method merge sends merge_method=merge and the MERGED line names it"
+else fail "--method merge — exit $RC; calls: $(cat "$TMP/calls.log") out: $OUT"; fi
+: > "$TMP/calls.log"
+run "$MERGE" --dry-run --method merge o/r 1
+if [ "$RC" -eq 0 ] && ! grep -q '^PUT' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'DRY RUN: would merge (merge commit) o/r#1'; then
+  pass "--dry-run --method merge names the method and merges nothing"
+else fail "--dry-run --method merge — exit $RC; calls: $(cat "$TMP/calls.log") out: $OUT"; fi
+for bad in rebase SQUASH ''; do
+  : > "$TMP/calls.log"
+  run "$MERGE" --method "$bad" o/r 1
+  if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then
+    pass "--method '$bad' is a usage error before any API call"
+  else fail "--method '$bad' — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+done
+# every invalid invocation: exit 2 and an EMPTY call log (no GET either). xreview #471 r1: `--gated-sha --dry-run` ate
+# --dry-run as the sha (pre-existing), so a "dry run" merged for real; and the missing-value case must reach the handler.
+usage_case() { # label, argv...
+  local l=$1; shift; : > "$TMP/calls.log"; run "$MERGE" "$@"
+  if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then pass "usage error, no API call: $l"
+  else fail "usage case '$l' — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+}
+usage_case "--method with no value at all"            --method
+usage_case "--method followed by a flag"               --method --dry-run o/r 1
+usage_case "--method after the operands"               o/r 1 --method
+usage_case "--gated-sha followed by a flag (r1 case)"  --method merge --gated-sha --dry-run o/r 1
+usage_case "--gated-sha with no value"                 --gated-sha
+usage_case "--gated-sha empty"                         --gated-sha '' o/r 1
+usage_case "an unknown option"                         --bogus o/r 1
+long40=$(printf 'a%.0s' $(seq 40)); name101=$(printf 'n%.0s' $(seq 101)); hyph41="$(printf 'a-%.0s' $(seq 20))a"
+for badrepo in / o/ /r o/r/x 'o r/x' or o/.. o/. ../r ./r o_/r o./r -o/r o-/r o--x/r "$long40/r" "o/$name101" "$hyph41/r"; do usage_case "repo operand '$badrepo' (r2)" "$badrepo" 1; done
+usage_case "a PR number that is not a number"          o/r 1a
+# negative control: valid edge names are NOT usage errors (they reach the API: a GET, no exit 2)
+long39=$(printf 'a%.0s' $(seq 39)); name100=$(printf 'n%.0s' $(seq 100)); hyph39="$(printf 'a-%.0s' $(seq 19))a"
+for goodrepo in a-b/r "$long39/r" "$hyph39/r" "o/$name100" jphein/r.name_x-1 A1-b2-C3/.github; do
+  : > "$TMP/calls.log"; run "$MERGE" --dry-run "$goodrepo" 1
+  if [ "$RC" -ne 2 ] && grep -q "^GET repos/$goodrepo/pulls/1" "$TMP/calls.log"; then pass "valid repo '${goodrepo:0:24}' reaches the API"
+  else fail "valid repo '$goodrepo' refused — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+done
+for badpr in 0 000 01; do usage_case "PR number '$badpr' (r3)" o/r "$badpr"; done
+: > "$TMP/calls.log"
+run "$MERGE" --method merge --dry-run o/r 1
+if [ "$RC" -eq 0 ] && ! grep -q '^PUT' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'DRY RUN: would merge (merge commit) o/r#1'; then
+  pass "--method merge before --dry-run: the other order works too, nothing merged"
+else fail "--method merge --dry-run — exit $RC; calls: $(cat "$TMP/calls.log") out: $OUT"; fi
 
 : > "$TMP/calls.log"
 run "$MERGE" o/r 3       # the red PR
