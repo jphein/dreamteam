@@ -1,0 +1,60 @@
+# CHECK hook-load: a live session running an old hook set (TOOLING-FRICTION 8b026f9; Sen 10:11 on 2026-12-16)
+
+**The finding:** friction 5285228 from realmwatch. The stamp-guard did not fire on two stamp-shaped calls in its session,
+though the same payload piped to the script logs WOULD-BLOCK.
+
+**Cause, by a controlled test on serialhub:**
+- A throwaway session (`--plugin-dir`) had a plugin hook that logs every Bash call:
+  1. hook A fired;
+  2. hook B was added to hooks.json mid-session: A fired, B did not;
+  3. after `/reload-plugins`, both fired.
+- realmwatch had compacted five times since #430 and still had no stamp-guard, so a compaction does not reload either.
+- Every familiar session had started before #430 reached that tree (12-15 15:45).
+- The missing plugin cache path was not the cause: the throwaway session loaded dreamteam without it.
+
+**Suite:** `tests/test-hook-load-check.sh`, 32 checks. It uses fixture session records and transcripts, and real stand-in
+processes: a copy of `sleep` named `claude`, so comm and start time are real.
+- A session started after the change is ok.
+- A change after its start makes it stale: a warn naming it with its load time and saying what to do; three segments.
+- A reload line from before the change does not count, and neither does a user text containing "Reloaded:". A reload after
+  the change does.
+- The scan window: a reload pushed back past 1 MB of later lines is not seen with `SCAN_MB=1`, and the line names the window.
+  The default window sees it (control).
+- Not counted:
+  - a pid whose comm is `sleep`;
+  - a headless record;
+  - a record whose procStart differs (a reused pid);
+  - a dead pid.
+- A stale session with no transcript is named "(no transcript)".
+- ctime, not mtime: a file given an old mtime but changed now still makes older sessions stale.
+- Fails:
+  - hooks.json missing or a symlink;
+  - the sessions dir missing;
+  - scan settings 0, x, 012 and empty.
+- The host suffix, a bad argument (22), and the units: they exist, run the check, are hourly and verify.
+
+**Timing:** a process start is btime plus ticks, accurate to about ±1 s. The first draft's 1.1 s gaps failed once, so the
+suite waits 2.1 s, and the check counts a start within 1 s of the change as stale (it leans to warn).
+
+**Mutants** (`tests/perturb-hook-load-check.sh`): H1-H12 all red, and the unchanged copy is green.
+- H1: a stale session passes.
+- H2: any "Reloaded" text counts.
+- H3: no scan window.
+- H4, H5 and H6: comm, kind and procStart not checked.
+- H7: no transcript passes.
+- H8: a symlinked hooks.json is read.
+- H9: the scan setting is not checked.
+- H10: mtime instead of ctime.
+- H11: a reload before the change counts.
+- H12: the sessions dir is not checked.
+
+**Live read (familiar, 11:08 on 2026-12-16, a temp checks dir, 2 s):** `warn · 2 of 9 live sessions loaded before hooks.json
+changed (12-15 15:45): spire (12-10 23:49), plan-62 (12-14 07:38)`. That matches the hand survey: plan-62's reload was still
+queued behind its running turn, and spire had not reloaded.
+
+**Not covered:**
+- The timer is not enabled by this PR: it is deployed infra, enabled by hand per host.
+- Whether a reload that Claude Code reports but that failed part-way is complete is not read; the check trusts the "Reloaded"
+  line.
+- A session whose transcript file is somewhere other than `<projects>/<cwd with non-alphanumerics as ->/<session>.jsonl` reads
+  as "(no transcript)".

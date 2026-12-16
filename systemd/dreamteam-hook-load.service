@@ -1,0 +1,9 @@
+[Unit]
+Description=dreamteam: CHECK hook-load (is every live Claude session on this host running the current hooks.json?)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+IOSchedulingClass=idle
+Nice=15
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/hook-load-check.sh
+TimeoutStartSec=2min
