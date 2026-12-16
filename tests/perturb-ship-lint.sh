@@ -2,6 +2,8 @@
 # dreamteam — perturb-ship-lint.sh (by hand, not under run.sh): each mutant of ship-lint's reader or of the template
 # must turn tests/test-ship-lint.sh red. A mutant that does not apply is reported as NOT APPLIED (it tests nothing).
 set -uo pipefail
+# a .py mutant must never run old bytecode (tests/test-perturb-bytecode.sh, friction row 537)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
