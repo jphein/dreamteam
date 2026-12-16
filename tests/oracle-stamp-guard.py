@@ -267,7 +267,7 @@ def verdict(p: dict[str, str], cmd: str) -> tuple[int, str]:
     return r.returncode, r.stderr.strip()
 
 
-OPEN = re.compile(r'^\d+\s+(?:openat|open|execve|stat|newfstatat|statx|access|faccessat2?)\((?:AT_FDCWD, |\d+, )?"([^"]*)"')
+OPEN = re.compile(r'^\d+\s+(?:openat2?|open|execve)\((?:AT_FDCWD(?:<([^>]*)>)?, |\d+<([^>]*)>, )?"([^"]*)"')
 CHDIR = re.compile(r'^(\d+)\s+chdir\("([^"]*)"\) = 0')
 
 
@@ -275,7 +275,7 @@ def truth(p: dict[str, str], cmd: str, guard_mod) -> tuple[dict[str, bool], int,
     env = dict(base_env(p), ORACLE_EXEC=os.path.join(p["root"], "exec.log"), ORACLE_POSTED=p["posted"])
     trace = os.path.join(p["root"], "trace")
     with open(os.path.join(p["root"], "stdin")) as stdin:
-        r = subprocess.run(["timeout", "20", "strace", "-f", "-qq", "-e", "trace=openat,open,execve,chdir",
+        r = subprocess.run(["timeout", "20", "strace", "-f", "-qq", "-y", "-e", "trace=openat,open,execve,chdir",
                             "-o", trace, "--", "bash", "-c", cmd], cwd=p["work"], env=env, stdin=stdin,
                            capture_output=True, text=True)
     t = {"signer": False, "key": False, "post": False}
@@ -293,8 +293,9 @@ def truth(p: dict[str, str], cmd: str, guard_mod) -> tuple[dict[str, bool], int,
             if not m:
                 continue
             pid = line.split()[0]
-            path = m.group(1)
-            full = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwds.get(pid, p["work"]), path))
+            fdir, path = m.group(2) or m.group(1), m.group(3)   # strace -y: a dirfd (and AT_FDCWD) show their path
+            full = os.path.realpath(path if os.path.isabs(path)
+                                    else os.path.join(fdir or cwds.get(pid, p["work"]), path))
             # a stat of the directory on the way down is not a read; an open or exec of it, or anything in it, is
             if (full == key and ("openat(" in line or "open(" in line)) or full.startswith(key + os.sep):
                 if "execve(" in line and "ENOENT" in line:

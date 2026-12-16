@@ -292,7 +292,7 @@ cat ~/.config/lead-stam?/id*
 cp -r ~/.config {W}/k
 ----
 # key: tar of ~/.config
-tar cf /dev/null ~/.config
+tar cf {W}/c.tar ~/.config
 ----
 # key: grep -r over ~/.config
 grep -r NOT ~/.config > /dev/null

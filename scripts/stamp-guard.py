@@ -35,6 +35,7 @@ Exit: 0 pass · 2 block.
 """
 from __future__ import annotations
 
+import glob
 import importlib.machinery
 import importlib.util
 import json
@@ -342,6 +343,8 @@ def segments(cmd: str, depth: int = 0) -> list[list[str]] | None:
         if not seg:
             continue
         base = os.path.basename(seg[0])
+        if base in ("source", ".") and len(seg) > 1:   # source FILE runs FILE (oracle eb161bd7)
+            done.append([_word(seg[1])] + seg[2:])
         if depth < 4 and (SHELLS.match(base) or base == "eval"):
             if base == "eval":
                 inner = segments(" ".join(seg[1:]), depth + 1)
@@ -374,6 +377,123 @@ def runs_signer(segs: list[list[str]]) -> bool:
     return any(os.path.basename(s[0]) == "lead-stamp" for s in segs if s)
 
 
+# ── where the text alone cannot say what bash runs (the bash oracle, Flow eb161bd7; Sen 15:11: fail CLOSED) ────────
+# Each finding below came from tests/oracle-stamp-guard.py: bash ran the signer, opened the key or posted a stamp while
+# the guard passed. The guard does not model these constructs; it blocks them when the same text also names what is
+# guarded (the signer, the key, a comment post), and stays out of the way otherwise.
+SIGNERISH = re.compile(r"lead\W{0,3}st|[-_/$'\"]stamp\b|lead-stamp", re.I)
+POSTISH = re.compile(r"comment|review|graphql", re.I)
+# a PATH toward the key: the config dir, the key's name, or a lead-stamp-like DIRECTORY (a / follows), never the bare
+# word: '$(scripts/lead-stamp …)' in single quotes or a quoted here-document is text (suite r2#3, r2#4, r3#4)
+KEYISH = re.compile(r"\.config|lead\W{0,3}st[^\s/]*/|id_ed25519")
+EXPANDS = re.compile(r"[$`*?\[\]{}\\]")
+FUNCDEF = re.compile(r"(?:^|[\s;&|({])(?:function\s+[\w.-]+|[\w.-]+\s*\(\s*\)\s*[{(])")
+# programs that read a directory tree: given an ancestor of the key directory, they open the key
+RECURSIVE = {"cp", "scp", "rsync", "tar", "zip", "7z", "grep", "egrep", "fgrep", "rg", "ag", "find", "fd", "du",
+             "tree", "rm", "mv", "chmod", "chown", "chgrp", "setfacl", "restic", "borg", "rclone", "duplicity"}
+
+
+def unsure(cmd: str, segs: list[list[str]] | None, stdin_shell_only: bool = False) -> str:
+    """Why bash's choice of what runs cannot be read from CMD, or ''. STDIN_SHELL_ONLY: the subset that can hide a
+    command anywhere (used for posts, where loops and xargs over file names are common and harmless)."""
+    if segs is None:
+        return "text the guard cannot tokenise"
+    if "<(" in cmd or ">(" in cmd:
+        return "a process substitution"
+    if FUNCDEF.search(cmd):
+        return "a function definition"
+    for s in segs:
+        if not s:
+            continue
+        w, base = s[0], os.path.basename(s[0])
+        if w not in ("[", "[[", "]", "]]") and EXPANDS.search(w):
+            return f"an expansion, glob or escape in the command word {w[:40]!r}"
+        if base == "alias":
+            return "an alias"
+        if SHELLS.match(base) and not any(SHELL_C.match(a) for a in s[1:]):
+            ops = [a for a in s[1:] if not a.startswith("-")]
+            if not ops or ops[0][:1] in "<>":
+                return f"{base} reading its script from stdin"
+        if not stdin_shell_only and base in OPAQUE:
+            return f"{base}, which runs commands this guard does not read"
+    return ""
+
+
+def ansi_c_word(t: str, cmd: str) -> bool:
+    """T (a token, quotes removed) came from a $'…' word in CMD: shlex keeps its $ and drops the quotes."""
+    if not t.startswith("$") or "$'" not in cmd:
+        return False
+    head = t[1:21]
+    return any(cmd[i + 2:].startswith(head) for i in [m.start() for m in re.finditer(r"\$'", cmd)])
+
+
+def _assignments(cmd: str) -> dict[str, str]:
+    """NAME=value words in CMD whose value is literal (no expansion): what $NAME will be later in the command."""
+    out = {}
+    for t in _tokens(cmd) or []:
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", t, re.S)
+        if m and not re.search(r"[$`]", m.group(2)):
+            out[m.group(1)] = os.path.expanduser(m.group(2)) if m.group(2).startswith("~") else m.group(2)
+    return out
+
+
+def expand(word: str, assigned: dict[str, str]) -> str | None:
+    """WORD with $NAME / ${NAME} from literal assignments in the same command, then the environment; None while a
+    substitution, or a name neither defines, is left (the guard cannot know the value)."""
+    if "`" in word or "$(" in word:
+        return None
+
+    def sub(m):
+        name = m.group(1) or m.group(2)
+        return assigned.get(name, os.environ.get(name, "\0"))
+    out = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", sub, word)
+    return None if "\0" in out or "$" in out else out
+
+
+def _ancestor(path: str) -> bool:
+    d, _ = key_paths()
+    return path not in ("/", "") and (d + os.sep).startswith(path.rstrip(os.sep) + os.sep) and path != d
+
+
+def key_by_expansion(cmd: str, cwd: str, segs: list[list[str]] | None) -> str:
+    """Why CMD reaches the key in a way the literal check misses, or ''."""
+    assigned = _assignments(cmd)
+    words = [w for s in list(segs or []) + [_tokens(cmd) or []] for w in s]
+    for w in words:
+        for cand in (w, w.partition("=")[2]):
+            if not cand or len(cand) > 4096:
+                continue
+            e = expand(os.path.expanduser(cand) if cand.startswith("~") else cand, assigned)
+            if e is None:
+                if KEYISH.search(cand):
+                    return f"a key-like path through an expansion the guard cannot resolve ({cand[:60]!r})"
+                continue
+            e = os.path.expanduser(e)
+            if e != cand and touches_key(e, cwd):
+                return f"{cand[:60]!r} expands to the key"
+            if re.search(r"[*?\[{]", e):
+                if "{" in e and KEYISH.search(e):
+                    return f"a brace expansion near the key ({cand[:60]!r})"
+                try:
+                    hits = glob.glob(e if os.path.isabs(e) else os.path.join(cwd or ".", e))
+                except (OSError, ValueError, re.error):
+                    hits = []
+                if any(touches_key(h, cwd) for h in hits):
+                    return f"the glob {cand[:60]!r} matches the key"
+    for s in segs or []:
+        if not s:
+            continue
+        base = os.path.basename(s[0])
+        rec = base in RECURSIVE or (base == "ls" and any(re.match(r"^-[A-Za-z]*R", a) for a in s[1:]))
+        if not rec:
+            continue
+        for a in s[1:]:
+            e = expand(os.path.expanduser(a), assigned) if not a.startswith("-") else None
+            if e and _ancestor(_resolve(e, cwd)):
+                return f"{base} over {a[:60]!r}, which holds the key directory"
+    return ""
+
+
 def gh_post(seg: list[str]) -> tuple[str, list[str]] | None:
     """('api'|'comment', args) when SEG posts a comment with gh, else None."""
     if not seg or os.path.basename(seg[0]) != "gh":
@@ -382,11 +502,35 @@ def gh_post(seg: list[str]) -> tuple[str, list[str]] | None:
     while i < len(a) and a[i].startswith("-"):   # global flags before the subcommand: -R o/r, --repo o/r, --repo=o/r
         i += 1 if "=" in a[i] else 2
     a = a[i:]
-    if a[:1] == ["api"] and any("comments" in x for x in a[1:]):
+    # comments, review bodies (pulls/N/reviews, oracle eb161bd7) and graphql (addComment & co.)
+    if a[:1] == ["api"] and any("comments" in x or "reviews" in x or x == "graphql" for x in a[1:]):
         return "api", a[1:]
     if a[:2] in (["pr", "comment"], ["issue", "comment"], ["pr", "review"]):
         return "comment", a[2:]
     return None
+
+
+def curl_post(seg: list[str]) -> tuple[str, list[str]] | None:
+    """('curl', args) when SEG sends data to a GitHub comment, review or graphql endpoint with curl (oracle)."""
+    if not seg or os.path.basename(seg[0]) != "curl":
+        return None
+    if any("api.github.com" in x and re.search(r"comments|reviews|graphql", x) for x in seg[1:]):
+        return "curl", seg[1:]
+    return None
+
+
+GQL_BODY = re.compile(r'body\s*:\s*\\?"((?:[^"\\]|\\.)*)\\?"')
+
+
+def gql_bodies(text: str) -> list[str]:
+    """The body:"…" string literals of a graphql query, unescaped."""
+    out = []
+    for m in GQL_BODY.findall(text):
+        try:
+            out.append(json.loads('"' + m + '"'))
+        except ValueError:
+            out.append(m)
+    return out
 
 
 def bodies(kind: str, args: list[str]) -> tuple[list[str], list[str], bool]:
@@ -419,6 +563,23 @@ def bodies(kind: str, args: list[str]) -> tuple[list[str], list[str], bool]:
                     texts.append(v)
             elif v.startswith("body@"):
                 files.append(v[5:])
+            elif v.startswith("query="):   # graphql: the body:"…" literals are read from the query (oracle)
+                q = v[6:]
+                if q.startswith("@") and x != "-f" and flag != "--raw-field":
+                    stdin = stdin or q == "@-"
+                    if q != "@-":
+                        files.append(q[1:])
+                else:
+                    texts.append(q)
+        elif kind == "curl" and flag in ("-d", "--data", "--data-raw", "--data-binary", "--json",
+                                         "--data-urlencode") or (kind == "curl" and x in ("-d",)):
+            v = val if has_eq else take(i)
+            if v.startswith("@") and flag != "--data-raw":
+                stdin = stdin or v == "@-"
+                if v != "@-":
+                    files.append(v[1:])
+            else:
+                texts.append(v)
         elif kind == "api" and flag == "--input":
             v = val if has_eq else take(i)
             stdin = stdin or v == "-"
@@ -532,6 +693,40 @@ def bash_touches_key(cmd: str, cwd: str, segs: list[list[str]] | None) -> bool:
     return False
 
 
+
+REDIRECTS = (">", ">>", ">|")
+
+
+def written_here(segs: list[list[str]], target: str, cwd: str, assigned: dict[str, str]) -> str:
+    """Why TARGET, a body file that does not exist yet, cannot be checked: '' when nothing in the command writes it
+    (gh then fails on its own) or only printf/echo/a here-document do, whose text the guard reads; else the writer."""
+    for s in segs:
+        if not s:
+            continue
+        base = os.path.basename(s[0])
+        dests, first_redirect = [], None
+        for i, a in enumerate(s):
+            if a in REDIRECTS and i + 1 < len(s):
+                dests.append(s[i + 1])
+                first_redirect = i if first_redirect is None else first_redirect
+        if base in ("cp", "mv", "install", "ln", "rsync", "scp") and len(s) > 2:
+            dests.append(s[-1])
+        if base == "tee":
+            dests += [a for a in s[1:] if not a.startswith("-")]
+        if base == "dd":
+            dests += [a[3:] for a in s[1:] if a.startswith("of=")]
+        if not any((e := expand(d, assigned)) is None or _resolve(e, cwd) == target for d in dests):
+            continue
+        if base in ("printf", "echo"):
+            if any(shaped(a) or shaped(_ansi_c(a)) for a in s[1:] if a not in REDIRECTS):
+                return f"{base} writes the stamp shape to the body file"
+            continue
+        if base == "cat" and first_redirect is not None and not [
+                a for a in s[1:first_redirect] if not a.startswith("-") and not a.startswith("<")]:
+            continue   # cat > f <<EOF: the here-document is in the command text, which is read
+        return f"the body file is written by {base} in the same command"
+    return ""
+
 def decide(payload: dict) -> tuple[str, str, str]:
     """('pass'|'block', message, logged text)."""
     tool = payload.get("tool_name") or ""
@@ -563,37 +758,71 @@ def decide(payload: dict) -> tuple[str, str, str]:
     # (B): unparsable text that names the signer counts as running it (fail closed)
     signer = runs_signer(segs) if segs is not None else bool(
         re.search(r"(^|[^\w.-])lead-stamp(\s|$|[\"';|&)])", cmd))
-    if (signer or bash_touches_key(cmd, cwd, segs)) and not lead():
+    why_b = ""
+    if not signer and SIGNERISH.search(cmd):   # a construct bash resolves and this parser does not (oracle eb161bd7)
+        u = unsure(cmd, segs)
+        if u:
+            why_b = f"{u} in a command that names the signer: the guard cannot tell whether it runs (fail closed)"
+    touches = bash_touches_key(cmd, cwd, segs)
+    if not signer and not why_b and not touches:
+        k = key_by_expansion(cmd, cwd, segs)
+        if k:
+            why_b = f"{k} (fail closed)"
+    if (signer or why_b or touches) and not lead():
         if bypass:
             return "pass", "bypass=STAMP_GUARD_OK=1 (B)", cmd
-        return "block", ALLOWED_B, cmd
+        return "block", (f"{why_b}. " if why_b else "") + ALLOWED_B, cmd
     # (A): every comment post, whoever runs it, signer or not in the same command
-    posts = [p for s in (segs or []) if (p := gh_post(s))]
-    if segs is None and re.search(r"\bgh\b.*\b(?:comment|review)", cmd, re.S):
+    posts = [p for s in (segs or []) if (p := gh_post(s) or curl_post(s))]
+    if segs is None and re.search(r"\b(?:gh|curl)\b.*(?:comment|review|graphql)", cmd, re.S):
         posts = [("unparsed", [])]
+    if not posts and POSTISH.search(cmd):
+        u = unsure(cmd, segs, stdin_shell_only=True)
+        if u:   # gh from a variable, an alias, a function, a shell reading stdin: the post cannot be read
+            posts = [("unsure", [u])]
     if not posts:
         return "pass", "", ""
-    hit, unread = "", []
+    hit, unread, why_a = "", [], ""
     if shaped(cmd):
         hit = "the command text"
+    assigned = _assignments(cmd)
     for kind, args in posts:
         if kind == "unparsed":
             continue
+        if kind == "unsure":
+            why_a = why_a or f"{args[0]} in a command that posts a comment"
+            continue
         texts, files, stdin = bodies(kind, args)
-        if not hit and any(shaped(t) or shaped(_ansi_c(t)) for t in texts):
-            hit = "the inline body"
+        for t in texts:
+            if hit:
+                break
+            if shaped(t) or shaped(_ansi_c(t)) or any(shaped(b) for b in gql_bodies(t)) or shaped(_json_body(t)):
+                hit = "the inline body"
+            elif ansi_c_word(t, cmd):
+                continue   # $'…': shlex leaves the $ and drops the quotes; the text is read above (suite r4#1)
+            elif "`" in t or "$(" in t or ("$" in t and expand(t, assigned) is None):
+                why_a = why_a or "the body comes from an expansion the guard cannot read"
         for f in files:
             if hit:
                 break
-            r = _resolve(f, cwd)
+            e = expand(f, assigned)
+            if e is None:
+                why_a = why_a or f"the body file {f[:60]!r} is named through an expansion the guard cannot resolve"
+                continue
+            r = _resolve(e, cwd)
             try:
                 with open(r, "rb") as fh:
                     data = fh.read(MAX_BODY + 1)
             except OSError:
-                unread.append(f)
+                w = written_here(segs or [], r, cwd, assigned)
+                if w:
+                    why_a = why_a or w
+                else:
+                    unread.append(f)
                 continue
             text = data.decode("utf-8", "replace")
-            if len(data) > MAX_BODY or shaped(text) or shaped(_json_body(text)):
+            if (len(data) > MAX_BODY or shaped(text) or shaped(_json_body(text))
+                    or any(shaped(b) for b in gql_bodies(text))):
                 hit = r
         if not hit and stdin:
             if bypass:
@@ -605,6 +834,11 @@ def decide(payload: dict) -> tuple[str, str, str]:
             return "pass", "bypass=STAMP_GUARD_OK=1 (A)", cmd
         return "block", (f"this comment ({hit}) carries the lead's stamp or ruling shape, and a hand-typed one is "
                          f"unsigned. {ALLOWED_A}"), cmd
+    if why_a:
+        if bypass:
+            return "pass", "bypass=STAMP_GUARD_OK=1 (A, unsure)", cmd
+        return "block", (f"{why_a}, so it cannot be checked for the stamp shape (fail closed). Write the body to a "
+                         "file first and post it with -F body=@<file> (or --body-file <file>) in a later call"), cmd
     if unread:
         return "pass", f"note: body file(s) not read (not there yet?): {', '.join(unread)[:200]}", ""
     return "pass", "", ""
