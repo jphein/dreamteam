@@ -15,6 +15,7 @@ case "$*" in
   *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;
   *"/issues/7/comments"*) [ "${COMMENTS_FAIL-}" = 1 ] && exit 1; cat "$T/comments" ;;
   *"-X PUT"*"/pulls/7/merge"*) echo MERGESHA ;;
+  *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
   *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
   *"/commits/main"*) echo 1111111111 ;;
 esac
@@ -44,6 +45,19 @@ printf 'scripts/vault-x.sh\n' > "$t/files"; printf 'sen-stamp: abc1234\n' > "$t/
 [ "$rc" = 3 ] && ! merged && ok "an unreadable file list fails closed (exit 3)" || bad "filesfail [$rc]"
 COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && ok "unreadable comments fail closed (exit 3)" || bad "commentsfail [$rc]"
 printf 'src/app.py\n' > "$t/files"; : > "$t/comments"; COMMENTS_FAIL=1 run; [ "$rc" = 0 ] && ok "comments are not read for an ordinary PR" || bad "ordinary-comments [$rc]"
+
+for p in .env .env.production .github/actions/x/action.yml scripts/vault.py; do
+  printf 'src/app.py\n%s\n' "$p" > "$t/files"; : > "$t/comments"; run
+  [ "$rc" = 4 ] && ok "refused without a stamp (xreview #457 r1): $p" || bad "sensitive2 $p [$rc]"
+done
+printf 'src/app.py\nsystemd/old.service\n' > "$t/files"; : > "$t/comments"; run   # a rename lists the OLD path as its own line
+[ "$rc" = 4 ] && ok "a rename away from a sensitive path is seen by its old name" || bad "rename [$rc]"
+printf 'src/app.py\n' > "$t/files"; CHANGED=3001 run; [ "$rc" = 3 ] && ! merged && ok "more than 3000 changed files: the list cannot be complete, exit 3" || bad "toomany [$rc]"
+CHANGED=abc run; [ "$rc" = 3 ] && ok "a non-numeric changed_files fails closed" || bad "nan [$rc]"
+printf 'scripts/vault-x.sh\n' > "$t/files"; printf '```\nsen-stamp: abc1234\n```\n' > "$t/comments"; run
+[ "$rc" = 4 ] && ok "a stamp line inside a code fence is refused" || bad "fence [$rc]"
+printf 'sen-stamp: abc1234\n' > "$t/comments"; run
+grep -q 'author_association' "$t/calls" && grep -q 'previous_filename' "$t/calls" && grep -q 'sha=abc1234def5678' "$t/calls" && ok "files include previous_filename, comments are filtered to OWNER/MEMBER/COLLABORATOR and the merge is pinned to the checked head" || bad "author-or-pin [$(grep -c . "$t/calls")]"
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
