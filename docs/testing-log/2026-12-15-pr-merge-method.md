@@ -35,5 +35,9 @@ Suite 53/0; M5 (the old `*/*` check) → 5 FAIL.
 reached the API. Dot segments and a leading zero are now usage errors; tests add those plus `./r` and `01`. Suite 60/0;
 M6 (dot check removed) 4 FAIL, M7 (zero allowed) 3 FAIL.
 
+**Review round 4 (HOLD), fixed in the fifth commit:** the owner part allowed `_` and `.` (`o_/r` reached the API). The
+owner is now letters, digits and hyphens, not starting with a hyphen; tests add `o_/r`, `o./r`, `-o/r`. Suite 63/0; M8 (old
+owner rule) 2 FAIL; all eight mutants red.
+
 **Not covered:** a real merge commit on GitHub (the stub answers the PUT); `rebase` is refused by design, not tested against the API;
 callers (`~/work/checks/prmerge.sh`, cascade.sh) pass extra flags through unchanged but no suite runs them with `--method`.
