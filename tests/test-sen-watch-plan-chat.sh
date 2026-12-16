@@ -23,7 +23,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/scripts/sen-watch.sh"
 TMP="$(mktemp -d)"
 PIDS=()
-cleanup() { local p; for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done
+cleanup() { local p; exec 2>/dev/null; for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done
   for p in $(cat "$TMP"/stub.pid.* 2>/dev/null); do kill -KILL "$p" 2>/dev/null; done; rm -rf "$TMP"; }
 trap cleanup EXIT
 PASS=0; FAIL=0
@@ -34,8 +34,8 @@ finish() { echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exi
 bash -n "$W" && pass "sen-watch.sh parses" || fail "sen-watch.sh has a syntax error"
 grep -q '^( plan_chat_loop ) &$' "$W" && pass "the watch runs plan-chat through the restart loop" || fail "plan_chat_loop is not started by the watch"
 ! grep -q '^( ~/.local/bin/plan-chat watch' "$W" && pass "the one-shot plan-chat child is gone" || fail "the one-shot plan-chat child is still there"
-FUNCS="lineout pc_int pc_alive plan_chat_loop pc_stop"
-source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^plan_chat_loop() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W")
+FUNCS="lineout pc_int pc_alive pc_group_alive pc_done plan_chat_loop pc_stop"
+source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^pc_group_alive() {/,/^}/p; /^pc_done() {/,/^}/p; /^plan_chat_loop() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W")
 for f in $FUNCS; do declare -F "$f" >/dev/null || { fail "$f is missing from sen-watch.sh"; finish; }; done
 pass "lineout and the plan-chat functions are defined in sen-watch.sh"
 
@@ -89,11 +89,47 @@ parent; loop PLAN_CHAT_BACKOFF_MIN=1
 await 4 'JP: stubborn'; child=$(lastpid); endparent
 loop_ended_within 9 && ! alive "$child" && pass "a child that ignores TERM is killed and the loop ends" || fail "a TERM-ignoring child survived (pid $child)"
 
-# 4. Backoff: the lock stays held; starts at 0, 1, 3, 7 s with MIN 1 and MAX 4 (a constant 1 s would be about 8).
+# 3b. A descendant that inherited the output pipe (the run's own child ends at once) goes with the run's group when the
+#     parent is gone: nothing hangs on the drain and nothing outlives the watch.
+stub "sleep 300 & echo \$! > \"$TMP/heir\"; echo '[#8] JP: inherit'; exit 0"
+parent; loop PLAN_CHAT_BACKOFF_MIN=1
+await 4 'JP: inherit'; heir=$(cat "$TMP/heir"); PIDS+=("$heir"); endparent
+loop_ended_within 8 && ! alive "$heir" && pass "a descendant holding the output pipe is ended with the run, and the loop ends" || fail "the inherited writer outlived the watch (pid $heir) or the loop hung"
+
+# 3c. A parent that is killed but never reaped (a zombie) counts as gone.
+python3 -I -c 'import os, time
+pid = os.fork()
+if pid == 0:
+    time.sleep(300); os._exit(0)
+print(pid, flush=True); time.sleep(300)' > "$TMP/zp" & PIDS+=("$!")
+for i in $(seq 1 50); do [ -s "$TMP/zp" ] && break; sleep 0.1; done
+PARENT=$(cat "$TMP/zp"); PIDS+=("$PARENT")
+stub "echo '[#9] JP: zombie'; exec sleep 300"
+loop PLAN_CHAT_BACKOFF_MIN=1
+await 4 'JP: zombie'; child=$(lastpid); kill -KILL "$PARENT"; sleep 0.3
+z=$(ps -o stat= -p "$PARENT" 2>/dev/null)
+case "$z" in Z*) pass "control: the killed parent is a zombie (stat $z)";; *) fail "control: the parent is not a zombie (stat '$z')";; esac
+loop_ended_within 4 && ! alive "$child" && pass "a zombie parent counts as gone: child ended, loop ended" || fail "a zombie parent kept the loop or its child alive"
+
+# 3d. TERM at any moment of a start (before or after the run is recorded) leaves no child behind.
+left=""
+for d in 0.02 0.05 0.1 0.15 0.2 0.3 0.5; do
+  stub "exec sleep 300"
+  parent; loop PLAN_CHAT_BACKOFF_MIN=1
+  # 8 s: a TERM that lands right after a fork can be lost in the child, and the stop then needs its KILL after 5 s
+  sleep "$d"; kill -TERM "$LOOP" 2>/dev/null; loop_ended_within 8 || left="$left loop@$d"
+  sleep 0.3
+  for p in $(cat "$TMP"/stub.pid.* 2>/dev/null); do alive "$p" && left="$left child@$d"; done
+  endparent
+done
+[ -z "$left" ] && pass "a TERM during start-up (7 moments, 0.02 to 0.5 s) leaves no child and no loop" || fail "left behind after an early TERM:$left"
+
+# 4. Backoff: the lock stays held. Each run is seen ending within a second (the poll), so with MIN 1 and MAX 8 the
+#    starts are at about 0, 2, 5 and 10 s; a constant 1 s delay would start one every 2 s (7 in 12.5 s).
 stub "echo '$LOCKED'; exit 0"
-parent; loop PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=4 PLAN_CHAT_HEALTHY=30
-sleep 8.5; n=$(starts); endparent
-[ "$n" -ge 3 ] && [ "$n" -le 5 ] && pass "the restarts back off ($n starts in 8.5 s)" || fail "no backoff: $n starts in 8.5 s"
+parent; loop PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=8 PLAN_CHAT_HEALTHY=30
+sleep 12.5; n=$(starts); endparent
+[ "$n" -ge 3 ] && [ "$n" -le 5 ] && pass "the restarts back off ($n starts in 12.5 s)" || fail "no backoff: $n starts in 12.5 s"
 [ "$(count '[plan-chat] watch ended')" -eq 1 ] && pass "a long streak is still said once (hourly at most)" || fail "'watch ended' count $(count '[plan-chat] watch ended') in one streak"
 loop_ended_within 6 || fail "the loop outlived its parent (backoff case)"
 # 4b. The parent gone in the middle of a long backoff (30 s): the loop ends within a second or two, not at its end.
@@ -108,8 +144,8 @@ stub "if [ \"\$(wc -l < \"$TMP/n\")\" -le 2 ]; then exit 3; fi; sleep 2; exit 0"
 parent; loop PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=4 PLAN_CHAT_HEALTHY=2
 await 9 'exit 0 after'
 endparent
-grep -qF '[plan-chat] watch ended (exit 3 after 0s); restarting it in 1s' "$TMP/out" && pass "a non-zero exit is reported with its status" || fail "exit 3 not reported: $(show)"
-grep -qF '[plan-chat] watch ended (exit 0 after 2s); restarting it in 1s' "$TMP/out" && pass "a healthy run after a grown delay resets it to the minimum and is said" || fail "no reset after a healthy run: $(show)"
+grep -qE '^\[plan-chat\] watch ended \(exit 3 after [01]s\); restarting it in 1s' "$TMP/out" && pass "a non-zero exit is reported with its status" || fail "exit 3 not reported: $(show)"
+grep -qE '^\[plan-chat\] watch ended \(exit 0 after [23]s\); restarting it in 1s' "$TMP/out" && pass "a healthy run after a grown delay resets it to the minimum and is said" || fail "no reset after a healthy run: $(show)"
 loop_ended_within 3 || fail "the loop outlived its parent (reset case)"
 
 # 6. Timings out of range or not numbers take their defaults: MIN 0 (would spin) and MAX abc give 5 s and 300 s.
@@ -118,6 +154,13 @@ parent; loop PLAN_CHAT_BACKOFF_MIN=0 PLAN_CHAT_BACKOFF_MAX=abc PLAN_CHAT_HEALTHY
 sleep 3; n=$(starts); endparent
 [ "$n" -eq 1 ] && grep -qF 'restarting it in 5s, then backing off to 300s' "$TMP/out" && pass "bad timings take their defaults (MIN 0 does not spin)" || fail "bad timings used: $n starts in 3 s: $(show)"
 loop_ended_within 3 || fail "the loop outlived its parent (bad timings)"
+# 6b. A leading zero is refused (bash arithmetic reads 010 as octal 8 and 08 as an error): MIN 010 and MAX 08 give the
+#     defaults.
+stub "echo '$LOCKED'; exit 0"
+parent; loop PLAN_CHAT_BACKOFF_MIN=010 PLAN_CHAT_BACKOFF_MAX=08
+sleep 2; endparent
+grep -qF 'restarting it in 5s, then backing off to 300s' "$TMP/out" && ! grep -q 'value too great\|syntax error' "$TMP/out" && pass "a leading zero takes the default (010, 08)" || fail "a leading zero was used: $(show)"
+loop_ended_within 3 || fail "the loop outlived its parent (leading zeros)"
 
 # 7. The parent already gone: no child is ever started.
 stub "echo started; exit 0"

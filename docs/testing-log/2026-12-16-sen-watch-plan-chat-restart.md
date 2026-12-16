@@ -51,6 +51,32 @@ sleep).
 
 Results are in the PR.
 
+**Review round 2 (HOLD), fixed in the third commit.**
+- **Inherited writer:** a descendant that inherited the output pipe could hang the drain and outlive the watch. Each run (plan-chat, the
+  filter and the line writer) is now one process group in its own session (`setsid`, as for the CHECK-fail follower), supervised and
+  stopped as a group.
+- **Leading zero:** a leading zero passed the check, and bash arithmetic reads it as octal; it is now refused.
+- **Zombie parent:** a parent that was killed but not yet reaped counted as alive. The parent is now checked like the child (`ps` stat,
+  not `kill -0`).
+- **TERM race:** a TERM between starting a run and recording it left the child running. The trap now only sets a flag, and the loop acts
+  on it within a second.
+
+Five new checks, 24 in all:
+- **Inherited writer:** a descendant holding the pipe is ended with the run.
+- **Zombie parent:** a never-reaped killed parent counts as gone; a control first confirms it is a zombie.
+- **TERM during start-up:** a TERM at 7 moments from 0.02 to 0.5 s leaves no child and no loop.
+- **Leading zero:** 010 and 08 take the defaults.
+
+Mutants added:
+
+| Mutant | What it breaks |
+|---|---|
+| P14 | a leading zero accepted |
+| P15 | a zombie parent counted as alive |
+| P16 | the stop reaching the run's pid, not its group |
+
+No mutant is claimed for the TERM race: that check is probabilistic.
+
 **A test-harness trap, found here:** a TERM sent to a `sleep &` right after the fork can be lost (the first draft's last case then
 waited 120 s in `wait`). The stand-in parents are ended with SIGKILL and reaped, and the "parent gone" case uses a parent that has
 already exited.

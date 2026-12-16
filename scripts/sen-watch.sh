@@ -51,59 +51,68 @@ HB_PID=$!
 # more resets it. A streak of exits is said once ("[plan-chat] watch ended ...") and then at most hourly; within a
 # streak the lock-held line is not repeated. No line is lost in the gap: plan-chat keeps its cursor in watch.json and
 # the next start replays from it ("listening for JP (after #N)").
-# Lifetime (xreview r1 on #473): the child runs in the background and is looked at every second; when the watch is
-# gone it gets TERM (plan-chat stops within a second on TERM), then KILL after 5 s, and the loop ends. The backoff
-# looks at the watch every second too. A TERM to the loop ends its child the same way. The three timings are whole
-# seconds in range (MIN and MAX 1..3600, HEALTHY 1..86400, MIN <= MAX), else their defaults.
-# Seams for the test only: PLAN_CHAT, the three timings, PC_PARENT.
+# Lifetime (xreview r1 and r2 on #473): each run (plan-chat, the filter and the line writer) is ONE process group in its
+# own session (setsid; as for the CHECK-fail follower below, this subshell is never a group leader, so setsid does not
+# fork and the run's pid is its group). The run is looked at every second; when the watch is gone (gone or a zombie)
+# or the loop has had a TERM, the whole group gets TERM, then KILL after 5 s, so a descendant that kept the output
+# pipe open goes with it (one that makes its own session leaves the group: out of scope). A TERM to the loop only sets
+# a flag, so it can never land between starting a run and recording it; the loop acts on it within a second. The
+# backoff looks at the watch and the flag every second. The three timings are whole seconds without a leading zero
+# (bash arithmetic would read 010 as octal) in range (MIN and MAX 1..3600, HEALTHY 1..86400, MIN <= MAX), else their
+# defaults. Seams for the test only: PLAN_CHAT, the three timings, PC_PARENT.
 PLAN_CHAT="${PLAN_CHAT:-$HOME/.local/bin/plan-chat}"
 pc_int() {        # pc_int <value> <lo> <hi> <default>: the value when it is a whole number in lo..hi, else the default
-  case "$1" in ''|*[!0-9]*) echo "$4"; return ;; esac
+  case "$1" in ''|0*|*[!0-9]*) echo "$4"; return ;; esac
   if [ "${#1}" -le 6 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo "$1"; else echo "$4"; fi
 }
 pc_alive() {      # pc_alive <pid>: the process exists and is not a zombie
   local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
   case "$s" in ""|Z*) return 1 ;; esac
 }
+pc_group_alive() {   # pc_group_alive <pgid>: a live (not zombie) process is in that group
+  ps -eo pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'
+}
+pc_done() {       # the loop should stop: the watch is gone (or a zombie), or the loop has had a TERM
+  [ -n "${pc_term:-}" ] || ! pc_alive "$parent"
+}
 plan_chat_loop() {
-  local parent=${PC_PARENT:-$$} min max healthy delay streak=0 said=0 t0 rc dur skip fd opid i
-  cpid=""
+  local parent=${PC_PARENT:-$$} min max healthy delay streak=0 said=0 t0 rc dur skip i
+  cpid=""; pc_term=""
   min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)
   healthy=$(pc_int "${PLAN_CHAT_HEALTHY:-}" 1 86400 60); [ "$min" -le "$max" ] || max=$min
   delay=$min
-  trap 'pc_stop; exit 143' TERM
-  while kill -0 "$parent" 2>/dev/null; do
+  export -f lineout
+  trap 'pc_term=1' TERM
+  while ! pc_done; do
     skip='^plan-chat watch: listening'
     [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"
     t0=$(date +%s)
-    exec {fd}> >(grep -E --line-buffered -v "$skip" | lineout '[plan-chat] ')
-    opid=$!
-    "$PLAN_CHAT" watch >&"$fd" 2>&1 &
+    setsid bash -c '"$0" watch 2>&1 | grep -E --line-buffered -v "$1" | lineout "[plan-chat] "; exit "${PIPESTATUS[0]}"' "$PLAN_CHAT" "$skip" &
     cpid=$!
-    exec {fd}>&-
-    while pc_alive "$cpid"; do
-      if ! kill -0 "$parent" 2>/dev/null; then pc_stop; break; fi
+    while pc_group_alive "$cpid"; do
+      if pc_done; then pc_stop; break; fi
       sleep 1
     done
     wait "$cpid" 2>/dev/null; rc=$?; cpid=""
-    wait "$opid" 2>/dev/null   # every line of this run is out before the next line is said
+    pc_done && break
     dur=$(( $(date +%s) - t0 ))
     if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi
     streak=$((streak + 1))
-    kill -0 "$parent" 2>/dev/null || break
     if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then
       echo "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds" | lineout '[plan-chat] '
       said=$(date +%s)
     fi
-    for ((i = 0; i < delay; i++)); do kill -0 "$parent" 2>/dev/null || break 2; sleep 1; done
+    for ((i = 0; i < delay; i++)); do pc_done && break 2; sleep 1; done
     delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max
   done
+  [ -z "$pc_term" ] || exit 143
 }
-pc_stop() {       # end the running child: TERM, then KILL after 5 s
+pc_stop() {       # end the running group: TERM, then KILL after 5 s
   [ -n "${cpid:-}" ] || return 0
-  kill -TERM "$cpid" 2>/dev/null
-  local i; for i in 1 2 3 4 5 6 7 8 9 10; do pc_alive "$cpid" || return 0; sleep 0.5; done
-  kill -KILL "$cpid" 2>/dev/null
+  local g="-$cpid" i
+  kill -TERM -- "$g" 2>/dev/null; kill -TERM "$cpid" 2>/dev/null
+  for i in 1 2 3 4 5 6 7 8 9 10; do pc_group_alive "$cpid" || return 0; sleep 0.5; done
+  kill -KILL -- "$g" 2>/dev/null; kill -KILL "$cpid" 2>/dev/null
 }
 ( plan_chat_loop ) &
 ( agent-mail watch sen | lineout '[agent-mail] ' ) &
