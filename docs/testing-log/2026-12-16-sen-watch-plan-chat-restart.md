@@ -122,6 +122,40 @@ Mutants:
 waited 120 s in `wait`). The stand-in parents are ended with SIGKILL and reaped, and the "parent gone" case uses a parent that has
 already exited.
 
+**Review round 6 (HOLD), fixed in the round-6 commit.**
+- **A reused pid:** the KILL to the run's pid was unconditional. After bash has reaped the run, Linux can hand that pid to an
+  unrelated process (pids are allocated cyclically), and the KILL would reach it.
+- **Group before pid:** the KILL went to the group first, then the pid, which left a window before `setsid` where the pid was
+  signalled after the group's.
+- **The fix:**
+  - The pid is signalled only while bash's own job table lists it as running (`pc_job_running`, from `jobs -rp`, a builtin,
+    written to a private file because command substitution would fork). A reaped run is not listed, so a reused pid is never
+    signalled.
+  - The pid comes before the group, for TERM and for KILL.
+  - The group signals are unchanged (a group id still in use is not reused).
+  - When the job table cannot be written, the run counts as running (fail closed), so a run with no group yet is still stopped.
+  - The duplicate stop inside the supervision loop is gone: the loop breaks, and the one stop after it runs.
+
+Four new checks, 33 in all:
+- a pid that is not one of the loop's jobs gets no signal;
+- the order is pid then group, for TERM and for KILL;
+- a run that ignores TERM is gone after the stop;
+- with an unreadable job table, a run with no group is still stopped.
+
+Mutants P22-P25 are red (each tried alone):
+- P22 and P23: KILL or TERM to a pid that is not a job;
+- P24: the group before the pid;
+- P25: an unreadable table reads as not running.
+
+P8 and P10 were re-pointed to the new lines, and both are red.
+
+**A mutant that survived once:** in the full mutant run (other suites running on the host at the same time), P17 (the run
+supervised by its group only) survived once. It was red alone, and red three times out of three with a parallel suite running.
+The cause was not found; the gate run is the full suite alone.
+
+**The suite at the round-6 head (serialhub, 10:12-10:27 on 2026-12-16, load 1.1-2.1):** 8 runs. The first run failed one check
+(32/33), and its output was not kept, so which check failed is not known. The next 7 runs, each with its output kept, were 33/33.
+
 **Not covered:**
 - **The plan half of the row:** plan-chat itself retrying its lock for 30 s lives in plan.realm.watch, not here.
 - **The re-arm habit:** the lead stopping the old Monitor before arming the new one is a practice, with no mechanism here.

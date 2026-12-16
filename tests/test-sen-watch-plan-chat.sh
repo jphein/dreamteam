@@ -34,8 +34,8 @@ finish() { echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exi
 bash -n "$W" && pass "sen-watch.sh parses" || fail "sen-watch.sh has a syntax error"
 grep -q '^( plan_chat_loop ) &$' "$W" && pass "the watch runs plan-chat through the restart loop" || fail "plan_chat_loop is not started by the watch"
 ! grep -q '^( ~/.local/bin/plan-chat watch' "$W" && pass "the one-shot plan-chat child is gone" || fail "the one-shot plan-chat child is still there"
-FUNCS="lineout pc_int pc_alive pc_group_alive pc_run_alive pc_done plan_chat_loop pc_stop"
-source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^pc_group_alive() {/,/^}/p; /^pc_run_alive() {/,/^}/p; /^pc_done() {/,/^}/p; /^plan_chat_loop() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W")
+FUNCS="lineout pc_int pc_alive pc_group_alive pc_run_alive pc_done plan_chat_loop pc_job_running pc_stop"
+source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^pc_alive() {/,/^}/p; /^pc_group_alive() {/,/^}/p; /^pc_run_alive() {/,/^}/p; /^pc_done() {/,/^}/p; /^plan_chat_loop() {/,/^}/p; /^pc_job_running() {/,/^}/p; /^pc_stop() {/,/^}/p' "$W")
 for f in $FUNCS; do declare -F "$f" >/dev/null || { fail "$f is missing from sen-watch.sh"; finish; }; done
 pass "lineout and the plan-chat functions are defined in sen-watch.sh"
 
@@ -236,5 +236,26 @@ stub "echo started; exit 0"
 ( exit 0 ) & PARENT=$!; wait "$PARENT"   # a parent that has already exited (a TERM sent right after a fork can be lost)
 loop PLAN_CHAT_BACKOFF_MIN=1
 loop_ended_within 2 && [ "$(starts)" -eq 0 ] && pass "with the parent gone, no child is started" || fail "a child started with no parent ($(starts) starts)"
+
+# 8. xreview r6 on #473: the stop signals a PID only while the loop shell's own job table holds it running. A pid that
+#    is not its running job (here: a process of the test, as a reaped run's number handed to someone else would be)
+#    gets neither TERM nor KILL; its group signal finds no such group. Then the order: the pid before the group, for
+#    TERM and for KILL (a run killed before setsid cannot fork into a new group). Then a table that cannot be read
+#    still stops a run that has no group yet (no setsid): only the pid signal can reach it.
+sleep 30 & OTHER=$!; PIDS+=("$OTHER")
+bash -c "$(declare -f $FUNCS); pcj=\$(mktemp '$TMP/pcj.XXXXXX'); cpid=$OTHER; pc_stop" 2>/dev/null
+alive "$OTHER" && pass "a pid that is not the loop's running job gets no signal (a reaped run's number may be someone else's)" || fail "pc_stop signalled pid $OTHER, which was not its job"
+kill -KILL "$OTHER" 2>/dev/null; wait "$OTHER" 2>/dev/null
+: > "$TMP/kills"
+bash -c "$(declare -f $FUNCS); kill() { echo \"\$*\" >> '$TMP/kills'; builtin kill \"\$@\"; }; pcj=\$(mktemp '$TMP/pcj.XXXXXX')
+  setsid bash -c 'trap \"\" TERM; while :; do sleep 1; done' & cpid=\$!; echo \$cpid > '$TMP/ord.pid'; sleep 0.3; pc_stop" 2>/dev/null
+OP=$(cat "$TMP/ord.pid" 2>/dev/null)
+want=$(printf -- '-TERM %s\n-TERM -- -%s\n-KILL %s\n-KILL -- -%s' "$OP" "$OP" "$OP" "$OP")
+[ -n "$OP" ] && [ "$(cat "$TMP/kills")" = "$want" ] && pass "the stop signals the pid before the group, TERM then KILL" || fail "signal order: $(tr '\n' '|' < "$TMP/kills") (want $(printf '%s' "$want" | tr '\n' '|'))"
+[ -n "$OP" ] && ! alive "$OP" && pass "the TERM-ignoring run is gone after the stop" || fail "the run $OP outlived the stop"
+bash -c "$(declare -f $FUNCS); pcj=''
+  bash -c 'trap \"\" TERM; while :; do sleep 1; done' & cpid=\$!; echo \$cpid > '$TMP/nt.pid'; sleep 0.3; pc_stop" 2>/dev/null
+NP=$(cat "$TMP/nt.pid" 2>/dev/null)
+[ -n "$NP" ] && ! alive "$NP" && pass "no readable job table: a run with no group yet is still stopped (by its pid)" || { fail "unreadable table: run $NP left alive"; kill -KILL "$NP" 2>/dev/null; }
 
 finish

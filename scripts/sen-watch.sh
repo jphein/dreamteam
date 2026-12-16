@@ -86,7 +86,7 @@ pc_done() {       # the loop should stop: the watch is gone (or a zombie), or th
 }
 plan_chat_loop() {
   local parent=${PC_PARENT:-$$} min max healthy delay streak=0 said=0 t0 rc dur skip i
-  cpid=""; pc_term=""
+  cpid=""; pc_term=""; pcj=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/sen-watch-pcjobs.XXXXXX" 2>/dev/null) || pcj=""
   min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)
   healthy=$(pc_int "${PLAN_CHAT_HEALTHY:-}" 1 86400 60); [ "$min" -le "$max" ] || max=$min
   delay=$min
@@ -99,10 +99,10 @@ plan_chat_loop() {
     setsid bash -c '"$0" watch 2>&1 | grep -E --line-buffered -v "$1" | lineout "[plan-chat] "; exit "${PIPESTATUS[0]}"' "$PLAN_CHAT" "$skip" &
     cpid=$!
     while pc_run_alive "$cpid"; do
-      if pc_done; then pc_stop; break; fi
+      pc_done && break
       sleep 1
     done
-    pc_done && pc_stop   # r5: a probe cut short by a signal to the watch's group reads as "gone"; a stopping loop stops its run anyway
+    pc_done && pc_stop   # r5: the ONE stop; a probe cut short by a signal to the watch's group reads as "gone", so a stopping loop stops its run anyway
     wait "$cpid" 2>/dev/null; rc=$?; cpid=""   # the run has ended (or been stopped): this only reaps it
     pc_done && break
     dur=$(( $(date +%s) - t0 ))
@@ -116,14 +116,29 @@ plan_chat_loop() {
     for ((i = 0; i < delay; i++)); do pc_done && break 2; sleep 1; done
     delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max
   done
+  rm -f -- "${pcj:-}"
   [ -z "$pc_term" ] || exit 143
 }
-pc_stop() {       # end the running group: TERM, then KILL (after 5 s, or at once when it reads as gone)
+pc_job_running() {   # pc_job_running <pid>: bash's own job table still holds this run as running (r6)
+  # Read without a fork (a builtin into a file, read back by a builtin), so a signal to the group cannot cut it short.
+  # Until bash has reaped the run its pid is not free; once bash has, the number may be handed out again. A table
+  # that cannot be read answers "running" (the r5 rule: when in doubt, the stop is sent).
+  local p
+  { [ -n "${pcj:-}" ] && jobs -rp > "$pcj"; } 2>/dev/null || return 0
+  while IFS= read -r p; do [ "$p" = "$1" ] && return 0; done < "$pcj"
+  return 1
+}
+pc_stop() {       # end the running run: TERM, then KILL (after 5 s, or at once when it reads as gone)
   [ -n "${cpid:-}" ] || return 0
   local g="-$cpid" i
-  kill -TERM -- "$g" 2>/dev/null; kill -TERM "$cpid" 2>/dev/null
+  # r6: the PID first, and only while bash's job table holds it (a reaped run's number may belong to someone else by
+  # now); then the GROUP. Pid first closes the window before setsid: a run killed before it has made its session cannot
+  # fork any more, and whatever it forked after setsid is in the group the next signal reaches. The group signal needs
+  # no table: a group number stays taken while any member lives, and Linux hands numbers out cyclically, so one freed
+  # in the last few seconds comes back only after pid_max (4194304 on these hosts) further processes.
+  ! pc_job_running "$cpid" || kill -TERM "$cpid" 2>/dev/null; kill -TERM -- "$g" 2>/dev/null
   for i in 1 2 3 4 5 6 7 8 9 10; do pc_run_alive "$cpid" || break; sleep 0.5; done
-  kill -KILL -- "$g" 2>/dev/null; kill -KILL "$cpid" 2>/dev/null   # always (r5): a probe a signal cut short proves nothing
+  ! pc_job_running "$cpid" || kill -KILL "$cpid" 2>/dev/null; kill -KILL -- "$g" 2>/dev/null   # always (r5): a probe a signal cut short proves nothing
 }
 ( plan_chat_loop ) &
 ( agent-mail watch sen | lineout '[agent-mail] ' ) &

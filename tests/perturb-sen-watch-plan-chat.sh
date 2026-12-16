@@ -44,10 +44,10 @@ mutant "P4 every exit is said" '    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) 
 mutant "P5 the lock-held line repeats within a streak" '    [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"' '    :'
 mutant "P6 the loop ignores its parent" '  while ! pc_done; do' '  while true; do'
 mutant "P7 a healthy run does not start a new streak" '    if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi' '    :'
-mutant "P8 a running child is not supervised" '      if pc_done; then pc_stop; break; fi' '      :'
+mutant "P8 a running child is not supervised" '      pc_done && break' '      :'
 mutant "P9 a TERM to the loop leaves its child" "  trap 'pc_term=1' TERM HUP" '  :'
 mutant "P20 a HUP to the loop leaves its run" "  trap 'pc_term=1' TERM HUP" "  trap 'pc_term=1' TERM"
-mutant "P10 no KILL after TERM" '  kill -KILL -- "$g" 2>/dev/null; kill -KILL "$cpid" 2>/dev/null' '  :'
+mutant "P10 no KILL after TERM" '  ! pc_job_running "$cpid" || kill -KILL "$cpid" 2>/dev/null; kill -KILL -- "$g" 2>/dev/null' '  :'
 mutant "P11 the backoff ignores the parent" '    for ((i = 0; i < delay; i++)); do pc_done && break 2; sleep 1; done' '    sleep "$delay"'
 mutant "P12 the timings are not checked" '  min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)' '  min=${PLAN_CHAT_BACKOFF_MIN:-5}; max=${PLAN_CHAT_BACKOFF_MAX:-300}'
 mutant "P13 the exit status is not the child's" '    wait "$cpid" 2>/dev/null; rc=$?; cpid=""' '    wait "$cpid" 2>/dev/null; rc=0; cpid=""'
@@ -58,4 +58,8 @@ mutant "P17 the run is supervised by its group only (none before setsid)" '    w
 mutant "P18 the watch-ended line is not bounded" "        | timeout -k 1 5 bash -c 'lineout \"\$0\"' '[plan-chat] '" "        | lineout '[plan-chat] '"
 # P19 (the stop waiting on the group only) retired at r5: the stop now always ends with KILL, which P10 pins.
 mutant "P21 a stopping loop lets go of a run a killed probe called gone" '    pc_done && pc_stop   # r5' '    :   # r5'
+mutant "P22 the KILL reaches a pid that is not the loop's job" '  ! pc_job_running "$cpid" || kill -KILL "$cpid" 2>/dev/null;' '  kill -KILL "$cpid" 2>/dev/null;'
+mutant "P23 the TERM reaches a pid that is not the loop's job" '  ! pc_job_running "$cpid" || kill -TERM "$cpid" 2>/dev/null;' '  kill -TERM "$cpid" 2>/dev/null;'
+mutant "P24 the KILL goes to the group before the pid" '  ! pc_job_running "$cpid" || kill -KILL "$cpid" 2>/dev/null; kill -KILL -- "$g" 2>/dev/null' '  kill -KILL -- "$g" 2>/dev/null; ! pc_job_running "$cpid" || kill -KILL "$cpid" 2>/dev/null'
+mutant "P25 an unreadable job table reads as not running" '  { [ -n "${pcj:-}" ] && jobs -rp > "$pcj"; } 2>/dev/null || return 0' '  { [ -n "${pcj:-}" ] && jobs -rp > "$pcj"; } 2>/dev/null || return 1'
 [ "$bad" -eq 0 ] && echo "ALL MUTANTS RED" || { echo "SOME MUTANTS NOT RED"; exit 1; }
