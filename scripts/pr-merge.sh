@@ -61,7 +61,10 @@ repo="$1"; pr="$2"
 LABEL=squash; [ "$METHOD" = merge ] && LABEL="merge commit"
 # exactly owner/repo, both parts non-empty (xreview #471 r2: `/`, `o/`, `/r`, `o/r/x` reached the API)
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage
-case "$pr" in ''|*[!0-9]*) usage ;; esac
+# and neither part is a dot segment (xreview #471 r3: o/.. and ../r would be normalised away in the URL)
+case "/$repo/" in */./*|*/../*) usage ;; esac
+# a positive decimal PR number, no leading zero (r3: 0 and 000 reached the API)
+case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
 
 meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha] | @tsv' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }

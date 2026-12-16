@@ -31,5 +31,9 @@ the operand count). The usage-error checks are now one helper, each asserting ex
 API (pre-existing); now exactly `owner/repo` (letters, digits, `_.-`). usage_case adds those four, `o r/x`, `or`, and a non-numeric PR.
 Suite 53/0; M5 (the old `*/*` check) → 5 FAIL.
 
+**Review round 3 (HOLD), fixed in the fourth commit:** `o/..`, `o/.`, `../r` passed the character check, and PR `0`/`000`
+reached the API. Dot segments and a leading zero are now usage errors; tests add those plus `./r` and `01`. Suite 60/0;
+M6 (dot check removed) 4 FAIL, M7 (zero allowed) 3 FAIL.
+
 **Not covered:** a real merge commit on GitHub (the stub answers the PUT); `rebase` is refused by design, not tested against the API;
 callers (`~/work/checks/prmerge.sh`, cascade.sh) pass extra flags through unchanged but no suite runs them with `--method`.
