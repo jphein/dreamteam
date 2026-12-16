@@ -56,6 +56,34 @@ meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .bas
   || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
 IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 
+# SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
+# merged on a lane's own gate; friction row 0caf645). Infra, security, vault and CI changes merge ONLY on a Sen stamp or
+# ruling AT THE HEAD. A PR that touches a sensitive path is refused unless an issue comment carries a line
+#   sen-stamp: <sha>
+# whose sha (7+ hex chars) is a prefix of the PR's current head. A new push moves the head and voids the stamp. A file
+# list or comment list that cannot be read refuses too (fail closed). There is no bypass flag: the stamp is the bypass.
+# Limit, stated: every agent posts as the same GitHub user, so the gate proves a stamp LINE exists at the head, not who
+# wrote it; Sen's own raven message (his words) is the evidence the lane cites when it posts the line.
+SENSITIVE_RE='(^|/)systemd/|\.(service|timer|socket|mount|path)$|(^|/)(hooks?)/|(^|/)scripts/vault|(^|/)vault[^/]*\.sh$|(^|/)\.github/workflows/|(^|/)Caddyfile|(^|/)docker-compose[^/]*\.ya?ml$|\.tf$|(^|/)sudoers|(^|/)settings(\.local)?\.json$|(^|/)scripts/host/|(^|/)(secret|credential)[^/]*$'
+files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[].filename' 2>/dev/null) \
+  || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
+if [ -n "$hits" ]; then
+  cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[].body' 2>/dev/null) \
+    || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+  stamped=0
+  while IFS= read -r sha; do
+    [ "${#sha}" -ge 7 ] && case "$headsha" in "$sha"*) stamped=1; break ;; esac
+  done < <(printf '%s\n' "$cm" | sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
+  if [ "$stamped" != 1 ]; then
+    echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
+    printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
+    echo "  Sen stamps or rules on the head; then post a comment line  sen-stamp: ${headsha:0:8}  citing his message. A push voids it." >&2
+    exit 4
+  fi
+  echo "stamp gate: sen-stamp at ${headsha:0:8} found for $(printf '%s\n' "$hits" | wc -l) sensitive path(s)"
+fi
+
 # Gate unless the caller already cleared THIS head. The sha comparison is the
 # whole safety of the shortcut — see --gated-sha in the header.
 if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" = "$headsha" ]; then
