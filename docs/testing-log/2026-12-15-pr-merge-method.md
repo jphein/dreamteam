@@ -20,5 +20,12 @@ The four usage-error checks passed before the change too (an unknown option was 
 FAIL: rebase, SQUASH, '' reach the API); M3 the label is always squash (2 FAIL). Suite 39/0 at the head; `test-pr-merge-stamp.sh`
 all ok (45).
 
+**Review round 1 (xreview gpt-6.1-sol, HOLD), fixed in the second commit:** `--gated-sha` took the NEXT flag as its value, so
+`--method merge --gated-sha --dry-run o/r 1` dropped the dry run and merged (pre-existing); now an empty or flag-like value is a usage
+error (any other non-head value still just re-gates). The old missing-value check never reached the handler (`o/r 1 --method` failed
+the operand count). The usage-error checks are now one helper, each asserting exit 2 and an EMPTY call log: `--method` alone,
+`--method --dry-run o/r 1`, `o/r 1 --method`, the r1 case, `--gated-sha` alone, `--gated-sha ''`, `--bogus`; plus the other flag order
+(`--method merge --dry-run`) works. Suite 46/0; M4 (the `--gated-sha` check removed) → 2 FAIL (the r1 case and the empty value).
+
 **Not covered:** a real merge commit on GitHub (the stub answers the PUT); `rebase` is refused by design, not tested against the API;
 callers (`~/work/checks/prmerge.sh`, cascade.sh) pass extra flags through unchanged but no suite runs them with `--method`.

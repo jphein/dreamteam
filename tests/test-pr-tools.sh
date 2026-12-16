@@ -241,11 +241,25 @@ for bad in rebase SQUASH ''; do
     pass "--method '$bad' is a usage error before any API call"
   else fail "--method '$bad' — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
 done
+# every invalid invocation: exit 2 and an EMPTY call log (no GET either). xreview #471 r1: `--gated-sha --dry-run` ate
+# --dry-run as the sha (pre-existing), so a "dry run" merged for real; and the missing-value case must reach the handler.
+usage_case() { # label, argv...
+  local l=$1; shift; : > "$TMP/calls.log"; run "$MERGE" "$@"
+  if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then pass "usage error, no API call: $l"
+  else fail "usage case '$l' — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+}
+usage_case "--method with no value at all"            --method
+usage_case "--method followed by a flag"               --method --dry-run o/r 1
+usage_case "--method after the operands"               o/r 1 --method
+usage_case "--gated-sha followed by a flag (r1 case)"  --method merge --gated-sha --dry-run o/r 1
+usage_case "--gated-sha with no value"                 --gated-sha
+usage_case "--gated-sha empty"                         --gated-sha '' o/r 1
+usage_case "an unknown option"                         --bogus o/r 1
 : > "$TMP/calls.log"
-run "$MERGE" o/r 1 --method
-if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then
-  pass "--method with no value (after the operands) is a usage error"
-else fail "--method missing value — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+run "$MERGE" --method merge --dry-run o/r 1
+if [ "$RC" -eq 0 ] && ! grep -q '^PUT' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'DRY RUN: would merge (merge commit) o/r#1'; then
+  pass "--method merge before --dry-run: the other order works too, nothing merged"
+else fail "--method merge --dry-run — exit $RC; calls: $(cat "$TMP/calls.log") out: $OUT"; fi
 
 : > "$TMP/calls.log"
 run "$MERGE" o/r 3       # the red PR

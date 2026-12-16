@@ -44,7 +44,10 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
-    --gated-sha)     GATED_SHA="${2:-}"; shift 2 || usage ;;
+    --gated-sha)     [ $# -ge 2 ] || usage; GATED_SHA="$2"; shift 2
+                     # a sha, never the next flag: `--gated-sha --dry-run` must not eat --dry-run (xreview #471 r1)
+                     # (any other value that is not the head just re-gates, below)
+                     case "$GATED_SHA" in ''|-*) usage ;; esac ;;
     --method)        [ $# -ge 2 ] || usage; METHOD="$2"; shift 2
                      case "$METHOD" in squash|merge) ;; *) usage ;; esac ;;
     -h|--help)       usage ;;
