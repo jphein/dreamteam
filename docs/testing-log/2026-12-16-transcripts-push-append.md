@@ -7,7 +7,7 @@ approved as design; deploy after the palace freeze ends (09:45). Lane nebula-man
 shipper's default mode) writes a whole new copy of a file and renames it over the old one on every update. One 435 MB
 transcript was rewritten 7 times in 10 min (3.05 GB).
 
-**Suite:** `tests/test-transcripts-push-append.sh` (new; 23 checks at round 1, 43 at round 2, 50 at round 3). It is hermetic: a temp share with a stub mountpoint, and
+**Suite:** `tests/test-transcripts-push-append.sh` (new; 23 checks at round 1, 43 at round 2, 50 at round 3, 62 at round 4). It is hermetic: a temp share with a stub mountpoint, and
 a logging shim in front of the real rsync. It pins:
 - **Control (default mode):**
   - a grown transcript is replaced by a new copy (its inode changes);
@@ -23,7 +23,7 @@ a logging shim in front of the real rsync. It pins:
   - a destination copy that is longer is left as it is (rsync's `--append` rule, stated as a limit);
   - `yes`, `2`, `true`, ` 1` and `-1` are each a fail line, and `0` is the default mode.
 
-**Mutants:** `tests/perturb-transcripts-push-append.sh` A1 to A21, all red (A1 to A9 at round 1, to A19 at round 2). An unchanged copy runs first as the control and
+**Mutants:** `tests/perturb-transcripts-push-append.sh` A1 to A27, all red at round 4 (the runner now makes each mutant by literal replacement). An unchanged copy runs first as the control and
 stays green.
 - A1: whole-file flags in append mode. Red on the inode check, and also on the longer-copy check.
 - A9: `--append` without the verify. Red on the flags check, and also on the different-start resend.
@@ -75,6 +75,29 @@ stays green.
   - Mutant A21.
 - **Seen, not changed here:** the older settings (`TRANSCRIPTS_MAX_MB`, `_QUIET_S`, `_PASS_BUDGET_S`, `_BATCH_MB`,
   `_RSYNC_TIMEOUT`, `_DEST_TIMEOUT`) accept a leading zero the same way. That predates this PR and is left as a friction row.
+
+**Round 4 (xreview #474 r3 HOLD):**
+- **The findings:**
+  - a verify pass longer than the unit's 45-minute limit restarted from the top: starvation, and append passes locked out;
+  - rsync exit 24 (a file vanished) kept it due every pass;
+  - a stamp that could not be written read as ok.
+- **The pass is now a verify cycle.** Every pass appends first, then checks ONE chunk: the next files by name (C order) after a
+  saved cursor, up to `TRANSCRIPTS_VERIFY_CHUNK_MB` (2048; at least one file), in one rsync.
+  - Exit 0 or 24 moves the cursor (a vanished file has nothing left to check).
+  - Any other end keeps the cursor, so the next pass checks the same chunk again.
+  - With nothing left after the cursor the cycle is complete: the stamp is written and the cursor removed.
+  - A cursor or stamp that cannot be written is a warn.
+  - State paths are never followed as symlinks.
+- **New checks:**
+  - chunk 0 MB runs one pass per file (10 passes for 10 files), and every pass also appended;
+  - the chunks named every file once, in name order;
+  - wrong copies at both ends of the order are repaired;
+  - a failed chunk keeps the cursor and warns, the next pass checks it again, and then the cursor moves;
+  - exit 24 moves the cursor;
+  - an unwritable stamp (a directory) warns;
+  - a symlinked cursor starts the cycle from the first name and leaves its target untouched;
+  - a cycle with a file over the cap completes, and the next pass only appends;
+  - bad `TRANSCRIPTS_VERIFY_CHUNK_MB` values are fail lines.
 
 **Also green at this change:**
 - `tests/test-sync-phase2.sh`: 178 passed.

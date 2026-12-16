@@ -21,14 +21,21 @@ export TRANSCRIPTS_SRC="$SRC" TRANSCRIPTS_MOUNT="$SHARE" TRANSCRIPTS_MOUNTPOINT_
 # a logging rsync: records its arguments (one per line, a blank line between calls), runs the real one as its CHILD,
 # and records the bytes that child and its own children (sender, receiver) passed to write() in total: /proc/<pid>/io
 # wchar of the shim, which counts reaped children. That is the instrument for "only the tail is written": a copy of
-# the whole file cannot write fewer bytes than the file holds. SHIM_FAIL=<rc> makes it fail without running rsync.
+# the whole file cannot write fewer bytes than the file holds. SHIM_FAIL=<rc> makes it fail without running rsync;
+# SHIM_FAIL_CHECKSUM=<rc> fails only a verify chunk (a --checksum call) that way; SHIM_RC_CHECKSUM=<rc> runs it, then exits <rc>.
 export SHIMDIR="$TMP" REALRSYNC="$(command -v rsync)"; mkdir -p "$TMP/bin"
 cat > "$TMP/bin/rsync" <<'SHIM'
 #!/bin/sh
 for a in "$@"; do printf '%s\n' "$a"; done >> "$SHIMDIR/rsync.args"; echo >> "$SHIMDIR/rsync.args"
 [ -z "${SHIM_FAIL:-}" ] || exit "$SHIM_FAIL"
+ck=0; for a in "$@"; do [ "$a" = --checksum ] && ck=1; done
+if [ "$ck" = 1 ]; then   # a verify chunk: its file list is logged, one chunk per line (names joined by |)
+  for a in "$@"; do case "$a" in --files-from=*) tr '\0' '|' < "${a#--files-from=}" >> "$SHIMDIR/vfiles"; echo >> "$SHIMDIR/vfiles" ;; esac; done
+  [ -z "${SHIM_FAIL_CHECKSUM:-}" ] || exit "$SHIM_FAIL_CHECKSUM"
+fi
 w0=$(awk '/^wchar:/{print $2}' /proc/$$/io)
 "$REALRSYNC" "$@"; rc=$?
+[ "$ck" = 0 ] || [ -z "${SHIM_RC_CHECKSUM:-}" ] || rc=$SHIM_RC_CHECKSUM
 w1=$(awk '/^wchar:/{print $2}' /proc/$$/io)
 echo $(( w1 - w0 )) >> "$SHIMDIR/rsync.wchar"
 exit "$rc"
@@ -112,55 +119,90 @@ want3=$(sha256sum < "$DEST/projA/s3.jsonl"); want4=$(sha256sum < "$DEST/projA/s4
   && ok "control: an append pass leaves a longer copy and a same-size wrong copy as they are (what the verify pass is for)" || bad "append pass changed s3/s4"
 cmp -s "$SRC/projA/s2.jsonl" "$DEST/projA/s2.jsonl" && bad "precondition: s2 already equal" || ok "control: the wrong-start copy still differs from its source before the verify pass"
 
-# ---- the verify pass (xreview #474 r1) ----
-# due (stamp 25 h old): whole-file checksums, the default mode's copy, the two wrong copies replaced by a new file each
-touch -d '25 hours ago' "$VST"; rm -f "$TMP/rsync.args"; ino4=$(stat -c %i "$DEST/projA/s4.jsonl")
+# ---- the verify cycle (xreview #474 r1-r3) ----
+VCUR="$ST/transcripts-push.verify-cursor"
+ckcalls() { grep -cx -- "--checksum" "$TMP/rsync.args" 2>/dev/null; }
+fresh_stamp() { [ -f "$VST" ] && [ -n "$(find "$VST" -maxdepth 0 -mmin -1)" ]; }
+# due (stamp 25 h old), the default chunk (2048 MB): the pass appends AND checks every file in one chunk; each wrong copy
+# is replaced by a new file; the cycle completes in this one pass
+touch -d '25 hours ago' "$VST"; rm -f "$TMP/rsync.args" "$TMP/vfiles"; ino4=$(stat -c %i "$DEST/projA/s4.jsonl")
 out=$(run); rc=$?
-grep -qx -- "--checksum" "$TMP/rsync.args" && grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--append-verify" "$TMP/rsync.args" && ! grep -qx -- "--append" "$TMP/rsync.args" \
-  && ok "verify pass: rsync runs --checksum with the partial directory, no --append or --append-verify" || bad "verify flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
+grep -qx -- "--append" "$TMP/rsync.args" && [ "$(ckcalls)" = 1 ] && grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--append-verify" "$TMP/rsync.args" \
+  && ok "a due cycle: the pass appends (--append) and checks one chunk (--checksum, with the partial directory)" || bad "due cycle flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
 cmp -s "$SRC/projA/s3.jsonl" "$DEST/projA/s3.jsonl" && cmp -s "$SRC/projA/s4.jsonl" "$DEST/projA/s4.jsonl" && cmp -s "$SRC/projA/s2.jsonl" "$DEST/projA/s2.jsonl" \
-  && ok "verify pass: the longer copy, the same-size wrong copy and the wrong-start copy now equal their sources" || bad "verify pass did not repair: '$out'"
-[ "$(stat -c %i "$DEST/projA/s4.jsonl")" != "$ino4" ] && ok "verify pass: a repaired file is a new file renamed over the old (a reader never sees a mix)" || bad "verify repaired in place"
-case "$out" in "CHECK transcripts-push ok · "*"verify pass (whole-file checksums): "*" replaced or updated"*) ok "verify pass: the line says so" ;; *) bad "verify line: '$out'" ;; esac
-[ -n "$(find "$VST" -maxdepth 0 -mmin -1)" ] && ok "verify pass: a complete pass renews the stamp" || bad "stamp not renewed"
+  && ok "verify: the longer copy, the same-size wrong copy and the wrong-start copy now equal their sources" || bad "verify did not repair: '$out'"
+[ "$(stat -c %i "$DEST/projA/s4.jsonl")" != "$ino4" ] && ok "verify: a repaired file is a new file renamed over the old (a reader never sees a mix)" || bad "verify repaired in place"
+case "$out" in "CHECK transcripts-push ok · "*"; verify: "*" checked this pass ("*" replaced), cycle complete"*) ok "verify: the line says how many were checked and that the cycle is complete" ;; *) bad "verify line: '$out'" ;; esac
+fresh_stamp && [ ! -e "$VCUR" ] && ok "a complete cycle renews the stamp and leaves no cursor" || bad "after a complete cycle: stamp=$(stat -c %y "$VST" 2>&1) cursor=$(ls "$VCUR" 2>&1)"
 rm -f "$TMP/rsync.args"; out=$(run)
-grep -qx -- "--append" "$TMP/rsync.args" && ok "after a verify pass the next pass appends again" || bad "next pass flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
-# no stamp at all: due
+[ "$(ckcalls)" = 0 ] && grep -qx -- "--append" "$TMP/rsync.args" && ok "after a complete cycle the next pass only appends" || bad "next pass: $(tr '\n' ' ' < "$TMP/rsync.args")"
 rm -f "$VST" "$TMP/rsync.args"; out=$(run)
-grep -qx -- "--checksum" "$TMP/rsync.args" && [ -f "$VST" ] && ok "no stamp: the pass verifies and writes one" || bad "no stamp: $(tr '\n' ' ' < "$TMP/rsync.args")"
-# a verify pass that fails does not renew the stamp; the next pass verifies again
-touch -d '25 hours ago' "$VST"; echo '{"n":3}' >> "$SRC/projA/fresh.jsonl"
-out=$(SHIM_FAIL=12 run)
-[ -z "$(find "$VST" -maxdepth 0 -mmin -1)" ] && case "$out" in *"verify pass did not cover every file"*) true ;; *) false ;; esac \
-  && ok "a failed verify pass keeps the old stamp and says so" || bad "failed verify: '$out' stamp=$(stat -c %y "$VST")"
-rm -f "$TMP/rsync.args"; run >/dev/null
-grep -qx -- "--checksum" "$TMP/rsync.args" && ok "after a failed verify pass the next pass verifies again" || bad "re-verify flags: $(tr '\n' ' ' < "$TMP/rsync.args")"
-# a file over the cap is never this tool's to copy: it does not keep the verify pass due (xreview r2: else every pass
-# would verify, copying whole files, while that file stays big)
+[ "$(ckcalls)" = 1 ] && fresh_stamp && ok "no stamp: a cycle runs and writes one" || bad "no stamp: '$out'"
+
+# a cycle over several passes (chunk 0 MB: one file a pass). Every pass still appends (a cycle never stops the appends),
+# the chunks walk every listed file once in name order, and wrong copies at both ends of that order are repaired.
+mkdir -p "$SRC/projV"
+for x in a b c d e; do for i in 1 2 3; do line "$i"; done > "$SRC/projV/$x.jsonl"; touch -d '3 minutes ago' "$SRC/projV/$x.jsonl"; done
+touch "$VST"; run >/dev/null
+for x in a e; do for i in 7 8 9; do line "$i"; done > "$DEST/projV/$x.jsonl"; done        # same size, other records
+NF=$(cd "$SRC" && find . -type f -name '*.jsonl' -newer "$ST/transcripts-push.cut" | wc -l)
+touch -d '25 hours ago' "$VST"; rm -f "$TMP/vfiles"; passes=0; complete=0; every=1
+for k in $(seq 1 $(( NF + 5 ))); do
+  rm -f "$TMP/rsync.args"; out=$(TRANSCRIPTS_VERIFY_CHUNK_MB=0 run); passes=$((passes + 1))
+  grep -qx -- "--append" "$TMP/rsync.args" || every=0
+  case "$out" in *"cycle complete"*) complete=1; break ;; esac
+done
+[ "$complete" = 1 ] && [ "$passes" = "$NF" ] && ok "chunk 0 MB: the cycle takes one pass per file ($passes passes for $NF files) and completes" || bad "cycle: complete=$complete passes=$passes files=$NF '$out'"
+[ "$every" = 1 ] && ok "every pass of the cycle also appended (no lockout)" || bad "a cycle pass did not append"
+tr -d '|' < "$TMP/vfiles" > "$TMP/vnames"
+[ "$(wc -l < "$TMP/vnames")" = "$NF" ] && LC_ALL=C sort -c -u "$TMP/vnames" 2>/dev/null && ok "the chunks named every file once, in name order" || bad "chunk order: $(tr '\n' ' ' < "$TMP/vnames")"
+cmp -s "$SRC/projV/a.jsonl" "$DEST/projV/a.jsonl" && cmp -s "$SRC/projV/e.jsonl" "$DEST/projV/e.jsonl" && ok "wrong copies at both ends of the order are repaired by the cycle" || bad "cycle repair a/e"
+fresh_stamp && [ ! -e "$VCUR" ] && ok "the completed cycle renews the stamp and removes the cursor" || bad "after the cycle: cursor=$(cat "$VCUR" 2>&1)"
+
+# a chunk that fails leaves the cursor where it was; the next pass checks that same chunk again (a pass killed mid-chunk
+# loses that chunk's work, never the cycle)
+touch -d '25 hours ago' "$VST"; rm -f "$TMP/vfiles"
+TRANSCRIPTS_VERIFY_CHUNK_MB=0 run >/dev/null; cur1=$(cat "$VCUR" 2>/dev/null)
+out=$(SHIM_FAIL_CHECKSUM=12 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
+[ -n "$cur1" ] && [ "$(cat "$VCUR" 2>/dev/null)" = "$cur1" ] && case "$out" in "CHECK transcripts-push warn · "*"verify: rsync exit 12 on a chunk of 1 file(s), checked again next pass"*) true ;; *) false ;; esac \
+  && ok "a failed chunk: the cursor stays, the line warns" || bad "failed chunk: cursor '$cur1' -> '$(cat "$VCUR" 2>&1)' '$out'"
+TRANSCRIPTS_VERIFY_CHUNK_MB=0 run >/dev/null
+[ "$(sed -n 2p "$TMP/vfiles")" = "$(sed -n 3p "$TMP/vfiles")" ] && [ "$(cat "$VCUR" 2>/dev/null)" != "$cur1" ] \
+  && ok "the next pass checks the failed chunk again, and then the cursor moves" || bad "retry: $(tr '\n' ' ' < "$TMP/vfiles")"
+# rsync exit 24 on a chunk (a file vanished at the source: nothing left to check there) counts as checked
+cur2=$(cat "$VCUR" 2>/dev/null); out=$(SHIM_RC_CHECKSUM=24 TRANSCRIPTS_VERIFY_CHUNK_MB=0 run)
+[ "$(cat "$VCUR" 2>/dev/null)" != "$cur2" ] && case "$out" in *"checked again"*) false ;; *) true ;; esac \
+  && ok "rsync exit 24 on a chunk moves the cursor on (not retried forever)" || bad "exit 24: cursor '$cur2' -> '$(cat "$VCUR" 2>&1)' '$out'"
+out=$(run)
+case "$out" in *"cycle complete"*) fresh_stamp && ok "the default chunk then finishes the cycle" || bad "finish: stamp" ;; *) bad "finish: '$out'" ;; esac
+
+# a stamp that cannot be written: the cycle completes and the line warns (never an ok that hides it)
+rm -f "$VST"; mkdir "$VST"; out=$(run)
+case "$out" in "CHECK transcripts-push warn · "*"verify: the cycle is complete but its stamp could not be written"*) ok "an unwritable stamp (a directory there): warn, said" ;; *) bad "unwritable stamp: '$out'" ;; esac
+rmdir "$VST"; run >/dev/null
+# a symlinked cursor is never followed: it reads as absent (the cycle starts from the top) and is replaced by a rename
+touch -d '25 hours ago' "$VST"; echo "projV/zzz" > "$TMP/ctarget"; ln -s "$TMP/ctarget" "$VCUR"; rm -f "$TMP/vfiles"
+TRANSCRIPTS_VERIFY_CHUNK_MB=0 run >/dev/null
+firstname=$(cd "$SRC" && find . -type f -name '*.jsonl' -newer "$ST/transcripts-push.cut" -printf '%P\n' | LC_ALL=C sort | head -n 1)
+[ "$(cat "$TMP/ctarget")" = "projV/zzz" ] && [ -f "$VCUR" ] && [ ! -L "$VCUR" ] && [ "$(sed -n 1p "$TMP/vfiles")" = "$firstname|" ] \
+  && ok "a symlinked cursor: target untouched, the cycle starts from the first name, the link is replaced" || bad "symlink cursor: $(sed -n 1p "$TMP/vfiles") want $firstname"
+run >/dev/null
+
+# a file over the cap is never this tool's to copy: it does not hold the cycle up (xreview r2: else every pass would
+# verify while that file stays big)
 touch -d "25 hours ago" "$VST"
 for i in $(seq 1 6000); do line "$i"; done > "$SRC/projA/big.jsonl"; touch -d '3 minutes ago' "$SRC/projA/big.jsonl"
 out=$(TRANSCRIPTS_MAX_MB=1 run)
-[ -n "$(find "$VST" -maxdepth 0 -mmin -1)" ] && case "$out" in *"over 1 MB not copied (token item): projA/big.jsonl"*"verify pass (whole-file checksums)"*) true ;; *) false ;; esac \
-  && ok "a verify pass with a file over the cap renews the stamp and still names the file" || bad "over-cap verify: '$out'"
+fresh_stamp && case "$out" in *"over 1 MB not copied (token item): projA/big.jsonl"*"cycle complete"*) true ;; *) false ;; esac \
+  && ok "a cycle with a file over the cap completes and still names the file" || bad "over-cap cycle: '$out'"
 rm -f "$TMP/rsync.args"; TRANSCRIPTS_MAX_MB=1 run >/dev/null
-grep -qx -- "--append" "$TMP/rsync.args" && ok "with that file still over the cap, the next pass appends (no verify lockout)" || bad "over-cap lockout: $(tr '\n' ' ' < "$TMP/rsync.args")"
+[ "$(ckcalls)" = 0 ] && ok "with that file still over the cap, the next pass only appends" || bad "over-cap lockout: $(tr '\n' ' ' < "$TMP/rsync.args")"
 rm -f "$SRC/projA/big.jsonl" "$DEST/projA/big.jsonl"
-# the verify pass is ONE rsync over the whole list, whatever the batch size and the budget (xreview r2: a budget-cut
-# verify restarting from the top could starve the files at the end); an append pass with the same settings batches
-for i in 5 6 7 8; do line "$i" >> "$SRC/projA/s$i.jsonl"; touch -d '2 minutes ago' "$SRC/projA/s$i.jsonl"; done
-touch -d "25 hours ago" "$VST"; rm -f "$TMP/rsync.args"
-out=$(TRANSCRIPTS_BATCH_MB=0 TRANSCRIPTS_PASS_BUDGET_S=1 run)
-calls=$(grep -c -- "^--files-from=" "$TMP/rsync.args")
-[ "$calls" = 1 ] && [ -n "$(find "$VST" -maxdepth 0 -mmin -1)" ] && ok "a verify pass is one rsync (batch 0 MB, budget 1 s: 1 call) and renews the stamp" || bad "verify batches: $calls calls '$out'"
-for i in 5 6 7 8; do line 9 >> "$SRC/projA/s$i.jsonl"; touch -d '1 minute ago' "$SRC/projA/s$i.jsonl"; done
-rm -f "$TMP/rsync.args"; TRANSCRIPTS_BATCH_MB=0 run >/dev/null
-calls=$(grep -c -- "^--files-from=" "$TMP/rsync.args")
-[ "$calls" -gt 1 ] && ok "control: an append pass with batch 0 MB makes one rsync per file ($calls calls)" || bad "append batches: $calls calls"
 # TRANSCRIPTS_VERIFY_H=0: never, even with no stamp; a symlinked stamp is never followed
 rm -f "$VST" "$TMP/rsync.args"; out=$(TRANSCRIPTS_VERIFY_H=0 run)
-grep -qx -- "--append" "$TMP/rsync.args" && [ ! -e "$VST" ] && ok "TRANSCRIPTS_VERIFY_H=0: no verify pass, no stamp" || bad "VERIFY_H=0: $(tr '\n' ' ' < "$TMP/rsync.args")"
+[ "$(ckcalls)" = 0 ] && [ ! -e "$VST" ] && ok "TRANSCRIPTS_VERIFY_H=0: no cycle, no stamp" || bad "VERIFY_H=0: $(tr '\n' ' ' < "$TMP/rsync.args")"
 echo keep > "$TMP/vtarget"; ln -s "$TMP/vtarget" "$VST"; out=$(run)
-[ "$(cat "$TMP/vtarget")" = keep ] && [ -f "$VST" ] && [ ! -L "$VST" ] && ok "a symlinked stamp: the pass verifies and replaces the link, its target untouched" || bad "symlink stamp: target=$(cat "$TMP/vtarget") '$out'"
+[ "$(cat "$TMP/vtarget")" = keep ] && [ -f "$VST" ] && [ ! -L "$VST" ] && ok "a symlinked stamp: a cycle runs and replaces the link, its target untouched" || bad "symlink stamp: target=$(cat "$TMP/vtarget") '$out'"
 # the default mode never verifies (no --checksum), stamp or no stamp
 rm -f "$VST" "$TMP/rsync.args"; echo '{"n":4}' >> "$SRC/projA/fresh.jsonl"; touch -d '2 minutes ago' "$SRC/projA/fresh.jsonl"
 out=$(TRANSCRIPTS_APPEND=0 TRANSCRIPTS_QUIET_S=0 run)
@@ -168,6 +210,9 @@ grep -q -- "^--partial-dir=" "$TMP/rsync.args" && ! grep -qx -- "--checksum" "$T
 # the settings themselves
 for v in yes 2 true " 1" -1 ""; do
   out=$(TRANSCRIPTS_APPEND="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_APPEND must be 0 or 1 (got '$v') · "*) ok "TRANSCRIPTS_APPEND='$v' is a fail line" ;; *) bad "bad mode '$v': '$out'" ;; esac
+done
+for v in x -1 "" 010 1234567; do
+  out=$(TRANSCRIPTS_VERIFY_CHUNK_MB="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_VERIFY_CHUNK_MB must be a whole number of MB, 0-999999, no leading zero (got '$v') · "*) ok "TRANSCRIPTS_VERIFY_CHUNK_MB='$v' is a fail line" ;; *) bad "bad CHUNK '$v': '$out'" ;; esac
 done
 for v in x -1 "" 12345 010 08 00; do
   out=$(TRANSCRIPTS_VERIFY_H="$v" run); case "$out" in "CHECK transcripts-push fail · TRANSCRIPTS_VERIFY_H must be a whole number of hours, 0-9999, no leading zero (got '$v') · "*) ok "TRANSCRIPTS_VERIFY_H='$v' is a fail line" ;; *) bad "bad VERIFY_H '$v': '$out'" ;; esac
