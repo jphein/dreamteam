@@ -45,5 +45,10 @@ capped at 100. Tests add `o-/r`, `o--x/r`, a 40-character owner, a 101-character
 edge names (`a-b/r`, a 39-character owner, a 100-character name, `jphein/r.name_x-1`, `A1-b2-C3/.github`) still reach the
 API. Suite 72/0; M8 (r4 owner rule) 3 FAIL, M9 (no length caps) 2 FAIL; all nine mutants red.
 
+**Review round 6 (HOLD), fixed in the seventh commit:** the `{0,38}` counted letters and digits only, so a hyphenated
+owner of 41 characters passed. The owner length is now checked as a whole (`${#owner} -le 39`); tests add a 41-character
+alternating-hyphen owner (refused) and a 39-character one (valid, negative control). Suite 74/0; M9 (length check removed)
+2 FAIL; all nine mutants applied and red.
+
 **Not covered:** a real merge commit on GitHub (the stub answers the PUT); `rebase` is refused by design, not tested against the API;
 callers (`~/work/checks/prmerge.sh`, cascade.sh) pass extra flags through unchanged but no suite runs them with `--method`.
