@@ -63,8 +63,11 @@
 #   append-only file, but a transcript that is rewritten (a compaction) fails its check and is sent whole;
 #   --inplace leaves a half-written transcript under its real name when a pass stops, and rsync refuses it
 #   beside --partial-dir. A partial is at most one per transcript and at most TRANSCRIPTS_MAX_MB.
-# Environment: TRANSCRIPTS_SRC (default ~/.claude/projects), TRANSCRIPTS_MOUNT, TRANSCRIPTS_MAX_MB (300),
-#   TRANSCRIPTS_MIN_FREE_GB (15), TRANSCRIPTS_DEST_TIMEOUT (60), TRANSCRIPTS_QUIET_S (120), TRANSCRIPTS_PASS_BUDGET_S (360), TRANSCRIPTS_BATCH_MB (32), TRANSCRIPTS_PARTIAL_DIR (a remote destination only). Test seams: TRANSCRIPTS_MOUNTPOINT_CMD,
+#   That holds for the SHARE. For a destination read in place on an NVMe (familiar's ~/.claude/projects), the
+#   whole-file rewrite is the cost: TRANSCRIPTS_APPEND=1 switches to --append-verify (see APPEND MODE below).
+# Environment: TRANSCRIPTS_SRC (default ~/.claude/projects), TRANSCRIPTS_MOUNT, TRANSCRIPTS_APPEND (0; 1 = append mode),
+#   TRANSCRIPTS_MAX_MB (300; append mode 999999),
+#   TRANSCRIPTS_MIN_FREE_GB (15), TRANSCRIPTS_DEST_TIMEOUT (60), TRANSCRIPTS_QUIET_S (120; append mode 0), TRANSCRIPTS_PASS_BUDGET_S (360), TRANSCRIPTS_BATCH_MB (32), TRANSCRIPTS_PARTIAL_DIR (a remote destination only). Test seams: TRANSCRIPTS_MOUNTPOINT_CMD,
 #   TRANSCRIPTS_SSH. State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/transcripts-push.{dest,cut,lock}.
 # Exit: 0 line published (any status) / init done · 1 line not published · 22 bad arguments · 75 lock held.
 set -uo pipefail
@@ -204,10 +207,30 @@ case "$DEST" in
     ;;
 esac
 
-MAXMB="${TRANSCRIPTS_MAX_MB:-300}"; MINGB="${TRANSCRIPTS_MIN_FREE_GB:-15}"
+# APPEND MODE (TRANSCRIPTS_APPEND=1; NVMe endurance, Sen 2026-12-16 07:48): for a destination that is a host's live
+# ~/.claude/projects (familiar's, read in place by the palace miner) instead of the share. rsync runs --append-verify:
+# a transcript that grew gets ONLY its new tail written, in place, where the default mode (like Syncthing) writes a
+# whole new copy of the file and renames it over the old one on every update (measured on familiar 2026-12-16: one
+# 435 MB transcript rewritten 7 times in 10 min, 3.05 GB). What changes with it, and why:
+#   - no --partial-dir and no --no-whole-file (rsync refuses --partial-dir beside --inplace, which --append implies);
+#     the partial directory is not created. A pass that stops mid-file leaves the file at its real name, shorter
+#     than the source and possibly ending inside a record; the next pass appends the rest. A reader of a live
+#     transcript already meets a last record still being written (the host's own sessions write in place too).
+#   - a file whose whole-file check fails after the append (its start differs from the source) is sent again whole
+#     by rsync itself; a file at the destination that is the SAME SIZE OR LONGER is skipped (rsync's --append rule):
+#     transcripts only grow, and a destination copy longer than its source is not this tool's to cut back.
+#   - the 300 MB cap is lifted (default 999999 MB): the cap kept a large transcript from being copied whole every
+#     ten minutes; appending its tail costs what the tail costs. TRANSCRIPTS_MAX_MB still sets a cap when given.
+#   - the quiet period defaults to 0 s: a session that writes more often than every 120 s would otherwise never be
+#     sent while it runs, and a cut record is completed by the next pass. TRANSCRIPTS_QUIET_S still applies when given.
+# Any value other than 0, 1 or unset is a fail line, never a guess.
+APPEND="${TRANSCRIPTS_APPEND:-0}"
+case "$APPEND" in 0|1) ;; *) check_line "$CHECK" fail "TRANSCRIPTS_APPEND must be 0 or 1 (got '$APPEND')" "$OWNER"; exit $? ;; esac
+DEFMAX=300; DEFQUIET=120; [ "$APPEND" = 1 ] && { DEFMAX=999999; DEFQUIET=0; }
+MAXMB="${TRANSCRIPTS_MAX_MB:-$DEFMAX}"; MINGB="${TRANSCRIPTS_MIN_FREE_GB:-15}"
 [[ "$MAXMB" =~ ^[0-9]{1,6}$ ]] && [ "$MAXMB" -ge 1 ] || { check_line "$CHECK" fail "TRANSCRIPTS_MAX_MB must be a whole number of MB, 1-999999 (got '$MAXMB')" "$OWNER"; exit $?; }
 [[ "$MINGB" =~ ^[0-9]{1,6}$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_MIN_FREE_GB must be a whole number of GB (got '$MINGB')" "$OWNER"; exit $?; }
-QUIET="${TRANSCRIPTS_QUIET_S:-120}"
+QUIET="${TRANSCRIPTS_QUIET_S:-$DEFQUIET}"
 [[ "$QUIET" =~ ^[0-9]{1,5}$ ]] && [ "$QUIET" -le 86400 ] || { check_line "$CHECK" fail "TRANSCRIPTS_QUIET_S must be a whole number of seconds, 0-86400 (got '$QUIET')" "$OWNER"; exit $?; }
 BUDGET="${TRANSCRIPTS_PASS_BUDGET_S:-360}"; BATCHMB="${TRANSCRIPTS_BATCH_MB:-32}"
 [[ "$BUDGET" =~ ^[0-9]{1,5}$ ]] && [ "$BUDGET" -ge 1 ] || { check_line "$CHECK" fail "TRANSCRIPTS_PASS_BUDGET_S must be a whole number of seconds, 1-99999 (got '$BUDGET')" "$OWNER"; exit $?; }
@@ -246,7 +269,13 @@ case "$DEST" in
       fi ;;
 esac
 case "$PDIR/" in "$DPATH"/*) check_line "$CHECK" fail "the partial directory would be inside the destination" "$OWNER"; exit $? ;; esac
-at_dest mkdir -p -- "$PDIR" >/dev/null 2>&1 || { check_line "$CHECK" fail "cannot create the partial directory for $DEST" "$OWNER"; exit $?; }
+# the copy's own flags: the default mode keeps a stopped copy in the partial directory; append mode needs none
+if [ "$APPEND" = 1 ]; then
+  CPFLAGS=(--append-verify)
+else
+  CPFLAGS=(--partial-dir="$PDIR" --no-whole-file)
+  at_dest mkdir -p -- "$PDIR" >/dev/null 2>&1 || { check_line "$CHECK" fail "cannot create the partial directory for $DEST" "$OWNER"; exit $?; }
+fi
 # 1. the sweep: before the free-space check, because it is what frees the space. find does not follow symlinks;
 #    -type f keeps directories and symlinks of that name; the name pattern is rsync's temp name for a transcript.
 #    A sweep that did not finish is said in the line and makes it a warn.
@@ -319,7 +348,7 @@ while [ "$i" -lt "${#RECS[@]}" ]; do
   done
   prev=""   # the finished-transfer lines of a failed first attempt: they count, the retry only finishes the rest
   for attempt in 1 2; do
-    rsync -a --no-owner --no-group --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
+    rsync -a --no-owner --no-group "${CPFLAGS[@]}" --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
     # a batch that rode a wedged master ends by rsync's own I/O timeout (30, 35) or an ssh failure (255): once more
     # without the mux, which is dropped for the rest of the pass (this loop runs in the main shell)
     if [ "$attempt" = 1 ] && [ -n "$MUXE" ] && { [ "$brc" = 30 ] || [ "$brc" = 35 ] || [ "$brc" = 255 ]; }; then
