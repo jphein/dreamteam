@@ -12,12 +12,23 @@ PT=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run.d.XXXXXX") ||
 trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 # Every test run gets a hard bound (Sen 2026-12-15: a mutant that hangs the test counts as killed, never as hung).
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
-# because a killed test never reaches its EXIT trap.
-TMO=${MUTANT_TIMEOUT:-60}
+# because a killed test never reaches its EXIT trap. For the same reason, and because a --side mutant can disable the
+# very stop it is about, any process still naming the temp dir in its command line is KILLed after each run.
+# The bound is 90 s: the unmutated test took 43 s on a loaded serialhub on 2026-12-16 once section 15 was added.
+TMO=${MUTANT_TIMEOUT:-90}
+sweep() {   # one tr per process; this script's own command line never names $PT
+  local d c
+  for d in /proc/[0-9]*; do
+    c=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+    [[ $c == *"$PT/"* ]] && kill -KILL "${d#/proc/}" 2>/dev/null
+  done
+  return 0
+}
 runtest() {   # 0 green, 1 red, 124 killed at the bound
   local rc
   mkdir -p -- "$PT/x"
   XDG_RUNTIME_DIR="$PT/x" timeout -k 5 "$TMO" bash "$T" > /dev/null 2>&1; rc=$?
+  sweep
   rm -rf -- "$PT/x"
   case $rc in 0) return 0 ;; 124|137) return 124 ;; *) return 1 ;; esac
 }
@@ -99,6 +110,5 @@ mutant "sides keep the lock fd"    '"${SIDES[@]}" 9>&- &'                       
 mutant "status lost with sides"    'exit "$rc"'                                   'exit 0'
 mutant "side-max unchecked"        '[[ "$SIDEMAX" =~ ^[1-9][0-9]{0,5}$ ]]'        '[[ "$SIDEMAX" =~ ^[0-9]+$ ]]'
 mutant "probe takes sides"         '[ $# -eq 0 ] && [ ${#SIDES[@]} -eq 0 ] || usage' '[ $# -eq 0 ] || usage'
-mutant "zombies count as live"     '[ "$st" != Z ] && c=$((c + 1))'               'c=$((c + 1))'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

@@ -20,7 +20,7 @@ bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-run.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 cleanup() {   # also any side loop a red run leaves behind (section 15 records each one's pid)
   [ -n "${BG:-}" ] && kill $BG 2>/dev/null
-  [ -s "$T/sidepids" ] && while read -r p _; do kill -KILL "$p" 2>/dev/null; done < "$T/sidepids"
+  [ -s "$T/allsides" ] && while read -r p; do kill -KILL "$p" 2>/dev/null; done < "$T/allsides"
   wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 # run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo
@@ -345,7 +345,7 @@ unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
 # lock is held, without the lock fd; the group is stopped (TERM, then KILL) when CMD ends, whatever its status; a
 # watchdog inside the group ends it when the wrapper dies or --side-max runs out; no group process outlives the run.
 SP="$T/sidepids"
-side="echo \"\$\$ \$(cut -d' ' -f5 /proc/\$\$/stat)\" >> '$SP'; while :; do sleep 0.2; done"   # pid, pgid
+side="echo \$\$ >> '$T/allsides'; echo \"\$\$ \$(cut -d' ' -f5 /proc/\$\$/stat)\" >> '$SP'; while :; do sleep 0.2; done"   # pid, pgid; allsides is never truncated, for cleanup
 live() {   # how many recorded side pids still run (a zombie does not)
   local p s c=0
   [ -s "$1" ] || { echo 0; return; }
