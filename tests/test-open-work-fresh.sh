@@ -13,7 +13,7 @@ ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1 [$2]"; fi; }
 G() { git -c user.email=t@t -c user.name=t "$@"; }
-NOW=1797400000
+NOW=${OPEN_WORK_FRESH_TEST_NOW:-1797400000}   # pinned; the override exists only to prove no fixture uses the wall clock
 
 ledger() {  # ledger <extra open rows>: a TOOLING-FRICTION-shaped file on stdout
   printf '%s\n' '# Tooling friction' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' \
@@ -75,21 +75,25 @@ check "the plan override without test mode is an error too" '[ "$(f plan_frictio
 rd tooling_friction OPEN_WORK_TOOLING_FRICTION="$TMP/clone/docs/TOOLING-FRICTION.md" OPEN_WORK_ALLOW_OVERRIDE=1
 check "with test mode the override is read as given and says so (no freshness control)" 'f tooling_friction "s.get(\"info\",\"\")" | grep -q "override path"'
 
+# The ledger checks above run at the seed's commit time (RUN_NOW, the wall clock). Everything below runs at the pinned NOW:
+# left set, RUN_NOW made "30 d ago" depend on how far the wall clock was past NOW (it would read 31 d from 2026-12-16 21:46).
+unset RUN_NOW
 # ---- plan friction: a local-only repo, file mtime against the last gated merge
 mkplan() {  # mkplan: a repo with a committed FRICTION.md
   rm -rf "$TMP/plan"; mkdir -p "$TMP/plan/docs"; git init -q -b main "$TMP/plan"
   printf '%s\n' '# Friction log' '| Date | JP words | Page | Fix | Status |' '|---|---|---|---|---|' '| 10-27 | a thing | /now | did it | shipped abc1234 |' '| 12-14 | another | /now | will do | open |' > "$TMP/plan/docs/FRICTION.md"
+  touch -d "@$NOW" "$TMP/plan/docs/FRICTION.md"
   G -C "$TMP/plan" add docs/FRICTION.md; GIT_COMMITTER_DATE="@$NOW" GIT_AUTHOR_DATE="@$NOW" G -C "$TMP/plan" commit -q -m gated
 }
 mkplan
 rd plan_friction
 check "plan: a clean repo reads HEAD: 1 open row, status ok, scope names HEAD" '[ "$(f plan_friction "s[\"status\"]")" = ok ] && [ "$(f plan_friction "s[\"count\"]")" = 1 ] && f plan_friction "s.get(\"scope\",\"\")" | grep -q "as of HEAD"'
 check "plan: a clean repo has no lower-bound note" '[ "$(f plan_friction "s.get(\"note\",\"\")")" = "" ]'
-mkplan; printf '| 12-15 | newer | /now | x | open |\n' >> "$TMP/plan/docs/FRICTION.md"
+mkplan; printf '| 12-15 | newer | /now | x | open |\n' >> "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+60))" "$TMP/plan/docs/FRICTION.md"
 rd plan_friction
 check "plan: uncommitted rows are NOT counted (HEAD is the gated truth) and the count is a lower bound" '[ "$(f plan_friction "s[\"count\"]")" = 1 ] && f plan_friction "s.get(\"note\",\"\")" | grep -q "differs from HEAD"'
 mkplan; cp "$TMP/plan/docs/FRICTION.md" "$TMP/v1.md"
-for i in 1 2 3; do printf '| 12-15 | row%s | /now | x | open |\n' "$i" >> "$TMP/plan/docs/FRICTION.md"; G -C "$TMP/plan" commit -q -am "c$i"; done
+for i in 1 2 3; do printf '| 12-15 | row%s | /now | x | open |\n' "$i" >> "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+60*i))" "$TMP/plan/docs/FRICTION.md"; GIT_COMMITTER_DATE="@$((NOW+60*i))" GIT_AUTHOR_DATE="@$((NOW+60*i))" G -C "$TMP/plan" commit -q -am "c$i"; done
 cp "$TMP/v1.md" "$TMP/plan/docs/FRICTION.md"; printf '\n' >> "$TMP/plan/docs/FRICTION.md"; touch -d "@$((NOW+9000))" "$TMP/plan/docs/FRICTION.md"   # restored old version + a blank line + a fresh mtime
 rd plan_friction
 check "plan: a restored old version with a trivial edit and a fresh mtime cannot pass as current: HEAD's 4 open rows are counted, the note says the file differs" '[ "$(f plan_friction "s[\"count\"]")" = 4 ] && f plan_friction "s.get(\"note\",\"\")" | grep -q "differs from HEAD"'
@@ -115,13 +119,13 @@ mkroll; mv "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-10-05.m
 check "deferrals: an old snapshot restored and touched (fresh mtime, dated 2026-10-05) is a lower bound by its own date" 'f deferrals "s.get(\"note\",\"\")" | grep -q "is dated 2026-10-05"'
 mkroll; touch -d "@$((NOW-30*86400))" "$TMP/roll/DEFERRALS-2026-12-10.md"; rd deferrals
 check "deferrals: a newest list last modified 30 d ago (limit 14) is a lower bound, not a complete read" 'f deferrals "s.get(\"note\",\"\")" | grep -q "last modified 30 d ago"'
-mkroll; cp "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-12-10.sync-conflict-20261215-101010-ABCDEFG.md"; rd deferrals
+mkroll; cp "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-12-10.sync-conflict-20261215-101010-ABCDEFG.md"; touch -d "@$NOW" "$TMP/roll/DEFERRALS-2026-12-10.sync-conflict-20261215-101010-ABCDEFG.md"; rd deferrals
 check "deferrals: a Syncthing conflict file makes the count a lower bound" 'f deferrals "s.get(\"note\",\"\")" | grep -q "mid-sync"'
 mkroll; cp "$TMP/roll/DEFERRALS-2026-12-10.md" "$TMP/roll/DEFERRALS-2026-12-09.md"; touch -d "@$((NOW+100))" "$TMP/roll/DEFERRALS-2026-12-09.md"; rd deferrals
 check "deferrals: an older-named file modified later than the newest-by-name is flagged" 'f deferrals "s.get(\"note\",\"\")" | grep -q "which list is current is unclear"'
 
 mkroll; mkdir -p "$TMP/triagedir"; printf '%s\n' '| row | class | evidence |' '|---|---|---|' '| `06d5b83b` | CLOSE-DONE | done |' > "$TMP/triagedir/t.md"
-printf x > "$TMP/triagedir/.syncthing.t.md.tmp"
+printf x > "$TMP/triagedir/.syncthing.t.md.tmp"; touch -d "@$NOW" "$TMP/triagedir/t.md" "$TMP/triagedir/.syncthing.t.md.tmp"
 rd deferrals OPEN_WORK_DEFERRALS_TRIAGE="$TMP/triagedir/t.md"
 check "deferrals: a partial Syncthing file beside the TRIAGE file (whose closures are subtracted) is a lower bound too" 'f deferrals "s.get(\"note\",\"\")" | grep -q "triagedir"'
 
