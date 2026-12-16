@@ -12,8 +12,10 @@ cat > "$t/gh" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$T/calls"
 case "$*" in
-  *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;
-  *"/issues/7/comments"*) [ "${COMMENTS_FAIL-}" = 1 ] && exit 1; cat "$T/comments" ;;
+  *"/compare/main...$HEAD"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the diff of THAT head, by sha
+  *"/issues/7/comments"*) [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
+    # one base64 line per comment; comments in the fixture are separated by a line of ----
+    [ -s "$T/comments" ] && awk -v RS='\n----\n' '{ printf "%s", $0 | "base64 -w0"; close("base64 -w0"); print "" }' "$T/comments"; exit 0 ;;
   *"-X PUT"*"/pulls/7/merge"*) echo MERGESHA ;;
   *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
   *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
@@ -58,6 +60,19 @@ printf 'scripts/vault-x.sh\n' > "$t/files"; printf '```\nsen-stamp: abc1234\n```
 [ "$rc" = 4 ] && ok "a stamp line inside a code fence is refused" || bad "fence [$rc]"
 printf 'sen-stamp: abc1234\n' > "$t/comments"; run
 grep -q 'author_association' "$t/calls" && grep -q 'previous_filename' "$t/calls" && grep -q 'sha=abc1234def5678' "$t/calls" && ok "files include previous_filename, comments are filtered to OWNER/MEMBER/COLLABORATOR and the merge is pinned to the checked head" || bad "author-or-pin [$(grep -c . "$t/calls")]"
+
+printf 'scripts/vault-x.sh\n' > "$t/files"
+printf '~~~\nsen-stamp: abc1234\n~~~\n' > "$t/comments"; run; [ "$rc" = 4 ] && ok "a stamp inside a ~~~ fence is refused (xreview #457 r2)" || bad "tilde [$rc]"
+printf '````\n```\nsen-stamp: abc1234\n```\n````\n' > "$t/comments"; run; [ "$rc" = 4 ] && ok "a stamp inside a longer fence holding a shorter one is refused" || bad "nested [$rc]"
+printf '```\nunclosed fence\n----\n```\nsen-stamp: abc1234\n```\n' > "$t/comments"; run
+[ "$rc" = 4 ] && ok "an unmatched opening fence in one comment does not shift the next comment's fences (a stamp inside the second one's fence is refused)" || bad "leak [$rc]"
+printf '```\nunclosed fence in the first comment\n----\nsen-stamp: abc1234\n' > "$t/comments"; run
+[ "$rc" = 0 ] && ok "a legitimate stamp in a later comment still counts after an unclosed fence in an earlier one" || bad "leak2 [$rc]"
+for p in scripts/pr-merge.sh scripts/pr-gate.sh scripts/cascade.sh tests/test-pr-merge-stamp.sh; do
+  printf 'src/app.py\n%s\n' "$p" > "$t/files"; : > "$t/comments"; run
+  [ "$rc" = 4 ] && ok "the enforcement itself needs a stamp: $p" || bad "self $p [$rc]"
+done
+grep -q 'compare/main...abc1234def5678' "$t/calls" && ok "the file list is read by the head SHA (compare), not the PR's current head" || bad "compare-by-sha"
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
