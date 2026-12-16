@@ -29,7 +29,7 @@ grep -q 'sen-sweep.sh 2>/dev/null' "$W" && fail "the sweep's stderr is still dro
 grep -q '^( sleep 20; while true; do sweep_once; remote_compact_once; sleep 900; done ) &$' "$W" && pass "the 15-min loop runs sweep_once, then remote_compact_once" || fail "the 15-min loop does not run sweep_once and remote_compact_once"
 grep -q 'timeout -k 10 "$SWEEP_TIMEOUT" bash "$SEN_SWEEP" 2> "$err"' "$W" && pass "the sweep runs under timeout -k 10 with its stderr to a file" || fail "the sweep call is not bounded by timeout -k 10 with stderr to a file"
 grep -q '^SWEEP_TIMEOUT="${SWEEP_TIMEOUT:-600}"\|SWEEP_TIMEOUT="${SWEEP_TIMEOUT:-600}"$' "$W" && pass "the bound is 600 s by default" || fail "the default bound is not 600 s"
-source <(sed -n '/^fold_stderr() {/,/^}/p; /^sweep_once() {/,/^}/p' "$W")
+source <(sed -n '/^lineout() {/,/^}/p; /^fold_stderr() {/,/^}/p; /^sweep_once() {/,/^}/p' "$W")
 declare -F sweep_once >/dev/null && pass "sweep_once is defined in sen-watch.sh" || { fail "sweep_once is not defined in sen-watch.sh"; finish; }
 declare -F fold_stderr >/dev/null && pass "fold_stderr is defined in sen-watch.sh" || { fail "fold_stderr is not defined in sen-watch.sh"; finish; }
 
@@ -115,7 +115,7 @@ stub cut 'printf "%s\n" "Traceback (most recent call last):" "  File \"x.py\", l
 
 # 12. remote_compact_once (Flow 19f0b211): the remote-lane item 2 runs beside the sweep; its lines reach the watch
 # prefixed, a failing or timed-out run is a line of its own, and a run that prints nothing adds nothing
-source <(sed -n '/^remote_compact_once() {/,/^}/p' "$W")
+source <(sed -n '/^lineout() {/,/^}/p; /^remote_compact_once() {/,/^}/p' "$W")
 declare -F remote_compact_once >/dev/null && pass "remote_compact_once is defined in sen-watch.sh" || fail "remote_compact_once is not defined"
 stub rc1 'echo "pane nebula@serialhub: ctx 47% → /compact sent (item 2)"'
 [ "$(REMOTE_COMPACT="$TMP/rc1.sh" remote_compact_once)" = "[sweep] pane nebula@serialhub: ctx 47% → /compact sent (item 2)" ] && pass "a remote /compact line reaches the watch, prefixed" || fail "remote line not prefixed"
