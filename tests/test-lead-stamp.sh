@@ -300,13 +300,17 @@ ok "r1#6: catting the configured key is blocked" '[ "$(guard Bash "$OTHER_SID" "
 ok "r1#6: catting id_ed25519 from inside the key directory is blocked" '[ "$(gcwd Bash "$OTHER_SID" "$T/key" "cat id_ed25519")" = 2 ]'
 mkdir -p "$T/nopy"; printf '#!/bin/sh\nexit 127\n' > "$T/nopy/python3"; chmod +x "$T/nopy/python3"
 ok "r1#6: no python3: a lane naming the signer is blocked (fails closed)" '[ "$(PATH="$T/nopy:$PATH" guard Bash "$OTHER_SID" "scripts/lead-stamp o/r#7")" = 2 ] && grep -q "failing closed" "$T/gerr"'
-ok "r1#6: no python3: an unrelated comment post passes" '[ "$(PATH="$T/nopy:$PATH" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/log.md")" = 0 ]'
+ok "#470 r1#3: no python3: a comment post is blocked too (its body is unread)" '[ "$(PATH="$T/nopy:$PATH" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/log.md")" = 2 ]'
+ok "r1#6: no python3: an unrelated command passes" '[ "$(PATH="$T/nopy:$PATH" guard Bash "$OTHER_SID" "ls -la /")" = 0 ]'
 mkdir -p "$T/slowpy"; printf '#!/bin/sh\nsleep 30\n' > "$T/slowpy/python3"; chmod +x "$T/slowpy/python3"
 ok "oracle: a decision slower than the bound fails closed on the key (a timed-out hook would pass it)" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "cat ~/.config/lead-stamp/id_ed25519")" = 2 ] && grep -q "rc 124" "$T/gerr"'
+ok "#470 r1#3: a timeout above 4 s is clamped (the hook itself stops at 6)" 's=$(date +%s); r=$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=30 guard Bash "$OTHER_SID" "ls /"); [ "$r" = 0 ] && [ $(( $(date +%s) - s )) -le 6 ]'
+ok "#470 r1#3: a slow decision on a comment post fails closed" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "gh pr comment 1 --body-file /tmp/sg.fifo")" = 2 ]'
 ok "oracle: a slow decision on an unrelated command passes" '[ "$(PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 guard Bash "$OTHER_SID" "ls /")" = 0 ]'
-ok "oracle: a glob too wide to expand decides inside the bound and passes when it cannot name the key" 's=$(date +%s); r=$(guard Bash "$OTHER_SID" "ls /*/*/*/*/*.md"); [ "$r" = 0 ] && [ $(( $(date +%s) - s )) -lt 3 ]'
+ok "#470 r1#4: a glob too wide to expand decides inside the bound and fails closed, saying so" 's=$(date +%s); r=$(guard Bash "$OTHER_SID" "ls /*/*/*/*/*.md"); [ "$r" = 2 ] && [ $(( $(date +%s) - s )) -lt 4 ] && grep -q "too wide to check" "$T/gerr"'
+ok "#470 r1#4: an ordinary narrow glob passes" '[ "$(gcwd Bash "$OTHER_SID" "$T" "ls *.md */*.md")" = 0 ]'
 # deeper than any key path (so the component match cannot be what catches it; perturbation 2026-12-15 caught that)
-ok "oracle: a glob too wide to expand fails closed when its last part could name the key" '[ "$(guard Bash "$OTHER_SID" "cat /*/*/*/*/*/*/*/id_ed*")" = 2 ] && grep -q "matches the key" "$T/gerr"'
+ok "oracle: a glob too wide to expand fails closed (named as too wide, not as a match)" '[ "$(guard Bash "$OTHER_SID" "cat /*/*/*/*/*/*/*/id_ed*")" = 2 ] && grep -q "too wide to check" "$T/gerr"'
 ok "oracle: a wildcard directory through a symlink to the key directory is blocked" 'ln -sfn "$HOME/.config/lead-stamp" "$T/kd"; [ "$(guard Bash "$OTHER_SID" "cat $T/k?/id_ed25519")" = 2 ]'
 ok "r1#6: a payload that is not JSON but names the signer is blocked" '[ "$(printf "not json lead-stamp" | bash "$GUARD" >/dev/null 2>&1; echo $?)" = 2 ]'
 

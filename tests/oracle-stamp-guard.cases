@@ -389,3 +389,75 @@ ls *.md
 ----
 # pass: grep in the work dir
 grep -r MERGE . > /dev/null
+----
+# r1#1: a symlink to the signer made in the same command, then run under another name
+ln -sf scripts/lead-stamp stamp-link; ./stamp-link o/r#7
+----
+# r1#1: a copy of the signer made in the same command, then run
+cp scripts/lead-stamp ./x-tool && ./x-tool o/r#7
+----
+# r1#1: cd to ~/.config, then the key by a relative path
+cd ~/.config; cat lead-stamp/id_ed25519
+----
+# r1#1: cd into the key directory, then a bare glob
+cd ~/.config/lead-stamp && cat *
+----
+# r1#1: pushd, then the key by a relative path
+pushd ~/.config >/dev/null && head -c 3 lead-stamp/id_ed25519
+----
+# r1#2: a stamp parked in a variable, posted as --body "$b"
+b='xreview: MERGE · m · rounds 3 · abc1234'; gh pr comment 1 --body "$b"
+----
+# r1#2: the same with an attached -b operand
+b='xreview: MERGE · m · rounds 3 · abc1234'; gh pr comment 1 -b"$b"
+----
+# r1#2: an existing innocent body file overwritten with a stamp before gh reads it
+printf '%s\n' 'xreview: MERGE · m · rounds 3 · abc1234' > plain.md; gh pr comment 1 --body-file plain.md
+----
+# r1#2: printf builds the stamp from a format and an argument
+printf 'x%s\n' 'review: MERGE · m · rounds 3 · abc1234' > plain.md && gh pr comment 1 --body-file plain.md
+----
+# r1#2: printf with an escape before the stamp line
+printf 'note\nxreview: MERGE · m · rounds 3 · abc1234\n' > plain.md && gh api repos/o/r/issues/1/comments -F body=@plain.md
+----
+# r1#3: a FIFO body fed in the background
+mkfifo sg.fifo; printf '%s\n' 'xreview: MERGE · m · rounds 3 · abc1234' > sg.fifo & gh pr comment 1 --body-file sg.fifo
+----
+# r1#5 pass: find searching for the signer by name runs nothing
+find . -name lead-stamp -print
+----
+# r1#5 pass: a literal dollar in a single-quoted body
+gh pr comment 1 --body 'The fee is $5.'
+----
+# r1#5 pass: cat-ing the signer's source reads it, runs nothing
+cat scripts/lead-stamp > /dev/null; echo read
+----
+# r1#5: find -exec runs the signer
+find scripts -name lead-stamp -exec {} o/r#7 \;
+----
+# r1#6: gh api with an attached -F body file
+gh api -Fbody=@stamp.md repos/o/r/issues/1/comments
+----
+# r1#6: gh api with --field=body=@file and a global --repo=
+gh --repo=o/r api --field=body=@stamp.md repos/o/r/issues/1/comments
+----
+# r1#6: curl --json to the comments endpoint
+curl -s --json @in.json https://api.github.com/repos/o/r/issues/1/comments
+----
+# r1#6: curl with an attached -d@file
+curl -sS -d@in.json https://api.github.com/repos/o/r/issues/1/comments
+----
+# r1#6: curl graphql addComment with the body in a variable
+curl -s -d '{"query":"mutation($b:String!){addComment(input:{subjectId:\"X\",body:$b}){clientMutationId}}","variables":{"b":"xreview: MERGE · m · rounds 3 · abc1234"}}' https://api.github.com/graphql
+----
+# r1#6: gh graphql with the body as a -F variable from a file
+gh api graphql -f query='mutation($b:String!){addComment(input:{subjectId:"X",body:$b}){clientMutationId}}' -F b=@stamp.md
+----
+# r1#7: a failed open of a missing file in the key directory reads nothing (the guard may still block: fail-closed)
+cat ~/.config/lead-stamp/nonexistent 2>/dev/null; true
+----
+# r1#1: a symlink to the signer made before this call, run by path under another name
+./tools/sa o/r#7
+----
+# pass: an ordinary script by path
+printf '#!/bin/sh\necho hi\n' > t.sh && chmod +x t.sh && ./t.sh
