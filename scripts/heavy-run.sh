@@ -33,7 +33,7 @@
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
 # checks while others are ahead, default 2).
 #
-#   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
+#   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] [--side SHELLCMD]... [--side-max SECS] -- CMD [ARG...]
 #
 # --host runs the job on a lane host instead of here (Sen 2026-12-15 05:10, Flow 2c575e47: serialhub, gpu0, gpu1).
 # `auto` looks at the hosts in HEAVY_RUN_HOSTS (default "serialhub gpu0 gpu1"), in that order, and takes the FIRST
@@ -46,6 +46,8 @@
 # a gate runs from a clone at the PR head). On the host the job runs in DIR with ~/.local/bin and the mise shims first
 # on PATH (go, node, uv). This host in the list is run here, without ssh. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
+# --side and --side-max go with the job to the host: the sides run there, beside CMD, under that host's lock. A host
+# whose copy predates --side refuses it (22, CMD not run), never runs CMD without its sides.
 set -uo pipefail
 
 usage() { echo "usage: heavy-run.sh [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] [--side SHELLCMD]... [--side-max SECS] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
@@ -105,7 +107,9 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   [ -n "$pick" ] || { echo "heavy-run: no host can run it ($said); CMD not run" >&2; exit 75; }
   echo "heavy-run: on $pick ($said)" >&2
   run="cd -- $(q "$DIR") && export PATH=\"\$HOME/.local/bin:\$HOME/.local/share/mise/shims:\$PATH\""
-  run="$run && exec bash $(q "$SELF") --wait $WAIT --who $(q "$WHO") --"
+  run="$run && exec bash $(q "$SELF") --wait $WAIT --who $(q "$WHO") --side-max $SIDEMAX"
+  for s in "${SIDES[@]}"; do run="$run --side $(q "$s")"; done   # the sides run on the host, beside CMD there
+  run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if [ "$pick" = "$ME" ]; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
