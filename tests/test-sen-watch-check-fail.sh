@@ -247,7 +247,8 @@ f4=$!; sleep 1.2
 kill -9 "$f4"; wait "$f4" 2>/dev/null
 e4=$(SEN_WATCH_STATE="$TMP/st10" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc4=$?
 [ "$rc4" = 0 ] && [ -z "$e4" ] && pass "(r3 #6) a replacement follower acquires the lock at once after kill -9 during the backoff" || fail "(r3 #6) replacement: rc $rc4 $e4"
-for g in $(ps -eo pgid=,args= | awk 'index($0, "sleep 30") && !/awk/ {print $1}' | sort -u); do :; done
+# end the backoff sleep the kill -9 orphaned: only this run's (its SEN_WATCH_STATE), never a host-wide "sleep 30"
+for p in $(own_pids "$TMP/st10"); do kill -KILL "$p" 2>/dev/null; done
 # r4 #2: the source blocked on the fifo open (no reader yet) must not hold the lock: kill -9 the follower then
 mkdir "$TMP/st11"
 CHECK_FAIL_HOLD_READER=20 SEN_WATCH_STATE="$TMP/st11" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/blk; sleep 1" bash "$F" > /dev/null 2>&1 &
@@ -266,8 +267,9 @@ eq "(r4 #3) the live fifo exists while the follower runs" "$(ls "$TMP/st12" | gr
 kill -TERM "$f6"; wait "$f6" 2>/dev/null; sleep 0.3
 eq "(r4 #3) after TERM no fifo is left behind" "$(ls "$TMP/st12" | grep -c 'check-fail.fifo')" "0"
 
-# end what the blocked source left behind: orphans (ppid 1) of THIS copy's follower script and the hold sleep
-for p in $(ps -eo pid=,ppid=,args= | awk -v s="$ROOT/scripts/lib/check-fail-follow.sh" '$2 == 1 && (index($0, s) || $3 " " $4 == "sleep 20") && !/awk/ {print $1}'); do kill -KILL "$p" 2>/dev/null; done
+# end what the blocked source left behind (its follower and the hold sleep): only this run's, by SEN_WATCH_STATE;
+# the old sweep matched any orphaned "sleep 20" on the host and every orphan of the follower script's path
+for p in $(own_pids "$TMP/st11"); do kill -KILL "$p" 2>/dev/null; done
 # (2) SIGTERM to a parent running the sen-watch.sh block: no follower of its group remains
 sed -n '/^# CF-BEGIN/,/^# CF-END/p' "$W" > "$TMP/cfblock.sh"
 { echo '#!/usr/bin/env bash'; cat "$TMP/cfblock.sh"; echo 'wait'; } > "$TMP/parent.sh"
