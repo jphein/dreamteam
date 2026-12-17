@@ -37,17 +37,20 @@ case " $* " in
     if [ "${STUB_RAW:-}" = trunc ]; then head -c 10 "$FX/file"; else cat "$FX/file"; fi
     n=$(cat "$FX/race" 2>/dev/null || echo 0)
     if [ "$n" -gt 0 ]; then echo "| 2026-01-01 | another lane | a foreign row $n | open |" >> "$FX/file"; echo $((n-1)) > "$FX/race"; fi ;;
+  *"/commits/"*)
+    [ "${STUB_COMMIT:-}" = fail ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    cat "$FX/commit.json" ;;
   *)
     [ "${STUB_META:-}" = fail ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     printf '{"sha":"%s","path":"docs/TOOLING-FRICTION.md"}\n' "$(sha)" ;;
 esac
 STUB
 chmod +x "$T/bin/gh"
-base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/branch"; }
+base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/branch" "$T/fx/commit.json"; }
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
           DREAMTEAM_FRICTION_NOW="2026-12-01 10:00 PST" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
-          STUB_META="${STUB_META:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" bash "$S" "$@" >"$T/out" 2>"$T/err"; }
+          STUB_META="${STUB_META:-}" STUB_COMMIT="${STUB_COMMIT:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" bash "$S" "$@" >"$T/out" 2>"$T/err"; }
 ROW='| 2026-12-01 10:00 PST | the tool | it blocked a read | open |'
 
 # 1. one row from three arguments
@@ -134,5 +137,63 @@ run "only" "two"; rc=$?; [ "$rc" = 22 ] && ok "two arguments: 22" || bad "two ar
 run --frobnicate a b c; rc=$?; [ "$rc" = 22 ] && ok "an unknown option: 22" || bad "unknown option: rc=$rc"
 run --row-file; rc=$?; [ "$rc" = 22 ] && ok "--row-file with no file: 22" || bad "row-file no arg: rc=$rc"
 [ ! -e "$T/fx/calls" ] && ok "none of the refused argument shapes reached GitHub" || bad "calls made: $(cat "$T/fx/calls")"
+
+# 12. --shipped: mark one row's fix cell with "fixed: <sha> <date>" (Sen 12-17 15:4x)
+SROW='| 2026-12-02 | the tool | it blocked a read | open |'
+SDONE='| 2026-12-02 | the tool | it blocked a read | open; fixed: abc1234 2026-12-01 |'
+sbase() { base; printf '%s\n%s\n' "$SROW" '| 2026-12-03 | other tool | it hung | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+commit_json() { jq -n --arg f "${2:-docs/TOOLING-FRICTION.md}" --arg p "$1" '{sha:"685f6b1000000000000000000000000000000000", files:[{filename:$f, patch:$p}]}' > "$T/fx/commit.json"; }
+sbase; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$SDONE" ] && ok "--shipped by key: the row's fix cell gains 'fixed: <sha> <date>'" || bad "shipped key: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+{ sed 6d "$T/fx/file"; } | cmp -s - <(sed 6d "$T/fx/base") && [ "$(wc -l < "$T/fx/file")" = "$(wc -l < "$T/fx/base")" ] && ok "…every other line kept byte for byte" || bad "shipped changed other lines"
+[ "$(puts)" = 1 ] && [ "$(cat "$T/fx/message")" = "docs(friction): shipped abc1234 for one row from example-lane" ] && grep -q 'as 1234567 ' "$T/out" && ok "…one PUT, the message names the fix and the lane" || bad "shipped put/msg: puts=$(puts) msg=[$(cat "$T/fx/message" 2>/dev/null)] out=[$(cat "$T/out")]"
+sbase; commit_json $'@@ -6,0 +7 @@\n+| 2026-12-02 | the tool | it blocked a read | open |'; run --shipped 685f6b1 jphein/claude-config@deadbeef1; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; fixed: jphein/claude-config@deadbeef1 2026-12-01 |' ] && grep -q 'commits/685f6b1' "$T/fx/calls" && ok "--shipped by the commit that added the row, a fix in another repo (owner/repo@sha)" || bad "shipped sha: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+sbase; commit_json $'@@ -6,0 +7,2 @@\n+| 2026-12-02 | a | b | open |\n+| 2026-12-02 | c | d | open |'; run --shipped 685f6b1 abc1234; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '2 rows' "$T/err" && ok "a commit that added two rows: refused (22), give a key" || bad "two-row commit: rc=$rc err=[$(cat "$T/err")]"
+sbase; commit_json $'@@ -1 +1 @@\n+| 2026-12-02 | the tool | it blocked a read | open |' README.md; run --shipped 685f6b1 abc1234; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "a commit that added no row to the ledger: refused (22)" || bad "other-file commit: rc=$rc"
+sbase; commit_json $'@@ -6,0 +7 @@\n+| 2026-12-02 | the tool | it was edited later | open |'; run --shipped 685f6b1 abc1234; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'not on main as it was added' "$T/err" && ok "the commit's row is no longer on main as added: refused (22), give a key" || bad "edited row: rc=$rc err=[$(cat "$T/err")]"
+sbase; STUB_COMMIT=fail run --shipped 685f6b1 abc1234; rc=$?
+[ "$rc" = 3 ] && [ "$(puts)" = 0 ] && grep -q '(HTTP 404)' "$T/err" && ok "the commit cannot be read: 3, nothing sent" || bad "commit fail: rc=$rc err=[$(cat "$T/err")]"
+sbase; run --shipped "open" abc1234; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'matches 2 rows' "$T/err" && ok "a key in two rows: refused (22), nothing sent" || bad "ambiguous: rc=$rc err=[$(cat "$T/err")]"
+sbase; run --shipped "no such words" abc1234; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'no dated row' "$T/err" && ok "a key in no row: refused (22)" || bad "no row: rc=$rc"
+sbase; run --shipped "What happened" abc1234; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && ok "the header is not a row: a key only it holds is refused" || bad "header: rc=$rc"
+sbase; run --shipped "it blocked a read" abc1234; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 1 ] && [ "$(grep -c 'fixed: abc1234' "$T/fx/file")" = 1 ] && ok "the same fix marked twice: refused (4), one mark" || bad "double mark: rc=$rc puts=$(puts)"
+sbase; run --shipped "it blocked a read" abc1234; run --shipped "it blocked a read" fedcba9; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; fixed: abc1234 2026-12-01; fixed: fedcba9 2026-12-01 |' ] && ok "a second, different fix is appended after the first" || bad "second fix: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dry-run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -qxF -- "$SDONE" "$T/out" && grep -q 'nothing sent' "$T/out" && ok "--dry-run --shipped: the new row is shown, nothing sent" || bad "dry shipped: rc=$rc out=[$(cat "$T/out")]"
+sbase; echo 1 > "$T/fx/race"; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 2 ] && grep -qxF -- "$SDONE" "$T/fx/file" && grep -q 'a foreign row 1' "$T/fx/file" && ok "--shipped racing a foreign row: read again, both on main" || bad "shipped race: rc=$rc puts=$(puts)"
+sbase; run --shipped "it blocked a read" 'abc1234; rm'; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "a fix that is not a sha (or owner/repo@sha): 22, no call" || bad "bad fix: rc=$rc"
+sbase; run --shipped "" abc1234; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "an empty key: 22, no call" || bad "empty key: rc=$rc"
+sbase; run --shipped $'two\nlines' abc1234; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "a key with a line break: 22, no call" || bad "newline key: rc=$rc"
+sbase; run --shipped "it blocked a read"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--shipped with one argument: 22" || bad "shipped one arg: rc=$rc"
+sbase; run --shipped "it blocked a read" abc1234 extra; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--shipped with a stray argument: 22" || bad "shipped extra: rc=$rc"
+sbase; printf '%s\n' '| 2026-12-01 | t | w | open |' > "$T/rows.md"; run --row-file "$T/rows.md" --shipped x abc1234; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--shipped with --row-file: 22" || bad "shipped+rowfile: rc=$rc"
+
+# 13. --count: how many rows carry a shipped mark, for the lead's 08:11 pass
+cbase() { base; printf '%s\n' \
+  '| 2026-11-10 | t1 | a | open; fixed: abc1234 2026-11-20 |' \
+  '| 2026-11-11 | t2 | b | open; fixed: owner/repo@abcdef1 2026-12-01 |' \
+  '| 2026-11-12 | t3 | c | Closed (fixed: teamclaude#118 (1573654, 4 rounds) |' \
+  '| 2026-11-13 | t4 | d | open; fixed: 1111111 2026-11-01; fixed: 2222222 2026-12-03 |' \
+  '| 2026-11-14 | t5 | e | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+cbase; run --count; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=3 since=all marked=3 rows=6" ] && [ "$(puts)" = 0 ] && ok "--count: rows with a 'fixed: <sha> <date>' mark; free-text 'fixed' is not one" || bad "count: rc=$rc out=[$(cat "$T/out")] err=[$(cat "$T/err")]"
+cbase; run --count --since 2026-11-25; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=2 since=2026-11-25 marked=3 rows=6" ] && ok "--count --since: a row counts by its LATEST mark" || bad "count since: rc=$rc out=[$(cat "$T/out")]"
+cbase; run --count --since 2026-12-04; [ "$(cat "$T/out")" = "shipped=0 since=2026-12-04 marked=3 rows=6" ] && ok "--count --since after every mark: 0" || bad "count late: out=[$(cat "$T/out")]"
+cbase; run --count --since 2026-12-01; [ "$(cat "$T/out")" = "shipped=2 since=2026-12-01 marked=3 rows=6" ] && ok "--since is inclusive" || bad "count inclusive: out=[$(cat "$T/out")]"
+cbase; sbase; run --shipped "it blocked a read" abc1234; run --count --since 2026-12-01; [ "$(cat "$T/out")" = "shipped=1 since=2026-12-01 marked=1 rows=3" ] && ok "a row marked by --shipped is counted by --count" || bad "shipped then count: out=[$(cat "$T/out")]"
+cbase; run --count --since 12/01/2026; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--since that is not YYYY-MM-DD: 22, no call" || bad "bad since: rc=$rc"
+cbase; run --since 2026-12-01 "a" "b" "c"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--since without --count: 22" || bad "since alone: rc=$rc"
+cbase; run --count extra; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--count with an argument: 22" || bad "count extra: rc=$rc"
+cbase; STUB_RAW=trunc run --count; rc=$?; [ "$rc" = 3 ] && ! grep -q shipped= "$T/out" && ok "--count on a partial read: 3, no number" || bad "count trunc: rc=$rc out=[$(cat "$T/out")]"
+cbase; STUB_META=fail run --count; rc=$?; [ "$rc" = 3 ] && ok "--count when GitHub refuses: 3" || bad "count meta fail: rc=$rc"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
