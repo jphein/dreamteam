@@ -48,6 +48,8 @@ ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 # The lead's model when the env file names none: docs/MODEL-POLICY.md, the Sen row (JP 12-06); tests/test-lead-watchdog.sh
 # 11b pins the two together. READONLY before the env file is sourced, so the file cannot move the fallback (xreview #480 r1).
 readonly LEAD_MODEL_DEFAULT=claude-mythos-5-1
+# The lead's agent-mail sender name (4e below). READONLY before the env file is sourced, like the model fallback.
+readonly LEAD_MAIL_FROM=sen
 refuse() {  # <exit code> <reason>
     echo "lead-launch: refused: $2" >&2
     printf '%s %s\n' "$(date +%s)" "$2" > "$STATE/lead-launch.last" 2>/dev/null
@@ -88,6 +90,13 @@ launch() {
     # shellcheck disable=SC1090
     . "$ENVF"                   # its last command's status is not a verdict; a missing file was refused above
     set -u
+    # 4e. the lead's mail carries its name (Flow row e57241c9, CHECK mail-from): agent-mail names the sender from
+    #     AGENT_MAIL_FROM and falls back to `agent`, which nobody can tell from any other sender. Lanes get theirs from
+    #     lib/lane-launch-lib.sh; the lead gets `sen` here, AFTER the env file and over whatever the pane inherited, the
+    #     same order as the lane line. An export, not --setenv: a scope runs the command in this process's environment.
+    #     This names only what the LEAD sends. The CHECK counts by recipient: most of sen's from=agent lines on 12-17 were
+    #     mail TO sen from senders with the variable unset (squire's wz-dispatch, status.realm.watch alerts).
+    export AGENT_MAIL_FROM="$LEAD_MAIL_FROM"
     rm -f "$STATE/lead-launch.last"
     # 4b. discard what was typed at this terminal meanwhile: the kernel's input queue (tcflush), then any whole
     #     line already handed to this shell's reader. The lead must not receive a line that was meant for a shell.
