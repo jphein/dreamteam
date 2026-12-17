@@ -41,6 +41,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 . "$here/lib/lead-record.sh" || exit 2
 STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
 ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
+LEAD_MODEL_DEFAULT=claude-mythos-5-1    # docs/MODEL-POLICY.md, the Sen row (JP 12-06); tests/test-lead-watchdog.sh 11b pins the two together
 refuse() {  # <exit code> <reason>
     echo "lead-launch: refused: $2" >&2
     printf '%s %s\n' "$(date +%s)" "$2" > "$STATE/lead-launch.last" 2>/dev/null
@@ -76,6 +77,7 @@ launch() {
     lead_runner || refuse 5 "$LR_ERR: the lead is never started outside its named scope"
     cd "$LR_CWD" || refuse 6 "cannot enter the recorded directory"
     [ -f "$ENVF" ] && [ -r "$ENVF" ] || refuse 6 "the launch-env file is not readable"
+    unset LEAD_MODEL            # 4c: only the env file may name the lead's model, never what the pane inherited
     set +u
     # shellcheck disable=SC1090
     . "$ENVF"                   # its last command's status is not a verdict; a missing file was refused above
@@ -88,24 +90,22 @@ launch() {
         while IFS= read -r -s -t 0.05 _typed; do :; done
     fi
     # 4c. the model: `claude --resume` keeps the session's own last model, so a relaunch would bring the lead back on
-    #     whatever its session was spawned with (2026-12-04: Opus, while settings.json said Mythos). The configured
-    #     model (settings.json .model, what `cc <model>` writes) is passed each time; nothing readable, or a value not
-    #     in a plain form, means no --model (the session's own choice stands), never a broken command line.
-    MODEL=""; SETTINGS="${LEAD_LAUNCH_SETTINGS:-$HOME/.claude/settings.json}"     # the seam is for tests
-    if [[ "$SETTINGS" =~ $LR_PLAIN ]] && [ -r "$SETTINGS" ]; then
-        MODEL=$(python3 -I -c 'import json, sys
-try:
-    m = json.load(open(sys.argv[1])).get("model")
-except Exception:
-    m = None
-print(m if isinstance(m, str) else "")' "$SETTINGS" 2>/dev/null) || MODEL=""
+    #     whatever its session was spawned with (2026-12-04: Opus). The LEAD's model is passed each time: LEAD_MODEL as
+    #     the env file set it, else $LEAD_MODEL_DEFAULT (MODEL-POLICY's Sen row). Never settings.json .model: that is
+    #     the FLEET default (claude-opus-5-5 since the 12-06 per-lane cost policy), and passing it put the lead on Opus
+    #     (JP 2026-12-17 09:1x "you, my leader, should be Mythos, not Opus"). A value not in a plain form gives the
+    #     default, never a broken command line and never the session's own choice.
+    MODEL="${LEAD_MODEL:-}"
+    if [ -n "$MODEL" ] && [[ ! "$MODEL" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]]; then
+        echo "lead-launch: LEAD_MODEL from $ENVF is not in a plain form; using $LEAD_MODEL_DEFAULT" >&2
+        MODEL=""
     fi
-    [[ "$MODEL" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || MODEL=""
+    MODEL="${MODEL:-$LEAD_MODEL_DEFAULT}"
     # 4d. the resume brief: one initial prompt, so a relaunched lead re-arms its watches without waiting to be asked
     #     (row 0f36e0d9). Built here, from the clock only: never from the record, the env file or the session, so
     #     nothing a record holds can reach the lead's input. One argv, after the options, never starting with `-`.
     BRIEF="relaunched by lead-watchdog at $(date '+%Y-%m-%d %H:%M %Z'): re-arm your watches (sen-watch, plan-chat watch: scratch/lead/watch-once.sh <sen|serialhub>), then read the tail of your session and the mail since"
-    exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions ${MODEL:+--model "$MODEL"} "$BRIEF"
+    exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions --model "$MODEL" "$BRIEF"
     refuse 126 "the scope runner could not be started"
 }
 launch 8>&-

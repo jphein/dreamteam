@@ -39,6 +39,10 @@ subagent needs `MODEL-REASON:` as the prompt's first line (hook `~/.claude/hooks
 
 ## Mechanism
 
+- The lead (Sen) is relaunched by `scripts/lead-launch.sh`, which passes `--model` every time: `LEAD_MODEL` as the
+  launch-env file (`~/.config/claude-code/env.sh`) sets it, else `LEAD_MODEL_DEFAULT` in the script, which is this
+  table's Sen row (`claude-mythos-5-1`). Never settings.json `.model`: that is the fleet default (2026-12-17, JP 09:1x).
+  `tests/test-lead-watchdog.sh` 11b pins the default to the Sen row: change both together.
 - The lane registry carries each lane's model (`scripts/lane-registry.sh record <lane> --model <id>`); `lane-relaunch.sh`
   starts it with that model. Changing a running lane's model = a relaunch at its next idle (Monday 08:1x first).
 - CHECK seat-need (plan-62 row b46cc922) reports assistant messages per model per lane per day from the transcripts and
