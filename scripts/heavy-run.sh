@@ -13,7 +13,10 @@
 # watchdog inside the group KILLs the group when this wrapper is gone (SIGKILL included) or after --side-max SECS
 # (default 3600). Why (TOOLING-FRICTION 2026-12-16 08:28): a load test's 8 CPU hogs, started as `timeout 900 sh -c
 # loop` and stopped by SIGKILL to the timeout pids, never reached the loops; they ran orphaned on serialhub
-# 06:44-08:24 and skewed every timed job there. A side that calls setsid itself leaves the group and is not covered.
+# 06:44-08:24 and skewed every timed job there. The group is the boundary, and sides are the lane's own commands, not
+# untrusted code: a side that leaves the group (its own setsid or setpgid) is not stopped, and one that stops the whole
+# group (`kill -STOP 0`, the watchdog included) is ended only by the TERM and KILL when CMD ends, not by the watchdog
+# if this wrapper is killed too. Containing any descendant would take a cgroup (systemd-run --scope), not a group.
 #
 # One flock on one path per host (HEAVY_RUN_LOCK, default ~/.cache/heavy-job.lock). Free: CMD runs at once. Held:
 # it says who holds it (lane, host, pid, start time, working dir, command), waits up to SECS (default 2700 = 45 min;
@@ -107,8 +110,11 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   [ -n "$pick" ] || { echo "heavy-run: no host can run it ($said); CMD not run" >&2; exit 75; }
   echo "heavy-run: on $pick ($said)" >&2
   run="cd -- $(q "$DIR") && export PATH=\"\$HOME/.local/bin:\$HOME/.local/share/mise/shims:\$PATH\""
-  run="$run && exec bash $(q "$SELF") --wait $WAIT --who $(q "$WHO") --side-max $SIDEMAX"
-  for s in "${SIDES[@]}"; do run="$run --side $(q "$s")"; done   # the sides run on the host, beside CMD there
+  run="$run && exec bash $(q "$SELF") --wait $WAIT --who $(q "$WHO")"
+  if [ ${#SIDES[@]} -gt 0 ]; then   # only with sides: a job without them still runs on a copy older than --side
+    run="$run --side-max $SIDEMAX"
+    for s in "${SIDES[@]}"; do run="$run --side $(q "$s")"; done   # the sides run on the host, beside CMD there
+  fi
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if [ "$pick" = "$ME" ]; then exec bash -c "$run"; fi
@@ -204,7 +210,7 @@ rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the lin
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) $tok cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
-trap 'sides_stop; grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+trap 'sides_stop; grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME" ${HF:+"$HF" "$HF.tmp"}' EXIT
 
 # side processes (--side): one process group, stopped when CMD ends; 0 of its processes may survive
 SPG=""
@@ -225,25 +231,34 @@ sides_stop() {   # TERM the group, KILL what is left, reap the leader, then chec
   local g=$SPG i n; [ -n "$g" ] || return 0; SPG=""
   kill -TERM -- "-$g" 2>/dev/null
   for i in $(seq 20); do [ "$(members "$g")" = 0 ] && break; sleep 0.1; done
-  kill -KILL -- "-$g" 2>/dev/null
-  wait "$g" 2>/dev/null
+  kill -KILL -- "-$g" 2>/dev/null   # no wait on the leader: unbounded if it never dies; a zombie is not counted
   for i in $(seq 50); do n=$(members "$g"); [ "$n" = 0 ] && return 0; sleep 0.1; done
   echo "heavy-run: $n side process(es) of group $g survive the group KILL" >&2; return 1
 }
 if [ ${#SIDES[@]} -gt 0 ]; then
   HS=$(pstart $$) || { echo "heavy-run: cannot read this run's start time for the side watchdog; CMD not run" >&2; exit 70; }
-  # the group leader: a watchdog (KILL the group when this wrapper is gone or SIDEMAX runs out), then each side
+  # The group leader checks that it leads a group of its own, says its pid through HF, and only then starts a
+  # watchdog (KILL the group when this wrapper is gone or SIDEMAX runs out) and each side. Not a leader: it starts
+  # nothing, since a watchdog's `kill -KILL 0` would then land in the caller's group. setsid forks when its caller
+  # leads a group, so $! is not always the leader: the pid comes from HF.
+  HF="$LOCK.sides.$$"; rm -f -- "$HF" "$HF.tmp"
   setsid bash -c "$(declare -f pstart)"'
-    hr=$1 hs=$2 max=$3; shift 3
+    hr=$1 hs=$2 max=$3 hf=$4; shift 4
+    read -r s < "/proc/$$/stat" || exit 70; s=${s##*) }; read -r _ _ g _ <<<"$s"
+    [ "$g" = "$$" ] || exit 70
+    echo "$$" > "$hf.tmp" && mv -f -- "$hf.tmp" "$hf" || exit 70
     { end=$((SECONDS + max)); while [ $SECONDS -lt $end ] && [ "$(pstart "$hr")" = "$hs" ]; do sleep 1; done; kill -KILL 0; } &
     for c; do bash -c "$c" & done
-    wait' heavy-run-sides "$$" "$HS" "$SIDEMAX" "${SIDES[@]}" 9>&- &
-  SPG=$!
-  for i in $(seq 50); do read -r g _ <<<"$(pgstate "$SPG")"; [ "$g" = "$SPG" ] && break; sleep 0.1; done
-  if [ "$g" != "$SPG" ]; then   # setsid forked, or the leader died at once: no group we can name, so no CMD
-    kill -KILL "$SPG" 2>/dev/null; SPG=""
+    wait' heavy-run-sides "$$" "$HS" "$SIDEMAX" "$HF" "${SIDES[@]}" 9>&- &
+  LP=$!; p=""
+  for i in $(seq 50); do read -r p 2>/dev/null < "$HF" && [[ "$p" =~ ^[1-9][0-9]{0,9}$ ]] && break; p=""; sleep 0.1; done
+  g=""; [ -z "$p" ] || read -r g _ <<<"$(pgstate "$p")"
+  rm -f -- "$HF" "$HF.tmp"
+  if [ -z "$p" ] || [ "$g" != "$p" ]; then   # no leader of its own group said so, or it died at once: no CMD
+    kill -KILL "$LP" 2>/dev/null; [ -z "$p" ] || kill -KILL -- "-$p" 2>/dev/null
     echo "heavy-run: the side processes did not get a process group of their own; CMD not run" >&2; exit 70
   fi
+  SPG=$p
   echo "heavy-run: ${#SIDES[@]} side(s) in process group $SPG; stopped when CMD ends, at most ${SIDEMAX}s" >&2
 fi
 "$@" 9>&-   # never the lock: a process the job leaves behind must not hold the host
