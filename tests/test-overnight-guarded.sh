@@ -164,6 +164,27 @@ run_g(){ # env passthrough via caller prefix assignments; extra args to the scri
   PATH="$BIN:$PATH" bash "$G" "$@"
 }
 gj(){ jq -r "$1" "$TMP/state/overnight-guard.json" 2>/dev/null; }
+# runner_pid SUB -> the newest process under SUB (the case's own subshell) whose command line holds "bash $G": the newest
+# match pgrep -f -n gave before, but from this run's tree only. The host-wide pick (Flow 32855de2) would HUP a live
+# nightly started after this run from the same path; a run from ~/Projects/dreamteam makes that path the live one.
+runner_pid(){ python3 -I - "$1" "bash $G" <<'PY'
+import os, sys
+root, want = int(sys.argv[1]), sys.argv[2].encode()
+seen, todo, best = set(), [root], None
+while todo:
+    p = todo.pop()
+    if p in seen: continue
+    seen.add(p)
+    try:
+        for tid in os.listdir(f"/proc/{p}/task"):
+            todo += [int(c) for c in open(f"/proc/{p}/task/{tid}/children").read().split()]
+        if p != root and want in open(f"/proc/{p}/cmdline", "rb").read().replace(b"\0", b" "):
+            start = int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[19])
+            if best is None or start >= best[0]: best = (start, p)
+    except (OSError, ValueError): pass
+if best: print(best[1])
+PY
+}
 
 echo "── syntax + units ───────────────────────────────────────────────"
 bash -n "$G" 2>/dev/null && pass "overnight-guarded.sh passes bash -n" || fail "overnight-guarded.sh missing or syntax error"
@@ -855,9 +876,15 @@ reset; rm -rf "$TMP/checks"; mkqueue jphein/realmwatch:2
 ( FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 FAKE_CLAUDE_SLEEP=30 FAKE_STUBBORN=1 DREAMTEAM_STOP_GRACE=2 run_g >/dev/null ) &
 SUB=$!
 for _ in $(seq 100); do grep -q '^---$' "$TMP/claude.log" 2>/dev/null && break; sleep 0.1; done
-GPID=$(pgrep -f -n "bash $G" 2>/dev/null)
+# Flow 32855de2: a process named like the runner, OUTSIDE this run and newer than it (a live nightly started from the same path
+# would be one): the HUP must reach this run's runner only. The decoy is a sleep, so a HUP would end it.
+setsid bash -c 'exec -a "bash $0" sleep 60' "$G" < /dev/null > /dev/null 2>&1 & DECOY=$!; sleep 0.3
+GPID=$(runner_pid "$SUB")
 [ -n "$GPID" ] && kill -HUP "$GPID"
 for _ in $(seq 100); do kill -0 "$SUB" 2>/dev/null || break; sleep 0.1; done; kill -0 "$SUB" 2>/dev/null && kill "$SUB"
+kill -0 "$DECOY" 2>/dev/null && pass "SIGHUP case: a runner-named decoy outside this run (the host's newest match) is not signalled" \
+  || fail "SIGHUP case: the decoy outside this run got the HUP (pid $GPID was signalled; a live nightly would die the same way)"
+kill -KILL "$DECOY" 2>/dev/null; wait "$DECOY" 2>/dev/null
 grep -q "^FINISHED nightly-.*Stopped: runner killed (SIGHUP)" "$TMP/state/overnight-pending.md" 2>/dev/null \
   && [ "$(gj '.runs[] | select(.repo=="jphein/realmwatch") | .status')" = stopped ] \
   && [[ "$(cl)" == "CHECK nightly-guarded fail · "*"runner killed (SIGHUP)"* ]] \
@@ -872,7 +899,7 @@ reset; rm -rf "$TMP/checks"; mkqueue jphein/realmwatch:2; rm -f "$TMP/claude.stu
   FAKE_CLAUDE_SLEEP=30 FAKE_TERM_DELAY=20 FAKE_STUBBORN=1 DREAMTEAM_STOP_GRACE=2 run_g >/dev/null ) &
 SUB=$!
 for _ in $(seq 200); do grep -q "stopping realmwatch mid-run" "$TMP/state/dreamteam.log" 2>/dev/null && break; sleep 0.1; done
-sleep 0.5; GPID=$(pgrep -f -n "bash $G" 2>/dev/null); T0=$(date +%s); [ -n "$GPID" ] && kill -HUP "$GPID"
+sleep 0.5; GPID=$(runner_pid "$SUB"); T0=$(date +%s); [ -n "$GPID" ] && kill -HUP "$GPID"
 for _ in $(seq 300); do kill -0 "$SUB" 2>/dev/null || break; sleep 0.1; done; T1=$(date +%s); kill -0 "$SUB" 2>/dev/null && kill "$SUB"
 [ $(( T1 - T0 )) -lt 12 ] && [ -s "$TMP/claude.stubborn" ] && ! kill -0 "$(cat "$TMP/claude.stubborn")" 2>/dev/null \
   && grep -q "Stopped: runner killed (SIGHUP)" "$TMP/state/overnight-pending.md" \
@@ -880,6 +907,9 @@ for _ in $(seq 300); do kill -0 "$SUB" 2>/dev/null || break; sleep 0.1; done; T1
   || fail "late signal: took $(( T1 - T0 ))s stubborn=$(cat "$TMP/claude.stubborn" 2>/dev/null) alive=$(kill -0 "$(cat "$TMP/claude.stubborn" 2>/dev/null)" 2>/dev/null && echo yes) pending=$(grep FINISHED "$TMP/state/overnight-pending.md")"
 kill "$(cat "$TMP/claude.stubborn" 2>/dev/null)" 2>/dev/null
 
+n_hostwide=$(grep -c 'pgrep -f -n "bash \$G"' "$0")
+[ "$n_hostwide" = 0 ] && pass "no SIGHUP case picks the runner host-wide (pgrep -f -n): each walks its own subshell's tree" \
+  || fail "$n_hostwide SIGHUP case(s) still pick the host's newest 'bash \$G' (Flow 32855de2)"
 # a coordinator that finishes normally but leaves a TERM-ignoring member in its group: swept after the leader exits
 reset; mkqueue jphein/realmwatch:2; rm -f "$TMP/claude.stubborn"
 FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 FAKE_STUBBORN=1 DREAMTEAM_STOP_GRACE=2 run_g >/dev/null
@@ -890,7 +920,7 @@ reset; rm -rf "$TMP/checks"; mkqueue jphein/realmwatch:2; rm -f "$TMP/claude.stu
 ( FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 FAKE_STUBBORN=1 DREAMTEAM_STOP_GRACE=2 DREAMTEAM_TEST_TAIL_PAUSE="$TMP/tailpause" run_g >/dev/null ) &
 SUB=$!
 for _ in $(seq 200); do [ -e "$TMP/tailpause" ] && break; sleep 0.05; done
-GPID=$(pgrep -f -n "bash $G" 2>/dev/null); [ -n "$GPID" ] && kill -HUP "$GPID"
+GPID=$(runner_pid "$SUB"); [ -n "$GPID" ] && kill -HUP "$GPID"
 for _ in $(seq 200); do kill -0 "$SUB" 2>/dev/null || break; sleep 0.1; done; kill -0 "$SUB" 2>/dev/null && kill "$SUB"
 [ -e "$TMP/tailpause" ] && [ -s "$TMP/claude.stubborn" ] && ! kill -0 "$(cat "$TMP/claude.stubborn")" 2>/dev/null \
   && [[ "$(cl)" == "CHECK nightly-guarded fail · "*"runner killed (SIGHUP)"* ]] \
