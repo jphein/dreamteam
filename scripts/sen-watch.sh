@@ -38,6 +38,19 @@ except KeyboardInterrupt:
     sys.exit(130)'
 }
 export -f lineout
+# emit_seen <seen file> <key> <line>: print <line> through lineout and, only if that print succeeded, append <key> to the
+# seen file; TERM, HUP and INT are IGNORED across the pair (Sen 12-17 13:5x: the watch exited twice on one [sent] mail).
+# watch-once.sh ends the watch on its FIRST line: the TERM came between this loop's print and its append, so the mark was
+# never written and the next watch printed the same mail again. Marking first would trade that duplicate for a LOST line
+# (killed after the mark, before the print, and nothing can roll a mark back from a dead process); a lost line costs more
+# than a duplicate (Sen). Ignoring the signals keeps the print and the mark together; the watch still ends, because every
+# sweep sends KILL a second later (watch-once.sh, die-with-parent.py --grace 1). An ignored signal is inherited by the
+# lineout child, so the print it is writing finishes too. A print that fails (the reader is gone) writes no mark.
+emit_seen() {
+  trap '' TERM HUP INT
+  if printf '%s\n' "$3" | lineout ''; then printf '%s\n' "$2" >> "$1"; fi
+  trap - TERM HUP INT
+}
 # HEARTBEAT (friction row 320, 12-11: 30 quiet minutes could not be told from a dead watch). A file, not a line, so
 # the lead's Monitor gets no event: "$STATE/heartbeat" holds "<epoch> <pid>" and is replaced whole every
 # SEN_WATCH_HEARTBEAT_EVERY s (default 60); a reader that sees it older than a few minutes knows the watch is dead.
@@ -53,13 +66,13 @@ HB_PID=$!
 DWP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/die-with-parent.py"
 DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "\"\$0\" watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] '" "$HOME/.local/bin/plan-chat" &
 DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "agent-mail watch sen | lineout '[agent-mail] '" &
-( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then printf '[squire] %s\n' "$l" | lineout '' && printf '%s\n' "$l" >> "$seen"; fi; done; sleep 60; done ) &
+( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then emit_seen "$seen" "$l" "[squire] $l"; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
 ( sentseen="$STATE/sen-watch.sent-seen"; touch "$sentseen"; while true; do ~/.local/bin/gmail-fetch search 'in:sent newer_than:1d' 2>/dev/null | python3 -c "
 import sys,json
 try: d=json.load(sys.stdin)
 except Exception: d={}
-for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then printf '[sent] %s\n' "$l" | lineout '' && printf '%s\n' "$id" >> "$sentseen"; fi; done; sleep 120; done ) &
+for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then emit_seen "$sentseen" "$id" "[sent] $l"; fi; done; sleep 120; done ) &
 # Dispatcher liveness (2026-11-10, money: "alive" = the wz-dispatch.sh process is running; STATE DOWN [Steward] is the held wakizashi lane, expected while .hold-1 exists; the log is event-only, so its age means nothing overnight): once an hour, 07–22, say so if the process is gone.
 ( lastwarn=""; while true; do h=$(date +%H); if [ "$h" -ge 7 ] && [ "$h" -le 22 ]; then n=$(ps -C bash -o args= 2>/dev/null | grep -c 'wz-dispatch.sh'); if [ "$n" -eq 0 ] && [ "$lastwarn" != "$h" ]; then lastwarn=$h; printf '[dispatch] DOWN: no wz-dispatch.sh process on familiar (money owns it; tmux wz-dispatch)\n'; fi; fi; sleep 600; done ) &
 # sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
