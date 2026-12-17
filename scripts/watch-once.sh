@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# watch-once.sh <sen|serialhub> — run the lead's watch until its FIRST event line,
+# print that line and exit at once (kills the watcher), so a background Bash job
+# completes on the event itself. Replaces the 5-min-expiring Monitor re-arm loop
+# (friction row 49ea53f, 12-14). The plain `| head -1` form only completed on the
+# SECOND event (the watcher kept running until its next write hit SIGPIPE).
+# Tracked since fix/watch-orphans (Sen 12-17); scratch/lead/watch-once.sh is a one-line exec shim to this file.
+#
+# NO ORPHANS (fix/watch-orphans): twice on 12-17 a killed or disowned watch left its children alive under systemd
+# --user, and the check-fail follower among them kept $STATE/check-fail.lock, so every later watch exited at once.
+#   * The watch runs under scripts/lib/die-with-parent.py: when THIS script dies, by any signal including SIGKILL, the
+#     kernel tells the wrapper (PR_SET_PDEATHSIG) and it ends the watch's whole tree; when the watch itself dies, the
+#     wrapper ends what the watch left. sen-watch.sh starts its follower and its plan-chat and agent-mail watches the
+#     same way, so they also die with sen-watch.
+#   * sen mode refuses to start while the follower lock is held: it names each holder (pid, script path, cwd; "gone"
+#     when the path or cwd no longer exists, an orphan of a removed tree) and exits 4. It never kills the holder.
+# Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
+#       · 4 the check-fail lock is held · 22 usage.
+# Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
+set -u
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mode="${1:-sen}"
+case "$mode" in
+  sen)       cmd=(bash "$ROOT/scripts/sen-watch.sh") ;;
+  serialhub) cmd=(bash "$HOME/Projects/dreamteam/scratch/lead/serialhub-watch.sh") ;;
+  *) echo "usage: watch-once.sh sen|serialhub" >&2; exit 22 ;;
+esac
+cd "$ROOT" || exit 1
+# one watch per mode: a second copy loses the check-fail follower lock and exits at
+# once on "another follower holds the lock" (Sen started duplicates 12-15 04:23 and 05:4x).
+# This tree's copy, and the scratch copy of this home's main tree (the shim, and any watch started before it), run by
+# bash itself: a wrapper whose command line merely ends the same way (timeout, env) is not a watch.
+re_esc() { printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g'; }
+for p in $(pgrep -f -- "^([^ ]*/)?bash ($(re_esc "$ROOT")/scripts|$(re_esc "$HOME")/Projects/dreamteam/scratch/lead)/watch-once\\.sh ${mode}\$"); do
+  [ "$p" = "$$" ] && continue
+  echo "watch-once: a $mode watch is already running (pid $p); not starting a second" >&2
+  exit 3
+done
+# the follower lock: held now means this watch's follower would exit at once; say who holds it, never kill it
+if [ "$mode" = sen ]; then
+  lock="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/check-fail.lock"
+  if [ -f "$lock" ] && { exec {lfd}<"$lock"; } 2>/dev/null; then
+    flock -n -E 99 "$lfd"; frc=$?
+    exec {lfd}<&-
+    if [ "$frc" = 99 ]; then
+      n=0
+      while IFS=$'\t' read -r hp hst hs hc; do
+        n=$((n + 1))
+        if [ "$hst" = gone ]; then
+          echo "watch-once: the check-fail lock $lock is held by pid $hp ($hs, cwd $hc): its script path or cwd no longer exists, an orphan of a removed tree. Not starting, and not killing it: check it, then end it by its pid." >&2
+        else
+          echo "watch-once: the check-fail lock $lock is held by pid $hp ($hs, cwd $hc): a follower whose tree still exists (another watch, or an orphan of an earlier one). Not starting, and not killing it." >&2
+        fi
+      done < <(python3 -I "$ROOT/scripts/lib/lock-holders.py" "$lock" 2>/dev/null)
+      [ "$n" -gt 0 ] || echo "watch-once: the check-fail lock $lock is held by a process this user cannot see. Not starting." >&2
+      exit 4
+    fi
+  fi
+fi
+exec 3< <(export SECRET_NOTE_OK=1; exec python3 -I "$ROOT/scripts/lib/die-with-parent.py" -- "${cmd[@]}" 2>&1)
+wpid=$!
+said=0
+while IFS= read -r line <&3; do
+  [ -z "$line" ] && continue
+  case "$line" in
+    *"CHECK quota-resume"*" ok · "*" panes read, 0 walled"*) continue ;;
+    *"CHECK quota-resume warn"*"Claude Code resumes it at"*"not typed into"*) continue ;;  # a seat wall Claude Code resumes by itself; repeats every 2 min
+    "[plan-chat] [plan-chat · plan-chat system · "*" · ask "*) continue ;;  # card-echo lines (a lane's note on a card); JP's own lines and other system lines still come through
+    "[plan-chat] "*" noted on JP's ask "*|"[plan-chat] sen noted on "*) continue ;;  # card-note echoes (mine and lanes')
+    *"from=plan-chat@familiar: [raven "*"] plan-chat #"*": a lane-note for the "*) continue ;;  # a lane's own card note, relayed
+    *"from=plan-chat@familiar: [raven "*"] plan-chat #"*": a moved for the "*) continue ;;  # a card re-laned to a new owner (12-15 open-work relaning), relayed
+    "[plan-chat] Moved to "*" lane: "*) continue ;;  # the plan-chat echo of a card re-laned (12-15 relaning)
+    "[plan-chat] (A lane wrote this on JP's ask"*) continue ;;  # card-note boilerplate
+    "[plan-chat] (This is to the "*" lane: forward this there; it answers with plan-chat reply "*) continue ;;  # the forward hint under a lane's card note (12-15 14:5x); JP's own lines still come through
+    *"from=agent@familiar: [raven "*"] status.realm.watch RECOVERY: "*) continue ;;  # status-page recovery notices (the failures still come through); 12-15 18:4x
+    *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
+    *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
+    *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
+    *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
+  esac
+  printf '%s\n' "$line"
+  said=1
+  break
+done
+exec 3<&-
+# End the watch: TERM to the wrapper, which ends the watch's whole tree and then exits (bounded wait). The old tree
+# walk stays as a fallback for anything left (children re-parent once their parent dies, so walk top-down first).
+running() { local s; s=$(awk '/^State:/ {print $2}' /proc/"$1"/status 2>/dev/null); [ -n "$s" ] && [ "$s" != Z ]; }   # a zombie is not running
+kill -TERM "$wpid" 2>/dev/null
+for _ in $(seq 1 40); do running "$wpid" || break; sleep 0.1; done
+if running "$wpid"; then   # only while the wrapper itself runs (its pid is its own: never a reused pid)
+  tree() { local p=$1 c; for c in $(cat /proc/"$p"/task/*/children 2>/dev/null); do tree "$c"; done; echo "$p"; }
+  pids=$(tree "$wpid")
+  # shellcheck disable=SC2086
+  kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null
+fi
+[ "$said" = 1 ] && exit 0
+echo "watch-once: the $mode watch ended with no event line" >&2
+exit 1

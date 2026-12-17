@@ -24,7 +24,7 @@ mutant() {   # mutant <name> <file> <old> <new>
   [[ -z "${ONLY:-}" || $name =~ $ONLY ]] || return 0
   mkdir -p "$w/scripts/lib" "$w/tests"
   cp "$ROOT/scripts/sen-watch.sh" "$w/scripts/"
-  cp "$ROOT"/scripts/lib/check-fail-dedupe.py "$ROOT"/scripts/lib/check-fail-follow.sh "$w/scripts/lib/"
+  cp "$ROOT"/scripts/lib/check-fail-dedupe.py "$ROOT"/scripts/lib/check-fail-follow.sh "$ROOT"/scripts/lib/die-with-parent.py "$w/scripts/lib/"
   cp "$ROOT/tests/test-sen-watch-check-fail.sh" "$w/tests/"
   if ! OLD="$old" NEW="$new" python3 -I - "$w/$file" <<'PY'
 import os, sys

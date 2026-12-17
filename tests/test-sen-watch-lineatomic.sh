@@ -20,6 +20,20 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/scripts/sen-watch.sh"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# run_pids ARGS: this run's processes (LINEATOMIC_RUN=$TMP in their environment) whose command line is exactly ARGS.
+# Never a host-wide pattern: a pkill of "sleep 33" would end any process of that name (fix/watch-orphans, 12-17).
+run_pids() { python3 -I - "$TMP" "$1" <<'PY'
+import os, sys
+tag = ("LINEATOMIC_RUN=" + sys.argv[1]).encode(); want = sys.argv[2].encode().split()
+for d in os.listdir("/proc"):
+    if not d.isdigit(): continue
+    try:
+        env = open("/proc/%s/environ" % d, "rb").read().split(b"\0")
+        argv = open("/proc/%s/cmdline" % d, "rb").read().split(b"\0")[:-1]
+    except OSError: continue
+    if tag in env and argv == want: print(d)
+PY
+}
 PASS=0; FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
@@ -125,7 +139,7 @@ rm -f "$TMP/seen.t"; touch "$TMP/seen.t"
 [ "$(cat "$TMP/seen.t")" = "a line" ] && [ "$(cat "$TMP/emitted.t")" = "[squire] a line" ] && pass "emit-then-record: an open output emits the line, then records it" || fail "record chain broken on a good write"
 
 # --- the rest of the shared-pipe writers go through lineout; the heartbeat dies with the watch -------------------
-for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "setsid bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
+for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
   grep -q -- "$pat" "$W" && pass "writer converted: $pat" || fail "not converted: $pat"
 done
 grep -q 'kill "$HB_PID"' "$W" && pass "the EXIT cleanup stops the heartbeat loop" || fail "cleanup does not stop the heartbeat"
@@ -234,9 +248,10 @@ kill "\$HB_PID"
 sleep 0.5
 ps -eo ppid=,args= | awk -v p="\$HB_PID" '\$1 == p' | grep -c 'sleep 33' || true
 EOT
-left=$(SEN_WATCH_HEARTBEAT_EVERY=33 bash "$TMP/hbsleep.sh" 2>/dev/null | tail -1)
+left=$(LINEATOMIC_RUN="$TMP" SEN_WATCH_HEARTBEAT_EVERY=33 bash "$TMP/hbsleep.sh" 2>/dev/null | tail -1)
 [ "$left" = 0 ] && pass "killing the heartbeat loop leaves no sleep behind" || fail "sleep processes left after the kill: $left"
-pgrep -f 'sleep 33' >/dev/null 2>&1 && { pkill -f 'sleep 33' 2>/dev/null; fail "a stray sleep 33 exists (the loop left it)"; } || pass "no stray sleep 33 anywhere"
+s33=$(run_pids "sleep 33")
+[ -z "$s33" ] && pass "no stray sleep 33 of this run anywhere" || { for p in $s33; do kill -KILL "$p" 2>/dev/null; done; fail "a stray sleep 33 of this run exists (the loop left it)"; }
 
 # the TERM race (xreview #433 r5): a TERM landing between the sleep's launch and its pid being recorded must not orphan it.
 # 60 starts of the real loop, each killed after a different 0-59 ms, then no `sleep 34` may exist.
@@ -253,8 +268,8 @@ for i in \$(seq 0 59); do
 done
 sleep 0.5
 EOT
-SEN_WATCH_HEARTBEAT_EVERY=34 bash "$TMP/hbrace.sh" >/dev/null 2>&1
-n34=$(ps -eo args= | grep -c '^sleep 34$' || true)
-[ "$n34" = 0 ] && pass "60 starts killed at 0-59 ms: no sleep is orphaned (the launch/record window is closed)" || { fail "$n34 orphaned sleep 34 after 60 racy kills"; pkill -x -f 'sleep 34' 2>/dev/null; }
+LINEATOMIC_RUN="$TMP" SEN_WATCH_HEARTBEAT_EVERY=34 bash "$TMP/hbrace.sh" >/dev/null 2>&1
+s34=$(run_pids "sleep 34"); n34=$(printf '%s' "$s34" | grep -c . || true)
+[ "$n34" = 0 ] && pass "60 starts killed at 0-59 ms: no sleep is orphaned (the launch/record window is closed)" || { fail "$n34 orphaned sleep 34 after 60 racy kills"; for p in $s34; do kill -KILL "$p" 2>/dev/null; done; }
 
 finish
