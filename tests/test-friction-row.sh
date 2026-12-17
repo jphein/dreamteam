@@ -46,7 +46,7 @@ chmod +x "$T/bin/gh"
 base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/branch"; }
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
-          DREAMTEAM_FRICTION_NOW="2026-12-01 10:00 PST" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
+          DREAMTEAM_FRICTION_NOW="2026-12-01 10:00 PST" DREAMTEAM_FRICTION_DATE=2026-12-16 DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
           STUB_META="${STUB_META:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" bash "$S" "$@" >"$T/out" 2>"$T/err"; }
 ROW='| 2026-12-01 10:00 PST | the tool | it blocked a read | open |'
 
@@ -134,5 +134,35 @@ run "only" "two"; rc=$?; [ "$rc" = 22 ] && ok "two arguments: 22" || bad "two ar
 run --frobnicate a b c; rc=$?; [ "$rc" = 22 ] && ok "an unknown option: 22" || bad "unknown option: rc=$rc"
 run --row-file; rc=$?; [ "$rc" = 22 ] && ok "--row-file with no file: 22" || bad "row-file no arg: rc=$rc"
 [ ! -e "$T/fx/calls" ] && ok "none of the refused argument shapes reached GitHub" || bad "calls made: $(cat "$T/fx/calls")"
+
+# 12. --close: an open row becomes a closed one, with the commit that fixed it
+OPEN='| 2026-11-15 | Sen | steward misread a result | fix: match by number | open |'
+cbase() { base; printf '%s\n' '| 2026-11-16 | money | another incident | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/cbase"; rm -f "$T/fx/puts" "$T/fx/calls"; }
+cbase; run --close "another incident" --evidence a291eab; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-11-16 | money | another incident | Closed 2026-12-16 (a291eab, example-lane). Was: open |' ] && ok "close by text: the fix cell names date, sha, lane and keeps the old text" || bad "close text: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=$(cat "$T/err")"
+[ "$(puts)" = 1 ] && head -n 5 "$T/fx/file" | cmp -s - <(head -n 5 "$T/fx/cbase") && [ "$(wc -l < "$T/fx/file")" = "$(wc -l < "$T/fx/cbase")" ] && ok "one PUT, every other line kept, same line count" || bad "close shape: puts=$(puts)"
+[ "$(cat "$T/fx/message")" = "docs(friction): close line 6 (a291eab) from example-lane" ] && ok "the commit message names the line, sha and lane" || bad "close message: [$(cat "$T/fx/message")]"
+cbase; run --close 6 --evidence a291eab1234; rc=$?
+[ "$rc" = 0 ] && grep -q 'Closed 2026-12-16 (a291eab1234' "$T/fx/file" && ok "close by line number" || bad "close number: rc=$rc"
+cbase; run --close "No such incident" --evidence a291eab; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'no table row matches' "$T/err" && ok "no match: 22, nothing sent" || bad "no match: rc=$rc"
+cbase; run --close "| 2026-1" --evidence a291eab; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'rows match' "$T/err" && cmp -s "$T/fx/file" "$T/fx/cbase" && ok "two rows match: 22, nothing sent, never the first of them" || bad "ambiguous: rc=$rc"
+cbase; run --close "it misfired" --evidence a291eab; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 0 ] && grep -q 'not open' "$T/err" && ok "a row already fixed is not closed again (4)" || bad "not open: rc=$rc"
+cbase; run --close 4 --evidence a291eab; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "the separator line is not a row (22)" || bad "separator: rc=$rc"
+cbase; run --close "another incident" --evidence "fixed it"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'commit sha' "$T/err" && ok "evidence that is not a sha: 22" || bad "bad evidence: rc=$rc"
+cbase; run --close "another incident"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--close without --evidence: 22, no call" || bad "no evidence: rc=$rc"
+cbase; run --evidence a291eab; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--evidence without --close: 22, no call" || bad "evidence only: rc=$rc"
+cbase; run --dry-run --close "another incident" --evidence a291eab; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/cbase" && grep -q 'dry run' "$T/out" && ok "--dry-run: shows the new row, sends nothing" || bad "close dry-run: rc=$rc"
+cbase; printf '%s' "$(cat "$T/fx/file")" > "$T/fx/file"; cp "$T/fx/file" "$T/fx/cbase"; run --close "another incident" --evidence a291eab; rc=$?
+[ "$rc" = 0 ] && [ -n "$(tail -c1 "$T/fx/file")" ] && ok "a file with no final newline stays that way" || bad "final newline: rc=$rc"
+cbase; echo 1 > "$T/fx/race"; run --close "another incident" --evidence a291eab; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 2 ] && grep -q 'a foreign row' "$T/fx/file" && grep -q 'Closed 2026-12-16' "$T/fx/file" && ok "a foreign write in between: read again, BOTH changes there" || bad "close race: rc=$rc puts=$(puts)"
+cbase; STUB_PUT=500 run --close "another incident" --evidence a291eab; rc=$?
+[ "$rc" = 3 ] && cmp -s "$T/fx/file" "$T/fx/cbase" && ok "GitHub refusing the write: 3, file untouched" || bad "close put 500: rc=$rc"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]

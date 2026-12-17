@@ -4,6 +4,8 @@
 #   friction-row.sh "<tool>" "<what happened>" "<fix, or 'open'>"     one row, dated now
 #   friction-row.sh --row-file <file>                                  rows already written (each a whole table row)
 #   friction-row.sh --dry-run …                                        print what would be appended; send nothing
+#   friction-row.sh --close <line number | text of one row> --evidence <sha>   close an OPEN row: its fix cell becomes
+#                                                                      "Closed <date> (<sha>, <lane>). Was: <old>"
 #
 # Why this exists (lead's order 2026-12-01, Flow row "Friction rows need a mechanism"): docs/TOOLING-FRICTION.md lives
 # in a Syncthing'd tree. A lane that appends its row to that working copy and stops there leaves an uncommitted edit on
@@ -33,10 +35,12 @@ BRANCH="${DREAMTEAM_FRICTION_BRANCH:-main}"
 die() { echo "friction-row: $2" >&2; exit "$1"; }
 usage() { sed -n '3,6p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
 
-DRY=0; ROWFILE=""
+DRY=0; ROWFILE=""; CLOSE=""; EVID=""
 while [ "$#" -gt 0 ]; do case "$1" in
   --dry-run) DRY=1; shift ;;
   --row-file) [ "$#" -ge 2 ] || usage; ROWFILE=$2; shift 2 ;;
+  --close) [ "$#" -ge 2 ] || usage; CLOSE=$2; shift 2 ;;
+  --evidence) [ "$#" -ge 2 ] || usage; EVID=$2; shift 2 ;;
   -h|--help) usage ;;
   --) shift; break ;;
   -*) usage ;;
@@ -65,6 +69,59 @@ cell() {  # one table cell: no newline, pipes escaped, trimmed
   [ -n "$s" ] || die 22 "an empty cell: give the tool, what happened and the fix (or 'open')"
   printf '%s' "$s"
 }
+
+# --close: turn ONE open row into a closed one, with the commit that fixed it. Same contents-API discipline as an append:
+# the content read must hash to its blob sha, one PUT carries that sha, a stale sha (another lane wrote) is read again.
+if [ -n "$CLOSE" ] || [ -n "$EVID" ]; then
+  [ -n "$CLOSE" ] && [ -n "$EVID" ] && [ -z "$ROWFILE" ] && [ "$#" -eq 0 ] || usage
+  [[ "$EVID" =~ ^[0-9a-f]{7,40}$ ]] || die 22 "--evidence must be a commit sha (7 to 40 hex characters)"
+  case "$CLOSE" in *$'\n'*|*$'\r'*) die 22 "the row text holds a line break" ;; esac
+  NOWD="${DREAMTEAM_FRICTION_DATE:-$(date +%Y-%m-%d)}"
+  WHO=$(who)
+  try=0
+  while :; do
+    try=$((try+1))
+    meta=$(gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" 2>"$W/err") || die 3 "could not read $FPATH on $BRANCH of $REPO ($(http_status))"
+    sha=$(printf '%s' "$meta" | jq -r 'if type == "object" then (.sha // "") else "" end' 2>/dev/null)
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die 3 "no blob sha for $FPATH on $BRANCH of $REPO"
+    gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" -H 'Accept: application/vnd.github.raw' > "$W/cur" 2>"$W/err" || die 3 "could not read the content of $FPATH ($(http_status))"
+    [ "$(git hash-object "$W/cur")" = "$sha" ] || die 3 "the content read does not match its blob sha (a partial read): nothing sent"
+    # table rows that match: a bare number is a line number, anything else a literal piece of the row
+    PAT="$CLOSE" awk 'BEGIN { p = ENVIRON["PAT"]; num = (p ~ /^[0-9]+$/) }
+      /^\|.*\|[[:space:]]*$/ && $0 !~ /^[-:|[:space:]]+$/ { if (num ? (NR == p + 0) : (index($0, p) > 0)) print NR }' "$W/cur" > "$W/hits"
+    hits=$(grep -c '' "$W/hits")
+    [ "$hits" -ge 1 ] || die 22 "no table row matches \"$(printf '%s' "$CLOSE" | cut -c1-60)\": nothing sent"
+    [ "$hits" -eq 1 ] || die 22 "$hits rows match: give a longer piece of the row, or its line number"
+    ln=$(cat "$W/hits")
+    row=$(sed -n "${ln}p" "$W/cur")
+    body=${row% |}; oldfix=${body##* | }; prefix=${body% | *}
+    case "$oldfix" in [Oo]pen*) ;; *) die 4 "line $ln is not open (its fix cell starts: $(printf '%s' "$oldfix" | cut -c1-40)): nothing sent" ;; esac
+    newrow="$prefix | Closed $NOWD ($EVID, $WHO). Was: $oldfix |"
+    head -n "$((ln - 1))" "$W/cur" > "$W/new" || die 3 "scratch copy failed"
+    printf '%s\n' "$newrow" >> "$W/new"
+    tail -n "+$((ln + 1))" "$W/cur" >> "$W/new" || die 3 "scratch copy failed"
+    # keep main's final-newline state exactly as it was
+    [ -z "$(tail -c1 "$W/cur")" ] || { [ -z "$(tail -c1 "$W/new")" ] && truncate -s -1 "$W/new"; }
+    MSG=$(printf 'docs(friction): close line %s (%s) from %s' "$ln" "$EVID" "$WHO" | tr -d '\r\n' | cut -c1-200)
+    if [ "$DRY" -eq 1 ]; then
+      echo "friction-row: dry run, nothing sent. Would replace line $ln of $FPATH on $BRANCH of $REPO as: $MSG"
+      printf '%s\n' "$newrow"; exit 0
+    fi
+    base64 -w0 "$W/new" > "$W/b64" || die 3 "encoding failed"
+    jq -n --arg m "$MSG" --arg s "$sha" --arg b "$BRANCH" --rawfile c "$W/b64" '{message:$m, sha:$s, branch:$b, content:$c}' > "$W/body" || die 3 "request body failed"
+    if out=$(gh api -X PUT "repos/$REPO/contents/$FPATH" --input "$W/body" 2>"$W/err"); then
+      commit=$(printf '%s' "$out" | jq -r '.commit.sha // ""' 2>/dev/null)
+      [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die 3 "the write answered without a commit sha: check $FPATH on $BRANCH before trying again"
+      echo "friction-row: closed line $ln on $BRANCH of $REPO as ${commit:0:7} ($MSG)."
+      exit 0
+    fi
+    if grep -qE 'HTTP 409|does not match|is at [0-9a-f]{40} but expected' "$W/err"; then
+      [ "$try" -lt 3 ] && continue
+      die 5 "$FPATH kept changing on $BRANCH ($try tries): nothing sent, run it again"
+    fi
+    die 3 "the write was refused ($(http_status))"
+  done
+fi
 
 if [ -n "$ROWFILE" ]; then
   [ "$#" -eq 0 ] || usage
