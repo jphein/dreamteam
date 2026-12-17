@@ -106,8 +106,8 @@ fresh ""; sess_file; sleep 1.2
 out=$(run)
 grep -q "^CHECK lead-liveness ok · relaunched ${S8} in lwtest:0.0 .* from lead.session in scope lead-lwtest$$.scope" <<<"$out" && resumed && ok "dead at a prompt + lead.session → the lead is resumed from the file" || bad "relaunch: $out $(cat "$T/claude.args" 2>&1)"
 [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && ok "relaunch recorded once" || bad "relaunch history"
-grep -q -- "^--unit=lead-lwtest$$ -p ManagedOOMPreference=avoid claude --resume $SID --permission-mode bypassPermissions relaunched by lead-watchdog at " "$T/scope-run.log" 2>/dev/null \
-  && ok "the lead is launched through the scope runner: its own named unit, the oomd preference set at creation" || bad "scope call: $(cat "$T/scope-run.log" 2>&1)"
+grep -q -- "^--unit=lead-lwtest$$ -p ManagedOOMPreference=avoid claude --resume $SID --permission-mode bypassPermissions --model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/scope-run.log" 2>/dev/null \
+  && ok "the lead is launched through the scope runner: its own named unit, the oomd preference set at creation, the lead's model" || bad "scope call: $(cat "$T/scope-run.log" 2>&1)"
 [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$CWDR" ] && ok "…in the RECORDED working directory, though the pane stood elsewhere" || bad "cwd: $(cat "$T/claude.cwd" 2>&1) want $CWDR"
 
 # ── identity: lead.session only ─────────────────────────────────────────────────────────────────────────────
@@ -405,6 +405,9 @@ reset; sess_file; out=$(LEAD_SCOPE_RUN="$T/bin/scope-fail" la); rc=$?
 [ "$rc" != 0 ] && [ -s "$T/scope-fail.log" ] && [ ! -e "$T/claude.args" ] && [ "$(holders)" = 0 ] && ok "launcher: the scope runner FAILS (scope not created) → no claude ran (exit $rc)" || bad "launcher failing runner: rc=$rc $out"
 reset; mkdir -p "$T/locked"; sess_file lwtest:0.0 "$(cd "$T/locked" && pwd -P)"; chmod 000 "$T/locked"; out=$(la); rc=$?; chmod 755 "$T/locked"
 [ "$rc" = 6 ] && grep -q 'refused: cannot enter the recorded directory' <<<"$out" && [ ! -e "$T/claude.args" ] && [ ! -e "$T/scope-run.log" ] && ok "launcher: the recorded directory cannot be entered → exit 6, nothing started (no launch from another directory)" || bad "launcher cd: rc=$rc $out"
+reset; sess_file; printf 'export LEAD_MODEL="claude; rm -rf /"\n' > "$T/env-badmodel.sh"; out=$(LEAD_LAUNCH_ENV="$T/env-badmodel.sh" la)
+grep -q "lead-launch: LEAD_MODEL from $T/env-badmodel.sh is not in a plain form; using claude-mythos-5-1" <<<"$out" && grep -q -- "--model claude-mythos-5-1 " "$T/claude.args" 2>/dev/null \
+  && ok "a LEAD_MODEL not in a plain form says so on stderr, once, and the default is used" || bad "bad-model stderr: $out / $(cat "$T/claude.args" 2>&1)"
 reset; sess_file; out=$(LEAD_LAUNCH_ENV="$T/no-such-env.sh" la); rc=$?
 [ "$rc" = 6 ] && grep -q 'refused: the launch-env file is not readable' <<<"$out" && [ ! -e "$T/claude.args" ] && ok "launcher: no launch-env file → exit 6, nothing started" || bad "launcher env: rc=$rc $out"
 reset; sess_file; printf 'export FROM_ENV=1\nfalse\n' > "$T/env-false.sh"; ( cd "$T" && LEAD_LAUNCH_ENV="$T/env-false.sh" setsid bash "$LA" > /dev/null 2>&1 < /dev/null & ); for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.args" ] && break; sleep 0.2; done
@@ -492,29 +495,78 @@ hook "$T/home" "bad id" lwtest; rc=$?; [ "$rc" = 0 ] && [ ! -e "$T/state/lead.se
 hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
 grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:0.0 .* from lead.session' <<<"$out" && [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$(cd "$T/home" && pwd -P)" ] && ok "round trip: the hook's file is enough for the watchdog to relaunch, in the directory the hook recorded" || bad "round trip: $out"
 
-# 11b. the model follows settings.json on every relaunch. `claude --resume` keeps the session's own last model, so on
-#      2026-12-04 the lead came back on the Opus its session was spawned with while familiar's settings.json said Mythos
-#      (JP 07:5x: "sen is running opus it should be mythos"). A model that is not in a plain form, or no settings file,
-#      means no --model (the session's own choice stands), never a broken command line.
+# 11b. the LEAD's model on every relaunch, never the fleet default. `claude --resume` keeps the session's own last model
+#      (2026-12-04: the lead came back on Opus). The first fix passed settings.json .model, but settings.json is the
+#      FLEET default (claude-opus-5-5 since the 12-06 per-lane cost policy), and MODEL-POLICY keeps Sen on Mythos 5.1:
+#      on 2026-12-17 JP 09:1x "you, my leader, should be Mythos, not Opus". The model now comes from LEAD_MODEL in the
+#      launch-env file, else the launcher's default claude-mythos-5-1 (pinned to MODEL-POLICY's Sen row below);
+#      settings.json is never read; a LEAD_MODEL the pane inherited (not set by the env file) is not used; a value not
+#      in a plain form gives the default, never a broken command line.
 #      The launch runs in the pane's shell, whose environment is the tmux server's (fresh() recreates it from this
-#      shell's), so the settings path goes through the launcher's seam, exported before the server is made.
-export LEAD_LAUNCH_SETTINGS="$T/home/.claude/settings.json"
-mkdir -p "$T/home/.claude"; printf '{"model":"claude-test-5-9"}\n' > "$T/home/.claude/settings.json"
-hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
+#      shell's), so what the pane inherits is exported before the server is made.
+export LEAD_LAUNCH_SETTINGS="$T/home/.claude/settings.json"     # the OLD seam: pointed at an Opus fleet default
+mkdir -p "$T/home/.claude"; printf '{"model":"claude-opus-5-5"}\n' > "$T/home/.claude/settings.json"
+relaunch_args() { hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run); }
+relaunch_args
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions --model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && ! grep -q -- "opus" "$T/claude.args" \
+  && ok "settings.json says Opus (the fleet default), the env file names no model: the lead is relaunched on Mythos (claude-mythos-5-1)" || bad "lead model vs fleet default: $(cat "$T/claude.args" 2>&1)"
+printf 'export LEAD_MODEL=claude-test-5-9\n' > "$T/env.sh"
+relaunch_args
 grep -q -- "--resume $SID2 --permission-mode bypassPermissions --model claude-test-5-9 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null \
-  && ok "the relaunch passes the configured model (settings.json .model) after the fixed arguments" || bad "model from settings: $(cat "$T/claude.args" 2>&1)"
-printf '{"model":"claude; rm -rf /"}\n' > "$T/home/.claude/settings.json"
-hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
-grep -q -- "--resume $SID2 --permission-mode bypassPermissions relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && ! grep -q -- "--model" "$T/claude.args" \
-  && ok "a model that is not in a plain form is not passed (the session's own choice stands)" || bad "odd model: $(cat "$T/claude.args" 2>&1)"
-rm -f "$T/home/.claude/settings.json"
-hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
-unset LEAD_LAUNCH_SETTINGS
-grep -q -- "--resume $SID2 --permission-mode bypassPermissions relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null \
-  && ok "no settings file: no --model, the command line is still whole" || bad "no settings: $(cat "$T/claude.args" 2>&1)"
+  && ok "LEAD_MODEL in the launch-env file names the lead's model" || bad "LEAD_MODEL from the env file: $(cat "$T/claude.args" 2>&1)"
+printf 'export LEAD_MODEL="claude; rm -rf /"\n' > "$T/env.sh"
+relaunch_args
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions --model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && [ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] \
+  && ok "a LEAD_MODEL not in a plain form gives the default, the command line still whole (argc 7)" || bad "odd LEAD_MODEL: argc=$(cat "$T/claude.argc" 2>&1) $(cat "$T/claude.args" 2>&1)"
+printf 'LEAD_MODEL_DEFAULT=claude-opus-5-5\n' > "$T/env.sh"           # xreview #480 r1: the file must not move the fallback
+relaunch_args
+grep -q -- "--model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && ! grep -q -- "opus" "$T/claude.args" \
+  && ok "an env file that sets LEAD_MODEL_DEFAULT (not LEAD_MODEL) cannot move the fallback: the default" || bad "env file moved the default: $(cat "$T/claude.args" 2>&1)"
+# the plain form's edges: 64 characters pass; 65, an upper-case letter, a leading dot and an empty value give the default
+m64=claude-$(printf 'a%.0s' $(seq 1 57))
+for case in "$m64:$m64" "${m64}b:claude-mythos-5-1" "claude-Opus-5-5:claude-mythos-5-1" ".claude-x:claude-mythos-5-1" ":claude-mythos-5-1"; do
+    val=${case%%:*}; want=${case#*:}
+    printf 'export LEAD_MODEL=%s\n' "$val" > "$T/env.sh"
+    relaunch_args
+    grep -q -- "--permission-mode bypassPermissions --model $want relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && [ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] \
+      && ok "LEAD_MODEL '${val:0:20}…' (${#val} chars) gives --model ${want:0:24}" || bad "plain-form edge '$val': $(cat "$T/claude.args" 2>&1)"
+done
+: > "$T/env.sh"
+export LEAD_MODEL=claude-opus-5-5                                # inherited by the pane, not set by the env file
+relaunch_args
+unset LEAD_MODEL
+grep -q -- "--model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && ! grep -q -- "opus" "$T/claude.args" \
+  && ok "a LEAD_MODEL the pane inherited (not from the env file) is not used: the default" || bad "inherited LEAD_MODEL: $(cat "$T/claude.args" 2>&1)"
+rm -f "$T/home/.claude/settings.json"; unset LEAD_LAUNCH_SETTINGS
+relaunch_args
+grep -q -- "--resume $SID2 --permission-mode bypassPermissions --model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null \
+  && ok "no settings file, no LEAD_MODEL: the default, the command line still whole" || bad "no settings: $(cat "$T/claude.args" 2>&1)"
+# the default is MODEL-POLICY's Sen row: the row's model name, looked up in the price table's id column
+pol_id=$(python3 -I - "$here/docs/MODEL-POLICY.md" <<'PYEOF'
+import re, sys
+t = open(sys.argv[1]).read()
+row = [l for l in t.splitlines() if l.startswith("| Sen (lead")]
+name = row[0].split("|")[4].strip() if len(row) == 1 else ""
+found = []
+for l in t.splitlines():
+    cells = [c.strip() for c in l.split("|")]
+    if len(cells) > 3 and name and name in [n.strip() for n in cells[1].split("/")]:
+        names = [n.strip() for n in cells[1].split("/")]
+        idl = re.findall(r"`([^`]+)`", cells[2])
+        found.append(idl[names.index(name)] if len(idl) == len(names) else "")
+print(found[0] if len(found) == 1 else "")   # exactly one mapping row (xreview #480 r1): two rows naming it is no answer
+PYEOF
+)
+def_id=$(sed -n 's/^readonly LEAD_MODEL_DEFAULT=\([a-z0-9.-]*\)$/\1/p' "$here/scripts/lead-launch.sh")
+# the literal is deliberate: JP's word is Mythos for the lead, so a policy edit that moves Sen off it must also edit this test
+[ -n "$pol_id" ] && [ "$pol_id" = "$def_id" ] && [ "$pol_id" = claude-mythos-5-1 ] \
+  && ok "the launcher's default ($def_id) is MODEL-POLICY's Sen row ($pol_id)" || bad "default vs MODEL-POLICY: launcher '$def_id', policy '$pol_id'"
+# settings.json is never read: no line of the launcher outside a comment names it (a read whose result is dropped too)
+! grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -qiE 'settings|LEAD_LAUNCH_SETTINGS' \
+  && ok "the launcher reads no settings file (no code line names one)" || bad "the launcher names a settings file: $(grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -niE 'settings' | head -3)"
 # 10d. the resume brief (row 0f36e0d9): ONE argv, last, built by the launcher from the clock only
-[ "$(cat "$T/claude.argc" 2>/dev/null)" = 5 ] && case "$(cat "$T/claude.last" 2>/dev/null)" in "relaunched by lead-watchdog at "[0-9][0-9][0-9][0-9]-*"re-arm your watches"*"scratch/lead/watch-once.sh"*"then read the tail of your session and the mail since") true ;; *) false ;; esac \
-  && ok "the relaunch ends in ONE brief argument (argc 5 without a model): the date, the watches to re-arm, the tail to read" || bad "brief: argc=$(cat "$T/claude.argc" 2>&1) last=$(cat "$T/claude.last" 2>&1)"
+[ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] && case "$(cat "$T/claude.last" 2>/dev/null)" in "relaunched by lead-watchdog at "[0-9][0-9][0-9][0-9]-*"re-arm your watches"*"scratch/lead/watch-once.sh"*"then read the tail of your session and the mail since") true ;; *) false ;; esac \
+  && ok "the relaunch ends in ONE brief argument (argc 7: --resume id, --permission-mode, --model id, brief): the date, the watches to re-arm, the tail to read" || bad "brief: argc=$(cat "$T/claude.argc" 2>&1) last=$(cat "$T/claude.last" 2>&1)"
 
 # 11c. RECONCILE (Flow row 0adf5ec4, 2026-12-08): the record said spire:1.1 for three days while the lead ran in spire:0.0.
 #      Each tick the lead's own pane is looked at; when a Claude runs in it and that process's own sessions file names the
