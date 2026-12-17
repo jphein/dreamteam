@@ -37,6 +37,13 @@ A lane may ask Sen for a step up for one row (write it on the row); Fable is nev
 subagent needs `MODEL-REASON:` as the prompt's first line (hook `~/.claude/hooks/agent-model-guard.sh`, test
 `~/.claude/tests/test-agent-model-guard.sh`).
 
+## Fleet default
+
+`claude-opus-5-5` is the fleet default: the `.model` in `~/.claude/settings.json` on every fleet host (familiar,
+katana, serialhub, gpu0, gpu1), the model a session starts on when nothing names another. A lane's own model comes
+from the table above, through the registry. Watched by CHECK model-default (`scripts/model-default-check.sh`, hourly;
+friction row b64488d), whose constant `EXPECTED_DEFAULT` must change together with this line.
+
 ## Mechanism
 
 - The lane registry carries each lane's model (`scripts/lane-registry.sh record <lane> --model <id>`); `lane-relaunch.sh`
