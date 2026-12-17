@@ -339,7 +339,7 @@ bash "$S" --probe --host auto >/dev/null 2> "$T/e15o"; rc=$?
   && ok "--probe with --host: 22, said, no host asked" || bad "15o: rc $rc ssh log [$(cat "$STUB_LOG")] $(cat "$T/e15o")"
 unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
 
-# 15. --side: load or side processes beside the job (TOOLING-FRICTION 2026-12-16 08:28: a load test's 8 CPU hogs,
+# 16. --side: load or side processes beside the job (TOOLING-FRICTION 2026-12-16 08:28: a load test's 8 CPU hogs,
 # started as `timeout 900 sh -c loop` and stopped by SIGKILL to the timeout pids, ran orphaned on serialhub
 # 06:44-08:24 and skewed every timed job there). Each side runs in one process group of its own, started only once the
 # lock is held, without the lock fd; the group is stopped (TERM, then KILL) when CMD ends, whatever its status; a
@@ -410,6 +410,18 @@ for m in 0 x 1234567; do
   [ $rc -eq 22 ] && [ ! -e "$T/ran15m" ] && ok "side: --side-max $m is 22" || bad "--side-max $m: rc $rc"
 done
 bash "$S" --probe --side true 2>/dev/null; rc=$?; [ $rc -eq 22 ] && ok "side: --probe with --side is 22" || bad "probe + side: rc $rc"
+
+# 17. --host carries --side and --side-max to the host: the run there starts the sides, bounds them and stops them.
+# Never silently dropped (16 and 15 met on a rebase, 2026-12-17).
+export HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog" HEAVY_RUN_HOSTS="ha hb hc"
+: > "$SP"
+bash "$S" --host hb --wait 20 --side "$side" -- bash -c "$(upto 1 0)" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ "$(wc -l < "$SP")" -ge 1 ] && [ "$(live "$SP")" -eq 0 ] && ok "--host: the side runs on the host and stops with CMD" \
+  || bad "17 side: rc $rc, $(wc -l < "$SP") started, $(live "$SP") live"
+: > "$SP"; rm -f "$T/mid17"
+bash "$S" --host hb --wait 20 --side-max 1 --side "$side" -- bash -c "$(upto 1 -); sleep 3.5; read -r p _ < '$SP'; s=\$(cat /proc/\$p/stat 2>/dev/null); s=\${s##*) }; [ -n \"\$s\" ] && [ \"\${s%% *}\" != Z ] && echo alive > '$T/mid17' || echo gone > '$T/mid17'" 2>/dev/null
+[ "$(cat "$T/mid17" 2>/dev/null)" = gone ] && ok "--host: --side-max reaches the host" || bad "17 side-max: $(cat "$T/mid17" 2>/dev/null)"
+unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
