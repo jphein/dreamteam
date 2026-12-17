@@ -20,6 +20,8 @@ bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-run.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 cleanup() { [ -n "${BG:-}" ] && kill $BG 2>/dev/null; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
+# run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo
+mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd to the test's own directory"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1
 L="$T/lock"; H="$T/lock.holder"
 unset AGENT_MAIL_FROM ASK_WHO
