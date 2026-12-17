@@ -43,6 +43,21 @@ ARGS=(jphein "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && ok "a repo witho
 ARGS=(jphein/x "$sha" success s 0 'javascript:alert(1)'); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "a non-http target url is refused (exit 2, nothing posted)" || bad "url refusal" "rc $r"
 ARGS=(jphein/x "$sha" success s 0); r=$(run env GH_FAIL=1); [ "$r" = 3 ] && grep -q "gh refused the status on jphein/x@${sha:0:12}" "$T/err" && ok "a refused POST exits 3 with gh's answer on stderr" || bad "gh failure" "rc $r: $(cat "$T/err")"
 ARGS=(); r=$(run env); [ "$r" = 2 ] && ok "no arguments: usage, exit 2" || bad "usage" "rc $r"
+# --ran-on HOST: the gate ran on a lane host (heavy-run on serialhub) and the status is posted from another (familiar).
+# The status must name the host the suite ran on, and say where it was posted from when the two differ (friction e46c651).
+ARGS=(--ran-on serialhub jphein/x "$sha" success "tests/run.sh" 0); r=$(run env); a=$(argv)
+[ "$r" = 0 ] && case "$a" in *"description=serialhub (via testhost): tests/run.sh rc 0 ("*) ok "--ran-on: description names the host the suite ran on, then the posting host" ;; *) bad "--ran-on description" "rc $r: $a $(cat "$T/err")" ;; esac || bad "--ran-on exit" "rc $r: $(cat "$T/err")"
+grep -q "serialhub (via testhost): tests/run.sh rc 0" "$T/out" && ok "--ran-on: stdout carries the same description" || bad "--ran-on stdout" "$(cat "$T/out")"
+ARGS=(--ran-on=serialhub jphein/x "$sha" success s 0); r=$(run env); a=$(argv)
+[ "$r" = 0 ] && case "$a" in *"description=serialhub (via testhost): s rc 0 ("*) ok "--ran-on=HOST form works the same" ;; *) bad "--ran-on= form" "$a" ;; esac || bad "--ran-on= exit" "rc $r: $(cat "$T/err")"
+ARGS=(--ran-on testhost jphein/x "$sha" success s 0); r=$(run env); a=$(argv)
+case "$a" in *"description=testhost: s rc 0 ("*) ok "--ran-on the posting host itself: no '(via …)'" ;; *) bad "--ran-on same host" "$a" ;; esac
+long=$(printf 'y%.0s' $(seq 1 200)); ARGS=(--ran-on serialhub jphein/x "$sha" success "$long" 0); r=$(run env)
+d=$(grep -o 'description=.*' "$T/argv" | head -1); case "$d" in "description=serialhub (via testhost): y"*) [ "${#d}" -le $((140+12)) ] && ok "--ran-on with a long suite: the host survives the 140 cut" || bad "--ran-on 140" "${#d}" ;; *) bad "--ran-on long prefix" "$d" ;; esac
+ARGS=(--ran-on 'bad host' jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && grep -q "ran-on" "$T/err" && ok "--ran-on with a malformed host is refused (exit 2, nothing posted)" || bad "--ran-on bad host" "rc $r: $(cat "$T/err")"
+ARGS=(--ran-on '-x' jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on with a flag-like value is refused (exit 2, nothing posted)" || bad "--ran-on -x" "rc $r"
+ARGS=(--ran-on); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on with no value: usage, exit 2" || bad "--ran-on no value" "rc $r"
+ARGS=(jphein/x "$sha" success s 0 --ran-on); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on after the positionals is refused (exit 2), never taken as the url" || bad "--ran-on trailing" "rc $r"
 grep -q "rc=\$?" "$S" || grep -q "never through a pipe" "$S" && ok "the header says the rc is captured, never read through a pipe" || bad "header rule"
 ! grep -q "graphql" "$S" && ok "REST only, no GraphQL" || bad "graphql"
 
