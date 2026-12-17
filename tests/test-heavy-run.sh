@@ -8,6 +8,10 @@
 # a symlinked or non-regular lock path is refused (22) and its target untouched; usage errors are 22; waiters run first
 # come, first served (a live ticket ahead keeps a newcomer off even a free lock; a dead, reused-pid or SIGKILLed
 # waiter's ticket never blocks; four staggered waiters run in arrival order; no ticket outlives its run).
+# --host (stub ssh): auto takes the first free host, skips busy, unreachable, DIR-less and script-less hosts and says
+# so, waits on the first busy host when none is free, is 75 with CMD not run when no host is usable; --dir; arguments
+# arrive exactly; the job holds the remote host's lock with ~/.local/bin and the mise shims first on PATH; this host
+# in the list runs here without ssh; bad names and an empty list are 22.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -16,6 +20,8 @@ bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-run.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 cleanup() { [ -n "${BG:-}" ] && kill $BG 2>/dev/null; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
+# run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo
+mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd to the test's own directory"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1
 L="$T/lock"; H="$T/lock.holder"
 unset AGENT_MAIL_FROM ASK_WHO
@@ -234,6 +240,101 @@ bash "$S" --probe -- touch "$T/ran14" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran14" ] && ok "probe with a command: 22, nothing run" || bad "probe + cmd: rc $rc"
 PROBE=1 bash "$S" --wait 20 -- touch "$T/ran14b" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran14b" ] && ok "PROBE in the environment is ignored" || bad "env PROBE: rc $rc"
+# 15. --host: the job runs on a lane host. A stub ssh plays the hosts: each host is a HOME under $T/hosts (so each has
+# its own default lock), a host named in STUB_DOWN answers 255, and every call is logged by host.
+SB="$T/stub"; mkdir -p "$SB" "$T/hosts" "$T/d15"
+cat > "$SB/ssh" <<'EOF'
+#!/usr/bin/env bash
+while [ "${1:-}" = -o ]; do shift 2; done
+h=$1; shift
+echo "$h" >> "$STUB_LOG"
+case " ${STUB_DOWN:-} " in *" $h "*) exit 255 ;; esac
+mkdir -p "$STUB_HOSTS/$h"
+exec env -u HEAVY_RUN_LOCK HOME="$STUB_HOSTS/$h" bash -c "$*"
+EOF
+chmod +x "$SB/ssh"
+export HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog" HEAVY_RUN_HOSTS="ha hb hc"
+hl() { mkdir -p "$T/hosts/$1/.cache"; echo "$T/hosts/$1/.cache/heavy-job.lock"; }
+where='echo "$HOME" > "$0"'
+
+# 15a. all free: the first host, CMD's own status, the choice said
+bash "$S" --host auto -- bash -c "$where; exit 7" "$T/w15a" 2> "$T/e15a"; rc=$?
+[ $rc -eq 7 ] && [ "$(cat "$T/w15a")" = "$T/hosts/ha" ] && ok "--host auto: first free host, CMD's status" || bad "15a: rc $rc on $(cat "$T/w15a" 2>/dev/null)"
+grep -q '^heavy-run: on ha (ha free)$' "$T/e15a" && ok "--host auto says its choice" || bad "15a said: $(cat "$T/e15a")"
+# 15b. the first host busy: the next free one, never the busy one
+flock "$(hl ha)" sleep 5 & BG=$!; waitfor "! flock -n '$(hl ha)' true"
+bash "$S" --host auto -- bash -c "$where" "$T/w15b" 2> "$T/e15b"
+[ "$(cat "$T/w15b")" = "$T/hosts/hb" ] && ok "--host auto skips a busy host" || bad "15b ran on $(cat "$T/w15b" 2>/dev/null)"
+grep -q 'on hb (ha busy; hb free)' "$T/e15b" && ok "busy host said" || bad "15b said: $(cat "$T/e15b")"
+kill $BG 2>/dev/null; wait $BG 2>/dev/null; BG=""
+# 15c. a host that does not answer is skipped and said
+STUB_DOWN=ha bash "$S" --host auto -- bash -c "$where" "$T/w15c" 2> "$T/e15c"
+[ "$(cat "$T/w15c")" = "$T/hosts/hb" ] && grep -q 'ha unreachable (rc 255); hb free' "$T/e15c" && ok "unreachable host skipped and said" || bad "15c: $(cat "$T/e15c")"
+# 15d. all busy: waits on the first busy host; --wait 0 there is 75 and CMD never runs
+flock "$(hl ha)" sleep 3 & B1=$!; flock "$(hl hb)" sleep 8 & B2=$!; flock "$(hl hc)" sleep 8 & B3=$!
+waitfor "! flock -n '$(hl ha)' true && ! flock -n '$(hl hb)' true && ! flock -n '$(hl hc)' true"
+bash "$S" --host auto --wait 0 -- touch "$T/ran15d" 2> "$T/e15d"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran15d" ] && ok "all busy, --wait 0: 75, CMD not run" || bad "15d: rc $rc"
+grep -q 'on ha (ha busy; hb busy; hc busy)' "$T/e15d" && ok "all busy: waits on the first" || bad "15d said: $(cat "$T/e15d")"
+bash "$S" --host auto --wait 30 -- bash -c "$where" "$T/w15d" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/w15d")" = "$T/hosts/ha" ] && ok "all busy: runs on the first once it frees" || bad "15d wait: rc $rc on $(cat "$T/w15d" 2>/dev/null)"
+kill $B1 $B2 $B3 2>/dev/null; wait $B1 $B2 $B3 2>/dev/null
+# 15e. no host answers: 75, CMD never runs, each host said
+STUB_DOWN="ha hb hc" bash "$S" --host auto -- touch "$T/ran15e" 2> "$T/e15e"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran15e" ] && ok "no host: 75, CMD not run" || bad "15e: rc $rc"
+grep -q 'no host can run it (ha unreachable (rc 255); hb unreachable (rc 255); hc unreachable (rc 255)); CMD not run' "$T/e15e" && ok "no host: each said" || bad "15e said: $(cat "$T/e15e")"
+# 15f. --dir: the job runs there; a DIR no host has is skipped everywhere (75)
+bash "$S" --host auto --dir "$T/d15" -- bash -c 'pwd > "$0"' "$T/w15f" 2>/dev/null
+[ "$(cat "$T/w15f")" = "$T/d15" ] && ok "--dir: the job runs there" || bad "15f pwd: $(cat "$T/w15f" 2>/dev/null)"
+bash "$S" --host auto --dir "$T/nope" -- touch "$T/ran15f" 2> "$T/e15f"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran15f" ] && grep -q "ha has no $T/nope" "$T/e15f" && ok "missing DIR: skipped, 75" || bad "15f: rc $rc $(cat "$T/e15f")"
+# 15g. no copy of the script on the host: skipped
+HEAVY_RUN_REMOTE_SCRIPT="$T/none.sh" bash "$S" --host auto -- touch "$T/ran15g" 2> "$T/e15g"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran15g" ] && grep -q "hb has no $T/none.sh" "$T/e15g" && ok "missing script: skipped, 75" || bad "15g: rc $rc $(cat "$T/e15g")"
+# 15h. an explicit host
+bash "$S" --host hc -- bash -c "$where" "$T/w15h" 2>/dev/null
+[ "$(cat "$T/w15h")" = "$T/hosts/hc" ] && ok "--host NAME runs there" || bad "15h on $(cat "$T/w15h" 2>/dev/null)"
+# 15i. arguments reach the host exactly (spaces, quotes, $, globs)
+bash "$S" --host hb -- bash -c 'printf "%s|" "$@" > "$0"' "$T/w15i" "a b" "c'd" '$HOME' '*' 2>/dev/null
+[ "$(cat "$T/w15i")" = "a b|c'd|\$HOME|*|" ] && ok "arguments arrive exactly" || bad "15i: $(cat "$T/w15i" 2>/dev/null)"
+# 15j. on the host the job takes THAT host's lock, and finds ~/.local/bin and the mise shims first on PATH
+bash "$S" --host hb --who lane-remote -- bash -c 'cat "$HOME/.cache/heavy-job.lock.holder" > "$0"; echo "$PATH" >> "$0"' "$T/w15j" 2>/dev/null
+grep -q '^who=lane-remote ' "$T/w15j" && ok "the remote job holds the remote lock" || bad "15j holder: $(cat "$T/w15j")"
+grep -q "^$T/hosts/hb/.local/bin:$T/hosts/hb/.local/share/mise/shims:" "$T/w15j" && ok "remote PATH: ~/.local/bin and mise shims first" || bad "15j PATH: $(tail -n 1 "$T/w15j")"
+# 15k. this host in the list runs here, without ssh, under this host's lock
+: > "$STUB_LOG"
+HEAVY_RUN_HOSTS="$(hostname -s 2>/dev/null || hostname) ha" bash "$S" --host auto -- bash -c "cat '$H' > \"\$0\"" "$T/w15k" 2>/dev/null
+[ ! -s "$STUB_LOG" ] && grep -q '^who=' "$T/w15k" && ok "this host: run here, no ssh, local lock" || bad "15k: ssh log [$(cat "$STUB_LOG")] holder [$(cat "$T/w15k" 2>/dev/null)]"
+# 15l. usage: a bad host name, an empty list, --dir without --host
+for args in "--host a;b -- true" "--host -x -- true" "--dir /tmp -- true" "--host"; do
+  # shellcheck disable=SC2086
+  bash "$S" $args >/dev/null 2>&1; rc=$?
+  [ $rc -eq 22 ] && ok "usage '$args': 22" || bad "usage '$args': rc $rc"
+done
+HEAVY_RUN_HOSTS="ok -bad" bash "$S" --host auto -- touch "$T/ran15l" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran15l" ] && ok "a bad name in HEAVY_RUN_HOSTS: 22" || bad "bad list: rc $rc"
+HEAVY_RUN_HOSTS="" bash "$S" --host auto -- touch "$T/ran15l" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran15l" ] && ok "an empty HEAVY_RUN_HOSTS: 22" || bad "empty list: rc $rc"
+# 15m. the look is the host's own --probe, so a live run QUEUED there (lock free) makes it busy, never a free pick
+sleep 4 & SP=$!; BG=$SP
+waitfor "[ -r /proc/$SP/stat ]"
+mkdir -p "$T/hosts/ha/.cache/heavy-job.lock.queue"; : > "$T/hosts/ha/.cache/heavy-job.lock"
+: > "$T/hosts/ha/.cache/heavy-job.lock.queue/00000000000000000001.$SP.$(pst $SP)"
+bash "$S" --host auto -- bash -c "$where" "$T/w15m" 2> "$T/e15m"
+[ "$(cat "$T/w15m")" = "$T/hosts/hb" ] && grep -q 'on hb (ha busy; hb free)' "$T/e15m" && ok "--host auto: a live run queued on a host (lock free) is busy" \
+  || bad "15m ran on $(cat "$T/w15m" 2>/dev/null): $(cat "$T/e15m")"
+kill $SP 2>/dev/null; wait $SP 2>/dev/null; BG=""
+# 15n. a copy older than the queue (no --probe: usage, 22) is skipped and said, never taken as free
+printf '#!/usr/bin/env bash\nexit 22\n' > "$T/old-heavy-run.sh"
+HEAVY_RUN_REMOTE_SCRIPT="$T/old-heavy-run.sh" bash "$S" --host auto -- touch "$T/ran15n" 2> "$T/e15n"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran15n" ] && grep -q 'ha refuses --probe (an older heavy-run, or a bad lock path)' "$T/e15n" \
+  && ok "an older copy (no --probe): skipped and said, 75" || bad "15n: rc $rc $(cat "$T/e15n")"
+# 15o. --probe asks this host; with --host it is a usage error
+: > "$STUB_LOG"
+bash "$S" --probe --host auto >/dev/null 2> "$T/e15o"; rc=$?
+[ $rc -eq 22 ] && [ ! -s "$STUB_LOG" ] && grep -q 'does not go with --host' "$T/e15o" \
+  && ok "--probe with --host: 22, said, no host asked" || bad "15o: rc $rc ssh log [$(cat "$STUB_LOG")] $(cat "$T/e15o")"
+unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
