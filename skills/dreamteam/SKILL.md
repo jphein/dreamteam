@@ -673,9 +673,12 @@ failed-payment block on the private jphein repos, row 9e50f61f, Sat 2026-11-28:
 host and its rc is captured (never through a pipe):
 
 ```
-bash ~/Projects/dreamteam/scripts/local-gate-status.sh <owner/repo> <head sha> success \
+bash ~/Projects/dreamteam/scripts/local-gate-status.sh [--ran-on <host>] <owner/repo> <head sha> success \
   "<suite> (<passed>/<total>, ionice on <host>)" 0 <pr url>
 ```
+
+When the suite ran on another host than the one posting (a heavy-run job on serialhub, posted from familiar), pass
+`--ran-on serialhub`: the status then reads "serialhub (via familiar): …", never just "familiar" (friction e46c651).
 
 posts a `local-gate` commit status on that sha (`failure` with the rc when it was
 red); the merge compares the sha with `git ls-remote` and goes by it, and the
