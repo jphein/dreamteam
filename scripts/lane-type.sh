@@ -16,7 +16,8 @@
 #   1. the session's active pane is resolved ONCE to its pane id (%N); every key and read goes to that pane, so a pane
 #      made active meanwhile cannot redirect the keys;
 #   2. C-u (clear the box), then the text with send-keys -l, then LANE_TYPE_PAUSE (1 s), then Enter;
-#   3. the pane is read every LANE_TYPE_STEP (0.5 s) for LANE_TYPE_WAIT (3 s):
+#   3. the pane is read every LANE_TYPE_STEP (0.5 s) for LANE_TYPE_WAIT (8 s; Sen 15:3x, poke measured a 400-char line
+#      still drawn ~3 s after a good Enter, dreamteam 350, so a shorter wait could send a needless second Enter):
 #        tmux capture-pane -p -e -t <pane> | scripts/lib/pane_plain.py --typed / --state / (plain);
 #   4. if the box still holds the text after the whole wait, Enter ONCE more and read again for LANE_TYPE_WAIT;
 #      never a third Enter;
@@ -27,13 +28,13 @@
 #   Otherwise exit 3 with "NOT submitted" and the box's text on stderr. Every tmux failure is 3, naming the step.
 # The text is one line: a control character (newline, tab, ESC, CR) is refused (22) before any key is sent.
 #
-# Env: LANE_TYPE_PAUSE (1), LANE_TYPE_WAIT (3), LANE_TYPE_STEP (0.5): seconds; DREAMTEAM_TMUX_SOCKET (tmux -L);
+# Env: LANE_TYPE_PAUSE (1), LANE_TYPE_WAIT (8), LANE_TYPE_STEP (0.5): seconds; DREAMTEAM_TMUX_SOCKET (tmux -L);
 #   CLAUDE_PLUGIN_ROOT (where scripts/lib/pane_plain.py is).
 # Exit: 0 submitted and seen · 3 not submitted, unconfirmed, or a tmux step failed · 22 usage.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 PANE_PLAIN="$ROOT/scripts/lib/pane_plain.py"
-PAUSE="${LANE_TYPE_PAUSE:-1}"; WAIT="${LANE_TYPE_WAIT:-3}"; STEP="${LANE_TYPE_STEP:-0.5}"
+PAUSE="${LANE_TYPE_PAUSE:-1}"; WAIT="${LANE_TYPE_WAIT:-8}"; STEP="${LANE_TYPE_STEP:-0.5}"
 num='^[0-9]+([.][0-9]+)?$'
 for v in "$PAUSE" "$WAIT" "$STEP"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_PAUSE/WAIT/STEP must be seconds (got '$v')" >&2; exit 22; }; done
 

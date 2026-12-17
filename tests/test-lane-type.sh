@@ -140,6 +140,12 @@ u22() { local why=$1; shift; scenario sent 1; run "$@"
   [ "$(rc)" = 22 ] && ! grep -qE '^(RESOLVE|CU|LIT|ENTER)' "$S/keys.log" && ok "usage ($why): 22, nothing sent" || bad "usage ($why): rc $(rc)"; }
 u22 "no arguments"; u22 "a session and no text" lane1; u22 "--compact alone" --compact; u22 "--compact with text" --compact lane1 extra
 u22 "a session name that is not plain" 'bad;name' hi; u22 "an empty text" lane1 ""
+# the default wait is 8 s (Sen 15:3x: poke measured a 400-char line still drawn ~3 s after a good Enter, dreamteam 350):
+# with LANE_TYPE_WAIT unset and a 1 s step, the box is read 8 times before the second Enter
+scenario sent 2
+env -u LANE_TYPE_WAIT LT_STATE="$S" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" LANE_TYPE_STEP=1 bash "$LT" lane1 "$TEXT" > "$TMP/out" 2> "$TMP/err"; echo $? > "$TMP/rc"
+n8=$(awk '/^ENTER/{e++} e==1 && /^CAPTURE/{c++} END{print c+0}' "$S/keys.log")
+[ "$(rc)" = 0 ] && [ "$n8" = 8 ] && ok "the default wait is 8 s: 8 reads at a 1 s step before the second Enter" || bad "default wait: rc $(rc), $n8 reads before Enter 2 (want 8)"
 scenario sent 1; run lane1 "$(printf 'two\nlines')"
 [ "$(rc)" = 22 ] && ! grep -qE '^(CU|LIT|ENTER)' "$S/keys.log" && ok "a control character in the text: 22, nothing sent" || bad "ctrl: rc $(rc)"
 
