@@ -30,8 +30,9 @@ seams. It pins:
 - usage: `--probe` with `--host`, a bad host name accepted, `--dir` alone accepted.
 
 On the first full run (familiar, ionice -c3) 43 of 44 went red. "--probe with --host" survived, because 15o checked only the rc and the
-mutated path also ended at a 22. 15o now also checks the message and that no host was asked; that mutant alone then went red. The full
-44-mutant run is repeated at the merge head (the PR comment carries the result).
+mutated path also ended at a 22. 15o now also checks the message and that no host was asked; that mutant alone then went red. The
+second full run had 44 of 44 red, but "args not quoted" left a one-byte file named `bash` in the checkout on both runs, so the suite now
+runs from its own temp directory (`$T/cwd`); that mutant stays red and leaves nothing behind.
 
 **Not covered:** a live `--host auto` run against the real serialhub, gpu0 and gpu1 (every host case uses the stub); a remote login
 shell other than bash (the `%q` quoting assumes bash, as the header says); ssh's own 255 is not told apart from a job's 255.
