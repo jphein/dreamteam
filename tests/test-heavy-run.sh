@@ -410,6 +410,28 @@ for m in 0 x 1234567; do
   [ $rc -eq 22 ] && [ ! -e "$T/ran15m" ] && ok "side: --side-max $m is 22" || bad "--side-max $m: rc $rc"
 done
 bash "$S" --probe --side true 2>/dev/null; rc=$?; [ $rc -eq 22 ] && ok "side: --probe with --side is 22" || bad "probe + side: rc $rc"
+# the group gets TERM first (a side that cleans up on TERM is let to), not only KILL (xreview 476 r1 6)
+: > "$SP"; rm -f "$T/term16"
+bash "$S" --wait 20 --side "trap 'echo term >> \"$T/term16\"; exit 0' TERM; $side" -- bash -c "$(upto 1 0)"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/term16" 2>/dev/null)" = term ] && ok "side: TERM reaches the group before KILL" || bad "side TERM: rc $rc, [$(cat "$T/term16" 2>/dev/null)]"
+# setsid that forks (it does when its caller leads a group): the sides' real group is still found, run and stopped
+# (xreview 476 r1 4); a stand-in setsid on PATH that always forks
+mkdir -p "$T/fork16" "$T/nogrp16"
+RS=$(command -v setsid)   # each case runs in a session of its own: a red one (a watchdog's `kill -KILL 0` in the
+# caller's group) once SIGKILLed this whole test
+printf '#!/usr/bin/env bash\nexec %q -f "$@"\n' "$RS" > "$T/fork16/setsid"
+printf '#!/usr/bin/env bash\nexec "$@"\n' > "$T/nogrp16/setsid"   # never a group of its own
+chmod +x "$T/fork16/setsid" "$T/nogrp16/setsid"
+: > "$SP"
+"$RS" -w env PATH="$T/fork16:$PATH" bash "$S" --wait 20 --side "$side" -- bash -c "$(upto 1 0)" 2> "$T/e16f"; rc=$?
+[ $rc -eq 0 ] && [ "$(wc -l < "$SP")" -ge 1 ] && [ "$(live "$SP")" -eq 0 ] && ok "side: a forking setsid still gives one stopped group" \
+  || bad "forking setsid: rc $rc, $(wc -l < "$SP") started, $(live "$SP") live: $(cat "$T/e16f")"
+# no group of its own: 70, CMD not run, and no side ever started
+: > "$SP"; rm -f "$T/ran16n"
+"$RS" -w env PATH="$T/nogrp16:$PATH" bash "$S" --wait 20 --side "$side" -- touch "$T/ran16n" 2> "$T/e16n"; rc=$?
+sleep 0.5
+[ $rc -eq 70 ] && [ ! -e "$T/ran16n" ] && [ ! -s "$SP" ] && ok "side: no group of their own: 70, neither CMD nor a side ran" \
+  || bad "no group: rc $rc, CMD $([ -e "$T/ran16n" ] && echo ran || echo not run), $(wc -l < "$SP") sides: $(cat "$T/e16n")"
 
 # 17. --host carries --side and --side-max to the host: the run there starts the sides, bounds them and stops them.
 # Never silently dropped (16 and 15 met on a rebase, 2026-12-17).
@@ -421,6 +443,21 @@ bash "$S" --host hb --wait 20 --side "$side" -- bash -c "$(upto 1 0)" 2>/dev/nul
 : > "$SP"; rm -f "$T/mid17"
 bash "$S" --host hb --wait 20 --side-max 1 --side "$side" -- bash -c "$(upto 1 -); sleep 3.5; read -r p _ < '$SP'; s=\$(cat /proc/\$p/stat 2>/dev/null); s=\${s##*) }; [ -n \"\$s\" ] && [ \"\${s%% *}\" != Z ] && echo alive > '$T/mid17' || echo gone > '$T/mid17'" 2>/dev/null
 [ "$(cat "$T/mid17" 2>/dev/null)" = gone ] && ok "--host: --side-max reaches the host" || bad "17 side-max: $(cat "$T/mid17" 2>/dev/null)"
+# every side goes, each byte for byte (spaces, quotes, $, ;, a newline) (xreview 476 r1 6)
+: > "$SP"; rm -f "$T/bytes17"
+odd=$'printf \'%s\\n\' \'a b;"c"$x\' > '"'$T/bytes17'"$'\nprintf second >> '"'$T/bytes17'"
+bash "$S" --host hb --wait 20 --side "$side" --side "$odd" --side "$side" -- bash -c "$(upto 2 -); for i in \$(seq 100); do grep -q second '$T/bytes17' 2>/dev/null && exit 0; sleep 0.05; done; exit 9" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ "$(wc -l < "$SP")" -eq 2 ] && [ "$(live "$SP")" -eq 0 ] && ok "--host: three sides go, two loops stopped" || bad "17 three sides: rc $rc, $(wc -l < "$SP") loops, $(live "$SP") live"
+[ "$(cat "$T/bytes17" 2>/dev/null)" = $'a b;"c"$x\nsecond' ] && ok "--host: side text arrives byte for byte" || bad "17 bytes: [$(cat "$T/bytes17" 2>/dev/null)]"
+# a host copy older than --side: a job without sides still runs there; one with sides is 22 there, CMD never run
+# (xreview 476 r1 3)
+grep -v -e '^ *--side) ' -e '^ *--side-max) ' "$S" > "$T/old17.sh"
+grep -q -e '--side) ' "$T/old17.sh" && bad "17: the old copy still parses --side" || ok "17: the old copy has no --side"
+HEAVY_RUN_REMOTE_SCRIPT="$T/old17.sh" bash "$S" --host hb --wait 20 -- bash -c 'exit 7' 2>/dev/null; rc=$?
+[ $rc -eq 7 ] && ok "--host: no sides, an older copy still runs the job" || bad "17 old copy, no sides: rc $rc"
+: > "$SP"; rm -f "$T/ran17o"
+HEAVY_RUN_REMOTE_SCRIPT="$T/old17.sh" bash "$S" --host hb --wait 20 --side "$side" -- touch "$T/ran17o" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran17o" ] && [ ! -s "$SP" ] && ok "--host: sides on an older copy: 22, CMD not run" || bad "17 old copy with sides: rc $rc"
 unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
 
 echo "heavy-run: $pass passed, $fail failed"
