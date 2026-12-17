@@ -51,7 +51,7 @@ trap 'tmux -L $LW kill-server 2>/dev/null; reap_stubs; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/state" "$T/checks" "$T/leadcwd"
 cat > "$T/bin/claude" <<'EOF'
 #!/bin/bash
-echo "stub claude $*" > "${STUB_OUT:?}/claude.args"; echo "$#" > "$STUB_OUT/claude.argc"; printf '%s' "${!#}" > "$STUB_OUT/claude.last"; pwd -P > "$STUB_OUT/claude.cwd"; ls -l /proc/$$/fd > "$STUB_OUT/claude.fds" 2>&1; echo $$ > "$STUB_OUT/claude.pid"; echo x >> "$STUB_OUT/claude.starts"
+echo "stub claude $*" > "${STUB_OUT:?}/claude.args"; echo "$#" > "$STUB_OUT/claude.argc"; printf '%s' "${!#}" > "$STUB_OUT/claude.last"; pwd -P > "$STUB_OUT/claude.cwd"; printf '%s' "${AGENT_MAIL_FROM-<unset>}" > "$STUB_OUT/claude.mailfrom"; ls -l /proc/$$/fd > "$STUB_OUT/claude.fds" 2>&1; echo $$ > "$STUB_OUT/claude.pid"; echo x >> "$STUB_OUT/claude.starts"
 got=""; IFS= read -r -t 3 got; printf '%s' "$got" > "$STUB_OUT/claude.stdin"; sleep 40
 EOF
 chmod +x "$T/bin/claude"
@@ -80,7 +80,7 @@ run() { bash "$WD" 2>&1; }
 S8=$(printf "%08x" $(( ($$ * 65537 + RANDOM * 32768 + RANDOM) & 0xffffffff )))   # ROW: the id is UNIQUE PER RUN: the watchdog refuses to start a lead while ANY process on the host carries it in its command line, so a second suite at once (every stub carried the same fixed id) collided through the process table
 SID=${S8}-2222-3333-4444-555555555555
 OTHER=99999999-8888-7777-6666-555555555555
-reset() { reap_stubs; rm -f "$T/claude.args" "$T/claude.cwd" "$T/claude.pid" "$T/state/lead-watchdog.relaunches" "$T/state/lead-watchdog.off" "$T/scope-run.log" "$T/scope-fail.log" "$T/hook.count" "$T/hook.at" "$T/hook.send" "$T/hook.send-pane" "$T/hook.respawn" "$T/hook.pause" "$T/elsewhere.out" "$T/claude.fds" "$T/claude.stdin" "$T/claude.starts" "$T/state/lead-launch.last"; }
+reset() { reap_stubs; rm -f "$T/claude.args" "$T/claude.cwd" "$T/claude.pid" "$T/state/lead-watchdog.relaunches" "$T/state/lead-watchdog.off" "$T/scope-run.log" "$T/scope-fail.log" "$T/hook.count" "$T/hook.at" "$T/hook.send" "$T/hook.send-pane" "$T/hook.respawn" "$T/hook.pause" "$T/elsewhere.out" "$T/claude.fds" "$T/claude.stdin" "$T/claude.starts" "$T/claude.mailfrom" "$T/state/lead-launch.last"; }
 sess_file() { printf 'session=%s\npane=%s\ncwd=%s\n' "$SID" "${1:-lwtest:0.0}" "${2:-$CWDR}" > "$T/state/lead.session"; }
 fresh() {  # a server with one session `lwtest`, one pane at a bash prompt; $1 = text to print first
     tmux -L $LW kill-server 2>/dev/null; reset
@@ -105,6 +105,8 @@ out=$(run); grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running ch
 fresh ""; sess_file; sleep 1.2
 out=$(run)
 grep -q "^CHECK lead-liveness ok · relaunched ${S8} in lwtest:0.0 .* from lead.session in scope lead-lwtest$$.scope" <<<"$out" && resumed && ok "dead at a prompt + lead.session → the lead is resumed from the file" || bad "relaunch: $out $(cat "$T/claude.args" 2>&1)"
+# Flow row e57241c9: the lead's mail must carry its name; agent-mail falls back to `agent` with AGENT_MAIL_FROM unset
+[ "$(cat "$T/claude.mailfrom" 2>/dev/null)" = sen ] && ok "…and the relaunched lead's claude carries AGENT_MAIL_FROM=sen (its mail is from=sen, not from=agent)" || bad "relaunched lead's AGENT_MAIL_FROM: $(cat "$T/claude.mailfrom" 2>&1)"
 [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && ok "relaunch recorded once" || bad "relaunch history"
 grep -q -- "^--unit=lead-lwtest$$ -p ManagedOOMPreference=avoid claude --resume $SID --permission-mode bypassPermissions --model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/scope-run.log" 2>/dev/null \
   && ok "the lead is launched through the scope runner: its own named unit, the oomd preference set at creation, the lead's model" || bad "scope call: $(cat "$T/scope-run.log" 2>&1)"
@@ -332,6 +334,11 @@ out=$( cd "$T" && timeout 10 bash "$LA" "$T/state" extra 2>&1 ); rc=$?
 [ "$rc" = 3 ] && [ ! -e "$T/claude.args" ] && ok "launcher alone, with two arguments: exit 3" || bad "launcher two args: rc=$rc"
 reap_stubs; reset; sess_file; ( cd "$T" && setsid bash "$LA" "$T/state" > /dev/null 2>&1 < /dev/null & ); for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.args" ] && break; sleep 0.3; done
 resumed && ok "launcher alone, given ITS OWN state directory: it starts the lead" || bad "launcher own state: $(cat "$T/claude.args" 2>&1)"
+[ "$(cat "$T/claude.mailfrom" 2>/dev/null)" = sen ] && ok "launcher alone, AGENT_MAIL_FROM unset where it ran: the lead's claude carries AGENT_MAIL_FROM=sen" || bad "launcher alone, mail sender: $(cat "$T/claude.mailfrom" 2>&1)"
+reap_stubs; reset; sess_file; cp "$T/env.sh" "$T/env.sh.keep"; echo 'export AGENT_MAIL_FROM=agent' > "$T/env.sh"
+( cd "$T" && export AGENT_MAIL_FROM=luna && setsid bash "$LA" "$T/state" > /dev/null 2>&1 < /dev/null & ); for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.mailfrom" ] && break; sleep 0.3; done
+mv "$T/env.sh.keep" "$T/env.sh"
+[ "$(cat "$T/claude.mailfrom" 2>/dev/null)" = sen ] && ok "launcher: a sender name inherited by the pane (luna) or set by the env file (agent) is replaced by sen" || bad "launcher, inherited or env-file sender kept: $(cat "$T/claude.mailfrom" 2>&1)"
 reap_stubs
 
 # ── THE RULING'S RACE (PR comment 7128795764): a launch appears BETWEEN the gate and the act ─────────────────
