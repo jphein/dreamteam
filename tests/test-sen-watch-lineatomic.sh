@@ -139,7 +139,8 @@ rm -f "$TMP/seen.t"; touch "$TMP/seen.t"
 [ "$(cat "$TMP/seen.t")" = "a line" ] && [ "$(cat "$TMP/emitted.t")" = "[squire] a line" ] && pass "emit-then-record: an open output emits the line, then records it" || fail "record chain broken on a good write"
 
 # --- the rest of the shared-pipe writers go through lineout; the heartbeat dies with the watch -------------------
-for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
+# squire and sent print through emit_seen (seen-first fix, Sen 12-17 13:5x), whose print is lineout
+for pat in 'emit_seen "\$seen" "\$l" "\[squire\] \$l"' 'emit_seen "\$sentseen" "\$id" "\[sent\] \$l"' "if printf '%s\\\\n' \"\$3\" | lineout ''" "bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
   grep -q -- "$pat" "$W" && pass "writer converted: $pat" || fail "not converted: $pat"
 done
 grep -q 'kill "$HB_PID"' "$W" && pass "the EXIT cleanup stops the heartbeat loop" || fail "cleanup does not stop the heartbeat"
@@ -159,14 +160,12 @@ if [ -n "$hp" ] && ! kill -0 "$hp" 2>/dev/null; then pass "the heartbeat loop en
 
 # --- rounds 2 and 3 (xreview on #433): emit-then-record, a lost delivery is exit 1, EAGAIN, the follower writer in its group ---
 grep -q 'command -v python3' "$W" && pass "a missing python3 stops the watch at the start with one plain line" || fail "no python3 check"
-cat > "$TMP/needle-squire" <<'EOT'
-printf '[squire] %s\n' "$l" | lineout '' && printf '%s\n' "$l" >> "$seen"
+# emit-then-record now lives in ONE place, emit_seen (the squire and sent loops call it; their calls are pinned above)
+cat > "$TMP/needle-emit" <<'EOT'
+  if printf '%s\n' "$3" | lineout ''; then printf '%s\n' "$2" >> "$1"; fi
 EOT
-cat > "$TMP/needle-sent" <<'EOT'
-printf '[sent] %s\n' "$l" | lineout '' && printf '%s\n' "$id" >> "$sentseen"
-EOT
-grep -qF -f "$TMP/needle-squire" "$W" && pass "squire: recorded as seen only after the line was emitted" || fail "squire records before it emits"
-grep -qF -f "$TMP/needle-sent" "$W" && pass "sent: recorded as seen only after the line was emitted" || fail "sent records before it emits"
+grep -qF -f "$TMP/needle-emit" "$W" && pass "squire and sent: recorded as seen only after the line was emitted (emit_seen)" || fail "emit_seen records before it emits"
+grep -qE '"\$seen" "\$l" "\[squire\]' "$W" && grep -qE '"\$sentseen" "\$id" "\[sent\]' "$W" && pass "squire records the line, sent records the id" || fail "squire/sent record the wrong key"
 # EAGAIN: a NON-BLOCKING pipe filled to capacity: the filter waits and retries the same record, nothing is lost
 cat > "$TMP/nb.py" <<'PY'
 import os, subprocess, sys, time, fcntl
