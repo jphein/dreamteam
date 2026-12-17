@@ -110,5 +110,7 @@ mutant "sides keep the lock fd"    '"${SIDES[@]}" 9>&- &'                       
 mutant "status lost with sides"    'exit "$rc"'                                   'exit 0'
 mutant "side-max unchecked"        '[[ "$SIDEMAX" =~ ^[1-9][0-9]{0,5}$ ]]'        '[[ "$SIDEMAX" =~ ^[0-9]+$ ]]'
 mutant "probe takes sides"         '[ $# -eq 0 ] && [ ${#SIDES[@]} -eq 0 ] || usage' '[ $# -eq 0 ] || usage'
+mutant "remote sides dropped"      'for s in "${SIDES[@]}"; do run="$run --side $(q "$s")"; done' ':'
+mutant "remote side-max dropped"   '--who $(q "$WHO") --side-max $SIDEMAX"'       '--who $(q "$WHO")"'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
