@@ -16,7 +16,7 @@ the fleet default moved.
 - A value not in a plain form gives the default, with one line on stderr. It never produces a broken command line and never
   falls back to the session's own model.
 
-**Suite: `tests/test-lead-watchdog.sh`, 170 checks** (162 before; section 11b replaced, and two older checks changed):
+**Suite: `tests/test-lead-watchdog.sh`, 170 checks at the first push, 178 after round 1** (162 before; section 11b replaced, and two older checks changed):
 - the scope call carries `--model claude-mythos-5-1` when the env file names none;
 - **the case Sen asked for:** settings.json says `claude-opus-5-5`, and the launch line says `--model claude-mythos-5-1`, with
   no "opus" anywhere in it;
@@ -42,11 +42,34 @@ the fleet default moved.
 | M5 | `--model` only when `LEAD_MODEL` is set (the old optional form) |
 | M6 | the default is never applied |
 | M7 | settings.json `.model` read again |
+| M8 | settings.json read and its value dropped (the static check) |
+| M9 | no stderr line for a value not in a plain form |
+| M10 | `LEAD_MODEL_DEFAULT` not readonly, so the env file can move it |
+| M11 | the plain form widened to 65 characters (`{0,64}`) |
 
-The counts are in the PR.
+Result: 11/11 RED on a green baseline (178 ok, 0 failed; full-tree copy at the r1 fixes, 12-17 09:3x-10:2x). The runner copies every file git lists and stops unless the unmutated copy is green.
+
+**xreview round 1 (HOLD, 6 findings, comment 7814732703), fixed:**
+- **(1)** An env file could set `LEAD_MODEL_DEFAULT` itself. It is now `readonly` before the file is sourced. New check: an env
+  file setting `LEAD_MODEL_DEFAULT=claude-opus-5-5` still gives Mythos. Mutant M10 (not readonly).
+- **(2, 3)** The env file is shell code sourced in the launcher. A function named `exec`, `readonly MODEL` or `unset LR_SID` can
+  break any guarantee. This is pre-existing and not fixable while the file must export the lead's environment. The script
+  header now says the file is TRUSTED code, outside every guarantee, and the model rule holds for a file that only sets
+  variables.
+- **(4)** The policy pin now needs exactly ONE price-table row naming the Sen row's model. The literal `claude-mythos-5-1` stays
+  on purpose (JP's word): moving Sen off Mythos means editing the policy, the launcher and this test.
+- **(5)** New checks: the stderr line for a value not in a plain form (the launcher run directly, so its stderr is captured);
+  the plain form's edges (64 characters pass; 65, upper case, a leading dot and empty all give the default); no code line of
+  the launcher names a settings file. Mutants M8 (settings read, value dropped), M9 (no stderr line), M11 ({0,64}).
+- **(6)** The runner copied only scripts/, tests/ and docs/, and the copy was NOT green (hooks.json and the unit checks failed),
+  so every mutant would have looked killed. The first run was stopped for this reason. It now copies every file git lists
+  and stops unless the unmutated copy is green.
+- The suite is now 178 checks.
 
 **Not covered:**
 - The live lead. The suite runs the launcher against a stub `claude`; it does not check what model a real resumed session
   reports. The next real relaunch of Sen is that check: its transcript's assistant records should name `claude-mythos-5-1`.
-- `cc <model>` on familiar still writes settings.json for the fleet; nothing here stops a person from changing the lead's model
-  in-session with `/model`, which lasts until the next relaunch.
+- The other direction is not covered. `/model` typed in the lead's session changes its model until the next relaunch, AND
+  Claude Code persists the choice to settings.json `.model`, which is the fleet default. On 2026-12-17 Sen's in-session
+  `/model` moved every settings-default lane to Mythos (09:14:18) until `cc opus` put it back (Sen 09:3x). This PR stops the
+  fleet default from moving the lead; nothing here stops the lead's `/model` from moving the fleet default.

@@ -405,6 +405,9 @@ reset; sess_file; out=$(LEAD_SCOPE_RUN="$T/bin/scope-fail" la); rc=$?
 [ "$rc" != 0 ] && [ -s "$T/scope-fail.log" ] && [ ! -e "$T/claude.args" ] && [ "$(holders)" = 0 ] && ok "launcher: the scope runner FAILS (scope not created) → no claude ran (exit $rc)" || bad "launcher failing runner: rc=$rc $out"
 reset; mkdir -p "$T/locked"; sess_file lwtest:0.0 "$(cd "$T/locked" && pwd -P)"; chmod 000 "$T/locked"; out=$(la); rc=$?; chmod 755 "$T/locked"
 [ "$rc" = 6 ] && grep -q 'refused: cannot enter the recorded directory' <<<"$out" && [ ! -e "$T/claude.args" ] && [ ! -e "$T/scope-run.log" ] && ok "launcher: the recorded directory cannot be entered → exit 6, nothing started (no launch from another directory)" || bad "launcher cd: rc=$rc $out"
+reset; sess_file; printf 'export LEAD_MODEL="claude; rm -rf /"\n' > "$T/env-badmodel.sh"; out=$(LEAD_LAUNCH_ENV="$T/env-badmodel.sh" la)
+grep -q "lead-launch: LEAD_MODEL from $T/env-badmodel.sh is not in a plain form; using claude-mythos-5-1" <<<"$out" && grep -q -- "--model claude-mythos-5-1 " "$T/claude.args" 2>/dev/null \
+  && ok "a LEAD_MODEL not in a plain form says so on stderr, once, and the default is used" || bad "bad-model stderr: $out / $(cat "$T/claude.args" 2>&1)"
 reset; sess_file; out=$(LEAD_LAUNCH_ENV="$T/no-such-env.sh" la); rc=$?
 [ "$rc" = 6 ] && grep -q 'refused: the launch-env file is not readable' <<<"$out" && [ ! -e "$T/claude.args" ] && ok "launcher: no launch-env file → exit 6, nothing started" || bad "launcher env: rc=$rc $out"
 reset; sess_file; printf 'export FROM_ENV=1\nfalse\n' > "$T/env-false.sh"; ( cd "$T" && LEAD_LAUNCH_ENV="$T/env-false.sh" setsid bash "$LA" > /dev/null 2>&1 < /dev/null & ); for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.args" ] && break; sleep 0.2; done
@@ -515,6 +518,19 @@ printf 'export LEAD_MODEL="claude; rm -rf /"\n' > "$T/env.sh"
 relaunch_args
 grep -q -- "--resume $SID2 --permission-mode bypassPermissions --model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && [ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] \
   && ok "a LEAD_MODEL not in a plain form gives the default, the command line still whole (argc 7)" || bad "odd LEAD_MODEL: argc=$(cat "$T/claude.argc" 2>&1) $(cat "$T/claude.args" 2>&1)"
+printf 'LEAD_MODEL_DEFAULT=claude-opus-5-5\n' > "$T/env.sh"           # xreview #480 r1: the file must not move the fallback
+relaunch_args
+grep -q -- "--model claude-mythos-5-1 relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && ! grep -q -- "opus" "$T/claude.args" \
+  && ok "an env file that sets LEAD_MODEL_DEFAULT (not LEAD_MODEL) cannot move the fallback: the default" || bad "env file moved the default: $(cat "$T/claude.args" 2>&1)"
+# the plain form's edges: 64 characters pass; 65, an upper-case letter, a leading dot and an empty value give the default
+m64=claude-$(printf 'a%.0s' $(seq 1 57))
+for case in "$m64:$m64" "${m64}b:claude-mythos-5-1" "claude-Opus-5-5:claude-mythos-5-1" ".claude-x:claude-mythos-5-1" ":claude-mythos-5-1"; do
+    val=${case%%:*}; want=${case#*:}
+    printf 'export LEAD_MODEL=%s\n' "$val" > "$T/env.sh"
+    relaunch_args
+    grep -q -- "--permission-mode bypassPermissions --model $want relaunched by lead-watchdog at " "$T/claude.args" 2>/dev/null && [ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] \
+      && ok "LEAD_MODEL '${val:0:20}…' (${#val} chars) gives --model ${want:0:24}" || bad "plain-form edge '$val': $(cat "$T/claude.args" 2>&1)"
+done
 : > "$T/env.sh"
 export LEAD_MODEL=claude-opus-5-5                                # inherited by the pane, not set by the env file
 relaunch_args
@@ -531,20 +547,23 @@ import re, sys
 t = open(sys.argv[1]).read()
 row = [l for l in t.splitlines() if l.startswith("| Sen (lead")]
 name = row[0].split("|")[4].strip() if len(row) == 1 else ""
-ids = ""
+found = []
 for l in t.splitlines():
     cells = [c.strip() for c in l.split("|")]
     if len(cells) > 3 and name and name in [n.strip() for n in cells[1].split("/")]:
         names = [n.strip() for n in cells[1].split("/")]
         idl = re.findall(r"`([^`]+)`", cells[2])
-        if len(idl) == len(names):
-            ids = idl[names.index(name)]
-print(ids)
+        found.append(idl[names.index(name)] if len(idl) == len(names) else "")
+print(found[0] if len(found) == 1 else "")   # exactly one mapping row (xreview #480 r1): two rows naming it is no answer
 PYEOF
 )
-def_id=$(sed -n 's/^LEAD_MODEL_DEFAULT=\([a-z0-9.-]*\)\( .*\)\{0,1\}$/\1/p' "$here/scripts/lead-launch.sh")
+def_id=$(sed -n 's/^readonly LEAD_MODEL_DEFAULT=\([a-z0-9.-]*\)$/\1/p' "$here/scripts/lead-launch.sh")
+# the literal is deliberate: JP's word is Mythos for the lead, so a policy edit that moves Sen off it must also edit this test
 [ -n "$pol_id" ] && [ "$pol_id" = "$def_id" ] && [ "$pol_id" = claude-mythos-5-1 ] \
   && ok "the launcher's default ($def_id) is MODEL-POLICY's Sen row ($pol_id)" || bad "default vs MODEL-POLICY: launcher '$def_id', policy '$pol_id'"
+# settings.json is never read: no line of the launcher outside a comment names it (a read whose result is dropped too)
+! grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -qiE 'settings|LEAD_LAUNCH_SETTINGS' \
+  && ok "the launcher reads no settings file (no code line names one)" || bad "the launcher names a settings file: $(grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -niE 'settings' | head -3)"
 # 10d. the resume brief (row 0f36e0d9): ONE argv, last, built by the launcher from the clock only
 [ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] && case "$(cat "$T/claude.last" 2>/dev/null)" in "relaunched by lead-watchdog at "[0-9][0-9][0-9][0-9]-*"re-arm your watches"*"scratch/lead/watch-once.sh"*"then read the tail of your session and the mail since") true ;; *) false ;; esac \
   && ok "the relaunch ends in ONE brief argument (argc 7: --resume id, --permission-mode, --model id, brief): the date, the watches to re-arm, the tail to read" || bad "brief: argc=$(cat "$T/claude.argc" 2>&1) last=$(cat "$T/claude.last" 2>&1)"

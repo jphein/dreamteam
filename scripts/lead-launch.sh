@@ -31,6 +31,10 @@
 # A refusal prints one line on stderr and writes it to lead-launch.last (for the watchdog's line). Exit: 3 no
 # valid record · 4 a lead is already there · 5 no scope runner · 6 the directory or the env file · 75 another
 # launch holds the lock · 126 the exec did not happen.
+# THE ENV FILE IS TRUSTED CODE (xreview #480 r1): it is sourced in this shell (it exists to export the lead's environment),
+# so whatever it does to the launcher's own state (a function named exec, readonly or unset launcher variables, traps)
+# is outside every guarantee here, the scope and the model alike. It is the same-uid file every Claude here sources;
+# the model rule (4c) holds for an env file that only sets variables.
 # THE CONTRACT: the lead is started ONLY through this launcher, by the watchdog and by people alike. A bare
 # `claude --resume <id>` takes no lock, so nothing here can make it atomic with anyone's check; the host-wide
 # search sees it once it runs, and that is all.
@@ -41,7 +45,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 . "$here/lib/lead-record.sh" || exit 2
 STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
 ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
-LEAD_MODEL_DEFAULT=claude-mythos-5-1    # docs/MODEL-POLICY.md, the Sen row (JP 12-06); tests/test-lead-watchdog.sh 11b pins the two together
+# The lead's model when the env file names none: docs/MODEL-POLICY.md, the Sen row (JP 12-06); tests/test-lead-watchdog.sh
+# 11b pins the two together. READONLY before the env file is sourced, so the file cannot move the fallback (xreview #480 r1).
+readonly LEAD_MODEL_DEFAULT=claude-mythos-5-1
 refuse() {  # <exit code> <reason>
     echo "lead-launch: refused: $2" >&2
     printf '%s %s\n' "$(date +%s)" "$2" > "$STATE/lead-launch.last" 2>/dev/null
