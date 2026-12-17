@@ -125,7 +125,7 @@ rm -f "$TMP/seen.t"; touch "$TMP/seen.t"
 [ "$(cat "$TMP/seen.t")" = "a line" ] && [ "$(cat "$TMP/emitted.t")" = "[squire] a line" ] && pass "emit-then-record: an open output emits the line, then records it" || fail "record chain broken on a good write"
 
 # --- the rest of the shared-pipe writers go through lineout; the heartbeat dies with the watch -------------------
-for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "setsid bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
+for pat in "printf '\[squire\] %s\\\\n' \"\$l\" | lineout ''" "printf '\[sent\] %s\\\\n' \"\$l\" | lineout ''" "bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
   grep -q -- "$pat" "$W" && pass "writer converted: $pat" || fail "not converted: $pat"
 done
 grep -q 'kill "$HB_PID"' "$W" && pass "the EXIT cleanup stops the heartbeat loop" || fail "cleanup does not stop the heartbeat"

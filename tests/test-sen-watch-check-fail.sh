@@ -8,7 +8,23 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 D="$ROOT/scripts/lib/check-fail-dedupe.py"; F="$ROOT/scripts/lib/check-fail-follow.sh"; W="$ROOT/scripts/sen-watch.sh"
-TMP="$(mktemp -d)" || exit 1; trap 'rm -rf "${TMP:?}"' EXIT
+TMP="$(mktemp -d)" || exit 1
+# own_pids / own_groups: this run's processes are the ones whose SEN_WATCH_STATE is under $TMP (fix/watch-orphans, 12-17:
+# a sweep keyed on "check-fail-follow" in a command line alone TERMed the LIVE watch's follower group and any shell whose
+# command text named the file). Never a group of this test itself.
+own_pids() { python3 -I - "$1" <<'PY'
+import os, sys
+pre = ("SEN_WATCH_STATE=" + sys.argv[1]).encode()
+for d in os.listdir("/proc"):
+    if not d.isdigit() or int(d) == os.getppid(): continue
+    try:
+        env = open("/proc/%s/environ" % d, "rb").read().split(b"\0")
+    except OSError: continue
+    if any(e == pre or e.startswith(pre + b"/") for e in env): print(d)
+PY
+}
+own_groups() { local me p g; me=$(ps -o pgid= -p $$ | tr -d ' '); for p in $(own_pids "$1"); do g=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' '); [ -n "$g" ] && [ "$g" != "$me" ] && echo "$g"; done | sort -u; }
+trap 'for p in $(own_pids "$TMP"); do kill -KILL "$p" 2>/dev/null; done; rm -rf "${TMP:?}"' EXIT
 PASS=0; FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
@@ -217,7 +233,12 @@ for _ in $(seq 1 70); do [ "$(wc -l < "$TMP/cnt3")" -ge 2 ] && break; sleep 0.1;
 [ "$(wc -l < "$TMP/cnt3")" -ge 2 ] && pass "(r3 #3) the source restarted after the deduper exited ($(wc -l < "$TMP/cnt3") runs)" || fail "(r3 #3) the follower hung on a source that idles after a failed print"
 p1=$(head -1 "$TMP/pids3" 2>/dev/null || echo 0)
 kill -0 "$p1" 2>/dev/null && fail "(r3 #3) the first source is still alive after the restart" || pass "(r3 #3) the first source was ended"
-for g in $(ps -eo pgid=,args= | awk -v p="$TMP/st9" 'index($0, "check-fail-follow") && !/awk/ {print $1}' | sort -u); do kill -TERM -- "-$g" 2>/dev/null; done
+# a decoy outside this run (its own session, "check-fail-follow" in its command line, like a live follower) must survive
+setsid bash -c 'echo $$ > "$0"; exec -a check-fail-follow-decoy sleep 300' "$TMP/decoy.pid" < /dev/null > /dev/null 2>&1 &
+for _ in $(seq 1 30); do [ -s "$TMP/decoy.pid" ] && break; sleep 0.1; done; decoy=$(cat "$TMP/decoy.pid" 2>/dev/null || echo 0)
+for g in $(own_groups "$TMP/st9"); do kill -TERM -- "-$g" 2>/dev/null; done
+sleep 0.3; kill -0 "$decoy" 2>/dev/null && pass "(watch-orphans) the r3 #3 sweep ends only this run's followers: a follower-named decoy outside it survives" || fail "(watch-orphans) the r3 #3 sweep killed a process outside this run (a live follower would die the same way)"
+kill -KILL "$decoy" 2>/dev/null
 kill "$f3" 2>/dev/null; wait "$f3" 2>/dev/null
 # r3 #6: kill -9 of the shell during the backoff: the sleeping child does not hold the lock
 mkdir "$TMP/st10"
