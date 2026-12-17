@@ -64,5 +64,7 @@ mut "H26 the greatest reload stamp decides, not the last event" $PY '        las
 '
 mut "H27 ENOENT from /proc is trusted as gone" $PY '            if pid_gone(pid):' '            if True:'
 mut "H28 an untrusted last stamp is passed over" $PY '        return None, "last reload stamp unreadable or in the future"' '        return None, None'
+mut "H29 an unparseable reload candidate is skipped" $PY '            last = BARRIER         # a later' '            pass                   # a later'
+mut "H30 a barrier last is read as no reload" $PY '        return None, "last reload record unreadable"' '        return None, None'
 echo "----"; echo "mutants: $n, red: $dead, not applied or not built: $bad"
 [ "$dead" -eq "$n" ] && [ "$bad" -eq 0 ]

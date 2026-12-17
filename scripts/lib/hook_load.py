@@ -28,6 +28,9 @@ def ts_epoch(s):
         return None
 
 
+BARRIER = object()               # the last reload candidate could not be parsed
+
+
 def last_reload(path, scan_bytes, now):
     """(epoch or None, None) on a complete read; (None, why) when the transcript could not be read whole or its last
     reload's stamp cannot be trusted."""
@@ -58,7 +61,8 @@ def last_reload(path, scan_bytes, now):
             continue
         try:
             o = json.loads(raw)
-        except ValueError:
+        except ValueError:         # a reload candidate that cannot be parsed is an unknown barrier (xreview #475 r3):
+            last = BARRIER         # a later readable reload supersedes it; an earlier one is never used in its place
             continue
         if not (isinstance(o, dict) and o.get("type") == "system" and o.get("subtype") == "local_command"):
             continue
@@ -68,6 +72,8 @@ def last_reload(path, scan_bytes, now):
         last = o
     if last is None:
         return None, None
+    if last is BARRIER:
+        return None, "last reload record unreadable"
     t = ts_epoch(last.get("timestamp"))
     if t is None or t > now + SKEW:  # an untrusted last stamp is said; an earlier reload is never used in its place
         return None, "last reload stamp unreadable or in the future"

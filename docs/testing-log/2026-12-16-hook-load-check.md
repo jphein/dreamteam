@@ -107,3 +107,18 @@ How the round-2 count was taken: the full run gave 27 of 28 red, with H18 NOT AP
 `last_reload` with new indentation). H18 was re-pointed, and the short-read helper was given the real clock (with
 `now=0` H25 went red on the stamp, not on the read). Then `ONLY='^H(18|25) '` gave both red for the right reason. The
 runner takes `ONLY=<regex>`.
+
+## Round 3 fixes (xreview r3 HOLD, 1 finding; log comment 7808609465)
+
+`last_reload` skipped a line that carried `Reloaded: ` but would not parse (`except ValueError: continue`). An earlier
+good reload then decided the verdict, so a truncated last reload could give ok. Now an unparseable reload candidate is
+an unknown barrier: a later readable reload supersedes it, and an earlier one is never used in its place. When the
+barrier is last, the session is stale and the line says "last reload record unreadable".
+
+New checks:
+- a good reload followed by a truncated reload record;
+- a good reload followed by a malformed record with bad UTF-8;
+- a truncated record followed by a good reload (the control: ok).
+
+65 checks. Mutants H29 (an unparseable candidate is skipped) and H30 (a barrier last reads as no reload) are new. The
+full run gave 30 of 30 red, none NOT APPLIED (`~/work/lp/p475-r3.out`).

@@ -155,6 +155,13 @@ rl "$MT" "$(iso $((MC + 1)))"; rl "$MT" "$(iso $(( $(date +%s) + 3600 )))"
 run2; has "a good reload followed by a future-stamped one: stale, said" "$OUT" ", last reload stamp unreadable or in the future)"
 rl "$MT" "$(iso $((MC + 1)))"; rl "$MT" "not-a-time"
 run2; has "a good reload followed by an unreadable stamp: stale, said" "$OUT" ", last reload stamp unreadable or in the future)"
+# xreview #475 r3: a truncated or malformed reload candidate after a good reload is an unknown barrier, said
+rl "$MT" "$(iso $((MC + 1)))"; printf '{"type":"system","subtype":"local_command","content":"<local-command-stdout>Reloaded: 1 ho\n' >> "$MT"
+run2; has "a good reload followed by a truncated reload record: stale, said" "$OUT" ", last reload record unreadable)"
+rl "$MT" "$(iso $((MC + 1)))"; printf '\x7b"type":"system", Reloaded: \xff\xfe\n' >> "$MT"
+run2; has "a good reload followed by a malformed (bad utf-8) reload record: stale, said" "$OUT" ", last reload record unreadable)"
+printf '{"type":"system","subtype":"local_command","content":"<local-command-stdout>Reloaded: 1 ho\n' >> "$MT"; rl "$MT" "$(iso $((MC + 1)))"
+run2; has "a truncated reload record followed by a good reload: the later readable one supersedes it, ok" "$OUT" "CHECK hook-load ok · 1 live sessions"
 rl "$MT" "$(iso $((MC + 1)))"
 run2; has "control: the last reload good and after the change: ok" "$OUT" "CHECK hook-load ok · 1 live sessions"
 # ENOENT from /proc is "gone" only when signal 0 agrees (hidepid hides live processes): a /proc that holds only stat
