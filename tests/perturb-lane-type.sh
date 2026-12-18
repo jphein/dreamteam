@@ -30,12 +30,14 @@ mutant "M2 no pause before Enter" 'sleep "$PAUSE"' ': "$PAUSE"'
 mutant "M3 no C-u" 'tm send-keys -t "$pane" C-u ||' 'true ||'
 mutant "M4 the box's own line counted as a prompt line" '  if [ "$(state)" = typed ] && typed | grep -Fq -- "$probe"; then n=$((n - 1)); fi' '  :'
 mutant "M5 an empty box alone is taken as submitted" $'        fi\n        RESULT=open ;;' $'        fi\n        RESULT=ok; return ;;'
-mutant "M6 a third Enter" $'  look\nfi\nif [ "$RESULT" = ok ]' $'  look\n  [ "$RESULT" = stuck ] && { tm send-keys -t "$pane" Enter; look; }\nfi\nif [ "$RESULT" = ok ]'
+mutant "M6 a third Enter" $'  look "$WAIT"\nfi\n# 5.' $'  look "$WAIT"\n  [ "$RESULT" = stuck ] && { tm send-keys -t "$pane" Enter; look "$WAIT"; }\nfi\n# 5.'
 mutant "M7 --compact takes a running turn for compaction" '[ "$(compacting)" -gt "$cbase" ] && { RESULT=ok; return; }' 'printf "%s\n" "$CAP" | grep -qi "esc to interrupt" && { RESULT=ok; return; }'
 mutant "M8 our text still in the box taken as submitted" 'if printf '"'"'%s'"'"' "$BOX" | grep -Fq -- "$probe"; then RESULT=stuck; else RESULT=open; fi' 'RESULT=ok; return'
 mutant "M9 a failed Enter ignored" '|| fail "typed, NOT submitted: tmux could not send Enter (step: Enter 1)"' '|| true'
 mutant "M10 the pane not resolved once (the session name as target)" 'tm send-keys -t "$pane" -l -- "$text"' 'tm send-keys -t "=$sess:" -l -- "$text"'
 mutant "M11 a control character let through" 'case "$text" in *[[:cntrl:]]*)' 'case "$text" in NEVER)'
+mutant "M12 --compact confirmation wait back to LANE_TYPE_WAIT" 'CWAIT="${LANE_TYPE_COMPACT_WAIT:-25}"' 'CWAIT="${LANE_TYPE_WAIT:-8}"'
+mutant "M13 --compact sends Enter again while it waits for 'Compacting'" '[ "$more" != 0.0 ] && look "$more"' '[ "$more" != 0.0 ] && { tm send-keys -t "$pane" Enter; look "$more"; }'
 # a stand-in that types nothing and says nothing (the "red before the script existed" run)
 printf '#!/bin/bash\nexit 0\n' > "$work/stub.sh"
 if LANE_TYPE_UNDER_TEST="$work/stub.sh" bash "$T" > "$work/stub.log" 2>&1; then echo "GREEN (not caught): a do-nothing stand-in"; bad=1
