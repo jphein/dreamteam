@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# dreamteam - tests/perturb-sen-watch-plan-chat.sh: one mutant per rule of the plan-chat restart loop (by hand, not run.sh).
+# The loop runs under die-with-parent.py (Sen 12-18 13:5x); #473's holder mutants P8-P26 went with the holder.
+# Each mutant is a python string replace on a COPY of sen-watch.sh and the suite; a mutant whose pattern is not found
+# is NOT APPLIED and FAILS the runner (it tests nothing); a mutant must turn tests/test-sen-watch-plan-chat.sh red.
+# After each one, processes whose command line names the mutant's copy are ended.
+# Run:  bash tests/perturb-sen-watch-plan-chat.sh > log 2>&1; read the log: every mutant line must say RED.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+r=$(mktemp -d) || exit 1
+trap 'rm -rf "${r:?}"' EXIT
+bad=0
+reap() {   # end every process group whose leader's command line names this mutant's copy
+  local g me; me=$(ps -o pgid= -p $$ | tr -d ' ')
+  for g in $(ps -eo pgid=,args= | awk -v p="$1/" 'index($0, p) { print $1 }' | sort -u); do
+    [ "$g" = "$me" ] || kill -KILL -- "-$g" 2>/dev/null
+  done
+}
+mutant() {   # mutant <name> <old> <new>   (in scripts/sen-watch.sh)
+  local name=$1 old=$2 new=$3 w="$r/$1"
+  [[ -z "${ONLY:-}" || $name =~ $ONLY ]] || return 0
+  mkdir -p "$w/scripts" "$w/tests"
+  cp "$ROOT/scripts/sen-watch.sh" "$w/scripts/"
+  mkdir -p "$w/scripts/lib"; cp "$ROOT/scripts/lib/die-with-parent.py" "$w/scripts/lib/"
+  cp "$ROOT/tests/test-sen-watch-plan-chat.sh" "$w/tests/"
+  if ! OLD="$old" NEW="$new" python3 -I - "$w/scripts/sen-watch.sh" <<'PY'
+import os, sys
+p = sys.argv[1]; s = open(p).read(); o = os.environ['OLD']
+if o not in s: sys.exit(1)
+open(p, 'w').write(s.replace(o, os.environ['NEW'], 1))
+PY
+  then echo "NOT APPLIED: $name"; bad=1; return; fi
+  if timeout -k 5 120 bash "$w/tests/test-sen-watch-plan-chat.sh" > "$w/log" 2>&1; then
+    echo "SURVIVED: $name (suite stayed green)"; bad=1
+  else
+    echo "RED: $name ($(grep -c '^FAIL' "$w/log") failing: $(grep '^FAIL' "$w/log" | head -2 | cut -c1-70 | tr '\n' ';'))"
+  fi
+  reap "$w"
+}
+mutant "P1 the one-shot child is back" 'DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c plan_chat_loop &' 'DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "\"\$0\" watch 2>&1 | grep --line-buffered -v '"'"'^plan-chat watch: listening'"'"' | lineout '"'"'[plan-chat] '"'"'" "$HOME/.local/bin/plan-chat" &'
+mutant "P2 no restart: the loop ends after the first exit" '    rc=${PIPESTATUS[0]}
+' '    rc=${PIPESTATUS[0]}; break
+'
+mutant "P3 no backoff: the delay stays at the minimum" '    delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max' '    :'
+mutant "P4 every exit is said" '    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then' '    if :; then'
+mutant "P5 the lock-held line repeats in a streak" '    [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"' '    :'
+mutant "P6 the loop runs outside the wrapper" 'DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c plan_chat_loop &' '( plan_chat_loop ) &'
+mutant "P7 a healthy run keeps the streak and the delay" '    if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi' '    :'
+mutant "P8 the timings are not checked" '  case "$1" in '"''"'|0*|*[!0-9]*) echo "$4"; return ;; esac' '  case "$1" in '"''"') echo "$4"; return ;; esac'
+mutant "P9 the exit status is not the child's" '    rc=${PIPESTATUS[0]}' '    rc=$?'
+mutant "P10 the range is not checked" '  if [ "${#1}" -le 6 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo "$1"; else echo "$4"; fi' '  echo "$1"'
+mutant "P11 the loop signals its run on TERM" 'plan_chat_loop() {
+  local' 'plan_chat_loop() {
+  trap '"'"'kill 0'"'"' TERM
+  local'
+mutant "P12 the listening line is not dropped" "    skip='^plan-chat watch: listening'" "    skip='^nothing-matches-this'"
+[ "$bad" -eq 0 ] && echo "ALL MUTANTS RED" || { echo "SOME MUTANTS NOT RED"; exit 1; }
