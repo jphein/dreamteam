@@ -11,11 +11,25 @@
 #
 #   lanehost-repo-pull.sh            one pass: for every whitelisted clone, fetch, then merge --ff-only; one CHECK line
 #
-# The one rule: nothing local is ever discarded. A clone is moved only by `git merge --ff-only` to its origin's
-# default branch, and only when it is on that branch with no change to a tracked file. Anything else is REFUSED:
-# it is left exactly as it is, one line naming it and the reason goes to the journal, and the CHECK says how far
-# behind it stays. Untracked files are left to git, which refuses the merge if one would be overwritten. A whitelist
-# entry that is a symlink is skipped (it points at a clone listed under its own name, or at nothing of ours).
+# The one rule: nothing local is ever discarded. A clone is moved only by `git merge --ff-only --no-overwrite-ignore`
+# to its origin's default branch, and only when it is on that branch with no change to a tracked file and no
+# operation in progress. Anything else is REFUSED: it is left as it is, one line naming it and the reason goes to the
+# journal, and the CHECK says how far behind it stays. An untracked file in the way, ignored or not, makes git refuse
+# the merge. A whitelist entry that is a symlink is skipped (it points at a clone listed under its own name, or at
+# nothing of ours).
+#
+# Trust boundary (xreview #431 r1). Trusted: this user's own files, the clone's .git/config and hooks included (whoever
+# can write them already runs code as this user). Not trusted: the remote's content. So a clone is touched only when
+#   - it is a repository of its own: a real .git directory (not a gitfile, not a link) whose top is the entry itself,
+#     never a directory inside some parent repository;
+#   - its origin URL is a GitHub repo of jphein or techempower-org (LANEHOST_ORIGIN_RE), never printed;
+#   - the default branch is read from origin itself (ls-remote), never from a local origin/HEAD that may be stale;
+#   - the fetch takes exactly that one branch into exactly refs/remotes/origin/<branch>, with --refmap= so no
+#     configured refspec can move any other ref, and no tags or submodules;
+# and every git call runs with core.hooksPath=/dev/null and core.fsmonitor=false.
+# A run killed in the middle of a merge (the unit's 8 min timeout, a signal) can leave a half-updated work tree and an
+# index.lock: git has no rollback for that. The next run refuses such a clone (the lock, or the tracked changes) and
+# names it; it never repairs or deletes anything.
 #
 # Line (docs/CHECKS.md):
 #   CHECK lanehost-repos-<host> ok   · projects folder <paused|syncing>, N clones: U updated, C current · every 10 min, owner Sen
@@ -58,7 +72,9 @@ folder_state() {
   key=$(sed -n 's:.*<apikey>\(.*\)</apikey>.*:\1:p' "$cfg" | head -1)
   addr=$(sed -n '/<gui /,/<\/gui>/s:.*<address>\(.*\)</address>.*:\1:p' "$cfg" | head -1)
   [ -n "$key" ] && [ -n "$addr" ] || { echo unknown; return; }
-  v=$(curl --noproxy '*' -s -m 10 -H "X-API-Key: $key" "http://$addr/rest/config/folders/$FOLDER" 9>&- 2>/dev/null \
+  # the key goes only to this host's own Syncthing (r1 #5), and never in argv: curl reads the header from a pipe
+  [[ "$addr" =~ ^(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}$ ]] || { echo unknown; return; }
+  v=$(curl --noproxy '*' -s -m 10 -H @<(printf 'X-API-Key: %s\n' "$key") "http://$addr/rest/config/folders/$FOLDER" 9>&- 2>/dev/null \
       | jq -r 'if (.paused|type) == "boolean" then (if .paused then "paused" else "syncing" end) else "unknown" end' 2>/dev/null)
   case "$v" in paused|syncing) echo "$v" ;; *) echo unknown ;; esac
 }
@@ -67,35 +83,52 @@ folder_state() {
 mapfile -t names < <(sed -n 's:^!/\([A-Za-z0-9][A-Za-z0-9._-]*\)$:\1:p' "$P/.stignore" | grep -v -x -F .stignore)
 [ "${#names[@]}" -gt 0 ] || { check_line "$CHECK" fail "the whitelist names no clone" "$OWNER"; exit $?; }
 
-g() { timeout -k 5 "$FT" git -C "$1" "${@:2}" 9>&-; }
+ORIGIN_RE="${LANEHOST_ORIGIN_RE:-^(https://github\.com/|git@github\.com(-[A-Za-z0-9._-]+)?:)(jphein|techempower-org)/[A-Za-z0-9._-]+$}"
+# every git call: bounded, the lock fd closed, and no hook or fsmonitor of the clone's config runs (r1 #2)
+g() { timeout -k 5 "$FT" git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$1" "${@:2}" 9>&-; }
 n=0 upd=0 cur=0 absent=0 fetched=0 refused=() far=()
 refuse() { say "$name refused: $1"; refused+=("$name: $1"); }   # $name: the clone in hand
+toofar() { [ "$1" -le "$WARN_AT" ] || far+=("$name"); }
 for name in "${names[@]}"; do
   d="$P/$name"
   [ -L "$d" ] && continue
   [ -e "$d" ] || { absent=$((absent+1)); continue; }
   n=$((n+1))
-  if ! g "$d" rev-parse --git-dir >/dev/null 2>&1; then refuse "not a git clone"; continue; fi
-  if ! g "$d" fetch -q origin 2>/dev/null; then refuse "fetch failed"; continue; fi
+  # a repository of its own: a real .git directory whose top is this entry, never a parent's repo or a gitfile (r1 #2)
+  if [ ! -d "$d/.git" ] || [ -L "$d/.git" ]; then refuse "not a git clone (no .git directory of its own)"; continue; fi
+  top=$(g "$d" rev-parse --show-toplevel 2>/dev/null) || top=""
+  [ -n "$top" ] && [ "$top" = "$(cd -P -- "$d" && pwd)" ] || { refuse "not a git clone at its own top"; continue; }
+  url=$(g "$d" remote get-url origin 2>/dev/null) || url=""
+  [[ "$url" =~ $ORIGIN_RE ]] || { refuse "origin is not an allowed GitHub repo"; continue; }   # never printed
+  gd=$(g "$d" rev-parse --absolute-git-dir 2>/dev/null) || { refuse "cannot read its git dir"; continue; }
+  busy=""
+  for f in index.lock MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+    [ -e "$gd/$f" ] && { busy=$f; break; }
+  done
+  [ -z "$busy" ] || { refuse "an operation in progress or a lock left behind ($busy)"; continue; }
+  # the default branch from origin itself, never a local origin/HEAD that may be stale (r1 #4)
+  def=$(g "$d" ls-remote --symref origin HEAD 2>/dev/null | awk '$1 == "ref:" && $3 == "HEAD" && index($2, "refs/heads/") == 1 { print substr($2, 12); exit }')
+  [ -n "$def" ] || { refuse "fetch failed (origin's default branch unreadable)"; continue; }
+  if [[ ! "$def" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ || "$def" == *..* ]]; then refuse "origin's default branch name is not plain"; continue; fi
+  # exactly that branch into exactly its tracking ref; --refmap= ignores every configured refspec (r1 #2)
+  if ! g "$d" fetch -q --no-tags --no-recurse-submodules --refmap= origin "+refs/heads/$def:refs/remotes/origin/$def" 2>/dev/null; then
+    refuse "fetch failed"; continue
+  fi
   fetched=$((fetched+1))
-  def=$(g "$d" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); def=${def#origin/}
-  if [ -z "$def" ]; then
-    def=$(g "$d" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's:^ref\: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$:\1:p')
-  fi
   br=$(g "$d" symbolic-ref -q --short HEAD 2>/dev/null)
-  [ -n "$def" ] || { refuse "origin has no default branch"; continue; }
   behind=$(g "$d" rev-list --count "HEAD..refs/remotes/origin/$def" 2>/dev/null) || { refuse "cannot count against origin/$def"; continue; }
-  if [ "$br" != "$def" ]; then refuse "on ${br:-a detached HEAD}, not $def, behind $behind"; [ "$behind" -le "$WARN_AT" ] || far+=("$name"); continue; fi
+  if [ "$br" != "$def" ]; then refuse "on ${br:-a detached HEAD}, not $def, behind $behind"; toofar "$behind"; continue; fi
+  # tracked changes refuse a clone whether or not it is behind; a status that fails is never "clean" (r1 #3, #4)
+  st=$(g "$d" status --porcelain --untracked-files=no 2>/dev/null) || { refuse "git status failed, behind $behind"; toofar "$behind"; continue; }
+  if [ -n "$st" ]; then refuse "local changes to tracked files, behind $behind"; toofar "$behind"; continue; fi
   if [ "$behind" -eq 0 ]; then cur=$((cur+1)); continue; fi
-  if [ -n "$(g "$d" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
-    refuse "local changes to tracked files, behind $behind"; [ "$behind" -le "$WARN_AT" ] || far+=("$name"); continue
-  fi
   old=$(g "$d" rev-parse --short HEAD)
-  if out=$(g "$d" merge --ff-only -q "refs/remotes/origin/$def" 2>&1); then
+  # --no-overwrite-ignore: an ignored untracked file in the way refuses the merge too (git's default overwrites it)
+  if out=$(g "$d" merge --ff-only --no-overwrite-ignore -q "refs/remotes/origin/$def" 2>&1); then
     upd=$((upd+1)); say "$name: $old -> $(g "$d" rev-parse --short HEAD) ($behind commits)"
   else
     refuse "merge --ff-only refused ($(printf '%s' "$out" | head -1 | cut -c1-80)), behind $behind"
-    [ "$behind" -le "$WARN_AT" ] || far+=("$name")
+    toofar "$behind"
   fi
 done
 
