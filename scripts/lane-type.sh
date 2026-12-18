@@ -23,9 +23,8 @@
 #      never a third Enter;
 #   5. exit 0 only when the box is empty (state empty, ghost or queued: our text left it) AND the submission is
 #      visible: "esc to interrupt" (a turn is running) or a NEW prompt line with the text in the transcript (more such
-#      lines than before the text was typed, the box's own line never counted). --compact needs a "Compacting" line,
-#      read for up to LANE_TYPE_COMPACT_WAIT (25 s) once the box is empty, with no further Enter for it
-#      that was not on screen before instead.
+#      lines than before the text was typed, the box's own line never counted). --compact needs instead a "Compacting" line
+#      that was not on screen before, read for up to LANE_TYPE_COMPACT_WAIT (25 s) in all, with no further Enter for it.
 #   Otherwise exit 3 with "NOT submitted" and the box's text on stderr. Every tmux failure is 3, naming the step.
 # The text is one line: a control character (newline, tab, ESC, CR) is refused (22) before any key is sent.
 #
