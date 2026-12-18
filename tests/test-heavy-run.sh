@@ -336,5 +336,29 @@ bash "$S" --probe --host auto >/dev/null 2> "$T/e15o"; rc=$?
   && ok "--probe with --host: 22, said, no host asked" || bad "15o: rc $rc ssh log [$(cat "$STUB_LOG")] $(cat "$T/e15o")"
 unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
 
+# 16. the job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
+# detached (nohup … &, setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
+# inherits, and dreamteam's own signal suites then failed for the launch (#488, #490). Positive control first: the
+# same probe outside heavy-run, under the same ignores, sees both bits set, or a clear mask below proves nothing.
+sigbits() { local v; v=$(sed -n 's/^SigIgn:[[:space:]]*//p' "$1"); [ -n "$v" ] || { echo x; return; }; echo $(( 0x$v & 3 )); }
+bash -c 'trap "" HUP INT; exec grep ^SigIgn: /proc/self/status' > "$T/ign-ctl"
+c=$(sigbits "$T/ign-ctl")
+bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- grep ^SigIgn: /proc/self/status" > "$T/ign16" 2> "$T/e16"; rc=$?
+j=$(sigbits "$T/ign16")
+[ "$c" = 3 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] && [ ! -s "$T/e16" ] \
+  && ok "inherited HUP+INT ignores are reset to default in the job (control saw both set)" \
+  || bad "16: control bits $c, rc $rc, job bits $j, stderr [$(cat "$T/e16")]"
+# 16b. the reset keeps the job's own status and its arguments exactly (a dash-led one among them)
+bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- bash -c 'printf \"%s|\" \"\$@\"; exit 9' x -i 'a b'" > "$T/o16b" 2>&1; rc=$?
+[ $rc -eq 9 ] && [ "$(cat "$T/o16b")" = "-i|a b|" ] && ok "after the reset: CMD's status (9) and its arguments arrive exactly" \
+  || bad "16b: rc $rc out [$(cat "$T/o16b")]"
+# 16c. an env with no --default-signal: said on stderr, the job still runs with its own status
+mkdir -p "$T/oldenv"
+printf '#!/bin/sh\ncase "$1" in --default-signal*) echo "env: unrecognized option" >&2; exit 125 ;; esac\nexec /usr/bin/env "$@"\n' > "$T/oldenv/env"
+chmod +x "$T/oldenv/env"
+PATH="$T/oldenv:$PATH" bash "$S" --wait 20 -- bash -c 'exit 6' 2> "$T/e16c"; rc=$?
+[ $rc -eq 6 ] && grep -q 'no --default-signal; the job keeps the signal dispositions it inherited' "$T/e16c" \
+  && ok "an env without --default-signal: said, the job still runs (6)" || bad "16c: rc $rc $(cat "$T/e16c")"
+
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
