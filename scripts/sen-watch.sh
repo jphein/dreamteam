@@ -37,6 +37,20 @@ except BrokenPipeError:
 except KeyboardInterrupt:
     sys.exit(130)'
 }
+export -f lineout
+# emit_seen <seen file> <key> <line>: print <line> through lineout and, only if that print succeeded, append <key> to the
+# seen file; TERM, HUP and INT are IGNORED across the pair (Sen 12-17 13:5x: the watch exited twice on one [sent] mail).
+# watch-once.sh ends the watch on its FIRST line: the TERM came between this loop's print and its append, so the mark was
+# never written and the next watch printed the same mail again. Marking first would trade that duplicate for a LOST line
+# (killed after the mark, before the print, and nothing can roll a mark back from a dead process); a lost line costs more
+# than a duplicate (Sen). Ignoring the signals keeps the print and the mark together; the watch still ends, because every
+# sweep sends KILL a second later (watch-once.sh, die-with-parent.py --grace 1). An ignored signal is inherited by the
+# lineout child, so the print it is writing finishes too. A print that fails (the reader is gone) writes no mark.
+emit_seen() {
+  trap '' TERM HUP INT
+  if printf '%s\n' "$3" | lineout ''; then printf '%s\n' "$2" >> "$1"; fi
+  trap - TERM HUP INT
+}
 # HEARTBEAT (friction row 320, 12-11: 30 quiet minutes could not be told from a dead watch). A file, not a line, so
 # the lead's Monitor gets no event: "$STATE/heartbeat" holds "<epoch> <pid>" and is replaced whole every
 # SEN_WATCH_HEARTBEAT_EVERY s (default 60); a reader that sees it older than a few minutes knows the watch is dead.
@@ -44,15 +58,21 @@ heartbeat_once() { printf '%s %s\n' "$(date +%s)" "$$" > "$STATE/heartbeat.tmp.$
 HB_WATCH=$$
 ( trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM; while kill -0 "$HB_WATCH" 2>/dev/null; do heartbeat_once; sleep "${SEN_WATCH_HEARTBEAT_EVERY:-60}" & wait $!; done ) &
 HB_PID=$!
-( ~/.local/bin/plan-chat watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] ' ) &
-( agent-mail watch sen | lineout '[agent-mail] ' ) &
-( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then printf '[squire] %s\n' "$l" | lineout '' && printf '%s\n' "$l" >> "$seen"; fi; done; sleep 60; done ) &
+# NO ORPHANS (fix/watch-orphans, Sen 12-17): the two long-lived watches and the check-fail follower below run under
+# lib/die-with-parent.py: when THIS script dies, by any signal including SIGKILL, the kernel tells each wrapper
+# (PR_SET_PDEATHSIG) and it ends its whole pipeline. A leftover plan-chat watch or follower outlived its watch twice on
+# 12-17 (one 42 h, holding the follower lock). DIE_WITH_PARENT_PPID=$$ names this shell as the parent to watch.
+# The timer loops below are this shell's own subshells: under watch-once.sh (the lead's way) its wrapper sweeps them.
+DWP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/die-with-parent.py"
+DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "\"\$0\" watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] '" "$HOME/.local/bin/plan-chat" &
+DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "agent-mail watch sen | lineout '[agent-mail] '" &
+( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then emit_seen "$seen" "$l" "[squire] $l"; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
 ( sentseen="$STATE/sen-watch.sent-seen"; touch "$sentseen"; while true; do ~/.local/bin/gmail-fetch search 'in:sent newer_than:1d' 2>/dev/null | python3 -c "
 import sys,json
 try: d=json.load(sys.stdin)
 except Exception: d={}
-for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then printf '[sent] %s\n' "$l" | lineout '' && printf '%s\n' "$id" >> "$sentseen"; fi; done; sleep 120; done ) &
+for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then emit_seen "$sentseen" "$id" "[sent] $l"; fi; done; sleep 120; done ) &
 # Dispatcher liveness (2026-11-10, money: "alive" = the wz-dispatch.sh process is running; STATE DOWN [Steward] is the held wakizashi lane, expected while .hold-1 exists; the log is event-only, so its age means nothing overnight): once an hour, 07–22, say so if the process is gone.
 ( lastwarn=""; while true; do h=$(date +%H); if [ "$h" -ge 7 ] && [ "$h" -le 22 ]; then n=$(ps -C bash -o args= 2>/dev/null | grep -c 'wz-dispatch.sh'); if [ "$n" -eq 0 ] && [ "$lastwarn" != "$h" ]; then lastwarn=$h; printf '[dispatch] DOWN: no wz-dispatch.sh process on familiar (money owns it; tmux wz-dispatch)\n'; fi; fi; sleep 600; done ) &
 # sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
@@ -151,20 +171,27 @@ CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
 # The follower's test seams are honoured only with CHECK_FAIL_TEST_MODE=1; without it they are removed here too.
 [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF
 # CHECK_FAIL_SETSID_DELAY=N (test mode only) holds the child N s before it becomes a session leader, to test a shutdown in that window.
+# The follower runs under die-with-parent.py, which makes its own session (as setsid did) and ends that session when
+# this shell dies, SIGKILL included (the EXIT trap below covers only the signals a trap can catch).
+CF_PARENT=$$
 if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ -n "${CHECK_FAIL_SETSID_DELAY:-}" ]; then
-  ( sleep "$CHECK_FAIL_SETSID_DELAY"; exec setsid bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" ) &
+  ( sleep "$CHECK_FAIL_SETSID_DELAY"; DIE_WITH_PARENT_PPID=$CF_PARENT exec python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" ) &
 else
-  setsid bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" &
+  DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" &
 fi
 CF_PID=$!
-# Before the child has made its session there is no group -$CF_PID yet, so the PID itself is signalled too; then wait
-# (bounded, 2 s) for it to go, so the lock is free when this returns.
+# CF_PID is the wrapper (its TERM ends the follower's session); -$CF_PID is kept for a follower that leads its own
+# group. The PID itself is signalled too; then wait (bounded, 2 s) for it to go, so the lock is free when this returns.
 cf_cleanup() {
   [ -z "${HB_PID:-}" ] || { kill "$HB_PID" 2>/dev/null; HB_PID=; }
   [ -n "${CF_PID:-}" ] || return 0
   kill -TERM -- "-$CF_PID" 2>/dev/null; kill -TERM "$CF_PID" 2>/dev/null
   local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$CF_PID" 2>/dev/null); case "$st" in ""|Z*) break;; esac; sleep 0.1; done
   CF_PID=
+  # Leading its own process group (under watch-once.sh's wrapper, which made it a session leader), this shell ends the
+  # whole group last, the timer loops included: a TERM from the kernel when that wrapper itself was SIGKILLed
+  # (PR_SET_PDEATHSIG) then still leaves nothing. Never in a direct run: the group there is the caller's.
+  if [ "$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')" = "$$" ]; then trap '' TERM; kill -TERM -- "-$$" 2>/dev/null; fi
 }
 trap cf_cleanup EXIT
 trap 'exit 143' TERM

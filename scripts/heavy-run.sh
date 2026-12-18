@@ -280,7 +280,18 @@ if [ ${#SIDES[@]} -gt 0 ]; then
   SPG=$p SWD=$w
   echo "heavy-run: ${#SIDES[@]} side(s) in process group $SPG; stopped when CMD ends, at most ${SIDEMAX}s" >&2
 fi
-"$@" 9>&-   # never the lock: a process the job leaves behind must not hold the host
+# The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
+# detached (nohup … &, or setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
+# inherits (trap - does nothing there), and a suite that tests its own signal handling then fails for the launch, not
+# the code (#488, #490). env --default-signal resets both in the job (GNU coreutils 9.0+, uutils); an env without it
+# is said, and the job runs with what it inherited. "--" keeps a dash-led CMD the job's, never env's option.
+# Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
+if env --default-signal=HUP,INT true 2>/dev/null; then
+  env --default-signal=HUP,INT -- "$@" 9>&-
+else
+  echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
+  "$@" 9>&-
+fi
 rc=$?
 sides_stop || { echo "heavy-run: CMD's own status was $rc" >&2; rc=70; }
 exit "$rc"
