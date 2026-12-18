@@ -432,6 +432,35 @@ chmod +x "$T/fork16/setsid" "$T/nogrp16/setsid"
 sleep 0.5
 [ $rc -eq 70 ] && [ ! -e "$T/ran16n" ] && [ ! -s "$SP" ] && ok "side: no group of their own: 70, neither CMD nor a side ran" \
   || bad "no group: rc $rc, CMD $([ -e "$T/ran16n" ] && echo ran || echo not run), $(wc -l < "$SP") sides: $(cat "$T/e16n")"
+# the leader's pid is no file another process can write: a racer that keeps writing a canary group's pid at the old
+# predictable path ($LOCK.sides.<wrapper pid>) while the real leader is slow to start never makes the run take the
+# canary's group for its sides (xreview 476 r2 1). The canary leads a group of its own, so a pgrp check alone passes it.
+mkdir -p "$T/slow16"
+printf '#!/usr/bin/env bash\nsleep 1\nexec %q "$@"\n' "$RS" > "$T/slow16/setsid"; chmod +x "$T/slow16/setsid"
+"$RS" -f bash -c 'echo $$ > "$0"; exec sleep 600' "$T/canary16"
+waitfor "[ -s '$T/canary16' ]"; C16=$(cat "$T/canary16"); echo "$C16" >> "$T/allsides"
+: > "$SP"
+env PATH="$T/slow16:$PATH" bash "$S" --wait 20 --side "$side" -- bash -c "$(upto 1 0)" 2> "$T/e16r" & W=$!
+( while kill -0 "$W" 2>/dev/null; do echo "$C16" > "$L.sides.$W" 2>/dev/null; sleep 0.02; done ) & RP=$!
+wait "$W"; rc=$?; wait "$RP" 2>/dev/null; rm -f "$L.sides.$W" "$L.sides.$W.tmp"
+s=$(cat "/proc/$C16/stat" 2>/dev/null); s=${s##*) }
+[ $rc -eq 0 ] && [ -n "$s" ] && [ "${s%% *}" != Z ] && waitfor "[ \$(live '$SP') -eq 0 ]" \
+  && ok "side: a pid written at the old handshake path is never taken; the canary group lives, the sides stop" \
+  || bad "handshake racer: rc $rc, canary $([ -n "$s" ] && echo "state ${s%% *}" || echo gone), $(live "$SP") sides live: $(cat "$T/e16r")"
+kill -KILL "$C16" 2>/dev/null
+# the watchdog guards the whole cleanup: the wrapper SIGKILLed during the TERM grace (a TERM-proof side still up) still
+# leaves no side behind (xreview 476 r2 2)
+: > "$SP"; rm -f "$T/end16"
+bash "$S" --wait 20 --side "trap '' TERM; $side" -- bash -c "$(upto 1 -); touch '$T/end16'" 2>/dev/null & W=$!
+waitfor "[ -e '$T/end16' ]"; sleep 0.5
+kill -KILL "$W"; wait "$W" 2>/dev/null
+waitfor "[ \$(live '$SP') -eq 0 ]" && ok "side: wrapper SIGKILLed in the TERM grace, the watchdog still ends a TERM-proof side" \
+  || bad "killed in the grace: $(live "$SP") sides survive"
+# no side requested: an inherited HF (or any) variable names no file the run removes (xreview 476 r2 3)
+echo keep > "$T/hf16"; echo keep > "$T/hf16.tmp"
+HF="$T/hf16" bash "$S" --wait 20 -- true; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/hf16" ] && [ -e "$T/hf16.tmp" ] && ok "no side: an inherited HF names no file the run deletes" \
+  || bad "inherited HF: rc $rc, $(ls "$T"/hf16* 2>/dev/null | wc -l) of 2 files left"
 
 # 17. --host carries --side and --side-max to the host: the run there starts the sides, bounds them and stops them.
 # Never silently dropped (16 and 15 met on a rebase, 2026-12-17).
