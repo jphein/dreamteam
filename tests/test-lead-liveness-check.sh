@@ -109,6 +109,9 @@ t "both stale: exactly one Enter" test "$(count tmux.argv send-keys)" = 1
 t "Enter: to the recorded pane, nothing else typed" grep -qx -- "-S $T/tmux/default send-keys -t spire:0.0 Enter" "$CALLS/tmux.argv"
 t "no kill, no restart" bash -c "! grep -qE 'kill|respawn|restart' '$CALLS/tmux.argv'"
 t "the line says what was sent" has "speech, slack, card, one Enter to spire:0.0"
+t "a sent Enter: the speech says so" grep -qF "One Enter was sent to its pane" "$CALLS/curl.stdin"
+t "a sent Enter: the Slack DM says so" bash -c "grep slack.invalid '$CALLS/curl.argv' | grep -qF 'One Enter was sent to its pane'"
+t "a sent Enter: the card says so" grep -qF "One Enter was sent to its pane" "$CALLS/ask.argv"
 
 # ── the same stall, next tick: nothing again ────────────────────────────────────
 reset_calls; run "$((NOON + 600))"
@@ -155,10 +158,24 @@ rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 300; mv "$T/lead.session" "$
 t "no lead record: no Enter" test "$(count tmux.argv send-keys)" = 0
 t "no lead record: the reason on the line" has "no Enter (there is no lead.session)"
 t "no lead record: the other channels still go" test "$(count ask.argv '^add ')" = 1
+# The messages are worded from the Enter's result: none of them may claim an Enter that never happened.
+no_enter_claim() {  # <reason>: speech, Slack and card stub payloads say "No Enter was sent (<reason>)", never "One Enter"
+  local slack; slack=$(grep slack.invalid "$CALLS/curl.argv" 2>/dev/null)
+  [ -s "$CALLS/curl.stdin" ] && [ -n "$slack" ] && [ -s "$CALLS/ask.argv" ] || return 1
+  ! grep -qF "One Enter was sent" "$CALLS/curl.stdin" "$CALLS/ask.argv" && ! printf '%s' "$slack" | grep -qF "One Enter was sent" \
+    && grep -qF "No Enter was sent ($1)" "$CALLS/curl.stdin" && printf '%s' "$slack" | grep -qF "No Enter was sent ($1)" \
+    && grep -qF "No Enter was sent ($1)" "$CALLS/ask.argv"
+}
+t "no lead record: speech, Slack and card claim no Enter" no_enter_claim "there is no lead.session"
+rm -rf "$T/state"; reset_calls; touch "$T/ask-refuse-first"; run "$NOON"
+t "no lead record, card refused: the plain-words card claims no Enter either" no_enter_claim "there is no lead.session"
+t "no lead record, card refused: it was the plain-words card" grep -q -- "--title Look at the fleet lead: it takes no turns" "$CALLS/ask.argv"
+rm -f "$T/ask-refuse-first"
 mv "$T/lead.session.off" "$T/lead.session"
 rm -rf "$T/state"; reset_calls; : > "$T/tmux/dreamteam"; run "$NOON"
 t "the pane on two sockets: no Enter" test "$(count tmux.argv send-keys)" = 0
 t "the pane on two sockets: the reason on the line" has "no Enter (2 panes named spire:0.0)"
+t "the pane on two sockets: speech, Slack and card claim no Enter" no_enter_claim "2 panes named spire:0.0"
 rm -f "$T/tmux/dreamteam"
 
 # ── a token file open to others is not read ─────────────────────────────────────

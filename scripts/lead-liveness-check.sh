@@ -20,7 +20,9 @@
 #     header (`-K -`): never in argv, never printed,
 #   - one `ask add` card on JP's queue (the durable text channel; merged by its key),
 #   - ONE Enter typed into the lead's pane: the pane named in lead.session (lib/lead-record.sh), found on a tmux
-#     socket by lib/pane-resolve.sh; exactly one match or nothing is typed.
+#     socket by lib/pane-resolve.sh; exactly one match or nothing is typed. It runs FIRST, and the speech, the DM
+#     and the card say what it did: "One Enter was sent to its pane" only when tmux took it, otherwise
+#     "No Enter was sent (<reason>)".
 # Never a kill, never a restart, never a second Enter in the same stall. Channels per skills/dreamteam/SKILL.md
 # "REACHING JP".
 #
@@ -111,9 +113,33 @@ words="The fleet lead has written no output for at least ${MAX_MIN} minutes (${d
 [ "$stale_min" -gt 0 ] && words="The fleet lead has written no output for ${stale_min} minutes (${desc_hb}, ${desc_log})."
 sent=()
 
+# ONE Enter into the lead's pane FIRST: the three messages below say what it did, never what it was meant to do.
+enter_lead() {
+    # shellcheck source=lib/lead-record.sh
+    . "$here/lib/lead-record.sh" 2>/dev/null || { echo "no Enter (cannot read lib/lead-record.sh)"; return; }
+    lead_record_read "$RECORD" || { echo "no Enter ($LR_ERR)"; return; }
+    # shellcheck source=lib/pane-resolve.sh
+    . "$here/lib/pane-resolve.sh" 2>/dev/null || { echo "no Enter (cannot read lib/pane-resolve.sh)"; return; }
+    pr_sweep_panes
+    local entry sock rest addr hits=0 hsock="" haddr=""
+    for entry in "${PR_PANES[@]:-}"; do
+        [ -n "$entry" ] || continue
+        sock=${entry%%$'\t'*}; rest=${entry#*$'\t'}; addr=${rest%%$'\t'*}
+        [ "$addr" = "$LR_PANE" ] && { hits=$((hits + 1)); hsock=$sock; haddr=$addr; }
+    done
+    [ "$hits" = 1 ] || { echo "no Enter ($hits panes named $LR_PANE)"; return; }
+    if tmux -S "$hsock" send-keys -t "$haddr" Enter >/dev/null 2>&1; then echo "one Enter to $haddr"; else echo "Enter to $haddr not sent"; fi
+}
+entered=$(enter_lead)
+case "$entered" in
+    "one Enter to "*) enter_words="One Enter was sent to its pane." ;;
+    "no Enter ("*)    enter_words="No Enter was sent (${entered#no Enter (}." ;;
+    *)                enter_words="No Enter was sent (tmux did not take it)." ;;
+esac
+
 # 1. gnome-speaks (the token stays in its curl.conf)
 if [ -r "$SPEAK_CONF" ]; then
-    if printf '{"text":"%s","source":"lead-output"}' "lead-output: $words One Enter was sent to its pane." \
+    if printf '{"text":"%s","source":"lead-output"}' "lead-output: $words $enter_words" \
         | curl -s --max-time 10 -K "$SPEAK_CONF" -X POST "$SPEAK_URL" -H 'Content-Type: application/json' --data-binary @- >/dev/null 2>&1
     then sent+=("speech"); else sent+=("speech not sent"); fi
 else sent+=("speech not sent (no curl.conf)"); fi
@@ -135,7 +161,7 @@ slack_dm() {
     reply=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
         | curl -s --max-time 20 --noproxy '*' -K - -X POST "$SLACK_URL" \
             -H 'Content-Type: application/json; charset=utf-8' \
-            --data-binary "{\"channel\":\"$JP_SLACK\",\"text\":\"lead-output: $words One Enter was sent to its pane; a card is on your list.\",\"unfurl_links\":false}" 2>/dev/null)
+            --data-binary "{\"channel\":\"$JP_SLACK\",\"text\":\"lead-output: $words $enter_words A card is on your list.\",\"unfurl_links\":false}" 2>/dev/null)
     tok=""
     case "$reply" in *'"ok":true'*) echo "slack";; *) echo "slack not sent";; esac
 }
@@ -151,31 +177,14 @@ card() {  # <title> <why>
         --why-jp his-decision --choices "Wake the lead*=go,Leave it=no" >/dev/null 2>&1
 }
 if card "Look at the fleet lead: no output for ${title_min}+ min" \
-        "$words Lanes' mail and your taps wait until it takes a turn. One Enter was sent to its pane; nothing was killed or restarted."
+        "$words Lanes' mail and your taps wait until it takes a turn. $enter_words Nothing was killed or restarted."
 then sent+=("card")
 elif card "Look at the fleet lead: it takes no turns" \
-        "The fleet lead has written no output for a while. Lanes' mail and your taps wait until it takes a turn. One Enter was sent to its pane."
+        "The fleet lead has written no output for a while. Lanes' mail and your taps wait until it takes a turn. $enter_words"
 then sent+=("card (plain words)")
 else sent+=("card not filed"); fi
 
-# 4. ONE Enter into the lead's pane
-enter_lead() {
-    # shellcheck source=lib/lead-record.sh
-    . "$here/lib/lead-record.sh" 2>/dev/null || { echo "no Enter (cannot read lib/lead-record.sh)"; return; }
-    lead_record_read "$RECORD" || { echo "no Enter ($LR_ERR)"; return; }
-    # shellcheck source=lib/pane-resolve.sh
-    . "$here/lib/pane-resolve.sh" 2>/dev/null || { echo "no Enter (cannot read lib/pane-resolve.sh)"; return; }
-    pr_sweep_panes
-    local entry sock rest addr hits=0 hsock="" haddr=""
-    for entry in "${PR_PANES[@]:-}"; do
-        [ -n "$entry" ] || continue
-        sock=${entry%%$'\t'*}; rest=${entry#*$'\t'}; addr=${rest%%$'\t'*}
-        [ "$addr" = "$LR_PANE" ] && { hits=$((hits + 1)); hsock=$sock; haddr=$addr; }
-    done
-    [ "$hits" = 1 ] || { echo "no Enter ($hits panes named $LR_PANE)"; return; }
-    if tmux -S "$hsock" send-keys -t "$haddr" Enter >/dev/null 2>&1; then echo "one Enter to $haddr"; else echo "Enter to $haddr not sent"; fi
-}
-sent+=("$(enter_lead)")
+sent+=("$entered")
 
 detail=$(IFS=,; echo "${sent[*]}"); detail=${detail//,/, }
 line fail "no lead output: $desc_hb, $desc_log; JP told once for this stall: $detail"
