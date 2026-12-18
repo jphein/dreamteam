@@ -865,4 +865,27 @@ t "W7-2: a moment later: resumed once already (not typed into twice in a row)" b
 age 331; live fx-nomark; age 331; live fx-nomark
 t "W7-2: the hourly allowance ends it (3 resumes, then held)" bash -c 'grep -qF "fx-nomark (3 resumes already this hour: held)" <<<"$1" && [ "$2" = 3 ]' _ "$(line)" "$(nomark)"
 
+
+# ── W7 Fix 3: the input box is read by pane_plain's rule: ESC[0;2m (reset, then faint) is ghost text, a bordered
+#    `│ ❯` box is found, and real typed text still blocks ─────────────────────────────────────────────────────────
+quota '"live_seats":1,' "$(seat claude active 0.2 0.4)"
+mk fx-g02 'Quota resets in 5m.' "$(printf '❯ \033[2;7mT\033[0;2mry "fix the failing test"\033[0m')"
+fresh_state; live fx-g02; seed; live fx-g02
+t "W7-3: ghost text after ESC[0;2m (tmux's reset-then-faint) is not typed: resumed" bash -c 'grep -q "fx-g02 (resumed)" <<<"$1" && grep -q "would resume fx-g02" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+mk fx-real 'Quota resets in 5m.' "$(printf '❯ \033[0mhello')"
+fresh_state; live fx-real; seed; live fx-real
+t "W7-3 companion: real typed text (after ESC[0m) still blocks: never resumed, said so" bash -c 'grep -q "fx-real (typed text in its box)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+mk fx-mix 'Quota resets in 5m.' "$(printf '❯ \033[2mghost \033[0;2mstill ghost\033[0m typed')"
+fresh_state; live fx-mix; seed; live fx-mix
+t "W7-3 companion: typed text after faint text on the same line still blocks" grep -q "fx-mix (typed text in its box)" <<<"$(line)"
+mk fx-border 'Quota resets in 5m.' '│ ❯ '
+fresh_state; live fx-border; seed; live fx-border
+t "W7-3: a box line behind a split border (│ ❯) is found: the pane is walled and resumed" bash -c 'grep -q "1 walled: fx-border (resumed)" <<<"$1"' _ "$(line)"
+mk fx-btyped 'Quota resets in 5m.' '│ ❯ half typed'
+fresh_state; live fx-btyped; seed; live fx-btyped
+t "W7-3 companion: typed text behind a split border still blocks" grep -q "fx-btyped (typed text in its box)" <<<"$(line)"
+mk fx-echo 'Quota resets in 5m.' "$(printf '❯ \033[2m/compact\033[0m')"
+fresh_state; live fx-echo; seed; live fx-echo
+t "W7-3 (supplement): a faint line cleared by the resume is logged with its words, never silent" bash -c 'grep -q "would resume fx-echo" "$1"/quota_resume.*.log && grep -qF "cleared dim box text fx-echo: '"'"'/compact'"'"'" "$1"/quota_resume.*.log' _ "$S"
+
 exit $fail

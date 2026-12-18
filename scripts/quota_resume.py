@@ -118,6 +118,14 @@ before the notice's reset)". Wall resumes now share the failover turns' hourly a
 (_resume:<pane>, RESUMES_PER_HOUR = 3; an old _failover:<pane> list is carried into it): a proxy that says "serving"
 but refuses this lane gets at most three continues an hour, never the 146 of 11-21.
 
+W7 fix 3 (2026-12-18): THE BOX IS READ BY PANE_PLAIN'S RULE. The old typed_text read an SGR's parameters as a set, so
+tmux's "reset, then faint" (ESC[0;2m, what grid.c emits when an attribute is removed) cleared faint again and the
+rest of a suggestion read as TYPED: the pane was skipped as "typed text in its box" for as long as it showed. The box
+line is now split by pane_plain.split_line (parameters in order, colon groups and extended colours as operands) and
+found by pane_plain.is_prompt (a `│ ❯` box behind a split border is a box). Real typed text still blocks. The faint
+text the resume's Ctrl-U may clear is logged with its first 40 characters ("cleared dim box text <pane>: '…'"): a
+queued line rendered faint (raven's /compact, 12-02) is never wiped silently.
+
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
 A fixture pane is never typed into: the run goes through every decision and logs what it would have typed.
@@ -127,6 +135,7 @@ import hashlib, json, os, re, socket, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
 from pane_plain import process as pane_state   # the one reader of the input box (typed | queued | ghost | empty | none)
+from pane_plain import split_line, is_prompt, BORDER as BOX_BORDER, PAD as BOX_PAD   # its line rule, used for the box too (W7 fix 3)
 HOST = socket.gethostname()
 SDIR = os.environ.get("QUOTA_RESUME_STATE_DIR") or HERE
 STATE = os.path.join(SDIR, f"quota_resume_state.{HOST}.json")   # host-suffixed: the dir may be mirrored
@@ -187,20 +196,14 @@ def log(msg):
         f.write(time.strftime("%F %T ") + msg + "\n")
 
 
-def typed_text(raw_line):
-    """Text after ❯ that is NOT dim. Ghost-text suggestions render as SGR 2 (dim); typed input does not."""
-    out, dim = [], False
-    for tok in re.split(r"(\x1b\[[0-9;]*m)", raw_line):
-        if tok.startswith("\x1b["):
-            params = tok[2:-1].split(";") if len(tok) > 3 else ["0"]
-            if "2" in params:
-                dim = True
-            if "0" in params or "22" in params or params == [""]:
-                dim = False
-        elif not dim:
-            out.append(tok)
-    plain = "".join(out).lstrip()
-    return plain[1:].strip() if plain.startswith("❯") else plain.strip()
+def box_text(raw_line):
+    """(typed, faint) text of the input box line, by pane_plain's rule (W7 fix 3): the SGR parameters in order, so
+    ESC[0;2m is a reset THEN faint; a split border before ❯ and the box's padding are not text. Ghost-text
+    suggestions render faint; typed input does not."""
+    normal, faint = split_line(raw_line)
+    body = normal.lstrip(BOX_BORDER)
+    typed = body[1:].strip(BOX_PAD) if body.startswith("❯") else body.strip(BOX_PAD)
+    return typed, faint.strip()
 
 
 def check_line(status, fact):
@@ -506,8 +509,8 @@ def look(raw):
     plain_lines = [SGR.sub("", l) for l in raw_lines]
     keep = [i for i, l in enumerate(plain_lines) if not BLANKISH.match(l)]
     lines = [plain_lines[i] for i in keep]
-    # the input box: the last line starting with ❯
-    box = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].lstrip().startswith("❯")), None)
+    # the input box: the last line starting with ❯ after any split border
+    box = next((i for i in range(len(lines) - 1, -1, -1) if is_prompt(lines[i])), None)   # pane_plain's rule: `│ ❯` too
     if box is None or box < 2:
         return None
     text = "\n".join(lines)
@@ -517,6 +520,7 @@ def look(raw):
     collapsed = " ".join(" ".join(block).split())
     start = bullets[-1] if bullets else box
     context = " ".join(" ".join(lines[(bullets[-2] if len(bullets) > 1 else 0):box]).split())
+    typed, faint = box_text(raw_lines[keep[box]])
     kind = None
     if block and FAILOVER.search(collapsed):
         kind = "failover"
@@ -528,7 +532,7 @@ def look(raw):
             "working": any(WORKING.search(l) for l in lines[box + 1:]),      # the footer, below the box: the live UI
             "above": any(WORKING.search(l) for l in lines[:box]),          # anywhere in the transcript body: not judged
             "dialog": "Do you want" in text or "Enter to select" in text or "Enter to confirm" in text,
-            "typed": typed_text(raw_lines[keep[box]])}
+            "typed": typed, "faint": faint}
 
 
 def capture(pid):
@@ -765,6 +769,8 @@ for pid, cmd, raw in all_panes:
     message = ("continue (auto-resume: your last turn was served by the local failover model and did nothing; a seat serves again)"
                if failover else "continue (jp-ab auto-resume after quota reset)") + time.strftime(" [%H:%M:%S]", time.localtime(now))
     failed = None
+    if again["faint"]:   # the Ctrl-U may clear a queued line rendered faint: never silently (W7 fix 3, supplement)
+        log(f"cleared dim box text {pid}: {again['faint'][:40]!r}")
     if not keys(pid, "C-u"):
         failed = "the clearing key was refused: nothing typed"
     elif not keys(pid, "-l", message):
