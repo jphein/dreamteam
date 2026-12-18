@@ -214,7 +214,7 @@ printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
 trap 'sides_stop; grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
 
 # side processes (--side): one process group, stopped when CMD ends; 0 of its processes may survive
-SPG=""
+SPG="" SWD=""
 pgstate() {  # "<pgrp> <state>" of pid $1, read without a fork (fields 5 and 3 of /proc/PID/stat)
   local s st g; read -r s 2>/dev/null < "/proc/$1/stat" || return 1
   s=${s##*) }; read -r st _ g _ <<<"$s"; printf '%s %s' "$g" "$st"
