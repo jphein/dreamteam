@@ -38,7 +38,7 @@ grep -q 'pane nebula@serialhub: ctx 47% → /compact sent (item 2)' <<< "$OUT" &
 reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %4 > "$F/panes.e"; box 45 > "$F/cap.4"; run
 [ "$(nlog)" = 1 ] && ok "exactly 45 % is poked" || bad "45 % not poked"
 # 1c. a marker older than the hold lets the next nudge through
-touch -d '7 hours ago' "$TMP/st/nudged-e"; rm -f "$F/poke.log"; run
+touch -d '7 hours ago' "$TMP/st/nudged-e" "$TMP/st/tried-e"; rm -f "$F/poke.log"; run   # both markers old (the attempt one is 30 min)
 [ "$(nlog)" = 1 ] && ok "a 7-hour-old marker does not block a new /compact" || bad "old marker blocked"
 reset; printf 'nebula\tserialhub\tno\tsid\t/x\tm\n' > "$F/registry"; echo %7 > "$F/panes.nebula"; box 47 > "$F/cap.7"; run
 # 2. the same again inside the hold: not poked twice
@@ -62,7 +62,37 @@ grep -q 'pane a@serialhub: UNREAD' <<< "$OUT" && grep -q 'pane b@serialhub: UNRE
 reset; printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"; box 50 > "$F/cap.1"; echo 4 > "$F/poke.rc"
 run; grep -q 'NOT taken (poke exit 4)' <<< "$OUT" && [ ! -e "$TMP/st/nudged-a" ] && ok "a failed poke is said and leaves no marker" || bad "failed poke: $OUT"
 # 7. dry run types nothing; an unreadable registry exits 1
-echo 0 > "$F/poke.rc"; rm -f "$F/poke.log"; run --dry-run
+echo 0 > "$F/poke.rc"; rm -f "$F/poke.log" "$TMP/st/tried-a"; run --dry-run   # (6) left an attempt marker: 30 min hold
 grep -q 'would send /compact' <<< "$OUT" && [ "$(nlog)" = 0 ] && ok "--dry-run says it would, types nothing" || bad "dry run: $OUT"
 printf '#!/bin/bash\nexit 1\n' > "$TMP/reg.sh"; run; [ "$RC" = 1 ] && ok "an unreadable registry exits 1" || bad "registry failure rc=$RC"
+# 8. Flow 3010dc18 (Sen 2026-12-18 15:3x): a pane MID-TURN is held and SAID, no marker, and compacted on the first
+#    idle pass. fbox <ctx> [footer tail]: a framed box with Claude Code's status line under it.
+printf '%s\n' '#!/bin/bash' 'cat "$SRC_FX/registry"' > "$TMP/reg.sh"   # (7) left a registry that fails on purpose
+fbox() { printf '● out\n╭────────╮\n│ ❯  │\n╰────────╯\n  Fable 5.2 · ctx %s%% (500k/1M)%s\n' "$1" "${2:-}"; }
+reset; printf 'b\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %2 > "$F/panes.b"; fbox 50 ' · esc to interrupt' > "$F/cap.2"
+run
+[ "$(nlog)" = 0 ] && ok "busy ('esc to interrupt' in the footer, ctx 50 %): not poked" || bad "busy pane poked: $(cat "$F/poke.log")"
+grep -qF 'pane b@serialhub: ctx 50% → /compact held (busy)' <<< "$OUT" && ok "busy: the held line is printed" || bad "no held line: $OUT"
+[ -z "$(ls -A "$TMP/st")" ] && ok "busy: no marker of any kind (the first idle pass is not blocked)" || bad "busy wrote a marker: $(ls "$TMP/st")"
+fbox 50 > "$F/cap.2"; run
+[ "$(nlog)" = 1 ] && grep -q 'pane b@serialhub: ctx 50% → /compact sent (item 2)' <<< "$OUT" && ok "the same pane idle on the next pass: compacted" || bad "idle pass not compacted: $OUT"
+reset; printf 'b\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %2 > "$F/panes.b"
+printf '● out\n✻ Thinking… (12s · ↓ 1.2k tokens)\n\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 60%% (600k/1M)\n' > "$F/cap.2"; run
+[ "$(nlog)" = 0 ] && grep -qF 'ctx 60% → /compact held (busy)' <<< "$OUT" && ok "a live spinner above the box: held (busy)" || bad "spinner pane: $OUT"
+printf '● out\n✻ Worked for 3m 2s\n\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 60%% (600k/1M)\n' > "$F/cap.2"; run
+[ "$(nlog)" = 1 ] && ok "a past-tense 'Worked for' line is idle: compacted (the old regex read it as busy)" || bad "past-tense pane not compacted: $OUT"
+# 9. a QUEUED box (a line rendered faint waits behind a turn, the hint under it) is not idle either
+reset; printf 'q\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %3 > "$F/panes.q"
+printf '● out\n╭────────╮\n│ ❯ \033[2m/compact\033[0m │\n│ Press up to edit queued messages │\n╰────────╯\n  ctx 55%% (550k/1M)\n' > "$F/cap.3"; run
+[ "$(nlog)" = 0 ] && grep -qF 'pane q@serialhub: ctx 55% → /compact held (queued)' <<< "$OUT" && ok "a queued box: held (queued), not poked" || bad "queued pane: nlog $(nlog), $OUT"
+# 10. ONE send per 30 min whatever poke's exit: a poke that fails, a second pass inside 30 min: no second send
+reset; printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"; fbox 50 > "$F/cap.1"; echo 5 > "$F/poke.rc"
+run; run
+[ "$(nlog)" = 1 ] && ok "poke exit 5, then a second pass: ONE send, not two" || bad "sent $(nlog) times"
+grep -qE 'pane a@serialhub: ctx 50% → /compact held \(tried [0-9]+ min ago\)' <<< "$OUT" && ok "the second pass says why it held" || bad "no tried line: $OUT"
+[ -e "$TMP/st/tried-a" ] && [ ! -e "$TMP/st/nudged-a" ] && ok "the attempt marker is written, the 6 h marker is not (no confirmed send)" || bad "markers: $(ls "$TMP/st")"
+touch -d '31 minutes ago' "$TMP/st/tried-a"; run
+[ "$(nlog)" = 2 ] && ok "control: an attempt 31 min old lets the next send through" || bad "31-min-old attempt blocked: $(nlog)"
+echo 0 > "$F/poke.rc"; touch -d '31 minutes ago' "$TMP/st/tried-a"; run; touch -d '31 minutes ago' "$TMP/st/tried-a"; run
+[ "$(nlog)" = 3 ] && [ -e "$TMP/st/nudged-a" ] && ok "a confirmed send keeps the 6 h hold (one more send, then none)" || bad "6 h hold after a confirmed send: $(nlog)"
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]
