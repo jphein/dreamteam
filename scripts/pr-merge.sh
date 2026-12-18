@@ -28,6 +28,14 @@
 #   history must show its branches (teamclaude's upstream-sync merges). Anything else, rebase included, is a usage
 #   error before any API call. The method is named in the DRY RUN and MERGED lines, which callers quote on the PR.
 #
+# --gate-rc N --suite "<cmd>" [--ran-on HOST] (Sen 2026-12-18 13:2x, Flow c417a47f): the caller's LOCAL gate at
+#   --gated-sha passed (N must be 0) by running <cmd>, on HOST if it ran elsewhere (serialhub under heavy-run). After the
+#   merge, the commit the merge API returns gets a "local-gate" commit status through local-gate-status.sh, so a repo
+#   without Actions carries a gate line on its default branch (CHECK ci-master reads it). Posted ONLY when the gated
+#   shortcut was taken (head == --gated-sha): a head that moved re-gates by CI, and the local gate was of another sha.
+#   Both flags or neither; they need --gated-sha. A failed post never undoes the merge: exit 0 and a line
+#   "LOCAL-GATE NOT POSTED" on stderr (the merge is the outcome; the missing line shows up in ci-master's count).
+#
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
@@ -37,9 +45,10 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
+LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
 
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash
+usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
+DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)       DRY=1; shift ;;
@@ -50,6 +59,13 @@ while [ $# -gt 0 ]; do
                      case "$GATED_SHA" in ''|-*) usage ;; esac ;;
     --method)        [ $# -ge 2 ] || usage; METHOD="$2"; shift 2
                      case "$METHOD" in squash|merge) ;; *) usage ;; esac ;;
+    --gate-rc)       [ $# -ge 2 ] || usage; GATE_RC="$2"; HAS_RC=1; shift 2
+                     case "$GATE_RC" in ''|*[!0-9]*) usage ;; esac ;;
+    --suite)         [ $# -ge 2 ] || usage; SUITE="$2"; HAS_SUITE=1; shift 2
+                     case "$SUITE" in ''|-*) usage ;; esac      # never the next flag, never empty
+                     case "$SUITE" in *$'\n'*|*$'\r'*) usage ;; esac ;;
+    --ran-on)        [ $# -ge 2 ] || usage; RAN_ON="$2"; HAS_RAN=1; shift 2
+                     [[ "$RAN_ON" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || usage ;;
     -h|--help)       usage ;;
     --) shift; break ;;
     -*) usage ;;
@@ -57,6 +73,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -eq 2 ] || usage
+# the local-gate report: both halves, a gated head to report on, and a PASS (a red gate never merges under a pass mark)
+if [ "$HAS_RC" = 1 ] || [ "$HAS_SUITE" = 1 ] || [ "$HAS_RAN" = 1 ]; then
+  [ "$HAS_RC" = 1 ] && [ "$HAS_SUITE" = 1 ] && [ -n "$GATED_SHA" ] || usage
+  [ "$GATE_RC" = 0 ] || { echo "pr-merge: --gate-rc $GATE_RC is not a pass; a failing local gate does not merge" >&2; exit 2; }
+fi
 repo="$1"; pr="$2"
 LABEL=squash; [ "$METHOD" = merge ] && LABEL="merge commit"
 # exactly owner/repo, both parts non-empty (xreview #471 r2: `/`, `o/`, `/r`, `o/r/x` reached the API)
@@ -126,8 +147,10 @@ fi
 
 # Gate unless the caller already cleared THIS head. The sha comparison is the
 # whole safety of the shortcut — see --gated-sha in the header.
+LOCAL_OK=0   # 1 only when the local gate the caller reports is of THIS head
 if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" = "$headsha" ]; then
   echo "gate skipped: caller already cleared ${headsha:0:8}"
+  LOCAL_OK=1
 else
   [ -n "$GATED_SHA" ] && echo "head moved since it was gated (${GATED_SHA:0:8} → ${headsha:0:8}) — re-gating"
   # The gate's verdict is its EXIT CODE. Do not pipe it; do not read its stdout.
@@ -143,15 +166,34 @@ fi
 if [ "$DRY" -eq 1 ]; then
   echo "DRY RUN: would merge ($LABEL) $repo#$pr \"$title\" into $base (head branch: $branch)"
   [ "$DELETE" -eq 1 ] && echo "DRY RUN: would then delete branch $branch"
+  if [ "$HAS_RC" = 1 ]; then
+    if [ "$LOCAL_OK" = 1 ]; then echo "DRY RUN: would post local-gate success ($SUITE rc $GATE_RC${RAN_ON:+ on $RAN_ON}) on the merge commit"
+    else echo "DRY RUN: would post no local-gate (the head moved since the local gate)"; fi
+  fi
   exit 0
 fi
 
-"$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
-  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '.sha' >/dev/null 2>&1 \
+msha=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
+  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '.sha' 2>/dev/null) \
   || { echo "NOT MERGED: the merge API rejected $repo#$pr (conflict, protection, or already merged)" >&2; exit 3; }
 
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
 echo "MERGED $repo#$pr into $base by $LABEL — new $base head: ${newsha:0:8}"
+
+# the local gate's line on the commit the merge created (its own answer, never the branch head read afterwards, which a
+# concurrent merge may already have moved)
+if [ "$HAS_RC" = 1 ]; then
+  if [ "$LOCAL_OK" != 1 ]; then
+    echo "local-gate: not posted (the head moved since the local gate at ${GATED_SHA:0:8}; it was re-gated by CI instead)"
+  elif ! [[ "$msha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "LOCAL-GATE NOT POSTED: the merge API's answer is not a 40-hex commit sha" >&2
+  else
+    lg=(); [ "$HAS_RAN" = 1 ] && lg=(--ran-on "$RAN_ON")
+    bash "$LGS" "${lg[@]}" "$repo" "$msha" success "$SUITE" "$GATE_RC" "https://github.com/$repo/pull/$pr" >/dev/null 2>&1; lrc=$?
+    if [ "$lrc" -eq 0 ]; then echo "local-gate: posted success on ${msha:0:8} ($SUITE rc $GATE_RC${RAN_ON:+ on $RAN_ON})"
+    else echo "LOCAL-GATE NOT POSTED on ${msha:0:8} (local-gate-status.sh exit $lrc); post it by hand: $LGS ${RAN_ON:+--ran-on $RAN_ON }$repo $msha success \"$SUITE\" $GATE_RC" >&2; fi
+  fi
+fi
 
 if [ "$DELETE" -eq 1 ]; then
   if "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
