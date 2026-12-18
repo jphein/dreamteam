@@ -23,20 +23,21 @@
 #      never a third Enter;
 #   5. exit 0 only when the box is empty (state empty, ghost or queued: our text left it) AND the submission is
 #      visible: "esc to interrupt" (a turn is running) or a NEW prompt line with the text in the transcript (more such
-#      lines than before the text was typed, the box's own line never counted). --compact needs a "Compacting" line
+#      lines than before the text was typed, the box's own line never counted). --compact needs a "Compacting" line,
+#      read for up to LANE_TYPE_COMPACT_WAIT (25 s) once the box is empty, with no further Enter for it
 #      that was not on screen before instead.
 #   Otherwise exit 3 with "NOT submitted" and the box's text on stderr. Every tmux failure is 3, naming the step.
 # The text is one line: a control character (newline, tab, ESC, CR) is refused (22) before any key is sent.
 #
-# Env: LANE_TYPE_PAUSE (1), LANE_TYPE_WAIT (8), LANE_TYPE_STEP (0.5): seconds; DREAMTEAM_TMUX_SOCKET (tmux -L);
+# Env: LANE_TYPE_PAUSE (1), LANE_TYPE_WAIT (8), LANE_TYPE_STEP (0.5), LANE_TYPE_COMPACT_WAIT (25): seconds; DREAMTEAM_TMUX_SOCKET (tmux -L);
 #   CLAUDE_PLUGIN_ROOT (where scripts/lib/pane_plain.py is).
 # Exit: 0 submitted and seen · 3 not submitted, unconfirmed, or a tmux step failed · 22 usage.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 PANE_PLAIN="$ROOT/scripts/lib/pane_plain.py"
-PAUSE="${LANE_TYPE_PAUSE:-1}"; WAIT="${LANE_TYPE_WAIT:-8}"; STEP="${LANE_TYPE_STEP:-0.5}"
+PAUSE="${LANE_TYPE_PAUSE:-1}"; WAIT="${LANE_TYPE_WAIT:-8}"; STEP="${LANE_TYPE_STEP:-0.5}"; CWAIT="${LANE_TYPE_COMPACT_WAIT:-25}"
 num='^[0-9]+([.][0-9]+)?$'
-for v in "$PAUSE" "$WAIT" "$STEP"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_PAUSE/WAIT/STEP must be seconds (got '$v')" >&2; exit 22; }; done
+for v in "$PAUSE" "$WAIT" "$STEP" "$CWAIT"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_PAUSE/WAIT/STEP/COMPACT_WAIT must be seconds (got '$v')" >&2; exit 22; }; done
 
 usage() { echo "usage: lane-type.sh <session> <text…> | lane-type.sh --compact <session>" >&2; exit 22; }
 compact=0
@@ -77,9 +78,9 @@ tm send-keys -t "$pane" Enter || fail "typed, NOT submitted: tmux could not send
 
 # 3. read the box until it is decided or the wait is over. Sets RESULT: ok | stuck (our text still typed) | open
 #    (box empty but nothing seen yet, or no box, or someone else's text)
-look() {
+look() {   # look SECONDS
   local polls i st
-  polls=$(python3 -I -c 'import sys, math; print(max(1, math.ceil(float(sys.argv[1]) / float(sys.argv[2]))) if float(sys.argv[2]) > 0 else 1)' "$WAIT" "$STEP")
+  polls=$(python3 -I -c 'import sys, math; print(max(1, math.ceil(float(sys.argv[1]) / float(sys.argv[2]))) if float(sys.argv[2]) > 0 else 1)' "$1" "$STEP")
   RESULT=open
   for i in $(seq 1 "$polls"); do
     sleep "$STEP"
@@ -104,10 +105,18 @@ look() {
   done
 }
 BOX=""
-look
+look "$WAIT"
 if [ "$RESULT" = stuck ]; then                         # 4. still in the box after the whole wait: ONE more Enter
   tm send-keys -t "$pane" Enter || fail "typed, NOT submitted: tmux could not send Enter (step: Enter 2)"
-  look
+  look "$WAIT"
+fi
+# 5. --compact: the box left the text but 'Compacting' is not drawn yet. Claude Code can take several seconds more before
+#    it draws it (Sen 16:3x, serialhub: 'NOT submitted' at 8 s, 'Compacting' a few seconds later, the compact had taken).
+#    Keep READING up to LANE_TYPE_COMPACT_WAIT (25 s) in all; never another Enter for it: a box that is empty has nothing
+#    to submit, and a second /compact would queue a second compaction.
+if [ "$compact" = 1 ] && [ "$RESULT" = open ]; then
+  more=$(python3 -I -c 'import sys; print(max(0.0, float(sys.argv[1]) - float(sys.argv[2])))' "$CWAIT" "$WAIT")
+  [ "$more" != 0.0 ] && look "$more"
 fi
 if [ "$RESULT" = ok ]; then
   echo "lane-type: $sess ($pane): submitted: $text"
@@ -116,7 +125,7 @@ fi
 if [ "$RESULT" = stuck ]; then
   echo "lane-type: $sess ($pane): NOT submitted: the text is still in the input box after two Enters; box: $(printf '%s' "$BOX" | head -c 300)" >&2
 elif [ "$compact" = 1 ]; then
-  echo "lane-type: $sess ($pane): NOT submitted (unconfirmed): no 'Compacting' on screen; box: $(printf '%s' "$BOX" | head -c 300)" >&2
+  echo "lane-type: $sess ($pane): NOT submitted (unconfirmed): no 'Compacting' on screen within ${CWAIT} s; box: $(printf '%s' "$BOX" | head -c 300)" >&2
 else
   echo "lane-type: $sess ($pane): NOT submitted (unconfirmed): neither 'esc to interrupt' nor the new prompt line is on screen, or the box holds other text; box: $(printf '%s' "$BOX" | head -c 300)" >&2
 fi

@@ -52,6 +52,9 @@ case "$sub" in
         silent)     ;;
         compact)    echoes="❯ /compact"; foot="  ✻ Compacting conversation… (esc to interrupt)" ;;
         nocompact)  foot="  ✻ Thinking… (esc to interrupt)" ;;
+        latecompact) c=$(awk '/^ENTER/{e=1} e && /^CAPTURE/{c++} END{print c+0}' "$S/keys.log")
+                    [ "$c" -ge "$(cat "$S/late")" ] && { echoes="❯ /compact"; foot="  ✻ Compacting conversation… (esc to interrupt)"; } ;;
+        emptynocompact) ;;
         other)      box="someone else typed this" ;;
       esac
     fi
@@ -68,7 +71,7 @@ chmod +x "$TMP/bin/tmux" "$TMP/bin/sleep"
 
 # scenario <mode> <threshold> [text] [failkey]
 scenario() { rm -f "$S"/*; echo "$1" > "$S/mode"; echo "$2" > "$S/threshold"; printf '%s' "${3:-please re-arm your watches now}" > "$S/text"; [ -n "${4:-}" ] && echo "$4" > "$S/failkey"; : > "$S/keys.log"; }
-run() { LT_STATE="$S" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" LANE_TYPE_WAIT=1 LANE_TYPE_STEP=0.5 bash "$LT" "$@" > "$TMP/out" 2> "$TMP/err"; echo $? > "$TMP/rc"; }
+run() { LT_STATE="$S" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" LANE_TYPE_WAIT=1 LANE_TYPE_STEP=0.5 LANE_TYPE_COMPACT_WAIT=2 bash "$LT" "$@" > "$TMP/out" 2> "$TMP/err"; echo $? > "$TMP/rc"; }
 rc() { cat "$TMP/rc"; }
 enters() { grep -c '^ENTER$' "$S/keys.log"; }
 keyseq() { grep -E '^(CU|LIT|SLEEP|ENTER)' "$S/keys.log" | sed -E 's/^(LIT|SLEEP).*/\1/' | tr '\n' ' '; }
@@ -146,6 +149,23 @@ scenario sent 2
 env -u LANE_TYPE_WAIT LT_STATE="$S" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" LANE_TYPE_STEP=1 bash "$LT" lane1 "$TEXT" > "$TMP/out" 2> "$TMP/err"; echo $? > "$TMP/rc"
 n8=$(awk '/^ENTER/{e++} e==1 && /^CAPTURE/{c++} END{print c+0}' "$S/keys.log")
 [ "$(rc)" = 0 ] && [ "$n8" = 8 ] && ok "the default wait is 8 s: 8 reads at a 1 s step before the second Enter" || bad "default wait: rc $(rc), $n8 reads before Enter 2 (want 8)"
+# --compact waits up to 25 s for the confirmation (Sen 16:3x, serialhub: 'NOT submitted' at 8 s, 'Compacting' a few seconds
+# later, the compact had taken). Defaults (LANE_TYPE_WAIT and LANE_TYPE_COMPACT_WAIT unset), a 1 s step: one read a second.
+rund() { env -u LANE_TYPE_WAIT -u LANE_TYPE_COMPACT_WAIT LT_STATE="$S" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" LANE_TYPE_STEP=1 bash "$LT" "$@" > "$TMP/out" 2> "$TMP/err"; echo $? > "$TMP/rc"; }
+reads_after() { awk -v k="$1" '/^ENTER/{e++} e>=k && /^CAPTURE/{c++} END{print c+0}' "$S/keys.log"; }
+scenario latecompact 1 /compact; echo 12 > "$S/late"; rund --compact lane1
+[ "$(rc)" = 0 ] && [ "$(enters)" = 1 ] && [ "$(reads_after 1)" = 12 ] && ok "--compact: 'Compacting' first drawn 12 s after Enter is confirmed (exit 0, one Enter, 12 reads)" \
+  || bad "--compact late 'Compacting': rc $(rc), $(enters) Enters, $(reads_after 1) reads; $(cat "$TMP/err")"
+scenario emptynocompact 1 /compact; rund --compact lane1
+[ "$(rc)" = 3 ] && [ "$(reads_after 1)" = 25 ] && grep -q "no 'Compacting' on screen" "$TMP/err" && ok "--compact default wait is 25 s: 25 reads at a 1 s step, then exit 3 unconfirmed" \
+  || bad "--compact default wait: rc $(rc), $(reads_after 1) reads (want 25); $(cat "$TMP/err")"
+[ "$(enters)" = 1 ] && ok "…and an empty box gets no second Enter while it waits for 'Compacting'" || bad "--compact empty box: $(enters) Enters (want 1)"
+scenario nocompact 2 /compact; rund --compact lane1
+n_b=$(awk '/^ENTER/{e++} e==1 && /^CAPTURE/{c++} END{print c+0}' "$S/keys.log")
+[ "$(rc)" = 3 ] && [ "$(enters)" = 2 ] && [ "$n_b" = 8 ] && [ "$(reads_after 2)" = 25 ] && ok "--compact stuck in the box: the second Enter still comes at 8 s, then up to 25 s for 'Compacting', never a third Enter" \
+  || bad "--compact stuck then none: rc $(rc), $(enters) Enters, $n_b reads before Enter 2 (want 8), $(reads_after 2) after (want 25)"
+scenario emptynocompact 1 /compact; LANE_TYPE_COMPACT_WAIT=5 LT_STATE="$S" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" LANE_TYPE_STEP=1 LANE_TYPE_WAIT=3 bash "$LT" --compact lane1 > "$TMP/out" 2> "$TMP/err"; echo $? > "$TMP/rc"
+[ "$(rc)" = 3 ] && [ "$(reads_after 1)" = 5 ] && ok "LANE_TYPE_COMPACT_WAIT overrides the 25 s (5: 5 reads)" || bad "compact wait override: rc $(rc), $(reads_after 1) reads (want 5)"
 scenario sent 1; run lane1 "$(printf 'two\nlines')"
 [ "$(rc)" = 22 ] && ! grep -qE '^(CU|LIT|ENTER)' "$S/keys.log" && ok "a control character in the text: 22, nothing sent" || bad "ctrl: rc $(rc)"
 
