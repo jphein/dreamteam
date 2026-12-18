@@ -16,8 +16,12 @@ judge() {
   grep -qx 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/model-default-check.sh' "$s" || return 1
   grep -qE '^TimeoutStartSec=[0-9]' "$s" || return 1
   if grep -qE '^ExecStart=.*(scratch|/tmp|/var/tmp)' "$s"; then return 1; fi
+  # a oneshot that stays active after its first run is never started again: refuse ANY true value (systemd booleans)
+  if grep -qiE '^[[:space:]]*RemainAfterExit[[:space:]]*=[[:space:]]*(1|yes|y|true|t|on)[[:space:]]*$' "$s"; then return 1; fi
   grep -qx 'WantedBy=timers.target' "$t" || return 1
-  # the CHECK line and docs/CHECKS.md say "hourly": the timer must say so too
+  # the CHECK line and docs/CHECKS.md say "5 min after boot, then hourly": the timer must say so too.
+  # OnBootSec is the first activation; without it OnUnitActiveSec has nothing to count from.
+  grep -qx 'OnBootSec=5min' "$t" || return 1
   grep -qx 'OnUnitActiveSec=1h' "$t" || return 1
   if grep -qE '^OnCalendar=' "$t"; then return 1; fi
   return 0
@@ -41,6 +45,16 @@ mut nowantedby p '/^WantedBy=/d'
 mut noschedule p '/^OnUnitActiveSec=/d'
 mut daily p 's/^OnUnitActiveSec=1h/OnUnitActiveSec=1d/'
 mut calendartoo p '/^OnUnitActiveSec=/a OnCalendar=daily'
+# xreview r1 #1: without OnBootSec nothing ever starts the first run, so OnUnitActiveSec has nothing to count from
+mut noboot p '/^OnBootSec=/d'
+# xreview r1 #2: a oneshot that stays "active" after its first run is never started again by the timer
+mut remainyes '/^Type=oneshot/a RemainAfterExit=yes' p
+mut remaintrue '/^Type=oneshot/a RemainAfterExit=true' p
+mut remain1 '/^Type=oneshot/a RemainAfterExit=1' p
+mut remainon '/^Type=oneshot/a RemainAfterExit=On' p
+# near miss: an explicit false value is the default and must still be ACCEPTED
+sed '/^Type=oneshot/a RemainAfterExit=no' "$S" > "$d/remainno.service"
+if judge "$d/remainno.service" "$T"; then ok; else bad "RemainAfterExit=no is accepted"; fi
 
 if command -v systemd-analyze >/dev/null 2>&1; then
   u="$d/u"; mkdir -p "$u"
