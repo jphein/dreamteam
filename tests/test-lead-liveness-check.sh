@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# dreamteam — scripts/lead-liveness-check.sh (CHECK lead-output; TOOLING-FRICTION 2026-12-18 13:21, row e3aff1a).
+# The lead took no turn for 18 h with a live process; this check reads its OUTPUT. Every outside call is a stub
+# that records its argv (and curl its stdin): no case reaches gnome-speaks, Slack, the ask gateway or a real tmux.
+# The fixed clock (LEAD_OUTPUT_NOW) is noon or 23:30 local today.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${LLC_ROOT:-$HERE}"
+SCRIPT="$ROOT/scripts/lead-liveness-check.sh"
+pass=0; fail=0
+ok() { pass=$((pass+1)); }
+bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
+t() { if "${@:2}"; then ok; else bad "$1"; fi; }
+
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+STUBS="$T/stubs"; CALLS="$T/calls"; mkdir -p "$STUBS" "$CALLS" "$T/tmux"
+# A bot token shaped like a real one, built at run time (no key-like literal in the source).
+TOKEN="xo""xb-$(printf '%s' 4242424242 4242424242 abcdefABCDEF)"
+
+cat > "$STUBS/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS/curl.argv"
+cat >> "$CALLS/curl.stdin"
+printf -- '--\n' >> "$CALLS/curl.stdin"
+case "$*" in *slack*) printf '{"ok":true,"ts":"1.2"}' ;; *) printf '{"queued":true}' ;; esac
+EOF
+cat > "$STUBS/ask" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS/ask.argv"
+# ask-refuse-first: the gateway refuses the first card of the run (a lint rule), takes the next
+if [ -e "$ASK_REFUSE" ] && [ "$(wc -l < "$CALLS/ask.argv")" = 1 ]; then exit 1; fi
+EOF
+cat > "$STUBS/tmux" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS/tmux.argv"
+case "$*" in
+  *list-panes*) cat "$TMUX_PANES_FILE" 2>/dev/null ;;   # "<session:win.pane> <pid>" per line, per socket file
+  *) : ;;
+esac
+EOF
+chmod +x "$STUBS/curl" "$STUBS/ask" "$STUBS/tmux"
+: > "$T/tmux/default"                                   # one socket (a plain file is enough for the sweep)
+printf 'spire:0.0 4242\nlanes:1.0 4343\n' > "$T/panes"
+
+UUID=0a1b2c3d-1111-2222-3333-444455556666
+printf 'session=%s\npane=spire:0.0\ncwd=%s\n' "$UUID" "$T" > "$T/lead.session"; chmod 600 "$T/lead.session"
+printf 'SLACK_BOT_TOKEN=%s\n' "$TOKEN" > "$T/slack.env"; chmod 600 "$T/slack.env"
+printf 'header = "Authorization: Bearer speak-test"\n' > "$T/speak.conf"; chmod 600 "$T/speak.conf"
+
+NOON=$(date -d 'today 12:00' +%s); LATE=$(date -d 'today 23:30' +%s)
+HB="$T/heartbeat"; LOG="$T/log.md"
+# outputs <now> <heartbeat age min|none> <log age min|none>
+outputs() {
+  rm -f "$HB" "$LOG"
+  [ "$2" != none ] && { : > "$HB"; touch -d "@$(( $1 - $2 * 60 ))" "$HB"; }
+  if [ "$3" != none ]; then
+    printf '%s Sen: an older entry\n' "$(date -d "@$(( $1 - 300 * 60 ))" '+%Y-%m-%d %H:%M')" > "$LOG"
+    printf '%s Sen: the latest entry\n  a continuation line with no stamp\n' "$(date -d "@$(( $1 - $3 * 60 ))" '+%Y-%m-%d %H:%M')" >> "$LOG"
+  fi
+}
+reset_calls() { rm -f "$CALLS"/*; }
+count() { if [ -f "$CALLS/$1" ]; then grep -c -- "$2" "$CALLS/$1"; else echo 0; fi; }   # grep -c prints 0 itself on no match
+# run <now>: one tick; the line it printed is in $OUT
+run() {
+  OUT=$(env PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
+    ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="$LOG" \
+    LEAD_OUTPUT_STATE="$T/state" CHECKS_DIR="$T/checks" LEAD_OUTPUT_RECORD="$T/lead.session" \
+    LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
+    LEAD_OUTPUT_SLACK_ENV="$T/slack.env" LEAD_OUTPUT_SLACK_URL="https://slack.invalid/api/chat.postMessage" \
+    DREAMTEAM_TMUX_DIR="$T/tmux" DREAMTEAM_PROC="$T/proc" \
+    bash "$SCRIPT" 2>&1)
+}
+has() { case "$OUT" in *"$1"*) return 0;; *) return 1;; esac; }
+no_alerts() { [ "$(count curl.argv .)" = 0 ] && [ "$(count ask.argv .)" = 0 ] && [ "$(count tmux.argv send-keys)" = 0 ]; }
+
+# ── live ────────────────────────────────────────────────────────────────────────
+reset_calls; outputs "$NOON" 5 120; run "$NOON"
+t "fresh heartbeat, stale log: ok" has "CHECK lead-output ok"
+t "fresh heartbeat: the line names both ages" has "heartbeat 5 min old, log 120 min old"
+t "fresh heartbeat: nothing sent" no_alerts
+
+reset_calls; outputs "$NOON" 200 10; run "$NOON"
+t "fresh log, stale heartbeat: ok" has "CHECK lead-output ok"
+t "fresh log: nothing sent" no_alerts
+reset_calls; outputs "$NOON" none 10; run "$NOON"
+t "fresh log, heartbeat missing: still ok (either output is enough)" has "CHECK lead-output ok"
+
+# ── the 45-min line, both sides (positive control: a stale fixture reads fail) ───
+reset_calls; outputs "$NOON" 44 300; run "$NOON"
+t "44 min: ok" has "CHECK lead-output ok"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 46 300; run "$NOON"
+t "46 min: fail (positive control)" has "CHECK lead-output fail"
+
+# ── a stall inside the window: fail, ONE alert, ONE Enter ───────────────────────
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
+t "both stale: fail" has "CHECK lead-output fail"
+t "both stale: the line names both ages" has "heartbeat 120 min old, log 90 min old"
+t "both stale: speech sent once" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
+t "speech: through its curl.conf, never interrupt" bash -c "grep -q -- '-K $T/speak.conf' '$CALLS/curl.argv' && ! grep -q interrupt '$CALLS/curl.argv' '$CALLS/curl.stdin'"
+t "both stale: one Slack DM to JP" test "$(count curl.argv slack.invalid)" = 1
+t "Slack: to U04GRDBE2UC" grep -q 'U04GRDBE2UC' "$CALLS/curl.argv"
+t "Slack: the token is in no argv (all three call logs exist)" bash -c "test -s '$CALLS/curl.argv' && test -s '$CALLS/ask.argv' && test -s '$CALLS/tmux.argv' && ! grep -qF '$TOKEN' '$CALLS/curl.argv' '$CALLS/ask.argv' '$CALLS/tmux.argv'"
+t "Slack: the token reached curl on stdin, as a header" grep -qF "Authorization: Bearer $TOKEN" "$CALLS/curl.stdin"
+t "Slack: the token is not on the line" bash -c "! printf '%s' \"\$1\" | grep -qF '$TOKEN'" _ "$OUT"
+t "both stale: one card filed" test "$(count ask.argv '^add ')" = 1
+t "card: keyed, merged on repeat" grep -q -- '--key dreamteam:lead-output' "$CALLS/ask.argv"
+t "card: the quiet time is the fresher output's age" grep -q -- "--title Look at the fleet lead: no output for 90+ min" "$CALLS/ask.argv"
+t "both stale: exactly one Enter" test "$(count tmux.argv send-keys)" = 1
+t "Enter: to the recorded pane, nothing else typed" grep -qx -- "-S $T/tmux/default send-keys -t spire:0.0 Enter" "$CALLS/tmux.argv"
+t "no kill, no restart" bash -c "! grep -qE 'kill|respawn|restart' '$CALLS/tmux.argv'"
+t "the line says what was sent" has "speech, slack, card, one Enter to spire:0.0"
+
+# ── the same stall, next tick: nothing again ────────────────────────────────────
+reset_calls; run "$((NOON + 600))"
+t "second tick: still fail" has "CHECK lead-output fail"
+t "second tick: says JP was told already" has "nothing sent again"
+t "second tick: no second alert or Enter" no_alerts
+
+# ── recovery clears the stall; a new stall alerts again ─────────────────────────
+reset_calls; outputs "$((NOON + 1200))" 1 130; run "$((NOON + 1200))"
+t "recovery: ok" has "CHECK lead-output ok"
+t "recovery: the stall is over" has "stall recorded earlier is over"
+t "recovery: state cleared" test ! -e "$T/state/lead-output.stall"
+reset_calls; outputs "$((NOON + 7200))" 60 60; run "$((NOON + 7200))"
+t "a new stall alerts again (once)" test "$(count tmux.argv send-keys)" = 1
+
+# ── outside the window ──────────────────────────────────────────────────────────
+rm -rf "$T/state"; reset_calls; outputs "$LATE" 300 300; run "$LATE"
+t "23:30, both stale: ok, not judged" has "CHECK lead-output ok · not judged"
+t "outside the window: nothing sent" no_alerts
+t "outside the window: no stall recorded" test ! -e "$T/state/lead-output.stall"
+
+# ── missing or unreadable outputs fail closed ───────────────────────────────────
+rm -rf "$T/state"; reset_calls; outputs "$NOON" none none; run "$NOON"
+t "both missing: fail" has "CHECK lead-output fail"
+t "both absent: each reason named" has "no heartbeat file, no log file"
+t "both missing: the card says the limit, never 0 min" grep -q -- "--title Look at the fleet lead: no output for 45+ min" "$CALLS/ask.argv"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" none 300; run "$NOON"
+t "no heartbeat file, log stale: fail" has "no heartbeat file, log 300 min old"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 none; printf 'no stamps here\n' > "$LOG"; run "$NOON"
+t "a log with no stamped line: fail, with its reason" has "log has no stamped line"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 300; chmod 000 "$LOG"
+if [ -r "$LOG" ]; then ok; else run "$NOON"; t "an unreadable log: fail, with its reason" has "log unreadable"; fi
+chmod 600 "$LOG"
+
+# ── a card the gateway refuses is filed again in plain words ─────────────────
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 300; touch "$T/ask-refuse-first"; run "$NOON"
+t "refused card: filed again (two ask calls)" test "$(count ask.argv '^add ')" = 2
+t "refused card: the second has the constant title" grep -q -- "--title Look at the fleet lead: it takes no turns" "$CALLS/ask.argv"
+t "refused card: said on the line" has "card (plain words)"
+rm -f "$T/ask-refuse-first"
+
+# ── the Enter only to ONE recorded pane ─────────────────────────────────────────
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 300; mv "$T/lead.session" "$T/lead.session.off"; run "$NOON"
+t "no lead record: no Enter" test "$(count tmux.argv send-keys)" = 0
+t "no lead record: the reason on the line" has "no Enter (there is no lead.session)"
+t "no lead record: the other channels still go" test "$(count ask.argv '^add ')" = 1
+mv "$T/lead.session.off" "$T/lead.session"
+rm -rf "$T/state"; reset_calls; : > "$T/tmux/dreamteam"; run "$NOON"
+t "the pane on two sockets: no Enter" test "$(count tmux.argv send-keys)" = 0
+t "the pane on two sockets: the reason on the line" has "no Enter (2 panes named spire:0.0)"
+rm -f "$T/tmux/dreamteam"
+
+# ── a token file open to others is not read ─────────────────────────────────────
+rm -rf "$T/state"; reset_calls; chmod 644 "$T/slack.env"; run "$NOON"
+t "token file mode 644: no Slack call" test "$(count curl.argv slack.invalid)" = 0
+t "token file mode 644: said on the line" has "bot token file open to others"
+chmod 600 "$T/slack.env"
+
+# ── the line lands where CHECK lines land ───────────────────────────────────────
+t "the line file is lead-output.line" test -s "$T/checks/lead-output.line"
+t "never lead-liveness.line (the watchdog's)" test ! -e "$T/checks/lead-liveness.line"
+
+# ── the unit pair ───────────────────────────────────────────────────────────────
+S="$ROOT/systemd/dreamteam-lead-liveness-check.service"; U="$ROOT/systemd/dreamteam-lead-liveness-check.timer"
+t "service: oneshot" grep -qx 'Type=oneshot' "$S"
+t "service: runs this script" grep -qx 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lead-liveness-check.sh' "$S"
+t "service: no RemainAfterExit true" bash -c "! grep -qiE '^[[:space:]]*RemainAfterExit[[:space:]]*=[[:space:]]*(1|yes|y|true|t|on)[[:space:]]*$' '$S'"
+t "service: a start timeout" grep -qE '^TimeoutStartSec=[0-9]' "$S"
+t "timer: starts after boot" grep -qE '^OnBootSec=[0-9]' "$U"
+t "timer: every 10 min" grep -qx 'OnUnitActiveSec=10min' "$U"
+t "timer: installed under timers.target" grep -qx 'WantedBy=timers.target' "$U"
+
+if [ "$fail" -eq 0 ]; then echo "ALL PASS ($pass)"; exit 0; fi
+echo "$fail FAIL ($pass ok)"; exit 1
