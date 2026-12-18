@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""st_origin — keep only the transcripts THIS host wrote, by Syncthing's own record (Flow row fa1cd859).
+
+~/.claude syncs between the fleet hosts, so every host's ~/.claude/projects also holds every other host's transcripts.
+transcripts-push.sh sends a host's transcripts to the share; without this filter each host also sent the copies it had
+merely RECEIVED, and the share held every transcript once per host (measured 12-18: 1.04 GB a day of copies).
+
+The rule is the one stignore-live settled (claude-config#302, origin_is_me, Sen 12-18 13:4x), so the two tools agree
+on what "this host's session" means: Syncthing's global record names this device as the last modifier (modifiedBy)
+AND every counter of the version vector is this device's. A transcript another device created or ever changed
+(a session resumed on another host) is not this host's. Anything unknown is NOT sent: a file Syncthing has no record
+of yet (404: not scanned; the next pass asks again), a lookup that fails, an answer without a version vector.
+
+  st_origin.py --src <dir> --summary <file>   < records > kept-records
+
+Records are NUL-ended `<size> <path below src>` (find -printf '%s %P\\0'); the kept ones are written unchanged. The
+summary file gets one line: `mode=<m> kept=K foreign=F unknown=U[ why=<word>]`, where mode is
+  syncthing   <src> lies in a Syncthing folder: the rule above decided each file
+  nosync      no Syncthing config.xml on this host: nothing can have been received, every file is kept
+  nofolder    <src> lies in no Syncthing folder of this host: nothing can have been received, every file is kept
+  error       the API could not be used at all (why=...): NOTHING is kept (unknown = not sent)
+Exit 0 always when the summary was written (the caller reads the mode); 64 usage; 1 the summary could not be written.
+
+The Syncthing API key is read from config.xml into a variable, sent only in a header, and never printed. Requests go
+only to a loopback address, never through a proxy, and a redirect is refused (the header is never forwarded).
+Seams (tests): TRANSCRIPTS_ST_CONFIG (the config.xml), TRANSCRIPTS_ST_API (base URL, loopback only)."""
+import ipaddress, json, os, sys, urllib.error, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
+
+E = os.environ.get
+HOME = os.path.expanduser("~")
+
+
+def origin_is_me(d, me):
+    """claude-config#302 stignore-live, verbatim: last modifier is me and every version counter is mine."""
+    g = d.get("global") or {}
+    ver = g.get("version") or []
+    return g.get("modifiedBy", "") == me and bool(ver) and all(str(v).split(":", 1)[0] == me for v in ver)
+
+
+class Unusable(Exception):
+    pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+class Api:
+    def __init__(self, root):
+        g = root.find("gui")
+        if g is None:
+            raise Unusable("noguiconfig")
+        self._key = g.findtext("apikey") or ""
+        if not self._key:
+            raise Unusable("noapikey")
+        tls = g.get("tls", "false") == "true"
+        addr = (g.findtext("address") or "").replace("0.0.0.0", "127.0.0.1")
+        self.base = E("TRANSCRIPTS_ST_API") or (("https://" if tls else "http://") + addr)
+        host = urllib.parse.urlsplit(self.base).hostname or ""
+        try:
+            loop = host == "localhost" or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loop = False
+        if not loop:
+            raise Unusable("notloopback")
+        handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]
+        if self.base.startswith("https://"):
+            import ssl
+            handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))  # self-signed, loopback
+        self.opener = urllib.request.build_opener(*handlers)
+
+    def get(self, path, **q):
+        url = self.base + path + ("?" + urllib.parse.urlencode(q) if q else "")
+        req = urllib.request.Request(url, headers={"X-API-Key": self._key})
+        with self.opener.open(req, timeout=15) as r:
+            return json.loads(r.read().decode() or "{}")
+
+
+def folder_of(root, src):
+    """(folder id, rel prefix) of the Syncthing folder holding src, or None."""
+    best = None
+    for f in root.findall("folder"):
+        p = f.get("path")
+        if not p:
+            continue
+        p = os.path.realpath(os.path.expanduser(p))
+        if src == p or src.startswith(p.rstrip("/") + "/"):
+            if best is None or len(p) > len(best[2]):
+                best = (f.get("id"), os.path.relpath(src, p), p)
+    if best is None:
+        return None
+    pre = "" if best[1] == "." else best[1].rstrip("/") + "/"
+    return best[0], pre
+
+
+def main(argv):
+    src = summ = None
+    it = iter(argv)
+    for a in it:
+        if a == "--src":
+            src = next(it, None)
+        elif a == "--summary":
+            summ = next(it, None)
+        else:
+            src = None
+            break
+    if not src or not summ:
+        print("usage: st_origin.py --src <dir> --summary <file> < records", file=sys.stderr)
+        return 64
+    src = os.path.realpath(src)
+    recs = [r for r in sys.stdin.buffer.read().split(b"\0") if r]
+    kept, foreign, unknown, mode, why = [], 0, 0, "syncthing", ""
+
+    cfgs = [E("TRANSCRIPTS_ST_CONFIG")] if E("TRANSCRIPTS_ST_CONFIG") else \
+        [HOME + "/.local/state/syncthing/config.xml", HOME + "/.config/syncthing/config.xml"]
+    cfg = next((c for c in cfgs if os.path.isfile(c)), None)
+    try:
+        if cfg is None:
+            mode, kept = "nosync", recs
+        else:
+            try:
+                root = ET.parse(cfg).getroot()
+            except (ET.ParseError, OSError):
+                raise Unusable("configunreadable")
+            fo = folder_of(root, src)
+            if fo is None:
+                mode, kept = "nofolder", recs
+            else:
+                fid, pre = fo
+                api = Api(root)
+                try:
+                    me = str(api.get("/rest/system/status").get("myID", ""))[:7]
+                except Exception as e:
+                    raise Unusable("status:" + type(e).__name__)
+                if len(me) != 7:
+                    raise Unusable("nomyid")
+                for r in recs:
+                    try:
+                        rel = r.split(b" ", 1)[1].decode("utf-8", "surrogateescape")
+                    except IndexError:
+                        unknown += 1
+                        continue
+                    try:
+                        d = api.get("/rest/db/file", folder=fid, file=pre + rel)
+                    except Exception:      # 404 (not scanned yet), 5xx, timeout, bad JSON: unknown, not sent
+                        unknown += 1
+                        continue
+                    if not isinstance(d, dict) or not (d.get("global") or {}).get("version"):
+                        unknown += 1
+                    elif origin_is_me(d, me):
+                        kept.append(r)
+                    else:
+                        foreign += 1
+    except Unusable as e:
+        mode, why, kept, unknown, foreign = "error", str(e), [], len(recs), 0
+    line = f"mode={mode} kept={len(kept)} foreign={foreign} unknown={unknown}" + (f" why={why}" if why else "")
+    try:
+        with open(summ, "w") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        return 1
+    sys.stdout.buffer.write(b"".join(r + b"\0" for r in kept))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
