@@ -106,7 +106,7 @@ mutant "sides in the caller's group" 'setsid bash -c "$(declare -f pstart)"'    
 mutant "no KILL for the group"     'kill -KILL -- "-$g" 2>/dev/null'              ':'
 mutant "watchdog ignores the wrapper" '[ "$(pstart "$hr")" = "$hs" ]; do sleep 1' 'true; do sleep 1'
 mutant "side-max ignored"          'end=$((SECONDS + max))'                       'end=$((SECONDS + max * 100))'
-mutant "sides keep the lock fd"    '"${SIDES[@]}" 9>&- &'                         '"${SIDES[@]}" &'
+mutant "sides keep the lock fd"    '{SO}>&- 9>&-)'                                '{SO}>&-)'
 mutant "status lost with sides"    'exit "$rc"'                                   'exit 0'
 mutant "side-max unchecked"        '[[ "$SIDEMAX" =~ ^[1-9][0-9]{0,5}$ ]]'        '[[ "$SIDEMAX" =~ ^[0-9]+$ ]]'
 mutant "probe takes sides"         '[ $# -eq 0 ] && [ ${#SIDES[@]} -eq 0 ] || usage' '[ $# -eq 0 ] || usage'
@@ -114,7 +114,11 @@ mutant "remote sides dropped"      'for s in "${SIDES[@]}"; do run="$run --side 
 mutant "remote side-max dropped"   'run="$run --side-max $SIDEMAX"'               ':'
 mutant "old copy gets side options" 'if [ ${#SIDES[@]} -gt 0 ]; then   # only with sides' 'if true; then   # only with sides'
 mutant "TERM skipped"              'kill -TERM -- "-$g" 2>/dev/null'              ':'
-mutant "leader not checked"        '[ "$g" = "$$" ] || exit 70'                    'true || exit 70'
+mutant "leader not checked"        '[ "$g" = "$$" ] && [ "$sid" = "$$" ] || exit 70' 'true || exit 70'
 mutant "group from \$!"            'SPG=$p'                                       'SPG=$LP'
+# xreview 476 r2: the pid comes over a pipe and is tied to this launch; the watchdog guards the cleanup; no HF
+mutant "argv not tied to the launch" '[ "${a[3]:-}" = heavy-run-sides ] && [ "${a[4]:-}" = "$$" ] && [ "${a[5]:-}" = "$HS" ] || return 1' ':'
+mutant "watchdog takes TERM"       'trap "" TERM; end='                            'end='
+mutant "HF back in the trap"       'rm -f -- "$HOLDER.$$" "$QDIR/$ME"'"$Q"' EXIT'  'rm -f -- "$HOLDER.$$" "$QDIR/$ME" ${HF:+"$HF" "$HF.tmp"}'"$Q"' EXIT'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

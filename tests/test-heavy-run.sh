@@ -447,6 +447,16 @@ s=$(cat "/proc/$C16/stat" 2>/dev/null); s=${s##*) }
 [ $rc -eq 0 ] && [ -n "$s" ] && [ "${s%% *}" != Z ] && waitfor "[ \$(live '$SP') -eq 0 ]" \
   && ok "side: a pid written at the old handshake path is never taken; the canary group lives, the sides stop" \
   || bad "handshake racer: rc $rc, canary $([ -n "$s" ] && echo "state ${s%% *}" || echo gone), $(live "$SP") sides live: $(cat "$T/e16r")"
+# a forged report on the pipe itself (a process that reached the write end): the canary leads its own group AND
+# session, so only the argv tie to this launch refuses it: 70, CMD not run, the canary lives
+mkdir -p "$T/forge16"
+printf '#!/usr/bin/env bash\necho "%s %s" >&3\nexec %q "$@"\n' "$C16" "$C16" "$RS" > "$T/forge16/setsid"; chmod +x "$T/forge16/setsid"
+: > "$SP"; rm -f "$T/ran16f"
+env PATH="$T/forge16:$PATH" bash "$S" --wait 20 --side "$side" -- touch "$T/ran16f" 2> "$T/e16g"; rc=$?
+s=$(cat "/proc/$C16/stat" 2>/dev/null); s=${s##*) }
+[ $rc -eq 70 ] && [ ! -e "$T/ran16f" ] && [ -n "$s" ] && [ "${s%% *}" != Z ] && waitfor "[ \$(live '$SP') -eq 0 ]" \
+  && ok "side: a forged pid on the pipe is refused by the argv tie: 70, CMD not run, the canary lives" \
+  || bad "forged pipe report: rc $rc, CMD $([ -e "$T/ran16f" ] && echo ran || echo not run), canary $([ -n "$s" ] && echo "state ${s%% *}" || echo gone), $(live "$SP") sides live: $(cat "$T/e16g")"
 kill -KILL "$C16" 2>/dev/null
 # the watchdog guards the whole cleanup: the wrapper SIGKILLed during the TERM grace (a TERM-proof side still up) still
 # leaves no side behind (xreview 476 r2 2)
