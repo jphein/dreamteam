@@ -89,7 +89,7 @@ t "no walled pane: ok, the count of panes read, exactly three segments" bash -c 
 H=serialhub live calm
 t "off familiar the line carries the host (quota-resume-serialhub)" grep -q '^CHECK quota-resume-serialhub ok · 1 panes read, 0 walled' <<<"$(line quota-resume-serialhub)"
 
-mk fx-luna 'Quota resets in 5m.' '❯ '
+mk fx-luna 'Quota resets in 5m.' '❯ '; echo rec-luna > "$T/fx-luna.turn"   # a transcript mark: these checks are not about the no-transcript note (W7 fix 2)
 fresh_state; live calm fx-luna
 t "a wall still inside its reset: warn, the pane NAMED, and how long it waits" grep -qE '^CHECK quota-resume warn · 2 panes read, 1 walled: fx-luna \(waits [0-9]+ s for the reset\) · every 2 min, owner Sen$' <<<"$(line)"
 seed; live calm fx-luna
@@ -403,7 +403,7 @@ t "NO transcript, still stalled a full wait later: treated as a new turn and res
 age 121; live fx-turn; age 121; live fx-turn
 t "…and the hourly allowance still ends it (3 resumes, then held)" bash -c 'grep -q "3 resumes already this hour: held" <<<"$1" && [ "$2" = 3 ]' _ "$(line)" "$(resumes)"
 mk fx-qwall 'Quota resets in 5m.' '❯ '; fresh_state; live fx-qwall; age 7200; live fx-qwall; age 7200; live fx-qwall
-t "a QUOTA notice without a transcript is not re-armed by time (the fallback is for failover turns only)" bash -c 'grep -q "fx-qwall (resumed once already" <<<"$1" && [ "$(grep -c "would resume fx-qwall" "$2"/quota_resume.*.log)" = 1 ]' _ "$(line)" "$S"
+t "a QUOTA notice without a transcript is re-armed by time too (W7 fix 2; it was failover-only): resumed again, named" bash -c 'grep -q "fx-qwall (resumed); no transcript found for fx-qwall: turns told apart by time" <<<"$1" && [ "$(grep -c "would resume fx-qwall" "$2"/quota_resume.*.log)" = 2 ]' _ "$(line)" "$S"
 
 # the REAL path: the pane's shell → its claude process → that process's directory and session id → the transcript
 SIDX=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee; mkdir -p "$T/lanecwd" "$T/proj"
@@ -848,5 +848,21 @@ for n in 1 2 3 4; do echo "cap-$n" > "$T/fx-early.turn"; live fx-early; age 7200
 t "W7-1: wall resumes are capped per hour like failover turns (3 resumed, the fourth held, said so)" bash -c 'grep -qF "fx-early (3 resumes already this hour: held)" <<<"$1" && [ "$2" = 3 ]' _ "$(line)" "$(early)"
 t "W7-1: the wall allowance is one list per pane (_resume:), shared with failover turns" grep -q '"_resume:fx-early"' "$S"/quota_resume_state.*.json
 rm -f "$T/fx-early.turn"
+
+
+# ── W7 Fix 2: a wall with no turn mark (no transcript) is never held for ever: a full wait after its resume it is a
+#    new turn, named "no transcript found", under the same hourly allowance ──────────────────────────────────────
+nomark() { cat "$S"/quota_resume.*.log 2>/dev/null | grep -c "would resume fx-nomark"; }
+quota '"live_seats":1,' "$(seat claude active 0.2 0.4)"
+printf '%s\n' '● Working on it' '' '● API Error: Server is temporarily limiting requests (not your usage limit) · No account can serve this request for claude-opus-5-5.' '' '────────' '❯ ' '────────' > "$T/fx-nomark"
+fresh_state; live fx-nomark; age 7200; live fx-nomark
+t "W7-2: a wall with no transcript, past its wait: resumed once" bash -c '[ "$1" = 1 ]' _ "$(nomark)"
+age 331; live fx-nomark
+t "W7-2: still stalled a full wait (300 + 30 s) after that resume: a new turn, resumed again, not held for ever" bash -c '[ "$1" = 2 ]' _ "$(nomark)"
+t "W7-2: the line names it: no transcript found for fx-nomark" grep -q 'no transcript found for fx-nomark: turns told apart by time' <<<"$(line)"
+live fx-nomark
+t "W7-2: a moment later: resumed once already (not typed into twice in a row)" bash -c 'grep -q "fx-nomark (resumed once already" <<<"$1" && [ "$2" = 2 ]' _ "$(line)" "$(nomark)"
+age 331; live fx-nomark; age 331; live fx-nomark
+t "W7-2: the hourly allowance ends it (3 resumes, then held)" bash -c 'grep -qF "fx-nomark (3 resumes already this hour: held)" <<<"$1" && [ "$2" = 3 ]' _ "$(line)" "$(nomark)"
 
 exit $fail

@@ -59,8 +59,9 @@ ROUND 2 of that review (7125633596):
   its shell's descendant named claude, that process's working directory and its `--resume`/`--session-id`
   argument → ~/.claude/projects/<directory, non-alphanumerics as dashes>/<session id>.jsonl.
   WHEN NO TRANSCRIPT CAN BE READ (a session started without an id on its command line, an unreadable file), the
-  script says so in the line and falls back to time: a failover turn it resumed that is still stalled, not
-  working, after another full wait counts as a new turn, under the same hourly allowance. It never holds a pane
+  script says so in the line and falls back to time: a failover turn OR A WALL (W7 fix 2, 2026-12-18: a wall naming
+  no reset prints the same words every time, so its key never changed and it was held until a person typed) it resumed
+  that is still stalled, not working, after another full wait counts as a new turn, under the same hourly allowance. It never holds a pane
   for ever on what a screen shows. The typed message still carries the time, for a person reading the pane.
 - THE TMUX SOCKET IS EXPLICIT. Every tmux call is `tmux -S <socket>`: $QUOTA_RESUME_TMUX_SOCKET, else the default
   socket of this user (/tmp/tmux-<uid>/default). Nothing is left to what the calling environment happens to hold
@@ -646,7 +647,7 @@ now = time.time()
 seen_now = set()
 read = 0
 walled = []          # (name, why it was or was not resumed), in pane order
-unmarked = set()     # failover panes whose transcript could not be read: their turns are told apart by time
+unmarked = set()     # stalled panes whose transcript could not be read: their turns are told apart by time
 refused = 0          # sends that tmux refused: the resume itself could not be typed → the line is FAIL
 try:
     all_panes = list(panes())
@@ -701,12 +702,13 @@ for pid, cmd, raw in all_panes:
     serving_since = state.get(key, {}).get("serving_since")
     if not isinstance(serving_since, (int, float)) or isinstance(serving_since, bool) or serving_since > now:
         serving_since = None                         # a planted or future stamp is no evidence
-    if done and failover and not mark and isinstance(done_at, (int, float)) and now >= done_at + due:
-        # no transcript to tell turns apart: a failover turn we resumed, still stalled a full wait later, is
-        # treated as a new one (the hourly allowance below still applies). Never held for ever on a screen.
+    if done and not mark and isinstance(done_at, (int, float)) and not isinstance(done_at, bool) and now >= done_at + due:
+        # no transcript to tell turns apart: a stall we resumed (a failover turn or a wall, W7 fix 2), still stalled a
+        # full wait later, is treated as a new one (the hourly allowance below still applies). Never held for ever on
+        # a screen.
         done, first = False, done_at
     state[key] = {"first": first, "done": done, "done_at": done_at, "serving_since": serving_since}
-    if failover and not mark:
+    if not mark:
         unmarked.add(name)
     if DRY:
         named = FAILOVER_WAIT if failover else (300 if wait is None else wait)
