@@ -60,6 +60,20 @@ if [ "$mode" = sen ]; then
     fi
   fi
 fi
+# fw_known_red: 0 when the newest fleetwatch run is ONLY the known red, by realmwatch's judge (friction 520878a, Sen
+# 18:3x 12-17). The check line elides the hosts ("hosts not read: …"), so no string match can tell a known host from a
+# new one. The judge (FW_KNOWN_RED, default realmwatch's fw-known-red.py) prints "  known  <step>: [hosts]" or
+# "  NEW    <step>: …" and exits 0 green · 1 only the known red · 2 something new. The line is dropped ONLY on exit 1
+# with a known step and no NEW one: an uncaught exception also exits 1, so exit 1 alone is not proof. A missing judge,
+# a crash, a hang (cut at FW_KNOWN_RED_TIMEOUT s, default 20) or any other answer shows the line.
+fw_known_red() {
+  local judge="${FW_KNOWN_RED:-$HOME/Projects/realmwatch/scratch/j5-79878436/fw-known-red.py}" out rc
+  [ -f "$judge" ] || return 1
+  out=$(timeout "${FW_KNOWN_RED_TIMEOUT:-20}" python3 -I "$judge" 2>/dev/null); rc=$?
+  [ "$rc" = 1 ] || return 1
+  grep -q '^  NEW ' <<<"$out" && return 1
+  grep -q '^  known  ' <<<"$out"
+}
 exec 3< <(export SECRET_NOTE_OK=1; exec python3 -I "$ROOT/scripts/lib/die-with-parent.py" -- "${cmd[@]}" 2>&1)
 wpid=$!
 said=0
@@ -79,6 +93,7 @@ while IFS= read -r line <&3; do
     *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
     *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
     *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
+    *"[check-fail] CHECK fleetwatch-run fail"*) fw_known_red && continue ;;  # only the known red, by realmwatch's judge (above)
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
   esac
   printf '%s\n' "$line"

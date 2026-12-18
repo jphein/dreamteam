@@ -31,6 +31,8 @@ judge known 1 "  known  hostchecks: ['ocloud2']" "  known  cve_exposure: ['oclou
 judge new   2 "  known  hostchecks: ['ocloud2']" "  NEW    unitpath: outside-facing hosts not read: ocloud2, newhost"
 judge green 0
 judge bare1 1                                   # rc 1 but names no known step
+judge mixed1 1 "  known  hostchecks: ['ocloud2']" "  NEW    unitpath: timeout"   # rc 1 yet a NEW line: never dropped
+judge known0 0 "  known  hostchecks: ['ocloud2']"                                # a known line under exit 0: not exit 1
 printf '#!/usr/bin/env python3\nimport json\njson.load(open("/nonexistent/run.json"))\n' > "$T/j/crash"   # an uncaught exception exits 1 too
 printf '#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n' > "$T/j/hang"
 
@@ -52,6 +54,12 @@ got=$(first "$T/j/green")
 
 got=$(first "$T/j/bare1")
 [ "$got" = "$FW" ] && ok "exit 1 with no '  known  ' line is shown (exit 1 alone is not proof)" || bad "bare exit 1 shown" "$got"
+
+got=$(first "$T/j/mixed1")
+[ "$got" = "$FW" ] && ok "exit 1 with a NEW line beside the known ones is shown" || bad "mixed exit 1 shown" "$got"
+
+got=$(first "$T/j/known0")
+[ "$got" = "$FW" ] && ok "a known line under exit 0 is shown (only exit 1 drops)" || bad "known under exit 0 shown" "$got"
 
 got=$(first "$T/j/crash")
 [ "$got" = "$FW" ] && ok "a judge that crashes (uncaught exception, exit 1) leaves the line shown" || bad "crashing judge shown" "$got"
