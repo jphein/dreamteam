@@ -17,6 +17,8 @@
 # Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
 #       · 4 the check-fail lock is held · 22 usage.
 # Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
+# Test seam, honoured ONLY with WATCH_ONCE_TEST_MODE=1: WATCH_ONCE_SRC, a bash command whose output lines stand in for
+# the watch (tests/test-watch-once-filter.sh), so the line filter below runs whole without a real watch.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-sen}"
@@ -25,6 +27,7 @@ case "$mode" in
   serialhub) cmd=(bash "$HOME/Projects/dreamteam/scratch/lead/serialhub-watch.sh") ;;
   *) echo "usage: watch-once.sh sen|serialhub" >&2; exit 22 ;;
 esac
+[ "${WATCH_ONCE_TEST_MODE:-}" = 1 ] && [ -n "${WATCH_ONCE_SRC:-}" ] && cmd=(bash -c "$WATCH_ONCE_SRC")
 cd "$ROOT" || exit 1
 # one watch per mode: a second copy loses the check-fail follower lock and exits at
 # once on "another follower holds the lock" (Sen started duplicates 12-15 04:23 and 05:4x).

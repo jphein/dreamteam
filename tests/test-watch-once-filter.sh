@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# dreamteam tests — scripts/watch-once.sh's line filter for CHECK fleetwatch-run fail lines (friction 520878a, Sen
+# 18:3x 2026-12-17). The known red (ocloud2, "outside-facing hosts not read: …") reached the lead 3x in an hour because
+# the filter matched one host string, and the check line elides the host. The filter now asks realmwatch's known-red
+# judge (FW_KNOWN_RED, a script printing "  known  <step>: [hosts]" / "  NEW    <step>: …", exit 0 green, 1 only the
+# known red, 2 something new) and drops the line ONLY when the judge exits 1 AND names a known step AND names nothing
+# new. Every other outcome (a new host, a missing judge, a judge that crashes or hangs) shows the line.
+# Hermetic: watch-once.sh runs whole in its test mode (WATCH_ONCE_SRC stands in for the watch), with a private HOME and
+# state dir; the judges are fakes in a temp dir. No journal, no network, the live watch and its lock are never touched.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="${WOF_ROOT:-$HERE}"   # the tree under test; the red run points it at the old tree
+T="$(mktemp -d)"
+trap 'rm -rf -- "$T"' EXIT
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; [ -n "${2:-}" ] && echo "      got: $2"; }
+mkdir -p "$T/home" "$T/state" "$T/j"
+
+# the real line as the check-fail follower printed it on familiar 12-17 (the dedupe state's text for fleetwatch-run)
+FW='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 6 of 22 steps failed (agent_creds, aptsources, cve_exposure, hostchecks, unitpath …): outside-facing hosts not read: … at 12-17 18:38 · realmwatch: journalctl --user -u realm-fleetwatch'
+NEXT='[check-fail] CHECK next-event fail · a later event'
+
+judge() {   # judge <name> <exit> <stdout lines…>: a fake known-red judge
+  local n=$1 rc=$2; shift 2
+  { echo '#!/usr/bin/env python3'; echo 'import sys'; echo 'print("run.json: 22 steps, 6 failed")'
+    for l in "$@"; do printf 'print(%s)\n' "$(python3 -I -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$l")"; done
+    echo "sys.exit($rc)"; } > "$T/j/$n"
+}
+judge known 1 "  known  hostchecks: ['ocloud2']" "  known  cve_exposure: ['ocloud2']"
+judge new   2 "  known  hostchecks: ['ocloud2']" "  NEW    unitpath: outside-facing hosts not read: ocloud2, newhost"
+judge green 0
+judge bare1 1                                   # rc 1 but names no known step
+printf '#!/usr/bin/env python3\nimport json\njson.load(open("/nonexistent/run.json"))\n' > "$T/j/crash"   # an uncaught exception exits 1 too
+printf '#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n' > "$T/j/hang"
+
+# first <judge path>: the first line watch-once prints for the stream FW, NEXT
+first() {
+  env HOME="$T/home" SEN_WATCH_STATE="$T/state" WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$1" FW_KNOWN_RED_TIMEOUT=3 \
+      WATCH_ONCE_SRC="printf '%s\n%s\n' $(printf '%q' "$FW") $(printf '%q' "$NEXT"); sleep 30" \
+      timeout 25 bash "$ROOT/scripts/watch-once.sh" sen 2>/dev/null
+}
+
+got=$(first "$T/j/known")
+[ "$got" = "$NEXT" ] && ok "the known red (judge exit 1, known steps only) is not shown; the next event is" || bad "known red suppressed" "$got"
+
+got=$(first "$T/j/new")
+[ "$got" = "$FW" ] && ok "negative control: a new host (judge exit 2, a NEW line) is shown" || bad "new host shown" "$got"
+
+got=$(first "$T/j/green")
+[ "$got" = "$FW" ] && ok "a judge that reads the run green (exit 0) leaves the fail line shown" || bad "green judge shown" "$got"
+
+got=$(first "$T/j/bare1")
+[ "$got" = "$FW" ] && ok "exit 1 with no '  known  ' line is shown (exit 1 alone is not proof)" || bad "bare exit 1 shown" "$got"
+
+got=$(first "$T/j/crash")
+[ "$got" = "$FW" ] && ok "a judge that crashes (uncaught exception, exit 1) leaves the line shown" || bad "crashing judge shown" "$got"
+
+got=$(first "$T/j/missing")
+[ "$got" = "$FW" ] && ok "a missing judge leaves the line shown" || bad "missing judge shown" "$got"
+
+s=$(date +%s); got=$(first "$T/j/hang"); e=$(( $(date +%s) - s ))
+[ "$got" = "$FW" ] && [ "$e" -lt 15 ] && ok "a hanging judge is cut at FW_KNOWN_RED_TIMEOUT and the line shown (${e}s)" || bad "hanging judge shown in time" "$got (${e}s)"
+
+# other lines never reach the judge: a judge that would drop everything leaves a non-fleetwatch line alone
+OTHER='[check-fail] CHECK raven-inject fail · something'
+got=$(env HOME="$T/home" SEN_WATCH_STATE="$T/state" WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$T/j/known" \
+      WATCH_ONCE_SRC="printf '%s\n' $(printf '%q' "$OTHER"); sleep 30" timeout 25 bash "$ROOT/scripts/watch-once.sh" sen 2>/dev/null)
+[ "$got" = "$OTHER" ] && ok "a check-fail line of another CHECK is never judged" || bad "other CHECK shown" "$got"
+
+echo "watch-once-filter: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
