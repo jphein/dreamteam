@@ -108,6 +108,15 @@ cannot be read is doubt too (0); the per-seat walk is only for a proxy that send
 read from the transcript's last 4 MB: a lane whose last claude- record lies further back falls back to --model, then to
 the default count (bounded: a hold is asked again every run, never kept).
 
+2026-12-18 (Flow row 7c51a434; realmwatch W7 "seat walls", 2026-12-02): A SEAT SERVING ENDS A WALL'S HOLD. The proxy's ●
+wall held a pane until its named reset (at most LONG_WAIT_CAP) even while live_seats said a seat serves: four or five
+lanes sat 16-34 min past a reopened pool, and a pane re-walled after its resume restarted the whole hold. Now a wall
+pane is asked about every run while it is held: when proxy_serves(pane) has said yes on two runs EARLY_SERVING (120 s)
+apart, with no "no" between them (state: serving_since), the hold ends and the line reads "(resumed: a seat serves
+before the notice's reset)". Wall resumes now share the failover turns' hourly allowance, ONE list per pane
+(_resume:<pane>, RESUMES_PER_HOUR = 3; an old _failover:<pane> list is carried into it): a proxy that says "serving"
+but refuses this lane gets at most three continues an hour, never the 146 of 11-21.
+
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
 A fixture pane is never typed into: the run goes through every decision and logs what it would have typed.
@@ -125,7 +134,11 @@ LOG = os.path.join(SDIR, f"quota_resume.{HOST}.log")
 ERR = re.compile(r"● API Error: .*?(Server is temporarily limiting requests|all \d+ accounts are at their quota)")
 # A turn the proxy served from its local failover model: the mark is the first words of the block.
 FAILOVER = re.compile(r"^● ⚠ FAILOVER: local \S+ served this turn")
-FAILOVER_WAIT, FAILOVER_PER_HOUR = 120, 3
+FAILOVER_WAIT = 120
+# Every resume of one pane, wall or failover turn, counts against ONE hourly allowance (W7: walls were uncapped).
+RESUMES_PER_HOUR = 3
+# A wall's hold ends early when the proxy says a seat serves the pane's model on two runs this far apart (W7 fix 1).
+EARLY_SERVING = 120
 # A named reset past an hour (a weekly wall reads "2d 5h") holds the pane at most this long before the proxy is asked
 # again: a seat logged back in or a redeemed reset must not leave lanes held for days on an old notice (row 1a6f6b4e).
 # The once-per-sighting rule still bounds a wall no seat can clear for this model to one resume per hold.
@@ -685,11 +698,14 @@ for pid, cmd, raw in all_panes:
     first = state.get(key, {}).get("first", now)
     done = state.get(key, {}).get("done", False)
     done_at = state.get(key, {}).get("done_at")
+    serving_since = state.get(key, {}).get("serving_since")
+    if not isinstance(serving_since, (int, float)) or isinstance(serving_since, bool) or serving_since > now:
+        serving_since = None                         # a planted or future stamp is no evidence
     if done and failover and not mark and isinstance(done_at, (int, float)) and now >= done_at + due:
         # no transcript to tell turns apart: a failover turn we resumed, still stalled a full wait later, is
         # treated as a new one (the hourly allowance below still applies). Never held for ever on a screen.
         done, first = False, done_at
-    state[key] = {"first": first, "done": done, "done_at": done_at}
+    state[key] = {"first": first, "done": done, "done_at": done_at, "serving_since": serving_since}
     if failover and not mark:
         unmarked.add(name)
     if DRY:
@@ -699,14 +715,32 @@ for pid, cmd, raw in all_panes:
     if done:
         walled.append((name, kind + "resumed once already, still on the same turn"))
         continue
+    early = False
     if now < first + due:
-        walled.append((name, kind + f"waits {int(first + due - now)} s" + ("" if failover else " for the reset")))
-        continue
-    fo_key = "_failover:" + pid
-    recent = [t for t in state.get(fo_key, []) if isinstance(t, (int, float)) and t > now - 3600]
-    if failover and len(recent) >= FAILOVER_PER_HOUR:
-        state[fo_key] = recent
-        walled.append((name, f"failover turn, {FAILOVER_PER_HOUR} resumes already this hour: held"))
+        if not failover:
+            # W7 fix 1: a seat that serves this pane's model ends the hold before the notice's reset, once the proxy
+            # has said so on two runs EARLY_SERVING apart with no "no" between them. Asked every run while held: a
+            # "no" (or doubt) starts the count again.
+            if proxy_serves(pid)[0]:
+                if serving_since is None:
+                    serving_since = now
+                early = now - serving_since >= EARLY_SERVING
+            else:
+                serving_since = None
+            state[key]["serving_since"] = serving_since
+        if not early:
+            walled.append((name, kind + f"waits {int(first + due - now)} s" + ("" if failover else " for the reset")))
+            continue
+    # ONE hourly allowance per pane for every resume, walls and failover turns alike (W7 fix 1); an older
+    # _failover:<pane> list is carried into it
+    def _recent(v):
+        return [t for t in v if isinstance(t, (int, float)) and not isinstance(t, bool) and now - 3600 < t <= now] if isinstance(v, list) else []
+    rs_key = "_resume:" + pid
+    recent = sorted(_recent(state.get(rs_key)) + _recent(state.pop("_failover:" + pid, None)))
+    if recent:
+        state[rs_key] = recent
+    if len(recent) >= RESUMES_PER_HOUR:
+        walled.append((name, kind + f"{RESUMES_PER_HOUR} resumes already this hour: held"))
         continue
     # 1. Can a seat serve the pane's model? Asked BEFORE any key: with no seat, the pane is not touched at all.
     serves, held = proxy_serves(pid)
@@ -744,15 +778,17 @@ for pid, cmd, raw in all_panes:
         log(f"would resume {pid} (a fixture is never typed into)")
     state[key]["done"] = True
     state[key]["done_at"] = now
-    if failover:
-        state[fo_key] = recent + [now]
-    walled.append((name, kind + "resumed"))
-    log(f"resumed {pid} ({cmd}) after {'a failover turn' if failover else 'quota error'}, waited {int(now-first)}s")
+    state[key]["serving_since"] = None
+    state[rs_key] = recent + [now]
+    walled.append((name, kind + ("resumed: a seat serves before the notice's reset" if early else "resumed")))
+    log(f"resumed {pid} ({cmd}) after {'a failover turn' if failover else 'quota error'}, waited {int(now-first)}s"
+        + (f" (early: a seat served for {int(now - serving_since)}s)" if early else ""))
 if DRY:
     print(f"dry-run: {read} panes read via {TMUX_SOCKET}" + (" (no server on that socket)" if NO_SERVER else ""))
     print(f"dry-run: seat wall gap={SEAT_KEY_GAP:g}s readback={SEAT_READBACK:g}s retry={SEAT_RETRY}s")
 if not DRY:
-    state = {k: v for k, v in state.items() if k in seen_now or (k.startswith("_failover:") and any(t > now - 3600 for t in v))
+    state = {k: v for k, v in state.items() if k in seen_now
+             or (k.startswith(("_resume:", "_failover:")) and isinstance(v, list) and any(isinstance(t, (int, float)) and t > now - 3600 for t in v))
              or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)}
     json.dump(state, open(STATE, "w"))
     if walled:

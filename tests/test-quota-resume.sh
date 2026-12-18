@@ -270,7 +270,7 @@ t "Enter refused: reported as typed-but-not-sent, not as resumed" bash -c 'grep 
 start; echo cu > "$T/tmux-fail"; real
 t "the clearing key refused: nothing else is sent" bash -c '[ "$1" = 1 ] && grep -q "^CHECK quota-resume-serialhub fail · .*the clearing key was refused: nothing typed" <<<"$2"' _ "$(sent)" "$(L)"
 fo realpane 'I cannot run tools.' '❯ '; start; echo enter > "$T/tmux-fail"; real; rm -f "$T/tmux-fail"
-t "a failed send does not use up the failover allowance" bash -c '! grep -q "_failover" "$1"/quota_resume_state.*.json' _ "$S"
+t "a failed send does not use up the hourly allowance" bash -c '! grep -q "_failover\|_resume" "$1"/quota_resume_state.*.json' _ "$S"
 mk realpane 'Quota resets in 5m.' '❯ '
 
 # (5) every walled pane is named
@@ -813,5 +813,40 @@ t "SEAT WALL send path: default 0 but haiku 2, a haiku lane: Enter pressed, resu
 lbm 3 "haiku:0:$RST"; sstart
 TZ=UTC PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="$T/pf" QUOTA_RESUME_PROJECTS_DIR="$T/proj" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" > "$T/out" 2>&1
 t "…and the default 3 but haiku 0: no key at all, held per model" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: no seat for haiku until Fri 03:04)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+
+
+# ── W7 Fix 1 (Flow 7c51a434; realmwatch W7 seat-walls §3): a seat serving ends a wall's hold before the named reset
+#    (two serving runs, 120 s apart), and wall resumes are capped per hour like failover turns ─────────────────────
+shift_all() {  # shift_all <seconds>: every recorded stall's first sighting, resume time and serving_since that much older
+  python3 -I -c 'import json, sys, glob
+for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
+    d = json.load(open(f))
+    for v in d.values():
+        if isinstance(v, dict):
+            for k in ("first", "done_at", "serving_since"):
+                if isinstance(v.get(k), (int, float)): v[k] -= float(sys.argv[2])
+    json.dump(d, open(f, "w"))' "$S" "$1"
+}
+early() { cat "$S"/quota_resume.*.log 2>/dev/null | grep -c "would resume fx-early"; }
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+mk fx-early 'Quota resets in 1h 55m.' '❯ '; echo t1 > "$T/fx-early.turn"
+fresh_state; live fx-early
+t "W7-1: a wall naming 1h 55m, first sighting with a seat serving: it waits (one serving run is not two)" bash -c 'grep -qE "fx-early \(waits [0-9]+ s for the reset\)" <<<"$1" && [ "$2" = 0 ]' _ "$(line)" "$(early)"
+shift_all 130; live fx-early
+t "W7-1: a seat served on two runs 120 s apart: resumed before the named reset, and the line says so" bash -c 'grep -qF "fx-early (resumed: a seat serves before the notice'"'"'s reset)" <<<"$1" && [ "$2" = 1 ]' _ "$(line)" "$(early)"
+quota '"live_seats":0,' "$(seat claude active 0.99 1)"
+fresh_state; live fx-early; shift_all 130; live fx-early
+t "W7-1 companion: no seat on either run: still held for the named reset, no key" bash -c 'grep -qE "fx-early \(waits [0-9]+ s for the reset\)" <<<"$1" && [ "$2" = 0 ]' _ "$(line)" "$(early)"
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"; shift_all 130; live fx-early
+t "W7-1 companion: the first run that sees a seat only starts the 120 s (no key yet)" bash -c 'grep -qE "fx-early \(waits [0-9]+ s for the reset\)" <<<"$1" && [ "$2" = 0 ]' _ "$(line)" "$(early)"
+quota '"live_seats":0,' "$(seat claude active 0.99 1)"; shift_all 130; live fx-early
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"; live fx-early
+t "W7-1 companion: a run with no seat in between starts the count again (serving, none, serving: no key)" bash -c 'grep -qE "fx-early \(waits [0-9]+ s for the reset\)" <<<"$1" && [ "$2" = 0 ]' _ "$(line)" "$(early)"
+# the hourly cap: each new turn (a new transcript record) past its reset is resumed, three times; the fourth is held
+fresh_state
+for n in 1 2 3 4; do echo "cap-$n" > "$T/fx-early.turn"; live fx-early; age 7200; live fx-early; done
+t "W7-1: wall resumes are capped per hour like failover turns (3 resumed, the fourth held, said so)" bash -c 'grep -qF "fx-early (3 resumes already this hour: held)" <<<"$1" && [ "$2" = 3 ]' _ "$(line)" "$(early)"
+t "W7-1: the wall allowance is one list per pane (_resume:), shared with failover turns" grep -q '"_resume:fx-early"' "$S"/quota_resume_state.*.json
+rm -f "$T/fx-early.turn"
 
 exit $fail
