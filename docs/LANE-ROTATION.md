@@ -11,8 +11,9 @@ it has no watchdog, no lead record and no stamp key. Its record is in the lane r
 
 Claude Code re-reads a session's whole transcript at some turns. A lane session runs for days or weeks, and its
 transcript only grows. On 2026-12-19 four transcripts on the fleet host were over 1 GB each, and each re-read fed an
-NVMe stall. The same day, lane processes measured 0.3 to 1.7 GB of memory each, and a lane on a big transcript was
-at the top of that range. A fresh session starts from a few MB. The check says when: `scripts/lane-transcript-size-check.sh`
+NVMe stall. The same day, measured as RSS plus swap, **a lead or lane session 8 days old
+held 1.1 to 1.6 GB of memory, and a session started fresh held about 0.1 GB**; sessions 5 days old held 0.75 to
+0.82 GB. A rotation returns nearly all of what an old session holds. The check says when: `scripts/lane-transcript-size-check.sh`
 (warn over 300 MB, fail over 500 MB; docs/CHECKS.md).
 
 ## What moves and what does not (read from the code)
