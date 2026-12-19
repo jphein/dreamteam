@@ -59,8 +59,9 @@ ROUND 2 of that review (7125633596):
   its shell's descendant named claude, that process's working directory and its `--resume`/`--session-id`
   argument → ~/.claude/projects/<directory, non-alphanumerics as dashes>/<session id>.jsonl.
   WHEN NO TRANSCRIPT CAN BE READ (a session started without an id on its command line, an unreadable file), the
-  script says so in the line and falls back to time: a failover turn it resumed that is still stalled, not
-  working, after another full wait counts as a new turn, under the same hourly allowance. It never holds a pane
+  script says so in the line and falls back to time: a failover turn OR A WALL (W7 fix 2, 2026-12-18: a wall naming
+  no reset prints the same words every time, so its key never changed and it was held until a person typed) it resumed
+  that is still stalled, not working, after another full wait counts as a new turn, under the same hourly allowance. It never holds a pane
   for ever on what a screen shows. The typed message still carries the time, for a person reading the pane.
 - THE TMUX SOCKET IS EXPLICIT. Every tmux call is `tmux -S <socket>`: $QUOTA_RESUME_TMUX_SOCKET, else the default
   socket of this user (/tmp/tmux-<uid>/default). Nothing is left to what the calling environment happens to hold
@@ -108,6 +109,23 @@ cannot be read is doubt too (0); the per-seat walk is only for a proxy that send
 read from the transcript's last 4 MB: a lane whose last claude- record lies further back falls back to --model, then to
 the default count (bounded: a hold is asked again every run, never kept).
 
+2026-12-18 (Flow row 7c51a434; realmwatch W7 "seat walls", 2026-12-02): A SEAT SERVING ENDS A WALL'S HOLD. The proxy's ●
+wall held a pane until its named reset (at most LONG_WAIT_CAP) even while live_seats said a seat serves: four or five
+lanes sat 16-34 min past a reopened pool, and a pane re-walled after its resume restarted the whole hold. Now a wall
+pane is asked about every run while it is held: when proxy_serves(pane) has said yes on two runs EARLY_SERVING (120 s)
+apart, with no "no" between them (state: serving_since), the hold ends and the line reads "(resumed: a seat serves
+before the notice's reset)". Wall resumes now share the failover turns' hourly allowance, ONE list per pane
+(_resume:<pane>, RESUMES_PER_HOUR = 3; an old _failover:<pane> list is carried into it): a proxy that says "serving"
+but refuses this lane gets at most three continues an hour, never the 146 of 11-21.
+
+W7 fix 3 (2026-12-18): THE BOX IS READ BY PANE_PLAIN'S RULE. The old typed_text read an SGR's parameters as a set, so
+tmux's "reset, then faint" (ESC[0;2m, what grid.c emits when an attribute is removed) cleared faint again and the
+rest of a suggestion read as TYPED: the pane was skipped as "typed text in its box" for as long as it showed. The box
+line is now split by pane_plain.split_line (parameters in order, colon groups and extended colours as operands) and
+found by pane_plain.is_prompt (a `│ ❯` box behind a split border is a box). Real typed text still blocks. The faint
+text the resume's Ctrl-U may clear is logged with its first 40 characters ("cleared dim box text <pane>: '…'"): a
+queued line rendered faint (raven's /compact, 12-02) is never wiped silently.
+
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
 A fixture pane is never typed into: the run goes through every decision and logs what it would have typed.
@@ -117,6 +135,7 @@ import hashlib, json, os, re, socket, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
 from pane_plain import process as pane_state   # the one reader of the input box (typed | queued | ghost | empty | none)
+from pane_plain import split_line, is_prompt, BORDER as BOX_BORDER, PAD as BOX_PAD   # its line rule, used for the box too (W7 fix 3)
 HOST = socket.gethostname()
 SDIR = os.environ.get("QUOTA_RESUME_STATE_DIR") or HERE
 STATE = os.path.join(SDIR, f"quota_resume_state.{HOST}.json")   # host-suffixed: the dir may be mirrored
@@ -125,7 +144,11 @@ LOG = os.path.join(SDIR, f"quota_resume.{HOST}.log")
 ERR = re.compile(r"● API Error: .*?(Server is temporarily limiting requests|all \d+ accounts are at their quota)")
 # A turn the proxy served from its local failover model: the mark is the first words of the block.
 FAILOVER = re.compile(r"^● ⚠ FAILOVER: local \S+ served this turn")
-FAILOVER_WAIT, FAILOVER_PER_HOUR = 120, 3
+FAILOVER_WAIT = 120
+# Every resume of one pane, wall or failover turn, counts against ONE hourly allowance (W7: walls were uncapped).
+RESUMES_PER_HOUR = 3
+# A wall's hold ends early when the proxy says a seat serves the pane's model on two runs this far apart (W7 fix 1).
+EARLY_SERVING = 120
 # A named reset past an hour (a weekly wall reads "2d 5h") holds the pane at most this long before the proxy is asked
 # again: a seat logged back in or a redeemed reset must not leave lanes held for days on an old notice (row 1a6f6b4e).
 # The once-per-sighting rule still bounds a wall no seat can clear for this model to one resume per hold.
@@ -173,20 +196,14 @@ def log(msg):
         f.write(time.strftime("%F %T ") + msg + "\n")
 
 
-def typed_text(raw_line):
-    """Text after ❯ that is NOT dim. Ghost-text suggestions render as SGR 2 (dim); typed input does not."""
-    out, dim = [], False
-    for tok in re.split(r"(\x1b\[[0-9;]*m)", raw_line):
-        if tok.startswith("\x1b["):
-            params = tok[2:-1].split(";") if len(tok) > 3 else ["0"]
-            if "2" in params:
-                dim = True
-            if "0" in params or "22" in params or params == [""]:
-                dim = False
-        elif not dim:
-            out.append(tok)
-    plain = "".join(out).lstrip()
-    return plain[1:].strip() if plain.startswith("❯") else plain.strip()
+def box_text(raw_line):
+    """(typed, faint) text of the input box line, by pane_plain's rule (W7 fix 3): the SGR parameters in order, so
+    ESC[0;2m is a reset THEN faint; a split border before ❯ and the box's padding are not text. Ghost-text
+    suggestions render faint; typed input does not."""
+    normal, faint = split_line(raw_line)
+    body = normal.lstrip(BOX_BORDER)
+    typed = body[1:].strip(BOX_PAD) if body.startswith("❯") else body.strip(BOX_PAD)
+    return typed, faint.strip()
 
 
 def check_line(status, fact):
@@ -492,8 +509,8 @@ def look(raw):
     plain_lines = [SGR.sub("", l) for l in raw_lines]
     keep = [i for i, l in enumerate(plain_lines) if not BLANKISH.match(l)]
     lines = [plain_lines[i] for i in keep]
-    # the input box: the last line starting with ❯
-    box = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].lstrip().startswith("❯")), None)
+    # the input box: the last line starting with ❯ after any split border
+    box = next((i for i in range(len(lines) - 1, -1, -1) if is_prompt(lines[i])), None)   # pane_plain's rule: `│ ❯` too
     if box is None or box < 2:
         return None
     text = "\n".join(lines)
@@ -503,6 +520,7 @@ def look(raw):
     collapsed = " ".join(" ".join(block).split())
     start = bullets[-1] if bullets else box
     context = " ".join(" ".join(lines[(bullets[-2] if len(bullets) > 1 else 0):box]).split())
+    typed, faint = box_text(raw_lines[keep[box]])
     kind = None
     if block and FAILOVER.search(collapsed):
         kind = "failover"
@@ -514,7 +532,7 @@ def look(raw):
             "working": any(WORKING.search(l) for l in lines[box + 1:]),      # the footer, below the box: the live UI
             "above": any(WORKING.search(l) for l in lines[:box]),          # anywhere in the transcript body: not judged
             "dialog": "Do you want" in text or "Enter to select" in text or "Enter to confirm" in text,
-            "typed": typed_text(raw_lines[keep[box]])}
+            "typed": typed, "faint": faint}
 
 
 def capture(pid):
@@ -633,7 +651,7 @@ now = time.time()
 seen_now = set()
 read = 0
 walled = []          # (name, why it was or was not resumed), in pane order
-unmarked = set()     # failover panes whose transcript could not be read: their turns are told apart by time
+unmarked = set()     # stalled panes whose transcript could not be read: their turns are told apart by time
 refused = 0          # sends that tmux refused: the resume itself could not be typed → the line is FAIL
 try:
     all_panes = list(panes())
@@ -685,12 +703,16 @@ for pid, cmd, raw in all_panes:
     first = state.get(key, {}).get("first", now)
     done = state.get(key, {}).get("done", False)
     done_at = state.get(key, {}).get("done_at")
-    if done and failover and not mark and isinstance(done_at, (int, float)) and now >= done_at + due:
-        # no transcript to tell turns apart: a failover turn we resumed, still stalled a full wait later, is
-        # treated as a new one (the hourly allowance below still applies). Never held for ever on a screen.
+    serving_since = state.get(key, {}).get("serving_since")
+    if not isinstance(serving_since, (int, float)) or isinstance(serving_since, bool) or serving_since > now:
+        serving_since = None                         # a planted or future stamp is no evidence
+    if done and not mark and isinstance(done_at, (int, float)) and not isinstance(done_at, bool) and now >= done_at + due:
+        # no transcript to tell turns apart: a stall we resumed (a failover turn or a wall, W7 fix 2), still stalled a
+        # full wait later, is treated as a new one (the hourly allowance below still applies). Never held for ever on
+        # a screen.
         done, first = False, done_at
-    state[key] = {"first": first, "done": done, "done_at": done_at}
-    if failover and not mark:
+    state[key] = {"first": first, "done": done, "done_at": done_at, "serving_since": serving_since}
+    if not mark:
         unmarked.add(name)
     if DRY:
         named = FAILOVER_WAIT if failover else (300 if wait is None else wait)
@@ -699,14 +721,32 @@ for pid, cmd, raw in all_panes:
     if done:
         walled.append((name, kind + "resumed once already, still on the same turn"))
         continue
+    early = False
     if now < first + due:
-        walled.append((name, kind + f"waits {int(first + due - now)} s" + ("" if failover else " for the reset")))
-        continue
-    fo_key = "_failover:" + pid
-    recent = [t for t in state.get(fo_key, []) if isinstance(t, (int, float)) and t > now - 3600]
-    if failover and len(recent) >= FAILOVER_PER_HOUR:
-        state[fo_key] = recent
-        walled.append((name, f"failover turn, {FAILOVER_PER_HOUR} resumes already this hour: held"))
+        if not failover:
+            # W7 fix 1: a seat that serves this pane's model ends the hold before the notice's reset, once the proxy
+            # has said so on two runs EARLY_SERVING apart with no "no" between them. Asked every run while held: a
+            # "no" (or doubt) starts the count again.
+            if proxy_serves(pid)[0]:
+                if serving_since is None:
+                    serving_since = now
+                early = now - serving_since >= EARLY_SERVING
+            else:
+                serving_since = None
+            state[key]["serving_since"] = serving_since
+        if not early:
+            walled.append((name, kind + f"waits {int(first + due - now)} s" + ("" if failover else " for the reset")))
+            continue
+    # ONE hourly allowance per pane for every resume, walls and failover turns alike (W7 fix 1); an older
+    # _failover:<pane> list is carried into it
+    def _recent(v):
+        return [t for t in v if isinstance(t, (int, float)) and not isinstance(t, bool) and now - 3600 < t <= now] if isinstance(v, list) else []
+    rs_key = "_resume:" + pid
+    recent = sorted(_recent(state.get(rs_key)) + _recent(state.pop("_failover:" + pid, None)))
+    if recent:
+        state[rs_key] = recent
+    if len(recent) >= RESUMES_PER_HOUR:
+        walled.append((name, kind + f"{RESUMES_PER_HOUR} resumes already this hour: held"))
         continue
     # 1. Can a seat serve the pane's model? Asked BEFORE any key: with no seat, the pane is not touched at all.
     serves, held = proxy_serves(pid)
@@ -729,6 +769,8 @@ for pid, cmd, raw in all_panes:
     message = ("continue (auto-resume: your last turn was served by the local failover model and did nothing; a seat serves again)"
                if failover else "continue (jp-ab auto-resume after quota reset)") + time.strftime(" [%H:%M:%S]", time.localtime(now))
     failed = None
+    if again["faint"]:   # the Ctrl-U may clear a queued line rendered faint: never silently (W7 fix 3, supplement)
+        log(f"cleared dim box text {pid}: {again['faint'][:40]!r}")
     if not keys(pid, "C-u"):
         failed = "the clearing key was refused: nothing typed"
     elif not keys(pid, "-l", message):
@@ -744,15 +786,17 @@ for pid, cmd, raw in all_panes:
         log(f"would resume {pid} (a fixture is never typed into)")
     state[key]["done"] = True
     state[key]["done_at"] = now
-    if failover:
-        state[fo_key] = recent + [now]
-    walled.append((name, kind + "resumed"))
-    log(f"resumed {pid} ({cmd}) after {'a failover turn' if failover else 'quota error'}, waited {int(now-first)}s")
+    state[key]["serving_since"] = None
+    state[rs_key] = recent + [now]
+    walled.append((name, kind + ("resumed: a seat serves before the notice's reset" if early else "resumed")))
+    log(f"resumed {pid} ({cmd}) after {'a failover turn' if failover else 'quota error'}, waited {int(now-first)}s"
+        + (f" (early: a seat served for {int(now - serving_since)}s)" if early else ""))
 if DRY:
     print(f"dry-run: {read} panes read via {TMUX_SOCKET}" + (" (no server on that socket)" if NO_SERVER else ""))
     print(f"dry-run: seat wall gap={SEAT_KEY_GAP:g}s readback={SEAT_READBACK:g}s retry={SEAT_RETRY}s")
 if not DRY:
-    state = {k: v for k, v in state.items() if k in seen_now or (k.startswith("_failover:") and any(t > now - 3600 for t in v))
+    state = {k: v for k, v in state.items() if k in seen_now
+             or (k.startswith(("_resume:", "_failover:")) and isinstance(v, list) and any(isinstance(t, (int, float)) and t > now - 3600 for t in v))
              or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)}
     json.dump(state, open(STATE, "w"))
     if walled:
