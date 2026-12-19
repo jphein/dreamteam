@@ -28,7 +28,8 @@ Which clones. Inside a prunable night EVERY entry is judged the same way, whatev
 left by an interrupted run earns nothing). It is selected (moved to quarantine) only when ALL of this holds:
   1. It is a real directory (a symlink is never followed and never removed) with a plain `.git` directory whose
      storage is its own: `objects` and `refs` are real directories, `HEAD` and `config` are plain files, and there
-     is no `commondir`, `objects/info/alternates`, `worktrees` or `modules`.
+     is no `commondir`, `objects/info/alternates` or `modules`. Linked worktrees (`.git/worktrees`) are allowed
+     only as rule 5b says.
   2. Its config is one this tool can trust WITHOUT running anything from it. An agent worked in these clones, so
      the local config is read as data first (`git config --local --no-includes --list`) and every key must be on a
      short list: the keys a fresh clone has, branch tracking, user.name/email. Anything else (a filter, an ssh
@@ -42,6 +43,17 @@ left by an interrupted run earns nothing). It is selected (moved to quarantine) 
   5. Its index holds no submodule (gitlink): a populated submodule has its own config, which nothing here has
      read, and `status` would recurse into it. HEAD is on a branch; `git status --untracked-files=all` prints nothing; no index entry is marked
      assume-unchanged or skip-worktree (status cannot see changes to those); there is no stash.
+  5b. Every linked worktree (an entry of `.git/worktrees`, #250 B) lives INSIDE the clone, so the one rename moves
+     it with the clone: its `gitdir` link names `<clone>/<rel>/.git` (the clone's path in its night, the one the
+     link was written against), `<rel>` has no `..` and no symlink on the way, and that `.git` file names the
+     entry back. It is not locked (no `locked` file: `git worktree lock`), its directory exists, and it passes
+     rule 5 on its own (no gitlink, `status` prints nothing, no hidden index entry), with git pointed at the entry
+     and the work tree RELATIVE to the held clone (`--git-dir=.git/worktrees/<id> --work-tree=<rel>`), so the
+     judgment after the set-aside rename reads the same worktree. Its HEAD is on a branch, or detached on a commit
+     a remote-tracking branch holds. A worktree outside the clone, locked, gone, dirty or detached on a commit no
+     remote branch holds keeps the clone. Rules 6 and 7 then cover every worktree's HEAD and reflog too (`rev-list
+     --all --reflog` reads every worktree by default). Restoring a clone with worktrees from the quarantine: rename
+     it back to its path in the night (the links name that path), or run `git worktree repair` where it lands.
   6. Every commit reachable from any ref or reflog is reachable from its remote-tracking branches (`rev-list
      --all --reflog --not --remotes` is empty), AND every COMMIT and TAG OBJECT in the object store, referenced or
      not (a commit left dangling by a reset and an expired reflog is still in the store), is reachable from the
@@ -298,12 +310,137 @@ def users_of(real, skip_pid):
 
 def newest_change(clone_fd):
     newest = os.fstat(clone_fd).st_mtime
-    for rel in (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/config", ".git/refs", ".git/refs/heads"):
+    rels = [".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/config", ".git/refs", ".git/refs/heads"]
+    for i in worktree_ids(clone_fd):                   # a linked worktree's own state (#250 B)
+        rels += [f".git/worktrees/{i}", f".git/worktrees/{i}/HEAD", f".git/worktrees/{i}/index",
+                 f".git/worktrees/{i}/logs/HEAD"]
+    for rel in rels:
         try:
             newest = max(newest, os.stat(rel, dir_fd=clone_fd, follow_symlinks=False).st_mtime)
         except FileNotFoundError:
             continue
     return newest
+
+
+def worktree_ids(clone_fd):
+    """The entry names under .git/worktrees ([] when there is none), read through a no-follow descriptor."""
+    try:
+        fd = os.open(".git/worktrees", NOFOLLOW_DIR, dir_fd=clone_fd)
+    except FileNotFoundError:
+        return []
+    try:
+        return sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
+
+
+def read_small(rel, dir_fd):
+    """The text of a small REGULAR file, opened without following a symlink, or None."""
+    try:
+        fd = os.open(rel, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, 4097).decode("utf-8", "surrogateescape")
+    finally:
+        os.close(fd)
+
+
+def home_of(path):
+    """The path a clone's worktree links were written against: its name in the night before any set-aside rename
+    (`.pruning-<name>-<12 hex>` → `<name>`)."""
+    m = re.match(r"^\.pruning-(.+)-[0-9a-f]{12}$", os.path.basename(path))
+    return os.path.join(os.path.dirname(path), m.group(1)) if m else path
+
+
+def tree_clean(path, *pre):
+    """Rule 5's tree checks for one work tree, None or why not. `pre`: git options naming a linked worktree."""
+    # BEFORE status: the index, read without touching the work tree. A gitlink (mode 160000) is a submodule; a
+    # populated one has its OWN .git and config, which this tool has not read, and `status` would recurse into it
+    # and could run a filter defined there. So a clone with any gitlink is not selected, and status never sees one.
+    rc, out = git(path, *pre, "ls-files", "-s", "-z")
+    if rc != 0:
+        return "git could not list the index"
+    for entry in out.split("\0"):
+        if entry.startswith("160000 "):
+            return "a submodule (gitlink) in its index"
+    rc, out = git(path, *pre, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
+    if rc != 0:
+        return "git status did not finish"
+    if out:
+        return "uncommitted or untracked files"
+    rc, out = git(path, *pre, "ls-files", "-v", "-z")
+    if rc != 0:
+        return "git could not list the index"
+    for entry in out.split("\0"):
+        if entry and (entry[0].islower() or entry[0] == "S"):
+            return "index entries hidden from status (assume-unchanged or skip-worktree)"
+    return None
+
+
+def worktrees(path, clone_fd):
+    """Rule 5b: None when every linked worktree may move with the clone, else why the clone stays."""
+    home = home_of(path)
+    try:
+        ids = worktree_ids(clone_fd)
+    except OSError:
+        return "its .git/worktrees could not be read"
+    for i in ids:
+        ent = f".git/worktrees/{i}"
+        try:
+            m = os.stat(ent, dir_fd=clone_fd, follow_symlinks=False).st_mode
+        except OSError:
+            return "a worktree entry could not be read"
+        if not stat.S_ISDIR(m):
+            return "a worktree entry that is not a directory"
+        try:
+            os.stat(f"{ent}/locked", dir_fd=clone_fd, follow_symlinks=False)
+            return "a locked worktree (git worktree lock)"
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return "a worktree entry could not be read"
+        link = read_small(f"{ent}/gitdir", clone_fd)
+        link = link[:-1] if link and link.endswith("\n") else link
+        if not link or "\n" in link or not link.endswith("/.git"):
+            return "a worktree link this tool cannot read"
+        if not link.startswith(home + "/"):
+            return "a worktree outside the clone"
+        rel = link[len(home) + 1:-len("/.git")]
+        if not rel or os.path.normpath(rel) != rel or rel.startswith("/") or ".." in rel.split("/"):
+            return "a worktree outside the clone"
+        # every component of <rel>, from the clone down, a real directory (never a symlink)
+        cur = os.dup(clone_fd)
+        try:
+            for comp in rel.split("/"):
+                try:
+                    nxt = os.open(comp, NOFOLLOW_DIR, dir_fd=cur)
+                except FileNotFoundError:
+                    return "a worktree whose directory is gone"
+                except OSError:
+                    return "a worktree reached through a symlink or a non-directory"
+                os.close(cur)
+                cur = nxt
+            back = read_small(".git", cur)
+        finally:
+            os.close(cur)
+        if back is None or back.rstrip("\n") != f"gitdir: {home}/.git/worktrees/{i}":
+            return "a worktree whose .git does not name this clone"
+        head = (read_small(f"{ent}/HEAD", clone_fd) or "").rstrip("\n")
+        if not head.startswith("ref: refs/heads/"):
+            if not SHA.match(head):
+                return "a worktree HEAD this tool cannot read"
+            rc, out = git(path, "rev-list", "--count", head, "--not", "--remotes")
+            if rc != 0 or not out.strip().isdigit():
+                return "git could not compare a worktree's HEAD with the remote"
+            if int(out.strip()) != 0:
+                return "a worktree detached on a commit no remote branch holds"
+        why = tree_clean(path, f"--git-dir={ent}", f"--work-tree={rel}")
+        if why:
+            return f"a worktree ({rel[:80]}): {why}" if re.match(r"^[A-Za-z0-9._/-]+$", rel[:80]) else f"a worktree: {why}"
+    return None
 
 
 def layout(clone_fd):
@@ -326,9 +463,12 @@ def layout(clone_fd):
         m = kind(rel)
         if m is None or not stat.S_ISREG(m):
             return f"its {rel} is not a plain file"
-    for rel in (".git/commondir", ".git/objects/info/alternates", ".git/worktrees", ".git/modules"):
+    for rel in (".git/commondir", ".git/objects/info/alternates", ".git/modules"):
         if kind(rel) is not None:
             return f"its storage is not its own ({rel} exists)"
+    m = kind(".git/worktrees")
+    if m is not None and not stat.S_ISDIR(m):
+        return "its .git/worktrees is not a plain directory"
     # files that change what "parent" means: a graft can hang a local-only commit under a genuine remote tip
     for rel in (".git/info/grafts", ".git/shallow", ".git/refs/replace"):
         if kind(rel) is not None:
@@ -396,26 +536,12 @@ def judge(path, clone_fd, now, dry):
         return "a detached HEAD"
     if rc != 0:
         return "git could not say what HEAD is"
-    # BEFORE status: the index, read without touching the work tree. A gitlink (mode 160000) is a submodule; a
-    # populated one has its OWN .git and config, which this tool has not read, and `status` would recurse into it
-    # and could run a filter defined there. So a clone with any gitlink is not selected, and status never sees one.
-    rc, out = git(path, "ls-files", "-s", "-z")
-    if rc != 0:
-        return "git could not list the index"
-    for entry in out.split("\0"):
-        if entry.startswith("160000 "):
-            return "a submodule (gitlink) in its index"
-    rc, out = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
-    if rc != 0:
-        return "git status did not finish"
-    if out:
-        return "uncommitted or untracked files"
-    rc, out = git(path, "ls-files", "-v", "-z")
-    if rc != 0:
-        return "git could not list the index"
-    for entry in out.split("\0"):
-        if entry and (entry[0].islower() or entry[0] == "S"):
-            return "index entries hidden from status (assume-unchanged or skip-worktree)"
+    why = tree_clean(path)
+    if why:
+        return why
+    why = worktrees(path, clone_fd)                    # rule 5b (#250 B)
+    if why:
+        return why
     rc, _ = git(path, "rev-parse", "--verify", "-q", "refs/stash")
     if rc == 0:
         return "a stash"

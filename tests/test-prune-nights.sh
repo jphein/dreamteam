@@ -549,5 +549,45 @@ ln -s "$Q" "$T/qlink"; PATH="$T/ghbin:$PATH" python3 -I "$PN" --quarantine "$T/q
 PATH="$T/ghbin:$PATH" DREAMTEAM_PRUNE_QUIET_HOURS=0 python3 -I "$PN" --quarantine "$T/newq/deep" --keep-days 30 --min-free-pct 0 "$B" "$TONIGHT" > "$T/out/res.json" 2>/dev/null
 [ "$?" = 0 ] && [ -d "$T/newq/deep/2026-11-05__vialink__q20261120/.git" ] && [ "$(jq -c '.quarantine[0] | [.keep_days, .min_free_pct]' "$T/out/res.json")" = '[30,0]' ] && ok || bad "a new quarantine dir was not created and used: $(ls "$T/newq/deep" 2>&1 | tr '\n' ' ')"
 
+# ── #250 B: clones whose linked worktrees live INSIDE them (the coordinator's <clone>/.claude/worktrees/wf_*) ────
+# A night of their own. `.claude/` is excluded in each clone (on the hosts the user's global ignore does that), so
+# the clone's own status is clean and the worktrees are judged on their own.
+W=2026-11-08; cw() { echo "$B/$W/$1"; }
+mkwt() {   # mkwt <clone> <worktree add args...>: a fresh clone with `.claude/` excluded, then one `git worktree add`
+  local c="$1"; shift; mkclone "$W" "$c"; echo '.claude/' >> "$(cw "$c")/.git/info/exclude"
+  git -C "$(cw "$c")" worktree add -q "$@" >/dev/null 2>&1
+}
+mkwt wtclean -b fix/a .claude/worktrees/wf_a
+echo a > "$(cw wtclean)/.claude/worktrees/wf_a/a.txt"; git -C "$(cw wtclean)/.claude/worktrees/wf_a" add a.txt
+git -C "$(cw wtclean)/.claude/worktrees/wf_a" commit -q -m a; topush "$(cw wtclean)/.claude/worktrees/wf_a" fix/a
+mkwt wtdetok --detach .claude/worktrees/wf_ok main            # detached, on a commit origin/main holds
+mkwt wtdirty -b fix/d .claude/worktrees/wf_d; echo junk > "$(cw wtdirty)/.claude/worktrees/wf_d/junk.txt"
+mkwt wtlocked -b fix/l .claude/worktrees/wf_l; git -C "$(cw wtlocked)" worktree lock .claude/worktrees/wf_l
+mkwt wtdetached --detach .claude/worktrees/wf_x main
+echo x > "$(cw wtdetached)/.claude/worktrees/wf_x/x.txt"; git -C "$(cw wtdetached)/.claude/worktrees/wf_x" add x.txt
+git -C "$(cw wtdetached)/.claude/worktrees/wf_x" commit -q -m local-only
+mkdir -p "$T/outside"; mkwt wtoutside -b fix/o "$T/outside/wf_o"
+mkwt wtgone -b fix/g .claude/worktrees/wf_g; rm -rf "$(cw wtgone)/.claude/worktrees/wf_g"
+[ "$(git -C "$(cw wtclean)" worktree list --porcelain | grep -c '^worktree ')" = 2 ] && [ -f "$(cw wtclean)/.claude/worktrees/wf_a/.git" ] \
+  && ok || bad "fixture: wtclean has no linked worktree inside it"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 B run: rc $rc $(head -3 "$T/out/err")"
+goes $W/wtclean
+goes $W/wtdetok
+kept_as $W/wtdirty "a worktree (.claude/worktrees/wf_d): uncommitted or untracked files"
+kept_as $W/wtlocked "a locked worktree"
+kept_as $W/wtdetached "a worktree detached on a commit no remote branch holds"
+kept_as $W/wtoutside "a worktree outside the clone"
+kept_as $W/wtgone "a worktree whose directory is gone"
+[ -d "$T/outside/wf_o" ] && [ -f "$T/outside/wf_o/.git" ] && ok || bad "the outside worktree was touched"
+# reversible: the quarantined clone carries its worktree; renamed back to its path in the night, git reads it again
+qd=$(ls -d "$Q/${W}__wtclean__q"* 2>/dev/null | head -1)
+[ -n "$qd" ] && [ -f "$qd/.claude/worktrees/wf_a/a.txt" ] && ok || bad "the quarantined clone does not hold its worktree: '$qd'"
+mv "$qd" "$(cw wtclean)"
+[ "$(git -C "$(cw wtclean)/.claude/worktrees/wf_a" rev-parse --abbrev-ref HEAD 2>/dev/null)" = fix/a ] \
+  && [ -z "$(git -C "$(cw wtclean)/.claude/worktrees/wf_a" status --porcelain 2>&1)" ] \
+  && ! git -C "$(cw wtclean)" worktree list --porcelain | grep -q '^prunable' \
+  && ok || bad "restore by renaming back: the worktree is not whole ($(git -C "$(cw wtclean)" worktree list --porcelain 2>&1 | tr '\n' ' '))"
+
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]
