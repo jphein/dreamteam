@@ -90,6 +90,8 @@ record "$LEAD_SID"
 rm -f "$LT"; run
 has "no transcript: fail" "$OUT" "lead-transcript-size fail"
 has "no transcript: says so" "$OUT" "no transcript of the lead's session"
+hasnt "no transcript: never ok" "$OUT" "lead-transcript-size ok"
+has "no transcript: names the id the record gives" "$OUT" "session 11111111"
 # 6 POSITIVE CONTROL: a bigger, newer transcript that is not the lead's is never reported as the lead's
 sparse "$LT" 120000000; touch -d '2 hours ago' "$LT"
 OT="$PJ/$KEY/$OTHER_SID.jsonl"; sparse "$OT" 900000000
