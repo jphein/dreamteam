@@ -592,7 +592,7 @@ working_pane() { printf '%s\n' '● Working on it' '' '────────'
 
 # THE SEAT PATH IS OFF (Sen 2026-12-19 09:4x: dreamteam 514 was DO-NOT-MERGE twice on it, so it stays off; its own
 # Flow row brings it back with a composer-positive test first). Unset or anything but 1, QUOTA_RESUME_SEAT_TYPE
-# leaves a seat-walled pane untouched, says so in the line, and the unit sets nothing.
+# leaves a seat-walled pane untouched and says so in the line (the script's default; the unit sets 1, below).
 sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; ( unset QUOTA_RESUME_SEAT_TYPE; sreal )
 t "seat path off by default: a seat serving, the placeholder box, and no key at all" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
 t "…the line names the wall and that the seat path is off" grep -q 'fx-seat (seat wall: the seat path is off' <<<"$(L)"

@@ -9,4 +9,8 @@ Documentation=file://%h/Projects/dreamteam/docs/CHECKS.md
 # same panes on that socket as the installing shell does.
 [Service]
 Type=oneshot
+# The seat path types "continue" into a seat-walled pane's composer (Flow 74628087; off since dreamteam 514). It comes
+# back after the composer-positive test on real captures (tests/test-quota-resume.sh, its last block). The script's
+# own default is off: to turn it off again, a drop-in that sets the variable below to 0.
+Environment=QUOTA_RESUME_SEAT_TYPE=1
 ExecStart=/usr/bin/python3 %h/Projects/dreamteam/scripts/quota_resume.py

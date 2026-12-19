@@ -124,8 +124,9 @@ that box must also be POSITIVELY the composer: the frame's two rules enclose exa
 not shaped like a menu option (not_a_composer), on every one of those captures. The window from the last capture to
 its key remains (tmux cannot check and type in one step): see the residual-window note in seat_wall.
 2026-12-19 09:4x (Sen; #514 DO-NOT-MERGE in rounds 1 and 2, both on this path): THE SEAT PATH IS OFF. Unless
-QUOTA_RESUME_SEAT_TYPE is exactly 1 a seat wall is seen and named in the line and nothing is typed; the unit sets
-nothing. It comes back through its own Flow row, a composer-positive test first.
+QUOTA_RESUME_SEAT_TYPE is exactly 1 a seat wall is seen and named in the line and nothing is typed. Flow 74628087
+brought it back: a composer-positive test on real captures first, then the unit sets the variable to 1 (the script's
+default stays off, so a drop-in turns it off again).
 
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_QUOTA_URL (the proxy's quota endpoint; default http://127.0.0.1:3456/teamclaude/quota),
@@ -201,8 +202,8 @@ QUOTA_URL = os.environ.get("QUOTA_RESUME_QUOTA_URL") or "http://127.0.0.1:3456/t
 SEAT_KEY_GAP = float(os.environ.get("QUOTA_RESUME_KEY_GAP") or 2)
 SEAT_READBACK = float(os.environ.get("QUOTA_RESUME_READBACK") or 5)
 # THE SEAT PATH IS OFF unless QUOTA_RESUME_SEAT_TYPE is exactly 1 (Sen 2026-12-19 09:4x: dreamteam 514 was
-# DO-NOT-MERGE twice on it). Off, a seat wall is seen and named in the line and nothing is typed; the unit sets
-# nothing. Its own Flow row brings it back, a composer-positive test first.
+# DO-NOT-MERGE twice on it). Off, a seat wall is seen and named in the line and nothing is typed. The unit turns it
+# on (Flow 74628087, after the composer-positive test on real captures); this default stays off.
 SEAT_TYPE = os.environ.get("QUOTA_RESUME_SEAT_TYPE") == "1"
 
 TMUX_SOCKET = os.environ.get("QUOTA_RESUME_TMUX_SOCKET") or f"/tmp/tmux-{os.getuid()}/default"
