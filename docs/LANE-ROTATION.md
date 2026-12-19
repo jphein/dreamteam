@@ -52,7 +52,7 @@ with a rotation section) has:
 The OLD session runs steps 1 to 6 in its own pane, in the dreamteam checkout. Set these once:
 
 ```bash
-LANE=<this lane's name>                                  # its tmux session name = its registry name
+: "${LANE:?set LANE to the name of this lane: its tmux session name and its registry name}"
 REC=$(bash scripts/lane-registry.sh get "$LANE") || echo "no record: stop"
 OLD=$(sed -n 's/^sid=//p' <<<"$REC"); LCWD=$(sed -n 's/^cwd=//p' <<<"$REC"); LPANE=$(sed -n 's/^pane=//p' <<<"$REC")
 LMODEL=$(sed -n 's/^model=//p' <<<"$REC")
@@ -131,7 +131,7 @@ the swap, `<lane>-next` holds the NEW session. The guard refuses the kill unless
 `<lane>-next` does not:
 
 ```bash
-LANE=<this lane's name>
+: "${LANE:?set LANE to the name of this lane}"
 NEW=$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^sid=//p'); LPANE=$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^pane=//p')
 NSID=$(pane_sid "$LPANE"); OSID=$(pane_sid "$LANE-next:0.0")
 if [ "$NSID" = "$NEW" ] && [ -n "$OSID" ] && [ "$OSID" != "$NEW" ]; then
