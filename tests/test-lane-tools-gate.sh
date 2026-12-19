@@ -8,8 +8,9 @@
 # form (gh -F k=@path, --input path, --hostname; gmail-fetch --attach, --body, --body-file, --file, --from, --out), a
 # tools.conf with no entry or a relative path (never a PATH lookup). Each refusal: exit 126, one stderr line, tool not
 # run. (3) the log: one JSON line per call, allowed and refused, written before the tool runs; dir 0700, file 0600; an
-# item over 2000 chars is cut; a log that cannot be written refuses the call. (4) --as sets ASK_WHO, GMAIL_FETCH_WHO and
-# GH_PACED_WHO for the tool. (5) the wrapper: a round trip through an ssh stub that sets SSH_ORIGINAL_COMMAND and runs
+# item over 2000 chars is cut; a log that cannot be written refuses the call. (4) --as WHO is required and
+# sets ASK_WHO, GMAIL_FETCH_WHO and GH_PACED_WHO for the tool; the forced command's own --key LABEL (from the
+# authorized_keys line) is required too; every log line names both (who caller-claimed, key key-bound). (5) the wrapper: a round trip through an ssh stub that sets SSH_ORIGINAL_COMMAND and runs
 # the gate; the key, BatchMode and IdentitiesOnly options; the first who variable set travels as --as; the file-argument
 # forms refused locally before any ssh. (6) claude-pin.sh: the version comes from the lead's claude symlink; a live
 # claude on the target refuses; --dry-run changes nothing; a run copies, links and reads the version back.
@@ -51,11 +52,14 @@ conf_all
 enc() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_'; }
 wire() { local w="v1" a; for a in "$@"; do w="$w $(enc "$a")"; done; printf '%s' "$w"; }
 RC=0
+KEYARGS=(--key lane-k1)   # the forced command's own arguments, as the authorized_keys line sets them
 graw() {  # graw <SSH_ORIGINAL_COMMAND>: run the gate as sshd would, stdin from $IN
   rm -rf "$STUB_REC"
-  SSH_ORIGINAL_COMMAND="$1" SSH_CONNECTION="192.0.2.7 50000 192.0.2.1 22" "$GATE" < "${IN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"; RC=$?
+  SSH_ORIGINAL_COMMAND="$1" SSH_CONNECTION="192.0.2.7 50000 192.0.2.1 22" "$GATE" "${KEYARGS[@]}" < "${IN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"; RC=$?
 }
-gate() { graw "$(wire "$@")"; }
+gate() {  # a call; --as lane-t leads unless the call brings its own --as or NOAS=1
+  if [ "${1:-}" = --as ] || [ -n "${NOAS:-}" ]; then graw "$(wire "$@")"; else graw "$(wire --as lane-t "$@")"; fi
+}
 ran() { [ -f "$STUB_REC/argv" ]; }
 argv_is() { cmp -s <(printf '%s\0' "$@") "$STUB_REC/argv"; }
 refused() { [ "$RC" = 126 ] && ! ran && [ "$(wc -l < "$TMP/err")" = 1 ]; }
@@ -83,8 +87,7 @@ IN="$TMP/body" gate gh api graphql --input -
 t "gh --input - passes" argv_is api graphql --input -
 STUB_RC=7 gate plan-chat status
 t "the tool's exit code comes back" bash -c '[ "$0" = 7 ]' "$RC"
-gate gh api user
-t "no --as: no who variable set" bash -c '[ "$(cat "$0")" = "$(printf "<unset>\n<unset>\n<unset>")" ]' "$STUB_REC/env"
+NOAS=1 gate gh api user;         t "no --as: refused" refused
 gate --as lane-a1 gh api user
 t "--as sets ASK_WHO, GMAIL_FETCH_WHO, GH_PACED_WHO" bash -c '[ "$(cat "$0")" = "$(printf "lane-a1\nlane-a1\nlane-a1")" ]' "$STUB_REC/env"
 t "--as is not passed to the tool" argv_is api user
@@ -117,6 +120,11 @@ for w in '' 'v1' 'v2 Z2g' 'V1 Z2g' 'gh api user' "v1 $(enc gh) !!" "v1 $(enc gh)
 done
 graw "v1 $(enc gh) YX+p"; t "wire: a character outside the urlsafe alphabet: refused" refused
 W=$(wire gh api user); graw "v2 ${W#v1 }"; t "wire: v2 with well-formed items: refused" refused
+# --key: the forced command's label, set in authorized_keys
+for k in '' '--key' '--key Bad' '--key a/b' '--key lane-k1 extra' '--other x' '--key '"$(printf 'k%.0s' $(seq 33))"; do
+  read -ra KEYARGS <<< "$k"; gate gh api user; t "forced command args '${k:0:20}': refused" refused
+done
+KEYARGS=(--key lane-k1)
 # tools.conf
 printf 'gmail-fetch=%s\n' "$TMP/tools/gmail-fetch" > "$CONF"
 mkdir -p "$TMP/onpath"; cp "$TMP/tools/stub" "$TMP/onpath/gh"; chmod +x "$TMP/onpath/gh"
@@ -130,11 +138,16 @@ conf_all
 rm -rf "$HOME/.local/state/lane-tools-gate"
 gate --as lane-b gh api repos/o/r
 t "log: one line for an allowed call" bash -c '[ "$(wc -l < "$0")" = 1 ]' "$LOG"
-t "log: allowed, who, client ip, argv, time" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"allowed\" and .who == \"lane-b\" and .client == \"192.0.2.7\" and .argv == [\"gh\",\"api\",\"repos/o/r\"] and (.time | test(\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T\"))" >/dev/null' "$LOG"
+t "log: allowed, who, key, client ip, argv, time" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"allowed\" and .who == \"lane-b\" and .key == \"lane-k1\" and .client == \"192.0.2.7\" and .argv == [\"gh\",\"api\",\"repos/o/r\"] and (.time | test(\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T\"))" >/dev/null' "$LOG"
 gate gh auth token
 t "log: refused calls are logged too, with a reason" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\" and (.reason | length > 0) and .argv[1] == \"auth\"" >/dev/null' "$LOG"
 graw 'v9 junk'
 t "log: a bad wire format is logged as refused" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\"" >/dev/null' "$LOG"
+NOAS=1 gate gh api user
+t "log: a call without --as is logged, who null, key set" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\" and .who == null and .key == \"lane-k1\"" >/dev/null' "$LOG"
+KEYARGS=(); gate gh api user; KEYARGS=(--key lane-k1)
+t "log: a forced command without --key is logged, key null" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\" and .key == null" >/dev/null' "$LOG"
+t "log: every line has who and key, marked caller-claimed and key-bound" bash -c 'jq -se "length > 3 and all(has(\"who\") and has(\"key\") and .trust == {\"who\": \"caller-claimed\", \"key\": \"key-bound\"})" "$0" >/dev/null' "$LOG"
 t "log: dir 0700, file 0600" bash -c '[ "$(stat -c %a "$(dirname "$0")")" = 700 ] && [ "$(stat -c %a "$0")" = 600 ]' "$LOG"
 gate gh api "$(printf 'x%.0s' $(seq 3000))"
 t "log: an item is cut at 2000 chars" bash -c 'tail -n1 "$0" | jq -e ".argv[2] | length == 2000" >/dev/null' "$LOG"
@@ -162,10 +175,14 @@ printf 'HOST=lead.example\nKEY=%s\n' "$TMP/key" > "$HOME/.config/lane-tools/clie
 cat > "$TMP/sshbin/ssh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$TMP/sshargs"
-SSH_ORIGINAL_COMMAND="\${@: -1}" SSH_CONNECTION="192.0.2.9 1 192.0.2.1 22" exec "$GATE"
+SSH_ORIGINAL_COMMAND="\${@: -1}" SSH_CONNECTION="192.0.2.9 1 192.0.2.1 22" exec "$GATE" --key lane-k2
 EOF
 chmod +x "$TMP/sshbin/ssh"
-wr() { local n=$1; shift; rm -rf "$STUB_REC" "$TMP/sshargs"; PATH="$TMP/sshbin:$PATH" "$LANE/bin/$n" "$@" < "${IN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"; RC=$?; }
+wr() {  # a wrapper call; ASK_WHO=lane-w unless a who variable is set or NOWHO=1
+  local n=$1; shift; rm -rf "$STUB_REC" "$TMP/sshargs"
+  if [ -z "${NOWHO:-}" ] && [ -z "${ASK_WHO:-}${GH_PACED_WHO:-}${GMAIL_FETCH_WHO:-}" ]; then local ASK_WHO=lane-w; export ASK_WHO; fi
+  PATH="$TMP/sshbin:$PATH" "$LANE/bin/$n" "$@" < "${IN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"; RC=$?
+}
 wr gh api repos/o/r "${INJ[@]}"
 t "wrapper: round trip, argv byte-identical" argv_is api repos/o/r "${INJ[@]}"
 t "wrapper: exit 0" bash -c '[ "$0" = 0 ]' "$RC"
@@ -186,6 +203,10 @@ wr gmail-fetch draft-create --attach f
 t "wrapper: gmail-fetch --attach refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ]' "$RC" "$TMP/sshargs"
 wr gmail-fetch draft-create --body-file=f
 t "wrapper: gmail-fetch --body-file= refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ]' "$RC" "$TMP/sshargs"
+NOWHO=1 wr gh api user
+t "wrapper: no who variable set: refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ] && grep -q ASK_WHO "$2"' "$RC" "$TMP/sshargs" "$TMP/err"
+wr plan-chat status
+t "wrapper: the call is logged with the key-bound label" bash -c 'tail -n1 "$0" | jq -e ".key == \"lane-k2\" and .who == \"lane-w\"" >/dev/null' "$LOG"
 wr other x
 t "wrapper: an unknown tool name refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ]' "$RC" "$TMP/sshargs"
 wr gh auth token
