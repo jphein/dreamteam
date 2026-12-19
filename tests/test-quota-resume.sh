@@ -646,6 +646,11 @@ for opt in '2) Drop it' '  10. Later' '❯ 3. Other'; do
   sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; sreal
   t "a faint option '$opt' alone in the frame: no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "shaped like a menu option" <<<"$2"' _ "$T/tmux.log" "$(L)"
 done
+# the capture right before the text: a menu line drawn into the frame since the first look, the box line and its
+# faint text unchanged, so only the composer check can tell
+cp "$SEATFX" "$T/seatpane"; awk '{ print } index($0, "❯") { print "  2. Drop it" }' "$SEATFX" > "$T/seatpane.menu"
+sstart; echo "$T/seatpane.menu" > "$T/prekey-file"; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; sreal
+t "a menu line drawn in the frame between the first look and the text: no key, changed while being looked at" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: changed while being looked at" <<<"$2"' _ "$T/tmux.log" "$(L)"
 # the pane read again right before Enter (the residual window is that capture to the Enter key, documented): a menu
 # drawn in the gap below our text, inside the frame, means no Enter
 cp "$SEATFX" "$T/seatpane"; sstart; echo typed-menu > "$T/gap-mode"; working_pane "$T/seatpane.second"; sreal
