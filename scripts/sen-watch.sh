@@ -89,8 +89,11 @@ plan_chat_loop() {
     skip='^plan-chat watch: listening'
     [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"
     t0=$(date +%s)
-    "$pc" watch 2>&1 | grep -E --line-buffered -v "$skip" | lineout '[plan-chat] '
-    rc=${PIPESTATUS[0]}
+    # Only the run's own pid is waited for (xreview #499 r1 #1): a descendant left holding the output keeps the filter
+    # alive, never the loop, so the restart and the run's measured length do not wait on it. Its lines still reach the
+    # watch, and the wrapper sweeps it when the watch ends.
+    "$pc" watch > >(grep -E --line-buffered -v "$skip" | lineout '[plan-chat] ') 2>&1 &
+    wait "$!"; rc=$?
     dur=$(( $(date +%s) - t0 ))
     if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi
     streak=$((streak + 1))

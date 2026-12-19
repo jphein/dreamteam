@@ -47,3 +47,25 @@ listening line.
 **Not pinned:** a descendant in uninterruptible sleep. After KILL, the wrapper gives up at grace + 3 s, says "descendants
 still present", and exits. That bound is the wrapper's own documented limit, and a test cannot make D-state on demand.
 SIGKILL of the wrapper itself leaves only CMD's own PDEATHSIG, which is also a documented limit of the wrapper.
+
+## Round 2 (xreview #499 r1 fixes)
+
+- **r1 #1, the loop waited on the whole pipeline.** A descendant of the run that kept the output pipe open kept the
+  filter alive, and with it the loop: no restart, and the run's measured length grew to the heir's. The run now writes
+  into a process substitution and the loop waits for the run's own pid only (`wait "$!"; rc=$?`). New case 4b: the
+  first run's leader exits and leaves a heir holding the output while the watch lives; the restart happens, the next
+  run's line arrives, the run is measured as 0-1 s, the first run's line is not lost, and (control) the heir is alive
+  through it; when the watch is KILLed the heir and the wrapper are gone within 4 s. Red first: the new suite against
+  the round-1 script fails exactly the two 4b checks (32 passed, 2 failed).
+- **r1 #2, `gone_within` had no delay.** It is now a millisecond deadline polled every 0.1 s, with a self-check (a live
+  pid is waited for the whole 1 s) and a control (a pid that ends in 0.5 s is seen gone within 3 s).
+- **r1 #3, the harness supplied the exports.** The `export -f` lines are now read from the script (every one above the
+  launch line, verbatim) and are the only exports the stand-in watch runs. New case 4c: `PLAN_CHAT` unset, the stub at
+  `HOME/.local/bin/plan-chat`, and the loop starts it.
+- **r1 #6, any nonzero status counted as RED.** The runner now says RED only for the suite's own exit 1 with at least
+  one `FAIL` line; a timeout, another status or no `FAIL` line is BROKEN and fails the run. An unmutated baseline copy
+  must pass first. Python runs with `-B` and `PYTHONDONTWRITEBYTECODE=1`. P2 and P9 are repointed to the new wait line;
+  new mutants: P13 the loop waits for the whole pipe again, P14 `plan_chat_loop` is not exported, P15 the default path
+  is wrong.
+
+Suite at this head: 34 passed, 0 failed.

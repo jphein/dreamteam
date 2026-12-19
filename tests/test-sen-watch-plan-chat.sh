@@ -47,6 +47,10 @@ FUNCS="lineout pc_int plan_chat_loop"
 source <(sed -n '/^lineout() {/,/^}/p; /^pc_int() {/,/^}/p; /^plan_chat_loop() {/,/^}/p' "$W")
 for f in $FUNCS; do declare -F "$f" >/dev/null || { fail "$f is missing from sen-watch.sh"; finish; }; done
 pass "lineout and the plan-chat functions are defined in sen-watch.sh"
+# The exports are the script's own (xreview #499 r1 #3): every `export -f` line above the launch line, verbatim. The
+# harness adds none, so a script that stops exporting a function the loop needs fails the cases below.
+EXPORTS=$(awk -v L="$LAUNCH_LINE" '$0 == L { exit } /^export -f / { print }' "$W")
+[ -n "$EXPORTS" ] && pass "the export lines above the launch are taken from the script" || fail "no export line above the launch"
 ! declare -f plan_chat_loop | grep -qE '(^|[^a-z_])(kill|trap|setsid)([^a-z_]|$)' \
   && pass "the loop signals nothing and takes no signal of its own (lifetime is the wrapper's)" || fail "the loop has a kill, trap or setsid"
 
@@ -62,12 +66,16 @@ stub() { printf '#!/usr/bin/env bash\necho x >> "%s/n"; echo $$ > "%s/stub.pid.$
 starts() { wc -l < "$TMP/n" | tr -d ' '; }
 lastpid() { cat "$TMP/stub.pid.$(starts)" 2>/dev/null; }
 alive() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$s" in ""|Z*) return 1;; esac; }
-# watch ENV...: a stand-in watch that runs the launch line exactly as sen-watch does, then execs sleep (same pid, so it
-# stays the wrapper's parent). PARENT is the stand-in, WRAP the wrapper; output in $TMP/out.
+# watch [--home] ENV...: a stand-in watch that runs the launch line exactly as sen-watch does, then execs sleep (same
+# pid, so it stays the wrapper's parent). PARENT is the stand-in, WRAP the wrapper; output in $TMP/out. The stub is
+# PLAN_CHAT, or with --home the default path under HOME=$TMP/home with PLAN_CHAT unset (r1 #3).
 watch() {
+  local pcenv=(PLAN_CHAT="$TMP/pc")
+  if [ "${1:-}" = --home ]; then shift; mkdir -p "$TMP/home/.local/bin"; ln -sfn "$TMP/pc" "$TMP/home/.local/bin/plan-chat"
+    pcenv=(-u PLAN_CHAT HOME="$TMP/home"); fi
   rm -f "$TMP/wrap.pid"
-  env "$@" PLAN_CHAT="$TMP/pc" DWP="$DWP" bash -c "$(declare -f $FUNCS)
-export -f $FUNCS
+  env "${pcenv[@]}" "$@" DWP="$DWP" bash -c "$(declare -f $FUNCS)
+$EXPORTS
 $LAUNCH_LINE
 echo \$! > '$TMP/wrap.pid'
 exec sleep 300" > "$TMP/out" 2>&1 &
@@ -76,10 +84,24 @@ exec sleep 300" > "$TMP/out" 2>&1 &
   WRAP=$(cat "$TMP/wrap.pid" 2>/dev/null)
 }
 loop_pid() { ps -o pid=,comm= --ppid "$WRAP" 2>/dev/null | awk '$2 == "bash" { print $1; exit }'; }
-gone_within() {  # secs pid...: every pid gone (or a zombie) within secs
-  local s=$1 i p; shift
-  for i in $(seq 1 $(( s * 10 ))); do for p in "$@"; do alive "$p" && continue 2; done; return 0; done; return 1
+now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
+gone_within() {  # secs pid...: every pid gone (or a zombie) before secs have passed: a deadline, polled every 0.1 s (r1 #2)
+  local end p live; end=$(( $(now_ms) + $1 * 1000 )); shift
+  while :; do
+    live=""; for p in "$@"; do alive "$p" && { live=$p; break; }; done
+    [ -z "$live" ] && return 0
+    [ "$(now_ms)" -lt "$end" ] || return 1
+    sleep 0.1
+  done
 }
+# gone_within itself (r1 #2): a live pid is waited for the whole second, and a pid that ends in 0.5 s is seen gone.
+sleep 300 & hp=$!; PIDS+=("$hp"); t0=$(now_ms)
+if gone_within 1 "$hp"; then fail "gone_within said a live pid was gone"
+else el=$(( $(now_ms) - t0 )); [ "$el" -ge 1000 ] && pass "gone_within waits its whole deadline for a live pid (${el} ms)" \
+  || fail "gone_within gave up on a live pid after ${el} ms, before its 1 s deadline"; fi
+kill -KILL "$hp" 2>/dev/null
+sleep 0.5 & hp=$!
+gone_within 3 "$hp" && pass "control: gone_within sees a pid that ends in 0.5 s" || fail "gone_within missed a pid that ended in 0.5 s"
 await() {  # secs, fixed string: wait for it in the output
   local i; for i in $(seq 1 $(( $1 * 10 ))); do grep -qF -- "$2" "$TMP/out" && return 0; sleep 0.1; done; return 1
 }
@@ -145,6 +167,29 @@ for i in $(seq 1 250); do alive "$WRAP" || break; sleep 0.02; done
 if alive "$WRAP"; then fail "the wrapper still runs 5 s after the watch was KILLed"
 elif alive "$h1" || alive "$h2"; then fail "the wrapper exited with a heir alive (own session $h1: $(alive "$h1" && echo y), pipe $h2: $(alive "$h2" && echo y))"
 else pass "the watch KILLed: the wrapper exits only after both TERM-ignoring heirs are gone"; fi
+
+# 4b. xreview #499 r1 #1: the run's leader exits and leaves a descendant holding the output pipe while the watch LIVES.
+#     The loop must restart at once (it waits for the leader only), the next run's line must arrive, and the run is
+#     measured by its leader (0 or 1 s), not by the heir. Control: the heir is still alive and holding on.
+stub "if [ \"\$(wc -l < \"$TMP/n\")\" -eq 1 ]; then
+( echo \$BASHPID > \"$TMP/heir-hold\"; exec sleep 300 ) &
+echo '[#9] JP: first'; exit 0; fi; echo '[#10] JP: second'; exec sleep 300"
+watch PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_HEALTHY=30
+await 8 'JP: second' && pass "a run whose leader exits is restarted while its heir holds the output ($(starts) starts)" \
+  || fail "no restart while a heir held the output: $(show)"
+grep -qE 'watch ended \(exit 0 after [01]s\)' "$TMP/out" && pass "the run is measured by its leader, not by the heir" \
+  || fail "the run's length was not the leader's: $(show)"
+grep -qx '\[plan-chat\] \[#9\] JP: first' "$TMP/out" && pass "the first run's line still reached the watch" || fail "the first run's line was lost: $(show)"
+h=$(cat "$TMP/heir-hold" 2>/dev/null)
+[ -n "$h" ] && alive "$h" && pass "control: the heir was alive, holding the output, through the restart" || fail "control: no live heir ('$h')"
+endparent
+gone_within 4 "$h" "$WRAP" && pass "the watch KILLed: the heir and the wrapper are gone within 4 s" || fail "the heir ($h) or the wrapper outlived the watch"
+
+# 4c. The default plan-chat path (r1 #3): PLAN_CHAT unset, the stub at HOME/.local/bin/plan-chat. It starts.
+stub "echo '[#11] JP: home'; exec sleep 300"
+watch --home PLAN_CHAT_BACKOFF_MIN=1
+await 6 'JP: home' && pass "with PLAN_CHAT unset the loop runs HOME/.local/bin/plan-chat" || fail "the default path did not start: $(show)"
+endparent
 
 # 5. Backoff: the lock stays held. MIN 1, MAX 8: starts near 0, 1, 3 and 7 s, so 4 in 8.5 s (a constant delay gives 8).
 stub "echo '$LOCKED'; exit 0"
