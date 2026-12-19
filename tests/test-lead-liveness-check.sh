@@ -101,7 +101,7 @@ no_alerts() { [ "$(count curl.argv .)" = 0 ] && [ "$(count ask.argv .)" = 0 ] &&
 # ── live ────────────────────────────────────────────────────────────────────────
 reset_calls; outputs "$NOON" 5 120; run "$NOON"
 t "fresh heartbeat, stale log: ok" has "CHECK lead-output ok"
-t "fresh heartbeat: the line names both ages" has "heartbeat 5 min old, log 120 min old"
+t "fresh heartbeat: the line names both ages" bash -c 'case "$1" in *"heartbeat 5 min old (turn "*", log 120 min old (stamp "*) ;; *) exit 1 ;; esac' _ "$OUT"
 t "fresh heartbeat: nothing sent" no_alerts
 
 reset_calls; outputs "$NOON" 200 10; run "$NOON"
@@ -119,7 +119,7 @@ t "46 min: fail (positive control)" has "CHECK lead-output fail"
 # ── a stall inside the window: fail, ONE alert, ONE Enter ───────────────────────
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
 t "both stale: fail" has "CHECK lead-output fail"
-t "both stale: the line names both ages" has "heartbeat 120 min old, log 90 min old"
+t "both stale: the line names both ages" bash -c 'case "$1" in *"heartbeat 120 min old (turn "*", log 90 min old (stamp "*) ;; *) exit 1 ;; esac' _ "$OUT"
 t "both stale: speech sent once" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
 t "speech: through its curl.conf, never interrupt" bash -c "grep -q -- '-K $T/speak.conf' '$CALLS/curl.argv' && ! grep -q interrupt '$CALLS/curl.argv' '$CALLS/curl.stdin'"
 t "both stale: one Slack DM to JP" test "$(count curl.argv slack.invalid)" = 1
@@ -161,10 +161,10 @@ t "outside the window: no stall recorded" test ! -e "$T/state/lead-output.stall"
 # ── missing or unreadable outputs fail closed ───────────────────────────────────
 rm -rf "$T/state"; reset_calls; outputs "$NOON" none none; run "$NOON"
 t "both missing: fail" has "CHECK lead-output fail"
-t "both absent: each reason named" has "no heartbeat file, no log file"
+t "both absent: each reason named" has "no heartbeat file (env path), no log file (env path)"
 t "both missing: the card says the limit, never 0 min" grep -q -- "--title Look at the fleet lead: no output for 45+ min" "$CALLS/ask.argv"
 rm -rf "$T/state"; reset_calls; outputs "$NOON" none 300; run "$NOON"
-t "no heartbeat file, log stale: fail" has "no heartbeat file, log 300 min old"
+t "no heartbeat file, log stale: fail" has "no heartbeat file (env path), log 300 min old"
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 none; printf 'no stamps here\n' > "$LOG"; run "$NOON"
 t "a log with no stamped line: fail, with its reason" has "log has no stamped line"
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 300; chmod 000 "$LOG"
@@ -282,7 +282,7 @@ reset_calls; printf '%s turn 901\n' "$(( NOON + 3590 ))" > "$HB"; touch -d "@$((
 t "r1 #1a: a new turn: ok again" has "CHECK lead-output ok"
 # r1 #1 (ruled b): the line names what it read and how old it is
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 5 120; run "$NOON"
-t "r1 #1b: the heartbeat's age, turn and path kind" bash -c 'case "$1" in *"heartbeat 5 min old (turn "*"; env path)"*) ;; *) exit 1 ;; esac' _ "$OUT"
+t "r1 #1b: the heartbeat's age, turn and path kind" has "heartbeat 5 min old (turn $TURN; env path), log"
 t "r1 #1b: the log's age, stamp and path kind" has "log 120 min old (stamp $(date -d "@$(( NOON - 7200 ))" '+%Y-%m-%d %H:%M'); env path)"
 # the hook that writes it: on the LEAD's turns only (its session id from lead.session), never a timer
 HW="$ROOT/scripts/lead-turn-heartbeat.sh"; HB2="$T/turn.hb"
@@ -304,7 +304,7 @@ t "r1 #2: killed after the marker: the next tick still speaks" test "$(count cur
 t "r1 #2: ... and sends the DM" test "$(count curl.argv slack.invalid)" = 1
 t "r1 #2: ... and files the card" test "$(count ask.argv '^add ')" = 1
 t "r1 #2: ... and the one Enter" test "$(count tmux.argv send-keys)" = 1
-t "r1 #2: it does not say JP was told before" bash -c '! case "$1" in *"JP was told at"*) exit 0 ;; *) exit 1 ;; esac' _ "$OUT"
+t "r1 #2: it does not say JP was told before" bash -c 'case "$1" in *"JP was told at"*) exit 1 ;; *) exit 0 ;; esac' _ "$OUT"
 reset_calls; run "$(( NOON + 1200 ))"
 t "r1 #2: once delivered, the tick after sends nothing" no_alerts
 t "r1 #2: and says JP was told" has "JP was told at"
