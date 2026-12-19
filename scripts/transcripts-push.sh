@@ -361,26 +361,31 @@ fi
 #    Syncthing's global record says this device last modified it AND every version counter is this device's: the
 #    rule of claude-config#302 (stignore-live, origin_is_me), so the two tools agree on what "own session" means.
 #    Unknown is not sent: a file Syncthing has not scanned yet (asked again next pass), a failed lookup, no version
-#    vector; a session resumed on another host (a mixed vector) is nobody's. The API unusable: nothing sent, a warn.
+#    vector or of the wrong shape; a session resumed on another host (a mixed vector) is nobody's. The API unusable
+#    (status down, EVERY file lookup failing, or the phase past its deadline): nothing sent, a warn. Some lookups
+#    failing (403, 5xx, timeout; not a 404): those files are not sent and the pass is a warn that counts them.
+#    The phase has one deadline for its three calls: TRANSCRIPTS_ORIGIN_BUDGET_S (default 300) from here.
 #    No Syncthing on the host, or a source in no Syncthing folder: nothing can have been received, all are kept
 #    (the first adds nothing to the line, so a host without Syncthing reads as before; the second is said).
 #    TRANSCRIPTS_ORIGIN=off turns the filter off (said in the line).
-ORG=""
+ORG=""; OWARN=""
 if [ "$ORIGIN" = off ]; then
   ORG="; origin filter off (TRANSCRIPTS_ORIGIN=off): every transcript here was sent, other hosts' included"
 else
   osum="$(mktemp "$STATE/.transcripts-push.osum.XXXXXX")" && ofil="$(mktemp "$STATE/.transcripts-push.ofil.XXXXXX")" \
     || { rm -f -- "${osum:-}"; check_line "$CHECK" fail "cannot create a temp file" "$OWNER"; exit $?; }
   trap 'rm -f -- "$list" "$big" "$rout" "$act" "$osum" "$ofil"; mux_close' EXIT
-  ofor=0; ounk=0; omode=""
+  ofor=0; ounk=0; ofl=0; omode=""
+  odl=$(( $(date +%s) + ${TRANSCRIPTS_ORIGIN_BUDGET_S:-300} ))
   for ol in "$list" "$big" "$act"; do
-    if ! python3 "$ROOT/scripts/lib/st_origin.py" --src "$SRC" --summary "$osum" < "$ol" > "$ofil" 2>/dev/null \
-       || ! read -r omode okept of ou owhy < "$osum" || ! cat -- "$ofil" > "$ol"; then
+    if ! TRANSCRIPTS_ORIGIN_DEADLINE="$odl" python3 -I "$ROOT/scripts/lib/st_origin.py" --src "$SRC" --summary "$osum" \
+         < "$ol" > "$ofil" 2>/dev/null \
+       || ! read -r omode okept of ou ofa owhy < "$osum" || ! cat -- "$ofil" > "$ol"; then
       check_line "$CHECK" fail "the origin filter (scripts/lib/st_origin.py) did not finish: nothing sent this pass" "$OWNER"; exit $?
     fi
-    of=${of#foreign=}; ou=${ou#unknown=}; omode=${omode#mode=}
-    [[ "$of" =~ ^[0-9]+$ && "$ou" =~ ^[0-9]+$ ]] || { check_line "$CHECK" fail "the origin filter gave an unreadable summary: nothing sent this pass" "$OWNER"; exit $?; }
-    ofor=$((ofor + of)); ounk=$((ounk + ou))
+    of=${of#foreign=}; ou=${ou#unknown=}; ofa=${ofa#failed=}; omode=${omode#mode=}
+    [[ "$of" =~ ^[0-9]+$ && "$ou" =~ ^[0-9]+$ && "$ofa" =~ ^[0-9]+$ ]] || { check_line "$CHECK" fail "the origin filter gave an unreadable summary: nothing sent this pass" "$OWNER"; exit $?; }
+    ofor=$((ofor + of)); ounk=$((ounk + ou)); ofl=$((ofl + ofa))
     if [ "$omode" = error ]; then
       check_line "$CHECK" warn "the Syncthing API could not tell this host's transcripts from received ones (${owhy#why=}): nothing sent this pass (unknown = not sent)$SW$SWBAD" "$OWNER"; exit $?
     fi
@@ -389,6 +394,7 @@ else
     nofolder) ORG="; $SRC is in no Syncthing folder: every transcript here is its own" ;;
   esac
   [ $((ofor + ounk)) -eq 0 ] || ORG="$ORG; not sent by the origin rule: $ofor from other hosts, $ounk not known to Syncthing yet"
+  [ "$ofl" -eq 0 ] || { OWARN=1; ORG="$ORG; $ofl Syncthing lookups failed (403/5xx/timeout): those files not sent"; }
 fi
 # a name as one safe word: plain when it is plain, shell-quoted (one line, nothing lost) when it is not
 enc() { case "$1" in *[!A-Za-z0-9._/-]*) printf '%q' "$1" ;; *) printf '%s' "$1" ;; esac; }
@@ -535,7 +541,7 @@ if [ "$VERIFY" = 1 ]; then
 fi
 ACT="$ACT$VLINE$VWARN$ORG"
 case "$rc" in
-  0)  if [ "$nover" -gt 0 ] || [ "$nlate" -gt 0 ] || [ "$left" -gt 0 ] || [ -n "$SWBAD" ] || [ -n "$VWARN" ]; then check_line "$CHECK" warn "$n transcripts changed since the cut, $sent copied this pass to $DEST$LEFT$BIG$ACT$SW$SWBAD" "$OWNER"
+  0)  if [ "$nover" -gt 0 ] || [ "$nlate" -gt 0 ] || [ "$left" -gt 0 ] || [ -n "$SWBAD" ] || [ -n "$VWARN" ] || [ -n "$OWARN" ]; then check_line "$CHECK" warn "$n transcripts changed since the cut, $sent copied this pass to $DEST$LEFT$BIG$ACT$SW$SWBAD" "$OWNER"
       else check_line "$CHECK" ok "$n transcripts changed since the cut, all at $DEST ($sent copied this pass)$ACT$SW" "$OWNER"; fi ;;
   24) check_line "$CHECK" warn "$n listed for $DEST, some vanished mid-pass (next pass retries)$LEFT$BIG$ACT$SW$SWBAD" "$OWNER" ;;   # a session file rotated away while it was read
   *)  check_line "$CHECK" fail "FAILED: rsync exit $rc to $DEST: $sent transfers finished before it, not counted as copied ($n listed)$BIG$ACT$SW$SWBAD" "$OWNER" ;;

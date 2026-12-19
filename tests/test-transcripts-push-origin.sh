@@ -2,8 +2,9 @@
 # dreamteam tests — scripts/transcripts-push.sh sends only THIS host's transcripts (Flow row fa1cd859, Sen 12-18 13:4x).
 # The origin rule is claude-config#302's origin_is_me: Syncthing's global record says modifiedBy is this device AND
 # every version counter is this device's; anything unknown (404, HTTP 500, no version vector, API down) is not sent.
-# Pins: own sent; another device's, a resumed one (mixed vector), an empty vector, a 404 and a 500 not sent; the API
-# down sends nothing and warns; no Syncthing / src outside every folder / TRANSCRIPTS_ORIGIN=off send everything and
+# Pins: own sent; another device's, a resumed one (mixed vector), an empty vector, a wrong-shaped answer, a 404 and a
+# 500 not sent (the 500 makes the pass a warn that counts it); the API down, every lookup failing, or the phase past
+# its deadline sends nothing and warns; a config found only under $XDG_CONFIG_HOME still filters; no Syncthing / src outside every folder / TRANSCRIPTS_ORIGIN=off send everything and
 # say so; the API key never reaches the line. Hermetic: a stub Syncthing on loopback, a temp share, a stub mountpoint.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,7 +25,8 @@ export TRANSCRIPTS_SRC="$SRC" TRANSCRIPTS_MOUNT="$SHARE" TRANSCRIPTS_MOUNTPOINT_
 KEY="k3y-$RANDOM-sekrit"; ME=AAAAAAA; OTHER=BBBBBBB
 
 # --- the stub Syncthing: /rest/system/status and /rest/db/file from files in $STUB. modby.<rel, / as _> = the global
-# modifiedBy ("ERR" = HTTP 500; no file = 404); ver.<rel> = the version vector, space-separated. A wrong key is 403.
+# modifiedBy ("ERR" = HTTP 500; "MALFORMED" = {"global": [...]}; no file = 404); ver.<rel> = the version vector,
+# space-separated. A wrong key is 403. $STUB/fileerr: every file lookup is 403. $STUB/delay: seconds before each answer.
 STUB="$TMP/stub"; mkdir -p "$STUB"
 cat > "$TMP/stub.py" <<'PY'
 import http.server, json, os, sys, urllib.parse
@@ -41,15 +43,22 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == "/rest/system/status": return self.reply(200, {"myID": ME + "-XXXXXXX-YYYYYYY"})
         if u.path == "/rest/db/file":
             with open(os.path.join(STUB, "calls"), "a") as f: f.write(q.get("folder", "") + " " + q.get("file", "") + "\n")
+            if os.path.exists(os.path.join(STUB, "fileerr")): return self.reply(403, {})
+            dp = os.path.join(STUB, "delay")
+            if os.path.exists(dp): import time; time.sleep(float(open(dp).read().strip() or 0))
             k = q.get("file", "").replace("/", "_"); p = os.path.join(STUB, "modby." + k)
             if not os.path.exists(p): return self.reply(404, {})
             m = open(p).read().strip()
             if m == "ERR": return self.reply(500, {})
+            if m == "MALFORMED": return self.reply(200, {"global": ["unexpected"]})
             vp = os.path.join(STUB, "ver." + k)
             ver = open(vp).read().split() if os.path.exists(vp) else [m + ":1"]
             return self.reply(200, {"global": {"modifiedBy": m, "version": ver}, "local": {"size": 1}})
         self.reply(404, {})
-s = http.server.HTTPServer(("127.0.0.1", 0), H)
+class S(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, *a): pass   # a client that gave up (the deadline test) is not a stub error
+s = S(("127.0.0.1", 0), H)
 open(os.path.join(STUB, "port.tmp"), "w").write(str(s.server_address[1])); os.rename(os.path.join(STUB, "port.tmp"), os.path.join(STUB, "port"))
 s.serve_forever()
 PY
@@ -64,8 +73,8 @@ cfg "$CFG" "$PORT" "$HOME/.claude"
 
 st()  { printf '%s\n' "$2" > "$STUB/modby.projects_projA_$1.jsonl"; [ -z "${3+x}" ] || printf '%s\n' "$3" > "$STUB/ver.projects_projA_$1.jsonl"; }
 mk()  { printf '{"n":1,"s":"%s"}\n' "$1" > "$SRC/projA/$1.jsonl"; touch -d '10 minutes ago' "$SRC/projA/$1.jsonl"; }
-for f in own foreign resumed emptyver unscanned err; do mk "$f"; done
-st own "$ME"; st foreign "$OTHER"; st resumed "$ME" "$ME:3 $OTHER:1"; st emptyver "$ME" ""; st err ERR
+for f in own foreign resumed emptyver unscanned err malformed; do mk "$f"; done
+st own "$ME"; st foreign "$OTHER"; st resumed "$ME" "$ME:3 $OTHER:1"; st emptyver "$ME" ""; st err ERR; st malformed MALFORMED
 # unscanned: no stub file -> 404
 ST="$XDG_STATE_HOME/dreamteam"
 bash "$TP" --init "$DEST" >/dev/null || bad "init"
@@ -77,20 +86,43 @@ chk()  { cat "$DREAMTEAM_CHECKS_DIR"/transcripts-push* 2>/dev/null; }
 out=$(bash "$TP" 2>&1); rc=$?
 S=$(sent); L=$(chk)
 [ "$S" = "projA/own.jsonl " ] && ok "only this host's transcript is sent (own)" || bad "sent set: [$S] rc=$rc line=[$L] out=[$out]"
-for f in foreign resumed emptyver unscanned err; do
+for f in foreign resumed emptyver unscanned err malformed; do
   [ ! -e "$DEST/projA/$f.jsonl" ] && ok "$f is not sent" || bad "$f was sent"
 done
 grep -q "claude-config projects/projA/own.jsonl" "$STUB/calls" 2>/dev/null \
   && ok "the lookup names the folder id and the path below the folder root" || bad "calls: $(cat "$STUB/calls" 2>/dev/null)"
-grep -q ' ok ' <<<"$L" && ok "steady state is an ok line" || bad "line not ok: [$L]"
+grep -q ' warn ' <<<"$L" && grep -q '1 Syncthing lookups failed' <<<"$L" \
+  && ok "a failed lookup (500) makes the pass a warn that counts it" || bad "500 line: [$L]"
 grep -q "2 from other hosts" <<<"$L" && grep -q "3 not known to Syncthing yet" <<<"$L" \
-  && ok "the line counts other hosts' (2: foreign, resumed) and unknown (3: empty vector, 404, 500) as not sent" || bad "counts: [$L]"
+  && ok "the line counts other hosts' (2: foreign, resumed) and unknown (3: empty vector, 404, wrong shape) as not sent" || bad "counts: [$L]"
+grep -q 'did not finish\|unreadable summary' <<<"$L" && bad "a wrong-shaped answer broke the filter: [$L]" || ok "a wrong-shaped answer is unknown, the filter finishes"
 ! grep -qF "$KEY" <<<"$L$out" && ok "the API key never reaches the line or the output" || bad "API key leaked"
 
 # 2. a file that becomes known on a later pass is sent then
 st unscanned "$ME"; touch "$SRC/projA/unscanned.jsonl"; touch -d '5 minutes ago' "$SRC/projA/unscanned.jsonl"
 bash "$TP" >/dev/null 2>&1
 [ -e "$DEST/projA/unscanned.jsonl" ] && ok "a 404 file is sent once Syncthing knows it is ours" || bad "unscanned not sent on the next pass"
+rm -f "$STUB/modby.projects_projA_err.jsonl"; bash "$TP" >/dev/null 2>&1; L=$(chk)
+grep -q ' ok ' <<<"$L" && ! grep -q 'lookups failed' <<<"$L" && ok "no failed lookup (a 404 is not a failure): an ok line" || bad "steady line not ok: [$L]"
+
+# 2b. every file lookup failing while the status call works: nothing sent, a warn naming it
+rm -rf "$DEST"; mkdir -p "$DEST"; : > "$STUB/fileerr"
+bash "$TP" >/dev/null 2>&1; L=$(chk); rm -f "$STUB/fileerr"
+[ -z "$(sent)" ] && grep -q ' warn ' <<<"$L" && grep -q 'lookups' <<<"$L" \
+  && ok "every lookup failing (403): nothing sent, a warn (why=lookups), never ok" || bad "all-403: [$L] sent=[$(sent)]"
+
+# 2c. the origin phase has one deadline: slow lookups past it send nothing and warn
+rm -rf "$DEST"; mkdir -p "$DEST"; echo 0.6 > "$STUB/delay"
+t0=$(date +%s); TRANSCRIPTS_ORIGIN_BUDGET_S=2 bash "$TP" >/dev/null 2>&1; t1=$(date +%s); L=$(chk); rm -f "$STUB/delay"
+[ -z "$(sent)" ] && grep -q 'deadline' <<<"$L" && ok "past the phase deadline: nothing sent, a warn naming the deadline" || bad "deadline: [$L] sent=[$(sent)]"
+[ $((t1 - t0)) -le 6 ] && ok "the deadline bounds the phase ($((t1 - t0)) s for a 2 s budget)" || bad "deadline took $((t1 - t0)) s"
+
+# 2d. a config found only under $XDG_CONFIG_HOME still filters (no fail-open to nosync)
+rm -rf "$DEST"; mkdir -p "$DEST" "$TMP/xdgc/syncthing"; mv "$CFG" "$TMP/xdgc/syncthing/config.xml"
+XDG_CONFIG_HOME="$TMP/xdgc" bash "$TP" >/dev/null 2>&1; L=$(chk)
+[ -e "$DEST/projA/own.jsonl" ] && [ ! -e "$DEST/projA/foreign.jsonl" ] \
+  && ok "config only under \$XDG_CONFIG_HOME: the rule still applies" || bad "xdg config: [$L] sent=[$(sent)]"
+mv "$TMP/xdgc/syncthing/config.xml" "$CFG"
 
 # 3. the API down: nothing sent, a warn line that says why
 rm -rf "$DEST"; mkdir -p "$DEST"; cfg "$CFG" 1 "$HOME/.claude"
@@ -105,7 +137,7 @@ bash "$TP" >/dev/null 2>&1; L=$(chk)
 
 # 5. no Syncthing on this host: nothing can have been received, everything is sent, and the line says so
 rm -f "$CFG"; bash "$TP" >/dev/null 2>&1; L=$(chk)
-[ "$(sent)" = "projA/emptyver.jsonl projA/err.jsonl projA/foreign.jsonl projA/own.jsonl projA/resumed.jsonl projA/unscanned.jsonl " ] \
+[ "$(sent)" = "projA/emptyver.jsonl projA/err.jsonl projA/foreign.jsonl projA/malformed.jsonl projA/own.jsonl projA/resumed.jsonl projA/unscanned.jsonl " ] \
   && ok "no Syncthing config: every transcript is sent" || bad "nosync sent: [$(sent)]"
 ! grep -q 'origin' <<<"$L" && ok "the nosync line is the line from before the filter (nothing can have been received)" || bad "nosync line: [$L]"
 
@@ -135,6 +167,15 @@ print(sum(f(d, me) == want for d, want in cases), len(cases))
 PY
 )
 [ "$par" = "7 7" ] && ok "origin_is_me agrees with the claude-config#302 table (7/7)" || bad "parity: $par"
+wf=$(python3 -I - "$ROOT/scripts/lib" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); from st_origin import well_formed as f
+cases = [({"global": {"modifiedBy": "A", "version": ["A:1"]}}, True), ({"global": ["unexpected"]}, False),
+  ({"global": {"modifiedBy": 3, "version": ["A:1"]}}, False), ({"global": {"version": "A:1"}}, False),
+  ({"global": {"version": [1]}}, False), ({"global": {"version": []}}, False), ([], False), ({}, False)]
+print(sum(f(d) == want for d, want in cases), len(cases))
+PY
+)
+[ "$wf" = "8 8" ] && ok "well_formed accepts only the documented shape (8/8)" || bad "well_formed: $wf"
 
 echo "test-transcripts-push-origin: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

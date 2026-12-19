@@ -14,17 +14,26 @@ of yet (404: not scanned; the next pass asks again), a lookup that fails, an ans
   st_origin.py --src <dir> --summary <file>   < records > kept-records
 
 Records are NUL-ended `<size> <path below src>` (find -printf '%s %P\\0'); the kept ones are written unchanged. The
-summary file gets one line: `mode=<m> kept=K foreign=F unknown=U[ why=<word>]`, where mode is
+summary file gets one line: `mode=<m> kept=K foreign=F unknown=U failed=X[ why=<word>]`, where mode is
   syncthing   <src> lies in a Syncthing folder: the rule above decided each file
-  nosync      no Syncthing config.xml on this host: nothing can have been received, every file is kept
+  nosync      no Syncthing config.xml on this host (looked for in ${XDG_STATE_HOME:-~/.local/state}/syncthing,
+              ${XDG_CONFIG_HOME:-~/.config}/syncthing and the two default places): nothing can have been
+              received, every file is kept
   nofolder    <src> lies in no Syncthing folder of this host: nothing can have been received, every file is kept
-  error       the API could not be used at all (why=...): NOTHING is kept (unknown = not sent)
+  error       the API could not be used at all (why=...): NOTHING is kept (unknown = not sent). This includes:
+              the status call failing; EVERY file lookup failing operationally (why=lookups); the whole origin
+              phase running past its deadline (why=deadline; TRANSCRIPTS_ORIGIN_DEADLINE, unix seconds, or
+              TRANSCRIPTS_ORIGIN_BUDGET_S from now, default 300 s)
+unknown counts files Syncthing answered for but cannot place: not scanned yet (404), an answer without a usable
+version vector, or an answer of the wrong shape. failed counts lookups that failed operationally (another HTTP
+status, a timeout, unreadable JSON): those files are not sent either, and the caller turns failed > 0 into a warn.
 Exit 0 always when the summary was written (the caller reads the mode); 64 usage; 1 the summary could not be written.
 
 The Syncthing API key is read from config.xml into a variable, sent only in a header, and never printed. Requests go
 only to a loopback address, never through a proxy, and a redirect is refused (the header is never forwarded).
-Seams (tests): TRANSCRIPTS_ST_CONFIG (the config.xml), TRANSCRIPTS_ST_API (base URL, loopback only)."""
-import ipaddress, json, os, sys, urllib.error, urllib.parse, urllib.request
+Seams (tests): TRANSCRIPTS_ST_CONFIG (the config.xml), TRANSCRIPTS_ST_API (base URL, loopback only),
+TRANSCRIPTS_ORIGIN_BUDGET_S / TRANSCRIPTS_ORIGIN_DEADLINE (the phase deadline)."""
+import ipaddress, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
 E = os.environ.get
@@ -36,6 +45,18 @@ def origin_is_me(d, me):
     g = d.get("global") or {}
     ver = g.get("version") or []
     return g.get("modifiedBy", "") == me and bool(ver) and all(str(v).split(":", 1)[0] == me for v in ver)
+
+
+def well_formed(d):
+    """The answer has the shape origin_is_me reads: global is an object whose modifiedBy is a string and whose
+    version is a non-empty list of "<id>:<counter>" strings. Anything else is unknown, never a crash."""
+    if not isinstance(d, dict):
+        return False
+    g = d.get("global")
+    if not isinstance(g, dict) or not isinstance(g.get("modifiedBy", ""), str):
+        return False
+    ver = g.get("version")
+    return isinstance(ver, list) and bool(ver) and all(isinstance(v, str) and ":" in v for v in ver)
 
 
 class Unusable(Exception):
@@ -71,10 +92,10 @@ class Api:
             handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))  # self-signed, loopback
         self.opener = urllib.request.build_opener(*handlers)
 
-    def get(self, path, **q):
+    def get(self, path, timeout=15, **q):
         url = self.base + path + ("?" + urllib.parse.urlencode(q) if q else "")
         req = urllib.request.Request(url, headers={"X-API-Key": self._key})
-        with self.opener.open(req, timeout=15) as r:
+        with self.opener.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
 
@@ -111,10 +132,20 @@ def main(argv):
         return 64
     src = os.path.realpath(src)
     recs = [r for r in sys.stdin.buffer.read().split(b"\0") if r]
-    kept, foreign, unknown, mode, why = [], 0, 0, "syncthing", ""
+    kept, foreign, unknown, failed, mode, why = [], 0, 0, 0, "syncthing", ""
+    # One deadline for the whole origin phase: the caller passes TRANSCRIPTS_ORIGIN_DEADLINE (unix seconds) so its
+    # three calls share it; alone, TRANSCRIPTS_ORIGIN_BUDGET_S (default 300) from now.
+    try:
+        deadline = float(E("TRANSCRIPTS_ORIGIN_DEADLINE") or (time.time() + float(E("TRANSCRIPTS_ORIGIN_BUDGET_S") or 300)))
+    except ValueError:
+        deadline = time.time() + 300.0
 
-    cfgs = [E("TRANSCRIPTS_ST_CONFIG")] if E("TRANSCRIPTS_ST_CONFIG") else \
-        [HOME + "/.local/state/syncthing/config.xml", HOME + "/.config/syncthing/config.xml"]
+    if E("TRANSCRIPTS_ST_CONFIG"):
+        cfgs = [E("TRANSCRIPTS_ST_CONFIG")]
+    else:   # Syncthing's own order: XDG state, XDG config, then the defaults (same paths when XDG is unset)
+        cfgs = [(E("XDG_STATE_HOME") or HOME + "/.local/state") + "/syncthing/config.xml",
+                (E("XDG_CONFIG_HOME") or HOME + "/.config") + "/syncthing/config.xml",
+                HOME + "/.local/state/syncthing/config.xml", HOME + "/.config/syncthing/config.xml"]
     cfg = next((c for c in cfgs if os.path.isfile(c)), None)
     try:
         if cfg is None:
@@ -136,26 +167,40 @@ def main(argv):
                     raise Unusable("status:" + type(e).__name__)
                 if len(me) != 7:
                     raise Unusable("nomyid")
+                asked = 0
                 for r in recs:
                     try:
                         rel = r.split(b" ", 1)[1].decode("utf-8", "surrogateescape")
                     except IndexError:
                         unknown += 1
                         continue
+                    left = deadline - time.time()
+                    if left <= 0:
+                        raise Unusable("deadline")
+                    asked += 1
                     try:
-                        d = api.get("/rest/db/file", folder=fid, file=pre + rel)
-                    except Exception:      # 404 (not scanned yet), 5xx, timeout, bad JSON: unknown, not sent
-                        unknown += 1
+                        d = api.get("/rest/db/file", timeout=min(15.0, left), folder=fid, file=pre + rel)
+                    except urllib.error.HTTPError as e:
+                        if e.code == 404:  # not scanned yet: unknown, asked again next pass
+                            unknown += 1
+                        else:              # 403, 5xx: the check itself is failing
+                            failed += 1
                         continue
-                    if not isinstance(d, dict) or not (d.get("global") or {}).get("version"):
+                    except Exception:      # timeout, refused, unreadable JSON: the check itself is failing
+                        failed += 1
+                        continue
+                    if not well_formed(d):
                         unknown += 1
                     elif origin_is_me(d, me):
                         kept.append(r)
                     else:
                         foreign += 1
+                if asked and failed == asked:
+                    raise Unusable("lookups")
     except Unusable as e:
-        mode, why, kept, unknown, foreign = "error", str(e), [], len(recs), 0
-    line = f"mode={mode} kept={len(kept)} foreign={foreign} unknown={unknown}" + (f" why={why}" if why else "")
+        mode, why, kept, unknown, foreign, failed = "error", str(e), [], len(recs), 0, 0
+    line = f"mode={mode} kept={len(kept)} foreign={foreign} unknown={unknown} failed={failed}" + \
+        (f" why={why}" if why else "")
     try:
         with open(summ, "w") as fh:
             fh.write(line + "\n")
