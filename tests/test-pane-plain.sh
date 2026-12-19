@@ -274,5 +274,24 @@ is "sent echo control: background 237 reset by 49 before ❯ is typed text" "$(t
 is "sent echo control: background 237 reset by 0 before ❯ is typed text" "$(typed "$(boxed "${E}[48;5;237m${E}[0m❯ real")")" "real"
 is "sent echo control: 38;5;237 is a foreground, not the echo" "$(typed "$(boxed "${E}[38;5;237m❯ real${E}[39m")")" "real"
 is "sent echo control: the background set after ❯ is typed text" "$(typed "$(boxed "❯ ${E}[48;5;237mreal${E}[49m")")" "real"
+# xreview dreamteam#502 r1 item 1: an echo is never the box through hint_box either. An echo framed alone whose text
+# is the faint queued hint is no queued box: state none, and the plain view keeps the whole echo
+HINTECHO=$(boxed "${E}[48;5;237m❯ ${E}[2mPress up to edit queued messages${E}[0m")
+is "r1 #1: an echo of the faint queued hint, alone in a frame, is no queued box" "$(state "$HINTECHO")" "none"
+printf '%s' "$HINTECHO" | python3 -I "$PP" | grep -q 'Press up to edit queued messages' && ok || bad "r1 #1: the plain view keeps the whole echo"
+is "r1 #1 control: the real faint hint box is still queued" "$(state "$REALQUEUED")" "queued"
+# r1 item 2: SGR numbers compare by value, so leading zeros change nothing
+is "r1 #2: 049 resets the background like 49: typed text" "$(typed "$(boxed "${E}[48;5;237;049m❯ real typed text")")" "real typed text"
+is "r1 #2: 00 resets the background like 0: typed text" "$(typed "$(boxed "${E}[48;5;237;00m❯ real")")" "real"
+is "r1 #2: palette 0237 is 237: the echo" "$(typed "$(boxed "${E}[48;5;0237m❯ sent line${E}[49m")")" ""
+is "r1 #2: the colon form 48:5:0237 is the echo" "$(typed "$(boxed "${E}[48:5:0237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 048;5;237 is the echo" "$(typed "$(boxed "${E}[048;5;237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 48;05;237 is the echo" "$(typed "$(boxed "${E}[48;05;237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 048:05:237 is the echo" "$(typed "$(boxed "${E}[048:05:237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 038;5;237 is a foreground: typed text" "$(typed "$(boxed "${E}[038;5;237m❯ real${E}[39m")")" "real"
+is "r1 #2: 040 is a basic background: typed text" "$(typed "$(boxed "${E}[48;5;237;040m❯ real")")" "real"
+FAINT02=$(printf '%s\n%s\n%s' "────────────────" "${E}[38;5;246m❯${NB}${E}[02m${E}[39mPress up to edit queued messages${E}[00m" "────────────────")
+is "r1 #2: faint written 02 is faint: the hint box is queued" "$(state "$FAINT02")" "queued"
+is "r1 #2: 022 clears faint like 22: the words after it are typed" "$(typed "$(boxed "❯ ${E}[2mghost${E}[022mreal")")" "real"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]
