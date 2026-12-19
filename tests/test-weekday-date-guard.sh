@@ -46,14 +46,14 @@ passes() {   # $1 label, $2 command
 }
 
 echo "== the slip itself and its negative control (today 2026-12-19, a Saturday)"
-blocks "raven send 'Mon 12-22' blocks, naming Tuesday" "raven send sen@familiar 'ready Mon 12-22'" "Tuesday"
-passes "raven send 'Tue 12-22' passes" "raven send sen@familiar 'ready Tue 12-22'"
-blocks "the message names the date it checked" "raven send sen@familiar 'ready Mon 12-22'" "2026-12-22"
+blocks "raven send 'Mon 12-22' blocks, naming Tuesday" "raven send lead@host 'ready Mon 12-22'" "Tuesday"
+passes "raven send 'Tue 12-22' passes" "raven send lead@host 'ready Tue 12-22'"
+blocks "the message names the date it checked" "raven send lead@host 'ready Mon 12-22'" "2026-12-22"
 blocks "the fix keeps the short form" "raven send s 'Mon 12-22'" "write 'Tue 12-22'"
 blocks "the fix keeps the long form" "raven send s 'Monday 12-22'" "write 'Tuesday 12-22'"
 
 echo "== every trigger verb"
-blocks "agent-mail send" "AGENT_MAIL_FROM=x agent-mail send sen@familiar 'due Mon 12-22'" "Tuesday"
+blocks "agent-mail send" "AGENT_MAIL_FROM=x agent-mail send lead@host 'due Mon 12-22'" "Tuesday"
 blocks "flow order" "ssh familiar '~/.local/bin/flow order abc \"due Mon 12-22\"'" "Tuesday"
 blocks "flow checkpoint" "~/.local/bin/flow checkpoint abc 'rides Mon 12-22'" "Tuesday"
 blocks "flow expect" "flow expect abc --by 'Mon 12-22'" "Tuesday"
@@ -64,7 +64,7 @@ passes "a word that only contains a verb does not trigger" "myraven send x 'Mon 
 passes "a verb followed by more letters does not trigger" "ask adds 'Mon 12-22'; flow orders 'Mon 12-22'"
 
 echo "== the whole command text is read once a verb is present (a heredoc message)"
-blocks "heredoc body before agent-mail send" $'cat > m.txt <<EOF\nslot Mon 12-22\nEOF\nagent-mail send sen@familiar "$(cat m.txt)"' "Tuesday"
+blocks "heredoc body before agent-mail send" $'cat > m.txt <<EOF\nslot Mon 12-22\nEOF\nagent-mail send lead@host "$(cat m.txt)"' "Tuesday"
 
 echo "== forms of the pair"
 blocks "full name" "raven send s 'Monday 12-22'" "Tuesday"
