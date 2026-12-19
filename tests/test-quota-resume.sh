@@ -598,7 +598,10 @@ t "seat path off by default: a seat serving, the placeholder box, and no key at 
 t "…the line names the wall and that the seat path is off" grep -q 'fx-seat (seat wall: the seat path is off' <<<"$(L)"
 sstart; ( QUOTA_RESUME_SEAT_TYPE=yes; export QUOTA_RESUME_SEAT_TYPE; sreal )
 t "seat path off for any value but 1 (yes): no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
-t "the unit does not turn the seat path on" bash -c '! grep -q QUOTA_RESUME_SEAT_TYPE "$1"/quota-resume.service "$1"/quota-resume.timer' _ "$ROOT/systemd"
+# Flow 74628087: the unit turns it back on, after the composer-positive test on real captures (end of this file); the
+# script's own default stays off, so a drop-in Environment=QUOTA_RESUME_SEAT_TYPE=0 (or a copy of the unit without
+# the line) turns it off again without a code change
+t "the unit turns the seat path on: exactly one Environment=QUOTA_RESUME_SEAT_TYPE=1, in the service, none in the timer" bash -c '[ "$(grep -c "^Environment=QUOTA_RESUME_SEAT_TYPE=1$" "$1"/quota-resume.service)" = 1 ] && [ "$(grep -c QUOTA_RESUME_SEAT_TYPE "$1"/quota-resume.service)" = 1 ] && ! grep -q QUOTA_RESUME_SEAT_TYPE "$1"/quota-resume.timer' _ "$ROOT/systemd"
 export QUOTA_RESUME_SEAT_TYPE=1   # the cases below test the path itself, ON
 
 sstart; cp "$SEATFX" "$T/pane"
