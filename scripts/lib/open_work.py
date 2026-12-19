@@ -198,12 +198,12 @@ def control_empty(proof_items, what, key="id"):
 
 # ---------------------------------------------------------------- flow
 FLOW_OPEN = ("ordered", "in-progress", "blocked", "needs-jp")
-FLOW_CAP = int(os.environ.get("OPEN_WORK_FLOW_CAP", "500"))
+FLOW_CAP = int(os.environ.get("OPEN_WORK_FLOW_CAP", "2000"))   # flow list --limit 2000, the API's clamp (Sen 12-19 08:1x: 558 open)
 def read_flow():
-    rows = run_json(["flow", "list", "--open", "--json"])
+    rows = run_json(["flow", "list", "--open", "--json", "--limit", str(FLOW_CAP)])
     if not isinstance(rows, list):
         raise SourceError("flow: not a list")
-    if len(rows) >= FLOW_CAP:   # the CLI caps a list at 500 rows (measured 2026-12-15): a cap-sized answer may be cut off
+    if len(rows) >= FLOW_CAP:   # a list as long as its limit may be cut off (the API clamps at 2000)
         raise SourceError(f"flow: --open returned {len(rows)} rows, the CLI's cap; the list may be truncated, so the count is unknown")
     out = []
     for r in rows:
@@ -212,7 +212,7 @@ def read_flow():
         out.append(item("flow", r["id"], r["what"], r["lane"], r["ordered_at"], touch, r["state"]))
     # the all-states read is the control: it must show real rows (when the open list is empty), and every row it lists
     # in an open state must be in the open list (a filtered read that lost an open item is an error, not a count)
-    allrows = run_json(["flow", "list", "--json"])
+    allrows = run_json(["flow", "list", "--json", "--limit", str(FLOW_CAP)])
     if not out:
         control_empty(allrows, "flow")
     have = {o["id"] for o in out}
@@ -675,6 +675,25 @@ def read_plan_friction():
 
 
 # ---------------------------------------------------------------- deferrals
+DEFERRAL_BULLET = re.compile(r"^\s*[-*]\s+(?P<lane>[^·\n]+?)\s+·\s+(?P<rest>\S.*?·.*?\S)\s*$")
+DEFERRAL_CLOSED = re.compile(r"\b(done|closed|moot)\b", re.I)
+
+
+def deferral_bullets(path):
+    """Sen's running list (12-18 onward): one deferral per '- <lane/owner> · <when> · <text>' line; the lane is the first
+    field, the state open unless the line says done, closed or moot. [(lane, rest, line)]"""
+    out = []
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        raise SourceError(f"{path}: not readable ({type(e).__name__})")
+    for ln in lines:
+        m = DEFERRAL_BULLET.match(ln)
+        if m:
+            out.append((m["lane"].strip(), m["rest"].strip(), ln.strip()))
+    return out
+
+
 def read_deferrals():
     d = os.environ.get("OPEN_WORK_DEFERRALS_DIR", os.path.join(HOME, "Projects/dreamteam/scratch/rollcall-2026-10-05"))
     if not os.path.isdir(d):
@@ -713,7 +732,21 @@ def read_deferrals():
                 ids = re.findall(r"`([0-9a-f]{8})`", cells[0])
                 if ids:
                     closed_ids.add(ids[-1])
-    header, allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
+    try:
+        header, allrows = table_rows(os.path.join(d, newest), ["lane", "row", "state"], "deferrals")
+    except SourceError as e:              # Sen's lists since 12-18 are bullets, not a table (Sen 12-19 08:1x)
+        bullets = deferral_bullets(os.path.join(d, newest))
+        if not bullets:
+            raise SourceError(f"{e} and no '- <lane> · <when> · <text>' bullets either") from e
+        out = []
+        for lane, rest, line in bullets:
+            ids = re.findall(r"\b[0-9a-f]{8}\b", rest)
+            rid = ids[0] if ids else "d-" + hashlib.sha1(line.encode()).hexdigest()[:8]
+            if rid in closed_ids or DEFERRAL_CLOSED.search(rest):
+                continue
+            out.append(item("deferrals", rid, rest[:160], lane, None, None, "open"))
+        add(INFO, "deferrals", f"{newest}: read as a bullet list ({len(bullets)} bullets)")
+        return out
     li, ri, si, ii = (col(header, w, "deferrals") for w in ("lane", "row", "state", "item"))
     rows = [c for c in allrows if re.fullmatch(r"[0-9a-f]{8}", c[ri])]
     if len(rows) != len(allrows):
