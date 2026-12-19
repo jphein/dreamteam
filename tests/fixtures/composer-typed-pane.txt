@@ -1,0 +1,40 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.352[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 · API Usage Billing[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m~/srv/wt/raven-mut/qrcap[39m
+
+  [38;5;248m⎿  SessionStart:startup says: ✦ palace ✓ 1,955,479 drawers · 512 wings · 22ms · mcp ✗ mempalace-mcp not on PATH │ wing
+[39m     [38;5;248mqrcap: none yet — run mempalace wings --sort count to find related wings │ ! daemon rejected 1 request(s) with 401[39m
+     [38;5;248min the last 24 h (/status/fast×1; last 09:38): /mine (hook saves) rejected none, so hook saves are landing; a[39m
+     [38;5;248mclient on those paths has a bad key[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  [38;5;153m❯ /compacto[39m                                     [38;5;153mPrepare this session for compaction, then hand the trigger back to[39m
+                                                  [38;5;153mJP. This is the (user)[39m
+[38;5;153m    [38;5;248m/palace-mining[39m                                [38;5;248mUse when palace drawers are missing for a session, `/mine` fails[39m
+                                             [38;5;248m [39m    [38;5;248msilently, session recall has gaps, or transcripts may not have reac…[39m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ /
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;248mHaiku 5.5 · effort:medium · 🕯 1 procs · 26547MiB free[39m
+[38;5;244m  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m

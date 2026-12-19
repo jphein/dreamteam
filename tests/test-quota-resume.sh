@@ -917,4 +917,24 @@ kill "$WWW" 2>/dev/null; wait "$WWW" 2>/dev/null
 sstart; echo typed > "$T/gap-mode"; ureal
 t "the endpoint down: no key, a connection fault, never a usage wall" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: TeamClaude not answering (URLError): a connection fault, not a usage limit)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 
+# 2026-12-19 (Flow 74628087, the seat path's way back, its first line): COMPOSER-POSITIVE ON REAL CAPTURES. Every
+# fixture below is `tmux capture-pane -p -e` of a throwaway, prompt-free Claude Code session (serialhub, 12:4x; no
+# model call): its input box empty, holding its faint placeholder, and holding typed text; and five of its menus
+# (/model, /permissions, /memory, /config, /resume). not_a_composer must find each box the composer and refuse each
+# menu. No Claude Code menu in that sample rendered SGR 2 faint (the #514 round 1 case stays covered by the
+# synthetic faint menus above); this pins the check to what the real screens look like.
+nac() { python3 -I - "$QR" "$1" <<'PY'
+import importlib.util, sys
+s = importlib.util.spec_from_file_location("qr", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(m.not_a_composer(open(sys.argv[2], encoding="utf-8").read()) or "COMPOSER")
+PY
+}
+for k in empty placeholder typed; do
+  t "the real composer ($k box) is POSITIVELY the composer" bash -c '[ "$1" = COMPOSER ]' _ "$(nac "$ROOT/tests/fixtures/composer-$k-pane.txt")"
+done
+t "…its placeholder is the faint (ghost) case, the one the seat path types into" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$ROOT/tests/fixtures/composer-placeholder-pane.txt"
+for m in model permissions memory config resume; do
+  t "the real /$m menu is not the composer" bash -c '[ -n "$1" ] && [ "$1" != COMPOSER ]' _ "$(nac "$ROOT/tests/fixtures/menu-$m-pane.txt")"
+done
+
 exit $fail

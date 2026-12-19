@@ -1,0 +1,40 @@
+
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mSettings  [0mStatus  [1;7m Config [0m  Usage   Stats
+
+  [38;5;153m⌕ [38;5;248mSearch settings…[39m
+
+[38;5;248m  ❯ [39mAuto-compact                                    [38;5;248mon[39m
+[38;5;248m    [39mAuto-compact window                             [38;5;248mauto ›[39m
+[38;5;248m    [39mIdle compaction                                 [38;5;248mon[39m
+[38;5;248m    [39mContinue automatically at usage limit           [38;5;248mon[39m
+[38;5;248m    [39mSwitch models when a message is flagged         [38;5;248mSwitch automatically ›[39m
+[38;5;248m    [39mShow tips                                       [38;5;248mon[39m
+[38;5;248m    [39mReduce motion                                   [38;5;248moff[39m
+[38;5;248m    Thinking mode[39m                                   [38;5;248mon[39m
+[38;5;248m    [39mFast mode (Opus 5.5)                            [38;5;248moff[39m
+[38;5;248m    [39mPrompt suggestions                              [38;5;248mon[39m
+[38;5;248m    [39mSession recap                                   [38;5;248mon[39m
+[38;5;248m    [39mRewind code (checkpoints)                       [38;5;248mon[39m
+[38;5;248m    [39mDynamic workflows                               [38;5;248mon[39m
+[38;5;248m    [39mUltracode keyword trigger                       [38;5;248mon[39m
+[38;5;248m    [39mDynamic workflow size                           [38;5;248mmedium (default)[39m
+[38;5;248m    [39mArtifacts                                       [38;5;248mon[39m
+[38;5;248m    [39mVerbose output                                  [38;5;248moff[39m
+[38;5;248m    [39mTerminal progress bar                           [38;5;248mon[39m
+[38;5;248m    [39mShow turn duration                              [38;5;248mon[39m
+[38;5;248m    [39mPrecompute compaction                           [38;5;248mon[39m
+[38;5;248m    [39mTime format                                     [38;5;248mauto ›[39m
+[38;5;248m    [39mDefault permission mode                         [38;5;248mBypass Permissions[39m
+[38;5;248m    [39mWorktree base ref                               [38;5;248mfresh[39m
+[38;5;248m    [39mUse auto mode during plan                       [38;5;248mon[39m
+[38;5;248m    [39mRespect .gitignore in file picker               [38;5;248mon[39m
+[38;5;248m    [39mSkip the /copy picker                           [38;5;248moff[39m
+[38;5;248m    [39mCopy on select                                  [38;5;248mon[39m
+[38;5;248m    [39mAuto-scroll                                     [38;5;248mon[39m
+[38;5;248m    [39mOpen agents view by default                     [38;5;248moff[39m
+[38;5;248m    [39m← opens agents                                  [38;5;248mon[39m
+[38;5;248m    ↓ 20 more[39m
+
+[38;5;248m  ↓ to navigate · ↑ to switch tabs · esc to go back[39m

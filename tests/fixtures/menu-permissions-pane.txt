@@ -1,0 +1,40 @@
+
+ [38;5;240m▐[48;5;233m▛███▛█[39m[49m   [1m[38;5;242mClaude Code [0m[38;5;240mv2.1.352[39m
+[38;5;240m▝▜[48;5;233m█████[49m█▀  Haiku 5.5 · API Usage Billing[39m
+[38;5;240m ▝▝   ▝▝   ~/srv/wt/raven-mut/qrcap[39m
+
+[38;5;240m  ⎿  SessionStart:startup says: ✦ palace ✓ 1,955,479 drawers · 512 wings · 22ms · mcp ✗ mempalace-mcp not on PATH │ wing
+[39m     [38;5;240mqrcap: none yet — run mempalace wings --sort count to find related wings │ ! daemon rejected 1 request(s) with 401[39m
+[38;5;248m     [38;5;240min the last 24 h (/status/fast×1; last 09:38): /mine (hook saves) rejected none, so hook saves are landing; a[39m
+[38;5;248m     [38;5;240mclient on those paths has a bad key[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/model[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mKept model as [38;5;60mHaiku 5.5[39m
+
+[38;5;240m[48;5;235m❯[38;5;242m [38;5;243m/resume[38;5;242m [39m[49m
+  [38;5;240m⎿  [38;5;242mResume cancelled[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mPermissions  [0mRecently blocked  [1m[38;5;16m[48;5;153m Allow [0m  Ask   Deny   Auto mode   Workspace
+
+  Claude Code won't ask before using allowed tools.
+
+  [38;5;248m⌕ type to search[39m
+
+  [38;5;248m❯ [39mAdd a new rule…
+
+  [38;5;248m↓ to navigate · ←/→ to switch · / to search · esc to close[39m

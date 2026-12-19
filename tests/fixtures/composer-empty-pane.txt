@@ -1,0 +1,40 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.352[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 · API Usage Billing[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m~/srv/wt/raven-mut/qrcap[39m
+
+[38;5;248m  ⎿  SessionStart:startup says: ✦ palace ✓ 1,955,479 drawers · 512 wings · 22ms · mcp ✗ mempalace-mcp not on PATH │ wing
+[39m     [38;5;248mqrcap: none yet — run mempalace wings --sort count to find related wings │ ! daemon rejected 1 request(s) with 401[39m
+[38;5;248m     in the last 24 h (/status/fast×1; last 09:38): /mine (hook saves) rejected none, so hook saves are landing; a[39m
+[38;5;248m     client on those paths has a bad key[39m
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/model[39m [49m
+  [38;5;248m⎿  [39mKept model as [38;5;153mHaiku 5.5[39m
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/resume[39m [49m
+  [38;5;248m⎿  [39mResume cancelled
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/agents[39m
+[49m  [38;5;248m⎿  [39mThe /agents wizard has been removed.
+
+     Ask Claude to create or update subagents for you (e.g. "create a code-reviewer subagent that ..."),
+     or edit the files directly:
+       • .claude/agents/       (this project)
+       • ~/.claude/agents/     (all projects)
+
+     Docs: [94m]8;id=zu4zy1;https://code.claude.com/docs/en/sub-agents\https://code.claude.com/docs/en/sub-agents[39m]8;;\
+
+
+
+
+
+
+
+
+
+                                                   [38;5;211mNot logged in · run /login [38;5;248m· [38;5;114m✔ Update installed · Restart to update[39m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;248mHaiku 5.5 · effort:medium · 🕯 0 procs · 26591MiB free[39m
+  [38;5;211m⏵⏵ bypass permissions on [38;5;248m(shift+tab to cycle)[39m
