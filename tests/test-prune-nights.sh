@@ -295,8 +295,8 @@ import errno, importlib.util, os, shutil, sys
 spec = importlib.util.spec_from_file_location("pn", sys.argv[1]); pn = importlib.util.module_from_spec(spec); spec.loader.exec_module(pn)
 mode, extra, qdir = sys.argv[4], sys.argv[5], sys.argv[6]
 real_judge, real_users, real_new, real_expire, real_listdir, seen = pn.judge, pn.users_of, pn.rename_new, pn.expire, os.listdir, {"n": 0, "c": 0, "j": 0, "l": 0}
-def judge(path, fd, now, dry):
-    why = real_judge(path, fd, now, dry)
+def judge(path, fd, now, dry, home=None):
+    why = real_judge(path, fd, now, dry, home)
     if why is None and mode == "swap" and path.endswith("/swap"):
         os.rename(path, path + ".judged")              # the judged clone is moved away...
         os.mkdir(path); shutil.copy(extra, path + "/newcomer.txt")     # ...and something else takes its name
@@ -308,7 +308,7 @@ def judge(path, fd, now, dry):
         seen["j"] = 1
         shutil.copy(extra, path + "/arrived.txt")      # the second judgment will refuse...
         night = os.path.dirname(path); os.rename(night, extra + ".night-away"); os.mkdir(night)   # ...and the night leaves before the put-back
-        return real_judge(extra + ".night-away/" + os.path.basename(path), fd, now, dry)
+        return real_judge(extra + ".night-away/" + os.path.basename(path), fd, now, dry, home)
     if why is None and mode == "qmoved" and path.endswith("/qmoved"):
         os.rename(qdir, qdir + ".away"); os.mkdir(qdir)                # the quarantine is moved away, a decoy takes its place
     return why

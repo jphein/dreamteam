@@ -18,3 +18,13 @@ it was set aside"). Dry run on the real nights, read-only: 12 of 22 clones would
 
 **Not covered:** a worktree changed between the second judgement and the rename; a clone restored to another path needs
 `git worktree repair`.
+
+**Review round 1:** five findings, four fixed in code and one written down as a limit. (1) An ignored file in a linked worktree
+keeps the clone (`status --ignored=matching` for worktrees only; the clone's own ignored build output is still not looked at).
+(2) A worktree entry's `commondir` must be exactly `../..`, read as data before any git call names the entry. (3) `home_of()` is
+gone: a set-aside writes a record `<.pruning-name>.home` holding its name, read back for an interrupted set-aside, removed when
+the directory is put back or moved, and never judged as an entry. A set-aside directory with no record is judged by its own name.
+(4) Git reads the worktree through the descriptor the no-follow walk opened (`--work-tree=/proc/<pid>/fd/<n>`), and the walk is
+done again afterwards; a path that no longer leads to that directory keeps the clone. (5) The unlocked window between the second
+judgement and the rename is written into the header as a limit. Red on d5c0216: 8 of 205. Green 205/205. Perturbations on a full
+copy: no `--ignored` in a worktree is red; the other seven are written and wait for a lane host (about 3.5 min each).
