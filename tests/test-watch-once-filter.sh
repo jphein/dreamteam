@@ -109,6 +109,25 @@ got=$(first "$T/j/new" "$FWJ")
 got=$(first "$T/j/known" "$FWJ")
 [ "$got" = "$NEXT" ] && ok "a line naming jphein that the judge reads as only known is dropped (positive control)" || bad "jphein line with a known judge dropped" "$got"
 
+# xreview r2 (dreamteam 493) 1: a NEW line shaped like the header ("NEW <step>: N steps, M failed") is no header
+printf '#!/usr/bin/env python3\nimport sys\nprint("NEW aptsources: 22 steps, 1 failed")\nprint("  known  hostchecks: [\x27ocloud2\x27]")\nsys.exit(1)\n' > "$T/j/newhead1"
+got=$(first "$T/j/newhead1")
+[ "$got" = "$FW" ] && ok "exit 1 whose first line is a header-shaped NEW line is shown" || bad "header-shaped NEW shown" "$got"
+# xreview r2 (dreamteam 493) 3: the repeat dedupe never hides a fleetwatch line the judge now answers differently. Two
+# runs share one state dir within the window: shown under a green judge, then a NEW answer shows it again; the same
+# answer twice is still deduped (control)
+again() {   # again <state dir> <judge path>: the first line watch-once prints for FW then NEXT, dedupe on (600 s)
+  env HOME="$T/home" SEN_WATCH_STATE="$1" WATCH_ONCE_DEDUPE_SECS=600 WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$2" FW_KNOWN_RED_TIMEOUT=3 \
+      WATCH_ONCE_SRC="printf '%s\n%s\n' $(printf '%q' "$FW") $(printf '%q' "$NEXT"); sleep 30" \
+      timeout 25 bash "$ROOT/scripts/watch-once.sh" sen 2>/dev/null
+}
+mkdir -p "$T/d1" "$T/d2"
+g1=$(again "$T/d1" "$T/j/green"); g2=$(again "$T/d1" "$T/j/newother2")
+[ "$g1" = "$FW" ] && [ "$g2" = "$FW" ] && ok "a changed judge answer (green, then NEW) shows the line again within the dedupe window" \
+  || bad "changed answer re-shown" "first [$g1] second [$g2]"
+g1=$(again "$T/d2" "$T/j/newother2"); g2=$(again "$T/d2" "$T/j/newother2")
+[ "$g1" = "$FW" ] && [ "$g2" = "$NEXT" ] && ok "the same judge answer twice is deduped (control)" || bad "same answer deduped" "first [$g1] second [$g2]"
+
 # other lines never reach the judge: a judge that would drop everything leaves a non-fleetwatch line alone
 OTHER='[check-fail] CHECK raven-inject fail · something'
 got=$(env HOME="$T/home" SEN_WATCH_STATE="$T/state" WATCH_ONCE_DEDUPE_SECS=0 WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$T/j/known" \
