@@ -114,5 +114,36 @@ OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of
 run "$S11" "$JP" "$OTHER"
 [ "$(out)" = "$OTHER" ] && ok "12: the jphein skip holds; another fleetwatch-run fail is printed" || bad "12: the jphein skip holds; another fleetwatch-run fail is printed" "$(out)"
 
+# 13. durations do not make a line new (friction 12-19 09:53): the quota-resume warn line counts down every run
+QA='[check-fail] CHECK quota-resume warn · 21 panes read, 1 walled: lane-a (seat wall: tried 3 min ago, next try in 7 min) · every 2 min, owner Sen'
+QB='[check-fail] CHECK quota-resume warn · 21 panes read, 1 walled: lane-a (seat wall: tried 5 min ago, next try in 5 min) · every 2 min, owner Sen'
+S13="$T/s13"; mkdir -p "$S13"
+run "$S13" "$QA"; first=$(out)
+run "$S13" "$QB" "$MARK"
+[ "$first" = "$QA" ] && [ "$(out)" = "$MARK" ] && ok "13: a line differing only in its minutes is skipped" || bad "13: a line differing only in its minutes is skipped" "$first / $(out)"
+
+# 14. seconds, hours and the unspaced forms count as durations too
+WA='[sweep] pane lane-a: waits 412 s for the reset (idle 2h, last 30s)'
+WB='[sweep] pane lane-a: waits 300 s for the reset (idle 3h, last 45s)'
+S14="$T/s14"; mkdir -p "$S14"
+run "$S14" "$WA"; first=$(out)
+run "$S14" "$WB" "$MARK"
+[ "$first" = "$WA" ] && [ "$(out)" = "$MARK" ] && ok "14: seconds, hours and unspaced durations are ignored" || bad "14: seconds, hours and unspaced durations are ignored" "$first / $(out)"
+
+# 15. a number that is not a duration still counts, even beside a word starting with s, m or h
+NA='[check-fail] CHECK fleetwatch-run fail · 6 of 22 steps failed (aptsources) on 3 hosts · realmwatch'
+NB='[check-fail] CHECK fleetwatch-run fail · 7 of 22 steps failed (aptsources) on 3 hosts · realmwatch'
+NC='[check-fail] CHECK fleetwatch-run fail · 7 of 22 steps failed (aptsources) on 4 hosts · realmwatch'
+S15="$T/s15"; mkdir -p "$S15"
+run "$S15" "$NA"; a=$(out)
+run "$S15" "$NB"; b=$(out)
+run "$S15" "$NC"; c=$(out)
+[ "$a" = "$NA" ] && [ "$b" = "$NB" ] && [ "$c" = "$NC" ] && ok "15: counts are not durations ('22 steps', '3 hosts'): each change is printed" || bad "15: counts are not durations" "$a / $b / $c"
+
+# 16. the same countdown about ANOTHER pane is a new line
+QC="${QB/lane-a/lane-b}"
+run "$S13" "$QC"
+[ "$(out)" = "$QC" ] && ok "16: the countdown line about another pane is printed" || bad "16: the countdown line about another pane is printed" "$(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

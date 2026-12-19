@@ -23,6 +23,10 @@
 # dedupes too, but this script kills it right after the first line, sometimes before it
 # saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
 # 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
+# "Identical" ignores DURATIONS (12-19 09:5x: the quota-resume warn line counts down, "tried 3 min ago, next try in
+# 7 min", so no two of its lines matched and it woke the lead every 2 min for one unchanged state): before hashing,
+# every number followed by a time unit (s, sec, second, m, min, minute, h, hr, hour; plurals; a space or none) becomes
+# one token. Every other number still counts: "1 of 2 lanes" and "2 of 2 lanes" are two lines.
 # When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -73,7 +77,7 @@ SEEN="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-seen"
 # seen_recently LINE: 0 (skip) when the same line was printed within DEDUPE_SECS; else records it and returns 1 (print).
 seen_recently() {
   local h now t hh found=1 keep=()
-  h=$(printf '%s' "$1" | sha256sum | cut -c1-32)
+  h=$(printf '%s' "$1" | sed -E 's/[0-9]+ ?(seconds?|secs?|minutes?|mins?|hours?|hrs?|[smh])\b/<dur>/g' | sha256sum | cut -c1-32)
   now=$(date +%s)
   if [ -r "$SEEN" ]; then
     while read -r t hh; do
