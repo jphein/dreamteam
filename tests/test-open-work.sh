@@ -381,9 +381,10 @@ Every "later" with its owner, time and tracker.
 - nebula · Mon 12:00 · example steps, nothing filed yet
 - pbx · 09:00 (aabbccdd) · example probe, done 09:12
 - ubox0 · tonight · example pins: moot since the move
+- raven · Sun · the rollout is done when the mirror reads green
 EOF
 run
-check "deferrals: a bullet list is read: the triaged id and the done and moot lines are closed, one open" '[ "$(src deferrals "s[\"status\"]")" = ok ] && [ "$(src deferrals "s[\"count\"]")" = 1 ] && [ "$(src deferrals "s[\"items\"][0][\"owner\"]")" = nebula ]'
+check "deferrals: a bullet list is read: the triaged id and the done and moot lines are closed; done inside a sentence stays open (2 open)" '[ "$(src deferrals "s[\"status\"]")" = ok ] && [ "$(src deferrals "s[\"count\"]")" = 2 ] && [ "$(src deferrals "s[\"items\"][0][\"owner\"]")" = nebula ]'
 check "deferrals: a bullet without a Flow id gets a stable id" '[ "$(src deferrals "s[\"items\"][0][\"id\"][:2]")" = d- ]'
 printf '# Deferrals\nnothing in either shape here\n' > "$TMP/def/roll/DEFERRALS-2026-12-15.md"; run
 check "deferrals: neither a table nor bullets is still an error" '[ "$(src deferrals "s[\"status\"]")" = error ]'
