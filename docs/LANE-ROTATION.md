@@ -149,6 +149,28 @@ Then:
 3. Re-spawn or re-brief each in-process teammate the handoff lists as not done.
 4. Run the check once: `bash scripts/lane-transcript-size-check.sh` no longer names this lane.
 
+## If the new session runs in another window, not the lane's pane
+
+The steps above move the new session INTO the lane's recorded pane, and step 6 writes the record by hand. A rotation
+that skips the swap and leaves the new session in a second window or tmux session (one lane did, 2026-12-19) must
+still write the record by hand. Nothing else will:
+
+- The SessionStart hook (`lane-registry.sh record --hook`) re-points a lane's record only when the new session
+  starts after the recorded pane is gone, or after that pane holds no interactive session. While the old session
+  still runs there, the hook leaves the record as it was, and logs that it did.
+- The hook does not fire again when the old window exits later. The record keeps pointing at the dead pane and the
+  old id, and the boot relaunch would resume the OLD session.
+
+So, as the old session's last act (or the new session's first), with `NEWPANE` the new session's pane:
+
+```bash
+bash scripts/lane-registry.sh record "$LANE" --sid "$NEW" --pane "$NEWPANE"
+[ "$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^sid=//p')" = "$NEW" ] && echo "record ${NEW:0:8}"
+```
+
+Expected: `record <the new 8>`. Mail still binds by pane: until this is done, mail goes to whichever session the raven
+bridge finds in the recorded pane.
+
 ## Rolling back
 
 - **Before step 5** (a probe failed, or anything else): `tmux kill-session -t "$LANE-next"`, then

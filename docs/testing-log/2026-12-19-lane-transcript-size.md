@@ -58,3 +58,10 @@ record's transcript.
 - The runbook's steps were not run against a live lane. They are commands to run, not a script with its own suite.
 - A FIFO swapped in between the name check and the open would block the open: bash has no `O_NONBLOCK` (as in the lead
   check).
+
+**Added after a live rotation (2026-12-19):** one lane rotated by starting its new session in a second window,
+without the pane swap. The SessionStart hook left the record on the old pane, because that pane still held the
+lane's interactive session (`lane-registry.sh` hook rules). Nothing re-pointed it after the old window exited, so
+the record was rewritten by hand. The runbook now has a section for this path, with the hand record step and why the
+hook does not do it. Check 13 pins that section (the suite is 64/64); against the doc before this change it is red.
+The section's command block passes `bash -n`.
