@@ -36,11 +36,17 @@ judge known0 0 "  known  hostchecks: ['ocloud2']"                               
 judge known2 2 "  known  hostchecks: ['ocloud2']"                                # exit 2 with known lines only: still new
 printf '#!/usr/bin/env python3\nimport json\njson.load(open("/nonexistent/run.json"))\n' > "$T/j/crash"   # an uncaught exception exits 1 too
 printf '#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n' > "$T/j/hang"
+# xreview r1 (dreamteam 493): NEW failures on a step other than unitpath, a crash after a known line, stray output
+judge newother2 2 "  known  hostchecks: ['ocloud2']" "  NEW    aptsources: unexpected failure"
+judge newother1 1 "  known  hostchecks: ['ocloud2']" "  NEW    aptsources: unexpected failure"   # rc 1, NEW on another step
+judge stray1 1 "  known  hostchecks: ['ocloud2']" "warning: run.json is 3 h old"                 # rc 1, a line neither known nor NEW
+printf '#!/usr/bin/env python3\nprint("  known  hostchecks: [\x27ocloud2\x27]", flush=True)\nraise RuntimeError("NEW unitpath failure")\n' > "$T/j/crashknown"   # exit 1, a known line on stdout, the NEW text on stderr
 
-# first <judge path>: the first line watch-once prints for the stream FW, NEXT
+# first <judge path> [line]: the first line watch-once prints for the stream <line> (default FW), NEXT
 first() {
+  local l="${2:-$FW}"
   env HOME="$T/home" SEN_WATCH_STATE="$T/state" WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$1" FW_KNOWN_RED_TIMEOUT=3 \
-      WATCH_ONCE_SRC="printf '%s\n%s\n' $(printf '%q' "$FW") $(printf '%q' "$NEXT"); sleep 30" \
+      WATCH_ONCE_SRC="printf '%s\n%s\n' $(printf '%q' "$l") $(printf '%q' "$NEXT"); sleep 30" \
       timeout 25 bash "$ROOT/scripts/watch-once.sh" sen 2>/dev/null
 }
 
@@ -73,6 +79,25 @@ got=$(first "$T/j/missing")
 
 s=$(date +%s); got=$(first "$T/j/hang"); e=$(( $(date +%s) - s ))
 [ "$got" = "$FW" ] && [ "$e" -lt 15 ] && ok "a hanging judge is cut at FW_KNOWN_RED_TIMEOUT and the line shown (${e}s)" || bad "hanging judge shown in time" "$got (${e}s)"
+
+got=$(first "$T/j/newother2")
+[ "$got" = "$FW" ] && ok "exit 2 with a NEW line on another step (aptsources) is shown" || bad "NEW on another step shown (exit 2)" "$got"
+
+got=$(first "$T/j/newother1")
+[ "$got" = "$FW" ] && ok "exit 1 with a NEW line on another step (aptsources) is shown" || bad "NEW on another step shown (exit 1)" "$got"
+
+got=$(first "$T/j/stray1")
+[ "$got" = "$FW" ] && ok "exit 1 with a line that is neither known nor NEW is shown (only known lines drop)" || bad "stray line under exit 1 shown" "$got"
+
+got=$(first "$T/j/crashknown")
+[ "$got" = "$FW" ] && ok "a judge that prints a known line and then crashes (exit 1, NEW text on stderr) leaves the line shown" || bad "crash after a known line shown" "$got"
+
+# the host-string line: the judge decides it too (it used to be dropped before the judge ran)
+FWJ='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of 22 steps failed (unitpath): hosts not read: jphein at 12:00; NEW unitpath failure · realmwatch: journalctl --user -u realm-fleetwatch'
+got=$(first "$T/j/new" "$FWJ")
+[ "$got" = "$FWJ" ] && ok "a line naming jphein is judged: a NEW answer shows it" || bad "jphein line with a NEW judge shown" "$got"
+got=$(first "$T/j/known" "$FWJ")
+[ "$got" = "$NEXT" ] && ok "a line naming jphein that the judge reads as only known is dropped (positive control)" || bad "jphein line with a known judge dropped" "$got"
 
 # other lines never reach the judge: a judge that would drop everything leaves a non-fleetwatch line alone
 OTHER='[check-fail] CHECK raven-inject fail · something'
