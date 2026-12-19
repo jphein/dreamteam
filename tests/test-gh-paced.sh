@@ -158,5 +158,27 @@ case_dir ro; : > "$C/notadir"
 env GH_PACED_GH="$T/gh" GH_PACED_STATE="$C/notadir/state" FAKE_DIR="$C" "$GP" api -X POST repos/o/r/x >/dev/null 2>&1; rc=$?
 [ "$rc" = 75 ] && [ "$(ncalls)" = 0 ] && ok "an unusable state dir: rc 75, the write is NOT sent" || bad "state dir: rc=$rc calls=$(ncalls)"
 
+echo "== a first word gh would not take: refused loudly, nothing sent (a lane passed 'git push' and believed it pushed) =="
+i=0
+for args in "git push origin HEAD" "gh pr create --title x" "./scripts/x.sh" "/usr/bin/gh pr view 1" "GH_TOKEN=x pr create"; do
+  i=$((i+1)); case_dir nw$i
+  # shellcheck disable=SC2086
+  run $args > "$C/out" 2> "$C/err"; rc=$?
+  first=${args%% *}
+  [ "$rc" = 64 ] && [ "$(ncalls)" = 0 ] && [ "$(nledger)" = 0 ] && grep -q "not a gh command" "$C/err" \
+    && grep -qF -- "$first" "$C/err" && [ ! -s "$C/out" ] \
+    && ok "'$first …': rc 64, gh not called, stderr names it" || bad "'$args': rc=$rc calls=$(ncalls) err=$(head -c 200 "$C/err")"
+done
+case_dir nwgit; run git push > /dev/null 2> "$C/err"
+grep -q "run git directly" "$C/err" && grep -q "not paced" "$C/err" \
+  && ok "'git …': the refusal says to run git directly and that pushes are not paced" || bad "git hint: $(head -c 300 "$C/err")"
+case_dir nwempty; run > /dev/null 2> "$C/err"; rc=$?
+[ "$rc" = 64 ] && [ "$(ncalls)" = 0 ] && grep -q "usage" "$C/err" && ok "no arguments: rc 64 with the usage line" \
+  || bad "no args: rc=$rc calls=$(ncalls)"
+case_dir nwctl; run pr view 1 > /dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(ncalls)" = 1 ] && ok "control: 'pr view 1' still goes to gh" || bad "control: rc=$rc calls=$(ncalls)"
+case_dir nwext; run my-extension do-thing > /dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(ncalls)" = 1 ] && ok "control: an unknown plain word (a gh extension) still goes to gh" || bad "extension: rc=$rc calls=$(ncalls)"
+
 echo "gh-paced: $pass passed, $fail failed"
 [ "$fail" = 0 ]
