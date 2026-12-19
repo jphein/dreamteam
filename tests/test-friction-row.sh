@@ -34,7 +34,10 @@ case " $* " in
     echo '{"commit":{"sha":"1234567890abcdef1234567890abcdef12345678"}}' ;;
   *"application/vnd.github.raw"*)
     [ "${STUB_RAW:-}" = fail ] && { echo "gh: Bad Gateway secret-looking-detail (HTTP 502)" >&2; exit 1; }
-    if [ "${STUB_RAW:-}" = trunc ]; then head -c 10 "$FX/file"; else cat "$FX/file"; fi
+    # a blob by its sha (git/blobs/<sha>) is the content that sha names, whatever main holds now; the contents path
+    # is main's file as it is now
+    src="$FX/file"; for a in "$@"; do case "$a" in */git/blobs/*) src="$FX/blobs/${a##*/git/blobs/}" ;; esac; done
+    if [ "${STUB_RAW:-}" = trunc ]; then head -c 10 "$src"; else cat "$src"; fi
     n=$(cat "$FX/race" 2>/dev/null || echo 0)
     if [ "$n" -gt 0 ]; then echo "| 2026-01-01 | another lane | a foreign row $n | open |" >> "$FX/file"; echo $((n-1)) > "$FX/race"; fi ;;
   *"/commits/"*)
@@ -42,11 +45,15 @@ case " $* " in
     cat "$FX/commit.json" ;;
   *)
     [ "${STUB_META:-}" = fail ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-    printf '{"sha":"%s","path":"docs/TOOLING-FRICTION.md"}\n' "$(sha)" ;;
+    mkdir -p "$FX/blobs"; cp "$FX/file" "$FX/blobs/$(sha)"
+    printf '{"sha":"%s","path":"docs/TOOLING-FRICTION.md"}\n' "$(sha)"
+    # $FX/split: how many more times a FOREIGN row lands between the sha read and the content read
+    n=$(cat "$FX/split" 2>/dev/null || echo 0)
+    if [ "$n" -gt 0 ]; then echo "| 2026-01-02 | another lane | a row between the reads $n | open |" >> "$FX/file"; echo $((n-1)) > "$FX/split"; fi ;;
 esac
 STUB
 chmod +x "$T/bin/gh"
-base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/branch" "$T/fx/commit.json"; }
+base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -rf "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/split" "$T/fx/blobs" "$T/fx/branch" "$T/fx/commit.json"; }
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
           DREAMTEAM_FRICTION_NOW="2026-12-01 10:00 PST" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
@@ -105,6 +112,15 @@ base; echo 1 > "$T/fx/race"; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(puts)" = 2 ] && grep -qxF '| 2026-01-01 | another lane | a foreign row 1 | open |' "$T/fx/file" && [ "$(tail -n 1 "$T/fx/file")" = "$ROW" ] && ok "a foreign row landed in between: the stale write is refused, read again, BOTH rows on main" || bad "race: rc=$rc puts=$(puts) $(tail -n 2 "$T/fx/file")"
 base; echo 9 > "$T/fx/race"; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 5 ] && [ "$(puts)" = 3 ] && ! grep -qxF -- "$ROW" "$T/fx/file" && [ "$(grep -c 'a foreign row' "$T/fx/file")" = 3 ] && ok "main keeps changing: three tries, then 5; none of ours written, none of theirs lost" || bad "always racing: rc=$rc puts=$(puts)"
+
+# 8b. row 2026-12-19 09:11: a foreign row lands BETWEEN the sha read and the content read. The content is read by
+# that sha, so the two agree; the PUT on the old sha is the 409, read again, and both rows land (before: 3, "a partial
+# read", nothing sent)
+base; echo 1 > "$T/fx/split"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 2 ] && grep -qxF '| 2026-01-02 | another lane | a row between the reads 1 | open |' "$T/fx/file" && [ "$(tail -n 1 "$T/fx/file")" = "$ROW" ] && ! grep -q 'partial read' "$T/err" && ok "a foreign row between the sha read and the content read: no partial read, the 409 read again, BOTH rows on main" || bad "split read: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; echo 1 > "$T/fx/split"; run --closed "it misfired" "the reason"; rc=$?
+[ "$rc" = 0 ] && grep -q 'it misfired | fixed; closed: the reason ' "$T/fx/file" && grep -q 'a row between the reads 1' "$T/fx/file" && ok "--closed with a row landing between the two reads: marked, the foreign row kept" || bad "split closed: rc=$rc err=[$(cat "$T/err")] $(grep misfired "$T/fx/file")"
+base; run "the tool" "it blocked a read" "open"; grep -q '/git/blobs/[0-9a-f]\{40\} ' "$T/fx/calls" && ! grep -q 'contents/.*vnd.github.raw' "$T/fx/calls" && ok "the content is read by its blob sha, never by the path" || bad "read path: $(cat "$T/fx/calls")"
 
 # 9. reads and writes that fail
 base; STUB_RAW=trunc run "the tool" "it blocked a read" "open"; rc=$?
