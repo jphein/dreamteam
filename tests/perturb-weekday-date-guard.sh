@@ -5,7 +5,7 @@
 # line; NOT APPLIED (its text is not found exactly once), SURVIVED (rc 0) and BROKEN (anything else) are problems.
 set -uo pipefail
 unset CLAUDE_PLUGIN_ROOT
-export PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-$HOME/.cache}/wdg-perturb.XXXXXX")"
