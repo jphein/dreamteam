@@ -589,5 +589,68 @@ mv "$qd" "$(cw wtclean)"
   && ! git -C "$(cw wtclean)" worktree list --porcelain | grep -q '^prunable' \
   && ok || bad "restore by renaming back: the worktree is not whole ($(git -C "$(cw wtclean)" worktree list --porcelain 2>&1 | tr '\n' ' '))"
 
+
+# ── #250 B, review round 1 ──────────────────────────────────────────────────────────────────────────────────────
+W=2026-11-07; cw() { echo "$B/$W/$1"; }
+wtcommit() {   # wtcommit <clone> <worktree rel> <branch> <file> <text>: one commit in that worktree, pushed
+  echo "$5" > "$(cw "$1")/$2/$4"; git -C "$(cw "$1")/$2" add "$4"; git -C "$(cw "$1")/$2" commit -q -m "$4"; topush "$(cw "$1")/$2" "$3"
+}
+# r1 #1: an IGNORED file in an agent worktree may be the only copy of its work: the clone stays
+mkwt wtignored -b fix/i .claude/worktrees/wf_i
+wtcommit wtignored .claude/worktrees/wf_i fix/i .gitignore 'notes/'
+mkdir -p "$(cw wtignored)/.claude/worktrees/wf_i/notes"; echo draft > "$(cw wtignored)/.claude/worktrees/wf_i/notes/design.txt"
+# r1 #2: a linked entry whose commondir names ANOTHER repository: held, and git never runs against it (a filter
+# defined in that repository's config would run during status)
+mkwt wtcommon -b fix/c .claude/worktrees/wf_c
+echo '* filter=evil' > "$(cw wtcommon)/.claude/worktrees/wf_c/.gitattributes"
+wtcommit wtcommon .claude/worktrees/wf_c fix/c .gitattributes '* filter=evil'
+git clone -q --mirror "$(cw wtcommon)" "$T/evil.git"
+git --git-dir="$T/evil.git" config filter.evil.clean "sh -c 'touch $T/evil.ran; cat'"
+git --git-dir="$T/evil.git" config filter.evil.smudge cat
+printf '%s\n' "$T/evil.git" > "$(cw wtcommon)/.git/worktrees/wf_c/commondir"
+touch -d '+1 hour' "$(cw wtcommon)/.claude/worktrees/wf_c/f.txt"        # a tracked file that must be read again
+# r1 #3: a REAL clone whose name looks like a set-aside one, with a clean worktree inside it: judged as itself
+mkwt real -b fix/r .claude/worktrees/wf_r; wtcommit real .claude/worktrees/wf_r fix/r r.txt r
+mv "$(cw real)" "$(cw .pruning-real-0123456789ab)"
+git -C "$(cw .pruning-real-0123456789ab)" worktree repair .claude/worktrees/wf_r >/dev/null 2>&1
+grep -q "/.pruning-real-0123456789ab/" "$(cw .pruning-real-0123456789ab)/.git/worktrees/wf_r/gitdir" && ok || bad "fixture: the real clone's worktree links do not name it"
+#   an interrupted set-aside WITH its record: judged against the name it came from, and moved
+mkwt asidek -b fix/k .claude/worktrees/wf_k; wtcommit asidek .claude/worktrees/wf_k fix/k k.txt k
+mv "$(cw asidek)" "$(cw .pruning-asidek-abcdefabcdef)"; printf 'asidek\n' > "$(cw .pruning-asidek-abcdefabcdef.home)"
+#   an interrupted set-aside with NO record: nothing says where its links point, so it stays
+mkwt asideu -b fix/u .claude/worktrees/wf_u; wtcommit asideu .claude/worktrees/wf_u fix/u u.txt u
+mv "$(cw asideu)" "$(cw .pruning-asideu-abcdefabcdef)"
+# r1 #4: during the SECOND judgment the verified (dirty) worktree is moved aside and its path replaced by a symlink
+# to a clean copy outside: git must still read the directory that was verified
+mkwt wtswap -b fix/s .claude/worktrees/wf_s; wtcommit wtswap .claude/worktrees/wf_s fix/s s.txt s
+cp -a "$(cw wtswap)/.claude/worktrees/wf_s" "$T/swapclean"
+cat > "$T/gitbin/git" <<EOS
+#!/bin/sh
+case " \$* " in *" --git-dir=.git/worktrees/wf_s "*" ls-files -s "*)
+  n=\$(cat "$T/swap.n" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$T/swap.n"
+  if [ "\$n" = 2 ]; then
+    prev=; for a in "\$@"; do [ "\$prev" = -C ] && d="\$a"; prev="\$a"; done
+    ( cd "\$d" && echo junk > .claude/worktrees/wf_s/junk.txt && mv .claude/worktrees/wf_s "$T/swapdirty" && ln -s "$T/swapclean" .claude/worktrees/wf_s )
+  fi ;;
+esac
+exec $REALGIT "\$@"
+EOS
+chmod +x "$T/gitbin/git"; rm -f "$T/swap.n"
+# (the junk is written by the swap itself, during the second judgment: the first one sees a clean worktree)
+EXTRA_PATH="$T/gitbin" prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 B r1 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtignored "ignored"
+kept_as $W/wtcommon "commondir"
+[ ! -e "$T/evil.ran" ] && ok || bad "r1 #2: a filter from the other repository's config ran"
+goes $W/.pruning-real-0123456789ab
+goes $W/.pruning-asidek-abcdefabcdef
+[ ! -e "$(cw .pruning-asidek-abcdefabcdef.home)" ] && ok || bad "r1 #3: the set-aside record outlived its move"
+kept_as $W/.pruning-asideu-abcdefabcdef "a worktree outside the clone"
+jq -e --arg c "$W/.pruning-asidek-abcdefabcdef.home" '[.kept[].clone] | index($c) | not' "$T/out/res.json" >/dev/null && ok \
+  || bad "r1 #3: a set-aside record was judged as a clone"
+[ "$(cat "$T/swap.n" 2>/dev/null)" -ge 2 ] 2>/dev/null && ok || bad "fixture: the swap never ran (calls: $(cat "$T/swap.n" 2>/dev/null))"
+case "$(why $W/wtswap)" in *"worktree"*) ok ;; *) bad "r1 #4: the swapped worktree was not caught: why='$(why $W/wtswap)' pruned=$(pruned $W/wtswap && echo yes || echo no)" ;; esac
+[ -e "$T/swapdirty/junk.txt" ] && ok || bad "fixture: the dirty worktree is not where the swap put it"
+
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]
