@@ -12,6 +12,9 @@
 # so, waits on the first busy host when none is free, is 75 with CMD not run when no host is usable; --dir; arguments
 # arrive exactly; the job holds the remote host's lock with ~/.local/bin and the mise shims first on PATH; this host
 # in the list runs here without ssh; bad names and an empty list are 22.
+# --timeout (Flow 140dd8ea): past it 124 with a TIMEOUT line, the job's process group (a child that ignores TERM too)
+# killed, the lock free after; inside it the job's status at once; 0 is no limit (fd 9 still closed); HEAVY_RUN_TIMEOUT
+# is the default; a bad value is 22; a TERM to the wrapper reaches the job; --host passes a given --timeout on.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -359,6 +362,63 @@ chmod +x "$T/oldenv/env"
 PATH="$T/oldenv:$PATH" bash "$S" --wait 20 -- bash -c 'exit 6' 2> "$T/e16c"; rc=$?
 [ $rc -eq 6 ] && grep -q 'no --default-signal; the job keeps the signal dispositions it inherited' "$T/e16c" \
   && ok "an env without --default-signal: said, the job still runs (6)" || bad "16c: rc $rc $(cat "$T/e16c")"
+
+# 17. the step timeout (Flow 140dd8ea; palace-daemon#405, 2026-12-17: a deliberate break hung 79 min and held a lane
+# host). Past --timeout the job's process group is killed and the exit is 124 with a TIMEOUT line: a hang is a result.
+export HEAVY_RUN_KILL_GRACE=1
+# 17a. a job past the limit: 124 at the limit, said, the job's own child gone too, the lock free after
+t0=$SECONDS
+bash "$S" --wait 20 --timeout 2 -- bash -c "sleep 30 & echo \$! > '$T/c17a'; sleep 30" 2> "$T/e17a"; rc=$?
+took=$((SECONDS - t0)); c=$(cat "$T/c17a" 2>/dev/null)
+[ $rc -eq 124 ] && [ $took -le 8 ] && grep -q '^heavy-run: TIMEOUT after 2s: exit 124' "$T/e17a" && [ -n "$c" ] && ! kill -0 "$c" 2>/dev/null \
+  && bash "$S" --probe > /dev/null \
+  && ok "past --timeout: 124 in ${took}s, said, the job's child killed, the lock free" || bad "17a: rc $rc in ${took}s child ${c:-?} $(tail -1 "$T/e17a")"
+# 17b. a job (and its child) ignoring TERM: KILL after the grace reaches both
+t0=$SECONDS
+bash "$S" --wait 20 --timeout 1 -- bash -c "trap '' TERM; sleep 30 & echo \$! > '$T/c17b'; wait" 2> "$T/e17b"; rc=$?
+took=$((SECONDS - t0)); c=$(cat "$T/c17b" 2>/dev/null)
+[ $rc -eq 124 ] && [ $took -le 8 ] && [ -n "$c" ] && ! kill -0 "$c" 2>/dev/null \
+  && ok "a job and child ignoring TERM: KILLed after the grace (124 in ${took}s)" || bad "17b: rc $rc in ${took}s child ${c:-?} alive=$(kill -0 "$c" 2>/dev/null && echo y)"
+# 17c. a job inside the limit: its own status, no TIMEOUT line, and the wrapper does not wait out the limit
+t0=$SECONDS
+bash "$S" --wait 20 --timeout 60 -- bash -c 'exit 7' 2> "$T/e17c"; rc=$?
+[ $rc -eq 7 ] && [ $((SECONDS - t0)) -le 5 ] && ! grep -q TIMEOUT "$T/e17c" \
+  && ok "inside the limit: CMD's status (7), at once, no TIMEOUT" || bad "17c: rc $rc in $((SECONDS - t0))s $(cat "$T/e17c")"
+# 17d. --timeout 0: no limit, as before: CMD's status, and the job never holds fd 9 (the lock)
+bash "$S" --wait 20 --timeout 0 -- bash -c 'if [ -e /proc/$$/fd/9 ]; then exit 9; fi; exit 5'; rc=$?
+[ $rc -eq 5 ] && ok "--timeout 0: no limit, CMD's status (5), the lock's fd closed for the job" || bad "17d: rc $rc (9 = the job held fd 9)"
+# 17e. the default from HEAVY_RUN_TIMEOUT
+HEAVY_RUN_TIMEOUT=1 bash "$S" --wait 20 -- sleep 20 2> /dev/null; rc=$?
+[ $rc -eq 124 ] && ok "HEAVY_RUN_TIMEOUT sets the default limit (124)" || bad "17e: rc $rc"
+# 17f. a bad limit is usage, the job never runs
+bash "$S" --wait 20 --timeout 1.5 -- touch "$T/ran17f" 2> /dev/null; rc=$?
+HEAVY_RUN_TIMEOUT=x bash "$S" --wait 20 -- touch "$T/ran17f" 2> /dev/null; rc2=$?
+[ $rc -eq 22 ] && [ $rc2 -eq 22 ] && [ ! -e "$T/ran17f" ] && ok "a bad --timeout or HEAVY_RUN_TIMEOUT: 22, nothing run" || bad "17f: rc $rc / $rc2"
+# 17g. a stop sent to the wrapper reaches the job's group, and the wrapper returns with the job's status
+bash "$S" --wait 20 --timeout 60 -- bash -c "echo \$\$ > '$T/c17g'; sleep 30" 2> /dev/null & W=$!
+waitfor "[ -s '$T/c17g' ]"; sleep 0.3; c=$(cat "$T/c17g" 2>/dev/null)
+kill -TERM "$W"
+waitfor "! kill -0 $W 2>/dev/null"; stopped=$?
+if [ $stopped -eq 0 ]; then wait "$W"; rc=$?; else rc=x; kill -KILL "$W" 2>/dev/null; [ -n "$c" ] && kill -KILL "$c" 2>/dev/null; fi
+[ $stopped -eq 0 ] && [ -n "$c" ] && ! kill -0 "$c" 2>/dev/null && [ "$rc" = 143 ] \
+  && ok "a TERM to the wrapper reaches the job's group; it returns the job's status (143)" || bad "17g: stopped=$stopped rc=$rc job ${c:-?} alive=$(kill -0 "$c" 2>/dev/null && echo y)"
+# 17h. --host carries a given --timeout to the host's run (the stub ssh runs it there for real)
+export HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog" HEAVY_RUN_HOSTS="ha"
+t0=$SECONDS
+bash "$S" --host auto --timeout 1 -- sleep 15 2> "$T/e17h"; rc=$?
+[ $rc -eq 124 ] && [ $((SECONDS - t0)) -le 8 ] && grep -q 'TIMEOUT after 1s' "$T/e17h" \
+  && ok "--host passes --timeout to the host's run (124 there)" || bad "17h: rc $rc in $((SECONDS - t0))s $(tail -1 "$T/e17h")"
+unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS HEAVY_RUN_KILL_GRACE
+# 17i. a SIGKILLed wrapper leaves no clock holding its caller's output open (a bare `sleep $TIMEOUT` did: a pipe from
+# heavy-run stayed open for the whole limit). The job keeps running by design; it writes elsewhere, so only the
+# wrapper's own leftovers could hold the pipe
+mkfifo "$T/f17i"; cat "$T/f17i" > /dev/null & RD=$!
+bash "$S" --wait 20 --timeout 60 -- bash -c "exec > /dev/null 2>&1 < /dev/null; echo \$\$ > '$T/c17i'; sleep 20" > "$T/f17i" 2>&1 & W=$!
+waitfor "[ -s '$T/c17i' ]"; sleep 0.3
+kill -KILL "$W"; wait "$W" 2>/dev/null
+waitfor "! kill -0 $RD 2>/dev/null"; closed=$?
+kill "$RD" 2>/dev/null; c=$(cat "$T/c17i" 2>/dev/null); [ -n "$c" ] && kill -KILL -- -"$c" "$c" 2>/dev/null
+[ $closed -eq 0 ] && ok "a SIGKILLed wrapper leaves nothing holding its output open" || bad "17i: the output pipe stayed open after the wrapper died"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

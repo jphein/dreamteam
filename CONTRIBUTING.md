@@ -26,7 +26,7 @@ Who merges depends on the setting:
 The gate has four conditions:
 
 1. CI or `tests/run.sh` is green;
-2. one perturbation went red;
+2. one perturbation went red (a perturbation run that hangs past its time bound counts as red, named as a timeout, never as a pass; see CLAUDE.md § A hang is red);
 3. the diff is secret-scanned;
 4. hook, security or other high-stakes code has an independent review: an Oracle read-only pass **and** a second-vendor `~/.claude/scripts/xreview` read. If Foundry is down, the Oracle pass alone satisfies this condition, and the PR says "no cross-model check (reason)" under **Not verified**.
 
