@@ -471,6 +471,36 @@ echo keep > "$T/hf16"; echo keep > "$T/hf16.tmp"
 HF="$T/hf16" bash "$S" --wait 20 -- true; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/hf16" ] && [ -e "$T/hf16.tmp" ] && ok "no side: an inherited HF names no file the run deletes" \
   || bad "inherited HF: rc $rc, $(ls "$T"/hf16* 2>/dev/null | wc -l) of 2 files left"
+# the group's number is signalled only while a process of this launch still holds it (xreview 476 r3 3): --side-max
+# ends the group while CMD runs on, its number is then free for any new group, so the cleanup at CMD's end signals
+# nothing, says so, and CMD's own status stands
+: > "$SP"
+bash "$S" --wait 20 --side-max 1 --side "$side" -- bash -c "$(upto 1 -); sleep 3.5; exit 5" 2> "$T/e16m"; rc=$?
+g16=$(sed -n 's/.* in process group \([0-9]*\);.*/\1/p' "$T/e16m")
+[ $rc -eq 5 ] && [ -n "$g16" ] && grep -q "side group $g16 already ended.*not signalled" "$T/e16m" && [ "$(live "$SP")" -eq 0 ] \
+  && ok "side: a group --side-max already ended is never signalled at CMD's end; CMD's status (5) stands" \
+  || bad "ended group: rc $rc, group [$g16]: $(cat "$T/e16m")"
+# the watchdog ignores TERM before the run is told the group is ready (xreview 476 r3 2): CMD starts only after that,
+# so at CMD's start the watchdog (and any sleep it runs, which inherits the ignore) ignores TERM
+cat > "$T/ign16.sh" <<EOF
+g=\$(sed -n 's/.* in process group \([0-9]*\);.*/\1/p' '$T/e16w'); c=0
+for d in /proc/[0-9]*; do
+  s=\$(cat "\$d/stat" 2>/dev/null) || continue; s=\${s##*) }; set -- \$s; [ "\$3" = "\$g" ] || continue
+  m=\$(sed -n 's/^SigIgn:[[:space:]]*//p' "\$d/status" 2>/dev/null); [ -n "\$m" ] && [ \$((16#\$m & 16384)) -ne 0 ] && c=\$((c + 1))
+done
+echo "\$g \$c" > '$T/ign16'
+EOF
+: > "$SP"; rm -f "$T/ign16"
+bash "$S" --wait 20 --side "$side" -- bash "$T/ign16.sh" 2> "$T/e16w"; rc=$?
+read -r g16 c16 < "$T/ign16" 2>/dev/null
+[ $rc -eq 0 ] && [ -n "$g16" ] && [ "${c16:-0}" -ge 1 ] && ok "side: at CMD's start the watchdog already ignores TERM" \
+  || bad "watchdog ready: rc $rc, group [$g16], TERM-ignoring members [$c16]"
+# the leader reports only once the watchdog's TERM ignore is in place (read from its SigIgn), never before; and the
+# failure path signals no pid it could not tie to this launch (xreview 476 r3 1): no scalar KILL of $LP
+ign=$(grep -n 'SigIgn' "$S" | head -1 | cut -d: -f1); rep=$(grep -n '>&3 || exit 70' "$S" | head -1 | cut -d: -f1)
+[ -n "$ign" ] && [ -n "$rep" ] && [ "$ign" -lt "$rep" ] && ok "side: the leader's report follows the watchdog's SigIgn check" \
+  || bad "report order: SigIgn at [$ign], report at [$rep]"
+! grep -qE 'kill -KILL "?\$LP' "$S" && ok "side: no KILL of the launch's scalar pid" || bad "a KILL of \$LP remains: $(grep -nE 'kill -KILL "?\$LP' "$S")"
 
 # 17. --host carries --side and --side-max to the host: the run there starts the sides, bounds them and stops them.
 # Never silently dropped (16 and 15 met on a rebase, 2026-12-17).
