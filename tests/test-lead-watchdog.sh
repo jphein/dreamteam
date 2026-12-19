@@ -705,4 +705,16 @@ t0=$(date +%s); ( cd "$T/home" && env -u TMUX_PANE HOME="$T/home" bash "$WR" < "
 [ "$rc" = 0 ] && [ $((t1 - t0)) -le 1 ] && ok "outside tmux the hook returns at once without reading stdin" || bad "non-tmux: rc=$rc after $((t1 - t0)) s"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 
+# ── #266: the keys could not be sent. The relaunch is ONE tmux call (Ctrl-E Ctrl-U, the launcher's line, Enter); when
+# that call fails, the watchdog says so (fail, "nothing typed"), records no relaunch and starts no claude. A `tmux` in
+# front of the real one fails every send-keys and passes every other command through, so the dead pane, the record
+# and the gates are all real; only the typing fails.
+REALTMUX=$(command -v tmux); mkdir -p "$T/sendfail"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = send-keys ] && { echo send-keys >> "%s/sendfail.log"; exit 1; }; done\nexec "%s" "$@"\n' "$T" "$REALTMUX" > "$T/sendfail/tmux"
+chmod +x "$T/sendfail/tmux"; rm -f "$T/sendfail.log"
+fresh ""; sess_file; sleep 1.2
+out=$(PATH="$T/sendfail:$PATH" run)
+grep -q '^CHECK lead-liveness fail · the keys could not be sent to lwtest:0.0: nothing typed' <<<"$out" && [ -s "$T/sendfail.log" ] && typed_nothing \
+  && ok "#266: the relaunch's one tmux call fails → fail, \"nothing typed\", no relaunch recorded, no claude started" || bad "send-keys failure: $out (sends: $(wc -l < "$T/sendfail.log" 2>/dev/null))"
+! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "#266: …and the pane holds none of the launcher's line" || bad "send-keys failure: the pane shows the launcher: $(tmux -L $LW capture-pane -p -t lwtest:0.0 | tail -3)"
 echo "lead-watchdog: $pass ok, $fail failed"; [ "$fail" = 0 ]
