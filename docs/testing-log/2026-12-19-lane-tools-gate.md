@@ -64,4 +64,8 @@ Three mutants were added for it.
   shell over the joined argv;
 - in the wrapper: the local file-flag refusal; the who order;
 - in claude-pin: a live claude; `--dry-run` writing; a literal version.
-The run's result is in the PR body.
+The first run (c41ad1f, a lane host): 19 of 21 red. "any wire version" and "a NUL item" survived because the wire
+cases carried no `--as`: once `--as` was required they were refused for that, and proved nothing about the wire.
+Each wire case now carries a valid `--as` and a valid call and must be refused for its own flaw (the stderr names no
+`--as`), with a well-formed control that runs. Both mutants then went red (162 of 163, run on a copy).
+The final run's result is in the PR body.

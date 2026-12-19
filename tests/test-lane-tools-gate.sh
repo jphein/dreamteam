@@ -115,11 +115,16 @@ gate --as lane-a gh;              t "--as then a tool with no verb: refused" ref
 # wire formats
 unset SSH_ORIGINAL_COMMAND; rm -rf "$STUB_REC"; "$GATE" < /dev/null > "$TMP/out" 2> "$TMP/err"; RC=$?
 t "no SSH_ORIGINAL_COMMAND: refused" refused
-for w in '' 'v1' 'v2 Z2g' 'V1 Z2g' 'gh api user' "v1 $(enc gh) !!" "v1 $(enc gh) Zm9v=x" "v1$(printf '\t')$(enc gh)" " $(wire gh api x)" "v1 $(enc gh) $(printf 'a\0b' | base64 -w0)" "v1 $(enc gh) $(printf '\377' | base64 -w0 | tr '+/' '-_')" "v1 $(printf '%s' gh | base64 -w0 | tr -d =) YXBp"; do
-  graw "$w"; t "wire '${w:0:24}': refused" refused
+# every case below is a valid call (--as lane-t gh api …) but for its one wire flaw, and its refusal must not be the
+# --as one: since --as became required, a case without it was refused for that reason and proved nothing about the wire
+P="$(enc --as) $(enc lane-t)"; A="$(enc gh) $(enc api)"
+wire_refused() { refused && ! grep -q -- '--as' "$TMP/err"; }
+graw "v1 $P $A $(enc x)"; t "wire control: the same call, well formed, runs" bash -c '[ "$0" = 0 ]' "$RC"
+for w in '' 'v1' "v2 $P $A $(enc x)" "V1 $P $A $(enc x)" 'gh api user' "v1 $P $A !!" "v1 $P $A Zm9v=x" "v1$(printf '\t')$P $A" \
+         " v1 $P $A $(enc x)" "v1 $P $A $(printf 'a\0b' | base64 -w0 | tr '+/' '-_')" "v1 $P $A $(printf '\377' | base64 -w0 | tr '+/' '-_')" \
+         "v1 $P $(printf '%s' gh | base64 -w0 | tr -d =) $(enc api)" "v1 $P $A YX+p"; do
+  graw "$w"; t "wire '${w:0:24}…${w: -12}': refused for the wire, not for --as" wire_refused
 done
-graw "v1 $(enc gh) YX+p"; t "wire: a character outside the urlsafe alphabet: refused" refused
-W=$(wire gh api user); graw "v2 ${W#v1 }"; t "wire: v2 with well-formed items: refused" refused
 # --key: the forced command's label, set in authorized_keys
 for k in '' '--key' '--key Bad' '--key a/b' '--key lane-k1 extra' '--other x' '--key '"$(printf 'k%.0s' $(seq 33))"; do
   read -ra KEYARGS <<< "$k"; gate gh api user; t "forced command args '${k:0:20}': refused" refused
