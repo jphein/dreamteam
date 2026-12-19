@@ -34,7 +34,22 @@ sid=$(printf '%s' "$input" | timeout --kill-after=1 2 python3 -I -c 'import json
 try: print(json.load(sys.stdin).get("session_id",""))
 except Exception: pass' 2>/dev/null)
 [[ "$sid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || exit 0
-pane=$(timeout --kill-after=1 2 tmux ${LEAD_TMUX_SOCKET:+-L "$LEAD_TMUX_SOCKET"} display -p -t "$TMUX_PANE" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || exit 0
+# bounded_line <seconds> <cmd…>: the first line <cmd> prints, read with `read -t` from a process substitution (#290).
+# NOT $(timeout … cmd): on Ubuntu 26.04 timeout is uutils, which signals only its direct child, so a cmd that is a
+# wrapper and forks keeps the $( ) pipe open for its child's whole life (familiar 2026-11-24: 7 s under a 2 s bound).
+# read gives up at the bound whoever still holds the pipe. A line that did not arrive whole is no answer (exit 1).
+# Then the call's own process, if it is still the one started here (same start time), gets TERM.
+bounded_line() {
+  local secs=$1 fd pid st line=""; shift
+  exec {fd}< <(exec "$@" 2>/dev/null) || return 1
+  pid=$!; st=$(sed -E 's/^.*\) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)
+  IFS= read -r -t "$secs" -u "$fd" line || line=""
+  exec {fd}<&-
+  [ -n "$st" ] && [ "$(sed -E 's/^.*\) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ] && kill -TERM "$pid" 2>/dev/null
+  [ -n "$line" ] || return 1
+  printf '%s\n' "$line"
+}
+pane=$(bounded_line 2 tmux ${LEAD_TMUX_SOCKET:+-L "$LEAD_TMUX_SOCKET"} display -p -t "$TMUX_PANE" '#{session_name}:#{window_index}.#{pane_index}') || exit 0
 [[ "$pane" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] || exit 0
 # The lead is the session in ONE pane: the lead session's window 0, pane 0 ($DREAMTEAM_LEAD_PANE replaces it). Not "any pane of
 # that tmux session whose directory is $HOME" (Flow row 0adf5ec4, 2026-12-08: a worker started in a pane of `spire` with

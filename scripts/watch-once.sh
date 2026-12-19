@@ -17,6 +17,13 @@
 # Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
 #       · 4 the check-fail lock is held · 22 usage.
 # Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
+# REPEATS (Sen 12-18 21:1x; every source since Sen 12-19 00:4x): an identical line printed within
+# WATCH_ONCE_DEDUPE_SECS (default 600) is skipped, whatever its source ([sweep] too: on 12-19 one sweep line about
+# one pane came back every ~2 min), except "[plan-chat]" lines, JP's channel, which are never deduped. The follower
+# dedupes too, but this script kills it right after the first line, sometimes before it
+# saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
+# 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
+# When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-sen}"
@@ -60,6 +67,31 @@ fi
 exec 3< <(export SECRET_NOTE_OK=1; exec python3 -I "$ROOT/scripts/lib/die-with-parent.py" -- "${cmd[@]}" 2>&1)
 wpid=$!
 said=0
+DEDUPE_SECS="${WATCH_ONCE_DEDUPE_SECS:-600}"
+case "$DEDUPE_SECS" in ''|*[!0-9]*) DEDUPE_SECS=600 ;; esac
+SEEN="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-seen"
+# seen_recently LINE: 0 (skip) when the same line was printed within DEDUPE_SECS; else records it and returns 1 (print).
+seen_recently() {
+  local h now t hh found=1 keep=()
+  h=$(printf '%s' "$1" | sha256sum | cut -c1-32)
+  now=$(date +%s)
+  if [ -r "$SEEN" ]; then
+    while read -r t hh; do
+      case "$t" in ''|*[!0-9]*) continue ;; esac
+      [ $((now - t)) -lt "$DEDUPE_SECS" ] || continue   # older than the window: dropped
+      [ $((t - now)) -le 60 ] || continue                # a stamp in the future is not believed
+      [ "$hh" = "$h" ] && found=0
+      keep+=("$t $hh")
+    done < "$SEEN"
+  fi
+  [ "$found" = 0 ] && return 0
+  keep+=("$now $h")
+  if ! { printf '%s\n' "${keep[@]}" > "$SEEN.tmp.$$" && mv -f "$SEEN.tmp.$$" "$SEEN"; } 2>/dev/null; then
+    rm -f "$SEEN.tmp.$$" 2>/dev/null
+    echo "watch-once: cannot record the line in $SEEN; printing it anyway" >&2
+  fi
+  return 1
+}
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   case "$line" in
@@ -76,7 +108,12 @@ while IFS= read -r line <&3; do
     *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
     *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
     *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
+    *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when dt#493 (judge the line by realmwatch's known-red script) merges
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
+  esac
+  case "$line" in
+    "[plan-chat]"*) ;;   # JP's channel is never deduped (its watch keeps a cursor and does not replay)
+    *) seen_recently "$line" && continue ;;
   esac
   printf '%s\n' "$line"
   said=1

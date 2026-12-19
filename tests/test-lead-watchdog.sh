@@ -498,6 +498,31 @@ grep -qx "pane=lwtest:0.1" "$T/state/lead.session" && ok "DREAMTEAM_LEAD_PANE na
 rm -f "$T/state/lead.session"
 hook "$T/home" "$SID2" othersession; [ ! -e "$T/state/lead.session" ] && ok "a session in another tmux session writes nothing" || bad "writer wrote for a non-lead session"
 hook "$T/home" "bad id" lwtest; rc=$?; [ "$rc" = 0 ] && [ ! -e "$T/state/lead.session" ] && ok "a bad session id writes nothing and still exits 0" || bad "writer with a bad id"
+# a stand-in for uutils timeout (Ubuntu 26.04, #290): on expiry it signals ONLY its direct child, never the group
+mkdir -p "$T/uu"; cat > "$T/uu/timeout" <<'S'
+#!/usr/bin/env bash
+k=0
+while :; do case "$1" in -k) k=$2; shift 2 ;; --kill-after=*) k=${1#*=}; shift ;; -*) shift ;; *) break ;; esac; done
+s=$1; shift
+"$@" 0<&0 & c=$!   # stdin kept: a non-interactive `cmd &` would read /dev/null
+( sleep "$s"; kill -TERM "$c" 2>/dev/null; sleep "$k"; kill -KILL "$c" 2>/dev/null ) > /dev/null 2>&1 &
+w=$!; wait "$c"; rc=$?; kill "$w" 2>/dev/null; exit "$rc"
+S
+chmod +x "$T/uu/timeout"
+# #290: the writer's pane read under that timeout, with a tmux that is a wrapper: it answers at once and leaves a child
+# holding stdout for 9 s. The record is written from the answer, and the hook returns within the bound.
+mkdir -p "$T/forkbin"; REALTMUX=$(command -v tmux)
+printf '#!/usr/bin/env bash\nsleep 9 &\nexec "%s" "$@"\n' "$REALTMUX" > "$T/forkbin/tmux"; chmod +x "$T/forkbin/tmux"
+rm -f "$T/state/lead.session"; t0=$(date +%s)
+( cd "$T/home" && printf '{"session_id":"%s"}' "$SID2" | PATH="$T/uu:$T/forkbin:$PATH" HOME="$T/home" TMUX_PANE="$pane_id" DREAMTEAM_LEAD_SESSION=lwtest bash "$WR" ); rc=$?; t1=$(date +%s)
+[ "$rc" = 0 ] && grep -qx "pane=lwtest:0.0" "$T/state/lead.session" 2>/dev/null && [ $((t1 - t0)) -le 5 ] \
+  && ok "#290 uutils timeout: a forking tmux wrapper that answers → the lead's record is written, within the bound ($((t1 - t0)) s)" || bad "writer under a child-only timeout: rc=$rc $((t1 - t0)) s $(cat "$T/state/lead.session" 2>&1 | head -2)"
+printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 9 &\nwait\n' > "$T/forkbin/tmux"
+rm -f "$T/state/lead.session"; t0=$(date +%s)
+( cd "$T/home" && printf '{"session_id":"%s"}' "$SID2" | PATH="$T/uu:$T/forkbin:$PATH" HOME="$T/home" TMUX_PANE="$pane_id" DREAMTEAM_LEAD_SESSION=lwtest bash "$WR" ); rc=$?; t1=$(date +%s)
+[ "$rc" = 0 ] && [ ! -e "$T/state/lead.session" ] && [ $((t1 - t0)) -le 5 ] \
+  && ok "#290 uutils timeout: a TERM-ignoring wrapper that never answers → nothing written, exit 0, within the bound ($((t1 - t0)) s)" || bad "writer, mute wrapper: rc=$rc $((t1 - t0)) s"
+rm -f "$T/state/lead.session"
 # round trip: what the writer wrote is what the watchdog relaunches from
 hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
 grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:0.0 .* from lead.session' <<<"$out" && [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$(cd "$T/home" && pwd -P)" ] && ok "round trip: the hook's file is enough for the watchdog to relaunch, in the directory the hook recorded" || bad "round trip: $out"
@@ -705,4 +730,16 @@ t0=$(date +%s); ( cd "$T/home" && env -u TMUX_PANE HOME="$T/home" bash "$WR" < "
 [ "$rc" = 0 ] && [ $((t1 - t0)) -le 1 ] && ok "outside tmux the hook returns at once without reading stdin" || bad "non-tmux: rc=$rc after $((t1 - t0)) s"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 
+# ── #266: the keys could not be sent. The relaunch is ONE tmux call (Ctrl-E Ctrl-U, the launcher's line, Enter); when
+# that call fails, the watchdog says so (fail, "nothing typed"), records no relaunch and starts no claude. A `tmux` in
+# front of the real one fails every send-keys and passes every other command through, so the dead pane, the record
+# and the gates are all real; only the typing fails.
+REALTMUX=$(command -v tmux); mkdir -p "$T/sendfail"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = send-keys ] && { echo send-keys >> "%s/sendfail.log"; exit 1; }; done\nexec "%s" "$@"\n' "$T" "$REALTMUX" > "$T/sendfail/tmux"
+chmod +x "$T/sendfail/tmux"; rm -f "$T/sendfail.log"
+fresh ""; sess_file; sleep 1.2
+out=$(PATH="$T/sendfail:$PATH" run)
+grep -q '^CHECK lead-liveness fail · the keys could not be sent to lwtest:0.0: nothing typed' <<<"$out" && [ -s "$T/sendfail.log" ] && typed_nothing \
+  && ok "#266: the relaunch's one tmux call fails → fail, \"nothing typed\", no relaunch recorded, no claude started" || bad "send-keys failure: $out (sends: $(wc -l < "$T/sendfail.log" 2>/dev/null))"
+! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "#266: …and the pane holds none of the launcher's line" || bad "send-keys failure: the pane shows the launcher: $(tmux -L $LW capture-pane -p -t lwtest:0.0 | tail -3)"
 echo "lead-watchdog: $pass ok, $fail failed"; [ "$fail" = 0 ]
