@@ -181,7 +181,10 @@ read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt i
   meta=$(gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" 2>"$W/err") || die 3 "could not read $FPATH on $BRANCH of $REPO ($(http_status))"
   sha=$(printf '%s' "$meta" | jq -r 'if type == "object" then (.sha // "") else "" end' 2>/dev/null)
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die 3 "no blob sha for $FPATH on $BRANCH of $REPO"
-  gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" -H 'Accept: application/vnd.github.raw' > "$W/cur" 2>"$W/err" || die 3 "could not read the content of $FPATH ($(http_status))"
+  # the content BY THAT SHA (the git blobs API, raw; up to 100 MB): a row another lane writes between the two reads
+  # cannot make them disagree (row 2026-12-19 09:11: 4 of 8 marks died here as "a partial read"); a stale sha is
+  # then the PUT's 409, which is read again. The hash check stays for a read that really was cut short.
+  gh api "repos/$REPO/git/blobs/$sha" -H 'Accept: application/vnd.github.raw' > "$W/cur" 2>"$W/err" || die 3 "could not read the content of $FPATH ($(http_status))"
   [ "$(git hash-object "$W/cur")" = "$sha" ] || die 3 "the content read does not match its blob sha (a partial read): nothing sent"
 }
 put_main() {  # one PUT of $W/new over blob $sha; 0 written, 1 stale (read again); anything else ends the run
