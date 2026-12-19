@@ -42,7 +42,7 @@ PY
   fi
   reap "$w"
 }
-export PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 # Control: the unmutated copy must pass in this runner, or no RED below means anything.
 b="$r/baseline"; mkdir -p "$b/scripts/lib" "$b/tests"
 cp "$ROOT/scripts/sen-watch.sh" "$b/scripts/"; cp "$ROOT/scripts/lib/die-with-parent.py" "$b/scripts/lib/"; cp "$ROOT/tests/test-sen-watch-plan-chat.sh" "$b/tests/"
