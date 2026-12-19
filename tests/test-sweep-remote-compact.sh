@@ -96,11 +96,11 @@ touch -d '31 minutes ago' "$TMP/st/tried-a"; run
 echo 0 > "$F/poke.rc"; touch -d '31 minutes ago' "$TMP/st/tried-a"; run; touch -d '31 minutes ago' "$TMP/st/tried-a"; run
 [ "$(nlog)" = 3 ] && [ -e "$TMP/st/nudged-a" ] && ok "a confirmed send keeps the 6 h hold (one more send, then none)" || bad "6 h hold after a confirmed send: $(nlog)"
 # 11. control (Sen 17:1x): a frame holding only a sent-prompt echo (❯ on background 48;5;237, the line dreamteam PR 502
-#     measured on familiar %25). Only --state empty | ghost may get /compact (line "case "$box" in empty|ghost)").
+#     measured on a live pane). Only --state empty | ghost may get /compact (line "case "$box" in empty|ghost)").
 #     This PR's parser reads that frame as TYPED (the echo's text is not faint): held (typed text in its box).
 #     PR 502's parser (88f00af, not merged) reads it as state none with --typed empty: a stub prints that reading
 #     through SRC_PLAIN (other modes: the real parser), and it is held (no input box). Either way: no /compact.
-echobox() { printf '● out\n╭────────╮\n\033[38;5;246m\033[48;5;237m❯ \033[38;5;231mplan-chat mail: ~/.local/state/agent-mail/plan-chat.md:1097\033[39m\n╰────────╯\n  Fable 5.2 · ctx 50%% (500k/1M)\n'; }
+echobox() { printf '● out\n╭────────╮\n\033[38;5;246m\033[48;5;237m❯ \033[38;5;231mlane mail: line 1097\033[39m\n╰────────╯\n  Fable 5.2 · ctx 50%% (500k/1M)\n'; }
 reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %6 > "$F/panes.e"; echobox > "$F/cap.6"; run
 [ "$(nlog)" = 0 ] && grep -qxF 'pane e@serialhub: ctx 50% → /compact held (typed text in its box)' <<< "$OUT" && ok "control: an echo-only frame under this parser reads typed: held, not poked" || bad "echo frame (this parser): nlog $(nlog), $OUT"
 printf '#!/usr/bin/env python3\nimport os, sys\nif "--state" in sys.argv: print("none"); sys.exit(0)\nif "--typed" in sys.argv: sys.exit(0)\nif "--busy" in sys.argv: print("idle"); sys.exit(0)\nos.execv(sys.executable, [sys.executable, "-I", sys.argv[0] + ".real"] + sys.argv[1:])\n' > "$TMP/p502.py"

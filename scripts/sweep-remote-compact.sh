@@ -17,7 +17,7 @@
 #     pane <lane>@<host>: ctx N% → /compact sent (item 2)
 #     pane <lane>@<host>: ctx N% → /compact held (busy | queued | typed text in its box | no input box | tried N min ago)
 #     pane <lane>@<host>: UNREAD (<why>)      pane <lane>@<host>: ctx N% → /compact NOT taken (poke exit C)
-#   ONE SEND PER 30 MIN (Flow 3010dc18, Sen 2026-12-18 15:3x): nebula-management@serialhub got three /compacts in a day
+#   ONE SEND PER 30 MIN (Flow 3010dc18, Sen 2026-12-18 15:3x): one lane got three /compacts in a day
 #   and ubox0 two, sent mid-turn ("esc to interrupt" on screen, which the old spinner regex missed) and repeated every
 #   pass because the 6 h marker was written only when poke.sh exited 0 (a /compact hides the input box, so poke's
 #   read-back says "submission unknown", exit 5; the live marker dir held no marker at all). The attempt marker
