@@ -71,6 +71,10 @@ The twelve lines give way, as far as needed and no further, to anything on this 
 What you write into files, commits, pull requests and Flow rows follows those places' own rules, not this limit.
 A tooling-friction row is one of those places: it goes to main with `scripts/friction-row.sh`, never only into the synced copy of `docs/TOOLING-FRICTION.md`.
 
+## Long jobs
+
+A gate, mutant run or remote ticket runs detached (`heavy-run.sh --detach LOG`, or `systemd-run --user`, its output in a file), never as a session background task: the session's memory reaper kills those.
+
 ## Mail
 
 You reach the lead and other lanes by raven only: `agent-mail send <lane> "<text>"`. Never use the harness's SendMessage tool toward any session. You cannot know who sits at a pane: there it becomes an allow/deny prompt on a person's screen, and your message waits behind it.
@@ -82,7 +86,8 @@ for must in 'This limits what you WRITE, never what you DO' 'Run every check, te
             'First line: the bottom line' 'Twelve lines at most' 'This part is never dropped from a report of finished work' \
             'Never restate the request' 'No closing offers' 'No "Insight" blocks' 'None of it is ever cut to fit' \
             'A failure: the command, the error and the failing output, complete' 'Every "Not verified" item' \
-            'a `surprise:` line and an `armed windows:` line' 'The tags your instructions require'; do
+            'a `surprise:` line and an `armed windows:` line' 'The tags your instructions require' \
+            'never as a session background task' 'heavy-run.sh --detach LOG'; do
   if grep -qF -- "$must" "$STYLE"; then pass "the style says: $must"; else fail "the style lacks: $must"; fi
 done
 ok "the four parts come in the order Changed, Checked, Evidence, Not verified" '[ "$(grep -o "\*\*\(Changed\|Checked\|Evidence\|Not verified\):\*\*" "$STYLE" | tr "\n" " ")" = "**Changed:** **Checked:** **Evidence:** **Not verified:** " ]'
