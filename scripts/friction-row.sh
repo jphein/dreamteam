@@ -41,6 +41,10 @@
 #   --since (all when absent), marked = rows with any mark, rows = dated rows, then dated = rows with a due mark and
 #   closed = rows with a closed mark (both totals, --since does not narrow them). Only the marks' own shapes count:
 #   free-text "fixed", "due" or "closed" is not a mark. The old fields keep their order (readers parse the line).
+# Every write (the PUT) goes through scripts/gh-paced.sh beside this script, the host-wide GitHub write pacer (one
+#   bucket for every lane; TOOLING-FRICTION 2026-12-18 18:23: about 400 writes in 15 min from lanes' issue and ledger
+#   passes tripped the account's secondary rate limit). Reads go to gh directly. No pacer beside the script: 3, no call.
+#   The pacer not taking its token (its exit 75): 3, nothing sent.
 # Afterwards the hosts' trees are behind main by one docs commit, like after any merge: the align script brings them
 # up (`~/.claude/scripts/align-synced-tree.sh`); nothing is dirty.
 #
@@ -107,6 +111,8 @@ case "$MODE" in
 esac
 
 command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1 || die 3 "needs gh, jq and git on PATH"
+GHP="$(cd "$(dirname "$0")" && pwd)/gh-paced.sh"
+[ -x "$GHP" ] || die 3 "needs gh-paced.sh beside this script (every GitHub write here is paced): nothing sent"
 W=$(mktemp -d "${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/friction-row.XXXXXX") || die 3 "no scratch directory"
 trap 'rm -rf -- "${W:?}"' EXIT
 
@@ -181,7 +187,9 @@ read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt i
 put_main() {  # one PUT of $W/new over blob $sha; 0 written, 1 stale (read again); anything else ends the run
   base64 -w0 "$W/new" > "$W/b64" || die 3 "encoding failed"
   jq -n --arg m "$MSG" --arg s "$sha" --arg b "$BRANCH" --rawfile c "$W/b64" '{message:$m, sha:$s, branch:$b, content:$c}' > "$W/body" || die 3 "request body failed"
-  if out=$(gh api -X PUT "repos/$REPO/contents/$FPATH" --input "$W/body" 2>"$W/err"); then
+  out=$("$GHP" api -X PUT "repos/$REPO/contents/$FPATH" --input "$W/body" 2>"$W/err"); prc=$?
+  [ "$prc" -ne 75 ] || die 3 "the write pacer (gh-paced.sh) did not take its token: nothing sent, run it again"
+  if [ "$prc" -eq 0 ]; then
     commit=$(printf '%s' "$out" | jq -r '.commit.sha // ""' 2>/dev/null)
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die 3 "the write answered without a commit sha: check $FPATH on $BRANCH before trying again"
     echo "friction-row: $DONE on $BRANCH of $REPO as ${commit:0:7} ($MSG). Bring a synced tree up with the align script; never append to the synced copy."

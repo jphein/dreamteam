@@ -8,7 +8,7 @@ T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-friction-row.XXXXXX") ||
 trap 'rm -rf -- "$T"' EXIT
 red=0; notred=0; na=0
 m() {  # m <name> <old literal> <new literal>
-  rm -rf "$T/t"; mkdir -p "$T/t/scripts" "$T/t/tests"; cp "$R/scripts/friction-row.sh" "$T/t/scripts/"; cp "$R/tests/test-friction-row.sh" "$T/t/tests/"
+  rm -rf "$T/t"; mkdir -p "$T/t/scripts" "$T/t/tests"; cp "$R/scripts/friction-row.sh" "$R/scripts/gh-paced.sh" "$T/t/scripts/"; cp "$R/tests/test-friction-row.sh" "$T/t/tests/"
   OLD="$2" NEW="$3" python3 -I - "$T/t/scripts/friction-row.sh" <<'EOF'
 import os, sys
 p = sys.argv[1]; t = open(p, encoding="utf-8").read(); old = os.environ["OLD"]
@@ -88,4 +88,8 @@ m "count: closed not counted"       'grep -qE "$CLOSED" && closed=' 'false && cl
 m "count: the new fields first"     'echo "shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows dated=$dated closed=$closed"' 'echo "dated=$dated closed=$closed shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows"'
 m "by commit: a marked row is lost" '$0 == a || index($0, p) == 1' '$0 == a'
 m "by commit: a bare prefix"        'p = substr(a, 1, length(a) - 2) "; "' 'p = substr(a, 1, length(a) - 2)'
+# the write pacer (2026-12-18)
+m "pacer: the PUT bypasses it"      '$("$GHP" api -X PUT' '$(gh api -X PUT'
+m "pacer: its refusal not named"    '[ "$prc" -ne 75 ] || die 3' 'true || die 3'
+m "pacer: none beside the script"   '[ -x "$GHP" ] || die 3' 'true || die 3'
 echo "perturb-friction-row: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

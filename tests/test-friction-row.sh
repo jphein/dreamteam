@@ -50,7 +50,10 @@ base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fi
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
           DREAMTEAM_FRICTION_NOW="2026-12-01 10:00 PST" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
-          STUB_META="${STUB_META:-}" STUB_COMMIT="${STUB_COMMIT:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" bash "$S" "$@" >"$T/out" 2>"$T/err"; }
+          STUB_META="${STUB_META:-}" STUB_COMMIT="${STUB_COMMIT:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" \
+          GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT="${LOCKWAIT:-900}" \
+          bash "${SX:-$S}" "$@" >"$T/out" 2>"$T/err"; }
+paced() { if [ -e "$T/paced/log" ]; then grep -c '' "$T/paced/log"; else echo 0; fi; }
 ROW='| 2026-12-01 10:00 PST | the tool | it blocked a read | open |'
 
 # 1. one row from three arguments
@@ -278,4 +281,19 @@ dbase; run --count; rc=$?
 dbase; run --count --since 2026-12-02; [ "$(cat "$T/out")" = "shipped=1 since=2026-12-02 marked=4 rows=10 dated=2 closed=2" ] && ok "--since narrows shipped only; dated and closed are totals" || bad "count since dated: out=[$(cat "$T/out")]"
 dbase; run --count; grep -qE '^shipped=[0-9]+ since=[^ ]+ marked=[0-9]+ rows=[0-9]+ dated=[0-9]+ closed=[0-9]+$' "$T/out" && ok "the old fields keep their order; the new ones come last" || bad "count order: out=[$(cat "$T/out")]"
 sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --closed "other tool" 'gone'; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=3 dated=1 closed=1" ] && ok "rows marked by --dated and --closed are counted by --count" || bad "dated closed then count: out=[$(cat "$T/out")]"
+
+# 17. every write goes through the host's write pacer (scripts/gh-paced.sh); reads do not
+rm -rf "$T/paced"; base; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(paced)" = 1 ] && grep -q 'api PUT' "$T/paced/log" && ok "a new row's PUT went through the pacer (one line in its log)" || bad "paced row: rc=$rc paced=$(paced) err=[$(cat "$T/err")]"
+rm -rf "$T/paced"; sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --closed "other tool" 'gone'; run --shipped "it blocked a read" abc1234
+[ "$(paced)" = 3 ] && [ "$(puts)" = 3 ] && ok "--dated, --closed and --shipped each paced: three PUTs, three pacer lines" || bad "paced marks: paced=$(paced) puts=$(puts)"
+rm -rf "$T/paced"; cbase; run --count; run --dry-run "the tool" "it blocked a read" "open"; [ "$(paced)" = 0 ] && ok "reads (--count, --dry-run) are not paced writes" || bad "reads paced: $(paced)"
+# the holder IS the sleep (exec), so killing its pid frees the lock and leaves no child behind
+rm -rf "$T/paced"; mkdir -p "$T/paced"; ( exec 8>>"$T/paced/lock"; flock 8; exec sleep 30 ) & HOLDER=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do flock -n "$T/paced/lock" true || break; sleep 0.2; done
+base; LOCKWAIT=0 run "the tool" "it blocked a read" "open"; rc=$?; kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+[ "$rc" = 3 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'pacer' "$T/err" && ok "the pacer not taking its token: 3, nothing sent, said by name" || bad "pacer refused: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+mkdir -p "$T/solo"; cp "$S" "$T/solo/friction-row.sh"; base; SX="$T/solo/friction-row.sh" run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 3 ] && [ ! -e "$T/fx/calls" ] && grep -q 'gh-paced.sh' "$T/err" && ok "no pacer beside the script: 3 before any call" || bad "no pacer: rc=$rc err=[$(cat "$T/err")]"
+
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
