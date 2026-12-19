@@ -639,6 +639,16 @@ done
 STUB_SDR_FAIL=1 bash "$S" --detach "$T/d17/f.log" --wait 20 -- touch "$T/ran17h" 2> "$T/e17h"; rc=$?
 sleep 1; [ $rc -eq 75 ] && [ ! -e "$T/ran17h" ] && grep -q 'could not start the job' "$T/e17h" \
   && ok "systemd-run failing: 75, CMD not run" || bad "17h: rc $rc $(cat "$T/e17h")"
+# 17i. the run again (the unit's, and the capped one's) keeps its sides and their bound: --side met --detach in a merge
+bash "$S" --detach "$T/d17/s.log" --wait 20 --side-max 7 --side "touch '$T/side17i'" -- sleep 1 2> "$T/e17i"; rc=$?
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^heavy-run: exit' "$T/d17/s.log" 2>/dev/null && break; sleep 1; done
+[ $rc -eq 0 ] && [ -e "$T/side17i" ] && grep -q '^heavy-run: exit 0 ' "$T/d17/s.log" \
+  && ok "--detach with a side: the side ran in the unit, exit 0" || bad "17i: rc $rc side $([ -e "$T/side17i" ] && echo ran || echo missing) $(cat "$T/e17i" "$T/d17/s.log" 2>/dev/null)"
+grep -qx -- '--side-max' "$STUB_SDR_LOG" && grep -A1 -x -- '--side-max' "$STUB_SDR_LOG" | grep -qx 7 \
+  && ok "--detach passes --side-max 7 to the unit" || bad "17i: the unit's arguments lost --side-max 7: $(tr '\n' ' ' < "$STUB_SDR_LOG")"
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=10 bash "$S" --wait 20 --side "touch '$T/side17j'" -- sleep 1 2> "$T/e17j"; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/side17j" ] && ok "capped with a side: the side ran under the cap, 0" \
+  || bad "17j: rc $rc side $([ -e "$T/side17j" ] && echo ran || echo missing) $(cat "$T/e17j")"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
