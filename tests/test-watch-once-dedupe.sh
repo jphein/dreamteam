@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dreamteam tests — watch-once.sh repeats (Sen 12-18 21:1x; any source since 12-19 00:4x): an identical line is printed
-# once per WATCH_ONCE_DEDUPE_SECS window, except [plan-chat] lines, and the known ocloud2 fleetwatch-run red is skipped.
+# once per WATCH_ONCE_DEDUPE_SECS window, except [plan-chat] lines; a fleetwatch-run fail line is decided by the
+# known-red judge (FW_KNOWN_RED; a fake here, never the real one), not by a host string (dreamteam 493).
 # Hermetic: scripts/watch-once.sh runs WHOLE from a copy of the tree under test, with sen-watch.sh replaced by a stub
 # that prints the lines of $STUB_LINES and then sleeps a little; a private SEN_WATCH_STATE per case. No journal, no
 # network; the live watch, its state and its lock are never touched.
@@ -27,7 +28,7 @@ EOF
 run() {
   local st=$1; shift
   printf '%s\n' "$@" > "$T/lines"
-  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" FW_KNOWN_RED="${FWJ:-$T/no-judge}" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
   echo $? > "$T/rc"
 }
 out() { cat "$T/out"; }
@@ -102,17 +103,22 @@ echo "$(( $(date +%s) + 3600 )) $h" > "$S10/watch-once-seen"
 run "$S10" "$CF"
 [ "$(out)" = "$CF" ] && ok "10: a future-stamped record does not silence a line" || bad "10: a future-stamped record does not silence a line" "$(out)"
 
-# 11. the known ocloud2 fleetwatch-run red (host list cut to "…") is skipped
+# fake judges (the shape of realmwatch's fw-known-red.py): only the known red, and something new
+printf '#!/usr/bin/env python3\nimport sys\nprint("run.json: 22 steps, 1 failed")\nprint("  known  hostchecks: [\x27ocloud2\x27]")\nsys.exit(1)\n' > "$T/judge-known"
+printf '#!/usr/bin/env python3\nimport sys\nprint("run.json: 22 steps, 2 failed")\nprint("  known  hostchecks: [\x27ocloud2\x27]")\nprint("  NEW    aptsources: x")\nsys.exit(2)\n' > "$T/judge-new"
+
+# 11. the known ocloud2 fleetwatch-run red (host list cut to "…") is skipped when the judge reads only the known red
 S11="$T/s11"; mkdir -p "$S11"
 OC='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 6 of 22 steps failed (agent_creds, aptsources, cve_exposure, hostchecks, unitpath …): outside-facing hosts not read: … at 12-18 21:08 · realmwatch: journalctl --user -u realm-fleetwatch'
-run "$S11" "$OC" "$MARK"
-[ "$(out)" = "$MARK" ] && ok "11: the ocloud2 fleetwatch-run variant is skipped" || bad "11: the ocloud2 fleetwatch-run variant is skipped" "$(out)"
+FWJ="$T/judge-known" run "$S11" "$OC" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "11: the ocloud2 fleetwatch-run variant is skipped (judge: only the known red)" || bad "11: the ocloud2 fleetwatch-run variant is skipped (judge: only the known red)" "$(out)"
 
-# 12. the existing jphein skip still holds, and another fleetwatch-run fail still comes through
+# 12. no host-string skip: with a judge that names something new, the jphein line is printed
 JP='[check-fail] CHECK fleetwatch-run fail · 1 of 22 steps failed (hostchecks): hosts not read: jphein at 12-18 07:23 · realmwatch'
 OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of 22 steps failed (aptsources) · realmwatch'
-run "$S11" "$JP" "$OTHER"
-[ "$(out)" = "$OTHER" ] && ok "12: the jphein skip holds; another fleetwatch-run fail is printed" || bad "12: the jphein skip holds; another fleetwatch-run fail is printed" "$(out)"
+S12="$T/s12"; mkdir -p "$S12"
+FWJ="$T/judge-new" run "$S12" "$JP" "$OTHER"
+[ "$(out)" = "$JP" ] && ok "12: the jphein line is judged, and a NEW answer prints it" || bad "12: the jphein line is judged, and a NEW answer prints it" "$(out)"
 
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

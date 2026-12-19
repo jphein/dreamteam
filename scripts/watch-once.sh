@@ -24,6 +24,8 @@
 # saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
 # 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
 # When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
+# Test seam, honoured ONLY with WATCH_ONCE_TEST_MODE=1: WATCH_ONCE_SRC, a bash command whose output lines stand in for
+# the watch (tests/test-watch-once-filter.sh), so the line filter below runs whole without a real watch.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-sen}"
@@ -32,6 +34,7 @@ case "$mode" in
   serialhub) cmd=(bash "$HOME/Projects/dreamteam/scratch/lead/serialhub-watch.sh") ;;
   *) echo "usage: watch-once.sh sen|serialhub" >&2; exit 22 ;;
 esac
+[ "${WATCH_ONCE_TEST_MODE:-}" = 1 ] && [ -n "${WATCH_ONCE_SRC:-}" ] && cmd=(bash -c "$WATCH_ONCE_SRC")
 cd "$ROOT" || exit 1
 # one watch per mode: a second copy loses the check-fail follower lock and exits at
 # once on "another follower holds the lock" (Sen started duplicates 12-15 04:23 and 05:4x).
@@ -64,6 +67,35 @@ if [ "$mode" = sen ]; then
     fi
   fi
 fi
+# fw_known_red: 0 when the newest fleetwatch run is ONLY the known red, by realmwatch's judge (friction 520878a, Sen
+# 18:3x 12-17). The check line elides the hosts ("hosts not read: …"), so no string match can tell a known host from a
+# new one. The judge (FW_KNOWN_RED, default realmwatch's fw-known-red.py) prints "  known  <step>: [hosts]" or
+# "  NEW    <step>: …" and exits 0 green · 1 only the known red · 2 something new. The line is dropped ONLY when ALL
+# of these hold: exit 1; nothing on stderr; the first stdout line is the judge's header ("<file>: N steps, M failed");
+# every other stdout line is a "  known  " line, and there is at least one. An uncaught exception also exits 1, and
+# it can come after a known line was printed (xreview r1, dreamteam 493), so exit 1 plus a known line is not proof:
+# its traceback on stderr, or any line that is neither header nor known, shows the line. A missing judge, a crash, a
+# hang (cut at FW_KNOWN_RED_TIMEOUT s, default 20) or any other answer shows the line.
+fw_known_red() {
+  local judge="${FW_KNOWN_RED:-$HOME/Projects/realmwatch/scratch/j5-79878436/fw-known-red.py}" out rc errf l n=0 known=0
+  [ -f "$judge" ] || return 1
+  errf=$(mktemp) || return 1
+  out=$(timeout "${FW_KNOWN_RED_TIMEOUT:-20}" python3 -I "$judge" 2>"$errf"); rc=$?
+  if [ -s "$errf" ]; then rm -f -- "$errf"; return 1; fi
+  rm -f -- "$errf"
+  [ "$rc" = 1 ] || return 1
+  while IFS= read -r l; do
+    n=$((n + 1))
+    if [ "$n" = 1 ]; then
+      [[ "$l" =~ ^[^\ ].*:\ [0-9]+\ steps,\ [0-9]+\ failed$ ]] || return 1
+    elif [[ "$l" == "  known  "* ]]; then
+      known=$((known + 1))
+    else
+      return 1
+    fi
+  done <<<"$out"
+  [ "$known" -gt 0 ]
+}
 exec 3< <(export SECRET_NOTE_OK=1; exec python3 -I "$ROOT/scripts/lib/die-with-parent.py" -- "${cmd[@]}" 2>&1)
 wpid=$!
 said=0
@@ -107,8 +139,7 @@ while IFS= read -r line <&3; do
     *"from=agent@familiar: [raven "*"] status.realm.watch RECOVERY: "*) continue ;;  # status-page recovery notices (the failures still come through); 12-15 18:4x
     *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
     *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
-    *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
-    *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when dt#493 (judge the line by realmwatch's known-red script) merges
+    *"[check-fail] CHECK fleetwatch-run fail"*) fw_known_red && continue ;;  # only the known red, by realmwatch's judge (above); every fleetwatch line, the jphein one too (a host string is not proof: dreamteam 493 r1)
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
   esac
   case "$line" in
