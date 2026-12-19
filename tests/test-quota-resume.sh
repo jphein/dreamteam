@@ -594,18 +594,45 @@ t "a seat serving: Enter is pressed on the bounced line, at once, and nothing el
 t "…the pane was captured again before the key and once more for the read-back" bash -c '[ "$(grep -c "capture-pane -e -p -t %7" "$1")" = 3 ]' _ "$T/tmux.log"
 t "…and the line says resumed, naming the SESSION" grep -q 'warn · 2 panes read, 1 walled: fx-seat (seat wall: Enter pressed on the line in its box, resumed)' <<<"$(L)"
 
-sstart; sreal   # no second pane file: the read-back shows the very same wall
-t "a bounce: the notice still up after the read-back is named, Enter was pressed once" bash -c 'grep -q "fx-seat (seat wall: Enter pressed on the line in its box, bounced: the notice is still up, next try in 10 min)" <<<"$1" && [ "$(grep -c "^tmux send-keys" "$2")" = 1 ]' _ "$(L)" "$T/tmux.log"
-: > "$T/tmux.log"; rm -f "$T/cap.count"; sreal
-t "once per 10 min per pane: the next run sends no key and says when it tries again" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: tried 0 min ago, next try in 10 min)" <<<"$2"' _ "$T/tmux.log" "$(L)"
-python3 -I -c 'import json, sys, time, glob
+# age_seat N: the pane's last try N seconds ago, its bounce mark moved back by the same amount (time passing, as
+# the next run reads the state file)
+age_seat() { python3 -I -c 'import json, sys, time, glob
 for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
     d = json.load(open(f))
-    for k in list(d):
-        if k.startswith("_seat:"): d[k] = time.time() - 601
-    json.dump(d, open(f, "w"))' "$S"
-: > "$T/tmux.log"; rm -f "$T/cap.count"; working_pane "$T/seatpane.second"; sreal
-t "…and after 10 min it is tried again" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+    for k in [k for k in d if k.startswith("_seat:")]:
+        delta = d[k] - (time.time() - int(sys.argv[2]))
+        d[k] -= delta
+        b = "_seatbounce:" + k[len("_seat:"):]
+        if b in d: d[b] -= delta
+    json.dump(d, open(f, "w"))' "$S" "$1"; }
+bounce_mark() { cat "$S"/quota_resume_state.*.json 2>/dev/null | grep -c '"_seatbounce:%7"'; }
+# TOOLING-FRICTION 2026-12-18 19:14 (a lane host): Enter on the faint line bounced at 19:13, and "continue" typed by hand
+# a minute later resumed the lane. A bounce of THAT key switches the pane to the typed path, tried after 2 min.
+sstart; sreal   # no second pane file: the read-back shows the very same wall
+t "a bounce of Enter on the faint line: named, Enter pressed once, the typed path next in 2 min" bash -c 'grep -q "fx-seat (seat wall: Enter pressed on the line in its box, bounced: the notice is still up, next try in 2 min)" <<<"$1" && [ "$(grep -c "^tmux send-keys" "$2")" = 1 ] && [ "$3" = 1 ]' _ "$(L)" "$T/tmux.log" "$(bounce_mark)"
+: > "$T/tmux.log"; rm -f "$T/cap.count"; sreal
+t "within the 2 min the next run sends no key and says when it tries again" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: tried 0 min ago, next try in 2 min)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+age_seat 121
+: > "$T/tmux.log"; rm -f "$T/cap.count"; echo typed > "$T/gap-mode"; echo 4 > "$T/second-from"; working_pane "$T/seatpane.second"; sreal
+t "after 2 min the faint line is typed over: continue, then Enter, and the line says so" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume: per-seat usage wall, a seat serves again) \[" "$1" && grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: continue typed over the faint line (Enter on it bounced), resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+t "…and the resume clears the bounce mark: the next wall gets Enter on its faint line again" bash -c '[ "$1" = 0 ]' _ "$(bounce_mark)"
+sstart; sreal; age_seat 121; : > "$T/tmux.log"; rm -f "$T/cap.count" "$T/gap-mode"; sreal   # the typed-over try bounces too
+t "a typed-over try that bounces as well waits the full 10 min, and no Enter follows text that never landed" bash -c '! grep -q "send-keys -t %7 Enter" "$1" && grep -q "continue typed over the faint line (Enter on it bounced), changed during the gap" <<<"$2"' _ "$T/tmux.log" "$(L)"
+rm -f "$T/cap.count"; echo typed > "$T/gap-mode"; age_seat 121; : > "$T/tmux.log"; sreal
+t "…the typed-over text landed, the notice still up after: bounced, next try in 10 min" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "continue typed over the faint line (Enter on it bounced), bounced: the notice is still up, next try in 10 min" <<<"$2"' _ "$T/tmux.log" "$(L)"
+: > "$T/tmux.log"; rm -f "$T/cap.count" "$T/gap-mode"; age_seat 121; sreal
+t "once per 10 min after that: no key at 2 min" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: tried 2 min ago, next try in 8 min)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+age_seat 601; : > "$T/tmux.log"; rm -f "$T/cap.count"; echo typed > "$T/gap-mode"; echo 4 > "$T/second-from"; working_pane "$T/seatpane.second"; sreal
+t "…and after 10 min it is tried again, still typed over" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "fx-seat (seat wall: continue typed over the faint line (Enter on it bounced), resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+# no frame around the prompt (pane_plain: none) under the notice: named in the line, never silent, no key
+python3 -I -c 'import re, sys
+rule = re.compile(r"^[─━]{8,}$")
+out = [l for l in open(sys.argv[1], encoding="utf-8").read().split("\n") if not rule.match(re.sub(r"\x1b\[[0-9;]*m|\x1b\]8;[^\x07\x1b]*(\x07|\x1b\\)", "", l).strip())]
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(out))' "$SEATFX" "$T/seatpane"
+t "the frameless variant reads as none" bash -c '[ "$(python3 -I "$1" --state < "$2")" = none ]' _ "$ROOT/scripts/lib/pane_plain.py" "$T/seatpane"
+sstart; sreal
+t "a seat notice with no input box read: no key, and the pane is NAMED in the line" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: no input box read on screen: not typed into)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+cp "$SEATFX" "$T/seatpane"
 
 quota '"live_seats":0,' "$(seat claude active 0.98 0.95)"
 sstart; sreal
