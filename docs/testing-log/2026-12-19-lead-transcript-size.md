@@ -10,14 +10,14 @@ and an I/O stall report that morning measured 547 MB a minute read from the NVMe
 - `docs/CHECKS.md` row `lead-transcript-size`.
 - `docs/LEAD-ROTATION.md`, the procedure the lead runs on itself.
 
-**Suite: `tests/test-lead-transcript-size.sh`, 57 checks.** Every transcript is sparse (`truncate -s`), so nothing
+**Suite: `tests/test-lead-transcript-size.sh`, 59 checks (57 at the first commit).** Every transcript is sparse (`truncate -s`), so nothing
 real is written or read. It checks:
 - ok, warn and fail, and the four edges (exactly a limit is not over it);
 - limits from env, from config, and env over config;
 - a bad limit, and a warn limit not below the fail limit, are a fail;
 - no lead record, a record without a session id, a `session=` that is not an id, or a record others can write is a
   fail that says why, never an ok;
-- no transcript of the id is a fail;
+- a record whose id has no .jsonl is a fail that names the id, never an ok;
 - **the positive control:** a 900 MB transcript of another session, newer than the lead's, is not reported. The same
   file IS reported once the record names it, so the instrument can see;
 - a symlink, or a directory at the name, is refused;
@@ -38,6 +38,7 @@ itself.
 | fail threshold never applied | 4 |
 | the newest file measured instead of the id's | 4 |
 | a missing record reported as ok | 7 |
+| a record whose transcript is missing reported as ok | 2 |
 
 **Not covered:**
 - No timer or units.
