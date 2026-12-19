@@ -55,6 +55,18 @@ mut remainon '/^Type=oneshot/a RemainAfterExit=On' p
 # near miss: an explicit false value is the default and must still be ACCEPTED
 sed '/^Type=oneshot/a RemainAfterExit=no' "$S" > "$d/remainno.service"
 if judge "$d/remainno.service" "$T"; then ok; else bad "RemainAfterExit=no is accepted"; fi
+# xreview r2 #1, #2: systemd joins a line that ends in \ with the next one, and a repeated [Service] section's LAST
+# assignment wins. The judge must read the effective value, not the physical lines.
+# appended <name> <text added to the end of the service> <0 accepted | 1 refused>
+appended() {
+  { cat "$S"; printf '%s' "$2"; } > "$d/$1.service"
+  if judge "$d/$1.service" "$T"; then r=0; else r=1; fi
+  if [ "$r" = "$3" ]; then ok; else bad "appended $1 is $([ "$3" = 0 ] && echo accepted || echo refused)"; fi
+}
+appended remaincont $'\n[Service]\nRemainAfterExit=\\\nyes\n' 1
+appended remaincontspaced $'\n[Service]\nRemainAfterExit = \\\n   true\n' 1
+appended remainoverride $'\n[Service]\nRemainAfterExit=yes\n\n[Service]\nRemainAfterExit=no\n' 0
+appended remainreverse $'\n[Service]\nRemainAfterExit=no\n\n[Service]\nRemainAfterExit=yes\n' 1
 
 if command -v systemd-analyze >/dev/null 2>&1; then
   u="$d/u"; mkdir -p "$u"
