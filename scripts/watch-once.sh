@@ -81,13 +81,16 @@ fw_known_red() {
   [ -f "$judge" ] || return 1
   errf=$(mktemp) || return 1
   out=$(timeout "${FW_KNOWN_RED_TIMEOUT:-20}" python3 -I "$judge" 2>"$errf"); rc=$?
+  # the answer, for the repeat dedupe: a line the judge now answers differently is a new line (xreview 493 r2 3)
+  FW_ANSWER="rc$rc $( [ -s "$errf" ] && echo err) $(printf '%s' "$out" | sha256sum | cut -c1-16)"
   if [ -s "$errf" ]; then rm -f -- "$errf"; return 1; fi
   rm -f -- "$errf"
   [ "$rc" = 1 ] || return 1
   while IFS= read -r l; do
     n=$((n + 1))
     if [ "$n" = 1 ]; then
-      [[ "$l" =~ ^[^\ ].*:\ [0-9]+\ steps,\ [0-9]+\ failed$ ]] || return 1
+      # one path with no space before the counts, never a NEW line in the header's shape (xreview 493 r2 1)
+      [[ "$l" =~ ^[^[:space:]]+:\ [0-9]+\ steps,\ [0-9]+\ failed$ ]] && [[ "$l" != NEW* ]] || return 1
     elif [[ "$l" == "  known  "* ]]; then
       known=$((known + 1))
     else
@@ -126,6 +129,7 @@ seen_recently() {
 }
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
+  FW_ANSWER=""   # set only by fw_known_red, for this line
   case "$line" in
     *"CHECK quota-resume"*" ok · "*" panes read, 0 walled"*) continue ;;
     *"CHECK quota-resume warn"*"Claude Code resumes it at"*"not typed into"*) continue ;;  # a seat wall Claude Code resumes by itself; repeats every 2 min
@@ -144,7 +148,7 @@ while IFS= read -r line <&3; do
   esac
   case "$line" in
     "[plan-chat]"*) ;;   # JP's channel is never deduped (its watch keeps a cursor and does not replay)
-    *) seen_recently "$line" && continue ;;
+    *) seen_recently "$line${FW_ANSWER:+ · judge $FW_ANSWER}" && continue ;;   # a fleetwatch line keys on the judge's answer too
   esac
   printf '%s\n' "$line"
   said=1

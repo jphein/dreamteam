@@ -113,6 +113,12 @@ got=$(first "$T/j/known" "$FWJ")
 printf '#!/usr/bin/env python3\nimport sys\nprint("NEW aptsources: 22 steps, 1 failed")\nprint("  known  hostchecks: [\x27ocloud2\x27]")\nsys.exit(1)\n' > "$T/j/newhead1"
 got=$(first "$T/j/newhead1")
 [ "$got" = "$FW" ] && ok "exit 1 whose first line is a header-shaped NEW line is shown" || bad "header-shaped NEW shown" "$got"
+printf '#!/usr/bin/env python3\nimport sys\nprint("NEW: 22 steps, 1 failed")\nprint("  known  hostchecks: [\x27ocloud2\x27]")\nsys.exit(1)\n' > "$T/j/newhead2"
+got=$(first "$T/j/newhead2")
+[ "$got" = "$FW" ] && ok "a first line NEW: (no space, header shape) is no header either" || bad "NEW: header shown" "$got"
+printf '#!/usr/bin/env python3\nimport sys\nprint("aptsources failed: 22 steps, 1 failed")\nprint("  known  hostchecks: [\x27ocloud2\x27]")\nsys.exit(1)\n' > "$T/j/spacehead1"
+got=$(first "$T/j/spacehead1")
+[ "$got" = "$FW" ] && ok "a first line with a space before the counts is no header" || bad "spaced header shown" "$got"
 # xreview r2 (dreamteam 493) 3: the repeat dedupe never hides a fleetwatch line the judge now answers differently. Two
 # runs share one state dir within the window: shown under a green judge, then a NEW answer shows it again; the same
 # answer twice is still deduped (control)
@@ -121,7 +127,10 @@ again() {   # again <state dir> <judge path>: the first line watch-once prints f
       WATCH_ONCE_SRC="printf '%s\n%s\n' $(printf '%q' "$FW") $(printf '%q' "$NEXT"); sleep 30" \
       timeout 25 bash "$ROOT/scripts/watch-once.sh" sen 2>/dev/null
 }
-mkdir -p "$T/d1" "$T/d2"
+mkdir -p "$T/d1" "$T/d2" "$T/d3"
+g1=$(again "$T/d3" "$T/j/newother2"); g2=$(again "$T/d3" "$T/j/new")
+[ "$g1" = "$FW" ] && [ "$g2" = "$FW" ] && ok "a changed NEW answer under the same exit code shows the line again" \
+  || bad "same-rc changed answer re-shown" "first [$g1] second [$g2]"
 g1=$(again "$T/d1" "$T/j/green"); g2=$(again "$T/d1" "$T/j/newother2")
 [ "$g1" = "$FW" ] && [ "$g2" = "$FW" ] && ok "a changed judge answer (green, then NEW) shows the line again within the dedupe window" \
   || bad "changed answer re-shown" "first [$g1] second [$g2]"
