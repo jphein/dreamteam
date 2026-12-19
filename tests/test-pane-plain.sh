@@ -239,5 +239,22 @@ is "82e40dd7 control (green before and after): str.strip() already drops a sugge
 is "82e40dd7 control: a faint suggestion keeps its edge bar (ghost is not stripped of BORDER)" "$(ghost "$(boxed "❯ ${E}[2m| wc -l${E}[0m")")" "| wc -l"
 is "82e40dd7: an NBSP inside real typed text survives (control)" "$(typed "$(boxed "❯ run${NB}the tests")")" "run${NB}the tests"
 is "82e40dd7: a bordered empty box with NBSP" "$(typed "$(boxed "│ ❯${NB}   │")")" ""
+# --busy (Flow 3010dc18): is a turn running? The footer's "esc to interrupt", or a live spinner just above the frame;
+# a past-tense completion nearer the frame is idle; a quoted "esc to interrupt" in the transcript is not the footer.
+busyw() { printf '%s' "$1" | python3 -I "$PP" --busy; }
+FOOTBUSY="● out
+────
+❯ 
+────
+  Fable 5.2 · ctx 50% (500k/1M) · esc to interrupt"
+is "--busy: 'esc to interrupt' in the footer is busy" "$(busyw "$FOOTBUSY")" "busy"
+is "--busy: the same pane without it is idle" "$(busyw "${FOOTBUSY% · esc to interrupt}")" "idle"
+is "--busy: a live spinner above the frame is busy" "$(busyw "$(printf '● out\n✻ Thinking… (12s · ↓ 1.2k tokens)\n\n%s' "$(boxed '❯ ')")")" "busy"
+is "--busy: a bare gerund spinner is busy" "$(busyw "$(printf '● out\n· Unfurling…\n%s' "$(boxed '❯ ')")")" "busy"
+is "--busy: a past-tense completion is idle" "$(busyw "$(printf '● out\n✻ Worked for 3m 2s\n%s' "$(boxed '❯ ')")")" "idle"
+is "--busy: the newest wins (an old spinner above a completion is idle)" "$(busyw "$(printf '✻ Thinking… (2s)\n● out\n✻ Cooked for 1m 58s · done 11:12 AM\n%s' "$(boxed '❯ ')")")" "idle"
+is "--busy: a quoted 'esc to interrupt' above the frame is not the footer" "$(busyw "$(printf '● The footer says esc to interrupt while a turn runs\n%s' "$(boxed '❯ ')")")" "idle"
+is "--busy: an output sentence with an ellipsis is no spinner" "$(busyw "$(printf '● I will look at it…\n%s' "$(boxed '❯ ')")")" "idle"
+is "--busy: no input box on screen is none" "$(busyw "● out")" "none"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

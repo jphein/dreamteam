@@ -5,6 +5,7 @@
     tmux capture-pane -p -e -t <pane> | pane_plain.py --typed    what is really typed in the input box (or nothing)
     tmux capture-pane -p -e -t <pane> | pane_plain.py --ghost    the faint suggestion in the input box (or nothing)
     tmux capture-pane -p -e -t <pane> | pane_plain.py --state    typed | queued | ghost | empty | none (one word)
+    tmux capture-pane -p -e -t <pane> | pane_plain.py --busy     busy | idle | none (one word: is a turn running?)
 
 Why (measured 2026-11-21 17:38 on a lane pane): Claude Code shows its predicted next prompt in the input box as a
 PLACEHOLDER, rendered faint (SGR 2, `ESC[2m`). `capture-pane -p` drops the attribute, so the suggestion reads as
@@ -32,6 +33,16 @@ line, stands IN ITS PLACE: under the box inside the frame, or on the first line 
 nothing but that hint rendered FAINT, its placeholder while a line waits behind a running turn, measured on
 2.1.337; input waits behind the turn, and on an idle lane the lane is walled, L318), `ghost` (only a faint suggestion), `empty`, `none`
 (no input box on screen). Typed text that contains the hint's words, or starts with them, is typed text.
+
+--busy (Flow 3010dc18, Sen 2026-12-18 15:3x: the sweep's /compact went to panes mid-turn, three to one lane in a day):
+`busy` when a turn runs, `idle` when none does, `none` with no input box on screen. A turn runs when (1) the FOOTER,
+any line below the box's frame, says "esc to interrupt" (Claude Code's live UI; never a quote), or (2) the nearest
+spinner line just above the frame (at most 8 non-blank lines up, newest first) is present-progressive: a spinner glyph
+(· ✢ ✳ ✶ ✻ ✽ * ●), ONE word ending in "…", then nothing or a "(…)" (e.g. "✻ Thinking… (12s · ↓ 1.2k tokens)").
+A past-tense completion ("✻ Worked for 3m 2s", "✻ Cooked for 1m 58s · done 11:12 AM") nearer the frame ends the
+search: idle (the newest wins; agent-activity.sh's rule). A quoted "esc to interrupt" in the transcript above the
+frame is not the footer and does not count. Only the exact word `idle` means idle to a caller: a reader that fails
+prints the pane text, which is never `idle`.
 
 Never hides typed text by mistake: bytes that are not valid UTF-8 are kept, and if anything in here raises, the
 input is printed with its escape codes stripped and nothing removed (exit 0): a reader then sees MORE, not less.
@@ -166,18 +177,53 @@ def process(text):
     return out, typed, ghost, state
 
 
+INTERRUPT = re.compile(r"esc to interrupt", re.I)
+SPIN_ACTIVE = re.compile(r"^\s*[·✢✳✶✻✽*●]\s+[A-Za-z][A-Za-z'’-]*…(\s*\(.*)?\s*$")
+SPIN_DONE = re.compile(r"^\s*[·✢✳✶✻✽*●]\s+[A-Za-z][A-Za-z'’-]* for \d")
+
+
+def busy(text):
+    """→ busy | idle | none: is a turn running in this pane (see --busy above)."""
+    raws = text.split("\n")
+    wholes = [split_line_plain(r) for r in raws]
+    box = box_index(wholes)
+    if box is None:
+        box = hint_box(raws, wholes)
+    if box is None:
+        return "none"
+    rules = [i for i, w in enumerate(wholes) if RULE.match(w)]
+    top = max((r for r in rules if r < box), default=box)
+    bottom = min((r for r in rules if r > box), default=box)
+    if any(INTERRUPT.search(w) for w in wholes[bottom + 1:]):
+        return "busy"
+    seen = 0
+    for w in reversed(wholes[:top]):
+        if not w.strip():
+            continue
+        seen += 1
+        if seen > 8:
+            break
+        if SPIN_DONE.match(w):
+            return "idle"
+        if SPIN_ACTIVE.match(w):
+            return "busy"
+    return "idle"
+
+
 def split_line_plain(raw):
     return CSI.sub("", OTHER_ESC.sub("", raw))
 
 
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
-    if mode not in ("", "--typed", "--ghost", "--state"):
-        print("usage: pane_plain.py [--typed | --ghost | --state] < capture-pane -p -e output", file=sys.stderr)
+    if mode not in ("", "--typed", "--ghost", "--state", "--busy"):
+        print("usage: pane_plain.py [--typed | --ghost | --state | --busy] < capture-pane -p -e output", file=sys.stderr)
         return 22
     data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
     try:
         lines, typed, ghost, state = process(data)
+        if mode == "--busy":
+            state = busy(data)
     except Exception:                                  # show more, never less
         sys.stdout.buffer.write(split_line_plain(data).encode("utf-8", "surrogateescape"))
         return 0
@@ -185,7 +231,7 @@ def main(argv):
         text = typed
     elif mode == "--ghost":
         text = ghost
-    elif mode == "--state":
+    elif mode in ("--state", "--busy"):
         text = state
     else:
         text = "\n".join(lines)

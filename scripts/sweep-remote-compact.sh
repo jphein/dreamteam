@@ -9,14 +9,24 @@
 #
 # Usage: sweep-remote-compact.sh [--dry-run]
 #   For each registered, unparked lane whose host is not this one: read its pane over ssh (the ONE pane of the tmux
-#   session of its exact name; two panes or none = said, not guessed), and when ctx >= threshold, the pane is not
-#   busy, its input box holds nothing typed, and the lane was not nudged in the last 6 h: `poke.sh <lane> /compact`.
-#   Prints one line per lane acted on or unreadable, in the sweep's own wording:
+#   session of its exact name; two panes or none = said, not guessed), and when ctx >= threshold, the pane is idle
+#   (pane_plain.py --busy: no "esc to interrupt" in the footer, no live spinner above the box), its input box is
+#   empty or a faint suggestion (pane_plain.py --state: never typed, queued or no box), no attempt was made in the last
+#   30 min and no send was confirmed in the last 6 h: `poke.sh <lane> /compact`.
+#   Prints one line per lane acted on, held or unreadable, in the sweep's own wording:
 #     pane <lane>@<host>: ctx N% → /compact sent (item 2)
+#     pane <lane>@<host>: ctx N% → /compact held (busy | queued | typed text in its box | no input box | tried N min ago)
 #     pane <lane>@<host>: UNREAD (<why>)      pane <lane>@<host>: ctx N% → /compact NOT taken (poke exit C)
+#   ONE SEND PER 30 MIN (Flow 3010dc18, Sen 2026-12-18 15:3x): one lane got three /compacts in a day
+#   and ubox0 two, sent mid-turn ("esc to interrupt" on screen, which the old spinner regex missed) and repeated every
+#   pass because the 6 h marker was written only when poke.sh exited 0 (a /compact hides the input box, so poke's
+#   read-back says "submission unknown", exit 5; the live marker dir held no marker at all). The attempt marker
+#   (tried-<lane>) is written BEFORE poke runs, whatever its exit; the 6 h marker (nudged-<lane>) still follows a
+#   confirmed send. A held pane is compacted on the first idle pass.
 #   A lane that cannot be read is SAID, never skipped in silence. Exit 0 unless the registry cannot be read (1).
 # Env (seams for the tests): SRC_REGISTRY (lane-registry.sh), SRC_SSH, SRC_POKE, SRC_PLAIN (pane_plain.py), SRC_HOST,
-#   SRC_STATE (nudge markers), SRC_THRESHOLD (45), SRC_HOLD (21600 s between nudges).
+#   SRC_STATE (nudge markers), SRC_THRESHOLD (45), SRC_HOLD (21600 s between nudges), SRC_RETRY_HOLD (1800 s between
+#   attempts).
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 REG="${SRC_REGISTRY:-$ROOT/scripts/lane-registry.sh}"
@@ -24,7 +34,7 @@ POKE="${SRC_POKE:-$ROOT/scripts/poke.sh}"
 PLAIN="${SRC_PLAIN:-$ROOT/scripts/lib/pane_plain.py}"
 HOST="${SRC_HOST:-$(hostname -s 2>/dev/null || hostname)}"
 ST="${SRC_STATE:-$HOME/.local/state/sweep-remote-compact}"
-THR="${SRC_THRESHOLD:-45}"; HOLD="${SRC_HOLD:-21600}"
+THR="${SRC_THRESHOLD:-45}"; HOLD="${SRC_HOLD:-21600}"; RETRY="${SRC_RETRY_HOLD:-1800}"
 DRY=0; [ "${1:-}" = --dry-run ] && DRY=1
 rssh() { if [ -n "${SRC_SSH:-}" ]; then $SRC_SSH "$@"; else ssh -o BatchMode=yes -o ConnectTimeout=8 "$@"; fi; }
 shq() { local w=${1//\'/\'\\\'\'}; printf "'%s' " "$w"; }
@@ -43,14 +53,23 @@ while IFS=$'\t' read -r name rhost parked _; do
   raw=$(rssh "$rhost" "tmux capture-pane -p -e -t ${rp[0]} -S -30" 2>/dev/null) || raw=""
   if [ -z "$raw" ]; then echo "pane $tag: UNREAD (capture failed)"; continue; fi
   out=$(printf '%s' "$raw" | python3 -I "$PLAIN" 2>/dev/null) || { echo "pane $tag: UNREAD (the pane reader failed)"; continue; }
-  typed=$(printf '%s' "$raw" | python3 -I "$PLAIN" --typed 2>/dev/null) || { echo "pane $tag: UNREAD (the input-box reader failed)"; continue; }
+  box=$(printf '%s' "$raw" | python3 -I "$PLAIN" --state 2>/dev/null) || { echo "pane $tag: UNREAD (the input-box reader failed)"; continue; }
+  turn=$(printf '%s' "$raw" | python3 -I "$PLAIN" --busy 2>/dev/null) || turn=""
   ctx=$(printf '%s' "$out" | grep -oE 'ctx [0-9]+%' | tail -1 | grep -oE '[0-9]+')
   [ -n "$ctx" ] && [ "$ctx" -ge "$THR" ] || continue
-  busy=$(printf '%s' "$out" | tail -8 | grep -cE '^[✻*●] .*(Worked|Unfurling|Thinking|…)')
-  m="$ST/nudged-$name"
-  [ -z "$typed" ] && [ "$busy" -eq 0 ] || continue
-  if [ -f "$m" ] && [ $(( $(date +%s) - $(stat -c %Y "$m") )) -le "$HOLD" ]; then continue; fi
+  # idle means exactly the word "idle" from the reader: anything else (busy, none, a failed reader) holds
+  held=""
+  if [ "$turn" != idle ]; then held=busy; [ "$turn" = none ] && held="no input box"
+  else case "$box" in empty|ghost) ;; queued) held=queued ;; typed) held="typed text in its box" ;; *) held="no input box" ;; esac; fi
+  if [ -n "$held" ]; then echo "pane $tag: ctx ${ctx}% → /compact held ($held)"; continue; fi
+  m="$ST/nudged-$name"; a="$ST/tried-$name"; now=$(date +%s)
+  if [ -f "$m" ] && [ $(( now - $(stat -c %Y "$m") )) -le "$HOLD" ]; then continue; fi
+  if [ -f "$a" ] && [ $(( now - $(stat -c %Y "$a") )) -lt "$RETRY" ]; then
+    echo "pane $tag: ctx ${ctx}% → /compact held (tried $(( (now - $(stat -c %Y "$a")) / 60 )) min ago)"; continue
+  fi
   if [ "$DRY" = 1 ]; then echo "pane $tag: ctx ${ctx}% → would send /compact (dry run)"; continue; fi
+  # the attempt is recorded BEFORE the send, whatever poke's exit: no marker, no send
+  touch "$a" 2>/dev/null || { echo "pane $tag: ctx ${ctx}% → /compact NOT sent (the attempt marker cannot be written in $ST)"; continue; }
   bash "$POKE" "$name" /compact >/dev/null 2>&1; rc=$?
   if [ "$rc" = 0 ]; then touch "$m"; echo "pane $tag: ctx ${ctx}% → /compact sent (item 2)"
   else echo "pane $tag: ctx ${ctx}% → /compact NOT taken (poke exit $rc)"; fi
