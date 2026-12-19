@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — pr-gate.sh <owner/repo> <pr>
+# dreamteam — pr-gate.sh [--json] <owner/repo> <pr>
 #
 # "Is this PR actually green?" — the one question a merge must not get wrong.
 # REST ONLY (`gh api repos/…`): GraphQL is secondary-rate-limited and took the
@@ -25,6 +25,13 @@
 #   4  no check runs at all on the head sha (expected for a repo with no CI —
 #      e.g. palace-daemon has no .github/; gate on the local suite + review instead)
 #
+# --json (dreamteam#199): ONE object on stdout when the script exits, and every human line goes to stderr (once):
+#   {"tool":"pr-gate","ok","verdict":"green|not_green|usage|unreadable|no_checks","exit_code","repo","pr","sha",
+#    "draft","state","counted","bad","ignored","ignored_names":[…],"failing":[{"name","conclusion","status"}],"message"}
+#   (a value not reached yet is null). The exit code is the same as without it. --json needs a working jq: without
+#   one the script exits 5 before reading anything. Without --json nothing changes (tests/test-pr-json.sh compares
+#   the output, the exit code and the API calls with main's script).
+#
 # IGNORED CHECKS: external review apps that may never reach a conclusion are not
 # counted, but they ARE listed — a silent ignore is how a required check hides
 # behind a glob. Override with DREAMTEAM_GATE_IGNORE (a `|`-separated glob list).
@@ -37,6 +44,27 @@
 set -uo pipefail
 
 usage() { echo "usage: pr-gate.sh <owner/repo> <pr>   (exit: 0 green, 1 not green, 2 usage, 3 unreadable, 4 no checks)" >&2; exit 2; }
+JSON=0; MSG=""; IGN=(); FAILING=""; args=()
+for a in "$@"; do if [ "$a" = --json ]; then JSON=1; else args+=("$a"); fi; done
+set -- ${args[@]+"${args[@]}"}
+gate_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
+  local rc=$1 v obj
+  case "$rc" in 0) v=green ;; 1) v=not_green ;; 2) v=usage ;; 3) v=unreadable ;; 4) v=no_checks ;; *) v=error ;; esac
+  obj=$(printf '%s' "$FAILING" | jq -Rsc --argjson rc "$rc" --arg v "$v" --arg repo "${repo:-}" --arg pr "${pr:-}" \
+          --arg sha "${sha:-}" --arg draft "${draft:-}" --arg state "${state:-}" --arg counted "${counted:-}" --arg bad "${bad:-}" --arg msg "$MSG" '
+        def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
+        {tool: "pr-gate", ok: ($rc == 0), verdict: $v, exit_code: $rc, repo: ($repo | s), pr: ($pr | n), sha: ($sha | s),
+         draft: (if $draft == "" then null else $draft == "true" end), state: ($state | s),
+         counted: ($counted | n), bad: ($bad | n), ignored: ($ARGS.positional | length), ignored_names: $ARGS.positional,
+         failing: (split("\n") | map(select(length > 0) | split("\t") | {name: .[0], conclusion: (.[1] // ""), status: (.[2] // "")})),
+         message: ($msg | s)}' --args ${IGN[@]+"${IGN[@]}"} 2>/dev/null) \
+    || obj=$(printf '{"tool":"pr-gate","ok":false,"exit_code":%d,"error":"the JSON could not be built"}' "$rc")
+  printf '%s\n' "$obj" >&3
+}
+if [ "$JSON" = 1 ]; then
+  jq -n 1 >/dev/null 2>&1 || { echo "pr-gate: --json needs a working jq; nothing was read" >&2; printf '{"tool":"pr-gate","ok":false,"exit_code":5}\n'; exit 5; }
+  exec 3>&1 1>&2; trap 'gate_json $?' EXIT
+fi
 [ $# -eq 2 ] || usage
 repo="$1"; pr="$2"
 case "$repo" in */*) ;; *) usage ;; esac
@@ -48,7 +76,7 @@ case "$pr" in ''|*[!0-9]*) usage ;; esac
 IGNORE="${DREAMTEAM_GATE_IGNORE-DeepSource*|CodeRabbit*|Copilot*|*copilot*}"
 GH="${DREAMTEAM_GH:-gh}"
 
-say() { echo "$*"; echo "$*" >&2; }   # verdict survives a pipe (see warning above)
+say() { MSG="$*"; echo "$*"; [ "$JSON" = 1 ] || echo "$*" >&2; }   # verdict survives a pipe (see warning above); once under --json
 
 meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.head.sha, (.draft|tostring), .state] | @tsv' 2>/dev/null) \
   || { say "GATE UNREADABLE: cannot read repos/$repo/pulls/$pr"; exit 3; }
@@ -96,7 +124,7 @@ while IFS= read -r line; do
   concl="${rest%%$'\t'*}"; status="${rest#*$'\t'}"
   [ -z "$name" ] && continue
   if is_ignored "$name"; then
-    ignored=$((ignored + 1)); ignored_names="$ignored_names $name"; continue
+    ignored=$((ignored + 1)); ignored_names="$ignored_names $name"; IGN+=("$name"); continue
   fi
   counted=$((counted + 1))
   case "$concl" in
@@ -104,6 +132,7 @@ while IFS= read -r line; do
     "") bad=$((bad + 1)); echo "NOT GREEN: $name is still RUNNING (status='$status', no conclusion yet)" ;;
     *)  bad=$((bad + 1)); echo "NOT GREEN: $name conclusion='$concl' status='$status'" ;;
   esac
+  case "$concl" in success|skipped|neutral) ;; *) FAILING+="$name"$'\t'"$concl"$'\t'"$status"$'\n' ;; esac
 done <<< "$json"
 
 [ "$ignored" -gt 0 ] && echo "ignored $ignored external check(s):$ignored_names"

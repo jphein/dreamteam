@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
+# dreamteam — pr-merge.sh [--json] [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
 #
 # Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.
 # REST, not GraphQL, for the reason in pr-gate.sh's header.
@@ -28,11 +28,22 @@
 #   history must show its branches (teamclaude's upstream-sync merges). Anything else, rebase included, is a usage
 #   error before any API call. The method is named in the DRY RUN and MERGED lines, which callers quote on the PR.
 #
+# --json (dreamteam#199): ONE object on stdout when the script exits, and every human line (the gate's too) goes to stderr:
+#   {"tool":"pr-merge","ok","outcome":"merged|would_merge|gate_refused|usage|error|no_stamp","reason","exit_code","repo",
+#    "pr","title","sha","base","branch","method","dry_run","stamp":"found|missing|not_needed","gate":"passed|skipped|refused",
+#    "gate_exit","new_base_sha","branch_deleted"}   (a value not reached yet is null; reason names the refusal, e.g.
+#   pr_unreadable, file_list_unreadable, head_moved, no_stamp, gate_refused, merge_rejected). The exit code is the same
+#   as without it. --json needs a working jq: without one the script exits 5 before any API call, so nothing is merged.
+#   WITHOUT --json NOTHING CHANGES: every lane's merge runs through this script, and tests/test-pr-json.sh runs main's
+#   copy and this one through the same scenarios and compares stdout, stderr, the exit code and every API call.
+#
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
 #   2  usage error
 #   3  cannot read the PR / merge call rejected by the API
+#   4  the stamp gate refused (sensitive paths, no sen-stamp at the head)
+#   5  --json and no working jq (nothing was read or merged)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
@@ -40,8 +51,34 @@ GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 
 usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
 DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash
+JSON=0; R=""; GSTATE=""; grc=""; DELETED=""; newsha=""
+skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is reported in JSON too
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in --) break ;; --gated-sha|--method) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
+done
+merge_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
+  local rc=$1 o st obj
+  case "$rc" in 0) if [ "$DRY" = 1 ]; then o=would_merge; else o=merged; fi ;; 1) o=gate_refused ;; 2) o=usage ;; 3) o=error ;; 4) o=no_stamp ;; *) o=error ;; esac
+  [ "$rc" = 2 ] && R=usage
+  st=""; if [ -n "${files+x}" ]; then if [ -z "${hits:-}" ]; then st=not_needed; elif [ "${stamped:-0}" = 1 ]; then st=found; else st=missing; fi; fi
+  obj=$(jq -nc --argjson rc "$rc" --arg o "$o" --arg r "$R" --arg repo "${repo:-}" --arg pr "${pr:-}" --arg title "${title:-}" \
+          --arg sha "${headsha:-}" --arg base "${base:-}" --arg branch "${branch:-}" --arg method "$METHOD" --argjson dry "$DRY" \
+          --arg st "$st" --arg g "$GSTATE" --arg grc "$grc" --arg nb "$newsha" --arg del "$DELETED" '
+        def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
+        {tool: "pr-merge", ok: ($rc == 0), outcome: $o, reason: ($r | s), exit_code: $rc, repo: ($repo | s), pr: ($pr | n),
+         title: ($title | s), sha: ($sha | s), base: ($base | s), branch: ($branch | s), method: $method, dry_run: ($dry == 1),
+         stamp: ($st | s), gate: ($g | s), gate_exit: ($grc | n), new_base_sha: ($nb | s),
+         branch_deleted: (if $del == "" then null else $del == "true" end)}' 2>/dev/null) \
+    || obj=$(printf '{"tool":"pr-merge","ok":false,"exit_code":%d,"error":"the JSON could not be built"}' "$rc")
+  printf '%s\n' "$obj" >&3
+}
+if [ "$JSON" = 1 ]; then
+  jq -n 1 >/dev/null 2>&1 || { echo "pr-merge: --json needs a working jq; nothing was read or merged" >&2; printf '{"tool":"pr-merge","ok":false,"exit_code":5}\n'; exit 5; }
+  exec 3>&1 1>&2; trap 'merge_json $?' EXIT
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
+    --json)          shift ;;
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
     --gated-sha)     [ $# -ge 2 ] || usage; GATED_SHA="$2"; shift 2
@@ -70,7 +107,7 @@ case "/$repo/" in */./*|*/../*) usage ;; esac
 case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
 
 meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha] | @tsv' 2>/dev/null) \
-  || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
+  || { R=pr_unreadable; echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
 IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 
 # SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
@@ -89,22 +126,22 @@ SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)t
 # is the only complete list (3000 cap), and the head is re-read afterwards and must not have moved. Over 3000, or any unreadable answer,
 # refuses (xreview #457 r1-r3).
 nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) \
-  || { echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
-case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
-[ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
+  || { R=changed_files_unreadable; echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+case "$nchanged" in ''|*[!0-9]*) R=changed_files_unreadable; echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
+[ "$nchanged" -le 3000 ] || { R=too_many_files; echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
 if [ "$nchanged" -le 300 ]; then
   files=$("$GH" api --paginate "repos/$repo/compare/$base...$headsha" --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+    || { R=file_list_unreadable; echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+    || { R=file_list_unreadable; echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
   head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
-  [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
+  [ "$head2" = "$headsha" ] || { R=head_moved; echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 if [ -n "$hits" ]; then
   cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR")) | (.body | @base64)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+    || { R=comments_unreadable; echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
   stamped=0
   while IFS= read -r sha; do
     [ "${#sha}" -ge 7 ] && case "$headsha" in "$sha"*) stamped=1; break ;; esac
@@ -116,6 +153,7 @@ if [ -n "$hits" ]; then
         { print line }'; printf '\n'
     done <<< "$cm" | sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
   if [ "$stamped" != 1 ]; then
+    R=no_stamp
     echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
     printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
     echo "  Sen stamps or rules on the head; then post a comment line  sen-stamp: ${headsha:0:8}  citing his message. A push voids it." >&2
@@ -127,12 +165,14 @@ fi
 # Gate unless the caller already cleared THIS head. The sha comparison is the
 # whole safety of the shortcut — see --gated-sha in the header.
 if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" = "$headsha" ]; then
-  echo "gate skipped: caller already cleared ${headsha:0:8}"
+  echo "gate skipped: caller already cleared ${headsha:0:8}"; GSTATE=skipped
 else
   [ -n "$GATED_SHA" ] && echo "head moved since it was gated (${GATED_SHA:0:8} → ${headsha:0:8}) — re-gating"
   # The gate's verdict is its EXIT CODE. Do not pipe it; do not read its stdout.
   bash "$GATE" "$repo" "$pr"; grc=$?
+  GSTATE=passed
   if [ "$grc" -ne 0 ]; then
+    GSTATE=refused; R=gate_refused
     echo "NOT MERGED: gate refused $repo#$pr" >&2
     # exit 4 = no check runs (a repo without CI, e.g. Actions out): the way through is a local gate, then --gated-sha at this head
     [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha $repo $pr" >&2
@@ -148,16 +188,16 @@ fi
 
 "$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
   -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '.sha' >/dev/null 2>&1 \
-  || { echo "NOT MERGED: the merge API rejected $repo#$pr (conflict, protection, or already merged)" >&2; exit 3; }
+  || { R=merge_rejected; echo "NOT MERGED: the merge API rejected $repo#$pr (conflict, protection, or already merged)" >&2; exit 3; }
 
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
 echo "MERGED $repo#$pr into $base by $LABEL — new $base head: ${newsha:0:8}"
 
 if [ "$DELETE" -eq 1 ]; then
   if "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
-    echo "deleted branch $branch"
+    echo "deleted branch $branch"; DELETED=true
   else
-    echo "could not delete branch $branch (already gone, or protected)"
+    echo "could not delete branch $branch (already gone, or protected)"; DELETED=false
   fi
 else
   echo "kept branch $branch — pass --delete-branch to remove it."
