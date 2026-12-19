@@ -571,6 +571,7 @@ case "\$*" in
        msg=\$(grep '^tmux send-keys -t %7 -l ' "$T/tmux.log" | tail -1 | sed 's/^tmux send-keys -t %7 -l //')
        case "\$(cat "$T/gap-mode")" in
          typed) awk -v m="\$msg" 'index(\$0, "❯") { print "❯ " m; next } { print }' "$T/seatpane" ;;
+         typed-menu) awk -v m="\$msg" 'index(\$0, "❯") { print "❯ " m; print "  2. Drop it"; next } { print }' "$T/seatpane" ;;
          typed-continuing) awk -v m="\$msg" 'index(\$0, "❯") { print "❯ " m; next } { print } /Usage limit reached/ { print "    Continuing automatically at 1pm · Esc to cancel" }' "$T/seatpane" ;;
          working) printf '%s\n' '● Working on it' '' '────────' '❯ continue (auto-resume: per-seat usage wall, a seat serves again)' '────────' '✢ Wibbling… (3m 49s · ↓ 17.0k tokens)' ;;
        esac
@@ -628,6 +629,27 @@ t "…and gets no key at all: Enter would choose for the agent" bash -c '[ "$(gr
 { cat "$ROOT/tests/fixtures/trust-dialog-pane.txt"; printf '%s\n' '  ⚠ Usage limit reached · limit resets 10pm · clau.de/wrap-up'; } > "$T/seatpane"
 sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; sreal
 t "a permission dialog (the real trust prompt) with the notice below it: no key at all, named" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: a dialog is open)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+# 2026-12-19 (#514 round 1, gpt-6.1-sol; Sen 00:0x): FAINT IS NOT PROOF OF A PLACEHOLDER. A menu whose option text
+# renders faint reads as ghost, so the seat path types only into a POSITIVELY identified composer: the frame's two
+# rules enclose exactly one line, the ❯ line, and its text is not shaped like a menu option.
+R='────────────────────────────────────────'
+{ printf '%s\n' '● The branch is pushed and the PR is open.' '  Tests: 212 pass.' '' '● Which one?' '' "$R"; printf '\033[39m❯ \033[2m1. Keep the branch\033[0m\n'; printf '\033[2m  2. Drop it\033[0m\n'; printf '%s\n' "$R" '  ⚠ Usage limit reached · limit resets 10pm · clau.de/wrap-up'; } > "$T/seatpane"
+t "a menu with FAINT options (normal cursor, two lines in the frame) reads as ghost: faint alone cannot tell" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$T/seatpane"
+sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; sreal
+t "…and gets no key at all: its frame holds more than the input line" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: its frame holds more than the input line (a menu?): not typed into)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+{ printf '%s\n' '● The branch is pushed and the PR is open.' '  Tests: 212 pass.' '' '● Which one?' '' "$R"; printf '\033[2m❯ 1. Keep the branch\033[0m\n'; printf '%s\n' "$R" '  ⚠ Usage limit reached · limit resets 10pm · clau.de/wrap-up'; } > "$T/seatpane"
+t "a one-option menu ALL FAINT, the frame holding only its line, reads as ghost" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$T/seatpane"
+sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; sreal
+t "…and gets no key at all: its text is shaped like a menu option" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: its line is shaped like a menu option: not typed into)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+for opt in '2) Drop it' '  10. Later' '❯ 3. Other'; do
+  { printf '%s\n' '● The branch is pushed and the PR is open.' '  Tests: 212 pass.' '' '● Which one?' '' "$R"; printf '\033[39m❯ \033[2m%s\033[0m\n' "$opt"; printf '%s\n' "$R" '  ⚠ Usage limit reached · limit resets 10pm · clau.de/wrap-up'; } > "$T/seatpane"
+  sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; sreal
+  t "a faint option '$opt' alone in the frame: no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "shaped like a menu option" <<<"$2"' _ "$T/tmux.log" "$(L)"
+done
+# the pane read again right before Enter (the residual window is that capture to the Enter key, documented): a menu
+# drawn in the gap below our text, inside the frame, means no Enter
+cp "$SEATFX" "$T/seatpane"; sstart; echo typed-menu > "$T/gap-mode"; working_pane "$T/seatpane.second"; sreal
+t "a menu line appearing in the frame during the gap: the text is left, no Enter" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "changed during the gap: text left in the box, no Enter" <<<"$2"' _ "$T/tmux.log" "$(L)"
 cp "$SEATFX" "$T/seatpane"
 
 # an EMPTY box under the notice (the message was never restored, or someone cleared it): "continue" is typed, then Enter
@@ -838,8 +860,9 @@ t "…and the default 3 but haiku 0: no key at all, held per model" bash -c '[ "
 # the line in its box" and read back "bounced": the box held only Claude Code's faint placeholder (its predicted next
 # prompt), and Enter on a placeholder sends nothing (no user record reached the lane's transcript at 19:13:31). It
 # then held the pane for its retry interval; the lead typed continue by hand at 19:13:48 and the lane went straight
-# on. The faint text in a walled box is always a placeholder (the predicted prompt, or "Resend your message to try
-# again"), never a message that can be resent, so a faint box is typed into like an empty one: "continue", the gap,
+# on. The faint text in a walled COMPOSER is a placeholder (the predicted prompt, or "Resend your message to try
+# again"), never a message that can be resent, so a faint box is typed into like an empty one (12-19: only when
+# not_a_composer finds it the composer; a faint menu reads ghost too): "continue", the gap,
 # Enter. At most once per 30 min per pane (Sen). With live_seats 0 nothing is typed, as before.
 # No capture of tonight's pane was saved (searched serialhub and familiar; the footer is not in tmux history), so the
 # fixture is the real 12-05 capture, whose faint line is the same kind of placeholder, with tonight's reset time.
