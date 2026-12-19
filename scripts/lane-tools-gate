@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""lane-tools-gate: the forced command of ONE restricted ssh key on the lead host (docs/LANE-TOOLS.md).
+
+A lane host reaches three tools whose credentials stay on the lead host: gh (api only), gmail-fetch (read and draft verbs)
+and plan-chat (the conversation verbs). The authorized_keys line is
+
+    restrict,command="<abs path>/lane-tools-gate --key <label>" ssh-ed25519 AAAA… lane-tools
+
+so sshd runs this program whatever the client asked for, and the client's request arrives in SSH_ORIGINAL_COMMAND.
+`--key LABEL` (^[a-z0-9][a-z0-9-]{0,31}$) is this program's own argument, written in authorized_keys: the caller cannot
+change it, so it names the KEY that made the call. A forced command without exactly `--key LABEL` refuses every call.
+
+Wire format: `v1 <b64> <b64> …`, single spaces, each item the urlsafe base64 (padded) of one argv item's UTF-8 bytes.
+Nothing here parses shell text: no shell, no shlex, no eval, and the tool is started with os.execv. Anything that is not
+exactly that format refuses.
+
+  --as WHO TOOL VERB ARGS…
+    WHO   REQUIRED, ^[a-z0-9][a-z0-9-]{0,31}$: the lane's name, as the caller claims it. Exported to the tool as ASK_WHO,
+          GMAIL_FETCH_WHO and GH_PACED_WHO. A call without it refuses (and is logged with who null).
+    TOOL  gh | gmail-fetch | plan-chat. Its absolute path comes from ~/.config/lane-tools/tools.conf (`name=/abs/path`
+          lines); no entry, a relative path or a path that is not an executable file refuses. Never a PATH lookup.
+    VERB  argv[1], from the tool's allowlist (VERBS below). gh: api only, so `gh auth token` (which prints the token)
+          can never run. gmail-fetch has no send verb, and only allowlisted verbs pass, so none can be added by a caller.
+  No file reads on the lead host from a caller's arguments: a lane-host path means nothing here, and a lead-host path
+  would leak a file. gh: --input X and -F/--field k=@X only with X = "-" (stdin); --hostname refused. gmail-fetch:
+  --attach, --body, --body-file, --file, --from and --out refused (a body comes on stdin). plan-chat: none today
+  (REFUSED_FLAGS is the hook for one).
+
+Every call, allowed or refused, appends one JSON line to ~/.local/state/lane-tools-gate/calls.log (dir 0700, file 0600,
+O_APPEND, never through a symlink) BEFORE the tool starts: time, key (key-bound, from --key), who (caller-claimed, from
+--as), trust (those two marks), the client address from SSH_CONNECTION, verdict, reason, argv (the tool's argv without
+the --as pair, each item cut at 2000 chars). A line that cannot be written refuses the call: nothing runs unlogged.
+
+Exit: the tool's own status (execv replaces this process; stdin, stdout and stderr are the ssh session's) · 126 refused,
+with one line on stderr.
+"""
+import base64
+import binascii
+import datetime
+import json
+import os
+import re
+import sys
+
+REFUSE = 126
+VERBS = {
+    "gh": frozenset({"api"}),
+    "gmail-fetch": frozenset({"search", "thread", "attachments", "draft-info", "drafts", "draft", "draft-create", "draft-update"}),
+    "plan-chat": frozenset({"inbox", "show", "reply", "say", "prep", "typing", "question", "answered", "withdraw", "asked",
+                            "outcome", "asked-list", "status"}),
+}
+REFUSED_FLAGS = {           # flags whose value is a file on the lead host (or another host): refused in either form
+    "gh": frozenset({"--hostname"}),
+    "gmail-fetch": frozenset({"--attach", "--body", "--body-file", "--file", "--from", "--out"}),
+    "plan-chat": frozenset(),
+}
+WHO_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+ITEM_RE = re.compile(r"(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2}==|[A-Za-z0-9_-]{3}=)?")
+LOG_ITEM_MAX = 2000
+
+
+class Refused(Exception):
+    pass
+
+
+def decode(wire):
+    """The argv a v1 wire string carries; Refused for anything else."""
+    if wire is None:
+        raise Refused("no SSH_ORIGINAL_COMMAND (an interactive login or a direct run)")
+    parts = wire.split(" ")
+    if parts[0] != "v1":
+        raise Refused("not the v1 wire format")
+    if len(parts) < 2:
+        raise Refused("an empty argv")
+    argv = []
+    for p in parts[1:]:
+        if not ITEM_RE.fullmatch(p):
+            raise Refused("an item that is not padded urlsafe base64")
+        try:
+            raw = base64.b64decode(p.replace("-", "+").replace("_", "/"), validate=True)
+            item = raw.decode("utf-8")
+        except (binascii.Error, ValueError):
+            raise Refused("an item that does not decode to UTF-8 text")
+        if "\0" in item:
+            raise Refused("an item with a NUL byte")
+        argv.append(item)
+    return argv
+
+
+def file_args(tool, args):
+    """A reason when an argument names a file (or another host) for the lead host to read; None otherwise."""
+    flags = REFUSED_FLAGS[tool]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        name = a.split("=", 1)[0] if a.startswith("--") else a
+        if name in flags:
+            return "%s %s: a file or host argument is refused here (send the content on stdin)" % (tool, name)
+        if tool == "gh":
+            if a == "--input" or a.startswith("--input="):
+                v = a[len("--input="):] if "=" in a else (args[i + 1] if i + 1 < len(args) else None)
+                if v != "-":
+                    return "gh --input: only - (stdin) is accepted"
+            if a in ("-F", "--field") or a.startswith(("--field=", "-F")):
+                if a in ("-F", "--field"):
+                    v = args[i + 1] if i + 1 < len(args) else ""
+                else:
+                    v = a[len("--field="):] if a.startswith("--field=") else a[2:]
+                val = v.split("=", 1)[1] if "=" in v else ""
+                if val.startswith("@") and val != "@-":
+                    return "gh -F/--field k=@file: only @- (stdin) is accepted"
+        i += 1
+    return None
+
+
+def tool_path(tool):
+    conf = os.path.join(os.path.expanduser("~"), ".config", "lane-tools", "tools.conf")
+    try:
+        lines = open(conf, encoding="utf-8").read().splitlines()
+    except OSError:
+        raise Refused("no readable tools.conf")
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, path = line.split("=", 1)
+        if name.strip() != tool:
+            continue
+        path = path.strip()
+        if not os.path.isabs(path):
+            raise Refused("tools.conf gives %s a relative path" % tool)
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            raise Refused("tools.conf's path for %s is not an executable file" % tool)
+        return path
+    raise Refused("tools.conf has no entry for %s" % tool)
+
+
+def key_label(args):
+    """The --key LABEL the forced command carries (this program's own argv); Refused unless it is exactly that."""
+    if len(args) != 2 or args[0] != "--key" or not WHO_RE.fullmatch(args[1]):
+        raise Refused("the forced command carries no valid --key LABEL (fix its authorized_keys line)")
+    return args[1]
+
+
+def judge(argv):
+    """-> (who, tool, rest, path) for an allowed call; Refused otherwise."""
+    who = None
+    if argv and argv[0] == "--as":
+        if len(argv) < 2 or not WHO_RE.fullmatch(argv[1]):
+            raise Refused("--as needs a name matching %s" % WHO_RE.pattern)
+        who, argv = argv[1], argv[2:]
+    if who is None:
+        raise Refused("--as WHO is required (the lane's name)")
+    if not argv:
+        raise Refused("no tool named")
+    tool = argv[0]
+    if tool not in VERBS:
+        raise Refused("not an allowed tool")
+    if len(argv) < 2 or argv[1] not in VERBS[tool]:
+        raise Refused("%s: not an allowed verb" % tool)
+    rest = argv[1:]
+    why = file_args(tool, rest)
+    if why:
+        raise Refused(why)
+    return who, tool, rest, tool_path(tool)
+
+
+def log(record):
+    """Append one JSON line; raises OSError when it cannot."""
+    d = os.path.join(os.path.expanduser("~"), ".local", "state", "lane-tools-gate")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if os.path.islink(d) or not os.path.isdir(d):
+        raise OSError("the log dir is not a directory")
+    os.chmod(d, 0o700)
+    fd = os.open(os.path.join(d, "calls.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        data = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        if os.write(fd, data) != len(data):
+            raise OSError("a short write")
+    finally:
+        os.close(fd)
+
+
+def main():
+    wire = os.environ.get("SSH_ORIGINAL_COMMAND")
+    rec = {"time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "who": None,
+           "trust": {"who": "caller-claimed", "key": "key-bound"},
+           "client": (os.environ.get("SSH_CONNECTION") or "").split(" ")[0] or None, "verdict": "refused", "reason": "",
+           "argv": []}
+    rec["key"] = None
+    allowed = None
+    try:
+        rec["key"] = key_label(sys.argv[1:])
+        argv = decode(wire)
+        shown = argv[2:] if len(argv) >= 2 and argv[0] == "--as" else argv     # the --as pair is in "who"
+        rec["argv"] = [a[:LOG_ITEM_MAX] for a in shown]
+        allowed = judge(argv)
+        rec["who"] = allowed[0]
+        rec["argv"] = [a[:LOG_ITEM_MAX] for a in [allowed[1]] + allowed[2]]     # the tool's argv; --as is in "who"
+        rec["verdict"], rec["reason"] = "allowed", ""
+    except Refused as e:
+        rec["reason"] = str(e)
+        if not rec["argv"] and wire:
+            rec["raw"] = wire[:LOG_ITEM_MAX]
+    try:
+        log(rec)
+    except OSError as e:
+        print("lane-tools-gate: refused: the call log cannot be written (%s); nothing runs unlogged" % type(e).__name__, file=sys.stderr)
+        return REFUSE
+    if allowed is None:
+        print("lane-tools-gate: refused: %s" % rec["reason"], file=sys.stderr)
+        return REFUSE
+    who, tool, rest, path = allowed
+    if who:
+        for k in ("ASK_WHO", "GMAIL_FETCH_WHO", "GH_PACED_WHO"):
+            os.environ[k] = who
+    try:
+        os.execv(path, [path] + rest)
+    except OSError as e:
+        print("lane-tools-gate: refused: %s could not start (%s)" % (tool, type(e).__name__), file=sys.stderr)
+        return REFUSE
+
+
+if __name__ == "__main__":
+    sys.exit(main())

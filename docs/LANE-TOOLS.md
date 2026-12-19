@@ -1,0 +1,105 @@
+# Lane tools: gh, gmail-fetch and plan-chat from a lane host
+
+A lane that moves to a lane host still needs `gh`, `gmail-fetch` and `plan-chat`. Their credentials stay on the lead host.
+One ssh key, made for this purpose only, lets a lane host run a narrow set of those tools' verbs on the lead host. Nothing
+else can run through that key.
+
+| Piece | Where it runs | What it does |
+|---|---|---|
+| `scripts/lane-tools-gate` | lead host, as the forced command of one `authorized_keys` line | decodes the call, allows or refuses it, logs it, starts the tool |
+| `scripts/lane-tools-wrapper` | lane host, as `~/.local/bin/{gh,gmail-fetch,plan-chat}` (symlinks) | encodes the call and runs it over the key |
+| `scripts/claude-pin.sh` | lead host | puts a lane host on the lead host's claude version |
+
+## What the key grants
+
+| Tool | Allowed verbs (argv[1]) | Refused |
+|---|---|---|
+| `gh` | `api` | every other verb; `auth` above all (`gh auth token` prints the token); `--hostname`; `--input FILE` and `-F/--field k=@FILE` (only `-` and `@-`, stdin, pass) |
+| `gmail-fetch` | read: `search thread attachments draft-info drafts`; draft: `draft draft-create draft-update` | every other verb (`label trash-draft attachment-save consent draft-attach draft-detach draft-restore` and anything unknown; there is no send verb, and the allowlist keeps it that way); `--attach --body --body-file --file --from --out` (a body comes on stdin) |
+| `plan-chat` | `inbox show reply say prep typing question answered withdraw asked outcome asked-list status` | every other verb (`invite devices revoke delivery target bridge watch redact` and anything unknown) |
+
+- **No file arguments.** A file argument names a path on the lead host: a lane-host path means nothing there, and a
+  lead-host path would leak that file. Content goes on stdin, which ssh passes through.
+- **Every call names its caller twice.**
+  - `--key LABEL` is the gate's own argument, written in the `authorized_keys` line. The caller cannot change it, so it
+    is **key-bound**: it says which key made the call.
+  - `--as WHO` is required. It is the lane's name as the caller claims it: **caller-claimed**. It is exported to the
+    tool as `ASK_WHO`, `GMAIL_FETCH_WHO` and `GH_PACED_WHO`. The wrapper sends the first of those three it finds set on
+    the lane host, in that order, and refuses locally when none is set.
+  - Both labels match `^[a-z0-9][a-z0-9-]{0,31}$`. A forced command without exactly `--key LABEL` refuses every call.
+- **Never a shell.** The wire format is `v1` followed by one urlsafe base64 item per argv word (padded). The gate decodes it
+  and starts the tool with `execv`, so a `;`, a `$( )` or a quote in an argument is only data.
+- **Fixed program paths.** Each tool's path comes from `~/.config/lane-tools/tools.conf` on the lead host
+  (`gh=/abs/path` lines). There is never a PATH lookup. A missing entry refuses the call, and so do a relative path or a
+  file that is not executable.
+
+A refused call exits 126 with one line on stderr. An allowed call returns the tool's own exit status and output.
+
+## The log
+
+Every call, allowed or refused, is logged before the tool starts. The log is one JSON line per call in
+`~/.local/state/lane-tools-gate/calls.log` on the lead host (dir 0700, file 0600, append only, never through a symlink).
+
+Each line carries:
+- `time`, in UTC;
+- `key`, key-bound (null only when the forced command lacks `--key`);
+- `who`, caller-claimed (null when the call had no valid `--as`);
+- `trust`: `{"who": "caller-claimed", "key": "key-bound"}`;
+- `client`, the address from `SSH_CONNECTION`;
+- `verdict` and `reason`;
+- `argv`, the tool's argv without the `--as` pair, with each item cut at 2000 characters.
+
+If the line cannot be written, the call is refused: nothing runs unlogged.
+
+```
+jq -c 'select(.verdict == "refused")' ~/.local/state/lane-tools-gate/calls.log | tail
+```
+
+## Provisioning a lane host
+
+1. **Check the host keys first.** On the lane host, compare the lead host's host key fingerprint with
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` run on the lead host itself. Only then add it to `known_hosts`.
+2. **Make a key for this purpose only.** On the lane host, run `ssh-keygen -t ed25519 -N '' -C lane-tools -f ~/.ssh/lane-tools`.
+   Keep a copy of the private key in the agent vault, in an item named per lane host. The item names stay out of this
+   repository.
+3. **Install the gate on the lead host.**
+   - Add one line to `~/.ssh/authorized_keys`, with the absolute path to the gate:
+
+     ```
+     restrict,command="/abs/path/to/dreamteam/scripts/lane-tools-gate --key <label>" ssh-ed25519 AAAA… lane-tools
+     ```
+
+     `<label>` names this key in every log line, for example the lane host's role. One key, one label.
+
+     `restrict` turns off port, agent and X11 forwarding and the pty. `command=` means sshd runs the gate whatever the
+     client sends.
+   - Write `~/.config/lane-tools/tools.conf` (mode 0600) with one `name=/abs/path` line for each of `gh`, `gmail-fetch`
+     and `plan-chat`.
+4. **Install the wrapper on the lane host.**
+   - `ln -s /abs/path/to/dreamteam/scripts/lane-tools-wrapper ~/.local/bin/gh`, and the same for `gmail-fetch` and
+     `plan-chat`. `~/.local/bin` must come before any real copy of those tools on PATH.
+   - Write `~/.config/lane-tools/client.conf` with two lines:
+
+     ```
+     HOST=<ssh destination of the lead host>
+     KEY=<path to the private key from step 2>
+     ```
+5. **Check the round trip.** On the lane host:
+   - with `ASK_WHO` set to the lane's name, `gh api user --jq .login` answers;
+   - with no who variable set, the wrapper refuses (exit 126) before ssh;
+   - `gh auth token` is refused with exit 126;
+   - the lead host's log has a line for each.
+6. **Pin claude.** On the lead host, run `scripts/claude-pin.sh <lane-host> --dry-run`, then run it again without
+   `--dry-run`. It reads the version from the lead's `~/.local/bin/claude` symlink and refuses while a claude process
+   runs on the target. It copies the version if it is missing (under a temporary name, then `mv`), points the target's
+   symlink at it and reads `claude --version` back.
+
+## Revoking
+
+Delete the one `authorized_keys` line on the lead host. That key then reaches nothing. The wrapper symlinks on the lane host
+can stay; their calls fail at ssh (exit 255). Delete the vault item when the key is retired.
+
+## Tests
+
+- `tests/test-lane-tools-gate.sh` is hermetic: a private HOME, stub tools, and stub ssh, scp and pgrep.
+- `tests/perturb-lane-tools-gate.sh` holds the mutants. Run it by hand, on a lane host.
