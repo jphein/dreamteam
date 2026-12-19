@@ -92,8 +92,24 @@ EVENT=$(jq -r '.source // "startup"' <<<"$IN" 2>/dev/null) || EVENT=startup
 SID=$(jq -r '.session_id // ""' <<<"$IN" 2>/dev/null) || SID=""
 [[ "$EVENT" =~ ^(startup|resume|clear|compact)$ ]] || EVENT=startup
 [[ "$SID" =~ ^[0-9a-f-]{8,64}$ ]] || SID=""
-# who am I: asked of tmux about this session's OWN pane, nothing else
-WHO=$(timeout --kill-after=1 2 tmux display-message -p -t "$TMUX_PANE" '#{session_name} #{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || exit 0
+# bounded_line <seconds> <cmd…>: the first line <cmd> prints, read with `read -t` from a process substitution (#290).
+# NOT $(timeout … cmd): on Ubuntu 26.04 timeout is uutils, which signals only its direct child, so a cmd that is a
+# wrapper and forks keeps the $( ) pipe open for its child's whole life (familiar 2026-11-24: 7 s under a 2 s bound).
+# read gives up at the bound whoever still holds the pipe. A line that did not arrive whole is no answer (exit 1).
+# Then the call's own process, if it is still the one started here (same start time), gets TERM.
+bounded_line() {
+  local secs=$1 fd pid st line=""; shift
+  exec {fd}< <(exec "$@" 2>/dev/null) || return 1
+  pid=$!; st=$(sed -E 's/^.*\) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)
+  IFS= read -r -t "$secs" -u "$fd" line || line=""
+  exec {fd}<&-
+  [ -n "$st" ] && [ "$(sed -E 's/^.*\) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ] && kill -TERM "$pid" 2>/dev/null
+  [ -n "$line" ] || return 1
+  printf '%s\n' "$line"
+}
+# who am I: asked of tmux about this session's OWN pane, nothing else (bounded: a tmux that does not answer, or a
+# wrapper that forks, must not hold a session start)
+WHO=$(bounded_line 2 tmux display-message -p -t "$TMUX_PANE" '#{session_name} #{session_name}:#{window_index}.#{pane_index}') || exit 0
 NAME=${WHO%% *}; PANE=${WHO#* }
 [ -n "$NAME" ] && [ "$PANE" != "$WHO" ] || exit 0
 # rule 3a: the recorded lead, by session id or by pane, whatever its tmux session is called
