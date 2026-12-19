@@ -18,7 +18,10 @@ pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-run.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
-cleanup() { [ -n "${BG:-}" ] && kill $BG 2>/dev/null; wait 2>/dev/null; rm -rf -- "$T"; }
+cleanup() {   # also any side loop a red run leaves behind (section 15 records each one's pid)
+  [ -n "${BG:-}" ] && kill $BG 2>/dev/null
+  [ -s "$T/allsides" ] && while read -r p; do kill -KILL "$p" 2>/dev/null; done < "$T/allsides"
+  wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 # run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd to the test's own directory"; exit 1; }
@@ -336,7 +339,166 @@ bash "$S" --probe --host auto >/dev/null 2> "$T/e15o"; rc=$?
   && ok "--probe with --host: 22, said, no host asked" || bad "15o: rc $rc ssh log [$(cat "$STUB_LOG")] $(cat "$T/e15o")"
 unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
 
-# 16. the job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
+# 16. --side: load or side processes beside the job (TOOLING-FRICTION 2026-12-16 08:28: a load test's 8 CPU hogs,
+# started as `timeout 900 sh -c loop` and stopped by SIGKILL to the timeout pids, ran orphaned on serialhub
+# 06:44-08:24 and skewed every timed job there). Each side runs in one process group of its own, started only once the
+# lock is held, without the lock fd; the group is stopped (TERM, then KILL) when CMD ends, whatever its status; a
+# watchdog inside the group ends it when the wrapper dies or --side-max runs out; no group process outlives the run.
+SP="$T/sidepids"
+side="echo \$\$ >> '$T/allsides'; echo \"\$\$ \$(cut -d' ' -f5 /proc/\$\$/stat)\" >> '$SP'; while :; do sleep 0.2; done"   # pid, pgid; allsides is never truncated, for cleanup
+live() {   # how many recorded side pids still run (a zombie does not)
+  local p s c=0
+  [ -s "$1" ] || { echo 0; return; }
+  while read -r p _; do s=$(cat "/proc/$p/stat" 2>/dev/null) || continue; s=${s##*) }; [ "${s%% *}" = Z ] || c=$((c + 1)); done < "$1"
+  echo "$c"
+}
+upto() {   # CMD text: wait for N sides, then exit R (R "-": go on); none in 10 s exits 9
+  local then="exit $2"; [ "$2" = - ] && then=break
+  echo "for i in \$(seq 200); do [ \$(wc -l < '$SP') -ge $1 ] && $then; sleep 0.05; [ \$i = 200 ] && exit 9; done"; }
+# control: SIGKILL to a loop's parent leaves the loop running, and live() sees it (a positive control for the
+# instrument). The parent is a plain bash, not timeout: GNU coreutils 9.4's timeout (serialhub, the 08:28 incident)
+# leaves its child running when SIGKILLed, but uutils coreutils 0.10.0's (gpu0, 2026-12-16) takes its child down
+# with it, so a timeout parent made this control host-dependent.
+: > "$SP"
+bash -c "bash -c \"\$0\" & wait" "$side" & TP=$!
+waitfor "[ -s '$SP' ]"
+kill -KILL $TP; wait $TP 2>/dev/null; sleep 0.3
+[ "$(live "$SP")" -ge 1 ] && ok "control: SIGKILL to its parent leaves the loop running" || bad "control: live() saw no orphan"
+while read -r p _; do kill -KILL "$p" 2>/dev/null; done < "$SP"
+waitfor "[ \$(live '$SP') -eq 0 ]" || bad "control: orphan not cleaned"
+# three sides, CMD ends: rc 0, none survives, all in one group that is not the caller's
+: > "$SP"
+bash "$S" --wait 20 --side "$side" --side "$side" --side "$side" -- bash -c "$(upto 3 0)"; rc=$?
+[ $rc -eq 0 ] && ok "side: 3 sides ran beside CMD (rc 0)" || bad "side: rc $rc"
+[ "$(live "$SP")" -eq 0 ] && ok "side: no side outlives the run" || bad "side: $(live "$SP") sides survive"
+g=$(awk '{print $2}' "$SP" | sort -u)
+[ "$(wc -l <<<"$g")" -eq 1 ] && [ -n "$g" ] && [ "$g" != "$(cut -d' ' -f5 /proc/$$/stat)" ] \
+  && ok "side: one group of their own" || bad "side: groups '$g' (caller $(cut -d' ' -f5 /proc/$$/stat))"
+# CMD's own status comes back, and the sides still stop
+: > "$SP"
+bash "$S" --wait 20 --side "$side" -- bash -c "$(upto 1 7)"; rc=$?
+[ $rc -eq 7 ] && [ "$(live "$SP")" -eq 0 ] && ok "side: CMD's status (7), sides stopped" || bad "side rc 7: rc $rc, $(live "$SP") live"
+# a side that ignores TERM is KILLed
+: > "$SP"
+bash "$S" --wait 20 --side "trap '' TERM; $side" -- bash -c "$(upto 1 0)"; rc=$?
+[ $rc -eq 0 ] && [ "$(live "$SP")" -eq 0 ] && ok "side: a TERM-proof side is killed" || bad "TERM-proof: rc $rc, $(live "$SP") live"
+# the wrapper SIGKILLed mid-job: the watchdog inside the group ends the sides
+: > "$SP"
+bash "$S" --wait 20 --side "$side" -- sleep 8 & W=$!
+waitfor "[ -s '$SP' ]"
+kill -KILL $W; wait $W 2>/dev/null
+waitfor "[ \$(live '$SP') -eq 0 ]" && ok "side: wrapper SIGKILLed, the watchdog ends the sides" || bad "wrapper killed: $(live "$SP") sides survive"
+# --side-max bounds the sides even while CMD runs on
+: > "$SP"
+bash "$S" --wait 20 --side-max 1 --side "$side" -- bash -c "$(upto 1 -); sleep 3.5; read -r p _ < '$SP'; s=\$(cat /proc/\$p/stat 2>/dev/null); s=\${s##*) }; [ -n \"\$s\" ] && [ \"\${s%% *}\" != Z ] && echo alive > '$T/mid' || echo gone > '$T/mid'"
+[ "$(cat "$T/mid" 2>/dev/null)" = gone ] && ok "side: --side-max 1 ends the sides while CMD runs" || bad "side-max: $(cat "$T/mid" 2>/dev/null)"
+# a side never holds the lock fd
+bash "$S" --wait 20 --side "ls -l /proc/\$\$/fd > '$T/sfd'; sleep 30" -- bash -c "for i in \$(seq 100); do [ -s '$T/sfd' ] && exit 0; sleep 0.05; done; exit 9"; rc=$?
+[ $rc -eq 0 ] && ! grep -qF "$L" "$T/sfd" && ok "side: runs without the lock fd" || bad "side fd: rc $rc $(grep -F "$L" "$T/sfd")"
+# a side starts only once the lock is held: busy + --wait 0 runs neither CMD nor side
+bash "$S" --wait 20 --who side-holder -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+: > "$SP"
+bash "$S" --wait 0 --side "$side" -- touch "$T/ran15" 2>/dev/null; rc=$?
+sleep 0.3
+[ $rc -eq 75 ] && [ ! -s "$SP" ] && [ ! -e "$T/ran15" ] && ok "side: busy lock, no side started" || bad "busy side: rc $rc, $(wc -l < "$SP") sides"
+wait $BG; BG=""
+# usage
+bash "$S" --wait 20 --side 2>/dev/null; rc=$?; [ $rc -eq 22 ] && ok "side: --side without a command is 22" || bad "--side bare: rc $rc"
+for m in 0 x 1234567; do
+  bash "$S" --wait 20 --side-max "$m" --side true -- touch "$T/ran15m" 2>/dev/null; rc=$?
+  [ $rc -eq 22 ] && [ ! -e "$T/ran15m" ] && ok "side: --side-max $m is 22" || bad "--side-max $m: rc $rc"
+done
+bash "$S" --probe --side true 2>/dev/null; rc=$?; [ $rc -eq 22 ] && ok "side: --probe with --side is 22" || bad "probe + side: rc $rc"
+# the group gets TERM first (a side that cleans up on TERM is let to), not only KILL (xreview 476 r1 6)
+: > "$SP"; rm -f "$T/term16"
+bash "$S" --wait 20 --side "trap 'echo term >> \"$T/term16\"; exit 0' TERM; $side" -- bash -c "$(upto 1 0)"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/term16" 2>/dev/null)" = term ] && ok "side: TERM reaches the group before KILL" || bad "side TERM: rc $rc, [$(cat "$T/term16" 2>/dev/null)]"
+# setsid that forks (it does when its caller leads a group): the sides' real group is still found, run and stopped
+# (xreview 476 r1 4); a stand-in setsid on PATH that always forks
+mkdir -p "$T/fork16" "$T/nogrp16"
+RS=$(command -v setsid)   # each case runs in a session of its own: a red one (a watchdog's `kill -KILL 0` in the
+# caller's group) once SIGKILLed this whole test
+printf '#!/usr/bin/env bash\nexec %q -f "$@"\n' "$RS" > "$T/fork16/setsid"
+printf '#!/usr/bin/env bash\nexec "$@"\n' > "$T/nogrp16/setsid"   # never a group of its own
+chmod +x "$T/fork16/setsid" "$T/nogrp16/setsid"
+: > "$SP"
+"$RS" -w env PATH="$T/fork16:$PATH" bash "$S" --wait 20 --side "$side" -- bash -c "$(upto 1 0)" 2> "$T/e16f"; rc=$?
+[ $rc -eq 0 ] && [ "$(wc -l < "$SP")" -ge 1 ] && [ "$(live "$SP")" -eq 0 ] && ok "side: a forking setsid still gives one stopped group" \
+  || bad "forking setsid: rc $rc, $(wc -l < "$SP") started, $(live "$SP") live: $(cat "$T/e16f")"
+# no group of its own: 70, CMD not run, and no side ever started
+: > "$SP"; rm -f "$T/ran16n"
+"$RS" -w env PATH="$T/nogrp16:$PATH" bash "$S" --wait 20 --side "$side" -- touch "$T/ran16n" 2> "$T/e16n"; rc=$?
+sleep 0.5
+[ $rc -eq 70 ] && [ ! -e "$T/ran16n" ] && [ ! -s "$SP" ] && ok "side: no group of their own: 70, neither CMD nor a side ran" \
+  || bad "no group: rc $rc, CMD $([ -e "$T/ran16n" ] && echo ran || echo not run), $(wc -l < "$SP") sides: $(cat "$T/e16n")"
+# the leader's pid is no file another process can write: a racer that keeps writing a canary group's pid at the old
+# predictable path ($LOCK.sides.<wrapper pid>) while the real leader is slow to start never makes the run take the
+# canary's group for its sides (xreview 476 r2 1). The canary leads a group of its own, so a pgrp check alone passes it.
+mkdir -p "$T/slow16"
+printf '#!/usr/bin/env bash\nsleep 1\nexec %q "$@"\n' "$RS" > "$T/slow16/setsid"; chmod +x "$T/slow16/setsid"
+"$RS" -f bash -c 'echo $$ > "$0"; exec sleep 600' "$T/canary16"
+waitfor "[ -s '$T/canary16' ]"; C16=$(cat "$T/canary16"); echo "$C16" >> "$T/allsides"
+: > "$SP"
+env PATH="$T/slow16:$PATH" bash "$S" --wait 20 --side "$side" -- bash -c "$(upto 1 0)" 2> "$T/e16r" & W=$!
+( while kill -0 "$W" 2>/dev/null; do echo "$C16" > "$L.sides.$W" 2>/dev/null; sleep 0.02; done ) & RP=$!
+wait "$W"; rc=$?; wait "$RP" 2>/dev/null; rm -f "$L.sides.$W" "$L.sides.$W.tmp"
+s=$(cat "/proc/$C16/stat" 2>/dev/null); s=${s##*) }
+[ $rc -eq 0 ] && [ -n "$s" ] && [ "${s%% *}" != Z ] && waitfor "[ \$(live '$SP') -eq 0 ]" \
+  && ok "side: a pid written at the old handshake path is never taken; the canary group lives, the sides stop" \
+  || bad "handshake racer: rc $rc, canary $([ -n "$s" ] && echo "state ${s%% *}" || echo gone), $(live "$SP") sides live: $(cat "$T/e16r")"
+# a forged report on the pipe itself (a process that reached the write end): the canary leads its own group AND
+# session, so only the argv tie to this launch refuses it: 70, CMD not run, the canary lives
+mkdir -p "$T/forge16"
+printf '#!/usr/bin/env bash\necho "%s %s" >&3\nexec %q "$@"\n' "$C16" "$C16" "$RS" > "$T/forge16/setsid"; chmod +x "$T/forge16/setsid"
+: > "$SP"; rm -f "$T/ran16f"
+env PATH="$T/forge16:$PATH" bash "$S" --wait 20 --side "$side" -- touch "$T/ran16f" 2> "$T/e16g"; rc=$?
+s=$(cat "/proc/$C16/stat" 2>/dev/null); s=${s##*) }
+[ $rc -eq 70 ] && [ ! -e "$T/ran16f" ] && [ -n "$s" ] && [ "${s%% *}" != Z ] && waitfor "[ \$(live '$SP') -eq 0 ]" \
+  && ok "side: a forged pid on the pipe is refused by the argv tie: 70, CMD not run, the canary lives" \
+  || bad "forged pipe report: rc $rc, CMD $([ -e "$T/ran16f" ] && echo ran || echo not run), canary $([ -n "$s" ] && echo "state ${s%% *}" || echo gone), $(live "$SP") sides live: $(cat "$T/e16g")"
+kill -KILL "$C16" 2>/dev/null
+# the watchdog guards the whole cleanup: the wrapper SIGKILLed during the TERM grace (a TERM-proof side still up) still
+# leaves no side behind (xreview 476 r2 2)
+: > "$SP"; rm -f "$T/end16"
+bash "$S" --wait 20 --side "trap '' TERM; $side" -- bash -c "$(upto 1 -); touch '$T/end16'" 2>/dev/null & W=$!
+waitfor "[ -e '$T/end16' ]"; sleep 0.5
+kill -KILL "$W"; wait "$W" 2>/dev/null
+waitfor "[ \$(live '$SP') -eq 0 ]" && ok "side: wrapper SIGKILLed in the TERM grace, the watchdog still ends a TERM-proof side" \
+  || bad "killed in the grace: $(live "$SP") sides survive"
+# no side requested: an inherited HF (or any) variable names no file the run removes (xreview 476 r2 3)
+echo keep > "$T/hf16"; echo keep > "$T/hf16.tmp"
+HF="$T/hf16" bash "$S" --wait 20 -- true; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/hf16" ] && [ -e "$T/hf16.tmp" ] && ok "no side: an inherited HF names no file the run deletes" \
+  || bad "inherited HF: rc $rc, $(ls "$T"/hf16* 2>/dev/null | wc -l) of 2 files left"
+
+# 17. --host carries --side and --side-max to the host: the run there starts the sides, bounds them and stops them.
+# Never silently dropped (16 and 15 met on a rebase, 2026-12-17).
+export HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog" HEAVY_RUN_HOSTS="ha hb hc"
+: > "$SP"
+bash "$S" --host hb --wait 20 --side "$side" -- bash -c "$(upto 1 0)" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ "$(wc -l < "$SP")" -ge 1 ] && [ "$(live "$SP")" -eq 0 ] && ok "--host: the side runs on the host and stops with CMD" \
+  || bad "17 side: rc $rc, $(wc -l < "$SP") started, $(live "$SP") live"
+: > "$SP"; rm -f "$T/mid17"
+bash "$S" --host hb --wait 20 --side-max 1 --side "$side" -- bash -c "$(upto 1 -); sleep 3.5; read -r p _ < '$SP'; s=\$(cat /proc/\$p/stat 2>/dev/null); s=\${s##*) }; [ -n \"\$s\" ] && [ \"\${s%% *}\" != Z ] && echo alive > '$T/mid17' || echo gone > '$T/mid17'" 2>/dev/null
+[ "$(cat "$T/mid17" 2>/dev/null)" = gone ] && ok "--host: --side-max reaches the host" || bad "17 side-max: $(cat "$T/mid17" 2>/dev/null)"
+# every side goes, each byte for byte (spaces, quotes, $, ;, a newline) (xreview 476 r1 6)
+: > "$SP"; rm -f "$T/bytes17"
+odd=$'printf \'%s\\n\' \'a b;"c"$x\' > '"'$T/bytes17'"$'\nprintf second >> '"'$T/bytes17'"
+bash "$S" --host hb --wait 20 --side "$side" --side "$odd" --side "$side" -- bash -c "$(upto 2 -); for i in \$(seq 100); do grep -q second '$T/bytes17' 2>/dev/null && exit 0; sleep 0.05; done; exit 9" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ "$(wc -l < "$SP")" -eq 2 ] && [ "$(live "$SP")" -eq 0 ] && ok "--host: three sides go, two loops stopped" || bad "17 three sides: rc $rc, $(wc -l < "$SP") loops, $(live "$SP") live"
+[ "$(cat "$T/bytes17" 2>/dev/null)" = $'a b;"c"$x\nsecond' ] && ok "--host: side text arrives byte for byte" || bad "17 bytes: [$(cat "$T/bytes17" 2>/dev/null)]"
+# a host copy older than --side: a job without sides still runs there; one with sides is 22 there, CMD never run
+# (xreview 476 r1 3)
+grep -v -e '^ *--side) ' -e '^ *--side-max) ' "$S" > "$T/old17.sh"
+grep -q -e '--side) ' "$T/old17.sh" && bad "17: the old copy still parses --side" || ok "17: the old copy has no --side"
+HEAVY_RUN_REMOTE_SCRIPT="$T/old17.sh" bash "$S" --host hb --wait 20 -- bash -c 'exit 7' 2>/dev/null; rc=$?
+[ $rc -eq 7 ] && ok "--host: no sides, an older copy still runs the job" || bad "17 old copy, no sides: rc $rc"
+: > "$SP"; rm -f "$T/ran17o"
+HEAVY_RUN_REMOTE_SCRIPT="$T/old17.sh" bash "$S" --host hb --wait 20 --side "$side" -- touch "$T/ran17o" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran17o" ] && [ ! -s "$SP" ] && ok "--host: sides on an older copy: 22, CMD not run" || bad "17 old copy with sides: rc $rc"
+unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
+# 18. the job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
 # detached (nohup … &, setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
 # inherits, and dreamteam's own signal suites then failed for the launch (#488, #490). Positive control first: the
 # same probe outside heavy-run, under the same ignores, sees both bits set, or a clear mask below proves nothing.
@@ -347,18 +509,18 @@ bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- grep ^SigIgn: /proc/self/s
 j=$(sigbits "$T/ign16")
 [ "$c" = 3 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] && [ ! -s "$T/e16" ] \
   && ok "inherited HUP+INT ignores are reset to default in the job (control saw both set)" \
-  || bad "16: control bits $c, rc $rc, job bits $j, stderr [$(cat "$T/e16")]"
-# 16b. the reset keeps the job's own status and its arguments exactly (a dash-led one among them)
+  || bad "18: control bits $c, rc $rc, job bits $j, stderr [$(cat "$T/e16")]"
+# 18b. the reset keeps the job's own status and its arguments exactly (a dash-led one among them)
 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- bash -c 'printf \"%s|\" \"\$@\"; exit 9' x -i 'a b'" > "$T/o16b" 2>&1; rc=$?
 [ $rc -eq 9 ] && [ "$(cat "$T/o16b")" = "-i|a b|" ] && ok "after the reset: CMD's status (9) and its arguments arrive exactly" \
-  || bad "16b: rc $rc out [$(cat "$T/o16b")]"
-# 16c. an env with no --default-signal: said on stderr, the job still runs with its own status
+  || bad "18b: rc $rc out [$(cat "$T/o16b")]"
+# 18c. an env with no --default-signal: said on stderr, the job still runs with its own status
 mkdir -p "$T/oldenv"
 printf '#!/bin/sh\ncase "$1" in --default-signal*) echo "env: unrecognized option" >&2; exit 125 ;; esac\nexec /usr/bin/env "$@"\n' > "$T/oldenv/env"
 chmod +x "$T/oldenv/env"
 PATH="$T/oldenv:$PATH" bash "$S" --wait 20 -- bash -c 'exit 6' 2> "$T/e16c"; rc=$?
 [ $rc -eq 6 ] && grep -q 'no --default-signal; the job keeps the signal dispositions it inherited' "$T/e16c" \
-  && ok "an env without --default-signal: said, the job still runs (6)" || bad "16c: rc $rc $(cat "$T/e16c")"
+  && ok "an env without --default-signal: said, the job still runs (6)" || bad "18c: rc $rc $(cat "$T/e16c")"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
