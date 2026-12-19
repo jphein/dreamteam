@@ -14,8 +14,9 @@ trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
 # because a killed test never reaches its EXIT trap. For the same reason, and because a --side mutant can disable the
 # very stop it is about, any process still naming the temp dir in its command line is KILLed after each run.
-# The bound is 90 s: the unmutated test took 43 s on a loaded serialhub on 2026-12-16 once section 15 was added.
-TMO=${MUTANT_TIMEOUT:-90}
+# The bound is 210 s: the unmutated test took 89 s on a loaded serialhub on 2026-12-19 with the --side sections
+# (bound 90 then), and section 17 (detach and cap) adds about 60 s.
+TMO=${MUTANT_TIMEOUT:-210}
 sweep() {   # one tr per process; this script's own command line never names $PT
   local d c
   for d in /proc/[0-9]*; do
@@ -127,5 +128,26 @@ mutant "HF back in the trap"       'rm -f -- "$HOLDER.$$" "$QDIR/$ME"'"$Q"' EXIT
 # xreview 476 r3: a group is signalled only while this launch holds it; the leader reports after the watchdog's ignore
 mutant "ended group signalled"     'sides_held "$g" || { echo'                     'true || { echo'
 mutant "report before the ignore"  '[ $((16#$m & 16384)) -ne 0 ]; do'              'true; do'
+# detached, or capped (friction ffbb05b, 2026-12-19). No mutant makes the cap ignore --attached AND drop the
+# HEAVY_RUN_CAPPED guard at once: that run caps itself again and again, each in a new process group the bound cannot reach.
+mutant "cap ignored"               '[ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ]' '[ "$ATTACHED" = 0 ] && false'
+mutant "--attached ignored"        '--attached) ATTACHED=1; shift ;;'             '--attached) shift ;;'
+mutant "capped run capped again"   ' && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then'      '; then'
+mutant "cap default not 60"        '|| MAX=60'                                     '|| MAX=600'
+mutant "stop is not 124"           'run it again with --detach LOG" >&2; exit 124 ;;' 'run it again with --detach LOG" >&2; exit 0 ;;'
+mutant "status lost under cap"     '-- "$@"; r=$?
+  case $r in'                                                                       '-- "$@"; r=0
+  case $r in'
+mutant "probe capped"              'if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$ATTACHED" = 0 ] && [ -n'
+mutant "this host recapped"        'att=""; [ "$pick" != "$ME" ] || att=" --attached"' 'att=""'
+mutant "detach status line lost"   'bash "$@"; echo "heavy-run: exit $? at'       'bash "$@"; echo "heavy-run: ran at'
+mutant "detach env leaks"          'envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do' 'envs=(); for v in $(compgen -e); do'
+mutant "detach drops HEAVY_RUN_"   'for v in ${!HEAVY_RUN_@}; do envs+='           'for v in ; do envs+='
+mutant "relative log allowed"      'case $DETACH in /*) ;; *)'                    'case $DETACH in *) ;; /*)'
+mutant "dir-less log allowed"      '[ -d "$(dirname -- "$DETACH")" ] ||'          'true ||'
+mutant "detach with attached"      '[ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] ||'   'true ||'
+mutant "probe with detach"         '[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } ||' 'true ||'
+mutant "unit start failure is 0"   '[ "$r" = 0 ] || { echo "heavy-run: systemd-run could not start' 'true || { echo "heavy-run: systemd-run could not start'
+mutant "not a user unit"           '--user --collect --quiet'                      '--collect --quiet'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
