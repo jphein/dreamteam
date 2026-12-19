@@ -108,8 +108,25 @@ cannot be read is doubt too (0); the per-seat walk is only for a proxy that send
 read from the transcript's last 4 MB: a lane whose last claude- record lies further back falls back to --model, then to
 the default count (bounded: a hold is asked again every run, never kept).
 
+2026-12-18 (Sen 19:5x; TOOLING-FRICTION 2026-12-18 19:14): A FAINT BOX IS A PLACEHOLDER. morpheus-raven stopped on
+the per-seat notice at 19:12:29 with live_seats 6; at 19:13:31 this script pressed Enter on the faint line in its box
+and read back "bounced": the faint text was Claude Code's predicted next prompt, and Enter on a placeholder sends
+nothing (no message reached the lane's transcript). The pane was then held for the retry interval until the lead typed
+by hand. Faint text in a walled composer is a placeholder (the 12-04 row's "Resend your message to try again" is one
+too), so such a box gets the empty box's path: "continue", the gap, Enter. The retry is once per 30 min per pane (it
+was 10). With no seat, nothing is typed, as before. And a TYPED box gets no key at all (Sen 20:1x on #514: a tool that
+types into agents' panes never answers a prompt for them): typed text is a draft, or the ❯ cursor line of a menu the
+dialog words do not name, and Enter would choose for the agent. Before this the seat path pressed Enter on it, the
+one path that broke this file's first promise. So the seat path types only into an empty or faint box, inside a frame,
+with no dialog, queue or working marker, checked again before the text and again before Enter. 2026-12-19 (#514 round
+1, gpt-6.1-sol; Sen 00:0x): faint is not proof of a placeholder (a menu whose options render faint reads ghost too), so
+that box must also be POSITIVELY the composer: the frame's two rules enclose exactly one line, the ❯ line, and it is
+not shaped like a menu option (not_a_composer), on every one of those captures. The window from the last capture to
+its key remains (tmux cannot check and type in one step): see the residual-window note in seat_wall.
+
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
-QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
+QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_QUOTA_URL (the proxy's quota endpoint; default http://127.0.0.1:3456/teamclaude/quota),
+QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
 A fixture pane is never typed into: the run goes through every decision and logs what it would have typed.
 """
 import hashlib, json, os, re, socket, subprocess, sys, time
@@ -117,6 +134,29 @@ import hashlib, json, os, re, socket, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
 from pane_plain import process as pane_state   # the one reader of the input box (typed | queued | ghost | empty | none)
+from pane_plain import box_index, split_line_plain, RULE as BOX_RULE, PAD as BOX_PAD
+
+# a menu option's shape: an optional cursor, a number, then "." or ")" and a space ("1. Keep", "2) Drop", "❯ 3. Other")
+MENU_OPTION = re.compile(r"^(?:❯\s*)?\d+[.)]\s")
+
+
+def not_a_composer(raw):
+    """'' when the pane's input box is POSITIVELY Claude Code's composer, else why not (dreamteam #514 round 1,
+    gpt-6.1-sol; Sen 2026-12-19 00:0x). Faint rendering alone is not proof of a placeholder: a menu whose option text
+    renders faint reads as ghost. So the frame's two rules must enclose exactly one line, the ❯ line, and that line's
+    text (normal and faint) must not be shaped like a menu option."""
+    raws = raw.split("\n")
+    wholes = [split_line_plain(r) for r in raws]
+    box = box_index(wholes)
+    if box is None:
+        return "no input box on screen"
+    if not (0 < box < len(wholes) - 1 and BOX_RULE.match(wholes[box - 1]) and BOX_RULE.match(wholes[box + 1])):
+        return "its frame holds more than the input line (a menu?)"
+    body = wholes[box].lstrip(BOX_PAD)
+    body = body[1:] if body.startswith("❯") else body
+    if MENU_OPTION.match(body.strip(BOX_PAD)):
+        return "its line is shaped like a menu option"
+    return ""
 HOST = socket.gethostname()
 SDIR = os.environ.get("QUOTA_RESUME_STATE_DIR") or HERE
 STATE = os.path.join(SDIR, f"quota_resume_state.{HOST}.json")   # host-suffixed: the dir may be mirrored
@@ -140,8 +180,9 @@ BLANKISH = re.compile(r"^[\s│─┃┆┊╎┊]*$")   # whitespace or leftove
 # THE PER-SEAT WALL (Flow row efbe60b2, TOOLING-FRICTION 12-04 13:1x; three on 2026-12-05 with live_seats ≥ 1). Not the
 # proxy's ● block: Claude Code's own footer line below the input box, "⚠ Usage limit reached · limit resets 1pm ·
 # clau.de/wrap-up", with the message that bounced put back in the box rendered FAINT (pane_plain reads it as ghost).
-# The seat is not the pool: there is no reset to wait for when another seat serves, so the pane gets Enter on that
-# line AT ONCE (or "continue" then Enter when the box is empty), SEAT_KEY_GAP seconds between text and Enter, a
+# The seat is not the pool: there is no reset to wait for when another seat serves, so the pane gets "continue" then
+# Enter AT ONCE when the box is empty or holds only a faint placeholder (2026-12-18; a TYPED box gets no key),
+# SEAT_KEY_GAP seconds between text and Enter, a
 # read-back of SEAT_READBACK seconds that decides resumed or bounced, at most once per SEAT_RETRY seconds per pane.
 # Only the footer counts: the same words above the box are a quote (a report, an echo), never a wall.
 SEAT = re.compile(r"Usage limit reached")
@@ -150,7 +191,10 @@ SEAT = re.compile(r"Usage limit reached")
 # reset. A key would submit a new message and cancel that, and a pane the seat affinity keeps on its walled seat
 # would then be bounced AND un-resumed. Such a pane is never typed into; the line names the time.
 CONTINUING = re.compile(r"Continuing automatically at (\S+)")
-SEAT_RETRY = 600
+# 2026-12-18 (Sen 19:5x): once per 30 min per pane; it was 10 min.
+SEAT_RETRY = 1800
+# The proxy's quota endpoint: local on every lane host, so the unit needs no setting; the seam is for the tests' fake.
+QUOTA_URL = os.environ.get("QUOTA_RESUME_QUOTA_URL") or "http://127.0.0.1:3456/teamclaude/quota"
 SEAT_KEY_GAP = float(os.environ.get("QUOTA_RESUME_KEY_GAP") or 2)
 SEAT_READBACK = float(os.environ.get("QUOTA_RESUME_READBACK") or 5)
 
@@ -447,7 +491,7 @@ def proxy_serves(pid=None):
             q = _j.load(open(src))
         else:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # loopback, never via a proxy
-            with opener.open("http://127.0.0.1:3456/teamclaude/quota", timeout=5) as r:
+            with opener.open(QUOTA_URL, timeout=5) as r:
                 q = _j.load(r)
     except Exception as e:
         # the quota could not be READ: doubt holds, but this is a connection fault, never a usage wall, and the CHECK
@@ -552,6 +596,19 @@ def seat_wall(pid, cmd, name, raw, v):
     if st == "queued":
         walled.append((name, why + "input is queued behind a turn: not typed into"))
         return
+    # TYPED text is somebody's: a draft, or the cursor line of a menu whose words the dialog check does not know
+    # (Claude Code draws a menu's cursor as ❯ too, and Enter on it would choose for the agent). A tool that types
+    # into agents' panes never answers a prompt for them (Sen 2026-12-18 20:1x on dreamteam #514), so a typed box
+    # gets no key, as on every other path of this script.
+    if st == "typed":
+        walled.append((name, why + "typed text in its box: not typed into"))
+        return
+    # an EMPTY or faint box gets keys only when it is positively the composer (#514 round 1): a lone ❯ line framed by
+    # two rules, not shaped like a menu option. Anything else stays as it is, and the wall waits for its reset.
+    nc = not_a_composer(raw)
+    if nc:
+        walled.append((name, why + nc + ": not typed into"))
+        return
     key = "_seat:" + pid
     last = state.get(key)
     if isinstance(last, (int, float)) and now < last + SEAT_RETRY:
@@ -570,34 +627,39 @@ def seat_wall(pid, cmd, name, raw, v):
     again_raw = capture(pid)
     again = look(again_raw)
     if (again is None or again["kind"] is not None or not again["seat"] or again["working"] or again["dialog"] or again["continuing"]
-            or pane_state(again_raw)[3] != st or pane_state(again_raw)[1:3] != pane_state(raw)[1:3]):
+            or pane_state(again_raw)[3] != st or pane_state(again_raw)[1:3] != pane_state(raw)[1:3] or not_a_composer(again_raw)):
         log(f"skip {pid}: the pane changed between the first look and the key; no key sent")
         walled.append((name, why + "changed while being looked at: left alone, looked at again next run"))
         return
-    # 3. the keys: Enter on the line in the box (typed or the bounced message rendered faint); an empty box gets the
-    #    text, SEAT_KEY_GAP seconds, then Enter. Each key checked; a refused key is reported and is not a try.
-    did = "Enter pressed on the line in its box"
+    # 3. the keys, only ever into an EMPTY box or one holding only faint text: the text, SEAT_KEY_GAP seconds, then
+    #    Enter. Faint text in a POSITIVELY identified composer (not_a_composer) is Claude Code's placeholder (its
+    #    predicted next prompt, or "Resend your message to try again"), and Enter on a placeholder sends nothing
+    #    (2026-12-18 19:13:31, morpheus-raven: "bounced", no message reached the transcript), so typing replaces it.
+    #    Each key checked; a refused key is reported and is not a try.
+    #    THE RESIDUAL WINDOW (#514 round 1, Sen 2026-12-19 00:0x): tmux cannot check and type in one step. The pane is
+    #    read right before each key (the look before the text, the gap capture before Enter), so what is left is the
+    #    time from that capture to its send-keys, two subprocess calls (milliseconds). A walled agent runs no turn,
+    #    so no prompt of its own can open in it; something else drawing a prompt into a walled pane in those
+    #    milliseconds is the case this cannot rule out. Wrong keys on an agent's prompt are worse than a stall: any
+    #    doubt above leaves the pane alone and the wall waits for its reset.
+    did = "continue typed"
     failed = None
-    if st == "empty":
-        did = "continue typed"
-        message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
-        if not keys(pid, "-l", message):
-            failed = "the text was refused: nothing sent"
-        else:
-            time.sleep(SEAT_KEY_GAP)
-            # the pane AGAIN before Enter (round 1 X3): the box must hold exactly our text, the notice still in the
-            # footer, nobody working, no dialog; else the text is left where it is and nothing is sent
-            gap_raw = capture(pid)
-            gap = look(gap_raw)
-            if (gap is None or gap["kind"] is not None or not gap["seat"] or gap["working"] or gap["dialog"] or gap["continuing"]
-                    or pane_state(gap_raw)[1] != message):
-                log(f"changed during the gap {pid}: text left in the box, no Enter")
-                walled.append((name, why + did + ", changed during the gap: text left in the box, no Enter"))
-                return
-            if not keys(pid, "Enter"):
-                failed = "the text is typed but Enter was refused: it sits in the box"
-    elif not keys(pid, "Enter"):
-        failed = "Enter was refused: nothing sent"
+    message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
+    if not keys(pid, "-l", message):
+        failed = "the text was refused: nothing sent"
+    else:
+        time.sleep(SEAT_KEY_GAP)
+        # the pane AGAIN before Enter (round 1 X3): the box must hold exactly our text, the notice still in the
+        # footer, nobody working, no dialog; else the text is left where it is and nothing is sent
+        gap_raw = capture(pid)
+        gap = look(gap_raw)
+        if (gap is None or gap["kind"] is not None or not gap["seat"] or gap["working"] or gap["dialog"] or gap["continuing"]
+                or pane_state(gap_raw)[1] != message or not_a_composer(gap_raw)):
+            log(f"changed during the gap {pid}: text left in the box, no Enter")
+            walled.append((name, why + did + ", changed during the gap: text left in the box, no Enter"))
+            return
+        if not keys(pid, "Enter"):
+            failed = "the text is typed but Enter was refused: it sits in the box"
     if failed:
         log(f"send failed {pid}: seat wall, {failed}")
         global refused
