@@ -846,7 +846,7 @@ t "W7-1 companion: a run with no seat in between starts the count again (serving
 fresh_state
 for n in 1 2 3 4; do echo "cap-$n" > "$T/fx-early.turn"; live fx-early; age 7200; live fx-early; done
 t "W7-1: wall resumes are capped per hour like failover turns (3 resumed, the fourth held, said so)" bash -c 'grep -qF "fx-early (3 resumes already this hour: held)" <<<"$1" && [ "$2" = 3 ]' _ "$(line)" "$(early)"
-t "W7-1: the wall allowance is one list per pane (_resume:), shared with failover turns" grep -q '"_resume:fx-early"' "$S"/quota_resume_state.*.json
+t "W7-1: the wall allowance is one list per pane (_resume:<socket>|<pane>|<shell pid>, r1 #5), shared with failover turns" grep -qE '"_resume:[^"|]+\|fx-early\|"' "$S"/quota_resume_state.*.json
 rm -f "$T/fx-early.turn"
 
 

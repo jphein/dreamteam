@@ -115,8 +115,17 @@ lanes sat 16-34 min past a reopened pool, and a pane re-walled after its resume 
 pane is asked about every run while it is held: when proxy_serves(pane) has said yes on two runs EARLY_SERVING (120 s)
 apart, with no "no" between them (state: serving_since), the hold ends and the line reads "(resumed: a seat serves
 before the notice's reset)". Wall resumes now share the failover turns' hourly allowance, ONE list per pane
-(_resume:<pane>, RESUMES_PER_HOUR = 3; an old _failover:<pane> list is carried into it): a proxy that says "serving"
-but refuses this lane gets at most three continues an hour, never the 146 of 11-21.
+(_resume:<pane key>, RESUMES_PER_HOUR = 3): a proxy that says "serving" but refuses this lane gets at most three
+continues an hour, never the 146 of 11-21.
+
+W7 xreview r1 (2026-12-19): every resume path is charged to and checked against that ONE allowance, the per-seat wall
+included (#1). A serving_since counts only when this script's PREVIOUS run wrote it (serving_run = that run's id,
+the state's "_run"; #2), and a "no" from the seat check right before the key clears it too (#3). The box's border
+characters are stripped only BEFORE the prompt glyph, and a frame's closer only when the line opened with one: `❯ |`
+is typed text (#4). The pane's state is keyed by its tmux server and incarnation, pane_key() = socket | pane id |
+pid of the pane's shell: another server's (or a restarted server's) pane of the same id starts with no history, and
+a pane-id-only list from before (_failover:<pane>, _resume:<pane>) is no longer read: after the upgrade a pane may
+get up to RESUMES_PER_HOUR more resumes in that first hour (#5).
 
 W7 fix 3 (2026-12-18): THE BOX IS READ BY PANE_PLAIN'S RULE. The old typed_text read an SGR's parameters as a set, so
 tmux's "reset, then faint" (ESC[0;2m, what grid.c emits when an attribute is removed) cleared faint again and the
@@ -136,6 +145,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
 from pane_plain import process as pane_state   # the one reader of the input box (typed | queued | ghost | empty | none)
 from pane_plain import split_line, is_prompt, BORDER as BOX_BORDER, PAD as BOX_PAD   # its line rule, used for the box too (W7 fix 3)
+SPACE = " \t\u00a0"   # the box's padding that is never text: blanks and Claude Code's NBSP (BOX_PAD less the borders)
 HOST = socket.gethostname()
 SDIR = os.environ.get("QUOTA_RESUME_STATE_DIR") or HERE
 STATE = os.path.join(SDIR, f"quota_resume_state.{HOST}.json")   # host-suffixed: the dir may be mirrored
@@ -202,8 +212,13 @@ def box_text(raw_line):
     suggestions render faint; typed input does not."""
     normal, faint = split_line(raw_line)
     body = normal.lstrip(BOX_BORDER)
-    typed = body[1:].strip(BOX_PAD) if body.startswith("❯") else body.strip(BOX_PAD)
-    return typed, faint.strip()
+    opener = normal[:len(normal) - len(body)].strip(SPACE)      # the border glyphs before ❯, if any
+    inner = (body[1:] if body.startswith("❯") else body).strip(SPACE)
+    # xreview r1 #4: border characters are text once the prompt is past: `❯ |` is typed. Only a frame the line OPENED
+    # with is closed by the same glyph at its end (`│ ❯ … │`), and that one glyph is not text.
+    if opener and inner.endswith(opener[-1]) and (len(inner) == 1 or inner[-2] in SPACE):
+        inner = inner[:-1].strip(SPACE)
+    return inner, faint.strip()
 
 
 def check_line(status, fact):
@@ -226,6 +241,7 @@ PARKED=set(_os.environ.get("PARKED_PANES","").split())
 NAMES = {}          # pane id → tmux session name (a fixture: its file name)
 NO_SERVER = False   # tmux answered "no server running": this user has no tmux server
 PANE_PID = {}       # pane id → the pid of the pane's shell (from tmux)
+RUN_ID = os.urandom(6).hex()   # this run, written to the state as "_run": the next run trusts only its stamps (r1 #2)
 PROJECTS = os.environ.get("QUOTA_RESUME_PROJECTS_DIR") or os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
 PROCROOT = os.environ.get("QUOTA_RESUME_PROC") or "/proc"
 
@@ -553,6 +569,20 @@ def keys(pid, *args):
         return False
 
 
+def pane_key(pid):
+    """The pane's identity in the state (xreview r1 #5): its tmux server (the socket), the pane id and the pid of the
+    pane's shell. A pane of the same id on another server, or after a server restart, starts with no history."""
+    return f"{TMUX_SOCKET}|{pid}|{PANE_PID.get(pid, '')}"
+
+
+def allowance(pid):
+    """(state key, the resumes of the last hour) of this pane: the ONE hourly allowance of every resume path."""
+    rs_key = "_resume:" + pane_key(pid)
+    v = state.get(rs_key)
+    recent = sorted(t for t in v if isinstance(t, (int, float)) and not isinstance(t, bool) and now - 3600 < t <= now) if isinstance(v, list) else []
+    return rs_key, recent
+
+
 def seat_wall(pid, cmd, name, raw, v):
     """The per-seat wall on one pane (row efbe60b2): the footer's notice with no working marker. Decides, types at
     most Enter (or the text, a gap, Enter), reads the pane back and names the outcome in the line."""
@@ -570,10 +600,14 @@ def seat_wall(pid, cmd, name, raw, v):
     if st == "queued":
         walled.append((name, why + "input is queued behind a turn: not typed into"))
         return
-    key = "_seat:" + pid
+    key = "_seat:" + pane_key(pid)
     last = state.get(key)
     if isinstance(last, (int, float)) and now < last + SEAT_RETRY:
         walled.append((name, why + f"tried {int((now - last) / 60)} min ago, next try in {int((last + SEAT_RETRY - now + 59) / 60)} min"))
+        return
+    rs_key, recent = allowance(pid)   # the hourly allowance every resume path shares (xreview r1 #1)
+    if len(recent) >= RESUMES_PER_HOUR:
+        walled.append((name, why + f"{RESUMES_PER_HOUR} resumes already this hour: held"))
         return
     if DRY:
         print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves(pid)[0]} model={pane_family(pid)}")
@@ -623,6 +657,7 @@ def seat_wall(pid, cmd, name, raw, v):
         walled.append((name, why + "send failed (" + failed + ")"))
         return
     state[key] = now
+    state[rs_key] = recent + [now]   # a key that was sent is a resume, whatever the read-back says
     if FIXTURES:
         log(f"would resume {pid} (seat wall; a fixture is never typed into)")
     # 4. the read-back: the pane after SEAT_READBACK seconds decides what the line says
@@ -647,6 +682,9 @@ try:
     state = json.load(open(STATE))
 except Exception:
     state = {}
+if not isinstance(state, dict):
+    state = {}
+PREV_RUN = state.get("_run") if isinstance(state.get("_run"), str) else None   # the run that wrote this state
 now = time.time()
 seen_now = set()
 read = 0
@@ -698,20 +736,21 @@ for pid, cmd, raw in all_panes:
     # THE TURN, not its text and not the screen: the pane, the stall block, and the id of the transcript's last
     # assistant record. Without a transcript (mark ""), the block alone, and time decides below.
     mark = turn_mark(pid)
-    key = pid + ":" + hashlib.sha1((collapsed + "\x00" + mark).encode()).hexdigest()[:12]
+    key = pane_key(pid) + ":" + hashlib.sha1((collapsed + "\x00" + mark).encode()).hexdigest()[:12]
     seen_now.add(key)
     first = state.get(key, {}).get("first", now)
     done = state.get(key, {}).get("done", False)
     done_at = state.get(key, {}).get("done_at")
     serving_since = state.get(key, {}).get("serving_since")
-    if not isinstance(serving_since, (int, float)) or isinstance(serving_since, bool) or serving_since > now:
-        serving_since = None                         # a planted or future stamp is no evidence
+    if (not isinstance(serving_since, (int, float)) or isinstance(serving_since, bool) or serving_since > now
+            or PREV_RUN is None or state.get(key, {}).get("serving_run") != PREV_RUN):
+        serving_since = None   # only this script's previous run, which asked the proxy, vouches for it (r1 #2)
     if done and not mark and isinstance(done_at, (int, float)) and not isinstance(done_at, bool) and now >= done_at + due:
         # no transcript to tell turns apart: a stall we resumed (a failover turn or a wall, W7 fix 2), still stalled a
         # full wait later, is treated as a new one (the hourly allowance below still applies). Never held for ever on
         # a screen.
         done, first = False, done_at
-    state[key] = {"first": first, "done": done, "done_at": done_at, "serving_since": serving_since}
+    state[key] = {"first": first, "done": done, "done_at": done_at, "serving_since": serving_since, "serving_run": None}
     if not mark:
         unmarked.add(name)
     if DRY:
@@ -734,15 +773,13 @@ for pid, cmd, raw in all_panes:
             else:
                 serving_since = None
             state[key]["serving_since"] = serving_since
+            state[key]["serving_run"] = RUN_ID if serving_since is not None else None   # vouched for by this run
         if not early:
             walled.append((name, kind + f"waits {int(first + due - now)} s" + ("" if failover else " for the reset")))
             continue
-    # ONE hourly allowance per pane for every resume, walls and failover turns alike (W7 fix 1); an older
-    # _failover:<pane> list is carried into it
-    def _recent(v):
-        return [t for t in v if isinstance(t, (int, float)) and not isinstance(t, bool) and now - 3600 < t <= now] if isinstance(v, list) else []
-    rs_key = "_resume:" + pid
-    recent = sorted(_recent(state.get(rs_key)) + _recent(state.pop("_failover:" + pid, None)))
+    # ONE hourly allowance per pane for every resume, walls, failover turns and seat walls alike (W7 fix 1, r1 #1),
+    # keyed by the pane's server and incarnation (r1 #5)
+    rs_key, recent = allowance(pid)
     if recent:
         state[rs_key] = recent
     if len(recent) >= RESUMES_PER_HOUR:
@@ -751,6 +788,7 @@ for pid, cmd, raw in all_panes:
     # 1. Can a seat serve the pane's model? Asked BEFORE any key: with no seat, the pane is not touched at all.
     serves, held = proxy_serves(pid)
     if not serves:
+        state[key]["serving_since"] = state[key]["serving_run"] = None   # this "no" is between (xreview r1 #3)
         log(f"hold {pid}: {held}; no key sent")
         walled.append((name, kind + held))
         continue
@@ -786,7 +824,7 @@ for pid, cmd, raw in all_panes:
         log(f"would resume {pid} (a fixture is never typed into)")
     state[key]["done"] = True
     state[key]["done_at"] = now
-    state[key]["serving_since"] = None
+    state[key]["serving_since"] = state[key]["serving_run"] = None
     state[rs_key] = recent + [now]
     walled.append((name, kind + ("resumed: a seat serves before the notice's reset" if early else "resumed")))
     log(f"resumed {pid} ({cmd}) after {'a failover turn' if failover else 'quota error'}, waited {int(now-first)}s"
@@ -796,8 +834,9 @@ if DRY:
     print(f"dry-run: seat wall gap={SEAT_KEY_GAP:g}s readback={SEAT_READBACK:g}s retry={SEAT_RETRY}s")
 if not DRY:
     state = {k: v for k, v in state.items() if k in seen_now
-             or (k.startswith(("_resume:", "_failover:")) and isinstance(v, list) and any(isinstance(t, (int, float)) and t > now - 3600 for t in v))
+             or (k.startswith("_resume:") and "|" in k and isinstance(v, list) and any(isinstance(t, (int, float)) and t > now - 3600 for t in v))
              or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)}
+    state["_run"] = RUN_ID
     json.dump(state, open(STATE, "w"))
     if walled:
         # EVERY walled pane is named, with its reason: the line exists so that none of them sits unseen
