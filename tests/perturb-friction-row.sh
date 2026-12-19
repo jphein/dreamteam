@@ -64,10 +64,28 @@ m "shipped: no date in the mark"    'new="${old% |}; fixed: $SFIX $SDATE |"' 'ne
 m "shipped: the mark replaces the cell" 'new="${old% |}; fixed:' 'new="${old% | *} | fixed:'
 m "shipped: dry run sends"          'printf '"'"'%s\n'"'"' "$new"; exit 0' 'printf '"'"'%s\n'"'"' "$new"'
 m "shipped: a stray argument"       '    [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] || usage
-    [[ "$SFIX"' '    [[ "$SFIX"'
+    [ "$MODE" != shipped ]' '    [ "$MODE" != shipped ]'
 m "count: earliest mark counts"     "| sort | tail -n 1)" "| sort | head -n 1)"
 m "count: since is exclusive"       '[[ ! "$latest" < "$SINCE" ]]' '[[ "$latest" > "$SINCE" ]]'
 m "count: free-text fixed counts"   "MARK='fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}'" "MARK='fixed: [^ ]+'"
 m "count: any since text"           '|| die 22 "--since takes YYYY-MM-DD"' '|| true'
 m "count: since without count"      '[ -z "$SINCE" ] || [ "$MODE" = count ] || usage' ':'
+# --dated, --closed and the count's new fields (2026-12-18)
+m "dated: a second due mark, not replaced" 'if (i > 1 && s ~ /^due:' 'if (0 && s ~ /^due:'
+m "dated: any date shape"           '&& [ "$(TZ=UTC date -d "$DDATE" +%Y-%m-%d 2>/dev/null)" = "$DDATE" ]' '&& true'
+m "dated: any owner"                '[[ "$DOWNER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,39}$ ]]' 'true'
+m "dated: the same mark twice"      '&& die 4 "already due' '&& true "already due'
+m "dated: a closed row dated"       '&& die 22 "that row is closed' '&& true "that row is closed'
+m "closed: closed twice"            '&& die 4 "already closed' '&& true "already closed'
+m "closed: a ; in the reason"       "*';'*) die 22" "*';'*) :"
+m "closed: no length cap"           '[ "${#CREASON}" -le 200 ]' '[ "${#CREASON}" -le 2000 ]'
+m "closed: the mark skips the public check" 'then printf '"'"'%s\n'"'"' "$MTEXT" > "$W/mark"; public_check "$W/mark"' 'then :'
+m "closed: an empty reason"         '[ -n "$CREASON" ] || die 22' 'true || die 22'
+m "closed: no date in the mark"     'MTEXT="closed: $CREASON $SDATE"' 'MTEXT="closed: $CREASON"'
+m "count: dated not counted"        'grep -qE "$DUE" && dated=' 'false && dated='
+m "count: any 'due' text is a mark" "DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*(; | \\|\$)'" "DUE='due'"
+m "count: closed not counted"       'grep -qE "$CLOSED" && closed=' 'false && closed='
+m "count: the new fields first"     'echo "shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows dated=$dated closed=$closed"' 'echo "dated=$dated closed=$closed shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows"'
+m "by commit: a marked row is lost" '$0 == a || index($0, p) == 1' '$0 == a'
+m "by commit: a bare prefix"        'p = substr(a, 1, length(a) - 2) "; "' 'p = substr(a, 1, length(a) - 2)'
 echo "perturb-friction-row: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

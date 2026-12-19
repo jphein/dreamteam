@@ -5,7 +5,9 @@
 #   friction-row.sh --row-file <file>                                  rows already written (each a whole table row)
 #   friction-row.sh --dry-run …                                        print what would be appended; send nothing
 #   friction-row.sh --shipped <row> <fix>                              mark one row shipped: "; fixed: <fix> <date>"
-#   friction-row.sh --count [--since YYYY-MM-DD]                       print shipped=N since=D marked=M rows=R
+#   friction-row.sh --dated <row> <YYYY-MM-DD> <owner>                 give one row a due date: "; due: <date> <owner>"
+#   friction-row.sh --closed <row> '<reason>'                          close one row: "; closed: <reason> <today>"
+#   friction-row.sh --count [--since YYYY-MM-DD]                       print shipped= since= marked= rows= dated= closed=
 #
 # Why this exists (lead's order 2026-12-01, Flow row "Friction rows need a mechanism"): docs/TOOLING-FRICTION.md lives
 # in a Syncthing'd tree. A lane that appends its row to that working copy and stops there leaves an uncommitted edit on
@@ -26,8 +28,19 @@
 #   it must have added exactly one row, still on main as added) or a key, a plain string found in exactly one dated row.
 #   <fix> is a sha or owner/repo@sha. The row's last cell gains "; fixed: <fix> <YYYY-MM-DD>"; the same fix twice is 4.
 #   Same read, blob-sha check, single PUT and 409 retry as a new row.
+# --dated (2026-12-18): same row lookup, read, check, PUT and retry as --shipped. <date> is a real calendar day
+#   (YYYY-MM-DD), <owner> a lane name (a letter, then letters, digits, '.', '_', '-'; 40 at most). A row holds ONE due
+#   mark: dating it again REPLACES the mark where it stands (the same date and owner again is 4); a fixed mark before or
+#   after it is kept. A closed row is not dated (22).
+# --closed: the fix cell gains "; closed: <reason> <today>". The reason is trimmed and refused (22) when empty, over 200
+#   characters, or holding '|', ';' (it would end the mark and could forge another), a line break, a private address
+#   or an e-mail address. A row closed already is 4.
+#   A row added by a commit is still found by that commit once it carries marks: the added row, its last " |" cut,
+#   then "; " must start the line.
 # --count reads main and prints one line: shipped = dated rows whose LATEST "fixed: <sha> <date>" mark is on or after
-#   --since (all when absent), marked = rows with any mark, rows = dated rows. Free-text "fixed" is not a mark.
+#   --since (all when absent), marked = rows with any mark, rows = dated rows, then dated = rows with a due mark and
+#   closed = rows with a closed mark (both totals, --since does not narrow them). Only the marks' own shapes count:
+#   free-text "fixed", "due" or "closed" is not a mark. The old fields keep their order (readers parse the line).
 # Afterwards the hosts' trees are behind main by one docs commit, like after any merge: the align script brings them
 # up (`~/.claude/scripts/align-synced-tree.sh`); nothing is dirty.
 #
@@ -40,12 +53,14 @@ set -uo pipefail
 REPO="${DREAMTEAM_FRICTION_REPO:-jphein/dreamteam}"; FPATH="${DREAMTEAM_FRICTION_PATH:-docs/TOOLING-FRICTION.md}"
 BRANCH="${DREAMTEAM_FRICTION_BRANCH:-main}"
 die() { echo "friction-row: $2" >&2; exit "$1"; }
-usage() { sed -n '3,8p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
+usage() { sed -n '3,10p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
 
-DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""
+DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""; DDATE=""; DOWNER=""; CREASON=""; MTEXT=""
 while [ "$#" -gt 0 ]; do case "$1" in
   --dry-run) DRY=1; shift ;;
   --shipped) [ "$#" -ge 3 ] || usage; MODE=shipped; SROW=$2; SFIX=$3; shift 3 ;;
+  --dated) [ "$#" -ge 4 ] || usage; MODE=dated; SROW=$2; DDATE=$3; DOWNER=$4; shift 4 ;;
+  --closed) [ "$#" -ge 3 ] || usage; MODE=closed; SROW=$2; CREASON=$3; shift 3 ;;
   --count) MODE=count; shift ;;
   --since) [ "$#" -ge 2 ] || usage; SINCE=$2; shift 2 ;;
   --row-file) [ "$#" -ge 2 ] || usage; ROWFILE=$2; shift 2 ;;
@@ -56,18 +71,39 @@ while [ "$#" -gt 0 ]; do case "$1" in
 esac; done
 
 MARK='fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}'
+DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*(; | \|$)'      # the due mark, as --dated writes it
+CLOSED='; closed: [^;|]+ [0-9]{4}-[0-9]{2}-[0-9]{2}(; | \|$)'                    # the closed mark, as --closed writes it
 [ -z "$SINCE" ] || [ "$MODE" = count ] || usage
 case "$MODE" in
   count)
     [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] || usage
     [ -z "$SINCE" ] || [[ "$SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die 22 "--since takes YYYY-MM-DD" ;;
-  shipped)
+  shipped|dated|closed)
     [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] || usage
-    [[ "$SFIX" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40}$ ]] || die 22 "the fix is a commit sha (7-40 hex) or owner/repo@sha"
+    [ "$MODE" != shipped ] || [[ "$SFIX" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40}$ ]] || die 22 "the fix is a commit sha (7-40 hex) or owner/repo@sha"
     [ -n "$SROW" ] || die 22 "an empty row key: give the commit that added the row, or words found in that one row"
     case "$SROW" in *$'\n'*|*$'\r'*) die 22 "a row key holds a line break" ;; esac
     SDATE="${DREAMTEAM_FRICTION_NOW:-$(date +'%Y-%m-%d')}"; SDATE=${SDATE:0:10}
-    [[ "$SDATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die 22 "the date is not YYYY-MM-DD" ;;
+    [[ "$SDATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die 22 "the date is not YYYY-MM-DD"
+    if [ "$MODE" = dated ]; then
+      # a real calendar day: GNU date must give the same day back (2026-02-30 and month 13 do not); UTC, so no zone's
+      # skipped midnight can refuse a real day
+      [[ "$DDATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ "$(TZ=UTC date -d "$DDATE" +%Y-%m-%d 2>/dev/null)" = "$DDATE" ] \
+        || die 22 "the due date is not a real calendar date (YYYY-MM-DD)"
+      [[ "$DOWNER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,39}$ ]] \
+        || die 22 "the owner is a lane name: a letter, then letters, digits, '.', '_' or '-', 40 at most"
+      MTEXT="due: $DDATE $DOWNER"
+    elif [ "$MODE" = closed ]; then
+      case "$CREASON" in
+        *$'\n'*|*$'\r'*) die 22 "the reason holds a line break: one row is one line" ;;
+        *'|'*) die 22 "the reason holds a '|' (it would split the cell)" ;;
+        *';'*) die 22 "the reason holds a ';' (it would end the mark and could forge another)" ;;
+      esac
+      CREASON="${CREASON#"${CREASON%%[![:space:]]*}"}"; CREASON="${CREASON%"${CREASON##*[![:space:]]}"}"
+      [ -n "$CREASON" ] || die 22 "an empty reason: say why the row is closed"
+      [ "${#CREASON}" -le 200 ] || die 22 "the reason is over 200 characters: say it shorter"
+      MTEXT="closed: $CREASON $SDATE"
+    fi ;;
 esac
 
 command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1 || die 3 "needs gh, jq and git on PATH"
@@ -93,7 +129,18 @@ cell() {  # one table cell: no newline, pipes escaped, trimmed
   printf '%s' "$s"
 }
 
-if [ "$MODE" != row ]; then :
+public_check() {  # $1 a file of what is written: this repository is public, no private network address, no e-mail address
+  # "private address" = an RFC 1918 or loopback IPv4 address (10/8, 172.16/12, 192.168/16, 127/8); not a street address
+  if grep -qE '(^|[^0-9.])(10\.[0-9]{1,3}|127\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)' "$1"; then
+    die 22 "a row holds a private network address: this repository is public, name the host instead"
+  fi
+  if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$1"; then
+    die 22 "a row holds an e-mail address: this repository is public, leave it out"
+  fi
+}
+
+if [ "$MODE" = dated ] || [ "$MODE" = closed ]; then printf '%s\n' "$MTEXT" > "$W/mark"; public_check "$W/mark"
+elif [ "$MODE" != row ]; then :
 elif [ -n "$ROWFILE" ]; then
   [ "$#" -eq 0 ] || usage
   [ -f "$ROWFILE" ] && [ ! -L "$ROWFILE" ] || die 22 "row file $ROWFILE is not a regular file"
@@ -113,20 +160,15 @@ N=$(grep -c '' "$W/rows"); [ "$N" -gt 0 ] || die 22 "no row to append"
 # every line a whole table row: starts with "| ", ends with " |", at least four cells
 BAD=$(grep -vnE '^\| .+ \| .+ \| .+ \| .+ \|$' "$W/rows" | head -1 || true)
 [ -z "$BAD" ] || die 22 "not a whole table row (| date | tool | what happened | fix |): line ${BAD%%:*}"
-# this repository is public: no private network address, no e-mail address in a row
-# "private address" = an RFC 1918 or loopback IPv4 address (10/8, 172.16/12, 192.168/16, 127/8); not a street address
-if grep -qE '(^|[^0-9.])(10\.[0-9]{1,3}|127\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)' "$W/rows"; then
-  die 22 "a row holds a private network address: this repository is public, name the host instead"
-fi
-if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$W/rows"; then
-  die 22 "a row holds an e-mail address: this repository is public, leave it out"
-fi
+public_check "$W/rows"
 
 WHO=$(who)
 if [ "$N" -eq 1 ]; then MSG="docs(friction): one row from $WHO ($LABEL)"; else MSG="docs(friction): $N rows from $WHO ($LABEL)"; fi
 DONE="$N row(s)"
 fi
 [ "$MODE" = shipped ] && { MSG="docs(friction): shipped $SFIX for one row from $(who)"; DONE="the shipped mark"; }
+[ "$MODE" = dated ] && { MSG="docs(friction): due $DDATE $DOWNER for one row from $(who)"; DONE="the due mark"; }
+[ "$MODE" = closed ] && { MSG="docs(friction): closed one row from $(who)"; DONE="the closed mark"; }
 MSG=$(printf '%s' "${MSG:-}" | tr -d '\r\n' | cut -c1-200)
 
 read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt is 3
@@ -153,20 +195,22 @@ put_main() {  # one PUT of $W/new over blob $sha; 0 written, 1 stale (read again
 
 if [ "$MODE" = count ]; then
   read_main
-  rows=0; marked=0; shipped=0
+  rows=0; marked=0; shipped=0; dated=0; closed=0
   while IFS= read -r r; do
     rows=$((rows + 1))
+    printf '%s\n' "$r" | grep -qE "$DUE" && dated=$((dated + 1))
+    printf '%s\n' "$r" | grep -qE "$CLOSED" && closed=$((closed + 1))
     latest=$(printf '%s\n' "$r" | grep -oE "$MARK" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}$' | sort | tail -n 1)
     [ -n "$latest" ] || continue
     marked=$((marked + 1))
     { [ -z "$SINCE" ] || [[ ! "$latest" < "$SINCE" ]]; } && shipped=$((shipped + 1))
   done < <(grep -E '^\| [0-9]{4}-' "$W/cur")
-  echo "shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows"
+  echo "shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows dated=$dated closed=$closed"
   exit 0
 fi
 
 ADDED=""
-if [ "$MODE" = shipped ] && [[ "$SROW" =~ ^[0-9a-f]{7,40}$ ]]; then
+if [ "$MODE" != row ] && [[ "$SROW" =~ ^[0-9a-f]{7,40}$ ]]; then
   # the row the commit added: exactly one added table line in this file
   gh api "repos/$REPO/commits/$SROW" > "$W/commit" 2>"$W/err" || die 3 "could not read commit $SROW of $REPO ($(http_status))"
   jq -r --arg p "$FPATH" '[.files[]? | select(.filename == $p) | .patch // ""] | join("\n")' "$W/commit" > "$W/patch" 2>/dev/null || die 3 "commit $SROW: no readable file list"
@@ -180,9 +224,11 @@ try=0
 while :; do
   try=$((try+1))
   read_main
-  if [ "$MODE" = shipped ]; then
+  if [ "$MODE" != row ]; then
     if [ -n "$ADDED" ]; then
-      grep -nxF -- "$ADDED" "$W/cur" > "$W/hits" || true
+      # the row as added, or as added with marks after it: its last " |" cut, then "; " must start the line
+      A="$ADDED" awk 'BEGIN { a = ENVIRON["A"]; p = substr(a, 1, length(a) - 2) "; " }
+           $0 == a || index($0, p) == 1 { print NR ":" $0 }' "$W/cur" > "$W/hits" || true
       [ -s "$W/hits" ] || die 22 "the row commit $SROW added is not on $BRANCH as it was added (edited since?): give a key instead"
     else
       grep -nE '^\| [0-9]{4}-.* \|$' "$W/cur" | grep -F -- "$SROW" > "$W/hits" || true
@@ -192,8 +238,27 @@ while :; do
     [ "$nh" -eq 1 ] || die 22 "the key matches $nh rows: give words found in one row only"
     ln=$(head -n 1 "$W/hits"); ln=${ln%%:*}
     old=$(sed -n "${ln}p" "$W/cur")
+    case "$MODE" in
+    shipped)
     printf '%s\n' "$old" | grep -oE "$MARK" | grep -qE "^fixed: ${SFIX//./\\.} " && die 4 "already marked: $SFIX on that row"
-    new="${old% |}; fixed: $SFIX $SDATE |"
+    new="${old% |}; fixed: $SFIX $SDATE |" ;;
+    dated)
+      printf '%s\n' "$old" | grep -qE "$CLOSED" && die 22 "that row is closed: a closed row is not dated"
+      printf '%s\n' "$old" | grep -qE "; due: $DDATE ${DOWNER//./\\.}(; | \\|\$)" && die 4 "already due $DDATE $DOWNER on that row"
+      # the fix cell's parts ("; "-separated): the first due mark becomes the new one where it stands, any further one
+      # goes, every other part stays as it is; no due mark yet: the new one goes last
+      pre=${old% |}; fix=${pre##* | }; pre=${pre% | *}
+      fix=$(printf '%s\n' "$fix" | M="$MTEXT" awk 'BEGIN { FS = "; " } { n = 0; put = 0
+        for (i = 1; i <= NF; i++) { s = $i
+          if (i > 1 && s ~ /^due: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*$/) { if (put) continue; s = ENVIRON["M"]; put = 1 }
+          a[++n] = s }
+        if (!put) a[++n] = ENVIRON["M"]
+        o = a[1]; for (i = 2; i <= n; i++) o = o "; " a[i]; print o }') || die 3 "scratch copy failed"
+      new="$pre | $fix |" ;;
+    closed)
+      printf '%s\n' "$old" | grep -qE "$CLOSED" && die 4 "already closed: that row carries a closed mark"
+      new="${old% |}; $MTEXT |" ;;
+    esac
     head -n "$((ln - 1))" "$W/cur" > "$W/new" || die 3 "scratch copy failed"
     printf '%s\n' "$new" >> "$W/new"
     tail -n "+$((ln + 1))" "$W/cur" >> "$W/new" || die 3 "scratch copy failed"

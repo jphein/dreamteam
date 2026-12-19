@@ -184,16 +184,98 @@ cbase() { base; printf '%s\n' \
   '| 2026-11-13 | t4 | d | open; fixed: 1111111 2026-11-01; fixed: 2222222 2026-12-03 |' \
   '| 2026-11-14 | t5 | e | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
 cbase; run --count; rc=$?
-[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=3 since=all marked=3 rows=6" ] && [ "$(puts)" = 0 ] && ok "--count: rows with a 'fixed: <sha> <date>' mark; free-text 'fixed' is not one" || bad "count: rc=$rc out=[$(cat "$T/out")] err=[$(cat "$T/err")]"
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=3 since=all marked=3 rows=6 dated=0 closed=0" ] && [ "$(puts)" = 0 ] && ok "--count: rows with a 'fixed: <sha> <date>' mark; free-text 'fixed' is not one" || bad "count: rc=$rc out=[$(cat "$T/out")] err=[$(cat "$T/err")]"
 cbase; run --count --since 2026-11-25; rc=$?
-[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=2 since=2026-11-25 marked=3 rows=6" ] && ok "--count --since: a row counts by its LATEST mark" || bad "count since: rc=$rc out=[$(cat "$T/out")]"
-cbase; run --count --since 2026-12-04; [ "$(cat "$T/out")" = "shipped=0 since=2026-12-04 marked=3 rows=6" ] && ok "--count --since after every mark: 0" || bad "count late: out=[$(cat "$T/out")]"
-cbase; run --count --since 2026-12-01; [ "$(cat "$T/out")" = "shipped=2 since=2026-12-01 marked=3 rows=6" ] && ok "--since is inclusive" || bad "count inclusive: out=[$(cat "$T/out")]"
-cbase; sbase; run --shipped "it blocked a read" abc1234; run --count --since 2026-12-01; [ "$(cat "$T/out")" = "shipped=1 since=2026-12-01 marked=1 rows=3" ] && ok "a row marked by --shipped is counted by --count" || bad "shipped then count: out=[$(cat "$T/out")]"
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=2 since=2026-11-25 marked=3 rows=6 dated=0 closed=0" ] && ok "--count --since: a row counts by its LATEST mark" || bad "count since: rc=$rc out=[$(cat "$T/out")]"
+cbase; run --count --since 2026-12-04; [ "$(cat "$T/out")" = "shipped=0 since=2026-12-04 marked=3 rows=6 dated=0 closed=0" ] && ok "--count --since after every mark: 0" || bad "count late: out=[$(cat "$T/out")]"
+cbase; run --count --since 2026-12-01; [ "$(cat "$T/out")" = "shipped=2 since=2026-12-01 marked=3 rows=6 dated=0 closed=0" ] && ok "--since is inclusive" || bad "count inclusive: out=[$(cat "$T/out")]"
+cbase; sbase; run --shipped "it blocked a read" abc1234; run --count --since 2026-12-01; [ "$(cat "$T/out")" = "shipped=1 since=2026-12-01 marked=1 rows=3 dated=0 closed=0" ] && ok "a row marked by --shipped is counted by --count" || bad "shipped then count: out=[$(cat "$T/out")]"
 cbase; run --count --since 12/01/2026; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--since that is not YYYY-MM-DD: 22, no call" || bad "bad since: rc=$rc"
 cbase; run --since 2026-12-01 "a" "b" "c"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--since without --count: 22" || bad "since alone: rc=$rc"
 cbase; run --count extra; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--count with an argument: 22" || bad "count extra: rc=$rc"
 cbase; STUB_RAW=trunc run --count; rc=$?; [ "$rc" = 3 ] && ! grep -q shipped= "$T/out" && ok "--count on a partial read: 3, no number" || bad "count trunc: rc=$rc out=[$(cat "$T/out")]"
 cbase; STUB_META=fail run --count; rc=$?; [ "$rc" = 3 ] && ok "--count when GitHub refuses: 3" || bad "count meta fail: rc=$rc"
 
+
+# 14. --dated: '; due: <date> <owner>' in the row's fix cell (2026-12-18)
+DONE6='| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-20 lane-a |'
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$DONE6" ] && ok "--dated by key: the row's fix cell gains 'due: <date> <owner>'" || bad "dated key: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+{ sed 6d "$T/fx/file"; } | cmp -s - <(sed 6d "$T/fx/base") && [ "$(wc -l < "$T/fx/file")" = "$(wc -l < "$T/fx/base")" ] && ok "…every other line kept byte for byte" || bad "dated changed other lines"
+[ "$(puts)" = 1 ] && [ "$(cat "$T/fx/message")" = "docs(friction): due 2026-12-20 lane-a for one row from example-lane" ] && grep -q 'the due mark on main' "$T/out" && ok "…one PUT, the message names the date, the owner and the lane" || bad "dated put/msg: puts=$(puts) msg=[$(cat "$T/fx/message" 2>/dev/null)] out=[$(cat "$T/out")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-24 lane-b; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-24 lane-b |' ] && ok "re-dating REPLACES the due mark (one mark, the new date and owner)" || bad "redate: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 1 ] && [ "$(grep -c 'due: 2026-12-20 lane-a' "$T/fx/file")" = 1 ] && ok "the same date and owner twice: refused (4), one mark" || bad "double date: rc=$rc puts=$(puts)"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-20 lane-b; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-20 lane-b |' ] && ok "the same date, another owner: replaced" || bad "redate owner: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-20 lane-a; fixed: abc1234 2026-12-01 |' ] && ok "dated, then shipped: both marks kept" || bad "dated then shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --shipped "it blocked a read" abc1234; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; fixed: abc1234 2026-12-01; due: 2026-12-20 lane-a |' ] && ok "shipped, then dated: both marks kept" || bad "shipped then dated: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --shipped "it blocked a read" abc1234; run --dated "it blocked a read" 2026-12-24 lane-b; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-24 lane-b; fixed: abc1234 2026-12-01 |' ] && ok "re-dating a dated and shipped row: the due mark replaced in place, the fixed mark kept" || bad "redate shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; commit_json $'@@ -6,0 +7 @@\n+| 2026-12-02 | the tool | it blocked a read | open |'; run --dated 685f6b1 2026-12-20 lane-a; run --shipped 685f6b1 abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-20 lane-a; fixed: abc1234 2026-12-01 |' ] && ok "by the commit that added the row: still found once the row carries marks" || bad "sha after mark: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+sbase; commit_json $'@@ -6,0 +7 @@\n+| 2026-12-02 | the tool | it blocked a read | op |'; run --dated 685f6b1 2026-12-21 lane-a; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'not on main as it was added' "$T/err" && ok "a marked row is found by its commit only through '; ' (a row that merely starts with the added text is not it)" || bad "prefix of another row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+sbase; sed -i '6s/ open |$/ open; see the PR |/' "$T/fx/file"; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; see the PR; due: 2026-12-20 lane-a |' ] && ok "a fix text with its own '; ' is kept as it was" || bad "free text kept: row=[$(sed -n 6p "$T/fx/file")]"
+sbase; sed -i '6s/ open |$/ open; due Tue 2026-11-17 12:00. |/' "$T/fx/file"; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due Tue 2026-11-17 12:00.; due: 2026-12-20 lane-a |' ] && ok "a hand-written 'due' (not the mark's shape) is kept; the mark is added" || bad "hand due: row=[$(sed -n 6p "$T/fx/file")]"
+for d in 2026-02-30 2026-13-01 2027-02-29 20261220 2026-12-20x 2026-1-5 ""; do
+  sbase; run --dated "it blocked a read" "$d" lane-a; rc=$?
+  [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'calendar date' "$T/err" || { bad "date [$d]: rc=$rc err=[$(cat "$T/err")]"; continue; }
+done; ok "a date that is not a real calendar day (2026-02-30, month 13, 2027-02-29, no dashes, junk, empty): 22, no call"
+sbase; run --dated "it blocked a read" 2028-02-29 lane-a; rc=$?; [ "$rc" = 0 ] && ok "2028-02-29 (a leap day) is a date" || bad "leap day: rc=$rc err=[$(cat "$T/err")]"
+for o in 'a|b' $'a\nb' '' 'two words' '10.0.6.107' '-lead' 'x@example.org' "$(printf 'a%.0s' $(seq 41))"; do
+  sbase; run --dated "it blocked a read" 2026-12-20 "$o"; rc=$?
+  [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'owner' "$T/err" || { bad "owner [$o]: rc=$rc err=[$(cat "$T/err")]"; continue; }
+done; ok "an owner that is not a lane name ('|', a line break, empty, a space, an address, a leading '-', an e-mail, 41 characters): 22, no call"
+sbase; run --dated "it blocked a read" 2026-12-20 Sen.v2_lane-3; rc=$?; [ "$rc" = 0 ] && grep -q 'due: 2026-12-20 Sen.v2_lane-3 |' "$T/fx/file" && ok "an owner of letters, digits, '.', '_' and '-' is a lane name" || bad "owner charset: rc=$rc"
+sbase; run --dry-run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -qxF -- "$DONE6" "$T/out" && grep -q 'nothing sent' "$T/out" && ok "--dry-run --dated: the new row shown, nothing sent" || bad "dry dated: rc=$rc out=[$(cat "$T/out")]"
+sbase; echo 1 > "$T/fx/race"; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 2 ] && grep -qxF -- "$DONE6" "$T/fx/file" && grep -q 'a foreign row 1' "$T/fx/file" && ok "--dated racing a foreign row: read again, both on main" || bad "dated race: rc=$rc puts=$(puts)"
+sbase; run --dated "open" 2026-12-20 lane-a; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'matches 2 rows' "$T/err" && ok "--dated with a key in two rows: refused (22)" || bad "dated ambiguous: rc=$rc"
+sbase; run --dated "no such words" 2026-12-20 lane-a; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'no dated row' "$T/err" && ok "--dated with a key in no row: refused (22)" || bad "dated none: rc=$rc"
+sbase; run --dated "it blocked a read" 2026-12-20; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--dated with two arguments: 22" || bad "dated two args: rc=$rc"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a extra; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--dated with a stray argument: 22" || bad "dated extra: rc=$rc"
+sbase; run --dated "" 2026-12-20 lane-a; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--dated with an empty key: 22" || bad "dated empty key: rc=$rc"
+
+# 15. --closed: '; closed: <reason> <today>'
+CDONE='| 2026-12-02 | the tool | it blocked a read | open; closed: by design, no change 2026-12-01 |'
+sbase; run --closed "it blocked a read" 'by design, no change'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$CDONE" ] && [ "$(puts)" = 1 ] && ok "--closed: the fix cell gains 'closed: <reason> <today>'" || bad "closed: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+{ sed 6d "$T/fx/file"; } | cmp -s - <(sed 6d "$T/fx/base") && [ "$(cat "$T/fx/message")" = "docs(friction): closed one row from example-lane" ] && ok "…every other line kept, the message names the lane" || bad "closed msg: [$(cat "$T/fx/message" 2>/dev/null)]"
+sbase; run --closed "it blocked a read" '  by design  '; [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; closed: by design 2026-12-01 |' ] && ok "the reason is trimmed" || bad "closed trim: row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --closed "it blocked a read" 'by design'; run --closed "it blocked a read" 'again'; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 1 ] && [ "$(grep -c 'closed:' "$T/fx/file")" = 1 ] && ok "a row already closed: refused (4), one mark" || bad "double close: rc=$rc puts=$(puts)"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --closed "it blocked a read" 'done'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-20 lane-a; closed: done 2026-12-01 |' ] && ok "dated, then closed: both marks kept" || bad "dated then closed: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --closed "it blocked a read" 'done'; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'closed' "$T/err" && ! grep -q 'due:' "$T/fx/file" && ok "a closed row is not dated: refused (22), nothing sent" || bad "date a closed row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+for rs in '' '   ' 'a | b' $'two\nlines' $'cr\rhere' 'x; fixed: abc1234 2026-12-01' "$(printf 'r%.0s' $(seq 201))"; do
+  sbase; run --closed "it blocked a read" "$rs"; rc=$?
+  [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'reason' "$T/err" || { bad "reason [${rs:0:30}]: rc=$rc err=[$(cat "$T/err")]"; continue; }
+done; ok "a reason that is empty, blank, holds '|', a line break, a CR, a ';' (it would forge a mark) or is over 200 characters: 22, no call"
+sbase; run --closed "it blocked a read" "$(printf 'r%.0s' $(seq 200))"; rc=$?; [ "$rc" = 0 ] && ok "a reason of 200 characters is taken" || bad "reason 200: rc=$rc err=[$(cat "$T/err")]"
+sbase; run --closed "it blocked a read" 'it only answered on 10.0.6.107'; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'private network address' "$T/err" && ok "a reason with a private address: 22, no call (public repository)" || bad "reason ip: rc=$rc err=[$(cat "$T/err")]"
+sbase; run --closed "it blocked a read" 'asked someone@example.org'; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'e-mail address' "$T/err" && ok "a reason with an e-mail address: 22, no call" || bad "reason email: rc=$rc"
+sbase; run --dry-run --closed "it blocked a read" 'by design, no change'; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -qxF -- "$CDONE" "$T/out" && ok "--dry-run --closed: shown, nothing sent" || bad "dry closed: rc=$rc out=[$(cat "$T/out")]"
+sbase; run --closed "it blocked a read"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--closed with one argument: 22" || bad "closed one arg: rc=$rc"
+sbase; run --closed "it blocked a read" why extra; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--closed with a stray argument: 22" || bad "closed extra: rc=$rc"
+
+# 16. --count: dated=N closed=N after the old fields, in their old order
+dbase() { cbase; printf '%s\n' \
+  '| 2026-11-15 | t6 | f | open; due: 2026-12-20 lane-a |' \
+  '| 2026-11-16 | t7 | g | open; closed: by design 2026-12-02 |' \
+  '| 2026-11-17 | t8 | h | open; due Tue 2026-11-17 12:00. — CLOSED 2026-12-15 (x): by design; closed as accepted |' \
+  '| 2026-11-18 | t9 | i | open; fixed: abc1234 2026-11-20; due: 2026-12-21 lane-b; closed: shipped and verified 2026-12-01 |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+dbase; run --count; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=4 since=all marked=4 rows=10 dated=2 closed=2" ] && ok "--count: dated and closed count the marks' shapes only (hand-written 'due'/'closed' text is not a mark)" || bad "count dated: rc=$rc out=[$(cat "$T/out")]"
+dbase; run --count --since 2026-12-02; [ "$(cat "$T/out")" = "shipped=1 since=2026-12-02 marked=4 rows=10 dated=2 closed=2" ] && ok "--since narrows shipped only; dated and closed are totals" || bad "count since dated: out=[$(cat "$T/out")]"
+dbase; run --count; grep -qE '^shipped=[0-9]+ since=[^ ]+ marked=[0-9]+ rows=[0-9]+ dated=[0-9]+ closed=[0-9]+$' "$T/out" && ok "the old fields keep their order; the new ones come last" || bad "count order: out=[$(cat "$T/out")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --closed "other tool" 'gone'; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=3 dated=1 closed=1" ] && ok "rows marked by --dated and --closed are counted by --count" || bad "dated closed then count: out=[$(cat "$T/out")]"
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
