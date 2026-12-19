@@ -48,7 +48,7 @@ BALLOON=$(getcfg balloonReserveMB 8000) || exit 2
 MIN_AVAIL=$(getcfg minAvailableMB 8000) || exit 2
 MIN_SWAP_FREE=$(getcfg minSwapFreeMB 0) || exit 2
 MAX_AGENTS=$(getcfg maxAgents 30) || exit 2
-# per-session sub-agent cap (Sen 2026-12-19 10:2x): 0 = off (the base); a host overlay sets it (familiar: 1)
+# per-session sub-agent cap (the lead, 2026-12-19): 0 = off (the base); a host overlay sets it (the fleet host: 1)
 MAX_PER_SESSION=$(getcfg maxPerSession 0) || exit 2
 [ "$PER_AGENT" -ge 1 ] || invalid "memory.perAgentMB is 0"
 SCOPE_ONLY=$(getbool memory scopeToDreamteam false) || exit 2
@@ -127,7 +127,7 @@ if command -v count_agents >/dev/null 2>&1; then NAGENTS=$(count_agents); else
 NAGENTS=$(( NAGENTS + RESV_N ))                                   # reserved agents hold a slot too (#256 r3 item 1)
 [ "$NAGENTS" -ge "$MAX_AGENTS" ] && block "${NAGENTS} agents already running or reserved (cap ${MAX_AGENTS}; ${RESV_N} reserved, not yet running)." "$NAGENTS"
 
-# --- the per-session cap (memory.maxPerSession; Sen 2026-12-19 10:2x: on familiar 8 lanes + the lead ran 7 sub-agent
+# --- the per-session cap (memory.maxPerSession; the lead, 2026-12-19: on the fleet host 8 lanes + the lead ran 7 sub-agent
 #     panes beside ~11 GB of Claude and 15 GB of swap). THIS session's sub-agents = max(its teammate processes, its
 #     STARTED reservations) + its UNSTARTED reservations: a teammate is a process started with `--parent-session-id
 #     <this session>` (scripts/lib/session_children.py); an in-process sub-agent has no process of its own, only its

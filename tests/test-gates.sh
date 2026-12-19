@@ -558,7 +558,7 @@ else
   fail "lane-armed w/ ample RAM should allow — got exit $GRC; stderr: $(head -1 "$TMP/err")"
 fi
 
-# ── per-session sub-agent cap (memory.maxPerSession; Sen 2026-12-19 10:2x, familiar 1) ───────────────────────────
+# ── per-session sub-agent cap (memory.maxPerSession; the lead, 2026-12-19: 1 on the fleet host) ───────────────────────────
 # A session's sub-agents = max(its teammate processes, its STARTED reservations) + its UNSTARTED reservations. The
 # processes are read from a fake proc root (DREAMTEAM_PROC_ROOT): `--parent-session-id <id>` as two arguments, the
 # form Claude Code starts a teammate with. RAM is plentiful throughout, so only the cap can block.
@@ -758,7 +758,7 @@ g DREAMTEAM_CONFIG="$OV/config.json" DREAMTEAM_HOST=trunc FAKE_AVAIL=30000 FAKE_
 # The check is on the FLOORS. .overnight is a section other features add keys to: on 2026-11-21 familiar's overlay
 # gained prune_quarantine / prune_keep_days / prune_min_free_pct (#255), and the exact comparison that stood here
 # turned CHECK dreamteam-audit red on 11-22 with every floor still as accepted.
-# .memory.maxPerSession (Sen 2026-12-19: 1 on familiar) is the one other .memory key allowed: absent (before the deploy)
+# .memory.maxPerSession (the lead, 2026-12-19: 1 on the fleet host) is the one other .memory key allowed: absent (before the deploy)
 # or exactly 1; a raised per-session cap is refused like a lowered floor
 floors_ok() { jq -e '(.memory | del(.maxPerSession)) == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":750,"hostReserveMB":2048}
          and (.memory.maxPerSession == null or .memory.maxPerSession == 1) and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
