@@ -116,6 +116,7 @@ for w in '' 'v1' 'v2 Z2g' 'V1 Z2g' 'gh api user' "v1 $(enc gh) !!" "v1 $(enc gh)
   graw "$w"; t "wire '${w:0:24}': refused" refused
 done
 graw "v1 $(enc gh) YX+p"; t "wire: a character outside the urlsafe alphabet: refused" refused
+W=$(wire gh api user); graw "v2 ${W#v1 }"; t "wire: v2 with well-formed items: refused" refused
 # tools.conf
 printf 'gmail-fetch=%s\n' "$TMP/tools/gmail-fetch" > "$CONF"
 mkdir -p "$TMP/onpath"; cp "$TMP/tools/stub" "$TMP/onpath/gh"; chmod +x "$TMP/onpath/gh"

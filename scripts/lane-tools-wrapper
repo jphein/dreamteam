@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# lane-tools-wrapper: gh, gmail-fetch and plan-chat on a lane host, run on the lead host through one restricted ssh key
+# (docs/LANE-TOOLS.md). Installed as symlinks ~/.local/bin/{gh,gmail-fetch,plan-chat} -> this file; the tool is the name
+# it was called by. The lead host's forced command (scripts/lane-tools-gate) decides; this side only encodes, and refuses
+# early the forms the gate refuses because they name a FILE (a lane-host path means nothing on the lead host).
+#
+# Wire format: `v1 <b64> …`, one item per argv word, urlsafe base64 of its bytes (the gate's docstring). No word is ever
+# put through a shell on either side. `--as WHO` leads when ASK_WHO, GH_PACED_WHO or GMAIL_FETCH_WHO is set (the first
+# one set, in that order). stdin, stdout, stderr and the exit status are the remote tool's (ssh passes them through).
+#
+# ~/.config/lane-tools/client.conf:  HOST=<ssh destination of the lead host>   KEY=<private key made for this only>
+# Exit: the tool's status · 126 refused here (one line on stderr) · 255 ssh itself failed.
+set -u
+tool=$(basename -- "$0")
+me="lane-tools($tool)"
+refuse() { echo "$me: refused: $1" >&2; exit 126; }
+case "$tool" in gh|gmail-fetch|plan-chat) ;; *) refuse "not a lane tool name (call this as gh, gmail-fetch or plan-chat)" ;; esac
+
+conf="$HOME/.config/lane-tools/client.conf"
+HOST="" KEY=""
+[ -r "$conf" ] || refuse "no $conf (HOST= and KEY= lines)"
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    HOST=*) HOST=${line#HOST=} ;;
+    KEY=*)  KEY=${line#KEY=} ;;
+  esac
+done < "$conf"
+[ -n "$HOST" ] && [ -n "$KEY" ] || refuse "$conf needs HOST= and KEY="
+case "$HOST" in -*) refuse "HOST must not start with -" ;; esac
+
+# the file-argument forms, refused before the round trip so the reason is plain
+prev=""
+for a in "$@"; do
+  name=${a%%=*}
+  case "$tool:$name" in
+    gmail-fetch:--attach|gmail-fetch:--body|gmail-fetch:--body-file|gmail-fetch:--file|gmail-fetch:--from|gmail-fetch:--out|gh:--hostname)
+      refuse "$name names a file or another host; the lead host cannot see this host's files (send the content on stdin)" ;;
+  esac
+  if [ "$tool" = gh ]; then
+    case "$a" in --input=*) [ "${a#--input=}" = - ] || refuse "--input: only - (stdin) reaches the lead host" ;; esac
+    [ "$prev" = --input ] && [ "$a" != - ] && refuse "--input: only - (stdin) reaches the lead host"
+    v=""
+    case "$prev" in -F|--field) v=$a ;; esac
+    case "$a" in --field=*) v=${a#--field=} ;; -F?*) v=${a#-F} ;; esac
+    if [ -n "$v" ] && [[ "$v" == *=* ]]; then
+      val=${v#*=}
+      [[ "$val" == @* && "$val" != @- ]] && refuse "-F/--field k=@file: only @- (stdin) reaches the lead host"
+    fi
+  fi
+  prev=$a
+done
+
+enc() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_'; }
+who=""
+for w in "${ASK_WHO:-}" "${GH_PACED_WHO:-}" "${GMAIL_FETCH_WHO:-}"; do [ -n "$w" ] && { who=$w; break; }; done
+wire="v1"
+[ -n "$who" ] && wire="$wire $(enc --as) $(enc "$who")"
+wire="$wire $(enc "$tool")"
+for a in "$@"; do wire="$wire $(enc "$a")"; done
+exec ssh -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -- "$HOST" "$wire"
