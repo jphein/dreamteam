@@ -20,9 +20,16 @@ TOKEN="xo""xb-$(printf '%s' 4242424242 4242424242 abcdefABCDEF)"
 cat > "$STUBS/curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS/curl.argv"
-cat >> "$CALLS/curl.stdin"
+n=1; while [ -e "$CALLS/call.$n.argv" ]; do n=$((n+1)); done
+printf '%s\n' "$*" > "$CALLS/call.$n.argv"
+prev=""; for a in "$@"; do [ "$prev" = --data-binary ] && printf '%s' "$a" > "$CALLS/call.$n.data"; prev=$a; done
+tee "$CALLS/call.$n.stdin" >> "$CALLS/curl.stdin"
 printf -- '--\n' >> "$CALLS/curl.stdin"
-case "$*" in *slack*) printf '{"ok":true,"ts":"1.2"}' ;; *) printf '{"queued":true}' ;; esac
+case "$*" in
+  *'%{http_code}'*) printf '%s' "${SPEAK_CODE:-200}" ;;
+  *slack*) printf '{"ok":true,"ts":"1.2"}' ;;
+  *) printf '{"queued":true}' ;;
+esac
 EOF
 cat > "$STUBS/ask" <<'EOF'
 #!/usr/bin/env bash
@@ -58,7 +65,7 @@ HB="$T/heartbeat"; LOG="$T/log.md"
 # outputs <now> <heartbeat age min|none> <log age min|none>
 outputs() {
   rm -f "$HB" "$LOG"
-  [ "$2" != none ] && { : > "$HB"; touch -d "@$(( $1 - $2 * 60 ))" "$HB"; }
+  [ "$2" != none ] && { TURN=$(( ${TURN:-0} + 1 )); printf '%s turn %s\n' "$(( $1 - $2 * 60 ))" "$TURN" > "$HB"; touch -d "@$(( $1 - $2 * 60 ))" "$HB"; }
   if [ "$3" != none ]; then
     printf '%s Sen: an older entry\n' "$(date -d "@$(( $1 - 300 * 60 ))" '+%Y-%m-%d %H:%M')" > "$LOG"
     printf '%s Sen: the latest entry\n  a continuation line with no stamp\n' "$(date -d "@$(( $1 - $3 * 60 ))" '+%Y-%m-%d %H:%M')" >> "$LOG"
@@ -256,6 +263,95 @@ rm -f "$DEF"
 logcase "no logPath and no default log: fail-closed reason kept" '{"lane":{}}' "" "no log file"
 logcase "an overlay that is not JSON: the default applies" '{"leadOutput":' "" "no log file"
 overlay "{\"leadOutput\":{\"slackUser\":\"$SLACK_ID\"}}"
+
+
+# ── xreview r1 ──────────────────────────────────────────────────────────────────
+call_of() { local f; for f in "$CALLS"/call.*.argv; do grep -q -- "$1" "$f" 2>/dev/null && { echo "${f%.argv}"; return 0; }; done; return 1; }
+# r1 #1 (ruled a): the heartbeat is the lead's TURN evidence. A timer's heartbeat (sen-watch writes "<epoch> <pid>"
+# every minute while its watch runs) proves nothing about turns: no evidence.
+rm -rf "$T/state"; reset_calls; outputs "$NOON" none 300; printf '%s %s\n' "$NOON" 4242 > "$HB"; run "$NOON"
+t "r1 #1a: a timer-shaped heartbeat, fresh: no evidence, fail" has "CHECK lead-output fail"
+t "r1 #1a: its reason is named" has "heartbeat has no turn count"
+# a heartbeat re-stamped with no new turn: its turn is as old as when that turn was first seen
+rm -rf "$T/state"; reset_calls; outputs "$NOON" none 300; printf '%s turn 900\n' "$(( NOON - 300 ))" > "$HB"; run "$NOON"
+t "r1 #1a: a turn 5 min ago: ok" has "CHECK lead-output ok"
+reset_calls; printf '%s turn 900\n' "$(( NOON + 3000 ))" > "$HB"; touch -d "@$(( NOON + 3000 ))" "$HB"; run "$(( NOON + 3000 ))"
+t "r1 #1a: re-stamped, the same turn 55 min later: fail" has "CHECK lead-output fail"
+t "r1 #1a: re-stamped: the age is the turn's, not the stamp's" has "heartbeat 55 min old (turn 900"
+reset_calls; printf '%s turn 901\n' "$(( NOON + 3590 ))" > "$HB"; touch -d "@$(( NOON + 3590 ))" "$HB"; run "$(( NOON + 3600 ))"
+t "r1 #1a: a new turn: ok again" has "CHECK lead-output ok"
+# r1 #1 (ruled b): the line names what it read and how old it is
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 5 120; run "$NOON"
+t "r1 #1b: the heartbeat's age, turn and path kind" bash -c 'case "$1" in *"heartbeat 5 min old (turn "*"; env path)"*) ;; *) exit 1 ;; esac' _ "$OUT"
+t "r1 #1b: the log's age, stamp and path kind" has "log 120 min old (stamp $(date -d "@$(( NOON - 7200 ))" '+%Y-%m-%d %H:%M'); env path)"
+# the hook that writes it: on the LEAD's turns only (its session id from lead.session), never a timer
+HW="$ROOT/scripts/lead-turn-heartbeat.sh"; HB2="$T/turn.hb"
+hook() { printf '%s' "$1" | env LEAD_OUTPUT_RECORD="$T/lead.session" LEAD_OUTPUT_HEARTBEAT="$HB2" bash "$HW" >/dev/null 2>&1; }
+rm -f "$HB2"; hook "{\"session_id\":\"$UUID\",\"hook_event_name\":\"Stop\"}"
+t "r1 #1a hook: the lead's turn writes turn 1" grep -qxE '[0-9]+ turn 1' "$HB2"
+hook "{\"session_id\":\"$UUID\",\"hook_event_name\":\"Stop\"}"
+t "r1 #1a hook: the next turn writes turn 2" grep -qxE '[0-9]+ turn 2' "$HB2"
+hook '{"session_id":"0a1b2c3d-9999-2222-3333-444455556666","hook_event_name":"Stop"}'
+t "r1 #1a hook: another session's turn writes nothing" grep -qxE '[0-9]+ turn 2' "$HB2"
+hook 'not json'
+t "r1 #1a hook: unreadable input writes nothing" grep -qxE '[0-9]+ turn 2' "$HB2"
+t "r1 #1a hook: wired on Stop in hooks.json" bash -c "jq -r '.hooks.Stop[].hooks[].command' '$ROOT/hooks/hooks.json' | grep -q 'scripts/lead-turn-heartbeat.sh'"
+
+# r1 #2: the stall marker is "a stall was seen", not "JP was told": a run killed right after recording it
+rm -rf "$T/state"; reset_calls; outputs "$(( NOON + 600 ))" 130 100; mkdir -p "$T/state"
+printf 'since=%s\n' "$NOON" > "$T/state/lead-output.stall"; run "$(( NOON + 600 ))"
+t "r1 #2: killed after the marker: the next tick still speaks" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
+t "r1 #2: ... and sends the DM" test "$(count curl.argv slack.invalid)" = 1
+t "r1 #2: ... and files the card" test "$(count ask.argv '^add ')" = 1
+t "r1 #2: ... and the one Enter" test "$(count tmux.argv send-keys)" = 1
+t "r1 #2: it does not say JP was told before" bash -c '! case "$1" in *"JP was told at"*) exit 0 ;; *) exit 1 ;; esac' _ "$OUT"
+reset_calls; run "$(( NOON + 1200 ))"
+t "r1 #2: once delivered, the tick after sends nothing" no_alerts
+t "r1 #2: and says JP was told" has "JP was told at"
+
+# r1 #3: recovery BETWEEN ticks ends the old stall: a later stall alerts again
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
+NEXT=$(( NOON + 86400 )); reset_calls; outputs "$NEXT" 1380 1380; run "$NEXT"
+t "r1 #3: output after the recorded stall, stale again a day later: a new alert" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
+t "r1 #3: ... with its one Enter" test "$(count tmux.argv send-keys)" = 1
+
+# r1 #4: a time in the future is no evidence (beyond a 120 s skew)
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
+reset_calls; printf '%s turn 77\n' "$(( NOON + 86400 ))" > "$HB"; touch -d "@$(( NOON + 86400 ))" "$HB"; run "$(( NOON + 600 ))"
+t "r1 #4: a heartbeat stamped tomorrow: fail" has "CHECK lead-output fail"
+t "r1 #4: its reason is named" has "heartbeat time is in the future"
+t "r1 #4: the stall is kept" test -e "$T/state/lead-output.stall"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 none; mklog "$LOG" "$NOON" -1440; run "$NOON"
+t "r1 #4: a log stamped tomorrow: fail, named" has "log's last stamp is in the future"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" none 300; printf '%s turn 78\n' "$(( NOON + 60 ))" > "$HB"; touch -d "@$(( NOON + 60 ))" "$HB"; run "$NOON"
+t "r1 #4: 60 s ahead is clock skew: ok, 0 min" has "heartbeat 0 min old (turn 78"
+
+# r1 #5: the speech and Slack bodies are JSON whatever the words hold (quote, backslash, newline)
+rm -rf "$T/copy"; mkdir -p "$T/copy/scripts"; cp "$SCRIPT" "$T/copy/scripts/"; cp -r "$ROOT/scripts/lib" "$T/copy/scripts/lib"
+cat > "$T/copy/scripts/lib/lead-record.sh" <<'EOF'
+lead_record_read() { LR_ERR=$'bad "q" \\ back\nline'; return 1; }
+EOF
+WANT=$'No Enter was sent (bad "q" \\ back\nline).'
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; SAVED=$SCRIPT; SCRIPT="$T/copy/scripts/lead-liveness-check.sh"; run "$NOON"; SCRIPT=$SAVED
+sp=$(call_of 127.0.0.1:9/speak); sl=$(call_of slack.invalid)
+t "r1 #5: the speech body is JSON holding the words as they are" jq -e --arg w "$WANT" '(.text | contains($w)) and .source == "lead-output"' "$sp.stdin"
+t "r1 #5: the Slack body is JSON holding the words as they are" jq -e --arg w "$WANT" --arg c "$SLACK_ID" '(.text | contains($w)) and .channel == $c' "$sl.data"
+t "r1 #5: the check line is still one line" test "$(wc -l < "$T/checks/lead-output.line")" = 1
+
+# r1 #6: a speech call the server refuses is not delivered, and is tried again next tick
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; export SPEAK_CODE=500; run "$NOON"; unset SPEAK_CODE
+t "r1 #6: HTTP 500: speech not sent, said with its status" has "speech not sent (HTTP 500)"
+reset_calls; run "$(( NOON + 600 ))"
+t "r1 #6: next tick: the speech is tried again" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
+t "r1 #6: next tick: nothing delivered is sent again" test "$(count curl.argv slack.invalid)" = 0
+t "r1 #6: next tick: no second card" test "$(count ask.argv '^add ')" = 0
+t "r1 #6: next tick: no second Enter" test "$(count tmux.argv send-keys)" = 0
+
+# r1 #7: a heartbeat that is a directory is no source
+rm -rf "$T/state"; reset_calls; outputs "$NOON" none 300; mkdir "$HB"; run "$NOON"
+t "r1 #7: a directory as the heartbeat: fail" has "CHECK lead-output fail"
+t "r1 #7: its reason is named" has "heartbeat is not a regular file"
+rmdir "$HB"
 
 # ── the unit pair ───────────────────────────────────────────────────────────────
 S="$ROOT/systemd/dreamteam-lead-liveness-check.service"; U="$ROOT/systemd/dreamteam-lead-liveness-check.timer"
