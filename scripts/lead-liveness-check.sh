@@ -15,7 +15,10 @@
 # On a stall (both stale, inside the window) the line is fail, naming both ages. ONCE per stall (a state file,
 # LEAD_OUTPUT_STATE/lead-output.stall, written BEFORE anything is sent and removed when an output is fresh again):
 #   - gnome-speaks (curl -K its curl.conf; never "interrupt"),
-#   - one Slack DM to JP (U04GRDBE2UC) from the familiar bot; SLACK_BOT_TOKEN is read from plan.realm.watch's
+#   - one Slack DM to JP from the familiar bot. His Slack user id is the lead's Slack id from the host overlay
+#     (`.leadOutput.slackUser` in config.<host>.json beside config.json, merged by lib/config.sh; LEAD_OUTPUT_SLACK_USER
+#     overrides), never in this public repo. No id, or not one, is fail closed: no DM, never a default, said on the
+#     line and on stderr; the speech, the card and the Enter still run. SLACK_BOT_TOKEN is read from plan.realm.watch's
 #     rendered slack-mirror.env as a secret (ours, no link, no group/other bits) and handed to curl on STDIN as a
 #     header (`-K -`): never in argv, never printed,
 #   - one `ask add` card on JP's queue (the durable text channel; merged by its key),
@@ -43,7 +46,15 @@ SPEAK_URL="${LEAD_OUTPUT_SPEAK_URL:-http://127.0.0.1:7710/speak}"
 SPEAK_CONF="${LEAD_OUTPUT_SPEAK_CONF:-$HOME/.config/gnome-speaks/curl.conf}"
 SLACK_ENV="${LEAD_OUTPUT_SLACK_ENV:-$HOME/.config/plan-realm-watch/feeds/slack-mirror.env}"
 SLACK_URL="${LEAD_OUTPUT_SLACK_URL:-https://slack.com/api/chat.postMessage}"
-JP_SLACK=U04GRDBE2UC
+# JP's Slack user id: LEAD_OUTPUT_SLACK_USER, else .leadOutput.slackUser of this host's merged config. An overlay that
+# exists but is not one JSON object (dreamteam_config rc 3), a missing key, or a value that is not a Slack user id all
+# leave it empty, and slack_dm() then sends nothing.
+CFG="${DREAMTEAM_CONFIG:-$here/../config.json}"
+JP_SLACK="${LEAD_OUTPUT_SLACK_USER:-}"
+if [ -z "$JP_SLACK" ] && . "$here/lib/config.sh" 2>/dev/null && cfgjson=$(dreamteam_config "$CFG"); then
+    JP_SLACK=$(jq -r '.leadOutput.slackUser? // empty | strings' <<<"$cfgjson" 2>/dev/null)
+fi
+[[ "$JP_SLACK" =~ ^[UW][A-Z0-9]{6,20}$ ]] || JP_SLACK=""
 STALL="$STATE/lead-output.stall"
 OUT="$CHECKS/lead-output.line"
 mkdir -p "$STATE" "$CHECKS" 2>/dev/null
@@ -147,6 +158,10 @@ else sent+=("speech not sent (no curl.conf)"); fi
 # 2. Slack DM to JP from the familiar bot
 slack_dm() {
     local f=$SLACK_ENV mode tok n
+    if [ -z "$JP_SLACK" ]; then   # fail closed: no id, no DM, never a default channel
+        echo "lead-output: slack not sent: no Slack id for JP in this host's overlay (.leadOutput.slackUser)" >&2
+        echo "slack not sent (no Slack id for JP in this host's overlay)"; return
+    fi
     [ -f "$f" ] && [ ! -L "$f" ] || { echo "no bot token file"; return; }
     [ -O "$f" ] || { echo "bot token file not ours"; return; }
     mode=$(stat -c %a -- "$f" 2>/dev/null) || { echo "bot token file unreadable"; return; }

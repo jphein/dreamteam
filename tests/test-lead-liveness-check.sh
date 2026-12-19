@@ -46,6 +46,12 @@ UUID=0a1b2c3d-1111-2222-3333-444455556666
 printf 'session=%s\npane=spire:0.0\ncwd=%s\n' "$UUID" "$T" > "$T/lead.session"; chmod 600 "$T/lead.session"
 printf 'SLACK_BOT_TOKEN=%s\n' "$TOKEN" > "$T/slack.env"; chmod 600 "$T/slack.env"
 printf 'header = "Authorization: Bearer speak-test"\n' > "$T/speak.conf"; chmod 600 "$T/speak.conf"
+# JP's Slack id comes from this host's overlay (config.<host>.json beside config.json), never from this public repo:
+# a fake id here, and the cases below take it away
+SLACK_ID=U0FAKE0001
+mkdir -p "$T/cfg"; printf '{}\n' > "$T/cfg/config.json"
+overlay() { printf '%s\n' "$1" > "$T/cfg/config.llc-test.json"; }
+overlay "{\"leadOutput\":{\"slackUser\":\"$SLACK_ID\"}}"
 
 NOON=$(date -d 'today 12:00' +%s); LATE=$(date -d 'today 23:30' +%s)
 HB="$T/heartbeat"; LOG="$T/log.md"
@@ -68,7 +74,19 @@ run() {
     LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
     LEAD_OUTPUT_SLACK_ENV="$T/slack.env" LEAD_OUTPUT_SLACK_URL="https://slack.invalid/api/chat.postMessage" \
     DREAMTEAM_TMUX_DIR="$T/tmux" DREAMTEAM_PROC="$T/proc" \
+    DREAMTEAM_CONFIG="$T/cfg/config.json" DREAMTEAM_HOST=llc-test LEAD_OUTPUT_SLACK_USER="${SLACK_ENV_ID:-}" \
     bash "$SCRIPT" 2>&1)
+}
+# run_split <now>: the same tick, stdout in $OUT and stderr in $T/stderr
+run_split() {
+  OUT=$(env PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
+    ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="$LOG" \
+    LEAD_OUTPUT_STATE="$T/state" CHECKS_DIR="$T/checks" LEAD_OUTPUT_RECORD="$T/lead.session" \
+    LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
+    LEAD_OUTPUT_SLACK_ENV="$T/slack.env" LEAD_OUTPUT_SLACK_URL="https://slack.invalid/api/chat.postMessage" \
+    DREAMTEAM_TMUX_DIR="$T/tmux" DREAMTEAM_PROC="$T/proc" \
+    DREAMTEAM_CONFIG="$T/cfg/config.json" DREAMTEAM_HOST=llc-test LEAD_OUTPUT_SLACK_USER="${SLACK_ENV_ID:-}" \
+    bash "$SCRIPT" 2>"$T/stderr")
 }
 has() { case "$OUT" in *"$1"*) return 0;; *) return 1;; esac; }
 no_alerts() { [ "$(count curl.argv .)" = 0 ] && [ "$(count ask.argv .)" = 0 ] && [ "$(count tmux.argv send-keys)" = 0 ]; }
@@ -98,7 +116,7 @@ t "both stale: the line names both ages" has "heartbeat 120 min old, log 90 min 
 t "both stale: speech sent once" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
 t "speech: through its curl.conf, never interrupt" bash -c "grep -q -- '-K $T/speak.conf' '$CALLS/curl.argv' && ! grep -q interrupt '$CALLS/curl.argv' '$CALLS/curl.stdin'"
 t "both stale: one Slack DM to JP" test "$(count curl.argv slack.invalid)" = 1
-t "Slack: to U04GRDBE2UC" grep -q 'U04GRDBE2UC' "$CALLS/curl.argv"
+t "Slack: to the id the host overlay names" grep -q "\"channel\":\"$SLACK_ID\"" "$CALLS/curl.argv"
 t "Slack: the token is in no argv (all three call logs exist)" bash -c "test -s '$CALLS/curl.argv' && test -s '$CALLS/ask.argv' && test -s '$CALLS/tmux.argv' && ! grep -qF '$TOKEN' '$CALLS/curl.argv' '$CALLS/ask.argv' '$CALLS/tmux.argv'"
 t "Slack: the token reached curl on stdin, as a header" grep -qF "Authorization: Bearer $TOKEN" "$CALLS/curl.stdin"
 t "Slack: the token is not on the line" bash -c "! printf '%s' \"\$1\" | grep -qF '$TOKEN'" _ "$OUT"
@@ -187,6 +205,30 @@ chmod 600 "$T/slack.env"
 # ── the line lands where CHECK lines land ───────────────────────────────────────
 t "the line file is lead-output.line" test -s "$T/checks/lead-output.line"
 t "never lead-liveness.line (the watchdog's)" test ! -e "$T/checks/lead-liveness.line"
+
+# ── JP's Slack id: from the host overlay, never in this repo; none means no DM (fail closed) ───────────
+t "the script names no Slack user id" bash -c "! grep -qE '\\bU0[0-9A-Z]{7,}\\b' '$SCRIPT'"
+t "CHECKS.md names no Slack user id" bash -c "! grep -qE '\\bU0[0-9A-Z]{7,}\\b' '$ROOT/docs/CHECKS.md'"
+no_id_case() {  # <label> <overlay text|ABSENT>: a stall with no usable id: no DM, said on the line and stderr; the rest still runs
+  if [ "$2" = ABSENT ]; then rm -f "$T/cfg/config.llc-test.json"; else overlay "$2"; fi
+  rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run_split "$NOON"
+  t "$1: still fail" has "CHECK lead-output fail"
+  t "$1: no Slack call at all" test "$(count curl.argv slack.invalid)" = 0
+  t "$1: the line says the DM was not sent, and why" has "slack not sent (no Slack id for JP"
+  t "$1: stderr says so too" grep -q "no Slack id for JP" "$T/stderr"
+  t "$1: the speech still goes" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
+  t "$1: the card is still filed" test "$(count ask.argv '^add ')" = 1
+  t "$1: the one Enter still goes" test "$(count tmux.argv send-keys)" = 1
+  t "$1: the token is never read into a call" bash -c "! grep -qF '$TOKEN' '$CALLS/curl.stdin' 2>/dev/null"
+}
+no_id_case "no overlay" ABSENT
+no_id_case "an overlay without the key" '{"lane":{}}'
+no_id_case "an id that is not a Slack user id" '{"leadOutput":{"slackUser":"#general"}}'
+no_id_case "an overlay that is not JSON" '{"leadOutput":'
+no_id_case "the id as a number" '{"leadOutput":{"slackUser":12345678}}'
+overlay '{"lane":{}}'; SLACK_ENV_ID=U0FAKE0002; rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
+t "LEAD_OUTPUT_SLACK_USER, when set, names the id" grep -q '"channel":"U0FAKE0002"' "$CALLS/curl.argv"
+unset SLACK_ENV_ID; overlay "{\"leadOutput\":{\"slackUser\":\"$SLACK_ID\"}}"
 
 # ── the unit pair ───────────────────────────────────────────────────────────────
 S="$ROOT/systemd/dreamteam-lead-liveness-check.service"; U="$ROOT/systemd/dreamteam-lead-liveness-check.timer"
