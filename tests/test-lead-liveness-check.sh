@@ -69,7 +69,7 @@ count() { if [ -f "$CALLS/$1" ]; then grep -c -- "$2" "$CALLS/$1"; else echo 0; 
 # run <now>: one tick; the line it printed is in $OUT
 run() {
   OUT=$(env PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
-    ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="$LOG" \
+    ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="${LOG_ENV-$LOG}" HOME="${RUN_HOME:-$HOME}" \
     LEAD_OUTPUT_STATE="$T/state" CHECKS_DIR="$T/checks" LEAD_OUTPUT_RECORD="$T/lead.session" \
     LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
     LEAD_OUTPUT_SLACK_ENV="$T/slack.env" LEAD_OUTPUT_SLACK_URL="https://slack.invalid/api/chat.postMessage" \
@@ -80,7 +80,7 @@ run() {
 # run_split <now>: the same tick, stdout in $OUT and stderr in $T/stderr
 run_split() {
   OUT=$(env PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
-    ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="$LOG" \
+    ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="${LOG_ENV-$LOG}" HOME="${RUN_HOME:-$HOME}" \
     LEAD_OUTPUT_STATE="$T/state" CHECKS_DIR="$T/checks" LEAD_OUTPUT_RECORD="$T/lead.session" \
     LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
     LEAD_OUTPUT_SLACK_ENV="$T/slack.env" LEAD_OUTPUT_SLACK_URL="https://slack.invalid/api/chat.postMessage" \
@@ -229,6 +229,33 @@ no_id_case "the id as a number" '{"leadOutput":{"slackUser":12345678}}'
 overlay '{"lane":{}}'; SLACK_ENV_ID=U0FAKE0002; rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
 t "LEAD_OUTPUT_SLACK_USER, when set, names the id" grep -q '"channel":"U0FAKE0002"' "$CALLS/curl.argv"
 unset SLACK_ENV_ID; overlay "{\"leadOutput\":{\"slackUser\":\"$SLACK_ID\"}}"
+
+# ── the log path: LEAD_OUTPUT_LOG, else the overlay's .leadOutput.logPath, else a generic default ────
+HOSTLOG_RE="audit-fix-2026-12""-02|lu""cid-audit-fix"   # in pieces, so this file does not name it either
+t "the script names no host's log path" bash -c '! grep -qE "$1" "$2"' _ "$HOSTLOG_RE" "$SCRIPT"
+t "CHECKS.md names no host's log path" bash -c '! grep -qE "$1" "$2"' _ "$HOSTLOG_RE" "$ROOT/docs/CHECKS.md"
+mklog() {  # <path> <now> <age min>: a log whose last stamped line is <age> min before <now>
+  mkdir -p "$(dirname "$1")"
+  printf '%s Sen: an entry\n  a continuation\n' "$(date -d "@$(( $2 - $3 * 60 ))" '+%Y-%m-%d %H:%M')" > "$1"
+}
+H2="$T/home2"; DEF="$H2/.local/state/dreamteam/lead-liveness.log"
+logcase() {  # <label> <overlay json> <env log|""> <expected text on the line> [stderr text]
+  overlay "$2"; LOG_ENV=$3; RUN_HOME=$H2; rm -rf "$T/state"; reset_calls; outputs "$LATE" 300 none; run_split "$LATE"
+  t "$1" has "$4"
+  [ -z "${5:-}" ] || t "$1: stderr says why" grep -qF -- "$5" "$T/stderr"
+  unset LOG_ENV RUN_HOME
+}
+rm -rf "$H2"; mklog "$T/ovl.md" "$LATE" 10; mklog "$T/envlog.md" "$LATE" 120; mklog "$DEF" "$LATE" 30
+logcase "the overlay's logPath is read" "{\"leadOutput\":{\"slackUser\":\"$SLACK_ID\",\"logPath\":\"$T/ovl.md\"}}" "" "log 10 min old"
+logcase "LEAD_OUTPUT_LOG beats the overlay" "{\"leadOutput\":{\"slackUser\":\"$SLACK_ID\",\"logPath\":\"$T/ovl.md\"}}" "$T/envlog.md" "log 120 min old"
+logcase "a relative logPath: the default applies" '{"leadOutput":{"logPath":"ovl.md"}}' "" "log 30 min old" "logPath is not an absolute path"
+logcase "a logPath that is a number: the default applies" '{"leadOutput":{"logPath":5}}' "" "log 30 min old" "logPath is not a string"
+logcase "a logPath that is a list: the default applies" "{\"leadOutput\":{\"logPath\":[\"$T/ovl.md\"]}}" "" "log 30 min old" "logPath is not a string"
+logcase "no logPath: the generic default ~/.local/state/dreamteam/lead-liveness.log" '{"lane":{}}' "" "log 30 min old"
+rm -f "$DEF"
+logcase "no logPath and no default log: fail-closed reason kept" '{"lane":{}}' "" "no log file"
+logcase "an overlay that is not JSON: the default applies" '{"leadOutput":' "" "no log file"
+overlay "{\"leadOutput\":{\"slackUser\":\"$SLACK_ID\"}}"
 
 # ── the unit pair ───────────────────────────────────────────────────────────────
 S="$ROOT/systemd/dreamteam-lead-liveness-check.service"; U="$ROOT/systemd/dreamteam-lead-liveness-check.timer"

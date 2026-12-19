@@ -6,7 +6,8 @@
 # nothing; JP's taps and the lanes' mail waited all that time. A turn leaves output, so this check reads two outputs:
 #   1. the mtime of the sen-watch heartbeat file           (LEAD_OUTPUT_HEARTBEAT, default ~/.local/state/sen-watch/heartbeat)
 #   2. the time of the LAST line of the lead's log that starts "YYYY-MM-DD HH:MM"
-#                                                          (LEAD_OUTPUT_LOG, default the lucid-audit-fix.md log)
+#                                                          (LEAD_OUTPUT_LOG, else .leadOutput.logPath in this host's
+#                                                          overlay, else ~/.local/state/dreamteam/lead-liveness.log)
 # The lead is live when EITHER is under 45 min old (LEAD_OUTPUT_MAX_MIN). An output that is missing, unreadable, or
 # (the log) holds no stamped line counts as stale, with its own reason: the check fails closed.
 #
@@ -34,7 +35,27 @@
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 0
 HB="${LEAD_OUTPUT_HEARTBEAT:-$HOME/.local/state/sen-watch/heartbeat}"
-LOG="${LEAD_OUTPUT_LOG:-$HOME/Projects/dreamteam/scratch/audit-fix-2026-12-02/lucid-audit-fix.md}"
+# This host's config (config.json with its config.<host>.json overlay merged, scripts/lib/config.sh), read ONCE for the
+# two host facts this public repo does not hold: the lead's log path and JP's Slack id. An overlay that exists but is
+# not one JSON object (dreamteam_config rc 3) counts as no config: both fall back below.
+CFG="${DREAMTEAM_CONFIG:-$here/../config.json}"
+cfgjson=""
+if . "$here/lib/config.sh" 2>/dev/null; then cfgjson=$(dreamteam_config "$CFG") || cfgjson=""; fi
+# The lead's log: LEAD_OUTPUT_LOG, else .leadOutput.logPath (an absolute path; any other value is ignored with a note
+# on stderr), else the generic default. A log that is not there is "no log file" (fail closed), as before.
+LOG="${LEAD_OUTPUT_LOG:-}"
+if [ -z "$LOG" ] && [ -n "$cfgjson" ]; then
+    lp_type=$(jq -r '.leadOutput.logPath? | type' <<<"$cfgjson" 2>/dev/null)
+    case "$lp_type" in
+        null|"") ;;
+        string)
+            lp=$(jq -r '.leadOutput.logPath' <<<"$cfgjson" 2>/dev/null)
+            if [[ "$lp" == /* && "$lp" != *$'\n'* ]]; then LOG=$lp
+            else echo "lead-output: the overlay's .leadOutput.logPath is not an absolute path: ignored, the default applies" >&2; fi ;;
+        *) echo "lead-output: the overlay's .leadOutput.logPath is not a string ($lp_type): ignored, the default applies" >&2 ;;
+    esac
+fi
+LOG="${LOG:-$HOME/.local/state/dreamteam/lead-liveness.log}"
 STATE="${LEAD_OUTPUT_STATE:-$HOME/.local/state/dreamteam}"
 CHECKS="${CHECKS_DIR:-$HOME/.local/state/checks}"
 RECORD="${LEAD_OUTPUT_RECORD:-${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}/lead.session}"
@@ -46,12 +67,10 @@ SPEAK_URL="${LEAD_OUTPUT_SPEAK_URL:-http://127.0.0.1:7710/speak}"
 SPEAK_CONF="${LEAD_OUTPUT_SPEAK_CONF:-$HOME/.config/gnome-speaks/curl.conf}"
 SLACK_ENV="${LEAD_OUTPUT_SLACK_ENV:-$HOME/.config/plan-realm-watch/feeds/slack-mirror.env}"
 SLACK_URL="${LEAD_OUTPUT_SLACK_URL:-https://slack.com/api/chat.postMessage}"
-# JP's Slack user id: LEAD_OUTPUT_SLACK_USER, else .leadOutput.slackUser of this host's merged config. An overlay that
-# exists but is not one JSON object (dreamteam_config rc 3), a missing key, or a value that is not a Slack user id all
-# leave it empty, and slack_dm() then sends nothing.
-CFG="${DREAMTEAM_CONFIG:-$here/../config.json}"
+# JP's Slack user id: LEAD_OUTPUT_SLACK_USER, else .leadOutput.slackUser of the config read above. No config, a
+# missing key, or a value that is not a Slack user id all leave it empty, and slack_dm() then sends nothing.
 JP_SLACK="${LEAD_OUTPUT_SLACK_USER:-}"
-if [ -z "$JP_SLACK" ] && . "$here/lib/config.sh" 2>/dev/null && cfgjson=$(dreamteam_config "$CFG"); then
+if [ -z "$JP_SLACK" ] && [ -n "$cfgjson" ]; then
     JP_SLACK=$(jq -r '.leadOutput.slackUser? // empty | strings' <<<"$cfgjson" 2>/dev/null)
 fi
 [[ "$JP_SLACK" =~ ^[UW][A-Z0-9]{6,20}$ ]] || JP_SLACK=""
