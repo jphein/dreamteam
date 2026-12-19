@@ -18,9 +18,10 @@ name must still be the file that was read, or the edit is refused and nothing is
 The lock covers cooperating invocations of this helper only: an external same-user swap of the list, or a writer that does not
 take the lock, in the window between the last lstat and the replace is outside the contract (the identity check narrows that
 window and cannot close it); the replace then wins and the swapped-in content is overwritten, never merged.
-Records are judged in order by ONE function (parse_records) used by the reader and by add's duplicate check: the first valid
-record for a resolved path is the accepted one, a later one is refused; a refused record is never counted as listed.
-There is no remove verb in these parts (it comes back as its own change): to drop a line, edit the file.
+Records are judged in order by ONE function (parse_records) used by the reader, add's duplicate check and remove: the first
+valid record for a resolved path is the accepted one, a later one is refused; a refused record is never counted as listed.
+remove deletes only the accepted record and rebuilds the file by concatenation, so every other byte (an unterminated last
+record, refused lines, comments) is unchanged.
 A missing file is an empty list.
 
     unpushed_allowlist.py add [--kind no-remote|ahead] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
@@ -28,11 +29,12 @@ A missing file is an empty list.
     unpushed_allowlist.py list                          print the file
     unpushed_allowlist.py bundle-ok <repo> <bundle>     exit 0 ok · 1 INVALID (measured) · 2 could not be MEASURED (the verifier timed out or could not run); ok only when the bundle's pack payload is complete (its trailing checksum) and `git bundle verify` accepts it
     unpushed_allowlist.py entries                       valid entries as NUL-terminated `<realpath> <reason> <kind> <stem>` (no byte of a path is a delimiter); refusals on stderr
+    unpushed_allowlist.py remove <path>                 drop the path's line; every other byte stays (exit 1 not listed)
     unpushed_allowlist.py status <bundle-dir> <held-file> <list-file>
                                                         what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
                                                         list excuses), LISTED n, LOCALONLY n,
                                                         BUNDLED <YYYY-MM-DD>, WARN <text>
-Read-only except add, which writes only the list's own directory (a fresh exclusive temp file + rename, lock file beside it).
+Read-only except add/remove, which write only the list's own directory (a fresh exclusive temp file + rename, lock file beside it).
 """
 import datetime
 import fcntl
@@ -132,23 +134,36 @@ def read_live(path):
         os.close(fd)
 
 
+def split_keepends(data):
+    """the file's lines with their terminators: only b"\n" ends a line (never \r, \x0b, ...); the last line may have none.
+    b"".join(result) == data, always."""
+    parts = data.split(b"\n")
+    lines = [p + b"\n" for p in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
 def parse_records(data):
-    """THE one reading of the list, used by the reader and by add's duplicate check: → [(lineno, rec)] where rec is None for a
-    blank line or a comment, else (fields, realpath, reason, why). `why` is None for an ACCEPTED record. Records are judged in order with one shared duplicate rule: the first valid record for a resolved
+    """THE one reading of the list, used by the reader, by add's duplicate check and by remove: → [(lineno, raw line bytes WITH
+    its terminator, rec)] where rec is None for a blank line or a comment, else (fields, realpath, reason, why). `why` is None
+    for an ACCEPTED record. Records are judged in order with one shared duplicate rule: the first valid record for a resolved
     path is the accepted one, a later one is refused ("duplicate path"). Only "\n" ends a record and a CR is a control character
     like any other: a record ending in one (CRLF files included) is REFUSED, never trimmed: nothing is stripped from a record
     before it is validated."""
     out, seen = [], set()
-    for n, raw in enumerate(data.split(b"\n"), 1):
+    for n, raw in enumerate(split_keepends(data), 1):
         line = raw.decode("utf-8", "surrogateescape")
+        if line.endswith("\n"):
+            line = line[:-1]
         if not line.strip() or line.lstrip().startswith("#"):
-            out.append((n, None))
+            out.append((n, raw, None))
             continue
         fields = line.split("\t")
         real, reason, why = check_line(fields, seen)
         if not why:
             seen.add(real)
-        out.append((n, (fields, real, reason, why)))
+        out.append((n, raw, (fields, real, reason, why)))
     return out
 
 
@@ -161,7 +176,7 @@ def read_list():
     except OSError:
         return [], [], "allowlist unreadable"
     entries, refused = [], []
-    for n, rec in parse_records(raw):
+    for n, _raw, rec in parse_records(raw):
         if rec is None:
             continue
         fields, real, reason, why = rec
@@ -485,10 +500,15 @@ def locked_edit(mutate):
         os.close(lockfd)
 
 
+def accepted_records(old):
+    """→ [(index in parse_records(old), realpath)] of the ACCEPTED records, by the reader's own ordered rule (parse_records).
+    A refused record (malformed, bad date, a NUL in its path, a later duplicate...) is never resolved, never counted as listed
+    and never touched by an edit."""
+    return [(i, rec[1]) for i, (_n, _raw, rec) in enumerate(parse_records(old)) if rec is not None and rec[3] is None]
+
+
 def listed_reals(old):
-    """the realpaths of the ACCEPTED records, by the reader's own ordered rule (parse_records). A refused record (malformed,
-    bad date, a NUL in its path, a later duplicate...) is never resolved and never counted as listed."""
-    return {rec[1] for _n, rec in parse_records(old) if rec is not None and rec[3] is None}
+    return {real for _i, real in accepted_records(old)}
 
 
 def cmd_add(path, reason, who, kind=""):
@@ -513,6 +533,25 @@ def cmd_add(path, reason, who, kind=""):
         if old and not old.endswith(b"\n"):
             old += b"\n"
         return old + line, 0
+    return locked_edit(mutate)
+
+
+def cmd_remove(path):
+    def mutate(old):
+        try:
+            target = os.path.realpath(path) if path.startswith("/") else path   # resolved under the lock, with the list
+        except (ValueError, OSError):
+            print(f"unpushed-local-only: {path} cannot be resolved", file=sys.stderr)
+            return None, 4
+        # only the ACCEPTED record for this path can be removed (the first valid one, the reader's rule): a refused record,
+        # a later duplicate included, is left byte for byte. The file is rebuilt by concatenating the kept lines WITH their
+        # own terminators, so every other byte stays exactly where it was (an unterminated last record included).
+        recs = parse_records(old)
+        hit = next((i for i, real in accepted_records(old) if real == target), None)
+        if hit is None:
+            print(f"unpushed-local-only: {path} is not listed", file=sys.stderr)
+            return None, 1
+        return b"".join(raw for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0
     return locked_edit(mutate)
 
 
@@ -545,9 +584,11 @@ def main(a):
             return {BUNDLE_OK: 0, BUNDLE_INVALID: 1}.get(bundle_state(a[2], a[3]), 2)   # 0 ok, 1 invalid (measured), 2 could not be measured
         except Exception:                                                                 # a crash is no verdict about the bundle either
             return 2
+    if verb == "remove" and len(a) == 3:
+        return cmd_remove(a[2])
     if verb == "status" and len(a) == 5:
         return cmd_status(a[2], a[3], a[4])
-    print("usage: unpushed-local-only.sh add [--kind no-remote|ahead] <path> <reason> [who] | list", file=sys.stderr)
+    print("usage: unpushed-local-only.sh add [--kind no-remote|ahead] <path> <reason> [who] | list | remove <path>", file=sys.stderr)
     return 22
 
 

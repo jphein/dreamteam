@@ -39,7 +39,7 @@ mut "helper lists a path twice"     $LIB 'if real in listed_reals(old):' 'if Fal
 mut "helper takes no lock"          $LIB 'fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)' 'pass'
 mut "helper rewrites from nothing"  $LIB 'return old + line, 0' 'return line, 0'
 mut "a kind excuses any finding"    $LIB 'by_real[r][0] == k' 'True'
-mut "stale bundle not noticed"      $LIB 'if head is not None and (heads is None or head.strip() not in heads):' 'if False:'
+mut "stale bundle not noticed"      $LIB 'stale = head is not None and (heads is None or head.strip() not in adv.values())' 'stale = False'
 mut "missing bundle not noticed"    $LIB 'print(f"WARN\tnot bundled: {name}")' 'pass'
 mut "held repo not named"           $LIB 'if stem in held:' 'if False:'
 mut "keeps three bundles"           $BUN '[ "$kept" -lt 2 ]' '[ "$kept" -lt 3 ]'
@@ -105,13 +105,13 @@ mut "replace without the identity check" $LIB 'if not same:' 'if False:'
 mut "lock opened blocking"          $LIB 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)' 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)'
 mut "hard-linked lock accepted"     $LIB 'if st.st_nlink != 1:' 'if False:'
 mut "findings file opened by name" $LIB 'raw_rows, _ident = read_live(listf)' 'raw_rows = open(listf, "rb").read()'
+mut "remove touches refused records" $LIB 'hit = next((i for i, real in accepted_records(old) if real == target), None)' 'hit = next((i for i, (_n, _raw, rec) in enumerate(recs) if rec is not None and os.path.realpath(rec[0][0]) == target), None)'
+mut "remove rebuilds with newline joins" $LIB 'return b"".join(raw for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0' 'return b"\n".join(raw.rstrip(b"\n") for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0'
+mut "line terminators dropped on split" $LIB 'lines = [p + b"\n" for p in parts[:-1]]' 'lines = [p for p in parts[:-1]]'
 mut "duplicate rule not shared (seen never filled)" $LIB '        if not why:
             seen.add(real)' '        if False:
             seen.add(real)'
-mut "refused records counted as listed" $LIB 'return {rec[1] for _n, rec in parse_records(old) if rec is not None and rec[3] is None}' 'return {os.path.realpath(l.split("\t")[0]) for l in old.decode("utf-8", "surrogateescape").split("\n") if l.strip() and not l.startswith("#")}'
-mut "remove verb still answered" $LIB '    if verb == "list" and len(a) == 2:' '    if verb == "remove" and len(a) == 3:
-        return 0
-    if verb == "list" and len(a) == 2:'
+mut "refused records counted as listed" $LIB 'return {real for _i, real in accepted_records(old)}' 'return {os.path.realpath(l.split("\t")[0]) for l in old.decode("utf-8", "surrogateescape").split("\n") if l.strip() and not l.startswith("#")}'
 mut "the check ignores the list"    $CHK '[ -e "$allow_real" ] || [ -L "$allow_real" ]' 'false'
 mut "an allowlist warn leaves the status"  $CHK '[ -z "$warns" ] || { status=warn;' ': || { status=warn;'
 mut "counts not reduced"            $CHK '[ "$a" = ahead ] && ahead=$((ahead-1)) || noremote=$((noremote-1))' ':'
