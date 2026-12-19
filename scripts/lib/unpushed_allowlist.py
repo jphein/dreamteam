@@ -6,11 +6,16 @@ The list: ${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-~/.config/dreamteam/unpushed-local-on
     <absolute path> TAB <reason> TAB <YYYY-MM-DD decided> TAB <who> [TAB <kind>]   (# comment lines and blank lines are ignored)
 kind: `no-remote` (default when absent) excuses only the no-remote finding; `ahead` excuses only the ahead finding of a repo
 that HAS a remote (a third-party fork with no push right). A listed no-remote repo that gains a remote and an unpushed
-commit is still an ahead finding. Any other kind is refused. Every listed repo is bundled, whatever its kind.
-A path must be absolute and, after realpath, lie under one of the roots ($DREAMTEAM_UNPUSHED_ROOTS, default
-~/Projects:~/srv). A line with no reason, no who, a field count other than 4 (or 5 with a valid kind), a date that is not a
-real date, a path outside the roots, or a path the list already names is REFUSED: it is never used and never suppresses a
-finding, and the CHECK line says `allowlist line N refused: <why>`.
+commit is still an ahead finding. `no-bundle` (issue 377) excuses only the ahead finding, like `ahead`, and the repo is
+NEVER bundled (and so never held or warned about as not bundled or stale): for a clone of someone else's history with no
+local work, e.g. a shallow upstream clone whose bundle is large and useless. A no-remote finding is never excused by it
+(that history would have no copy at all). Any other kind is refused. Every other listed repo is bundled, whatever its kind.
+A path must be absolute, CANONICAL (equal to its own realpath: no symlink, `.`, `..` or doubled slash on the way; issue 377
+F8: a listed path that later became a symlink would otherwise excuse whatever it now points to) and lie under one of the
+roots ($DREAMTEAM_UNPUSHED_ROOTS, default ~/Projects:~/srv). `add` resolves the path it is given and records the canonical
+one. A line with no reason, no who, a field count other than 4 (or 5 with a valid kind), a date that is not a real date, a
+path that is not canonical, a path outside the roots, or a path the list already names is REFUSED: it is never used and
+never suppresses a finding, and the CHECK line says `allowlist line N refused: <why>`.
 Only "\n" ends a record and NOTHING is trimmed from a record before it is validated: a CR (CRLF files too) or any other
 control character anywhere in it refuses the line. The live list is opened with O_NOFOLLOW (a symlink or a non-regular file
 is refused, by the reader and by the editor) and the editor opens it only after it holds the lock; before the replace the
@@ -23,7 +28,7 @@ record for a resolved path is the accepted one, a later one is refused; a refuse
 There is no remove verb in these parts (it comes back as its own change): to drop a line, edit the file.
 A missing file is an empty list.
 
-    unpushed_allowlist.py add [--kind no-remote|ahead] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
+    unpushed_allowlist.py add [--kind no-remote|ahead|no-bundle] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
                                                         4 refused · 22 usage · 75 lock held)
     unpushed_allowlist.py list                          print the file
     unpushed_allowlist.py bundle-ok <repo> <bundle>     exit 0 ok · 1 INVALID (measured) · 2 could not be MEASURED (the verifier timed out or could not run); ok only when the bundle's pack payload is complete (its trailing checksum) and `git bundle verify` accepts it
@@ -52,7 +57,9 @@ ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="
 for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
     ENV.pop(_k, None)
-KINDS = ("no-remote", "ahead")
+KINDS = ("no-remote", "ahead", "no-bundle")
+FINDING_KINDS = ("no-remote", "ahead")          # what the measurer reports
+EXCUSES = {"no-remote": "no-remote", "ahead": "ahead", "no-bundle": "ahead"}   # list kind -> the one finding kind it excuses
 NAME_RE = re.compile(r"^[A-Za-z0-9_+][A-Za-z0-9._+-]*\Z")   # \Z, not $: a trailing newline is not a name
 STEM_DIGITS = 32
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -67,8 +74,9 @@ def roots_real():
     return [os.path.realpath(r) for r in ROOTS if os.path.isabs(r)]
 
 
-def check_line(fields, seen):
-    """→ (realpath, reason, None) for a good line, or (None, None, why)."""
+def check_line(fields, seen, canonical=True):
+    """→ (realpath, reason, None) for a good line, or (None, None, why). A listed path must be canonical; `add` passes
+    canonical=False for the path it was GIVEN (it records the resolved one)."""
     if any(ord(c) < 32 or ord(c) == 127 for f in fields for c in f):
         return None, None, "a field holds a control character (NUL, CR ...)"
     if len(fields) < 2 or not fields[1].strip():
@@ -80,7 +88,7 @@ def check_line(fields, seen):
         return None, None, "no who"
     path, reason = fields[0], fields[1].strip()
     if len(fields) == 5 and fields[4] not in KINDS:
-        return None, None, "bad kind (want no-remote or ahead)"
+        return None, None, "bad kind (want no-remote, ahead or no-bundle)"
     if not DATE_RE.match(fields[2]):
         return None, None, "bad date (want YYYY-MM-DD)"
     try:
@@ -99,6 +107,8 @@ def check_line(fields, seen):
         return None, None, "directory name must match [A-Za-z0-9._+-] and not start with a dot or dash"
     if not any(real.startswith(r.rstrip("/") + "/") for r in roots_real()):
         return None, None, "path is not under a root (~/Projects, ~/srv)"
+    if canonical and real != path:
+        return None, None, "path is not canonical (a symlink, `.`, `..` or a doubled slash on the way): list the resolved path"
     if real in seen:
         return None, None, "duplicate path"
     return real, reason, None
@@ -191,7 +201,7 @@ def git(repo, *args):
 
 def bundles_of(bdir, name):
     """the repo's bundles, newest first: only files named exactly <name>-<8 digits>.bundle"""
-    rx = re.compile("^" + re.escape(name) + r"-(\d{8})\.bundle$")
+    rx = re.compile("^" + re.escape(name) + r"-(\d{8})\.bundle\Z")   # \Z, not $: a name ending in a newline is not a bundle
     try:
         found = sorted((m.group(1) for m in map(rx.match, os.listdir(bdir)) if m), reverse=True)
     except OSError:
@@ -302,19 +312,21 @@ def cmd_status(bdir, heldf, listf):
         raw_rows, _ident = read_live(listf)   # opened like the list: no FIFO to hang on, no symlink followed
         for line in raw_rows.decode("utf-8", "surrogateescape").split("\n"):
             p = line.split("\t")
-            if len(p) == 4 and p[0] in KINDS:
+            if len(p) == 4 and p[0] in FINDING_KINDS:
                 rows.append((p[0], p[1]))
     except (OSError, NotRegular):
         pass
     by_real = {os.path.realpath(p): (k, p) for k, p in rows}
     kinds = {real: k for real, _, k in entries}
-    sup = [(by_real[r][0], by_real[r]) for r, k in kinds.items() if r in by_real and by_real[r][0] == k]
+    sup = [(by_real[r][0], by_real[r]) for r, k in kinds.items() if r in by_real and by_real[r][0] == EXCUSES[k]]
     for k, p in sup:
         print(f"SUPPRESS\t{k}\t{p[1]}")
     newest = ""
-    for real, _, _ in entries:
+    for real, _, kind in entries:
         if not os.path.isdir(real):             # moved or deleted since it was listed: said, never skipped silently
             print(f"WARN\tallowlisted repository missing (moved or deleted): {real}")
+            continue
+        if kind == "no-bundle":                 # never bundled by decision: no bundle to judge, nothing to warn about
             continue
         name = os.path.basename(real)
         stem = stem_of(real)
@@ -493,7 +505,7 @@ def listed_reals(old):
 
 def cmd_add(path, reason, who, kind=""):
     if kind and kind not in KINDS:
-        print("unpushed-local-only: bad kind (want no-remote or ahead): refused", file=sys.stderr)
+        print("unpushed-local-only: bad kind (want no-remote, ahead or no-bundle): refused", file=sys.stderr)
         return 4
     if not (plain(path) and plain(reason) and plain(who)):
         print("unpushed-local-only: a tab or newline in a field: refused", file=sys.stderr)
@@ -501,7 +513,7 @@ def cmd_add(path, reason, who, kind=""):
     today = os.environ.get("DREAMTEAM_TODAY") or datetime.date.today().isoformat()
 
     def mutate(old):
-        real, rsn, why = check_line([path, reason, today, who] + ([kind] if kind else []), set())
+        real, rsn, why = check_line([path, reason, today, who] + ([kind] if kind else []), set(), canonical=False)
         if why:
             print(f"unpushed-local-only: refused: {why}", file=sys.stderr)
             return None, 4
@@ -547,7 +559,7 @@ def main(a):
             return 2
     if verb == "status" and len(a) == 5:
         return cmd_status(a[2], a[3], a[4])
-    print("usage: unpushed-local-only.sh add [--kind no-remote|ahead] <path> <reason> [who] | list", file=sys.stderr)
+    print("usage: unpushed-local-only.sh add [--kind no-remote|ahead|no-bundle] <path> <reason> [who] | list", file=sys.stderr)
     return 22
 
 

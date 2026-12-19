@@ -723,5 +723,23 @@ mx_new; mx_layout safe; CHK="."; ALLOW="$T/cfg/none.tsv"; mx_ef age; ( cd "$C" &
 case "$(cat "$C/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*) ok ;; *) bad "a dot-only checks dir (= the cwd) did not publish there (rc $rc): $(cat "$T/mx.err")" ;; esac
 mx_new; mx_layout safe; CHK=""; mx_ef age; mx_run; rc=$?
 case "$(cat "$T/.local/state/checks/unpushed-commits.line" 2>/dev/null)" in "CHECK unpushed-commits fail"*) ok ;; *) bad "an empty checks dir value is no longer the default under HOME (rc $rc): $(cat "$T/mx.err")" ;; esac
+# --- issue 377
+# F10: the counts are lowered only after the excused rows have left the list. If that filtering fails, nothing is reported (a fail
+# line) and nobody is mailed about a finding that is excused.
+REALAWK=$(command -v awk); REALMV=$(command -v mv); mkdir -p "$T/awkbin" "$T/mvbin"
+printf '%s\n' '#!/bin/sh' 'case "$*" in *"drop["*) exit 1 ;; esac' "exec \"$REALAWK\" \"\$@\"" > "$T/awkbin/awk"; chmod +x "$T/awkbin/awk"
+git init -q -b main "$P/lo377"; commit "$P/lo377" only 30
+printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/lo377")" > "$LO"; m0=$(grep -c lo377 "$T/mail.log")
+PATH="$T/awkbin:$PATH" run; rc=$?
+case "$(line)" in "CHECK unpushed-commits fail"*"allowlist could not be applied"*) ok ;; *) bad "F10: a failed filter still published counts that do not match the list (rc $rc): $(line)" ;; esac
+[ "$(grep -c lo377 "$T/mail.log")" = "$m0" ] && ok || bad "F10: an excused finding was mailed after the filter failed: $(grep lo377 "$T/mail.log")"
+run; case "$(line)" in *"fail"*) bad "F10 control: with a working awk the run still fails: $(line)" ;; *) ok ;; esac
+has no-remote "$P/lo377" && bad "F10 control: the excused finding is in the list" || ok
+# (b): the list's temp file is removed when its rename fails (it is in the EXIT trap): a fail line, no temp left
+printf '%s\n' '#!/bin/sh' 'for a; do last=$a; done' 'case "$last" in */unpushed-commits.list) exit 1 ;; esac' "exec \"$REALMV\" \"\$@\"" > "$T/mvbin/mv"; chmod +x "$T/mvbin/mv"
+PATH="$T/mvbin:$PATH" run; rc=$?
+case "$(line)" in "CHECK unpushed-commits fail"*"could not write the list"*) ok ;; *) bad "(b): a failed rename of the list did not fail the line (rc $rc): $(line)" ;; esac
+[ -z "$(find "$T/state/dreamteam" -maxdepth 1 -name '.unpushed-commits.*')" ] && ok || bad "(b): temp files left after a failed rename: $(ls -A "$T/state/dreamteam")"
+rm -f "${LO:?}"
 echo "unpushed-commits: $pass passed, $fail failed"
 [ "$fail" = 0 ]

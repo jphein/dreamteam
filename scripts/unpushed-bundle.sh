@@ -4,8 +4,9 @@
 #   unpushed-bundle.sh        bundle every listed repo, one at a time
 #
 # `.git` never syncs, so a repo that is local-only by decision has ONE copy of its history. For each repo on
-# ${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-~/.config/dreamteam/unpushed-local-only.tsv} (either kind; list rules in
-# scripts/lib/unpushed_allowlist.py; a refused line is logged and skipped):
+# ${DREAMTEAM_UNPUSHED_LOCAL_ONLY:-~/.config/dreamteam/unpushed-local-only.tsv} (kind no-remote or ahead; list rules in
+# scripts/lib/unpushed_allowlist.py; a refused line is logged and skipped; kind no-bundle is NEVER bundled: logged
+# `skipped no-bundle by decision`, no owner record, nothing written for it, never held):
 #   git bundle create --all → a temp file in the script's own directory $DEST/.unpushed-bundle-tmp → `git bundle verify`
 #   ON THE TEMP FILE → mv to <stem>-<YYYYMMDD>.bundle. Only a verified bundle ever has a final name, and a previous
 #   verified bundle of the same day is replaced only by a verified one. A bundle that does not verify, or whose rename
@@ -17,7 +18,9 @@
 #   $STATE/unpushed-bundle.held (rewritten every run, the CHECK reads it); a held list that cannot be published is a failure.
 #   The TWO newest VERIFIED bundles per stem are kept (a file that is empty, truncated or corrupt takes no slot, evicts nothing and
 #   is left in place and logged (a file the verifier could not judge at all, e.g. a timeout, is NO verdict: left alone, never moved,
-#   and the run FAILS naming it), at most 3 per repo: the oldest beyond that are MOVED into $DEST/invalid/, never deleted): only files named exactly <stem>-<8 digits>.bundle. The pin is the repository's real git directory
+#   and the run FAILS naming it), at most 3 per repo: the oldest beyond that are MOVED into $DEST/invalid/, never deleted; when
+#   invalid/ cannot take them (a symlink, not ours, not 0700) they stay where they are and the run FAILS, because the bound is
+#   not kept): only files named exactly <stem>-<8 digits>.bundle. The pin is the repository's real git directory
 #   (a bare repository has no .git child).
 #   A repo with no commit is skipped ONLY when it is genuinely unborn: `git rev-parse --git-dir` works, HEAD is a symbolic ref
 #   that resolves to nothing, and `git for-each-ref` shows no ref at all. Any other git failure (a corrupt HEAD, unreadable
@@ -32,7 +35,9 @@
 # stream that stops inside a record is a failure `malformed`.
 # Temp files: only in $DEST/.unpushed-bundle-tmp (0700, ours, never a symlink); a killed run's files are swept from there
 # at the next run and nowhere else; no other file name in $DEST is ever matched or removed.
-# Dir:   ${DREAMTEAM_BUNDLE_DIR:-~/backups/git-bundles}.   Log: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/unpushed-bundle.log
+# Dir:   ${DREAMTEAM_BUNDLE_DIR:-~/backups/git-bundles}: absolute, and its canonical path may not be, or lie inside, a root
+#        (issue 377 F11; exit 22, nothing created): the roots are the inspected (and synced) trees. Every write goes through
+#        the canonical path that was judged.   Log: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/unpushed-bundle.log
 #        (one line per repo: `<UTC time> <repo> ok|held (size)|failed|skipped <bytes or reason>`).
 #        The log and the lock must be plain files of ours with ONE link, or the run stops (1): a symlink or an existing file
 #        with st_nlink above 1 (a hard link to some other file) is refused BEFORE the open, and after it the descriptor's inode
@@ -51,6 +56,19 @@ MAXMB="${DREAMTEAM_BUNDLE_MAX_MB:-200}"
 [[ "$MAXMB" =~ ^[0-9]{1,6}$ ]] || { echo "DREAMTEAM_BUNDLE_MAX_MB is not a number" >&2; exit 22; }
 MAXMB=$((10#$MAXMB))   # base ten: bash arithmetic reads 010 as octal 8 and 08 as an error
 case "$DEST" in /*) ;; *) echo "DREAMTEAM_BUNDLE_DIR must be absolute" >&2; exit 22 ;; esac
+IFS=: read -r -a RROOTS <<< "${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
+canon_p() {   # canon_p <path>: the canonical path on stdout, a trailing newline of the NAME kept (a sentinel guards it)
+  local c; c=$(realpath -m -- "$1" 2>/dev/null && printf x) || return 1; c=${c%x}; c=${c%$'\n'}; [ -n "$c" ] || return 1; printf '%s' "$c"
+}
+cdest=$(canon_p "$DEST") || { echo "DREAMTEAM_BUNDLE_DIR cannot be resolved" >&2; exit 22; }
+for r in "${RROOTS[@]}"; do
+  [[ "$r" == /* ]] || continue
+  rr=$(canon_p "$r") || continue
+  if [ "$rr" = / ] || [ "$cdest" = "$rr" ] || [[ "$cdest" == "${rr%/}"/* ]]; then
+    echo "unpushed-bundle: DREAMTEAM_BUNDLE_DIR lies inside a root ($(printf '%q' "$r")): it writes nothing inside the inspected trees" >&2; exit 22
+  fi
+done
+DEST=$cdest
 now="${DREAMTEAM_NOW:-$(date +%s)}"; [[ "$now" =~ ^[0-9]{1,12}$ ]] || now=$(date +%s)
 stamp=$(date -u -d "@$now" +%Y%m%d)
 mkdir -p "$STATE" "$DEST" || { echo "cannot create $STATE or $DEST" >&2; exit 1; }
@@ -98,7 +116,6 @@ fi
 find "${TMPD:?}" -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null   # a killed run's leftovers; under the lock nobody else writes here
 
 fails=0
-IFS=: read -r -a RROOTS <<< "${DREAMTEAM_UNPUSHED_ROOTS:-$HOME/Projects:$HOME/srv}"
 # check_record <path> <reason> <kind> <stem>: the decoded record, judged again here. Sets rwhy.
 check_record() {
   local p=$1 reason=$2 kind=$3 stem=$4 base rp r rr under=0 h
@@ -117,7 +134,7 @@ check_record() {
   [[ "$stem" =~ ^[A-Za-z0-9._+-]+-[0-9a-f]{32}$ ]] && [[ "$stem" != [.-]* ]] || { rwhy="stem grammar"; return 1; }
   h=$(printf '%s' "$p" | sha256sum | cut -c1-32)
   [ "$stem" = "$base-$h" ] || { rwhy="stem is not this path's"; return 1; }
-  case "$kind" in no-remote|ahead) ;; *) rwhy="kind"; return 1 ;; esac
+  case "$kind" in no-remote|ahead|no-bundle) ;; *) rwhy="kind"; return 1 ;; esac
   return 0
 }
 # bundles_of <stem>: BLIST = this stem's bundle files (exactly <stem>-<8 digits>.bundle), ascending by name. A glob over the
@@ -214,6 +231,7 @@ while :; do
     logline "record" "failed refused record ($rwhy): $(shown "$repo")"; fails=$((fails+1)); continue
   fi
   name=${repo##*/}
+  if [ "$kind" = no-bundle ]; then logline "$name" "skipped no-bundle by decision"; continue; fi
   if [ -L "$repo" ] || [ ! -d "$repo" ]; then logline "$name" "failed $repo is not a plain directory"; fails=$((fails+1)); continue; fi
   # The pin is the real git directory, asked of git itself: `<repo>/.git` for an ordinary repository, the repository directory
   # for a BARE one (which has no .git child), the target of a `.git` file for a linked worktree or submodule.
@@ -278,7 +296,7 @@ while :; do
   # INV is newest first (the walk above is newest first): the entries from index INVALID_KEEP on are the oldest
   for ((i = INVALID_KEEP; i < ${#INV[@]}; i++)); do
     if mv_invalid "${INV[$i]}"; then logline "$name" "invalid bundle moved to invalid/ (bound of $INVALID_KEEP exceeded) ${INV[$i]}"
-    else logline "$name" "invalid bundle could not be moved to invalid/ (left in place) ${INV[$i]}"; fi
+    else logline "$name" "failed invalid bundle could not be moved to invalid/ (left in place; the bound of $INVALID_KEEP is not kept) ${INV[$i]}"; fails=$((fails+1)); fi
   done
 done <&7
 exec 7<&-
