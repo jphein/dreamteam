@@ -108,8 +108,17 @@ cannot be read is doubt too (0); the per-seat walk is only for a proxy that send
 read from the transcript's last 4 MB: a lane whose last claude- record lies further back falls back to --model, then to
 the default count (bounded: a hold is asked again every run, never kept).
 
+2026-12-18 (Sen 19:5x; TOOLING-FRICTION 2026-12-18 19:14): A FAINT BOX IS A PLACEHOLDER. morpheus-raven stopped on
+the per-seat notice at 19:12:29 with live_seats 6; at 19:13:31 this script pressed Enter on the faint line in its box
+and read back "bounced": the faint text was Claude Code's predicted next prompt, and Enter on a placeholder sends
+nothing (no message reached the lane's transcript). The pane was then held for the retry interval until the lead typed
+by hand. Faint text in a walled box is always a placeholder (the 12-04 row's "Resend your message to try again" is one
+too), so such a box gets the empty box's path: "continue", the gap, Enter. Enter alone is kept for TYPED text. The
+retry is once per 30 min per pane (it was 10). With no seat, nothing is typed, as before.
+
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
-QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
+QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_QUOTA_URL (the proxy's quota endpoint; default http://127.0.0.1:3456/teamclaude/quota),
+QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
 A fixture pane is never typed into: the run goes through every decision and logs what it would have typed.
 """
 import hashlib, json, os, re, socket, subprocess, sys, time
@@ -140,8 +149,9 @@ BLANKISH = re.compile(r"^[\s│─┃┆┊╎┊]*$")   # whitespace or leftove
 # THE PER-SEAT WALL (Flow row efbe60b2, TOOLING-FRICTION 12-04 13:1x; three on 2026-12-05 with live_seats ≥ 1). Not the
 # proxy's ● block: Claude Code's own footer line below the input box, "⚠ Usage limit reached · limit resets 1pm ·
 # clau.de/wrap-up", with the message that bounced put back in the box rendered FAINT (pane_plain reads it as ghost).
-# The seat is not the pool: there is no reset to wait for when another seat serves, so the pane gets Enter on that
-# line AT ONCE (or "continue" then Enter when the box is empty), SEAT_KEY_GAP seconds between text and Enter, a
+# The seat is not the pool: there is no reset to wait for when another seat serves, so the pane gets Enter on a TYPED
+# line AT ONCE (or "continue" then Enter when the box is empty or holds only a faint placeholder: 2026-12-18),
+# SEAT_KEY_GAP seconds between text and Enter, a
 # read-back of SEAT_READBACK seconds that decides resumed or bounced, at most once per SEAT_RETRY seconds per pane.
 # Only the footer counts: the same words above the box are a quote (a report, an echo), never a wall.
 SEAT = re.compile(r"Usage limit reached")
@@ -150,7 +160,10 @@ SEAT = re.compile(r"Usage limit reached")
 # reset. A key would submit a new message and cancel that, and a pane the seat affinity keeps on its walled seat
 # would then be bounced AND un-resumed. Such a pane is never typed into; the line names the time.
 CONTINUING = re.compile(r"Continuing automatically at (\S+)")
-SEAT_RETRY = 600
+# 2026-12-18 (Sen 19:5x): once per 30 min per pane; it was 10 min.
+SEAT_RETRY = 1800
+# The proxy's quota endpoint: local on every lane host, so the unit needs no setting; the seam is for the tests' fake.
+QUOTA_URL = os.environ.get("QUOTA_RESUME_QUOTA_URL") or "http://127.0.0.1:3456/teamclaude/quota"
 SEAT_KEY_GAP = float(os.environ.get("QUOTA_RESUME_KEY_GAP") or 2)
 SEAT_READBACK = float(os.environ.get("QUOTA_RESUME_READBACK") or 5)
 
@@ -447,7 +460,7 @@ def proxy_serves(pid=None):
             q = _j.load(open(src))
         else:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # loopback, never via a proxy
-            with opener.open("http://127.0.0.1:3456/teamclaude/quota", timeout=5) as r:
+            with opener.open(QUOTA_URL, timeout=5) as r:
                 q = _j.load(r)
     except Exception as e:
         # the quota could not be READ: doubt holds, but this is a connection fault, never a usage wall, and the CHECK
@@ -574,11 +587,14 @@ def seat_wall(pid, cmd, name, raw, v):
         log(f"skip {pid}: the pane changed between the first look and the key; no key sent")
         walled.append((name, why + "changed while being looked at: left alone, looked at again next run"))
         return
-    # 3. the keys: Enter on the line in the box (typed or the bounced message rendered faint); an empty box gets the
-    #    text, SEAT_KEY_GAP seconds, then Enter. Each key checked; a refused key is reported and is not a try.
+    # 3. the keys: Enter on a line TYPED in the box; an empty box, or one holding only faint text, gets the text,
+    #    SEAT_KEY_GAP seconds, then Enter. Faint text is Claude Code's placeholder (its predicted next prompt, or
+    #    "Resend your message to try again"), and Enter on a placeholder sends nothing (2026-12-18 19:13:31,
+    #    morpheus-raven: "bounced", no message reached the transcript). Each key checked; a refused key is
+    #    reported and is not a try.
     did = "Enter pressed on the line in its box"
     failed = None
-    if st == "empty":
+    if st in ("empty", "ghost"):
         did = "continue typed"
         message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
         if not keys(pid, "-l", message):
