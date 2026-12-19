@@ -58,6 +58,25 @@ ARGS=(--ran-on 'bad host' jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2
 ARGS=(--ran-on '-x' jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on with a flag-like value is refused (exit 2, nothing posted)" || bad "--ran-on -x" "rc $r"
 ARGS=(--ran-on); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on with no value: usage, exit 2" || bad "--ran-on no value" "rc $r"
 ARGS=(jphein/x "$sha" success s 0 --ran-on); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on after the positionals is refused (exit 2), never taken as the url" || bad "--ran-on trailing" "rc $r"
+# --json and --dry-run (dreamteam#199: the plan calls only tools with a machine-readable answer and a preview for anything that mutates)
+ARGS=(--json jphein/forge-gateway "$sha" success "tests/run.sh" 0); r=$(run env)
+[ "$r" = 0 ] && jq -e --arg sha "$sha" '.ok == true and .dry_run == false and .repo == "jphein/forge-gateway" and .sha == $sha and .state == "success" and .context == "local-gate" and (.description | startswith("testhost: tests/run.sh rc 0 (")) and .target_url == null and .host == "testhost" and .ran_on == null and .id == 1234567' "$T/out" >/dev/null && [ "$(wc -l < "$T/out")" = 1 ] && ok "--json: one object on stdout with the posted status and gh's id" || bad "--json" "rc $r: $(cat "$T/out") $(cat "$T/err")"
+case "$(argv)" in *"-X POST repos/jphein/forge-gateway/statuses/$sha "*"state=success"*) ok "--json posts the same status" ;; *) bad "--json post" "$(argv)" ;; esac
+ARGS=(--ran-on serialhub --json jphein/x "$sha" failure s 1 https://plan.realm.watch/flow/1); r=$(run env)
+[ "$r" = 0 ] && jq -e '.ran_on == "serialhub" and .target_url == "https://plan.realm.watch/flow/1" and .state == "failure" and (.description | startswith("serialhub (via testhost): s rc 1 ("))' "$T/out" >/dev/null && ok "--json with --ran-on and a url, options in any order" || bad "--json ran-on" "rc $r: $(cat "$T/out") $(cat "$T/err")"
+ARGS=(--json jphein/x "$sha" success s 0); r=$(run env GH_FAIL=1)
+[ "$r" = 3 ] && jq -e '.ok == false and .code == 3 and (.error | test("gh refused"))' "$T/out" >/dev/null && grep -q "gh refused" "$T/err" && ok "--json: a refused POST is exit 3, an error object on stdout and the message on stderr" || bad "--json gh fail" "rc $r: $(cat "$T/out")"
+ARGS=(--json jphein/x "${sha:0:12}" success s 0); r=$(run env)
+[ "$r" = 2 ] && [ ! -s "$T/argv" ] && jq -e '.ok == false and .code == 2' "$T/out" >/dev/null && ok "--json: a usage refusal is exit 2 with an error object, nothing posted" || bad "--json usage" "rc $r: $(cat "$T/out")"
+ARGS=(--dry-run jphein/x "$sha" success "tests/run.sh" 0); r=$(run env)
+[ "$r" = 0 ] && [ ! -s "$T/argv" ] && grep -q "dry run, nothing posted" "$T/out" && grep -q "testhost: tests/run.sh rc 0 (" "$T/out" && ok "--dry-run: validated, the description shown, gh never called" || bad "--dry-run" "rc $r: $(argv) $(cat "$T/out")"
+ARGS=(--dry-run --json jphein/x "$sha" pending s 0); r=$(run env)
+[ "$r" = 0 ] && [ ! -s "$T/argv" ] && jq -e '.ok == true and .dry_run == true and .id == null and .state == "pending"' "$T/out" >/dev/null && ok "--dry-run --json: the object that would be posted, gh never called" || bad "--dry-run --json" "rc $r: $(cat "$T/out")"
+ARGS=(--dry-run jphein/x "$sha" green s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--dry-run still refuses a bad state (exit 2)" || bad "--dry-run refusal" "rc $r"
+mkdir -p "$T/nojq"; printf '#!/bin/sh\nexit 127\n' > "$T/nojq/jq"; chmod +x "$T/nojq/jq"
+ARGS=(--json jphein/x "$sha" success s 0); r=$(run env PATH="$T/nojq:$T/bin:$PATH")
+[ "$r" = 5 ] && [ ! -s "$T/argv" ] && ok "--json with no working jq: exit 5 before anything is posted" || bad "--json no jq" "rc $r: $(argv) $(cat "$T/err")"
+ARGS=(--frob jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "an unknown option: usage, exit 2" || bad "unknown option" "rc $r"
 grep -q "rc=\$?" "$S" || grep -q "never through a pipe" "$S" && ok "the header says the rc is captured, never read through a pipe" || bad "header rule"
 ! grep -q "graphql" "$S" && ok "REST only, no GraphQL" || bad "graphql"
 

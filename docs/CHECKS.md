@@ -10,7 +10,8 @@ fixed-shape line:
   ` · ` in a fact into `, `, any other `·` into `,` (no `·` is left in a fact, so none can form a separator at
   either edge), and any newline into a space. A status other than ok, warn or fail is published as `fail`.
 - **The JSON sidecar (issue 199; schema 1, the one place it is written down):** `unpushed-commits-check.sh`,
-  `sync-conflicts-check.sh` and `interface-issues-check.sh` take `--json`. The run, stdout, the `.line` file and the
+  `sync-conflicts-check.sh`, `interface-issues-check.sh` and `host-io-check.sh` take `--json` (only the argument turns it
+  on: an inherited `CHECK_LINE_JSON` or `CHECK_LINE_ITEMS` is ignored). The run, stdout, the `.line` file and the
   exit code are the same; the run ALSO writes `<name>.json` beside `<name>.line`, one object on one line:
 
       {"schema":1,"name":"<check name>","status":"ok|warn|fail","fact":"…","next":"…",
@@ -19,7 +20,8 @@ fixed-shape line:
   - `name`, `status`, `fact` and `next` are the line's own parts (same sanitizing), and `line` is the published line.
   - `ts` is when the object was made, UTC.
   - `items` are this run's list rows, each an array of strings: unpushed-commits `[kind, path, commits, epoch]`,
-    sync-conflicts `[path]`, interface-issues `[lane, repo#n, days, title]`; `[]` on a failed run.
+    sync-conflicts `[path]`, interface-issues `[lane, repo#n, days, title]`, `<host>-io` `[metric, value]` for
+    `fsync_p99_ms`, `fsync_max_ms`, `read_p99_ms`, `io_full_avg60_pct` and `probe_dir`, in that order; `[]` on a failed run.
   - Text is UTF-8; a byte that is not becomes U+FFFD, never a raw byte. Two different rows can then read alike, so
     when the rows hold any such byte the object ALSO carries `"items_lossy":true` and `"items_raw_b64":"…"`: the
     rows' exact bytes (tab-separated, one row per line) in base64. Both fields are absent otherwise.
