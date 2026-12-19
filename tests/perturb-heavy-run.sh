@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One mutant per rule of scripts/heavy-run.sh; tests/test-heavy-run.sh must go red for each. By hand, not under run.sh,
 # and NOT through heavy-run: it is a small script's test, not a heavy job, and the tests use their own private lock.
-# Each test run is bounded by MUTANT_TIMEOUT (default 60 s); a hang there counts as RED (killed).
+# Each test run is bounded by MUTANT_TIMEOUT (default 120 s); a hang there counts as RED (killed).
 # Each mutant must apply exactly once (else it tests nothing and the runner fails); the script is restored and its
 # sha256 checked after every mutant. ONLY=<regex> runs a few.
 set -uo pipefail
@@ -13,7 +13,7 @@ trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 # Every test run gets a hard bound (Sen 2026-12-15: a mutant that hangs the test counts as killed, never as hung).
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
 # because a killed test never reaches its EXIT trap.
-TMO=${MUTANT_TIMEOUT:-60}
+TMO=${MUTANT_TIMEOUT:-120}   # 60 until 2026-12-19: the control took 50 s once section 17 (three 3 s holders) was added
 runtest() {   # 0 green, 1 red, 124 killed at the bound
   local rc
   mkdir -p -- "$PT/x"
@@ -94,5 +94,13 @@ mutant "probe ignores DIR"         'cd -- $(q "$DIR") 2>/dev/null || exit 3;'   
 mutant "probe ignores script"      '[ -f $(q "$SELF") ] || exit 4;'               'true;'
 mutant "bad host name accepted"    'okname "$h" || { echo'                         'true || { echo'
 mutant "--dir alone accepted"      '[ "$DIRSET" = 0 ] || [ -n "$HOST" ] ||'       'true ||'
+mutant "priority ticket named as normal" 'if [ "$PRIOSET" = 1 ]; then ME="00$(printf' 'if false; then ME="00$(printf'
+mutant "priority one slot dropped"  'echo "heavy-run: the priority slot is taken: $(clean "$(head -c 300 -- "$f" 2>/dev/null | head -n 1)" 300); CMD not run" >&2; exit 75' ':'
+mutant "priority without the lead"  'if [ "$is_lead" = 0 ] && ! [[' 'if false && ! [['
+mutant "priority leads not read"    'for l in $leads; do [ "$l" = "$WHO" ] && is_lead=1; done' ':'
+mutant "priority not logged"        '"$(clean "$(hostname -s 2>/dev/null || hostname)" 64)" "$(clean "$PRIO" 200)" "$(clean "$*" 200)" >> "$PLOG"; fi' '"" "" "" > /dev/null; fi'
+mutant "priority not in holder"     '[ "$PRIOSET" = 0 ] || line="$line priority=' 'true || line="$line priority='
+mutant "priority not sent remote"   '[ "$PRIOSET" = 0 ] || run="$run --priority $(q "$PRIO")"' ':'
+mutant "priority reason unchecked"  '{ [ -n "$PRIO" ] && [ "${#PRIO}" -le 200 ] && ! [[ "$PRIO" =~ [[:cntrl:]] ]]; } \' '{ true; } \'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
