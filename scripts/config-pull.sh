@@ -28,6 +28,8 @@
 #   CHECK …                    warn · main at <sha>, N files updated, K local edits left alone[, S tracked entries not handled] · …
 #   CHECK …                    fail · D edits displaced during the update: their bytes are kept in <backup dir> · …
 #   CHECK …                    fail · <not initialised | fetch did not work | …> · owner Sen       (unknown is never ok)
+# Stderr (the journal): one `EDIT <path>[ (<why>)]` / `SKIP <path> (<why>)` line per entry counted in the line, the
+# first 50 named, then `MORE <n> …` (#269).
 # Environment: CONFIG_PULL_DIR (the live directory, absolute; default ~/.claude).
 # State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/config-pull/<key of the live dir>/{repo.git,branch,backup/}
 # Exit: 0 line published (any status) / init done · 1 line not published · 2 init refused · 22 bad arguments · 75 lock held.
@@ -86,7 +88,9 @@ sha=$(r rev-parse --short "$head") || say_fail "cannot read the head"
 # The pass itself is scripts/lib/config_deploy.py: it pins each directory by descriptor and does every stat, read,
 # link and rename relative to it, which a shell cannot do. Its one RESULT line is the evidence; without it, fail.
 bdir="$ST/backup/$(date +%Y%m%d-%H%M%S)-$$"
-out=$(python3 -I "$ROOT/scripts/lib/config_deploy.py" "$REPO" "$head" "$DIR" "$bdir" "$SKIP" 9>&- 2>/dev/null) \
+# Its stderr (one EDIT/SKIP line per entry left alone, at most 50 named: #269) goes to this job's stderr, the journal;
+# the CHECK line stays one line.
+out=$(python3 -I "$ROOT/scripts/lib/config_deploy.py" "$REPO" "$head" "$DIR" "$bdir" "$SKIP" 9>&-) \
   || say_fail "the deploy pass could not measure (git or the live directory unreadable)"
 [[ "$(tail -1 <<< "$out")" =~ ^RESULT\ total=([0-9]+)\ updated=([0-9]+)\ edits=([0-9]+)\ skipped=([0-9]+)\ displaced=([0-9]+)$ ]] \
   || say_fail "the deploy pass gave no result line"

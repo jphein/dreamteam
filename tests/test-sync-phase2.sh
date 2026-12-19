@@ -558,6 +558,36 @@ t=$(sed -n 's/^TimeoutStartSec=\([0-9]*\)min$/\1/p' "$ROOT/systemd/dreamteam-tra
 [ -n "$t" ] && [ "$t" -ge 30 ] && ok "the unit's limit ($t min) is far above the pass budget: the unit is the last resort, not what ends a normal pass" || bad "unit limit '${t:-?}' min"
 find "$SRC" -name '*.jsonl' -exec touch -d '3 hours ago' {} +
 
+# ================= #269 item 2: every entry the line counts is NAMED on stderr (journal only), at most 50 ==========
+# Its own origin, live dir, state and checks dir: nothing above is touched.
+N9="$TMP/n269"; mkdir -p "$N9"
+ESC=$'esc\033[31mred.txt'                                    # a tracked name with a terminal escape in it
+q init "$N9/w"; mkdir -p "$N9/w/sub"
+for f in e1.txt e2.txt same.txt sub/x.txt "$ESC"; do echo "repo $f" > "$N9/w/$f"; done
+ln -s same.txt "$N9/w/lnk"
+q -C "$N9/w" add e1.txt e2.txt same.txt sub/x.txt "$ESC" lnk; q -C "$N9/w" commit -m n1
+q clone --bare "$N9/w" "$N9/origin.git"
+L9="$N9/live"; mkdir -p "$L9" "$N9/elsewhere"
+echo "repo same.txt" > "$L9/same.txt"; echo "my e1" > "$L9/e1.txt"; echo "my e2" > "$L9/e2.txt"; echo "my esc" > "$L9/$ESC"
+ln -s "$N9/elsewhere" "$L9/sub"                               # a parent that is a symlink; lnk is absent (not in place)
+cp9() { CONFIG_PULL_DIR="$L9" XDG_STATE_HOME="$N9/state" DREAMTEAM_CHECKS_DIR="$N9/checks" bash "$CP" "$@"; }
+cp9 --init "$N9/origin.git" >/dev/null 2>&1
+out=$(cp9 2>"$N9/err")
+case "$out" in "CHECK config-pull warn · main at "*", 0 files updated, 4 local edits left alone, 1 tracked entries not handled (symlinks or odd names) · "*) ok "#269 fixture: 4 edits and 1 entry not handled" ;; *) bad "#269 fixture line: '$out'" ;; esac
+want=$(printf '%s\n' "EDIT e1.txt" "EDIT e2.txt" 'EDIT esc\x1b[31mred.txt' "EDIT sub/x.txt (a parent is a symlink or not a directory)" "SKIP lnk (a tracked symlink not in place)" | sort)
+got=$(grep -E '^(EDIT|SKIP|MORE) ' "$N9/err" | sort)
+[ "$got" = "$want" ] && ok "#269: each counted entry is named on stderr, once: EDIT for a local edit, EDIT (why) / SKIP (why) for the rest" || bad "#269 names: got [$got] want [$want] / stderr [$(cat "$N9/err")]"
+! grep -q $'\033' "$N9/err" && ok "#269: a control character in a tracked name is shown escaped (no raw ESC reaches the journal)" || bad "#269: a raw escape reached stderr"
+[ "$(wc -l <<< "$out")" = 1 ] && ok "#269: the CHECK line stays one line" || bad "#269: line is $(wc -l <<< "$out") lines"
+[ "$(cat "$L9/e1.txt")" = "my e1" ] && [ -z "$(ls -A "$N9/elsewhere")" ] && ok "#269: naming changes nothing that is written" || bad "#269: something was written"
+# the cap: 55 more local edits = 60 entries; 50 are named, then one MORE line with the rest
+for i in $(seq -w 1 55); do echo "repo m$i" > "$N9/w/m$i.txt"; echo "my m$i" > "$L9/m$i.txt"; done
+q -C "$N9/w" add .; q -C "$N9/w" commit -m n2; q -C "$N9/w" push "$N9/origin.git" main
+out=$(cp9 2>"$N9/err")
+case "$out" in *", 59 local edits left alone, 1 tracked entries not handled "*) ok "#269 cap fixture: 59 edits + 1 not handled" ;; *) bad "#269 cap fixture: '$out'" ;; esac
+[ "$(grep -cE '^(EDIT|SKIP) ' "$N9/err")" = 50 ] && [ "$(grep -c '^MORE ' "$N9/err")" = 1 ] && grep -qx 'MORE 10 (only the first 50 are named)' "$N9/err" \
+  && ok "#269: at most 50 entries are named, then one MORE line with the count of the rest (10)" || bad "#269 cap: $(grep -cE '^(EDIT|SKIP) ' "$N9/err") named, more [$(grep '^MORE' "$N9/err")]"
+
 # ================= units =======================================================================================
 if command -v systemd-analyze >/dev/null 2>&1; then
   for u in dreamteam-config-pull dreamteam-transcripts-push; do

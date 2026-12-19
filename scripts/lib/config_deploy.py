@@ -4,6 +4,12 @@
     python3 -I config_deploy.py <bare-git-dir> <head-sha> <live-dir> <backup-dir> <skip-prefix>
 
 Prints one line:  RESULT total=<T> updated=<U> edits=<E> skipped=<S> displaced=<D>
+and, on stderr, one line per entry it left alone (#269), the first NAMED_CAP of them, then one MORE line:
+  EDIT <path>             a local edit (bytes that are no committed version of that path)
+  EDIT <path> (<why>)     left alone for another reason, counted with the edits
+  SKIP <path> (<why>)     a tracked entry this job does not handle (counted as not handled)
+  MORE <n> (only the first <cap> are named)
+A path's control and format characters (and the backslash) are shown escaped, so a name cannot forge a line.
 Exit 0 when the pass completed (whatever it found), 2 when it could not measure (git or the live root unusable).
 
 The one rule: a live file is replaced only when nothing can be lost by it: it is absent, or its exact bytes are a
@@ -32,6 +38,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import unicodedata
 
 NOFOLLOW_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -51,11 +58,26 @@ def blob_id(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
+NAMED_CAP = 50                     # per-entry lines on stderr; the counts in RESULT are never capped
+
+
+def shown(path):
+    """<path> for a log line: control, format and other non-printing characters and the backslash escaped."""
+    out = []
+    for c in path:
+        if c == "\\" or unicodedata.category(c)[0] == "C":
+            out.append("\\x%02x" % ord(c) if ord(c) < 0x100 else "\\u%04x" % ord(c) if ord(c) < 0x10000 else "\\U%08x" % ord(c))
+        else:
+            out.append(c)
+    return "".join(out)
+
+
 class Deployer:
     def __init__(self, gitdir, head, live, backup, skip):
         self.gitdir, self.head, self.live, self.backup, self.skip = gitdir, head, live, backup, skip
         self.history = {}
         self.total = self.updated = self.edits = self.skipped = self.displaced = 0
+        self.named = []                  # one line per entry left alone, printed on stderr (#269)
 
     def versions(self, path):
         """Every blob id a commit reachable from the head recorded at exactly this path (whole output consumed)."""
@@ -72,6 +94,14 @@ class Deployer:
 
     def lossless(self, path, data):
         return blob_id(data) in self.versions(path)
+
+    def edit(self, path, why=None):
+        self.edits += 1
+        self.named.append(f"EDIT {shown(path)}" + (f" ({why})" if why else ""))
+
+    def skip_entry(self, path, why):
+        self.skipped += 1
+        self.named.append(f"SKIP {shown(path)} ({why})")
 
     def open_parent(self, rootfd, path):
         """A pinned descriptor for the directory holding <path>, or None when a component is a symlink or not a
@@ -187,17 +217,17 @@ class Deployer:
         fmode = 0o755 if mode == "100755" else 0o644
         dfd = self.open_parent(rootfd, path)
         if dfd is None:
-            self.edits += 1
+            self.edit(path, "a parent is a symlink or not a directory")
             return
         name = path.rsplit("/", 1)[-1]
         try:
             cur = self.read_at(dfd, name)
             if cur is False:                       # a symlink, a directory, a device: never written
-                self.edits += 1
+                self.edit(path, "not a regular file")
                 return
             if cur is not None and blob_id(cur) == blob:
                 if fmode == 0o755 and not self.ensure_exec(dfd, name, blob):
-                    self.edits += 1            # the repo wants it executable and that could not be made so
+                    self.edit(path, "the exec bit could not be set on the repo's bytes")   # the repo wants it executable
                 return
             new = git(self.gitdir, "cat-file", "blob", blob)
             if blob_id(new) != blob:
@@ -209,7 +239,7 @@ class Deployer:
                         os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)   # never replaces
                         self.updated += 1
                     except OSError:
-                        self.edits += 1
+                        self.edit(path, "appeared during the pass")
                     return
                 # the witness: a hard link to the live file's inode, in the backup directory (ours)
                 bak = os.path.join(self.backup, path)
@@ -218,14 +248,14 @@ class Deployer:
                 try:
                     os.link(name, bak, src_dir_fd=dfd, follow_symlinks=False)
                 except OSError:
-                    self.edits += 1             # no witness (another filesystem, or the file went away): not replaced
+                    self.edit(path, "no backup link possible, not replaced")   # another filesystem, or the file went away
                     return
                 bfd = os.open(os.path.dirname(bak), NOFOLLOW_DIR)
                 try:
                     witness = self.read_at(bfd, os.path.basename(bak))
                     if not isinstance(witness, bytes) or not self.lossless(path, witness):
                         self.unlink_quiet(os.path.basename(bak), bfd)
-                        self.edits += 1
+                        self.edit(path)
                         return
                     os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
                     tmp = None
@@ -284,7 +314,7 @@ class Deployer:
                     path = raw.decode("utf-8")
                     mode, typ, blob = meta.decode("ascii").split(" ")
                 except ValueError:
-                    self.skipped += 1
+                    self.skip_entry(raw.decode("utf-8", "surrogateescape"), "a tree entry that does not parse")
                     continue
                 if path.startswith(self.skip):
                     continue
@@ -294,7 +324,9 @@ class Deployer:
                     self.total += 1            # a tracked symlink already in place, exactly as recorded: current
                     continue
                 if typ != "blob" or mode not in ("100644", "100755") or odd:
-                    self.skipped += 1          # submodules, tracked symlinks not in place, odd names: never written
+                    # submodules, tracked symlinks not in place, odd names: never written
+                    self.skip_entry(path, "an odd name" if odd else "a submodule" if typ == "commit"
+                                    else "a tracked symlink not in place" if mode == "120000" else f"mode {mode}")
                     continue
                 self.one(rootfd, mode, blob, path)
         finally:
@@ -315,6 +347,10 @@ def main(argv):
     except Unmeasured as e:
         print(f"config_deploy: could not measure ({e})", file=sys.stderr)
         return 2
+    for line in d.named[:NAMED_CAP]:
+        print(line, file=sys.stderr)
+    if len(d.named) > NAMED_CAP:
+        print(f"MORE {len(d.named) - NAMED_CAP} (only the first {NAMED_CAP} are named)", file=sys.stderr)
     print(f"RESULT total={d.total} updated={d.updated} edits={d.edits} skipped={d.skipped} displaced={d.displaced}")
     return 0
 
