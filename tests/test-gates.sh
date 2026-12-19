@@ -557,6 +557,60 @@ if [ "$GRC" -eq 0 ]; then
 else
   fail "lane-armed w/ ample RAM should allow — got exit $GRC; stderr: $(head -1 "$TMP/err")"
 fi
+
+# ── per-session sub-agent cap (memory.maxPerSession; the lead, 2026-12-19: 1 on the fleet host) ───────────────────────────
+# A session's sub-agents = max(its teammate processes, its STARTED reservations) + its UNSTARTED reservations. The
+# processes are read from a fake proc root (DREAMTEAM_PROC_ROOT): `--parent-session-id <id>` as two arguments, the
+# form Claude Code starts a teammate with. RAM is plentiful throughout, so only the cap can block.
+SC_PROC="$TMP/sc-proc"; SC_RESV="$TMP/sc-resv"; SC_ME=11111111-aaaa-4aaa-8aaa-111111111111; SC_OTHER=22222222-bbbb-4bbb-8bbb-222222222222
+SC_CAP1="$TMP/sc-cap1.json"; printf '%s' '{"memory":{"maxPerSession":1}}' > "$SC_CAP1"
+SC_CAP2="$TMP/sc-cap2.json"; printf '%s' '{"memory":{"maxPerSession":2}}' > "$SC_CAP2"
+SC_BAD="$TMP/sc-bad.json";   printf '%s' '{"memory":{"maxPerSession":"1"}}' > "$SC_BAD"
+sc_reset() { rm -rf "$SC_PROC" "$SC_RESV" "$TMP/released-ids" "$TMP/sessions"; mkdir -p "$SC_PROC/1"; printf 'init\0' > "$SC_PROC/1/cmdline"; }
+sc_proc() {   # sc_proc <pid> <arg>…: a fake process with that argument list
+  mkdir -p "$SC_PROC/$1"; local p=$1; shift; printf '%s\0' "$@" > "$SC_PROC/$p/cmdline"
+}
+sc_gate() {   # sc_gate <config> [session]: the gate for an Agent call of that session
+  local in; in=$(jq -nc --arg s "${2-$SC_ME}" '{tool_name:"Agent", tool_input:{prompt:"x"}} + (if $s == "" then {} else {session_id:$s} end)')
+  GRC=0; printf '%s' "$in" | DREAMTEAM_CONFIG="$1" DREAMTEAM_PROC_ROOT="$SC_PROC" DREAMTEAM_RESERVATIONS="$SC_RESV" \
+    FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=1 bash "$MEM_GATE" >"$TMP/gate.out" 2>"$TMP/err" || GRC=$?
+}
+SC_CLI=(/x/claude/versions/2.1.346 --agent-id luna-x@team --agent-name luna-x --team-name team --parent-session-id)
+sc_reset; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: no sub-agent of this session yet → ALLOW" || fail "session cap 1, none: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$SC_CAP1"
+if [ "$GRC" -eq 2 ] && grep -q 'per-session' "$TMP/err" && grep -q '1 teammate process' "$TMP/err"; then
+  pass "session cap 1: one teammate process of this session → BLOCK, naming the per-session cap and the count"
+else fail "session cap 1, one teammate: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_OTHER"; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: a teammate of ANOTHER session does not count (control: same fixture, other id)" || fail "session cap, other session's teammate: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; sc_proc 4100 /x/claude --note "--parent-session-id $SC_ME"; sc_proc 4101 /x/claude "--parent-session-id=$SC_ME"; sc_proc 4102 /x/claude --resume "$SC_ME"
+sc_proc 4103 /x/claude --parent-session-id "${SC_ME}0"; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: the id in one argument, after another flag, or as a prefix of a longer id does not count" || fail "session cap, look-alike args: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_ME" luna >/dev/null; sc_gate "$SC_CAP1"
+if [ "$GRC" -eq 2 ] && grep -q '1 unstarted' "$TMP/err"; then pass "session cap 1: an UNSTARTED reservation of this session (a spawn in flight) → BLOCK"
+else fail "session cap, unstarted reservation: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_ME" luna >/dev/null
+DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" start "$SC_ME" luna >/dev/null 2>&1; sc_gate "$SC_CAP1"
+if [ "$GRC" -eq 2 ] && grep -q '1 started' "$TMP/err"; then pass "session cap 1: a STARTED reservation with no process (an in-process sub-agent) → BLOCK"
+else fail "session cap, started reservation: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$SC_CAP2"
+[ "$GRC" -eq 0 ] && pass "session cap 2: one teammate WITH its started reservation counts once (max, not sum) → ALLOW" || fail "session cap 2, process + its reservation: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_OTHER" luna >/dev/null; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: another session's reservation does not count" || fail "session cap, other session's reservation: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_proc 4101 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$CONFIG"
+[ "$GRC" -eq 0 ] && pass "no maxPerSession (the base config): two teammates of this session do not block (the cap is off)" || fail "cap off: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; sc_gate "$SC_CAP1" ""
+if [ "$GRC" -eq 2 ] && grep -q 'session id' "$TMP/err"; then pass "session cap on, no session_id in the hook input → BLOCK (cannot be counted, fail closed)"
+else fail "session cap, no session id: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; sc_gate "$SC_CAP1" 'a b/c'
+[ "$GRC" -eq 2 ] && pass "session cap on, a session id that is not a plain token → BLOCK" || fail "session cap, odd session id: exit $GRC"
+sc_reset; rm -rf "$SC_PROC"; sc_gate "$SC_CAP1"
+if [ "$GRC" -eq 2 ] && grep -q 'cannot count' "$TMP/err"; then pass "session cap on, a proc root that cannot be read → BLOCK (an unread table is never zero)"
+else fail "session cap, unreadable proc root: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; sc_gate "$SC_BAD"
+[ "$GRC" -eq 2 ] && grep -q 'maxPerSession' "$TMP/err" && pass "maxPerSession \"1\" (a string) is an invalid config → BLOCK" || fail "bad maxPerSession: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; r=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" session "$SC_ME"); [ "$r" = "0 0" ] && pass "reservation.sh session: an empty ledger is \"0 0\"" || fail "reservation session empty: '$r'"
 unset FAKE_AVAIL FAKE_SWAP_USED FAKE_PGREP_COUNT
 
 echo "── reuse-gate.sh (reuse-before-spawn gate) ──────────────────────"
@@ -704,11 +758,19 @@ g DREAMTEAM_CONFIG="$OV/config.json" DREAMTEAM_HOST=trunc FAKE_AVAIL=30000 FAKE_
 # The check is on the FLOORS. .overnight is a section other features add keys to: on 2026-11-21 familiar's overlay
 # gained prune_quarantine / prune_keep_days / prune_min_free_pct (#255), and the exact comparison that stood here
 # turned CHECK dreamteam-audit red on 11-22 with every floor still as accepted.
-floors_ok() { jq -e '.memory == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":750,"hostReserveMB":2048} and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
+# .memory.maxPerSession (the lead, 2026-12-19: 1 on the fleet host) is the one other .memory key allowed: absent (before the deploy)
+# or exactly 1; a raised per-session cap is refused like a lowered floor
+floors_ok() { jq -e '(.memory | del(.maxPerSession)) == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":750,"hostReserveMB":2048}
+         and (.memory.maxPerSession == null or .memory.maxPerSession == 1) and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
          and (.overnight | type == "object" and .min_available_mb == 5500 and .min_swap_free_mb == 4096) and (.memory | has("balloonReserveMB") | not)' "$1" >/dev/null 2>&1; }
 FL='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":750,"hostReserveMB":2048},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096}'
 printf '{%s,"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096,"prune_quarantine":"/srv/q","prune_keep_days":14,"prune_min_free_pct":10}}\n' "$FL" > "$TMP/fl-more.json"
 floors_ok "$TMP/fl-more.json" && pass "overlay floors: other keys in .overnight (the prune settings) do not fail the check" || fail "overlay floors: extra .overnight keys were refused"
+FLC='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":750,"hostReserveMB":2048,"maxPerSession":%s},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096},"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096}'
+# shellcheck disable=SC2059  # the format is the fixture
+printf "{$FLC}\n" 1 > "$TMP/fl-cap1.json"; floors_ok "$TMP/fl-cap1.json" && pass "overlay floors: maxPerSession 1 beside the floors passes" || fail "overlay floors: maxPerSession 1 was refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 3 > "$TMP/fl-cap3.json"; floors_ok "$TMP/fl-cap3.json" && fail "overlay floors: a raised maxPerSession (3) passed" || pass "overlay floors: a raised maxPerSession (3) is refused"
 printf '{%s,"overnight":{"min_available_mb":5400,"min_swap_free_mb":4096}}\n' "$FL" > "$TMP/fl-low.json"
 floors_ok "$TMP/fl-low.json" && fail "overlay floors: a lowered overnight floor (5400) passed" || pass "overlay floors: a lowered overnight floor is still refused"
 printf '{%s}\n' "$FL" > "$TMP/fl-none.json"

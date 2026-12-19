@@ -1,0 +1,55 @@
+"""How many processes on this host are sub-agents of ONE Claude Code session.
+
+    python3 -I scripts/lib/session_children.py <session id>
+
+Prints one decimal: the processes whose argument list holds `--parent-session-id` followed by exactly that session
+id, as two separate arguments (the form Claude Code starts a teammate with; measured 2026-12-19 on 2.1.345/2.1.346:
+`… --agent-id <name>@<team> --agent-name <name> --team-name <team> --parent-session-id <uuid> …`). The id is
+matched whole: a prefix, the id under another flag, or `--parent-session-id=<id>` in one argument does not count.
+
+Used by scripts/mem-gate.sh for the per-session sub-agent cap (`memory.maxPerSession`). Read-only.
+
+Exit: 0 counted · 1 the process table could not be read (no number is printed: an unread table is never zero) ·
+2 the session id is not a plain token.
+Seam: DREAMTEAM_PROC_ROOT (default /proc), for tests.
+"""
+import os
+import re
+import sys
+
+TOKEN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+FLAG = b"--parent-session-id"
+
+
+def main(argv):
+    if len(argv) != 2 or not TOKEN.match(argv[1]):
+        print("session_children: one plain session id is needed", file=sys.stderr)
+        return 2
+    want = argv[1].encode()
+    root = os.environ.get("DREAMTEAM_PROC_ROOT", "/proc")
+    try:
+        names = os.listdir(root)
+    except OSError as e:
+        print(f"session_children: cannot list {root}: {e.strerror}", file=sys.stderr)
+        return 1
+    pids = [n for n in names if n.isdigit()]
+    if not pids:
+        print(f"session_children: no process in {root}", file=sys.stderr)
+        return 1
+    n = 0
+    for pid in pids:
+        try:
+            with open(os.path.join(root, pid, "cmdline"), "rb") as f:
+                args = f.read(1 << 20).split(b"\0")
+        except OSError:
+            continue  # the process ended between the listing and the read, or is not ours to read
+        for i, a in enumerate(args[:-1]):
+            if a == FLAG and args[i + 1] == want:
+                n += 1
+                break
+    print(n)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
