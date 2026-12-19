@@ -149,5 +149,8 @@ mutant "detach with attached"      '[ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] ||' 
 mutant "probe with detach"         '[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } ||' 'true ||'
 mutant "unit start failure is 0"   '[ "$r" = 0 ] || { echo "heavy-run: systemd-run could not start' 'true || { echo "heavy-run: systemd-run could not start'
 mutant "not a user unit"           '--user --collect --quiet'                      '--collect --quiet'
+# the merge of --side with --detach: the run again (unit or cap) keeps its sides and their bound
+mutant "detach drops sides"        'for s in "${SIDES[@]}"; do AGAIN+=(--side "$s"); done' ':'
+mutant "detach drops side-max"     'AGAIN+=(--side-max "$SIDEMAX");'               ':;'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
