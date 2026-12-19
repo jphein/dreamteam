@@ -793,7 +793,7 @@ or need to give me info that i really need, or thery really need info that i tru
                   curl -s -K ~/.config/gnome-speaks/curl.conf -X POST ... (the token, gnome-speaks #186)
                   ⛔ never "interrupt": true -- it flushes other agents' queues
 2. SLACK          DURABLE. The ONLY one that survives him being away, and the only
-                  one he can come back to hours later. DM: U04GRDBE2UC
+                  one he can come back to hours later. DM: his Slack id, from the host overlay (.leadOutput.slackUser)
                   ⭐ JP's reason, verbatim: "for durability in case im not around"
 3. TEXT BLOCK     bold, emoji, its own block, at the TOP of the reply -- never the bottom
 ```

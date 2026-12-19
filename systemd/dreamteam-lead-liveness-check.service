@@ -1,0 +1,12 @@
+[Unit]
+Description=CHECK lead-output: has the fleet lead written any output in 45 min? Tell JP once per stall (docs/CHECKS.md)
+
+[Service]
+Type=oneshot
+# A user unit runs with systemd's boot PATH, which has none of the user bin dirs (fleetwatch CHECK unit_path, Flow
+# row 3149cd70). The script needs curl, ask (~/.local/bin), tmux, flock, tac. System dirs FIRST, user dirs after:
+# a file in ~/.local/bin can only add a name, never shadow one.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.npm-global/bin
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lead-liveness-check.sh
+Nice=10
+TimeoutStartSec=2min
