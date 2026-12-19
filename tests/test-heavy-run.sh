@@ -594,6 +594,16 @@ HEAVY_RUN_REMOTE_SCRIPT="$T/old-heavy-run.sh" bash "$S" --host auto --timeout 5 
 [ $rc -eq 75 ] && [ ! -e "$T/ran18s" ] && grep -q 'the copy on that host has no --timeout; CMD not run' "$T/e18s2" \
   && ok "a host copy without --timeout is refused: 75, said, CMD never run" || bad "18s2: rc $rc ran=$([ -e "$T/ran18s" ] && echo y) $(tail -1 "$T/e18s2")"
 unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS HEAVY_RUN_KILL_GRACE
+# 18t. with #533: the in-session cap and --detach re-run this wrapper, and the limit goes with them. Capped (60 s cap
+# raised to 30 here), a 1 s --timeout still fires first, as a TIMEOUT; detached, the unit's run carries --timeout 5
+t0=$SECONDS
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=30 HEAVY_RUN_KILL_GRACE=1 bash "$S" --wait 20 --timeout 1 -- sleep 20 2> "$T/e18t"; rc=$?
+[ $rc -eq 124 ] && [ $((SECONDS - t0)) -le 10 ] && grep -q 'TIMEOUT after 1s' "$T/e18t" \
+  && ok "capped in a session, the re-run keeps --timeout: the 1 s limit fires first (124 in $((SECONDS - t0))s)" || bad "18t cap: rc $rc in $((SECONDS - t0))s $(tail -1 "$T/e18t")"
+mkdir -p "$T/d18"
+HEAVY_RUN_SYSTEMD_RUN="$SB/systemd-run" STUB_SDR_LOG="$T/sdrlog18" bash "$S" --detach "$T/d18/t.log" --timeout 5 --wait 20 -- true 2> /dev/null; rc=$?
+[ $rc -eq 0 ] && [ "$(grep -x -A1 -- '--timeout' "$T/sdrlog18" | tail -n 1)" = 5 ] \
+  && ok "--detach hands the unit's run the same --timeout (5)" || bad "18t detach: rc $rc args $(tr '\n' ' ' < "$T/sdrlog18" 2>/dev/null)"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

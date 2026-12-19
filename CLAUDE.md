@@ -48,7 +48,7 @@ production script or file is touched). It exits non-zero on any failure; its las
   turns the suite red; the PR body lists them. `tests/perturb-<thing>.sh` (by hand, not under `run.sh`) holds one mutation
   per rule for the big ones. A mutant that is not applied, or that fails by a build error, tests nothing: re-read every
   non-red line before quoting a count.
-- **A hang is red, never a held host** (Flow 140dd8ea; palace-daemon#405, 12-17: one break hung 79 min on gpu1). Every
+- **A hang is red, never a held host** (Flow 140dd8ea; palace-daemon#405, 12-17: one break hung 79 min on a lane host). Every
   break or mutant run has a time bound (`timeout -k`, as in `tests/perturb-heavy-run.sh`), and a run that hits it counts
   as RED and is named as a timeout in the report ("RED (hung; killed at N s)"), never quoted as a pass or left out. A
   job under `scripts/heavy-run.sh` has a step timeout too: `--timeout SECS` (default 7200, `HEAVY_RUN_TIMEOUT`; 0 none)
