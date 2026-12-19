@@ -256,5 +256,15 @@ is "--busy: the newest wins (an old spinner above a completion is idle)" "$(busy
 is "--busy: a quoted 'esc to interrupt' above the frame is not the footer" "$(busyw "$(printf '● The footer says esc to interrupt while a turn runs\n%s' "$(boxed '❯ ')")")" "idle"
 is "--busy: an output sentence with an ellipsis is no spinner" "$(busyw "$(printf '● I will look at it…\n%s' "$(boxed '❯ ')")")" "idle"
 is "--busy: no input box on screen is none" "$(busyw "● out")" "none"
+# xreview 501 r1 #2: a spinner can sit above the 8-line window. With no completion and no spinner in the window and
+# more lines above it, nothing shows the pane idle: unknown (a caller holds it), never idle
+NINE="$(printf '✻ Thinking… (12s)\noutput 1\noutput 2\noutput 3\noutput 4\noutput 5\noutput 6\noutput 7\noutput 8\n%s\nctx 50%%' "$(boxed '❯ ')")"
+is "501 r1 #2: a spinner ninth above the frame, nothing in the window: unknown" "$(busyw "$NINE")" "unknown"
+is "501 r1 #2 control: the same spinner eighth above the frame is busy" "$(busyw "$(printf '✻ Thinking… (12s)\noutput 1\noutput 2\noutput 3\noutput 4\noutput 5\noutput 6\noutput 7\n%s\nctx 50%%' "$(boxed '❯ ')")")" "busy"
+is "501 r1 #2 control: nine output lines under a completion line in the window: idle" "$(busyw "$(printf 'output 0\noutput 1\noutput 2\noutput 3\noutput 4\noutput 5\noutput 6\noutput 7\n✻ Worked for 3m 2s\n%s' "$(boxed '❯ ')")")" "idle"
+# xreview 501 r1 #3: a completion is PAST tense; a present-progressive line above a live spinner is not one
+is "501 r1 #3: '● Searching for 3 matches' above a live spinner is busy" "$(busyw "$(printf '✻ Thinking… (12s)\n● Searching for 3 matches\n%s\nctx 50%%' "$(boxed '❯ ')")")" "busy"
+is "501 r1 #3: any word + 'for <digit>' is no completion ('● Ran for 3 minutes'): the live spinner above wins" "$(busyw "$(printf '✻ Thinking… (12s)\n● Ran for 3 minutes\n%s' "$(boxed '❯ ')")")" "busy"
+is "501 r1 #3 control: an accented past-tense completion ('✻ Sautéed for 1m 2s') is idle" "$(busyw "$(printf '● out\n✻ Sautéed for 1m 2s\n%s' "$(boxed '❯ ')")")" "idle"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -107,4 +107,19 @@ printf '#!/usr/bin/env python3\nimport os, sys\nif "--state" in sys.argv: print(
 cp "$ROOT/scripts/lib/pane_plain.py" "$TMP/p502.py.real"
 reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %6 > "$F/panes.e"; echobox > "$F/cap.6"; SRC_PLAIN="$TMP/p502.py" run
 [ "$(nlog)" = 0 ] && grep -qxF 'pane e@serialhub: ctx 50% → /compact held (no input box)' <<< "$OUT" && ok "control: the same frame under PR 502's reading (state none, --typed empty): held (no input box), not poked" || bad "echo frame (502 reading): nlog $(nlog), $OUT"
+# 12. xreview 501 r1 #1: two OVERLAPPING passes send ONE /compact. A `date` stub on PATH is a two-party barrier at the
+#     moment a pass reads the clock to judge its markers (each waits up to 3 s for the other), so both passes judge
+#     before either writes the attempt marker: only a per-lane lock taken before that moment makes it one send.
+mkdir -p "$TMP/bar"; RD=$(command -v date)
+printf '#!/bin/bash\ntouch "$SRC_FX/bar.$$"\nfor _ in $(seq 30); do [ "$(ls "$SRC_FX"/bar.* 2>/dev/null | wc -l)" -ge 2 ] && break; sleep 0.1; done\nexec %s "$@"\n' "$RD" > "$TMP/bar/date"; chmod +x "$TMP/bar/date"
+reset; printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"; fbox 50 > "$F/cap.1"
+PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o1" 2>&1 & p1=$!
+PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o2" 2>&1 & p2=$!
+wait "$p1" "$p2"
+[ "$(nlog)" = 1 ] && ok "two overlapping passes: ONE /compact" || bad "overlapping passes sent $(nlog): $(cat "$TMP/o1" "$TMP/o2")"
+cat "$TMP/o1" "$TMP/o2" | grep -qE 'pane a@serialhub: ctx 50% → /compact held \((another pass holds this lane|tried [0-9]+ min ago)\)' && ok "…and the other pass says it held" || bad "no held line: $(cat "$TMP/o1" "$TMP/o2")"
+# 13. xreview 501 r1 #2: the spinner above the reader's window: --busy reads unknown, the sweep holds and says so
+reset; printf 'u\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %8 > "$F/panes.u"
+printf '✻ Thinking… (12s)\noutput 1\noutput 2\noutput 3\noutput 4\noutput 5\noutput 6\noutput 7\noutput 8\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 50%%\n' > "$F/cap.8"; run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane u@serialhub: ctx 50% → /compact held (busy state unknown)' <<< "$OUT" && ok "a spinner above the window: held (busy state unknown), not poked" || bad "spinner above the window: nlog $(nlog), $OUT"
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]
