@@ -84,6 +84,10 @@ panes_of() { tm list-panes -s -t "=$SESSION" -F '#{session_name}:#{window_index}
 # loosely and answers for another pane.
 pane_exists() { panes_of | grep -qxF "$PANE"; }
 pane_child() { local pp; pp=$(tm display -p -t "$PANE" '#{pane_pid}' 2>/dev/null) && [ -n "$pp" ] && pgrep -P "$pp" 2>/dev/null | head -1; }
+# The pane's OWN process is a Claude (claude_like, below): a session started with the command itself and no shell between,
+# as a lane is (`bash -lc '…; claude …'` execs claude) and as a rotated-in lead is (docs/LEAD-ROTATION.md). Such a Claude has
+# no child at some moments, and pane_child alone then saw no lead and respawned the pane over it (2026-12-19).
+pane_claude() { local pp; pp=$(tm display -p -t "$PANE" '#{pane_pid}' 2>/dev/null) && [[ "$pp" =~ ^[0-9]+$ ]] && claude_like "$pp" && echo "$pp"; }
 prompt_now() {
     local l; l=$(tm capture-pane -p -t "$PANE" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -1)
     case "$l" in *'$'|*'$ '|*'# '|*'#') return 0 ;; esac
@@ -102,6 +106,7 @@ gate() {
     hook gate
     local p
     if pane_exists && p=$(pane_child) && [ -n "$p" ]; then alive="pane $PANE has a running child (pid $p)"; return 1; fi
+    if pane_exists && p=$(pane_claude) && [ -n "$p" ]; then alive="pane $PANE runs a Claude as its own process (pid $p)"; return 1; fi
     if p=$(lead_id_holders "$SID"); then alive="the lead's id ${SID:0:8} is in the command line of $(echo $p), outside $PANE"; return 1; fi
     if scope_active; then alive="the lead's scope $UNIT.scope is active"; return 1; fi
     return 0
@@ -214,6 +219,9 @@ act() {
     #    anything running in that shell", not "is it healthy".)
     if tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_child) && [ -n "$c" ]; then
         line ok "pane $PANE has a running child (pid $c)"; exit 0
+    fi
+    if tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_claude) && [ -n "$c" ]; then
+        line ok "pane $PANE runs a Claude as its own process (pid $c)"; exit 0
     fi
 
     # 2. The lead is not in its pane. What a relaunch needs must all be there BEFORE anything is made: the

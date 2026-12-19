@@ -683,6 +683,59 @@ tmux -L $LW kill-server 2>/dev/null; reset; sleep 0.5
 for _try in 1 2 3 4 5 6 7 8 9 10; do tmux -L $LW new-session -d -s lwtest -x 160 -y 30 "claude" 2>/dev/null; sleep 0.4; tmux -L $LW has-session -t =lwtest 2>/dev/null && break; done
 PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}'); rm -rf "$T/sessions"; sfile "$PP" interactive "$LIVE" "$CWDR"; stale; out=$(wd)
 grep -qx "session=$LIVE" "$T/state/lead.session" && ok "a Claude that IS the pane's process (no shell between) is found" || bad "pane process: $(cat "$T/state/lead.session")"
+# 11d. A Claude that IS the pane's process and has NO child. A session started as a lane (bash -lc execs claude) and
+#      swapped into the lead's pane during a rotation (docs/LEAD-ROTATION.md) looks like this: its id is not on its command
+#      line and the lead's scope is not active, so only the pane's own process says the lead is there. It is alive: the
+#      tick says ok, nothing is respawned or typed, and the record is kept.
+tmux -L $LW kill-server 2>/dev/null; reset; sleep 0.5
+mkdir -p "$T/bin-nochild"; rm -f "$T/nochild.fifo"; mkfifo "$T/nochild.fifo"
+# only builtins after the exec: the process named claude has no child of its own at any moment
+printf '#!/bin/bash\nexec 3<>"%s/nochild.fifo"\nwhile :; do read -r -t 60 -u 3 _; done\n' "$T" > "$T/bin-nochild/claude"; chmod +x "$T/bin-nochild/claude"
+for _try in 1 2 3 4 5 6 7 8 9 10; do tmux -L $LW new-session -d -s lwtest -x 160 -y 30 "$T/bin-nochild/claude" 2>/dev/null; sleep 0.4; tmux -L $LW has-session -t =lwtest 2>/dev/null && break; done
+PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')
+{ [ "$(cat "/proc/$PP/comm" 2>/dev/null)" = claude ] && [ -z "$(pgrep -P "$PP")" ]; } && ok "control: the pane's own process is a Claude with no child" || bad "control: comm $(cat "/proc/$PP/comm" 2>&1), children '$(pgrep -P "$PP" | tr '\n' ' ')'"
+rm -rf "$T/sessions"; sfile "$PP" interactive "$LIVE" "$CWDR"; SID=$LIVE sess_file lwtest:0.0 "$CWDR"; REC=$(cat "$T/state/lead.session"); : > "$T/mail.log"
+out=$(wd)
+PP2=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}' 2>/dev/null)
+{ [ "$PP2" = "$PP" ] && kill -0 "$PP" 2>/dev/null; } && ok "a childless Claude that is the pane's process is not respawned (rotation)" || bad "childless pane Claude respawned or gone: pid $PP -> ${PP2:-none}; $out"
+grep -q '^CHECK lead-liveness ok ' <<<"$out" && ok "…and the tick says ok" || bad "childless pane Claude line: $out"
+[ ! -e "$T/claude.starts" ] && ok "…and no launcher ran" || bad "childless pane Claude: a launch started ($(wc -l < "$T/claude.starts") starts)"
+[ "$(cat "$T/state/lead.session")" = "$REC" ] && ok "…and the record is kept" || bad "childless pane Claude: record changed to $(cat "$T/state/lead.session")"
+kill "$PP" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null; rm -rf "$T/bin-nochild" "$T/nochild.fifo"
+#      Positive control, today's rule kept: a pane whose own process is a plain SHELL with no child is no lead. The
+#      launcher is typed into it.
+fresh ""; reset; SID=$LIVE sess_file lwtest:0.0 "$CWDR"; rm -rf "$T/sessions"
+PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')
+{ [ "$(cat "/proc/$PP/comm" 2>/dev/null)" = bash ] && [ -z "$(pgrep -P "$PP")" ]; } && ok "control: the pane's own process is a shell with no child" || bad "control: comm $(cat "/proc/$PP/comm" 2>&1), children '$(pgrep -P "$PP" | tr '\n' ' ')'"
+out=$(wd)
+{ [ -e "$T/claude.starts" ] && grep -q '^CHECK lead-liveness ok · relaunched ' <<<"$out"; } && ok "a shell with no child in the lead's pane is still no lead: the launcher is typed and the lead relaunched" || bad "shell pane not relaunched: $out"
+#      A childless Claude that is the pane's process but names ANOTHER session than the record: the reconcile path as it
+#      is today (the record is rewritten to the live session and Sen is told once), and the tick then sees that Claude.
+tmux -L $LW kill-server 2>/dev/null; reset; sleep 0.5
+mkdir -p "$T/bin-nochild"; rm -f "$T/nochild.fifo"; mkfifo "$T/nochild.fifo"
+printf '#!/bin/bash\nexec 3<>"%s/nochild.fifo"\nwhile :; do read -r -t 60 -u 3 _; done\n' "$T" > "$T/bin-nochild/claude"; chmod +x "$T/bin-nochild/claude"
+for _try in 1 2 3 4 5 6 7 8 9 10; do tmux -L $LW new-session -d -s lwtest -x 160 -y 30 "$T/bin-nochild/claude" 2>/dev/null; sleep 0.4; tmux -L $LW has-session -t =lwtest 2>/dev/null && break; done
+PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')
+rm -rf "$T/sessions"; sfile "$PP" interactive "$LIVE" "$CWDR"; SID=$OTHER sess_file lwtest:0.0 "$CWDR"; : > "$T/mail.log"
+out=$(wd)
+grep -qx "session=$LIVE" "$T/state/lead.session" && ok "another session in the record: reconcile rewrites it to the pane's Claude, as today" || bad "reconcile, childless pane Claude: $(cat "$T/state/lead.session")"
+grep -q "lead.session corrected: .*the live lead is aaaaaaaa in lwtest:0.0" "$T/mail.log" && [ "$(wc -l < "$T/mail.log")" = 1 ] && ok "…and Sen is told, once" || bad "reconcile mail, childless pane Claude: $(cat "$T/mail.log")"
+PP2=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}' 2>/dev/null)
+{ [ "$PP2" = "$PP" ] && kill -0 "$PP" 2>/dev/null && [ ! -e "$T/claude.starts" ]; } && ok "…and that Claude is not respawned or relaunched" || bad "reconciled childless pane Claude respawned: pid $PP -> ${PP2:-none}; $out"
+kill "$PP" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null; rm -rf "$T/bin-nochild" "$T/nochild.fifo"
+#      THE GATE sees it too. Step 1 looks at a shell with no child (no lead), then, at the first gate, a childless Claude
+#      becomes the pane's own process (respawn-pane by a test hook, the way a session can appear between two looks). The
+#      gate must call that a lead: nothing respawned, nothing typed.
+fresh ""; reset; SID=$LIVE sess_file lwtest:0.0 "$CWDR"; rm -rf "$T/sessions"
+mkdir -p "$T/bin-nochild"; rm -f "$T/nochild.fifo"; mkfifo "$T/nochild.fifo"
+printf '#!/bin/bash\nexec 3<>"%s/nochild.fifo"\nwhile :; do read -r -t 60 -u 3 _; done\n' "$T" > "$T/bin-nochild/claude"; chmod +x "$T/bin-nochild/claude"
+printf '#!/bin/bash\n[ "$1" = gate ] || exit 0\n[ -e "%s/gatehook.done" ] && exit 0\n: > "%s/gatehook.done"\ntmux -L %s respawn-pane -k -t lwtest:0.0 "%s/bin-nochild/claude"\nsleep 0.6\n' "$T" "$T" "$LW" "$T" > "$T/bin/gatehook"; chmod +x "$T/bin/gatehook"
+rm -f "$T/gatehook.done"; sleep 1.0
+out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/gatehook" wd)
+PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}' 2>/dev/null)
+{ [ -e "$T/gatehook.done" ] && [ "$(cat "/proc/$PP/comm" 2>/dev/null)" = claude ] && [ ! -e "$T/claude.starts" ] && grep -q "runs a Claude as its own process" <<<"$out"; } \
+  && ok "the gate counts a Claude that became the pane's own process: nothing respawned, nothing typed" || bad "gate, pane Claude: hook $( [ -e "$T/gatehook.done" ] && echo ran || echo 'did not run'), pane comm $(cat "/proc/$PP/comm" 2>&1), starts $( [ -e "$T/claude.starts" ] && wc -l < "$T/claude.starts" || echo 0); $out"
+kill "$PP" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null; rm -rf "$T/bin-nochild" "$T/nochild.fifo" "$T/gatehook.done" "$T/bin/gatehook"
 unset LEAD_CLAUDE_SESSIONS DREAMTEAM_LEAD_PANE; rm -rf "$T/sessions" "$T/mail.log" "$T/bin-outer"; rm -f "$T/state/lead.session"
 
 # 12. the unit can never again be stopped by a lost exec bit: ExecStart goes through bash, and git records 100755
