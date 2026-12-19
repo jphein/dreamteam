@@ -13,7 +13,8 @@ trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 # Every test run gets a hard bound (Sen 2026-12-15: a mutant that hangs the test counts as killed, never as hung).
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
 # because a killed test never reaches its EXIT trap.
-TMO=${MUTANT_TIMEOUT:-120}   # 60 until 2026-12-19: the control took 50 s once section 17 (three 3 s holders) was added
+TMO=${MUTANT_TIMEOUT:-240}   # 60 until 2026-12-19: the control took 50 s once section 17 (three 3 s holders) was added;
+# 120 until section 18 (--bulk: nine more 2-3 s holders), when the control took 105 s under the idle I/O class
 runtest() {   # 0 green, 1 red, 124 killed at the bound
   local rc
   mkdir -p -- "$PT/x"
@@ -102,5 +103,13 @@ mutant "priority not logged"        '"$(clean "$(hostname -s 2>/dev/null || host
 mutant "priority not in holder"     '[ "$PRIOSET" = 0 ] || line="$line priority=' 'true || line="$line priority='
 mutant "priority not sent remote"   '[ "$PRIOSET" = 0 ] || run="$run --priority $(q "$PRIO")"' ':'
 mutant "priority reason unchecked"  '{ [ -n "$PRIO" ] && [ "${#PRIO}" -le 200 ] && ! [[ "$PRIO" =~ [[:cntrl:]] ]]; } \' '{ true; } \'
+mutant "bulk ticket sorts as normal"  'elif [ -n "$CLASS" ]; then ME="1$(printf' 'elif [ -n "$CLASS" ]; then ME="0$(printf'
+mutant "bulk auto-class dropped"     'case "$b" in perturb-*|*mutant*|mut-*) CLASS="bulk(auto)"; break ;; esac' ':'
+mutant "--normal ignored"            'elif [ "$PRIOSET" = 0 ] && [ "$NORMAL" = 0 ] && [ "$PROBE" = 0 ]; then' 'elif [ "$PRIOSET" = 0 ] && [ "$PROBE" = 0 ]; then'
+mutant "auto-class case-sensitive"   'b=${a##*/}; b=${b,,}' 'b=${a##*/}'
+mutant "bulk with priority allowed"  '[ "$BULK" = 0 ] || [ "$PRIOSET" = 0 ] || { echo' 'true || { echo'
+mutant "class not in holder"         '[ -z "$CLASS" ] || line="$line class=$CLASS"' ':'
+mutant "bulk not sent remote"        '[ "$BULK" = 0 ] || run="$run --bulk"' ':'
+mutant "--normal not sent remote"    '[ "$NORMAL" = 0 ] || run="$run --normal"' ':'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
