@@ -151,6 +151,13 @@ SEAT = re.compile(r"Usage limit reached")
 # would then be bounced AND un-resumed. Such a pane is never typed into; the line names the time.
 CONTINUING = re.compile(r"Continuing automatically at (\S+)")
 SEAT_RETRY = 600
+# ENTER ON THE FAINT LINE CAN BOUNCE WHERE A TYPED LINE DOES NOT (TOOLING-FRICTION 2026-12-18 19:14, a lane host): at 19:13
+# Enter on the bounced message in the box left the notice up, and "continue" typed by hand a minute later resumed the
+# lane at once. So a pane whose Enter-on-the-faint-line bounced gets the typed path next ("continue" over the faint
+# line, a gap, Enter), and gets it after SEAT_BOUNCE_RETRY rather than SEAT_RETRY: it is a different key, not the same
+# one again. The mark lasts SEAT_BOUNCE_KEEP seconds and is cleared when the pane resumes.
+SEAT_BOUNCE_RETRY = 120
+SEAT_BOUNCE_KEEP = 3600
 SEAT_KEY_GAP = float(os.environ.get("QUOTA_RESUME_KEY_GAP") or 2)
 SEAT_READBACK = float(os.environ.get("QUOTA_RESUME_READBACK") or 5)
 
@@ -547,18 +554,26 @@ def seat_wall(pid, cmd, name, raw, v):
         return
     st = pane_state(raw)[3]
     if st == "none":
+        # named, never silent: the line exists so that no walled pane sits unseen (row 2026-12-18 19:14)
         if DRY: print(f"skip {pid}: seat notice with no input box on screen")
+        walled.append((name, why + "no input box read on screen: not typed into"))
         return
     if st == "queued":
         walled.append((name, why + "input is queued behind a turn: not typed into"))
         return
     key = "_seat:" + pid
+    bkey = "_seatbounce:" + pid
+    # the faint line's Enter bounced on this pane last time: type over it instead, and sooner
+    switch = st == "ghost" and isinstance(state.get(bkey), (int, float))
     last = state.get(key)
-    if isinstance(last, (int, float)) and now < last + SEAT_RETRY:
-        walled.append((name, why + f"tried {int((now - last) / 60)} min ago, next try in {int((last + SEAT_RETRY - now + 59) / 60)} min"))
+    # the short wait only right after that Enter bounced (the mark and the try share one time); a typed-over try that
+    # bounced too waits the full SEAT_RETRY like any other
+    retry = SEAT_BOUNCE_RETRY if switch and isinstance(last, (int, float)) and state[bkey] >= last else SEAT_RETRY
+    if isinstance(last, (int, float)) and now < last + retry:
+        walled.append((name, why + f"tried {int((now - last) / 60)} min ago, next try in {int((last + retry - now + 59) / 60)} min"))
         return
     if DRY:
-        print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves(pid)[0]} model={pane_family(pid)}")
+        print(f"match {pid} ({cmd}): seat wall, box={st}{' (typed over: Enter bounced)' if switch else ''}, serves={proxy_serves(pid)[0]} model={pane_family(pid)}")
         return
     # 1. a seat first (for the pane's model): with none, the pane is not touched at all
     serves, held = proxy_serves(pid)
@@ -578,8 +593,8 @@ def seat_wall(pid, cmd, name, raw, v):
     #    text, SEAT_KEY_GAP seconds, then Enter. Each key checked; a refused key is reported and is not a try.
     did = "Enter pressed on the line in its box"
     failed = None
-    if st == "empty":
-        did = "continue typed"
+    if st == "empty" or switch:
+        did = "continue typed over the faint line (Enter on it bounced)" if switch else "continue typed"
         message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
         if not keys(pid, "-l", message):
             failed = "the text was refused: nothing sent"
@@ -618,10 +633,15 @@ def seat_wall(pid, cmd, name, raw, v):
         return
     gone = after is None or after["working"] or not after["seat"] or pane_state(after_raw)[3] != st or pane_state(after_raw)[1:3] != pane_state(raw)[1:3]
     if gone:
+        state.pop(bkey, None)
         walled.append((name, why + did + ", resumed"))
         log(f"resumed {pid} ({cmd}) from a seat wall: {did}")
     else:
-        walled.append((name, why + did + f", bounced: the notice is still up, next try in {SEAT_RETRY // 60} min"))
+        nxt = SEAT_RETRY
+        if st == "ghost" and not switch:   # Enter on the faint line bounced: the typed path next, sooner
+            state[bkey] = now
+            nxt = SEAT_BOUNCE_RETRY
+        walled.append((name, why + did + f", bounced: the notice is still up, next try in {nxt // 60} min"))
         log(f"bounced {pid} ({cmd}): seat wall, {did}, the notice is still up after {SEAT_READBACK:g} s")
 
 
@@ -753,7 +773,8 @@ if DRY:
     print(f"dry-run: seat wall gap={SEAT_KEY_GAP:g}s readback={SEAT_READBACK:g}s retry={SEAT_RETRY}s")
 if not DRY:
     state = {k: v for k, v in state.items() if k in seen_now or (k.startswith("_failover:") and any(t > now - 3600 for t in v))
-             or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)}
+             or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)
+             or (k.startswith("_seatbounce:") and isinstance(v, (int, float)) and v > now - SEAT_BOUNCE_KEEP)}
     json.dump(state, open(STATE, "w"))
     if walled:
         # EVERY walled pane is named, with its reason: the line exists so that none of them sits unseen
