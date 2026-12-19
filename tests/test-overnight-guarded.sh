@@ -1093,6 +1093,39 @@ QN="2001-01-01__gone__q$(pj .night | tr -d -)"
 { [ ! -e "$TMP/wt/2001-01-01/gone" ] && [ -d "$QD/$QN/.git" ] && [ -d "$TMP/wt/2001-01-01/stays/.git" ] && [ -d "$TMP/wt/2001-01-03/prev/.git" ]; } \
   && pass "prune (real tool via the nightly): the clean old clone is in the quarantine, whole; the unpushed one and the previous night stay" || fail "prune real: wt=$(ls "$TMP/wt/2001-01-01" 2>&1 | tr '\n' ' ') q=$(ls "$QD" 2>&1 | tr '\n' ' ') $(gj -c .prune)"
 [[ "$(cl)" == *"; old clones: moved 1 to quarantine, kept 1 (first: 2001-01-01/stays: 1 commit(s) its remote-tracking branches do not hold), expired 0"* ]] && pass "prune (real tool): the line names what moved, the kept clone and why" || fail "prune real line: '$(cl)'"
+# ── #250 (reopened 12-16): a night that does NOT start prunes too. Held nights (the quota guard, no work) left the
+# old clones where they were until a night got past the guard. The wiring (stub) for a no-work night, a duplicate start
+# that never prunes, a held result that cannot be recorded; then the REAL tool on a held night.
+fresh; mkqueue jphein/realmwatch:0; mkdir -p "$TMP/wt/2001-01-01"
+DREAMTEAM_PRUNE_QUARANTINE="$QD" PRUNE_OUT="$PO" DREAMTEAM_PRUNE_CMD="$BIN/prune-stub" PRUNE_LOG="$TMP/prune.log" run_g >/dev/null
+NIGHTH=$(date -d '12 hours ago' +%F)
+[ "$(gj .decision)" = no-work ] && [ "$(grep -c -- "^--quarantine $QD --keep-days 14 --min-free-pct 10 $TMP/wt $NIGHTH\$" "$TMP/prune.log")" = 1 ] \
+  && pass "held prune: a no-work night calls the tool once with the quarantine, wt_base and tonight" || fail "held prune no-work call: $(gj .decision) $(cat "$TMP/prune.log")"
+grep -qx marker-present "$TMP/prune.log" && [ ! -e "$TMP/state/overnight-runs/held-night/prune-unrecorded" ] \
+  && pass "held prune: the started-marker exists while the tool runs and is removed once the result is recorded" || fail "held prune marker: $(cat "$TMP/prune.log"); $(ls "$TMP/state/overnight-runs" 2>&1)"
+[ "$(gj '.prune | "\(.moved) \(.kept)"')" = "2 2" ] && [[ "$(cl)" == "CHECK nightly-guarded ok · "*"nothing queued"*"; old clones: moved 2 to quarantine, kept 2 (first: 2026-11-10/realmwatch"* ]] \
+  && pass "held prune: the result is in the no-work record and in its CHECK line" || fail "held prune no-work line: '$(cl)' $(gj -c .prune)"
+# a duplicate start (the night already started) never prunes
+fresh; mkqueue jphein/realmwatch:0; mkdir -p "$TMP/wt/2001-01-01"; echo "$NIGHTH nightly-x" > "$TMP/state/overnight-night"
+DREAMTEAM_PRUNE_QUARANTINE="$QD" DREAMTEAM_PRUNE_CMD="$BIN/prune-stub" PRUNE_LOG="$TMP/prune.log" run_g >/dev/null
+[ ! -s "$TMP/prune.log" ] && pass "held prune: a duplicate start does not prune" || fail "held prune dup: $(cat "$TMP/prune.log")"
+# a held (no-start) result that cannot be recorded: the held-night marker stays, and the line says so
+fresh; mkdir -p "$TMP/wt/2001-01-01"
+FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW7" DREAMTEAM_PRUNE_QUARANTINE="$QD" DREAMTEAM_PRUNE_CMD="$BIN/prune-steal" run_g >/dev/null
+[ "$(gj .decision)" = no-start ] && [ -s "$TMP/state/overnight-runs/held-night/prune-unrecorded" ] && [[ "$(cl)" == "CHECK nightly-guarded warn · "*"held"*"; old clones: a prune started and its result is not in the record"* ]] \
+  && pass "held prune: an unrecorded result on a held night leaves its marker → warn, said in the line" || fail "held prune unrecorded: $(gj .decision) '$(cl)'"
+# the REAL tool on a night held by the quota guard: a clean clone from 15 nights ago is moved; last night's stays
+fresh; rm -rf "$QD"; OLDN=$(date -d "$NIGHTH -15 days" +%F); PREVN=$(date -d "$NIGHTH -1 day" +%F)
+( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  for c in "$OLDN/held-old" "$PREVN/held-prev"; do
+    mkdir -p "$TMP/wt/${c%/*}"; "$REALGIT" clone -q "$TMP/forge/t/r.git" "$TMP/wt/$c"; "$REALGIT" -C "$TMP/wt/$c" config remote.origin.url https://github.com/t/r.git
+  done ) >/dev/null 2>&1
+FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW7" DREAMTEAM_PRUNE_QUARANTINE="$QD" DREAMTEAM_PRUNE_CMD="$BIN/prune-real" run_g >/dev/null
+QH="${OLDN}__held-old__q$(tr -d - <<<"$NIGHTH")"
+{ [ "$(gj .decision)" = no-start ] && [ ! -e "$TMP/wt/$OLDN/held-old" ] && [ -d "$QD/$QH/.git" ] && [ -d "$TMP/wt/$PREVN/held-prev/.git" ]; } \
+  && pass "held prune (real tool): a night held by the quota guard still moves the clean 15-night-old clone, whole; last night's stays" \
+  || fail "held prune real: $(gj .decision) wt=$(ls "$TMP/wt/$OLDN" 2>&1 | tr '\n' ' ') q=$(ls "$QD" 2>&1 | tr '\n' ' ') $(gj -c .prune)"
+[[ "$(cl)" == *"held"*"; old clones: moved 1 to quarantine, kept 0, expired 0"* ]] && pass "held prune (real tool): the held night's line says what moved" || fail "held prune real line: '$(cl)'"
 [ ! -s "$TMP/launch-attempts.txt" ] && pass "no test attempted a real scope/tmux launch" || fail "a test reached the launch: $(head -3 "$TMP/launch-attempts.txt")"
 echo "─────────────────────────────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
