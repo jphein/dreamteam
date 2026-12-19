@@ -35,6 +35,17 @@
 # (--who is self-declared): the holder line carries priority=WHY, and each run that takes the slot appends one line to
 # LOCK.priority.log (time, who, host, why, command). --host passes it to the chosen host.
 #
+#   heavy-run.sh --bulk | --normal [...] -- CMD [ARG...]
+#
+# --bulk (the lead 12:5x, 2026-12-19: gates waited behind mutation jobs on every lane host, one for 90 minutes) marks a
+# run as bulk: mutation and perturbation loops, long reruns. A bulk run waits behind every normal and priority waiter,
+# among bulk runs by arrival; a running job is never preempted. Auto-class: with neither --bulk nor --priority, a run
+# whose CMD has a word whose basename matches perturb-*, *mutant* or mut-* (any case) is bulk, class=bulk(auto);
+# --normal turns that off. --bulk with --priority or --normal, or with --probe, is 22. The holder line, the ticket and
+# the waiting line name the class. Known limit: no starvation guard: a bulk run waits as long as normal runs keep
+# arriving (its --wait still bounds it: 75, CMD not run). --host passes --bulk and --normal to the chosen host, and --detach and the session cap to their re-run (as --priority);
+# --host auto still counts a bulk ticket as a whole one.
+#
 #   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
 #   heavy-run.sh --detach LOG [any of the above] -- CMD [ARG...]
 #
@@ -68,16 +79,18 @@
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--detach LOG | --attached] [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] [--priority WHY] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--detach LOG | --attached] [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] [--priority WHY | --bulk | --normal] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 
 WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; PRIO=""; PRIOSET=0
+HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; PRIO=""; PRIOSET=0; BULK=0; NORMAL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
     --priority) [ $# -ge 2 ] || usage; PRIO=$2; PRIOSET=1; shift 2 ;;
+    --bulk) BULK=1; shift ;;
+    --normal) NORMAL=1; shift ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
     --probe) PROBE=1; shift ;;
     --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
@@ -93,6 +106,11 @@ if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage
 WAIT=$((10#$WAIT))
 [ "$DIRSET" = 0 ] || [ -n "$HOST" ] || { echo "heavy-run: --dir goes with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
+if [ "$BULK" = 1 ] || [ "$NORMAL" = 1 ]; then   # one class per run (see the header)
+  [ "$PROBE" = 0 ] || usage
+  [ "$BULK" = 0 ] || [ "$PRIOSET" = 0 ] || { echo "heavy-run: --bulk and --priority are opposite classes; give one" >&2; exit 22; }
+  [ "$BULK" = 0 ] || [ "$NORMAL" = 0 ] || { echo "heavy-run: --bulk and --normal are opposite classes; give one" >&2; exit 22; }
+fi
 if [ "$PRIOSET" = 1 ]; then   # the lead's next slot (see the header): a one-line reason, and the lead's own word
   [ "$PROBE" = 0 ] || usage
   { [ -n "$PRIO" ] && [ "${#PRIO}" -le 200 ] && ! [[ "$PRIO" =~ [[:cntrl:]] ]]; } \
@@ -109,7 +127,8 @@ fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
 again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR")
-  [ "$PRIOSET" = 0 ] || AGAIN+=(--priority "$PRIO"); }
+  [ "$PRIOSET" = 0 ] || AGAIN+=(--priority "$PRIO"); [ "$BULK" = 0 ] || AGAIN+=(--bulk)
+  [ "$NORMAL" = 0 ] || AGAIN+=(--normal); }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
@@ -171,10 +190,20 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   att=""; [ "$pick" != "$ME" ] || att=" --attached"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   [ "$PRIOSET" = 0 ] || run="$run --priority $(q "$PRIO")"
+  [ "$BULK" = 0 ] || run="$run --bulk"
+  [ "$NORMAL" = 0 ] || run="$run --normal"
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if [ "$pick" = "$ME" ]; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
+fi
+CLASS=""   # empty: normal (or priority) · bulk · bulk(auto)
+if [ "$BULK" = 1 ]; then CLASS=bulk
+elif [ "$PRIOSET" = 0 ] && [ "$NORMAL" = 0 ] && [ "$PROBE" = 0 ]; then
+  for a in "$@"; do
+    b=${a##*/}; b=${b,,}
+    case "$b" in perturb-*|*mutant*|mut-*) CLASS="bulk(auto)"; break ;; esac
+  done
 fi
 POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
@@ -237,7 +266,10 @@ ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 # A normal ticket is the 20-digit arrival in ns: "0" and 19 digits until the year 2286. A priority ticket is "00" and
 # the arrival in tenths of a microsecond (18 digits): the same 20-digit pattern, so an older copy waiting in the queue
 # reads it as a live run ahead and yields too, and it sorts before every normal ticket, among priorities by arrival.
+# A bulk ticket is "1" and the arrival in tenths of a microsecond (19 digits): the same pattern again, sorting after
+# every normal and priority ticket, among bulk tickets by arrival.
 if [ "$PRIOSET" = 1 ]; then ME="00$(printf '%018d' "$((10#$ns / 10))").$$.$(pstart $$ || echo 0)"
+elif [ -n "$CLASS" ]; then ME="1$(printf '%019d' "$((10#$ns / 10))").$$.$(pstart $$ || echo 0)"
 else ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"; fi
 trap 'rm -f -- "$QDIR/$ME"' EXIT
 if [ "$PRIOSET" = 1 ]; then
@@ -253,6 +285,8 @@ if [ "$PRIOSET" = 1 ]; then
       fi
     else rm -f -- "$f"; fi
   done
+elif [ -n "$CLASS" ]; then
+  printf 'who=%s class=%s\n' "$(clean "$WHO" 64)" "$CLASS" > "$QDIR/$ME" || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }
 else
   : > "$QDIR/$ME" || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }
 fi
@@ -271,7 +305,7 @@ while :; do
   if [ "$said" = 0 ]; then
     last=$(says "$n")
     if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; exit 75; fi
-    echo "heavy-run: waiting up to ${WAIT}s (one heavy job per host): $last" >&2; said=1
+    echo "heavy-run: waiting up to ${WAIT}s (one heavy job per host${CLASS:+, class=$CLASS}): $last" >&2; said=1
   else
     now=$(says "$n"); [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
   fi
@@ -285,6 +319,7 @@ rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the lin
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) $tok cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 [ "$PRIOSET" = 0 ] || line="$line priority=$(clean "$PRIO" 200)"
+[ -z "$CLASS" ] || line="$line class=$CLASS"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
 if [ "$PRIOSET" = 1 ]; then   # who jumped the line and why, one line per run that took the slot (LOCK.priority.log)
   PLOG="$LOCK.priority.log"

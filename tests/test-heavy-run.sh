@@ -645,8 +645,23 @@ grep -q 'waiting up to 30s (one heavy job per host, class=bulk)' "$T/e19h" && ok
 HEAVY_RUN_SSH="$SB2/ssh" bash "$S" --host hz --who lane-b --bulk -- bash -c 'cat "$HOME/.cache/heavy-job.lock.holder" > "$0"' "$T/w19h" 2>/dev/null
 grep -q '^who=lane-b .* class=bulk$' "$T/w19h" && ok "19h: --host passes --bulk to the host" || bad "19h host: $(cat "$T/w19h" 2>/dev/null)"
 printf '#!/usr/bin/env bash\ncat "$HOME/.cache/heavy-job.lock.holder" > "$1"\n' > "$T/auto/perturb-r.sh"
+printf '#!/usr/bin/env bash\ncat "$HEAVY_RUN_LOCK.holder"\n' > "$T/auto/perturb-r2.sh"
 HEAVY_RUN_SSH="$SB2/ssh" bash "$S" --host hz --who lane-b --normal -- bash "$T/auto/perturb-r.sh" "$T/w19n" 2>/dev/null
 [ -s "$T/w19n" ] && ! grep -q 'class=' "$T/w19n" && ok "19h: --host passes --normal to the host" || bad "19h host normal: $(cat "$T/w19n" 2>/dev/null)"
+# 19i. --detach carries the class and the priority to its unit: the unit's holder line says so
+mkdir -p "$T/d19"
+CLAUDECODE=1 bash "$S" --detach "$T/d19/b.log" --who lane-b --bulk --wait 20 -- bash -c 'cat "$HEAVY_RUN_LOCK.holder"' 2>/dev/null
+waitfor "grep -q '^heavy-run: exit' '$T/d19/b.log' 2>/dev/null" || sleep 5
+grep -q '^who=lane-b .* class=bulk$' "$T/d19/b.log" && ok "19i: --detach --bulk: the unit's run is bulk" || bad "19i bulk: $(cat "$T/d19/b.log")"
+CLAUDECODE=1 bash "$S" --detach "$T/d19/n.log" --who lane-b --normal --wait 20 -- bash "$T/auto/perturb-r2.sh" 2>/dev/null
+waitfor "grep -q '^heavy-run: exit' '$T/d19/n.log' 2>/dev/null" || sleep 5
+grep -q '^who=lane-b ' "$T/d19/n.log" && ! grep -q 'class=' "$T/d19/n.log" && ok "19i: --detach --normal: a perturb-* run stays normal" || bad "19i normal: $(cat "$T/d19/n.log")"
+CLAUDECODE=1 bash "$S" --detach "$T/d19/p.log" --who lead-x --priority "detached gate" --wait 20 -- bash -c 'cat "$HEAVY_RUN_LOCK.holder"' 2>/dev/null
+waitfor "grep -q '^heavy-run: exit' '$T/d19/p.log' 2>/dev/null" || sleep 5
+grep -q '^who=lead-x .* priority=detached gate$' "$T/d19/p.log" && ok "19i: --detach --priority: the unit's run holds the priority" || bad "19i priority: $(cat "$T/d19/p.log")"
+# 19j. the session cap's re-run keeps the class: an attached --bulk run inside a session is still bulk
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 bash "$S" --who lane-b --bulk --wait 10 -- bash -c "cat '$H' > '$T/h19j'" 2>/dev/null
+grep -q '^who=lane-b .* class=bulk$' "$T/h19j" && ok "19j: capped inside a session, --bulk stays bulk" || bad "19j: $(cat "$T/h19j" 2>/dev/null)"
 unset HEAVY_RUN_LEADS
 
 echo "heavy-run: $pass passed, $fail failed"
