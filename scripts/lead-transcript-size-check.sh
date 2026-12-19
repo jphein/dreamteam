@@ -45,6 +45,8 @@ ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 . "$ROOT/scripts/lib/config.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/lib/lead-record.sh"
+# shellcheck disable=SC1091
+. "$ROOT/scripts/lib/transcript-size.sh"
 CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS   # set by the argument only, never inherited
 case "$#:${1:-}" in
   0:) ;;
@@ -81,28 +83,18 @@ limit "${DREAMTEAM_LEAD_TRANSCRIPT_FAIL_MB:-}" failMB 500 DREAMTEAM_LEAD_TRANSCR
 lead_record_read "$STATE/lead.session" || say fail "no valid lead record: $LR_ERR"
 SHORT=${LR_SID:0:8}
 
-# which file: the record's own project dir first, else the ONE file of that id anywhere under projects
-key=$(printf '%s' "$LR_CWD" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
-t="$PROJECTS/$key/$LR_SID.jsonl"
-if [ ! -e "$t" ] && [ ! -L "$t" ]; then
-  found=()
-  for x in "$PROJECTS"/*/"$LR_SID.jsonl"; do [ -e "$x" ] || [ -L "$x" ] || continue; found+=("$x"); done
-  [ "${#found[@]}" -gt 0 ] || say fail "no transcript of the lead's session $SHORT under the projects dir"
-  [ "${#found[@]}" -eq 1 ] || say fail "${#found[@]} transcripts of the lead's session $SHORT in different project dirs; which one is read is not known"
-  t=${found[0]}
+# which file and its size: scripts/lib/transcript-size.sh, the one measurer the lane check shares
+if ! transcript_measure "$PROJECTS" "$LR_CWD" "$LR_SID"; then
+  case "$TS_CODE" in
+    none)    say fail "no transcript of the lead's session $SHORT under the projects dir" ;;
+    many)    say fail "$TS_N transcripts of the lead's session $SHORT in different project dirs; which one is read is not known" ;;
+    link)    say fail "the lead's transcript (session $SHORT) is a symlink, not a plain file or unreadable" ;;
+    notreg)  say fail "the lead's transcript (session $SHORT) is not a regular file" ;;
+    notmine) say fail "the lead's transcript (session $SHORT) is not this user's" ;;
+    *)       say fail "could not measure the lead's transcript (session $SHORT)" ;;
+  esac
 fi
-
-# the size of what is OPENED: no symlink followed, a regular file of this user, length by fstat, no byte read
-if [ -L "$t" ] || [ ! -f "$t" ] || ! exec 3< "$t" 2>/dev/null; then
-  say fail "the lead's transcript (session $SHORT) is a symlink, not a plain file or unreadable"
-fi
-# /dev/fd/3 is the descriptor opened above: what is judged is the file that was opened, whatever the name says now
-isreg=no; [ -f /dev/fd/3 ] && isreg=yes
-meta=$(stat -L -c '%u %s' /dev/fd/3 2>/dev/null); exec 3<&-
-read -r uid bytes <<<"$meta"
-[ "$isreg" = yes ] || say fail "the lead's transcript (session $SHORT) is not a regular file"
-[ "$uid" = "$(id -u)" ] || say fail "the lead's transcript (session $SHORT) is not this user's"
-[[ "$bytes" =~ ^[0-9]+$ ]] || say fail "could not measure the lead's transcript (session $SHORT)"
+bytes=$TS_BYTES
 mb=$(( (bytes + 500000) / 1000000 ))
 
 if [ "$CHECK_LINE_JSON" = 1 ]; then
