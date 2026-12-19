@@ -73,9 +73,13 @@ case "$out" in "whole=6000 bad=0") fail "CONTROL: the old sed -u writer lost not
 # --- the script no longer has a bare sed -u prefix writer ----------------------------------------------------
 n=$(grep -c "sed -u 's/^/\[" "$W" || true)
 [ "$n" = 0 ] && pass "no writer in sen-watch.sh is a bare sed -u prefix" || fail "$n bare sed -u prefix writer(s) remain"
-for tag in plan-chat agent-mail; do
-  grep -q "lineout '\[$tag\] '" "$W" && pass "the [$tag] writer is lineout" || fail "the [$tag] writer is not lineout"
-done
+grep -q "lineout '\[plan-chat\] '" "$W" && pass "the [plan-chat] writer is lineout" || fail "the [plan-chat] writer is not lineout"
+# the [agent-mail] writer is lib/mailbox_follow.py (friction 9a9bf5b): it does lineout's job itself, ONE os.write per
+# line capped at 4000 bytes (its own suite pins the cut); here: it is the writer, and it writes each line in one call
+MFP="$(dirname "$W")/lib/mailbox_follow.py"
+grep -q "mailbox_follow.py\" --state .* \\\\\$" "$W" && grep -q "\-\-prefix '\[agent-mail\] '" "$W" \
+  && grep -q 's = s\[os.write(1, s):\]' "$MFP" && grep -q '^CAP = 4000$' "$MFP" \
+  && pass "the [agent-mail] writer is mailbox_follow.py: one os.write per line, capped at 4000" || fail "the [agent-mail] writer is not line-atomic"
 grep -q "lineout '\[sweep\] '" "$W" && pass "the [sweep] writer is lineout" || fail "the [sweep] writer is not lineout"
 
 # --- lanes_emit: an 8 KiB block leaves as lines of at most 4096 bytes ----------------------------------------
