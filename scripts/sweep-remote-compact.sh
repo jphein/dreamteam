@@ -10,12 +10,14 @@
 # Usage: sweep-remote-compact.sh [--dry-run]
 #   For each registered, unparked lane whose host is not this one: read its pane over ssh (the ONE pane of the tmux
 #   session of its exact name; two panes or none = said, not guessed), and when ctx >= threshold, the pane is idle
-#   (pane_plain.py --busy: no "esc to interrupt" in the footer, no live spinner above the box), its input box is
-#   empty or a faint suggestion (pane_plain.py --state: never typed, queued or no box), no attempt was made in the last
-#   30 min and no send was confirmed in the last 6 h: `poke.sh <lane> /compact`.
+#   (pane_plain.py --busy says exactly `idle`: no "esc to interrupt" in the footer, no live spinner above the box, and
+#   either a completion line or no line above the 8 it reads; `unknown` holds), its input box is empty or a faint
+#   suggestion (pane_plain.py --state: never typed, queued or no box), no attempt was made in the last 30 min and no
+#   send was confirmed in the last 6 h, all judged under the lane's lock (one pass at a time): `poke.sh <lane> /compact`.
 #   Prints one line per lane acted on, held or unreadable, in the sweep's own wording:
 #     pane <lane>@<host>: ctx N% → /compact sent (item 2)
-#     pane <lane>@<host>: ctx N% → /compact held (busy | queued | typed text in its box | no input box | tried N min ago)
+#     pane <lane>@<host>: ctx N% → /compact held (busy | busy state unknown | queued | typed text in its box |
+#       no input box | tried N min ago | another pass holds this lane | its lock cannot be opened in <dir>)
 #     pane <lane>@<host>: UNREAD (<why>)      pane <lane>@<host>: ctx N% → /compact NOT taken (poke exit C)
 #   ONE SEND PER 30 MIN (Flow 3010dc18, Sen 2026-12-18 15:3x): one lane got three /compacts in a day
 #   and ubox0 two, sent mid-turn ("esc to interrupt" on screen, which the old spinner regex missed) and repeated every
@@ -39,6 +41,23 @@ DRY=0; [ "${1:-}" = --dry-run ] && DRY=1
 rssh() { if [ -n "${SRC_SSH:-}" ]; then $SRC_SSH "$@"; else ssh -o BatchMode=yes -o ConnectTimeout=8 "$@"; fi; }
 shq() { local w=${1//\'/\'\\\'\'}; printf "'%s' " "$w"; }
 
+# send_one: called with the lane's lock held ($name, $tag, $ctx, $lk set by the loop): the 6 h and 30 min markers, the
+# attempt marker, the send. poke runs with the lock's descriptor closed, so nothing it leaves behind holds the lane.
+send_one() {
+  local m="$ST/nudged-$name" a="$ST/tried-$name" now rc
+  now=$(date +%s)
+  if [ -f "$m" ] && [ $(( now - $(stat -c %Y "$m") )) -le "$HOLD" ]; then return; fi
+  if [ -f "$a" ] && [ $(( now - $(stat -c %Y "$a") )) -lt "$RETRY" ]; then
+    echo "pane $tag: ctx ${ctx}% → /compact held (tried $(( (now - $(stat -c %Y "$a")) / 60 )) min ago)"; return
+  fi
+  if [ "$DRY" = 1 ]; then echo "pane $tag: ctx ${ctx}% → would send /compact (dry run)"; return; fi
+  # the attempt is recorded BEFORE the send, whatever poke's exit: no marker, no send
+  touch "$a" 2>/dev/null || { echo "pane $tag: ctx ${ctx}% → /compact NOT sent (the attempt marker cannot be written in $ST)"; return; }
+  bash "$POKE" "$name" /compact >/dev/null 2>&1 {lk}>&-; rc=$?
+  if [ "$rc" = 0 ]; then touch "$m"; echo "pane $tag: ctx ${ctx}% → /compact sent (item 2)"
+  else echo "pane $tag: ctx ${ctx}% → /compact NOT taken (poke exit $rc)"; fi
+}
+
 lanes=$(bash "$REG" list --all 2>/dev/null) || { echo "sweep-remote-compact: the lane registry cannot be read" >&2; exit 1; }
 mkdir -p "$ST" 2>/dev/null
 while IFS=$'\t' read -r name rhost parked _; do
@@ -59,19 +78,15 @@ while IFS=$'\t' read -r name rhost parked _; do
   [ -n "$ctx" ] && [ "$ctx" -ge "$THR" ] || continue
   # idle means exactly the word "idle" from the reader: anything else (busy, none, a failed reader) holds
   held=""
-  if [ "$turn" != idle ]; then held=busy; [ "$turn" = none ] && held="no input box"
+  if [ "$turn" != idle ]; then held=busy; [ "$turn" = none ] && held="no input box"; [ "$turn" = unknown ] && held="busy state unknown"
   else case "$box" in empty|ghost) ;; queued) held=queued ;; typed) held="typed text in its box" ;; *) held="no input box" ;; esac; fi
   if [ -n "$held" ]; then echo "pane $tag: ctx ${ctx}% → /compact held ($held)"; continue; fi
-  m="$ST/nudged-$name"; a="$ST/tried-$name"; now=$(date +%s)
-  if [ -f "$m" ] && [ $(( now - $(stat -c %Y "$m") )) -le "$HOLD" ]; then continue; fi
-  if [ -f "$a" ] && [ $(( now - $(stat -c %Y "$a") )) -lt "$RETRY" ]; then
-    echo "pane $tag: ctx ${ctx}% → /compact held (tried $(( (now - $(stat -c %Y "$a")) / 60 )) min ago)"; continue
+  # ONE pass at a time per lane (xreview 501 r1 #1): judging the markers, writing the attempt marker and the send are
+  # one reservation, under the lane's lock. A lock held by another pass, or one that cannot be taken, holds the lane.
+  if ! { exec {lk}>>"$ST/lock-$name"; } 2>/dev/null; then
+    echo "pane $tag: ctx ${ctx}% → /compact held (its lock cannot be opened in $ST)"; continue
   fi
-  if [ "$DRY" = 1 ]; then echo "pane $tag: ctx ${ctx}% → would send /compact (dry run)"; continue; fi
-  # the attempt is recorded BEFORE the send, whatever poke's exit: no marker, no send
-  touch "$a" 2>/dev/null || { echo "pane $tag: ctx ${ctx}% → /compact NOT sent (the attempt marker cannot be written in $ST)"; continue; }
-  bash "$POKE" "$name" /compact >/dev/null 2>&1; rc=$?
-  if [ "$rc" = 0 ]; then touch "$m"; echo "pane $tag: ctx ${ctx}% → /compact sent (item 2)"
-  else echo "pane $tag: ctx ${ctx}% → /compact NOT taken (poke exit $rc)"; fi
+  if flock -n "$lk" 2>/dev/null; then send_one; else echo "pane $tag: ctx ${ctx}% → /compact held (another pass holds this lane)"; fi
+  exec {lk}>&-
 done <<< "$lanes"
 exit 0

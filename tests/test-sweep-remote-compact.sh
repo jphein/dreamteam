@@ -99,7 +99,9 @@ echo 0 > "$F/poke.rc"; touch -d '31 minutes ago' "$TMP/st/tried-a"; run; touch -
 #     measured on a live pane). Only --state empty | ghost may get /compact (line "case "$box" in empty|ghost)").
 #     This PR's parser reads that frame as TYPED (the echo's text is not faint): held (typed text in its box).
 #     PR 502's parser (88f00af, not merged) reads it as state none with --typed empty: a stub prints that reading
-#     through SRC_PLAIN (other modes: the real parser), and it is held (no input box). Either way: no /compact.
+#     through SRC_PLAIN, with --busy FORCED to idle (only the plain read goes to the real parser), and it is held (no
+#     input box). This is a forced-idle check of the state gate, not of PR 502's busy reading (xreview 501 r1 #7).
+#     Either way: no /compact.
 echobox() { printf '● out\n╭────────╮\n\033[38;5;246m\033[48;5;237m❯ \033[38;5;231mlane mail: line 1097\033[39m\n╰────────╯\n  Fable 5.2 · ctx 50%% (500k/1M)\n'; }
 reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %6 > "$F/panes.e"; echobox > "$F/cap.6"; run
 [ "$(nlog)" = 0 ] && grep -qxF 'pane e@serialhub: ctx 50% → /compact held (typed text in its box)' <<< "$OUT" && ok "control: an echo-only frame under this parser reads typed: held, not poked" || bad "echo frame (this parser): nlog $(nlog), $OUT"
@@ -107,14 +109,16 @@ printf '#!/usr/bin/env python3\nimport os, sys\nif "--state" in sys.argv: print(
 cp "$ROOT/scripts/lib/pane_plain.py" "$TMP/p502.py.real"
 reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %6 > "$F/panes.e"; echobox > "$F/cap.6"; SRC_PLAIN="$TMP/p502.py" run
 [ "$(nlog)" = 0 ] && grep -qxF 'pane e@serialhub: ctx 50% → /compact held (no input box)' <<< "$OUT" && ok "control: the same frame under PR 502's reading (state none, --typed empty): held (no input box), not poked" || bad "echo frame (502 reading): nlog $(nlog), $OUT"
-# 12. xreview 501 r1 #1: two OVERLAPPING passes send ONE /compact. A `date` stub on PATH is a two-party barrier at the
-#     moment a pass reads the clock to judge its markers (each waits up to 3 s for the other), so both passes judge
-#     before either writes the attempt marker: only a per-lane lock taken before that moment makes it one send.
-mkdir -p "$TMP/bar"; RD=$(command -v date)
-printf '#!/bin/bash\ntouch "$SRC_FX/bar.$$"\nfor _ in $(seq 30); do [ "$(ls "$SRC_FX"/bar.* 2>/dev/null | wc -l)" -ge 2 ] && break; sleep 0.1; done\nexec %s "$@"\n' "$RD" > "$TMP/bar/date"; chmod +x "$TMP/bar/date"
+# 12. xreview 501 r1 #1: two OVERLAPPING passes send ONE /compact. A `touch` stub on PATH is a two-party barrier at the
+#     attempt marker (tried-<lane>), which a pass writes only after it judged both markers absent: it waits there
+#     until the other pass has reached it too, or has exited (a pass held by the lock never does), so both have judged
+#     before either writes, however slowly either starts (60 s cap): only a per-lane lock taken before the judgement
+#     makes it one send. Any other touch goes straight to the real one.
+mkdir -p "$TMP/bar"; RT=$(command -v touch)
+printf '#!/bin/bash\ncase "${*: -1}" in */tried-*) %s "$SRC_FX/bar.$$"; for _ in $(seq 600); do [ "$(ls "$SRC_FX"/bar.* 2>/dev/null | wc -l)" -ge 2 ] && break; ls "$SRC_FX"/done.* >/dev/null 2>&1 && break; sleep 0.1; done ;; esac\nexec %s "$@"\n' "$RT" "$RT" > "$TMP/bar/touch"; chmod +x "$TMP/bar/touch"
 reset; printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"; fbox 50 > "$F/cap.1"
-PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o1" 2>&1 & p1=$!
-PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o2" 2>&1 & p2=$!
+{ PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o1" 2>&1; touch "$F/done.1"; } & p1=$!
+{ PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o2" 2>&1; touch "$F/done.2"; } & p2=$!
 wait "$p1" "$p2"
 [ "$(nlog)" = 1 ] && ok "two overlapping passes: ONE /compact" || bad "overlapping passes sent $(nlog): $(cat "$TMP/o1" "$TMP/o2")"
 cat "$TMP/o1" "$TMP/o2" | grep -qE 'pane a@serialhub: ctx 50% → /compact held \((another pass holds this lane|tried [0-9]+ min ago)\)' && ok "…and the other pass says it held" || bad "no held line: $(cat "$TMP/o1" "$TMP/o2")"

@@ -5,7 +5,7 @@
     tmux capture-pane -p -e -t <pane> | pane_plain.py --typed    what is really typed in the input box (or nothing)
     tmux capture-pane -p -e -t <pane> | pane_plain.py --ghost    the faint suggestion in the input box (or nothing)
     tmux capture-pane -p -e -t <pane> | pane_plain.py --state    typed | queued | ghost | empty | none (one word)
-    tmux capture-pane -p -e -t <pane> | pane_plain.py --busy     busy | idle | none (one word: is a turn running?)
+    tmux capture-pane -p -e -t <pane> | pane_plain.py --busy     busy | idle | unknown | none (one word: is a turn running?)
 
 Why (measured 2026-11-21 17:38 on a lane pane): Claude Code shows its predicted next prompt in the input box as a
 PLACEHOLDER, rendered faint (SGR 2, `ESC[2m`). `capture-pane -p` drops the attribute, so the suggestion reads as
@@ -35,14 +35,19 @@ nothing but that hint rendered FAINT, its placeholder while a line waits behind 
 (no input box on screen). Typed text that contains the hint's words, or starts with them, is typed text.
 
 --busy (Flow 3010dc18, Sen 2026-12-18 15:3x: the sweep's /compact went to panes mid-turn, three to one lane in a day):
-`busy` when a turn runs, `idle` when none does, `none` with no input box on screen. A turn runs when (1) the FOOTER,
-any line below the box's frame, says "esc to interrupt" (Claude Code's live UI; never a quote), or (2) the nearest
-spinner line just above the frame (at most 8 non-blank lines up, newest first) is present-progressive: a spinner glyph
-(· ✢ ✳ ✶ ✻ ✽ * ●), ONE word ending in "…", then nothing or a "(…)" (e.g. "✻ Thinking… (12s · ↓ 1.2k tokens)").
-A past-tense completion ("✻ Worked for 3m 2s", "✻ Cooked for 1m 58s · done 11:12 AM") nearer the frame ends the
-search: idle (the newest wins; agent-activity.sh's rule). A quoted "esc to interrupt" in the transcript above the
-frame is not the footer and does not count. Only the exact word `idle` means idle to a caller: a reader that fails
-prints the pane text, which is never `idle`.
+`busy` when a turn runs, `idle` when none does, `unknown` when the screen cannot tell, `none` with no input box on
+screen. A turn runs when (1) the FOOTER, any line below the box's frame, says "esc to interrupt" (Claude Code's live
+UI; the phrase is not told apart from output there, so a quote of it below the frame reads busy too: a false busy,
+which only holds), or (2) the nearest spinner line just above the frame (at most 8 non-blank lines up, newest first)
+is present-progressive: a spinner glyph (· ✢ ✳ ✶ ✻ ✽ * ●), ONE word ending in "…", then nothing or a "(…)" (e.g.
+"✻ Thinking… (12s · ↓ 1.2k tokens)"). A past-tense completion, a word ending in "ed" then "for <digit>" ("✻ Worked
+for 3m 2s", "✻ Cooked for 1m 58s · done 11:12 AM"), nearer the frame ends the search: idle (the newest wins;
+agent-activity.sh's rule). "● Searching for 3 matches" is output, not a completion. `unknown` (xreview 501 r1 #2):
+more than 8 non-blank lines above the frame and none of the 8 nearest is a spinner or a completion: a spinner may sit
+above the window, so the screen is no evidence of idle. `idle` without a completion means every line above the
+frame was read and none is a spinner. A quoted "esc to interrupt" in the transcript above the frame is not the footer
+and does not count. Only the exact word `idle` means idle to a caller: a reader that fails prints the pane text,
+which is never `idle`.
 
 Never hides typed text by mistake: bytes that are not valid UTF-8 are kept, and if anything in here raises, the
 input is printed with its escape codes stripped and nothing removed (exit 0): a reader then sees MORE, not less.
@@ -179,11 +184,13 @@ def process(text):
 
 INTERRUPT = re.compile(r"esc to interrupt", re.I)
 SPIN_ACTIVE = re.compile(r"^\s*[·✢✳✶✻✽*●]\s+[A-Za-z][A-Za-z'’-]*…(\s*\(.*)?\s*$")
-SPIN_DONE = re.compile(r"^\s*[·✢✳✶✻✽*●]\s+[A-Za-z][A-Za-z'’-]* for \d")
+# a completion is a PAST-TENSE word, then "for <digit>": "✻ Worked for 3m 2s", "✻ Sautéed for 1m" (xreview 501 r1 #3:
+# "● Searching for 3 matches" is transcript text, and reading it as done hid the live spinner above it)
+SPIN_DONE = re.compile(r"^\s*[·✢✳✶✻✽*●]\s+[^\W\d_][^\W\d_'’-]*ed for \d")
 
 
 def busy(text):
-    """→ busy | idle | none: is a turn running in this pane (see --busy above)."""
+    """→ busy | idle | unknown | none: is a turn running in this pane (see --busy above)."""
     raws = text.split("\n")
     wholes = [split_line_plain(r) for r in raws]
     box = box_index(wholes)
@@ -201,13 +208,13 @@ def busy(text):
         if not w.strip():
             continue
         seen += 1
-        if seen > 8:
-            break
+        if seen > 8:                     # a spinner may sit above the window, and nothing in it shows the pane idle
+            return "unknown"             # (xreview 501 r1 #2): never idle without a sign of it
         if SPIN_DONE.match(w):
             return "idle"
         if SPIN_ACTIVE.match(w):
             return "busy"
-    return "idle"
+    return "idle"                        # every line above the frame was read: no spinner on screen
 
 
 def split_line_plain(raw):
