@@ -195,8 +195,9 @@ rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/de
 for w in exec-big exec-grow; do
   chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"
   out=$(core "$w" "$TMP/read-$w")
-  [ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] && [ "$(cat "$TMP/read-$w")" -le 4 ] \
-    && ok "507 r1 #1 $w: the large replacement is NOT made executable, is counted, and at most size+1 bytes of it are read ($(cat "$TMP/read-$w"))" \
+  cap=4; [ "$w" = exec-big ] && cap=0     # a size other than the judged one is refused on fstat, before any read
+  [ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] && [ "$(cat "$TMP/read-$w")" -le "$cap" ] \
+    && ok "507 r1 #1 $w: the large replacement is NOT made executable, is counted, and at most $cap bytes of it are read ($(cat "$TMP/read-$w"))" \
     || bad "507 r1 #1 $w: mode $(stat -c %a "$C/hooks/a.sh") edits $(edits_of "$out") (baseline $e0) bytes read $(cat "$TMP/read-$w" 2>&1) / $out"
   rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
 done

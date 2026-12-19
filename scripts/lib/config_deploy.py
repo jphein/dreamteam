@@ -124,27 +124,33 @@ class Deployer:
             os.close(fd)
 
     @staticmethod
-    def ensure_exec(dfd, name, blob):
+    def ensure_exec(dfd, name, blob, size):
         """Make a regular file executable through a descriptor opened with O_NOFOLLOW (never through a path that
-        could have become a symlink). True when it is executable afterwards AND the descriptor holds exactly the
-        blob <blob>: the leaf can be replaced by another regular file after its bytes were judged (#267), and that
-        file is neither made executable nor passed as current; False counts it as a local edit."""
+        could have become a symlink). True when it is executable afterwards AND the bytes read through that
+        descriptor matched the blob <blob> of <size> bytes: the leaf can be replaced by another regular file after its
+        bytes were judged (#267), and that file is neither made executable nor passed as current; False counts it as a
+        local edit. The read is bounded: a size other than <size> is refused before reading, and at most <size> + 1
+        bytes are read, hashed as they come (xreview 507 r1 #1).
+        What this does NOT guarantee (all older than #267, xreview 507 r1 #2, #3): the bytes are read in several
+        preads, not as one snapshot, and a write into the SAME inode after the last read and before fchmod is made
+        executable with it; a rename over the name after the read leaves the old, pinned inode chmodded and the new
+        file at the name untouched, and True is still returned; a hard link to the inode elsewhere changes mode too."""
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
         except OSError:
             return False
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
+            if not stat.S_ISREG(st.st_mode) or st.st_size != size:
                 return False
-            chunks, off = [], 0
-            while True:                              # the bytes of THIS descriptor, never re-opened by path
-                b = os.pread(fd, 1 << 20, off)
+            h, off = hashlib.sha1(b"blob %d\0" % size), 0
+            while off <= size:                       # the bytes of THIS descriptor, never re-opened by path
+                b = os.pread(fd, min(1 << 20, size + 1 - off), off)
                 if not b:
                     break
-                chunks.append(b)
+                h.update(b)
                 off += len(b)
-            if blob_id(b"".join(chunks)) != blob:
+            if off != size or h.hexdigest() != blob:   # grew past <size> (off > size), shrank, or other bytes
                 return False
             if not st.st_mode & 0o100:
                 os.fchmod(fd, (st.st_mode | 0o111) & 0o777)
@@ -196,7 +202,7 @@ class Deployer:
                 self.edits += 1
                 return
             if cur is not None and blob_id(cur) == blob:
-                if fmode == 0o755 and not self.ensure_exec(dfd, name, blob):
+                if fmode == 0o755 and not self.ensure_exec(dfd, name, blob, len(cur)):
                     self.edits += 1            # the repo wants it executable and that could not be made so
                 return
             new = git(self.gitdir, "cat-file", "blob", blob)
