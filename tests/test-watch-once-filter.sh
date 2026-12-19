@@ -49,7 +49,7 @@ printf '#!/usr/bin/env python3\nimport sys\nprint("run.json: 22 steps, 1 failed"
 # first <judge path> [line]: the first line watch-once prints for the stream <line> (default FW), NEXT
 first() {
   local l="${2:-$FW}"
-  env HOME="$T/home" SEN_WATCH_STATE="$T/state" WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$1" FW_KNOWN_RED_TIMEOUT=3 \
+  env HOME="$T/home" SEN_WATCH_STATE="$T/state" WATCH_ONCE_DEDUPE_SECS=0 WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$1" FW_KNOWN_RED_TIMEOUT=3 \
       WATCH_ONCE_SRC="printf '%s\n%s\n' $(printf '%q' "$l") $(printf '%q' "$NEXT"); sleep 30" \
       timeout 25 bash "$ROOT/scripts/watch-once.sh" sen 2>/dev/null
 }
@@ -111,7 +111,7 @@ got=$(first "$T/j/known" "$FWJ")
 
 # other lines never reach the judge: a judge that would drop everything leaves a non-fleetwatch line alone
 OTHER='[check-fail] CHECK raven-inject fail · something'
-got=$(env HOME="$T/home" SEN_WATCH_STATE="$T/state" WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$T/j/known" \
+got=$(env HOME="$T/home" SEN_WATCH_STATE="$T/state" WATCH_ONCE_DEDUPE_SECS=0 WATCH_ONCE_TEST_MODE=1 FW_KNOWN_RED="$T/j/known" \
       WATCH_ONCE_SRC="printf '%s\n' $(printf '%q' "$OTHER"); sleep 30" timeout 25 bash "$ROOT/scripts/watch-once.sh" sen 2>/dev/null)
 [ "$got" = "$OTHER" ] && ok "a check-fail line of another CHECK is never judged" || bad "other CHECK shown" "$got"
 

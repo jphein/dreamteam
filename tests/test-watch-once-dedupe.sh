@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# dreamteam tests — watch-once.sh repeats (Sen 12-18 21:1x; any source since 12-19 00:4x): an identical line is printed
+# once per WATCH_ONCE_DEDUPE_SECS window, except [plan-chat] lines; a fleetwatch-run fail line is decided by the
+# known-red judge (FW_KNOWN_RED; a fake here, never the real one), not by a host string (dreamteam 493).
+# Hermetic: scripts/watch-once.sh runs WHOLE from a copy of the tree under test, with sen-watch.sh replaced by a stub
+# that prints the lines of $STUB_LINES and then sleeps a little; a private SEN_WATCH_STATE per case. No journal, no
+# network; the live watch, its state and its lock are never touched.
+# WO_ROOT: the tree under test (default this repo). The red run points it at the old tree.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="${WO_ROOT:-$HERE}"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; [ -n "${2:-}" ] && echo "      got: $2"; }
+
+R="$T/root"; mkdir -p "$R/scripts/lib"
+cp "$ROOT/scripts/watch-once.sh" "$R/scripts/watch-once.sh"
+cp "$ROOT/scripts/lib/die-with-parent.py" "$R/scripts/lib/die-with-parent.py"
+cat > "$R/scripts/sen-watch.sh" <<'EOF'
+#!/usr/bin/env bash
+cat "$STUB_LINES"
+sleep 2
+EOF
+
+# run <state dir> <lines...>: one watch-once run over those lines; stdout to $T/out, rc to $T/rc
+run() {
+  local st=$1; shift
+  printf '%s\n' "$@" > "$T/lines"
+  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" FW_KNOWN_RED="${FWJ:-$T/no-judge}" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+  echo $? > "$T/rc"
+}
+out() { cat "$T/out"; }
+rc()  { cat "$T/rc"; }
+
+CF='[check-fail] CHECK lane-liveness fail · 1 of 2 lanes silent · sweep'
+MARK='[agent-mail] a mail line'
+
+# 1. a first check-fail line is printed
+S1="$T/s1"; mkdir -p "$S1"
+run "$S1" "$CF"
+[ "$(out)" = "$CF" ] && [ "$(rc)" = 0 ] && ok "1: a new check-fail line is printed" || bad "1: a new check-fail line is printed" "$(out) rc=$(rc)"
+
+# 2. the identical line in the next run, inside the window, is skipped; the next line is the event
+run "$S1" "$CF" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "2: the identical check-fail line within 10 min is skipped" || bad "2: the identical check-fail line within 10 min is skipped" "$(out)"
+
+# 3. a third run: still skipped (three wakes in two minutes is the bug)
+MARK3='[agent-mail] a later mail line'   # its own marker: MARK itself is deduped now (any source)
+run "$S1" "$CF" "$MARK3"
+[ "$(out)" = "$MARK3" ] && ok "3: a third identical repeat is skipped too" || bad "3: a third identical repeat is skipped too" "$(out)"
+
+# 4. a check-fail line that differs is printed
+CF2="${CF/1 of 2/2 of 2}"
+run "$S1" "$CF2"
+[ "$(out)" = "$CF2" ] && ok "4: a different check-fail line is printed" || bad "4: a different check-fail line is printed" "$(out)"
+
+# 5. past the window the same line is printed again (the record is aged by rewriting its epoch)
+if [ -f "$S1/watch-once-seen" ]; then
+  awk -v old="$(( $(date +%s) - 601 ))" '{print old, $2}' "$S1/watch-once-seen" > "$S1/aged" && mv "$S1/aged" "$S1/watch-once-seen"
+fi
+run "$S1" "$CF"
+[ "$(out)" = "$CF" ] && ok "5: the same line after 10 min is printed again" || bad "5: the same line after 10 min is printed again" "$(out)"
+
+# 6. WATCH_ONCE_DEDUPE_SECS=0 turns the dedupe off
+S6="$T/s6"; mkdir -p "$S6"
+run "$S6" "$CF"
+printf '%s\n' "$CF" "$MARK" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$S6" WATCH_ONCE_DEDUPE_SECS=0 timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2>/dev/null
+[ "$(out)" = "$CF" ] && ok "6: a window of 0 prints every repeat" || bad "6: a window of 0 prints every repeat" "$(out)"
+
+# 7. any source is deduped (Sen 12-19 00:4x): the replayed [sweep] line of 12-19 is printed once in the window;
+#    a [plan-chat] line (JP's channel) is never deduped
+SW='[sweep] pane lane-a: TYPED-NOT-SENT: ❯ continue'
+PC='[plan-chat] [plan-chat · JP · Sat 00:41 · msg 5301]'
+S7="$T/s7"; mkdir -p "$S7"
+run "$S7" "$SW"; first=$(out)
+run "$S7" "$SW" "$MARK"
+[ "$first" = "$SW" ] && [ "$(out)" = "$MARK" ] && ok "7: the identical [sweep] line within 10 min is skipped" || bad "7: the identical [sweep] line within 10 min is skipped" "$first / $(out)"
+S7b="$T/s7b"; mkdir -p "$S7b"
+run "$S7b" "$PC"; first=$(out)
+run "$S7b" "$PC"
+[ "$first" = "$PC" ] && [ "$(out)" = "$PC" ] && ok "7b: a repeated [plan-chat] line (JP's channel) is printed every time" || bad "7b: a repeated [plan-chat] line (JP's channel) is printed every time" "$first / $(out)"
+[ ! -s "$S7b/watch-once-seen" ] && ok "7c: a [plan-chat] line is not recorded" || bad "7c: a [plan-chat] line is not recorded" "$(cat "$S7b/watch-once-seen")"
+
+# 8. when in doubt, PRINT: a state dir that cannot be written never silences a line (twice, with a stderr note)
+S8="$T/s8-missing/sub"
+run "$S8" "$CF"; first=$(out)
+run "$S8" "$CF"
+[ "$first" = "$CF" ] && [ "$(out)" = "$CF" ] && grep -q "printing it anyway" "$T/err" \
+  && ok "8: an unwritable state prints every time, with a stderr note" || bad "8: an unwritable state prints every time, with a stderr note" "$first / $(out) / $(cat "$T/err")"
+
+# 9. a corrupt state file is ignored and the line is printed
+S9="$T/s9"; mkdir -p "$S9"; printf 'garbage\n\0\0\nnot-a-number abc\n' > "$S9/watch-once-seen"
+run "$S9" "$CF"
+[ "$(out)" = "$CF" ] && ok "9: a corrupt state file does not silence a line" || bad "9: a corrupt state file does not silence a line" "$(out)"
+
+# 10. a record stamped in the future is not believed
+S10="$T/s10"; mkdir -p "$S10"
+h=$(printf '%s' "$CF" | sha256sum | cut -c1-32)
+echo "$(( $(date +%s) + 3600 )) $h" > "$S10/watch-once-seen"
+run "$S10" "$CF"
+[ "$(out)" = "$CF" ] && ok "10: a future-stamped record does not silence a line" || bad "10: a future-stamped record does not silence a line" "$(out)"
+
+# fake judges (the shape of realmwatch's fw-known-red.py): only the known red, and something new
+printf '#!/usr/bin/env python3\nimport sys\nprint("run.json: 22 steps, 1 failed")\nprint("  known  hostchecks: [\x27ocloud2\x27]")\nsys.exit(1)\n' > "$T/judge-known"
+printf '#!/usr/bin/env python3\nimport sys\nprint("run.json: 22 steps, 2 failed")\nprint("  known  hostchecks: [\x27ocloud2\x27]")\nprint("  NEW    aptsources: x")\nsys.exit(2)\n' > "$T/judge-new"
+
+# 11. the known ocloud2 fleetwatch-run red (host list cut to "…") is skipped when the judge reads only the known red
+S11="$T/s11"; mkdir -p "$S11"
+OC='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 6 of 22 steps failed (agent_creds, aptsources, cve_exposure, hostchecks, unitpath …): outside-facing hosts not read: … at 12-18 21:08 · realmwatch: journalctl --user -u realm-fleetwatch'
+FWJ="$T/judge-known" run "$S11" "$OC" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "11: the ocloud2 fleetwatch-run variant is skipped (judge: only the known red)" || bad "11: the ocloud2 fleetwatch-run variant is skipped (judge: only the known red)" "$(out)"
+
+# 12. no host-string skip: with a judge that names something new, the jphein line is printed
+JP='[check-fail] CHECK fleetwatch-run fail · 1 of 22 steps failed (hostchecks): hosts not read: jphein at 12-18 07:23 · realmwatch'
+OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of 22 steps failed (aptsources) · realmwatch'
+S12="$T/s12"; mkdir -p "$S12"
+FWJ="$T/judge-new" run "$S12" "$JP" "$OTHER"
+[ "$(out)" = "$JP" ] && ok "12: the jphein line is judged, and a NEW answer prints it" || bad "12: the jphein line is judged, and a NEW answer prints it" "$(out)"
+
+echo "watch-once dedupe: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]

@@ -96,6 +96,8 @@ echo "tmux \$*" >> "$T/tmux.log"
 case "\$(cat "$T/tmux-mode" 2>/dev/null)" in
   hang) sleep 30 ;;
   fail) exit 1 ;;
+  forkok) sleep 9 & cat "$T/tmux-who" ;;               # a wrapper that answers at once and leaves a child on stdout
+  forkmute) trap '' TERM; sleep 9 & wait ;;             # a wrapper that ignores TERM and never answers
   *) cat "$T/tmux-who" ;;
 esac
 EOF
@@ -238,6 +240,24 @@ cfg "$LANES"
 echo fail > "$T/tmux-mode"; hk fx-luna; rc=$?; ok "tmux cannot say who the session is: nothing, exit 0" '[ "$rc" -eq 0 ] && silent'
 echo hang > "$T/tmux-mode"; t0=$(date +%s); hk fx-luna; rc=$?; t1=$(date +%s)
 ok "a tmux that does not answer: nothing, exit 0, within the bound ($((t1 - t0)) s)" '[ "$rc" -eq 0 ] && silent && [ $((t1 - t0)) -le 5 ]'
+rm -f "$T/tmux-mode"
+# a stand-in for uutils timeout (Ubuntu 26.04, #290): on expiry it signals ONLY its direct child, never the group
+mkdir -p "$T/uu"; cat > "$T/uu/timeout" <<'S'
+#!/usr/bin/env bash
+k=0
+while :; do case "$1" in -k) k=$2; shift 2 ;; --kill-after=*) k=${1#*=}; shift ;; -*) shift ;; *) break ;; esac; done
+s=$1; shift
+"$@" 0<&0 & c=$!   # stdin kept: a non-interactive `cmd &` would read /dev/null
+( sleep "$s"; kill -TERM "$c" 2>/dev/null; sleep "$k"; kill -KILL "$c" 2>/dev/null ) > /dev/null 2>&1 &
+w=$!; wait "$c"; rc=$?; kill "$w" 2>/dev/null; exit "$rc"
+S
+chmod +x "$T/uu/timeout"
+# #290: under that timeout, a tmux that is a wrapper and forks must not hold the start past the bound. The answer that
+# came at once is used (styled); a wrapper that never answers gives nothing. Each within 5 s (the child lives 9 s).
+echo forkok > "$T/tmux-mode"; t0=$(date +%s); hk fx-luna startup "$SIDA" -- PATH="$T/uu:$T/bin:$PATH"; rc=$?; t1=$(date +%s)
+ok "#290 uutils timeout: a forking tmux wrapper that answers → styled, within the bound ($((t1 - t0)) s, its child lives 9 s)" '[ "$rc" -eq 0 ] && styled && [ $((t1 - t0)) -le 5 ]'
+echo forkmute > "$T/tmux-mode"; t0=$(date +%s); hk fx-luna startup "$SIDA" -- PATH="$T/uu:$T/bin:$PATH"; rc=$?; t1=$(date +%s)
+ok "#290 uutils timeout: a TERM-ignoring wrapper that never answers → nothing, exit 0, within the bound ($((t1 - t0)) s)" '[ "$rc" -eq 0 ] && silent && [ $((t1 - t0)) -le 5 ]'
 rm -f "$T/tmux-mode"
 
 echo "── a broken style file gives nothing, never half a style ────────"
