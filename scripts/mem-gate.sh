@@ -48,6 +48,8 @@ BALLOON=$(getcfg balloonReserveMB 8000) || exit 2
 MIN_AVAIL=$(getcfg minAvailableMB 8000) || exit 2
 MIN_SWAP_FREE=$(getcfg minSwapFreeMB 0) || exit 2
 MAX_AGENTS=$(getcfg maxAgents 30) || exit 2
+# per-session sub-agent cap (Sen 2026-12-19 10:2x): 0 = off (the base); a host overlay sets it (familiar: 1)
+MAX_PER_SESSION=$(getcfg maxPerSession 0) || exit 2
 [ "$PER_AGENT" -ge 1 ] || invalid "memory.perAgentMB is 0"
 SCOPE_ONLY=$(getbool memory scopeToDreamteam false) || exit 2
 
@@ -124,6 +126,28 @@ if command -v count_agents >/dev/null 2>&1; then NAGENTS=$(count_agents); else
   NAGENTS=$(pgrep -fc 'claude/versions' 2>/dev/null || true); NAGENTS=${NAGENTS:-0}; fi
 NAGENTS=$(( NAGENTS + RESV_N ))                                   # reserved agents hold a slot too (#256 r3 item 1)
 [ "$NAGENTS" -ge "$MAX_AGENTS" ] && block "${NAGENTS} agents already running or reserved (cap ${MAX_AGENTS}; ${RESV_N} reserved, not yet running)." "$NAGENTS"
+
+# --- the per-session cap (memory.maxPerSession; Sen 2026-12-19 10:2x: on familiar 8 lanes + the lead ran 7 sub-agent
+#     panes beside ~11 GB of Claude and 15 GB of swap). THIS session's sub-agents = max(its teammate processes, its
+#     STARTED reservations) + its UNSTARTED reservations: a teammate is a process started with `--parent-session-id
+#     <this session>` (scripts/lib/session_children.py); an in-process sub-agent has no process of its own, only its
+#     started reservation; a spawn in flight has only its unstarted one. max, not sum: a teammate's own started
+#     reservation is the same sub-agent. Read under the host lock, like the reservations above. A count that cannot be
+#     read, or a session id that is missing or not a plain token, is a BLOCK: an unread count is never zero.
+if [ "$MAX_PER_SESSION" -gt 0 ]; then
+  case "$SESSION" in ""|-) block "the spawning session id is unknown, so the per-session cap (${MAX_PER_SESSION}) cannot be counted." "$NAGENTS" ;; esac
+  [[ "$SESSION" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || block "the spawning session id is not a plain token, so the per-session cap cannot be counted." "$NAGENTS"
+  KIDS=$(timeout --kill-after=1 5 python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/session_children.py" "$SESSION" 2>"$STATE_ERR") \
+    && dreamteam_uint "${KIDS:-x}" 100000 \
+    || block "cannot count this session's teammate processes ($(head -c 160 "$STATE_ERR" 2>/dev/null)); per-session cap ${MAX_PER_SESSION}, fail closed." "$NAGENTS"
+  SRES=$(bash "$RSV" session "$SESSION" --locked 2>"$STATE_ERR") \
+    || block "cannot count this session's reservations ($(head -c 160 "$STATE_ERR" 2>/dev/null)); per-session cap ${MAX_PER_SESSION}, fail closed." "$NAGENTS"
+  read -r S_STARTED S_UNSTARTED <<<"$SRES"
+  { dreamteam_uint "${S_STARTED:-x}" 100000 && dreamteam_uint "${S_UNSTARTED:-x}" 100000; } \
+    || block "this session's reservations are unreadable ('$SRES'); per-session cap ${MAX_PER_SESSION}, fail closed." "$NAGENTS"
+  MINE=$KIDS; [ "$S_STARTED" -gt "$MINE" ] && MINE=$S_STARTED; MINE=$(( MINE + S_UNSTARTED ))
+  [ "$MINE" -ge "$MAX_PER_SESSION" ] && block "this session already has ${MINE} sub-agent(s) (${KIDS} teammate process(es), ${S_STARTED} started and ${S_UNSTARTED} unstarted reservation(s)); the per-session cap on this host is ${MAX_PER_SESSION} (memory.maxPerSession). Reuse that teammate with SendMessage, or wait until it is done." "$NAGENTS"
+fi
 
 # --- the reservation (dreamteam #256 r2): admitted, and still under the host lock, so a GPU claim that locks next
 #     sees this lane's budget before its process exists. The lane's SubagentStart marks it started (hooks.json) and its

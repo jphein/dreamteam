@@ -47,6 +47,8 @@
 #   reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] [--locked]   write one (default 90 s), print its path
 #   reservation.sh outstanding [--locked]      "<mb-sum> <count>" of the counting ones (exit 1 on any error)
 #   reservation.sh live [--locked]             the MB sum of the counting ones (exit 1 on any error)
+#   reservation.sh session <session> [--locked]   "<started> <unstarted>": that session's counting records, READ-ONLY
+#                                              (no prune); the token sanitised as add writes it (exit 1 on any error)
 #   reservation.sh start <session> <type> [--agent AID]   tombstones first: a late start is logged, deleted, exit 5
 #                                              (log append failed: kept, exit 1); else mark one unstarted reservation
 #                                              of the class started and bound to AID; exit 0 · 3 none · 4 lock
@@ -203,6 +205,14 @@ case "${1:-}" in
     if [ "$st" = 0 ]; then validate_all; scan acc; prune
     elif [ "$st" = 1 ]; then exit 1; fi
     if [ "$1" = live ]; then echo "$sum"; else echo "$sum $n"; fi ;;
+  session)   # READ-ONLY: "<started> <unstarted>" counting records of ONE session (mem-gate's per-session cap)
+    [ "$#" -eq 2 ] || { echo "reservation: session <session> [--locked]" >&2; exit 2; }
+    want=$(san "$2"); take_lock; ns=0; nu=0
+    sacc() { [ "$6" = counting ] && [ "$3" = "$want" ] || return 0; if [ "$5" = 0 ]; then nu=$((nu + 1)); else ns=$((ns + 1)); fi; }
+    dir_ok; st=$?
+    if [ "$st" = 0 ]; then validate_all; scan sacc
+    elif [ "$st" = 1 ]; then exit 1; fi
+    echo "$ns $nu" ;;
   start)
     ses=$(san "${2:?session}"); typ=$(san "${3:?type}"); ag=$(san "$OPT_AGENT"); take_lock; open_dir; validate_all
     late_start "$ses" "$typ" "$ag"      # tombstones BEFORE any scan or prune: a day-late start is still a late start
@@ -319,5 +329,5 @@ PY
     bash "$0" "$verb" "$ses" "$typ" "${sel[@]}" >/dev/null 2>>"$log"; rc=$?
     [ "$rc" -eq 0 ] || printf '%s %s-hook rc %s for %s %s agent %s\n' "$(date -Is)" "$verb" "$rc" "$ses" "$typ" "${aid:--}" >> "$log" || echo "reservation: cannot append to $log" >&2
     exit 0 ;;
-  *) echo "usage: reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] | outstanding | live | start <session> <type> [--agent A] | stop <session> <type> [--id ID|--agent A] | record-session <session> <dir> | start-hook | stop-hook  [--locked]" >&2; exit 2 ;;
+  *) echo "usage: reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] | outstanding | live | session <session> | start <session> <type> [--agent A] | stop <session> <type> [--id ID|--agent A] | record-session <session> <dir> | start-hook | stop-hook  [--locked]" >&2; exit 2 ;;
 esac
