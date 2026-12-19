@@ -888,4 +888,87 @@ mk fx-echo 'Quota resets in 5m.' "$(printf '❯ \033[2m/compact\033[0m')"
 fresh_state; live fx-echo; seed; live fx-echo
 t "W7-3 (supplement): a faint line cleared by the resume is logged with its words, never silent" bash -c 'grep -q "would resume fx-echo" "$1"/quota_resume.*.log && grep -qF "cleared dim box text fx-echo: '"'"'/compact'"'"'" "$1"/quota_resume.*.log' _ "$S"
 
+
+# ── W7 xreview r1 ──────────────────────────────────────────────────────────────────────────────────────────────────
+# #4: border characters are stripped only BEFORE the prompt glyph (and a frame's matching closer): `❯ |` is typed
+mk fx-pipe 'Quota resets in 5m.' '❯ |'
+fresh_state; live fx-pipe; seed; live fx-pipe
+t "W7 r1 #4: '❯ |' is typed text: never resumed, said so" bash -c 'grep -q "fx-pipe (typed text in its box)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+mk fx-fpipe 'Quota resets in 5m.' "$(printf '❯ \033[2mTry this\033[0m |')"
+fresh_state; live fx-fpipe; seed; live fx-fpipe
+t "W7 r1 #4: a '|' typed after faint text is typed text: never resumed" grep -q "fx-fpipe (typed text in its box)" <<<"$(line)"
+mk fx-frame 'Quota resets in 5m.' '│ ❯   │'
+fresh_state; live fx-frame; seed; live fx-frame
+t "W7 r1 #4 control: an empty box framed on both sides (│ ❯ │) is empty: resumed" grep -q "1 walled: fx-frame (resumed)" <<<"$(line)"
+mk fx-fbar 'Quota resets in 5m.' '│ ❯ | │'
+fresh_state; live fx-fbar; seed; live fx-fbar
+t "W7 r1 #4: a '|' inside a framed box is typed text" grep -q "fx-fbar (typed text in its box)" <<<"$(line)"
+
+# #2: a serving_since this script's previous run did not write is no evidence: a planted past stamp ends no hold
+planted() { python3 -I -c 'import json, sys, glob, time
+for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
+    d = json.load(open(f))
+    for v in d.values():
+        if isinstance(v, dict) and "first" in v:
+            v["serving_since"] = time.time() - 121; v["serving_run"] = "planted"
+    json.dump(d, open(f, "w"))' "$S"; }
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+mk fx-plant 'Quota resets in 1h 55m.' '❯ '; echo p1 > "$T/fx-plant.turn"
+quota '"live_seats":0,' "$(seat claude active 0.99 1)"; fresh_state; live fx-plant   # a first sighting with no seat
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"; planted; live fx-plant
+t "W7 r1 #2: a planted serving_since 121 s old: no early resume on this run" bash -c 'grep -qE "fx-plant \(waits [0-9]+ s for the reset\)" <<<"$1" && ! grep -qs "would resume fx-plant" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+shift_all 130; live fx-plant
+t "W7 r1 #2 control: two serving runs of its own 120 s apart still resume early" grep -qF "fx-plant (resumed: a seat serves before the notice's reset)" <<<"$(line)"
+rm -f "$T/fx-plant.turn"
+
+# #3: the pre-key seat check saying no clears serving_since: A serving, B serving early but no seat before the key,
+#     C serving: C only starts the count again. B's two quota reads come through a FIFO: serving, then no seat.
+mk fx-nokey 'Quota resets in 1h 55m.' '❯ '; echo n1 > "$T/fx-nokey.turn"
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"; cp "$T/q.json" "$T/q-yes.json"
+quota '"live_seats":0,' "$(seat claude active 0.99 1)"; cp "$T/q.json" "$T/q-no.json"
+cp "$T/q-yes.json" "$T/q.json"; fresh_state; live fx-nokey                          # A: serving, the count starts
+shift_all 130; rm -f "$T/qfifo"; mkfifo "$T/qfifo"
+{ cat "$T/q-yes.json" > "$T/qfifo"; while :; do cat "$T/q-no.json" > "$T/qfifo"; done; } & qw=$!
+QUOTA_RESUME_QUOTA_FILE="$T/qfifo" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=familiar \
+  timeout 60 python3 -I "$QR" --fixture "$T/fx-nokey" > "$T/out" 2>&1                 # B: early, then no seat
+kill "$qw" 2>/dev/null; wait "$qw" 2>/dev/null; rm -f "$T/qfifo"
+t "W7 r1 #3: B (serving early, no seat before the key): held, no key" bash -c 'grep -q "fx-nokey (no seat can serve)" <<<"$1" && ! grep -qs "would resume fx-nokey" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+shift_all 130; live fx-nokey                                                         # C: serving
+t "W7 r1 #3: C after B's no: the count starts again, no early resume" bash -c 'grep -qE "fx-nokey \(waits [0-9]+ s for the reset\)" <<<"$1" && ! grep -qs "would resume fx-nokey" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+rm -f "$T/fx-nokey.turn"
+
+# #5: the allowance belongs to the tmux server AND the pane: three resumes on socket A hold A's pane, not B's
+#     unrelated pane of the same id; a pane-id-only list from before is not imported
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+mk fx-s7 'Quota resets in 5m.' '❯ '; fresh_state
+for n in 1 2 3 4; do echo "sa-$n" > "$T/fx-s7.turn"; QUOTA_RESUME_TMUX_SOCKET="$T/a.sock" live fx-s7; age 7200; QUOTA_RESUME_TMUX_SOCKET="$T/a.sock" live fx-s7; done
+t "W7 r1 #5 control: socket A, a fourth turn: held at the cap" bash -c 'grep -qF "fx-s7 (3 resumes already this hour: held)" <<<"$1" && [ "$(grep -c "would resume fx-s7" "$2"/quota_resume.*.log)" = 3 ]' _ "$(line)" "$S"
+echo "sb-1" > "$T/fx-s7.turn"; QUOTA_RESUME_TMUX_SOCKET="$T/b.sock" live fx-s7; age 7200; QUOTA_RESUME_TMUX_SOCKET="$T/b.sock" live fx-s7
+t "W7 r1 #5: socket B, a pane of the same id: not held by A's history, resumed" bash -c 'grep -q "fx-s7 (resumed)" <<<"$1" && [ "$(grep -c "would resume fx-s7" "$2"/quota_resume.*.log)" = 4 ]' _ "$(line)" "$S"
+fresh_state; echo "old-1" > "$T/fx-s7.turn"
+python3 -I -c 'import json, sys, time
+json.dump({"_failover:fx-s7": [time.time() - 60, time.time() - 50, time.time() - 40]}, open(sys.argv[1] + "/quota_resume_state." + sys.argv[2] + ".json", "w"))' "$S" "$(python3 -I -c 'import socket; print(socket.gethostname())')"
+live fx-s7; age 7200; live fx-s7
+t "W7 r1 #5: a pane-id-only _failover list (no server, no incarnation) is not imported: resumed" grep -q "fx-s7 (resumed)" <<<"$(line)"
+rm -f "$T/fx-s7.turn"
+
+# #1: the SEAT-WALL path is charged and checked against the same hourly allowance: four seat resumes in an hour,
+#     the fourth held; three wall resumes, then a seat wall on the same pane: held
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+age_seat() { python3 -I -c 'import json, sys, time, glob
+for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
+    d = json.load(open(f))
+    for k in list(d):
+        if k.startswith("_seat:"): d[k] = time.time() - 601
+    json.dump(d, open(f, "w"))' "$S"; }
+cp "$SEATFX" "$T/seatpane"; sstart; working_pane "$T/seatpane.second"
+for n in 1 2 3 4; do rm -f "$T/cap.count"; sreal; age_seat; done
+t "W7 r1 #1: four seat walls in an hour: three Enters, the fourth held at the cap" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 3 ] && grep -qF "fx-seat (seat wall: 3 resumes already this hour: held)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+sstart; working_pane "$T/seatpane.second"
+python3 -I -c 'import json, os, sys, time
+k = "_resume:" + sys.argv[3] + "|%7|4242"
+json.dump({k: [time.time() - 300, time.time() - 200, time.time() - 100]}, open(sys.argv[1] + "/quota_resume_state." + sys.argv[2] + ".json", "w"))' "$S" "$(python3 -I -c 'import socket; print(socket.gethostname())')" "/tmp/tmux-$(id -u)/default"
+rm -f "$T/cap.count"; sreal
+t "W7 r1 #1: three wall resumes this hour, then a seat wall on that pane: held, no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -qF "fx-seat (seat wall: 3 resumes already this hour: held)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+
 exit $fail
