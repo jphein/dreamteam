@@ -55,20 +55,26 @@ ECHO_BG = "5:237"                                      # the background of a SEN
 # has no background. Sen 16:0x: plan-62's echo read TYPED-NOT-SENT at 14:38:59, after the line had been answered.
 
 
+def num(p):
+    """One SGR number by value (xreview dreamteam#502 r1 item 2): 049 is 49, 0237 is 237, 02 is 2. An empty parameter,
+    or anything not ASCII digits, stays as it is."""
+    return str(int(p)) if p.isascii() and p.isdigit() else p
+
+
 def faint_params(params):
     """Walk one SGR's parameters (split on ;): → the faint state changes, in order. A parameter with : sub-parameters
     is one unit (38:2:cs:r:g:b, 38:5:n, 4:3): its head decides and the rest are its operands, never attributes. In
     the ; form an extended colour (38/48/58) takes 5;n or 2;r;g;b as operands. Only a bare 2 sets faint; 0, 22 and
-    an empty parameter clear it."""
+    an empty parameter clear it. Numbers compare by value (num)."""
     out, i = [], 0
     while i < len(params):
-        subs = params[i].split(":")
+        subs = [num(s) for s in params[i].split(":")]
         head = subs[0]
         if len(subs) > 1:                              # a colon group is one parameter, operands included
             i += 1
             continue
         if head in ("38", "48", "58"):
-            kind = params[i + 1] if i + 1 < len(params) else ""
+            kind = num(params[i + 1]) if i + 1 < len(params) else ""
             i += 3 if kind == "5" else 5 if kind == "2" else 2
             continue
         if head in ("", "0", "22"):
@@ -81,10 +87,11 @@ def faint_params(params):
 
 def background(params, bg):
     """The background after one SGR's parameters (split on ;), from `bg`: "5:n" for a palette colour, "rgb", "basic",
-    or None for the default. Walked like faint_params: a colon group is one unit, and 38/58 operands are skipped."""
+    or None for the default. Walked like faint_params: a colon group is one unit, and 38/58 operands are skipped;
+    numbers compare by value (num)."""
     i = 0
     while i < len(params):
-        subs = params[i].split(":")
+        subs = [num(s) for s in params[i].split(":")]
         head = subs[0]
         if len(subs) > 1:
             if head == "48":
@@ -92,9 +99,9 @@ def background(params, bg):
             i += 1
             continue
         if head in ("38", "48", "58"):
-            kind = params[i + 1] if i + 1 < len(params) else ""
+            kind = num(params[i + 1]) if i + 1 < len(params) else ""
             if head == "48":
-                bg = "5:" + params[i + 2] if kind == "5" and i + 2 < len(params) else "rgb" if kind == "2" else bg
+                bg = "5:" + num(params[i + 2]) if kind == "5" and i + 2 < len(params) else "rgb" if kind == "2" else bg
             i += 3 if kind == "5" else 5 if kind == "2" else 2
             continue
         if head in ("", "0", "49"):
@@ -171,7 +178,8 @@ def hint_box(raws, wholes):
     output) is still no frame (#340 round 2). Only asked when no frame holds a real prompt line."""
     rules = [i for i, w in enumerate(wholes) if RULE.match(w)]
     for top, bottom in reversed(list(zip(rules, rules[1:]))):
-        inside = [i for i in range(top + 1, bottom) if is_prompt(wholes[i])]
+        # an echo is never the box here either (xreview dreamteam#502 r1 item 1)
+        inside = [i for i in range(top + 1, bottom) if is_prompt(wholes[i]) and not sent_echo(raws[i])]
         if len(inside) != 1:
             continue
         normal, faint = split_line(raws[inside[0]])
