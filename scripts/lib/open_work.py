@@ -676,7 +676,9 @@ def read_plan_friction():
 
 # ---------------------------------------------------------------- deferrals
 DEFERRAL_BULLET = re.compile(r"^\s*[-*]\s+(?P<lane>[^·\n]+?)\s+·\s+(?P<rest>\S.*?·.*?\S)\s*$")
-DEFERRAL_CLOSED = re.compile(r"\b(done|closed|moot)\b", re.I)
+# a state word, not prose: at the start of a field or right after a separator ("…, done 09:12", "pins: moot …"), never
+# inside a sentence ("it is done when …"; Sen 12-19 08:2x on #523)
+DEFERRAL_CLOSED = re.compile(r"(?:^|[·,;:(]\s*)(done|closed|moot)\b", re.I)
 
 
 def deferral_bullets(path):
