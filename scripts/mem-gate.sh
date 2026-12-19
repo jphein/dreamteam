@@ -101,10 +101,20 @@ if [ "$MIN_SWAP_FREE" -gt 0 ]; then dreamteam_uint "${SWAP_FREE:-x}" "$MAXMB" ||
 HEADROOM=$(( AVAIL - HOST_RESERVE - BALLOON - LOCAL_EFF ))
 BUDGET=$(( HEADROOM / PER_AGENT )); [ "$BUDGET" -lt 0 ] && BUDGET=0
 
+# the agent count a RAM block prints (TOOLING-FRICTION 2026-11-10 11:0x): the RAM blocks fire before the gate's own
+# count, whose CLI half (`claude agents --json`) can take 4 s inside the hook's 5 s timeout, and a timed-out hook is
+# no block. So a RAM block counts processes only (pgrep, instant) plus the reservations, and says so; a count it
+# cannot read is "unreadable", never a made-up 0. The count-cap block passes its own full count as $2.
+block_count() {
+  local pg
+  pg=$(timeout 1 pgrep -fc 'claude/versions' 2>/dev/null)   # no match prints 0 and exits 1: the 0 is kept
+  if dreamteam_uint "${pg:-x}" 100000; then echo "$(( 10#$pg + RESV_N )) (process count, incl. ${RESV_N} reserved; RAM block: the CLI count is skipped)"
+  else echo "unreadable (pgrep gave '${pg:-}'; ${RESV_N} reserved)"; fi
+}
 block() {
   {
     echo "🚫 DREAMTEAM MEMORY GATE — spawn blocked: $1"
-    echo "   avail=${AVAIL}MiB (after ${RESV_MB}MiB reserved by ${RESV_N} admitted, not yet running)  swap_used=${SWAP_USED}MiB  agents=${2:-not counted (RAM block fires before the count)}  budget=${BUDGET} more"
+    echo "   avail=${AVAIL}MiB (after ${RESV_MB}MiB reserved by ${RESV_N} admitted, not yet running)  swap_used=${SWAP_USED}MiB  agents=${2:-$(block_count)}  budget=${BUDGET} more"
     echo "   (per_agent=${PER_AGENT}  host_reserve=${HOST_RESERVE}  balloon_reserve=${BALLOON}  floor=${MIN_AVAIL}${LOCAL_NOTE})"
     echo "   Recover headroom: let in-flight agents finish + merge, reuse an idle teammate"
     echo "   (/dreamteam-roster), close Waydroid (waydroid session stop) + the browser, or"

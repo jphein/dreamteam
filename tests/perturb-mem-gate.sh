@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Mutation run for the block-message agent count of scripts/mem-gate.sh against tests/test-mem-gate.sh. By hand, not
+# under run.sh. Each mutant is applied to a COPY of the gate (with the lib and reservation helper beside it) and the
+# suite in a temp tree, never the real files. An unmutated BASELINE runs first and must pass. A mutant is RED only when
+# the suite exits 1 with at least one FAIL line; NOT APPLIED (its text is not found exactly once), SURVIVED (rc 0) and
+# BROKEN (anything else, a timeout too) are problems.
+set -uo pipefail
+unset CLAUDE_PLUGIN_ROOT
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+WORK="$(mktemp -d "${TMPDIR:-$HOME/.cache}/mgc-perturb.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+cat > "$WORK/apply.py" <<'PY'
+import pathlib, sys
+G, T = "scripts/mem-gate.sh", "tests/test-mem-gate.sh"
+M = {
+ "M01 old message: not counted":        (G, 'agents=${2:-$(block_count)}', 'agents=${2:-not counted (RAM block fires before the count)}'),
+ "M02 reservations left out":           (G, 'echo "$(( 10#$pg + RESV_N )) (process count', 'echo "$(( 10#$pg )) (process count'),
+ "M03 the CLI count on a RAM block":    (G, "  pg=$(timeout 1 pgrep -fc 'claude/versions' 2>/dev/null)", "  pg=$(count_agents)"),
+ "M04 unreadable printed as 0":         (G, '  else echo "unreadable (pgrep gave', '  else echo "0 (pgrep gave'),
+ "M05 no process-count wording":        (G, ' (process count, incl. ${RESV_N} reserved;', ' (incl. ${RESV_N} reserved;'),
+ "M06 cap block loses its own count":   (G, ' reserved, not yet running)." "$NAGENTS"', ' reserved, not yet running)."'),
+ "M07 count read as octal":             (G, '$(( 10#$pg + RESV_N ))', '$(( pg + RESV_N ))'),
+ "M08 no number check on pgrep":        (G, '  if dreamteam_uint "${pg:-x}" 100000; then', '  if true; then'),
+}
+if sys.argv[1] == "--list":
+    print("\n".join(M)); sys.exit(0)
+root, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+f, a, b = M[name]
+p = root / f; s = p.read_text()
+if s.count(a) != 1:
+    print(f"found {s.count(a)} times in {f}"); sys.exit(1)
+p.write_text(s.replace(a, b))
+PY
+
+mk() {
+  rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts/lib" "$WORK/t/tests"
+  cp "$ROOT/scripts/mem-gate.sh" "$ROOT/scripts/lib.sh" "$ROOT/scripts/reservation.sh" "$WORK/t/scripts/"
+  cp -r "$ROOT/scripts/lib/." "$WORK/t/scripts/lib/"
+  cp "$ROOT/tests/test-mem-gate.sh" "$WORK/t/tests/"
+}
+suite() { OUT="$(timeout -k 5 120 bash "$WORK/t/tests/test-mem-gate.sh" </dev/null 2>&1)"; RC=$?; }
+
+mk; suite
+if [ "$RC" -ne 0 ]; then echo "BASELINE: FAILED (rc $RC); no mutant can be judged"; printf '%s\n' "$OUT" | grep FAIL | head; exit 2; fi
+echo "BASELINE: $(printf '%s\n' "$OUT" | tail -n 1)"
+red=0 problems=0 n=0
+while IFS= read -r name; do
+  n=$((n+1)); mk
+  why="$(python3 -B "$WORK/apply.py" "$WORK/t" "$name")"; arc=$?
+  if [ "$arc" -ne 0 ]; then echo "$name: NOT APPLIED ($why)"; problems=$((problems+1)); continue; fi
+  suite
+  if [ "$RC" -eq 1 ] && grep -q 'FAIL:' <<<"$OUT"; then
+    red=$((red+1)); echo "$name: RED ($(grep -c 'FAIL:' <<<"$OUT") failing; first: $(grep -m1 'FAIL:' <<<"$OUT" | cut -c1-110))"
+  elif [ "$RC" -eq 0 ]; then echo "$name: SURVIVED"; problems=$((problems+1))
+  else echo "$name: BROKEN (rc $RC)"; problems=$((problems+1)); fi
+done < <(python3 -B "$WORK/apply.py" --list)
+echo "$n mutants, $red RED, problems=$problems"
+[ "$problems" -eq 0 ]
