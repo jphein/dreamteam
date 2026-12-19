@@ -124,9 +124,11 @@ class Deployer:
             os.close(fd)
 
     @staticmethod
-    def ensure_exec(dfd, name):
+    def ensure_exec(dfd, name, blob):
         """Make a regular file executable through a descriptor opened with O_NOFOLLOW (never through a path that
-        could have become a symlink). True when it is executable afterwards."""
+        could have become a symlink). True when it is executable afterwards AND the descriptor holds exactly the
+        blob <blob>: the leaf can be replaced by another regular file after its bytes were judged (#267), and that
+        file is neither made executable nor passed as current; False counts it as a local edit."""
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
         except OSError:
@@ -134,6 +136,15 @@ class Deployer:
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
+                return False
+            chunks, off = [], 0
+            while True:                              # the bytes of THIS descriptor, never re-opened by path
+                b = os.pread(fd, 1 << 20, off)
+                if not b:
+                    break
+                chunks.append(b)
+                off += len(b)
+            if blob_id(b"".join(chunks)) != blob:
                 return False
             if not st.st_mode & 0o100:
                 os.fchmod(fd, (st.st_mode | 0o111) & 0o777)
@@ -185,7 +196,7 @@ class Deployer:
                 self.edits += 1
                 return
             if cur is not None and blob_id(cur) == blob:
-                if fmode == 0o755 and not self.ensure_exec(dfd, name):
+                if fmode == 0o755 and not self.ensure_exec(dfd, name, blob):
                     self.edits += 1            # the repo wants it executable and that could not be made so
                 return
             new = git(self.gitdir, "cat-file", "blob", blob)

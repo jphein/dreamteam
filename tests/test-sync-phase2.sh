@@ -105,14 +105,18 @@ def link(src, dst, **kw):
         raise OSError(18, "Invalid cross-device link")     # the backup dir is on another filesystem
     return real_link(src, dst, **kw)
 os.rename, os.link = rename, link
-if what == "exec-swap":                  # after the bytes were read as current, the leaf becomes a symlink
+if what in ("exec-swap", "exec-swap-file"):   # after the bytes were read as current, the leaf is replaced
     real_read = cd.Deployer.read_at
     def read_at(dfd, name):
         data = real_read(dfd, name)
         if name == "a.sh" and not state["done"] and isinstance(data, bytes):
             state["done"] = True
             os.rename(os.path.join(live, "hooks", "a.sh"), os.path.join(live, "hooks", "a.sh.aside"))
-            os.symlink(arg, os.path.join(live, "hooks", "a.sh"))
+            if what == "exec-swap":            # ...by a symlink
+                os.symlink(arg, os.path.join(live, "hooks", "a.sh"))
+            else:                              # ...by ANOTHER regular file, mode 644 (#267: its bytes were never judged)
+                with open(os.path.join(live, "hooks", "a.sh"), "w") as f: f.write(arg + "\n")
+                os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
         return data
     cd.Deployer.read_at = staticmethod(read_at)
 sys.exit(cd.main(rest))
@@ -144,11 +148,25 @@ echo target > "$TMP/chmod-target.txt"; chmod 600 "$TMP/chmod-target.txt"; mv "$C
 bash "$CP" >/dev/null; [ "$(stat -c %a "$TMP/chmod-target.txt")" = 600 ] && ok "a symlink at an executable tracked path: its target's mode is never changed" || bad "chmod followed a symlink: $(stat -c %a "$TMP/chmod-target.txt")"
 rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.real" "$C/hooks/a.sh"; chmod 644 "$C/hooks/a.sh"; bash "$CP" >/dev/null
 [ -x "$C/hooks/a.sh" ] && ok "a current file that lost its exec bit gets it back" || bad "exec bit not restored"
-# the RACE: the file is read as current but not executable, then the leaf is swapped for a symlink before the mode is set
-chmod 644 "$C/hooks/a.sh"; echo t > "$TMP/chmod-race.txt"; chmod 600 "$TMP/chmod-race.txt"
+# the RACE: the file is read as current but not executable, then the leaf is swapped for a symlink before the mode is set.
+# The count is EXACT (#267): the edits a plain pass finds in this tree right now (c.sh from the `appear` case among
+# them), plus the swapped leaf. A pass with no race measures the baseline first; it also sets a.sh's exec bit, so the
+# bit is taken off again before the race.
 HEADSHA=$(git --git-dir="$stdir/repo.git" rev-parse refs/remotes/origin/main)
+edits_of() { sed -n 's/.* edits=\([0-9]*\) .*/\1/p' <<< "$1"; }
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"
+[[ "$e0" =~ ^[0-9]+$ ]] && ok "race baseline: a pass with no race reads $e0 local edits" || bad "race baseline unreadable: '$e0'"
+echo t > "$TMP/chmod-race.txt"; chmod 600 "$TMP/chmod-race.txt"
 out=$(core exec-swap "$TMP/chmod-race.txt")
-[ "$(stat -c %a "$TMP/chmod-race.txt")" = 600 ] && grep -qE "edits=[1-9]" <<< "$out" && ok "a leaf swapped for a symlink between the read and the mode change: the target's mode is untouched and it is counted" || bad "exec race: mode $(stat -c %a "$TMP/chmod-race.txt") / $out"
+[ "$(stat -c %a "$TMP/chmod-race.txt")" = 600 ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] && ok "a leaf swapped for a symlink between the read and the mode change: the target's mode is untouched and it is counted" || bad "exec race: mode $(stat -c %a "$TMP/chmod-race.txt") / $out"
+rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+# #267: the leaf swapped for ANOTHER REGULAR FILE between the read and the mode change: its bytes were never judged,
+# so it is not made executable, it keeps its bytes, and it is counted (exactly one more edit than the baseline)
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"
+out=$(core exec-swap-file "not the repo's bytes")
+[ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(cat "$C/hooks/a.sh")" = "not the repo's bytes" ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] \
+  && ok "#267: a leaf swapped for another regular file between the read and the mode change is NOT made executable, keeps its bytes, and is counted ($e0 + 1)" \
+  || bad "#267 regular-file swap: mode $(stat -c %a "$C/hooks/a.sh") bytes '$(cat "$C/hooks/a.sh")' edits $(edits_of "$out") (baseline $e0) / $out"
 rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
 # tracked entries the job does not handle are never hidden behind an ok
 ln -s a.sh "$TMP/w/hooks/link.sh"; q -C "$TMP/w" add hooks/link.sh; q -C "$TMP/w" commit -m symlink; q -C "$TMP/w" push origin main
