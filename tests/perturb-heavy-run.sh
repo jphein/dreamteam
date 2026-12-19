@@ -119,10 +119,13 @@ mutant "remote side-max dropped"   'run="$run --side-max $SIDEMAX"'             
 mutant "old copy gets side options" 'if [ ${#SIDES[@]} -gt 0 ]; then   # only with sides' 'if true; then   # only with sides'
 mutant "TERM skipped"              'kill -TERM -- "-$g" 2>/dev/null'              ':'
 mutant "leader not checked"        '[ "$g" = "$$" ] && [ "$sid" = "$$" ] || exit 70' 'true || exit 70'
-mutant "group from \$!"            'SPG=$p'                                       'SPG=$LP'
+mutant "group from \$!"            'SPG=$p'                                       'SPG=$!'
 # xreview 476 r2: the pid comes over a pipe and is tied to this launch; the watchdog guards the cleanup; no HF
 mutant "argv not tied to the launch" '[ "${a[3]:-}" = heavy-run-sides ] && [ "${a[4]:-}" = "$$" ] && [ "${a[5]:-}" = "$HS" ] || return 1' ':'
 mutant "watchdog takes TERM"       'trap "" TERM; end='                            'end='
 mutant "HF back in the trap"       'rm -f -- "$HOLDER.$$" "$QDIR/$ME"'"$Q"' EXIT'  'rm -f -- "$HOLDER.$$" "$QDIR/$ME" ${HF:+"$HF" "$HF.tmp"}'"$Q"' EXIT'
+# xreview 476 r3: a group is signalled only while this launch holds it; the leader reports after the watchdog's ignore
+mutant "ended group signalled"     'sides_held "$g" || { echo'                     'true || { echo'
+mutant "report before the ignore"  '[ $((16#$m & 16384)) -ne 0 ]; do'              'true; do'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

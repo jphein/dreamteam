@@ -497,7 +497,7 @@ read -r g16 c16 < "$T/ign16" 2>/dev/null
   || bad "watchdog ready: rc $rc, group [$g16], TERM-ignoring members [$c16]"
 # the leader reports only once the watchdog's TERM ignore is in place (read from its SigIgn), never before; and the
 # failure path signals no pid it could not tie to this launch (xreview 476 r3 1): no scalar KILL of $LP
-ign=$(grep -n 'SigIgn' "$S" | head -1 | cut -d: -f1); rep=$(grep -n '>&3 || exit 70' "$S" | head -1 | cut -d: -f1)
+ign=$(grep -nF '& 16384)) -ne 0 ]; do' "$S" | head -1 | cut -d: -f1); rep=$(grep -n '>&3 || exit 70' "$S" | head -1 | cut -d: -f1)
 [ -n "$ign" ] && [ -n "$rep" ] && [ "$ign" -lt "$rep" ] && ok "side: the leader's report follows the watchdog's SigIgn check" \
   || bad "report order: SigIgn at [$ign], report at [$rep]"
 ! grep -qE 'kill -KILL "?\$LP' "$S" && ok "side: no KILL of the launch's scalar pid" || bad "a KILL of \$LP remains: $(grep -nE 'kill -KILL "?\$LP' "$S")"

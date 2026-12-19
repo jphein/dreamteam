@@ -241,23 +241,39 @@ sides_ours() {   # 0 when $1 is the side leader THIS run launched, $2 its watchd
   [ "${a[3]:-}" = heavy-run-sides ] && [ "${a[4]:-}" = "$$" ] && [ "${a[5]:-}" = "$HS" ] || return 1
   read -r g _ <<<"$(pgstate "$w")"; [ "$g" = "$p" ]
 }
+sides_held() {   # 0 while group $1 still holds this launch's leader or watchdog: in the group, not a zombie, argv tied to
+  # this run. A group with a live member keeps its number, so only then is "-$1" ours to signal (xreview 476 r3 3).
+  local q g st a
+  for q in "$1" "$SWD"; do
+    read -r g st <<<"$(pgstate "$q")"; [ "$g" = "$1" ] && [ "$st" != Z ] || continue
+    mapfile -d '' -t a 2>/dev/null < "/proc/$q/cmdline" || continue
+    [ "${a[3]:-}" = heavy-run-sides ] && [ "${a[4]:-}" = "$$" ] && [ "${a[5]:-}" = "$HS" ] && return 0
+  done
+  return 1
+}
 sides_stop() {   # TERM the group; KILL it once only the watchdog is left (it ignores TERM, so it guards the whole
-  # cleanup: xreview 476 r2 2) or after 2 s; then check that none survives
+  # cleanup: xreview 476 r2 2) or after 2 s; then check that none survives. Each signal goes to the group's number only
+  # while sides_held ties it to this launch: once --side-max (or anything) has ended the leader and the watchdog, that
+  # number may be any new group's, so nothing is sent. Left open: the watchdog ending the group in the instant between
+  # the check and the signal, and the kernel handing the number to a new group within that instant.
   local g=$SPG w=$SWD i n wg wst; [ -n "$g" ] || return 0; SPG=""
+  sides_held "$g" || { echo "heavy-run: side group $g already ended (--side-max, or its leader and watchdog are gone); not signalled" >&2; return 0; }
   kill -TERM -- "-$g" 2>/dev/null
   for i in $(seq 20); do
     n=$(members "$g"); [ "$n" = 0 ] && break
     if [ "$n" = 1 ]; then read -r wg wst <<<"$(pgstate "$w")"; [ "$wg" = "$g" ] && [ "$wst" != Z ] && break; fi
     sleep 0.1
   done
-  kill -KILL -- "-$g" 2>/dev/null   # no wait on the leader: unbounded if it never dies; a zombie is not counted
+  # KILL only while still tied (the watchdog may have ended the group meanwhile); never a wait on the leader: unbounded
+  # if it never dies. The count after it is a report only (a zombie is not counted).
+  ! sides_held "$g" || kill -KILL -- "-$g" 2>/dev/null
   for i in $(seq 50); do n=$(members "$g"); [ "$n" = 0 ] && return 0; sleep 0.1; done
   echo "heavy-run: $n side process(es) of group $g survive the group KILL" >&2; return 1
 }
 if [ ${#SIDES[@]} -gt 0 ]; then
   HS=$(pstart $$) || { echo "heavy-run: cannot read this run's start time for the side watchdog; CMD not run" >&2; exit 70; }
   # The group leader checks that it leads a group and a session of its own, starts the watchdog (it ignores TERM; it
-  # KILLs the group when this wrapper is gone or SIDEMAX runs out), says "<its pid> <the watchdog's pid>" on fd 3, a
+  # KILLs the group when this wrapper is gone or SIDEMAX runs out), waits until the watchdog ignores TERM, says "<its pid> <the watchdog's pid>" on fd 3, a
   # pipe only this launch holds (no file: xreview 476 r2 1), closes it, and only then starts each side. Not a leader:
   # it starts nothing, since a watchdog's `kill -KILL 0` would then land in the caller's group. setsid forks when its
   # caller leads a group, so $! is not always the leader: the pid comes from the pipe and is checked by sides_ours.
@@ -267,14 +283,19 @@ if [ ${#SIDES[@]} -gt 0 ]; then
     read -r s < "/proc/$$/stat" || exit 70; s=${s##*) }; read -r _ _ g sid _ <<<"$s"
     [ "$g" = "$$" ] && [ "$sid" = "$$" ] || exit 70
     { trap "" TERM; end=$((SECONDS + max)); while [ $SECONDS -lt $end ] && [ "$(pstart "$hr")" = "$hs" ]; do sleep 1; done; kill -KILL 0; } 3>&- &
-    echo "$$ $!" >&3 || exit 70
+    w=$! i=0   # report only once the watchdog ignores TERM (its SigIgn bit 15, 16384): xreview 476 r3 2
+    until m=""; while read -r k v; do [ "$k" = SigIgn: ] && m=$v; done 2>/dev/null < "/proc/$w/status"
+      [ -n "$m" ] && [ $((16#$m & 16384)) -ne 0 ]; do i=$((i + 1)); [ $i -lt 100 ] || exit 70; sleep 0.05; done
+    echo "$$ $w" >&3 || exit 70
     exec 3>&-
     for c; do bash -c "$c" & done
     wait' heavy-run-sides "$$" "$HS" "$SIDEMAX" "${SIDES[@]}" 3>&1 1>&"$SO" {SO}>&- 9>&-)
-  LP=$!; exec {SO}>&-
+  exec {SO}>&-
   p="" w=""; read -r -t 5 p w _ <&"$HP"; exec {HP}<&-
   if ! sides_ours "$p" "$w"; then   # no leader of its own group and session said so, or it died at once: no CMD
-    kill -KILL "$LP" 2>/dev/null   # our own child only; never a group we could not tie to this launch
+    # No pid is signalled here (xreview 476 r3 1): $! may already be reaped and reused. A leader that is no leader
+    # exits before it starts anything; one that reports late meets a closed pipe and exits before any side; and a
+    # watchdog it started KILLs its own group within a second of this wrapper being gone.
     echo "heavy-run: the side processes did not get a process group of their own; CMD not run" >&2; exit 70
   fi
   SPG=$p SWD=$w
