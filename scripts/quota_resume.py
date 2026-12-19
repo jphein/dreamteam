@@ -123,6 +123,9 @@ with no dialog, queue or working marker, checked again before the text and again
 that box must also be POSITIVELY the composer: the frame's two rules enclose exactly one line, the ❯ line, and it is
 not shaped like a menu option (not_a_composer), on every one of those captures. The window from the last capture to
 its key remains (tmux cannot check and type in one step): see the residual-window note in seat_wall.
+2026-12-19 09:4x (Sen; #514 DO-NOT-MERGE in rounds 1 and 2, both on this path): THE SEAT PATH IS OFF. Unless
+QUOTA_RESUME_SEAT_TYPE is exactly 1 a seat wall is seen and named in the line and nothing is typed; the unit sets
+nothing. It comes back through its own Flow row, a composer-positive test first.
 
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_QUOTA_URL (the proxy's quota endpoint; default http://127.0.0.1:3456/teamclaude/quota),
@@ -197,6 +200,10 @@ SEAT_RETRY = 1800
 QUOTA_URL = os.environ.get("QUOTA_RESUME_QUOTA_URL") or "http://127.0.0.1:3456/teamclaude/quota"
 SEAT_KEY_GAP = float(os.environ.get("QUOTA_RESUME_KEY_GAP") or 2)
 SEAT_READBACK = float(os.environ.get("QUOTA_RESUME_READBACK") or 5)
+# THE SEAT PATH IS OFF unless QUOTA_RESUME_SEAT_TYPE is exactly 1 (Sen 2026-12-19 09:4x: dreamteam 514 was
+# DO-NOT-MERGE twice on it). Off, a seat wall is seen and named in the line and nothing is typed; the unit sets
+# nothing. Its own Flow row brings it back, a composer-positive test first.
+SEAT_TYPE = os.environ.get("QUOTA_RESUME_SEAT_TYPE") == "1"
 
 TMUX_SOCKET = os.environ.get("QUOTA_RESUME_TMUX_SOCKET") or f"/tmp/tmux-{os.getuid()}/default"
 TMUX = ["tmux", "-S", TMUX_SOCKET]        # the ONE way tmux is called here: always this socket, never a guess
@@ -617,6 +624,9 @@ def seat_wall(pid, cmd, name, raw, v):
     if DRY:
         print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves(pid)[0]} model={pane_family(pid)}")
         return
+    if not SEAT_TYPE:   # off (above): seen and named, never typed into; the wall waits for its reset
+        walled.append((name, why + "the seat path is off (QUOTA_RESUME_SEAT_TYPE is not 1): not typed into"))
+        return
     # 1. a seat first (for the pane's model): with none, the pane is not touched at all
     serves, held = proxy_serves(pid)
     if not serves:
@@ -812,7 +822,7 @@ for pid, cmd, raw in all_panes:
     log(f"resumed {pid} ({cmd}) after {'a failover turn' if failover else 'quota error'}, waited {int(now-first)}s")
 if DRY:
     print(f"dry-run: {read} panes read via {TMUX_SOCKET}" + (" (no server on that socket)" if NO_SERVER else ""))
-    print(f"dry-run: seat wall gap={SEAT_KEY_GAP:g}s readback={SEAT_READBACK:g}s retry={SEAT_RETRY}s")
+    print(f"dry-run: seat wall gap={SEAT_KEY_GAP:g}s readback={SEAT_READBACK:g}s retry={SEAT_RETRY}s typing={'on' if SEAT_TYPE else 'off'}")
 if not DRY:
     state = {k: v for k, v in state.items() if k in seen_now or (k.startswith("_failover:") and any(t > now - 3600 for t in v))
              or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)}
