@@ -20,6 +20,14 @@ EOF
   else echo "$1: red ($(grep -c '^  FAIL' "$T/out") failing)"; red=$((red+1)); fi
 }
 G=lane-tools-gate
+m "key dropped from the log line"  $G '        log(rec)
+    except OSError as e:' '        rec.pop("key", None)
+        log(rec)
+    except OSError as e:'
+m "--as optional again"           $G '    if who is None:
+        raise Refused("--as WHO is required' '    if False:
+        raise Refused("--as WHO is required'
+m "--key not checked"             $G '    if len(args) != 2 or args[0] != "--key" or not WHO_RE.fullmatch(args[1]):' '    if False:'
 m "verb check dropped"            $G 'if len(argv) < 2 or argv[1] not in VERBS[tool]:' 'if len(argv) < 2:'
 m "gh auth allowed"               $G '"gh": frozenset({"api"}),' '"gh": frozenset({"api", "auth"}),'
 m "gh -F k=@path allowed"         $G 'if val.startswith("@") and val != "@-":' 'if False:'

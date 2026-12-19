@@ -20,8 +20,13 @@ else can run through that key.
 
 - **No file arguments.** A file argument names a path on the lead host: a lane-host path means nothing there, and a
   lead-host path would leak that file. Content goes on stdin, which ssh passes through.
-- **Optional `--as WHO`** (`^[a-z0-9][a-z0-9-]{0,31}$`) is exported to the tool as `ASK_WHO`, `GMAIL_FETCH_WHO` and
-  `GH_PACED_WHO`. The wrapper sends the first of those three it finds set on the lane host, in that order.
+- **Every call names its caller twice.**
+  - `--key LABEL` is the gate's own argument, written in the `authorized_keys` line. The caller cannot change it, so it
+    is **key-bound**: it says which key made the call.
+  - `--as WHO` is required. It is the lane's name as the caller claims it: **caller-claimed**. It is exported to the
+    tool as `ASK_WHO`, `GMAIL_FETCH_WHO` and `GH_PACED_WHO`. The wrapper sends the first of those three it finds set on
+    the lane host, in that order, and refuses locally when none is set.
+  - Both labels match `^[a-z0-9][a-z0-9-]{0,31}$`. A forced command without exactly `--key LABEL` refuses every call.
 - **Never a shell.** The wire format is `v1` followed by one urlsafe base64 item per argv word (padded). The gate decodes it
   and starts the tool with `execv`, so a `;`, a `$( )` or a quote in an argument is only data.
 - **Fixed program paths.** Each tool's path comes from `~/.config/lane-tools/tools.conf` on the lead host
@@ -37,10 +42,12 @@ Every call, allowed or refused, is logged before the tool starts. The log is one
 
 Each line carries:
 - `time`, in UTC;
-- `who`;
+- `key`, key-bound (null only when the forced command lacks `--key`);
+- `who`, caller-claimed (null when the call had no valid `--as`);
+- `trust`: `{"who": "caller-claimed", "key": "key-bound"}`;
 - `client`, the address from `SSH_CONNECTION`;
 - `verdict` and `reason`;
-- `argv`, with each item cut at 2000 characters.
+- `argv`, the tool's argv without the `--as` pair, with each item cut at 2000 characters.
 
 If the line cannot be written, the call is refused: nothing runs unlogged.
 
@@ -59,8 +66,10 @@ jq -c 'select(.verdict == "refused")' ~/.local/state/lane-tools-gate/calls.log |
    - Add one line to `~/.ssh/authorized_keys`, with the absolute path to the gate:
 
      ```
-     restrict,command="/abs/path/to/dreamteam/scripts/lane-tools-gate" ssh-ed25519 AAAA… lane-tools
+     restrict,command="/abs/path/to/dreamteam/scripts/lane-tools-gate --key <label>" ssh-ed25519 AAAA… lane-tools
      ```
+
+     `<label>` names this key in every log line, for example the lane host's role. One key, one label.
 
      `restrict` turns off port, agent and X11 forwarding and the pty. `command=` means sshd runs the gate whatever the
      client sends.
@@ -76,7 +85,8 @@ jq -c 'select(.verdict == "refused")' ~/.local/state/lane-tools-gate/calls.log |
      KEY=<path to the private key from step 2>
      ```
 5. **Check the round trip.** On the lane host:
-   - `gh api user --jq .login` answers;
+   - with `ASK_WHO` set to the lane's name, `gh api user --jq .login` answers;
+   - with no who variable set, the wrapper refuses (exit 126) before ssh;
    - `gh auth token` is refused with exit 126;
    - the lead host's log has a line for each.
 6. **Pin claude.** On the lead host, run `scripts/claude-pin.sh <lane-host> --dry-run`, then run it again without

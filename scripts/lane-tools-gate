@@ -4,16 +4,19 @@
 A lane host reaches three tools whose credentials stay on the lead host: gh (api only), gmail-fetch (read and draft verbs)
 and plan-chat (the conversation verbs). The authorized_keys line is
 
-    restrict,command="<abs path>/lane-tools-gate" ssh-ed25519 AAAA… lane-tools
+    restrict,command="<abs path>/lane-tools-gate --key <label>" ssh-ed25519 AAAA… lane-tools
 
 so sshd runs this program whatever the client asked for, and the client's request arrives in SSH_ORIGINAL_COMMAND.
+`--key LABEL` (^[a-z0-9][a-z0-9-]{0,31}$) is this program's own argument, written in authorized_keys: the caller cannot
+change it, so it names the KEY that made the call. A forced command without exactly `--key LABEL` refuses every call.
 
 Wire format: `v1 <b64> <b64> …`, single spaces, each item the urlsafe base64 (padded) of one argv item's UTF-8 bytes.
 Nothing here parses shell text: no shell, no shlex, no eval, and the tool is started with os.execv. Anything that is not
 exactly that format refuses.
 
-  [--as WHO] TOOL VERB ARGS…
-    WHO   ^[a-z0-9][a-z0-9-]{0,31}$, exported to the tool as ASK_WHO, GMAIL_FETCH_WHO and GH_PACED_WHO.
+  --as WHO TOOL VERB ARGS…
+    WHO   REQUIRED, ^[a-z0-9][a-z0-9-]{0,31}$: the lane's name, as the caller claims it. Exported to the tool as ASK_WHO,
+          GMAIL_FETCH_WHO and GH_PACED_WHO. A call without it refuses (and is logged with who null).
     TOOL  gh | gmail-fetch | plan-chat. Its absolute path comes from ~/.config/lane-tools/tools.conf (`name=/abs/path`
           lines); no entry, a relative path or a path that is not an executable file refuses. Never a PATH lookup.
     VERB  argv[1], from the tool's allowlist (VERBS below). gh: api only, so `gh auth token` (which prints the token)
@@ -24,8 +27,9 @@ exactly that format refuses.
   (REFUSED_FLAGS is the hook for one).
 
 Every call, allowed or refused, appends one JSON line to ~/.local/state/lane-tools-gate/calls.log (dir 0700, file 0600,
-O_APPEND, never through a symlink) BEFORE the tool starts: time, who, the client address from SSH_CONNECTION, verdict,
-reason, argv (each item cut at 2000 chars). A line that cannot be written refuses the call: nothing runs unlogged.
+O_APPEND, never through a symlink) BEFORE the tool starts: time, key (key-bound, from --key), who (caller-claimed, from
+--as), trust (those two marks), the client address from SSH_CONNECTION, verdict, reason, argv (the tool's argv without
+the --as pair, each item cut at 2000 chars). A line that cannot be written refuses the call: nothing runs unlogged.
 
 Exit: the tool's own status (execv replaces this process; stdin, stdout and stderr are the ssh session's) · 126 refused,
 with one line on stderr.
@@ -131,6 +135,13 @@ def tool_path(tool):
     raise Refused("tools.conf has no entry for %s" % tool)
 
 
+def key_label(args):
+    """The --key LABEL the forced command carries (this program's own argv); Refused unless it is exactly that."""
+    if len(args) != 2 or args[0] != "--key" or not WHO_RE.fullmatch(args[1]):
+        raise Refused("the forced command carries no valid --key LABEL (fix its authorized_keys line)")
+    return args[1]
+
+
 def judge(argv):
     """-> (who, tool, rest, path) for an allowed call; Refused otherwise."""
     who = None
@@ -138,6 +149,8 @@ def judge(argv):
         if len(argv) < 2 or not WHO_RE.fullmatch(argv[1]):
             raise Refused("--as needs a name matching %s" % WHO_RE.pattern)
         who, argv = argv[1], argv[2:]
+    if who is None:
+        raise Refused("--as WHO is required (the lane's name)")
     if not argv:
         raise Refused("no tool named")
     tool = argv[0]
@@ -172,12 +185,16 @@ def log(record):
 def main():
     wire = os.environ.get("SSH_ORIGINAL_COMMAND")
     rec = {"time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "who": None,
+           "trust": {"who": "caller-claimed", "key": "key-bound"},
            "client": (os.environ.get("SSH_CONNECTION") or "").split(" ")[0] or None, "verdict": "refused", "reason": "",
            "argv": []}
+    rec["key"] = None
     allowed = None
     try:
+        rec["key"] = key_label(sys.argv[1:])
         argv = decode(wire)
-        rec["argv"] = [a[:LOG_ITEM_MAX] for a in argv]
+        shown = argv[2:] if len(argv) >= 2 and argv[0] == "--as" else argv     # the --as pair is in "who"
+        rec["argv"] = [a[:LOG_ITEM_MAX] for a in shown]
         allowed = judge(argv)
         rec["who"] = allowed[0]
         rec["argv"] = [a[:LOG_ITEM_MAX] for a in [allowed[1]] + allowed[2]]     # the tool's argv; --as is in "who"

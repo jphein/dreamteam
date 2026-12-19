@@ -50,8 +50,16 @@ is absent. One check, "the tool still got the whole item", passed on a missing f
 the file before the red commit. In the fix commit one case was added: v2 with good items. Without it, a mutant accepting
 any wire version would survive.
 
-**Mutants (tests/perturb-lane-tools-gate.sh, by hand, on a lane host): 18.** Each removes one rule:
-- in the gate: the verb check; gh auth; `-F k=@path`; `--input path`; the gmail-fetch file flags; the log before exec;
+**Addition, caller attribution (the lead, 12:0x):** red 835352d, 15 of 163 failing at 870564a. Pinned:
+- `--key LABEL` is required in the forced command: none, a bare `--key`, a bad label, an extra argument, another option
+  and a 33-character label each refuse, and the line is logged with key null;
+- `--as` is required: without it the call refuses, logged with who null and key set;
+- every line has `who`, `key` and the marks who=caller-claimed and key=key-bound;
+- the wrapper refuses locally with no who variable set, and its call is logged with the key-bound label.
+Three mutants were added for it.
+
+**Mutants (tests/perturb-lane-tools-gate.sh, by hand, on a lane host): 21.** Each removes one rule:
+- in the gate: `key` dropped from the log line; `--as` optional again; the `--key` check; the verb check; gh auth; `-F k=@path`; `--input path`; the gmail-fetch file flags; the log before exec;
   a log failure; the log followed through a symlink; a PATH lookup; the `--as` check; the wire version; a NUL item; a
   shell over the joined argv;
 - in the wrapper: the local file-flag refusal; the who order;

@@ -5,8 +5,9 @@
 # early the forms the gate refuses because they name a FILE (a lane-host path means nothing on the lead host).
 #
 # Wire format: `v1 <b64> …`, one item per argv word, urlsafe base64 of its bytes (the gate's docstring). No word is ever
-# put through a shell on either side. `--as WHO` leads when ASK_WHO, GH_PACED_WHO or GMAIL_FETCH_WHO is set (the first
-# one set, in that order). stdin, stdout, stderr and the exit status are the remote tool's (ssh passes them through).
+# put through a shell on either side. `--as WHO` always leads: the first of ASK_WHO, GH_PACED_WHO, GMAIL_FETCH_WHO that
+# is set (the lane's name; the gate refuses a call without it, so this side refuses first, with the reason). stdin,
+# stdout, stderr and the exit status are the remote tool's (ssh passes them through).
 #
 # ~/.config/lane-tools/client.conf:  HOST=<ssh destination of the lead host>   KEY=<private key made for this only>
 # Exit: the tool's status · 126 refused here (one line on stderr) · 255 ssh itself failed.
@@ -53,8 +54,8 @@ done
 enc() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_'; }
 who=""
 for w in "${ASK_WHO:-}" "${GH_PACED_WHO:-}" "${GMAIL_FETCH_WHO:-}"; do [ -n "$w" ] && { who=$w; break; }; done
-wire="v1"
-[ -n "$who" ] && wire="$wire $(enc --as) $(enc "$who")"
+[ -n "$who" ] || refuse "set ASK_WHO (or GH_PACED_WHO / GMAIL_FETCH_WHO) to this lane's name: every call names its caller"
+wire="v1 $(enc --as) $(enc "$who")"
 wire="$wire $(enc "$tool")"
 for a in "$@"; do wire="$wire $(enc "$a")"; done
 exec ssh -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -- "$HOST" "$wire"
