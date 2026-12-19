@@ -113,8 +113,12 @@ the per-seat notice at 19:12:29 with live_seats 6; at 19:13:31 this script press
 and read back "bounced": the faint text was Claude Code's predicted next prompt, and Enter on a placeholder sends
 nothing (no message reached the lane's transcript). The pane was then held for the retry interval until the lead typed
 by hand. Faint text in a walled box is always a placeholder (the 12-04 row's "Resend your message to try again" is one
-too), so such a box gets the empty box's path: "continue", the gap, Enter. Enter alone is kept for TYPED text. The
-retry is once per 30 min per pane (it was 10). With no seat, nothing is typed, as before.
+too), so such a box gets the empty box's path: "continue", the gap, Enter. The retry is once per 30 min per pane (it
+was 10). With no seat, nothing is typed, as before. And a TYPED box gets no key at all (Sen 20:1x on #514: a tool that
+types into agents' panes never answers a prompt for them): typed text is a draft, or the ❯ cursor line of a menu the
+dialog words do not name, and Enter would choose for the agent. Before this the seat path pressed Enter on it, the
+one path that broke this file's first promise. So the seat path types only into an empty or faint box, inside a frame,
+with no dialog, queue or working marker, checked again before the text and again before Enter.
 
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_QUOTA_URL (the proxy's quota endpoint; default http://127.0.0.1:3456/teamclaude/quota),
@@ -149,8 +153,8 @@ BLANKISH = re.compile(r"^[\s│─┃┆┊╎┊]*$")   # whitespace or leftove
 # THE PER-SEAT WALL (Flow row efbe60b2, TOOLING-FRICTION 12-04 13:1x; three on 2026-12-05 with live_seats ≥ 1). Not the
 # proxy's ● block: Claude Code's own footer line below the input box, "⚠ Usage limit reached · limit resets 1pm ·
 # clau.de/wrap-up", with the message that bounced put back in the box rendered FAINT (pane_plain reads it as ghost).
-# The seat is not the pool: there is no reset to wait for when another seat serves, so the pane gets Enter on a TYPED
-# line AT ONCE (or "continue" then Enter when the box is empty or holds only a faint placeholder: 2026-12-18),
+# The seat is not the pool: there is no reset to wait for when another seat serves, so the pane gets "continue" then
+# Enter AT ONCE when the box is empty or holds only a faint placeholder (2026-12-18; a TYPED box gets no key),
 # SEAT_KEY_GAP seconds between text and Enter, a
 # read-back of SEAT_READBACK seconds that decides resumed or bounced, at most once per SEAT_RETRY seconds per pane.
 # Only the footer counts: the same words above the box are a quote (a report, an echo), never a wall.
@@ -565,6 +569,13 @@ def seat_wall(pid, cmd, name, raw, v):
     if st == "queued":
         walled.append((name, why + "input is queued behind a turn: not typed into"))
         return
+    # TYPED text is somebody's: a draft, or the cursor line of a menu whose words the dialog check does not know
+    # (Claude Code draws a menu's cursor as ❯ too, and Enter on it would choose for the agent). A tool that types
+    # into agents' panes never answers a prompt for them (Sen 2026-12-18 20:1x on dreamteam #514), so a typed box
+    # gets no key, as on every other path of this script.
+    if st == "typed":
+        walled.append((name, why + "typed text in its box: not typed into"))
+        return
     key = "_seat:" + pid
     last = state.get(key)
     if isinstance(last, (int, float)) and now < last + SEAT_RETRY:
@@ -587,33 +598,28 @@ def seat_wall(pid, cmd, name, raw, v):
         log(f"skip {pid}: the pane changed between the first look and the key; no key sent")
         walled.append((name, why + "changed while being looked at: left alone, looked at again next run"))
         return
-    # 3. the keys: Enter on a line TYPED in the box; an empty box, or one holding only faint text, gets the text,
-    #    SEAT_KEY_GAP seconds, then Enter. Faint text is Claude Code's placeholder (its predicted next prompt, or
-    #    "Resend your message to try again"), and Enter on a placeholder sends nothing (2026-12-18 19:13:31,
-    #    morpheus-raven: "bounced", no message reached the transcript). Each key checked; a refused key is
-    #    reported and is not a try.
-    did = "Enter pressed on the line in its box"
+    # 3. the keys, only ever into an EMPTY box or one holding only faint text: the text, SEAT_KEY_GAP seconds, then
+    #    Enter. Faint text is Claude Code's placeholder (its predicted next prompt, or "Resend your message to try
+    #    again"), and Enter on a placeholder sends nothing (2026-12-18 19:13:31, morpheus-raven: "bounced", no message
+    #    reached the transcript), so typing replaces it. Each key checked; a refused key is reported and is not a try.
+    did = "continue typed"
     failed = None
-    if st in ("empty", "ghost"):
-        did = "continue typed"
-        message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
-        if not keys(pid, "-l", message):
-            failed = "the text was refused: nothing sent"
-        else:
-            time.sleep(SEAT_KEY_GAP)
-            # the pane AGAIN before Enter (round 1 X3): the box must hold exactly our text, the notice still in the
-            # footer, nobody working, no dialog; else the text is left where it is and nothing is sent
-            gap_raw = capture(pid)
-            gap = look(gap_raw)
-            if (gap is None or gap["kind"] is not None or not gap["seat"] or gap["working"] or gap["dialog"] or gap["continuing"]
-                    or pane_state(gap_raw)[1] != message):
-                log(f"changed during the gap {pid}: text left in the box, no Enter")
-                walled.append((name, why + did + ", changed during the gap: text left in the box, no Enter"))
-                return
-            if not keys(pid, "Enter"):
-                failed = "the text is typed but Enter was refused: it sits in the box"
-    elif not keys(pid, "Enter"):
-        failed = "Enter was refused: nothing sent"
+    message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
+    if not keys(pid, "-l", message):
+        failed = "the text was refused: nothing sent"
+    else:
+        time.sleep(SEAT_KEY_GAP)
+        # the pane AGAIN before Enter (round 1 X3): the box must hold exactly our text, the notice still in the
+        # footer, nobody working, no dialog; else the text is left where it is and nothing is sent
+        gap_raw = capture(pid)
+        gap = look(gap_raw)
+        if (gap is None or gap["kind"] is not None or not gap["seat"] or gap["working"] or gap["dialog"] or gap["continuing"]
+                or pane_state(gap_raw)[1] != message):
+            log(f"changed during the gap {pid}: text left in the box, no Enter")
+            walled.append((name, why + did + ", changed during the gap: text left in the box, no Enter"))
+            return
+        if not keys(pid, "Enter"):
+            failed = "the text is typed but Enter was refused: it sits in the box"
     if failed:
         log(f"send failed {pid}: seat wall, {failed}")
         global refused
