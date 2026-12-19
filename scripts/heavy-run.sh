@@ -25,6 +25,24 @@
 # checks while others are ahead, default 2).
 #
 #   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
+#   heavy-run.sh --detach LOG [any of the above] -- CMD [ARG...]
+#
+# DETACHED, or capped (friction ffbb05b, 2026-12-19): under memory pressure Claude Code reaps a session's
+# background shells, and every gate that ran as one died with it (the lead's watches, a lane's mutant run, two gpu0
+# ssh gates). --detach LOG starts this same run (its --host/--dir/--wait/--who) as a transient user unit
+# (systemd-run --user --collect, unit heavy-run-<who>-<epoch>-<pid>), stdout and stderr appended to LOG (an absolute
+# path in an existing directory), and returns at once: 0 with the unit's name, or 75 when systemd-run could not
+# start it (CMD not run). The unit gets PATH and every HEAVY_RUN_* variable, nothing else of the caller's
+# environment; LOG's last line is `heavy-run: exit N at <time>`, N the run's own status. The unit belongs to the user
+# manager, not to the session, so the session's reaper cannot reach it (needs lingering for a run that must outlive
+# the login; serialhub and gpu0 linger). An ATTACHED run inside a Claude Code session (CLAUDECODE set) is stopped
+# after HEAVY_RUN_ATTACHED_MAX seconds (default 60; the queue wait counts) with exit 124 and a line saying to run it
+# with --detach LOG; --attached lifts the limit for a caller that is not reaped (a script, a unit, a person's shell
+# under Claude Code that knows better). The cap keys on CLAUDECODE, not on the host: the reaper belongs to the
+# session, wherever it calls from, and a session on familiar or katana is reaped the same as one on a lane host.
+# Outside a Claude Code session nothing changes. --probe is never limited. A capped run sets HEAVY_RUN_CAPPED=1 for
+# what it starts, and a run that finds it set is not capped again: the outer limit already bounds it, and a copy
+# that ignored --attached could otherwise cap itself again and again, each in a new process group.
 #
 # --host runs the job on a lane host instead of here (Sen 2026-12-15 05:10, Flow 2c575e47: serialhub, gpu0, gpu1).
 # `auto` looks at the hosts in HEAVY_RUN_HOSTS (default "serialhub gpu0 gpu1"), in that order, and takes the FIRST
@@ -39,12 +57,12 @@
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--detach LOG | --attached] [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 
 WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0
+HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
@@ -52,6 +70,8 @@ while [ $# -gt 0 ]; do
     --probe) PROBE=1; shift ;;
     --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
+    --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
+    --attached) ATTACHED=1; shift ;;
     --) shift; break ;;
     *) usage ;;
   esac
@@ -61,6 +81,35 @@ if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage
 WAIT=$((10#$WAIT))
 [ "$DIRSET" = 0 ] || [ -n "$HOST" ] || { echo "heavy-run: --dir goes with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
+[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
+[ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
+
+# the same run again, for the unit or under the cap: its own options, never --detach, always --attached
+again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); }
+if [ -n "$DETACH" ]; then
+  case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
+  [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
+  again
+  unit="heavy-run-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$(date +%s)-$$"
+  envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
+  "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
+    -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
+    bash -c 'bash "$@"; echo "heavy-run: exit $? at $(date +%Y-%m-%dT%H:%M:%S%z)"' heavy-run "$(readlink -f -- "$0")" "${AGAIN[@]}" -- "$@" < /dev/null
+  r=$?
+  [ "$r" = 0 ] || { echo "heavy-run: systemd-run could not start the job (rc $r); CMD not run" >&2; exit 75; }
+  echo "heavy-run: detached as $unit.service; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
+  exit 0
+fi
+if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
+  MAX=${HEAVY_RUN_ATTACHED_MAX:-60}; [[ "$MAX" =~ ^[1-9][0-9]{0,5}$ ]] || MAX=60
+  echo "heavy-run: attached inside a Claude Code session: limited to ${MAX}s (its reaper kills session background shells); a long job: --detach LOG" >&2
+  again
+  HEAVY_RUN_CAPPED=1 timeout -k 5 "$MAX" bash "$(readlink -f -- "$0")" "${AGAIN[@]}" -- "$@"; r=$?
+  case $r in
+    124|137) echo "heavy-run: stopped after ${MAX}s (attached inside a Claude Code session); run it again with --detach LOG" >&2; exit 124 ;;
+  esac
+  exit "$r"
+fi
 
 if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's lock is never touched here
   okname() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; }
@@ -93,7 +142,10 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   [ -n "$pick" ] || { echo "heavy-run: no host can run it ($said); CMD not run" >&2; exit 75; }
   echo "heavy-run: on $pick ($said)" >&2
   run="cd -- $(q "$DIR") && export PATH=\"\$HOME/.local/bin:\$HOME/.local/share/mise/shims:\$PATH\""
-  run="$run && exec bash $(q "$SELF") --wait $WAIT --who $(q "$WHO") --"
+  # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
+  # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
+  att=""; [ "$pick" != "$ME" ] || att=" --attached"
+  run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO") --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if [ "$pick" = "$ME" ]; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
