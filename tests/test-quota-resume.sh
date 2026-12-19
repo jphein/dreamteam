@@ -590,6 +590,17 @@ cp "$SEATFX" "$T/seatpane"
 # a pane that resumed: the read-back shows it working (the footer's spinner), the box empty
 working_pane() { printf '%s\n' '● Working on it' '' '────────' '❯ ' '────────' '✢ Wibbling… (3m 49s · ↓ 17.0k tokens)' > "$1"; }
 
+# THE SEAT PATH IS OFF (Sen 2026-12-19 09:4x: dreamteam 514 was DO-NOT-MERGE twice on it, so it stays off; its own
+# Flow row brings it back with a composer-positive test first). Unset or anything but 1, QUOTA_RESUME_SEAT_TYPE
+# leaves a seat-walled pane untouched, says so in the line, and the unit sets nothing.
+sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; ( unset QUOTA_RESUME_SEAT_TYPE; sreal )
+t "seat path off by default: a seat serving, the placeholder box, and no key at all" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
+t "…the line names the wall and that the seat path is off" grep -q 'fx-seat (seat wall: the seat path is off' <<<"$(L)"
+sstart; ( QUOTA_RESUME_SEAT_TYPE=yes; export QUOTA_RESUME_SEAT_TYPE; sreal )
+t "seat path off for any value but 1 (yes): no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
+t "the unit does not turn the seat path on" bash -c '! grep -q QUOTA_RESUME_SEAT_TYPE "$1"/quota-resume.service "$1"/quota-resume.timer' _ "$ROOT/systemd"
+export QUOTA_RESUME_SEAT_TYPE=1   # the cases below test the path itself, ON
+
 sstart; cp "$SEATFX" "$T/pane"
 out=$(PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$QR" --dry-run --fixture "$T/pane" 2>&1)
 t "dry-run: the seat wall is seen, with the box's state and the seat count" grep -q 'seat wall, box=ghost, serves=True' <<<"$out"
