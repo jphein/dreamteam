@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# dreamteam tests — watch-once.sh repeats (Sen 12-18 21:1x): an identical "[check-fail] CHECK ..." line is printed once
+# per WATCH_ONCE_DEDUPE_SECS window, and the known ocloud2 fleetwatch-run red is skipped.
+# Hermetic: scripts/watch-once.sh runs WHOLE from a copy of the tree under test, with sen-watch.sh replaced by a stub
+# that prints the lines of $STUB_LINES and then sleeps a little; a private SEN_WATCH_STATE per case. No journal, no
+# network; the live watch, its state and its lock are never touched.
+# WO_ROOT: the tree under test (default this repo). The red run points it at the old tree.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="${WO_ROOT:-$HERE}"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; [ -n "${2:-}" ] && echo "      got: $2"; }
+
+R="$T/root"; mkdir -p "$R/scripts/lib"
+cp "$ROOT/scripts/watch-once.sh" "$R/scripts/watch-once.sh"
+cp "$ROOT/scripts/lib/die-with-parent.py" "$R/scripts/lib/die-with-parent.py"
+cat > "$R/scripts/sen-watch.sh" <<'EOF'
+#!/usr/bin/env bash
+cat "$STUB_LINES"
+sleep 2
+EOF
+
+# run <state dir> <lines...>: one watch-once run over those lines; stdout to $T/out, rc to $T/rc
+run() {
+  local st=$1; shift
+  printf '%s\n' "$@" > "$T/lines"
+  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+  echo $? > "$T/rc"
+}
+out() { cat "$T/out"; }
+rc()  { cat "$T/rc"; }
+
+CF='[check-fail] CHECK lane-liveness fail · 1 of 2 lanes silent · sweep'
+MARK='[agent-mail] a mail line'
+
+# 1. a first check-fail line is printed
+S1="$T/s1"; mkdir -p "$S1"
+run "$S1" "$CF"
+[ "$(out)" = "$CF" ] && [ "$(rc)" = 0 ] && ok "1: a new check-fail line is printed" || bad "1: a new check-fail line is printed" "$(out) rc=$(rc)"
+
+# 2. the identical line in the next run, inside the window, is skipped; the next line is the event
+run "$S1" "$CF" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "2: the identical check-fail line within 10 min is skipped" || bad "2: the identical check-fail line within 10 min is skipped" "$(out)"
+
+# 3. a third run: still skipped (three wakes in two minutes is the bug)
+run "$S1" "$CF" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "3: a third identical repeat is skipped too" || bad "3: a third identical repeat is skipped too" "$(out)"
+
+# 4. a check-fail line that differs is printed
+CF2="${CF/1 of 2/2 of 2}"
+run "$S1" "$CF2"
+[ "$(out)" = "$CF2" ] && ok "4: a different check-fail line is printed" || bad "4: a different check-fail line is printed" "$(out)"
+
+# 5. past the window the same line is printed again (the record is aged by rewriting its epoch)
+if [ -f "$S1/watch-once-seen" ]; then
+  awk -v old="$(( $(date +%s) - 601 ))" '{print old, $2}' "$S1/watch-once-seen" > "$S1/aged" && mv "$S1/aged" "$S1/watch-once-seen"
+fi
+run "$S1" "$CF"
+[ "$(out)" = "$CF" ] && ok "5: the same line after 10 min is printed again" || bad "5: the same line after 10 min is printed again" "$(out)"
+
+# 6. WATCH_ONCE_DEDUPE_SECS=0 turns the dedupe off
+S6="$T/s6"; mkdir -p "$S6"
+run "$S6" "$CF"
+printf '%s\n' "$CF" "$MARK" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$S6" WATCH_ONCE_DEDUPE_SECS=0 timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2>/dev/null
+[ "$(out)" = "$CF" ] && ok "6: a window of 0 prints every repeat" || bad "6: a window of 0 prints every repeat" "$(out)"
+
+# 7. lines that are not check-fail lines are never deduped
+S7="$T/s7"; mkdir -p "$S7"
+run "$S7" "$MARK"; first=$(out)
+run "$S7" "$MARK"
+[ "$first" = "$MARK" ] && [ "$(out)" = "$MARK" ] && ok "7: a repeated non-check-fail line is printed every time" || bad "7: a repeated non-check-fail line is printed every time" "$first / $(out)"
+
+# 8. when in doubt, PRINT: a state dir that cannot be written never silences a line (twice, with a stderr note)
+S8="$T/s8-missing/sub"
+run "$S8" "$CF"; first=$(out)
+run "$S8" "$CF"
+[ "$first" = "$CF" ] && [ "$(out)" = "$CF" ] && grep -q "printing it anyway" "$T/err" \
+  && ok "8: an unwritable state prints every time, with a stderr note" || bad "8: an unwritable state prints every time, with a stderr note" "$first / $(out) / $(cat "$T/err")"
+
+# 9. a corrupt state file is ignored and the line is printed
+S9="$T/s9"; mkdir -p "$S9"; printf 'garbage\n\0\0\nnot-a-number abc\n' > "$S9/watch-once-seen"
+run "$S9" "$CF"
+[ "$(out)" = "$CF" ] && ok "9: a corrupt state file does not silence a line" || bad "9: a corrupt state file does not silence a line" "$(out)"
+
+# 10. a record stamped in the future is not believed
+S10="$T/s10"; mkdir -p "$S10"
+h=$(printf '%s' "$CF" | sha256sum | cut -c1-32)
+echo "$(( $(date +%s) + 3600 )) $h" > "$S10/watch-once-seen"
+run "$S10" "$CF"
+[ "$(out)" = "$CF" ] && ok "10: a future-stamped record does not silence a line" || bad "10: a future-stamped record does not silence a line" "$(out)"
+
+# 11. the known ocloud2 fleetwatch-run red (host list cut to "…") is skipped
+S11="$T/s11"; mkdir -p "$S11"
+OC='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 6 of 22 steps failed (agent_creds, aptsources, cve_exposure, hostchecks, unitpath …): outside-facing hosts not read: … at 12-18 21:08 · realmwatch: journalctl --user -u realm-fleetwatch'
+run "$S11" "$OC" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "11: the ocloud2 fleetwatch-run variant is skipped" || bad "11: the ocloud2 fleetwatch-run variant is skipped" "$(out)"
+
+# 12. the existing jphein skip still holds, and another fleetwatch-run fail still comes through
+JP='[check-fail] CHECK fleetwatch-run fail · 1 of 22 steps failed (hostchecks): hosts not read: jphein at 12-18 07:23 · realmwatch'
+OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of 22 steps failed (aptsources) · realmwatch'
+run "$S11" "$JP" "$OTHER"
+[ "$(out)" = "$OTHER" ] && ok "12: the jphein skip holds; another fleetwatch-run fail is printed" || bad "12: the jphein skip holds; another fleetwatch-run fail is printed" "$(out)"
+
+echo "watch-once dedupe: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]
