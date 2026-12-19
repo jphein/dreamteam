@@ -105,20 +105,41 @@ def link(src, dst, **kw):
         raise OSError(18, "Invalid cross-device link")     # the backup dir is on another filesystem
     return real_link(src, dst, **kw)
 os.rename, os.link = rename, link
-if what in ("exec-swap", "exec-swap-file"):   # after the bytes were read as current, the leaf is replaced
+BIG = 32 << 20                           # exec-big / exec-grow: a sparse replacement, 32 MiB of holes
+if what in ("exec-swap", "exec-swap-file", "exec-big", "exec-grow"):   # after the bytes were read as current, the leaf is replaced
     real_read = cd.Deployer.read_at
     def read_at(dfd, name):
         data = real_read(dfd, name)
         if name == "a.sh" and not state["done"] and isinstance(data, bytes):
             state["done"] = True
+            state["want"] = len(data)
             os.rename(os.path.join(live, "hooks", "a.sh"), os.path.join(live, "hooks", "a.sh.aside"))
             if what == "exec-swap":            # ...by a symlink
                 os.symlink(arg, os.path.join(live, "hooks", "a.sh"))
-            else:                              # ...by ANOTHER regular file, mode 644 (#267: its bytes were never judged)
+            elif what == "exec-swap-file":     # ...by ANOTHER regular file, mode 644 (#267: its bytes were never judged)
                 with open(os.path.join(live, "hooks", "a.sh"), "w") as f: f.write(arg + "\n")
+                os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
+            else:                              # ...by a LARGE regular file, mode 644 (xreview 507 r1 #1)
+                with open(os.path.join(live, "hooks", "a.sh"), "w") as f: f.truncate(BIG)
                 os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
         return data
     cd.Deployer.read_at = staticmethod(read_at)
+if what in ("exec-big", "exec-grow"):    # count every byte read after the swap; arg is the file the count goes to
+    real_pread, real_fstat = os.pread, os.fstat
+    def pread(fd, n, off):
+        b = real_pread(fd, n, off)
+        if state["done"]:
+            state["read"] = state.get("read", 0) + len(b)
+        return b
+    def fstat(fd):
+        st = real_fstat(fd)
+        if what == "exec-grow" and state["done"] and st.st_size == BIG:   # it had the expected size when looked at,
+            t = list(st); t[6] = state["want"]                              # and grew after (st_size is field 6)
+            return os.stat_result(t)
+        return st
+    os.pread, os.fstat = pread, fstat
+    import atexit
+    atexit.register(lambda: open(arg, "w").write("%d\n" % state.get("read", 0)))
 sys.exit(cd.main(rest))
 PY
 core() { python3 -I "$TMP/drv.py" "$ROOT/scripts/lib" "$1" "$2" -- "$stdir/repo.git" "$HEADSHA" "$C" "$TMP/bk-$1" "projects/"; }
@@ -168,6 +189,17 @@ out=$(core exec-swap-file "not the repo's bytes")
   && ok "#267: a leaf swapped for another regular file between the read and the mode change is NOT made executable, keeps its bytes, and is counted ($e0 + 1)" \
   || bad "#267 regular-file swap: mode $(stat -c %a "$C/hooks/a.sh") bytes '$(cat "$C/hooks/a.sh")' edits $(edits_of "$out") (baseline $e0) / $out"
 rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+# xreview 507 r1 #1: the verification read is bounded by the size of the bytes judged current (3 here). A LARGE
+# replacement (32 MiB sparse) is refused on its size, and one that grows after fstat (faked: fstat reports the expected
+# size) is refused after at most size + 1 bytes; neither is made executable, both are counted
+for w in exec-big exec-grow; do
+  chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"
+  out=$(core "$w" "$TMP/read-$w")
+  [ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] && [ "$(cat "$TMP/read-$w")" -le 4 ] \
+    && ok "507 r1 #1 $w: the large replacement is NOT made executable, is counted, and at most size+1 bytes of it are read ($(cat "$TMP/read-$w"))" \
+    || bad "507 r1 #1 $w: mode $(stat -c %a "$C/hooks/a.sh") edits $(edits_of "$out") (baseline $e0) bytes read $(cat "$TMP/read-$w" 2>&1) / $out"
+  rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+done
 # tracked entries the job does not handle are never hidden behind an ok
 ln -s a.sh "$TMP/w/hooks/link.sh"; q -C "$TMP/w" add hooks/link.sh; q -C "$TMP/w" commit -m symlink; q -C "$TMP/w" push origin main
 out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*" local edits left alone, 1 tracked entries not handled (symlinks or odd names) · "*) ok "a tracked symlink: warn naming the unhandled entry, never 'all current'" ;; *) bad "tracked symlink: '$out'" ;; esac
