@@ -360,5 +360,78 @@ PATH="$T/oldenv:$PATH" bash "$S" --wait 20 -- bash -c 'exit 6' 2> "$T/e16c"; rc=
 [ $rc -eq 6 ] && grep -q 'no --default-signal; the job keeps the signal dispositions it inherited' "$T/e16c" \
   && ok "an env without --default-signal: said, the job still runs (6)" || bad "16c: rc $rc $(cat "$T/e16c")"
 
+# 17. --priority WHY: the NEXT slot after the current job (never a preemption), one slot at a time, logged with who
+# and why; the lead's own runs (HEAVY_RUN_LEADS, else config.json .flow.leads) give any reason, a lane's must quote the
+# lead's word with its time (lead HH:MM: "..."). A convention with a log, not an authorization boundary.
+export HEAVY_RUN_LEADS="lead-x"
+PL="$T/lock.priority.log"; rm -f -- "$PL"
+# 17a. order: a holder, then a normal waiter, then a priority waiter: the priority one runs second, the normal one third
+bash "$S" --wait 30 --who holder17 -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]" || bad "17a: holder never appeared"
+bash "$S" --wait 30 --who lane-n -- bash -c "echo normal >> '$T/ord17'" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]" || bad "17a: the normal waiter never queued"
+bash "$S" --wait 30 --who lead-x --priority "a gate for a fixed head outranks a rerun" -- bash -c "echo priority >> '$T/ord17'; cat '$H' > '$T/h17'" 2>/dev/null & W2=$!
+wait $W1 $W2 $BG; BG=""
+[ "$(tr '\n' ' ' < "$T/ord17")" = "priority normal " ] && ok "17a: the priority run takes the next slot, ahead of an earlier waiter" \
+  || bad "17a: order [$(tr '\n' ' ' < "$T/ord17" 2>/dev/null)]"
+grep -q '^who=lead-x .* priority=a gate for a fixed head outranks a rerun$' "$T/h17" && ok "17a: the holder line carries the priority reason" \
+  || bad "17a holder: $(cat "$T/h17" 2>/dev/null)"
+[ "$(grep -c . "$PL" 2>/dev/null)" = 1 ] && grep -q ' who=lead-x .*why=a gate for a fixed head outranks a rerun .*cmd=bash -c ' "$PL" \
+  && ok "17a: one line in the priority log, with who, why and the command" || bad "17a log: [$(cat "$PL" 2>/dev/null)]"
+# 17b. a lane without the lead's quoted word: 22, nothing run, nothing logged, no ticket left
+bash "$S" --wait 5 --who lane-b --priority "I am in a hurry" -- touch "$T/ran17b" 2> "$T/e17b"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran17b" ] && [ "$(grep -c . "$PL")" = 1 ] && [ "$(qcount)" -eq 0 ] \
+  && grep -q "quote the lead's word" "$T/e17b" && ok "17b: a lane's priority without the lead's word: 22, not run, not logged" \
+  || bad "17b: rc $rc, log $(grep -c . "$PL"), q $(qcount), $(cat "$T/e17b")"
+# 17c. a lane WITH the lead's quoted word and time runs, and is logged
+bash "$S" --wait 5 --who lane-c --priority 'lead 08:4x: "a gate that merges a fixed head outranks a rerun"' -- touch "$T/ran17c" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran17c" ] && grep -q ' who=lane-c .*why=lead 08:4x: "a gate' "$PL" && ok "17c: a lane quoting the lead runs, logged" \
+  || bad "17c: rc $rc, log [$(tail -n 1 "$PL")]"
+# 17d. one slot: while a live priority run waits, a second --priority is 75 at once, names the first, CMD not run
+bash "$S" --wait 30 --who holder17d -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 --who lead-x --priority "first" -- true 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 30 --who lead-x --priority "second" -- touch "$T/ran17d" 2> "$T/e17d"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran17d" ] && grep -q 'the priority slot is taken: who=lead-x why=first' "$T/e17d" \
+  && ok "17d: one priority slot: a second is 75, names the first, not run" || bad "17d: rc $rc $(cat "$T/e17d")"
+wait $W1 $BG; BG=""
+# 17e. usage: an empty reason, a missing reason, a reason with a control character
+bash "$S" --who lead-x --priority "" -- touch "$T/ran17e" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran17e" ] && ok "17e: an empty reason: 22" || bad "17e empty: rc $rc"
+bash "$S" --priority >/dev/null 2>&1; rc=$?
+[ $rc -eq 22 ] && ok "17e: --priority without a reason: 22" || bad "17e missing: rc $rc"
+bash "$S" --who lead-x --priority "$(printf 'a\nb')" -- touch "$T/ran17e" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran17e" ] && ok "17e: a reason with a control character: 22" || bad "17e ctl: rc $rc"
+# 17f. the lead list from config.json .flow.leads when HEAVY_RUN_LEADS is unset (a positive control: an unlisted name is refused)
+unset HEAVY_RUN_LEADS
+first=$(jq -r '.flow.leads[0] // empty' "$R/config.json" 2>/dev/null)
+if [ -n "$first" ]; then
+  bash "$S" --wait 5 --who "$first" --priority "config lead" -- true 2>/dev/null; rc=$?
+  bash "$S" --wait 5 --who "not-$first" --priority "config lead" -- true 2>/dev/null; rc2=$?
+  [ $rc -eq 0 ] && [ $rc2 -eq 22 ] && ok "17f: leads from config.json .flow.leads (an unlisted name is refused)" || bad "17f: listed $rc, unlisted $rc2"
+else bad "17f: config.json has no .flow.leads"; fi
+export HEAVY_RUN_LEADS="lead-x"
+# 17g. a priority ticket's name still matches an older copy's ticket pattern and sorts before a normal ticket made later
+# or earlier, so an older heavy-run waiting in the queue yields to it as well
+bash "$S" --wait 30 --who holder17g -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 --who lane-g -- true 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 30 --who lead-x --priority "g" -- true 2>/dev/null & W2=$!
+waitfor "[ \$(qcount) -ge 2 ]"
+names=$(ls "$L.queue" | sort)
+p=$(head -n 1 <<<"$names"); n=$(tail -n 1 <<<"$names")
+[[ "$p" =~ ^[0-9]{20}\.[0-9]{1,9}\.[0-9]{1,20}$ ]] && [[ "$p" == 00* ]] && [[ "$n" != 00* ]] \
+  && ok "17g: the priority ticket fits the old pattern and sorts first" || bad "17g: [$names]"
+wait $W1 $W2 $BG; BG=""
+# 17h. --host passes the priority through: the remote holder line carries it
+SB2="$T/stub2"; mkdir -p "$SB2" "$T/hosts2"
+printf '#!/usr/bin/env bash\nwhile [ "${1:-}" = -o ]; do shift 2; done\nh=$1; shift\nmkdir -p "%s/$h"\nexec env -u HEAVY_RUN_LOCK HOME="%s/$h" bash -c "$*"\n' "$T/hosts2" "$T/hosts2" > "$SB2/ssh"
+chmod +x "$SB2/ssh"
+HEAVY_RUN_SSH="$SB2/ssh" bash "$S" --host hz --who lead-x --priority "remote reason" -- bash -c 'cat "$HOME/.cache/heavy-job.lock.holder" > "$0"' "$T/w17h" 2>/dev/null
+grep -q '^who=lead-x .* priority=remote reason$' "$T/w17h" && ok "17h: --host passes --priority to the host" || bad "17h: $(cat "$T/w17h" 2>/dev/null)"
+unset HEAVY_RUN_LEADS
+
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
