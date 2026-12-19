@@ -8,6 +8,29 @@ pass=0; fail=0
 ok() { pass=$((pass+1)); }
 bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
 
+# remain_after_exit <service>: the EFFECTIVE RemainAfterExit, lower-cased, as systemd reads it (empty: unset). A line
+# ending in \ is joined with the next (a comment line inside the continuation is skipped); the LAST assignment in any
+# [Service] section wins, repeated sections merging (xreview r2 #1, #2).
+remain_after_exit() {
+  awk '
+    function take(l,   k, v) {
+      sub(/^[ \t]+/, "", l)
+      if (l == "" || l ~ /^[#;]/) return
+      if (l ~ /^\[.*\][ \t]*$/) { sec = l; sub(/[ \t]+$/, "", sec); return }
+      if (sec != "[Service]" || index(l, "=") == 0) return
+      k = substr(l, 1, index(l, "=") - 1); sub(/[ \t]+$/, "", k)
+      if (k != "RemainAfterExit") return
+      v = substr(l, index(l, "=") + 1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+      val = tolower(v)
+    }
+    { l = $0; sub(/\r$/, "", l) }
+    acc != "" && l ~ /^[ \t]*[#;]/ { next }
+    l ~ /\\$/ { acc = acc substr(l, 1, length(l) - 1) " "; next }
+    { take(acc l); acc = "" }
+    END { if (acc != "") take(acc); print val }
+  ' "$1"
+}
+
 # judge <service> <timer>: 0 when the pair is well formed
 judge() {
   local s="$1" t="$2"
@@ -16,8 +39,9 @@ judge() {
   grep -qx 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/model-default-check.sh' "$s" || return 1
   grep -qE '^TimeoutStartSec=[0-9]' "$s" || return 1
   if grep -qE '^ExecStart=.*(scratch|/tmp|/var/tmp)' "$s"; then return 1; fi
-  # a oneshot that stays active after its first run is never started again: refuse ANY true value (systemd booleans)
-  if grep -qiE '^[[:space:]]*RemainAfterExit[[:space:]]*=[[:space:]]*(1|yes|y|true|t|on)[[:space:]]*$' "$s"; then return 1; fi
+  # a oneshot that stays active after its first run is never started again: refuse an EFFECTIVE true value (systemd
+  # booleans, case-insensitive)
+  case "$(remain_after_exit "$s")" in 1|yes|y|true|t|on) return 1 ;; esac
   grep -qx 'WantedBy=timers.target' "$t" || return 1
   # the CHECK line and docs/CHECKS.md say "5 min after boot, then hourly": the timer must say so too.
   # OnBootSec is the first activation; without it OnUnitActiveSec has nothing to count from.
@@ -67,6 +91,7 @@ appended remaincont $'\n[Service]\nRemainAfterExit=\\\nyes\n' 1
 appended remaincontspaced $'\n[Service]\nRemainAfterExit = \\\n   true\n' 1
 appended remainoverride $'\n[Service]\nRemainAfterExit=yes\n\n[Service]\nRemainAfterExit=no\n' 0
 appended remainreverse $'\n[Service]\nRemainAfterExit=no\n\n[Service]\nRemainAfterExit=yes\n' 1
+appended remaininstall $'\n[Install]\nRemainAfterExit=yes\n' 0   # another section's key is not the service's (ignored)
 
 if command -v systemd-analyze >/dev/null 2>&1; then
   u="$d/u"; mkdir -p "$u"
