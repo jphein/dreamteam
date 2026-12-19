@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — cascade.sh [opts] <owner/repo> <pr>[:<lane>] [<pr>[:<lane>] …]
+# dreamteam — cascade.sh [--json] [opts] <owner/repo> <pr>[:<lane>] [<pr>[:<lane>] …]
 #
 # Merge a queue of PRs in dependency order, one at a time, rebasing JUST IN TIME.
 #
@@ -46,6 +46,15 @@
 #                          seam for a repo's docs rebuild (entry sha, renderers,
 #                          check-docs). Also DREAMTEAM_POST_REBASE.
 #
+# --json (dreamteam#199): ONE object on stdout when the script exits, and every human line (the gate's and the merge's
+#   too) goes to stderr:
+#   {"tool":"cascade","ok","outcome":"complete|needs_rebase|usage|stopped","reason","exit_code","repo","dry_run",
+#    "merged_count","total","prs":[{"pr","lane","outcome":"already_merged|merged|would_merge","sha","branch","base","title"}],
+#    "stopped_at","behind_by","base_sha","head_sha"}   (a value not reached yet is null; reason names the stop, e.g.
+#   pr_unreadable, not_open, behind_unknown, rebase_needed, rebased_push_needed, rebase_conflict, no_ci, not_green,
+#   merge_failed). The exit code is the same as without it. --json needs a working jq: without one the script exits 5
+#   before any API call. Without --json nothing changes (tests/test-pr-json.sh compares with main's script).
+#
 # EXIT CODES
 #   0  every PR in the queue is merged
 #   1  stopped: the next PR needs a rebase (a lane must act, or re-run --rebase)
@@ -65,8 +74,34 @@ usage() {
 
 DRY=0; DELETE=0; REBASE=0; REPO_PATH="${PWD}"; ALLOW_NO_CI=
 POST_REBASE="${DREAMTEAM_POST_REBASE:-}"
+JSON=0; R=""; ROWS=""; CUR=""; behind=""; basesha=""; newsha=""
+skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is reported in JSON too
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in --) break ;; --allow-no-ci|--repo-path|--post-rebase) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
+done
+cascade_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
+  local rc=$1 o obj
+  case "$rc" in 0) o=complete ;; 1) o=needs_rebase ;; 2) o=usage; R=usage ;; *) o=stopped ;; esac
+  obj=$(printf '%s' "$ROWS" | jq -Rsc --argjson rc "$rc" --arg o "$o" --arg r "$R" --arg repo "${repo:-}" --argjson dry "$DRY" \
+          --arg mc "${merged_count:-}" --arg total "${total:-}" --arg cur "$CUR" --arg behind "$behind" --arg bs "$basesha" --arg nh "$newsha" '
+        def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
+        {tool: "cascade", ok: ($rc == 0), outcome: $o, reason: ($r | s), exit_code: $rc, repo: ($repo | s), dry_run: ($dry == 1),
+         merged_count: ($mc | n), total: ($total | n),
+         prs: (split("\n") | map(select(length > 0) | split("\t")
+               | {pr: (.[0] | n), lane: (.[1] | s), outcome: .[2], sha: (.[3] | s), branch: (.[4] | s), base: (.[5] | s), title: (.[6] // "" | s)})),
+         stopped_at: (if $rc == 0 or $rc == 2 then null else ($cur | n) end), behind_by: ($behind | n), base_sha: ($bs | s),
+         head_sha: ($nh | s)}' 2>/dev/null) \
+    || obj=$(printf '{"tool":"cascade","ok":false,"exit_code":%d,"error":"the JSON could not be built"}' "$rc")
+  printf '%s\n' "$obj" >&3
+}
+row() { ROWS+="$pr"$'\t'"$lane"$'\t'"$1"$'\t'"${headsha:-}"$'\t'"${branch:-}"$'\t'"${base:-}"$'\t'"${title:-}"$'\n'; }
+if [ "$JSON" = 1 ]; then
+  jq -n 1 >/dev/null 2>&1 || { echo "cascade: --json needs a working jq; nothing was read or merged" >&2; printf '{"tool":"cascade","ok":false,"exit_code":5}\n'; exit 5; }
+  exec 3>&1 1>&2; trap 'cascade_json $?' EXIT
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
+    --json)          shift ;;
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
     --rebase)        REBASE=1; shift ;;
@@ -91,20 +126,21 @@ for spec in "$@"; do
   pr="${spec%%:*}"; lane=""
   case "$spec" in *:*) lane="${spec#*:}" ;; esac
   case "$pr" in ''|*[!0-9]*) echo "bad PR spec: $spec" >&2; exit 2 ;; esac
+  CUR=$pr
 
   hr
   meta=$("$GH" api "repos/$repo/pulls/$pr" \
           --jq '[.state, (.merged|tostring), .head.ref, .base.ref, .head.sha, .title] | @tsv' 2>/dev/null) \
-    || { echo "CASCADE STOPPED: cannot read $repo#$pr"; exit 3; }
+    || { R=pr_unreadable; echo "CASCADE STOPPED: cannot read $repo#$pr"; exit 3; }
   IFS=$'\t' read -r state merged branch base headsha title <<< "$meta"
 
   if [ "$merged" = "true" ]; then
-    echo "SKIP $repo#$pr — already merged ($title)"
+    echo "SKIP $repo#$pr — already merged ($title)"; row already_merged
     merged_count=$((merged_count + 1))
     continue
   fi
   if [ "$state" != "open" ]; then
-    echo "CASCADE STOPPED: $repo#$pr is $state, not open"
+    R=not_open; echo "CASCADE STOPPED: $repo#$pr is $state, not open"
     exit 3
   fi
   echo "NEXT: $repo#$pr  $title"
@@ -121,7 +157,7 @@ for spec in "$@"; do
   # fail-open direction on the one question this script exists to answer.
   case "$behind" in
     ''|*[!0-9]*)
-      echo "CASCADE STOPPED: cannot determine how far $branch is behind $base (got '${behind:-<empty>}')"
+      R=behind_unknown; echo "CASCADE STOPPED: cannot determine how far $branch is behind $base (got '${behind:-<empty>}')"
       exit 3 ;;
   esac
 
@@ -131,24 +167,24 @@ for spec in "$@"; do
     if [ "$REBASE" -eq 1 ]; then
       wt=$(git -C "$REPO_PATH" worktree list --porcelain 2>/dev/null \
             | awk -v b="refs/heads/$branch" '/^worktree /{w=$2} /^branch /{if ($2==b) print w}' | head -1)
-      [ -n "$wt" ] || { echo "  CASCADE STOPPED: no worktree in $REPO_PATH holds branch $branch"; exit 1; }
+      [ -n "$wt" ] || { R=no_worktree; echo "  CASCADE STOPPED: no worktree in $REPO_PATH holds branch $branch"; exit 1; }
       echo "  rebasing in $wt"
-      git -C "$wt" fetch origin --quiet || { echo "  CASCADE STOPPED: fetch failed"; exit 1; }
+      git -C "$wt" fetch origin --quiet || { R=fetch_failed; echo "  CASCADE STOPPED: fetch failed"; exit 1; }
       if ! git -C "$wt" rebase "origin/$base"; then
         git -C "$wt" rebase --abort 2>/dev/null || true
-        echo "  CASCADE STOPPED: rebase of $branch onto origin/$base conflicts — hand it to the lane"
+        R=rebase_conflict; echo "  CASCADE STOPPED: rebase of $branch onto origin/$base conflicts — hand it to the lane"
         exit 1
       fi
       if [ -n "$POST_REBASE" ]; then
         echo "  post-rebase: $POST_REBASE"
-        ( cd "$wt" && eval "$POST_REBASE" ) || { echo "  CASCADE STOPPED: post-rebase command failed"; exit 1; }
+        ( cd "$wt" && eval "$POST_REBASE" ) || { R=post_rebase_failed; echo "  CASCADE STOPPED: post-rebase command failed"; exit 1; }
       fi
-      echo "  rebased. Push it, let CI run, then re-run this cascade:"
+      R=rebased_push_needed; echo "  rebased. Push it, let CI run, then re-run this cascade:"
       echo "      git -C $wt push --force-with-lease origin $branch"
       exit 1
     fi
     echo ""
-    echo "  ACTION — send this to ${lane:-the lane that owns $branch}:"
+    R=rebase_needed; echo "  ACTION — send this to ${lane:-the lane that owns $branch}:"
     echo "      go #$pr ${basesha:0:8}"
     echo "  (rebase onto $base @ ${basesha:0:8}, rebuild the docs commit with the NEW code sha,"
     echo "   push, reply \"pushed\" — then re-run this cascade. Do not wait on CI here.)"
@@ -166,18 +202,18 @@ for spec in "$@"; do
       if [ -n "$ALLOW_NO_CI" ]; then
         echo "  no check runs on this repo — proceeding under --allow-no-ci: $ALLOW_NO_CI"
       else
-        echo "  CASCADE STOPPED at $repo#$pr — the repo has no check runs at all (no CI configured)."
+        R=no_ci; echo "  CASCADE STOPPED at $repo#$pr — the repo has no check runs at all (no CI configured)."
         echo "  Nothing will ever turn green here. Gate on the local suite + review, then re-run with:"
         echo "      --allow-no-ci \"<who reviewed it, and what they ran>\""
         exit 3
       fi ;;
     *)
-      echo "  CASCADE STOPPED at $repo#$pr — not green (or still running). Re-run later; merged PRs are skipped."
+      R=not_green; echo "  CASCADE STOPPED at $repo#$pr — not green (or still running). Re-run later; merged PRs are skipped."
       exit 3 ;;
   esac
 
   if [ "$DRY" -eq 1 ]; then
-    echo "  DRY RUN: would merge $repo#$pr"
+    echo "  DRY RUN: would merge $repo#$pr"; row would_merge
     merged_count=$((merged_count + 1))
     continue
   fi
@@ -187,10 +223,10 @@ for spec in "$@"; do
   margs=(--gated-sha "$headsha")
   [ "$DELETE" -eq 1 ] && margs+=(--delete-branch)
   if ! bash "$MERGE" "${margs[@]}" "$repo" "$pr"; then
-    echo "  CASCADE STOPPED: merge of $repo#$pr failed"
+    R=merge_failed; echo "  CASCADE STOPPED: merge of $repo#$pr failed"
     exit 3
   fi
-  merged_count=$((merged_count + 1))
+  merged_count=$((merged_count + 1)); row merged
 done
 
 hr
