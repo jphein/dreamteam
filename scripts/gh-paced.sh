@@ -160,18 +160,24 @@ send "$@"; RC=$?
 if [ "$RC" = 75 ] && [ ! -s "$OUT" ] && [ ! -s "$ERR" ]; then
   printf '%s\t%s\t%s\t%s\t75\t%s\tno\n' "$(date -Iseconds)" "$WHO" "$KIND" "$TARGET" "$WAITED" >> "$LOG"; exit 75
 fi
-if [ "$RC" != 0 ] && secondary_limited; then
-  wait_s=$(retry_after)
-  # a host-wide hold: every lane's next write waits it out too (never shortened by a later, shorter one)
+set_hold() { # seconds: a host-wide hold; every lane's next write waits it out too (never shortened by a shorter one)
   (
     flock -w "$LOCK_WAIT" 9 || exit 0
-    until_t=$(awk -v n="$(now)" -v w="$wait_s" 'BEGIN{printf "%.3f", n+w}')
+    until_t=$(awk -v n="$(now)" -v w="$1" 'BEGIN{printf "%.3f", n+w}')
     cur=$(cat "$HOLDF" 2>/dev/null); num_ok "${cur:-x}" || cur=0
     fgt "$until_t" "$cur" && printf '%s\n' "$until_t" > "$HOLDF"
   ) 9>>"$STATE/lock"
+}
+if [ "$RC" != 0 ] && secondary_limited; then
+  wait_s=$(retry_after); set_hold "$wait_s"
   echo "gh-paced: GitHub's secondary rate limit (403); holding every write on this host ${wait_s}s, then one retry" >&2
   RETRIED=yes
   send "$@"; RC=$?
+  # still limited after the retry: the hold is renewed, so no lane on the host writes straight into the limit again
+  if [ "$RC" != 0 ] && secondary_limited; then
+    wait_s=$(retry_after); set_hold "$wait_s"
+    echo "gh-paced: still limited after the retry; the host hold is renewed for ${wait_s}s and this write is NOT sent again" >&2
+  fi
 fi
 cat "$OUT"; cat "$ERR" >&2
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -Iseconds)" "$WHO" "$KIND" "$TARGET" "$RC" "$WAITED" "$RETRIED" >> "$LOG"

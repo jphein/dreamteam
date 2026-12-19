@@ -133,6 +133,13 @@ d=$(elapsed "$t0" "$(date +%s.%N)")
 case_dir again; out=$(MODE=limit-always HOLD=0.3 run api -X POST repos/o/r/issues 2>"$C/err"); rc=$?
 [ "$rc" = 1 ] && [ "$(ncalls)" = 2 ] && grep -q 'secondary rate limit' "$C/err" \
   && ok "still limited after the retry: exactly 2 calls, gh's rc and stderr are the caller's" || bad "limit-always: rc=$rc calls=$(ncalls)"
+# the retry is limited too (2026-12-18 18:35 live: the retry 600 s later was refused again): the host hold is renewed
+# from the retry's time, so the next lane's write waits instead of hitting the limit at once
+h=$(cat "$C/state/hold-until" 2>/dev/null); t2=$(awk 'NR==2{print $1}' "$C/calls")
+awk -v h="${h:-0}" -v t="${t2:-0}" 'BEGIN{exit !(h+0 >= t+0.25)}' \
+  && ok "a retry that is still limited renews the host hold from the retry (hold ends $(awk -v h="$h" -v t="$t2" 'BEGIN{printf "%.2f", h-t}')s after it)" \
+  || bad "hold not renewed after a limited retry (hold-until ${h:-none}, retry at ${t2:-none})"
+grep -q 'hold is renewed' "$C/err" && ok "the renewal is said on stderr" || bad "no renewal line: $(cat "$C/err")"
 
 echo "== other failures are not retried =="
 case_dir f422; out=$(MODE=fail422 run api -X POST repos/o/r/issues 2>"$C/err"); rc=$?
