@@ -16,6 +16,14 @@
 # job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --probe and
 # this host by --host cap at most once; --detach returns at once and its log ends with the job's status, the unit
 # gets only PATH and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
+# --timeout (Flow 140dd8ea; section 18): past it 124 with a TIMEOUT line, the job's process group (a child that ignores TERM too)
+# killed, the lock free after; inside it the job's status at once; 0 is no limit (fd 9 still closed); HEAVY_RUN_TIMEOUT
+# is the default; a bad value is 22; a TERM to the wrapper reaches the job; --host passes a given --timeout on.
+# Review round 1 (dreamteam#520): fast exits never lost (a stress run, and a wrapper paused while its job ends); the
+# job is its process group (what it leaves holds the lock until it ends or the limit kills it); a stop before the
+# launch means CMD never starts; a CMD's own 75 is reported as 1; INT and HUP reach the job as themselves, and a job's
+# own ignore stands; liveness is read from /proc (a zombie is dead); --host always passes the limit in force and
+# refuses a host copy without --timeout.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -31,6 +39,8 @@ L="$T/lock"; H="$T/lock.holder"
 unset AGENT_MAIL_FROM ASK_WHO
 unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it where it means to
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
+# alive PID: running or stopped, never a zombie (kill -0 succeeds on a zombie; dreamteam#520 r1 finding 6)
+alive() { local s; s=$(sed -n 's/^.*) \([A-Za-z]\).*/\1/p' "/proc/$1/stat" 2>/dev/null); [ -n "$s" ] && [ "$s" != Z ] && [ "$s" != X ]; }
 
 # 1. free lock: CMD runs, its status comes back
 bash "$S" --wait 20 -- true; [ $? -eq 0 ] && ok "free lock: rc 0" || bad "free lock: rc 0"
@@ -255,7 +265,7 @@ h=$1; shift
 echo "$h" >> "$STUB_LOG"
 case " ${STUB_DOWN:-} " in *" $h "*) exit 255 ;; esac
 mkdir -p "$STUB_HOSTS/$h"
-exec env -u HEAVY_RUN_LOCK -u CLAUDECODE HOME="$STUB_HOSTS/$h" bash -c "$*"   # ssh carries no CLAUDECODE
+exec env -u HEAVY_RUN_LOCK -u CLAUDECODE -u HEAVY_RUN_TIMEOUT -u HEAVY_RUN_KILL_GRACE HOME="$STUB_HOSTS/$h" bash -c "$*"   # ssh carries no env
 EOF
 chmod +x "$SB/ssh"
 export HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog" HEAVY_RUN_HOSTS="ha hb hc"
@@ -447,6 +457,143 @@ done
 STUB_SDR_FAIL=1 bash "$S" --detach "$T/d17/f.log" --wait 20 -- touch "$T/ran17h" 2> "$T/e17h"; rc=$?
 sleep 1; [ $rc -eq 75 ] && [ ! -e "$T/ran17h" ] && grep -q 'could not start the job' "$T/e17h" \
   && ok "systemd-run failing: 75, CMD not run" || bad "17h: rc $rc $(cat "$T/e17h")"
+# 18. the step timeout (Flow 140dd8ea; palace-daemon#405, 2026-12-17: a deliberate break hung 79 min and held a lane
+# host). Past --timeout the job's process group is killed and the exit is 124 with a TIMEOUT line: a hang is a result.
+export HEAVY_RUN_KILL_GRACE=1
+# 18a. a job past the limit: 124 at the limit, said, the job's own child gone too, the lock free after
+t0=$SECONDS
+bash "$S" --wait 20 --timeout 2 -- bash -c "sleep 30 & echo \$! > '$T/c18a'; sleep 30" 2> "$T/e18a"; rc=$?
+took=$((SECONDS - t0)); c=$(cat "$T/c18a" 2>/dev/null)
+[ $rc -eq 124 ] && [ $took -le 8 ] && grep -q '^heavy-run: TIMEOUT after 2s: exit 124' "$T/e18a" && [ -n "$c" ] && waitfor "! alive $c" \
+  && bash "$S" --probe > /dev/null \
+  && ok "past --timeout: 124 in ${took}s, said, the job's child killed, the lock free" || bad "18a: rc $rc in ${took}s child ${c:-?} $(tail -1 "$T/e18a")"
+# 18b. a job (and its child) ignoring TERM: KILL after the grace reaches both
+t0=$SECONDS
+bash "$S" --wait 20 --timeout 1 -- bash -c "trap '' TERM; sleep 30 & echo \$! > '$T/c18b'; wait" 2> "$T/e18b"; rc=$?
+took=$((SECONDS - t0)); c=$(cat "$T/c18b" 2>/dev/null)
+[ $rc -eq 124 ] && [ $took -le 8 ] && [ -n "$c" ] && waitfor "! alive $c" \
+  && ok "a job and child ignoring TERM: KILLed after the grace (124 in ${took}s)" || bad "18b: rc $rc in ${took}s child ${c:-?} alive=$(alive "$c" && echo y)"
+# 18c. a job inside the limit: its own status, no TIMEOUT line, and the wrapper does not wait out the limit
+t0=$SECONDS
+bash "$S" --wait 20 --timeout 60 -- bash -c 'exit 7' 2> "$T/e18c"; rc=$?
+[ $rc -eq 7 ] && [ $((SECONDS - t0)) -le 5 ] && ! grep -q TIMEOUT "$T/e18c" \
+  && ok "inside the limit: CMD's status (7), at once, no TIMEOUT" || bad "18c: rc $rc in $((SECONDS - t0))s $(cat "$T/e18c")"
+# 18d. --timeout 0: no limit, as before: CMD's status, and the job never holds fd 9 (the lock)
+bash "$S" --wait 20 --timeout 0 -- bash -c 'if [ -e /proc/$$/fd/9 ]; then exit 9; fi; exit 5'; rc=$?
+[ $rc -eq 5 ] && ok "--timeout 0: no limit, CMD's status (5), the lock's fd closed for the job" || bad "18d: rc $rc (9 = the job held fd 9)"
+# 18e. the default from HEAVY_RUN_TIMEOUT
+HEAVY_RUN_TIMEOUT=1 bash "$S" --wait 20 -- sleep 20 2> /dev/null; rc=$?
+[ $rc -eq 124 ] && ok "HEAVY_RUN_TIMEOUT sets the default limit (124)" || bad "18e: rc $rc"
+# 18f. a bad limit is usage, the job never runs
+bash "$S" --wait 20 --timeout 1.5 -- touch "$T/ran18f" 2> /dev/null; rc=$?
+HEAVY_RUN_TIMEOUT=x bash "$S" --wait 20 -- touch "$T/ran18f" 2> /dev/null; rc2=$?
+[ $rc -eq 22 ] && [ $rc2 -eq 22 ] && [ ! -e "$T/ran18f" ] && ok "a bad --timeout or HEAVY_RUN_TIMEOUT: 22, nothing run" || bad "18f: rc $rc / $rc2"
+# 18g. a stop sent to the wrapper reaches the job's group, and the wrapper returns with the job's status
+bash "$S" --wait 20 --timeout 60 -- bash -c "echo \$\$ > '$T/c18g'; sleep 30" 2> /dev/null & W=$!
+waitfor "[ -s '$T/c18g' ]"; sleep 0.3; c=$(cat "$T/c18g" 2>/dev/null)
+kill -TERM "$W"
+waitfor "! kill -0 $W 2>/dev/null"; stopped=$?
+if [ $stopped -eq 0 ]; then wait "$W"; rc=$?; else rc=x; kill -KILL "$W" 2>/dev/null; [ -n "$c" ] && kill -KILL "$c" 2>/dev/null; fi
+[ $stopped -eq 0 ] && [ -n "$c" ] && waitfor "! alive $c" && [ "$rc" = 143 ] \
+  && ok "a TERM to the wrapper reaches the job's group; it returns the job's status (143)" || bad "18g: stopped=$stopped rc=$rc job ${c:-?} alive=$(alive "$c" && echo y)"
+# 18h. --host carries a given --timeout to the host's run (the stub ssh runs it there for real)
+export HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog" HEAVY_RUN_HOSTS="ha"
+t0=$SECONDS
+bash "$S" --host auto --timeout 1 -- sleep 15 2> "$T/e18h"; rc=$?
+[ $rc -eq 124 ] && [ $((SECONDS - t0)) -le 8 ] && grep -q 'TIMEOUT after 1s' "$T/e18h" \
+  && ok "--host passes --timeout to the host's run (124 there)" || bad "18h: rc $rc in $((SECONDS - t0))s $(tail -1 "$T/e18h")"
+unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS HEAVY_RUN_KILL_GRACE
+# 18i. a SIGKILLed wrapper leaves no clock holding its caller's output open (a bare `sleep $TIMEOUT` did: a pipe from
+# heavy-run stayed open for the whole limit). The job keeps running by design; it writes elsewhere, so only the
+# wrapper's own leftovers could hold the pipe
+mkfifo "$T/f18i"; cat "$T/f18i" > /dev/null & RD=$!
+bash "$S" --wait 20 --timeout 60 -- bash -c "exec > /dev/null 2>&1 < /dev/null; echo \$\$ > '$T/c18i'; sleep 20" > "$T/f18i" 2>&1 & W=$!
+waitfor "[ -s '$T/c18i' ]"; sleep 0.3
+kill -KILL "$W"; wait "$W" 2>/dev/null
+waitfor "! kill -0 $RD 2>/dev/null"; closed=$?
+kill "$RD" 2>/dev/null; c=$(cat "$T/c18i" 2>/dev/null); [ -n "$c" ] && kill -KILL -- -"$c" "$c" 2>/dev/null
+[ $closed -eq 0 ] && ok "a SIGKILLed wrapper leaves nothing holding its output open" || bad "18i: the output pipe stayed open after the wrapper died"
+
+# --- review round 1 (dreamteam#520)
+export HEAVY_RUN_KILL_GRACE=1
+# 18j. finding 1: fast exits are never lost: 30 jobs that end at once, each its own status, none a TIMEOUT
+bad18j=0; t0=$SECONDS
+for i in $(seq 1 30); do
+  bash "$S" --wait 20 --timeout 5 -- bash -c "exit $((i % 7 + 1))" 2> "$T/e18j"; rc=$?
+  [ $rc -eq $((i % 7 + 1)) ] && ! grep -q TIMEOUT "$T/e18j" || { bad18j=1; echo "18j run $i: rc $rc $(cat "$T/e18j")" >&2; }
+done
+[ $bad18j -eq 0 ] && [ $((SECONDS - t0)) -le 30 ] && ok "30 jobs that end at once: each its own status, no TIMEOUT, in $((SECONDS - t0))s" || bad "18j: a fast exit was lost or slow ($((SECONDS - t0))s)"
+# 18k. finding 1: the wrapper is paused while its job ends; resumed, it returns the job's status at once
+rm -f "$T/c18k"
+bash "$S" --wait 20 --timeout 30 -- bash -c "echo \$\$ > '$T/c18k'; sleep 0.5; exit 6" 2> "$T/e18k" & W=$!
+waitfor "[ -s '$T/c18k' ]"; kill -STOP "$W"; c=$(cat "$T/c18k")
+waitfor "! alive $c"; ended=$?; sleep 0.3; kill -CONT "$W"; t0=$SECONDS
+waitfor "! kill -0 $W 2>/dev/null"; back=$?
+if [ $back -eq 0 ]; then wait "$W"; rc=$?; else rc=x; kill -KILL "$W" 2>/dev/null; fi
+[ $ended -eq 0 ] && [ $back -eq 0 ] && [ "$rc" = 6 ] && ! grep -q TIMEOUT "$T/e18k" \
+  && ok "a wrapper paused while its job ended returns the job's status (6) once resumed" || bad "18k: ended=$ended back=$back rc=$rc $(cat "$T/e18k")"
+# 18l. finding 2: the job is its process group. CMD exits 0 and leaves a 2 s child: the lock is held until the child
+# ends, then 0; the same child for 30 s past a 2 s limit: 124, the line says CMD had exited, the child is killed
+rm -f "$T/c18l"
+bash "$S" --wait 20 --timeout 30 -- bash -c "sleep 2 & echo \$! > '$T/c18l'; exit 0" 2> "$T/e18l" & W=$!
+waitfor "[ -s '$T/c18l' ]"; c=$(cat "$T/c18l"); sleep 0.5
+alive "$c" && kill -0 "$W" 2>/dev/null && ! bash "$S" --probe > /dev/null 2>&1; held=$?
+wait "$W"; rc=$?
+[ $held -eq 0 ] && [ $rc -eq 0 ] && ! alive "$c" && ! grep -q TIMEOUT "$T/e18l" \
+  && ok "CMD ended but its child ran on: the lock held until the child ended, then CMD's status (0)" || bad "18l: held=$held rc=$rc child alive=$(alive "$c" && echo y) $(cat "$T/e18l")"
+rm -f "$T/c18l2"; t0=$SECONDS
+bash "$S" --wait 20 --timeout 2 -- bash -c "sleep 30 & echo \$! > '$T/c18l2'; exit 0" 2> "$T/e18l2"; rc=$?
+c=$(cat "$T/c18l2" 2>/dev/null)
+[ $rc -eq 124 ] && [ $((SECONDS - t0)) -le 8 ] && grep -q 'the job exited (0) but left processes in its group past --timeout 2s' "$T/e18l2" \
+  && [ -n "$c" ] && waitfor "! alive $c" && bash "$S" --probe > /dev/null \
+  && ok "what CMD left in its group past the limit: 124, said, killed, the lock free" || bad "18l2: rc $rc in $((SECONDS - t0))s child ${c:-?} $(cat "$T/e18l2")"
+# 18p. finding 3: a stop in the launch window (traps set, nothing started; held there by the test-only hook): CMD
+# never starts, the exit is 128+15, said, and the lock is free after
+rm -f "$T/ran18p" "$T/hold18p"
+HEAVY_RUN_TEST_HOLD="$T/hold18p" bash "$S" --wait 20 --timeout 30 -- touch "$T/ran18p" 2> "$T/e18p" & W=$!
+waitfor "[ -e '$T/hold18p' ]"; held=$?
+kill -TERM "$W"; sleep 0.3; rm -f "$T/hold18p"
+waitfor "! kill -0 $W 2>/dev/null"; back=$?
+if [ $back -eq 0 ]; then wait "$W"; rc=$?; else rc=x; kill -KILL "$W" 2>/dev/null; fi
+[ $held -eq 0 ] && [ "$rc" = 143 ] && [ ! -e "$T/ran18p" ] && grep -q 'stopped by SIGTERM before the job started; CMD not run' "$T/e18p" && bash "$S" --probe > /dev/null \
+  && ok "a TERM in the launch window: CMD never started, 143, said, the lock free" || bad "18p: held=$held rc=$rc ran=$([ -e "$T/ran18p" ] && echo y) $(cat "$T/e18p")"
+# 18q. finding 4: a CMD that ran and exited 75 is reported as 1, said, with a limit and without
+bash "$S" --wait 20 --timeout 5 -- bash -c 'exit 75' 2> "$T/e18q"; rc=$?
+bash "$S" --wait 20 --timeout 0 -- bash -c 'exit 75' 2> "$T/e18q0"; rc0=$?
+[ $rc -eq 1 ] && [ $rc0 -eq 1 ] && grep -q 'the job ran and exited 75; reported as 1' "$T/e18q" && grep -q 'the job ran and exited 75; reported as 1' "$T/e18q0" \
+  && ok "a CMD's own 75 is 1 (said), with a limit and without: 75 stays 'never ran'" || bad "18q: rc $rc / $rc0"
+# 18r. finding 5: INT and HUP reach the job as themselves (its own handler says which), and a job's own ignore of INT
+# stands: it runs on until the limit. The wrapper starts with both at their default, as a lane's launch gives it
+for sig in INT HUP; do
+  rm -f "$T/m18r" "$T/r18r"
+  env --default-signal=INT,HUP bash "$S" --wait 20 --timeout 30 -- bash -c "trap 'echo INT > \"$T/m18r\"; exit 9' INT; trap 'echo HUP > \"$T/m18r\"; exit 8' HUP; trap 'echo TERM > \"$T/m18r\"; exit 7' TERM; : > '$T/r18r'; while :; do sleep 0.1; done" 2> /dev/null & W=$!
+  waitfor "[ -e '$T/r18r' ]"; kill -s "$sig" "$W"
+  waitfor "! kill -0 $W 2>/dev/null"; back=$?
+  if [ $back -eq 0 ]; then wait "$W"; rc=$?; else rc=x; kill -KILL "$W" 2>/dev/null; fi
+  want=9; [ $sig = HUP ] && want=8
+  [ "$(cat "$T/m18r" 2>/dev/null)" = "$sig" ] && [ "$rc" = $want ] && ok "a $sig to the wrapper reaches the job as $sig (its handler ran; $rc)" || bad "18r $sig: got $(cat "$T/m18r" 2>/dev/null || echo nothing) rc=$rc"
+done
+rm -f "$T/r18r2" "$T/c18r2"; t0=$SECONDS
+env --default-signal=INT,HUP bash "$S" --wait 20 --timeout 3 -- bash -c "trap '' INT; echo \$\$ > '$T/c18r2'; : > '$T/r18r2'; while :; do sleep 0.1; done" 2> "$T/e18r2" & W=$!
+waitfor "[ -e '$T/r18r2' ]"; c=$(cat "$T/c18r2"); kill -INT "$W"; sleep 1
+alive "$c"; ignored=$?
+wait "$W"; rc=$?
+[ $ignored -eq 0 ] && [ $rc -eq 124 ] && waitfor "! alive $c" \
+  && ok "a job that ignores INT keeps running after an INT to the wrapper, and the limit still ends it (124 in $((SECONDS - t0))s)" || bad "18r2: alive after INT=$([ $ignored -eq 0 ] && echo y) rc=$rc"
+# 18s. finding 7: --host always passes the limit in force (here from HEAVY_RUN_TIMEOUT, no --timeout given), and a
+# host copy without --timeout is refused: 75, said, CMD never run there
+export HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog" HEAVY_RUN_HOSTS="ha"
+t0=$SECONDS
+HEAVY_RUN_TIMEOUT=1 bash "$S" --host auto -- sleep 15 2> "$T/e18s"; rc=$?
+[ $rc -eq 124 ] && [ $((SECONDS - t0)) -le 8 ] && grep -q 'TIMEOUT after 1s' "$T/e18s" \
+  && ok "--host passes the limit in force (HEAVY_RUN_TIMEOUT=1, no --timeout): 124 there" || bad "18s: rc $rc in $((SECONDS - t0))s $(tail -1 "$T/e18s")"
+git -C "$R" show 3ef4a82:scripts/heavy-run.sh > "$T/old-heavy-run.sh"
+grep -q -- '--timeout' "$T/old-heavy-run.sh" && bad "18s2: the old copy already knows --timeout; the test proves nothing"
+rm -f "$T/ran18s"
+HEAVY_RUN_REMOTE_SCRIPT="$T/old-heavy-run.sh" bash "$S" --host auto --timeout 5 -- touch "$T/ran18s" 2> "$T/e18s2"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran18s" ] && grep -q 'the copy on that host has no --timeout; CMD not run' "$T/e18s2" \
+  && ok "a host copy without --timeout is refused: 75, said, CMD never run" || bad "18s2: rc $rc ran=$([ -e "$T/ran18s" ] && echo y) $(tail -1 "$T/e18s2")"
+unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS HEAVY_RUN_KILL_GRACE
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
