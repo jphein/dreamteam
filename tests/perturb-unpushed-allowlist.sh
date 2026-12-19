@@ -38,7 +38,7 @@ mut "bad kind accepted"             $LIB 'if len(fields) == 5 and fields[4] not 
 mut "helper lists a path twice"     $LIB 'if real in listed_reals(old):' 'if False:'
 mut "helper takes no lock"          $LIB 'fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)' 'pass'
 mut "helper rewrites from nothing"  $LIB 'return old + line, 0' 'return line, 0'
-mut "a kind excuses any finding"    $LIB 'by_real[r][0] == k' 'True'
+mut "a kind excuses any finding"    $LIB 'by_real[r][0] == EXCUSES[k]' 'True'
 mut "stale bundle not noticed"      $LIB 'if head is not None and (heads is None or head.strip() not in heads):' 'if False:'
 mut "missing bundle not noticed"    $LIB 'print(f"WARN\tnot bundled: {name}")' 'pass'
 mut "held repo not named"           $LIB 'if stem in held:' 'if False:'
@@ -114,7 +114,7 @@ mut "remove verb still answered" $LIB '    if verb == "list" and len(a) == 2:' '
     if verb == "list" and len(a) == 2:'
 mut "the check ignores the list"    $CHK '[ -e "$allow_real" ] || [ -L "$allow_real" ]' 'false'
 mut "an allowlist warn leaves the status"  $CHK '[ -z "$warns" ] || { status=warn;' ': || { status=warn;'
-mut "counts not reduced"            $CHK '[ "$a" = ahead ] && ahead=$((ahead-1)) || noremote=$((noremote-1))' ':'
+mut "counts not reduced"            $CHK '[ "$a" = ahead ] && sa=$((sa+1)) || sn=$((sn+1))' ':'
 mut "CHECK delete unguarded"          $CHK 'rm -f -- "${sup:?}"; check_line' 'rm -f -- "$sup"; check_line'
 mut "CHECK move unguarded"          $CHK 'mv -T -f -- "${newtold:?}" "${told:?}"' 'mv -T -f -- "$newtold" "$told"'
 mut "allowlist inside the checks dir accepted" $CHK '  case "$allow_real/" in "$al_checks/"*) return 0 ;; esac' '  case "$allow_real/" in "/nonexistent-never/"*) return 0 ;; esac'
@@ -183,5 +183,16 @@ mut "a crash inside bundle-ok is exit 1" $LIB '        except Exception:        
 mut "the measurement failure is hidden behind held (size)" $LIB '        if unmeasured:
             print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad)' '        if unmeasured and stem not in held:
             print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad)'
+# issue 377 (follow-ups of the PR 375 review)
+mut "F8: a non-canonical listed path is accepted" $LIB 'if canonical and real != path:' 'if False:'
+mut "F8: add requires the canonical spelling too" $LIB 'set(), canonical=False)' 'set())'
+mut "(a): bundles_of anchored with \$" $LIB '-(\d{8})\.bundle\Z")' '-(\d{8})\.bundle$")'
+mut "F10: a failed filter is not a fail line" $CHK 'check_line "$NAME" fail "the allowlist could not be applied' 'true "the allowlist could not be applied'
+mut "F11: a bundle dir inside a root is accepted" $BUN 'if [ "$rr" = / ] || [ "$cdest" = "$rr" ] || [[ "$cdest" == "${rr%/}"/* ]]; then' 'if false; then'
+mut "F11: the bundle dir judged as spelled" $BUN 'cdest=$(canon_p "$DEST")' 'cdest=$DEST'
+mut "no-bundle: bundled anyway" $BUN 'if [ "$kind" = no-bundle ]; then logline' 'if false; then logline'
+mut "no-bundle: excuses the no-remote finding" $LIB '"no-bundle": "ahead"}' '"no-bundle": "no-remote"}'
+mut "no-bundle: judged as a bundled repo" $LIB 'if kind == "no-bundle":                 # never bundled' 'if False:                 # never bundled'
+mut "invalid/ refused: the run does not fail" $BUN 'is not kept) ${INV[$i]}"; fails=$((fails+1)); fi' 'is not kept) ${INV[$i]}"; fi'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]
