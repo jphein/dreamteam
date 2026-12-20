@@ -675,5 +675,105 @@ grep -qxE '1[0-9]{19}\.'"$WB"'\.'"$(pst $WB)" <<<"$names" && ok "19k: a bulk tic
 wait $WP $WB $BG; BG=""
 unset HEAVY_RUN_LEADS
 
+# 20. xreview r1 (#526). Barriers, not timing: a holder that runs until a file appears; a waiter seen blocked in flock(1)
+# as its child process; a stub date (first on PATH) that can stop a run right after it reads the clock, and can read any
+# clock. HEAVY_RUN_POLL is the production 60 s where a blocked flock wait matters.
+export HEAVY_RUN_LEADS="lead-x"
+mkdir -p "$T/dstub"
+cat > "$T/dstub/date" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = +%s%N ] && [ -n "\${STUB_NS:-}" ]; then
+  if [ -n "\${STUB_DATE_HOLD:-}" ]; then : > "\$STUB_DATE_HOLD.in"; while [ ! -e "\$STUB_DATE_HOLD" ]; do sleep 0.05; done; fi
+  echo "\$STUB_NS"; exit 0
+fi
+if [ "\${1:-}" = +%s ] && [ -n "\${STUB_S:-}" ]; then echo "\$STUB_S"; exit 0; fi
+exec $(command -v date) "\$@"
+EOF
+chmod +x "$T/dstub/date"
+hold() { bash "$S" --wait 30 --who "$1" -- bash -c "while [ ! -e '$T/go-$1' ]; do sleep 0.05; done" 2>/dev/null & BG=$!; waitfor "[ -s '$H' ]" || bad "$1: the holder never appeared"; }
+release() { touch "$T/go-$1"; wait $BG 2>/dev/null; BG=""; }
+inflock() { pgrep -P "$1" -x flock >/dev/null; }
+pcount() { local f c=0; for f in "$Q"/00*; do [ -e "$f" ] && c=$((c + 1)); done; echo $c; }
+rm -f -- "$H" "$Q"/* 2>/dev/null
+# 20a (F1). a normal waiter already blocked in flock(1) when a priority ticket appears: when the holder ends and the waiter
+# wins the flock, it looks at the queue again, gives the lock back, and runs only once the run ahead is gone
+hold h20a
+HEAVY_RUN_POLL=60 bash "$S" --wait 60 --who lane-w -- bash -c "echo normal >> '$T/ord20a'" 2> "$T/e20a" & W1=$!
+waitfor "grep -q 'waiting up to' '$T/e20a' && inflock $W1" || bad "20a: the waiter never blocked in flock"
+sleep 30 & SP=$!; waitfor "[ -r /proc/$SP/stat ]"
+: > "$Q/00000000000000000001.$SP.$(pst $SP)"   # a live priority run, queued while the waiter sits in flock
+release h20a
+sleep 1.5   # a waiter that does not look again holds and runs at once (the flock wakes it)
+[ ! -e "$T/ord20a" ] && ok "20a: a waiter that wins the flock while a priority run is queued gives it back, CMD not run" \
+  || bad "20a: the displaced waiter ran: [$(cat "$T/ord20a")]"
+kill $SP 2>/dev/null; wait $SP 2>/dev/null
+wait $W1; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/ord20a" 2>/dev/null)" = normal ] && ok "20a: it runs once the run ahead is gone (0)" || bad "20a after: rc $rc $(cat "$T/e20a")"
+# 20b (F2). two priority runs, one stopped between reading the clock and writing its ticket: exactly one gets the slot
+hold h20b
+PATH="$T/dstub:$PATH" STUB_NS=1000000000000000000 STUB_DATE_HOLD="$T/hold20b" bash "$S" --wait 30 --who lead-x --priority A \
+  -- bash -c "echo A >> '$T/ord20b'" 2> "$T/e20bA" & WA=$!
+waitfor "[ -e '$T/hold20b.in' ]" || bad "20b: A never read the clock"
+bash "$S" --wait 30 --who lead-x --priority B -- bash -c "echo B >> '$T/ord20b'" 2> "$T/e20bB" & WB=$!
+waitfor "inflock $WB" || bad "20b: B never reached a flock"
+touch "$T/hold20b"
+waitfor "! kill -0 $WA 2>/dev/null || ! kill -0 $WB 2>/dev/null"
+release h20b
+wait $WA; rcA=$?; wait $WB; rcB=$?
+[ "$(grep -c . "$T/ord20b" 2>/dev/null)" = 1 ] && { [ $rcA -eq 75 ] || [ $rcB -eq 75 ]; } && cat "$T/e20bA" "$T/e20bB" | grep -q 'the priority slot is taken' \
+  && ok "20b: a run stopped after reading the clock: still one priority slot (the other 75)" || bad "20b: ran [$(tr '\n' ' ' < "$T/ord20b" 2>/dev/null)] rc A $rcA B $rcB"
+# 20b2. the clock stepped back: a second priority run whose ticket sorts first is still refused while the first waits
+hold h20b2
+bash "$S" --wait 30 --who lead-x --priority first -- true 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+PATH="$T/dstub:$PATH" STUB_NS=1000000000000000000 bash "$S" --wait 0 --who lead-x --priority second -- touch "$T/ran20b2" 2> "$T/e20b2"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran20b2" ] && grep -q 'the priority slot is taken: who=lead-x why=first' "$T/e20b2" \
+  && ok "20b2: an earlier-sorting second priority run is refused (75), names the first" || bad "20b2: rc $rc $(cat "$T/e20b2")"
+release h20b2; wait $W1
+# 20b3. the reservation is serialized: while the slot mutex is held, a priority run writes no ticket
+hold h20b3
+flock "$L.slot" bash -c "while [ ! -e '$T/go20b3' ]; do sleep 0.05; done" & SM=$!
+waitfor "! flock -n '$L.slot' true" || bad "20b3: the test never held the slot mutex"
+bash "$S" --wait 30 --who lead-x --priority m -- true 2>/dev/null & WM=$!
+waitfor "inflock $WM" || bad "20b3: the priority run never reached a flock"
+[ "$(pcount)" = 0 ] && ok "20b3: a priority run writes its ticket only under the slot mutex" || bad "20b3: ticket written: [$(ls "$Q")]"
+touch "$T/go20b3"; wait $SM
+waitfor "[ \$(pcount) -ge 1 ]" || bad "20b3: no ticket after the mutex freed"
+release h20b3; wait $WM; rc=$?
+[ $rc -eq 0 ] && ok "20b3: it runs once the mutex frees (0)" || bad "20b3: rc $rc"
+# 20c (F6). the priority log cannot be written: the run is refused (74), CMD not run, the lock free after
+rm -rf -- "$PL"; : > "$PL"; chmod 444 "$PL"
+bash "$S" --wait 5 --who lead-x --priority c -- touch "$T/ran20c" 2> "$T/e20c"; rc=$?
+[ $rc -eq 74 ] && [ ! -e "$T/ran20c" ] && grep -q 'priority log .* could not be written' "$T/e20c" \
+  && ok "20c: an unwritable priority log: 74, CMD not run" || bad "20c: rc $rc $(cat "$T/e20c")"
+chmod 644 "$PL"; rm -f -- "$PL"; mkdir "$PL"
+bash "$S" --wait 5 --who lead-x --priority c -- touch "$T/ran20c" 2> "$T/e20c2"; rc=$?
+[ $rc -eq 74 ] && [ ! -e "$T/ran20c" ] && grep -q 'priority log .* is not a regular file' "$T/e20c2" \
+  && ok "20c: a priority log that is a directory: 74, CMD not run" || bad "20c dir: rc $rc $(cat "$T/e20c2")"
+rmdir "$PL"
+bash "$S" --wait 0 -- true 2>/dev/null; [ $? -eq 0 ] && [ ! -e "$H" ] && ok "20c: the lock is free after a refusal" || bad "20c: lock held after the refusal"
+# 20d (F5). HEAVY_RUN_LEADS is a list of names, never a glob: '*' does not make a name that is a file here a lead
+: > "$T/cwd/glob-who"
+HEAVY_RUN_LEADS='*' bash "$S" --wait 5 --who glob-who --priority "any reason" -- touch "$T/ran20d" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran20d" ] && ok "20d: HEAVY_RUN_LEADS='*' is no glob (22)" || bad "20d: rc $rc"
+HEAVY_RUN_LEADS='lead-y glob-who' bash "$S" --wait 5 --who glob-who --priority "any reason" -- touch "$T/ran20d" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran20d" ] && ok "20d: a name listed among others is a lead (control, 0)" || bad "20d control: rc $rc"
+rm -f -- "$T/cwd/glob-who" "$T/ran20d"
+# 20e (F3). ticket names past 2^63 ns (the year 2262) are still exact; a clock outside 19 digits is refused (22)
+hold h20e
+declare -A W20
+for c in normal priority bulk; do
+  case $c in normal) a=() ;; priority) a=(--priority e) ;; bulk) a=(--bulk) ;; esac
+  PATH="$T/dstub:$PATH" STUB_NS=9223372036854775808 bash "$S" --wait 30 --who lead-x "${a[@]}" -- true 2>/dev/null & W20[$c]=$!
+done
+waitfor "[ \$(qcount) -ge 3 ]" || bad "20e: the three never queued [$(ls "$Q")]"
+names=$(ls "$Q")
+grep -qx "09223372036854775808\.${W20[normal]}\.$(pst ${W20[normal]})" <<<"$names" && grep -qx "00922337203685477580\.${W20[priority]}\.$(pst ${W20[priority]})" <<<"$names" \
+  && grep -qx "10922337203685477580\.${W20[bulk]}\.$(pst ${W20[bulk]})" <<<"$names" && ok "20e: past 2^63 ns each class's ticket is exact" || bad "20e: [$(tr '\n' ' ' <<<"$names")]"
+release h20e; wait ${W20[normal]} ${W20[priority]} ${W20[bulk]}
+PATH="$T/dstub:$PATH" STUB_NS=junk STUB_S=999999999 bash "$S" --wait 5 -- touch "$T/ran20e" 2> "$T/e20e"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran20e" ] && grep -q "outside the tickets' range" "$T/e20e" && ok "20e: a clock before 2001-09-09 is refused (22)" || bad "20e range: rc $rc $(cat "$T/e20e")"
+unset HEAVY_RUN_LEADS
+
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
