@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# dreamteam tests — watch-once.sh repeats (Sen 12-18 21:1x): an identical "[check-fail] CHECK ..." line is printed once
-# per WATCH_ONCE_DEDUPE_SECS window, and the known ocloud2 fleetwatch-run red is skipped.
+# dreamteam tests — watch-once.sh repeats (Sen 12-18 21:1x; any source since 12-19 00:4x): an identical line is printed
+# once per WATCH_ONCE_DEDUPE_SECS window, except [plan-chat] lines, and the known ocloud2 fleetwatch-run red is skipped.
 # Hermetic: scripts/watch-once.sh runs WHOLE from a copy of the tree under test, with sen-watch.sh replaced by a stub
 # that prints the lines of $STUB_LINES and then sleeps a little; a private SEN_WATCH_STATE per case. No journal, no
 # network; the live watch, its state and its lock are never touched.
@@ -46,8 +46,9 @@ run "$S1" "$CF" "$MARK"
 [ "$(out)" = "$MARK" ] && ok "2: the identical check-fail line within 10 min is skipped" || bad "2: the identical check-fail line within 10 min is skipped" "$(out)"
 
 # 3. a third run: still skipped (three wakes in two minutes is the bug)
-run "$S1" "$CF" "$MARK"
-[ "$(out)" = "$MARK" ] && ok "3: a third identical repeat is skipped too" || bad "3: a third identical repeat is skipped too" "$(out)"
+MARK3='[agent-mail] a later mail line'   # its own marker: MARK itself is deduped now (any source)
+run "$S1" "$CF" "$MARK3"
+[ "$(out)" = "$MARK3" ] && ok "3: a third identical repeat is skipped too" || bad "3: a third identical repeat is skipped too" "$(out)"
 
 # 4. a check-fail line that differs is printed
 CF2="${CF/1 of 2/2 of 2}"
@@ -68,11 +69,19 @@ printf '%s\n' "$CF" "$MARK" > "$T/lines"
 STUB_LINES="$T/lines" SEN_WATCH_STATE="$S6" WATCH_ONCE_DEDUPE_SECS=0 timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2>/dev/null
 [ "$(out)" = "$CF" ] && ok "6: a window of 0 prints every repeat" || bad "6: a window of 0 prints every repeat" "$(out)"
 
-# 7. lines that are not check-fail lines are never deduped
+# 7. any source is deduped (Sen 12-19 00:4x): the replayed [sweep] line of 12-19 is printed once in the window;
+#    a [plan-chat] line (JP's channel) is never deduped
+SW='[sweep] pane lane-a: TYPED-NOT-SENT: ❯ continue'
+PC='[plan-chat] [plan-chat · JP · Sat 00:41 · msg 5301]'
 S7="$T/s7"; mkdir -p "$S7"
-run "$S7" "$MARK"; first=$(out)
-run "$S7" "$MARK"
-[ "$first" = "$MARK" ] && [ "$(out)" = "$MARK" ] && ok "7: a repeated non-check-fail line is printed every time" || bad "7: a repeated non-check-fail line is printed every time" "$first / $(out)"
+run "$S7" "$SW"; first=$(out)
+run "$S7" "$SW" "$MARK"
+[ "$first" = "$SW" ] && [ "$(out)" = "$MARK" ] && ok "7: the identical [sweep] line within 10 min is skipped" || bad "7: the identical [sweep] line within 10 min is skipped" "$first / $(out)"
+S7b="$T/s7b"; mkdir -p "$S7b"
+run "$S7b" "$PC"; first=$(out)
+run "$S7b" "$PC"
+[ "$first" = "$PC" ] && [ "$(out)" = "$PC" ] && ok "7b: a repeated [plan-chat] line (JP's channel) is printed every time" || bad "7b: a repeated [plan-chat] line (JP's channel) is printed every time" "$first / $(out)"
+[ ! -s "$S7b/watch-once-seen" ] && ok "7c: a [plan-chat] line is not recorded" || bad "7c: a [plan-chat] line is not recorded" "$(cat "$S7b/watch-once-seen")"
 
 # 8. when in doubt, PRINT: a state dir that cannot be written never silences a line (twice, with a stderr note)
 S8="$T/s8-missing/sub"

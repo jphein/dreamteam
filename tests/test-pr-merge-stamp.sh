@@ -16,7 +16,7 @@ case "$*" in
   *"/issues/7/comments"*) [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
     # one base64 line per comment; comments in the fixture are separated by a line of ----
     [ -s "$T/comments" ] && awk -v RS='\n----\n' '{ printf "%s", $0 | "base64 -w0"; close("base64 -w0"); print "" }' "$T/comments"; exit 0 ;;
-  *"-X PUT"*"/pulls/7/merge"*) echo MERGESHA ;;
+  *"-X PUT"*"/pulls/7/merge"*) echo true ;;   # the --jq .merged answer of a merged PR
   *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
   *"--jq .head.sha"*) echo "${HEAD2-$HEAD}" ;;
   *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the big-PR path (over 300 files)

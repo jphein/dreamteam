@@ -17,8 +17,10 @@
 # Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
 #       · 4 the check-fail lock is held · 22 usage.
 # Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
-# REPEATS (Sen 12-18 21:1x): an identical "[check-fail] CHECK ..." line printed within WATCH_ONCE_DEDUPE_SECS (default
-# 600) is skipped. The follower dedupes too, but this script kills it right after the first line, sometimes before it
+# REPEATS (Sen 12-18 21:1x; every source since Sen 12-19 00:4x): an identical line printed within
+# WATCH_ONCE_DEDUPE_SECS (default 600) is skipped, whatever its source ([sweep] too: on 12-19 one sweep line about
+# one pane came back every ~2 min), except "[plan-chat]" lines, JP's channel, which are never deduped. The follower
+# dedupes too, but this script kills it right after the first line, sometimes before it
 # saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
 # 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
 # When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
@@ -110,7 +112,8 @@ while IFS= read -r line <&3; do
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
   esac
   case "$line" in
-    *"[check-fail] CHECK "*) seen_recently "$line" && continue ;;
+    "[plan-chat]"*) ;;   # JP's channel is never deduped (its watch keeps a cursor and does not replay)
+    *) seen_recently "$line" && continue ;;
   esac
   printf '%s\n' "$line"
   said=1
