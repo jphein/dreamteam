@@ -379,7 +379,7 @@ memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds 
   printf '%s' "$(( ${kb:-0} / 1024 ))"
 }
 if [ "$CLASS" != heavy ]; then
-  [ "$PROBE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2
+  [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2   # --queue prints only its read
   if [ "$CLASS" = small ]; then LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
   else LOCK=${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}; fi
 else LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}; fi
