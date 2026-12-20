@@ -360,6 +360,7 @@ base; printf '%s\n' '| 2026-12-12 | t | three cells only, a damaged row |' >> "$
 [ "$rc" = 0 ] && [ "$rc2" = 4 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-12 | t | three cells only, a damaged row |' ] && ok "a row with fewer than four cells is left as it is (else a second run would take it for an old copy's row)" || bad "short row: rc=$rc rc2=$rc2 last=[$(tail -n 1 "$T/fx/file")]"
 mbase; run --dry-run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'nothing sent' "$T/out" && ok "--dry-run --migrate-lane: shown, nothing sent" || bad "migrate dry: rc=$rc puts=$(puts)"
 mbase; run --migrate-lane; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--migrate-lane without --lanes: 22" || bad "migrate no lanes: rc=$rc"
-printf 'Not A Lane\n' > "$T/badlanes.txt"; mbase; run --migrate-lane --lanes "$T/badlanes.txt"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "a lanes file with a name that is not a lane: 22" || bad "bad lanes: rc=$rc"
+# a good lane first, so the bad-line refusal is the one that answers (a file with no lane at all is refused anyway)
+printf 'plan\nNot A Lane\n' > "$T/badlanes.txt"; mbase; run --migrate-lane --lanes "$T/badlanes.txt"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'line 2' "$T/err" && ok "a lanes file with a name that is not a lane, beside a good one: 22, the line named" || bad "bad lanes: rc=$rc $(cat "$T/err")"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
