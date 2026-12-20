@@ -145,6 +145,11 @@ LANERE='^lane-[A-Za-z0-9_-]{1,90}\.scope$'
 FLEETRE='^dreamteam-[A-Za-z0-9_.-]{1,80}\.scope$'
 MYUID="${LANE_SLICE_UID:-$(id -u)}"; [[ "$MYUID" =~ ^[0-9]{1,9}$ ]] || MYUID=$(id -u)       # LANE_SLICE_UID: the fixture tree's uid (tests)
 MINE="/user.slice/user-$MYUID.slice/user@$MYUID.service/"
+# How long a scope this run starts may take to come up (dreamteam 549): LANE_SLICE_UP_SECS, whole seconds 1 to 60,
+# default 10; anything else is the default. A fixed 2 s refused real scopes on a loaded host, and with the scope every
+# later step of that attach. The run's own time box (the hook's LANE_SLICE_HOOK_SECS, the service's TimeoutStartSec,
+# launch()'s LANE_NAME_SECS) still bounds the whole run, so a longer wait never holds a session start.
+UPSECS="${LANE_SLICE_UP_SECS:-10}"; [[ "$UPSECS" =~ ^([1-9]|[1-5][0-9]|60)$ ]] || UPSECS=10
 # OWNERSHIP IS A RECORD, NEVER A NAME (xreview #288 r2). A unit called lane-x.scope or dreamteam-y.scope is not
 # ours because of what it is called. What this tool did is written down when it does it, as the InvocationID of
 # that START of the unit (systemd gives every start a new one):
@@ -196,7 +201,7 @@ move_checked() {
 # app.slice is never reused by an enabled attach as if it were in lanes.slice. Moving a running lane's scope
 # between slices is the enabling step's (Flow 178508db), not done here: refused, said, nothing moved.
 ensure_scope() {
-  local unit=$1 slice=$2 tok both d id c
+  local unit=$1 slice=$2 tok both d id c sr w
   [[ "$unit" =~ $OURSCOPE ]] || { echo "lane-slice: '$unit' is not a unit name this tool makes: refused" >&2; return 1; }
   if uc is-active --quiet "$unit" 2>/dev/null; then
     rec_is scope "$unit" || { echo "lane-slice: $unit is running and was NOT created by this tool (no record of this start of it): refused, never reused" >&2; return 1; }
@@ -207,8 +212,15 @@ ensure_scope() {
     # --collect and a bounded anchor: the scope ends by itself when the last process in it exits (nothing here ever
     # stops it); one that received no process is gone in 30 s.
     systemd-run --user --quiet --scope --collect --unit="${unit%.scope}" ${slice:+--slice="$slice"} -p Delegate=yes --description="$tok" sleep 30 > /dev/null 2>&1 &
+    sr=$!
     disown 2>/dev/null || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do uc is-active --quiet "$unit" 2>/dev/null && break; sleep 0.2; done
+    # Wait up to UPSECS for the unit (above). A systemd-run that has already exited will start nothing more, so the
+    # wait ends there and a refused start costs no time; the reads below decide. (A started scope keeps it running.)
+    for (( w = 0; w < UPSECS * 5; w++ )); do
+      uc is-active --quiet "$unit" 2>/dev/null && break
+      [ -e "/proc/$sr" ] || break     # our own child, so the real /proc, never the DREAMTEAM_PROC fixture; no signal sent
+      sleep 0.2
+    done
     # ONE call for both properties (lead ruling on #288): the token and the id that gets recorded are of the same
     # unit at the same moment. Read apart, a unit replaced between the two reads would be recorded as ours.
     both=$(uc show "$unit" -p Description -p InvocationID 2>/dev/null)
