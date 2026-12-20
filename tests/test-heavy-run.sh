@@ -16,7 +16,7 @@
 # job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --probe and
 # this host by --host cap at most once; --detach returns at once and its log ends with the job's status, the unit
 # gets only PATH and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
-# --timeout (Flow 140dd8ea; section 18): past it 124 with a TIMEOUT line, the job's process group (a child that ignores TERM too)
+# --timeout (section 18): past it 124 with a TIMEOUT line, the job's process group (a child that ignores TERM too)
 # killed, the lock free after; inside it the job's status at once; 0 is no limit (fd 9 still closed); HEAVY_RUN_TIMEOUT
 # is the default; a bad value is 22; a TERM to the wrapper reaches the job; --host passes a given --timeout on.
 # Review round 1 (dreamteam#520): fast exits never lost (a stress run, and a wrapper paused while its job ends); the
@@ -457,7 +457,7 @@ done
 STUB_SDR_FAIL=1 bash "$S" --detach "$T/d17/f.log" --wait 20 -- touch "$T/ran17h" 2> "$T/e17h"; rc=$?
 sleep 1; [ $rc -eq 75 ] && [ ! -e "$T/ran17h" ] && grep -q 'could not start the job' "$T/e17h" \
   && ok "systemd-run failing: 75, CMD not run" || bad "17h: rc $rc $(cat "$T/e17h")"
-# 18. the step timeout (Flow 140dd8ea; palace-daemon#405, 2026-12-17: a deliberate break hung 79 min and held a lane
+# 18. the step timeout (palace-daemon#405, 2026-12-17: a deliberate break hung 79 min and held a lane
 # host). Past --timeout the job's process group is killed and the exit is 124 with a TIMEOUT line: a hang is a result.
 export HEAVY_RUN_KILL_GRACE=1
 # 18a. a job past the limit: 124 at the limit, said, the job's own child gone too, the lock free after

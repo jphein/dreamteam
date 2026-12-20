@@ -26,11 +26,11 @@
 # line, which only this wrapper prints. 75 is kept for "never ran": a CMD that ran and exited 75 is reported as 1, and
 # a line says so (dreamteam#520 r1: a caller retrying on 75 would run it twice).
 #
-# --timeout SECS, the step timeout (Flow 140dd8ea; palace-daemon#405, 2026-12-17: one deliberate break hung for 79 min
+# --timeout SECS, the step timeout (palace-daemon#405, 2026-12-17: one deliberate break hung for 79 min
 # and held a lane host). Else HEAVY_RUN_TIMEOUT, else 7200 (2 h); 0 = no limit. The clock starts when the job starts
 # (after the wait for the lock). Past it, the job's whole process group gets TERM, then KILL after
 # HEAVY_RUN_KILL_GRACE seconds (default 10), and the exit is 124 with a TIMEOUT line on stderr: a hang is a result
-# (for a break or mutant run: RED, named as a timeout), never a host held. With a limit the job runs in its own process
+# (for a break or mutant run: a TIMEOUT, never a pass; see CLAUDE.md), never a host held. With a limit the job runs in its own process
 # group (stdin from /dev/null when it is a terminal), and THE JOB IS THAT GROUP (dreamteam#520 r1): the lock is held
 # and the clock runs until every process in it has ended, not only CMD itself. CMD's status is the exit when the group
 # empties inside the limit; what CMD leaves running in its group holds the host until it ends or the limit kills it
@@ -341,5 +341,5 @@ end=$((SECONDS + GRACE))
 while kill -0 -- -"$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do nap 0.2; done
 kill -KILL -- -"$pid" 2>/dev/null   # whatever of the group outlived the TERM (the job itself, or what it left)
 wait "$pid" 2>/dev/null; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
-echo "heavy-run: TIMEOUT after ${TIMEOUT}s: exit 124 (for a break or mutant run this is RED: a hang, named as one)" >&2
+echo "heavy-run: TIMEOUT after ${TIMEOUT}s: exit 124 (for a break or mutant run this is a TIMEOUT, never a pass)" >&2
 exit 124

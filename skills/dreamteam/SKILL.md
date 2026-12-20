@@ -836,8 +836,9 @@ down is not sending it, and the agent is the worst judge of whether its own outp
 the real ones get ignored.** ⭐ **The test is JP's own wording: does this REALLY need him?**
 
 🟢 **Since 2026-09-28 the answer is almost always NO** (JP: "I never want to be the bottleneck again … across all projects"; `~/.claude/CLAUDE.md` "JP is never the bottleneck"):
-- **A hang is red** (Flow 140dd8ea): every break or mutant run is time-bounded, and one that hits its bound is RED, named
-  as a timeout in the report. Heavy jobs take `heavy-run.sh --timeout SECS` (default 7200; exit 124 with a `TIMEOUT` line,
+- **A hang is never a pass**: every break or mutant run is time-bounded, and one that hits its bound is a TIMEOUT, a
+  problem line, not RED, unless the runner opts in for that mutant with its reason ("timeout counts as caught: …").
+  Heavy jobs take `heavy-run.sh --timeout SECS` (default 7200; exit 124 with a `TIMEOUT` line,
   the job's process group killed; the lock holds until that whole group has ended), so a hang never holds a lane host.
 - Lanes validate, test and **merge their own PRs**: CI green, the project gate, a red perturbation, a secret scan, and an Oracle verdict for license, signing, secrets or CI code.
 - **Checkpoint before the perturbation** (luna 2026-11-11 09:1x: a `git checkout` "restore" after a red run wiped an uncommitted parser, so that red proved nothing): commit or `git stash` your work first, make the perturbation, see red, then restore with `git revert`/`git stash pop`; never `git checkout -- <file>` on uncommitted work.
