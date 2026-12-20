@@ -38,6 +38,9 @@ unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS
 L="$T/lock"; H="$T/lock.holder"
 unset AGENT_MAIL_FROM ASK_WHO
 unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it where it means to
+# one slot, whatever host runs the suite: the gate hosts default to two (tests/test-heavy-run-capacity.sh covers slots)
+unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD; export HEAVY_RUN_SLOTS=1
+export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run-capacity.sh's; here the host's memory never decides
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 
 # 1. free lock: CMD runs, its status comes back
