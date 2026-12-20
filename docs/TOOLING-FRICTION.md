@@ -785,3 +785,4 @@ the lead's 08:11 daily pass reports "tooling fixes shipped".
 | 2026-12-20 03:05 PST | memory-secret-guard | blocked a read-only 'wc -l CLAUDE.md' in a squire worktree (helper of nebula-management, 12-20 ~02:4x); a line count reads no content into any memory file | open |
 | 2026-12-20 03:12 PST | /tmp on familiar | 512 MB tmpfs at 79% failed the offsite restic backup with ENOSPC: test runs (dreamteam, teamclaude, realmwatch perturb loops) and a twice-daily publish script leave temp files that nothing removes | open |
 | 2026-12-20 03:42 PST | gate runner (git archive of a PR head) | realmwatch make test from a git archive: 7 tests call git ls-files and exit 128 without .git (rw#672 at 41dd0f5); a gate of such a suite needs a detached git worktree at the head, never an archive | open |
+| 2026-12-20 07:11 PST | bw-output-guard | ScanFailed on a printf whose text held markdown backticks (a GitHub comment body); worked around with the Write tool | open |
