@@ -34,6 +34,7 @@
 # taken. WHY is one line of 1-200 printable characters. This is a convention with a log, not an authorization boundary
 # (--who is self-declared): the holder line carries priority=WHY, and each run that takes the slot appends one line to
 # LOCK.priority.log (time, who, host, why, command). --host passes it to the chosen host.
+# Scope (the lead, 2026-12-19): the slot is for a GATE, a suite and its own perturbations; a perturbation run expected to take over 60 min goes --bulk on another lane host, never --priority.
 #
 #   heavy-run.sh --bulk | --normal [...] -- CMD [ARG...]
 #
