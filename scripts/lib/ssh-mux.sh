@@ -11,9 +11,15 @@
 # sleeps) and, optionally, MUX_NS (the namespace dir name) and MUX_STALE_MIN, then calls `mux_open <base dir>`. On
 # success it returns 0 and sets MUX (ssh options, an array) and MUXE (the same as a string with a leading space, for
 # rsync -e). On any failure it returns 1 with MUX empty and MUXE "", so every call runs exactly as it did before.
-#   - The socket lives in a private per-run directory (mktemp under <base>/<MUX_NS>/): no other run shares or closes
-#     it. The path is held to [A-Za-z0-9/._-] and 80 chars: rsync parses quotes and spaces in -e, and Unix sockets
-#     have a path limit.
+#   - The socket lives in a private per-run directory under a SHORT root, so its length no longer depends on the
+#     base (Flow 923f96dd: a base under a per-job mktemp TMPDIR passed 80 chars and no run got a master):
+#       <parent>/dtmux-<uid>/<8 hex of sha256 of "<base>/<MUX_NS>">/run.XXXXXX/m
+#     The parent is MUX_ROOT if set, else XDG_RUNTIME_DIR when it is at most 40 chars and trusted, else /tmp; it must
+#     pass mux_trusted. dtmux-<uid> and the namespace are 0700 dirs this library creates and owns (a symlink, a foreign
+#     owner or any other mode = no mux). The base still names the namespace (the hash of <base>/<MUX_NS>), and is
+#     still required to be trusted and of [A-Za-z0-9/._-], as before. No other run shares or closes the run dir. The
+#     socket path is held to [A-Za-z0-9/._-] and 80 chars: rsync parses quotes and spaces in -e, and Unix sockets have
+#     a path limit.
 #   - The master is opened explicitly (ControlMaster=yes, -f) with ControlPersist=no and the remote command
 #     `sleep $MUX_SLEEP_S`, which the caller sets PAST the run's own deadline (the unit's TimeoutStartSec): the master
 #     stays up for the whole run with no idle expiry, and one a killed run leaves behind still ends by itself;
@@ -31,11 +37,11 @@
 #     a swap in between means the dir just made is removed and there is no mux. With a trusted parent chain only this
 #     user or root could swap anything, so this is a second line, not the first.
 #   - mux_close (the caller's EXIT trap) closes the master and removes the directory. A SIGKILLed run cannot run its
-#     trap, so mux_open first reclaims old run dirs, but ONLY inside its own namespace <base>/<MUX_NS>/ (a 0700 dir
-#     this library creates and owns; a symlink, a foreign owner or any mode but 0700 there means no mux at all),
+#     trap, so mux_open first reclaims old run dirs, but ONLY inside its own namespace (the hashed dir under the short
+#     root: a 0700 dir this library creates and owns; a symlink, a foreign owner or any mode but 0700 means no mux),
 #     only entries named run.* that are directories of this user, and only when older than MUX_STALE_MIN minutes
-#     (the caller sets it past the master's own sleep, so the master of a reclaimed dir is gone). The base itself and
-#     anything else in it are never touched.
+#     (the caller sets it past the master's own sleep, so the master of a reclaimed dir is gone). The base, the short
+#     root's other namespaces and anything else are never touched.
 MUX=(); MUXE=""; MUX_DIR=""
 mux_ctl() {   # mux_ctl check|exit
   "${MUX_TIMEOUT:-timeout}" -k 2 "${MUX_CTL_SECS:-10}" "$SSH" -o BatchMode=yes -o "ControlPath=$MUX_DIR/m" -O "$1" "$BOX" \
@@ -66,12 +72,28 @@ mux_trusted() {
   done
   return 0
 }
+# mux_private <dir>: a directory itself (not a symlink), owned by this user, mode exactly 0700
+mux_private() { [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] && [ "$(stat -c %a -- "$1" 2>/dev/null)" = 700 ]; }
+# mux_root_parent: where the short root lives; its length is what bounds the socket path, never the base's
+mux_root_parent() {
+  if [ -n "${MUX_ROOT:-}" ]; then printf '%s' "$MUX_ROOT"; return 0; fi
+  if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ "${#XDG_RUNTIME_DIR}" -le 40 ] && mux_trusted "$XDG_RUNTIME_DIR"; then
+    printf '%s' "$XDG_RUNTIME_DIR"; return 0
+  fi
+  printf '/tmp'
+}
 mux_open() {
-  local base=${1:-${XDG_RUNTIME_DIR:-$HOME/.cache}} ns id1 rd
+  local base=${1:-${XDG_RUNTIME_DIR:-$HOME/.cache}} ns id1 rd par sr h
   MUX=(); MUXE=""; MUX_DIR=""
-  ns="$base/${MUX_NS:-dreamteam-ssh-mux}"
+  [[ "$base" =~ ^[A-Za-z0-9/._-]+$ ]] || return 1   # as before: a base rsync's -e could not carry is refused
   [ -d "$base" ] || mkdir -p -- "$base" 2>/dev/null || return 1
   mux_trusted "$base" || return 1
+  par=$(mux_root_parent) && mux_trusted "$par" || return 1
+  sr="$par/dtmux-$(id -u)"
+  [ -e "$sr" ] || [ -L "$sr" ] || mkdir -m 700 -- "$sr" 2>/dev/null || return 1
+  mux_private "$sr" || return 1
+  h=$(printf '%s' "$base/${MUX_NS:-dreamteam-ssh-mux}" | sha256sum 2>/dev/null) && h=${h:0:8} && [[ "$h" =~ ^[0-9a-f]{8}$ ]] || return 1
+  ns="$sr/$h"
   [ -e "$ns" ] || [ -L "$ns" ] || mkdir -m 700 -- "$ns" 2>/dev/null || return 1
   [ -d "$ns" ] && [ ! -L "$ns" ] && [ -O "$ns" ] && [ "$(stat -c %a -- "$ns" 2>/dev/null)" = 700 ] || return 1
   id1=$(stat -c %d:%i -- "$ns" 2>/dev/null) && [ -n "$id1" ] || return 1
@@ -81,7 +103,8 @@ mux_open() {
   # the same namespace (device+inode), still under a trusted base, and the new dir really is inside it: otherwise
   # something was swapped between the check and the use; take back what was made and use no mux
   rd=$(realpath -e -- "$MUX_DIR" 2>/dev/null)
-  if [ "$(stat -c %d:%i -- "$ns" 2>/dev/null)" != "$id1" ] || ! mux_trusted "$base" || [ "$rd" != "$ns/${MUX_DIR##*/}" ]; then
+  if [ "$(stat -c %d:%i -- "$ns" 2>/dev/null)" != "$id1" ] || ! mux_trusted "$base" || [ "$rd" != "$ns/${MUX_DIR##*/}" ] \
+     || ! mux_trusted "$par" || ! mux_private "$sr"; then
     rm -rf -- "$MUX_DIR"; MUX_DIR=""; return 1
   fi
   # no master has been opened yet, so a path that fails the guard needs no -O exit: just drop the dir

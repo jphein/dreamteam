@@ -141,11 +141,11 @@ LR="$MR/$(printf 'r%.0s' $(seq 1 60))"; reset; mkdir -m 700 "$LR"
 OUT=$(MUX_ROOT="$LR" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "a socket path over 80 chars (a long short-root parent) = no master, the run is ok" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$LR/dtmux-$(id -u)/$(nsof "$XDG_RUNTIME_DIR")" 2>/dev/null)" ]'
 rm -rf -- "$LR"
-FBNS="/tmp/dtmux-$(id -u)/$(nsof "$LB")"; reset
+FBNS="/tmp/dtmux-$(id -u)/$(nsof "$LB")"; FBNEW=; [ -e "${FBNS%/*}" ] || FBNEW=1; reset
 OUT=$(env -u MUX_ROOT XDG_RUNTIME_DIR="$LB" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "no MUX_ROOT and a long XDG_RUNTIME_DIR: the short root falls back to /tmp, ONE master, its run dir gone after" \
     '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -d "$FBNS" ] && [ -z "$(ls -A "$FBNS")" ]'
-rm -rf -- "$FBNS"; FBNS=""
+rm -rf -- "$FBNS"; FBNS=""; [ -z "$FBNEW" ] || rmdir -- "/tmp/dtmux-$(id -u)" 2>/dev/null   # empty-only: the suite made it
 reset; mkdir -p "$T/elsewhere3"; chmod 700 "$T/elsewhere3"; ln -s "$T/elsewhere3" "$SR"; run
 chk "a short root (dtmux-<uid>) that is a symlink = no mux, nothing created through it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ -z "$(ls -A "$T/elsewhere3")" ] && [ "$OUT" = "$WANT" ] && ! grep -q ControlPath "$T/log/calls"'
 rm -f -- "$SR"; reset; mkdir -m 755 "$SR"; run
@@ -153,6 +153,8 @@ chk "a short root that is ours but not 0700 = no mux, nothing created in it" '[ 
 reset; mkdir -p "$T/wr"; chmod 777 "$T/wr"; mkdir -m 700 "$T/wr/mr"
 OUT=$(MUX_ROOT="$T/wr/mr" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "a short-root parent under an ancestor others can write to = no mux" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ -z "$(ls -A "$T/wr/mr")" ] && [ "$OUT" = "$WANT" ]'
+reset; mkdir -m 700 "$T/s p"; OUT=$(MUX_ROOT="$T/s p" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
+chk "a short root with a space in its path (rsync re-parses -e) = no master, nothing left in it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/s p/dtmux-$(id -u)/$(nsof "$XDG_RUNTIME_DIR")" 2>/dev/null)" ]'
 reset; OUT=$(env -u XDG_RUNTIME_DIR TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "no XDG_RUNTIME_DIR: the base is \$HOME/.cache, one master, in that base's namespace" '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ -d "$SR/$(nsof "$HOME/.cache")" ] && [ -z "$(ls -A "$SR/$(nsof "$HOME/.cache")")" ]'
 rm -rf "$HOME/.cache"
