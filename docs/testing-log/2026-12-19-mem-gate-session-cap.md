@@ -51,6 +51,67 @@ reservation tmp check) is on main already.
 **Not covered:**
 - The cap is not live until a host overlay sets it, after this merges; setting it before would turn the overlay floors
   check red on main.
-- A started reservation whose SubagentStop never came (a crashed session) keeps counting for that session; a new
-  session has a new id, so only the dead session is affected.
+- A started reservation whose SubagentStop never came keeps counting for its session. That holds a still-live
+  session at the cap too (its sub-agent crashed, or the session was resumed with the same id), not only a dead one
+  (corrected after xreview r1 F4). The release is by hand: `scripts/reservation.sh stop <session> <type>` (or
+  `--id ID`).
 - In-process sub-agents are counted only through their reservations: a spawn that bypassed the gate has none.
+
+## xreview r1 on #529 (MERGE-AFTER-FIXES, guard class, round 1 of 3), fixed 2026-12-20
+
+**Fixes:**
+- **F1 (High)**: an unreadable process no longer fails open. `session_children.py` skips a process only when it ended
+  between the listing and the read (ENOENT, ESRCH). Any other error on one cmdline (EACCES, EIO) is exit 1 with the pid
+  named, and the gate blocks.
+- **F2 (High)**: the count is now an upper bound. It is the SUM of teammate processes, started reservations and
+  unstarted reservations, where it was max(processes, started) + unstarted. Nothing ties a teammate's process to its
+  reservation, so max() admitted a teammate with no reservation beside a different in-process sub-agent. A teammate WITH
+  its own started reservation now counts twice. That is an over-count, so it fails closed, and at cap 1 (the only value
+  set) every decision is the same.
+- **F3**: the session id is checked on the hook's JSON value before any text step. It must be one string matching
+  `\A[A-Za-z0-9._:-]{1,128}\z`, so a number, `true`, or a string ending in a newline blocks.
+- **F6**: `reservation.sh` `parse()` takes exactly one newline-terminated record line. A second line (even a valid record
+  of another session) or trailing garbage is malformed. Every verb then fails, and the gate blocks.
+- **F4, stated**: the limit above (a missed SubagentStop holds the session at the cap) is in the gate's comment and the
+  config note, with the release command.
+- **F5, stated**: any process whose argument list holds `--parent-session-id <id>` counts, Claude Code or not. That is an
+  over-count, so it blocks rather than admits. A teammate signature check was not added: a wrong signature would
+  under-count, the unsafe direction.
+- **F7**: `floors_ok` accepts `maxPerSession` absent or exactly 1, and refuses an explicit `null`, as the gate does.
+
+**Red first:** e4fef45 against 0ee907b: 146 passed, 10 failed. Each new check failed as expected:
+- one unreadable cmdline admitted;
+- cap 2 with a teammate beside a started reservation admitted (the earlier "counts once" expectation is reversed);
+- `session_id` 123, `true` and `"abc\n"` admitted;
+- a second record line, valid or garbage, read as `0 0` and admitted;
+- `maxPerSession: null` passed `floors_ok`.
+
+**New pins** (green before and after):
+- a process that ended (no cmdline) is skipped;
+- a blocked cap decision writes no reservation.
+
+**Green:** 6f7f558: `tests/test-gates.sh` 156 passed, 0 failed. `tests/test-gpu.sh`, which also reads `reservation.sh`,
+404 passed, 0 failed.
+
+**Mutants, each on a fresh copy of HEAD, one at a time** (the runner is kept with the lane's scratch notes, not in the
+repo):
+
+| Mutant | Checks red |
+|---|---|
+| F1: an unreadable cmdline skipped | 1 |
+| F2: max, not sum | 1 |
+| F2: started reservations left out of the sum | 1 |
+| F3: the id checked after the text step | 3 |
+| F3: `\A..\z` anchors as `^..$` | 1 |
+| F6: the one-line check dropped | 4 |
+| F6: a second line allowed | 4 |
+
+7 red, 0 still green, 0 not applied. The first-round mutant "summed, not max" in the table above is now the code; its
+opposite is the F2 mutant here.
+
+**Not covered:**
+- Missing Python, a scanner timeout and malformed scanner output block through the same exit-status and number checks
+  as an unlisted proc root, but have no test of their own.
+- Expired records and tombstones read through the `session` verb have no case of their own.
+- Teammate-originated hook identity: a teammate's own Agent call is counted under its own session id, not the root
+  session's.
