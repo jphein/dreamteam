@@ -9,8 +9,13 @@ matched whole: a prefix, the id under another flag, or `--parent-session-id=<id>
 
 Used by scripts/mem-gate.sh for the per-session sub-agent cap (`memory.maxPerSession`). Read-only.
 
-Exit: 0 counted · 1 the process table could not be read (no number is printed: an unread table is never zero) ·
-2 the session id is not a plain token.
+Exit: 0 counted · 1 the process table, or one process's cmdline, could not be read (no number is printed: an unread
+table is never zero) · 2 the session id is not a plain token. A process that ended between the listing and the read
+(ENOENT, ESRCH) is skipped; any other error on one cmdline (EACCES, EIO, …) is exit 1: it is no proof the process is gone
+(xreview r1 #529 F1).
+
+Known limit (r1 F5): any process whose argument list holds the two arguments is counted, Claude Code or not. That is an
+over-count, so it blocks (fails closed), never admits.
 Seam: DREAMTEAM_PROC_ROOT (default /proc), for tests.
 """
 import os
@@ -41,8 +46,11 @@ def main(argv):
         try:
             with open(os.path.join(root, pid, "cmdline"), "rb") as f:
                 args = f.read(1 << 20).split(b"\0")
-        except OSError:
-            continue  # the process ended between the listing and the read, or is not ours to read
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the process ended between the listing and the read
+        except OSError as e:
+            print(f"session_children: cannot read {pid}/cmdline: {e.strerror}", file=sys.stderr)
+            return 1
         for i, a in enumerate(args[:-1]):
             if a == FLAG and args[i + 1] == want:
                 n += 1

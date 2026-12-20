@@ -124,7 +124,12 @@ enumerate() {
 # the record rule; else return 1 with the reason. The ONLY way a number leaves a file.
 parse() {
   local extra
+  local -a lines
   [ -f "$1" ] && [ -r "$1" ] || { echo "reservation: $1 is not a readable file" >&2; return 1; }
+  # exactly ONE record: one newline-terminated line and nothing after it (xreview r1 #529 F6: a second line, even a valid
+  # record, or trailing garbage was ignored by the read below, so a malformed file could count as another session's)
+  mapfile -n 2 lines < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
+  [ "${#lines[@]}" -eq 1 ] && [[ "${lines[0]}" == *$'\n' ]] || { echo "reservation: malformed $1 (not exactly one record line)" >&2; return 1; }
   read -r fmb fexp fses ftyp fst fid fag extra < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
   fid="${fid:--}"; fag="${fag:--}"
   record_ok "${fmb:-}" "${fexp:-}" "${fses:-}" "${ftyp:-}" "${fst:-}" "$fid" "$fag" "${extra:-}" || { echo "reservation: malformed $1" >&2; return 1; }

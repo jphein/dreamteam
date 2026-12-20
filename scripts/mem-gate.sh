@@ -128,15 +128,22 @@ NAGENTS=$(( NAGENTS + RESV_N ))                                   # reserved age
 [ "$NAGENTS" -ge "$MAX_AGENTS" ] && block "${NAGENTS} agents already running or reserved (cap ${MAX_AGENTS}; ${RESV_N} reserved, not yet running)." "$NAGENTS"
 
 # --- the per-session cap (memory.maxPerSession; the lead, 2026-12-19: on the fleet host 8 lanes + the lead ran 7 sub-agent
-#     panes beside ~11 GB of Claude and 15 GB of swap). THIS session's sub-agents = max(its teammate processes, its
-#     STARTED reservations) + its UNSTARTED reservations: a teammate is a process started with `--parent-session-id
-#     <this session>` (scripts/lib/session_children.py); an in-process sub-agent has no process of its own, only its
-#     started reservation; a spawn in flight has only its unstarted one. max, not sum: a teammate's own started
-#     reservation is the same sub-agent. Read under the host lock, like the reservations above. A count that cannot be
-#     read, or a session id that is missing or not a plain token, is a BLOCK: an unread count is never zero.
+#     panes beside ~11 GB of Claude and 15 GB of swap). THIS session's sub-agents = its teammate processes + its STARTED
+#     reservations + its UNSTARTED reservations: a teammate is a process started with `--parent-session-id <this
+#     session>` (scripts/lib/session_children.py); an in-process sub-agent has no process of its own, only its started
+#     reservation; a spawn in flight has only its unstarted one. The SUM, an upper bound (xreview r1 #529 F2): nothing
+#     ties a process to its reservation, so max() could miss a teammate with no reservation beside a different in-process
+#     sub-agent. A teammate WITH its own started reservation counts twice: an over-count, never an under-count, and at
+#     cap 1 the same decision. Read under the host lock, like the reservations above. A count that cannot be read, or a
+#     session id that is missing or not one JSON string of a plain token (checked on the hook's JSON value, r1 F3), is a
+#     BLOCK: an unread count is never zero.
+#     Known limit (r1 F4): a started reservation whose SubagentStop never came (the sub-agent crashed) keeps counting for
+#     its session, which then stays at the cap until it is released by hand: `scripts/reservation.sh stop <session>
+#     <type>` (or `--id ID`; the records are in the reservations directory).
 if [ "$MAX_PER_SESSION" -gt 0 ]; then
   case "$SESSION" in ""|-) block "the spawning session id is unknown, so the per-session cap (${MAX_PER_SESSION}) cannot be counted." "$NAGENTS" ;; esac
-  [[ "$SESSION" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || block "the spawning session id is not a plain token, so the per-session cap cannot be counted." "$NAGENTS"
+  SESSION_OK=$(printf '%s' "$INPUT" | jq -r 'if (.session_id | type) == "string" and (.session_id | test("\\A[A-Za-z0-9._:-]{1,128}\\z")) then "yes" else "no" end' 2>/dev/null || echo no)
+  [ "$SESSION_OK" = yes ] && [[ "$SESSION" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || block "the spawning session id is not a plain token, so the per-session cap cannot be counted." "$NAGENTS"
   KIDS=$(timeout --kill-after=1 5 python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/session_children.py" "$SESSION" 2>"$STATE_ERR") \
     && dreamteam_uint "${KIDS:-x}" 100000 \
     || block "cannot count this session's teammate processes ($(head -c 160 "$STATE_ERR" 2>/dev/null)); per-session cap ${MAX_PER_SESSION}, fail closed." "$NAGENTS"
@@ -145,7 +152,7 @@ if [ "$MAX_PER_SESSION" -gt 0 ]; then
   read -r S_STARTED S_UNSTARTED <<<"$SRES"
   { dreamteam_uint "${S_STARTED:-x}" 100000 && dreamteam_uint "${S_UNSTARTED:-x}" 100000; } \
     || block "this session's reservations are unreadable ('$SRES'); per-session cap ${MAX_PER_SESSION}, fail closed." "$NAGENTS"
-  MINE=$KIDS; [ "$S_STARTED" -gt "$MINE" ] && MINE=$S_STARTED; MINE=$(( MINE + S_UNSTARTED ))
+  MINE=$(( KIDS + S_STARTED + S_UNSTARTED ))
   [ "$MINE" -ge "$MAX_PER_SESSION" ] && block "this session already has ${MINE} sub-agent(s) (${KIDS} teammate process(es), ${S_STARTED} started and ${S_UNSTARTED} unstarted reservation(s)); the per-session cap on this host is ${MAX_PER_SESSION} (memory.maxPerSession). Reuse that teammate with SendMessage, or wait until it is done." "$NAGENTS"
 fi
 
