@@ -7,7 +7,14 @@ set -uo pipefail
 umask 077   # the namespaces and bases the suite makes are private, as XDG_RUNTIME_DIR is (the lib refuses a group-writable base)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TP="${TP:-$ROOT/scripts/transcripts-push.sh}"
-T="$(mktemp -d)"; trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "$T"' EXIT INT TERM
+# A short template: the lib refuses a master when its run dir passes 80 chars, and the no-XDG cases put that dir at
+# $T/home/.cache/dreamteam-transcripts-push-mux/run.XXXXXX (54 chars after $T). mktemp's default tmp.XXXXXXXXXX under
+# TMPDIR=$HOME/.cache (the gates' setting: nothing valuable in /tmp) made it 84, and two cases failed on every gate host.
+T="$(mktemp -d "${TMPDIR:-/tmp}/pm.XXXXXX")"; trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "$T"' EXIT INT TERM
+if [ $(( ${#T} + 54 )) -gt 80 ]; then
+  echo "FAIL: the temp root is too long for the lib's 80-char socket-dir rule (T is ${#T} chars, at most 26 fit): set a shorter TMPDIR"
+  exit 1
+fi
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
