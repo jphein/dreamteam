@@ -21,6 +21,10 @@ if [ -z "$PRIV" ] || [ ! -d "$PRIV" ] || ! mkdir -p "$PRIV/home/.config" "$PRIV/
   echo "run.sh: cannot create a private test home; no suite run"; exit 1
 fi
 trap 'rm -rf -- "$PRIV"' EXIT
+# node's compile cache (module.enableCompileCache(), used by tsc and eslint) goes to <os.tmpdir()>/node-compile-cache when
+# NODE_COMPILE_CACHE is unset, i.e. into a suite's own TMPDIR below, where it would read as that suite's leftover. It is
+# a cache, not a leftover: keep it in this run's private dir, outside every suite's TMPDIR (removed with it at exit).
+export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$PRIV/node-compile-cache}"
 export DREAMTEAM_REAL_HOME="$HOME" HOME="$PRIV/home" DREAMTEAM_CHECKS_DIR="$PRIV/checks" \
        XDG_CONFIG_HOME="$PRIV/home/.config" XDG_STATE_HOME="$PRIV/home/.local/state" \
        XDG_DATA_HOME="$PRIV/home/.local/share" XDG_CACHE_HOME="$PRIV/home/.cache" \

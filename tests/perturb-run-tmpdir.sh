@@ -6,6 +6,8 @@
 # No mutant for run.sh's per-suite `rm -rf -- "$st"`: its EXIT trap removes the whole private dir, so the only effect
 # (a long run's leftovers freed suite by suite) is not something a test of the run's outcome can see.
 set -uo pipefail
+# a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-run-tmpdir.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
