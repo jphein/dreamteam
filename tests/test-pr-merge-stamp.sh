@@ -26,7 +26,7 @@ esac
 FAKE
 chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
 export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
-run(){ : > "$t/calls"; out=$(bash "$M" o/r 7 2>&1); rc=$?; }
+run(){ : > "$t/calls"; out=$(bash "$M" "${REPO-o/r}" 7 2>&1); rc=$?; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"; : > "$t/comments"
@@ -91,6 +91,29 @@ DREAMTEAM_PR_GATE="$t/gate4" run
 printf '#!/bin/sh\nexit 1\n' > "$t/gate1"; chmod +x "$t/gate1"
 DREAMTEAM_PR_GATE="$t/gate1" run
 [ "$rc" = 1 ] && ! grep -q -- "--gated-sha" <<<"$out" && ok "a red gate (exit 1) gets no gated-sha hint" || bad "red gate hint [$rc $out]"
+
+# Flow 6ea8e0bf (Sen 2026-12-19 20:2x option B, 20:3x go/ only): in jphein/lexicon.realm.watch ONLY, every change under
+# go/ needs a stamp; catalog data merges on the lane's own gate (dreamteam memory feedback_catalog_data_prs_merge_on_own_gate),
+# and no catalog/ path is a stamp path: the catalog-only cases below pin that.
+LEX=jphein/lexicon.realm.watch
+for p in go/validate.go go/schema.go go/cmd/lexicon/cmd_validate.go go/cmd/lexicon/cmd_schema.go go/validate_ids_kinds_test.go go/catalog.go go/cmd/lexicon/cmd_list.go go/go.mod; do
+  printf 'catalog/projects.yaml\n%s\n' "$p" > "$t/files"; : > "$t/comments"; REPO=$LEX run
+  [ "$rc" = 4 ] && ! merged && grep -q "no Sen stamp" <<<"$out" && grep -q -- "$p" <<<"$out" && ok "lexicon: refused without a stamp: $p" || bad "lexicon $p [$rc $out]"
+done
+printf 'go/validate.go\n' > "$t/files"; : > "$t/comments"
+REPO=JPHein/Lexicon.Realm.Watch run; [ "$rc" = 4 ] && ! merged && ok "lexicon: the repo name is matched case-insensitively (GitHub's rule)" || bad "lexicon case [$rc]"
+for r in o/r jphein/other jphein/lexicon.realm.watch-fork; do
+  REPO=$r run; [ "$rc" = 0 ] && merged && ok "another repo ($r): go/validate.go is not a stamp path there" || bad "other repo $r [$rc $out]"
+done
+printf 'go/schema.go\n' > "$t/files"; REPO=jphein/other run; [ "$rc" = 0 ] && ok "another repo: go/schema.go merges" || bad "other schema [$rc]"
+for f in 'catalog/projects.yaml' 'catalog/projects.yaml\ncatalog/hosts.yaml\ncatalog/accounts.yaml'; do
+  printf "$f\n" > "$t/files"; : > "$t/comments"; COMMENTS_FAIL=1 REPO=$LEX run
+  [ "$rc" = 0 ] && merged && ok "lexicon: a catalog data-only PR merges on the lane's own gate ($(printf "$f" | tr '\n' ' '))" || bad "lexicon catalog [$rc $out]"
+done
+printf 'README.md\ndocs/go/notes.md\njs/go/x.go\n' > "$t/files"; : > "$t/comments"; COMMENTS_FAIL=1 REPO=$LEX run
+[ "$rc" = 0 ] && merged && ok "lexicon: paths outside go/ merge (go/ is anchored at the repo root)" || bad "lexicon outside go [$rc $out]"
+printf 'go/validate.go\n' > "$t/files"; printf 'sen-stamp: abc1234\n' > "$t/comments"; REPO=$LEX run
+[ "$rc" = 0 ] && merged && ok "lexicon: a validator change with a stamp at the head merges" || bad "lexicon stamped [$rc]"
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
