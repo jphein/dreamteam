@@ -27,6 +27,8 @@
 # --long (19): --small's twin on its own lock (default ~/.cache/heavy-long.lock), apart from small and heavy; 22 with
 # --small, --host, --dir or on a gate-only host; a small job past HEAVY_RUN_SMALL_WARN (default 900) is warned once and
 # its holder line says long-after=HH:MM; long and heavy jobs never are; 0 turns it off; no warner outlives the run.
+# --queue [--json] [--small] (20): the holder and the live waiters in order with who, class and since, no cwd or command; a
+# ticket names who queued it; an older empty ticket is who unknown; a dead one is not listed; nothing taken or removed.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -1014,6 +1016,56 @@ out=$(HEAVY_RUN_MEMINFO="$T/meminfo19" HEAVY_RUN_MEM_FLOOR_MB=6144 bash "$S" --p
 HEAVY_RUN_MEMINFO="$T/meminfo19" HEAVY_RUN_MEM_FLOOR_MB=6144 bash "$S" --long --wait 0 -- touch "$T/ran19g" 2> "$T/e19g3"; rc=$?
 [ $rc -eq 75 ] && [ ! -e "$T/ran19g" ] && ok "--long under the memory floor: 75, CMD not run" || bad "19g floor: rc $rc $(cat "$T/e19g3")"
 unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_LONG_LOCK HEAVY_RUN_HOSTS HEAVY_RUN_LANE_HOSTS STUB_PRIO_LOG
+# 20. --queue [--json] (a read for a gate-hosts card): the holder and the live waiting runs in arrival order, each with
+# who, class and since, never a working directory or a command; it takes no ticket, removes nothing and runs nothing.
+# Each ticket now says who queued it (who=, class=, since=); a ticket from an older copy (empty) is who unknown; a dead
+# waiter's ticket is not listed. With a command, with --host, or --json alone: 22.
+rm -f "$H"; rm -f "$Q"/* 2>/dev/null
+out=$(bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$out" = "heavy-run: free; nothing queued" ] && ok "queue: a free host, nothing queued" || bad "20 free: rc $rc $out"
+j=$(bash "$S" --queue --json 2>&1); rc=$?
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["free"] is True and d["holder"] is None and d["queue"] == [] and d["class"] == "heavy" and d["host"], d' 2>/dev/null \
+  && [ $rc -eq 0 ] && ok "queue --json: a free host" || bad "20 json free: rc $rc $j"
+bash "$S" --wait 30 --who q-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20" & BG=$!
+waitfor "[ -s '$H' ]" || bad "20: holder never appeared"
+bash "$S" --wait 30 --who q-first -- true 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]" || bad "20: first waiter never queued"
+bash "$S" --wait 30 --who q-second -- true 2>/dev/null & W2=$!
+waitfor "[ \$(qcount) -ge 2 ]" || bad "20: second waiter never queued"
+grep -qh '^who=q-first class=heavy since=20' "$Q"/* && ok "a ticket says who queued it, the class and since" || bad "20 ticket: $(cat "$Q"/* 2>&1)"
+sleep 30 & SP=$!                                   # a live waiter from an older copy: an empty ticket
+waitfor "[ -r /proc/$SP/stat ]"
+: > "$Q/09999999999999999990.$SP.$(pst $SP)"
+sleep 30 & DP=$!; waitfor "[ -r /proc/$DP/stat ]"; dpst=$(pst $DP); kill $DP; wait $DP 2>/dev/null
+: > "$Q/09999999999999999991.$DP.$dpst"           # a dead waiter's ticket
+n0=$(qcount)
+j=$(bash "$S" --queue --json 2>&1); rc=$?
+printf '%s' "$j" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["free"] is False and d["holder"]["who"] == "q-holder" and d["holder"]["since"].startswith("20"), d
+q = d["queue"]
+assert [x["who"] for x in q] == ["q-first", "q-second", None], q
+assert [x["position"] for x in q] == [1, 2, 3] and q[0]["class"] == "heavy" and q[0]["since"].startswith("20"), q
+s = json.dumps(d)
+assert "cwd" not in s and "cmd" not in s and "rel20" not in s and "while" not in s, s
+' 2>"$T/e20" && [ $rc -eq 0 ] && ok "queue --json: the holder, then the waiters in arrival order with who; an empty ticket is who null; a dead one not listed" \
+  || bad "20 json busy: rc $rc $j $(cat "$T/e20")"
+[ "$(qcount)" -eq "$n0" ] && ok "queue: removes nothing and takes no ticket" || bad "20: tickets $n0 -> $(qcount)"
+out=$(bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [[ "$out" == "heavy-run: held by q-holder since 20"*"; 3 queued: 1 q-first since 20"*", 2 q-second since 20"*", 3 unknown since "* ]] \
+  && ok "queue: one line, the holder then each waiter" || bad "20 text: rc $rc $out"
+[[ "$out" != *rel20* ]] && [[ "$out" != *while* ]] && ok "queue: no command in the line" || bad "20: a command shown: $out"
+touch "$T/rel20"; kill $SP 2>/dev/null; wait $SP 2>/dev/null; wait $BG $W1 $W2 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
+bash "$S" --queue -- touch "$T/ran20" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran20" ] && ok "queue with a command: 22, nothing run" || bad "20 cmd: rc $rc"
+bash "$S" --queue --host auto >/dev/null 2>&1; rc=$?
+[ $rc -eq 22 ] && ok "queue with --host: 22" || bad "20 host: rc $rc"
+bash "$S" --json -- true >/dev/null 2>&1; rc=$?
+[ $rc -eq 22 ] && ok "--json without --queue: 22" || bad "20 json alone: rc $rc"
+j=$(HEAVY_RUN_SMALL_LOCK="$T/small20" HEAVY_RUN_HOSTS="gate-a" bash "$S" --queue --json --small 2>&1); rc=$?
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["class"] == "small" and d["free"] is True, d' 2>/dev/null \
+  && [ $rc -eq 0 ] && ok "queue --small reads the small lock" || bad "20 small: rc $rc $j"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
