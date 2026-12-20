@@ -28,5 +28,8 @@ mut "DISABLED not honoured"              '        case "$u" in DISABLED*) contin
 mut "a non-GitHub host taken as safe"    '        elif is_local "$u"; then' '        elif true; then'
 mut "a missing root taken as zero"       '[ -d "$r" ] && [ -r "$r" ] && [ -x "$r" ] || { check_line' '[ -d "$r" ] || continue; true || { check_line'
 mut "the clone not named"                'names+=("${d##*/} ($found)")' 'names+=("a clone")'
+mut "a worktree counted as a second clone" '[ -z "${CLONE_SEEN[$cd_]+x}" ] || continue' ':'
+mut "a failed visibility read not retried" '[ -n "$v" ] || { sleep "${DREAMTEAM_AUDIT_RETRY_S:-2}"; v=$(vis_once "$1"); }' ':'
+mut "visibility asked again for every remote" '    VIS_SEEN[$1]=$v' '    :'
 echo "perturb-audit-push-url: $n mutants, problems=$bad"
 exit "$bad"

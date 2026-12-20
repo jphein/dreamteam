@@ -17,6 +17,8 @@
 #   A local push target (a path, file://) is not a finding: nothing leaves the host.
 # Visibility: $DREAMTEAM_AUDIT_VIS_CMD <owner/repo> (default `gh api repos/<owner/repo> --jq .visibility`, 30 s), which
 #   prints public, private or internal. private and internal are not public; anything else, or a failure, is unknown.
+#   Asked once per repository a run; a failed read is tried once more ($DREAMTEAM_AUDIT_RETRY_S, default 2 s, apart).
+# A worktree of an audit clone shares its config and refs: it is the same clone, counted once under the first path.
 #
 # Line:  CHECK audit-push-url[-<host>] ok   · 0 of N audit clones can push to a public repo · daily, owner Sen
 #        CHECK …                       warn · K of N audit clones can push to a public repo: <clone (remote → owner/repo,
@@ -53,7 +55,8 @@ roots_raw="${DREAMTEAM_AUDIT_ROOTS:-$HOME/Projects:$HOME/srv:$HOME/srv/wt}"
 case "$roots_raw" in *$'\n'*|*$'\r'*) check_line "$NAME" fail "DREAMTEAM_AUDIT_ROOTS holds a newline" "$OWNER"; exit $? ;; esac
 IFS=: read -r -a ROOTS <<< "$roots_raw"
 
-vis() {   # vis <owner/repo>: public | private | internal, or nothing (unknown)
+declare -A VIS_SEEN=()
+vis_once() {   # vis_once <owner/repo>: one read; public | private | internal, or nothing
   local v
   if [ -n "${DREAMTEAM_AUDIT_VIS_CMD:-}" ]; then
     local -a c; read -r -a c <<< "$DREAMTEAM_AUDIT_VIS_CMD"
@@ -62,6 +65,14 @@ vis() {   # vis <owner/repo>: public | private | internal, or nothing (unknown)
     v=$(timeout 30 gh api "repos/$1" --jq .visibility 2>/dev/null) || v=""
   fi
   case "$v" in public|private|internal) printf '%s' "$v" ;; esac
+}
+vis() {   # vis <owner/repo>: one answer per repository a run (cached); a failed read is tried once more
+  local v
+  if [ -z "${VIS_SEEN[$1]+x}" ]; then
+    v=$(vis_once "$1"); [ -n "$v" ] || { sleep "${DREAMTEAM_AUDIT_RETRY_S:-2}"; v=$(vis_once "$1"); }
+    VIS_SEEN[$1]=$v
+  fi
+  printf '%s' "${VIS_SEEN[$1]}"
 }
 
 gh_repo() {   # gh_repo <url>: owner/repo for a GitHub URL (https, ssh://, scp-like), else nothing
@@ -86,7 +97,7 @@ is_local() {   # is_local <url>: a path or file:// URL (nothing leaves the host)
 tmp="$(mktemp "$STATE/.audit-push-url.list.XXXXXX" 2>/dev/null)" || { check_line "$NAME" fail "cannot create a temp file in the state dir" "$OWNER"; exit $?; }
 trap 'rm -f -- "$tmp"' EXIT
 
-n_audit=0; n_find=0; n_unread=0; names=(); n_roots=0
+n_audit=0; n_find=0; n_unread=0; names=(); n_roots=0; declare -A CLONE_SEEN=()
 for r in "${ROOTS[@]}"; do
   [ -n "$r" ] || continue
   n_roots=$((n_roots + 1))
@@ -99,6 +110,9 @@ for r in "${ROOTS[@]}"; do
       && refs=$(git -C "$d" for-each-ref --format='%(refname)' refs/heads/audit/ refs/heads/security-audit/ 2>/dev/null) \
       || { n_unread=$((n_unread + 1)); continue; }
     [ -n "$refs" ] || [ -e "$gd/AUDIT" ] || [ -e "$cd_/AUDIT" ] || continue
+    # a worktree shares its repository's config and refs: the same clone, counted and named once (the first path seen)
+    [ -z "${CLONE_SEEN[$cd_]+x}" ] || continue
+    CLONE_SEEN[$cd_]=1
     n_audit=$((n_audit + 1))
     remotes=$(git -C "$d" remote 2>/dev/null) || { n_unread=$((n_unread + 1)); continue; }
     found=""

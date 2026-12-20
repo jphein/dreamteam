@@ -27,7 +27,7 @@ printf 'example-owner/public-fork\tpublic\nexample-owner/private-fork\tprivate\n
 : > "$T/vis.log"
 
 run() { DREAMTEAM_AUDIT_ROOTS="${ROOTS_OVERRIDE:-$P:$V:$V/wt}" XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" \
-        DREAMTEAM_AUDIT_VIS_CMD="$T/bin/vis" DREAMTEAM_CHECK_HOST=lead-host HOME="$T" bash "$S" "$@" > "$T/stdout" 2> "$T/stderr"; }
+        DREAMTEAM_AUDIT_VIS_CMD="$T/bin/vis" DREAMTEAM_AUDIT_RETRY_S=0 DREAMTEAM_CHECK_HOST=lead-host HOME="$T" bash "$S" "$@" > "$T/stdout" 2> "$T/stderr"; }
 line() { head -n 1 "$T/stdout"; }
 mkrepo() { # dir [branch...]: a repo with one commit on main and the named local branches
   local d=$1 b; shift
