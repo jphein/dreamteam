@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Mutation run for the sha guard and the merge verdict of scripts/pr-merge.sh (friction row 2026-11-10 22:5x) against
+# tests/test-pr-tools.sh and tests/test-pr-merge-stamp.sh. By hand, not under run.sh. Each mutant is applied to a COPY of
+# the three PR scripts and the two suites in a temp tree, never the real files. An unmutated BASELINE runs first and
+# must pass both suites. A mutant is RED only when a suite exits 1 with at least one FAIL line; NOT APPLIED (its text is
+# not found exactly once), SURVIVED (both suites rc 0) and BROKEN (anything else, a timeout too) are problems.
+set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+WORK="$(mktemp -d "${TMPDIR:-$HOME/.cache}/prm-perturb.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+cat > "$WORK/apply.py" <<'PY'
+import pathlib, sys
+G = "scripts/pr-merge.sh"
+M = {
+ "M01 any --gated-sha length":          (G, '[[ "$GATED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] ||', 'true ||'),
+ "M02 a 7-char prefix is enough":       (G, '[[ "$GATED_SHA" =~ ^[0-9a-fA-F]{40}$ ]]', '[[ "$GATED_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]'),
+ "M03 no hex rule, 40 of anything":     (G, '[[ "$GATED_SHA" =~ ^[0-9a-fA-F]{40}$ ]]', '[[ "$GATED_SHA" =~ ^.{40}$ ]]'),
+ "M04 no 40-hex message":               (G, 'echo "pr-merge.sh: --gated-sha needs the full 40-hex head sha (got ${#GATED_SHA} chars', 'echo "pr-merge.sh: --gated-sha is bad (got ${#GATED_SHA} chars'),
+ "M05 upper case not folded":           (G, '                     GATED_SHA=${GATED_SHA,,} ;;', '                     ;;'),
+ "M06 API head not checked":            (G, '[[ "$headsha" =~ ^[0-9a-f]{40}$ ]] ||', 'true ||'),
+ "M07 merge exit code ignored":         (G, 'if [ "$mrc" -ne 0 ] || [ "${mline%%$\'\\t\'*}" != true ]; then', 'if [ "${mline%%$\'\\t\'*}" != true ]; then'),
+ "M08 merged:true not required":        (G, 'if [ "$mrc" -ne 0 ] || [ "${mline%%$\'\\t\'*}" != true ]; then', 'if [ "$mrc" -ne 0 ]; then'),
+ "M09 GitHub's words not shown":        (G, "  printf '%s\\n' \"${said:-(nothing)}\" | sed 's/^/  /' >&2\n", ""),
+ "M10 stderr of the call dropped":      (G, "said=$(printf '%s\\n%s\\n' \"$mout\" \"$merr\"", "said=$(printf '%s\\n%s\\n' \"$mout\" \"\""),
+ "M11 refusal exits 0 (the row)":       (G, '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 3\n', '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 0\n'),
+}
+if sys.argv[1] == "--list":
+    print("\n".join(M)); sys.exit(0)
+root, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+f, a, b = M[name]
+p = root / f; s = p.read_text()
+if s.count(a) != 1:
+    print(f"found {s.count(a)} times in {f}"); sys.exit(1)
+p.write_text(s.replace(a, b))
+PY
+
+mk() {
+  rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts" "$WORK/t/tests"
+  cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$WORK/t/scripts/"
+  cp "$ROOT/tests/test-pr-tools.sh" "$ROOT/tests/test-pr-merge-stamp.sh" "$WORK/t/tests/"
+}
+suite() { # RC 0 = both passed; 1 = every failing suite failed by its own FAIL lines; anything else = BROKEN (rc 99)
+  local o1 o2 r1 r2 ok1 ok2
+  o1="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-tools.sh" </dev/null 2>&1)"; r1=$?
+  o2="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-merge-stamp.sh" </dev/null 2>&1)"; r2=$?
+  OUT="$o1"$'\n'"$o2"
+  # test-pr-tools exits 1 with a SUMMARY line; test-pr-merge-stamp exits with its count of FAILs and says so
+  ok1=0; { [ "$r1" -eq 0 ] || { [ "$r1" -eq 1 ] && grep -q '^FAIL:' <<<"$o1" && grep -q '^SUMMARY:' <<<"$o1"; }; } && ok1=1
+  ok2=0; { [ "$r2" -eq 0 ] || { grep -q "^pr-merge-stamp: $r2 FAILED$" <<<"$o2" && grep -q '^FAIL:' <<<"$o2"; }; } && ok2=1
+  if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ]; then RC=0
+  elif [ "$ok1" -eq 1 ] && [ "$ok2" -eq 1 ]; then RC=1
+  else RC=99; fi
+}
+
+mk; suite
+if [ "$RC" -ne 0 ]; then echo "BASELINE: FAILED (rc $RC); no mutant can be judged"; printf '%s\n' "$OUT" | grep -E 'FAIL' | head; exit 2; fi
+echo "BASELINE: $(printf '%s\n' "$OUT" | grep -E '^SUMMARY|pr-merge-stamp:' | tr '\n' ' ')"
+red=0 problems=0 n=0
+while IFS= read -r name; do
+  n=$((n+1)); mk
+  why="$(python3 -B "$WORK/apply.py" "$WORK/t" "$name")"; arc=$?
+  if [ "$arc" -ne 0 ]; then echo "$name: NOT APPLIED ($why)"; problems=$((problems+1)); continue; fi
+  suite
+  if [ "$RC" -eq 1 ] && grep -q 'FAIL' <<<"$OUT"; then
+    red=$((red+1)); echo "$name: RED ($(grep -c 'FAIL' <<<"$OUT") failing; first: $(grep -m1 'FAIL' <<<"$OUT" | cut -c1-110))"
+  elif [ "$RC" -eq 0 ]; then echo "$name: SURVIVED"; problems=$((problems+1))
+  else echo "$name: BROKEN (rc $RC)"; problems=$((problems+1)); fi
+done < <(python3 -B "$WORK/apply.py" --list)
+echo "$n mutants, $red RED, problems=$problems"
+[ "$problems" -eq 0 ]
