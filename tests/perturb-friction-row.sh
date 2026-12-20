@@ -3,6 +3,7 @@
 # turn tests/test-friction-row.sh red. A mutation whose text is not found prints NOT APPLIED and counts as a failure of
 # this harness (a mutant that was never applied tests nothing). Each run is bounded (120 s): a mutant that loops is red.
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-friction-row.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT

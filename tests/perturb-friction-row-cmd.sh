@@ -5,6 +5,7 @@
 # exactly once prints NOT APPLIED and fails this harness (a mutant never applied tests nothing). Each run is bounded
 # (120 s). Mutants marked [real gitleaks] can only go red on a host with gitleaks on PATH (the suite says SKIP without).
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 # on disk, never a RAM dir (/run/user, /tmp): 47 copies of the tree and suite add up; run it under the host's heavy-run
 mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}" || exit 2

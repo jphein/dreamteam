@@ -62,4 +62,7 @@ refused with the hash shown and the name never echoed, the pass exiting 2 (note,
 `tests/perturb-friction-row.sh` (the two refusals made true, the mail link unseen, the mail-word filter dropped, the seam
 ignored, the warn paths made to refuse).
 
+The gate at 7b00a2f had one red, tests/test-perturb-bytecode.sh: both friction-row mutant runners now carry the exact
+bytecode rule line (PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc).
+
 Not covered: a name the contacts set does not hold; a mail id written in upper case or split by spaces.
