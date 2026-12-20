@@ -20,7 +20,8 @@
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
 # Exit: CMD's status · 75 not acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
-# or a queue path that is a symlink or not a directory).
+# a queue path that is a symlink or not a directory, or a clock outside 2001-09-09..2286-11-20 UTC) · 74 a priority run
+# whose log line could not be written (CMD not run).
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
 # checks while others are ahead, default 2).
 #
@@ -33,7 +34,11 @@
 # anyone else must quote the lead's word with its time, `lead HH:MM: "<the words>"`, or it is 22 before any ticket is
 # taken. WHY is one line of 1-200 printable characters. This is a convention with a log, not an authorization boundary
 # (--who is self-declared): the holder line carries priority=WHY, and each run that takes the slot appends one line to
-# LOCK.priority.log (time, who, host, why, command). --host passes it to the chosen host.
+# LOCK.priority.log (time, who, host, why, command); a log that cannot be written is 74 and CMD does not run. The slot is
+# reserved under a short mutex (LOCK.slot). The order holds at the lock as well: a run that wins the flock looks at the
+# queue again and gives the lock back if a run now sorts ahead of it. Known limits: a steady stream of priority runs can
+# keep a normal waiter from ever running (its --wait bounds the wait: 75); an older copy of this script does not look
+# again after its flock, so it can still take the lock ahead of a priority run. --host passes it to the chosen host.
 # Scope (the lead, 2026-12-19): the slot is for a GATE, a suite and its own perturbations; a perturbation run expected to take over 60 min goes --bulk on another lane host, never --priority.
 #
 #   heavy-run.sh --bulk | --normal [...] -- CMD [ARG...]
@@ -118,7 +123,8 @@ if [ "$PRIOSET" = 1 ]; then   # the lead's next slot (see the header): a one-lin
     || { echo "heavy-run: --priority needs a one-line reason (1-200 printable characters)" >&2; exit 22; }
   if [ -n "${HEAVY_RUN_LEADS+x}" ]; then leads=$HEAVY_RUN_LEADS
   else leads=$(jq -r '.flow.leads[]? // empty' "$(dirname -- "$(readlink -f -- "$0")")/../config.json" 2>/dev/null | tr '\n' ' '); fi
-  is_lead=0; for l in $leads; do [ "$l" = "$WHO" ] && is_lead=1; done
+  read -r -a LEADS <<< "$leads"   # a list of names: split on blanks, never globbed (HEAVY_RUN_LEADS='*' is no wildcard)
+  is_lead=0; for l in "${LEADS[@]}"; do [ "$l" = "$WHO" ] && is_lead=1; done
   if [ "$is_lead" = 0 ] && ! [[ "$PRIO" =~ ^lead\ [0-9]{1,2}:[0-9][0-9x]:\ \".+\"$ ]]; then
     echo "heavy-run: --priority is the lead's: a lane's reason must quote the lead's word with its time, as: lead HH:MM: \"<the words>\"" >&2; exit 22
   fi
@@ -263,29 +269,39 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
   flock -n 9 || { echo "heavy-run: busy: $(holder)"; exit 75; }
   flock -u 9; echo "heavy-run: free"; exit 0
 fi
-ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
-# A normal ticket is the 20-digit arrival in ns: "0" and 19 digits until the year 2286. A priority ticket is "00" and
-# the arrival in tenths of a microsecond (18 digits): the same 20-digit pattern, so an older copy waiting in the queue
-# reads it as a live run ahead and yields too, and it sorts before every normal ticket, among priorities by arrival.
-# A bulk ticket is "1" and the arrival in tenths of a microsecond (19 digits): the same pattern again, sorting after
-# every normal and priority ticket, among bulk tickets by arrival.
-if [ "$PRIOSET" = 1 ]; then ME="00$(printf '%018d' "$((10#$ns / 10))").$$.$(pstart $$ || echo 0)"
-elif [ -n "$CLASS" ]; then ME="1$(printf '%019d' "$((10#$ns / 10))").$$.$(pstart $$ || echo 0)"
-else ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"; fi
+# The priority slot is reserved under a mutex (LOCK.slot, fd 8; xreview r1 #526 F2): the clock read, the ticket written and
+# the check for another priority run happen as one step, so two runs can never both see the slot free (one stopped
+# between its clock read and its ticket used to be admitted beside a later one). Held for milliseconds; 10 s is a bound.
+if [ "$PRIOSET" = 1 ]; then
+  SLOT="$LOCK.slot"
+  if [ -L "$SLOT" ] || { [ -e "$SLOT" ] && [ ! -f "$SLOT" ]; }; then echo "heavy-run: $SLOT is not a regular file; refusing to lock through it" >&2; exit 22; fi
+  exec 8>>"$SLOT" || { echo "heavy-run: cannot open $SLOT" >&2; exit 22; }
+  flock -w 10 8 || { echo "heavy-run: the priority slot has been held for reservation over 10 s; CMD not run" >&2; exit 75; }
+fi
+# Tickets are built from the clock's digits as a string, never by arithmetic (r1 F3: bash's 64-bit arithmetic overflows
+# epoch ns in 2262). The supported range is a 19-digit ns clock, 2001-09-09 to 2286-11-20 UTC; outside it: 22.
+# A normal ticket is "0" and the arrival in ns (19 digits). A priority ticket is "00" and its first 18 digits (tenths of a
+# microsecond): the same 20-digit pattern, so an older copy waiting in the queue reads it as a live run ahead and yields
+# too, and it sorts before every normal ticket, among priorities by arrival. A bulk ticket is "10" and the same 18 digits:
+# the same pattern again, sorting after every normal and priority ticket, among bulk tickets by arrival.
+ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{19}$ ]] || ns="$(date +%s)000000000"
+[[ "$ns" =~ ^[1-9][0-9]{18}$ ]] || { echo "heavy-run: the clock reads outside the tickets' range (2001-09-09 to 2286-11-20 UTC); CMD not run" >&2; exit 22; }
+if [ "$PRIOSET" = 1 ]; then ME="00${ns:0:18}.$$.$(pstart $$ || echo 0)"
+elif [ -n "$CLASS" ]; then ME="10${ns:0:18}.$$.$(pstart $$ || echo 0)"
+else ME="0$ns.$$.$(pstart $$ || echo 0)"; fi
 trap 'rm -f -- "$QDIR/$ME"' EXIT
 if [ "$PRIOSET" = 1 ]; then
   printf 'who=%s why=%s\n' "$(clean "$WHO" 64)" "$(clean "$PRIO" 200)" > "$QDIR/$ME" || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }
-  # ONE slot: another live priority ticket (before or after ours: two that arrive together both see each other, and the
-  # later one gives way) means this one is not taken. Dead or stale ones are removed on the way, as in ahead().
+  # ONE slot: any other live priority ticket was written before ours (the mutex), whatever its name sorts as (a clock
+  # stepped back), so this one is not taken. Dead or stale ones are removed on the way, as in ahead().
   for f in "$QDIR"/00*; do
     b=${f##*/}; [ "$b" != "$ME" ] || continue
     [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     if alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then
-      if [[ "$b" < "$ME" ]]; then
-        echo "heavy-run: the priority slot is taken: $(clean "$(head -c 300 -- "$f" 2>/dev/null | head -n 1)" 300); CMD not run" >&2; exit 75
-      fi
+      echo "heavy-run: the priority slot is taken: $(clean "$(head -c 300 -- "$f" 2>/dev/null | head -n 1)" 300); CMD not run" >&2; exit 75
     else rm -f -- "$f"; fi
   done
+  flock -u 8; exec 8>&-   # reserved: the mutex is free again, and CMD never sees fd 8
 elif [ -n "$CLASS" ]; then
   printf 'who=%s class=%s\n' "$(clean "$WHO" 64)" "$CLASS" > "$QDIR/$ME" || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }
 else
@@ -300,8 +316,12 @@ while :; do
   n=$(ahead)
   if [ "$n" = 0 ]; then   # first in line: only now may we try the lock
     step=$((deadline - SECONDS)); [ $step -gt "$POLL" ] && step=$POLL
-    if [ "$said" = 0 ] || [ $step -le 0 ]; then flock -n 9 && { have=1; break; }
-    else flock -w "$step" 9 && { have=1; break; }; fi
+    got=0
+    if [ "$said" = 0 ] || [ $step -le 0 ]; then flock -n 9 && got=1
+    else flock -w "$step" 9 && got=1; fi
+    # won: look at the queue again (r1 F1). A priority or earlier ticket may have arrived while this run sat in flock(1)
+    # (up to POLL seconds); then give the lock back and keep waiting, so the order holds at the lock too.
+    if [ "$got" = 1 ]; then n=$(ahead); [ "$n" = 0 ] && { have=1; break; }; flock -u 9; fi
   fi
   if [ "$said" = 0 ]; then
     last=$(says "$n")
@@ -316,18 +336,21 @@ done
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
 [ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; exit 75; }
 
+# a priority run is logged before it runs, or it does not run (r1 F6): 74, CMD not run, the lock given back by the exit
+if [ "$PRIOSET" = 1 ]; then   # who jumped the line and why, one line per run that took the slot (LOCK.priority.log)
+  PLOG="$LOCK.priority.log"; perr=""
+  if [ -L "$PLOG" ] || { [ -e "$PLOG" ] && [ ! -f "$PLOG" ]; }; then perr="is not a regular file"
+  elif ! printf '%s who=%s host=%s why=%s cmd=%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$(clean "$WHO" 64)" \
+         "$(clean "$(hostname -s 2>/dev/null || hostname)" 64)" "$(clean "$PRIO" 200)" "$(clean "$*" 200)" 2>/dev/null >> "$PLOG"; then
+    perr="could not be written"; fi
+  [ -z "$perr" ] || { echo "heavy-run: the priority log $PLOG $perr; a priority run is never run unlogged; CMD not run" >&2; exit 74; }
+fi
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) $tok cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 [ "$PRIOSET" = 0 ] || line="$line priority=$(clean "$PRIO" 200)"
 [ -z "$CLASS" ] || line="$line class=$CLASS"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
-if [ "$PRIOSET" = 1 ]; then   # who jumped the line and why, one line per run that took the slot (LOCK.priority.log)
-  PLOG="$LOCK.priority.log"
-  if [ -L "$PLOG" ] || { [ -e "$PLOG" ] && [ ! -f "$PLOG" ]; }; then echo "heavy-run: $PLOG is not a regular file; the priority run is not logged" >&2
-  else printf '%s who=%s host=%s why=%s cmd=%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$(clean "$WHO" 64)" \
-         "$(clean "$(hostname -s 2>/dev/null || hostname)" 64)" "$(clean "$PRIO" 200)" "$(clean "$*" 200)" >> "$PLOG"; fi
-fi
 trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
 # detached (nohup … &, or setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
