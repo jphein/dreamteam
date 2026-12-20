@@ -361,6 +361,14 @@ j=$(sigbits "$T/ign16")
 [ "$c" = 3 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] && [ ! -s "$T/e16" ] \
   && ok "inherited HUP+INT ignores are reset to default in the job (control saw both set)" \
   || bad "16: control bits $c, rc $rc, job bits $j, stderr [$(cat "$T/e16")]"
+# 16d. the reset reaches the lane-tmp-run.sh wrapper too (the job's parent): bash cannot trap a signal it inherits ignored,
+# so a wrapper given INT ignored would neither stop nor remove its private TMPDIR on an INT (the job itself is reset by
+# the wrapper either way, so 16 alone cannot see this)
+bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- sh -c 'tr \"\\\\0\" \" \" < /proc/\$PPID/cmdline; echo; grep ^SigIgn: /proc/\$PPID/status'" > "$T/ign16d" 2> "$T/e16d"; rc=$?
+j=$(sigbits "$T/ign16d")
+[ $rc -eq 0 ] && grep -q 'lane-tmp-run\.sh' "$T/ign16d" && [ "$j" = 0 ] \
+  && ok "inherited HUP+INT ignores are reset in the lane-tmp-run wrapper too" \
+  || bad "16d: rc $rc, wrapper bits $j, out [$(tr '\n' ' ' < "$T/ign16d")] stderr [$(cat "$T/e16d")]"
 # 16b. the reset keeps the job's own status and its arguments exactly (a dash-led one among them)
 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- bash -c 'printf \"%s|\" \"\$@\"; exit 9' x -i 'a b'" > "$T/o16b" 2>&1; rc=$?
 [ $rc -eq 9 ] && [ "$(cat "$T/o16b")" = "-i|a b|" ] && ok "after the reset: CMD's status (9) and its arguments arrive exactly" \
