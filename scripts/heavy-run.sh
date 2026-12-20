@@ -55,14 +55,27 @@
 # a gate runs from a clone at the PR head). On the host the job runs in DIR with ~/.local/bin and the mise shims first
 # on PATH (go, node, uv). This host in the list is run here, without ssh. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
+#
+#   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
+#
+# --small is the size class for a short job (Flow bf75f578): one that needs seconds per step sat a day in a gate host's
+# heavy queue and gave up (75), and took 9 min on the caller's host under ionice. It runs on THIS host, never on a gate
+# host: it refuses --host, and refuses (22, said) when this host's short name is in the gate list (HEAVY_RUN_HOSTS, the
+# default above; each entry compared by its short name). The job runs as `ionice -c3 nice -n 15 -- CMD`. Small jobs run
+# one at a time through their OWN lock, HEAVY_RUN_SMALL_LOCK (default ~/.cache/heavy-small.lock), with the same queue,
+# holder file and waits as the heavy lock, which they never touch: a small job never waits on a heavy one, nor a heavy
+# one on it. --probe --small asks the small lock. --detach, --wait, --who and the cap behave as for a heavy job.
+# The class is named wherever a run says where and how it runs: the pick line (`heavy-run: on this host (NAME), class
+# small`; with --host, `heavy-run: on HOST (...), class heavy`), the holder file (`class=small` or `class=heavy`) and a
+# detached unit's first log line (`heavy-run: unit UNIT, class C, started TIME`).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--detach LOG | --attached] [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 
 WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0
+HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
@@ -72,6 +85,7 @@ while [ $# -gt 0 ]; do
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
     --attached) ATTACHED=1; shift ;;
+    --small) CLASS=small; shift ;;
     --) shift; break ;;
     *) usage ;;
   esac
@@ -83,9 +97,19 @@ WAIT=$((10#$WAIT))
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
 [ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
+GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
+if [ "$CLASS" = small ]; then   # this host only, never a gate host (see the header)
+  [ -z "$HOST" ] || { echo "heavy-run: --small runs on this host; it does not go with --host" >&2; exit 22; }
+  SHORT=$(hostname -s 2>/dev/null || hostname); SHORT=${SHORT%%.*}
+  [ -n "$SHORT" ] || { echo "heavy-run: --small cannot read this host's name, so cannot tell it is not a gate host" >&2; exit 22; }
+  read -r -a GL <<< "$GATES"
+  for g in "${GL[@]}"; do
+    [ "${g%%.*}" != "$SHORT" ] || { echo "heavy-run: --small never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS; run it as a heavy job (without --small)" >&2; exit 22; }
+  done
+fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
-again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); }
+again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=(--small); }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
@@ -94,10 +118,11 @@ if [ -n "$DETACH" ]; then
   envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
   "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
     -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
-    bash -c 'bash "$@"; echo "heavy-run: exit $? at $(date +%Y-%m-%dT%H:%M:%S%z)"' heavy-run "$(readlink -f -- "$0")" "${AGAIN[@]}" -- "$@" < /dev/null
+    bash -c 'echo "heavy-run: unit $1, class $2, started $(date +%Y-%m-%dT%H:%M:%S%z)"; shift 2; bash "$@"; echo "heavy-run: exit $? at $(date +%Y-%m-%dT%H:%M:%S%z)"' \
+    heavy-run "$unit.service" "$CLASS" "$(readlink -f -- "$0")" "${AGAIN[@]}" -- "$@" < /dev/null
   r=$?
   [ "$r" = 0 ] || { echo "heavy-run: systemd-run could not start the job (rc $r); CMD not run" >&2; exit 75; }
-  echo "heavy-run: detached as $unit.service; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
+  echo "heavy-run: detached as $unit.service, class $CLASS; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
   exit 0
 fi
 if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
@@ -113,7 +138,7 @@ fi
 
 if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's lock is never touched here
   okname() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; }
-  if [ "$HOST" = auto ]; then read -r -a HOSTS <<< "${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}"; else HOSTS=("$HOST"); fi
+  if [ "$HOST" = auto ]; then read -r -a HOSTS <<< "$GATES"; else HOSTS=("$HOST"); fi
   [ "${#HOSTS[@]}" -ge 1 ] || { echo "heavy-run: HEAVY_RUN_HOSTS is empty" >&2; exit 22; }
   for h in "${HOSTS[@]}"; do okname "$h" || { echo "heavy-run: not a host name: $(clean "$h" 64)" >&2; exit 22; }; done
   [ -n "$DIR" ] || DIR=$PWD
@@ -140,7 +165,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   said=$(IFS=';'; printf '%s' "${seen[*]}" | sed 's/;/; /g')
   [ -n "$pick" ] || pick=$busy
   [ -n "$pick" ] || { echo "heavy-run: no host can run it ($said); CMD not run" >&2; exit 75; }
-  echo "heavy-run: on $pick ($said)" >&2
+  echo "heavy-run: on $pick ($said), class $CLASS" >&2
   run="cd -- $(q "$DIR") && export PATH=\"\$HOME/.local/bin:\$HOME/.local/share/mise/shims:\$PATH\""
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
@@ -153,7 +178,10 @@ fi
 POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
 
-LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}
+if [ "$CLASS" = small ]; then
+  [ "$PROBE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class small" >&2
+  LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
+else LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}; fi
 HOLDER="$LOCK.holder"
 if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then
   echo "heavy-run: $LOCK is not a regular file; refusing to lock through it" >&2; exit 22
@@ -205,7 +233,7 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
   ME=99999999999999999999; n=$(ahead)
   [ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }
   flock -n 9 || { echo "heavy-run: busy: $(holder)"; exit 75; }
-  flock -u 9; echo "heavy-run: free"; exit 0
+  flock -u 9; if [ "$CLASS" = small ]; then echo "heavy-run: free (class small)"; else echo "heavy-run: free"; fi; exit 0
 fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
@@ -226,7 +254,7 @@ while :; do
   if [ "$said" = 0 ]; then
     last=$(says "$n")
     if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; exit 75; fi
-    echo "heavy-run: waiting up to ${WAIT}s (one heavy job per host): $last" >&2; said=1
+    echo "heavy-run: waiting up to ${WAIT}s (one $CLASS job per host): $last" >&2; said=1
   else
     now=$(says "$n"); [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
   fi
@@ -238,7 +266,7 @@ rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the lin
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
-line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) $tok cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
+line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
 trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
@@ -247,6 +275,8 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # the code (#488, #490). env --default-signal resets both in the job (GNU coreutils 9.0+, uutils); an env without it
 # is said, and the job runs with what it inherited. "--" keeps a dash-led CMD the job's, never env's option.
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
+# A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
+[ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
 if env --default-signal=HUP,INT true 2>/dev/null; then
   env --default-signal=HUP,INT -- "$@" 9>&-
 else

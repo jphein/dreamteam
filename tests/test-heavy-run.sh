@@ -500,7 +500,7 @@ bash "$S" --small --wait 0 -- touch "$T/ran18c" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran18c" ] && ok "--small: runs while the heavy lock is held" || bad "18c: rc $rc with the heavy lock held"
 out=$(bash "$S" --probe --small 2>&1); rc=$?
 [ $rc -eq 0 ] && [ "$out" = "heavy-run: free (class small)" ] && ok "--probe --small: free while the heavy lock is held" || bad "18c probe: rc $rc $out"
-kill $BG 2>/dev/null; wait $BG 2>/dev/null; BG=""
+wait $BG 2>/dev/null; BG=""   # never kill flock(1) here: its sleep child would keep the heavy lock
 bash "$S" --small --wait 20 --who small-hold -- sleep 3 & BG=$!; waitfor "[ -s '$SH' ]"
 bash "$S" --small --wait 0 -- touch "$T/ran18c2" 2> "$T/e18c"; rc=$?
 [ $rc -eq 75 ] && [ ! -e "$T/ran18c2" ] && grep -q 'busy: who=small-hold host=[^ ]* class=small ' "$T/e18c" \
@@ -534,7 +534,7 @@ env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME="$gate1.example" bash "$
 [ -n "$gate1" ] && [ $rc -eq 22 ] && [ ! -e "$T/ran18e" ] && ok "--small on a host of the default gate list: 22" || bad "18e default list [$gate1]: rc $rc"
 env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME=not-a-gate bash "$S" --small -- touch "$T/ran18e" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran18e" ] && ok "--small off the default gate list: runs (negative control)" || bad "18e control: rc $rc"
-bash "$S" 2>&1 | grep -q -- '--small' && ok "the usage line names --small" || bad "usage line has no --small"
+u=$(bash "$S" 2>&1); [[ "$u" == *"[--small | --host"*"--probe [--small]"* ]] && ok "the usage line names --small" || bad "usage line: $u"
 # 18f. under the cap the inner run is small too (its lock, its class), capped once
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 bash "$S" --small --wait 20 -- bash -c "cat '$SH' > '$T/s18f'; exit 4" 2> "$T/e18f"; rc=$?
 [ $rc -eq 4 ] && grep -q ' class=small ' "$T/s18f" && [ "$(grep -c 'limited to' "$T/e18f")" = 1 ] \
