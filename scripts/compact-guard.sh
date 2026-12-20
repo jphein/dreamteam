@@ -9,6 +9,19 @@
 #               live roster + pointer to the snapshot, so the orchestrator never
 #               starts a post-compaction turn blind (the 2026-06-29 failure:
 #               15 agents running, orchestrator couldn't name one of them).
+#               Also writes the session's last-compaction stamp
+#               (scripts/compaction-stamp.sh: state/last-compaction/<session_id>.json)
+#               and shows the post-compaction checklist (below) to the person.
+# SessionStart (source compact) → the same checklist and roster as
+#               additionalContext, the one form that reaches the model: a
+#               PostCompact systemMessage is shown to the person only (plan
+#               FRICTION 266: after a compaction the lead acted from its summary
+#               without re-reading the project).
+#
+# The checklist, four lines, built from the payload's cwd (its git top level):
+#   1. mempalace wake-up --wing <project>   2. read <top>/CLAUDE.md
+#   3. a project CLI's --help before calling its verbs from memory
+#   4. the HANDOFF: state/HANDOFF-auto.md and the newest scratch/**/HANDOFF*.md
 #
 # Routed by hook_event_name; always exits 0 (never block a compaction).
 set -uo pipefail
@@ -43,6 +56,41 @@ compaction_log() {
   if [ -n "$err" ]; then case "$err" in "$p"*) ;; *) err="$p$err";; esac; printf '%s\n' "$err" >&2
   elif [ "$rc" != 0 ]; then echo "${p}didn't finish (timed out or failed, rc $rc)" >&2; fi
   return 0
+}
+
+# The last-compaction stamp (plan FRICTION 266), launched exactly as the log above: a 3 s deadline, stdout discarded,
+# every diagnostic squeezed to one stderr line, never a change to this hook's stdout or exit code.
+compaction_stamp() {
+  local err rc p="compact-guard: compaction stamp: "
+  if ! command -v timeout >/dev/null 2>&1 || [ ! -r "$ROOT/scripts/compaction-stamp.sh" ]; then
+    echo "${p}can't start (no timeout command or no stamp script)" >&2; return 0
+  fi
+  err="$(DREAMTEAM_STATE="$STATE" timeout -k 1 3 bash "$ROOT/scripts/compaction-stamp.sh" <<< "$IN" 2>&1 >/dev/null)"; rc=$?
+  err="$(printf '%s' "$err" | tr '\n\r' '  ' | cut -c1-400)"
+  if [ -n "$err" ]; then case "$err" in "$p"*) ;; *) err="$p$err";; esac; printf '%s\n' "$err" >&2
+  elif [ "$rc" != 0 ]; then echo "${p}didn't finish (timed out or failed, rc $rc)" >&2; fi
+  return 0
+}
+
+# One line of payload text made safe to show: control characters dropped, capped.
+clean() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -c1-200; }
+# The post-compaction checklist (plan FRICTION 266): four numbered lines for the payload's project.
+checklist() {
+  local top proj hand="" f n=0
+  top="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" || top=""
+  [ -n "$top" ] || top="$CWD"
+  proj="$(clean "$(basename -- "$top")")"
+  if [ -d "$top/scratch" ] && command -v timeout >/dev/null 2>&1; then
+    while IFS= read -r f && [ "$n" -lt 3 ]; do
+      hand="$hand, $(clean "$f")"; n=$((n + 1))
+    done < <(timeout -k 1 2 find "$top/scratch" -maxdepth 3 -type f -name 'HANDOFF*.md' -printf '%T@ %p\n' 2>/dev/null \
+               | sort -rn | cut -d' ' -f2- | head -n 3)
+  fi
+  echo "1. mempalace wake-up --wing $proj (announce it) before acting from memory of this project."
+  if [ -f "$top/CLAUDE.md" ]; then echo "2. Read $(clean "$top")/CLAUDE.md before acting in the project."
+  else echo "2. No CLAUDE.md at $(clean "$top"): read the project's README before acting."; fi
+  echo "3. Run a project CLI's --help (realm --list-commands for realm) before calling its verbs from memory."
+  echo "4. Read the HANDOFF: $SNAP${hand}."
 }
 
 roster_json() { bash "$ROOT/scripts/roster.sh" ${TEAM:+--team "$TEAM"} --json 2>/dev/null || true; }
@@ -96,8 +144,16 @@ case "$EVENT" in
       '{"systemMessage": $msg}'
     ;;
   PostCompact)
-    jq -n --arg msg "🕯 dreamteam: context was COMPACTED. Live roster (authoritative, do not trust summarized memory of it): $(roster_line). Full snapshot: $SNAP — idle agents are reusable via SendMessage." \
+    compaction_stamp >/dev/null || true
+    jq -n --arg msg "🕯 dreamteam: context was COMPACTED. Live roster (authoritative, do not trust summarized memory of it): $(roster_line). Full snapshot: $SNAP — idle agents are reusable via SendMessage. Before acting: $(checklist | tr '\n' ' ')" \
       '{"systemMessage": $msg}'
+    ;;
+  SessionStart)
+    # only the start that follows a compaction; hooks.json matches "compact" too, and this keeps the rule here
+    [ "$(jf '.source')" = compact ] || exit 0
+    jq -n --arg ctx "🕯 dreamteam: this context was just rebuilt from a compaction summary. Live roster (authoritative): $(roster_line). Before acting in this project, do these four:
+$(checklist)" \
+      '{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": $ctx}}'
     ;;
 esac
 exit 0
