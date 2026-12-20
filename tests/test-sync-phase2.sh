@@ -106,7 +106,7 @@ def link(src, dst, **kw):
     return real_link(src, dst, **kw)
 os.rename, os.link = rename, link
 BIG = 32 << 20                           # exec-big / exec-grow: a sparse replacement, 32 MiB of holes
-if what in ("exec-swap", "exec-swap-file", "exec-big", "exec-grow"):   # after the bytes were read as current, the leaf is replaced
+if what in ("exec-swap", "exec-swap-file", "exec-big", "exec-grow", "exec-same"):   # after the bytes were read as current, the leaf is replaced
     real_read = cd.Deployer.read_at
     def read_at(dfd, name):
         data = real_read(dfd, name)
@@ -118,6 +118,10 @@ if what in ("exec-swap", "exec-swap-file", "exec-big", "exec-grow"):   # after t
                 os.symlink(arg, os.path.join(live, "hooks", "a.sh"))
             elif what == "exec-swap-file":     # ...by ANOTHER regular file, mode 644 (#267: its bytes were never judged)
                 with open(os.path.join(live, "hooks", "a.sh"), "w") as f: f.write(arg + "\n")
+                os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
+            elif what == "exec-same":          # ...by another regular file of the SAME size, other bytes, mode 644:
+                other = bytes(b ^ 0x01 for b in data)   # every byte differs, the length does not (507: the hash compare)
+                with open(os.path.join(live, "hooks", "a.sh"), "wb") as f: f.write(other)
                 os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
             else:                              # ...by a LARGE regular file, mode 644 (xreview 507 r1 #1)
                 with open(os.path.join(live, "hooks", "a.sh"), "w") as f: f.truncate(BIG)
@@ -201,6 +205,18 @@ for w in exec-big exec-grow; do
     || bad "507 r1 #1 $w: mode $(stat -c %a "$C/hooks/a.sh") edits $(edits_of "$out") (baseline $e0) bytes read $(cat "$TMP/read-$w" 2>&1) / $out"
   rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
 done
+# xreview 507 mutants: a replacement of the SAME size as the judged bytes passes the fstat size check and the read cap;
+# only the hash compare refuses it. It is not made executable, keeps its bytes, and is counted (exactly baseline + 1).
+# (The mutant "the loop reads to EOF", `while off <= size` -> `while True`, is EQUIVALENT and has no case: each pread
+# asks for min(1 MiB, size + 1 - off) bytes, so at off == size + 1 the next call asks for 0 bytes, gets b"" and
+# breaks; the bytes read are the same and only one zero-length call is added.)
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"; before=$(od -An -tx1 "$C/hooks/a.sh")
+out=$(core exec-same x)
+[ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(stat -c %s "$C/hooks/a.sh.aside")" = "$(stat -c %s "$C/hooks/a.sh")" ] \
+  && [ "$(od -An -tx1 "$C/hooks/a.sh")" != "$before" ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] \
+  && ok "507 same size: a leaf swapped for other bytes of the judged size is NOT made executable, keeps its bytes, and is counted ($e0 + 1)" \
+  || bad "507 same size: mode $(stat -c %a "$C/hooks/a.sh") sizes $(stat -c %s "$C/hooks/a.sh.aside" "$C/hooks/a.sh" 2>&1 | tr '\n' ' ')edits $(edits_of "$out") (baseline $e0) / $out"
+rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
 # tracked entries the job does not handle are never hidden behind an ok
 ln -s a.sh "$TMP/w/hooks/link.sh"; q -C "$TMP/w" add hooks/link.sh; q -C "$TMP/w" commit -m symlink; q -C "$TMP/w" push origin main
 out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*" local edits left alone, 1 tracked entries not handled (symlinks or odd names) · "*) ok "a tracked symlink: warn naming the unhandled entry, never 'all current'" ;; *) bad "tracked symlink: '$out'" ;; esac
