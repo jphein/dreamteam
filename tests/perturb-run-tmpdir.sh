@@ -47,6 +47,7 @@ m "one TMPDIR for every suite"     'st="$PRIV/tmp/$name"' 'st="$PRIV/tmp/all"'
 m "leftovers not looked at"        'if [ -n "$left" ]; then' 'if false; then'
 m "a leftover is not a failure"    'if [ -z "$why" ]; then' 'if [ "$src" -eq 0 ]; then'
 m "leftovers not named"            ': $(printf '"'"'%s\n'"'"' "$left" | head -3 | tr '"'"'\n'"'"' '"'"' '"'"' | sed '"'"'s/ $//'"'"')"' '"'
+m "compile cache in a suite's TMPDIR" 'export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$PRIV/node-compile-cache}"' ':'
 m "leftovers miscounted"           'n=$(printf '"'"'%s\n'"'"' "$left" | wc -l)' 'n=1'
 o "a case gets no TMPDIR"          ',
                 TMPDIR=p["tmp"], TMP=p["tmp"], TEMP=p["tmp"])' ')'
