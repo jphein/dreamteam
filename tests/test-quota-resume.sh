@@ -660,16 +660,17 @@ case "\$*" in
   list-panes*) printf '%%7 4242 fx-seat claude\n' ;;
   "capture-pane -e -p -t %7") n=\$(( \$(cat "$T/cap.count" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/cap.count"
      f="$T/caps/\$n"; [ -e "\$f" ] || f="$T/caps/\$(ls "$T/caps" | sort -n | tail -1)"
-     if [ "\$(cat "\$f")" = GAP ]; then
+     g=\$(cat "\$f"); base="$T/postesc"; [ "\$g" = GAPN ] && base="$T/postesc.nonotice"
+     if [ "\$g" = GAP ] || [ "\$g" = GAPN ]; then
        msg=\$(grep '^tmux send-keys -t %7 -l ' "$T/tmux.log" | tail -1 | sed 's/^tmux send-keys -t %7 -l //')
-       awk -v m="\$msg" 'index(\$0, "❯") { print "❯ " m; next } { print }' "$T/postesc"
+       awk -v m="\$msg" 'index(\$0, "❯") { print "❯ " m; next } { print }' "\$base"
      else cat "\$f"; fi ;;
   send-keys*) true ;;
 esac
 EOF
 chmod +x "$T/bina/tmux"
 areal() { PATH="$T/bina:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=lanehost QUOTA_RESUME_PROC="$T/noclaude" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" "$@" > "$T/out" 2>&1; }
-caps() { rm -rf "$T/caps" "$T/cap.count"; mkdir -p "$T/caps"; local i=1; for f in "$@"; do if [ "$f" = GAP ]; then echo GAP > "$T/caps/$i"; else cp "$f" "$T/caps/$i"; fi; i=$((i + 1)); done; : > "$T/tmux.log"; }
+caps() { rm -rf "$T/caps" "$T/cap.count"; mkdir -p "$T/caps"; local i=1; for f in "$@"; do case "$f" in GAP|GAPN) echo "$f" > "$T/caps/$i" ;; *) cp "$f" "$T/caps/$i" ;; esac; i=$((i + 1)); done; : > "$T/tmux.log"; }
 working_pane "$T/resumed"
 keys_sent() { grep '^tmux send-keys' "$T/tmux.log" | sed 's/^tmux send-keys -t %7 //; s/^-l continue (auto-resume.*/TEXT/'; }
 export T; export -f keys_sent   # read inside the cases' bash -c
@@ -685,6 +686,11 @@ t "…at most once per 10 min per pane: the next run sends no key" bash -c '[ "$
 
 fresh_state; caps "$CONTFX" "$CONTFX" "$CONTFX"; areal
 t "Escape did not take (the continuing line still up after it): nothing typed, said" bash -c '[ "$(keys_sent | tr "\n" " ")" = "Escape " ] && grep -q "fx-seat (seat wall: Escape pressed on Claude Code'"'"'s own resume at 1pm, it still shows: nothing typed)" <<<"$2"' _ "$T/tmux.log" "$(A)"
+caps "$CONTFX"; areal
+t "…and Escape alone is a try: the next run within 10 min sends no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: tried 0 min ago" <<<"$2"' _ "$T/tmux.log" "$(A)"
+grep -v 'Usage limit reached' "$T/postesc" > "$T/postesc.nonotice"
+fresh_state; caps "$CONTFX" "$CONTFX" "$T/postesc.nonotice" GAPN "$T/resumed"; areal
+t "the notice gone with the resume it announced: still continue typed and Enter (the box and the gap decide)" bash -c '[ "$(keys_sent | tr "\n" " ")" = "Escape TEXT Enter " ] && grep -q "fx-seat (seat wall: Escape pressed on Claude Code'"'"'s own resume at 1pm, continue typed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(A)"
 fresh_state; caps "$CONTFX" "$CONTFX" "$T/resumed"; areal
 t "a working marker after Escape: nothing typed, said" bash -c '[ "$(keys_sent | tr "\n" " ")" = "Escape " ] && grep -q "fx-seat (seat wall: Escape pressed on Claude Code'"'"'s own resume at 1pm, the pane is working: nothing typed)" <<<"$2"' _ "$T/tmux.log" "$(A)"
 awk 'index($0, "❯") { print "❯ restored words"; next } { print }' "$T/postesc" > "$T/postesc.typed"

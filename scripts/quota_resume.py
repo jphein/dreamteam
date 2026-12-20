@@ -82,7 +82,12 @@ when the words stand above the box (a quote). The box is read through scripts/li
 The fixture in tests/ is the real capture of that pane. The line is the same CHECK, quota-resume-<host>; the lead's
 sweep reads familiar's and serialhub's (docs/CHECKS.md). Round 1 of PR 349: a pane walled MID-TURN carries a second
 footer line, "Continuing automatically at <time> · Esc to cancel" (Claude Code's own resume; money's and plan-62's
-panes on familiar that day), and is never typed into: the line says "Claude Code resumes it at <time>". On the
+panes that day). 2026-12-20 (the lead's ruling, 11:07): that resume waits for the walled SEAT's reset,
+so while proxy_serves() is true a pane showing it with an empty box gets Escape (which cancels it), is read again
+(the continuing line gone, nobody working, no dialog, the box still empty; else nothing is typed and the line says
+which), and then takes the empty-box path below ("continue", the capture, Enter), debounced like any try. With no
+seat serving, or with words in the box (Escape could cost them), it is still never typed into: the line says
+"Claude Code resumes it at <time>". On the
 empty-box path the pane is captured again between the text and Enter and must hold exactly our text under the same
 notice; else the text is left and no Enter is sent. The seat question is proxy_serves(): seats_serving(q) > 0 from
 /teamclaude/quota, the proxy's own live_seats (the instrument CLAUDE.md names), and an answer that cannot be read
@@ -538,9 +543,12 @@ def keys(pid, *args):
 def seat_wall(pid, cmd, name, raw, v):
     """The per-seat wall on one pane (row efbe60b2): the footer's notice with no working marker. Decides, types at
     most Enter (or the text, a gap, Enter), reads the pane back and names the outcome in the line."""
+    global refused
     why = "seat wall: "
-    if v["continuing"]:   # Claude Code resumes this one itself; a key would cancel that
-        walled.append((name, why + f"Claude Code resumes it at {v['continuing']}: not typed into"))
+    cont = v["continuing"]
+    # Claude Code's own resume with a dialog open or words in the box: left to it (Escape could cost those words)
+    if cont and (v["dialog"] or pane_state(raw)[3] != "empty"):
+        walled.append((name, why + f"Claude Code resumes it at {cont}: not typed into"))
         return
     if v["dialog"]:
         walled.append((name, why + "a dialog is open"))
@@ -558,18 +566,20 @@ def seat_wall(pid, cmd, name, raw, v):
         walled.append((name, why + f"tried {int((now - last) / 60)} min ago, next try in {int((last + SEAT_RETRY - now + 59) / 60)} min"))
         return
     if DRY:
-        print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves(pid)[0]} model={pane_family(pid)}")
+        print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves(pid)[0]} model={pane_family(pid)}"
+              + (f", Claude Code resumes it at {cont}" if cont else ""))
         return
-    # 1. a seat first (for the pane's model): with none, the pane is not touched at all
+    # 1. a seat first (for the pane's model): with none, the pane is not touched at all; Claude Code's own resume, if
+    #    it shows one, is then the way out and is left to run
     serves, held = proxy_serves(pid)
     if not serves:
         log(f"hold {pid}: seat wall, {held}; no key sent")
-        walled.append((name, why + held))
+        walled.append((name, why + (f"Claude Code resumes it at {cont}: not typed into" if cont else held)))
         return
     # 2. the pane again, right before the key: the same wall, the same box, nobody working
     again_raw = capture(pid)
     again = look(again_raw)
-    if (again is None or again["kind"] is not None or not again["seat"] or again["working"] or again["dialog"] or again["continuing"]
+    if (again is None or again["kind"] is not None or not again["seat"] or again["working"] or again["dialog"] or again["continuing"] != cont
             or pane_state(again_raw)[3] != st or pane_state(again_raw)[1:3] != pane_state(raw)[1:3]):
         log(f"skip {pid}: the pane changed between the first look and the key; no key sent")
         walled.append((name, why + "changed while being looked at: left alone, looked at again next run"))
@@ -578,8 +588,40 @@ def seat_wall(pid, cmd, name, raw, v):
     #    text, SEAT_KEY_GAP seconds, then Enter. Each key checked; a refused key is reported and is not a try.
     did = "Enter pressed on the line in its box"
     failed = None
+    need_seat = True
+    if cont:
+        # 2b. Claude Code's own resume while a seat serves (2026-12-20): it would wait for THIS seat's reset. Escape
+        #     cancels it; the pane is read again and must show the continuing line gone, nobody working, no dialog and
+        #     the box still empty before the empty-box path below types into it. Escape is the try (debounced).
+        esc = f"Escape pressed on Claude Code's own resume at {cont}"
+        if not keys(pid, "Escape"):
+            log(f"send failed {pid}: seat wall, Escape was refused")
+            refused += 1
+            walled.append((name, why + "send failed (Escape was refused: nothing sent)"))
+            return
+        state[key] = now
+        time.sleep(SEAT_KEY_GAP)
+        post_raw = capture(pid)
+        post = look(post_raw)
+        stop = None
+        if (post is None or post["working"]) and any(WORKING.search(SGR.sub("", l)) for l in post_raw.split("\n")):
+            stop = "the pane is working"   # a pane at work may show no box at a prompt at all (look() is None)
+        elif post is None or post["kind"] is not None or post["dialog"]:
+            stop = "the pane changed after it"
+        elif post["continuing"]:
+            stop = "it still shows"
+        elif post["working"]:
+            stop = "the pane is working"
+        elif pane_state(post_raw)[3] != "empty":
+            stop = "the box is not empty after it"
+        if stop:
+            log(f"escaped {pid} ({cmd}): seat wall, {stop}; nothing typed")
+            walled.append((name, why + f"{esc}, {stop}: nothing typed"))
+            return
+        raw = post_raw        # the read-back below compares against the pane as Escape left it
+        need_seat = False     # the notice may go with the resume it announced; the box and the gap decide
     if st == "empty":
-        did = "continue typed"
+        did = (f"{esc}, " if cont else "") + "continue typed"
         message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
         if not keys(pid, "-l", message):
             failed = "the text was refused: nothing sent"
@@ -589,8 +631,8 @@ def seat_wall(pid, cmd, name, raw, v):
             # footer, nobody working, no dialog; else the text is left where it is and nothing is sent
             gap_raw = capture(pid)
             gap = look(gap_raw)
-            if (gap is None or gap["kind"] is not None or not gap["seat"] or gap["working"] or gap["dialog"] or gap["continuing"]
-                    or pane_state(gap_raw)[1] != message):
+            if (gap is None or gap["kind"] is not None or (need_seat and not gap["seat"]) or gap["working"] or gap["dialog"]
+                    or gap["continuing"] or pane_state(gap_raw)[1] != message):
                 log(f"changed during the gap {pid}: text left in the box, no Enter")
                 walled.append((name, why + did + ", changed during the gap: text left in the box, no Enter"))
                 return
@@ -600,7 +642,6 @@ def seat_wall(pid, cmd, name, raw, v):
         failed = "Enter was refused: nothing sent"
     if failed:
         log(f"send failed {pid}: seat wall, {failed}")
-        global refused
         refused += 1
         walled.append((name, why + "send failed (" + failed + ")"))
         return
