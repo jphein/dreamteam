@@ -8,7 +8,8 @@ set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-hsize.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
-export PYTHONDONTWRITEBYTECODE=1
+# test-perturb-bytecode.sh wants this exact line; each run still gets its own fresh prefix
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 red=0; notred=0; na=0; n=0
 copy() {   # a fresh copy of what the suite reads
   rm -rf -- "$T/r"; mkdir -p "$T/r/docs"

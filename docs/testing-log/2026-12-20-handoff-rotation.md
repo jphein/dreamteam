@@ -68,8 +68,18 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   names `compact-guard.sh` without being in the list. Each mutant runs only the suite it touches (`HERMETIC_SUITES`).
 - Every runner sets `PYTHONDONTWRITEBYTECODE=1` and a fresh `PYTHONPYCACHEPREFIX`, and every Python the suites start runs with `-B`.
 
+**xreview #556 r1 fixes (items 1-3):**
+- Item 1, the archive name: replaced or removed after the write leaves the HANDOFF untouched; replaced just before the swap
+  writes the moved text to `<archive>.recovered-*` (8d, through the new tests-only pause `DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT`).
+- Item 2, a writer after the second read: the commit is one `renameat2(RENAME_EXCHANGE)`; a HANDOFF replaced (mv) or appended in
+  place just before the swap is swapped back and kept as the writer left it (8d). The old file stays as `.<name>.prev` (1).
+- Item 3, the dedupe path: the accepted archive is fsynced before the trim (4, through `DREAMTEAM_HANDOFF_ROTATE_TRACE`).
+- 13 checks red at 37ae8d1; suite 112 passed. Mutants: 7 new in `tests/perturb-handoff-rotate.sh` (42 anchors, each applies once).
+- The gate's `test-perturb-bytecode.sh` red: both handoff runners now carry the exact rule line.
+
 **Not covered:**
-- A writer that takes no lock and writes in the milliseconds between the re-read and the rename.
+- A writer that takes no lock and appends to the OLD file after the next rotation has replaced `.prev`.
+- A second writer that changes the HANDOFF between the swap and the swap back (the `.conflict-*` branch: no test drives it).
 - A SIGKILL at the hook's deadline between the archive step and the rename. The dedupe case above pins only what the next run does
   after it.
 - A fsync that fails.

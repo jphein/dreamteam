@@ -9,7 +9,8 @@ set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-hrot.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
-export PYTHONDONTWRITEBYTECODE=1
+# test-perturb-bytecode.sh wants this exact line; suite() still gives each run its own fresh prefix
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 J="${PERTURB_JOBS:-3}"; [[ "$J" =~ ^[1-8]$ ]] || J=3   # mutants run J at a time (each in its own copy and temp dirs)
 n=0
 copy() {   # copy <dir>: what the suite reads (scripts, tests, the config)
@@ -90,6 +91,16 @@ m "not-JSON payload raises"            $P '    except ValueError:
         log("the hook payload is not JSON; nothing rotated", True)
         return' '    except KeyError:
         pass'
+# xreview #556 r1 items 1-3: the archive name, the atomic swap, a durable archive on the dedupe path
+m "dedupe path not made durable"       $P '                durable(afd, "archive")   # proves' '                pass   # proves'
+m "archive name not checked"           $P '        if not names(aname, dfd, ast):   # the archive NAME must still' '        if False:   # the archive NAME must still'
+m "no recovery after the swap"         $P '        if not names(aname, dfd, ast):   # replaced between the check' '        if False:   # replaced between the check'
+m "plain rename, no swap"              $P '        exchange(tmp, base, dfd)     # one atomic swap' '        os.rename(tmp, base, src_dir_fd=dfd, dst_dir_fd=dfd)     # one atomic swap'
+m "swapped-out file not compared"      $P '            same = (ost.st_dev, ost.st_ino) == (st.st_dev, st.st_ino) and read_all(ofd) == data' '            same = True'
+m "writer's file not put back"         $P '            exchange(tmp, base, dfd)
+            if not names(tmp, dfd, tst)' '            pass
+            if not names(tmp, dfd, tst)'
+m "old file not kept as .prev"         $P '        os.rename(tmp, f".{base}.prev", src_dir_fd=dfd, dst_dir_fd=dfd)' '        os.unlink(tmp, dir_fd=dfd)'
 G=compact-guard.sh
 m "PreCompact does not rotate"         $G '    handoff_rotation >/dev/null || true
 ' ''

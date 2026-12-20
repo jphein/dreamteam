@@ -53,7 +53,7 @@ A="$W/HANDOFF-a.md"; ARC="$W/HANDOFF-a-archive-$DAY.md"
   printf 'resume line 3\n'; } > "$T/keep1"
 { printf '## UPDATE 09:00 Sun 12-20\nold update \377 line\n'
   printf '## RESUME 08:00 Sun 12-20\nold resume line\nlast line without newline'; } > "$T/rest1"
-cat "$T/keep1" "$T/rest1" > "$A"; chmod 640 "$A"
+cat "$T/keep1" "$T/rest1" > "$A"; chmod 640 "$A"; cp "$A" "$T/a-full"
 
 # 1. one rotation: the HANDOFF is exactly the RESUME block; the archive is one marker line + the rest, byte for byte
 rot "$SIDA"
@@ -68,7 +68,8 @@ has "rotation: the marker carries the sha256 of the moved text" "$M1" "sha256 $(
 [ "$(stat -c %a "$ARC")" = 640 ] && ok "rotation: a new archive takes the HANDOFF's mode" || bad "rotation: archive mode $(stat -c %a "$ARC" 2>&1)"
 has "rotation: one log line says rotated" "$(lastlog)" "lanea $A: rotated, kept 8 lines"
 [ -z "$ERR" ] && ok "rotation: a clean rotation is silent on stderr" || bad "rotation: stderr '$ERR'"
-[ -z "$(find "$W" -name '.HANDOFF*' 2>/dev/null)" ] && ok "rotation: no temp file left" || bad "rotation: temp left: $(find "$W" -name '.HANDOFF*')"
+[ -z "$(find "$W" -name '.HANDOFF*' ! -name '.HANDOFF-a.md.prev' 2>/dev/null)" ] && ok "rotation: no temp file left" || bad "rotation: temp left: $(find "$W" -name '.HANDOFF*')"
+cmp -s "$W/.HANDOFF-a.md.prev" "$T/a-full" && ok "rotation: the old file is kept whole as .HANDOFF-a.md.prev" || bad "rotation: .prev missing or not the old file"
 
 # 2. a second rotation with nothing new: nothing changes, nothing is appended
 cp "$ARC" "$T/arc-after-1"
@@ -95,7 +96,10 @@ cat "$T/keepb" "$T/restb" > "$B"
 { printf '<!-- handoff-rotation 2026-12-20T11:59:00-0800: 2 lines (12 bytes) from HANDOFF-b.md, sha256 %s -->\n' \
     "$(sha256sum < "$T/restb" | cut -d' ' -f1)"; cat "$T/restb"; } > "$ARCB"
 cp "$ARCB" "$T/arcb-before"
+rm -f -- "$T/trace"; ENVV+=(DREAMTEAM_HANDOFF_ROTATE_TRACE="$T/trace")
 rot "$SIDB"
+unset 'ENVV[${#ENVV[@]}-1]'
+has "interrupted run: the accepted archive is fsynced before the trim (xreview #556 r1 item 3)" "$(cat "$T/trace" 2>/dev/null)" "fsync archive"
 same "interrupted run: the HANDOFF is rotated" "$B" "$T/keepb"
 same "interrupted run: the archive is not appended twice" "$ARCB" "$T/arcb-before"
 has "interrupted run: the log says so" "$(lastlog)" "not appended twice"
@@ -181,10 +185,10 @@ rot "$SIDB"; same "control: unlocked, the same file rotates" "$B" "$T/keepb"
 
 # 8b. what happens between the archive write and the replace (the tests-only pause, DREAMTEAM_HANDOFF_ROTATE_PAUSE):
 #     the archive loses the appended text -> the HANDOFF is untouched; the HANDOFF changes -> it is untouched
-paused() {   # paused <sid> <action>: rotate, run <action> while the rotation waits after its archive write
-  rm -f -- "$T/pause"
+paused() {   # paused <sid> <action> [VAR]: rotate, run <action> while the rotation waits (after its archive write, or
+  rm -f -- "$T/pause"   # with VAR=DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT just before the swap)
   printf '{"hook_event_name":"PreCompact","session_id":"%s"}' "$1" \
-    | env "${ENVV[@]}" DREAMTEAM_HANDOFF_ROTATE_PAUSE="$T/pause" timeout 20 python3 -I -B "$HR" hook >/dev/null 2>"$T/paused.err" &
+    | env "${ENVV[@]}" "${3:-DREAMTEAM_HANDOFF_ROTATE_PAUSE}=$T/pause" timeout 20 python3 -I -B "$HR" hook >/dev/null 2>"$T/paused.err" &
   local pid=$!
   for _ in $(seq 1 100); do [ -e "$T/pause" ] && break; sleep 0.05; done
   if [ -e "$T/pause" ]; then eval "$2"; PAUSED=1; else PAUSED=0; fi
@@ -201,6 +205,39 @@ cat "$T/b-before" > "$T/b-plus"; printf 'written meanwhile\n' >> "$T/b-plus"
 same "HANDOFF written during the rotation: left as the writer left it" "$B" "$T/b-plus"
 has "HANDOFF written during the rotation: logged" "$(lastlog)" "changed while rotating; archive holds a copy, HANDOFF untouched"
 grep -aq '^b old' "$ARCB" && ok "HANDOFF written during the rotation: the archive holds the copy" || bad "no copy in the archive"
+rm -f -- "$ARCB"; cat "$T/keepb" "$T/restb" > "$B"
+
+# 8d. xreview #556 r1 items 1 and 2: the archive NAME must stay the file that was verified, and a writer that comes
+#     after the second read must not be overwritten. Replaced or removed after the write: the HANDOFF is untouched.
+#     Replaced just before the swap: the swap happens and the moved text goes to a recovery file. A HANDOFF replaced
+#     (editor, scp) or appended just before the swap: the writer's file is what remains.
+paused "$SIDB" 'printf "other\n" > "$T/swap"; mv -f "$T/swap" "$ARCB"'
+same "archive replaced after the write: HANDOFF untouched" "$B" "$T/b-before"
+has "archive replaced after the write: logged" "$(lastlog)" "replaced or removed while rotating; HANDOFF untouched"
+rm -f -- "$ARCB"
+paused "$SIDB" 'rm -f -- "$ARCB"'
+same "archive removed after the write: HANDOFF untouched" "$B" "$T/b-before"
+has "archive removed after the write: logged" "$(lastlog)" "replaced or removed while rotating; HANDOFF untouched"
+rm -f -- "$ARCB"
+paused "$SIDB" 'printf "other\n" > "$T/swap"; mv -f "$T/swap" "$ARCB"' DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT
+[ "$PAUSED" = 1 ] && ok "control: the rotation paused just before its swap" || bad "control: no commit pause"
+same "archive replaced before the swap: the HANDOFF is rotated" "$B" "$T/keepb"
+REC=$(find "$W" -name "HANDOFF-b-archive-$DAY.md.recovered-*" | head -n 1)
+[ -n "$REC" ] && grep -aq '^b old' "$REC" && ok "archive replaced before the swap: the moved text is in a recovery file" \
+  || bad "archive replaced before the swap: no recovery file holding the moved text"
+has "archive replaced before the swap: logged" "$(lastlog)" "was replaced during the swap"
+rm -f -- "$ARCB" "$REC"; cat "$T/keepb" "$T/restb" > "$B"
+printf 'a whole new file from the writer\n' > "$T/writer"
+paused "$SIDB" 'cp "$T/writer" "$T/w2"; mv -f "$T/w2" "$B"' DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT
+same "HANDOFF replaced before the swap: the writer's file is back in place" "$B" "$T/writer"
+has "HANDOFF replaced before the swap: logged" "$(lastlog)" "after the re-read"
+rm -f -- "$ARCB"; cat "$T/keepb" "$T/restb" > "$B"
+paused "$SIDB" 'printf "appended meanwhile\n" >> "$B"' DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT
+cat "$T/b-before" > "$T/b-plus2"; printf 'appended meanwhile\n' >> "$T/b-plus2"
+same "HANDOFF appended before the swap: left as the writer left it" "$B" "$T/b-plus2"
+has "HANDOFF appended before the swap: logged" "$(lastlog)" "after the re-read"
+[ -z "$(find "$W" -name '.HANDOFF-b.md.rotate-*' -o -name '.HANDOFF-b.md.conflict-*')" ] \
+  && ok "writer before the swap: no temp or conflict file left" || bad "writer before the swap: $(find "$W" -name '.HANDOFF-b.md.*')"
 rm -f -- "$ARCB"; cat "$T/keepb" "$T/restb" > "$B"
 
 # 8c. two registry records with this session id: ambiguous, nothing rotated

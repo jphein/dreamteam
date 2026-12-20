@@ -29,15 +29,22 @@ SAFETY (non-regenerable data). The archive is `<stem>-archive-<YYYYMMDD>.md` in 
 (a symlink refuses), must be regular files of this user, and are locked (flock, non-blocking: a held lock skips the
 file); the moved text is APPENDED to the archive after one marker line carrying its sha256, the archive is fsynced
 and the appended bytes are read back and compared; the HANDOFF is read again and must be byte-identical to what was
-split; only then is the kept part written to a temp file in the same directory, fsynced, and renamed over the
-HANDOFF (the directory is fsynced after). Any failure before the rename leaves the HANDOFF as it was. If the archive
-already ends with this exact text under its marker (a run stopped after the archive step), it is not appended twice.
-Nothing is ever deleted: the only file this removes is its own temp file when the rename did not happen.
+split; only then is the kept part written to a temp file in the same directory and fsynced. The archive's NAME must
+still be the file that was written and read back; then the temp file and the HANDOFF are SWAPPED in one atomic step
+(renameat2 RENAME_EXCHANGE; a filesystem without it never rotates). What the swap took out must be the very file that
+was split, byte for byte: a writer that replaced or changed the HANDOFF after the second read gets its file swapped
+back and the run stops (the archive keeps a copy, which a later run does not append twice). The old file is then kept
+as `.<name>.prev` beside it until the next rotation, so a writer still holding it open writes into a named file. If
+the archive name was replaced between its check and the swap, the moved text (still held open) is written to
+`<archive>.recovered-*`. If the archive already ends with this exact text under its marker (a run stopped after the
+archive step), it is not appended twice, and it is fsynced again before the HANDOFF is trimmed (xreview #556 r1).
+Nothing is ever deleted except the temp file when no swap happened, and the previous `.prev` copy, whose text is in
+the HANDOFF and the archive.
 
-Not covered: a writer that does not take the lock and writes between the second read and the rename (a few
-milliseconds; the session being compacted is paused, and another session should not be writing this lane's file).
-A symlink in a DIRECTORY component of a listed path is followed (a lane's scratch dir may be a link); the final
-component never is.
+Not covered: a writer that does not take the lock and appends to the old file AFTER `.prev` is replaced by the next
+rotation; writers that coordinate through anything but this file's name and contents. Same-user processes are not
+a boundary here. A symlink in a DIRECTORY component of a listed path is followed (a lane's scratch dir may be a link);
+the final component never is.
 
 Log: one line per file per run in $DREAMTEAM_HANDOFF_ROTATE_LOG (default ~/.claude/state/dreamteam/handoff-rotation.log);
 anything that is not a clean rotation or a clean no-op also goes to stderr, which compact-guard.sh squeezes to one line.
@@ -227,11 +234,46 @@ def already_archived(rfd, size, rest, sha):
     return last.startswith(b"<!-- handoff-rotation ") and f"sha256 {sha} -->".encode() in last
 
 
-def test_pause():
+def durable(fd, what):
+    """fsync, and (tests only) one line naming `what` in $DREAMTEAM_HANDOFF_ROTATE_TRACE, so a test can see it ran."""
+    os.fsync(fd)
+    trace = os.environ.get("DREAMTEAM_HANDOFF_ROTATE_TRACE", "")
+    if trace:
+        with open(trace, "a") as f:
+            f.write(f"fsync {what}\n")
+
+
+def names(name, dfd, st):
+    """True when `name` in dfd is, right now, the very file `st` describes (no symlink followed)."""
+    try:
+        cur = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except OSError:
+        return False
+    return (cur.st_dev, cur.st_ino) == (st.st_dev, st.st_ino)
+
+
+_RENAME_EXCHANGE = 2
+
+
+def exchange(a, b, dfd):
+    """renameat2(RENAME_EXCHANGE): swap two names in dfd atomically (Linux; a filesystem without it raises OSError,
+    and nothing has moved)."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    fn = getattr(libc, "renameat2", None)
+    if fn is None:
+        raise OSError(errno.ENOSYS, "renameat2 not available")
+    if fn(dfd, os.fsencode(a), dfd, os.fsencode(b), _RENAME_EXCHANGE) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+
+
+def test_pause(var="DREAMTEAM_HANDOFF_ROTATE_PAUSE"):
     """Tests only: with DREAMTEAM_HANDOFF_ROTATE_PAUSE=<file> set, create <file> after the archive write and wait (at
-    most 5 s) until the test removes it, so a test can change the archive or the HANDOFF at that point. It only
+    most 5 s) until the test removes it, so a test can change the archive or the HANDOFF at that point;
+    DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT does the same just before the swap. It only
     waits: it writes nothing but its own flag file, and the hook's deadline still ends it."""
-    flag = os.environ.get("DREAMTEAM_HANDOFF_ROTATE_PAUSE", "")
+    flag = os.environ.get(var, "")
     if not flag:
         return
     with open(flag, "w"):
@@ -338,6 +380,12 @@ def rotate(path, max_lines, when):
             test_pause()
             if os.fstat(rfd).st_size != size0 + len(payload) or pread_all(rfd, len(payload), size0) != payload:
                 return f"{path}: archive {aname} does not hold the moved text after the write; HANDOFF untouched", True
+        else:
+            try:                     # an earlier run may have died after its write and before its fsync: read-back
+                durable(afd, "archive")   # proves visibility, not durability (xreview #556 r1 item 3)
+                durable(dfd, "archive dir")
+            except OSError as e:
+                return f"{path}: archive not made durable ({why_os(e)}); HANDOFF untouched", True
 
         try:
             fd2, st2 = open_plain(base, dfd, os.O_RDONLY)
@@ -353,9 +401,36 @@ def rotate(path, max_lines, when):
         write_all(tfd, keep)
         os.fchmod(tfd, stat.S_IMODE(st.st_mode))
         os.fsync(tfd)
-        os.rename(tmp, base, src_dir_fd=dfd, dst_dir_fd=dfd)
-        tmp = None
+        tst = os.fstat(tfd)
+        if not names(aname, dfd, ast):   # the archive NAME must still be the file we wrote and read back (item 1)
+            return f"{path}: archive {aname} replaced or removed while rotating; HANDOFF untouched", True
+        test_pause("DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT")
+        exchange(tmp, base, dfd)     # one atomic swap: base is now the trimmed file, tmp whatever base was AT THAT INSTANT
+        try:
+            ofd, ost = open_plain(tmp, dfd, os.O_RDONLY)
+            fds.append(ofd)
+            same = (ost.st_dev, ost.st_ino) == (st.st_dev, st.st_ino) and read_all(ofd) == data
+        except OSError:
+            same = False
+        if not same:                 # a writer replaced or changed the HANDOFF after the re-read (item 2): put its file back
+            exchange(tmp, base, dfd)
+            if not names(tmp, dfd, tst):   # yet another writer: keep what tmp names, never unlink it
+                os.rename(tmp, f".{base}.conflict-{os.getpid()}-{secrets.token_hex(4)}", src_dir_fd=dfd, dst_dir_fd=dfd)
+                tmp = None
+            os.fsync(dfd)
+            return f"{path}: changed while rotating (after the re-read); its new text is back in place, archive holds a copy", True
+        os.rename(tmp, f".{base}.prev", src_dir_fd=dfd, dst_dir_fd=dfd)   # the old file stays reachable by name until
+        tmp = None                   # the next rotation: a writer still holding it open writes into a named file
         os.fsync(dfd)
+        if not names(aname, dfd, ast):   # replaced between the check and the swap: the moved text is still in rfd
+            rec = f"{aname}.recovered-{os.getpid()}-{secrets.token_hex(4)}"
+            cfd = os.open(rec, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+            fds.append(cfd)
+            write_all(cfd, marker + rest)
+            os.fsync(cfd)
+            os.fsync(dfd)
+            return (f"{path}: rotated, but archive {aname} was replaced during the swap: the moved text is in {rec} "
+                    f"and in .{base}.prev"), True
         note = " (already in the archive from an earlier run; not appended twice)" if dup else ""
         return (f"{path}: rotated, kept {kept} lines ({len(keep)} bytes), moved {nlines(rest)} lines "
                 f"({len(rest)} bytes) to {aname}{note}{over}"), bool(over)
