@@ -126,6 +126,14 @@ mkrepo "$P/flaky-audit" audit/x; git -C "$P/flaky-audit" remote add origin https
 run
 [[ "$(line)" == *"flaky-audit (origin → example-owner/flaky-fork, public)"* ]] && ok "a failed visibility read is retried once" || bad "retry: [$(line)]"
 
+# --- 8d. a repository git cannot read (a worktree whose main checkout is gone) warns and is named in the list
+reset_roots
+mkdir -p "$V/wt/orphan-wt"; printf 'gitdir: %s/gone/.git/worktrees/orphan-wt\n' "$T" > "$V/wt/orphan-wt/.git"
+run --list
+[[ "$(line)" == *" warn · 0 of 0 audit clones can push to a public repo, 1 repositories unreadable · list: "* ]] \
+  && ok "an unreadable repository warns (it was not measured)" || bad "unreadable: [$(line)]"
+grep -qxF "$V/wt/orphan-wt	-	-	unreadable" "$T/stdout" && ok "--list names the unreadable repository" || bad "unreadable not listed: [$(cat "$T/stdout")]"
+
 # --- 9. a missing root: fail, not zero; a relative root: fail
 reset_roots
 ROOTS_OVERRIDE="$P:$T/no-such-root" run; rc=$?
