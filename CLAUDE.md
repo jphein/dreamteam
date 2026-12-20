@@ -48,6 +48,15 @@ production script or file is touched). It exits non-zero on any failure; its las
   turns the suite red; the PR body lists them. `tests/perturb-<thing>.sh` (by hand, not under `run.sh`) holds one mutation
   per rule for the big ones. A mutant that is not applied, or that fails by a build error, tests nothing: re-read every
   non-red line before quoting a count.
+- **A hang is never a pass, and never a held host** (palace-daemon#405, 12-17: one break hung 79 min on a lane host).
+  Every break or mutant run has a time bound (`timeout -k`, as in `tests/perturb-heavy-run.sh`). A run that hits it is
+  a TIMEOUT: a problem line in the report ("TIMEOUT (killed at N s)"), never quoted as a pass, never left out, and not
+  counted RED. The one exception is a runner's opt-in for a named mutant, with the reason its hang is the failure the
+  test exists to catch ("RED (timeout counts as caught: <reason>)"); a runner that stalls by itself is a runner bug. A
+  job under `scripts/heavy-run.sh` has a step timeout too: `--timeout SECS` (default 7200, `HEAVY_RUN_TIMEOUT`; 0 none)
+  kills the job's process group and exits 124 with a `TIMEOUT` line. The job is its process group: what CMD leaves
+  in it holds the lock until it ends or the limit kills it. 75 means only "CMD never ran" (a CMD's own 75 is
+  reported as 1), and `--host` refuses a host whose copy has no `--timeout` (75, CMD not run).
 - **Hermetic.** No test names a real state path (a mutant runner once deleted a host's checks dir). Seams, not real
   hosts: stub `ssh`, `tmux`, `systemctl`, `gh` on PATH; a stand-in `sleep` as the clock.
 - **Live probes are by hand**, not under `run.sh`: `tests/probe-*.sh` start real sessions or processes. Hermetic green

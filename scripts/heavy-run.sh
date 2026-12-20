@@ -3,7 +3,7 @@
 # heavy job is running (Sen 2026-12-15 00:24). Two full suites at once on serialhub turned a timing test red
 # (realmwatch #653 run 1, 905 s under double load; it passed 5/5 alone); a per-lane lock queued only that lane's own runs.
 #
-#   heavy-run.sh [--wait SECS] [--who NAME] -- CMD [ARG...]
+#   heavy-run.sh [--wait SECS] [--timeout SECS] [--who NAME] -- CMD [ARG...]
 #   heavy-run.sh --probe      is this host free for a heavy job? 0 free (no live run queued, the lock free) · 75 busy
 #                             (the line says who); takes no ticket, runs nothing. For a host picker (--host auto).
 #
@@ -19,17 +19,37 @@
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 75 not acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
-# or a queue path that is a symlink or not a directory).
-# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
-# checks while others are ahead, default 2).
+# Exit: CMD's status · 124 the job ran past --timeout and was killed (said on stderr: TIMEOUT) · 75 CMD never ran (not
+# acquired in time; with --host, also no usable host, or a host whose copy has no --timeout) · 22 usage (also a lock
+# path that is a symlink or not a regular file, or a queue path that is a symlink or not a directory) · 128+N a stop
+# (signal N) that came before the job started: CMD never ran. A CMD that exits 124 itself is told apart by the TIMEOUT
+# line, which only this wrapper prints. 75 is kept for "never ran": a CMD that ran and exited 75 is reported as 1, and
+# a line says so (dreamteam#520 r1: a caller retrying on 75 would run it twice).
 #
-#   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
+# --timeout SECS, the step timeout (palace-daemon#405, 2026-12-17: one deliberate break hung for 79 min
+# and held a lane host). Else HEAVY_RUN_TIMEOUT, else 7200 (2 h); 0 = no limit. The clock starts when the job starts
+# (after the wait for the lock). Past it, the job's whole process group gets TERM, then KILL after
+# HEAVY_RUN_KILL_GRACE seconds (default 10), and the exit is 124 with a TIMEOUT line on stderr: a hang is a result
+# (for a break or mutant run: a TIMEOUT, never a pass; see CLAUDE.md), never a host held. With a limit the job runs in its own process
+# group (stdin from /dev/null when it is a terminal), and THE JOB IS THAT GROUP (dreamteam#520 r1): the lock is held
+# and the clock runs until every process in it has ended, not only CMD itself. CMD's status is the exit when the group
+# empties inside the limit; what CMD leaves running in its group holds the host until it ends or the limit kills it
+# (124, and the TIMEOUT line says CMD had exited). A process that leaves the group (setsid, a daemon) is beyond the
+# kill and the lock: that is the limit of a process group, and nothing here claims more.
+# A stop sent to this wrapper (TERM, INT or HUP) goes to the job's group as that same signal, and the wrapper still
+# waits for the group; what the job does with it (a handler, an ignore) is the job's. A stop that comes before the job
+# has started is held, and CMD is then never started (128+N). A signal this wrapper inherited as ignored (nohup
+# ignores HUP; a non-interactive shell's `cmd &` ignores INT) cannot be trapped by bash, so it is not forwarded.
+# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
+# checks while others are ahead, default 2), HEAVY_RUN_TIMEOUT and HEAVY_RUN_KILL_GRACE (above).
+#   heavy-run.sh --caps   prints "timeout" (this copy has --timeout); for --host, which refuses a copy without it.
+#
+#   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--timeout SECS] [--who NAME] -- CMD [ARG...]
 #   heavy-run.sh --detach LOG [any of the above] -- CMD [ARG...]
 #
 # DETACHED, or capped (friction ffbb05b, 2026-12-19): under memory pressure Claude Code reaps a session's
 # background shells, and every gate that ran as one died with it (the lead's watches, a lane's mutant run, two gpu0
-# ssh gates). --detach LOG starts this same run (its --host/--dir/--wait/--who) as a transient user unit
+# ssh gates). --detach LOG starts this same run (its --host/--dir/--wait/--timeout/--who) as a transient user unit
 # (systemd-run --user --collect, unit heavy-run-<who>-<epoch>-<pid>), stdout and stderr appended to LOG (an absolute
 # path in an existing directory), and returns at once: 0 with the unit's name, or 75 when systemd-run could not
 # start it (CMD not run). The unit gets PATH and every HEAVY_RUN_* variable, nothing else of the caller's
@@ -57,17 +77,20 @@
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--detach LOG | --attached] [--host auto|HOST [--dir DIR]] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--detach LOG | --attached] [--host auto|HOST [--dir DIR]] [--wait SECS] [--timeout SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 
 WAIT=2700; PROBE=0   # never from the environment
+TIMEOUT=${HEAVY_RUN_TIMEOUT:-7200}
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
+    --timeout) [ $# -ge 2 ] || usage; TIMEOUT=$2; shift 2 ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
     --probe) PROBE=1; shift ;;
+    --caps) echo timeout; exit 0 ;;
     --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
@@ -79,13 +102,17 @@ done
 if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
 [[ "$WAIT" =~ ^[0-9]{1,6}$ ]] || { echo "heavy-run: --wait must be whole seconds (0-999999)" >&2; exit 22; }
 WAIT=$((10#$WAIT))
+[[ "$TIMEOUT" =~ ^[0-9]{1,6}$ ]] || { echo "heavy-run: --timeout (or HEAVY_RUN_TIMEOUT) must be whole seconds (0-999999; 0 = no limit)" >&2; exit 22; }
+TIMEOUT=$((10#$TIMEOUT))
+GRACE=${HEAVY_RUN_KILL_GRACE:-10}
+[[ "$GRACE" =~ ^[0-9]{1,4}$ ]] || GRACE=10
 [ "$DIRSET" = 0 ] || [ -n "$HOST" ] || { echo "heavy-run: --dir goes with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
 [ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
-again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); }
+again() { AGAIN=(--wait "$WAIT" --timeout "$TIMEOUT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
@@ -145,7 +172,10 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; [ "$pick" != "$ME" ] || att=" --attached"
-  run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO") --"
+  # the limit in force here always goes on (given, from HEAVY_RUN_TIMEOUT, or the default), and the grace with it; a
+  # copy on the host without --timeout would run the job with no limit at all, so it is refused (dreamteam#520 r1)
+  run="$run && { bash $(q "$SELF") --caps 2>/dev/null | grep -qx timeout || { echo \"heavy-run: the copy on that host has no --timeout; CMD not run\" >&2; exit 75; }; }"
+  run="$run && HEAVY_RUN_KILL_GRACE=$GRACE exec bash $(q "$SELF")$att --wait $WAIT --timeout $TIMEOUT --who $(q "$WHO") --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if [ "$pick" = "$ME" ]; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
@@ -247,9 +277,69 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # the code (#488, #490). env --default-signal resets both in the job (GNU coreutils 9.0+, uutils); an env without it
 # is said, and the job runs with what it inherited. "--" keeps a dash-led CMD the job's, never env's option.
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
-if env --default-signal=HUP,INT true 2>/dev/null; then
-  env --default-signal=HUP,INT -- "$@" 9>&-
-else
+# shellcheck disable=SC2054  # HUP,INT is one option value, not two elements
+JOB=(env --default-signal=HUP,INT --)
+if ! env --default-signal=HUP,INT true 2>/dev/null; then
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
-  "$@" 9>&-
+  JOB=()
 fi
+# 75 means CMD never ran; a CMD that ran and exited 75 is reported as 1, said (dreamteam#520 r1)
+finish() {
+  if [ "$1" -eq 75 ]; then echo "heavy-run: the job ran and exited 75; reported as 1 (75 means CMD never ran)" >&2; exit 1; fi
+  exit "$1"
+}
+if [ "$TIMEOUT" -eq 0 ]; then "${JOB[@]}" "$@" 9>&-; finish $?; fi   # no limit: as before
+
+# The step timeout (see the header). Signals first, before anything starts (dreamteam#520 r1): each stop is forwarded
+# as itself to the job's group once there is one; before that it is held, and the job is never started.
+pid=""; pending=""; woke=""; timed=""
+# shellcheck disable=SC2329  # called from the traps below
+fwd() { woke=1; if [ -n "$pid" ]; then kill -s "$1" -- -"$pid" 2>/dev/null; else pending=$1; fi; }
+trap 'fwd TERM' TERM; trap 'fwd INT' INT; trap 'fwd HUP' HUP
+trap 'woke=1; timed=1' USR1                            # the clock's alarm
+notrun() { echo "heavy-run: stopped by SIG$1 before the job started; CMD not run" >&2; exit $((128 + $(kill -l "$1"))); }
+# test-only: HEAVY_RUN_TEST_HOLD=FILE makes the wrapper create FILE and wait, traps set and nothing started, until
+# FILE is removed (tests/test-heavy-run.sh 18p: a stop in the launch window, deterministically)
+if [ -n "${HEAVY_RUN_TEST_HOLD:-}" ]; then : > "$HEAVY_RUN_TEST_HOLD"; while [ -e "$HEAVY_RUN_TEST_HOLD" ]; do sleep 0.05; done; fi
+[ -z "$pending" ] || notrun "$pending"
+# The job gets its own process group (job control for this one launch), so the kill reaches everything it started
+# that stayed in the group. A background job of a non-interactive shell has no terminal input: stdin is /dev/null
+# when it is a terminal (a read would otherwise stop the job, SIGTTIN, until the limit), and is passed on as it is
+# otherwise (never reopened: /dev/stdin on a socket is ENXIO).
+set -m
+if [ -t 0 ]; then "${JOB[@]}" "$@" 9>&- < /dev/null & else "${JOB[@]}" "$@" 9>&- & fi
+pid=$!
+set +m
+[ -z "$pending" ] || kill -s "$pending" -- -"$pid" 2>/dev/null   # a stop that came during the launch itself
+# the clock: a poller that sends this wrapper USR1 at the limit, and ends within a second of the wrapper (a SIGKILLed
+# wrapper left a 2 h sleep behind, holding the caller's output pipe open); it holds none of our stdio and not the lock.
+# It is never waited on with the job: `wait -n` over both lost a fast job's exit and could loop on 127 (#520 r1).
+clock() { local end=$((SECONDS + $1)); while [ "$SECONDS" -lt "$end" ]; do kill -0 "$2" 2>/dev/null || exit 0; sleep 1; done; kill -USR1 "$2" 2>/dev/null; }
+clock "$TIMEOUT" "$$" < /dev/null > /dev/null 2>&1 9>&- & spid=$!
+# shellcheck disable=SC2217  # the redirections are deliberate: the pause holds none of our stdio
+nap() { sleep "$1" < /dev/null > /dev/null 2>&1 9>&- & wait $! 2>/dev/null; }   # a pause any trapped signal ends
+# CMD itself: `wait PID` returns its status even when it ended before the wait began (bash keeps it), and returns
+# early, >128, only for a trapped signal; `woke` tells the two apart
+while :; do
+  woke=""; wait "$pid"; rc=$?
+  [ -n "$woke" ] || break
+  [ -z "$timed" ] || break
+done
+# what CMD left in its group: the job is the group, so the lock and the clock stay until it is empty
+left=""
+if [ -z "$timed" ]; then
+  while kill -0 -- -"$pid" 2>/dev/null && [ -z "$timed" ]; do left=1; nap 0.2; done
+fi
+if [ -z "$timed" ]; then kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; finish "$rc"; fi
+if [ -n "$left" ]; then
+  echo "heavy-run: TIMEOUT: the job exited ($rc) but left processes in its group past --timeout ${TIMEOUT}s; killing process group $pid (TERM, then KILL after ${GRACE}s)" >&2
+else
+  echo "heavy-run: TIMEOUT: the job ran past --timeout ${TIMEOUT}s; killing its process group $pid (TERM, then KILL after ${GRACE}s)" >&2
+fi
+kill -TERM -- -"$pid" 2>/dev/null
+end=$((SECONDS + GRACE))
+while kill -0 -- -"$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do nap 0.2; done
+kill -KILL -- -"$pid" 2>/dev/null   # whatever of the group outlived the TERM (the job itself, or what it left)
+wait "$pid" 2>/dev/null; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+echo "heavy-run: TIMEOUT after ${TIMEOUT}s: exit 124 (for a break or mutant run this is a TIMEOUT, never a pass)" >&2
+exit 124

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # One mutant per rule of scripts/heavy-run.sh; tests/test-heavy-run.sh must go red for each. By hand, not under run.sh,
 # and NOT through heavy-run: it is a small script's test, not a heavy job, and the tests use their own private lock.
-# Each test run is bounded by MUTANT_TIMEOUT (default 60 s); a hang there counts as RED (killed).
+# Each test run is bounded by MUTANT_TIMEOUT (default 60 s). A run killed at the bound is a TIMEOUT: a problem line,
+# never a pass and never RED, unless TIMEOUT_CAUGHT below names the mutant with the reason its hang is the failure the
+# test exists to catch; then it is RED and the line gives that reason.
 # Each mutant must apply exactly once (else it tests nothing and the runner fails); the script is restored and its
 # sha256 checked after every mutant. ONLY=<regex> runs a few.
 set -uo pipefail
@@ -10,7 +12,7 @@ orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run.XXXXXX") || ex
 cp -p -- "$S" "$orig"; h0=$(sha256sum < "$S")
 PT=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run.d.XXXXXX") || exit 1
 trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
-# Every test run gets a hard bound (Sen 2026-12-15: a mutant that hangs the test counts as killed, never as hung).
+# Every test run gets a hard bound: a mutant that hangs the test is a TIMEOUT, or RED with its reason (above).
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
 # because a killed test never reaches its EXIT trap.
 TMO=${MUTANT_TIMEOUT:-150}   # the suite takes ~60 s since section 17 (detach and cap)
@@ -39,12 +41,22 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   fi
   runtest; case $? in
     0) echo "$name: NOT RED"; problems=$((problems + 1)) ;;
-    124) echo "$name: RED (hung; killed at ${TMO}s)" ;;
+    124) if [ -n "${TIMEOUT_CAUGHT[$name]:-}" ]; then echo "$name: RED (timeout counts as caught: ${TIMEOUT_CAUGHT[$name]})"
+         else echo "$name: TIMEOUT (killed at ${TMO}s)"; problems=$((problems + 1)); fi ;;
     *) echo "$name: RED" ;;
   esac
   cp -p -- "$orig" "$S"
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
+# The opt-in: a mutant whose hang is the failure the test exists to catch, each with why (read from a probe of the
+# mutated run: what was waiting, on what, when the bound hit). Any other hang is a TIMEOUT.
+declare -A TIMEOUT_CAUGHT=(
+  ["timeout never fires"]="the mutant moves the limit to 999999 s, so heavy-run never stops the job in 18r2 that loops forever and waits on it without end; that is the failure the test exists to catch"
+  ["no own process group"]="the job runs in the process group of the caller, so the kill at the limit (sent to a group of its own that the job never got) reaches nothing and heavy-run waits without end on the job in 18r2 that loops forever"
+  ["stop not passed on"]="the wrapper ignores TERM, INT and HUP and its clock inherits the ignore, so the wrapper cannot stop its own clock and even a job of true waits out the whole 7200 s limit: the first test never returns"
+  ["clock holds the output"]="the clock is a bare sleep that never signals the wrapper, so the limit never fires and heavy-run waits without end on the job in 18r2 that loops forever"
+  ["dead tickets block"]="a dead ticket counts as live, so every run waits its whole --wait behind tickets whose processes are gone; the test has printed six FAILs (dead-pid ticket blocked: rc 75) before the bound"
+)
 Q="'"
 mutant "no lock at all"            'flock -n 9 && { have=1; break; }'             'true && { have=1; break; }'
 mutant "never waits"               'else flock -w "$step" 9 && { have=1; break; }; fi' 'else break; fi'
@@ -55,12 +67,38 @@ mutant "holder file left behind"   'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && 
 mutant "holder not written"        "printf ${Q}%s\\n${Q} \"\$line\" > \"\$HOLDER.\$\$\" && mv -f -- \"\$HOLDER.\$\$\" \"\$HOLDER\"" ':'
 mutant "no cleaning"               "| LC_ALL=C tr -c ${Q}[:print:]${Q} ${Q}?${Q} |"   '|'
 mutant "symlink lock followed"     'if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then' 'if false; then'
-mutant "job inherits the lock"     'env --default-signal=HUP,INT -- "$@" 9>&-'     'env --default-signal=HUP,INT -- "$@"'
-mutant "status not CMD's"          'env --default-signal=HUP,INT -- "$@" 9>&-'     'env --default-signal=HUP,INT -- "$@" 9>&-; exit 0'
-mutant "inherited ignores kept"    'env --default-signal=HUP,INT -- "$@" 9>&-'     '"$@" 9>&-'
-mutant "only HUP reset"            'env --default-signal=HUP,INT -- "$@" 9>&-'     'env --default-signal=HUP -- "$@" 9>&-'
+mutant "job inherits the lock"     'else "${JOB[@]}" "$@" 9>&- & fi'              'else "${JOB[@]}" "$@" & fi'
+mutant "no-limit job keeps the lock" '"${JOB[@]}" "$@" 9>&-; finish $?; fi'       '"${JOB[@]}" "$@"; finish $?; fi'
+mutant "status not CMD's"          'wait "$spid" 2>/dev/null; finish "$rc"; fi'   'wait "$spid" 2>/dev/null; finish 0; fi'
+mutant "inherited ignores kept"    'JOB=(env --default-signal=HUP,INT --)'        'JOB=()'
+# the step timeout: a hang is a result, never a held host
+mutant "timeout never fires"       'clock "$TIMEOUT" "$$" < /dev/null'            'clock 999999 "$$" < /dev/null'
+mutant "TIMEOUT not 124"           'never a pass)" >&2
+exit 124'                                                                          'never a pass)" >&2
+exit 0'
+mutant "kill spares the group"     'kill -KILL -- -"$pid" 2>/dev/null   #'        'kill -KILL -- "$pid" 2>/dev/null   #'
+mutant "no own process group"      'set -m
+if [ -t 0 ]'                                                                       'set +m
+if [ -t 0 ]'
+mutant "stop not passed on"        "trap 'fwd TERM' TERM; trap 'fwd INT' INT; trap 'fwd HUP' HUP" "trap '' TERM INT HUP"
+mutant "bad --timeout accepted"    '[[ "$TIMEOUT" =~ ^[0-9]{1,6}$ ]] ||'          'true ||'
+mutant "HEAVY_RUN_TIMEOUT ignored" 'TIMEOUT=${HEAVY_RUN_TIMEOUT:-7200}'         'TIMEOUT=7200'
+mutant "--host drops --timeout"    '--wait $WAIT --timeout $TIMEOUT --who'        '--wait $WAIT --who'
+# review round 1 (dreamteam#520)
+mutant "job status read twice"     'woke=""; wait "$pid"; rc=$?'                  'woke=""; wait "$pid"; wait "$pid"; rc=$?'
+mutant "a wake ends supervision"   '  [ -n "$woke" ] || break'                    '  break'
+mutant "group not drained"         'do left=1; nap 0.2; done'                     'do left=1; break; done'
+mutant "stop before launch runs"   '[ -z "$pending" ] || notrun "$pending"'       ':'
+mutant "a job's 75 passed through" 'if [ "$1" -eq 75 ]; then'                     'if false; then'
+mutant "no-limit 75 passed through" '"${JOB[@]}" "$@" 9>&-; finish $?; fi'        '"${JOB[@]}" "$@" 9>&-; exit $?; fi'
+mutant "stops sent as TERM"        'then kill -s "$1" -- -"$pid"'                 'then kill -s TERM -- -"$pid"'
+mutant "old host copy not refused" 'grep -qx timeout ||'                          'true ||'
+mutant "--host drops the env limit" '--wait $WAIT --timeout $TIMEOUT --who'       '--wait $WAIT$([ -n "${HEAVY_RUN_TIMEOUT:-}" ] || echo " --timeout $TIMEOUT") --who'
+mutant "re-run drops the limit"    'AGAIN=(--wait "$WAIT" --timeout "$TIMEOUT" --who'   'AGAIN=(--wait "$WAIT" --who'
+mutant "clock holds the output"    'clock "$TIMEOUT" "$$" < /dev/null > /dev/null 2>&1 9>&- & spid=$!' 'sleep "$TIMEOUT" 9>&- & spid=$!'
+mutant "only HUP reset"            'JOB=(env --default-signal=HUP,INT --)'        'JOB=(env --default-signal=HUP --)'
 mutant "old env fallback silent"   'echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2' ':'
-mutant "old env drops the job"     $'  "$@" 9>&-\nfi'                              $'  :\nfi'
+mutant "old env drops the job"     $'  JOB=()\nfi'                                $'  JOB=(:)\nfi'
 mutant "octal wait"                'WAIT=$((10#$WAIT))'                           'WAIT=$((WAIT))'
 mutant "who ignores env"           'WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"' 'WHO="${USER:-$(id -un)}"'
 mutant "stale note missing"        'h="$h (pid $pid gone: a stale holder file; the lock is held by something else)"' ':'
@@ -87,7 +125,7 @@ mutant "unreachable counted free"  '*) seen+=("$h unreachable (rc $r)") ;;'     
 mutant "no host runs anyway"       '[ -n "$pick" ] || { echo "heavy-run: no host can run it' 'true || { echo "heavy-run: no host can run it'
 mutant "args not quoted"           'for a in "$@"; do run="$run $(q "$a")"; done' 'run="$run $*"'
 mutant "this host over ssh"        'if [ "$pick" = "$ME" ]; then exec bash -c "$run"; fi' ':'
-mutant "remote wait dropped"       '--wait $WAIT --who'                            '--wait 0 --who'
+mutant "remote wait dropped"       '--wait $WAIT --timeout $TIMEOUT --who'      '--wait 0 --timeout $TIMEOUT --who'
 mutant "remote DIR ignored"        'run="cd -- $(q "$DIR") && export'              'run="cd -- / && export'
 mutant "no mise PATH remote"       'export PATH=\"\$HOME/.local/bin:\$HOME/.local/share/mise/shims:\$PATH\"' 'export PATH=\"\$PATH\"'
 mutant "probe ignores DIR"         'cd -- $(q "$DIR") 2>/dev/null || exit 3;'     'true;'

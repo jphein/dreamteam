@@ -836,6 +836,10 @@ down is not sending it, and the agent is the worst judge of whether its own outp
 the real ones get ignored.** ⭐ **The test is JP's own wording: does this REALLY need him?**
 
 🟢 **Since 2026-09-28 the answer is almost always NO** (JP: "I never want to be the bottleneck again … across all projects"; `~/.claude/CLAUDE.md` "JP is never the bottleneck"):
+- **A hang is never a pass**: every break or mutant run is time-bounded, and one that hits its bound is a TIMEOUT, a
+  problem line, not RED, unless the runner opts in for that mutant with its reason ("timeout counts as caught: …").
+  Heavy jobs take `heavy-run.sh --timeout SECS` (default 7200; exit 124 with a `TIMEOUT` line,
+  the job's process group killed; the lock holds until that whole group has ended), so a hang never holds a lane host.
 - Lanes validate, test and **merge their own PRs**: CI green, the project gate, a red perturbation, a secret scan, and an Oracle verdict for license, signing, secrets or CI code.
 - **Checkpoint before the perturbation** (luna 2026-11-11 09:1x: a `git checkout` "restore" after a red run wiped an uncommitted parser, so that red proved nothing): commit or `git stash` your work first, make the perturbation, see red, then restore with `git revert`/`git stash pop`; never `git checkout -- <file>` on uncommitted work.
 - **Sonnet tier: Opus decides and reviews, Sonnet executes bounded work behind a gate** (JP 2026-11-12 03:5x "yes as you suggest"): an Agent prompt that begins `TIER: sonnet` passes the model guard only with `CLASS:` (review | watcher now; implementation after one week of rework evidence and JP's word), `SPEC: <path>`, `TEST: <command>`, `REVIEWER: <Opus lane or Oracle>` lines and a name starting `sonnet-`; classes in `~/.claude/scripts/sonnet-classes.txt`. Review fan-out = one `sonnet-review-<lens>` per lens, one Opus verifier adjudicates. Still Opus only: the lead, anything in JP's name or to outside people, decisions, security/infra/money changes, first irreversible runs, voice with JP. Haiku only for `MECHANICAL-JOB:` rows in `~/.claude/scripts/mechanical-jobs.txt`.
