@@ -53,12 +53,12 @@ for sig in TERM INT HUP; do
   rm -f "$T/jobpid"
   env --default-signal=INT,HUP bash "$S" bash -c 'touch "$TMPDIR/x"; echo $$ > "$0"; exec sleep 30' "$T/jobpid" 2>/dev/null & BG=$!
   waitfor "[ -s '$T/jobpid' ]" || bad "$sig: the job never started"
-  jp=$(cat "$T/jobpid" 2>/dev/null)
+  jobp=$(cat "$T/jobpid" 2>/dev/null)
   kill -"$sig" "$BG"; wait "$BG"; rc=$?; BG=""
   case $sig in TERM) want=143 ;; *) want=130 ;; esac
   [ $rc -eq "$want" ] && ok "$sig to the wrapper: rc $want" || bad "$sig to the wrapper: rc $rc"
   empty "$B" && ok "$sig to the wrapper: the dir is gone" || bad "$sig: base holds $(ls -A "$B")"
-  [ -n "$jp" ] && gone "$jp" && ok "$sig to the wrapper: the job ($jp) is killed too" || { bad "$sig: the job $jp outlived the wrapper"; kill "$jp" 2>/dev/null; }
+  [ -n "$jobp" ] && gone "$jobp" && ok "$sig to the wrapper: the job ($jobp) is killed too" || { bad "$sig: the job $jobp outlived the wrapper"; kill "$jobp" 2>/dev/null; }
 done
 
 # 4. the job starts with SIGINT and SIGQUIT at their default, even though the wrapper runs it in the background

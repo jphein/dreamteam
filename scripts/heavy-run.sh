@@ -19,7 +19,8 @@
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 75 not acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
+# Exit: CMD's status · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
+# acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory).
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
 # checks while others are ahead, default 2).
@@ -277,9 +278,16 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
+# The job runs through lane-tmp-run.sh beside this script, as LANE=<--who> (2026-12-20): a private TMPDIR and
+# PYTHONPYCACHEPREFIX under ~/.cache/<who>/tmp, removed on every way out, never a tmpfs (78, CMD not run). On a --host
+# run this is the far host's own copy of both scripts, so the job is wrapped there. A --small job is wrapped too, outside
+# its ionice and nice, so CMD stays the job they run. A tree without it runs CMD as before.
+JOB=("$@"); LTR="$(dirname -- "$(readlink -f -- "$0")")/lane-tmp-run.sh"
+if [ -f "$LTR" ]; then JOB=(env LANE="$WHO" bash "$LTR" "$@")
+else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
 if env --default-signal=HUP,INT true 2>/dev/null; then
-  env --default-signal=HUP,INT -- "$@" 9>&-
+  env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-
 else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
-  "$@" 9>&-
+  "${JOB[@]}" 9>&-
 fi
