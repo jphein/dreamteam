@@ -77,9 +77,37 @@ lane_settings() {
   printf '%s' "$f"
 }
 
+# lane_session_key <name>: put the env file's PLACEHOLDER ANTHROPIC_API_KEY into lane <name>'s tmux SESSION env.
+# Why: the launch command sources the env file only inside the lane's own pane, but a pane teammate (a named Agent
+# spawn with teammateMode auto, from a lead running in tmux) is a NEW pane of the session: it gets the session env
+# plus settings.json env, and neither carries the key. On a no-login host (no credentials file) that teammate starts
+# "Not logged in". Panes split later in the session inherit the session env, so the key is set there once.
+# Only a placeholder is copied: a value shaped like a real API credential (sk-ant-) is NEVER put in a tmux env, which
+# every client of the tmux server can read (show-environment) and which every later pane of the session gets; it
+# stays in the one process that sourced it, and one stderr note names the variable, never the value.
+# The env file is read in a child shell with the launcher's own ANTHROPIC_API_KEY removed (only the env file
+# counts), its output discarded (it never reaches the value or launch's stdout), time-boxed; nothing is exported here.
+# Proxy variables are not copied: settings.json env already carries them.
+# 0 set, or nothing to set · 1 set-environment failed (one stderr note). launch() never takes its status.
+lane_session_key() {
+  local v
+  v=$(env -u ANTHROPIC_API_KEY timeout --kill-after=1 "${LANE_ENV_READ_SECS:-10}" \
+        bash -c 'set +u; . "$1" >/dev/null 2>&1; printf "%s" "${ANTHROPIC_API_KEY-}"' _ "$ENVF" 2>/dev/null 9>&-) || v=""
+  [ -n "$v" ] || return 0
+  case "$v" in
+    sk-ant-*)
+      echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is shaped like a real API credential; not copied into the tmux session env" >&2
+      return 0 ;;
+  esac
+  tm set-environment -t "=$1" ANTHROPIC_API_KEY "$v" 2>/dev/null 9>&- && return 0
+  echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set in its tmux session env; a pane teammate there may start not logged in" >&2
+  return 1
+}
+
 # launch <name> <cwd> <sid or ""> <model or "">: a detached tmux session of that name in that directory running
-# Claude Code (resuming <sid> when one is given, with --settings <its sidecar> when lane_settings names one);
-# prints the new pane's id (%N). Exit: tmux's, or 3 when the sidecar is refused (nothing is started).
+# Claude Code (resuming <sid> when one is given, with --settings <its sidecar> when lane_settings names one), and
+# the env file's placeholder key in the session env (lane_session_key); prints the new pane's id (%N).
+# Exit: tmux's, or 3 when the sidecar is refused (nothing is started).
 launch() {
   local s; s=$(lane_settings "$1") || return 3
   # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
@@ -102,6 +130,8 @@ launch() {
   # lane-slice.sh is the ONE creator of that scope (xreview #389 r1 item 1: a scope started here carried no record,
   # so a pane split later could never be named into it). Time-boxed, silent, and never the launch's result: a lane
   # that could not be named still runs, in tmux's scope, until the next `lane-slice.sh name`.
+  # the placeholder key for pane teammates (friction 5a263cd): after the session exists, never the launch's result
+  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi
   if [ "$rc" = 0 ] && [ "${#run[@]}" -gt 0 ]; then
     timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$1" > /dev/null 2>&1 9>&- \
       || echo "lane-launch-lib: lane $1 is not named yet (lane-slice.sh name did not finish); it runs in tmux's own scope" >&2
