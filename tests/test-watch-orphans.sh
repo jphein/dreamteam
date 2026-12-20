@@ -6,11 +6,21 @@
 #     SEN_WATCH_STATE per run: no network, no journal, the live watch and its lock are never touched;
 #   * every process a run starts carries WO_TAG=<run tag> in its environment, so "nothing of this run is left" is
 #     checked over ALL processes, and the cleanup ends only tagged pids, by pid.
+#   * every path is ABSOLUTE: a relative TMPDIR (a gate job ran with TMPDIR=../tmp) gave a relative $T, and each fake
+#     broke once a script or the lock holder changed directory, so l1/l2 failed on the harness, not the product;
+#   * the watch runs through $T/root, a per-run link to the tree: watch-once.sh refuses a second watch whose command
+#     line is "bash <its tree>/scripts/watch-once.sh <mode>", so run from the tree a live watch (or another run of this
+#     file) uses, the test's own watches were refused (exit 3). Through the link they are this run's alone;
+#   * a setup step that did not happen (the lock holder never holding the lock) is a "setup:" failure, never read as a
+#     verdict on watch-once; the waits for a run to come up are deadlines, generous for a loaded host
+#     (WO_UP_SECS, default 60), and the product's own bound (children gone within 2 s of the kill) is unchanged.
 # WO_ROOT: the tree under test (default this repo). The red run points it at the old tree.
+# tests/test-watch-orphans-harness.sh checks the first two points.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-ROOT="${WO_ROOT:-$HERE}"
-T="$(mktemp -d)"
+ROOT="$(cd "${WO_ROOT:-$HERE}" && pwd)" || { echo "watch-orphans: no tree at ${WO_ROOT:-$HERE}"; exit 1; }
+T="$(mktemp -d)" && T="$(cd "$T" && pwd)" || { echo "watch-orphans: cannot make a temp dir"; exit 1; }
+UP_SECS="${WO_UP_SECS:-60}"; case "$UP_SECS" in ''|*[!0-9]*) UP_SECS=60 ;; esac
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; [ -n "${2:-}" ] && echo "      got: $2"; }
@@ -61,6 +71,7 @@ trap 'cleanup_all; chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT INT TERM
 # --- the fake world --------------------------------------------------------------------------------------------------
 mkdir -p "$T/home/.local/bin" "$T/home/Projects" "$T/bin" "$T/pids" "$T/tags"
 ln -s "$ROOT" "$T/home/Projects/dreamteam"
+ln -s "$ROOT" "$T/root"; RT="$T/root"   # the path every watch of this run is started by (see the header)
 printf '#!/usr/bin/env bash\necho $$ > "$WO_PIDS/plan-chat"; exec sleep 600\n' > "$T/home/.local/bin/plan-chat"
 printf '#!/usr/bin/env bash\necho "{}"\n' > "$T/home/.local/bin/gmail-fetch"
 printf '#!/usr/bin/env bash\necho $$ > "$WO_PIDS/agent-mail"; exec sleep 600\n' > "$T/bin/agent-mail"
@@ -76,13 +87,14 @@ run_env() {
      CHECK_FAIL_TEST_MODE=1 SEN_WATCH_CHECK_SRC="echo \$\$ > $T/pids/$r/src; exec sleep 600"
      SEN_SWEEP="$T/bin/noop" REMOTE_COMPACT="$T/bin/noop" LANE_PY=/bin/true LANE_REQUESTS=x SWEEP_LAST="$T/sweep-last-$r")
 }
-# up <run>: wait (15 s) until the fake plan-chat, agent-mail, follower source and the follower (lock holder) all run;
-# sets KIDS to their pids (follower first)
+# up <run>: wait (UP_SECS, a deadline) until the fake plan-chat, agent-mail, follower source and the follower (lock
+# holder) all run; sets KIDS to their pids (follower first)
 up() {
-  local r=$1 f
-  for _ in $(seq 1 150); do
+  local r=$1 f end=$((SECONDS + UP_SECS))
+  while :; do
     f=$(holders "$T/state-$r/check-fail.lock" | head -1)
     [ -n "$f" ] && [ -s "$T/pids/$r/plan-chat" ] && [ -s "$T/pids/$r/agent-mail" ] && [ -s "$T/pids/$r/src" ] && break
+    [ "$SECONDS" -ge "$end" ] && break
     sleep 0.1
   done
   KIDS="$f $(cat "$T/pids/$r/src" "$T/pids/$r/plan-chat" "$T/pids/$r/agent-mail" 2>/dev/null | tr '\n' ' ')"
@@ -102,8 +114,8 @@ kill_case() {   # kill_case <run> <who: watch-once|sen-watch|direct> <signal>
   local r=$1 who=$2 sig=$3 target out
   want "$r" || return 0
   run_env "$r"
-  if [ "$who" = direct ]; then "${E[@]}" bash "$ROOT/scripts/sen-watch.sh" > "$T/out-$r" 2>&1 & target=$!
-  else "${E[@]}" bash "$ROOT/scripts/watch-once.sh" sen > "$T/out-$r" 2>&1 & target=$!; fi
+  if [ "$who" = direct ]; then "${E[@]}" bash "$RT/scripts/sen-watch.sh" > "$T/out-$r" 2>&1 & target=$!
+  else "${E[@]}" bash "$RT/scripts/watch-once.sh" sen > "$T/out-$r" 2>&1 & target=$!; fi
   if ! up "$r"; then bad "$r: the watch did not come up (kids: $KIDS)" "$(head -c 300 "$T/out-$r")"; cleanup_tag "$BASE-$r"; return; fi
   [ "$who" = sen-watch ] && target=$(senwatch_pid "$r")
   [ "$who" = wrapper ] && target=$(wrapper_pid "$r")
@@ -114,10 +126,11 @@ kill_case() {   # kill_case <run> <who: watch-once|sen-watch|direct> <signal>
   else out=""; for p in $KIDS; do alive "$p" && out+="$p($(tr '\0' ' ' < /proc/$p/cmdline | cut -c1-60)) "; done
        bad "$r: $who killed with $sig: children still alive after 2 s" "$out"; fi
   if [ "$who" != direct ]; then
-    sleep 1
+    # the sweep of what the watch left (its timer loops) is TERM then KILL after a 1 s grace: poll, bounded at 10 s
+    for _ in $(seq 1 50); do [ -z "$(tagged "$BASE-$r")" ] && break; sleep 0.2; done
     # shellcheck disable=SC2046 # one pid per word, by design
     out=$(names $(tagged "$BASE-$r"))
-    [ -z "$out" ] && ok "$r: nothing of the run is left 3 s after the kill" || bad "$r: processes of the run left after 3 s" "$out"
+    [ -z "$out" ] && ok "$r: nothing of the run is left after the kill" || bad "$r: processes of the run left 10 s after the kill" "$out"
   else
     out=$(tagged "$BASE-$r" | wc -l); echo "INFO: $r: $out process(es) of a DIRECT sen-watch run outlive its $sig (its timer loops; under watch-once they are swept)"
   fi
@@ -133,20 +146,30 @@ kill_case k6 direct TERM
 kill_case k7 wrapper KILL
 
 # --- 5: a lock held by a process whose path is gone: refused, holder named with its pid, NOT killed ------------------
-fake_holder() {   # fake_holder <run> <dir>: a follower-shaped holder of the run's lock, cwd <dir>; sets HP
-  local r=$1 d=$2
+fake_holder() {   # fake_holder <run> <dir>: a follower-shaped holder of the run's lock, cwd <dir>; sets HP.
+                  # 0 only when HP is seen holding the lock (within UP_SECS); else 1, a setup failure
+  local r=$1 d=$2 end=$((SECONDS + UP_SECS))
   mkdir -p "$d" "$T/state-$r"
   printf '#!/usr/bin/env bash\nexec 9>"$1"; flock -n 9 || exit 1; : > "$2"\nwhile :; do sleep 600 9>&-; done\n' > "$d/check-fail-follow.sh"
   ( cd "$d" && exec env WO_TAG="$BASE-$r" bash "$d/check-fail-follow.sh" "$T/state-$r/check-fail.lock" "$T/ready-$r" ) &
   HP=$!
-  for _ in $(seq 1 50); do [ -e "$T/ready-$r" ] && break; sleep 0.1; done
+  while :; do
+    [ -e "$T/ready-$r" ] && holders "$T/state-$r/check-fail.lock" | grep -qx "$HP" && return 0
+    alive "$HP" || return 1
+    [ "$SECONDS" -ge "$end" ] && return 1
+    sleep 0.1
+  done
 }
 lock_case() {   # lock_case <run> <gone|present>
   local r=$1 kind=$2 out rc
   want "$r" || return 0
-  run_env "$r"; fake_holder "$r" "$T/tree-$r"
+  run_env "$r"
+  if ! fake_holder "$r" "$T/tree-$r"; then
+    bad "$r: setup: the fake holder (pid $HP) never held the lock; watch-once not judged" "$(holders "$T/state-$r/check-fail.lock" | tr '\n' ' ')"
+    cleanup_tag "$BASE-$r"; return
+  fi
   [ "$kind" = gone ] && rm -rf "$T/tree-$r"
-  out=$(timeout 20 "${E[@]}" bash "$ROOT/scripts/watch-once.sh" sen 2>&1); rc=$?
+  out=$(timeout 60 "${E[@]}" bash "$RT/scripts/watch-once.sh" sen 2>&1); rc=$?
   [ "$rc" = 4 ] && ok "$r: lock held by a $kind-path holder: refused (exit 4)" || bad "$r: lock held by a $kind-path holder: exit $rc, not 4" "$(printf '%s' "$out" | head -c 300)"
   [[ "$out" == *"held by pid $HP ($T/tree-$r/check-fail-follow.sh"* ]] && ok "$r: the holder is named with its pid and script path" || bad "$r: holder not named (pid $HP)" "$(printf '%s' "$out" | head -c 300)"
   if [ "$kind" = gone ]; then [[ "$out" == *"no longer exists"* ]] && ok "$r: it says the path is gone" || bad "$r: the gone path is not said" "$out"
@@ -161,9 +184,9 @@ lock_case l2 present
 # --- 6: controls: a free lock file starts the watch; a second watch of the mode is refused (exit 3) ----------------
 if want c1; then
 run_env c1; : > "$T/state-c1/check-fail.lock"
-"${E[@]}" bash "$ROOT/scripts/watch-once.sh" sen > "$T/out-c1" 2>&1 & w1=$!
+"${E[@]}" bash "$RT/scripts/watch-once.sh" sen > "$T/out-c1" 2>&1 & w1=$!
 if up c1; then ok "c1: a free lock file: the watch starts and its follower takes the lock"; else bad "c1: the watch did not start on a free lock" "$(head -c 300 "$T/out-c1")"; fi
-out=$(timeout 20 "${E[@]}" bash "$ROOT/scripts/watch-once.sh" sen 2>&1); rc=$?
+out=$(timeout 60 "${E[@]}" bash "$RT/scripts/watch-once.sh" sen 2>&1); rc=$?
 [ "$rc" = 3 ] && [[ "$out" == *"already running (pid $w1)"* ]] && ok "c1: a second sen watch is refused, naming the first" || bad "c1: second watch: exit $rc" "$out"
 kill -TERM "$w1"; cleanup_tag "$BASE-c1"
 fi
