@@ -107,7 +107,7 @@ m "by-lane: the Lane cell not checked" 'L = lname(c) }' 'L = c }'
 m "by-lane: --out directory not made" 'mkdir -p -- "$od" || die 3' 'true || die 3'
 m "by-lane: --out without --by-lane" '[ -z "$OUT" ] || [ "$BYLANE" = 1 ] || usage' 'true || usage'
 m "migrate: the separator not widened" 'if (!has) $0 = $0 "---|"' 'if (0) $0 = $0 "---|"'
-m "migrate: stops at a blank line"  '      { print }'"'" '      /^$/ { hdr = 0 } { print }'"'"
+m "migrate: stops at a blank line"  $'      { print }\n      END { print ch + 0' $'      /^$/ { hdr = 0 } { print }\n      END { print ch + 0'
 m "migrate: a short row given a lane" '(!has && n >= 3)' '(!has && n >= 1)'
 m "migrate: an old copy row skipped" '(has && n == 3)' '(has && n == -1)'
 m "migrate: the due owner ignored"  'L = due_owner(fix); if (L != "") return L' 'L = ""'
