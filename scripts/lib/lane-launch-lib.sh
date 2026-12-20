@@ -106,6 +106,8 @@ launch() {
     timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$1" > /dev/null 2>&1 9>&- \
       || echo "lane-launch-lib: lane $1 is not named yet (lane-slice.sh name did not finish); it runs in tmux's own scope" >&2
   fi
+  # lexicon's validate pre-commit hook in this host's lexicon clones (Flow 6ea8e0bf): never the launch's result
+  if [ "$rc" = 0 ]; then lane_lexicon_hooks "$2" 3>&2 > /dev/null 2>&1 9>&- || true; fi
   return "$rc"
 }
 
@@ -134,4 +136,59 @@ brief() {
   left=$(typed "$1") || return 2
   [ -z "$left" ]  && return 0
   return 2
+}
+
+# lane_lexicon_hooks <start dir>: install lexicon's own `lexicon validate` pre-commit hook in this host's lexicon clones
+# (Flow 6ea8e0bf, Sen 2026-12-19). A lane usually starts in its own project dir and works in lexicon clones elsewhere,
+# so the start dir alone would rarely reach one. The candidates are the start dir plus every git work tree one or two
+# levels under each root in LANE_LEXICON_ROOTS (a space-separated list; default $HOME/work and $HOME/Projects; a host
+# that keeps clones elsewhere sets its own list). Each is taken at its work-tree top, which must hold
+# hooks/lexicon-validate-precommit.sh and catalog/projects.yaml.
+# The install is lexicon's hooks/README.md "Install: git pre-commit": <git dir>/hooks/pre-commit ->
+# ../../hooks/lexicon-validate-precommit.sh. A worktree shares its main clone's COMMON git dir (git runs hooks from
+# there), so the link goes there, and only when that dir is <a checkout>/.git with the script beside it (a bare or
+# separate git dir: left out, reported). Never overwritten: an existing pre-commit (anything but that exact link) is
+# kept and reported; a set core.hooksPath (local or global) means git never reads .git/hooks: nothing written,
+# reported. Idempotent: the link already there is silent. Notes go to fd 3 (launch points it at its stderr); nothing
+# reaches stdout. Always 0: launch() never takes its status (none of its callers sets errexit).
+_llh_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"; }
+lane_lexicon_hooks() {
+  local want=../../hooks/lexicon-validate-precommit.sh d top common hk hp r f seen=" "
+  local roots="$HOME/work $HOME/Projects"
+  local -a cands=("$1")
+  [ -n "${LANE_LEXICON_ROOTS+x}" ] && roots=$LANE_LEXICON_ROOTS
+  for r in $roots; do   # split on blanks (the quoted default inside ${…-"…"} would be one word)
+    for f in "$r"/*/hooks/lexicon-validate-precommit.sh "$r"/*/*/hooks/lexicon-validate-precommit.sh; do
+      [ -f "$f" ] && cands+=("${f%/hooks/lexicon-validate-precommit.sh}")
+    done
+  done
+  for d in "${cands[@]}"; do
+    [ -d "$d" ] || continue
+    top=$(_llh_git -C "$d" rev-parse --show-toplevel 2>/dev/null) || continue
+    [ -f "$top/hooks/lexicon-validate-precommit.sh" ] && [ -f "$top/catalog/projects.yaml" ] || continue
+    common=$(_llh_git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    case "$seen" in *" $common "*) continue ;; esac
+    seen="$seen$common "
+    hp=$(_llh_git -C "$top" config --get core.hooksPath 2>/dev/null)
+    if [ -n "$hp" ]; then
+      echo "lane-launch-lib: core.hooksPath is set in $top ($hp): git reads no .git/hooks there; the lexicon validate hook was left out" >&3
+      continue
+    fi
+    if [ "${common##*/}" != .git ] || [ ! -f "${common%/.git}/hooks/lexicon-validate-precommit.sh" ]; then
+      echo "lane-launch-lib: the git dir of $top ($common) is not a checkout's .git with the hook script; the lexicon validate hook was left out" >&3
+      continue
+    fi
+    hk=$common/hooks/pre-commit
+    if [ -L "$hk" ] && [ "$(readlink -- "$hk")" = "$want" ]; then continue; fi
+    if [ -e "$hk" ] || [ -L "$hk" ]; then
+      echo "lane-launch-lib: kept the existing pre-commit of $top ($hk); the lexicon validate hook was left out" >&3
+      continue
+    fi
+    if mkdir -p -- "$common/hooks" && ln -sT -- "$want" "$hk"; then
+      echo "lane-launch-lib: lexicon validate pre-commit installed for $top ($hk -> $want)" >&3
+    else
+      echo "lane-launch-lib: could not install the lexicon validate pre-commit for $top ($hk)" >&3
+    fi
+  done
+  return 0
 }

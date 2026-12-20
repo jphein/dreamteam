@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# launch() (scripts/lib/lane-launch-lib.sh) installs lexicon's own `lexicon validate` pre-commit hook in this host's
+# lexicon clones (Flow 6ea8e0bf): the lane's start dir plus every git work tree one or two levels under each root in
+# LANE_LEXICON_ROOTS (default $HOME/work and $HOME/Projects); a lexicon clone is a git checkout holding
+# hooks/lexicon-validate-precommit.sh and catalog/projects.yaml.
+# It is installed the way lexicon's hooks/README.md says: .git/hooks/pre-commit -> ../../hooks/lexicon-validate-
+# precommit.sh, in the COMMON git dir (a worktree shares its main clone's hooks). Idempotent; an existing pre-commit
+# or a set core.hooksPath is never touched, only reported; a failure never fails the launch, never reaches launch's
+# stdout, and a launch that failed installs nothing. Real throwaway git repos under a temporary HOME; tmux is a stub.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LIB=${LANE_LAUNCH_LIB:-$ROOT/scripts/lib/lane-launch-lib.sh}
+T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-llh.XXXXXX") || exit 1
+trap 'chmod -R u+w "${T:?}" 2>/dev/null; rm -rf "${T:?}"' EXIT
+pass=0; fail=0
+ok()  { pass=$((pass+1)); echo "PASS: $1"; }
+bad() { fail=$((fail+1)); echo "FAIL: $1"; }
+H="$T/home"; mkdir -p "$T/bin" "$T/lanes" "$T/projects" "$H"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+cat > "$T/bin/tmux" <<EOS
+#!/usr/bin/env bash
+(IFS='|'; echo "\$*") >> "$T/log"
+case "\$1" in new-session) [ -e "$T/new.fail" ] && exit 1; echo "%41" ;; esac
+exit 0
+EOS
+chmod +x "$T/bin/tmux"
+printf 'export X=1\n' > "$T/env.sh"
+g() { git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main "$@" >/dev/null 2>&1; }
+lexrepo() {   # lexrepo <dir> [git init args]: a lexicon-shaped clone whose hook script exits with $FAKE_VALIDATE (default 0)
+  mkdir -p "$1/hooks" "$1/catalog" "$1/vocabularies"
+  printf '#!/usr/bin/env bash\necho "fake lexicon validate ran" >&2\nexit "${FAKE_VALIDATE:-0}"\n' > "$1/hooks/lexicon-validate-precommit.sh"
+  chmod +x "$1/hooks/lexicon-validate-precommit.sh"; printf 'projects: []\n' > "$1/catalog/projects.yaml"
+  g -C "$1" init -q "${@:2}"; g -C "$1" add -A; g -C "$1" commit -qm one
+}
+WANT=../../hooks/lexicon-validate-precommit.sh
+installed() { [ -L "$1/.git/hooks/pre-commit" ] && [ "$(readlink "$1/.git/hooks/pre-commit")" = "$WANT" ]; }
+# go <start dir>: launch lane "alpha" there with HOME=$H; rc in RC, stdout in OUT, stderr in $T/err
+go() {
+  : > "$T/log"
+  OUT=$(env HOME="$H" PATH="$T/bin:$PATH" LANE_RELAUNCH_SCOPE=off bash -c '
+    ROOT=$1 ENVF=$2 PROJECTS=$3 DIR=$4 PANE_PLAIN=/nonexistent READY_S=0 PAUSE_S=0 STEP_S=0
+    unset DREAMTEAM_TMUX_SOCKET LANE_LEXICON_ROOTS
+    [ -n "${ROOTS-}" ] && export LANE_LEXICON_ROOTS=$ROOTS
+    . "$5"
+    launch alpha "$6" "" ""' _ "$ROOT" "$T/env.sh" "$T/projects" "$T/lanes" "$LIB" "$1" 2>"$T/err")
+  RC=$?
+}
+
+lexrepo "$H/work/group/clone-b"         # two levels under a root
+lexrepo "$H/work/clone-a"               # one level
+lexrepo "$H/Projects/clone-d"
+lexrepo "$H/work/kept"; printf '#!/bin/sh\necho mine\n' > "$H/work/kept/.git/hooks/pre-commit"; chmod +x "$H/work/kept/.git/hooks/pre-commit"
+cp "$H/work/kept/.git/hooks/pre-commit" "$T/kept.orig"
+lexrepo "$H/work/hp"; git -C "$H/work/hp" config core.hooksPath .githooks
+lexrepo "$T/elsewhere/main-e"; g -C "$T/elsewhere/main-e" worktree add -q -b wtb "$H/work/wt-c"
+lexrepo "$T/start/clone-s"               # the lane's own start dir, outside every root
+lexrepo "$H/other-root/clone-f"          # under a root that is not in the default list
+lexrepo "$H/work/a/b/deep"               # three levels: outside the scan
+mkdir -p "$H/work/app" && g -C "$H/work/app" init -q   # a repo that is not lexicon
+lexrepo "$H/work/sep" --separate-git-dir "$T/sep.git"   # its git dir is not <checkout>/.git: a relative link would dangle
+lexrepo "$H/work/half"; rm -f "$H/work/half/catalog/projects.yaml"   # the script but no catalog: not lexicon-shaped
+lexrepo "$T/start2/clone-t"              # a lane started in a SUBDIR of a clone
+mkdir -p "$H/work/nogit/hooks" "$H/work/nogit/catalog"; cp "$H/work/clone-a/hooks/lexicon-validate-precommit.sh" "$H/work/nogit/hooks/"; : > "$H/work/nogit/catalog/projects.yaml"
+
+# 1 the first launch: installs where it should, leaves the rest alone
+go "$T/start/clone-s"
+[ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "launch rc 0, stdout only the pane id" || bad "rc=$RC out=[$OUT] err=$(cat "$T/err")"
+for r in "$H/work/group/clone-b" "$H/work/clone-a" "$H/Projects/clone-d" "$T/start/clone-s"; do
+  installed "$r" && ok "installed ($WANT): ${r#"$T"/}" || bad "not installed: ${r#"$T"/} [$(ls -l "$r/.git/hooks/pre-commit" 2>&1)]"
+done
+installed "$T/elsewhere/main-e" && ok "a worktree under a root: installed in its main clone's common hooks dir" || bad "worktree common dir [$(ls -l "$T/elsewhere/main-e/.git/hooks/pre-commit" 2>&1)]"
+cmp -s "$H/work/kept/.git/hooks/pre-commit" "$T/kept.orig" && [ ! -L "$H/work/kept/.git/hooks/pre-commit" ] && ok "an existing pre-commit is kept byte for byte" || bad "existing pre-commit changed"
+grep -q "kept.*work/kept" "$T/err" && ok "... and reported" || bad "kept not reported [$(cat "$T/err")]"
+[ ! -e "$H/work/hp/.git/hooks/pre-commit" ] && [ ! -e "$H/work/hp/.githooks/pre-commit" ] && ok "core.hooksPath set: nothing written" || bad "hooksPath repo touched"
+grep -q "core.hooksPath.*work/hp" "$T/err" && ok "... and reported" || bad "hooksPath not reported [$(cat "$T/err")]"
+for r in "$H/work/a/b/deep" "$H/work/app"; do [ ! -e "$r/.git/hooks/pre-commit" ] && ok "untouched: ${r#"$H"/}" || bad "touched: $r"; done
+[ ! -e "$H/work/nogit/.git" ] && ok "a lexicon-shaped dir that is not a git checkout: untouched" || bad "nogit touched"
+[ ! -e "$T/sep.git/hooks/pre-commit" ] && grep -q "left out" <<<"$(grep 'work/sep' "$T/err")" && ok "a separate git dir: nothing written, reported" || bad "sep [$(ls "$T/sep.git/hooks" 2>&1 | tr '\n' ' ') $(cat "$T/err")]"
+[ ! -e "$H/work/half/.git/hooks/pre-commit" ] && ! grep -q 'work/half' "$T/err" && ok "the script without catalog/projects.yaml: untouched, silent" || bad "half touched"
+[ "$(grep -c 'installed' "$T/err")" = 5 ] && ok "one stderr note per install (5)" || bad "install notes: $(grep -c installed "$T/err") [$(cat "$T/err")]"
+
+# 2 the installed hook is the one git runs: a failing validate refuses the commit, a passing one lets it through
+echo x >> "$H/work/clone-a/catalog/projects.yaml"
+FAKE_VALIDATE=1 git -C "$H/work/clone-a" -c user.name=t -c user.email=t@example.invalid commit -qam two > "$T/c1" 2>&1; c1=$?
+FAKE_VALIDATE=0 git -C "$H/work/clone-a" -c user.name=t -c user.email=t@example.invalid commit -qam two > "$T/c2" 2>&1; c2=$?
+[ "$c1" != 0 ] && grep -q "fake lexicon validate ran" "$T/c1" && [ "$c2" = 0 ] && ok "git runs it: a failing validate refuses the commit, a passing one commits" || bad "hook not run [c1=$c1 c2=$c2 $(cat "$T/c1")]"
+echo y >> "$H/work/wt-c/catalog/projects.yaml"
+FAKE_VALIDATE=1 git -C "$H/work/wt-c" -c user.name=t -c user.email=t@example.invalid commit -qam wt > "$T/c3" 2>&1; c3=$?
+[ "$c3" != 0 ] && grep -q "fake lexicon validate ran" "$T/c3" && ok "a commit in the worktree runs it too" || bad "worktree commit [c3=$c3]"
+
+# 3 idempotent: a second launch changes nothing and says nothing new about installs
+go "$T/start/clone-s"
+[ "$RC" = 0 ] && ! grep -q 'installed' "$T/err" && installed "$H/work/clone-a" && ok "a second launch: nothing installed again, links unchanged" || bad "second launch [rc=$RC $(cat "$T/err")]"
+grep -q "kept.*work/kept" "$T/err" && ok "... the kept pre-commit is reported again (the state is still worth seeing)" || bad "kept not re-reported"
+[ "$(grep -c '^lane-launch-lib: kept' "$T/err")" = 1 ] && ok "... and the links it made itself are not reported as someone else's" || bad "own links reported [$(cat "$T/err")]"
+
+# 4 a failure to install never fails the launch
+lexrepo "$H/work/ro"; chmod 555 "$H/work/ro/.git/hooks"
+go "$T/start/clone-s"
+[ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "an unwritable hooks dir: launch rc 0, stdout the pane id" || bad "ro [rc=$RC out=$OUT]"
+grep -q "could not install.*work/ro" "$T/err" && ok "... with one note naming it" || bad "ro not reported [$(cat "$T/err")]"
+chmod 755 "$H/work/ro/.git/hooks"
+
+# 5 a launch that failed installs nothing
+lexrepo "$H/work/late"; : > "$T/new.fail"
+go "$T/start/clone-s"
+[ "$RC" != 0 ] && [ ! -e "$H/work/late/.git/hooks/pre-commit" ] && ok "new-session failed: nothing installed, launch's rc kept" || bad "failed launch installed [rc=$RC]"
+rm -f "$T/new.fail"
+
+# 6 a start dir inside a clone (a subdir) installs at that clone's top; a non-lexicon repo as start dir is untouched
+mkdir -p "$T/start2/clone-t/go/sub"; go "$T/start2/clone-t/go/sub"
+installed "$T/start2/clone-t" && ok "started in a subdir: installed at the clone's top" || bad "subdir start [$(cat "$T/err")]"
+go "$H/work/app"; [ "$RC" = 0 ] && [ ! -e "$H/work/app/.git/hooks/pre-commit" ] && ok "a non-lexicon repo as start dir: untouched" || bad "app start touched"
+
+# 7 a root outside the default list: untouched by default, reached when LANE_LEXICON_ROOTS names it (and then only
+#   the listed roots are scanned)
+[ ! -e "$H/other-root/clone-f/.git/hooks/pre-commit" ] && ok "a clone under a root not in the default list: untouched" || bad "other-root touched by default"
+lexrepo "$H/work/clone-g"
+mkdir -p "$T/plain-nogit"; ROOTS="$H/other-root" go "$T/plain-nogit"
+installed "$H/other-root/clone-f" && [ ! -e "$H/work/clone-g/.git/hooks/pre-commit" ] && ok "LANE_LEXICON_ROOTS replaces the default roots" || bad "roots override [$(cat "$T/err")]"
+
+# 8 a start dir that is not a git checkout at all is fine
+mkdir -p "$T/plain"; go "$T/plain"
+[ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "a plain start dir: rc 0" || bad "plain start [rc=$RC]"
+
+echo "test-lane-lexicon-hook: $pass passed, $fail failed"
+[ "$fail" = 0 ]

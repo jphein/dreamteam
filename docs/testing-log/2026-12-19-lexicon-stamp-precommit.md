@@ -1,0 +1,51 @@
+# The lexicon stamp paths, and lexicon's validate pre-commit hook in lane launches (2026-12-19)
+
+**Order:** Flow 6ea8e0bf, Sen 2026-12-19: option B at 20:2x, and "go/ only" at 20:3x, with no catalog/ pattern
+("a dormant pattern is a rule nobody can see"). It enforces the standing word in the project memory
+feedback_catalog_data_prs_merge_on_own_gate: catalog DATA-only lexicon PRs merge on the lane's own gate; a schema or
+validator change needs Sen's word.
+
+**Suites:**
+- `tests/test-pr-merge-stamp.sh`, 62 checks (red first: 9 failed). `run()` now takes `REPO` (default `o/r`). It pins:
+  - in `jphein/lexicon.realm.watch`, any path under `go/` is refused without a stamp: the validator, the schema, their
+    commands and tests, `go/catalog.go`, other commands, `go/go.mod`. The repo name is matched case-folded;
+  - the same paths in other repos (`o/r`, `jphein/other`, a lexicon-named fork) merge;
+  - a lexicon PR touching only `catalog/*.yaml` merges (one file, and three), with its comments never read. This pins the
+    data rule: no catalog/ path is a stamp path;
+  - paths outside `go/` merge (`README.md`, `docs/go/…`, `js/go/…`): `go/` is anchored at the repo root;
+  - a stamp at the head lets a `go/` change through.
+- `tests/test-lane-lexicon-hook.sh` (new), 29 checks (red first: 12 passed, 17 failed). It uses real throwaway git repos
+  under a temporary HOME, and tmux is a stub. It pins `lane_lexicon_hooks`, called by `launch()` after a new-session that
+  succeeded:
+  - the hook is linked as lexicon's hooks/README.md says, in the start dir (also when the lane starts in a subdir) and in
+    work trees one or two levels under the default roots `$HOME/work` and `$HOME/Projects`;
+  - a worktree gets it in its main clone's common git dir;
+  - git really runs it: a failing validate refuses the commit, in a clone and through a worktree;
+  - left alone and reported: an existing pre-commit (kept byte for byte), a set `core.hooksPath`, a separate git dir;
+  - untouched: depth 3, a root outside the list, non-lexicon repos, the script without `catalog/projects.yaml`, non-git
+    dirs;
+  - `LANE_LEXICON_ROOTS` replaces the default roots;
+  - a second launch changes nothing and does not report its own links;
+  - an unwritable hooks dir never fails the launch (rc 0, stdout only the pane id); a failed new-session installs nothing.
+- `tests/test-lane-registry.sh` 172/0 and `tests/test-lane-slice.sh` 175/0, unchanged.
+
+**Mutants (on copies, one at a time):**
+- 7 for the stamp gate, all caught:
+  - pattern dropped; repo scope dropped; case folding dropped;
+  - narrowed to validator/schema file names; narrowed to `.go` files;
+  - unanchored; catalog/ added.
+- 18 for the hook, all caught:
+  - not called; called after a failed launch; notes on stdout; notes lost;
+  - start dir dropped; depth 2 dropped; roots not split; roots override ignored; override added to the defaults;
+  - taken where it starts instead of at the top; no catalog check; the worktree's own git dir instead of the common one;
+  - `core.hooksPath` ignored; separate git dir not refused; an existing pre-commit overwritten;
+  - own link reported as kept; wrong link target; a failed install not reported.
+
+**Not covered:**
+- A real launch.
+- `lexicon validate` itself (the fixture hook is a stand-in that exits as told). With no binary built, the real hook falls
+  back to `go run`: slow, and it needs go on PATH.
+- A host whose clones sit under other roots reaches them only when that host sets `LANE_LEXICON_ROOTS` in the launcher's
+  environment.
+- Without a HOME of their own, the by-hand lane probes would link the hook in that host's real clones.
+- A stack or owner change in catalog data: no path rule can tell it from other data, so it stays the lane's own ask.
