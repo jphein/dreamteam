@@ -119,7 +119,9 @@
 # a command. It takes no ticket, removes nothing and runs nothing; exit 0 (22 for usage). Each ticket now holds one line
 # `who=W class=C since=T`; a ticket written by an older copy is empty, so its who is unknown (null in JSON); a dead
 # waiter's ticket is skipped, not removed. --json prints one object: {"host", "class", "free", "holder": null or
-# {"who", "since"}, "queue": [{"position", "who", "class", "since"}]}. --small reads the small lock.
+# {"who", "since"}, "slots", "free_slots", "holders": [{"slot", "who", "since"}], "queue": [{"position", "who", "class",
+# "since"}]}. On an N-slot host every held slot is read: "free" is any slot free, "holder" is the first held slot's, and
+# the line reads `F of N slots free; held by A since T, B since T`. --small reads the small lock.
 #
 # FREE-SPACE PREFLIGHT (Sen 2026-12-22 11:4x: a GPU gate host reached 51 MB free and a gate died mid-rsync; a lane host's root
 #   filled at 05:10 the same day). Before a job takes a ticket or a slot, the filesystem of its working directory must
@@ -513,12 +515,17 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
   iso() { date -d "@$1" +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || printf '?'; }
   js() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
   jsn() { if [ -n "$1" ]; then js "$1"; else printf 'null'; fi; }
-  free=0; hw=""; hs=""
-  if flock -n 9; then free=1; flock -u 9; fi
-  if [ "$free" = 0 ]; then   # held: the holder file says who and since (cwd and cmd are left in the file)
-    h=$(head -c 600 -- "$HOLDER" 2>/dev/null | head -n 1)
-    hw=$(sed -n 's/^who=\(.*\) host=.*/\1/p' <<<"$h"); hs=$(sed -n 's/.* start=\([^ ]*\) .*/\1/p' <<<"$h")
-  fi
+  nf=0; hk=(); hw=(); hs=()   # every slot (gate capacity): a held one's holder file says who and since (cwd and cmd stay in the file)
+  for ((k = 1; k <= SLOTS; k++)); do
+    exec {fd}>>"$(slotlock "$k")" || continue
+    if flock -n "$fd"; then flock -u "$fd"; nf=$((nf + 1))
+    else
+      h=$(head -c 600 -- "$(slotlock "$k").holder" 2>/dev/null | head -n 1)
+      hk+=("$k"); hw+=("$(sed -n 's/^who=\(.*\) host=.*/\1/p' <<<"$h")"); hs+=("$(sed -n 's/.* start=\([^ ]*\) .*/\1/p' <<<"$h")")
+    fi
+    exec {fd}>&-
+  done
+  free=0; [ "$nf" = 0 ] || free=1
   qw=(); qc=(); qs=()
   for f in "$QDIR"/*; do
     b=${f##*/}
@@ -532,7 +539,13 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
   me=$(hostname -s 2>/dev/null || hostname)
   if [ "$JSON" = 1 ]; then
     printf '{"host":%s,"class":%s,"free":%s,"holder":' "$(js "$(clean "${me%%.*}" 64)")" "$(js "$CLASS")" "$([ "$free" = 1 ] && echo true || echo false)"
-    if [ "$free" = 1 ]; then printf 'null'; else printf '{"who":%s,"since":%s}' "$(jsn "$hw")" "$(jsn "$hs")"; fi
+    if [ "${#hw[@]}" = 0 ]; then printf 'null'; else printf '{"who":%s,"since":%s}' "$(jsn "${hw[0]}")" "$(jsn "${hs[0]}")"; fi
+    printf ',"slots":%d,"free_slots":%d,"holders":[' "$SLOTS" "$nf"
+    for i in "${!hw[@]}"; do
+      [ "$i" = 0 ] || printf ','
+      printf '{"slot":%d,"who":%s,"since":%s}' "${hk[$i]}" "$(jsn "${hw[$i]}")" "$(jsn "${hs[$i]}")"
+    done
+    printf ']'
     printf ',"queue":['
     for i in "${!qw[@]}"; do
       [ "$i" = 0 ] || printf ','
@@ -540,7 +553,12 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     done
     printf ']}\n'
   else
-    if [ "$free" = 1 ]; then line="heavy-run: free"; else line="heavy-run: held by ${hw:-unknown} since ${hs:-?}"; fi
+    hl=""; for i in "${!hw[@]}"; do hl="${hl:+$hl, }${hw[$i]:-unknown} since ${hs[$i]:-?}"; done
+    if [ "$SLOTS" = 1 ]; then
+      if [ "$free" = 1 ]; then line="heavy-run: free"; else line="heavy-run: held by ${hl:-unknown since ?}"; fi
+    else
+      line="heavy-run: $nf of $SLOTS slots free"; [ -z "$hl" ] || line="$line; held by $hl"
+    fi
     if [ "${#qw[@]}" = 0 ]; then line="$line; nothing queued"
     else
       line="$line; ${#qw[@]} queued:"
