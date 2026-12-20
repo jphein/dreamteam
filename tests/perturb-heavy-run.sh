@@ -56,7 +56,9 @@ mutant "holder not written"        "printf ${Q}%s\\n${Q} \"\$line\" > \"\$HOLDER
 mutant "no cleaning"               "| LC_ALL=C tr -c ${Q}[:print:]${Q} ${Q}?${Q} |"   '|'
 mutant "symlink lock followed"     'if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then' 'if false; then'
 mutant "job inherits the lock"     'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP,INT -- "${JOB[@]}"'
-mutant "status not CMD's"          'exit "$r"'                                       'exit 0'
+mutant "status not CMD's"          'fi
+exit "$r"'                                       'fi
+exit 0'
 mutant "inherited ignores kept"    'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     '"${JOB[@]}" 9>&-'
 mutant "only HUP reset"            'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP -- "${JOB[@]}" 9>&-'
 mutant "old env fallback silent"   'echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2' ':'

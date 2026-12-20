@@ -7,9 +7,9 @@
 # sha256 checked after every mutant. ONLY=<regex> runs a few.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"; T="$R/tests/test-heavy-run-capacity.sh"
-orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-cap.XXXXXX") || exit 1
+orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/hcap-orig.XXXXXX") || exit 1
 cp -p -- "$S" "$orig"; h0=$(sha256sum < "$S")
-PT=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-cap.d.XXXXXX") || exit 1
+PT=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/hcap-runs.XXXXXX") || exit 1
 trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 # Every test run gets a hard bound (Sen 2026-12-15: a mutant that hangs the test counts as killed, never as hung).
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
@@ -46,7 +46,6 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   cp -p -- "$orig" "$S"
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
-Q="'"
 mutant "slots ignored"             'if [ "$SLOTS" -gt 1 ]; then   # one of N slots'  'if false; then   # one of N slots'
 mutant "host table not read"       '[ "${e%%=*}" != "$MES" ] || SLOTS=${e#*=}'      ':'
 mutant "slots env ignored"         'if [ -n "${HEAVY_RUN_SLOTS:-}" ]; then SLOTS=$HEAVY_RUN_SLOTS'  'if false; then SLOTS=$HEAVY_RUN_SLOTS'

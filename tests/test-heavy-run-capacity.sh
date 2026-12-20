@@ -28,7 +28,7 @@ export HEAVY_RUN_MEM_FLOOR_MB=0   # section 9 sets the floor; elsewhere the host
 export HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host unless a case says so
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
 L="$T/lock"
-waitfor() { local i; for i in $(seq 1 200); do eval "$1" && return 0; sleep 0.05; done; return 1; }
+waitfor() { local _i; for _i in $(seq 1 200); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 bg() { "$@" & BGS+=($!); }
 
 # 1. two slots: two jobs at once, the third waits for one to end
@@ -138,7 +138,8 @@ bash "$S" --wait 0 -- true && ok "TERM: the lock is free after" || bad "TERM: lo
 export HEAVY_RUN_HOSTS="$ME gate-b"   # this host is a gate host now
 mkdir -p tests; printf 'touch "%s/ran8"\n' "$T" > tests/perturb-x.sh; cp tests/perturb-x.sh tests/mutants.sh
 printf '#!/bin/sh\nbash tests/perturb-x.sh\n' > job-p.sh
-printf '#!/bin/sh\n# perturb runs elsewhere\ntouch "%s/ran8c"\n' "$T" > job-c.sh
+# relative, not "$T": a harness may put T under a dir whose name says perturb, and the bar reads the job's text
+printf '#!/bin/sh\n# perturb runs elsewhere\ntouch ../ran8c\n' > job-c.sh
 bash "$S" --wait 5 -- bash tests/perturb-x.sh 2> "$T/e8"; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran8" ] && grep -q 'never runs on a gate host' "$T/e8" && ok "a perturb script on a gate host: 22, CMD not run" || bad "perturb on gate: rc $rc"
 bash "$S" --wait 5 -- bash tests/mutants.sh 2>/dev/null; rc=$?
