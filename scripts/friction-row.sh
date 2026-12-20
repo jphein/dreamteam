@@ -8,6 +8,8 @@
 #   friction-row.sh --dated <row> <YYYY-MM-DD> <owner>                 give one row a due date: "; due: <date> <owner>"
 #   friction-row.sh --closed <row> '<reason>'                          close one row: "; closed: <reason> <today>"
 #   friction-row.sh --count [--since YYYY-MM-DD]                       print shipped= since= marked= rows= dated= closed=
+#   friction-row.sh --count --by-lane [--out <file>]                   open rows per lane as JSON (the plan's burn-down)
+#   friction-row.sh --migrate-lane --lanes <file>                      give every row its Lane cell (once; then stragglers)
 #
 # Why this exists (lead's order 2026-12-01, Flow row "Friction rows need a mechanism"): docs/TOOLING-FRICTION.md lives
 # in a Syncthing'd tree. A lane that appends its row to that working copy and stops there leaves an uncommitted edit on
@@ -41,6 +43,23 @@
 #   --since (all when absent), marked = rows with any mark, rows = dated rows, then dated = rows with a due mark and
 #   closed = rows with a closed mark (both totals, --since does not narrow them). Only the marks' own shapes count:
 #   free-text "fixed", "due" or "closed" is not a mark. The old fields keep their order (readers parse the line).
+# The Lane column (Flow 630329cd, 2026-12-19): | Date | Tool | What happened | Lane | Fix |. It sits BEFORE Fix so the
+#   fix stays the last cell, the one every reader takes (the plan's burn-down, open_work.py, the marks here). When main's
+#   header has a Lane cell, a new row (and each row of a row file, written as the four old cells) gets the filer's lane:
+#   the who-name below, lower case, the host part after '@' dropped, '.' and '_' as '-', else "fleet". Without that
+#   header a row is written in the old four cells. The same incident is still the same date, tool and what happened:
+#   the lane is not part of it.
+# --count --by-lane prints {"lanes": {lane: n}, "at": <ISO time>, "main": <blob sha>}: n = that lane's OPEN rows, a row
+#   being open when its Fix cell names none of closed, shipped, fixed, merged, done (whole word, any case: the plan's
+#   own fleet rule, so the lanes sum to its fleet total). A row's lane is its due mark's owner when it has one (who owes
+#   the fix), else its Lane cell, else "fleet" (a four-cell row, or a cell that is not a lane name). --out <file>
+#   writes the JSON there instead (its directory made, a temporary beside it renamed over it: never half a file; a
+#   failed read leaves the last file as it was). The plan reads the file the unit names
+#   (systemd/dreamteam-friction-by-lane.timer, hourly).
+# --migrate-lane --lanes <file> (one lane name per line, the Flow lanes): main's ledger without a Lane column gets one,
+#   header, separator and every row; each row's lane is its due owner, else the first lane of <file> its Fix cell names
+#   as a whole word, else "fleet". With the column already there, only rows with four cells (an old copy of this
+#   script wrote them) get theirs; none such: 4. Same read, check, single PUT and retry as the rest.
 # Every write (the PUT) goes through scripts/gh-paced.sh beside this script, the host-wide GitHub write pacer (one
 #   bucket for every lane; TOOLING-FRICTION 2026-12-18 18:23: about 400 writes in 15 min from lanes' issue and ledger
 #   passes tripped the account's secondary rate limit). Reads go to gh directly. No pacer beside the script: 3, no call.
@@ -57,15 +76,20 @@ set -uo pipefail
 REPO="${DREAMTEAM_FRICTION_REPO:-jphein/dreamteam}"; FPATH="${DREAMTEAM_FRICTION_PATH:-docs/TOOLING-FRICTION.md}"
 BRANCH="${DREAMTEAM_FRICTION_BRANCH:-main}"
 die() { echo "friction-row: $2" >&2; exit "$1"; }
-usage() { sed -n '3,10p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
+usage() { sed -n '3,12p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
 
-DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""; DDATE=""; DOWNER=""; CREASON=""; MTEXT=""
+DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""; DDATE=""; DOWNER=""; CREASON=""; MTEXT=""; BYLANE=0; OUT=""
+LANESF=""; LANE_RE='^[a-z0-9][a-z0-9-]{0,39}$'
 while [ "$#" -gt 0 ]; do case "$1" in
   --dry-run) DRY=1; shift ;;
   --shipped) [ "$#" -ge 3 ] || usage; MODE=shipped; SROW=$2; SFIX=$3; shift 3 ;;
   --dated) [ "$#" -ge 4 ] || usage; MODE=dated; SROW=$2; DDATE=$3; DOWNER=$4; shift 4 ;;
   --closed) [ "$#" -ge 3 ] || usage; MODE=closed; SROW=$2; CREASON=$3; shift 3 ;;
   --count) MODE=count; shift ;;
+  --by-lane) BYLANE=1; shift ;;
+  --out) [ "$#" -ge 2 ] || usage; OUT=$2; shift 2 ;;
+  --migrate-lane) MODE=migrate; shift ;;
+  --lanes) [ "$#" -ge 2 ] || usage; LANESF=$2; shift 2 ;;
   --since) [ "$#" -ge 2 ] || usage; SINCE=$2; shift 2 ;;
   --row-file) [ "$#" -ge 2 ] || usage; ROWFILE=$2; shift 2 ;;
   -h|--help) usage ;;
@@ -78,7 +102,17 @@ MARK='fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}
 DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*(; | \|$)'      # the due mark, as --dated writes it
 CLOSED='; closed: [^;|]+ [0-9]{4}-[0-9]{2}-[0-9]{2}(; | \|$)'                    # the closed mark, as --closed writes it
 [ -z "$SINCE" ] || [ "$MODE" = count ] || usage
+[ "$BYLANE" = 0 ] || [ "$MODE" = count ] || usage
+[ -z "$OUT" ] || [ "$BYLANE" = 1 ] || usage
+[ "$BYLANE" = 0 ] || [ -z "$SINCE" ] || usage
+[ -z "$LANESF" ] || [ "$MODE" = migrate ] || usage
 case "$MODE" in
+  migrate)
+    [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] && [ -n "$LANESF" ] || usage
+    [ -f "$LANESF" ] && [ ! -L "$LANESF" ] || die 22 "lanes file $LANESF is not a regular file"
+    BADL=$(grep -v '^[[:space:]]*$' -- "$LANESF" | grep -vnE "$LANE_RE" | head -1 || true)
+    [ -z "$BADL" ] || die 22 "lanes file line ${BADL%%:*} is not a lane name (lower case, digits, '-'; 40 at most)"
+    grep -qE "$LANE_RE" -- "$LANESF" || die 22 "lanes file $LANESF names no lane" ;;
   count)
     [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] || usage
     [ -z "$SINCE" ] || [[ "$SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die 22 "--since takes YYYY-MM-DD" ;;
@@ -126,6 +160,31 @@ who() {
   [ -n "$w" ] || w=$(hostname 2>/dev/null)
   printf '%s' "${w:-a lane}" | tr -cd 'A-Za-z0-9._@-' | cut -c1-40
 }
+lane() {  # the filer's lane: the who-name, host part dropped, lower case, '.' and '_' as '-'; else "fleet"
+  local l; l=$(who); l=${l%%@*}; l=$(printf '%s' "$l" | tr '[:upper:]' '[:lower:]' | sed 's/[._]/-/g' | tr -cd 'a-z0-9-' | cut -c1-40)
+  if [[ "$l" =~ $LANE_RE ]]; then printf '%s' "$l"; else printf 'fleet'; fi
+}
+lane_table() {  # 1 when main's ledger header (the first "| Date | Tool |" line) has a Lane cell, else 0
+  awk '/^\| *Date *\| *Tool *\|/ { f = 1; print (/\| *Lane *\|/ ? 1 : 0); exit } END { if (!f) print 0 }' "$W/cur"
+}
+# awk pieces shared by the lane modes (POSIX awk: no {n} intervals, no gensub)
+AWK_LIB='
+function seps(s, pos,   n, p, i) { n = 0; p = 0                       # positions of " | " in s (cell breaks)
+  while ((i = index(substr(s, p + 1), " | ")) > 0) { p += i; pos[++n] = p }
+  return n }
+function body(r) { return (substr(r, length(r) - 1) == " |") ? substr(r, 1, length(r) - 2) : "" }
+function put_lane(r, L,   s, n, pos) { s = body(r); if (s == "") return ""   # L as a cell before the last one
+  n = seps(s, pos); if (n == 0) return ""
+  return substr(s, 1, pos[n] - 1) " | " L " | " substr(s, pos[n] + 3) " |" }
+function lname(x) { x = tolower(x); gsub(/[._]/, "-", x)
+  return (x ~ /^[a-z0-9][a-z0-9-]*$/ && length(x) <= 40) ? x : "" }
+function due_owner(fix,   rest, o, i, w) { o = ""; rest = fix                 # the last "; due: <date> <owner>" mark
+  while ((i = index(rest, "; due: ")) > 0) { rest = substr(rest, i + 7)
+    if (rest ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*(;|$)/) {
+      w = substr(rest, 12); sub(/;.*/, "", w); if (lname(w) != "") o = lname(w) } }
+  return o }
+function is_open(fix) { return tolower(fix) !~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/ }
+'
 cell() {  # one table cell: no newline, pipes escaped, trimmed
   local s=$1
   case "$s" in *$'\n'*|*$'\r'*) die 22 "a cell holds a line break: one row is one line" ;; esac
@@ -175,6 +234,7 @@ fi
 [ "$MODE" = shipped ] && { MSG="docs(friction): shipped $SFIX for one row from $(who)"; DONE="the shipped mark"; }
 [ "$MODE" = dated ] && { MSG="docs(friction): due $DDATE $DOWNER for one row from $(who)"; DONE="the due mark"; }
 [ "$MODE" = closed ] && { MSG="docs(friction): closed one row from $(who)"; DONE="the closed mark"; }
+[ "$MODE" = migrate ] && { MSG="docs(friction): Lane column, a lane cell before Fix on each row ($(who))"; DONE="the Lane column"; }
 MSG=$(printf '%s' "${MSG:-}" | tr -d '\r\n' | cut -c1-200)
 
 read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt is 3
@@ -201,6 +261,65 @@ put_main() {  # one PUT of $W/new over blob $sha; 0 written, 1 stale (read again
   die 3 "the write was refused ($(http_status))"
 }
 
+if [ "$MODE" = count ] && [ "$BYLANE" = 1 ]; then
+  read_main
+  LT=$(lane_table)
+  awk -v lt="$LT" "$AWK_LIB"'
+    /^\| [0-9][0-9][0-9][0-9]-/ { s = body($0); if (s == "") s = $0; n = seps(s, pos); if (n == 0) next
+      fix = substr(s, pos[n] + 3); if (!is_open(fix)) next
+      L = due_owner(fix)
+      if (L == "" && lt == 1 && n >= 4) { c = substr(s, pos[n - 1] + 3, pos[n] - pos[n - 1] - 3); gsub(/^ +| +$/, "", c); L = lname(c) }
+      if (L == "") L = "fleet"
+      cnt[L]++ }
+    END { for (k in cnt) print k "\t" cnt[k] }' "$W/cur" | sort > "$W/lanes" || die 3 "counting by lane failed"
+  jq -Rn --arg at "$(date -Iseconds)" --arg main "$sha" \
+    '{lanes: ([inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}), at: $at, main: $main}' < "$W/lanes" > "$W/json" \
+    || die 3 "the by-lane JSON failed"
+  if [ -z "$OUT" ]; then cat "$W/json"; exit 0; fi
+  od=$(dirname -- "$OUT"); mkdir -p -- "$od" || die 3 "cannot make $od"
+  tmpo=$(mktemp "$od/.by-lane.XXXXXX") || die 3 "cannot write in $od"
+  if cp "$W/json" "$tmpo" && chmod 644 "$tmpo" && mv -f -- "$tmpo" "$OUT"; then
+    echo "friction-row: open rows by lane in $OUT ($(jq -r '[.lanes[]] | add // 0' "$W/json") open, $(jq -r '.lanes | length' "$W/json") lanes)"; exit 0
+  fi
+  rm -f -- "$tmpo"; die 3 "could not write $OUT (the last file is left as it was)"
+fi
+if [ "$MODE" = migrate ]; then
+  try=0
+  while :; do
+    try=$((try+1))
+    read_main
+    awk "$AWK_LIB"'
+      FNR == NR { if ($0 ~ /^[a-z0-9]/) known[++nk] = $0; next }
+      function infer(r,   s, n, pos, fix, L, lf, i, k, j, q, b, a, best, bp) {
+        s = body(r); n = seps(s, pos); fix = substr(s, pos[n] + 3); L = due_owner(fix); if (L != "") return L
+        lf = tolower(fix); best = ""; bp = 0
+        for (k = 1; k <= nk; k++) { q = 0
+          while ((j = index(substr(lf, q + 1), known[k])) > 0) { q += j
+            b = (q == 1) ? "" : substr(lf, q - 1, 1); a = substr(lf, q + length(known[k]), 1)
+            if (b !~ /[a-z0-9_-]/ && a !~ /[a-z0-9_-]/) { if (bp == 0 || q < bp) { bp = q; best = known[k] }; break } } }
+        return (best != "") ? best : "fleet" }
+      !hdr && /^\| *Date *\| *Tool *\|/ { hdr = 1; has = /\| *Lane *\|/
+        if (!has) { x = put_lane($0, "Lane"); if (x != "") { $0 = x; ch++ } }
+        print; next }
+      # the separator right under the header; then EVERY dated row below it (the ledger has blank lines inside)
+      hdr == 1 && /^\|[-:| ]+\|$/ { hdr = 2; if (!has) $0 = $0 "---|"; print; next }
+      hdr && /^\| [0-9][0-9][0-9][0-9]-/ {
+        s = body($0); n = (s == "") ? 0 : seps(s, pos)
+        # four cells or more before the move; exactly four after it (a row an old copy wrote). A shorter row is damaged
+        # and left as it is: given a lane it would look to the next run like a row an old copy wrote
+        if ((!has && n >= 3) || (has && n == 3)) { x = put_lane($0, infer($0)); if (x != "") { $0 = x; ch++ } }
+        print; next }
+      { print }
+      END { print ch + 0 > "/dev/stderr" }' "$LANESF" "$W/cur" > "$W/new" 2> "$W/nch" || die 3 "the lane back-fill failed"
+    nch=$(tail -n 1 "$W/nch")
+    [ "${nch:-0}" -gt 0 ] || die 4 "every row on $BRANCH already has its Lane cell: nothing to do"
+    if [ "$DRY" -eq 1 ]; then
+      echo "friction-row: dry run, nothing sent. Would give $nch line(s) of $FPATH on $BRANCH of $REPO a Lane cell as: $MSG"
+      diff "$W/cur" "$W/new" | grep '^>' | head -n 20; exit 0
+    fi
+    put_main && exit 0
+  done
+fi
 if [ "$MODE" = count ]; then
   read_main
   rows=0; marked=0; shipped=0; dated=0; closed=0
@@ -277,12 +396,19 @@ while :; do
     put_main && exit 0
     continue
   fi
-  # the same incident = the same date, tool and what happened (everything before the last cell); the fix may differ
+  # the same incident = the same date, tool and what happened (everything before the last cell; in a Lane table,
+  # before the last two); the fix and the lane may differ
+  LT=$(lane_table); cp "$W/rows" "$W/put"
+  if [ "$LT" = 1 ]; then
+    L=$(lane); awk -v L="$L" "$AWK_LIB"'{ x = put_lane($0, L); if (x == "") exit 1; print x }' "$W/rows" > "$W/put" \
+      || die 22 "a row the Lane cell cannot be put in: not a whole table row"
+  fi
   while IFS= read -r r; do
     key=${r% |}; key=${key% | *}
     # each existing row's own key (all but its last cell) must EQUAL ours: a prefix match would let a longer row block
-    if KEY="$key" awk '/^\|.*\|[[:space:]]*$/ { s = $0; sub(/[[:space:]]*\|[[:space:]]*$/, "", s); p = 0
+    if KEY="$key" awk -v lt="$LT" '/^\|.*\|[[:space:]]*$/ { s = $0; sub(/[[:space:]]*\|[[:space:]]*$/, "", s); p = 0
          while ((i = index(substr(s, p + 1), " | ")) > 0) p += i
+         if (lt == 1 && p > 0) { q = 0; m = 0; while ((i = index(substr(s, q + 1), " | ")) > 0) { q += i; if (q < p) m = q }; if (m > 0 && split(s, z, " \\| ") >= 5) p = m }
          if (p > 0 && substr(s, 1, p - 1) == ENVIRON["KEY"]) { f = 1; exit } } END { exit !f }' "$W/cur"; then die 4 "already on $BRANCH: $(printf '%s' "$r" | cut -c1-100)"; fi
   done < "$W/rows"
   # the rows go right after the LAST table row, wherever the file ends; head and tail keep main's bytes as they are
@@ -291,11 +417,11 @@ while :; do
   [ "$last" -gt 0 ] || die 3 "no table row in $FPATH on $BRANCH: nothing sent"
   head -n "$last" "$W/cur" > "$W/new" || die 3 "scratch copy failed"
   [ -z "$(tail -c1 "$W/new")" ] || echo >> "$W/new"
-  cat "$W/rows" >> "$W/new"
+  cat "$W/put" >> "$W/new"
   tail -n "+$((last + 1))" "$W/cur" >> "$W/new" || die 3 "scratch copy failed"
   if [ "$DRY" -eq 1 ]; then
     echo "friction-row: dry run, nothing sent. Would append $N row(s) to $FPATH on $BRANCH of $REPO as: $MSG"
-    cat "$W/rows"; exit 0
+    cat "$W/put"; exit 0
   fi
   put_main && exit 0
 done

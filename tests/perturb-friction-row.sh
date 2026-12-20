@@ -92,4 +92,27 @@ m "by commit: a bare prefix"        'p = substr(a, 1, length(a) - 2) "; "' 'p = 
 m "pacer: the PUT bypasses it"      '$("$GHP" api -X PUT' '$(gh api -X PUT'
 m "pacer: its refusal not named"    '[ "$prc" -ne 75 ] || die 3' 'true || die 3'
 m "pacer: none beside the script"   '[ -x "$GHP" ] || die 3' 'true || die 3'
+# the Lane column, --count --by-lane, --migrate-lane (Flow 630329cd, 2026-12-19)
+m "lane: the host part kept"        'l=${l%%@*}; ' ''
+m "lane: dots and underscores kept" "| sed 's/[._]/-/g' " ''
+m "lane: the Lane header not seen"  'print (/\| *Lane *\|/ ? 1 : 0)' 'print 0'
+m "lane: the row written without it" 'cat "$W/put" >> "$W/new"' 'cat "$W/rows" >> "$W/new"'
+m "lane: the lane is part of the incident" 'if (m > 0 && split(s, z, " \\| ") >= 5) p = m' 'if (0) p = m'
+m "lane: put before the first cell" 'return substr(s, 1, pos[n] - 1) " | " L " | " substr(s, pos[n] + 3) " |" }' 'return substr(s, 1, pos[1] - 1) " | " L " | " substr(s, pos[1] + 3) " |" }'
+m "by-lane: a word inside a word closes" '!~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/' '!~ /(closed|shipped|fixed|merged|done)/'
+m "by-lane: the due owner ignored"  'L = due_owner(fix)
+      if (L == "" && lt == 1' 'L = ""
+      if (L == "" && lt == 1'
+m "by-lane: the Lane cell not checked" 'L = lname(c) }' 'L = c }'
+m "by-lane: --out directory not made" 'mkdir -p -- "$od" || die 3' 'true || die 3'
+m "by-lane: --out without --by-lane" '[ -z "$OUT" ] || [ "$BYLANE" = 1 ] || usage' 'true || usage'
+m "migrate: the separator not widened" 'if (!has) $0 = $0 "---|"' 'if (0) $0 = $0 "---|"'
+m "migrate: stops at a blank line"  '      { print }'"'" '      /^$/ { hdr = 0 } { print }'"'"
+m "migrate: a short row given a lane" '(!has && n >= 3)' '(!has && n >= 1)'
+m "migrate: an old copy row skipped" '(has && n == 3)' '(has && n == -1)'
+m "migrate: the due owner ignored"  'L = due_owner(fix); if (L != "") return L' 'L = ""'
+m "migrate: a lane inside a word"   'if (b !~ /[a-z0-9_-]/ && a !~ /[a-z0-9_-]/)' 'if (1)'
+m "migrate: the last lane named wins" 'if (bp == 0 || q < bp)' 'if (bp == 0 || q > bp)'
+m "migrate: nothing to do is a write" '[ "${nch:-0}" -gt 0 ] || die 4' 'true || die 4'
+m "migrate: a bad lanes file taken" '[ -z "$BADL" ] || die 22' 'true || die 22'
 echo "perturb-friction-row: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

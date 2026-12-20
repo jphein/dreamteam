@@ -303,7 +303,7 @@ lbase() { printf '# Ledger\n\n| Date | Tool | What happened | Lane | Fix |\n|---
 LROW='| 2026-12-01 10:00 PST | the tool | it blocked a read | example-lane | open |'
 lbase; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = "$LROW" ] && head -n 5 "$T/fx/file" | cmp -s - "$T/fx/base" && ok "a ledger with a Lane column: the new row carries the filer's lane before the fix" || bad "lane row: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
-lbase; WHO="Sen@familiar" run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | sen | open |' ] && ok "the lane is the filer's name, lower case, the host part dropped" || bad "lane normalised: [$(tail -n 1 "$T/fx/file")]"
+lbase; WHO="Lead@somehost" run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | lead | open |' ] && ok "the lane is the filer's name, lower case, the host part dropped" || bad "lane normalised: [$(tail -n 1 "$T/fx/file")]"
 lbase; WHO="x_y.z" run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | x-y-z | open |' ] && ok "'.' and '_' in a filer's name become '-' (lane names are lower case, digits and dashes)" || bad "lane dashes: [$(tail -n 1 "$T/fx/file")]"
 lbase; run "the tool" "it blocked a read" "open"; WHO=other-lane run "the tool" "it blocked a read" "fixed elsewhere"; rc=$?
 [ "$rc" = 4 ] && [ "$(puts)" = 1 ] && ok "the same incident filed by another lane: still the same row (4); the lane is not part of the incident" || bad "lane dup: rc=$rc puts=$(puts)"
@@ -335,25 +335,29 @@ bbase; run --count --out "$T/state/x.json"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/
 bbase; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=9 dated=1 closed=1" ] && ok "--count without --by-lane: the old line, unchanged" || bad "plain count: [$(cat "$T/out")]"
 
 # --migrate-lane: the one-time back-fill (and later, rows an old copy of the script wrote with four cells)
-printf '%s\n' teamclaude nebula-management sen > "$T/lanes.txt"
+printf '%s\n' lane-one ops-two lead > "$T/lanes.txt"
 mbase() { base; printf '%s\n' \
-  '| 2026-12-01 | t | w1 | open; due: 2026-12-21 teamclaude |' \
-  '| 2026-12-02 | t | w2 | open, nebula-management takes it; sen agreed |' \
-  '| 2026-12-03 | t | w3 | open, teamclaudex said no |' \
+  '| 2026-12-01 | t | w1 | open; due: 2026-12-21 zed-lane |' \
+  '| 2026-12-02 | t | w2 | open, ops-two takes it; lead agreed |' \
+  '| 2026-12-03 | t | w3 | open, lane-onex said no |' \
   '| 2026-12-04 | a \| b | w4 | open |' >> "$T/fx/file"; printf '\nProse after the table.\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
 mbase; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 printf '%s\n' '# Tooling friction ledger' '' '| Date | Tool | What happened | Lane | Fix |' '|---|---|---|---|---|' \
   '| 2026-11-30 | a tool | it misfired | fleet | fixed |' \
-  '| 2026-12-01 | t | w1 | teamclaude | open; due: 2026-12-21 teamclaude |' \
-  '| 2026-12-02 | t | w2 | nebula-management | open, nebula-management takes it; sen agreed |' \
-  '| 2026-12-03 | t | w3 | fleet | open, teamclaudex said no |' \
+  '| 2026-12-01 | t | w1 | zed-lane | open; due: 2026-12-21 zed-lane |' \
+  '| 2026-12-02 | t | w2 | ops-two | open, ops-two takes it; lead agreed |' \
+  '| 2026-12-03 | t | w3 | fleet | open, lane-onex said no |' \
   '| 2026-12-04 | a \| b | w4 | fleet | open |' '' 'Prose after the table.' > "$T/want.md"
 [ "$rc" = 0 ] && cmp -s "$T/fx/file" "$T/want.md" && [ "$(puts)" = 1 ] && ok "--migrate-lane: header, separator and every row get the Lane cell before Fix (due owner, else the first lane the fix names, else fleet); prose kept" || bad "migrate: rc=$rc err=[$(cat "$T/err")] diff=[$(diff "$T/want.md" "$T/fx/file" | head -6)]"
 grep -q 'Lane column' "$T/fx/message" && ok "…one commit saying so" || bad "migrate message: [$(cat "$T/fx/message" 2>/dev/null)]"
 run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; [ "$rc" = 4 ] && [ "$(puts)" = 1 ] && ok "run again: nothing left to do (4), no second write" || bad "migrate twice: rc=$rc puts=$(puts)"
-lbase; printf '%s\n' '| 2026-12-09 | t | w9 | open, sen has it |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/mid"
+lbase; printf '%s\n' '| 2026-12-09 | t | w9 | open, lead has it |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/mid"
 run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
-[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-09 | t | w9 | sen | open, sen has it |' ] && { head -n -1 "$T/fx/file" | cmp -s - <(head -n -1 "$T/fx/mid"); } && ok "a four-cell row an old copy wrote after the move: only that row gets its lane" || bad "straggler: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-09 | t | w9 | lead | open, lead has it |' ] && { head -n -1 "$T/fx/file" | cmp -s - <(head -n -1 "$T/fx/mid"); } && ok "a four-cell row an old copy wrote after the move: only that row gets its lane" || bad "straggler: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+base; printf '\n%s\n\n%s\n' '| 2026-12-10 | t | after a blank line | open, lead |' '| 2026-12-11 | t | after another | fixed |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 0 ] && grep -qxF '| 2026-12-10 | t | after a blank line | lead | open, lead |' "$T/fx/file" && grep -qxF '| 2026-12-11 | t | after another | fleet | fixed |' "$T/fx/file" && [ "$(grep -c '^$' "$T/fx/file")" = 3 ] && ok "dated rows after a blank line inside the ledger (the real one has three) get their lane too; the blank lines stay" || bad "blank-split table: rc=$rc $(tail -n 4 "$T/fx/file")"
+base; printf '%s\n' '| 2026-12-12 | t | three cells only, a damaged row |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+[ "$rc" = 0 ] && [ "$rc2" = 4 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-12 | t | three cells only, a damaged row |' ] && ok "a row with fewer than four cells is left as it is (else a second run would take it for an old copy's row)" || bad "short row: rc=$rc rc2=$rc2 last=[$(tail -n 1 "$T/fx/file")]"
 mbase; run --dry-run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'nothing sent' "$T/out" && ok "--dry-run --migrate-lane: shown, nothing sent" || bad "migrate dry: rc=$rc puts=$(puts)"
 mbase; run --migrate-lane; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--migrate-lane without --lanes: 22" || bad "migrate no lanes: rc=$rc"
 printf 'Not A Lane\n' > "$T/badlanes.txt"; mbase; run --migrate-lane --lanes "$T/badlanes.txt"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "a lanes file with a name that is not a lane: 22" || bad "bad lanes: rc=$rc"
