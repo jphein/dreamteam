@@ -50,9 +50,28 @@ roster_line() {
   roster_json | jq -r 'if (.agents|length) > 0 then [.agents[] | "\(.name)(\(.status))"] | join(" ") else "no team" end' 2>/dev/null || echo "n/a"
 }
 
+# HANDOFF rotation (Flow row 45b17c44): scripts/lib/handoff_rotate.py keeps each HANDOFF LISTED for THIS session's
+# lane (config .handoffRotation.lanes, the host's overlay) to its RESUME block and appends the rest to a dated
+# archive beside it. Launched like the log above: a 3 s deadline, stdout discarded, every diagnostic squeezed to one
+# stderr line, never a change to this hook's stdout or exit code. A SIGKILL at the deadline can leave the archive
+# appended and the HANDOFF whole (the next run sees the text already archived and does not append it again) or one
+# temp file `.HANDOFF*.rotate-*`; it never leaves a HANDOFF cut short.
+handoff_rotation() {
+  local err rc p="compact-guard: handoff rotation: "
+  if ! command -v timeout >/dev/null 2>&1 || [ ! -r "$ROOT/scripts/lib/handoff_rotate.py" ]; then
+    echo "${p}can't start (no timeout command or no rotation script)" >&2; return 0
+  fi
+  err="$(CLAUDE_PLUGIN_ROOT="$ROOT" timeout -k 1 3 python3 -I -B "$ROOT/scripts/lib/handoff_rotate.py" hook <<< "$IN" 2>&1 >/dev/null)"; rc=$?
+  err="$(printf '%s' "$err" | tr '\n\r' '  ' | cut -c1-400)"
+  if [ -n "$err" ]; then case "$err" in "$p"*) ;; *) err="$p$err";; esac; printf '%s\n' "$err" >&2
+  elif [ "$rc" != 0 ]; then echo "${p}didn't finish (timed out or failed, rc $rc)" >&2; fi
+  return 0
+}
+
 case "$EVENT" in
   PreCompact)
     compaction_log >/dev/null || true
+    handoff_rotation >/dev/null || true
     {
       echo "# dreamteam HANDOFF (auto) — written by PreCompact hook"
       echo "Updated: $TS   trigger: ${TRIGGER:-?}   cwd: $CWD"
