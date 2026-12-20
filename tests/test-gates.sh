@@ -595,7 +595,11 @@ DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" start "$SC
 if [ "$GRC" -eq 2 ] && grep -q '1 started' "$TMP/err"; then pass "session cap 1: a STARTED reservation with no process (an in-process sub-agent) → BLOCK"
 else fail "session cap, started reservation: exit $GRC; $(head -2 "$TMP/err")"; fi
 sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$SC_CAP2"
-[ "$GRC" -eq 0 ] && pass "session cap 2: one teammate WITH its started reservation counts once (max, not sum) → ALLOW" || fail "session cap 2, process + its reservation: exit $GRC; $(head -1 "$TMP/err")"
+# xreview r1 F2: max(processes, started) is no upper bound: a teammate with no reservation beside a DIFFERENT in-process
+# sub-agent with a started one are two, and max says 1. The count is the sum; a teammate WITH its own started reservation
+# then counts twice, an over-count (fail closed) that changes nothing at cap 1
+if [ "$GRC" -eq 2 ] && grep -q 'already has 2 sub-agent' "$TMP/err"; then pass "session cap 2: a teammate process beside a started reservation counts as two (the sum, an upper bound) → BLOCK"
+else fail "session cap 2, process + a started reservation: exit $GRC; $(head -1 "$TMP/err")"; fi
 sc_reset; DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_OTHER" luna >/dev/null; sc_gate "$SC_CAP1"
 [ "$GRC" -eq 0 ] && pass "session cap 1: another session's reservation does not count" || fail "session cap, other session's reservation: exit $GRC; $(head -1 "$TMP/err")"
 sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_proc 4101 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$CONFIG"
@@ -611,6 +615,32 @@ else fail "session cap, unreadable proc root: exit $GRC; $(head -2 "$TMP/err")";
 sc_reset; sc_gate "$SC_BAD"
 [ "$GRC" -eq 2 ] && grep -q 'maxPerSession' "$TMP/err" && pass "maxPerSession \"1\" (a string) is an invalid config → BLOCK" || fail "bad maxPerSession: exit $GRC; $(head -1 "$TMP/err")"
 sc_reset; r=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" session "$SC_ME"); [ "$r" = "0 0" ] && pass "reservation.sh session: an empty ledger is \"0 0\"" || fail "reservation session empty: '$r'"
+# xreview r1 (#529). F1: one process whose cmdline cannot be read (EACCES) is not proof it is gone: the count is unread
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; chmod 000 "$SC_PROC/4100/cmdline"; sc_gate "$SC_CAP1"; chmod 644 "$SC_PROC/4100/cmdline"
+if [ "$GRC" -eq 2 ] && grep -q 'cannot count' "$TMP/err" && grep -q 'cannot read 4100/cmdline' "$TMP/err"; then pass "session cap 1: one process whose cmdline cannot be read (EACCES) → BLOCK (never skipped as gone)"
+else fail "session cap, unreadable cmdline: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; mkdir -p "$SC_PROC/4200"; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: a process that ended between the listing and the read (no cmdline) is skipped (control)" || fail "session cap, vanished process: exit $GRC; $(head -1 "$TMP/err")"
+# a blocked cap decision writes no reservation
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$SC_CAP1"; r=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" session "$SC_ME" 2>/dev/null)
+[ "$GRC" -eq 2 ] && [ "$r" = "0 0" ] && pass "session cap 1: a blocked spawn writes no reservation" || fail "session cap block wrote a reservation: exit $GRC, '$r'"
+# F3: the session id is checked on the hook's JSON value itself: a number, a boolean, or a string with a newline blocks
+sc_raw() { GRC=0; printf '%s' "$2" | DREAMTEAM_CONFIG="$1" DREAMTEAM_PROC_ROOT="$SC_PROC" DREAMTEAM_RESERVATIONS="$SC_RESV" \
+    FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=1 bash "$MEM_GATE" >"$TMP/gate.out" 2>"$TMP/err" || GRC=$?; }
+for v in 123 true '"abc\n"'; do
+  sc_reset; sc_raw "$SC_CAP1" '{"tool_name":"Agent","tool_input":{"prompt":"x"},"session_id":'"$v"'}'
+  if [ "$GRC" -eq 2 ] && grep -q 'not a plain token' "$TMP/err"; then pass "session cap on, session_id $v in the hook JSON → BLOCK (checked before any text step)"
+  else fail "session cap, session_id $v: exit $GRC; $(head -1 "$TMP/err")"; fi
+done
+# F6: a reservation file is exactly one record line: a second line (even a valid record of this session) or trailing
+# garbage is malformed, and an unread ledger blocks
+for extra in "400 9999999999 $SC_ME luna 0 - -" "garbage"; do
+  sc_reset; f=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_OTHER" luna); printf '%s\n' "$extra" >> "$f"
+  r=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" session "$SC_ME" 2>"$TMP/rerr"); rc=$?
+  [ "$rc" -eq 1 ] && grep -q 'malformed' "$TMP/rerr" && pass "reservation.sh session: a record file with a second line ($extra) is malformed (exit 1)" || fail "reservation session, second line '$extra': rc $rc '$r'"
+  sc_gate "$SC_CAP1"
+  [ "$GRC" -eq 2 ] && pass "session cap 1: a reservation file with a second line ($extra) → BLOCK" || fail "session cap, second record line '$extra': exit $GRC; $(head -1 "$TMP/err")"
+done
 unset FAKE_AVAIL FAKE_SWAP_USED FAKE_PGREP_COUNT
 
 echo "── reuse-gate.sh (reuse-before-spawn gate) ──────────────────────"
@@ -771,6 +801,8 @@ FLC='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":750,"host
 printf "{$FLC}\n" 1 > "$TMP/fl-cap1.json"; floors_ok "$TMP/fl-cap1.json" && pass "overlay floors: maxPerSession 1 beside the floors passes" || fail "overlay floors: maxPerSession 1 was refused"
 # shellcheck disable=SC2059
 printf "{$FLC}\n" 3 > "$TMP/fl-cap3.json"; floors_ok "$TMP/fl-cap3.json" && fail "overlay floors: a raised maxPerSession (3) passed" || pass "overlay floors: a raised maxPerSession (3) is refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" null > "$TMP/fl-capnull.json"; floors_ok "$TMP/fl-capnull.json" && fail "overlay floors: maxPerSession null passed (the gate refuses it)" || pass "overlay floors: maxPerSession null is refused, as the gate refuses it"
 printf '{%s,"overnight":{"min_available_mb":5400,"min_swap_free_mb":4096}}\n' "$FL" > "$TMP/fl-low.json"
 floors_ok "$TMP/fl-low.json" && fail "overlay floors: a lowered overnight floor (5400) passed" || pass "overlay floors: a lowered overnight floor is still refused"
 printf '{%s}\n' "$FL" > "$TMP/fl-none.json"
