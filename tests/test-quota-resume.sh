@@ -631,12 +631,78 @@ cp "$SEATFX" "$T/seatpane"
 # into; named with the time. The fixture is money's real capture (familiar, 2026-12-05 12:4x).
 CONTFX="$ROOT/tests/fixtures/seat-wall-continuing-pane.txt"
 t "the continuing fixture is the real thing: an empty box, the notice and the continuing line below it" bash -c '[ "$(python3 -I "$1" --state < "$2")" = empty ] && awk "/❯/ {b=NR} /Continuing automatically at/ {c=NR} END {exit !(b && c && c > b)}" "$2"' _ "$ROOT/scripts/lib/pane_plain.py" "$CONTFX"
-cp "$CONTFX" "$T/seatpane"; sstart; sreal
-t "a footer with Continuing automatically: no key at all, named with its time" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: Claude Code resumes it at 1pm: not typed into)" <<<"$2"' _ "$T/tmux.log" "$(L)"
-# …and the same with a line in the box (a lead typed before the wall): still no key
+# 2026-12-20 (the lead's ruling, 11:07): that holds only while NO seat serves the pane's model. With one serving, Claude Code's resume
+# waits for the walled seat's reset for nothing, so the pane is taken over (cases below); with none it is left to it.
+cp "$CONTFX" "$T/seatpane"; quota '"live_seats":0,' "$(seat claude active 0.98 0.95)"; sstart; sreal
+t "a footer with Continuing automatically and no seat serving: no key at all, named with its time" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: Claude Code resumes it at 1pm: not typed into)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+# …and a line in the box (a lead typed before the wall), a seat serving: still no key (Escape could cost those words)
 awk 'index($0, "❯") { print "❯ words the lead typed"; next } { print }' "$CONTFX" > "$T/seatpane"; sstart; sreal
 t "Continuing automatically with a typed line in the box: still no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "Claude Code resumes it at 1pm: not typed into" <<<"$2"' _ "$T/tmux.log" "$(L)"
 cp "$SEATFX" "$T/seatpane"
+
+# 2026-12-20 (the lead's ruling, 11:07; round 1 of PR 349 left it): a pane walled MID-TURN, "Continuing automatically at <time> · Esc to
+# cancel" under the notice, an EMPTY box, and a seat serving its model: Claude Code would wait for the walled seat's
+# reset while another seat serves. So: Escape (cancels that scheduled resume), the pane read again (the continuing
+# line gone, nobody working, no dialog, the box still empty), then "continue" + Enter on the empty-box path with its
+# safeguards (a capture between the text and Enter that must hold exactly our text), at most once per 10 min per pane.
+# The fixture is the real capture already in tests/fixtures (the footer the lanes saw again today); after Escape, the same pane without the
+# continuing line. Each capture of the pane is a file in caps/ (1 the look, 2 before the first key, 3 after Escape,
+# 4 the gap, 5 the read-back; a missing number repeats the last); GAP renders the post-Escape pane with our text.
+grep -v 'Continuing automatically' "$CONTFX" > "$T/postesc"
+t "the post-Escape pane: an empty box, the notice still below it, no continuing line" bash -c '[ "$(python3 -I "$1" --state < "$2")" = empty ] && grep -q "Usage limit reached" "$2" && ! grep -q "Continuing automatically" "$2"' _ "$ROOT/scripts/lib/pane_plain.py" "$T/postesc"
+mkdir -p "$T/bina"
+cat > "$T/bina/tmux" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = -S ]; then shift 2; fi
+echo "tmux \$*" >> "$T/tmux.log"
+case "\$*" in
+  list-panes*) printf '%%7 4242 fx-seat claude\n' ;;
+  "capture-pane -e -p -t %7") n=\$(( \$(cat "$T/cap.count" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/cap.count"
+     f="$T/caps/\$n"; [ -e "\$f" ] || f="$T/caps/\$(ls "$T/caps" | sort -n | tail -1)"
+     if [ "\$(cat "\$f")" = GAP ]; then
+       msg=\$(grep '^tmux send-keys -t %7 -l ' "$T/tmux.log" | tail -1 | sed 's/^tmux send-keys -t %7 -l //')
+       awk -v m="\$msg" 'index(\$0, "❯") { print "❯ " m; next } { print }' "$T/postesc"
+     else cat "\$f"; fi ;;
+  send-keys*) true ;;
+esac
+EOF
+chmod +x "$T/bina/tmux"
+areal() { PATH="$T/bina:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=lanehost QUOTA_RESUME_PROC="$T/noclaude" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" "$@" > "$T/out" 2>&1; }
+caps() { rm -rf "$T/caps" "$T/cap.count"; mkdir -p "$T/caps"; local i=1; for f in "$@"; do if [ "$f" = GAP ]; then echo GAP > "$T/caps/$i"; else cp "$f" "$T/caps/$i"; fi; i=$((i + 1)); done; : > "$T/tmux.log"; }
+working_pane "$T/resumed"
+keys_sent() { grep '^tmux send-keys' "$T/tmux.log" | sed 's/^tmux send-keys -t %7 //; s/^-l continue (auto-resume.*/TEXT/'; }
+export T; export -f keys_sent   # read inside the cases' bash -c
+A() { line quota-resume-lanehost; }   # these cases publish under a neutral host name
+
+fresh_state; caps "$CONTFX" "$CONTFX" "$T/postesc" GAP "$T/resumed"; areal
+t "AUTO-CONTINUE: a seat serving, Continuing automatically, an empty box: Escape, then the text, then Enter" bash -c '[ "$(keys_sent | tr "\n" " ")" = "Escape TEXT Enter " ]' _
+t "…a capture after Escape and before the text, and one between the text and Enter" bash -c 'awk "/send-keys -t %7 Escape/ {e=NR} /send-keys -t %7 -l/ {x=NR} /send-keys -t %7 Enter/ {n=NR} /capture-pane -e -p -t %7/ {if (e && !x) a=NR; if (x && !n) b=NR} END {exit !(e && a && x && b && n && e < a && a < x && x < b && b < n)}" "$1"' _ "$T/tmux.log"
+t "…the text is the empty-box path's continue" grep -q '^tmux send-keys -t %7 -l continue (auto-resume: per-seat usage wall, a seat serves again) \[' "$T/tmux.log"
+t "…and the line names it: Claude Code's own resume at 1pm cancelled, continue typed, resumed" grep -q "fx-seat (seat wall: Escape pressed on Claude Code's own resume at 1pm, continue typed, resumed)" <<<"$(A)"
+caps "$CONTFX"; areal
+t "…at most once per 10 min per pane: the next run sends no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: tried 0 min ago, next try in 10 min)" <<<"$2"' _ "$T/tmux.log" "$(A)"
+
+fresh_state; caps "$CONTFX" "$CONTFX" "$CONTFX"; areal
+t "Escape did not take (the continuing line still up after it): nothing typed, said" bash -c '[ "$(keys_sent | tr "\n" " ")" = "Escape " ] && grep -q "fx-seat (seat wall: Escape pressed on Claude Code'"'"'s own resume at 1pm, it still shows: nothing typed)" <<<"$2"' _ "$T/tmux.log" "$(A)"
+fresh_state; caps "$CONTFX" "$CONTFX" "$T/resumed"; areal
+t "a working marker after Escape: nothing typed, said" bash -c '[ "$(keys_sent | tr "\n" " ")" = "Escape " ] && grep -q "fx-seat (seat wall: Escape pressed on Claude Code'"'"'s own resume at 1pm, the pane is working: nothing typed)" <<<"$2"' _ "$T/tmux.log" "$(A)"
+awk 'index($0, "❯") { print "❯ restored words"; next } { print }' "$T/postesc" > "$T/postesc.typed"
+fresh_state; caps "$CONTFX" "$CONTFX" "$T/postesc.typed"; areal
+t "a box that is not empty after Escape: nothing typed, said" bash -c '[ "$(keys_sent | tr "\n" " ")" = "Escape " ] && grep -q "fx-seat (seat wall: Escape pressed on Claude Code'"'"'s own resume at 1pm, the box is not empty after it: nothing typed)" <<<"$2"' _ "$T/tmux.log" "$(A)"
+fresh_state; caps "$CONTFX" "$CONTFX" "$T/postesc" "$T/postesc"; areal
+t "the text not in the box at the gap capture: no Enter (the empty-box path's safeguard)" bash -c '[ "$(keys_sent | tr "\n" " ")" = "Escape TEXT " ] && grep -q "fx-seat (seat wall: Escape pressed on Claude Code'"'"'s own resume at 1pm, continue typed, changed during the gap: text left in the box, no Enter)" <<<"$2"' _ "$T/tmux.log" "$(A)"
+fresh_state; caps "$CONTFX" "$T/postesc"; areal
+t "the continuing line gone before the first key: no key, left alone" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: changed while being looked at" <<<"$2"' _ "$T/tmux.log" "$(A)"
+{ cat "$CONTFX"; printf '%s\n' '✢ Wibbling… (3m 49s · ↓ 17.0k tokens)'; } > "$T/contworking"
+fresh_state; caps "$T/contworking"; areal
+t "Continuing automatically with a working marker: no key, not walled" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "ok · 1 panes\? read, 0 walled" <<<"$2"' _ "$T/tmux.log" "$(A)"
+{ printf '%s\n' '● The lane said: Continuing automatically at 1pm · Esc to cancel'; cat "$SEATFX"; } > "$T/contquoted"
+fresh_state; caps "$T/contquoted" "$T/contquoted" "$T/resumed"; areal
+t "the continuing words ABOVE the box are a quote: no Escape (the seat-wall path's Enter instead)" bash -c '! grep -q "send-keys -t %7 Escape" "$1" && grep -qxF "tmux send-keys -t %7 Enter" "$1"' _ "$T/tmux.log"
+quota '"live_seats":0,' "$(seat claude active 0.98 0.95)"; fresh_state; caps "$CONTFX"; areal
+t "no seat serving: today's behaviour, no key, Claude Code resumes it at 1pm" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: Claude Code resumes it at 1pm: not typed into)" <<<"$2"' _ "$T/tmux.log" "$(A)"
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"; cp "$SEATFX" "$T/seatpane"
 
 # Round 2 R2-1: the continuing line can APPEAR after the first look (the lane's turn was mid-flight after all, or
 # Claude Code drew it late): (a) in the recapture before the first key → no key; (b) during the gap with the box
