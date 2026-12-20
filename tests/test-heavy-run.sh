@@ -30,6 +30,11 @@ trap cleanup EXIT
 # run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd to the test's own directory"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1
+# every job runs through scripts/lane-tmp-run.sh (a private TMPDIR under ~/.cache/<who>/tmp): HOME is this test's own,
+# so no run directory is made in a real home, and df is a shim saying ext4, since $T may sit on a tmpfs
+export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
+printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
+unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS
 L="$T/lock"; H="$T/lock.holder"
 unset AGENT_MAIL_FROM ASK_WHO
 unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it where it means to
@@ -356,6 +361,14 @@ j=$(sigbits "$T/ign16")
 [ "$c" = 3 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] && [ ! -s "$T/e16" ] \
   && ok "inherited HUP+INT ignores are reset to default in the job (control saw both set)" \
   || bad "16: control bits $c, rc $rc, job bits $j, stderr [$(cat "$T/e16")]"
+# 16d. the reset reaches the lane-tmp-run.sh wrapper too (the job's parent): bash cannot trap a signal it inherits ignored,
+# so a wrapper given INT ignored would neither stop nor remove its private TMPDIR on an INT (the job itself is reset by
+# the wrapper either way, so 16 alone cannot see this)
+bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- sh -c 'tr \"\\\\0\" \" \" < /proc/\$PPID/cmdline; echo; grep ^SigIgn: /proc/\$PPID/status'" > "$T/ign16d" 2> "$T/e16d"; rc=$?
+j=$(sigbits "$T/ign16d")
+[ $rc -eq 0 ] && grep -q 'lane-tmp-run\.sh' "$T/ign16d" && [ "$j" = 0 ] \
+  && ok "inherited HUP+INT ignores are reset in the lane-tmp-run wrapper too" \
+  || bad "16d: rc $rc, wrapper bits $j, out [$(tr '\n' ' ' < "$T/ign16d")] stderr [$(cat "$T/e16d")]"
 # 16b. the reset keeps the job's own status and its arguments exactly (a dash-led one among them)
 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- bash -c 'printf \"%s|\" \"\$@\"; exit 9' x -i 'a b'" > "$T/o16b" 2>&1; rc=$?
 [ $rc -eq 9 ] && [ "$(cat "$T/o16b")" = "-i|a b|" ] && ok "after the reset: CMD's status (9) and its arguments arrive exactly" \
@@ -388,7 +401,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$out" ] && [ -n "$wd" ] || exit 9
-( cd "$wd" && setsid env -i "${envs[@]}" "$@" >> "$out" 2>&1 < /dev/null & )
+( cd "$wd" && setsid env -i HOME="$HOME" "${envs[@]}" "$@" >> "$out" 2>&1 < /dev/null & )   # a user unit has HOME
 exit 0
 EOF
 chmod +x "$SB/systemd-run"
@@ -552,6 +565,29 @@ head -n 1 "$T/d17/small.log" | grep -q '^heavy-run: unit heavy-run-small-d-[0-9]
 head -n 1 "$T/d17/job.log" | grep -q '^heavy-run: unit heavy-run-lane_x-[0-9]*-[0-9]*\.service, class heavy, started 20' \
   && ok "a heavy unit's log: first line names class heavy" || bad "18g heavy log: $(head -n 1 "$T/d17/job.log")"
 unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_HOSTS STUB_PRIO_LOG
+# lane-tmp. The job runs through scripts/lane-tmp-run.sh beside this script, as LANE=<--who>: its TMPDIR is a private
+# directory under ~/.cache/<who>/tmp, gone after the run, whatever LANE the caller's environment holds. A --host run is
+# wrapped on the far side, by that tree's copy, under that host's HOME (the stub ssh's per-host HOME).
+LANE=not-this bash "$S" --wait 20 --who lt-who -- bash -c 'echo "$TMPDIR" > "$0"; touch "$TMPDIR/x"; exit 5' "$T/lt1" 2> "$T/elt1"; rc=$?
+t=$(cat "$T/lt1" 2>/dev/null)
+[ $rc -eq 5 ] && ok "lane-tmp: the job's status comes back through the wrapper (5)" || bad "lane-tmp: rc $rc $(cat "$T/elt1")"
+case "$t" in "$HOME/.cache/lt-who/tmp/run."*) ok "lane-tmp: the job's TMPDIR is under ~/.cache/<who>/tmp, not the caller's LANE" ;; *) bad "lane-tmp: TMPDIR '$t'" ;; esac
+[ -n "$t" ] && [ ! -e "$t" ] && [ -z "$(ls -A "$HOME/.cache/lt-who/tmp" 2>/dev/null)" ] && ok "lane-tmp: the job's dir is gone after the run" || bad "lane-tmp: left $(ls -A "$HOME/.cache/lt-who/tmp" 2>&1)"
+[ ! -e "$HOME/.cache/not-this" ] && ok "lane-tmp: nothing made for the caller's LANE" || bad "lane-tmp: a dir for the caller's LANE"
+mkdir -p "$T/hosts2"
+HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts2" STUB_LOG="$T/sshlog2" HEAVY_RUN_HOSTS="lt-host" \
+  bash "$S" --host auto --who lt-remote -- bash -c 'echo "$TMPDIR" > "$0"; touch "$TMPDIR/x"' "$T/lt2" 2> "$T/elt2"; rc=$?
+t=$(cat "$T/lt2" 2>/dev/null)
+case "$t" in "$T/hosts2/lt-host/.cache/lt-remote/tmp/run."*) ok "lane-tmp: a --host job is wrapped on the far side, under that host's HOME" ;; *) bad "lane-tmp --host: rc $rc TMPDIR '$t' $(cat "$T/elt2")" ;; esac
+[ -n "$t" ] && [ ! -e "$t" ] && ok "lane-tmp: the --host job's dir is gone after" || bad "lane-tmp --host: '$t' left"
+# a --small job is wrapped too (no job writes to /tmp), and CMD is still the job ionice and nice run (18a's contract)
+PATH="$T/prio:$PATH" STUB_PRIO_LOG="$T/priolt" HEAVY_RUN_SMALL_LOCK="$T/small-lt" HEAVY_RUN_HOSTS="gate-a" \
+  bash "$S" --small --wait 20 --who lt-small -- bash -c 'echo "$TMPDIR" > "$0"; touch "$TMPDIR/x"' "$T/lt3" 2> "$T/elt3"; rc=$?
+t=$(cat "$T/lt3" 2>/dev/null)
+case "$t" in "$HOME/.cache/lt-small/tmp/run."*) ok "lane-tmp: a --small job's TMPDIR is under ~/.cache/<who>/tmp" ;; *) bad "lane-tmp --small: rc $rc TMPDIR '$t' $(cat "$T/elt3")" ;; esac
+[ -n "$t" ] && [ ! -e "$t" ] && ok "lane-tmp: the --small job's dir is gone after" || bad "lane-tmp --small: '$t' left"
+sed -n 1p "$T/priolt" 2>/dev/null | grep -q '^ionice -c3 nice -n 15 -- bash -c ' \
+  && ok "lane-tmp: a --small job is still CMD under ionice -c3 nice -n 15" || bad "lane-tmp --small priority: [$(tr '\n' ' ' < "$T/priolt" 2>/dev/null)]"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
