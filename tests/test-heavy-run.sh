@@ -16,6 +16,9 @@
 # job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --probe and
 # this host by --host cap at most once; --detach returns at once and its log ends with the job's status, the unit
 # gets only PATH and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
+# --small: this host only, under ionice -c3 nice -n 15 (stubbed), on its own lock apart from the heavy one (default
+# ~/.cache/heavy-small.lock), --probe --small; 22 with --host or on a gate host (by short name, the default list too); the
+# class is named on the pick line, in the holder file and on a detached unit's first log line; cap and detach stay small.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -265,7 +268,7 @@ where='echo "$HOME" > "$0"'
 # 15a. all free: the first host, CMD's own status, the choice said
 bash "$S" --host auto -- bash -c "$where; exit 7" "$T/w15a" 2> "$T/e15a"; rc=$?
 [ $rc -eq 7 ] && [ "$(cat "$T/w15a")" = "$T/hosts/ha" ] && ok "--host auto: first free host, CMD's status" || bad "15a: rc $rc on $(cat "$T/w15a" 2>/dev/null)"
-grep -q '^heavy-run: on ha (ha free)$' "$T/e15a" && ok "--host auto says its choice" || bad "15a said: $(cat "$T/e15a")"
+grep -q '^heavy-run: on ha (ha free), class heavy$' "$T/e15a" && ok "--host auto says its choice and the class" || bad "15a said: $(cat "$T/e15a")"
 # 15b. the first host busy: the next free one, never the busy one
 flock "$(hl ha)" sleep 5 & BG=$!; waitfor "! flock -n '$(hl ha)' true"
 bash "$S" --host auto -- bash -c "$where" "$T/w15b" 2> "$T/e15b"
@@ -447,6 +450,108 @@ done
 STUB_SDR_FAIL=1 bash "$S" --detach "$T/d17/f.log" --wait 20 -- touch "$T/ran17h" 2> "$T/e17h"; rc=$?
 sleep 1; [ $rc -eq 75 ] && [ ! -e "$T/ran17h" ] && grep -q 'could not start the job' "$T/e17h" \
   && ok "systemd-run failing: 75, CMD not run" || bad "17h: rc $rc $(cat "$T/e17h")"
+
+# 18. --small (Flow bf75f578): a short job runs on THIS host, never on a gate host, always under ionice -c3 nice -n 15,
+# one at a time on its own lock (HEAVY_RUN_SMALL_LOCK, default ~/.cache/heavy-small.lock), apart from the heavy lock. A
+# job needing seconds per mutant sat a day in a gate host's heavy queue and gave up (75); run here it took 9 min. Stub
+# ionice and nice (first on PATH, as 16c stubs env) log their arguments and run the rest: no test reads real priorities.
+export HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host here
+SH="$T/small.holder"; ME=$(hostname -s 2>/dev/null || hostname)
+mkdir -p "$T/prio" "$T/hn"
+cat > "$T/prio/ionice" <<'EOF'
+#!/usr/bin/env bash
+printf 'ionice %s\n' "$*" >> "$STUB_PRIO_LOG"
+while [ "${1#-}" != "$1" ]; do shift; done
+exec "$@"
+EOF
+cat > "$T/prio/nice" <<'EOF'
+#!/usr/bin/env bash
+printf 'nice %s\n' "$*" >> "$STUB_PRIO_LOG"
+[ "${1:-}" = -n ] && shift 2
+[ "${1:-}" = -- ] && shift
+exec "$@"
+EOF
+cat > "$T/hn/hostname" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in -s) echo "${STUB_HOSTNAME%%.*}" ;; *) echo "$STUB_HOSTNAME" ;; esac
+EOF
+chmod +x "$T/prio/ionice" "$T/prio/nice" "$T/hn/hostname"
+export STUB_PRIO_LOG="$T/priolog"
+
+# 18a. a small job: CMD's status and arguments exact, run as ionice -c3 nice -n 15 -- CMD, the pick line names the class
+: > "$STUB_PRIO_LOG"
+PATH="$T/prio:$PATH" bash "$S" --small --wait 20 -- bash -c 'printf "%s|" "$@"; exit 7' x -i 'a b' > "$T/o18a" 2> "$T/e18a"; rc=$?
+[ $rc -eq 7 ] && [ "$(cat "$T/o18a")" = "-i|a b|" ] && ok "--small: CMD's status (7), arguments exact" || bad "18a: rc $rc out [$(cat "$T/o18a")] $(cat "$T/e18a")"
+sed -n 1p "$STUB_PRIO_LOG" | grep -q '^ionice -c3 nice -n 15 -- bash -c ' && sed -n 2p "$STUB_PRIO_LOG" | grep -q '^nice -n 15 -- bash -c ' \
+  && ok "--small: the job runs under ionice -c3 nice -n 15" || bad "18a priority: [$(tr '\n' ' ' < "$STUB_PRIO_LOG")]"
+grep -qx "heavy-run: on this host ($ME), class small" "$T/e18a" && ok "--small: the pick line names this host and the class" || bad "18a said: $(cat "$T/e18a")"
+# a heavy run adds neither (nothing else about it changes)
+: > "$STUB_PRIO_LOG"
+PATH="$T/prio:$PATH" bash "$S" --wait 20 -- true 2> "$T/e18a2"; rc=$?
+[ $rc -eq 0 ] && [ ! -s "$STUB_PRIO_LOG" ] && [ ! -s "$T/e18a2" ] && ok "a heavy run: no ionice or nice added, nothing said" || bad "18a2: rc $rc [$(cat "$STUB_PRIO_LOG")] $(cat "$T/e18a2")"
+# 18b. the holder file names the class (real ionice and nice here)
+bash "$S" --small --wait 20 --who small-a -- bash -c "cat '$SH' > '$T/s18b'" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && grep -q '^who=small-a host=[^ ]* class=small pid=[0-9]* start=20' "$T/s18b" && ok "--small: holder line says class=small" || bad "18b small: rc $rc $(cat "$T/s18b" 2>/dev/null)"
+bash "$S" --wait 20 --who heavy-a -- bash -c "cat '$H' > '$T/h18b'"
+grep -q '^who=heavy-a host=[^ ]* class=heavy pid=[0-9]* start=20' "$T/h18b" && ok "a heavy run: holder line says class=heavy" || bad "18b heavy: $(cat "$T/h18b")"
+# 18c. its own lock: the heavy lock held, a small job runs; the small lock held, the next small job waits or is 75, a heavy one runs
+flock "$L" sleep 3 & BG=$!; waitfor "! flock -n '$L' true"
+bash "$S" --small --wait 0 -- touch "$T/ran18c" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran18c" ] && ok "--small: runs while the heavy lock is held" || bad "18c: rc $rc with the heavy lock held"
+out=$(bash "$S" --probe --small 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$out" = "heavy-run: free (class small)" ] && ok "--probe --small: free while the heavy lock is held" || bad "18c probe: rc $rc $out"
+wait $BG 2>/dev/null; BG=""   # never kill flock(1) here: its sleep child would keep the heavy lock
+bash "$S" --small --wait 20 --who small-hold -- sleep 3 & BG=$!; waitfor "[ -s '$SH' ]"
+bash "$S" --small --wait 0 -- touch "$T/ran18c2" 2> "$T/e18c"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran18c2" ] && grep -q 'busy: who=small-hold host=[^ ]* class=small ' "$T/e18c" \
+  && ok "--small: the small lock held, --wait 0 is 75 and names the holder" || bad "18c busy: rc $rc $(cat "$T/e18c")"
+out=$(bash "$S" --probe --small 2>&1); rc=$?
+[ $rc -eq 75 ] && [[ "$out" == "heavy-run: busy: who=small-hold "* ]] && ok "--probe --small: busy, names the holder (75)" || bad "18c probe busy: rc $rc $out"
+bash "$S" --wait 0 -- touch "$T/ran18c3" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran18c3" ] && ok "a heavy job runs while a small one holds" || bad "18c heavy: rc $rc"
+bash "$S" --small --wait 20 -- true 2> "$T/e18c4"; rc=$?
+[ $rc -eq 0 ] && grep -q 'waiting up to 20s (one small job per host): who=small-hold ' "$T/e18c4" && ok "--small: waits its turn on the small lock" || bad "18c wait: rc $rc $(cat "$T/e18c4")"
+wait $BG 2>/dev/null; BG=""
+# 18d. the default small lock is ~/.cache/heavy-small.lock, never the heavy one
+mkdir -p "$T/home18"
+HOME="$T/home18" bash -c 'unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_LOCK; bash "$0" --small -- true' "$S" 2>/dev/null
+[ -f "$T/home18/.cache/heavy-small.lock" ] && [ ! -e "$T/home18/.cache/heavy-job.lock" ] && ok "--small: default lock ~/.cache/heavy-small.lock" \
+  || bad "18d: $(ls -A "$T/home18/.cache" 2>/dev/null | tr '\n' ' ')"
+# 18e. refusals (22, CMD never run, nothing started): with --host; on a gate host, by short name; on a host of the default list
+for args in "--small --host auto" "--small --host gate-a" "--small --dir $T/d15"; do
+  # shellcheck disable=SC2086
+  bash "$S" $args -- touch "$T/ran18e" 2>/dev/null; rc=$?
+  [ $rc -eq 22 ] && [ ! -e "$T/ran18e" ] && ok "refused (22): $args" || bad "18e: rc $rc for $args"
+done
+: > "$STUB_SDR_LOG"
+for hl in "gate-a $ME gate-b" "$ME.example.lan"; do
+  HEAVY_RUN_HOSTS="$hl" bash "$S" --small --detach "$T/d17/g.log" -- touch "$T/ran18e" 2> "$T/e18e"; rc=$?
+  [ $rc -eq 22 ] && [ ! -e "$T/ran18e" ] && [ ! -s "$STUB_SDR_LOG" ] && grep -q "this host ($ME) is in HEAVY_RUN_HOSTS" "$T/e18e" \
+    && ok "--small on a gate host ($hl): 22, said, no unit" || bad "18e gate [$hl]: rc $rc $(cat "$T/e18e")"
+done
+gate1=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | awk '{print $1}')
+env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME="$gate1.example" bash "$S" --small -- touch "$T/ran18e" 2>/dev/null; rc=$?
+[ -n "$gate1" ] && [ $rc -eq 22 ] && [ ! -e "$T/ran18e" ] && ok "--small on a host of the default gate list: 22" || bad "18e default list [$gate1]: rc $rc"
+env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME= bash "$S" --small -- touch "$T/ran18e" 2> "$T/e18e2"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran18e" ] && grep -q "cannot read this host's name" "$T/e18e2" && ok "--small with no host name: 22, said" || bad "18e no name: rc $rc $(cat "$T/e18e2")"
+env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME=not-a-gate bash "$S" --small -- touch "$T/ran18e" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran18e" ] && ok "--small off the default gate list: runs (negative control)" || bad "18e control: rc $rc"
+u=$(bash "$S" 2>&1); [[ "$u" == *"[--small | --host"*"--probe [--small]"* ]] && ok "the usage line names --small" || bad "usage line: $u"
+# 18f. under the cap the inner run is small too (its lock, its class), capped once
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 bash "$S" --small --wait 20 -- bash -c "cat '$SH' > '$T/s18f'; exit 4" 2> "$T/e18f"; rc=$?
+[ $rc -eq 4 ] && grep -q ' class=small ' "$T/s18f" && [ "$(grep -c 'limited to' "$T/e18f")" = 1 ] \
+  && ok "--small under the cap: still small, capped once (4)" || bad "18f: rc $rc [$(cat "$T/s18f" 2>/dev/null)] $(cat "$T/e18f")"
+# 18g. --detach: the unit's run is small, and the log's first line names the unit and the class (heavy for 17f's log)
+CLAUDECODE=1 bash "$S" --detach "$T/d17/small.log" --small --who small-d --wait 20 -- bash -c 'cat "$HEAVY_RUN_SMALL_LOCK.holder"; exit 3' 2> "$T/e18g"; rc=$?
+[ $rc -eq 0 ] && grep -q 'detached as heavy-run-small-d-[0-9]*-[0-9]*\.service, class small;' "$T/e18g" && grep -qx -- '--small' "$STUB_SDR_LOG" \
+  && ok "--detach --small: the unit's run is --small, the class said" || bad "18g: rc $rc $(cat "$T/e18g") [$(tr '\n' ' ' < "$STUB_SDR_LOG")]"
+waitfor "grep -q '^heavy-run: exit' '$T/d17/small.log' 2>/dev/null" || sleep 5
+head -n 1 "$T/d17/small.log" | grep -q '^heavy-run: unit heavy-run-small-d-[0-9]*-[0-9]*\.service, class small, started 20' \
+  && grep -q '^who=small-d host=[^ ]* class=small ' "$T/d17/small.log" && tail -n 1 "$T/d17/small.log" | grep -q '^heavy-run: exit 3 at 20' \
+  && ok "the small unit's log: first line the class, the job small, last line its status (3)" || bad "18g log: $(cat "$T/d17/small.log")"
+head -n 1 "$T/d17/job.log" | grep -q '^heavy-run: unit heavy-run-lane_x-[0-9]*-[0-9]*\.service, class heavy, started 20' \
+  && ok "a heavy unit's log: first line names class heavy" || bad "18g heavy log: $(head -n 1 "$T/d17/job.log")"
+unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_HOSTS STUB_PRIO_LOG
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
