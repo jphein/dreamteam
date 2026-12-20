@@ -1186,6 +1186,13 @@ wait $BG $Q1 2>/dev/null; BG=""
 [ $rc2 -eq 0 ] && [[ "$(jl jr-q2)" =~ \ queue=1\ holder=jr-hold\ wait=[1-9][0-9]*\ run=0\ exit=0\ cmd=true$ ]] \
   && ok "record: a waiter behind a queued run: queue 1 at entry, the holder named, its wait counted" || bad "record waiter: rc $rc2 [$(jl jr-q2)]"
 [ "$(wc -l < "$JL")" -eq 5 ] && ok "record: five runs, five lines (the holder and the first waiter too)" || bad "record: $(wc -l < "$JL") lines"
+# 21b2. a --wait N timeout (not acquired in N s) is a line too: its wait counted, run 0, exit 75
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold2 -- sleep 4 & BG=$!
+waitfor "[ -s '$JLK.holder' ]" || bad "record: the second holder never took the lock"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 1 --who jr-tmo -- true 2>/dev/null; rc=$?
+wait $BG 2>/dev/null; BG=""
+[ $rc -eq 75 ] && [[ "$(jl jr-tmo)" =~ \ queue=0\ holder=jr-hold2\ wait=[1-9][0-9]*\ run=0\ exit=75\ cmd=true$ ]] \
+  && ok "record: a --wait N timeout is a line: the holder named, its wait counted, run 0, exit 75" || bad "record timeout: rc $rc [$(jl jr-tmo)]"
 # 21c. capped (CLAUDECODE): the outer and the inner run are ONE job, one line
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=30 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-cap -- true 2>/dev/null
 [ "$(jl jr-cap | wc -l)" -eq 1 ] && ok "record: a capped run is recorded once" || bad "record capped: [$(jl jr-cap)]"
