@@ -19,10 +19,11 @@ fake() {
   mkdir -p "$d/tests" && cp "$RUN" "$d/tests/run.sh"
   for s in "$@"; do printf '#!/usr/bin/env bash\n%s\n' "${s#*=}" > "$d/tests/${s%%=*}"; done
 }
-# runit <name>: run.sh of that fake dir, the caller's TMPDIR a private dir of its own; sets RC, OUT and CT (that dir)
+# runit <name>: run.sh of that fake dir, the caller's TMPDIR a private dir of its own and NODE_COMPILE_CACHE unset (as
+# under a gate unit); sets RC, OUT and CT (that dir)
 runit() {
   CT="$T/$1.tmp"; mkdir -p "$CT"
-  OUT=$(env -u TMP -u TEMP TMPDIR="$CT" REC="$T/$1.rec" bash "$T/$1/tests/run.sh" 2>&1); RC=$?
+  OUT=$(env -u TMP -u TEMP -u NODE_COMPILE_CACHE TMPDIR="$CT" REC="$T/$1.rec" bash "$T/$1/tests/run.sh" 2>&1); RC=$?
 }
 
 # 1. a suite that leaves an entry in its TMPDIR fails the run, named with the entry; a clean one beside it passes
@@ -51,6 +52,15 @@ read -r _ ta tma tea < <(grep '^a ' "$T/own.rec"); read -r _ tb _ _ < <(grep '^b
 case "${ta:-}" in "$CT"/*/tmp/test-a.sh) ok "a suite's TMPDIR is <run.sh's private dir>/tmp/<suite>" ;; *) bad "suite a's TMPDIR" "${ta:-} (caller's TMPDIR $CT)" ;; esac
 [ "${tma:-}" = "${ta:-x}" ] && [ "${tea:-}" = "${ta:-x}" ] && ok "TMP and TEMP are the suite's TMPDIR too" || bad "TMP/TEMP differ" "TMP=${tma:-} TEMP=${tea:-} TMPDIR=${ta:-}"
 [ -n "${ta:-}" ] && [ ! -e "$ta" ] && ok "the suite's TMPDIR is gone after the run" || bad "the suite's TMPDIR is still there" "${ta:-}"
+
+# 4. node's compile cache (module.enableCompileCache() with NODE_COMPILE_CACHE unset writes <os.tmpdir()>/node-compile-cache)
+#    is not a suite's leftover: run.sh points it at its own private dir, outside every suite's TMPDIR (a gate run of the
+#    full suite once failed test-overnight-workflow on exactly that entry)
+fake ncc 'test-a-node.sh=c="${NODE_COMPILE_CACHE:-$TMPDIR/node-compile-cache}"; mkdir -p "$c"; printf "%s\n" "$c" >> "$REC"; exit 0'
+runit ncc
+read -r nc < "$T/ncc.rec" 2>/dev/null || nc=""
+[ "$RC" = 0 ] && ok "a suite that uses node's compile cache leaves no temp entry" || bad "node's compile cache fails the suite: exit $RC" "$(grep -E 'FAILED|left' <<< "$OUT" | head -2)"
+case "$nc" in "$CT"/*/tmp/*|"") bad "NODE_COMPILE_CACHE is inside a suite's TMPDIR, or unset" "$nc" ;; "$CT"/*) ok "NODE_COMPILE_CACHE is run.sh's own, outside the suites' TMPDIRs" ;; *) bad "NODE_COMPILE_CACHE is outside run.sh's private dir" "$nc" ;; esac
 
 echo "run-tmpdir: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
