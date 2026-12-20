@@ -7,8 +7,14 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-friction-row.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
 red=0; notred=0; na=0
+copy() {
+  rm -rf "$T/t"; mkdir -p "$T/t/scripts/lib" "$T/t/tests"; cp "$R/scripts/friction-row.sh" "$R/scripts/gh-paced.sh" "$T/t/scripts/"; cp "$R/tests/test-friction-row.sh" "$T/t/tests/"
+  cp "$R/scripts/lib/friction_cmd.py" "$T/t/scripts/lib/"   # the --cmd encoder: without it section 18 is red for every mutant
+}
+# the UNMUTATED copy must be green first: a copy that is red for another reason makes every "red" below say nothing
+copy; timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1 || { echo "perturb-friction-row: the unmutated copy is not green: no mutant can be judged"; exit 2; }
 m() {  # m <name> <old literal> <new literal>
-  rm -rf "$T/t"; mkdir -p "$T/t/scripts" "$T/t/tests"; cp "$R/scripts/friction-row.sh" "$R/scripts/gh-paced.sh" "$T/t/scripts/"; cp "$R/tests/test-friction-row.sh" "$T/t/tests/"
+  copy
   OLD="$2" NEW="$3" python3 -I - "$T/t/scripts/friction-row.sh" <<'EOF'
 import os, sys
 p = sys.argv[1]; t = open(p, encoding="utf-8").read(); old = os.environ["OLD"]
