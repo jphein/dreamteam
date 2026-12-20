@@ -73,5 +73,15 @@ mutant "bar: auto not a gate"      'if [ "$HOST" = auto ]; then ongate=1'       
 mutant "bar: everywhere"           'local a
   for a in "$@"; do'                                                                'local a; return 0
   for a in "$@"; do'
+mutant "floor: none"               'if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ]; then   # the memory floor' 'if false; then   # the memory floor'
+mutant "floor: default lower"      'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}'          'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-1024}'
+mutant "floor: never gives up"     '[ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable stayed' 'true || { echo "heavy-run: MemAvailable stayed'
+mutant "floor: give-up runs CMD"   'for ${WAIT}s (now ${m} MB); CMD not run" >&2; exit 75; }' 'for ${WAIT}s (now ${m} MB); CMD not run" >&2; break; }'
+mutant "floor: unreadable is free" 'printf '"'"'%s'"'"' "$(( ${kb:-0} / 1024 ))"'       'printf '"'"'%s'"'"' "$(( ${kb:-99999999} / 1024 ))"'
+mutant "floor: probe ignores it"   '[ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable' 'false; then echo "heavy-run: busy: MemAvailable'
+mutant "floor: on heavy jobs too"  'if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ]; then   # the memory floor' 'if [ "$FLOOR" != 0 ]; then   # the memory floor'
+mutant "small: slots from env"     'SLOTS=1; SLOT=1   # the gate-capacity slots (see the header); slot 1 is LOCK on fd 9
+if [ "$CLASS" = heavy ]; then'                                                     'SLOTS=1; SLOT=1   # the gate-capacity slots (see the header); slot 1 is LOCK on fd 9
+if true; then'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

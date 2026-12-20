@@ -87,6 +87,10 @@
 #   when a CMD word's last path part names perturb or mutant, or a CMD word is a readable file (a job script) with such
 #   a word on a line that is not a comment. Run those with --small on the lane's own host. The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
+# - MEMORY FLOOR (small class; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
+#   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). The
+#   run that holds the small lock waits for it (said once, inside the same --wait), else 75 with CMD not run; --probe
+#   --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
 set -uo pipefail
 
 usage() { echo "usage: heavy-run.sh [--small | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small]" >&2; exit 22; }
@@ -214,6 +218,11 @@ fi
 POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
 
+FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}; [[ "$FLOOR" =~ ^[0-9]{1,7}$ ]] || FLOOR=6144; FLOOR=$((10#$FLOOR))
+memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds the job (fail closed)
+  local kb; kb=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]\{1,12\}\) kB$/\1/p' "${HEAVY_RUN_MEMINFO:-/proc/meminfo}" 2>/dev/null | head -n 1)
+  printf '%s' "$(( ${kb:-0} / 1024 ))"
+}
 if [ "$CLASS" = small ]; then
   [ "$PROBE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class small" >&2
   LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
@@ -311,7 +320,9 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
   fi
   [ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }
   flock -n 9 || { echo "heavy-run: busy: $(holder)"; exit 75; }
-  flock -u 9; if [ "$CLASS" = small ]; then echo "heavy-run: free (class small)"; else echo "heavy-run: free"; fi; exit 0
+  flock -u 9
+  if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB"; exit 75; fi
+  if [ "$CLASS" = small ]; then echo "heavy-run: free (class small)"; else echo "heavy-run: free"; fi; exit 0
 fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
@@ -344,6 +355,16 @@ while :; do
 done
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
 [ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; exit 75; }
+if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ]; then   # the memory floor (see the header)
+  m=$(memavail)
+  if [ "$m" -lt "$FLOOR" ]; then
+    echo "heavy-run: waiting for memory: MemAvailable ${m} MB, under the small-job floor of ${FLOOR} MB" >&2
+    while m=$(memavail); [ "$m" -lt "$FLOOR" ]; do
+      [ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now ${m} MB); CMD not run" >&2; exit 75; }
+      s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"
+    done
+  fi
+fi
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
