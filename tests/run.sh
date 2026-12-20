@@ -72,10 +72,23 @@ for t in "$DIR"/test-*.sh; do
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ $name"
   # TMUX unset for every suite: the weekly audit runs this under a systemd timer, where TMUX is never set, so an
   # interactive run must see the same environment (self-audit 2026-11-15: test-standards.sh read the caller's tmux).
-  if env -u TMUX DREAMTEAM_RUN_SUITE="$name" bash "$t"; then
+  # Each suite gets a TMPDIR of its own (TMP and TEMP too), $PRIV/tmp/<suite>: a temp entry the suite leaves there is
+  # a failure of that suite, named with the count and its first 3 entries, and counted like a failed suite. A leftover
+  # in a shared TMPDIR fills the host's /tmp (a RAM disk on the lead host) and never says which suite left it.
+  st="$PRIV/tmp/$name"
+  mkdir -p "$st" || { echo "run.sh: cannot create $st; no suite run"; exit 1; }
+  src=0; env -u TMUX DREAMTEAM_RUN_SUITE="$name" TMPDIR="$st" TMP="$st" TEMP="$st" bash "$t" || src=$?
+  why=""; [ "$src" -eq 0 ] || why="exit $src"
+  left=$(find "$st" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | LC_ALL=C sort)
+  if [ -n "$left" ]; then
+    n=$(printf '%s\n' "$left" | wc -l)
+    why="${why:+$why; }left $n temp $([ "$n" -eq 1 ] && echo entry || echo entries): $(printf '%s\n' "$left" | head -3 | tr '\n' ' ' | sed 's/ $//')"
+  fi
+  rm -rf -- "$st"
+  if [ -z "$why" ]; then
     echo "  → $name: OK"
   else
-    echo "  → $name: FAILED (exit $?)"
+    echo "  → $name: FAILED ($why)"
     fail=$((fail + 1)); failed_suites="$failed_suites $name"
   fi
   echo ""
