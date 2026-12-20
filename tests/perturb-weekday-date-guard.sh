@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mutation run for scripts/weekday-date-guard.{sh,py} against tests/test-weekday-date-guard.sh. By hand, not under run.sh.
-# Each mutant is applied to a COPY of the guard, its config reader and the suite in a temp tree (never the real files).
+# Each mutant is applied to a COPY of the guard, its config reader, hooks/hooks.json and the suite in a temp tree (never the real files).
 # An unmutated BASELINE runs first and must pass. A mutant is RED only when the suite exits 1 with at least one FAIL
 # line; NOT APPLIED (its text is not found exactly once), SURVIVED (rc 0) and BROKEN (anything else) are problems.
 set -uo pipefail
@@ -14,6 +14,7 @@ trap 'rm -rf "$WORK"' EXIT
 cat > "$WORK/apply.py" <<'PY'
 import pathlib, sys
 G, W, T = "scripts/weekday-date-guard.py", "scripts/weekday-date-guard.sh", "tests/test-weekday-date-guard.sh"
+H = "hooks/hooks.json"
 M = {
  "M01 raven send not a trigger":          (G, r'(?:raven\s+send|', r'(?:'),
  "M02 flow expect not a trigger":         (G, r'flow\s+(?:order|checkpoint|expect)', r'flow\s+(?:order|checkpoint)'),
@@ -47,6 +48,10 @@ M = {
  "M30 wrapper: failure is silent":        (W, 'echo "dreamteam weekday-date guard could not run (rc $rc; 124 is its 3 s timeout): this call\'s weekday+date pairs were not checked" >&2\n', ''),
  "M31 wrapper: fails closed":             (W, "were not checked\" >&2\nexit 0", "were not checked\" >&2\nexit 2"),
  "M32 wrapper: block message dropped":    (W, 'then printf \'%s\\n\' "$ERR" >&2; exit 2; fi', 'then exit 2; fi'),
+ "M33 wiring: timeout in ms":             (H, '/scripts/weekday-date-guard.sh\\"",\n            "timeout": 5', '/scripts/weekday-date-guard.sh\\"",\n            "timeout": 5000'),
+ "M34 wiring: on another matcher":        (H, '"matcher": "Bash",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "bash \\"${CLAUDE_PLUGIN_ROOT}/scripts/weekday-date-guard.sh', '"matcher": "Read",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "bash \\"${CLAUDE_PLUGIN_ROOT}/scripts/weekday-date-guard.sh'),
+ "M35 wiring: guard not named":           (H, '/scripts/weekday-date-guard.sh\\"",', '/scripts/weekday-date-guard-x.sh\\"",'),
+ "M36 wiring: also on PostToolUse":       (H, '"PostToolUse": [\n', '"PostToolUse": [\n      {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash scripts/weekday-date-guard.sh", "timeout": 5}]},\n'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
@@ -64,6 +69,7 @@ mk() {
   cp "$ROOT/scripts/weekday-date-guard.sh" "$ROOT/scripts/weekday-date-guard.py" "$WORK/t/scripts/"
   cp "$ROOT/scripts/lib/config_merge.py" "$WORK/t/scripts/lib/"
   cp "$ROOT/tests/test-weekday-date-guard.sh" "$WORK/t/tests/"
+  mkdir -p "$WORK/t/hooks"; cp "$ROOT/hooks/hooks.json" "$WORK/t/hooks/"
 }
 suite() { OUT="$(timeout 120 bash "$WORK/t/tests/test-weekday-date-guard.sh" </dev/null 2>&1)"; RC=$?; }
 

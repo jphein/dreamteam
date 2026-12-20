@@ -114,6 +114,14 @@ mkdir -p "$TMP/broken/scripts"; cp "$GUARD" "$TMP/broken/scripts/"
 ERR="$(payload "raven send s 'Mon 12-22'" | CLAUDE_PLUGIN_ROOT="$TMP/broken" bash "$TMP/broken/scripts/weekday-date-guard.sh" 2>&1 >/dev/null)"; RC=$?
 if [ "$RC" -eq 0 ] && [[ "$ERR" == *"could not run"* ]]; then ok "no decision half: rc 0 and a 'could not run' line"; else bad "missing decision half (rc $RC; $ERR)"; fi
 
+echo "== hooks.json wiring"
+if jq -e '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | test("scripts/weekday-date-guard[.]sh")) | select(.timeout >= 4 and .timeout <= 10)' \
+     "$ROOT/hooks/hooks.json" >/dev/null 2>&1; then ok "hooks.json wires the guard on PreToolUse Bash with a timeout in seconds (4-10)"
+else bad "hooks.json does not wire weekday-date-guard.sh on PreToolUse Bash (or its timeout is not 4-10 seconds)"; fi
+if jq -e '[.hooks | to_entries[] | select(.key != "PreToolUse") | .value[] | .hooks[] | select(.command | test("weekday-date-guard"))] | length == 0' \
+     "$ROOT/hooks/hooks.json" >/dev/null 2>&1; then ok "the guard is wired on no other event"
+else bad "weekday-date-guard appears under an event other than PreToolUse"; fi
+
 echo
 echo "weekday-date-guard: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
