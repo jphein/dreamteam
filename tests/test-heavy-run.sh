@@ -1067,5 +1067,37 @@ j=$(HEAVY_RUN_SMALL_LOCK="$T/small20" HEAVY_RUN_HOSTS="gate-a" bash "$S" --queue
 printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["class"] == "small" and d["free"] is True, d' 2>/dev/null \
   && [ $rc -eq 0 ] && ok "queue --small reads the small lock" || bad "20 small: rc $rc $j"
 
+# 19b. --queue on a host with N slots (gate capacity, #555): every slot's holder is listed, in slot order, and the line
+# says how many slots are free; the JSON keeps "free" (any slot free) and "holder" (the first held slot), and adds
+# "slots", "free_slots" and "holders".
+rm -f "$Q"/* "$L".holder "$L".2.holder 2>/dev/null
+HEAVY_RUN_SLOTS=2 bash "$S" --wait 30 --who q-h1 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel19b1" & B1=$!
+waitfor "[ -s '$L.holder' ]" || bad "19b: slot 1 holder never appeared"
+HEAVY_RUN_SLOTS=2 bash "$S" --wait 30 --who q-h2 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel19b2" & B2=$!
+waitfor "[ -s '$L.2.holder' ]" || bad "19b: slot 2 holder never appeared"
+j=$(HEAVY_RUN_SLOTS=2 bash "$S" --queue --json 2>&1); rc=$?
+printf '%s' "$j" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["slots"] == 2 and d["free_slots"] == 0 and d["free"] is False, d
+assert [h["who"] for h in d["holders"]] == ["q-h1", "q-h2"] and [h["slot"] for h in d["holders"]] == [1, 2], d
+assert d["holder"]["who"] == "q-h1" and all(h["since"].startswith("20") for h in d["holders"]), d
+' 2>"$T/e19b" && [ $rc -eq 0 ] && ok "queue --json, 2 slots both held: both holders in slot order, free_slots 0" || bad "19b json: rc $rc $j $(cat "$T/e19b")"
+out=$(HEAVY_RUN_SLOTS=2 bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [[ "$out" == "heavy-run: 0 of 2 slots free; held by q-h1 since 20"*", q-h2 since 20"*"; nothing queued" ]] \
+  && ok "queue, 2 slots both held: the line names both holders" || bad "19b text: rc $rc $out"
+touch "$T/rel19b1"; wait $B1 2>/dev/null
+waitfor "[ ! -s '$L.holder' ]" || bad "19b: slot 1 holder never left"
+out=$(HEAVY_RUN_SLOTS=2 bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [[ "$out" == "heavy-run: 1 of 2 slots free; held by q-h2 since 20"*"; nothing queued" ]] \
+  && ok "queue, 2 slots, slot 2 held: the slot-2 holder is still named" || bad "19b one held: rc $rc $out"
+j=$(HEAVY_RUN_SLOTS=2 bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["free"] is True and d["free_slots"] == 1 and d["holder"]["who"] == "q-h2" and len(d["holders"]) == 1, d' 2>/dev/null \
+  && ok "queue --json, slot 2 held: free, free_slots 1, the holder is slot 2's" || bad "19b json one held: $j"
+touch "$T/rel19b2"; wait $B2 2>/dev/null
+j=$(bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["slots"] == 1 and d["free_slots"] == 1 and d["holders"] == [], d' 2>/dev/null \
+  && ok "queue --json, one slot, free: slots 1, free_slots 1, holders []" || bad "19b json one slot: $j"
+
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
