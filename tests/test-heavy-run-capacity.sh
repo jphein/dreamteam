@@ -7,7 +7,9 @@
 # lock is refused; the hold cap ends the whole job (124, said, the lock freed), 0 means no cap and a small job has none;
 # TERM to the wrapper reaches the job's whole process group; a perturbation or mutant run aimed at a gate host is 22
 # with CMD not run (by name, by a job script's non-comment line, by --host auto or a listed --host), and runs anywhere
-# else.
+# else; small jobs keep one slot whatever HEAVY_RUN_SLOTS says; a small job starts only at or above the memory floor
+# (default 6144 MB): under it it waits, starts when memory returns, is 75 with CMD not run when it never does, an
+# unreadable meminfo holds it, --probe --small says busy, 0 turns the floor off, and a heavy job never checks it.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -21,7 +23,8 @@ mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
-unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD
+unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO
+export HEAVY_RUN_MEM_FLOOR_MB=0   # section 9 sets the floor; elsewhere the host's memory never decides
 export HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host unless a case says so
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
 L="$T/lock"
@@ -155,6 +158,45 @@ HEAVY_RUN_HOSTS="gate-a gate-b" bash "$S" --wait 5 -- bash tests/perturb-x.sh; r
 rm -f "$T/ran8"
 HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_SMALL_LOCK="$T/small" bash "$S" --small --wait 5 -- bash tests/perturb-x.sh 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran8" ] && ok "--small runs a perturb on the lane's own host" || bad "--small perturb: rc $rc"
+
+# 9. small jobs: one slot always, and the memory floor
+export HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_SMALL_LOCK="$T/small9"
+rm -f "$T/o1" "$T/o2" "$T/o1e"
+HEAVY_RUN_SLOTS=2 bash "$S" --small --wait 30 -- bash -c "touch '$T/o1'; sleep 2; touch '$T/o1e'" 2>/dev/null & p9=$!
+waitfor "[ -e '$T/o1' ]"
+HEAVY_RUN_SLOTS=2 bash "$S" --small --wait 30 -- bash -c "[ -e '$T/o1e' ] || touch '$T/o2'" 2>/dev/null
+wait $p9
+[ ! -e "$T/o2" ] && ok "small jobs: one at a time even with HEAVY_RUN_SLOTS=2" || bad "two small jobs overlapped"
+mi() { printf 'MemTotal:       32000000 kB\nMemFree:         1000000 kB\nMemAvailable:   %s kB\n' "$1" > "$T/meminfo"; }
+export HEAVY_RUN_MEMINFO="$T/meminfo"; unset HEAVY_RUN_MEM_FLOOR_MB
+mi 2000000
+t0=$SECONDS
+bash "$S" --small --wait 2 -- touch "$T/ran9" 2> "$T/e9"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran9" ] && ok "under the floor: 75, CMD not run" || bad "under floor: rc $rc"
+grep -q 'waiting for memory: MemAvailable 1953 MB, under the small-job floor of 6144 MB' "$T/e9" && ok "under the floor: said, default 6144 MB" || bad "floor message: $(cat "$T/e9")"
+grep -q 'MemAvailable stayed under 6144 MB for 2s' "$T/e9" && ok "under the floor: the give-up is said" || bad "give-up message: $(cat "$T/e9")"
+bash "$S" --probe --small > "$T/p9"; rc=$?
+[ $rc -eq 75 ] && grep -q 'under the small-job floor' "$T/p9" && ok "probe --small under the floor: busy" || bad "probe under floor: rc $rc $(cat "$T/p9")"
+mi 2000000
+( sleep 2; mi 8000000 ) &
+bash "$S" --small --wait 20 -- touch "$T/ran9b" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran9b" ] && ok "memory returns inside the wait: the job runs" || bad "memory returned: rc $rc"
+wait
+mi 7000000
+bash "$S" --small --wait 2 -- touch "$T/ran9c" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran9c" ] && ok "above the floor: runs at once" || bad "above floor: rc $rc"
+bash "$S" --probe --small | grep -q 'free (class small)' && ok "probe --small above the floor: free" || bad "probe above floor"
+mi 2000000
+HEAVY_RUN_MEM_FLOOR_MB=0 bash "$S" --small --wait 2 -- touch "$T/ran9d" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran9d" ] && ok "floor 0: no floor" || bad "floor 0: rc $rc"
+HEAVY_RUN_MEM_FLOOR_MB=1000 bash "$S" --small --wait 2 -- touch "$T/ran9e" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran9e" ] && ok "HEAVY_RUN_MEM_FLOOR_MB sets the floor" || bad "custom floor: rc $rc"
+HEAVY_RUN_MEMINFO="$T/no-such" bash "$S" --small --wait 2 -- touch "$T/ran9f" 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran9f" ] && ok "unreadable meminfo: held (75)" || bad "unreadable meminfo: rc $rc"
+bash "$S" --wait 2 -- touch "$T/ran9g" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran9g" ] && ok "a heavy job never checks the floor" || bad "heavy under floor: rc $rc"
+gfl=$(sed -n 's/.*HEAVY_RUN_MEM_FLOOR_MB:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
+[ "$gfl" = 6144 ] && ok "default floor 6144 MB" || bad "default floor: $gfl"
 
 echo "heavy-run-capacity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
