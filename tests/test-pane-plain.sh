@@ -239,5 +239,59 @@ is "82e40dd7 control (green before and after): str.strip() already drops a sugge
 is "82e40dd7 control: a faint suggestion keeps its edge bar (ghost is not stripped of BORDER)" "$(ghost "$(boxed "❯ ${E}[2m| wc -l${E}[0m")")" "| wc -l"
 is "82e40dd7: an NBSP inside real typed text survives (control)" "$(typed "$(boxed "❯ run${NB}the tests")")" "run${NB}the tests"
 is "82e40dd7: a bordered empty box with NBSP" "$(typed "$(boxed "│ ❯${NB}   │")")" ""
+
+# --- Sen 2026-12-18 16:0x: the sweep read plan-62's pane TYPED-NOT-SENT at 14:38:59, 14 s after the turn that line
+# had started (submitted 14:38:37.235, answered, ended 14:38:45.7), and a hand Enter submitted nothing. Claude Code
+# draws the conversation's echo of a sent prompt as ❯ on background 48;5;237 (measured on familiar %25 at 16:0x:
+# ESC[38;5;246m ESC[48;5;237m ❯ ESC[38;5;231m <text> ESC[39m); the live box line has no background. An echo is never
+# the input box, whatever frame it stands in.
+SENT="${E}[38;5;246m${E}[48;5;237m❯ ${E}[38;5;231mplan-chat mail: ~/.local/state/agent-mail/plan-chat.md:1097${E}[39m"
+ECHOFRAMED="  ...transcript...
+──── @lane ──
+${SENT}
+────
+❯${NB}
+  Opus 5.5 · effort:high"
+is "sent echo: an echo framed just above an empty box is not typed text" "$(typed "$ECHOFRAMED")" ""
+is "sent echo: its state is not typed" "$(state "$ECHOFRAMED")" "none"
+is "sent echo: an echo alone in a frame is not typed text" "$(typed "$(boxed "$SENT")")" ""
+is "sent echo: the colon form 48:5:237 is the echo too" "$(typed "$(boxed "${E}[48:5:237m❯ sent line${E}[49m")")" ""
+is "sent echo: 237 among other parameters (1;48;5;237)" "$(typed "$(boxed "${E}[1;48;5;237m❯ sent line${E}[0m")")" ""
+ECHOABOVE="──── @lane ──
+${SENT}
+❯${NB}
+────"
+is "sent echo control: the echo inside the frame above the empty box, the box wins" "$(typed "$ECHOABOVE")" ""
+is "sent echo control: and the state is empty" "$(state "$ECHOABOVE")" "empty"
+is "sent echo control: a real typed line in the box's own colours still prints" "$(typed "$(boxed "${E}[38;5;246m❯ ${E}[39mrun the tests now")")" "run the tests now"
+is "sent echo control: typed text under a framed echo still prints" "$(typed "──── @lane ──
+${SENT}
+────
+❯ still typed here
+────")" "still typed here"
+is "sent echo control: another background (48;5;236) is typed text" "$(typed "$(boxed "${E}[48;5;236m❯ real${E}[49m")")" "real"
+is "sent echo control: background 237 reset by 49 before ❯ is typed text" "$(typed "$(boxed "${E}[48;5;237m${E}[49m❯ real")")" "real"
+is "sent echo control: background 237 reset by 0 before ❯ is typed text" "$(typed "$(boxed "${E}[48;5;237m${E}[0m❯ real")")" "real"
+is "sent echo control: 38;5;237 is a foreground, not the echo" "$(typed "$(boxed "${E}[38;5;237m❯ real${E}[39m")")" "real"
+is "sent echo control: the background set after ❯ is typed text" "$(typed "$(boxed "❯ ${E}[48;5;237mreal${E}[49m")")" "real"
+# xreview dreamteam#502 r1 item 1: an echo is never the box through hint_box either. An echo framed alone whose text
+# is the faint queued hint is no queued box: state none, and the plain view keeps the whole echo
+HINTECHO=$(boxed "${E}[48;5;237m❯ ${E}[2mPress up to edit queued messages${E}[0m")
+is "r1 #1: an echo of the faint queued hint, alone in a frame, is no queued box" "$(state "$HINTECHO")" "none"
+printf '%s' "$HINTECHO" | python3 -I "$PP" | grep -q 'Press up to edit queued messages' && ok || bad "r1 #1: the plain view keeps the whole echo"
+is "r1 #1 control: the real faint hint box is still queued" "$(state "$REALQUEUED")" "queued"
+# r1 item 2: SGR numbers compare by value, so leading zeros change nothing
+is "r1 #2: 049 resets the background like 49: typed text" "$(typed "$(boxed "${E}[48;5;237;049m❯ real typed text")")" "real typed text"
+is "r1 #2: 00 resets the background like 0: typed text" "$(typed "$(boxed "${E}[48;5;237;00m❯ real")")" "real"
+is "r1 #2: palette 0237 is 237: the echo" "$(typed "$(boxed "${E}[48;5;0237m❯ sent line${E}[49m")")" ""
+is "r1 #2: the colon form 48:5:0237 is the echo" "$(typed "$(boxed "${E}[48:5:0237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 048;5;237 is the echo" "$(typed "$(boxed "${E}[048;5;237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 48;05;237 is the echo" "$(typed "$(boxed "${E}[48;05;237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 048:05:237 is the echo" "$(typed "$(boxed "${E}[048:05:237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 038;5;237 is a foreground: typed text" "$(typed "$(boxed "${E}[038;5;237m❯ real${E}[39m")")" "real"
+is "r1 #2: 040 is a basic background: typed text" "$(typed "$(boxed "${E}[48;5;237;040m❯ real")")" "real"
+FAINT02=$(printf '%s\n%s\n%s' "────────────────" "${E}[38;5;246m❯${NB}${E}[02m${E}[39mPress up to edit queued messages${E}[00m" "────────────────")
+is "r1 #2: faint written 02 is faint: the hint box is queued" "$(state "$FAINT02")" "queued"
+is "r1 #2: 022 clears faint like 22: the words after it are typed" "$(typed "$(boxed "❯ ${E}[2mghost${E}[022mreal")")" "real"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

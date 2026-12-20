@@ -20,7 +20,9 @@ last prompt line inside the LAST frame. A lone rule (an output separator, the fo
 rule pair that encloses nothing but the queued hint is not one either: an unrelated rule pair cannot steal the
 selection from the real input. With NO frame on screen there is NO box: a `❯` line in conversation text (the echo
 of a prompt already sent, an example in output) is never the live box, so `--typed` is empty and `--state` is
-`none`. On the box line every character rendered faint is dropped; faint text on any OTHER line, a prompt-looking
+`none`. A prompt line whose `❯` is drawn on background 48;5;237 is the conversation's echo of a SENT prompt
+(measured 2026-12-18) and is never the box, inside a frame or not (Sen 16:0x: such an echo read TYPED-NOT-SENT after
+the line had been answered). On the box line every character rendered faint is dropped; faint text on any OTHER line, a prompt-looking
 one included, is kept (dim hints, footers and transcript echoes are real output). Attributes are read per line
 (tmux re-emits them at each line start): SGR 2 turns faint on; SGR 0, an empty SGR and SGR 22 turn it off; the
 operands of an extended colour (38/48/58 with 5;n or 2;r;g;b, colons or semicolons) are operands, never attributes.
@@ -48,22 +50,31 @@ PAD = BORDER + "\u00a0"                                # the box's padding: Clau
 # padding and reads as empty; U+2007 / U+202F / U+200B are not in PAD until a capture shows them (#345 round 1).
 RULE = re.compile(r"^\s*[╭╰]?─{3,}")                  # a frame rule above or below the input box
 QUEUED = re.compile(r"^[❯↑]?\s*press up to edit queued messages?\s*$", re.I)   # Claude Code's hint, whole
+ECHO_BG = "5:237"                                      # the background of a SENT prompt's echo in the conversation
+# (measured on familiar %25, 2026-12-18 16:0x: ESC[38;5;246m ESC[48;5;237m ❯ ESC[38;5;231m <text>); the live box line
+# has no background. Sen 16:0x: plan-62's echo read TYPED-NOT-SENT at 14:38:59, after the line had been answered.
+
+
+def num(p):
+    """One SGR number by value (xreview dreamteam#502 r1 item 2): 049 is 49, 0237 is 237, 02 is 2. An empty parameter,
+    or anything not ASCII digits, stays as it is."""
+    return str(int(p)) if p.isascii() and p.isdigit() else p
 
 
 def faint_params(params):
     """Walk one SGR's parameters (split on ;): → the faint state changes, in order. A parameter with : sub-parameters
     is one unit (38:2:cs:r:g:b, 38:5:n, 4:3): its head decides and the rest are its operands, never attributes. In
     the ; form an extended colour (38/48/58) takes 5;n or 2;r;g;b as operands. Only a bare 2 sets faint; 0, 22 and
-    an empty parameter clear it."""
+    an empty parameter clear it. Numbers compare by value (num)."""
     out, i = [], 0
     while i < len(params):
-        subs = params[i].split(":")
+        subs = [num(s) for s in params[i].split(":")]
         head = subs[0]
         if len(subs) > 1:                              # a colon group is one parameter, operands included
             i += 1
             continue
         if head in ("38", "48", "58"):
-            kind = params[i + 1] if i + 1 < len(params) else ""
+            kind = num(params[i + 1]) if i + 1 < len(params) else ""
             i += 3 if kind == "5" else 5 if kind == "2" else 2
             continue
         if head in ("", "0", "22"):
@@ -72,6 +83,52 @@ def faint_params(params):
             out.append(True)
         i += 1
     return out
+
+
+def background(params, bg):
+    """The background after one SGR's parameters (split on ;), from `bg`: "5:n" for a palette colour, "rgb", "basic",
+    or None for the default. Walked like faint_params: a colon group is one unit, and 38/58 operands are skipped;
+    numbers compare by value (num)."""
+    i = 0
+    while i < len(params):
+        subs = [num(s) for s in params[i].split(":")]
+        head = subs[0]
+        if len(subs) > 1:
+            if head == "48":
+                bg = "5:" + subs[2] if len(subs) > 2 and subs[1] == "5" else "rgb"
+            i += 1
+            continue
+        if head in ("38", "48", "58"):
+            kind = num(params[i + 1]) if i + 1 < len(params) else ""
+            if head == "48":
+                bg = "5:" + num(params[i + 2]) if kind == "5" and i + 2 < len(params) else "rgb" if kind == "2" else bg
+            i += 3 if kind == "5" else 5 if kind == "2" else 2
+            continue
+        if head in ("", "0", "49"):
+            bg = None
+        elif head.isdigit() and (40 <= int(head) <= 47 or 100 <= int(head) <= 107):
+            bg = "basic"
+        i += 1
+    return bg
+
+
+def sent_echo(raw):
+    """True when the line's ❯ is drawn on the sent-prompt echo background (ECHO_BG): the conversation's echo of a
+    prompt already sent, never the input box, whatever frame it stands in."""
+    bg = None
+    for tok in CSI.split(OTHER_ESC.sub("", raw)):
+        if not tok:
+            continue
+        if tok.startswith("\x1b["):
+            m = SGR.match(tok)
+            if m:
+                bg = background(m.group(1).split(";") if m.group(1) else ["0"], bg)
+            continue
+        if "❯" in tok:
+            return not tok[:tok.index("❯")].strip(BORDER) and bg == ECHO_BG
+        if tok.strip(BORDER):
+            return False
+    return False
 
 
 def split_line(raw):
@@ -100,13 +157,14 @@ def is_hint(plain):
     return bool(QUEUED.match(plain.strip(BORDER)))
 
 
-def box_index(wholes):
+def box_index(wholes, raws):
     """Index of the input box among the plain lines: the last prompt line inside the last frame, a frame being two
     rules with no rule between them that enclose a prompt line other than the queued hint (a rule pair around only
-    the hint is not a frame: #340 round 2). None without a frame."""
+    the hint is not a frame: #340 round 2) or a sent prompt's echo (sent_echo). None without a frame."""
     rules = [i for i, w in enumerate(wholes) if RULE.match(w)]
     for top, bottom in reversed(list(zip(rules, rules[1:]))):
-        inside = [i for i in range(top + 1, bottom) if is_prompt(wholes[i]) and not is_hint(wholes[i])]
+        inside = [i for i in range(top + 1, bottom)
+                  if is_prompt(wholes[i]) and not is_hint(wholes[i]) and not sent_echo(raws[i])]
         if inside:
             return inside[-1]
     return None
@@ -120,7 +178,8 @@ def hint_box(raws, wholes):
     output) is still no frame (#340 round 2). Only asked when no frame holds a real prompt line."""
     rules = [i for i, w in enumerate(wholes) if RULE.match(w)]
     for top, bottom in reversed(list(zip(rules, rules[1:]))):
-        inside = [i for i in range(top + 1, bottom) if is_prompt(wholes[i])]
+        # an echo is never the box here either (xreview dreamteam#502 r1 item 1)
+        inside = [i for i in range(top + 1, bottom) if is_prompt(wholes[i]) and not sent_echo(raws[i])]
         if len(inside) != 1:
             continue
         normal, faint = split_line(raws[inside[0]])
@@ -145,7 +204,7 @@ def process(text):
     """→ (lines as plain text with the box's faint text dropped, typed text of the input box, its faint text, state)."""
     raws = text.split("\n")
     wholes = [split_line_plain(r) for r in raws]
-    box = box_index(wholes)
+    box = box_index(wholes, raws)
     out, typed, ghost = list(wholes), "", ""
     if box is not None:
         normal, faint = split_line(raws[box])
