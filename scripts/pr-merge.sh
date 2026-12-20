@@ -84,6 +84,14 @@ IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 # same GitHub user, so the gate proves a stamp LINE exists at the head, not who wrote it; Sen's own raven message (his words) is the evidence the lane cites when it posts the line.
 SENSITIVE_RE='(^|/)systemd/|\.(service|timer|socket|mount|path)$|(^|/)(hooks?)/|(^|/)scripts/vault|(^|/)vault[^/]*\.(sh|py)$|(^|/)\.github/(workflows|actions)/|(^|/)\.env($|\.)|(^|/)Caddyfile|(^|/)docker-compose[^/]*\.ya?ml$|\.tf$|(^|/)sudoers|(^|/)settings(\.local)?\.json$|(^|/)scripts/host/|(^|/)(secret|credential)[^/]*$'
 SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)tests/test-pr-merge-stamp\.sh\$"   # the enforcement scripts protect themselves (xreview #457 r2)
+# Repo-scoped paths (Flow 6ea8e0bf, Sen 2026-12-19 20:2x option B, 20:3x go/ only). In jphein/lexicon.realm.watch every
+# change under go/ needs Sen's word: the validator and the schema, and the catalog loaders the validator depends on (a
+# file-name filter would miss those and any renamed file). No catalog/ path is a stamp path: catalog DATA-only PRs merge
+# on the lane's own gate by Sen's ruling (dreamteam memory feedback_catalog_data_prs_merge_on_own_gate), so a stack or
+# owner change, which is catalog data, is the lane's own ask to Sen. Scoped to that repo only, its name compared
+# case-folded (GitHub names are case-insensitive): a bare go/ here would hit every repo.
+LEXICON_RE='^go/'
+if [ "${repo,,}" = jphein/lexicon.realm.watch ]; then SENSITIVE_RE="$SENSITIVE_RE|$LEXICON_RE"; fi
 # the file list: up to 300 changed files it is the diff of THAT head against the base (compare by sha: a push-and-restore between the
 # metadata read and this read cannot show another revision; the compare endpoint lists at most 300 files). Above 300 the PR files endpoint
 # is the only complete list (3000 cap), and the head is re-read afterwards and must not have moved. Over 3000, or any unreadable answer,
@@ -116,7 +124,7 @@ if [ -n "$hits" ]; then
         { print line }'; printf '\n'
     done <<< "$cm" | sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
   if [ "$stamped" != 1 ]; then
-    echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
+    echo "NOT MERGED: $repo#$pr touches infra, security, vault, CI or schema/validator paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
     printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
     echo "  Sen stamps or rules on the head; then post a comment line  sen-stamp: ${headsha:0:8}  citing his message. A push voids it." >&2
     exit 4
