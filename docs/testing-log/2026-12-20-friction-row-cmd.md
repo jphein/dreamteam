@@ -47,3 +47,19 @@ encoder into its tree and checks its unmutated copy first too: not run in the de
 line" refusal in the script (defence in depth: the encoder never emits one, so no mutant can turn it red); the
 redactor's misses listed in its header (a secret with no known shape or key name, a 40-hex secret, a short token, names
 and public addresses); a gitleaks config (`GITLEAKS_CONFIG`, a `.gitleaks.toml`) that weakens the rules is the caller's.
+
+## Second commit: mail message ids and names (the lead, 2026-12-20 12:08)
+
+A row on main carried a mail message id and an outside person's name. `public_check` now also refuses (22, nothing sent):
+a mail.google.com link; 16 hex digits on a line that talks about mail (mail, thread, message, inbox); and any hit of the
+personal-data pass (`pd-scan --mode block` on the row text, seam `DREAMTEAM_FRICTION_PD_SCAN`), whose output names the
+class and a hash, never the value. A host where the pass is missing, or where it cannot run (no contacts set, exit 2),
+gets a note and the row goes on: warn first, block where the pass is set up.
+
+Suite: 7 checks (199 total): a mail id, a mail link, 16 hex with no mail word written (negative control), a name hit
+refused with the hash shown and the name never echoed, the pass exiting 2 (note, written), no pass (note, written), a
+`--closed` reason with a mail id. The id is built at run time, so the suite holds none. Mutants: 7 in
+`tests/perturb-friction-row.sh` (the two refusals made true, the mail link unseen, the mail-word filter dropped, the seam
+ignored, the warn paths made to refuse).
+
+Not covered: a name the contacts set does not hold; a mail id written in upper case or split by spaces.

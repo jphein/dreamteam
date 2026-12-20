@@ -48,10 +48,19 @@ case " $* " in
 esac
 STUB
 chmod +x "$T/bin/gh"
+# the personal-data pass stand-in: a made-up contact name is a hit (1), STUB_PD_RC forces an exit (2 = the pass could not run)
+cat > "$T/bin/pd-scan" <<'STUB'
+#!/usr/bin/env bash
+[ -n "${STUB_PD_RC:-}" ] && exit "$STUB_PD_RC"
+f=${!#}
+if grep -q "Zebulon Quartzfield" "$f"; then echo "PD contact-name $f:1: value#0badc0de"; echo "PD-SCAN fail · 1 hit"; exit 1; fi
+echo "PD-SCAN ok · 0 hits"
+STUB
+chmod +x "$T/bin/pd-scan"
 base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/branch" "$T/fx/commit.json"; }
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="${XPATH:+$XPATH:}$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
-          STUB_GL_RC="${STUB_GL_RC:-}" \
+          STUB_GL_RC="${STUB_GL_RC:-}" STUB_PD_RC="${STUB_PD_RC:-}" DREAMTEAM_FRICTION_PD_SCAN="${PDSCAN-$T/bin/pd-scan}" \
           DREAMTEAM_FRICTION_NOW="2026-12-01 10:00 PST" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
           STUB_META="${STUB_META:-}" STUB_COMMIT="${STUB_COMMIT:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" \
           GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT="${LOCKWAIT:-900}" \
@@ -78,6 +87,15 @@ base; run "tool" "ssh to 10.0.6.107 timed out" "open"; rc=$?; [ "$rc" = 22 ] && 
 base; run "tool" "host 192.168.1.5 and 172.20.0.1" "open"; rc=$?; [ "$rc" = 22 ] && ok "192.168/16 and 172.16/12 are refused too" || bad "other private ranges: rc=$rc"
 base; run "tool" "mail to someone@example.org bounced" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'e-mail address' "$T/err" && ok "an e-mail address: refused (22), nothing sent" || bad "email: rc=$rc"
 base; run "tool" "mail to someone@a.b.example.org bounced" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'e-mail address' "$T/err" && ok "an e-mail address with a multi-label domain is refused too" || bad "multi-label email: rc=$rc"
+# A mail message id (built at run time, so this file holds none of its own), a mail link, and names (the pass).
+MID=$(printf '%016x' 81985529216486895)
+base; run "tool" "the reply (Gmail $MID) was misread" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'mail message id' "$T/err" && ok "a mail message id on a mail line: refused (22), nothing sent" || bad "mail id: rc=$rc"
+base; run "tool" "see the thread at https://mail.google.com/mail/u/0/#inbox" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'mail message id' "$T/err" && ok "a mail link: refused (22)" || bad "mail link: rc=$rc"
+base; run "tool" "build $MID failed twice" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "negative control: 16 hex on a line with no mail word is written" || bad "hex without mail: rc=$rc"
+base; run "tool" "Zebulon Quartzfield asked for the report" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'personal data' "$T/err" && grep -q '^PD contact-name' "$T/err" && ! grep -q 'Zebulon' "$T/err" && ok "a person's name (the pass's hit): refused (22), the hash shown, never the name" || bad "name: rc=$rc"
+base; STUB_PD_RC=2 run "tool" "Zebulon Quartzfield asked for the report" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'names not checked' "$T/err" && ok "the pass could not run (no contacts set): a note, the row is written (warn first)" || bad "pass exit 2: rc=$rc"
+base; PDSCAN="$T/none" run "tool" "it misfired again" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'no personal-data pass on this host' "$T/err" && ok "no pass on this host: a note, the row is written" || bad "no pass: rc=$rc"
+base; run --closed "it blocked a read" "the reply (Gmail $MID) said so"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'mail message id' "$T/err" && ok "a --closed reason with a mail message id: 22" || bad "closed mail id: rc=$rc"
 base; run "OpenSSH_10.2 on a host" "version 10.2.3 answered, 8.8.8.8 too" "open"; rc=$?; [ "$rc" = 0 ] && ok "a version number and a public address are not private addresses (allowed)" || bad "false refusal: rc=$rc err=[$(cat "$T/err")]"
 
 # 4. a row already on main

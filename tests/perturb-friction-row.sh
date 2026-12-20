@@ -98,4 +98,12 @@ m "by commit: a bare prefix"        'p = substr(a, 1, length(a) - 2) "; "' 'p = 
 m "pacer: the PUT bypasses it"      '$("$GHP" api -X PUT' '$(gh api -X PUT'
 m "pacer: its refusal not named"    '[ "$prc" -ne 75 ] || die 3' 'true || die 3'
 m "pacer: none beside the script"   '[ -x "$GHP" ] || die 3' 'true || die 3'
+# personal data (2026-12-20): mail message ids and names
+m "pd: mail id not refused"        'die 22 "a row holds a mail message id' 'true || die 22 "a row holds a mail message id'
+m "pd: mail link not seen"         "grep -qiE 'mail\.google\.com' \"\$1\"" 'false'
+m "pd: mail id needs no mail word" "grep -iE 'mail|thread|message|inbox' \"\$1\"" 'cat "$1"'
+m "pd: a name hit is not refused"  '         die 22 "a row holds personal data' '         true || die 22 "a row holds personal data'
+m "pd: pass failure refuses"       '*) echo "friction-row: note: the personal-data pass could not run' '*) die 22 "x"; echo "friction-row: note: the personal-data pass could not run'
+m "pd: seam ignored"               '"${DREAMTEAM_FRICTION_PD_SCAN:-$HOME/.claude/scripts/pd-scan}"' '"$HOME/.claude/scripts/pd-scan"'
+m "pd: missing pass refuses"       '    echo "friction-row: note: no personal-data pass on this host' '    die 22 "x"; echo "friction-row: note: no personal-data pass on this host'
 echo "perturb-friction-row: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

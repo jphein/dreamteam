@@ -184,6 +184,27 @@ public_check() {  # $1 a file of what is written: this repository is public, no 
   if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$1"; then
     die 22 "a row holds an e-mail address: this repository is public, leave it out"
   fi
+  # A mail message id: a mail.google.com link, or 16 hex digits on a line that talks about mail (2026-12-20: a row named
+  # one, with the outside person who wrote it).
+  if grep -qiE 'mail\.google\.com' "$1" \
+     || grep -iE 'mail|thread|message|inbox' "$1" | grep -qE '(^|[^0-9A-Fa-f])[0-9a-f]{16}([^0-9A-Fa-f]|$)'; then
+    die 22 "a row holds a mail message id: this repository is public, say 'in the mail record' instead"
+  fi
+  # Names of people (and the other personal-data shapes) through the personal-data pass, in block mode against this
+  # host's contacts set. A hit refuses the row; its output names the class and a hash, never the value. A host where the
+  # pass or its contacts set is missing gets a note and the row goes on (warn first, block where the pass is set up).
+  local pd="${DREAMTEAM_FRICTION_PD_SCAN:-$HOME/.claude/scripts/pd-scan}" r
+  if [ -x "$pd" ]; then
+    "$pd" --mode block "$1" > "$W/pd.out" 2>&1; r=$?
+    case "$r" in
+      0) ;;
+      1) sed -n '/^PD /p' "$W/pd.out" | sed "s#$W/##" >&2
+         die 22 "a row holds personal data (a person's name, phone, street or mail id): this repository is public, leave it out" ;;
+      *) echo "friction-row: note: the personal-data pass could not run here (exit $r); names not checked" >&2 ;;
+    esac
+  else
+    echo "friction-row: note: no personal-data pass on this host; names not checked" >&2
+  fi
 }
 
 if [ "$MODE" = dated ] || [ "$MODE" = closed ]; then printf '%s\n' "$MTEXT" > "$W/mark"; public_check "$W/mark"
