@@ -110,6 +110,22 @@ mkrepo "$V/wt/wt-audit" audit/y; git -C "$V/wt/wt-audit" remote add origin https
 run
 [[ "$(line)" == *" warn · 1 of 1 "*"wt-audit"* ]] && ok "a clone under the worktree root is checked" || bad "wt root: [$(line)]"
 
+# --- 8b. a worktree of an audit clone is the same clone (shared config and refs): counted once, visibility asked once
+reset_roots; : > "$T/vis.log"
+mkrepo "$P/main-audit" audit/z; git -C "$P/main-audit" remote add origin https://github.com/example-owner/public-fork.git
+git -C "$P/main-audit" worktree add -q "$V/wt/main-audit-wt" -b feat/x 2>/dev/null
+run
+[ -e "$V/wt/main-audit-wt/.git" ] && [[ "$(line)" == *" warn · 1 of 1 "*"main-audit (origin"* ]] && ok "a worktree of an audit clone is not a second clone" || bad "worktree: [$(line)]"
+[ "$(grep -cxF example-owner/public-fork "$T/vis.log")" = 1 ] && ok "one visibility read per repository a run" || bad "vis reads: $(wc -l < "$T/vis.log")"
+
+# --- 8c. a visibility read that fails once and then answers is retried, not reported unknown
+reset_roots
+printf 'example-owner/flaky-fork\tpublic\n' >> "$T/vis.tsv"; : > "$T/flaky.once"
+sed -i "2a [ \"\$1\" = example-owner/flaky-fork ] && [ -e \"$T/flaky.once\" ] && { rm -f \"$T/flaky.once\"; exit 1; }" "$T/bin/vis"
+mkrepo "$P/flaky-audit" audit/x; git -C "$P/flaky-audit" remote add origin https://github.com/example-owner/flaky-fork.git
+run
+[[ "$(line)" == *"flaky-audit (origin → example-owner/flaky-fork, public)"* ]] && ok "a failed visibility read is retried once" || bad "retry: [$(line)]"
+
 # --- 9. a missing root: fail, not zero; a relative root: fail
 reset_roots
 ROOTS_OVERRIDE="$P:$T/no-such-root" run; rc=$?
