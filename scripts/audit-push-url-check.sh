@@ -94,6 +94,10 @@ is_local() {   # is_local <url>: a path or file:// URL (nothing leaves the host)
   return 0                          # a bare relative path
 }
 
+unreadable() {   # unreadable <dir>: not measured; counted, and named in the list
+  n_unread=$((n_unread + 1)); printf '%s\t-\t-\tunreadable\n' "$1" >> "$tmp"
+}
+
 tmp="$(mktemp "$STATE/.audit-push-url.list.XXXXXX" 2>/dev/null)" || { check_line "$NAME" fail "cannot create a temp file in the state dir" "$OWNER"; exit $?; }
 trap 'rm -f -- "$tmp"' EXIT
 
@@ -108,13 +112,13 @@ for r in "${ROOTS[@]}"; do
     [ -e "$d/.git" ] || continue
     gd=$(git -C "$d" rev-parse --absolute-git-dir 2>/dev/null) && cd_=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
       && refs=$(git -C "$d" for-each-ref --format='%(refname)' refs/heads/audit/ refs/heads/security-audit/ 2>/dev/null) \
-      || { n_unread=$((n_unread + 1)); continue; }
+      || { unreadable "$d"; continue; }
     [ -n "$refs" ] || [ -e "$gd/AUDIT" ] || [ -e "$cd_/AUDIT" ] || continue
     # a worktree shares its repository's config and refs: the same clone, counted and named once (the first path seen)
     [ -z "${CLONE_SEEN[$cd_]+x}" ] || continue
     CLONE_SEEN[$cd_]=1
     n_audit=$((n_audit + 1))
-    remotes=$(git -C "$d" remote 2>/dev/null) || { n_unread=$((n_unread + 1)); continue; }
+    remotes=$(git -C "$d" remote 2>/dev/null) || { unreadable "$d"; continue; }
     found=""
     while IFS= read -r rem; do
       [ -n "$rem" ] || continue

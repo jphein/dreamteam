@@ -31,5 +31,7 @@ mut "the clone not named"                'names+=("${d##*/} ($found)")' 'names+=
 mut "a worktree counted as a second clone" '[ -z "${CLONE_SEEN[$cd_]+x}" ] || continue' ':'
 mut "a failed visibility read not retried" '[ -n "$v" ] || { sleep "${DREAMTEAM_AUDIT_RETRY_S:-2}"; v=$(vis_once "$1"); }' ':'
 mut "visibility asked again for every remote" '    VIS_SEEN[$1]=$v' '    :'
+mut "an unreadable repository not listed" "  n_unread=\$((n_unread + 1)); printf '%s\\t-\\t-\\tunreadable\\n' \"\$1\" >> \"\$tmp\"" '  n_unread=$((n_unread + 1))'
+mut "an unreadable repository taken as ok" 'elif [ "$n_unread" -gt 0 ]; then' 'elif false; then'
 echo "perturb-audit-push-url: $n mutants, problems=$bad"
 exit "$bad"
