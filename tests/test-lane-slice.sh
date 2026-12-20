@@ -73,15 +73,20 @@ printf "100 1\n101 100\n102 101\n110 1\n200 1\n300 1\n301 300\n900 1\n901 900\n5
 stub busctl 'echo "busctl $*" >> "'"$LOG"'"; [ ! -e "'"$T"'/busctl-fails" ] || exit 1
 if [ "${6:-}" = AttachProcessesToUnit ]; then shift 10; for q in "$@"; do find "'"$T"'/cg" -name cgroup.procs -type f -exec sed -i "/^$q\$/d" {} + 2>/dev/null; done
   [ -e "'"$T"'/fork-after" ] && cat "'"$T"'/fork-after" >> "$(cat "'"$T"'/fork-into")"; fi; exit 0'
-stub systemd-run 'echo "systemd-run $*" >> "'"$LOG"'"; touch "'"$T"'/scope-up"
+# The script starts this stub in the BACKGROUND and waits for the unit to be up (dreamteam 549): the stub marks it up
+# LAST, after the cgroup and the description are written, as systemd answers for a started unit. slow-start holds
+# seconds to wait first (a loaded host); srun-fails makes it exit at once without starting anything.
+stub systemd-run 'echo "systemd-run $*" >> "'"$LOG"'"; [ -e "'"$T"'/srun-fails" ] && exit 1
+[ -e "'"$T"'/slow-start" ] && sleep "$(cat "'"$T"'/slow-start")"
 [ -e "'"$T"'/migrate-110" ] && echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-other.scope" > "'"$T"'/proc/110/cgroup"
 [ -e "'"$T"'/migrate2-110" ] && echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tmux-spawn-0000aaaa-bbbb.scope" > "'"$T"'/proc/110/cgroup"
 [ -e "'"$T"'/reuse-110" ] && printf "110 (bash) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 99\n" > "'"$T"'/proc/110/stat"
-for a in "$@"; do case "$a" in --unit=*) mkdir -p "'"$T"'/up"; touch "'"$T"'/up/${a#--unit=}.scope" ;; esac; done
 # the cgroup the manager gives the scope it starts: <manager>/<slice, app.slice by default>/<unit>
 u=""; sl=app.slice; for a in "$@"; do case "$a" in --unit=*) u="${a#--unit=}.scope" ;; --slice=*) sl="${a#--slice=}" ;; esac; done
 [ -n "$u" ] && mkdir -p "'"$T"'/cgof" && echo "/user.slice/user-1000.slice/user@1000.service/$sl/$u" > "'"$T"'/cgof/$u"
-for a in "$@"; do case "$a" in --description=*) if [ -e "'"$T"'/desc-foreign" ]; then echo "someone else" > "'"$T"'/desc"; else printf "%s\n" "${a#--description=}" > "'"$T"'/desc"; fi ;; esac; done'
+for a in "$@"; do case "$a" in --description=*) if [ -e "'"$T"'/desc-foreign" ]; then echo "someone else" > "'"$T"'/desc"; else printf "%s\n" "${a#--description=}" > "'"$T"'/desc"; fi ;; esac; done
+touch "'"$T"'/scope-up"; for a in "$@"; do case "$a" in --unit=*) mkdir -p "'"$T"'/up"; touch "'"$T"'/up/${a#--unit=}.scope" ;; esac; done
+if [ -e "'"$T"'/slow-start" ]; then touch "'"$T"'/slow-done"; fi'
 # the unit names (scripts/lib/lane-unit.sh, Flow cfcc5233): <prefix>-<name>.scope for a plain name; a folded name
 # keeps <prefix>-<safe name>-<8 hex of sha256 of the raw name>.scope (its own cases further down)
 h8() { printf '%s' "$1" | sha256sum | cut -c1-8; }
@@ -273,6 +278,17 @@ cfg '{"lanes":{"enabled":true,"exclude":["lead"],"cpuWeight":40,"ioWeight":20,"p
 fresh; run_ls attach
 ok "attach records the fleet scope it weights: the InvocationID of that start, written before the weights" '[ "$(cat "$ST/weight.dreamteam-proj.scope")" = "$INV0" ] && grep -qxF "systemctl --user set-property --runtime dreamteam-proj.scope CPUWeight=40 IOWeight=20" "$LOG"'
 ok "attach records each scope it creates" '[ "$(cat "$ST/scope.$UA")" = "$INV0" ]'
+# dreamteam 549: a scope that comes up late (a loaded host) is waited for, up to LANE_SLICE_UP_SECS; a fixed 2 s poll
+# refused it and every later step of that attach went with it. settle: the slow stub has finished writing.
+settle() { local i; for i in $(seq 100); do [ -e "$T/slow-done" ] && break; sleep 0.1; done; rm -f "$T/slow-done"; }
+fresh; : > "$LOG"; echo 2.5 > "$T/slow-start"; run_ls attach; rc=$?; settle
+ok "a scope that comes up 2.5 s after systemd-run (a loaded host) is waited for: exit 0, the scope recorded, alpha moved into it" '[ "$rc" -eq 0 ] && [ "$(cat "$ST/scope.$UA" 2>/dev/null)" = "$INV0" ] && grep "AttachProcessesToUnit" "$LOG" | grep -q "ssau $UA "'
+fresh; : > "$LOG"; echo 2.5 > "$T/slow-start"; LANE_SLICE_UP_SECS=1 run_ls attach; rc=$?; settle
+ok "LANE_SLICE_UP_SECS bounds that wait: at 1 s a 2.5 s start is refused (exit 1, said) and nothing is moved into it" '[ "$rc" -eq 1 ] && grep -q "$UA did not come up" "$T/err" && [ ! -e "$ST/scope.$UA" ] && ! grep "AttachProcessesToUnit" "$LOG" | grep -q "ssau $UA "'
+fresh; : > "$LOG"; echo 2.5 > "$T/slow-start"; LANE_SLICE_UP_SECS=08 run_ls attach; rc=$?; settle
+ok "a LANE_SLICE_UP_SECS that is not 1 to 60 whole seconds (08) is the default, which waits out the 2.5 s start" '[ "$rc" -eq 0 ] && [ "$(cat "$ST/scope.$UA" 2>/dev/null)" = "$INV0" ]'
+rm -f "$T/slow-start"; fresh; touch "$T/srun-fails"; s=$SECONDS; LANE_SLICE_UP_SECS=30 run_ls attach; rc=$?; rm -f "$T/srun-fails"
+ok "a systemd-run that exits without starting the scope ends the wait at once, not after LANE_SLICE_UP_SECS (30)" '[ "$rc" -eq 1 ] && [ $((SECONDS - s)) -lt 15 ] && grep -q "$UA did not come up" "$T/err"'
 echo "$FC/dreamteam-proj.scope" > "$T/cgof/dreamteam-proj.scope"; echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$T/inv/dreamteam-proj.scope"; : > "$LOG"; run_ls uninstall
 ok "rollback: a fleet scope that was STARTED AGAIN since we weighted it (another InvocationID) is not reset; the stale record goes" '! grep -q "set-property --runtime dreamteam-proj.scope" "$LOG" && [ ! -e "$ST/weight.dreamteam-proj.scope" ] && grep -q "not the scope this tool weighted any more" "$T/out"'
 fresh; run_ls attach; echo "/system.slice/dreamteam-proj.scope" > "$T/cgof/dreamteam-proj.scope"; : > "$LOG"; run_ls uninstall
