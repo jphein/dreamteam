@@ -662,6 +662,17 @@ grep -q '^who=lead-x .* priority=detached gate$' "$T/d19/p.log" && ok "19i: --de
 # 19j. the session cap's re-run keeps the class: an attached --bulk run inside a session is still bulk
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 bash "$S" --who lane-b --bulk --wait 10 -- bash -c "cat '$H' > '$T/h19j'" 2>/dev/null
 grep -q '^who=lane-b .* class=bulk$' "$T/h19j" && ok "19j: capped inside a session, --bulk stays bulk" || bad "19j: $(cat "$T/h19j" 2>/dev/null)"
+# 19k. every class's ticket names the waiter's pid and that pid's start time, as a normal one does (13): a ticket without
+# it reads as a reused pid, and the next reader removes it as stale, so the waiter loses its place
+bash "$S" --wait 20 --who holder19k -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+HEAVY_RUN_LEADS=lead-k bash "$S" --wait 30 --who lead-k --priority "19k check" -- true 2>/dev/null & WP=$!
+bash "$S" --wait 30 --who lane-k --bulk -- true 2>/dev/null & WB=$!
+waitfor "[ \$(qcount) -ge 2 ]"
+names=$(ls "$Q" | sort)
+grep -qxE '00[0-9]{18}\.'"$WP"'\.'"$(pst $WP)" <<<"$names" && ok "19k: a priority ticket = 00ns.pid.start time of the waiter" || bad "19k priority ticket: [$names] (pid $WP)"
+grep -qxE '1[0-9]{19}\.'"$WB"'\.'"$(pst $WB)" <<<"$names" && ok "19k: a bulk ticket = 1ns.pid.start time of the waiter" || bad "19k bulk ticket: [$names] (pid $WB)"
+wait $WP $WB $BG; BG=""
 unset HEAVY_RUN_LEADS
 
 echo "heavy-run: $pass passed, $fail failed"
