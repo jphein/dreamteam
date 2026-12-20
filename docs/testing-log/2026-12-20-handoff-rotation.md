@@ -45,6 +45,17 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   - The units verify (`systemd-analyze`, with a broken timer as the positive control), and the CHECKS.md row exists.
 - `tests/test-compact-log.sh` check 15 (no `timeout` on PATH): the hook now prints two can't-start lines, one per launcher (compaction
   log, HANDOFF rotation), each counted exactly once. Before, it expected one line in all.
+- `tests/test-compact-guard-hermetic.sh` (10 checks, new): the rotation that `compact-guard.sh` launches never reaches real state from a
+  suite. Each suite that runs `compact-guard.sh` (test-compact-log, test-lifecycle, test-palace, test-handoff-rotate) is run
+  STANDALONE on a copy of the repo, shaped like a lane host: a temp HOME, an overlay for the host that lists a lane HANDOFF, and no
+  DREAMTEAM_* seam inherited. Each must leave `$HOME/.claude/state/dreamteam/handoff-rotation.log` absent and the listed HANDOFF
+  unchanged.
+  - Positive control: the rotation run directly in that environment does write that log.
+  - A last check fails when a suite that names `compact-guard.sh` is missing from the list.
+  - The fix: test-compact-log, test-lifecycle and test-palace now export `DREAMTEAM_HOST=dreamteam-test` (as `run.sh` does; no
+    overlay of that name exists), a temp `DREAMTEAM_LANE_REGISTRY` and a temp `DREAMTEAM_HANDOFF_ROTATE_LOG`.
+  - Red first: before the fix the check was 6 passed, 3 failed. All three suites wrote "the hook payload has no session id" to the
+    temp HOME's log.
 
 **Red first:** the two new suites were run against main (no rotation, no CHECK): test-handoff-rotate 44 passed, 53 failed (the 44 are checks that something stays untouched, which main trivially does); test-handoff-size-check 5 passed, 28 failed.
 
@@ -53,6 +64,8 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   three at a time (`PERTURB_JOBS`), each on its own copy, after a green control on the unmutated copy. A mutant whose anchor is not
   found once, or that does not parse, counts as NOT APPLIED and fails the harness.
 - `tests/perturb-handoff-size-check.sh`: 20 of 20 RED, 0 not applied. 14 on the CHECK script, 6 on `measure`.
+- `tests/perturb-compact-guard-hermetic.sh`: 4 of 4 RED, 0 not applied. 4 mutants: one per suite drops its seam line, and one adds a suite that
+  names `compact-guard.sh` without being in the list. Each mutant runs only the suite it touches (`HERMETIC_SUITES`).
 - Every runner sets `PYTHONDONTWRITEBYTECODE=1` and a fresh `PYTHONPYCACHEPREFIX`, and every Python the suites start runs with `-B`.
 
 **Not covered:**

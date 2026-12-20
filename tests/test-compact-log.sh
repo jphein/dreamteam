@@ -13,6 +13,10 @@ ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st" CLAUDE_PLUGIN_ROOT="$ROOT"
 unset TMUX COMPACT_LOG_MAX
+# The HANDOFF rotation compact-guard.sh launches on PreCompact: a fixture host (its overlay never exists, so the shipped
+# config's empty lane list applies), a temp lane registry and a temp log; never this host's overlay or real state
+# (tests/test-compact-guard-hermetic.sh runs this suite standalone on a lane host's shape to prove it).
+export DREAMTEAM_HOST=dreamteam-test DREAMTEAM_LANE_REGISTRY="$TMP/lane-registry" DREAMTEAM_HANDOFF_ROTATE_LOG="$TMP/handoff-rotation.log"
 # main's hook without the log, for the byte-for-byte stdout check (the log is the only change to the hook)
 sed '/^compaction_log() {/,/^}/d; /compaction_log >\/dev\/null || true/d' "$CG" > "$TMP/cg-base.sh"
 grep -q -e compaction_log -e 'scripts/compaction-log.sh"' "$TMP/cg-base.sh" && { echo "the baseline still logs"; exit 2; }
