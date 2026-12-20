@@ -85,3 +85,49 @@ Results: see the PR.
 - New mutants: the re-run drops --bulk, --normal or --priority.
 - The perturb bound is now 300 s.
 - Suite at the rebased head: 154 passed, 0 failed (104 s, idle I/O class).
+
+**xreview r1 on #526 (MERGE-AFTER-FIXES), fixed 2026-12-20:** section 20 of `tests/test-heavy-run.sh` pins each fix with
+a barrier, not a timing guess. The barriers are a holder that runs until a file appears, a waiter seen blocked in flock(1)
+as its child process, and a stub `date` first on PATH. The stub can hold a run right after it reads the clock, and can
+return any clock.
+- F1, the order at the lock: a normal waiter sits in a 60 s flock wait (the production POLL) when a live priority ticket
+  is queued. When the holder ends, the waiter wins the flock, looks at the queue again, gives the lock back, and runs only
+  after the run ahead is gone. Fix: the queue is checked again after every flock that succeeds.
+- F2, the slot race: run A is held after reading the clock, before writing its ticket, and run B tries the slot. Exactly
+  one runs; the other is 75 with "the priority slot is taken".
+  - With the clock stepped back, a second run whose ticket sorts first is still refused.
+  - While the slot mutex is held, a priority run writes no ticket.
+  - Fix: the clock read, the ticket write and the check happen under `LOCK.slot` (fd 8, 10 s bound, closed before CMD).
+    Any other live priority ticket means the slot is taken.
+- F6, the audit line: an unwritable priority log, or one that is a directory, is 74. CMD does not run, and the lock is
+  free after. Fix: the log line is written before the run, and a failure refuses the run.
+- F5, the lead list: `HEAVY_RUN_LEADS='*'` does not make a name that is a file in the working directory a lead. A name
+  listed among others still is (control). Fix: the list is split into an array, never globbed.
+- F3, the clock: past 2^63 ns (the year 2262) each class's ticket name is exact. A clock before 2001-09-09 is 22. Fix:
+  tickets come from the clock's 19 digits as a string. The supported range, 2001-09-09 to 2286-11-20 UTC, is stated, and
+  names inside it are unchanged.
+- F4, no fix, now stated in the header: a steady stream of priority runs can keep a normal waiter from ever running (its
+  `--wait` bounds the wait). An older copy does not look again after its flock.
+
+Red against 1fd199a: 160 passed, 9 failed. Green: 169 passed, 0 failed.
+
+Mutants: 9 new, one per fix:
+- no second look after the flock;
+- the slot mutex dropped;
+- the slot judged by arrival order only;
+- the mutex kept into CMD;
+- the ticket clock by arithmetic;
+- the clock range unchecked;
+- an unlogged priority run allowed;
+- a failed append unnoticed;
+- the leads globbed.
+
+Nine older mutants were rewritten to the new lines (the lock and wait mutants, the three start-time ones, the
+priority-ticket, leads, logging and bulk-ticket ones). All 95 apply exactly once (checked with the test run stubbed). The
+18 new or rewritten ones ran for real on a copy, one at a time: 18 red, problems=0 (115 s per test run).
+
+Not covered:
+- F5's printable delimiters in holder and log fields (`cmd=` inside a reason) stay ambiguous: those lines are for people;
+- a real older copy taking the lock ahead of a priority run (the limit is stated, not tested);
+- auto-classification edge cases (`bash -c 'bash tests/perturb-x.sh'` is not bulk by itself);
+- a missing or malformed config.json for the lead list.
