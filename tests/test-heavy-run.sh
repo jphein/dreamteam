@@ -532,6 +532,8 @@ done
 gate1=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | awk '{print $1}')
 env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME="$gate1.example" bash "$S" --small -- touch "$T/ran18e" 2>/dev/null; rc=$?
 [ -n "$gate1" ] && [ $rc -eq 22 ] && [ ! -e "$T/ran18e" ] && ok "--small on a host of the default gate list: 22" || bad "18e default list [$gate1]: rc $rc"
+env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME= bash "$S" --small -- touch "$T/ran18e" 2> "$T/e18e2"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran18e" ] && grep -q "cannot read this host's name" "$T/e18e2" && ok "--small with no host name: 22, said" || bad "18e no name: rc $rc $(cat "$T/e18e2")"
 env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME=not-a-gate bash "$S" --small -- touch "$T/ran18e" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran18e" ] && ok "--small off the default gate list: runs (negative control)" || bad "18e control: rc $rc"
 u=$(bash "$S" 2>&1); [[ "$u" == *"[--small | --host"*"--probe [--small]"* ]] && ok "the usage line names --small" || bad "usage line: $u"
