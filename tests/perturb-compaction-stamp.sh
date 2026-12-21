@@ -40,8 +40,8 @@ M = {
  "M13 the cwd, not the git top level":  ("line 1", [(G, 'top="$(bounded git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" || top=""', 'top=""')]),
  "M14 control characters kept":         ("unicode controls", [(G, 'gsub($re; "") | ', '')]),
  "M15 HANDOFFs oldest first":           ("line 4", [(G, 'sort -z -rn', 'sort -z -n')]),
- "M16 no checklist for the person":     (None, [(G, 'Before acting: $(checklist | tr \'\\n\' \' \')', 'Before acting:')]),
- "M17 no CLAUDE.md fallback line":      ("no md", [(G, '  else echo "2. No CLAUDE.md at $(jstr "$ctop"): read the project\'s README before acting."; fi', '  fi')]),
+ "M16 no checklist for the person":     (None, [(G, 'Before acting:\n$(checklist)', 'Before acting:')]),
+ "M17 no CLAUDE.md fallback line":      ("no md", [(G, '  else echo "2. No CLAUDE.md at this top level (below): read the project\'s README before acting."; fenced "$(jstr "$ctop")"; fi', '  fi')]),
  "M18 hooks.json: no compact start":    (None, [(H, '"matcher": "compact",', '"matcher": "startup",')]),
  "M19 any file at the name is replaced": ("non-stamp at the name", [(S, PRECHECK, '')]),
  "M20 prune by name, content unchecked": ("prune: non-stamp .json removed", [(S, ' && is_stamp "$f" "${b%.json}"', '')]),
@@ -59,6 +59,13 @@ M = {
      (G, "read -r -d '' f", 'read -r f')]),
  "M29 no shared deadline":              ("hung git", [(G, 'timeout -k 0.3 "$SECS" "$@"; }', '"$@"; }')]),
  "M30 the HANDOFF sort unbounded":      ("hung sort", [(G, '| timeout -k 0.3 "$SECS" sort -z -rn', '| sort -z -rn')]),
+ "M31 values outside a fence":          ("backtick in a name", [(G, 'printf \'%s\\n\' "$f" "$@" "$f"', 'printf \'%s\\n\' "$@"')]),
+ "M32 fence not longer than a backtick run": ("backtick in a name", [(G, 'while [[ "$l" == *"$f"* ]]; do f="$f\\`"; done', ':')]),
+ "M33 temps pruned by name, content unchecked": ("prune: unrelated .stamp file", [(S, ' && is_stamp "$f" "" ||', ' ||')]),
+ "M34 a temp's session id unchecked":   ("prune: unrelated .stamp file", [(S, 'then (.session_id | test("^[A-Za-z0-9_-]{1,128}$"))', 'then true')]),
+ "M35 stamp launcher off the deadline": ("hung stamp hostname", [(G, '_now; ms=$(( (DEADLINE - _ms) / 2 )); [ "$ms" -le 3000 ] || ms=3000', '_now; ms=3000')]),
+ "M36 stamp's tmux lookup off the deadline": ("hung stamp tmux", [(S, '[ "$r" -ge "$tl" ] || tl=$r', 'true')]),
+ "M37 PreCompact roster on the deadline": ("delayed PreCompact roster", [(G, 'if [ "$EVENT" = PreCompact ]; then bash', 'if false; then bash')]),
 }
 if sys.argv[1] == "--list":
     for k, (label, _) in M.items():

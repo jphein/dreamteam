@@ -12,10 +12,15 @@
 # - A session id that is not 1-128 of [A-Za-z0-9_-] is not a file name here: no stamp (said).
 # - A stamp dir that is a link, or not a directory, is refused (said); nothing is written through it.
 # - Pruning removes only stamps not rewritten in COMPACT_STAMP_DAYS days (default 30; a number outside 1..3650 is taken
-#   as the nearer end, anything else as 30) and temps of ours (.stamp.XXXXXX) over 10 minutes old; every other file in
-#   the dir stays, notes.json and malformed *.json included.
+#   as the nearer end, anything else as 30) and temps of ours over 10 minutes old. A temp is ours only by name AND
+#   content: a regular file named .stamp.XXXXXX (6 letters or digits) holding a stamp, the one thing this script writes
+#   into it (the shape above, with a valid session id). Every other file in the dir stays: notes.json, malformed
+#   *.json, and any file under a temp's name that does not hold a stamp.
 # - Temps: a TERM, INT or HUP removes the temp; a KILL cannot be caught and can leave one, and so can a signal in the
-#   instant before mktemp's name is recorded. The next run's prune removes such a temp once it is over 10 minutes old.
+#   instant before mktemp's name is recorded. The next run's prune removes such a temp once it is over 10 minutes old
+#   when it holds the stamp; one left before the stamp was written into it (empty) is not provably ours and stays.
+# - The tmux lookup ends after 2 s, or sooner by COMPACT_STAMP_DEADLINE_MS (epoch ms, set by compact-guard.sh: the end
+#   of this run), less 100 ms; under 50 ms left, no lookup (tmux "").
 # Prints nothing on stdout; any failure (a prune failure too) is ONE line on stderr and exit 0 (a compaction is never
 # blocked or changed).
 # Trust, stated: the state dir and every directory above it are trusted. The link and type checks here are path checks
@@ -40,7 +45,15 @@ days="${days#"${days%%[!0]*}"}"; days="${days:-0}"
 if [ "${#days}" -gt 4 ] || [ "$days" -gt 3650 ]; then days=3650; elif [ "$days" -lt 1 ]; then days=1; fi
 tmx=""
 if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
-  tmx="$(timeout -k 1 2 tmux display-message -p '#S:#I' 2>/dev/null | head -1 | cut -c1-80)" || tmx=""
+  tl=2000
+  if [[ "${COMPACT_STAMP_DEADLINE_MS:-}" =~ ^[0-9]{1,16}$ ]]; then
+    t="${EPOCHREALTIME:-}"; t="${t//[!0-9]/}"; if [ -n "$t" ]; then t=$((10#$t / 1000)); else t=$(($(date +%s) * 1000)); fi
+    r=$((10#$COMPACT_STAMP_DEADLINE_MS - t - 100)); [ "$r" -ge "$tl" ] || tl=$r
+  fi
+  if [ "$tl" -ge 50 ]; then
+    printf -v tls '%d.%03d' $((tl / 1000)) $((tl % 1000))
+    tmx="$(timeout -k 0.2 "$tls" tmux display-message -p '#S:#I' 2>/dev/null | head -1 | cut -c1-80)" || tmx=""
+  fi
 fi
 cwd="$(jf '.cwd')"; [ -n "$cwd" ] || cwd="$PWD"
 now="$(date +%s)"
@@ -49,14 +62,17 @@ line="$(jq -cn --arg ts "$(date -d "@$now" -Iseconds)" --argjson epoch "$now" --
           '{ts:$ts, epoch:$epoch, session_id:$sid, host:$host, tmux:$tmux, project:$project, trigger:$tr}' 2>/dev/null)" \
   && [ -n "$line" ] || say "couldn't build the stamp"
 [ "${#line}" -le 2048 ] || say "stamp too long, skipped"
-# is_stamp <path> <sid>: the path is a stamp for that session (the definition in the header)
+# is_stamp <path> <sid>: the path is a stamp for that session (the definition in the header); an empty <sid>: a stamp for
+# any valid session id (how a temp of ours is told from any other file under a temp's name)
 is_stamp() {
   local sz
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   sz="$(stat -c %s -- "$1" 2>/dev/null)" && [ "$sz" -le 4096 ] || return 1
   jq -se --arg s "$2" 'length == 1 and (.[0] | type == "object"
       and (keys == ["epoch","host","project","session_id","tmux","trigger","ts"])
-      and .session_id == $s and (.epoch | type == "number")
+      and (.session_id | type == "string")
+      and (if $s == "" then (.session_id | test("^[A-Za-z0-9_-]{1,128}$")) else .session_id == $s end)
+      and (.epoch | type == "number")
       and ([.ts, .host, .tmux, .project, .trigger] | all(type == "string")))' < "$1" >/dev/null 2>&1
 }
 [ ! -L "$dir" ] || say "$dir is a symlink; no stamp"
@@ -72,14 +88,14 @@ if { printf '%s\n' "$line" > "$tmp" && chmod 0644 -- "$tmp" && mv -fT -- "$tmp" 
 else
   rm -f -- "$tmp"; say "couldn't write $dest"
 fi
-# prune: stamps older than $days days and temps of ours over 10 minutes old, nothing else
+# prune: stamps older than $days days and temps of ours (name AND stamp content) over 10 minutes old, nothing else
 fails=0
 for f in "$dir"/*.json "$dir"/.stamp.*; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   b="${f##*/}"
   m="$(stat -c %Y -- "$f" 2>/dev/null)" || { fails=$((fails + 1)); continue; }
   case "$b" in
-    .stamp.*) [[ "$b" =~ ^\.stamp\.[A-Za-z0-9]{6}$ ]] && [ $((now - m)) -gt 600 ] || continue ;;
+    .stamp.*) [[ "$b" =~ ^\.stamp\.[A-Za-z0-9]{6}$ ]] && [ $((now - m)) -gt 600 ] && is_stamp "$f" "" || continue ;;
     *) [[ "$b" =~ ^[A-Za-z0-9_-]{1,128}\.json$ ]] && [ $((now - m)) -ge $((days * 86400)) ] && is_stamp "$f" "${b%.json}" || continue ;;
   esac
   rm -f -- "$f" 2>/dev/null || fails=$((fails + 1))
