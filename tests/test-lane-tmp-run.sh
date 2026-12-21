@@ -26,8 +26,9 @@ export LANE_TMP_BASE="$B"
 # df is a PATH shim for the whole suite: the tmpfs check reads df, and this test's own directory may itself be on a tmpfs
 # (XDG_RUNTIME_DIR). It says ext4 unless STUB_FSTYPE says otherwise, or the path it is asked about (its third argument,
 # as `df --output=fstype -- PATH`) is STUB_TMPFS_UNDER or below it, or STUB_TMPFS_SECOND names a counter file and this
-# is its second call or later (a mount that appears between the check and the mkdir). STUB_DF_MKDIR makes a directory
-# while df runs (another job making the base); STUB_DF_FAIL makes df fail with no output. Section 5.
+# is its second call or later (STUB_TMPFS_FROM=N: its (N+1)th call or later; a mount that appears between the checks).
+# STUB_DF_MKDIR makes a directory while df runs (another job making the base); STUB_DF_FAIL makes df fail with no
+# output; STUB_DF_RC makes df print its answer and then exit with that status. Section 5.
 mkdir -p "$T/shim"
 cat > "$T/shim/df" <<'SH'
 #!/bin/sh
@@ -35,12 +36,13 @@ cat > "$T/shim/df" <<'SH'
 [ -n "${STUB_DF_MKDIR:-}" ] && mkdir -p "$STUB_DF_MKDIR"
 t=${STUB_FSTYPE:-ext4}
 if [ -n "${STUB_TMPFS_UNDER:-}" ]; then case "$3" in "$STUB_TMPFS_UNDER"|"$STUB_TMPFS_UNDER"/*) t=tmpfs ;; esac; fi
-if [ -n "${STUB_TMPFS_SECOND:-}" ]; then n=$(cat "$STUB_TMPFS_SECOND" 2>/dev/null || echo 0); [ "$n" -ge 1 ] && t=tmpfs; echo $((n + 1)) > "$STUB_TMPFS_SECOND"; fi
+if [ -n "${STUB_TMPFS_SECOND:-}" ]; then n=$(cat "$STUB_TMPFS_SECOND" 2>/dev/null || echo 0); [ "$n" -ge "${STUB_TMPFS_FROM:-1}" ] && t=tmpfs; echo $((n + 1)) > "$STUB_TMPFS_SECOND"; fi
 printf 'Type\n%s\n' "$t"
+exit "${STUB_DF_RC:-0}"
 SH
 chmod +x "$T/shim/df"
 export PATH="$T/shim:$PATH"
-empty() { [ -d "$1" ] && [ -z "$(ls -A -- "$1")" ]; }
+empty() { local l; [ -d "$1" ] && l=$(ls -A -- "$1") && [ -z "$l" ]; }
 waitfor() { local _i; for _i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 gone() { local _i; for _i in $(seq 1 60); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.05; done; return 1; }
 
@@ -117,6 +119,19 @@ STUB_DF_FAIL=1 LANE_TMP_BASE="$T/nodf" bash "$S" touch "$T/ran5g" 2> "$T/e5g"; r
 STUB_DF_FAIL=1 LANE_TMP_ALLOW_TMPFS=1 LANE_TMP_BASE="$T/nodf" bash "$S" touch "$T/ran5h" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran5h" ] && ok "df fails with LANE_TMP_ALLOW_TMPFS=1: runs" || bad "df fails, allowed: rc $rc"
 
+# xreview r4 of 568: a df that answers and then fails is not believed; a base whose name ends in a newline (a $( )
+# would drop it, so the check and the mkdir would name two directories) refuses; a tmpfs that appears after the second
+# check is caught on the run directory itself, which is removed, and the command never runs
+STUB_DF_RC=1 LANE_TMP_BASE="$T/dfrc" bash "$S" touch "$T/ran5i" 2>/dev/null; rc=$?
+[ $rc -eq 78 ] && [ ! -e "$T/ran5i" ] && ok "df answers ext4 but exits 1: 78, not run" || bad "df rc 1: rc $rc"
+STUB_TMPFS_UNDER="$T/nl
+" LANE_TMP_BASE="$T/nl
+" bash "$S" touch "$T/ran5j" 2>/dev/null; rc=$?
+[ $rc -ne 0 ] && [ ! -e "$T/ran5j" ] && ok "a base ending in a newline: refused ($rc), not run" || bad "newline base: rc $rc"
+rm -f "$T/dfn3"
+STUB_TMPFS_SECOND="$T/dfn3" STUB_TMPFS_FROM=2 LANE_TMP_BASE="$T/late3/b" bash "$S" touch "$T/ran5k" 2>/dev/null; rc=$?
+[ $rc -eq 78 ] && [ ! -e "$T/ran5k" ] && empty "$T/late3/b" && ok "a tmpfs found on the run dir: 78, not run, the run dir removed" || bad "run-dir tmpfs: rc $rc"
+
 # 6. a base that cannot be made: 70, the command never runs; no command: 64
 : > "$T/afile"
 LANE_TMP_BASE="$T/afile/sub" bash "$S" touch "$T/ran6" 2>/dev/null; rc=$?
@@ -137,7 +152,7 @@ for e in LANE=testlane HEAVY_RUN_WHO=whoz LANE=../escape 'LANE=x y'; do
   t=$(dflt "$e")
   [[ "$t" =~ ^"$h"/\.cache/hr/[A-Za-z0-9]{6}$ ]] && ok "$e: the same short default (${t#"$h/"})" || bad "$e: '$t'"
 done
-[ -d "$h/.cache/hr" ] && [ -z "$(ls -A "$h/.cache/hr")" ] && ok "nothing is left under the default base (hidden names too)" || bad "left: $(ls -A "$h/.cache/hr")"
+empty "$h/.cache/hr" && ok "nothing is left under the default base (hidden names too)" || bad "left: $(ls -A "$h/.cache/hr")"
 [ "$(ls -A "$h/.cache")" = hr ] && [ ! -e "$h/escape" ] && ok "nothing made under ~/.cache but hr (hidden names too)" || bad "made: $(ls -A "$h/.cache")"
 # a HOME that is a symlink keeps its own short spelling in TMPDIR (the check reads the canonical path; xreview r3 of 568)
 hlong="$T/$(printf 'r%.0s' $(seq 1 40))"; mkdir -p "$hlong"; ln -s "$hlong" "$T/hs"
