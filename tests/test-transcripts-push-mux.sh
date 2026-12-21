@@ -11,7 +11,12 @@ TP="${TP:-$ROOT/scripts/transcripts-push.sh}"
 # base under mktemp passed the lib's 80-char rule and no run got a master). MR holds only the suite's socket dirs;
 # it is /tmp because a short path is the point, and the trap removes it.
 T="$(mktemp -d "${TMPDIR:-/tmp}/pm.XXXXXX")"; MR="$(mktemp -d /tmp/dtm.XXXXXX)"
-trap 'chmod -R u+rwx "$T" "$MR" 2>/dev/null; rm -rf -- "$T" "$MR"; [ -z "${FBNS:-}" ] || rm -rf -- "$FBNS"; [ -z "${XB:-}" ] || rm -rf -- "$XB"' EXIT INT TERM
+# the /tmp fallback is shared with real runs: only namespaces this suite tracked are removed, and /tmp/dtmux-<uid>
+# only empty and only if this suite made it (xreview r1 of 569: on every way out, not only when a check passes)
+FBL=""; FBROOT=""
+fb_track() { FBL="$FBL $1"; [ -e "${1%/*}" ] || FBROOT="${1%/*}"; }
+fb_clean() { local n; for n in $FBL; do rm -rf -- "$n"; done; FBL=""; [ -z "$FBROOT" ] || rmdir -- "$FBROOT" 2>/dev/null; FBROOT=""; }
+trap 'chmod -R u+rwx "$T" "$MR" 2>/dev/null; rm -rf -- "$T" "$MR"; fb_clean; [ -z "${XB:-}" ] || rm -rf -- "$XB"' EXIT INT TERM
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
@@ -141,24 +146,25 @@ LR="$MR/$(printf 'r%.0s' $(seq 1 60))"; reset; mkdir -m 700 "$LR"
 OUT=$(MUX_ROOT="$LR" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "a socket path over 80 chars (a long short-root parent) = no master, the run is ok" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$LR/dtmux-$(id -u)/$(nsof "$XDG_RUNTIME_DIR")" 2>/dev/null)" ]'
 rm -rf -- "$LR"
-FBNS="/tmp/dtmux-$(id -u)/$(nsof "$LB")"; FBNEW=; [ -e "${FBNS%/*}" ] || FBNEW=1; reset
+FBNS="/tmp/dtmux-$(id -u)/$(nsof "$LB")"; fb_track "$FBNS"; reset
 OUT=$(env -u MUX_ROOT XDG_RUNTIME_DIR="$LB" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "no MUX_ROOT and a long XDG_RUNTIME_DIR: the short root falls back to /tmp, ONE master, its run dir gone after" \
     '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -d "$FBNS" ] && [ -z "$(ls -A "$FBNS")" ]'
-rm -rf -- "$FBNS"; FBNS=""; [ -z "$FBNEW" ] || rmdir -- "/tmp/dtmux-$(id -u)" 2>/dev/null   # empty-only: the suite made it
+fb_clean
 # the cutoff itself (xreview r2 of 558): <xdg>/dtmux-<uid>/<24 hex>/run.XXXXXX is 43 + len(uid) chars past <xdg>, so an
 # XDG_RUNTIME_DIR of 80 - 43 - len(uid) chars is used, and one char more falls back to /tmp
 XB="$(mktemp -d /tmp/dtx.XXXXXX)"; U=$(id -u); XL=$(( 80 - 43 - ${#U} - ${#XB} - 1 ))
 if [ "$XL" -ge 1 ]; then
   X80="$XB/$(printf 'a%.0s' $(seq 1 "$XL"))"; X81="$XB/$(printf 'b%.0s' $(seq 1 $((XL + 1))))"; mkdir -m 700 "$X80" "$X81"
+  fb_track "/tmp/dtmux-$U/$(nsof "$X80")"   # where X80's run lands if the cutoff is wrong (r1 of 569)
   reset; OUT=$(env -u MUX_ROOT XDG_RUNTIME_DIR="$X80" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
   chk "no MUX_ROOT, an XDG_RUNTIME_DIR whose run dir is exactly 80 chars: used, ONE master under it" \
       '[ "$(( ${#X80} + 43 + ${#U} ))" = 80 ] && [ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$OUT" = "$WANT" ] && grep -q -- "-o ControlPath=$X80/dtmux-$U/$(nsof "$X80")/run\.[A-Za-z0-9]*/m " "$T/log/calls"'
-  FBNS="/tmp/dtmux-$U/$(nsof "$X81")"; FBNEW=; [ -e "${FBNS%/*}" ] || FBNEW=1; reset
+  fb_track "/tmp/dtmux-$U/$(nsof "$X81")"; reset
   OUT=$(env -u MUX_ROOT XDG_RUNTIME_DIR="$X81" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
   chk "no MUX_ROOT, an XDG_RUNTIME_DIR whose run dir would be 81 chars: the /tmp fallback, ONE master there, none under it" \
       '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$OUT" = "$WANT" ] && grep -q -- "-o ControlPath=/tmp/dtmux-$U/$(nsof "$X81")/run\.[A-Za-z0-9]*/m " "$T/log/calls" && [ ! -e "$X81/dtmux-$U" ]'
-  rm -rf -- "$FBNS"; FBNS=""; [ -z "$FBNEW" ] || rmdir -- "/tmp/dtmux-$U" 2>/dev/null
+  fb_clean
 else
   bad "the cutoff tests need a /tmp parent under $((80 - 43 - ${#U})) chars; $XB is ${#XB}"
 fi
