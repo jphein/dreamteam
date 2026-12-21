@@ -69,3 +69,32 @@ SIGKILL of the wrapper itself leaves only CMD's own PDEATHSIG, which is also a d
   is wrong.
 
 Suite at this head: 34 passed, 0 failed.
+
+## Round 3 (xreview #499 r2 fixes)
+
+- **r2 #1, a filter per restart.** Each run had its own process substitution (grep and lineout), so every heir that
+  kept the output kept one more filter alive. The loop now has ONE output path for its life: every run writes into the
+  loop's own stdout, a pipe read by one filter and one lineout started with the loop. New case 4d: every run leaves a
+  heir holding the output, at a 1 s backoff; the processes in the wrapper's subtree (heirs, sleeps and runs left out;
+  the least of three samples) are counted after 3 starts and after 8. Red first against ef8e148: 13 after 3, 33 after
+  8. At the fix: 5 and 5. Control: every run's heir is alive.
+- **r2 #2, "watch ended" could overtake the run's line.** The loop's lines now go into the same pipe after the run has
+  ended, so a line the run wrote first comes out first, and nothing waits for a heir's EOF. The loop's own lines carry
+  a per-loop random token that the filter strips (`mode 0|1` sets whether the lock-held line is dropped; `say` is a
+  line to print). New case 4e: shims on PATH make the run's path slow (grep 3 s, a lineout python 1 s) and the watch's
+  output goes to a consumer that keeps its first line and ends. Red first against ef8e148: the consumer got "watch
+  ended". At the fix: the run's line. Control: a shim delayed the run's lines.
+- **Not pinned before: a signal exit.** New case 6b: a run that ends by TERM is said as exit 143. Green at ef8e148 (the
+  behaviour was already right); mutant P18 (`rc=$(( $? & 127 ))`) applied by hand on a scratch copy fails exactly
+  this check (43 passed, 1 failed).
+- **New with the shared pipe: an unterminated last line.** New case 6c: a run that prints a line without a newline and
+  exits; that line comes out on its own, the "watch ended" line after it is whole, nothing else (no token) reaches the
+  watch. Green at ef8e148 too (each run then had its own lineout).
+- **r2 #3, the runner skipped its baseline with ONLY.** The baseline now runs for every invocation, and a failed
+  baseline stops the runner (exit 1) before any mutant.
+- Mutants repointed to the new code: P5 (the mode line), P12 (the listening pattern), P13 (the run piped through
+  `cat`, which waits for the heir's EOF). New: P16 every run gets an output process of its own, P17 the "watch ended"
+  line bypasses the run's output path, P18 a signal exit said as the bare signal number, P19 an unterminated last line
+  is dropped. Every mutant's pattern was checked to occur in the script; only P18 was run (by hand).
+
+Suite at this head: 44 passed, 0 failed (ef8e148 with the new suite: 42 passed, 2 failed).

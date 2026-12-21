@@ -76,35 +76,56 @@ DWP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/die-with-parent.py"
 # loop, its run and every descendant get TERM, then KILL, and the wrapper waits until none is left. The loop signals
 # no process. The timings are whole seconds without a leading zero (bash would read 010 as octal) in range (MIN and
 # MAX 1..3600, HEALTHY 1..86400, MIN <= MAX), else their defaults. Seams for the test only: PLAN_CHAT, the timings.
+# ONE OUTPUT PATH for the loop's whole life (xreview #499 r2 #1, #2): every run writes into the loop's own stdout, a pipe
+# read by ONE filter and ONE lineout started with the loop. A run's heir that keeps the output holds that pipe and adds
+# no process, however many restarts there are. The loop's own lines go into the same pipe after the run has ended, so a
+# line the run wrote before it ended always comes out first (a consumer that ends on its first line gets the run's
+# line, not "watch ended"), and nothing waits for a heir's EOF. The loop's lines carry a per-loop random token that
+# the filter recognises and strips: "<token> mode 0|1" (1 = drop the lock-held line, within a streak) and
+# "<token> say <text>"; a run's unterminated last line, met before a token, comes out as a line of its own.
 pc_int() {        # pc_int <value> <lo> <hi> <default>: the value when it is a whole number in lo..hi, else the default
   case "$1" in ''|0*|*[!0-9]*) echo "$4"; return ;; esac
   if [ "${#1}" -le 6 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo "$1"; else echo "$4"; fi
 }
 plan_chat_loop() {
-  local pc=${PLAN_CHAT:-$HOME/.local/bin/plan-chat} min max healthy delay streak=0 said=0 t0 rc dur skip
+  local pc=${PLAN_CHAT:-$HOME/.local/bin/plan-chat} min max healthy delay streak=0 said=0 t0 rc dur tok line quiet=0
   min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)
   healthy=$(pc_int "${PLAN_CHAT_HEALTHY:-}" 1 86400 60); [ "$min" -le "$max" ] || max=$min
   delay=$min
+  tok=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || tok=""
+  [ -n "$tok" ] || tok="plan-chat-loop.$$.$RANDOM$RANDOM$RANDOM"
   while :; do
-    skip='^plan-chat watch: listening'
-    [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"
+    printf '%s mode %s\n' "$tok" "$(( streak > 0 ))"
     t0=$(date +%s)
-    # Only the run's own pid is waited for (xreview #499 r1 #1): a descendant left holding the output keeps the filter
-    # alive, never the loop, so the restart and the run's measured length do not wait on it. Its lines still reach the
+    # Only the run's own pid is waited for (xreview #499 r1 #1): a descendant left holding the output holds the shared
+    # pipe, never the loop, so the restart and the run's measured length do not wait on it. Its lines still reach the
     # watch, and the wrapper sweeps it when the watch ends.
-    "$pc" watch > >(grep -E --line-buffered -v "$skip" | lineout '[plan-chat] ') 2>&1 &
+    "$pc" watch 2>&1 &
     wait "$!"; rc=$?
     dur=$(( $(date +%s) - t0 ))
     if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi
     streak=$((streak + 1))
     if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then
-      echo "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds" \
-        | lineout '[plan-chat] '
+      printf '%s say %s\n' "$tok" "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds"
       said=$(date +%s)
     fi
     sleep "$delay"
     delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max
-  done
+  done | while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      *"$tok "*)
+        [ -z "${line%%"$tok "*}" ] || printf '%s\n' "${line%%"$tok "*}"
+        line=${line#*"$tok "}
+        case $line in
+          'mode '*) quiet=${line#mode }; continue ;;
+          'say '*) line=${line#say } ;;
+          *) continue ;;
+        esac ;;
+      'plan-chat watch: listening'*) continue ;;
+      'plan-chat watch: another watch is already running'*) [ "$quiet" != 1 ] || continue ;;
+    esac
+    printf '%s\n' "$line"
+  done | lineout '[plan-chat] '
 }
 export -f pc_int plan_chat_loop
 DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c plan_chat_loop &

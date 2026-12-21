@@ -43,21 +43,19 @@ PY
   reap "$w"
 }
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
-# Control: the unmutated copy must pass in this runner, or no RED below means anything.
+# Control: the unmutated copy must pass in this runner, or no RED below means anything. It runs with ONLY set too, and
+# a failed baseline stops the runner before any mutant (xreview #499 r2 #3).
 b="$r/baseline"; mkdir -p "$b/scripts/lib" "$b/tests"
 cp "$ROOT/scripts/sen-watch.sh" "$b/scripts/"; cp "$ROOT/scripts/lib/die-with-parent.py" "$b/scripts/lib/"; cp "$ROOT/tests/test-sen-watch-plan-chat.sh" "$b/tests/"
-if [ -z "${ONLY:-}" ]; then
-  if timeout -k 5 150 bash "$b/tests/test-sen-watch-plan-chat.sh" > "$b/log" 2>&1; then echo "BASELINE: the unmutated copy passes"
-  else echo "BASELINE FAILED: the unmutated copy is red ($(grep -c '^FAIL' "$b/log") FAIL lines)"; bad=1; fi
-  reap "$b"
-fi
+if timeout -k 5 150 bash "$b/tests/test-sen-watch-plan-chat.sh" > "$b/log" 2>&1; then echo "BASELINE: the unmutated copy passes"; reap "$b"
+else echo "BASELINE FAILED: the unmutated copy is red ($(grep -c '^FAIL' "$b/log") FAIL lines); no mutant was run"; reap "$b"; exit 1; fi
 mutant "P1 the one-shot child is back" 'DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c plan_chat_loop &' 'DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "\"\$0\" watch 2>&1 | grep --line-buffered -v '"'"'^plan-chat watch: listening'"'"' | lineout '"'"'[plan-chat] '"'"'" "$HOME/.local/bin/plan-chat" &'
 mutant "P2 no restart: the loop ends after the first exit" '    wait "$!"; rc=$?
 ' '    wait "$!"; rc=$?; break
 '
 mutant "P3 no backoff: the delay stays at the minimum" '    delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max' '    :'
 mutant "P4 every exit is said" '    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then' '    if :; then'
-mutant "P5 the lock-held line repeats in a streak" '    [ "$streak" -eq 0 ] || skip="$skip|^plan-chat watch: another watch is already running"' '    :'
+mutant "P5 the lock-held line repeats in a streak" '    printf '"'"'%s mode %s\n'"'"' "$tok" "$(( streak > 0 ))"' '    printf '"'"'%s mode %s\n'"'"' "$tok" 0'
 mutant "P6 the loop runs outside the wrapper" 'DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c plan_chat_loop &' '( plan_chat_loop ) &'
 mutant "P7 a healthy run keeps the streak and the delay" '    if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi' '    :'
 mutant "P8 the timings are not checked" '  case "$1" in '"''"'|0*|*[!0-9]*) echo "$4"; return ;; esac' '  case "$1" in '"''"') echo "$4"; return ;; esac'
@@ -67,10 +65,16 @@ mutant "P11 the loop signals its run on TERM" 'plan_chat_loop() {
   local' 'plan_chat_loop() {
   trap '"'"'kill 0'"'"' TERM
   local'
-mutant "P12 the listening line is not dropped" "    skip='^plan-chat watch: listening'" "    skip='^nothing-matches-this'"
-mutant "P13 the loop waits for the whole output pipe" '    "$pc" watch > >(grep -E --line-buffered -v "$skip" | lineout '"'"'[plan-chat] '"'"') 2>&1 &
-    wait "$!"; rc=$?' '    "$pc" watch 2>&1 | grep -E --line-buffered -v "$skip" | lineout '"'"'[plan-chat] '"'"'
+mutant "P12 the listening line is not dropped" "      'plan-chat watch: listening'*) continue ;;" "      'nothing-matches-this'*) continue ;;"
+mutant "P13 the loop waits for the whole output pipe" '    "$pc" watch 2>&1 &
+    wait "$!"; rc=$?' '    "$pc" watch 2>&1 | cat
     rc=${PIPESTATUS[0]}'
 mutant "P14 the loop function is not exported" 'export -f pc_int plan_chat_loop' 'export -f pc_int'
 mutant "P15 the default plan-chat path is wrong" 'local pc=${PLAN_CHAT:-$HOME/.local/bin/plan-chat}' 'local pc=${PLAN_CHAT:-$HOME/bin/plan-chat}'
+mutant "P16 every run gets an output process of its own (r2 #1)" '    "$pc" watch 2>&1 &' '    "$pc" watch > >(cat) 2>&1 &'
+mutant "P17 the watch-ended line bypasses the run's output path (r2 #2)" '      printf '"'"'%s say %s\n'"'"' "$tok" "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds"' '      printf '"'"'[plan-chat] %s\n'"'"' "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds" >&2'
+mutant "P18 a signal exit is said as the bare signal number" '    wait "$!"; rc=$?
+    dur=' '    wait "$!"; rc=$(( $? & 127 ))
+    dur='
+mutant "P19 a run's unterminated last line is dropped" '        [ -z "${line%%"$tok "*}" ] || printf '"'"'%s\n'"'"' "${line%%"$tok "*}"' '        :'
 [ "$bad" -eq 0 ] && echo "ALL MUTANTS RED" || { echo "SOME MUTANTS NOT RED"; exit 1; }

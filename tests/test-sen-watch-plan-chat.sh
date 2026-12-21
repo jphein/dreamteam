@@ -15,7 +15,10 @@
 #     dies, or the wrapper or the loop gets TERM, the run and every descendant are gone by the time the wrapper exits.
 #     Two cases from xreview #473 r8 are kept as checks on the wrapper: a second TERM during the stop, and a descendant
 #     that ignores TERM and left the run's group;
-#   • the timings are whole seconds in range, else their defaults (MIN 0 does not spin; 010 and 08 are not octal).
+#   • the timings are whole seconds in range, else their defaults (MIN 0 does not spin; 010 and 08 are not octal);
+#   • one output path for the loop's life (xreview #499 r2): heirs that keep the output add no process however many
+#     restarts there are; a line a run wrote before it ended comes out before "watch ended", so a consumer that ends on
+#     its first line gets it; a signal exit is said as 128 + the signal; an unterminated last line is a line of its own.
 # ISOLATION: lineout, pc_int and plan_chat_loop are cut out of the script, and the launch line is taken from it
 # verbatim; they run under the real scripts/lib/die-with-parent.py with a stand-in watch (a bash that starts the line
 # and then execs sleep) and a stub plan-chat (PLAN_CHAT; every start counted, its pid written). No plan, no network.
@@ -69,16 +72,22 @@ alive() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$s" i
 # watch [--home] ENV...: a stand-in watch that runs the launch line exactly as sen-watch does, then execs sleep (same
 # pid, so it stays the wrapper's parent). PARENT is the stand-in, WRAP the wrapper; output in $TMP/out. The stub is
 # PLAN_CHAT, or with --home the default path under HOME=$TMP/home with PLAN_CHAT unset (r1 #3).
+# With --first the watch's output goes to a consumer that keeps its FIRST line only and then ends, as watch-once.sh
+# ends the watch on its first line (r2 #2): a line that comes later is lost.
 watch() {
-  local pcenv=(PLAN_CHAT="$TMP/pc")
+  local pcenv=(PLAN_CHAT="$TMP/pc") first=""
+  if [ "${1:-}" = --first ]; then shift; first=1; fi
   if [ "${1:-}" = --home ]; then shift; mkdir -p "$TMP/home/.local/bin"; ln -sfn "$TMP/pc" "$TMP/home/.local/bin/plan-chat"
     pcenv=(-u PLAN_CHAT HOME="$TMP/home"); fi
-  rm -f "$TMP/wrap.pid"
-  env "${pcenv[@]}" "$@" DWP="$DWP" bash -c "$(declare -f $FUNCS)
+  rm -f "$TMP/wrap.pid"; : > "$TMP/out"
+  local script="$(declare -f $FUNCS)
 $EXPORTS
 $LAUNCH_LINE
 echo \$! > '$TMP/wrap.pid'
-exec sleep 300" > "$TMP/out" 2>&1 &
+exec sleep 300"
+  if [ -n "$first" ]; then env "${pcenv[@]}" "$@" DWP="$DWP" bash -c "$script" > >(head -n 1 > "$TMP/out") 2>&1 &
+  else env "${pcenv[@]}" "$@" DWP="$DWP" bash -c "$script" > "$TMP/out" 2>&1 &
+  fi
   PARENT=$!; PIDS+=("$PARENT")
   local i; for i in $(seq 1 50); do [ -s "$TMP/wrap.pid" ] && break; sleep 0.1; done
   WRAP=$(cat "$TMP/wrap.pid" 2>/dev/null)
@@ -185,6 +194,52 @@ h=$(cat "$TMP/heir-hold" 2>/dev/null)
 endparent
 gone_within 4 "$h" "$WRAP" && pass "the watch KILLed: the heir and the wrapper are gone within 4 s" || fail "the heir ($h) or the wrapper outlived the watch"
 
+# 4d. xreview #499 r2 #1: EVERY run leaves a heir holding the output, at a 1 s backoff. The processes that carry the
+#     output must not grow with the restarts. Counted: every process in the wrapper's subtree but the heirs and the
+#     loop's own sleeps (comm sleep) and the runs (comm pc), the least of three samples 0.3 s apart, once after 3 starts
+#     and again after 8. Control: the heirs are all alive, so each restart did leave one holding the output.
+wait_starts() {  # n secs: wait until the stub has started n times
+  local i; for i in $(seq 1 $(( $2 * 10 ))); do [ "$(starts)" -ge "$1" ] && return 0; sleep 0.1; done; return 1
+}
+subtree() {      # the count above, for the subtree of pid $1, one sample
+  ps -eo pid=,ppid=,comm= | awk -v root="$1" '{ pp[$1] = $2; c[$1] = $3 }
+    END { n = 0; for (p in pp) { if (c[p] == "sleep" || c[p] == "pc") continue
+            q = pp[p]; while (q != "" && q > 1) { if (q == root) { n++; break }; q = pp[q] } }
+          print n }'
+}
+least_subtree() { local i s m=""; for i in 1 2 3; do s=$(subtree "$1"); [ -z "$m" ] || [ "$s" -lt "$m" ] && m=$s; sleep 0.3; done; echo "$m"; }
+stub "( echo \$BASHPID > \"$TMP/heir-rep.\$(wc -l < \"$TMP/n\")\"; exec sleep 300 ) &
+echo \"[#12] JP: run \$(wc -l < \"$TMP/n\")\"; exit 0"
+watch PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=1 PLAN_CHAT_HEALTHY=30
+wait_starts 3 10; a=$(least_subtree "$WRAP")
+wait_starts 8 12; b=$(least_subtree "$WRAP")
+nh=0; for f in "$TMP"/heir-rep.*; do [ -s "$f" ] && alive "$(cat "$f")" && nh=$((nh + 1)); done
+[ "$(starts)" -ge 8 ] && [ "$nh" -ge 7 ] && pass "control: $(starts) runs, each left a live heir holding the output ($nh)" \
+  || fail "control: $(starts) starts and $nh live heirs (want 8 and 7)"
+[ -n "$a" ] && [ -n "$b" ] && [ "$b" -le "$a" ] && pass "the output's processes do not grow with the restarts ($a after 3 starts, $b after 8)" \
+  || fail "the output's processes grew with the restarts: $a after 3 starts, $b after 8"
+grep -qx '\[plan-chat\] \[#12\] JP: run 8' "$TMP/out" && pass "the eighth run's line reached the watch" || fail "the eighth run's line is missing: $(show)"
+endparent
+hs=(); for f in "$TMP"/heir-rep.*; do hs+=("$(cat "$f")"); done
+gone_within 4 "${hs[@]}" "$WRAP" && pass "the watch KILLed: every heir and the wrapper are gone within 4 s" || fail "a heir or the wrapper outlived the watch"
+
+# 4e. xreview #499 r2 #2: a line the run wrote before it ended comes out before "watch ended", even when the path the
+#     run's lines take is slow, and a consumer that ends on its first line therefore gets the run's line. Shims on PATH
+#     make the run's filter slow: grep waits 3 s, a lineout python waits 1 s (the wrapper's python does not wait).
+mkdir -p "$TMP/shim"
+# bash, not sh: dash drops the exported functions (BASH_FUNC_*) from the environment it passes on.
+printf '#!%s\n: > "%s/shim/grep-delayed"; sleep 3\nexec %s "$@"\n' "$(command -v bash)" "$TMP" "$(command -v grep)" > "$TMP/shim/grep"
+printf '#!%s\n[ -z "${LINEOUT_P+x}" ] || { : > "%s/shim/lineout-delayed"; sleep 1; }\nexec %s "$@"\n' "$(command -v bash)" "$TMP" "$(command -v python3)" > "$TMP/shim/python3"
+chmod +x "$TMP/shim/grep" "$TMP/shim/python3"
+stub "if [ \"\$(wc -l < \"$TMP/n\")\" -eq 1 ]; then echo '[#13] JP: before the end'; exit 0; fi; exec sleep 300"
+watch --first PATH="$TMP/shim:$PATH" PLAN_CHAT_BACKOFF_MIN=1
+for i in $(seq 1 80); do [ -s "$TMP/out" ] && break; sleep 0.1; done; sleep 0.5
+{ [ -e "$TMP/shim/grep-delayed" ] || [ -e "$TMP/shim/lineout-delayed" ]; } && pass "control: the run's lines took the slow path" \
+  || fail "control: no shim delayed the run's lines"
+[ "$(head -n 1 "$TMP/out")" = '[plan-chat] [#13] JP: before the end' ] && pass "the run's line comes before 'watch ended' and a first-line consumer gets it" \
+  || fail "a first-line consumer got '$(head -n 1 "$TMP/out")', not the run's line"
+endparent
+
 # 4c. The default plan-chat path (r1 #3): PLAN_CHAT unset, the stub at HOME/.local/bin/plan-chat. It starts.
 stub "echo '[#11] JP: home'; exec sleep 300"
 watch --home PLAN_CHAT_BACKOFF_MIN=1
@@ -207,6 +262,23 @@ watch PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=8 PLAN_CHAT_HEALTHY=2
 await 10 'watch ended (exit 0'
 grep -qF 'watch ended (exit 3 after' "$TMP/out" && pass "the exit status said is the child's own (3)" || fail "exit 3 not said: $(show)"
 grep -qE 'watch ended \(exit 0 after [0-9]+s\); restarting it in 1s' "$TMP/out" && pass "a healthy run resets the streak and the delay" || fail "no reset: $(show)"
+endparent
+
+# 6b. A run ended by a signal is said with 128 + the signal (r2: not pinned before): TERM gives 143.
+stub "if [ \"\$(wc -l < \"$TMP/n\")\" -eq 1 ]; then kill -TERM \$\$; fi; exec sleep 300"
+watch PLAN_CHAT_BACKOFF_MIN=1
+await 6 'watch ended'
+grep -qF 'watch ended (exit 143 after' "$TMP/out" && pass "a run ended by TERM is said as exit 143" || fail "the signal exit was not 143: $(show)"
+endparent
+
+# 6c. A run whose last line has no newline: that line comes out on its own, and the loop's own lines stay whole and
+#     carry nothing of the loop's bookkeeping.
+stub "if [ \"\$(wc -l < \"$TMP/n\")\" -eq 1 ]; then printf 'JP: no newline'; exit 3; fi; exec sleep 300"
+watch PLAN_CHAT_BACKOFF_MIN=1
+await 6 'watch ended'; sleep 0.3
+grep -qx '\[plan-chat\] JP: no newline' "$TMP/out" && pass "an unterminated last line comes out as a line of its own" || fail "the unterminated line: $(show)"
+grep -qE '^\[plan-chat\] watch ended \(exit 3 after' "$TMP/out" && pass "the 'watch ended' line after it is whole" || fail "'watch ended' is not a line of its own: $(show)"
+[ "$(wc -l < "$TMP/out" | tr -d ' ')" -eq 2 ] && pass "nothing else reached the watch" || fail "extra lines reached the watch: $(show)"
 endparent
 
 # 7. Timings out of range or not numbers take their defaults: MIN 0 (would spin) and MAX abc give 5 s and 300 s; 010
