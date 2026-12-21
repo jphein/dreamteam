@@ -53,6 +53,7 @@ mux_close() {
   rm -rf -- "$MUX_DIR"; MUX_DIR=""; MUX=(); MUXE=""
 }
 mux_seam_after_verify() { :; }   # a test seam only: tests/test-transcripts-push-mux.sh redefines it to race the check
+mux_seam_after_mktemp() { :; }   # a test seam only: the same suite redefines it to swap the namespace after mktemp
 # mux_trusted <abs path>: the path is its own realpath (no symlink component), and every component up to / is a
 # directory owned by this user or root that nobody else can write to; a group/other-writable one passes only when it
 # is sticky AND root's (like /tmp), where nobody can rename an entry that is not theirs. Else the base is not trusted.
@@ -100,6 +101,7 @@ mux_open() {
   mux_seam_after_verify
   find "$ns" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -user "$(id -u)" -mmin +"${MUX_STALE_MIN:-50}" -exec rm -rf -- {} + 2>/dev/null || true
   MUX_DIR=$(mktemp -d "$ns/run.XXXXXX" 2>/dev/null) || { MUX_DIR=""; return 1; }
+  mux_seam_after_mktemp
   # the same namespace (device+inode), still under a trusted base, and the new dir really is inside it: otherwise
   # something was swapped between the check and the use; take back what was made and use no mux
   rd=$(realpath -e -- "$MUX_DIR" 2>/dev/null)

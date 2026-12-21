@@ -21,7 +21,7 @@ export HOME="$T/home" XDG_STATE_HOME="$T/state" XDG_RUNTIME_DIR="$T/xrd" DREAMTE
        TRANSCRIPTS_MIN_FREE_GB=0 TRANSCRIPTS_BATCH_MB=1 MUX_CTL_SECS=2 MUX_CLIENT_SECS=3
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$T/src/p" "$T/remote/t" "$T/login" "$T/log" "$T/bin"
 export MUX_ROOT="$MR"; SR="$MR/dtmux-$(id -u)"
-nsof() { printf '%s' "$1/dreamteam-transcripts-push-mux" | sha256sum | cut -c1-8; }   # the namespace of a base
+nsof() { printf '%s' "$1/dreamteam-transcripts-push-mux" | sha256sum | cut -c1-24; }  # the namespace of a base (96 bits, r1 finding 4)
 ST="$XDG_STATE_HOME/dreamteam"; NS="$SR/$(nsof "$XDG_RUNTIME_DIR")"
 [ -z "${TRANSCRIPTS_MUX_LIB:-}" ] || export TRANSCRIPTS_MUX_LIB
 
@@ -286,6 +286,20 @@ SW
 reset; TRANSCRIPTS_MUX_LIB="$T/swaplib2.sh" run
 chk "the BASE (an ancestor of the namespace) is replaced by a symlink between check and use: no mux, nothing left in the replacement" \
     '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/pre/dreamteam-transcripts-push-mux")" ] && ! grep -q ControlPath "$T/log/calls"'
+# r1 finding 2: a swap detected AFTER mktemp is answered with no mux and NO cleanup. A recursive remove of the made dir
+# would resolve its path through the replaced namespace and delete a same-named dir elsewhere.
+mkdir -p "$T/victim"; chmod 700 "$T/victim"
+cat > "$T/swaplib3.sh" <<SW
+. "$REALLIB"
+mux_seam_after_mktemp() { local n="\${MUX_DIR%/*}"; mv "\$n" "\$n.moved" && mkdir -p "$T/victim/\${MUX_DIR##*/}" && : > "$T/victim/\${MUX_DIR##*/}/keep" && ln -s "$T/victim" "\$n" && echo swapped >> "$T/log/calls"; }
+SW
+reset; TRANSCRIPTS_MUX_LIB="$T/swaplib3.sh" run
+chk "the namespace is swapped for a symlink AFTER mktemp: no mux, the same-named dir it now points at is NOT removed, the run is ok" \
+    '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && grep -qx swapped "$T/log/calls" && [ -n "$(find "$T/victim" -mindepth 2 -name keep)" ] && ! grep -q ControlPath "$T/log/calls"'
+rm -rf "$T/victim"
+reset; run
+chk "the namespace is named with 24 hex digits of sha256 (96 bits, r1 finding 4)" \
+    '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ -d "$NS" ] && [[ "${NS##*/}" =~ ^[0-9a-f]{24}$ ]]'
 reset
 
 # ===== 10. the numbers the reclaim age rests on (xreview r1 question)
