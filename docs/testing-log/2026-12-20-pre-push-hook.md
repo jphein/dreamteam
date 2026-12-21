@@ -24,7 +24,9 @@ Red first: on main there is no `.githooks/pre-push`, so the executable check and
 Mutants (each on a fresh copy; the baseline must be green first; NOT APPLIED and SURVIVED are reported, never counted red):
 M1 a missing pass allows; M2 the pass is never called; M3 git's arguments are dropped; M4 the pass's exit code is ignored;
 M5 the default path is not under HOME; M6 the `PD_PREPUSH` seam is ignored; M7 an existing but non-executable pass is
-run; M8 the ref lines on stdin are dropped.
+run; M8 the ref lines on stdin are dropped. The first run left M7 alive: a non-executable pass also stops the push when
+`exec` fails (rc 126, "Permission denied"), so a check on rc and tip alone cannot tell the two apart. The non-executable
+case now also requires the hook's own refusal message and no exec error.
 
 Not covered: the opt-in itself (`git config core.hooksPath .githooks` is per clone and per host; nothing here checks that
 a clone has it set); the pass's own detectors (its suite lives with it); GitHub visibility

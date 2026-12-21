@@ -52,7 +52,10 @@ push; r=$?
   && ok "unset PD_PREPUSH looks under HOME and refuses when it is not there" || bad "default path: rc $r, tip $(tip)"
 cp "$T/stub" "$T/stub-nox"; chmod -x "$T/stub-nox"
 PD_PREPUSH="$T/stub-nox" push; r=$?
-{ [ "$r" != 0 ] && [ "$(tip)" = none ]; } && ok "a pass that is not executable refuses" || bad "non-executable pass: rc $r"
+# The hook's own refusal, not a later exec failure ("Permission denied", rc 126): both stop the push, so only the message
+# tells the executable check from an existence check (perturb M7).
+{ [ "$r" != 0 ] && [ "$(tip)" = none ] && grep -q "not installed" "$T/out" && ! grep -q "Permission denied" "$T/out"; } \
+  && ok "a pass that is not executable is refused by the hook itself" || bad "non-executable pass: rc $r: $(tail -n 2 "$T/out" | tr '\n' '|')"
 STUB_RC=1 PD_PREPUSH="$T/stub" push; r=$?
 { [ "$r" != 0 ] && [ "$(tip)" = none ]; } && ok "a pass that exits 1 refuses the push" || bad "pass rc 1: push rc $r, tip $(tip)"
 rm -f "$STUB_LOG"
