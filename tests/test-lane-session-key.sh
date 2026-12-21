@@ -107,6 +107,73 @@ envfile "export ANTHROPIC_API_KEY=$PH"
 go LANE_PLACEHOLDER_LIST="$T/none.sha256"; not_copied "no allowlist file"
 ln -s "$T/ph.sha256" "$T/link.sha256"; go LANE_PLACEHOLDER_LIST="$T/link.sha256"; not_copied "an allowlist that is a symlink"
 cp "$T/ph.sha256" "$T/open.sha256"; chmod 666 "$T/open.sha256"; go LANE_PLACEHOLDER_LIST="$T/open.sha256"; not_copied "an allowlist writable by others"
+# (xreview r2 on dt#545, finding 3) a FIFO allowlist: refused at once (never waited on), and refused even when a writer
+# holds the listed hash in it (only a regular file counts)
+mkfifo -m 600 "$T/fifo.sha256"
+go LANE_PLACEHOLDER_LIST="$T/fifo.sha256"; not_copied "an allowlist that is a FIFO with no writer"
+[ "$SECS" -le 5 ] && ok "an allowlist that is a FIFO with no writer: no wait (${SECS}s <= 5)" || bad "FIFO allowlist: waited ${SECS}s"
+exec {fw}<>"$T/fifo.sha256"; cat "$T/ph.sha256" >&"$fw"
+go LANE_PLACEHOLDER_LIST="$T/fifo.sha256"; not_copied "an allowlist that is a FIFO holding the listed hash"
+exec {fw}>&-
+# (finding 3) a CR is refused like a LF, even for a value whose own hash IS listed
+{ printf '%s\r' "$PH" | sha256sum | cut -d' ' -f1; printf '\r%s' "$PH" | sha256sum | cut -d' ' -f1; } > "$T/cr.sha256"; chmod 600 "$T/cr.sha256"
+envfile "export ANTHROPIC_API_KEY=\$'$PH\\r'"; go LANE_PLACEHOLDER_LIST="$T/cr.sha256"; not_copied "the value plus a CR (that value's hash listed)" "more than one line"
+envfile "export ANTHROPIC_API_KEY=\$'\\r$PH'"; go LANE_PLACEHOLDER_LIST="$T/cr.sha256"; not_copied "a CR plus the value (that value's hash listed)" "more than one line"
+# (finding 3) an allowlist that is not this user's. A real foreign-owned file needs a privilege this test does not take
+# (an unprivileged user namespace gets no CAP_CHOWN where AppArmor restricts them), so the CURRENT user is moved
+# instead: shims answer 4242 for id -u and for python3's geteuid/getuid; the file stays this user's, 600, listing the
+# value. euid.fired says a shim ran.
+RPY=$(command -v python3); RID=$(command -v id)
+mkdir -p "$T/euid"
+{ printf '#!%s -I\n' "$RPY"
+  printf 'import os, sys\nREAL = %r\n' "$RPY"
+  printf 'a = sys.argv[1:]\n'
+  printf 'if len(a) >= 3 and a[0] == "-I" and a[1] == "-c":\n'
+  printf '    open(os.environ["EUID_FIRED"], "w").close()\n'
+  printf '    os.execv(REAL, [REAL, "-I", "-c", "import os\\nos.geteuid = os.getuid = lambda: 4242\\n" + a[2]] + a[3:])\n'
+  printf 'os.execv(REAL, [REAL] + a)\n'
+} > "$T/euid/python3"
+{ printf '#!/usr/bin/env bash\n'
+  printf 'if [ "$*" = "-u" ]; then : > "$EUID_FIRED"; echo 4242; exit 0; fi\nexec %q "$@"\n' "$RID"
+} > "$T/euid/id"
+chmod +x "$T/euid/python3" "$T/euid/id"
+envfile "export ANTHROPIC_API_KEY=$PH"
+rm -f "$T/euid.fired"; go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired"
+[ -e "$T/euid.fired" ] || bad "not this user's: the euid shim never ran"
+not_copied "an allowlist that is not this user's (the user moved to 4242)"
+# (finding 1) the allowlist is opened ONCE and judged on that open file: a file swapped in after any check, here one
+# writable by others that lists the credential-shaped value, is never read; one swapped for a FIFO never hangs the
+# launch. Seam: shims for stat (after its mode read: the last check the r1 code made by path) and python3 (before it
+# starts: the one open this code makes) swap the allowlist the first time either is given its path; sw.done says it fired.
+RSTAT=$(command -v stat)
+mkdir -p "$T/swshim" "$T/swap"
+{ printf '#!/usr/bin/env bash\n'
+  printf 'hit=0; for a in "$@"; do [ "$a" = "${SW_T:-}" ] && hit=1; done\n'
+  printf 'swap() { rm -f "$SW_ARM"; if [ "$SW_KIND" = fifo ]; then rm -f "$SW_T"; mkfifo -m 600 "$SW_T"; else mv -f "$SW_SRC" "$SW_T"; fi; : > "$SW_DONE"; }\n'
+  printf 'case "${0##*/}" in\n'
+  printf '  stat) if [ "$hit" = 1 ] && [ -e "${SW_ARM:-/nonexistent}" ] && [[ " $* " == *" %%a "* ]]; then o=$(%q "$@"); r=$?; swap; printf "%%s\\n" "$o"; exit $r; fi; exec %q "$@" ;;\n' "$RSTAT" "$RSTAT"
+  printf '  python3) if [ "$hit" = 1 ] && [ -e "${SW_ARM:-/nonexistent}" ]; then swap; fi; exec %q "$@" ;;\n' "$RPY"
+  printf 'esac\nexit 127\n'
+} > "$T/swshim/sw"
+chmod +x "$T/swshim/sw"; ln -s sw "$T/swshim/stat"; ln -s sw "$T/swshim/python3"
+swapcase() {   # swapcase file|fifo: the allowlist $T/swap/list.sha256 (this user's, 600, the placeholder's hash only),
+  # swapped as it is checked or opened, for a mode-666 list that adds the credential-shaped value's hash, or a FIFO
+  rm -f "$T/swap/"* "$T/sw.arm" "$T/sw.done"
+  cp "$T/ph.sha256" "$T/swap/list.sha256"; chmod 600 "$T/swap/list.sha256"
+  { cat "$T/ph.sha256"; printf '%s' "$REALISH" | sha256sum | cut -d' ' -f1; } > "$T/swap/evil.sha256"; chmod 666 "$T/swap/evil.sha256"
+  : > "$T/sw.arm"
+  go PATH="$T/swshim:$T/bin:$PATH" LANE_PLACEHOLDER_LIST="$T/swap/list.sha256" SW_T="$T/swap/list.sha256" \
+     SW_ARM="$T/sw.arm" SW_DONE="$T/sw.done" SW_KIND="$1" SW_SRC="$T/swap/evil.sha256"
+}
+envfile "export ANTHROPIC_API_KEY=$REALISH"
+swapcase file
+[ -e "$T/sw.done" ] || bad "swapped allowlist: the swap never fired"
+not_copied "an allowlist swapped after its checks for one writable by others that lists the value"
+envfile "export ANTHROPIC_API_KEY=$PH"
+swapcase fifo
+[ -e "$T/sw.done" ] || bad "allowlist swapped for a FIFO: the swap never fired"
+not_copied "an allowlist swapped for a FIFO after its checks"
+[ "$SECS" -le 5 ] && ok "an allowlist swapped for a FIFO: no hang (${SECS}s <= 5)" || bad "allowlist swapped for a FIFO: ${SECS}s (60 = the test's own bound)"
 
 # 3 the variable unset in the env file: no call, no note; the launcher's OWN inherited variable is never used
 envfile "export SOME_OTHER=1"
@@ -163,6 +230,37 @@ go
 [ "$(setenv_lines)" = 1 ] && [ ! -e "$T/fd9.reader" ] && ok "fd 9 is closed in the env-file reader" || bad "fd 9 reached the reader (calls $(setenv_lines))"
 [ ! -e "$T/fd9.tmux.set-environment" ] && ok "fd 9 is closed in set-environment" || bad "fd 9 reached set-environment"
 [ ! -e "$T/fd9.tmux.new-session" ] && ok "fd 9 is closed in new-session" || bad "fd 9 reached new-session"
+# (xreview r2 on dt#545, finding 2) fd 9 is closed for the WHOLE helper: a probe in front of stat, id, sha256sum, awk,
+# python3 and timeout marks any of them started with fd 9 open (ran.* says which ran at all); the probe for timeout also
+# logs its argv to TARGS, so the seconds each bound was given can be read back
+mkdir -p "$T/probe"
+for c in stat id sha256sum awk python3 timeout; do
+  { printf '#!/usr/bin/env bash\n'
+    printf ': > %q\n' "$T/ran.$c"
+    printf '[ -e /proc/$$/fd/9 ] && : > %q\n' "$T/fd9.helper.$c"
+    [ "$c" = timeout ] && printf '[ -z "${TARGS:-}" ] || (IFS="|"; echo "$*") >> "$TARGS"\n'
+    printf 'exec %q "$@"\n' "$(command -v "$c")"
+  } > "$T/probe/$c"
+  chmod +x "$T/probe/$c"
+done
+envfile "export ANTHROPIC_API_KEY=$PH"
+rm -f "$T"/ran.*; go PATH="$T/probe:$T/bin:$PATH"
+copied "every helper command probed"
+ran=$(cd "$T" && ls ran.* 2>/dev/null | tr '\n' ' '); leak=$(cd "$T" && ls fd9.helper.* 2>/dev/null | tr '\n' ' ')
+[ -n "$ran" ] && [ -z "$leak" ] && ok "fd 9 is closed in every command the helper starts (ran: $ran)" || bad "fd 9 reached: [$leak] (ran: [$ran])"
+# (finding 3) the seconds each bound is given: 1-9999 as is, anything else 10 (0 would disable timeout(1))
+targ() {   # targ VAR VALUE PROG: the seconds the helper gave timeout(1) in front of PROG
+  rm -f "$T/targs"; go PATH="$T/probe:$T/bin:$PATH" TARGS="$T/targs" "$1=$2"
+  grep "^--kill-after=1|[^|]*|$3|" "$T/targs" 2>/dev/null | head -n 1 | cut -d'|' -f2
+}
+for pr in "LANE_TMUX_SECS tmux" "LANE_ENV_READ_SECS bash"; do
+  set -- $pr
+  for vw in 0:10 10000:10 -5:10 abc:10 010:10 1:1 9999:9999; do
+    got=$(targ "$1" "${vw%%:*}" "$2")
+    [ "$got" = "${vw#*:}" ] && ok "$1=${vw%%:*}: timeout(1) in front of $2 gets ${vw#*:}" || bad "$1=${vw%%:*}: $2 got [$got], want ${vw#*:}"
+  done
+done
+set --
 
 # 9 a real tmux server on a private socket (TMUX_TMPDIR under this test's dir): the exact target, and a pane split
 #   later in the session inherits the key while a session whose name only starts with the lane's does not
