@@ -11,12 +11,18 @@ TP="${TP:-$ROOT/scripts/transcripts-push.sh}"
 # base under mktemp passed the lib's 80-char rule and no run got a master). MR holds only the suite's socket dirs;
 # it is /tmp because a short path is the point, and the trap removes it.
 T="$(mktemp -d "${TMPDIR:-/tmp}/pm.XXXXXX")"; MR="$(mktemp -d /tmp/dtm.XXXXXX)"
-# the /tmp fallback is shared with real runs: only namespaces this suite tracked are removed, and /tmp/dtmux-<uid>
-# only empty and only if this suite made it (xreview r1 of 569: on every way out, not only when a check passes)
+# the /tmp fallback is shared with real runs of this user (xreview r1 and r2 of 569). fb_track records a namespace only
+# if it does not exist yet (one that does is never ours to remove), and the root only if it is absent at that look;
+# fb_clean removes the recorded namespaces and then the root, empty only. A run that makes the same root between the
+# look and our run could see its EMPTY root removed; a namespace is the sha of a fresh mktemp base, so another run
+# using one of ours is not a case. INT and TERM end the suite (130/143); cleanup is the one EXIT handler, and it ends a
+# background run of the script under test (KP) before removing its dirs.
 FBL=""; FBROOT=""
-fb_track() { FBL="$FBL $1"; [ -e "${1%/*}" ] || FBROOT="${1%/*}"; }
+fb_track() { [ -e "$1" ] || FBL="$FBL $1"; [ -e "${1%/*}" ] || FBROOT="${1%/*}"; }
 fb_clean() { local n; for n in $FBL; do rm -rf -- "$n"; done; FBL=""; [ -z "$FBROOT" ] || rmdir -- "$FBROOT" 2>/dev/null; FBROOT=""; }
-trap 'chmod -R u+rwx "$T" "$MR" 2>/dev/null; rm -rf -- "$T" "$MR"; fb_clean; [ -z "${XB:-}" ] || rm -rf -- "$XB"' EXIT INT TERM
+on_exit() { [ -z "${KP:-}" ] || { kill -TERM "$KP" 2>/dev/null; wait "$KP" 2>/dev/null; }
+  chmod -R u+rwx "$T" "$MR" 2>/dev/null; rm -rf -- "$T" "$MR"; fb_clean; [ -z "${XB:-}" ] || rm -rf -- "$XB"; }
+trap on_exit EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
@@ -188,7 +194,7 @@ printf '#!/bin/sh\necho $$ > "%s/rsync.pid"; exec sleep 30\n' "$T" > "$T/fakebin
 rm -f "$T/rsync.pid"
 PATH="$T/fakebin:$PATH" TRANSCRIPTS_SSH="$T/bin/mssh" setsid bash "$TP" >/dev/null 2>&1 & KP=$!
 for i in $(seq 1 50); do [ -s "$T/rsync.pid" ] && break; sleep 0.2; done
-kill -9 "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null
+kill -9 "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null; KP=""
 LEFT=$(find "$NS" -mindepth 1 -maxdepth 1 -type d -name 'run.*' 2>/dev/null)
 chk "a SIGKILLed run cannot run its trap: its master dir is still there" '[ -n "$LEFT" ] && [ "$(lg exit)" = 0 ]'
 rm -f "$ST/transcripts-push.lock"
@@ -207,7 +213,7 @@ chk "the run that reclaimed still shared one master and finished ok" '[ "$RC" = 
 reset; rm -f "$T/rsync.pid" "$ST/transcripts-push.lock"
 PATH="$T/fakebin:$PATH" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" >/dev/null 2>&1 & KP=$!
 for i in $(seq 1 50); do [ -s "$T/rsync.pid" ] && break; sleep 0.2; done
-kill -TERM "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null
+kill -TERM "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null; KP=""
 chk "a run stopped by TERM: the master is closed (-O exit) and the run dir is gone" '[ "$(lg exit)" = 1 ] && nsempty'
 
 # ===== 7. xreview r1 #1: a WEDGED master (answers -O check, never completes a client exchange) cannot hang a client
