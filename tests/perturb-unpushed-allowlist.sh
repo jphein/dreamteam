@@ -105,7 +105,7 @@ mut "replace without the identity check" $LIB 'if not same:' 'if False:'
 mut "lock opened blocking"          $LIB 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)' 'os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)'
 mut "hard-linked lock accepted"     $LIB 'if st.st_nlink != 1:' 'if False:'
 mut "findings file opened by name" $LIB 'raw_rows, _ident = read_live(listf)' 'raw_rows = open(listf, "rb").read()'
-mut "remove touches refused records" $LIB 'hit = next((i for i, real in accepted_records(old) if real == target), None)' 'hit = next((i for i, (_n, _raw, rec) in enumerate(recs) if rec is not None and os.path.realpath(rec[0][0]) == target), None)'
+mut "remove touches refused records" $LIB 'hit = next((i for i, real in accepted_in(recs) if real == target), None)' 'hit = next((i for i, (_n, _raw, rec) in enumerate(recs) if rec is not None and os.path.realpath(rec[0][0]) == target), None)'
 mut "remove rebuilds with newline joins" $LIB 'return b"".join(raw for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0' 'return b"\n".join(raw.rstrip(b"\n") for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0'
 mut "line terminators dropped on split" $LIB 'lines = [p + b"\n" for p in parts[:-1]]' 'lines = [p for p in parts[:-1]]'
 mut "duplicate rule not shared (seen never filled)" $LIB '        if not why:
@@ -183,5 +183,21 @@ mut "a crash inside bundle-ok is exit 1" $LIB '        except Exception:        
 mut "the measurement failure is hidden behind held (size)" $LIB '        if unmeasured:
             print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad)' '        if unmeasured and stem not in held:
             print(f"WARN\tmeasurement failed (a bundle could not be verified, so it is neither usable nor proven bad)'
+# PR 494 review round 1: remove's one reading, raw bytes, exit codes, failed writes, durability and the replacement's mode
+mut "remove reads the list twice (judge and delete from two parses)" $LIB 'hit = next((i for i, real in accepted_in(recs) if real == target), None)' 'hit = next((i for i, real in accepted_records(old) if real == target), None)'
+mut "remove re-encodes the kept lines (non-UTF-8 bytes changed)" $LIB 'return b"".join(raw for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0' 'return b"".join(raw.decode("utf-8", "replace").encode("utf-8") for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0'
+mut "duplicates judged by spelling, not resolved path" $LIB '            seen.add(real)' '            seen.add(fields[0])'
+mut "remove's refusals are exit 1 (same as not listed)" $LIB 'return locked_edit(mutate, fail_rc=22)' 'return locked_edit(mutate)'
+mut "a failed write escapes as a crash" $LIB '        except OSError as e:
+            # a failed write' '        except ZeroDivisionError as e:
+            # a failed write'
+mut "a failed write leaves its temp file" $LIB '            _unlink_quiet(tmp)
+            print(f"unpushed-local-only: the list could not be written' '            pass
+            print(f"unpushed-local-only: the list could not be written'
+mut "replacement mode left to the umask" $LIB 'os.fchmod(f.fileno(), 0o600)   # the policy' 'pass   # the policy'
+mut "directory not synced after the rename" $LIB 'os.fsync(dfd)' 'pass'
+mut "a failed directory sync reported as success" $LIB '"the change is not confirmed on disk", file=sys.stderr)
+            return fail_rc' '"the change is not confirmed on disk", file=sys.stderr)
+            return rc'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

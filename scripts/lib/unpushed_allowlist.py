@@ -20,21 +20,31 @@ take the lock, in the window between the last lstat and the replace is outside t
 window and cannot close it); the replace then wins and the swapped-in content is overwritten, never merged.
 Records are judged in order by ONE function (parse_records) used by the reader, add's duplicate check and remove: the first
 valid record for a resolved path is the accepted one, a later one is refused; a refused record is never counted as listed.
-remove deletes only the accepted record and rebuilds the file by concatenation, so every other byte (an unterminated last
-record, refused lines, comments) is unchanged.
+remove judges and deletes from ONE reading, deletes only the accepted record and rebuilds the file by concatenation of the raw
+bytes, so every other byte (an unterminated last record, refused lines, comments, bytes that are not UTF-8) is unchanged.
 A missing file is an empty list.
+Durability and metadata: an edit writes a fresh temp file in the list's directory (fsync), renames it over the list, then
+fsyncs the directory; success is reported only after that. A failed write, rename or temp creation leaves the original as it
+was and removes the temp file; a failed directory sync after the rename is a failure too (the edit is in place, unconfirmed on
+disk). The replacement is a NEW file, mode 0600 whatever the umask, owned by the invoking user: the old file's mode, group,
+ACLs and extended attributes are not preserved.
 
     unpushed_allowlist.py add [--kind no-remote|ahead] <path> <reason> [who]    one line, under a lock, from the live file (exit 0 · 3 already listed ·
-                                                        4 refused · 22 usage · 75 lock held)
+                                                        4 refused · 22 usage · 75 lock held · 1 the list or lock file
+                                                        refused or unreadable, the list changed during the edit, or a failed
+                                                        write or sync: unchanged since Part 1, no other add outcome is 1)
     unpushed_allowlist.py list                          print the file
     unpushed_allowlist.py bundle-ok <repo> <bundle>     exit 0 ok · 1 INVALID (measured) · 2 could not be MEASURED (the verifier timed out or could not run); ok only when the bundle's pack payload is complete (its trailing checksum) and `git bundle verify` accepts it
     unpushed_allowlist.py entries                       valid entries as NUL-terminated `<realpath> <reason> <kind> <stem>` (no byte of a path is a delimiter); refusals on stderr
-    unpushed_allowlist.py remove <path>                 drop the path's line; every other byte stays (exit 1 not listed)
+    unpushed_allowlist.py remove <path>                 drop the path's line; every other byte stays (exit 0 removed · 1 not
+                                                        listed · 22 usage, or the list or lock file refused or unreadable, the
+                                                        list changed during the edit, or a failed write or sync · 75 lock held)
     unpushed_allowlist.py status <bundle-dir> <held-file> <list-file>
                                                         what the CHECK needs: SUPPRESS <kind> <path> (a finding row of the
                                                         list excuses), LISTED n, LOCALONLY n,
                                                         BUNDLED <YYYY-MM-DD>, WARN <text>
-Read-only except add/remove, which write only the list's own directory (a fresh exclusive temp file + rename, lock file beside it).
+Read-only except add/remove, which write only the list's own directory (a fresh exclusive temp file + rename + directory fsync,
+lock file beside it).
 """
 import datetime
 import fcntl
@@ -429,18 +439,29 @@ def open_lock(path):
     return fd
 
 
-def locked_edit(mutate):
-    """one change, from the live file read inside the lock; temp file in the same directory, then rename."""
+def _unlink_quiet(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def locked_edit(mutate, fail_rc=1):
+    """one change, from the live file read inside the lock; temp file in the same directory, then rename, then an fsync of the
+    directory. `fail_rc` is the verb's code for a refused or failed edit (the list or the lock file refused or unreadable, the
+    list changed during the edit, a failed write, rename or sync): 1 for add, 22 for remove (whose 1 means "not listed").
+    The replacement is a NEW file: mode 0600 (set on the descriptor, whatever the umask), owned by the invoking user. The old
+    file's mode, group, ACLs and extended attributes are NOT preserved."""
     d = os.path.dirname(os.path.abspath(LIST))
     try:
         os.makedirs(d, exist_ok=True)
         lockfd = open_lock(LIST + ".lock")
     except NotRegular as e:
         print(f"unpushed-local-only: the lock file is {e}: refused", file=sys.stderr)
-        return 1
+        return fail_rc
     except OSError as e:
         print(f"unpushed-local-only: cannot open the lock: {e}", file=sys.stderr)
-        return 1
+        return fail_rc
     import time
     deadline = time.monotonic() + float(os.environ.get("DREAMTEAM_UNPUSHED_LOCK_WAIT", "10"))
     while True:
@@ -459,18 +480,23 @@ def locked_edit(mutate):
             old, ident = read_live(LIST)
         except NotRegular as e:
             print(f"unpushed-local-only: the list is {e}: refused", file=sys.stderr)
-            return 1
+            return fail_rc
         except OSError as e:
             print(f"unpushed-local-only: cannot read the list: {e}", file=sys.stderr)
-            return 1
+            return fail_rc
         new, rc = mutate(old)
         if new is None:
             return rc
         # a fresh, exclusively created temp file (never a predictable name: that one could be a planted symlink),
         # removed again if anything fails before the rename
-        fd, tmp = tempfile.mkstemp(prefix=".unpushed-local-only.", suffix=".tmp", dir=d)
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".unpushed-local-only.", suffix=".tmp", dir=d)
+        except OSError as e:
+            print(f"unpushed-local-only: cannot create a temp file: {e}; the list is unchanged", file=sys.stderr)
+            return fail_rc
         try:
             with os.fdopen(fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o600)   # the policy, not the umask's: a new file of ours, 0600
                 f.write(new)
                 f.flush()
                 os.fsync(f.fileno())
@@ -487,24 +513,41 @@ def locked_edit(mutate):
             if not same:
                 print("unpushed-local-only: the list changed while it was being edited: refused", file=sys.stderr)
                 os.unlink(tmp)
-                return 1
+                return fail_rc
             os.replace(tmp, LIST)
+        except OSError as e:
+            # a failed write (ENOSPC partway, EIO ...), lstat or rename: nothing was replaced, the original is as it was
+            _unlink_quiet(tmp)
+            print(f"unpushed-local-only: the list could not be written: {e}; it is unchanged", file=sys.stderr)
+            return fail_rc
         except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            _unlink_quiet(tmp)
             raise
+        # the rename is durable only once the directory entry is: fsync the list's directory before reporting success
+        try:
+            dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError as e:
+            print(f"unpushed-local-only: the list was replaced but its directory could not be synced ({e}): "
+                  "the change is not confirmed on disk", file=sys.stderr)
+            return fail_rc
         return rc
     finally:
         os.close(lockfd)
 
 
+def accepted_in(recs):
+    """→ [(index in recs, realpath)] of the ACCEPTED records of ONE reading (parse_records). A refused record (malformed, bad
+    date, a NUL in its path, a later duplicate...) is never counted as listed and never touched by an edit."""
+    return [(i, rec[1]) for i, (_n, _raw, rec) in enumerate(recs) if rec is not None and rec[3] is None]
+
+
 def accepted_records(old):
-    """→ [(index in parse_records(old), realpath)] of the ACCEPTED records, by the reader's own ordered rule (parse_records).
-    A refused record (malformed, bad date, a NUL in its path, a later duplicate...) is never resolved, never counted as listed
-    and never touched by an edit."""
-    return [(i, rec[1]) for i, (_n, _raw, rec) in enumerate(parse_records(old)) if rec is not None and rec[3] is None]
+    """the accepted records of the bytes `old`, by the reader's own ordered rule"""
+    return accepted_in(parse_records(old))
 
 
 def listed_reals(old):
@@ -546,13 +589,15 @@ def cmd_remove(path):
         # only the ACCEPTED record for this path can be removed (the first valid one, the reader's rule): a refused record,
         # a later duplicate included, is left byte for byte. The file is rebuilt by concatenating the kept lines WITH their
         # own terminators, so every other byte stays exactly where it was (an unterminated last record included).
+        # ONE reading: the record judged accepted is the record deleted (a path resolving differently in a second parse
+        # could otherwise delete a record the first one refused).
         recs = parse_records(old)
-        hit = next((i for i, real in accepted_records(old) if real == target), None)
+        hit = next((i for i, real in accepted_in(recs) if real == target), None)
         if hit is None:
             print(f"unpushed-local-only: {path} is not listed", file=sys.stderr)
             return None, 1
         return b"".join(raw for i, (_n, raw, _rec) in enumerate(recs) if i != hit), 0
-    return locked_edit(mutate)
+    return locked_edit(mutate, fail_rc=22)
 
 
 def main(a):

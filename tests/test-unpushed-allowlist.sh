@@ -133,7 +133,8 @@ for verb in add remove; do
   if [ "$verb" = add ]; then args=("$P/ok1" "by decision" jp); else args=("$P/r1"); fi
   ln -sf "$T/lock.target" "$T/swap.link"
   DRV_SWAP_AFTER_LOCK=1 DRV_SWAP_NEW="$T/swap.link" env_ python3 -I "$T/drv.py" "$PYLIB" "$verb" "${args[@]}" >/dev/null 2>&1; rc=$?
-  [ "$rc" != 0 ] && [ "$(cat "$T/lock.target")" = "$LT" ] && [ -L "$LO" ] && ok || bad "$verb: a symlink swapped in after the lock was followed or replaced (rc $rc; symlink still there: $([ -L "$LO" ] && echo yes || echo no); target: $(cat "$T/lock.target"))"
+  want=1; [ "$verb" = remove ] && want=22   # exact codes: add keeps 1; remove says 22, so its 1 only ever means "not listed"
+  [ "$rc" = "$want" ] && [ "$(cat "$T/lock.target")" = "$LT" ] && [ -L "$LO" ] && ok || bad "$verb: a symlink swapped in after the lock was followed or replaced (rc $rc; symlink still there: $([ -L "$LO" ] && echo yes || echo no); target: $(cat "$T/lock.target"))"
   rm -f "${LO:?}"
 done
 # a swap between the read and the replace (a symlink, or another regular file) is a refusal and writes nothing
@@ -216,6 +217,125 @@ rm -f "${LO:?}"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ok1")" > "$T/r
 helper add "$P/r1" "x" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "the editor wrote through a symlinked list"
 out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t0' && printf '%s\n' "$out" | grep -q "symlink" && ok || bad "a symlinked list was read: $out"
 rm -f "${LO:?}"
+# --- review of PR 494, round 1: remove's exit codes, one reading, raw bytes, a failed write, durability and the mode
+# drv2.py: deterministic stubs. DRV_TRACE logs fsync (file or directory, by fstat) and replace in order; DRV_DIRSYNC_FAIL makes a
+# directory fsync raise EIO; DRV_ENOSPC=<marker> writes half of the temp file's bytes, then raises ENOSPC; DRV_REALPATH_FLIP=
+# "<spelling><TAB><later>" answers the first resolution of <spelling> truly and every later one with <later>, and
+# DRV_REALPATH_COUNT=<file> records how many times <spelling> was resolved.
+cat > "$T/drv2.py" <<'PY'
+import errno, importlib.util, os, stat, sys
+s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+E = os.environ.get
+def trace(t):
+    if E("DRV_TRACE"):
+        with open(E("DRV_TRACE"), "a") as f:
+            f.write(t + "\n")
+if E("DRV_TRACE") or E("DRV_DIRSYNC_FAIL"):
+    _fsync, _replace = m.os.fsync, m.os.replace
+    def fsync_(fd):
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            trace("fsync-dir %d" % st.st_ino)
+            if E("DRV_DIRSYNC_FAIL"):
+                raise OSError(errno.EIO, "injected directory sync failure")
+        else:
+            trace("fsync-file")
+        return _fsync(fd)
+    def replace_(a, b):
+        r = _replace(a, b); trace("replace"); return r
+    m.os.fsync, m.os.replace = fsync_, replace_
+if E("DRV_ENOSPC"):
+    _fdopen = m.os.fdopen
+    class Half:
+        def __init__(self, f): self.f = f
+        def __enter__(self): return self
+        def __exit__(self, *a): self.f.close(); return False
+        def write(self, b):
+            self.f.write(b[: len(b) // 2]); self.f.flush()
+            with open(E("DRV_ENOSPC"), "w") as t:
+                t.write("fired\n")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        def __getattr__(self, k): return getattr(self.f, k)
+    def fdopen_(fd, mode="r", *a, **k):
+        f = _fdopen(fd, mode, *a, **k)
+        return Half(f) if "w" in mode else f
+    m.os.fdopen = fdopen_
+if E("DRV_REALPATH_FLIP"):
+    spelling, later = E("DRV_REALPATH_FLIP").split("\t")
+    _rp, calls = m.os.path.realpath, []
+    def realpath_(p, *a, **k):
+        if p == spelling:
+            calls.append(p)
+            if E("DRV_REALPATH_COUNT"):
+                with open(E("DRV_REALPATH_COUNT"), "w") as f:
+                    f.write("%d\n" % len(calls))
+            if len(calls) > 1:
+                return later
+        return _rp(p, *a, **k)
+    m.os.path.realpath = realpath_
+sys.exit(m.main(["x"] + sys.argv[2:]))
+PY
+tmps() { find "$T/cfg" -name '.unpushed-local-only.*' ! -name '.unpushed-local-only.4242.tmp' ! -name '*.lock'; }
+# (1) an accepted record among comments and refused rows that hold a \xff byte: only that record goes, every other byte stays
+printf '# owner note \377\n%s\tr\377\t2026-13-45\top\n%s\taccepted\t2026-12-10\top\n%s/bad\377name\tr\t2026-12-10\top\n\377 not a record\n%s\tkeep \377\t2026-12-10\top' "$R2" "$R1" "$P" "$R3" > "$LO"
+printf '# owner note \377\n%s\tr\377\t2026-13-45\top\n%s/bad\377name\tr\t2026-12-10\top\n\377 not a record\n%s\tkeep \377\t2026-12-10\top' "$R2" "$P" "$R3" > "$T/ff.expect"
+[ "$(LC_ALL=C tr -cd '\377' < "$LO" | wc -c)" = 5 ] && ok || bad "positive control: the \\xff fixture does not hold five 0xff bytes"
+out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t2' && [ "$(printf '%s\n' "$out" | grep -c refused)" = 3 ] && ok || bad "the reader's view of the \\xff fixture: $out"
+helper remove "$P/r1" >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && cmp -s "$LO" "$T/ff.expect" && [ -z "$(tmps)" ] && ok || bad "remove among \\xff rows: rc $rc, bytes: $(od -c "$LO" | head -4), temps: $(tmps)"
+# (2) an alias/canonical duplicate pair: two spellings, one resolved path. The alias (first) is the accepted record; either
+# spelling removes it and the refused canonical duplicate stays byte for byte
+ln -s "$P/r1" "$P/alias"
+printf '%s\tfirst\t2026-12-10\top\n%s\tsecond\t2026-12-10\top\n' "$P/alias" "$R1" > "$T/al.orig"; printf '%s\tsecond\t2026-12-10\top\n' "$R1" > "$T/al.expect"
+cp "$T/al.orig" "$LO"; out=$(status)
+printf '%s\n' "$out" | grep -qx $'LISTED\t1' && printf '%s\n' "$out" | grep -q "line 2 refused: duplicate path" && ok || bad "status on an alias/canonical pair: $out"
+for spelling in "$P/r1" "$P/alias"; do
+  cp "$T/al.orig" "$LO"; helper remove "$spelling" >/dev/null 2>&1; rc=$?
+  [ "$rc" = 0 ] && cmp -s "$LO" "$T/al.expect" && [ -z "$(tmps)" ] && ok || bad "remove $spelling of an alias/canonical pair: rc $rc, left: $(cat "$LO"), temps: $(tmps)"
+done
+# (3) ONE reading: the alias resolves to r1 at the first resolution and to r2 at any later one. remove judges and deletes from
+# the same reading, so the alias record (accepted) goes and the canonical duplicate (refused by that reading) stays
+cp "$T/al.orig" "$LO"; rm -f "${T:?}/flip.count"
+DRV_REALPATH_FLIP="$P/alias"$'\t'"$R2" DRV_REALPATH_COUNT="$T/flip.count" env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && cmp -s "$LO" "$T/al.expect" && [ -z "$(tmps)" ] && ok || bad "remove deleted a record its first reading refused: rc $rc, left: $(cat "$LO")"
+[ "$(cat "$T/flip.count" 2>/dev/null)" = 1 ] && ok || bad "remove resolved the listed alias $(cat "$T/flip.count" 2>/dev/null) times (one reading resolves it once)"
+# (4) a write that fails partway (ENOSPC after half the bytes): exit 22, the original byte for byte, no temp file left
+printf "$A1\n$A2\n$A3\n" > "$LO"; cp "$LO" "$T/ns.orig"; rm -f "${T:?}/ns.fired"
+DRV_ENOSPC="$T/ns.fired" env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r2" >/dev/null 2>"$T/ns.err"; rc=$?
+[ -s "$T/ns.fired" ] && ok || bad "positive control: the ENOSPC stub never fired"
+[ "$rc" = 22 ] && cmp -s "$LO" "$T/ns.orig" && [ -z "$(tmps)" ] && grep -q "No space left" "$T/ns.err" && ! grep -q Traceback "$T/ns.err" && ok || bad "remove on ENOSPC: rc $rc, temps: $(tmps), err: $(head -c 300 "$T/ns.err")"
+# (5) remove's refusals are 22, never 1 (1 is "not listed"): a symlinked list, an unreadable list, a refused lock file, a list
+# swapped between the read and the replace. Each leaves what was there as it was and no temp file
+rm -f "${LO:?}"; printf "$A1\n" > "$T/real2.tsv"; cp "$T/real2.tsv" "$T/real2.orig"; ln -s "$T/real2.tsv" "$LO"
+helper remove "$P/r1" >/dev/null 2>&1; rc=$?
+[ "$rc" = 22 ] && [ -L "$LO" ] && cmp -s "$T/real2.tsv" "$T/real2.orig" && [ -z "$(tmps)" ] && ok || bad "remove on a symlinked list: rc $rc"
+rm -f "${LO:?}"
+if [ "$(id -u)" != 0 ]; then
+  printf "$A1\n" > "$LO"; cp "$LO" "$T/ur.orig"; chmod 000 "$LO"
+  helper remove "$P/r1" >/dev/null 2>&1; rc=$?; chmod 600 "$LO"
+  [ "$rc" = 22 ] && cmp -s "$LO" "$T/ur.orig" && [ -z "$(tmps)" ] && ok || bad "remove on an unreadable list: rc $rc"
+fi
+printf "$A1\n" > "$LO"; cp "$LO" "$T/lk.orig"; rm -rf "${LO:?}.lock"; : > "$T/lock.victim"; ln -s "$T/lock.victim" "$LO.lock"
+helper remove "$P/r1" >/dev/null 2>&1; rc=$?
+[ "$rc" = 22 ] && cmp -s "$LO" "$T/lk.orig" && [ ! -s "$T/lock.victim" ] && ok || bad "remove with a symlinked lock file: rc $rc"
+rm -f "${LO:?}.lock"
+printf "$A1\n" > "$LO"; rm -f "${T:?}/swap.new"; printf 'other\n' > "$T/swap.new"
+DRV_SWAP_AFTER_READ=1 DRV_SWAP_NEW="$T/swap.new" env_ python3 -I "$T/drv.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
+[ "$rc" = 22 ] && [ "$(cat "$LO")" = other ] && [ -z "$(tmps)" ] && ok || bad "remove on a list swapped after the read: rc $rc, content $(cat "$LO")"
+# (6) the replacement is a NEW file: mode 0600 whatever the umask and the old mode, owned by the invoking user (nothing preserved)
+printf "$A1\n$A2\n" > "$LO"; chmod 644 "$LO"; printf "$A1\n" > "$T/md.expect"
+( umask 0277; helper remove "$P/r2" >/dev/null 2>&1 ); rc=$?
+[ "$rc" = 0 ] && [ "$(stat -c %a "$LO")" = 600 ] && [ "$(stat -c %u "$LO")" = "$(id -u)" ] && cmp -s "$LO" "$T/md.expect" && [ -z "$(tmps)" ] && ok || bad "the replacement's mode/owner: rc $rc, $(stat -c '%a %u' "$LO")"
+rm -f "${LO:?}"
+# (7) durability: the temp file is synced, renamed, THEN the list's directory is synced, before success is reported
+printf "$A1\n$A2\n" > "$LO"; rm -f "${T:?}/sync.trace"
+DRV_TRACE="$T/sync.trace" env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r2" >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(tr '\n' ' ' < "$T/sync.trace")" = "fsync-file replace fsync-dir $(stat -c %i "$T/cfg") " ] && cmp -s "$LO" "$T/md.expect" && ok || bad "remove's sync order: rc $rc, trace: $(tr '\n' ' ' < "$T/sync.trace")"
+# a directory sync that fails is not success: exit 22 (the rename is done, so the list holds the edit, unconfirmed on disk)
+printf "$A1\n$A2\n" > "$LO"
+DRV_DIRSYNC_FAIL=1 env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r2" >/dev/null 2>"$T/ds.err"; rc=$?
+[ "$rc" = 22 ] && grep -q "not confirmed" "$T/ds.err" && cmp -s "$LO" "$T/md.expect" && [ -z "$(tmps)" ] && ok || bad "remove with a failed directory sync: rc $rc, err: $(head -c 300 "$T/ds.err")"
+rm -f "${LO:?}" "${P:?}/alias"
 
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written with ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"

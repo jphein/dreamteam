@@ -13,9 +13,12 @@ entry replaces the patch's edit of that file.
   (refused) lines, blank lines and comments are unchanged.
 - Existing records are validated (`check_line`) before any `realpath`, so a NUL path or a bad date blocks nothing and is never a
   duplicate.
-- The live list is opened under the lock with O_NOFOLLOW and fstat'd. A symlink swapped in after the lock is refused (22) and left as
-  it was.
-- Exit codes: 0 removed · 1 not listed · 22 usage or a refused list.
+- The live list is opened under the lock with O_NOFOLLOW and fstat'd. A symlink swapped in after the lock is refused and left as it
+  was (remove 22, add 1; see the exit codes below).
+- Exit codes of remove: 0 removed · 1 not listed (and nothing else) · 22 usage, the list or lock file refused or unreadable, the
+  list changed during the edit, or a failed write, rename or sync · 75 the lock is held. add keeps 1 for the same refusals and
+  failures: that is its documented contract since Part 1 and no other add outcome is 1 (3 listed, 4 refused), so it stays for
+  compatibility. Before review round 1 below, remove returned 1 for these as well, which the docs did not say.
 - **Contract (narrowed, kept from review round 5 of Part 1):** the lock covers cooperating runs of this helper. An external same-user
   swap, or a writer that does not take the lock, between the final lstat and `os.replace` is outside the contract. The identity check
   narrows that window and cannot close it; the replace then wins, the swapped-in content is overwritten and never merged, and no temp
@@ -65,3 +68,81 @@ entry replaces the patch's edit of that file.
 
 **Not covered:** an external writer that does not take the lock (outside the contract, above); the CHECK's reading of a list edited by
 remove is the same reader as for add, not tested again here.
+
+## Review round 1 (cross-model, on the PR head 1ad27f1)
+
+**What changed** (`scripts/lib/unpushed_allowlist.py`, `scripts/unpushed-local-only.sh`):
+1. **Durability.** After `os.replace`, the list's directory is opened `O_DIRECTORY` and fsynced. Success is reported only after
+   that. A failed directory sync is exit 22 for remove (the rename is done, so the list holds the edit, but it is not confirmed on
+   disk). A write, rename or temp-creation failure (ENOSPC partway included) is handled, never a traceback: the temp file is
+   removed, the original stays byte for byte, and the exit is 22 for remove, 1 for add.
+   **Mode and ownership policy:** the replacement is a NEW file. It is `fchmod` 0600 on the descriptor, whatever the umask, and
+   owned by the invoking user. The old file's mode, group, ACLs and xattrs are not preserved.
+2. **One reading.** remove takes the hit from the single `parse_records` it rebuilds from (`accepted_in(recs)`). It no longer
+   parses a second time through `accepted_records(old)`, so a path that resolves differently in a second parse cannot make remove
+   delete a record that the first parse refused.
+3. **Exit codes.** remove's refusals and failures are 22. See the rule above for why add keeps 1.
+
+**Suite:** `tests/test-unpushed-allowlist.sh`, 97 checks (80 + 17 new; the unreadable-list check is skipped when run as root).
+- **Red first:** the new file against the unchanged 1ad27f1 code gives 86 passed, 11 failed. The 11:
+  - the symlink-after-lock loop for remove, now exact (rc 1, wanted 22);
+  - the alias flip deletes the refused record;
+  - the alias is resolved twice;
+  - ENOSPC (a traceback, rc 1);
+  - a symlinked list, an unreadable list, a symlinked lock file, and a swap after the read (each rc 1);
+  - the mode under umask 0277 (0400);
+  - the sync order (no directory fsync);
+  - a failed directory sync (rc 0).
+- **Green after the fix:** 97 passed, 0 failed. `tests/test-unpushed-bundle.sh` passes 188/0.
+- **New fixtures, each with an exact exit code, exact surviving bytes (`cmp`) and no temp file left:**
+  - an accepted record among a comment and refused rows that hold `\xff` (bad date, bad name, no reason) and an accepted
+    unterminated record holding `\xff`, with a positive control that the file holds five 0xff bytes;
+  - an alias/canonical duplicate pair, removed by either spelling;
+  - the same pair under a deterministic realpath stub that answers the alias's first resolution truly and every later one with
+    another repo (the alias must be resolved exactly once);
+  - a write stub that writes half the temp file and raises ENOSPC (the original is unchanged; a marker proves the stub fired);
+  - the four refusals above at exactly 22;
+  - the replacement's mode and owner (0644 before, 0600 after, under umask 0277);
+  - the order `fsync-file replace fsync-dir <inode of the list's directory>`, and a failed directory sync.
+- The symlink-after-lock loop now requires exactly 1 (add) and 22 (remove), not just any nonzero exit.
+- The 7 new checks that were already green at 1ad27f1 are coverage pins: the `\xff` fixture (3) and the plain alias pair (3) test
+  behaviour the old code already had, and the ENOSPC positive control (1). The `\xff` fixture was shown red by hand with mutant
+  127 on a scratch copy: 96 passed, 1 failed, only that fixture (0xff came back as EF BF BD). The alias pair is pinned by mutant
+  128, which has not been run yet.
+
+**Mutants** (`tests/perturb-unpushed-allowlist.sh`, 134 now; numbers at this head). Mutant 76, "remove touches refused records",
+is repointed to the `accepted_in(recs)` line. Nine are new, one per new rule, and each was checked to apply and compile:
+- 126 remove reads the list twice;
+- 127 remove re-encodes the kept lines;
+- 128 duplicates judged by spelling, not resolved path;
+- 129 remove's refusals are exit 1;
+- 130 a failed write escapes as a crash;
+- 131 a failed write leaves its temp file;
+- 132 replacement mode left to the umask;
+- 133 directory not synced after the rename;
+- 134 a failed directory sync reported as success.
+
+Only 127 has been run so far (by hand, red). The rest are run by the runner on the mutant host.
+
+**The remove-specific subset versus the full runner.** The acceptance check for this PR is the remove subset,
+`PERTURB_ONLY="76 77 78 126 127 128 129 130 131 132 133 134"`, which must come back all red. The FULL runner does not pass at this
+head and is not an acceptance check here: its last line requires zero not-red and zero not-applied mutants. A pattern-presence
+pass at this head (each mutant applied in memory, no suite run) finds these 14 stale mutants whose patterns are absent:
+- 61 .git identity not compared;
+- 86 allowlist inside the checks dir accepted;
+- 87 allowlist inside the state dir accepted;
+- 88 hard link to a state file not compared;
+- 90 allowlist path not resolved through symlinks;
+- 91 collision guard first: disabled;
+- 92 guard and publication wrapper both absent;
+- 97 unresolvable allowlist path ignored;
+- 98 CHECK believes a bundle on git bundle verify alone;
+- 99 the pack trailing checksum is not compared;
+- 103 the newest bundle file counts even when it is invalid;
+- 104 invalid files take retention slots;
+- 107 pack validation open can block on a FIFO;
+- 108 pack validation follows a symlink.
+
+Mutant 115, "invalid/ as a symlink is followed", applies but was NOT RED in the 2026-12-17 run. All 15 are the same on main and
+none is a remove mutant. They are repointed in their own test-only PR. (The mutant numbers quoted earlier in this entry are from
+the 2026-12-17 file and have shifted since.)
