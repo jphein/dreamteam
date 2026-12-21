@@ -84,7 +84,7 @@ m "dated: any owner"                '[[ "$DOWNER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,3
 m "dated: the same mark twice"      '&& die 4 "already due' '&& true "already due'
 m "dated: a closed row dated"       '&& die 22 "that row is closed' '&& true "that row is closed'
 m "closed: closed twice"            '&& die 4 "already closed' '&& true "already closed'
-m "closed: a ; in the reason"       "*';'*) die 22" "*';'*) :"
+m "closed: a ; in the reason"       "*';'*) die 22 \"the reason holds a ';'" "*';'*) : \"the reason holds a ';'"   # not the --cmd-lost one
 m "closed: no length cap"           '[ "${#CREASON}" -le 200 ]' '[ "${#CREASON}" -le 2000 ]'
 m "closed: the mark skips the public check" 'then printf '"'"'%s\n'"'"' "$MTEXT" > "$W/mark"; public_check "$W/mark"' 'then :'
 m "closed: an empty reason"         '[ -n "$CREASON" ] || die 22' 'true || die 22'

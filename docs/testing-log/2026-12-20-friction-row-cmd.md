@@ -65,4 +65,9 @@ ignored, the warn paths made to refuse).
 The gate at 7b00a2f had one red, tests/test-perturb-bytecode.sh: both friction-row mutant runners now carry the exact
 bytecode rule line (PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc).
 
+The record pass of `tests/perturb-friction-row.sh` found "closed: a ; in the reason" NOT APPLIED: its anchor
+`*';'*) die 22` now also matches the `--cmd-lost` reason check, so it occurred twice. The anchor now carries the
+`--closed` message text (`the reason holds a ';'`); all 75 anchors occur exactly once. Red by hand on a copy with that
+mutant (199 passed, 1 failed: the reason `x; fixed: …` gave rc 0). The `--cmd-lost` `;` refusal has no mutant of its own.
+
 Not covered: a name the contacts set does not hold; a mail id written in upper case or split by spaces.
