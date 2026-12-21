@@ -25,8 +25,9 @@ summary file gets one line: `mode=<m> kept=K foreign=F unknown=U failed=X[ why=<
               phase running past its deadline (why=deadline; TRANSCRIPTS_ORIGIN_DEADLINE, unix seconds, or
               TRANSCRIPTS_ORIGIN_BUDGET_S from now, default 300 s). The deadline is one interval timer over each
               whole request, status included (connect, headers and every read of the body: a body that trickles in
-              cannot outlast it), and it is checked again before anything is written, in every mode and for a call
-              with no records, so files kept before a late lookup are dropped with the rest
+              cannot outlast it). A request that runs out drops the files kept before it. Every call in a
+              Syncthing folder makes the status request first, so a call with no records past the deadline is
+              mode=error too (the caller's three calls share one deadline)
 unknown counts files Syncthing answered for but cannot place: not scanned yet (404), an answer without a usable
 version vector, or an answer of the wrong shape. The shape is Syncthing's own serialization (protocol.ShortID and
 Vector.String): modifiedBy is a 7-character base32 short id ([A-Z2-7]{7}), and each version entry is
@@ -232,8 +233,6 @@ def main(argv):
                         foreign += 1
                 if asked and failed == asked:
                     raise Unusable("lookups")
-        if time.time() >= deadline:   # every mode, a call with no records too: past the deadline nothing is published
-            raise Unusable("deadline")
     except Unusable as e:
         mode, why, kept, unknown, foreign, failed = "error", str(e), [], len(recs), 0, 0
     line = f"mode={mode} kept={len(kept)} foreign={foreign} unknown={unknown} failed={failed}" + \
