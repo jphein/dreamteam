@@ -41,6 +41,9 @@ m "the check not made canonical"       'near=$canon; while' 'near=$base; while'
 m "no check after the mkdir"           'if ram "$canon"; then' 'if false; then'
 m "the canonical path used for TMPDIR" 'mktemp -d "$base/XXXXXX"' 'mktemp -d "$canon/XXXXXX"'
 m "an unreadable filesystem taken for a disk" '[ -z "$fs" ] || [ "$fs" = tmpfs ]' '[ "$fs" = tmpfs ]'
+m "df's failure ignored"               '2>/dev/null) || return 0' '2>/dev/null) || :'
+m "a control character in the base accepted" '*[[:cntrl:]]*) echo' 'never-matches) echo'
+m "no check on the run dir"            'if ram "$d"; then' 'if false; then'
 m "the shared base removed on a refusal" 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
   exit 78' 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
   rmdir -- "$base" 2>/dev/null; exit 78'

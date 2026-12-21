@@ -13,8 +13,10 @@
 # is checked through its canonical path (realpath -m), so a ".." after a missing name or a symlinked parent cannot take
 # the check to another filesystem, while TMPDIR keeps the base's own spelling (a symlinked HOME stays short); the base
 # itself is checked again after the mkdir (a mount made in between), and that refusal leaves the empty base, which
-# another job may be using (xreview r2, r3 of 568). A filesystem type df cannot read counts as a tmpfs: never assumed
-# to be a disk.
+# another job may be using (xreview r2, r3 of 568). A filesystem type df cannot read (no answer, or df fails) counts as
+# a tmpfs: never assumed to be a disk; a df without GNU --output (busybox) therefore needs LANE_TMP_ALLOW_TMPFS=1. The
+# run directory is checked a third time once made (removed on a refusal). A tmpfs mounted over the base while the
+# command runs is not watched. A base holding a control character (a newline a $( ) would drop) refuses (r4).
 # heavy-run.sh runs every job through this script.
 #
 # Env: LANE_TMP_BASE (default ~/.cache/hr); LANE_TMP_ALLOW_TMPFS=1 to allow a tmpfs base. LANE and HEAVY_RUN_WHO are
@@ -28,11 +30,13 @@
 set -u
 [ $# -ge 1 ] || { echo "usage: lane-tmp-run.sh <command...>" >&2; exit 64; }
 base="${LANE_TMP_BASE:-${HOME:-$(cd ~ && pwd)}/.cache/hr}"
+case "$base" in *[[:cntrl:]]*) echo "lane-tmp-run: the base holds a control character; not run" >&2; exit 70 ;; esac
 canon=$(realpath -m -- "$base") || { echo "lane-tmp-run: cannot resolve $base" >&2; exit 70; }
 ram() {   # true when $1 is on a tmpfs, or df cannot say (unless a tmpfs is allowed)
   local fs
   [ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] || return 1
-  fs=$(df --output=fstype -- "$1" 2>/dev/null | tail -n +2 | tail -1 | tr -d ' ')
+  fs=$(df --output=fstype -- "$1" 2>/dev/null) || return 0
+  fs=$(printf '%s\n' "$fs" | tail -n +2 | tail -1 | tr -d ' ')
   [ -z "$fs" ] || [ "$fs" = tmpfs ]
 }
 near=$canon; while [ ! -e "$near" ] && [ "$near" != / ]; do near=$(dirname -- "$near"); done
@@ -46,6 +50,10 @@ if ram "$canon"; then
   exit 78
 fi
 d=$(mktemp -d "$base/XXXXXX") || { echo "lane-tmp-run: cannot make a directory in $base" >&2; exit 70; }
+if ram "$d"; then
+  echo "lane-tmp-run: $d is on a tmpfs (RAM), or df cannot tell, found once made (removed); not run" >&2
+  rm -rf -- "$d"; exit 78
+fi
 child=""
 cleanup() { [ -n "$child" ] && kill "$child" 2>/dev/null; rm -rf -- "$d"; }
 trap cleanup EXIT
