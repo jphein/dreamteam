@@ -180,6 +180,8 @@ stampof has.dot > "$D/has.dot.json"; touch -d '-40 days' "$D/has.dot.json"
 stampof sid-T1 > "$D/.stamp.OLD123"; touch -d '-20 minutes' "$D/.stamp.OLD123"; stampof sid-T2 > "$D/.stamp.NEW123"
 printf 'notes, not a stamp\n' > "$D/.stamp.ABC123"; touch -d '-20 minutes' "$D/.stamp.ABC123"
 stampof '../x' > "$D/.stamp.BAD123"; touch -d '-20 minutes' "$D/.stamp.BAD123"
+# a session id with a trailing newline is outside the alphabet too (xreview #543 r3: jq's ^…$ let "sid\n" through)
+stampof $'sid-NL\n' > "$D/.stamp.NLI123"; touch -d '-20 minutes' "$D/.stamp.NLI123"
 run "$(ev PostCompact sid-A1 "$P")"
 [ ! -e "$D/sid-B2.json" ] && ok "prune: a 31-day-old stamp removed" || bad "prune: 31-day stamp kept"
 [ -f "$S" ] && [ -f "$D/notes.txt" ] && ok "prune: fresh stamps and other files kept" || bad "prune: fresh or other file removed: $(ls -A "$D")"
@@ -191,6 +193,8 @@ run "$(ev PostCompact sid-A1 "$P")"
 [ "$(cat "$D/.stamp.ABC123" 2>/dev/null)" = 'notes, not a stamp' ] && [ -e "$D/.stamp.BAD123" ] \
   && ok "prune: an unrelated file under a temp's name kept (other content; a stamp-shaped file with no valid session id)" \
   || bad "prune: unrelated .stamp file removed: $(ls -A "$D")"
+[ -e "$D/.stamp.NLI123" ] && ok "prune: a temp whose session id ends in a newline kept (not a valid session id)" \
+  || bad "prune: newline session id temp removed: $(ls -A "$D")"
 touch -d '-29 days' "$S"; COMPACT_STAMP_DAYS=30 run "$(ev PostCompact sid-Z9 "$P")"
 [ -f "$S" ] && ok "prune: a 29-day-old stamp kept (the boundary)" || bad "prune: 29-day stamp removed"
 touch -d '-3 days' "$S"; COMPACT_STAMP_DAYS=2 run "$(ev PostCompact sid-Z9 "$P")"

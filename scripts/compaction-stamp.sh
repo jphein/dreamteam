@@ -63,7 +63,8 @@ line="$(jq -cn --arg ts "$(date -d "@$now" -Iseconds)" --argjson epoch "$now" --
   && [ -n "$line" ] || say "couldn't build the stamp"
 [ "${#line}" -le 2048 ] || say "stamp too long, skipped"
 # is_stamp <path> <sid>: the path is a stamp for that session (the definition in the header); an empty <sid>: a stamp for
-# any valid session id (how a temp of ours is told from any other file under a temp's name)
+# any valid session id (how a temp of ours is told from any other file under a temp's name). The id's anchors are \A and
+# \z: jq's ^ and $ also match at a newline, so "sid\n" passed them (xreview #543 r3).
 is_stamp() {
   local sz
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
@@ -71,7 +72,7 @@ is_stamp() {
   jq -se --arg s "$2" 'length == 1 and (.[0] | type == "object"
       and (keys == ["epoch","host","project","session_id","tmux","trigger","ts"])
       and (.session_id | type == "string")
-      and (if $s == "" then (.session_id | test("^[A-Za-z0-9_-]{1,128}$")) else .session_id == $s end)
+      and (if $s == "" then (.session_id | test("\\A[A-Za-z0-9_-]{1,128}\\z")) else .session_id == $s end)
       and (.epoch | type == "number")
       and ([.ts, .host, .tmux, .project, .trigger] | all(type == "string")))' < "$1" >/dev/null 2>&1
 }

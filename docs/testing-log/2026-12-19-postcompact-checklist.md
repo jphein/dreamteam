@@ -112,6 +112,12 @@ nothing on stderr. Under M36 on a copy: 92 passed, 2 failed (the lookup left run
 94/0, alone 525-539 ms over four runs. M36 now names `stamp alone, hung tmux`. Every stub the new checks start is ended
 by its pid (checked by its cmdline), never by pattern.
 
+**Round 3 (19f1842, MERGE-AFTER-FIXES): the temp's session id anchors.** jq's `^` and `$` also match at a newline, so
+an aged `.stamp.*` whose `session_id` was `"sid-NL\n"` passed the alphabet test and was pruned, though it is no valid
+session id. The test now uses `\A` and `\z`. A new fixture (`.stamp.NLI123`, that id, 20 minutes old) must be kept:
+red at 19f1842 (94 passed, 1 failed, exactly that assertion), green at the fix (95/0). M38 puts the `^…$` anchors back
+and names that assertion; M34 points at the new text. `--count`: 38 mutants, 43 edits, 0 not exactly once.
+
 **Also run:** `tests/test-compact-log.sh` (its byte-for-byte check of the hook's stdout still holds: the baseline it
 builds keeps the new code), `tests/test-lifecycle.sh`, `tests/test-palace.sh`, `tests/test-perturb-bytecode.sh`,
 `tests/test-testing-log.sh`.
