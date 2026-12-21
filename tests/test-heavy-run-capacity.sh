@@ -365,6 +365,21 @@ timeout 30 env PATH="$T/dshim:$T/mshim:$PATH" MSEQ_TARGET="$T/meminfo" MSEQ_N="$
 [ -e "$T/reach1" ] && [ $rc -eq 75 ] && [ ! -e "$T/ran1b" ] && grep -q 'at or after the 4s deadline' "$T/e1b" \
   && ok "9c: after a post-lock memory release, a retry that wins the lock past the deadline: 75, CMD not run" \
   || bad "9c: late retry after the memory release: rc $rc ran $([ -e "$T/ran1b" ] && echo yes || echo no) scan-slowed $([ -e "$T/reach1" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e1b")"
+# 1c (xreview r4 of 571, finding 1): a holder that outlasts the deadline. With under a second left the wait truncated to
+#     0 s and every later look made a non-blocking try with no sleep: a busy poll to the deadline. A flock shim counts the
+#     tries; after the first look a failed try sleeps (at most to the deadline), so a 1 s wait makes a handful, not dozens
+mkdir -p "$T/fshim"; RFL=$(command -v flock)
+{ printf '#!/usr/bin/env bash\n'; printf 'echo x >> "$FLK_LOG"\n'; printf 'exec %q "$@"\n' "$RFL"; } > "$T/fshim/flock"
+chmod +x "$T/fshim/flock"
+mi 8000000; rm -f "$T/rel3" "$T/hl3" "$T/flk.log" "$T/ran1c" "$T/e1c"
+bg flock "$T/small9c" bash -c "touch '$T/hl3'; for i in \$(seq 600); do [ -e '$T/rel3' ] && break; sleep 0.05; done"
+waitfor "[ -e '$T/hl3' ]" || bad "9c 1c: the lock holder never started"
+timeout 30 env PATH="$T/fshim:$PATH" FLK_LOG="$T/flk.log" bash "$S" --small --wait 1 -- touch "$T/ran1c" 2> "$T/e1c" </dev/null; rc=$?
+: > "$T/rel3"
+TRIES=$(grep -c . "$T/flk.log" 2>/dev/null); TRIES=${TRIES:-0}
+[ $rc -eq 75 ] && [ ! -e "$T/ran1c" ] && [ "$TRIES" -ge 1 ] && [ "$TRIES" -le 4 ] && grep -q 'not acquired in 1s' "$T/e1c" \
+  && ok "9c: a holder past a 1s deadline: $TRIES lock tries, then 75, CMD not run (no busy poll in the last second)" \
+  || bad "9c: holder past the deadline: rc $rc, $TRIES lock tries (want 1-4), ran $([ -e "$T/ran1c" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e1c" | cut -c1-200)"
 rm -f "$(tk 1)"
 kill "$tp" 2>/dev/null
 gfl=$(sed -n 's/.*HEAVY_RUN_MEM_FLOOR_MB:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
