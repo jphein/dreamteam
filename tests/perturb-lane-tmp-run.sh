@@ -34,12 +34,14 @@ m "the job not killed with the wrapper" '[ -n "$child" ] && kill "$child" 2>/dev
 m "TERM ignored"                       "trap 'exit 143' TERM" "trap '' TERM"
 m "INT and HUP not trapped"            "trap 'exit 130' INT HUP" ':'
 m "the job's status dropped"           'exit "$rc"' 'exit 0'
-m "a tmpfs base accepted"              '= tmpfs ]; then' '= never ]; then'
+m "a tmpfs base accepted"              '= tmpfs ]; }' '= never ]; }'
 m "LANE_TMP_ALLOW_TMPFS ignored"       '[ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] && ' ''
 m "the base made before the tmpfs check" 'near=$base; while' 'mkdir -p -- "$base"; near=$base; while'
-m "the shared base removed on a refusal" '  exit 78
-fi' '  rmdir -- "$base" 2>/dev/null; exit 78
-fi'
+m "the base not made canonical"        'base=$(realpath -m -- "$base") ||' 'true ||'
+m "no check after the mkdir"           'if ram "$base"; then' 'if false; then'
+m "the shared base removed on a refusal" 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
+  exit 78' 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
+  rmdir -- "$base" 2>/dev/null; exit 78'
 m "the job gets SIGINT ignored"        'env --default-signal=INT,QUIT -- "$@" &' '"$@" &'
 m "no PYTHONPYCACHEPREFIX"             'PYTHONPYCACHEPREFIX="$d/pyc" ' ''
 m "no command accepted"                '[ $# -ge 1 ] ||' 'true ||'

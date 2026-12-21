@@ -384,7 +384,7 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
 # The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONPYCACHEPREFIX,
-# ~/.cache/hr/<id> (short, so a unix socket under it fits), removed on every way out, never a tmpfs (78, CMD not run). On a --host
+# ~/.cache/hr/<id> (short: headroom for a unix socket under it), removed on every way out, never a tmpfs (78, CMD not run). On a --host
 # run this is the far host's own copy of both scripts, so the job is wrapped there. A --small job is wrapped too, outside
 # its ionice and nice, so CMD stays the job they run. A tree without it runs CMD as before.
 JOB=("$@"); LTR="$(dirname -- "$(readlink -f -- "$0")")/lane-tmp-run.sh"
