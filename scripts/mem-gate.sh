@@ -89,6 +89,7 @@ flock -w "$HLOCK_WAIT" 9 || invalid "host lock $HLOCK not taken within ${HLOCK_W
 RESV_OUT=$(bash "$RSV" outstanding --locked 2>"$STATE_ERR") || invalid "cannot read the outstanding reservations ($(head -c 160 "$STATE_ERR" 2>/dev/null))"
 read -r RESV_MB RESV_N <<<"$RESV_OUT"
 dreamteam_uint "${RESV_MB:-x}" "$MAXMB" && dreamteam_uint "${RESV_N:-x}" 100000 || invalid "outstanding reservations unreadable ('${RESV_MB:-}' '${RESV_N:-}')"
+RESV_MB=$((10#$RESV_MB)); RESV_N=$((10#$RESV_N))   # decimal from here on: 08 is not an arithmetic error, 010 is not 8
 
 # --- measure RAM (instant — this is the real OOM guard, runs BEFORE the count) ---
 AVAIL=$(free -m | awk '/^Mem:/{print $7}')
@@ -105,11 +106,15 @@ BUDGET=$(( HEADROOM / PER_AGENT )); [ "$BUDGET" -lt 0 ] && BUDGET=0
 # count, whose CLI half (`claude agents --json`) can take 4 s inside the hook's 5 s timeout, and a timed-out hook is
 # no block. So a RAM block counts processes only (pgrep, instant) plus the reservations, and says so; a count it
 # cannot read is "unreadable", never a made-up 0. The count-cap block passes its own full count as $2.
+# Bounded: TERM at 1 s, KILL 0.5 s later (a pgrep that ignores TERM would otherwise hold the block past the hook's 5 s
+# limit, and a timed-out hook is no block). Believed only on exit 0, or exit 1 (no match) with a count of 0: a number
+# written before a timeout (124), a kill (137) or an error (3) is not a count, and neither is a missing pgrep (127).
 block_count() {
-  local pg
-  pg=$(timeout 1 pgrep -fc 'claude/versions' 2>/dev/null)   # no match prints 0 and exits 1: the 0 is kept
-  if dreamteam_uint "${pg:-x}" 100000; then echo "$(( 10#$pg + RESV_N )) (process count, incl. ${RESV_N} reserved; RAM block: the CLI count is skipped)"
-  else echo "unreadable (pgrep gave '${pg:-}'; ${RESV_N} reserved)"; fi
+  local pg rc
+  pg=$(timeout -k 0.5 1 pgrep -fc 'claude/versions' 2>/dev/null); rc=$?
+  if dreamteam_uint "${pg:-x}" 100000 && { [ "$rc" -eq 0 ] || { [ "$rc" -eq 1 ] && [ "$((10#$pg))" -eq 0 ]; }; }; then
+    echo "$(( 10#$pg + RESV_N )) (process count, incl. ${RESV_N} reserved; RAM block: the CLI count is skipped)"
+  else echo "unreadable (pgrep gave '$(printf '%s' "${pg:-}" | head -c 40 | tr -c '0-9a-zA-Z .:-' '?')', exit ${rc}; ${RESV_N} reserved)"; fi
 }
 block() {
   {

@@ -18,12 +18,19 @@ G, T = "scripts/mem-gate.sh", "tests/test-mem-gate.sh"
 M = {
  "M01 old message: not counted":        (G, 'agents=${2:-$(block_count)}', 'agents=${2:-not counted (RAM block fires before the count)}'),
  "M02 reservations left out":           (G, 'echo "$(( 10#$pg + RESV_N )) (process count', 'echo "$(( 10#$pg )) (process count'),
- "M03 the CLI count on a RAM block":    (G, "  pg=$(timeout 1 pgrep -fc 'claude/versions' 2>/dev/null)", "  pg=$(count_agents)"),
+ "M03 the CLI count on a RAM block":    (G, "  pg=$(timeout -k 0.5 1 pgrep -fc 'claude/versions' 2>/dev/null); rc=$?", "  pg=$(count_agents); rc=$?"),
  "M04 unreadable printed as 0":         (G, '  else echo "unreadable (pgrep gave', '  else echo "0 (pgrep gave'),
  "M05 no process-count wording":        (G, ' (process count, incl. ${RESV_N} reserved;', ' (incl. ${RESV_N} reserved;'),
  "M06 cap block loses its own count":   (G, ' reserved, not yet running)." "$NAGENTS"', ' reserved, not yet running)."'),
  "M07 count read as octal":             (G, '$(( 10#$pg + RESV_N ))', '$(( pg + RESV_N ))'),
- "M08 no number check on pgrep":        (G, '  if dreamteam_uint "${pg:-x}" 100000; then', '  if true; then'),
+ "M08 no number check on pgrep":        (G, '  if dreamteam_uint "${pg:-x}" 100000 && {', '  if true && {'),
+ "M09 no kill-after on the count":      (G, "timeout -k 0.5 1 pgrep -fc", "timeout 1 pgrep -fc"),
+ "M10 the count not bounded at all":    (G, "timeout -k 0.5 1 pgrep -fc", "pgrep -fc"),
+ "M11 exit status of the count ignored": (G, ' && { [ "$rc" -eq 0 ] || { [ "$rc" -eq 1 ] && [ "$((10#$pg))" -eq 0 ]; }; }; then', '; then'),
+ "M12 exit 1 believed with any count":  (G, '{ [ "$rc" -eq 1 ] && [ "$((10#$pg))" -eq 0 ]; }', '[ "$rc" -eq 1 ]'),
+ "M13 exit 1 never believed":           (G, ' || { [ "$rc" -eq 1 ] && [ "$((10#$pg))" -eq 0 ]; }; }; then', '; }; then'),
+ "M14 reservation count read as octal": (G, 'RESV_MB=$((10#$RESV_MB)); RESV_N=$((10#$RESV_N))', 'RESV_MB=$((10#$RESV_MB))'),
+ "M15 oversized count accepted":        (G, '  if dreamteam_uint "${pg:-x}" 100000 && {', '  if dreamteam_uint "${pg:-x}" 1000000 && {'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
