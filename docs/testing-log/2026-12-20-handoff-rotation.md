@@ -76,6 +76,9 @@ were measured at 1.96 MB, 722 KB and 213 KB.
 - Item 3, the dedupe path: the accepted archive is fsynced before the trim (4, through `DREAMTEAM_HANDOFF_ROTATE_TRACE`).
 - 13 checks red at 37ae8d1; suite 112 passed. Mutants: 7 new in `tests/perturb-handoff-rotate.sh` (42 anchors, each applies once).
 - The gate's `test-perturb-bytecode.sh` red: both handoff runners now carry the exact rule line.
+- Mutant "dedupe path not made durable" stayed green on the first run: check 4 matched the trace by substring, and the
+  surviving `fsync archive dir` line contains `fsync archive`. Check 4 now compares the whole trace (`fsync archive`, then
+  `fsync archive dir`). Red by hand on a copy with that mutant (111 passed, 1 failed); suite 112 passed at the new head.
 
 **Not covered:**
 - A writer that takes no lock and appends to the OLD file after the next rotation has replaced `.prev`.

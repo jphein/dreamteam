@@ -99,7 +99,12 @@ cp "$ARCB" "$T/arcb-before"
 rm -f -- "$T/trace"; ENVV+=(DREAMTEAM_HANDOFF_ROTATE_TRACE="$T/trace")
 rot "$SIDB"
 unset 'ENVV[${#ENVV[@]}-1]'
-has "interrupted run: the accepted archive is fsynced before the trim (xreview #556 r1 item 3)" "$(cat "$T/trace" 2>/dev/null)" "fsync archive"
+# the trace is compared whole: "fsync archive" is a substring of "fsync archive dir", so a substring check would pass
+# with the archive's own fsync gone (the mutant "dedupe path not made durable" stayed green that way)
+TRACE_WANT=$(printf 'fsync archive\nfsync archive dir')
+[ "$(cat "$T/trace" 2>/dev/null)" = "$TRACE_WANT" ] \
+  && ok "interrupted run: the accepted archive and its directory are fsynced before the trim (xreview #556 r1 item 3)" \
+  || bad "interrupted run: trace is not exactly the archive fsync then the dir fsync: '$(cat "$T/trace" 2>/dev/null)'"
 same "interrupted run: the HANDOFF is rotated" "$B" "$T/keepb"
 same "interrupted run: the archive is not appended twice" "$ARCB" "$T/arcb-before"
 has "interrupted run: the log says so" "$(lastlog)" "not appended twice"
