@@ -196,6 +196,22 @@ HEAVY_RUN_MEMINFO="$T/no-such" bash "$S" --small --wait 2 -- touch "$T/ran9f" 2>
 [ $rc -eq 75 ] && [ ! -e "$T/ran9f" ] && ok "unreadable meminfo: held (75)" || bad "unreadable meminfo: rc $rc"
 bash "$S" --wait 2 -- touch "$T/ran9g" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran9g" ] && ok "a heavy job never checks the floor" || bad "heavy under floor: rc $rc"
+# 9b. a job waiting for memory never blocks the line (ubox0 + friction 0a8ffd0, familiar 2026-12-20: a job at the 6144
+# default took the small lock and then waited for memory with no holder line, so every later job, each at a 4096 floor
+# that held, waited behind "no holder; N queued ahead" and gave up at 75). Now: under its floor a job takes no slot,
+# is named in the waiting line, and a later job whose own floor holds goes first; the first job runs once memory returns.
+mi 5000000
+rm -f "$T/a9h" "$T/b9h" "$T/e9h" "$T/w9h" "$T/p9h"
+bg bash "$S" --small --wait 30 --who hi-floor -- touch "$T/a9h" 2> "$T/e9h"
+waitfor "grep -q 'waiting for memory' '$T/e9h'" || bad "9b: the 6144 job never said it waits for memory: $(cat "$T/e9h")"
+HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --small --wait 6 --who lo-floor -- touch "$T/b9h" 2> "$T/w9h"; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/b9h" ] && [ ! -e "$T/a9h" ] && ok "a later job whose own floor holds runs while an earlier one waits for memory" \
+  || bad "a later job behind a memory waiter: rc $rc $(tr '\n' '|' < "$T/w9h")"
+bash "$S" --probe --small > "$T/p9h" 2>&1
+grep -q 'who=hi-floor.*waiting for memory\|waiting for memory.*who=hi-floor' "$T/p9h" && ok "the memory waiter is named (who, floor) where people look" \
+  || bad "the memory waiter not named: $(cat "$T/p9h")"
+mi 8000000
+waitfor "[ -e '$T/a9h' ]" && ok "the memory waiter runs once memory returns" || bad "the memory waiter never ran: $(tr '\n' '|' < "$T/e9h")"
 gfl=$(sed -n 's/.*HEAVY_RUN_MEM_FLOOR_MB:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
 [ "$gfl" = 6144 ] && ok "default floor 6144 MB" || bad "default floor: $gfl"
 
