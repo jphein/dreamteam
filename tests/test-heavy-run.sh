@@ -339,7 +339,10 @@ HEAVY_RUN_HOSTS="" bash "$S" --host auto -- touch "$T/ran15l" 2>/dev/null; rc=$?
 STUB_DOWN=ha HEAVY_RUN_HOSTS=$'HA,\nhb' bash "$S" --host auto -- bash -c "$where" "$T/w15m" 2> "$T/e15m"; rc=$?
 [ $rc -eq 0 ] && [ "$(cat "$T/w15m" 2>/dev/null)" = "$T/hosts/hb" ] && grep -q 'ha unreachable (rc 255); hb free' "$T/e15m" \
   && ok "--host auto: a comma and newline list, upper case, read entry by entry" || bad "15m: rc $rc $(cat "$T/e15m")"
-# 15m. the look is the host's own --probe, so a live run QUEUED there (lock free) makes it busy, never a free pick
+# 15m. the look is the host's own --probe, so a live run QUEUED there (lock free) makes it busy, never a free pick.
+# The output file from the case above is removed first: it holds a path under $T, and the perturb bar reads a readable
+# CMD word as a job script, so a $T whose path names perturb (the mutant runner's own temp dir) made this case refused
+rm -f -- "$T/w15m"
 sleep 4 & SP=$!; BG=$SP
 waitfor "[ -r /proc/$SP/stat ]"
 mkdir -p "$T/hosts/ha/.cache/heavy-job.lock.queue"; : > "$T/hosts/ha/.cache/heavy-job.lock"

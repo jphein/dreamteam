@@ -116,6 +116,14 @@ host name always comes from the stub `hostname` (`STUB_HOSTNAME`), never the mac
   occurs exactly once, and each mutated copy passes `bash -n` and differs from the script. No mutant has been run at
   round 2 or round 3; the runner is a by-hand step on a lane host.
 
+**The runner's control (a test fix, no script change):** the first mutant record at the round-3 head was void: its
+positive control, the unmutated suite, failed one case. The cause was found by running that control with its output
+kept: case 15m's second check passed `$T/w15m`, the output file the first 15m check had just written, as a CMD word.
+The perturb bar reads a readable CMD word as a job script, and that file held a path under `$T`. The runner's temp dir is
+named `perturb-heavy-run.d.*`, so under the runner (and only there) the bar refused the job, and the suite went 255/1.
+The same suite with its temp dir under any other name passed 256/0 twice. The test now removes `$T/w15m` before the
+second check. The bar itself is unchanged: reading a readable argument as a job script is its documented rule.
+
 **Not covered:**
 - a real gate host (the host name is stubbed);
 - a host whose `hostname -s` differs from its entry other than by case or domain (an alias);
