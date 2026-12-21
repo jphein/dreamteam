@@ -15,15 +15,17 @@
 # itself is checked again after the mkdir (a mount made in between), and that refusal leaves the empty base, which
 # another job may be using (xreview r2, r3 of 568). A filesystem type df cannot read (no answer, or df fails) counts as
 # a tmpfs: never assumed to be a disk; a df without GNU --output (busybox) therefore needs LANE_TMP_ALLOW_TMPFS=1. The
-# run directory is checked a third time once made (removed on a refusal). A tmpfs mounted over the base while the
-# command runs is not watched. A base holding a control character (a newline a $( ) would drop) refuses (r4).
+# run directory is checked a third time once made (removed on a refusal). A tmpfs mounted over the base after that
+# check (before the command starts, or while it runs) is not watched. A base holding a control character (a newline a
+# $( ) would drop) refuses (r4).
 # heavy-run.sh runs every job through this script.
 #
 # Env: LANE_TMP_BASE (default ~/.cache/hr); LANE_TMP_ALLOW_TMPFS=1 to allow a tmpfs base. LANE and HEAVY_RUN_WHO are
 # not read: the path does not name the lane. The command gets TMPDIR, PYTHONPYCACHEPREFIX (inside it) and LANE_TMP
 # (the same directory).
 # Exit: the command's status (128+n when a signal n ended it); 64 usage; 70 cannot make the directory; 78 the base is
-# on a tmpfs (the command never ran); 143 / 130 when this wrapper got TERM / INT or HUP (the command is killed first).
+# on a tmpfs (the command never ran); 143 / 130 when this wrapper got TERM / INT or HUP (the command gets TERM, then
+# KILL after about 5 s, before the wrapper exits).
 # The command starts with SIGINT and SIGQUIT at their default: bash would run a background command with both ignored,
 # and a suite that tests its own signal handling must get them (an env without --default-signal is said).
 # Tests: tests/test-lane-tmp-run.sh; mutants: tests/perturb-lane-tmp-run.sh.
@@ -49,16 +51,26 @@ if ram "$canon"; then
   echo "lane-tmp-run: $base is on a tmpfs (RAM), or df cannot tell, found after making it (left: another job may use it); not run" >&2
   exit 78
 fi
-d=$(mktemp -d "$base/XXXXXX") || { echo "lane-tmp-run: cannot make a directory in $base" >&2; exit 70; }
-if ram "$d"; then
-  echo "lane-tmp-run: $d is on a tmpfs (RAM), or df cannot tell, found once made (removed); not run" >&2
-  rm -rf -- "$d"; exit 78
-fi
-child=""
-cleanup() { [ -n "$child" ] && kill "$child" 2>/dev/null; rm -rf -- "$d"; }
+child="" d=""
+# on every way out: the command gets TERM, then KILL if it is still there after about 5 s (one that ignores TERM must not
+# outlive the wrapper; its own children are its own to end); then the run directory goes. Armed before mktemp, so a
+# signal during the run-dir check below still removes the directory (xreview r5 of 568).
+cleanup() {
+  local i
+  if [ -n "$child" ] && kill "$child" 2>/dev/null; then
+    for i in $(seq 1 50); do kill -0 "$child" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL "$child" 2>/dev/null
+  fi
+  [ -n "$d" ] && rm -rf -- "$d"
+}
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT HUP
+d=$(mktemp -d "$base/XXXXXX") || { d=""; echo "lane-tmp-run: cannot make a directory in $base" >&2; exit 70; }
+if ram "$d"; then
+  echo "lane-tmp-run: $d is on a tmpfs (RAM), or df cannot tell, found once made (removed); not run" >&2
+  exit 78
+fi
 export TMPDIR="$d" PYTHONPYCACHEPREFIX="$d/pyc" LANE_TMP="$d"
 if env --default-signal=INT,QUIT true 2>/dev/null; then
   env --default-signal=INT,QUIT -- "$@" &

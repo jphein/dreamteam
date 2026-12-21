@@ -28,8 +28,13 @@ h() {   # a mutation of heavy-run.sh in a copy of the tree, judged by that copy'
   apply "$T/tree/scripts/heavy-run.sh" "$2" "$3" || { echo "$1: NOT APPLIED"; na=$((na+1)); return; }
   if timeout 900 env -u CLAUDECODE bash "$T/tree/tests/test-heavy-run.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
 }
-m "the directory not removed"          'rm -rf -- "$d"; }' ':; }'
-m "the job not killed with the wrapper" '[ -n "$child" ] && kill "$child" 2>/dev/null; ' ''
+m "the directory not removed"          '[ -n "$d" ] && rm -rf -- "$d"' ':'
+m "the job not killed with the wrapper" 'if [ -n "$child" ] && kill "$child" 2>/dev/null; then' 'if false; then'
+m "no KILL for a job that ignores TERM" '    kill -KILL "$child" 2>/dev/null
+' ''
+m "the cleanup trap never armed" 'trap cleanup EXIT
+trap' 'trap - EXIT
+trap'
 # (deleting the TERM trap is an equivalent mutant: bash's default death by TERM is 143 and still runs the EXIT trap)
 m "TERM ignored"                       "trap 'exit 143' TERM" "trap '' TERM"
 m "INT and HUP not trapped"            "trap 'exit 130' INT HUP" ':'
@@ -54,10 +59,8 @@ m "the default base outside ~/.cache"  '/.cache/hr}' '/hr}'
 m "the old per-lane base"              '/.cache/hr}' '/.cache/${LANE:-lane}/tmp}'
 m "a longer base name"                 '/.cache/hr}' '/.cache/heavy-run}'
 m "HEAVY_RUN_WHO picks the base"       '/.cache/hr}' '/.cache/${HEAVY_RUN_WHO:-hr}}'
-m "a length note on the job's stderr"  'child=""
-cleanup()' '[ ${#d} -lt 40 ] || echo "lane-tmp-run: TMPDIR $d is long" >&2
-child=""
-cleanup()'
+m "a length note on the job's stderr"  'export TMPDIR="$d"' '[ ${#d} -lt 40 ] || echo "lane-tmp-run: TMPDIR $d is long" >&2
+export TMPDIR="$d"'
 m "the old run. prefix"                'mktemp -d "$base/XXXXXX"' 'mktemp -d "$base/run.XXXXXX"'
 m "one shared directory, not a fresh one" 'd=$(mktemp -d "$base/XXXXXX") ||' 'd="$base"; mkdir -p "$d" ||'
 h "heavy-run: the job not wrapped"      'if [ -f "$LTR" ]; then JOB=' 'if false; then JOB='
