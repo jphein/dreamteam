@@ -39,6 +39,10 @@ M = {
  "M21 the clock restarts at the lock":  (G, 'flock -w "$HLOCK_WAIT" 9 || invalid', 'T0_MS=$(now_ms); flock -w "$HLOCK_WAIT" 9 || invalid'),
  "M22 budget not the hook timeout":     (G, 'HOOK_MS=5000', 'HOOK_MS=6000'),
  "M23 lock wait not validated":         (G, '|| invalid "DREAMTEAM_HOST_LOCK_WAIT is', '|| true "DREAMTEAM_HOST_LOCK_WAIT is'),
+ "M24 a lock wait of .5 refused again": (G, '[[ "$HLOCK_WAIT" == *[0-9]* && "$HLOCK_WAIT" =~ ^([0-9]*)(\\.([0-9]*))?$ ]]', '[[ "$HLOCK_WAIT" =~ ^([0-9]{1,4})(\\.([0-9]{1,3}))?$ ]]'),
+ "M25 an exponent wait accepted":       (G, '=~ ^([0-9]*)(\\.([0-9]*))?$ ]]', '=~ ^([0-9]*)(\\.([0-9]*))?(e[0-9]+)?$ ]]'),
+ "M26 no reserve after the lock":       (G, 'POST_LOCK_MS=1000', 'POST_LOCK_MS=0'),
+ "M27 only an argv led by the needle":  (G, 'pgrep -fc "[${CNEEDLE:0:1}]${CNEEDLE:1}"', 'pgrep -fc "^[${CNEEDLE:0:1}]${CNEEDLE:1}"'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

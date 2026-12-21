@@ -12,7 +12,8 @@
 set -uo pipefail
 # --- the hook's own deadline: hooks/hooks.json gives this hook 5 s, and a hook that runs past it is no block. The clock
 #     starts here (bash's own start-up before this line is not counted); the host-lock wait and the RAM block's process
-#     count both spend from it (tests/test-mem-gate.sh pins HOOK_MS to the hooks.json timeout).
+#     count both spend from it (tests/test-mem-gate.sh pins HOOK_MS to the hooks.json timeout). It budgets those two steps
+#     only: it is no end-to-end bound (the other steps are not timed, and EPOCHREALTIME is wall-clock, not monotonic).
 HOOK_MS=5000
 now_ms() { local u="${EPOCHREALTIME:-}"; u=${u//[!0-9]/}; if [ "${#u}" -gt 6 ]; then echo $(( 10#$u / 1000 )); else date +%s%3N; fi; }
 T0_MS=$(now_ms)
@@ -90,10 +91,16 @@ mkdir -p "$(dirname "$HLOCK")" 2>/dev/null || invalid "cannot create the host lo
 ( : >>"$HLOCK" ) 2>/dev/null || invalid "cannot open the host lock $HLOCK"
 exec 9>>"$HLOCK"
 # the wait is cut to what the hook has left after POST_LOCK_MS for the steps that follow it (without the count, which
-# has its own check below): a lock that comes free later than that is a lock block inside the hook limit, not a timeout
+# has its own check below): a lock that comes free later than that is a lock block before the hook limit, not a timeout.
+# That is an admission change: a lock that frees between the cut wait (about 3.9 s) and 5 s was taken and admitted
+# before, and is a lock block now. The 1000 ms reserve does not bound the steps after the lock; nothing here does.
 POST_LOCK_MS=1000
-[[ "$HLOCK_WAIT" =~ ^([0-9]{1,4})(\.([0-9]{1,3}))?$ ]] || invalid "DREAMTEAM_HOST_LOCK_WAIT is '$HLOCK_WAIT', not seconds (0..9999, up to 3 decimals)"
-frac="${BASH_REMATCH[3]}000"; wait_ms=$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${frac:0:3} ))
+# the wait: the plain decimal forms flock -w takes (5, 0.5, .5, 5., 0.0001; the integer part of any length), read to the
+# millisecond (finer digits are dropped). Refused, a block naming it: anything else, including forms flock itself
+# takes (1e0, +1, 0x1, a leading space): a seam this gate cannot read is not waited on
+[[ "$HLOCK_WAIT" == *[0-9]* && "$HLOCK_WAIT" =~ ^([0-9]*)(\.([0-9]*))?$ ]] || invalid "DREAMTEAM_HOST_LOCK_WAIT is '$HLOCK_WAIT', not plain seconds (digits with an optional decimal point: 5, 0.5, .5)"
+wip="${BASH_REMATCH[1]}"; frac="${BASH_REMATCH[3]}000"; wip=${wip#"${wip%%[!0]*}"}   # leading zeros off: 0009 is 9
+if [ "${#wip}" -gt 9 ]; then wait_ms=999999999000; else wait_ms=$(( 10#${wip:-0} * 1000 + 10#${frac:0:3} )); fi
 lock_left=$(( $(left_ms) - POST_LOCK_MS )); [ "$lock_left" -lt 0 ] && lock_left=0
 [ "$wait_ms" -gt "$lock_left" ] && wait_ms=$lock_left
 HLOCK_WAIT=$(printf '%d.%03d' $(( wait_ms / 1000 )) $(( wait_ms % 1000 )))
@@ -127,7 +134,9 @@ BUDGET=$(( HEADROOM / PER_AGENT )); [ "$BUDGET" -lt 0 ] && BUDGET=0
 # written before a timeout (124), a kill (137) or an error (3) is not a count, and neither is a missing pgrep (127).
 # The pattern is the needle with its first character in a bracket class ([c]laude/versions): it matches every argv
 # that holds the needle (each real session) and not its own text, so the `timeout` parent, whose argv holds the
-# pattern while pgrep reads /proc, is not counted. Seam: DREAMTEAM_MEMGATE_COUNT_NEEDLE ([A-Za-z0-9/_-] only).
+# pattern while pgrep reads /proc, is not counted. Any other process whose argv holds the needle itself IS counted (an
+# ancestor or wrapper such as sh -c '... claude/versions/...'): a process count, not a session count.
+# Seam: DREAMTEAM_MEMGATE_COUNT_NEEDLE ([A-Za-z0-9/_-] only).
 COUNT_NEED_MS=2000
 CNEEDLE="${DREAMTEAM_MEMGATE_COUNT_NEEDLE:-claude/versions}"
 block_count() {

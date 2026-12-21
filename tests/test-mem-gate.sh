@@ -4,7 +4,8 @@
 #   inside a 5 s hook timeout), so the block path takes the instant process count (pgrep) plus the outstanding
 #   reservations and says so; it never waits on the CLI, and never prints `?` or a made-up 0.
 #   (TOOLING-FRICTION row 2026-11-10 11:0x; the earlier fix #133 replaced `agents=?` with "not counted".)
-#   Also: the hook's 5 s limit holds when the host lock comes late (the lock wait and the count spend one budget).
+#   Also: a late host lock and the count spend one budget, so in the timed cases below the block lands under the hook's
+#   5 s limit (a budget for those two steps, not an end-to-end bound), and the two admission changes that budget makes.
 # Hermetic: free/pgrep/systemctl/claude are stubs on PATH, config + state + reservations + host lock are temp files.
 #   Case 18 runs the REAL pgrep and timeout, pointed by the needle seam at a token only this suite puts into an argv.
 # Run standalone:  bash tests/test-mem-gate.sh   (exit 0 = all pass)
@@ -107,7 +108,7 @@ FAKE_AVAIL=2000 FAKE_PGREP_COUNT=08 gate
 rm -rf "$TMP/resv"
 
 echo "── the process count is bounded, and only a successful count is believed ──"
-# 9) a pgrep that ignores TERM: the block still lands inside the hook's 5 s limit (under 4 s here), as unreadable. An
+# 9) a pgrep that ignores TERM: the block still lands in under 4 s here, as unreadable. An
 #    outer watchdog (8 s) stands in for the hook timeout, so a gate that waits on the count fails here instead of hanging
 : > "$TMP/pgrep.pids"; t0=$(date +%s%N); GRC=0
 printf '%s' "$AGENT" | FAKE_PGREP_MODE=hang FAKE_PGREP_PIDS="$TMP/pgrep.pids" FAKE_AVAIL=2000 timeout -k 1 8 bash "$GATE" >"$TMP/out" 2>"$TMP/err" || GRC=$?
@@ -193,12 +194,20 @@ if [ -z "$rpg" ] || [ "$rpg" = "$BIN/pgrep" ]; then fail "no real pgrep on the r
   PATH="$RPATH" DREAMTEAM_MEMGATE_COUNT_NEEDLE="$TOK" FAKE_AVAIL=2000 gate
   [ "$GRC" -eq 2 ] && has "agents=1 " && pass "positive control: one process carries the token, agents=1" || fail "real pgrep, one holder: rc=$GRC $(line)"
   kill "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null
+  # negative control for the bracket: a wrapper whose argv holds the needle itself (as sh -c '... claude/versions/...'
+  # would) IS counted. The bracket drops only the count's own supervisor; this is a process count, not a session count.
+  # The wrapper's child (sleep) does not carry the token; both are killed by pid
+  sh -c "sleep 30; : /x/$TOK/y" & WPID=$!
+  for _ in $(seq 60); do tr '\0' ' ' < "/proc/$WPID/cmdline" 2>/dev/null | grep -qF "$TOK" && [ -n "$(PATH="$RPATH" pgrep -P "$WPID")" ] && break; sleep 0.05; done
+  PATH="$RPATH" DREAMTEAM_MEMGATE_COUNT_NEEDLE="$TOK" FAKE_AVAIL=2000 gate
+  [ "$GRC" -eq 2 ] && has "agents=1 " && pass "negative control: a wrapper whose argv holds the needle is counted, agents=1" || fail "real pgrep, wrapper: rc=$GRC $(line)"
+  for c in $(PATH="$RPATH" pgrep -P "$WPID"); do kill "$c" 2>/dev/null; done; kill "$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null
 fi
 # a needle outside [A-Za-z0-9/_-] (a regex) is not counted with
 DREAMTEAM_MEMGATE_COUNT_NEEDLE='.*' FAKE_PGREP_COUNT=3 FAKE_AVAIL=2000 gate
 [ "$GRC" -eq 2 ] && has "agents=unreadable" && pass "a needle that is a regex (.*) is unreadable, still blocks" || fail "regex needle: rc=$GRC $(line)"
 
-echo "── the hook's 5 s limit holds when the host lock comes late ──"
+echo "── a late host lock: the lock wait and the count spend one budget (not an end-to-end bound) ──"
 # 19) the gate's budget is the hook timeout hooks.json gives it
 hj=$(jq -r '[.. | objects | select((.command? // "") | test("mem-gate[.]sh")) | .timeout] | first // empty' "$ROOT/hooks/hooks.json" 2>/dev/null)
 glim=$(grep -m1 -oE '^HOOK_MS=[0-9]+' "$GATE" | cut -d= -f2)
@@ -215,9 +224,9 @@ tgate() { : > "$TMP/pgrep.pids"; local t0; t0=$(date +%s%N); GRC=0
 # lock released at 4 s, a TERM-resistant pgrep: the count (up to 1.5 s) no longer fits, so it is skipped and said so
 hold_lock 4; FAKE_PGREP_MODE=hang FAKE_AVAIL=2000 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
 [ "$GRC" -eq 2 ] && [ "$MS" -lt 5000 ] && has "agents=unread (time" && pass "lock released at 4 s: the block lands in ${MS} ms, the count skipped as unread (time)" || fail "late lock: rc=$GRC ${MS} ms $(line)"
-# lock held past the 5 s wait: the wait is cut to what the hook has left, so the lock block itself lands in time
+# lock held past the 5 s wait: the wait is cut to what the hook has left, so the lock block itself lands under 5 s here
 hold_lock 7; FAKE_AVAIL=2000 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
-[ "$GRC" -eq 2 ] && [ "$MS" -lt 5000 ] && grep -q 'host lock' "$TMP/err" && pass "lock held 7 s: the lock block lands in ${MS} ms, inside the hook limit" || fail "held lock: rc=$GRC ${MS} ms $(head -1 "$TMP/err")"
+[ "$GRC" -eq 2 ] && [ "$MS" -lt 5000 ] && grep -q 'host lock' "$TMP/err" && pass "lock held 7 s: the lock block lands in ${MS} ms, under 5 s" || fail "held lock: rc=$GRC ${MS} ms $(head -1 "$TMP/err")"
 # time spent before the lock counts too: a scope listing that takes 3.5 s leaves too little for the count
 FAKE_SYSTEMCTL_SLEEP=3.5 FAKE_PGREP_MODE=hang FAKE_AVAIL=2000 tgate
 [ "$GRC" -eq 2 ] && [ "$MS" -lt 5000 ] && has "agents=unread (time" && pass "3.5 s spent before the lock: the block lands in ${MS} ms, the count skipped" || fail "slow start: rc=$GRC ${MS} ms $(line)"
@@ -227,6 +236,21 @@ hold_lock 1; FAKE_PGREP_COUNT=3 FAKE_AVAIL=2000 tgate; kill "$LPID" 2>/dev/null;
 # a lock wait that is not seconds is a block that names it
 DREAMTEAM_HOST_LOCK_WAIT=abc FAKE_AVAIL=2000 gate
 [ "$GRC" -eq 2 ] && grep -q 'DREAMTEAM_HOST_LOCK_WAIT' "$TMP/err" && pass "a lock wait of 'abc' blocks and names DREAMTEAM_HOST_LOCK_WAIT" || fail "bad wait: rc=$GRC $(head -1 "$TMP/err")"
+rm -rf "$TMP/resv"
+
+echo "── admission changes of the lock budget, pinned (the gate before round 3 admitted each refused case here) ──"
+# the lock-wait forms flock -w takes as plain decimals are read, not refused: .5 on a free lock with room admits
+rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=.5 FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 gate
+[ "$GRC" -eq 0 ] && pass "a lock wait of .5 (flock -w takes it) admits a spawn with room on a free lock" || fail "wait .5: rc=$GRC $(head -1 "$TMP/err")"
+rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=0.5 FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 gate
+[ "$GRC" -eq 0 ] && pass "control: a lock wait of 0.5 admits the same spawn" || fail "wait 0.5: rc=$GRC $(head -1 "$TMP/err")"
+# still refused: a form flock -w also takes (1e0) but that is not plain seconds. Admitted before round 3, a block now
+rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=1e0 FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 gate
+[ "$GRC" -eq 2 ] && grep -q 'DREAMTEAM_HOST_LOCK_WAIT' "$TMP/err" && pass "a lock wait of 1e0 (old: admitted) blocks and names DREAMTEAM_HOST_LOCK_WAIT" || fail "wait 1e0: rc=$GRC $(head -1 "$TMP/err")"
+# the cut wait: a lock that frees at 4.5 s, with room for the spawn, is a lock block now (old: the 5 s wait took the
+# lock and admitted). The wait ends about 1 s before the hook limit, so the lock comes free too late
+rm -rf "$TMP/resv"; hold_lock 4.5; FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
+[ "$GRC" -eq 2 ] && grep -q 'host lock .* not taken within' "$TMP/err" && pass "lock freed at 4.5 s, room for the spawn: a lock block in ${MS} ms (old: admitted)" || fail "lock at 4.5 s: rc=$GRC ${MS} ms $(head -1 "$TMP/err")"
 rm -rf "$TMP/resv"
 stray=$(PATH="$RPATH" pgrep -f "$TOK" || true)
 [ -z "$stray" ] && pass "sweep: no process with the token is left" || { fail "sweep: processes with the token left: $(echo $stray)"
