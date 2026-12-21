@@ -30,19 +30,24 @@ t() { local n=$1; shift; if "$@"; then ok "$n"; else bad "$n" "rc=$RC err=$(head
 
 unset ASK_WHO GMAIL_FETCH_WHO GH_PACED_WHO SSH_ORIGINAL_COMMAND
 export HOME="$TMP/home"; mkdir -p "$HOME/.config/lane-tools"
-export STUB_REC="$TMP/rec"
+# the gate starts a tool with an environment it builds (xreview r1 of 536, finding 3): HOME is the trusted home (the
+# forced command's --home here, the account's home in production), so the stub records under it, and its exit code
+# comes from a file there, not from the caller's environment
+export STUB_REC="$HOME/rec"
 LOG="$HOME/.local/state/lane-tools-gate/calls.log"
 
-# the stub tool: argv (NUL-separated), the three who variables, stdin; prints one line; exits $STUB_RC
+# the stub tool: argv (NUL-separated), the three who variables, stdin, the environment it got; prints one line; exits
+# with the number in $HOME/stub_rc (0 when absent)
 mkdir -p "$TMP/tools"
 cat > "$TMP/tools/stub" <<'EOF'
 #!/usr/bin/env bash
-mkdir -p "$STUB_REC"
-printf '%s\0' "$@" > "$STUB_REC/argv"
-printf '%s\n' "${ASK_WHO-<unset>}" "${GMAIL_FETCH_WHO-<unset>}" "${GH_PACED_WHO-<unset>}" > "$STUB_REC/env"
-cat > "$STUB_REC/stdin"
+R="$HOME/rec"; mkdir -p "$R"
+printf '%s\0' "$@" > "$R/argv"
+printf '%s\n' "${ASK_WHO-<unset>}" "${GMAIL_FETCH_WHO-<unset>}" "${GH_PACED_WHO-<unset>}" > "$R/env"
+env -0 > "$R/fullenv"
+cat > "$R/stdin"
 echo "stub-out $(basename "$0")"
-exit "${STUB_RC:-0}"
+exit "$(cat "$HOME/stub_rc" 2>/dev/null || echo 0)"
 EOF
 for n in gh gmail-fetch plan-chat; do cp "$TMP/tools/stub" "$TMP/tools/$n"; chmod +x "$TMP/tools/$n"; done
 CONF="$HOME/.config/lane-tools/tools.conf"
@@ -52,10 +57,10 @@ conf_all
 enc() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_'; }
 wire() { local w="v1" a; for a in "$@"; do w="$w $(enc "$a")"; done; printf '%s' "$w"; }
 RC=0
-KEYARGS=(--key lane-k1)   # the forced command's own arguments, as the authorized_keys line sets them
-graw() {  # graw <SSH_ORIGINAL_COMMAND>: run the gate as sshd would, stdin from $IN
-  rm -rf "$STUB_REC"
-  SSH_ORIGINAL_COMMAND="$1" SSH_CONNECTION="192.0.2.7 50000 192.0.2.1 22" "$GATE" "${KEYARGS[@]}" < "${IN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"; RC=$?
+KEYARGS=(--key lane-k1 --home "$HOME")   # the forced command's own arguments, as the authorized_keys line sets them
+graw() {  # graw <SSH_ORIGINAL_COMMAND>: run the gate as sshd would, stdin from $IN, exit code for the stub from $STUB_RC
+  rm -rf "$STUB_REC"; if [ -n "${STUB_RC:-}" ]; then echo "$STUB_RC" > "$HOME/stub_rc"; else rm -f "$HOME/stub_rc"; fi
+  SSH_ORIGINAL_COMMAND="$1" SSH_CONNECTION="192.0.2.7 50000 192.0.2.1 22" timeout 30 "$GATE" "${KEYARGS[@]}" < "${IN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"; RC=$?
 }
 gate() {  # a call; --as lane-t leads unless the call brings its own --as or NOAS=1
   if [ "${1:-}" = --as ] || [ -n "${NOAS:-}" ]; then graw "$(wire "$@")"; else graw "$(wire --as lane-t "$@")"; fi
@@ -75,8 +80,16 @@ t "gmail-fetch search runs" argv_is search 'from:a@example.com newer_than:2d'
 for v in thread attachments draft-info drafts draft draft-update; do gate gmail-fetch "$v" x; t "gmail-fetch $v runs" argv_is "$v" x; done
 for v in inbox show reply say prep typing question answered withdraw asked outcome asked-list status; do gate plan-chat "$v"; t "plan-chat $v runs" argv_is "$v"; done
 INJ=('; id' '$(id)' '`id`' "\"q'uote" $'two\nlines' 'héllo ✓ ünïcode' '' '-' '--as' '|cat /etc/passwd' '&& rm -rf ~')
-gate gh api x "${INJ[@]}"
-t "injection strings arrive byte-identical" argv_is api x "${INJ[@]}"
+gate plan-chat say "${INJ[@]}"
+t "injection strings arrive byte-identical" argv_is say "${INJ[@]}"
+# gh api: the exact flag forms the gate parses (xreview r1 of 536, findings 1-2); each runs, argv unchanged
+GHOK=('-X PATCH repos/o/r/issues/1' '--method=POST repos/o/r/issues' '/repos/o/r/pulls' 'graphql -f query=x'
+      'repos/o/r/pulls?state=open&per_page=100' '--paginate repos/o/r/pulls' '-i user' '--include user' '--silent user'
+      '--jq .x user' '-q .[0] user' '--template {{.x}} user' '-t {{.x}} user' '--raw-field=k=v user' '--field=k=1 user'
+      '-H Accept:application/vnd.github+json user' '--header=X-GitHub-Api-Version:2022-11-28 user' '-F n=@- user')
+for a in "${GHOK[@]}"; do
+  read -ra A <<< "$a"; gate gh api "${A[@]}"; t "gh api $a: runs" argv_is api "${A[@]}"
+done
 printf 'line one\nline two\n' > "$TMP/body"
 IN="$TMP/body" gate gmail-fetch draft-create --to a@example.com --subject s
 t "gmail-fetch draft-create: the body comes on stdin" cmp -s "$TMP/body" "$STUB_REC/stdin"
@@ -108,13 +121,28 @@ done
 for a in '--attach f' '--attach=f' '--body x' '--body=x' '--body-file f' '--body-file=f' '--file f' '--from f' '--out f' '--out=f'; do
   read -ra A <<< "$a"; gate gmail-fetch draft-create "${A[@]}"; t "gmail-fetch draft-create $a: refused" refused
 done
+# gh flag forms pflag reads differently from a split on "=" (r1 finding 1), and destinations, caches and flags outside the
+# list (finding 2): every one refused
+for a in '-F=body=@/etc/passwd' '-iFbody=@/etc/passwd' '-iF body=@/etc/passwd' '-F' '--field' '--input' '--input -x' \
+         '--cache 1h' '--cache=1h' '--verbose' '-p x' '--preview=x' '--hostname=h' '-- x' '-X TRACE' '-XGET' '-X=GET' \
+         '-H Host:evil.example' '--header=Authorization:token' '-f novalue' '-F =v' 'x y' 'http://127.0.0.1:8080/private' \
+         'https://api.github.com/user' '//evil.example/x' 'repos//x' '../x' 'Repos/x' 'repos/o/r#frag'; do
+  read -ra A <<< "$a"; gate gh api "${A[@]}"; t "gh api $a: refused" refused
+done
+gate gh api;                      t "gh api with no endpoint: refused" refused
+gate gh api user -H $'Accept: x\r\nHost: evil'; t "gh api: a header with a line break: refused" refused
+# gmail-fetch's argparse takes an unambiguous prefix (--att = --attach): every prefix of a refused flag is refused too
+for a in '--att f' '--atta=f' '--bod x' '--body-f f' '--fil f' '--fr f' '--ou f' '--o=f'; do
+  read -ra A <<< "$a"; gate gmail-fetch draft-create "${A[@]}"; t "gmail-fetch draft-create $a (a prefix): refused" refused
+done
+gate gmail-fetch draft-create --subject s --to a@example.com; t "gmail-fetch draft-create --subject --to: runs" argv_is draft-create --subject s --to a@example.com
 # --as
 for w in Bad -x 'a b' a/b 'x;y' '' "$(printf 'a%.0s' $(seq 33))" 'é'; do gate --as "$w" gh api user; t "--as '${w:0:12}': refused" refused; done
 gate --as;                        t "--as with nothing after it: refused" refused
 gate --as lane-a gh;              t "--as then a tool with no verb: refused" refused
 # wire formats
-unset SSH_ORIGINAL_COMMAND; rm -rf "$STUB_REC"; "$GATE" < /dev/null > "$TMP/out" 2> "$TMP/err"; RC=$?
-t "no SSH_ORIGINAL_COMMAND: refused" refused
+unset SSH_ORIGINAL_COMMAND; rm -rf "$STUB_REC"; "$GATE" "${KEYARGS[@]}" < /dev/null > "$TMP/out" 2> "$TMP/err"; RC=$?
+t "no SSH_ORIGINAL_COMMAND (with a valid --key): refused for that" bash -c '[ "$0" = 126 ] && grep -q SSH_ORIGINAL_COMMAND "$1"' "$RC" "$TMP/err"
 # every case below is a valid call (--as lane-t gh api …) but for its one wire flaw, and its refusal must not be the
 # --as one: since --as became required, a case without it was refused for that reason and proved nothing about the wire
 P="$(enc --as) $(enc lane-t)"; A="$(enc gh) $(enc api)"
@@ -127,15 +155,28 @@ for w in '' 'v1' "v2 $P $A $(enc x)" "V1 $P $A $(enc x)" 'gh api user' "v1 $P $A
 done
 # --key: the forced command's label, set in authorized_keys
 for k in '' '--key' '--key Bad' '--key a/b' '--key lane-k1 extra' '--other x' '--key '"$(printf 'k%.0s' $(seq 33))"; do
-  read -ra KEYARGS <<< "$k"; gate gh api user; t "forced command args '${k:0:20}': refused" refused
+  read -ra KEYARGS <<< "$k"; KEYARGS+=(--home "$HOME"); gate gh api user; t "forced command args '${k:0:20}': refused" refused
 done
-KEYARGS=(--key lane-k1)
+for h in 'tmp/rel' "$TMP/missing-dir"; do
+  KEYARGS=(--key lane-k1 --home "$h"); gate gh api user; t "forced command --home '${h: -12}' (not an absolute dir): refused" refused
+done
+KEYARGS=(--key lane-k1 --home "$HOME")
+# the tool's environment is built, never inherited (r1 finding 3): a caller-side HOME, GH_HOST, token or config dir does
+# not reach it, and the gate's own config and log stay under the trusted home
+HOME=/nonexistent GH_HOST=evil.example GH_TOKEN=caller-tok GH_CONFIG_DIR=/x XDG_CONFIG_HOME=/x LD_PRELOAD=/x/y.so gate gh api user
+t "env: a caller HOME does not move the gate's config (the call runs)" bash -c '[ "$0" = 0 ]' "$RC"
+t "env: HOME is the trusted home; GH_HOST, GH_TOKEN, GH_CONFIG_DIR, XDG_CONFIG_HOME, LD_PRELOAD, SSH_ORIGINAL_COMMAND unset" \
+  bash -c 'e=$(tr "\0" "\n" < "$0"); grep -qx "HOME=$1" <<< "$e" && ! grep -qE "^(GH_HOST|GH_TOKEN|GH_CONFIG_DIR|XDG_CONFIG_HOME|LD_PRELOAD|SSH_ORIGINAL_COMMAND|SSH_CONNECTION)=" <<< "$e"' "$STUB_REC/fullenv" "$HOME"
+t "env: PATH is the fixed list" bash -c 'tr "\0" "\n" < "$0" | grep -qx "PATH=$1/.local/bin:/usr/local/bin:/usr/bin:/bin"' "$STUB_REC/fullenv" "$HOME"
 # tools.conf
 printf 'gmail-fetch=%s\n' "$TMP/tools/gmail-fetch" > "$CONF"
 mkdir -p "$TMP/onpath"; cp "$TMP/tools/stub" "$TMP/onpath/gh"; chmod +x "$TMP/onpath/gh"
 PATH="$TMP/onpath:$PATH" gate gh api user; t "tools.conf without the tool: refused, never a PATH lookup" refused
 printf 'gh=tools/gh\n' > "$CONF"; gate gh api user; t "tools.conf with a relative path: refused" refused
-printf 'gh=%s\n' "$TMP/tools/missing" > "$CONF"; gate gh api user; t "tools.conf path that is not an executable file: refused" refused
+printf 'gh=%s\n' "$TMP/tools/missing" > "$CONF"; gate gh api user; t "tools.conf path that is missing: refused" refused
+printf '#!/bin/sh\n' > "$TMP/tools/noexec"; chmod 644 "$TMP/tools/noexec"
+printf 'gh=%s\n' "$TMP/tools/noexec" > "$CONF"; gate gh api user; t "tools.conf path to an existing file that is not executable: refused" refused
+printf 'gh=%s\n' "$TMP/tools" > "$CONF"; gate gh api user; t "tools.conf path to a directory: refused" refused
 rm -f "$CONF"; gate gh api user; t "no tools.conf: refused" refused
 conf_all
 
@@ -150,8 +191,15 @@ graw 'v9 junk'
 t "log: a bad wire format is logged as refused" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\"" >/dev/null' "$LOG"
 NOAS=1 gate gh api user
 t "log: a call without --as is logged, who null, key set" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\" and .who == null and .key == \"lane-k1\"" >/dev/null' "$LOG"
-KEYARGS=(); gate gh api user; KEYARGS=(--key lane-k1)
+KEYARGS=(--home "$HOME"); gate gh api user; KEYARGS=(--key lane-k1 --home "$HOME")
 t "log: a forced command without --key is logged, key null" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\" and .key == null" >/dev/null' "$LOG"
+# a refused call that names a valid --as keeps it (r1 finding 6): who is null only when the call had no valid --as
+gate --as lane-r gh auth token
+t "log: a refused verb with a valid --as is logged with that who" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\" and .who == \"lane-r\"" >/dev/null' "$LOG"
+mv "$CONF" "$CONF.off"; gate --as lane-s gh api user; mv "$CONF.off" "$CONF"
+t "log: a call refused for a missing tools.conf keeps its who" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\" and .who == \"lane-s\"" >/dev/null' "$LOG"
+gate --as Bad gh api user
+t "log: an invalid --as is logged with who null" bash -c 'tail -n1 "$0" | jq -e ".verdict == \"refused\" and .who == null" >/dev/null' "$LOG"
 t "log: every line has who and key, marked caller-claimed and key-bound" bash -c 'jq -se "length > 3 and all(has(\"who\") and has(\"key\") and .trust == {\"who\": \"caller-claimed\", \"key\": \"key-bound\"})" "$0" >/dev/null' "$LOG"
 t "log: dir 0700, file 0600" bash -c '[ "$(stat -c %a "$(dirname "$0")")" = 700 ] && [ "$(stat -c %a "$0")" = 600 ]' "$LOG"
 gate gh api "$(printf 'x%.0s' $(seq 3000))"
@@ -172,6 +220,20 @@ rmdir "$LOG"
 ln -s "$TMP/elsewhere.log" "$LOG"
 gate gh api user;                 t "log path is a symlink: refused, nothing written there" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ] && [ ! -e "$2" ]' "$RC" "$STUB_REC" "$TMP/elsewhere.log"
 rm -f "$LOG"
+# a directory on the way is a symlink (r1 finding 4): every component is opened without following, so nothing lands there
+mkdir -p "$TMP/elsewhere-state"; mv "$HOME/.local/state" "$HOME/.local/state.real"; ln -s "$TMP/elsewhere-state" "$HOME/.local/state"
+gate gh api user
+t "log: a symlinked state dir refuses, nothing written through it" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ] && [ -z "$(ls -A "$2")" ]' "$RC" "$STUB_REC" "$TMP/elsewhere-state"
+rm "$HOME/.local/state"; mv "$HOME/.local/state.real" "$HOME/.local/state"
+mv "$HOME/.local/state/lane-tools-gate" "$TMP/real-gate-dir"; ln -s "$TMP/elsewhere-state" "$HOME/.local/state/lane-tools-gate"
+gate gh api user
+t "log: a symlinked log dir refuses, nothing written through it" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ] && [ -z "$(ls -A "$2")" ]' "$RC" "$STUB_REC" "$TMP/elsewhere-state"
+rm "$HOME/.local/state/lane-tools-gate"; mv "$TMP/real-gate-dir" "$HOME/.local/state/lane-tools-gate"
+# a FIFO where the log is: refused at once (never a hang waiting for a reader)
+mkfifo "$LOG.fifo"; mv "$LOG" "$LOG.real"; mv "$LOG.fifo" "$LOG"
+gate gh api user
+t "log: a FIFO in place of the log refuses at once (126, not a 124 timeout)" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ]' "$RC" "$STUB_REC"
+rm -f "$LOG"; mv "$LOG.real" "$LOG"
 
 # ── 5. the wrapper, round trip
 LANE="$TMP/lane"; mkdir -p "$LANE/bin" "$TMP/sshbin"
@@ -180,16 +242,16 @@ printf 'HOST=lead.example\nKEY=%s\n' "$TMP/key" > "$HOME/.config/lane-tools/clie
 cat > "$TMP/sshbin/ssh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$TMP/sshargs"
-SSH_ORIGINAL_COMMAND="\${@: -1}" SSH_CONNECTION="192.0.2.9 1 192.0.2.1 22" exec "$GATE" --key lane-k2
+SSH_ORIGINAL_COMMAND="\${@: -1}" SSH_CONNECTION="192.0.2.9 1 192.0.2.1 22" exec "$GATE" --key lane-k2 --home "$HOME"
 EOF
 chmod +x "$TMP/sshbin/ssh"
 wr() {  # a wrapper call; ASK_WHO=lane-w unless a who variable is set or NOWHO=1
-  local n=$1; shift; rm -rf "$STUB_REC" "$TMP/sshargs"
+  local n=$1; shift; rm -rf "$STUB_REC" "$TMP/sshargs"; if [ -n "${STUB_RC:-}" ]; then echo "$STUB_RC" > "$HOME/stub_rc"; else rm -f "$HOME/stub_rc"; fi
   if [ -z "${NOWHO:-}" ] && [ -z "${ASK_WHO:-}${GH_PACED_WHO:-}${GMAIL_FETCH_WHO:-}" ]; then local ASK_WHO=lane-w; export ASK_WHO; fi
   PATH="$TMP/sshbin:$PATH" "$LANE/bin/$n" "$@" < "${IN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"; RC=$?
 }
-wr gh api repos/o/r "${INJ[@]}"
-t "wrapper: round trip, argv byte-identical" argv_is api repos/o/r "${INJ[@]}"
+wr plan-chat say "${INJ[@]}"
+t "wrapper: round trip, argv byte-identical" argv_is say "${INJ[@]}"
 t "wrapper: exit 0" bash -c '[ "$0" = 0 ]' "$RC"
 t "wrapper: ssh gets -i KEY, BatchMode, IdentitiesOnly, the host" bash -c '[ "$(grep -A1 -x -- -i "$0" | tail -n1)" = "$1" ] && grep -qx BatchMode=yes "$0" && grep -qx IdentitiesOnly=yes "$0" && grep -qx lead.example "$0"' "$TMP/sshargs" "$TMP/key"
 IN="$TMP/body" wr gmail-fetch draft-create --subject s
@@ -200,14 +262,18 @@ GMAIL_FETCH_WHO=lane-e wr plan-chat status
 t "wrapper: GMAIL_FETCH_WHO alone travels too" bash -c '[ "$(head -n1 "$0")" = lane-e ]' "$STUB_REC/env"
 STUB_RC=5 wr plan-chat inbox
 t "wrapper: the tool's exit code comes back" bash -c '[ "$0" = 5 ]' "$RC"
+# the wrapper only encodes; the gate alone decides file arguments (r1 finding 1: two parsers drift), so these are
+# refused by the gate: exit 126, the tool never runs
 wr gh api x -F body=@/etc/passwd
-t "wrapper: gh -F k=@path refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ] && grep -q -- "-F" "$2"' "$RC" "$TMP/sshargs" "$TMP/err"
+t "wrapper: gh -F k=@path refused by the gate, tool not run" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ] && [ -e "$2" ]' "$RC" "$STUB_REC" "$TMP/sshargs"
+wr gh api x -F=body=@/etc/passwd
+t "wrapper: gh -F=k=@path refused by the gate, tool not run" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ]' "$RC" "$STUB_REC"
 wr gh api x --input f
-t "wrapper: gh --input path refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ]' "$RC" "$TMP/sshargs"
+t "wrapper: gh --input path refused by the gate, tool not run" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ]' "$RC" "$STUB_REC"
 wr gmail-fetch draft-create --attach f
-t "wrapper: gmail-fetch --attach refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ]' "$RC" "$TMP/sshargs"
-wr gmail-fetch draft-create --body-file=f
-t "wrapper: gmail-fetch --body-file= refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ]' "$RC" "$TMP/sshargs"
+t "wrapper: gmail-fetch --attach refused by the gate, tool not run" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ]' "$RC" "$STUB_REC"
+wr gmail-fetch draft-create --att=f
+t "wrapper: gmail-fetch --att= (a prefix) refused by the gate, tool not run" bash -c '[ "$0" = 126 ] && [ ! -f "$1/argv" ]' "$RC" "$STUB_REC"
 NOWHO=1 wr gh api user
 t "wrapper: no who variable set: refused locally, no ssh" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ] && grep -q ASK_WHO "$2"' "$RC" "$TMP/sshargs" "$TMP/err"
 wr plan-chat status
@@ -262,6 +328,32 @@ ln -sfn "$HOME/.local/share/claude/versions/../versions/9.9.9" "$HOME/.local/bin
 mkdir -p "$HOME/.local/share/claude/odd"; printf '#!/bin/sh\n' > "$HOME/.local/share/claude/odd/x;id"; ln -sfn "$HOME/.local/share/claude/odd/x;id" "$HOME/.local/bin/claude"
 pin lane.example --dry-run
 t "claude-pin: a version name that is not a plain version refuses" bash -c '[ "$0" != 0 ]' "$RC"
+# xreview r1 of 536, finding 5: a file already under the target's versions/<V> is trusted only when its sha256 is the
+# lead's; the version read back must be <V>; a lock on the target keeps two pins apart; the version comes from where
+# the lead's link RESOLVES (inside versions/), not from its last name
+mkver "$HOME" 9.9.9
+printf '#!/usr/bin/env bash\necho "9.9.9 (Claude Code)"\n# stale\n' > "$R/.local/share/claude/versions/9.9.9"; chmod +x "$R/.local/share/claude/versions/9.9.9"
+ln -sfn "$R/.local/share/claude/versions/9.9.8" "$R/.local/bin/claude"
+ln -sfn "$HOME/.local/share/claude/versions/9.9.9" "$HOME/.local/bin/claude"
+pin lane.example
+t "claude-pin: a stale versions/<V> on the target is replaced by the lead's bytes" bash -c '[ "$0" = 0 ] && cmp -s "$1" "$2"' "$RC" "$HOME/.local/share/claude/versions/9.9.9" "$R/.local/share/claude/versions/9.9.9"
+t "claude-pin: no lock left on the target" bash -c '[ ! -e "$0/.local/share/claude/.pin.lock" ]' "$R"
+mkdir "$R/.local/share/claude/.pin.lock"; ln -sfn "$R/.local/share/claude/versions/9.9.8" "$R/.local/bin/claude"; snap "$TMP/r3"
+pin lane.example
+snap "$TMP/r4"
+t "claude-pin: a held lock on the target refuses, nothing changed" bash -c '[ "$0" != 0 ] && cmp -s "$1" "$2" && grep -qi "lock" "$3"' "$RC" "$TMP/r3" "$TMP/r4" "$TMP/err"
+rmdir "$R/.local/share/claude/.pin.lock"
+printf '#!/usr/bin/env bash\necho "9.9.5 (Claude Code)"\n' > "$HOME/.local/share/claude/versions/9.9.6"; chmod +x "$HOME/.local/share/claude/versions/9.9.6"
+ln -sfn "$HOME/.local/share/claude/versions/9.9.6" "$HOME/.local/bin/claude"
+pin lane.example
+t "claude-pin: a binary that reads back another version fails, the old link restored" bash -c '[ "$0" = 1 ] && [ "$(readlink "$1/.local/bin/claude")" = "$1/.local/share/claude/versions/9.9.8" ] && grep -q "9\.9\.5" "$2"' "$RC" "$R" "$TMP/err"
+mkdir -p "$HOME/.local/share/claude/other"; cp "$HOME/.local/share/claude/versions/9.9.9" "$HOME/.local/share/claude/other/9.9.9"
+ln -sfn "$HOME/.local/share/claude/other/9.9.9" "$HOME/.local/bin/claude"
+pin lane.example --dry-run
+t "claude-pin: a lead link that resolves outside versions/ refuses" bash -c '[ "$0" != 0 ]' "$RC"
+ln -sfn "../share/claude/versions/9.9.9" "$HOME/.local/bin/claude"
+pin lane.example --dry-run
+t "claude-pin: a relative lead link that resolves into versions/ works" bash -c '[ "$0" = 0 ] && grep -q "9\.9\.9" "$1"' "$RC" "$TMP/out"
 rm -f "$HOME/.local/bin/claude"
 pin lane.example --dry-run
 t "claude-pin: no claude symlink on the lead refuses" bash -c '[ "$0" != 0 ]' "$RC"
