@@ -3,8 +3,8 @@
 #
 # Every lesson check runs against the Fleet lessons SECTION only (from its
 # heading to the next level-two heading), so a phrase that also appears in the
-# spawn template cannot keep a deleted lesson green. Also asserts: all 20
-# numbered lessons (15-19 added 2026-11-24, 20 on 2026-12-01), placement between REACHING JP and Org map, all four report
+# spawn template cannot keep a deleted lesson green. Also asserts: all 22
+# numbered lessons (15-19 added 2026-11-24, 20 on 2026-12-01, 21 on 2026-12-09, 22 on 2026-12-21), placement between REACHING JP and Org map, all four report
 # fields in the spawn template, the Oracle's coverage-before-verdict order, and
 # the README/CONTRIBUTING pointers.
 #
@@ -62,9 +62,12 @@ LESSONS=(
   'L20 a friction row goes to main with one command|scripts/friction-row.sh'
   'L20 never only into the synced copy|never only into the synced copy'
   'L20 the public repository refusal|a private network address or an e-mail address'
+  'L21 a long turn waits with mail-wait.sh|scripts/mail-wait.sh'
+  'L22 a sudoers rule is read as the widest command it admits|reviewed as the widest command it admits'
+  'L22 a star in sudoers matches spaces|matches any text, spaces included'
 )
 
-# lessons_ok FILE [quiet] — 0 iff the section holds every phrase and lessons 1..20
+# lessons_ok FILE [quiet] — 0 iff the section holds every phrase and lessons 1..22
 lessons_ok() {
   local f="$1" quiet="${2:-}" sec entry label phrase n miss=0
   sec="$(section "$f")"
@@ -75,11 +78,11 @@ lessons_ok() {
     if grep -qF -- "$phrase" <<<"$sec"; then [ -n "$quiet" ] || ok "$label"
     else miss=$((miss+1)); [ -n "$quiet" ] || bad "$label (missing from the section: '$phrase')"; fi
   done
-  for n in $(seq 1 20); do
+  for n in $(seq 1 22); do
     if grep -qE "^${n}\. \*\*" <<<"$sec"; then :; else
       miss=$((miss+1)); [ -n "$quiet" ] || bad "numbered lesson $n missing from the section"; fi
   done
-  [ -n "$quiet" ] || { [ "$miss" -eq 0 ] && ok "numbered lessons 1-20 all in the section"; }
+  [ -n "$quiet" ] || { [ "$miss" -eq 0 ] && ok "numbered lessons 1-22 all in the section"; }
   [ "$miss" -eq 0 ]
 }
 
