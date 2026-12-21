@@ -11,7 +11,18 @@ TP="${TP:-$ROOT/scripts/transcripts-push.sh}"
 # base under mktemp passed the lib's 80-char rule and no run got a master). MR holds only the suite's socket dirs;
 # it is /tmp because a short path is the point, and the trap removes it.
 T="$(mktemp -d "${TMPDIR:-/tmp}/pm.XXXXXX")"; MR="$(mktemp -d /tmp/dtm.XXXXXX)"
-trap 'chmod -R u+rwx "$T" "$MR" 2>/dev/null; rm -rf -- "$T" "$MR"; [ -z "${FBNS:-}" ] || rm -rf -- "$FBNS"' EXIT INT TERM
+# the /tmp fallback is shared with real runs of this user (xreview r1 and r2 of 569). fb_track records a namespace only
+# if it does not exist yet (one that does is never ours to remove), and the root only if it is absent at that look;
+# fb_clean removes the recorded namespaces and then the root, empty only. A run that makes the same root between the
+# look and our run could see its EMPTY root removed; a namespace is the sha of a fresh mktemp base, so another run
+# using one of ours is not a case. INT and TERM end the suite (130/143); cleanup is the one EXIT handler, and it ends a
+# background run of the script under test (KP) before removing its dirs.
+FBL=""; FBROOT=""
+fb_track() { [ -e "$1" ] || FBL="$FBL $1"; [ -e "${1%/*}" ] || FBROOT="${1%/*}"; }
+fb_clean() { local n; for n in $FBL; do rm -rf -- "$n"; done; FBL=""; [ -z "$FBROOT" ] || rmdir -- "$FBROOT" 2>/dev/null; FBROOT=""; }
+on_exit() { [ -z "${KP:-}" ] || { kill -TERM "$KP" 2>/dev/null; wait "$KP" 2>/dev/null; }
+  chmod -R u+rwx "$T" "$MR" 2>/dev/null; rm -rf -- "$T" "$MR"; fb_clean; [ -z "${XB:-}" ] || rm -rf -- "$XB"; }
+trap on_exit EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
@@ -141,11 +152,29 @@ LR="$MR/$(printf 'r%.0s' $(seq 1 60))"; reset; mkdir -m 700 "$LR"
 OUT=$(MUX_ROOT="$LR" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "a socket path over 80 chars (a long short-root parent) = no master, the run is ok" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$LR/dtmux-$(id -u)/$(nsof "$XDG_RUNTIME_DIR")" 2>/dev/null)" ]'
 rm -rf -- "$LR"
-FBNS="/tmp/dtmux-$(id -u)/$(nsof "$LB")"; FBNEW=; [ -e "${FBNS%/*}" ] || FBNEW=1; reset
+FBNS="/tmp/dtmux-$(id -u)/$(nsof "$LB")"; fb_track "$FBNS"; reset
 OUT=$(env -u MUX_ROOT XDG_RUNTIME_DIR="$LB" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "no MUX_ROOT and a long XDG_RUNTIME_DIR: the short root falls back to /tmp, ONE master, its run dir gone after" \
     '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -d "$FBNS" ] && [ -z "$(ls -A "$FBNS")" ]'
-rm -rf -- "$FBNS"; FBNS=""; [ -z "$FBNEW" ] || rmdir -- "/tmp/dtmux-$(id -u)" 2>/dev/null   # empty-only: the suite made it
+fb_clean
+# the cutoff itself (xreview r2 of 558): <xdg>/dtmux-<uid>/<24 hex>/run.XXXXXX is 43 + len(uid) chars past <xdg>, so an
+# XDG_RUNTIME_DIR of 80 - 43 - len(uid) chars is used, and one char more falls back to /tmp
+XB="$(mktemp -d /tmp/dtx.XXXXXX)"; U=$(id -u); XL=$(( 80 - 43 - ${#U} - ${#XB} - 1 ))
+if [ "$XL" -ge 1 ]; then
+  X80="$XB/$(printf 'a%.0s' $(seq 1 "$XL"))"; X81="$XB/$(printf 'b%.0s' $(seq 1 $((XL + 1))))"; mkdir -m 700 "$X80" "$X81"
+  fb_track "/tmp/dtmux-$U/$(nsof "$X80")"   # where X80's run lands if the cutoff is wrong (r1 of 569)
+  reset; OUT=$(env -u MUX_ROOT XDG_RUNTIME_DIR="$X80" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
+  chk "no MUX_ROOT, an XDG_RUNTIME_DIR whose run dir is exactly 80 chars: used, ONE master under it" \
+      '[ "$(( ${#X80} + 43 + ${#U} ))" = 80 ] && [ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$OUT" = "$WANT" ] && grep -q -- "-o ControlPath=$X80/dtmux-$U/$(nsof "$X80")/run\.[A-Za-z0-9]*/m " "$T/log/calls"'
+  fb_track "/tmp/dtmux-$U/$(nsof "$X81")"; reset
+  OUT=$(env -u MUX_ROOT XDG_RUNTIME_DIR="$X81" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
+  chk "no MUX_ROOT, an XDG_RUNTIME_DIR whose run dir would be 81 chars: the /tmp fallback, ONE master there, none under it" \
+      '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$OUT" = "$WANT" ] && grep -q -- "-o ControlPath=/tmp/dtmux-$U/$(nsof "$X81")/run\.[A-Za-z0-9]*/m " "$T/log/calls" && [ ! -e "$X81/dtmux-$U" ]'
+  fb_clean
+else
+  bad "the cutoff tests need a /tmp parent under $((80 - 43 - ${#U})) chars; $XB is ${#XB}"
+fi
+rm -rf -- "$XB"; XB=""
 reset; mkdir -p "$T/elsewhere3"; chmod 700 "$T/elsewhere3"; ln -s "$T/elsewhere3" "$SR"; run
 chk "a short root (dtmux-<uid>) that is a symlink = no mux, nothing created through it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ -z "$(ls -A "$T/elsewhere3")" ] && [ "$OUT" = "$WANT" ] && ! grep -q ControlPath "$T/log/calls"'
 rm -f -- "$SR"; reset; mkdir -m 755 "$SR"; run
@@ -154,7 +183,7 @@ reset; mkdir -p "$T/wr"; chmod 777 "$T/wr"; mkdir -m 700 "$T/wr/mr"
 OUT=$(MUX_ROOT="$T/wr/mr" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "a short-root parent under an ancestor others can write to = no mux" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ -z "$(ls -A "$T/wr/mr")" ] && [ "$OUT" = "$WANT" ]'
 reset; mkdir -m 700 "$T/s p"; OUT=$(MUX_ROOT="$T/s p" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
-chk "a short root with a space in its path (rsync re-parses -e) = no master, nothing left in it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/s p/dtmux-$(id -u)/$(nsof "$XDG_RUNTIME_DIR")" 2>/dev/null)" ]'
+chk "a short root with a space in its path (rsync re-parses -e) = no master; only the empty dtmux-<uid> root is left (made before the check), no namespace" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -d "$T/s p/dtmux-$(id -u)" ] && [ -z "$(ls -A "$T/s p/dtmux-$(id -u)")" ]'
 reset; OUT=$(env -u XDG_RUNTIME_DIR TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "no XDG_RUNTIME_DIR: the base is \$HOME/.cache, one master, in that base's namespace" '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ -d "$SR/$(nsof "$HOME/.cache")" ] && [ -z "$(ls -A "$SR/$(nsof "$HOME/.cache")")" ]'
 rm -rf "$HOME/.cache"
@@ -165,7 +194,7 @@ printf '#!/bin/sh\necho $$ > "%s/rsync.pid"; exec sleep 30\n' "$T" > "$T/fakebin
 rm -f "$T/rsync.pid"
 PATH="$T/fakebin:$PATH" TRANSCRIPTS_SSH="$T/bin/mssh" setsid bash "$TP" >/dev/null 2>&1 & KP=$!
 for i in $(seq 1 50); do [ -s "$T/rsync.pid" ] && break; sleep 0.2; done
-kill -9 "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null
+kill -9 "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null; KP=""
 LEFT=$(find "$NS" -mindepth 1 -maxdepth 1 -type d -name 'run.*' 2>/dev/null)
 chk "a SIGKILLed run cannot run its trap: its master dir is still there" '[ -n "$LEFT" ] && [ "$(lg exit)" = 0 ]'
 rm -f "$ST/transcripts-push.lock"
@@ -184,7 +213,7 @@ chk "the run that reclaimed still shared one master and finished ok" '[ "$RC" = 
 reset; rm -f "$T/rsync.pid" "$ST/transcripts-push.lock"
 PATH="$T/fakebin:$PATH" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" >/dev/null 2>&1 & KP=$!
 for i in $(seq 1 50); do [ -s "$T/rsync.pid" ] && break; sleep 0.2; done
-kill -TERM "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null
+kill -TERM "$KP" 2>/dev/null; kill "$(cat "$T/rsync.pid" 2>/dev/null)" 2>/dev/null; wait "$KP" 2>/dev/null; KP=""
 chk "a run stopped by TERM: the master is closed (-O exit) and the run dir is gone" '[ "$(lg exit)" = 1 ] && nsempty'
 
 # ===== 7. xreview r1 #1: a WEDGED master (answers -O check, never completes a client exchange) cannot hang a client
@@ -286,15 +315,17 @@ SW
 reset; TRANSCRIPTS_MUX_LIB="$T/swaplib2.sh" run
 chk "the BASE (an ancestor of the namespace) is replaced by a symlink between check and use: no mux, nothing left in the replacement" \
     '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/pre/dreamteam-transcripts-push-mux")" ] && ! grep -q ControlPath "$T/log/calls"'
-# r1 finding 2: a swap detected AFTER mktemp is answered with no mux and NO cleanup. A recursive remove of the made dir
-# would resolve its path through the replaced namespace and delete a same-named dir elsewhere.
+# r1 finding 2: a swap detected AFTER mktemp is answered with no mux and no RECURSIVE cleanup (an rmdir, which removes
+# only an empty dir). A recursive remove of the made dir would resolve its path through the replaced namespace and
+# delete a same-named dir elsewhere. The check below proves a non-empty one survives; an empty same-named dir there
+# could still go by the rmdir, which is the bound the library states.
 mkdir -p "$T/victim"; chmod 700 "$T/victim"
 cat > "$T/swaplib3.sh" <<SW
 . "$REALLIB"
 mux_seam_after_mktemp() { local n="\${MUX_DIR%/*}"; mv "\$n" "\$n.moved" && mkdir -p "$T/victim/\${MUX_DIR##*/}" && : > "$T/victim/\${MUX_DIR##*/}/keep" && ln -s "$T/victim" "\$n" && echo swapped >> "$T/log/calls"; }
 SW
 reset; TRANSCRIPTS_MUX_LIB="$T/swaplib3.sh" run
-chk "the namespace is swapped for a symlink AFTER mktemp: no mux, the same-named dir it now points at is NOT removed, the run is ok" \
+chk "the namespace is swapped for a symlink AFTER mktemp: no mux, the non-empty same-named dir it now points at is NOT removed, the run is ok" \
     '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && grep -qx swapped "$T/log/calls" && [ -n "$(find "$T/victim" -mindepth 2 -name keep)" ] && ! grep -q ControlPath "$T/log/calls"'
 rm -rf "$T/victim"
 reset; run
