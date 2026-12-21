@@ -7,6 +7,9 @@
 #
 #   lane-relaunch.sh [--dry-run] [--only <name>]
 #
+# It only RESUMES (claude --resume <the record's sid>): it never starts a fresh session. For a fresh one, end the
+# lane, then scripts/lane-launch.sh <name> --cwd DIR [--model M] [--brief ...] with no --sid.
+#
 # For every record of scripts/lane-registry.sh whose host is this host, in name order, ONE line says what happened:
 #   parked                         never started (the record says so, or the parked-lanes file names it)
 #   already running                its tmux session has a Claude process: nothing is touched (never started twice)
