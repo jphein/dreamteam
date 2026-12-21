@@ -297,8 +297,12 @@ pstart() {   # field 22 of /proc/PID/stat (start time in clock ticks); the comm 
 alive() { local s; s=$(pstart "$1") || return 1; [ "$2" = 0 ] || [ "$s" = "$2" ]; }
 # tickethead <path>: a ticket's first line (at most 300 bytes read), or nothing and 1. (xreview r2 of 571, finding 1) The
 # ONE reader of a ticket, and no path test before it: a check-then-open lets the ticket be swapped in between. It opens
-# once with O_NONBLOCK (a FIFO never blocks the open), O_NOFOLLOW (a symlink is never followed) and O_NOCTTY, then the
-# OPENED descriptor must be a regular file (fstat), and it reads at most 300 bytes. A ticket it cannot read is an
+# once with O_NONBLOCK (a FIFO never blocks the open), O_NOFOLLOW and O_NOCTTY, then the OPENED descriptor must be a
+# regular file (fstat): a replacement after the open cannot redirect it. O_NOFOLLOW refuses a symlink only as the LAST
+# component (the ticket itself); directories above it are followed as usual, so the claim holds for a ticket in a queue
+# directory that is not itself swapped (QDIR is this user's, checked at start, not pinned after). It reads at most 300
+# bytes: that bounds the input taken from a ticket, not how long a scan takes (each live ticket still starts a python3;
+# the deadline is re-checked after any acquisition, below, so a slow scan cannot run CMD late). A ticket it cannot read is an
 # ordinary live ticket: it keeps its place in line and is never reported as a memory waiter. No python3: every ticket
 # reads as ordinary (fail closed: a memory waiter then takes a place in line again, as before 0a8ffd0).
 tickethead() {
@@ -373,27 +377,39 @@ QPOLL=${HEAVY_RUN_QPOLL:-2}
 [[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
 
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
-deadline=$((SECONDS + WAIT)); said=0; memsaid=0; marked=0; looked=0
+# The deadline in microseconds (xreview r3 of 571, finding 1): integer SECONDS rounds, so a check "before the deadline"
+# could pass most of a second after it. EPOCHREALTIME (bash 5; its decimal mark follows the locale, so only its digits
+# are kept); without it, date +%s%N.
+now_us() { local t=${EPOCHREALTIME:-}; t=${t//[!0-9]/}; [ ${#t} -ge 7 ] || t=$(( $(date +%s%N) / 1000 )); printf '%s' "$((10#$t))"; }
+left_us() { printf '%s' "$(( dl_us - $(now_us) ))"; }        # microseconds to the deadline (0 or less: past it)
+before_dl() { [ "$(left_us)" -gt 0 ]; }
+nap() {   # sleep until the next look: QPOLL seconds at most, never past the deadline (fractional: lands ON it)
+  local l; l=$(left_us); [ "$l" -gt 0 ] || return 0
+  [ "$l" -gt $((QPOLL * 1000000)) ] && l=$((QPOLL * 1000000))
+  sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
+}
+dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1
 underfloor() { [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
  while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
-    [ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }
-    s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; looked=1; sleep "$s"; continue
+    before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }
+    looked=1; nap; continue
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
   # (xreview r2 of 571, finding 2) only the FIRST look may try for the lock at or past the deadline (--wait 0's one
   # non-blocking try); after any sleep, memory wait or release, the deadline is read first, so a lock or memory that
-  # comes back at the deadline never runs CMD after it
-  if [ "$looked" = 1 ] && [ $SECONDS -ge $deadline ]; then break; fi
+  # comes back at the deadline never runs CMD after it. first says whether THIS look is that first one: the check
+  # after the loop (r3, finding 1) exempts only it.
+  if [ "$looked" = 1 ]; then first=0; before_dl || break; fi
   looked=1
   n=$(ahead)
   if [ "$SLOTS" -gt 1 ]; then   # one of N slots, still in arrival order
     if [ "$n" -lt "$SLOTS" ] && take "$n"; then have=1; break; fi
   elif [ "$n" = 0 ]; then   # first in line: only now may we try the lock
-    step=$((deadline - SECONDS)); [ $step -gt "$POLL" ] && step=$POLL
+    step=$(( $(left_us) / 1000000 )); [ $step -gt "$POLL" ] && step=$POLL
     if [ "$said" = 0 ] || [ $step -le 0 ]; then flock -n 9 && { have=1; break; }
     else flock -w "$step" 9 && { have=1; break; }; fi
   fi
@@ -405,14 +421,22 @@ while :; do
   else
     now=$(says "$n"); [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
   fi
-  [ $SECONDS -lt $deadline ] || break
-  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ]; then s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"; fi
+  before_dl || break
+  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ]; then nap; fi
  done
  [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
  flock -u 9; have=0
- [ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; exit 75; }
- s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"   # the retry waits its turn like any other look
+ before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; exit 75; }
+ nap   # the retry waits its turn like any other look
 done
+# (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
+# ticket) or a flock -w that returns at the boundary can win the lock past the deadline, and the memory check after the
+# lock adds its own time. Only the very first look may run CMD past it (--wait 0's one try); any later acquisition at
+# or after the deadline lets the lock go and runs nothing.
+if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
+  flock -u 9; have=0
+  echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; exit 75
+fi
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
 [ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; exit 75; }
 
