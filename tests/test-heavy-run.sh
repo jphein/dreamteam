@@ -49,6 +49,16 @@ bash "$S" --wait 20 -- bash -c 'exit 7'; [ $? -eq 7 ] && ok "CMD's own status (7
 # a job's own 127 (a missing script or command) is its status, not "no such child": it must never read as 0
 bash "$S" --wait 20 -- bash -c 'exit 127'; rc=$?; [ $rc -eq 127 ] && ok "CMD's own status 127 comes back" || bad "CMD's own 127 came back as $rc"
 bash "$S" --wait 20 -- bash "$T/no-such-job.sh" 2>/dev/null; rc=$?; [ $rc -eq 127 ] && ok "a missing job script: 127, not 0" || bad "a missing job script came back as $rc"
+# a signal passed on while waiting (xreview r1 of 570): the job's own final status comes back, 127 included. A copy of the
+# script with no lane-tmp-run.sh beside it and the hold cap off (its timeout answers a passed-on TERM with 124), so the
+# job itself gets the TERM and answers it with its own status.
+mkdir -p "$T/solo"; cp "$S" "$T/solo/heavy-run.sh"
+HEAVY_RUN_LOCK="$T/solo.lock" HEAVY_RUN_MAX_HOLD=0 bash "$T/solo/heavy-run.sh" --wait 20 -- bash -c 'trap "exit 127" TERM; : > "$1"; while :; do sleep 0.1; done' x "$T/r127" 2>/dev/null & hp=$!
+if waitfor '[ -e "$T/r127" ]'; then kill -TERM "$hp"; wait "$hp"; rc=$?; else kill "$hp" 2>/dev/null; wait "$hp"; rc=none; fi
+[ "$rc" = 127 ] && ok "TERM passed on, the job answers 127: 127 comes back, not the interrupted wait's 143" || bad "TERM then a job's 127 came back as $rc"
+HEAVY_RUN_LOCK="$T/solo.lock" HEAVY_RUN_MAX_HOLD=0 bash "$T/solo/heavy-run.sh" --wait 20 -- bash -c 'n=0; trap "n=\$((n+1)); [ \$n -ge 2 ] && exit 9" TERM; : > "$1"; while :; do sleep 0.1; done' x "$T/r9" 2>/dev/null & hp=$!
+if waitfor '[ -e "$T/r9" ]'; then kill -TERM "$hp"; sleep 0.5; kill -TERM "$hp"; wait "$hp"; rc=$?; else kill "$hp" 2>/dev/null; wait "$hp"; rc=none; fi
+[ "$rc" = 9 ] && ok "two TERMs passed on, the job exits 9 on the second: 9 comes back" || bad "two TERMs then a job's 9 came back as $rc"
 
 # 2. the holder file names the run while it holds, and is gone after
 bash "$S" --wait 20 --who lane-a -- bash -c "cat '$H' > '$T/seen'"
