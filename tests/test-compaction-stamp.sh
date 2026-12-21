@@ -349,10 +349,16 @@ case " $* " in
 esac'
 # the palace card's writer: records its arguments
 stub "$R2/scripts" palace-file.sh 'printf "%s\n" "$*" > "$STUB_MARK/palace"'
+# the tmux and hostname stubs write their pid as the mark ($$ survives the exec, so it is the sleep's pid)
 for t in tmux hostname; do
-  stub "$TMP/hang-$t" "$t" ': > "$STUB_MARK/'"$t"'"
+  stub "$TMP/hang-$t" "$t" 'printf "%s" "$$" > "$STUB_MARK/'"$t"'"
 exec sleep 21'
 done
+# stubalive <mark>: the pid in that mark is still a stub's "sleep 21" (checked by its cmdline, so a reused pid is not it)
+stubalive() { local p; p="$(cat "$1" 2>/dev/null)"; [[ "$p" =~ ^[0-9]+$ ]] || return 1
+  [ "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" = "sleep 21 " ]; }
+# stubsweep <mark>: end that stub if it is still running (by its pid, never by pattern)
+stubsweep() { stubalive "$1" && kill "$(cat "$1")" 2>/dev/null; return 0; }
 for t in git find sort; do
   stub "$TMP/hang-$t" "$t" ': > "$STUB_MARK/'"$t"'"
 exec sleep 21'
@@ -387,14 +393,35 @@ STUB_HANG_ROSTER=1 hrun "$TMP/hang-all" "$(ev PostCompact sid-T4 "$P")"
 STUB_HANG_ROSTER=1 hrun "$TMP/hang-all" "$(ev SessionStart sid-T5 "$P" compact)"; ctx
 [ -e "$MARK/roster" ] && [ "$RC" = 0 ] && [ "$MS" -lt 8000 ] && [ "$(nlines)" = 4 ] \
   && ok "all hung, SessionStart: the checklist printed inside 8 s (${MS} ms)" || bad "all hung SessionStart: rc $RC ${MS} ms marks [$(ls "$MARK")] [$C]"
-# the stamp is on the same deadline: with a 500 ms budget, a stamp whose tmux lookup hangs (its own inner timeout) or
-# whose hostname lookup hangs (under the launcher alone) ends in time, and PostCompact prints inside the budget plus 700 ms
+# the stamp is on the same deadline: with a 500 ms budget, a stamp whose tmux lookup hangs or whose hostname lookup hangs
+# ends in time, and PostCompact prints inside the budget plus 700 ms. That timing alone cannot show the tmux lookup's own
+# bound: the launcher's TERM goes to the stamp's process group, which holds the lookup's readers (head, cut) and the
+# script, so the hook returns on time even with the lookup unbounded, and only the lookup (timeout and tmux, a group of
+# their own) is left running. So two more checks: the hung lookup is gone within 300 ms of the hook's return, and run
+# alone (no launcher) with COMPACT_STAMP_DEADLINE_MS 600 ms away the script returns before its own 2 s cap.
 TMUX=x COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/hang-tmux" "$(ev PostCompact sid-T6 "$P")"
 [ -e "$MARK/tmux" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
   && ok "hung stamp (tmux), 500 ms budget: PostCompact printed inside the budget (${MS} ms)" || bad "hung stamp tmux: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
+for _w in 1 2 3 4 5 6; do stubalive "$MARK/tmux" || break; sleep 0.05; done
+[ -s "$MARK/tmux" ] && ! stubalive "$MARK/tmux" && ok "hung stamp (tmux): the lookup ended by the stamp's deadline, not left running" \
+  || bad "tmux lookup left running after the hook: pid [$(cat "$MARK/tmux" 2>&1)] still alive after the hook returned"
+stubsweep "$MARK/tmux"
 COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/hang-hostname" "$(ev PostCompact sid-T7 "$P")"
 [ -e "$MARK/hostname" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
   && ok "hung stamp (hostname), 500 ms budget: PostCompact printed inside the budget (${MS} ms)" || bad "hung stamp hostname: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
+stubsweep "$MARK/hostname"
+# alone: nothing but COMPACT_STAMP_DEADLINE_MS ends the hung lookup (100 ms before it), so the script returns well under
+# the 2 s cap (1.5 s) with tmux "" in its stamp and nothing on stderr; with the lookup on 2 s it takes over 2 s
+find "$MARK" -mindepth 1 -delete
+ev PostCompact sid-T9 "$P" > "$TMP/inT9"
+s="${EPOCHREALTIME//[!0-9]/}"
+TMUX=x PATH="$TMP/hang-tmux:$PATH" STUB_MARK="$MARK" COMPACT_STAMP_DEADLINE_MS=$((10#$s / 1000 + 600)) \
+  timeout -k 2 25 bash "$R2/scripts/compaction-stamp.sh" < "$TMP/inT9" >/dev/null 2>"$TMP/eT9"; rc=$?
+e="${EPOCHREALTIME//[!0-9]/}"; MS=$(( (10#$e - 10#$s) / 1000 ))
+[ -e "$MARK/tmux" ] && [ "$rc" = 0 ] && [ "$MS" -lt 1500 ] && [ ! -s "$TMP/eT9" ] && jq -e '.tmux == ""' "$D/sid-T9.json" >/dev/null 2>&1 \
+  && ok "stamp alone, hung tmux: the lookup ended by COMPACT_STAMP_DEADLINE_MS (${MS} ms)" \
+  || bad "stamp alone, hung tmux: rc $rc ${MS} ms marks [$(ls "$MARK")] err [$(cat "$TMP/eT9" 2>&1)] stamp [$(cat "$D/sid-T9.json" 2>&1)]"
+stubsweep "$MARK/tmux"
 # PreCompact is not on that deadline: a snapshot slower than the whole budget still leaves the palace card's roster and
 # the final notice's roster in place (as before the deadline existed)
 STUB_SLOW_SNAPSHOT=1 COMPACT_GUARD_BUDGET_MS=500 hrun "" "$(ev PreCompact sid-T8 "$P")"

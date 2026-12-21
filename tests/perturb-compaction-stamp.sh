@@ -64,7 +64,7 @@ M = {
  "M33 temps pruned by name, content unchecked": ("prune: unrelated .stamp file", [(S, ' && is_stamp "$f" "" ||', ' ||')]),
  "M34 a temp's session id unchecked":   ("prune: unrelated .stamp file", [(S, 'then (.session_id | test("^[A-Za-z0-9_-]{1,128}$"))', 'then true')]),
  "M35 stamp launcher off the deadline": ("hung stamp hostname", [(G, '_now; ms=$(( (DEADLINE - _ms) / 2 )); [ "$ms" -le 3000 ] || ms=3000', '_now; ms=3000')]),
- "M36 stamp's tmux lookup off the deadline": ("hung stamp tmux", [(S, '[ "$r" -ge "$tl" ] || tl=$r', 'true')]),
+ "M36 stamp's tmux lookup off the deadline": ("stamp alone, hung tmux", [(S, '[ "$r" -ge "$tl" ] || tl=$r', 'true')]),
  "M37 PreCompact roster on the deadline": ("delayed PreCompact roster", [(G, 'if [ "$EVENT" = PreCompact ]; then bash', 'if false; then bash')]),
 }
 if sys.argv[1] == "--list":

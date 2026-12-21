@@ -98,6 +98,20 @@ unchecked, M35 the stamp launcher off the deadline (a fixed 3 s), M36 the stamp'
 edits, 0 not exactly once; against 3614c59's scripts the same table finds 9 anchors absent (M16, M17, M31-M37), the
 counter's positive control.
 
+**M36 survived the record run at 3c4c30a (37 mutants, 36 RED), and why.** The only check it named was the hook's
+timing with a hung tmux and a 500 ms budget, and that timing cannot see the lookup's own bound. In
+`scripts/compaction-stamp.sh:55` the lookup is `timeout ... tmux ... 2>/dev/null | head -1 | cut -c1-80` inside `$( )`:
+`timeout` puts itself and tmux in a process group of their own, with stderr on /dev/null, while `head` and `cut` (whose
+stderr is the launcher's capture pipe) and the script stay in the launcher's group. The launcher
+(`scripts/compact-guard.sh:95`, `timeout -k 0.3 "$s"`, about 250 ms here) sends TERM to that group, so `head`, `cut` and
+the script end, the capture pipe closes, and the hook returns on time (307 ms under M36 on a copy, 92/0) while the hung
+lookup alone runs on to its 2 s cap. Two checks added (94 checks): after the hung-tmux hook run, the stub's process (its
+pid is now its mark) must be gone within 300 ms of the hook's return; and `compaction-stamp.sh` run ALONE, no launcher,
+with `COMPACT_STAMP_DEADLINE_MS` 600 ms away and a hung tmux, must return in under 1.5 s with `tmux` "" in its stamp and
+nothing on stderr. Under M36 on a copy: 92 passed, 2 failed (the lookup left running; alone 2030 ms). At the head:
+94/0, alone 525-539 ms over four runs. M36 now names `stamp alone, hung tmux`. Every stub the new checks start is ended
+by its pid (checked by its cmdline), never by pattern.
+
 **Also run:** `tests/test-compact-log.sh` (its byte-for-byte check of the hook's stdout still holds: the baseline it
 builds keeps the new code), `tests/test-lifecycle.sh`, `tests/test-palace.sh`, `tests/test-perturb-bytecode.sh`,
 `tests/test-testing-log.sh`.
