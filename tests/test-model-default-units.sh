@@ -8,28 +8,13 @@ pass=0; fail=0
 ok() { pass=$((pass+1)); }
 bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
 
-# remain_after_exit <service>: the EFFECTIVE RemainAfterExit, lower-cased, as systemd reads it (empty: unset). A line
-# ending in \ is joined with the next (a comment line inside the continuation is skipped); the LAST assignment in any
-# [Service] section wins, repeated sections merging (xreview r2 #1, #2).
-remain_after_exit() {
-  awk '
-    function take(l,   k, v) {
-      sub(/^[ \t]+/, "", l)
-      if (l == "" || l ~ /^[#;]/) return
-      if (l ~ /^\[.*\][ \t]*$/) { sec = l; sub(/[ \t]+$/, "", sec); return }
-      if (sec != "[Service]" || index(l, "=") == 0) return
-      k = substr(l, 1, index(l, "=") - 1); sub(/[ \t]+$/, "", k)
-      if (k != "RemainAfterExit") return
-      v = substr(l, index(l, "=") + 1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
-      val = tolower(v)
-    }
-    { l = $0; sub(/\r$/, "", l) }
-    acc != "" && l ~ /^[ \t]*[#;]/ { next }
-    l ~ /\\$/ { acc = acc substr(l, 1, length(l) - 1) " "; next }
-    { take(acc l); acc = "" }
-    END { if (acc != "") take(acc); print val }
-  ' "$1"
-}
+# names_remain <service>: 0 when ANY line names RemainAfterExit (any section, any value, a comment too). The shipped
+# service must not set it at all: its default (false) is what the timer needs. Refusing every mention is the whole
+# rule, so no hand-written reader of systemd's syntax decides it (xreview r1-r3 found five places where such a
+# reader and systemd disagree: continuations, a space after the backslash, comments ending in a backslash, an empty
+# or invalid boolean keeping the earlier value, an unfinished line at EOF). A key cannot be split across lines:
+# systemd joins a continuation with a space, so "RemainAfter\<newline>Exit" is no key at all.
+names_remain() { grep -q 'RemainAfterExit' "$1"; }
 
 # judge <service> <timer>: 0 when the pair is well formed
 judge() {
@@ -39,9 +24,8 @@ judge() {
   grep -qx 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/model-default-check.sh' "$s" || return 1
   grep -qE '^TimeoutStartSec=[0-9]' "$s" || return 1
   if grep -qE '^ExecStart=.*(scratch|/tmp|/var/tmp)' "$s"; then return 1; fi
-  # a oneshot that stays active after its first run is never started again: refuse an EFFECTIVE true value (systemd
-  # booleans, case-insensitive)
-  case "$(remain_after_exit "$s")" in 1|yes|y|true|t|on) return 1 ;; esac
+  # a oneshot that stays active after its first run is never started again: the service may not name RemainAfterExit
+  if names_remain "$s"; then return 1; fi
   grep -qx 'WantedBy=timers.target' "$t" || return 1
   # the CHECK line and docs/CHECKS.md say "5 min after boot, then hourly": the timer must say so too.
   # OnBootSec is the first activation; without it OnUnitActiveSec has nothing to count from.
@@ -76,11 +60,10 @@ mut remainyes '/^Type=oneshot/a RemainAfterExit=yes' p
 mut remaintrue '/^Type=oneshot/a RemainAfterExit=true' p
 mut remain1 '/^Type=oneshot/a RemainAfterExit=1' p
 mut remainon '/^Type=oneshot/a RemainAfterExit=On' p
-# near miss: an explicit false value is the default and must still be ACCEPTED
-sed '/^Type=oneshot/a RemainAfterExit=no' "$S" > "$d/remainno.service"
-if judge "$d/remainno.service" "$T"; then ok; else bad "RemainAfterExit=no is accepted"; fi
-# xreview r2 #1, #2: systemd joins a line that ends in \ with the next one, and a repeated [Service] section's LAST
-# assignment wins. The judge must read the effective value, not the physical lines.
+# strict: even an explicit false value is refused (the key may not appear; the default is false)
+mut remainno '/^Type=oneshot/a RemainAfterExit=no' p
+# xreview r2 #1, #2 and r3: forms systemd reads as a true value, and false ones; under the strict rule every one that
+# names the key is refused.
 # appended <name> <text added to the end of the service> <0 accepted | 1 refused>
 appended() {
   { cat "$S"; printf '%s' "$2"; } > "$d/$1.service"
@@ -89,9 +72,9 @@ appended() {
 }
 appended remaincont $'\n[Service]\nRemainAfterExit=\\\nyes\n' 1
 appended remaincontspaced $'\n[Service]\nRemainAfterExit = \\\n   true\n' 1
-appended remainoverride $'\n[Service]\nRemainAfterExit=yes\n\n[Service]\nRemainAfterExit=no\n' 0
+appended remainoverride $'\n[Service]\nRemainAfterExit=yes\n\n[Service]\nRemainAfterExit=no\n' 1
 appended remainreverse $'\n[Service]\nRemainAfterExit=no\n\n[Service]\nRemainAfterExit=yes\n' 1
-appended remaininstall $'\n[Install]\nRemainAfterExit=yes\n' 0   # another section's key is not the service's (ignored)
+appended remaininstall $'\n[Install]\nRemainAfterExit=yes\n' 1   # strict: any mention refuses, in any section
 # xreview r3 #2-#4: forms where a hand-written reader and systemd disagree (systemd keeps the earlier true value past
 # an empty or invalid boolean; strips the space after a closing backslash; drops a comment before joining)
 appended remainempty $'\n[Service]\nRemainAfterExit=yes\nRemainAfterExit=\n' 1
