@@ -212,6 +212,31 @@ grep -q 'who=hi-floor.*waiting for memory\|waiting for memory.*who=hi-floor' "$T
   || bad "the memory waiter not named: $(cat "$T/p9h")"
 mi 8000000
 waitfor "[ -e '$T/a9h' ]" && ok "the memory waiter runs once memory returns" || bad "the memory waiter never ran: $(tr '\n' '|' < "$T/e9h")"
+# (xreview r1 of 571) a probe that finds the slot free for ITS floor still names the memory waiter; a ticket that is not a
+# regular file (a FIFO, a symlink to one) is never opened, so it cannot hang the line or a probe
+mi 5000000; rm -f "$T/a9i" "$T/e9i"
+bg bash "$S" --small --wait 30 --who hi-floor2 -- touch "$T/a9i" 2> "$T/e9i"
+waitfor "grep -q 'waiting for memory' '$T/e9i'" || bad "9b2: the 6144 job never said it waits for memory"
+HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/p9i" 2>&1
+grep -q 'free (class small)' "$T/p9i" && grep -q 'who=hi-floor2' "$T/p9i" && ok "a free probe still names the memory waiter" || bad "free probe: $(cat "$T/p9i")"
+SQ="$HOME/.cache/heavy-small.lock.queue"; [ -d "$SQ" ] || bad "9b2: no small queue at $SQ"
+sleep 30 & fp=$!; BGS+=($fp); fst=$(awk '{print $22}' "/proc/$fp/stat")
+mkfifo "$SQ/00000000000000000001.$fp.$fst"
+ln -s "$SQ/00000000000000000001.$fp.$fst" "$SQ/00000000000000000002.$fp.$fst"
+timeout 10 env HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/p9j" 2>&1; rc=$?
+[ $rc -ne 124 ] && ok "a FIFO or symlink ticket never hangs a probe (rc $rc)" || bad "a FIFO ticket hung the probe"
+rm -f "$SQ/00000000000000000001.$fp.$fst" "$SQ/00000000000000000002.$fp.$fst"; kill "$fp" 2>/dev/null
+mi 8000000
+waitfor "[ -e '$T/a9i' ]" || bad "9b2: the memory waiter never ran"
+# (xreview r1 of 571) memory that reads above the floor before the lock and under it after, every time, never runs CMD
+# and never outlives --wait: the release-and-retry path keeps the deadline (a FIFO meminfo that alternates the two)
+mkfifo "$T/mflip"
+( while :; do printf 'MemAvailable:   8000000 kB\n' > "$T/mflip"; sleep 0.2; printf 'MemAvailable:   2000000 kB\n' > "$T/mflip"; sleep 0.2; done ) 2>/dev/null & mfp=$!; BGS+=($mfp)   # the pause: each read gets one value
+rm -f "$T/ran9k"; t0=$SECONDS
+timeout 20 env HEAVY_RUN_MEMINFO="$T/mflip" bash "$S" --small --wait 3 -- touch "$T/ran9k" 2> "$T/e9k"; rc=$?
+kill "$mfp" 2>/dev/null; wait "$mfp" 2>/dev/null
+[ $rc -eq 75 ] && [ ! -e "$T/ran9k" ] && [ $((SECONDS - t0)) -le 10 ] && ok "memory that falls at every lock: 75 inside --wait, CMD not run" \
+  || bad "flapping memory: rc $rc after $((SECONDS - t0))s, ran $([ -e "$T/ran9k" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e9k" | cut -c1-300)"
 gfl=$(sed -n 's/.*HEAVY_RUN_MEM_FLOOR_MB:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
 [ "$gfl" = 6144 ] && ok "default floor 6144 MB" || bad "default floor: $gfl"
 
