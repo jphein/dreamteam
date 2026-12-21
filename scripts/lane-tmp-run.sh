@@ -10,9 +10,11 @@
 # copy of this script. Nothing is said about the length: this script's stderr is the job's.
 # Every lane shares the base: the tmpfs check reads the nearest directory that exists BEFORE anything is made, so a
 # refusal makes and removes nothing, and never removes a base another job made meanwhile (xreview r1 of 568). The base
-# is made canonical first (realpath -m), so a ".." after a missing name or a symlinked parent cannot take the check to
-# another filesystem; and the base itself is checked again after the mkdir (a mount made in between): that refusal
-# leaves the empty base, which another job may be using (xreview r2 of 568).
+# is checked through its canonical path (realpath -m), so a ".." after a missing name or a symlinked parent cannot take
+# the check to another filesystem, while TMPDIR keeps the base's own spelling (a symlinked HOME stays short); the base
+# itself is checked again after the mkdir (a mount made in between), and that refusal leaves the empty base, which
+# another job may be using (xreview r2, r3 of 568). A filesystem type df cannot read counts as a tmpfs: never assumed
+# to be a disk.
 # heavy-run.sh runs every job through this script.
 #
 # Env: LANE_TMP_BASE (default ~/.cache/hr); LANE_TMP_ALLOW_TMPFS=1 to allow a tmpfs base. LANE and HEAVY_RUN_WHO are
@@ -26,16 +28,21 @@
 set -u
 [ $# -ge 1 ] || { echo "usage: lane-tmp-run.sh <command...>" >&2; exit 64; }
 base="${LANE_TMP_BASE:-${HOME:-$(cd ~ && pwd)}/.cache/hr}"
-base=$(realpath -m -- "$base") || { echo "lane-tmp-run: cannot resolve $base" >&2; exit 70; }
-ram() { [ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] && [ "$(df --output=fstype -- "$1" 2>/dev/null | tail -1 | tr -d ' ')" = tmpfs ]; }
-near=$base; while [ ! -e "$near" ] && [ "$near" != / ]; do near=$(dirname -- "$near"); done
+canon=$(realpath -m -- "$base") || { echo "lane-tmp-run: cannot resolve $base" >&2; exit 70; }
+ram() {   # true when $1 is on a tmpfs, or df cannot say (unless a tmpfs is allowed)
+  local fs
+  [ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] || return 1
+  fs=$(df --output=fstype -- "$1" 2>/dev/null | tail -n +2 | tail -1 | tr -d ' ')
+  [ -z "$fs" ] || [ "$fs" = tmpfs ]
+}
+near=$canon; while [ ! -e "$near" ] && [ "$near" != / ]; do near=$(dirname -- "$near"); done
 if ram "$near"; then
-  echo "lane-tmp-run: $base is on a tmpfs (RAM); pick a disk base (LANE_TMP_BASE) or set LANE_TMP_ALLOW_TMPFS=1; not run" >&2
+  echo "lane-tmp-run: $base is on a tmpfs (RAM), or df cannot tell; pick a disk base (LANE_TMP_BASE) or set LANE_TMP_ALLOW_TMPFS=1; not run" >&2
   exit 78
 fi
 mkdir -p -- "$base" 2>/dev/null || { echo "lane-tmp-run: cannot create $base" >&2; exit 70; }
-if ram "$base"; then
-  echo "lane-tmp-run: $base is on a tmpfs (RAM), found after making it (left: another job may use it); not run" >&2
+if ram "$canon"; then
+  echo "lane-tmp-run: $base is on a tmpfs (RAM), or df cannot tell, found after making it (left: another job may use it); not run" >&2
   exit 78
 fi
 d=$(mktemp -d "$base/XXXXXX") || { echo "lane-tmp-run: cannot make a directory in $base" >&2; exit 70; }

@@ -34,11 +34,13 @@ m "the job not killed with the wrapper" '[ -n "$child" ] && kill "$child" 2>/dev
 m "TERM ignored"                       "trap 'exit 143' TERM" "trap '' TERM"
 m "INT and HUP not trapped"            "trap 'exit 130' INT HUP" ':'
 m "the job's status dropped"           'exit "$rc"' 'exit 0'
-m "a tmpfs base accepted"              '= tmpfs ]; }' '= never ]; }'
-m "LANE_TMP_ALLOW_TMPFS ignored"       '[ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] && ' ''
-m "the base made before the tmpfs check" 'near=$base; while' 'mkdir -p -- "$base"; near=$base; while'
-m "the base not made canonical"        'base=$(realpath -m -- "$base") ||' 'true ||'
-m "no check after the mkdir"           'if ram "$base"; then' 'if false; then'
+m "a tmpfs base accepted"              '"$fs" = tmpfs ]' '"$fs" = never ]'
+m "LANE_TMP_ALLOW_TMPFS ignored"       '[ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] || return 1' ':'
+m "the base made before the tmpfs check" 'near=$canon; while' 'mkdir -p -- "$base"; near=$canon; while'
+m "the check not made canonical"       'near=$canon; while' 'near=$base; while'
+m "no check after the mkdir"           'if ram "$canon"; then' 'if false; then'
+m "the canonical path used for TMPDIR" 'mktemp -d "$base/XXXXXX"' 'mktemp -d "$canon/XXXXXX"'
+m "an unreadable filesystem taken for a disk" '[ -z "$fs" ] || [ "$fs" = tmpfs ]' '[ "$fs" = tmpfs ]'
 m "the shared base removed on a refusal" 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
   exit 78' 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
   rmdir -- "$base" 2>/dev/null; exit 78'
