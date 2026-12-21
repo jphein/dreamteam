@@ -87,6 +87,14 @@ jobp=$(cat "$T/jobpid" 2>/dev/null)
 kill -TERM "$BG"; wait "$BG"; rc=$?; BG=""
 [ $rc -eq 143 ] && [ -n "$jobp" ] && gone "$jobp" && empty "$B" && ok "a job that ignores TERM is ended with the wrapper, dir gone" \
   || { bad "3b: rc $rc, job $jobp $(kill -0 "$jobp" 2>/dev/null && echo ALIVE)"; kill -KILL "$jobp" 2>/dev/null; }
+# 3d. a second TERM while cleanup waits on a job that ignores TERM does not cut cleanup short (xreview r6 of 568)
+rm -f "$T/jobpid"
+env --default-signal=INT,HUP bash "$S" bash -c 'trap "" TERM; echo $$ > "$0"; exec sleep 30' "$T/jobpid" 2>/dev/null & BG=$!
+waitfor "[ -s '$T/jobpid' ]" || bad "3d: the job never started"
+jobp=$(cat "$T/jobpid" 2>/dev/null)
+kill -TERM "$BG"; sleep 0.5; kill -TERM "$BG" 2>/dev/null; kill -HUP "$BG" 2>/dev/null; wait "$BG"; rc=$?; BG=""
+[ -n "$jobp" ] && gone "$jobp" && empty "$B" && ok "TERM then TERM and HUP during cleanup: the job ended, the dir gone" \
+  || { bad "3d: rc $rc, job $jobp $(kill -0 "$jobp" 2>/dev/null && echo ALIVE), base [$(ls -A "$B")]"; kill -KILL "$jobp" 2>/dev/null; }
 # 3c. TERM while the run directory is being checked (df held open): the directory is still removed (xreview r5 of 568)
 rm -f "$T/hang" "$T/hang.on"
 env --default-signal=INT,HUP STUB_DF_HANG="$T/hang" LANE_TMP_BASE="$T/hb" bash "$S" touch "$T/ran3c" 2>/dev/null & BG=$!
