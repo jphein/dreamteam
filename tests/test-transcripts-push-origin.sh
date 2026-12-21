@@ -26,7 +26,9 @@ KEY="k3y-$RANDOM-sekrit"; ME=AAAAAAA; OTHER=BBBBBBB
 
 # --- the stub Syncthing: /rest/system/status and /rest/db/file from files in $STUB. modby.<rel, / as _> = the global
 # modifiedBy ("ERR" = HTTP 500; "MALFORMED" = {"global": [...]}; no file = 404); ver.<rel> = the version vector,
-# space-separated. A wrong key is 403. $STUB/fileerr: every file lookup is 403. $STUB/delay: seconds before each answer.
+# space-separated. A wrong key is 403. $STUB/fileerr: every file lookup is 403. $STUB/delay: seconds before each answer;
+# delay.<rel, / as _>: seconds before that one file's answer. $STUB/statusdelay: seconds before the status answer;
+# $STUB/statustrickle: the status body is sent one byte every 0.4 s (each read is quick, the whole answer is slow).
 STUB="$TMP/stub"; mkdir -p "$STUB"
 cat > "$TMP/stub.py" <<'PY'
 import http.server, json, os, sys, urllib.parse
@@ -40,13 +42,24 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("X-API-Key") != KEY: return self.reply(403, {})
         u = urllib.parse.urlsplit(self.path); q = dict(urllib.parse.parse_qsl(u.query))
-        if u.path == "/rest/system/status": return self.reply(200, {"myID": ME + "-XXXXXXX-YYYYYYY"})
+        if u.path == "/rest/system/status":
+            sd = os.path.join(STUB, "statusdelay")
+            if os.path.exists(sd): import time; time.sleep(float(open(sd).read().strip() or 0))
+            if os.path.exists(os.path.join(STUB, "statustrickle")):
+                import time; b = json.dumps({"myID": ME + "-XXXXXXX-YYYYYYY"}).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers()
+                for i in range(len(b)):
+                    self.wfile.write(b[i:i + 1]); self.wfile.flush(); time.sleep(0.4)
+                return
+            return self.reply(200, {"myID": ME + "-XXXXXXX-YYYYYYY"})
         if u.path == "/rest/db/file":
             with open(os.path.join(STUB, "calls"), "a") as f: f.write(q.get("folder", "") + " " + q.get("file", "") + "\n")
             if os.path.exists(os.path.join(STUB, "fileerr")): return self.reply(403, {})
             dp = os.path.join(STUB, "delay")
             if os.path.exists(dp): import time; time.sleep(float(open(dp).read().strip() or 0))
             k = q.get("file", "").replace("/", "_"); p = os.path.join(STUB, "modby." + k)
+            fd = os.path.join(STUB, "delay." + k)
+            if os.path.exists(fd): import time; time.sleep(float(open(fd).read().strip() or 0))
             if not os.path.exists(p): return self.reply(404, {})
             m = open(p).read().strip()
             if m == "ERR": return self.reply(500, {})
@@ -117,6 +130,40 @@ t0=$(date +%s); TRANSCRIPTS_ORIGIN_BUDGET_S=2 bash "$TP" >/dev/null 2>&1; t1=$(d
 [ -z "$(sent)" ] && grep -q 'deadline' <<<"$L" && ok "past the phase deadline: nothing sent, a warn naming the deadline" || bad "deadline: [$L] sent=[$(sent)]"
 [ $((t1 - t0)) -le 6 ] && ok "the deadline bounds the phase ($((t1 - t0)) s for a 2 s budget)" || bad "deadline took $((t1 - t0)) s"
 
+# 2c2. the deadline covers the status request too (xreview r2 finding 1): a slow status answer, and a status answer
+#      that trickles in one byte at a time (no single read is slow), both end at the deadline with nothing sent.
+for how in statusdelay statustrickle; do
+  rm -rf "$DEST"; mkdir -p "$DEST"; [ "$how" = statusdelay ] && echo 8 > "$STUB/statusdelay" || : > "$STUB/statustrickle"
+  t0=$(date +%s); TRANSCRIPTS_ORIGIN_BUDGET_S=2 bash "$TP" >/dev/null 2>&1; t1=$(date +%s); L=$(chk); rm -f "$STUB/$how"
+  [ -z "$(sent)" ] && grep -q 'deadline' <<<"$L" && [ $((t1 - t0)) -le 6 ] \
+    && ok "$how: the status request ends at the phase deadline ($((t1 - t0)) s for 2 s), nothing sent" \
+    || bad "$how: $((t1 - t0)) s, line [$L] sent=[$(sent)]"
+done
+
+# 2c3. an owned file, then a lookup that runs past the deadline: the call is unusable and the owned file is NOT kept
+#      (r2 finding 1: with failed != asked the old helper published the owned file). Records in a fixed order.
+echo 5 > "$STUB/delay.projects_projA_foreign.jsonl"
+printf '1 projA/own.jsonl\0001 projA/foreign.jsonl\000' > "$TMP/recs"
+TRANSCRIPTS_ORIGIN_BUDGET_S=2 python3 -I "$ROOT/scripts/lib/st_origin.py" --src "$SRC" --summary "$TMP/osum" < "$TMP/recs" > "$TMP/okept"
+rm -f "$STUB/delay.projects_projA_foreign.jsonl"
+grep -q '^mode=error .*why=deadline' "$TMP/osum" && [ ! -s "$TMP/okept" ] \
+  && ok "owned file then a lookup past the deadline: mode=error why=deadline, nothing kept" \
+  || bad "owned-then-deadline: summary [$(cat "$TMP/osum")] kept $(tr -cd '\0' < "$TMP/okept" | wc -c)"
+
+# 2c4. a call with no records past the deadline is unusable too (the caller makes three calls on one deadline)
+TRANSCRIPTS_ORIGIN_DEADLINE=$(( $(date +%s) - 1 )) python3 -I "$ROOT/scripts/lib/st_origin.py" --src "$SRC" \
+  --summary "$TMP/osum" < /dev/null > "$TMP/okept"
+grep -q '^mode=error .*why=deadline' "$TMP/osum" && ok "an empty call past the deadline: mode=error why=deadline" \
+  || bad "empty call past the deadline: [$(cat "$TMP/osum")]"
+
+# 2c5. a version entry that is not <7-char id>:<counter> is unknown, not proof of ownership (r2 finding 2)
+st badctr "$ME" "$ME:not-a-counter"; st nomod ""
+printf '1 projA/badctr.jsonl\0001 projA/nomod.jsonl\000' > "$TMP/recs"
+python3 -I "$ROOT/scripts/lib/st_origin.py" --src "$SRC" --summary "$TMP/osum" < "$TMP/recs" > "$TMP/okept"
+rm -f "$STUB/modby.projects_projA_badctr.jsonl" "$STUB/ver.projects_projA_badctr.jsonl" "$STUB/modby.projects_projA_nomod.jsonl"
+grep -q '^mode=syncthing kept=0 foreign=0 unknown=2 failed=0$' "$TMP/osum" && [ ! -s "$TMP/okept" ] \
+  && ok "a non-numeric counter and an empty modifiedBy: unknown, not kept" || bad "badctr/nomod: [$(cat "$TMP/osum")]"
+
 # 2d. a config found only under $XDG_CONFIG_HOME still filters (no fail-open to nosync)
 rm -rf "$DEST"; mkdir -p "$DEST" "$TMP/xdgc/syncthing"; mv "$CFG" "$TMP/xdgc/syncthing/config.xml"
 XDG_CONFIG_HOME="$TMP/xdgc" bash "$TP" >/dev/null 2>&1; L=$(chk)
@@ -169,13 +216,18 @@ PY
 [ "$par" = "7 7" ] && ok "origin_is_me agrees with the claude-config#302 table (7/7)" || bad "parity: $par"
 wf=$(python3 -I - "$ROOT/scripts/lib" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1]); from st_origin import well_formed as f
-cases = [({"global": {"modifiedBy": "A", "version": ["A:1"]}}, True), ({"global": ["unexpected"]}, False),
-  ({"global": {"modifiedBy": 3, "version": ["A:1"]}}, False), ({"global": {"version": "A:1"}}, False),
-  ({"global": {"version": [1]}}, False), ({"global": {"version": []}}, False), ([], False), ({}, False)]
+A, B = "AAAAAAA", "BBBBBB7"
+g = lambda m, v: {"global": {"modifiedBy": m, "version": v}}
+cases = [(g(A, [A + ":1"]), True), (g(A, [A + ":1765432109876543210", B + ":3"]), True),
+  ({"global": ["unexpected"]}, False), (g(3, [A + ":1"]), False), ({"global": {"version": [A + ":1"]}}, False),
+  (g("", [A + ":1"]), False), (g("A", ["A:1"]), False), (g("aaaaaaa", [A + ":1"]), False), (g("AAAAAA1", [A + ":1"]), False),
+  (g(A, [A + ":not-a-counter"]), False), (g(A, [A + ":"]), False), (g(A, [":1"]), False), (g(A, [A + ":-1"]), False),
+  (g(A, [A + ":1:2"]), False), (g(A, ["AAAAAA:1"]), False), (g(A, [A + ":1", 1]), False),
+  ({"global": {"modifiedBy": A, "version": "A:1"}}, False), (g(A, []), False), ([], False), ({}, False)]
 print(sum(f(d) == want for d, want in cases), len(cases))
 PY
 )
-[ "$wf" = "8 8" ] && ok "well_formed accepts only the documented shape (8/8)" || bad "well_formed: $wf"
+[ "$wf" = "20 20" ] && ok "well_formed accepts only Syncthing's serialization (20/20)" || bad "well_formed: $wf"
 
 echo "test-transcripts-push-origin: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
