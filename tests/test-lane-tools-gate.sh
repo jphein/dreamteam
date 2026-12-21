@@ -145,12 +145,12 @@ unset SSH_ORIGINAL_COMMAND; rm -rf "$STUB_REC"; "$GATE" "${KEYARGS[@]}" < /dev/n
 t "no SSH_ORIGINAL_COMMAND (with a valid --key): refused for that" bash -c '[ "$0" = 126 ] && grep -q SSH_ORIGINAL_COMMAND "$1"' "$RC" "$TMP/err"
 # every case below is a valid call (--as lane-t gh api …) but for its one wire flaw, and its refusal must not be the
 # --as one: since --as became required, a case without it was refused for that reason and proved nothing about the wire
-P="$(enc --as) $(enc lane-t)"; A="$(enc gh) $(enc api)"
+P="$(enc --as) $(enc lane-t)"; WA="$(enc gh) $(enc api)"
 wire_refused() { refused && ! grep -q -- '--as' "$TMP/err"; }
-graw "v1 $P $A $(enc x)"; t "wire control: the same call, well formed, runs" bash -c '[ "$0" = 0 ]' "$RC"
-for w in '' 'v1' "v2 $P $A $(enc x)" "V1 $P $A $(enc x)" 'gh api user' "v1 $P $A !!" "v1 $P $A Zm9v=x" "v1$(printf '\t')$P $A" \
-         " v1 $P $A $(enc x)" "v1 $P $A $(printf 'a\0b' | base64 -w0 | tr '+/' '-_')" "v1 $P $A $(printf '\377' | base64 -w0 | tr '+/' '-_')" \
-         "v1 $P $(printf '%s' gh | base64 -w0 | tr -d =) $(enc api)" "v1 $P $A YX+p"; do
+graw "v1 $P $WA $(enc x)"; t "wire control: the same call, well formed, runs" bash -c '[ "$0" = 0 ]' "$RC"
+for w in '' 'v1' "v2 $P $WA $(enc x)" "V1 $P $WA $(enc x)" 'gh api user' "v1 $P $WA !!" "v1 $P $WA Zm9v=x" "v1$(printf '\t')$P $WA" \
+         " v1 $P $WA $(enc x)" "v1 $P $WA $(printf 'a\0b' | base64 -w0 | tr '+/' '-_')" "v1 $P $WA $(printf '\377' | base64 -w0 | tr '+/' '-_')" \
+         "v1 $P $(printf '%s' gh | base64 -w0 | tr -d =) $(enc api)" "v1 $P $WA YX+p"; do
   graw "$w"; t "wire '${w:0:24}…${w: -12}': refused for the wire, not for --as" wire_refused
 done
 # --key: the forced command's label, set in authorized_keys
@@ -208,7 +208,7 @@ t "log: the tool still got the whole item" bash -c '[ -s "$0" ] && tr "\0" "\n" 
 # the log is written BEFORE the tool runs: the stub reads the line count at its start
 cat > "$TMP/tools/gh" <<'EOF'
 #!/usr/bin/env bash
-mkdir -p "$STUB_REC"; wc -l < "$HOME/.local/state/lane-tools-gate/calls.log" > "$STUB_REC/lines_at_start"; printf '%s\0' "$@" > "$STUB_REC/argv"
+R="$HOME/rec"; mkdir -p "$R"; wc -l < "$HOME/.local/state/lane-tools-gate/calls.log" > "$R/lines_at_start"; printf '%s\0' "$@" > "$R/argv"
 EOF
 chmod +x "$TMP/tools/gh"; before=$(wc -l < "$LOG")
 gate gh api user
@@ -299,6 +299,8 @@ cat > "$PB/scp" <<EOF
 #!/usr/bin/env bash
 while [ \$# -gt 0 ]; do case "\$1" in -o|-i|-P) shift 2 ;; -*) shift ;; *) break ;; esac; done
 cp "\$1" "$R/\${2#*:}"
+[ "\${FAKE_CORRUPT:-0}" = 1 ] && printf x >> "$R/\${2#*:}"
+exit 0
 EOF
 cat > "$PB/pgrep" <<'EOF'
 #!/usr/bin/env bash
@@ -307,7 +309,7 @@ cat > "$PB/pgrep" <<'EOF'
 EOF
 chmod +x "$PB/ssh" "$PB/scp" "$PB/pgrep"
 pin() { rm -f "$TMP/pin-hosts"; PATH="$PB:$PATH" bash "$PIN" "$@" > "$TMP/out" 2> "$TMP/err"; RC=$?; }
-snap() { (cd "$R" && find . -printf '%p %l\n' | sort) > "$1"; }
+snap() { (cd "$R" && { find . -printf '%p %l\n'; find . -type f -exec sha256sum {} +; } | sort) > "$1"; }  # names, link targets and contents
 snap "$TMP/r0"
 FAKE_LIVE=1 pin lane.example
 snap "$TMP/r1"
@@ -343,6 +345,11 @@ pin lane.example
 snap "$TMP/r4"
 t "claude-pin: a held lock on the target refuses, nothing changed" bash -c '[ "$0" != 0 ] && cmp -s "$1" "$2" && grep -qi "lock" "$3"' "$RC" "$TMP/r3" "$TMP/r4" "$TMP/err"
 rmdir "$R/.local/share/claude/.pin.lock"
+# a copy whose sha256 is not the lead's (a short or damaged transfer) never goes under the final name
+mkver "$HOME" 9.9.4; ln -sfn "$HOME/.local/share/claude/versions/9.9.4" "$HOME/.local/bin/claude"; snap "$TMP/r5"
+FAKE_CORRUPT=1 pin lane.example
+snap "$TMP/r6"
+t "claude-pin: a copy with another sha256 is removed, nothing linked, nothing changed" bash -c '[ "$0" = 1 ] && cmp -s "$1" "$2" && grep -q sha256 "$3"' "$RC" "$TMP/r5" "$TMP/r6" "$TMP/err"
 printf '#!/usr/bin/env bash\necho "9.9.5 (Claude Code)"\n' > "$HOME/.local/share/claude/versions/9.9.6"; chmod +x "$HOME/.local/share/claude/versions/9.9.6"
 ln -sfn "$HOME/.local/share/claude/versions/9.9.6" "$HOME/.local/bin/claude"
 pin lane.example

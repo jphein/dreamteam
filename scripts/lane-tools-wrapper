@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # lane-tools-wrapper: gh, gmail-fetch and plan-chat on a lane host, run on the lead host through one restricted ssh key
 # (docs/LANE-TOOLS.md). Installed as symlinks ~/.local/bin/{gh,gmail-fetch,plan-chat} -> this file; the tool is the name
-# it was called by. The lead host's forced command (scripts/lane-tools-gate) decides; this side only encodes, and refuses
-# early the forms the gate refuses because they name a FILE (a lane-host path means nothing on the lead host).
+# it was called by. The lead host's forced command (scripts/lane-tools-gate) alone decides what runs: this side only
+# encodes. It refuses locally only what it cannot send (an unknown tool name, no client.conf, no who variable); every
+# argument rule, file-argument forms included, lives in the gate, so the two sides cannot drift.
 #
 # Wire format: `v1 <b64> …`, one item per argv word, urlsafe base64 of its bytes (the gate's docstring). No word is ever
 # put through a shell on either side. `--as WHO` always leads: the first of ASK_WHO, GH_PACED_WHO, GMAIL_FETCH_WHO that
@@ -28,28 +29,6 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$conf"
 [ -n "$HOST" ] && [ -n "$KEY" ] || refuse "$conf needs HOST= and KEY="
 case "$HOST" in -*) refuse "HOST must not start with -" ;; esac
-
-# the file-argument forms, refused before the round trip so the reason is plain
-prev=""
-for a in "$@"; do
-  name=${a%%=*}
-  case "$tool:$name" in
-    gmail-fetch:--attach|gmail-fetch:--body|gmail-fetch:--body-file|gmail-fetch:--file|gmail-fetch:--from|gmail-fetch:--out|gh:--hostname)
-      refuse "$name names a file or another host; the lead host cannot see this host's files (send the content on stdin)" ;;
-  esac
-  if [ "$tool" = gh ]; then
-    case "$a" in --input=*) [ "${a#--input=}" = - ] || refuse "--input: only - (stdin) reaches the lead host" ;; esac
-    [ "$prev" = --input ] && [ "$a" != - ] && refuse "--input: only - (stdin) reaches the lead host"
-    v=""
-    case "$prev" in -F|--field) v=$a ;; esac
-    case "$a" in --field=*) v=${a#--field=} ;; -F?*) v=${a#-F} ;; esac
-    if [ -n "$v" ] && [[ "$v" == *=* ]]; then
-      val=${v#*=}
-      [[ "$val" == @* && "$val" != @- ]] && refuse "-F/--field k=@file: only @- (stdin) reaches the lead host"
-    fi
-  fi
-  prev=$a
-done
 
 enc() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_'; }
 who=""

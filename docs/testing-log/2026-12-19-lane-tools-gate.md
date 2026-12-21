@@ -18,7 +18,8 @@ Security code: one cross-model review round follows the hand-back.
     unknown verb;
   - plan-chat: invite, devices, revoke, delivery, target, bridge, watch, redact, and any unknown verb;
   - an unknown tool, or a tool spelled as a path, and a tool with no verb;
-  - every file-argument form, in the space and `=` spellings;
+  - the file-argument forms listed in the gate's docstring, in the space and `=` spellings (the stubs record argv, so
+    this pins the gate's parser, not what the real tools would do with a form it misses);
   - a bad `--as`;
   - every bad wire format: none, empty, v2 even with good items, V1, plain shell text, a bad character, an unpadded item,
     a NUL, non-UTF-8, a tab, a leading space;
@@ -35,7 +36,8 @@ Security code: one cross-model review round follows the hand-back.
   - argv arrives byte-identical, stdin passes through, and the exit code comes back;
   - ssh gets `-i KEY`, BatchMode, IdentitiesOnly and the host;
   - ASK_WHO wins over GH_PACED_WHO, and GMAIL_FETCH_WHO alone travels too;
-  - gh `-F k=@path` and `--input path`, and gmail-fetch `--attach` and `--body-file=`, are refused locally with no ssh;
+  - gh `-F k=@path` and `--input path`, and gmail-fetch `--attach` and `--body-file=`, were refused locally with no ssh
+    (until r1: the gate alone decides them now, see below);
   - an unknown name is refused locally.
 - claude-pin.sh, against a second directory as the target:
   - a live claude refuses, and nothing changes;
@@ -68,4 +70,34 @@ The first run (c41ad1f, a lane host): 19 of 21 red. "any wire version" and "a NU
 cases carried no `--as`: once `--as` was required they were refused for that, and proved nothing about the wire.
 Each wire case now carries a valid `--as` and a valid call and must be refused for its own flaw (the stderr names no
 `--as`), with a well-formed control that runs. Both mutants then went red (162 of 163, run on a copy).
-The final run's result is in the PR body.
+
+## Cross-model review r1 (DO-NOT-MERGE, seven findings) and the rework
+
+**Red first:** da675d5 adds the r1 cases with no code change: 78 of 241 failed at 59b50d6. The code commit after it
+turns them green: 242 passed, 0 failed (one case was added with the code: a damaged copy in claude-pin).
+
+| r1 finding | What changed | Pinned by |
+|---|---|---|
+| 1. gh shorthand parsing reads a lead-host file (`-F=k=@f`, `-iFk=@f`) | `gh api` arguments go through an allowlist of exact forms; nothing is split on `=` to guess gh's parse | `-F=`, `-iF`, `-iFbody=`, `-XGET`, `-X=GET`, each refused |
+| 2. gh reaches any destination and can write (`--cache`, URL endpoints) | one endpoint, a GitHub API path only; methods, headers and flags from fixed lists | URL, `//host`, `../`, `repos//x`, `--cache`, `--verbose`, `-p`, `Host:` and `Authorization:` headers, a header with a line break |
+| 3. the tool inherits the ssh session's environment | the environment is built (HOME, a fixed PATH, LANG, USER, LOGNAME, XDG_RUNTIME_DIR, the who variables) and passed to `execve` | a caller HOME, GH_HOST, GH_TOKEN, GH_CONFIG_DIR, XDG_CONFIG_HOME and LD_PRELOAD never reach the tool; PATH is the fixed list |
+| 4. the log's directories can be swapped for symlinks | each directory opened from its parent with `O_NOFOLLOW`; the log dir must be ours; the log a regular file of ours, opened non-blocking | a symlinked state dir and log dir refuse, nothing written through them; a FIFO refuses with 126, not a timeout |
+| 5. claude-pin trusts a file by name and does not exclude a second pin | version from the resolved link inside `versions/`; a lock; sha256 of the existing file and of the copy; an atomic link swap; the readback must name the version, else the old link is put back | a stale file replaced; a held lock refuses; a damaged copy removed; a wrong readback restores the old link; a link outside `versions/` refuses; a relative link inside works |
+| 6. a refused call loses a valid `--as` | `who` is set before the call is judged | a refused verb and a missing tools.conf keep the who |
+| 7. the tests claim more than they pin | the wrapper no longer checks arguments (the gate alone decides); gmail-fetch flag prefixes refused; `snap()` compares contents too; a non-executable file and a directory in tools.conf; the mutant harness counts a kill only at the check that pins the rule | see the mutants below |
+
+**Mutants (tests/perturb-lane-tools-gate.sh): 41**, each required to fail its named check (a crash or a timeout is not
+a kill). They cover the gh allowlist (endpoint, empty segments, unknown flags, a joined short flag, methods, headers,
+a header as a prefix match), the built environment and PATH, the gmail-fetch prefix rule, the who on a refused call,
+the log dir and file `O_NOFOLLOW`, the non-blocking open, and claude-pin's resolved link, sha checks, lock, lock
+release, readback and restore. The run's result is in the PR body.
+
+**Not pinned, and why:**
+- the home taken from the password database rather than `$HOME`: every test passes `--home`, because the real lookup
+  is the real account's home, which a hermetic test must not write to;
+- the atomic link swap in claude-pin (`mv -T` over a temp link): the stub target cannot observe the window a plain
+  `ln -sfn` leaves;
+- a claude process that starts on the target after the `pgrep` check: the lock keeps two pins apart, not a pin and a
+  new claude session;
+- a full disk or a short write in the log: not simulated;
+- what the real gh, gmail-fetch and plan-chat do with a form the gate passes: the stubs record argv only.
