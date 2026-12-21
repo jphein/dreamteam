@@ -219,7 +219,7 @@ bg bash "$S" --small --wait 30 --who hi-floor2 -- touch "$T/a9i" 2> "$T/e9i"
 waitfor "grep -q 'waiting for memory' '$T/e9i'" || bad "9b2: the 6144 job never said it waits for memory"
 HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/p9i" 2>&1
 grep -q 'free (class small)' "$T/p9i" && grep -q 'who=hi-floor2' "$T/p9i" && ok "a free probe still names the memory waiter" || bad "free probe: $(cat "$T/p9i")"
-SQ="$HOME/.cache/heavy-small.lock.queue"; [ -d "$SQ" ] || bad "9b2: no small queue at $SQ"
+SQ="${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}.queue"; [ -d "$SQ" ] || bad "9b2: no small queue at $SQ"
 sleep 30 & fp=$!; BGS+=($fp); fst=$(awk '{print $22}' "/proc/$fp/stat")
 mkfifo "$SQ/00000000000000000001.$fp.$fst"
 ln -s "$SQ/00000000000000000001.$fp.$fst" "$SQ/00000000000000000002.$fp.$fst"
