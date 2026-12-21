@@ -36,13 +36,21 @@ m "INT and HUP not trapped"            "trap 'exit 130' INT HUP" ':'
 m "the job's status dropped"           'exit "$rc"' 'exit 0'
 m "a tmpfs base accepted"              '= tmpfs ]; then' '= never ]; then'
 m "LANE_TMP_ALLOW_TMPFS ignored"       '[ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] && ' ''
-m "a refused tmpfs base left behind"   '[ -n "$made" ] && rmdir -- "$base" 2>/dev/null' ':'
+m "the base made before the tmpfs check" 'near=$base; while' 'mkdir -p -- "$base"; near=$base; while'
+m "the shared base removed on a refusal" '  exit 78
+fi' '  rmdir -- "$base" 2>/dev/null; exit 78
+fi'
 m "the job gets SIGINT ignored"        'env --default-signal=INT,QUIT -- "$@" &' '"$@" &'
 m "no PYTHONPYCACHEPREFIX"             'PYTHONPYCACHEPREFIX="$d/pyc" ' ''
 m "no command accepted"                '[ $# -ge 1 ] ||' 'true ||'
 m "the default base outside ~/.cache"  '/.cache/hr}' '/hr}'
 m "the old per-lane base"              '/.cache/hr}' '/.cache/${LANE:-lane}/tmp}'
 m "a longer base name"                 '/.cache/hr}' '/.cache/heavy-run}'
+m "HEAVY_RUN_WHO picks the base"       '/.cache/hr}' '/.cache/${HEAVY_RUN_WHO:-hr}}'
+m "a length note on the job's stderr"  'child=""
+cleanup()' '[ ${#d} -lt 40 ] || echo "lane-tmp-run: TMPDIR $d is long" >&2
+child=""
+cleanup()'
 m "the old run. prefix"                'mktemp -d "$base/XXXXXX"' 'mktemp -d "$base/run.XXXXXX"'
 m "one shared directory, not a fresh one" 'd=$(mktemp -d "$base/XXXXXX") ||' 'd="$base"; mkdir -p "$d" ||'
 h "heavy-run: the job not wrapped"      'if [ -f "$LTR" ]; then JOB=' 'if false; then JOB='

@@ -4,9 +4,12 @@
 # SIGTERM, SIGINT, SIGHUP). Never a tmpfs: on the lead host /tmp is 512 MB of RAM, where mutant and gate runs left
 # directories of 10-25 MB each and test runs about 1,600 more, until it failed a backup (2026-12-20); XDG_RUNTIME_DIR
 # is a tmpfs too (1-3 GB of RAM on the lane hosts), so it is not used either.
-# Short, so a unix socket a job makes under it fits the 108-byte limit: 17 bytes after HOME, 25 where HOME is
-# /home/<5 chars>. The first version, ~/.cache/<lane>/tmp/run.XXXXXX, put a tmux socket at 132 bytes and turned two
-# socket suites red (2026-12-20). Nothing is said about the length: this script's stderr is the job's.
+# Short, so a unix socket a job makes under it keeps its headroom under the 108-byte limit: the default (no
+# LANE_TMP_BASE) is 17 bytes after HOME, 25 for a HOME of 8 bytes. The first version, ~/.cache/<lane>/tmp/run.XXXXXX,
+# put a tmux socket at 132 bytes and turned two socket suites red (2026-12-20). A --host job runs the far host's own
+# copy of this script. Nothing is said about the length: this script's stderr is the job's.
+# Every lane shares the base: the tmpfs check reads the nearest directory that exists BEFORE anything is made, so a
+# refusal makes and removes nothing, and never removes a base another job made meanwhile (xreview r1 of 568).
 # heavy-run.sh runs every job through this script.
 #
 # Env: LANE_TMP_BASE (default ~/.cache/hr); LANE_TMP_ALLOW_TMPFS=1 to allow a tmpfs base. LANE and HEAVY_RUN_WHO are
@@ -20,13 +23,12 @@
 set -u
 [ $# -ge 1 ] || { echo "usage: lane-tmp-run.sh <command...>" >&2; exit 64; }
 base="${LANE_TMP_BASE:-${HOME:-$(cd ~ && pwd)}/.cache/hr}"
-made=""; [ -d "$base" ] || made=1
-mkdir -p -- "$base" 2>/dev/null || { echo "lane-tmp-run: cannot create $base" >&2; exit 70; }
-if [ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] && [ "$(df --output=fstype -- "$base" 2>/dev/null | tail -1 | tr -d ' ')" = tmpfs ]; then
+near=$base; while [ ! -e "$near" ] && [ "$near" != / ] && [ "$near" != . ]; do near=$(dirname -- "$near"); done
+if [ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] && [ "$(df --output=fstype -- "$near" 2>/dev/null | tail -1 | tr -d ' ')" = tmpfs ]; then
   echo "lane-tmp-run: $base is on a tmpfs (RAM); pick a disk base (LANE_TMP_BASE) or set LANE_TMP_ALLOW_TMPFS=1; not run" >&2
-  [ -n "$made" ] && rmdir -- "$base" 2>/dev/null
   exit 78
 fi
+mkdir -p -- "$base" 2>/dev/null || { echo "lane-tmp-run: cannot create $base" >&2; exit 70; }
 d=$(mktemp -d "$base/XXXXXX") || { echo "lane-tmp-run: cannot make a directory in $base" >&2; exit 70; }
 child=""
 cleanup() { [ -n "$child" ] && kill "$child" 2>/dev/null; rm -rf -- "$d"; }
