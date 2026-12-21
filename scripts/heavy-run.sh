@@ -302,7 +302,8 @@ ahead() {    # how many live tickets are before ours; dead or stale ones are rem
     [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     [[ "$b" < "$ME" ]] || continue
     if alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then
-      l=""; IFS= read -r -n 4 l 2>/dev/null < "$f"; [ "$l" = "mem " ] || c=$((c + 1))
+      l=""; if [ -f "$f" ] && [ ! -L "$f" ]; then IFS= read -r -n 4 l 2>/dev/null < "$f"; fi   # never open a FIFO or a link
+      [ "$l" = "mem " ] || c=$((c + 1))
     else rm -f -- "$f"; fi
   done
   printf '%s' "$c"
@@ -314,6 +315,7 @@ memwaiters() {   # "; N waiting for memory: who=... floor=...MB since=HH:MM, ...
     [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     [ "$b" != "${ME:-}" ] || continue
     alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || continue
+    [ -f "$f" ] && [ ! -L "$f" ] || continue   # never open a FIFO or a link (xreview r1 of 571)
     l=""; IFS= read -r l < <(head -c 300 -- "$f" 2>/dev/null); [ "${l:0:4}" = "mem " ] || continue
     k=$((k + 1)); out="${out:+$out, }$(clean "${l:4}" 200)"
   done
@@ -343,7 +345,7 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
   flock -n 9 || { echo "heavy-run: busy: $(holder)$(memwaiters)"; exit 75; }
   flock -u 9
   if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB$(memwaiters)"; exit 75; fi
-  if [ "$CLASS" = small ]; then echo "heavy-run: free (class small)"; else echo "heavy-run: free"; fi; exit 0
+  if [ "$CLASS" = small ]; then echo "heavy-run: free (class small)$(memwaiters)"; else echo "heavy-run: free"; fi; exit 0
 fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
@@ -359,7 +361,7 @@ while :; do
  while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
     [ "$marked" = 1 ] || { mark 1; marked=1; }
-    [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB; later jobs whose floor holds go first" >&2; memsaid=1; }
+    [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
     [ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }
     s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"; continue
   fi
@@ -385,6 +387,8 @@ while :; do
  done
  [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
  flock -u 9; have=0
+ [ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; exit 75; }
+ s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"   # the retry waits its turn like any other look
 done
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
 [ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; exit 75; }
