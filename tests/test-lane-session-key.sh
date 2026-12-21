@@ -121,31 +121,38 @@ envfile "export ANTHROPIC_API_KEY=\$'$PH\\r'"; go LANE_PLACEHOLDER_LIST="$T/cr.s
 envfile "export ANTHROPIC_API_KEY=\$'\\r$PH'"; go LANE_PLACEHOLDER_LIST="$T/cr.sha256"; not_copied "a CR plus the value (that value's hash listed)" "more than one line"
 # (finding 3) an allowlist that is not this user's. A real foreign-owned file needs a privilege this test does not take
 # (an unprivileged user namespace gets no CAP_CHOWN where AppArmor restricts them), so the CURRENT user is moved
-# instead: shims answer 4242 for id -u and for python3's geteuid/getuid; the file stays this user's, 600, listing the
-# value. euid.fired says a shim ran.
-RPY=$(command -v python3); RID=$(command -v id)
+# instead: a python3 shim makes the allowlist's judge see geteuid/getuid = EUID_AS; the file stays this user's, 600,
+# listing the value. The shim execs its own interpreter (sys.executable) and the marker is written by the JUDGE's
+# program after that exec, so euid.fired proves the judge ran under the shim, not only that the shim started. A
+# shim that fails exits non-zero, which the judge's caller reads as "not listed": a broken shim refuses everything
+# and hides a dropped uid test (perturbation M6 survived that way: the shim was generated with printf %r, which bash
+# has no format for, its exec raised and every value was refused). So the same shim at the real uid must copy first
+# (the positive control), then at 4242 it must not, with the allowlist's note.
 mkdir -p "$T/euid"
-{ printf '#!%s -I\n' "$RPY"
-  printf 'import os, sys\nREAL = %r\n' "$RPY"
-  printf 'a = sys.argv[1:]\n'
-  printf 'if len(a) >= 3 and a[0] == "-I" and a[1] == "-c":\n'
-  printf '    open(os.environ["EUID_FIRED"], "w").close()\n'
-  printf '    os.execv(REAL, [REAL, "-I", "-c", "import os\\nos.geteuid = os.getuid = lambda: 4242\\n" + a[2]] + a[3:])\n'
-  printf 'os.execv(REAL, [REAL] + a)\n'
+{ printf '#!%s -I\n' "$(command -v python3)"
+  cat <<'EOS'
+import os, sys
+a = sys.argv[1:]
+if len(a) >= 3 and a[0] == "-I" and a[1] == "-c":
+    pre = ('import os\nopen(os.environ["EUID_FIRED"], "w").close()\n'
+           'os.geteuid = os.getuid = (lambda u: lambda: u)(int(os.environ["EUID_AS"]))\n')
+    os.execv(sys.executable, [sys.executable, "-I", "-c", pre + a[2]] + a[3:])
+os.execv(sys.executable, [sys.executable] + a)
+EOS
 } > "$T/euid/python3"
-{ printf '#!/usr/bin/env bash\n'
-  printf 'if [ "$*" = "-u" ]; then : > "$EUID_FIRED"; echo 4242; exit 0; fi\nexec %q "$@"\n' "$RID"
-} > "$T/euid/id"
-chmod +x "$T/euid/python3" "$T/euid/id"
+chmod +x "$T/euid/python3"
 envfile "export ANTHROPIC_API_KEY=$PH"
-rm -f "$T/euid.fired"; go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired"
-[ -e "$T/euid.fired" ] || bad "not this user's: the euid shim never ran"
-not_copied "an allowlist that is not this user's (the user moved to 4242)"
+rm -f "$T/euid.fired"; go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS="$(id -u)"
+[ -e "$T/euid.fired" ] || bad "control: the judge never ran under the euid shim"
+copied "control: the same euid shim at this user's own uid"
+rm -f "$T/euid.fired"; go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS=4242
+[ -e "$T/euid.fired" ] || bad "not this user's: the judge never ran under the euid shim"
+not_copied "an allowlist that is not this user's (the judge's euid moved to 4242)" "not a listed placeholder"
 # (finding 1) the allowlist is opened ONCE and judged on that open file: a file swapped in after any check, here one
 # writable by others that lists the credential-shaped value, is never read; one swapped for a FIFO never hangs the
 # launch. Seam: shims for stat (after its mode read: the last check the r1 code made by path) and python3 (before it
 # starts: the one open this code makes) swap the allowlist the first time either is given its path; sw.done says it fired.
-RSTAT=$(command -v stat)
+RSTAT=$(command -v stat); RPY=$(command -v python3)
 mkdir -p "$T/swshim" "$T/swap"
 { printf '#!/usr/bin/env bash\n'
   printf 'hit=0; for a in "$@"; do [ "$a" = "${SW_T:-}" ] && hit=1; done\n'
