@@ -92,6 +92,14 @@ appended remaincontspaced $'\n[Service]\nRemainAfterExit = \\\n   true\n' 1
 appended remainoverride $'\n[Service]\nRemainAfterExit=yes\n\n[Service]\nRemainAfterExit=no\n' 0
 appended remainreverse $'\n[Service]\nRemainAfterExit=no\n\n[Service]\nRemainAfterExit=yes\n' 1
 appended remaininstall $'\n[Install]\nRemainAfterExit=yes\n' 0   # another section's key is not the service's (ignored)
+# xreview r3 #2-#4: forms where a hand-written reader and systemd disagree (systemd keeps the earlier true value past
+# an empty or invalid boolean; strips the space after a closing backslash; drops a comment before joining)
+appended remainempty $'\n[Service]\nRemainAfterExit=yes\nRemainAfterExit=\n' 1
+appended remaininvalid $'\n[Service]\nRemainAfterExit=yes\nRemainAfterExit=invalid\n' 1
+appended remainbackslashspace $'\n[Service]\nRemainAfterExit=\\   \nyes\n' 1
+appended remaincommentcont $'\n[Service]\n# This comment is ignored \\\nRemainAfterExit=yes\n' 1
+# near miss: an unrelated [Service] key appended stays ACCEPTED (the judge does not refuse every appended section)
+appended unrelated $'\n[Service]\nNice=5\n' 0
 
 if command -v systemd-analyze >/dev/null 2>&1; then
   u="$d/u"; mkdir -p "$u"
