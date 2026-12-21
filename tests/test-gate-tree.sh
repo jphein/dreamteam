@@ -92,6 +92,18 @@ build_ok "bundle, other branch"    "$BUNDLE"      "$FEAT"
 build_ok "file:// v0 (fallback), old sha" "file://$SRC" "$C1" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.version GIT_CONFIG_VALUE_0=0
 build_ok "local path v0 (fallback), old sha" "$SRC" "$C1" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.version GIT_CONFIG_VALUE_0=0
 
+# a bundle takes the refs path (+refs/*:refs/gate-tree/src/*), never a by-id fetch. The tree is the same either way (git
+# ignores --depth for a bundle, and its warning is captured), so the refs under refs/gate-tree/src/ are the trace of the
+# path taken. Control: a local-path build fetches by id and holds none, so the instrument tells the two paths apart.
+BREFS=$(git bundle list-heads "$BUNDLE" | awk '$2 ~ /^refs\// { sub(/^refs\//, "refs/gate-tree/src/", $2); print $2 }' | LC_ALL=C sort)
+[ -n "$BREFS" ] && ok "control: the bundle lists refs" || bad "control: the bundle lists no refs (the next check tests nothing)"
+d=$(dest brefs); "$GT" "$BUNDLE" "$C1" "$d" > /dev/null 2>&1
+check "bundle SRC: fetched by the refs path (its refs are under refs/gate-tree/src/)" \
+  "$(git -C "$d" for-each-ref --format='%(refname)' refs/gate-tree/src/ 2>/dev/null | LC_ALL=C sort)" "$BREFS"
+d=$(dest prefs); "$GT" "$SRC" "$C1" "$d" > /dev/null 2>&1
+check "control: a local-path build fetches by id (no refs under refs/gate-tree/src/)" \
+  "$(git -C "$d" rev-parse HEAD 2>/dev/null) $(git -C "$d" for-each-ref refs/gate-tree/src/ 2>/dev/null | grep -c .)" "$C1 0"
+
 # relative SRC and DEST, run from another directory
 (cd "$TMP" && "$GT" src "$C2" rel-dest > "$TMP/o" 2> "$TMP/e"); rc=$?
 check "relative SRC and DEST: exit 0" "$rc" 0
@@ -130,6 +142,15 @@ printf 'not a bundle\n' > "$TMP/junk.file"
 d=$(dest junk);    refuse "SRC a file that is not a bundle" 2 "$d" "$TMP/junk.file" "$C3" "$d"
 d=$(dest dash);    refuse "SRC starting with a dash" 2 "$d" "--upload-pack=touch $TMP/pwned;file://$SRC" "$C3" "$d"
 [ -e "$TMP/pwned" ] && bad "a dash SRC ran a command" || ok "a dash SRC ran no command"
+# the case above is refused by the option parser (an unknown option); after "--" a dash SRC reaches the SRC rule itself.
+# A real repo of that name sits in the cwd, so without the rule the build would go ahead. Control: ./-src builds.
+git clone -q "$SRC" "$TMP/-src"
+(cd "$TMP" && "$GT" ./-src "$C3" "$(dest dashok)" > "$TMP/o" 2> "$TMP/e"); rc=$?
+check "control: the repo named -src builds when named ./-src" "$rc $(git -C "$(dest dashok)" rev-parse HEAD 2>/dev/null)" "0 $C3"
+d=$(dest dashdd); (cd "$TMP" && "$GT" -- -src "$C3" "$d" > "$TMP/o" 2> "$TMP/e"); rc=$?
+check "SRC starting with a dash after --: exit 2, nothing on stdout, DEST not made" \
+  "$rc [$(cat "$TMP/o")] $({ [ -e "$d" ] || [ -L "$d" ]; } && echo made || echo absent)" "2 [] absent"
+check "SRC starting with a dash after --: the reason is the dash rule" "$(cat "$TMP/e")" "gate-tree: SRC must not start with a dash"
 refuse "DEST parent missing" 2 "$TMP/no-parent/d" "$SRC" "$C3" "$TMP/no-parent/d"
 [ -e "$TMP/no-parent" ] && bad "DEST parent missing: the parent was created" || ok "DEST parent missing: the parent was not created"
 d=$(dest dot);     refuse "DEST is ." 2 "" "$SRC" "$C3" "$TMP/."
@@ -236,6 +257,10 @@ d=$(dest bcolon); refuse "--merge a:b" 2 "$d" --merge a:b "$SRC" "$FEAT" "$d"
 check "--merge a:b: the reason says invalid" "$(printf '%s' "$ERR" | grep -c 'invalid')" 1
 d=$(dest bcaret); refuse "--merge main^{}" 2 "$d" --merge 'main^{}' "$SRC" "$FEAT" "$d"
 check "--merge main^{}: the reason says invalid" "$(printf '%s' "$ERR" | grep -c 'invalid')" 1
+# HEAD passes the '' / -* / +* filter, and git fetch WOULD resolve it on SRC (measured, git 2.43), but it is not a valid
+# branch name (check-ref-format --branch refuses it): refused before any use, with that reason, and no DEST made
+d=$(dest bhead);  refuse "--merge HEAD (fetch would resolve it)" 2 "$d" --merge HEAD "$SRC" "$FEAT" "$d"
+check "--merge HEAD: the reason is the branch-name rule" "$ERR" "gate-tree: invalid branch name for --merge"
 d=$(dest bempty); refuse "--merge with an empty name" 2 "$d" --merge '' "$SRC" "$FEAT" "$d"
 d=$(dest bnone);  refuse "--merge with no name" 2 "$d" "$SRC" "$FEAT" "$d" --merge
 d=$(dest btwice); refuse "--merge given twice" 2 "$d" --merge main --merge main "$SRC" "$FEAT" "$d"
