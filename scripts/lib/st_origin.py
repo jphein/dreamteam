@@ -23,9 +23,14 @@ summary file gets one line: `mode=<m> kept=K foreign=F unknown=U failed=X[ why=<
   error       the API could not be used at all (why=...): NOTHING is kept (unknown = not sent). This includes:
               the status call failing; EVERY file lookup failing operationally (why=lookups); the whole origin
               phase running past its deadline (why=deadline; TRANSCRIPTS_ORIGIN_DEADLINE, unix seconds, or
-              TRANSCRIPTS_ORIGIN_BUDGET_S from now, default 300 s)
+              TRANSCRIPTS_ORIGIN_BUDGET_S from now, default 300 s). The deadline is one interval timer over each
+              whole request, status included (connect, headers and every read of the body: a body that trickles in
+              cannot outlast it), and it is checked again before anything is written, in every mode and for a call
+              with no records, so files kept before a late lookup are dropped with the rest
 unknown counts files Syncthing answered for but cannot place: not scanned yet (404), an answer without a usable
-version vector, or an answer of the wrong shape. failed counts lookups that failed operationally (another HTTP
+version vector, or an answer of the wrong shape. The shape is Syncthing's own serialization (protocol.ShortID and
+Vector.String): modifiedBy is a 7-character base32 short id ([A-Z2-7]{7}), and each version entry is
+<short id>:<decimal counter>; a missing or empty modifiedBy, or any other entry, is unknown, never ownership. failed counts lookups that failed operationally (another HTTP
 status, a timeout, unreadable JSON): those files are not sent either, and the caller turns failed > 0 into a warn.
 Exit 0 always when the summary was written (the caller reads the mode); 64 usage; 1 the summary could not be written.
 
@@ -33,11 +38,13 @@ The Syncthing API key is read from config.xml into a variable, sent only in a he
 only to a loopback address, never through a proxy, and a redirect is refused (the header is never forwarded).
 Seams (tests): TRANSCRIPTS_ST_CONFIG (the config.xml), TRANSCRIPTS_ST_API (base URL, loopback only),
 TRANSCRIPTS_ORIGIN_BUDGET_S / TRANSCRIPTS_ORIGIN_DEADLINE (the phase deadline)."""
-import ipaddress, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import ipaddress, json, os, re, signal, sys, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
 E = os.environ.get
 HOME = os.path.expanduser("~")
+SHORT_ID = re.compile(r"[A-Z2-7]{7}")                 # protocol.ShortID.String(): 7 base32 characters
+VERSION = re.compile(r"[A-Z2-7]{7}:[0-9]+")           # protocol.Vector.String() entry: <short id>:<uint64 counter>
 
 
 def origin_is_me(d, me):
@@ -48,19 +55,46 @@ def origin_is_me(d, me):
 
 
 def well_formed(d):
-    """The answer has the shape origin_is_me reads: global is an object whose modifiedBy is a string and whose
-    version is a non-empty list of "<id>:<counter>" strings. Anything else is unknown, never a crash."""
+    """The answer has Syncthing's own shape: global is an object whose modifiedBy is a short id and whose version is
+    a non-empty list of "<short id>:<decimal counter>" strings. Anything else is unknown, never a crash."""
     if not isinstance(d, dict):
         return False
     g = d.get("global")
-    if not isinstance(g, dict) or not isinstance(g.get("modifiedBy", ""), str):
+    if not isinstance(g, dict):
+        return False
+    mod = g.get("modifiedBy")
+    if not isinstance(mod, str) or not SHORT_ID.fullmatch(mod):
         return False
     ver = g.get("version")
-    return isinstance(ver, list) and bool(ver) and all(isinstance(v, str) and ":" in v for v in ver)
+    return isinstance(ver, list) and bool(ver) and all(isinstance(v, str) and VERSION.fullmatch(v) for v in ver)
 
 
 class Unusable(Exception):
     pass
+
+
+class Deadline(BaseException):
+    """Raised by the interval timer. A BaseException, so no `except Exception` on the way out can count it as an
+    ordinary failed lookup."""
+
+
+def _ring(*_):
+    raise Deadline()
+
+
+def bounded(deadline, call, cap=15.0):
+    """call(timeout) with the WHOLE call bounded by the phase deadline (connect, headers and every body read), and
+    its socket timeout capped at min(cap, time left). Past the deadline before or during: Deadline."""
+    left = deadline - time.time()
+    if left <= 0:
+        raise Deadline()
+    old = signal.signal(signal.SIGALRM, _ring)
+    signal.setitimer(signal.ITIMER_REAL, left)
+    try:
+        return call(min(cap, left))
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -162,10 +196,12 @@ def main(argv):
                 fid, pre = fo
                 api = Api(root)
                 try:
-                    me = str(api.get("/rest/system/status").get("myID", ""))[:7]
+                    me = str(bounded(deadline, lambda t: api.get("/rest/system/status", timeout=t)).get("myID", ""))[:7]
+                except Deadline:
+                    raise Unusable("deadline")
                 except Exception as e:
                     raise Unusable("status:" + type(e).__name__)
-                if len(me) != 7:
+                if not SHORT_ID.fullmatch(me):
                     raise Unusable("nomyid")
                 asked = 0
                 for r in recs:
@@ -174,12 +210,11 @@ def main(argv):
                     except IndexError:
                         unknown += 1
                         continue
-                    left = deadline - time.time()
-                    if left <= 0:
-                        raise Unusable("deadline")
                     asked += 1
                     try:
-                        d = api.get("/rest/db/file", timeout=min(15.0, left), folder=fid, file=pre + rel)
+                        d = bounded(deadline, lambda t: api.get("/rest/db/file", timeout=t, folder=fid, file=pre + rel))
+                    except Deadline:       # the phase is over: what was kept so far is dropped with the rest
+                        raise Unusable("deadline")
                     except urllib.error.HTTPError as e:
                         if e.code == 404:  # not scanned yet: unknown, asked again next pass
                             unknown += 1
@@ -197,6 +232,8 @@ def main(argv):
                         foreign += 1
                 if asked and failed == asked:
                     raise Unusable("lookups")
+        if time.time() >= deadline:   # every mode, a call with no records too: past the deadline nothing is published
+            raise Unusable("deadline")
     except Unusable as e:
         mode, why, kept, unknown, foreign, failed = "error", str(e), [], len(recs), 0, 0
     line = f"mode={mode} kept={len(kept)} foreign={foreign} unknown={unknown} failed={failed}" + \
