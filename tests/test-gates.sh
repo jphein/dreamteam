@@ -94,6 +94,10 @@ echo "── mem-gate.sh (memory safety gate) ───────────�
 # 1) BLOCK when available RAM is below the floor. avail=2000 < minAvailable=8000.
 export PATH="$BIN:$PATH" CLAUDE_PLUGIN_ROOT="$EMPTY_ROOT" DREAMTEAM_CONFIG="$CONFIG"
 export DREAMTEAM_RESERVATIONS="$TMP/resv-default" DREAMTEAM_HOST_LOCK="$TMP/host.lock"   # never the runner's real state (#256 r3)
+# A hand run (no tests/run.sh) must not merge the runner host's real overlay into the gate cases: on the lead host its
+# per-agent and reserve figures change the over-admit arithmetic below and gate B is admitted (2026-12-20). run.sh pins
+# the same name; a case that wants an overlay sets DREAMTEAM_HOST itself.
+export DREAMTEAM_HOST="${DREAMTEAM_HOST:-dreamteam-test}"
 FAKE_AVAIL=2000 FAKE_SWAP_USED=500 \
   run_gate "$MEM_GATE" '{"tool_name":"Agent","tool_input":{"prompt":"x"}}'
 if [ "$GRC" -eq 2 ] && grep -qi 'MEMORY GATE' "$TMP/err"; then
@@ -704,9 +708,10 @@ g DREAMTEAM_CONFIG="$OV/config.json" DREAMTEAM_HOST=trunc FAKE_AVAIL=30000 FAKE_
 # The check is on the FLOORS. .overnight is a section other features add keys to: on 2026-11-21 familiar's overlay
 # gained prune_quarantine / prune_keep_days / prune_min_free_pct (#255), and the exact comparison that stood here
 # turned CHECK dreamteam-audit red on 11-22 with every floor still as accepted.
-floors_ok() { jq -e '.memory == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":750,"hostReserveMB":2048} and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
+# perAgentMB 800 since 2026-12-19 (was 750): the measured teammate maximum is 0.79 GB (docs/MEMORY-BUDGET.md).
+floors_ok() { jq -e '.memory == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048} and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
          and (.overnight | type == "object" and .min_available_mb == 5500 and .min_swap_free_mb == 4096) and (.memory | has("balloonReserveMB") | not)' "$1" >/dev/null 2>&1; }
-FL='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":750,"hostReserveMB":2048},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096}'
+FL='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096}'
 printf '{%s,"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096,"prune_quarantine":"/srv/q","prune_keep_days":14,"prune_min_free_pct":10}}\n' "$FL" > "$TMP/fl-more.json"
 floors_ok "$TMP/fl-more.json" && pass "overlay floors: other keys in .overnight (the prune settings) do not fail the check" || fail "overlay floors: extra .overnight keys were refused"
 printf '{%s,"overnight":{"min_available_mb":5400,"min_swap_free_mb":4096}}\n' "$FL" > "$TMP/fl-low.json"

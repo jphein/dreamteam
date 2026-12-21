@@ -28,7 +28,12 @@ for tm in "$ROOT"/systemd/quota-resume.timer "$ROOT"/systemd/system/reap-fambuil
   t "$(basename "$tm") has its service beside it" test -s "${tm%.timer}.service"
 done
 
-# 3. quota-resume runs the script in THIS repo, not a scratch copy (the 2026-11-17 finding), and the script is there
+# 3. quota-resume runs the script in THIS repo, not a scratch copy (the 2026-11-17 finding), and the script is there.
+# EXACTLY ONE ExecStart (#271): a oneshot runs every ExecStart in order, so a second, valid line beside the expected one
+# (or an empty `ExecStart=` reset before another) would run something else while unit_val, which reads the first,
+# still passed. Every spelling systemd accepts is counted: leading blanks and blanks around the `=`.
+n_exec=$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=' "$ROOT/systemd/quota-resume.service")
+[ "$n_exec" = 1 ] && ok || bad "quota-resume.service has $n_exec ExecStart lines, not exactly one"
 ex=$(unit_val "$ROOT/systemd/quota-resume.service" ExecStart)
 case "$ex" in
   "/usr/bin/python3 %h/Projects/dreamteam/scripts/quota_resume.py") ok ;;

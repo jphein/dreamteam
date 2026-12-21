@@ -549,7 +549,7 @@ fi
 # then Enter when the box is empty, 2 s between text and Enter, a read-back of at least 5 s, at most once per 10 min
 # per pane, never while a working marker shows, and the line names what happened.
 SEATFX="$ROOT/tests/fixtures/seat-wall-pane.txt"
-t "the fixture is the real thing: pane_plain reads the bounced line as ghost (faint), not typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$SEATFX"
+t "the fixture is the real thing: pane_plain reads the faint box line as ghost (a suggestion), not typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$SEATFX"
 t "…and the notice is in the footer, below the box" bash -c 'awk "/❯/ {b=NR} /Usage limit reached/ {n=NR} END {exit !(b && n && n > b)}" "$1"' _ "$SEATFX"
 cat > "$T/bin/tmux" <<EOF
 #!/usr/bin/env bash
@@ -589,13 +589,16 @@ out=$(PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$QR" -
 t "dry-run: the seat wall is seen, with the box's state and the seat count" grep -q 'seat wall, box=ghost, serves=True' <<<"$out"
 t "dry-run: the defaults are 2 s text-to-Enter and a 5 s read-back" grep -q 'gap=2s readback=5s' <<<"$out"
 
-sstart; working_pane "$T/seatpane.second"; sreal
-t "a seat serving: Enter is pressed on the bounced line, at once, and nothing else is typed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1"' _ "$T/tmux.log"
-t "…the pane was captured again before the key and once more for the read-back" bash -c '[ "$(grep -c "capture-pane -e -p -t %7" "$1")" = 3 ]' _ "$T/tmux.log"
-t "…and the line says resumed, naming the SESSION" grep -q 'warn · 2 panes read, 1 walled: fx-seat (seat wall: Enter pressed on the line in its box, resumed)' <<<"$(L)"
+# 2026-12-21 (L712): the faint line is Claude Code's prompt SUGGESTION, never the bounced message: Enter on it submits
+# nothing (12-18 19:13, 5 bounces to 2 resumes fleet-wide). A ghost box gets "continue" typed over the
+# suggestion, the gap capture showing exactly that text, then Enter: two keys, never a bare Enter.
+sstart; echo typed > "$T/gap-mode"; echo 4 > "$T/second-from"; working_pane "$T/seatpane.second"; sreal
+t "a seat serving, a GHOST box: continue is typed over the suggestion, then Enter, never a bare Enter" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume: per-seat usage wall, a seat serves again) \[" "$1" && grep -qxF "tmux send-keys -t %7 Enter" "$1" && awk "/send-keys -t %7 -l/ {x=NR} /send-keys -t %7 Enter/ {e=NR} END {exit !(x && e && x < e)}" "$1"' _ "$T/tmux.log"
+t "…the pane was captured again before the key, during the gap, and once more for the read-back" bash -c '[ "$(grep -c "capture-pane -e -p -t %7" "$1")" = 4 ]' _ "$T/tmux.log"
+t "…and the line says resumed, naming the SESSION" grep -q 'warn · 2 panes read, 1 walled: fx-seat (seat wall: continue typed, resumed)' <<<"$(L)"
 
-sstart; sreal   # no second pane file: the read-back shows the very same wall
-t "a bounce: the notice still up after the read-back is named, Enter was pressed once" bash -c 'grep -q "fx-seat (seat wall: Enter pressed on the line in its box, bounced: the notice is still up, next try in 10 min)" <<<"$1" && [ "$(grep -c "^tmux send-keys" "$2")" = 1 ]' _ "$(L)" "$T/tmux.log"
+sstart; echo typed > "$T/gap-mode"; sreal   # no second pane file: the read-back shows the very same wall
+t "a bounce: the notice still up after the read-back is named, the text and Enter sent once" bash -c 'grep -q "fx-seat (seat wall: continue typed, bounced: the notice is still up, next try in 10 min)" <<<"$1" && [ "$(grep -c "^tmux send-keys" "$2")" = 2 ]' _ "$(L)" "$T/tmux.log"
 : > "$T/tmux.log"; rm -f "$T/cap.count"; sreal
 t "once per 10 min per pane: the next run sends no key and says when it tries again" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: tried 0 min ago, next try in 10 min)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 python3 -I -c 'import json, sys, time, glob
@@ -604,8 +607,8 @@ for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
     for k in list(d):
         if k.startswith("_seat:"): d[k] = time.time() - 601
     json.dump(d, open(f, "w"))' "$S"
-: > "$T/tmux.log"; rm -f "$T/cap.count"; working_pane "$T/seatpane.second"; sreal
-t "…and after 10 min it is tried again" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+: > "$T/tmux.log"; rm -f "$T/cap.count"; echo typed > "$T/gap-mode"; echo 4 > "$T/second-from"; working_pane "$T/seatpane.second"; sreal
+t "…and after 10 min it is tried again" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 
 quota '"live_seats":0,' "$(seat claude active 0.98 0.95)"
 sstart; sreal
@@ -623,6 +626,19 @@ sstart; echo working > "$T/gap-mode"; sreal
 t "a working marker appearing during the gap: the text is left in the box and Enter is NOT pressed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -q "send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: continue typed, changed during the gap: text left in the box, no Enter)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 sstart; sreal   # gap-mode unset: the gap capture shows the box still EMPTY (the text never landed)
 t "the text not in the box at the gap capture: no Enter, said" bash -c '! grep -q "send-keys -t %7 Enter" "$1" && grep -q "changed during the gap: text left in the box, no Enter" <<<"$2"' _ "$T/tmux.log" "$(L)"
+# L712 (2026-12-21): the 12-18 pane (19:13, the box showing the lane's own predicted next prompt, faint).
+# Rebuilt from a plain capture with the box line marked faint: the original capture kept no attributes.
+SUGFX="$ROOT/tests/fixtures/seat-wall-suggestion-1218.txt"
+t "the 12-18 fixture: the suggestion reads as ghost, the notice in the footer" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ] && awk "/❯/ {b=NR} /Usage limit reached/ {n=NR} END {exit !(b && n && n > b)}" "$2"' _ "$ROOT/scripts/lib/pane_plain.py" "$SUGFX"
+cp "$SUGFX" "$T/seatpane"; sstart; echo typed > "$T/gap-mode"; echo 4 > "$T/second-from"; working_pane "$T/seatpane.second"; sreal
+t "the 12-18 pane: continue typed over the suggestion, then Enter, resumed (it got a bare Enter and bounced)" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume" "$1" && grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+sstart; sreal   # gap-mode unset: the gap capture still shows the suggestion, not our text
+t "…a suggestion still in the box at the gap capture is not our text: no Enter, said" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -q "send-keys -t %7 Enter" "$1" && grep -q "changed during the gap: text left in the box, no Enter" <<<"$2"' _ "$T/tmux.log" "$(L)"
+# a line really TYPED in the box (not faint) keeps the Enter-only path: a real bounced message is submitted as it is
+sed 's/\x1b\[2m\(open the friction docs PR now\)\x1b\[0m/\1/' "$SUGFX" > "$T/seatpane"
+t "the typed variant reads as typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = typed ]' _ "$ROOT/scripts/lib/pane_plain.py" "$T/seatpane"
+sstart; working_pane "$T/seatpane.second"; sreal
+t "a TYPED box: Enter alone on that line, nothing typed, resumed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 cp "$SEATFX" "$T/seatpane"
 
 # S1 (round 1, Sen; measured on money %7 and plan-62 %13 on familiar): Claude Code's OWN resume. A pane walled
@@ -650,12 +666,16 @@ t "R2-1 (a): a continuing line in the recapture before the first key: no key, le
 sed 's/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m//' "$SEATFX" > "$T/seatpane"
 sstart; echo typed-continuing > "$T/gap-mode"; sreal
 t "R2-1 (b): a continuing line during the gap, the box exactly our text, the notice up: no Enter, said" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -q "send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: continue typed, changed during the gap: text left in the box, no Enter)" <<<"$2"' _ "$T/tmux.log" "$(L)"
-cp "$SEATFX" "$T/seatpane"
+# the Enter-only path from here on runs on a box really TYPED (since L712 a ghost box gets "continue" then Enter)
+TYPEDFX="$T/seatpane.typedfx"
+sed 's/\x1b\[2m\(continue (Sen: pick up issue 339 from your HANDOFF)\)\x1b\[0m/\1/' "$SEATFX" > "$TYPEDFX"
+t "the typed variant of the nebula fixture reads as typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = typed ]' _ "$ROOT/scripts/lib/pane_plain.py" "$TYPEDFX"
+cp "$TYPEDFX" "$T/seatpane"
 sstart; cp "$T/seatpane.continuing" "$T/seatpane.second"; sreal
 t "R2-1 (c): a continuing line at read-back: Enter was pressed, the pane resumes by itself, never bounced" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, Claude Code resumes it at 1pm)" <<<"$2" && ! grep -q bounced <<<"$2"' _ "$T/tmux.log" "$(L)"
 
 # the pin Sen asked for (round 1, not a finding): "esc to interrupt" QUOTED above the box with the notice below → typed
-{ printf '%s\n' '● The lane said: press esc to interrupt it'; cat "$SEATFX"; } > "$T/seatpane"
+{ printf '%s\n' '● The lane said: press esc to interrupt it'; cat "$TYPEDFX"; } > "$T/seatpane"
 sstart; working_pane "$T/seatpane.second"; sreal
 t "a working marker quoted ABOVE the box is transcript text: the notice below still gets Enter" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 cp "$SEATFX" "$T/seatpane"
@@ -687,7 +707,7 @@ PATH="$T/binc:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR=
 t "a pane that changed between the look and the key gets no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: changed while being looked at" <<<"$2"' _ "$T/tmux.log" "$(L)"
 
 # tmux refuses Enter: a fail line, the pane named, no resume recorded (the next run tries again at once)
-sstart; echo enter > "$T/tmux-fail"; sreal
+cp "$TYPEDFX" "$T/seatpane"; sstart; echo enter > "$T/tmux-fail"; sreal
 t "Enter refused by tmux: the line is FAIL and says so" grep -q '^CHECK quota-resume-serialhub fail · 2 panes read, 1 walled: fx-seat (seat wall: send failed (Enter was refused: nothing sent))' <<<"$(L)"
 rm -f "$T/tmux-fail"; : > "$T/tmux.log"; rm -f "$T/cap.count"; working_pane "$T/seatpane.second"; sreal
 t "…and a refused send is not a try: the next run presses Enter" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ]' _ "$T/tmux.log"
@@ -807,9 +827,9 @@ t "REAL path: a truncated record and a line that is not JSON after the last good
 rstart; TZ=UTC mreal
 t "REAL path: a deeply nested line (RecursionError in the JSON reader): no crash, the line published, haiku read, held" bash -c 'grep -q "morpheus-topology (no seat for haiku until Fri 03:04)" <<<"$1" && ! grep -q Traceback "$2"' _ "$(L)" "$T/out"
 # the SEAT WALL's send path with opposing counts: the default 0, haiku 2, a haiku lane (--model): Enter is pressed
-cp "$SEATFX" "$T/seatpane"; pfix claude --model haiku; lbm 0 "haiku:2:$RST"; sstart; working_pane "$T/seatpane.second"
+cp "$SEATFX" "$T/seatpane"; pfix claude --model haiku; lbm 0 "haiku:2:$RST"; sstart; echo typed > "$T/gap-mode"; echo 4 > "$T/second-from"; working_pane "$T/seatpane.second"
 PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="$T/pf" QUOTA_RESUME_PROJECTS_DIR="$T/proj" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" > "$T/out" 2>&1
-t "SEAT WALL send path: default 0 but haiku 2, a haiku lane: Enter pressed, resumed" bash -c 'grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+t "SEAT WALL send path: default 0 but haiku 2, a haiku lane: continue typed, then Enter, resumed" bash -c 'grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 lbm 3 "haiku:0:$RST"; sstart
 TZ=UTC PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="$T/pf" QUOTA_RESUME_PROJECTS_DIR="$T/proj" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" > "$T/out" 2>&1
 t "…and the default 3 but haiku 0: no key at all, held per model" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: no seat for haiku until Fri 03:04)" <<<"$2"' _ "$T/tmux.log" "$(L)"

@@ -83,6 +83,58 @@ publish_nightly() {  # publish_nightly <status> <fact>  (caller holds the lock)
   local out
   out=$(check_line "$(check_name nightly-guarded)" "$1" "$2" "next 23:30, owner Sen") && NIGHTLY_PUBLISHED="$out"
 }
+# prune_facts <marker>: what the prune did (the record's .prune, read from the caller's $snap) goes into the caller's
+# $fact, and turns its $st from ok to warn where the old clones are not being freed. Used by a started night (the
+# runner's prune) and by a held night (no-work, no-start: #250, the prune runs on every night). <marker> is the
+# started-marker that night's prune leaves until its result is in the record.
+prune_facts() {
+  # old night clones (#250): what the runner's prune did goes in the LINE, not only in the record. Not moving them
+  # (the tool failed, no quarantine is configured, or the quarantine disk is under its free-space floor) turns an
+  # ok into warn: the small disk is not being freed and nobody would know. Kept clones are named by the first one
+  # and its reason. Nothing is said when there was nothing old to look at.
+  local pr_e pr_n pr_k pr_x pr_first pr_f pr_m
+  pr_e=$(jq -r '.prune.error? // empty | tostring' <<<"$snap" 2>/dev/null | tr -cd 'A-Za-z0-9 ._:(),-' | cut -c1-90)
+  if [ -n "$pr_e" ]; then
+    [ "$st" = ok ] && st=warn; fact="$fact; old clones NOT moved ($pr_e)"
+  elif jq -e '.prune | type == "object" and .unconfigured == true' <<<"$snap" >/dev/null 2>&1; then
+    # a known off state on this host, not a failed measurement: said every night, the status is not changed
+    fact="$fact; old clones stay (no quarantine dir configured: overnight.prune_quarantine)"
+  elif jq -e '.prune | type == "object" and .refused == true' <<<"$snap" >/dev/null 2>&1; then
+    pr_f=$(jq -r '.prune.free_pct | if type == "number" then (floor | tostring) + "% free" else "an unreadable amount free" end' <<<"$snap")
+    pr_m=$(jq -r '.prune.min_free_pct | if type == "number" then floor | tostring else "?" end' <<<"$snap")
+    pr_x=$(jq -r '.prune.expired | if type == "number" then floor else 0 end' <<<"$snap")
+    [ "$st" = ok ] && st=warn
+    fact="$fact; old clones NOT all moved: a quarantine disk has ${pr_f} (floor ${pr_m}%), moved $(jq -r '.prune.moved | if type == "number" then floor else 0 end' <<<"$snap"), expired $pr_x"
+  elif jq -e '.prune | type == "object" and (.moved | type) == "number" and (.kept | type) == "number" and (.expired | type) == "number"' <<<"$snap" >/dev/null 2>&1; then
+    pr_n=$(jq -r '.prune.moved | floor' <<<"$snap"); pr_k=$(jq -r '.prune.kept | floor' <<<"$snap"); pr_x=$(jq -r '.prune.expired | floor' <<<"$snap")
+    if [ "$pr_n" != 0 ] || [ "$pr_k" != 0 ] || [ "$pr_x" != 0 ]; then
+      pr_first=$(jq -r '.prune.kept_list[0]? | select(. != null) | "\(.clone): \(.why)"' <<<"$snap" 2>/dev/null | tr -cd 'A-Za-z0-9 ._:()/,-' | cut -c1-110)
+      fact="$fact; old clones: moved $pr_n to quarantine, kept $pr_k${pr_first:+ (first: $pr_first)}, expired $pr_x"
+    fi
+  fi
+  # a quarantine dir that was moved or replaced during the run, or an old entry that could not be expired
+  # because something is mounted inside it: said, and an ok line turns to warn
+  if jq -e '.prune | type == "object" and .relocated == true' <<<"$snap" >/dev/null 2>&1; then
+    [ "$st" = ok ] && st=warn; fact="$fact; a quarantine dir was moved or replaced during the run (nothing more went into or out of it)"
+  fi
+  local pr_ne; pr_ne=$(jq -r '.prune.not_expired? | if type == "number" then floor else 0 end' <<<"$snap" 2>/dev/null); pr_ne=${pr_ne:-0}
+  if [ "$pr_ne" != 0 ]; then
+    [ "$st" = ok ] && st=warn; fact="$fact; $pr_ne old quarantine entr(ies) not expired: something is mounted inside"
+  fi
+  # clones on a filesystem with no quarantine dir are never moved: named, and an ok line turns to warn
+  local pr_q pr_qf
+  pr_q=$(jq -r '.prune.no_quarantine? | if type == "number" then floor else 0 end' <<<"$snap" 2>/dev/null); pr_q=${pr_q:-0}
+  if [ "$pr_q" != 0 ]; then
+    pr_qf=$(jq -r '.prune.no_quarantine_first? // "" | tostring' <<<"$snap" 2>/dev/null | tr -cd 'A-Za-z0-9 ._/-' | cut -c1-80)
+    [ "$st" = ok ] && st=warn
+    fact="$fact; $pr_q old clone(s) on a filesystem with no quarantine dir${pr_qf:+ (first: $pr_qf)}"
+  fi
+  # ...and a prune whose result could not be written into the record (the marker prune_old_nights leaves)
+  if [ -e "$1" ] && [[ "$fact" != *"old clones"* ]]; then
+    [ "$st" = ok ] && st=warn; fact="$fact; old clones: a prune started and its result is not in the record"
+  fi
+}
+
 guard_line() {
   # ONE snapshot of the record (a replacement mid-read can't mix two runs), under a lock (the guard, the runner and a
   # --check-line can't interleave their publications).
@@ -105,7 +157,8 @@ guard_line() {
   fi
   night=$(date -d "@$at_s" '+%m-%d %H:%M')
   case "$dec" in
-    no-work) st=ok;   fact="night $night: nothing queued (no open dream issues)" ;;
+    no-work) st=ok;   fact="night $night: nothing queued (no open dream issues)"
+      prune_facts "${DREAMTEAM_PRUNE_MARKER:-$STATE/overnight-runs/held-night/prune-unrecorded}" ;;
     dry-run) st=ok;   fact="night $night: dry run, nothing started" ;;
     no-start)
       fact="night $night: held, $(jq -r '.reason // ""' <<<"$snap" | cut -c1-120)"
@@ -114,7 +167,8 @@ guard_line() {
       if jq -e '.reason | test("launch failed")' <<<"$snap" >/dev/null 2>&1; then st=fail
       elif jq -e '.reason | test("pool at [0-9.]+, below the [0-9.]+ (start )?guard")' <<<"$snap" >/dev/null 2>&1; then
         st=ok; fact="night $night: held by the quota guard as designed ($(jq -r '.reason // ""' <<<"$snap" | cut -c1-100))"
-      else st=warn; fi ;;
+      else st=warn; fi
+      prune_facts "${DREAMTEAM_PRUNE_MARKER:-$STATE/overnight-runs/held-night/prune-unrecorded}" ;;
     started)
       plan="$STATE/overnight-runs/${rid//[^A-Za-z0-9-]/}/plan.json"
       # a deadline is a JSON number in [1e9, 4102444800) (2001–2100), floored to whole seconds (jq normalizes 1e9 or
@@ -170,51 +224,7 @@ guard_line() {
           fi
         fi
       fi
-      # old night clones (#250): what the runner's prune did goes in the LINE, not only in the record. Not moving them
-      # (the tool failed, no quarantine is configured, or the quarantine disk is under its free-space floor) turns an
-      # ok into warn: the small disk is not being freed and nobody would know. Kept clones are named by the first one
-      # and its reason. Nothing is said when there was nothing old to look at.
-      local pr_e pr_n pr_k pr_x pr_first pr_f pr_m
-      pr_e=$(jq -r '.prune.error? // empty | tostring' <<<"$snap" 2>/dev/null | tr -cd 'A-Za-z0-9 ._:(),-' | cut -c1-90)
-      if [ -n "$pr_e" ]; then
-        [ "$st" = ok ] && st=warn; fact="$fact; old clones NOT moved ($pr_e)"
-      elif jq -e '.prune | type == "object" and .unconfigured == true' <<<"$snap" >/dev/null 2>&1; then
-        # a known off state on this host, not a failed measurement: said every night, the status is not changed
-        fact="$fact; old clones stay (no quarantine dir configured: overnight.prune_quarantine)"
-      elif jq -e '.prune | type == "object" and .refused == true' <<<"$snap" >/dev/null 2>&1; then
-        pr_f=$(jq -r '.prune.free_pct | if type == "number" then (floor | tostring) + "% free" else "an unreadable amount free" end' <<<"$snap")
-        pr_m=$(jq -r '.prune.min_free_pct | if type == "number" then floor | tostring else "?" end' <<<"$snap")
-        pr_x=$(jq -r '.prune.expired | if type == "number" then floor else 0 end' <<<"$snap")
-        [ "$st" = ok ] && st=warn
-        fact="$fact; old clones NOT all moved: a quarantine disk has ${pr_f} (floor ${pr_m}%), moved $(jq -r '.prune.moved | if type == "number" then floor else 0 end' <<<"$snap"), expired $pr_x"
-      elif jq -e '.prune | type == "object" and (.moved | type) == "number" and (.kept | type) == "number" and (.expired | type) == "number"' <<<"$snap" >/dev/null 2>&1; then
-        pr_n=$(jq -r '.prune.moved | floor' <<<"$snap"); pr_k=$(jq -r '.prune.kept | floor' <<<"$snap"); pr_x=$(jq -r '.prune.expired | floor' <<<"$snap")
-        if [ "$pr_n" != 0 ] || [ "$pr_k" != 0 ] || [ "$pr_x" != 0 ]; then
-          pr_first=$(jq -r '.prune.kept_list[0]? | select(. != null) | "\(.clone): \(.why)"' <<<"$snap" 2>/dev/null | tr -cd 'A-Za-z0-9 ._:()/,-' | cut -c1-110)
-          fact="$fact; old clones: moved $pr_n to quarantine, kept $pr_k${pr_first:+ (first: $pr_first)}, expired $pr_x"
-        fi
-      fi
-      # a quarantine dir that was moved or replaced during the run, or an old entry that could not be expired
-      # because something is mounted inside it: said, and an ok line turns to warn
-      if jq -e '.prune | type == "object" and .relocated == true' <<<"$snap" >/dev/null 2>&1; then
-        [ "$st" = ok ] && st=warn; fact="$fact; a quarantine dir was moved or replaced during the run (nothing more went into or out of it)"
-      fi
-      local pr_ne; pr_ne=$(jq -r '.prune.not_expired? | if type == "number" then floor else 0 end' <<<"$snap" 2>/dev/null); pr_ne=${pr_ne:-0}
-      if [ "$pr_ne" != 0 ]; then
-        [ "$st" = ok ] && st=warn; fact="$fact; $pr_ne old quarantine entr(ies) not expired: something is mounted inside"
-      fi
-      # clones on a filesystem with no quarantine dir are never moved: named, and an ok line turns to warn
-      local pr_q pr_qf
-      pr_q=$(jq -r '.prune.no_quarantine? | if type == "number" then floor else 0 end' <<<"$snap" 2>/dev/null); pr_q=${pr_q:-0}
-      if [ "$pr_q" != 0 ]; then
-        pr_qf=$(jq -r '.prune.no_quarantine_first? // "" | tostring' <<<"$snap" 2>/dev/null | tr -cd 'A-Za-z0-9 ._/-' | cut -c1-80)
-        [ "$st" = ok ] && st=warn
-        fact="$fact; $pr_q old clone(s) on a filesystem with no quarantine dir${pr_qf:+ (first: $pr_qf)}"
-      fi
-      # ...and a prune whose result could not be written into the record (the marker prune_old_nights leaves)
-      if [ -e "${DREAMTEAM_PRUNE_MARKER:-$STATE/overnight-runs/${rid//[^A-Za-z0-9-]/}/prune-unrecorded}" ] && [[ "$fact" != *"old clones"* ]]; then
-        [ "$st" = ok ] && st=warn; fact="$fact; old clones: a prune started and its result is not in the record"
-      fi
+      prune_facts "${DREAMTEAM_PRUNE_MARKER:-$STATE/overnight-runs/${rid//[^A-Za-z0-9-]/}/prune-unrecorded}"
       # the run-level marker the runner's signal handler writes (independent of any repo record)
       if [ -s "$STATE/overnight-runs/${rid//[^A-Za-z0-9-]/}/killed" ]; then
         killedwhy="runner killed ($(head -c 20 "$STATE/overnight-runs/${rid//[^A-Za-z0-9-]/}/killed" | cut -d' ' -f1 | tr -cd 'A-Z'))"
@@ -457,14 +467,18 @@ repo_rec() { # rid repo json-patch
 # moved and the line says so in words, without changing its status (a known off state on that host; a prune that is
 # configured and fails, or is refused for lack of space, does turn ok into warn). A night killed by a signal does not prune. No wt_base yet = nothing to do.
 # DREAMTEAM_PRUNE_NIGHTS=0 turns it off; DREAMTEAM_PRUNE_CMD replaces the tool and DREAMTEAM_PRUNE_QUARANTINE the dir (tests).
-prune_old_nights() { # rid wt_base night
+# A HELD night (no-work, no-start) prunes too, with an empty rid (#250: a week of held nights left 6 GB of clones):
+# its record's run_id is null, and its started-marker is overnight-runs/held-night/prune-unrecorded.
+prune_old_nights() { # rid ("" = a held night) wt_base night
   local rid="$1" wt="$2" night="$3" g="$STATE/overnight-guard.json" res rc doc out tmp
   [ "${DREAMTEAM_PRUNE_NIGHTS:-1}" = 1 ] || { log "runner $rid: pruning of old night clones is off (DREAMTEAM_PRUNE_NIGHTS)"; return 0; }
   [ -d "$wt" ] || return 0
   # The marker is written BEFORE the tool runs and removed only after its result is in the record. So a prune whose
   # result is lost in ANY way (the record cannot be written, the runner dies in between) leaves the marker, and
   # guard_line reads it. If the marker itself cannot be written, nothing is pruned: no deletion without a way to say so.
-  local unrec="${DREAMTEAM_PRUNE_MARKER:-$STATE/overnight-runs/${rid//[^A-Za-z0-9-]/}/prune-unrecorded}"
+  local rdir="${rid//[^A-Za-z0-9-]/}"; rdir="${rdir:-held-night}"
+  [ -n "${DREAMTEAM_PRUNE_MARKER:-}" ] || mkdir -p "$STATE/overnight-runs/$rdir" 2>/dev/null
+  local unrec="${DREAMTEAM_PRUNE_MARKER:-$STATE/overnight-runs/$rdir/prune-unrecorded}"
   local -a cmd; read -r -a cmd <<< "${DREAMTEAM_PRUNE_CMD:-python3 -I $ROOT/scripts/lib/prune_nights.py}"
   local keep_days min_free qd; local -a qdirs=() qargs=()
   # one path or a list (config), or colon-separated (env, tests); only absolute paths count
@@ -504,7 +518,7 @@ prune_old_nights() { # rid wt_base night
   [ -n "$doc" ] || doc=$(jq -cn --arg e "the prune tool exited $rc or printed no result" '{error: $e}')
   # a tool that failed says so in the record; only then is its marker no longer the only trace
   tmp=$(mktemp "$STATE/.overnight-guard.json.XXXXXX" 2>/dev/null) || tmp=""
-  if [ -n "$tmp" ] && out=$(jq -c --arg rid "$rid" --argjson p "$doc" 'if .run_id != $rid then error("not this run") else .prune = $p end' "$g" 2>/dev/null) \
+  if [ -n "$tmp" ] && out=$(jq -c --arg rid "$rid" --argjson p "$doc" 'if (.run_id // "") != $rid then error("not this run") else .prune = $p end' "$g" 2>/dev/null) \
      && [ -n "$out" ] && printf '%s\n' "$out" > "$tmp" && mv -f -- "$tmp" "$g"; then
     rm -f -- "$unrec" 2>/dev/null                    # the result is in the record: the marker has done its job
     log "runner $rid: old night clones: $(jq -r 'if .unconfigured then "not moved (no quarantine configured)" elif .error then "not moved (" + .error + ")" elif .refused then "not moved, quarantine disk at \(.free_pct)% free" else "moved \(.moved), kept \(.kept), expired \(.expired)" end' <<<"$doc")"
@@ -679,10 +693,15 @@ End your reply with ONE line: SWEEP-RESULT {\"opened\":[N, ...PRs this run opene
     done
   fi
   [ -n "$RUNNER_SIG" ] && [ -z "$stop_reason" ] && stop_reason="runner killed (SIG$RUNNER_SIG)"
-  # fold the per-repo results into the night's sweep-results.json
-  local sw; sw=$(jq -c --argjson rs "$results" '
+  # fold the per-repo results into the night's sweep-results.json, with this run's own guard lines (.runs) for the
+  # plan's per-repo cards (plan FRICTION 184; contract: plan.realm.watch issues.py). The guard record is read on its
+  # own: when it can't be read, runs is [] and the fixed/reviewed fold still goes out.
+  local sw gr; gr=$(jq -c --arg rid "$rid" '[(.runs // [])[] | select(((.run_id // "") | tostring) | startswith($rid + "/"))
+      | {repo, status, reason, rc, started_at, finished_at, prs_opened, prs_reviewed, merged}]' "$STATE/overnight-guard.json" 2>/dev/null) || gr='[]'
+  [ -n "$gr" ] || gr='[]'
+  sw=$(jq -c --argjson rs "$results" --argjson runs "$gr" '
       .fixed = ([$rs[].fixed // [] | .[]]) | .reviewed_not_merged = ([$rs[].reviewed_not_merged // [] | .[]])
-      | .too_large = ([$rs[].too_large // [] | .[]])' "$STATE/sweep-results.json" 2>/dev/null) && [ -n "$sw" ] && write_sweep "$sw"
+      | .too_large = ([$rs[].too_large // [] | .[]]) | .runs = $runs' "$STATE/sweep-results.json" 2>/dev/null) && [ -n "$sw" ] && write_sweep "$sw"
   echo "FINISHED $rid at $(date '+%F %H:%M %Z'): $done_n of $n repo(s) swept.${stop_reason:+ Stopped: $stop_reason.}" >> "$STATE/overnight-pending.md"
   log "runner $rid: finished $done_n of $n repo(s)"
   [ -n "$RUNNER_SIG" ] || prune_old_nights "$rid" "$wt" "$night"
@@ -765,6 +784,7 @@ record() { # decision reason repos_json issues_n run_id
   log "could not write the guard record $GUARD (decision $1)"
   if nightly_lock; then publish_nightly fail "could not write the guard record for decision $1 ($GUARD)"; nightly_unlock
   else log "nightly line: lock not taken; the record-write failure was not published"; fi
+  return 1   # the record was not written: a held night does not prune (its result would have nowhere to go)
 }
 rm -f "$STATE/.quota-seq-idx"
 # one guard at a time (two hand starts, or a hand start racing the timer)
@@ -784,6 +804,12 @@ prev_live && dup "a previous nightly run is still live on tmux -L $TMUX_SOCK"
 if [ "$(cut -d' ' -f1 "$STATE/overnight-night" 2>/dev/null)" = "$NIGHT" ]; then
   dup "already started for the night of $NIGHT ($(cut -d' ' -f2 "$STATE/overnight-night" 2>/dev/null))"
 fi
+
+WT_BASE="${DREAMTEAM_WT_BASE:-$HOME/srv/wt/overnight}"
+# held_prune: a night that does not start still moves the old clones (#250), after its record is written, and the
+# line is published again with what the prune did. A duplicate start (dup), a dry run and a night whose record could
+# not be written never prune.
+held_prune() { prune_old_nights "" "$WT_BASE" "$NIGHT"; guard_line; }
 
 # (a) quota — probed first, judged after the work gate (no work = nothing to hold back, silent)
 if status_ok; then quota_ok "$FIVE_MIN"; QRC=$?; QR="$QREASON"
@@ -852,16 +878,18 @@ done
 NAMES=$(jq -c '[.[].repo]' <<<"$REPOS")
 
 if [ "$TOTAL" -eq 0 ]; then
-  record no-work "no open dream-labelled issue in any queued repo" '[]' 0 ""
+  record no-work "no open dream-labelled issue in any queued repo" '[]' 0 ""; recorded=$?
   log "no open dream issues (queue $QUEUE, live REST) — nothing to sweep (silent)"
+  [ "$recorded" -eq 0 ] && held_prune
   exit 0
 fi
 
 skip() { # reason
-  record no-start "$1" "$NAMES" "$TOTAL" ""
+  local recorded; record no-start "$1" "$NAMES" "$TOTAL" ""; recorded=$?
   write_sweep "$(jq -n --arg night "$NIGHT" --arg at "$NOW_ISO" --argjson n "$TOTAL" --arg r "$1" \
     '{night:$night, mode:"active", armed_at:$at, fleet:0, quota_guard:{skipped:$n, reason:$r}, fixed:[], reviewed_not_merged:[], too_large:[]}')"
   log "no start: $1 ($TOTAL issue(s) in $NAMES held back)"
+  [ "$recorded" -eq 0 ] && held_prune
   exit 0
 }
 [ $QRC -eq 0 ] || skip "$QR"
@@ -891,7 +919,6 @@ HCAP=$(awk -v h="$MAX_HOURS" 'BEGIN{printf "%d", h*3600}')
 
 # (c)+(d) the plan and the contained launch
 RUN_DIR="$STATE/overnight-runs/$RUN_ID"; mkdir -p "$RUN_DIR"
-WT_BASE="${DREAMTEAM_WT_BASE:-$HOME/srv/wt/overnight}"
 CLAUDE_BIN="${DREAMTEAM_CLAUDE_BIN:-$HOME/.cargo/bin/claude}"; [ -x "$CLAUDE_BIN" ] || CLAUDE_BIN=claude
 jq -n --arg rid "$RUN_ID" --arg night "$NIGHT" --argjson dl "$DEADLINE" --arg wt "$WT_BASE" --arg cb "$CLAUDE_BIN" --argjson repos "$REPOS" \
   '{run_id:$rid, night:$night, deadline_epoch:$dl, wt_base:$wt, claude_bin:$cb, repos:$repos}' > "$RUN_DIR/plan.json"
