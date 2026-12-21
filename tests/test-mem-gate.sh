@@ -247,6 +247,26 @@ rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=0.5 FAKE_AVAIL=60000 FAKE_PGREP_COU
 # still refused: a form flock -w also takes (1e0) but that is not plain seconds. Admitted before round 3, a block now
 rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=1e0 FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 gate
 [ "$GRC" -eq 2 ] && grep -q 'DREAMTEAM_HOST_LOCK_WAIT' "$TMP/err" && pass "a lock wait of 1e0 (old: admitted) blocks and names DREAMTEAM_HOST_LOCK_WAIT" || fail "wait 1e0: rc=$GRC $(head -1 "$TMP/err")"
+# every other plain form flock takes is read and admits on a free lock with room (r4 F3: each pinned, not only .5)
+for w in 5. 0 0.0 000000005 0000000005 0.0005 999999999; do
+  rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=$w FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 gate
+  [ "$GRC" -eq 0 ] && pass "a lock wait of '$w' (plain, flock takes it) admits a spawn with room on a free lock" || fail "wait '$w': rc=$GRC $(head -1 "$TMP/err")"
+done
+# refused, a block naming the seam: sign, hex and leading space (flock takes each; main admitted them)
+for w in +1 0x1 " 1"; do
+  rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=$w FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 gate
+  [ "$GRC" -eq 2 ] && grep -q 'DREAMTEAM_HOST_LOCK_WAIT' "$TMP/err" && pass "a lock wait of '$w' (old: admitted) blocks and names DREAMTEAM_HOST_LOCK_WAIT" || fail "wait '$w': rc=$GRC $(head -1 "$TMP/err")"
+done
+# the fraction is waited on: a lock held 0.8 s and a wait of 0.95 admits (a wait read as 0 s would be a lock block)
+rm -rf "$TMP/resv"; hold_lock 0.8; DREAMTEAM_HOST_LOCK_WAIT=0.95 FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
+[ "$GRC" -eq 0 ] && pass "a lock held 0.8 s and a wait of 0.95: the fraction is waited on, admitted in ${MS} ms" || fail "fraction wait: rc=$GRC ${MS} ms $(head -1 "$TMP/err")"
+# r4 F1: an integer part over 9 digits is refused, never cut to a long wait. 400 nines: flock rejects it, so main blocks;
+# the gate at round 4 read it as a long wait, cut it to the time left, and admitted. 10 digits: the same refusal
+n400=$(printf '9%.0s' $(seq 400))
+for w in "$n400" 1000000000 0001000000000.5; do
+  rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=$w FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 gate
+  [ "$GRC" -eq 2 ] && grep -q 'DREAMTEAM_HOST_LOCK_WAIT has an integer part of' "$TMP/err" && pass "a lock wait with a ${#w}-char value over 9 integer digits blocks and names the seam" || fail "wait of ${#w} chars: rc=$GRC $(head -1 "$TMP/err" | cut -c1-120)"
+done
 # the cut wait: a lock that frees at 4.5 s, with room for the spawn, is a lock block now (old: the 5 s wait took the
 # lock and admitted). The wait ends about 1 s before the hook limit, so the lock comes free too late
 rm -rf "$TMP/resv"; hold_lock 4.5; FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null

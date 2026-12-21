@@ -95,12 +95,15 @@ exec 9>>"$HLOCK"
 # That is an admission change: a lock that frees between the cut wait (about 3.9 s) and 5 s was taken and admitted
 # before, and is a lock block now. The 1000 ms reserve does not bound the steps after the lock; nothing here does.
 POST_LOCK_MS=1000
-# the wait: the plain decimal forms flock -w takes (5, 0.5, .5, 5., 0.0001; the integer part of any length), read to the
-# millisecond (finer digits are dropped). Refused, a block naming it: anything else, including forms flock itself
-# takes (1e0, +1, 0x1, a leading space): a seam this gate cannot read is not waited on
+# the wait: the plain decimal forms flock -w takes (5, 0.5, .5, 5., 0.0001, 0009; up to 9 integer digits after leading
+# zeros), read to the millisecond (finer digits are dropped). Refused, a block naming it: anything else, including forms
+# flock itself takes (1e0, +1, 0x1, a leading space, an integer part of 10 or more digits): a seam this gate cannot read
+# exactly is not waited on. The long integer part is refused, never cut: a value flock rejects (400 nines) makes main
+# block, so reading it as a long wait would admit where main blocks.
 [[ "$HLOCK_WAIT" == *[0-9]* && "$HLOCK_WAIT" =~ ^([0-9]*)(\.([0-9]*))?$ ]] || invalid "DREAMTEAM_HOST_LOCK_WAIT is '$HLOCK_WAIT', not plain seconds (digits with an optional decimal point: 5, 0.5, .5)"
 wip="${BASH_REMATCH[1]}"; frac="${BASH_REMATCH[3]}000"; wip=${wip#"${wip%%[!0]*}"}   # leading zeros off: 0009 is 9
-if [ "${#wip}" -gt 9 ]; then wait_ms=999999999000; else wait_ms=$(( 10#${wip:-0} * 1000 + 10#${frac:0:3} )); fi
+[ "${#wip}" -le 9 ] || invalid "DREAMTEAM_HOST_LOCK_WAIT has an integer part of ${#wip} digits, over 9: not plain seconds this gate reads"
+wait_ms=$(( 10#${wip:-0} * 1000 + 10#${frac:0:3} ))
 lock_left=$(( $(left_ms) - POST_LOCK_MS )); [ "$lock_left" -lt 0 ] && lock_left=0
 [ "$wait_ms" -gt "$lock_left" ] && wait_ms=$lock_left
 HLOCK_WAIT=$(printf '%d.%03d' $(( wait_ms / 1000 )) $(( wait_ms % 1000 )))

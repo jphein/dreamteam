@@ -64,6 +64,18 @@ clock, so a clock step or a scheduling delay between two readings can make a sam
 - the "Not bounded" list above names every unbudgeted step, and the clock is said to be wall-clock;
 - the suite and the gate's comments no longer say the 5 s limit "holds"; they say the timed cases land under 5 s.
 
+**Round 5 (cross-model review r4 on #540; the owner's read, no further review round):**
+- an integer part over 9 digits (after leading zeros) is refused, a block naming the seam. Round 4 read it as a very long
+  wait and cut it to the time left, so 400 nines, which flock rejects (main then blocks), admitted on a free lock with room:
+  an admission main does not make. Refusing keeps the direction of main for every value flock rejects. Values of 10 or more
+  integer digits that flock does take (a wait of 31 years or longer) are refused too: a stated narrowing, a block, never an
+  admission. Red at round 4's head: the 400-nines, 10-digit and leading-zero 13-digit cases admitted (rc 0).
+- each plain form is now pinned by its own case: `5.`, `0`, `0.0`, `000000005`, `0000000005` (10 characters, 1 digit),
+  `0.0005`, `999999999` admit on a free lock with room; a lock held 0.8 s with a wait of `0.95` admits (the fraction is
+  waited on); `+1`, `0x1` and ` 1` block and name the seam (with `1e0`, already pinned).
+- mutants M28 (a long wait saturates again), M29 (leading zeros kept) and M30 (the fraction dropped), checked statically;
+  their live run is the post-merge condition with the rest.
+
 Known pre-existing item, not changed here: the count-cap path adds `NAGENTS` from `count_agents` (or its plain `pgrep -fc`
 fallback) without validation, so `08` can fail, `010` can mean 8 and a huge value can overflow. A tracker row is filed for it.
 

@@ -43,6 +43,9 @@ M = {
  "M25 an exponent wait accepted":       (G, '=~ ^([0-9]*)(\\.([0-9]*))?$ ]]', '=~ ^([0-9]*)(\\.([0-9]*))?(e[0-9]+)?$ ]]'),
  "M26 no reserve after the lock":       (G, 'POST_LOCK_MS=1000', 'POST_LOCK_MS=0'),
  "M27 only an argv led by the needle":  (G, 'pgrep -fc "[${CNEEDLE:0:1}]${CNEEDLE:1}"', 'pgrep -fc "^[${CNEEDLE:0:1}]${CNEEDLE:1}"'),
+ "M28 a long wait saturates again":     (G, '[ "${#wip}" -le 9 ] || invalid "DREAMTEAM_HOST_LOCK_WAIT has', '[ "${#wip}" -le 9 ] || wip=999999999 || invalid "DREAMTEAM_HOST_LOCK_WAIT has'),
+ "M29 leading zeros not dropped":       (G, 'wip=${wip#"${wip%%[!0]*}"}', ':'),
+ "M30 the fraction not read":           (G, '+ 10#${frac:0:3} ))', ' ))'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
