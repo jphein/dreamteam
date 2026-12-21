@@ -6,14 +6,16 @@
 # job killed by a signal; the job's exit status is passed through; TERM, INT and HUP to the wrapper remove the directory
 # and kill the job; the job starts with SIGINT and SIGQUIT at their default (an async job in bash would ignore them); a
 # tmpfs base is refused (78) unless allowed, and the command never runs; a base that cannot be made is 70; no command is
-# 64; the default base is ~/.cache/<lane>/tmp, the lane from LANE, else HEAVY_RUN_WHO, else "lane", and a lane name
-# never leaves ~/.cache. LTR_SCRIPT runs the checks on a mutant copy (tests/perturb-lane-tmp-run.sh).
+# 64; the default TMPDIR is ~/.cache/hr/<6-char id>, 17 bytes after HOME (25 where HOME is /home/<5 chars>), so a unix
+# socket a job makes under it fits the 108-byte limit (raven's tmux socket under the old ~/.cache/<lane>/tmp/run.XXXXXX
+# was 132, 2026-12-20); LANE and HEAVY_RUN_WHO no longer shape the path; a TMPDIR of 40 bytes or more is said.
+# LTR_SCRIPT runs the checks on a mutant copy (tests/perturb-lane-tmp-run.sh).
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="${LTR_SCRIPT:-$R/scripts/lane-tmp-run.sh}"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
-T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-lane-tmp-run.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
+T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/tlr.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 BG=""
 cleanup() { [ -n "$BG" ] && kill "$BG" 2>/dev/null; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
@@ -34,7 +36,7 @@ gone() { local _i; for _i in $(seq 1 60); do kill -0 "$1" 2>/dev/null || return 
 bash "$S" bash -c 'echo "$TMPDIR"; echo "$PYTHONPYCACHEPREFIX"; echo "$LANE_TMP"; touch "$TMPDIR/x"' > "$T/o1" 2> "$T/e1"; rc=$?
 { read -r t1; read -r p1; read -r l1; } < "$T/o1"
 [ $rc -eq 0 ] && ok "success: rc 0" || bad "success: rc $rc $(cat "$T/e1")"
-case "$t1" in "$B"/run.*) ok "TMPDIR is a fresh dir under the base ($t1)" ;; *) bad "TMPDIR '$t1' not under $B" ;; esac
+[[ "$t1" =~ ^"$B"/[A-Za-z0-9]{6}$ ]] && ok "TMPDIR is a fresh dir under the base ($t1)" || bad "TMPDIR '$t1' not <base>/<6-char id> ($B)"
 case "$p1" in "$t1"/*) ok "PYTHONPYCACHEPREFIX is inside TMPDIR" ;; *) bad "PYTHONPYCACHEPREFIX '$p1' not inside '$t1'" ;; esac
 [ "$l1" = "$t1" ] && ok "LANE_TMP names the same dir" || bad "LANE_TMP '$l1' != '$t1'"
 [ -n "$t1" ] && [ ! -e "$t1" ] && empty "$B" && ok "the dir is gone after success, the base left empty" || bad "after success: $(ls -A "$B" 2>&1)"
@@ -86,22 +88,34 @@ LANE_TMP_BASE="$T/afile/sub" bash "$S" touch "$T/ran6" 2>/dev/null; rc=$?
 bash "$S" 2>/dev/null; rc=$?
 [ $rc -eq 64 ] && ok "no command: 64" || bad "no command: rc $rc"
 
-# 7. the default base: ~/.cache/<lane>/tmp; the lane from LANE, else HEAVY_RUN_WHO, else "lane"
+# 7. the default TMPDIR is ~/.cache/hr/<id>: on disk (XDG_RUNTIME_DIR is a tmpfs, refused above) and short, so a unix
+#    socket under it fits 108 bytes. The length is pinned: 17 bytes after HOME. LANE and HEAVY_RUN_WHO do not shape it.
 h="$T/home"; mkdir -p "$h"
-lane_tmp() { env -u LANE_TMP_BASE "$@" HOME="$h" bash "$S" bash -c 'echo "$TMPDIR"' 2>/dev/null; }   # "$@": -u first
-t=$(lane_tmp LANE=testlane); case "$t" in "$h/.cache/testlane/tmp/run."*) ok "default base: ~/.cache/\$LANE/tmp" ;; *) bad "LANE base: '$t'" ;; esac
-t=$(lane_tmp -u LANE HEAVY_RUN_WHO=whoz); case "$t" in "$h/.cache/whoz/tmp/run."*) ok "no LANE: the lane is HEAVY_RUN_WHO" ;; *) bad "HEAVY_RUN_WHO base: '$t'" ;; esac
-t=$(lane_tmp LANE=first HEAVY_RUN_WHO=second); case "$t" in "$h/.cache/first/tmp/run."*) ok "LANE wins over HEAVY_RUN_WHO" ;; *) bad "LANE vs HEAVY_RUN_WHO: '$t'" ;; esac
-t=$(lane_tmp -u LANE -u HEAVY_RUN_WHO); case "$t" in "$h/.cache/lane/tmp/run."*) ok "neither: the lane is \"lane\"" ;; *) bad "fallback base: '$t'" ;; esac
-# one name: no "/", not led by a dot, directly under ~/.cache
-onename() { local rest=${1#"$h/.cache/"} n; n=${rest%%/tmp/run.*}
-  [ "$rest" != "$1" ] && [ -n "$n" ] && [[ "$n" != */* && "$n" != .* ]] && [[ "$rest" =~ ^[^/]+/tmp/run\.[A-Za-z0-9]+$ ]]; }
-for odd in '../escape' 'a/b' '.hidden' '' 'x y'; do
-  t=$(lane_tmp LANE="$odd")
-  onename "$t" && ok "lane name '$odd' stays one plain name under ~/.cache (${t#"$h/"})" || bad "lane '$odd': '$t'"
+dflt() { env -u LANE_TMP_BASE "$@" HOME="$h" bash "$S" bash -c 'echo "$TMPDIR"' 2>/dev/null; }   # "$@": -u first
+t=$(dflt -u LANE -u HEAVY_RUN_WHO)
+[[ "$t" =~ ^"$h"/\.cache/hr/[A-Za-z0-9]{6}$ ]] && ok "default TMPDIR: ~/.cache/hr/<6-char id> (${t#"$h/"})" || bad "default TMPDIR: '$t'"
+[ $(( ${#t} - ${#h} )) -eq 17 ] && ok "default TMPDIR: 17 bytes after HOME (25 for a HOME of 8 bytes, under 40)" \
+  || bad "default TMPDIR: $(( ${#t} - ${#h} )) bytes after HOME, not 17"
+for e in LANE=testlane HEAVY_RUN_WHO=whoz LANE=../escape 'LANE=x y'; do
+  t=$(dflt "$e")
+  [[ "$t" =~ ^"$h"/\.cache/hr/[A-Za-z0-9]{6}$ ]] && ok "$e: the same short default (${t#"$h/"})" || bad "$e: '$t'"
 done
-left=("$h/.cache"/*/tmp/run.*); [ ! -e "${left[0]}" ] && ok "no run dir is left under any default base" || bad "left: ${left[*]}"
-[ ! -e "$T/escape" ] && [ ! -e "$h/escape" ] && ok "a '..' lane made nothing outside ~/.cache" || bad "a '..' lane escaped"
+left=("$h/.cache/hr"/*); [ ! -e "${left[0]}" ] && ok "no run dir is left under the default base" || bad "left: ${left[*]}"
+made=("$h/.cache"/*); [ "${made[*]}" = "$h/.cache/hr" ] && [ ! -e "$h/escape" ] && ok "nothing made under ~/.cache but hr" || bad "made: ${made[*]}"
+# a long TMPDIR still runs, and its length is said; a short one says nothing
+hl="$T/$(printf 'L%.0s' $(seq 1 40))"; mkdir -p "$hl"
+t=$(env -u LANE_TMP_BASE HOME="$hl" bash "$S" bash -c 'echo "$TMPDIR"' 2> "$T/e7l"); rc=$?
+[ $rc -eq 0 ] && [ -n "$t" ] && grep -q "TMPDIR $t is ${#t} bytes" "$T/e7l" && ok "a TMPDIR of ${#t} bytes runs and is said" \
+  || bad "long TMPDIR: rc $rc '$t' $(cat "$T/e7l")"
+# the bound itself: a base sized so the TMPDIR is exactly 39 bytes says nothing, exactly 40 is said
+pad=$(( 40 - ${#T} - 8 ))
+if [ "$pad" -ge 2 ]; then
+  pb="$T/$(printf 'b%.0s' $(seq 1 "$pad"))"
+  t=$(LANE_TMP_BASE="${pb%b}" bash "$S" bash -c 'echo "$TMPDIR"' 2> "$T/e7s"); rc=$?
+  [ $rc -eq 0 ] && [ ${#t} -eq 39 ] && [ ! -s "$T/e7s" ] && ok "a TMPDIR of 39 bytes says nothing" || bad "39-byte TMPDIR: rc $rc '$t' (${#t}) $(cat "$T/e7s")"
+  t=$(LANE_TMP_BASE="$pb" bash "$S" bash -c 'echo "$TMPDIR"' 2> "$T/e7b"); rc=$?
+  [ $rc -eq 0 ] && [ ${#t} -eq 40 ] && grep -q "TMPDIR $t is 40 bytes" "$T/e7b" && ok "a TMPDIR of 40 bytes is said" || bad "40-byte TMPDIR: rc $rc '$t' (${#t}) $(cat "$T/e7b")"
+else echo "NOTE: this test's dir ($T) is too long for the 39/40-byte bound cases; not run"; fi
 
 echo "lane-tmp-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
