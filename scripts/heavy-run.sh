@@ -399,10 +399,12 @@ else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- <&0 &
 fi
-jp=$!; stop=0; r=0
+jp=$!; stop=0; r=0; again=0
 trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null' TERM INT HUP
 while :; do   # a passed-on signal ends a wait early: wait again for the job's own status
-  wait "$jp"; w=$?; [ "$w" = 127 ] || r=$w
+  # only a RE-wait's 127 can be "no such child" (the job already reaped); the first wait's 127 is the job's own
+  # status (a missing script or command) and is kept, so it never reads as 0
+  wait "$jp"; w=$?; { [ "$again" = 1 ] && [ "$w" = 127 ]; } || r=$w; again=1
   [ "$stop" = 1 ] || break
   stop=0
 done
