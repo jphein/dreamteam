@@ -62,8 +62,8 @@
 # --small is the size class for a short job (Flow bf75f578): one that needs seconds per step sat a day in a gate host's
 # heavy queue and gave up (75), and took 9 min on the caller's host under ionice. It runs on THIS host, never on a
 # gate-only host: it refuses --host, and refuses (22, said) when this host's short name is in the gate list
-# (HEAVY_RUN_HOSTS, the default above) and not in the lane-host list (HEAVY_RUN_LANE_HOSTS, default "serialhub"; each
-# entry of both compared by its short name). A lane host is a gate host that is also a lane's own host (2026-12-21: a lane
+# (HEAVY_RUN_HOSTS, the default above) and not in the lane-host list (HEAVY_RUN_LANE_HOSTS, default "serialhub"; both
+# read as HOST LISTS, below). A lane host is a gate host that is also a lane's own host (2026-12-21: a lane
 # on serialhub could run its mutant records nowhere on its own host, the perturb bar refusing them as heavy jobs and this
 # refusal as small ones); there --small runs as on any other host, perturb and mutant jobs included. An empty
 # HEAVY_RUN_LANE_HOSTS makes every gate host gate-only, as before. The job runs as `ionice -c3 nice -n 15 -- CMD`. Small jobs run
@@ -96,10 +96,30 @@
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). The
 #   run that holds the small lock waits for it (said once, inside the same --wait), else 75 with CMD not run; --probe
 #   --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
+#
+# HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
+# --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
+# entry and this host's name are lowercased, and compared by the short name (the part before the first dot). An entry
+# that is not a host name (letters, digits, dots and hyphens, 63 at most, not starting with a dot or hyphen) is 22, CMD
+# not run: a list that cannot be read never silently drops a gate host. The boundary: under the DEFAULT lists gpu0 and
+# gpu1 refuse --small, and every gate host refuses a heavy perturb or mutant run. Both lists are the caller's own
+# environment, so a caller who sets them decides the exception (HEAVY_RUN_LANE_HOSTS=gpu0 lets --small run on gpu0). That
+# is configuration, the same authority that already sets the lock paths, PATH and CMD; it is not a privilege boundary,
+# and nothing here stops a same-user caller who means to get round it.
 set -uo pipefail
 
 usage() { echo "usage: heavy-run.sh [--small | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
+lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
+hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in the header). Never call it inside $( ): it exits
+  local t e parts=(); HL=()
+  t=$(printf '%s' "$2" | LC_ALL=C tr 'A-Z' 'a-z'); t=$(printf '%s' "$t" | LC_ALL=C tr ',;\t\r\n' '     ')
+  read -r -a parts <<< "$t"
+  for e in "${parts[@]}"; do
+    [[ "$e" =~ ^[a-z0-9][a-z0-9.-]{0,62}$ ]] || { echo "heavy-run: $1 holds an entry that is not a host name: $(clean "$e" 64) (entries are host names, separated by spaces, tabs, newlines, commas or semicolons)" >&2; exit 22; }
+    HL+=("$e")
+  done
+}
 
 WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
@@ -131,7 +151,8 @@ if [ "$CLASS" = small ]; then   # this host only, never a gate-only host (see th
   [ -z "$HOST" ] || { echo "heavy-run: --small runs on this host; it does not go with --host" >&2; exit 22; }
   SHORT=$(hostname -s 2>/dev/null || hostname); SHORT=${SHORT%%.*}
   [ -n "$SHORT" ] || { echo "heavy-run: --small cannot read this host's name, so cannot tell it is not a gate host" >&2; exit 22; }
-  read -r -a GL <<< "$GATES"; read -r -a LL <<< "$LANES"; onlane=0
+  SHORT=$(lc "$SHORT")
+  hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}"); hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}"); onlane=0
   for l in "${LL[@]}"; do [ "${l%%.*}" != "$SHORT" ] || onlane=1; done
   for g in "${GL[@]}"; do
     [ "${g%%.*}" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --small never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --small)" >&2; exit 22; }
@@ -147,9 +168,9 @@ perturbish() {   # a CMD word whose last path part names perturb/mutant, or a jo
 }
 if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the header)
   ME0=$(hostname -s 2>/dev/null || hostname); ME0=${ME0%%.*}; ongate=0
-  read -r -a GL0 <<< "$GATES"
+  hostlist HEAVY_RUN_HOSTS "$GATES"; GL0=("${HL[@]}")
   if [ "$HOST" = auto ]; then ongate=1
-  else tgt=${HOST:-$ME0}; tgt=${tgt%%.*}; for g in "${GL0[@]}"; do [ "${g%%.*}" != "$tgt" ] || ongate=1; done; fi
+  else tgt=$(lc "${HOST:-$ME0}"); tgt=${tgt%%.*}; for g in "${GL0[@]}"; do [ "${g%%.*}" != "$tgt" ] || ongate=1; done; fi
   if [ "$ongate" = 1 ] && perturbish "$@"; then
     echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
   fi
@@ -185,12 +206,12 @@ fi
 
 if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's lock is never touched here
   okname() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; }
-  if [ "$HOST" = auto ]; then read -r -a HOSTS <<< "$GATES"; else HOSTS=("$HOST"); fi
+  if [ "$HOST" = auto ]; then hostlist HEAVY_RUN_HOSTS "$GATES"; HOSTS=("${HL[@]}"); else HOSTS=("$HOST"); fi
   [ "${#HOSTS[@]}" -ge 1 ] || { echo "heavy-run: HEAVY_RUN_HOSTS is empty" >&2; exit 22; }
   for h in "${HOSTS[@]}"; do okname "$h" || { echo "heavy-run: not a host name: $(clean "$h" 64)" >&2; exit 22; }; done
   [ -n "$DIR" ] || DIR=$PWD
   SELF=${HEAVY_RUN_REMOTE_SCRIPT:-$(readlink -f -- "$0")}
-  ME=$(hostname -s 2>/dev/null || hostname)
+  ME=$(lc "$(hostname -s 2>/dev/null || hostname)")   # the list's entries are lowercased
   SSH=${HEAVY_RUN_SSH:-ssh}
   q() { printf '%q' "$1"; }
   # the look, by the host's own heavy-run --probe (the queue and the lock): 0 free · 75 busy · 22 a copy that refuses

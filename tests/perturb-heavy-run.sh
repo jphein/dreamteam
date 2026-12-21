@@ -136,11 +136,23 @@ mutant "class: host pick unnamed"  '($said), class $CLASS"'                     
 mutant "class: waiting line heavy" '(one $CLASS job per host)'                     '(one heavy job per host)'
 # lane hosts (2026-12-21): a gate host on HEAVY_RUN_LANE_HOSTS runs --small; gate-only hosts refuse; the heavy bar stays
 mutant "lane: list not read"       'for l in "${LL[@]}"; do [ "${l%%.*}" != "$SHORT" ] || onlane=1; done' ':'
-mutant "lane: every gate exempt"   'read -r -a LL <<< "$LANES"; onlane=0'         'read -r -a LL <<< "$LANES"; onlane=1'
+mutant "lane: every gate exempt"   'LL=("${HL[@]}"); onlane=0'                    'LL=("${HL[@]}"); onlane=1'
 mutant "lane: name not short"      '[ "${l%%.*}" != "$SHORT" ]'                   '[ "$l" != "$SHORT" ]'
 mutant "lane: default changed"     'LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}'      'LANES=${HEAVY_RUN_LANE_HOSTS-serialhub gpu0}'
 mutant "lane: empty is default"    'LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}'      'LANES=${HEAVY_RUN_LANE_HOSTS:-serialhub}'
 mutant "lane: lifts the heavy bar" 'for g in "${GL0[@]}"; do [ "${g%%.*}" != "$tgt" ] || ongate=1; done; fi' 'for g in "${GL0[@]}"; do [ "${g%%.*}" != "$tgt" ] || ongate=1; done; for l in $LANES; do [ "${l%%.*}" != "$tgt" ] || ongate=0; done; fi'
 mutant "lane: refusal unsaid"      'is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS;' 'is in HEAVY_RUN_HOSTS;'
+# host lists (HOST LISTS in the header): one reader for all three uses; separators, case, no entry silently dropped
+mutant "lists: newline ends a list" "tr ',;\\t\\r\\n' '     ')"                 "tr ',;\\t\\r' '    ')"
+mutant "lists: comma not a separator" "tr ',;\\t\\r\\n' '     ')"               "tr ';\\t\\r\\n' '    ')"
+mutant "lists: entry case kept"    't=$(printf '"'"'%s'"'"' "$2" | LC_ALL=C tr '"'"'A-Z'"'"' '"'"'a-z'"'"'); t=' 't=$2; t='
+mutant "lists: bad entry dropped"  $'exit 22; }\n    HL+=("$e")'                   $'continue; }\n    HL+=("$e")'
+mutant "small: host case kept"     '  SHORT=$(lc "$SHORT")'                         '  :'
+mutant "bar: host case kept"       'tgt=$(lc "${HOST:-$ME0}")'                      'tgt=${HOST:-$ME0}'
+mutant "small: gates own reader"   'hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}")' 'read -r -a GL <<< "$GATES"'
+mutant "lane: own reader"          'hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}")' 'read -r -a LL <<< "$LANES"'
+mutant "bar: own reader"           'hostlist HEAVY_RUN_HOSTS "$GATES"; GL0=("${HL[@]}")' 'read -r -a GL0 <<< "$GATES"'
+mutant "auto: own reader"          'hostlist HEAVY_RUN_HOSTS "$GATES"; HOSTS=("${HL[@]}")' 'read -r -a HOSTS <<< "$GATES"'
+mutant "auto: this host by case"   'ME=$(lc "$(hostname -s 2>/dev/null || hostname)")' 'ME=$(hostname -s 2>/dev/null || hostname)'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
