@@ -213,7 +213,7 @@ chmod 2770 "$T/b8/old/hr"
 rc=0; LANE_TMP_BASE="$T/b8/old/hr" bash "$S" true 2>/dev/null || rc=$?
 m=$(mode "$T/b8/old/hr")
 [ $rc -eq 0 ] && [ "$m" = 2750 ] && ok "only the write bits go: setgid and read stay (2770 to $m)" || bad "2770 base: rc $rc, mode $m"
-chmod g-s,755 "$T/b8/old/hr"
+chmod g-s "$T/b8/old/hr"; chmod 755 "$T/b8/old/hr"   # two calls: GNU chmod refuses a mixed "g-s,755"
 rc=0; got=$(LANE_TMP_BASE="$T/b8/old/hr" bash "$S" sh -c 'stat -c %a -- "$TMPDIR"') || rc=$?
 [ $rc -eq 0 ] && [ "$got" = 700 ] && [ "$(mode "$T/b8/old/hr")" = 755 ] \
   && ok "a 0755 base is left as it is; the run directory is 0700" || bad "0755 base: rc $rc, run dir $got, base $(mode "$T/b8/old/hr")"
