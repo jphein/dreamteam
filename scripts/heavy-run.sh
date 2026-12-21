@@ -383,12 +383,12 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
-# The job runs through lane-tmp-run.sh beside this script, as LANE=<--who> (2026-12-20): a private TMPDIR and
-# PYTHONPYCACHEPREFIX under ~/.cache/<who>/tmp, removed on every way out, never a tmpfs (78, CMD not run). On a --host
+# The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONPYCACHEPREFIX,
+# ~/.cache/hr/<id> (short, so a unix socket under it fits), removed on every way out, never a tmpfs (78, CMD not run). On a --host
 # run this is the far host's own copy of both scripts, so the job is wrapped there. A --small job is wrapped too, outside
 # its ionice and nice, so CMD stays the job they run. A tree without it runs CMD as before.
 JOB=("$@"); LTR="$(dirname -- "$(readlink -f -- "$0")")/lane-tmp-run.sh"
-if [ -f "$LTR" ]; then JOB=(env LANE="$WHO" bash "$LTR" "$@")
+if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
