@@ -7,14 +7,11 @@ set -uo pipefail
 umask 077   # the namespaces and bases the suite makes are private, as XDG_RUNTIME_DIR is (the lib refuses a group-writable base)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TP="${TP:-$ROOT/scripts/transcripts-push.sh}"
-# A short template: the lib refuses a master when its run dir passes 80 chars, and the no-XDG cases put that dir at
-# $T/home/.cache/dreamteam-transcripts-push-mux/run.XXXXXX (54 chars after $T). mktemp's default tmp.XXXXXXXXXX under
-# TMPDIR=$HOME/.cache (the gates' setting: nothing valuable in /tmp) made it 84, and two cases failed on every gate host.
-T="$(mktemp -d "${TMPDIR:-/tmp}/pm.XXXXXX")"; trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf -- "$T"' EXIT INT TERM
-if [ $(( ${#T} + 54 )) -gt 80 ]; then
-  echo "FAIL: the temp root is too long for the lib's 80-char socket-dir rule (T is ${#T} chars, at most 26 fit): set a shorter TMPDIR"
-  exit 1
-fi
+# The sockets live under a SHORT root (MUX_ROOT), so T may be as long as a per-job TMPDIR makes it (Flow 923f96dd: a
+# base under mktemp passed the lib's 80-char rule and no run got a master). MR holds only the suite's socket dirs;
+# it is /tmp because a short path is the point, and the trap removes it.
+T="$(mktemp -d "${TMPDIR:-/tmp}/pm.XXXXXX")"; MR="$(mktemp -d /tmp/dtm.XXXXXX)"
+trap 'chmod -R u+rwx "$T" "$MR" 2>/dev/null; rm -rf -- "$T" "$MR"; [ -z "${FBNS:-}" ] || rm -rf -- "$FBNS"' EXIT INT TERM
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
@@ -23,7 +20,9 @@ export HOME="$T/home" XDG_STATE_HOME="$T/state" XDG_RUNTIME_DIR="$T/xrd" DREAMTE
        DREAMTEAM_CHECK_HOST=familiar CLAUDE_PLUGIN_ROOT="$ROOT" TRANSCRIPTS_SRC="$T/src" TRANSCRIPTS_QUIET_S=0 \
        TRANSCRIPTS_MIN_FREE_GB=0 TRANSCRIPTS_BATCH_MB=1 MUX_CTL_SECS=2 MUX_CLIENT_SECS=3
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$T/src/p" "$T/remote/t" "$T/login" "$T/log" "$T/bin"
-ST="$XDG_STATE_HOME/dreamteam"; NS="$XDG_RUNTIME_DIR/dreamteam-transcripts-push-mux"
+export MUX_ROOT="$MR"; SR="$MR/dtmux-$(id -u)"
+nsof() { printf '%s' "$1/dreamteam-transcripts-push-mux" | sha256sum | cut -c1-24; }  # the namespace of a base (96 bits, r1 finding 4)
+ST="$XDG_STATE_HOME/dreamteam"; NS="$SR/$(nsof "$XDG_RUNTIME_DIR")"
 [ -z "${TRANSCRIPTS_MUX_LIB:-}" ] || export TRANSCRIPTS_MUX_LIB
 
 # --- the stub: models ssh, runs the remote command through a real shell in $T/login (as the transcripts-push suite's shssh)
@@ -77,7 +76,7 @@ STUB
 chmod +x "$T/bin/mssh"
 lg() { grep -c "^$1\$" "$T/log/logins" 2>/dev/null || true; }
 mkfiles() { for n in $(seq 1 "$1"); do head -c 1100000 /dev/zero | tr '\0' x > "$T/src/p/s$n.jsonl"; done; }
-reset() { : > "$T/log/logins"; : > "$T/log/calls"; rm -rf "$T/remote/t"; mkdir -p "$T/remote/t"; rm -rf "$XDG_RUNTIME_DIR"; mkdir -p "$XDG_RUNTIME_DIR"; }
+reset() { : > "$T/log/logins"; : > "$T/log/calls"; rm -rf "$T/remote/t"; mkdir -p "$T/remote/t"; rm -rf "$XDG_RUNTIME_DIR" "$SR"; mkdir -p "$XDG_RUNTIME_DIR"; }
 run() { OUT=$(TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>"$T/err"); RC=$?; }
 nsempty() { [ -z "$(ls -A "$NS" 2>/dev/null)" ]; }
 
@@ -101,6 +100,8 @@ chk "the EXIT trap closes the master once and the run dir is gone" '[ "$(lg exit
 chk "the rsync -e string carries the ControlPath and stays free of spaces in paths" \
     'grep "rsync --server" "$T/log/calls" | head -1 | grep -q "ControlMaster=no -o ControlPath=$NS/run\.[A-Za-z0-9]*/m " && ! printf %s "$NS" | grep -q "[^A-Za-z0-9/._-]"'
 chk "the files arrived" '[ "$(find "$T/remote/t" -name "*.jsonl" | wc -l)" = 30 ]'
+chk "the socket is under the short root, in the base's namespace, whatever T's length (${#T} chars)" \
+    'grep -q -- "-o ControlPath=$NS/run\.[A-Za-z0-9]*/m " "$T/log/calls" && [ "$(stat -c %a "$SR")" = 700 ] && [ "$(stat -c %a "$NS")" = 700 ] && [ -z "$(ls -A "$XDG_RUNTIME_DIR")" ]'
 LOGINS_HEAD=$(( $(lg login) + $(lg master) ))
 
 # ===== 2. the master cannot open: today's behaviour, same line
@@ -126,17 +127,36 @@ chk "a local destination: no ssh call at all, no namespace created, same ok line
 bash "$TP" --set-dest "$DEST" >/dev/null 2>&1
 
 # ===== 4. the namespace and the path
-reset; mkdir -p "$T/elsewhere"; chmod 700 "$T/elsewhere"; ln -s "$T/elsewhere" "$NS"; run
+reset; mkdir -p "$T/elsewhere"; chmod 700 "$T/elsewhere"; mkdir -m 700 -p "$SR"; ln -s "$T/elsewhere" "$NS"; run
 chk "a namespace that is a symlink = no mux, nothing created through it, the run is ok" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ -z "$(ls -A "$T/elsewhere")" ] && [ "$OUT" = "$WANT" ] && ! grep -q ControlPath "$T/log/calls"'
 reset; mkdir -p "$NS"; chmod 777 "$NS"; run
 chk "a namespace that is ours but not 0700 = no mux, nothing created in it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && nsempty && [ "$OUT" = "$WANT" ] && ! grep -q ControlPath "$T/log/calls"'
 reset; mkdir -p "$T/x y"; OUT=$(XDG_RUNTIME_DIR="$T/x y" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "a base with a space (rsync re-parses -e) = no master, the run is ok, -e untouched" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/x y/dreamteam-transcripts-push-mux" 2>/dev/null)" ]'
-LB="$T/$(printf 'd%.0s' $(seq 1 60))/$(printf 'e%.0s' $(seq 1 20))"; reset; mkdir -p "$LB"
+LB="$T/$(printf 'd%.0s' $(seq 1 70))/$(printf 'e%.0s' $(seq 1 40))"; reset; mkdir -p "$LB"   # over 120 even when T is a 14-char /tmp/pm.XXXXXX
 OUT=$(XDG_RUNTIME_DIR="$LB" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
-chk "a socket path over 80 chars = no master, the run is ok" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ]'
+chk "a base of ${#LB} chars (over 120) still gets ONE master: the socket is under the short root, in the long base's namespace" \
+    '[ "${#LB}" -gt 120 ] && [ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -d "$SR/$(nsof "$LB")" ] && [ -z "$(ls -A "$SR/$(nsof "$LB")")" ]'
+LR="$MR/$(printf 'r%.0s' $(seq 1 60))"; reset; mkdir -m 700 "$LR"
+OUT=$(MUX_ROOT="$LR" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
+chk "a socket path over 80 chars (a long short-root parent) = no master, the run is ok" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$LR/dtmux-$(id -u)/$(nsof "$XDG_RUNTIME_DIR")" 2>/dev/null)" ]'
+rm -rf -- "$LR"
+FBNS="/tmp/dtmux-$(id -u)/$(nsof "$LB")"; FBNEW=; [ -e "${FBNS%/*}" ] || FBNEW=1; reset
+OUT=$(env -u MUX_ROOT XDG_RUNTIME_DIR="$LB" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
+chk "no MUX_ROOT and a long XDG_RUNTIME_DIR: the short root falls back to /tmp, ONE master, its run dir gone after" \
+    '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -d "$FBNS" ] && [ -z "$(ls -A "$FBNS")" ]'
+rm -rf -- "$FBNS"; FBNS=""; [ -z "$FBNEW" ] || rmdir -- "/tmp/dtmux-$(id -u)" 2>/dev/null   # empty-only: the suite made it
+reset; mkdir -p "$T/elsewhere3"; chmod 700 "$T/elsewhere3"; ln -s "$T/elsewhere3" "$SR"; run
+chk "a short root (dtmux-<uid>) that is a symlink = no mux, nothing created through it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ -z "$(ls -A "$T/elsewhere3")" ] && [ "$OUT" = "$WANT" ] && ! grep -q ControlPath "$T/log/calls"'
+rm -f -- "$SR"; reset; mkdir -m 755 "$SR"; run
+chk "a short root that is ours but not 0700 = no mux, nothing created in it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ -z "$(ls -A "$SR")" ] && [ "$OUT" = "$WANT" ]'
+reset; mkdir -p "$T/wr"; chmod 777 "$T/wr"; mkdir -m 700 "$T/wr/mr"
+OUT=$(MUX_ROOT="$T/wr/mr" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
+chk "a short-root parent under an ancestor others can write to = no mux" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ -z "$(ls -A "$T/wr/mr")" ] && [ "$OUT" = "$WANT" ]'
+reset; mkdir -m 700 "$T/s p"; OUT=$(MUX_ROOT="$T/s p" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
+chk "a short root with a space in its path (rsync re-parses -e) = no master, nothing left in it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/s p/dtmux-$(id -u)/$(nsof "$XDG_RUNTIME_DIR")" 2>/dev/null)" ]'
 reset; OUT=$(env -u XDG_RUNTIME_DIR TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
-chk "no XDG_RUNTIME_DIR: the base is \$HOME/.cache, one master" '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ -d "$HOME/.cache/dreamteam-transcripts-push-mux" ] && [ -z "$(ls -A "$HOME/.cache/dreamteam-transcripts-push-mux")" ]'
+chk "no XDG_RUNTIME_DIR: the base is \$HOME/.cache, one master, in that base's namespace" '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ -d "$SR/$(nsof "$HOME/.cache")" ] && [ -z "$(ls -A "$SR/$(nsof "$HOME/.cache")")" ]'
 rm -rf "$HOME/.cache"
 
 # ===== 5. a killed run: its dir stays until it is old, and only then, and only inside the namespace
@@ -151,12 +171,13 @@ chk "a SIGKILLed run cannot run its trap: its master dir is still there" '[ -n "
 rm -f "$ST/transcripts-push.lock"
 run
 chk "the next run (dir 1 minute old) does not take it" '[ -d "$LEFT" ]'
-mkdir -p "$NS/run.MID" "$NS/run.NEW" "$NS/keep.OLD" "$XDG_RUNTIME_DIR/run.OLD" "$XDG_RUNTIME_DIR/dreamteam-transcripts-push-mux.backup"; : > "$NS/run.FILE"; ln -s "$T/elsewhere" "$NS/run.LINK"
-touch -d '20 minutes ago' "$NS/run.MID"; touch -d '2 hours ago' "$LEFT" "$NS/keep.OLD" "$XDG_RUNTIME_DIR/run.OLD" "$XDG_RUNTIME_DIR/dreamteam-transcripts-push-mux.backup" "$NS/run.FILE"; touch -h -d '2 hours ago' "$NS/run.LINK"
+mkdir -p "$NS/run.MID" "$NS/run.NEW" "$NS/keep.OLD" "$XDG_RUNTIME_DIR/run.OLD" "$XDG_RUNTIME_DIR/dreamteam-transcripts-push-mux.backup" "$SR/run.OLD" "$SR/0badc0de/run.OLD"; : > "$NS/run.FILE"; ln -s "$T/elsewhere" "$NS/run.LINK"
+touch -d '20 minutes ago' "$NS/run.MID"; touch -d '2 hours ago' "$LEFT" "$NS/keep.OLD" "$XDG_RUNTIME_DIR/run.OLD" "$XDG_RUNTIME_DIR/dreamteam-transcripts-push-mux.backup" "$NS/run.FILE" "$SR/run.OLD" "$SR/0badc0de/run.OLD"; touch -h -d '2 hours ago' "$NS/run.LINK"
 run
 chk "after the master's own sleep has run out (2 h) the old run.* dir is reclaimed" '[ ! -e "$LEFT" ]'
 chk "...but not a 20 min old one (its master may still be up), a fresh one, a name other than run.*, a file, a symlink, nor anything beside the namespace" \
-    '[ -d "$NS/run.MID" ] && [ -d "$NS/run.NEW" ] && [ -d "$NS/keep.OLD" ] && [ -e "$NS/run.FILE" ] && [ -L "$NS/run.LINK" ] && [ -d "$XDG_RUNTIME_DIR/run.OLD" ] && [ -d "$XDG_RUNTIME_DIR/dreamteam-transcripts-push-mux.backup" ] && [ -d "$T/elsewhere" ]'
+    '[ -d "$NS/run.MID" ] && [ -d "$NS/run.NEW" ] && [ -d "$NS/keep.OLD" ] && [ -e "$NS/run.FILE" ] && [ -L "$NS/run.LINK" ] && [ -d "$XDG_RUNTIME_DIR/run.OLD" ] && [ -d "$XDG_RUNTIME_DIR/dreamteam-transcripts-push-mux.backup" ] && [ -d "$T/elsewhere" ] \
+     && [ -d "$SR/run.OLD" ] && [ -d "$SR/0badc0de/run.OLD" ]'
 chk "the run that reclaimed still shared one master and finished ok" '[ "$RC" = 0 ] && [ "$(lg login)" = 0 ]'
 
 # ===== 6. a run stopped by TERM still closes its master (the trap is combined, not replaced)
@@ -265,6 +286,20 @@ SW
 reset; TRANSCRIPTS_MUX_LIB="$T/swaplib2.sh" run
 chk "the BASE (an ancestor of the namespace) is replaced by a symlink between check and use: no mux, nothing left in the replacement" \
     '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/pre/dreamteam-transcripts-push-mux")" ] && ! grep -q ControlPath "$T/log/calls"'
+# r1 finding 2: a swap detected AFTER mktemp is answered with no mux and NO cleanup. A recursive remove of the made dir
+# would resolve its path through the replaced namespace and delete a same-named dir elsewhere.
+mkdir -p "$T/victim"; chmod 700 "$T/victim"
+cat > "$T/swaplib3.sh" <<SW
+. "$REALLIB"
+mux_seam_after_mktemp() { local n="\${MUX_DIR%/*}"; mv "\$n" "\$n.moved" && mkdir -p "$T/victim/\${MUX_DIR##*/}" && : > "$T/victim/\${MUX_DIR##*/}/keep" && ln -s "$T/victim" "\$n" && echo swapped >> "$T/log/calls"; }
+SW
+reset; TRANSCRIPTS_MUX_LIB="$T/swaplib3.sh" run
+chk "the namespace is swapped for a symlink AFTER mktemp: no mux, the same-named dir it now points at is NOT removed, the run is ok" \
+    '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && grep -qx swapped "$T/log/calls" && [ -n "$(find "$T/victim" -mindepth 2 -name keep)" ] && ! grep -q ControlPath "$T/log/calls"'
+rm -rf "$T/victim"
+reset; run
+chk "the namespace is named with 24 hex digits of sha256 (96 bits, r1 finding 4)" \
+    '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ -d "$NS" ] && [[ "${NS##*/}" =~ ^[0-9a-f]{24}$ ]]'
 reset
 
 # ===== 10. the numbers the reclaim age rests on (xreview r1 question)
