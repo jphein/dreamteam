@@ -134,5 +134,13 @@ mutant "class: pick word wrong"    '), class small" >&2'                        
 mutant "class: unit word wrong"    'heavy-run "$unit.service" "$CLASS"'            'heavy-run "$unit.service" heavy'
 mutant "class: host pick unnamed"  '($said), class $CLASS"'                        '($said)"'
 mutant "class: waiting line heavy" '(one $CLASS job per host)'                     '(one heavy job per host)'
+# lane hosts (2026-12-21): a gate host on HEAVY_RUN_LANE_HOSTS runs --small; gate-only hosts refuse; the heavy bar stays
+mutant "lane: list not read"       'for l in "${LL[@]}"; do [ "${l%%.*}" != "$SHORT" ] || onlane=1; done' ':'
+mutant "lane: every gate exempt"   'read -r -a LL <<< "$LANES"; onlane=0'         'read -r -a LL <<< "$LANES"; onlane=1'
+mutant "lane: name not short"      '[ "${l%%.*}" != "$SHORT" ]'                   '[ "$l" != "$SHORT" ]'
+mutant "lane: default changed"     'LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}'      'LANES=${HEAVY_RUN_LANE_HOSTS-serialhub gpu0}'
+mutant "lane: empty is default"    'LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}'      'LANES=${HEAVY_RUN_LANE_HOSTS:-serialhub}'
+mutant "lane: lifts the heavy bar" 'for g in "${GL0[@]}"; do [ "${g%%.*}" != "$tgt" ] || ongate=1; done; fi' 'for g in "${GL0[@]}"; do [ "${g%%.*}" != "$tgt" ] || ongate=1; done; for l in $LANES; do [ "${l%%.*}" != "$tgt" ] || ongate=0; done; fi'
+mutant "lane: refusal unsaid"      'is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS;' 'is in HEAVY_RUN_HOSTS;'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

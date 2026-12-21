@@ -60,9 +60,13 @@
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
 # --small is the size class for a short job (Flow bf75f578): one that needs seconds per step sat a day in a gate host's
-# heavy queue and gave up (75), and took 9 min on the caller's host under ionice. It runs on THIS host, never on a gate
-# host: it refuses --host, and refuses (22, said) when this host's short name is in the gate list (HEAVY_RUN_HOSTS, the
-# default above; each entry compared by its short name). The job runs as `ionice -c3 nice -n 15 -- CMD`. Small jobs run
+# heavy queue and gave up (75), and took 9 min on the caller's host under ionice. It runs on THIS host, never on a
+# gate-only host: it refuses --host, and refuses (22, said) when this host's short name is in the gate list
+# (HEAVY_RUN_HOSTS, the default above) and not in the lane-host list (HEAVY_RUN_LANE_HOSTS, default "serialhub"; each
+# entry of both compared by its short name). A lane host is a gate host that is also a lane's own host (2026-12-21: a lane
+# on serialhub could run its mutant records nowhere on its own host, the perturb bar refusing them as heavy jobs and this
+# refusal as small ones); there --small runs as on any other host, perturb and mutant jobs included. An empty
+# HEAVY_RUN_LANE_HOSTS makes every gate host gate-only, as before. The job runs as `ionice -c3 nice -n 15 -- CMD`. Small jobs run
 # one at a time through their OWN lock, HEAVY_RUN_SMALL_LOCK (default ~/.cache/heavy-small.lock), with the same queue,
 # holder file and waits as the heavy lock, which they never touch: a small job never waits on a heavy one, nor a heavy
 # one on it. --probe --small asks the small lock. --detach, --wait, --who and the cap behave as for a heavy job.
@@ -85,7 +89,8 @@
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
 #   when a CMD word's last path part names perturb or mutant, or a CMD word is a readable file (a job script) with such
-#   a word on a line that is not a comment. Run those with --small on the lane's own host. The look is by name and
+#   a word on a line that is not a comment. Run those with --small on the lane's own host (a lane host on the gate list
+#   included: the bar is for heavy runs only, and HEAVY_RUN_LANE_HOSTS never lifts it). The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
 # - MEMORY FLOOR (small class; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). The
@@ -121,13 +126,15 @@ WAIT=$((10#$WAIT))
 [ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
 [ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
 GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
-if [ "$CLASS" = small ]; then   # this host only, never a gate host (see the header)
+LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane's own host: --small runs there (see the header)
+if [ "$CLASS" = small ]; then   # this host only, never a gate-only host (see the header)
   [ -z "$HOST" ] || { echo "heavy-run: --small runs on this host; it does not go with --host" >&2; exit 22; }
   SHORT=$(hostname -s 2>/dev/null || hostname); SHORT=${SHORT%%.*}
   [ -n "$SHORT" ] || { echo "heavy-run: --small cannot read this host's name, so cannot tell it is not a gate host" >&2; exit 22; }
-  read -r -a GL <<< "$GATES"
+  read -r -a GL <<< "$GATES"; read -r -a LL <<< "$LANES"; onlane=0
+  for l in "${LL[@]}"; do [ "${l%%.*}" != "$SHORT" ] || onlane=1; done
   for g in "${GL[@]}"; do
-    [ "${g%%.*}" != "$SHORT" ] || { echo "heavy-run: --small never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS; run it as a heavy job (without --small)" >&2; exit 22; }
+    [ "${g%%.*}" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --small never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --small)" >&2; exit 22; }
   done
 fi
 perturbish() {   # a CMD word whose last path part names perturb/mutant, or a job script that runs one (see the header)

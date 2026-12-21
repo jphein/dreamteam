@@ -19,6 +19,8 @@
 # --small: this host only, under ionice -c3 nice -n 15 (stubbed), on its own lock apart from the heavy one (default
 # ~/.cache/heavy-small.lock), --probe --small; 22 with --host or on a gate host (by short name, the default list too); the
 # class is named on the pick line, in the holder file and on a detached unit's first log line; cap and detach stay small.
+# A gate host that is also a lane host (HEAVY_RUN_LANE_HOSTS, default serialhub) runs --small, perturb jobs included; a
+# gate-only host still refuses; the heavy perturb bar is unchanged there; an empty lane list restores the refusal.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -472,6 +474,7 @@ sleep 1; [ $rc -eq 75 ] && [ ! -e "$T/ran17h" ] && grep -q 'could not start the 
 # job needing seconds per mutant sat a day in a gate host's heavy queue and gave up (75); run here it took 9 min. Stub
 # ionice and nice (first on PATH, as 16c stubs env) log their arguments and run the rest: no test reads real priorities.
 export HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host here
+export HEAVY_RUN_LANE_HOSTS=""   # no lane hosts until 18h: 18e's refusals must not depend on which host runs the suite
 SH="$T/small.holder"; ME=$(hostname -s 2>/dev/null || hostname)
 mkdir -p "$T/prio" "$T/hn"
 cat > "$T/prio/ionice" <<'EOF'
@@ -567,7 +570,57 @@ head -n 1 "$T/d17/small.log" | grep -q '^heavy-run: unit heavy-run-small-d-[0-9]
   && ok "the small unit's log: first line the class, the job small, last line its status (3)" || bad "18g log: $(cat "$T/d17/small.log")"
 head -n 1 "$T/d17/job.log" | grep -q '^heavy-run: unit heavy-run-lane_x-[0-9]*-[0-9]*\.service, class heavy, started 20' \
   && ok "a heavy unit's log: first line names class heavy" || bad "18g heavy log: $(head -n 1 "$T/d17/job.log")"
-unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_HOSTS STUB_PRIO_LOG
+# 18h. a lane host that is also a gate host (HEAVY_RUN_LANE_HOSTS, default "serialhub"; 2026-12-21): --small runs there,
+# a perturb or mutant job included, under the same priority and small lock; a gate-only host still refuses (22); a heavy
+# perturb job there is still barred; an empty lane list restores the refusal; a lane host off the gate list is as before.
+# The host name is the stub's (STUB_HOSTNAME), never this machine's. Job files are relative: the bar reads their text,
+# and a harness may put $T under a directory whose name says perturb.
+mkdir -p t18h
+printf 'touch t18h/ran-p\n' > t18h/perturb-y.sh
+printf '#!/bin/sh\nbash t18h/perturb-y.sh\n' > t18h/job-m.sh
+hn() { PATH="$T/prio:$T/hn:$PATH" STUB_HOSTNAME=$1 env "${@:2}"; }   # NAME [VAR=val...] CMD...: as host NAME, priorities stubbed
+: > "$STUB_PRIO_LOG"
+hn lh.example HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" --small --wait 20 --who lane-h -- bash t18h/perturb-y.sh 2> "$T/e18h1"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && grep -qx 'heavy-run: on this host (lh), class small' "$T/e18h1" \
+  && ok "--small on a lane host that is also a gate host: a perturb job runs" || bad "18h lane+gate perturb: rc $rc $(cat "$T/e18h1")"
+sed -n 1p "$STUB_PRIO_LOG" | grep -q '^ionice -c3 nice -n 15 -- bash t18h/perturb-y.sh' \
+  && ok "--small on a lane+gate host: still under ionice -c3 nice -n 15" || bad "18h priority: [$(tr '\n' ' ' < "$STUB_PRIO_LOG")]"
+rm -f t18h/ran-p
+hn lh HEAVY_RUN_HOSTS="go lh.example.lan" HEAVY_RUN_LANE_HOSTS="lh.example.lan" bash "$S" --small --wait 20 -- bash t18h/job-m.sh 2> "$T/e18h2"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "--small on a lane+gate host (dotted entries): a job script that runs a perturb runs" || bad "18h job script: rc $rc $(cat "$T/e18h2")"
+rm -f t18h/ran-p
+hn lh HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" --small --wait 20 --who lane-h -- bash -c "cat '$SH' > '$T/s18h'" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && grep -q '^who=lane-h host=lh class=small ' "$T/s18h" && ok "--small on a lane+gate host: the small lock, class=small" || bad "18h holder: rc $rc $(cat "$T/s18h" 2>/dev/null)"
+hn go HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18h3"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'this host (go) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS' "$T/e18h3" \
+  && ok "--small on a gate-only host beside a lane host: 22, said, CMD not run" || bad "18h gate-only: rc $rc $(cat "$T/e18h3")"
+for w in "--wait 5 --" "--host lh --wait 5 --" "--host auto --wait 5 --"; do
+  # shellcheck disable=SC2086
+  hn lh HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" $w bash t18h/perturb-y.sh 2> "$T/e18h4"; rc=$?
+  [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'never runs on a gate host' "$T/e18h4" \
+    && ok "a heavy perturb job aimed at a lane+gate host ($w): still barred (22)" || bad "18h heavy bar [$w]: rc $rc $(cat "$T/e18h4")"
+done
+hn lh HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="" bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18h5"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'this host (lh) is in HEAVY_RUN_HOSTS' "$T/e18h5" \
+  && ok "an empty HEAVY_RUN_LANE_HOSTS: --small on a gate host is 22 again" || bad "18h empty lane list: rc $rc $(cat "$T/e18h5")"
+hn lo HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lo" bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "a lane host off the gate list: --small runs, as before" || bad "18h lane only, small: rc $rc"
+rm -f t18h/ran-p
+hn lo HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lo" bash "$S" --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "a lane host off the gate list: a heavy perturb runs here, as before" || bad "18h lane only, heavy: rc $rc"
+rm -f t18h/ran-p
+# the defaults: the first default gate host that is not a default lane host refuses; one on both lists runs
+lane1=$(sed -n 's/.*HEAVY_RUN_LANE_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)
+gonly=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | tr ' ' '\n' | grep -vxF -- "${lane1:-none}" | head -n 1)
+[ "$lane1" = serialhub ] && ok "default HEAVY_RUN_LANE_HOSTS: serialhub" || bad "default lane list: '$lane1'"
+hn "$lane1" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ -n "$lane1" ] && [ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "--small on a host of both default lists ($lane1): runs" || bad "18h default lane: rc $rc"
+rm -f t18h/ran-p
+hn "$gonly" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ -n "$gonly" ] && [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && ok "--small on a default gate-only host ($gonly): 22" || bad "18h default gate-only [$gonly]: rc $rc"
+hn "$lane1" env -u HEAVY_RUN_HOSTS HEAVY_RUN_LANE_HOSTS="" bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ -n "$lane1" ] && [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && ok "an empty HEAVY_RUN_LANE_HOSTS is empty, not the default: $lane1 refuses (22)" || bad "18h empty is default: rc $rc"
+unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_HOSTS HEAVY_RUN_LANE_HOSTS STUB_PRIO_LOG
 # lane-tmp. The job runs through scripts/lane-tmp-run.sh beside this script: its TMPDIR is a private directory,
 # ~/.cache/hr/<id> (short: headroom for a unix socket under it), gone after the run, whatever --who or LANE. A --host run is
 # wrapped on the far side, by that tree's copy, under that host's HOME (the stub ssh's per-host HOME).
