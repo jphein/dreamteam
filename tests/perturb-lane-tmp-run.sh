@@ -30,6 +30,7 @@ h() {   # a mutation of heavy-run.sh in a copy of the tree, judged by that copy'
 }
 m "the directory not removed"          '[ -n "$d" ] && rm -rf -- "$d"' ':'
 m "the job not killed with the wrapper" 'if [ -n "$child" ] && kill "$child" 2>/dev/null; then' 'if false; then'
+m "a second signal cuts the cleanup short" "  trap '' TERM INT HUP   #" '  #'
 m "no KILL for a job that ignores TERM" '    kill -KILL "$child" 2>/dev/null
 ' ''
 m "the cleanup trap never armed" 'trap cleanup EXIT
