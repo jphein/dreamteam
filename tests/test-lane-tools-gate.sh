@@ -29,6 +29,10 @@ bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && printf '%s\n' "
 t() { local n=$1; shift; if "$@"; then ok "$n"; else bad "$n" "rc=$RC err=$(head -c 300 "$TMP/err" 2>/dev/null)"; fi; }
 
 unset ASK_WHO GMAIL_FETCH_WHO GH_PACED_WHO SSH_ORIGINAL_COMMAND
+# the gate refuses a start-up variable in its own environment (r2 finding 1): a host that sets one (PYTHONUNBUFFERED, an
+# LD_LIBRARY_PATH) must not turn every case red, so the suite clears them; the start-up cases set each on purpose
+for v in $(compgen -e); do case "$v" in LD_*|PYTHON*|MALLOC_*|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|GCONV_PATH|GLIBC_TUNABLES|LOCPATH|NLSPATH) unset "$v" ;; esac; done
+for f in $(declare -F -x | cut -d" " -f3); do export -fn "$f"; done
 export HOME="$TMP/home"; mkdir -p "$HOME/.config/lane-tools"
 # the gate starts a tool with an environment it builds (xreview r1 of 536, finding 3): HOME is the trusted home (the
 # forced command's --home here, the account's home in production), so the stub records under it, and its exit code
@@ -175,7 +179,7 @@ done
 KEYARGS=(--key lane-k1 --home "$HOME")
 # the tool's environment is built, never inherited (r1 finding 3): a caller-side HOME, GH_HOST, token or config dir does
 # not reach it, and the gate's own config and log stay under the trusted home
-HOME=/nonexistent GH_HOST=evil.example GH_TOKEN=caller-tok GH_CONFIG_DIR=/x XDG_CONFIG_HOME=/x LD_PRELOAD=/x/y.so gate gh api user
+HOME=/nonexistent GH_HOST=evil.example GH_TOKEN=caller-tok GH_CONFIG_DIR=/x XDG_CONFIG_HOME=/x gate gh api user   # LD_PRELOAD: refused at start since r2, see the start-up variable cases
 t "env: a caller HOME does not move the gate's config (the call runs)" bash -c '[ "$0" = 0 ]' "$RC"
 t "env: HOME is the trusted home; GH_HOST, GH_TOKEN, GH_CONFIG_DIR, XDG_CONFIG_HOME, LD_PRELOAD, SSH_ORIGINAL_COMMAND unset" \
   bash -c 'e=$(tr "\0" "\n" < "$0"); grep -qx "HOME=$1" <<< "$e" && ! grep -qE "^(GH_HOST|GH_TOKEN|GH_CONFIG_DIR|XDG_CONFIG_HOME|LD_PRELOAD|SSH_ORIGINAL_COMMAND|SSH_CONNECTION)=" <<< "$e"' "$STUB_REC/fullenv" "$HOME"

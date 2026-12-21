@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """lane-tools-gate: the forced command of ONE restricted ssh key on the lead host (docs/LANE-TOOLS.md).
 
 A lane host reaches three tools whose credentials stay on the lead host: gh (api only), gmail-fetch (read and draft verbs)
@@ -31,13 +31,25 @@ exactly that format refuses.
     -X/--method GET|POST|PATCH|PUT|DELETE · -f/--raw-field k=v · -F/--field k=v (v starting with @ only as @-, stdin)
     -H/--header only Accept or X-GitHub-Api-Version, one line · -q/--jq, -t/--template (any text) · --input - (stdin)
   each value flag as `-X V` / `--method V` / `--method=V` (short flags never joined to their value, never clustered).
-  So --hostname, --cache (a lead-host write), --verbose, -p and every other flag refuse.
+  So --hostname, --cache (a lead-host write), --verbose, -p and every other flag refuse. A "." or ".." path segment,
+  plain or percent-encoded, refuses too (xreview r2 finding 2); the endpoint is still only a path on the API host gh is
+  configured for, so this is about what reaches that host, not about another host.
   gmail-fetch: --attach, --body, --body-file, --file, --from and --out refused, and so is every unambiguous prefix of
-  them (its argparse expands --att to --attach). plan-chat: none today (REFUSED_FLAGS is the hook for one).
+  them (its argparse expands --att to --attach). Every short option refuses as well (xreview r2 finding 3: the reviewed
+  gmail-fetch defines none but -h, has no fromfile_prefix_chars, and its allowed verbs read a local file only through
+  the refused flags); an item is a short option the way argparse decides it: one "-", then not a "-", and no space (so
+  a search query like "-in:spam from:x" passes). plan-chat: none today (REFUSED_FLAGS is the hook for one).
 
 The tool's environment is BUILT, never inherited (xreview r1: sshd may pass caller variables through AcceptEnv or
 ~/.ssh/environment): HOME (the trusted home), PATH (<home>/.local/bin, /usr/local/bin, /usr/bin, /bin), LANG, USER,
 LOGNAME, XDG_RUNTIME_DIR when /run/user/<uid> exists, and the three who variables. Nothing else.
+
+Start-up variables (xreview r2 finding 1): a variable that changes how a program STARTS acts before any code here runs,
+in sshd's child shell and in this interpreter, so the real defence is sshd's: AcceptEnv passes no such name and
+PermitUserEnvironment is no (docs/LANE-TOOLS.md makes that a provisioning check). This program runs as python3 -I (no
+PYTHON* variable, no user site dir), and refuses a call whose own environment carries one anyway, naming it, so a
+broken sshd setting shows in the log: any LD_*, PYTHON*, BASH_FUNC_* or MALLOC_* name, STARTUP_NAMES below, and a LANG or
+LC_* value holding a "/" (a locale read from a path).
 
 Every call, allowed or refused, appends one JSON line to <home>/.local/state/lane-tools-gate/calls.log BEFORE the tool
 starts: time, key (key-bound, from --key), who (caller-claimed, from --as: the valid --as of a refused call too; null only
@@ -59,6 +71,7 @@ import pwd
 import re
 import stat
 import sys
+import urllib.parse
 
 REFUSE = 126
 VERBS = {
@@ -71,6 +84,11 @@ REFUSED_FLAGS = {           # flags whose value is a file on the lead host: refu
     "gmail-fetch": frozenset({"--attach", "--body", "--body-file", "--file", "--from", "--out"}),
     "plan-chat": frozenset(),
 }
+SHORT_REFUSED = frozenset({"gmail-fetch"})   # tools that define no short option a lane needs
+STARTUP_PREFIXES = ("LD_", "PYTHON", "BASH_FUNC_", "MALLOC_")
+STARTUP_NAMES = frozenset({"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "GCONV_PATH", "GETCONF_DIR",
+                           "GLIBC_TUNABLES", "HOSTALIASES", "LOCALDOMAIN", "LOCPATH", "NIS_PATH", "NLSPATH",
+                           "RESOLV_HOST_CONF", "RES_OPTIONS", "TZDIR"})
 GH_VALUE = {"-X": "method", "--method": "method", "-f": "raw", "--raw-field": "raw", "-F": "field", "--field": "field",
             "-H": "header", "--header": "header", "-q": "text", "--jq": "text", "-t": "text", "--template": "text",
             "--input": "input"}
@@ -158,6 +176,8 @@ def gh_args(args):
             return "gh api: one endpoint only"
         if not ENDPOINT_RE.fullmatch(a):
             return "gh api: the endpoint must be a GitHub API path (no URL, no host)"
+        if any(s in (".", "..") for s in urllib.parse.unquote(a.split("?", 1)[0]).split("/")):
+            return "gh api: a . or .. path segment (plain or percent-encoded) is refused"
         endpoint, i = a, i + 1
     return None if endpoint is not None else "gh api: no endpoint"
 
@@ -168,6 +188,8 @@ def file_args(tool, args):
         return gh_args(args[1:])
     flags = REFUSED_FLAGS[tool]
     for a in args:
+        if tool in SHORT_REFUSED and len(a) > 1 and a[0] == "-" and a[1] != "-" and " " not in a:
+            return "%s %s: a short option is refused here (the tool defines none a lane needs)" % (tool, a[:2])
         if not a.startswith("--") or len(a) <= 2:
             continue
         name = a.split("=", 1)[0]
@@ -198,6 +220,12 @@ def tool_path(tool, home):
             raise Refused("tools.conf's path for %s is not an executable file" % tool)
         return path
     raise Refused("tools.conf has no entry for %s" % tool)
+
+
+def startup_vars(env):
+    """The names in env that change how a program starts (see the docstring), sorted."""
+    return sorted(n for n in env if n.startswith(STARTUP_PREFIXES) or n in STARTUP_NAMES
+                  or ((n == "LANG" or n.startswith("LC_")) and "/" in env[n]))
 
 
 def forced(args):
@@ -289,6 +317,10 @@ def main():
     try:
         if label is None:
             raise Refused("the forced command carries no valid --key LABEL [--home DIR] (fix its authorized_keys line)")
+        bad = startup_vars(os.environ)
+        if bad:
+            raise Refused("the session environment carries %s: sshd must not pass start-up variables (AcceptEnv, "
+                          "PermitUserEnvironment; docs/LANE-TOOLS.md)" % ", ".join(n[:40] for n in bad[:8]))
         argv = decode(wire)
         if len(argv) >= 2 and argv[0] == "--as" and WHO_RE.fullmatch(argv[1]):
             rec["who"] = argv[1]                           # a valid --as, kept on a refused call too
