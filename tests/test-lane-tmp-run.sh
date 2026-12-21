@@ -6,8 +6,8 @@
 # job killed by a signal; the job's exit status is passed through; TERM, INT and HUP to the wrapper remove the directory
 # and kill the job; the job starts with SIGINT and SIGQUIT at their default (an async job in bash would ignore them); a
 # tmpfs base is refused (78) unless allowed, and the command never runs; a base that cannot be made is 70; no command is
-# 64; the default TMPDIR is ~/.cache/hr/<6-char id>, 17 bytes after HOME (25 where HOME is /home/<5 chars>), so a unix
-# socket a job makes under it fits the 108-byte limit (raven's tmux socket under the old ~/.cache/<lane>/tmp/run.XXXXXX
+# 64; the default TMPDIR is ~/.cache/hr/<6-char id>, 17 bytes after HOME (25 for a HOME of 8 bytes), which gives a unix
+# socket made under it back the headroom the 108-byte limit needs (raven's tmux socket under the old ~/.cache/<lane>/tmp/run.XXXXXX
 # was 132, 2026-12-20); LANE and HEAVY_RUN_WHO no longer shape the path; nothing is said about the length.
 # LTR_SCRIPT runs the checks on a mutant copy (tests/perturb-lane-tmp-run.sh).
 set -uo pipefail
@@ -26,7 +26,7 @@ export LANE_TMP_BASE="$B"
 # df is a PATH shim for the whole suite: the tmpfs check reads df, and this test's own directory may itself be on a tmpfs
 # (XDG_RUNTIME_DIR). It says ext4 unless STUB_FSTYPE says otherwise (section 5).
 mkdir -p "$T/shim"
-printf '#!/bin/sh\nprintf "Type\\n%%s\\n" "${STUB_FSTYPE:-ext4}"\n' > "$T/shim/df"; chmod +x "$T/shim/df"
+printf '#!/bin/sh\n[ -n "${STUB_DF_MKDIR:-}" ] && mkdir -p "$STUB_DF_MKDIR"\nprintf "Type\\n%%s\\n" "${STUB_FSTYPE:-ext4}"\n' > "$T/shim/df"; chmod +x "$T/shim/df"
 export PATH="$T/shim:$PATH"
 empty() { [ -d "$1" ] && [ -z "$(ls -A -- "$1")" ]; }
 waitfor() { local _i; for _i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
@@ -36,7 +36,7 @@ gone() { local _i; for _i in $(seq 1 60); do kill -0 "$1" 2>/dev/null || return 
 bash "$S" bash -c 'echo "$TMPDIR"; echo "$PYTHONPYCACHEPREFIX"; echo "$LANE_TMP"; touch "$TMPDIR/x"' > "$T/o1" 2> "$T/e1"; rc=$?
 { read -r t1; read -r p1; read -r l1; } < "$T/o1"
 [ $rc -eq 0 ] && ok "success: rc 0" || bad "success: rc $rc $(cat "$T/e1")"
-[[ "$t1" =~ ^"$B"/[A-Za-z0-9]{6}$ ]] && ok "TMPDIR is a fresh dir under the base ($t1)" || bad "TMPDIR '$t1' not <base>/<6-char id> ($B)"
+[[ "$t1" =~ ^"$B"/[A-Za-z0-9]{6}$ ]] && ok "TMPDIR is <base>/<6-char id> ($t1)" || bad "TMPDIR '$t1' not <base>/<6-char id> ($B)"
 case "$p1" in "$t1"/*) ok "PYTHONPYCACHEPREFIX is inside TMPDIR" ;; *) bad "PYTHONPYCACHEPREFIX '$p1' not inside '$t1'" ;; esac
 [ "$l1" = "$t1" ] && ok "LANE_TMP names the same dir" || bad "LANE_TMP '$l1' != '$t1'"
 [ -n "$t1" ] && [ ! -e "$t1" ] && empty "$B" && ok "the dir is gone after success, the base left empty" || bad "after success: $(ls -A "$B" 2>&1)"
@@ -75,7 +75,12 @@ STUB_FSTYPE=tmpfs LANE_TMP_BASE="$T/tb" bash "$S" touch "$T/ran5" 2> "$T/e5"; rc
 [ $rc -eq 78 ] && ok "a tmpfs base: 78" || bad "tmpfs base: rc $rc"
 [ ! -e "$T/ran5" ] && ok "a tmpfs base: the command never ran" || bad "tmpfs base: the command ran"
 grep -q 'tmpfs' "$T/e5" && ok "a tmpfs base: said" || bad "tmpfs base said: $(cat "$T/e5")"
-[ ! -e "$T/tb" ] && ok "a tmpfs base: the base it made is removed" || bad "tmpfs base: $T/tb left behind"
+[ ! -e "$T/tb" ] && ok "a tmpfs base: nothing is made" || bad "tmpfs base: $T/tb left behind"
+# another job (tmpfs allowed) makes the same base while this one is deciding (the df shim makes it, xreview r1 of 568):
+# the refusing job leaves it alone, so the other job's mktemp still has its base
+STUB_FSTYPE=tmpfs STUB_DF_MKDIR="$T/tr" LANE_TMP_BASE="$T/tr" bash "$S" touch "$T/ran5r" 2>/dev/null; rc=$?
+[ $rc -eq 78 ] && [ -d "$T/tr" ] && [ ! -e "$T/ran5r" ] && ok "a tmpfs refusal never removes a base another job made meanwhile" \
+  || bad "race: rc $rc, base $([ -d "$T/tr" ] && echo kept || echo REMOVED)"
 STUB_FSTYPE=tmpfs LANE_TMP_ALLOW_TMPFS=1 LANE_TMP_BASE="$T/tb" bash "$S" touch "$T/ran5b" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran5b" ] && ok "a tmpfs base with LANE_TMP_ALLOW_TMPFS=1 runs" || bad "allowed tmpfs: rc $rc"
 STUB_FSTYPE=ext4 LANE_TMP_BASE="$T/tb" bash "$S" touch "$T/ran5c" 2>/dev/null; rc=$?
@@ -100,7 +105,7 @@ for e in LANE=testlane HEAVY_RUN_WHO=whoz LANE=../escape 'LANE=x y'; do
   t=$(dflt "$e")
   [[ "$t" =~ ^"$h"/\.cache/hr/[A-Za-z0-9]{6}$ ]] && ok "$e: the same short default (${t#"$h/"})" || bad "$e: '$t'"
 done
-left=("$h/.cache/hr"/*); [ ! -e "${left[0]}" ] && ok "no run dir is left under the default base" || bad "left: ${left[*]}"
+[ -z "$(ls -A "$h/.cache/hr")" ] && ok "nothing is left under the default base (hidden names too)" || bad "left: $(ls -A "$h/.cache/hr")"
 made=("$h/.cache"/*); [ "${made[*]}" = "$h/.cache/hr" ] && [ ! -e "$h/escape" ] && ok "nothing made under ~/.cache but hr" || bad "made: ${made[*]}"
 # a long HOME still runs, and nothing is said (this script's stderr is the job's)
 hl="$T/$(printf 'L%.0s' $(seq 1 40))"; mkdir -p "$hl"
