@@ -10,6 +10,13 @@
 # there isn't headroom for another ~400 MB agent PLUS a balloon reserve. The balloon
 # reserve is non-negotiable: 06-30 had TWO agents balloon at once (3.7 + 3.4 GB).
 set -uo pipefail
+# --- the hook's own deadline: hooks/hooks.json gives this hook 5 s, and a hook that runs past it is no block. The clock
+#     starts here (bash's own start-up before this line is not counted); the host-lock wait and the RAM block's process
+#     count both spend from it (tests/test-mem-gate.sh pins HOOK_MS to the hooks.json timeout).
+HOOK_MS=5000
+now_ms() { local u="${EPOCHREALTIME:-}"; u=${u//[!0-9]/}; if [ "${#u}" -gt 6 ]; then echo $(( 10#$u / 1000 )); else date +%s%3N; fi; }
+T0_MS=$(now_ms)
+left_ms() { echo $(( HOOK_MS - ( $(now_ms) - T0_MS ) )); }
 
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CFG="${DREAMTEAM_CONFIG:-$ROOT/config.json}"
@@ -82,6 +89,14 @@ HLOCK="${DREAMTEAM_HOST_LOCK:-$HOME/.local/state/dreamteam/host.lock}"; HLOCK_WA
 mkdir -p "$(dirname "$HLOCK")" 2>/dev/null || invalid "cannot create the host lock directory $(dirname "$HLOCK")"
 ( : >>"$HLOCK" ) 2>/dev/null || invalid "cannot open the host lock $HLOCK"
 exec 9>>"$HLOCK"
+# the wait is cut to what the hook has left after POST_LOCK_MS for the steps that follow it (without the count, which
+# has its own check below): a lock that comes free later than that is a lock block inside the hook limit, not a timeout
+POST_LOCK_MS=1000
+[[ "$HLOCK_WAIT" =~ ^([0-9]{1,4})(\.([0-9]{1,3}))?$ ]] || invalid "DREAMTEAM_HOST_LOCK_WAIT is '$HLOCK_WAIT', not seconds (0..9999, up to 3 decimals)"
+frac="${BASH_REMATCH[3]}000"; wait_ms=$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${frac:0:3} ))
+lock_left=$(( $(left_ms) - POST_LOCK_MS )); [ "$lock_left" -lt 0 ] && lock_left=0
+[ "$wait_ms" -gt "$lock_left" ] && wait_ms=$lock_left
+HLOCK_WAIT=$(printf '%d.%03d' $(( wait_ms / 1000 )) $(( wait_ms % 1000 )))
 flock -w "$HLOCK_WAIT" 9 || invalid "host lock $HLOCK not taken within ${HLOCK_WAIT}s (a GPU claim is probing this host, or another lane is starting): retry"
 # --- outstanding reservations (#256 r3 item 1): lanes already admitted whose processes are not yet visible. Read
 #     under the lock; their MB comes off the available RAM and their count goes on the agent count below, so two
@@ -106,12 +121,21 @@ BUDGET=$(( HEADROOM / PER_AGENT )); [ "$BUDGET" -lt 0 ] && BUDGET=0
 # count, whose CLI half (`claude agents --json`) can take 4 s inside the hook's 5 s timeout, and a timed-out hook is
 # no block. So a RAM block counts processes only (pgrep, instant) plus the reservations, and says so; a count it
 # cannot read is "unreadable", never a made-up 0. The count-cap block passes its own full count as $2.
-# Bounded: TERM at 1 s, KILL 0.5 s later (a pgrep that ignores TERM would otherwise hold the block past the hook's 5 s
-# limit, and a timed-out hook is no block). Believed only on exit 0, or exit 1 (no match) with a count of 0: a number
+# Bounded: TERM at 1 s, KILL 0.5 s later (a pgrep that ignores TERM would otherwise hold the block). It runs only when
+# the hook has COUNT_NEED_MS left of its own limit (the lock wait and everything before it spent the rest); otherwise
+# the message says "unread (time ...)". Believed only on exit 0, or exit 1 (no match) with a count of 0: a number
 # written before a timeout (124), a kill (137) or an error (3) is not a count, and neither is a missing pgrep (127).
+# The pattern is the needle with its first character in a bracket class ([c]laude/versions): it matches every argv
+# that holds the needle (each real session) and not its own text, so the `timeout` parent, whose argv holds the
+# pattern while pgrep reads /proc, is not counted. Seam: DREAMTEAM_MEMGATE_COUNT_NEEDLE ([A-Za-z0-9/_-] only).
+COUNT_NEED_MS=2000
+CNEEDLE="${DREAMTEAM_MEMGATE_COUNT_NEEDLE:-claude/versions}"
 block_count() {
-  local pg rc
-  pg=$(timeout -k 0.5 1 pgrep -fc 'claude/versions' 2>/dev/null); rc=$?
+  local pg rc left
+  left=$(left_ms)
+  if [ "$left" -lt "$COUNT_NEED_MS" ]; then echo "unread (time: ${left} ms of the hook's ${HOOK_MS} ms left, the count needs ${COUNT_NEED_MS}; ${RESV_N} reserved)"; return; fi
+  [[ "$CNEEDLE" =~ ^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$ ]] || { echo "unreadable (the count needle is not [A-Za-z0-9/_-]; ${RESV_N} reserved)"; return; }
+  pg=$(timeout -k 0.5 1 pgrep -fc "[${CNEEDLE:0:1}]${CNEEDLE:1}" 2>/dev/null); rc=$?
   if dreamteam_uint "${pg:-x}" 100000 && { [ "$rc" -eq 0 ] || { [ "$rc" -eq 1 ] && [ "$((10#$pg))" -eq 0 ]; }; }; then
     echo "$(( 10#$pg + RESV_N )) (process count, incl. ${RESV_N} reserved; RAM block: the CLI count is skipped)"
   else echo "unreadable (pgrep gave '$(printf '%s' "${pg:-}" | head -c 40 | tr -c '0-9a-zA-Z .:-' '?')', exit ${rc}; ${RESV_N} reserved)"; fi
