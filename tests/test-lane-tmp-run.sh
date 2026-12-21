@@ -8,7 +8,7 @@
 # tmpfs base is refused (78) unless allowed, and the command never runs; a base that cannot be made is 70; no command is
 # 64; the default TMPDIR is ~/.cache/hr/<6-char id>, 17 bytes after HOME (25 where HOME is /home/<5 chars>), so a unix
 # socket a job makes under it fits the 108-byte limit (raven's tmux socket under the old ~/.cache/<lane>/tmp/run.XXXXXX
-# was 132, 2026-12-20); LANE and HEAVY_RUN_WHO no longer shape the path; a TMPDIR of 40 bytes or more is said.
+# was 132, 2026-12-20); LANE and HEAVY_RUN_WHO no longer shape the path; nothing is said about the length.
 # LTR_SCRIPT runs the checks on a mutant copy (tests/perturb-lane-tmp-run.sh).
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="${LTR_SCRIPT:-$R/scripts/lane-tmp-run.sh}"
@@ -102,20 +102,11 @@ for e in LANE=testlane HEAVY_RUN_WHO=whoz LANE=../escape 'LANE=x y'; do
 done
 left=("$h/.cache/hr"/*); [ ! -e "${left[0]}" ] && ok "no run dir is left under the default base" || bad "left: ${left[*]}"
 made=("$h/.cache"/*); [ "${made[*]}" = "$h/.cache/hr" ] && [ ! -e "$h/escape" ] && ok "nothing made under ~/.cache but hr" || bad "made: ${made[*]}"
-# a long TMPDIR still runs, and its length is said; a short one says nothing
+# a long HOME still runs, and nothing is said (this script's stderr is the job's)
 hl="$T/$(printf 'L%.0s' $(seq 1 40))"; mkdir -p "$hl"
 t=$(env -u LANE_TMP_BASE HOME="$hl" bash "$S" bash -c 'echo "$TMPDIR"' 2> "$T/e7l"); rc=$?
-[ $rc -eq 0 ] && [ -n "$t" ] && grep -q "TMPDIR $t is ${#t} bytes" "$T/e7l" && ok "a TMPDIR of ${#t} bytes runs and is said" \
-  || bad "long TMPDIR: rc $rc '$t' $(cat "$T/e7l")"
-# the bound itself: a base sized so the TMPDIR is exactly 39 bytes says nothing, exactly 40 is said
-pad=$(( 40 - ${#T} - 8 ))
-if [ "$pad" -ge 2 ]; then
-  pb="$T/$(printf 'b%.0s' $(seq 1 "$pad"))"
-  t=$(LANE_TMP_BASE="${pb%b}" bash "$S" bash -c 'echo "$TMPDIR"' 2> "$T/e7s"); rc=$?
-  [ $rc -eq 0 ] && [ ${#t} -eq 39 ] && [ ! -s "$T/e7s" ] && ok "a TMPDIR of 39 bytes says nothing" || bad "39-byte TMPDIR: rc $rc '$t' (${#t}) $(cat "$T/e7s")"
-  t=$(LANE_TMP_BASE="$pb" bash "$S" bash -c 'echo "$TMPDIR"' 2> "$T/e7b"); rc=$?
-  [ $rc -eq 0 ] && [ ${#t} -eq 40 ] && grep -q "TMPDIR $t is 40 bytes" "$T/e7b" && ok "a TMPDIR of 40 bytes is said" || bad "40-byte TMPDIR: rc $rc '$t' (${#t}) $(cat "$T/e7b")"
-else echo "NOTE: this test's dir ($T) is too long for the 39/40-byte bound cases; not run"; fi
+[ $rc -eq 0 ] && [[ "$t" =~ ^"$hl"/\.cache/hr/[A-Za-z0-9]{6}$ ]] && [ ! -s "$T/e7l" ] && ok "a long HOME (${#t}-byte TMPDIR) runs, nothing said" \
+  || bad "long HOME: rc $rc '$t' [$(cat "$T/e7l")]"
 
 echo "lane-tmp-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

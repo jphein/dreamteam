@@ -6,7 +6,7 @@
 # is a tmpfs too (1-3 GB of RAM on the lane hosts), so it is not used either.
 # Short, so a unix socket a job makes under it fits the 108-byte limit: 17 bytes after HOME, 25 where HOME is
 # /home/<5 chars>. The first version, ~/.cache/<lane>/tmp/run.XXXXXX, put a tmux socket at 132 bytes and turned two
-# socket suites red (2026-12-20). A TMPDIR of 40 bytes or more (a long HOME or LANE_TMP_BASE) is said on stderr.
+# socket suites red (2026-12-20). Nothing is said about the length: this script's stderr is the job's.
 # heavy-run.sh runs every job through this script.
 #
 # Env: LANE_TMP_BASE (default ~/.cache/hr); LANE_TMP_ALLOW_TMPFS=1 to allow a tmpfs base. LANE and HEAVY_RUN_WHO are
@@ -28,7 +28,6 @@ if [ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] && [ "$(df --output=fstype -- "$base" 2
   exit 78
 fi
 d=$(mktemp -d "$base/XXXXXX") || { echo "lane-tmp-run: cannot make a directory in $base" >&2; exit 70; }
-[ ${#d} -lt 40 ] || echo "lane-tmp-run: TMPDIR $d is ${#d} bytes; a unix socket made under it may pass the 108-byte limit (a shorter HOME or LANE_TMP_BASE helps)" >&2
 child=""
 cleanup() { [ -n "$child" ] && kill "$child" 2>/dev/null; rm -rf -- "$d"; }
 trap cleanup EXIT
