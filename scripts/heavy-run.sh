@@ -88,9 +88,13 @@
 #   a word on a line that is not a comment. Run those with --small on the lane's own host. The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
 # - MEMORY FLOOR (small class; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
-#   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). The
-#   run that holds the small lock waits for it (said once, inside the same --wait), else 75 with CMD not run; --probe
-#   --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
+#   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
+#   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
+#   ahead, so a later job whose own floor holds goes first (friction 0a8ffd0: a 6144 job holding the lock while it
+#   waited for memory starved every 4096 job behind it for hours); when memory returns its ticket counts again, in its
+#   old place. The wait is said once and named in every waiting line and --probe; 75 with CMD not run when the floor
+#   never holds inside --wait. The floor is read again once the lock is taken; under it the lock is let go at once.
+#   --probe --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
 set -uo pipefail
 
 usage() { echo "usage: heavy-run.sh [--small | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small]" >&2; exit 22; }
@@ -291,20 +295,37 @@ pstart() {   # field 22 of /proc/PID/stat (start time in clock ticks); the comm 
   s=${s##*) }; read -r -a f <<<"$s"; [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1; printf '%s' "${f[19]}"
 }
 alive() { local s; s=$(pstart "$1") || return 1; [ "$2" = 0 ] || [ "$s" = "$2" ]; }
-ahead() {    # how many live tickets are before ours; dead or stale ones are removed on the way
-  local f b c=0
+ahead() {    # how many live tickets are before ours; dead or stale ones are removed on the way; one waiting for memory
+  local f b l c=0   # ("mem ..." in it) takes no slot and does not count (friction 0a8ffd0)
   for f in "$QDIR"/*; do
     b=${f##*/}
     [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     [[ "$b" < "$ME" ]] || continue
-    if alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then c=$((c + 1)); else rm -f -- "$f"; fi
+    if alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then
+      l=""; IFS= read -r -n 4 l 2>/dev/null < "$f"; [ "$l" = "mem " ] || c=$((c + 1))
+    else rm -f -- "$f"; fi
   done
   printf '%s' "$c"
 }
-says() {     # the holder, plus the queue ahead of us when there is one
+memwaiters() {   # "; N waiting for memory: who=... floor=...MB since=HH:MM, ..." for every live ticket that says so, else ""
+  local f b l out="" k=0
+  for f in "$QDIR"/*; do
+    b=${f##*/}
+    [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
+    [ "$b" != "${ME:-}" ] || continue
+    alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || continue
+    l=""; IFS= read -r l < <(head -c 300 -- "$f" 2>/dev/null); [ "${l:0:4}" = "mem " ] || continue
+    k=$((k + 1)); out="${out:+$out, }$(clean "${l:4}" 200)"
+  done
+  [ "$k" = 0 ] || printf '; %s waiting for memory: %s' "$k" "$out"
+}
+mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else : > "$QDIR/$ME"; fi; }
+says() {     # the holder, plus the queue ahead of us when there is one, plus any job waiting for memory
   local n=$1
-  [ "$n" -gt 0 ] || { holder; return; }
-  if held; then printf '%s; %s queued ahead' "$(holder)" "$n"; else printf 'no holder; %s queued ahead' "$n"; fi
+  if [ "$n" -gt 0 ]; then
+    if held; then printf '%s; %s queued ahead' "$(holder)" "$n"; else printf 'no holder; %s queued ahead' "$n"; fi
+  else holder; fi
+  memwaiters
 }
 
 QDIR="$LOCK.queue"
@@ -319,9 +340,9 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
     echo "heavy-run: free ($f of $SLOTS slots)"; exit 0
   fi
   [ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }
-  flock -n 9 || { echo "heavy-run: busy: $(holder)"; exit 75; }
+  flock -n 9 || { echo "heavy-run: busy: $(holder)$(memwaiters)"; exit 75; }
   flock -u 9
-  if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB"; exit 75; fi
+  if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB$(memwaiters)"; exit 75; fi
   if [ "$CLASS" = small ]; then echo "heavy-run: free (class small)"; else echo "heavy-run: free"; fi; exit 0
 fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
@@ -332,8 +353,17 @@ QPOLL=${HEAVY_RUN_QPOLL:-2}
 [[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
 
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
-deadline=$((SECONDS + WAIT)); said=0
+deadline=$((SECONDS + WAIT)); said=0; memsaid=0; marked=0
+underfloor() { [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
+ while :; do
+  if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
+    [ "$marked" = 1 ] || { mark 1; marked=1; }
+    [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB; later jobs whose floor holds go first" >&2; memsaid=1; }
+    [ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }
+    s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"; continue
+  fi
+  [ "$marked" = 0 ] || { mark 0; marked=0; }
   n=$(ahead)
   if [ "$SLOTS" -gt 1 ]; then   # one of N slots, still in arrival order
     if [ "$n" -lt "$SLOTS" ] && take "$n"; then have=1; break; fi
@@ -352,19 +382,12 @@ while :; do
   fi
   [ $SECONDS -lt $deadline ] || break
   if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ]; then s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"; fi
+ done
+ [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
+ flock -u 9; have=0
 done
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
 [ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; exit 75; }
-if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ]; then   # the memory floor (see the header)
-  m=$(memavail)
-  if [ "$m" -lt "$FLOOR" ]; then
-    echo "heavy-run: waiting for memory: MemAvailable ${m} MB, under the small-job floor of ${FLOOR} MB" >&2
-    while m=$(memavail); [ "$m" -lt "$FLOOR" ]; do
-      [ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now ${m} MB); CMD not run" >&2; exit 75; }
-      s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"
-    done
-  fi
-fi
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
