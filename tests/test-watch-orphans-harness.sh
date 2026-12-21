@@ -32,7 +32,9 @@ left=$(find "$T/rel/tmp" -mindepth 1 -maxdepth 1 | wc -l)
 # --- 2: a live watch of the same tree ----------------------------------------------------------------------------------
 perl -e '$0 = "bash $ARGV[0]/scripts/watch-once.sh sen"; sleep 600' "$ROOT" &
 DECOY=$!
-for _ in $(seq 1 50); do grep -q 'watch-once' "/proc/$DECOY/cmdline" 2>/dev/null && break; sleep 0.1; done
+# Wait for the REWRITTEN command line: the original `perl -e '...watch-once.sh...'` already contains "watch-once",
+# so waiting on that word ended the loop before perl ran the assignment (3 of 3 runs red under the heavy-run lock).
+for _ in $(seq 1 50); do [ "$(tr '\0' ' ' < "/proc/$DECOY/cmdline" 2>/dev/null)" = "bash $ROOT/scripts/watch-once.sh sen " ] && break; sleep 0.1; done
 if [ "$(tr '\0' ' ' < "/proc/$DECOY/cmdline" 2>/dev/null)" = "bash $ROOT/scripts/watch-once.sh sen " ]; then
   ok "the stand-in for a live watch of this tree runs (pid $DECOY)"
   ( cd "$T" && WO_ONLY='^c1$' timeout 300 bash "$ROOT/tests/test-watch-orphans.sh" ) > "$T/live.log" 2>&1; rc=$?
