@@ -1,31 +1,38 @@
 #!/usr/bin/env bash
 # launch() (scripts/lib/lane-launch-lib.sh) copies the env file's PLACEHOLDER ANTHROPIC_API_KEY into the new lane's
 # tmux SESSION env, so a pane teammate split later in that session starts with it (on a no-login host it otherwise
-# starts "Not logged in": the env file is sourced only inside the lane's own pane). A value shaped like a real API
-# credential (sk-ant-) is never copied: one stderr note naming the variable, never the value. A set-environment that
-# fails never fails the launch; a new-session that fails calls nothing; the launcher's own inherited variable is never
-# used; whatever the env file prints never reaches the value or launch's stdout. tmux is a stub on PATH that logs argv.
+# starts "Not logged in": the env file is sourced only inside the lane's own pane). Only a value on the host's
+# placeholder allowlist (sha256 lines, LANE_PLACEHOLDER_LIST) is copied; anything else, a value that spans lines,
+# or a read that failed, is not: one stderr note naming the variable, never the value. A set-environment that fails
+# or hangs never fails or holds the launch; a new-session that fails calls nothing; the launcher's own inherited
+# variable is never used; whatever the env file prints never reaches the value or launch's stdout; the lock
+# descriptor (9) reaches neither the reader nor tmux. Every launch runs in a child with set -e and set -u.
+# tmux is a stub on PATH that logs argv; one section runs a real tmux server on a private socket when tmux exists.
 # Every value here is an obviously fake string.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB=${LANE_LAUNCH_LIB:-$ROOT/scripts/lib/lane-launch-lib.sh}
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-lsk.XXXXXX") || exit 1
-trap 'rm -rf "${T:?}"' EXIT
+RS="lsk$$"; TX="$T/tmx"
+rtm() { env -u TMUX -u ANTHROPIC_API_KEY TMUX_TMPDIR="$TX" tmux -L "$RS" -f /dev/null "$@"; }
+trap 'rtm kill-server >/dev/null 2>&1; rm -rf "${T:?}"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
 
-PH="placeholder-for-a-no-login-host"     # a placeholder: not a credential
-REALISH="sk-ant-FAKE-test-only-not-a-key"  # shaped like a real credential (fake)
+PH="placeholder-for-a-no-login-host"       # a placeholder: not a credential
+REALISH="sk-ant-FAKE-test-only-not-a-key"    # shaped like a real credential (fake)
 mkdir -p "$T/bin" "$T/lanes" "$T/projects" "$T/work"
+printf '%s' "$PH" | sha256sum | cut -d' ' -f1 > "$T/ph.sha256"; chmod 600 "$T/ph.sha256"
 cat > "$T/bin/tmux" <<EOS
 #!/usr/bin/env bash
 # stub tmux: one log line per call, argv joined by |; new-session prints a pane id unless new.fail exists;
-# set-environment fails when setenv.fail exists
+# set-environment fails when setenv.fail exists and hangs when setenv.hang exists; a call that holds fd 9 leaves a mark
 (IFS='|'; echo "\$*") >> "$T/log"
+[ -e /proc/\$\$/fd/9 ] && : > "$T/fd9.tmux.\$1"
 case "\$1" in
   new-session) [ -e "$T/new.fail" ] && exit 1; echo "%41" ;;
-  set-environment) [ -e "$T/setenv.fail" ] && exit 1 ;;
+  set-environment) [ -e "$T/setenv.hang" ] && sleep 30; [ -e "$T/setenv.fail" ] && exit 1 ;;
 esac
 exit 0
 EOS
@@ -39,19 +46,39 @@ chmod +x "$T/bin/systemd-run"
 envfile() {   # envfile <content>: the env file the lane's shell sources
   printf '%s\n' "$1" > "$T/env.sh"
 }
-# go [extra env…]: launch lane "alpha" in $T/work; rc in RC, stdout in OUT, stderr in $T/err, tmux calls in $T/log
+# go [extra env…]: launch lane "alpha" in $T/work, in a child with set -e and set -u and fd 9 open (a held lock);
+# rc in RC, stdout in OUT, stderr in $T/err, tmux calls in $T/log, $T/after when the line after launch ran, wall
+# seconds in SECS. The child is bounded (60 s) so a hang fails a case instead of the suite.
 go() {
-  : > "$T/log"
-  OUT=$(env -u ANTHROPIC_API_KEY PATH="$T/bin:$PATH" LANE_RELAUNCH_SCOPE=off "$@" bash -c '
+  : > "$T/log"; rm -f "$T/after" "$T"/fd9.*
+  local t0=$SECONDS
+  OUT=$(env -u ANTHROPIC_API_KEY PATH="$T/bin:$PATH" LANE_RELAUNCH_SCOPE=off LANE_PLACEHOLDER_LIST="$T/ph.sha256" "$@" \
+    timeout --kill-after=5 60 bash -c '
+    set -eu
     ROOT=$1 ENVF=$2 PROJECTS=$3 DIR=$4 PANE_PLAIN=/nonexistent READY_S=0 PAUSE_S=0 STEP_S=0
     unset DREAMTEAM_TMUX_SOCKET
     . "$5"
-    launch alpha "$6" "" ""' _ "$ROOT" "$T/env.sh" "$T/projects" "$T/lanes" "$LIB" "$T/work" 2>"$T/err")
-  RC=$?
+    launch alpha "$6" "" "" 9>"$7"
+    : > "$8"' _ "$ROOT" "$T/env.sh" "$T/projects" "$T/lanes" "$LIB" "$T/work" "$T/lock" "$T/after" 2>"$T/err")
+  RC=$?; SECS=$((SECONDS - t0))
 }
 setenv_lines() { grep -c '^set-environment' "$T/log"; }
+one_note() { [ "$(wc -l < "$T/err")" = 1 ] && grep -q 'ANTHROPIC_API_KEY' "$T/err"; }
+not_copied() {   # not_copied <label> [text the note must hold]: no set-environment call, one note naming the variable,
+  # no FAKE text in the note or any tmux call, the launch's rc 0 and pane id, and the line after launch ran
+  if [ "$RC" = 0 ] && [ "$OUT" = "%41" ] && [ -e "$T/after" ] && [ "$(setenv_lines)" = 0 ] && one_note \
+     && ! grep -q 'FAKE' "$T/err" "$T/log" && { [ -z "${2-}" ] || grep -qF -- "$2" "$T/err"; }; then
+    ok "$1: not copied, one note, no value shown"
+  else bad "$1: rc=$RC out=[$OUT] after=$([ -e "$T/after" ] && echo y || echo n) calls [$(tr '\n' ' ' < "$T/log")] err [$(cat "$T/err")]"; fi
+}
+copied() {   # copied <label>: exactly one set-environment of the placeholder on =alpha, nothing on stderr
+  if [ "$RC" = 0 ] && [ "$OUT" = "%41" ] && [ -e "$T/after" ] && [ "$(setenv_lines)" = 1 ] \
+     && grep -qx "set-environment|-t|=alpha|ANTHROPIC_API_KEY|$PH" "$T/log" && [ ! -s "$T/err" ]; then
+    ok "$1: copied as is"
+  else bad "$1: rc=$RC out=[$OUT] calls [$(tr '\n' ' ' < "$T/log")] err [$(cat "$T/err")]"; fi
+}
 
-# 1 a placeholder: set-environment on the exact session (-t =alpha), the variable named, the value passed as is
+# 1 a listed placeholder: set-environment on the exact session (-t =alpha), the variable named, the value passed as is
 envfile "export ANTHROPIC_API_KEY=$PH"
 go
 [ "$RC" = 0 ] && ok "placeholder: launch rc 0" || bad "placeholder: rc=$RC err=$(cat "$T/err")"
@@ -61,31 +88,48 @@ go
 [ "$(sed -n 1p "$T/log" | cut -d'|' -f1)" = new-session ] && [ "$(sed -n 2p "$T/log" | cut -d'|' -f1)" = set-environment ] \
   && ok "placeholder: set-environment comes AFTER new-session" || bad "order: [$(cat "$T/log")]"
 [ ! -s "$T/err" ] && ok "placeholder: nothing on stderr" || bad "placeholder: stderr [$(cat "$T/err")]"
+[ -e "$T/after" ] && ok "placeholder: the caller's next line runs (set -e)" || bad "placeholder: the caller stopped"
 
-# 2 a value shaped like a real API credential: never copied, one note naming the variable and not the value
-envfile "export ANTHROPIC_API_KEY=$REALISH"
-go
-[ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "credential-shaped: launch rc 0, the pane id" || bad "credential-shaped: rc=$RC out=[$OUT]"
-[ "$(setenv_lines)" = 0 ] && ok "credential-shaped: no set-environment call" || bad "credential-shaped: calls [$(cat "$T/log")]"
-[ "$(wc -l < "$T/err")" = 1 ] && grep -q 'ANTHROPIC_API_KEY' "$T/err" && ok "credential-shaped: one stderr note naming the variable" || bad "credential-shaped: stderr [$(cat "$T/err")]"
-! grep -q 'sk-ant-FAKE' "$T/err" "$T/log" && ok "credential-shaped: the value is in neither the note nor any tmux call" || bad "credential-shaped: the value leaked"
+# 2 anything not on the allowlist is never copied (xreview r1 on dt#545, finding 1: a prefix test let ' sk-ant-…',
+#   '"sk-ant-…"' and a leading newline through)
+envfile "export ANTHROPIC_API_KEY=$REALISH";              go; not_copied "credential-shaped"
+envfile "export ANTHROPIC_API_KEY=not-on-the-list-FAKE";  go; not_copied "a value not on the list"
+envfile "export ANTHROPIC_API_KEY=' $REALISH'";           go; not_copied "a leading space"
+envfile "export ANTHROPIC_API_KEY='\"$REALISH\"'";        go; not_copied "literal quotes"
+envfile "export ANTHROPIC_API_KEY=\$'\\n$REALISH'";       go; not_copied "a leading newline"
+envfile "S=' '; export ANTHROPIC_API_KEY=\"\${S}$REALISH\""; go; not_copied "built from variables, with a space"
+envfile "P=placeholder; export ANTHROPIC_API_KEY=\"\$P-for-a-no-login-host\""; go; copied "built from variables, the listed value"
+# finding 2: a value that spans lines is refused (command substitution would strip a trailing newline and match)
+envfile "export ANTHROPIC_API_KEY=\$'$PH\\n'";            go; not_copied "the listed value plus a trailing newline" "more than one line"
+envfile "export ANTHROPIC_API_KEY=\$'$PH\\nFAKE-more'";   go; not_copied "the listed value plus a second line" "more than one line"
+# the allowlist file itself: missing, a symlink, or writable by others means nothing is listed
+envfile "export ANTHROPIC_API_KEY=$PH"
+go LANE_PLACEHOLDER_LIST="$T/none.sha256"; not_copied "no allowlist file"
+ln -s "$T/ph.sha256" "$T/link.sha256"; go LANE_PLACEHOLDER_LIST="$T/link.sha256"; not_copied "an allowlist that is a symlink"
+cp "$T/ph.sha256" "$T/open.sha256"; chmod 666 "$T/open.sha256"; go LANE_PLACEHOLDER_LIST="$T/open.sha256"; not_copied "an allowlist writable by others"
 
 # 3 the variable unset in the env file: no call, no note; the launcher's OWN inherited variable is never used
 envfile "export SOME_OTHER=1"
 go
 [ "$RC" = 0 ] && [ "$(setenv_lines)" = 0 ] && [ ! -s "$T/err" ] && ok "unset: no call, no note" || bad "unset: rc=$RC calls [$(cat "$T/log")] err [$(cat "$T/err")]"
-go ANTHROPIC_API_KEY="inherited-placeholder"
+go ANTHROPIC_API_KEY="$PH"
 [ "$RC" = 0 ] && [ "$(setenv_lines)" = 0 ] && ok "unset in the env file, set in the launcher's env: still no call" || bad "inherited: calls [$(cat "$T/log")]"
 envfile "export ANTHROPIC_API_KEY="
 go
 [ "$RC" = 0 ] && [ "$(setenv_lines)" = 0 ] && [ ! -s "$T/err" ] && ok "empty in the env file: no call, no note" || bad "empty: calls [$(cat "$T/log")] err [$(cat "$T/err")]"
 
-# 4 set-environment fails: the launch keeps its own rc (0) and its stdout, one note
+# 4 set-environment fails: the launch keeps its own rc (0) and its stdout, one note, and under set -e the caller goes on
+#   (finding 3)
 envfile "export ANTHROPIC_API_KEY=$PH"
 touch "$T/setenv.fail"; go; rm -f "$T/setenv.fail"
 [ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "set-environment fails: launch rc still 0, the pane id" || bad "setenv fail: rc=$RC out=[$OUT]"
-[ "$(wc -l < "$T/err")" = 1 ] && grep -q 'ANTHROPIC_API_KEY' "$T/err" && ! grep -qF "$PH" "$T/err" \
-  && ok "set-environment fails: one note naming the variable, not the value" || bad "setenv fail: stderr [$(cat "$T/err")]"
+one_note && ! grep -qF "$PH" "$T/err" && ok "set-environment fails: one note naming the variable, not the value" || bad "setenv fail: stderr [$(cat "$T/err")]"
+[ -e "$T/after" ] && ok "set-environment fails: under set -e the caller's next line still runs" || bad "setenv fail: set -e stopped the caller"
+# a hanging tmux: bounded (LANE_TMUX_SECS=1, the stub sleeps 30); the launch returns with its rc, one note.
+# Slack: 1 s + 1 s kill-after + 6 s for process start-up on a loaded host
+touch "$T/setenv.hang"; go LANE_TMUX_SECS=1; rm -f "$T/setenv.hang"
+[ "$RC" = 0 ] && [ "$OUT" = "%41" ] && [ -e "$T/after" ] && [ "$SECS" -le 8 ] && one_note \
+  && ok "set-environment hangs: launch returns in ${SECS}s (<= 8), rc 0, one note" || bad "setenv hang: rc=$RC ${SECS}s err [$(cat "$T/err")]"
 
 # 5 new-session fails: no set-environment call, launch's rc is tmux's
 touch "$T/new.fail"; go; rm -f "$T/new.fail"
@@ -96,6 +140,57 @@ envfile "echo chatter-from-the-env-file; echo more >&2; export ANTHROPIC_API_KEY
 go
 [ "$OUT" = "%41" ] && grep -qx "set-environment|-t|=alpha|ANTHROPIC_API_KEY|$PH" "$T/log" && ! grep -q chatter "$T/err" \
   && ok "an env file that prints: the value is exact, stdout is the pane id" || bad "chatty env: out=[$OUT] calls [$(cat "$T/log")] err [$(cat "$T/err")]"
+
+# 7 the read failed (finding 2): a source that returns nonzero, a child that exits nonzero after printing, a read that
+#   times out (also with LANE_ENV_READ_SECS=0, which would disable timeout(1)): nothing copied, no note
+envfile "export ANTHROPIC_API_KEY=$PH; return 1"
+go
+[ "$RC" = 0 ] && [ "$(setenv_lines)" = 0 ] && ok "a source that fails: nothing copied" || bad "failed source: calls [$(tr '\n' ' ' < "$T/log")]"
+envfile "export ANTHROPIC_API_KEY=$PH; trap 'exit 7' EXIT"
+go
+[ "$RC" = 0 ] && [ "$(setenv_lines)" = 0 ] && ok "a reader that exits 7 after printing: nothing copied" || bad "nonzero child: calls [$(tr '\n' ' ' < "$T/log")]"
+envfile "sleep 30; export ANTHROPIC_API_KEY=$PH"
+go LANE_ENV_READ_SECS=1
+[ "$RC" = 0 ] && [ "$(setenv_lines)" = 0 ] && [ -e "$T/after" ] && [ "$SECS" -le 8 ] \
+  && ok "a reader that hangs: stopped in ${SECS}s (<= 8), nothing copied" || bad "read hang: rc=$RC ${SECS}s calls [$(tr '\n' ' ' < "$T/log")]"
+go LANE_ENV_READ_SECS=0
+[ "$RC" = 0 ] && [ "$(setenv_lines)" = 0 ] && [ "$SECS" -le 17 ] \
+  && ok "LANE_ENV_READ_SECS=0 does not disable the bound: ${SECS}s (<= 17), nothing copied" || bad "secs 0: rc=$RC ${SECS}s calls [$(tr '\n' ' ' < "$T/log")]"
+
+# 8 the lock descriptor (fd 9, open in the caller) reaches neither the env-file reader nor set-environment
+envfile "[ -e /proc/\$\$/fd/9 ] && : > '$T/fd9.reader'; export ANTHROPIC_API_KEY=$PH"
+go
+[ "$(setenv_lines)" = 1 ] && [ ! -e "$T/fd9.reader" ] && ok "fd 9 is closed in the env-file reader" || bad "fd 9 reached the reader (calls $(setenv_lines))"
+[ ! -e "$T/fd9.tmux.set-environment" ] && ok "fd 9 is closed in set-environment" || bad "fd 9 reached set-environment"
+[ ! -e "$T/fd9.tmux.new-session" ] && ok "fd 9 is closed in new-session" || bad "fd 9 reached new-session"
+
+# 9 a real tmux server on a private socket (TMUX_TMPDIR under this test's dir): the exact target, and a pane split
+#   later in the session inherits the key while a session whose name only starts with the lane's does not
+if command -v tmux >/dev/null 2>&1; then
+  mkdir -p -m 700 "$TX"
+  rk() { env -u TMUX -u ANTHROPIC_API_KEY TMUX_TMPDIR="$TX" DREAMTEAM_TMUX_SOCKET="$RS" LANE_PLACEHOLDER_LIST="$T/ph.sha256" \
+           timeout --kill-after=5 30 bash -c 'set -eu; ENVF=$1; . "$2"; lane_session_key alpha' _ "$T/env.sh" "$LIB" 2>"$T/err"; }
+  envfile "export ANTHROPIC_API_KEY=$PH"
+  rtm new-session -d -s alphabet 'sleep 120'
+  rk; r=$?
+  [ "$r" = 1 ] && ! rtm show-environment -t =alphabet ANTHROPIC_API_KEY >/dev/null 2>&1 \
+    && ok "real tmux: =alpha does not reach the session alphabet (rc 1, nothing set)" || bad "real tmux: prefix match: rc=$r [$(rtm show-environment -t =alphabet 2>&1 | grep -c ANTHROPIC)]"
+  rtm new-session -d -s alpha 'sleep 120'
+  rk; r=$?
+  [ "$r" = 0 ] && [ "$(rtm show-environment -t =alpha ANTHROPIC_API_KEY 2>/dev/null)" = "ANTHROPIC_API_KEY=$PH" ] \
+    && ok "real tmux: the session env of =alpha holds the placeholder" || bad "real tmux: set: rc=$r err [$(cat "$T/err")]"
+  rtm split-window -t =alpha: "printf '%s' \"\${ANTHROPIC_API_KEY-unset}\" > '$T/pane.out'; sleep 5" 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/pane.out" ] && break; sleep 0.5; done
+  [ "$(cat "$T/pane.out" 2>/dev/null)" = "$PH" ] && ok "real tmux: a pane split later in =alpha inherits the placeholder" \
+    || bad "real tmux: later pane got [$(head -c 40 "$T/pane.out" 2>/dev/null)]"
+  rtm split-window -t =alphabet: "printf '%s' \"\${ANTHROPIC_API_KEY-unset}\" > '$T/pane2.out'; sleep 5" 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/pane2.out" ] && break; sleep 0.5; done
+  [ "$(cat "$T/pane2.out" 2>/dev/null)" = unset ] && ok "real tmux: a pane of alphabet does not get it" \
+    || bad "real tmux: alphabet pane got [$(head -c 40 "$T/pane2.out" 2>/dev/null)]"
+  rtm kill-server >/dev/null 2>&1
+else
+  echo "SKIP: no tmux on this host: the real-server section did not run"
+fi
 
 echo "test-lane-session-key: $pass passed, $fail failed"
 [ "$fail" = 0 ]
