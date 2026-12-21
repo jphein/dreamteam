@@ -34,6 +34,7 @@ mkdir -p "$T/shim"
 cat > "$T/shim/df" <<'SH'
 #!/bin/sh
 [ -n "${STUB_DF_FAIL:-}" ] && exit 1
+[ -n "${STUB_DF_EMPTY:-}" ] && { printf 'Type\n'; exit 0; }
 [ -n "${STUB_DF_MKDIR:-}" ] && mkdir -p "$STUB_DF_MKDIR"
 t=${STUB_FSTYPE:-ext4}
 if [ -n "${STUB_TMPFS_UNDER:-}" ]; then case "$3" in "$STUB_TMPFS_UNDER"|"$STUB_TMPFS_UNDER"/*) t=tmpfs ;; esac; fi
@@ -129,9 +130,12 @@ STUB_FSTYPE=ext4 LANE_TMP_BASE="$T/tb" bash "$S" touch "$T/ran5c" 2>/dev/null; r
 # the check reads the canonical path, so both refuse and the command never runs
 mkdir -p "$T/ram"; ln -s "$T/ram" "$T/lnk"
 STUB_TMPFS_UNDER="$T/ram" LANE_TMP_BASE="$T/missing/../ram/b1" bash "$S" touch "$T/ran5d" 2>/dev/null; rc=$?
-[ $rc -eq 78 ] && [ ! -e "$T/ran5d" ] && ok "a base reaching a tmpfs through missing/..: 78, not run" || bad "missing/.. base: rc $rc"
+[ $rc -eq 78 ] && [ ! -e "$T/ran5d" ] && [ ! -e "$T/missing" ] && ok "a base reaching a tmpfs through missing/..: 78, not run, nothing made (the FIRST check refused)" || bad "missing/.. base: rc $rc, made: $(ls -d "$T/missing" 2>/dev/null)"
 STUB_TMPFS_UNDER="$T/ram" LANE_TMP_BASE="$T/lnk/b2" bash "$S" touch "$T/ran5e" 2>/dev/null; rc=$?
-[ $rc -eq 78 ] && [ ! -e "$T/ran5e" ] && ok "a base reaching a tmpfs through a symlinked parent: 78, not run" || bad "symlinked base: rc $rc"
+[ $rc -eq 78 ] && [ ! -e "$T/ran5e" ] && [ ! -e "$T/ram/b2" ] && ok "a base reaching a tmpfs through a symlinked parent: 78, not run, nothing made" || bad "symlinked base: rc $rc, made: $(ls -d "$T/ram/b2" 2>/dev/null)"
+# a df that succeeds but names no type: taken for a tmpfs (never assumed to be a disk), so refused (mutant record of 568)
+STUB_DF_EMPTY=1 LANE_TMP_BASE="$T/emp/b4" bash "$S" touch "$T/ran5g" 2>/dev/null; rc=$?
+[ $rc -eq 78 ] && [ ! -e "$T/ran5g" ] && ok "a df answer with no type: 78, not run" || bad "empty df answer: rc $rc"
 # a tmpfs that appears between the check and the mkdir: refused after the mkdir, the command never runs, and the base
 # is left (another job may be using it)
 STUB_TMPFS_SECOND="$T/dfn" LANE_TMP_BASE="$T/late/b3" bash "$S" touch "$T/ran5f" 2> "$T/e5f"; rc=$?
