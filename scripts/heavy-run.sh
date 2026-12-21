@@ -295,6 +295,26 @@ pstart() {   # field 22 of /proc/PID/stat (start time in clock ticks); the comm 
   s=${s##*) }; read -r -a f <<<"$s"; [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1; printf '%s' "${f[19]}"
 }
 alive() { local s; s=$(pstart "$1") || return 1; [ "$2" = 0 ] || [ "$s" = "$2" ]; }
+# tickethead <path>: a ticket's first line (at most 300 bytes read), or nothing and 1. (xreview r2 of 571, finding 1) The
+# ONE reader of a ticket, and no path test before it: a check-then-open lets the ticket be swapped in between. It opens
+# once with O_NONBLOCK (a FIFO never blocks the open), O_NOFOLLOW (a symlink is never followed) and O_NOCTTY, then the
+# OPENED descriptor must be a regular file (fstat), and it reads at most 300 bytes. A ticket it cannot read is an
+# ordinary live ticket: it keeps its place in line and is never reported as a memory waiter. No python3: every ticket
+# reads as ordinary (fail closed: a memory waiter then takes a place in line again, as before 0a8ffd0).
+tickethead() {
+  python3 -I -c 'import os, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY)
+except OSError:
+    sys.exit(1)
+try:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(1)
+    b = os.read(fd, 300)
+finally:
+    os.close(fd)
+sys.stdout.write(b.split(b"\n", 1)[0].decode("utf-8", "replace"))' "$1" 2>/dev/null
+}
 ahead() {    # how many live tickets are before ours; dead or stale ones are removed on the way; one waiting for memory
   local f b l c=0   # ("mem ..." in it) takes no slot and does not count (friction 0a8ffd0)
   for f in "$QDIR"/*; do
@@ -302,8 +322,7 @@ ahead() {    # how many live tickets are before ours; dead or stale ones are rem
     [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     [[ "$b" < "$ME" ]] || continue
     if alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then
-      l=""; if [ -f "$f" ] && [ ! -L "$f" ]; then IFS= read -r -n 4 l 2>/dev/null < "$f"; fi   # never open a FIFO or a link
-      [ "$l" = "mem " ] || c=$((c + 1))
+      l=$(tickethead "$f"); [ "${l:0:4}" = "mem " ] || c=$((c + 1))
     else rm -f -- "$f"; fi
   done
   printf '%s' "$c"
@@ -315,8 +334,7 @@ memwaiters() {   # "; N waiting for memory: who=... floor=...MB since=HH:MM, ...
     [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     [ "$b" != "${ME:-}" ] || continue
     alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || continue
-    [ -f "$f" ] && [ ! -L "$f" ] || continue   # never open a FIFO or a link (xreview r1 of 571)
-    l=""; IFS= read -r l < <(head -c 300 -- "$f" 2>/dev/null); [ "${l:0:4}" = "mem " ] || continue
+    l=$(tickethead "$f"); [ "${l:0:4}" = "mem " ] || continue
     k=$((k + 1)); out="${out:+$out, }$(clean "${l:4}" 200)"
   done
   [ "$k" = 0 ] || printf '; %s waiting for memory: %s' "$k" "$out"
@@ -355,7 +373,7 @@ QPOLL=${HEAVY_RUN_QPOLL:-2}
 [[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
 
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
-deadline=$((SECONDS + WAIT)); said=0; memsaid=0; marked=0
+deadline=$((SECONDS + WAIT)); said=0; memsaid=0; marked=0; looked=0
 underfloor() { [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
  while :; do
@@ -363,9 +381,14 @@ while :; do
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
     [ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }
-    s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; sleep "$s"; continue
+    s=$((deadline - SECONDS)); [ $s -gt "$QPOLL" ] && s=$QPOLL; looked=1; sleep "$s"; continue
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
+  # (xreview r2 of 571, finding 2) only the FIRST look may try for the lock at or past the deadline (--wait 0's one
+  # non-blocking try); after any sleep, memory wait or release, the deadline is read first, so a lock or memory that
+  # comes back at the deadline never runs CMD after it
+  if [ "$looked" = 1 ] && [ $SECONDS -ge $deadline ]; then break; fi
+  looked=1
   n=$(ahead)
   if [ "$SLOTS" -gt 1 ]; then   # one of N slots, still in arrival order
     if [ "$n" -lt "$SLOTS" ] && take "$n"; then have=1; break; fi
