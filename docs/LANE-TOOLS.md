@@ -37,8 +37,15 @@ lead-host file.
 Each value flag is written `-X V`, `--method V` or `--method=V`: a short flag is never joined to its value and never
 clustered. Everything else refuses, including `--hostname`, `--cache` (a write on the lead host), `--verbose` and `-p`.
 
+An endpoint with a `.` or `..` path segment refuses, whether it is written plainly or percent-encoded (`%2e%2e`): the
+path is decoded before the check, so `repos/o/r/%2e%2e/x` cannot name a different endpoint than the one checked. An
+encoded slash inside one segment, such as a branch name `feat%2Fx`, is fine.
+
 - **No file arguments.** A file argument names a path on the lead host: a lane-host path means nothing there, and a
   lead-host path would leak that file. Content goes on stdin, which ssh passes through.
+- **gmail-fetch takes no short option.** The installed gmail-fetch defines none a lane needs (only `-h`), so every short
+  option refuses. An argument is a short option the way argparse decides it: one `-`, then a character that is not `-`,
+  and no space. A search query such as `-in:spam from:a@example.com` holds a space, so it is a value and passes.
 - **The gate alone decides.** The wrapper only encodes. It refuses locally only what it cannot send: an unknown tool
   name, a missing `client.conf`, no who variable. Every argument rule lives in the gate, so the two sides cannot drift.
 - **Every call names its caller twice.**
@@ -56,6 +63,14 @@ clustered. Everything else refuses, including `--hostname`, `--cache` (a write o
   through `AcceptEnv` or `~/.ssh/environment`. The tool gets `HOME`, `PATH` (`<home>/.local/bin:/usr/local/bin:/usr/bin:/bin`),
   `LANG=C.UTF-8`, `USER`, `LOGNAME`, `XDG_RUNTIME_DIR` when `/run/user/<uid>` exists, and the three who variables.
   Nothing else: no `GH_TOKEN`, `GH_HOST`, `GH_CONFIG_DIR`, `XDG_CONFIG_HOME` or `LD_PRELOAD` from the caller.
+- **Start-up variables refuse the call.** Building the tool's environment does not help if sshd hands a start-up variable
+  to the gate itself: `LD_PRELOAD` loads code into the gate's own python. So the gate refuses, and names the variable,
+  when its own environment holds any `LD_*`, `PYTHON*`, `BASH_FUNC_*` or `MALLOC_*` name, any of `BASH_ENV`, `ENV`,
+  `SHELLOPTS`, `BASHOPTS`, `PS4`, `GCONV_PATH`, `GETCONF_DIR`, `GLIBC_TUNABLES`, `HOSTALIASES`, `LOCALDOMAIN`,
+  `LOCPATH`, `NIS_PATH`, `NLSPATH`, `RESOLV_HOST_CONF`, `RES_OPTIONS`, `TZDIR`, or a `LANG`/`LC_*` value holding a `/`.
+  Such a refusal means sshd is misconfigured (provisioning step 3). The gate runs as `python3 -I`, so no `PYTHON*`
+  variable changes what it imports before the check. `LD_*` loaded by the dynamic linker before python starts is
+  sshd's to stop; the refusal makes the misconfiguration show.
 - **Fixed program paths.** Each tool's path comes from `~/.config/lane-tools/tools.conf` on the lead host
   (`gh=/abs/path` lines). There is never a PATH lookup. A missing entry refuses the call, and so do a relative path or a
   file that is not executable.
@@ -105,6 +120,10 @@ jq -c 'select(.verdict == "refused")' ~/.local/state/lane-tools-gate/calls.log |
      client sends.
    - Write `~/.config/lane-tools/tools.conf` (mode 0600) with one `name=/abs/path` line for each of `gh`, `gmail-fetch`
      and `plan-chat`.
+   - Check what sshd lets a client pass: `sudo sshd -T | grep -iE '^(acceptenv|permituserenvironment)'`.
+     `permituserenvironment` must read `no`, and `acceptenv` must name no pattern that matches an `LD_`, `PYTHON`,
+     `BASH_ENV` or `BASH_FUNC_` name. The usual `LANG LC_* COLORTERM NO_COLOR` is fine; the gate still refuses a locale
+     value that holds a `/`.
 4. **Install the wrapper on the lane host.**
    - `ln -s /abs/path/to/dreamteam/scripts/lane-tools-wrapper ~/.local/bin/gh`, and the same for `gmail-fetch` and
      `plan-chat`. `~/.local/bin` must come before any real copy of those tools on PATH.
@@ -126,11 +145,14 @@ jq -c 'select(.verdict == "refused")' ~/.local/state/lane-tools-gate/calls.log |
    - refuses while a claude process runs on the target;
    - takes a lock on the target (`~/.local/share/claude/.pin.lock`, a directory). A held lock refuses, nothing changed.
      The lock is released on exit;
+   - reads the target's current link under the lock, so a rollback puts back what another pin left, not what was there
+     before it. A link that cannot be read (ssh fails) refuses: it is never taken for "no link";
    - keeps a `versions/<V>` already on the target only when its sha256 matches the lead's copy. Otherwise it copies the
      lead's bytes under a temporary name, checks the copy's sha256, then runs `chmod` and `mv`;
    - swaps the target's symlink atomically: a new symlink under a temporary name, then `mv -T`;
-   - reads `claude --version` back. Its first word must be `<V>`. If it is not, the old link is put back and the pin
-     exits 1.
+   - reads `claude --version` back. Its first word must be `<V>`;
+   - once the swap has been sent, any failure, or an INT, TERM or HUP, puts the old link back and reads it back. The pin
+     says "the old link is back" only when the readback matches; otherwise it says "COULD NOT restore" and exits 1.
 
 ## Revoking
 

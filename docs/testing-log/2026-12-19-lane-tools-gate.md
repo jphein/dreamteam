@@ -101,3 +101,30 @@ release, readback and restore. The run's result is in the PR body.
   new claude session;
 - a full disk or a short write in the log: not simulated;
 - what the real gh, gmail-fetch and plan-chat do with a form the gate passes: the stubs record argv only.
+
+## Cross-model review r2 (DO-NOT-MERGE, six findings) and the rework
+
+**Red first:** 98b867d adds the r2 cases with no code change: 34 of 280 failed at f2acbe1. The code commit after it
+turns them green: 280 passed, 0 failed, also under `PYTHONUNBUFFERED=1`.
+
+| r2 finding | What changed | Pinned by |
+|---|---|---|
+| 1. sshd can hand the gate itself a start-up variable (`LD_PRELOAD`, `PYTHONPATH`) | the gate runs as `python3 -I` and refuses, naming it, any `LD_*`, `PYTHON*`, `BASH_FUNC_*`, `MALLOC_*`, a fixed list of start-up names, or a locale value with a `/`; LANE-TOOLS.md adds an `sshd -T` provisioning check | 18 variables each refused and named; `LC_ALL=C.UTF-8` and `COLORTERM` run; a `sitecustomize.py` on `PYTHONPATH` never runs |
+| 2. a dot segment reaches another endpoint (`../`, `%2e%2e`) | the endpoint is percent-decoded and any `.` or `..` segment refuses | six dot forms refused; an encoded slash inside a segment runs |
+| 3. gmail-fetch: what its allowed verbs read, and short options | read the installed gmail-fetch: no `fromfile_prefix_chars`, no short option but `-h`, local files read only through the refused flags; every short option now refuses, judged as argparse does | `-o f`, `-a f`, `-h`, `-bx` refused; a `-in:spam …` query (dash and space) runs |
+| 4. claude-pin read the old link before taking the lock | the link is read under the lock | another pin's link, made while this one waited for the lock, is the one put back |
+| 5. claude-pin took a failed read for "no link", and its rollback was unchecked | `read_old` tells absent, not a symlink and a transport failure apart; an EXIT trap restores after any failure once the swap is sent (`swapped=1` is set first), also on INT, TERM and HUP; the restore is read back | an ssh failure on the read refuses; a swap whose report is lost, a TERM right after the swap, and a restore that fails (reported as COULD NOT restore) |
+| 6. the mutant harness counted a timeout after a FAIL line as a kill | a kill needs exit 1, the suite's summary line and the FAIL line | the harness itself; mutants below |
+
+**Mutants: 53** (41 from r1, two re-anchored to the new rollback code, and 12 new). The new ones cover: the start-up
+check, the `PYTHON` prefix, the locale `/` rule, `-I` in the shebang, the dot-segment check, the percent-decoding,
+the gmail-fetch short-option rule and its space exception, a failed link read taken for "no link", `swapped=1` set
+after the swap, the restore not read back, and TERM not trapped. All 53 apply (`PERTURB_ANCHORS_ONLY=1`). The run's
+count is in the PR.
+
+**Not pinned, and why (r2):**
+- the old link read before the lock: making the mutant takes two edits (a read moved above the `mkdir`), and the
+  harness applies one. The suite's lock-snapshot case pins the behaviour (another pin's link is the one restored);
+- the dynamic linker acting on `LD_*` before python starts: no test can run the gate under a real `LD_PRELOAD` without
+  building a library. The refusal shows the misconfiguration; sshd's settings are what stop it.
+

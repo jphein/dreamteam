@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # By hand, not under run.sh: one mutation per rule of the lane-tools gate, wrapper and claude-pin, each applied to a COPY of
 # scripts/ and tests/, each of which must turn tests/test-lane-tools-gate.sh red AT THE CHECK THAT PINS IT: a mutant counts
-# as killed only when the suite exits non-zero and a `FAIL <expected check>` line is in its output. A crash or a timeout
-# (exit 124) with no such line is not a kill (xreview r1 finding 7). A mutation whose text is not found exactly once prints
+# as killed only when the suite exits 1 (its own failing exit), printed its summary line (it ran to the end) and a
+# `FAIL <expected check>` line is in its output. A crash, or a timeout (exit 124) after the FAIL line, is not a kill
+# (xreview r1 finding 7, r2 finding 6). A mutation whose text is not found exactly once prints
 # NOT APPLIED and counts as a failure of this harness, as does one that leaves its check green. Each run is bounded (300 s).
 # PERTURB_ANCHORS_ONLY=1 checks that every mutation applies and runs no suite.
 set -uo pipefail
@@ -21,7 +22,7 @@ EOF
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
   if [ -n "${PERTURB_ANCHORS_ONLY:-}" ]; then echo "$1: applies"; red=$((red+1)); return; fi
   timeout 300 bash "$T/t/tests/test-lane-tools-gate.sh" > "$T/out" 2>&1; rc=$?
-  if [ "$rc" -ne 0 ] && grep -qF -- "  FAIL $3" "$T/out"; then
+  if [ "$rc" -eq 1 ] && grep -qE '^test-lane-tools-gate: [0-9]+ passed, [0-9]+ failed$' "$T/out" && grep -qF -- "  FAIL $3" "$T/out"; then
     echo "$1: red at '$3' ($(grep -c '^  FAIL' "$T/out") failing)"; red=$((red+1))
   else
     echo "$1: NOT KILLED at '$3' (rc=$rc, $(grep -c '^  FAIL' "$T/out") failing)"; notred=$((notred+1))
@@ -75,9 +76,27 @@ m "gh any header name" $G "gh api -H Host:evil.example: refused" \
   'if not m or m.group(1).lower() not in GH_HEADERS:' 'if not m:'
 m "gh header matched as a prefix" $G "gh api: a header with a line break: refused" \
   'm = re.fullmatch(r"([A-Za-z0-9-]+):' 'm = re.match(r"([A-Za-z0-9-]+):'
+# ── r2: start-up variables, dot segments
+m "start-up variables not checked" $G "a start-up variable in the gate's environment (LD_PRELOAD)" \
+  '        if bad:
+            raise Refused("the session environment carries' '        if False:
+            raise Refused("the session environment carries'
+m "PYTHON* not a start-up prefix" $G "a start-up variable in the gate's environment (PYTHONPATH)" \
+  'STARTUP_PREFIXES = ("LD_", "PYTHON", "BASH_FUNC_", "MALLOC_")' 'STARTUP_PREFIXES = ("LD_", "BASH_FUNC_", "MALLOC_")'
+m "a path in LANG/LC_* accepted" $G "a start-up variable in the gate's environment (LC_ALL)" \
+  '                  or ((n == "LANG" or n.startswith("LC_")) and "/" in env[n]))' '                  )'
+m "python3 without -I" $G "python3 -I: a sitecustomize on PYTHONPATH never runs" '#!/usr/bin/python3 -I' '#!/usr/bin/python3'
+m "dot segments accepted" $G "gh api repos/o/r/../x (a dot segment): refused" \
+  'if any(s in (".", "..") for s in' 'if any(False for s in'
+m "dot segments not decoded" $G "gh api repos/o/r/%2e%2e/x (a dot segment): refused" \
+  'urllib.parse.unquote(a.split("?", 1)[0])' 'a.split("?", 1)[0]'
 # ── gmail-fetch
 m "gmail-fetch file flags allowed" $G "gmail-fetch draft-create --attach f: refused" \
   '"gmail-fetch": frozenset({"--attach", "--body", "--body-file", "--file", "--from", "--out"}),' '"gmail-fetch": frozenset(),'
+m "gmail-fetch short options allowed" $G "gmail-fetch draft-create -o f (a short option): refused" \
+  'if tool in SHORT_REFUSED and' 'if False and'
+m "gmail-fetch: a dash-led query with a space refused" $G "gmail-fetch search: a query starting with - and holding a space runs" \
+  'and a[1] != "-" and " " not in a:' 'and a[1] != "-":'
 m "gmail-fetch prefixes allowed" $G "gmail-fetch draft-create --att f (a prefix): refused" \
   'hit = sorted(f for f in flags if f.startswith(name))' 'hit = sorted(f for f in flags if f == name)'
 # ── the built environment
@@ -121,10 +140,23 @@ m "claude-pin: the copy's sha256 not checked" $P "claude-pin: a copy with anothe
 m "claude-pin: no lock" $P "claude-pin: a held lock on the target refuses" \
   'rsh '"'"'mkdir "$HOME/.local/share/claude/.pin.lock"'"'"' || die' 'true || die'
 m "claude-pin: the lock never released" $P "claude-pin: no lock left on the target" \
-  'trap '"'"'rsh "rmdir \"\$HOME/.local/share/claude/.pin.lock\"" 2>/dev/null'"'"' EXIT' ':'
+  '  rsh "rmdir \"\$HOME/.local/share/claude/.pin.lock\"" 2>/dev/null
+  exit "$rc"' '  exit "$rc"'
 m "claude-pin: the readback not compared" $P "claude-pin: a binary that reads back another version fails" \
-  '[ "${now%% *}" = "$V" ] || {' 'true || {'
+  '[ "${now%% *}" = "$V" ] || die "claude on $host reads back' 'true || die "claude on $host reads back'
 m "claude-pin: the old link not restored" $P "claude-pin: a binary that reads back another version fails" \
-  '{ restore; die "claude on $host reads back' '{ die "claude on $host reads back'
+  '    if restore; then echo' '    if true; then echo'
+# ── r2: the pin's rollback
+m "claude-pin: a failed link read taken for no link" $P "claude-pin: the old link cannot be read (ssh fails)" \
+  '    *) echo "$me: could not read the claude link on $host (exit $rc)" >&2; return 1 ;;' "    *) printf '' ;;"
+m "claude-pin: swapped set after the swap" $P "claude-pin: the swap happened but its report was lost" \
+  'swapped=1   # set first: the remote swap may succeed even when its report is lost
+swap "\$HOME/$final" || die "could not link claude on $host"' 'swap "\$HOME/$final" || die "could not link claude on $host"
+swapped=1'
+m "claude-pin: the restore not checked" $P "claude-pin: a restore that fails is reported as NOT restored" \
+  '  now=$(read_old 2>/dev/null) && [ "$now" = "$oldlink" ]' '  true'
+m "claude-pin: TERM not trapped" $P "claude-pin: TERM right after the swap" "trap 'exit 1' INT TERM HUP" ':'
+# (not a mutant here: the old link read BEFORE the lock needs two edits, a read moved above the mkdir; the harness
+#  applies one, so the lock-snapshot case is checked by the suite alone)
 echo "perturb-lane-tools-gate: $red red, $notred not killed, $na not applied"
 [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
