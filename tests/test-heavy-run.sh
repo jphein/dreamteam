@@ -46,6 +46,9 @@ waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05
 # 1. free lock: CMD runs, its status comes back
 bash "$S" --wait 20 -- true; [ $? -eq 0 ] && ok "free lock: rc 0" || bad "free lock: rc 0"
 bash "$S" --wait 20 -- bash -c 'exit 7'; [ $? -eq 7 ] && ok "CMD's own status (7)" || bad "CMD's own status (7)"
+# a job's own 127 (a missing script or command) is its status, not "no such child": it must never read as 0
+bash "$S" --wait 20 -- bash -c 'exit 127'; rc=$?; [ $rc -eq 127 ] && ok "CMD's own status 127 comes back" || bad "CMD's own 127 came back as $rc"
+bash "$S" --wait 20 -- bash "$T/no-such-job.sh" 2>/dev/null; rc=$?; [ $rc -eq 127 ] && ok "a missing job script: 127, not 0" || bad "a missing job script came back as $rc"
 
 # 2. the holder file names the run while it holds, and is gone after
 bash "$S" --wait 20 --who lane-a -- bash -c "cat '$H' > '$T/seen'"
