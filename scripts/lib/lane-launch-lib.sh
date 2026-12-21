@@ -82,24 +82,61 @@ lane_settings() {
 # spawn with teammateMode auto, from a lead running in tmux) is a NEW pane of the session: it gets the session env
 # plus settings.json env, and neither carries the key. On a no-login host (no credentials file) that teammate starts
 # "Not logged in". Panes split later in the session inherit the session env, so the key is set there once.
-# Only a placeholder is copied: a value shaped like a real API credential (sk-ant-) is NEVER put in a tmux env, which
-# every client of the tmux server can read (show-environment) and which every later pane of the session gets; it
-# stays in the one process that sourced it, and one stderr note names the variable, never the value.
+# Only a LISTED placeholder is copied (xreview r1 on dt#545, finding 1: a prefix test let ' sk-ant-…', '"sk-ant-…"' and
+# a leading newline through): the value's sha256 must be a line (its first field) of the host's allowlist,
+# LANE_PLACEHOLDER_LIST, default ${XDG_CONFIG_HOME:-~/.config}/dreamteam/placeholder-keys.sha256: a regular file, not a
+# symlink, this user's, writable by nobody else. No file, or a value not on it, copies nothing; a value that spans
+# lines copies nothing; each gives one stderr note naming the variable, never the value. Hashes only: the file never
+# holds a value, and this repo holds neither.
 # The env file is read in a child shell with the launcher's own ANTHROPIC_API_KEY removed (only the env file
-# counts), its output discarded (it never reaches the value or launch's stdout), time-boxed; nothing is exported here.
+# counts), its output discarded (it never reaches the value or launch's stdout), time-boxed (LANE_ENV_READ_SECS, 1-9999,
+# anything else is 10: 0 would disable timeout(1)); the value is printed only when the source succeeded, with a
+# sentinel so a trailing newline is kept and refused rather than stripped. Nothing is exported here.
+# set-environment is time-boxed too (LANE_TMUX_SECS, same rule): a stopped or wedged server never holds the launch.
 # Proxy variables are not copied: settings.json env already carries them.
-# 0 set, or nothing to set · 1 set-environment failed (one stderr note). launch() never takes its status.
+# What this guarantees: THIS helper's write never puts an unlisted value in a tmux env. It does not clean a tmux env:
+# a tmux server inherits the environment of whatever started it (its global env), so a key the launcher itself carried
+# can reach every session of a server new-session started here, and an existing server may hold one already.
+# Limits (findings 4 and 6), not handled here:
+#  - a startup race: the lane's first pane starts before this write, so a teammate split before it finishes misses it;
+#  - tmux without the exact =name target (older than the documented syntax) fails the write: one note, nothing set;
+#    existing panes are never updated, and a pane's own env or a later session-env change can supersede the value;
+#  - a caller with set -x traces the read value and the set-environment argv (a listed placeholder only: an unlisted
+#    value is traced in the v= assignment, before it is refused);
+#  - the env file is sourced a second time here (the pane sources it too): a file that is not idempotent can give a
+#    different value or repeat side effects; it is trusted shell, not sandboxed (it can redefine printf, set traps, or
+#    leave descendants that hold the capture pipe past the time box).
+# 0 set, or nothing to set · 1 set-environment failed or timed out (one stderr note). launch() never takes its status.
+lane_placeholder_listed() {   # lane_placeholder_listed <value>: 0 when its sha256 is on the host's allowlist
+  local f="${LANE_PLACEHOLDER_LIST:-${XDG_CONFIG_HOME:-$HOME/.config}/dreamteam/placeholder-keys.sha256}" h m
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  [ "$(stat -c %u -- "$f" 2>/dev/null)" = "$(id -u)" ] || return 1
+  m=$(stat -c %a -- "$f" 2>/dev/null) || return 1
+  (( (8#$m & 8#022) == 0 )) || return 1
+  h=$(printf '%s' "$1" | sha256sum 2>/dev/null) || return 1
+  h=${h%% *}
+  [[ "$h" =~ ^[0-9a-f]{64}$ ]] || return 1
+  awk -v h="$h" 'tolower($1) == h { f = 1 } END { exit !f }' "$f" 2>/dev/null
+}
 lane_session_key() {
-  local v
-  v=$(env -u ANTHROPIC_API_KEY timeout --kill-after=1 "${LANE_ENV_READ_SECS:-10}" \
-        bash -c 'set +u; . "$1" >/dev/null 2>&1; printf "%s" "${ANTHROPIC_API_KEY-}"' _ "$ENVF" 2>/dev/null 9>&-) || v=""
+  local v rs="${LANE_ENV_READ_SECS:-10}" ts="${LANE_TMUX_SECS:-10}"
+  [[ "$rs" =~ ^[1-9][0-9]{0,3}$ ]] || rs=10
+  [[ "$ts" =~ ^[1-9][0-9]{0,3}$ ]] || ts=10
+  v=$(env -u ANTHROPIC_API_KEY timeout --kill-after=1 "$rs" \
+        bash -c 'set +u; . "$1" >/dev/null 2>&1 && printf "%s." "${ANTHROPIC_API_KEY-}"' _ "$ENVF" 2>/dev/null 9>&-) || v=""
+  v=${v%.}
   [ -n "$v" ] || return 0
   case "$v" in
-    sk-ant-*)
-      echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is shaped like a real API credential; not copied into the tmux session env" >&2
+    *$'\n'*|*$'\r'*)
+      echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file spans more than one line; not copied into the tmux session env" >&2
       return 0 ;;
   esac
-  tm set-environment -t "=$1" ANTHROPIC_API_KEY "$v" 2>/dev/null 9>&- && return 0
+  if ! lane_placeholder_listed "$v"; then
+    echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is not a listed placeholder; not copied into the tmux session env" >&2
+    return 0
+  fi
+  timeout --kill-after=1 "$ts" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} \
+    set-environment -t "=$1" ANTHROPIC_API_KEY "$v" 2>/dev/null 9>&- && return 0
   echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set in its tmux session env; a pane teammate there may start not logged in" >&2
   return 1
 }
@@ -131,7 +168,7 @@ launch() {
   # so a pane split later could never be named into it). Time-boxed, silent, and never the launch's result: a lane
   # that could not be named still runs, in tmux's scope, until the next `lane-slice.sh name`.
   # the placeholder key for pane teammates (friction 5a263cd): after the session exists, never the launch's result
-  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi
+  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi   # || : so a caller with set -e is never stopped by it
   if [ "$rc" = 0 ] && [ "${#run[@]}" -gt 0 ]; then
     timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$1" > /dev/null 2>&1 9>&- \
       || echo "lane-launch-lib: lane $1 is not named yet (lane-slice.sh name did not finish); it runs in tmux's own scope" >&2

@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # perturb-lane-session-key.sh: tests/test-lane-session-key.sh must be able to go red. Each mutant edits a COPY of
 # scripts/lib/lane-launch-lib.sh (one at a time); a mutant whose text is not found exactly once FAILS this runner
-# (NOT APPLIED). A mutant may carry a second OLD/NEW pair, applied after the first.
+# (NOT APPLIED). A mutant may carry a second OLD/NEW pair, applied after the first. Each test run is bounded
+# (PERTURB_RUN_SECS, default 600): a mutant that hangs the suite counts as caught by the bound, and says so.
+# Usage: perturb-lane-session-key.sh [N …]   (only the mutants numbered N; all when none is given)
+# PERTURB_ANCHORS_ONLY=1: apply each mutant and report it, run no test (a cheap check that every anchor is found once).
 set -uo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/var/tmp}/perturb-lsk.XXXXXX"); trap 'rm -rf -- "${W:?}"' EXIT
-L=scripts/lib/lane-launch-lib.sh; bad=0; n=0
+L=scripts/lib/lane-launch-lib.sh; bad=0; n=0; WANT=" $* "
 copy() { rm -rf "$W/c"; mkdir -p "$W/c/scripts/lib"; cp "$R/$L" "$W/c/$L"; }
-run() { LANE_LAUNCH_LIB="$W/c/$L" bash "$R/tests/test-lane-session-key.sh" > "$W/out" 2>&1; }
-copy; if run; then echo "  ok: the unchanged copy passes"; else echo "  FAIL: the unchanged copy fails: $(grep -m2 FAIL "$W/out" | tr '\n' ' ')"; bad=1; fi
+run() { LANE_LAUNCH_LIB="$W/c/$L" timeout --kill-after=10 "${PERTURB_RUN_SECS:-600}" bash "$R/tests/test-lane-session-key.sh" > "$W/out" 2>&1; }
+if [ "${PERTURB_ANCHORS_ONLY:-}" = 1 ]; then :; else copy; if run; then echo "  ok: the unchanged copy passes"; else echo "  FAIL: the unchanged copy fails: $(grep -m2 FAIL "$W/out" | tr '\n' ' ')"; bad=1; fi; fi
 mut() {   # mut NAME OLD NEW [OLD2 NEW2]
-  n=$((n + 1)); copy
+  n=$((n + 1))
+  case "$WANT" in "  "|*" $n "*) ;; *) return 0 ;; esac
+  copy
   OLD=$2 NEW=$3 OLD2=${4-} NEW2=${5-} python3 -I -c 'import os, sys
 p = sys.argv[1]; s = open(p).read()
 for o, w in ((os.environ["OLD"], os.environ["NEW"]), (os.environ["OLD2"], os.environ["NEW2"])):
@@ -19,24 +24,47 @@ for o, w in ((os.environ["OLD"], os.environ["NEW"]), (os.environ["OLD2"], os.env
     s = s.replace(o, w)
 open(p, "w").write(s)' "$W/c/$L"
   case $? in
-    0) if run; then echo "  FAIL: $1 survives"; bad=1; else echo "  ok: $1 is caught ($(grep -m1 '^FAIL' "$W/out" | cut -c1-90))"; fi ;;
-    *) echo "  FAIL: $1 NOT APPLIED (text not found exactly once)"; bad=1 ;;
+    0) if [ "${PERTURB_ANCHORS_ONLY:-}" = 1 ]; then echo "  ok: M$n $1 applies"; return 0; fi
+       run; local rc=$?
+       if [ "$rc" = 0 ]; then echo "  FAIL: M$n $1 survives"; bad=1
+       elif [ "$rc" = 124 ] || [ "$rc" = 137 ]; then echo "  ok: M$n $1 is caught by the run bound (exit $rc)"
+       else echo "  ok: M$n $1 is caught ($(grep -m1 '^FAIL' "$W/out" | cut -c1-90))"; fi ;;
+    *) echo "  FAIL: M$n $1 NOT APPLIED (text not found exactly once)"; bad=1 ;;
   esac
 }
-mut "the placeholder check removed"        '    sk-ant-*)' '    sk-ant-NEVER-MATCHES-*)'
-mut "the target dropped"                   'tm set-environment -t "=$1" ANTHROPIC_API_KEY' 'tm set-environment ANTHROPIC_API_KEY'
-mut "the target not exact (no =)"          'tm set-environment -t "=$1" ANTHROPIC_API_KEY' 'tm set-environment -t "$1" ANTHROPIC_API_KEY'
-mut "called before new-session"            '  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi' '' \
-                                           '  local cmd="bash -lc' '  lane_session_key "$1"
-  local cmd="bash -lc'
-mut "called when new-session failed"       '  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi' '  lane_session_key "$1"'
-mut "rc taken from set-environment"        '  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi' '  if [ "$rc" = 0 ]; then lane_session_key "$1"; rc=$?; fi'
-mut "the launcher's own variable counts"   'v=$(env -u ANTHROPIC_API_KEY timeout' 'v=$(env timeout'
-mut "env-file output reaches the value"    '. "$1" >/dev/null 2>&1; printf' '. "$1" 2>/dev/null; printf'
-mut "the credential note names the value"  'in the env file is shaped like a real API credential; not copied' 'in the env file ($v) is shaped like a real API credential; not copied'
-mut "no note for a credential"             '      echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is shaped' '      : "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is shaped'
-mut "no note when set-environment fails"   '  echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set' '  : "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set'
-mut "an empty value is set"                '  [ -n "$v" ] || return 0
+# finding 1: the allowlist
+mut "the allowlist check removed"            '  if ! lane_placeholder_listed "$v"; then' '  if false; then'
+mut "a guard that blocks only the one fake key" '  if ! lane_placeholder_listed "$v"; then' '  if [ "$v" = "sk-ant-FAKE-test-only-not-a-key" ]; then'
+mut "a prefix test instead of the allowlist" '  if ! lane_placeholder_listed "$v"; then' '  if [[ "$v" == sk-ant-* ]]; then'
+mut "an allowlist symlink accepted"          '  [ -f "$f" ] && [ ! -L "$f" ] || return 1' '  [ -f "$f" ] || return 1'
+mut "an allowlist writable by others accepted" '  (( (8#$m & 8#022) == 0 )) || return 1' '  true'
+# finding 2: the read
+mut "the launcher's own variable counts"     'v=$(env -u ANTHROPIC_API_KEY timeout' 'v=$(env timeout'
+mut "env-file output reaches the value"      '. "$1" >/dev/null 2>&1 && printf' '. "$1" 2>/dev/null && printf'
+mut "a failed source still prints"           '>/dev/null 2>&1 && printf "%s."' '>/dev/null 2>&1; printf "%s."'
+mut "no || v= (a failing reader's output kept)" '2>/dev/null 9>&-) || v=""' '2>/dev/null 9>&-)'
+mut "no sentinel (a trailing newline stripped)" 'printf "%s." "${ANTHROPIC_API_KEY-}"' 'printf "%s" "${ANTHROPIC_API_KEY-}"'
+mut "a value on two lines not refused"       "    *\$'\\n'*|*\$'\\r'*)" "    *\$'\\x01'*)"
+mut "an empty value is judged"               '  [ -n "$v" ] || return 0
   case "$v" in' '  case "$v" in'
+# finding 3: bounds and the caller
+mut "no read timeout"                        'timeout --kill-after=1 "$rs" \' '\'
+mut "LANE_ENV_READ_SECS=0 disables the bound" '  [[ "$rs" =~ ^[1-9][0-9]{0,3}$ ]] || rs=10' ''
+mut "no set-environment timeout"             '  timeout --kill-after=1 "$ts" tmux' '  tmux'
+mut "no || : (set -e stops the caller)"      '  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi' '  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi'
+mut "9>&- removed from the reader"           '2>/dev/null 9>&-) || v=""' '2>/dev/null) || v=""'
+mut "9>&- removed from set-environment"      'ANTHROPIC_API_KEY "$v" 2>/dev/null 9>&- && return 0' 'ANTHROPIC_API_KEY "$v" 2>/dev/null && return 0'
+# targeting and order
+mut "the target dropped"                     'set-environment -t "=$1" ANTHROPIC_API_KEY' 'set-environment ANTHROPIC_API_KEY'
+mut "the target not exact (no =)"            'set-environment -t "=$1" ANTHROPIC_API_KEY' 'set-environment -t "$1" ANTHROPIC_API_KEY'
+mut "called before new-session"              '  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi' '' \
+                                             '  local cmd="bash -lc' '  lane_session_key "$1" || :
+  local cmd="bash -lc'
+mut "called when new-session failed"         '  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi' '  lane_session_key "$1" || :'
+mut "rc taken from set-environment"          '  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi' '  if [ "$rc" = 0 ]; then lane_session_key "$1" || rc=$?; fi'
+# the notes
+mut "the unlisted note names the value"      'ANTHROPIC_API_KEY in the env file is not a listed placeholder' 'ANTHROPIC_API_KEY ($v) in the env file is not a listed placeholder'
+mut "no note for an unlisted value"          '    echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is not a listed' '    : "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is not a listed'
+mut "no note when set-environment fails"     '  echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set' '  : "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set'
 echo "perturb-lane-session-key: $n mutants, problems=$bad"
 exit "$bad"
