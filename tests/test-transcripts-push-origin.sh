@@ -14,10 +14,12 @@ trap '[ -z "$SPID" ] || kill "$SPID" 2>/dev/null; chmod -R u+rwx "$TMP" 2>/dev/n
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
-export HOME="$TMP/home" XDG_STATE_HOME="$TMP/state" XDG_RUNTIME_DIR="$TMP/xrd" DREAMTEAM_CHECKS_DIR="$TMP/checks" \
+# XDG_CONFIG_HOME too (xreview r3 on 498): an inherited one would let the helper find the runner's real Syncthing
+# config.xml and query its API in the "no Syncthing" case
+export HOME="$TMP/home" XDG_STATE_HOME="$TMP/state" XDG_CONFIG_HOME="$TMP/xch" XDG_RUNTIME_DIR="$TMP/xrd" DREAMTEAM_CHECKS_DIR="$TMP/checks" \
        DREAMTEAM_CHECK_HOST=familiar CLAUDE_PLUGIN_ROOT="$ROOT"
 mkdir -p "$HOME/.claude/projects/projA" "$XDG_RUNTIME_DIR"
-unset TRANSCRIPTS_APPEND TRANSCRIPTS_MAX_MB TRANSCRIPTS_QUIET_S TRANSCRIPTS_ORIGIN TRANSCRIPTS_ST_CONFIG TRANSCRIPTS_ST_API
+unset TRANSCRIPTS_APPEND TRANSCRIPTS_MAX_MB TRANSCRIPTS_QUIET_S TRANSCRIPTS_ORIGIN TRANSCRIPTS_ST_CONFIG TRANSCRIPTS_ST_API TRANSCRIPTS_ORIGIN_BUDGET_S TRANSCRIPTS_ORIGIN_DEADLINE
 SRC="$HOME/.claude/projects"; SHARE="$TMP/share"; DEST="$SHARE/transcripts/hostA"; mkdir -p "$SHARE"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/mp"; chmod +x "$TMP/mp"
 export TRANSCRIPTS_SRC="$SRC" TRANSCRIPTS_MOUNT="$SHARE" TRANSCRIPTS_MOUNTPOINT_CMD="$TMP/mp" TRANSCRIPTS_MIN_FREE_GB=0 \
@@ -40,9 +42,15 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b)))
         self.end_headers(); self.wfile.write(b)
     def do_GET(self):
-        if self.headers.get("X-API-Key") != KEY: return self.reply(403, {})
         u = urllib.parse.urlsplit(self.path); q = dict(urllib.parse.parse_qsl(u.query))
+        if u.path == "/leak":   # where $STUB/statusredirect points: any request that arrives here followed a redirect
+            with open(os.path.join(STUB, "leaked"), "a") as f: f.write("key\n" if self.headers.get("X-API-Key") else "nokey\n")
+            return self.reply(200, {"myID": ME + "-XXXXXXX-YYYYYYY"})
+        if self.headers.get("X-API-Key") != KEY: return self.reply(403, {})
         if u.path == "/rest/system/status":
+            if os.path.exists(os.path.join(STUB, "statusredirect")):
+                self.send_response(302); self.send_header("Location", "http://127.0.0.1:%d/leak" % self.server.server_address[1])
+                self.send_header("Content-Length", "0"); self.end_headers(); return
             sd = os.path.join(STUB, "statusdelay")
             if os.path.exists(sd): import time; time.sleep(float(open(sd).read().strip() or 0))
             if os.path.exists(os.path.join(STUB, "statustrickle")):
@@ -199,6 +207,30 @@ TRANSCRIPTS_ORIGIN=off bash "$TP" >/dev/null 2>&1; L=$(chk)
 [ -e "$DEST/projA/foreign.jsonl" ] && grep -q 'origin filter off' <<<"$L" && ok "TRANSCRIPTS_ORIGIN=off: everything sent, said" || bad "off: [$L]"
 TRANSCRIPTS_ORIGIN=bogus bash "$TP" >/dev/null 2>&1; L=$(chk)
 grep -q ' fail ' <<<"$L" && ok "a bad TRANSCRIPTS_ORIGIN value is a fail line" || bad "bogus origin: [$L]"
+
+# 7b. TRANSCRIPTS_ORIGIN_BUDGET_S is checked before any arithmetic (xreview r3 on 498): anything but whole seconds
+#     from 1 to 86400 is a fail line naming the setting, and nothing is sent
+for v in abc 1.5 0 -5 ' 7' 1e3 86401 '2+3' 'x[$(touch '"$TMP"'/pwned)]'; do
+  rm -rf "$DEST"; mkdir -p "$DEST"; rm -f "$DREAMTEAM_CHECKS_DIR"/transcripts-push*
+  TRANSCRIPTS_ORIGIN_BUDGET_S="$v" bash "$TP" >/dev/null 2>&1; L=$(chk)
+  [ -z "$(sent)" ] && grep -q ' fail ' <<<"$L" && grep -q 'TRANSCRIPTS_ORIGIN_BUDGET_S' <<<"$L" \
+    && ok "budget '$v': a fail line naming the setting, nothing sent" || bad "budget '$v': [$L] sent=[$(sent)]"
+done
+[ ! -e "$TMP/pwned" ] && ok "a budget value is never evaluated as shell arithmetic" || bad "a budget value ran a command"
+rm -rf "$DEST"; mkdir -p "$DEST"
+TRANSCRIPTS_ORIGIN_BUDGET_S=60 bash "$TP" >/dev/null 2>&1; L=$(chk)
+grep -q 'projA/own.jsonl' <<<"$(sent)" && [ ! -e "$DEST/projA/foreign.jsonl" ] && ! grep -q ' fail ' <<<"$L" \
+  && ok "budget 60: the filter runs as usual" || bad "budget 60: [$L] sent=[$(sent)]"
+
+# 7c. a redirect from the API is never followed: the request carrying X-API-Key does not go to the Location
+#     (xreview r3 on 498); the status call fails, so nothing is sent and the pass is a warn
+rm -rf "$DEST"; mkdir -p "$DEST"; rm -f "$STUB/leaked"; : > "$STUB/statusredirect"
+bash "$TP" >/dev/null 2>&1; L=$(chk); rm -f "$STUB/statusredirect"
+[ ! -e "$STUB/leaked" ] && ok "a 302 from the API is not followed (nothing reached the Location)" || bad "redirect followed: $(cat "$STUB/leaked")"
+[ -z "$(sent)" ] && grep -q ' warn ' <<<"$L" && grep -q 'Syncthing' <<<"$L" \
+  && ok "a redirected status call: nothing sent, a warn naming Syncthing" || bad "redirect line: [$L] sent=[$(sent)]"
+[ "$XDG_CONFIG_HOME" = "$TMP/xch" ] && [ ! -e "$XDG_CONFIG_HOME/syncthing" ] \
+  && ok "the suite's XDG_CONFIG_HOME is its own (no runner config can be found)" || bad "XDG_CONFIG_HOME not pinned: [$XDG_CONFIG_HOME]"
 
 # 8. parity with claude-config#302 origin_is_me (the same table both tools must agree on)
 par=$(python3 - "$ROOT/scripts/lib" <<'PY'

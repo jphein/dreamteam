@@ -259,6 +259,12 @@ APPEND="${TRANSCRIPTS_APPEND-0}"
 case "$APPEND" in 0|1) ;; *) check_line "$CHECK" fail "TRANSCRIPTS_APPEND must be 0 or 1 (got '$APPEND')" "$OWNER"; exit $? ;; esac
 ORIGIN="${TRANSCRIPTS_ORIGIN-syncthing}"
 case "$ORIGIN" in syncthing|off) ;; *) check_line "$CHECK" fail "TRANSCRIPTS_ORIGIN must be syncthing or off (got '$ORIGIN')" "$OWNER"; exit $? ;; esac
+# the origin phase's budget, checked as text before any arithmetic (xreview r3 on 498): bash arithmetic on a raw value
+# evaluates names and subscripts, and an expansion error there skipped the whole filter block (every transcript sent)
+OBUDGET="${TRANSCRIPTS_ORIGIN_BUDGET_S:-300}"
+if ! [[ "$OBUDGET" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$OBUDGET" -gt 86400 ]; then
+  check_line "$CHECK" fail "TRANSCRIPTS_ORIGIN_BUDGET_S must be whole seconds from 1 to 86400" "$OWNER"; exit $?
+fi
 DEFMAX=300; DEFQUIET=120; [ "$APPEND" = 1 ] && { DEFMAX=999999; DEFQUIET=0; }
 VERIFYH="${TRANSCRIPTS_VERIFY_H-24}"; VCHUNK="${TRANSCRIPTS_VERIFY_CHUNK_MB-2048}"; VCHUNKS="${TRANSCRIPTS_VERIFY_CHUNK_S-1200}"; VERIFY=0
 VSTAMP="$STATE/transcripts-push.verified"; VCUR="$STATE/transcripts-push.verify-cursor"; VRETRY="$STATE/transcripts-push.verify-retry"
@@ -376,7 +382,7 @@ else
     || { rm -f -- "${osum:-}"; check_line "$CHECK" fail "cannot create a temp file" "$OWNER"; exit $?; }
   trap 'rm -f -- "$list" "$big" "$rout" "$act" "$osum" "$ofil"; mux_close' EXIT
   ofor=0; ounk=0; ofl=0; omode=""
-  odl=$(( $(date +%s) + ${TRANSCRIPTS_ORIGIN_BUDGET_S:-300} ))
+  odl=$(( $(date +%s) + OBUDGET ))
   for ol in "$list" "$big" "$act"; do
     if ! TRANSCRIPTS_ORIGIN_DEADLINE="$odl" python3 -I "$ROOT/scripts/lib/st_origin.py" --src "$SRC" --summary "$osum" \
          < "$ol" > "$ofil" 2>/dev/null \
