@@ -569,7 +569,7 @@ head -n 1 "$T/d17/job.log" | grep -q '^heavy-run: unit heavy-run-lane_x-[0-9]*-[
   && ok "a heavy unit's log: first line names class heavy" || bad "18g heavy log: $(head -n 1 "$T/d17/job.log")"
 unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_HOSTS STUB_PRIO_LOG
 # lane-tmp. The job runs through scripts/lane-tmp-run.sh beside this script: its TMPDIR is a private directory,
-# ~/.cache/hr/<id> (short, so a unix socket under it fits), gone after the run, whatever --who or LANE. A --host run is
+# ~/.cache/hr/<id> (short: headroom for a unix socket under it), gone after the run, whatever --who or LANE. A --host run is
 # wrapped on the far side, by that tree's copy, under that host's HOME (the stub ssh's per-host HOME).
 LANE=not-this bash "$S" --wait 20 --who lt-who -- bash -c 'echo "$TMPDIR" > "$0"; touch "$TMPDIR/x"; exit 5' "$T/lt1" 2> "$T/elt1"; rc=$?
 t=$(cat "$T/lt1" 2>/dev/null)
