@@ -27,10 +27,11 @@ export LANE_TMP_BASE="$B"
 # (XDG_RUNTIME_DIR). It says ext4 unless STUB_FSTYPE says otherwise, or the path it is asked about (its third argument,
 # as `df --output=fstype -- PATH`) is STUB_TMPFS_UNDER or below it, or STUB_TMPFS_SECOND names a counter file and this
 # is its second call or later (a mount that appears between the check and the mkdir). STUB_DF_MKDIR makes a directory
-# while df runs (another job making the base). Section 5.
+# while df runs (another job making the base); STUB_DF_FAIL makes df fail with no output. Section 5.
 mkdir -p "$T/shim"
 cat > "$T/shim/df" <<'SH'
 #!/bin/sh
+[ -n "${STUB_DF_FAIL:-}" ] && exit 1
 [ -n "${STUB_DF_MKDIR:-}" ] && mkdir -p "$STUB_DF_MKDIR"
 t=${STUB_FSTYPE:-ext4}
 if [ -n "${STUB_TMPFS_UNDER:-}" ]; then case "$3" in "$STUB_TMPFS_UNDER"|"$STUB_TMPFS_UNDER"/*) t=tmpfs ;; esac; fi
@@ -110,6 +111,12 @@ STUB_TMPFS_SECOND="$T/dfn" LANE_TMP_BASE="$T/late/b3" bash "$S" touch "$T/ran5f"
 [ $rc -eq 78 ] && [ ! -e "$T/ran5f" ] && [ -d "$T/late/b3" ] && [ -z "$(ls -A "$T/late/b3")" ] \
   && ok "a tmpfs found after the mkdir: 78, not run, the empty base left" || bad "late tmpfs: rc $rc [$(cat "$T/e5f")]"
 
+# a filesystem type that cannot be read is not taken for a disk (xreview r3 of 568): 78, not run; allowed when asked
+STUB_DF_FAIL=1 LANE_TMP_BASE="$T/nodf" bash "$S" touch "$T/ran5g" 2> "$T/e5g"; rc=$?
+[ $rc -eq 78 ] && [ ! -e "$T/ran5g" ] && ok "df fails: 78, not run" || bad "df fails: rc $rc [$(cat "$T/e5g")]"
+STUB_DF_FAIL=1 LANE_TMP_ALLOW_TMPFS=1 LANE_TMP_BASE="$T/nodf" bash "$S" touch "$T/ran5h" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran5h" ] && ok "df fails with LANE_TMP_ALLOW_TMPFS=1: runs" || bad "df fails, allowed: rc $rc"
+
 # 6. a base that cannot be made: 70, the command never runs; no command: 64
 : > "$T/afile"
 LANE_TMP_BASE="$T/afile/sub" bash "$S" touch "$T/ran6" 2>/dev/null; rc=$?
@@ -130,8 +137,12 @@ for e in LANE=testlane HEAVY_RUN_WHO=whoz LANE=../escape 'LANE=x y'; do
   t=$(dflt "$e")
   [[ "$t" =~ ^"$h"/\.cache/hr/[A-Za-z0-9]{6}$ ]] && ok "$e: the same short default (${t#"$h/"})" || bad "$e: '$t'"
 done
-[ -z "$(ls -A "$h/.cache/hr")" ] && ok "nothing is left under the default base (hidden names too)" || bad "left: $(ls -A "$h/.cache/hr")"
+[ -d "$h/.cache/hr" ] && [ -z "$(ls -A "$h/.cache/hr")" ] && ok "nothing is left under the default base (hidden names too)" || bad "left: $(ls -A "$h/.cache/hr")"
 [ "$(ls -A "$h/.cache")" = hr ] && [ ! -e "$h/escape" ] && ok "nothing made under ~/.cache but hr (hidden names too)" || bad "made: $(ls -A "$h/.cache")"
+# a HOME that is a symlink keeps its own short spelling in TMPDIR (the check reads the canonical path; xreview r3 of 568)
+hlong="$T/$(printf 'r%.0s' $(seq 1 40))"; mkdir -p "$hlong"; ln -s "$hlong" "$T/hs"
+t=$(env -u LANE_TMP_BASE HOME="$T/hs" bash "$S" bash -c 'echo "$TMPDIR"' 2>/dev/null)
+[[ "$t" =~ ^"$T/hs"/\.cache/hr/[A-Za-z0-9]{6}$ ]] && ok "a symlinked HOME: TMPDIR keeps HOME's spelling (${#t} bytes)" || bad "symlinked HOME: '$t'"
 # a long HOME still runs, and nothing is said (this script's stderr is the job's)
 hl="$T/$(printf 'L%.0s' $(seq 1 40))"; mkdir -p "$hl"
 t=$(env -u LANE_TMP_BASE HOME="$hl" bash "$S" bash -c 'echo "$TMPDIR"' 2> "$T/e7l"); rc=$?
