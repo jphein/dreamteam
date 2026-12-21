@@ -192,5 +192,31 @@ t=$(env -u LANE_TMP_BASE HOME="$hl" bash "$S" bash -c 'echo "$TMPDIR"' 2> "$T/e7
 [ $rc -eq 0 ] && [[ "$t" =~ ^"$hl"/\.cache/hr/[A-Za-z0-9]{6}$ ]] && [ ! -s "$T/e7l" ] && ok "a long HOME (${#t}-byte TMPDIR) runs, nothing said" \
   || bad "long HOME: rc $rc '$t' [$(cat "$T/e7l")]"
 
+
+# 8. the base is never writable by group or others: ssh-mux's trust check (scripts/lib/ssh-mux.sh mux_trusted) refuses a
+# socket root under a group-writable ancestor, so a base made 0775 under umask 002 sent every heavy-run job without the
+# mux and turned test-transcripts-push-mux red on a lane host (main red 12-20). A base this script makes is 0700, with
+# every directory -p makes on the way; one this user already owns loses its group and other write bits.
+mode() { stat -c %a -- "$1" 2>/dev/null; }
+rm -rf -- "$T/b8"; mkdir -p "$T/b8"
+rc=0; (umask 002; LANE_TMP_BASE="$T/b8/new/hr" bash "$S" true) 2>"$T/e8a" || rc=$?
+[ $rc -eq 0 ] && [ "$(mode "$T/b8/new/hr")" = 700 ] && [ "$(mode "$T/b8/new")" = 700 ] \
+  && ok "a base made under umask 002 is 0700, and so is each directory made on the way" \
+  || bad "base made under umask 002: rc $rc, base $(mode "$T/b8/new/hr"), parent $(mode "$T/b8/new") [$(cat "$T/e8a")]"
+mkdir -p "$T/b8/old/hr"; chmod 775 "$T/b8/old/hr"
+rc=0; LANE_TMP_BASE="$T/b8/old/hr" bash "$S" true 2>"$T/e8b" || rc=$?
+m=$(mode "$T/b8/old/hr")
+[ $rc -eq 0 ] && [ -n "$m" ] && [ $(( 8#$m & 8#022 )) -eq 0 ] && [ ! -s "$T/e8b" ] \
+  && ok "an existing 0775 base this user owns loses group and other write ($m), nothing said" \
+  || bad "existing 0775 base: rc $rc, mode $m [$(cat "$T/e8b")]"
+chmod 2770 "$T/b8/old/hr"
+rc=0; LANE_TMP_BASE="$T/b8/old/hr" bash "$S" true 2>/dev/null || rc=$?
+m=$(mode "$T/b8/old/hr")
+[ $rc -eq 0 ] && [ "$m" = 2750 ] && ok "only the write bits go: setgid and read stay (2770 to $m)" || bad "2770 base: rc $rc, mode $m"
+chmod g-s,755 "$T/b8/old/hr"
+rc=0; got=$(LANE_TMP_BASE="$T/b8/old/hr" bash "$S" sh -c 'stat -c %a -- "$TMPDIR"') || rc=$?
+[ $rc -eq 0 ] && [ "$got" = 700 ] && [ "$(mode "$T/b8/old/hr")" = 755 ] \
+  && ok "a 0755 base is left as it is; the run directory is 0700" || bad "0755 base: rc $rc, run dir $got, base $(mode "$T/b8/old/hr")"
+
 echo "lane-tmp-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
