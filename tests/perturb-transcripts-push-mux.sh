@@ -27,8 +27,8 @@ mut "reclaim ignores the run.* name"      lib "s/-name 'run.\\*' //"
 mut "reclaim takes a 20 min old dir"      lib 's/-mmin +"\${MUX_STALE_MIN:-50}"/-mmin +15/'
 mut "namespace symlink allowed (stat follows)" lib 's/\[ ! -L "\$ns" \] \&\& //; s/stat -c %a -- "\$ns"/stat -L -c %a -- "$ns"/; s/ || \[ "\$rd" != "\$ns\/\${MUX_DIR##\*\/}" \]//'   # the realpath-inside check overlaps: off as well
 mut "namespace mode not checked"         lib 's/ \&\& \[ "\$(stat -c %a -- "\$ns" 2>\/dev\/null)" = 700 \]//'
-mut "path characters not checked"         lib 's/if ! \[\[ "\$MUX_DIR\/m" =~ \^\[A-Za-z0-9\/._-\]+\$ \]\] || /if /'
-mut "path length not checked"             lib 's/ || \[ "\${#MUX_DIR}" -gt 80 \]//'
+mut "path characters not checked"         lib 's/\[\[ "\$ns\/run.XXXXXX\/m" =~ \^\[A-Za-z0-9\/._-\]+\$ \]\] \&\& //'
+mut "path length not checked"             lib 's/ \&\& \[ \$(( \${#ns} + 11 )) -le 80 \]//'
 mut "master without ControlPersist=no"    lib 's/-o ControlPersist=no/-o ControlPersist=10m/'
 mut "master sleep too short (330 s)"      tp  's/^MUX_SLEEP_S=2760;/MUX_SLEEP_S=330;/'
 mut "rssh never uses the mux"             tp  's/^  if \[ "\${#MUX\[@\]}" -gt 0 \]; then$/  if false; then/'
@@ -48,5 +48,18 @@ mut "namespace identity not compared"       lib 's/if \[ "\$(stat -c %d:%i -- "\
 mut "failed attempt's partial output emitted"  tp  's/^    case "\$rc" in 124|137|255) MUX=(); MUXE="" ;;/    case "$rc" in 124|137|255) [ -z "$out" ] || printf "%s\\n" "$out"; MUX=(); MUXE="" ;;/'
 mut "first attempt's finished files lost"      tp  's/^      prev=\$(grep -E .*; MUX=(); MUXE=""$/      prev=""; MUX=(); MUXE=""/'
 mut "a file both attempts sent counted twice"  tp  's/if (!(n in s)) {/if (1) {/'
+# Flow 923f96dd: the short root
+mut "base characters not checked"           lib 's/^  \[\[ "\$base" =~ \^\[A-Za-z0-9\/._-\]+\$ \]\] || return 1 /  true /'
+mut "short-root parent not trusted"         lib 's/^  par=\$(mux_root_parent) \&\& mux_trusted "\$par" || return 1/  par=$(mux_root_parent) || return 1/; s/ || ! mux_trusted "\$par"//'
+mut "short root symlink allowed"            lib 's/^  mux_private "\$sr" || return 1/  [ -d "$sr" ] || return 1/; s/ || ! mux_private "\$sr"//; s/ || \[ "\$rd" != "\$ns\/\${MUX_DIR##\*\/}" \]//'   # the realpath-inside check overlaps: off as well
+mut "short root mode not checked"           lib 's/^  mux_private "\$sr" || return 1/  [ -d "$sr" ] \&\& [ ! -L "$sr" ] || return 1/; s/ || ! mux_private "\$sr"//'
+mut "one namespace for every base"          lib 's/printf .%s. "\$base\/\${MUX_NS:-dreamteam-ssh-mux}" | sha256sum/printf "%s" "${MUX_NS:-dreamteam-ssh-mux}" | sha256sum/'
+mut "XDG_RUNTIME_DIR of any length used"    lib 's/+ 43 )) -le 80 \]/+ 43 )) -le 999 ]/'
+mut "no /tmp fallback (the base instead)"   lib "s/^  printf '\/tmp'\$/  printf '%s' \"\${XDG_RUNTIME_DIR:-\$HOME\/.cache}\"/"
+mut "reclaim across the short root"         lib 's/^  find "\$ns" -mindepth 1 -maxdepth 1/  find "$sr" -mindepth 1 -maxdepth 2/'
+# xreview r1 of 558: the namespace width (finding 4) and the cleanup after a detected swap (finding 2)
+mut "an 8-hex namespace"                    lib 's/h=\${h:0:24} \&\& \[\[ "\$h" =~ \^\[0-9a-f\]{24}\$ \]\]/h=${h:0:8} \&\& [[ "$h" =~ ^[0-9a-f]{8}$ ]]/'
+mut "a recursive cleanup after a detected swap" lib 's/^    rmdir -- "\$MUX_DIR" 2>\/dev\/null; MUX_DIR=""; return 1/    rm -rf -- "$MUX_DIR"; MUX_DIR=""; return 1/'
+mut "no cleanup after a detected swap"      lib 's/^    rmdir -- "\$MUX_DIR" 2>\/dev\/null; MUX_DIR=""; return 1/    MUX_DIR=""; return 1/'
 echo "----"; echo "mutants: $n, red: $dead, not applied or not built: $bad"
 [ "$dead" -eq "$n" ] && [ "$bad" -eq 0 ]

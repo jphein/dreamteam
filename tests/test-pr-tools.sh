@@ -59,10 +59,20 @@ done
 [ "$seen_api" = "1" ] || { echo "stub: only 'gh api' is supported (got: $path)" >&2; exit 1; }
 echo "$method $path$extra" >> "$LOG"
 key=$(printf '%s' "${path%%\?*}" | tr '/' '_')
+# <METHOD>_<key>.http = an HTTP error, as the real gh reports one (probed 2026-12-19 with a 404): the raw body on
+# stdout (the --jq filter is NOT applied), "gh: <message> (HTTP <code>)" on stderr, exit 1. First line: the code.
+h="$FIX/${method}_${key}.http"
+if [ -f "$h" ]; then
+  code=$(head -n 1 "$h"); body=$(tail -n +2 "$h")
+  printf '%s' "$body"; echo "gh: $(jq -r '.message' <<< "$body") (HTTP $code)" >&2; exit 1
+fi
 f="$FIX/${method}_${key}.json"
 [ -f "$f" ] || f="$FIX/GET_${key}.json"
 [ -f "$f" ] || { echo "stub: no fixture for $method $path" >&2; exit 1; }
-jq -r "$jqf" < "$f"
+jq -r "$jqf" < "$f"; jrc=$?
+# <METHOD>_<key>.exit = the exit code after the answer (a wrapper that says merged but exits non-zero)
+x="$FIX/${method}_${key}.exit"; if [ -f "$x" ]; then exit "$(cat "$x")"; fi
+exit "$jrc"
 GHEOF
 chmod +x "$TMP/gh"
 export STUB_FIX="$FIX" STUB_LOG="$TMP/calls.log"
@@ -106,23 +116,23 @@ if bash -n "$GATE" && bash -n "$MERGE" && bash -n "$CASCADE"; then
   pass "pr-gate.sh, pr-merge.sh, cascade.sh all pass bash -n"
 else fail "a script has a syntax error"; fi
 
-pull 1 aaaa1111 false open false feat/x main
-checks aaaa1111 "test-linux@success@completed" "lint@success@completed" "test-macos@skipped@completed"
+pull 1 aaaa111100000000000000000000000000000000 false open false feat/x main
+checks aaaa111100000000000000000000000000000000 "test-linux@success@completed" "lint@success@completed" "test-macos@skipped@completed"
 run "$GATE" o/r 1
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'GATE OK'; then
   pass "exit 0 + GATE OK when every check concluded success/skipped"
 else fail "green PR did not pass the gate — exit $RC: $OUT"; fi
 
 # ── #1: a blank conclusion is a RUNNING check, not a pass.
-pull 2 bbbb2222 false open false feat/y main
-checks bbbb2222 "test-linux@success@completed" "test-macos@@in_progress"
+pull 2 bbbb222200000000000000000000000000000000 false open false feat/y main
+checks bbbb222200000000000000000000000000000000 "test-linux@success@completed" "test-macos@@in_progress"
 run "$GATE" o/r 2
 if [ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'still RUNNING'; then
   pass "exit 1 on a blank conclusion — a RUNNING check is not a passing one"
 else fail "gate passed a still-running check — exit $RC: $OUT"; fi
 
-pull 3 cccc3333 false open false feat/z main
-checks cccc3333 "test-linux@failure@completed" "lint@success@completed"
+pull 3 cccc333300000000000000000000000000000000 false open false feat/z main
+checks cccc333300000000000000000000000000000000 "test-linux@failure@completed" "lint@success@completed"
 run "$GATE" o/r 3
 if [ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'NOT GREEN: test-linux'; then
   pass "exit 1 and names the failing check"
@@ -137,8 +147,8 @@ else fail "piping the gate would hide the failure entirely"; fi
 
 # ignored external apps are COUNTED OUT but NAMED — a silent ignore is how a
 # required check hides behind a glob.
-pull 4 dddd4444 false open false feat/w main
-checks dddd4444 "test-linux@success@completed" "CodeRabbit@@queued" "DeepSource: Analysis@@queued"
+pull 4 dddd444400000000000000000000000000000000 false open false feat/w main
+checks dddd444400000000000000000000000000000000 "test-linux@success@completed" "CodeRabbit@@queued" "DeepSource: Analysis@@queued"
 run "$GATE" o/r 4
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'ignored 2 external'; then
   pass "ignores never-concluding external apps AND lists them"
@@ -163,15 +173,15 @@ if [ "$RC" -eq 1 ]; then
   pass "an EMPTY ignore list means ignore nothing (not 'restore the defaults')"
 else fail "empty ignore list silently reverted to the default — exit $RC"; fi
 
-pull 5 eeee5555 true open false feat/draft main
-checks eeee5555 "test-linux@success@completed"
+pull 5 eeee555500000000000000000000000000000000 true open false feat/draft main
+checks eeee555500000000000000000000000000000000 "test-linux@success@completed"
 run "$GATE" o/r 5
 if [ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -qi 'DRAFT'; then
   pass "exit 1 on a draft PR even when its checks are green"
 else fail "draft PR not caught — exit $RC: $OUT"; fi
 
-pull 6 ffff6666 false open false feat/nociv main
-checks ffff6666
+pull 6 ffff666600000000000000000000000000000000 false open false feat/nociv main
+checks ffff666600000000000000000000000000000000
 run "$GATE" o/r 6
 if [ "$RC" -eq 4 ]; then
   pass "exit 4 (distinct from 1) when the repo has no check runs at all — 'no CI' is not 'red'"
@@ -272,6 +282,59 @@ if [ "$RC" -eq 0 ] && ! grep -q '^PUT' "$TMP/calls.log" && printf '%s' "$OUT" | 
   pass "--method merge before --dry-run: the other order works too, nothing merged"
 else fail "--method merge --dry-run — exit $RC; calls: $(cat "$TMP/calls.log") out: $OUT"; fi
 
+# ── friction row 2026-11-10 22:5x: a merge job passed a 7-char sha as the sha guard, GitHub refused (422), the job
+#    printed the error and exited 0, and the PR sat unmerged. --gated-sha takes the full 40-hex sha only (exit 2 before
+#    any API call), and a merge the API did not make exits 3 with GitHub's own words.
+H1=aaaa111100000000000000000000000000000000
+usage_case "--gated-sha of 7 chars (the friction row's case)"  --gated-sha aaaa111 o/r 1
+usage_case "--gated-sha of 39 hex"                             --gated-sha "${H1:0:39}" o/r 1
+usage_case "--gated-sha of 41 hex"                             --gated-sha "${H1}0" o/r 1
+usage_case "--gated-sha of 40 chars, not hex"                  --gated-sha "${H1:0:39}g" o/r 1
+run "$MERGE" --gated-sha aaaa111 o/r 1
+if grep -q '40' "$TMP/err"; then pass "a short --gated-sha is told the full 40-hex sha is needed"
+else fail "short --gated-sha message — exit $RC; err: $(cat "$TMP/err")"; fi
+# negative control: the full sha, in either case, is the head and skips the duplicate gate
+: > "$TMP/calls.log"
+run "$MERGE" --gated-sha "${H1^^}" o/r 1
+if [ "$RC" -eq 0 ] && ! grep -q 'check-runs' "$TMP/calls.log" && grep -q 'PUT repos/o/r/pulls/1/merge' "$TMP/calls.log"; then
+  pass "--gated-sha with the full head sha in upper case is the head: gate skipped, merged"
+else fail "upper-case full --gated-sha — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+
+mv "$FIX/PUT_repos_o_r_pulls_1_merge.json" "$FIX/PUT_repos_o_r_pulls_1_merge.json.ok"
+printf '409\n{"message":"Head branch was modified. Review and try the merge again.","status":"409"}\n' > "$FIX/PUT_repos_o_r_pulls_1_merge.http"
+: > "$TMP/calls.log"
+run "$MERGE" o/r 1
+if [ "$RC" -eq 3 ] && grep -q 'PUT repos/o/r/pulls/1/merge' "$TMP/calls.log" && ! printf '%s' "$OUT" | grep -q '^MERGED' \
+   && grep -q 'Head branch was modified' "$TMP/err" && grep -q 'HTTP 409' "$TMP/err"; then
+  pass "a merge call the API refuses (HTTP 409) exits 3 and prints GitHub's message"
+else fail "refused merge — exit $RC; out: $OUT; err: $(cat "$TMP/err")"; fi
+rm -f "$FIX/PUT_repos_o_r_pulls_1_merge.http"
+# a wrapper that swallows the status: exit 0 with a body that says it did not merge
+printf '{"merged":false,"message":"Pull Request is not mergeable"}\n' > "$FIX/PUT_repos_o_r_pulls_1_merge.json"
+: > "$TMP/calls.log"
+run "$MERGE" o/r 1
+if [ "$RC" -eq 3 ] && ! printf '%s' "$OUT" | grep -q '^MERGED' && grep -q 'not mergeable' "$TMP/err"; then
+  pass "an exit-0 answer without merged:true is not a merge: exit 3 with the message"
+else fail "merged:false with exit 0 — exit $RC; out: $OUT; err: $(cat "$TMP/err")"; fi
+printf '\n' > "$FIX/PUT_repos_o_r_pulls_1_merge.json"
+run "$MERGE" o/r 1
+if [ "$RC" -eq 3 ] && ! printf '%s' "$OUT" | grep -q '^MERGED'; then pass "an empty answer from the merge call is not a merge (exit 3)"
+else fail "empty merge answer — exit $RC; out: $OUT"; fi
+printf '{"merged":true,"sha":"9999abcd0000"}\n' > "$FIX/PUT_repos_o_r_pulls_1_merge.json"; echo 22 > "$FIX/PUT_repos_o_r_pulls_1_merge.exit"
+run "$MERGE" o/r 1
+if [ "$RC" -eq 3 ] && ! printf '%s' "$OUT" | grep -q '^MERGED' && grep -q 'exit 22' "$TMP/err"; then
+  pass "a non-zero exit from the merge call is not a merge, whatever the body says (exit 3, the code named)"
+else fail "merge call exit 22 — exit $RC; out: $OUT; err: $(cat "$TMP/err")"; fi
+rm -f "$FIX/PUT_repos_o_r_pulls_1_merge.exit"
+mv "$FIX/PUT_repos_o_r_pulls_1_merge.json.ok" "$FIX/PUT_repos_o_r_pulls_1_merge.json"
+# the head read from the API is the merge's sha guard: anything but 40 hex refuses before the PUT
+pull 11 abc1234 false open false feat/shorthead main
+checks abc1234 "test-linux@success@completed"
+: > "$TMP/calls.log"
+run "$MERGE" o/r 11
+if [ "$RC" -eq 3 ] && ! grep -q '^PUT' "$TMP/calls.log"; then pass "a PR head that is not a 40-hex sha is refused before the merge call (exit 3)"
+else fail "short API head — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+
 : > "$TMP/calls.log"
 run "$MERGE" o/r 3       # the red PR
 if [ "$RC" -eq 1 ] && ! grep -q '^PUT' "$TMP/calls.log"; then
@@ -297,8 +360,8 @@ else fail "cascade did not complete — exit $RC: $OUT"; fi
 
 # BEHIND base → stop and name the lane, WITHOUT merging. This is the whole
 # just-in-time protocol: its CI ran against the old base, so it is not trustworthy.
-pull 7 7777aaaa false open false feat/behind main
-checks 7777aaaa "test-linux@success@completed"
+pull 7 7777aaaa00000000000000000000000000000000 false open false feat/behind main
+checks 7777aaaa00000000000000000000000000000000 "test-linux@success@completed"
 fixture GET_repos_o_r_compare_main...feat_behind <<< '{"behind_by":3}'
 : > "$TMP/calls.log"
 run "$CASCADE" o/r 7:morpheus-lane
@@ -314,7 +377,7 @@ else fail "unnamed-lane path wrong — exit $RC: $OUT"; fi
 
 # idempotence: an already-merged PR is skipped, so a stopped cascade can simply
 # be re-run rather than hand-edited.
-pull 8 8888aaaa false closed true feat/done main
+pull 8 8888aaaa00000000000000000000000000000000 false closed true feat/done main
 : > "$TMP/calls.log"
 run "$CASCADE" --dry-run o/r 8 1
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'SKIP o/r#8 — already merged'; then
@@ -331,8 +394,8 @@ else fail "cascade continued past a stop; calls: $(cat "$TMP/calls.log")"; fi
 # ── F2: a repo with NO CI (palace-daemon has no .github/) gates as 4, not 1.
 #        Treating that as "not green — re-run later" is advice that can never
 #        come true: there is nothing to wait for.
-pull 9 9999cccc false open false feat/nocichk main
-checks 9999cccc
+pull 9 9999cccc00000000000000000000000000000000 false open false feat/nocichk main
+checks 9999cccc00000000000000000000000000000000
 fixture GET_repos_o_r_compare_main...feat_nocichk <<< '{"behind_by":0}'
 fixture PUT_repos_o_r_pulls_9_merge <<< '{"merged":true,"sha":"9999abcd0000"}'
 : > "$TMP/calls.log"
@@ -365,8 +428,8 @@ else fail "--allow-no-ci laundered a red PR — exit $RC"; fi
 #        that means "unknown" silently becomes "up to date" — then it merges an
 #        unrebased PR. This is the fail-open direction, on the one question the
 #        cascade exists to answer.
-pull 10 aaaa0001 false open false feat/nullcmp main
-checks aaaa0001 "test-linux@success@completed"
+pull 10 aaaa000100000000000000000000000000000000 false open false feat/nullcmp main
+checks aaaa000100000000000000000000000000000000 "test-linux@success@completed"
 fixture GET_repos_o_r_compare_main...feat_nullcmp <<< '{"no_behind_field":true}'
 : > "$TMP/calls.log"
 run "$CASCADE" o/r 10
@@ -384,7 +447,7 @@ if [ "$gates" -le 1 ]; then
 else fail "cascade double-gated: $gates check-runs reads for one PR"; fi
 
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha aaaa1111 o/r 1
+run "$MERGE" --gated-sha aaaa111100000000000000000000000000000000 o/r 1
 if [ "$RC" -eq 0 ] && ! grep -q 'check-runs' "$TMP/calls.log"; then
   pass "--gated-sha skips the duplicate gate when the head is unchanged"
 else fail "--gated-sha still re-gated — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
@@ -393,7 +456,7 @@ else fail "--gated-sha still re-gated — exit $RC; calls: $(cat "$TMP/calls.log
 # the force-push race the plain --skip-gate design would have merged straight
 # through.
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha stale0000 o/r 1
+run "$MERGE" --gated-sha 0123456789abcdef0123456789abcdef01234567 o/r 1
 if grep -q 'check-runs' "$TMP/calls.log"; then
   pass "--gated-sha RE-GATES when the head moved since it was cleared (force-push race)"
 else fail "--gated-sha trusted a stale sha — calls: $(cat "$TMP/calls.log")"; fi

@@ -13,7 +13,7 @@ trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 # Every test run gets a hard bound (Sen 2026-12-15: a mutant that hangs the test counts as killed, never as hung).
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
 # because a killed test never reaches its EXIT trap.
-TMO=${MUTANT_TIMEOUT:-60}
+TMO=${MUTANT_TIMEOUT:-150}   # the suite takes ~60 s since section 17 (detach and cap)
 runtest() {   # 0 green, 1 red, 124 killed at the bound
   local rc
   mkdir -p -- "$PT/x"
@@ -55,12 +55,14 @@ mutant "holder file left behind"   'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && 
 mutant "holder not written"        "printf ${Q}%s\\n${Q} \"\$line\" > \"\$HOLDER.\$\$\" && mv -f -- \"\$HOLDER.\$\$\" \"\$HOLDER\"" ':'
 mutant "no cleaning"               "| LC_ALL=C tr -c ${Q}[:print:]${Q} ${Q}?${Q} |"   '|'
 mutant "symlink lock followed"     'if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then' 'if false; then'
-mutant "job inherits the lock"     'env --default-signal=HUP,INT -- "$@" 9>&-'     'env --default-signal=HUP,INT -- "$@"'
-mutant "status not CMD's"          'env --default-signal=HUP,INT -- "$@" 9>&-'     'env --default-signal=HUP,INT -- "$@" 9>&-; exit 0'
-mutant "inherited ignores kept"    'env --default-signal=HUP,INT -- "$@" 9>&-'     '"$@" 9>&-'
-mutant "only HUP reset"            'env --default-signal=HUP,INT -- "$@" 9>&-'     'env --default-signal=HUP -- "$@" 9>&-'
+mutant "job inherits the lock"     'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP,INT -- "${JOB[@]}"'
+mutant "status not CMD's"          'fi
+exit "$r"'                                       'fi
+exit 0'
+mutant "inherited ignores kept"    'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     '"${JOB[@]}" 9>&-'
+mutant "only HUP reset"            'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP -- "${JOB[@]}" 9>&-'
 mutant "old env fallback silent"   'echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2' ':'
-mutant "old env drops the job"     $'  "$@" 9>&-\nfi'                              $'  :\nfi'
+mutant "old env drops the job"     $'  "${JOB[@]}" 9>&- <&0 &\nfi'                       $'  : &\nfi'
 mutant "octal wait"                'WAIT=$((10#$WAIT))'                           'WAIT=$((WAIT))'
 mutant "who ignores env"           'WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"' 'WHO="${USER:-$(id -un)}"'
 mutant "stale note missing"        'h="$h (pid $pid gone: a stale holder file; the lock is held by something else)"' ':'
@@ -94,5 +96,43 @@ mutant "probe ignores DIR"         'cd -- $(q "$DIR") 2>/dev/null || exit 3;'   
 mutant "probe ignores script"      '[ -f $(q "$SELF") ] || exit 4;'               'true;'
 mutant "bad host name accepted"    'okname "$h" || { echo'                         'true || { echo'
 mutant "--dir alone accepted"      '[ "$DIRSET" = 0 ] || [ -n "$HOST" ] ||'       'true ||'
+# detached, or capped (friction ffbb05b, 2026-12-19). No mutant makes the cap ignore --attached AND drop the
+# HEAVY_RUN_CAPPED guard at once: that run caps itself again and again, each in a new process group the bound cannot reach.
+mutant "cap ignored"               '[ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ]' '[ "$ATTACHED" = 0 ] && false'
+mutant "--attached ignored"        '--attached) ATTACHED=1; shift ;;'             '--attached) shift ;;'
+mutant "capped run capped again"   ' && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then'      '; then'
+mutant "cap default not 60"        '|| MAX=60'                                     '|| MAX=600'
+mutant "stop is not 124"           'run it again with --detach LOG" >&2; exit 124 ;;' 'run it again with --detach LOG" >&2; exit 0 ;;'
+mutant "status lost under cap"     '-- "$@"; r=$?
+  case $r in'                                                                       '-- "$@"; r=0
+  case $r in'
+mutant "probe capped"              'if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$ATTACHED" = 0 ] && [ -n'
+mutant "this host recapped"        'att=""; [ "$pick" != "$ME" ] || att=" --attached"' 'att=""'
+mutant "detach status line lost"   'bash "$@"; echo "heavy-run: exit $? at'       'bash "$@"; echo "heavy-run: ran at'
+mutant "detach env leaks"          'envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do' 'envs=(); for v in $(compgen -e); do'
+mutant "detach drops HEAVY_RUN_"   'for v in ${!HEAVY_RUN_@}; do envs+='           'for v in ; do envs+='
+mutant "relative log allowed"      'case $DETACH in /*) ;; *)'                    'case $DETACH in *) ;; /*)'
+mutant "dir-less log allowed"      '[ -d "$(dirname -- "$DETACH")" ] ||'          'true ||'
+mutant "detach with attached"      '[ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] ||'   'true ||'
+mutant "probe with detach"         '[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } ||' 'true ||'
+mutant "unit start failure is 0"   '[ "$r" = 0 ] || { echo "heavy-run: systemd-run could not start' 'true || { echo "heavy-run: systemd-run could not start'
+mutant "not a user unit"           '--user --collect --quiet'                      '--collect --quiet'
+# --small (Flow bf75f578): this host only, never a gate host, under ionice -c3 nice -n 15, on its own lock; the class named
+mutant "small: ionice dropped"     '[ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"' ':'
+mutant "small: nice dropped"       'set -- ionice -c3 nice -n 15 -- "$@"'         'set -- ionice -c3 -- "$@"'
+mutant "small: io class not idle"  'set -- ionice -c3 nice'                        'set -- ionice -c2 nice'
+mutant "small: the heavy lock"     'LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}' 'LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}'
+mutant "small: default heavy path" '${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}' '${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-job.lock}'
+mutant "small: gate refusal gone"  '[ "${g%%.*}" != "$SHORT" ] ||'                'true ||'
+mutant "small: gate name not short" '[ "${g%%.*}" != "$SHORT" ]'                  '[ "$g" != "$SHORT" ]'
+mutant "small: no name, no refusal" '[ -n "$SHORT" ] || { echo'                    'true || { echo'
+mutant "small: --host allowed"     '[ -z "$HOST" ] || { echo "heavy-run: --small runs on this host' 'true || { echo "heavy-run: --small runs on this host'
+mutant "small: unit or cap drops it" '[ "$CLASS" = heavy ] || AGAIN+=(--small); }' ':; }'
+mutant "small: probe line"         'echo "heavy-run: free (class small)"'          'echo "heavy-run: free"'
+mutant "class: holder word wrong"  'class=$CLASS $tok'                             'class=heavy $tok'
+mutant "class: pick word wrong"    '), class small" >&2'                           '), class heavy" >&2'
+mutant "class: unit word wrong"    'heavy-run "$unit.service" "$CLASS"'            'heavy-run "$unit.service" heavy'
+mutant "class: host pick unnamed"  '($said), class $CLASS"'                        '($said)"'
+mutant "class: waiting line heavy" '(one $CLASS job per host)'                     '(one heavy job per host)'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

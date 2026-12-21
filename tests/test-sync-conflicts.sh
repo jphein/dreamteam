@@ -221,5 +221,35 @@ rm -f "$A/repo/src/sync-conflicts-archive-notes.sync-conflict-20261117-000009-AB
 out=$(DREAMTEAM_SYNC_SKIP_DIRS="scratch/backups" bash "$S")
 case "$out" in "CHECK sync-conflicts fail · a skip name holds a slash · "*) ok "a skip name with a slash is refused" ;; *) bad "slash skip: '$out'" ;; esac
 
+# --- 12. #249 round-2 notes. Own roots, own state: the sections above leave their own memory and copies.
+# (a) a fall BELOW the baseline while a rise is still owed keeps the pending peak; the owed mail goes out after the
+#     hour, naming that peak, and only once
+R2="$TMP/r2"; mkdir -p "$R2/d"; T1=$((T0 + 100000))
+at2() { XDG_STATE_HOME="$TMP/state2" DREAMTEAM_SYNC_ROOTS="$R2" DREAMTEAM_SYNC_SKIP_DIRS="" DREAMTEAM_NOW=$((T1 + $1)) bash "$S" 2>/dev/null; }
+M2="$TMP/state2/dreamteam/sync-conflicts.mailed"
+for k in 1 2 3; do touch "$R2/d/c$k.sync-conflict-20261117-00000$k-ABCDEFG.txt"; done
+n=$(mails); at2 0 >/dev/null
+[ "$(mails)" = $((n + 1)) ] && [ "$(cat "$M2")" = "3 $T1 0" ] && ok "r2 (a) setup: 0 → 3 is mailed; memory 3 <mail> 0" || bad "r2 (a) setup: mails $(mails) vs $n, mem $(cat "$M2" 2>&1)"
+touch "$R2/d/c4.sync-conflict-20261117-000004-ABCDEFG.txt" "$R2/d/c5.sync-conflict-20261117-000005-ABCDEFG.txt"
+at2 600 >/dev/null
+[ "$(cat "$M2")" = "3 $T1 5" ] && ok "r2 (a): a rise to 5 inside the hour is held (pending 5)" || bad "r2 (a) held: $(cat "$M2")"
+rm -f "$R2/d/c1."* "$R2/d/c2."* "$R2/d/c3."*
+at2 1200 >/dev/null
+[ "$(cat "$M2")" = "2 $T1 5" ] && [ "$(mails)" = $((n + 1)) ] && ok "r2 (a): a fall BELOW the baseline while owed: memory 2 <last mail> 5 (baseline lowered, peak kept, no mail)" || bad "r2 (a) fall below: mem $(cat "$M2"), mails $(mails)"
+at2 3600 >/dev/null
+[ "$(mails)" = $((n + 2)) ] && tail -1 "$TMP/mail.log" | grep -q '2 conflict copies.*(was 2, peak 5) on ' && [ "$(cat "$M2")" = "2 $((T1 + 3600)) 0" ] \
+  && ok "r2 (a): after the hour the owed mail goes out, naming the peak; the debt is cleared" || bad "r2 (a) delivery: mails $(mails) vs $n, mem $(cat "$M2"), last $(tail -1 "$TMP/mail.log")"
+at2 7300 >/dev/null
+[ "$(mails)" = $((n + 2)) ] && ok "r2 (a): and it is not sent again" || bad "r2 (a) repeat: mails $(mails) vs $((n + 2))"
+# (b) skip names are matched EXACTLY, as names: one with a space, one that looks like a find operator (-delete).
+#     Nothing is removed (sentinels unchanged), the near-miss name `my` is walked, and both odd names are skipped.
+R3="$TMP/r3"; mkdir -p "$R3/my backups" "$R3/my" "$R3/-delete" "$R3/x"
+touch "$R3/my backups/a.sync-conflict-20261117-000001-ABCDEFG.txt" "$R3/my/b.sync-conflict-20261117-000002-ABCDEFG.txt" \
+      "$R3/-delete/c.sync-conflict-20261117-000003-ABCDEFG.txt" "$R3/x/sentinel.sync-conflict-20261117-000004-ABCDEFG.txt" "$R3/x/plain.txt"
+snap() { (cd "$R3" && find . -printf '%p %s\n' | sort | sha256sum); }
+s0=$(snap)
+out=$(XDG_STATE_HOME="$TMP/state3" DREAMTEAM_SYNC_ROOTS="$R3" DREAMTEAM_SYNC_SKIP_DIRS="my backups:-delete" bash "$S" 2>/dev/null)
+[ "$s0" = "$(snap)" ] && ok "r2 (b): a skip name that looks like an operator (-delete) removes nothing (every file unchanged)" || bad "r2 (b): files changed under $R3"
+case "$out" in "CHECK sync-conflicts warn · 2 conflict copies"*", 2 kept dirs skipped · "*) ok "r2 (b): 'my backups' and '-delete' are skipped by exact name; 'my' is walked (2 counted, 2 skipped)" ;; *) bad "r2 (b) line: '$out'" ;; esac
 echo "----"; echo "sync-conflicts: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
