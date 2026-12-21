@@ -68,6 +68,7 @@ gate() {  # a call; --as lane-t leads unless the call brings its own --as or NOA
 ran() { [ -f "$STUB_REC/argv" ]; }
 argv_is() { cmp -s <(printf '%s\0' "$@") "$STUB_REC/argv"; }
 refused() { [ "$RC" = 126 ] && ! ran && [ "$(wc -l < "$TMP/err")" = 1 ]; }
+refused_for() { [ "$RC" = 126 ] && ! ran && grep -qF -- "$1" "$TMP/err"; }
 lastlog() { tail -n 1 "$LOG"; }
 
 # ── 1. allowed calls
@@ -130,12 +131,23 @@ for a in '-F=body=@/etc/passwd' '-iFbody=@/etc/passwd' '-iF body=@/etc/passwd' '
   read -ra A <<< "$a"; gate gh api "${A[@]}"; t "gh api $a: refused" refused
 done
 gate gh api;                      t "gh api with no endpoint: refused" refused
+# xreview r2 of 536, finding 2: a dot segment, plain or percent-encoded, is refused; an encoded slash inside a segment runs
+for a in 'repos/o/r/../x' 'repos/o/r/./x' 'repos/o/r/%2e%2e/x' 'repos/o/r/%2E%2e/x' 'repos/o/r/a%2F..%2Fb' 'repos/o/r/..'; do
+  gate gh api "$a"; t "gh api $a (a dot segment): refused" refused
+done
+gate gh api 'repos/o/r/git/ref/heads/feat%2Fx'; t "gh api with an encoded slash in a segment: runs" argv_is api 'repos/o/r/git/ref/heads/feat%2Fx'
 gate gh api user -H $'Accept: x\r\nHost: evil'; t "gh api: a header with a line break: refused" refused
 # gmail-fetch's argparse takes an unambiguous prefix (--att = --attach): every prefix of a refused flag is refused too
 for a in '--att f' '--atta=f' '--bod x' '--body-f f' '--fil f' '--fr f' '--ou f' '--o=f'; do
   read -ra A <<< "$a"; gate gmail-fetch draft-create "${A[@]}"; t "gmail-fetch draft-create $a (a prefix): refused" refused
 done
 gate gmail-fetch draft-create --subject s --to a@example.com; t "gmail-fetch draft-create --subject --to: runs" argv_is draft-create --subject s --to a@example.com
+# xreview r2 of 536, finding 3: the installed gmail-fetch defines no short option but -h; every short option is refused,
+# classified as argparse does (one dash, then not a dash, and no space)
+for a in '-o f' '-a f' '-h' '-bx'; do
+  read -ra A <<< "$a"; gate gmail-fetch draft-create --subject s --to a@example.com "${A[@]}"; t "gmail-fetch draft-create $a (a short option): refused" refused
+done
+gate gmail-fetch search '-in:spam from:a@example.com'; t "gmail-fetch search: a query starting with - and holding a space runs" argv_is search '-in:spam from:a@example.com'
 # --as
 for w in Bad -x 'a b' a/b 'x;y' '' "$(printf 'a%.0s' $(seq 33))" 'é'; do gate --as "$w" gh api user; t "--as '${w:0:12}': refused" refused; done
 gate --as;                        t "--as with nothing after it: refused" refused
@@ -168,6 +180,25 @@ t "env: a caller HOME does not move the gate's config (the call runs)" bash -c '
 t "env: HOME is the trusted home; GH_HOST, GH_TOKEN, GH_CONFIG_DIR, XDG_CONFIG_HOME, LD_PRELOAD, SSH_ORIGINAL_COMMAND unset" \
   bash -c 'e=$(tr "\0" "\n" < "$0"); grep -qx "HOME=$1" <<< "$e" && ! grep -qE "^(GH_HOST|GH_TOKEN|GH_CONFIG_DIR|XDG_CONFIG_HOME|LD_PRELOAD|SSH_ORIGINAL_COMMAND|SSH_CONNECTION)=" <<< "$e"' "$STUB_REC/fullenv" "$HOME"
 t "env: PATH is the fixed list" bash -c 'tr "\0" "\n" < "$0" | grep -qx "PATH=$1/.local/bin:/usr/local/bin:/usr/bin:/bin"' "$STUB_REC/fullenv" "$HOME"
+# xreview r2 of 536, finding 1: a variable that changes how a program STARTS (the loader, libc, Python, a shell) must never
+# reach the gate. The fix is sshd's (AcceptEnv, PermitUserEnvironment no: a provisioning check); the gate refuses when it
+# sees one, and runs as python3 -I, so no PYTHON* variable changes what it imports before that check
+genv() {  # genv NAME=VALUE: a valid call with one extra variable in the gate's own environment
+  rm -rf "$STUB_REC"; rm -f "$HOME/stub_rc"
+  SSH_ORIGINAL_COMMAND="$(wire --as lane-t gh api user)" SSH_CONNECTION="192.0.2.7 50000 192.0.2.1 22" \
+    env "$1" timeout 30 "$GATE" "${KEYARGS[@]}" < /dev/null > "$TMP/out" 2> "$TMP/err"; RC=$?
+}
+for v in LD_PRELOAD=/nonexistent.so LD_LIBRARY_PATH=/nonexistent LD_AUDIT=/nonexistent.so PYTHONPATH=/nonexistent \
+         PYTHONHOME=/nonexistent PYTHONSTARTUP=/nonexistent BASH_ENV=/nonexistent ENV=/nonexistent SHELLOPTS=xtrace \
+         'BASH_FUNC_x%%=() { :; }' GCONV_PATH=/nonexistent GLIBC_TUNABLES=glibc.malloc.check=3 MALLOC_TRACE=/nonexistent \
+         LOCPATH=/nonexistent NLSPATH=/nonexistent HOSTALIASES=/nonexistent LC_ALL=/nonexistent LANG=../x; do
+  genv "$v"; t "a start-up variable in the gate's environment (${v%%=*}): refused, named" refused_for "${v%%=*}"
+done
+genv LC_ALL=C.UTF-8; t "a plain locale value (LC_ALL=C.UTF-8, as sshd's AcceptEnv passes): runs" ran
+genv COLORTERM=truecolor; t "COLORTERM (sshd's default AcceptEnv): runs" ran
+mkdir -p "$TMP/pyinj"; printf 'open("%s/pyinj/ran", "w").close()\n' "$TMP" > "$TMP/pyinj/sitecustomize.py"
+genv PYTHONPATH="$TMP/pyinj"
+t "python3 -I: a sitecustomize on PYTHONPATH never runs, and the call is refused" bash -c '[ "$0" = 126 ] && [ ! -e "$1" ]' "$RC" "$TMP/pyinj/ran"
 # tools.conf
 printf 'gmail-fetch=%s\n' "$TMP/tools/gmail-fetch" > "$CONF"
 mkdir -p "$TMP/onpath"; cp "$TMP/tools/stub" "$TMP/onpath/gh"; chmod +x "$TMP/onpath/gh"
@@ -292,8 +323,19 @@ ln -sfn "$R/.local/share/claude/versions/9.9.8" "$R/.local/bin/claude"
 cat > "$PB/ssh" <<EOF
 #!/usr/bin/env bash
 while [ \$# -gt 0 ]; do case "\$1" in -o|-i|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done
-echo "\$1" >> "$TMP/pin-hosts"; shift
-HOME="$R" bash -c "\$*"
+echo "\$1" >> "$TMP/pin-hosts"; shift; c="\$*"
+# fault seams for claude-pin's failure paths (xreview r2 of 536, findings 4 and 5)
+case "\$c" in *readlink*) [ "\${FAKE_READLINK_FAIL:-0}" = 1 ] && exit 255 ;; esac
+case "\$c" in *mkdir*.pin.lock*) [ "\${FAKE_PIN_BETWEEN:-0}" = 1 ] && ln -sfn "$R/.local/share/claude/versions/9.9.7" "$R/.local/bin/claude" ;; esac
+if [[ "\$c" == *"mv -T"* ]]; then
+  n=\$(( \$(cat "$TMP/swaps" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$TMP/swaps"
+  [ "\${FAKE_RESTORE_FAIL:-0}" = 1 ] && [ "\$n" -ge 2 ] && exit 1
+  HOME="$R" bash -c "\$c"; r=\$?
+  [ "\${FAKE_SWAP_LIE:-0}" = 1 ] && [ "\$n" = 1 ] && exit 255
+  [ "\${FAKE_TERM_AFTER_SWAP:-0}" = 1 ] && [ "\$n" = 1 ] && kill -TERM "\$PPID"
+  exit "\$r"
+fi
+HOME="$R" bash -c "\$c"
 EOF
 cat > "$PB/scp" <<EOF
 #!/usr/bin/env bash
@@ -308,7 +350,7 @@ cat > "$PB/pgrep" <<'EOF'
 [ "${FAKE_LIVE:-0}" = 1 ]
 EOF
 chmod +x "$PB/ssh" "$PB/scp" "$PB/pgrep"
-pin() { rm -f "$TMP/pin-hosts"; PATH="$PB:$PATH" bash "$PIN" "$@" > "$TMP/out" 2> "$TMP/err"; RC=$?; }
+pin() { rm -f "$TMP/pin-hosts" "$TMP/swaps"; PATH="$PB:$PATH" bash "$PIN" "$@" > "$TMP/out" 2> "$TMP/err"; RC=$?; }
 snap() { (cd "$R" && { find . -printf '%p %l\n'; find . -type f -exec sha256sum {} +; } | sort) > "$1"; }  # names, link targets and contents
 snap "$TMP/r0"
 FAKE_LIVE=1 pin lane.example
@@ -354,6 +396,30 @@ printf '#!/usr/bin/env bash\necho "9.9.5 (Claude Code)"\n' > "$HOME/.local/share
 ln -sfn "$HOME/.local/share/claude/versions/9.9.6" "$HOME/.local/bin/claude"
 pin lane.example
 t "claude-pin: a binary that reads back another version fails, the old link restored" bash -c '[ "$0" = 1 ] && [ "$(readlink "$1/.local/bin/claude")" = "$1/.local/share/claude/versions/9.9.8" ] && grep -q "9\.9\.5" "$2"' "$RC" "$R" "$TMP/err"
+# xreview r2 of 536, finding 4: the link to put back is read AFTER the lock: another pin that finished between this
+# pin's start and its lock (the seam relinks the target to 9.9.7 just before the lock is taken) is what gets restored
+mkver "$R" 9.9.7
+FAKE_PIN_BETWEEN=1 pin lane.example
+t "claude-pin: the link put back is the one found under the lock (another pin's 9.9.7), not the one seen before it" \
+  bash -c '[ "$0" = 1 ] && [ "$(readlink "$1/.local/bin/claude")" = "$1/.local/share/claude/versions/9.9.7" ]' "$RC" "$R"
+# finding 5: a failed read of the old link is not "no link"; a swap whose report is lost, a failed restore and an
+# interrupt after the swap each end with the old link back (or a plain statement that it is not)
+ln -sfn "$R/.local/share/claude/versions/9.9.8" "$R/.local/bin/claude"
+ln -sfn "$HOME/.local/share/claude/versions/9.9.9" "$HOME/.local/bin/claude"; snap "$TMP/r7"
+FAKE_READLINK_FAIL=1 pin lane.example
+snap "$TMP/r8"
+t "claude-pin: the old link cannot be read (ssh fails): refused, nothing changed" bash -c '[ "$0" != 0 ] && cmp -s "$1" "$2"' "$RC" "$TMP/r7" "$TMP/r8"
+FAKE_SWAP_LIE=1 pin lane.example
+t "claude-pin: the swap happened but its report was lost: exit 1, the old link put back" \
+  bash -c '[ "$0" = 1 ] && [ "$(readlink "$1/.local/bin/claude")" = "$1/.local/share/claude/versions/9.9.8" ]' "$RC" "$R"
+FAKE_TERM_AFTER_SWAP=1 pin lane.example
+t "claude-pin: TERM right after the swap: the old link put back, no lock left" \
+  bash -c '[ "$0" != 0 ] && [ "$(readlink "$1/.local/bin/claude")" = "$1/.local/share/claude/versions/9.9.8" ] && [ ! -e "$1/.local/share/claude/.pin.lock" ]' "$RC" "$R"
+ln -sfn "$HOME/.local/share/claude/versions/9.9.6" "$HOME/.local/bin/claude"
+FAKE_RESTORE_FAIL=1 pin lane.example
+t "claude-pin: a restore that fails is reported as NOT restored, never as put back" \
+  bash -c '[ "$0" = 1 ] && grep -q "COULD NOT" "$1" && ! grep -qi "put back" "$1"' "$RC" "$TMP/err"
+ln -sfn "$R/.local/share/claude/versions/9.9.8" "$R/.local/bin/claude"
 mkdir -p "$HOME/.local/share/claude/other"; cp "$HOME/.local/share/claude/versions/9.9.9" "$HOME/.local/share/claude/other/9.9.9"
 ln -sfn "$HOME/.local/share/claude/other/9.9.9" "$HOME/.local/bin/claude"
 pin lane.example --dry-run
