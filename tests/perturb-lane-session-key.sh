@@ -33,16 +33,21 @@ open(p, "w").write(s)' "$W/c/$L"
   esac
 }
 # finding 1: the allowlist
-mut "the allowlist check removed"            '  if ! lane_placeholder_listed "$v"; then' '  if false; then'
-mut "a guard that blocks only the one fake key" '  if ! lane_placeholder_listed "$v"; then' '  if [ "$v" = "sk-ant-FAKE-test-only-not-a-key" ]; then'
-mut "a prefix test instead of the allowlist" '  if ! lane_placeholder_listed "$v"; then' '  if [[ "$v" == sk-ant-* ]]; then'
-mut "an allowlist symlink accepted"          '  [ -f "$f" ] && [ ! -L "$f" ] || return 1' '  [ -f "$f" ] || return 1'
-mut "an allowlist writable by others accepted" '  (( (8#$m & 8#022) == 0 )) || return 1' '  true'
+mut "the allowlist check removed"            '  if ! lane_placeholder_listed "$v" "$rs"; then' '  if false; then'
+mut "a guard that blocks only the one fake key" '  if ! lane_placeholder_listed "$v" "$rs"; then' '  if [ "$v" = "sk-ant-FAKE-test-only-not-a-key" ]; then'
+mut "a prefix test instead of the allowlist" '  if ! lane_placeholder_listed "$v" "$rs"; then' '  if [[ "$v" == sk-ant-* ]]; then'
+mut "an allowlist symlink accepted"          'os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK' 'os.O_RDONLY | os.O_NONBLOCK'
+mut "an allowlist writable by others accepted" ' or st.st_mode & 0o022:' ':'
+# xreview r2 on dt#545, findings 1 and 3: the one open and what is checked on it
+mut "an allowlist not this user's accepted"  ' or st.st_uid != os.geteuid()' ''
+mut "an allowlist that is not a regular file accepted" 'not stat.S_ISREG(st.st_mode) or ' ''
+mut "the allowlist open may block (no O_NONBLOCK)" 'os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY' 'os.O_NOFOLLOW | os.O_NOCTTY'
+mut "a CR not refused"                       "    *\$'\\n'*|*\$'\\r'*)" "    *\$'\\n'*)"
 # finding 2: the read
 mut "the launcher's own variable counts"     'v=$(env -u ANTHROPIC_API_KEY timeout' 'v=$(env timeout'
 mut "env-file output reaches the value"      '. "$1" >/dev/null 2>&1 && printf' '. "$1" 2>/dev/null && printf'
 mut "a failed source still prints"           '>/dev/null 2>&1 && printf "%s."' '>/dev/null 2>&1; printf "%s."'
-mut "no || v= (a failing reader's output kept)" '2>/dev/null 9>&-) || v=""' '2>/dev/null 9>&-)'
+mut "no || v= (a failing reader's output kept)" '2>/dev/null) || v=""' '2>/dev/null)'
 mut "no sentinel (a trailing newline stripped)" 'printf "%s." "${ANTHROPIC_API_KEY-}"' 'printf "%s" "${ANTHROPIC_API_KEY-}"'
 mut "a value on two lines not refused"       "    *\$'\\n'*|*\$'\\r'*)" "    *\$'\\x01'*)"
 mut "an empty value is judged"               '  [ -n "$v" ] || return 0
@@ -50,18 +55,20 @@ mut "an empty value is judged"               '  [ -n "$v" ] || return 0
 # finding 3: bounds and the caller
 mut "no read timeout"                        'timeout --kill-after=1 "$rs" \' '\'
 mut "LANE_ENV_READ_SECS=0 disables the bound" '  [[ "$rs" =~ ^[1-9][0-9]{0,3}$ ]] || rs=10' ''
+mut "LANE_ENV_READ_SECS clamp loosened (0, 10000 pass)" '  [[ "$rs" =~ ^[1-9][0-9]{0,3}$ ]] || rs=10' '  [[ "$rs" =~ ^[0-9]+$ ]] || rs=10'
+mut "no LANE_TMUX_SECS clamp"                '  [[ "$ts" =~ ^[1-9][0-9]{0,3}$ ]] || ts=10' ''
+mut "LANE_TMUX_SECS clamp loosened (0, 10000 pass)" '  [[ "$ts" =~ ^[1-9][0-9]{0,3}$ ]] || ts=10' '  [[ "$ts" =~ ^[0-9]+$ ]] || ts=10'
 mut "no set-environment timeout"             '  timeout --kill-after=1 "$ts" tmux' '  tmux'
-mut "no || : (set -e stops the caller)"      '  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi' '  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi'
-mut "9>&- removed from the reader"           '2>/dev/null 9>&-) || v=""' '2>/dev/null) || v=""'
-mut "9>&- removed from set-environment"      'ANTHROPIC_API_KEY "$v" 2>/dev/null 9>&- && return 0' 'ANTHROPIC_API_KEY "$v" 2>/dev/null && return 0'
+mut "no || : (set -e stops the caller)"      '  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi' '  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi'
+mut "9>&- removed from the helper's call (xreview r2 on dt#545, finding 2)" 'lane_session_key "$1" 9>&- || :; fi' 'lane_session_key "$1" || :; fi'
 # targeting and order
 mut "the target dropped"                     'set-environment -t "=$1" ANTHROPIC_API_KEY' 'set-environment ANTHROPIC_API_KEY'
 mut "the target not exact (no =)"            'set-environment -t "=$1" ANTHROPIC_API_KEY' 'set-environment -t "$1" ANTHROPIC_API_KEY'
-mut "called before new-session"              '  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi' '' \
+mut "called before new-session"              '  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi' '' \
                                              '  local cmd="bash -lc' '  lane_session_key "$1" || :
   local cmd="bash -lc'
-mut "called when new-session failed"         '  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi' '  lane_session_key "$1" || :'
-mut "rc taken from set-environment"          '  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi' '  if [ "$rc" = 0 ]; then lane_session_key "$1" || rc=$?; fi'
+mut "called when new-session failed"         '  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi' '  lane_session_key "$1" || :'
+mut "rc taken from set-environment"          '  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi' '  if [ "$rc" = 0 ]; then lane_session_key "$1" || rc=$?; fi'
 # the notes
 mut "the unlisted note names the value"      'ANTHROPIC_API_KEY in the env file is not a listed placeholder' 'ANTHROPIC_API_KEY ($v) in the env file is not a listed placeholder'
 mut "no note for an unlisted value"          '    echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is not a listed' '    : "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is not a listed'

@@ -88,6 +88,12 @@ lane_settings() {
 # symlink, this user's, writable by nobody else. No file, or a value not on it, copies nothing; a value that spans
 # lines copies nothing; each gives one stderr note naming the variable, never the value. Hashes only: the file never
 # holds a value, and this repo holds neither.
+# The allowlist is opened ONCE (xreview r2 on dt#545, finding 1: checked by path and then read by path, a file swapped
+# in between was read unchecked, and a FIFO swapped in hung the launch): python3 opens it O_NOFOLLOW | O_NONBLOCK, and
+# the checks (regular file, this user's, no group or other write) are made on that OPENED descriptor, which is the one
+# read (at most 1 MiB; a larger file lists nothing). O_NOFOLLOW guards the last component only: the directories above
+# it are trusted as the user's own. The value reaches python3 on stdin, never argv; the whole check is time-boxed with
+# the read (LANE_ENV_READ_SECS). No python3, or any error: nothing is listed (fail closed).
 # The env file is read in a child shell with the launcher's own ANTHROPIC_API_KEY removed (only the env file
 # counts), its output discarded (it never reaches the value or launch's stdout), time-boxed (LANE_ENV_READ_SECS, 1-9999,
 # anything else is 10: 0 would disable timeout(1)); the value is printed only when the source succeeded, with a
@@ -107,23 +113,36 @@ lane_settings() {
 #    different value or repeat side effects; it is trusted shell, not sandboxed (it can redefine printf, set traps, or
 #    leave descendants that hold the capture pipe past the time box).
 # 0 set, or nothing to set · 1 set-environment failed or timed out (one stderr note). launch() never takes its status.
-lane_placeholder_listed() {   # lane_placeholder_listed <value>: 0 when its sha256 is on the host's allowlist
-  local f="${LANE_PLACEHOLDER_LIST:-${XDG_CONFIG_HOME:-$HOME/.config}/dreamteam/placeholder-keys.sha256}" h m
-  [ -f "$f" ] && [ ! -L "$f" ] || return 1
-  [ "$(stat -c %u -- "$f" 2>/dev/null)" = "$(id -u)" ] || return 1
-  m=$(stat -c %a -- "$f" 2>/dev/null) || return 1
-  (( (8#$m & 8#022) == 0 )) || return 1
-  h=$(printf '%s' "$1" | sha256sum 2>/dev/null) || return 1
-  h=${h%% *}
-  [[ "$h" =~ ^[0-9a-f]{64}$ ]] || return 1
-  awk -v h="$h" 'tolower($1) == h { f = 1 } END { exit !f }' "$f" 2>/dev/null
+lane_placeholder_listed() {   # lane_placeholder_listed <value> <secs>: 0 when its sha256 is on the host's allowlist
+  local f="${LANE_PLACEHOLDER_LIST:-${XDG_CONFIG_HOME:-$HOME/.config}/dreamteam/placeholder-keys.sha256}"
+  printf '%s' "$1" | timeout --kill-after=1 "$2" python3 -I -c 'import hashlib, os, stat, sys
+LIMIT = 1 << 20
+h = hashlib.sha256(sys.stdin.buffer.read()).hexdigest()
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+except OSError:
+    sys.exit(1)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+        sys.exit(1)
+    b = os.read(fd, LIMIT + 1)
+finally:
+    os.close(fd)
+if len(b) > LIMIT:
+    sys.exit(1)
+for line in b.split(b"\n"):
+    w = line.split()
+    if w and w[0].decode("ascii", "replace").lower() == h:
+        sys.exit(0)
+sys.exit(1)' "$f" 2>/dev/null
 }
 lane_session_key() {
   local v rs="${LANE_ENV_READ_SECS:-10}" ts="${LANE_TMUX_SECS:-10}"
   [[ "$rs" =~ ^[1-9][0-9]{0,3}$ ]] || rs=10
   [[ "$ts" =~ ^[1-9][0-9]{0,3}$ ]] || ts=10
   v=$(env -u ANTHROPIC_API_KEY timeout --kill-after=1 "$rs" \
-        bash -c 'set +u; . "$1" >/dev/null 2>&1 && printf "%s." "${ANTHROPIC_API_KEY-}"' _ "$ENVF" 2>/dev/null 9>&-) || v=""
+        bash -c 'set +u; . "$1" >/dev/null 2>&1 && printf "%s." "${ANTHROPIC_API_KEY-}"' _ "$ENVF" 2>/dev/null) || v=""
   v=${v%.}
   [ -n "$v" ] || return 0
   case "$v" in
@@ -131,12 +150,12 @@ lane_session_key() {
       echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file spans more than one line; not copied into the tmux session env" >&2
       return 0 ;;
   esac
-  if ! lane_placeholder_listed "$v"; then
+  if ! lane_placeholder_listed "$v" "$rs"; then
     echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is not a listed placeholder; not copied into the tmux session env" >&2
     return 0
   fi
   timeout --kill-after=1 "$ts" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} \
-    set-environment -t "=$1" ANTHROPIC_API_KEY "$v" 2>/dev/null 9>&- && return 0
+    set-environment -t "=$1" ANTHROPIC_API_KEY "$v" 2>/dev/null && return 0
   echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set in its tmux session env; a pane teammate there may start not logged in" >&2
   return 1
 }
@@ -168,7 +187,8 @@ launch() {
   # so a pane split later could never be named into it). Time-boxed, silent, and never the launch's result: a lane
   # that could not be named still runs, in tmux's scope, until the next `lane-slice.sh name`.
   # the placeholder key for pane teammates (friction 5a263cd): after the session exists, never the launch's result
-  if [ "$rc" = 0 ]; then lane_session_key "$1" || :; fi   # || : so a caller with set -e is never stopped by it
+  # 9>&- for the whole helper (xreview r2 on dt#545, finding 2): every command it starts runs without the lock
+  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi   # || : so a caller with set -e is never stopped by it
   if [ "$rc" = 0 ] && [ "${#run[@]}" -gt 0 ]; then
     timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$1" > /dev/null 2>&1 9>&- \
       || echo "lane-launch-lib: lane $1 is not named yet (lane-slice.sh name did not finish); it runs in tmux's own scope" >&2
