@@ -133,7 +133,7 @@ reset; mkdir -p "$NS"; chmod 777 "$NS"; run
 chk "a namespace that is ours but not 0700 = no mux, nothing created in it" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && nsempty && [ "$OUT" = "$WANT" ] && ! grep -q ControlPath "$T/log/calls"'
 reset; mkdir -p "$T/x y"; OUT=$(XDG_RUNTIME_DIR="$T/x y" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "a base with a space (rsync re-parses -e) = no master, the run is ok, -e untouched" '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && ! grep -q ControlPath "$T/log/calls" && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$T/x y/dreamteam-transcripts-push-mux" 2>/dev/null)" ]'
-LB="$T/$(printf 'd%.0s' $(seq 1 60))/$(printf 'e%.0s' $(seq 1 40))"; reset; mkdir -p "$LB"
+LB="$T/$(printf 'd%.0s' $(seq 1 70))/$(printf 'e%.0s' $(seq 1 40))"; reset; mkdir -p "$LB"   # over 120 even when T is a 14-char /tmp/pm.XXXXXX
 OUT=$(XDG_RUNTIME_DIR="$LB" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?
 chk "a base of ${#LB} chars (over 120) still gets ONE master: the socket is under the short root, in the long base's namespace" \
     '[ "${#LB}" -gt 120 ] && [ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ "$(lg login)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -d "$SR/$(nsof "$LB")" ] && [ -z "$(ls -A "$SR/$(nsof "$LB")")" ]'
