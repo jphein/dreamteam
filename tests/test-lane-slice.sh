@@ -113,12 +113,20 @@ ok "exclude that is not a list is refused" '[ "$?" -eq 2 ]'
 # enabling needs the lead NAMED: with no .lanes.lead the lead's session is attached as a lane (its processes moved
 # into lanes.slice under the lanes' budget). The lead's name in .lanes.exclude alone is not enough: exclude is for
 # sessions that are not lanes, lead is the one this tool must also move OUT if found inside.
-cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; : > "$LOG"; rm -rf "$U"; run_ls attach 2> "$T/err"; rc=$?
-ok "enabled with no .lanes.lead: attach REFUSED (exit 2), nothing moved, and the message names .lanes.lead" '[ "$rc" -eq 2 ] && [ ! -s "$LOG" ] && grep -q "lanes.lead" "$T/err"'
-cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":[]}}'; : > "$LOG"; rm -rf "$U"; run_ls install; rc=$?
-ok "enabled with an empty .lanes.lead: install REFUSED (exit 2), nothing written" '[ "$rc" -eq 2 ] && [ ! -e "$U/lanes.slice" ]'
-cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":[""]}}'; : > "$LOG"; run_ls attach; rc=$?
-ok "enabled with only an empty name in .lanes.lead: REFUSED (exit 2)" '[ "$rc" -eq 2 ] && [ ! -s "$LOG" ]'
+# "Nothing written" = no unit dir, no drop-in, no state record, and no command run (the lock file is not counted:
+# it is taken before the config is read, xreview #583 r1).
+fresh() { : > "$LOG"; rm -rf "$U" "$T/state"; }
+untouched() { [ ! -s "$LOG" ] && [ ! -e "$U" ] && [ ! -e "$T/state" ]; }
+cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; fresh; run_ls attach; rc=$?
+ok "enabled with no .lanes.lead: attach REFUSED (exit 2), nothing moved or written, and the message names .lanes.lead" '[ "$rc" -eq 2 ] && untouched && grep -qF ".lanes.lead" "$T/err"'
+cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":[]}}'; fresh; run_ls install; rc=$?
+ok "enabled with an empty .lanes.lead: install REFUSED (exit 2), nothing written" '[ "$rc" -eq 2 ] && untouched'
+cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":[""]}}'; fresh; run_ls attach; rc=$?
+ok "enabled with only an empty name in .lanes.lead: REFUSED (exit 2), nothing moved or written" '[ "$rc" -eq 2 ] && untouched'
+cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":["   ","\t"]}}'; fresh; run_ls attach; rc=$?
+ok "enabled with only whitespace names in .lanes.lead: REFUSED (exit 2), nothing moved or written" '[ "$rc" -eq 2 ] && untouched'
+cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":[1,null,{}]}}'; fresh; run_ls install; rc=$?
+ok "enabled with only non-string entries in .lanes.lead: install REFUSED (exit 2), nothing written" '[ "$rc" -eq 2 ] && untouched'
 cfg '{"lanes":{"enabled":false,"exclude":["lead"]}}'; : > "$LOG"; run_ls attach; rc=$?
 ok "not enabled and no .lanes.lead: still exit 0, nothing done (the rule is for enabling)" '[ "$rc" -eq 0 ] && [ ! -s "$LOG" ]'
 for bad in '"cpuWeight":0' '"ioWeight":20000' '"memoryHigh":"lots"' '"memorySwapMax":"8G; rm"' '"units":["../x.service"]' '"units":["gate"]'; do
