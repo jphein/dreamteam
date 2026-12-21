@@ -28,7 +28,8 @@ export LANE_TMP_BASE="$B"
 # as `df --output=fstype -- PATH`) is STUB_TMPFS_UNDER or below it, or STUB_TMPFS_SECOND names a counter file and this
 # is its second call or later (STUB_TMPFS_FROM=N: its (N+1)th call or later; a mount that appears between the checks).
 # STUB_DF_MKDIR makes a directory while df runs (another job making the base); STUB_DF_FAIL makes df fail with no
-# output; STUB_DF_RC makes df print its answer and then exit with that status. Section 5.
+# output; STUB_DF_RC makes df print its answer and then exit with that status; STUB_DF_HANG names a counter file, and
+# df's third call or later writes <file>.on and hangs 5 s (the run-dir check, held open). Section 5.
 mkdir -p "$T/shim"
 cat > "$T/shim/df" <<'SH'
 #!/bin/sh
@@ -38,11 +39,12 @@ t=${STUB_FSTYPE:-ext4}
 if [ -n "${STUB_TMPFS_UNDER:-}" ]; then case "$3" in "$STUB_TMPFS_UNDER"|"$STUB_TMPFS_UNDER"/*) t=tmpfs ;; esac; fi
 if [ -n "${STUB_TMPFS_SECOND:-}" ]; then n=$(cat "$STUB_TMPFS_SECOND" 2>/dev/null || echo 0); [ "$n" -ge "${STUB_TMPFS_FROM:-1}" ] && t=tmpfs; echo $((n + 1)) > "$STUB_TMPFS_SECOND"; fi
 printf 'Type\n%s\n' "$t"
+if [ -n "${STUB_DF_HANG:-}" ]; then n=$(cat "$STUB_DF_HANG" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_DF_HANG"; [ "$n" -ge 2 ] && { : > "$STUB_DF_HANG.on"; exec sleep 5; }; fi
 exit "${STUB_DF_RC:-0}"
 SH
 chmod +x "$T/shim/df"
 export PATH="$T/shim:$PATH"
-empty() { local l; [ -d "$1" ] && l=$(ls -A -- "$1") && [ -z "$l" ]; }
+empty() { [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ] && ( shopt -s dotglob nullglob; set -- "$1"/*; [ $# -eq 0 ] ); }   # hidden and newline names too
 waitfor() { local _i; for _i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 gone() { local _i; for _i in $(seq 1 60); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.05; done; return 1; }
 
@@ -77,6 +79,21 @@ for sig in TERM INT HUP; do
   [ -n "$jobp" ] && gone "$jobp" && ok "$sig to the wrapper: the job ($jobp) is killed too" || { bad "$sig: the job $jobp outlived the wrapper"; kill "$jobp" 2>/dev/null; }
 done
 
+# 3b. a job that ignores TERM is still ended when the wrapper is (TERM, then KILL after a short wait; xreview r5 of 568)
+rm -f "$T/jobpid"
+env --default-signal=INT,HUP bash "$S" bash -c 'trap "" TERM; echo $$ > "$0"; exec sleep 30' "$T/jobpid" 2>/dev/null & BG=$!
+waitfor "[ -s '$T/jobpid' ]" || bad "3b: the job never started"
+jobp=$(cat "$T/jobpid" 2>/dev/null)
+kill -TERM "$BG"; wait "$BG"; rc=$?; BG=""
+[ $rc -eq 143 ] && [ -n "$jobp" ] && gone "$jobp" && empty "$B" && ok "a job that ignores TERM is ended with the wrapper, dir gone" \
+  || { bad "3b: rc $rc, job $jobp $(kill -0 "$jobp" 2>/dev/null && echo ALIVE)"; kill -KILL "$jobp" 2>/dev/null; }
+# 3c. TERM while the run directory is being checked (df held open): the directory is still removed (xreview r5 of 568)
+rm -f "$T/hang" "$T/hang.on"
+env --default-signal=INT,HUP STUB_DF_HANG="$T/hang" LANE_TMP_BASE="$T/hb" bash "$S" touch "$T/ran3c" 2>/dev/null & BG=$!
+waitfor "[ -e '$T/hang.on' ]" || bad "3c: df never hung"
+kill -TERM "$BG"; wait "$BG"; rc=$?; BG=""
+[ $rc -eq 143 ] && [ ! -e "$T/ran3c" ] && empty "$T/hb" && ok "TERM during the run-dir check: 143, the dir removed, not run" || bad "3c: rc $rc, left [$(ls -A "$T/hb" 2>&1)]"
+
 # 4. the job starts with SIGINT and SIGQUIT at their default, even though the wrapper runs it in the background
 bash "$S" bash -c 'grep "^SigIgn:" /proc/$$/status' > "$T/o4" 2>/dev/null
 ign=$(awk '{print $2}' "$T/o4")
@@ -110,7 +127,7 @@ STUB_TMPFS_UNDER="$T/ram" LANE_TMP_BASE="$T/lnk/b2" bash "$S" touch "$T/ran5e" 2
 # a tmpfs that appears between the check and the mkdir: refused after the mkdir, the command never runs, and the base
 # is left (another job may be using it)
 STUB_TMPFS_SECOND="$T/dfn" LANE_TMP_BASE="$T/late/b3" bash "$S" touch "$T/ran5f" 2> "$T/e5f"; rc=$?
-[ $rc -eq 78 ] && [ ! -e "$T/ran5f" ] && [ -d "$T/late/b3" ] && [ -z "$(ls -A "$T/late/b3")" ] \
+[ $rc -eq 78 ] && [ ! -e "$T/ran5f" ] && empty "$T/late/b3" \
   && ok "a tmpfs found after the mkdir: 78, not run, the empty base left" || bad "late tmpfs: rc $rc [$(cat "$T/e5f")]"
 
 # a filesystem type that cannot be read is not taken for a disk (xreview r3 of 568): 78, not run; allowed when asked
@@ -127,7 +144,10 @@ STUB_DF_RC=1 LANE_TMP_BASE="$T/dfrc" bash "$S" touch "$T/ran5i" 2>/dev/null; rc=
 STUB_TMPFS_UNDER="$T/nl
 " LANE_TMP_BASE="$T/nl
 " bash "$S" touch "$T/ran5j" 2>/dev/null; rc=$?
-[ $rc -ne 0 ] && [ ! -e "$T/ran5j" ] && ok "a base ending in a newline: refused ($rc), not run" || bad "newline base: rc $rc"
+[ $rc -eq 70 ] && [ ! -e "$T/ran5j" ] && [ ! -e "$T/nl
+" ] && ok "a base ending in a newline: 70, nothing made, not run" || bad "newline base: rc $rc"
+LANE_TMP_BASE="$T/t$(printf '\t')ab/b" bash "$S" touch "$T/ran5l" 2>/dev/null; rc=$?
+[ $rc -eq 70 ] && [ ! -e "$T/ran5l" ] && [ ! -e "$T/t$(printf '\t')ab" ] && ok "a base holding a tab: 70, nothing made, not run" || bad "tab base: rc $rc"
 rm -f "$T/dfn3"
 STUB_TMPFS_SECOND="$T/dfn3" STUB_TMPFS_FROM=2 LANE_TMP_BASE="$T/late3/b" bash "$S" touch "$T/ran5k" 2>/dev/null; rc=$?
 [ $rc -eq 78 ] && [ ! -e "$T/ran5k" ] && empty "$T/late3/b" && ok "a tmpfs found on the run dir: 78, not run, the run dir removed" || bad "run-dir tmpfs: rc $rc"
