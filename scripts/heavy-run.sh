@@ -383,7 +383,8 @@ have=0   # set ONLY by a flock that succeeded: any other way out of the loop bel
 now_us() { local t=${EPOCHREALTIME:-}; t=${t//[!0-9]/}; [ ${#t} -ge 7 ] || t=$(( $(date +%s%N) / 1000 )); printf '%s' "$((10#$t))"; }
 left_us() { printf '%s' "$(( dl_us - $(now_us) ))"; }        # microseconds to the deadline (0 or less: past it)
 before_dl() { [ "$(left_us)" -gt 0 ]; }
-nap() {   # sleep until the next look: QPOLL seconds at most, never past the deadline (fractional: lands ON it)
+nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at most the time left (fractional), so it can
+  # return a little after the deadline (scheduling); the deadline is a wall clock (EPOCHREALTIME), not a monotonic one
   local l; l=$(left_us); [ "$l" -gt 0 ] || return 0
   [ "$l" -gt $((QPOLL * 1000000)) ] && l=$((QPOLL * 1000000))
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
@@ -404,13 +405,13 @@ while :; do
   # comes back at the deadline never runs CMD after it. first says whether THIS look is that first one: the check
   # after the loop (r3, finding 1) exempts only it.
   if [ "$looked" = 1 ]; then first=0; before_dl || break; fi
-  looked=1
+  looked=1; nb=0
   n=$(ahead)
   if [ "$SLOTS" -gt 1 ]; then   # one of N slots, still in arrival order
     if [ "$n" -lt "$SLOTS" ] && take "$n"; then have=1; break; fi
   elif [ "$n" = 0 ]; then   # first in line: only now may we try the lock
     step=$(( $(left_us) / 1000000 )); [ $step -gt "$POLL" ] && step=$POLL
-    if [ "$said" = 0 ] || [ $step -le 0 ]; then flock -n 9 && { have=1; break; }
+    if [ "$said" = 0 ] || [ $step -le 0 ]; then flock -n 9 && { have=1; break; }; nb=$said
     else flock -w "$step" 9 && { have=1; break; }; fi
   fi
   if [ "$said" = 0 ]; then
@@ -422,7 +423,9 @@ while :; do
     now=$(says "$n"); [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
   fi
   before_dl || break
-  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ]; then nap; fi
+  # (xreview r4 of 571, finding 1) a non-blocking try after the first look (under a second left: the step truncates to
+  # 0) sleeps like a queued look, at most to the deadline; it used to try again at once, a busy poll to the deadline
+  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ] || [ "$nb" = 1 ]; then nap; fi
  done
  [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
  flock -u 9; have=0
