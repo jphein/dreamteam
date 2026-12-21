@@ -219,24 +219,102 @@ bg bash "$S" --small --wait 30 --who hi-floor2 -- touch "$T/a9i" 2> "$T/e9i"
 waitfor "grep -q 'waiting for memory' '$T/e9i'" || bad "9b2: the 6144 job never said it waits for memory"
 HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/p9i" 2>&1
 grep -q 'free (class small)' "$T/p9i" && grep -q 'who=hi-floor2' "$T/p9i" && ok "a free probe still names the memory waiter" || bad "free probe: $(cat "$T/p9i")"
-SQ="${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}.queue"; [ -d "$SQ" ] || bad "9b2: no small queue at $SQ"
-sleep 30 & fp=$!; BGS+=($fp); fst=$(awk '{print $22}' "/proc/$fp/stat")
-mkfifo "$SQ/00000000000000000001.$fp.$fst"
-ln -s "$SQ/00000000000000000001.$fp.$fst" "$SQ/00000000000000000002.$fp.$fst"
-timeout 10 env HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/p9j" 2>&1; rc=$?
-[ $rc -ne 124 ] && ok "a FIFO or symlink ticket never hangs a probe (rc $rc)" || bad "a FIFO ticket hung the probe"
-rm -f "$SQ/00000000000000000001.$fp.$fst" "$SQ/00000000000000000002.$fp.$fst"; kill "$fp" 2>/dev/null
 mi 8000000
 waitfor "[ -e '$T/a9i' ]" || bad "9b2: the memory waiter never ran"
-# (xreview r1 of 571) memory that reads above the floor before the lock and under it after, every time, never runs CMD
-# and never outlives --wait: the release-and-retry path keeps the deadline (a FIFO meminfo that alternates the two)
-mkfifo "$T/mflip"
-( while :; do printf 'MemAvailable:   8000000 kB\n' > "$T/mflip"; sleep 0.2; printf 'MemAvailable:   2000000 kB\n' > "$T/mflip"; sleep 0.2; done ) 2>/dev/null & mfp=$!; BGS+=($mfp)   # the pause: each read gets one value
-rm -f "$T/ran9k"; t0=$SECONDS
-timeout 20 env HEAVY_RUN_MEMINFO="$T/mflip" bash "$S" --small --wait 3 -- touch "$T/ran9k" 2> "$T/e9k"; rc=$?
-kill "$mfp" 2>/dev/null; wait "$mfp" 2>/dev/null
-[ $rc -eq 75 ] && [ ! -e "$T/ran9k" ] && [ $((SECONDS - t0)) -le 10 ] && ok "memory that falls at every lock: 75 inside --wait, CMD not run" \
-  || bad "flapping memory: rc $rc after $((SECONDS - t0))s, ran $([ -e "$T/ran9k" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e9k" | cut -c1-300)"
+# 9c. (xreview r2 of 571) ticket reads, the deadline, and what is named. Own queue (small9c) so no earlier ticket counts.
+export HEAVY_RUN_SMALL_LOCK="$T/small9c"; SQ="$T/small9c.queue"; mkdir -p -m 700 "$SQ"
+mi 5000000
+sleep 120 & tp=$!; BGS+=($tp); tst=$(awk '{print $22}' "/proc/$tp/stat")
+tk() { printf '%s/%020d.%s.%s' "$SQ" "$1" "$tp" "$tst"; }   # a ticket name of a live process (the sleep), arrival $1
+# finding 3: a FIFO ticket and a symlink ticket, separately; each counts as one ordinary live ticket: busy, 75 exactly
+mkfifo "$(tk 1)"
+timeout 10 env HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/pc1" 2>&1; rc=$?
+[ $rc -eq 75 ] && grep -q '1 queued ahead' "$T/pc1" && ok "9c: a FIFO ticket: an ordinary ticket, busy 75, no hang" || bad "9c: FIFO ticket: rc $rc $(cat "$T/pc1")"
+rm -f "$(tk 1)"
+printf 'mem who=LINKSECRET floor=6144MB since=00:00\n' > "$T/regmem"
+ln -s "$T/regmem" "$(tk 1)"
+timeout 10 env HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/pc2" 2>&1; rc=$?
+[ $rc -eq 75 ] && grep -q '1 queued ahead' "$T/pc2" && ! grep -q LINKSECRET "$T/pc2" \
+  && ok "9c: a symlink to a regular mem ticket: an ordinary ticket (busy 75), its text not reported" || bad "9c: symlink ticket: rc $rc $(cat "$T/pc2")"
+rm -f "$(tk 1)"
+# finding 1: a ticket swapped between any look and the read. Seam: a shim for head and python3 (the only commands that
+# open a ticket) swaps the ticket the moment one of them is started on it, then runs the real command; sw.done proves it fired
+mkdir -p "$T/swshim"
+RHEAD=$(command -v head); RPY=$(command -v python3)
+{ printf '#!/usr/bin/env bash\n'
+  printf 'if [ "${!#}" = "${SW_T:-}" ] && [ -e "$SW_ARM" ]; then\n'
+  printf '  rm -f "$SW_ARM" "$SW_T"\n'
+  printf '  case "$SW_KIND" in fifo) mkfifo "$SW_T" ;; link) ln -s "$SW_SRC" "$SW_T" ;; esac\n'
+  printf '  : > "$SW_DONE"\nfi\n'
+  printf 'case "${0##*/}" in head) exec %q "$@" ;; python3) exec %q "$@" ;; esac\nexit 127\n' "$RHEAD" "$RPY"
+} > "$T/swshim/sw"
+chmod +x "$T/swshim/sw"; ln -s sw "$T/swshim/head"; ln -s sw "$T/swshim/python3"
+swap() {   # swap fifo|link: a regular "mem who=racer" ticket, swapped when first opened; the probe's rc in RC, output in $T/pcs
+  rm -f "$T/sw.arm" "$T/sw.done" "$(tk 1)"; printf 'mem who=racer floor=6144MB since=00:00\n' > "$(tk 1)"; : > "$T/sw.arm"
+  timeout 10 env PATH="$T/swshim:$PATH" SW_T="$(tk 1)" SW_ARM="$T/sw.arm" SW_DONE="$T/sw.done" SW_KIND="$1" SW_SRC="$T/regmem" \
+    HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/pcs" 2>&1; RC=$?
+  rm -f "$(tk 1)"
+}
+swap fifo
+[ -e "$T/sw.done" ] && [ $RC -eq 75 ] && ok "9c: a ticket swapped for a FIFO as it is opened: no hang, an ordinary ticket (75)" \
+  || bad "9c: swapped to a FIFO: rc $RC (124 = hung), swapped $([ -e "$T/sw.done" ] && echo yes || echo no): $(cat "$T/pcs")"
+swap link
+[ -e "$T/sw.done" ] && [ $RC -eq 75 ] && ! grep -q LINKSECRET "$T/pcs" \
+  && ok "9c: a ticket swapped for a symlink as it is opened: never read through it (75, text not reported)" \
+  || bad "9c: swapped to a symlink: rc $RC, swapped $([ -e "$T/sw.done" ] && echo yes || echo no): $(cat "$T/pcs")"
+# finding 5: a job's own memory-wait line names ANOTHER memory waiter; a busy probe with a holder and a memory waiter names both
+rm -f "$T/aA" "$T/eA" "$T/aB" "$T/eB" "$T/aH"
+bg bash "$S" --small --wait 30 --who memA -- touch "$T/aA" 2> "$T/eA"
+waitfor "grep -q 'waiting for memory' '$T/eA'" || bad "9c: memA never said it waits for memory: $(cat "$T/eA")"
+HEAVY_RUN_MEM_FLOOR_MB=8192 bash "$S" --small --wait 2 --who memB -- touch "$T/aB" 2> "$T/eB"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/aB" ] && grep -q 'waiting for memory.*who=memA' "$T/eB" \
+  && ok "9c: a job's own memory-wait line names the other memory waiter" || bad "9c: memB's line: rc $rc $(tr '\n' '|' < "$T/eB")"
+HEAVY_RUN_MEM_FLOOR_MB=4096 bg bash "$S" --small --wait 10 --who holderH -- bash -c "touch '$T/aH'; sleep 4"
+waitfor "[ -e '$T/aH' ]" || bad "9c: the holder never started"
+HEAVY_RUN_MEM_FLOOR_MB=4096 bash "$S" --probe --small > "$T/pcH" 2>&1; rc=$?
+[ $rc -eq 75 ] && grep -q 'who=holderH' "$T/pcH" && grep -q 'waiting for memory.*who=memA' "$T/pcH" \
+  && ok "9c: a busy probe names the holder and the memory waiter" || bad "9c: busy probe: rc $rc $(cat "$T/pcH")"
+mi 8000000
+waitfor "[ -e '$T/aA' ]" || bad "9c: memA never ran"
+sleep 4
+# findings 2 and 4: memory read through a deterministic stub. Seam: a sed shim answers heavy-run's MemAvailable read
+# (its last argument is HEAVY_RUN_MEMINFO) with the next value of MSEQ, one per read (MSEQ_CYCLE=1: round and round;
+# else the last repeats); every other sed call is the real sed. The file MSEQ_N counts the reads.
+mkdir -p "$T/mshim"
+RSED=$(command -v sed)
+{ printf '#!/usr/bin/env bash\n'
+  printf 'if [ "${!#}" = "${MSEQ_TARGET:-}" ]; then\n'
+  printf '  n=$(( $(cat "$MSEQ_N" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MSEQ_N"\n'
+  printf '  read -r -a v <<< "$MSEQ"; k=${#v[@]}\n'
+  printf '  if [ "${MSEQ_CYCLE:-0}" = 1 ]; then i=$(( (n - 1) %% k )); else i=$(( n <= k ? n - 1 : k - 1 )); fi\n'
+  printf '  printf "%%s\\n" "${v[$i]}"; exit 0\nfi\n'
+  printf 'exec %q "$@"\n' "$RSED"
+} > "$T/mshim/sed"
+chmod +x "$T/mshim/sed"
+mseq() {   # mseq "<values kB>" CYCLE -- heavy-run args…: one run with the stub; rc in RC, wall seconds in SECS, reads in READS
+  local sq=$1 cy=$2; shift 3
+  rm -f "$T/mseq.n"; local t0=$SECONDS
+  timeout 30 env PATH="$T/mshim:$PATH" MSEQ_TARGET="$T/meminfo" MSEQ_N="$T/mseq.n" MSEQ="$sq" MSEQ_CYCLE="$cy" bash "$S" "$@"; RC=$?
+  SECS=$((SECONDS - t0)); READS=$(cat "$T/mseq.n" 2>/dev/null || echo 0)
+}
+# 2a memory under the floor until the deadline, back at the first read after it: CMD never runs after the deadline
+rm -f "$T/ran9m"
+HEAVY_RUN_QPOLL=5 mseq "2000000 2000000 8000000" 0 -- --small --wait 1 -- touch "$T/ran9m" 2> "$T/e9m" </dev/null
+[ "$READS" -ge 3 ] && [ $RC -eq 75 ] && [ ! -e "$T/ran9m" ] && ok "9c: memory back only at the deadline: 75, CMD not run ($READS reads)" \
+  || bad "9c: memory at the deadline: rc $RC reads $READS ran $([ -e "$T/ran9m" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e9m")"
+# 2b the first post-lock check fails, memory is back only after the deadline: CMD never runs after the deadline
+rm -f "$T/ran9n"
+HEAVY_RUN_QPOLL=5 mseq "8000000 2000000 8000000" 0 -- --small --wait 1 -- touch "$T/ran9n" 2> "$T/e9n" </dev/null
+[ "$READS" -ge 3 ] && [ $RC -eq 75 ] && [ ! -e "$T/ran9n" ] && ok "9c: a failed post-lock check, memory back after the deadline: 75, CMD not run ($READS reads)" \
+  || bad "9c: post-lock then late memory: rc $RC reads $READS ran $([ -e "$T/ran9n" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e9n")"
+# 4 memory above before every lock and under it after: 75 inside --wait (3 s) with slack for start-up and a loaded
+#   host (6 s), CMD not run, and the flip really happened (at least 4 reads)
+rm -f "$T/ran9k"
+mseq "8000000 2000000" 1 -- --small --wait 3 -- touch "$T/ran9k" 2> "$T/e9k" </dev/null
+[ "$READS" -ge 4 ] && [ $RC -eq 75 ] && [ ! -e "$T/ran9k" ] && [ "$SECS" -le 9 ] \
+  && ok "9c: memory that falls at every lock: 75 in ${SECS}s (<= 3 + 6 slack), CMD not run ($READS reads)" \
+  || bad "9c: flapping memory: rc $RC ${SECS}s reads $READS ran $([ -e "$T/ran9k" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e9k" | cut -c1-300)"
+kill "$tp" 2>/dev/null
 gfl=$(sed -n 's/.*HEAVY_RUN_MEM_FLOOR_MB:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
 [ "$gfl" = 6144 ] && ok "default floor 6144 MB" || bad "default floor: $gfl"
 
