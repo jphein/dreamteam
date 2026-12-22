@@ -12,7 +12,7 @@
 # wrapper clears them (xreview #556 r2 item 5), and a mark fails the suite's check. The repo copy's `git init` reads
 # no global or system git config and no inherited GIT_* variable.
 # What this proves is bounded: the seams named in lanehost() and traps() below, not every inherited variable.
-# $HERMETIC_SUITES narrows the suites run (default: all four). The tree under test: $HERMETIC_SRC (tests/perturb-compact-guard-hermetic.sh points it at a mutated copy), else this repo.
+# $HERMETIC_SUITES narrows the suites run (default: all five). The tree under test: $HERMETIC_SRC (tests/perturb-compact-guard-hermetic.sh points it at a mutated copy), else this repo.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="${HERMETIC_SRC:-$ROOT}"
@@ -82,7 +82,7 @@ python3 -I -B "$HANDOFF_ROTATE_PY" hook </dev/null >/dev/null 2>&1; bash "$COMPA
   || bad "control: an override trap left no mark ($(ls -A "$T/trap" | tr '\n' ' ')): the check below would see nothing"
 rm -f -- "$T/trap/ran-HANDOFF_ROTATE_PY" "$T/trap/ran-COMPACT_GUARD_SH"
 
-ALL="test-compact-log test-lifecycle test-palace test-handoff-rotate"
+ALL="test-compact-log test-lifecycle test-palace test-handoff-rotate test-compaction-stamp"
 for s in ${HERMETIC_SUITES:-$ALL}; do
   [ -f "$T/repo/tests/$s.sh" ] || { bad "$s: suite not found"; continue; }
   (cd "$T/repo" && traps timeout 300 nice -n 10 bash "tests/$s.sh") >"$T/$s.out" 2>&1; rc=$?

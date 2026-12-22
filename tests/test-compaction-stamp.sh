@@ -18,6 +18,10 @@ bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st" DREAMTEAM_TEAMS_DIR="$TMP/teams" CLAUDE_PLUGIN_ROOT="$ROOT"
 export PYTHONDONTWRITEBYTECODE=1
 unset TMUX COMPACT_STAMP_DAYS COMPACT_GUARD_BUDGET_MS
+# compact-guard.sh's PreCompact also launches the HANDOFF rotation: a fixture host, a temp registry and logs, and no seam
+# inherited from the caller (tests/test-compact-guard-hermetic.sh runs this suite standalone to prove it)
+export DREAMTEAM_HOST=dreamteam-test DREAMTEAM_LANE_REGISTRY="$TMP/lane-registry" DREAMTEAM_HANDOFF_ROTATE_LOG="$TMP/handoff-rotation.log"
+export DREAMTEAM_LANE_REGISTRY_LOG="$TMP/lane-registry.log"; unset DREAMTEAM_CONFIG DREAMTEAM_HANDOFF_ROTATE_PAUSE DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT DREAMTEAM_HANDOFF_ROTATE_TRACE
 mkdir -p "$TMP/teams"
 D="$TMP/st/last-compaction"
 REALRM="$(command -v rm)"

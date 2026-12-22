@@ -112,6 +112,8 @@ m "the timestamp rule is back"         $P '    name = f"{prev}-{time.strftime' '
         return ""
     name = f"{prev}-{time.strftime'
 m "the swap-back copy is unlinked"     $P '            move_new(prev, kept_as, dfd)' '            os.unlink(prev, dir_fd=dfd)'
+# xreview #556 r3 item 1: the temp name is ours only once the exclusive create succeeded
+m "a taken temp name is ours"          $P '        tname = f".{base}.rotate-{os.getpid()}-{secrets.token_hex(4)}"' '        tname = tmp = f".{base}.rotate-{os.getpid()}-{secrets.token_hex(4)}"'
 # xreview #556 r1 item 4 (round 1 fixes): the registry is read whole and its records are counted
 m "registry rc ignored"                $P '    if r.returncode != 0:   # a record it refused' '    if False:   # a record it refused'
 m "records collapsed to lane names"    $P '    hits = sorted(f[0] for f in (ln.split("\t") for ln in r.stdout.decode("utf-8", "replace").splitlines())

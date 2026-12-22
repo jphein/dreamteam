@@ -4,7 +4,7 @@
 were measured at 1.96 MB, 722 KB and 213 KB.
 
 **Suites:**
-- `tests/test-handoff-rotate.sh` (138 checks at the round 2 fixes; 126 at round 1; 97 at first): `scripts/lib/handoff_rotate.py hook` and its launch from `scripts/compact-guard.sh`.
+- `tests/test-handoff-rotate.sh` (143 checks at the round 3 fixes; 138 at round 2; 126 at round 1; 97 at first): `scripts/lib/handoff_rotate.py hook` and its launch from `scripts/compact-guard.sh`.
   Hermetic: the config and this host's overlay, a lane registry written through `scripts/lane-registry.sh record`, the HANDOFFs and
   the log are in one temp dir; host names and the clock are fixed (`DREAMTEAM_HOST`, `DREAMTEAM_CHECK_HOST`, `DREAMTEAM_HANDOFF_NOW`).
   It pins:
@@ -45,7 +45,7 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   - The units verify (`systemd-analyze`, with a broken timer as the positive control), and the CHECKS.md row exists.
 - `tests/test-compact-log.sh` check 15 (no `timeout` on PATH): the hook now prints two can't-start lines, one per launcher (compaction
   log, HANDOFF rotation), each counted exactly once. Before, it expected one line in all.
-- `tests/test-compact-guard-hermetic.sh` (20 checks at the round 2 fixes; 19 at round 1; 10 at first, new): the rotation that `compact-guard.sh` launches never reaches real state from a
+- `tests/test-compact-guard-hermetic.sh` (24 checks at the round 3 fixes, five suites; 20 at round 2; 19 at round 1; 10 at first, new): the rotation that `compact-guard.sh` launches never reaches real state from a
   suite. Each suite that runs `compact-guard.sh` (test-compact-log, test-lifecycle, test-palace, test-handoff-rotate) is run
   STANDALONE on a copy of the repo, shaped like a lane host: a temp HOME, an overlay for the host that lists a lane HANDOFF, and no
   DREAMTEAM_* seam inherited. Each must leave `$HOME/.claude/state/dreamteam/handoff-rotation.log` absent and the listed HANDOFF
@@ -140,6 +140,23 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   1 new ("wrapper keeps HANDOFF_ROTATE_PY and COMPACT_GUARD_SH"); its runner now runs the copy's own wrapper so a rule of the
   wrapper can be mutated. Checked statically only (each applies exactly once, the mutated copy differs and parses): 47, 9 and 21
   (size-check, unchanged). Not run yet.
+
+**Round 3 fixes (xreview #556 r3 items 1 and 4), after main was merged in:** one commit, red first.
+- Item 1: `tmp` was set before the exclusive create, so when the temp name was already taken (a leftover of an earlier run killed
+  after its swap, which was once the HANDOFF), the cleanup unlinked a file this run never created. The name is now assigned to
+  `tmp` only after the O_EXCL open succeeds. Check 8h: the pid and the random suffix are fixed in-process to force the
+  collision; the leftover is kept whole, the HANDOFF is untouched, and the run reports "HANDOFF untouched". Control 8i: the same
+  in-process call with a free name rotates.
+- Item 4: after the swap back renames `.prev` to `.rollback-*`, a later failure (the directory fsync) named `.prev` as holding the
+  rest; the report now names the `.rollback-*` file. No test drives a failing fsync (see below).
+- Main brought `tests/test-compaction-stamp.sh`, which runs `compact-guard.sh`: it now carries the same fixture host, temp
+  registry and logs and the same seam unsets as the other suites, and `test-compact-guard-hermetic.sh` checks it (five suites).
+- Red: test-handoff-rotate at 5437dfa with the new checks, 142 passed, 1 failed (the leftover was unlinked). The new wrapper with
+  only test-compaction-stamp on the 5437dfa tree: 6 passed, 2 failed (it wrote the rotation log and read the inherited config).
+- Green at the fix: test-handoff-rotate 143, test-compact-guard-hermetic 24, test-compaction-stamp 95, test-handoff-size-check
+  35, test-compact-log 37, test-lifecycle 100, test-palace 39, test-testing-log 7; 0 failed.
+- Mutants: 1 new in `tests/perturb-handoff-rotate.sh` ("a taken temp name is ours": `tmp` set with the name before the create).
+  Checked statically (applies once, differs, parses); no existing anchor was on a changed line. Not run yet.
 
 **Not covered:**
 - A file created at `.prev` between the set-aside and the RENAME_NOREPLACE rename: the rename refuses and retries, but no test

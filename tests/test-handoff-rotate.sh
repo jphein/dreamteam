@@ -441,5 +441,34 @@ printf '{"hook_event_name":"PreCompact","session_id":"%s","cwd":"%s"}' "$SIDA" "
 jq -e .systemMessage "$T/cg.out" >/dev/null 2>&1 && ok "compact-guard: the snapshot message is still printed" || bad "compact-guard: no systemMessage"
 overlay "$LISTED"
 
+# 8h. the temp name of this run is taken by a leftover of an earlier run (killed after its swap, so that file WAS the
+# HANDOFF and may hold a writer's text): the exclusive create fails, and the cleanup must not unlink the file this run
+# did not create (xreview #556 r3 item 1). The pid and the random suffix are fixed in-process to force the collision.
+W8="$T/w8h"; mkdir -p "$W8"; H8="$W8/HANDOFF-c.md"
+cat "$T/keep1" "$T/rest1" > "$H8"; cp "$H8" "$T/c-before"
+printf 'an earlier HANDOFF with a late writer line\n' > "$W8/.HANDOFF-c.md.rotate-4242-deadbeef"
+cp "$W8/.HANDOFF-c.md.rotate-4242-deadbeef" "$T/c-left"
+R8=$(env "${ENVV[@]}" timeout 20 python3 -I -B -c 'import importlib.util, os, secrets, sys
+spec = importlib.util.spec_from_file_location("hr", sys.argv[1]); hr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hr)
+os.getpid = lambda: 4242
+secrets.token_hex = lambda n=None: "deadbeef"
+print(hr.rotate(sys.argv[2], 200, hr.now())[0])' "$HR" "$H8" 2>&1)
+same "a taken temp name: the earlier run's file is kept whole" "$W8/.HANDOFF-c.md.rotate-4242-deadbeef" "$T/c-left"
+same "a taken temp name: the HANDOFF is untouched" "$H8" "$T/c-before"
+has "a taken temp name: reported, not rotated" "$R8" "HANDOFF untouched"
+
+# 8i. control: with a free temp name the same in-process call rotates (the stand-ins above do not break the call)
+W9="$T/w8i"; mkdir -p "$W9"; H9="$W9/HANDOFF-c.md"
+cat "$T/keep1" "$T/rest1" > "$H9"
+R9=$(env "${ENVV[@]}" timeout 20 python3 -I -B -c 'import importlib.util, os, secrets, sys
+spec = importlib.util.spec_from_file_location("hr", sys.argv[1]); hr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hr)
+os.getpid = lambda: 4242
+secrets.token_hex = lambda n=None: "deadbeef"
+print(hr.rotate(sys.argv[2], 200, hr.now())[0])' "$HR" "$H9" 2>&1)
+same "control: a free temp name rotates in-process" "$H9" "$T/keep1"
+has "control: reported as rotated" "$R9" "rotated, kept"
+
 echo "handoff-rotate: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

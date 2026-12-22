@@ -436,9 +436,10 @@ def rotate(path, max_lines, when):
         if (st2.st_dev, st2.st_ino) != (st.st_dev, st.st_ino) or read_all(fd2) != data:
             return f"{path}: changed while rotating; archive holds a copy, HANDOFF untouched", True
 
-        tmp = f".{base}.rotate-{os.getpid()}-{secrets.token_hex(4)}"
-        tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
-        fds.append(tfd)
+        tname = f".{base}.rotate-{os.getpid()}-{secrets.token_hex(4)}"
+        tfd = os.open(tname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+        tmp = tname                  # set only once THIS run created it: a taken name (an earlier run's leftover, which
+        fds.append(tfd)              # may once have been the HANDOFF) is never unlinked below (xreview #556 r3 item 1)
         write_all(tfd, keep)
         os.fchmod(tfd, stat.S_IMODE(st.st_mode))
         os.fsync(tfd)
@@ -477,6 +478,7 @@ def rotate(path, max_lines, when):
             what = "the trimmed copy" if names(prev, dfd, tst) else "another writer's file"
             kept_as = f".{base}.rollback-{os.getpid()}-{secrets.token_hex(4)}"
             move_new(prev, kept_as, dfd)
+            rolled = kept_as             # where the rest is from here on, for the report below (r3 item 4)
             os.fsync(dfd)
             return (f"{path}: changed while rotating (after the re-read); its new text is back in place, archive holds "
                     f"a copy, {what} is kept as {kept_as}"), True
@@ -498,7 +500,8 @@ def rotate(path, max_lines, when):
         if left is not None:         # after the swap: the HANDOFF is the kept part, and the old file is still named
             return f"{path}: {why_os(e)} after the swap; the HANDOFF holds the RESUME block, the old file is {left}", True
         if rolled:                   # after the swap back: the writer's file is the HANDOFF, nothing was unlinked
-            return f"{path}: {why_os(e)} after the swap back; the HANDOFF is the writer's file, .{base}.prev holds the rest", True
+            held = rolled if isinstance(rolled, str) else f".{base}.prev"
+            return f"{path}: {why_os(e)} after the swap back; the HANDOFF is the writer's file, {held} holds the rest", True
         return f"{path}: {why_os(e)}; HANDOFF untouched", True
     finally:
         if tmp is not None and dfd is not None:   # set only BEFORE the swap (never after it): our own O_EXCL temp
