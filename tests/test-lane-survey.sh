@@ -24,6 +24,7 @@ printf '  ● done the thing\n✻ Worked for 2m 3s\n──── @a ──\n❯ 
 printf '  ● reading files\n✻ Thinking… (12s · ↓ 1.2k tokens)\n──── @a ──\n❯ \n────\n  esc to interrupt\n' > "$F/busy"
 printf '  ● done\n✻ Worked for 9s\n──── @a ──\n❯ \n────\n' > "$F/empty"
 printf '  ● done\n✻ Worked for 9s\n  You have hit your usage limit · Continuing automatically\n' > "$F/walled"
+printf 'typed\n' > "$F/stateword"   # a pane whose whole text is a state word: no reader must not turn it into a claim
 
 cat > "$TMP/bin/tmux" <<EOF
 #!/usr/bin/env bash
@@ -82,6 +83,21 @@ case "$(line typed)" in *'box=typed'*'typed="run the suite again"'*) ok "remote 
 OUT=$(LANE_SURVEY_PANE_PLAIN="$TMP/missing.py" run ghost typed)
 case "$(line ghost)" in *'box=UNREAD'*'typed=""'*) ok "no reader: ghost is UNREAD, never typed";; *) bad "no reader ghost: $(line ghost)";; esac
 case "$(line typed)" in *'box=UNREAD'*) ok "no reader: typed is UNREAD too (no fallback reader)";; *) bad "no reader typed: $(line typed)";; esac
+OUT=$(LANE_SURVEY_PANE_PLAIN="$TMP/missing.py" run stateword)
+case "$(line stateword)" in *'box=UNREAD'*'typed=""'*) ok "no reader: a pane reading 'typed' is still UNREAD";; *) bad "no reader stateword: $(line stateword)";; esac
+
+# ── typed text is asked for only when the reader says the box is typed ───────
+# A stub reader that calls the box ghost but would hand back words from --typed: the survey must never ask it.
+cat > "$TMP/stub-reader.py" <<'PY'
+import sys
+a = sys.argv[1:]
+if a == ['--state']: print('ghost')
+elif a == ['--busy']: print('idle')
+elif a == ['--typed']: print('words the reader should never be asked for')
+else: sys.stdout.write(sys.stdin.read())
+PY
+OUT=$(LANE_SURVEY_PANE_PLAIN="$TMP/stub-reader.py" run ghost)
+case "$(line ghost)" in *'box=ghost'*'typed=""'*) ok "ghost box: typed text is never asked for";; *) bad "ghost box asked for typed text: $(line ghost)";; esac
 
 echo "lane-survey: $PASS ok, $FAIL FAIL"
 [ "$FAIL" = 0 ]
