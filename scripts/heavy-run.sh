@@ -95,7 +95,14 @@
 #   a word on a line that is not a comment. Run those with --small on the lane's own host (a lane host on the gate list
 #   included: the bar is for heavy runs only, and HEAVY_RUN_LANE_HOSTS never lifts it). The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
-# - MEMORY FLOOR (small class; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
+# - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
+#   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
+#   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
+#   ~/.cache/heavy-long.lock), so a long job never takes the small slot and a small job never waits on it. --small and
+#   --long together are 22. A small job past HEAVY_RUN_SMALL_WARN seconds (default 900; 0 = no warn) is warned once in
+#   its own log, and its holder line carries `long-after=HH:MM`, so every waiting line says when it passes the mark. It
+#   is a warn, never a stop: the job runs on.
+# - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
 #   ahead, so a later job whose own floor holds goes first (friction 0a8ffd0: a 6144 job holding the lock while it
@@ -125,7 +132,7 @@
 # and nothing here stops a same-user caller who means to get round it.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -155,7 +162,7 @@ while [ $# -gt 0 ]; do
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
     --attached) ATTACHED=1; shift ;;
-    --small) CLASS=small; shift ;;
+    --small|--long) [ "$CLASS" = heavy ] || [ "$CLASS" = "${1#--}" ] || { echo "heavy-run: --small and --long are two classes; give one" >&2; exit 22; }; CLASS=${1#--}; shift ;;
     --) shift; break ;;
     *) usage ;;
   esac
@@ -184,15 +191,15 @@ islocal() {   # $1 a host name: this host, for ROUTING only (HOST LISTS): its ow
   local n; n=$(lc "$1"); n=${n%.}
   [ -n "$MYFULL" ] && { [ "$n" = "$MYFULL" ] || [ "$n" = "$MYID" ]; }
 }
-if [ "$PROBE" = 0 ] || [ "$CLASS" = small ]; then   # every run, and --probe --small: fail closed without a name
+if [ "$PROBE" = 0 ] || [ "$CLASS" != heavy ]; then   # every run, and --probe --small/--long: fail closed without a name
   [ -n "$MYID" ] || { echo "heavy-run: cannot read this host's name (hostname -s, else hostname: failed, or not a host name), so cannot tell whether it is a gate host; CMD not run" >&2; exit 22; }
 fi
-if [ "$CLASS" = small ]; then   # this host only, never a gate-only host (see the header)
-  [ -z "$HOST" ] || { echo "heavy-run: --small runs on this host; it does not go with --host" >&2; exit 22; }
+if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-only host (see the header)
+  [ -z "$HOST" ] || { echo "heavy-run: --$CLASS runs on this host; it does not go with --host" >&2; exit 22; }
   SHORT=$MYID; onlane=0
   for l in "${LL[@]}"; do [ "$(ident "$l")" != "$SHORT" ] || onlane=1; done
   for g in "${GL[@]}"; do
-    [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --small never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --small)" >&2; exit 22; }
+    [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
   done
 fi
 perturbish() {   # a CMD word whose last path part names perturb/mutant, or a job script that runs one (see the header)
@@ -213,7 +220,7 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
 fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
-again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=(--small); }
+again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS"); }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
@@ -284,9 +291,10 @@ memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds 
   local kb; kb=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]\{1,12\}\) kB$/\1/p' "${HEAVY_RUN_MEMINFO:-/proc/meminfo}" 2>/dev/null | head -n 1)
   printf '%s' "$(( ${kb:-0} / 1024 ))"
 }
-if [ "$CLASS" = small ]; then
-  [ "$PROBE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class small" >&2
-  LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
+if [ "$CLASS" != heavy ]; then
+  [ "$PROBE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2
+  if [ "$CLASS" = small ]; then LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
+  else LOCK=${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}; fi
 else LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}; fi
 HOLDER="$LOCK.holder"
 if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then
@@ -423,8 +431,8 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
   [ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }
   flock -n 9 || { echo "heavy-run: busy: $(holder)$(memwaiters)"; exit 75; }
   flock -u 9
-  if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB$(memwaiters)"; exit 75; fi
-  if [ "$CLASS" = small ]; then echo "heavy-run: free (class small)$(memwaiters)"; else echo "heavy-run: free"; fi; exit 0
+  if [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB$(memwaiters)"; exit 75; fi
+  if [ "$CLASS" != heavy ]; then echo "heavy-run: free (class $CLASS)$(memwaiters)"; else echo "heavy-run: free"; fi; exit 0
 fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
@@ -447,12 +455,12 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
 }
 dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1
-underfloor() { [ "$CLASS" = small ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
+underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
  while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
     [ "$marked" = 1 ] || { mark 1; marked=1; }
-    [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the small-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
+    [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
     before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }
     looked=1; nap; continue
   fi
@@ -505,6 +513,9 @@ HOLDER="$(slotlock "$SLOT").holder"
 HOLDMAX=0
 if [ "$CLASS" = heavy ]; then HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=3600; HOLDMAX=$((10#$HOLDMAX)); fi
 capw=""; [ "$HOLDMAX" = 0 ] || capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"
+SWARN=0   # the 15-min rule for the small slot (see the header): a warn, never a stop
+if [ "$CLASS" = small ]; then SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
+[ "$SWARN" = 0 ] || capw=" long-after=$(date -d "+$SWARN seconds" +%H:%M)"
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
@@ -533,13 +544,18 @@ else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- <&0 &
 fi
-jp=$!; stop=0; r=0
+jp=$!; stop=0; r=0; wpid=""
+if [ "$SWARN" != 0 ]; then   # one line in the job's log at the mark; gone with the job
+  { sleep "$SWARN" && kill -0 "$jp" 2>/dev/null && echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2; } 9>&- </dev/null &
+  wpid=$!
+fi
 trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null' TERM INT HUP
 while :; do   # a passed-on signal ends a wait early: wait again for the job's own status
   wait "$jp"; w=$?; [ "$w" = 127 ] || r=$w
   [ "$stop" = 1 ] || break
   stop=0
 done
+[ -z "$wpid" ] || { pkill -P "$wpid" 2>/dev/null; kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; }   # its sleep first: a killed subshell orphans it
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
 fi

@@ -24,6 +24,9 @@
 # Host lists (18i, 18j): both read before any class runs, names checked label by label, gate hosts found by the
 # lowercased short name, and a heavy run with no host name is 22. 18k: this host's name counts only from a hostname
 # call that succeeded and only when all of it is a host name. 18l: routing keeps the domain (another domain is ssh).
+# --long (19): --small's twin on its own lock (default ~/.cache/heavy-long.lock), apart from small and heavy; 22 with
+# --small, --host, --dir or on a gate-only host; a small job past HEAVY_RUN_SMALL_WARN (default 900) is warned once and
+# its holder line says long-after=HH:MM; long and heavy jobs never are; 0 turns it off; no warner outlives the run.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -576,7 +579,7 @@ env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME= bash "$S" --small -- to
 [ $rc -eq 22 ] && [ ! -e "$T/ran18e" ] && grep -q "cannot read this host's name" "$T/e18e2" && ok "--small with no host name: 22, said" || bad "18e no name: rc $rc $(cat "$T/e18e2")"
 env -u HEAVY_RUN_HOSTS PATH="$T/hn:$PATH" STUB_HOSTNAME=not-a-gate bash "$S" --small -- touch "$T/ran18e" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran18e" ] && ok "--small off the default gate list: runs (negative control)" || bad "18e control: rc $rc"
-u=$(bash "$S" 2>&1); [[ "$u" == *"[--small | --host"*"--probe [--small]"* ]] && ok "the usage line names --small" || bad "usage line: $u"
+u=$(bash "$S" 2>&1); [[ "$u" == *"[--small | --long | --host"*"--probe [--small | --long]"* ]] && ok "the usage line names --small and --long" || bad "usage line: $u"
 # 18f. under the cap the inner run is small too (its lock, its class), capped once
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 bash "$S" --small --wait 20 -- bash -c "cat '$SH' > '$T/s18f'; exit 4" 2> "$T/e18f"; rc=$?
 [ $rc -eq 4 ] && grep -q ' class=small ' "$T/s18f" && [ "$(grep -c 'limited to' "$T/e18f")" = 1 ] \
@@ -891,6 +894,86 @@ case "$t" in "$HOME/.cache/hr/"??????) ok "lane-tmp: a --small job's TMPDIR is ~
 [ -n "$t" ] && [ ! -e "$t" ] && ok "lane-tmp: the --small job's dir is gone after" || bad "lane-tmp --small: '$t' left"
 sed -n 1p "$T/priolt" 2>/dev/null | grep -q '^ionice -c3 nice -n 15 -- bash -c ' \
   && ok "lane-tmp: a --small job is still CMD under ionice -c3 nice -n 15" || bad "lane-tmp --small priority: [$(tr '\n' ' ' < "$T/priolt" 2>/dev/null)]"
+
+# 19. --long (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s job held familiar's small slot 2.5 h): --small's twin on its
+# own lock (HEAVY_RUN_LONG_LOCK, default ~/.cache/heavy-long.lock), never the small slot; and the 15-min rule: a small job
+# past HEAVY_RUN_SMALL_WARN is warned once in its log and its holder line says long-after=HH:MM; it runs on.
+export HEAVY_RUN_SMALL_LOCK="$T/small19" HEAVY_RUN_LONG_LOCK="$T/long19" HEAVY_RUN_HOSTS="gate-a gate-b" HEAVY_RUN_LANE_HOSTS=""
+LH="$T/long19.holder"; SH19="$T/small19.holder"
+export STUB_PRIO_LOG="$T/priolog19"
+# 19a. a long job: status and arguments exact, ionice -c3 nice -n 15, the pick line and the holder line say class long
+: > "$STUB_PRIO_LOG"
+PATH="$T/prio:$PATH" bash "$S" --long --wait 20 --who long-a -- bash -c 'cat "$0" > "$1"; printf "%s|" "$@"; exit 6' "$LH" "$T/l19a" 'a b' > "$T/o19a" 2> "$T/e19a"; rc=$?
+[ $rc -eq 6 ] && [ "$(cat "$T/o19a")" = "$T/l19a|a b|" ] && ok "--long: CMD's status (6), arguments exact" || bad "19a: rc $rc out [$(cat "$T/o19a")] $(cat "$T/e19a")"
+sed -n 1p "$STUB_PRIO_LOG" | grep -q '^ionice -c3 nice -n 15 -- bash -c ' && ok "--long: the job runs under ionice -c3 nice -n 15" || bad "19a priority: [$(tr '\n' ' ' < "$STUB_PRIO_LOG")]"
+grep -qx "heavy-run: on this host ($ME), class long" "$T/e19a" && ok "--long: the pick line names this host and the class" || bad "19a said: $(cat "$T/e19a")"
+grep -q '^who=long-a host=[^ ]* class=long pid=[0-9]* start=20' "$T/l19a" && ! grep -q 'long-after=' "$T/l19a" \
+  && ok "--long: holder line class=long, no long-after mark" || bad "19a holder: $(cat "$T/l19a" 2>/dev/null)"
+# 19b. its own lock: a long job holding never keeps a small one waiting, nor a small one a long one
+bash "$S" --long --wait 20 --who long-hold -- sleep 3 2>/dev/null & BG=$!; waitfor "[ -s '$LH' ]"
+t0=$SECONDS; bash "$S" --small --wait 0 -- touch "$T/ran19b" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran19b" ] && [ $((SECONDS - t0)) -lt 3 ] && ok "--small runs at once while a long job holds" || bad "19b small: rc $rc"
+bash "$S" --long --wait 0 -- touch "$T/ran19b2" 2> "$T/e19b"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran19b2" ] && grep -q 'busy: who=long-hold host=[^ ]* class=long ' "$T/e19b" \
+  && ok "--long: the long lock held, --wait 0 is 75 and names the holder" || bad "19b busy: rc $rc $(cat "$T/e19b")"
+out=$(bash "$S" --probe --long 2>&1); rc=$?
+[ $rc -eq 75 ] && [[ "$out" == "heavy-run: busy: who=long-hold "* ]] && ok "--probe --long: busy, names the holder (75)" || bad "19b probe: rc $rc $out"
+out=$(bash "$S" --probe --small 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$out" = "heavy-run: free (class small)" ] && ok "--probe --small: free while a long job holds" || bad "19b probe small: rc $rc $out"
+wait $BG 2>/dev/null; BG=""
+out=$(bash "$S" --probe --long 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$out" = "heavy-run: free (class long)" ] && ok "--probe --long: free" || bad "19b probe free: rc $rc $out"
+bash "$S" --small --wait 20 --who small-hold19 -- sleep 3 2>/dev/null & BG=$!; waitfor "[ -s '$SH19' ]"
+bash "$S" --long --wait 0 -- touch "$T/ran19b3" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran19b3" ] && ok "--long runs at once while a small job holds" || bad "19b long: rc $rc"
+wait $BG 2>/dev/null; BG=""
+# 19c. the default long lock is ~/.cache/heavy-long.lock, neither of the others
+mkdir -p "$T/home19"
+HOME="$T/home19" bash -c 'unset HEAVY_RUN_LONG_LOCK HEAVY_RUN_SMALL_LOCK HEAVY_RUN_LOCK; bash "$0" --long -- true' "$S" 2>/dev/null
+[ -f "$T/home19/.cache/heavy-long.lock" ] && [ ! -e "$T/home19/.cache/heavy-small.lock" ] && [ ! -e "$T/home19/.cache/heavy-job.lock" ] \
+  && ok "--long: default lock ~/.cache/heavy-long.lock" || bad "19c: $(ls -A "$T/home19/.cache" 2>/dev/null | tr '\n' ' ')"
+# 19d. refusals (22, CMD not run): both classes, --host, --dir, a gate-only host
+for args in "--small --long" "--long --small" "--long --host auto" "--long --host gate-a" "--long --dir $T/d15"; do
+  # shellcheck disable=SC2086
+  bash "$S" $args -- touch "$T/ran19d" 2> "$T/e19d"; rc=$?
+  [ $rc -eq 22 ] && [ ! -e "$T/ran19d" ] && ok "refused (22): $args" || bad "19d: rc $rc for $args $(cat "$T/e19d")"
+done
+bash "$S" --long --long --wait 20 -- true 2>/dev/null; [ $? -eq 0 ] && ok "--long given twice: one class, runs" || bad "19d twice"
+HEAVY_RUN_HOSTS="gate-a $ME" bash "$S" --long -- touch "$T/ran19d" 2> "$T/e19d2"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran19d" ] && grep -q -- "--long never runs on a gate host, and this host ($ME) is in HEAVY_RUN_HOSTS" "$T/e19d2" \
+  && ok "--long on a gate-only host: 22, said" || bad "19d gate: rc $rc $(cat "$T/e19d2")"
+HEAVY_RUN_HOSTS="gate-a $ME" HEAVY_RUN_LANE_HOSTS="$ME" bash "$S" --long -- touch "$T/ran19d" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran19d" ] && ok "--long on a lane+gate host: runs (negative control)" || bad "19d lane: rc $rc"
+rm -f "$T/ran19d"
+# 19e. the small warn: past the mark, said once, the job runs on to its own status; the holder line has the mark
+HEAVY_RUN_SMALL_WARN=1 bash "$S" --small --wait 20 --who warn-a -- bash -c 'cat "$0" > "$1"; sleep 3; exit 5' "$SH19" "$T/s19e" 2> "$T/e19e"; rc=$?
+[ $rc -eq 5 ] && [ "$(grep -c 'heavy-run: past 1s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule)' "$T/e19e")" = 1 ] && grep -q 'run a job this long with --long' "$T/e19e" \
+  && ok "--small past HEAVY_RUN_SMALL_WARN: warned once, ran on to its status (5)" || bad "19e: rc $rc $(cat "$T/e19e")"
+grep -q ' class=small pid=[0-9]* start=20[^ ]* slot=1/1 long-after=[0-2][0-9]:[0-5][0-9] cwd=' "$T/s19e" && ok "--small: the holder line says long-after=HH:MM" || bad "19e holder: $(cat "$T/s19e" 2>/dev/null)"
+# a job shorter than the mark: no warn, and the run does not wait out the mark
+t0=$SECONDS; HEAVY_RUN_SMALL_WARN=30 bash "$S" --small --wait 20 -- true 2> "$T/e19e2"; rc=$?
+[ $rc -eq 0 ] && [ $((SECONDS - t0)) -lt 10 ] && ! grep -q 'past ' "$T/e19e2" && ok "--small under the mark: no warn, returns at once" || bad "19e short: rc $rc $((SECONDS - t0))s $(cat "$T/e19e2")"
+# the default mark is 900 s (the 15-min rule), and 0 turns it off
+HEAVY_RUN_SMALL_WARN= bash "$S" --small --wait 20 -- bash -c 'cat "$0" > "$1"' "$SH19" "$T/s19e3" 2>/dev/null
+t15=$(date -d '+900 seconds' +%H:%M); t15b=$(date -d '+840 seconds' +%H:%M)
+grep -q " long-after=$t15 \| long-after=$t15b " "$T/s19e3" && ok "--small: the default mark is 900 s" || bad "19e default: $(cat "$T/s19e3") (want $t15)"
+HEAVY_RUN_SMALL_WARN=0 bash "$S" --small --wait 20 -- bash -c 'cat "$0" > "$1"; sleep 2' "$SH19" "$T/s19e4" 2> "$T/e19e4"; rc=$?
+[ $rc -eq 0 ] && ! grep -q 'long-after=' "$T/s19e4" && ! grep -q 'past ' "$T/e19e4" && ok "HEAVY_RUN_SMALL_WARN=0: no mark, no warn" || bad "19e off: rc $rc $(cat "$T/s19e4") $(cat "$T/e19e4")"
+# a long job and a heavy one never get the warn
+HEAVY_RUN_SMALL_WARN=1 bash "$S" --long --wait 20 -- sleep 2 2> "$T/e19e5"; rc=$?
+[ $rc -eq 0 ] && ! grep -q 'past ' "$T/e19e5" && ok "--long past the small mark: no warn" || bad "19e long: rc $rc $(cat "$T/e19e5")"
+HEAVY_RUN_SMALL_WARN=1 bash "$S" --wait 20 -- sleep 2 2> "$T/e19e6"; rc=$?
+[ $rc -eq 0 ] && ! grep -q 'past ' "$T/e19e6" && ok "a heavy job past the small mark: no warn" || bad "19e heavy: rc $rc $(cat "$T/e19e6")"
+# no warner outlives the run: a job that ended before the mark leaves no sleep behind
+HEAVY_RUN_SMALL_WARN=77 bash "$S" --small --wait 20 -- true 2>/dev/null
+sleep 0.3; ! pgrep -x sleep -a 2>/dev/null | grep -q ' 77$' && ok "the warner is gone with the job" || bad "19e warner left: $(pgrep -x sleep -a | grep ' 77$')"
+# 19f. --detach --long: the unit's run is --long, the class said
+: > "$STUB_SDR_LOG"
+CLAUDECODE=1 bash "$S" --detach "$T/d17/long.log" --long --who long-d --wait 20 -- true 2> "$T/e19f"; rc=$?
+[ $rc -eq 0 ] && grep -q 'detached as heavy-run-long-d-[0-9]*-[0-9]*\.service, class long;' "$T/e19f" && grep -qx -- '--long' "$STUB_SDR_LOG" \
+  && ok "--detach --long: the unit's run is --long, the class said" || bad "19f: rc $rc $(cat "$T/e19f") [$(tr '\n' ' ' < "$STUB_SDR_LOG")]"
+waitfor "grep -q '^heavy-run: exit' '$T/d17/long.log' 2>/dev/null" || sleep 5
+unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_LONG_LOCK HEAVY_RUN_HOSTS HEAVY_RUN_LANE_HOSTS STUB_PRIO_LOG
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
