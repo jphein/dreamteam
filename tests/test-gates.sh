@@ -641,6 +641,48 @@ for extra in "400 9999999999 $SC_ME luna 0 - -" "garbage"; do
   sc_gate "$SC_CAP1"
   [ "$GRC" -eq 2 ] && pass "session cap 1: a reservation file with a second line ($extra) → BLOCK" || fail "session cap, second record line '$extra': exit $GRC; $(head -1 "$TMP/err")"
 done
+# xreview r2 (#529) #1: a LATE start (its unstarted reservation expired before SubagentStart) must leave a STARTED record
+# for its session, type and agent that counts, in `session` and in the MB sums, until its SubagentStop releases it; it
+# is still logged as a late start and the start hook still exits 0. Two ways in: the record expired but not yet
+# tombstoned (start prunes it), and already tombstoned by a scan. Then a second Agent call at cap 1 must BLOCK.
+SC_RS="$ROOT/scripts/reservation.sh"
+SCR() { DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$SC_RS" "$@"; }
+for how in expired tombstoned; do
+  sc_reset; rm -f "$TMP/late-starts.log"; f=$(SCR add 400 90 "$SC_ME" luna --id cccccccccccccccccccccccccccccccc); sed -i "s/^400 [0-9]*/400 $(( $(date +%s) - 1 ))/" "$f"
+  [ "$how" = tombstoned ] && SCR live >/dev/null 2>&1
+  printf '{"hook_event_name":"SubagentStart","session_id":"%s","agent_type":"luna","agent_id":"ag-late"}' "$SC_ME" | SCR start-hook >/dev/null 2>&1; hrc=$?
+  ses=$(SCR session "$SC_ME" 2>/dev/null); mb=$(SCR live 2>/dev/null)
+  sc_gate "$SC_CAP1"
+  if [ "$hrc" -eq 0 ] && grep -q "late start: $SC_ME luna id cccccccccccccccccccccccccccccccc agent ag-late" "$SC_RESV/../late-starts.log" 2>/dev/null \
+     && [ "$ses" = "1 0" ] && [ "$mb" = 400 ] && [ "$GRC" -eq 2 ] && grep -q '1 started' "$TMP/err"; then
+    pass "session cap 1: a late start ($how reservation) leaves a started record (session 1 0, 400 MB counted), logged; a second Agent call → BLOCK"
+  else fail "session cap, late start ($how): hook rc $hrc, session '$ses', live '$mb', gate exit $GRC; $(head -1 "$TMP/err"); files=[$(ls "$SC_RESV" | tr '\n' ' ')]"; fi
+  # its SubagentStop (no transcript: released by agent_id) releases it, and the next call is admitted
+  printf '{"hook_event_name":"SubagentStop","session_id":"%s","agent_type":"luna","agent_id":"ag-late"}' "$SC_ME" | SCR stop-hook >/dev/null 2>&1
+  ses=$(SCR session "$SC_ME" 2>/dev/null); sc_gate "$SC_CAP1"
+  [ "$ses" = "0 0" ] && [ "$GRC" -eq 0 ] && pass "session cap 1: the late start's SubagentStop releases its record → ALLOW ($how)" || fail "session cap, late start released ($how): session '$ses', gate exit $GRC; $(head -1 "$TMP/err")"
+done
+# the late record is the tombstone's own: a start that dies after writing it and is replayed does not count it twice
+sc_reset; f=$(SCR add 400 90 "$SC_ME" luna); sed -i "s/^400 [0-9]*/400 $(( $(date +%s) - 1 ))/" "$f"; SCR live >/dev/null 2>&1
+cp "$f.expired" "$TMP/tomb.keep"; SCR start "$SC_ME" luna --agent ag-1 >/dev/null 2>&1; r1=$?; cp "$TMP/tomb.keep" "$f.expired"
+SCR start "$SC_ME" luna --agent ag-1 >/dev/null 2>&1; r2=$?; ses=$(SCR session "$SC_ME" 2>/dev/null)
+[ "$r1$r2" = 55 ] && [ "$ses" = "1 0" ] && [ ! -e "$f.expired" ] && pass "reservation.sh start: a late start replayed over its restored tombstone still leaves ONE started record (exit 5 twice)" \
+  || fail "late start replayed: rc $r1,$r2 session '$ses' files=[$(ls "$SC_RESV" | tr '\n' ' ')]"
+# #2: a cmdline longer than the scanner's old 1 MiB read: ten 120000-byte arguments, then the flag and this session's id.
+# The whole list is read (the reviewer's fixture counts 1 → BLOCK); one past the hard bound (16 MiB) is exit 1, naming
+# the pid, never a silent zero
+big=$(head -c 120000 /dev/zero | tr '\0' a)
+sc_reset; sc_proc 4100 /x/claude "$big" "$big" "$big" "$big" "$big" "$big" "$big" "$big" "$big" "$big" --parent-session-id "$SC_ME"
+n=$(DREAMTEAM_PROC_ROOT="$SC_PROC" python3 -I "$ROOT/scripts/lib/session_children.py" "$SC_ME" 2>/dev/null); sc_gate "$SC_CAP1"
+[ "$n" = 1 ] && [ "$GRC" -eq 2 ] && grep -q '1 teammate process' "$TMP/err" && pass "session cap 1: a 1.2 MB argument list with the flag at its end is read whole (count 1) → BLOCK" \
+  || fail "session cap, 1.2 MB cmdline: scanner '$n', gate exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; mkdir -p "$SC_PROC/4300"; { head -c $(( 16 * 1024 * 1024 )) /dev/zero | tr '\0' a; printf '\0--parent-session-id\0%s\0' "$SC_ME"; } > "$SC_PROC/4300/cmdline"
+DREAMTEAM_PROC_ROOT="$SC_PROC" python3 -I "$ROOT/scripts/lib/session_children.py" "$SC_ME" >"$TMP/sco" 2>"$TMP/sce"; src=$?; sc_gate "$SC_CAP1"
+[ "$src" -eq 1 ] && [ ! -s "$TMP/sco" ] && grep -q '4300' "$TMP/sce" && [ "$GRC" -eq 2 ] && grep -q 'cannot count' "$TMP/err" \
+  && pass "session cap 1: an argument list past the 16 MiB bound is exit 1 naming the pid (no number) → BLOCK" \
+  || fail "session cap, over-bound cmdline: scanner rc $src out '$(cat "$TMP/sco")' err '$(head -c 120 "$TMP/sce")', gate exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; rm -rf "$SC_PROC/4300"; sc_proc 4100 /x/claude "$big" "$big" --parent-session-id "$SC_OTHER"; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: a long argument list of ANOTHER session does not count (control)" || fail "session cap, long cmdline other session: exit $GRC; $(head -1 "$TMP/err")"
 unset FAKE_AVAIL FAKE_SWAP_USED FAKE_PGREP_COUNT
 
 echo "── reuse-gate.sh (reuse-before-spawn gate) ──────────────────────"
