@@ -41,6 +41,12 @@ mut "an allowlist writable by others accepted" ' or st.st_mode & 0o022:' ':'
 # xreview r2 on dt#545, findings 1 and 3: the one open and what is checked on it
 mut "an allowlist not this user's accepted"  ' or st.st_uid != os.geteuid()' ''
 mut "an allowlist that is not a regular file accepted" 'not stat.S_ISREG(st.st_mode) or ' ''
+mut "the owner judged on the real uid (xreview r3 on dt#545, finding 3)" 'st.st_uid != os.geteuid()' 'st.st_uid != os.getuid()'
+mut "no 1 MiB bound (xreview r3, finding 2)"  'if len(b) > LIMIT:
+    sys.exit(1)' 'if False:
+    sys.exit(1)'
+mut "one os.read, not read to EOF (xreview r3, finding 1)" '        if not c:
+            break' '        break'
 mut "the allowlist open may block (no O_NONBLOCK)" 'os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY' 'os.O_NOFOLLOW | os.O_NOCTTY'
 mut "a CR not refused"                       "    *\$'\\n'*|*\$'\\r'*)" "    *\$'\\n'*)"
 # finding 2: the read

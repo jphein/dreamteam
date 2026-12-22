@@ -90,15 +90,19 @@ lane_settings() {
 # holds a value, and this repo holds neither.
 # The allowlist is opened ONCE (xreview r2 on dt#545, finding 1: checked by path and then read by path, a file swapped
 # in between was read unchecked, and a FIFO swapped in hung the launch): python3 opens it O_NOFOLLOW | O_NONBLOCK, and
-# the checks (regular file, this user's, no group or other write) are made on that OPENED descriptor, which is the one
-# read (at most 1 MiB; a larger file lists nothing). O_NOFOLLOW guards the last component only: the directories above
-# it are trusted as the user's own. The value reaches python3 on stdin, never argv; the whole check is time-boxed with
-# the read (LANE_ENV_READ_SECS). No python3, or any error: nothing is listed (fail closed).
+# the checks (regular file, owned by the judge's EFFECTIVE uid, no group or other write) are made on that OPENED
+# descriptor, which is the one read, whole: os.read is repeated to EOF, since one call may return less (xreview r3,
+# finding 1); more than 1 MiB lists nothing. Ownership is the effective uid of the python3 that judges: in a launch
+# that changes privilege it is not the invoking user. O_NOFOLLOW guards the last component only: the directories above
+# it are trusted as the user's own. The value reaches python3 on stdin, never argv; the check is time-boxed with the
+# read (LANE_ENV_READ_SECS), except I/O the kernel will not interrupt (an uninterruptible filesystem wait, which even
+# SIGKILL waits out: then timeout waits too). No python3, or any error: nothing is listed (fail closed).
 # The env file is read in a child shell with the launcher's own ANTHROPIC_API_KEY removed (only the env file
 # counts), its output discarded (it never reaches the value or launch's stdout), time-boxed (LANE_ENV_READ_SECS, 1-9999,
 # anything else is 10: 0 would disable timeout(1)); the value is printed only when the source succeeded, with a
 # sentinel so a trailing newline is kept and refused rather than stripped. Nothing is exported here.
-# set-environment is time-boxed too (LANE_TMUX_SECS, same rule): a stopped or wedged server never holds the launch.
+# set-environment is time-boxed too (LANE_TMUX_SECS, same rule): a stopped or wedged server is killed at the bound
+# (the same exception: a process in uninterruptible I/O outlives SIGKILL, and timeout waits for it).
 # Proxy variables are not copied: settings.json env already carries them.
 # What this guarantees: THIS helper's write never puts an unlisted value in a tmux env. It does not clean a tmux env:
 # a tmux server inherits the environment of whatever started it (its global env), so a key the launcher itself carried
@@ -126,7 +130,12 @@ try:
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
         sys.exit(1)
-    b = os.read(fd, LIMIT + 1)
+    b = b""
+    while len(b) <= LIMIT:
+        c = os.read(fd, LIMIT + 1 - len(b))
+        if not c:
+            break
+        b += c
 finally:
     os.close(fd)
 if len(b) > LIMIT:
