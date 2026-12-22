@@ -1,6 +1,6 @@
 # lane-relaunch: --dry-run --as-if-down and a persistent run log
 
-**Suite:** `tests/test-lane-registry.sh` (a new block after the lock test) and `tests/perturb-lane-registry.sh` (+11 mutants).
+**Suite:** `tests/test-lane-registry.sh` (a new block after the lock test) and `tests/perturb-lane-registry.sh` (+23 mutants).
 
 **Why:** the boot relaunch unit is enabled on the fleet host, but its last journal run is weeks old and the host has not booted
 since. A plain `--dry-run` stops at "already running" for every live lane, so with the lanes up it proves nothing about what a
@@ -18,10 +18,20 @@ or typed, exit as the real run's; a session of the lane's name with no Claude in
 run (start, lane line, end with exit), mode names, a refusal before the loop, a locked-out run (one refused line, no start
 line), a symlinked log not written through, rotation at 1 MiB.
 
-**Red first:** the new block against main's script: 8 failed (`r1-suite-old.log`); against this one: 182 passed, 0 failed. The 11
-new mutants (`ONLY='^(as-if-down|run log):'`) each turn the suite red; counts are in the PR's gate comment.
+**xreview round 1 (6 findings, fixed):** the append moved to `scripts/lib/runlog_append.py`, its own process: the directory chain
+checked by `trusted_path.py`'s rule, one `O_NOFOLLOW` open and an fstat of what was opened, a `<log>.lock` around rotation and
+append, `.prev` checked before the rename, SIGXFSZ ignored; the parked and `--only` lines carry the now-note. Pinned: a symlinked
+ancestor, a directory others can write, `.prev` as a directory and as a link to one, a small `ulimit -f`, the lock held then free.
 
-**Not covered:** a boot run of the real unit (the proof is a dry run on the fleet host after merge); concurrent writers to the
-run log beyond the relaunch lock; a log on a full disk.
+**xreview round 2 (4 findings, fixed):** a refused record's line carries the now-note (down, running, a session without Claude);
+a short write is truncated back and counts as not written (pinned by a write that crosses `ulimit -f` mid-line, then a clean
+next line); the 4096-byte cut never splits a character; C0, DEL, C1 (U+0085), U+2028 and U+2029 are dropped and a non-UTF-8 byte
+of the argument becomes U+FFFD (pinned on the helper directly).
+
+**Red first:** the new block against main's script is red and against this one green; 23 mutants (`ONLY='^(as-if-down|run log):'`)
+each turn the suite red. Counts per run are in the PR's gate comments.
+
+**Not covered:** a boot run of the real unit (the proof is a dry run on the fleet host after merge); a writer that does not
+take `<log>.lock`; a log on a full disk (the short-write path is pinned with a file size limit instead).
 
 **Order:** Flow row 86d17e27 (Sen 2026-12-22 06:0x: the PR as proposed, xreview once, proof run on the fleet host).

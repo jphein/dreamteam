@@ -433,6 +433,37 @@ fresh; reg record p1 --cwd "$T/work/a" --sid "$SID1" --parked yes; rel --dry-run
 [ "$(cat "$T/out")" = "lane p1: parked [now: down]" ] && ok "--as-if-down: a parked lane's line carries what is there now" || bad "as-if-down parked: $(cat "$T/out")"
 fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"; rm -f "$T"/work/a/scratch/rearm-crons-*; rel --dry-run --as-if-down --only a1
 grep -qE '^lane a1: not started: no fresh cron dump at .* \[now: down\]$' "$T/out" && ok "--as-if-down --only: the no-dump refusal carries what is there now" || bad "as-if-down only: $(cat "$T/out")"
+#    xreview r2 on PR 587: a refused record's line carries what is there now too (down, running, a session without Claude)
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; chmod 606 "$T/lanes/money.lane"; rel --dry-run --as-if-down; o1=$(cat "$T/out")
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; rel; chmod 606 "$T/lanes/money.lane"; rel --dry-run --as-if-down; o2=$(cat "$T/out")
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; chmod 606 "$T/lanes/money.lane"; echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"; rel --dry-run --as-if-down; o3=$(cat "$T/out")
+R0="lane money: record refused, skipped (lane-registry.sh get money says why)"
+[ "$o1" = "$R0 [now: down]" ] && [ "$o2" = "$R0 [now: running]" ] && [ "$o3" = "$R0 [now: session without Claude]" ] && ok "--as-if-down: a refused record's line carries what is there now (down, running, a session without Claude)" || bad "as-if-down refused: $o1 | $o2 | $o3"
+#    xreview r2 on PR 587: never a part of a line; one line of valid UTF-8 without a control or line-separator character
+RA="$ROOT/scripts/lib/runlog_append.py"
+{ head -c 3999 /dev/zero | tr '\0' 'x'; echo; } > "$RL"; ( ulimit -f 4; python3 -I "$RA" "$RL" "$(head -c 200 /dev/zero | tr '\0' 'y')" 2> "$T/err"; echo $? > "$T/rc" )
+r1=$(cat "$T/rc"); s1=$(stat -c %s "$RL"); python3 -I "$RA" "$RL" z; r2=$?
+[ "$r1" = 1 ] && [ "$s1" = 4000 ] && grep -q 'only 96 of 201 bytes went in' "$T/err" && [ "$r2" = 0 ] && [ "$(tail -n 1 "$RL")" = z ] && [ "$(wc -l < "$RL")" = 2 ] \
+  && ok "a write that crosses the file size limit mid-line is taken back (not written, exit 1), so the next line starts on its own" || bad "run log short write: r1=$r1 s1=$s1 r2=$r2 $(cat "$T/err")"
+python3 -I - "$RA" "$T/rlog/u.log" <<'PY' && ok "runlog_append.py: the 4096-byte cut never splits a character; C0, DEL, C1 (U+0085), U+2028 and U+2029 are dropped; a non-UTF-8 byte becomes U+FFFD" || bad "runlog_append line cleaning"
+import os, subprocess, sys
+ra, log = sys.argv[1], sys.argv[2]
+def run(arg):
+    if os.path.exists(log):
+        os.unlink(log)
+    r = subprocess.run([sys.executable, "-I", ra, log, arg], capture_output=True)
+    assert r.returncode == 0, r
+    with open(log, "rb") as f:
+        return f.read()
+b = run("a" * 4095 + "\u00e9")                  # a two-byte character straddling the cut is dropped whole
+assert b == b"a" * 4095 + b"\n", b[-8:]
+b = run("a" * 4094 + "\u00e9")                  # one that fits is kept
+assert b == b"a" * 4094 + "\u00e9".encode() + b"\n", b[-8:]
+b = run("a\x85b\u2028c\u2029d\x1be\x7ff\tg\rh")
+assert b == b"abcdefgh\n", b
+b = run(os.fsdecode(b"bad\xffbyte"))             # argv that is not UTF-8
+assert b == "bad\ufffdbyte\n".encode(), b
+PY
 n=0; for a in "--what" "--only" "--only bad/name" "extra"; do rel $a; [ "$?" = 22 ] && n=$((n + 1)); done
 LANE_RELAUNCH_BRIEF=$'two\nlines' "${E[@]}" LANE_RELAUNCH_BRIEF=$'two\nlines' bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
 "${E[@]}" LANE_RELAUNCH_PAUSE_S=soon bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))

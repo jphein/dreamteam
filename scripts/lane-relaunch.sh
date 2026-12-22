@@ -146,19 +146,23 @@ rearm_dump() { local f d m now; now=$(date +%s)
   done
   printf '%s' "$1/scratch/rearm-crons-$today.md"; return 1; }
 BRIEF0=$BRIEF
+# as if down: what is there NOW ends every line of a lane (xreview r1+r2 on PR 587: parked, --only and refused records too).
+# alive and has-session read tmux by the lane's name alone, so a refused record gets its note too.
+now_of() {
+  [ "$DOWN" = 1 ] || return 0
+  if bash "$REG" alive "$1"; then printf ' [now: running]'
+  elif tm has-session -t "=$1" 2>/dev/null; then printf ' [now: session without Claude]'
+  else printf ' [now: down]'; fi; }
 rc=0; n=0
 while IFS= read -r name; do
   [ -n "$name" ] || continue
   [ -z "$ONLY" ] || [ "$name" = "$ONLY" ] || continue
-  rec=$(bash "$REG" get "$name" 2>/dev/null) || { n=$((n + 1)); say "lane $name: record refused, skipped (lane-registry.sh get $name says why)"; rc=1; continue; }
+  rec=$(bash "$REG" get "$name" 2>/dev/null) || { n=$((n + 1)); say "lane $name: record refused, skipped (lane-registry.sh get $name says why)$(now_of "$name")"; rc=1; continue; }
   val() { printf '%s\n' "$rec" | sed -n "s/^$1=//p" | head -n 1; }
   [ "$(val host)" = "$HOST" ] || continue                 # another host's lane: not a word, not a keystroke
   n=$((n + 1))
   cwd=$(val cwd); sid=$(val sid); model=$(val model)
-  now=""   # as if down: what is there NOW ends every line of this lane (xreview r1 on PR 587: parked and --only lines too)
-  if [ "$DOWN" = 1 ]; then
-    if bash "$REG" alive "$name"; then now=" [now: running]"; elif tm has-session -t "=$name" 2>/dev/null; then now=" [now: session without Claude]"; else now=" [now: down]"; fi
-  fi
+  now=$(now_of "$name")
   if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then say "lane $name: parked$now"; continue; fi
   if [ "$DOWN" = 0 ]; then
     if bash "$REG" alive "$name"; then say "lane $name: already running"; continue; fi

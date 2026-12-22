@@ -235,5 +235,11 @@ m "run log: no lock around rotate and append"     $P '                fcntl.floc
 m "run log: appended in the relaunch shell"       $L '  timeout -k 1 3 python3 -I "$ROOT/scripts/lib/runlog_append.py" "$RUNLOG" "$(date '"'"'+%F %T%z'"'"') ${HOST:-?} $MODE $1" </dev/null >/dev/null 2>&1 || true; }' '  echo "$(date) ${HOST:-?} $MODE $1" >> "$RUNLOG" 2>/dev/null || true; }'
 m "as-if-down: a parked line without the now note" $L 'say "lane $name: parked$now"' 'say "lane $name: parked"'
 m "as-if-down: the --only no-dump line without it" $L 'none: write none)$now"' 'none: write none)"'
+m "as-if-down: a refused record without the note" $L 'says why)$(now_of "$name")"' 'says why)"'
+m "run log: a short write is not taken back"      $P 'os.ftruncate(fd, before)' 'pass'
+m "run log: a short write counts as written"      $P '            if n == len(data):' '            if True:'
+m "run log: the cut may split a character"        $P 'b = b[:MAXLINE].decode("utf-8", "ignore").encode("utf-8")' 'b = b[:MAXLINE]'
+m "run log: only ASCII controls are dropped"      $P 'if cat in ("Cc", "Zl", "Zp"):' 'if c < " " or c == "\x7f":'
+m "run log: a non-UTF-8 byte is kept as it was"   $P 'out.append("\ufffd" if cat == "Cs" else c)' 'out.append(c)'
 m "the boot unit is not wanted at boot"          systemd/dreamteam-lane-relaunch.service 'WantedBy=default.target' 'WantedBy=timers.target'
 echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

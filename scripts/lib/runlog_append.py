@@ -18,7 +18,11 @@ What is believed (xreview round 1 on PR 587):
   - over 1 MiB the log is renamed to <log>.prev only when <log>.prev is absent or a regular file of ours: rename never
     follows a symlink at its target and never moves into a directory; a directory or a link there means not rotated
     and not written. The name must still be the file that was opened; the new log is created with O_EXCL.
-  - the text loses its control characters and is cut to 4096 bytes; one line, one write.
+  - the text becomes one line of valid UTF-8 (xreview round 2): every control character is dropped (Unicode Cc: C0,
+    DEL and C1, U+0085 NEXT LINE among them), and so are the line and paragraph separators (U+2028, U+2029); a byte of
+    the argument that was not UTF-8 becomes U+FFFD; the line is cut to 4096 bytes without splitting a character.
+  - one line, one write, and never a part of one: a short write (a file size limit or a full disk met mid-line) is
+    truncated back to the size the file had before it, and the line counts as not written.
 """
 import fcntl
 import importlib.util
@@ -27,6 +31,7 @@ import signal
 import stat
 import sys
 import time
+import unicodedata
 
 CAP = 1048576
 LOCK_S = 2.0
@@ -64,6 +69,19 @@ def lstat_at(dfd, name):
         return os.stat(name, dir_fd=dfd, follow_symlinks=False)
     except FileNotFoundError:
         return None
+
+
+def clean_line(text):
+    out = []
+    for c in text:
+        cat = unicodedata.category(c)
+        if cat in ("Cc", "Zl", "Zp"):
+            continue
+        out.append("\ufffd" if cat == "Cs" else c)    # a lone surrogate is a non-UTF-8 byte of argv (surrogateescape)
+    b = "".join(out).encode("utf-8")
+    if len(b) > MAXLINE:
+        b = b[:MAXLINE].decode("utf-8", "ignore").encode("utf-8")   # drops only a character the cut split
+    return b + b"\n"
 
 
 def say(msg):
@@ -117,15 +135,22 @@ def main(argv):
             fd = open_ours(dfd, name, uid, create_excl=True)
             if fd is None:
                 return say("rotated, not written: the new log could not be made")
-        clean = "".join(c for c in text if c >= " " and c != "\x7f")
-        data = clean.encode("utf-8", "surrogateescape")[:MAXLINE] + b"\n"
+        data = clean_line(text)
         try:
-            os.write(fd, data)
-        except OSError as e:
-            return say("not written: %s" % e.strerror)
+            before = os.fstat(fd).st_size
+            try:
+                n = os.write(fd, data)
+            except OSError as e:
+                return say("not written: %s" % e.strerror)
+            if n == len(data):
+                return 0
+            try:
+                os.ftruncate(fd, before)                 # never leave a part of a line for the next one to join
+            except OSError as e:
+                return say("not written: %d of %d bytes went in and could not be taken back (%s)" % (n, len(data), e.strerror))
+            return say("not written: only %d of %d bytes went in (a file size limit or a full disk); taken back" % (n, len(data)))
         finally:
             os.close(fd)
-        return 0
     finally:
         os.close(dfd)
 
