@@ -28,10 +28,12 @@
 # makes the hook release by agent_id. `start` matches the class and binds the file to agent_id (field 7).
 #
 # LIFECYCLE. Unstarted: counts until it expires (90 s: the spawn never happened); then it becomes a TOMBSTONE
-# (<file>.expired) that no scan counts and only `start` consumes, deleting it only after its late-start line appended
-# (<dir>/../late-starts.log); tombstones older than a day are pruned, but `start` reads its token's tombstones BEFORE
-# any scan or prune, so a start that is more than a day late is still a late start. Started: counts until the
-# lane's SubagentStop releases it (`stop`), NEVER by time: SubagentStart is not proof the RSS is there yet.
+# (<file>.expired) that no scan counts and only `start` consumes: it appends the late-start line
+# (<dir>/../late-starts.log), writes a STARTED record for the late lane (<file>-late, same MB, session, type and id,
+# bound to the agent), and only then deletes the tombstone (xreview r2 #529 #1: the late lane counts while it runs);
+# tombstones older than a day are pruned, but `start` reads its token's tombstones BEFORE any scan or prune, so a
+# start that is more than a day late is still a late start. Started: counts until the lane's SubagentStop releases
+# it (`stop`), NEVER by time: SubagentStart is not proof the RSS is there yet.
 #
 # READS AND WRITES. Every verb first ENUMERATES the directory into an array with the enumeration's own status (an
 # entry that cannot be stat'ed, a symlink or a stray .tmp fails the verb with exit 1 before anything else), then
@@ -49,8 +51,9 @@
 #   reservation.sh live [--locked]             the MB sum of the counting ones (exit 1 on any error)
 #   reservation.sh session <session> [--locked]   "<started> <unstarted>": that session's counting records, READ-ONLY
 #                                              (no prune); the token sanitised as add writes it (exit 1 on any error)
-#   reservation.sh start <session> <type> [--agent AID]   tombstones first: a late start is logged, deleted, exit 5
-#                                              (log append failed: kept, exit 1); else mark one unstarted reservation
+#   reservation.sh start <session> <type> [--agent AID]   tombstones first: a late start is logged, written as a
+#                                              started record bound to AID, the tombstone deleted, exit 5 (log or
+#                                              record write failed: tombstone kept, exit 1); else mark one unstarted reservation
 #                                              of the class started and bound to AID; exit 0 · 3 none · 4 lock
 #   reservation.sh stop <session> <type> [--id ID | --agent AID]   one selector at most; exit 0 · 3 none · 2 a seen
 #                                              id or two selectors · 4 lock · 1 error
@@ -162,18 +165,24 @@ prune() {
   done
   enumerate
 }
-# late_start <session> <type> <agent>: the tombstones of the token (validated already); a match is logged and
-# deleted only after the append succeeded (exit 5), an unloggable one kept (exit 1); return 0 = none
+# late_start <session> <type> <agent>: the tombstones of the token (validated already). A match is logged; then a
+# STARTED record of the same MB, session, type and id, bound to the agent, is written at <tombstone name less
+# .expired>-late (one name per tombstone, so a start replayed after a crash rewrites it, never adds a second), and
+# only then is the tombstone deleted (exit 5). The late lane runs: its record counts, for the session cap and in
+# the MB sums, until its SubagentStop releases it, like any started record (xreview r2 #529 #1: deleting the
+# tombstone alone left nothing counting while the lane ran). An unloggable match, or a record that cannot be
+# written, keeps the tombstone (exit 1). return 0 = none
 late_start() {
   local f fmb fexp fses ftyp fst fid fag
   for f in "${ENT[@]}"; do
     case "$f" in *.expired) ;; *) continue ;; esac
     parse "$f" || exit 1
     if [ "$fses" = "$1" ] && [ "$ftyp" = "$2" ]; then
-      if printf '%s late start: %s %s id %s agent %s (its reservation expired %ss before SubagentStart; nothing covered the start)\n' "$(date -Is)" "$1" "$2" "$fid" "$3" "$(( now - 10#$fexp ))" >> "$DIR/../late-starts.log"; then
-        rm -f -- "$f" || exit 1; echo "reservation: the token $1 $2 had expired: logged as a late start" >&2; exit 5
-      fi
-      echo "reservation: late start of $1 $2 could not be logged: tombstone kept" >&2; exit 1
+      printf '%s late start: %s %s id %s agent %s (its reservation expired %ss before SubagentStart; a started record covers the lane until its SubagentStop)\n' "$(date -Is)" "$1" "$2" "$fid" "$3" "$(( now - 10#$fexp ))" >> "$DIR/../late-starts.log" \
+        || { echo "reservation: late start of $1 $2 could not be logged: tombstone kept" >&2; exit 1; }
+      write_atomic "${f%.expired}-late" "$fmb $fexp $fses $ftyp $now $fid $3" \
+        || { echo "reservation: late start of $1 $2: its started record could not be written: tombstone kept" >&2; exit 1; }
+      rm -f -- "$f" || exit 1; echo "reservation: the token $1 $2 had expired: logged as a late start, counted as started" >&2; exit 5
     fi
   done
   return 0
