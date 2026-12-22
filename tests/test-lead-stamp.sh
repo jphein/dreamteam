@@ -319,8 +319,12 @@ ok "#470 r3#4: a slow decision on a Read of the signer fails closed" '[ "$(PATH=
 ok "#470 r4#5: a slow decision on a relative Read with no cwd it can parse fails closed" '[ "$(printf %s "{\"tool_name\":\"Read\",\"session_id\":\"$OTHER_SID\",\"cwd\":\"/tmp/sg\\\"d\",\"tool_input\":{\"file_path\":\"k\"}}" | PATH="$T/slowpy:$PATH" STAMP_GUARD_TIMEOUT_S=1 bash "$GUARD" >/dev/null 2>"$T/gerr"; echo $?)" = 2 ] && grep -q "absolute path" "$T/gerr"'
 ok "#470 r1#4: a glob too wide to expand decides inside the bound and fails closed, saying so" 's=$(date +%s); r=$(guard Bash "$OTHER_SID" "ls /*/*/*/*/*.md"); [ "$r" = 2 ] && [ $(( $(date +%s) - s )) -lt 4 ] && grep -q "too wide to check" "$T/gerr"'
 ok "#470 r1#4: an ordinary narrow glob passes" '[ "$(gcwd Bash "$OTHER_SID" "$T" "ls *.md */*.md")" = 0 ]'
-# deeper than any key path (so the component match cannot be what catches it; perturbation 2026-12-15 caught that)
-ok "oracle: a glob too wide to expand fails closed (named as too wide, not as a match)" '[ "$(guard Bash "$OTHER_SID" "cat /*/*/*/*/*/*/*/id_ed*")" = 2 ] && grep -q "too wide to check" "$T/gerr"'
+# deeper than any key path (so the component match cannot be what catches it; perturbation 2026-12-15 caught that).
+# Built from the key's own depth: a fixed 8-component glob equalled the key's depth under a ~/.cache/hr/<6> TMPDIR
+# (heavy-run's lane TMPDIR), so it was caught as a match and never as too wide (main red 12-20).
+WIDE=/; for _ in $(seq $(( $(printf %s "$LEAD_STAMP_KEY" | tr -cd / | wc -c) + 1 ))); do WIDE="$WIDE*/"; done; WIDE="${WIDE}id_ed*"
+ok "oracle: a glob too wide to expand fails closed (named as too wide, not as a match)" '[ "$(guard Bash "$OTHER_SID" "cat $WIDE")" = 2 ] && grep -q "too wide to check" "$T/gerr"'
+ok "oracle: that glob is deeper than the key path" '[ $(printf %s "$WIDE" | tr -cd / | wc -c) -gt $(printf %s "$LEAD_STAMP_KEY" | tr -cd / | wc -c) ]'
 ok "oracle: a wildcard directory through a symlink to the key directory is blocked" 'ln -sfn "$HOME/.config/lead-stamp" "$T/kd"; [ "$(guard Bash "$OTHER_SID" "cat $T/k?/id_ed25519")" = 2 ]'
 ok "r1#6: a payload that is not JSON but names the signer is blocked" '[ "$(printf "not json lead-stamp" | bash "$GUARD" >/dev/null 2>&1; echo $?)" = 2 ]'
 

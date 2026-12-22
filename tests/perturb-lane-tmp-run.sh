@@ -28,24 +28,43 @@ h() {   # a mutation of heavy-run.sh in a copy of the tree, judged by that copy'
   apply "$T/tree/scripts/heavy-run.sh" "$2" "$3" || { echo "$1: NOT APPLIED"; na=$((na+1)); return; }
   if timeout 900 env -u CLAUDECODE bash "$T/tree/tests/test-heavy-run.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
 }
-m "the directory not removed"          'rm -rf -- "$d"; }' ':; }'
-m "the job not killed with the wrapper" '[ -n "$child" ] && kill "$child" 2>/dev/null; ' ''
+m "the directory not removed"          '[ -n "$d" ] && rm -rf -- "$d"' ':'
+m "the job not killed with the wrapper" 'if [ -n "$child" ] && kill "$child" 2>/dev/null; then' 'if false; then'
+m "a second signal cuts the cleanup short" "  trap '' TERM INT HUP   #" '  #'
+m "no KILL for a job that ignores TERM" '    kill -KILL "$child" 2>/dev/null
+' ''
+m "the cleanup trap never armed" 'trap cleanup EXIT
+trap' 'trap - EXIT
+trap'
 # (deleting the TERM trap is an equivalent mutant: bash's default death by TERM is 143 and still runs the EXIT trap)
 m "TERM ignored"                       "trap 'exit 143' TERM" "trap '' TERM"
 m "INT and HUP not trapped"            "trap 'exit 130' INT HUP" ':'
 m "the job's status dropped"           'exit "$rc"' 'exit 0'
-m "a tmpfs base accepted"              '= tmpfs ]; then' '= never ]; then'
-m "LANE_TMP_ALLOW_TMPFS ignored"       '[ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] && ' ''
-m "a refused tmpfs base left behind"   '[ -n "$made" ] && rmdir -- "$base" 2>/dev/null' ':'
+m "a tmpfs base accepted"              '"$fs" = tmpfs ]' '"$fs" = never ]'
+m "LANE_TMP_ALLOW_TMPFS ignored"       '[ "${LANE_TMP_ALLOW_TMPFS:-0}" != 1 ] || return 1' ':'
+m "the base made before the tmpfs check" 'near=$canon; while' 'mkdir -p -- "$base"; near=$canon; while'
+m "the check not made canonical"       'near=$canon; while' 'near=$base; while'
+m "no check after the mkdir"           'if ram "$canon"; then' 'if false; then'
+m "the canonical path used for TMPDIR" 'mktemp -d "$base/XXXXXX"' 'mktemp -d "$canon/XXXXXX"'
+m "an unreadable filesystem taken for a disk" '[ -z "$fs" ] || [ "$fs" = tmpfs ]' '[ "$fs" = tmpfs ]'
+m "df's failure ignored"               '2>/dev/null) || return 0' '2>/dev/null) || :'
+m "a control character in the base accepted" '*[[:cntrl:]]*) echo' 'never-matches) echo'
+m "no check on the run dir"            'if ram "$d"; then' 'if false; then'
+m "the shared base removed on a refusal" 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
+  exit 78' 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
+  rmdir -- "$base" 2>/dev/null; exit 78'
 m "the job gets SIGINT ignored"        'env --default-signal=INT,QUIT -- "$@" &' '"$@" &'
-m "HEAVY_RUN_WHO not read"             'lane=${LANE:-${HEAVY_RUN_WHO:-lane}}' 'lane=${LANE:-lane}'
-m "odd bytes kept in the lane"         'lane=${lane//[^A-Za-z0-9._-]/_}' ':'
-m "a leading dot kept"                 'case "$lane" in .*) lane="_$lane" ;; esac' ':'
 m "no PYTHONPYCACHEPREFIX"             'PYTHONPYCACHEPREFIX="$d/pyc" ' ''
 m "no command accepted"                '[ $# -ge 1 ] ||' 'true ||'
-m "the default base outside ~/.cache"  '/.cache/$lane/tmp}' '/$lane/tmp}'
-m "one shared directory, not a fresh one" 'd=$(mktemp -d "$base/run.XXXXXX") ||' 'd="$base"; mkdir -p "$d" ||'
+m "the default base outside ~/.cache"  '/.cache/hr}' '/hr}'
+m "the old per-lane base"              '/.cache/hr}' '/.cache/${LANE:-lane}/tmp}'
+m "a longer base name"                 '/.cache/hr}' '/.cache/heavy-run}'
+m "HEAVY_RUN_WHO picks the base"       '/.cache/hr}' '/.cache/${HEAVY_RUN_WHO:-hr}}'
+m "a length note on the job's stderr"  'export TMPDIR="$d"' '[ ${#d} -lt 40 ] || echo "lane-tmp-run: TMPDIR $d is long" >&2
+export TMPDIR="$d"'
+m "the old run. prefix"                'mktemp -d "$base/XXXXXX"' 'mktemp -d "$base/run.XXXXXX"'
+m "one shared directory, not a fresh one" 'd=$(mktemp -d "$base/XXXXXX") ||' 'd="$base"; mkdir -p "$d" ||'
 h "heavy-run: the job not wrapped"      'if [ -f "$LTR" ]; then JOB=' 'if false; then JOB='
-h "heavy-run: the caller's LANE wins"   'JOB=(env LANE="$WHO" bash "$LTR" "$@")' 'JOB=(bash "$LTR" "$@")'
+h "heavy-run: a per-lane base again"   'JOB=(bash "$LTR" "$@")' 'JOB=(env LANE_TMP_BASE="$HOME/.cache/$WHO/tmp" bash "$LTR" "$@")'
 h "heavy-run: the script looked up in the working dir" 'LTR="$(dirname -- "$(readlink -f -- "$0")")/lane-tmp-run.sh"' 'LTR="./lane-tmp-run.sh"'
 echo "perturb-lane-tmp-run: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
