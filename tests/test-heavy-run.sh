@@ -967,11 +967,15 @@ HEAVY_RUN_SMALL_WARN=1 bash "$S" --wait 20 -- sleep 2 2> "$T/e19e6"; rc=$?
 # no warner outlives the run (xreview r1 of 595, 1+3): five jobs that end at once, each with its own mark value, leave
 # no sleep of that value behind; a TERM and a HUP to a holding wrapper (a background job here has SIGINT ignored) leave none either, say no warn, and the
 # small lock is free at once after
+# a leftover sleep is killed (by pid) once seen: it would hold the caller's stdout pipe open for its whole mark, so a
+# gate reading this suite's output through $( ) stalls ~2 h on a red here (the 595 mutant gate, 12-22 13:04)
+reap_mark() { local p; for p in $(pgrep -x sleep -a 2>/dev/null | awk -v w="$1" '$3 == w {print $1}'); do kill "$p" 2>/dev/null; done; }
 left=""
 for k in 1 2 3 4 5; do
   HEAVY_RUN_SMALL_WARN=$((7730 + k)) bash "$S" --small --wait 20 -- true 2>/dev/null
   pgrep -x sleep -a 2>/dev/null | grep -q " $((7730 + k))\$" && left="$left $((7730 + k))"
 done
+for k in $left; do reap_mark "$k"; done
 [ -z "$left" ] && ok "the mark's sleep is gone with the job (5 immediate jobs)" || bad "19e warner left:$left"
 for sg in TERM HUP; do
   w=$([ "$sg" = TERM ] && echo 7741 || echo 7742)
@@ -979,7 +983,7 @@ for sg in TERM HUP; do
   kill -$sg $BG; wait $BG 2>/dev/null; BG=""
   out=$(bash "$S" --probe --small 2>&1); prc=$?
   if ! pgrep -x sleep -a 2>/dev/null | grep -q " $w\$" && [ $prc -eq 0 ] && ! grep -q 'past ' "$T/e19s$sg"; then ok "$sg to a holding small job: its mark's sleep gone, no warn, the slot free at once"
-  else bad "19e $sg: probe rc $prc $out; $(pgrep -x sleep -a | grep " $w\$"); $(cat "$T/e19s$sg")"; fi
+  else bad "19e $sg: probe rc $prc $out; $(pgrep -x sleep -a | grep " $w\$"); $(cat "$T/e19s$sg")"; reap_mark "$w"; fi
 done
 # a job ending right at the mark: whatever is said is said before the run's own end, never after it
 for k in 1 2 3; do
