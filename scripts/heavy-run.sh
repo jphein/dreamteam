@@ -112,6 +112,16 @@
 #   never holds inside --wait. The floor is read again once the lock is taken; under it the lock is let go at once.
 #   --probe --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
 #
+# FREE-SPACE PREFLIGHT (Sen 2026-12-22 11:4x: a GPU gate host reached 51 MB free and a gate died mid-rsync; a lane host's root
+#   filled at 05:10 the same day). Before a job takes a ticket or a slot, the filesystem of its working directory must
+#   have at least the floor free: --min-free-gb N, else HEAVY_RUN_MIN_FREE_GB, else 10 (whole GB, 0-99999; anything
+#   else is 22). The host overlay's .heavyRun.minFreeGB (config.json merged with config.<host>.json, or HEAVY_RUN_CONFIG)
+#   can only RAISE it; a value there that is not a whole number is ignored. Under the floor, or when df cannot say
+#   (unknown is never plenty), the run is 75 with one line naming the host, the free GB and the floor: CMD never runs,
+#   no ticket or holder file is written, so the queue does not count it. 0 turns it off (df is not asked). --probe
+#   answers 5 "low on disk", and --host auto names such a host and never picks it (not even as the busy fallback).
+#   A run sent to another host (--host) is measured there, by that host's own heavy-run. HEAVY_RUN_DF is the seam.
+#
 # HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
 # --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
 # entry is lowercased. Both lists, and an explicit --host, are read once, before any class goes its way: a heavy job,
@@ -133,7 +143,7 @@
 # and nothing here stops a same-user caller who means to get round it.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -153,7 +163,7 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
 
 WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy
+HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
@@ -164,6 +174,7 @@ while [ $# -gt 0 ]; do
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
     --attached) ATTACHED=1; shift ;;
     --small|--long) [ "$CLASS" = heavy ] || [ "$CLASS" = "${1#--}" ] || { echo "heavy-run: --small and --long are two classes; give one" >&2; exit 22; }; CLASS=${1#--}; shift ;;
+    --min-free-gb) [ $# -ge 2 ] || usage; MINFREE=$2; MINFREESET=1; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
@@ -171,6 +182,9 @@ done
 if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
 [[ "$WAIT" =~ ^[0-9]{1,6}$ ]] || { echo "heavy-run: --wait must be whole seconds (0-999999)" >&2; exit 22; }
 WAIT=$((10#$WAIT))
+[ "$MINFREESET" = 1 ] || MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}
+[[ "$MINFREE" =~ ^[0-9]{1,5}$ ]] || { echo "heavy-run: the free-space floor must be whole GB (0-99999): --min-free-gb or HEAVY_RUN_MIN_FREE_GB" >&2; exit 22; }
+MINFREE=$((10#$MINFREE))
 [ "$DIRSET" = 0 ] || [ -n "$HOST" ] || { echo "heavy-run: --dir goes with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
@@ -267,6 +281,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
       75) seen+=("$h busy"); [ -n "$busy" ] || busy=$h ;;
       3) seen+=("$h has no $(clean "$DIR" 160)") ;;
       4) seen+=("$h has no $(clean "$SELF" 160)") ;;
+      5) seen+=("$h low on disk") ;;
       22) seen+=("$h refuses --probe (an older heavy-run, or a bad lock path)") ;;
       *) seen+=("$h unreachable (rc $r)") ;;
     esac
@@ -283,6 +298,23 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
+fi
+# The free-space preflight (see FREE-SPACE PREFLIGHT in the header): this host, before any ticket or slot.
+HR_ROOT=$(cd "$(dirname "$(readlink -f -- "$0")")/.." 2>/dev/null && pwd)
+ov=$(python3 -I "$HR_ROOT/scripts/lib/config_merge.py" "${HEAVY_RUN_CONFIG:-$HR_ROOT/config.json}" 2>/dev/null | jq -r '.heavyRun.minFreeGB // empty' 2>/dev/null)
+if [[ "$ov" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$ov))" -gt "$MINFREE" ]; then MINFREE=$((10#$ov)); fi
+if [ "$MINFREE" -gt 0 ]; then
+  fkb=$(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- "$PWD" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  if ! [[ "$fkb" =~ ^[0-9]{1,15}$ ]]; then
+    if [ "$PROBE" = 1 ]; then echo "heavy-run: low on disk: free space on $(clean "$PWD" 160) unknown (df gave no number); the floor is $MINFREE GB"; exit 5; fi
+    echo "heavy-run: not started: ${MYID:-this host}: free space on $(clean "$PWD" 160) unknown (df gave no number), the floor is $MINFREE GB; retry later; CMD not run" >&2; exit 75
+  fi
+  if [ "$fkb" -lt "$((MINFREE * 1048576))" ]; then
+    fgb=$(awk -v k="$fkb" 'BEGIN { printf "%.1f", k / 1048576 }')
+    if [ "$PROBE" = 1 ]; then echo "heavy-run: low on disk: $fgb GB free on $(clean "$PWD" 160), under the $MINFREE GB floor"; exit 5; fi
+    echo "heavy-run: not started: ${MYID:-this host} has $fgb GB free on $(clean "$PWD" 160), under the $MINFREE GB floor (--min-free-gb, HEAVY_RUN_MIN_FREE_GB, overlay .heavyRun.minFreeGB); retry later; CMD not run" >&2
+    exit 75
+  fi
 fi
 POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
