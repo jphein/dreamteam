@@ -1,0 +1,20 @@
+# hearth/1 feed (Flow 0e097724): writes ~/.local/state/hearth/fleet.json about every 5 s on familiar.
+# Install (familiar only): cp systemd/hearth-feed.service ~/.config/systemd/user/ && systemctl --user daemon-reload &&
+# systemctl --user enable --now hearth-feed.service. %h is the user's home; the script runs from the synced checkout.
+# Read-only everywhere: it reads panes, mailboxes, heavy-run units, the plan's Flow rows and the broker's counts (as the
+# checker), and writes only fleet.json. The edges need the venv ~/.local/share/hearth/venv (nats-py 2.17.0, nkeys 0.2.1).
+[Unit]
+Description=hearth/1 live feed (fleet.json)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/Projects/dreamteam/scripts/hearth/hearth_feed.py
+Restart=on-failure
+RestartSec=10
+Nice=10
+NoNewPrivileges=yes
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

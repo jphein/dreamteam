@@ -167,5 +167,12 @@ f = F.Feed(); a = f.tick(); open('$T/down', 'w').close(); b = f.tick()
 print([(l['name'], l['state'], len(l['lines'])) for l in a['lanes']], [(l['name'], l['state'], l['lines'], l['pane'], l['error'][:16]) for l in b['lanes']], b['hosts'][0]['reachable'])")
 is "an unreachable host keeps its last lanes as unknown" "$R" "[('sen', 'busy', 7)] [('sen', 'unknown', [], '%1', 'host unreachable')] False"
 
+# the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else
+U="$ROOT/systemd/hearth-feed.service"
+is "the unit has one ExecStart" "$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=' "$U")" "1"
+EX=$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$U" | cut -d= -f2-)
+is "the unit runs python3 -I on the feed" "$EX" "/usr/bin/python3 -I %h/Projects/dreamteam/scripts/hearth/hearth_feed.py"
+is "the script the unit names exists in this repo" "$([ -f "$ROOT/scripts/hearth/hearth_feed.py" ] && echo yes)" "yes"
+
 echo "test-hearth-feed: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
