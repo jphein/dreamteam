@@ -115,3 +115,52 @@ opposite is the F2 mutant here.
 - Expired records and tombstones read through the `session` verb have no case of their own.
 - Teammate-originated hook identity: a teammate's own Agent call is counted under its own session id, not the root
   session's.
+
+## xreview r2 on #529 (MERGE-AFTER-FIXES, guard class, round 2 of 3), fixed 2026-12-22
+
+**Fixes:**
+- **#1 (High)**: a late start now counts.
+  - When an unstarted reservation expired before SubagentStart (pruned by `start` or already a tombstone), `start` appends the late-start line as before.
+  - It then writes a STARTED record for the late lane at `<tombstone name>-late`: the same MB, session, type and id, bound to the agent.
+  - Only after that does it delete the tombstone.
+  - The record counts for the session cap (`session`) and in the MB sums (`outstanding`, `live`, the GPU probe) until the lane's SubagentStop releases it, like any started record.
+  - The name is derived from the tombstone, so a start replayed after a crash rewrites the record and never adds a second one.
+- **#2 (Medium)**: `session_children.py` reads the whole cmdline up to 16 MiB.
+  - One byte past that is exit 1 naming the pid, never a silent zero.
+  - Linux caps argv plus envp at a few MiB, so the bound does not bind on a real process table.
+
+**Contracts:** none of the pinned ones changed.
+- `start` still exits 5 on a late start and still logs it.
+- `start-hook` still exits 0.
+- A log append that fails still keeps the tombstone (exit 1). So does a record write that fails, which is new.
+- A day-late start (a tombstone older than the prune age) is still a late start, and it now leaves a counting record too.
+- What changed: a late start is no longer "logged and deleted with nothing left". It leaves the started record, and its SubagentStop (by id from the transcript, else by agent_id) releases it. The late-starts.log line now says that a started record covers the lane.
+
+**Red:** 0ba13fd (tests only), at 8c4c7c9: `tests/test-gates.sh` 157 passed, 7 failed. All 7 are new cases:
+- a late start leaving nothing counting: the expired and the tombstoned way in;
+- the follow-on release cases for both;
+- a replayed late start;
+- the 1.2 MB argument list counted 0;
+- the over-bound argument list counted 0.
+
+**Green:** 069a9ef: `tests/test-gates.sh` 164 passed, 0 failed. `tests/test-gpu.sh` 404 passed, 0 failed; its byte-identical record-rule check is unchanged, because the rule block was not touched. Both ran on the fleet host under `ionice -c3 nice -n 15`, one at a time.
+
+**New controls** (green before and after): a long argument list of another session does not count.
+
+**Mutants:** the runner (eight mutants, each on a fresh `git archive` copy, one at a time) is with the lane's scratch notes, not in the repo. It was not run on the fleet host; the lead runs it on a lane host. Every mutant applies (checked with no suite run).
+
+| Mutant | Fix |
+|---|---|
+| the late record not written | #1 |
+| the late record written unstarted | #1 |
+| the late record not bound to the agent | #1 |
+| a new late-record name on every run | #1 |
+| the late record under another session | #1 |
+| the old 1 MiB read | #2 |
+| the bound check dropped | #2 |
+| the bound off by one | #2 |
+
+**Not covered:**
+- No test exercises a late-record write that fails (the tombstone kept, exit 1). Making the write fail while the tombstone can still be removed needs a filesystem error such as ENOSPC or EIO; a read-only directory fails both.
+- A late lane whose SubagentStop never comes keeps its session at the cap, the same limit as any started record (r1 F4). The release is by hand.
+- The 16 MiB bound rests on the kernel's argv limit as documented, not as measured on the fleet host.
