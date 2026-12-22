@@ -59,6 +59,17 @@ while IFS= read -r line; do
 done
 EOF
 chmod +x "$T/bin/claude"
+cat > "$T/bin/otherpty" <<'EOF'
+import fcntl, os, sys, termios
+os.setsid()                                  # a new session, then a new terminal as its controlling one
+m, s = os.openpty()
+fcntl.ioctl(s, termios.TIOCSCTTY, 0)
+os.tcsetpgrp(s, os.getpgrp())                # foreground on THAT terminal
+os.set_inheritable(m, True)
+for fd in (0, 1, 2):
+    os.dup2(s, fd)
+os.execvp(sys.argv[1], sys.argv[1:])         # the same pid becomes the stub claude
+EOF
 export LANE_TYPE_SESSIONS="$T/sessions" DREAMTEAM_TMUX_SOCKET=$SK LANE_TYPE_PAUSE=0.3 LANE_TYPE_STEP=0.2 LANE_TYPE_EXIT_WAIT=5 LANE_TYPE_EXIT_SETTLE=0.5
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
@@ -69,6 +80,8 @@ start() {  # start <mode> [shell]: a fresh session `lane` whose pane runs the st
   [ "${2:-}" = shell ] && cmd="bash --norc --noprofile"
   # a Claude started as a background job (its own process group) under a shell that owns the pane's input
   [ "${2:-}" = bgjob ] && cmd="bash --norc --noprofile -c 'set -m; $cmd <>$T/fifo >/dev/null 2>&1 & exec bash --norc --noprofile'"
+  # a Claude that made itself a session on a NEW terminal, foreground there, as the shell's direct child (xreview r2 #3)
+  [ "${2:-}" = otherpty ] && cmd="bash --norc --noprofile -c 'python3 -I $T/bin/otherpty $cmd; exec bash --norc --noprofile'"
   tmux -L $SK new-session -d -s lane -x 160 -y 40 "$cmd"
   local i; for i in $(seq 1 25); do { [ "${2:-}" = shell ] || [ -s "$T/out/claude.pid" ]; } && break; sleep 0.2; done; sleep 0.3
 }
@@ -113,7 +126,7 @@ start plain; TP="$T/proj/$SID.jsonl" setsid bash -c 'echo $$ > "$1/out/lc.pid"; 
 [ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/lc.pid" 2>/dev/null) (claude, parent [^)]*) holds its transcript open: a leftover Claude" "$T/stderr" \
   && ok "a process whose comm is Claude's and holds the transcript open is a leftover Claude" || bad "leftover claude: rc=$(rc) $(cat "$T/stderr")"
 start unknown; run
-[ "$(rc)" = 3 ] && grep -q 'option 1 this script does not know' "$T/stderr" && [ ! -e "$T/out/answer" ] && alive claude \
+[ "$(rc)" = 3 ] && grep -q 'an exit dialog this script does not know' "$T/stderr" && [ ! -e "$T/out/answer" ] && alive claude \
   && ok "a dialog of that title with another option 1 is never answered: exit 3, the Claude still runs" || bad "unknown: rc=$(rc) answer=$(cat "$T/out/answer" 2>&1) $(cat "$T/stderr")"
 start ignore; run
 [ "$(rc)" = 3 ] && grep -q 'still runs after 5 s: NOT exited' "$T/stderr" && alive claude && ok "a Claude that does not end: exit 3, NOT exited" || bad "ignore: rc=$(rc) $(cat "$T/stderr")"
@@ -131,7 +144,7 @@ start dialogup; run
 [ "$(rc)" = 3 ] && grep -q 'no input box on the pane' "$T/stderr" && [ ! -e "$T/out/lines" ] && alive claude \
   && ok "a dialog already up before any key: nothing typed (no /exit, no Enter into it)" || bad "dialogup: rc=$(rc) lines=$(cat "$T/out/lines" 2>&1) $(cat "$T/stderr")"
 start twodlg; run
-[ "$(rc)" = 3 ] && grep -q 'option 1 this script does not know' "$T/stderr" && [ ! -e "$T/out/answer" ] && alive claude \
+[ "$(rc)" = 3 ] && grep -q 'an exit dialog this script does not know' "$T/stderr" && [ ! -e "$T/out/answer" ] && alive claude \
   && ok "a known dialog left above an unknown one does not lend it its option 1: nothing answered" || bad "twodlg: rc=$(rc) answer=$(cat "$T/out/answer" 2>&1) $(cat "$T/stderr")"
 start plain bgjob; run
 [ "$(rc)" = 3 ] && grep -q 'does not own the pane' "$T/stderr" && ! tmux -L $SK capture-pane -p -t lane | grep -q '/exit' && alive claude \
@@ -144,5 +157,32 @@ python3 -I -c 'import ctypes, os, sys, time; ctypes.CDLL(None).prctl(4, 0, 0, 0,
 run
 [ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/nd.pid" 2>/dev/null) (python3, parent [^)]*) its open files cannot be read (not proven either way)" "$T/stderr" \
   && ok "a process of this user, younger than the Claude, whose open files cannot be read: NOT proven clean (exit 3)" || bad "unread: rc=$(rc) $(cat "$T/stderr")"
+# xreview r2 on PR 588 #5: the dialog must be exactly the known one, not only its option 1
+for v in 's/Background work is running/Background work is running now/' 's/2\. Move to background and exit/2. Keep it running and exit/' 's/3\. Stay/3. Exit and keep tasks/'; do
+  sed "$v" "$T/dialog.txt" > "$T/dialog-unknown.txt"; start unknown; run
+  [ "$(rc)" = 3 ] && grep -q 'an exit dialog this script does not know' "$T/stderr" && [ ! -e "$T/out/answer" ] && alive claude \
+    && ok "a dialog with a changed title, option 2 or option 3 is never answered ($v)" || bad "dialog variant $v: rc=$(rc) answer=$(cat "$T/out/answer" 2>&1) $(cat "$T/stderr")"
+done
+sed 's/1\. Exit and stop tasks/1. Move to background and exit/' "$T/dialog.txt" > "$T/dialog-unknown.txt"
+# #3: a Claude that took another terminal and is foreground THERE does not own the pane's input
+start plain otherpty; run
+[ "$(rc)" = 3 ] && grep -q 'does not own the pane' "$T/stderr" && ! tmux -L $SK capture-pane -p -t lane | grep -q '/exit' && alive claude \
+  && ok "a Claude foreground on another terminal (not the pane's): nothing typed" || bad "otherpty: rc=$(rc) $(cat "$T/stderr")"
+# #6: the sessions file is read as the watchdog reads it: no symlink, at most 64 KiB on the open descriptor
+start plain; f="$T/sessions/$(cat "$T/out/claude.pid").json"; mv "$f" "$f.real"; ln -s "$f.real" "$f"; run
+[ "$(rc)" = 3 ] && grep -q 'has no session id of its own' "$T/stderr" && [ ! -e "$T/out/lines" ] && alive claude \
+  && ok "a sessions file that is a symlink: nothing typed" || bad "sess symlink: rc=$(rc) $(cat "$T/stderr")"
+start plain; f="$T/sessions/$(cat "$T/out/claude.pid").json"; head -c 70000 /dev/zero | tr '\0' ' ' >> "$f"; run
+[ "$(rc)" = 3 ] && grep -q 'has no session id of its own' "$T/stderr" && [ ! -e "$T/out/lines" ] && alive claude \
+  && ok "a sessions file over 64 KiB (valid JSON once cut): nothing typed" || bad "sess size: rc=$(rc) $(cat "$T/stderr")"
+# #2: the scan, on a made-up /proc: a status or a descriptor that cannot be read is a gap, never clean
+eval "$(awk "/^FDSCAN='/,/^'\$/" "$LT")"
+mkdir -p "$T/fp/101/fd" "$T/fp/102/fd" "$T/fp/103/fd" "$T/fp/104/fd"
+for n in 101 102 103 104; do printf 'Name:\tx\nUid:\t%s\t%s\t%s\t%s\n' "$(id -u)" "$(id -u)" "$(id -u)" "$(id -u)" > "$T/fp/$n/status"; done
+ln -s "/x/$SID.jsonl" "$T/fp/101/fd/3"; ln -s "/x/$SID.jsonl" "$T/fp/103/fd/3"; ln -s /x/other.jsonl "$T/fp/104/fd/3"
+chmod 000 "$T/fp/102/status"; chmod 400 "$T/fp/103/fd"
+scan=$(python3 -I -c "$FDSCAN" "$SID" "$T/fp"); chmod 700 "$T/fp/103/fd"; chmod 600 "$T/fp/102/status"
+[ "$(sed -n 's/^held //p' <<< "$scan")" = 101 ] && [ "$(sed -n 's/^unread //p' <<< "$scan" | tr ' ' '\n' | sort | tr '\n' ' ')" = "102 103 " ] \
+  && ok "FDSCAN: an unreadable status and an unreadable descriptor are unread (a gap), a clean process is clean" || bad "fdscan gaps: [$scan]"
 bash "$LT" --exit > /dev/null 2>&1; [ "$?" = 22 ] && bash "$LT" --exit a b > /dev/null 2>&1; [ "$?" = 22 ] && ok "--exit takes exactly one session name (22)" || bad "--exit usage"
 echo "lane-type --exit: $PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

@@ -831,6 +831,13 @@ out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --d
 grep -q "^DRY would rewrite lead.session: " <<<"$out" && grep -q "^DRY record: session aaaaaaaa" <<<"$out" && ! grep -q 'no valid lead.session' <<<"$out" && [ "$(cat "$T/state/lead.session")" = garbage ] \
   && ok "dry run: a corrupt record with a live lead is shown repaired and the run goes on from it (the file stays as it was)" || bad "dry corrupt: $out"
 untouched "corrupt record"
+# xreview r2 on PR 588 #4: a FIFO where the record should be does not hang a dry run either (the rewrite is held in memory)
+rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; rm -f "$T/state/lead.session"; mkfifo "$T/state/lead.session"; dprep; rm -f "$T/claude.args"
+t0=$(date +%s); out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 timeout 30 env LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" --dry-run 2>&1); t1=$(date +%s)
+{ [ "$((t1 - t0))" -le 15 ] && [ -p "$T/state/lead.session" ] && grep -q "^DRY record: session aaaaaaaa" <<<"$out"; } \
+  && ok "dry run: a FIFO where the record should be does not hang it; the record is shown as rebuilt and the FIFO is left" || bad "dry FIFO: $((t1 - t0)) s, $out"
+untouched "FIFO record"
+rm -f "$T/state/lead.session"
 # xreview r1 on PR 588: a dry run never runs the test seam (it can write and start)
 fresh ""; sess_file; dprep; rm -f "$T/hook.count"; echo 1 > "$T/hook.at"
 out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" drun --dry-run --as-if-down)

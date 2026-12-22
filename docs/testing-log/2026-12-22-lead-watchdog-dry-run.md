@@ -1,6 +1,6 @@
 # lead-watchdog: --dry-run and --dry-run --as-if-down
 
-**Suite:** `tests/test-lead-watchdog.sh` (a new DRY RUN group at the end) and `tests/perturb-lead-watchdog-dry.sh` (new, 12
+**Suite:** `tests/test-lead-watchdog.sh` (a new DRY RUN group at the end) and `tests/perturb-lead-watchdog-dry.sh` (new, 15
 mutants).
 
 **Why:** before the fleet host's reboot window, the lead watchdog has to be shown doing the right thing when the lead's tmux
@@ -23,7 +23,7 @@ a held lock neither waited on nor taken; the kill switch reported and left; a st
 and not rewritten. Each case checks that nothing was typed, made, written or mailed.
 
 **Red first:** the new group against main's script is red (`r2-suite-old.log`), green against this one (`r2-suite-new.log`);
-the 12 mutants (`tests/perturb-lead-watchdog-dry.sh`) each red. Counts are in the PR's gate comment.
+the 15 mutants (`tests/perturb-lead-watchdog-dry.sh`) each red. Counts are in the PR's gate comment.
 
 **Not covered:** the last gate inside the dry plan (the gate before it always decides first in a dry run); the "no tmux server"
 plan line is shown by hand, not pinned (the suite always has its private server up); the launcher's own launch-time checks
@@ -33,7 +33,7 @@ plan line is shown by hand, not pinned (the suite always has its private server 
 
 **Suite:** `tests/test-lane-type-exit.sh` (new; a private tmux server, a stub `claude` that writes its own sessions file and
 on /exit shows the dialog captured from Claude Code 2.1.355, `tests/fixtures/exit-dialog-pane.txt`) and
-`tests/perturb-lane-type-exit.sh` (new, 16 mutants).
+`tests/perturb-lane-type-exit.sh` (new, 23 mutants).
 
 **Why:** an /exit met the "Background work is running" dialog; answering 2 ("Move to background and exit") re-homed the
 conversation into a resumed background session that ran beside the fresh lane. The dialog was captured live from a
@@ -65,7 +65,21 @@ this user's processes, and one whose open files cannot be read and that is young
 exit 3 (E16). Older unreadable processes are named in the clean line: on the lane host five always are (sd-pam,
 fusermount3, gpg-agent, ssh-agent, an sshd session), so "any unreadable process" would make every exit unprovable.
 
-**Not covered:** option texts of other Claude Code versions (a changed option 1 is refused, not answered); a Claude deeper
-than the pane's first child.
+**xreview round 2 (6 findings; 5 fixed, 1 declined):** watchdog: a dry run never reopens the record it replaced in
+memory, and the display-only read of a valid one is bounded (D15; a FIFO at the record pinned). `--exit`: the Claude's
+controlling terminal must be the pane's terminal, not only foreground on its own (E17; a Claude that made itself a session
+on a new terminal pinned); the dialog must be exactly the known one: the exact title, the task list, options 1-3 with their
+texts in order, the one footer (E18, E19; a changed title, option 2 and option 3 pinned); the sessions file is read as the
+watchdog reads it: no symlink, a regular file of this user's on the open descriptor, at most 64 KiB (E20, E21; a symlink
+and a 70 KB file that is valid JSON once cut pinned); in the fd scan an unreadable status or descriptor is a gap, never
+"gone" (E22, E23; pinned on a made-up /proc, the scan's root being an argument for the tests), and an unreadable process
+whose age cannot be read is not proven. Declined (#1): counting OLDER unreadable processes against clean. A leftover of
+this Claude is its descendant and so younger; the older ones are named in the clean line as not read, and the script's
+header states the limit.
+
+**Not covered:** option texts of other Claude Code versions (any change is refused, not answered); a Claude deeper
+than the pane's first child; a sessions file owned by another user (needs root to make); an unreadable process whose
+start time cannot be read (the same user can always read /proc/<pid>/stat); an older unreadable process that holds the
+transcript (named as not read, by design).
 
 **Order:** Flow row f5640d41 (Sen 2026-12-22 06:0x, re-scoped: the watchdog survives a reboot; the registry guard stands).

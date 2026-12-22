@@ -60,5 +60,6 @@ mutant "D11 an unknown argument is ignored" $W '*) echo "lead-watchdog: usage: l
 mutant "D12 the plan omits the line it would type" $W 'then the line: bash $LAUNCHER $STATE_REAL, then Enter' 'then the line, then Enter'
 mutant "D13 a dry run runs the test hook" $W 'hook() { [ "$DRY" = 1 ] && return 0' 'hook() { false && return 0'
 mutant "D14 a dry run decides from the stale record" $W '        DRY_SID=$sid; DRY_PANE=$LEAD_HOME_PANE; DRY_CWD=$cwd' '        :'
+mutant "D15 a dry run rereads the record it replaced in memory" $W '        if [ -n "$DRY_SID" ]; then ln="launch=bash' '        ln=$(grep -m1 "^launch=" "$STATE/lead.session" 2>/dev/null); if [ -n "$DRY_SID" ]; then ln="launch=bash'
 [ "$bad" = 0 ] && echo "ALL MUTANTS red" || echo "SOME MUTANTS NOT red"
 exit "$bad"

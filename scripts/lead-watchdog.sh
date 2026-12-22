@@ -300,8 +300,10 @@ act() {
     UNIT=$LR_UNIT
     if [ "$DRY" = 1 ]; then
         local ln
-        ln=$(grep -m1 '^launch=' "$STATE/lead.session" 2>/dev/null | cut -c1-300)
-        [ -n "$DRY_SID" ] && ln="launch=bash $LAUNCHER (as the rewrite would write it)"
+        # never reopen a record the dry reconcile already replaced in memory (xreview r2 on PR 588 #4: a FIFO there
+        # would block the read); the display-only read of a valid one is bounded
+        if [ -n "$DRY_SID" ]; then ln="launch=bash $LAUNCHER (as the rewrite would write it)"
+        else ln=$(timeout 2 grep -m1 '^launch=' "$STATE/lead.session" 2>/dev/null | cut -c1-300); fi
         dry "record: session ${SID:0:8} pane $PANE cwd $CWD scope $UNIT.scope; ${ln:-no launch= line} (read for a person, never run)"
     fi
 
