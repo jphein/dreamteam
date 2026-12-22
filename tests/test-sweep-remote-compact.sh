@@ -25,7 +25,7 @@ EOS
 chmod +x "$TMP"/*.sh
 export SRC_FX="$F" SRC_REGISTRY="$TMP/reg.sh" SRC_POKE="$TMP/poke.sh" SRC_SSH="$TMP/ssh.sh" SRC_HOST=familiar SRC_STATE="$TMP/st"
 reset() { rm -f "$F"/* "$TMP"/st/*; }
-box() { printf 'work\nctx %s%%\n╭────────╮\n│ ❯ %s │\n╰────────╯\n' "$1" "${2:-}"; }
+box() { printf 'work\n╭────────╮\n│ ❯ %s │\n╰────────╯\n  ctx %s%% (%sk/1M)\n' "${2:-}" "$1" "$(( $1 * 10 ))"; }
 run() { OUT=$(bash "$SC" "$@" 2>&1); RC=$?; }
 nlog() { [ -f "$F/poke.log" ] && wc -l < "$F/poke.log" || echo 0; }
 
@@ -50,7 +50,7 @@ run; [ "$(nlog)" = 0 ] && ok "44 %, same-host and parked lanes are left alone" |
 # 4. typed text in the box, and a busy pane: not poked
 reset; printf 'a\tserialhub\tno\t-\t/x\tm\nb\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"
 echo %1 > "$F/panes.a"; box 60 'half a line' > "$F/cap.1"
-echo %2 > "$F/panes.b"; printf '● Thinking…\nctx 60%%\n╭────╮\n│ ❯  │\n╰────╯\n' > "$F/cap.2"
+echo %2 > "$F/panes.b"; printf '● Thinking…\n╭────╮\n│ ❯  │\n╰────╯\n  ctx 60%% (600k/1M) · esc to interrupt\n' > "$F/cap.2"
 run; [ "$(nlog)" = 0 ] && ok "typed box and busy pane are not poked" || bad "poked a typed or busy pane"
 # 5. unreadable lanes are SAID: two panes, a failed capture
 reset; printf 'a\tserialhub\tno\t-\t/x\tm\nb\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"
@@ -124,6 +124,20 @@ wait "$p1" "$p2"
 cat "$TMP/o1" "$TMP/o2" | grep -qE 'pane a@serialhub: ctx 50% → /compact held \((another pass holds this lane|tried [0-9]+ min ago)\)' && ok "…and the other pass says it held" || bad "no held line: $(cat "$TMP/o1" "$TMP/o2")"
 # 13. xreview 501 r1 #2: the spinner above the reader's window: --busy reads unknown, the sweep holds and says so
 reset; printf 'u\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %8 > "$F/panes.u"
-printf '✻ Thinking… (12s)\noutput 1\noutput 2\noutput 3\noutput 4\noutput 5\noutput 6\noutput 7\noutput 8\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 50%%\n' > "$F/cap.8"; run
+printf '✻ Thinking… (12s)\noutput 1\noutput 2\noutput 3\noutput 4\noutput 5\noutput 6\noutput 7\noutput 8\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 50%% (500k/1M)\n' > "$F/cap.8"; run
 [ "$(nlog)" = 0 ] && grep -qxF 'pane u@serialhub: ctx 50% → /compact held (busy state unknown)' <<< "$OUT" && ok "a spinner above the window: held (busy state unknown), not poked" || bad "spinner above the window: nlog $(nlog), $OUT"
+# 14. Flow 19994633: ctx is read from the STATUS LINE only (sen-sweep's ctx_of). A number quoted in the transcript
+#     ("ctx 80%") is not the lane's own: with a real 30 % status line it is not poked; with no full-form status line
+#     at all, nothing is read, nothing is poked; the status line's own number still counts when a quote sits above it
+#     and when the agents panel below it quotes a different one.
+run() { rm -f "$F/poke.log" "$TMP"/st/*; OUT=$(bash "$SC" "$@" 2>&1); RC=$?; }   # each case below is a fresh pass
+reset; printf 'q\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %3 > "$F/panes.q"
+printf '● the lane said: ctx 80%% (800k/1M) is high\nctx 82%%\n╭────────╮\n│ ❯  │\n╰────────╯\n  Fable 5.2 · ctx 30%% (300k/1M)\n' > "$F/cap.3"; run
+[ "$(nlog)" = 0 ] && ok "a quoted 'ctx 80%' in the transcript, real status line 30 %: not poked" || bad "quoted ctx poked: $(cat "$F/poke.log")"
+printf '● the lane said: ctx 80%% (800k/1M) is high\n╭────────╮\n│ ❯  │\n╰────────╯\n' > "$F/cap.3"; run
+[ "$(nlog)" = 0 ] && [ -z "$OUT" ] && ok "a quote and no status line: nothing read, not poked" || bad "no status line: nlog $(nlog), $OUT"
+printf '● quoting ctx 80%% (800k/1M)\n╭────────╮\n│ ❯ ctx 90%% (900k/1M) │\n╰────────╯\n  Fable 5.2 · ctx 30%% (300k/1M)\n' > "$F/cap.3"; run
+[ "$(nlog)" = 0 ] && ok "a quote typed in the input box does not count either" || bad "box quote poked: $(cat "$F/poke.log")"
+printf '● quoting ctx 20%% (200k/1M)\n╭────────╮\n│ ❯  │\n╰────────╯\n  Fable 5.2 · ctx 50%% (500k/1M)\n  ⎿ task: ctx 10%% (100k/1M)\n' > "$F/cap.3"; run
+[ "$(nlog)" = 1 ] && grep -qF 'pane q@serialhub: ctx 50% → /compact sent (item 2)' <<< "$OUT" && ok "the status line's 50 % counts over a quote above and one below it" || bad "status line not read: nlog $(nlog), $OUT"
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

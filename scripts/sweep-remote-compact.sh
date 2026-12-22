@@ -41,6 +41,17 @@ DRY=0; [ "${1:-}" = --dry-run ] && DRY=1
 rssh() { if [ -n "${SRC_SSH:-}" ]; then $SRC_SSH "$@"; else ssh -o BatchMode=yes -o ConnectTimeout=8 "$@"; fi; }
 shq() { local w=${1//\'/\'\\\'\'}; printf "'%s' " "$w"; }
 
+# ctx_of < pane text: the lane's OWN context percent, from Claude Code's STATUS LINE only (ported from sen-sweep.sh;
+# Flow 19994633). The old read took the LAST "ctx N%" anywhere in the pane, so a number quoted in the conversation
+# ("ctx 80%") read as the lane's own. The status line has the full form "ctx N% (USED/TOTAL)" and is the FIRST such
+# line below the input box's last frame rule (a line starting with "───", "╭─" or "╰─"); nothing above a rule counts,
+# and the agents panel's free-text task lines below the status line do not either. Nothing found = empty = no compact.
+ctx_of() {
+  awk '/^[[:space:]]*(╭|╰)?───/ { seen = 1; c = ""; got = 0; next }
+       seen && !got && match($0, /ctx [0-9]+% \([0-9.]+[kM]?\/[0-9.]+[kM]\)/) { c = substr($0, RSTART + 4, RLENGTH - 4); got = 1 }
+       END { sub(/%.*/, "", c); print c }'
+}
+
 # send_one: called with the lane's lock held ($name, $tag, $ctx, $lk set by the loop): the 6 h and 30 min markers, the
 # attempt marker, the send. poke runs with the lock's descriptor closed, so nothing it leaves behind holds the lane.
 send_one() {
@@ -74,7 +85,7 @@ while IFS=$'\t' read -r name rhost parked _; do
   out=$(printf '%s' "$raw" | python3 -I "$PLAIN" 2>/dev/null) || { echo "pane $tag: UNREAD (the pane reader failed)"; continue; }
   box=$(printf '%s' "$raw" | python3 -I "$PLAIN" --state 2>/dev/null) || { echo "pane $tag: UNREAD (the input-box reader failed)"; continue; }
   turn=$(printf '%s' "$raw" | python3 -I "$PLAIN" --busy 2>/dev/null) || turn=""
-  ctx=$(printf '%s' "$out" | grep -oE 'ctx [0-9]+%' | tail -1 | grep -oE '[0-9]+')
+  ctx=$(printf '%s\n' "$out" | ctx_of)
   [ -n "$ctx" ] && [ "$ctx" -ge "$THR" ] || continue
   # idle means exactly the word "idle" from the reader: anything else (busy, none, a failed reader) holds
   held=""
