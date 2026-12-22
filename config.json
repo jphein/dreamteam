@@ -104,6 +104,13 @@
     ],
     "_notes": "scripts/lane-style-hook.sh (SessionStart): a LANE session is given the token-saving output style output-styles/lane.md as context at every start, resume, clear and compact. It is context injection repeated per event, not an outputStyle setting. lanes: the EXACT tmux session names that are lanes, no patterns. It ships EMPTY: each lane host names its lanes in its own overlay config.<host>.json, so a session nobody listed (one the owner opens and types in) is never styled. lead: more lead names, never styled; spire, $DREAMTEAM_LEAD_SESSION and the session recorded in lead.session are refused by the code whatever this says. neverHosts: hosts where nobody is styled; katana is refused by the code as well. enabled=false switches it off. Flow row d1a1c56a."
   },
+  "handoffRotation": {
+    "enabled": true,
+    "maxResumeLines": 200,
+    "warnKB": 150,
+    "lanes": {},
+    "_notes": "scripts/lib/handoff_rotate.py, run by compact-guard.sh on PreCompact (Flow row 45b17c44): keeps each HANDOFF listed for the compacting lane to its RESUME block (the file's first ## heading must be a ## RESUME heading; it runs to the next ## heading) and appends the rest to <stem>-archive-<YYYYMMDD>.md beside it, archive first, verified, then an atomic replace. lanes: lane name (as in the lane registry) -> absolute HANDOFF*.md paths. It ships EMPTY: paths are host data, so each host lists its lanes' files in its own overlay config.<host>.json. The compacting session is a lane only by its lane-registry record (session id). maxResumeLines: a longer block is kept whole and a warning logged. warnKB: CHECK handoff-size warns over it (1 KB = 1000 bytes). enabled=false stops the rotation; the CHECK still measures."
+  },
   "org": {
     "agentsCatalog": "~/Projects/lexicon.realm.watch/catalog/agents.yaml",
     "threeChannelOwners": [
