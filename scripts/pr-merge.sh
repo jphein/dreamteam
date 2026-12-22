@@ -104,7 +104,9 @@ nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) 
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
 if [ "$nchanged" -le 300 ]; then
-  files=$("$GH" api --paginate "repos/$repo/compare/$base...$headsha" --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
+  # .files[]?: --paginate on compare pages the COMMITS, and a later page carries no .files (eyeplus#7, 163 commits,
+  # 2026-12-21: .files[] errored there and the gate failed closed on a 46-file PR)
+  files=$("$GH" api --paginate "repos/$repo/compare/$base...$headsha" --jq '.files[]? | .filename, (.previous_filename // empty)' 2>/dev/null) \
     || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \

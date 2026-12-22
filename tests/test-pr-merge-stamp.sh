@@ -12,7 +12,14 @@ cat > "$t/gh" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$T/calls"
 case "$*" in
-  *"/compare/main...$HEAD"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the diff of THAT head, by sha
+  *"/compare/main...$HEAD"*) [ "${FILES_FAIL-}" = 1 ] && exit 1
+    # COMPARE_PAGES: serve real compare pages and run the script's own --jq program over them, as gh does per page.
+    # --paginate on compare pages the COMMITS; a later page carries no .files (eyeplus#7, 163 commits, 2026-12-21).
+    if [ -n "${COMPARE_PAGES-}" ]; then
+      q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
+      for pg in "$T"/page.*.json; do jq -r "$q" "$pg" || exit 1; done; exit 0
+    fi
+    cat "$T/files" ;;   # the diff of THAT head, by sha
   *"/issues/7/comments"*) [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
     # one base64 line per comment; comments in the fixture are separated by a line of ----
     [ -s "$T/comments" ] && awk -v RS='\n----\n' '{ printf "%s", $0 | "base64 -w0"; close("base64 -w0"); print "" }' "$T/comments"; exit 0 ;;
@@ -91,6 +98,16 @@ DREAMTEAM_PR_GATE="$t/gate4" run
 printf '#!/bin/sh\nexit 1\n' > "$t/gate1"; chmod +x "$t/gate1"
 DREAMTEAM_PR_GATE="$t/gate1" run
 [ "$rc" = 1 ] && ! grep -q -- "--gated-sha" <<<"$out" && ok "a red gate (exit 1) gets no gated-sha hint" || bad "red gate hint [$rc $out]"
+
+# A PR with more commits than one compare page: gh --paginate runs the --jq program on every page, and the later
+# pages have no .files. The list must still be read (and still see a sensitive path on page 1).
+printf '%s' '{"files":[{"filename":"src/app.py"},{"filename":"scripts/vault-x.sh"}]}' > "$t/page.1.json"
+printf '%s' '{"commits":[{"sha":"x"}]}' > "$t/page.2.json"
+: > "$t/comments"; COMPARE_PAGES=1 run
+[ "$rc" = 4 ] && ! merged && grep -q "vault-x.sh" <<<"$out" && ok "a paged compare (no .files on page 2) is read; page 1's sensitive path still refuses" || bad "paged compare [$rc $out]"
+printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; COMPARE_PAGES=1 run
+[ "$rc" = 0 ] && merged && ok "a paged compare of ordinary code merges" || bad "paged compare ordinary [$rc $out]"
+rm -f "$t"/page.*.json
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
