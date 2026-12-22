@@ -94,6 +94,45 @@ out=$(FLEET_MOUNT_ROOT="$R" FLEET_MOUNT_SYSTEMCTL="$TMP/bin/sc" FLEET_MOUNT_ESCA
 [ "$rc" = 0 ] && [ ! -s "$TMP/asuser.log" ] && grep -q 'scratch-ignore' <<<"$out" && ok "install without SUDO_USER names the step it did not run" \
   || bad "install nouser: rc=$rc [$out]"
 
+# 13. first match wins (review r1, 1): a line AFTER a negation does not count, and new lines go BEFORE the first one
+fresh neg; printf '// existing\n!.env.example\n(?d)tmp\n/a/scratch\n' > "$P/.stignore"
+out=$(run scratch-check 2>&1); rc=$?
+L=$(cat "$TMP/checks/scratch-ignore-hostx.line" 2>/dev/null)
+[ "$rc" = 1 ] && grep -q '/a/scratch' <<<"$L" && ok "a scratch line after a ! line is not counted (first match wins)" || bad "neg check: rc=$rc [$L]"
+run scratch-ignore >/dev/null 2>&1
+na=$(grep -nxF -- '/a/scratch' "$P/.stignore" | head -n 1 | cut -d: -f1); nb=$(grep -nxF -- '/b/scratch' "$P/.stignore" | cut -d: -f1)
+nn=$(grep -nxF -- '!.env.example' "$P/.stignore" | cut -d: -f1)
+[ -n "$na" ] && [ -n "$nb" ] && [ -n "$nn" ] && [ "$na" -lt "$nn" ] && [ "$nb" -lt "$nn" ] && grep -qx '(?d)tmp' "$P/.stignore" \
+  && ok "scratch-ignore puts the lines before the first ! line" || bad "neg order: [$(cat "$P/.stignore")]"
+out=$(run scratch-check 2>&1); rc=$?
+[ "$rc" = 0 ] && ok "then scratch-check reads ok" || bad "neg ok: rc=$rc [$(cat "$TMP/checks/scratch-ignore-hostx.line")]"
+h1=$(sha256sum < "$P/.stignore"); run scratch-ignore >/dev/null 2>&1
+[ "$(sha256sum < "$P/.stignore")" = "$h1" ] && ok "and a second run changes nothing" || bad "neg idempotent: [$(cat "$P/.stignore")]"
+# 13b. a prefixed negation ((?d)!) and an #include count as the same barrier
+fresh neg2; printf '#include more\n(?i)!foo\n' > "$P/.stignore"; run scratch-ignore >/dev/null 2>&1
+na=$(grep -nxF -- '/a/scratch' "$P/.stignore" | cut -d: -f1); ni=$(grep -nxF -- '#include more' "$P/.stignore" | cut -d: -f1)
+[ -n "$na" ] && [ -n "$ni" ] && [ "$na" -lt "$ni" ] \
+  && ok "an #include and a prefixed ! line are barriers too: the lines go above them" || bad "include: [$(cat "$P/.stignore")]"
+# 13c. the mode and owner of the file are kept
+fresh mode; chmod 640 "$P/.stignore"; printf '!x\n' >> "$P/.stignore"; run scratch-ignore >/dev/null 2>&1
+[ "$(stat -c %a "$P/.stignore")" = 640 ] && [ ! -L "$P/.stignore" ] && ok "the rewrite keeps the file's mode" || bad "mode: $(stat -c %a "$P/.stignore")"
+
+# 14. a relative link into the share is seen (review r1, 3)
+fresh rel; mkdir -p "$P/r"; ln -s "../../share/fleet/scratch/r" "$P/r/scratch"
+FLEET_MOUNT_PROJECTS="$P" bash "$S" scratch-ignore >/dev/null 2>&1
+[ "$(lines /r/scratch)" = 1 ] && [ ! -e "$MP" ] && ok "a relative link into the share gets its line (read lexically, not resolved)" || bad "relative: [$(cat "$P/.stignore")]"
+
+# 15. one run at a time (review r1, 4)
+fresh lock; ( flock -x 7; sleep 3 ) 7>"$TMP/fm.lock" & hp=$!; sleep 0.3
+out=$(FLEET_MOUNT_SCRATCH_LOCK="$TMP/fm.lock" FLEET_MOUNT_LOCK_WAIT=1 FLEET_MOUNT_PROJECTS="$P" bash "$S" scratch-ignore 2>&1); rc=$?
+wait "$hp" 2>/dev/null
+[ "$rc" = 3 ] && ! grep -q '/a/scratch' "$P/.stignore" && grep -q 'lock' <<<"$out" && ok "a held lock: 3, nothing written" || bad "lock: rc=$rc [$out]"
+
+# 16. the CHECK says what it measures: the line, not the outcome (review r1, 2)
+fresh say; run scratch-ignore >/dev/null 2>&1; run scratch-check >/dev/null 2>&1
+L=$(cat "$TMP/checks/scratch-ignore-hostx.line" 2>/dev/null)
+grep -q 'has its ignore line' <<<"$L" && ! grep -q 'ignored by Syncthing' <<<"$L" && ok "the ok line says the line is there, not that Syncthing obeys it" || bad "wording: [$L]"
+
 # 12. usage
 out=$(bash "$S" scratch-nonsense 2>&1); rc=$?
 [ "$rc" = 2 ] && grep -q 'scratch-ignore' <<<"$out" && ok "an unknown mode is 2 and the usage names the new modes" || bad "usage: rc=$rc [$out]"

@@ -129,12 +129,27 @@ share_scratch() {   # one line per <p> whose scratch is a symlink into $MP: "ok 
     p=$(basename -- "$d")
     [ -L "$PROJ/$p/scratch" ] || continue
     t=$(readlink -- "$PROJ/$p/scratch") || continue
+    # a relative link is made absolute LEXICALLY (-s: no symlink is expanded, -m: nothing needs to exist), never resolved
+    case "$t" in /*) ;; *) t=$(realpath -m -s -- "$PROJ/$p/$t") || continue ;; esac
     case "$t" in "$MP"/*) ;; *) continue ;; esac
     if [[ "$p" =~ ^[A-Za-z0-9._-]+$ ]]; then echo "ok $p"; else echo "bad $p"; fi
   done
 }
-has_line() {   # the exact pattern /<p>/scratch, bare or with the (?d) prefix, trailing blanks ignored
-  [ -f "$IGN" ] && awk -v w="/$1/scratch" '{ l = $0; sub(/^\(\?d\)/, "", l); sub(/[ \t\r]+$/, "", l) } l == w { f = 1 } END { exit !f }' "$IGN"
+# Syncthing's .stignore is FIRST MATCH WINS, and a pattern on a directory covers what is under it (review r1 of the PR):
+# a `!` line above /<p>/scratch that can match a file under that scratch (`!.env.example`, `!/<p>/**/x`) wins, and
+# that file is pulled through the symlink again. So a scratch line counts only ABOVE the first barrier: a negated
+# line (a `!` anywhere in its leading prefixes `!`, `(?i)`, `(?d)`) or an `#include` (its file may hold one).
+BARRIER_AWK='function barrier(l,   pre, neg) { if (l ~ /^#include/) return 1; pre = l; neg = 0
+  while (match(pre, /^(!|\(\?i\)|\(\?d\))/)) { if (substr(pre, 1, 1) == "!") neg = 1; pre = substr(pre, RLENGTH + 1) }
+  return neg }'
+has_line() {   # /<p>/scratch, bare or with the (?d) prefix, trailing blanks ignored, ABOVE the first barrier
+  [ -f "$IGN" ] && awk -v w="/$1/scratch" "$BARRIER_AWK"'
+    { l = $0; sub(/[ \t\r]+$/, "", l); if (barrier(l)) exit; m = l; sub(/^\(\?d\)/, "", m); if (m == w) { f = 1; exit } }
+    END { exit !f }' "$IGN"
+}
+first_barrier() {   # the line number of the first barrier, or 0
+  [ -f "$IGN" ] || { echo 0; return; }
+  awk "$BARRIER_AWK"'{ l = $0; sub(/[ \t\r]+$/, "", l); if (barrier(l)) { print NR; f = 1; exit } } END { if (!f) print 0 }' "$IGN"
 }
 need_root() {
   [ "${FLEET_MOUNT_SKIP_ROOT:-0}" = 1 ] || [ "$(id -u)" = 0 ] || { echo "fleet-mount: $MODE needs root (sudo)" >&2; exit 2; }
@@ -146,18 +161,29 @@ case "$MODE" in
       echo "fleet-mount: scratch-ignore runs as the lane user, not root (the .stignore is theirs)" >&2; exit 2
     fi
     if [ -L "$IGN" ] || { [ -e "$IGN" ] && [ ! -f "$IGN" ]; }; then echo "fleet-mount: $IGN is a symlink or not a regular file; nothing changed" >&2; exit 3; fi
+    # one run at a time (install and a hand run): the lock lives outside ~/Projects, which Syncthing walks
+    LOCKF="${FLEET_MOUNT_SCRATCH_LOCK:-${XDG_RUNTIME_DIR:-$HOME/.cache}/fleet-mount-scratch.lock}"
+    exec 7>> "$LOCKF" || { echo "fleet-mount: cannot open the lock $LOCKF; nothing changed" >&2; exit 3; }
+    flock -w "${FLEET_MOUNT_LOCK_WAIT:-30}" 7 || { echo "fleet-mount: another scratch-ignore run holds the lock $LOCKF; nothing changed" >&2; exit 3; }
     add=(); n=0
     while read -r k p; do
       [ -n "$p" ] || continue
       if [ "$k" = bad ]; then echo "fleet-mount: $PROJ/$p/scratch links into the share but its name has characters outside [A-Za-z0-9._-]: no line written; rename it" >&2; continue; fi
       n=$((n + 1)); has_line "$p" || add+=("/$p/scratch")
     done < <(share_scratch)
-    [ "${#add[@]}" -gt 0 ] || { echo "ok    $n share-backed scratch dir(s), every one already ignored in $IGN"; exit 0; }
+    [ "${#add[@]}" -gt 0 ] || { echo "ok    $n share-backed scratch dir(s), each already has its line in $IGN (above every ! and #include line)"; exit 0; }
+    # The new lines go ABOVE the first barrier (see has_line), or at the end when there is none. The new text is built
+    # in a temp file OUTSIDE ~/Projects, then written over the file in place: its inode, owner and mode stay.
+    nt=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/fleet-mount-stignore.XXXXXX") || { echo "fleet-mount: no temp file; nothing changed" >&2; exit 3; }
+    fb=$(first_barrier)
     {
-      [ -s "$IGN" ] && [ -n "$(tail -c 1 -- "$IGN")" ] && printf '\n'
-      grep -qxF -- "$IGN_HEAD" "$IGN" 2>/dev/null || printf '%s\n' "$IGN_HEAD"
+      if [ "$fb" -gt 0 ]; then head -n "$((fb - 1))" -- "$IGN"
+      elif [ -s "$IGN" ]; then cat -- "$IGN"; [ -n "$(tail -c 1 -- "$IGN")" ] && printf '\n'; fi
+      printf '%s\n' "$IGN_HEAD"
       printf '%s\n' "${add[@]}"
-    } >> "$IGN" || { echo "fleet-mount: could not append to $IGN" >&2; exit 3; }
+      if [ "$fb" -gt 0 ]; then tail -n "+$fb" -- "$IGN"; fi
+    } > "$nt" && cat -- "$nt" > "$IGN" || { rm -f -- "$nt"; echo "fleet-mount: could not write $IGN" >&2; exit 3; }
+    rm -f -- "$nt"
     for l in "${add[@]}"; do echo "added $l to $IGN"; done
     echo "Syncthing reads the new lines at its next scan of the folder"
     exit 0
@@ -171,9 +197,9 @@ case "$MODE" in
       if [ "$k" = bad ] || ! has_line "$p"; then miss+=("/$p/scratch"); fi
     done < <(share_scratch)
     if [ "$n" = 0 ]; then check_line "$NAME" ok "no scratch here links into the share ($MP)" "daily, owner Sen"; exit $?; fi
-    if [ "${#miss[@]}" = 0 ]; then check_line "$NAME" ok "$n share-backed scratch dirs, every one ignored by Syncthing here" "daily, owner Sen"; exit $?; fi
+    if [ "${#miss[@]}" = 0 ]; then check_line "$NAME" ok "$n share-backed scratch dirs, each has its ignore line here (above every ! and #include line)" "daily, owner Sen"; exit $?; fi
     m=$(printf '%s, ' "${miss[@]}"); m=${m%, }
-    check_line "$NAME" fail "${#miss[@]} of $n share-backed scratch dirs not ignored by Syncthing here: $m" "fleet-mount.sh scratch-ignore as the lane user, owner Sen"
+    check_line "$NAME" fail "${#miss[@]} of $n share-backed scratch dirs have no ignore line here above every ! and #include line: $m" "fleet-mount.sh scratch-ignore as the lane user, owner Sen"
     exit 1
     ;;
   check)
