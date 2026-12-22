@@ -161,8 +161,10 @@ case "$MODE" in
       echo "fleet-mount: scratch-ignore runs as the lane user, not root (the .stignore is theirs)" >&2; exit 2
     fi
     if [ -L "$IGN" ] || { [ -e "$IGN" ] && [ ! -f "$IGN" ]; }; then echo "fleet-mount: $IGN is a symlink or not a regular file; nothing changed" >&2; exit 3; fi
-    # one run at a time (install and a hand run): the lock lives outside ~/Projects, which Syncthing walks
-    LOCKF="${FLEET_MOUNT_SCRATCH_LOCK:-${XDG_RUNTIME_DIR:-$HOME/.cache}/fleet-mount-scratch.lock}"
+    # one run at a time (install and a hand run): the lock and the temp files live outside ~/Projects (Syncthing walks it)
+    TMPD="${FLEET_MOUNT_TMPDIR:-${XDG_RUNTIME_DIR:-$HOME/.cache}}"
+    LOCKF="${FLEET_MOUNT_SCRATCH_LOCK:-$TMPD/fleet-mount-scratch.lock}"
+    mkdir -p -- "$TMPD" "$(dirname -- "$LOCKF")" 2>/dev/null
     exec 7>> "$LOCKF" || { echo "fleet-mount: cannot open the lock $LOCKF; nothing changed" >&2; exit 3; }
     flock -w "${FLEET_MOUNT_LOCK_WAIT:-30}" 7 || { echo "fleet-mount: another scratch-ignore run holds the lock $LOCKF; nothing changed" >&2; exit 3; }
     add=(); n=0
@@ -173,17 +175,33 @@ case "$MODE" in
     done < <(share_scratch)
     [ "${#add[@]}" -gt 0 ] || { echo "ok    $n share-backed scratch dir(s), each already has its line in $IGN (above every ! and #include line)"; exit 0; }
     # The new lines go ABOVE the first barrier (see has_line), or at the end when there is none. The new text is built
-    # in a temp file OUTSIDE ~/Projects, then written over the file in place: its inode, owner and mode stay.
-    nt=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/fleet-mount-stignore.XXXXXX") || { echo "fleet-mount: no temp file; nothing changed" >&2; exit 3; }
+    # in a temp file OUTSIDE ~/Projects, then written over the file in place: its inode, owner and mode stay. That write
+    # truncates first (review r2): so a full copy of the file is kept OUTSIDE ~/Projects before it, and a write that
+    # fails (ENOSPC above all: a full disk is what this guards against) is answered by writing the copy back (the
+    # truncate freed its blocks); the copy and the new text are then kept and named, never deleted.
+    nt=$(mktemp "$TMPD/fleet-mount-stignore.XXXXXX") || { echo "fleet-mount: no temp file in $TMPD; nothing changed" >&2; exit 3; }
     fb=$(first_barrier)
     {
       if [ "$fb" -gt 0 ]; then head -n "$((fb - 1))" -- "$IGN"
       elif [ -s "$IGN" ]; then cat -- "$IGN"; [ -n "$(tail -c 1 -- "$IGN")" ] && printf '\n'; fi
-      printf '%s\n' "$IGN_HEAD"
+      grep -qxF -- "$IGN_HEAD" "$IGN" 2>/dev/null || printf '%s\n' "$IGN_HEAD"
       printf '%s\n' "${add[@]}"
       if [ "$fb" -gt 0 ]; then tail -n "+$fb" -- "$IGN"; fi
-    } > "$nt" && cat -- "$nt" > "$IGN" || { rm -f -- "$nt"; echo "fleet-mount: could not write $IGN" >&2; exit 3; }
-    rm -f -- "$nt"
+    } > "$nt" || { rm -f -- "$nt"; echo "fleet-mount: could not build the new text in $TMPD; nothing changed" >&2; exit 3; }
+    bk=""
+    if [ -e "$IGN" ]; then
+      bk=$(mktemp "$TMPD/fleet-mount-stignore-backup.XXXXXX") && cp -p -- "$IGN" "$bk" \
+        || { rm -f -- "$nt" "${bk:-}"; echo "fleet-mount: could not keep a copy of $IGN in $TMPD; nothing changed" >&2; exit 3; }
+    fi
+    if ! ${FLEET_MOUNT_WRITE:-cat} -- "$nt" > "$IGN"; then
+      if [ -n "$bk" ] && cat -- "$bk" > "$IGN"; then
+        echo "fleet-mount: could not write $IGN; it is put back as it was (copy kept: $bk; the new text: $nt)" >&2
+      else
+        echo "fleet-mount: could not write $IGN, and could not put it back: restore it from $bk (the new text: $nt)" >&2
+      fi
+      exit 3
+    fi
+    rm -f -- "$nt" "${bk:-}"
     for l in "${add[@]}"; do echo "added $l to $IGN"; done
     echo "Syncthing reads the new lines at its next scan of the folder"
     exit 0
@@ -241,10 +259,18 @@ case "$MODE" in
     # the ignore lines for scratch on the share, written AS the invoking user (their file; a root write would change
     # nothing about ownership on append, but root must not decide what the user's Syncthing folder holds by itself)
     if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-      uproj="${FLEET_MOUNT_PROJECTS:-$(getent passwd "$SUDO_USER" | cut -d: -f6)/Projects}"
-      # shellcheck disable=SC2086
-      ${FLEET_MOUNT_AS_USER:-runuser -u} "$SUDO_USER" -- env FLEET_SHARE_MOUNTPOINT="$MP" FLEET_MOUNT_PROJECTS="$uproj" bash "$SELF" scratch-ignore \
-        || echo "fleet-mount: scratch-ignore as $SUDO_USER did not work; run 'fleet-mount.sh scratch-ignore' as $SUDO_USER" >&2
+      # runuser keeps root's environment (HOME, XDG_RUNTIME_DIR=/run/user/0 under some sudo setups): the projects dir,
+      # the lock and the temp dir are therefore passed explicitly, all under the user's own home (review r2, 3)
+      uhome="${FLEET_MOUNT_USER_HOME:-$(getent passwd "$SUDO_USER" | cut -d: -f6)}"
+      if [ -n "$uhome" ]; then
+        uproj="${FLEET_MOUNT_PROJECTS:-$uhome/Projects}"
+        # shellcheck disable=SC2086
+        ${FLEET_MOUNT_AS_USER:-runuser -u} "$SUDO_USER" -- env FLEET_SHARE_MOUNTPOINT="$MP" FLEET_MOUNT_PROJECTS="$uproj" \
+          FLEET_MOUNT_TMPDIR="$uhome/.cache" FLEET_MOUNT_SCRATCH_LOCK="$uhome/.cache/fleet-mount-scratch.lock" bash "$SELF" scratch-ignore \
+          || echo "fleet-mount: scratch-ignore as $SUDO_USER did not work; run 'fleet-mount.sh scratch-ignore' as $SUDO_USER" >&2
+      else
+        echo "scratch-ignore not run: no home directory for $SUDO_USER (getent); run 'fleet-mount.sh scratch-ignore' as that user"
+      fi
     else
       echo "scratch-ignore not run: no invoking user (SUDO_USER); run 'fleet-mount.sh scratch-ignore' as the lane user"
     fi

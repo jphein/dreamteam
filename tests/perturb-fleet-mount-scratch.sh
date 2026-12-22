@@ -69,6 +69,11 @@ mutant "check exit 0 on fail"          '"fleet-mount.sh scratch-ignore as the la
 mutant "install skips scratch-ignore"  '${FLEET_MOUNT_AS_USER:-runuser -u} "$SUDO_USER" --' ': "$SUDO_USER" --'
 mutant "install silent with no user"   'echo "scratch-ignore not run: no invoking user' 'true "scratch-ignore not run: no invoking user'
 mutant "usage hides the new modes"     'USAGE="usage: fleet-mount.sh install|check|uninstall|scratch-ignore|scratch-check"' 'USAGE="usage: fleet-mount.sh install|check|uninstall"'
+mutant "a failed write not undone"     'if [ -n "$bk" ] && cat -- "$bk" > "$IGN"; then' 'if false; then'
+mutant "no copy kept before the write"  'cp -p -- "$IGN" "$bk"'                         'true'
+mutant "a good write leaves its files"  $'    fi\n    rm -f -- "$nt" "${bk:-}"'         $'    fi\n    :'
+mutant "header written every time"      'grep -qxF -- "$IGN_HEAD" "$IGN" 2>/dev/null || printf' 'false || printf'
+mutant "install lock in root's env"     'FLEET_MOUNT_TMPDIR="$uhome/.cache" FLEET_MOUNT_SCRATCH_LOCK="$uhome/.cache/fleet-mount-scratch.lock" bash' 'bash'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]

@@ -84,8 +84,10 @@ printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/sc"; chmod +x "$TMP/bin/sc"
 printf '#!/bin/sh\necho "$*" >> %s/asuser.log\n' "$TMP" > "$TMP/bin/asuser"; chmod +x "$TMP/bin/asuser"
 fresh ten
 out=$(FLEET_MOUNT_ROOT="$R" FLEET_MOUNT_SYSTEMCTL="$TMP/bin/sc" FLEET_MOUNT_ESCAPE=systemd-escape SUDO_USER=someone \
-  FLEET_MOUNT_AS_USER="$TMP/bin/asuser" FLEET_MOUNT_PROJECTS="$P" bash "$S" install 2>&1); rc=$?
-[ "$rc" = 0 ] && grep -q 'someone .*scratch-ignore' "$TMP/asuser.log" 2>/dev/null && ok "install runs scratch-ignore as the invoking user" \
+  FLEET_MOUNT_USER_HOME="$TMP/uh" FLEET_MOUNT_AS_USER="$TMP/bin/asuser" FLEET_MOUNT_PROJECTS="$P" bash "$S" install 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q 'someone .*scratch-ignore' "$TMP/asuser.log" 2>/dev/null \
+  && grep -qF "FLEET_MOUNT_SCRATCH_LOCK=$TMP/uh/.cache/fleet-mount-scratch.lock" "$TMP/asuser.log" && grep -qF "FLEET_MOUNT_TMPDIR=$TMP/uh/.cache" "$TMP/asuser.log" \
+  && ok "install runs scratch-ignore as the invoking user, lock and temp under that user's home" \
   || bad "install: rc=$rc [$out] log=[$(cat "$TMP/asuser.log" 2>&1)]"
 # 11b. install with no invoking user says so and still succeeds
 : > "$TMP/asuser.log"
@@ -132,6 +134,20 @@ wait "$hp" 2>/dev/null
 fresh say; run scratch-ignore >/dev/null 2>&1; run scratch-check >/dev/null 2>&1
 L=$(cat "$TMP/checks/scratch-ignore-hostx.line" 2>/dev/null)
 grep -q 'has its ignore line' <<<"$L" && ! grep -q 'ignored by Syncthing' <<<"$L" && ok "the ok line says the line is there, not that Syncthing obeys it" || bad "wording: [$L]"
+
+# 17. a write that fails half way (review r2, 1): the file is put back, the backup and the new text are kept and named
+fresh wfail; printf '!x\n' >> "$P/.stignore"; h0=$(sha256sum < "$P/.stignore")
+printf '#!/bin/sh\nprintf "partial\\n"\nexit 1\n' > "$TMP/bin/badwrite"; chmod +x "$TMP/bin/badwrite"
+out=$(FLEET_MOUNT_WRITE="$TMP/bin/badwrite" FLEET_MOUNT_TMPDIR="$TMP/wt" FLEET_MOUNT_PROJECTS="$P" bash "$S" scratch-ignore 2>&1); rc=$?
+bk=$(ls "$TMP/wt"/fleet-mount-stignore-backup.* 2>/dev/null | head -n 1); nt=$(ls "$TMP/wt"/fleet-mount-stignore.?????? 2>/dev/null | head -n 1)
+[ "$rc" = 3 ] && [ "$(sha256sum < "$P/.stignore")" = "$h0" ] && [ -n "$bk" ] && [ -n "$nt" ] && grep -qF -- "$bk" <<<"$out" && grep -qF -- "$nt" <<<"$out" \
+  && grep -q '/a/scratch' "$nt" && ok "a failed write: 3, the file restored, backup and new text kept and named" || bad "wfail: rc=$rc [$out] bk=[$bk] nt=[$nt] file=[$(cat "$P/.stignore")]"
+# 17b. a good write leaves no backup or temp file behind
+fresh wok; FLEET_MOUNT_TMPDIR="$TMP/wt2" FLEET_MOUNT_PROJECTS="$P" bash "$S" scratch-ignore >/dev/null 2>&1
+[ -z "$(ls -A "$TMP/wt2" 2>/dev/null | grep -v '\.lock$')" ] && [ "$(lines /a/scratch)" = 1 ] && ok "a good write leaves no backup or temp file" || bad "wok: [$(ls -A "$TMP/wt2")]"
+# 18. the header comment is written once (review r2, 2)
+fresh head1; run scratch-ignore >/dev/null 2>&1; mkdir -p "$P/f"; ln -s "$MP/scratch/f" "$P/f/scratch"; run scratch-ignore >/dev/null 2>&1
+[ "$(grep -c '^// fleet-mount.sh scratch-ignore:' "$P/.stignore")" = 1 ] && [ "$(lines /f/scratch)" = 1 ] && ok "a later project adds its line, not a second header" || bad "header: [$(cat "$P/.stignore")]"
 
 # 12. usage
 out=$(bash "$S" scratch-nonsense 2>&1); rc=$?

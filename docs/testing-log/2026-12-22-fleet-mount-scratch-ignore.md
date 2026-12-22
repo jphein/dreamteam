@@ -5,7 +5,7 @@ Order: Flow row 1777a3e4, re-scoped by Sen 12-22 08:2x (no bind mounts; another 
 - (b) A per-host CHECK.
 - (c) The one-transport paragraph in the script's header.
 
-**Suite:** `tests/test-fleet-mount-scratch.sh` (25 checks; a temp projects dir and a mount point that is never mounted; the
+**Suite:** `tests/test-fleet-mount-scratch.sh` (28 checks; a temp projects dir and a mount point that is never mounted; the
 CHECK line goes to a temp checks dir through the shared writer). It was red before the change (2 passed, 13 failed).
 
 What it pins:
@@ -34,15 +34,24 @@ What it pins:
   3. A relative link into the share is read lexically (`realpath -m -s`) and gets its line. A mount point with a
      trailing `/` was already refused (2).
   4. One run at a time: a flock outside ~/Projects; a held lock is 3 and writes nothing.
+- Review r2 (peer lane), all 3 taken; the 3 new cases were red first (25 passed, 3 failed):
+  1. REQUIRED. The in-place write truncates first. A full copy is now kept outside ~/Projects before it, and a write
+     that fails (a stub writer: half a line, then exit 1) is answered by writing the copy back: 3, file unchanged,
+     copy and new text kept and named. A good write leaves neither behind.
+  2. The header comment is written once (a later project adds only its line).
+  3. Under `install`, the lock and the temp dir are passed under the user's own home (`runuser` keeps root's
+     XDG_RUNTIME_DIR).
 - `tests/test-fleet-mount.sh` is unchanged and still green (65/0). Its "note" checks first caught the no-user line, which
   then said "note:" and was reworded.
 
-**Mutants:** `tests/perturb-fleet-mount-scratch.sh`, 22, all applied, all red:
+**Mutants:** `tests/perturb-fleet-mount-scratch.sh`, 27, all applied, all red:
 target resolved instead of read · any symlink counts · plain dirs count · names not checked · the (?d) form not seen ·
 every line re-added · symlinked .stignore followed · root may write · no newline before append · check misses a missing
 line · check ok when lines are missing · check exits 0 on fail · install skips scratch-ignore · install silent with no
 user · usage hides the new modes · appended, not above the barrier · a line below a ! counts · ! inside a prefix
-not seen · #include not a barrier · relative links skipped · no lock · ok claims the outcome.
+not seen · #include not a barrier · relative links skipped · no lock · ok claims the outcome · a failed write not
+undone · no copy kept before the write · a good write leaves its files · header written every time · install lock in
+root's env.
 
 **Units:** `systemd/dreamteam-scratch-ignore.{service,timer}` (daily 05:25, read only, enabled by hand per lane host).
 `systemd-analyze --user verify` is clean. The row is in docs/CHECKS.md.
