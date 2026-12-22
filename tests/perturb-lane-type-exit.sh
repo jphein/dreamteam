@@ -56,6 +56,11 @@ mutant "E7 a Claude that does not end is taken as ended" $X '[ "$gone" = 1 ] || 
 mutant "E9 a tmux comm is not named infrastructure" $X 'if [[ "$c" == tmux* ]]; then what=' 'if false; then what='
 mutant "E10 a holder's children are not counted" $X 'elif [ "$2" = argv ] && [ "$kids" -gt 1 ]; then' 'elif false; then'
 mutant "E11 a Claude holding the transcript is not named a leftover" $X 'then what=": a leftover Claude"' 'then what=""'
+mutant "E12 foreground ownership not checked" $X '  fg_owns "$cpid" || fail "the pane'"'"'s Claude (pid $cpid) does not own' '  true || fail "the pane'"'"'s Claude (pid $cpid) does not own'
+mutant "E13 no input box needed before keys" $X 'case "$k" in empty|typed|ghost) ;;' 'case "$k" in *) ;;'
+mutant "E14 the dialog read as loose matches" $X '      dialog_ok "$CAP" \' '      printf "%s\n" "$CAP" | grep -qE "^[[:space:]]*(❯[[:space:]]*)?1\. Exit and stop tasks[[:space:]]*$" \'
+mutant "E15 a deleted transcript is not matched" $X 'ends = ("/" + sid + ".jsonl", "/" + sid + ".jsonl (deleted)")' 'ends = ("/" + sid + ".jsonl",)'
+mutant "E16 an unreadable younger process passes" $X 'if [ "$ps" -ge "$st0" ]; then report+=' 'if false; then report+='
 mutant "E8 no Claude in the pane: typed anyway" $X '[ -n "$cpid" ] || fail "no Claude in the pane: nothing typed"' '[ -n "$cpid" ] || { echo "lane-type: $sess: no Claude in the pane: nothing typed" >&2; tm send-keys -t "$pane" -l -- /exit; exit 3; }'
 [ "$bad" = 0 ] && echo "ALL MUTANTS red" || echo "SOME MUTANTS NOT red"
 exit "$bad"

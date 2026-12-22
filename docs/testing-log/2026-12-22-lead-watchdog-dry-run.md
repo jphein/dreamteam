@@ -33,7 +33,7 @@ plan line is shown by hand, not pinned (the suite always has its private server 
 
 **Suite:** `tests/test-lane-type-exit.sh` (new; a private tmux server, a stub `claude` that writes its own sessions file and
 on /exit shows the dialog captured from Claude Code 2.1.355, `tests/fixtures/exit-dialog-pane.txt`) and
-`tests/perturb-lane-type-exit.sh` (new, 11 mutants).
+`tests/perturb-lane-type-exit.sh` (new, 16 mutants).
 
 **Why:** an /exit met the "Background work is running" dialog; answering 2 ("Move to background and exit") re-homed the
 conversation into a resumed background session that ran beside the fresh lane. The dialog was captured live from a
@@ -54,6 +54,16 @@ has more than one child, is "infrastructure, not a leftover". Any holder is exit
 tmux-server-shaped process (comm `tmux: server`, the id in its argv: named infrastructure, still running after), a
 process with two children (the same), a Claude-comm fd holder (a leftover Claude), a `sleep` fd holder and a `sleep`
 argv carrier (named, neither called infrastructure nor a leftover Claude). Mutants E9 to E11.
+
+**xreview round 1 (7 findings, fixed):** watchdog: a dry run never runs the test hook (D13); after a would-rewrite the dry
+run decides from the record as it would have been rewritten, held in memory (D14; a stale and a corrupt record pinned).
+`--exit`: the Claude must own the pane's input (its process group is the terminal's foreground group; E12, a background-job
+Claude pinned); the screen must show an input box and no dialog before any key (E13, a dialog already up pinned); the
+active dialog is read as one block from its last title to the end of the screen, options 1-3 and one footer, nothing
+after it (E14, a known dialog above an unknown one pinned); a deleted transcript still counts (E15); the fd scan reads
+this user's processes, and one whose open files cannot be read and that is younger than the Claude is "not proven",
+exit 3 (E16). Older unreadable processes are named in the clean line: on the lane host five always are (sd-pam,
+fusermount3, gpg-agent, ssh-agent, an sshd session), so "any unreadable process" would make every exit unprovable.
 
 **Not covered:** option texts of other Claude Code versions (a changed option 1 is refused, not answered); a Claude deeper
 than the pane's first child.

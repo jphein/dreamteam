@@ -62,15 +62,21 @@ pane=$(tm display-message -p -t "=$sess:" '#{pane_id}' 2>/dev/null) || fail "tmu
 #   1. the pane's Claude is found (the pane's process or its one child whose comm is claude or a version number) and
 #      its session id read from its own sessions file (scripts/lib/session_meta.py; its procStart must equal the
 #      process's start time). No Claude, or no session id: nothing is typed (the end could not be proven).
+#      That Claude must own the pane's input (its process group is the terminal's foreground group), and the screen
+#      must show an input box and no dialog (pane_plain.py --state; no "enter to confirm"/"esc to cancel"); the pid,
+#      start time and foreground are checked again just before the first key and before the answer (xreview r1 #3, #5).
 #   2. /exit is typed as every line is (C-u, the text, LANE_TYPE_PAUSE, Enter).
 #   3. for LANE_TYPE_EXIT_WAIT (20 s) the pane is read: the dialog "Background work is running" whose option 1 reads
-#      "1. Exit and stop tasks" is answered with 1, ONCE (fixture tests/fixtures/exit-dialog-pane.txt, captured from
+#      "1. Exit and stop tasks" is answered with 1, ONCE, and only when the ACTIVE dialog (from the last title line to the
+#      end of the screen) is exactly that one: options 1-3, one footer, nothing after it (dialog_ok; xreview r1 #4) (fixture tests/fixtures/exit-dialog-pane.txt, captured from
 #      2.1.355); a dialog of that title with any other option 1 is never answered (exit 3); the run ends when that
 #      process (pid and start time) is gone.
 #   4. after LANE_TYPE_EXIT_SETTLE (3 s), who still holds the session (Sen 2026-12-22 08:0x, TOOLING-FRICTION 03fe151:
 #      a command-line match named familiar's tmux SERVER, which keeps the argv of the first `new-session … claude
 #      --resume <sid>` it forked; killing it ended every lane and the lead). The proof is an open fd on <sid>.jsonl
-#      (/proc/<pid>/fd), each holder named with its comm, parent and child count; one whose comm is Claude's is "a
+#      (/proc/<pid>/fd, a deleted one too) among this user's processes, each holder named with its comm, parent and
+#      child count; a process whose open files cannot be read and that is younger than the Claude is "not proven"
+#      (exit 3), an older one is named as not read (FDSCAN; xreview r1 #6, #7); one whose comm is Claude's is "a
 #      leftover Claude". A command line carrying the id (lib/lead-record.sh lead_id_holders, this run's own processes
 #      left out) is a clue, never the proof: it is printed the same way, and one whose comm is tmux or that has more
 #      than one child is "infrastructure, not a leftover". Exit 0 only when there is none of either; any is exit 3,
@@ -80,11 +86,74 @@ EWAIT="${LANE_TYPE_EXIT_WAIT:-20}"; SETTLE="${LANE_TYPE_EXIT_SETTLE:-3}"
 proc_start() { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${20:-}" =~ ^[0-9]+$ ]] && printf '%s' "${20}"; }
 proc_ppid()  { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${2:-}" =~ ^[0-9]+$ ]] && printf '%s' "$2"; }
 proc_comm()  { local c=""; { read -r c < "/proc/$1/comm"; } 2>/dev/null; printf '%s' "${c//[^A-Za-z0-9_.: -]/_}"; }
+# the process owns the terminal's input: its process group is the terminal's foreground group (xreview r1 on PR 588 #5)
+fg_owns()    { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${3:-}" =~ ^[0-9]+$ ]] && [[ "${6:-}" =~ ^[0-9]+$ ]] && [ "$6" -gt 0 ] && [ "$3" = "$6" ]; }
+# the ACTIVE dialog, from the last title line to the end of the screen, is exactly the known one: one option 1 reading
+# "Exit and stop tasks", one option 2, one option 3, no other numbered option, one footer, nothing after the footer
+# (xreview r1 on PR 588 #4: a known dialog left above an unknown one must not lend it its option 1)
+dialog_ok() {
+  printf '%s\n' "$1" | awk '
+    /Background work is running/ { n = NR; k = 0; split("", L) }
+    n { L[++k] = $0 }
+    END {
+      if (!n) exit 1
+      o1 = o2 = o3 = f = after = bad = 0
+      for (i = 2; i <= k; i++) { s = L[i]
+        if (f) { if (s ~ /[^[:space:]]/) after = 1; continue }
+        if (s ~ /^[[:space:]]*(❯[[:space:]]*)?1\./) { o1++; if (s !~ /^[[:space:]]*(❯[[:space:]]*)?1\. Exit and stop tasks[[:space:]]*$/) bad = 1 }
+        else if (s ~ /^[[:space:]]*(❯[[:space:]]*)?2\. /) o2++
+        else if (s ~ /^[[:space:]]*(❯[[:space:]]*)?3\. /) o3++
+        else if (s ~ /^[[:space:]]*(❯[[:space:]]*)?[0-9]+\./) bad = 1
+        if (s ~ /enter to confirm/) f++
+      }
+      exit !(o1 == 1 && o2 == 1 && o3 == 1 && f == 1 && !after && !bad)
+    }'; }
+# who holds <sid>.jsonl open, deleted or not, among THIS user's processes (real uid from /proc/<pid>/status); a live
+# process of ours whose open files cannot be read is listed as unread, never as clean (xreview r1 on PR 588 #6, #7).
+# Root's processes are not read. Prints "held <pids>" and "unread <pids>"; exit 2 when /proc itself cannot be listed.
+FDSCAN='
+import os, sys
+sid, uid = sys.argv[1], os.getuid()
+ends = ("/" + sid + ".jsonl", "/" + sid + ".jsonl (deleted)")
+held, unread = [], []
+try:
+    pids = [n for n in os.listdir("/proc") if n.isdigit()]
+except OSError:
+    sys.exit(2)
+for n in pids:
+    if int(n) == os.getpid():
+        continue
+    try:
+        with open("/proc/%s/status" % n) as f:
+            ruid = next((int(l.split()[1]) for l in f if l.startswith("Uid:")), None)
+    except (OSError, ValueError):
+        continue                                   # it ended while we looked
+    if ruid != uid:
+        continue
+    try:
+        fds = os.listdir("/proc/%s/fd" % n)
+    except FileNotFoundError:
+        continue
+    except OSError:
+        if os.path.isdir("/proc/%s" % n):
+            unread.append(n)
+        continue
+    for fd in fds:
+        try:
+            t = os.readlink("/proc/%s/fd/%s" % (n, fd))
+        except OSError:
+            continue
+        if t.endswith(ends):
+            held.append(n)
+            break
+print("held", *held)
+print("unread", *unread)
+'
 # one holder, described: "pid P (comm, parent Q comm, K children) <how>[: <what it is>]"
 holder_line() {  # <pid> <fd|argv>
   local p=$1 c pa kids how what=""
   c=$(proc_comm "$p"); pa=$(proc_ppid "$p"); kids=$(pgrep -P "$p" 2>/dev/null | wc -l)
-  if [ "$2" = fd ]; then how="holds its transcript open"; else how="carries its id in its command line"; fi
+  case "$2" in fd) how="holds its transcript open" ;; unread) how="its open files cannot be read (not proven either way)" ;; *) how="carries its id in its command line" ;; esac
   if [[ "$c" == tmux* ]]; then what=": infrastructure, not a leftover (never stop it by this match)"
   elif [ "$2" = fd ] && [[ "$c" =~ ^(claude|[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then what=": a leftover Claude"
   elif [ "$2" = argv ] && [ "$kids" -gt 1 ]; then what=": infrastructure, not a leftover (never stop it by this match)"; fi
@@ -106,6 +175,13 @@ do_exit() {
   read -r _ sid _ pst <<< "$row"
   st0=$(proc_start "$cpid")
   [[ "${sid:-}" =~ ^$LR_UUID$ ]] && [ -n "$st0" ] && [ "${pst:-}" = "$st0" ] || fail "the pane's Claude (pid $cpid) has no session id of its own in $SESSIONS: nothing typed (its end could not be proven)"
+  fg_owns "$cpid" || fail "the pane's Claude (pid $cpid) does not own the pane's input (not its foreground process group): nothing typed"
+  # the screen before any key (xreview r1 on PR 588 #3): an input box, and no dialog, or /exit and Enter could answer one
+  CAP=$(tm capture-pane -p -e -t "$pane" 2>/dev/null) || fail "tmux capture-pane failed (step: look before /exit): nothing typed"
+  k=$(printf '%s\n' "$CAP" | python3 -I "$PANE_PLAIN" --state 2>/dev/null || echo none)
+  case "$k" in empty|typed|ghost) ;; *) fail "no input box on the pane's screen (state: $k; a dialog or a running turn?): nothing typed" ;; esac
+  printf '%s\n' "$CAP" | tail -n 20 | grep -qE 'enter to confirm|esc to cancel' && fail "a dialog is on the pane's screen: nothing typed"
+  [ "$(proc_start "$cpid")" = "$st0" ] && fg_owns "$cpid" || fail "the pane's Claude (pid $cpid) changed while the screen was read: nothing typed"
   tm send-keys -t "$pane" C-u || fail "tmux could not clear the box (step: C-u): nothing typed"
   tm send-keys -t "$pane" -l -- "/exit" || fail "tmux could not type /exit (step: type)"
   sleep "$PAUSE"
@@ -116,24 +192,37 @@ do_exit() {
     [ "$(proc_start "$cpid")" = "$st0" ] || { gone=1; break; }
     CAP=$(tm capture-pane -p -t "$pane" 2>/dev/null) || continue
     if printf '%s\n' "$CAP" | grep -q 'Background work is running'; then
-      printf '%s\n' "$CAP" | grep -qE '^[[:space:]]*(❯[[:space:]]*)?1\. Exit and stop tasks[[:space:]]*$' \
+      dialog_ok "$CAP" \
         || fail "an exit dialog with an option 1 this script does not know is on screen: nothing answered, the Claude (pid $cpid) still runs"
-      if [ "$answered" = 0 ]; then tm send-keys -t "$pane" 1 || fail "tmux could not answer the exit dialog"; answered=1; fi
+      if [ "$answered" = 0 ]; then
+        [ "$(proc_start "$cpid")" = "$st0" ] && fg_owns "$cpid" || fail "the pane's Claude (pid $cpid) no longer owns the pane's input: the dialog not answered"
+        tm send-keys -t "$pane" 1 || fail "tmux could not answer the exit dialog"; answered=1
+      fi
     fi
     : "$i"
   done
   [ "$gone" = 1 ] || fail "/exit typed$([ "$answered" = 1 ] && echo ', the exit dialog answered 1'), but the Claude (pid $cpid) still runs after ${EWAIT} s: NOT exited"
   sleep "$SETTLE"
-  fdh=$(find /proc/[0-9]*/fd -lname "*/$sid.jsonl" 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ')
+  local scan report="" p unread
+  scan=$(timeout 20 python3 -I -c "$FDSCAN" "$sid") || { echo "lane-type: $sess ($pane): the Claude (pid $cpid) ended, but the open-file scan failed: NOT proven clean" >&2; exit 3; }
+  fdh=$(sed -n 's/^held//p' <<< "$scan"); unread=$(sed -n 's/^unread//p' <<< "$scan")
   holders=$(lead_id_holders "$sid" | sed 's/(.*//' | tr '\n' ' ')
-  local report="" p
   for p in $fdh; do [ -d "/proc/$p" ] && report+="; $(holder_line "$p" fd)"; done
+  # an unreadable process (non-dumpable: ssh-agent, gpg-agent, sd-pam, an sshd session, measured on a lane host 2026-12-22)
+  # is a gap in the proof. A leftover of THIS session is younger than its Claude, so one that started after the Claude
+  # counts against clean; an older one is named in the clean line as not read.
+  local older="" ps
+  for p in $unread; do
+    [ -d "/proc/$p" ] || continue
+    ps=$(proc_start "$p") || continue
+    if [ "$ps" -ge "$st0" ]; then report+="; $(holder_line "$p" unread)"; else older+=" $p($(proc_comm "$p"))"; fi
+  done
   for p in $holders; do [[ " $fdh " == *" $p "* ]] || { [ -d "/proc/$p" ] && report+="; $(holder_line "$p" argv)"; }; done
   if [ -n "$report" ]; then
     echo "lane-type: $sess ($pane): the Claude (pid $cpid) ended but NOT clean: session ${sid:0:8}: ${report#; }" >&2
     exit 3
   fi
-  echo "lane-type: $sess ($pane): exited: session ${sid:0:8} ended (pid $cpid)$([ "$answered" = 1 ] && echo ', the exit dialog answered 1 (Exit and stop tasks)'); no process carries its id or holds its transcript"
+  echo "lane-type: $sess ($pane): exited: session ${sid:0:8} ended (pid $cpid)$([ "$answered" = 1 ] && echo ', the exit dialog answered 1 (Exit and stop tasks)'); no process carries its id or holds its transcript${older:+ (not read, older than this Claude so not its leftover:$older)}"
   exit 0
 }
 [ "$exitmode" = 1 ] && do_exit

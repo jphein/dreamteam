@@ -823,4 +823,17 @@ out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --d
 grep -q "^DRY would rewrite lead.session: it said session ${OTHER:0:8} in lwtest:0.0, directory $CWDR; the live lead is aaaaaaaa in lwtest:0.0, directory $CWDR (not written)" <<<"$out" \
   && [ "$(cat "$T/state/lead.session")" = "$STALE" ] && ok "dry run: a stale record is shown with what it would become, and not rewritten" || bad "dry reconcile: $out $(cat "$T/state/lead.session")"
 untouched "stale record"
+# xreview r1 on PR 588: the rest of the dry run decides from the record as it would have been rewritten (held in memory)
+grep -q "^DRY record: session aaaaaaaa pane lwtest:0.0 cwd $CWDR .*launch=bash .* (as the rewrite would write it)" <<<"$out" && ! grep -q 'relaunch by hand' <<<"$out" \
+  && ok "dry run: after a would-rewrite, the rest of the run reads the rewritten record, not the stale file" || bad "dry reconcile carry: $out"
+rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; printf 'garbage\n' > "$T/state/lead.session"; dprep; rm -f "$T/claude.args"
+out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --dry-run)
+grep -q "^DRY would rewrite lead.session: " <<<"$out" && grep -q "^DRY record: session aaaaaaaa" <<<"$out" && ! grep -q 'no valid lead.session' <<<"$out" && [ "$(cat "$T/state/lead.session")" = garbage ] \
+  && ok "dry run: a corrupt record with a live lead is shown repaired and the run goes on from it (the file stays as it was)" || bad "dry corrupt: $out"
+untouched "corrupt record"
+# xreview r1 on PR 588: a dry run never runs the test seam (it can write and start)
+fresh ""; sess_file; dprep; rm -f "$T/hook.count"; echo 1 > "$T/hook.at"
+out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" drun --dry-run --as-if-down)
+[ ! -e "$T/hook.count" ] && grep -q '^DRY verdict: would relaunch' <<<"$out" && ok "dry run: the test hook is never run (nothing it would count or start)" || bad "dry hook: count=$(cat "$T/hook.count" 2>&1) $out"
+untouched "dry hook"; rm -f "$T/hook.at"
 echo "lead-watchdog: $pass ok, $fail failed"; [ "$fail" = 0 ]

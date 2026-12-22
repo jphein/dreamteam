@@ -58,5 +58,7 @@ mutant "D9 as if down, step 1 still reports the live pane" $W $'if [ "$ASIF" = 1
 mutant "D10 --as-if-down accepted without --dry-run" $W '[ "$ASIF" = 1 ] && [ "$DRY" = 0 ] && {' 'false && {'
 mutant "D11 an unknown argument is ignored" $W '*) echo "lead-watchdog: usage: lead-watchdog.sh [--dry-run [--as-if-down]]" >&2; exit 2 ;;' '*) ;;'
 mutant "D12 the plan omits the line it would type" $W 'then the line: bash $LAUNCHER $STATE_REAL, then Enter' 'then the line, then Enter'
+mutant "D13 a dry run runs the test hook" $W 'hook() { [ "$DRY" = 1 ] && return 0' 'hook() { false && return 0'
+mutant "D14 a dry run decides from the stale record" $W '        DRY_SID=$sid; DRY_PANE=$LEAD_HOME_PANE; DRY_CWD=$cwd' '        :'
 [ "$bad" = 0 ] && echo "ALL MUTANTS red" || echo "SOME MUTANTS NOT red"
 exit "$bad"

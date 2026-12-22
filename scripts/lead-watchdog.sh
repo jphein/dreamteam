@@ -131,7 +131,8 @@ scope_active() { systemctl --user is-active --quiet "$UNIT.scope" 2>/dev/null; }
 # Test seam (a plain path, tests only; unset in production, where it is one failed pattern match): called with
 # `gate` before every gate, with `respawn` between the gate and respawn-pane, and with `send` between the LAST
 # gate and the keys. It lets a test start a launch at exactly the moments the lock has to cover.
-hook() { [[ "${LEAD_WATCHDOG_TEST_HOOK:-}" =~ $LR_PLAIN ]] && "$LEAD_WATCHDOG_TEST_HOOK" "$1" >/dev/null 2>&1; return 0; }
+hook() { [ "$DRY" = 1 ] && return 0   # a dry run never runs the test seam: it can write and start (xreview r1 on PR 588)
+    [[ "${LEAD_WATCHDOG_TEST_HOOK:-}" =~ $LR_PLAIN ]] && "$LEAD_WATCHDOG_TEST_HOOK" "$1" >/dev/null 2>&1; return 0; }
 # THE GATE: is a lead alive, anywhere, in any form? Run inside the lock right before every step that creates,
 # respawns or types.
 alive=""
@@ -234,6 +235,8 @@ reconcile() {
     was="${LR_ERR:-it said session ${LR_SID:0:8} in $LR_PANE, directory $LR_CWD}"
     if [ "$DRY" = 1 ]; then
         dry "would rewrite lead.session: $was; the live lead is ${sid:0:8} in $LEAD_HOME_PANE, directory $cwd (not written)"
+        # the rest of the dry run decides from the record as the real run would have rewritten it: held here, never written
+        DRY_SID=$sid; DRY_PANE=$LEAD_HOME_PANE; DRY_CWD=$cwd
         return 0
     fi
     tmp=$(mktemp "$STATE/.lead.session.XXXXXX" 2>/dev/null) || { line warn "lead.session does not match the live lead and could not be rewritten (no temp file)"; return 0; }
@@ -282,9 +285,12 @@ dry_plan() {
 
 typed=0
 act() {
+    DRY_SID=""; DRY_PANE=""; DRY_CWD=""
     reconcile
     # 0. THE RECORD FIRST. Not valid → fail, before any pane, session or process is looked at.
-    if ! lead_record_read "$STATE/lead.session"; then
+    if [ -n "$DRY_SID" ]; then
+        LR_SID=$DRY_SID; LR_PANE=$DRY_PANE; LR_CWD=$DRY_CWD   # dry: the record the reconcile would have written
+    elif ! lead_record_read "$STATE/lead.session"; then
         line fail "no valid lead.session ($LR_ERR): the record is the only source of the lead's id, pane and directory, so nothing is looked at, made or typed"
         tell "no valid lead.session ($LR_ERR); relaunch by hand"; exit 0
     fi
@@ -295,7 +301,8 @@ act() {
     if [ "$DRY" = 1 ]; then
         local ln
         ln=$(grep -m1 '^launch=' "$STATE/lead.session" 2>/dev/null | cut -c1-300)
-        dry "record: session ${SID:0:8} pane $PANE cwd $CWD scope $UNIT.scope; ${ln:-no launch= line} (read for a person, never run)"
+        [ -n "$DRY_SID" ] && ln="launch=bash $LAUNCHER (as the rewrite would write it)"
+        dry "record:session ${SID:0:8} pane $PANE cwd $CWD scope $UNIT.scope; ${ln:-no launch= line} (read for a person, never run)"
     fi
 
     # 1. The recorded pane has a running child: alive. (The process table is the instrument on purpose: "is

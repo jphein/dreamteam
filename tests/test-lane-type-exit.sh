@@ -28,7 +28,7 @@ for n in os.listdir("/proc"):
 PY
 }
 trap 'tmux -L $SK kill-server 2>/dev/null; reap; rm -rf "$T"' EXIT
-cp "$ROOT/tests/fixtures/exit-dialog-pane.txt" "$T/dialog.txt"; printf "%s" "$SID" > "$T/sid"
+cp "$ROOT/tests/fixtures/exit-dialog-pane.txt" "$T/dialog.txt"; printf "%s" "$SID" > "$T/sid"; mkfifo "$T/fifo"
 sed 's/1\. Exit and stop tasks/1. Move to background and exit/' "$T/dialog.txt" > "$T/dialog-unknown.txt"
 cat > "$T/bin/claude" <<'EOF'
 #!/bin/bash
@@ -37,7 +37,8 @@ STUB_SID=$(cat "$STUB_SIDFILE"); st=$(cat /proc/$$/stat); st=${st##*) }; set -- 
 [ "$STUB" = stale ] && pst=$((pst + 1))                 # a file left by another process: its procStart is not ours
 [ "$STUB" = nosess ] || printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","entrypoint":"cli","procStart":"%s"}\n' $$ "$STUB_SID" "$PWD" "$pst" > "$STUB_SESS/$$.json"
 echo $$ > "$STUB_OUT/claude.pid"
-printf '> \n'
+if [ "$STUB" = dialogup ]; then cat "$STUB_DIALOG_UNKNOWN"     # a dialog already up, no input box
+else printf '%s\n' '────────────────────' '❯ ' '────────────────────'; fi   # an empty input box, as pane_plain.py reads one
 while IFS= read -r line; do
   echo "$line" >> "$STUB_OUT/lines"
   [ "$line" = /exit ] || continue
@@ -45,6 +46,9 @@ while IFS= read -r line; do
     ignore) continue ;;
     plain|nosess|stale) exit 0 ;;
     fdhold) TP="$STUB_PROJ/$STUB_SID.jsonl" setsid bash -c 'echo $$ > "$STUB_OUT/holder.pid"; exec 3>>"$TP"; exec sleep 30' </dev/null >/dev/null 2>&1 & sleep 0.3; exit 0 ;;
+    fdholddel) TP="$STUB_PROJ/$STUB_SID.jsonl" setsid bash -c 'echo $$ > "$STUB_OUT/holder.pid"; exec 3>>"$TP"; rm -f "$TP"; exec sleep 30' </dev/null >/dev/null 2>&1 & sleep 0.3; exit 0 ;;
+    twodlg) cat "$STUB_DIALOG"; printf '%s\n' ' Something else' '' ' ❯ 1. Yes' '   2. No' '' ' enter to confirm · esc to cancel'
+            IFS= read -rsn1 k; echo "$k" > "$STUB_OUT/answer"; continue ;;
   esac
   [ "$STUB" = unknown ] && cat "$STUB_DIALOG_UNKNOWN" || cat "$STUB_DIALOG"
   IFS= read -rsn1 k; echo "$k" > "$STUB_OUT/answer"
@@ -63,6 +67,8 @@ start() {  # start <mode> [shell]: a fresh session `lane` whose pane runs the st
   tmux -L $SK kill-server 2>/dev/null; reap; rm -f "$T"/out/* "$T"/sessions/*; sleep 0.3
   local cmd="env STUB=$1 STUB_SIDFILE=$T/sid STUB_SESS=$T/sessions STUB_OUT=$T/out STUB_PROJ=$T/proj STUB_DIALOG=$T/dialog.txt STUB_DIALOG_UNKNOWN=$T/dialog-unknown.txt $T/bin/claude"
   [ "${2:-}" = shell ] && cmd="bash --norc --noprofile"
+  # a Claude started as a background job (its own process group) under a shell that owns the pane's input
+  [ "${2:-}" = bgjob ] && cmd="bash --norc --noprofile -c 'set -m; $cmd <>$T/fifo >/dev/null 2>&1 & exec bash --norc --noprofile'"
   tmux -L $SK new-session -d -s lane -x 160 -y 40 "$cmd"
   local i; for i in $(seq 1 25); do { [ "${2:-}" = shell ] || [ -s "$T/out/claude.pid" ]; } && break; sleep 0.2; done; sleep 0.3
 }
@@ -119,5 +125,24 @@ start stale; run
   && ok "a sessions file whose procStart is not the process's own: nothing typed" || bad "stale: rc=$(rc) lines=$(cat "$T/out/lines" 2>&1) $(cat "$T/stderr")"
 start plain shell; run
 sleep 0.3; [ "$(rc)" = 3 ] && grep -q 'no Claude in the pane: nothing typed' "$T/stderr" && ! tmux -L $SK capture-pane -p -t lane | grep -q '/exit' && ok "no Claude in the pane: nothing typed" || bad "shell: rc=$(rc) $(cat "$T/stderr")"
+# xreview r1 on PR 588: the screen before any key, the active dialog as one block, the foreground, a deleted transcript,
+# and a process whose open files cannot be read
+start dialogup; run
+[ "$(rc)" = 3 ] && grep -q 'no input box on the pane' "$T/stderr" && [ ! -e "$T/out/lines" ] && alive claude \
+  && ok "a dialog already up before any key: nothing typed (no /exit, no Enter into it)" || bad "dialogup: rc=$(rc) lines=$(cat "$T/out/lines" 2>&1) $(cat "$T/stderr")"
+start twodlg; run
+[ "$(rc)" = 3 ] && grep -q 'option 1 this script does not know' "$T/stderr" && [ ! -e "$T/out/answer" ] && alive claude \
+  && ok "a known dialog left above an unknown one does not lend it its option 1: nothing answered" || bad "twodlg: rc=$(rc) answer=$(cat "$T/out/answer" 2>&1) $(cat "$T/stderr")"
+start plain bgjob; run
+[ "$(rc)" = 3 ] && grep -q 'does not own the pane' "$T/stderr" && ! tmux -L $SK capture-pane -p -t lane | grep -q '/exit' && alive claude \
+  && ok "a Claude that is a background job (not the pane's foreground group): nothing typed" || bad "bgjob: rc=$(rc) $(cat "$T/stderr")"
+start fdholddel; run
+[ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/holder.pid" 2>/dev/null) (sleep, parent [^)]*) holds its transcript open" "$T/stderr" \
+  && ok "a process holding a DELETED transcript is still a holder" || bad "fdholddel: rc=$(rc) $(cat "$T/stderr")"
+start plain
+python3 -I -c 'import ctypes, os, sys, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(30)' "$T/out/nd.pid" </dev/null >/dev/null 2>&1 & disown; sleep 0.5
+run
+[ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/nd.pid" 2>/dev/null) (python3, parent [^)]*) its open files cannot be read (not proven either way)" "$T/stderr" \
+  && ok "a process of this user, younger than the Claude, whose open files cannot be read: NOT proven clean (exit 3)" || bad "unread: rc=$(rc) $(cat "$T/stderr")"
 bash "$LT" --exit > /dev/null 2>&1; [ "$?" = 22 ] && bash "$LT" --exit a b > /dev/null 2>&1; [ "$?" = 22 ] && ok "--exit takes exactly one session name (22)" || bad "--exit usage"
 echo "lane-type --exit: $PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]
