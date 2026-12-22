@@ -65,5 +65,7 @@ m "measure: missing reads as 0"   $P '            except FileNotFoundError:
 m "measure: top never checked"    $P '                        top = "none" if split(data)[2] else "resume"' '                        top = "resume"'
 m "warnKB default not 150"        $P 'DEFAULT_KB = 150' 'DEFAULT_KB = 100'
 m "warnKB type not checked"       $P '        if type(v) is not int or not 0 < v <= 10_000_000:' '        if False:'
+# xreview #556 r1 item 6: the CHECK takes the whole range the config takes
+m "an 8-digit limit refused"      $S '[[ "$LIMIT_KB" =~ ^[0-9]{1,8}$ ]]' '[[ "$LIMIT_KB" =~ ^[0-9]{1,7}$ ]]'
 echo "perturb handoff-size: $red red, $notred still green, $na not applied (of $((red + notred + na)))"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

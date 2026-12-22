@@ -13,6 +13,8 @@ LOCKPID=""
 trap '[ -z "$LOCKPID" ] || kill "$LOCKPID" 2>/dev/null; chmod -R u+w "$T" 2>/dev/null; rm -rf -- "$T"' EXIT
 export PYTHONPYCACHEPREFIX="$T/pyc"
 umask 077
+# a caller's tests-only seams never reach this suite (xreview #556 r1 item 7): the runs below that use one name it
+unset DREAMTEAM_HANDOFF_ROTATE_PAUSE DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT DREAMTEAM_HANDOFF_ROTATE_TRACE
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
@@ -78,15 +80,31 @@ same "second rotation, nothing new: HANDOFF unchanged" "$A" "$T/keep1"
 same "second rotation, nothing new: archive unchanged (no duplicate)" "$ARC" "$T/arc-after-1"
 has "second rotation, nothing new: logged as nothing to archive" "$(lastlog)" "nothing to archive"
 
-# 3. the lane writes a new RESUME block on top: the old block is appended once, after the earlier text
+# 3. the lane writes a new RESUME block on top: the old block is appended once, after the earlier text. Before it, a
+#    writer that still held the OLD file open writes into it (now .prev): that .prev is set aside, never replaced
+#    (xreview #556 r1 item 2: the one place a rotation could still drop a writer's text)
+printf 'late write into the old file\n' >> "$W/.HANDOFF-a.md.prev"; cp "$W/.HANDOFF-a.md.prev" "$T/prev-written"
 { printf '## RESUME 14:00 Sun 12-20 (lane a)\nnewest line\n'; } > "$T/keep2"
-cat "$T/keep2" "$T/keep1" > "$A"
+cat "$T/keep2" "$T/keep1" > "$A"; cp "$A" "$T/a3-before"
 rot "$SIDA"
 same "rotation after a new block: the HANDOFF is the new block" "$A" "$T/keep2"
 M2=$(grep -a '^<!-- handoff-rotation ' "$ARC" | tail -n 1)
 { cat "$T/arc-after-1"; printf '\n%s\n' "$M2"; cat "$T/keep1"; } > "$T/arc-want-2"
 same "rotation after a new block: the archive is the old archive + newline + marker + the old block" "$ARC" "$T/arc-want-2"
 [ "$(grep -ac 'old resume line' "$ARC")" = 1 ] && ok "rotation after a new block: earlier text not duplicated" || bad "duplicate in archive"
+ASIDE=$(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*')
+[ "$(printf '%s' "$ASIDE" | grep -c .)" = 1 ] && cmp -s "$ASIDE" "$T/prev-written" \
+  && ok "a .prev written after it was set aside: kept whole under a new name, never replaced" \
+  || bad "a .prev written after it was set aside: not kept (set aside: '$ASIDE')"
+cmp -s "$W/.HANDOFF-a.md.prev" "$T/a3-before" && ok "a .prev written after it was set aside: .prev is now the file this rotation took out" \
+  || bad "a .prev written after it was set aside: .prev is not the file this rotation took out"
+# negative control: a .prev nobody wrote since it was set aside is replaced, and nothing more is set aside
+N_ASIDE=$(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*' | wc -l)
+cat "$T/keep2" "$T/keep1" > "$A"; touch -m -d @1700000000 "$A"   # its last write well before the rename that sets it aside
+rot "$SIDA"
+same "control: a .prev nobody wrote: the HANDOFF is rotated" "$A" "$T/keep2"
+[ "$(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*' | wc -l)" = "$N_ASIDE" ] && ok "control: a .prev nobody wrote is replaced, not set aside" \
+  || bad "control: a .prev nobody wrote was set aside: $(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*')"
 
 # 4. a run that stopped after the archive step (the archive already ends with this text under its marker): the
 #    HANDOFF is rotated and the text is not appended twice
@@ -251,6 +269,50 @@ rot "$SIDB"
 same "two records with one session id: nothing rotated" "$B" "$T/b-before"
 has "two records with one session id: logged as ambiguous" "$(lastlog)" "ambiguous"
 env "${ENVV[@]}" bash "$ROOT/scripts/lane-registry.sh" forget lanec >/dev/null 2>&1
+
+# 8f. xreview #556 r1 item 4: the registry could not be read whole (a refused record, which may hold this very
+#     session id): nothing rotated, even though laneb's own record still matches
+printf 'name=laned\nhost=testhost\nsid=%s\nbogus=1\n' "$SIDB" > "$REG/laned.lane"; chmod 600 "$REG/laned.lane"
+rot "$SIDB"
+same "a refused registry record: nothing rotated" "$B" "$T/b-before"
+has "a refused registry record: logged" "$(lastlog)" "the lane registry could not be read whole"
+rm -f -- "$REG/laned.lane"
+
+# 8g. item 4 too: "exactly one record" counts records, not lane names. Two records of ONE lane with this session id
+#     (a registry stand-in prints them; the real registry keeps one file per name): ambiguous, nothing rotated.
+#     Control: the stand-in printing the record once rotates, so the stand-in is what the rotation reads.
+SR="$T/stubroot"; mkdir -p "$SR/scripts"; ln -s "$ROOT/scripts/lib" "$SR/scripts/lib"
+cat > "$SR/scripts/lane-registry.sh" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = list ] || exit 2
+cat -- "$(dirname "${BASH_SOURCE[0]}")/rows"
+STUB
+ROW=$(printf 'laneb\ttesthost\tno\t%s\t%s\t-' "$SIDB" "$W")
+printf '%s\n%s\n' "$ROW" "$ROW" > "$SR/scripts/rows"
+ENVV+=(CLAUDE_PLUGIN_ROOT="$SR"); rot "$SIDB"
+same "two records of one lane: nothing rotated" "$B" "$T/b-before"
+has "two records of one lane: logged as ambiguous" "$(lastlog)" "is on 2 lane records"
+printf '%s\n' "$ROW" > "$SR/scripts/rows"; rot "$SIDB"; unset 'ENVV[${#ENVV[@]}-1]'
+same "control: the stand-in with one record: rotated" "$B" "$T/keepb"
+rm -f -- "$ARCB" "$W/.HANDOFF-b.md.prev"; cat "$T/keepb" "$T/restb" > "$B"
+
+# 8e. the name .prev is taken by something that is not a plain file (a directory): it is set aside, never replaced or
+#     removed, and the rotation completes with the old file as .prev (before: the rename failed after the swap, the
+#     log said "HANDOFF untouched" of a trimmed HANDOFF, and the old file was unlinked)
+mkdir "$W/.HANDOFF-b.md.prev"; printf 'kept\n' > "$W/.HANDOFF-b.md.prev/inside"
+touch -m -d @1700000000 "$W/.HANDOFF-b.md.prev"   # mtime older than ctime, as a plain .prev nobody wrote: only its type sets it aside
+rot "$SIDB"
+same "a directory at .prev: the HANDOFF is rotated" "$B" "$T/keepb"
+has "a directory at .prev: logged as rotated" "$(lastlog)" ": rotated, kept"
+[ -f "$W/.HANDOFF-b.md.prev" ] && [ ! -L "$W/.HANDOFF-b.md.prev" ] && cmp -s "$W/.HANDOFF-b.md.prev" "$T/b-before" \
+  && ok "a directory at .prev: the old file is .prev" || bad "a directory at .prev: .prev is not the old file"
+PD=$(find "$W" -maxdepth 1 -type d -name '.HANDOFF-b.md.prev-*')
+[ -n "$PD" ] && grep -q kept "$PD/inside" 2>/dev/null && ok "a directory at .prev: set aside whole, never removed" \
+  || bad "a directory at .prev: not set aside"
+[ -z "$(find "$W" -maxdepth 1 -name '.HANDOFF-b.md.rotate-*')" ] && ok "a directory at .prev: no temp file left" \
+  || bad "a directory at .prev: temp left: $(find "$W" -maxdepth 1 -name '.HANDOFF-b.md.rotate-*')"
+[ -z "$PD" ] || rm -rf -- "$PD"
+rm -rf -- "$W/.HANDOFF-b.md.prev"; rm -f -- "$ARCB"; cat "$T/keepb" "$T/restb" > "$B"
 
 # 9. symlinks: a symlinked HANDOFF and a symlinked archive are refused; neither target changes
 rm -f -- "$ARCB"

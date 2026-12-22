@@ -50,7 +50,7 @@ m "no heading: whole file is the block" $P '        return b"", b"", "no RESUME 
 m "block runs to the end of the file"  $P '            end = i
             break' '            pass'
 m "200 lines counts as over"           $P 'if kept > max_lines else ""' 'if kept >= max_lines else ""'
-m "over the limit not on stderr"       $P 'f"({len(rest)} bytes) to {aname}{note}{over}"), bool(over)' 'f"({len(rest)} bytes) to {aname}{note}{over}"), False'
+m "over the limit not on stderr"       $P 'f"({len(rest)} bytes) to {aname}{note}{over}{aside}"), bool(over or aside)' 'f"({len(rest)} bytes) to {aname}{note}{over}{aside}"), bool(aside)'
 m "line limit default not 200"        $P 'DEFAULT_LINES = 200' 'DEFAULT_LINES = 201'
 m "line limit not from the config"     $P '        msg, loud = rotate(p, max_lines, when)' '        msg, loud = rotate(p, 200, when)'
 m "no dedupe after a stopped run"      $P '        dup = already_archived(rfd, size0, rest, sha)' '        dup = False'
@@ -72,7 +72,7 @@ m "symlinks followed"                  $P '    fd = os.open(name, flags | os.O_N
 m "not a regular file accepted"        $P '        if not stat.S_ISREG(st.st_mode):
             raise OSError(errno.EINVAL' '        if False:
             raise OSError(errno.EINVAL'
-m "session id not matched"             $P '                   if len(f) >= 4 and f[3] == sid})' '                   if len(f) >= 4})'
+m "session id not matched"             $P '                  if len(f) >= 4 and f[3] == sid)   # records' '                  if len(f) >= 4)   # records'
 m "ambiguous record picks one"         $P '    if len(hits) > 1:' '    if False:'
 m "another lane's files rotated"       $P '    for p in lanes[lane]:' '    for p in [q for v in lanes.values() for q in v]:'
 m "disabled ignored"                   $P '    if not enabled or not lanes:' '    if not lanes:'
@@ -97,10 +97,18 @@ m "archive name not checked"           $P '        if not names(aname, dfd, ast)
 m "no recovery after the swap"         $P '        if not names(aname, dfd, ast):   # replaced between the check' '        if False:   # replaced between the check'
 m "plain rename, no swap"              $P '        exchange(tmp, base, dfd)     # one atomic swap' '        os.rename(tmp, base, src_dir_fd=dfd, dst_dir_fd=dfd)     # one atomic swap'
 m "swapped-out file not compared"      $P '            same = (ost.st_dev, ost.st_ino) == (st.st_dev, st.st_ino) and read_all(ofd) == data' '            same = True'
-m "writer's file not put back"         $P '            exchange(tmp, base, dfd)
-            if not names(tmp, dfd, tst)' '            pass
-            if not names(tmp, dfd, tst)'
-m "old file not kept as .prev"         $P '        os.rename(tmp, f".{base}.prev", src_dir_fd=dfd, dst_dir_fd=dfd)' '        os.unlink(tmp, dir_fd=dfd)'
+m "writer's file not put back"         $P '            exchange(prev, base, dfd)
+            left = None' '            pass
+            left = None'
+m "old file not kept as .prev"         $P '        os.rename(left, prev, src_dir_fd=dfd, dst_dir_fd=dfd)   # the old file stays' '        os.unlink(left, dir_fd=dfd)   # the old file stays'
+# xreview #556 r1 items 2, 4 (round 1 fixes): a .prev written since, or not a plain file, is set aside; the registry
+# is read whole and its records are counted
+m "a written .prev is replaced"        $P '    if stat.S_ISREG(pst.st_mode) and pst.st_mtime_ns < pst.st_ctime_ns:' '    if stat.S_ISREG(pst.st_mode):'
+m "a .prev that is no file is replaced" $P '    if stat.S_ISREG(pst.st_mode) and pst.st_mtime_ns < pst.st_ctime_ns:' '    if pst.st_mtime_ns < pst.st_ctime_ns:'
+m "registry rc ignored"                $P '    if r.returncode != 0:   # a record it refused' '    if False:   # a record it refused'
+m "records collapsed to lane names"    $P '    hits = sorted(f[0] for f in (ln.split("\t") for ln in r.stdout.decode("utf-8", "replace").splitlines())
+                  if len(f) >= 4 and f[3] == sid)   # records' '    hits = sorted(set(f[0] for f in (ln.split("\t") for ln in r.stdout.decode("utf-8", "replace").splitlines())
+                  if len(f) >= 4 and f[3] == sid))   # records'
 G=compact-guard.sh
 m "PreCompact does not rotate"         $G '    handoff_rotation >/dev/null || true
 ' ''

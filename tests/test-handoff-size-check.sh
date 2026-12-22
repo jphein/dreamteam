@@ -59,6 +59,12 @@ chk "exactly three segments" "$(printf '%s' "$OUT" | awk -F' · ' '{print NF}')"
 # 3 the limit is a setting (warnKB)
 overlay '{"handoffRotation": {"warnKB": 10, "lanes": {"lanea": ["'"$W"'/HANDOFF-small.md"]}}}'
 run; has "limit from the config: 12 KB over a 10 KB limit is warn" "$OUT" "CHECK handoff-size warn · over the 10 KB limit: lanea HANDOFF-small.md 12 KB"
+# the largest limit the config takes (10000000 KB) is one the CHECK takes too (xreview #556 r1 item 6); one more is
+# refused as config
+overlay '{"handoffRotation": {"warnKB": 10000000, "lanes": {"lanea": ["'"$W"'/HANDOFF-small.md"]}}}'
+run; has "the largest limit the config takes (10000000 KB): ok" "$OUT" "CHECK handoff-size ok · 1 HANDOFF, largest lanea HANDOFF-small.md 12 KB, limit 10000000 KB · "
+overlay '{"handoffRotation": {"warnKB": 10000001, "lanes": {"lanea": ["'"$W"'/HANDOFF-small.md"]}}}'
+run; has "one over the largest limit: fail, refused as config" "$OUT" "CHECK handoff-size fail · the config or this host's overlay is not usable"
 # 4 fail, never a zero: missing, symlink, directory, nothing listed, bad config, bad limit
 lanes '"lanea": ["'"$W"'/HANDOFF-none.md"]'
 run; has "missing: fail" "$OUT" "CHECK handoff-size fail · lanea HANDOFF-none.md missing"

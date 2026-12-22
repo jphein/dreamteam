@@ -52,10 +52,12 @@ roster_line() {
 
 # HANDOFF rotation (Flow row 45b17c44): scripts/lib/handoff_rotate.py keeps each HANDOFF LISTED for THIS session's
 # lane (config .handoffRotation.lanes, the host's overlay) to its RESUME block and appends the rest to a dated
-# archive beside it. Launched like the log above: a 3 s deadline, stdout discarded, every diagnostic squeezed to one
-# stderr line, never a change to this hook's stdout or exit code. A SIGKILL at the deadline can leave the archive
-# appended and the HANDOFF whole (the next run sees the text already archived and does not append it again) or one
-# temp file `.HANDOFF*.rotate-*`; it never leaves a HANDOFF cut short.
+# archive beside it. Launched like the log above: `timeout -k 1 3` on the rotation alone (it adds up to about 4 s to
+# this hook, which has no overall deadline; SIGKILL cannot end uninterruptible I/O at once), stdout discarded, every
+# diagnostic squeezed to one stderr line, never a change to this hook's stdout or exit code. A SIGKILL at the deadline
+# can leave the archive appended and the HANDOFF whole (the next run sees the text already archived and does not
+# append it again), or one file `.HANDOFF*.rotate-*` (the kept part before the swap, the old file after it); it never
+# leaves a HANDOFF cut short.
 handoff_rotation() {
   local err rc p="compact-guard: handoff rotation: "
   if ! command -v timeout >/dev/null 2>&1 || [ ! -r "$ROOT/scripts/lib/handoff_rotate.py" ]; then

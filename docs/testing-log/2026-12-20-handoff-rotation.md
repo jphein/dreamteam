@@ -4,7 +4,7 @@
 were measured at 1.96 MB, 722 KB and 213 KB.
 
 **Suites:**
-- `tests/test-handoff-rotate.sh` (97 checks): `scripts/lib/handoff_rotate.py hook` and its launch from `scripts/compact-guard.sh`.
+- `tests/test-handoff-rotate.sh` (126 checks at the round 1 fixes; 97 at first): `scripts/lib/handoff_rotate.py hook` and its launch from `scripts/compact-guard.sh`.
   Hermetic: the config and this host's overlay, a lane registry written through `scripts/lane-registry.sh record`, the HANDOFFs and
   the log are in one temp dir; host names and the clock are fixed (`DREAMTEAM_HOST`, `DREAMTEAM_CHECK_HOST`, `DREAMTEAM_HANDOFF_NOW`).
   It pins:
@@ -34,7 +34,7 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   - fail open: a payload that is not JSON, or one with no session id, gives rc 0.
   - through `compact-guard.sh`: PreCompact rotates and still prints the snapshot systemMessage. PostCompact does not rotate. A
     failing rotation gives rc 0, exactly one `compact-guard: handoff rotation:` stderr line, and the message is still printed.
-- `tests/test-handoff-size-check.sh` (33 checks): `scripts/handoff-size-check.sh` on fixture files of exact sizes.
+- `tests/test-handoff-size-check.sh` (35 checks at the round 1 fixes; 33 at first): `scripts/handoff-size-check.sh` on fixture files of exact sizes.
   - Under (12000 bytes) and AT (150000) the limit is ok; over (150001) is warn.
   - The line names lane, file and KB, and says "no RESUME heading at the top: not rotated" for a file the rotation cannot touch.
   - One line with three segments.
@@ -45,7 +45,7 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   - The units verify (`systemd-analyze`, with a broken timer as the positive control), and the CHECKS.md row exists.
 - `tests/test-compact-log.sh` check 15 (no `timeout` on PATH): the hook now prints two can't-start lines, one per launcher (compaction
   log, HANDOFF rotation), each counted exactly once. Before, it expected one line in all.
-- `tests/test-compact-guard-hermetic.sh` (10 checks, new): the rotation that `compact-guard.sh` launches never reaches real state from a
+- `tests/test-compact-guard-hermetic.sh` (19 checks at the round 1 fixes; 10 at first, new): the rotation that `compact-guard.sh` launches never reaches real state from a
   suite. Each suite that runs `compact-guard.sh` (test-compact-log, test-lifecycle, test-palace, test-handoff-rotate) is run
   STANDALONE on a copy of the repo, shaped like a lane host: a temp HOME, an overlay for the host that lists a lane HANDOFF, and no
   DREAMTEAM_* seam inherited. Each must leave `$HOME/.claude/state/dreamteam/handoff-rotation.log` absent and the listed HANDOFF
@@ -80,8 +80,37 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   surviving `fsync archive dir` line contains `fsync archive`. Check 4 now compares the whole trace (`fsync archive`, then
   `fsync archive dir`). Red by hand on a copy with that mutant (111 passed, 1 failed); suite 112 passed at the new head.
 
+**Round 1 fixes (xreview #556 r1 items 4-7, and what item 2 still left):** one commit, red first.
+- Item 2, the rest: the next rotation replaced `.prev` without looking, so a writer that wrote into the old file after it was set
+  aside lost that text then. Now `.prev` is replaced only when it is a plain file whose mtime is older than its ctime (a rename
+  sets only the ctime); anything else is renamed to `.<name>.prev-<time>-<hex>` and kept. The old file is compared with what was
+  split only after its rename to `.prev`, so a write before the rename is put back and a write after it is newer than the rename.
+  After the swap nothing is unlinked: a directory at `.prev` used to fail the rename after the swap, log "HANDOFF untouched" of a
+  trimmed HANDOFF and unlink the old file. Checks: a `.prev` written after it was set aside is kept whole (negative control: one
+  nobody wrote is replaced, nothing set aside); a directory at `.prev` is set aside whole and the rotation completes.
+- Item 4: a registry `list` that exits non-zero (a refused record, which may hold this very session id) rotates nothing; matching
+  records are counted, not lane names (a registry stand-in prints two records of one lane: ambiguous; control: one record
+  rotates). Project containment is NOT required, by design: the overlay list is the authorization (docstring, WHICH FILES).
+- Item 5: wording. `timeout -k 1 3` bounds the rotation alone, adding up to about 4 s to a hook that has no overall deadline
+  (`compact-guard.sh` comment, CLAUDE.md). No test: no behaviour changed.
+- Item 6: the CHECK refused an 8-digit `warnKB` that the config takes (10000000 KB is now ok; 10000001 is refused as config).
+  The header says what the CHECK writes: its own line and sidecar in the checks dir, never a HANDOFF, no network.
+- Item 7: the hermetic check now runs each suite with the seams a caller may set INHERITED and pointing at traps (a config whose
+  host overlays are FIFOs that mark a read, a registry log, the trace and both pause flags in a dir nothing may touch), requires
+  rc 0 from each suite (its exit status was discarded), and `git init`s the copy (test-lifecycle's snapshot names the branch).
+  The four suites clear those seams themselves. Refuted in part: the temp dirs under `${XDG_RUNTIME_DIR:-$HOME/.cache}` are the
+  repo's convention (10 suites on main, 13 with this PR's), private `mktemp -d` dirs removed on exit; no state path is named.
+- Red at ca403ba with the new tests: test-handoff-rotate 118 passed, 8 failed; test-handoff-size-check 34 passed, 1 failed;
+  test-compact-guard-hermetic 13 passed, 6 failed (each of the three older suites read the inherited trap config; two of them
+  also failed outright). Green at the fix: 126, 35 and 19 passed, 0 failed.
+- Mutants: 9 new (4 rotation, 1 CHECK, 4 hermetic: one per suite drops its seam-clearing line), and 4 rotation mutants re-anchored
+  to the changed code. Checked statically only (each applies exactly once, the mutated copy differs and parses): 46, 21 and 8.
+  Not run yet.
+
 **Not covered:**
-- A writer that takes no lock and appends to the OLD file after the next rotation has replaced `.prev`.
+- A write into `.prev` in the instant between the next rotation's check of it and its rename over it; a write followed by a
+  chmod of `.prev` (ctime alone) before the next rotation; a filesystem whose rename does not set the ctime.
+- The branch where a step after the swap raises (it now names where the old file is and unlinks nothing): no test drives it.
 - A second writer that changes the HANDOFF between the swap and the swap back (the `.conflict-*` branch: no test drives it).
 - A SIGKILL at the hook's deadline between the archive step and the rename. The dedupe case above pins only what the next run does
   after it.

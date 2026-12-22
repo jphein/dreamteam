@@ -13,9 +13,12 @@ moved the old ones out.
 
 WHICH FILES (explicit, never guessed). `.handoffRotation.lanes` in the host's overlay (config.<host>.json; paths are
 host data and this repo is public) maps a lane name to the absolute paths of its HANDOFF files. The session being
-compacted is that lane only when the lane registry of this host (scripts/lane-registry.sh list) has exactly one record
-whose session id is the payload's session_id. A file nobody listed for THAT lane is never opened for writing; a
-session that is not a registered lane rotates nothing.
+compacted is that lane only when the lane registry of this host (scripts/lane-registry.sh list) is read whole (a
+record it refuses may hold the id: then nothing rotates) and has exactly one record whose session id is the
+payload's session_id (records are counted, not lane names). A file nobody listed for THAT lane is never opened for
+writing; a session that is not a registered lane rotates nothing. The list IS the authorization: a listed path need
+not lie inside the lane's project (a lane's scratch dir may sit elsewhere, or behind a directory symlink), and no
+path from the hook payload is ever used. The overlay is host data its owner writes.
 
 THE RESUME BLOCK. The file's first level-2 heading (`## `, outside a fenced code block) must be a `## RESUME`
 heading. Kept: everything before it (a title, say) plus that heading through the line before the next level-2
@@ -34,17 +37,21 @@ still be the file that was written and read back; then the temp file and the HAN
 (renameat2 RENAME_EXCHANGE; a filesystem without it never rotates). What the swap took out must be the very file that
 was split, byte for byte: a writer that replaced or changed the HANDOFF after the second read gets its file swapped
 back and the run stops (the archive keeps a copy, which a later run does not append twice). The old file is then kept
-as `.<name>.prev` beside it until the next rotation, so a writer still holding it open writes into a named file. If
-the archive name was replaced between its check and the swap, the moved text (still held open) is written to
-`<archive>.recovered-*`. If the archive already ends with this exact text under its marker (a run stopped after the
+as `.<name>.prev` beside it, so a writer still holding it open writes into a named file; it is compared with what was
+split only after that rename, so a write before the rename puts it back as above, and a write after it leaves the
+file's mtime no older than its ctime. The next rotation replaces `.prev` only when it is a plain file whose mtime is
+older than its ctime (nothing written since it was set aside); any other `.prev` is renamed to
+`.<name>.prev-<time>-<hex>` and kept (xreview #556 r1 item 2). If the archive name was replaced between its check
+and the swap, the moved text (still held open) is written to `<archive>.recovered-*`. If the archive already ends with this exact text under its marker (a run stopped after the
 archive step), it is not appended twice, and it is fsynced again before the HANDOFF is trimmed (xreview #556 r1).
-Nothing is ever deleted except the temp file when no swap happened, and the previous `.prev` copy, whose text is in
-the HANDOFF and the archive.
+Nothing is ever deleted except our own temp file (before the swap, or the trimmed copy a swap back returns), and a
+previous `.prev` nobody wrote since it was set aside, whose text is in the HANDOFF and the archive.
 
-Not covered: a writer that does not take the lock and appends to the old file AFTER `.prev` is replaced by the next
-rotation; writers that coordinate through anything but this file's name and contents. Same-user processes are not
-a boundary here. A symlink in a DIRECTORY component of a listed path is followed (a lane's scratch dir may be a link);
-the final component never is.
+Not covered: a write into `.prev` in the instant between the next rotation's check of it and its rename over it; a
+write into `.prev` followed by a change to its ctime alone (a chmod) before the next rotation; a filesystem whose
+rename does not set the ctime; writers that coordinate through anything but this file's name and contents.
+Same-user processes are not a boundary here. A symlink in a DIRECTORY component of a listed path is followed (a
+lane's scratch dir may be a link); the final component never is.
 
 Log: one line per file per run in $DREAMTEAM_HANDOFF_ROTATE_LOG (default ~/.claude/state/dreamteam/handoff-rotation.log);
 anything that is not a clean rotation or a clean no-op also goes to stderr, which compact-guard.sh squeezes to one line.
@@ -145,8 +152,10 @@ def lane_for_session(sid):
         r = subprocess.run(["bash", reg, "list"], stdin=subprocess.DEVNULL, capture_output=True, timeout=2)
     except (OSError, subprocess.SubprocessError) as e:
         return None, f"the lane registry could not be read ({type(e).__name__})"
-    hits = sorted({f[0] for f in (ln.split("\t") for ln in r.stdout.decode("utf-8", "replace").splitlines())
-                   if len(f) >= 4 and f[3] == sid})
+    if r.returncode != 0:   # a record it refused may hold this very session id: "exactly one" cannot be known
+        return None, f"the lane registry could not be read whole (rc {r.returncode}); session {sid[:8]} not matched"
+    hits = sorted(f[0] for f in (ln.split("\t") for ln in r.stdout.decode("utf-8", "replace").splitlines())
+                  if len(f) >= 4 and f[3] == sid)   # records, not distinct lane names (xreview #556 r1 item 4)
     if len(hits) > 1:
         return None, f"session {sid[:8]} is on {len(hits)} lane records ({', '.join(hits)}): ambiguous"
     if not hits:
@@ -252,6 +261,21 @@ def names(name, dfd, st):
     return (cur.st_dev, cur.st_ino) == (st.st_dev, st.st_ino)
 
 
+def set_aside(prev, dfd):
+    """Before `prev` (.<name>.prev) is replaced: a .prev that is not a plain file, or whose data changed after its last
+    rename (mtime not older than ctime: a rename sets only the ctime, a write sets both), is renamed to
+    <prev>-<time>-<hex> and kept, never replaced. Returns that name, or "" when it may be replaced (or is not there)."""
+    try:
+        pst = os.stat(prev, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return ""
+    if stat.S_ISREG(pst.st_mode) and pst.st_mtime_ns < pst.st_ctime_ns:
+        return ""
+    name = f"{prev}-{time.strftime('%Y%m%dT%H%M%S', time.localtime(now()))}-{secrets.token_hex(4)}"
+    os.rename(prev, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    return name
+
+
 _RENAME_EXCHANGE = 2
 
 
@@ -311,6 +335,7 @@ def rotate(path, max_lines, when):
         return f"{path}: refused (not an absolute HANDOFF*.md path)", True
     fds = []
     tmp = None
+    left = None
     dfd = None
     try:
         try:
@@ -406,22 +431,28 @@ def rotate(path, max_lines, when):
             return f"{path}: archive {aname} replaced or removed while rotating; HANDOFF untouched", True
         test_pause("DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT")
         exchange(tmp, base, dfd)     # one atomic swap: base is now the trimmed file, tmp whatever base was AT THAT INSTANT
-        try:
-            ofd, ost = open_plain(tmp, dfd, os.O_RDONLY)
+        left, tmp = tmp, None        # that name holds the file taken out (or a writer's): from here it is never unlinked
+        prev = f".{base}.prev"
+        aside = set_aside(prev, dfd)
+        os.rename(left, prev, src_dir_fd=dfd, dst_dir_fd=dfd)   # the old file stays reachable by name until the next
+        left = prev                  # rotation. It is compared AFTER this rename: a write before it is seen below, a
+        try:                         # write after it is newer than the rename, which the next rotation sees (set_aside)
+            ofd, ost = open_plain(prev, dfd, os.O_RDONLY)
             fds.append(ofd)
             same = (ost.st_dev, ost.st_ino) == (st.st_dev, st.st_ino) and read_all(ofd) == data
         except OSError:
             same = False
         if not same:                 # a writer replaced or changed the HANDOFF after the re-read (item 2): put its file back
-            exchange(tmp, base, dfd)
-            if not names(tmp, dfd, tst):   # yet another writer: keep what tmp names, never unlink it
-                os.rename(tmp, f".{base}.conflict-{os.getpid()}-{secrets.token_hex(4)}", src_dir_fd=dfd, dst_dir_fd=dfd)
-                tmp = None
+            exchange(prev, base, dfd)
+            left = None
+            if names(prev, dfd, tst):
+                tmp = prev           # our own trimmed copy again: removed below
+            else:                    # yet another writer: keep what that name holds, never unlink it
+                os.rename(prev, f".{base}.conflict-{os.getpid()}-{secrets.token_hex(4)}", src_dir_fd=dfd, dst_dir_fd=dfd)
             os.fsync(dfd)
             return f"{path}: changed while rotating (after the re-read); its new text is back in place, archive holds a copy", True
-        os.rename(tmp, f".{base}.prev", src_dir_fd=dfd, dst_dir_fd=dfd)   # the old file stays reachable by name until
-        tmp = None                   # the next rotation: a writer still holding it open writes into a named file
         os.fsync(dfd)
+        aside = f"; the earlier .{base}.prev was set aside as {aside} (written after it was kept, or not a plain file)" if aside else ""
         if not names(aname, dfd, ast):   # replaced between the check and the swap: the moved text is still in rfd
             rec = f"{aname}.recovered-{os.getpid()}-{secrets.token_hex(4)}"
             cfd = os.open(rec, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
@@ -430,11 +461,13 @@ def rotate(path, max_lines, when):
             os.fsync(cfd)
             os.fsync(dfd)
             return (f"{path}: rotated, but archive {aname} was replaced during the swap: the moved text is in {rec} "
-                    f"and in .{base}.prev"), True
+                    f"and in .{base}.prev{aside}"), True
         note = " (already in the archive from an earlier run; not appended twice)" if dup else ""
         return (f"{path}: rotated, kept {kept} lines ({len(keep)} bytes), moved {nlines(rest)} lines "
-                f"({len(rest)} bytes) to {aname}{note}{over}"), bool(over)
+                f"({len(rest)} bytes) to {aname}{note}{over}{aside}"), bool(over or aside)
     except OSError as e:
+        if left is not None:         # after the swap: the HANDOFF is the kept part, and the old file is still named
+            return f"{path}: {why_os(e)} after the swap; the HANDOFF holds the RESUME block, the old file is {left}", True
         return f"{path}: {why_os(e)}; HANDOFF untouched", True
     finally:
         if tmp is not None and dfd is not None:

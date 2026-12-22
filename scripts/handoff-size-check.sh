@@ -15,6 +15,8 @@
 #        the rotation reads; nothing listed, or a config that cannot be used, is fail: an instrument that sees nothing
 #        has measured nothing. Limit: `.handoffRotation.warnKB` (default 150; 1 KB = 1000 bytes); AT the limit is ok.
 # The size is the bytes read from the opened file (no final symlink is followed), measured by handoff_rotate.py.
+# What it writes: never a HANDOFF (each is opened read-only); only its own line, and with --json its sidecar, in the
+# checks dir (scripts/lib/check-line.sh: a temp file there, then mv). No network.
 # Env (tests): DREAMTEAM_CONFIG, DREAMTEAM_HOST (the overlay), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST.
 # Exit: 0 line published (any status) · 1 line not published · 22 bad argument.
 set -uo pipefail
@@ -36,7 +38,8 @@ if [ "$rc" != 0 ]; then
   check_line "$NAME" fail "the config or this host's overlay is not usable: $(printf '%s' "$out" | head -n 1 | cut -c1-200)" "$OWNER"; exit $?
 fi
 IFS=$'\t' read -r key LIMIT_KB <<< "$(printf '%s\n' "$out" | head -n 1)"
-if [ "$key" != warnKB ] || ! [[ "$LIMIT_KB" =~ ^[0-9]{1,7}$ ]]; then
+# the same range handoff_rotate.py takes for warnKB, 1 to 10000000 (xreview #556 r1 item 6: 8 digits were refused here)
+if [ "$key" != warnKB ] || ! [[ "$LIMIT_KB" =~ ^[0-9]{1,8}$ ]] || (( 10#$LIMIT_KB < 1 || 10#$LIMIT_KB > 10000000 )); then
   check_line "$NAME" fail "the measurement gave no limit" "$OWNER"; exit $?
 fi
 LIMIT=$((10#$LIMIT_KB * 1000))

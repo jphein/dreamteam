@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # dreamteam tests: every suite that runs scripts/compact-guard.sh keeps the HANDOFF rotation it launches on PreCompact
 # away from real state. Each such suite is run STANDALONE (not under run.sh) on a copy of the repo, as a lane host
-# would run it: HOME is a temp dir, the host's overlay lists a lane HANDOFF, and no DREAMTEAM_* seam is inherited. The
-# rotation's real-path log under that HOME ($HOME/.claude/state/dreamteam/handoff-rotation.log) must stay absent, and
-# the listed HANDOFF must stay as it was.
-# Positive control first: the rotation run directly in that environment DOES write that log, so the instrument can see.
+# would run it: HOME is a temp dir, the host's overlay lists a lane HANDOFF, and every other DREAMTEAM_* seam the
+# rotation reads is INHERITED pointing at a trap (xreview #556 r1 item 7): a config whose host overlays are FIFOs that
+# mark a read, and a registry log, a trace file and two pause flags in a dir nothing may write. Each suite must pass
+# (rc 0), leave the rotation's real-path log under that HOME ($HOME/.claude/state/dreamteam/handoff-rotation.log)
+# absent, leave the trap dir empty and the listed HANDOFF as it was.
+# Positive controls first: the rotation run directly in that environment DOES write that log, and does read the
+# inherited config, so each instrument can see.
 # $HERMETIC_SUITES narrows the suites run (default: all four). The tree under test: $HERMETIC_SRC (tests/perturb-compact-guard-hermetic.sh points it at a mutated copy), else this repo.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,30 +20,60 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 
-mkdir -p "$T/repo" "$T/home" "$T/w"
+mkdir -p "$T/repo" "$T/home" "$T/w" "$T/trap"
 tar -C "$SRC" --exclude=./.git -cf - . | tar -C "$T/repo" -xf - || { echo "cannot copy $SRC"; exit 2; }
+git -C "$T/repo" init -q || { echo "cannot git init the copy"; exit 2; }   # compact-guard's snapshot names the branch
 printf '## RESUME 10:00\nkeep\n## OLD\nold\n' > "$T/w/HANDOFF-a.md"; cp "$T/w/HANDOFF-a.md" "$T/handoff-before"
 printf '{"handoffRotation": {"lanes": {"lanea": ["%s/HANDOFF-a.md"]}}}\n' "$T/w" > "$T/repo/config.lanehost.json"
+# the trap config: a base that is one JSON object, and for every host name a suite may use an overlay that is a FIFO.
+# Whoever opens one to read it leaves a mark in $T/trap (the writer below opens the FIFO, which waits for a reader,
+# then marks) and reads text that is not JSON. Each writer stops when its FIFO is gone, and the EXIT trap stops it by pid.
+mkdir -p "$T/trapcfg"; printf '{}\n' > "$T/trapcfg/config.json"
+TRAP_PIDS=()
+trap 'kill "${TRAP_PIDS[@]}" 2>/dev/null; rm -rf -- "$T"' EXIT
+for h in lanehost dreamteam-test testhost; do
+  f="$T/trapcfg/config.$h.json"; mkfifo "$f" || { echo "cannot make $f"; exit 2; }
+  ( trap '' PIPE   # a reader that closes early must not end the writer
+    while [ -p "$f" ]; do { : > "$T/trap/read-config.$h"; printf '{"handoffRotation": '; } > "$f"; done ) 2>/dev/null &
+  TRAP_PIDS+=("$!")
+done
 LOG="$T/home/.claude/state/dreamteam/handoff-rotation.log"
-# a lane host, standalone: a temp HOME, the host named lanehost, no seam from the caller
+# a lane host, standalone: a temp HOME, the host named lanehost, no seam from the caller but the traps
 lanehost() {
   env -u DREAMTEAM_HANDOFF_ROTATE_LOG -u DREAMTEAM_LANE_REGISTRY -u DREAMTEAM_CONFIG -u DREAMTEAM_STATE \
       -u DREAMTEAM_CHECKS_DIR -u DREAMTEAM_CHECK_HOST -u CLAUDE_PLUGIN_ROOT -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
-      -u XDG_DATA_HOME -u XDG_CACHE_HOME HOME="$T/home" DREAMTEAM_HOST=lanehost "$@"
+      -u XDG_DATA_HOME -u XDG_CACHE_HOME -u DREAMTEAM_LANE_REGISTRY_LOG -u DREAMTEAM_HANDOFF_ROTATE_PAUSE \
+      -u DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT -u DREAMTEAM_HANDOFF_ROTATE_TRACE HOME="$T/home" DREAMTEAM_HOST=lanehost "$@"
+}
+traps() {   # traps <cmd…>: lanehost, with the seams a suite must clear for itself inherited, each pointing at a trap
+  lanehost DREAMTEAM_CONFIG="$T/trapcfg/config.json" DREAMTEAM_LANE_REGISTRY_LOG="$T/trap/registry.log" \
+    DREAMTEAM_HANDOFF_ROTATE_TRACE="$T/trap/trace" DREAMTEAM_HANDOFF_ROTATE_PAUSE="$T/trap/pause" \
+    DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT="$T/trap/pause-commit" "$@"
 }
 
-# positive control: the rotation itself, in this environment, logs to the temp HOME's real path
+# positive controls: the rotation itself, in this environment, logs to the temp HOME's real path; and with the traps
+# inherited it reads the trap config (so a suite that does not clear it is seen)
 printf '{"hook_event_name":"PreCompact"}' | lanehost CLAUDE_PLUGIN_ROOT="$T/repo" python3 -I -B "$T/repo/scripts/lib/handoff_rotate.py" hook 2>/dev/null
 [ -s "$LOG" ] && ok "control: in this environment the rotation writes \$HOME/.claude/state/dreamteam/handoff-rotation.log" \
   || bad "control: the rotation wrote no log in this environment (the check below would see nothing)"
 rm -f -- "$LOG"
+CTL=$(printf '{"hook_event_name":"PreCompact"}' | traps CLAUDE_PLUGIN_ROOT="$T/repo" DREAMTEAM_HANDOFF_ROTATE_LOG="$T/ctl.log" \
+      python3 -I -B "$T/repo/scripts/lib/handoff_rotate.py" hook 2>&1 >/dev/null)
+if [ -e "$T/trap/read-config.lanehost" ]; then case "$CTL" in *"config not usable"*) ok "control: an inherited DREAMTEAM_CONFIG reaches the rotation, and its read leaves a mark" ;;
+  *) bad "control: the trap overlay was read but the rotation did not say so ('$CTL')" ;; esac
+else bad "control: the trap config left no mark ('$CTL'): the check below would see nothing"; fi
+rm -f -- "$T/trap/read-config.lanehost"
 
 ALL="test-compact-log test-lifecycle test-palace test-handoff-rotate"
 for s in ${HERMETIC_SUITES:-$ALL}; do
   [ -f "$T/repo/tests/$s.sh" ] || { bad "$s: suite not found"; continue; }
-  (cd "$T/repo" && lanehost timeout 300 nice -n 10 bash "tests/$s.sh") >"$T/$s.out" 2>&1
+  (cd "$T/repo" && traps timeout 300 nice -n 10 bash "tests/$s.sh") >"$T/$s.out" 2>&1; rc=$?
+  [ "$rc" = 0 ] && ok "$s: passes standalone with the traps inherited" \
+    || bad "$s: rc $rc standalone with the traps inherited ($(grep -m 3 '^FAIL' "$T/$s.out" | tr '\n' ' ' | cut -c1-300))"
   if [ -e "$LOG" ]; then bad "$s: wrote the real-path rotation log ($(head -c 200 "$LOG"))"; rm -f -- "$LOG"
   else ok "$s: the real-path rotation log stays absent"; fi
+  if [ -z "$(ls -A "$T/trap")" ]; then ok "$s: no inherited seam was used (nothing written to one, the trap config never read)"
+  else bad "$s: used an inherited seam: $(ls -A "$T/trap" | tr '\n' ' ')"; rm -rf -- "${T:?}/trap"; mkdir -p "$T/trap"; fi
   cmp -s "$T/w/HANDOFF-a.md" "$T/handoff-before" && ok "$s: the overlay's listed HANDOFF is untouched" \
     || { bad "$s: the listed HANDOFF changed"; cp "$T/handoff-before" "$T/w/HANDOFF-a.md"; }
 done
