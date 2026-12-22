@@ -83,7 +83,8 @@ fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SI
 trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
 E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER -u CLAUDE_CODE_ENTRYPOINT -u DREAMTEAM_LANE_HOOK_SELF -u DREAMTEAM_LANE_PROC_ROOT "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "DREAMTEAM_LANE_PROC_ROOT=$T/proc" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
-   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log")
+   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log")
+mkdir -p "$T/rlog"
 reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
 rel() { "${E[@]}" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
 lau() { "${E[@]}" bash "$LAU" "$@" > "$T/out" 2> "$T/err"; }
@@ -374,7 +375,128 @@ rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (r
 lane b1: would relaunch (resume aaaaaaaa in $T/work/b)" ] && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/checks/lane-liveness-hosta.line" ] && ok "--dry-run names what it would start and starts nothing, writes no CHECK line" || bad "dry run: $(cat "$T/out")"
 mkdir -p "$T/work/b/scratch"; printf 'none\n' > "$T/work/b/scratch/rearm-crons-$(date +%F).md"
 rel --only b1; [ "$(cat "$T/out")" = "lane b1: relaunched (resume aaaaaaaa), brief submitted" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only starts that one lane" || bad "--only: $(cat "$T/out")"
+#    an --only that names no lane of this host fails and says so (xreview r3 on PR 587): a typo, and another host's lane
+rel --dry-run --as-if-down --only nosuch; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane-relaunch: no lane named nosuch is registered for hosta: nothing done" ] && ok "--only with an unknown name: 1, one line names it" || bad "--only unknown: rc=$rc [$(cat "$T/out")]"
+reg record far --cwd "$T/work/a" --sid "$SID3"; sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/far.lane"
+rel --only far; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane-relaunch: no lane named far is registered for hosta: nothing done" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only with another host's lane: 1, nothing started" || bad "--only foreign: rc=$rc [$(cat "$T/out")]"
 ( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel; echo $? > "$T/rc" ); [ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 1 ] && ok "a second run while one holds the lock: 75, nothing started" || bad "lock: $(cat "$T/rc")"
+#    --dry-run --as-if-down and the run log (Flow 86d17e27, 2026-12-22): a plain dry run stops at "already running", so
+#    with every lane up it proves nothing about a boot; --as-if-down runs every other check and says what is there now
+RL="$T/rlog/relaunch.log"
+fresh; : > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"; reg record b1 --cwd "$T/work/b" --sid "$SID2"; reg record gone --cwd "$T/work/a" --sid "$SID3"
+rel; rel --dry-run
+[ "$(cat "$T/out")" = "lane a1: already running
+lane b1: already running
+lane gone: skipped: session 99999999 has no transcript on this host (a stale record)" ] && ok "control: with the lanes up, a plain dry run stops at already running" || bad "as-if-down control: $(cat "$T/out")"
+nn=$(calls '^new-session'); nk=$(calls '^send-keys')
+rel --dry-run --as-if-down; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (resume 3a1e0000 in $T/work/a) [now: running]
+lane b1: would relaunch (resume aaaaaaaa in $T/work/b) [now: running]
+lane gone: skipped: session 99999999 has no transcript on this host (a stale record) [now: down]" ] && [ "$(calls '^new-session')" = "$nn" ] && [ "$(calls '^send-keys')" = "$nk" ] \
+  && ok "--dry-run --as-if-down: every check but alive runs; would-relaunch or skipped-why per lane, with what is there now; nothing started or typed" || bad "as-if-down: rc=$rc $(cat "$T/out")"
+fresh; reg record m1 --cwd "$T/work/a" --sid "$SID1"; echo 4242 > "$T/st/sess/m1"; printf '4300 4242 bash\n' > "$T/st/ps"
+rel --dry-run --as-if-down; [ "$(cat "$T/out")" = "lane m1: would relaunch (resume 3a1e0000 in $T/work/a) [now: session without Claude]" ] && ok "--as-if-down names a session of the lane's name without Claude in it" || bad "as-if-down session: $(cat "$T/out")"
+rel --as-if-down; rc=$?; [ "$rc" = 22 ] && grep -q 'goes only with --dry-run' "$T/err" && [ "$(calls '^new-session')" = 0 ] && ok "--as-if-down without --dry-run: 22, nothing started" || bad "as-if-down alone: rc=$rc $(cat "$T/err")"
+# the run log: every run's lines, stamped with host and mode; start and end lines; refusals too
+grep -qE '^[0-9-]+ [0-9:]+[-+][0-9]{4} hosta boot run start \(pid [0-9]+\)$' "$RL" && grep -qE ' hosta boot lane a1: relaunched \(resume 3a1e0000\), brief submitted$' "$RL" \
+  && grep -qE ' hosta boot run end \(exit 1, 3 lane\(s\) of this host\)$' "$RL" && ok "the run log holds a boot run: start, one line per lane, end with its exit" || bad "run log boot: $(cat "$RL")"
+grep -qE ' hosta dry lane a1: already running$' "$RL" && grep -qE ' hosta dry-as-if-down lane b1: would relaunch \(resume aaaaaaaa in .*\) \[now: running\]$' "$RL" \
+  && ok "the run log names the mode of each line (dry, dry-as-if-down)" || bad "run log modes: $(cat "$RL")"
+grep -qE ' hosta run refused: --as-if-down goes only with --dry-run \(exit 22\)$' "$RL" \
+  && ok "a refusal before the loop is in the run log with its exit" || bad "run log refusal: $(tail -n 3 "$RL")"
+fresh; : > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel ); grep -qE ' hosta boot refused: another relaunch run holds the lock \(exit 75\)$' "$RL" && ! grep -q 'run start' "$RL" \
+  && ok "a run locked out leaves one refused line and no start line" || bad "run log lock: $(cat "$RL")"
+# a log that is a symlink is never written through; the run goes on
+fresh; mv "$RL" "$T/rlog/real.log"; : > "$T/rlog/target"; ln -s "$T/rlog/target" "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+rel; rc=$?; [ "$rc" = 0 ] && [ ! -s "$T/rlog/target" ] && grep -q 'brief submitted' "$T/out" && ok "a run log that is a symlink: not written through, the relaunch still runs" || bad "run log symlink: rc=$rc target=[$(cat "$T/rlog/target")]"
+rm -f "$RL"; mv "$T/rlog/real.log" "$RL"
+# over 1 MiB the log is renamed to .prev before the next line
+fresh; head -c 1048600 /dev/zero | tr '\0' 'x' > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"; rel --dry-run
+[ "$(stat -c %s "$RL.prev")" = 1048600 ] && [ "$(wc -l < "$RL")" -le 3 ] && grep -q 'dry lane a1: would relaunch' "$RL" && ok "a run log over 1 MiB is kept as .prev (one generation) and a new one started" || bad "run log size: $(ls -la "$T/rlog")"
+rm -f "$RL.prev"
+# xreview r1 on PR 587: the run log is written by scripts/lib/runlog_append.py, its own process
+relog() { "${E[@]}" LANE_RELAUNCH_LOG="$1" bash "$REL" --dry-run > "$T/out" 2> "$T/err"; }
+fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+mkdir -p "$T/rlog/sub"; ln -sfn "$T/rlog" "$T/rlink"; relog "$T/rlink/sub/x.log"
+[ ! -e "$T/rlog/sub/x.log" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a run log under a symlinked ANCESTOR directory is not written; the run goes on" || bad "run log ancestor: $(ls "$T/rlog/sub") $(cat "$T/out")"
+mkdir -p "$T/rlogw"; chmod 777 "$T/rlogw"; relog "$T/rlogw/x.log"
+[ ! -e "$T/rlogw/x.log" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a run log in a directory others can write is not written; the run goes on" || bad "run log open dir: $(ls -l "$T/rlogw") $(cat "$T/out")"
+rm -rf "$T/rlogw" "$T/rlink"
+head -c 1048600 /dev/zero | tr '\0' 'x' > "$RL"; mkdir "$RL.prev"; rel --dry-run
+[ ! -e "$RL.prev/relaunch.log" ] && [ "$(stat -c %s "$RL")" = 1048600 ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "over 1 MiB with a DIRECTORY at .prev: not rotated into it, not written; the run goes on" || bad "run log .prev dir: $(ls -la "$RL.prev")"
+rmdir "$RL.prev"; mkdir -p "$T/rlog/pd"; ln -s "$T/rlog/pd" "$RL.prev"; rel --dry-run
+[ ! -e "$T/rlog/pd/relaunch.log" ] && [ -L "$RL.prev" ] && [ "$(stat -c %s "$RL")" = 1048600 ] && ok "over 1 MiB with a symlink to a directory at .prev: not rotated, not written" || bad "run log .prev link: $(ls -la "$T/rlog" "$T/rlog/pd")"
+rm -f "$RL.prev"; rm -rf "$T/rlog/pd"
+head -c 5000 /dev/zero | tr '\0' 'x' > "$RL"; : > "$T/hook.log"; ( ulimit -f 4; rel --dry-run; echo $? > "$T/rc" )
+[ "$(cat "$T/rc")" -lt 128 ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a write past a small ulimit -f (SIGXFSZ) never ends the relaunch run" || bad "run log fsize: rc=$(cat "$T/rc") $(cat "$T/out")"
+: > "$RL"; ( exec 8>> "$RL.lock"; flock 8; rel --dry-run; echo $? > "$T/rc" )
+[ ! -s "$RL" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "rotation and append share one lock: while it is held nothing is written, and the run goes on" || bad "run log lock held: $(cat "$RL")"
+rel --dry-run; grep -q 'dry lane a1: would relaunch' "$RL" && ok "…and once it is free the next run writes" || bad "run log after lock: $(cat "$RL")"
+fresh; reg record p1 --cwd "$T/work/a" --sid "$SID1" --parked yes; rel --dry-run --as-if-down
+[ "$(cat "$T/out")" = "lane p1: parked [now: down]" ] && ok "--as-if-down: a parked lane's line carries what is there now" || bad "as-if-down parked: $(cat "$T/out")"
+fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"; rm -f "$T"/work/a/scratch/rearm-crons-*; rel --dry-run --as-if-down --only a1
+grep -qE '^lane a1: not started: no fresh cron dump at .* \[now: down\]$' "$T/out" && ok "--as-if-down --only: the no-dump refusal carries what is there now" || bad "as-if-down only: $(cat "$T/out")"
+#    xreview r2 on PR 587: a refused record's line carries what is there now too (down, running, a session without Claude)
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; chmod 606 "$T/lanes/money.lane"; rel --dry-run --as-if-down; o1=$(cat "$T/out")
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; rel; chmod 606 "$T/lanes/money.lane"; rel --dry-run --as-if-down; o2=$(cat "$T/out")
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; chmod 606 "$T/lanes/money.lane"; echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"; rel --dry-run --as-if-down; o3=$(cat "$T/out")
+R0="lane money: record refused, skipped (lane-registry.sh get money says why)"
+[ "$o1" = "$R0 [now: down]" ] && [ "$o2" = "$R0 [now: running]" ] && [ "$o3" = "$R0 [now: session without Claude]" ] && ok "--as-if-down: a refused record's line carries what is there now (down, running, a session without Claude)" || bad "as-if-down refused: $o1 | $o2 | $o3"
+#    xreview r2 on PR 587: never a part of a line; one line of valid UTF-8 without a control or line-separator character
+RA="$ROOT/scripts/lib/runlog_append.py"
+{ head -c 3999 /dev/zero | tr '\0' 'x'; echo; } > "$RL"; ( ulimit -f 4; python3 -I "$RA" "$RL" "$(head -c 200 /dev/zero | tr '\0' 'y')" 2> "$T/err"; echo $? > "$T/rc" )
+r1=$(cat "$T/rc"); s1=$(stat -c %s "$RL"); python3 -I "$RA" "$RL" z; r2=$?
+[ "$r1" = 1 ] && [ "$s1" = 4000 ] && grep -q 'only 96 of 201 bytes went in' "$T/err" && [ "$r2" = 0 ] && [ "$(tail -n 1 "$RL")" = z ] && [ "$(wc -l < "$RL")" = 2 ] \
+  && ok "a write that crosses the file size limit mid-line is taken back (not written, exit 1), so the next line starts on its own" || bad "run log short write: r1=$r1 s1=$s1 r2=$r2 $(cat "$T/err")"
+python3 -I - "$RA" "$T/rlog/u.log" <<'PY' && ok "runlog_append.py: the 4096-byte cut never splits a character; C0, DEL, C1 (U+0085), U+2028 and U+2029 are dropped; a non-UTF-8 byte becomes U+FFFD" || bad "runlog_append line cleaning"
+import os, subprocess, sys
+ra, log = sys.argv[1], sys.argv[2]
+def run(arg):
+    if os.path.exists(log):
+        os.unlink(log)
+    r = subprocess.run([sys.executable, "-I", ra, log, arg], capture_output=True)
+    assert r.returncode == 0, r
+    with open(log, "rb") as f:
+        return f.read()
+b = run("a" * 4095 + "\u00e9")                  # a two-byte character straddling the cut is dropped whole
+assert b == b"a" * 4095 + b"\n", b[-8:]
+b = run("a" * 4094 + "\u00e9")                  # one that fits is kept
+assert b == b"a" * 4094 + "\u00e9".encode() + b"\n", b[-8:]
+b = run("a\x85b\u2028c\u2029d\x1be\x7ff\tg\rh")
+assert b == b"abcdefgh\n", b
+b = run(os.fsdecode(b"bad\xffbyte"))             # argv that is not UTF-8
+assert b == "bad\ufffdbyte\n".encode(), b
+PY
+#    xreview r3 on PR 587: a log or lock others can write is refused (mode bits, or an extended ACL on the open file)
+printf 'old\n' > "$RL"; chmod 666 "$RL"; python3 -I "$RA" "$RL" w1 2> "$T/err"; r1=$?
+chmod 600 "$RL"; chmod 620 "$RL.lock"; python3 -I "$RA" "$RL" w2 2>> "$T/err"; r2=$?
+chmod 600 "$RL.lock"; python3 -I "$RA" "$RL" w3; r3=$?
+[ "$r1" = 1 ] && [ "$r2" = 1 ] && [ "$r3" = 0 ] && grep -q 'the log is not a regular file of ours (a symlink, or others can write it)' "$T/err" \
+  && grep -q 'the lock file is not a regular file of ours (or others can write it)' "$T/err" && [ "$(cat "$RL")" = "$(printf 'old\nw3')" ] \
+  && ok "a run log (0666) or its lock (0620) that others can write is not written; at 0600 it is" || bad "run log modes: r1=$r1 r2=$r2 r3=$r3 [$(cat "$T/err")] [$(cat "$RL")]"
+python3 -I - "$RA" "$T" <<'PY' && ok "runlog_append.py: an open file with an extended ACL, or one whose ACL cannot be read, is refused" || bad "runlog_append fd_acl"
+import errno, importlib.util, sys
+sys.dont_write_bytecode = True                   # never leave a __pycache__ in scripts/lib
+spec =importlib.util.spec_from_file_location("ra", sys.argv[1]); ra = importlib.util.module_from_spec(spec); spec.loader.exec_module(ra)
+def raises(code):
+    def g(fd, name):
+        raise OSError(code, "x")
+    return g
+assert ra.fd_acl(3, getxattr=lambda fd, name: b"acl") is True
+assert ra.fd_acl(3, getxattr=raises(errno.EACCES)) is True
+assert ra.fd_acl(3, getxattr=raises(errno.ENODATA)) is False
+assert ra.fd_acl(3, getxattr=raises(errno.EOPNOTSUPP)) is False
+import os, tempfile
+d = tempfile.mkdtemp(dir=sys.argv[2])
+dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fd = ra.open_ours(dfd, "f", os.geteuid()); assert fd is not None; os.close(fd)
+    ra.fd_acl = lambda fd: True                 # open_ours must ask, and refuse on the answer
+    assert ra.open_ours(dfd, "f", os.geteuid()) is None
+finally:
+    os.close(dfd); os.unlink(os.path.join(d, "f")); os.rmdir(d)
+PY
 n=0; for a in "--what" "--only" "--only bad/name" "extra"; do rel $a; [ "$?" = 22 ] && n=$((n + 1)); done
 LANE_RELAUNCH_BRIEF=$'two\nlines' "${E[@]}" LANE_RELAUNCH_BRIEF=$'two\nlines' bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
 "${E[@]}" LANE_RELAUNCH_PAUSE_S=soon bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))

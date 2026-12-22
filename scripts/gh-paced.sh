@@ -25,7 +25,8 @@
 # GH_PACED_PER_WINDOW, GH_PACED_HOLD, GH_PACED_LOCK_WAIT (seconds to wait for the bucket lock, default 900),
 # GH_PACED_WHO (the lane, for the log; else ASK_WHO, else the user).
 # Log: $GH_PACED_STATE/log, one line per write: time, who, kind, endpoint or verb, rc, seconds waited, retried.
-# Exit codes: gh's own; 75 when the bucket could not be taken (the write was NOT sent).
+# Exit codes: gh's own; 75 when the bucket could not be taken (the write was NOT sent); 64 when the first word is
+# not a gh command (none, git, gh, a path, an env assignment; nothing sent).
 set -u
 
 GH="${GH_PACED_GH:-gh}"
@@ -42,6 +43,18 @@ for v in "$GAP" "$WINDOW" "$PER_WINDOW" "$HOLD" "$LOCK_WAIT"; do
   num_ok "$v" || { echo "gh-paced: a pacing setting is not a number ($v); nothing sent" >&2; exit 2; }
 done
 [[ "$PER_WINDOW" =~ ^[1-9][0-9]*$ ]] || { echo "gh-paced: GH_PACED_PER_WINDOW must be a whole number of at least 1 ($PER_WINDOW); nothing sent" >&2; exit 2; }
+
+# ── a first word gh would not take as one of its commands: refused, nothing sent ──────────────────────────────
+# A lane passed `git push` and believed it had pushed: gh printed its help, and nothing checked the exit code.
+# Refused: no arguments; `git` and `gh` (the wrapper already is gh); a path; an env assignment. Any other plain
+# word goes to gh, which answers an unknown one itself (extensions are commands too).
+case "${1:-}" in
+  "") echo "gh-paced: no gh command given; usage: gh-paced.sh <the same arguments as gh> (nothing sent)" >&2; exit 64 ;;
+  git) echo "gh-paced: 'git' is not a gh command (nothing sent): run git directly; pushes are not paced, the" \
+            "secondary limit is on the API, not the git transport" >&2; exit 64 ;;
+  gh) echo "gh-paced: 'gh' is not a gh command (nothing sent): gh-paced.sh already is gh, drop the first 'gh'" >&2; exit 64 ;;
+  */*|*=*) printf 'gh-paced: %q is not a gh command (nothing sent); usage: gh-paced.sh <the same arguments as gh>\n' "$1" >&2; exit 64 ;;
+esac
 
 # ── is this call a write? ─────────────────────────────────────────────────────────────────────────────────
 KIND="" TARGET=""
