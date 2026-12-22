@@ -46,10 +46,10 @@ PY
 }
 
 X=scripts/lane-type.sh
-mutant "E1 the background-work dialog is not answered" $X 'if [ "$answered" = 0 ]; then tm send-keys -t "$pane" 1' 'if false; then tm send-keys -t "$pane" 1'
+mutant "E1 the background-work dialog is not answered" $X '      if [ "$answered" = 0 ]; then' '      if false; then'
 mutant "E2 a dialog with another option 1 is answered" $X '        || fail "an exit dialog with an option 1 this script does not know' '        || true "an exit dialog with an option 1 this script does not know'
 mutant "E3 a process carrying the id is not looked for" $X 'holders=$(lead_id_holders "$sid" | sed' 'holders=$(true "$sid" | sed'
-mutant "E4 an open transcript is not looked for" $X 'fdh=$(find /proc/[0-9]*/fd -lname' 'fdh=$(true /proc/[0-9]*/fd -lname'
+mutant "E4 an open transcript is not looked for" $X '            held.append(n)' '            pass'
 mutant "E5 no session id needed before typing" $X '|| fail "the pane'"'"'s Claude (pid $cpid) has no session id' '|| true "the pane'"'"'s Claude (pid $cpid) has no session id'
 mutant "E6 procStart not compared" $X '[ "${pst:-}" = "$st0" ]' 'true'
 mutant "E7 a Claude that does not end is taken as ended" $X '[ "$gone" = 1 ] || fail "/exit typed' 'true || fail "/exit typed'

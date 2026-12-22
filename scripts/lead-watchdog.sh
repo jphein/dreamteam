@@ -302,7 +302,7 @@ act() {
         local ln
         ln=$(grep -m1 '^launch=' "$STATE/lead.session" 2>/dev/null | cut -c1-300)
         [ -n "$DRY_SID" ] && ln="launch=bash $LAUNCHER (as the rewrite would write it)"
-        dry "record:session ${SID:0:8} pane $PANE cwd $CWD scope $UNIT.scope; ${ln:-no launch= line} (read for a person, never run)"
+        dry "record: session ${SID:0:8} pane $PANE cwd $CWD scope $UNIT.scope; ${ln:-no launch= line} (read for a person, never run)"
     fi
 
     # 1. The recorded pane has a running child: alive. (The process table is the instrument on purpose: "is
