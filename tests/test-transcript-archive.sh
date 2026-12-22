@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# scripts/transcript-archive.sh: move this host's big, finished, mined transcripts to the archive (Flow row de3e7154).
+# Covers: dry run is the default and touches nothing; --real moves a file (copy, sha256 proven on both sides, a
+# 1-line .archived marker, then the source removed); a file under the size floor is not listed; every guard keeps
+# the file where it is and says why: live by a sessions/<pid>.json of a running pid, by a lane-registry record (any
+# host), by lead.session; another host's file by Syncthing's record; changed within the quiet window; held open by a
+# process; palace 0 drawers, palace unreachable, mining lag over the bound; free space at the archive under the
+# floor; a copy that does not match; a source that changed after the copy; a name already at the archive with other
+# content; a symlinked transcript. A remote destination goes over ssh (stubbed); usage errors are 2.
+set -uo pipefail
+R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/transcript-archive.sh"
+pass=0; fail=0
+ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
+bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+T=$(mktemp -d "${TMPDIR:-/tmp}/ta-test.XXXXXX"); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+
+# curl stub: the palace answer for a path comes from $T/palace/<basename>.json; none = an HTTP failure.
+cat > "$T/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+p=""; for a in "$@"; do case "$a" in path=*) p=${a#path=};; esac; done
+f="$TA_TEST_PALACE/$(basename "$p").json"
+[ -f "$f" ] || exit 22
+cat "$f"
+EOF
+# lane-registry stub: rows from $TA_TEST_REG (name host parked sid cwd model, tab-separated).
+cat > "$T/bin/lane-registry" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 ${2:-}" = "list --all" ] || exit 2
+cat "$TA_TEST_REG" 2>/dev/null; exit 0
+EOF
+# ssh stub: run the remote command here (the destination path is a local dir in the tests).
+cat > "$T/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; --) shift; break;; -*) shift;; *) shift; break;; esac; done
+echo "$*" >> "$TA_TEST_SSHLOG"
+exec bash -c "$*"
+EOF
+chmod +x "$T/bin/"*
+
+setup() {   # fresh tree: src/<proj>/<sid>.jsonl of $2 bytes (default 300), old enough, mined
+  local c=$1
+  C="$T/$c"; rm -rf "$C"; mkdir -p "$C/src/-p-one" "$C/dest" "$C/palace" "$C/sessions" "$C/state"
+  SID=aaaaaaaa-1111-2222-3333-444444444444
+  F="$C/src/-p-one/$SID.jsonl"
+  head -c "${2:-300}" /dev/urandom | base64 -w0 > "$F"; echo >> "$F"
+  touch -d '3 days ago' "$F"
+  printf '{"exists":true,"drawers":12,"lag_s":0}\n' > "$C/palace/$SID.jsonl.json"
+  : > "$C/reg"; : > "$C/sshlog"
+}
+run() {   # run the script with the case's seams; output in $OUT, status in $RC
+  OUT=$(env PATH="$T/bin:$PATH" TA_MIN_FREE_GB=0 TA_TEST_PALACE="$C/palace" TA_TEST_REG="$C/reg" TA_TEST_SSHLOG="$C/sshlog" \
+    TA_SRC="$C/src" TA_DEST="${DEST:-$C/dest}" TA_HOST=hostx TA_MIN_BYTES=100 TA_ORIGIN=off \
+    TA_PALACE_ENV="$C/penv" TA_PALACE_URL=http://palace.test TA_SESSIONS="$C/sessions" TA_LEAD_SESSION="$C/state/lead.session" \
+    TA_REGISTRY="$T/bin/lane-registry" TA_LOCK="$C/lock" ${EXTRA_ENV:-} bash "$S" "$@" 2>&1); RC=$?
+}
+printf 'PALACE_API_KEY=k\n' > "$T/penv0"
+fresh() { setup "$@"; cp "$T/penv0" "$C/penv"; }
+kept() {  # $1 label, $2 expected reason fragment
+  if [ -f "$F" ] && [ ! -e "$F.archived" ] && [ -z "$(ls -A "$C/dest")" ] && grep -q -- "$2" <<<"$OUT"; then ok "$1"
+  else bad "$1 (rc=$RC) $OUT"; fi
+}
+
+# 1. dry run is the default
+fresh dry
+run
+if [ "$RC" = 0 ] && [ -f "$F" ] && [ -z "$(ls -A "$C/dest")" ] && grep -q "would archive .*$SID.jsonl" <<<"$OUT" \
+   && grep -q 'dry run' <<<"$OUT"; then ok "dry run is the default: listed, nothing copied or removed"
+else bad "dry default (rc=$RC) $OUT"; fi
+
+# 2. --real moves it
+fresh real
+want=$(sha256sum < "$F" | cut -d' ' -f1)
+run --real
+D="$C/dest/hostx/-p-one/$SID.jsonl"
+if [ "$RC" = 0 ] && [ ! -e "$F" ] && [ -f "$D" ] && [ "$(sha256sum < "$D" | cut -d' ' -f1)" = "$want" ] \
+   && [ -f "$F.archived" ] && [ "$(wc -l < "$F.archived")" = 1 ] && grep -q "$want" "$F.archived" \
+   && grep -q "archived .*$SID.jsonl" <<<"$OUT"; then ok "--real: copied, sha256 proven, marker, source removed"
+else bad "--real move (rc=$RC) $OUT"; fi
+
+# 3. under the size floor: not a candidate
+fresh small 30
+run --real
+if [ -f "$F" ] && [ -z "$(ls -A "$C/dest")" ] && ! grep -q "$SID" <<<"$OUT"; then ok "a file under the floor is not listed"
+else bad "size floor (rc=$RC) $OUT"; fi
+
+# 4. live by a sessions file of a running pid
+fresh live1
+printf '{"sessionId":"%s","pid":%s}\n' "$SID" "$$" > "$C/sessions/$$.json"
+run --real; kept "live by a running session's sessions file: kept" "live"
+# 4b. a sessions file of a dead pid does not protect (control)
+fresh live1b
+printf '{"sessionId":"%s","pid":%s}\n' "$SID" 999999 > "$C/sessions/999999.json"
+run --real
+if [ ! -e "$F" ] && [ -f "$F.archived" ]; then ok "a dead pid's sessions file does not keep it (control)"
+else bad "dead pid control (rc=$RC) $OUT"; fi
+
+# 5. any lane-registry record names it (any host)
+fresh live2
+printf 'lanex\tother\tno\t%s\t/x\t-\n' "$SID" > "$C/reg"
+run --real; kept "a lane-registry record (another host) keeps it" "lane"
+# 5b. registry unreadable: nothing moves
+fresh live2b
+EXTRA_ENV="TA_REGISTRY=$T/bin/nosuch" run --real; EXTRA_ENV=""
+kept "an unreadable lane registry keeps everything" "registry"
+
+# 6. lead.session names it
+fresh live3
+printf 'session=%s\npane=%%1\n' "$SID" > "$C/state/lead.session"
+run --real; kept "lead.session keeps it" "lead"
+
+# 7. another host's file (origin stub says foreign)
+fresh foreign
+cat > "$C/origin" <<'EOF'
+#!/usr/bin/env bash
+cat > /dev/null; s=; while [ $# -gt 0 ]; do [ "$1" = --summary ] && s=$2; shift; done
+echo "mode=syncthing kept=0 foreign=1 unknown=0 failed=0" > "$s"
+EOF
+chmod +x "$C/origin"
+EXTRA_ENV="TA_ORIGIN=syncthing TA_ORIGIN_CMD=$C/origin" run --real; EXTRA_ENV=""
+kept "another host's transcript is listed, never moved" "another host"
+# 7b. origin unknown (error mode): nothing moves
+cat > "$C/origin" <<'EOF'
+#!/usr/bin/env bash
+cat > /dev/null; s=; while [ $# -gt 0 ]; do [ "$1" = --summary ] && s=$2; shift; done
+echo "mode=error kept=0 foreign=0 unknown=0 failed=0 why=status" > "$s"
+EOF
+EXTRA_ENV="TA_ORIGIN=syncthing TA_ORIGIN_CMD=$C/origin" run --real; EXTRA_ENV=""
+if [ -f "$F" ] && [ -z "$(ls -A "$C/dest")" ] && [ "$RC" != 0 ]; then ok "origin unknown: nothing moved, non-zero"
+else bad "origin error (rc=$RC) $OUT"; fi
+
+# 8. changed within the quiet window
+fresh recent; touch "$F"
+run --real; kept "a file changed within the quiet window is kept" "changed"
+
+# 9. held open by a process
+fresh open
+( exec 7<"$F"; sleep 30 ) & hp=$!
+sleep 0.3
+run --real; kept "a file some process holds open is kept" "open"
+kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
+
+# 10. palace: 0 drawers / unreachable / lag over the bound
+fresh p0; printf '{"exists":true,"drawers":0,"lag_s":0}\n' > "$C/palace/$SID.jsonl.json"
+run --real; kept "palace 0 drawers keeps it" "0 drawers"
+fresh pdown; rm -f "$C/palace/$SID.jsonl.json"
+run --real; kept "palace unreachable keeps it" "palace"
+fresh plag; printf '{"exists":true,"drawers":9,"lag_s":90000}\n' > "$C/palace/$SID.jsonl.json"
+run --real; kept "palace mining lag over the bound keeps it" "lag"
+fresh pnokey; rm -f "$C/penv"
+run --real; kept "no palace key keeps it" "key"
+
+# 11. free space at the archive under the floor
+fresh full
+EXTRA_ENV="TA_MIN_FREE_GB=999999999" run --real; EXTRA_ENV=""
+kept "free space under the floor keeps it" "free"
+
+# 12. a copy that does not match: source kept, no marker, rc 1
+fresh mismatch
+cat > "$T/bin/rsync-bad" <<'EOF'
+#!/usr/bin/env bash
+src=""; for a in "$@"; do case "$a" in -*) ;; *) [ -z "$src" ] && src=$a || dst=$a;; esac; done
+mkdir -p "$(dirname "$dst")"; printf 'not the same\n' > "$dst"
+EOF
+chmod +x "$T/bin/rsync-bad"
+EXTRA_ENV="TA_RSYNC=$T/bin/rsync-bad" run --real; EXTRA_ENV=""
+if [ -f "$F" ] && [ ! -e "$F.archived" ] && [ "$RC" = 1 ] && grep -q "sha256" <<<"$OUT"; then ok "a copy that does not match keeps the source (rc 1)"
+else bad "mismatch (rc=$RC) $OUT"; fi
+
+# 13. the source changed after the copy
+fresh grew
+cat > "$T/bin/rsync-grow" <<'EOF'
+#!/usr/bin/env bash
+src=""; for a in "$@"; do case "$a" in -*) ;; *) [ -z "$src" ] && src=$a || dst=$a;; esac; done
+mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; echo more >> "$src"
+EOF
+chmod +x "$T/bin/rsync-grow"
+EXTRA_ENV="TA_RSYNC=$T/bin/rsync-grow" run --real; EXTRA_ENV=""
+if [ -f "$F" ] && [ ! -e "$F.archived" ] && [ "$RC" = 1 ] && grep -q "changed" <<<"$OUT"; then ok "a source that changed after the copy is kept (rc 1)"
+else bad "grew (rc=$RC) $OUT"; fi
+
+# 14. a different file of that name already at the archive
+fresh clash; mkdir -p "$C/dest/hostx/-p-one"; printf 'other\n' > "$C/dest/hostx/-p-one/$SID.jsonl"
+run --real
+if [ -f "$F" ] && [ ! -e "$F.archived" ] && [ "$(cat "$C/dest/hostx/-p-one/$SID.jsonl")" = other ] && grep -q "already" <<<"$OUT"; then
+  ok "a different file already at the archive is never overwritten"
+else bad "clash (rc=$RC) $OUT"; fi
+
+# 15. a symlinked transcript is refused
+fresh link; mv "$F" "$C/real.jsonl"; ln -s "$C/real.jsonl" "$F"
+run --real
+if [ -L "$F" ] && [ -f "$C/real.jsonl" ] && [ -z "$(ls -A "$C/dest")" ]; then ok "a symlinked transcript is not followed"
+else bad "symlink (rc=$RC) $OUT"; fi
+
+# 16. remote destination over ssh
+fresh remote
+DEST="fakehost:$C/dest" run --real; DEST=""
+if [ "$RC" = 0 ] && [ ! -e "$F" ] && [ -f "$C/dest/hostx/-p-one/$SID.jsonl" ] && grep -q sha256sum "$C/sshlog"; then
+  ok "a host:/dir destination goes over ssh, sha256 taken there"
+else bad "remote (rc=$RC) $OUT"; fi
+
+# 16b. no destination configured: 2, nothing touched
+fresh nodest
+printf '{}' > "$C/cfg.json"
+OUT=$(env PATH="$T/bin:$PATH" TA_SRC="$C/src" TA_HOST=hostx TA_CONFIG="$C/cfg.json" TA_LOCK="$C/lock" bash "$S" --real 2>&1); RC=$?
+if [ "$RC" = 2 ] && [ -f "$F" ] && grep -q "no archive destination" <<<"$OUT"; then ok "no destination configured: 2, nothing touched"
+else bad "no dest (rc=$RC) $OUT"; fi
+
+# 17. usage
+fresh usage
+run --bogus
+if [ "$RC" = 2 ] && [ -f "$F" ]; then ok "an unknown flag is 2, nothing touched"; else bad "usage (rc=$RC) $OUT"; fi
+
+echo "transcript-archive: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]
