@@ -65,7 +65,12 @@ mutant "E17 the pane's terminal not compared" $X '[ "${5:-}" = "$PANE_TTYNR" ]' 
 mutant "E18 the dialog title read as a substring" $X 't == "Background work is running" {' 't ~ /Background work is running/ {'
 mutant "E19 options 2 and 3 not checked" $X 'if (st < 3)  { if (s != want[st + 1]) exit 1; st++; continue }' 'if (st < 3)  { st++; continue }'
 mutant "E20 a symlinked sessions file is read" $X '[ -f "$f" ] && [ ! -L "$f" ] || return 1' '[ -f "$f" ] || return 1'
-mutant "E21 the sessions file size not capped" $X '[ "$size" -le 65536 ]; }; then exec 4<&-' 'true; }; then exec 4<&-'
+# E21 drops the size check AND cuts the read at the cap: session_meta.py refuses more than 64 KiB on its own, so dropping
+# the check alone is an equivalent mutant (it survived on the lane host, 2026-12-22); the bug the check prevents is a big
+# file read cut short, whose first 64 KiB are valid JSON
+mutant "E21 the sessions file size not capped (read cut at the cap)" $X '[ "$size" -le 65536 ]; }; then exec 4<&-; return 1; fi
+  row=$(timeout 2 head -c 65537' 'true; }; then exec 4<&-; return 1; fi
+  row=$(timeout 2 head -c 65536'
 mutant "E22 an unreadable status reads as gone" $X '        ruid = None' '        continue'
 mutant "E23 an unreadable descriptor reads as closed" $X '            gap = True' '            gap = False'
 mutant "E8 no Claude in the pane: typed anyway" $X '[ -n "$cpid" ] || fail "no Claude in the pane: nothing typed"' '[ -n "$cpid" ] || { echo "lane-type: $sess: no Claude in the pane: nothing typed" >&2; tm send-keys -t "$pane" -l -- /exit; exit 3; }'
