@@ -67,12 +67,28 @@ pane=$(tm display-message -p -t "=$sess:" '#{pane_id}' 2>/dev/null) || fail "tmu
 #      "1. Exit and stop tasks" is answered with 1, ONCE (fixture tests/fixtures/exit-dialog-pane.txt, captured from
 #      2.1.355); a dialog of that title with any other option 1 is never answered (exit 3); the run ends when that
 #      process (pid and start time) is gone.
-#   4. after LANE_TYPE_EXIT_SETTLE (3 s): no process on the host may carry the session id in its command line
-#      (lib/lead-record.sh lead_id_holders, this run's own processes left out) and none may hold <sid>.jsonl open.
-#      Exit 0 only then; a holder is exit 3, "NOT clean", named.
+#   4. after LANE_TYPE_EXIT_SETTLE (3 s), who still holds the session (Sen 2026-12-22 08:0x, TOOLING-FRICTION 03fe151:
+#      a command-line match named familiar's tmux SERVER, which keeps the argv of the first `new-session … claude
+#      --resume <sid>` it forked; killing it ended every lane and the lead). The proof is an open fd on <sid>.jsonl
+#      (/proc/<pid>/fd), each holder named with its comm, parent and child count; one whose comm is Claude's is "a
+#      leftover Claude". A command line carrying the id (lib/lead-record.sh lead_id_holders, this run's own processes
+#      left out) is a clue, never the proof: it is printed the same way, and one whose comm is tmux or that has more
+#      than one child is "infrastructure, not a leftover". Exit 0 only when there is none of either; any is exit 3,
+#      "NOT clean", every one named. This script stops nothing it finds.
 SESSIONS="${LANE_TYPE_SESSIONS:-$HOME/.claude/sessions}"
 EWAIT="${LANE_TYPE_EXIT_WAIT:-20}"; SETTLE="${LANE_TYPE_EXIT_SETTLE:-3}"
 proc_start() { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${20:-}" =~ ^[0-9]+$ ]] && printf '%s' "${20}"; }
+proc_ppid()  { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${2:-}" =~ ^[0-9]+$ ]] && printf '%s' "$2"; }
+proc_comm()  { local c=""; { read -r c < "/proc/$1/comm"; } 2>/dev/null; printf '%s' "${c//[^A-Za-z0-9_.: -]/_}"; }
+# one holder, described: "pid P (comm, parent Q comm, K children) <how>[: <what it is>]"
+holder_line() {  # <pid> <fd|argv>
+  local p=$1 c pa kids how what=""
+  c=$(proc_comm "$p"); pa=$(proc_ppid "$p"); kids=$(pgrep -P "$p" 2>/dev/null | wc -l)
+  if [ "$2" = fd ]; then how="holds its transcript open"; else how="carries its id in its command line"; fi
+  if [[ "$c" == tmux* ]]; then what=": infrastructure, not a leftover (never stop it by this match)"
+  elif [ "$2" = fd ] && [[ "$c" =~ ^(claude|[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then what=": a leftover Claude"
+  elif [ "$2" = argv ] && [ "$kids" -gt 1 ]; then what=": infrastructure, not a leftover (never stop it by this match)"; fi
+  printf 'pid %s (%s, parent %s %s, %s children) %s%s' "$p" "$c" "${pa:-?}" "$(proc_comm "${pa:-0}")" "$kids" "$how" "$what"; }
 do_exit() {
   local pp k c cpid="" row sid pst st0 i polls answered=0 gone=0 holders fdh
   for v in "$EWAIT" "$SETTLE"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_EXIT_WAIT/EXIT_SETTLE must be seconds (got '$v')" >&2; exit 22; }; done
@@ -108,10 +124,13 @@ do_exit() {
   done
   [ "$gone" = 1 ] || fail "/exit typed$([ "$answered" = 1 ] && echo ', the exit dialog answered 1'), but the Claude (pid $cpid) still runs after ${EWAIT} s: NOT exited"
   sleep "$SETTLE"
-  holders=$(lead_id_holders "$sid" | tr '\n' ' ')
-  fdh=$(find /proc/[0-9]*/fd -lname "*/$sid.jsonl" 2>/dev/null | cut -d/ -f3 | sort -u | tr '\n' ' ')
-  if [ -n "${holders// /}" ] || [ -n "${fdh// /}" ]; then
-    echo "lane-type: $sess ($pane): the Claude (pid $cpid) ended but NOT clean: session ${sid:0:8} is still carried by ${holders:-no command line}${fdh:+; its transcript is held open by pid(s) $fdh}" >&2
+  fdh=$(find /proc/[0-9]*/fd -lname "*/$sid.jsonl" 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ')
+  holders=$(lead_id_holders "$sid" | sed 's/(.*//' | tr '\n' ' ')
+  local report="" p
+  for p in $fdh; do [ -d "/proc/$p" ] && report+="; $(holder_line "$p" fd)"; done
+  for p in $holders; do [[ " $fdh " == *" $p "* ]] || { [ -d "/proc/$p" ] && report+="; $(holder_line "$p" argv)"; }; done
+  if [ -n "$report" ]; then
+    echo "lane-type: $sess ($pane): the Claude (pid $cpid) ended but NOT clean: session ${sid:0:8}: ${report#; }" >&2
     exit 3
   fi
   echo "lane-type: $sess ($pane): exited: session ${sid:0:8} ended (pid $cpid)$([ "$answered" = 1 ] && echo ', the exit dialog answered 1 (Exit and stop tasks)'); no process carries its id or holds its transcript"

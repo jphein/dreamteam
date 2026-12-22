@@ -48,11 +48,14 @@ PY
 X=scripts/lane-type.sh
 mutant "E1 the background-work dialog is not answered" $X 'if [ "$answered" = 0 ]; then tm send-keys -t "$pane" 1' 'if false; then tm send-keys -t "$pane" 1'
 mutant "E2 a dialog with another option 1 is answered" $X '        || fail "an exit dialog with an option 1 this script does not know' '        || true "an exit dialog with an option 1 this script does not know'
-mutant "E3 a process carrying the id is not looked for" $X 'holders=$(lead_id_holders "$sid" | tr' 'holders=$(true "$sid" | tr'
+mutant "E3 a process carrying the id is not looked for" $X 'holders=$(lead_id_holders "$sid" | sed' 'holders=$(true "$sid" | sed'
 mutant "E4 an open transcript is not looked for" $X 'fdh=$(find /proc/[0-9]*/fd -lname' 'fdh=$(true /proc/[0-9]*/fd -lname'
 mutant "E5 no session id needed before typing" $X '|| fail "the pane'"'"'s Claude (pid $cpid) has no session id' '|| true "the pane'"'"'s Claude (pid $cpid) has no session id'
 mutant "E6 procStart not compared" $X '[ "${pst:-}" = "$st0" ]' 'true'
 mutant "E7 a Claude that does not end is taken as ended" $X '[ "$gone" = 1 ] || fail "/exit typed' 'true || fail "/exit typed'
+mutant "E9 a tmux comm is not named infrastructure" $X 'if [[ "$c" == tmux* ]]; then what=' 'if false; then what='
+mutant "E10 a holder's children are not counted" $X 'elif [ "$2" = argv ] && [ "$kids" -gt 1 ]; then' 'elif false; then'
+mutant "E11 a Claude holding the transcript is not named a leftover" $X 'then what=": a leftover Claude"' 'then what=""'
 mutant "E8 no Claude in the pane: typed anyway" $X '[ -n "$cpid" ] || fail "no Claude in the pane: nothing typed"' '[ -n "$cpid" ] || { echo "lane-type: $sess: no Claude in the pane: nothing typed" >&2; tm send-keys -t "$pane" -l -- /exit; exit 3; }'
 [ "$bad" = 0 ] && echo "ALL MUTANTS red" || echo "SOME MUTANTS NOT red"
 exit "$bad"

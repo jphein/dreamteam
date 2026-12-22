@@ -85,11 +85,27 @@ start2_dup=$(cat "$T/out/dup.pid" 2>/dev/null)
 cp "$T/out/dup.pid" "$T/dup0.pid" 2>/dev/null; start bg; echo "$(cat "$T/dup0.pid" 2>/dev/null)" > "$T/out/dup0.pid"
 setsid bash -c 'echo $$ > "'"$T"'/out/dup1.pid"; exec -a "claude --resume '"$SID"' (background)" sleep 30' </dev/null >/dev/null 2>&1 & disown; sleep 0.5
 run
-[ "$(rc)" = 3 ] && grep -q "ended but NOT clean: session $S8 is still carried by .*$(cat "$T/out/dup1.pid")" "$T/stderr" \
-  && ok "RED: a process still carries the session after the exit: exit 3, NOT clean, the holder named" || bad "dup: rc=$(rc) $(cat "$T/stdout" "$T/stderr")"
+[ "$(rc)" = 3 ] && grep -q "ended but NOT clean: session $S8: .*pid $(cat "$T/out/dup1.pid") (sleep, parent [0-9?]* [^,]*, 0 children) carries its id in its command line" "$T/stderr" \
+  && ! grep -q "pid $(cat "$T/out/dup1.pid") ([^)]*) carries its id in its command line: infrastructure" "$T/stderr" \
+  && ok "RED: a process still carries the session after the exit: exit 3, NOT clean, named with comm, parent and children" || bad "dup: rc=$(rc) $(cat "$T/stdout" "$T/stderr")"
 start fdhold; run
-[ "$(rc)" = 3 ] && grep -q "its transcript is held open by pid(s) $(cat "$T/out/holder.pid" 2>/dev/null)" "$T/stderr" \
-  && ok "a process that only holds <sid>.jsonl open (no id in its command line) is a holder too" || bad "fdhold: rc=$(rc) $(cat "$T/stderr")"
+[ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/holder.pid" 2>/dev/null) (sleep, parent [^)]*) holds its transcript open" "$T/stderr" && ! grep -q 'a leftover Claude' "$T/stderr" \
+  && ok "a process that only holds <sid>.jsonl open (no id in its command line) is a holder too, named by comm" || bad "fdhold: rc=$(rc) $(cat "$T/stderr")"
+# Sen 2026-12-22 08:0x (friction 03fe151): an argv match named familiar's tmux SERVER (it keeps the argv of the first
+# `new-session … claude --resume <sid>` it forked); killing it ended every lane. A command line is a clue, never the proof.
+infra() {  # infra <comm> <extra kids>: a process renamed <comm> whose command line carries the id, with <extra kids>+1 children
+  setsid bash -c 'printf "%s" "$1" > /proc/$$/comm; echo $$ > "$2/out/infra.pid"; for i in $(seq 1 "$3"); do sleep 30 & echo $! >> "$2/out/kids.pid"; done; sleep 30 & echo $! >> "$2/out/kids.pid"; wait' \
+    "tmux new-session -d -s lane claude --resume $SID" "$1" "$T" "$2" </dev/null >/dev/null 2>&1 & disown; sleep 0.5; }
+start plain; infra "tmux: server" 0; ip=$(cat "$T/out/infra.pid" 2>/dev/null); run
+[ "$(rc)" = 3 ] && grep -q "pid $ip (tmux: server, parent [^)]*, 1 children) carries its id in its command line: infrastructure, not a leftover" "$T/stderr" && kill -0 "$ip" 2>/dev/null \
+  && ok "RED (08:00): a tmux-server-shaped process carrying the id is named infrastructure, not a leftover: exit 3, and it still runs" || bad "infra tmux: rc=$(rc) $(cat "$T/stderr")"
+start plain; infra "keeper" 1; ip=$(cat "$T/out/infra.pid" 2>/dev/null); run
+[ "$(rc)" = 3 ] && grep -q "pid $ip (keeper, parent [^)]*, 2 children) carries its id in its command line: infrastructure, not a leftover" "$T/stderr" && kill -0 "$ip" 2>/dev/null \
+  && ok "a process carrying the id with more than one child is infrastructure too: exit 3, it still runs" || bad "infra kids: rc=$(rc) $(cat "$T/stderr")"
+mkdir -p "$T/hold"; cp "$(command -v sleep)" "$T/hold/claude"
+start plain; TP="$T/proj/$SID.jsonl" setsid bash -c 'echo $$ > "$1/out/lc.pid"; exec 3>>"$TP"; exec "$1/hold/claude" 30' x "$T" </dev/null >/dev/null 2>&1 & disown; sleep 0.5; run
+[ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/lc.pid" 2>/dev/null) (claude, parent [^)]*) holds its transcript open: a leftover Claude" "$T/stderr" \
+  && ok "a process whose comm is Claude's and holds the transcript open is a leftover Claude" || bad "leftover claude: rc=$(rc) $(cat "$T/stderr")"
 start unknown; run
 [ "$(rc)" = 3 ] && grep -q 'option 1 this script does not know' "$T/stderr" && [ ! -e "$T/out/answer" ] && alive claude \
   && ok "a dialog of that title with another option 1 is never answered: exit 3, the Claude still runs" || bad "unknown: rc=$(rc) answer=$(cat "$T/out/answer" 2>&1) $(cat "$T/stderr")"

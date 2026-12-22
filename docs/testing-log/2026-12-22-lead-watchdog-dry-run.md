@@ -33,7 +33,7 @@ plan line is shown by hand, not pinned (the suite always has its private server 
 
 **Suite:** `tests/test-lane-type-exit.sh` (new; a private tmux server, a stub `claude` that writes its own sessions file and
 on /exit shows the dialog captured from Claude Code 2.1.355, `tests/fixtures/exit-dialog-pane.txt`) and
-`tests/perturb-lane-type-exit.sh` (new, 8 mutants).
+`tests/perturb-lane-type-exit.sh` (new, 11 mutants).
 
 **Why:** an /exit met the "Background work is running" dialog; answering 2 ("Move to background and exit") re-homed the
 conversation into a resumed background session that ran beside the fresh lane. The dialog was captured live from a
@@ -45,6 +45,15 @@ session id after the exit, as the 06:35 duplicate did: exit 3, NOT clean, named)
 process); a holder of `<sid>.jsonl` with no id in its command line; a dialog of that title with another option 1 never
 answered; a Claude that does not end; no sessions file, a sessions file whose procStart is not the process's own, no Claude
 in the pane: nothing typed; usage 22.
+
+**Holders are named, never decided by a command line (Sen 08:0x; TOOLING-FRICTION 03fe151):** at 08:00 a `pgrep -af <sid>`
+match was familiar's tmux server, which keeps the argv of the first `new-session … claude --resume <sid>` it forked; killing
+it ended every lane and the lead. The proof is an open fd on `<sid>.jsonl`; every holder is printed with comm, parent and
+child count; a Claude comm holding the transcript is "a leftover Claude"; a command-line match whose comm is tmux, or that
+has more than one child, is "infrastructure, not a leftover". Any holder is exit 3; the script stops nothing. Pinned: a
+tmux-server-shaped process (comm `tmux: server`, the id in its argv: named infrastructure, still running after), a
+process with two children (the same), a Claude-comm fd holder (a leftover Claude), a `sleep` fd holder and a `sleep`
+argv carrier (named, neither called infrastructure nor a leftover Claude). Mutants E9 to E11.
 
 **Not covered:** option texts of other Claude Code versions (a changed option 1 is refused, not answered); a Claude deeper
 than the pane's first child.
