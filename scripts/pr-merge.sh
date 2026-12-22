@@ -104,9 +104,16 @@ nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) 
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
 if [ "$nchanged" -le 300 ]; then
-  # .files[]?: --paginate on compare pages the COMMITS, and a later page carries no .files (eyeplus#7, 163 commits,
-  # 2026-12-21: .files[] errored there and the gate failed closed on a 46-file PR)
-  files=$("$GH" api --paginate "repos/$repo/compare/$base...$headsha" --jq '.files[]? | .filename, (.previous_filename // empty)' 2>/dev/null) \
+  # --paginate on compare pages the COMMITS, and a later page carries no .files (eyeplus#7, 163 commits, 2026-12-21:
+  # '.files[]' errored there and the gate failed closed on a 46-file PR). So: page 1, read on its own at the same sha,
+  # must carry a file ARRAY holding exactly the PR's changed_files (a missing, null or short list refuses: xreview
+  # #585 r1, an optional iterator alone would fail OPEN on it); then every page must be a files page or a commits-only
+  # page, and any other shape (an error object served with a 200) is a jq error, which refuses.
+  shape=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq '[(.files|type), (if (.files|type) == "array" then (.files|length) else -1 end)] | @tsv' 2>/dev/null) \
+    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+  [ "$shape" = "array	$nchanged" ] \
+    || { echo "NOT MERGED: the compare of $repo#$pr at ${headsha:0:8} lists '${shape:0:40}' files where the PR says $nchanged (the stamp gate fails closed)" >&2; exit 3; }
+  files=$("$GH" api --paginate "repos/$repo/compare/$base...$headsha" --jq 'if (.files|type) == "array" then (.files[] | .filename, (.previous_filename // empty)) elif (.commits|type) == "array" then empty else error("a compare page with neither files nor commits") end' 2>/dev/null) \
     || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \

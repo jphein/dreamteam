@@ -15,11 +15,14 @@ case "$*" in
   *"/compare/main...$HEAD"*) [ "${FILES_FAIL-}" = 1 ] && exit 1
     # COMPARE_PAGES: serve real compare pages and run the script's own --jq program over them, as gh does per page.
     # --paginate on compare pages the COMMITS; a later page carries no .files (eyeplus#7, 163 commits, 2026-12-21).
+    q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
     if [ -n "${COMPARE_PAGES-}" ]; then
-      q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
-      for pg in "$T"/page.*.json; do jq -r "$q" "$pg" || exit 1; done; exit 0
+      case "$*" in
+        *--paginate*) for pg in "$T"/page.*.json; do jq -r "$q" "$pg" || exit 1; done ;;
+        *) jq -r "$q" "$T/page.1.json" || exit 1 ;;   # the page-1 shape probe, read on its own
+      esac; exit 0
     fi
-    cat "$T/files" ;;   # the diff of THAT head, by sha
+    case "$*" in *--paginate*) cat "$T/files" ;; *) printf 'array\t%s\n' "${CHANGED-2}" ;; esac ;;   # the diff of THAT head, by sha
   *"/issues/7/comments"*) [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
     # one base64 line per comment; comments in the fixture are separated by a line of ----
     [ -s "$T/comments" ] && awk -v RS='\n----\n' '{ printf "%s", $0 | "base64 -w0"; close("base64 -w0"); print "" }' "$T/comments"; exit 0 ;;
@@ -105,8 +108,17 @@ printf '%s' '{"files":[{"filename":"src/app.py"},{"filename":"scripts/vault-x.sh
 printf '%s' '{"commits":[{"sha":"x"}]}' > "$t/page.2.json"
 : > "$t/comments"; COMPARE_PAGES=1 run
 [ "$rc" = 4 ] && ! merged && grep -q "vault-x.sh" <<<"$out" && ok "a paged compare (no .files on page 2) is read; page 1's sensitive path still refuses" || bad "paged compare [$rc $out]"
-printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; COMPARE_PAGES=1 run
+printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; CHANGED=1 COMPARE_PAGES=1 run
 [ "$rc" = 0 ] && merged && ok "a paged compare of ordinary code merges" || bad "paged compare ordinary [$rc $out]"
+# xreview #585 r1: an optional iterator must not let a page 1 WITHOUT its file list pass as "no files" (fail open)
+for p1 in '{"commits":[{"sha":"x"}]}' '{"files":null,"commits":[]}' '{}' '{"message":"Server Error"}'; do
+  printf '%s' "$p1" > "$t/page.1.json"; CHANGED=1 COMPARE_PAGES=1 run
+  [ "$rc" = 3 ] && ! merged && ok "page 1 without a file array refuses (exit 3): $p1" || bad "page1 shape $p1 [$rc $out]"
+done
+printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; CHANGED=2 COMPARE_PAGES=1 run
+[ "$rc" = 3 ] && ! merged && ok "page 1 listing fewer files than changed_files refuses (exit 3)" || bad "count mismatch [$rc $out]"
+printf '%s' '{"message":"Server Error"}' > "$t/page.2.json"; CHANGED=1 COMPARE_PAGES=1 run
+[ "$rc" = 3 ] && ! merged && ok "a later page of another shape (an error object) refuses (exit 3)" || bad "page2 shape [$rc $out]"
 rm -f "$t"/page.*.json
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
