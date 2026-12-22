@@ -14,6 +14,7 @@ red=0; notred=0; na=0
 OWNER_MAP_SCRIPT="$R/scripts/owner-map.sh" timeout 180 bash "$R/tests/test-owner-map.sh" >/dev/null 2>&1 || { echo "control: the suite is red on the unmutated script"; exit 2; }
 echo "control: the suite is green on the unmutated script"
 m() {
+  [[ -z "${ONLY:-}" || $1 =~ $ONLY ]] || return 0
   cp "$R/scripts/owner-map.sh" "$T/s.sh"
   OLD="$2" NEW="$3" python3 -I - "$T/s.sh" <<'P'
 import os, sys
@@ -86,4 +87,30 @@ m "r4: path components are split by an unquoted expansion" '  for c in "${comps[
 # round 5 (the lead's in-branch fix on the round-4 MERGE)
 m "r5: a queued writer never says it is about to wait" 'flock -n 9 || { pause about-to-wait; flock -w' 'flock -n 9 || { flock -w'
 m "r5: every writer stops at about-to-wait, queued or not" 'flock -n 9 || { pause about-to-wait; flock -w' 'false || { pause about-to-wait; flock -w'
+# known lanes (Sen 2026-12-22 14:3x): a retired lane cannot hold an owner
+m "kl: add/set take any lane"              '*) fail "$lane is not a known lane' '*) : "$lane is not a known lane'
+m "kl: no names readable passes"           'KNOWN=$(known_lanes) && [ -n "$KNOWN" ] || fail' 'KNOWN=$(known_lanes) || true; [ -n "$KNOWN" ] || true || fail'
+m "kl: a seam name is taken unchecked"     '[[ "$l" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] && printf' 'printf'
+m "kl: the match is a substring"           "case \$'\\n'\"\$KNOWN\"\$'\\n' in *\$'\\n'\"\$lane\"\$'\\n'*) ;;" "case \"\$KNOWN\" in *\"\$lane\"*) ;;"
+m "kl: check passes every line"            'NF >= 2 && !($2 in ok) { print' 'NF >= 2 && 0 { print'
+m "kl: check exits 0 on an unknown lane"   'END { exit bad ? 1 : 0 }' 'END { exit 0 }'
+# the reader of the real sources, mutated in a copy the suite takes through KNOWN_LANES_PY
+mp() {
+  [[ -z "${ONLY:-}" || $1 =~ $ONLY ]] || return 0
+  cp "$R/scripts/lib/known_lanes.py" "$T/kl.py"
+  OLD="$2" NEW="$3" python3 -I - "$T/kl.py" <<'P'
+import os, sys
+p = sys.argv[1]; t = open(p, encoding="utf-8").read(); o = os.environ["OLD"]
+if t.count(o) != 1: sys.exit(3)
+open(p, "w", encoding="utf-8").write(t.replace(o, os.environ["NEW"]))
+P
+  if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
+  if KNOWN_LANES_PY="$T/kl.py" OWNER_MAP_SCRIPT="$R/scripts/owner-map.sh" timeout 180 bash "$R/tests/test-owner-map.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
+}
+mp "kl.py: a retired catalog id counts"    'if str(a.get("status", "active")).lower() == "active":' 'if True:'
+mp "kl.py: the overlay is not read"        'extra = (cfg.get("ownerMap") or {}).get("knownLanes")' 'extra = None'
+mp "kl.py: no source still exits 0"        'return 0 if read and good else 1' 'return 0'
+mp "kl.py: the catalog is not read"        '            if agents:
+                read += 1' '            if False:
+                read += 1'
 echo "perturb-owner-map: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
