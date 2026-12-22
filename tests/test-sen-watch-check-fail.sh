@@ -366,6 +366,18 @@ mkdir "$TMP/st16"
 CHECK_FAIL_KILL_SOURCE=1 CHECK_FAIL_HOLD_READER=0.5 SEN_WATCH_STATE="$TMP/st16" SEN_WATCH_CHECK_SRC="echo x" CHECK_FAIL_ONCE=1 timeout 10 bash "$F" > /dev/null 2>&1; rc83=$?
 [ "$rc83" = 0 ] && pass "(r8 #3) the source killed before it opened the fifo: the follower finished its pass (no permanent block)" || fail "(r8 #3) the follower blocked (rc $rc83)"
 eq "(r8 #3) and left no fifo behind" "$(ls "$TMP/st16" | grep -c 'check-fail.fifo')" "0"
+# a killed save leaves STATE.tmp.<pid> behind: at start, under the flock, the ones whose pid is dead are removed
+reset; mkdir -p "$TMP/sw"; SW="$TMP/sw/state.json"
+bash -c 'exit 0' & DEADPID=$!; wait "$DEADPID"
+sleep 30 & LIVEPID=$!
+: > "$SW.tmp.$DEADPID"; : > "$SW.tmp.$LIVEPID"; : > "$SW.tmp.notapid"; : > "$SW.other"
+L 1 $N fail down | python3 -I "$D" "$SW" > /dev/null 2>&1
+[ ! -e "$SW.tmp.$DEADPID" ] && pass "(stale tmp) a dead pid's STATE.tmp.<pid> is gone after one run" || fail "(stale tmp) dead pid's file remains"
+[ -e "$SW.tmp.$LIVEPID" ] && pass "(stale tmp) a live pid's STATE.tmp.<pid> stays" || fail "(stale tmp) live pid's file was removed"
+[ -e "$SW.tmp.notapid" ] && [ -e "$SW.other" ] && pass "(stale tmp) a non-numeric suffix and other files stay" || fail "(stale tmp) an unrelated file was removed"
+kill "$LIVEPID" 2>/dev/null; wait "$LIVEPID" 2>/dev/null
+: > "$SW.tmp.$DEADPID"; python3 -I "$D" "$SW" < /dev/null > /dev/null 2>&1
+[ ! -e "$SW.tmp.$DEADPID" ] && pass "(stale tmp) swept even when the input is empty" || fail "(stale tmp) not swept on empty input"
 # sen-watch wiring
 grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-follow.sh" || fail "sen-watch.sh does not reference check-fail-follow.sh"
 grep -q 'kill -TERM -- "-\$CF_PID"' "$W" && grep -q 'kill -TERM "\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"

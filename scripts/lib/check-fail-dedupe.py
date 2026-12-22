@@ -21,7 +21,8 @@ the write fails (closed pipe) the process exits 1 without saving. A hard kill be
 re-announce that one fail. While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
 name+digest (an in-memory SET of digests per name, and the latest unsaved state per name overriding the loaded record, cleared by an ok/warn; consulted only then, so with a working state
 the decision is always from the freshly loaded record, never from this process's history), with one stderr line per failure kind, so an unwritable state dir does not re-announce
-every check. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
+every check. At start (under the same flock) STATE_FILE.tmp.<pid> files whose pid is not alive, left by a killed save,
+are removed. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
 new name evicts the oldest non-fail record (else the oldest record), a new fail is never refused. Unreadable / corrupt /
 wrong-shape (including the older two-element shape) state is treated as empty, one stderr line.
 
@@ -113,6 +114,44 @@ def save(path, state):
         except OSError:
             pass
         return False
+
+
+def sweep_stale(path, lockf):
+    """a killed save leaves STATE.tmp.<pid>: under the flock, remove those whose pid is not alive (never our own)"""
+    d, base = os.path.split(path)
+    try:
+        fcntl.flock(lockf, fcntl.LOCK_EX)
+    except (OSError, ValueError):
+        return                                       # no lock, no sweep: a live writer's file must not be touched
+    try:
+        pre = base + '.tmp.'
+        for fn in os.listdir(d or '.'):
+            suf = fn[len(pre):]
+            if not fn.startswith(pre) or not suf.isascii() or not suf.isdigit():
+                continue
+            pid = int(suf)
+            if pid <= 0 or pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, 0)
+                continue                             # alive
+            except PermissionError:
+                continue                             # alive, another user's
+            except ProcessLookupError:
+                pass
+            except OSError:
+                continue
+            try:
+                os.unlink(os.path.join(d, fn))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    finally:
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_UN)
+        except (OSError, ValueError):
+            pass
 
 
 def micros(ts):
@@ -220,6 +259,8 @@ def main(argv):
         warn_once('check-fail-dedupe: cannot write state (%s); fails are announced once per process' % e.__class__.__name__)
         _unwritable = True
         lockf = open(os.devnull, 'a')
+    else:
+        sweep_stale(path, lockf)
     inp = sys.stdin.buffer
     while True:
         raw = inp.readline(MAXLINE + 1)
