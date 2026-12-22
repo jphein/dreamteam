@@ -652,5 +652,23 @@ jq -e --arg c "$W/.pruning-asidek-abcdefabcdef.home" '[.kept[].clone] | index($c
 case "$(why $W/wtswap)" in *"worktree"*) ok ;; *) bad "r1 #4: the swapped worktree was not caught: why='$(why $W/wtswap)' pruned=$(pruned $W/wtswap && echo yes || echo no)" ;; esac
 [ -e "$T/swapdirty/junk.txt" ] && ok || bad "fixture: the dirty worktree is not where the swap put it"
 
+# ── #250 B, review round 2 ──────────────────────────────────────────────────────────────────────────────────────
+W=2026-10-10; cw() { echo "$B/$W/$1"; }
+# r2 #3: a run that died between writing a set-aside record and the rename aside leaves a record no directory
+# carries: it is removed, so it neither holds the emptied night nor waits for a later directory of that name
+mkdir -p "$B/$W"; printf 'gone\n' > "$(cw .pruning-gone-0123456789ab.home)"
+# r2 #4: a CLEAN clone whose name matches the record pattern is an entry like any other: judged, and moved
+mkclone "$W" .pruning-proj-0123456789ab.home
+#   and a record-named PLAIN FILE whose directory exists stays (it is that directory's record)
+mkclone "$W" .pruning-held-0123456789ab; echo dirty > "$(cw .pruning-held-0123456789ab)/u.txt"
+printf 'held\n' > "$(cw .pruning-held-0123456789ab.home)"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 B r2 run: rc $rc $(head -3 "$T/out/err")"
+[ ! -e "$(cw .pruning-gone-0123456789ab.home)" ] && ok || bad "r2 #3: an orphan set-aside record was left in its night"
+pruned "$W/.pruning-proj-0123456789ab.home" && [ ! -e "$(cw .pruning-proj-0123456789ab.home)" ] && ok \
+  || bad "r2 #4: a clean clone named like a record was not judged: why='$(why "$W/.pruning-proj-0123456789ab.home")'"
+[ -f "$(cw .pruning-held-0123456789ab.home)" ] && ok || bad "r2 #3 control: a record whose directory exists was removed"
+kept_as "$W/.pruning-held-0123456789ab" "untracked"
+
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]
