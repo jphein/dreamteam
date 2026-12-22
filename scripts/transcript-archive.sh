@@ -8,7 +8,9 @@
 # not candidates) of at least TA_MIN_BYTES (200 MB). It is MOVED to `<dest>/<host>/<project>/<session id>.jsonl`
 # (`<dest>` is TA_DEST, else `.transcriptArchive.dest` of the config with this host's overlay: `host:/abs/dir` over ssh or
 # `/abs/dir`; none configured = nothing done, exit 2) only when ALL of these hold, each read at this run:
-#   origin   Syncthing's own record says this host wrote it (scripts/lib/st_origin.py, the rule transcripts-push uses).
+#   origin   Syncthing's own record names this host as the LAST writer (scripts/lib/st_origin.py --last-writer; a
+#            session once resumed elsewhere keeps that host's version counter for ever, so transcripts-push's strict
+#            "every counter mine" would leave it archivable nowhere).
 #            ~/.claude syncs between the fleet hosts, so removing a file here removes it on every host: another
 #            host's transcript is listed, never moved, and when the origin cannot be read nothing is moved.
 #   not live no sessions/<pid>.json of a RUNNING pid names its session id; no lane-registry record (any host, live or
@@ -46,7 +48,7 @@ SESS="${TA_SESSIONS:-$HOME/.claude/sessions}"
 LEADF="${TA_LEAD_SESSION:-$HOME/.local/state/dreamteam/lead.session}"
 REG="${TA_REGISTRY:-$ROOT/scripts/lane-registry.sh}"
 ORIGIN="${TA_ORIGIN:-syncthing}"
-ORIGIN_CMD="${TA_ORIGIN_CMD:-python3 -I $ROOT/scripts/lib/st_origin.py}"
+ORIGIN_CMD="${TA_ORIGIN_CMD:-python3 -I $ROOT/scripts/lib/st_origin.py}"   # asked with --last-writer (below)
 RSYNC="${TA_RSYNC:-rsync}"
 LOCK="${TA_LOCK:-$HOME/.cache/transcript-archive.lock}"
 PROC="${TA_PROC:-/proc}"
@@ -66,8 +68,8 @@ if [[ "$DEST" == *:* ]]; then RHOST=${DEST%%:*}; DPATH=${DEST#*:}; else RHOST=""
 [[ "$DPATH" == /* ]] || { echo "transcript-archive: the destination path must be absolute: $DEST" >&2; exit 2; }
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
 at_dest() {   # one shell command at the destination, bounded
-  if [ -n "$RHOST" ]; then timeout -k 5 "$DTO" "${SSH[@]}" "$RHOST" "$1"
-  else timeout -k 5 "$DTO" bash -c "$1"; fi
+  if [ -n "$RHOST" ]; then timeout -k 5 "$DTO" "${SSH[@]}" -n "$RHOST" "$1" < /dev/null
+  else timeout -k 5 "$DTO" bash -c "$1" < /dev/null; fi
 }
 q() { printf '%q' "$1"; }
 
@@ -95,7 +97,7 @@ if [ "$ORIGIN" = off ]; then
   while IFS= read -r -d '' rec; do OWN["${rec#* }"]=1; done < "$cands"
 else
   # shellcheck disable=SC2086
-  if $ORIGIN_CMD --src "$SRC" --summary "$osum" < "$cands" > "$mine" 2>/dev/null; then
+  if $ORIGIN_CMD --last-writer --src "$SRC" --summary "$osum" < "$cands" > "$mine" 2>/dev/null; then
     mode=$(sed -n 's/^mode=\([a-z]*\).*/\1/p' "$osum")
     case "$mode" in
       syncthing|nosync|nofolder) while IFS= read -r -d '' rec; do OWN["${rec#* }"]=1; done < "$mine" ;;
@@ -163,7 +165,7 @@ dsha() { at_dest "if [ -f $(q "$1") ]; then sha256sum -- $(q "$1") | cut -d' ' -
 keep() { say "keep $1: $2"; nkeep=$((nkeep + 1)); }
 now=$(date +%s)
 
-while IFS= read -r -d '' rec; do
+while IFS= read -r -d '' -u 3 rec; do   # the list on fd 3: nothing in the loop (ssh above all) can read it away
   size=${rec%% *}; rel=${rec#* }
   f="$SRC/$rel"; proj=${rel%%/*}; base=${rel#*/}; sid=${base%.jsonl}
   if ! [[ "$proj" =~ $SAFE && "$base" =~ $SAFE ]]; then keep "$f" "a name with characters this script does not pass to the archive"; continue; fi
@@ -191,7 +193,7 @@ while IFS= read -r -d '' rec; do
   if [ "$ex" = none ]; then
     at_dest "mkdir -p -- $(q "$DPATH/$HOST/$proj")" >/dev/null 2>&1 || { say "FAILED $f: cannot make the archive dir: kept"; nfail=$((nfail + 1)); continue; }
     if [ -n "$RHOST" ]; then tgt="$RHOST:$dfile"; else tgt="$dfile"; fi
-    "$RSYNC" -a --timeout=120 --rsh="ssh -o BatchMode=yes -o ConnectTimeout=10" -- "$f" "$tgt" >/dev/null 2>&1 \
+    "$RSYNC" -a --timeout=120 --rsh="ssh -o BatchMode=yes -o ConnectTimeout=10" -- "$f" "$tgt" < /dev/null >/dev/null 2>&1 \
       || { say "FAILED $f: rsync failed: kept"; nfail=$((nfail + 1)); continue; }
   fi
   got=$(dsha "$dfile")
@@ -210,7 +212,7 @@ while IFS= read -r -d '' rec; do
     && mv -f -- "$tmk" "$mk" || { say "FAILED $f: the marker could not be written: kept"; nfail=$((nfail + 1)); continue; }
   rm -f -- "$f" || { say "FAILED $f: copied and marked, but the source could not be removed"; nfail=$((nfail + 1)); continue; }
   say "archived $f → $shown ($(mb "$s0") MB, sha256 ${lsha:0:12}…)"; ndone=$((ndone + 1))
-done < "$cands"
+done 3< "$cands"
 
 [ "$nfail" -eq 0 ] || rc=1
 if [ "$REAL" = 1 ]; then say "transcript-archive: $ndone archived, $nkeep kept, $nfail failed (real run on $HOST)"

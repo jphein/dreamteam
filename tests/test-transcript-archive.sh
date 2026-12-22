@@ -18,6 +18,7 @@ mkdir -p "$T/bin"
 # curl stub: the palace answer for a path comes from $T/palace/<basename>.json; none = an HTTP failure.
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
+[ "${TA_TEST_CURL_EATS:-0}" = 0 ] || cat > /dev/null   # a reader of stdin inside the loop
 p=""; for a in "$@"; do case "$a" in path=*) p=${a#path=};; esac; done
 f="$TA_TEST_PALACE/$(basename "$p").json"
 [ -f "$f" ] || exit 22
@@ -32,9 +33,12 @@ EOF
 # ssh stub: run the remote command here (the destination path is a local dir in the tests).
 cat > "$T/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
-while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; --) shift; break;; -*) shift;; *) shift; break;; esac; done
-echo "$*" >> "$TA_TEST_SSHLOG"
-exec bash -c "$*"
+n=0
+while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -n) n=1; shift;; --) shift; break;; -*) shift;; *) shift; break;; esac; done
+echo "n=$n $*" >> "$TA_TEST_SSHLOG"
+case "$*" in rsync\ --server*) exec bash -c "$*";; esac   # rsync's own channel: stdin is the protocol
+[ "$n" = 1 ] || [ "${TA_TEST_SSH_EATS:-0}" = 0 ] || cat > /dev/null   # real ssh forwards (reads) its stdin unless -n
+exec bash -c "$*" < /dev/null
 EOF
 chmod +x "$T/bin/"*
 
@@ -52,7 +56,7 @@ run() {   # run the script with the case's seams; output in $OUT, status in $RC
   OUT=$(env PATH="$T/bin:$PATH" TA_MIN_FREE_GB=0 TA_TEST_PALACE="$C/palace" TA_TEST_REG="$C/reg" TA_TEST_SSHLOG="$C/sshlog" \
     TA_SRC="$C/src" TA_DEST="${DEST:-$C/dest}" TA_HOST=hostx TA_MIN_BYTES=100 TA_ORIGIN=off \
     TA_PALACE_ENV="$C/penv" TA_PALACE_URL=http://palace.test TA_SESSIONS="$C/sessions" TA_LEAD_SESSION="$C/state/lead.session" \
-    TA_REGISTRY="$T/bin/lane-registry" TA_LOCK="$C/lock" ${EXTRA_ENV:-} bash "$S" "$@" 2>&1); RC=$?
+    TA_REGISTRY="$T/bin/lane-registry" TA_LOCK="$C/lock" ${EXTRA_ENV:-} bash "$S" "$@" < /dev/null 2>&1); RC=$?
 }
 printf 'PALACE_API_KEY=k\n' > "$T/penv0"
 fresh() { setup "$@"; cp "$T/penv0" "$C/penv"; }
@@ -113,12 +117,14 @@ run --real; kept "lead.session keeps it" "lead"
 fresh foreign
 cat > "$C/origin" <<'EOF'
 #!/usr/bin/env bash
+echo "$*" > "$(dirname "$0")/origin.args"
 cat > /dev/null; s=; while [ $# -gt 0 ]; do [ "$1" = --summary ] && s=$2; shift; done
 echo "mode=syncthing kept=0 foreign=1 unknown=0 failed=0" > "$s"
 EOF
 chmod +x "$C/origin"
 EXTRA_ENV="TA_ORIGIN=syncthing TA_ORIGIN_CMD=$C/origin" run --real; EXTRA_ENV=""
 kept "another host's transcript is listed, never moved" "another host"
+grep -q -- '--last-writer' "$C/origin.args" && ok "the origin filter is asked for the last-writer rule" || bad "origin args: $(cat "$C/origin.args" 2>&1)"
 # 7b. origin unknown (error mode): nothing moves
 cat > "$C/origin" <<'EOF'
 #!/usr/bin/env bash
@@ -205,6 +211,31 @@ printf '{}' > "$C/cfg.json"
 OUT=$(env PATH="$T/bin:$PATH" TA_SRC="$C/src" TA_HOST=hostx TA_CONFIG="$C/cfg.json" TA_LOCK="$C/lock" bash "$S" --real 2>&1); RC=$?
 if [ "$RC" = 2 ] && [ -f "$F" ] && grep -q "no archive destination" <<<"$OUT"; then ok "no destination configured: 2, nothing touched"
 else bad "no dest (rc=$RC) $OUT"; fi
+
+# 16c. several candidates with a destination over ssh: an ssh that reads stdin must not eat the list
+fresh remote2
+G="$C/src/-p-one/bbbbbbbb-1111-2222-3333-444444444444.jsonl"
+head -c 300 /dev/urandom | base64 -w0 > "$G"; touch -d '3 days ago' "$G"
+printf '{"exists":true,"drawers":5,"lag_s":0}\n' > "$C/palace/bbbbbbbb-1111-2222-3333-444444444444.jsonl.json"
+DEST="fakehost:$C/dest" EXTRA_ENV="TA_TEST_SSH_EATS=1 TA_TEST_CURL_EATS=1" run --real; DEST=""; EXTRA_ENV=""
+if [ "$RC" = 0 ] && [ ! -e "$F" ] && [ ! -e "$G" ] && [ "$(ls "$C/dest/hostx/-p-one" | wc -l)" = 2 ] && grep -q "2 archived" <<<"$OUT"; then
+  ok "two candidates, stdin readers in the loop: both archived (the list is on its own fd)"
+else bad "remote2 (rc=$RC) $OUT"; fi
+if grep -v ' rsync --server' "$C/sshlog" | grep -q . && ! grep -v ' rsync --server' "$C/sshlog" | grep -qv '^n=1 '; then
+  ok "every command at the destination runs ssh -n"
+else bad "ssh without -n: $(grep -v '^n=1 ' "$C/sshlog" | head -3)"; fi
+
+# 16d. the last-writer rule (st_origin.py --last-writer) against the strict one
+lw=$(python3 -I - "$R/scripts/lib" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); from st_origin import last_writer_is_me as f, origin_is_me as o
+me, B = "AAAAAAA", "BBBBBBB"
+g = lambda m, v: {"global": {"modifiedBy": m, "version": v}}
+cases = [(g(me, [me + ":1"]), True), (g(me, [B + ":1", me + ":2"]), True), (g(B, [me + ":1", B + ":2"]), False),
+  (g(B, [B + ":1"]), False), (g(me, []), False), ({"global": {"modifiedBy": me}}, False), ({}, False)]
+print(sum(f(d, me) == w for d, w in cases), len(cases), o(g(me, [B + ":1", me + ":2"]), me))
+PY
+)
+[ "$lw" = "7 7 False" ] && ok "last writer: modifiedBy me keeps a mixed vector, the strict rule still refuses it (7/7)" || bad "last-writer table: $lw"
 
 # 17. usage
 fresh usage

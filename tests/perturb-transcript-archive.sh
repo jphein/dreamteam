@@ -72,9 +72,12 @@ mutant "no marker"                    '> "$tmk" \
     && mv -f -- "$tmk" "$mk"'                                                              '> /dev/null'
 mutant "source not removed"           'rm -f -- "$f" ||'                               'true ||'
 mutant "dry run moves"                'if [ "$REAL" = 0 ]; then say "would archive' 'if false; then say "would archive'
-mutant "remote not over ssh"          'if [ -n "$RHOST" ]; then timeout -k 5 "$DTO" "${SSH[@]}" "$RHOST" "$1"' 'if false; then :'
+mutant "remote not over ssh"          'if [ -n "$RHOST" ]; then timeout -k 5 "$DTO" "${SSH[@]}" -n "$RHOST" "$1" < /dev/null' 'if false; then :'
 mutant "unknown flag accepted"        '*) usage;; esac; done'                         '*) shift;; esac; done'
 mutant "no destination still runs"     '[ -n "$DEST" ] || { echo "transcript-archive: no archive destination' 'true || { echo "transcript-archive: no archive destination'
+mutant "the list shares stdin"          'done 3< "$cands"'                               'done 3< "$cands" 0<&3'
+mutant "strict origin rule"            '$ORIGIN_CMD --last-writer --src'                '$ORIGIN_CMD --src'
+mutant "ssh may read stdin"            '"${SSH[@]}" -n "$RHOST" "$1" < /dev/null'      '"${SSH[@]}" "$RHOST" "$1"'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]
