@@ -25,6 +25,11 @@ big, quiet, regenerable ones per owner each week; it never deletes.
 mutant was retired as equivalent: dropping the symlink rule alone stays green because `du -skx <link>` measures the link
 (0 KiB) and the size floor keeps it out; the note is in the perturb file.
 
+**On the lane host (12-22 15:5x):** suite 43/0 and the 22 mutants red through the queue. Live and read-only against
+the real tree (831 entries, list to a scratch path, no check line): `warn`, 5 dirs, 5.6 G, in 5 s. Owners from the
+real map: a site clone by its origin's owner-map row, a prefix match, and two "unresolved" (one dir with no origin, one
+worktree whose `.git` pointer leads into a tree that does not sync `.git`).
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).
