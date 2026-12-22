@@ -1,0 +1,10 @@
+[Unit]
+Description=dreamteam: CHECK srv-wt-stale (big, quiet, regenerable dirs under ~/srv/wt, per owner; never deletes)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+# read only: du, lstat and /proc reads under ~/srv/wt; writes only its list and its CHECK line
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/srv-wt-stale-check.sh
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=90min
