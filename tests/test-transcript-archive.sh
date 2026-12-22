@@ -16,9 +16,13 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/ta-test.XXXXXX"); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 
 # curl stub: the palace answer for a path comes from $T/palace/<basename>.json; none = an HTTP failure.
+# Each call appends its argv (one arg per line) to $TA_TEST_CURLARGV, and a config read with `-K -` to $TA_TEST_CURLCFG.
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-[ "${TA_TEST_CURL_EATS:-0}" = 0 ] || cat > /dev/null   # a reader of stdin inside the loop
+[ -z "${TA_TEST_CURLARGV:-}" ] || { printf '%s\n' "$@"; echo "--"; } >> "$TA_TEST_CURLARGV"
+k=0; prev=""; for a in "$@"; do [ "$prev $a" != "-K -" ] || k=1; prev=$a; done
+if [ "$k" = 1 ]; then cfg=$(cat); [ -z "${TA_TEST_CURLCFG:-}" ] || printf '%s\n' "$cfg" >> "$TA_TEST_CURLCFG"
+elif [ "${TA_TEST_CURL_EATS:-0}" != 0 ]; then cat > /dev/null; fi   # a reader of stdin inside the loop
 p=""; for a in "$@"; do case "$a" in path=*) p=${a#path=};; esac; done
 f="$TA_TEST_PALACE/$(basename "$p").json"
 [ -f "$f" ] || exit 22
@@ -241,6 +245,23 @@ PY
 fresh usage
 run --bogus
 if [ "$RC" = 2 ] && [ -f "$F" ]; then ok "an unknown flag is 2, nothing touched"; else bad "usage (rc=$RC) $OUT"; fi
+
+# 18. the palace key never rides in curl's argv (ps shows argv to every user); it reaches curl as a config on stdin.
+# Positive control: the key IS in that config, and the run still reads the palace (the file is listed as would-move).
+fresh keyargv; printf 'PALACE_API_KEY=fixture-not-a-key\n' > "$C/penv"; : > "$C/argv"; : > "$C/cfg"
+EXTRA_ENV="TA_TEST_CURLARGV=$C/argv TA_TEST_CURLCFG=$C/cfg" run; EXTRA_ENV=""
+if [ -s "$C/argv" ] && ! grep -q 'fixture-not-a-key' "$C/argv"; then ok "the palace key is not in curl's argv"
+else bad "key in argv (or curl never ran): $(tr '\n' ' ' < "$C/argv")"; fi
+if grep -qx 'header = "X-API-Key: fixture-not-a-key"' "$C/cfg" && [ "$RC" = 0 ] && grep -q "would archive .*$SID.jsonl" <<<"$OUT"; then ok "the key reaches curl in a -K - config, and the palace answer is used"
+else bad "config (rc=$RC): $(cat "$C/cfg") | $OUT"; fi
+# a key a curl config line cannot carry as written: quote and backslash are escaped, never cut the header short
+fresh keyq; printf 'PALACE_API_KEY=a"b\\c\n' > "$C/penv"; : > "$C/cfg"
+EXTRA_ENV="TA_TEST_CURLCFG=$C/cfg" run; EXTRA_ENV=""
+if grep -qxF 'header = "X-API-Key: a\"b\\c"' "$C/cfg"; then ok "a quote or backslash in the key is escaped in the config"; else bad "escape: $(cat "$C/cfg")"; fi
+fresh keycr; printf 'PALACE_API_KEY=ab\rc\n' > "$C/penv"; : > "$C/cfg"
+EXTRA_ENV="TA_TEST_CURLCFG=$C/cfg" run --real; EXTRA_ENV=""
+if [ -s "$C/cfg" ]; then bad "a control character in the key: curl was called: $(cat -A "$C/cfg")"
+else kept "a control character in the key: no call, the file is kept" "control character"; fi
 
 echo "transcript-archive: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

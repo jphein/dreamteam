@@ -149,10 +149,14 @@ PY
 KEY=""
 [ -f "$PENV" ] && KEY=$(sed -n 's/^PALACE_API_KEY=//p' "$PENV" 2>/dev/null | head -n 1)
 palace() {   # "drawers lag" for path $1, or a reason on stderr and non-zero
-  local js
+  local js kq
   [ -n "$KEY" ] || { echo "no palace key in $PENV" >&2; return 1; }
   [ -n "$PURL" ] || { echo "no palace URL (PALACE_DAEMON_URL)" >&2; return 1; }
-  js=$(curl -s -f -G --max-time 30 -H "X-API-Key: $KEY" --data-urlencode "path=$1" "$PURL/status/source" 2>/dev/null) \
+  [[ "$KEY" != *[[:cntrl:]]* ]] || { echo "the palace key in $PENV holds a control character" >&2; return 1; }
+  # The key never goes in curl's argv (ps shows argv to every user): it is a curl config on stdin (`-K -`), written by
+  # printf, a builtin, so no process carries it in argv either. In a quoted config value \ and " are escaped.
+  kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}
+  js=$(printf 'header = "X-API-Key: %s"\n' "$kq" | curl -s -f -G --max-time 30 -K - --data-urlencode "path=$1" "$PURL/status/source" 2>/dev/null) \
     || { echo "the palace daemon did not answer" >&2; return 1; }
   jq -r '"\(.drawers // "x") \(.lag_s // "x")"' <<<"$js" 2>/dev/null || { echo "the palace answer is not JSON" >&2; return 1; }
 }
