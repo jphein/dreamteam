@@ -223,10 +223,11 @@ if [ -e "$allow_real" ] || [ -L "$allow_real" ]; then
         status "${DREAMTEAM_BUNDLE_DIR:-$HOME/backups/git-bundles}" "$STATE/unpushed-bundle.held" "$newlist" 2>/dev/null 9>&-) \
     || { check_line "$NAME" fail "the allowlist was not read: nothing was counted" "$OWNER"; exit $?; }
   sup=$(mktemp "$STATE/.unpushed-commits.sup.XXXXXX") || { check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
-  listed=0; lo=0; bdate=""
+  listed=0; lo=0; bdate=""; sa=0; sn=0
+  # the counts are lowered only AFTER the excused rows have left the list (issue 377 F10): until then they are only counted here
   while IFS=$'\t' read -r k a b; do
     case "$k" in
-      SUPPRESS) printf '%s\t%s\n' "$a" "$b" >> "$sup"; [ "$a" = ahead ] && ahead=$((ahead-1)) || noremote=$((noremote-1)) ;;
+      SUPPRESS) printf '%s\t%s\n' "$a" "$b" >> "$sup"; [ "$a" = ahead ] && sa=$((sa+1)) || sn=$((sn+1)) ;;
       LISTED) listed=$a ;;
       LOCALONLY) lo=$a ;;
       BUNDLED) bdate=$a ;;
@@ -235,10 +236,18 @@ if [ -e "$allow_real" ] || [ -L "$allow_real" ]; then
   done <<< "$ast"
   if [ -s "$sup" ]; then
     kept=$(mktemp "$STATE/.unpushed-commits.kept.XXXXXX") || { rm -f -- "${sup:?}"; check_line "$NAME" fail "no temp file in $STATE" "$OWNER"; exit $?; }
-    awk -F '\t' 'NR==FNR { drop[$1 "\t" $2]=1; next } !(($1 "\t" $2) in drop)' "$sup" "$newlist" > "$kept" && cat -- "$kept" > "$newlist"
+    if ! awk -F '\t' 'NR==FNR { drop[$1 "\t" $2]=1; next } !(($1 "\t" $2) in drop)' "$sup" "$newlist" > "$kept" || ! cat -- "$kept" > "$newlist"; then
+      rm -f -- "${kept:?}" "${sup:?}"
+      check_line "$NAME" fail "the allowlist could not be applied to the findings: nothing is reported" "$OWNER"; exit $?
+    fi
     rm -f -- "${kept:?}"
   fi
   rm -f -- "${sup:?}"
+  ahead=$((ahead - sa)); noremote=$((noremote - sn))
+  # and the list must still match its counts: a row excused but not removed (or removed but not excused) is never reported
+  if [ "$(wc -l < "$newlist")" != $(( ahead + noremote + errors )) ]; then
+    check_line "$NAME" fail "the findings do not match their own counts after the allowlist: nothing is reported" "$OWNER"; exit $?
+  fi
   if [ "$listed" -gt 0 ]; then
     extra=", $lo local-only by decision"
     [ -n "$bdate" ] && extra="$extra, bundled $bdate"

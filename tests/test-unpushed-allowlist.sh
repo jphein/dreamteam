@@ -196,6 +196,40 @@ helper add "$P/r1" "x" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "the editor wr
 out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t0' && printf '%s\n' "$out" | grep -q "symlink" && ok || bad "a symlinked list was read: $out"
 rm -f "${LO:?}"
 
+# --- issue 377 (follow-ups of the PR 375 review)
+# F8: a listed path must be canonical. A listed path that later became a symlink is REFUSED, never resolved again to excuse what it now points to.
+mk "$P/f8"; mk "$P/f8other"; RF8=$(realpath "$P/f8"); RO8=$(realpath "$P/f8other")
+printf '%s\tby decision\t2026-12-10\tjp\n' "$RF8" > "$LO"; printf 'no-remote\t%s\t1\t1700000000\n' "$RO8" > "$T/f8.findings"
+out=$(env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/f8.findings"); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q SUPPRESS && ok || bad "F8 control: a canonical line was not read, or excused another repo: $out"
+mv "$P/f8" "$P/f8moved"; ln -s "$P/f8other" "$P/f8"
+out=$(env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/f8.findings")
+! printf '%s\n' "$out" | grep -q SUPPRESS && printf '%s\n' "$out" | grep -q "line 1 refused: path is not canonical" && printf '%s\n' "$out" | grep -qx $'LISTED\t0' && ok || bad "F8: a listed path that became a symlink excused the repo it points to: $out"
+for spelled in "$P/./f8moved" "$P//f8moved" "$P/f8moved/" "$P/f8other/../f8moved"; do
+  printf '%s\tr\t2026-12-10\tjp\n' "$spelled" > "$LO"; out=$(status)
+  printf '%s\n' "$out" | grep -q "refused: path is not canonical" && ok || bad "F8: a non-canonical spelling ($spelled) was accepted: $out"
+done
+# add still takes a spelling that resolves inside the roots, and records the canonical path, which the reader then accepts
+rm -f "${LO:?}"; ln -s "$P/f8moved" "$P/f8alias"; helper add "$P/f8alias" "by decision" jp >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && awk -F '\t' -v p="$(realpath "$P/f8moved")" '$1==p {f=1} END{exit !f}' "$LO" && status | grep -qx $'LISTED\t1' && ok || bad "F8: add through an alias inside the roots did not record the canonical path (rc $rc): $(cat "$LO")"
+rm -f "${LO:?}"
+# (a) bundles_of anchors with \Z: a file whose name is a bundle name plus a newline is not a bundle (no false measurement warn, no date)
+mk "$P/zz"; RZ=$(realpath "$P/zz"); SZ="zz-$(printf %s "$RZ" | sha256sum | cut -c1-32)"; mkdir -p "$T/zb"; printf '%s\n' "$RZ" > "$T/zb/$SZ.path"
+: > "$T/zb/$SZ-20261215.bundle"$'\n'
+printf '%s\tr\t2026-12-10\tjp\n' "$RZ" > "$LO"; out=$(env_ python3 -I "$PYLIB" status "$T/zb" "$T/no-held" "$T/no-findings")
+printf '%s\n' "$out" | grep -q "not bundled: zz" && ! printf '%s\n' "$out" | grep -q "measurement failed" && ! printf '%s\n' "$out" | grep -q '^BUNDLED' && ok || bad "(a): a name ending in a newline was read as a bundle: $out"
+rm -f "${LO:?}"
+# no-bundle: a kind that excuses the AHEAD finding only, and is never bundled, so never "not bundled" or "stale"
+mk "$P/nb"; mk "$P/nb2"; RNB=$(realpath "$P/nb"); RNB2=$(realpath "$P/nb2")
+helper add --kind no-bundle "$P/nb" "shallow upstream clone, no local work" jp >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && awk -F '\t' -v p="$RNB" '$1==p && $5=="no-bundle" {f=1} END{exit !f}' "$LO" && ok || bad "no-bundle: add refused or wrote no kind column (rc $rc): $(cat "$LO")"
+helper add --kind no-bundle "$P/nb2" "no remote either" jp >/dev/null 2>&1
+printf 'ahead\t%s\t3\t1700000000\nno-remote\t%s\t1\t1700000000\n' "$RNB" "$RNB2" > "$T/nb.findings"
+out=$(env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/nb.findings")
+printf '%s\n' "$out" | grep -qx "SUPPRESS"$'\t'"ahead"$'\t'"$RNB" && ok || bad "no-bundle: the ahead finding was not excused: $out"
+! printf '%s\n' "$out" | grep -q "SUPPRESS.*$RNB2" && ok || bad "no-bundle: a NO-REMOTE finding was excused (that history would have no copy): $out"
+! printf '%s\n' "$out" | grep -qE "not bundled|stale bundle" && printf '%s\n' "$out" | grep -qx $'LISTED\t2' && ok || bad "no-bundle: a never-bundled repo was warned about as not bundled: $out"
+rm -f "${LO:?}"
+
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written with ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
 printf '%s\n' 'rm -f -- "$bad"' > "$T/rg.pos"; python3 -I "$RG" "$T/rg.pos" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "positive control: the rm guard check cannot see an unguarded rm"

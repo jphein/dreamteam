@@ -476,12 +476,12 @@ top=$(find "$BD" -maxdepth 1 -type f -name "$S5-*.bundle" -size 0 | wc -l); move
 cmp -s "$BD/$S5-20200101.bundle" "$T/ret5.good" && [ -e "$(bf "$P/ret5" "$(day)")" ] && ok || bad "a verified bundle was touched"
 grep -q "invalid bundle moved to invalid/" "$LOG" && ok || bad "the move was not logged: $(tail -4 "$LOG")"
 before=$(ls -R "$BD" | md5sum); bundle; after=$(ls -R "$BD" | md5sum); [ "$before" = "$after" ] && ok || bad "a second run changed the directory (not idempotent)"
-# invalid/ as a symlink (not ours to fill): nothing moves, the run still succeeds, and it says so
+# invalid/ as a symlink (not ours to fill): nothing moves, and the run FAILS (issue 377: the bound of 3 is not kept), saying so
 rm -rf "${BD:?}" "${T:?}/elsewhere6"; mkdir "$BD" "$T/elsewhere6"; mk "$P/ret6"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret6")" > "$LO"
 S6=$(st "$P/ret6"); bundle; ln -s "$T/elsewhere6" "$BD/invalid"
 for d in 20990101 20990102 20990103 20990104 20990105; do : > "$BD/$S6-$d.bundle"; done
 bundle; rc=$?
-[ "$rc" = 0 ] && [ -z "$(ls -A "$T/elsewhere6")" ] && [ "$(find "$BD" -maxdepth 1 -type f -name "$S6-*.bundle" -size 0 | wc -l)" = 5 ] && grep -q "could not be moved to invalid/" "$LOG" && ok || bad "invalid/ as a symlink was followed, or the run failed (rc $rc): $(ls -A "$T/elsewhere6")"
+[ "$rc" = 1 ] && [ -z "$(ls -A "$T/elsewhere6")" ] && [ "$(find "$BD" -maxdepth 1 -type f -name "$S6-*.bundle" -size 0 | wc -l)" = 5 ] && grep -q "failed invalid bundle could not be moved to invalid/" "$LOG" && ok || bad "invalid/ as a symlink was followed, or the run did not fail when the bound could not be kept (rc $rc): $(ls -A "$T/elsewhere6")"
 # --- round 3 on PR 379 (xreview round 3; Sen 08:33: findings 1 and 3)
 # (1) a verifier that TIMES OUT is no verdict: the existing good bundles stay where they are, are not moved, not called invalid; the run FAILS naming them
 mkdir -p "$T/gstub3"; printf '%s\n' '#!/bin/sh' 'case " $* " in *" bundle verify "*) case "$*" in *.unpushed-bundle-tmp*) ;; *) sleep 5 ;; esac ;; esac' "exec \"$REALGIT\" \"\$@\"" > "$T/gstub3/git"; chmod +x "$T/gstub3/git"
@@ -531,6 +531,21 @@ printf '%s\n' 'rm -f -- "$bad"' > "$T/rg.pos"; python3 -I "$RG" "$T/rg.pos" >/de
 printf '%s\n' 'rm -f -- "${good:?}/${x:?}"; mkdir "$y"' 'mv -T -f -- "${a:?}" "${b:?}"' 'rm -f "${G:?}/$(date)"' > "$T/rg.neg"; python3 -I "$RG" "$T/rg.neg" >/dev/null 2>&1; [ "$?" = 0 ] && ok || bad "negative control: the rm guard check flagged guarded lines"
 out=$(python3 -I "$RG" "$SR/scripts/unpushed-bundle.sh" "$SR/scripts/unpushed-commits-check.sh" "$ROOT/tests/test-unpushed-bundle.sh" "$ROOT/tests/test-unpushed-commits.sh" "$ROOT/tests/perturb-unpushed-allowlist.sh" "$ROOT/tests/probe-unpushed-bundle-unit.sh" 2>&1); rc=$?
 [ "$rc" = 0 ] && ok || bad "an unguarded deleting line: $out"
+# --- issue 377
+# F11: the bundle dir may not be, or lie inside, a root (the inspected, synced trees): 22, nothing created; also when spelled through a symlink
+for bd_ in "$P/bundles-in-root" "$V" ; do
+  rm -rf "${P:?}/bundles-in-root"; DREAMTEAM_BUNDLE_DIR="$bd_" DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" XDG_STATE_HOME="$T/state" DREAMTEAM_NOW="$NOW" HOME="$T" bash "$B" > "$T/f11.out" 2>&1; rc=$?
+  [ "$rc" = 22 ] && [ ! -e "$P/bundles-in-root" ] && grep -q "lies inside a root" "$T/f11.out" && ok || bad "F11: a bundle dir inside a root ($bd_) was used (rc $rc): $(cat "$T/f11.out")"
+done
+ln -sfn "$P" "$T/plink"
+DREAMTEAM_BUNDLE_DIR="$T/plink/viaalias" DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" XDG_STATE_HOME="$T/state" DREAMTEAM_NOW="$NOW" HOME="$T" bash "$B" > "$T/f11.out" 2>&1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$P/viaalias" ] && ok || bad "F11: a bundle dir spelled through a symlink into a root was used (rc $rc): $(cat "$T/f11.out")"
+rm -f "${T:?}/plink"
+# no-bundle: listed, never bundled, never held, no owner record; the run succeeds
+rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/nbx"; printf '%s\tshallow upstream clone\t2026-12-10\tjp\tno-bundle\n' "$(realpath "$P/nbx")" > "$LO"
+bundle; rc=$?
+[ "$rc" = 0 ] && [ "$(files "$P/nbx")" = 0 ] && [ ! -e "$BD/$(st "$P/nbx").path" ] && grep -q "nbx skipped no-bundle by decision" "$LOG" && ! grep -q "$(st "$P/nbx")" "$T/state/dreamteam/unpushed-bundle.held" && ok || bad "no-bundle: the repo was bundled, held or recorded (rc $rc): $(ls "$BD") / $(tail -2 "$LOG")"
+
 # --- units
 if command -v systemd-analyze >/dev/null 2>&1; then
   d="$T/units"; mkdir "$d"; cp "$ROOT/systemd/dreamteam-unpushed-bundle.service" "$ROOT/systemd/dreamteam-unpushed-bundle.timer" "$d/"
