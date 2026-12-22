@@ -337,6 +337,8 @@ seed; om add delta realm; [ "$?" = 6 ] && ok "a lane that is only a part of a kn
 om set alpha lane-b "2026-12-22 moved"; [ "$?" = 0 ] && grep -q $'^alpha\tlane-b' "$M" && ok "set to a known lane still works" || bad "set known: $(cat "$T/err")"
 : > "$T/none"; seed; DREAMTEAM_OWNER_MAP_LANES="$T/none" om add delta lane-a; rc=$?
 [ "$rc" = 6 ] && grep -q "no lane name could be read" "$T/err" && ok "no lane name readable: exit 6, never a pass" || bad "no names: rc=$rc $(cat "$T/err")"
+printf 'Not A Lane\n../up\n' > "$T/junk"; seed; DREAMTEAM_OWNER_MAP_LANES="$T/junk" om check; rc=$?
+[ "$rc" = 6 ] && grep -q "no lane name could be read" "$T/err" && ok "a seam of only non-names: exit 6 (each line must be a lane name)" || bad "junk seam: rc=$rc $(cat "$T/err")"
 seed; printf 'stale\tretired-lane\n' >> "$M"; om check; rc=$?
 [ "$rc" = 1 ] && [ "$(cat "$T/out")" = $'stale\tretired-lane' ] && ok "check: prints the line whose lane is unknown, exit 1" || bad "check: rc=$rc $(cat -A "$T/out")"
 seed; om check; rc=$?
@@ -353,5 +355,9 @@ seed; kl bash "$S" add k3 far-lane >/dev/null 2>&1; [ "$?" = 0 ] && ok "known: a
 seed; kl bash "$S" add k4 old-lane >/dev/null 2>&1; [ "$?" = 6 ] && ok "unknown: a retired catalog id" || bad "retired id accepted"
 seed; kl DREAMTEAM_AGENTS_CATALOG=off DREAMTEAM_HOST=nohost bash "$S" add k5 cat-lane >/dev/null 2> "$T/err"; rc=$?
 [ "$rc" = 6 ] && grep -q "no lane name could be read" "$T/err" && ok "no source readable: exit 6" || bad "no source: rc=$rc $(cat "$T/err")"
+kl DREAMTEAM_AGENTS_CATALOG=off DREAMTEAM_HOST=nohost python3 -I "$R2/scripts/lib/known_lanes.py" "$R2" > "$T/out" 2>/dev/null; rc=$?
+[ "$rc" = 1 ] && [ ! -s "$T/out" ] && ok "known_lanes.py itself: no source read is exit 1, no names" || bad "helper no source: rc=$rc $(cat "$T/out")"
+kl python3 -I "$R2/scripts/lib/known_lanes.py" "$R2" > "$T/out" 2>/dev/null; rc=$?
+[ "$rc" = 0 ] && [ "$(tr '\n' ' ' < "$T/out")" = "cat-lane far-lane plain-lane " ] && ok "known_lanes.py itself: the names, sorted, the bad overlay entry dropped, exit 0" || bad "helper ok: rc=$rc $(cat "$T/out")"
 
 echo "owner-map: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
