@@ -21,7 +21,8 @@
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
 # Exit: CMD's status · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
-# or a queue path that is a symlink or not a directory).
+# or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
+# --probe --small, that cannot read this host's name: see HOST LISTS).
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
 # checks while others are ahead, default 2).
 #
@@ -54,15 +55,21 @@
 # chosen host with this same script, so two jobs never run at once on one host, and a host taken between the look and
 # the run only means a wait there. DIR defaults to the current directory; it must exist on the chosen host (a synced tree lags, so
 # a gate runs from a clone at the PR head). On the host the job runs in DIR with ~/.local/bin and the mise shims first
-# on PATH (go, node, uv). This host in the list is run here, without ssh. No host usable: 75, CMD never ran. The exit
+# on PATH (go, node, uv). This host, found by its ROUTING name (HOST LISTS: on host lh.site-a.example, --host LH,
+# lh.site-a.example. and LH.Site-A.Example all name it; lh.site-b.example does not), is run here, without ssh; any other
+# host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
 # --small is the size class for a short job (Flow bf75f578): one that needs seconds per step sat a day in a gate host's
-# heavy queue and gave up (75), and took 9 min on the caller's host under ionice. It runs on THIS host, never on a gate
-# host: it refuses --host, and refuses (22, said) when this host's short name is in the gate list (HEAVY_RUN_HOSTS, the
-# default above; each entry compared by its short name). The job runs as `ionice -c3 nice -n 15 -- CMD`. Small jobs run
+# heavy queue and gave up (75), and took 9 min on the caller's host under ionice. It runs on THIS host, never on a
+# gate-only host: it refuses --host, and refuses (22, said) when this host's short name is in the gate list
+# (HEAVY_RUN_HOSTS, the default above) and not in the lane-host list (HEAVY_RUN_LANE_HOSTS, default "serialhub"; both
+# read as HOST LISTS, below). A lane host is a gate host that is also a lane's own host (2026-12-21: a lane
+# on serialhub could run its mutant records nowhere on its own host, the perturb bar refusing them as heavy jobs and this
+# refusal as small ones); there --small runs as on any other host, perturb and mutant jobs included. An empty
+# HEAVY_RUN_LANE_HOSTS makes every gate host gate-only, as before. The job runs as `ionice -c3 nice -n 15 -- CMD`. Small jobs run
 # one at a time through their OWN lock, HEAVY_RUN_SMALL_LOCK (default ~/.cache/heavy-small.lock), with the same queue,
 # holder file and waits as the heavy lock, which they never touch: a small job never waits on a heavy one, nor a heavy
 # one on it. --probe --small asks the small lock. --detach, --wait, --who and the cap behave as for a heavy job.
@@ -85,7 +92,8 @@
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
 #   when a CMD word's last path part names perturb or mutant, or a CMD word is a readable file (a job script) with such
-#   a word on a line that is not a comment. Run those with --small on the lane's own host. The look is by name and
+#   a word on a line that is not a comment. Run those with --small on the lane's own host (a lane host on the gate list
+#   included: the bar is for heavy runs only, and HEAVY_RUN_LANE_HOSTS never lifts it). The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
 # - MEMORY FLOOR (small class; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
@@ -95,10 +103,45 @@
 #   old place. The wait is said once and named in every waiting line and --probe; 75 with CMD not run when the floor
 #   never holds inside --wait. The floor is read again once the lock is taken; under it the lock is let go at once.
 #   --probe --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
+#
+# HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
+# --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
+# entry is lowercased. Both lists, and an explicit --host, are read once, before any class goes its way: a heavy job,
+# --small, --probe (heavy or small), --host, --detach and the cap alike. An entry (or --host) that is not a host name is
+# 22, CMD not run, nothing started: a list that cannot be read never silently drops a gate host. A host name: labels
+# split by dots, each 1-63 of a-z, 0-9 and hyphens, never starting or ending with a hyphen, none empty; one root dot
+# allowed at the end; 253 at most without it. Two uses, two rules. GATE CLASS (the --small refusal, the lane list, the
+# perturb bar): two names are the same host when their IDENTITY is: lowercased, the root dot dropped, the short name (the
+# part before the first dot); conservative, so a gate host is never missed for its domain. ROUTING (--host NAME and
+# --host auto: run here or over ssh): a name is this host only when, lowercased and its root dot dropped, it equals
+# this host's own name as read (below), or is this host's bare short name; a name in another domain is another host,
+# reached over ssh by the name as written. This host's name is read once: hostname -s, else hostname; it counts only
+# when the command that gave it succeeded and the whole of it is a host name (the rule above). A run (or --probe
+# --small) without such a name is 22: it cannot tell whether it is on a gate host. A
+# heavy --probe runs nothing and still answers. The boundary: under the DEFAULT lists gpu0 and
+# gpu1 refuse --small, and every gate host refuses a heavy perturb or mutant run. Both lists are the caller's own
+# environment, so a caller who sets them decides the exception (HEAVY_RUN_LANE_HOSTS=gpu0 lets --small run on gpu0). That
+# is configuration, the same authority that already sets the lock paths, PATH and CMD; it is not a privilege boundary,
+# and nothing here stops a same-user caller who means to get round it.
 set -uo pipefail
 
 usage() { echo "usage: heavy-run.sh [--small | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
+lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
+okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
+  local n=${1%.} re='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'
+  [ -n "$n" ] && [ "${#n}" -le 253 ] && [[ "$n" =~ $re ]]
+}
+ident() { local n; n=$(lc "$1"); printf '%s' "${n%%.*}"; }   # the GATE CLASS identity, never routing (the root dot goes with the domain): see HOST LISTS
+hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in the header). Never call it inside $( ): it exits
+  local t e parts=(); HL=()
+  t=$(printf '%s' "$2" | LC_ALL=C tr 'A-Z' 'a-z'); t=$(printf '%s' "$t" | LC_ALL=C tr ',;\t\r\n' '     ')
+  read -r -a parts <<< "$t"
+  for e in "${parts[@]}"; do
+    okname "$e" || { echo "heavy-run: $1 holds an entry that is not a host name: $(clean "$e" 64) (entries are host names, separated by spaces, tabs, newlines, commas or semicolons)" >&2; exit 22; }
+    HL+=("$e")
+  done
+}
 
 WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
@@ -125,13 +168,31 @@ WAIT=$((10#$WAIT))
 [ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
 [ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
 GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
-if [ "$CLASS" = small ]; then   # this host only, never a gate host (see the header)
+LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane's own host: --small runs there (see the header)
+# Both lists, an explicit --host and this host's name are read here, once, before any class goes its way (a heavy job,
+# --small, --probe, --host, --detach, the cap): a list that cannot be read is 22 for every one of them (HOST LISTS).
+hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}")
+hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}")
+if [ -n "$HOST" ] && [ "$HOST" != auto ]; then okname "$(lc "$HOST")" || { echo "heavy-run: not a host name: $(clean "$HOST" 64)" >&2; exit 22; }; fi
+myname() {   # sets MYNAME; 0 only when a hostname call succeeded and the whole of what it gave is a host name (HOST LISTS)
+  MYNAME=$(hostname -s 2>/dev/null) || MYNAME=$(hostname 2>/dev/null) || { MYNAME=""; return 1; }
+  okname "$(lc "$MYNAME")" || { MYNAME=""; return 1; }
+}
+MYID=""; MYFULL=""   # the gate identity (short), and this host's own name for routing (lowercased, no root dot)
+if myname; then MYFULL=$(lc "$MYNAME"); MYFULL=${MYFULL%.}; MYID=${MYFULL%%.*}; fi
+islocal() {   # $1 a host name: this host, for ROUTING only (HOST LISTS): its own name, or its bare short name
+  local n; n=$(lc "$1"); n=${n%.}
+  [ -n "$MYFULL" ] && { [ "$n" = "$MYFULL" ] || [ "$n" = "$MYID" ]; }
+}
+if [ "$PROBE" = 0 ] || [ "$CLASS" = small ]; then   # every run, and --probe --small: fail closed without a name
+  [ -n "$MYID" ] || { echo "heavy-run: cannot read this host's name (hostname -s, else hostname: failed, or not a host name), so cannot tell whether it is a gate host; CMD not run" >&2; exit 22; }
+fi
+if [ "$CLASS" = small ]; then   # this host only, never a gate-only host (see the header)
   [ -z "$HOST" ] || { echo "heavy-run: --small runs on this host; it does not go with --host" >&2; exit 22; }
-  SHORT=$(hostname -s 2>/dev/null || hostname); SHORT=${SHORT%%.*}
-  [ -n "$SHORT" ] || { echo "heavy-run: --small cannot read this host's name, so cannot tell it is not a gate host" >&2; exit 22; }
-  read -r -a GL <<< "$GATES"
+  SHORT=$MYID; onlane=0
+  for l in "${LL[@]}"; do [ "$(ident "$l")" != "$SHORT" ] || onlane=1; done
   for g in "${GL[@]}"; do
-    [ "${g%%.*}" != "$SHORT" ] || { echo "heavy-run: --small never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS; run it as a heavy job (without --small)" >&2; exit 22; }
+    [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --small never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --small)" >&2; exit 22; }
   done
 fi
 perturbish() {   # a CMD word whose last path part names perturb/mutant, or a job script that runs one (see the header)
@@ -143,10 +204,9 @@ perturbish() {   # a CMD word whose last path part names perturb/mutant, or a jo
   return 1
 }
 if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the header)
-  ME0=$(hostname -s 2>/dev/null || hostname); ME0=${ME0%%.*}; ongate=0
-  read -r -a GL0 <<< "$GATES"
+  ongate=0
   if [ "$HOST" = auto ]; then ongate=1
-  else tgt=${HOST:-$ME0}; tgt=${tgt%%.*}; for g in "${GL0[@]}"; do [ "${g%%.*}" != "$tgt" ] || ongate=1; done; fi
+  else tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); for g in "${GL[@]}"; do [ "$(ident "$g")" != "$tgt" ] || ongate=1; done; fi
   if [ "$ongate" = 1 ] && perturbish "$@"; then
     echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
   fi
@@ -181,13 +241,10 @@ if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "
 fi
 
 if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's lock is never touched here
-  okname() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; }
-  if [ "$HOST" = auto ]; then read -r -a HOSTS <<< "$GATES"; else HOSTS=("$HOST"); fi
+  if [ "$HOST" = auto ]; then HOSTS=("${GL[@]}"); else HOSTS=("$HOST"); fi   # every name already checked, above
   [ "${#HOSTS[@]}" -ge 1 ] || { echo "heavy-run: HEAVY_RUN_HOSTS is empty" >&2; exit 22; }
-  for h in "${HOSTS[@]}"; do okname "$h" || { echo "heavy-run: not a host name: $(clean "$h" 64)" >&2; exit 22; }; done
   [ -n "$DIR" ] || DIR=$PWD
   SELF=${HEAVY_RUN_REMOTE_SCRIPT:-$(readlink -f -- "$0")}
-  ME=$(hostname -s 2>/dev/null || hostname)
   SSH=${HEAVY_RUN_SSH:-ssh}
   q() { printf '%q' "$1"; }
   # the look, by the host's own heavy-run --probe (the queue and the lock): 0 free · 75 busy · 22 a copy that refuses
@@ -195,7 +252,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   probe="cd -- $(q "$DIR") 2>/dev/null || exit 3; [ -f $(q "$SELF") ] || exit 4; bash $(q "$SELF") --probe >/dev/null 2>&1"
   pick=""; busy=""; seen=()
   for h in "${HOSTS[@]}"; do
-    if [ "$h" = "$ME" ]; then bash -c "$probe" < /dev/null; r=$?
+    if islocal "$h"; then bash -c "$probe" < /dev/null; r=$?   # this host, by its routing name; ssh gets $h
     else "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$h" "$probe" < /dev/null; r=$?; fi
     case $r in
       0) seen+=("$h free"); pick=$h; break ;;
@@ -213,10 +270,10 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   run="cd -- $(q "$DIR") && export PATH=\"\$HOME/.local/bin:\$HOME/.local/share/mise/shims:\$PATH\""
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
-  att=""; [ "$pick" != "$ME" ] || att=" --attached"
+  att=""; ! islocal "$pick" || att=" --attached"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO") --"
   for a in "$@"; do run="$run $(q "$a")"; done
-  if [ "$pick" = "$ME" ]; then exec bash -c "$run"; fi
+  if islocal "$pick"; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
 fi
 POLL=${HEAVY_RUN_POLL:-60}

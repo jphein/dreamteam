@@ -19,6 +19,11 @@
 # --small: this host only, under ionice -c3 nice -n 15 (stubbed), on its own lock apart from the heavy one (default
 # ~/.cache/heavy-small.lock), --probe --small; 22 with --host or on a gate host (by short name, the default list too); the
 # class is named on the pick line, in the holder file and on a detached unit's first log line; cap and detach stay small.
+# A gate host that is also a lane host (HEAVY_RUN_LANE_HOSTS, default serialhub) runs --small, perturb jobs included; a
+# gate-only host still refuses; the heavy perturb bar is unchanged there; an empty lane list restores the refusal.
+# Host lists (18i, 18j): both read before any class runs, names checked label by label, gate hosts found by the
+# lowercased short name, and a heavy run with no host name is 22. 18k: this host's name counts only from a hostname
+# call that succeeded and only when all of it is a host name. 18l: routing keeps the domain (another domain is ssh).
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -331,7 +336,14 @@ HEAVY_RUN_HOSTS="ok -bad" bash "$S" --host auto -- touch "$T/ran15l" 2>/dev/null
 [ $rc -eq 22 ] && [ ! -e "$T/ran15l" ] && ok "a bad name in HEAVY_RUN_HOSTS: 22" || bad "bad list: rc $rc"
 HEAVY_RUN_HOSTS="" bash "$S" --host auto -- touch "$T/ran15l" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran15l" ] && ok "an empty HEAVY_RUN_HOSTS: 22" || bad "empty list: rc $rc"
-# 15m. the look is the host's own --probe, so a live run QUEUED there (lock free) makes it busy, never a free pick
+# 15m. --host auto reads the list as the --small refusal and the perturb bar do: commas and newlines separate, case folds
+STUB_DOWN=ha HEAVY_RUN_HOSTS=$'HA,\nhb' bash "$S" --host auto -- bash -c "$where" "$T/w15m" 2> "$T/e15m"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/w15m" 2>/dev/null)" = "$T/hosts/hb" ] && grep -q 'ha unreachable (rc 255); hb free' "$T/e15m" \
+  && ok "--host auto: a comma and newline list, upper case, read entry by entry" || bad "15m: rc $rc $(cat "$T/e15m")"
+# 15m. the look is the host's own --probe, so a live run QUEUED there (lock free) makes it busy, never a free pick.
+# The output file from the case above is removed first: it holds a path under $T, and the perturb bar reads a readable
+# CMD word as a job script, so a $T whose path names perturb (the mutant runner's own temp dir) made this case refused
+rm -f -- "$T/w15m"
 sleep 4 & SP=$!; BG=$SP
 waitfor "[ -r /proc/$SP/stat ]"
 mkdir -p "$T/hosts/ha/.cache/heavy-job.lock.queue"; : > "$T/hosts/ha/.cache/heavy-job.lock"
@@ -472,6 +484,7 @@ sleep 1; [ $rc -eq 75 ] && [ ! -e "$T/ran17h" ] && grep -q 'could not start the 
 # job needing seconds per mutant sat a day in a gate host's heavy queue and gave up (75); run here it took 9 min. Stub
 # ionice and nice (first on PATH, as 16c stubs env) log their arguments and run the rest: no test reads real priorities.
 export HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host here
+export HEAVY_RUN_LANE_HOSTS=""   # no lane hosts until 18h: 18e's refusals must not depend on which host runs the suite
 SH="$T/small.holder"; ME=$(hostname -s 2>/dev/null || hostname)
 mkdir -p "$T/prio" "$T/hn"
 cat > "$T/prio/ionice" <<'EOF'
@@ -567,7 +580,283 @@ head -n 1 "$T/d17/small.log" | grep -q '^heavy-run: unit heavy-run-small-d-[0-9]
   && ok "the small unit's log: first line the class, the job small, last line its status (3)" || bad "18g log: $(cat "$T/d17/small.log")"
 head -n 1 "$T/d17/job.log" | grep -q '^heavy-run: unit heavy-run-lane_x-[0-9]*-[0-9]*\.service, class heavy, started 20' \
   && ok "a heavy unit's log: first line names class heavy" || bad "18g heavy log: $(head -n 1 "$T/d17/job.log")"
-unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_HOSTS STUB_PRIO_LOG
+# 18h. a lane host that is also a gate host (HEAVY_RUN_LANE_HOSTS, default "serialhub"; 2026-12-21): --small runs there,
+# a perturb or mutant job included, under the same priority and small lock; a gate-only host still refuses (22); a heavy
+# perturb job there is still barred; an empty lane list restores the refusal; a lane host off the gate list is as before.
+# The host name is the stub's (STUB_HOSTNAME), never this machine's. Job files are relative: the bar reads their text,
+# and a harness may put $T under a directory whose name says perturb.
+mkdir -p t18h
+printf 'touch t18h/ran-p\n' > t18h/perturb-y.sh
+printf '#!/bin/sh\nbash t18h/perturb-y.sh\n' > t18h/job-m.sh
+hn() { PATH="$T/prio:$T/hn:$PATH" STUB_HOSTNAME=$1 env "${@:2}"; }   # NAME [VAR=val...] CMD...: as host NAME, priorities stubbed
+: > "$STUB_PRIO_LOG"
+hn lh.example HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" --small --wait 20 --who lane-h -- bash t18h/perturb-y.sh 2> "$T/e18h1"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && grep -qx 'heavy-run: on this host (lh), class small' "$T/e18h1" \
+  && ok "--small on a lane host that is also a gate host: a perturb job runs" || bad "18h lane+gate perturb: rc $rc $(cat "$T/e18h1")"
+sed -n 1p "$STUB_PRIO_LOG" | grep -q '^ionice -c3 nice -n 15 -- bash t18h/perturb-y.sh' \
+  && ok "--small on a lane+gate host: still under ionice -c3 nice -n 15" || bad "18h priority: [$(tr '\n' ' ' < "$STUB_PRIO_LOG")]"
+rm -f t18h/ran-p
+hn lh HEAVY_RUN_HOSTS="go lh.example.lan" HEAVY_RUN_LANE_HOSTS="lh.example.lan" bash "$S" --small --wait 20 -- bash t18h/job-m.sh 2> "$T/e18h2"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "--small on a lane+gate host (dotted entries): a job script that runs a perturb runs" || bad "18h job script: rc $rc $(cat "$T/e18h2")"
+rm -f t18h/ran-p
+hn lh HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" --small --wait 20 --who lane-h -- bash -c "cat '$SH' > '$T/s18h'" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && grep -q '^who=lane-h host=lh class=small ' "$T/s18h" && ok "--small on a lane+gate host: the small lock, class=small" || bad "18h holder: rc $rc $(cat "$T/s18h" 2>/dev/null)"
+hn go HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18h3"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'this host (go) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS' "$T/e18h3" \
+  && ok "--small on a gate-only host beside a lane host: 22, said, CMD not run" || bad "18h gate-only: rc $rc $(cat "$T/e18h3")"
+for w in "--wait 5 --" "--host lh --wait 5 --" "--host auto --wait 5 --"; do
+  # shellcheck disable=SC2086
+  hn lh HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" $w bash t18h/perturb-y.sh 2> "$T/e18h4"; rc=$?
+  [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'never runs on a gate host' "$T/e18h4" \
+    && ok "a heavy perturb job aimed at a lane+gate host ($w): still barred (22)" || bad "18h heavy bar [$w]: rc $rc $(cat "$T/e18h4")"
+done
+hn lh HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="" bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18h5"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'this host (lh) is in HEAVY_RUN_HOSTS' "$T/e18h5" \
+  && ok "an empty HEAVY_RUN_LANE_HOSTS: --small on a gate host is 22 again" || bad "18h empty lane list: rc $rc $(cat "$T/e18h5")"
+hn lo HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lo" bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "a lane host off the gate list: --small runs, as before" || bad "18h lane only, small: rc $rc"
+rm -f t18h/ran-p
+hn lo HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lo" bash "$S" --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "a lane host off the gate list: a heavy perturb runs here, as before" || bad "18h lane only, heavy: rc $rc"
+rm -f t18h/ran-p
+# the defaults: the first default gate host that is not a default lane host refuses; one on both lists runs
+lane1=$(sed -n 's/.*HEAVY_RUN_LANE_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)
+gonly=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | tr ' ' '\n' | grep -vxF -- "${lane1:-none}" | head -n 1)
+[ "$lane1" = serialhub ] && ok "default HEAVY_RUN_LANE_HOSTS: serialhub" || bad "default lane list: '$lane1'"
+hn "$lane1" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ -n "$lane1" ] && [ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "--small on a host of both default lists ($lane1): runs" || bad "18h default lane: rc $rc"
+rm -f t18h/ran-p
+hn "$gonly" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ -n "$gonly" ] && [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && ok "--small on a default gate-only host ($gonly): 22" || bad "18h default gate-only [$gonly]: rc $rc"
+hn "$lane1" env -u HEAVY_RUN_HOSTS HEAVY_RUN_LANE_HOSTS="" bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ -n "$lane1" ] && [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && ok "an empty HEAVY_RUN_LANE_HOSTS is empty, not the default: $lane1 refuses (22)" || bad "18h empty is default: rc $rc"
+# 18i. the boundary, with hosts written out (never read from the script), and the host lists (HOST LISTS in the header):
+# spaces, tabs, newlines, commas and semicolons separate; case folds on both sides; an entry that is not a host name is 22.
+printf 'touch t18h/ran-m\n' > t18h/mutant-z.sh
+nojob() { [ ! -e t18h/ran-p ] && [ ! -e t18h/ran-m ]; }
+hn0() { rm -f t18h/ran-p t18h/ran-m; hn "$@"; }   # hn with no job marker left from an earlier check (a red one leaves it)
+dflt() { local h=$1; shift; hn0 "$h" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS "$@"; }   # as host h, both lists unset
+for h in gpu0 gpu1; do
+  for j in t18h/perturb-y.sh t18h/mutant-z.sh; do
+    dflt "$h" bash "$S" --small --wait 5 -- bash "$j" 2> "$T/e18i"; rc=$?
+    [ $rc -eq 22 ] && nojob && grep -q "this host ($h) is in HEAVY_RUN_HOSTS" "$T/e18i" \
+      && ok "default lists, $h: --small $j is 22" || bad "18i $h small $j: rc $rc $(cat "$T/e18i")"
+    dflt "$h" bash "$S" --wait 5 -- bash "$j" 2> "$T/e18i"; rc=$?
+    [ $rc -eq 22 ] && nojob && grep -q 'never runs on a gate host' "$T/e18i" \
+      && ok "default lists, $h: a heavy $j is barred (22)" || bad "18i $h heavy $j: rc $rc $(cat "$T/e18i")"
+  done
+done
+dflt serialhub bash "$S" --wait 5 -- bash t18h/job-m.sh 2> "$T/e18i"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'never runs on a gate host' "$T/e18i" \
+  && ok "default lists, serialhub: a heavy job script whose text runs a perturb is barred (22)" || bad "18i serialhub script text: rc $rc $(cat "$T/e18i")"
+dflt serialhub bash "$S" --wait 5 -- bash t18h/mutant-z.sh 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "default lists, serialhub: a heavy mutant job is barred (22)" || bad "18i serialhub heavy mutant: rc $rc"
+dflt serialhub bash "$S" --small --wait 5 -- bash t18h/mutant-z.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-m ] && ok "default lists, serialhub: --small runs a mutant job (control)" || bad "18i serialhub small mutant: rc $rc"
+rm -f t18h/ran-m
+# case: an upper-case host name, upper-case entries
+dflt GPU0 bash "$S" --small --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18i"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'this host (gpu0) is in HEAVY_RUN_HOSTS' "$T/e18i" && ok "host name GPU0: --small is 22" || bad "18i GPU0 small: rc $rc $(cat "$T/e18i")"
+dflt GPU0 bash "$S" --wait 5 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "host name GPU0: a heavy perturb is barred (22)" || bad "18i GPU0 heavy: rc $rc"
+dflt SERIALHUB bash "$S" --small --wait 5 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "host name SERIALHUB: --small runs (the lane entry matches by case too)" || bad "18i SERIALHUB small: rc $rc"
+rm -f t18h/ran-p
+dflt gpu1 HEAVY_RUN_HOSTS="SERIALHUB GPU1" bash "$S" --small --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18i"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'this host (gpu1) is in HEAVY_RUN_HOSTS' "$T/e18i" && ok "upper-case entries: gpu1 --small is 22" || bad "18i upper entries: rc $rc $(cat "$T/e18i")"
+# separators: a multi-line list, a comma list, semicolons, a tab and an empty entry
+for spec in $'gpu1|serialhub\ngpu0 gpu1' 'gpu0|serialhub,gpu0,gpu1' $'gpu1|serialhub;;\tgpu1'; do
+  h=${spec%%|*}; gl=${spec#*|}
+  dflt "$h" HEAVY_RUN_HOSTS="$gl" bash "$S" --small --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18i"; rc=$?
+  [ $rc -eq 22 ] && nojob && grep -q "this host ($h) is in HEAVY_RUN_HOSTS" "$T/e18i" \
+    && ok "list [$(printf '%s' "$gl" | tr '\n\t' '/>')], $h: --small is 22" || bad "18i sep small [$gl]: rc $rc $(cat "$T/e18i")"
+  dflt "$h" HEAVY_RUN_HOSTS="$gl" bash "$S" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18i"; rc=$?
+  [ $rc -eq 22 ] && nojob && grep -q 'never runs on a gate host' "$T/e18i" \
+    && ok "list [$(printf '%s' "$gl" | tr '\n\t' '/>')], $h: a heavy perturb is barred (22)" || bad "18i sep heavy [$gl]: rc $rc $(cat "$T/e18i")"
+done
+hn0 lh HEAVY_RUN_HOSTS="go,lh" HEAVY_RUN_LANE_HOSTS="x;lh" bash "$S" --small --wait 5 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "a comma gate list and a semicolon lane list: the lane host runs --small" || bad "18i sep lane: rc $rc"
+rm -f t18h/ran-p
+# an entry that is not a host name: 22, said, on any host (never dropped)
+hn0 lo HEAVY_RUN_HOSTS="go bad/name" HEAVY_RUN_LANE_HOSTS="lo" bash "$S" --small --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18i"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'HEAVY_RUN_HOSTS holds an entry that is not a host name: bad/name' "$T/e18i" \
+  && ok "a gate entry that is not a host name: --small is 22, said" || bad "18i bad gate small: rc $rc $(cat "$T/e18i")"
+hn0 lo HEAVY_RUN_HOSTS="go bad/name" bash "$S" --wait 5 -- touch t18h/ran-p 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "a gate entry that is not a host name: a heavy job is 22" || bad "18i bad gate heavy: rc $rc"
+hn0 lh HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh -x" bash "$S" --small --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18i"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'HEAVY_RUN_LANE_HOSTS holds an entry that is not a host name: -x' "$T/e18i" \
+  && ok "a lane entry that is not a host name: 22, said" || bad "18i bad lane: rc $rc $(cat "$T/e18i")"
+# --host auto finds this host in the list by case too: it runs here, never over ssh
+hn LH HEAVY_RUN_HOSTS="lh" HEAVY_RUN_SSH="$T/no-ssh" bash "$S" --host auto --wait 5 -- bash -c 'echo "$HOME" > "$0"' "$T/w18i" 2> "$T/e18i"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/w18i" 2>/dev/null)" = "$HOME" ] && ok "--host auto: host name LH matches entry lh, runs here" || bad "18i auto case: rc $rc $(cat "$T/e18i")"
+# 18j. both lists are read before anything starts, for every class: a heavy job here, --host auto, --host NAME, --detach,
+# and a probe (heavy or small). A bad entry in either list is 22: no job, no ssh, no unit. Controls: the same runs with
+# good lists answer 0. The stub ssh logs every host it is asked for (STUB_LOG), the stub systemd-run every unit.
+SL="$T/sshlog18j"
+SSHV=(HEAVY_RUN_SSH="$SB/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$SL")   # env words: through the stub ssh
+for cls in "--wait 5" "--host auto --wait 5" "--host go --wait 5" "--detach $T/d17/j18.log --wait 5"; do
+  for lists in "HEAVY_RUN_HOSTS=go HEAVY_RUN_LANE_HOSTS=lo,bad/name" "HEAVY_RUN_HOSTS=go,bad/name HEAVY_RUN_LANE_HOSTS=lo"; do
+    : > "$SL"; : > "$STUB_SDR_LOG"; rm -f t18h/ran-d
+    # shellcheck disable=SC2086
+    hn0 lo $lists "${SSHV[@]}" bash "$S" $cls -- touch "$PWD/t18h/ran-d" 2> "$T/e18j"; rc=$?
+    sleep 0.2   # a unit the stub started runs on its own: give a wrongly started one time to leave its marker
+    [ $rc -eq 22 ] && nojob && [ ! -e t18h/ran-d ] && [ ! -s "$SL" ] && [ ! -s "$STUB_SDR_LOG" ] \
+      && grep -q 'holds an entry that is not a host name: bad/name' "$T/e18j" \
+      && ok "a bad list entry ($lists), a heavy job [$cls]: 22, no job, no ssh, no unit" || bad "18j [$cls] [$lists]: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18j")"
+  done
+done
+for cls in "--probe" "--probe --small"; do
+  for lists in "HEAVY_RUN_HOSTS=go HEAVY_RUN_LANE_HOSTS=lo,bad/name" "HEAVY_RUN_HOSTS=go,bad/name HEAVY_RUN_LANE_HOSTS=lo"; do
+    # shellcheck disable=SC2086
+    hn lo $lists bash "$S" $cls > "$T/o18j" 2> "$T/e18j"; rc=$?
+    [ $rc -eq 22 ] && grep -q 'holds an entry that is not a host name: bad/name' "$T/e18j" \
+      && ok "a bad list entry ($lists), $cls: 22" || bad "18j [$cls] [$lists]: rc $rc $(cat "$T/o18j" "$T/e18j")"
+  done
+  # shellcheck disable=SC2086
+  hn lo HEAVY_RUN_HOSTS=go HEAVY_RUN_LANE_HOSTS=lo bash "$S" $cls > /dev/null 2>&1; rc=$?
+  [ $rc -eq 0 ] && ok "good lists, $cls: 0 (control)" || bad "18j control [$cls]: rc $rc"
+done
+rm -f t18h/ran-d
+# a host name is checked label by label (each 1-63 of a-z, 0-9 and -, no edge hyphen), one root dot allowed at the end,
+# 253 at most without it. Positive controls: a name longer than 63 in all, a name of 253, a trailing root dot.
+l63=$(printf 'a%.0s' $(seq 1 63)); l61=$(printf 'b%.0s' $(seq 1 61)); l62=$(printf 'b%.0s' $(seq 1 62)); l64=$(printf 'c%.0s' $(seq 1 64))
+long="$l63.$l61.example"; n253="$l63.$l63.$l63.$l61"; n254="$l63.$l63.$l63.$l62"
+[ ${#n253} -eq 253 ] && [ ${#n254} -eq 254 ] && [ ${#long} -gt 63 ] || bad "18j: the test's own names are not the lengths it says"
+for e in "$long" "$n253" "$n253." "lh.example." "lh."; do
+  hn0 lo HEAVY_RUN_HOSTS="go $e" bash "$S" --small --wait 5 -- touch t18h/ran-p 2> "$T/e18j"; rc=$?
+  [ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "a gate entry of ${#e} chars (${e:0:12}...${e: -6}): a host name (--small elsewhere runs)" || bad "18j good name [$e]: rc $rc $(cat "$T/e18j")"
+done
+hn0 lh HEAVY_RUN_HOSTS="go lh.example." bash "$S" --small --wait 5 -- touch t18h/ran-p 2> "$T/e18j"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'this host (lh) is in HEAVY_RUN_HOSTS' "$T/e18j" && ok "gate entry lh.example. (root dot): host lh refuses --small" || bad "18j root-dot gate: rc $rc $(cat "$T/e18j")"
+hn0 lh HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh." bash "$S" --small --wait 5 -- touch t18h/ran-p 2> "$T/e18j"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "lane entry lh. (root dot): host lh runs --small" || bad "18j root-dot lane: rc $rc $(cat "$T/e18j")"
+for t in "$long" "$n253."; do   # the look and the run each call ssh, both to the name as written
+  : > "$SL"; rm -f "$T/w18j"
+  env "${SSHV[@]}" bash "$S" --host "$t" --wait 5 -- bash -c 'echo "$HOME" > "$0"' "$T/w18j" 2> "$T/e18j"; rc=$?
+  [ $rc -eq 0 ] && [ "$(cat "$T/w18j" 2>/dev/null)" = "$T/hosts/$t" ] && [ "$(sort -u "$SL")" = "$t" ] \
+    && ok "--host of ${#t} chars: a host name, run there over ssh as written" || bad "18j --host long [$t]: rc $rc $(cat "$T/e18j")"
+done
+for e in gpu0- gpu0..example gpu0.-example gpu0.example- -gpu0 gpu0.. . "$l64" "$l64.example" "$n254" "$n254." "gpu_0"; do
+  hn0 lo HEAVY_RUN_HOSTS="go $e" bash "$S" --small --wait 5 -- touch t18h/ran-p 2> "$T/e18j"; rc=$?
+  [ $rc -eq 22 ] && nojob && grep -q 'HEAVY_RUN_HOSTS holds an entry that is not a host name' "$T/e18j" \
+    && ok "gate entry '${e:0:16}' (${#e} chars): not a host name, 22" || bad "18j bad name [$e]: rc $rc $(cat "$T/e18j")"
+  : > "$SL"
+  hn0 lo "${SSHV[@]}" bash "$S" --host "$e" --wait 5 -- touch t18h/ran-p 2> "$T/e18j"; rc=$?
+  [ $rc -eq 22 ] && nojob && [ ! -s "$SL" ] && ok "--host '${e:0:16}': not a host name, 22, no ssh" || bad "18j bad --host [$e]: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18j")"
+done
+# routing (--host NAME, --host auto): this host is its own name as read, lowercased, no root dot, or its bare short
+# name. Each runs here (this test's HOME), never over ssh. (The stub's -s gives the short name, so its own name is lh.)
+for c in "lh|--host LH" "lh|--host lh." "LH|--host LH" "LH|--host lh" "lh|--host auto|LH." "LH|--host auto|lh,go"; do
+  IFS='|' read -r me opt gl <<< "$c"; : > "$SL"; rm -f "$T/w18j"
+  # shellcheck disable=SC2086
+  hn "$me" HEAVY_RUN_HOSTS="${gl:-go}" "${SSHV[@]}" bash "$S" $opt --wait 5 -- bash -c 'echo "$HOME" > "$0"' "$T/w18j" 2> "$T/e18j"; rc=$?
+  [ $rc -eq 0 ] && [ "$(cat "$T/w18j" 2>/dev/null)" = "$HOME" ] && [ ! -s "$SL" ] \
+    && ok "host $me, $opt${gl:+ (list $gl)}: runs here, no ssh" || bad "18j here [$c]: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18j")"
+done
+: > "$SL"; rm -f "$T/w18j"   # control: another host is still reached over ssh, by the name as written
+hn lh HEAVY_RUN_HOSTS=go "${SSHV[@]}" bash "$S" --host Go.Example. --wait 5 -- bash -c 'echo "$HOME" > "$0"' "$T/w18j" 2> "$T/e18j"; rc=$?
+[ $rc -eq 0 ] && [ "$(sort -u "$SL")" = "Go.Example." ] && [ "$(cat "$T/w18j" 2>/dev/null)" = "$T/hosts/Go.Example." ] \
+  && ok "host lh, --host Go.Example.: over ssh, the name as written (control)" || bad "18j ssh control: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18j")"
+# a name with a domain is not this host's own name (lh) nor its bare short name: over ssh, never run here. --host
+# NAME gets ssh by the name as written; --host auto by the list's entry (lists are lowercased).
+for c in "lh|--host lh.example||lh.example" "lh|--host LH.Example.||LH.Example." "lh|--host auto|lh.example.|lh.example." \
+         "LH|--host auto|Lh.Example.,go|lh.example."; do
+  IFS='|' read -r me opt gl want <<< "$c"; : > "$SL"; rm -f "$T/w18j"
+  # shellcheck disable=SC2086
+  hn "$me" HEAVY_RUN_HOSTS="${gl:-go}" "${SSHV[@]}" bash "$S" $opt --wait 5 -- bash -c 'echo "$HOME" > "$0"' "$T/w18j" 2> "$T/e18j"; rc=$?
+  [ $rc -eq 0 ] && [ "$(sort -u "$SL")" = "$want" ] && [ "$(cat "$T/w18j" 2>/dev/null)" = "$T/hosts/$want" ] \
+    && ok "host $me, $opt${gl:+ (list $gl)}: another domain, over ssh to $want" || bad "18j there [$c]: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18j")"
+done
+# the perturb bar finds a gate host by the same identity: a perturb job aimed at --host LH.Example. is barred (gate lh)
+: > "$SL"
+hn0 lo HEAVY_RUN_HOSTS="go lh" "${SSHV[@]}" bash "$S" --host LH.Example. --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18j"; rc=$?
+[ $rc -eq 22 ] && nojob && [ ! -s "$SL" ] && grep -q 'never runs on a gate host' "$T/e18j" \
+  && ok "a heavy perturb job, --host LH.Example. (gate lh): barred (22), no ssh" || bad "18j bar identity: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18j")"
+# a heavy run that cannot read this host's name is 22, as --small is: it cannot tell whether the perturb bar applies
+for opt in "--wait 5" "--host auto --wait 5" "--host go --wait 5"; do
+  for me in "" "."; do
+    : > "$SL"
+    # shellcheck disable=SC2086
+    hn0 "$me" HEAVY_RUN_HOSTS=go "${SSHV[@]}" bash "$S" $opt -- touch t18h/ran-p 2> "$T/e18j"; rc=$?
+    [ $rc -eq 22 ] && nojob && [ ! -s "$SL" ] && grep -q "cannot read this host's name" "$T/e18j" \
+      && ok "no host name ('$me'), a heavy job [$opt]: 22, said, no ssh" || bad "18j no name [$opt] ['$me']: rc $rc $(cat "$T/e18j")"
+  done
+done
+hn "" HEAVY_RUN_HOSTS=go bash "$S" --probe > /dev/null 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "no host name: a heavy --probe still answers (it runs nothing)" || bad "18j probe no name: rc $rc"
+# 18k. this host's name counts only when a hostname call succeeded and the WHOLE of what it gave is a host name (HOST
+# LISTS). A stub hostname answers -s and the plain call each with its own output and status.
+mkdir -p "$T/hn2"
+cat > "$T/hn2/hostname" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = -s ]; then o=${STUB_HN_S_OUT-}; r=${STUB_HN_S_RC:-0}; else o=${STUB_HN_OUT-}; r=${STUB_HN_RC:-0}; fi
+[ -z "$o" ] || printf '%s\n' "$o"
+exit "$r"
+EOF
+chmod +x "$T/hn2/hostname"
+hk() { rm -f t18h/ran-p t18h/ran-m; PATH="$T/prio:$T/hn2:$PATH" env "$@"; }   # [STUB_HN_*=...] [VAR=val...] CMD...
+# the fallback: -s fails, the plain call succeeds with a good name, and that name is the one used
+hk STUB_HN_S_RC=1 STUB_HN_OUT=lo HEAVY_RUN_HOSTS=go HEAVY_RUN_LANE_HOSTS="" bash "$S" --small --wait 5 -- touch t18h/ran-p 2> "$T/e18k"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && grep -qx 'heavy-run: on this host (lo), class small' "$T/e18k" \
+  && ok "-s fails, hostname gives lo: --small runs here as lo" || bad "18k fallback: rc $rc $(cat "$T/e18k")"
+hk STUB_HN_S_RC=1 STUB_HN_OUT=gpu0.example env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" --small --wait 5 -- touch t18h/ran-p 2> "$T/e18k"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'this host (gpu0) is in HEAVY_RUN_HOSTS' "$T/e18k" \
+  && ok "-s fails, hostname gives gpu0.example: default lists, --small is 22 (the fallback name is read)" || bad "18k fallback gpu0: rc $rc $(cat "$T/e18k")"
+# both calls fail, with text on stdout (from both, from the fallback only, from -s only): no name, 22 for every
+# gate-relevant path; a heavy --probe still answers
+for outs in "lo|lo" "|lo" "lo|"; do
+  so=${outs%%|*}; po=${outs#*|}
+  for cls in "--small --wait 5 --" "--wait 5 --" "--host go --wait 5 --" "--host auto --wait 5 --"; do
+    : > "$SL"
+    # shellcheck disable=SC2086
+    hk STUB_HN_S_RC=1 STUB_HN_S_OUT="$so" STUB_HN_RC=1 STUB_HN_OUT="$po" HEAVY_RUN_HOSTS=go HEAVY_RUN_LANE_HOSTS="" "${SSHV[@]}" bash "$S" $cls touch t18h/ran-p 2> "$T/e18k"; rc=$?
+    [ $rc -eq 22 ] && nojob && [ ! -s "$SL" ] && grep -q "cannot read this host's name" "$T/e18k" \
+      && ok "both hostname calls fail, stdout [-s '$so', plain '$po'] [$cls]: 22, said, no job, no ssh" || bad "18k both fail [$outs] [$cls]: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18k")"
+  done
+done
+hk STUB_HN_S_RC=1 STUB_HN_S_OUT=lo STUB_HN_RC=1 STUB_HN_OUT=lo HEAVY_RUN_HOSTS=go bash "$S" --probe --small > /dev/null 2> "$T/e18k"; rc=$?
+[ $rc -eq 22 ] && grep -q "cannot read this host's name" "$T/e18k" && ok "both hostname calls fail: --probe --small is 22" || bad "18k both fail probe small: rc $rc $(cat "$T/e18k")"
+hk STUB_HN_S_RC=1 STUB_HN_S_OUT=lo STUB_HN_RC=1 STUB_HN_OUT=lo HEAVY_RUN_HOSTS=go bash "$S" --probe > /dev/null 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "both hostname calls fail: a heavy --probe still answers (it runs nothing)" || bad "18k both fail heavy probe: rc $rc"
+# malformed text from a call that succeeded (a space, an underscore, an empty label), by -s or by the fallback: no
+# name, 22, under the default lists too (gpu0's real name inside it never lets --small or a job through)
+for spec in "s|gpu0 x" "s|gpu0_x" "s|gpu0..example" "s|lo x" "p|gpu0_x" "p|gpu0..example"; do
+  how=${spec%%|*}; nm=${spec#*|}
+  if [ "$how" = s ]; then hv=(STUB_HN_S_OUT="$nm"); by="-s"; else hv=(STUB_HN_S_RC=1 STUB_HN_OUT="$nm"); by="the fallback"; fi
+  for cls in "--small --wait 5 --" "--wait 5 --"; do
+    # shellcheck disable=SC2086
+    hk "${hv[@]}" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" $cls touch t18h/ran-p 2> "$T/e18k"; rc=$?
+    [ $rc -eq 22 ] && nojob && grep -q "cannot read this host's name" "$T/e18k" \
+      && ok "hostname ($by) gives '$nm' [$cls]: not a host name, 22" || bad "18k malformed [$spec] [$cls]: rc $rc $(cat "$T/e18k")"
+  done
+done
+# 18l. routing keeps the domain (HOST LISTS): on host lh.site-a.example (-s fails, the plain call gives the full name)
+# a name in another domain is another host, over ssh by the name as written; the same name in another case or with a
+# root dot, and the bare short name, are this host. The gate class stays the short name (a negative control).
+LA=(STUB_HN_S_RC=1 STUB_HN_OUT=lh.site-a.example)
+for c in "--host lh.site-b.example||lh.site-b.example" "--host auto|lh.site-b.example|lh.site-b.example" \
+         "--host auto|LH.SITE-B.EXAMPLE.,go|lh.site-b.example."; do
+  IFS='|' read -r opt gl want <<< "$c"; : > "$SL"; rm -f "$T/w18k"
+  # shellcheck disable=SC2086
+  hk "${LA[@]}" HEAVY_RUN_HOSTS="${gl:-go}" "${SSHV[@]}" bash "$S" $opt --wait 5 -- bash -c 'echo "$HOME" > "$0"' "$T/w18k" 2> "$T/e18k"; rc=$?
+  [ $rc -eq 0 ] && [ "$(sort -u "$SL")" = "$want" ] && [ "$(cat "$T/w18k" 2>/dev/null)" = "$T/hosts/$want" ] \
+    && ok "host lh.site-a.example, $opt${gl:+ (list $gl)}: another domain, over ssh to $want" || bad "18l there [$c]: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18k")"
+done
+: > "$SL"; rm -f "$T/w18k"   # the same collision when -s gives the short name lh
+hk STUB_HN_S_OUT=lh HEAVY_RUN_HOSTS=go "${SSHV[@]}" bash "$S" --host lh.site-b.example --wait 5 -- bash -c 'echo "$HOME" > "$0"' "$T/w18k" 2> "$T/e18k"; rc=$?
+[ $rc -eq 0 ] && [ "$(sort -u "$SL")" = lh.site-b.example ] && [ "$(cat "$T/w18k" 2>/dev/null)" = "$T/hosts/lh.site-b.example" ] \
+  && ok "host lh (-s), --host lh.site-b.example: over ssh" || bad "18l there short: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18k")"
+for c in "--host LH.Site-A.Example." "--host lh.site-a.example" "--host lh" "--host LH" "--host auto|LH.SITE-A.EXAMPLE." "--host auto|lh,go"; do
+  IFS='|' read -r opt gl <<< "$c"; : > "$SL"; rm -f "$T/w18k"
+  # shellcheck disable=SC2086
+  hk "${LA[@]}" HEAVY_RUN_HOSTS="${gl:-go}" "${SSHV[@]}" bash "$S" $opt --wait 5 -- bash -c 'echo "$HOME" > "$0"' "$T/w18k" 2> "$T/e18k"; rc=$?
+  [ $rc -eq 0 ] && [ "$(cat "$T/w18k" 2>/dev/null)" = "$HOME" ] && [ ! -s "$SL" ] \
+    && ok "host lh.site-a.example, $opt${gl:+ (list $gl)}: this host, runs here, no ssh" || bad "18l here [$c]: rc $rc ssh [$(cat "$SL")] $(cat "$T/e18k")"
+done
+hk "${LA[@]}" HEAVY_RUN_HOSTS="go lh.site-b.example" HEAVY_RUN_LANE_HOSTS="" bash "$S" --small --wait 5 -- touch t18h/ran-p 2> "$T/e18k"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'this host (lh) is in HEAVY_RUN_HOSTS' "$T/e18k" \
+  && ok "host lh.site-a.example, gate entry lh.site-b.example: --small still 22 (gate class by short name)" || bad "18l gate class: rc $rc $(cat "$T/e18k")"
+unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_HOSTS HEAVY_RUN_LANE_HOSTS STUB_PRIO_LOG
 # lane-tmp. The job runs through scripts/lane-tmp-run.sh beside this script: its TMPDIR is a private directory,
 # ~/.cache/hr/<id> (short: headroom for a unix socket under it), gone after the run, whatever --who or LANE. A --host run is
 # wrapped on the far side, by that tree's copy, under that host's HOME (the stub ssh's per-host HOME).
