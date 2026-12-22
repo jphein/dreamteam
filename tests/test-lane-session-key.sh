@@ -135,7 +135,10 @@ import os, sys
 a = sys.argv[1:]
 if len(a) >= 3 and a[0] == "-I" and a[1] == "-c":
     pre = ('import os\nopen(os.environ["EUID_FIRED"], "w").close()\n'
-           'os.geteuid = os.getuid = (lambda u: lambda: u)(int(os.environ["EUID_AS"]))\n')
+           'os.geteuid = (lambda u: lambda: u)(int(os.environ["EUID_AS"]))\n'
+           'os.getuid = (lambda u: lambda: u)(int(os.environ.get("UID_AS") or os.environ["EUID_AS"]))\n'
+           'if os.environ.get("SHORT_READ"):\n'
+           '    os.read = (lambda r, k: lambda fd, n: r(fd, min(n, k)))(os.read, int(os.environ["SHORT_READ"]))\n')
     os.execv(sys.executable, [sys.executable, "-I", "-c", pre + a[2]] + a[3:])
 os.execv(sys.executable, [sys.executable] + a)
 EOS
@@ -148,6 +151,31 @@ copied "control: the same euid shim at this user's own uid"
 rm -f "$T/euid.fired"; go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS=4242
 [ -e "$T/euid.fired" ] || bad "not this user's: the judge never ran under the euid shim"
 not_copied "an allowlist that is not this user's (the judge's euid moved to 4242)" "not a listed placeholder"
+# (xreview r3 on dt#545, finding 3) the owner is judged against the EFFECTIVE uid: the shim gives the judge different
+# real and effective ids, so a check made on getuid() instead goes red one way or the other
+rm -f "$T/euid.fired"; go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS="$(id -u)" UID_AS=4242
+[ -e "$T/euid.fired" ] || bad "euid this user's, uid 4242: the judge never ran under the euid shim"
+copied "the judge's euid is this user's, its real uid 4242"
+rm -f "$T/euid.fired"; go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS=4242 UID_AS="$(id -u)"
+[ -e "$T/euid.fired" ] || bad "euid 4242, uid this user's: the judge never ran under the euid shim"
+not_copied "the judge's euid 4242, its real uid this user's" "not a listed placeholder"
+# (xreview r3 on dt#545, findings 1 and 2) the allowlist is read whole: os.read may return less than asked, so the
+# judge reads to EOF or past 1 MiB. The same shim forces short reads (SHORT_READ bytes per call); first the control.
+rm -f "$T/euid.fired"; go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS="$(id -u)" SHORT_READ=7
+[ -e "$T/euid.fired" ] || bad "short reads: the judge never ran under the shim"
+copied "control: short reads of 7 bytes still find the listed hash"
+{ printf '%s' "$(cat "$T/ph.sha256")"; printf 'X\n'; } > "$T/trunc.sha256"; chmod 600 "$T/trunc.sha256"
+go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS="$(id -u)" SHORT_READ=64 LANE_PLACEHOLDER_LIST="$T/trunc.sha256"
+not_copied "a first field of the listed hash plus X, read 64 bytes at a time" "not a listed placeholder"
+PHSZ=$(stat -c %s "$T/ph.sha256")
+{ cat "$T/ph.sha256"; head -c $((1048576 - PHSZ)) /dev/zero | tr '\0' '#'; } > "$T/mib.sha256"; chmod 600 "$T/mib.sha256"
+{ cat "$T/mib.sha256"; printf '#'; } > "$T/mib1.sha256"; chmod 600 "$T/mib1.sha256"
+[ "$(stat -c %s "$T/mib.sha256")" = 1048576 ] && [ "$(stat -c %s "$T/mib1.sha256")" = 1048577 ] \
+  || bad "fixture: the 1 MiB allowlists are $(stat -c %s "$T/mib.sha256") and $(stat -c %s "$T/mib1.sha256") bytes"
+go LANE_PLACEHOLDER_LIST="$T/mib.sha256"; copied "an allowlist of exactly 1 MiB, the listed hash first"
+go LANE_PLACEHOLDER_LIST="$T/mib1.sha256"; not_copied "an allowlist of 1 MiB + 1, the listed hash first" "not a listed placeholder"
+go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS="$(id -u)" SHORT_READ=4096 LANE_PLACEHOLDER_LIST="$T/mib1.sha256"
+not_copied "an allowlist of 1 MiB + 1 read 4096 bytes at a time" "not a listed placeholder"
 # (finding 1) the allowlist is opened ONCE and judged on that open file: a file swapped in after any check, here one
 # writable by others that lists the credential-shaped value, is never read; one swapped for a FIFO never hangs the
 # launch. Seam: shims for stat (after its mode read: the last check the r1 code made by path) and python3 (before it
