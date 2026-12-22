@@ -155,6 +155,7 @@ def edge_deltas(prev, cur, info):
 class Feed:
     def __init__(self):
         self.prev_subjects = None
+        self.seen = {}        # host -> the lanes last read there (name, pane), re-emitted while it is unreachable
 
     def tick(self):
         info, names = registry()
@@ -174,7 +175,13 @@ class Feed:
             data, err = got[h]
             out_hosts.append({"name": h, "reachable": data is not None, "sampled_at": data.get("sampled_at") if data else None})
             if not data:
+                for name, pane in self.seen.get(h, []):
+                    lanes.append({"name": name, "host": h, "pane": pane, "model": None, "ctx_pct": None,
+                                  "state": "unknown", "lines": [], "redactions": 0, "raven_last": None,
+                                  "error": "host unreachable" + (f" ({err})" if err else "")})
                 continue
+            if h in LANE_HOSTS:
+                self.seen[h] = [(ln.get("name"), ln.get("pane")) for ln in data.get("lanes") or []]
             if h in GATE_HOSTS:
                 for u in data.get("gate") or []:
                     units.setdefault(u["lane"], []).append({**u, "host": h})

@@ -153,6 +153,19 @@ is "unreachable host says so" "$(fq '[(h["name"], h["reachable"]) for h in d["ho
 is "spire's lane is sen with its flow row" "$(fq '(d["lanes"][0]["name"], d["lanes"][0]["flow"]["row"])')" "('sen', 'b2')"
 is "first tick: no edges" "$(fq 'd["edges"]')" "[]"
 case "$(cat "$F")" in *"$TOKEN"*) bad "the token reached fleet.json" ;; *) ok ;; esac
+# a host read once and then unreachable: its lanes stay, unknown, no lines
+cat > "$T/bin/ssh" <<EOF2
+#!/bin/bash
+[ -e "$T/down" ] && exit 255
+shift 4; host=\$1; shift; HEARTH_TMUX="$T/bin/tmux" HEARTH_SYSTEMCTL="$T/bin/systemctl" HEARTH_MAILDIR="$T/mail" HEARTH_CACHE="$T/cache" HEARTH_PROC="$T/proc" bash -c "\$*"
+EOF2
+chmod +x "$T/bin/ssh"
+R=$(HEARTH_HOSTS=serialhub HEARTH_SSH="$T/bin/ssh -o BatchMode=yes -o ConnectTimeout=4" HEARTH_REMOTE_COLLECT="$H/hearth_collect.py" \
+    HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" python3 -I -c "
+import sys, os; sys.path.insert(0, '$H'); import hearth_feed as F
+f = F.Feed(); a = f.tick(); open('$T/down', 'w').close(); b = f.tick()
+print([(l['name'], l['state'], len(l['lines'])) for l in a['lanes']], [(l['name'], l['state'], l['lines'], l['pane'], l['error'][:16]) for l in b['lanes']], b['hosts'][0]['reachable'])")
+is "an unreachable host keeps its last lanes as unknown" "$R" "[('sen', 'busy', 7)] [('sen', 'unknown', [], '%1', 'host unreachable')] False"
 
 echo "test-hearth-feed: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
