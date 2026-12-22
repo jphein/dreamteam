@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: CHECK scratch-ignore daily at 05:25
+[Timer]
+OnCalendar=*-*-* 05:25:00
+Persistent=true
+[Install]
+WantedBy=timers.target

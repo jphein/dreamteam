@@ -6,6 +6,22 @@
 #   sudo scripts/fleet-mount.sh uninstall   stop and disable both units, then remove exactly the files written here
 #                                           (a step that does not work leaves the files and exits 3);
 #                                           the mount point directory and the package stay
+#   scripts/fleet-mount.sh scratch-ignore   AS THE LANE USER (root is refused): for every ~/Projects/<p>/scratch that
+#                                           is a symlink into the share, make sure ~/Projects/.stignore has the line
+#                                           `/<p>/scratch` (idempotent: only missing lines are appended). install runs
+#                                           it as the invoking user (SUDO_USER).
+#   scripts/fleet-mount.sh scratch-check    CHECK scratch-ignore[-<host>]: ok when every such scratch has its line,
+#                                           fail naming each one that has not (rc 1). Read only.
+#
+# ONE TRANSPORT FOR SCRATCH (Flow row 1777a3e4, Sen 12-22 08:2x). A project's scratch that lives on the share
+# (`~/Projects/<p>/scratch -> <mount point>/scratch/<p>`) reaches a lane host over NFS and NEVER through Syncthing:
+# ~/Projects is a Syncthing folder, and a symlink in it that Syncthing does not ignore is retried on every pull
+# ("traverses symlink"; on a lane host 12-22 05:00-05:15: about 7k syslog lines a minute, 23 GB, / full). So each such
+# scratch has its `/<p>/scratch` line in that host's ~/Projects/.stignore (a per-host file Syncthing never syncs),
+# written by scratch-ignore and checked by scratch-check. Not a bind mount: a bind of the share into the folder
+# would give the same files two transports (Syncthing and NFS), turn a soft-NFS error into an error storm in the
+# Syncthing log, pin the automount (it could never go idle), and leave ESTALE handles across a server restart.
+# The symlink is read with readlink and never resolved, so neither mode touches the share.
 #
 # What it installs: /etc/systemd/system/srv-fleet.mount and srv-fleet.automount for
 #   10.0.6.11:/srv/fleet  on  /srv/fleet   (nfs4; override with FLEET_SHARE_SOURCE / FLEET_SHARE_MOUNTPOINT)
@@ -34,8 +50,9 @@
 # Exit: 0 ok · 1 drift (check) · 2 precondition (not root, no nfs client, bad argument) · 3 a step did not work.
 set -uo pipefail
 MODE="${1:-}"
-case "$MODE" in install|check|uninstall) ;; *) echo "usage: fleet-mount.sh install|check|uninstall" >&2; exit 2 ;; esac
-[ "$#" -eq 1 ] || { echo "usage: fleet-mount.sh install|check|uninstall" >&2; exit 2; }
+USAGE="usage: fleet-mount.sh install|check|uninstall|scratch-ignore|scratch-check"
+case "$MODE" in install|check|uninstall|scratch-ignore|scratch-check) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+[ "$#" -eq 1 ] || { echo "$USAGE" >&2; exit 2; }
 
 ROOT="${FLEET_MOUNT_ROOT:-}"
 SRC="${FLEET_SHARE_SOURCE:-10.0.6.11:/srv/fleet}"
@@ -101,11 +118,64 @@ lock() {   # one install/uninstall at a time on this host; the lock file lives i
   exec 8>> "$lf" || { echo "fleet-mount: cannot open the lock in $UDIR" >&2; exit 3; }
   flock -n 8 || { echo "fleet-mount: another fleet-mount run holds the lock; nothing changed" >&2; exit 3; }
 }
+# ── scratch on the share: the ignore lines (scratch-ignore, scratch-check) ──────────────────────────────────────
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+PROJ="${FLEET_MOUNT_PROJECTS:-$HOME/Projects}"
+IGN="$PROJ/.stignore"
+IGN_HEAD='// fleet-mount.sh scratch-ignore: scratch on the fleet share reaches this host over NFS only, never through Syncthing'
+share_scratch() {   # one line per <p> whose scratch is a symlink into $MP: "ok <p>" or "bad <p>" (a name we cannot write)
+  local d p t
+  for d in "$PROJ"/*/; do
+    p=$(basename -- "$d")
+    [ -L "$PROJ/$p/scratch" ] || continue
+    t=$(readlink -- "$PROJ/$p/scratch") || continue
+    case "$t" in "$MP"/*) ;; *) continue ;; esac
+    if [[ "$p" =~ ^[A-Za-z0-9._-]+$ ]]; then echo "ok $p"; else echo "bad $p"; fi
+  done
+}
+has_line() {   # the exact pattern /<p>/scratch, bare or with the (?d) prefix, trailing blanks ignored
+  [ -f "$IGN" ] && awk -v w="/$1/scratch" '{ l = $0; sub(/^\(\?d\)/, "", l); sub(/[ \t\r]+$/, "", l) } l == w { f = 1 } END { exit !f }' "$IGN"
+}
 need_root() {
   [ "${FLEET_MOUNT_SKIP_ROOT:-0}" = 1 ] || [ "$(id -u)" = 0 ] || { echo "fleet-mount: $MODE needs root (sudo)" >&2; exit 2; }
 }
 
 case "$MODE" in
+  scratch-ignore)
+    if [ "${FLEET_MOUNT_SKIP_ROOT:-0}" != 1 ] && [ "${FLEET_MOUNT_UID:-$(id -u)}" = 0 ]; then
+      echo "fleet-mount: scratch-ignore runs as the lane user, not root (the .stignore is theirs)" >&2; exit 2
+    fi
+    if [ -L "$IGN" ] || { [ -e "$IGN" ] && [ ! -f "$IGN" ]; }; then echo "fleet-mount: $IGN is a symlink or not a regular file; nothing changed" >&2; exit 3; fi
+    add=(); n=0
+    while read -r k p; do
+      [ -n "$p" ] || continue
+      if [ "$k" = bad ]; then echo "fleet-mount: $PROJ/$p/scratch links into the share but its name has characters outside [A-Za-z0-9._-]: no line written; rename it" >&2; continue; fi
+      n=$((n + 1)); has_line "$p" || add+=("/$p/scratch")
+    done < <(share_scratch)
+    [ "${#add[@]}" -gt 0 ] || { echo "ok    $n share-backed scratch dir(s), every one already ignored in $IGN"; exit 0; }
+    {
+      [ -s "$IGN" ] && [ -n "$(tail -c 1 -- "$IGN")" ] && printf '\n'
+      grep -qxF -- "$IGN_HEAD" "$IGN" 2>/dev/null || printf '%s\n' "$IGN_HEAD"
+      printf '%s\n' "${add[@]}"
+    } >> "$IGN" || { echo "fleet-mount: could not append to $IGN" >&2; exit 3; }
+    for l in "${add[@]}"; do echo "added $l to $IGN"; done
+    echo "Syncthing reads the new lines at its next scan of the folder"
+    exit 0
+    ;;
+  scratch-check)
+    . "$(dirname "$SELF")/lib/check-line.sh"
+    NAME=$(check_name scratch-ignore); n=0; miss=()
+    while read -r k p; do
+      [ -n "$p" ] || continue
+      n=$((n + 1))
+      if [ "$k" = bad ] || ! has_line "$p"; then miss+=("/$p/scratch"); fi
+    done < <(share_scratch)
+    if [ "$n" = 0 ]; then check_line "$NAME" ok "no scratch here links into the share ($MP)" "daily, owner Sen"; exit $?; fi
+    if [ "${#miss[@]}" = 0 ]; then check_line "$NAME" ok "$n share-backed scratch dirs, every one ignored by Syncthing here" "daily, owner Sen"; exit $?; fi
+    m=$(printf '%s, ' "${miss[@]}"); m=${m%, }
+    check_line "$NAME" fail "${#miss[@]} of $n share-backed scratch dirs not ignored by Syncthing here: $m" "fleet-mount.sh scratch-ignore as the lane user, owner Sen"
+    exit 1
+    ;;
   check)
     drift=0
     same "$(mount_text)" "$MOUNT_U" && echo "ok    $MOUNT_U" || { echo "DRIFT $MOUNT_U (absent or not as shipped)"; drift=1; }
@@ -142,6 +212,16 @@ case "$MODE" in
     "$SC" daemon-reload || { echo "fleet-mount: daemon-reload did not work; nothing enabled" >&2; exit 3; }
     "$SC" enable --now "$unit.automount" >/dev/null 2>&1 || { echo "fleet-mount: could not enable $unit.automount" >&2; exit 3; }
     echo "enabled $unit.automount (the share mounts at first use of $MP)"
+    # the ignore lines for scratch on the share, written AS the invoking user (their file; a root write would change
+    # nothing about ownership on append, but root must not decide what the user's Syncthing folder holds by itself)
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+      uproj="${FLEET_MOUNT_PROJECTS:-$(getent passwd "$SUDO_USER" | cut -d: -f6)/Projects}"
+      # shellcheck disable=SC2086
+      ${FLEET_MOUNT_AS_USER:-runuser -u} "$SUDO_USER" -- env FLEET_SHARE_MOUNTPOINT="$MP" FLEET_MOUNT_PROJECTS="$uproj" bash "$SELF" scratch-ignore \
+        || echo "fleet-mount: scratch-ignore as $SUDO_USER did not work; run 'fleet-mount.sh scratch-ignore' as $SUDO_USER" >&2
+    else
+      echo "scratch-ignore not run: no invoking user (SUDO_USER); run 'fleet-mount.sh scratch-ignore' as the lane user"
+    fi
     # A share that is mounted RIGHT NOW keeps the options it was mounted with: rewritten units apply at the next
     # mount. Say so; never remount under a lane that may be writing.
     if [ "$rewrote" = 1 ] && [ "$("$SC" is-active "$unit.mount" 2>/dev/null)" = active ]; then
