@@ -125,7 +125,7 @@ gcap=$(sed -n 's/.*HEAVY_RUN_MAX_HOLD:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
 [ "$gcap" = 3600 ] && ok "default hold cap 3600 s" || bad "default cap: $gcap"
 HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_MAX_HOLD=1 bash "$S" --small --wait 10 -- bash -c "cat '$T/small.holder' > '$T/h6s'; sleep 2; exit 6" 2>/dev/null; rc=$?
 [ $rc -eq 6 ] && ok "a small job has no hold cap" || bad "small capped: rc $rc"
-grep -q 'slot=1/1 cwd=' "$T/h6s" && ok "a small job: one slot, no until=" || bad "small holder: $(cat "$T/h6s")"
+grep -q 'slot=1/1 long-after=[0-2][0-9]:[0-5][0-9] cwd=' "$T/h6s" && ! grep -q ' until=' "$T/h6s" && ok "a small job: one slot, no until= (only the 15-min long-after mark)" || bad "small holder: $(cat "$T/h6s")"
 
 # 7. TERM to the wrapper reaches the job's whole process group
 bash "$S" --wait 10 -- bash -c "sleep 30 & echo \$! > '$T/c7'; sleep 30" & wp=$!
