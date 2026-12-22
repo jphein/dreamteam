@@ -5,7 +5,10 @@ bar refuses a heavy perturb or mutant job on those same hosts. So a lane whose o
 mutant records nowhere on its own host. Round 2 follows the cross-model review of round 1 (MERGE-AFTER-FIXES): host lists must not
 fail open, the boundary is written down, and more literal controls were added. Round 3 follows the review of round 2
 (six findings): both lists are read before any class runs, host names are checked label by label, this host is found by
-one identity, and a heavy run with no host name is refused.
+one identity, and a heavy run with no host name is refused. Round 4 follows the review of round 3 (MERGE-AFTER-FIXES;
+items 2, 3 and 6 are this PR's, items 4 and 5 are older and tracked apart): this host's name counts only when the
+hostname call that gave it succeeded and all of it is a host name, routing keeps the domain, and the mutant records are
+written down. Main was merged in first (one header conflict, both sides kept).
 
 The spec:
 - A new list, `HEAVY_RUN_LANE_HOSTS` (default `serialhub`). A host on both lists may run `--small` jobs, perturb and mutant jobs
@@ -32,21 +35,48 @@ The spec:
   - This host is found by one identity everywhere: lowercased, the short name (what comes before the first dot, so the
     root dot goes with the domain). It is used for the `--small` refusal, the lane list, the perturb bar, `--host NAME` and
     `--host auto`. ssh still gets the name as written. Before, `--host LH` on host `lh`, `--host lh.example`, `--host lh.`,
-    and an auto entry `lh.example.` went over ssh instead of running here.
+    and an auto entry `lh.example.` went over ssh instead of running here. (Round 4 keeps this identity for the gate
+    class only; routing keeps the domain, below.)
   - A run that cannot read this host's name is 22 for a heavy job too (the same message as `--small`: "cannot read this
     host's name"). The check covers every run and `--probe --small`. A heavy `--probe` runs nothing and still answers.
   - `--host auto`: order, selection, the look and the wait are unchanged for lists of lowercase short names. What changed:
     how entries are read (separators and case, round 2), which names are accepted (labels, round 3), and how this host is
-    found (identity, round 3). An entry `lh.example.` on host `lh` now runs here, where round 2 used ssh.
+    found (identity, round 3). An entry `lh.example.` on host `lh` ran here at round 3; since round 4 it goes over ssh
+    again, as on main.
+- **Review round 3, fixed in round 4.**
+  - Item 2, this host's name: `MYNAME=$(hostname -s 2>/dev/null || hostname)` took whatever text came out, whatever the
+    status. Both calls failing with text on stdout, or a call that succeeded with malformed text (`gpu0 x`, `gpu0_x`,
+    `gpu0..example`), gave an identity outside the default gate list, so `--small` ran on a gate-only host. Now
+    `myname()` takes `hostname -s` when it succeeds, else `hostname` when that succeeds, and the whole name must pass the
+    host-name rule above; otherwise there is no name, and every run and `--probe --small` is 22 ("cannot read this
+    host's name"), as the empty name was. A heavy `--probe` still answers.
+  - Item 3, routing: `ident()` dropped the domain, so on host `lh.site-a.example` an explicit `--host lh.site-b.example`
+    (or such an auto entry) ran here instead of over ssh. The two uses are now apart. The gate class (the `--small`
+    refusal, the lane list, the perturb bar) keeps `ident()`: lowercased, root dot dropped, short name. Routing
+    (`islocal()`: the look, `--attached` for the inner run, and the run itself) counts a name as this host only when,
+    lowercased and with its root dot dropped, it equals this host's own name as read, or is this host's bare short name.
+    A name in another domain is another host. Where `hostname -s` gives the short name, this host's own full name is
+    not known, so `--host lh.site-a.example` there goes over ssh to itself, as it did on main.
+  - Item 6: the mutant records at the round-3 head are below, in place of "not run".
 - **The boundary (round 2).** Under the default lists, gpu0 and gpu1 refuse `--small`, and every gate host refuses a heavy perturb or
   mutant run. Both lists are the caller's own environment, so a same-user caller who sets them decides the exception
   (`HEAVY_RUN_LANE_HOSTS=gpu0` lets `--small` run on gpu0). That is configuration authority, the same that already sets the lock
   paths, PATH and CMD. It is not a privilege boundary. The script header says so.
 - No guard path, so the guard round cap does not apply.
 
-**Suites:** `tests/test-heavy-run.sh`, new sections 18h, 18i and (round 3) 18j, plus 15m; 256 checks in all. Section 18 exports
+**Suites:** `tests/test-heavy-run.sh`, new sections 18h, 18i, (round 3) 18j and (round 4) 18k and 18l, plus 15m; 297
+checks in all. Section 18 exports
 `HEAVY_RUN_LANE_HOSTS=""`, so 18e's refusals, which use the real short name, do not change with the host that runs the suite. The
-host name always comes from the stub `hostname` (`STUB_HOSTNAME`), never the machine's own.
+host name always comes from the stub `hostname` (`STUB_HOSTNAME`; in 18k and 18l a second stub that answers `-s` and the
+plain call each with its own output and status), never the machine's own.
+- Round 4, red first: the round-4 test against the round-3 head's script (ddb65c8) gave 264 passed and 33 failed, every
+  one by behaviour (rc 0 where 22 was due, or a run here where ssh was due): 18j's four "another domain" cases (which
+  ran here at round 3); 18k's twelve both-calls-fail cases, `--probe --small` with both failing, and ten of the twelve
+  malformed-name cases (the other two, `gpu0..example` under `--small`, were 22 at round 3 too, refused as gpu0 for the
+  wrong reason; their heavy-job pairs ran, rc 0); 18l's four "another domain" cases. The controls passed there as they
+  should: the fallback (two), the heavy `--probe` with no name, the six "this host" routing cases, the gate class on
+  another domain, and 18j's two new "this host" cases. Green: 297/0. `tests/test-heavy-run-capacity.sh` (73 checks
+  since main's memory-floor change) 73/0 at the round-4 head.
 - Round 1, red first: the new test against origin/main's script gave 157 passed and 7 failed; green was 165/0.
 - Round 3, red first: the round-3 test against round 2's script (d9b47b6) gave 222 passed and 34 failed, all in the new
   section 18j (64 checks). By finding: lists read before every class 6 of 14 red (the rest are bad gate entries the heavy
@@ -56,7 +86,10 @@ host name always comes from the stub `hostname` (`STUB_HOSTNAME`), never the mac
   comma and newline list; `GPU0` for `--small` and for the heavy bar; upper-case entries; the multi-line and comma lists, each for
   `--small` and for the heavy bar; a bad gate entry, for `--small` and for heavy; a bad lane entry; `--host auto` finding this host
   by case. Green: 192/0.
-- `tests/test-heavy-run-capacity.sh` is unchanged and stays green (57/0) against the new script.
+- `tests/test-heavy-run-capacity.sh` is unchanged by this PR and stayed green (57/0) through round 3; main's merge brought
+  it to 73 checks (73/0 at round 4).
+- **Records at the round-3 head (ddb65c8).** The full suite alone on the gate host: ALL SUITES PASS 110/110
+  (test-heavy-run 256/0, test-heavy-run-capacity 57/0, test-testing-log 7/0).
 - The checks pin:
   - a lane+gate host: `--small` runs a perturb-named job and a job script whose non-comment line runs one (dotted entries included),
     still under `ionice -c3 nice -n 15`, on the small lock with `class=small`;
@@ -75,10 +108,22 @@ host name always comes from the stub `hostname` (`STUB_HOSTNAME`), never the mac
     and as `--host` (reached over ssh as written); `gpu0-`, `gpu0..example`, `gpu0.-example`, `gpu0.example-`, `-gpu0`,
     `gpu0..`, `.`, a 64-char label, a 254-char name (with and without root dot) and `gpu_0` are 22, in a list and as
     `--host`, with no ssh;
-  - one identity (round 3): on host `lh`, `--host LH`, `lh.example`, `lh.` and `LH.Example.` run here with no ssh; so do
-    `--host LH` and `--host lh` on host `LH`, and `--host auto` with entries `lh.example.` or `Lh.Example.,go`. Control:
-    `--host Go.Example.` goes over ssh, as written. A heavy perturb aimed at `--host LH.Example.` (gate `lh`) is barred;
+  - routing (round 3, changed in round 4): on host `lh`, `--host LH` and `lh.` run here with no ssh; so do `--host LH`
+    and `--host lh` on host `LH`, and `--host auto` with entries `LH.` or `lh,go`. Since round 4 `--host lh.example`,
+    `--host LH.Example.` and `--host auto` with `lh.example.` or `Lh.Example.,go` go over ssh (to the name as written, or
+    the list's lowercased entry). Control: `--host Go.Example.` goes over ssh, as written. A heavy perturb aimed at
+    `--host LH.Example.` (gate `lh`) is barred: the gate class is still the short name;
   - no host name (round 3): a heavy job here, with `--host auto` or with `--host go` is 22 and said, with no ssh;
+  - this host's name (round 4, 18k): `-s` failing and the plain call giving `lo` runs `--small` here as `lo`, and giving
+    `gpu0.example` refuses `--small` under the default lists (the fallback name is read). Both calls failing, with text
+    on stdout from both, from the fallback only or from `-s` only: 22 and said for `--small`, a heavy job here,
+    `--host go` and `--host auto` (no job, no ssh), and for `--probe --small`; a heavy `--probe` still answers. A call
+    that succeeded with `gpu0 x`, `gpu0_x`, `gpu0..example` or `lo x` (by `-s`), or `gpu0_x` or `gpu0..example` (by the
+    fallback): 22 under the default lists, for `--small` and for a heavy job;
+  - routing keeps the domain (round 4, 18l): on host `lh.site-a.example`, `--host lh.site-b.example`, and `--host auto`
+    with `lh.site-b.example` or `LH.SITE-B.EXAMPLE.,go`, go over ssh; so does `--host lh.site-b.example` where `-s` gives
+    `lh`. `--host LH.Site-A.Example.`, `lh.site-a.example`, `lh`, `LH`, and `--host auto` with `LH.SITE-A.EXAMPLE.` or
+    `lh,go`, run here with no ssh. Negative control: a gate entry `lh.site-b.example` still refuses `--small` there;
   - `--host auto`: an upper-case comma and newline list is read entry by entry, and host name `LH` matches entry `lh` and runs here,
     never over ssh;
   - a gate-only host beside a lane host: 22, said; a heavy perturb aimed at a lane+gate host (this host, `--host NAME`,
@@ -88,7 +133,7 @@ host name always comes from the stub `hostname` (`STUB_HOSTNAME`), never the mac
 - Negative controls: a lane host off the gate list (small and heavy); serialhub running a mutant command under `--small`; a comma
   and semicolon lane list admitting its host.
 
-**Mutants:** `tests/perturb-heavy-run.sh`, 112 in all.
+**Mutants:** `tests/perturb-heavy-run.sh`, 121 in all (112 through round 3).
 - Round 1 added 7: lane list not read, every gate exempt, lane name not short, default changed, empty is default, lifts the heavy
   bar, refusal unsaid. At 1f4e593 the whole runner ran on another host under `heavy-run --small`: control green in 74 s, 88/88 RED,
   problems 0.
@@ -113,8 +158,24 @@ host name always comes from the stub `hostname` (`STUB_HOSTNAME`), never the mac
   `auto: own reader`, `auto: this host by case` (the look's identity). Two were renamed as they moved:
   `small: host case kept` is now `ident: case kept`, and `bar: host case kept` is now `bar: host as written`.
 - All 112, and the 32 of `tests/perturb-heavy-run-capacity.sh`, were checked statically at the round-3 head. Each old text
-  occurs exactly once, and each mutated copy passes `bash -n` and differs from the script. No mutant has been run at
-  round 2 or round 3; the runner is a by-hand step on a lane host.
+  occurs exactly once, and each mutated copy passes `bash -n` and differs from the script.
+- **Run at the round-3 head (ddb65c8), on a lane host, all 112:**
+  - part 1: positive control (the unmutated suite) green in 95 s, bound 150 s; 76 run, 76 RED, 2 of them by the 150 s
+    hang bound (`holder not written`, `dead tickets block`), 0 NOT APPLIED, 0 other; a 7200 s run cap ended it;
+  - part 2: the other 36, selected by name with `ONLY=`; positive control green in 90 s; 36 run, 36 RED, 0 by the hang
+    bound, 0 NOT APPLIED, 0 other;
+  - together: 112 of 112 RED, every name covered once.
+- Round 4 adds 9, one per new rule:
+  - `name: call status ignored`, `name: fallback status ignored`, `name: no fallback`, `name: read, not checked`;
+  - `route: domain dropped`, `route: case kept`, `route: root dot kept`, `route: short name not here`,
+    `route: own name not here`.
+
+  Four were repointed at the routing lines round 4 changed (`islocal`), each at the same rule and name: `this host over
+  ssh`, `this host recapped`, `auto: this host by case`, `run: this host as written`. Five were repointed because main's
+  memory-floor change (merged in at round 4) moved their lines: `wait ignores its bound` (now the microsecond deadline),
+  `dead tickets block` and `stale tickets kept` (the ticket loop that now reads a "mem" ticket), `probe ignores the lock`
+  and `small: probe line` (both now name the memory waiters). All 121 were checked statically at the round-4 head (each
+  old text once, the copy differs and passes `bash -n`, no name twice). The round-4 mutants have not been run.
 
 **The runner's control (a test fix, no script change):** the first mutant record at the round-3 head was void: its
 positive control, the unmutated suite, failed one case. The cause was found by running that control with its output
@@ -127,5 +188,7 @@ second check. The bar itself is unchanged: reading a readable argument as a job 
 **Not covered:**
 - a real gate host (the host name is stubbed);
 - a host whose `hostname -s` differs from its entry other than by case or domain (an alias);
+- a host's own full name when `hostname -s` gives the short one: it goes over ssh to itself (as on main), never here;
 - a same-user caller who changes the lists on purpose: that is configuration, not something the script refuses;
-- the round-2 and round-3 mutants' red, until the runner is run.
+- the round-4 mutants' red (and the nine repointed ones at their new lines), until the runner is run at the round-4 head;
+- two review findings about the perturb bar's job-script reading: older than this PR, tracked apart.

@@ -55,8 +55,9 @@
 # chosen host with this same script, so two jobs never run at once on one host, and a host taken between the look and
 # the run only means a wait there. DIR defaults to the current directory; it must exist on the chosen host (a synced tree lags, so
 # a gate runs from a clone at the PR head). On the host the job runs in DIR with ~/.local/bin and the mise shims first
-# on PATH (go, node, uv). This host, found by its identity (HOST LISTS: on host lh, --host LH, lh.example and lh. all
-# name it), is run here, without ssh; any other host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
+# on PATH (go, node, uv). This host, found by its ROUTING name (HOST LISTS: on host lh.site-a.example, --host LH,
+# lh.site-a.example. and LH.Site-A.Example all name it; lh.site-b.example does not), is run here, without ssh; any other
+# host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
@@ -109,10 +110,14 @@
 # --small, --probe (heavy or small), --host, --detach and the cap alike. An entry (or --host) that is not a host name is
 # 22, CMD not run, nothing started: a list that cannot be read never silently drops a gate host. A host name: labels
 # split by dots, each 1-63 of a-z, 0-9 and hyphens, never starting or ending with a hyphen, none empty; one root dot
-# allowed at the end; 253 at most without it. Two names are the same host when their IDENTITY is: lowercased, the root
-# dot dropped, the short name (the part before the first dot); this holds for the --small refusal, the lane list, the
-# perturb bar, --host NAME and --host auto alike, and ssh still gets the name as written. A run (or --probe --small) that
-# cannot read this host's name (hostname -s, else hostname) is 22: it cannot tell whether it is on a gate host. A
+# allowed at the end; 253 at most without it. Two uses, two rules. GATE CLASS (the --small refusal, the lane list, the
+# perturb bar): two names are the same host when their IDENTITY is: lowercased, the root dot dropped, the short name (the
+# part before the first dot); conservative, so a gate host is never missed for its domain. ROUTING (--host NAME and
+# --host auto: run here or over ssh): a name is this host only when, lowercased and its root dot dropped, it equals
+# this host's own name as read (below), or is this host's bare short name; a name in another domain is another host,
+# reached over ssh by the name as written. This host's name is read once: hostname -s, else hostname; it counts only
+# when the command that gave it succeeded and the whole of it is a host name (the rule above). A run (or --probe
+# --small) without such a name is 22: it cannot tell whether it is on a gate host. A
 # heavy --probe runs nothing and still answers. The boundary: under the DEFAULT lists gpu0 and
 # gpu1 refuse --small, and every gate host refuses a heavy perturb or mutant run. Both lists are the caller's own
 # environment, so a caller who sets them decides the exception (HEAVY_RUN_LANE_HOSTS=gpu0 lets --small run on gpu0). That
@@ -127,7 +132,7 @@ okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in th
   local n=${1%.} re='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'
   [ -n "$n" ] && [ "${#n}" -le 253 ] && [[ "$n" =~ $re ]]
 }
-ident() { local n; n=$(lc "$1"); printf '%s' "${n%%.*}"; }   # how two host names are compared (the root dot goes with the domain): see HOST LISTS
+ident() { local n; n=$(lc "$1"); printf '%s' "${n%%.*}"; }   # the GATE CLASS identity, never routing (the root dot goes with the domain): see HOST LISTS
 hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in the header). Never call it inside $( ): it exits
   local t e parts=(); HL=()
   t=$(printf '%s' "$2" | LC_ALL=C tr 'A-Z' 'a-z'); t=$(printf '%s' "$t" | LC_ALL=C tr ',;\t\r\n' '     ')
@@ -169,9 +174,18 @@ LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane'
 hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}")
 hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}")
 if [ -n "$HOST" ] && [ "$HOST" != auto ]; then okname "$(lc "$HOST")" || { echo "heavy-run: not a host name: $(clean "$HOST" 64)" >&2; exit 22; }; fi
-MYNAME=$(hostname -s 2>/dev/null || hostname); MYID=$(ident "$MYNAME")
+myname() {   # sets MYNAME; 0 only when a hostname call succeeded and the whole of what it gave is a host name (HOST LISTS)
+  MYNAME=$(hostname -s 2>/dev/null) || MYNAME=$(hostname 2>/dev/null) || { MYNAME=""; return 1; }
+  okname "$(lc "$MYNAME")" || { MYNAME=""; return 1; }
+}
+MYID=""; MYFULL=""   # the gate identity (short), and this host's own name for routing (lowercased, no root dot)
+if myname; then MYFULL=$(lc "$MYNAME"); MYFULL=${MYFULL%.}; MYID=${MYFULL%%.*}; fi
+islocal() {   # $1 a host name: this host, for ROUTING only (HOST LISTS): its own name, or its bare short name
+  local n; n=$(lc "$1"); n=${n%.}
+  [ -n "$MYFULL" ] && { [ "$n" = "$MYFULL" ] || [ "$n" = "$MYID" ]; }
+}
 if [ "$PROBE" = 0 ] || [ "$CLASS" = small ]; then   # every run, and --probe --small: fail closed without a name
-  [ -n "$MYID" ] || { echo "heavy-run: cannot read this host's name, so cannot tell whether it is a gate host; CMD not run" >&2; exit 22; }
+  [ -n "$MYID" ] || { echo "heavy-run: cannot read this host's name (hostname -s, else hostname: failed, or not a host name), so cannot tell whether it is a gate host; CMD not run" >&2; exit 22; }
 fi
 if [ "$CLASS" = small ]; then   # this host only, never a gate-only host (see the header)
   [ -z "$HOST" ] || { echo "heavy-run: --small runs on this host; it does not go with --host" >&2; exit 22; }
@@ -238,7 +252,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   probe="cd -- $(q "$DIR") 2>/dev/null || exit 3; [ -f $(q "$SELF") ] || exit 4; bash $(q "$SELF") --probe >/dev/null 2>&1"
   pick=""; busy=""; seen=()
   for h in "${HOSTS[@]}"; do
-    if [ "$(ident "$h")" = "$MYID" ]; then bash -c "$probe" < /dev/null; r=$?   # this host, by identity; ssh gets $h
+    if islocal "$h"; then bash -c "$probe" < /dev/null; r=$?   # this host, by its routing name; ssh gets $h
     else "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$h" "$probe" < /dev/null; r=$?; fi
     case $r in
       0) seen+=("$h free"); pick=$h; break ;;
@@ -256,10 +270,10 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   run="cd -- $(q "$DIR") && export PATH=\"\$HOME/.local/bin:\$HOME/.local/share/mise/shims:\$PATH\""
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
-  att=""; [ "$(ident "$pick")" != "$MYID" ] || att=" --attached"
+  att=""; ! islocal "$pick" || att=" --attached"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO") --"
   for a in "$@"; do run="$run $(q "$a")"; done
-  if [ "$(ident "$pick")" = "$MYID" ]; then exec bash -c "$run"; fi
+  if islocal "$pick"; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
 fi
 POLL=${HEAVY_RUN_POLL:-60}
