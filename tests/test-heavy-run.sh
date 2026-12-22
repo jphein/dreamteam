@@ -368,10 +368,14 @@ unset HEAVY_RUN_SSH STUB_HOSTS STUB_LOG HEAVY_RUN_HOSTS
 # detached (nohup … &, setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
 # inherits, and dreamteam's own signal suites then failed for the launch (#488, #490). Positive control first: the
 # same probe outside heavy-run, under the same ignores, sees both bits set, or a clear mask below proves nothing.
+# 16, 16d and 16b run with HEAVY_RUN_MAX_HOLD=0, so no hold-cap timeout sits between env and the job: GNU timeout
+# (coreutils 9.4) installs its own HUP/INT handlers, so its child starts with both at default whatever env did, and on a
+# GNU host these cases could not see the env reset go (measured 2026-12-21: mutants "inherited ignores kept" and "only
+# HUP reset" NOT RED on a GNU host, red on a uutils-timeout host, which keeps inherited ignores). 16e keeps one capped case.
 sigbits() { local v; v=$(sed -n 's/^SigIgn:[[:space:]]*//p' "$1"); [ -n "$v" ] || { echo x; return; }; echo $(( 0x$v & 3 )); }
 bash -c 'trap "" HUP INT; exec grep ^SigIgn: /proc/self/status' > "$T/ign-ctl"
 c=$(sigbits "$T/ign-ctl")
-bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- grep ^SigIgn: /proc/self/status" > "$T/ign16" 2> "$T/e16"; rc=$?
+HEAVY_RUN_MAX_HOLD=0 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- grep ^SigIgn: /proc/self/status" > "$T/ign16" 2> "$T/e16"; rc=$?
 j=$(sigbits "$T/ign16")
 [ "$c" = 3 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] && [ ! -s "$T/e16" ] \
   && ok "inherited HUP+INT ignores are reset to default in the job (control saw both set)" \
@@ -379,15 +383,22 @@ j=$(sigbits "$T/ign16")
 # 16d. the reset reaches the lane-tmp-run.sh wrapper too (the job's parent): bash cannot trap a signal it inherits ignored,
 # so a wrapper given INT ignored would neither stop nor remove its private TMPDIR on an INT (the job itself is reset by
 # the wrapper either way, so 16 alone cannot see this)
-bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- sh -c 'tr \"\\\\0\" \" \" < /proc/\$PPID/cmdline; echo; grep ^SigIgn: /proc/\$PPID/status'" > "$T/ign16d" 2> "$T/e16d"; rc=$?
+HEAVY_RUN_MAX_HOLD=0 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- sh -c 'tr \"\\\\0\" \" \" < /proc/\$PPID/cmdline; echo; grep ^SigIgn: /proc/\$PPID/status'" > "$T/ign16d" 2> "$T/e16d"; rc=$?
 j=$(sigbits "$T/ign16d")
 [ $rc -eq 0 ] && grep -q 'lane-tmp-run\.sh' "$T/ign16d" && [ "$j" = 0 ] \
   && ok "inherited HUP+INT ignores are reset in the lane-tmp-run wrapper too" \
   || bad "16d: rc $rc, wrapper bits $j, out [$(tr '\n' ' ' < "$T/ign16d")] stderr [$(cat "$T/e16d")]"
 # 16b. the reset keeps the job's own status and its arguments exactly (a dash-led one among them)
-bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- bash -c 'printf \"%s|\" \"\$@\"; exit 9' x -i 'a b'" > "$T/o16b" 2>&1; rc=$?
+HEAVY_RUN_MAX_HOLD=0 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- bash -c 'printf \"%s|\" \"\$@\"; exit 9' x -i 'a b'" > "$T/o16b" 2>&1; rc=$?
 [ $rc -eq 9 ] && [ "$(cat "$T/o16b")" = "-i|a b|" ] && ok "after the reset: CMD's status (9) and its arguments arrive exactly" \
   || bad "16b: rc $rc out [$(cat "$T/o16b")]"
+# 16e. the capped path (the default for a heavy job) still starts the job with both at default: a hold-cap timeout sits
+# between env and the job here (on a uutils host this is the env reset seen through timeout; on a GNU host timeout's own)
+HEAVY_RUN_MAX_HOLD=60 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- grep ^SigIgn: /proc/self/status" > "$T/ign16e" 2> "$T/e16e"; rc=$?
+j=$(sigbits "$T/ign16e")
+[ $rc -eq 0 ] && [ "$j" = 0 ] && [ ! -s "$T/e16e" ] \
+  && ok "capped (HEAVY_RUN_MAX_HOLD=60): the job still starts with HUP+INT at default" \
+  || bad "16e: rc $rc, job bits $j, stderr [$(cat "$T/e16e")]"
 # 16c. an env with no --default-signal: said on stderr, the job still runs with its own status
 mkdir -p "$T/oldenv"
 printf '#!/bin/sh\ncase "$1" in --default-signal*) echo "env: unrecognized option" >&2; exit 125 ;; esac\nexec /usr/bin/env "$@"\n' > "$T/oldenv/env"
