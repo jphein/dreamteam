@@ -4,7 +4,7 @@
 were measured at 1.96 MB, 722 KB and 213 KB.
 
 **Suites:**
-- `tests/test-handoff-rotate.sh` (126 checks at the round 1 fixes; 97 at first): `scripts/lib/handoff_rotate.py hook` and its launch from `scripts/compact-guard.sh`.
+- `tests/test-handoff-rotate.sh` (138 checks at the round 2 fixes; 126 at round 1; 97 at first): `scripts/lib/handoff_rotate.py hook` and its launch from `scripts/compact-guard.sh`.
   Hermetic: the config and this host's overlay, a lane registry written through `scripts/lane-registry.sh record`, the HANDOFFs and
   the log are in one temp dir; host names and the clock are fixed (`DREAMTEAM_HOST`, `DREAMTEAM_CHECK_HOST`, `DREAMTEAM_HANDOFF_NOW`).
   It pins:
@@ -45,7 +45,7 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   - The units verify (`systemd-analyze`, with a broken timer as the positive control), and the CHECKS.md row exists.
 - `tests/test-compact-log.sh` check 15 (no `timeout` on PATH): the hook now prints two can't-start lines, one per launcher (compaction
   log, HANDOFF rotation), each counted exactly once. Before, it expected one line in all.
-- `tests/test-compact-guard-hermetic.sh` (19 checks at the round 1 fixes; 10 at first, new): the rotation that `compact-guard.sh` launches never reaches real state from a
+- `tests/test-compact-guard-hermetic.sh` (20 checks at the round 2 fixes; 19 at round 1; 10 at first, new): the rotation that `compact-guard.sh` launches never reaches real state from a
   suite. Each suite that runs `compact-guard.sh` (test-compact-log, test-lifecycle, test-palace, test-handoff-rotate) is run
   STANDALONE on a copy of the repo, shaped like a lane host: a temp HOME, an overlay for the host that lists a lane HANDOFF, and no
   DREAMTEAM_* seam inherited. Each must leave `$HOME/.claude/state/dreamteam/handoff-rotation.log` absent and the listed HANDOFF
@@ -82,7 +82,7 @@ were measured at 1.96 MB, 722 KB and 213 KB.
 
 **Round 1 fixes (xreview #556 r1 items 4-7, and what item 2 still left):** one commit, red first.
 - Item 2, the rest: the next rotation replaced `.prev` without looking, so a writer that wrote into the old file after it was set
-  aside lost that text then. Now `.prev` is replaced only when it is a plain file whose mtime is older than its ctime (a rename
+  aside lost that text then. (Superseded by the round 2 fixes below: the timestamp rule is gone.) Then `.prev` was replaced only when it is a plain file whose mtime is older than its ctime (a rename
   sets only the ctime); anything else is renamed to `.<name>.prev-<time>-<hex>` and kept. The old file is compared with what was
   split only after its rename to `.prev`, so a write before the rename is put back and a write after it is newer than the rename.
   After the swap nothing is unlinked: a directory at `.prev` used to fail the rename after the swap, log "HANDOFF untouched" of a
@@ -107,11 +107,49 @@ were measured at 1.96 MB, 722 KB and 213 KB.
   to the changed code. Checked statically only (each applies exactly once, the mutated copy differs and parses): 46, 21 and 8.
   Not run yet.
 
+**Round 2 fixes (xreview #556 r2 items 1, 2, and 5):** one commit, red first.
+- Item 1: the round 1 timestamp rule is gone (a write then a chmod, or a `touch -m` to an older time, made a written `.prev`
+  look reclaimable). Whatever is at `.prev` is always renamed to `.<name>.prev-<time>-<hex>` first, whatever its type or
+  timestamps, and the old file takes `.prev` with `renameat2(RENAME_NOREPLACE)` (three tries, then it stops with the old file
+  still named). Keeping the earlier `.prev` is routine now: logged, not on stderr. Checks: a `.prev` appended then chmod, and one
+  appended then `touch -m` to 2023, each kept whole in a named file; the log names the kept file; silent on stderr. The round 1
+  control "a .prev nobody wrote is replaced" is flipped: it is kept under a new name and `.prev` is the file just taken out.
+- Item 2: a swap back leaves at `.prev` our trimmed copy (or another writer's file); it is renamed with RENAME_NOREPLACE to
+  `.<name>.rollback-<pid>-<hex>` and kept, never unlinked (the `.conflict-*` branch is folded into it; the log says which it
+  was). Checks: the two swaps back in 8d each keep the trimmed copy; a descriptor opened on the temp copy during the pause just
+  before the swap (the inode a writer gets by opening the trimmed HANDOFF after the swap) is written through after the swap
+  back, and that text is in a `.rollback-*` file.
+- The only unlink left is the temp copy of the kept part, only before the swap (`tmp` is cleared at the swap and no longer
+  set by the swap back). The other writes are O_EXCL creates (temp, recovery file), O_APPEND to the archive, and the tests-only
+  pause flag.
+- Accepted cost (docstring): `.prev-*` and `.rollback-*` files are kept forever; CHECK handoff-size measures only the listed
+  HANDOFFs, so their growth is not measured.
+- Item 5: `test-compact-guard-hermetic.sh` exports `HANDOFF_ROTATE_PY` and `COMPACT_GUARD_SH` pointing at trap scripts that
+  mark when run, and its `lanehost` clears both; a positive control shows each trap marks. The repo copy's `git init` runs with
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and every inherited `GIT_*` unset. The FIFO control has a 30 s timeout.
+  The header now bounds the claim to the seams it names.
+- Red at 5299594 with the new tests: test-handoff-rotate 131 passed, 7 failed (both item 1 data-loss checks, the log line, the
+  flipped control, both item 2 checks of kept copies and the held-descriptor text). test-compact-guard-hermetic 19 passed, 1
+  failed (test-handoff-rotate, for the same reasons). Item 5 by itself, on the 5299594 tree with its own suites and an inherited
+  `HANDOFF_ROTATE_PY` trap: the old wrapper 6 passed, 1 failed (the trap ran); the new wrapper 8 passed, 0 failed (it did not).
+- Green at the fix: test-handoff-rotate 138, test-compact-guard-hermetic 20, test-handoff-size-check 35, test-compact-log 37,
+  test-lifecycle 100, test-palace 39; 0 failed.
+- Mutants: in `tests/perturb-handoff-rotate.sh`, 3 new ("an earlier .prev is removed", "the timestamp rule is back", "the
+  swap-back copy is unlinked"), the 2 timestamp-rule mutants of round 1 dropped (their rule is gone), and 3 re-anchored ("over the
+  limit not on stderr", "old file not kept as .prev", "writer's file not put back"). In `tests/perturb-compact-guard-hermetic.sh`,
+  1 new ("wrapper keeps HANDOFF_ROTATE_PY and COMPACT_GUARD_SH"); its runner now runs the copy's own wrapper so a rule of the
+  wrapper can be mutated. Checked statically only (each applies exactly once, the mutated copy differs and parses): 47, 9 and 21
+  (size-check, unchanged). Not run yet.
+
 **Not covered:**
-- A write into `.prev` in the instant between the next rotation's check of it and its rename over it; a write followed by a
-  chmod of `.prev` (ctime alone) before the next rotation; a filesystem whose rename does not set the ctime.
-- The branch where a step after the swap raises (it now names where the old file is and unlinks nothing): no test drives it.
-- A second writer that changes the HANDOFF between the swap and the swap back (the `.conflict-*` branch: no test drives it).
+- A file created at `.prev` between the set-aside and the RENAME_NOREPLACE rename: the rename refuses and retries, but no test
+  drives that race (a mutant that renames with replace there stays green, so none is listed).
+- A filesystem with RENAME_EXCHANGE but not RENAME_NOREPLACE (it stops after the swap with the old file named `.rotate-*`).
+- The branch where a step after the swap, or after the swap back, raises (it names where the files are and unlinks nothing): no
+  test drives it.
+- A second writer that changes the HANDOFF between the swap and the swap back (the "another writer's file" case: no test drives it).
+- An archive replaced or truncated after its last check: the moved text is in `.prev` (and a recovery file when the check saw
+  it), but archive text another process removed is not restored.
 - A SIGKILL at the hook's deadline between the archive step and the rename. The dedupe case above pins only what the next run does
   after it.
 - A fsync that fails.

@@ -98,13 +98,39 @@ ASIDE=$(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*')
   || bad "a .prev written after it was set aside: not kept (set aside: '$ASIDE')"
 cmp -s "$W/.HANDOFF-a.md.prev" "$T/a3-before" && ok "a .prev written after it was set aside: .prev is now the file this rotation took out" \
   || bad "a .prev written after it was set aside: .prev is not the file this rotation took out"
-# negative control: a .prev nobody wrote since it was set aside is replaced, and nothing more is set aside
+# xreview #556 r2 item 1: an earlier .prev is NEVER replaced or removed, whatever its timestamps say. A write followed
+# by a chmod, or by `touch -m` to an older time, leaves its mtime older than its ctime, as if nobody wrote it; the
+# round 1 rule then renamed the next old file over it. Each rotation below has text to move.
+inW() {   # inW <file>: some regular file directly in $W is byte-identical to <file>
+  local f; for f in "$W"/.HANDOFF* "$W"/HANDOFF*; do [ -f "$f" ] && cmp -s "$f" "$1" && return 0; done; return 1
+}
+printf 'r2: appended, then chmod\n' >> "$W/.HANDOFF-a.md.prev"; sleep 0.05; chmod 600 "$W/.HANDOFF-a.md.prev"
+cp "$W/.HANDOFF-a.md.prev" "$T/prev-chmod"
+{ cat "$T/keep2" "$T/keep1"; printf '## r2 step chmod\n'; } > "$A"   # each step's old file is distinct
+rot "$SIDA"
+same "r2 item 1, a .prev written then chmod: the HANDOFF is rotated" "$A" "$T/keep2"
+inW "$T/prev-chmod" && ok "r2 item 1, a .prev written then chmod: kept whole in a named file" \
+  || bad "r2 item 1, a .prev written then chmod: its text is in no file (replaced)"
+has "r2 item 1: the log names where the earlier .prev is kept" "$(lastlog)" "the earlier .HANDOFF-a.md.prev is kept as .HANDOFF-a.md.prev-"
+[ -z "$ERR" ] && ok "r2 item 1: keeping the earlier .prev is routine, silent on stderr" || bad "r2 item 1: stderr '$ERR'"
+printf 'r2: appended, then touch -m to an older time\n' >> "$W/.HANDOFF-a.md.prev"; touch -m -d @1700000000 "$W/.HANDOFF-a.md.prev"
+cp "$W/.HANDOFF-a.md.prev" "$T/prev-touch"
+{ cat "$T/keep2" "$T/keep1"; printf '## r2 step touch\n'; } > "$A"; touch -m -d @1700000000 "$A"; cp "$A" "$T/a-untouched"
+rot "$SIDA"
+same "r2 item 1, a .prev written then touch -m: the HANDOFF is rotated" "$A" "$T/keep2"
+inW "$T/prev-touch" && ok "r2 item 1, a .prev written then touch -m: kept whole in a named file" \
+  || bad "r2 item 1, a .prev written then touch -m: its text is in no file (replaced)"
+# control (flipped from round 1): a .prev nobody wrote since it was set aside (an old mtime, as round 1 would have
+# replaced) is still kept under a new name, and .prev is then the file this rotation took out
 N_ASIDE=$(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*' | wc -l)
-cat "$T/keep2" "$T/keep1" > "$A"; touch -m -d @1700000000 "$A"   # its last write well before the rename that sets it aside
+{ cat "$T/keep2" "$T/keep1"; printf '## r2 step control\n'; } > "$A"; cp "$A" "$T/a-r2-last"
 rot "$SIDA"
 same "control: a .prev nobody wrote: the HANDOFF is rotated" "$A" "$T/keep2"
-[ "$(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*' | wc -l)" = "$N_ASIDE" ] && ok "control: a .prev nobody wrote is replaced, not set aside" \
-  || bad "control: a .prev nobody wrote was set aside: $(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*')"
+[ "$(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*' | wc -l)" = "$((N_ASIDE + 1))" ] && inW "$T/a-untouched" \
+  && ok "control: a .prev nobody wrote is kept under a new name, not replaced" \
+  || bad "control: a .prev nobody wrote was not kept ($(find "$W" -maxdepth 1 -name '.HANDOFF-a.md.prev-*' | wc -l) set aside, $N_ASIDE before)"
+cmp -s "$W/.HANDOFF-a.md.prev" "$T/a-r2-last" && ok "control: .prev is the file this rotation took out" \
+  || bad "control: .prev is not the file this rotation took out"
 
 # 4. a run that stopped after the archive step (the archive already ends with this text under its marker): the
 #    HANDOFF is rotated and the text is not appended twice
@@ -259,9 +285,28 @@ paused "$SIDB" 'printf "appended meanwhile\n" >> "$B"' DREAMTEAM_HANDOFF_ROTATE_
 cat "$T/b-before" > "$T/b-plus2"; printf 'appended meanwhile\n' >> "$T/b-plus2"
 same "HANDOFF appended before the swap: left as the writer left it" "$B" "$T/b-plus2"
 has "HANDOFF appended before the swap: logged" "$(lastlog)" "after the re-read"
-[ -z "$(find "$W" -name '.HANDOFF-b.md.rotate-*' -o -name '.HANDOFF-b.md.conflict-*')" ] \
-  && ok "writer before the swap: no temp or conflict file left" || bad "writer before the swap: $(find "$W" -name '.HANDOFF-b.md.*')"
-rm -f -- "$ARCB"; cat "$T/keepb" "$T/restb" > "$B"
+[ -z "$(find "$W" -name '.HANDOFF-b.md.rotate-*')" ] \
+  && ok "writer before the swap: no temp file left" || bad "writer before the swap: $(find "$W" -name '.HANDOFF-b.md.*')"
+# xreview #556 r2 item 2: what each swap back returned (our trimmed copy) is kept under a new name, never unlinked
+NRB=0; for f in "$W"/.HANDOFF-b.md.rollback-*; do [ -f "$f" ] && cmp -s "$f" "$T/keepb" && NRB=$((NRB + 1)); done
+[ "$NRB" = 2 ] && ok "r2 item 2: each of the two swaps back kept the trimmed copy as .rollback-*" \
+  || bad "r2 item 2: $NRB of 2 trimmed copies kept as .rollback-*"
+rm -f -- "$ARCB" "$W"/.HANDOFF-b.md.rollback-*; cat "$T/keepb" "$T/restb" > "$B"
+
+# xreview #556 r2 item 2, the writer: one that opened the trimmed HANDOFF after the swap (the same file as the temp
+# copy the swap puts in place: the test opens that copy during the pause just before the swap) and writes through it
+# after the swap back. Its text must be in a named file, never in an unlinked one.
+HELD=""
+paused "$SIDB" 'HELD=$(find "$W" -maxdepth 1 -name ".HANDOFF-b.md.rotate-*"); [ -f "$HELD" ] && exec 7>>"$HELD"; printf "appended meanwhile\n" >> "$B"' DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT
+[ -f "$T/b-plus2" ] && [ -n "$HELD" ] && ok "control: a descriptor to the trimmed copy was held across the swap back" \
+  || bad "control: no descriptor held (HELD='$HELD')"
+[ -n "$HELD" ] && { printf 'r2: written through a held descriptor after the swap back\n' >&7; exec 7>&-; }
+same "r2 item 2, a writer holding the trimmed HANDOFF: the HANDOFF is the appending writer's file" "$B" "$T/b-plus2"
+has "r2 item 2, a writer holding the trimmed HANDOFF: the log names the kept copy" "$(lastlog)" "the trimmed copy is kept as .HANDOFF-b.md.rollback-"
+KEPT=$(grep -lF 'r2: written through a held descriptor after the swap back' "$W"/.HANDOFF-b.md.rollback-* 2>/dev/null)
+[ -n "$KEPT" ] && ok "r2 item 2, a writer holding the trimmed HANDOFF: its text after the swap back is in a named file" \
+  || bad "r2 item 2, a writer holding the trimmed HANDOFF: its text after the swap back is in no named file"
+rm -f -- "$ARCB" "$W"/.HANDOFF-b.md.rollback-*; cat "$T/keepb" "$T/restb" > "$B"
 
 # 8c. two registry records with this session id: ambiguous, nothing rotated
 env "${ENVV[@]}" bash "$ROOT/scripts/lane-registry.sh" record lanec --cwd "$W" --sid "$SIDB" >/dev/null 2>&1
@@ -300,7 +345,7 @@ rm -f -- "$ARCB" "$W/.HANDOFF-b.md.prev"; cat "$T/keepb" "$T/restb" > "$B"
 #     removed, and the rotation completes with the old file as .prev (before: the rename failed after the swap, the
 #     log said "HANDOFF untouched" of a trimmed HANDOFF, and the old file was unlinked)
 mkdir "$W/.HANDOFF-b.md.prev"; printf 'kept\n' > "$W/.HANDOFF-b.md.prev/inside"
-touch -m -d @1700000000 "$W/.HANDOFF-b.md.prev"   # mtime older than ctime, as a plain .prev nobody wrote: only its type sets it aside
+touch -m -d @1700000000 "$W/.HANDOFF-b.md.prev"   # an old mtime changes nothing: whatever is at .prev is set aside
 rot "$SIDB"
 same "a directory at .prev: the HANDOFF is rotated" "$B" "$T/keepb"
 has "a directory at .prev: logged as rotated" "$(lastlog)" ": rotated, kept"

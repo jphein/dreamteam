@@ -19,7 +19,8 @@ CLEAR='export DREAMTEAM_LANE_REGISTRY_LOG="$TMP/lane-registry.log"; unset DREAMT
 copy() { rm -rf -- "$T/src"; mkdir -p "$T/src" && tar -C "$R" --exclude=./.git -cf - . | tar -C "$T/src" -xf -; }
 suite() {   # suite [suites…]: the hermetic check on the copy, narrowed to the named suites
   n=$((n + 1))
-  HERMETIC_SRC="$T/src" HERMETIC_SUITES="$*" PYTHONPYCACHEPREFIX="$T/pyc-$n" timeout 600 bash "$R/tests/test-compact-guard-hermetic.sh" >"$T/out" 2>&1
+  # the copy's own wrapper (the same file unless a mutant changes it), so a rule of the wrapper itself can be mutated
+  HERMETIC_SRC="$T/src" HERMETIC_SUITES="$*" PYTHONPYCACHEPREFIX="$T/pyc-$n" timeout 600 bash "$T/src/tests/test-compact-guard-hermetic.sh" >"$T/out" 2>&1
 }
 m() {   # m <label> <file under tests/> <old> <new> <suites to run…>
   local label="$1" file="$2" old="$3" new="$4"; shift 4
@@ -52,5 +53,7 @@ m "a new compact-guard suite not checked" test-zz-new-cg.sh '' '#!/usr/bin/env b
 # runs scripts/compact-guard.sh
 exit 0
 ' test-handoff-rotate
+# xreview #556 r2 item 5: the wrapper clears the script overrides a caller may have left set
+m "wrapper keeps HANDOFF_ROTATE_PY and COMPACT_GUARD_SH" test-compact-guard-hermetic.sh '      -u HANDOFF_ROTATE_PY -u COMPACT_GUARD_SH ' '      ' test-handoff-rotate
 echo "perturb compact-guard-hermetic: $red red, $notred still green, $na not applied (of $((red + notred + na)))"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

@@ -50,7 +50,7 @@ m "no heading: whole file is the block" $P '        return b"", b"", "no RESUME 
 m "block runs to the end of the file"  $P '            end = i
             break' '            pass'
 m "200 lines counts as over"           $P 'if kept > max_lines else ""' 'if kept >= max_lines else ""'
-m "over the limit not on stderr"       $P 'f"({len(rest)} bytes) to {aname}{note}{over}{aside}"), bool(over or aside)' 'f"({len(rest)} bytes) to {aname}{note}{over}{aside}"), bool(aside)'
+m "over the limit not on stderr"       $P 'f"({len(rest)} bytes) to {aname}{note}{over}{aside}"), bool(over)' 'f"({len(rest)} bytes) to {aname}{note}{over}{aside}"), False'
 m "line limit default not 200"        $P 'DEFAULT_LINES = 200' 'DEFAULT_LINES = 201'
 m "line limit not from the config"     $P '        msg, loud = rotate(p, max_lines, when)' '        msg, loud = rotate(p, 200, when)'
 m "no dedupe after a stopped run"      $P '        dup = already_archived(rfd, size0, rest, sha)' '        dup = False'
@@ -98,13 +98,21 @@ m "no recovery after the swap"         $P '        if not names(aname, dfd, ast)
 m "plain rename, no swap"              $P '        exchange(tmp, base, dfd)     # one atomic swap' '        os.rename(tmp, base, src_dir_fd=dfd, dst_dir_fd=dfd)     # one atomic swap'
 m "swapped-out file not compared"      $P '            same = (ost.st_dev, ost.st_ino) == (st.st_dev, st.st_ino) and read_all(ofd) == data' '            same = True'
 m "writer's file not put back"         $P '            exchange(prev, base, dfd)
-            left = None' '            pass
-            left = None'
-m "old file not kept as .prev"         $P '        os.rename(left, prev, src_dir_fd=dfd, dst_dir_fd=dfd)   # the old file stays' '        os.unlink(left, dir_fd=dfd)   # the old file stays'
-# xreview #556 r1 items 2, 4 (round 1 fixes): a .prev written since, or not a plain file, is set aside; the registry
-# is read whole and its records are counted
-m "a written .prev is replaced"        $P '    if stat.S_ISREG(pst.st_mode) and pst.st_mtime_ns < pst.st_ctime_ns:' '    if stat.S_ISREG(pst.st_mode):'
-m "a .prev that is no file is replaced" $P '    if stat.S_ISREG(pst.st_mode) and pst.st_mtime_ns < pst.st_ctime_ns:' '    if pst.st_mtime_ns < pst.st_ctime_ns:'
+            left, rolled = None, True' '            pass
+            left, rolled = None, True'
+m "old file not kept as .prev"         $P '                move_new(left, prev, dfd)   # the old file stays' '                os.unlink(left, dir_fd=dfd)   # the old file stays'
+# xreview #556 r2 items 1, 2: an earlier .prev is always kept under a new name (never replaced or removed, whatever its
+# timestamps), and what a swap back returns is kept, never unlinked
+m "an earlier .prev is removed"        $P '        move_new(prev, name, dfd)
+    except FileNotFoundError:' '        os.unlink(prev, dir_fd=dfd)
+    except FileNotFoundError:'
+m "the timestamp rule is back"         $P '    name = f"{prev}-{time.strftime' '    pst = os.stat(prev, dir_fd=dfd, follow_symlinks=False) if os.path.lexists(os.path.join(f"/proc/self/fd/{dfd}", prev)) else None
+    if pst and stat.S_ISREG(pst.st_mode) and pst.st_mtime_ns < pst.st_ctime_ns:
+        os.unlink(prev, dir_fd=dfd)
+        return ""
+    name = f"{prev}-{time.strftime'
+m "the swap-back copy is unlinked"     $P '            move_new(prev, kept_as, dfd)' '            os.unlink(prev, dir_fd=dfd)'
+# xreview #556 r1 item 4 (round 1 fixes): the registry is read whole and its records are counted
 m "registry rc ignored"                $P '    if r.returncode != 0:   # a record it refused' '    if False:   # a record it refused'
 m "records collapsed to lane names"    $P '    hits = sorted(f[0] for f in (ln.split("\t") for ln in r.stdout.decode("utf-8", "replace").splitlines())
                   if len(f) >= 4 and f[3] == sid)   # records' '    hits = sorted(set(f[0] for f in (ln.split("\t") for ln in r.stdout.decode("utf-8", "replace").splitlines())
