@@ -6,6 +6,8 @@
 #
 #   lane-type.sh <session> <text…>      type the text, submit it, verify
 #   lane-type.sh --compact <session>     type /compact, submit it, verify that compaction started
+#   lane-type.sh --exit <session>        end the pane's Claude, answer the background-work dialog with 1, and prove
+#                                        no process still carries its session (see "--exit" below)
 #
 # Why beside poke.sh: poke resolves a TEAMMATE's pane (roster, pane-peek, raven presence, ssh) and is the path for
 # messages to agents; lane-type takes a tmux SESSION name (a lane's session, the lead's own) on this host, which is
@@ -38,9 +40,10 @@ PAUSE="${LANE_TYPE_PAUSE:-1}"; WAIT="${LANE_TYPE_WAIT:-8}"; STEP="${LANE_TYPE_ST
 num='^[0-9]+([.][0-9]+)?$'
 for v in "$PAUSE" "$WAIT" "$STEP" "$CWAIT"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_PAUSE/WAIT/STEP/COMPACT_WAIT must be seconds (got '$v')" >&2; exit 22; }; done
 
-usage() { echo "usage: lane-type.sh <session> <text…> | lane-type.sh --compact <session>" >&2; exit 22; }
-compact=0
+usage() { echo "usage: lane-type.sh <session> <text…> | lane-type.sh --compact <session> | lane-type.sh --exit <session>" >&2; exit 22; }
+compact=0; exitmode=0
 if [ "${1:-}" = --compact ]; then compact=1; shift; [ "$#" -eq 1 ] || usage; sess=$1; text=/compact
+elif [ "${1:-}" = --exit ]; then exitmode=1; shift; [ "$#" -eq 1 ] || usage; sess=$1; text=/exit
 else [ "$#" -ge 2 ] || usage; sess=$1; shift; text="$*"; fi
 [[ "$sess" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || { echo "lane-type: '$sess' is not a plain tmux session name" >&2; exit 22; }
 [ -n "$text" ] || usage
@@ -52,6 +55,69 @@ fail() { echo "lane-type: $sess: $1" >&2; exit 3; }
 
 pane=$(tm display-message -p -t "=$sess:" '#{pane_id}' 2>/dev/null) || fail "tmux could not resolve the session's pane (step: resolve): no such session? nothing typed"
 [[ "$pane" =~ ^%[0-9]+$ ]] || fail "tmux named no pane id for the session (step: resolve, got '$pane'): nothing typed"
+
+# --exit <session> (Sen 2026-12-22 06:4x; TOOLING-FRICTION 2026-12-22 06:36): end the pane's Claude and PROVE it ended.
+# On 2026-12-22 an /exit met Claude Code's "Background work is running" dialog; answering 2 ("Move to background and
+# exit") re-homed the whole conversation into a resumed background session that went on beside the fresh lane. So:
+#   1. the pane's Claude is found (the pane's process or its one child whose comm is claude or a version number) and
+#      its session id read from its own sessions file (scripts/lib/session_meta.py; its procStart must equal the
+#      process's start time). No Claude, or no session id: nothing is typed (the end could not be proven).
+#   2. /exit is typed as every line is (C-u, the text, LANE_TYPE_PAUSE, Enter).
+#   3. for LANE_TYPE_EXIT_WAIT (20 s) the pane is read: the dialog "Background work is running" whose option 1 reads
+#      "1. Exit and stop tasks" is answered with 1, ONCE (fixture tests/fixtures/exit-dialog-pane.txt, captured from
+#      2.1.355); a dialog of that title with any other option 1 is never answered (exit 3); the run ends when that
+#      process (pid and start time) is gone.
+#   4. after LANE_TYPE_EXIT_SETTLE (3 s): no process on the host may carry the session id in its command line
+#      (lib/lead-record.sh lead_id_holders, this run's own processes left out) and none may hold <sid>.jsonl open.
+#      Exit 0 only then; a holder is exit 3, "NOT clean", named.
+SESSIONS="${LANE_TYPE_SESSIONS:-$HOME/.claude/sessions}"
+EWAIT="${LANE_TYPE_EXIT_WAIT:-20}"; SETTLE="${LANE_TYPE_EXIT_SETTLE:-3}"
+proc_start() { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${20:-}" =~ ^[0-9]+$ ]] && printf '%s' "${20}"; }
+do_exit() {
+  local pp k c cpid="" row sid pst st0 i polls answered=0 gone=0 holders fdh
+  for v in "$EWAIT" "$SETTLE"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_EXIT_WAIT/EXIT_SETTLE must be seconds (got '$v')" >&2; exit 22; }; done
+  # shellcheck source=lib/lead-record.sh
+  . "$ROOT/scripts/lib/lead-record.sh" || fail "no lib/lead-record.sh: nothing typed"
+  pp=$(tm display-message -p -t "$pane" '#{pane_pid}' 2>/dev/null); [[ "$pp" =~ ^[0-9]+$ ]] || fail "tmux named no pane pid (step: resolve): nothing typed"
+  for k in "$pp" $(pgrep -P "$pp" 2>/dev/null); do
+    c=$(cat "/proc/$k/comm" 2>/dev/null) || continue
+    [[ "$c" =~ ^(claude|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || continue
+    [ -z "$cpid" ] || fail "more than one Claude in the pane (pids $cpid, $k): nothing typed"
+    cpid=$k
+  done
+  [ -n "$cpid" ] || fail "no Claude in the pane: nothing typed"
+  row=$(timeout 3 head -c 65537 "$SESSIONS/$cpid.json" 2>/dev/null | timeout 3 python3 -I "$ROOT/scripts/lib/session_meta.py" "$cpid" 2>/dev/null)
+  read -r _ sid _ pst <<< "$row"
+  st0=$(proc_start "$cpid")
+  [[ "${sid:-}" =~ ^$LR_UUID$ ]] && [ -n "$st0" ] && [ "${pst:-}" = "$st0" ] || fail "the pane's Claude (pid $cpid) has no session id of its own in $SESSIONS: nothing typed (its end could not be proven)"
+  tm send-keys -t "$pane" C-u || fail "tmux could not clear the box (step: C-u): nothing typed"
+  tm send-keys -t "$pane" -l -- "/exit" || fail "tmux could not type /exit (step: type)"
+  sleep "$PAUSE"
+  tm send-keys -t "$pane" Enter || fail "/exit typed, NOT submitted: tmux could not send Enter"
+  polls=$(python3 -I -c 'import sys, math; print(max(1, math.ceil(float(sys.argv[1]) / float(sys.argv[2]))) if float(sys.argv[2]) > 0 else 1)' "$EWAIT" "$STEP")
+  for i in $(seq 1 "$polls"); do
+    sleep "$STEP"
+    [ "$(proc_start "$cpid")" = "$st0" ] || { gone=1; break; }
+    CAP=$(tm capture-pane -p -t "$pane" 2>/dev/null) || continue
+    if printf '%s\n' "$CAP" | grep -q 'Background work is running'; then
+      printf '%s\n' "$CAP" | grep -qE '^[[:space:]]*(❯[[:space:]]*)?1\. Exit and stop tasks[[:space:]]*$' \
+        || fail "an exit dialog with an option 1 this script does not know is on screen: nothing answered, the Claude (pid $cpid) still runs"
+      if [ "$answered" = 0 ]; then tm send-keys -t "$pane" 1 || fail "tmux could not answer the exit dialog"; answered=1; fi
+    fi
+    : "$i"
+  done
+  [ "$gone" = 1 ] || fail "/exit typed$([ "$answered" = 1 ] && echo ', the exit dialog answered 1'), but the Claude (pid $cpid) still runs after ${EWAIT} s: NOT exited"
+  sleep "$SETTLE"
+  holders=$(lead_id_holders "$sid" | tr '\n' ' ')
+  fdh=$(find /proc/[0-9]*/fd -lname "*/$sid.jsonl" 2>/dev/null | cut -d/ -f3 | sort -u | tr '\n' ' ')
+  if [ -n "${holders// /}" ] || [ -n "${fdh// /}" ]; then
+    echo "lane-type: $sess ($pane): the Claude (pid $cpid) ended but NOT clean: session ${sid:0:8} is still carried by ${holders:-no command line}${fdh:+; its transcript is held open by pid(s) $fdh}" >&2
+    exit 3
+  fi
+  echo "lane-type: $sess ($pane): exited: session ${sid:0:8} ended (pid $cpid)$([ "$answered" = 1 ] && echo ', the exit dialog answered 1 (Exit and stop tasks)'); no process carries its id or holds its transcript"
+  exit 0
+}
+[ "$exitmode" = 1 ] && do_exit
 
 probe="${text:0:24}"                                   # a fixed-string prefix: a long line wraps in the transcript
 CAP=""

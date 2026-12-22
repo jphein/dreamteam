@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# dreamteam - tests/perturb-lane-type-exit.sh: one mutant per rule of lane-type.sh --exit
+# (Sen 2026-12-22 06:4x). By hand, not under run.sh. Each mutant is a python string replace on a COPY of the whole working
+# tree (every file git lists, tracked or not ignored); a mutant whose pattern is not found exactly once is NOT APPLIED
+# and FAILS the runner (it tests nothing); a mutant must turn tests/test-lane-type-exit.sh red. The UNMUTATED copy runs
+# first and must be green, else the runner stops.
+# Run:  bash tests/perturb-lead-watchdog-dry.sh > log 2>&1; every mutant line must say "red".  ONLY='^E(1|4) ' runs a subset.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/var/tmp}/perturb-ltexit.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+bad=0
+
+copy() {  # a fresh copy of the working tree at $1
+    rm -rf "$1"; mkdir -p "$1"
+    ( cd "$here" && git ls-files -z -co --exclude-standard | tar --null -T - -cf - ) | tar -xf - -C "$1"
+}
+copy "$work/base"
+if ! base=$(bash "$work/base/tests/test-lane-type-exit.sh" 2>&1); then
+    echo "BASELINE NOT GREEN: the unmutated copy fails; no mutant can be judged:"; grep '^FAIL' <<<"$base" | head -5
+    exit 1
+fi
+echo "baseline: $(tail -1 <<<"$base")"
+
+mutant() {  # <name> <file relative to the repo> <old> <new>
+    local name=$1 rel=$2 old=$3 new=$4 m="$work/m" out rc
+    [[ -z "${ONLY:-}" || $name =~ $ONLY ]] || return 0
+    copy "$m"
+    if ! python3 -I - "$m/$rel" "$old" "$new" <<'PY'
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if s.count(old) != 1:
+    sys.exit(1)
+open(p, "w").write(s.replace(old, new))
+PY
+    then
+        echo "NOT APPLIED: $name"; bad=1; return
+    fi
+    out=$(bash "$m/tests/test-lane-type-exit.sh" 2>&1); rc=$?
+    if [ "$rc" -ne 0 ] && grep -q '^FAIL' <<<"$out"; then
+        echo "$name: red ($(grep -c '^FAIL' <<<"$out") failing: $(grep '^FAIL' <<<"$out" | cut -c6-70 | tr '\n' ';'))"
+    else
+        echo "$name: SURVIVED (rc=$rc)"; bad=1
+    fi
+}
+
+X=scripts/lane-type.sh
+mutant "E1 the background-work dialog is not answered" $X 'if [ "$answered" = 0 ]; then tm send-keys -t "$pane" 1' 'if false; then tm send-keys -t "$pane" 1'
+mutant "E2 a dialog with another option 1 is answered" $X '        || fail "an exit dialog with an option 1 this script does not know' '        || true "an exit dialog with an option 1 this script does not know'
+mutant "E3 a process carrying the id is not looked for" $X 'holders=$(lead_id_holders "$sid" | tr' 'holders=$(true "$sid" | tr'
+mutant "E4 an open transcript is not looked for" $X 'fdh=$(find /proc/[0-9]*/fd -lname' 'fdh=$(true /proc/[0-9]*/fd -lname'
+mutant "E5 no session id needed before typing" $X '|| fail "the pane'"'"'s Claude (pid $cpid) has no session id' '|| true "the pane'"'"'s Claude (pid $cpid) has no session id'
+mutant "E6 procStart not compared" $X '[ "${pst:-}" = "$st0" ]' 'true'
+mutant "E7 a Claude that does not end is taken as ended" $X '[ "$gone" = 1 ] || fail "/exit typed' 'true || fail "/exit typed'
+mutant "E8 no Claude in the pane: typed anyway" $X '[ -n "$cpid" ] || fail "no Claude in the pane: nothing typed"' '[ -n "$cpid" ] || { echo "lane-type: $sess: no Claude in the pane: nothing typed" >&2; tm send-keys -t "$pane" -l -- /exit; exit 3; }'
+[ "$bad" = 0 ] && echo "ALL MUTANTS red" || echo "SOME MUTANTS NOT red"
+exit "$bad"
