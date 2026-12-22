@@ -51,6 +51,32 @@ waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05
 # 1. free lock: CMD runs, its status comes back
 bash "$S" --wait 20 -- true; [ $? -eq 0 ] && ok "free lock: rc 0" || bad "free lock: rc 0"
 bash "$S" --wait 20 -- bash -c 'exit 7'; [ $? -eq 7 ] && ok "CMD's own status (7)" || bad "CMD's own status (7)"
+# a job's own 127 (a missing script or command) is its status, not "no such child": it must never read as 0
+bash "$S" --wait 20 -- bash -c 'exit 127'; rc=$?; [ $rc -eq 127 ] && ok "CMD's own status 127 comes back" || bad "CMD's own 127 came back as $rc"
+bash "$S" --wait 20 -- bash "$T/no-such-job.sh" 2>/dev/null; rc=$?; [ $rc -eq 127 ] && ok "a missing job script: 127, not 0" || bad "a missing job script came back as $rc"
+# a signal passed on while waiting (xreview r1 and r2 of 570): the job's own final status comes back, 127 included. A copy
+# of the script with no lane-tmp-run.sh beside it and the hold cap off (its timeout answers a passed-on TERM with 124), so
+# the job itself gets the TERM. The job says ready only once its parent (the wrapper) catches TERM (SigCgt bit 15), and
+# acks each TERM it handles; solo_end bounds the wait at 10 s and KILLs the wrapper and the job if either is left.
+mkdir -p "$T/solo"; cp "$S" "$T/solo/heavy-run.sh"
+cat > "$T/solo/job.sh" <<'JOB'
+echo $$ > "$1.pid"; n=0
+trap 'n=$((n+1)); : > "$1.ack$n"; [ "$n" -ge "$2" ] && exit "$3"' TERM
+for i in $(seq 1 200); do m=$(awk '/^SigCgt:/{print $2}' "/proc/$PPID/status"); [ $((0x$m & 0x4000)) != 0 ] && break; sleep 0.05; done
+: > "$1"; while :; do sleep 0.1; done
+JOB
+solo_end() {   # solo_end <wrapper pid> <job pid file>: rc= the wrapper's status, or "hung" (both then KILLed and reaped);
+  local i      # not in $( ): a subshell cannot wait for this shell's child
+  for i in $(seq 1 200); do kill -0 "$1" 2>/dev/null || break; sleep 0.05; done
+  if kill -0 "$1" 2>/dev/null; then kill -KILL "$1" 2>/dev/null; wait "$1" 2>/dev/null; rc=hung; else wait "$1"; rc=$?; fi
+  [ -s "$2" ] && kill -KILL "$(cat "$2")" 2>/dev/null; return 0
+}
+HEAVY_RUN_LOCK="$T/solo.lock" HEAVY_RUN_MAX_HOLD=0 bash "$T/solo/heavy-run.sh" --wait 20 -- bash "$T/solo/job.sh" "$T/r127" 1 127 2>/dev/null & hp=$!
+waitfor '[ -e "$T/r127" ]' && kill -TERM "$hp"; solo_end "$hp" "$T/r127.pid"
+[ "$rc" = 127 ] && ok "TERM passed on, the job answers 127: 127 comes back, not the interrupted wait's 143" || bad "TERM then a job's 127 came back as $rc"
+HEAVY_RUN_LOCK="$T/solo.lock" HEAVY_RUN_MAX_HOLD=0 bash "$T/solo/heavy-run.sh" --wait 20 -- bash "$T/solo/job.sh" "$T/r9" 2 9 2>/dev/null & hp=$!
+waitfor '[ -e "$T/r9" ]' && kill -TERM "$hp" && waitfor '[ -e "$T/r9.ack1" ]' && kill -TERM "$hp"; solo_end "$hp" "$T/r9.pid"
+[ "$rc" = 9 ] && ok "two TERMs passed on (the second after the job acked the first), the job exits 9: 9 comes back" || bad "two TERMs then a job's 9 came back as $rc"
 
 # 2. the holder file names the run while it holds, and is gone after
 bash "$S" --wait 20 --who lane-a -- bash -c "cat '$H' > '$T/seen'"

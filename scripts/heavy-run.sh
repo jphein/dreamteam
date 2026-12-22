@@ -536,7 +536,9 @@ fi
 jp=$!; stop=0; r=0
 trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null' TERM INT HUP
 while :; do   # a passed-on signal ends a wait early: wait again for the job's own status
-  wait "$jp"; w=$?; [ "$w" = 127 ] || r=$w
+  # every wait's status is kept, 127 included: bash remembers a reaped job's status, so a re-wait returns it again
+  # (a 127 here is the job's own, e.g. a missing script, never to be read as 0; xreview r1 of 570)
+  wait "$jp"; r=$?
   [ "$stop" = 1 ] || break
   stop=0
 done
