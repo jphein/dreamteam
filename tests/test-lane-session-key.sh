@@ -137,6 +137,15 @@ if len(a) >= 3 and a[0] == "-I" and a[1] == "-c":
     pre = ('import os\nopen(os.environ["EUID_FIRED"], "w").close()\n'
            'os.geteuid = (lambda u: lambda: u)(int(os.environ["EUID_AS"]))\n'
            'os.getuid = (lambda u: lambda: u)(int(os.environ.get("UID_AS") or os.environ["EUID_AS"]))\n'
+           'if os.environ.get("FIFO_FEED"):\n'
+           '    def _feed(p, f, *a, _o=os.open, _d=open(os.environ["FIFO_FEED"], "rb").read()):\n'
+           '        fd = _o(p, f, *a)\n'
+           '        w = _o(p, os.O_WRONLY | os.O_NONBLOCK)\n'
+           '        os.write(w, _d)\n'
+           '        os.close(w)\n'
+           '        open(os.environ["FIFO_FED"], "w").close()\n'
+           '        return fd\n'
+           '    os.open = _feed\n'
            'if os.environ.get("SHORT_READ"):\n'
            '    os.read = (lambda r, k: lambda fd, n: r(fd, min(n, k)))(os.read, int(os.environ["SHORT_READ"]))\n')
     os.execv(sys.executable, [sys.executable, "-I", "-c", pre + a[2]] + a[3:])
@@ -167,6 +176,14 @@ copied "control: short reads of 7 bytes still find the listed hash"
 { printf '%s' "$(cat "$T/ph.sha256")"; printf 'X\n'; } > "$T/trunc.sha256"; chmod 600 "$T/trunc.sha256"
 go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS="$(id -u)" SHORT_READ=64 LANE_PLACEHOLDER_LIST="$T/trunc.sha256"
 not_copied "a first field of the listed hash plus X, read 64 bytes at a time" "not a listed placeholder"
+# (perturbation M7 survived 39f324b) a FIFO whose writer left the listed hash and CLOSED reads as data then EOF, so
+# only the regular-file check refuses it. The shim opens the writer right after the judge's own open (so the data
+# outlives the writer), writes the hash, closes it, and leaves fifo.fed: proof the feed happened.
+mkfifo -m 600 "$T/fifo2.sha256"; rm -f "$T/fifo.fed"
+go PATH="$T/euid:$T/bin:$PATH" EUID_FIRED="$T/euid.fired" EUID_AS="$(id -u)" FIFO_FEED="$T/ph.sha256" FIFO_FED="$T/fifo.fed" \
+   LANE_PLACEHOLDER_LIST="$T/fifo2.sha256"
+[ -e "$T/fifo.fed" ] || bad "FIFO feed: the shim never fed the FIFO"
+not_copied "an allowlist that is a FIFO whose writer left the listed hash and closed"
 PHSZ=$(stat -c %s "$T/ph.sha256")
 { cat "$T/ph.sha256"; head -c $((1048576 - PHSZ)) /dev/zero | tr '\0' '#'; } > "$T/mib.sha256"; chmod 600 "$T/mib.sha256"
 { cat "$T/mib.sha256"; printf '#'; } > "$T/mib1.sha256"; chmod 600 "$T/mib1.sha256"
