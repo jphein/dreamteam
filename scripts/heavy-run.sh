@@ -101,7 +101,8 @@
 #   ~/.cache/heavy-long.lock), so a long job never takes the small slot and a small job never waits on it. --small and
 #   --long together are 22. A small job past HEAVY_RUN_SMALL_WARN seconds (default 900; 0 = no warn) is warned once in
 #   its own log, and its holder line carries `long-after=HH:MM`, so every waiting line says when it passes the mark. It
-#   is a warn, never a stop: the job runs on.
+#   is a warn, never a stop: the job runs on. The wrapper itself keeps the mark (one sleep it waits on beside the job;
+#   bash 5.1+ for wait -n -p, else the job runs with no mark, said).
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -515,6 +516,9 @@ if [ "$CLASS" = heavy ]; then HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}; [[ "$HOLDMAX"
 capw=""; [ "$HOLDMAX" = 0 ] || capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"
 SWARN=0   # the 15-min rule for the small slot (see the header): a warn, never a stop
 if [ "$CLASS" = small ]; then SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
+if [ "$SWARN" != 0 ] && ! { [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSINFO[0]}" = 5 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; }; then
+  echo "heavy-run: bash $(clean "$BASH_VERSION" 32) has no wait -n -p (5.1+): no 15-min warn for this job" >&2; SWARN=0
+fi
 [ "$SWARN" = 0 ] || capw=" long-after=$(date -d "+$SWARN seconds" +%H:%M)"
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
@@ -544,18 +548,25 @@ else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- <&0 &
 fi
-jp=$!; stop=0; r=0; wpid=""
-if [ "$SWARN" != 0 ]; then   # one line in the job's log at the mark; gone with the job
-  { sleep "$SWARN" && kill -0 "$jp" 2>/dev/null && echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2; } 9>&- </dev/null &
-  wpid=$!
-fi
+jp=$!; stop=0; r=0; spid=""
+# The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the
+# warn is said only here, while the job is still unreaped (so it ran past the mark), never by a process of its own.
+# The sleep is ended and reaped on every way out but SIGKILL of this wrapper (then it ends at the mark, holding no lock).
+[ "$SWARN" = 0 ] || { sleep "$SWARN" 9>&- </dev/null & spid=$!; }
 trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null' TERM INT HUP
 while :; do   # a passed-on signal ends a wait early: wait again for the job's own status
-  wait "$jp"; w=$?; [ "$w" = 127 ] || r=$w
+  dp=""
+  if [ -n "$spid" ]; then wait -n -p dp "$jp" "$spid"; w=$?; else wait "$jp"; w=$?; fi
+  if [ -n "$spid" ] && [ "${dp:-}" = "$spid" ]; then   # a signal leaves dp unset (bash), so ${dp:-}
+    spid=""
+    echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
+    continue
+  fi
+  [ "$w" = 127 ] || r=$w
   [ "$stop" = 1 ] || break
   stop=0
 done
-[ -z "$wpid" ] || { pkill -P "$wpid" 2>/dev/null; kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; }   # its sleep first: a killed subshell orphans it
+[ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
 fi

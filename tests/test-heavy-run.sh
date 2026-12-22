@@ -964,15 +964,47 @@ HEAVY_RUN_SMALL_WARN=1 bash "$S" --long --wait 20 -- sleep 2 2> "$T/e19e5"; rc=$
 [ $rc -eq 0 ] && ! grep -q 'past ' "$T/e19e5" && ok "--long past the small mark: no warn" || bad "19e long: rc $rc $(cat "$T/e19e5")"
 HEAVY_RUN_SMALL_WARN=1 bash "$S" --wait 20 -- sleep 2 2> "$T/e19e6"; rc=$?
 [ $rc -eq 0 ] && ! grep -q 'past ' "$T/e19e6" && ok "a heavy job past the small mark: no warn" || bad "19e heavy: rc $rc $(cat "$T/e19e6")"
-# no warner outlives the run: a job that ended before the mark leaves no sleep behind
-HEAVY_RUN_SMALL_WARN=77 bash "$S" --small --wait 20 -- true 2>/dev/null
-sleep 0.3; ! pgrep -x sleep -a 2>/dev/null | grep -q ' 77$' && ok "the warner is gone with the job" || bad "19e warner left: $(pgrep -x sleep -a | grep ' 77$')"
+# no warner outlives the run (xreview r1 of 595, 1+3): five jobs that end at once, each with its own mark value, leave
+# no sleep of that value behind; a TERM and a HUP to a holding wrapper (a background job here has SIGINT ignored) leave none either, say no warn, and the
+# small lock is free at once after
+left=""
+for k in 1 2 3 4 5; do
+  HEAVY_RUN_SMALL_WARN=$((7730 + k)) bash "$S" --small --wait 20 -- true 2>/dev/null
+  pgrep -x sleep -a 2>/dev/null | grep -q " $((7730 + k))\$" && left="$left $((7730 + k))"
+done
+[ -z "$left" ] && ok "the mark's sleep is gone with the job (5 immediate jobs)" || bad "19e warner left:$left"
+for sg in TERM HUP; do
+  w=$([ "$sg" = TERM ] && echo 7741 || echo 7742)
+  HEAVY_RUN_SMALL_WARN=$w bash "$S" --small --wait 20 --who sig-$sg -- sleep 30 2> "$T/e19s$sg" & BG=$!; waitfor "[ -s '$SH19' ]"
+  kill -$sg $BG; wait $BG 2>/dev/null; BG=""
+  out=$(bash "$S" --probe --small 2>&1); prc=$?
+  if ! pgrep -x sleep -a 2>/dev/null | grep -q " $w\$" && [ $prc -eq 0 ] && ! grep -q 'past ' "$T/e19s$sg"; then ok "$sg to a holding small job: its mark's sleep gone, no warn, the slot free at once"
+  else bad "19e $sg: probe rc $prc $out; $(pgrep -x sleep -a | grep " $w\$"); $(cat "$T/e19s$sg")"; fi
+done
+# a job ending right at the mark: whatever is said is said before the run's own end, never after it
+for k in 1 2 3; do
+  HEAVY_RUN_SMALL_WARN=1 bash "$S" --small --wait 20 -- sleep 1 2> "$T/e19r$k"; n1=$(wc -c < "$T/e19r$k"); sleep 1.5; n2=$(wc -c < "$T/e19r$k")
+  [ "$n1" = "$n2" ] || { bad "19e race $k: the log grew after the run ended ($n1 -> $n2)"; continue; }
+  ok "a job ending at the mark ($k): nothing said after the run ended"
+done
 # 19f. --detach --long: the unit's run is --long, the class said
 : > "$STUB_SDR_LOG"
 CLAUDECODE=1 bash "$S" --detach "$T/d17/long.log" --long --who long-d --wait 20 -- true 2> "$T/e19f"; rc=$?
 [ $rc -eq 0 ] && grep -q 'detached as heavy-run-long-d-[0-9]*-[0-9]*\.service, class long;' "$T/e19f" && grep -qx -- '--long' "$STUB_SDR_LOG" \
   && ok "--detach --long: the unit's run is --long, the class said" || bad "19f: rc $rc $(cat "$T/e19f") [$(tr '\n' ' ' < "$STUB_SDR_LOG")]"
 waitfor "grep -q '^heavy-run: exit' '$T/d17/long.log' 2>/dev/null" || sleep 5
+# 19g (xreview r1 of 595, 4). --long keeps its class under the attached cap's re-run, is never held to the heavy cap, and
+# waits on the memory floor like --small (probe busy and named, 75 with CMD not run)
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 bash "$S" --long --wait 20 -- bash -c "cat '$LH' > '$T/l19g'; exit 4" 2> "$T/e19g"; rc=$?
+[ $rc -eq 4 ] && grep -q ' class=long ' "$T/l19g" && [ "$(grep -c 'limited to' "$T/e19g")" = 1 ] \
+  && ok "--long under the cap: still long (its lock, its class), capped once (4)" || bad "19g: rc $rc [$(cat "$T/l19g" 2>/dev/null)] $(cat "$T/e19g")"
+HEAVY_RUN_MAX_HOLD=1 bash "$S" --long --wait 20 -- bash -c 'sleep 2; exit 9' 2> "$T/e19g2"; rc=$?
+[ $rc -eq 9 ] && ! grep -q 'hold cap' "$T/e19g2" && ok "--long: never held to the heavy hold cap (9 after 2 s under a 1-s cap)" || bad "19g cap: rc $rc $(cat "$T/e19g2")"
+printf 'MemTotal: 16000000 kB\nMemAvailable: 1024000 kB\n' > "$T/meminfo19"
+out=$(HEAVY_RUN_MEMINFO="$T/meminfo19" HEAVY_RUN_MEM_FLOOR_MB=6144 bash "$S" --probe --long 2>&1); rc=$?
+[ $rc -eq 75 ] && [[ "$out" == *"under the long-job floor of 6144 MB"* ]] && ok "--probe --long: busy under the memory floor, the class named" || bad "19g probe floor: rc $rc $out"
+HEAVY_RUN_MEMINFO="$T/meminfo19" HEAVY_RUN_MEM_FLOOR_MB=6144 bash "$S" --long --wait 0 -- touch "$T/ran19g" 2> "$T/e19g3"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran19g" ] && ok "--long under the memory floor: 75, CMD not run" || bad "19g floor: rc $rc $(cat "$T/e19g3")"
 unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_LONG_LOCK HEAVY_RUN_HOSTS HEAVY_RUN_LANE_HOSTS STUB_PRIO_LOG
 
 echo "heavy-run: $pass passed, $fail failed"
