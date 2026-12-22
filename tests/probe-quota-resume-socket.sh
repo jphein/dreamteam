@@ -23,6 +23,15 @@ WALL='● API Error: Server is temporarily limiting requests (not your usage lim
 mk() {  # mk <name> <reset text> <box line> [extra line before the box]
   printf '%s\n' '● Working on it' '' "$WALL $2" '' ${4:+"$4"} '────────' "$3" '────────' > "$T/$1"
 }
+seat() {  # name status five week
+  printf '{"name":"%s","disabled":false,"status":"%s","buckets":{"fiveHour":%s,"weeklyShared":{"utilization":%s,"remaining":%s}}}' \
+    "$1" "$2" "$([ "$3" = null ] && echo null || echo "{\"utilization\":$3,\"remaining\":$(awk -v x="$3" 'BEGIN{print 1-x}')}")" "$4" "$(awk -v x="$4" 'BEGIN{print 1-x}')"
+}
+quota() { printf '{"aggregate":{"fiveHour":{"remaining":0.67}},%s"accounts":[%s]}' "$1" "$2" > "$T/q.json"; }
+# The state the suite holds where this group stood: a quota with live seats (else the script holds and types nothing)
+# and an empty process directory (no claude process to read).
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+mkdir -p "$T/noclaude"
 # THE SOCKET PATH, FOR REAL (where this host has a user manager): a throwaway tmux server on a private socket holds
 # a pane showing a wall; quota_resume.py is started BY THE USER MANAGER (systemd-run --user, its environment, not
 # this shell's) and must read that pane, then type into it. Every call names the private socket, so no other
