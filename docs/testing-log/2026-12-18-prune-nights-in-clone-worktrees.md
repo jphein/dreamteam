@@ -28,3 +28,15 @@ the directory is put back or moved, and never judged as an entry. A set-aside di
 done again afterwards; a path that no longer leads to that directory keeps the clone. (5) The unlocked window between the second
 judgement and the rename is written into the header as a limit. Red on d5c0216: 8 of 205. Green 205/205. Perturbations on a full
 copy: no `--ignored` in a worktree is red; the other seven are written and wait for a lane host (about 3.5 min each).
+Lane-host run of those seven and the eighth (no `--ignored`): 7 red; the one still green, the work tree by its path with the
+re-walk kept, is red when the re-walk is removed too (the two checks back each other up).
+
+**Review round 2:** four findings, two fixed in code and two written as the trust boundary. (3) A record left by a run that died
+between writing it and the rename aside (no directory carries its name) is removed and listed under `records_removed`, so it
+neither holds an emptied night nor waits for a later directory of that name; a record whose directory is there stays. (4) Only a
+plain file with a record-shaped name is a record: a directory (or anything else) with such a name is judged like any other entry,
+and a record dropped earlier in the run with its directory is skipped. (1) Git canonicalizes the `/proc/<pid>/fd/<n>` work tree to
+a path, and (2) a record names its clone's home without proof of who wrote it: both need a same-user process racing or forging
+inside an old night, which could delete the clone outright, so the header states the trust boundary (the night tree is written
+only by this user's own processes) instead of a defence. Red at 92f816c: 208 passed, 2 failed (exactly the two new checks).
+Green 210/210. Four perturbations for the new code wait for a lane host.

@@ -25,7 +25,10 @@ person still reads in the morning). Names that are not a date, impossible dates 
 earlier than tonight, symlinks and plain files are not nights: left alone and listed under "ignored".
 
 Which clones. Inside a prunable night EVERY entry is judged the same way, whatever its name (a `.pruning-…` name
-left by an interrupted run earns nothing; its set-aside record, `<that name>.home`, is not an entry). It is selected (moved to quarantine) only when ALL of this holds:
+left by an interrupted run earns nothing; its set-aside record, a PLAIN FILE `<that name>.home`, is not an entry,
+while a directory or anything else with a record-shaped name is judged like any other entry; a record whose directory
+is gone, left by a run that died between writing it and the rename aside, is removed and listed under
+"records_removed"). It is selected (moved to quarantine) only when ALL of this holds:
   1. It is a real directory (a symlink is never followed and never removed) with a plain `.git` directory whose
      storage is its own: `objects` and `refs` are real directories, `HEAD` and `config` are plain files, and there
      is no `commondir`, `objects/info/alternates` or `modules`. Linked worktrees (`.git/worktrees`) are allowed
@@ -86,6 +89,12 @@ so a file a short-lived writer creates in an internal worktree there, or a `git 
 worktree OUTSIDE the clone there, is not seen: the clone is moved with that file in it (whole, in the quarantine,
 for --keep-days), or with that outside worktree's links broken until `git worktree repair`. Another judgment would
 only move the window; closing it needs a lock that worktree creators and writers take.
+The trust boundary of rule 5b: the night tree is written only by this user's own processes (the nightly, its agents,
+this tool). A same-user process that swaps a worktree directory while git reads it (git canonicalizes the
+`/proc/<pid>/fd/<n>` work tree to a path, so a swap DURING the second judgment and a swap back before the re-walk is
+not seen), or that writes a set-aside record naming another clone, is not defended against: that process can delete
+the clone outright, so a defence here would buy nothing. The record and descriptor checks guard against the
+ordinary accidents (an interrupted run, a moved or replaced directory, a stale link), not against such a writer.
 
 How a selected clone is moved.
   - Every directory is opened O_NOFOLLOW ONCE and held: the base, each night, each clone, each quarantine. What a
@@ -402,6 +411,37 @@ def drop_record(night_fd, rec):
             os.unlink(rec, dir_fd=night_fd)
     except OSError:
         pass
+
+
+def record_kind(night_fd, name):
+    """For a record-shaped `name`: "record" when it is a plain file (only that is a set-aside record), "gone" when
+    nothing has that name any more (its directory was moved or put back earlier this run, and the record went with
+    it), else "entry": a directory, a symlink or anything else with that name is judged like any other entry
+    (review round 2, #4)."""
+    try:
+        st = os.stat(name, dir_fd=night_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return "gone"
+    except OSError:
+        return "entry"                                 # judged, so it is kept as "it could not be looked at"
+    return "record" if stat.S_ISREG(st.st_mode) else "entry"
+
+
+def orphan_record(night_fd, night, rec, dry, res):
+    """A set-aside record whose directory (`rec` without `.home`) is gone: a run died between writing it and the
+    rename aside, or the directory left by hand. It is removed (not in a dry run) and listed, so it neither holds
+    an emptied night nor waits for a later directory of that name (review round 2, #3). A record whose directory
+    is there, or cannot be looked at, stays."""
+    try:
+        os.stat(rec[:-len(".home")], dir_fd=night_fd, follow_symlinks=False)
+        return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    if not dry:
+        drop_record(night_fd, rec)
+    res["records_removed"].append(f"{night}/{rec}")
 
 
 def open_below(clone_fd, rel):
@@ -1138,7 +1178,7 @@ def main(argv):
                    "report": {"dir": qnorm, "free_pct": None, "min_free_pct": min_free, "keep_days": keep_days, "refused": False}})
 
     res = {"tonight": tonight, "protected": [tonight], "moved": [], "expired": [], "kept": [], "ignored": [], "dry_run": dry,
-           "no_quarantine": [], "quarantine": [q["report"] for q in qs]}
+           "no_quarantine": [], "records_removed": [], "quarantine": [q["report"] for q in qs]}
     for q in qs:
         res["expired"] += expire(q, tonight, keep_days, dry)   # first: it frees the space the floor is about
         pct = free_pct(q)
@@ -1170,8 +1210,11 @@ def main(argv):
             continue
         try:
             for name in sorted(os.listdir(night_fd)):
-                if RECORD.match(name):
-                    continue                           # a set-aside record: read with its directory, never an entry
+                kind = record_kind(night_fd, name) if RECORD.match(name) else "entry"
+                if kind == "record":
+                    orphan_record(night_fd, night, name, dry, res)   # a set-aside record: never an entry
+                if kind != "entry":
+                    continue                           # a record, or one dropped earlier this run with its directory
                 consider(night_fd, os.path.join(base_real, night), night, name, now, dry, res, qs)
             if not dry:
                 try:
