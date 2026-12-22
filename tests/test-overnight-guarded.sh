@@ -627,6 +627,11 @@ jq -e '[.runs[] | select(.repo=="jphein/realmwatch")][0] | .prs_opened == [12] a
   && pass "PR-only: prs_opened is the shim's verified ledger (#12); a reviewed PR (#42) is not counted as opened" || fail "prs_opened: $(jq -c '.runs' "$TMP/state/overnight-guard.json" 2>/dev/null)"
 jq -e '[.runs[] | select(.repo=="techempower-org/starcharts")][0].prs_opened == []' "$TMP/state/overnight-guard.json" >/dev/null 2>&1 \
   && pass "merge repo: no 'opened' list from the coordinator → no PRs counted as opened (fixed/reviewed are not creation evidence)" || fail "merge-repo prs_opened: $(jq -c '.runs' "$TMP/state/overnight-guard.json")"
+# plan FRICTION 184: the night's per-repo lines reach the plan's sweep-results.json, the contract keys only
+jq -e '(.runs|length)==3 and ([.runs[].status]|sort)==["finished","finished","skipped"]
+       and all(.runs[]; (keys - ["merged","prs_opened","prs_reviewed","reason","rc","repo","started_at","finished_at","status"]) == [])
+       and ([.runs[]|select(.repo=="jphein/realmwatch")][0] | .prs_opened == [12] and .prs_reviewed == [42])' "$TMP/plan-data/sweep-results.json" >/dev/null 2>&1 \
+  && pass "plan sweep-results.json carries the night's .runs, one line per repo, contract keys only (plan FRICTION 184)" || fail "plan runs: $(jq -c '.runs' "$TMP/plan-data/sweep-results.json" 2>/dev/null)"
 reset; mkqueue jphein/realmwatch:2
 FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g >/dev/null
 b=$(brief); echo "$b" | grep -q 'realmwatch finished (PRs 1, merged 0)' && pass "the 07:03 briefing lists each repo's outcome" || fail "briefing per-repo: $b"

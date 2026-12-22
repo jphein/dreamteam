@@ -13,6 +13,12 @@ ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st" CLAUDE_PLUGIN_ROOT="$ROOT"
 unset TMUX COMPACT_LOG_MAX
+# The HANDOFF rotation compact-guard.sh launches on PreCompact: a fixture host (its overlay never exists, so the shipped
+# config's empty lane list applies), a temp lane registry and a temp log; never this host's overlay or real state
+# (tests/test-compact-guard-hermetic.sh runs this suite standalone on a lane host's shape to prove it).
+export DREAMTEAM_HOST=dreamteam-test DREAMTEAM_LANE_REGISTRY="$TMP/lane-registry" DREAMTEAM_HANDOFF_ROTATE_LOG="$TMP/handoff-rotation.log"
+# and no seam inherited from the caller reaches it (xreview #556 r1 item 7): a config, a registry log, the tests-only pauses and trace
+export DREAMTEAM_LANE_REGISTRY_LOG="$TMP/lane-registry.log"; unset DREAMTEAM_CONFIG DREAMTEAM_HANDOFF_ROTATE_PAUSE DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT DREAMTEAM_HANDOFF_ROTATE_TRACE
 # main's hook without the log, for the byte-for-byte stdout check (the log is the only change to the hook)
 sed '/^compaction_log() {/,/^}/d; /compaction_log >\/dev\/null || true/d' "$CG" > "$TMP/cg-base.sh"
 grep -q -e compaction_log -e 'scripts/compaction-log.sh"' "$TMP/cg-base.sh" && { echo "the baseline still logs"; exit 2; }
@@ -150,8 +156,10 @@ rm -f "$LOG"; mv "$LOG.real" "$LOG"
 # 15. the launcher can't start (no timeout; no logger script): exit 0, same stdout, exactly one stderr line
 mkdir -p "$TMP/notimeout"; for b in bash jq hostname uname tr cut date basename cat wc tail mv mktemp rm sleep head sed git dirname mkdir seq ls grep flock tmux; do
   p="$(command -v "$b" 2>/dev/null)" && ln -sf "$p" "$TMP/notimeout/$b"; done
+# (the HANDOFF rotation is launched the same way, so it adds exactly one line of its own: two in all)
 PATH="$TMP/notimeout" run "$(pre s15 /tmp/l)"
-[ "$RC" = 0 ] && same && [ "$(errn)" = 1 ] && grep -q "can't start" <<< "$ERR" && ok "no timeout command: one stderr line" || bad "no timeout ($(errn)): $ERR"
+[ "$RC" = 0 ] && same && [ "$(errn)" = 2 ] && [ "$(grep -c "compaction log: can't start" <<< "$ERR")" = 1 ] \
+  && [ "$(grep -c "handoff rotation: can't start" <<< "$ERR")" = 1 ] && ok "no timeout command: one stderr line each" || bad "no timeout ($(errn)): $ERR"
 mkdir -p "$TMP/root2"; cp -r "$ROOT/scripts" "$TMP/root2/"; rm -f "$TMP/root2/scripts/compaction-log.sh"
 printf '%s' "$(pre s16 /tmp/m)" | CLAUDE_PLUGIN_ROOT="$TMP/root2" bash "$TMP/root2/scripts/compact-guard.sh" >/dev/null 2>"$TMP/err16"; RC=$?
 [ "$RC" = 0 ] && [ "$(wc -l < "$TMP/err16" | tr -d ' ')" = 1 ] && grep -q "can't start" "$TMP/err16" && ok "no logger script: one stderr line" || bad "no script: $(cat "$TMP/err16")"

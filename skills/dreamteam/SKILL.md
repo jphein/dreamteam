@@ -965,6 +965,12 @@ These come from upstream garrytan/gstack (`/qa`, `/review`, `/test-audit`, `/cso
 21. **A lane in a long turn waits with `scripts/mail-wait.sh`, never a bare sleep or a long foreground command.** raven-bridge pokes idle panes only: while a turn runs, the lead's mail waits. `mail-wait.sh <lane> -- <cmd…>` runs the step in its own session and returns the moment `agent-mail/<lane>.md` grows (exit 3, one `MAIL <n>: <text>` per line; 0/1 the step ended; 4 timeout); read the mail, then `--attach <log>` to wait again.
     *Why:* on 2026-12-09 plan-62 sat in one turn across two 9-minute gates; the lead's orders reached it 33 and 10 minutes late (raven-bridge journal: "not poked: the session is busy"), and a change shipped against an order that had already changed.
 
+22. **A sudoers rule is reviewed as the widest command it admits.** Read each rule as the worst command it lets through, never as the one you meant. In a sudoers argument list `*` matches any text, spaces included, so `systemd-run --scope *` also admits `systemd-run --scope /bin/sh`: root for whoever holds the rule. Before documenting or installing a rule, write down the widest command it matches; when that is a shell, the rule is a root grant and needs the review a root grant gets.
+    *Why:* on 2026-12-21 a fix for a capped nightly backup documented exactly that rule as a narrow grant. The second cross-model round named it a root grant before anyone installed it; the rule left the code and the README, and the wrapper uses the account's existing sudo instead.
+
+23. **A numeric setting is validated as text before the arithmetic that gates a filter.** In bash, `$(( ... ))` on a raw value evaluates names and subscripts, and an expansion error there abandons the whole compound command it sits in, not just that line. The `if` block that runs the filter is skipped, and the script carries on after it as if the filter had passed. Check the value against a whole-number pattern and a range first. Anything else is a fail line that names the setting, and nothing is sent.
+    *Why:* on 2026-12-21, tests written for a review note on the transcripts push showed that `TRANSCRIPTS_ORIGIN_BUDGET_S=1.5` skipped the origin filter: every transcript was sent, other hosts' included, under an ok line. The value is now checked first (#577).
+
 ## Org map — department, owner, escalation (optional)
 
 Every agent can answer *"what department am I in, who owns me, who do I escalate to?"*
