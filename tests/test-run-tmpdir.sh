@@ -49,7 +49,7 @@ fake own 'test-a.sh=printf "a %s %s %s\n" "$TMPDIR" "${TMP:-}" "${TEMP:-}" >> "$
 runit own
 read -r _ ta tma tea < <(grep '^a ' "$T/own.rec"); read -r _ tb _ _ < <(grep '^b ' "$T/own.rec")
 [ -n "${ta:-}" ] && [ -n "${tb:-}" ] && [ "$ta" != "$tb" ] && ok "two suites see two different TMPDIRs" || bad "the suites share a TMPDIR" "a=${ta:-} b=${tb:-}"
-case "${ta:-}" in "$CT"/*/tmp/test-a.sh) ok "a suite's TMPDIR is <run.sh's private dir>/tmp/<suite>" ;; *) bad "suite a's TMPDIR" "${ta:-} (caller's TMPDIR $CT)" ;; esac
+case "${ta:-}" in "$CT"/*/tmp/*/test-a.sh) ok "a suite's TMPDIR is <run.sh's private dir>/tmp/<padding>/<suite>" ;; *) bad "suite a's TMPDIR" "${ta:-} (caller's TMPDIR $CT)" ;; esac
 [ "${tma:-}" = "${ta:-x}" ] && [ "${tea:-}" = "${ta:-x}" ] && ok "TMP and TEMP are the suite's TMPDIR too" || bad "TMP/TEMP differ" "TMP=${tma:-} TEMP=${tea:-} TMPDIR=${ta:-}"
 [ -n "${ta:-}" ] && [ ! -e "$ta" ] && ok "the suite's TMPDIR is gone after the run" || bad "the suite's TMPDIR is still there" "${ta:-}"
 
@@ -61,6 +61,27 @@ runit ncc
 read -r nc < "$T/ncc.rec" 2>/dev/null || nc=""
 [ "$RC" = 0 ] && ok "a suite that uses node's compile cache leaves no temp entry" || bad "node's compile cache fails the suite: exit $RC" "$(grep -E 'FAILED|left' <<< "$OUT" | head -2)"
 case "$nc" in "$CT"/*/tmp/*|"") bad "NODE_COMPILE_CACHE is inside a suite's TMPDIR, or unset" "$nc" ;; "$CT"/*) ok "NODE_COMPILE_CACHE is run.sh's own, outside the suites' TMPDIRs" ;; *) bad "NODE_COMPILE_CACHE is outside run.sh's private dir" "$nc" ;; esac
+
+# 5. a suite's tests hold at any TMPDIR path length: run.sh pads each suite's TMPDIR to at least RUN_TMPDIR_MIN characters
+#    (default 96, about what heavy-run's private TMPDIR plus run.sh's own dir already gives), so a test that only holds on
+#    a short temp path fails on every host, not only under heavy-run (2026-12-22: three teamclaude security-scan tests
+#    overflowed a fixed bound by the temp path's length under heavy-run and passed everywhere else)
+fake plen 'test-a.sh=printf "%s\n" "$TMPDIR" >> "$REC"; d=$(mktemp -d); rm -rf "$d"; exit 0'
+runit plen
+read -r pl < "$T/plen.rec" 2>/dev/null || pl=""
+[ "${#pl}" -ge 96 ] && ok "by default a suite's TMPDIR is at least 96 characters (${#pl})" || bad "the default TMPDIR is shorter than 96" "${#pl}: $pl"
+[ "$RC" = 0 ] && ok "a clean suite passes at that length" || bad "a clean suite at the padded length: exit $RC" "$(tail -2 <<< "$OUT")"
+rm -f "$T/plen.rec"; CT="$T/plen2.tmp"; mkdir -p "$CT"
+OUT=$(env -u TMP -u TEMP -u NODE_COMPILE_CACHE TMPDIR="$CT" REC="$T/plen.rec" RUN_TMPDIR_MIN=160 bash "$T/plen/tests/run.sh" 2>&1); RC=$?
+read -r pl < "$T/plen.rec" 2>/dev/null || pl=""
+[ "${#pl}" -ge 160 ] && ok "RUN_TMPDIR_MIN=160 gives at least 160 characters (${#pl})" || bad "RUN_TMPDIR_MIN=160 not honoured" "${#pl}: $pl"
+[ -z "$(find "$CT" -mindepth 1 | head -1)" ] && ok "the padding is gone with the run" || bad "the padding dir is left in the caller's TMPDIR" "$(find "$CT" -mindepth 1 | head -3)"
+# a suite that only holds on a short path fails the run
+fake short 'test-a-short.sh=[ "${#TMPDIR}" -lt 80 ]'
+runit short
+[ "$RC" != 0 ] && ok "a suite that needs a short TMPDIR fails the run" || bad "a short-path-only suite passed" "$(tail -2 <<< "$OUT")"
+mkdir -p "$T/plen3"; bad_min=$(env -u TMP -u TEMP TMPDIR="$T/plen3" RUN_TMPDIR_MIN=abc bash "$T/plen/tests/run.sh" 2>&1); brc=$?
+[ "$brc" != 0 ] && grep -q 'RUN_TMPDIR_MIN' <<< "$bad_min" && ok "a RUN_TMPDIR_MIN that is not a number refuses the run, named" || bad "RUN_TMPDIR_MIN=abc" "rc=$brc $(tail -1 <<< "$bad_min")"
 
 echo "run-tmpdir: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
