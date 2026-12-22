@@ -29,9 +29,14 @@ export DREAMTEAM_REAL_HOME="$HOME" HOME="$PRIV/home" DREAMTEAM_CHECKS_DIR="$PRIV
 # No suite may start a REAL dreamteam-* scope (friction cce39c2: test-lifecycle and then test-roster ran
 # spawn-accounting.sh unguarded, and each full run left a real dreamteam-<clone>.scope running `sleep infinity`; 23
 # swept on 2026-12-15). A systemd-run shim is first on PATH under every suite: a call naming a dreamteam-* unit is
-# recorded with the suite's name and NOT run, and the run fails. Every other call goes to the real systemd-run, because
-# some suites use it on purpose (lead-watchdog's and quota-resume's real-user-manager checks, with units of their own
-# and --collect). A suite's own stub still comes first. No shim where the host has no systemd-run.
+# recorded with the suite's name and NOT run, and the run fails. A call with neither (a system-manager call, or
+# --version) goes to the real systemd-run. A suite's own stub still comes first. No shim where the host has no
+# systemd-run.
+# Flow row 4fc22976: NO suite under run.sh may reach the REAL user manager either. A call carrying --user is recorded
+# with the suite's name, NOT run (exit 1, as on a host with no user manager, so a suite's own "where there is one"
+# guard skips), and the run fails. The two real-user-manager groups (lead-watchdog's named scope and survival past the
+# unit, quota-resume's socket path through the manager) live in tests/probe-lead-watchdog-systemd.sh and
+# tests/probe-quota-resume-socket.sh, by hand.
 REAL_SR=$(command -v systemd-run 2>/dev/null || true)
 if [ -n "$REAL_SR" ]; then
   mkdir -p "$PRIV/sr-bin" || { echo "run.sh: cannot create the systemd-run shim; no suite run"; exit 1; }
@@ -39,11 +44,16 @@ if [ -n "$REAL_SR" ]; then
 #!/bin/bash
 for a in "\$@"; do
   case "\$a" in
+    --user) user=1 ;;
     --unit=dreamteam-*|dreamteam-*.scope|dreamteam-*.service) blocked=1 ;;
   esac
   [ "\${prev:-}" = --unit ] && case "\$a" in dreamteam-*) blocked=1 ;; esac
   prev=\$a
 done
+if [ "\${user:-0}" = 1 ]; then
+  printf '%s: systemd-run %s\n' "\${DREAMTEAM_RUN_SUITE:-?}" "\$*" >> "$PRIV/systemd-run.user-calls"
+  exit 1
+fi
 if [ "\${blocked:-0}" = 1 ]; then
   printf '%s: systemd-run %s\n' "\${DREAMTEAM_RUN_SUITE:-?}" "\$*" >> "$PRIV/systemd-run.calls"
   exit 0
@@ -79,6 +89,11 @@ if [ -s "$PRIV/systemd-run.calls" ]; then
   echo "A REAL dreamteam-* scope would have started (friction cce39c2), from:"
   sed 's/^/  /' "$PRIV/systemd-run.calls" | head -20
   fail=$((fail + 1)); failed_suites="$failed_suites (a dreamteam scope reached)"
+fi
+if [ -s "$PRIV/systemd-run.user-calls" ]; then
+  echo "The REAL user manager would have been reached (Flow row 4fc22976; such checks are tests/probe-*.sh, by hand), from:"
+  sed 's/^/  /' "$PRIV/systemd-run.user-calls" | head -20
+  fail=$((fail + 1)); failed_suites="$failed_suites (a --user systemd-run reached)"
 fi
 if [ "$fail" -eq 0 ]; then
   echo "ALL SUITES PASS ($ran/$ran)"; exit 0
