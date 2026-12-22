@@ -411,6 +411,28 @@ rm -f "$RL"; mv "$T/rlog/real.log" "$RL"
 fresh; head -c 1048600 /dev/zero | tr '\0' 'x' > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"; rel --dry-run
 [ "$(stat -c %s "$RL.prev")" = 1048600 ] && [ "$(wc -l < "$RL")" -le 3 ] && grep -q 'dry lane a1: would relaunch' "$RL" && ok "a run log over 1 MiB is kept as .prev (one generation) and a new one started" || bad "run log size: $(ls -la "$T/rlog")"
 rm -f "$RL.prev"
+# xreview r1 on PR 587: the run log is written by scripts/lib/runlog_append.py, its own process
+relog() { "${E[@]}" LANE_RELAUNCH_LOG="$1" bash "$REL" --dry-run > "$T/out" 2> "$T/err"; }
+fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+mkdir -p "$T/rlog/sub"; ln -sfn "$T/rlog" "$T/rlink"; relog "$T/rlink/sub/x.log"
+[ ! -e "$T/rlog/sub/x.log" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a run log under a symlinked ANCESTOR directory is not written; the run goes on" || bad "run log ancestor: $(ls "$T/rlog/sub") $(cat "$T/out")"
+mkdir -p "$T/rlogw"; chmod 777 "$T/rlogw"; relog "$T/rlogw/x.log"
+[ ! -e "$T/rlogw/x.log" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a run log in a directory others can write is not written; the run goes on" || bad "run log open dir: $(ls -l "$T/rlogw") $(cat "$T/out")"
+rm -rf "$T/rlogw" "$T/rlink"
+head -c 1048600 /dev/zero | tr '\0' 'x' > "$RL"; mkdir "$RL.prev"; rel --dry-run
+[ ! -e "$RL.prev/relaunch.log" ] && [ "$(stat -c %s "$RL")" = 1048600 ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "over 1 MiB with a DIRECTORY at .prev: not rotated into it, not written; the run goes on" || bad "run log .prev dir: $(ls -la "$RL.prev")"
+rmdir "$RL.prev"; mkdir -p "$T/rlog/pd"; ln -s "$T/rlog/pd" "$RL.prev"; rel --dry-run
+[ ! -e "$T/rlog/pd/relaunch.log" ] && [ -L "$RL.prev" ] && [ "$(stat -c %s "$RL")" = 1048600 ] && ok "over 1 MiB with a symlink to a directory at .prev: not rotated, not written" || bad "run log .prev link: $(ls -la "$T/rlog" "$T/rlog/pd")"
+rm -f "$RL.prev"; rm -rf "$T/rlog/pd"
+head -c 5000 /dev/zero | tr '\0' 'x' > "$RL"; : > "$T/hook.log"; ( ulimit -f 4; rel --dry-run; echo $? > "$T/rc" )
+[ "$(cat "$T/rc")" -lt 128 ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a write past a small ulimit -f (SIGXFSZ) never ends the relaunch run" || bad "run log fsize: rc=$(cat "$T/rc") $(cat "$T/out")"
+: > "$RL"; ( exec 8>> "$RL.lock"; flock 8; rel --dry-run; echo $? > "$T/rc" )
+[ ! -s "$RL" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "rotation and append share one lock: while it is held nothing is written, and the run goes on" || bad "run log lock held: $(cat "$RL")"
+rel --dry-run; grep -q 'dry lane a1: would relaunch' "$RL" && ok "…and once it is free the next run writes" || bad "run log after lock: $(cat "$RL")"
+fresh; reg record p1 --cwd "$T/work/a" --sid "$SID1" --parked yes; rel --dry-run --as-if-down
+[ "$(cat "$T/out")" = "lane p1: parked [now: down]" ] && ok "--as-if-down: a parked lane's line carries what is there now" || bad "as-if-down parked: $(cat "$T/out")"
+fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"; rm -f "$T"/work/a/scratch/rearm-crons-*; rel --dry-run --as-if-down --only a1
+grep -qE '^lane a1: not started: no fresh cron dump at .* \[now: down\]$' "$T/out" && ok "--as-if-down --only: the no-dump refusal carries what is there now" || bad "as-if-down only: $(cat "$T/out")"
 n=0; for a in "--what" "--only" "--only bad/name" "extra"; do rel $a; [ "$?" = 22 ] && n=$((n + 1)); done
 LANE_RELAUNCH_BRIEF=$'two\nlines' "${E[@]}" LANE_RELAUNCH_BRIEF=$'two\nlines' bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
 "${E[@]}" LANE_RELAUNCH_PAUSE_S=soon bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))

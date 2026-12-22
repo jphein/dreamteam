@@ -17,9 +17,12 @@
 # about a lane, every refusal before the loop, and one start and one end line per run go there too, each stamped
 # with the time, the host and the mode (boot, hand, dry, dry-as-if-down). Why: a boot run's only record was the user
 # journal, which rotates; on 2026-12-22 the unit's last run (12-10 23:47, status 0) could not be read back, and status
-# 0 also covers "the script was not there after 120 s". A log that cannot be written (a symlink, not ours, a
-# directory that is not there) is skipped silently: the log never stops a relaunch. Over 1 MiB it is renamed to
-# <log>.prev (one generation) before the next write.
+# 0 also covers "the script was not there after 120 s". Every line goes through scripts/lib/runlog_append.py, its own
+# process under a 3 s time box (xreview r1 on PR 587): the directory chain must pass trusted_path.py's rule, the log is
+# opened without following a symlink and the OPENED file must be a regular file of ours, rotation and append share
+# one lock, and over 1 MiB the log is renamed to <log>.prev (one generation) only when <log>.prev is absent or a
+# regular file of ours. A log that cannot be written is skipped silently: the log never stops a relaunch, and no
+# signal from its write (SIGXFSZ) reaches this shell.
 #
 # It only RESUMES (claude --resume <the record's sid>): it never starts a fresh session. For a fresh one, end the
 # lane, then scripts/lane-launch.sh <name> --cwd DIR [--model M] [--brief ...] with no --sid.
@@ -94,14 +97,9 @@ REARM_MAX_S="${LANE_RELAUNCH_REARM_MAX_S:-7200}"
 RUNLOG="${LANE_RELAUNCH_LOG:-$HOME/.claude/state/dreamteam/lane-relaunch.log}"
 MODE=run
 # logline <text>: one stamped line into the run log; never fails the run (see the header)
-logline() { local d=${RUNLOG%/*} sz
-  [ -n "$RUNLOG" ] && [ "$d" != "$RUNLOG" ] && [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || return 0
-  if [ -e "$RUNLOG" ] || [ -L "$RUNLOG" ]; then
-    [ -f "$RUNLOG" ] && [ ! -L "$RUNLOG" ] && [ -O "$RUNLOG" ] || return 0
-    sz=$(stat -c %s -- "$RUNLOG" 2>/dev/null) || return 0
-    [ "$sz" -le 1048576 ] || mv -f -- "$RUNLOG" "$RUNLOG.prev" 2>/dev/null || return 0
-  fi
-  printf '%s %s %s %s\n' "$(date '+%F %T%z')" "${HOST:-?}" "$MODE" "$(printf '%s' "$1" | tr -d '[:cntrl:]')" >> "$RUNLOG" 2>/dev/null || true; }
+logline() {
+  [ -n "$RUNLOG" ] || return 0
+  timeout -k 1 3 python3 -I "$ROOT/scripts/lib/runlog_append.py" "$RUNLOG" "$(date '+%F %T%z') ${HOST:-?} $MODE $1" </dev/null >/dev/null 2>&1 || true; }
 say() { echo "$1"; logline "$1"; }
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 BRIEF="${LANE_RELAUNCH_BRIEF:-You were relaunched after a restart of $HOST ($(date '+%a %m-%d %H:%M')). Read your HANDOFF and your mail, then continue where you were.}"
@@ -157,11 +155,12 @@ while IFS= read -r name; do
   [ "$(val host)" = "$HOST" ] || continue                 # another host's lane: not a word, not a keystroke
   n=$((n + 1))
   cwd=$(val cwd); sid=$(val sid); model=$(val model)
-  if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then say "lane $name: parked"; continue; fi
-  now=""
+  now=""   # as if down: what is there NOW ends every line of this lane (xreview r1 on PR 587: parked and --only lines too)
   if [ "$DOWN" = 1 ]; then
     if bash "$REG" alive "$name"; then now=" [now: running]"; elif tm has-session -t "=$name" 2>/dev/null; then now=" [now: session without Claude]"; else now=" [now: down]"; fi
-  else
+  fi
+  if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then say "lane $name: parked$now"; continue; fi
+  if [ "$DOWN" = 0 ]; then
     if bash "$REG" alive "$name"; then say "lane $name: already running"; continue; fi
     if tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi
   fi
@@ -177,10 +176,10 @@ while IFS= read -r name; do
   BRIEF=$BRIEF0; dump=""
   if [ -n "$ONLY" ]; then
     if ! dump=$(rearm_dump "$cwd"); then
-      say "lane $name: not started: no fresh cron dump at $dump (the lane writes its CronList there before it is ended; none: write none)"; rc=1; continue
+      say "lane $name: not started: no fresh cron dump at $dump (the lane writes its CronList there before it is ended; none: write none)$now"; rc=1; continue
     fi
     BRIEF="$BRIEF0 Re-arm your session crons from $dump now, then CronList to confirm."
-    case "$BRIEF" in *[[:cntrl:]]*) say "lane $name: not started: the brief with the dump path is not one plain line"; rc=1; continue ;; esac
+    case "$BRIEF" in *[[:cntrl:]]*) say "lane $name: not started: the brief with the dump path is not one plain line$now"; rc=1; continue ;; esac
   fi
   if [ "$DRY" = 1 ]; then say "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model}${st:+, settings $st}${dump:+, crons from $dump})$now"; continue; fi
   if ! pane=$(launch "$name" "$cwd" "$sid" "$model"); then say "lane $name: tmux could not start its session"; rc=1; continue; fi

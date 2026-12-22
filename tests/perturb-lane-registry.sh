@@ -24,7 +24,7 @@ P
 }
 copy; timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1 || { echo "control: the suite is RED on the unmutated copy"; exit 2; }
 echo "control: the suite is green on the unmutated copy"
-G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py
+G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py; P=scripts/lib/runlog_append.py
 # the registry
 m "the exe is never read (any pid is a Claude)"  $G '  x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1' '  x=/a/claude'
 m "an updated binary (exe ' (deleted)') is not a Claude" $G '  x=${x% (deleted)}' '  :'
@@ -219,15 +219,21 @@ m "unit: orders itself on the mount again"       $U '[Service]' 'RequiresMountsF
 m "unit: the wait line is gone"                  $U 'ExecStartPre=/usr/bin/bash' '#ExecStartPre=/usr/bin/bash\'
 # --dry-run --as-if-down and the run log (Flow 86d17e27)
 m "as-if-down: the flag is taken and ignored"     $L '    --as-if-down) DOWN=1; shift ;;' '    --as-if-down) shift ;;'
-m "as-if-down: a live lane still stops the run"   $L '  if [ "$DOWN" = 1 ]; then' '  if false; then'
+m "as-if-down: a live lane still stops the run"   $L '  if [ "$DOWN" = 0 ]; then' '  if true; then'
 m "as-if-down: the now note is dropped"           $L 'crons from $dump})$now"; continue; fi' 'crons from $dump})"; continue; fi'
 m "as-if-down: allowed without --dry-run"         $L '[ "$DOWN" = 0 ] || [ "$DRY" = 1 ] || fail "--as-if-down goes only with --dry-run" 22' ':'
 m "run log: lane lines not logged"                $L 'say() { echo "$1"; logline "$1"; }' 'say() { echo "$1"; }'
 m "run log: refusals not logged"                  $L 'logline "refused: $1 (exit ${2:-1})"; ' ''
 m "run log: no start line"                        $L 'logline "run start (pid $$${ONLY:+, only $ONLY})"' ':'
 m "run log: no end line"                          $L 'logline "run end (exit $rc, $n lane(s) of this host)"' ':'
-m "run log: the mode is not named"                $L '"${HOST:-?}" "$MODE" "$(printf' '"${HOST:-?}" "run" "$(printf'
-m "run log: written through a symlink"            $L '    [ -f "$RUNLOG" ] && [ ! -L "$RUNLOG" ] && [ -O "$RUNLOG" ] || return 0' '    :'
-m "run log: never rotated"                        $L '    [ "$sz" -le 1048576 ] || mv -f -- "$RUNLOG" "$RUNLOG.prev" 2>/dev/null || return 0' '    :'
+m "run log: the mode is not named"                $L '${HOST:-?} $MODE $1"' '${HOST:-?} run $1"'
+m "run log: written through a symlink"            $P 'os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW |' 'os.O_WRONLY | os.O_APPEND |'
+m "run log: never rotated"                        $P '        if st.st_size > CAP:' '        if False:'
+m "run log: the directory chain not checked"      $P '    why = trusted().refusal(d or "/", uid)' '    why = None'
+m "run log: .prev not checked before rotation"    $P '            if prev is not None and not ours(prev, uid):' '            if False:'
+m "run log: no lock around rotate and append"     $P '                fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)' '                pass'
+m "run log: appended in the relaunch shell"       $L '  timeout -k 1 3 python3 -I "$ROOT/scripts/lib/runlog_append.py" "$RUNLOG" "$(date '"'"'+%F %T%z'"'"') ${HOST:-?} $MODE $1" </dev/null >/dev/null 2>&1 || true; }' '  echo "$(date) ${HOST:-?} $MODE $1" >> "$RUNLOG" 2>/dev/null || true; }'
+m "as-if-down: a parked line without the now note" $L 'say "lane $name: parked$now"' 'say "lane $name: parked"'
+m "as-if-down: the --only no-dump line without it" $L 'none: write none)$now"' 'none: write none)"'
 m "the boot unit is not wanted at boot"          systemd/dreamteam-lane-relaunch.service 'WantedBy=default.target' 'WantedBy=timers.target'
 echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
