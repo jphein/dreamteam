@@ -375,6 +375,10 @@ rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (r
 lane b1: would relaunch (resume aaaaaaaa in $T/work/b)" ] && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/checks/lane-liveness-hosta.line" ] && ok "--dry-run names what it would start and starts nothing, writes no CHECK line" || bad "dry run: $(cat "$T/out")"
 mkdir -p "$T/work/b/scratch"; printf 'none\n' > "$T/work/b/scratch/rearm-crons-$(date +%F).md"
 rel --only b1; [ "$(cat "$T/out")" = "lane b1: relaunched (resume aaaaaaaa), brief submitted" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only starts that one lane" || bad "--only: $(cat "$T/out")"
+#    an --only that names no lane of this host fails and says so (xreview r3 on PR 587): a typo, and another host's lane
+rel --dry-run --as-if-down --only nosuch; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane-relaunch: no lane named nosuch is registered for hosta: nothing done" ] && ok "--only with an unknown name: 1, one line names it" || bad "--only unknown: rc=$rc [$(cat "$T/out")]"
+reg record far --cwd "$T/work/a" --sid "$SID3"; sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/far.lane"
+rel --only far; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane-relaunch: no lane named far is registered for hosta: nothing done" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only with another host's lane: 1, nothing started" || bad "--only foreign: rc=$rc [$(cat "$T/out")]"
 ( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel; echo $? > "$T/rc" ); [ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 1 ] && ok "a second run while one holds the lock: 75, nothing started" || bad "lock: $(cat "$T/rc")"
 #    --dry-run --as-if-down and the run log (Flow 86d17e27, 2026-12-22): a plain dry run stops at "already running", so
 #    with every lane up it proves nothing about a boot; --as-if-down runs every other check and says what is there now
@@ -463,6 +467,35 @@ b = run("a\x85b\u2028c\u2029d\x1be\x7ff\tg\rh")
 assert b == b"abcdefgh\n", b
 b = run(os.fsdecode(b"bad\xffbyte"))             # argv that is not UTF-8
 assert b == "bad\ufffdbyte\n".encode(), b
+PY
+#    xreview r3 on PR 587: a log or lock others can write is refused (mode bits, or an extended ACL on the open file)
+printf 'old\n' > "$RL"; chmod 666 "$RL"; python3 -I "$RA" "$RL" w1 2> "$T/err"; r1=$?
+chmod 600 "$RL"; chmod 620 "$RL.lock"; python3 -I "$RA" "$RL" w2 2>> "$T/err"; r2=$?
+chmod 600 "$RL.lock"; python3 -I "$RA" "$RL" w3; r3=$?
+[ "$r1" = 1 ] && [ "$r2" = 1 ] && [ "$r3" = 0 ] && grep -q 'the log is not a regular file of ours (a symlink, or others can write it)' "$T/err" \
+  && grep -q 'the lock file is not a regular file of ours (or others can write it)' "$T/err" && [ "$(cat "$RL")" = "$(printf 'old\nw3')" ] \
+  && ok "a run log (0666) or its lock (0620) that others can write is not written; at 0600 it is" || bad "run log modes: r1=$r1 r2=$r2 r3=$r3 [$(cat "$T/err")] [$(cat "$RL")]"
+python3 -I - "$RA" "$T" <<'PY' && ok "runlog_append.py: an open file with an extended ACL, or one whose ACL cannot be read, is refused" || bad "runlog_append fd_acl"
+import errno, importlib.util, sys
+sys.dont_write_bytecode = True                   # never leave a __pycache__ in scripts/lib
+spec =importlib.util.spec_from_file_location("ra", sys.argv[1]); ra = importlib.util.module_from_spec(spec); spec.loader.exec_module(ra)
+def raises(code):
+    def g(fd, name):
+        raise OSError(code, "x")
+    return g
+assert ra.fd_acl(3, getxattr=lambda fd, name: b"acl") is True
+assert ra.fd_acl(3, getxattr=raises(errno.EACCES)) is True
+assert ra.fd_acl(3, getxattr=raises(errno.ENODATA)) is False
+assert ra.fd_acl(3, getxattr=raises(errno.EOPNOTSUPP)) is False
+import os, tempfile
+d = tempfile.mkdtemp(dir=sys.argv[2])
+dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fd = ra.open_ours(dfd, "f", os.geteuid()); assert fd is not None; os.close(fd)
+    ra.fd_acl = lambda fd: True                 # open_ours must ask, and refuse on the answer
+    assert ra.open_ours(dfd, "f", os.geteuid()) is None
+finally:
+    os.close(dfd); os.unlink(os.path.join(d, "f")); os.rmdir(d)
 PY
 n=0; for a in "--what" "--only" "--only bad/name" "extra"; do rel $a; [ "$?" = 22 ] && n=$((n + 1)); done
 LANE_RELAUNCH_BRIEF=$'two\nlines' "${E[@]}" LANE_RELAUNCH_BRIEF=$'two\nlines' bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))

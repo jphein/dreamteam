@@ -1,6 +1,6 @@
 # lane-relaunch: --dry-run --as-if-down and a persistent run log
 
-**Suite:** `tests/test-lane-registry.sh` (a new block after the lock test) and `tests/perturb-lane-registry.sh` (+23 mutants).
+**Suite:** `tests/test-lane-registry.sh` (a new block after the lock test) and `tests/perturb-lane-registry.sh` (+27 mutants).
 
 **Why:** the boot relaunch unit is enabled on the fleet host, but its last journal run is weeks old and the host has not booted
 since. A plain `--dry-run` stops at "already running" for every live lane, so with the lanes up it proves nothing about what a
@@ -28,7 +28,13 @@ a short write is truncated back and counts as not written (pinned by a write tha
 next line); the 4096-byte cut never splits a character; C0, DEL, C1 (U+0085), U+2028 and U+2029 are dropped and a non-UTF-8 byte
 of the argument becomes U+FFFD (pinned on the helper directly).
 
-**Red first:** the new block against main's script is red and against this one green; 23 mutants (`ONLY='^(as-if-down|run log):'`)
+**xreview round 3 (3 findings, fixed):** `--only` with a name that is no lane of this host (a typo, another host's lane)
+exits 1 and says so, never "no lane is registered"; a log or lock that others can write (a group or other write bit, or an
+extended ACL on the opened file, or an ACL that cannot be read) is refused; the 8 mutants this PR had left stale (`echo` became
+`say`, the alive and session checks moved under `--as-if-down`) are repointed. 14 mutants of the full runner were already
+NOT APPLIED on main (hook, alive, env file, `--dry-run`, brief); they are not this PR's and stay as they are.
+
+**Red first:** the new block against main's script is red and against this one green; 27 mutants (`ONLY='^(as-if-down|run log):'`)
 each turn the suite red. Counts per run are in the PR's gate comments.
 
 **Not covered:** a boot run of the real unit (the proof is a dry run on the fleet host after merge); a writer that does not

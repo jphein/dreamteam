@@ -12,7 +12,8 @@ What is believed (xreview round 1 on PR 587):
     (real directories, never a symlink anywhere on the path, this user's or root's, writable by nobody else). A path
     test before an open is only sound when nobody else can change the path in between; this makes that so.
   - the log is opened once, without following a symlink (O_NOFOLLOW, relative to the opened directory), and the OPENED
-    file must be a regular file of ours with one link; anything else is not written.
+    file must be a regular file of ours with one link, writable by nobody else (no group or other write bit, no
+    extended ACL); anything else is not written.
   - rotation and the append happen under one lock (<log>.lock beside it, at most 2 s wait, else nothing is written), so
     two runs never both rotate: one generation of history (<log>.prev) is kept.
   - over 1 MiB the log is renamed to <log>.prev only when <log>.prev is absent or a regular file of ours: rename never
@@ -24,6 +25,7 @@ What is believed (xreview round 1 on PR 587):
   - one line, one write, and never a part of one: a short write (a file size limit or a full disk met mid-line) is
     truncated back to the size the file had before it, and the line counts as not written.
 """
+import errno
 import fcntl
 import importlib.util
 import os
@@ -49,7 +51,18 @@ def trusted():
 
 
 def ours(st, uid):
-    return stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_nlink == 1
+    # writable by nobody else (xreview r3 on PR 587): a group- or other-writable file is open to lines nobody cleaned
+    # and to writes the short-write rollback would cut away
+    return stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_nlink == 1 and st.st_mode & 0o022 == 0
+
+
+def fd_acl(fd, getxattr=os.getxattr):
+    """True when the open file carries an extended access ACL, or when that cannot be told."""
+    try:
+        getxattr(fd, "system.posix_acl_access")
+        return True
+    except OSError as e:
+        return e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)
 
 
 def open_ours(dfd, name, uid, create_excl=False):
@@ -58,7 +71,7 @@ def open_ours(dfd, name, uid, create_excl=False):
         fd = os.open(name, flags, 0o600, dir_fd=dfd)
     except OSError:
         return None
-    if not ours(os.fstat(fd), uid):
+    if not ours(os.fstat(fd), uid) or fd_acl(fd):
         os.close(fd)
         return None
     return fd
@@ -107,7 +120,7 @@ def main(argv):
     try:
         lfd = open_ours(dfd, name + ".lock", uid)
         if lfd is None:
-            return say("not written: the lock file is not a regular file of ours")
+            return say("not written: the lock file is not a regular file of ours (or others can write it)")
         deadline = time.monotonic() + LOCK_S
         while True:
             try:
@@ -119,7 +132,7 @@ def main(argv):
                 time.sleep(0.05)
         fd = open_ours(dfd, name, uid)
         if fd is None:
-            return say("not written: the log is not a regular file of ours (or a symlink)")
+            return say("not written: the log is not a regular file of ours (a symlink, or others can write it)")
         st = os.fstat(fd)
         if st.st_size > CAP:
             prev = lstat_at(dfd, name + ".prev")

@@ -100,13 +100,13 @@ m "check: parked lanes count as down"            $G '      if is_parked "$n"; th
 m "check: a lane that is down is still ok"       $G '    if [ -n "$down" ]; then check_line "$NAME" fail' '    if false; then check_line "$NAME" fail'
 m "check: refused records are not said"          $G '    elif [ "$bad" -gt 0 ]; then check_line "$NAME" warn' '    elif false; then check_line "$NAME" warn'
 # the relaunch
-m "relaunch: a parked lane is started"           $L '= yes ]; then echo "lane $name: parked"; continue; fi' '= never ]; then echo "lane $name: parked"; continue; fi'
-m "relaunch: a running lane is started again"    $L '  if bash "$REG" alive "$name"; then echo "lane $name: already running"; continue; fi' ':'
-m "relaunch: a session without Claude is typed into" $L '  if tm has-session -t "=$name" 2>/dev/null; then echo "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi' ':'
+m "relaunch: a parked lane is started"           $L '= yes ]; then say "lane $name: parked$now"; continue; fi' '= never ]; then say "lane $name: parked$now"; continue; fi'
+m "relaunch: a running lane is started again"    $L '    if bash "$REG" alive "$name"; then say "lane $name: already running"; continue; fi' ':'
+m "relaunch: a session without Claude is typed into" $L '    if tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi' ':'
 m "relaunch: another host's lane is started" $L '  [ "$(val host)" = "$HOST" ] || continue' ':'
-m "relaunch: a stale session id is resumed"      $L '    1) echo "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)"; rc=1; continue ;;' '    1) ;;'
-m "relaunch: a missing directory is used"        $L '  [ -d "$cwd" ] || { echo "lane $name: skipped: its directory' '  true || { echo "lane $name: skipped: its directory'
-m "relaunch: a refused record is acted on"       $L 'rec=$(bash "$REG" get "$name" 2>/dev/null) || { n=$((n + 1)); echo "lane $name: record refused, skipped (lane-registry.sh get $name says why)"; rc=1; continue; }' 'rec=$(cat "$DIR/$name.lane" 2>/dev/null)'
+m "relaunch: a stale session id is resumed"      $L '    1) say "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)$now"; rc=1; continue ;;' '    1) ;;'
+m "relaunch: a missing directory is used"        $L '  [ -d "$cwd" ] || { say "lane $name: skipped: its directory' '  true || { say "lane $name: skipped: its directory'
+m "relaunch: a refused record is acted on"       $L 'rec=$(bash "$REG" get "$name" 2>/dev/null) || { n=$((n + 1)); say "lane $name: record refused, skipped (lane-registry.sh get $name says why)$(now_of "$name")"; rc=1; continue; }' 'rec=$(cat "$DIR/$name.lane" 2>/dev/null)'
 m "relaunch: no pause before Enter"              $LB '  sleep "$PAUSE_S"                                      # the pause: without it the line does not submit' '  :'
 m "relaunch: the box is not read back"           $LB '  left=$(typed "$1") || return 2
   [ -z "$left" ] && return 0
@@ -142,7 +142,7 @@ m "trust: a missing part passes for readers"     $TP '            if existing_on
 m "trust: a writable record file is read"        $G '(( (8#${line##* } & 8#022) == 0 ))' 'true'
 m "trust: a group-writable record file is read"  $G '(( (8#${line##* } & 8#022) == 0 ))' '(( (8#${line##* } & 8#002) == 0 ))'
 m "a planted record of the lead is read"         $G '  [ "$R_name" != "$LEAD" ] && [ "$R_name" != spire ] || { echo "lane-registry: $f names the lead' '  true || { echo "lane-registry: $f names the lead'
-m "sid: a foreign session is resumed"            $L '    *) echo "lane $name: skipped: session ${sid%%-*} was not made in this lane'"'"'s directory $cwd (a stale or foreign record)"; rc=1; continue ;;' '    *) ;;'
+m "sid: a foreign session is resumed"            $L '    *) say "lane $name: skipped: session ${sid%%-*} was not made in this lane'"'"'s directory $cwd (a stale or foreign record)$now"; rc=1; continue ;;' '    *) ;;'
 # not a mutant since PR 341: "sid: a symlinked transcript counts" (the lib's [ -L "$t" ] removed) is EQUIVALENT: the
 # reader opens with O_NOFOLLOW and refuses the symlink by itself, with the same "foreign record" result; the reader's
 # own mutant "reader: a symlinked transcript is followed" holds the rule now
@@ -201,7 +201,7 @@ m "crons: a stale dump is fresh"               $L '[ "$m" -le "$now" ] && [ $(( 
 m "crons: a future dump is fresh"              $L '[ "$m" -le "$now" ] && [ $(( now - m ))' '[ $(( now - m ))'
 m "crons: yesterday's dump is not looked at"   $L '"$(date -d "$today -1 day" +%F)"; do' '; do'
 m "crons: yesterday is now minus 86400 s"      $L '"$(date -d "$today -1 day" +%F)"; do' '"$(date -d "@$((now - 86400))" +%F)"; do'
-m "crons: the brief is not re-checked"         $L '    case "$BRIEF" in *[[:cntrl:]]*) echo' '    case "$BRIEF" in NEVER) echo'
+m "crons: the brief is not re-checked"         $L '    case "$BRIEF" in *[[:cntrl:]]*) say' '    case "$BRIEF" in NEVER) say'
 m "crons: boot reads the --only setting"       $L '[ -z "$ONLY" ] || [[ "$REARM_MAX_S"' '[[ "$REARM_MAX_S"'
 m "crons: an empty dump is enough"             $L '[ -O "$f" ] && [ -s "$f" ] || continue' '[ -O "$f" ] || continue'
 m "crons: a symlinked dump is read"            $L '[ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ]' '[ -f "$f" ] && [ -O "$f" ]'
@@ -241,5 +241,9 @@ m "run log: a short write counts as written"      $P '            if n == len(da
 m "run log: the cut may split a character"        $P 'b = b[:MAXLINE].decode("utf-8", "ignore").encode("utf-8")' 'b = b[:MAXLINE]'
 m "run log: only ASCII controls are dropped"      $P 'if cat in ("Cc", "Zl", "Zp"):' 'if c < " " or c == "\x7f":'
 m "run log: a non-UTF-8 byte is kept as it was"   $P 'out.append("\ufffd" if cat == "Cs" else c)' 'out.append(c)'
+m "run log: a file others can write is ours"      $P ' and st.st_mode & 0o022 == 0' ''
+m "run log: an extended ACL is not looked for"    $P '    if not ours(os.fstat(fd), uid) or fd_acl(fd):' '    if not ours(os.fstat(fd), uid):'
+m "run log: an unreadable ACL reads as none"      $P '        return e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)' '        return False'
+m "as-if-down: an unknown --only is no lane at all" $L 'if [ "$n" -eq 0 ] && [ -n "$ONLY" ]; then' 'if false; then'
 m "the boot unit is not wanted at boot"          systemd/dreamteam-lane-relaunch.service 'WantedBy=default.target' 'WantedBy=timers.target'
 echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

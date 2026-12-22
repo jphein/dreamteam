@@ -197,7 +197,9 @@ while IFS= read -r name; do
     *) say "lane $name: relaunched (resume ${sid%%-*}), brief NOT submitted: the line is still in the input box"; rc=1 ;;
   esac
 done < <(for f in "$DIR"/*.lane; do [ -e "$f" ] || [ -L "$f" ] || continue; b=${f##*/}; printf '%s\n' "${b%.lane}"; done | LC_ALL=C sort)
-[ "$n" -gt 0 ] || say "lane-relaunch: no lane is registered for $HOST"
+# an explicit --only that matches no lane of this host is a failure, never "no lane is registered" (xreview r3 on PR 587)
+if [ "$n" -eq 0 ] && [ -n "$ONLY" ]; then say "lane-relaunch: no lane named $ONLY is registered for $HOST: nothing done"; rc=1
+elif [ "$n" -eq 0 ]; then say "lane-relaunch: no lane is registered for $HOST"; fi
 [ "$DRY" = 1 ] || bash "$REG" check >/dev/null 2>&1 || true
 logline "run end (exit $rc, $n lane(s) of this host)"
 exit "$rc"
