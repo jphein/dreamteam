@@ -17,6 +17,9 @@ bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid \
        GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+# every case runs with ample room whatever the host's disk (issue 590: on a host under the 10% floor, statvfs made
+# unrelated cases refuse); the floor cases set their own value per command, and SEQ is read before this one
+export DREAMTEAM_PRUNE_FREE_PCT=50
 REALGIT=$(command -v git)
 TONIGHT=2026-11-20
 B="$T/wt"; Q="$T/q"; mkdir -p "$B" "$T/forge/t" "$T/out" "$T/ghbin" "$T/gitbin"
@@ -546,7 +549,8 @@ PATH="$T/ghbin:$PATH" python3 -I "$PN" --dry-run --quarantine "$T/absent-q" "$B"
 # the quarantine must be a plain directory OUTSIDE the base, with no symlink in its path
 PATH="$T/ghbin:$PATH" python3 -I "$PN" --quarantine "$B/inside-q" "$B" "$TONIGHT" >/dev/null 2>&1; [ "$?" = 2 ] && [ -d "$B/2026-11-05/vialink/.git" ] && ok || bad "a quarantine inside the base was accepted"
 ln -s "$Q" "$T/qlink"; PATH="$T/ghbin:$PATH" python3 -I "$PN" --quarantine "$T/qlink" "$B" "$TONIGHT" >/dev/null 2>&1; [ "$?" = 2 ] && [ -d "$B/2026-11-05/vialink/.git" ] && ok || bad "a symlinked quarantine was accepted"
-PATH="$T/ghbin:$PATH" DREAMTEAM_PRUNE_QUIET_HOURS=0 python3 -I "$PN" --quarantine "$T/newq/deep" --keep-days 30 --min-free-pct 0 "$B" "$TONIGHT" > "$T/out/res.json" 2>/dev/null
+# the real statvfs path, once: the seam unset and a floor of 0, so any host's disk passes
+env -u DREAMTEAM_PRUNE_FREE_PCT PATH="$T/ghbin:$PATH" DREAMTEAM_PRUNE_QUIET_HOURS=0 python3 -I "$PN" --quarantine "$T/newq/deep" --keep-days 30 --min-free-pct 0 "$B" "$TONIGHT" > "$T/out/res.json" 2>/dev/null
 [ "$?" = 0 ] && [ -d "$T/newq/deep/2026-11-05__vialink__q20261120/.git" ] && [ "$(jq -c '.quarantine[0] | [.keep_days, .min_free_pct]' "$T/out/res.json")" = '[30,0]' ] && ok || bad "a new quarantine dir was not created and used: $(ls "$T/newq/deep" 2>&1 | tr '\n' ' ')"
 
 echo "prune-nights: $pass passed, $fail failed"
