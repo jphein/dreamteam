@@ -979,7 +979,10 @@ for k in $left; do reap_mark "$k"; done
 [ -z "$left" ] && ok "the mark's sleep is gone with the job (5 immediate jobs)" || bad "19e warner left:$left"
 for sg in TERM HUP; do
   w=$([ "$sg" = TERM ] && echo 7741 || echo 7742)
+  # the mark's sleep up means the trap is set (it is set first); the pause lets the wrapper reach its wait, the place
+  # a signal must not be read as the mark (L13 of the 595 gate survived when the signal came before it, 12-22)
   HEAVY_RUN_SMALL_WARN=$w bash "$S" --small --wait 20 --who sig-$sg -- sleep 30 2> "$T/e19s$sg" & BG=$!; waitfor "[ -s '$SH19' ]"
+  waitfor "pgrep -x sleep -a 2>/dev/null | grep -q ' $w\$'"; sleep 0.5
   kill -$sg $BG; wait $BG 2>/dev/null; BG=""
   out=$(bash "$S" --probe --small 2>&1); prc=$?
   if ! pgrep -x sleep -a 2>/dev/null | grep -q " $w\$" && [ $prc -eq 0 ] && ! grep -q 'past ' "$T/e19s$sg"; then ok "$sg to a holding small job: its mark's sleep gone, no warn, the slot free at once"
