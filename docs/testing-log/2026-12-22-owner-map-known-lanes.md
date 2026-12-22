@@ -15,10 +15,14 @@ was mapped to a lane that does not own it; routing by the map sent work to nobod
   no argument;
 - the real sources, on a throwaway root (a fixture catalog, a fixture overlay, no registry): an active catalog id and a
   catalog id with no status are known, a retired catalog id is not, a name in the overlay's `.ownerMap.knownLanes` is
-  known (a name that is not a plain lane name is skipped), and with the catalog off and no overlay nothing is known.
+  known (a name that is not a plain lane name is skipped), and with the catalog off and no overlay nothing is known;
+- a seam file of only non-names is exit 6 (each seam line must be a plain lane name);
+- `known_lanes.py` itself: exit 1 and no output when no source is read; the good names, sorted, exit 0 otherwise.
 
 **Red first:** at main's `owner-map.sh` the new cases fail 7 of 94 (unknown lanes accepted, `check` is not a verb, no
-names read is not refused). Mutants: the `kl:` and `kl.py:` lines (10), each red on the lane host.
+names read is not refused). Suite 98/0 at the head. Mutants: the `kl:` and `kl.py:` lines, 10 of 10 red on the lane
+host. A first run left two green (a seam name taken unchecked; no source still exits 0): both were missing cases, not
+equivalent mutants, and the last two bullets above close them.
 
 **Not covered:** a lane registered only on another host is known only when that host's overlay lists it (the
 registries are per host); the catalog is read only when PyYAML is present (absent: that source adds nothing).
