@@ -10,6 +10,11 @@ set -uo pipefail
 # friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 DIR="$(cd "$(dirname "$0")" && pwd)"
+# A suite's tests hold at any TMPDIR path length (2026-12-22: three teamclaude tests overflowed a fixed bound by the temp
+# path's length under heavy-run's private TMPDIR and passed everywhere else). Each suite's TMPDIR is padded to at least
+# RUN_TMPDIR_MIN characters (default 96, about what a heavy-run job already gives), so such a test fails on every host.
+RUN_TMPDIR_MIN="${RUN_TMPDIR_MIN:-96}"
+case "$RUN_TMPDIR_MIN" in ''|*[!0-9]*) echo "run.sh: RUN_TMPDIR_MIN must be a whole number, got '$RUN_TMPDIR_MIN'; no suite run"; exit 1 ;; esac
 
 # No suite may touch REAL state (2026-11-17: a mutated run.sh kept an inherited checks dir and its cleanup rm -rf'd
 # familiar's real ~/.local/state/checks). So every suite runs with a PRIVATE HOME and a private checks dir, both under
@@ -79,7 +84,10 @@ for t in "$DIR"/test-*.sh; do
   # Each suite gets a TMPDIR of its own (TMP and TEMP too), $PRIV/tmp/<suite>: a temp entry the suite leaves there is
   # a failure of that suite, named with the count and its first 3 entries, and counted like a failed suite. A leftover
   # in a shared TMPDIR fills the host's /tmp (a RAM disk on the lead host) and never says which suite left it.
-  st="$PRIV/tmp/$name"
+  # padded to RUN_TMPDIR_MIN: $PRIV/tmp/<p…>/<suite>, the padding in components of at most 200 characters
+  pad=""; need=$(( RUN_TMPDIR_MIN - ${#PRIV} - ${#name} - 4 ))
+  while [ "$need" -gt 0 ]; do c=$(( need > 200 ? 200 : need )); pad="$pad/$(printf "%${c}s" '' | tr ' ' p)"; need=$(( need - c - 1 )); done
+  st="$PRIV/tmp${pad:-/p}/$name"
   mkdir -p "$st" || { echo "run.sh: cannot create $st; no suite run"; exit 1; }
   src=0; env -u TMUX DREAMTEAM_RUN_SUITE="$name" TMPDIR="$st" TMP="$st" TEMP="$st" bash "$t" || src=$?
   why=""; [ "$src" -eq 0 ] || why="exit $src"
