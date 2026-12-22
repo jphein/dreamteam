@@ -74,7 +74,7 @@ ln -s "$ROOT" "$T/home/Projects/dreamteam"
 ln -s "$ROOT" "$T/root"; RT="$T/root"   # the path every watch of this run is started by (see the header)
 printf '#!/usr/bin/env bash\necho $$ > "$WO_PIDS/plan-chat"; exec sleep 600\n' > "$T/home/.local/bin/plan-chat"
 printf '#!/usr/bin/env bash\necho "{}"\n' > "$T/home/.local/bin/gmail-fetch"
-printf '#!/usr/bin/env bash\necho $$ > "$WO_PIDS/agent-mail"; exec sleep 600\n' > "$T/bin/agent-mail"
+# the mailbox is followed by scripts/lib/mailbox_follow.py (friction 9a9bf5b), not by agent-mail: up() finds its pid
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/ssh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/noop"
 printf '#!/usr/bin/env bash\n[ "$*" = "-C bash -o args=" ] && { echo "bash wz-dispatch.sh"; exit 0; }\nexec /usr/bin/ps "$@"\n' > "$T/bin/ps"
@@ -93,12 +93,17 @@ up() {
   local r=$1 f end=$((SECONDS + UP_SECS))
   while :; do
     f=$(holders "$T/state-$r/check-fail.lock" | head -1)
+    [ -s "$T/pids/$r/agent-mail" ] || mailfollow_pid "$r" > "$T/pids/$r/agent-mail"
     [ -n "$f" ] && [ -s "$T/pids/$r/plan-chat" ] && [ -s "$T/pids/$r/agent-mail" ] && [ -s "$T/pids/$r/src" ] && break
     [ "$SECONDS" -ge "$end" ] && break
     sleep 0.1
   done
   KIDS="$f $(cat "$T/pids/$r/src" "$T/pids/$r/plan-chat" "$T/pids/$r/agent-mail" 2>/dev/null | tr '\n' ' ')"
   [ "$(echo $KIDS | wc -w)" = 4 ]
+}
+mailfollow_pid() {   # the mailbox follower of one run (python3 -I .../mailbox_follow.py, not its wrapper)
+  local p
+  for p in $(tagged "$BASE-$1"); do tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "^python3 -I [^ ]*/scripts/lib/mailbox_follow.py " && { echo "$p"; return; }; done
 }
 wrapper_pid() {   # the die-with-parent.py wrapper of one run's watch
   local p
