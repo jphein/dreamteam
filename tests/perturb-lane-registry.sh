@@ -217,5 +217,17 @@ m "unit: the run step does not look first"       $U '[ -f "$$1" ] || exit 0; exe
 m "unit: orders itself on the mount again"       $U '[Service]' 'RequiresMountsFor=%h/Projects
 [Service]'
 m "unit: the wait line is gone"                  $U 'ExecStartPre=/usr/bin/bash' '#ExecStartPre=/usr/bin/bash\'
+# --dry-run --as-if-down and the run log (Flow 86d17e27)
+m "as-if-down: the flag is taken and ignored"     $L '    --as-if-down) DOWN=1; shift ;;' '    --as-if-down) shift ;;'
+m "as-if-down: a live lane still stops the run"   $L '  if [ "$DOWN" = 1 ]; then' '  if false; then'
+m "as-if-down: the now note is dropped"           $L 'crons from $dump})$now"; continue; fi' 'crons from $dump})"; continue; fi'
+m "as-if-down: allowed without --dry-run"         $L '[ "$DOWN" = 0 ] || [ "$DRY" = 1 ] || fail "--as-if-down goes only with --dry-run" 22' ':'
+m "run log: lane lines not logged"                $L 'say() { echo "$1"; logline "$1"; }' 'say() { echo "$1"; }'
+m "run log: refusals not logged"                  $L 'logline "refused: $1 (exit ${2:-1})"; ' ''
+m "run log: no start line"                        $L 'logline "run start (pid $$${ONLY:+, only $ONLY})"' ':'
+m "run log: no end line"                          $L 'logline "run end (exit $rc, $n lane(s) of this host)"' ':'
+m "run log: the mode is not named"                $L '"${HOST:-?}" "$MODE" "$(printf' '"${HOST:-?}" "run" "$(printf'
+m "run log: written through a symlink"            $L '    [ -f "$RUNLOG" ] && [ ! -L "$RUNLOG" ] && [ -O "$RUNLOG" ] || return 0' '    :'
+m "run log: never rotated"                        $L '    [ "$sz" -le 1048576 ] || mv -f -- "$RUNLOG" "$RUNLOG.prev" 2>/dev/null || return 0' '    :'
 m "the boot unit is not wanted at boot"          systemd/dreamteam-lane-relaunch.service 'WantedBy=default.target' 'WantedBy=timers.target'
 echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

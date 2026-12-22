@@ -83,7 +83,8 @@ fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SI
 trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
 E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER -u CLAUDE_CODE_ENTRYPOINT -u DREAMTEAM_LANE_HOOK_SELF -u DREAMTEAM_LANE_PROC_ROOT "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "DREAMTEAM_LANE_PROC_ROOT=$T/proc" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
-   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log")
+   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log")
+mkdir -p "$T/rlog"
 reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
 rel() { "${E[@]}" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
 lau() { "${E[@]}" bash "$LAU" "$@" > "$T/out" 2> "$T/err"; }
@@ -375,6 +376,41 @@ lane b1: would relaunch (resume aaaaaaaa in $T/work/b)" ] && [ "$(calls '^new-se
 mkdir -p "$T/work/b/scratch"; printf 'none\n' > "$T/work/b/scratch/rearm-crons-$(date +%F).md"
 rel --only b1; [ "$(cat "$T/out")" = "lane b1: relaunched (resume aaaaaaaa), brief submitted" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only starts that one lane" || bad "--only: $(cat "$T/out")"
 ( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel; echo $? > "$T/rc" ); [ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 1 ] && ok "a second run while one holds the lock: 75, nothing started" || bad "lock: $(cat "$T/rc")"
+#    --dry-run --as-if-down and the run log (Flow 86d17e27, 2026-12-22): a plain dry run stops at "already running", so
+#    with every lane up it proves nothing about a boot; --as-if-down runs every other check and says what is there now
+RL="$T/rlog/relaunch.log"
+fresh; : > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"; reg record b1 --cwd "$T/work/b" --sid "$SID2"; reg record gone --cwd "$T/work/a" --sid "$SID3"
+rel; rel --dry-run
+[ "$(cat "$T/out")" = "lane a1: already running
+lane b1: already running
+lane gone: skipped: session 99999999 has no transcript on this host (a stale record)" ] && ok "control: with the lanes up, a plain dry run stops at already running" || bad "as-if-down control: $(cat "$T/out")"
+nn=$(calls '^new-session'); nk=$(calls '^send-keys')
+rel --dry-run --as-if-down; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (resume 3a1e0000 in $T/work/a) [now: running]
+lane b1: would relaunch (resume aaaaaaaa in $T/work/b) [now: running]
+lane gone: skipped: session 99999999 has no transcript on this host (a stale record) [now: down]" ] && [ "$(calls '^new-session')" = "$nn" ] && [ "$(calls '^send-keys')" = "$nk" ] \
+  && ok "--dry-run --as-if-down: every check but alive runs; would-relaunch or skipped-why per lane, with what is there now; nothing started or typed" || bad "as-if-down: rc=$rc $(cat "$T/out")"
+fresh; reg record m1 --cwd "$T/work/a" --sid "$SID1"; echo 4242 > "$T/st/sess/m1"; printf '4300 4242 bash\n' > "$T/st/ps"
+rel --dry-run --as-if-down; [ "$(cat "$T/out")" = "lane m1: would relaunch (resume 3a1e0000 in $T/work/a) [now: session without Claude]" ] && ok "--as-if-down names a session of the lane's name without Claude in it" || bad "as-if-down session: $(cat "$T/out")"
+rel --as-if-down; rc=$?; [ "$rc" = 22 ] && grep -q 'goes only with --dry-run' "$T/err" && [ "$(calls '^new-session')" = 0 ] && ok "--as-if-down without --dry-run: 22, nothing started" || bad "as-if-down alone: rc=$rc $(cat "$T/err")"
+# the run log: every run's lines, stamped with host and mode; start and end lines; refusals too
+grep -qE '^[0-9-]+ [0-9:]+[-+][0-9]{4} hosta boot run start \(pid [0-9]+\)$' "$RL" && grep -qE ' hosta boot lane a1: relaunched \(resume 3a1e0000\), brief submitted$' "$RL" \
+  && grep -qE ' hosta boot run end \(exit 1, 3 lane\(s\) of this host\)$' "$RL" && ok "the run log holds a boot run: start, one line per lane, end with its exit" || bad "run log boot: $(cat "$RL")"
+grep -qE ' hosta dry lane a1: already running$' "$RL" && grep -qE ' hosta dry-as-if-down lane b1: would relaunch \(resume aaaaaaaa in .*\) \[now: running\]$' "$RL" \
+  && ok "the run log names the mode of each line (dry, dry-as-if-down)" || bad "run log modes: $(cat "$RL")"
+grep -qE ' hosta run refused: --as-if-down goes only with --dry-run \(exit 22\)$' "$RL" \
+  && ok "a refusal before the loop is in the run log with its exit" || bad "run log refusal: $(tail -n 3 "$RL")"
+fresh; : > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel ); grep -qE ' hosta boot refused: another relaunch run holds the lock \(exit 75\)$' "$RL" && ! grep -q 'run start' "$RL" \
+  && ok "a run locked out leaves one refused line and no start line" || bad "run log lock: $(cat "$RL")"
+# a log that is a symlink is never written through; the run goes on
+fresh; mv "$RL" "$T/rlog/real.log"; : > "$T/rlog/target"; ln -s "$T/rlog/target" "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+rel; rc=$?; [ "$rc" = 0 ] && [ ! -s "$T/rlog/target" ] && grep -q 'brief submitted' "$T/out" && ok "a run log that is a symlink: not written through, the relaunch still runs" || bad "run log symlink: rc=$rc target=[$(cat "$T/rlog/target")]"
+rm -f "$RL"; mv "$T/rlog/real.log" "$RL"
+# over 1 MiB the log is renamed to .prev before the next line
+fresh; head -c 1048600 /dev/zero | tr '\0' 'x' > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"; rel --dry-run
+[ "$(stat -c %s "$RL.prev")" = 1048600 ] && [ "$(wc -l < "$RL")" -le 3 ] && grep -q 'dry lane a1: would relaunch' "$RL" && ok "a run log over 1 MiB is kept as .prev (one generation) and a new one started" || bad "run log size: $(ls -la "$T/rlog")"
+rm -f "$RL.prev"
 n=0; for a in "--what" "--only" "--only bad/name" "extra"; do rel $a; [ "$?" = 22 ] && n=$((n + 1)); done
 LANE_RELAUNCH_BRIEF=$'two\nlines' "${E[@]}" LANE_RELAUNCH_BRIEF=$'two\nlines' bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
 "${E[@]}" LANE_RELAUNCH_PAUSE_S=soon bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
