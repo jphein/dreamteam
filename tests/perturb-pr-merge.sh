@@ -33,23 +33,29 @@ M = {
  "M14 a collaborator's line counts":    (G, 'IN("OWNER","MEMBER"))', 'IN("OWNER","MEMBER","COLLABORATOR"))'),
  "M15 unreadable comments read as none": (G, '  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }', '  || true'),
  # xreview dt#637 r1: where a stamp line may stand, the second read, the dry run's head, the pages
- "M16 an indented stamp counts again":  (G, "sed -n 's/^sen-stamp:", "sed -n 's/^[[:space:]]*sen-stamp:"),
+ "M16 an indented stamp counts again":  (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^[[:space:]]*sen-stamp:"),
  "M17 dry run's head re-read dropped":  (G, '  [ "$head3" = "$headsha" ] \\\n', '  true \\\n'),
  "M18 pre-merge re-read dropped":       (G, 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''),
  "M19 comments not paginated":          (G, '"$GH" api --paginate "repos/$repo/issues/$pr/comments"', '"$GH" api "repos/$repo/issues/$pr/comments"'),
- "M20 a closer at any indent closes":   (G, 'fc != "" { if (line ~ /^ ? ? ?(```|~~~)/)', 'fc != "" { if (line ~ /^[ \\t]*(```|~~~)/)'),
- "M21 HTML comments not tracked":       (G, '    { ic = opens(line); print line }', '    { print line }'),
- "M22 a lone CR is no line ending":     (G, "sed 's/\\r$//' | tr '\\r' '\\n' | awk", "sed 's/\\r$//' | awk"),
- "M23 a lazy quote line counts":        (G, '    lq { ic = opens(line); next }\n', ''),
+ # xreview dt#637 r2 (r1's awk mutants M20-M23 went with the awk: closer indent, HTML comments, lone CR, lazy quote)
+ "M20 text after the stamp counts":     (G, "{7,40})[[:space:]]*$'", "{7,40})([[:space:]]|$)'"),
+ "M21 text before the stamp counts":    (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^(.*[[:space:]])?sen-stamp:"),
+ "M22 the answer's shape not checked":  (G, '\'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then .[] | select(.author_association | IN("OWNER","MEMBER")) | (.body | @base64) else error("unexpected comments answer") end\'', '\'.[] | select(.author_association | IN("OWNER","MEMBER")) | (.body | @base64)\''),
+ "M23 a NUL in a body dropped":         (G, " | tr '\\0' '?')", ")"),
+ "M24 second read before the gate":     (G, [('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''), ('# Gate unless the caller already cleared THIS head.', 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n# Gate unless the caller already cleared THIS head.')]),
+ "M25 dry run's head read first":       (G, [('  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\n', ''), ('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', '  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\nstamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n')]),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
 root, name = pathlib.Path(sys.argv[1]), sys.argv[2]
-f, a, b = M[name]
+f, *rest = M[name]
+pairs = rest[0] if len(rest) == 1 else [tuple(rest)]   # one (from, to) or a list of them, applied in order
 p = root / f; s = p.read_text()
-if s.count(a) != 1:
-    print(f"found {s.count(a)} times in {f}"); sys.exit(1)
-p.write_text(s.replace(a, b))
+for a, b in pairs:
+    if s.count(a) != 1:
+        print(f"found {s.count(a)} times in {f}"); sys.exit(1)
+    s = s.replace(a, b)
+p.write_text(s)
 PY
 
 mk() {
@@ -74,6 +80,7 @@ mk; suite
 if [ "$RC" -ne 0 ]; then echo "BASELINE: FAILED (rc $RC); no mutant can be judged"; printf '%s\n' "$OUT" | grep -E 'FAIL' | head; exit 2; fi
 echo "BASELINE: $(printf '%s\n' "$OUT" | grep -E '^SUMMARY|pr-merge-stamp:' | tr '\n' ' ')"
 red=0 problems=0 n=0
+names="$(python3 -B "$WORK/apply.py" --list)" && [ -n "$names" ] || { echo "MUTANT LIST: unreadable or empty; nothing was judged"; exit 2; }
 while IFS= read -r name; do
   n=$((n+1)); mk
   why="$(python3 -B "$WORK/apply.py" "$WORK/t" "$name")"; arc=$?
@@ -83,6 +90,6 @@ while IFS= read -r name; do
     red=$((red+1)); echo "$name: RED ($(grep -c 'FAIL' <<<"$OUT") failing; first: $(grep -m1 'FAIL' <<<"$OUT" | cut -c1-110))"
   elif [ "$RC" -eq 0 ]; then echo "$name: SURVIVED"; problems=$((problems+1))
   else echo "$name: BROKEN (rc $RC)"; problems=$((problems+1)); fi
-done < <(python3 -B "$WORK/apply.py" --list)
+done <<< "$names"
 echo "$n mutants, $red RED, problems=$problems"
 [ "$problems" -eq 0 ]
