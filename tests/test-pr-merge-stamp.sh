@@ -22,9 +22,31 @@ case "$*" in
       jq -r "$q" "$T/page.1.json" || exit 1; exit 0   # the script's own filter over a real-shaped answer
     fi
     cat "$T/files" ;;   # the diff of THAT head, by sha (the stamp cases: the filter is not exercised here)
-  *"/issues/7/comments"*) [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
-    # one base64 line per comment; comments in the fixture are separated by a line of ----
-    [ -s "$T/comments" ] && awk -v RS='\n----\n' '{ printf "%s", $0 | "base64 -w0"; close("base64 -w0"); print "" }' "$T/comments"; exit 0 ;;
+  *"/issues/7/comments"*)
+    # The comments as GitHub serves them: JSON pages of {author_association, body}, the script's OWN --jq run over each
+    # page with the real jq (xreview dt#637 r1 #4), page by page under --paginate (gh applies --jq per page and prints
+    # each page's answer as it goes; a page that fails exits 1 after the earlier pages were printed). Without
+    # $T/cpage.1.json the plain fixture $T/comments is one page: comments split on a line of ----, all by ${ASSOC-OWNER}.
+    # COMMENTS_FROM=N serves $T/later/ from the Nth read on; COMMENTS_FAIL_FROM=N fails the Nth read and later ones.
+    n=$(( $(cat "$T/creads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/creads"
+    [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
+    [ -n "${COMMENTS_FAIL_FROM-}" ] && [ "$n" -ge "$COMMENTS_FAIL_FROM" ] && exit 1
+    d="$T"; [ -n "${COMMENTS_FROM-}" ] && [ "$n" -ge "$COMMENTS_FROM" ] && d="$T/later"
+    q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
+    [ -n "$q" ] || { echo "fake: the comments are read without a --jq filter" >&2; exit 1; }
+    if [ ! -f "$d/cpage.1.json" ]; then
+      jq -Rs --arg a "${ASSOC-OWNER}" 'if . == "" then [] else split("\n----\n") | map({author_association: $a, body: .}) end' \
+        "$d/comments" > "$T/cpage.gen.json" || exit 1
+      jq -r "$q" "$T/cpage.gen.json"; exit $?
+    fi
+    p=1
+    while [ -f "$d/cpage.$p.json" ]; do
+      [ "${CPAGE_FAIL-0}" = "$p" ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+      jq -r "$q" "$d/cpage.$p.json" || exit 1
+      case "$*" in *--paginate*) ;; *) exit 0 ;; esac   # without --paginate gh reads the first page only
+      p=$((p+1))
+    done
+    exit 0 ;;
   *"-X PUT"*"/pulls/7/merge"*) echo true ;;   # the --jq .merged answer of a merged PR
   *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
   *"--jq .head.sha"*) echo "${HEAD2-$HEAD}" ;;
@@ -35,7 +57,8 @@ esac
 FAKE
 chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
 export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
-run(){ : > "$t/calls"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+run(){ : > "$t/calls"; rm -f "$t/creads"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"; : > "$t/comments"
@@ -132,6 +155,98 @@ done
 printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; CHANGED=2 COMPARE_PAGES=1 run
 [ "$rc" = 3 ] && ! merged && ok "a compare listing fewer files than changed_files refuses (exit 3)" || bad "count mismatch [$rc $out]"
 rm -f "$t"/page.*.json
+
+# ── xreview dt#637 r1 ─────────────────────────────────────────────────────────────────────────────────────────────────
+# #1: a stamp counts only as an UNINDENTED line (column 0) outside a top-level fence. In CommonMark a column-0 line that
+# is not a lazy paragraph continuation ends any list item or block quote, so a fence inside one cannot hold it; a fence
+# at 0-3 spaces is tracked, and only a closer at 0-3 spaces ends it. HTML comments, <pre>/<script>/<style>/<textarea>
+# blocks and a block quote's lazy continuation hide their lines too, and a lone CR is a line ending as GitHub reads it.
+printf 'scripts/vault-x.sh\n' > "$t/files"; nopages
+refused(){   # refused <name> <body>: exit 4 and no merge, for a real merge AND for a dry run
+  printf '%b' "$2" > "$t/comments"; run
+  [ "$rc" = 4 ] && ! merged && ok "r1 #1 refused: $1" || bad "r1 #1 $1 [$rc $out]"
+  run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r1 #1 refused (dry run): $1" || bad "r1 #1 dry $1 [$rc $out]"
+}
+counts(){    # counts <name> <body>: the stamp is visible text and merges
+  printf '%b' "$2" > "$t/comments"; run
+  [ "$rc" = 0 ] && merged && ok "r1 #1 counts: $1" || bad "r1 #1 counts $1 [$rc $out]"
+}
+refused "a fence in a list item, the stamp indented inside it" '- ```\n  sen-stamp: abc1234\n  ```\n'
+refused "a fence in a list item after text" '1. Example:\n   ```\n   sen-stamp: abc1234\n   ```\n'
+refused "a fence in a block quote, the stamp indented after it" '> ```\n  sen-stamp: abc1234\n> ```\n'
+refused "a fence in a block quote, the stamp quoted inside it" '> ```\n> sen-stamp: abc1234\n> ```\n'
+refused "a 4-space indented code block" 'ruling:\n\n    sen-stamp: abc1234\n'
+refused "a tab-indented code block" 'ruling:\n\n\tsen-stamp: abc1234\n'
+refused "a 1-space indent" ' sen-stamp: abc1234\n'
+refused "a fence whose 4-space indented closer does not close it" '```\n    ```\nsen-stamp: abc1234\n```\n'
+refused "a fence whose tab-indented closer does not close it" '```\n\t```\nsen-stamp: abc1234\n```\n'
+refused "a ~~~ fence is not closed by a backtick line" '~~~\n```\nsen-stamp: abc1234\n~~~\n'
+refused "a closer shorter than the opener does not close it" '````\n```\nsen-stamp: abc1234\n````\n'
+refused "a closer with text after it does not close it" '```\n``` not a closer\nsen-stamp: abc1234\n```\n'
+refused "an HTML comment" '<!--\nsen-stamp: abc1234\n-->\n'
+refused "an HTML comment opened inside a line" 'draft <!-- not yet:\nsen-stamp: abc1234\n-->\n'
+refused "an HTML comment opened after an earlier one closed" '<!-- a --> and <!--\nsen-stamp: abc1234\n-->\n'
+refused "a <pre> block" '<pre>\nsen-stamp: abc1234\n</pre>\n'
+refused "a <SCRIPT> block (any case)" '<SCRIPT type="x">\nsen-stamp: abc1234\n</script>\n'
+refused "a lazy continuation of a block quote" '> Sen said:\nsen-stamp: abc1234\n'
+refused "a lone CR before a fence opener (GitHub reads it as a line ending)" 'x\r```\nsen-stamp: abc1234\n```\n'
+refused "lone CRs throughout" '```\rsen-stamp: abc1234\r```\r'
+counts "a column-0 line after a list item's fence (it ends the list: plain text)" '- ```\n  example\n  ```\nsen-stamp: abc1234\n'
+counts "after a block quote and a blank line" '> Sen 12:40: yes\n\nsen-stamp: abc1234\n'
+counts "after a closed HTML comment" '<!-- note --> \nsen-stamp: abc1234\n'
+counts "after a closed <pre> block" '<pre>x</pre>\nsen-stamp: abc1234\n'
+counts "after a closed fence" '```\nexample\n```\nsen-stamp: abc1234\n'
+counts "CRLF line endings" 'ruling\r\nsen-stamp: abc1234\r\n'
+
+# #4 and #5: the author filter and the pages, through the script's own --jq over real-shaped JSON
+printf 'src/app.py\n' > "$t/files"; printf 'sen-stamp: abc1234\n' > "$t/comments"; nopages
+for a in OWNER MEMBER; do ASSOC=$a run; [ "$rc" = 0 ] && merged && ok "r1 #4: a stamp by an $a counts" || bad "r1 #4 $a [$rc $out]"; done
+for a in COLLABORATOR CONTRIBUTOR NONE FIRST_TIME_CONTRIBUTOR; do
+  ASSOC=$a run; [ "$rc" = 4 ] && ! merged && ok "r1 #4: a stamp by a $a does not count" || bad "r1 #4 $a [$rc $out]"
+done
+page(){ printf '%s' "$2" > "$t/cpage.$1.json"; }
+page 1 '[{"author_association":"COLLABORATOR","body":"sen-stamp: abc1234"},{"author_association":"OWNER","body":"ok"}]'; run
+[ "$rc" = 4 ] && ! merged && ok "r1 #4: a collaborator's stamp beside an owner's prose does not count" || bad "r1 #4 mixed [$rc $out]"
+page 1 '[{"author_association":"OWNER","body":"looks good"}]'; page 2 '[{"author_association":"MEMBER","body":"sen-stamp: abc1234"}]'; run
+[ "$rc" = 0 ] && merged && ok "r1 #4: a stamp only on page 2 counts (the comments are paginated)" || bad "r1 #4 page2 [$rc $out]"
+page 1 '[{"author_association":"OWNER","body":"sen-stamp: abc1234"}]'; page 2 '[{"author_association":"OWNER","body":"x"}]'; CPAGE_FAIL=2 run
+[ "$rc" = 3 ] && ! merged && ok "r1 #4: a stamp on page 1 and a failing page 2: exit 3, no merge" || bad "r1 #4 page2fail [$rc $out]"
+CPAGE_FAIL=2 run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r1 #4: ... and the dry run says so (exit 3)" || bad "r1 #4 page2fail dry [$rc $out]"
+nopages
+for bad_json in '[{"author_association":"OWNER","body":"sen-stamp: abc1234"}' '{"message":"API rate limit exceeded"}' 'null' \
+                '[{"author_association":"OWNER","body":"sen-stamp: abc1234"}]]' '[7]' '<html>502</html>'; do
+  page 1 "$bad_json"; run
+  [ "$rc" = 3 ] && ! merged && ok "r1 #5: malformed or unexpected comments refuse with exit 3: $bad_json" || bad "r1 #5 $bad_json [$rc $out]"
+done
+page 1 '[{"author_association":"OWNER","body":"sen-stamp: abc1234"}]'; page 2 '{"message":"x"}'; run
+[ "$rc" = 3 ] && ! merged && ok "r1 #5: a malformed page 2 after a stamped page 1 refuses (exit 3)" || bad "r1 #5 page2 malformed [$rc $out]"
+page 1 ''; run; [ "$rc" != 0 ] && ! merged && ok "r1 #5: an empty answer is no stamp (exit $rc), never a merge" || bad "r1 #5 empty [$rc $out]"
+nopages
+
+# #2: a dry run reads the head again after the stamp and the gate, and names the sha it checked
+printf 'sen-stamp: abc1234\n' > "$t/comments"
+run --dry-run; [ "$rc" = 0 ] && grep -q "DRY RUN: would merge (squash) o/r#7 .* at head $HEAD" <<<"$out" \
+  && ok "r1 #2: the dry run's success line names the head it checked" || bad "r1 #2 names [$rc $out]"
+HEAD2=ffffffffffffffffffffffffffffffffffffffff run --dry-run
+[ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && grep -q "moved" <<<"$out" \
+  && ok "r1 #2: a head that moved before the dry run's answer is refused (exit 3)" || bad "r1 #2 moved [$rc $out]"
+HEAD2=ffffffffffffffffffffffffffffffffffffffff run --dry-run --gated-sha "$HEAD"
+[ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r1 #2: ... the gated shortcut too" || bad "r1 #2 moved gated [$rc $out]"
+
+# #3: the comments are read again just before the merge call, with the same filter, failing closed
+mkdir -p "$t/later"; : > "$t/later/comments"
+COMMENTS_FROM=2 run; [ "$rc" = 4 ] && ! merged && ok "r1 #3: a stamp gone by the second read (before the merge) does not merge" || bad "r1 #3 gone [$rc $out]"
+COMMENTS_FROM=2 run --gated-sha "$HEAD"; [ "$rc" = 4 ] && ! merged && ok "r1 #3: ... with --gated-sha too" || bad "r1 #3 gone gated [$rc $out]"
+COMMENTS_FROM=2 run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r1 #3: ... and the dry run says so" || bad "r1 #3 gone dry [$rc $out]"
+printf 'sen-stamp: abc1234\n' > "$t/later/comments"; printf 'x\n' > "$t/comments"
+COMMENTS_FROM=2 run; [ "$rc" = 4 ] && ! merged && ok "r1 #3: the first read still decides: no stamp then, none merged" || bad "r1 #3 first [$rc $out]"
+printf 'sen-stamp: abc1234\n' > "$t/comments"
+COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && ok "r1 #3: comments unreadable at the second read: exit 3, no merge" || bad "r1 #3 fail [$rc $out]"
+run; [ "$rc" = 0 ] && merged && [ "$(grep -c '/issues/7/comments' "$t/calls")" = 2 ] \
+  && ok "r1 #3: a merge reads the comments twice, the second after the gate" || bad "r1 #3 twice [$rc $(grep -c '/issues/7/comments' "$t/calls")]"
+grep -q 'REST reads and the merge are not atomic' "$M" && ok "r1 #3: the header states the limit" || bad "r1 #3 header"
+grep -q 'A new push moves the head and voids the stamp\.' "$M" && bad "r1 #6: the push claim is still unqualified" || ok "r1 #6: the push claim is qualified"
+rm -rf "$t/later"
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
