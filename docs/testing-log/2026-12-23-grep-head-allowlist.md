@@ -274,3 +274,16 @@ Fixture 214 lines (12 new: five found, seven not). Red first against the round-1
 reported, matching the review line for line. Suite 8/0. **Mutants:** six new (one per rule; the two grep-name rules
 apart), four repointed ("pgrep counts as grep", "head -12 counts as head -1", "command/env before head missed",
 "a double-quoted target is cut"). 64 in all, every one applies once.
+
+## Cross-model round 2 of #638 (CHANGES, one miss and two pins)
+
+- (1) **A descriptor digit glued to a word was taken as a descriptor**: in `head -1>out` the `1` and the `>` were
+  blanked together, so the count lost its `1` and the line was not found (`head -n1>out` likewise). A digit or
+  `{NAME}` now opens a redirection only at a word start (after whitespace, `|`, `;`, `&`, `(` or `)`); elsewhere the
+  `>` alone is blanked and the count stays.
+- (2) A target holding `$(( … ))` or a backtick is not blanked: two fixture lines pin it (both found).
+- (3) `command -phead -1` is not a wrapper before `head`: one fixture line pins it (not found).
+
+Fixture 219 lines (five new: four found, one not), 157 found. Red first against the round-1 head: 215–216 missed,
+the rest as before. Suite 8/0. **Mutants:** two new ("a descriptor inside a word": the word-start lookbehind
+dropped; "command -p needs no space": the whitespace check moved before `-p`). 66 in all, every one applies once.

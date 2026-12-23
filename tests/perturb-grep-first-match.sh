@@ -90,6 +90,8 @@ mutate "a wrapper needs no space"        "$G" 'command(?:\s+-p)?(?=\s)|env(?=\s)
 mutate "a count may run on"              "$G" $'(?=[\\s|;&)}`\\"\']|$)"' '(?![0-9])"'
 mutate "\\grep and /usr/bin/grep count"  "$G" 'SHAPE = re.compile(r"(?<![\w\-\\/])' 'SHAPE = re.compile(r"(?<![\w\-])'
 mutate "a quoted grep name counts"       "$G" $'(?!(?<=[\'\\"])grep[\'\\"])' ''
+mutate "a descriptor inside a word"      "$G" '(?:(?<![^\s|;&()])(?:\{' '(?:(?:\{'
+mutate "command -p needs no space"       "$G" 'command(?:\s+-p)?(?=\s)|env(?=\s)' 'command(?=\s)(?:\s+-p)?|env(?=\s)'
 mutate "one real line back in scripts/"    scripts/friction-row.sh '"$W/rows" | sed -n 1p || true)' '"$W/rows" | head -1 || true)'   # grep-head-ok: a mutant's to-text
 echo "---"
 echo "$red red, $green still green, $na not applied"
