@@ -86,8 +86,18 @@ a context count. The words are the shell's words with the quotes removed and wha
 replaced quoted text with a placeholder, which hid `'-o'` and `"-m5"`; quoting keeps a word whole, it does not make it
 an operand). So `grep 'x -m1' f | head -1` is a hit (one pattern word, no count), `grep -m1 'a -o b' f | head -1` is not,
 and `grep -m1 '-o' x f`, `grep -m1 "-m5" x f` and `grep -m1 \-o x f` into `head -1` are hits. An expansion stays as
-written (`$f`), so a variable that holds an option is outside the lint. The rewrite finds the same 22 lines on
-main's tree as the regex form did (15 in `tests/`, 7 in `scripts/`).
+written (`$f`), so a variable that holds an option is outside the lint.
+
+From r5:
+- `$'…'` and `$"…"` quoting is not read, and a segment holding it is never excused (`$'-o'` is `-o`).
+- A redirection and its target are not words, so `grep -m5 x f 2> -m1` has the count 5, not 1. The fd number before
+  `>` goes with it.
+- More than one file operand is not bounded (one line per file): the first operand is the pattern unless `-e`, `-f`,
+  `--regexp` or `--file` gave one. An unquoted glob or brace (`"$d"/*.log`, `{a,b}.log`) can make several words, so an
+  operand holding one is not bounded either. This closes the old "several plain file operands are not seen" gap.
+
+The rewrite, as of r5, finds the same 22 lines on main's tree as the regex form did (15 in `tests/`, 7 in `scripts/`),
+and none at the head.
 
 The suite shows the fact behind the rule: `grep -m1 -o x` over one 400 kB line into `head -n 1` fails under pipefail. It
 asserts the exact status: 2 with SIGPIPE ignored (the child keeps it ignored, as in a systemd unit) and 141 with it
@@ -100,13 +110,16 @@ The first line is the same, and so is the status of a grep that finds nothing or
 the one this PR is for: a grep that matched but met the closed pipe (2 or 141) now gives 0. So the forms are not
 status-equivalent in every case, and the per-caller contract above is what they rely on.
 
-**The fixture** has 52 lines: 36 must be found and 16 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
+**The fixture** has 64 lines: 43 must be found and 21 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
 a quoted `'x -m1'`, `-h` over files, `--max-count=1 -o`, `-m1` with `-A200000`, `-C2`, `-B 3`, `--context=5`, `-5`, `-z`,
 `-l` over files, a clustered `-nA3`, and from r3 `-1A200000`, `--after=200000`, `-n5`, `-e'x' -o`, `--only`, the
 ambiguous `--c=3`, `-V` and `-m1 -m5`, and from r4 a quoted `'-o'` and `"-m5"`, an escaped `\-o`, `-d recurse`,
-`--directories=recurse`, `-drec` and `--dir=rec`. Among the ones not found are a bounded grep into `sed -n 1p`, `-m1 -n -i`
-into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`), `-m 1 -ni --regexp x`, a quoted
-`'a -o b'`, `-d skip` and `--directories=read`.
+`--directories=recurse`, `-drec` and `--dir=rec`, and from r5 `$'-o'`, `-m5 … 2> -m1`, two files, a glob, a brace,
+`-e x` over two files and `-A 5` over stdin. The quoted, escaped and `$'…'` option lines read stdin, so a file count
+cannot catch them for another reason and hide a broken quote rule. Among the ones not found are a bounded grep into
+`sed -n 1p`, `-m1 -n -i` into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`),
+`-m 1 -ni --regexp x`, a quoted `'a -o b'`, `-d skip`, `--directories=read`, `2>/dev/null`, `-e x -e y` over one file,
+`"${f}"`, `<"$f"` and `-- -x "$f"`.
 
 ## Red first
 
@@ -134,7 +147,7 @@ into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`)
 | unpushed-commits | 477/0 |
 
   lane-style is 98 with the hook uncommitted. Its committed-mode check SKIPs when the tree's git does not hold the hook.
-- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 37 red, 0 still green, 0 not applied, 0 harness
+- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 44 red, 0 still green, 0 not applied, 0 harness
   errors.
   - It copies `scripts/` and `config.json` with `tests/`. A mutant counts as red only when the suite exits non-zero with
     FAIL lines its own summary counts; a crash is a harness error.
@@ -170,7 +183,17 @@ into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`)
     - a backslash-escaped option read as text;
     - the value of `-d` not read;
     - the value of `--directories` not read;
-    - `rec` (a prefix of recurse) excused.
+    - `rec` (a prefix of recurse) excused;
+    - r5: `$'…'` excused;
+    - a redirection target read as a word;
+    - the fd number of `2>` read as a word;
+    - two file operands excused;
+    - an unquoted glob excused;
+    - an unquoted brace excused;
+    - `-e` not supplying the pattern.
+  - In the first r5 run five mutants stayed green: the three quote mutants, `$'…'` and `-A`/`-B`/`-C`. The new file
+    count caught those fixture lines for a second reason (the broken word became an extra operand), so the rule under
+    test was never alone. Those lines now read stdin, `-A 5` over stdin was added, and all five go red.
   - The quoted-text mutant now stops quotes from opening (so `'a -o b'` splits into words). The r1 and r2 mutants that
     named the regex text were repointed to the walker's code.
   - A first try at that last mutant removed the explicit `SIG_IGN` and stayed green. Python ignores SIGPIPE itself at
@@ -181,9 +204,10 @@ into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`)
 ## Not covered
 
 - The comparison of old and new forms is by hand, not a suite.
-- The lint is lexical. Several plain file operands without `-h` or `-r` are not seen. The option list is GNU grep 3.11's;
-  a newer grep's new long option that is a prefix match for a listed name could be read as that name. A variable that
-  holds an option, and a quote nested in `$( )` inside double quotes, are not seen. A pattern with a `|` inside quotes
+- The lint is lexical. The option list is GNU grep 3.11's; a newer grep's new long option that is a prefix match for a
+  listed name could be read as that name. An expansion is taken as the one word it is written as, so a variable that
+  holds an option, or an unquoted `$f` that splits into several files, is not seen. A quote nested in `$( )` inside
+  double quotes is not followed. A pattern with a `|` inside quotes
   ends the segment early, so that pipeline is not judged.
 - `printf … | grep -q`, `| sed 1q` and other early readers are still not linted.
 - `perturb-unpushed-allowlist.sh:30` runs only when that harness reports a red, so no green run executes it.

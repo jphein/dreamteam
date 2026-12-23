@@ -15,9 +15,11 @@
 # The lint: a grep piped into `head -1` / `head -n 1` in the same pipeline segment is a hit unless it carries a count of
 # exactly 1 (-m1, -m 1, --max-count=1, --max=1) and none of the options that write more lines (see bounded() below). The
 # options are read as grep's getopt reads them (clusters, values, long-name prefixes, --) from the shell words, quotes
-# removed: `grep 'x -m1' f` has the one pattern word `x -m1` and no count, and `grep -m1 '-o' x f` has -o. pgrep, zgrep and other *grep names do not count. A line whose
-# first non-blank character is # is a comment. Lexical, not a shell parser: several plain file operands (no -h/-r) are
-# not seen, and a pattern holding a `|` inside quotes ends the segment early.
+# removed: `grep 'x -m1' f` has the one pattern word `x -m1` and no count, and `grep -m1 '-o' x f` has -o. More than one
+# file operand, or an unquoted glob or brace that can make more, is not bounded either; redirections are not words.
+# pgrep, zgrep and other *grep names do not count. A line whose first non-blank character is # is a comment. Lexical,
+# not a shell parser: what a word cannot be read literally ($'…' and $"…" quoting) is never excused, an expansion
+# ($f, $(…)) is taken as the one word it is written as, and a pattern holding a `|` inside quotes ends the segment early.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS=0; FAIL=0
@@ -75,13 +77,21 @@ long_name() { # NAME: print the long option grep takes NAME for, or fail (unknow
   done
   [ -n "$hit" ] && echo "$hit"
 }
-# split_words TEXT: TEXT's shell words into W. Quotes are removed and what they hold is kept, with its word boundaries:
-# '-o' is the option -o (quoting keeps a word whole, it does not make it an operand), 'x -m1' is one word, \-o is -o.
-# An expansion stays as written ($f, $(…)), so a word whose value is known only at run time is taken as written: a
-# variable that holds an option is outside the lint. Lexical: a quote nested in $( ) inside double quotes is not followed.
+# split_words TEXT: TEXT's shell words into W, with WG[i] set when word i holds an unquoted glob or brace (it can become
+# several words). Quotes are removed and what they hold is kept, with its word boundaries: '-o' is the option -o
+# (quoting keeps a word whole, it does not make it an operand), 'x -m1' is one word, \-o is -o. A redirection (2>f,
+# 2> -m1, <f) and its target are not words. $'…' and $"…" are not read: ODD is set and the segment is never excused. An
+# expansion stays as written ($f, $(…)): a variable that holds an option, or that splits into several files, is outside
+# the lint. Lexical: a quote nested in $( ) inside double quotes is not followed.
+end_word() { # split_words' helper (its locals, by bash's dynamic scope): close the word being read
+  if [ -n "$have" ]; then
+    if [ -n "$redir" ]; then redir=; else W+=("$w"); WG+=("$g"); fi
+  fi
+  w= have= g=
+}
 split_words() {
-  local t=$1 i ch q= w= have=
-  W=()
+  local t=$1 i ch q= w= have= g= redir=
+  W=(); WG=(); ODD=
   for ((i = 0; i < ${#t}; i++)); do
     ch=${t:i:1}
     if [ "$q" = "'" ]; then
@@ -97,27 +107,40 @@ split_words() {
     case "$ch" in
       "'"|'"') q=$ch; have=1 ;;
       \\) i=$((i + 1)); w+=${t:i:1}; have=1 ;;
-      [[:space:]]) [ -n "$have" ] && W+=("$w"); w= have= ;;
+      [[:space:]]) end_word ;;
+      '$') case "${t:i+1:1}" in "'"|'"') ODD=1 ;; esac; w+=$ch; have=1 ;;
+      [\<\>]) case "$w" in *[!0-9]*) end_word ;; *) w= have= g= ;; esac   # 2>: the fd number goes with it
+              while [[ ${t:i+1:1} == [\<\>\&] ]]; do i=$((i + 1)); done
+              redir=1 ;;
+      [*?[]) w+=$ch; have=1; g=1 ;;
+      '{') [ "${t:i-1:1}" = '$' ] || g=1; w+=$ch; have=1 ;;
       *) w+=$ch; have=1 ;;
     esac
   done
-  [ -n "$have" ] && W+=("$w")
+  end_word
 }
 # dir_ok VALUE: true when the directory action VALUE cannot be recurse. grep takes any unique prefix of read, recurse
 # and skip (rec is recurse; r and re are refused as ambiguous), so only rea, read and s to skip pass.
 dir_ok() { case "$1" in rea|read|s|sk|ski|skip) return 0 ;; *) return 1 ;; esac; }
 bounded() {
-  local w c ch n count= skip= i
-  local -a W; split_words "${1%|*}"                 # the grep's own words: not the `| head -1` it feeds
+  local w c ch n count= skip= i ODD pat= done= ops=0
+  local -a W WG; split_words "${1%|*}"              # the grep's own words: not the `| head -1` it feeds
+  [ -z "$ODD" ] || return 1
   for ((i = 1; i < ${#W[@]}; i++)); do
     w=${W[i]}
     case "$skip" in
       m) count=$w; skip=; continue ;;
       d) dir_ok "$w" || return 1; skip=; continue ;;
+      p) pat=1; skip=; continue ;;
       1) skip=; continue ;;
     esac
+    # an operand: the pattern (unless -e/-f gave one) or a file. More than one file is a line per file, and a glob
+    # or brace can make more than one.
+    case "$done$w" in
+      1*|[!-]*|-|'') [ -z "${WG[i]}" ] || return 1; ops=$((ops + 1)); continue ;;
+    esac
     case "$w" in
-      --) break ;;
+      --) done=1 ;;
       --*) n=${w#--}; n=${n%%=*}
            n=$(long_name "$n") || return 1
            case "$LONG_MANY" in *[[:space:]]"$n"[[:space:]]*) return 1 ;; esac
@@ -125,6 +148,8 @@ bounded() {
              case "$w" in *=*) count=${w#*=} ;; *) skip=m ;; esac
            elif [ "$n" = directories ]; then
              case "$w" in *=*) dir_ok "${w#*=}" || return 1 ;; *) skip=d ;; esac
+           elif [ "$n" = regexp ] || [ "$n" = file ]; then
+             case "$w" in *=*) pat=1 ;; *) skip=p ;; esac
            else
              case "$w" in *=*) ;; *) case "$LONG_ARG" in *[[:space:]]"$n"[[:space:]]*) skip=1 ;; esac ;; esac
            fi ;;
@@ -135,12 +160,14 @@ bounded() {
                [0-9oRrhzlLABCV]) return 1 ;;
                m) if [ -n "$c" ]; then count=$c; else skip=m; fi; break ;;
                d) if [ -n "$c" ]; then dir_ok "$c" || return 1; else skip=d; fi; break ;;
-               [DefX]) [ -n "$c" ] || skip=1; break ;;
+               [ef]) if [ -n "$c" ]; then pat=1; else skip=p; fi; break ;;
+               [DX]) [ -n "$c" ] || skip=1; break ;;
              esac
            done ;;
     esac
   done
-  [ "$count" = 1 ]
+  [ -n "$pat" ] || ops=$((ops - 1))                 # without -e/-f the first operand is the pattern
+  [ "$ops" -le 1 ] && [ "$count" = 1 ]
 }
 
 # Controls first: the instrument must see each shape it claims to see, and pass each it claims to pass.
@@ -188,19 +215,31 @@ ao=$(grep -m1 -e -o "$f" | head -1)
 ap=$(grep -m1 -- -o "$f" | head -1)
 aq=$(grep -m 1 -ni --regexp x "$f" | head -1)
 ar=$(grep -m1 'a -o b' "$f" | head -1)
-as=$(grep -m1 '-o' x "$f" | head -1)
-at=$(grep -m1 "-m5" x "$f" | head -1)
+as=$(printf '%s\n' "$o" | grep -m1 '-o' x | head -1)
+at=$(printf '%s\n' "$o" | grep -m1 "-m5" x | head -1)
 au=$(grep -m1 -d recurse x "$d" | head -1)
 av=$(grep -m1 --directories=recurse x "$d" | head -1)
 aw=$(grep -m1 -drec x "$d" | head -1)
 ax=$(grep -m1 --dir=rec x "$d" | head -1)
 ay=$(grep -m1 -d skip x "$f" | head -1)
 az=$(grep -m1 --directories=read x "$f" | head -1)
-ba=$(grep -m1 \-o x "$f" | head -1)
+ba=$(printf '%s\n' "$o" | grep -m1 \-o x | head -1)
+bb=$(printf '%s\n' "$o" | grep -m1 $'-o' x | head -1)
+bc=$(grep -m5 x "$f" 2> -m1 | head -1)
+bd=$(grep -m1 x "$a" "$b" | head -1)
+be=$(grep -m1 x "$d"/*.log | head -1)
+bf=$(grep -m1 x {a,b}.log | head -1)
+bg=$(grep -m1 x "$f" 2>/dev/null | head -1)
+bh=$(grep -m1 -e x -e y "$f" | head -1)
+bi=$(grep -m1 -e x "$a" "$b" | head -1)
+bj=$(grep -m1 x "${f}" | head -1)
+bk=$(grep -m1 x <"$f" | head -1)
+bl=$(grep -m1 -- -x "$f" | head -1)
+bm=$(printf '%s\n' "$o" | grep -m1 -A 5 x | head -1)
 FX
 got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 "
-[ "$got" = "$want" ] && pass "fixture: the 36 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o), the 16 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read)" \
+want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 "
+[ "$got" = "$want" ] && pass "fixture: the 43 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them), the 21 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x)" \
   || fail "fixture: expected lines '$want', got '$got'"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
