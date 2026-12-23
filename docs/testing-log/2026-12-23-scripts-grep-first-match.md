@@ -102,21 +102,26 @@ From r6:
 - A number before `<`/`>` is an fd only when no quote or escape made part of it: `'2'</dev/null` is the file `2`
   and then a redirection, so `grep -m1 x '2'</dev/null b` has two files.
 
-From #628 round 1 (the restart):
-- grep writes diagnostics to stderr, and a bad option prints a usage text of several lines. A redirection that can send
-  fd 2 into the pipe is never excused unless its target is `/dev/null`: `2>/dev/stdout`, `2>&1`, `&>f`, and `>&f`
-  (a non-number word after `>&` takes stdout and stderr). `>&2` (a number) dups stdout only.
-- A `&` no longer ends the segment when it is part of a redirection (`>&`, `<&`, `&>`). Before, `grep -o x f 2>&1 | head
-  -1` was never matched by the shape at all.
-- Round 2: an fd number is read as a number (`02>` is `2>`), and `&>` is an operator wherever it stands (`x&>f` is the
-  word `x`, then `&>f`).
-- Round 3: a redirection target still being read ends at the next `<`/`>`, so in `2>&1>/dev/null` the `1` is the
-  target of `2>&` (stderr into the pipe) and not the fd of the `>` after it.
-- Round 4: `>|` (noclobber override) is a redirection, not a pipe: the shape keeps it in the segment and the tokenizer
-  takes its `|` as part of the operator. The pipe into head may be `|&`, which sends stderr into the pipe after every
-  redirection the grep names, so `|& head -1` is never excused, `2>/dev/null` or not.
-- Round 5: `<( )` and `>( )` are process substitutions (file operands whose number and content the walker does not
-  read), not redirections: a segment holding one is never excused (`grep -m1 '^' <(echo) <(echo)` has two files).
+From #628 (the restart). grep writes diagnostics to stderr, and a bad option prints a usage text of several lines, so
+where fd 2 goes matters. Rounds 1 to 5 each found one more way a redirection could put lines into the pipe (`2>/dev/stdout`,
+`02>`, `x&>f`, `2>&1>/dev/null`, `>|`, `<( )`). Each was fixed, and then redirections became an ALLOWLIST, which closes
+that class rather than the next instance of it:
+- An input redirection (`<f`, `<<<w`, `<<EOF`) on fd 0 is excused.
+- An output redirection of any fd, `&>` included, is excused only to `/dev/null` (unquoted).
+- Everything else is never excused: any dup (`2>&1`, `>&2`, `>&f`, `<&`), any other output target, an input
+  redirection on another fd (`2</dev/null`), and an unquoted `(`, `)` or backtick (a subshell, a command or process
+  substitution). Some of these are safe (`>&2`, `2</dev/null`); they are refused because the walker does not prove them,
+  and `| sed -n 1p` is the fix for such a line.
+- A number before `<`/`>` is its fd only when bare and unquoted: `'2'>/dev/null b` is the file `2` and then a
+  redirection, so two files.
+- The shape keeps a `&` that is part of a redirection (`>&`, `<&`, `&>`) and the `|` of `>|` in the segment; before,
+  `grep -o x f 2>&1 | head -1` was never matched. `&>` is an operator even glued to a word (`x&>f`).
+- The pipe into head may be `|&`, which sends stderr into the pipe after every redirection the grep names, so
+  `|& head -1` is never excused, `2>/dev/null` or not.
+
+The fd-number normalization (`02>`), the pending-target rule (`2>&1>f`) and the process-substitution check from rounds 2,
+3 and 5 were dropped once the allowlist made them redundant: their mutants stayed green, which showed no fixture could tell
+them from the allowlist.
 
 The rewrite, as of #628 round 1, finds the same 22 lines on main's tree as the regex form did (15 in `tests/`, 7 in `scripts/`),
 and none at the head.
@@ -132,7 +137,7 @@ The first line is the same, and so is the status of a grep that finds nothing or
 the one this PR is for: a grep that matched but met the closed pipe (2 or 141) now gives 0. So the forms are not
 status-equivalent in every case, and the per-caller contract above is what they rely on.
 
-**The fixture** has 85 lines: 60 must be found and 25 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
+**The fixture** has 88 lines: 64 must be found and 24 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
 a quoted `'x -m1'`, `-h` over files, `--max-count=1 -o`, `-m1` with `-A200000`, `-C2`, `-B 3`, `--context=5`, `-5`, `-z`,
 `-l` over files, a clustered `-nA3`, and from r3 `-1A200000`, `--after=200000`, `-n5`, `-e'x' -o`, `--only`, the
 ambiguous `--c=3`, `-V` and `-m1 -m5`, and from r4 a quoted `'-o'` and `"-m5"`, an escaped `\-o`, `-d recurse`,
@@ -140,11 +145,12 @@ ambiguous `--c=3`, `-V` and `-m1 -m5`, and from r4 a quoted `'-o'` and `"-m5"`, 
 `-e x` over two files and `-A 5` over stdin, and from r6 `-e {x,-o}`, `-e{x,-o}` and a quoted `'2'` before `<`, and from #628 r1 `-J x 2>/dev/stdout`,
 `--text=bad … 2>&1`, `-o … 2>&1`, `>&/dev/stdout` and `&>/dev/stdout`, and from #628 r2 `02>/dev/stdout` and
 `x&>/dev/stdout`, and from r3 `2>&1>/dev/null`, and from r4 `2>|/dev/stdout`, `-o` into `>|/dev/stdout`, `|& head -1`
-and `2>/dev/null |& head -1`, and from r5 `<(echo) <(echo)` and `2> >(cat)`. The quoted, escaped and `$'…'` option lines read stdin, so a file count
+and `2>/dev/null |& head -1`, and from r5 `<(echo) <(echo)` and `2> >(cat)`; with the allowlist also `2</dev/null`, `2>/dev/null >&2`,
+`'2'>/dev/null b` and a backtick. The quoted, escaped and `$'…'` option lines read stdin, so a file count
 cannot catch them for another reason and hide a broken quote rule. Among the ones not found are a bounded grep into
 `sed -n 1p`, `-m1 -n -i` into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`),
 `-m 1 -ni --regexp x`, a quoted `'a -o b'`, `-d skip`, `--directories=read`, `2>/dev/null`, `-e x -e y` over one file,
-`"${f}"`, `<"$f"`, `-- -x "$f"`, a bare `2<` (an fd), `2>/dev/null >&2`, `&>/dev/null` and `2>|/dev/null`.
+`"${f}"`, `<"$f"`, `-- -x "$f"`, `&>/dev/null`, `2>|/dev/null` and `2>/dev/null </dev/null`.
 
 ## Red first
 
@@ -172,7 +178,7 @@ cannot catch them for another reason and hide a broken quote rule. Among the one
 | unpushed-commits | 477/0 |
 
   lane-style is 98 with the hook uncommitted. Its committed-mode check SKIPs when the tree's git does not hold the hook.
-- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 58 red, 0 still green, 0 not applied, 0 harness
+- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 56 red, 0 still green, 0 not applied, 0 harness
   errors.
   - It copies `scripts/` and `config.json` with `tests/`. A mutant counts as red only when the suite exits non-zero with
     FAIL lines its own summary counts; a crash is a harness error.
@@ -218,18 +224,19 @@ cannot catch them for another reason and hide a broken quote rule. Among the one
     - `-e` not supplying the pattern;
     - r6: a glob or brace checked in operands only (as in r5), not in an option or its value;
     - a quoted number before `<` taken as an fd;
-    - #628 r1: stderr allowed anywhere;
+    - #628, the allowlist: an output redirection allowed anywhere;
+    - a dup excused;
+    - an input redirection on any fd excused;
+    - `(`, `)` and backticks excused;
     - the shape stopping at the `&` of `2>&1`;
-    - `&>` not redirecting stderr;
-    - `>&word` not redirecting stderr;
-    - #628 r2: `02>` not read as fd 2;
     - `&>` glued to a word not an operator;
-    - #628 r3: a pending target read as the next operator's fd;
-    - #628 r4: the shape stopping at the `|` of `>|`;
+    - the shape stopping at the `|` of `>|`;
     - the tokenizer leaving that `|` in the target;
     - the shape not seeing `|& head`;
-    - `|&` excused when the grep sends stderr to `/dev/null`;
-    - #628 r5: a process substitution read as a redirection.
+    - `|&` excused when the grep sends stderr to `/dev/null`.
+  - With the allowlist in, the mutants of the round 2, 3 and 5 rules (`02>`, `2>&1>f`, `<( )`) and of the first `&>`
+    rule stayed green: the allowlist already refused what they refused. That code was removed rather than kept as
+    rules no fixture can tell apart.
   - In the first r5 run five mutants stayed green: the three quote mutants, `$'…'` and `-A`/`-B`/`-C`. The new file
     count caught those fixture lines for a second reason (the broken word became an extra operand), so the rule under
     test was never alone. Those lines now read stdin, `-A 5` over stdin was added, and all five go red.

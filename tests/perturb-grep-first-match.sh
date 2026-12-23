@@ -54,7 +54,7 @@ mutate "r4: the value of --directories is not read" "$G" '*=*) dir_ok "${w#*=}" 
 mutate "r4: rec, a prefix of recurse, is excused" "$G" 'rea|read|s|sk|ski|skip) return 0' 'rec|rea|read|s|sk|ski|skip) return 0'
 mutate "r5: \$'…' quoting is excused" "$G" '  [ -z "$ODD" ] || return 1' '  :'
 mutate "r5: a redirection target is read as a word" "$G" '              redir=1 ;;' '              ;;'
-mutate "r5: the fd number of 2> is read as a word" "$G" 'then rfd=$((10#$w)); w= have= g= qd=' 'then rfd=$((10#$w)); end_word'
+mutate "r5: the fd number of 2> is read as a word" "$G" 'then rfd=$w; w= have= g= qd=' 'then rfd=$w; end_word'
 mutate "r5: two file operands are excused" "$G" '  [ "$ops" -le 1 ] && [ "$count" = 1 ]' '  [ "$count" = 1 ]'
 mutate "r5: an unquoted glob is excused" "$G" '[*?[]) w+=$ch; have=1; g=1 ;;' '[*?[]) w+=$ch; have=1 ;;'
 mutate "r5: an unquoted brace is excused" "$G" "'{') [ \"\${t:i-1:1}\" = '\$' ] || g=1; w+=\$ch; have=1 ;;" "'{') w+=\$ch; have=1 ;;"
@@ -90,14 +90,11 @@ mutate "lib.sh: a later unreadable file throws the match away (r1 #4)" scripts/l
 mutate "a tests/ -m1 -o line comes back with head" test-local-model.sh "-H @[^ ]*' \"\$REC\" | sed -n 1p" "-H @[^ ]*' \"\$REC\" | head -n 1"
 mutate "scripts: callwatch docker id comes back (one of two)" scripts/gpu/callwatch.sh "      id=\$(grep -m1 -o" "      id=\$(grep -o 'x' f | head -1); id=\$(grep -m1 -o"   # grep-head-ok: a mutant's to-text
 mutate "a bounded grep earlier on the line excuses a later one" "$G" "grep\\b((?:(?!(?<![\\w-])grep\\b)(?:[^|;&]|[<>]&|&>|>\\|))*)" "grep\\b((?:[^|;&]|[<>]&|&>|>\\|)*)"
-mutate "#628 r1: stderr may go anywhere (2>/dev/stdout, 2>&1)" "$G" '[ "$w" = /dev/null ] || ODD=1' ':'
+mutate "allowlist: an output redirection may go anywhere (2>/dev/stdout, &>f)" "$G" '[ "$w" = /dev/null ] && [ -z "$qd" ] || ODD=1' ':'
+mutate "allowlist: a dup is excused (2>&1, >&f)" "$G" "'&') rdup=1 ;;" "'&') ;;"
+mutate "allowlist: an input redirection on any fd is excused" "$G" '[ "$rfd" = 0 ] || ODD=1' ':'
+mutate "allowlist: ( ) and backticks are excused (subshell, process substitution)" "$G" "[\\(\\)\\\`]) ODD=1; w+=\$ch; have=1 ;;" "[\\(\\)\\\`]) w+=\$ch; have=1 ;;"
 mutate "#628 r1: the shape stops at the & of 2>&1" "$G" '(?:[^|;&]|[<>]&|&>|>\|))*)\|' '(?:[^|;&]|>\|))*)\|'
-mutate "#628 r1: &> does not redirect stderr" "$G" "then rfd=all; amp=" "then rfd=1; amp="
-mutate "#628 r1: >&word does not redirect stderr" "$G" "&& rfd=dup1" "&& :"
-mutate "#628 r2: 02> is not read as fd 2" "$G" 'rfd=$((10#$w)); w= have= g= qd=' 'rfd=$w; w= have= g= qd='
-mutate "#628 r3: a pending target is read as the next operator's fd (2>&1>f)" "$G" '              if [ -n "$redir" ] && [ -n "$have" ]; then end_word; fi
-' ''
-mutate "#628 r5: a process substitution is read as a redirection" "$G" "if [ \"\${t:i+1:1}\" = '(' ]; then ODD=1; fi" ':'
 mutate "#628 r4: the shape stops at the | of >|" "$G" '|&>|>\|))*)' '|&>))*)'
 mutate "#628 r4: the tokenizer leaves the | of >| in the target" "$G" '[[ ${t:i+1:1} == [\<\>\&\|] ]]' '[[ ${t:i+1:1} == [\<\>\&] ]]'
 mutate "#628 r4: the shape does not see |& head" "$G" '\|&?\s*head' '\|\s*head'

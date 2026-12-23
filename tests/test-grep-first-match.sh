@@ -82,25 +82,29 @@ long_name() { # NAME: print the long option grep takes NAME for, or fail (unknow
 # split_words TEXT: TEXT's shell words into W, with WG[i] set when word i holds an unquoted glob or brace (it can become
 # several words). Quotes are removed and what they hold is kept, with its word boundaries: '-o' is the option -o
 # (quoting keeps a word whole, it does not make it an operand), 'x -m1' is one word, \-o is -o. A redirection (2>f,
-# 2> -m1, <f) and its target are not words. $'…' and $"…" are not read: ODD is set and the segment is never excused. An
+# 2> -m1, <f) and its target are not words (and see the allowlist below). $'…' and $"…" are not read: ODD is set. An
 # expansion stays as written ($f, $(…)): a variable that holds an option, or that splits into several files, is outside
 # the lint. Lexical: a quote nested in $( ) inside double quotes is not followed.
-# Where stderr goes matters: grep writes its diagnostics there (a usage text for a bad option, several lines), so a
-# redirection that can send fd 2 into the pipe (2>&1, 2>/dev/stdout, &>f, >&f) sets ODD unless its target is /dev/null.
+# Redirections are an ALLOWLIST (after #628 r1-r5 each found one more way for a redirection to put lines into the
+# pipe): an input redirection (<f, <<<w, <<EOF) on fd 0, and an output redirection of any fd to /dev/null with no &
+# in the operator, are excused. Anything else (2>&1, 2>/dev/stdout, &>f, >&f, 3>f, a dup, a process substitution)
+# sets ODD. grep writes its diagnostics to stderr (a usage text of several lines), so where fd 2 goes matters. An
+# unquoted ( ) or backtick (a subshell, a command substitution, a process substitution) also sets ODD.
 end_word() { # split_words' helper (its locals, by bash's dynamic scope): close the word being read
   if [ -n "$have" ]; then
     if [ -n "$redir" ]; then
-      # the target of a redirection: fd 2 (named, or with &> / >&word) may go only to /dev/null
-      if [ "$rfd" = 2 ] || [ "$rfd" = all ] || { [ "$rfd" = dup1 ] && [[ $w == *[!0-9]* ]]; }; then
-        [ "$w" = /dev/null ] || ODD=1
+      if [ -n "$rdup" ]; then ODD=1                                             # a dup (>&, <&, 2>&1): never
+      elif [ "$rdir" = in ]; then [ "$rfd" = 0 ] || ODD=1                        # input: fd 0 only
+      else [ "$w" = /dev/null ] && [ -z "$qd" ] || ODD=1                         # output (&> too): /dev/null only
       fi
-      redir=
+      redir= rdup= rdir=
     else W+=("$w"); WG+=("$g"); fi
   fi
   w= have= g= qd=
 }
 split_words() {
-  local t=$1 i ch q= w= have= g= redir= qd= rfd= amp=   # qd: a quote or escape made part of this word; rfd: the fd redirected
+  local t=$1 i ch q= w= have= g= redir= qd= rfd= amp= rdup= rdir=   # qd: a quote or escape made part of this word;
+  # rfd: the fd redirected; rdup: the operator held a & (a dup); rdir: in or out
   W=(); WG=(); ODD=
   for ((i = 0; i < ${#t}; i++)); do
     ch=${t:i:1}
@@ -120,21 +124,21 @@ split_words() {
       [[:space:]]) end_word ;;
       '$') case "${t:i+1:1}" in "'"|'"') ODD=1 ;; esac; w+=$ch; have=1 ;;
       [\<\>]) # 2>: a bare unquoted number before the operator is its fd and goes with it; '2'< is a file, then a <
-              # <( ) and >( ) are process substitutions, file operands whose number and content the walker does not
-              # read: never excused
-              if [ "${t:i+1:1}" = '(' ]; then ODD=1; fi
-              # a target still being read ends here first: in 2>&1>/dev/null the 1 is 2>&'s target, not >'s fd
-              if [ -n "$redir" ] && [ -n "$have" ]; then end_word; fi
-              if [ -n "$amp" ]; then rfd=all; amp=                                  # &> and &>>: both
-              elif [ -n "$w" ] && [ -z "$qd" ] && [[ $w != *[!0-9]* ]]; then rfd=$((10#$w)); w= have= g= qd=  # 02> is 2>
+              # (<( ) and >( ) reach the ( branch below: never excused.)
+              if [ -n "$amp" ]; then rfd=1; amp=; [ "$ch" = '>' ] || ODD=1          # &> and &>>: output; &< is none
+              elif [ -n "$w" ] && [ -z "$qd" ] && [[ $w != *[!0-9]* ]]; then rfd=$w; w= have= g= qd=
               else end_word; rfd=; fi
               if [ -z "$rfd" ]; then if [ "$ch" = '<' ]; then rfd=0; else rfd=1; fi; fi
+              if [ "$ch" = '<' ]; then rdir=in; else rdir=out; fi
               while [[ ${t:i+1:1} == [\<\>\&\|] ]]; do                              # >>, >&, <<<, >| …
                 i=$((i + 1))
-                # >&word with no fd before it: a number dups stdout, anything else sends stdout AND stderr there
-                [ "${t:i:1}" = '&' ] && [ "$ch" = '>' ] && [ "$rfd" = 1 ] && rfd=dup1
+                case "${t:i:1}" in
+                  '&') rdup=1 ;;
+                  '>') rdir=out ;;                                                 # <> opens for writing too
+                esac
               done
               redir=1 ;;
+      [\(\)\`]) ODD=1; w+=$ch; have=1 ;;
       '&') # &> is an operator wherever it stands, x&>f too: the word before it ends there
            if [ "${t:i+1:1}" = '>' ]; then end_word; amp=1; else w+=$ch; have=1; fi ;;
       [*?[]) w+=$ch; have=1; g=1 ;;
@@ -287,10 +291,13 @@ ce=$(grep -m1 -J x 2>/dev/null |& head -1)
 cf=$(grep -m1 x "$f" 2>|/dev/null | head -1)
 cg=$(grep -m1 '^' <(echo) <(echo) | head -1)
 ch=$(grep -m1 x "$f" 2> >(cat) | head -1)
+ci=$(grep -m1 x '2'>/dev/null b | head -1)
+cj=$(grep -m1 x "$f" 2>/dev/null </dev/null | head -1)
+ck=$(grep -m1 x `ls` | head -1)
 FX
 got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 68 69 70 71 72 73 76 77 78 79 80 81 82 84 85 "
-[ "$got" = "$want" ] && pass "fixture: the 60 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file; #628 r1: stderr into the pipe by 2>/dev/stdout, 2>&1 (the shape now sees a & in a redirection), >&/dev/stdout, &>/dev/stdout; r2: 02>/dev/stdout, x&>/dev/stdout with no space; r3: 2>&1>/dev/null; r4: 2>|/dev/stdout, -o into >|/dev/stdout, |& head, 2>/dev/null |& head; r5: <(echo) <(echo), 2> >(cat)), the 25 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; r6: a bare 2< is an fd; 2>/dev/null >&2 and &>/dev/null; 2>|/dev/null)" \
+want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 67 68 69 70 71 72 73 74 76 77 78 79 80 81 82 84 85 86 88 "
+[ "$got" = "$want" ] && pass "fixture: the 64 unbounded or not provably bounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file; #628 r1: stderr into the pipe by 2>/dev/stdout, 2>&1 (the shape now sees a & in a redirection), >&/dev/stdout, &>/dev/stdout; r2: 02>/dev/stdout, x&>/dev/stdout with no space; r3: 2>&1>/dev/null; r4: 2>|/dev/stdout, -o into >|/dev/stdout, |& head, 2>/dev/null |& head; r5: <(echo) <(echo), 2> >(cat); the redirection allowlist also refuses the safe but unproven 2</dev/null and >&2; '2'>/dev/null b is two files; a backtick), the 24 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; &>/dev/null; 2>|/dev/null; 2>/dev/null </dev/null)" \
   || fail "fixture: expected lines '$want', got '$got'"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
