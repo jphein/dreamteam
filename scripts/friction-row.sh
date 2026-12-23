@@ -150,7 +150,7 @@ W=$(mktemp -d "${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/friction-row.
 trap 'rm -rf -- "${W:?}"' EXIT
 
 http_status() {  # the HTTP status gh reported, and nothing else of its text
-  local s; s=$(grep -oE 'HTTP [0-9]{3}' "$W/err" 2>/dev/null | head -n 1)
+  local s; s=$(grep -m1 -oE 'HTTP [0-9]{3}' "$W/err" 2>/dev/null); s=${s%%$'\n'*}   # -m1: no head to break the pipe
   printf '%s' "${s:-no HTTP status}"
 }
 who() {

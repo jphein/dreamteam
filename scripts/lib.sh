@@ -63,7 +63,8 @@ dreamteam_current_team() {
   teams_dir="${DREAMTEAM_TEAMS_DIR:-$HOME/.claude/teams}"
   short="session-${id:0:8}"                         # convention: session-<first 8 chars>
   if [ -f "$teams_dir/$short/config.json" ]; then printf '%s' "$short"; return 0; fi
-  hit="$(grep -rl -- "$id" "$teams_dir"/*/config.json 2>/dev/null | head -1)" || hit=""
+  hit="$(grep -rl -- "$id" "$teams_dir"/*/config.json 2>/dev/null)" || hit=""
+  hit=${hit%%$'\n'*}                                # the first file named; no head to break a caller's pipefail
   [ -n "$hit" ] && printf '%s' "$(basename "$(dirname "$hit")")"
   return 0
 }
