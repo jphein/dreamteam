@@ -250,8 +250,22 @@ mkdir -p "$T/sticky"; chmod 1777 "$T/sticky"; run DREAMTEAM_TMP_STATE="$T/sticky
 [ -s "$T/sticky/st/s" ] && [ "$(stat -c %a "$T/sticky/st")" = 700 ] && ok "under a sticky world-writable parent (like /tmp): saved, 0700" || bad "sticky: $(ls -la "$T/sticky/st" 2>&1)"
 case "$(line)" in "CHECK tmp-usage-h ok · "*) ok "a sticky parent is trusted" ;; *) bad "sticky line: $(line)" ;; esac
 mkdir -p "$T/realp"; ln -s "$T/realp" "$T/lnk"; pin; run DREAMTEAM_TMP_STATE="$T/lnk/st/s" >/dev/null 2>"$T/err"; rc=$?
-[ ! -e "$T/realp/st/s" ] && ok "a link above the directory: nothing written through it" || bad "wrote through a parent link"
+[ ! -e "$T/realp/st" ] && ok "a link above the directory: nothing written or made through it (not even st, r3 #2)" || bad "made or wrote through a parent link: $(ls -la "$T/realp" 2>&1 | tail -n +2)"
 unpub $rc "goes through a link" "a link above the directory"
+# r3 #1: a path whose walk and whose use differ. "hop/../state3" walks as state3 but is opened through hop, which another
+# user could swap for a link (sticky /tmp lets them replace their own hop). Only a plain absolute path is used: refused.
+fresh; dfx 524288 104858 20; mkdir -p "$T/hop" "$T/state3"; chmod 700 "$T/state3"; pin
+run DREAMTEAM_TMP_STATE="$T/hop/../state3/s" >/dev/null 2>"$T/err"; rc=$?
+[ ! -e "$T/state3/s" ] && [ ! -e "$T/state3/s.lock" ] && ok "a path with ..: nothing opened or written (r3 #1)" || bad "used a .. path: $(ls -a "$T/state3")"
+unpub $rc "not a plain absolute path" "a path with .. in it"
+pin; run DREAMTEAM_TMP_STATE="$T/./state3/s" >/dev/null 2>"$T/err"; rc=$?
+unpub $rc "not a plain absolute path" "a path with . in it"
+pin; run DREAMTEAM_TMP_STATE="$T//state3/s" >/dev/null 2>"$T/err"; rc=$?
+unpub $rc "not a plain absolute path" "a path with an empty component"
+pin; ( cd "$T" && run DREAMTEAM_TMP_STATE="state3/s" ) >/dev/null 2>"$T/err"; rc=$?
+unpub $rc "not a plain absolute path" "a relative path"
+run DREAMTEAM_TMP_STATE="$T/state3/s" >/dev/null
+[ -s "$T/state3/s" ] && ok "the same directory by its plain path: saved (the refusals were the path's shape)" || bad "plain state3 not saved"
 
 # 18. r2 #2: a lock that is not a regular file is neither opened (a FIFO would block before flock's wait) nor followed
 fresh; mkdir -p "$T/state"; chmod 700 "$T/state"; mkfifo "$T/state/s.lock"; pin

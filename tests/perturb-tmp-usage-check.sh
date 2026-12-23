@@ -76,12 +76,19 @@ m 'du rc ignored'                    'case "$durc" in' 'case 0 in'
 m 'biggest not qualified'            'biggest${dunote:+ of what du read}: ' 'biggest: '
 # xreview #625 r2
 m 'group may write the dir'          'if [ $((8#$m & 8#022)) -ne 0 ]; then' 'if [ $((8#$m & 8#002)) -ne 0 ]; then'
-m 'others may write a parent'        '{ [ "$d" != "$canon" ] && [ $((8#$m & 8#1000)) -ne 0 ]; }' '{ [ "$d" != "$canon" ]; }'
+m 'others may write a parent'        '{ [ "$d" != "$SD" ] && [ $((8#$m & 8#1000)) -ne 0 ]; }' '{ [ "$d" != "$SD" ]; }'
 m 'sticky parent refused'            '&& [ $((8#$m & 8#1000)) -ne 0 ]; }' '&& false; }'
-m 'sticky dir itself trusted'        '{ [ "$d" != "$canon" ] &&' '{ true &&'
+m 'sticky dir itself trusted'        '{ [ "$d" != "$SD" ] &&' '{ true &&'
 m 'parents not walked'               '[ -n "$rest" ] || break' 'break'
-m 'link in the path trusted'         '[ "$lex" = "$canon" ] ||' 'true ||'
-m 'dir not ours trusted'             '[ -O "$canon" ] ||' 'true ||'
+m 'link in the path trusted'         'if [ -L "$d" ]; then sd_why' 'if false; then sd_why'
+m 'dir not ours trusted'             '[ "$final" = 0 ] || [ -O "$SD" ] ||' '[ "$final" = 0 ] || true ||'
+# xreview #625 r3
+m 'a non-plain path used'            'sd_plain() {
+  case' 'sd_plain() { return 0
+  case'
+m 'mkdir before the walk'            'elif ! walk 0; then nolock="$sd_why"' 'elif false; then nolock="$sd_why"'
+m 'whole chain not walked after'     'walk 1 || nolock="$sd_why"' 'true || nolock="$sd_why"'
+m 'a missing dir passes the walk'    'sd_why="its directory $SD is missing or not a directory"; return 1' 'return 0'
 m 'fifo lock opened'                 'if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then' 'if [ -L "$L" ]; then'
 m 'linked lock followed'             'if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then' 'if false; then'
 m 'unlocked run measures'            '[ -z "$nolock" ] || {' 'true || {'

@@ -75,33 +75,54 @@ FP=$((10#$FP)); WP=$((10#$WP)); RW=$((10#$RW)); now=$((10#$now))
 SD=$(dirname -- "$STATE"); SB=$(basename -- "$STATE")
 uid=$(id -u)
 sd_why=""
-sd_ok() {
-  local lex canon d m o rest
-  lex=$(realpath -s -m -- "$SD" 2>/dev/null) && canon=$(realpath -e -- "$SD" 2>/dev/null) && [ -d "$canon" ] \
-    || { sd_why="its directory $SD is missing or not a directory"; return 1; }
-  [ "$lex" = "$canon" ] || { sd_why="its directory's path $SD goes through a link"; return 1; }
-  [ -O "$canon" ] || { sd_why="its directory $canon is not this user's own"; return 1; }
-  d="/"; rest="${canon#/}"
+# One path is walked and the SAME path is used (xreview #625 r3 #1): SD must be plain and absolute, with no "." or ".."
+# component and no empty one, so the directories the walk checks are exactly the ones every later open goes through.
+# ("/tmp/hop/../ours" would be walked as /tmp/ours but opened through hop, which its owner may swap for a link.)
+sd_plain() {
+  case "$SD" in /*) ;; *) return 1 ;; esac
+  case "$SD/" in *//*|*/./*|*/../*) [ "$SD" = / ] || return 1 ;; esac
+  [ "$(realpath -s -m -- "$SD" 2>/dev/null)" = "$SD" ]
+}
+# walk <final>: every directory from / down to SD that exists: a real directory (never a link), root's or this user's,
+# and nobody else can write it (a sticky parent excepted). With final=1 the whole path must exist and SD itself must be
+# this user's with no group or other write. With final=0 the walk stops at the first missing directory: what exists
+# above it is checked BEFORE anything is created (r3 #2), so mkdir never goes through a link or an untrusted parent.
+walk() {
+  local final=$1 d m o rest
+  d="/"; rest="${SD#/}"
   while :; do
+    if [ -L "$d" ]; then sd_why="its directory's path $SD goes through a link ($d)"; return 1; fi
+    if [ ! -e "$d" ]; then
+      [ "$final" = 0 ] && return 0
+      sd_why="its directory $SD is missing or not a directory"; return 1
+    fi
+    [ -d "$d" ] || { sd_why="its directory $SD is missing or not a directory ($d)"; return 1; }
     read -r o m < <(stat -c '%u %a' -- "$d" 2>/dev/null) || { sd_why="cannot read $d"; return 1; }
     [[ "$m" =~ ^[0-7]{1,4}$ ]] && [[ "$o" =~ ^[0-9]+$ ]] || { sd_why="cannot read $d"; return 1; }
     [ "$o" = 0 ] || [ "$o" = "$uid" ] || { sd_why="$d is neither root's nor this user's"; return 1; }
     if [ $((8#$m & 8#022)) -ne 0 ]; then
-      { [ "$d" != "$canon" ] && [ $((8#$m & 8#1000)) -ne 0 ]; } || { sd_why="$d : others can write it"; return 1; }
+      { [ "$d" != "$SD" ] && [ $((8#$m & 8#1000)) -ne 0 ]; } || { sd_why="$d : others can write it"; return 1; }
     fi
     [ -n "$rest" ] || break
     d="${d%/}/${rest%%/*}"; case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
   done
+  [ "$final" = 0 ] || [ -O "$SD" ] || { sd_why="its directory $SD is not this user's own"; return 1; }
 }
-# shellcheck disable=SC2174 # only the samples directory itself must be 0700; parents keep the umask
-[ -e "$SD" ] || [ -L "$SD" ] || mkdir -p -m 700 -- "$SD" 2>/dev/null
 nolock=""
-sd_ok || nolock="$sd_why"
+if ! sd_plain; then nolock="its directory's path $SD is not a plain absolute path (no ., .. or empty part)"
+elif ! walk 0; then nolock="$sd_why"
+else
+  # shellcheck disable=SC2174 # only the samples directory itself must be 0700; parents keep the umask
+  [ -e "$SD" ] || [ -L "$SD" ] || mkdir -p -m 700 -- "$SD" 2>/dev/null
+  walk 1 || nolock="$sd_why"
+fi
 
 # One run at a time (r1 #2, r2 #2): the measurement, the history and the line are one transaction under a lock in that
 # directory, so two runs never read the same history, overwrite each other's samples or publish out of order. The
 # lock must be a regular file (or absent) before it is opened: a FIFO would block the open itself, before flock's
-# bounded wait. Nobody else can write the trusted directory, so nothing can swap it between the test and the open.
+# bounded wait. Nobody ELSE can write the trusted directory or any directory above it, and the path walked is the path
+# opened, so no other user can swap the lock between the test and the open. The contract stops there (r3 #4): another
+# process of this same user, or root, could still swap it; runs of this user are trusted to cooperate.
 # Without the lock (r2 #2, Sen 10:5x) the run measures and publishes NOTHING and exits 75, stderr saying why (the unit
 # fails, its journal holds the reason); so no unlocked run can overwrite a newer line. Contention past the wait: the same.
 L="$SD/$SB.lock"
