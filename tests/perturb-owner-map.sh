@@ -6,6 +6,8 @@
 # makes the same comparison first), the "map changed while the lock was held" comparison, and the plain-file test
 # before the lock.
 set -uo pipefail
+# a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-om.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
