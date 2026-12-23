@@ -20,7 +20,8 @@ A directory directly under the base is LISTED when all of this holds:
      that cannot be read is skipped, so a process of another user is not seen). A running heavy-run job is such a
      process: its cwd is in the tree;
   5. no registered lane's cwd is at or below it, and it is not inside a lane's cwd (`lane-registry.sh list`, its
-     fifth column, made canonical with realpath like the base; a lane cwd of "/" holds every dir).
+     fifth column, made canonical with realpath like the base; a lane cwd of "/" holds every dir; a record that is
+     not exactly six tab-separated fields is a fail, since a tab or a newline inside a cwd splits it).
 Unknown is never ok: a base, process table or lane list that cannot be read is a fail, and so is a run in which a
 candidate's size (du's exit status not 0, or no total) or its times could not be measured. Only a base that does not
 exist (ENOENT) is ok. A failing reader's stderr is never published: the fact names the reader and its exit status,
@@ -67,6 +68,7 @@ def setting(name, default, lo, hi):
 WHY = {}   # env name -> why the last read_list of it failed, for the fail fact: built ONLY from fixed text, the
            # script's name, an integer exit status and libc's strerror text (xreview #602 r1: no stderr, no path)
 ERR_CAP = 4096
+OUT_CAP = 16 * 1024 * 1024   # a reader's stdout past this is a broken reader, never a list (xreview #602 r5)
 
 
 def keep_stderr(err_path, script, data):
@@ -85,7 +87,7 @@ def keep_stderr(err_path, script, data):
 
 def run_reader(cmd, secs):
     """(exit status, or None when it ran past `secs`; stdout; the first ERR_CAP bytes of stderr; whether stderr held
-    anything but whitespace; the class name of the error that broke a pipe read, else None). stderr is drained as it comes and only that prefix is held, so a noisy reader cannot
+    anything but whitespace; why a stdout read broke (the error's class name, or the output over OUT_CAP), else None). stderr is drained as it comes and only that prefix is held, so a noisy reader cannot
     fill memory (xreview #602 r2); the reader runs in its own session and on a timeout its whole group is killed."""
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          start_new_session=True)
@@ -93,10 +95,19 @@ def run_reader(cmd, secs):
 
     def drain_out():
         try:
+            size = 0
             for b in iter(lambda: p.stdout.read1(65536), b""):
+                size += len(b)
+                if size > OUT_CAP:   # stop holding and stop the reader now, not at the timeout
+                    broke.append(f"over {OUT_CAP // (1024 * 1024)} MiB of output")
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    return
                 out.append(b)
         except Exception as e:   # a read that fails leaves the output incomplete: never a list (xreview #602 r3)
-            broke.append(e)
+            broke.append(type(e).__name__)
 
     def drain_err():
         try:
@@ -107,7 +118,7 @@ def run_reader(cmd, secs):
                 if room > 0:
                     kept.extend(b[:room])
         except Exception as e:
-            broke.append(e)
+            broke.append(type(e).__name__)
 
     threads = [threading.Thread(target=f, daemon=True) for f in (drain_out, drain_err)]
     for t in threads:
@@ -129,7 +140,7 @@ def run_reader(cmd, secs):
         p.wait()
         for t in threads:
             t.join(timeout=2)
-    return rc, b"".join(out), bytes(kept), seen[0], (type(broke[0]).__name__ if broke else None)
+    return rc, b"".join(out), bytes(kept), seen[0], (broke[0] if broke else None)
 
 
 def read_list(env, script, secs=60, err_path=None):
@@ -313,7 +324,14 @@ def main():
         return "fail", ("the lane registry could not be read (a lane's cwd would not be protected): "
                         + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))
     # canonical like the base, so a symlink alias or a ".." spelling of a lane's cwd still protects it (xreview #602 r4)
-    lane_cwds = [os.path.realpath(f[4]) for f in (l.split("\t") for l in lanes) if len(f) >= 5 and f[4].startswith("/")]
+    # `lane-registry.sh list` prints exactly six tab-separated fields per lane; any other count is a record split or
+    # joined by a tab or a newline inside a field, whose cwd cannot be trusted: unknown, so a fail (xreview #602 r5)
+    recs = [l.split("\t") for l in lanes if l]
+    bad = [i for i, f in enumerate(recs, 1) if len(f) != 6]
+    if bad:
+        return "fail", (f"the lane registry has {len(bad)} malformed record(s), not six tab-separated fields (first at "
+                        f"record {bad[0]}): a lane's cwd would not be protected")
+    lane_cwds = [os.path.realpath(f[4]) for f in recs if f[4].startswith("/")]
     owner_lines = read_list("DREAMTEAM_SRVWT_OWNERS", "owner-map.sh", list_secs, err_path)
     owners = {}
     for l in owner_lines or []:
@@ -353,7 +371,7 @@ def main():
             continue
         if kb < min_mb * 1024:
             continue
-        rows.append((owner_of(path, name, owners), kb // 1024, field(name), f"quiet > {quiet_h} h"))
+        rows.append((field(owner_of(path, name, owners)), kb // 1024, field(name), f"quiet > {quiet_h} h"))
     try:
         write_list(out_path, rows)
     except OSError as e:

@@ -98,6 +98,17 @@ each escape, four sidecar items). Suite 95/0 (84/11 against the r3 head 024fcaea
 measurer fail); perturb 55 red, 0 still green, 0 not applied (six new; the lane-line mutant repointed at the realpath
 line and re-run red).
 
+**Cross-model round 5 (12-23, CHANGES, three findings), fixed red-first.** (1) A lane cwd holding a tab or a newline
+split its record, so the dir it named was not protected: `lane-registry.sh list` prints exactly six tab-separated
+fields, and a record with any other count now fails the run (an empty line is no record). The fixture's old
+"short record protects nothing, breaks nothing" line became a fail case. (2) Only the name was escaped: a non-UTF-8
+owner value stopped the write. The owner goes through the same escape. (3) A reader's stdout was unbounded: past
+16 MiB the reader's group is killed and the run fails (`… its output could not be read (over 16 MiB of output)`). New
+cases: a cwd with a tab, one with a newline, a short record, an empty line (control), a `\xff` owner (list and line),
+17 MiB of stdout. Suite 103/0 (96/7 against the r4 head 19595401); perturb 60 red, 0 still green, 0 not applied (five
+new; the over-16-MiB kill has no mutant, as the group kill before it; the lane-line and drain-error mutants repointed
+after their lines changed and re-run red).
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).

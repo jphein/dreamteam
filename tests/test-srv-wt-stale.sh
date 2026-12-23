@@ -46,7 +46,6 @@ ln -s "$W/rw-gate" "$W/link-to-rw"; old "$W/link-to-rw"   # an old link: only th
 mkdir -p "$P/4242" "$P/4243/fd" "$P/77"; ln -s "$W/proc-cwd" "$P/4242/cwd"; ln -s "$W/proc-fd/blob" "$P/4243/fd/3"
 ln -s / "$P/4243/cwd"; ln -s /nowhere "$P/77/cwd"
 printf 'lucid\tserialhub\tno\tsid-1\t%s\tclaude-sonnet-5-5\n' "$W/lane-in/sub" > "$T/lanes"
-printf 'short\tline\n' >> "$T/lanes"                        # a record with no cwd column protects nothing, breaks nothing
 printf 'realmwatch\trealmwatch\nsite\ttechempower\nrw\tsomeone-else\n' > "$T/owners"
 
 run() {   # run [env…]: prints the line; rc in $RC
@@ -91,6 +90,21 @@ run DREAMTEAM_SRVWT_LANES="$T/lanes-alias"; hasnt "a lane cwd through a symlink 
 has "the alias run still lists the others (control)" "$OUT" " warn · 4 dirs under"   # lane-in is free here: 4 listed
 printf 'lucid\th1\tno\tsid-1\t%s\tm\n' "$W/small/../orphan" > "$T/lanes-dots"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-dots"; hasnt "a lane cwd spelled with .. keeps the dir" "$(cat "$T/list.tsv")" $'\torphan\t'
+# a record that is not six fields is unknown: a tab or a newline inside a cwd splits it (xreview #602 r5)
+printf 'lucid\th1\tno\tsid-1\t%s\tm\n' "$W/orphan"$'\t'"x" > "$T/lanes-tab"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-tab"; has "a lane cwd holding a tab is a fail" "$OUT" \
+  " fail · the lane registry has 1 malformed record(s), not six tab-separated fields (first at record 1)"
+printf 'lucid\th1\tno\tsid-1\t%s\tm\n' "$W/orphan"$'\n'"x" > "$T/lanes-nl"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-nl"; has "a lane cwd holding a newline is a fail" "$OUT" " fail · the lane registry has 2 malformed record(s)"
+cp "$T/lanes" "$T/lanes-short"; printf 'short\tline\n' >> "$T/lanes-short"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-short"; has "a short record is a fail" "$OUT" "malformed record(s), not six tab-separated fields (first at record 2)"
+printf '\n' >> "$T/lanes-blank"; cat "$T/lanes" >> "$T/lanes-blank"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-blank"; has "an empty line is no record (control)" "$OUT" " warn · 4 dirs under"
+# an owner value is escaped like a name: a non-UTF-8 byte in the owner map neither stops the write nor the line
+printf 'orphan\t\xffowner\n' > "$T/owners-bin"
+run DREAMTEAM_SRVWT_OWNERS="$T/owners-bin"; has "a non-UTF-8 owner: still a warn" "$OUT" " warn · 4 dirs under"
+has "a non-UTF-8 owner is escaped in the list" "$(cat "$T/list.tsv")" '\xffowner'$'\t2\torphan'
+has "a non-UTF-8 owner is escaped in the line" "$OUT" '\xffowner 0.0 G (1)'
 # the floor and the quiet period are settings
 run DREAMTEAM_SRVWT_MIN_MB=0; has "floor 0 lists the small dir too" "$(cat "$T/list.tsv")" $'\tsmall\t'
 run DREAMTEAM_SRVWT_MIN_MB=3; has "floor above every dir is ok" "$OUT" "srv-wt-stale-serialhub ok · no dir under"
@@ -199,6 +213,9 @@ print(a, b)
 PY
 )
 chk "a fail then a success on one key: the reason is cleared" "$got" "True True"
+printf '#!/bin/bash\nhead -c 17825792 /dev/zero | tr "\\\\0" x\nexit 0\n' > "$C/scripts/lane-registry.sh"
+run_copy; has "a reader with over 16 MiB of stdout is a fail, not a list" "$OUT" \
+  "lane-registry.sh list: its output could not be read (over 16 MiB of output)"
 printf '#!/bin/bash\nprintf "lucid\\th1\\tno\\tsid-1\\t/elsewhere\\tm\\n"\n' > "$C/scripts/lane-registry.sh"
 run_copy; has "a reader that works gives a warn, not a fail (control)" "$OUT" " warn · 5 dirs under"   # lane-in too: this reader's lane is elsewhere
 run DREAMTEAM_SRVWT_PROC="$T/no-proc"; has "no process table is a fail" "$OUT" "fail · could not read"
