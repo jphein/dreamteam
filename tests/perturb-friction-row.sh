@@ -35,7 +35,7 @@ m "the row goes to the end of file" 'head -n "$last" "$W/cur" > "$W/new"' 'cat "
 m "no table is accepted"         '[ "$last" -gt 0 ] || die 3' '[ "$last" -gt 0 ] || last=1 || die 3'
 m "status dropped on the read"   'on $BRANCH of $REPO ($(http_status))"' 'on $BRANCH of $REPO"'
 m "status dropped on the content read" 'the content of $FPATH ($(http_status))"' 'the content of $FPATH"'
-m "the whole gh text shown"      "s=\$(grep -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null | head -n 1)" 's=$(cat "$W/err")'
+m "the whole gh text shown"      "s=\$(grep -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null | head -n 1)" 's=$(cat "$W/err")'   # grep-head-ok: the from-text must equal scripts/friction-row.sh
 m "loopback allowed"             '|127\.[0-9]{1,3}|' '|'
 m "no retry on a stale write"    '&& [ "$try" -lt 3 ]; then return 1; fi' '&& [ "$try" -lt 1 ]; then return 1; fi'
 m "retries without end"          '&& [ "$try" -lt 3 ]; then return 1; fi' '&& [ "$try" -lt 99 ]; then return 1; fi'

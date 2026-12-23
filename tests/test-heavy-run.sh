@@ -641,7 +641,7 @@ hn lo HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lo" bash "$S" --wait 20 -- b
 rm -f t18h/ran-p
 # the defaults: the first default gate host that is not a default lane host refuses; one on both lists runs
 lane1=$(sed -n 's/.*HEAVY_RUN_LANE_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)
-gonly=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | tr ' ' '\n' | grep -vxF -- "${lane1:-none}" | head -n 1)
+gonly=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | tr ' ' '\n' | grep -m1 -vxF -- "${lane1:-none}")
 [ "$lane1" = serialhub ] && ok "default HEAVY_RUN_LANE_HOSTS: serialhub" || bad "default lane list: '$lane1'"
 hn "$lane1" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
 [ -n "$lane1" ] && [ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "--small on a host of both default lists ($lane1): runs" || bad "18h default lane: rc $rc"
