@@ -39,8 +39,10 @@ mut "local destination opens a master"    tp  's/^  \/\*)$/  \/*) BOX=x; mux_ope
 mut "mux client without an outer timeout"   tp  's/out=\$(timeout -k 2 "\$mc" "\$SSH"/out=$("$SSH"/'
 mut "no retry without the mux"              tp  's/^    case "\$rc" in 124|137|255)/    case "$rc" in 99)/'
 mut "rsync batch not retried"               tp  's/\[ "\$attempt" = 1 \] \&\& /[ "$attempt" = 9 ] \&\& /'
-mut "budget on the raw clock"               tp  's/\[ \$(( SECONDS - MUXSPENT )) -ge "\$BUDGET" \]/[ "$SECONDS" -ge "$BUDGET" ]/'
-mut "setup time not taken off the clock"    tp  's/^    MUXSPENT=\$(( SECONDS - mx0 ))/    MUXSPENT=0/'
+mut "budget on the raw clock"               tp  's/\[ \$(( \$(pass_now) - MUXSPENT )) -ge "\$BUDGET" \]/[ "$(pass_now)" -ge "$BUDGET" ]/'
+mut "setup time not taken off the clock"    tp  's/^    MUXSPENT=\$(( \$(pass_now) - mx0 ))/    MUXSPENT=0/'
+mut "pass clock ignores its seam"           tp  's/^pass_now() { if \[ -n "\${TRANSCRIPTS_CLOCK_CMD:-}" \]; then/pass_now() { if false; then/'
+mut "seam clock always used"                tp  's/; else printf .%s\\n. "\$SECONDS"; fi; }$/; else echo 0; fi; }/'
 mut "others-writable ancestor accepted"     lib 's/8#022 )) -ne 0/8#000 )) -ne 0/'
 mut "sticky ancestor of any owner accepted" lib 's/ \&\& \[ "\$o" = 0 \]; } || return 1/; } || return 1/'
 mut "symlinked base component accepted"     lib 's/^  \[ "\$(realpath -e -- "\$p" 2>\/dev\/null)" = "\$p" \] || return 1/  true/; s/ || \[ "\$rd" != "\$ns\/\${MUX_DIR##\*\/}" \]//; s/ || ! mux_trusted "\$base"//; s/stat -c .%u %a. -- "\$d"/stat -L -c "%u %a" -- "$d"/'   # the other layers overlap (a symlink is mode 777 to lstat): off as well

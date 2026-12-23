@@ -61,6 +61,7 @@ if [ -n "\$ctl" ]; then
 fi
 if [ -n "\$f" ]; then   # the master open
   [ -z "\${MSSH_MASTER_DELAY:-}" ] || sleep "\$MSSH_MASTER_DELAY"
+  [ -z "\${MSSH_MASTER_TICK:-}" ] || { c=\$(cat "\$T/clock"); echo \$((c + MSSH_MASTER_TICK)) > "\$T/clock"; }   # the fake pass clock (section 8)
   if [ -n "\${MSSH_FAIL_MASTER:-}" ]; then echo masterfail >> "\$T/log/logins"; exit 255; fi
   [ "\$cm" = yes ] || echo badmaster >> "\$T/log/logins"
   echo master >> "\$T/log/logins"; : > "\$cp"; exit 0
@@ -274,20 +275,28 @@ reset; RS_MODE=again rs; G2="$OUT"
 chk "a file BOTH attempts transferred is counted once (4, not 5)" '[ "$G2" = "$REF4" ]'
 
 # ===== 8. xreview r1 #2: master setup time never moves the pass-budget decision
-#   6 batches, rsync takes 1 s each, budget 6 s, rsync 4 s a batch (integer SECONDS: keep one second of margin each side): starts batches at t=0 and t=4, stops at t=8. A master open
-#   that takes 3 s and then FAILS must change nothing: same line, same copied count as with the library disabled.
+#   6 batches of one file, budget 6 s. The pass clock is a FAKE (TRANSCRIPTS_CLOCK_CMD reads $T/clock): each rsync
+#   batch adds 4 and a master open with MSSH_MASTER_TICK adds its ticks, so the decision is exact under any load
+#   (Flow fcc171b1: on wall time, a loaded gate host moved it). Batches start at 0 and 4 and stop at 8: 2 copied. A
+#   master open that takes 3 and then FAILS, or SUCCEEDS, must change nothing: same line as with the library disabled.
 RSY=$(command -v rsync); mkdir -p "$T/slowbin" "$T/src6/p"
-printf '#!/bin/sh\nsleep 4\nexec %s "$@"\n' "$RSY" > "$T/slowbin/rsync"; chmod +x "$T/slowbin/rsync"
+printf '#!/bin/sh\nc=$(cat "%s/clock"); echo $((c + 4)) > "%s/clock"\nexec %s "$@"\n' "$T" "$T" "$RSY" > "$T/slowbin/rsync"
+printf '#!/bin/sh\nexec cat "%s/clock"\n' "$T" > "$T/bin/clock"; chmod +x "$T/slowbin/rsync" "$T/bin/clock"
 for n in 1 2 3 4 5 6; do head -c 1100000 /dev/zero | tr '\0' x > "$T/src6/p/b$n.jsonl"; done
-bud() { OUT=$(PATH="$T/slowbin:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=6 TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?; }
+bud() { echo 0 > "$T/clock"; OUT=$(PATH="$T/slowbin:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=6 TRANSCRIPTS_CLOCK_CMD="$T/bin/clock" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?; }
 reset; TRANSCRIPTS_MUX_LIB="$T/nonexistent.sh" bud; REF="$OUT"
-reset; MSSH_FAIL_MASTER=1 MSSH_MASTER_DELAY=3 bud; GOT="$OUT"
+reset; MSSH_FAIL_MASTER=1 MSSH_MASTER_TICK=3 bud; GOT="$OUT"
 chk "the reference run (library disabled) really is budget-limited: some batches not started, a warn" 'case "$REF" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 2 copied this pass to $DEST; 4 not started, left for the next pass"*) true;; *) false;; esac'
-chk "a master open that delays 3 s then fails: the very same line and count as with the library disabled" '[ "$GOT" = "$REF" ]'
-reset; MSSH_MASTER_DELAY=3 bud
-chk "a master open that delays 3 s and SUCCEEDS: the same budget decision too (setup is not part of the pass's clock)" '[ "$OUT" = "$REF" ]'
+chk "a master open that takes 3 s then fails: the very same line and count as with the library disabled" '[ "$GOT" = "$REF" ]'
+reset; MSSH_MASTER_TICK=3 bud
+chk "a master open that takes 3 s and SUCCEEDS: the same budget decision too (setup is not part of the pass's clock)" '[ "$OUT" = "$REF" ]'
 reset; MSSH_EXIT_HANG=1 bud
 chk "a stalled -O exit at the end (teardown) is not counted either" '[ "$OUT" = "$REF" ]'
+#   control on the real clock (no seam): rsync takes 2 s a batch, budget 1 s; the first batch always starts and load
+#   only adds time, so exactly 1 is copied however busy the host is
+mkdir -p "$T/slowbin2"; printf '#!/bin/sh\nsleep 2\nexec %s "$@"\n' "$RSY" > "$T/slowbin2/rsync"; chmod +x "$T/slowbin2/rsync"
+reset; OUT=$(PATH="$T/slowbin2:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=1 TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null)
+chk "without the seam the pass clock is the real one: budget 1 s, 2 s batches, 1 copied and 5 not started" 'case "$OUT" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 1 copied this pass to $DEST; 5 not started, left for the next pass"*) true;; *) false;; esac'
 
 # ===== 9. xreview r1 #3: the base must be a trusted, non-replaceable path
 reset; mkdir -p "$T/wa"; chmod 777 "$T/wa"; mkdir -m 700 "$T/wa/xrd"; XDG_RUNTIME_DIR="$T/wa/xrd" run
