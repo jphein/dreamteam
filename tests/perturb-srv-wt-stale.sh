@@ -35,9 +35,9 @@ m "dot dirs listed"                 $L '        if name.startswith("."):
             continue'
 # no mutant for "a symlink is listed": dropping the islink rule alone is equivalent, since `du -skx <link>` measures the
 # link itself (0 KiB) and the size floor keeps it out; the rule stays as the first, cheaper guard (2026-12-22, still green)
-m "a lane cwd inside does not keep" $L 'if any(under(c, path) or under(path, c) for c in lane_cwds):' 'if any(under(path, c) for c in lane_cwds):'
-m "a lane cwd around does not keep" $L 'if any(under(c, path) or under(path, c) for c in lane_cwds):' 'if any(under(c, path) for c in lane_cwds):'
-m "the whole lane line is the cwd"  $L 'lane_cwds = [os.path.realpath(f[4]) for f in recs if f[4].startswith("/")]' 'lane_cwds = [os.path.realpath("\t".join(f)) for f in recs if "\t".join(f).startswith("/")]'
+m "a lane cwd inside does not keep" $L '    return any(under(c, path) or under(path, c) for c in lane_cwds)' '    return any(under(path, c) for c in lane_cwds)'
+m "a lane cwd around does not keep" $L '    return any(under(c, path) or under(path, c) for c in lane_cwds)' '    return any(under(c, path) for c in lane_cwds)'
+m "the whole lane line is the cwd"  $L 'return [os.path.realpath(f[4]) for f in recs if f[4].startswith("/")], None' 'return [os.path.realpath("\t".join(f)) for f in recs if "\t".join(f).startswith("/")], None'
 m "recent dirs listed"              $L '            if now - newest(path) < quiet_h * 3600:' '            if False:'
 m "a direct entry is not looked at" $L '    for n in names:
         try:
@@ -53,12 +53,12 @@ m "origin repo not asked"           $L '    repo = origin_repo(path)
     if repo:' '    repo = None
     if repo:'
 m "a prefix needs no boundary"      $L 'name.startswith(k) and name[len(k)] in "-_."' 'name.startswith(k)'
-m "no lane list is ok"              $L 'return "fail", ("the lane registry could not be read' 'return "ok", ("the lane registry could not be read'
+m "no lane list is ok"              $L 'return None, ("fail", "the lane registry could not be read' 'return None, ("ok", "the lane registry could not be read'
 m "no lane list reads as empty"     $L '    if lanes is None:
-        return "fail"' '    if lanes is None:
+        return None, ("fail"' '    if lanes is None:
         lanes = []
     if False:
-        return "fail"'
+        return None, ("fail"'
 m "no proc table is ok"             $L '        os.listdir(proc)
     except OSError as e:
         return "fail"' '        os.listdir(proc)
@@ -66,17 +66,17 @@ m "no proc table is ok"             $L '        os.listdir(proc)
         return "ok"'
 m "a bad setting is accepted"       $L 'if not re.fullmatch(r"[0-9]{1,9}", raw) or not lo <= int(raw) <= hi:' 'if not re.fullmatch(r"-?[0-9.]{1,9}", raw):'
 m "no base leaves the old list"     $L '        write_list(out_path, [])
-        return "ok", f"no {base} on this host"' '        return "ok", f"no {base} on this host"'
+        return "ok", f"no {fbase} on this host"' '        return "ok", f"no {fbase} on this host"'
 m "owners not counted per owner"    $L '        per[o] = (n + 1, s + mb)' '        per[o] = (1, s + mb)'
 m "a fail carries last list"        $S 'if [ "$st" = fail ]; then unset CHECK_LINE_ITEMS; else' 'if false; then unset CHECK_LINE_ITEMS; else'
 m "no line from the measurer is ok" $S '*) st=fail; fact="the measurer failed (no status line)" ;;' '*) st=ok; fact="the measurer failed (no status line)" ;;'
 m "name not per host"               $S 'NAME=$(check_name srv-wt-stale)' 'NAME=srv-wt-stale'
 m "an argument is accepted"         $S '[ "$#" -eq 0 ] || {' 'true || {'
 m "the timer is daily"              systemd/dreamteam-srv-wt-stale.timer 'OnCalendar=Mon *-*-* 06:40:00' 'OnCalendar=*-*-* 06:40:00'
-m "a registry fail gives no reason" $L '                        + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))' '                        + "unknown reason")'
+m "a registry fail gives no reason" $L '+ WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))' '+ "unknown reason")'
 m "a failing reader's output is used" $L '        if rc == 0 and broke is None:' '        if True:'
 # xreview #602 r1: stderr private, only absence ok, unknown size never small, review-candidate wording
-m "the reader's stderr is published" $L '            why += f" (its stderr is in {err_path})"' '            why += ": " + err.decode("utf-8", "replace")'
+m "the reader's stderr is published" $L '            why += f" (its stderr is in {field(err_path)})"' '            why += ": " + err.decode("utf-8", "replace")'
 m "the reader's stderr is not kept"  $L '.encode() + data)' '.encode())'
 m "the err file is readable by all"  $L '        os.replace(tmp, err_path)' '        os.chmod(tmp, 0o644); os.replace(tmp, err_path)'
 m "a silent reader is not named so"  $L '        if not seen:' '        if False:'
@@ -87,14 +87,15 @@ m "a reason is not cleared"          $L '    WHY.pop(env, None)' '    pass'
 m "a stat error on the base is ok"   $L '    except OSError as e:
         return "fail", f"could not stat' '    except OSError as e:
         return "ok", f"could not stat'
-m "a file base is ok"                $L 'return "fail", f"{base} is not a directory"' 'return "ok", f"{base} is not a directory"'
+m "a file base is ok"                $L 'return "fail", f"{fbase} is not a directory"' 'return "ok", f"{fbase} is not a directory"'
 m "du's exit status is ignored"      $L '    if out.returncode != 0:
         return None
     field' '    field'
-m "an unknown size is small"         $L '        if kb is None:
-            by_du += 1' '        if kb is None:
-            pass'
-m "an incomplete run is not a fail"  $L '    if by_stat or by_du:
+m "an unknown size is small"         $L '            if kb is None:
+                by_du += 1
+                continue' '            if kb is None:
+                continue'
+m "an incomplete run is not a fail"  $L '    if by_stat or by_du or by_proc:
         return "fail"' '    if False:
         return "fail"'
 m "the wording says regenerable"     $L 'review candidates: the owner checks each for "' 'regenerable: each owner removes theirs "'
@@ -106,11 +107,8 @@ m "a refused candidate stat skips"   $L '        except OSError:
             continue
         if not stat.S_ISDIR(mode):'
 m "a refused time skips"             $L '        except OSError:
-            by_stat += 1
-            continue
-        if users(proc, path):' '        except OSError:
-            continue
-        if users(proc, path):'
+            return "stat"' '        except OSError:
+            return "busy"'
 m "unreadable entries read as none"  $L '    names = os.listdir(path)   # unreadable' '    names = []   # unreadable'
 m "a refused entry stat skips"       $L '        except FileNotFoundError:
             continue
@@ -139,8 +137,8 @@ m "a control character is kept"      $L '        elif o < 0x20 or o == 0x7F:' ' 
 m "a non-UTF-8 byte is kept"         $L '        elif 0xDC80 <= o <= 0xDCFF:' '        elif False:'
 # xreview #602 r5: a malformed registry record is unknown, every TSV field escaped, stdout capped
 m "a malformed record is ignored"    $L '    if bad:
-        return "fail", (f"the lane registry has' '    if False:
-        return "fail", (f"the lane registry has'
+        return None, ("fail", f"the lane registry has' '    if False:
+        return None, ("fail", f"the lane registry has'
 m "a long record passes"             $L '           if len(f) != 6 or not' '           if len(f) < 5 or not'
 m "an empty line is a record"        $L '    recs = [l.split("\t") for l in lanes if l]' '    recs = [l.split("\t") for l in lanes]'
 m "an owner is written raw"          $L 'field(owner_of(path, name, owners))' 'owner_of(path, name, owners)'
@@ -154,10 +152,49 @@ m "a record's cwd is not checked"    $L '           or not RX_LANE_CWD.fullmatch
 m "a cwd may hold any character"     $L 'RX_LANE_CWD = re.compile(r"/[A-Za-z0-9_./ +@-]*")' 'RX_LANE_CWD = re.compile(r"/.*", re.S)'
 m "a cwd prefix is enough"           $L 'RX_LANE_CWD.fullmatch' 'RX_LANE_CWD.match'
 # xreview #602 r7: records split on LF only, the seam file read without newline translation
-m "the seam file split by splitlines" $L 'return lf_lines(fh.read())' 'return fh.read().splitlines()'
+m "the seam file split by splitlines" $L 'return lf_lines(data.decode("utf-8", "surrogateescape"))' 'return data.decode("utf-8", "surrogateescape").splitlines()'
 m "the reader split by splitlines"   $L 'return lf_lines(out.decode("utf-8", "surrogateescape"))' 'return out.decode("utf-8", "surrogateescape").splitlines()'
-m "the seam file translates newlines" $L 'errors="surrogateescape", newline="") as fh:' 'errors="surrogateescape") as fh:'
+m "the seam file translates newlines" $L 'return lf_lines(data.decode("utf-8", "surrogateescape"))' 'return lf_lines(data.decode("utf-8", "surrogateescape").replace("\r", "\n"))'
 # the review's "//" finding did not reproduce (Python 3.12 realpath folds a leading //): no code, so no mutant; two
 # suite cases pin the behaviour
+# xreview #631 r1: the owner map fails like the lanes; seam files are held to the reader's limits; a process of this
+# user that cannot be inspected is unknown; use is read again after du; every value in a fact is escaped
+m "an unreadable owner map is a warn"  $L '    if owner_lines is None:   # a reader that failed is a fail, as for the lanes (xreview #631 r1)
+        return "fail", (' '    if owner_lines is None:   # a reader that failed is a fail, as for the lanes (xreview #631 r1)
+        owner_lines = []
+    if False:
+        return "fail", ('
+m "a seam file may be a FIFO"          $L '                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):' '                if False:'
+m "a seam file has no size cap"        $L '            if len(data) > OUT_CAP:' '            if False:'
+m "a seam open may block"              $L 'fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)' 'fd = os.open(path, os.O_RDONLY)'
+m "an uninspectable cwd is no use"     $L '        except OSError:
+            unknown += 1
+            continue
+        try:
+            fds' '        except OSError:
+            continue
+        try:
+            fds'
+m "an unlistable fd dir is no use"     $L '            fds = os.listdir(f"{proc}/{pid}/fd")
+        except GONE:
+            continue
+        except OSError:
+            unknown += 1
+            continue' '            fds = os.listdir(f"{proc}/{pid}/fd")
+        except GONE:
+            continue
+        except OSError:
+            continue'
+m "another user's process is read"     $L '            if os.stat(f"{proc}/{pid}").st_uid != me:' '            if False:'
+m "a process that ended is unknown"    $L 'GONE = (FileNotFoundError, ProcessLookupError)' 'GONE = (ProcessLookupError,)'
+m "no second look after du"            $L '            why = free(path)
+        if why == "stat":' '            pass
+        if why == "stat":'
+m "no second lane read after du"       $L '    if rows:   # a lane registered while the sizes were read still protects its dir' '    if False:'
+m "a path in a fact is raw"            $L 'fbase, fout = field(base), field(out_path)' 'fbase, fout = base, out_path'
+m "the err path in a fact is raw"      $L '(its stderr is in {field(err_path)})' '(its stderr is in {err_path})'
+m "a · is not escaped"                 $L 'o >= 0x80 and (ch == "·" or unicodedata' 'o >= 0x80 and (unicodedata'
+m "a C1 control is not escaped"        $L 'ch == "·" or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")' 'ch == "·"'
+# no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

@@ -133,6 +133,27 @@ a `//` base still sees the lane inside it), green on 4d8054b2 too. Mutants: thre
 splitlines, the reader split by splitlines, the seam file translates newlines). Whole harness: 68 red, 0 still green,
 0 not applied.
 
+**Cross-model round 1 of #631 (12-23, CHANGES, six points), all closed red-first.**
+- (1) A process of this user whose cwd or fd table could not be read counted as "not using the dir"; `users()` now
+  returns `(pid, unknown)`. Only a process gone since the listing, or one of another user (by the uid of its `/proc`
+  entry), is skipped; anything else unknown fails the run ("… by the process table").
+- (2) Recency reads the direct entries only: kept as the stated limit (below) and pinned by a case, W8.
+- (3) The observations could go stale while `du` ran: `free()` runs again after the size pass, and the lane registry
+  is read again before the list is written. New cases cover a touch, a process entering, a lane registering, and the
+  registry going bad during du; each is held or fails.
+- (4) An owner map that could not be read gave ok or warn; it is now a fail.
+- (5) Seam files were read with no cap or deadline: they are opened `O_NONBLOCK`, must be regular files (a FIFO
+  fails at once), and are capped at 16 MiB.
+- (6) Raw paths in facts: every path in a fact (base, list file, stderr file) is escaped like a name, and `field()`
+  also escapes `·` and non-ASCII control, format and separator characters as `\uNNNN`.
+
+Red first against 4eb2ca58: 19 of the new cases fail. Suite 141/0.
+
+**Mutants:** fourteen new, one per point. Twelve older ones were repointed to the rewritten `main()`. The lane-cwd
+rule moved into one helper, `protected()`, used before and after `du`, so its two mutants cover both uses. The whole
+harness gave 70 red, 1 still green and 11 not applied. Those 12, with the other lane-cwd mutant, were repointed and
+rerun: 13 red. That makes 82 of 82 red, though the whole harness has not been run again in one pass.
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).

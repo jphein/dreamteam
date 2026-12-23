@@ -51,6 +51,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GIT_STATE = (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/refs/heads")
@@ -160,9 +161,17 @@ def read_list(env, script, secs=60, err_path=None):
     path = os.environ.get(env, "")
     WHY.pop(env, None)
     try:
-        if path:   # newline="": no universal-newline translation, so a CR in a field stays in it
-            with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
-                return lf_lines(fh.read())
+        if path:   # a seam file is held to the reader's limits (xreview #631 r1): a regular file, at most OUT_CAP
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)   # a FIFO or a device never blocks the open
+            with os.fdopen(fd, "rb") as fh:
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    WHY[env] = f"{env} file: not a regular file"
+                    return None
+                data = fh.read(OUT_CAP + 1)
+            if len(data) > OUT_CAP:
+                WHY[env] = f"{env} file: over {OUT_CAP // (1024 * 1024)} MiB"
+                return None
+            return lf_lines(data.decode("utf-8", "surrogateescape"))   # bytes: no newline translation
         rc, out, err, seen, broke = run_reader(["bash", os.path.join(ROOT, "scripts", script), "list"], secs)
         if rc == 0 and broke is None:
             return lf_lines(out.decode("utf-8", "surrogateescape"))
@@ -175,7 +184,7 @@ def read_list(env, script, secs=60, err_path=None):
         if not seen:
             why += ", no stderr"
         elif err_path and keep_stderr(err_path, script, err):
-            why += f" (its stderr is in {err_path})"
+            why += f" (its stderr is in {field(err_path)})"
         WHY[env] = why
     except OSError as e:
         WHY[env] = f"{env + ' file' if path else script}: {e.strerror or 'error ' + str(e.errno)}"
@@ -187,9 +196,17 @@ def under(path, top):
     return top == "/" or path == top or path.startswith(top + "/")
 
 
+def protected(path, lane_cwds):
+    """A lane's cwd inside the dir, or the dir inside a lane's cwd, keeps it off the list."""
+    return any(under(c, path) or under(path, c) for c in lane_cwds)
+
+
 def field(name):
-    """A dir name as one TSV field, reversibly: a backslash doubled; a control character (a tab and a newline among
-    them) and a byte that is not UTF-8 as \\xNN. The list's consumer splits on newline and tab (xreview #602 r4)."""
+    """A name, owner or path as one field, reversibly: a backslash doubled; an ASCII control character (a tab and a
+    newline among them) and a byte that is not UTF-8 as \\xNN; the line's delimiter "·" and any other non-ASCII
+    control, format or separator character (C1, U+2028 …) as \\uNNNN (\\UNNNNNNNN above U+FFFF). The list's consumer
+    splits on newline and tab (xreview #602 r4); the CHECK line rewrites "·" and newlines, so nothing it would rewrite
+    may reach it unescaped (xreview #631 r1)."""
     out = []
     for ch in name:   # os.listdir gives a non-UTF-8 byte as a surrogate (surrogateescape)
         o = ord(ch)
@@ -199,32 +216,59 @@ def field(name):
             out.append(f"\\x{o - 0xDC00:02x}")
         elif o < 0x20 or o == 0x7F:
             out.append(f"\\x{o:02x}")
+        elif o >= 0x80 and (ch == "·" or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")):
+            out.append(f"\\u{o:04x}" if o <= 0xFFFF else f"\\U{o:08x}")
         else:
             out.append(ch)
     return "".join(out)
 
 
+GONE = (FileNotFoundError, ProcessLookupError)   # a process, or one of its fds, that ended since the listing
+
+
 def users(proc, real):
-    """pid of a process with its cwd or an open file at or below `real`, else None; None too when nothing is readable."""
+    """(pid of a process of this user with its cwd or an open file at or below `real`, else None; how many of this
+    user's processes could not be inspected). A process that ended since the listing is skipped. A process whose
+    <proc>/<pid> is not this user's (another user's, or a non-dumpable one, whose entries are root's) is skipped by
+    design: it cannot be read. Any other error on one of this user's processes is unknown, never "not in use"; the
+    caller fails the run (xreview #631 r1). An unreadable process table raises."""
+    me, unknown = os.getuid(), 0
     for pid in os.listdir(proc):
         if not pid.isdigit():
             continue
         try:
-            if under(os.readlink(f"{proc}/{pid}/cwd"), real):
-                return pid
+            if os.stat(f"{proc}/{pid}").st_uid != me:
+                continue
+        except GONE:
+            continue
         except OSError:
-            pass
+            unknown += 1
+            continue
+        try:
+            if under(os.readlink(f"{proc}/{pid}/cwd"), real):
+                return pid, unknown
+        except GONE:
+            continue
+        except OSError:
+            unknown += 1
+            continue
         try:
             fds = os.listdir(f"{proc}/{pid}/fd")
+        except GONE:
+            continue
         except OSError:
+            unknown += 1
             continue
         for fd in fds:
             try:
                 if under(os.readlink(f"{proc}/{pid}/fd/{fd}"), real):
-                    return pid
-            except OSError:
+                    return pid, unknown
+            except GONE:
                 continue
-    return None
+            except OSError:
+                unknown += 1
+                break
+    return None, unknown
 
 
 def newest(path):
@@ -303,6 +347,28 @@ def size_kb(path):
     return int(field) if field.isdigit() else None
 
 
+def lane_cwds_or_fail(list_secs, err_path):
+    """(canonical lane cwds, None) or (None, (status, fact)) when the registry cannot be trusted."""
+    lanes = read_list("DREAMTEAM_SRVWT_LANES", "lane-registry.sh", list_secs, err_path)
+    if lanes is None:
+        return None, ("fail", "the lane registry could not be read (a lane's cwd would not be protected): "
+                      + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))
+    # canonical like the base, so a symlink alias or a ".." spelling of a lane's cwd still protects it (xreview #602 r4)
+    # `lane-registry.sh list` prints exactly six tab-separated fields per lane; any other count is a record split or
+    # joined by a tab or a newline inside a field, whose cwd cannot be trusted: unknown, so a fail (xreview #602 r5).
+    # A count alone misses a cwd holding tabs AND a newline (two six-field halves), so each record must also have the
+    # registry's own form: a lane name, parked yes or no, an absolute cwd of the registry's characters (xreview #602 r6).
+    # The registry itself refuses a cwd with a tab or a newline (RX_CWD in lane-registry.sh; tests/test-lane-registry.sh).
+    recs = [l.split("\t") for l in lanes if l]
+    bad = [i for i, f in enumerate(recs, 1)
+           if len(f) != 6 or not RX_LANE_NAME.fullmatch(f[0]) or f[2] not in ("yes", "no")
+           or not RX_LANE_CWD.fullmatch(f[4])]
+    if bad:
+        return None, ("fail", f"the lane registry has {len(bad)} malformed record(s), not six tab-separated fields of "
+                              f"the registry's form (first at record {bad[0]}): a lane's cwd would not be protected")
+    return [os.path.realpath(f[4]) for f in recs if f[4].startswith("/")], None
+
+
 def main():
     try:
         min_mb = setting("DREAMTEAM_SRVWT_MIN_MB", 1024, 0, 10**7)
@@ -315,46 +381,55 @@ def main():
     proc = os.environ.get("DREAMTEAM_SRVWT_PROC") or "/proc"
     out_path = os.environ.get("DREAMTEAM_SRVWT_OUT") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.tsv")
     err_path = os.environ.get("DREAMTEAM_SRVWT_ERR") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.err")
+    fbase, fout = field(base), field(out_path)   # every path in a fact is escaped like a name (xreview #631 r1)
     try:   # only absence is ok: a stat refused (EACCES, ELOOP, ENOTDIR …) is unknown (xreview #602 r1)
         st = os.stat(base)
     except FileNotFoundError:
         write_list(out_path, [])
-        return "ok", f"no {base} on this host"
+        return "ok", f"no {fbase} on this host"
     except OSError as e:
-        return "fail", f"could not stat {base}: {e.strerror}"
+        return "fail", f"could not stat {fbase}: {e.strerror}"
     if not stat.S_ISDIR(st.st_mode):
-        return "fail", f"{base} is not a directory"
+        return "fail", f"{fbase} is not a directory"
     try:
         names = sorted(os.listdir(base))
         os.listdir(proc)
     except OSError as e:
-        return "fail", f"could not read {e.filename}: {e.strerror}"
-    lanes = read_list("DREAMTEAM_SRVWT_LANES", "lane-registry.sh", list_secs, err_path)
-    if lanes is None:
-        return "fail", ("the lane registry could not be read (a lane's cwd would not be protected): "
-                        + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))
-    # canonical like the base, so a symlink alias or a ".." spelling of a lane's cwd still protects it (xreview #602 r4)
-    # `lane-registry.sh list` prints exactly six tab-separated fields per lane; any other count is a record split or
-    # joined by a tab or a newline inside a field, whose cwd cannot be trusted: unknown, so a fail (xreview #602 r5).
-    # A count alone misses a cwd holding tabs AND a newline (two six-field halves), so each record must also have the
-    # registry's own form: a lane name, parked yes or no, an absolute cwd of the registry's characters (xreview #602 r6).
-    # The registry itself refuses a cwd with a tab or a newline (RX_CWD in lane-registry.sh; tests/test-lane-registry.sh).
-    recs = [l.split("\t") for l in lanes if l]
-    bad = [i for i, f in enumerate(recs, 1)
-           if len(f) != 6 or not RX_LANE_NAME.fullmatch(f[0]) or f[2] not in ("yes", "no")
-           or not RX_LANE_CWD.fullmatch(f[4])]
-    if bad:
-        return "fail", (f"the lane registry has {len(bad)} malformed record(s), not six tab-separated fields of the "
-                        f"registry's form (first at record {bad[0]}): a lane's cwd would not be protected")
-    lane_cwds = [os.path.realpath(f[4]) for f in recs if f[4].startswith("/")]
+        return "fail", f"could not read {field(str(e.filename))}: {e.strerror}"
+    lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path)
+    if failed:
+        return failed
     owner_lines = read_list("DREAMTEAM_SRVWT_OWNERS", "owner-map.sh", list_secs, err_path)
+    if owner_lines is None:   # a reader that failed is a fail, as for the lanes (xreview #631 r1)
+        return "fail", ("the owner map could not be read (every owner would be unresolved): "
+                        + WHY.get("DREAMTEAM_SRVWT_OWNERS", "unknown reason"))
     owners = {}
-    for l in owner_lines or []:
+    for l in owner_lines:
         f = l.split("\t")
         if len(f) >= 2 and f[0] and f[1]:
             owners[f[0]] = f[1]
+
+    def free(path):
+        """None while the dir is quiet and no process of this user holds it; else "busy", "gone", "stat" (a time
+        could not be read) or "proc" (a process of this user could not be inspected, or the table could not be read)."""
+        try:
+            if now - newest(path) < quiet_h * 3600:
+                return "busy"
+        except FileNotFoundError:   # removed since the listing: gone, not unknown
+            return "gone"
+        except OSError:
+            return "stat"
+        try:
+            pid, unknown = users(proc, path)
+        except OSError:
+            return "proc"
+        if pid:
+            return "busy"
+        return "proc" if unknown else None
+
     rows = []
-    by_stat = by_du = 0   # candidates whose type, times or size could not be read: unknown, so the run cannot be ok
+    # candidates whose type, times, size or users could not be read: unknown, so the run cannot be ok
+    by_stat = by_du = by_proc = 0
     for name in names:
         if name.startswith("."):
             continue
@@ -368,44 +443,49 @@ def main():
             continue
         if not stat.S_ISDIR(mode):   # a symlink (lstat), a file, a socket …
             continue
-        if any(under(c, path) or under(path, c) for c in lane_cwds):
+        if protected(path, lane_cwds):
             continue
-        try:
-            if now - newest(path) < quiet_h * 3600:
+        why = free(path)
+        if why is None:
+            kb = size_kb(path)
+            if kb is None:
+                by_du += 1
                 continue
-        except FileNotFoundError:   # removed since the listing: gone, not unknown
-            continue
-        except OSError:
+            if kb < min_mb * 1024:
+                continue
+            # du may run for a long time: what held before it is read again after it (xreview #631 r1)
+            why = free(path)
+        if why == "stat":
             by_stat += 1
-            continue
-        if users(proc, path):
-            continue
-        kb = size_kb(path)
-        if kb is None:
-            by_du += 1
-            continue
-        if kb < min_mb * 1024:
-            continue
-        rows.append((field(owner_of(path, name, owners)), kb // 1024, field(name), f"quiet > {quiet_h} h"))
+        elif why == "proc":
+            by_proc += 1
+        elif why is None:
+            rows.append((path, field(owner_of(path, name, owners)), kb // 1024, field(name), f"quiet > {quiet_h} h"))
+    if rows:   # a lane registered while the sizes were read still protects its dir
+        lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path)
+        if failed:
+            return failed
+        rows = [r for r in rows if not protected(r[0], lane_cwds)]
+    rows = [r[1:] for r in rows]
     try:
         write_list(out_path, rows)
     except OSError as e:
         return "fail", f"the list could not be written ({e.strerror})"
-    if by_stat or by_du:
-        return "fail", (f"incomplete: {by_stat + by_du} dir(s) under {base} could not be measured ({by_stat} by stat: "
-                        f"the dir, an entry or its git state; {by_du} by du: no exit 0 or no total); {len(rows)} "
-                        f"listed in {out_path} so far")
-    note = "" if owner_lines is not None else " (owner map unreadable: every owner unresolved)"
+    if by_stat or by_du or by_proc:
+        return "fail", (f"incomplete: {by_stat + by_du + by_proc} dir(s) under {fbase} could not be measured "
+                        f"({by_stat} by stat: the dir, an entry or its git state; {by_du} by du: no exit 0 or no "
+                        f"total; {by_proc} by the process table: a process of this user could not be inspected); "
+                        f"{len(rows)} listed in {fout} so far")
     if not rows:
-        return "ok", f"no dir under {base} is over {min_mb} MiB and quiet > {quiet_h} h{note}"
+        return "ok", f"no dir under {fbase} is over {min_mb} MiB and quiet > {quiet_h} h"
     per = {}
     for o, mb, _, _ in rows:
         n, s = per.get(o, (0, 0))
         per[o] = (n + 1, s + mb)
     parts = ", ".join(f"{o} {s / 1024:.1f} G ({n})" for o, (n, s) in sorted(per.items(), key=lambda kv: -kv[1][1]))
     total = sum(s for _, s in per.values()) / 1024
-    return "warn", (f"{len(rows)} dirs under {base} over {min_mb} MiB, quiet > {quiet_h} h, no process, no lane cwd: "
-                    f"{total:.1f} G: {parts}; list {out_path}{note}; review candidates: the owner checks each for "
+    return "warn", (f"{len(rows)} dirs under {fbase} over {min_mb} MiB, quiet > {quiet_h} h, no process, no lane cwd: "
+                    f"{total:.1f} G: {parts}; list {fout}; review candidates: the owner checks each for "
                     f"uncommitted, unpushed or untracked work before removing it")
 
 

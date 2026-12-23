@@ -248,7 +248,78 @@ run_copy; has "a reader that works gives a warn, not a fail (control)" "$OUT" " 
 printf '#!/bin/bash\nprintf "\\034lucid\\th1\\tno\\tsid-1\\t/elsewhere\\tm\\n"\n' > "$C/scripts/lane-registry.sh"
 run_copy; has "a reader's record led by \\x1c is a fail, not a lane" "$OUT" "1 malformed record(s)"
 run DREAMTEAM_SRVWT_PROC="$T/no-proc"; has "no process table is a fail" "$OUT" "fail · could not read"
-run DREAMTEAM_SRVWT_OWNERS="$T/no-owners"; has "no owner map still lists, all unresolved" "$OUT" "owner map unreadable"
+run DREAMTEAM_SRVWT_OWNERS="$T/no-owners"; has "no owner map is a fail with its reason (xreview #631 r1: it was a warn)" "$OUT" \
+  "fail · the owner map could not be read (every owner would be unresolved): DREAMTEAM_SRVWT_OWNERS file: No such file or directory"
+printf '#!/bin/bash\necho broken >&2\nexit 5\n' > "$C/scripts/owner-map.sh"
+run_copy DREAMTEAM_SRVWT_LANES="$T/lanes" DREAMTEAM_SRVWT_OWNERS=; has "a failing owner-map reader is a fail with its status" "$OUT" \
+  "fail · the owner map could not be read (every owner would be unresolved): owner-map.sh list exit 5"
+printf '#!/bin/bash\nprintf "site\\ttechempower\\n"\n' > "$C/scripts/owner-map.sh"
+run_copy DREAMTEAM_SRVWT_LANES="$T/lanes" DREAMTEAM_SRVWT_OWNERS=; has "an owner-map reader that works gives a warn (control)" "$OUT" " warn · 4 dirs under"
+# a seam file is held to the reader's limits (xreview #631 r1): a regular file, at most 16 MiB
+mkfifo "$T/lanes-fifo"
+OUT=$(timeout -k 2 20 env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=serialhub DREAMTEAM_SRVWT_BASE="$W" \
+  DREAMTEAM_SRVWT_PROC="$P" DREAMTEAM_SRVWT_LANES="$T/lanes-fifo" DREAMTEAM_SRVWT_OWNERS="$T/owners" \
+  DREAMTEAM_SRVWT_MIN_MB=2 DREAMTEAM_SRVWT_OUT="$T/list.tsv" DREAMTEAM_SRVWT_ERR="$T/err" bash "$CHK" 2>&1); RC=$?
+chk "a FIFO as the lane file does not hang the run" "$RC" 0
+has "a FIFO as the lane file is a fail" "$OUT" "fail · the lane registry could not be read (a lane's cwd would not be protected): DREAMTEAM_SRVWT_LANES file: not a regular file"
+{ cat "$T/lanes"; head -c 16777216 /dev/zero | tr '\0' '#'; } > "$T/lanes-big"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-big"; has "a lane file over 16 MiB is a fail, not a list" "$OUT" "DREAMTEAM_SRVWT_LANES file: over 16 MiB"
+head -c 16777000 /dev/zero | tr '\0' '\n' > "$T/lanes-near"; cat "$T/lanes" >> "$T/lanes-near"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-near"; has "a lane file just under 16 MiB is read (control)" "$OUT" " warn · 4 dirs under"
+# a process of this user that cannot be inspected is unknown, never "not in use" (xreview #631 r1)
+cp -a "$P" "$T/proc-bad"; mkdir -p "$T/proc-bad/88"; : > "$T/proc-bad/88/cwd"   # a file, not a link: readlink fails (EINVAL)
+run DREAMTEAM_SRVWT_PROC="$T/proc-bad"; has "a process of ours whose cwd cannot be read is a fail by the process table" "$OUT" \
+  "fail · incomplete: 5 dir(s) under $W could not be measured (0 by stat: the dir, an entry or its git state; 0 by du: no exit 0 or no total; 5 by the process table"
+cp -a "$P" "$T/proc-badfd"; mkdir -p "$T/proc-badfd/89"; ln -s /nowhere "$T/proc-badfd/89/cwd"; : > "$T/proc-badfd/89/fd"
+run DREAMTEAM_SRVWT_PROC="$T/proc-badfd"; has "a process of ours whose fd list cannot be read is a fail" "$OUT" "5 by the process table"
+cp -a "$P" "$T/proc-gone"; mkdir -p "$T/proc-gone/90"   # no cwd, no fd: it ended since the listing
+run DREAMTEAM_SRVWT_PROC="$T/proc-gone"; has "a process that ended since the listing is skipped (control)" "$OUT" " warn · 4 dirs under"
+# another user's process cannot be read and is skipped by design: a real /proc/1 (root's) linked into the table
+if [ "$(stat -L -c %u /proc/1 2>/dev/null)" != "$(id -u)" ] && ! readlink /proc/1/cwd >/dev/null 2>&1; then
+  cp -a "$P" "$T/proc-other"; ln -s /proc/1 "$T/proc-other/1"
+  run DREAMTEAM_SRVWT_PROC="$T/proc-other"; has "another user's process (unreadable) is skipped, not a fail" "$OUT" " warn · 4 dirs under"
+else
+  ok "another user's process: skipped here (pid 1 is ours or readable on this host)"
+fi
+# a change deeper than the direct entries is NOT seen as recent: the documented limit, pinned (xreview #631 r1 #2)
+W8="$T/wt8"; mkbig "$W8/deep"; mkdir -p "$W8/deep/a/b"; : > "$W8/deep/a/b/f"; age_all "$W8"; touch "$W8/deep/a/b/f"
+run DREAMTEAM_SRVWT_BASE="$W8"; has "a change two levels down alone does not make a dir recent (limit, pinned)" "$OUT" " warn · 1 dirs under $W8"
+# what held before du is read again after it: du may run for an hour (xreview #631 r1 #3). Own base: the shared one
+# must stay unchanged (its snapshot is compared at the end). du is called as `du -skx -- <path>`: the path is $3.
+mkdir -p "$T/dubin"; W10="$T/wt10"; mkbig "$W10/keep"; mkbig "$W10/orphan"; age_all "$W10"
+printf '#!/bin/sh\ncase "$3" in */orphan) touch "$3/blob" ;; esac\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; chmod +x "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W10"; has "a dir changed while du read it is not listed (1 of 2)" "$OUT" " warn · 1 dirs under $W10"
+hasnt "the dir changed during du is not in the list" "$(cat "$T/list.tsv")" $'\torphan\t'
+age_all "$W10"; cp -a "$P" "$T/proc-du"
+printf '#!/bin/sh\ncase "$3" in */orphan) mkdir -p "$DU_PROC/999"; ln -sfn "$3" "$DU_PROC/999/cwd" ;; esac\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W10" DU_PROC="$T/proc-du" DREAMTEAM_SRVWT_PROC="$T/proc-du"
+has "a process that entered a dir while du read it keeps it out (1 of 2)" "$OUT" " warn · 1 dirs under $W10"
+hasnt "the dir a process entered during du is not in the list" "$(cat "$T/list.tsv")" $'\torphan\t'
+cp "$T/lanes" "$T/lanes-du"
+printf '#!/bin/sh\ncase "$3" in */orphan) printf "late\\th1\\tno\\tsid-9\\t%%s\\tm\\n" "$3" >> "$DU_LANES" ;; esac\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W10" DU_LANES="$T/lanes-du" DREAMTEAM_SRVWT_LANES="$T/lanes-du"
+has "a lane registered while du read keeps its dir out (1 of 2)" "$OUT" " warn · 1 dirs under $W10"
+hasnt "the dir a lane took during du is not in the list" "$(cat "$T/list.tsv")" $'\torphan\t'
+printf 'late\th1\tno\tsid-9\t%s\tm\n' "$W10/orphan" > "$T/lanes-du-bad"; printf 'broken\n' >> "$T/lanes-du-bad"
+printf '#!/bin/sh\ncase "$3" in */orphan) cp "$DU_BAD" "$DU_LANES" ;; esac\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+cp "$T/lanes" "$T/lanes-du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W10" DU_LANES="$T/lanes-du" DU_BAD="$T/lanes-du-bad" DREAMTEAM_SRVWT_LANES="$T/lanes-du"
+has "a registry gone bad while du read is a fail on the second read" "$OUT" "fail · the lane registry has 1 malformed record(s)"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W10"; has "the same stub du changing nothing lists both (control)" "$OUT" " warn · 2 dirs under $W10"
+# every path and owner in the line is escaped like a name: an ESC or a "·" can neither colour nor split the line
+W9="$T/wt9·"$'\e'"x"; mkbig "$W9/orphan"; age_all "$W9"
+printf 'orphan\tme·you\n' > "$T/owners-dot"
+run DREAMTEAM_SRVWT_BASE="$W9" DREAMTEAM_SRVWT_OWNERS="$T/owners-dot"
+has "a base holding · and ESC is escaped in the line" "$OUT" "1 dirs under $T/wt9\\u00b7\\x1bx over"
+hasnt "no raw ESC reaches the line" "$OUT" $'\e'
+has "an owner holding · is escaped in the line" "$OUT" 'me\u00b7you 0.0 G (1)'
+has "an owner holding · is escaped the same in the list" "$(cat "$T/list.tsv")" 'me\u00b7you'$'\t2\torphan'
+chk "the line still has three segments" "$(awk -F ' · ' '{print NF}' <<< "$OUT")" 3
+printf 'orphan\tme\xc2\x85you\n' > "$T/owners-nel"
+run DREAMTEAM_SRVWT_BASE="$W9" DREAMTEAM_SRVWT_OWNERS="$T/owners-nel"; has "a C1 control (NEL) in an owner is \\u0085" "$OUT" 'me\u0085you'
+printf '#!/bin/bash\necho oops >&2\nexit 2\n' > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_ERR="$T/e"$'\e'"rr·x"; has "the err file's path in a fact is escaped" "$OUT" "(its stderr is in $T/e\\x1brr\\u00b7x)"
 run DREAMTEAM_SRVWT_BASE="$T/absent"; has "no base is ok" "$OUT" "srv-wt-stale-serialhub ok · no $T/absent on this host"
 chk "no base leaves an empty list" "$(wc -c < "$T/list.tsv")" 0
 # only absence is ok: a base that cannot be stat'ed, or is not a directory, is a fail (xreview #602 r1)
