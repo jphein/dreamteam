@@ -43,7 +43,9 @@ o() {
 }
 m "no TMPDIR of its own"           'TMPDIR="$st" TMP="$st" TEMP="$st" bash "$t"' 'bash "$t"'
 m "TMP and TEMP not set"           'TMPDIR="$st" TMP="$st" TEMP="$st"' 'TMPDIR="$st"'
-m "one TMPDIR for every suite"     'st="$PRIV/tmp/$name"' 'st="$PRIV/tmp/all"'
+m "one TMPDIR for every suite"     'st="$PRIV/tmp${pad:-/p}/$name"' 'st="$PRIV/tmp${pad:-/p}/all"'
+m "the suite's dirs take the caller's umask" '( umask 077 && mkdir -p "$st" )' 'mkdir -p "$st"'
+m "no padding"                     'need=$(( RUN_TMPDIR_MIN - ${#PRIV} - ${#name} - 4 ))' 'need=0'
 m "leftovers not looked at"        'if [ -n "$left" ]; then' 'if false; then'
 m "a leftover is not a failure"    'if [ -z "$why" ]; then' 'if [ "$src" -eq 0 ]; then'
 m "leftovers not named"            ': $(printf '"'"'%s\n'"'"' "$left" | head -3 | tr '"'"'\n'"'"' '"'"' '"'"' | sed '"'"'s/ $//'"'"')"' '"'

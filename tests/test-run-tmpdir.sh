@@ -83,5 +83,17 @@ runit short
 mkdir -p "$T/plen3"; bad_min=$(env -u TMP -u TEMP TMPDIR="$T/plen3" RUN_TMPDIR_MIN=abc bash "$T/plen/tests/run.sh" 2>&1); brc=$?
 [ "$brc" != 0 ] && grep -q 'RUN_TMPDIR_MIN' <<< "$bad_min" && ok "a RUN_TMPDIR_MIN that is not a number refuses the run, named" || bad "RUN_TMPDIR_MIN=abc" "rc=$brc $(tail -1 <<< "$bad_min")"
 
+# 6. every dir run.sh makes for a suite's TMPDIR (tmp, the padding, the suite's own) is writable by its owner alone,
+#    whatever the caller's umask: ssh-mux refuses a base with a group- or other-writable dir above it, so under umask
+#    002 a padded TMPDIR gave no run of test-transcripts-push-mux a master (2026-12-23: 33/24 under run.sh, 57/0 alone)
+fake mode 'test-a.sh=d=$TMPDIR; while [ "$d" != "$STOP" ] && [ "$d" != / ]; do printf "%s %s\n" "$(stat -c %a "$d")" "$d" >> "$REC"; d=$(dirname "$d"); done'
+CT="$T/mode.tmp"; mkdir -p "$CT"
+OUT=$( umask 002; env -u TMP -u TEMP -u NODE_COMPILE_CACHE TMPDIR="$CT" REC="$T/mode.rec" STOP="$CT" bash "$T/mode/tests/run.sh" 2>&1 ); RC=$?
+nd=$(grep -c '' "$T/mode.rec" 2>/dev/null); nd=${nd:-0}
+gw=$(awk '{ m = $1; g = int(m / 10) % 10; o = m % 10; if (g == 2 || g == 3 || g == 6 || g == 7 || o == 2 || o == 3 || o == 6 || o == 7) print }' "$T/mode.rec" 2>/dev/null | head -3)
+[ "$nd" -ge 4 ] && ok "under umask 002 the suite saw its TMPDIR and the dirs above it ($nd dirs)" || bad "the mode walk read too few dirs" "$nd: $(cat "$T/mode.rec" 2>/dev/null | head -3)"
+[ "$nd" -ge 4 ] && [ -z "$gw" ] && ok "none of them is group- or other-writable" || bad "a dir above the suite's TMPDIR is group- or other-writable" "$gw"
+[ "$RC" = 0 ] && ok "the run passes" || bad "the mode run: exit $RC" "$(tail -2 <<< "$OUT")"
+
 echo "run-tmpdir: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
