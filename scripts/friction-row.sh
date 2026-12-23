@@ -5,6 +5,8 @@
 #   friction-row.sh --cmd "<exact command>" "<tool>" "<what>" "<fix>"  … with the command it blocked: "; cmd: <command>"
 #   friction-row.sh --cmd-file <file|-> "<tool>" "<what>" "<fix>"      … the command from a file or stdin (heredocs)
 #   friction-row.sh --cmd-lost '<reason>' "<tool>" "<what>" "<fix>"    … the command was not kept: "; cmd: lost (<reason>)"
+#   friction-row.sh --filer <lane> "<tool>" "<what>" "<fix>"           … who files it: the row's last cell, "filer: <lane>"
+#                                                                      (default fleet; only a new row from three arguments)
 #   friction-row.sh --row-file <file>                                  rows already written (each a whole table row)
 #   friction-row.sh --dry-run …                                        print what would be appended; send nothing
 #   friction-row.sh --shipped <row> <fix>                              mark one row shipped: "; fixed: <fix> <date>"
@@ -39,6 +41,11 @@
 #   is appended to the what-happened cell. Any new row holding a "cmd:" field is then scanned by gitleaks when gitleaks
 #   is on PATH (`gitleaks dir`, the row text in the scratch dir): a finding refuses the row (22), a scanner failure is
 #   3, nothing sent either way; without gitleaks a note says the redactor alone checked it.
+# --filer <lane> (a lane name: a letter, then letters, digits, '.', '_', '-'; 40 at most; default 'fleet'): a NEW row from
+#   three arguments ends in a fifth cell, "filer: <lane>", so a row says who filed it. Rows already on main are never
+#   rewritten (the table header is not touched either). The marks below still go into the fix cell, before the filer
+#   cell, and a repeat of an incident is found with or without that cell (the first three cells decide, as before).
+#   --filer with --row-file or any other mode is 22: a row file writes its own cells.
 # --shipped (Sen 2026-12-17: "tooling fixes shipped" must be countable): <row> is the commit that added the row (a sha;
 #   it must have added exactly one row, still on main as added) or a key, a plain string found in exactly one dated row.
 #   <fix> is a sha or owner/repo@sha. The row's last cell gains "; fixed: <fix> <YYYY-MM-DD>"; the same fix twice is 4.
@@ -72,14 +79,15 @@ set -uo pipefail
 REPO="${DREAMTEAM_FRICTION_REPO:-jphein/dreamteam}"; FPATH="${DREAMTEAM_FRICTION_PATH:-docs/TOOLING-FRICTION.md}"
 BRANCH="${DREAMTEAM_FRICTION_BRANCH:-main}"
 die() { echo "friction-row: $2" >&2; exit "$1"; }
-usage() { sed -n '3,13p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
+usage() { sed -n '3,15p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
 
-DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""; DDATE=""; DOWNER=""; CREASON=""; MTEXT=""
+FILER=fleet; FILERSET=0; DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""; DDATE=""; DOWNER=""; CREASON=""; MTEXT=""
 CMDN=0; CMDSRC=""; CMDARG=""; CMDLOST=""
 while [ "$#" -gt 0 ]; do case "$1" in
   --dry-run) DRY=1; shift ;;
   --cmd) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=text; CMDARG=$2; shift 2 ;;
   --cmd-file) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=file; CMDARG=$2; shift 2 ;;
+  --filer) [ "$#" -ge 2 ] || usage; [ "$FILERSET" -eq 0 ] || die 22 "give --filer once"; FILERSET=1; FILER=$2; shift 2 ;;
   --cmd-lost) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=lost; CMDLOST=$2; shift 2 ;;
   --shipped) [ "$#" -ge 3 ] || usage; MODE=shipped; SROW=$2; SFIX=$3; shift 3 ;;
   --dated) [ "$#" -ge 4 ] || usage; MODE=dated; SROW=$2; DDATE=$3; DOWNER=$4; shift 4 ;;
@@ -98,6 +106,12 @@ DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*(; | \|$)'      # 
 CLOSED='; closed: [^;|]+ [0-9]{4}-[0-9]{2}-[0-9]{2}(; | \|$)'                    # the closed mark, as --closed writes it
 [ -z "$SINCE" ] || [ "$MODE" = count ] || usage
 # the command of a blocked call: one of --cmd, --cmd-file, --cmd-lost, and only for a new row from three arguments
+# the filer: a lane name, and only for a new row from three arguments (no other mode writes a new row)
+if [ "$FILERSET" -eq 1 ]; then
+  [[ "$FILER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,39}$ ]] \
+    || die 22 "the filer is a lane name: a letter, then letters, digits, '.', '_' or '-', 40 at most"
+  { [ "$MODE" = row ] && [ -z "$ROWFILE" ]; } || die 22 "--filer goes with a new row from three arguments (a row file writes its own cells)"
+fi
 [ "$CMDN" -le 1 ] || die 22 "give ONE of --cmd, --cmd-file and --cmd-lost"
 [ "$CMDN" -eq 0 ] || { [ "$MODE" = row ] && [ -z "$ROWFILE" ]; } \
   || die 22 "--cmd, --cmd-file and --cmd-lost go with a new row from three arguments (a row file writes its own cmd: field)"
@@ -168,6 +182,11 @@ cell() {  # one table cell: no newline, pipes escaped, trimmed
   printf '%s' "$s"
 }
 
+# A row written with --filer ends in a "filer: <lane>" cell; rows from before it have none. Whatever reads a row's fix cell
+# or its incident reads the row WITHOUT that cell: nofiler cuts it (stdin to stdout), FSUF holds it to put back.
+FILERCELL=' \| filer: [A-Za-z][A-Za-z0-9._-]* \|[[:space:]]*$'
+nofiler() { sed -E "s/$FILERCELL/ |/"; }
+
 FCLIB="$(cd "$(dirname "$0")" && pwd)/lib/friction_cmd.py"
 CMDFIELD='(^|[[:space:];(])cmd: [^[:space:]]'   # a cmd: field with something after it
 guard_tool() {  # $1 a tool cell: does it name a guard or a hook? (any case)
@@ -232,7 +251,7 @@ else
   elif guard_tool "$c1"; then
     die 22 "the tool '$c1' names a guard or hook: its row must carry the exact command it blocked (rule: a guard's row keeps its command, or it cannot be reproduced). Give --cmd '<command>', or --cmd-file <file|-> for several lines or a heredoc, or --cmd-lost '<reason>' when the command truly was not kept (the gap is written on the row)"
   fi
-  printf '| %s | %s | %s | %s |\n' "$NOW" "$c1" "$c2" "$c3" > "$W/rows"
+  printf '| %s | %s | %s | %s | filer: %s |\n' "$NOW" "$c1" "$c2" "$c3" "$FILER" > "$W/rows"
   LABEL=$(printf '%s' "$c1" | tr -d '`' | cut -c1-60)
 fi
 if [ "$MODE" = row ]; then
@@ -300,7 +319,7 @@ if [ "$MODE" = count ]; then
   read_main
   rows=0; marked=0; shipped=0; dated=0; closed=0
   while IFS= read -r r; do
-    rows=$((rows + 1))
+    rows=$((rows + 1)); r=$(printf '%s\n' "$r" | nofiler)
     printf '%s\n' "$r" | grep -qE "$DUE" && dated=$((dated + 1))
     printf '%s\n' "$r" | grep -qE "$CLOSED" && closed=$((closed + 1))
     latest=$(printf '%s\n' "$r" | grep -oE "$MARK" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}$' | sort | tail -n 1)
@@ -320,7 +339,7 @@ if [ "$MODE" != row ] && [[ "$SROW" =~ ^[0-9a-f]{7,40}$ ]]; then
   grep -E '^\+\| [0-9]{4}-.* \|$' "$W/patch" | cut -c2- > "$W/added" || true
   na=$(grep -c '' "$W/added")
   [ "$na" -eq 1 ] || die 22 "commit $SROW added $na rows to $FPATH: give a key (words found in that one row) instead"
-  ADDED=$(cat "$W/added")
+  ADDED=$(nofiler < "$W/added")
 fi
 
 try=0
@@ -331,7 +350,8 @@ while :; do
     if [ -n "$ADDED" ]; then
       # the row as added, or as added with marks after it: its last " |" cut, then "; " must start the line
       A="$ADDED" awk 'BEGIN { a = ENVIRON["A"]; p = substr(a, 1, length(a) - 2) "; " }
-           $0 == a || index($0, p) == 1 { print NR ":" $0 }' "$W/cur" > "$W/hits" || true
+           { t = $0; sub(/ \| filer: [A-Za-z][A-Za-z0-9._-]* \|[ \t]*$/, " |", t) }
+           t == a || index(t, p) == 1 { print NR ":" $0 }' "$W/cur" > "$W/hits" || true
       [ -s "$W/hits" ] || die 22 "the row commit $SROW added is not on $BRANCH as it was added (edited since?): give a key instead"
     else
       grep -nE '^\| [0-9]{4}-.* \|$' "$W/cur" | grep -F -- "$SROW" > "$W/hits" || true
@@ -341,6 +361,9 @@ while :; do
     [ "$nh" -eq 1 ] || die 22 "the key matches $nh rows: give words found in one row only"
     ln=$(head -n 1 "$W/hits"); ln=${ln%%:*}
     old=$(sed -n "${ln}p" "$W/cur")
+    # a filer cell stays the row's last cell: the mark is made on the row without it, and the cell goes back after
+    FSUF=""
+    if [[ "$old" =~ ^(.*)(\ \|\ filer:\ [A-Za-z][A-Za-z0-9._-]*)\ \|[[:space:]]*$ ]]; then FSUF=${BASH_REMATCH[2]}; old="${BASH_REMATCH[1]} |"; fi
     case "$MODE" in
     shipped)
     printf '%s\n' "$old" | grep -oE "$MARK" | grep -qE "^fixed: ${SFIX//./\\.} " && die 4 "already marked: $SFIX on that row"
@@ -362,6 +385,7 @@ while :; do
       printf '%s\n' "$old" | grep -qE "$CLOSED" && die 4 "already closed: that row carries a closed mark"
       new="${old% |}; $MTEXT |" ;;
     esac
+    [ -z "$FSUF" ] || new="${new% |}$FSUF |"
     head -n "$((ln - 1))" "$W/cur" > "$W/new" || die 3 "scratch copy failed"
     printf '%s\n' "$new" >> "$W/new"
     tail -n "+$((ln + 1))" "$W/cur" >> "$W/new" || die 3 "scratch copy failed"
@@ -374,9 +398,10 @@ while :; do
   fi
   # the same incident = the same date, tool and what happened (everything before the last cell); the fix may differ
   while IFS= read -r r; do
+    r=$(printf '%s\n' "$r" | nofiler)
     key=${r% |}; key=${key% | *}
     # each existing row's own key (all but its last cell) must EQUAL ours: a prefix match would let a longer row block
-    if KEY="$key" awk '/^\|.*\|[[:space:]]*$/ { s = $0; sub(/[[:space:]]*\|[[:space:]]*$/, "", s); p = 0
+    if KEY="$key" awk '/^\|.*\|[[:space:]]*$/ { s = $0; sub(/ \| filer: [A-Za-z][A-Za-z0-9._-]* \|[[:space:]]*$/, " |", s); sub(/[[:space:]]*\|[[:space:]]*$/, "", s); p = 0
          while ((i = index(substr(s, p + 1), " | ")) > 0) p += i
          if (p > 0 && substr(s, 1, p - 1) == ENVIRON["KEY"]) { f = 1; exit } } END { exit !f }' "$W/cur"; then die 4 "already on $BRANCH: $(printf '%s' "$r" | cut -c1-100)"; fi
   done < "$W/rows"
