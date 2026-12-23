@@ -141,11 +141,17 @@ m "a non-UTF-8 byte is kept"         $L '        elif 0xDC80 <= o <= 0xDCFF:' ' 
 m "a malformed record is ignored"    $L '    if bad:
         return "fail", (f"the lane registry has' '    if False:
         return "fail", (f"the lane registry has'
-m "a long record passes"             $L 'bad = [i for i, f in enumerate(recs, 1) if len(f) != 6]' 'bad = [i for i, f in enumerate(recs, 1) if len(f) < 5]'
+m "a long record passes"             $L '           if len(f) != 6 or not' '           if len(f) < 5 or not'
 m "an empty line is a record"        $L '    recs = [l.split("\t") for l in lanes if l]' '    recs = [l.split("\t") for l in lanes]'
 m "an owner is written raw"          $L 'field(owner_of(path, name, owners))' 'owner_of(path, name, owners)'
 m "stdout is not capped"             $L '                if size > OUT_CAP:' '                if False:'
 # no mutant for the kill on an over-cap stdout: without it the stalled reader is waited out to the reader time and the
 # line is the same; the kill bounds the run's time, which the suite does not clock
+# xreview #602 r6: six fields is not enough; each record must have the registry's form
+m "a record's name is not checked"   $L ' or not RX_LANE_NAME.fullmatch(f[0])' ''
+m "a record's parked is not checked" $L ' or f[2] not in ("yes", "no")' ''
+m "a record's cwd is not checked"    $L '           or not RX_LANE_CWD.fullmatch(f[4])]' '           or False]'
+m "a cwd may hold any character"     $L 'RX_LANE_CWD = re.compile(r"/[A-Za-z0-9_./ +@-]*")' 'RX_LANE_CWD = re.compile(r"/.*", re.S)'
+m "a cwd prefix is enough"           $L 'RX_LANE_CWD.fullmatch' 'RX_LANE_CWD.match'
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

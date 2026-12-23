@@ -93,11 +93,25 @@ run DREAMTEAM_SRVWT_LANES="$T/lanes-dots"; hasnt "a lane cwd spelled with .. kee
 # a record that is not six fields is unknown: a tab or a newline inside a cwd splits it (xreview #602 r5)
 printf 'lucid\th1\tno\tsid-1\t%s\tm\n' "$W/orphan"$'\t'"x" > "$T/lanes-tab"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-tab"; has "a lane cwd holding a tab is a fail" "$OUT" \
-  " fail · the lane registry has 1 malformed record(s), not six tab-separated fields (first at record 1)"
+  " fail · the lane registry has 1 malformed record(s), not six tab-separated fields of the registry's form (first at record 1)"
 printf 'lucid\th1\tno\tsid-1\t%s\tm\n' "$W/orphan"$'\n'"x" > "$T/lanes-nl"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-nl"; has "a lane cwd holding a newline is a fail" "$OUT" " fail · the lane registry has 2 malformed record(s)"
 cp "$T/lanes" "$T/lanes-short"; printf 'short\tline\n' >> "$T/lanes-short"
-run DREAMTEAM_SRVWT_LANES="$T/lanes-short"; has "a short record is a fail" "$OUT" "malformed record(s), not six tab-separated fields (first at record 2)"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-short"; has "a short record is a fail" "$OUT" "malformed record(s), not six tab-separated fields of the registry's form (first at record 2)"
+# tabs AND a newline in a cwd: two halves of six fields each; each must also have the registry's form (xreview #602 r6)
+printf 'lucid\th1\tno\tsid-1\t%s\tm\n' "$W/orphan"$'\tfake\nx\ty\tz\tw\toutside' > "$T/lanes-split6"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-split6"; has "a cwd split into two six-field records is a fail" "$OUT" \
+  " fail · the lane registry has 1 malformed record(s), not six tab-separated fields of the registry's form (first at record 2)"
+printf 'lucid\th1\tno\tsid-1\t%s\tm\nbad name\th1\tno\tsid-2\t/elsewhere\tm\n' "$W/orphan" > "$T/lanes-badname"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-badname"; has "a record whose name is not a lane name is a fail" "$OUT" "malformed record(s), not six tab-separated fields of the registry's form (first at record 2)"
+printf 'lucid\th1\tno\tsid-1\t%s\tm\nluna\th1\tmaybe\tsid-2\t/elsewhere\tm\n' "$W/orphan" > "$T/lanes-badparked"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-badparked"; has "a record whose parked is not yes or no is a fail" "$OUT" "malformed record(s), not six tab-separated fields of the registry's form (first at record 2)"
+printf 'lucid\th1\tno\tsid-1\t%s\tm\nluna\th1\tyes\tsid-2\telsewhere\tm\n' "$W/orphan" > "$T/lanes-relcwd"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-relcwd"; has "a record whose cwd is not absolute is a fail" "$OUT" "malformed record(s), not six tab-separated fields of the registry's form (first at record 2)"
+printf 'lucid\th1\tno\tsid-1\t%s\tm\nluna\th1\tyes\tsid-2\t/else\x01where\tm\n' "$W/orphan" > "$T/lanes-ctlcwd"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-ctlcwd"; has "a record whose cwd holds a control character is a fail" "$OUT" "malformed record(s), not six tab-separated fields of the registry's form (first at record 2)"
+printf 'lucid\th1\tno\tsid-1\t%s\tm\nluna\th1\tyes\t-\t/else where/a+b@c\t-\n' "$W/orphan" > "$T/lanes-goodform"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-goodform"; hasnt "a parked lane with a space, + and @ in its cwd is in the registry's form (control)" "$OUT" "malformed"
 printf '\n' >> "$T/lanes-blank"; cat "$T/lanes" >> "$T/lanes-blank"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-blank"; has "an empty line is no record (control)" "$OUT" " warn · 4 dirs under"
 # an owner value is escaped like a name: a non-UTF-8 byte in the owner map neither stops the write nor the line

@@ -246,4 +246,6 @@ m "run log: an extended ACL is not looked for"    $P '    if not ours(os.fstat(f
 m "run log: an unreadable ACL reads as none"      $P '        return e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)' '        return False'
 m "as-if-down: an unknown --only is no lane at all" $L 'if [ "$n" -eq 0 ] && [ -n "$ONLY" ]; then' 'if false; then'
 m "the boot unit is not wanted at boot"          systemd/dreamteam-lane-relaunch.service 'WantedBy=default.target' 'WantedBy=timers.target'
+# a tab in a cwd would split a `list` line, which srv-wt-stale reads as six tab-separated fields (xreview #602 r6)
+m "a tab is a cwd character"                     $G "RX_CWD='^/[A-Za-z0-9_./ +@-]*\$'" "RX_CWD='^/[A-Za-z0-9_./ "$'\t'"+@-]*\$'"
 echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

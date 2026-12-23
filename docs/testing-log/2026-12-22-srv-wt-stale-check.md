@@ -109,6 +109,18 @@ cases: a cwd with a tab, one with a newline, a short record, an empty line (cont
 new; the over-16-MiB kill has no mutant, as the group kill before it; the lane-line and drain-error mutants repointed
 after their lines changed and re-run red).
 
+**Cross-model round 6 (12-23, CHANGES, one finding, in round 5's own code), fixed red-first.** A cwd holding tabs AND
+a newline splits one registry line into two records of six fields each, so the count alone passes them and the real
+dir is not protected. Two sides now hold the form: the reader requires each record to be in the registry's own form
+(a lane name, parked `yes` or `no`, an absolute cwd of the registry's `RX_CWD` characters, matched whole), and the
+registry refuses any record whose cwd has another character (its `RX_CWD` already did; `tests/test-lane-registry.sh`
+section 3 now pins a tab, and tabs with a newline, in a cwd: refused by get, list and the relaunch). New cases here:
+the reviewer's split record, a name that is not a lane name, parked `maybe`, a relative cwd, a cwd with `\x01`, and the
+control (a parked lane whose cwd holds a space, `+` and `@` is in the form). Suite 109/0 (102/7 against d1b48803: five
+behaviour reds and two for the fail line's new wording); lane-registry 198/0. Perturb: five new mutants here, one in
+`tests/perturb-lane-registry.sh` (a tab as a cwd character), all red; "a long record passes" repointed at the new line.
+Whole harness: 65 red, 0 still green, 0 not applied.
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).

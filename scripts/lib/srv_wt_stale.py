@@ -69,6 +69,9 @@ WHY = {}   # env name -> why the last read_list of it failed, for the fail fact:
            # script's name, an integer exit status and libc's strerror text (xreview #602 r1: no stderr, no path)
 ERR_CAP = 4096
 OUT_CAP = 16 * 1024 * 1024   # a reader's stdout past this is a broken reader, never a list (xreview #602 r5)
+# the forms lane-registry.sh itself holds a record to (its RX_NAME and RX_CWD; ".." is left to realpath here)
+RX_LANE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
+RX_LANE_CWD = re.compile(r"/[A-Za-z0-9_./ +@-]*")
 
 
 def keep_stderr(err_path, script, data):
@@ -325,12 +328,17 @@ def main():
                         + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))
     # canonical like the base, so a symlink alias or a ".." spelling of a lane's cwd still protects it (xreview #602 r4)
     # `lane-registry.sh list` prints exactly six tab-separated fields per lane; any other count is a record split or
-    # joined by a tab or a newline inside a field, whose cwd cannot be trusted: unknown, so a fail (xreview #602 r5)
+    # joined by a tab or a newline inside a field, whose cwd cannot be trusted: unknown, so a fail (xreview #602 r5).
+    # A count alone misses a cwd holding tabs AND a newline (two six-field halves), so each record must also have the
+    # registry's own form: a lane name, parked yes or no, an absolute cwd of the registry's characters (xreview #602 r6).
+    # The registry itself refuses a cwd with a tab or a newline (RX_CWD in lane-registry.sh; tests/test-lane-registry.sh).
     recs = [l.split("\t") for l in lanes if l]
-    bad = [i for i, f in enumerate(recs, 1) if len(f) != 6]
+    bad = [i for i, f in enumerate(recs, 1)
+           if len(f) != 6 or not RX_LANE_NAME.fullmatch(f[0]) or f[2] not in ("yes", "no")
+           or not RX_LANE_CWD.fullmatch(f[4])]
     if bad:
-        return "fail", (f"the lane registry has {len(bad)} malformed record(s), not six tab-separated fields (first at "
-                        f"record {bad[0]}): a lane's cwd would not be protected")
+        return "fail", (f"the lane registry has {len(bad)} malformed record(s), not six tab-separated fields of the "
+                        f"registry's form (first at record {bad[0]}): a lane's cwd would not be protected")
     lane_cwds = [os.path.realpath(f[4]) for f in recs if f[4].startswith("/")]
     owner_lines = read_list("DREAMTEAM_SRVWT_OWNERS", "owner-map.sh", list_secs, err_path)
     owners = {}
