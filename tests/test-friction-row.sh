@@ -66,7 +66,7 @@ run() { env -i HOME="$T/home" PATH="${XPATH:+$XPATH:}$T/bin:$(dirname "$REALGIT"
           GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT="${LOCKWAIT:-900}" \
           bash "${SX:-$S}" "$@" >"$T/out" 2>"$T/err"; }
 paced() { if [ -e "$T/paced/log" ]; then grep -c '' "$T/paced/log"; else echo 0; fi; }
-ROW='| 2026-12-01 10:00 PST | the tool | it blocked a read | open |'
+ROW='| 2026-12-01 10:00 PST | the tool | it blocked a read | open | filer: fleet |'
 
 # 1. one row from three arguments
 base; run "the tool" "it blocked a read" "open"; rc=$?
@@ -78,7 +78,7 @@ grep -q 'as 1234567 ' "$T/out" && grep -q 'never append to the synced copy' "$T/
 [ -z "$(ls -A "$T/run")" ] && ok "the scratch directory is gone afterwards" || bad "left in the runtime dir: $(ls -A "$T/run")"
 
 # 2. cells
-base; run "a | b" "x" "y"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | a \| b | x | y |' ] && ok "a pipe in a cell is escaped (the row stays four cells)" || bad "pipe: [$(tail -n 1 "$T/fx/file")]"
+base; run "a | b" "x" "y"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | a \| b | x | y | filer: fleet |' ] && ok "a pipe in a cell is escaped (the row stays four cells)" || bad "pipe: [$(tail -n 1 "$T/fx/file")]"
 base; run "tool" $'two\nlines' "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'line break' "$T/err" && ok "a line break in a cell: refused (22) by name, nothing sent" || bad "newline: rc=$rc puts=$(puts)"
 base; run "tool" "  " "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'empty cell' "$T/err" && ok "an empty cell: refused (22) by name, nothing sent" || bad "empty cell: rc=$rc puts=$(puts)"
 
@@ -328,14 +328,14 @@ exit "${STUB_GL_RC:-0}"
 STUB
 chmod +x "$GL/gitleaks"
 NOGL=1; for d in /usr/bin /bin "$(dirname "$REALGIT")" "$(dirname "$REALJQ")"; do [ -x "$d/gitleaks" ] && NOGL=0; done
-cmdpart() { tail -n 1 "$T/fx/file" | sed 's/.*; cmd: //; s/ | [^|]*|$//'; }
+cmdpart() { tail -n 1 "$T/fx/file" | sed 's/.*; cmd: //; s/ | [^|]* | filer: [^|]*|$//'; }
 rm -f "$T/fx/gl.calls"
 base; run "bw-output-guard.sh" "it blocked a heredoc" "open"; rc=$?
 [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'names a guard or hook' "$T/err" && grep -q -- '--cmd-file' "$T/err" && grep -q -- '--cmd-lost' "$T/err" && ok "a guard's row without the blocked command: refused (22) by rule, naming --cmd/--cmd-file/--cmd-lost, no call" || bad "guard no cmd: rc=$rc err=[$(cat "$T/err")]"
 base; run "a PreToolUse Hook (unnamed)" "it blocked a read" "open"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "a hook's row (any case) without the command: refused (22)" || bad "hook no cmd: rc=$rc"
 base; run "Memory-Secret-GUARD" "it blocked a read" "open"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "the guard word is matched in any case" || bad "guard case: rc=$rc"
 base; run --cmd 'git add a b && git commit -F msg' "grep-scope-guard" "it blocked a commit" "open"; rc=$?
-[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | grep-scope-guard | it blocked a commit; cmd: git add a b && git commit -F msg | open |' ] && [ "$(puts)" = 1 ] && ok "--cmd: the row's what-happened cell ends '; cmd: <the command>'" || bad "--cmd: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | grep-scope-guard | it blocked a commit; cmd: git add a b && git commit -F msg | open | filer: fleet |' ] && [ "$(puts)" = 1 ] && ok "--cmd: the row's what-happened cell ends '; cmd: <the command>'" || bad "--cmd: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
 grep -q 'gitleaks' "$T/err" && [ "$NOGL" = 1 ] && ok "…and with no gitleaks on PATH it says the redactor alone checked the command" || { [ "$NOGL" = 0 ] && echo "SKIP: a gitleaks sits on the suite's base PATH" || bad "no gitleaks note: err=[$(cat "$T/err")]"; }
 printf '%s\n' "cat > f.py <<'EOF'" 'print("a|b")' 'EOF' '' > "$T/heredoc.txt"
 base; run --cmd-file "$T/heredoc.txt" "bw-output-guard.sh" "it blocked a heredoc" "open"; rc=$?
@@ -348,7 +348,7 @@ base; run --cmd $'printf \e[31mred' "pipe-gate-guard.sh" "ctl" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(cmdpart)" = 'printf \x1b[31mred' ] && ok "a control character is written as \\xNN (visible, never raw)" || bad "ctl: rc=$rc cmd=[$(cmdpart)]"
 base; run --cmd 'ps aux | grep x | open | fixed |' "pipe-gate-guard.sh" "it blocked a pipe" "open"; rc=$?
 last=$(tail -n 1 "$T/fx/file"); bare=$(printf '%s' "$last" | sed 's/\\|//g' | tr -cd '|' | wc -c)
-[ "$rc" = 0 ] && [ "$bare" = 5 ] && [ "$(cmdpart)" = 'ps aux \| grep x \| open \| fixed \|' ] && ok "a '|' in the command is escaped: it cannot add or forge a column (5 bare pipes, 4 cells)" || bad "pipe: rc=$rc bare=$bare last=[$last]"
+[ "$rc" = 0 ] && [ "$bare" = 6 ] && [ "$(cmdpart)" = 'ps aux \| grep x \| open \| fixed \|' ] && ok "a '|' in the command is escaped: it cannot add or forge a column (6 bare pipes, 5 cells: four and the filer)" || bad "pipe: rc=$rc bare=$bare last=[$last]"
 base; run --cmd 'grep "a\|b" f' "pipe-gate-guard.sh" "bre alternation" "open"; [ "$(cmdpart)" = 'grep "a\\|b" f' ] && ok "a '\\|' already in the command keeps its backslash (every '|' escaped, decoding is the reverse)" || bad "bre pipe: cmd=[$(cmdpart)]"
 UPW="adm""in:hun""ter2"; TOK="gh""p_aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"; AKI="AK""IAZ7QW3RT5YU8IOP2A"; B64="Zm9vYmFyQmF6MTIzNDU2""Nzg5MGFiY2RlZmdoaWo="
 HEX32="fedcba9876543210""fedcba9876543210"; SHA40="0123456789abcdef0123456789abcdef01234567"
@@ -371,7 +371,7 @@ base; run --cmd 'echo a; closed: done 2026-12-01; fixed: abc1234 2026-12-01; due
 run --count; [ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=2 dated=0 closed=0" ] && ok "mark-shaped text in a command cannot forge a fixed, due or closed mark (--count sees none)" || bad "forged marks: rc=$rc out=[$(cat "$T/out")] row=[$(tail -n 1 "$T/fx/file")]"
 run --closed "marks in a command" 'by design'; rc=$?; [ "$rc" = 0 ] && ok "…and that row can still be closed (it is not read as closed already)" || bad "close after forged: rc=$rc err=[$(cat "$T/err")]"
 base; run --cmd-lost "the session was compacted before the row" "bw-output-guard" "it blocked x" "open"; rc=$?
-[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | bw-output-guard | it blocked x; cmd: lost (the session was compacted before the row) | open |' ] && ok "--cmd-lost: the gap is written on the row, 'cmd: lost (<reason>)'" || bad "cmd-lost: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | bw-output-guard | it blocked x; cmd: lost (the session was compacted before the row) | open | filer: fleet |' ] && ok "--cmd-lost: the gap is written on the row, 'cmd: lost (<reason>)'" || bad "cmd-lost: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
 for rs in '' '   ' 'a | b' 'a; due: 2026-12-30 x' $'two\nlines' "$(printf 'r%.0s' $(seq 201))"; do
   base; run --cmd-lost "$rs" "bw-output-guard" "it blocked x" "open"; rc=$?
   [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'reason' "$T/err" || { bad "lost reason [${rs:0:20}]: rc=$rc err=[$(cat "$T/err")]"; continue; }
@@ -380,7 +380,7 @@ done
 base; run "xreview" "it timed out" "open"; rc=$?; [ "$rc" = 0 ] && ! grep -q 'cmd:' "$T/fx/file" && ok "a row of a tool that is not a guard or hook needs no command (unchanged)" || bad "non-guard: rc=$rc"
 base; run --cmd 'xreview --pr o/r#1 q' "xreview" "it timed out" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(cmdpart)" = 'xreview --pr o/r#1 q' ] && ok "…and may carry one" || bad "non-guard with cmd: rc=$rc"
 base; run --dry-run --cmd 'ls -la' "bw-output-guard.sh" "it blocked ls" "open"; rc=$?
-[ "$rc" = 0 ] && [ "$(puts)" = 0 ] && grep -qxF '| 2026-12-01 10:00 PST | bw-output-guard.sh | it blocked ls; cmd: ls -la | open |' "$T/out" && ok "--dry-run --cmd: the row shown, nothing sent" || bad "dry cmd: rc=$rc out=[$(cat "$T/out")]"
+[ "$rc" = 0 ] && [ "$(puts)" = 0 ] && grep -qxF '| 2026-12-01 10:00 PST | bw-output-guard.sh | it blocked ls; cmd: ls -la | open | filer: fleet |' "$T/out" && ok "--dry-run --cmd: the row shown, nothing sent" || bad "dry cmd: rc=$rc out=[$(cat "$T/out")]"
 # a row file: a guard's row must carry a cmd: field (written by hand, not redacted: gitleaks is its backstop)
 base; printf '%s\n' '| 2026-12-01 | memory-secret-guard.sh | it blocked y | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'line 1' "$T/err" && grep -q 'cmd:' "$T/err" && ok "a row file's guard row without a cmd: field: refused (22) naming the line, no call" || bad "rowfile guard: rc=$rc err=[$(cat "$T/err")]"
@@ -417,5 +417,51 @@ base; for args in '--cmd' '--cmd-file' '--cmd-lost' "--cmd||bw-guard|w|open" "--
 done
 ln -sf "$T/heredoc.txt" "$T/heredoc.link"; base; run --cmd-file "$T/heredoc.link" "bw-guard" "w" "open"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--cmd-file through a symlink: 22, no call" || bad "cmd-file link: rc=$rc"
 head -c 1100000 /dev/zero | tr '\0' 'a' > "$T/big.txt"; base; run --cmd-file "$T/big.txt" "bw-guard" "w" "open"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'over 1 MiB' "$T/err" && ok "--cmd-file over 1 MiB: 22, no call" || bad "big cmd file: rc=$rc err=[$(cat "$T/err")]"
+
+# 19. --filer <lane>: each NEW row ends with a "filer: <lane>" cell (default 'fleet'); rows already on main are untouched,
+# and the marks (fixed, due, closed) still land in the fix cell, before the filer cell
+base; run --filer lane-a "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open | filer: lane-a |' ] && ok "--filer: the new row's last cell names the filer" || bad "filer: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+head -n 5 "$T/fx/file" | cmp -s - "$T/fx/base" && [ "$(wc -l < "$T/fx/file")" = 6 ] && ok "…the rows already on main are kept byte for byte" || bad "filer: base changed"
+base; run --dry-run --filer lane-a "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 0 ] && grep -qxF '| 2026-12-01 10:00 PST | the tool | it blocked a read | open | filer: lane-a |' "$T/out" && ok "--dry-run shows the filer cell, sends nothing" || bad "filer dry: rc=$rc out=[$(cat "$T/out")]"
+base; run --filer lane-a --cmd 'ls -la' "bw-output-guard.sh" "it blocked ls" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | bw-output-guard.sh | it blocked ls; cmd: ls -la | open | filer: lane-a |' ] && ok "--filer with --cmd: the command stays in the what-happened cell" || bad "filer cmd: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+# a value that is not a lane name, or an option on a path that writes no new row: 22 before any call
+for args in '--filer' '--filer||the tool|w|open' '--filer|a b|the tool|w|open' '--filer|a|b|the tool|w|open' '--filer|a;b|the tool|w|open' '--filer|1lane|the tool|w|open' \
+    '--filer|me@example.com|the tool|w|open' "--filer|$(printf 'a%.0s' $(seq 41))|the tool|w|open" '--filer|lane-a|--filer|lane-b|the tool|w|open' \
+    "--filer|lane-a|--row-file|$T/rows.md" '--filer|lane-a|--shipped|k|abc1234' '--filer|lane-a|--dated|k|2026-12-20|lane-a' '--filer|lane-a|--closed|k|why' '--filer|lane-a|--count'; do
+  base; printf '%s\n' '| 2026-12-01 | tool | what | open |' > "$T/rows.md"
+  IFS='|' read -r -a av <<< "$args"; run "${av[@]}"; rc=$?
+  [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] || { bad "filer args [${args//$T/…}]: rc=$rc err=[$(cat "$T/err")]"; continue; }
+  ok "--filer: 22, no call: [${args//$T/…}]"
+done
+# the same incident filed again by another filer, or against a row of the old four-cell shape, is still the same incident (4)
+base; run --filer lane-a "the tool" "it blocked a read" "open"; run --filer lane-b "the tool" "it blocked a read" "fixed"; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 1 ] && [ "$(grep -c 'it blocked a read' "$T/fx/file")" = 1 ] && ok "the same incident from another filer: refused (4), one copy" || bad "filer dup: rc=$rc puts=$(puts)"
+base; printf '%s\n' '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run --filer lane-a "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && ok "an old four-cell row of the same incident: refused (4), nothing written" || bad "filer vs old: rc=$rc puts=$(puts)"
+# marks on a row that carries a filer cell go into the fix cell, before the filer
+fbase() { base; printf '%s\n%s\n' '| 2026-12-02 | the tool | it blocked a read | open | filer: lane-a |' '| 2026-12-03 | other tool | it hung | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+fbase; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; fixed: abc1234 2026-12-01 | filer: lane-a |' ] && ok "--shipped on a filer row: the mark is in the fix cell, the filer cell stays last" || bad "filer shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+{ sed 6d "$T/fx/file"; } | cmp -s - <(sed 6d "$T/fx/base") && ok "…every other line kept byte for byte" || bad "filer shipped changed other lines"
+fbase; commit_json $'@@ -6,0 +7 @@\n+| 2026-12-02 | the tool | it blocked a read | open | filer: lane-a |'; run --shipped 685f6b1 abc1234; run --shipped 685f6b1 def5678; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; fixed: abc1234 2026-12-01; fixed: def5678 2026-12-01 | filer: lane-a |' ] && ok "--shipped by the commit that added a filer row, twice: found again with its marks" || bad "filer shipped sha: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+fbase; run --shipped "it blocked a read" abc1234; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 4 ] && ok "the same fix twice on a filer row: 4" || bad "filer shipped twice: rc=$rc"
+fbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-24 lane-b; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-24 lane-b | filer: lane-a |' ] && ok "--dated on a filer row, then re-dated: one due mark, in the fix cell" || bad "filer dated: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+fbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 4 ] && ok "the same due mark twice on a filer row: 4" || bad "filer dated twice: rc=$rc"
+fbase; run --closed "it blocked a read" 'by design'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; closed: by design 2026-12-01 | filer: lane-a |' ] && ok "--closed on a filer row: the mark is in the fix cell" || bad "filer closed: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+fbase; run --closed "it blocked a read" 'by design'; run --closed "it blocked a read" 'by design'; rc=$?
+[ "$rc" = 4 ] && ok "a filer row closed already: 4" || bad "filer closed twice: rc=$rc"
+fbase; run --closed "it blocked a read" 'by design'; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 22 ] && ok "a closed filer row is not dated (22)" || bad "filer closed then dated: rc=$rc"
+fbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --shipped "it blocked a read" abc1234; run --closed "other tool" 'gone'; run --count; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/out")" = "shipped=1 since=all marked=1 rows=3 dated=1 closed=1" ] && ok "--count reads the marks of a filer row" || bad "filer count: rc=$rc out=[$(cat "$T/out")]"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
