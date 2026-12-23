@@ -112,6 +112,17 @@ printf 'lucid\th1\tno\tsid-1\t%s\tm\nluna\th1\tyes\tsid-2\t/else\x01where\tm\n' 
 run DREAMTEAM_SRVWT_LANES="$T/lanes-ctlcwd"; has "a record whose cwd holds a control character is a fail" "$OUT" "malformed record(s), not six tab-separated fields of the registry's form (first at record 2)"
 printf 'lucid\th1\tno\tsid-1\t%s\tm\nluna\th1\tyes\t-\t/else where/a+b@c\t-\n' "$W/orphan" > "$T/lanes-goodform"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-goodform"; hasnt "a parked lane with a space, + and @ in its cwd is in the registry's form (control)" "$OUT" "malformed"
+# xreview #602 r7: records split on LF only (splitlines broke at \x1c and \r, dropping the control the form check must
+# see). A leading // is the same dir: the review said realpath keeps two leading slashes; Python 3.12 realpath folds them
+# (checked), so these two pin that, and stay green on the round-6 head too.
+printf '\034lucid\th1\tno\tsid-1\t%s\tm\n' "$W/orphan" > "$T/lanes-fs"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-fs"; has "a record led by \\x1c is a fail" "$OUT" "1 malformed record(s), not six tab-separated fields of the registry's form (first at record 1)"
+printf 'lucid\th1\tno\tsid-1\t%s\rx\tm\n' "$W/orphan" > "$T/lanes-cr"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-cr"; has "a cwd holding a CR is a fail" "$OUT" "1 malformed record(s), not six tab-separated fields of the registry's form (first at record 1)"
+printf 'lucid\th1\tno\tsid-1\t/%s\tm\n' "$W/orphan" > "$T/lanes-dslash"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-dslash"; hasnt "a lane cwd spelled //… keeps the dir" "$(cat "$T/list.tsv")" $'\torphan\t'
+has "the // run still lists the others (control)" "$OUT" " warn · 4 dirs under"
+run DREAMTEAM_SRVWT_BASE="/$W"; has "a base spelled //… still sees the lane inside it (control: 4 listed, lane-in kept)" "$OUT" " warn · 4 dirs under"
 printf '\n' >> "$T/lanes-blank"; cat "$T/lanes" >> "$T/lanes-blank"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-blank"; has "an empty line is no record (control)" "$OUT" " warn · 4 dirs under"
 # an owner value is escaped like a name: a non-UTF-8 byte in the owner map neither stops the write nor the line
@@ -232,6 +243,10 @@ run_copy; has "a reader with over 16 MiB of stdout is a fail, not a list" "$OUT"
   "lane-registry.sh list: its output could not be read (over 16 MiB of output)"
 printf '#!/bin/bash\nprintf "lucid\\th1\\tno\\tsid-1\\t/elsewhere\\tm\\n"\n' > "$C/scripts/lane-registry.sh"
 run_copy; has "a reader that works gives a warn, not a fail (control)" "$OUT" " warn · 5 dirs under"   # lane-in too: this reader's lane is elsewhere
+# records split on LF only (xreview #602 r7): str.splitlines() also breaks at \x1c-\x1e, \x85, \u2028 and \r, which
+# cut a control off a record before the form check could see it
+printf '#!/bin/bash\nprintf "\\034lucid\\th1\\tno\\tsid-1\\t/elsewhere\\tm\\n"\n' > "$C/scripts/lane-registry.sh"
+run_copy; has "a reader's record led by \\x1c is a fail, not a lane" "$OUT" "1 malformed record(s)"
 run DREAMTEAM_SRVWT_PROC="$T/no-proc"; has "no process table is a fail" "$OUT" "fail · could not read"
 run DREAMTEAM_SRVWT_OWNERS="$T/no-owners"; has "no owner map still lists, all unresolved" "$OUT" "owner map unreadable"
 run DREAMTEAM_SRVWT_BASE="$T/absent"; has "no base is ok" "$OUT" "srv-wt-stale-serialhub ok · no $T/absent on this host"

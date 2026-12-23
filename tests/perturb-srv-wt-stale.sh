@@ -153,5 +153,11 @@ m "a record's parked is not checked" $L ' or f[2] not in ("yes", "no")' ''
 m "a record's cwd is not checked"    $L '           or not RX_LANE_CWD.fullmatch(f[4])]' '           or False]'
 m "a cwd may hold any character"     $L 'RX_LANE_CWD = re.compile(r"/[A-Za-z0-9_./ +@-]*")' 'RX_LANE_CWD = re.compile(r"/.*", re.S)'
 m "a cwd prefix is enough"           $L 'RX_LANE_CWD.fullmatch' 'RX_LANE_CWD.match'
+# xreview #602 r7: records split on LF only, the seam file read without newline translation
+m "the seam file split by splitlines" $L 'return lf_lines(fh.read())' 'return fh.read().splitlines()'
+m "the reader split by splitlines"   $L 'return lf_lines(out.decode("utf-8", "surrogateescape"))' 'return out.decode("utf-8", "surrogateescape").splitlines()'
+m "the seam file translates newlines" $L 'errors="surrogateescape", newline="") as fh:' 'errors="surrogateescape") as fh:'
+# the review's "//" finding did not reproduce (Python 3.12 realpath folds a leading //): no code, so no mutant; two
+# suite cases pin the behaviour
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

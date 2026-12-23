@@ -146,6 +146,13 @@ def run_reader(cmd, secs):
     return rc, b"".join(out), bytes(kept), seen[0], (broke[0] if broke else None)
 
 
+def lf_lines(text):
+    """Records split on LF only, the lists' one delimiter (xreview #602 r7): str.splitlines() also breaks at \\r,
+    \\x1c-\\x1e, \\x85 and \\u2028, cutting a control off a record before the form check could see it. The empty
+    string after the final LF is dropped by the callers, which skip empty lines."""
+    return text.split("\n")
+
+
 def read_list(env, script, secs=60, err_path=None):
     """Lines of a seam file, else of `<script> list`. None when it cannot be read; WHY[env] then says why in
     allowlisted words (Flow 57001bd7: a fail with no reason on 12-22 19:59 could not be traced afterwards). The
@@ -153,12 +160,12 @@ def read_list(env, script, secs=60, err_path=None):
     path = os.environ.get(env, "")
     WHY.pop(env, None)
     try:
-        if path:
-            with open(path, encoding="utf-8", errors="surrogateescape") as fh:
-                return fh.read().splitlines()
+        if path:   # newline="": no universal-newline translation, so a CR in a field stays in it
+            with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                return lf_lines(fh.read())
         rc, out, err, seen, broke = run_reader(["bash", os.path.join(ROOT, "scripts", script), "list"], secs)
         if rc == 0 and broke is None:
-            return out.decode("utf-8", "surrogateescape").splitlines()
+            return lf_lines(out.decode("utf-8", "surrogateescape"))
         if broke is not None:   # the class name only: fixed text, never the error's message
             why = f"{script} list: its output could not be read ({broke})"
         elif rc is None:

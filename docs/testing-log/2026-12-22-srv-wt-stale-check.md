@@ -121,6 +121,18 @@ behaviour reds and two for the fail line's new wording); lane-registry 198/0. Pe
 `tests/perturb-lane-registry.sh` (a tab as a cwd character), all red; "a long record passes" repointed at the new line.
 Whole harness: 65 red, 0 still green, 0 not applied.
 
+**Cross-model round 7 (12-23, one round over the cap by the lead's ruling, CHANGES, two findings).** The PR it was
+asked on (#602) was closed and this branch reopened as a fresh PR, per the rule. (1) `str.splitlines()` broke a record
+at `\x1c`-`\x1e`, `\x85`, `\u2028` and `\r` (and the seam file was read with universal newlines), so a control at the
+front of a name was cut off before the form check: both branches of `read_list` now split on LF only (`lf_lines`) and
+the seam file is opened with `newline=""`. New cases: a record led by `\x1c` (seam file and a stub reader) and a cwd
+holding a CR, each a fail; 3 red against the round-6 head 4d8054b2 (112/3), 115/0 here. (2) "realpath keeps exactly
+two leading slashes, so a lane cwd spelled `//…` never matches": not reproduced. Python 3.12.3's realpath folds a
+leading `//` (checked: `//tmp/x` gives `/tmp/x`), so no code changed; two cases pin it (a `//` lane cwd keeps its dir,
+a `//` base still sees the lane inside it), green on 4d8054b2 too. Mutants: three new, all red (the seam file split by
+splitlines, the reader split by splitlines, the seam file translates newlines). Whole harness: 68 red, 0 still green,
+0 not applied.
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).
