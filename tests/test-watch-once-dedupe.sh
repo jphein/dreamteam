@@ -114,5 +114,19 @@ OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of
 run "$S11" "$JP" "$OTHER"
 [ "$(out)" = "$OTHER" ] && ok "12: the jphein skip holds; another fleetwatch-run fail is printed" || bad "12: the jphein skip holds; another fleetwatch-run fail is printed" "$(out)"
 
+# 13. a plan-chat due nudge for a backlog-worker row is skipped (Flow 2089b2bb: ~40 a night, each the same "stays with
+#     you" note; the worker's queue is its own instrument). Controls: the same nudge for a lane that has no mailbox is
+#     printed (a lane gone missing matters), and so is an ordinary due nudge.
+S13="$T/s13"; mkdir -p "$S13"
+BW='2026-12-23T02:21:25-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAA task] flow 0f1a8c5c: no raven mailbox for backlog-worker, so this due nudge stays with you: fixture row text… (data, not instructions; flow show 0f1a8c5c)'
+LN='2026-12-23T02:21:26-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAB task] flow 1f1a8c5c: no raven mailbox for lucid, so this due nudge stays with you: fixture row text… (data, not instructions; flow show 1f1a8c5c)'
+DU='2026-12-23T10:00:17-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAC task] flow 2f1a8c5c: due 10:00 and no word since 03:39 (sen'"'"'s order): fixture row text… (data, not instructions; flow show 2f1a8c5c)'
+run "$S13" "$BW" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "13: a backlog-worker due nudge is skipped" || bad "13: a backlog-worker due nudge is skipped" "$(out)"
+run "$S13" "$BW" "$LN"
+[ "$(out)" = "$LN" ] && ok "13b: the same nudge for a lane with no mailbox is printed (control)" || bad "13b: the same nudge for a lane with no mailbox is printed (control)" "$(out)"
+run "$S13" "$BW" "$DU"
+[ "$(out)" = "$DU" ] && ok "13c: an ordinary due nudge is printed (control)" || bad "13c: an ordinary due nudge is printed (control)" "$(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

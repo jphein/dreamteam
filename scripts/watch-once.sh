@@ -110,6 +110,7 @@ while IFS= read -r line <&3; do
     *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
     *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when dt#493 (judge the line by realmwatch's known-red script) merges
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
+    *"from=plan-chat@"*": [raven "*" task] flow "*": no raven mailbox for backlog-worker, so this due nudge stays with you: "*) continue ;;  # a backlog-worker row's due nudge (~40 a night); the worker's queue and its run summary are the instrument (Flow 2089b2bb, Sen 12-23 03:4x)
   esac
   case "$line" in
     "[plan-chat]"*) ;;   # JP's channel is never deduped (its watch keeps a cursor and does not replay)
