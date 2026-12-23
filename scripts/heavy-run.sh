@@ -19,7 +19,7 @@
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
+# Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH, or behind a mise shim with no version set (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
@@ -146,7 +146,10 @@
 #   Appended, so a tool the caller's PATH already finds is still the one that runs. Then, before a ticket or a slot: a
 #   job that runs cargo, rustc or go (`go build`, `go test` ...), in its CMD words or on a non-comment line of a file
 #   it names (one level, like the perturb bar), and whose compiler is still on no PATH, is 69 with one line naming the
-#   compiler; CMD never runs. A job that runs none of them is not asked. The look is by name, not a proof. A job's
+#   compiler; CMD never runs. A job that runs none of them is not asked. The look is by name, not a proof. When the
+#   compiler found is a mise shim (in a mise/shims dir, or a link to the mise binary), it is asked for its version in
+#   the job's cwd (`go version`, `cargo --version`; 30 s); a shim with no version set for its tool exits nonzero, and
+#   the run is 69 with one line naming the shim and its first error line. A real binary is not asked. A job's
 #   own exit 127 (command not found) is its status, never 0.
 #
 # --expect-artifact PATH (repeatable; opt-in, the hook a build gate adopts: its job passes the binary it built). PATH is
@@ -390,7 +393,16 @@ if [ "$PROBE" = 0 ]; then
   for c in cargo rustc go; do
     re="$pre$c$post"; [ "$c" != go ] || re="${pre}go[[:space:]]+(build|test|run|vet|install|generate|mod|tool|list|env|version|get|work|clean|fmt)$post"
     grep -qE -- "$re" <<< "$jobtext" || continue
-    type -P "$c" > /dev/null 2>&1 || { echo "heavy-run: the job runs $c, and no $c is on its PATH on ${MYID:-this host} (its PATH plus the toolchain dirs: $(clean "$TP" 200)); CMD not run" >&2; exit 69; }
+    cp=$(type -P "$c" 2>/dev/null) || { echo "heavy-run: the job runs $c, and no $c is on its PATH on ${MYID:-this host} (its PATH plus the toolchain dirs: $(clean "$TP" 200)); CMD not run" >&2; exit 69; }
+    # a mise shim is on PATH whether or not a version is set for its tool: ask it (here, the job's cwd, so a local
+    # mise config counts). A real binary is not asked.
+    case "$cp" in */mise/shims/*) shim=1 ;; *) shim=0; [ "$(basename -- "$(readlink -f -- "$cp" 2>/dev/null)")" != mise ] || shim=1 ;; esac
+    if [ "$shim" = 1 ]; then
+      vargs=(--version); [ "$c" != go ] || vargs=(version)
+      if ! verr=$(timeout -k 5 30 "$cp" "${vargs[@]}" 2>&1 >/dev/null); then
+        echo "heavy-run: the job runs $c, and the $c on its PATH on ${MYID:-this host} is a mise shim that resolves to no version ($(clean "$cp" 200): $(clean "$(head -1 <<<"$verr")" 200)); CMD not run" >&2; exit 69
+      fi
+    fi
   done
 fi
 POLL=${HEAVY_RUN_POLL:-60}
