@@ -404,7 +404,7 @@ fi
 grep -q '^| unpushed-commits |' "$ROOT/docs/CHECKS.md" && ok || bad "docs/CHECKS.md has no row"
 # 7. what the CHECK believes about a bundle (xreview round 1 on PR 379; Sen 23:29 ruling B)
 cut_after_header() {   # cut_after_header <bundle> <out>: cut a few bytes into the PACK payload (`git bundle verify` and `list-heads` still accept that)
-  local off; off=$(grep -a -b -m1 -o '^PACK' "$1" | head -n 1 | cut -d: -f1); head -c $((off + 16)) "$1" > "$2"
+  local off; off=$(grep -a -b -m1 -o '^PACK' "$1" | sed -n 1p | cut -d: -f1); head -c $((off + 16)) "$1" > "$2"
 }
 mkrepo7() { rm -rf "${P:?}/${1:?}"; git init -q -b main "$P/$1"; commit "$P/$1" first 30; }
 fresh7() { rm -rf "${BD:?}"; mkdir -p "$BD"; rm -f "${HELD:?}"; }

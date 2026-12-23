@@ -150,7 +150,7 @@ W=$(mktemp -d "${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/friction-row.
 trap 'rm -rf -- "${W:?}"' EXIT
 
 http_status() {  # the HTTP status gh reported, and nothing else of its text
-  local s; s=$(grep -oE 'HTTP [0-9]{3}' "$W/err" 2>/dev/null | head -n 1)
+  local s; s=$(grep -m1 -oE 'HTTP [0-9]{3}' "$W/err" 2>/dev/null); s=${s%%$'\n'*}   # -m1: no head to break the pipe
   printf '%s' "${s:-no HTTP status}"
 }
 who() {
@@ -238,7 +238,7 @@ fi
 if [ "$MODE" = row ]; then
 N=$(grep -c '' "$W/rows"); [ "$N" -gt 0 ] || die 22 "no row to append"
 # every line a whole table row: starts with "| ", ends with " |", at least four cells
-BAD=$(grep -vnE '^\| .+ \| .+ \| .+ \| .+ \|$' "$W/rows" | head -1 || true)
+BAD=$(grep -vnE '^\| .+ \| .+ \| .+ \| .+ \|$' "$W/rows" | sed -n 1p || true)
 [ -z "$BAD" ] || die 22 "not a whole table row (| date | tool | what happened | fix |): line ${BAD%%:*}"
 public_check "$W/rows"
 # a guard's or hook's row in a row file carries its own cmd: field (the three-argument form checked this above)

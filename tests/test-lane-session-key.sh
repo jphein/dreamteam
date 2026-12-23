@@ -305,7 +305,7 @@ ran=$(cd "$T" && ls ran.* 2>/dev/null | tr '\n' ' '); leak=$(cd "$T" && ls fd9.h
 # (finding 3) the seconds each bound is given: 1-9999 as is, anything else 10 (0 would disable timeout(1))
 targ() {   # targ VAR VALUE PROG: the seconds the helper gave timeout(1) in front of PROG
   rm -f "$T/targs"; go PATH="$T/probe:$T/bin:$PATH" TARGS="$T/targs" "$1=$2"
-  grep "^--kill-after=1|[^|]*|$3|" "$T/targs" 2>/dev/null | head -n 1 | cut -d'|' -f2
+  grep "^--kill-after=1|[^|]*|$3|" "$T/targs" 2>/dev/null | sed -n 1p | cut -d'|' -f2
 }
 for pr in "LANE_TMUX_SECS tmux" "LANE_ENV_READ_SECS bash"; do
   set -- $pr
