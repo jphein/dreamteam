@@ -11,6 +11,8 @@ trap 'rm -rf -- "$T"' EXIT
 pass=0; fail=0
 ok() { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+# fixtures made by the tests are 0755: a group-writable samples directory is refused (r2 #1), whatever umask the host has
+umask 022
 mkdir -p "$T/checks" "$T/tmp"
 # the direct calls below (no run) must not write the real samples file either
 export DREAMTEAM_TMP_STATE="$T/state/s" XDG_STATE_HOME="$T/xdg"
@@ -82,9 +84,9 @@ case "$(line)" in "CHECK tmp-usage-h fail · "*"threshold"*) ok "RISE_N 1 is ref
 run DREAMTEAM_TMP_RISE_WINDOW=x >/dev/null
 case "$(line)" in "CHECK tmp-usage-h fail · "*"threshold is not a whole number"*) ok "a non-number window is refused" ;; *) bad "window x: $(line)" ;; esac
 
-# 5. samples it cannot save: at least warn, and the line says so (growth would go unseen)
+# 5. no directory the samples can live in: no lock either, so nothing is measured; a fail line says why (r2 #2)
 fresh; dfx 524288 104858 20; run DREAMTEAM_TMP_STATE="$T/df/under-a-file" >/dev/null
-case "$(line)" in "CHECK tmp-usage-h warn · "*"NOT SAVED"*) ok "unsaved samples make ok a warn, named" ;; *) bad "unsaved: $(line)" ;; esac
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*) ok "no directory for the samples (so no lock): fail, nothing measured, named" ;; *) bad "unsaved: $(line)" ;; esac
 
 # 6. the shapes, by SIZE (its own du), each with its count: many tiny entries lose to one big one
 rm -rf "$T/tmp"; mkdir -p "$T/tmp"
@@ -166,7 +168,7 @@ fresh; mkdir -p "$T/state/s"; run >/dev/null
 case "$(line)" in "CHECK tmp-usage-h warn · "*"NOT SAVED"*) ok "a directory at the samples path: warn, named" ;; *) bad "dir line: $(line)" ;; esac
 fresh; mkdir -p "$T/state"; chmod 777 "$T/state"; run >/dev/null
 [ ! -e "$T/state/s" ] && ok "a world-writable directory: no samples written" || bad "wrote into a 777 dir"
-case "$(line)" in "CHECK tmp-usage-h warn · "*"NOT SAVED"*"others can write"*) ok "a world-writable directory: warn, named" ;; *) bad "777: $(line)" ;; esac
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*"others can write"*) ok "a world-writable directory: fail, nothing measured, named" ;; *) bad "777: $(line)" ;; esac
 chmod 700 "$T/state"
 fresh; mkdir -p "$T/real"; ln -s "$T/real" "$T/state"; run >/dev/null
 [ -z "$(ls -A "$T/real")" ] && ok "a linked directory: nothing written through it" || bad "wrote through a dir link"
@@ -221,6 +223,47 @@ fi
 chmod 700 "$T/tmp/locked"; rm -rf "$T/tmp/locked"
 fresh; run >/dev/null
 case "$(line)" in *"du rc"*|*"PARTIAL"*|*"of what du read"*) bad "a clean du marked partial: $(line)" ;; *"biggest: "*) ok "a clean du is not marked" ;; *) bad "clean du: $(line)" ;; esac
+
+# 17. r2 #1: the samples' directory and every directory above it are root's or ours and nobody else can write them
+#     (a group of our own name is not proof the group is private; a sticky directory may be others'-writable, since
+#     it keeps them from renaming what is ours), and no link on the way. r2 #2: without that directory there is no
+#     lock, and without the lock nothing is measured: a fail line says why, so no run publishes out of order.
+fresh; mkdir -p "$T/state"; chmod 770 "$T/state"; dfx 524288 104858 20; run >/dev/null
+[ ! -e "$T/state/s" ] && ok "a group-writable directory (even our own group's name): no samples written" || bad "wrote into a 770 dir"
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*"others can write"*) ok "a group-writable directory: fail, nothing measured, named" ;; *) bad "770: $(line)" ;; esac
+case "$(line)" in *"% of "*) bad "measured without a lock: $(line)" ;; *) ok "a group-writable directory: no measurement published" ;; esac
+chmod 1777 "$T/state"; run >/dev/null
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*"others can write"*) ok "a sticky world-writable samples directory itself is still refused" ;; *) bad "sticky own dir: $(line)" ;; esac
+chmod 700 "$T/state"
+run DREAMTEAM_TMP_STATE=/proc/tmp-usage-samples >/dev/null
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*"/proc is not this user's own"*) ok "a directory that is root's: fail, named" ;; *) bad "root's dir: $(line)" ;; esac
+mkdir -p "$T/open/st"; chmod 700 "$T/open/st"; chmod 777 "$T/open"; run DREAMTEAM_TMP_STATE="$T/open/st/s" >/dev/null
+[ ! -e "$T/open/st/s" ] && ok "a directory of ours under a world-writable parent: no samples written" || bad "wrote under a 777 parent"
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*"$T/open "*) ok "a world-writable parent: fail, the parent named" ;; *) bad "777 parent: $(line)" ;; esac
+chmod 755 "$T/open"
+mkdir -p "$T/sticky"; chmod 1777 "$T/sticky"; run DREAMTEAM_TMP_STATE="$T/sticky/st/s" >/dev/null
+[ -s "$T/sticky/st/s" ] && [ "$(stat -c %a "$T/sticky/st")" = 700 ] && ok "under a sticky world-writable parent (like /tmp): saved, 0700" || bad "sticky: $(ls -la "$T/sticky/st" 2>&1)"
+case "$(line)" in "CHECK tmp-usage-h ok · "*) ok "a sticky parent is trusted" ;; *) bad "sticky line: $(line)" ;; esac
+mkdir -p "$T/realp"; ln -s "$T/realp" "$T/lnk"; run DREAMTEAM_TMP_STATE="$T/lnk/st/s" >/dev/null
+[ ! -e "$T/realp/st/s" ] && ok "a link above the directory: nothing written through it" || bad "wrote through a parent link"
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*"link"*) ok "a link above the directory: fail, named" ;; *) bad "parent link: $(line)" ;; esac
+
+# 18. r2 #2: a lock that is not a regular file is neither opened (a FIFO would block before flock's wait) nor followed
+fresh; mkdir -p "$T/state"; chmod 700 "$T/state"; mkfifo "$T/state/s.lock"
+timeout 20 bash -c "$(declare -f run); NOW=$NOW; T=$T; S=$S; run" >/dev/null; rc=$?
+[ $rc -ne 124 ] && [ -p "$T/state/s.lock" ] && [ ! -e "$T/state/s" ] && ok "a FIFO lock: not waited on, nothing saved" || bad "fifo lock: rc=$rc"
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*"lock"*) ok "a FIFO lock: fail, nothing measured, named" ;; *) bad "fifo lock line: $(line)" ;; esac
+fresh; mkdir -p "$T/state"; chmod 700 "$T/state"; printf 'keep\n' > "$T/victim3"; ln -s "$T/victim3" "$T/state/s.lock"; run >/dev/null
+[ "$(cat "$T/victim3")" = keep ] && [ ! -e "$T/state/s" ] && ok "a linked lock: target untouched, nothing saved" || bad "linked lock: $(cat "$T/victim3")"
+case "$(line)" in "CHECK tmp-usage-h fail · "*"nothing measured"*"lock"*) ok "a linked lock: fail, nothing measured (no unlocked publish)" ;; *) bad "linked lock line: $(line)" ;; esac
+case "$(line)" in *"% of "*) bad "measured without a lock: $(line)" ;; *) ok "a linked lock: no measurement published" ;; esac
+
+# 19. r2 #3: sizes join on the raw names; only the shown shape is escaped, so two names that escape alike count once each
+rm -rf "$T/tmp"; mkdir -p "$T/tmp"
+head -c 102400 /dev/zero > "$T/tmp/writer"$'\n'"log"; head -c 102400 /dev/zero > "$T/tmp/writer?log"
+fresh; dfx 524288 104858 20; run >/dev/null; l=$(line)
+case "$l" in *"biggest: writer?log 20"?"K (2)"*) ok "two names that escape alike: 200K (2), not 400K" ;; *) bad "collision: $l" ;; esac
+case "$l" in *"du sees 20"?"K)"*) ok "collision: du sees 200K" ;; *) bad "collision du sees: $l" ;; esac
 
 # 10. bad argument
 DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_TMP_PATH="$T/tmp" DREAMTEAM_TMP_DF_FILE="$T/df" bash "$S" --nope >/dev/null 2>&1; rc=$?

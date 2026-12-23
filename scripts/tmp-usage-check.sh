@@ -66,33 +66,56 @@ FP=$((10#$FP)); WP=$((10#$WP)); RW=$((10#$RW)); now=$((10#$now))
   || { check_line "$NAME" fail "a threshold is out of range (WARN_PCT $WP, FAIL_PCT $FP, RISE_WINDOW $RW: need 0 <= WARN < FAIL <= 100 and a window of 60 s or more)" "$OWNER"; exit $?; }
 [ -d "$P" ] || { check_line "$NAME" fail "$P is not a directory" "$OWNER"; exit $?; }
 
-# The samples' home (r1 #1): a real directory of this user's own that no one else can write (others never; the group
-# only when it is this user's own private group), so nobody else can plant a link or a FIFO where the run writes.
-# Made 0700 when absent. Anything else: the samples are not read or written, and the line says why (at least warn).
+# The samples' home (r1 #1, r2 #1): a directory of this user's own that nobody else can write, under directories that
+# are all root's or this user's and that nobody else can write either, with no link anywhere on the path. A group
+# write bit is refused whatever the group is called: a group named after the user may still have other members. A
+# sticky directory (like /tmp) may be others'-writable, because the sticky bit keeps them from renaming or removing
+# what is ours inside it. So nobody else can plant a link or a FIFO, or swap the directory, where the run writes.
+# Made 0700 when absent.
 SD=$(dirname -- "$STATE"); SB=$(basename -- "$STATE")
-me=$(id -un)
+uid=$(id -u)
+sd_why=""
 sd_ok() {
-  [ -d "$SD" ] && [ ! -L "$SD" ] && [ -O "$SD" ] || return 1
-  local m g; m=$(stat -c %a -- "$SD" 2>/dev/null) && g=$(stat -c %G -- "$SD" 2>/dev/null) || return 1
-  [ $((8#$m & 8#002)) -eq 0 ] || return 1
-  [ $((8#$m & 8#020)) -eq 0 ] || [ "$g" = "$me" ]
+  local lex canon d m o rest
+  lex=$(realpath -s -m -- "$SD" 2>/dev/null) && canon=$(realpath -e -- "$SD" 2>/dev/null) && [ -d "$canon" ] \
+    || { sd_why="its directory $SD is missing or not a directory"; return 1; }
+  [ "$lex" = "$canon" ] || { sd_why="its directory's path $SD goes through a link"; return 1; }
+  [ -O "$canon" ] || { sd_why="its directory $canon is not this user's own"; return 1; }
+  d="/"; rest="${canon#/}"
+  while :; do
+    read -r o m < <(stat -c '%u %a' -- "$d" 2>/dev/null) || { sd_why="cannot read $d"; return 1; }
+    [[ "$m" =~ ^[0-7]{1,4}$ ]] && [[ "$o" =~ ^[0-9]+$ ]] || { sd_why="cannot read $d"; return 1; }
+    [ "$o" = 0 ] || [ "$o" = "$uid" ] || { sd_why="$d is neither root's nor this user's"; return 1; }
+    if [ $((8#$m & 8#022)) -ne 0 ]; then
+      { [ "$d" != "$canon" ] && [ $((8#$m & 8#1000)) -ne 0 ]; } || { sd_why="$d : others can write it"; return 1; }
+    fi
+    [ -n "$rest" ] || break
+    d="${d%/}/${rest%%/*}"; case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+  done
 }
 # shellcheck disable=SC2174 # only the samples directory itself must be 0700; parents keep the umask
 [ -e "$SD" ] || [ -L "$SD" ] || mkdir -p -m 700 -- "$SD" 2>/dev/null
-nosave=""
-sd_ok || nosave="its directory is not this user's own (or others can write it)"
+nolock=""
+sd_ok || nolock="$sd_why"
 
-# One run at a time (r1 #2): the measurement, the history and the line are one transaction under a lock in that
-# directory, so two runs never read the same history, overwrite each other's samples or publish out of order.
-if [ -z "$nosave" ]; then
-  if [ -L "$SD/$SB.lock" ] || ! exec 8>> "$SD/$SB.lock"; then nosave="cannot open its lock"
+# One run at a time (r1 #2, r2 #2): the measurement, the history and the line are one transaction under a lock in that
+# directory, so two runs never read the same history, overwrite each other's samples or publish out of order. The
+# lock must be a regular file (or absent) before it is opened: a FIFO would block the open itself, before flock's
+# bounded wait. Nobody else can write the trusted directory, so nothing can swap it between the test and the open.
+# Without the lock the run measures NOTHING and publishes a fail line that says why: a line with no measurement in it
+# cannot overwrite a newer one. A lock another run holds past the wait: nothing is published, exit 75.
+L="$SD/$SB.lock"
+if [ -z "$nolock" ]; then
+  if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then nolock="its lock $L is not a regular file"
+  elif ! exec 8>> "$L"; then nolock="cannot open its lock $L"
   elif ! flock -w "$LW" 8; then echo "tmp-usage-check: another run held the lock for $LW s; nothing done" >&2; exit 75
   fi
 fi
+[ -z "$nolock" ] || {
+  check_line "$NAME" fail "cannot run one at a time, so nothing measured: $nolock (samples $STATE)" "$OWNER"; exit $?; }
+nosave=""
 # a run killed between its temp file and the rename leaves the temp behind: ours, a regular file, removed here
-if [ -z "$nosave" ]; then
-  for f in "$SD/.$SB".??????; do [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && rm -f -- "$f"; done
-fi
+for f in "$SD/.$SB".??????; do [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && rm -f -- "$f"; done
 
 # the clock is read after the lock, so runs that waited on each other still record their samples in order
 [ "$now" -gt 0 ] || now=$(date +%s)
@@ -149,30 +172,32 @@ trend=$(printf '%s\n' "$samples" | while read -r _ u; do printf '%s ' "$(human "
 trend="${trend% }"
 
 # Entries at depth 1 and du -x of each, both read NUL-separated (r1 #5): a name in /tmp is chosen by any local user,
-# so newlines, tabs and control bytes become "?" before any parsing, and a shape is cut at 40 characters on the line.
+# so a shape is cut at 40 characters on the line, and newlines, tabs and control bytes become "?" for display ONLY
+# (r2 #3): sizes are joined on the raw name (a bash associative array holds any byte but NUL), and each entry is
+# counted once, so two names that escape alike ("a\nb" and "a?b") are two entries with their own sizes.
 # du's exit is kept (r1 #6): a timeout or an unreadable entry marks the sizes as partial instead of passing them off.
-names=() dul=() durc=""
-while IFS= read -r -d '' f; do names+=("${f//[[:cntrl:]]/?}"); done < <(find "$P" -mindepth 1 -maxdepth 1 -printf '%f\0' 2>/dev/null)
-n=${#names[@]}
+raw=() names=() durc="" seen=0
+declare -A kb=()
+while IFS= read -r -d '' f; do raw+=("$f"); done < <(find "$P" -mindepth 1 -maxdepth 1 -printf '%f\0' 2>/dev/null)
+n=${#raw[@]}
 while IFS= read -r -d '' rec; do
   case "$rec" in "RC "*) durc=${rec#RC }; continue ;; esac
   k=${rec%%$'\t'*}; f=${rec#*$'\t'}
-  [[ "$k" =~ ^[0-9]+$ ]] || continue
+  [[ "$k" =~ ^[0-9]{1,15}$ ]] || continue
   [ "$f" = "$P" ] && continue
-  f=${f#"$P"/}; dul+=("$k"$'\t'"${f//[[:cntrl:]]/?}")
+  f=${f#"$P"/}; kb[$f]=$(( ${kb[$f]:-0} + 10#$k )); seen=$(( seen + 10#$k ))
 done < <(ionice -c3 nice -n 15 timeout 60 du -0 -x -a -k -d 1 -- "$P" 2>/dev/null; printf 'RC %s\0' "$?")
+for f in "${raw[@]}"; do names+=("${kb[$f]:-0}"$'\t'"${f//[[:cntrl:]]/?}"); done
 case "$durc" in
   0) dunote="" ;;
   124|137) dunote="du timed out after 60 s: sizes PARTIAL" ;;
   *) dunote="du rc ${durc:-?}: entries it could not read are not counted" ;;
 esac
-seen=$(printf '%s\n' "${dul[@]}" | awk -F '\t' 'NF >= 2 { s += $1 } END { print s + 0 }')
 TAB=$(printf '\t')
 shapes=$(awk -F '\t' '
-  FNR == NR { if (NF >= 2) kb[$2] += $1; next }
-  NF == 0 { next }
+  NF < 2 { next }
   {
-    s = $0; k = kb[s] + 0; sh = ""
+    k = $1 + 0; s = substr($0, index($0, "\t") + 1); sh = ""   # one record per entry: size, shown name
     if (s ~ /^tmp[a-z0-9_]{8}$/) sh = "tmp*"                         # Python mkdtemp/mkstemp
     else {
       out = ""; rest = s
@@ -188,7 +213,7 @@ shapes=$(awk -F '\t' '
     if (length(sh) > 40) sh = substr(sh, 1, 39) "~"
     size[sh] += k; cnt[sh]++
   }
-  END { for (sh in cnt) printf "%d\t%d\t%s\n", size[sh], cnt[sh], sh }' <(printf '%s\n' "${dul[@]}") <(printf '%s\n' "${names[@]}") \
+  END { for (sh in cnt) printf "%d\t%d\t%s\n", size[sh], cnt[sh], sh }' <(printf '%s\n' "${names[@]}") \
   | sort -t "$TAB" -k1,1nr -k2,2nr -k3,3 | head -3 \
   | while IFS="$TAB" read -r k c sh; do printf '%s %s (%s), ' "$sh" "$(human "$k")" "$c"; done)
 shapes="${shapes%, }"

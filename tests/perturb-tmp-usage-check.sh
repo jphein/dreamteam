@@ -41,12 +41,12 @@ m "bad threshold accepted"      '[[ "$FP" =~ ^[0-9]{1,3}$ ]] && [[ "$WP" =~ ^[0-
 m "missing path passes"         '[ -d "$P" ] || {' 'true || {'
 m "garbled df is ok"            '|| { check_line "$NAME" fail "df gave no usable answer' '|| { check_line "$NAME" ok "df gave no usable answer'
 m "pct not validated"           '[[ "${pct:-}" =~ ^[0-9]{1,3}$ ]] &&' 'true &&'
-m 'no entry count'                   'n=${#names[@]}' 'n=0'
+m 'no entry count'                   'n=${#raw[@]}' 'n=0'
 m "two shapes only"             '| head -3 \' '| head -2 \'
 m "shapes by count"             '-k1,1nr -k2,2nr -k3,3' '-k2,2nr -k1,1nr -k3,3'
 m "smallest shape first"        '-k1,1nr -k2,2nr -k3,3' '-k1,1n -k2,2nr -k3,3'
-m "du not summed"               '{ s += $1 }' '{ s += 0 }'
-m 'sizes not joined'                 'kb[$2] += $1' 'kb["x"] += $1'
+m "du not summed"               'seen=$(( seen + 10#$k ))' 'seen=$(( seen + 0 ))'
+m 'sizes not joined'                 'names+=("${kb[$f]:-0}"' 'names+=("0"'
 m "digits not a random tail"    'if (seg ~ /[0-9]/ ||' 'if (seg ~ /[@]/ ||'
 m 'no shapes in the line'            '[ -n "$shapes" ] && fact="$fact; biggest' '[ -z "$shapes" ] && fact="$fact; biggest'
 m "percent not in the fact"     'fact="$mnt $pct% of' 'fact="$mnt of'
@@ -57,12 +57,6 @@ m 'window under a minute'            '[ "$RW" -ge 60 ]' '[ "$RW" -ge 0 ]'
 m 'warn above fail'                  '[ "$WP" -lt "$FP" ]' 'true'
 m 'fail over 100'                    '[ "$FP" -le 100 ]' 'true'
 m 'leading zero octal'               'FP=$((10#$FP)); WP=$((10#$WP))' 'FP=$(($FP)); WP=$(($WP))'
-m 'others may write the dir'         '[ $((8#$m & 8#002)) -eq 0 ] || return 1' 'true || return 1'
-# A plain "drop ! -L" is equivalent: stat -c %a reads a link's own mode, 777, which the others-write test refuses. So
-# the mutant also dereferences stat, which is what a later edit could plausibly do; only the -L test then stands.
-m 'linked dir trusted'               '[ -d "$SD" ] && [ ! -L "$SD" ] && [ -O "$SD" ] || return 1
-  local m g; m=$(stat -c %a -- "$SD"' '[ -d "$SD" ] && [ -O "$SD" ] || return 1
-  local m g; m=$(stat -L -c %a -- "$SD"'
 m 'link at the samples path'         'if [ -L "$STATE" ] || [ ! -f "$STATE" ] || [ ! -O "$STATE" ]' 'if [ ! -f "$STATE" ] || [ ! -O "$STATE" ]'
 m 'dir made 0755'                    'mkdir -p -m 700 --' 'mkdir -p --'
 m 'stale temp kept'                  '[ -O "$f" ] && rm -f -- "$f"; done' '[ -O "$f" ] && :; done'
@@ -75,11 +69,22 @@ m 'order not checked'                'k > 0 && $1 + 0 <= last + 0 { bad =' '0 { 
 m 'same second kept'                 '      $1 + 0 == now + 0 { next }
 ' ''
 m 'dropped not counted'              '[ "${old:-0}" -gt 0 ] && fact=' '[ "${old:-0}" -gt 99 ] && fact='
-m 'raw names'                        'names+=("${f//[[:cntrl:]]/?}")' 'names+=("$f")'
-m 'raw du names'                     'dul+=("$k"$'"'"'\t'"'"'"${f//[[:cntrl:]]/?}")' 'dul+=("$k"$'"'"'\t'"'"'"$f")'
+m 'raw names'                        '"${f//[[:cntrl:]]/?}"); done' '"$f"); done'
 m 'long shape not cut'               'if (length(sh) > 40)' 'if (0)'
 m 'du not NUL'                       'du -0 -x -a -k -d 1' 'du -x -a -k -d 1'
 m 'du rc ignored'                    'case "$durc" in' 'case 0 in'
 m 'biggest not qualified'            'biggest${dunote:+ of what du read}: ' 'biggest: '
+# xreview #625 r2
+m 'group may write the dir'          'if [ $((8#$m & 8#022)) -ne 0 ]; then' 'if [ $((8#$m & 8#002)) -ne 0 ]; then'
+m 'others may write a parent'        '{ [ "$d" != "$canon" ] && [ $((8#$m & 8#1000)) -ne 0 ]; }' '{ [ "$d" != "$canon" ]; }'
+m 'sticky parent refused'            '&& [ $((8#$m & 8#1000)) -ne 0 ]; }' '&& false; }'
+m 'sticky dir itself trusted'        '{ [ "$d" != "$canon" ] &&' '{ true &&'
+m 'parents not walked'               '[ -n "$rest" ] || break' 'break'
+m 'link in the path trusted'         '[ "$lex" = "$canon" ] ||' 'true ||'
+m 'dir not ours trusted'             '[ -O "$canon" ] ||' 'true ||'
+m 'fifo lock opened'                 'if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then' 'if [ -L "$L" ]; then'
+m 'linked lock followed'             'if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then' 'if false; then'
+m 'unlocked run measures'            '[ -z "$nolock" ] || {' 'true || {'
+m 'du keyed by shown name'           'f=${f#"$P"/}; kb[$f]=' 'f=${f#"$P"/}; f=${f//[[:cntrl:]]/?}; kb[$f]='
 echo "perturb tmp-usage: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
