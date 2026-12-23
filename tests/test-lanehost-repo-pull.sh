@@ -29,6 +29,10 @@ class H(http.server.BaseHTTPRequestHandler):
         with open(os.path.join(root, "hits"), "a") as f: f.write(self.path + "\n")
         body = b""; status = 200
         fp = os.path.join(root, self.path.lstrip("/"))
+        # ./flip N with <answer>.after: requests past the Nth to this path get the .after answer (#627 r1 #1, a resume)
+        if os.path.isfile(os.path.join(root, "flip")) and os.path.isfile(fp + ".after"):
+            seen = sum(1 for l in open(os.path.join(root, "hits")) if l.strip() == self.path)
+            if seen > int(open(os.path.join(root, "flip")).read()): fp = fp + ".after"
         if self.path.startswith("/rest/") and os.path.isfile(fp):
             body = open(fp, "rb").read()
             if os.path.isfile(os.path.join(root, "status")): status = int(open(os.path.join(root, "status")).read())
@@ -45,7 +49,9 @@ python3 -I "$TMP/fakest.py" "$TMP/st" "$port" >/dev/null 2>&1 & SRV=$!
 python3 -I "$TMP/fakest.py" "$TMP/st2" "$port2" >/dev/null 2>&1 & SRV2=$!
 trap '[ -n "$SRV" ] && kill "$SRV" "$SRV2" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
 export LANEHOST_ST_CONFIG="$TMP/st/config.xml"
-folder() { printf '%s\n' "$1" > "$TMP/st/rest/config/folders/projects"; }
+folder() {   # the folder's answer; an object without "path" gets $TMP, which holds every test tree (#627 r1 #2)
+  local j; j=$(printf '%s' "$1" | jq -c --arg p "$TMP" 'if type == "object" and (has("path") | not) then .path = $p else . end' 2>/dev/null) || j=$1
+  printf '%s\n' "$j" > "$TMP/st/rest/config/folders/projects"; }
 for pp in "$port" "$port2"; do for _ in $(seq 50); do timeout -k 2 3 curl -q --noproxy '*' -s -m 1 "http://127.0.0.1:$pp/" >/dev/null && break; sleep 0.1; done; done
 
 # --- an origin with history, and clones in a lane-host-shaped Projects dir --------------------------------------
@@ -389,6 +395,72 @@ runs "gone27=old gap, row 12345678;priv=credential gap, row c782e97a" "$P"
   && ok "a skip naming no whitelisted clone warns (stale), the rest still runs" || bad "27 stale: $line"
 runs "" "$P"
 [[ "$line" == *" warn · "*"1 refused (priv: fetch failed"* ]] && ok "an empty LANEHOST_SKIP skips nothing" || bad "27 empty: $line"
+
+# 28. xreview #627 r1. Every refusal is proven by what did NOT happen: no git call at all (the spy's log stays empty)
+#     and exactly one journal line. The folder must hold this tree, and anything ambiguous is unknown. A resume mid-run
+#     stops at the next clone; a resume after the last is a fail too. A skipped clone gets no git call, even with a
+#     reachable origin that is ahead.
+rg() { : > "$TMP/git-argv"; LANEHOST_PROJECTS="$1" PATH="$TMP/gspy:$PATH" bash "$S" > "$TMP/out" 2>&1; rc=$?; line=$(grep '^CHECK ' "$TMP/out" | tail -1); }
+P="$TMP/p28"; mkproj "$P" a priv; clone "$P/a"; clone "$P/priv"; c f.txt r28
+F="$TMP/st/rest/config/folders/projects"
+refuses() {   # refuses <label> <state>: the last rg refused with no git call and one journal line
+  if [[ "$line" == *" fail · projects folder $2: no clone touched"* ]] && [ ! -s "$TMP/git-argv" ] \
+     && [ "$(grep -c '^lanehost-repo-pull: ' "$TMP/out")" -eq 1 ]; then ok "$1: refused, no git call, one journal line"
+  else bad "28 $1: $(wc -l < "$TMP/git-argv") git calls, $(grep -c '^lanehost-repo-pull: ' "$TMP/out") journal lines; $line"; fi
+}
+folder '{"id":"projects","paused":true}'; rg "$P"
+[[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && [ -s "$TMP/git-argv" ] \
+  && ok "positive control: paused, the spy sees git calls and both clones move" || bad "28 control: $line"
+c f.txt r28b
+folder '{"id":"projects","paused":false}'; rg "$P"; refuses "syncing" syncing
+folder '{"id":"projects"}'; rg "$P"; refuses "no paused field" unknown
+folder '{"id":"projects","paused":"true"}'; rg "$P"; refuses 'paused as the string "true"' unknown
+printf '{"id":"projects","paused":false,"paused":true,"path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated paused key" unknown
+printf '{"id":"projects","paused":true,"path":"/","path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated path key" unknown
+mkdir -p "$TMP/elsewhere"; folder "{\"id\":\"projects\",\"paused\":true,\"path\":\"$TMP/elsewhere\"}"; rg "$P"; refuses "a paused folder that does not hold this tree" unknown
+folder '{"id":"projects","paused":true,"path":"/no/such/dir"}'; rg "$P"; refuses "a folder path that does not exist" unknown
+folder "{\"id\":\"projects\",\"paused\":true,\"path\":\"$TMP/p2\"}"; rg "$P"; refuses "a sibling whose name is a prefix of this tree's ($TMP/p2 for $TMP/p28)" unknown
+folder '{"id":"projects","paused":true}'
+echo 500 > "$TMP/st/status"; rg "$P"; rm -f "$TMP/st/status"; refuses "an HTTP 500 saying paused" unknown
+echo 1 > "$TMP/st/short"; rg "$P"; rm -f "$TMP/st/short"; refuses "a 200 cut short" unknown
+echo 302 > "$TMP/st/status"; echo "http://127.0.0.1:$port2/rest/config/folders/projects" > "$TMP/st/location"
+rg "$P"; rm -f "$TMP/st/status" "$TMP/st/location"; refuses "a redirect" unknown
+LANEHOST_ST_CONFIG="$TMP/nowhere.xml" rg "$P"; refuses "no Syncthing config" unknown
+printf '<configuration><gui enabled="true"><address>127.0.0.1:%s</address><address>127.0.0.1:%s</address><apikey>testkey</apikey></gui></configuration>\n' "$port" "$port2" > "$TMP/st/two-addr.xml"
+LANEHOST_ST_CONFIG="$TMP/st/two-addr.xml" rg "$P"; refuses "two GUI addresses" unknown
+printf '<configuration><gui enabled="true"><address>127.0.0.1:%s</address><apikey>testkey</apikey><apikey>other</apikey></gui></configuration>\n' "$port" > "$TMP/st/two-key.xml"
+LANEHOST_ST_CONFIG="$TMP/st/two-key.xml" rg "$P"; refuses "two API keys" unknown
+folder '{"id":"projects","paused":true}'; rg "$P"
+[[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && ok "paused again: the same tree moves (the refusals were not the tree's fault)" || bad "28 again: $line"
+# a skipped clone whose origin is reachable and ahead: no git call names it, and it is neither fetched nor moved
+c f.txt r28c; h0=$(git -C "$P/priv" rev-parse HEAD); t0=$(git -C "$P/priv" rev-parse refs/remotes/origin/main)
+LANEHOST_SKIP="priv=credential gap, row c782e97a" rg "$P"
+[[ "$line" == *" ok · projects folder paused, 1 clones: 1 updated, 0 current, 1 skipped (priv: credential gap, row c782e97a)"* ]] \
+  && ! grep -q -F "$P/priv" "$TMP/git-argv" && grep -q -F "$P/a" "$TMP/git-argv" \
+  && [ "$(git -C "$P/priv" rev-parse HEAD)" = "$h0" ] && [ "$(git -C "$P/priv" rev-parse refs/remotes/origin/main)" = "$t0" ] \
+  && [ "$(grep -c '^lanehost-repo-pull: priv skipped: ' "$TMP/out")" -eq 1 ] \
+  && ok "a skipped clone with a reachable origin ahead: no git call names it, not fetched, not moved, one journal line" \
+  || bad "28 skip: $(grep -c -F "$P/priv" "$TMP/git-argv") calls on priv; $line"
+rg "$P"
+[ "$(git -C "$P/priv" rev-parse HEAD)" != "$h0" ] && ok "its control: without the skip the same clone moves" || bad "28 skip control: $line"
+# a resume mid-run: the 3rd read (the precondition, before x1, before x2) says syncing; x1 moved, x2 and x3 untouched
+P="$TMP/p28r"; mkproj "$P" x1 x2 x3; clone "$P/x1"; clone "$P/x2"; clone "$P/x3"; c f.txt r28d
+folder '{"id":"projects","paused":true}'; jq -c '.paused = false' "$F" > "$F.after"; : > "$TMP/st/hits"; echo 2 > "$TMP/st/flip"
+h2=$(git -C "$P/x2" rev-parse HEAD); t2=$(git -C "$P/x2" rev-parse refs/remotes/origin/main); rg "$P"
+[[ "$line" == *" fail · projects folder became syncing mid-run, at x2, after 1 clone(s): nothing more touched"* ]] \
+  && [ "$(git -C "$P/x1" rev-parse HEAD)" = "$(git -C "$O" rev-parse main)" ] \
+  && [ "$(git -C "$P/x2" rev-parse HEAD)" = "$h2" ] && [ "$(git -C "$P/x2" rev-parse refs/remotes/origin/main)" = "$t2" ] \
+  && ! grep -q -F "$P/x2" "$TMP/git-argv" && ! grep -q -F "$P/x3" "$TMP/git-argv" \
+  && [ "$(grep -c '^lanehost-repo-pull: projects folder syncing mid-run, at x2: stopped' "$TMP/out")" -eq 1 ] \
+  && ok "resumed mid-run: stops at the next clone (x1 moved; no git call on x2 or x3), fail, one journal line" \
+  || bad "28 mid-run: $line"
+# resumed after the last clone: every clone handled, and the run still fails, saying the last one may have overlapped
+c f.txt r28e; : > "$TMP/st/hits"; echo 4 > "$TMP/st/flip"; rg "$P"
+[[ "$line" == *" fail · projects folder became syncing before the run ended (the last clone's git work may have overlapped), after 3 clone(s)"* ]] \
+  && [ "$(git -C "$P/x3" rev-parse HEAD)" = "$(git -C "$O" rev-parse main)" ] \
+  && ok "resumed after the last clone: fail, naming the possible overlap" || bad "28 end: $line"
+rm -f "$TMP/st/flip" "$F.after"; c f.txt r28f; rg "$P"
+[[ "$line" == *" ok · projects folder paused, 3 clones: 3 updated"* ]] && ok "no resume: the same tree runs to ok (control)" || bad "28 no flip: $line"
 
 echo "lanehost-repo-pull: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
