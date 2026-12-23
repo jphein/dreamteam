@@ -4,8 +4,10 @@
     srv_wt_stale.py            (settings by environment, below; prints ONE line: "<ok|warn|fail>\t<fact>")
 
 A gate clone or bundle extract under ~/srv/wt that is over a size floor, quiet for a while, has no process working
-in it and holds no registered lane's working directory is regenerable from its repo: its owner should remove it.
-This lists such directories PER OWNER and never deletes, moves or writes anything under the base. It only reads.
+in it and holds no registered lane's working directory is a REVIEW CANDIDATE: its owner looks at it and removes it
+only after checking it holds no uncommitted, unpushed or untracked work (none of that is checked here, and a listed
+dir need not be a git clone at all). This lists such directories PER OWNER and never deletes, moves or writes
+anything under the base. It only reads.
 
 A directory directly under the base is LISTED when all of this holds:
   1. it is a real directory (not a symlink) and its name does not start with "." (a trash or quarantine dir);
@@ -19,7 +21,11 @@ A directory directly under the base is LISTED when all of this holds:
      process: its cwd is in the tree;
   5. no registered lane's cwd is at or below it, and it is not inside a lane's cwd (`lane-registry.sh list`, its
      fifth column).
-Unknown is never ok: a base, process table or lane list that cannot be read is a fail.
+Unknown is never ok: a base, process table or lane list that cannot be read is a fail, and so is a run in which a
+candidate's size (du's exit status not 0, or no total) or its times could not be measured. Only a base that does not
+exist (ENOENT) is ok. A failing reader's stderr is never published: the fact names the reader and its exit status,
+and the stderr itself (its first 4 KiB) goes to DREAMTEAM_SRVWT_ERR (default ~/.local/state/dreamteam/
+srv-wt-stale.err, mode 0600).
 
 Owner: the repo named by `remote "origin"` url in .git/config (read as text, git is not run; the last path part,
 ".git" dropped, then "<owner>/<name>"), looked up in the owner map (`owner-map.sh list`: key TAB lane); else the
@@ -31,9 +37,11 @@ The full list goes to DREAMTEAM_SRVWT_OUT (default ~/.local/state/dreamteam/srv-
 Settings (each also a test seam): DREAMTEAM_SRVWT_BASE (~/srv/wt), DREAMTEAM_SRVWT_MIN_MB, DREAMTEAM_SRVWT_QUIET_HOURS,
 DREAMTEAM_SRVWT_LANES (a file holding `lane-registry.sh list` output; default: run it), DREAMTEAM_SRVWT_OWNERS (a file
 holding `owner-map.sh list` output; default: run it), DREAMTEAM_SRVWT_PROC (/proc), DREAMTEAM_SRVWT_NOW (epoch
-seconds), DREAMTEAM_SRVWT_OUT."""
+seconds), DREAMTEAM_SRVWT_OUT, DREAMTEAM_SRVWT_ERR, DREAMTEAM_SRVWT_LIST_SECS (1 to 600, default 60: how long a
+reader may take)."""
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -52,13 +60,29 @@ def setting(name, default, lo, hi):
     return int(raw)
 
 
-WHY = {}   # env name -> why the last read_list of it failed (one line), for the fail fact
+WHY = {}   # env name -> why the last read_list of it failed, for the fail fact: built ONLY from fixed text, the
+           # script's name, an integer exit status and libc's strerror text (xreview #602 r1: no stderr, no path)
+ERR_CAP = 4096
 
 
-def read_list(env, script):
-    """Lines of a seam file, else of `<script> list`. None when it cannot be read; WHY[env] then says why (the
-    reader's exit status and the first line it wrote to stderr), so a fail line can be acted on (Flow 57001bd7: a
-    fail with no reason on 12-22 19:59 could not be traced afterwards)."""
+def keep_stderr(err_path, script, data):
+    """The reader's stderr (first ERR_CAP bytes) to a private file (0600, a temp file renamed over the old one).
+    True when it was written; the fact points at it only then."""
+    try:
+        os.makedirs(os.path.dirname(err_path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(err_path), prefix=".srv-wt-stale-err.")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {script} list stderr:\n".encode() + data[:ERR_CAP])
+        os.replace(tmp, err_path)
+        return True
+    except OSError:
+        return False
+
+
+def read_list(env, script, secs=60, err_path=None):
+    """Lines of a seam file, else of `<script> list`. None when it cannot be read; WHY[env] then says why in
+    allowlisted words (Flow 57001bd7: a fail with no reason on 12-22 19:59 could not be traced afterwards). The
+    reader's stderr is kept in err_path, never in WHY."""
     path = os.environ.get(env, "")
     WHY.pop(env, None)
     try:
@@ -66,17 +90,20 @@ def read_list(env, script):
             with open(path, encoding="utf-8", errors="surrogateescape") as fh:
                 return fh.read().splitlines()
         out = subprocess.run(["bash", os.path.join(ROOT, "scripts", script), "list"], stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, timeout=60)
+                             stderr=subprocess.PIPE, timeout=secs)
         if out.returncode != 0:
-            err = out.stderr.decode("utf-8", "replace").strip().splitlines()
-            first = " ".join(err[0].split())[:160] if err else "no message"
-            WHY[env] = f"{script} list exit {out.returncode}: {first}"
+            why = f"{script} list exit {int(out.returncode)}"
+            if not out.stderr.strip():
+                why += ", no stderr"
+            elif err_path and keep_stderr(err_path, script, out.stderr):
+                why += f" (its stderr is in {err_path})"
+            WHY[env] = why
             return None
         return out.stdout.decode("utf-8", "surrogateescape").splitlines()
     except subprocess.TimeoutExpired:
-        WHY[env] = f"{script} list took over 60 s"
+        WHY[env] = f"{script} list took over {int(secs)} s"
     except OSError as e:
-        WHY[env] = " ".join(f"{e.filename or script}: {e.strerror}".split())[:160]
+        WHY[env] = f"{env + ' file' if path else script}: {e.strerror or 'error ' + str(e.errno)}"
     return None
 
 
@@ -109,10 +136,7 @@ def users(proc, real):
 
 def newest(path):
     t = os.lstat(path).st_mtime
-    try:
-        names = os.listdir(path)
-    except OSError:
-        names = []
+    names = os.listdir(path)   # unreadable is unknown (the caller counts it), never "no entries"
     for n in names:
         try:
             t = max(t, os.lstat(os.path.join(path, n)).st_mtime)
@@ -170,7 +194,15 @@ def write_list(out_path, rows):
 
 
 def size_kb(path):
-    out = subprocess.run(["du", "-skx", "--", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3600)
+    """KiB by `du -skx`, else None: a non-zero exit (a partial total is not a size), no total, a timeout or no du.
+    None is UNKNOWN, never small: the caller fails the run (xreview #602 r1)."""
+    try:
+        out = subprocess.run(["du", "-skx", "--", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=3600)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if out.returncode != 0:
+        return None
     field = out.stdout.split(b"\t")[0].strip()
     return int(field) if field.isdigit() else None
 
@@ -180,31 +212,40 @@ def main():
         min_mb = setting("DREAMTEAM_SRVWT_MIN_MB", 1024, 0, 10**7)
         quiet_h = setting("DREAMTEAM_SRVWT_QUIET_HOURS", 72, 1, 24 * 365)
         now = setting("DREAMTEAM_SRVWT_NOW", int(time.time()), 0, 10**10)
+        list_secs = setting("DREAMTEAM_SRVWT_LIST_SECS", 60, 1, 600)
     except ValueError as e:
         return "fail", f"bad setting: {e}"
     base = os.path.realpath(os.environ.get("DREAMTEAM_SRVWT_BASE") or os.path.expanduser("~/srv/wt"))
     proc = os.environ.get("DREAMTEAM_SRVWT_PROC") or "/proc"
     out_path = os.environ.get("DREAMTEAM_SRVWT_OUT") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.tsv")
-    if not os.path.isdir(base):
+    err_path = os.environ.get("DREAMTEAM_SRVWT_ERR") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.err")
+    try:   # only absence is ok: a stat refused (EACCES, ELOOP, ENOTDIR …) is unknown (xreview #602 r1)
+        st = os.stat(base)
+    except FileNotFoundError:
         write_list(out_path, [])
         return "ok", f"no {base} on this host"
+    except OSError as e:
+        return "fail", f"could not stat {base}: {e.strerror}"
+    if not stat.S_ISDIR(st.st_mode):
+        return "fail", f"{base} is not a directory"
     try:
         names = sorted(os.listdir(base))
         os.listdir(proc)
     except OSError as e:
         return "fail", f"could not read {e.filename}: {e.strerror}"
-    lanes = read_list("DREAMTEAM_SRVWT_LANES", "lane-registry.sh")
+    lanes = read_list("DREAMTEAM_SRVWT_LANES", "lane-registry.sh", list_secs, err_path)
     if lanes is None:
         return "fail", ("the lane registry could not be read (a lane's cwd would not be protected): "
                         + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))
     lane_cwds = [f[4] for f in (l.split("\t") for l in lanes) if len(f) >= 5 and f[4].startswith("/")]
-    owner_lines = read_list("DREAMTEAM_SRVWT_OWNERS", "owner-map.sh")
+    owner_lines = read_list("DREAMTEAM_SRVWT_OWNERS", "owner-map.sh", list_secs, err_path)
     owners = {}
     for l in owner_lines or []:
         f = l.split("\t")
         if len(f) >= 2 and f[0] and f[1]:
             owners[f[0]] = f[1]
     rows = []
+    unmeasured = 0   # candidates whose times or size could not be read: unknown, so the run cannot be ok
     for name in names:
         if name.startswith("."):
             continue
@@ -216,18 +257,27 @@ def main():
         try:
             if now - newest(path) < quiet_h * 3600:
                 continue
+        except FileNotFoundError:   # removed since the listing: gone, not unknown
+            continue
         except OSError:
+            unmeasured += 1
             continue
         if users(proc, path):
             continue
         kb = size_kb(path)
-        if kb is None or kb < min_mb * 1024:
+        if kb is None:
+            unmeasured += 1
+            continue
+        if kb < min_mb * 1024:
             continue
         rows.append((owner_of(path, name, owners), kb // 1024, name, f"quiet > {quiet_h} h"))
     try:
         write_list(out_path, rows)
     except OSError as e:
         return "fail", f"the list could not be written ({e.strerror})"
+    if unmeasured:
+        return "fail", (f"incomplete: {unmeasured} dir(s) under {base} could not be measured (du did not exit 0 or "
+                        f"gave no total, or a stat failed); {len(rows)} listed in {out_path} so far")
     note = "" if owner_lines is not None else " (owner map unreadable: every owner unresolved)"
     if not rows:
         return "ok", f"no dir under {base} is over {min_mb} MiB and quiet > {quiet_h} h{note}"
@@ -238,7 +288,8 @@ def main():
     parts = ", ".join(f"{o} {s / 1024:.1f} G ({n})" for o, (n, s) in sorted(per.items(), key=lambda kv: -kv[1][1]))
     total = sum(s for _, s in per.values()) / 1024
     return "warn", (f"{len(rows)} dirs under {base} over {min_mb} MiB, quiet > {quiet_h} h, no process, no lane cwd: "
-                    f"{total:.1f} G: {parts}; list {out_path}{note}; regenerable: each owner removes theirs")
+                    f"{total:.1f} G: {parts}; list {out_path}{note}; review candidates: the owner checks each for "
+                    f"uncommitted, unpushed or untracked work before removing it")
 
 
 if __name__ == "__main__":

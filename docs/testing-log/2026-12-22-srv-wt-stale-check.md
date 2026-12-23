@@ -5,7 +5,8 @@ mutants in `tests/perturb-srv-wt-stale.sh` (by hand).
 
 **Why:** a lane host's root reached 96 % with 76 GB of gate clones and bundle extracts under `~/srv/wt`. prune-nights
 may not touch most of them (no remote, no `.git`), and they belong to the lanes that made them. The CHECK lists the
-big, quiet, regenerable ones per owner each week; it never deletes.
+big, quiet ones per owner each week as review candidates (the owner checks for uncommitted, unpushed or untracked work
+before removing any); it never deletes.
 
 **What it pins** (a fixture base, a made-up `/proc`, a fixture lane list and owner map, a private checks dir):
 - listed: a dir over the floor, quiet for the period, no process in it, no lane cwd in or around it, with its owner
@@ -39,6 +40,25 @@ with two stderr lines (only the first shows), a silent one (`no message`), a sea
 working reader as the control, on a copy of the tree with a stub `lane-registry.sh`. Suite 48/0 (45/3 against the
 previous head); perturb 26 red, 0 still green, 0 not applied (four new: no reason, stderr dropped, every stderr line,
 a failing reader's output used).
+
+**Cross-model round 1 (12-23, CHANGES), fixed red-first.** (1) The stderr line was bounded, not safe: a secret, an
+ESC sequence or the line's ` · ` delimiter in it reached the published fact. The fact now names only the reader, its
+integer exit status and where its stderr went (`lane-registry.sh list exit 3 (its stderr is in …srv-wt-stale.err)`,
+or `…, no stderr`); the stderr's first 4 KiB go to `DREAMTEAM_SRVWT_ERR` (0600, a temp file renamed over); a seam
+file's error names the seam, not its path. (2) `isdir()` gave `ok` on a base that could not be stat'ed: only ENOENT is
+ok now; EACCES and a base that is a file are fails. (3) du's exit status was ignored and an unknown size read as
+"small": a non-zero exit, no total, a timeout or no du, and a candidate whose times or entries cannot be read now make
+the run `fail · incomplete: N dir(s) … could not be measured`. (4) "regenerable: each owner removes theirs" became
+"review candidates: the owner checks each for uncommitted, unpushed or untracked work before removing it", in the
+header too. New cases: a stderr with a secret, ESC, ` · ` and a second line (none in the fact, all in the err file,
+mode 600, still three segments); a 9000-byte stderr (4096 kept); a silent reader; a reader that hangs past
+`DREAMTEAM_SRVWT_LIST_SECS=1`, and 0 refused; a fail then a success on one key in one process (the reason is
+cleared); a base under a 000 dir and a base that is a file; a stub du with a partial total and exit 1, with no total,
+and a working one as the control; a candidate dir at mode 000 and the same dir readable as the control. Suite 69/0
+(49/20 against 14ac1152); perturb 40 red, 0 still green, 0 not applied (16 new mutants, one per change; two old ones
+retired with the stderr line they mutated). No mutant for newest()'s listdir: a dir whose entries cannot be listed
+also makes du exit non-zero, so the run fails either way (noted in the perturb file). Live and read-only on the lane
+host (12-23 09:2x): `warn`, 5 dirs, 5.6 G; du exits 0 on every real candidate, so the new rule raises no false fail.
 
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be

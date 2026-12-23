@@ -4,7 +4,9 @@
 # quiet dir with no process and no lane cwd is listed with its owner (origin repo first, then the longest name prefix
 # at a word boundary, else unresolved); under the size floor, a recent change (the dir or a direct entry), a process
 # cwd or an open file in it, a registered lane's cwd inside it (the cwd is the record's FIFTH column, not the whole
-# line), a dot dir and a symlink are not listed; unknown is never ok (no lane list, a bad setting); no base is ok;
+# line), a dot dir and a symlink are not listed; unknown is never ok (no lane list, a bad setting, a base that cannot
+# be stat'ed or is a file, a size du could not measure, a candidate whose entries cannot be read); a failing reader's
+# stderr never reaches the line (it goes to a private err file, capped); only a base that does not exist is ok;
 # nothing under the base is ever changed; the line has three segments and the host's name; the JSON sidecar carries
 # this run's list as items, and none on a fail. Units are verified.
 set -uo pipefail
@@ -50,7 +52,7 @@ printf 'realmwatch\trealmwatch\nsite\ttechempower\nrw\tsomeone-else\n' > "$T/own
 run() {   # run [env…]: prints the line; rc in $RC
   OUT=$(env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=serialhub DREAMTEAM_SRVWT_BASE="$W" \
         DREAMTEAM_SRVWT_PROC="$P" DREAMTEAM_SRVWT_LANES="$T/lanes" DREAMTEAM_SRVWT_OWNERS="$T/owners" \
-        DREAMTEAM_SRVWT_MIN_MB=2 DREAMTEAM_SRVWT_OUT="$T/list.tsv" "$@" bash "$CHK" 2>&1); RC=$?
+        DREAMTEAM_SRVWT_MIN_MB=2 DREAMTEAM_SRVWT_OUT="$T/list.tsv" DREAMTEAM_SRVWT_ERR="$T/err" "$@" bash "$CHK" 2>&1); RC=$?
 }
 snap() { (cd "$W" && find . -printf '%p %y %s %T@ %l\n' | sort | sha256sum); }
 
@@ -71,6 +73,9 @@ chk "the published file holds the line" "$(cat "$T/checks/srv-wt-stale-serialhub
 chk "three segments" "$(awk -F ' · ' '{print NF}' <<< "$OUT")" 3
 chk "the sidecar carries this run's list as items" "$(jq -r '.items | length' "$T/checks/srv-wt-stale-serialhub.json")" 4
 chk "nothing under the base changed" "$(snap)" "$before"
+has "a warn calls them review candidates, owner checks first" "$OUT" \
+  "review candidates: the owner checks each for uncommitted, unpushed or untracked work before removing it"
+hasnt "a warn never says regenerable" "$OUT" "regenerable"
 
 # the lane cwd is the record's fifth column: the whole line is never compared (2026-12-22, the dry-run script's bug)
 printf 'lucid\tserialhub\tno\tsid-1\t%s\tclaude-sonnet-5-5\n' "$W/orphan" > "$T/lanes2"
@@ -88,26 +93,73 @@ done
 run; chk "a warn run first: the list holds four" "$(grep -c '' "$T/list.tsv")" 4
 run DREAMTEAM_SRVWT_LANES="$T/no-such-file"; has "no lane list is a fail" "$OUT" "fail · the lane registry could not be read"
 chk "a fail carries no items" "$(jq -r '.items | length' "$T/checks/srv-wt-stale-serialhub.json")" 0
-has "a seam-file fail says which file and why" "$OUT" "no-such-file: No such file or directory"
-# the real reader (no seam): a copy of the tree whose lane-registry.sh fails says its exit status and first stderr
-# line in the fail fact (Flow 57001bd7: the 12-22 19:59 fail gave no reason and could not be traced afterwards)
+has "a seam-file fail says which seam and why" "$OUT" "DREAMTEAM_SRVWT_LANES file: No such file or directory"
+hasnt "a seam-file fail does not publish the path" "$OUT" "no-such-file"
+# the real reader (no seam): a copy of the tree whose lane-registry.sh fails names the reader and its exit status in
+# the fail fact (Flow 57001bd7: the 12-22 19:59 fail gave no reason) and NEVER its stderr, which may carry a secret,
+# an escape sequence or the line's own " · " delimiter: that goes to the private err file (xreview #602 r1)
 C="$T/copy"; mkdir -p "$C/scripts/lib"
 cp "$HERE/scripts/lib/srv_wt_stale.py" "$HERE/scripts/lib/check-line.sh" "$C/scripts/lib/"
 cp "$CHK" "$C/scripts/"
-printf '#!/bin/bash\necho "lane-registry: %s is writable by others" >&2\necho "second line" >&2\nexit 3\n' /some/dir \
-  > "$C/scripts/lane-registry.sh"
+printf '#!/bin/bash\nprintf "token=SEKRET123 \\033[31mred · x\\n  second   line  \\n" >&2\nexit 3\n' > "$C/scripts/lane-registry.sh"
 run_copy() { CLAUDE_PLUGIN_ROOT="$C" CHK="$C/scripts/srv-wt-stale-check.sh" run DREAMTEAM_SRVWT_LANES= "$@"; }
-run_copy; has "a failing registry reader: its status and first stderr line are in the fact" "$OUT" \
-  "fail · the lane registry could not be read (a lane's cwd would not be protected): lane-registry.sh list exit 3: lane-registry: /some/dir is writable by others"
-hasnt "only the first stderr line" "$OUT" "second line"
+run_copy; has "a failing registry reader: its name and status are in the fact, with where its stderr is" "$OUT" \
+  "fail · the lane registry could not be read (a lane's cwd would not be protected): lane-registry.sh list exit 3 (its stderr is in $T/err)"
+hasnt "its stderr is not published (secret)" "$OUT" "SEKRET123"
+hasnt "its stderr is not published (escape)" "$OUT" $'\e'
+hasnt "its stderr is not published (second line)" "$OUT" "second"
+chk "its stderr cannot add a segment" "$(awk -F ' · ' '{print NF}' <<< "$OUT")" 3
+has "the err file keeps the stderr" "$(cat "$T/err")" "token=SEKRET123"
+has "the err file keeps the second line too" "$(cat "$T/err")" "second   line"
+chk "the err file is private" "$(stat -c %a "$T/err")" 600
+printf '#!/bin/bash\nhead -c 9000 /dev/zero | tr "\\\\0" x >&2\nexit 4\n' > "$C/scripts/lane-registry.sh"
+run_copy; has "a long stderr: status only" "$OUT" "lane-registry.sh list exit 4 (its stderr is in"
+chk "a long stderr is capped at 4 KiB in the err file" "$(tail -n +2 "$T/err" | wc -c)" 4096
 printf '#!/bin/bash\nexit 1\n' > "$C/scripts/lane-registry.sh"
-run_copy; has "a silent failing reader says so" "$OUT" "lane-registry.sh list exit 1: no message"
+run_copy; has "a silent failing reader says so" "$OUT" "lane-registry.sh list exit 1, no stderr"
+printf '#!/bin/bash\nexec sleep 5\n' > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_LIST_SECS=1; has "a reader that hangs is a fail with the time it was given" "$OUT" \
+  "lane-registry.sh list took over 1 s"
+run_copy DREAMTEAM_SRVWT_LIST_SECS=0; has "a reader time of 0 is a bad setting" "$OUT" "fail · bad setting"
+# a fail then a success on the same key leaves no reason behind (in one process: WHY is per run)
+printf 'lucid\th1\tno\tsid-1\t/elsewhere\tm\n' > "$T/lanes-good"
+got=$(python3 -I - "$C/scripts/lib" "$T/lanes-good" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import srv_wt_stale as s
+k = "DREAMTEAM_SRVWT_LANES"
+os.environ[k] = "/no/such/lanes"
+a = s.read_list(k, "lane-registry.sh") is None and k in s.WHY
+os.environ[k] = sys.argv[2]
+b = s.read_list(k, "lane-registry.sh") is not None and k not in s.WHY
+print(a, b)
+PY
+)
+chk "a fail then a success on one key: the reason is cleared" "$got" "True True"
 printf '#!/bin/bash\nprintf "lucid\\th1\\tno\\tsid-1\\t/elsewhere\\tm\\n"\n' > "$C/scripts/lane-registry.sh"
 run_copy; has "a reader that works gives a warn, not a fail (control)" "$OUT" " warn · 5 dirs under"   # lane-in too: this reader's lane is elsewhere
 run DREAMTEAM_SRVWT_PROC="$T/no-proc"; has "no process table is a fail" "$OUT" "fail · could not read"
 run DREAMTEAM_SRVWT_OWNERS="$T/no-owners"; has "no owner map still lists, all unresolved" "$OUT" "owner map unreadable"
 run DREAMTEAM_SRVWT_BASE="$T/absent"; has "no base is ok" "$OUT" "srv-wt-stale-serialhub ok · no $T/absent on this host"
 chk "no base leaves an empty list" "$(wc -c < "$T/list.tsv")" 0
+# only absence is ok: a base that cannot be stat'ed, or is not a directory, is a fail (xreview #602 r1)
+mkdir -p "$T/locked/wt"; chmod 000 "$T/locked"
+run DREAMTEAM_SRVWT_BASE="$T/locked/wt"; chmod 755 "$T/locked"
+has "a base that cannot be stat'ed is a fail, not ok" "$OUT" " fail · could not stat $T/locked/wt: Permission denied"
+: > "$T/a-file"
+run DREAMTEAM_SRVWT_BASE="$T/a-file"; has "a base that is a file is a fail" "$OUT" "fail · $T/a-file is not a directory"
+# a size or time that cannot be measured is unknown, never small (xreview #602 r1)
+mkdir -p "$T/dubin"
+printf '#!/bin/sh\nprintf "5\\t%%s\\n" "$4"\nexit 1\n' > "$T/dubin/du"; chmod +x "$T/dubin/du"
+run PATH="$T/dubin:$PATH"; has "du with a partial total and exit 1 is a fail" "$OUT" " fail · incomplete: 5 dir(s) under $W could not be measured"
+printf '#!/bin/sh\nexit 0\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH"; has "du with no total is a fail" "$OUT" "fail · incomplete: 5 dir(s)"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$4"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH"; has "a stub du that works gives a warn (control: the stub is the du used)" "$OUT" " warn · 5 dirs under"
+W2="$T/wt2"; mkbig "$W2/shut"; age_all "$W2"; chmod 000 "$W2/shut"
+run DREAMTEAM_SRVWT_BASE="$W2"; chmod 755 "$W2/shut"
+has "a candidate whose entries cannot be read is a fail" "$OUT" "fail · incomplete: 1 dir(s) under $W2"
+run DREAMTEAM_SRVWT_BASE="$W2"; has "the same dir readable is a warn (control)" "$OUT" " warn · 1 dirs under $W2"
 run DREAMTEAM_CHECK_HOST=familiar; has "on familiar the name has no host" "$OUT" "CHECK srv-wt-stale warn"
 OUT=$(bash "$CHK" extra 2>&1); chk "an argument is 22" "$?" 22
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/python3"; chmod +x "$T/bin/python3"
