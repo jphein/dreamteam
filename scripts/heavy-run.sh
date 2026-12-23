@@ -19,7 +19,7 @@
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 69 the job runs a compiler (cargo, rustc, go) found on no PATH (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
+# Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
@@ -132,6 +132,13 @@
 #   compiler; CMD never runs. A job that runs none of them is not asked. The look is by name, not a proof. A job's
 #   own exit 127 (command not found) is its status, never 0.
 #
+# --expect-artifact PATH (repeatable; opt-in, the hook a build gate adopts: its job passes the binary it built). PATH is
+#   relative to the job's working directory (with --host, DIR on the far host), or absolute. When the job exits 0 and
+#   a named PATH is missing or 0 bytes, the run says `heavy-run: artifact missing: PATH` or `heavy-run: artifact
+#   empty: PATH`, one line per such PATH, and exits 65: a build that produced nothing is never a pass, and nothing is
+#   compared against it. A nonzero job exit is the run's status as it is, unread. Without the flag nothing changes.
+#   Detached, capped and --host runs carry it.
+#
 # HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
 # --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
 # entry is lowercased. Both lists, and an explicit --host, are read once, before any class goes its way: a heavy job,
@@ -153,7 +160,7 @@
 # and nothing here stops a same-user caller who means to get round it.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -173,9 +180,10 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
 
 WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0
+HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --expect-artifact) [ $# -ge 2 ] && [ -n "$2" ] || usage; ARTS+=("$2"); shift 2 ;;
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
     --probe) PROBE=1; shift ;;
@@ -197,7 +205,7 @@ WAIT=$((10#$WAIT))
 MINFREE=$((10#$MINFREE))
 [ "$DIRSET" = 0 ] || [ -n "$HOST" ] || { echo "heavy-run: --dir goes with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
-[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
+[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ] && [ ${#ARTS[@]} = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach, --attached or --expect-artifact" >&2; exit 22; }
 [ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
 GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
 LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane's own host: --small runs there (see the header)
@@ -245,7 +253,8 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
 fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
-again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS"); }
+again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
+  local a; for a in "${ARTS[@]}"; do AGAIN+=(--expect-artifact "$a"); done; }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
@@ -304,7 +313,9 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
-  run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO") --"
+  run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
+  for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
+  run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
@@ -635,5 +646,11 @@ done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
+fi
+if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
+  for a in "${ARTS[@]}"; do
+    if [ ! -e "$a" ]; then echo "heavy-run: artifact missing: $(clean "$a" 300)" >&2; r=65
+    elif [ ! -s "$a" ]; then echo "heavy-run: artifact empty: $(clean "$a" 300)" >&2; r=65; fi
+  done
 fi
 exit "$r"

@@ -149,6 +149,10 @@ art --small --expect-artifact out/bin -- bash -c 'true'
 [ "$RC" = 65 ] && ok "--small keeps --expect-artifact" || bad "--small artifact (rc $RC; $OUT)"
 rm -rf out; rm -f "$T/det-art.log"; HEAVY_RUN_SYSTEMD_RUN="$T/sb/systemd-run" bash "$S" --detach "$T/det-art.log" --expect-artifact out/bin --wait 5 -- bash -c 'true' 2>/dev/null
 grep -q '^heavy-run: exit 65 at' "$T/det-art.log" 2>/dev/null && grep -q 'artifact missing: out/bin' "$T/det-art.log" && ok "a detached run keeps --expect-artifact" || bad "detached artifact ($(tail -2 "$T/det-art.log" 2>/dev/null | tr '\n' '|'))"
+# --host (this host by its own name: the run line is built as for a far host, then run here without ssh), in --dir
+ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}; mkdir -p "$T/hostdir"
+rm -rf "$T/hostdir/out"; OUT=$(bash "$S" --host "$ME" --dir "$T/hostdir" --wait 5 --expect-artifact out/bin -- bash -c 'mkdir -p out; : > out/bin' 2>&1); RC=$?
+[ "$RC" = 65 ] && grep -q 'artifact empty: out/bin' <<<"$OUT" && ok "a --host run carries --expect-artifact (relative to DIR)" || bad "--host artifact (rc $RC; $OUT)"
 OUT=$(bash "$S" --wait 5 --expect-artifact "" -- true 2>&1); RC=$?
 [ "$RC" = 22 ] && ok "an empty --expect-artifact is a usage error" || bad "empty --expect-artifact (rc $RC)"
 art -- bash -c 'true'

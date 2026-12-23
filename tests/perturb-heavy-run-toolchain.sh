@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One mutant per rule of the toolchain PATH and the compiler preflight in scripts/heavy-run.sh, and the 127 fix;
+# One mutant per rule of the toolchain PATH and the compiler preflight in scripts/heavy-run.sh, the 127 fix and --expect-artifact;
 # tests/test-heavy-run-toolchain.sh must go red for each. By hand, not under run.sh,
 # and NOT through heavy-run: a small suite on its own temp dirs.
 # Each test run is bounded by MUTANT_TIMEOUT (default 60 s); a hang there counts as RED (killed).
@@ -55,6 +55,11 @@ mutant "job scripts not read"           'if [ -f "$a" ] && [ -r "$a" ]; then hea
 mutant "comments read as runs"          "grep -avE '^[[:space:]]*#'"                       'cat'
 mutant "missing compiler runs anyway"   'CMD not run" >&2; exit 69; }'                      'CMD not run" >&2; true; }'
 mutant "a job's 127 becomes 0"          '[ "$w" = 127 ] && [ "$reaped" = 1 ] || r=$w'      '[ "$w" = 127 ] || r=$w'
+mutant "artifacts never checked"       'if [ "$r" = 0 ]; then   # --expect-artifact'      'if false; then   # --expect-artifact'
+mutant "an empty artifact passes"       'elif [ ! -s "$a" ]; then echo'                     'elif false; then echo'
+mutant "artifact check overrides a fail" 'if [ "$r" = 0 ]; then   # --expect-artifact'      'if true; then   # --expect-artifact'
+mutant "detach drops the artifacts"     'do AGAIN+=(--expect-artifact "$a"); done'         'do :; done'
+mutant "--host drops the artifacts"     'do run="$run --expect-artifact $(q "$a")"; done'  'do :; done'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]
