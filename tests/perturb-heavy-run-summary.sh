@@ -48,7 +48,7 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
 RUN='bash "$(readlink -f -- "$0")" "${rest[@]}" >&"$cw" 2>&1; r=$?'
 mutant "summary: output not captured"    "$RUN" 'bash "$(readlink -f -- "$0")" "${rest[@]}"; r=$?'
 mutant "summary: stderr to the pane"     "$RUN" 'bash "$(readlink -f -- "$0")" "${rest[@]}" >&"$cw"; r=$?'
-mutant "summary: captured through a pipe" "$RUN" 'bash "$(readlink -f -- "$0")" "${rest[@]}" 2>&1 | cat >&"$cw"; r=${PIPESTATUS[0]}'
+mutant "summary: the run waits on its pipe" "$RUN" 'bash "$(readlink -f -- "$0")" "${rest[@]}" 2>&1 | cat >&"$cw"; r=${PIPESTATUS[0]}'
 mutant "summary: log truncated"          'os.O_WRONLY | os.O_APPEND | os.O_CREAT' 'os.O_WRONLY | os.O_TRUNC | os.O_CREAT'
 mutant "summary: log through a link"     'os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK' 'os.O_CREAT | os.O_NONBLOCK'
 mutant "summary: log open blocks"        'os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC' 'os.O_NOFOLLOW | os.O_CLOEXEC'
@@ -82,8 +82,20 @@ mutant "summary: with --detach"          '[ -z "$DETACH" ] || { echo "heavy-run:
 mutant "failed: whole log"               'sec=$(lastrun "$FAILED") ||' 'sec=$(cat -- "$FAILED") ||'
 mutant "failed: start line not checked"  'sed -n "${s}{p;q}" -- "$1" | grep -q -E "^heavy-run: --summary run .* id $nonce\$" || return 1' ':'
 mutant "failed: first end line"          'lines [0-9]+ exit [0-9]+$'"'"' -- "$1" 2>/dev/null | tail -n 1)' 'lines [0-9]+ exit [0-9]+$'"'"' -- "$1" 2>/dev/null | head -n 1)'
-mutant "failed: pytest lines dropped"    "grep -E '^(FAIL: |FAILED )'" "grep -E '^(FAIL: )'"
-mutant "failed: suite tally as a test"   "grep -E '^(FAIL: |FAILED )'" "grep -E '^(FAIL: |FAILED)'"
+mutant "failed: pytest lines dropped"    "grep -a -E '^(FAIL: |FAILED )'" "grep -a -E '^(FAIL: )'"
+mutant "failed: suite tally as a test"   "grep -a -E '^(FAIL: |FAILED )'" "grep -a -E '^(FAIL: |FAILED)'"
+# xreview r2 of #633
+mutant "capture: written by the job"     "$RUN" 'bash "$(readlink -f -- "$0")" "${rest[@]}" >>"$cap" 2>&1; r=$?'
+mutant "capture: write failure unseen"   'err[0] = "capture write failed: " + (e.strerror or "error")' 'pass'
+mutant "capture: never told to stop"     'kill -USR1 "$cpid" 2>/dev/null; waitst 300' 'waitst 300'
+mutant "capture: held output unsaid"     '[ "$capheld" = 0 ] || counts=' 'true || counts='
+mutant "capture: holds caller's stdout"  'exec > /dev/null 2>&1; summary_copy' 'exec 2>/dev/null; summary_copy'
+mutant "capture: holds caller's fds"     'os.closerange(3, os.sysconf("SC_OPEN_MAX"))' 'pass'
+mutant "failing: binary mode"            "failing() { grep -a -E" "failing() { grep -E"
+mutant "failed: end line binary mode"    "e=\$(grep -a -n -E" "e=\$(grep -n -E"
+mutant "failed: NUL into a variable"     'sed -n "$((s + 1)),$((ln - 1))p" -- "$1" | tr '"'\\000'"' '"'?'"'' 'sed -n "$((s + 1)),$((ln - 1))p" -- "$1"'
+mutant "summary: last line NUL raw"      'lastl=$(awk '"'NF { l = \$0 } END { print l }'"' "$cap" | tr '"'\\000'"' '"'?'"')' 'lastl=$(awk '"'NF { l = \$0 } END { print l }'"' "$cap")'
+mutant "summary: no separator"           '            if lastb != b"\n":' '            if False:'
 mutant "failed: no-run log is 0"         'holds no --summary run" >&2; exit 22; }' 'holds no --summary run" >&2; exit 0; }'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

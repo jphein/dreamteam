@@ -176,7 +176,7 @@ rm -f -- "$(printf '%s\n' "$out" | sed -n -E 's/.*output kept at ([^ ]+).*/\1/p'
 # a job that leaves a background child holding its output: the line comes when the run ends, not when the child does
 printf 'sleep 40 & echo $! > "%s"\necho "k: 1 passed, 0 failed"\n' "$T/bg.pid" > "$T/bg.sh"
 t0=$SECONDS; out=$(hrt --summary "$T/logs/bg.log" -- bash "$T/bg.sh" 2>/dev/null); rc=$?
-kill "$(cat "$T/bg.pid" 2>/dev/null)" 2>/dev/null
+kill "$(cat "$T/bg.pid" 2>/dev/null)" 2>/dev/null; printf '%s\n' "$out" > "$T/bg.out"
 [ $rc = 0 ] && [ $((SECONDS - t0)) -lt 20 ] && re "$out" " · 1 passed, 0 failed · log " && ok "a background child left holding the output does not hold the line" \
   || bad "bg child rc $rc in $((SECONDS - t0))s [$out]"
 # a capture lost before the append: LOG is left exactly as it was (no half block), 74, said
@@ -185,6 +185,59 @@ printf '%s\necho "z: 1 passed, 0 failed"\n' "rm -f '$T/logs/'.heavy-run-summary.
 out=$(timeout 30 bash "$S" --wait 5 --who t-sum --summary "$lg" -- bash "$T/sw.sh" 2>/dev/null); rc=$?
 [ $rc = 74 ] && re "$out" "LOG NOT WRITTEN" && [ "$(cat "$lg")" = before ] && ok "a capture lost before the append: LOG untouched, 74" \
   || bad "lost capture rc $rc [$out] log [$(head -c 200 "$lg")]"
+
+# 7. xreview r2 of #633. (1) the capture is written by heavy-run's own copier, never by the job: a job that limits its
+#    own file size (and ignores its write errors) still has every line kept ...
+cat > "$T/fsz.py" <<'EOF'
+import os, resource, signal
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+for i in range(16):
+    try:
+        os.write(1, b"x" * 1023 + b"\n")
+    except OSError:
+        pass
+print("k: 1 passed, 0 failed")
+EOF
+lg="$T/logs/fsz.log"; out=$(hr --summary "$lg" -- python3 -I "$T/fsz.py" 2>/dev/null); rc=$?
+[ $rc = 0 ] && [ "$(grep -c '^xxxx' "$lg")" = 16 ] && ! re "$out" INCOMPLETE && re "$out" " · 1 passed, 0 failed · log " \
+  && ok "a job's own file-size limit does not cut its capture (16 of 16 lines kept)" || bad "fsz rc $rc lines $(grep -c '^xxxx' "$lg") [$out]"
+#    ... and a write to the capture that DOES fail (heavy-run itself under a file-size limit) is said, and a run that
+#    passed is 74, not 0
+printf 'import os\nfor i in range(64): os.write(1, b"y" * 1023 + b"\\n")\n' > "$T/big.py"
+lg="$T/logs/fsz2.log"
+out=$(HEAVY_RUN_JOBLOG="$T/jobs-fsz.log" bash -c 'ulimit -f 16; exec bash "$1" --wait 5 --who t-sum --summary "$2" -- python3 -I "$3"' _ "$S" "$lg" "$T/big.py" 2>/dev/null); rc=$?
+[ $rc = 74 ] && re "$out" "capture INCOMPLETE \(capture write failed: File too large\)" \
+  && ok "a capture write that fails is said (INCOMPLETE, the reason) and a passing run is 74" || bad "capture fail rc $rc [$out]"
+rm -f -- "$T/logs/".heavy-run-summary.*
+# (2) a NUL in the job's output: the FAIL line is still counted and named, and nothing reaches stderr
+lg="$T/logs/nul.log"
+out=$(hr --summary "$lg" -- bash -c 'printf "FAIL: real failure\n\0noise\nz: 0 passed, 1 failed\n"; exit 1' 2>"$T/err"); rc=$?
+[ $rc = 1 ] && [ ! -s "$T/err" ] && re "$out" " · 0 passed, 1 failed · 1 FAIL line \(" && ok "a NUL in the output: the run is still counted, stderr empty" \
+  || bad "nul rc $rc [$out] err [$(head -c 200 "$T/err")]"
+fl=$(bash "$S" --failed "$lg" 2>"$T/err"); rc=$?
+[ $rc = 0 ] && [ "$fl" = "FAIL: real failure" ] && [ ! -s "$T/err" ] && ok "a NUL in the output: --failed still reads the block and names the line" \
+  || bad "nul --failed rc $rc [$fl] err [$(head -c 200 "$T/err")]"
+# (3) a LOG whose last line has no newline: the block still opens on a line of its own and is read
+lg="$T/logs/nonl.log"; printf 'previous output' > "$lg"
+out=$(hr --summary "$lg" -- bash -c 'echo "FAIL: new failure"; exit 1' 2>/dev/null); rc=$?
+fl=$(bash "$S" --failed "$lg" 2>/dev/null); frc=$?
+[ $rc = 1 ] && [ $frc = 0 ] && [ "$fl" = "FAIL: new failure" ] && [ "$(head -n 1 "$lg")" = "previous output" ] \
+  && ok "a LOG without a final newline: the earlier text kept whole, the new block read" || bad "nonl rc $rc/$frc [$fl] head [$(head -c 120 "$lg")]"
+# ... and a last line with a NUL, no counts: the line shows it as "?", nothing on stderr
+out=$(hr --summary "$T/logs/nul2.log" -- bash -c 'printf "a\0b\n"' 2>"$T/err"); rc=$?
+[ $rc = 0 ] && [ ! -s "$T/err" ] && re "$out" " · no counts; last: a\?b · log " && ok "a NUL in a last line with no counts: shown as ?, stderr empty" \
+  || bad "nul2 rc $rc [$out] err [$(head -c 200 "$T/err")]"
+# the capture never holds a descriptor of the caller's: a background child that closed its own copy of fd 5 leaves the
+# caller's reader of fd 5 at EOF when heavy-run exits
+printf 'exec 5>&-\nsleep 40 & echo $! > "%s"\necho "k: 1 passed, 0 failed"\n' "$T/bg5.pid" > "$T/bg5.sh"
+t0=$SECONDS; got=$(hrt --summary "$T/logs/bg5.log" -- bash "$T/bg5.sh" 5>&1 > /dev/null 2>&1); rc=$?
+kill "$(cat "$T/bg5.pid" 2>/dev/null)" 2>/dev/null
+[ $rc = 0 ] && [ -z "$got" ] && [ $((SECONDS - t0)) -lt 20 ] && ok "the capture holds no other descriptor of the caller's (fd 5 at EOF with heavy-run)" \
+  || bad "fd 5 held rc $rc in $((SECONDS - t0))s"
+# the background child of section 6 is said: its later output is not in LOG, and the line says so
+re "$(cat "$T/bg.out" 2>/dev/null)" "output after the run's end not kept \(a background process held it\)" \
+  && ok "a background process still holding the output is said on the line" || bad "bg not said [$(cat "$T/bg.out" 2>/dev/null)]"
 
 echo "heavy-run-summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]
