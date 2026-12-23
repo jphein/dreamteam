@@ -20,6 +20,8 @@ A deterministic demonstration (by hand): SIGPIPE ignored, pipefail on, a 304 kB 
 - `grep | head -1 | grep -q` → `grep: write error: Broken pipe`, rc=2;
 - `grep -m1 | grep -q` → rc=0.
 
+**Signature to grep for in a run log:** `grep: write error: Broken pipe` printed just above a red case. Wherever that line appears, the red may be this race and not the code under test.
+
 ## The change
 
 - That check now uses `grep -m1`, which stops reading by itself.
