@@ -181,3 +181,19 @@ lint misses 139 and 140. **Scan control:** a file named with a newline, beside c
 reported once, as `scripts/new\nline.sh:1`. Suite 8/0. **Mutants:** three new (the end of `$( … )` starts a word,
 names newline-delimited, a newline in a name reported raw), one repointed (a failed listing); 32 red, 0 still green,
 0 not applied.
+
+## Cross-model round 4 (#630, CHANGES, two points)
+
+The review confirmed round 3's two points closed, with their checks. Two more: (2) backtick substitutions were not a
+context, so a grep whose backtick substitution ran over a newline, piped into `head -1` after it, was cut at the newline
+into two harmless lines; a backtick now
+opens a code context (inside double quotes too) that only the next backtick closes, and a `)` closes only a `$(` or a
+`(` inside one, never a backtick. (3) The self-skip compared real paths, so a symlink to the suite was skipped too; it
+now compares the given path only.
+
+**Fixture** 146 lines (five new): the backtick substitution over a newline (found, its second line not), a pipe inside
+backticks inside double quotes, a quoted ` #` inside backticks inside double quotes, a `case … x)` inside backticks; round 3's lint misses 142
+and 145. **Scan control:** `scripts/self-link.sh`, a link to the suite's own path, is read and reported. On main's tree
+the lint still finds the same 30 lines. Suite 8/0. **Mutants:** four new (backticks not tracked, backticks in double
+quotes not tracked, a `)` closes a backtick, a link to the suite is skipped), one repointed (the basename skip); 36 red,
+0 still green, 0 not applied.
