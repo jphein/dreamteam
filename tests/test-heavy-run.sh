@@ -27,6 +27,11 @@
 # --long (19): --small's twin on its own lock (default ~/.cache/heavy-long.lock), apart from small and heavy; 22 with
 # --small, --host, --dir or on a gate-only host; a small job past HEAVY_RUN_SMALL_WARN (default 900) is warned once and
 # its holder line says long-after=HH:MM; long and heavy jobs never are; 0 turns it off; no warner outlives the run.
+# --queue [--json] [--small] (20): the holder and the live waiters in order with who, class and since, no cwd or command; a
+# ticket names who queued it; an older empty ticket is who unknown; a dead one is not listed; nothing taken or removed.
+# The job record: one line per job (end, host, who, class, queue at entry, holder at entry, wait, run, exit, cmd) in
+# HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log), a give-up (75) too, once for a capped run, nothing for
+# --probe; control characters cleaned; a symlinked or unwritable log is said and never changes the status.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -49,6 +54,7 @@ unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it whe
 # one slot, whatever host runs the suite: the gate hosts default to two (tests/test-heavy-run-capacity.sh covers slots)
 unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD; export HEAVY_RUN_SLOTS=1
 export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run-capacity.sh's; here the host's memory never decides
+export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 
 # 1. free lock: CMD runs, its status comes back
@@ -635,7 +641,7 @@ hn lo HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lo" bash "$S" --wait 20 -- b
 rm -f t18h/ran-p
 # the defaults: the first default gate host that is not a default lane host refuses; one on both lists runs
 lane1=$(sed -n 's/.*HEAVY_RUN_LANE_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)
-gonly=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | tr ' ' '\n' | grep -vxF -- "${lane1:-none}" | head -n 1)
+gonly=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | tr ' ' '\n' | grep -m1 -vxF -- "${lane1:-none}")
 [ "$lane1" = serialhub ] && ok "default HEAVY_RUN_LANE_HOSTS: serialhub" || bad "default lane list: '$lane1'"
 hn "$lane1" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
 [ -n "$lane1" ] && [ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "--small on a host of both default lists ($lane1): runs" || bad "18h default lane: rc $rc"
@@ -1013,6 +1019,221 @@ out=$(HEAVY_RUN_MEMINFO="$T/meminfo19" HEAVY_RUN_MEM_FLOOR_MB=6144 bash "$S" --p
 HEAVY_RUN_MEMINFO="$T/meminfo19" HEAVY_RUN_MEM_FLOOR_MB=6144 bash "$S" --long --wait 0 -- touch "$T/ran19g" 2> "$T/e19g3"; rc=$?
 [ $rc -eq 75 ] && [ ! -e "$T/ran19g" ] && ok "--long under the memory floor: 75, CMD not run" || bad "19g floor: rc $rc $(cat "$T/e19g3")"
 unset HEAVY_RUN_SMALL_LOCK HEAVY_RUN_LONG_LOCK HEAVY_RUN_HOSTS HEAVY_RUN_LANE_HOSTS STUB_PRIO_LOG
+# 20. --queue [--json] (a read for a gate-hosts card): the holder and the live waiting runs in arrival order, each with
+# who, class and since, never a working directory or a command; it takes no ticket, removes nothing and runs nothing.
+# Each ticket now says who queued it (who=, class=, since=); a ticket from an older copy (empty) is who unknown; a dead
+# waiter's ticket is not listed. With a command, with --host, or --json alone: 22.
+rm -f "$H"; rm -f "$Q"/* 2>/dev/null
+out=$(bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$out" = "heavy-run: free; nothing queued" ] && ok "queue: a free host, nothing queued" || bad "20 free: rc $rc $out"
+j=$(bash "$S" --queue --json 2>&1); rc=$?
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["free"] is True and d["holder"] is None and d["queue"] == [] and d["class"] == "heavy" and d["host"], d' 2>/dev/null \
+  && [ $rc -eq 0 ] && ok "queue --json: a free host" || bad "20 json free: rc $rc $j"
+bash "$S" --wait 30 --who q-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20" & BG=$!
+waitfor "[ -s '$H' ]" || bad "20: holder never appeared"
+bash "$S" --wait 30 --who q-first -- true 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]" || bad "20: first waiter never queued"
+bash "$S" --wait 30 --who q-second -- true 2>/dev/null & W2=$!
+waitfor "[ \$(qcount) -ge 2 ]" || bad "20: second waiter never queued"
+grep -qh '^who=q-first class=heavy since=20' "$Q"/* && ok "a ticket says who queued it, the class and since" || bad "20 ticket: $(cat "$Q"/* 2>&1)"
+sleep 30 & SP=$!                                   # a live waiter from an older copy: an empty ticket
+waitfor "[ -r /proc/$SP/stat ]"
+: > "$Q/09999999999999999990.$SP.$(pst $SP)"
+sleep 30 & DP=$!; waitfor "[ -r /proc/$DP/stat ]"; dpst=$(pst $DP); kill $DP; wait $DP 2>/dev/null
+: > "$Q/09999999999999999991.$DP.$dpst"           # a dead waiter's ticket
+n0=$(qcount)
+j=$(bash "$S" --queue --json 2>&1); rc=$?
+printf '%s' "$j" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["free"] is False and d["holder"]["who"] == "q-holder" and d["holder"]["since"].startswith("20"), d
+q = d["queue"]
+assert [x["who"] for x in q] == ["q-first", "q-second", None], q
+assert [x["position"] for x in q] == [1, 2, 3] and q[0]["class"] == "heavy" and q[0]["since"].startswith("20"), q
+s = json.dumps(d)
+assert "cwd" not in s and "cmd" not in s and "rel20" not in s and "while" not in s, s
+' 2>"$T/e20" && [ $rc -eq 0 ] && ok "queue --json: the holder, then the waiters in arrival order with who; an empty ticket is who null; a dead one not listed" \
+  || bad "20 json busy: rc $rc $j $(cat "$T/e20")"
+[ "$(qcount)" -eq "$n0" ] && ok "queue: removes nothing and takes no ticket" || bad "20: tickets $n0 -> $(qcount)"
+out=$(bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [[ "$out" == "heavy-run: held by q-holder since 20"*"; 3 queued: 1 q-first since 20"*", 2 q-second since 20"*", 3 unknown since "* ]] \
+  && ok "queue: one line, the holder then each waiter" || bad "20 text: rc $rc $out"
+[[ "$out" != *rel20* ]] && [[ "$out" != *while* ]] && ok "queue: no command in the line" || bad "20: a command shown: $out"
+touch "$T/rel20"; kill $SP 2>/dev/null; wait $SP 2>/dev/null; wait $BG $W1 $W2 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
+bash "$S" --queue -- touch "$T/ran20" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran20" ] && ok "queue with a command: 22, nothing run" || bad "20 cmd: rc $rc"
+bash "$S" --queue --host auto >/dev/null 2>&1; rc=$?
+[ $rc -eq 22 ] && ok "queue with --host: 22" || bad "20 host: rc $rc"
+bash "$S" --json -- true >/dev/null 2>&1; rc=$?
+[ $rc -eq 22 ] && ok "--json without --queue: 22" || bad "20 json alone: rc $rc"
+j=$(HEAVY_RUN_SMALL_LOCK="$T/small20" HEAVY_RUN_HOSTS="gate-a" bash "$S" --queue --json --small 2>&1); rc=$?
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["class"] == "small" and d["free"] is True, d' 2>/dev/null \
+  && [ $rc -eq 0 ] && ok "queue --small reads the small lock" || bad "20 small: rc $rc $j"
+
+# 19b. --queue on a host with N slots (gate capacity, #555): every slot's holder is listed, in slot order, and the line
+# says how many slots are free; the JSON keeps "free" (any slot free) and "holder" (the first held slot), and adds
+# "slots", "free_slots" and "holders".
+rm -f "$Q"/* "$L".holder "$L".2.holder 2>/dev/null
+HEAVY_RUN_SLOTS=2 bash "$S" --wait 30 --who q-h1 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel19b1" & B1=$!
+waitfor "[ -s '$L.holder' ]" || bad "19b: slot 1 holder never appeared"
+HEAVY_RUN_SLOTS=2 bash "$S" --wait 30 --who q-h2 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel19b2" & B2=$!
+waitfor "[ -s '$L.2.holder' ]" || bad "19b: slot 2 holder never appeared"
+j=$(HEAVY_RUN_SLOTS=2 bash "$S" --queue --json 2>&1); rc=$?
+printf '%s' "$j" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["slots"] == 2 and d["free_slots"] == 0 and d["free"] is False, d
+assert [h["who"] for h in d["holders"]] == ["q-h1", "q-h2"] and [h["slot"] for h in d["holders"]] == [1, 2], d
+assert d["holder"]["who"] == "q-h1" and all(h["since"].startswith("20") for h in d["holders"]), d
+' 2>"$T/e19b" && [ $rc -eq 0 ] && ok "queue --json, 2 slots both held: both holders in slot order, free_slots 0" || bad "19b json: rc $rc $j $(cat "$T/e19b")"
+out=$(HEAVY_RUN_SLOTS=2 bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [[ "$out" == "heavy-run: 0 of 2 slots free; held by q-h1 since 20"*", q-h2 since 20"*"; nothing queued" ]] \
+  && ok "queue, 2 slots both held: the line names both holders" || bad "19b text: rc $rc $out"
+touch "$T/rel19b1"; wait $B1 2>/dev/null
+waitfor "[ ! -s '$L.holder' ]" || bad "19b: slot 1 holder never left"
+out=$(HEAVY_RUN_SLOTS=2 bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [[ "$out" == "heavy-run: 1 of 2 slots free; held by q-h2 since 20"*"; nothing queued" ]] \
+  && ok "queue, 2 slots, slot 2 held: the slot-2 holder is still named" || bad "19b one held: rc $rc $out"
+j=$(HEAVY_RUN_SLOTS=2 bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["free"] is True and d["free_slots"] == 1 and d["holder"]["who"] == "q-h2" and len(d["holders"]) == 1, d' 2>/dev/null \
+  && ok "queue --json, slot 2 held: free, free_slots 1, the holder is slot 2's" || bad "19b json one held: $j"
+touch "$T/rel19b2"; wait $B2 2>/dev/null
+j=$(bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["slots"] == 1 and d["free_slots"] == 1 and d["holders"] == [], d' 2>/dev/null \
+  && ok "queue --json, one slot, free: slots 1, free_slots 1, holders []" || bad "19b json one slot: $j"
+
+# 20b (dc09d9ff, Sen 12-22 18:0x: the Gate hosts card reads free disk and the last run's exit). --queue --json says the
+# free space of its working directory's filesystem (df through HEAVY_RUN_DF) and the floor; it asks df even when the
+# floor is 0, and low disk or a df with no number never stops the read (exit 0, free_gb null). "last" is the class's
+# last finished run (who, class, exit, end), from LOCK.last written whole as a run ends; null before any run.
+cat > "$T/df20" <<EOF
+#!/bin/sh
+v=\$(cat "$T/avail20" 2>/dev/null)
+[ "\$v" = fail ] && exit 1
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/sdx1 100000000 90000000 \$v 90% /"
+EOF
+chmod +x "$T/df20"
+q20() { HEAVY_RUN_LOCK="$T/lock20" HEAVY_RUN_SMALL_LOCK="$T/small20b" HEAVY_RUN_DF="$T/df20" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" bash "$S" --queue --json "$@" 2>&1; }
+echo $((52 * 1048576)) > "$T/avail20"
+j=$(HEAVY_RUN_MIN_FREE_GB=0 q20); rc=$?
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["disk"]["free_gb"] == 52.0 and d["disk"]["floor_gb"] == 0 and d["disk"]["mount"] == "/" and "cwd" not in json.dumps(d) and d["last"] is None, d' 2>/dev/null \
+  && [ $rc -eq 0 ] && ok "queue --json: free disk and the floor (df asked at floor 0); last null before any run" || bad "20b disk: rc $rc $j"
+echo $((1 * 1048576)) > "$T/avail20"
+j=$(HEAVY_RUN_MIN_FREE_GB=10 q20); rc=$?
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["disk"]["free_gb"] == 1.0 and d["disk"]["floor_gb"] == 10, d' 2>/dev/null \
+  && [ $rc -eq 0 ] && ok "queue --json under the disk floor: still a read (0), 1.0 GB of 10" || bad "20b low: rc $rc $j"
+HEAVY_RUN_LOCK="$T/lock20" HEAVY_RUN_DF="$T/df20" HEAVY_RUN_MIN_FREE_GB=10 bash "$S" --wait 5 -- touch "$T/ran20b" 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran20b" ] && ok "control: a run under the same floor is 75, CMD not run" || bad "20b control: rc $rc"
+echo fail > "$T/avail20"
+j=$(HEAVY_RUN_MIN_FREE_GB=10 q20); rc=$?
+printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["disk"]["free_gb"] is None, d' 2>/dev/null \
+  && [ $rc -eq 0 ] && ok "queue --json: df with no number is free_gb null, still 0" || bad "20b df fail: rc $rc $j"
+echo $((52 * 1048576)) > "$T/avail20"
+HEAVY_RUN_LOCK="$T/lock20" HEAVY_RUN_MIN_FREE_GB=0 bash "$S" --wait 20 --who last-a -- bash -c 'exit 6' 2>/dev/null; rc=$?
+j=$(HEAVY_RUN_MIN_FREE_GB=0 q20)
+printf '%s' "$j" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)["last"]
+assert d["who"] == "last-a" and d["class"] == "heavy" and d["exit"] == 6 and d["end"].startswith("20"), d' 2>/dev/null \
+  && [ $rc -eq 6 ] && ok "queue --json: last names who, class, exit 6 and when it ended" || bad "20b last: rc $rc $j"
+HEAVY_RUN_LOCK="$T/lock20" HEAVY_RUN_MIN_FREE_GB=0 bash "$S" --wait 20 --who last-b -- true 2>/dev/null
+HEAVY_RUN_SMALL_LOCK="$T/small20b" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_SMALL_WARN=0 HEAVY_RUN_MIN_FREE_GB=0 \
+  bash "$S" --small --wait 20 --who last-s -- bash -c 'exit 3' 2>/dev/null
+jh=$(HEAVY_RUN_MIN_FREE_GB=0 q20); js=$(HEAVY_RUN_MIN_FREE_GB=0 q20 --small)
+python3 -c '
+import json, sys
+h, s = json.loads(sys.argv[1])["last"], json.loads(sys.argv[2])["last"]
+assert (h["who"], h["exit"], s["who"], s["class"], s["exit"]) == ("last-b", 0, "last-s", "small", 3), (h, s)' "$jh" "$js" 2>/dev/null \
+  && ok "last is per class: the heavy lock's last-b (0), the small lock's last-s (3)" || bad "20b per class: $jh / $js"
+ls "$T"/lock20.last.* >/dev/null 2>&1 && bad "20b: a temp last file was left" || ok "the last file is written whole (no temp left)"
+# 20c. a memory waiter keeps who queued it: under the floor its ticket reads "mem who=W ..." and --queue lists W with
+# memory true; when memory returns its ticket names W again (main's mark 0 used to empty it: who unknown)
+export HEAVY_RUN_SMALL_LOCK="$T/small20c"
+printf 'MemTotal: 16000000 kB\nMemAvailable: 1024000 kB\n' > "$T/mi20c"
+qs20() { HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MIN_FREE_GB=0 bash "$S" --queue --json --small 2>/dev/null; }
+memq() { qs20 | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; sys.exit(0 if q and q[0]["who"] == "memw" and q[0]["memory"] is '"$1"' else 1)' 2>/dev/null; }
+until20() { local i; for i in $(seq 1 150); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_SMALL_WARN=0 HEAVY_RUN_MIN_FREE_GB=0 \
+  bash "$S" --small --wait 30 --who memhold -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20c" 2>/dev/null & BG=$!
+waitfor "[ -s '$T/small20c.holder' ]" || bad "20c: holder never appeared"
+HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MEM_FLOOR_MB=6144 HEAVY_RUN_MEMINFO="$T/mi20c" HEAVY_RUN_SMALL_WARN=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_QPOLL=1 \
+  bash "$S" --small --wait 30 --who memw -- true 2>/dev/null & W1=$!
+until20 "memq True" && ok "queue: a memory waiter is listed by who, memory true" || bad "20c mem: $(qs20)"
+printf 'MemTotal: 16000000 kB\nMemAvailable: 12000000 kB\n' > "$T/mi20c"
+until20 "memq False" && ok "queue: memory back, the waiter's ticket names who again (memory false)" || bad "20c back: $(qs20) [$(cat "$T/small20c.queue"/* 2>&1)]"
+touch "$T/rel20c"; wait $BG $W1 2>/dev/null; BG=""; unset HEAVY_RUN_SMALL_LOCK
+
+# 21. the job record (Flow 4c8b80bf): one line per job in HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log)
+JL="$T/jr/jobs.log"; JLK="$T/jrlock"
+jl() { grep -F " who=$1 " "$JL" 2>/dev/null; }
+# 21a. a run that holds: host, who, class, queue 0, no holder, wait 0, its run seconds, its own exit, its cmd
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-a -- bash -c 'sleep 1; exit 3'; rc=$?
+l=$(jl jr-a)
+[ $rc -eq 3 ] && [ "$(jl jr-a | wc -l)" -eq 1 ] && ok "record: one line for a run, and its status still comes back (3)" || bad "record: rc $rc lines [$(jl jr-a)]"
+[[ "$l" =~ ^end=20[0-9-]{8}T[0-9:]{8}[-+][0-9]{4}\ host=[^\ ]+\ who=jr-a\ class=heavy\ queue=0\ holder=-\ wait=0\ run=[1-9][0-9]*\ exit=3\ cmd=bash\ -c\ sleep\ 1\;\ exit\ 3$ ]] \
+  && ok "record: end, host, who, class, queue 0, holder -, wait 0, run >=1 s, exit 3, cmd" || bad "record line: [$l]"
+# 21b. a waiter behind a holder and a queued run: queue 1 at entry, the holder named, its wait counted; the give-up is a line too
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold -- sleep 3 & BG=$!
+waitfor "[ -s '$JLK.holder' ]" || bad "record: the holder never took the lock"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q1 -- true 2>/dev/null & Q1=$!
+waitfor "[ -n \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the first waiter never queued"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 0 --who jr-busy -- true 2>/dev/null; rc=$?
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q2 -- true 2>/dev/null; rc2=$?
+wait $BG $Q1 2>/dev/null; BG=""
+[ $rc -eq 75 ] && [[ "$(jl jr-busy)" =~ \ queue=1\ holder=jr-hold\ wait=0\ run=0\ exit=75\ cmd=true$ ]] \
+  && ok "record: a --wait 0 give-up is a line: queue 1, the holder named, run 0, exit 75" || bad "record give-up: rc $rc [$(jl jr-busy)]"
+[ $rc2 -eq 0 ] && [[ "$(jl jr-q2)" =~ \ queue=1\ holder=jr-hold\ wait=[1-9][0-9]*\ run=0\ exit=0\ cmd=true$ ]] \
+  && ok "record: a waiter behind a queued run: queue 1 at entry, the holder named, its wait counted" || bad "record waiter: rc $rc2 [$(jl jr-q2)]"
+[ "$(wc -l < "$JL")" -eq 5 ] && ok "record: five runs, five lines (the holder and the first waiter too)" || bad "record: $(wc -l < "$JL") lines"
+# 21b2. a --wait N timeout (not acquired in N s) is a line too: its wait counted, run 0, exit 75
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold2 -- sleep 4 & BG=$!
+waitfor "[ -s '$JLK.holder' ]" || bad "record: the second holder never took the lock"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 1 --who jr-tmo -- true 2>/dev/null; rc=$?
+wait $BG 2>/dev/null; BG=""
+[ $rc -eq 75 ] && [[ "$(jl jr-tmo)" =~ \ queue=0\ holder=jr-hold2\ wait=[1-9][0-9]*\ run=0\ exit=75\ cmd=true$ ]] \
+  && ok "record: a --wait N timeout is a line: the holder named, its wait counted, run 0, exit 75" || bad "record timeout: rc $rc [$(jl jr-tmo)]"
+# 21c. capped (CLAUDECODE): the outer and the inner run are ONE job, one line
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=30 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-cap -- true 2>/dev/null
+[ "$(jl jr-cap | wc -l)" -eq 1 ] && ok "record: a capped run is recorded once" || bad "record capped: [$(jl jr-cap)]"
+# 21d. --small: class small, cmd as given (not the ionice and nice it runs under); --probe records nothing
+PATH="$T/prio:$PATH" STUB_PRIO_LOG="$T/priojr" HEAVY_RUN_SMALL_LOCK="$T/small-jr" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_JOBLOG="$JL" \
+  bash "$S" --small --wait 20 --who jr-small -- true 2>/dev/null
+[[ "$(jl jr-small)" =~ \ class=small\ .*\ exit=0\ cmd=true$ ]] && ok "record: a --small job says class small and its own cmd" || bad "record small: [$(jl jr-small)]"
+n0=$(wc -l < "$JL"); HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --probe > /dev/null
+[ "$(wc -l < "$JL")" -eq "$n0" ] && ok "record: --probe records nothing" || bad "record: --probe wrote a line"
+# 21e. control characters in who and cmd never reach the log raw; one line per job whatever CMD holds
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who "$(printf 'jr\033x')" -- printf '%s' "$(printf 'a\nb\rc')" > /dev/null
+! LC_ALL=C grep -q $'\033\|\r' "$JL" && [ "$(wc -l < "$JL")" -eq $((n0 + 1)) ] && ok "record: control characters cleaned, still one line" || bad "record: raw control chars or extra lines"
+# 21f. a symlinked log is refused and said; its target untouched; the run's status unchanged
+: > "$T/jr-target"; ln -s "$T/jr-target" "$T/jr-link"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$T/jr-link" bash "$S" --wait 20 --who jr-link -- bash -c 'exit 4' 2> "$T/ejr"; rc=$?
+[ $rc -eq 4 ] && [ ! -s "$T/jr-target" ] && grep -q 'is not a regular file; job not recorded' "$T/ejr" \
+  && ok "record: a symlinked log is refused and said, target untouched, status kept (4)" || bad "record symlink: rc $rc $(cat "$T/ejr")"
+# 21g. a log that cannot be written is said and never changes the status
+mkdir -p "$T/jr-ro"; chmod 500 "$T/jr-ro"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$T/jr-ro/sub/jobs.log" bash "$S" --wait 20 --who jr-ro -- true 2> "$T/ejr2"; rc=$?
+chmod 700 "$T/jr-ro"
+[ $rc -eq 0 ] && grep -q 'cannot write .*; job not recorded' "$T/ejr2" && ok "record: an unwritable log is said, status kept" || bad "record unwritable: rc $rc $(cat "$T/ejr2")"
+# 21h. the default log is ~/.local/state/heavy-run/jobs.log
+HEAVY_RUN_LOCK="$JLK" bash "$S" --wait 20 --who jr-default -- true
+grep -q ' who=jr-default ' "$HOME/.local/state/heavy-run/jobs.log" 2>/dev/null && ok "record: the default log is ~/.local/state/heavy-run/jobs.log" || bad "record: no default log line"
+# 21i. a memory-floor give-up (75, CMD not run) is a line too, class small
+printf 'MemTotal: 16000000 kB\nMemAvailable: 1000000 kB\n' > "$T/mi21"
+HEAVY_RUN_SMALL_LOCK="$T/small21" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MEM_FLOOR_MB=6144 HEAVY_RUN_MEMINFO="$T/mi21" \
+  HEAVY_RUN_SMALL_WARN=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_QPOLL=1 HEAVY_RUN_JOBLOG="$JL" bash "$S" --small --wait 1 --who jr-mem -- true 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [[ "$(jl jr-mem)" =~ \ class=small\ .*\ run=0\ exit=75\ cmd=true$ ]] \
+  && ok "record: a memory-floor give-up is a line: class small, run 0, exit 75" || bad "record mem give-up: rc $rc [$(jl jr-mem)]"
+# 21j. on a 2-slot host the holder at entry is found in slot 2 as well
+HEAVY_RUN_SLOTS=2 HEAVY_RUN_LOCK="$T/jr2" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-s1 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel21j" 2>/dev/null & BG=$!
+waitfor "[ -s '$T/jr2.holder' ]" || bad "21j: slot 1 never held"
+HEAVY_RUN_SLOTS=2 HEAVY_RUN_LOCK="$T/jr2" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-s2 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel21j" 2>/dev/null & B2=$!
+waitfor "[ -s '$T/jr2.2.holder' ]" || bad "21j: slot 2 never held"
+kill -0 "$BG" 2>/dev/null; mv -f "$T/jr2.holder" "$T/jr2.holder.away"   # slot 1's holder file gone: only slot 2 can name a holder
+HEAVY_RUN_SLOTS=2 HEAVY_RUN_LOCK="$T/jr2" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 0 --who jr-s3 -- true 2>/dev/null; rc=$?
+touch "$T/rel21j"; wait $BG $B2 2>/dev/null; BG=""
+[ $rc -eq 75 ] && [[ "$(jl jr-s3)" =~ \ holder=jr-s2\ .*\ exit=75\ cmd=true$ ]] \
+  && ok "record: on a 2-slot host a holder in slot 2 is named" || bad "record 2-slot holder: rc $rc [$(jl jr-s3)]"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

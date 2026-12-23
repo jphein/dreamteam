@@ -430,43 +430,8 @@ grep -q '^CHECK lead-liveness fail · the lead ('"$S8"') is gone from lwtest:0.0
   && ! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "a live server and no scope runner: fail, NOTHING typed (the lead is never started outside its scope)" || bad "no runner, live server: $out"
 fresh ""; sess_file; out=$(LEAD_SCOPE_RUN='/x; touch /nope' run); grep -q 'the scope runner is not a plain path to a program' <<<"$out" && typed_nothing && ok "a scope runner that is not a plain path: nothing typed" || bad "runner form: $out"
 
-# ── REAL user systemd, where there is one: the cgroup the lead lands in, and survival past the unit's end ───
-if systemd-run --user --scope --quiet --collect true 2>/dev/null; then
-  U="lead-lwtest$$r"; STUBRUN=$LEAD_SCOPE_RUN; STUBUNIT=$LEAD_SCOPE_UNIT; unset LEAD_SCOPE_RUN; export LEAD_SCOPE_UNIT="$U"
-  fresh ""; sess_file; sleep 1.0; out=$(run); sleep 0.5
-  cpid=$(cat "$T/claude.pid" 2>/dev/null); cg=$(cut -d: -f3- /proc/"$cpid"/cgroup 2>/dev/null)
-  case "$cg" in */"$U.scope") ok "real systemd: the lead's process is in its named scope ($U.scope)" ;; *) bad "real scope: cgroup '$cg' out: $out" ;; esac
-  [ "$(systemctl --user show "$U.scope" -p ManagedOOMPreference --value 2>/dev/null)" = avoid ] \
-    && [ "$(python3 -I -c 'import os,sys; print(os.getxattr(sys.argv[1],"user.oomd_avoid").decode())' "/sys/fs/cgroup$cg" 2>/dev/null)" = 1 ] \
-    && ok "real systemd: the scope carries ManagedOOMPreference=avoid AND the mark oomd reads (set at creation)" || bad "real scope: no avoid mark on $cg"
-  # the named scope is ACTIVE (something of the lead's still lives in it) while the pane sits at a prompt with no
-  # child and no claude process exists: the scope alone must stop the relaunch
-  systemctl --user stop "$U.scope" 2>/dev/null; reap_stubs; fresh ""; sess_file; sleep 1.0
-  systemd-run --user --scope --quiet --collect --unit="$U" sleep 30 > /dev/null 2>&1 &
-  for _i in 1 2 3 4 5 6 7 8 9 10; do systemctl --user is-active --quiet "$U.scope" && break; sleep 0.2; done
-  out=$(run)
-  grep -q "the lead's scope $U.scope is active: nothing made, nothing typed" <<<"$out" && typed_nothing && ok "real systemd: while the named scope is active nothing is typed, though the pane is at a prompt and no claude runs" || bad "active scope: $out"
-  # the launcher on its own against that live scope: refused, and systemd would refuse a second scope of that name too
-  out=$(la); rc=$?
-  [ "$rc" = 4 ] && grep -q "refused: a lead is already there: its scope $U.scope is active" <<<"$out" && [ ! -e "$T/claude.args" ] && ok "real systemd: the launcher refuses while the named scope is active (exit 4), no claude ran" || bad "launcher vs live scope: rc=$rc $out"
-  ( cd "$T" && systemd-run --user --scope --quiet --collect --unit="$U" "$T/bin/claude" --resume "$OTHER" ) > /dev/null 2>&1; rc=$?
-  [ "$rc" != 0 ] && [ ! -e "$T/claude.args" ] && ok "real systemd: a second scope of the lead's name cannot be created while the first lives (systemd-run exits $rc, the command never runs)" || bad "systemd let a second scope of the name start: rc=$rc"
-  systemctl --user stop "$U.scope" 2>/dev/null; reap_stubs
-  # the watchdog as a oneshot unit with NO tmux server: what it starts must outlive the unit
-  tmux -L $LW kill-server 2>/dev/null; sleep 0.5; reset; sess_file lwtest:3.0
-  systemd-run --user --quiet --wait --collect --unit="lwtest-wd-$$" -p Type=oneshot \
-    -E STUB_OUT -E PATH -E LEAD_WATCHDOG_STATE -E CHECKS_DIR -E LEAD_LAUNCH_ENV -E LEAD_WATCHDOG_MAIL -E LEAD_TMUX_SOCKET -E LEAD_WATCHDOG_WAIT -E LEAD_SHELL_CMD \
-    -E LEAD_SCOPE_UNIT="$U" -E HOME -E TMUX_TMPDIR="${TMUX_TMPDIR:-/tmp}" bash "$WD" > "$T/unit.out" 2>&1
-  sleep 1.5
-  if tmux -L $LW has-session -t =lwtest 2>/dev/null && kill -0 "$(cat "$T/claude.pid" 2>/dev/null)" 2>/dev/null && ! systemctl --user is-active --quiet "lwtest-wd-$$.service"; then
-    ok "real systemd: the unit has ended; the tmux server it started and the lead in it are still alive"
-  else bad "survival past the unit: session=$(tmux -L $LW has-session -t =lwtest 2>&1) line=$(cat "$T/checks/lead-liveness.line" 2>&1)"; fi
-  case "$(cut -d: -f3- /proc/"$(cat "$T/claude.pid" 2>/dev/null)"/cgroup 2>/dev/null)" in */"$U.scope") ok "real systemd: …and that lead is in its named scope, not in the watchdog unit's cgroup" ;; *) bad "lead cgroup after unit run" ;; esac
-  systemctl --user stop "$U.scope" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null
-  export LEAD_SCOPE_RUN="$STUBRUN" LEAD_SCOPE_UNIT="$STUBUNIT"
-else
-  echo "skip real-systemd cases: no user systemd here (systemd-run --user --scope failed)"
-fi
+# The REAL user systemd cases (the named scope's cgroup, survival past the unit) are tests/probe-lead-watchdog-systemd.sh,
+# run by hand: tests/run.sh fails any suite that calls systemd-run --user (Flow row 4fc22976).
 grep -q '^Type=oneshot$' "$here/systemd/dreamteam-lead-watchdog.service" && ! grep -qE '^KillMode=' "$here/systemd/dreamteam-lead-watchdog.service" && grep -q '^TimeoutStartSec=90$' "$here/systemd/dreamteam-lead-watchdog.service" \
   && ok "the unit is a plain oneshot with the default KillMode (nothing may be left in its cgroup) and a start timeout" || bad "unit file"
 rm -f "$T/state/lead.session"; SID2=$SID

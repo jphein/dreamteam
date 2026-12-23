@@ -13,9 +13,11 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB=${LANE_LAUNCH_LIB:-$ROOT/scripts/lib/lane-launch-lib.sh}
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-lsk.XXXXXX") || exit 1
-RS="lsk$$"; TX="$T/tmx"
+RS="lsk$$"
+# the socket dir sits under a short root: a unix socket path is capped at 108 bytes, and TMPDIR can be any length
+TX=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/lsk.XXXXXX") || { rm -rf "${T:?}"; exit 1; }
 rtm() { env -u TMUX -u ANTHROPIC_API_KEY TMUX_TMPDIR="$TX" tmux -L "$RS" -f /dev/null "$@"; }
-trap 'rtm kill-server >/dev/null 2>&1; rm -rf "${T:?}"' EXIT
+trap 'rtm kill-server >/dev/null 2>&1; rm -rf "${T:?}" "${TX:?}"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }

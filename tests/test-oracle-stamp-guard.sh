@@ -9,7 +9,28 @@
 # that is a FAIL here, never a pass, because a blind oracle would call every key read "not read".
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# A case's own temp dir stays in its sandbox: the oracle runs each case with a bare environment (no TMPDIR from the
+# caller), and a case such as `T=$(mktemp -d); cd "$T"` (the "absolute key-like path" replay) left one dir in the
+# host's /tmp per run. The case's mktemp, in the environment the oracle gives it, must land under the sandbox root.
+PYTHONDONTWRITEBYTECODE=1 python3 -I - "$ROOT/tests/oracle-stamp-guard.py" <<'PY'
+import importlib.util, os, shutil, subprocess, sys, tempfile
+spec = importlib.util.spec_from_file_location("oracle", sys.argv[1]); o = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(o)
+base = tempfile.mkdtemp(prefix="sg-oracle-tmpcheck-")
+try:
+    p = o.sandbox(base)
+    made = subprocess.run(["bash", "-c", "mktemp -d"], cwd=p["work"], env=o.base_env(p), capture_output=True, text=True).stdout.strip()
+    inside = bool(made) and os.path.realpath(made).startswith(os.path.realpath(p["root"]) + os.sep)
+    print("PASS: a case's mktemp -d lands in its sandbox" if inside else "FAIL: a case's mktemp -d lands outside its sandbox: " + made)
+    if made and not inside and os.path.basename(made).startswith("tmp."):
+        shutil.rmtree(made, ignore_errors=True)   # the one this check made, by its exact path
+    sys.exit(0 if inside else 1)
+finally:
+    shutil.rmtree(base, ignore_errors=True)
+PY
+trc=$?
 PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/tests/oracle-stamp-guard.py"
 rc=$?
+[ "$trc" -eq 0 ] || { echo "oracle-stamp-guard: FAIL — a case's temp dir escapes its sandbox"; [ "$rc" -eq 0 ] && rc=1; }
 [ "$rc" -eq 22 ] && echo "oracle-stamp-guard: FAIL — the oracle could not run or its instrument is blind (rc 22)"
 exit "$rc"

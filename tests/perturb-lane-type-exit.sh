@@ -6,6 +6,8 @@
 # first and must be green, else the runner stops.
 # Run:  bash tests/perturb-lead-watchdog-dry.sh > log 2>&1; every mutant line must say "red".  ONLY='^E(1|4) ' runs a subset.
 set -u
+# a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/var/tmp}/perturb-ltexit.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -60,7 +62,7 @@ mutant "E12 foreground ownership not checked" $X '  fg_owns "$cpid" || fail "the
 mutant "E13 no input box needed before keys" $X 'case "$k" in empty|typed|ghost) ;;' 'case "$k" in *) ;;'
 mutant "E14 the dialog read as loose matches" $X '      dialog_ok "$CAP" \' '      printf "%s\n" "$CAP" | grep -qE "^[[:space:]]*(❯[[:space:]]*)?1\. Exit and stop tasks[[:space:]]*$" \'
 mutant "E15 a deleted transcript is not matched" $X 'ends = ("/" + sid + ".jsonl", "/" + sid + ".jsonl (deleted)")' 'ends = ("/" + sid + ".jsonl",)'
-mutant "E16 an unreadable younger process passes" $X 'if [ "$ps" -ge "$st0" ]; then report+=' 'if false; then report+='
+mutant "E16 an unreadable younger process passes (read as older)" $X 'if [ "$ps" -lt "$st0" ]; then older+=' 'if true; then older+='
 mutant "E17 the pane's terminal not compared" $X '[ "${5:-}" = "$PANE_TTYNR" ]' 'true'
 mutant "E18 the dialog title read as a substring" $X 't == "Background work is running" {' 't ~ /Background work is running/ {'
 mutant "E19 options 2 and 3 not checked" $X 'if (st < 3)  { if (s != want[st + 1]) exit 1; st++; continue }' 'if (st < 3)  { st++; continue }'
@@ -73,6 +75,12 @@ mutant "E21 the sessions file size not capped (read cut at the cap)" $X '[ "$siz
   row=$(timeout 2 head -c 65536'
 mutant "E22 an unreadable status reads as gone" $X '        ruid = None' '        continue'
 mutant "E23 an unreadable descriptor reads as closed" $X '            gap = True' '            gap = False'
+# Flow 5adf9561: a younger unreadable process counts unless its cgroup is known and is not the Claude's
+CGC='if [ -n "$cg0" ] && [ -n "$pcg" ] && [ "$pcg" != "$cg0" ]; then outside+='
+mutant "E24 every younger unreadable process read as outside" $X "$CGC" 'if true; then outside+='
+mutant "E25 an unknown cgroup read as outside" $X "$CGC" 'if [ -n "$cg0" ] && [ "$pcg" != "$cg0" ]; then outside+='
+mutant "E26 the Claude's unknown cgroup read as a match for nothing" $X "$CGC" 'if [ -n "$pcg" ] && [ "$pcg" != "$cg0" ]; then outside+='
+mutant "E27 the old rule: the cgroup never consulted" $X "$CGC" 'if false; then outside+='
 mutant "E8 no Claude in the pane: typed anyway" $X '[ -n "$cpid" ] || fail "no Claude in the pane: nothing typed"' '[ -n "$cpid" ] || { echo "lane-type: $sess: no Claude in the pane: nothing typed" >&2; tm send-keys -t "$pane" -l -- /exit; exit 3; }'
 [ "$bad" = 0 ] && echo "ALL MUTANTS red" || echo "SOME MUTANTS NOT red"
 exit "$bad"
