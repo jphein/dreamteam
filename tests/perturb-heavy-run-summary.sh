@@ -70,8 +70,8 @@ mutant "summary: link log trusted"       'if [ -L "$SUMMARY" ] || { [ -e "$SUMMA
 mutant "summary: relative log"           'case $SUMMARY in /*) ;; *) echo "heavy-run: --summary takes an absolute log path" >&2; exit 22 ;; esac' ':'
 mutant "summary: with --detach"          '[ -z "$DETACH" ] || { echo "heavy-run: --summary and --detach' 'true || { echo "heavy-run: --summary and --detach'
 mutant "failed: whole log"               'sec=$(lastrun "$FAILED") ||' 'sec=$(cat -- "$FAILED") ||'
-mutant "failed: pytest lines dropped"    "grep -E '^(FAIL: |FAILED [^:])'" "grep -E '^(FAIL: )'"
-mutant "failed: suite tally as a test"   "grep -E '^(FAIL: |FAILED [^:])'" "grep -E '^(FAIL: |FAILED )'"
+mutant "failed: pytest lines dropped"    "grep -E '^(FAIL: |FAILED )'" "grep -E '^(FAIL: )'"
+mutant "failed: suite tally as a test"   "grep -E '^(FAIL: |FAILED )'" "grep -E '^(FAIL: |FAILED)'"
 mutant "failed: no-run log is 0"         'holds no --summary run" >&2; exit 22; }' 'holds no --summary run" >&2; exit 0; }'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

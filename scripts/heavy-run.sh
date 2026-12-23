@@ -243,8 +243,8 @@ while [ $# -gt 0 ]; do
 done
 SMARK="heavy-run: --summary run "   # the line that opens each --summary run in its LOG
 # the failing lines of a run's part of a log: bash suites' "FAIL: …", pytest's short summary "FAILED …" (run.sh's own
-# "FAILED: k/n suites" is a tally, not a test)
-failing() { grep -E '^(FAIL: |FAILED [^:])' || true; }
+# "FAILED: k/n suites" is a tally, not a test: the colon, not a space, follows FAILED there)
+failing() { grep -E '^(FAIL: |FAILED )' || true; }
 lastrun() { local n; n=$(grep -n -F -- "$SMARK" "$1" 2>/dev/null | tail -n 1 | cut -d: -f1); [ -n "$n" ] || return 1; tail -n "+$((n + 1))" -- "$1"; }
 if [ -n "$FAILED" ]; then
   [ -z "$SUMMARY" ] && [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ $# -eq 0 ] || { echo "heavy-run: --failed LOG takes nothing else" >&2; exit 22; }
