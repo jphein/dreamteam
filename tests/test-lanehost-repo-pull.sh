@@ -222,6 +222,7 @@ printf '%s\x1f' "\$@" >> "$TMP/git-argv"; printf '\n' >> "$TMP/git-argv"
 dir=""; prev=""; for a in "\$@"; do [ "\$prev" = -C ] && dir=\$a; prev=\$a; done
 case " \$* " in
   *" status "*) [ -n "\${FAKE_STATUS_FAIL-}" ] && exit 128 ;;
+  *" ls-remote "*) if [ -n "\${FAKE_LSREMOTE_LATE_FAIL-}" ]; then "$realgit" "\$@"; exit 128; fi ;;
   *" merge "*) if [ -n "\${FAKE_MERGE_KILL-}" ]; then
                  : > "\$("$realgit" -C "\$dir" rev-parse --absolute-git-dir)/index.lock"
                  p=\$PPID; top=""
@@ -303,6 +304,26 @@ run "$P"
   && [ -e "$P/km/.git/index.lock" ] && [ "$(git -C "$P/km" rev-parse HEAD)" = "$h0" ] \
   && ok "killed mid-merge: exit 143 + fail line; the next run refuses on the lock and repairs nothing" \
   || bad "23 killed: rc $krc; first [$kline]; next [$line]"
+
+# 24. a hidden tracked change on a CURRENT clone: assume-unchanged, then skip-worktree; refused, never current (r3 #1)
+P="$TMP/p24"; mkproj "$P" au sw; clone "$P/au"; clone "$P/sw"
+git -C "$P/au" update-index --assume-unchanged f.txt; printf 'hidden\n' >> "$P/au/f.txt"
+git -C "$P/sw" update-index --skip-worktree f.txt; printf 'hidden\n' >> "$P/sw/f.txt"
+run "$P"
+[[ "$line" == *" warn · "*"au: 1 index entries hide changes (assume-unchanged or skip-worktree), behind 0"* ]] \
+  && [[ "$line" == *"sw: 1 index entries hide changes"* ]] && [[ "$line" == *", 0 current"* ]] \
+  && [ "$(tail -1 "$P/au/f.txt")" = hidden ] \
+  && ok "a change hidden from status (assume-unchanged, skip-worktree) refuses the clone; the bytes stay" \
+  || bad "24 hidden: $line"
+
+# 25. ls-remote prints the real answer and then exits 128: no answer, counted as a network failure (r3 #2)
+P="$TMP/p25"; mkproj "$P" lr; clone "$P/lr"; h0=$(git -C "$P/lr" rev-parse HEAD); c f.txt p25
+: > "$TMP/git-argv"
+FAKE_LSREMOTE_LATE_FAIL=1 PATH="$TMP/gspy:$PATH" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$(grep '^CHECK ' "$TMP/out" | tail -1)
+[[ "$line" == *" fail · every fetch failed"*"lr: fetch failed (origin's default branch unreadable)"* ]] \
+  && ! grep -q "fetch" <(grep -v ls-remote "$TMP/git-argv") && [ "$(git -C "$P/lr" rev-parse HEAD)" = "$h0" ] \
+  && ok "an ls-remote that prints and then fails is no answer: no fetch, nothing moved, fail" \
+  || bad "25 ls-remote late fail: $line"
 
 echo "lanehost-repo-pull: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

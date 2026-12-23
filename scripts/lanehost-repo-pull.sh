@@ -123,7 +123,10 @@ for name in "${names[@]}"; do
   [ -z "$busy" ] || { refuse "an operation in progress or a lock left behind ($busy)"; continue; }
   # the default branch from origin itself, never a local origin/HEAD that may be stale (r1 #4)
   tried=$((tried+1))   # from here on the clone asks origin; netfail counts the ones origin never answered
-  def=$(g "$d" ls-remote --symref origin HEAD 2>/dev/null | awk '$1 == "ref:" && $3 == "HEAD" && index($2, "refs/heads/") == 1 { print substr($2, 12); exit }')
+  # the whole answer first, its status checked, then parsed: output followed by a failure is no answer (r3 #2)
+  lsr=$(g "$d" ls-remote --symref origin HEAD 2>/dev/null) \
+    || { netfail=$((netfail+1)); refuse "fetch failed (origin's default branch unreadable)"; continue; }
+  def=$(awk '$1 == "ref:" && $3 == "HEAD" && index($2, "refs/heads/") == 1 { print substr($2, 12); exit }' <<<"$lsr")
   [ -n "$def" ] || { netfail=$((netfail+1)); refuse "fetch failed (origin's default branch unreadable)"; continue; }
   if [[ ! "$def" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ || "$def" == *..* ]]; then refuse "origin's default branch name is not plain"; continue; fi
   # the tracking ref must not be symbolic: the fetch would update the ref it names, a local branch included (r2 #1)
@@ -140,6 +143,12 @@ for name in "${names[@]}"; do
   # tracked changes refuse a clone whether or not it is behind; a status that fails is never "clean" (r1 #3, #4)
   st=$(g "$d" status --porcelain --untracked-files=no 2>/dev/null) || { refuse "git status failed, behind $behind"; toofar "$behind"; continue; }
   if [ -n "$st" ]; then refuse "local changes to tracked files, behind $behind"; toofar "$behind"; continue; fi
+  # status cannot see a change behind an assume-unchanged or skip-worktree entry: any such entry refuses (r3 #1)
+  idx=$(g "$d" ls-files -v 2>/dev/null) || { refuse "cannot read the index, behind $behind"; toofar "$behind"; continue; }
+  hid=$(grep -cE '^([a-z]|S) ' <<<"$idx") || true
+  if [ "$hid" -gt 0 ]; then
+    refuse "$hid index entries hide changes (assume-unchanged or skip-worktree), behind $behind"; toofar "$behind"; continue
+  fi
   if [ "$behind" -eq 0 ]; then cur=$((cur+1)); continue; fi
   old=$(g "$d" rev-parse --short HEAD)
   # --no-overwrite-ignore: an ignored untracked file in the way refuses the merge too (git's default overwrites it)
