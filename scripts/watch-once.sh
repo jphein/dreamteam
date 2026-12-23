@@ -93,12 +93,15 @@ seen_recently() {
   return 1
 }
 frame=   # the msg id of the plan-chat frame whose head was just skipped: its own footer goes with it (Flow 2089b2bb)
+BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this due nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
       continue ;;
+    "[plan-chat] [plan-chat · plan-chat system · "*" · ask "*)   # such a head with no msg id: skipped as it always was;
+      frame=; continue ;;                                        # no footer is known to be its own (xreview #629 r1)
     "[plan-chat] ↩ plan-chat reply "*)   # a frame's footer; only that skipped head's own one is skipped (Sen 12-23 11:5x:
       # a lane-note is a notice for its lane, never a wake for the lead; ten ended his watch four times in a minute)
       if [ -n "$frame" ] && [[ $line == "[plan-chat] ↩ plan-chat reply $frame \""* ]]; then frame=; continue; fi ;;
@@ -118,8 +121,12 @@ while IFS= read -r line <&3; do
     *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
     *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when dt#493 (judge the line by realmwatch's known-red script) merges
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
-    *"from=plan-chat@"*": [raven "*" task] flow "*": no raven mailbox for backlog-worker, so this due nudge stays with you: "*) continue ;;  # a backlog-worker row's due nudge (~40 a night); the worker's queue and its run summary are the instrument (Flow 2089b2bb, Sen 12-23 03:4x)
   esac
+  # a backlog-worker row's due nudge (~40 a night); the worker's queue and its run summary are the instrument (Flow
+  # 2089b2bb, Sen 12-23 03:4x). Matched whole from the start of the line: plan-chat's own envelope, one raven id, one
+  # flow id, then the owner, so a JP line, a lane's mail or another lane's nudge that QUOTES it is still printed
+  # (xreview #629 r1)
+  [[ $line =~ $BW_NUDGE ]] && continue
   case "$line" in
     "[plan-chat]"*) ;;   # JP's channel is never deduped (its watch keeps a cursor and does not replay)
     *) seen_recently "$line" && continue ;;

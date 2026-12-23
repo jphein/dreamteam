@@ -42,3 +42,18 @@ red) · a card-echo head is printed (14, 14b red) · the backlog-worker skip rem
 
 **Not covered:** the CHECK that counts overdue rows lives in another repo, so the matching exclusion for backlog-worker
 rows there is not part of this change.
+
+## Cross-model round 1 (CHANGES, three points)
+
+- (1) **The narrower head skip printed a card-echo head with no msg id**, which the old skip hid. The old skip is kept
+  after the new one as the fallback, and it clears the frame (no footer is known to be its own). Case 15a.
+- (2) **The backlog-worker skip matched a fragment anywhere in a line**, so a JP line or a lane's mail quoting a nudge
+  was hidden. It is now one regex from the start of the line: plan-chat's envelope (time, `from=plan-chat@host`), one
+  raven id, one 8-hex flow id, then `no raven mailbox for backlog-worker`. Cases 15b (a JP line), 15c (a lane's mail),
+  15e (the exact shape from another sender).
+- (3) **The flow wildcard could swallow another lane's nudge** whose row text quotes the backlog-worker phrase. The
+  flow id is bounded. Case 15d.
+
+Red first against 0abf15cc: 21/4 (15a–15d; 15e passed there too, the old pattern also needed plan-chat). Suite 25/0.
+**Mutants** (each on a copy): no fallback head skip (15a) · the nudge unanchored (15b) · any flow id (15d) · any sender
+(15e) · the nudge skip removed (13). 5 red of 5.

@@ -147,5 +147,25 @@ run "$S14" "$H14" "$B14" "$O14"
 run "$S14" "$T14"
 [ "$(out)" = "$T14" ] && ok "14c: a footer with no skipped head before it is printed (control)" || bad "14c: a footer with no skipped head before it is printed (control)" "$(out)"
 
+# 15. xreview #629 r1. (a) A card-echo head with no msg id is skipped as it always was (the old skip, kept as the
+#     fallback). (b-d) The backlog-worker skip is matched whole from the start of the line: a JP line, a lane's mail, or
+#     another lane's nudge that QUOTES a backlog-worker nudge is printed. Each quotes a well-formed one ($BW).
+S15="$T/s15"; mkdir -p "$S15"
+H15='[plan-chat] [plan-chat · plan-chat system · Wed 11:55 · ask 0f0f0f0f0f0f "fixture card" · for Fixture (fixture)]'
+J15="[plan-chat] JP: investigate this failed delivery: $BW"
+L15="2026-12-23T02:21:27-0800 from=lucid@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAD task] delivery failure report: ${BW#* }"
+Q15='2026-12-23T02:21:28-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAE task] flow 3f1a8c5c: no raven mailbox for lucid, so this due nudge stays with you: quoted example: no raven mailbox for backlog-worker, so this due nudge stays with you: fixture'
+run "$S15" "$H15" "$B14" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "15a: a card-echo head with no msg id is skipped (the old skip kept)" || bad "15a: a card-echo head with no msg id is skipped (the old skip kept)" "$(out)"
+run "$S15" "$J15" "$MARK"
+[ "$(out)" = "$J15" ] && ok "15b: a JP line quoting a backlog-worker nudge is printed" || bad "15b: a JP line quoting a backlog-worker nudge is printed" "$(out)"
+run "$S15" "$L15" "$MARK"
+[ "$(out)" = "$L15" ] && ok "15c: a lane's mail quoting a backlog-worker nudge is printed" || bad "15c: a lane's mail quoting a backlog-worker nudge is printed" "$(out)"
+run "$S15" "$Q15" "$MARK"
+[ "$(out)" = "$Q15" ] && ok "15d: another lane's nudge whose text quotes the backlog-worker one is printed" || bad "15d: another lane's nudge whose text quotes the backlog-worker one is printed" "$(out)"
+E15="${BW%% from=*} from=lucid@host: ${BW#* from=plan-chat@host: }"   # the nudge's exact shape, from a lane
+run "$S15" "$E15" "$MARK"
+[ "$(out)" = "$E15" ] && ok "15e: the same text from another sender is printed" || bad "15e: the same text from another sender is printed" "$(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
