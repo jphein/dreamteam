@@ -217,3 +217,7 @@ Suite 160/0. The whole harness then ran in one pass at this head: 94 red, 0 stil
 Red first against 7369434f (the round-2 measurer, the new suite): 10 failed, 169 passed, every control green.
 Suite 179/0. **Mutants:** seven repointed (the `views()` and `users()` rewrites, the final pass's owner re-read) and
 twelve new, one per rule: 106 in all, every one applies once (checked by a run with the suite stubbed out).
+- The "units verify" case counted every line `systemd-analyze` printed, so a host with an unrelated warning (one host:
+  spice-vdagent's `StandardError` in `[Install]`) failed it, and the harness baseline with it. It now counts only lines
+  naming `dreamteam-srv-wt-stale`. Positive control, by hand: a relative `ExecStart` in a unit of that name still prints
+  three lines through the filter.

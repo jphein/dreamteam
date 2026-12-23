@@ -509,7 +509,7 @@ run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W19"; has "the same base left i
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
 grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"
 if command -v systemd-analyze >/dev/null 2>&1; then
-  v=$(systemd-analyze --user verify "$HERE/systemd/dreamteam-srv-wt-stale.service" "$HERE/systemd/dreamteam-srv-wt-stale.timer" 2>&1 | grep -v -e 'Unknown key name' -e 'not executable' -e 'No such file' || true)
+  v=$(systemd-analyze --user verify "$HERE/systemd/dreamteam-srv-wt-stale.service" "$HERE/systemd/dreamteam-srv-wt-stale.timer" 2>&1 | grep -F 'dreamteam-srv-wt-stale' | grep -v -e 'Unknown key name' -e 'not executable' -e 'No such file' || true)   # only our units: a host's other units warn too (another unit, 2026-12-23)
   chk "units verify" "$v" ""
 fi
 grep -q 'OnCalendar=Mon' "$HERE/systemd/dreamteam-srv-wt-stale.timer" && ok "weekly timer" || bad "weekly timer"
