@@ -78,6 +78,14 @@ first perturb run left that mutant green). Suite 82/0 (72/10 against the r1 head
 green, 0 not applied (one per r2 change; no mutant for the group kill, which bounds the run's time and the suite does
 not clock it; noted in the perturb file).
 
+**Cross-model round 3 (12-23, CHANGES, one finding), fixed red-first.** A pipe read that raised inside a drain thread
+ended the thread quietly; the reader could still exit 0 and a partial lane list pass as the whole one. Each drain now
+catches its error, the group is cleaned up, and `read_list` fails with the error's class name only (`lane-registry.sh
+list: its output could not be read (OSError)`). New case, in process: a stdout whose first read is real and every later
+read raises EIO, behind a reader that prints one valid lane line and exits 0. Suite 83/0 (82/1 against the r2 head
+7b883e87); perturb 49 red, 0 still green, 0 not applied (two new; three r2 mutants repointed after the drains moved
+into try blocks, each re-run red).
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).

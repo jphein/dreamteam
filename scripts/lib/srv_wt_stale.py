@@ -83,23 +83,29 @@ def keep_stderr(err_path, script, data):
 
 def run_reader(cmd, secs):
     """(exit status, or None when it ran past `secs`; stdout; the first ERR_CAP bytes of stderr; whether stderr held
-    anything but whitespace). stderr is drained as it comes and only that prefix is held, so a noisy reader cannot
+    anything but whitespace; the class name of the error that broke a pipe read, else None). stderr is drained as it comes and only that prefix is held, so a noisy reader cannot
     fill memory (xreview #602 r2); the reader runs in its own session and on a timeout its whole group is killed."""
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          start_new_session=True)
-    out, kept, seen = [], bytearray(), [False]
+    out, kept, seen, broke = [], bytearray(), [False], []
 
     def drain_out():
-        for b in iter(lambda: p.stdout.read1(65536), b""):
-            out.append(b)
+        try:
+            for b in iter(lambda: p.stdout.read1(65536), b""):
+                out.append(b)
+        except Exception as e:   # a read that fails leaves the output incomplete: never a list (xreview #602 r3)
+            broke.append(e)
 
     def drain_err():
-        for b in iter(lambda: p.stderr.read1(65536), b""):
-            if b.strip():
-                seen[0] = True
-            room = ERR_CAP - len(kept)
-            if room > 0:
-                kept.extend(b[:room])
+        try:
+            for b in iter(lambda: p.stderr.read1(65536), b""):
+                if b.strip():
+                    seen[0] = True
+                room = ERR_CAP - len(kept)
+                if room > 0:
+                    kept.extend(b[:room])
+        except Exception as e:
+            broke.append(e)
 
     threads = [threading.Thread(target=f, daemon=True) for f in (drain_out, drain_err)]
     for t in threads:
@@ -111,8 +117,9 @@ def run_reader(cmd, secs):
         rc = None
     for t in threads:   # a child left holding a pipe is a reader still running
         t.join(timeout=max(0.0, deadline - time.monotonic()))
-    if rc is None or any(t.is_alive() for t in threads):
-        rc = None
+    if rc is None or broke or any(t.is_alive() for t in threads):
+        if not broke:
+            rc = None
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except OSError:
@@ -120,7 +127,7 @@ def run_reader(cmd, secs):
         p.wait()
         for t in threads:
             t.join(timeout=2)
-    return rc, b"".join(out), bytes(kept), seen[0]
+    return rc, b"".join(out), bytes(kept), seen[0], (type(broke[0]).__name__ if broke else None)
 
 
 def read_list(env, script, secs=60, err_path=None):
@@ -133,10 +140,15 @@ def read_list(env, script, secs=60, err_path=None):
         if path:
             with open(path, encoding="utf-8", errors="surrogateescape") as fh:
                 return fh.read().splitlines()
-        rc, out, err, seen = run_reader(["bash", os.path.join(ROOT, "scripts", script), "list"], secs)
-        if rc == 0:
+        rc, out, err, seen, broke = run_reader(["bash", os.path.join(ROOT, "scripts", script), "list"], secs)
+        if rc == 0 and broke is None:
             return out.decode("utf-8", "surrogateescape").splitlines()
-        why = f"{script} list took over {int(secs)} s" if rc is None else f"{script} list exit {int(rc)}"
+        if broke is not None:   # the class name only: fixed text, never the error's message
+            why = f"{script} list: its output could not be read ({broke})"
+        elif rc is None:
+            why = f"{script} list took over {int(secs)} s"
+        else:
+            why = f"{script} list exit {int(rc)}"
         if not seen:
             why += ", no stderr"
         elif err_path and keep_stderr(err_path, script, err):

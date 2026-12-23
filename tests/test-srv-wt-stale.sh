@@ -144,6 +144,37 @@ print(r is None, os.path.getsize(sys.argv[2]) < 4200, kb < 49152)
 PY
 )
 chk "64 MiB of stderr: a fail, 4 KiB kept, max RSS under 48 MiB" "$got" "True True True"
+# a pipe read that fails after a valid first chunk: the reader exits 0, the output is incomplete, so no list
+# (xreview #602 r3: a drain thread that died quietly let a partial registry through as the whole one)
+printf '#!/bin/bash\nprintf "lucid\\th1\\tno\\tsid-1\\t/elsewhere\\tm\\n"\nexit 0\n' > "$C/scripts/lane-registry.sh"
+got=$(python3 -I - "$C/scripts/lib" "$T/err-pipe" <<'PY'
+import errno, os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import srv_wt_stale as s
+Real = subprocess.Popen
+class Flaky:   # the first read1 is the real one, every later read fails
+    def __init__(self, f):
+        self.f, self.n = f, 0
+    def read1(self, size):
+        self.n += 1
+        if self.n == 1:
+            return self.f.read1(size)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    def __getattr__(self, a):
+        return getattr(self.f, a)
+def popen(*a, **k):
+    p = Real(*a, **k)
+    p.stdout = Flaky(p.stdout)
+    return p
+subprocess.Popen = popen
+k = "DREAMTEAM_SRVWT_LANES"
+os.environ.pop(k, None)
+r = s.read_list(k, "lane-registry.sh", 10, sys.argv[2])
+print(r is None, s.WHY.get(k, ""))
+PY
+)
+chk "a pipe read that fails is a fail with its class name, not a list" "$got" \
+  "True lane-registry.sh list: its output could not be read (OSError), no stderr"
 # a fail then a success on the same key leaves no reason behind (in one process: WHY is per run)
 printf 'lucid\th1\tno\tsid-1\t/elsewhere\tm\n' > "$T/lanes-good"
 got=$(python3 -I - "$C/scripts/lib" "$T/lanes-good" <<'PY'

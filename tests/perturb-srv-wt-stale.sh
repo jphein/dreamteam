@@ -74,7 +74,7 @@ m "name not per host"               $S 'NAME=$(check_name srv-wt-stale)' 'NAME=s
 m "an argument is accepted"         $S '[ "$#" -eq 0 ] || {' 'true || {'
 m "the timer is daily"              systemd/dreamteam-srv-wt-stale.timer 'OnCalendar=Mon *-*-* 06:40:00' 'OnCalendar=*-*-* 06:40:00'
 m "a registry fail gives no reason" $L '                        + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))' '                        + "unknown reason")'
-m "a failing reader's output is used" $L '        if rc == 0:' '        if True:'
+m "a failing reader's output is used" $L '        if rc == 0 and broke is None:' '        if True:'
 # xreview #602 r1: stderr private, only absence ok, unknown size never small, review-candidate wording
 m "the reader's stderr is published" $L '            why += f" (its stderr is in {err_path})"' '            why += ": " + err.decode("utf-8", "replace")'
 m "the reader's stderr is not kept"  $L '.encode() + data)' '.encode())'
@@ -120,10 +120,15 @@ m "a refused entry stat skips"       $L '        except FileNotFoundError:
 m "a refused git-state stat skips"   $L 'except (FileNotFoundError, NotADirectoryError):' 'except OSError:'
 m "a .git file is unknown"           $L 'except (FileNotFoundError, NotADirectoryError):' 'except FileNotFoundError:'
 m "a timeout drops the stderr"       $L '        if not seen:' '        if not seen or rc is None:'
-m "stderr is held whole"             $L '            if room > 0:
-                kept.extend(b[:room])' '            kept.extend(b)'
-m "a child holding the pipe is done" $L '    if rc is None or any(t.is_alive() for t in threads):' '    if rc is None:'
+m "stderr is held whole"             $L '                if room > 0:
+                    kept.extend(b[:room])' '                kept.extend(b)'
+m "a child holding the pipe is done" $L '    if rc is None or broke or any(t.is_alive() for t in threads):' '    if rc is None or broke:'
 # no mutant for the group kill (os.killpg): without it the hung reader is waited out and the line is the same
 # "took over"; the kill bounds the run's time, which the suite does not clock
+# xreview #602 r3: a pipe read that breaks is a fail, never a list
+m "a broken read is still a list"    $L '        if rc == 0 and broke is None:' '        if rc == 0:'
+m "a drain error is swallowed"       $L 'never a list (xreview #602 r3)
+            broke.append(e)' 'never a list (xreview #602 r3)
+            pass'
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
