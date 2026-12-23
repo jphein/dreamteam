@@ -488,9 +488,9 @@ run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-thrfdhold"; has "t
 # a process table that goes unreadable during the run is said as such at the end, never as a count of processes
 # (r4). Unreadable from the start it is caught at the start; here du removes its own dir (so the final pass reads no
 # process for it) and puts a file where the table was, leaving the end-of-run pass as the only reader.
-W19="$T/wt19"; mkbig "$W19/gone"; age_all "$W19"; cp -a "$P" "$T/proc-late"
+W25="$T/wt25"; mkbig "$W25/gone"; age_all "$W25"; cp -a "$P" "$T/proc-late"
 printf '#!/bin/sh\ncase "$3" in */gone) rm -rf -- "$3" "$DU_PROC"; : > "$DU_PROC" ;; esac\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
-run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W19" DU_PROC="$T/proc-late" DREAMTEAM_SRVWT_PROC="$T/proc-late"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W25" DU_PROC="$T/proc-late" DREAMTEAM_SRVWT_PROC="$T/proc-late"
 has "a process table gone unreadable during the run is a fail that says so (r4)" "$OUT" \
   "fail · could not read the process table: Not a directory"
 printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
@@ -521,6 +521,30 @@ printf '#!/bin/sh\nif [ -e "%s" ]; then mv "%s" "%s.moved"; ln -s "%s.moved" "%s
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W19"; has "a base renamed and linked during the run is a fail (r3)" "$OUT" "fail · $W19 moved or changed during the run"
 rm "$W19"; mv "$W19.moved" "$W19"; age_all "$W19"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W19"; has "the same base left in place lists both (control)" "$OUT" " warn · 2 dirs under $W19"
+# the base replaced by another dir of the same spelling, its dirs moved back in (their identities kept): only the
+# base's own identity tells (xreview #631 r4)
+W20="$T/wt20"; mkbig "$W20/a"; age_all "$W20"
+printf '#!/bin/sh\ncase "$3" in */a) mv "%s" "%s.old" && mkdir "%s" && mv "%s.old/a" "%s/a" ;; esac\nprintf "3000\\t%%s\\n" "$3"\n' \
+  "$W20" "$W20" "$W20" "$W20" "$W20" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W20"; has "a base replaced in place, its dirs moved back, is a fail (r4)" "$OUT" "fail · $W20 moved or changed during the run"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; age_all "$W20"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W20"; has "the new base left alone lists its dir (control)" "$OUT" " warn · 1 dirs under $W20"
+# the base as given is walked by the kernel: "file/.." is refused there, though realpath folds it (r4)
+W21="$T/wt21"; mkbig "$W21/a"; age_all "$W21"; : > "$T/blk21"
+run DREAMTEAM_SRVWT_BASE="$T/blk21/../wt21"; has "a base spelled through a file is a fail, not the dir it folds to (r4)" "$OUT" "fail · could not stat $T/blk21/../wt21: Not a directory"
+mkdir -p "$T/dir21"
+run DREAMTEAM_SRVWT_BASE="$T/dir21/../wt21"; has "the same spelled through a dir is read (control)" "$OUT" " warn · 1 dirs under $W21"
+# ... and must still walk in the final pass: a component turned into a file during the run is a fail (r4)
+printf '#!/bin/sh\ncase "$3" in */a) rmdir "%s" && : > "%s" ;; esac\nprintf "3000\\t%%s\\n" "$3"\n' "$T/dir21" "$T/dir21" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$T/dir21/../wt21"; has "a base spelling that stops walking during the run is a fail (r4)" "$OUT" "fail · $W21 moved or changed during the run"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+# stated limits, pinned (r4): a file of the dir held open through a hard link outside it is not seen; a dir dropped
+# before its owner is read (here: recent) never has its config read, so an unreadable one there is not a fail
+W22="$T/wt22"; mkbig "$W22/repo"; age_all "$W22"; ln "$W22/repo/blob" "$T/elsewhere22"; cp -a "$P" "$T/proc-hl"
+mkdir -p "$T/proc-hl/99/fd"; ln -s / "$T/proc-hl/99/cwd"; ln -s "$T/elsewhere22" "$T/proc-hl/99/fd/4"
+run DREAMTEAM_SRVWT_BASE="$W22" DREAMTEAM_SRVWT_PROC="$T/proc-hl"; has "a hard link outside the dir held open is not seen (limit, pinned)" "$OUT" " warn · 1 dirs under $W22"
+W23="$T/wt23"; mkbig "$W23/fresh"; mkdir -p "$W23/fresh/.git"; ln -s /dev/null "$W23/fresh/.git/config"
+run DREAMTEAM_SRVWT_BASE="$W23"; has "a recent dir's unreadable config is never read: ok (limit, pinned)" "$OUT" " ok · no dir under $W23"
 # what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
 grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"

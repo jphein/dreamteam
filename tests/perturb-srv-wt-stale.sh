@@ -278,6 +278,12 @@ m "a moved base is not seen"        $L '        if moved:
             return "fail"' '        if False:
             return "fail"'
 m "a base linked in place is not seen" $L 'moved = os.path.realpath(raw_base) != base or ' 'moved = '
+# r4: the base's own identity; the raw spelling walked at the start and again in the final pass
+m "a base replaced in place is not seen" $L ' or (stb.st_dev, stb.st_ino) != (st.st_dev, st.st_ino)' ''
+m "the raw base is not walked"     $L '        st_raw = os.stat(raw_base)' '        st_raw = st'
+m "the raw base is not walked again" $L '            os.stat(raw_base)   # the spelling' '            pass   # the spelling'
+# no mutant for the raw/resolved identity mismatch at the start: no input reaches it once the raw spelling walks (kept
+# as defense)
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule

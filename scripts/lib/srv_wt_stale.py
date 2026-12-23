@@ -20,7 +20,9 @@ A directory directly under the base is LISTED when all of this holds:
      fd, the whole table each time; a process whose leader exited is read through <proc>/<pid>/task/*). A running
      heavy-run job is such a process: its cwd is in the tree. NOT seen: a process of another user or a non-dumpable
      one (its entries are root's and are skipped), a process in another mount namespace or one that reached the dir
-     through a bind mount (its paths name another spelling), a memory-mapped file with no open fd, and a process
+     through a bind mount (its paths name another spelling), a file of the dir held open through a hard link outside
+     it (the fd names the other link; matching every open file by inode is not done), a memory-mapped file with no
+     open fd, and a process
      that starts after the final pass. An inspectable process of this user that cannot be read is unknown;
   5. no registered lane's cwd is at or below it, and it is not inside a lane's cwd (`lane-registry.sh list`, its
      fifth column, made canonical with realpath like the base; a lane cwd of "/" holds every dir; a record that is
@@ -33,12 +35,15 @@ is dropped), its times and its users. What changes after that pass is not seen, 
 not proof that nothing changed deeper down.
 Unknown is never ok: a base, process table or lane list that cannot be read is a fail, and so is a run in which a
 candidate's size (du's exit status not 0, or no total) or its times could not be measured. Only a base that does not
-exist (ENOENT) is ok. A failing reader's stderr is never published: the fact names the reader and its exit status,
-and the stderr itself (its first 4 KiB) goes to DREAMTEAM_SRVWT_ERR (default ~/.local/state/dreamteam/
-srv-wt-stale.err, mode 0600).
+exist (ENOENT) is ok, and the base as given is also walked by the kernel: a spelling it refuses ("file/..", a dir
+it cannot search, then "..") is a fail, never the dir realpath folds it to. A failing reader's stderr is never
+published: the fact names the reader and its exit status, and the stderr itself (its first 4 KiB) goes to
+DREAMTEAM_SRVWT_ERR (default ~/.local/state/dreamteam/srv-wt-stale.err, mode 0600).
 
 Owner: the repo named by `remote "origin"` url in .git/config (read as text, git is not run; the last path part,
-".git" dropped, then "<owner>/<name>"; a config that exists but cannot be read is unknown), looked up in the owner
+".git" dropped, then "<owner>/<name>"; a config that exists but cannot be read is unknown for a dir that would
+otherwise be listed: one that is recent, under the size floor or protected by a lane is dropped before its owner is
+read, so its config is never read), looked up in the owner
 map (`owner-map.sh list`: key TAB lane, an optional TAB note; any other record is a fail); else the
 longest owner-map key that the directory name starts with, followed by "-", "_", "." or the end; else "unresolved".
 
@@ -442,6 +447,14 @@ def main():
         return "fail", f"could not stat {fbase}: {e.strerror}"
     if not stat.S_ISDIR(st.st_mode):
         return "fail", f"{fbase} is not a directory"
+    # the base as given, walked by the kernel: realpath folds "file/.." and "<dir it cannot search>/.." by text, so a
+    # spelling the kernel refuses would read as the dir it folds to (xreview #631 r4). It must name that same dir.
+    try:
+        st_raw = os.stat(raw_base)
+    except OSError as e:
+        return "fail", f"could not stat {field(raw_base)}: {e.strerror}"
+    if (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
+        return "fail", f"{field(raw_base)} and its resolved path {fbase} are not the same dir"
     try:
         names = sorted(os.listdir(base))
         os.listdir(proc)
@@ -533,6 +546,7 @@ def main():
         # while processes and lane cwds name the new spelling, which the cached one would not match (xreview #631 r3)
         try:
             stb = os.stat(base)
+            os.stat(raw_base)   # the spelling as given must still walk: a component turned into a file is a fail (r4)
             moved = os.path.realpath(raw_base) != base or (stb.st_dev, stb.st_ino) != (st.st_dev, st.st_ino)
         except OSError:
             moved = True

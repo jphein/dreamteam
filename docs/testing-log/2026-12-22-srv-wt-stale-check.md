@@ -236,3 +236,23 @@ harness, not in the code:
   the end-of-run pass as the only reader; it asserts "could not read the process table".
 
 Suite 182/0. The three mutants: red (run alone, `ONLY`). 106 mutants in all.
+
+## Cross-model round 4 (CHANGES, four points)
+
+- (1) **The base's own identity had no case of its own** (the round-3 case also changes its realpath). New case: du
+  moves the base aside, makes a new dir of the same spelling and moves the candidate back in (its identity kept); a
+  fail. Control: the new base left alone lists its dir.
+- (2) **realpath folds a spelling the kernel refuses** (`file/../wt`, a dir it cannot search then `..`). The base as
+  given is now stat'ed too: a refusal is a fail, and it must name the same dir as its realpath. The final pass stats it
+  again. Cases: a base spelled through a file (a fail; control: through a dir, read); a component of that spelling
+  turned into a file during the run (a fail). The raw/resolved identity mismatch has no case and no mutant: once the
+  raw spelling walks, no input reaches it (kept as defense).
+- (3) **A file held open through a hard link outside the dir is not seen**: stated as a limit (module docstring and
+  the CHECKS row) and pinned by a case (the dir is listed). Matching every open file by inode is not done.
+- (4) **The unreadable-config rule holds only for a dir that would otherwise be listed**: a recent, small or
+  lane-protected dir is dropped before its owner is read. Stated in the docstring, pinned by a case (a recent dir with
+  a non-regular config: ok).
+
+Red first against 2a114e3b: 187/2 (the two raw-base cases; the identity case and the two limits pass there, as they
+pin what was already so). Suite 189/0. **Mutants:** three new (the base identity compare, the raw stat at the start,
+the raw stat in the final pass), each red, run alone. 109 in all.
