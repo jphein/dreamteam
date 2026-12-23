@@ -11,6 +11,10 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 M="$T/cfg/repo-owners.tsv"; export DREAMTEAM_REPO_OWNERS="$M" DREAMTEAM_OWNER_MAP_WAIT=1
+# the lanes the cases below write are known through the tests' seam (one name per line); 17 pins the real sources
+for l in a b c d e f g h i j k l m n o p q r s t u v w x y z dup old zzz; do echo "lane-$l"; done > "$T/known"
+printf 'realmwatch\nnebula-management\n' >> "$T/known"
+export DREAMTEAM_OWNER_MAP_LANES="$T/known"
 om() { bash "$S" "$@" > "$T/out" 2> "$T/err"; }
 seed() { rm -rf "$T/cfg"; mkdir -p "$T/cfg"; printf 'alpha\tlane-a\nbeta\tlane-b\t2026-11-30 a note · kept\ngamma/repo\tlane-c\n' > "$M"; }
 baks() { ls "$T/cfg" | grep -c '^repo-owners\.tsv\.bak-' || true; }
@@ -322,5 +326,38 @@ exec 6<&-
 
 # 16. the rule is written down
 grep -q "owner-map.sh" "$ROOT/docs/CHECKS.md" && grep -qi "nobody writes the file whole\|never written whole" "$ROOT/docs/CHECKS.md" && ok "docs/CHECKS.md carries the rule and the tool" || bad "docs/CHECKS.md lacks the rule"
+
+# 17. a retired lane cannot hold an owner (Sen 2026-12-22 14:3x: palace-nemotron held five keys a week after it stopped)
+seed; cp "$M" "$T/before"; om add delta retired-lane "2026-12-22 x"; rc=$?
+[ "$rc" = 6 ] && cmp -s "$M" "$T/before" && [ "$(baks)" = 0 ] && grep -q "retired-lane is not a known lane" "$T/err" \
+  && ok "add to an unknown lane: exit 6, nothing written, the message names the lane" || bad "add unknown: rc=$rc $(cat "$T/err")"
+om set alpha retired-lane "2026-12-22 x"; rc=$?
+[ "$rc" = 6 ] && cmp -s "$M" "$T/before" && ok "set to an unknown lane: exit 6, nothing written" || bad "set unknown: rc=$rc"
+seed; om add delta realm; [ "$?" = 6 ] && ok "a lane that is only a part of a known name (realm, realmwatch) is unknown" || bad "substring lane accepted"
+om set alpha lane-b "2026-12-22 moved"; [ "$?" = 0 ] && grep -q $'^alpha\tlane-b' "$M" && ok "set to a known lane still works" || bad "set known: $(cat "$T/err")"
+: > "$T/none"; seed; DREAMTEAM_OWNER_MAP_LANES="$T/none" om add delta lane-a; rc=$?
+[ "$rc" = 6 ] && grep -q "no lane name could be read" "$T/err" && ok "no lane name readable: exit 6, never a pass" || bad "no names: rc=$rc $(cat "$T/err")"
+printf 'Not A Lane\n../up\n' > "$T/junk"; seed; DREAMTEAM_OWNER_MAP_LANES="$T/junk" om check; rc=$?
+[ "$rc" = 6 ] && grep -q "no lane name could be read" "$T/err" && ok "a seam of only non-names: exit 6 (each line must be a lane name)" || bad "junk seam: rc=$rc $(cat "$T/err")"
+seed; printf 'stale\tretired-lane\n' >> "$M"; om check; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = $'stale\tretired-lane' ] && ok "check: prints the line whose lane is unknown, exit 1" || bad "check: rc=$rc $(cat -A "$T/out")"
+seed; om check; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$T/out" ] && ok "check: every lane known, exit 0 and no output" || bad "check clean: rc=$rc $(cat "$T/out")"
+om check extra; [ "$?" = 22 ] && ok "check takes no argument" || bad "check with an argument"
+# the real sources (known_lanes.py), hermetic: a throwaway root with the libs, a fixture catalog, an overlay, no registry
+R2="$T/root"; mkdir -p "$R2/scripts/lib"; cp "$ROOT"/scripts/lib/{config_merge,org_lookup}.py "$R2/scripts/lib/"; cp "${KNOWN_LANES_PY:-$ROOT/scripts/lib/known_lanes.py}" "$R2/scripts/lib/known_lanes.py"
+printf '{"org": {}}\n' > "$R2/config.json"; printf '{"ownerMap": {"knownLanes": ["far-lane", "Bad Name"]}}\n' > "$R2/config.testhost.json"
+printf 'agents:\n  - id: cat-lane\n    status: active\n  - id: old-lane\n    status: retired\n  - id: plain-lane\n' > "$T/agents.yaml"
+kl() { env -u DREAMTEAM_OWNER_MAP_LANES CLAUDE_PLUGIN_ROOT="$R2" DREAMTEAM_HOST=testhost DREAMTEAM_AGENTS_CATALOG="$T/agents.yaml" "$@"; }
+seed; kl bash "$S" add k1 cat-lane >/dev/null 2>&1; [ "$?" = 0 ] && ok "known: an active catalog id" || bad "catalog id refused"
+seed; kl bash "$S" add k2 plain-lane >/dev/null 2>&1; [ "$?" = 0 ] && ok "known: a catalog id with no status" || bad "no-status id refused"
+seed; kl bash "$S" add k3 far-lane >/dev/null 2>&1; [ "$?" = 0 ] && ok "known: a lane in the overlay's knownLanes" || bad "overlay lane refused"
+seed; kl bash "$S" add k4 old-lane >/dev/null 2>&1; [ "$?" = 6 ] && ok "unknown: a retired catalog id" || bad "retired id accepted"
+seed; kl DREAMTEAM_AGENTS_CATALOG=off DREAMTEAM_HOST=nohost bash "$S" add k5 cat-lane >/dev/null 2> "$T/err"; rc=$?
+[ "$rc" = 6 ] && grep -q "no lane name could be read" "$T/err" && ok "no source readable: exit 6" || bad "no source: rc=$rc $(cat "$T/err")"
+kl DREAMTEAM_AGENTS_CATALOG=off DREAMTEAM_HOST=nohost python3 -I "$R2/scripts/lib/known_lanes.py" "$R2" > "$T/out" 2>/dev/null; rc=$?
+[ "$rc" = 1 ] && [ ! -s "$T/out" ] && ok "known_lanes.py itself: no source read is exit 1, no names" || bad "helper no source: rc=$rc $(cat "$T/out")"
+kl python3 -I "$R2/scripts/lib/known_lanes.py" "$R2" > "$T/out" 2>/dev/null; rc=$?
+[ "$rc" = 0 ] && [ "$(tr '\n' ' ' < "$T/out")" = "cat-lane far-lane plain-lane " ] && ok "known_lanes.py itself: the names, sorted, the bad overlay entry dropped, exit 0" || bad "helper ok: rc=$rc $(cat "$T/out")"
 
 echo "owner-map: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

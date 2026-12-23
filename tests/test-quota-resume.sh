@@ -6,6 +6,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'tmux -S "$T/lanes.sock" kill-server 2>/dev/null; rm -rf -- "$T"' EXIT
+export XDG_STATE_HOME="$T/xdg-suite"   # the script's default state dir lives under it: no case may reach the real one
 # The script runs from a private copy (QR), so "nothing was written beside the script" is measured where ONLY this suite
 # could write. The repo's scripts/ holds the LIVE instance's state and log on a host that runs it (state defaults beside
 # the script, and those files sync to every host), and the old way of telling them apart, `git diff --quiet -- scripts`,
@@ -510,35 +511,8 @@ t "a FIRST install refused at the last check: the drop-in this run wrote is remo
 cclean; TMUX= QUOTA_RESUME_TMUX_SOCKET='/x y; touch /nope' ctl install; rc=$?
 t "a socket path that is not plain: exit 2, nothing linked, nothing written" bash -c '[ "$1" = 2 ] && ! grep -q "link\|enable" "$2" && [ ! -e "$3" ]' _ "$rc" "$T/sc.log" "$DROPF"
 
-# THE SOCKET PATH, FOR REAL (where this host has a user manager): a throwaway tmux server on a private socket holds
-# a pane showing a wall; quota_resume.py is started BY THE USER MANAGER (systemd-run --user, its environment, not
-# this shell's) and must read that pane, then type into it. Every call names the private socket, so no other
-# server can be reached; a dry run through the manager must first name that socket, or the real runs do not happen.
-if systemd-run --user --wait --pipe --quiet --collect true 2>/dev/null && command -v tmux > /dev/null; then
-  RS="$T/rstate"; RC="$T/rchecks"; mkdir -p "$RS" "$RC"; mk wallfx 'Quota resets in 5m.' '❯ '
-  env -u TMUX tmux -S "$T/lanes.sock" new-session -d -s fx-sock -x 170 -y 30 "cat '$T/wallfx'; sleep 90" 2>/dev/null; sleep 0.8
-  mgr() { systemd-run --user --wait --pipe --quiet --collect -E QUOTA_RESUME_TMUX_SOCKET="$1" -E QUOTA_RESUME_QUOTA_FILE="$T/q.json" -E QUOTA_RESUME_STATE_DIR="$RS" \
-            -E DREAMTEAM_CHECKS_DIR="$RC" -E DREAMTEAM_CHECK_HOST=fxhost -E QUOTA_RESUME_PROC="$T/noclaude" /usr/bin/python3 -I "$QR" "${@:2}" 2>&1; }
-  out=$(mgr "$T/lanes.sock" --dry-run)
-  if grep -qx "dry-run: 1 panes read via $T/lanes.sock" <<<"$out"; then
-    echo "PASS: REAL: started by the user manager, the script reads the one pane of the server on the private socket"
-    t "REAL: …and sees that pane's wall" grep -q '^match %' <<<"$out"
-    out=$(mgr "$T/none.sock" --dry-run)
-    t "REAL control: another socket path reaches no server (0 panes), so the socket is what decides" grep -qx "dry-run: 0 panes read via $T/none.sock (no server on that socket)" <<<"$out"
-    mgr "$T/lanes.sock" > /dev/null
-    t "REAL: first run through the manager: the line names the tmux SESSION on that socket, waiting" grep -q 'warn · 1 panes read, 1 walled: fx-sock (waits' "$RC/quota-resume-fxhost.line"
-    python3 -I -c 'import json, sys, time, glob
-for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
-    d = json.load(open(f)); [v.__setitem__("first", time.time() - 7200) for v in d.values() if isinstance(v, dict)]; json.dump(d, open(f, "w"))' "$RS"
-    mgr "$T/lanes.sock" > /dev/null; sleep 0.5
-    t "REAL: reset passed: the run started by the user manager TYPES into that pane (the text is on its screen)" bash -c 'tmux -S "$1" capture-pane -p -t fx-sock | grep -q "continue (jp-ab auto-resume after quota reset) \[[0-9:]*\]" && grep -q "fx-sock (resumed)" "$2"' _ "$T/lanes.sock" "$RC/quota-resume-fxhost.line"
-  else
-    echo "FAIL: REAL: the user manager's run did not read the private socket's pane: $out"; fail=1
-  fi
-  tmux -S "$T/lanes.sock" kill-server 2>/dev/null
-else
-  echo "SKIP: REAL socket-path cases: no user manager reachable here (systemd-run --user failed)"
-fi
+# The REAL socket-path cases (the script started by the user manager) are tests/probe-quota-resume-socket.sh, run by
+# hand: tests/run.sh fails any suite that calls systemd-run --user (Flow row 4fc22976).
 
 # ── the PER-SEAT wall (Flow row efbe60b2, TOOLING-FRICTION 12-04 13:1x; measured three times on 2026-12-05) ──────
 # Claude Code's own notice, not the proxy's: the FOOTER below the input box reads "⚠ Usage limit reached · limit
@@ -833,5 +807,33 @@ t "SEAT WALL send path: default 0 but haiku 2, a haiku lane: continue typed, the
 lbm 3 "haiku:0:$RST"; sstart
 TZ=UTC PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="$T/pf" QUOTA_RESUME_PROJECTS_DIR="$T/proj" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" > "$T/out" 2>&1
 t "…and the default 3 but haiku 0: no key at all, held per model" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: no seat for haiku until Fri 03:04)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+
+# ── 2026-12-22 (Sen 19:2x, Flow 6b75702e): state and log default OUT of the synced tree ─────────────────────────
+# Beside the script they were rewritten every 2 min in scripts/ of a Syncthing'd tree, and every peer pulled each write.
+QH=$(hostname); QD=$(dirname "$QR")
+mk fx-xdg 'Quota resets in 5m.' '❯ '
+dlive() {  # a real run with NO state-dir seam, so the default decides; "$@" = more env options/assignments
+  env -u QUOTA_RESUME_STATE_DIR "$@" QUOTA_RESUME_QUOTA_FILE="$T/q.json" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=fx-host \
+    python3 -I "$QR" --fixture "$T/fx-xdg" > "$T/out" 2>&1
+}
+rm -f -- "$QD"/quota_resume_state.* "$QD"/quota_resume.*.log
+dlive XDG_STATE_HOME="$T/x1"; S="$T/x1/dreamteam/quota-resume" seed; dlive XDG_STATE_HOME="$T/x1"   # the 2nd run resumes: it logs
+t "no state-dir seam: the state goes under XDG_STATE_HOME/dreamteam/quota-resume" test -f "$T/x1/dreamteam/quota-resume/quota_resume_state.$QH.json"
+t "…the log beside it" test -f "$T/x1/dreamteam/quota-resume/quota_resume.$QH.log"
+t "…nothing beside the script" bash -c '[ -z "$(ls "$1"/quota_resume_state.* "$1"/quota_resume.*.log 2>/dev/null)" ]' _ "$QD"
+t "…and the dir is the owner's alone (0700)" bash -c '[ "$(stat -c %a "$1" 2>/dev/null)" = 700 ]' _ "$T/x1/dreamteam/quota-resume"
+mkdir -p "$T/h"
+dlive -u XDG_STATE_HOME HOME="$T/h"
+t "no XDG_STATE_HOME either: ~/.local/state/dreamteam/quota-resume" test -f "$T/h/.local/state/dreamteam/quota-resume/quota_resume_state.$QH.json"
+env -u QUOTA_RESUME_STATE_DIR XDG_STATE_HOME="$T/x3" QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$QR" --dry-run --fixture "$T/fx-xdg" >/dev/null 2>&1
+t "a dry run creates no state dir" test ! -e "$T/x3"
+# the move: this host's old file beside the script is carried over once, then removed; another host's is left alone
+python3 -I -c 'import json, sys, time; json.dump({"_seat:fx-old": time.time()}, open(sys.argv[1], "w"))' "$QD/quota_resume_state.$QH.json"
+echo '{}' > "$QD/quota_resume_state.otherhost.json"
+dlive XDG_STATE_HOME="$T/x2"
+t "this host's old state beside the script is carried into the new dir" grep -q '_seat:fx-old' "$T/x2/dreamteam/quota-resume/quota_resume_state.$QH.json"
+t "…and removed from beside the script once the new one is written" test ! -e "$QD/quota_resume_state.$QH.json"
+t "…another host's old file is left alone (its own host moves it)" test -e "$QD/quota_resume_state.otherhost.json"
+rm -f -- "$QD/quota_resume_state.otherhost.json"
 
 exit $fail

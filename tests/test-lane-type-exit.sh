@@ -46,6 +46,7 @@ while IFS= read -r line; do
     ignore) continue ;;
     plain|nosess|stale) exit 0 ;;
     fdhold) TP="$STUB_PROJ/$STUB_SID.jsonl" setsid bash -c 'echo $$ > "$STUB_OUT/holder.pid"; exec 3>>"$TP"; exec sleep 30' </dev/null >/dev/null 2>&1 & sleep 0.3; exit 0 ;;
+    ndleft) setsid python3 -I -c 'import ctypes, os, sys, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(30)' "$STUB_OUT/nd.pid" </dev/null >/dev/null 2>&1 & sleep 0.5; exit 0 ;;
     fdholddel) TP="$STUB_PROJ/$STUB_SID.jsonl" setsid bash -c 'echo $$ > "$STUB_OUT/holder.pid"; exec 3>>"$TP"; rm -f "$TP"; exec sleep 30' </dev/null >/dev/null 2>&1 & sleep 0.3; exit 0 ;;
     twodlg) cat "$STUB_DIALOG"; printf '%s\n' ' Something else' '' ' ❯ 1. Yes' '   2. No' '' ' enter to confirm · esc to cancel'
             IFS= read -rsn1 k; echo "$k" > "$STUB_OUT/answer"; continue ;;
@@ -121,8 +122,14 @@ start plain; infra "tmux: server" 0; ip=$(cat "$T/out/infra.pid" 2>/dev/null); r
 start plain; infra "keeper" 1; ip=$(cat "$T/out/infra.pid" 2>/dev/null); run
 [ "$(rc)" = 3 ] && grep -q "pid $ip (keeper, parent [^)]*, 2 children) carries its id in its command line: infrastructure, not a leftover" "$T/stderr" && kill -0 "$ip" 2>/dev/null \
   && ok "a process carrying the id with more than one child is infrastructure too: exit 3, it still runs" || bad "infra kids: rc=$(rc) $(cat "$T/stderr")"
-mkdir -p "$T/hold"; cp "$(command -v sleep)" "$T/hold/claude"
-start plain; TP="$T/proj/$SID.jsonl" setsid bash -c 'echo $$ > "$1/out/lc.pid"; exec 3>>"$TP"; exec "$1/hold/claude" 30' x "$T" </dev/null >/dev/null 2>&1 & disown; sleep 0.5; run
+# The stand-in is a shell that renames itself claude (as infra() does), never a copy of sleep: where sleep is a multi-call
+# binary (rust-coreutils, Ubuntu 26.04) a copy named claude says "unknown program 'claude'" and exits at once, so there
+# was no leftover and the case read rc=0 (Flow bd8fd5bc). Its sleep starts BEFORE the transcript is opened, so the
+# stand-in is the only holder; the control below proves it runs as claude before lane-type is judged.
+start plain; TP="$T/proj/$SID.jsonl" setsid bash -c 'printf claude > /proc/$$/comm; echo $$ > "$1/out/lc.pid"; sleep 30 & echo $! >> "$1/out/kids.pid"; exec 3>>"$TP"; wait' x "$T" </dev/null >/dev/null 2>&1 & disown; sleep 0.5
+lc=$(cat "$T/out/lc.pid" 2>/dev/null)
+[ -n "$lc" ] && [ "$(cat "/proc/$lc/comm" 2>/dev/null)" = claude ] && ok "control: the leftover stand-in is running, its comm claude" || bad "control: the leftover stand-in is not running as claude (pid ${lc:-none})"
+run
 [ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/lc.pid" 2>/dev/null) (claude, parent [^)]*) holds its transcript open: a leftover Claude" "$T/stderr" \
   && ok "a process whose comm is Claude's and holds the transcript open is a leftover Claude" || bad "leftover claude: rc=$(rc) $(cat "$T/stderr")"
 start unknown; run
@@ -152,11 +159,37 @@ start plain bgjob; run
 start fdholddel; run
 [ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/holder.pid" 2>/dev/null) (sleep, parent [^)]*) holds its transcript open" "$T/stderr" \
   && ok "a process holding a DELETED transcript is still a holder" || bad "fdholddel: rc=$(rc) $(cat "$T/stderr")"
-start plain
-python3 -I -c 'import ctypes, os, sys, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(30)' "$T/out/nd.pid" </dev/null >/dev/null 2>&1 & disown; sleep 0.5
-run
+# a leftover the Claude itself starts on /exit (so in its cgroup: tmux gives each pane its own scope, and a process this
+# test starts directly is outside it), non-dumpable
+start ndleft; run
 [ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/nd.pid" 2>/dev/null) (python3, parent [^)]*) its open files cannot be read (not proven either way)" "$T/stderr" \
-  && ok "a process of this user, younger than the Claude, whose open files cannot be read: NOT proven clean (exit 3)" || bad "unread: rc=$(rc) $(cat "$T/stderr")"
+  && ok "a leftover of the Claude, younger, whose open files cannot be read: NOT proven clean (exit 3)" || bad "unread: rc=$(rc) $(cat "$T/stderr")"
+# Flow 5adf9561 (full runs of 12-22, PRs 562 and 598): an ssh login of the same user during the settle is an sshd session,
+# non-dumpable, younger than the Claude, in its own logind scope: it made every such exit "NOT clean". A leftover of the
+# Claude is its descendant, so it is in the Claude's cgroup (read before /exit); an unreadable process outside it is
+# named, not counted. A test cannot move a process between real cgroups, so LANE_TYPE_CGROUP_DIR/<pid> stands in for
+# /proc/<pid>/cgroup of that one process (every other pid, the Claude's too, is read from /proc).
+ndsshd() {  # a non-dumpable process renamed sshd, younger than the Claude; its pid in out/nd.pid
+  python3 -I -c 'import ctypes, os, sys, time; open("/proc/self/comm", "w").write("sshd"); ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(30)' "$T/out/nd.pid" </dev/null >/dev/null 2>&1 & disown; sleep 0.5; }
+mkdir -p "$T/cg"
+start plain; ndsshd; nd=$(cat "$T/out/nd.pid" 2>/dev/null); rm -f "$T"/cg/*
+[ -n "$nd" ] && ! ls "/proc/$nd/fd" >/dev/null 2>&1 && ok "control: the sshd stand-in runs and its open files cannot be read" || bad "control: sshd stand-in (pid ${nd:-none}) readable or absent"
+printf '0::/user.slice/user-%s.slice/session-9999.scope\n' "$(id -u)" > "$T/cg/$nd"; LANE_TYPE_CGROUP_DIR="$T/cg" run
+[ "$(rc)" = 0 ] && grep -q "exited: session $S8 ended .*(not read, younger but outside the cgroup of this Claude:.* $nd(sshd)[ )]" "$T/stdout" \
+  && ok "RED (5adf9561): an unreadable sshd session outside the Claude's cgroup is named, not counted: exited clean" || bad "sshd outside: rc=$(rc) $(cat "$T/stdout" "$T/stderr")"
+start plain; ndsshd; nd=$(cat "$T/out/nd.pid" 2>/dev/null); rm -f "$T"/cg/*
+cp "/proc/$(cat "$T/out/claude.pid")/cgroup" "$T/cg/$nd"; LANE_TYPE_CGROUP_DIR="$T/cg" run
+[ "$(rc)" = 3 ] && grep -q "pid $nd (sshd, parent [^)]*) its open files cannot be read (not proven either way)" "$T/stderr" \
+  && ok "control: the same process IN the Claude's cgroup still counts: NOT proven clean (exit 3)" || bad "sshd inside: rc=$(rc) $(cat "$T/stdout" "$T/stderr")"
+start plain; ndsshd; nd=$(cat "$T/out/nd.pid" 2>/dev/null); rm -f "$T"/cg/*
+: > "$T/cg/$nd"; LANE_TYPE_CGROUP_DIR="$T/cg" run
+[ "$(rc)" = 3 ] && grep -q "pid $nd (sshd, parent [^)]*) its open files cannot be read (not proven either way)" "$T/stderr" \
+  && ok "control: a process whose cgroup cannot be read still counts: NOT proven clean (exit 3)" || bad "sshd cgroup unknown: rc=$(rc) $(cat "$T/stdout" "$T/stderr")"
+start plain; ndsshd; nd=$(cat "$T/out/nd.pid" 2>/dev/null); rm -f "$T"/cg/*
+printf '0::/user.slice/user-%s.slice/session-9999.scope\n' "$(id -u)" > "$T/cg/$nd"; : > "$T/cg/$(cat "$T/out/claude.pid")"; LANE_TYPE_CGROUP_DIR="$T/cg" run
+[ "$(rc)" = 3 ] && grep -q "pid $nd (sshd, parent [^)]*) its open files cannot be read (not proven either way)" "$T/stderr" \
+  && ok "control: when the Claude's own cgroup cannot be read, every younger unreadable process counts: NOT proven clean (exit 3)" || bad "claude cgroup unknown: rc=$(rc) $(cat "$T/stdout" "$T/stderr")"
+rm -f "$T"/cg/*
 # xreview r2 on PR 588 #5: the dialog must be exactly the known one, not only its option 1
 for v in 's/Background work is running/Background work is running now/' 's/2\. Move to background and exit/2. Keep it running and exit/' 's/3\. Stay/3. Exit and keep tasks/'; do
   sed "$v" "$T/dialog.txt" > "$T/dialog-unknown.txt"; start unknown; run
