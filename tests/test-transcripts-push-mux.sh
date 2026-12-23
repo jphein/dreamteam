@@ -324,8 +324,11 @@ printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > 
 #   setup) and then reads the fake clock: one failed reading latches the budget as spent for the whole pass (#2).
 printf '#!/bin/sh\nsleep 30 &\necho $! >> "%s/bgpids"\necho 0\n' "$T" > "$T/bin/clk-bg"
 printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -eq 0 ] && exit 1\nexec cat "%s/clock"\n' "$T" "$T" "$T" > "$T/bin/clk-recover"
-chmod +x "$T/bin/clk-fail" "$T/bin/clk-junk" "$T/bin/clk-numfail" "$T/bin/clk-div" "$T/bin/clk-hang" "$T/bin/clk-flaky" "$T/bin/clk-expr" "$T/bin/clk-bg" "$T/bin/clk-recover"
-for c in fail junk numfail div expr hang flaky bg recover; do
+#   the PR 621 r2 gate's survivor ("a failed reading leaves the budget open"): late answers both setup readings and
+#   fails every one after, so only the batch loop's own empty-reading check can stop the pass (the latch never fires)
+printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -lt 2 ] || exit 1\nexec cat "%s/clock"\n' "$T" "$T" "$T" > "$T/bin/clk-late"
+chmod +x "$T/bin/clk-fail" "$T/bin/clk-junk" "$T/bin/clk-numfail" "$T/bin/clk-div" "$T/bin/clk-hang" "$T/bin/clk-flaky" "$T/bin/clk-expr" "$T/bin/clk-bg" "$T/bin/clk-recover" "$T/bin/clk-late"
+for c in fail junk numfail div expr hang flaky bg recover late; do
   reset; rm -f "$T/flaky"; s0=$SECONDS; CLK="$T/bin/clk-$c" bud; el=$(( SECONDS - s0 ))
   chk "a seam clock that $c: fails closed (1 copied, 5 not started)" "$ONE"
   #   every reading is bounded by TRANSCRIPTS_CLOCK_SECS (1) on both sides: a few readings, never one 20-30 s wait
