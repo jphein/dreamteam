@@ -165,3 +165,19 @@ at its line · heredoc bodies not split off · heredoc bodies not linted · `"$(
 quote · the self skip is by basename · an open quote at the end passes · Python lexed as shell. The two pipe-carry
 mutants were green until top-level carries were added to the fixture: every earlier carry sat inside `$( … )`, where a
 newline goes on anyway.
+
+## Cross-model round 3 (#630, CHANGES, two points)
+
+The review confirmed round 2's four points closed, each with a fixture line or control and a mutant. Two more:
+(2) the `)` that ends a `$( … )` was read as an operator, so a `#` right after it (`grep "$(printf x)"#suffix …`,
+or unquoted `$(printf x)#suffix`) began a comment and hid the pipe; it now ends a substitution as part of a word, and
+only a subshell's `)` (still an operator) lets a `#` start a comment. (3) The listing passed names newline-delimited,
+so a file named `scripts/new<newline>line.sh` became two names, and if both halves existed and were clean the real file
+was never read; names now go NUL-delimited from `find -print0 | sort -z` to `mapfile -d ''`, and the lint prints a
+name's backslash and newline escaped, so one hit is one report line.
+
+**Fixture** 141 lines (three new: the two `$( … )#` lines, found; `(true)#…` after a subshell, not found); round 2's
+lint misses 139 and 140. **Scan control:** a file named with a newline, beside clean files named after both halves, is
+reported once, as `scripts/new\nline.sh:1`. Suite 8/0. **Mutants:** three new (the end of `$( … )` starts a word,
+names newline-delimited, a newline in a name reported raw), one repointed (a failed listing); 32 red, 0 still green,
+0 not applied.
