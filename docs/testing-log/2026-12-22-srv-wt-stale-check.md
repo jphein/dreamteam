@@ -190,3 +190,30 @@ git copy by label. A first run of the 28 new, repointed or restored ones gave 25
 - "no type re-read": a dir replaced by anything gets a new inode, which the identity check already drops. The type
   check guards only inode reuse, which no hermetic case can force; it stays as stated defense, with no mutant.
 Suite 160/0. The whole harness then ran in one pass at this head: 94 red, 0 still green, 0 not applied.
+
+### Round 3 of this PR (xreview CHANGES, six points)
+
+- (1) The two stated points (5, 7) are pinned: the suite reads the CHECKS.md row for "listed per owner as a sample,
+  never a lock" and the measurer for "per-owner sums are a summary of it", each with a mutant.
+- (2) A live leader hid its threads: `views()` read only `<pid>` while the leader's cwd was readable. A thread that
+  unshared its fs or fd table can work where its leader is not. Now the leader and every `task/<tid>` are read.
+  Cases: a live leader's thread with its cwd in a dir, and with a file of it open; control: the thread outside.
+- (3) Short circuits hid unknowns: a recent dir returned before `users()`, a run with no candidate never read the
+  table, a cwd match skipped the fd list, and a holding thread skipped the rest. `users()` now reads every view, cwd
+  and fd even after a hit, and the whole table is read once more at the end of every run (`users(proc, None)`): an
+  uninspectable process of this user is a fail whatever the candidates. Cases: a recent dir with an unreadable
+  process; an empty base with one; a cwd in the dir with an unreadable fd list; a holding thread with an unreadable
+  one. Controls: the same with every process readable.
+- (4) A `.git/config` that is not a regular file (a symlink, a dir) was "no origin"; it now raises and counts by stat.
+  Cases: the symlink and the dir; control: the regular file names its owner.
+- (5) The owner was read only before the final pass: a config made unreadable by a later dir's du was missed. The
+  final pass reads it again. Case and control with a du that chmods the first dir's config.
+- (6) A base renamed during the run with a symlink left in its place kept every candidate's identity while processes
+  and lanes named the new spelling. The final pass reads the base again (its realpath and identity); a change is a
+  fail. Case: du renames the base and links it; control: left in place. A per-candidate realpath check was written,
+  then removed: candidates are direct children of the base, so the base check covers it and no case could tell them
+  apart.
+
+Red first against 7369434f (the round-2 measurer, the new suite): 10 failed, 169 passed, every control green.
+Suite 179/0. **Mutants:** seven repointed (the `views()` and `users()` rewrites, the final pass's owner re-read) and
+twelve new, one per rule: 106 in all, every one applies once (checked by a run with the suite stubbed out).

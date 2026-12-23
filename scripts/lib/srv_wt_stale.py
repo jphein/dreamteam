@@ -238,31 +238,32 @@ GONE = (FileNotFoundError, ProcessLookupError)   # a process, or one of its fds,
 
 
 def views(proc, pid):
-    """Where a process's cwd and fds can be read: <proc>/<pid> itself, or, when its leader has exited while its
-    threads live on (the leader's cwd reads as gone but <proc>/<pid> is still there), each thread's
-    <proc>/<pid>/task/<tid> (xreview #631 r2: ENOENT on the leader is not proof the process ended). Empty when it
-    ended. Any other error raises: the caller counts it unknown."""
+    """Where a process's cwd and fds can be read: <proc>/<pid> itself and every thread's <proc>/<pid>/task/<tid>, even
+    while the leader lives (xreview #631 r3: a thread that unshared its fs or fd table can work in a dir its leader is
+    not in; r2: ENOENT on the leader is no proof the process ended). A view that reads as gone is skipped by the caller.
+    No task list (a process that ended) gives the leader alone. Any other error raises: the caller counts it unknown."""
     base = f"{proc}/{pid}"
     try:
-        os.readlink(f"{base}/cwd")
-        return [base]
+        tids = sorted(os.listdir(f"{base}/task"))
     except GONE:
-        pass
-    try:
-        return [f"{base}/task/{t}" for t in sorted(os.listdir(f"{base}/task"))]
-    except GONE:
-        return []
+        tids = []
+    return [base] + [f"{base}/task/{t}" for t in tids]
 
 
 def users(proc, real):
     """(pid of a process of this user with its cwd or an open file at or below `real`, else None; how many of this
-    user's processes could not be inspected, the whole table read even after a holder is found). A process that ended since the listing is skipped; one whose leader
-    exited is read through its threads. A process whose <proc>/<pid> is not this user's (another user's, or a
-    non-dumpable one, whose entries are root's) is skipped by design: it cannot be read (the stated limit). Any other
-    error on one of this user's processes is unknown, never "not in use"; the caller fails the run (xreview #631 r1).
-    An unreadable process table raises."""
+    user's processes could not be inspected). Every process, every view, its cwd and every fd are read, even after a
+    holder is found: an unknown anywhere still counts (xreview #631 r2, r3). `real` None reads the table for unknowns
+    only. A process that ended since the listing is skipped. A process whose <proc>/<pid> is not this user's (another
+    user's, or a non-dumpable one, whose entries are root's) is skipped by design: it cannot be read (the stated
+    limit). Any other error on one of this user's processes is unknown, never "not in use"; the caller fails the run
+    (xreview #631 r1). An unreadable process table raises."""
     me, unknown, found = os.getuid(), 0, None
-    for pid in os.listdir(proc):   # the whole table, even after a holder: an unknown after it still counts (r2)
+
+    def hit(target):
+        return real is not None and under(target, real)
+
+    for pid in os.listdir(proc):
         if not pid.isdigit():
             continue
         try:
@@ -276,14 +277,14 @@ def users(proc, real):
             continue
         for v in places:
             try:
-                if under(os.readlink(f"{v}/cwd"), real):
-                    found = found or pid
-                    break
-            except GONE:
+                cwd = os.readlink(f"{v}/cwd")
+            except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
                 continue
             except OSError:
                 unknown += 1
                 break
+            if hit(cwd):
+                found = found or pid
             try:
                 fds = os.listdir(f"{v}/fd")
             except GONE:
@@ -294,16 +295,15 @@ def users(proc, real):
             bad = False
             for fd in fds:
                 try:
-                    if under(os.readlink(f"{v}/fd/{fd}"), real):
-                        found = found or pid
-                        bad = True   # held: the rest of this process is not needed
-                        break
+                    target = os.readlink(f"{v}/fd/{fd}")
                 except GONE:
                     continue
                 except OSError:
                     unknown += 1
                     bad = True
                     break
+                if hit(target):
+                    found = found or pid
             if bad:
                 break
     return found, unknown
@@ -335,8 +335,8 @@ def origin_repo(path):
         st = os.lstat(cfg)
     except (FileNotFoundError, NotADirectoryError):   # no .git, or .git a file (a worktree's): no config of its own
         return None
-    if not stat.S_ISREG(st.st_mode):   # a symlink or anything else is not read
-        return None
+    if not stat.S_ISREG(st.st_mode):   # a symlink, a dir or anything else is not read: unknown, never "no origin" (r3)
+        raise OSError(f"{cfg}: not a regular file")
     # an unreadable config (or a refused lstat above) raises: unknown, never "no origin" (xreview #631 r2)
     with open(cfg, encoding="utf-8", errors="replace") as fh:
         text = fh.read(65536)
@@ -427,7 +427,8 @@ def main():
         list_secs = setting("DREAMTEAM_SRVWT_LIST_SECS", 60, 1, 600)
     except ValueError as e:
         return "fail", f"bad setting: {e}"
-    base = os.path.realpath(os.environ.get("DREAMTEAM_SRVWT_BASE") or os.path.expanduser("~/srv/wt"))
+    raw_base = os.environ.get("DREAMTEAM_SRVWT_BASE") or os.path.expanduser("~/srv/wt")
+    base = os.path.realpath(raw_base)
     proc = os.environ.get("DREAMTEAM_SRVWT_PROC") or "/proc"
     out_path = os.environ.get("DREAMTEAM_SRVWT_OUT") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.tsv")
     err_path = os.environ.get("DREAMTEAM_SRVWT_ERR") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.err")
@@ -528,6 +529,15 @@ def main():
         lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path)
         if failed:
             return failed
+        # the base itself again: an ancestor renamed and a symlink left in its place keeps every candidate's identity
+        # while processes and lane cwds name the new spelling, which the cached one would not match (xreview #631 r3)
+        try:
+            stb = os.stat(base)
+            moved = os.path.realpath(raw_base) != base or (stb.st_dev, stb.st_ino) != (st.st_dev, st.st_ino)
+        except OSError:
+            moved = True
+        if moved:
+            return "fail", f"{fbase} moved or changed during the run: its dirs cannot be matched to processes or lanes"
         kept = []
         for r in rows:
             path, dev, ino = r[0]
@@ -548,9 +558,21 @@ def main():
             elif why == "proc":
                 by_proc += 1
             elif why is None:
-                kept.append(r)
+                try:   # the owner again: a config made unreadable after its first read is unknown too (r3)
+                    owner = owner_of(path, os.path.basename(path), owners)
+                except OSError:
+                    by_stat += 1
+                    continue
+                kept.append((r[0], field(owner)) + r[2:])
         rows = kept
     rows = [r[1:] for r in rows]
+    # the whole table once more for unknowns, whatever the candidates: a run with no candidate, or one where every
+    # candidate was recent or held before its users were read, still never reports ok past a process it could not
+    # inspect (xreview #631 r3)
+    try:
+        _, unread = users(proc, None)
+    except OSError as e:
+        unread, why_table = -1, e.strerror
     try:
         write_list(out_path, rows)
     except OSError as e:
@@ -560,6 +582,11 @@ def main():
                         f"({by_stat} by stat: the dir, an entry or its git state; {by_du} by du: no exit 0 or no "
                         f"total; {by_proc} by the process table: a process of this user could not be inspected); "
                         f"{len(rows)} listed in {fout} so far")
+    if unread < 0:
+        return "fail", f"could not read the process table: {why_table}"
+    if unread:
+        return "fail", (f"incomplete: {unread} process(es) of this user could not be inspected, so a dir in use "
+                        f"could be listed; {len(rows)} listed in {fout} so far")
     if not rows:
         return "ok", f"no dir under {fbase} is over {min_mb} MiB and quiet > {quiet_h} h"
     per = {}

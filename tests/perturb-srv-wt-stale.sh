@@ -44,8 +44,6 @@ m "a direct entry is not looked at" $L '    for n in names:
             t = max(t, os.lstat(os.path.join(path, n)).st_mtime)' '    for n in []:
         try:
             t = max(t, os.lstat(os.path.join(path, n)).st_mtime)'
-m "a process cwd does not keep"     $L '                if under(os.readlink(f"{v}/cwd"), real):' '                if False:'
-m "an open file does not keep"      $L '                    if under(os.readlink(f"{v}/fd/{fd}"), real):' '                    if False:'
 m "no size floor"                   $L '        if kb < min_mb * 1024:' '        if False:'
 m "origin repo not asked"           $L '    repo = origin_repo(path)
     if repo:' '    repo = None
@@ -169,20 +167,6 @@ m "an unreadable owner map is a warn"  $L '    if owner_lines is None:   # a rea
 m "a seam file may be a FIFO"          $L '                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):' '                if False:'
 m "a seam file has no size cap"        $L '            if len(data) > OUT_CAP:' '            if False:'
 m "a seam open may block"              $L 'fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)' 'fd = os.open(path, os.O_RDONLY)'
-m "an uninspectable cwd is no use"     $L '                if under(os.readlink(f"{v}/cwd"), real):
-                    found = found or pid
-                    break
-            except GONE:
-                continue
-            except OSError:
-                unknown += 1
-                break' '                if under(os.readlink(f"{v}/cwd"), real):
-                    found = found or pid
-                    break
-            except GONE:
-                continue
-            except OSError:
-                break'
 m "an unlistable fd dir is no use"     $L '                fds = os.listdir(f"{v}/fd")
             except GONE:
                 continue
@@ -209,12 +193,6 @@ m "the err path in a fact is raw"      $L '(its stderr is in {field(err_path)})'
 m "a · is not escaped"                 $L 'o >= 0x80 and (ch == "·" or unicodedata' 'o >= 0x80 and (unicodedata'
 m "a C1 control is not escaped"        $L 'ch == "·" or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")' 'ch == "·"'
 # --- xreview #631 r2 ---
-m "a live thread is not read"          $L '        return [f"{base}/task/{t}" for t in sorted(os.listdir(f"{base}/task"))]' '        return []'
-m "an unreadable task list is skipped" $L '        return [f"{base}/task/{t}" for t in sorted(os.listdir(f"{base}/task"))]
-    except GONE:' '        return [f"{base}/task/{t}" for t in sorted(os.listdir(f"{base}/task"))]
-    except OSError:'
-m "the scan stops at a holder"         $L '                    found = found or pid
-                    break' '                    return pid, unknown'
 m "busy hides an unknown"              $L '        if unknown:   # before busy' '        if unknown and not pid:   # before busy'
 m "a malformed owner record skipped"   $L '    if bad_owner:   # a record' '    if False:   # a record'
 m "an owner record of 4 fields ok"     $L '        if len(f) not in (2, 3) or not f[0] or not f[1]:' '        if len(f) < 2 or not f[0] or not f[1]:'
@@ -225,13 +203,6 @@ m "an unreadable git config no origin" $L '            try:   # an unreadable .g
             except OSError:' '            try:   # an unreadable .git/config is unknown, never "no origin" (xreview #631 r2)
                 owner = owner_of(path, name, owners)
             except ValueError:'
-m "no final busy re-read"              $L '            why = free(path)
-            if why == "stat":
-                by_stat += 1
-            elif why == "proc":
-                by_proc += 1
-            elif why is None:
-                kept.append(r)' '            kept.append(r)'
 m "no identity re-read"                $L 'or (st1.st_dev, st1.st_ino) != (dev, ino):' ':'
 # no mutant for the final pass's type re-read: a dir replaced by anything gets a new inode, which the identity check
 # already drops; the type check guards only inode reuse (a new symlink given the old dir's inode), which no hermetic
@@ -245,6 +216,70 @@ m "a gone lane cwd a fail"             $L '            cwds.append(os.path.realp
             continue' '            cwds.append(os.path.realpath(f[4], strict=True))
         except (FileNotFoundError, NotADirectoryError) as e:
             return None, ("fail", f"a lane cwd is gone {e}")'
+# --- xreview #631 r3: repointed (views and users rewritten; the final pass gained the owner re-read) and new ---------
+m "a process cwd does not keep"     $L '            if hit(cwd):' '            if False:'
+m "an open file does not keep"      $L '                if hit(target):' '                if False:'
+m "an uninspectable cwd is no use"  $L '            except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
+                continue
+            except OSError:
+                unknown += 1
+                break' '            except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
+                continue
+            except OSError:
+                break'
+m "a live thread is not read"       $L '    return [base] + [f"{base}/task/{t}" for t in tids]' '    return [base]'
+m "an unreadable task list is skipped" $L '    except GONE:
+        tids = []' '    except OSError:
+        tids = []'
+m "the scan stops at a holder"      $L '            if hit(cwd):
+                found = found or pid' '            if hit(cwd):
+                return pid, unknown'
+m "no final busy re-read"           $L '            why = free(path)
+            if why == "stat":' '            why = None
+            if why == "stat":'
+m "a live leader hides its threads" $L '    base = f"{proc}/{pid}"
+    try:
+        tids' '    base = f"{proc}/{pid}"
+    try:
+        os.readlink(f"{base}/cwd")
+        return [base]
+    except GONE:
+        pass
+    try:
+        tids'
+m "a cwd hit skips the fds"         $L '            if hit(cwd):
+                found = found or pid' '            if hit(cwd):
+                found = found or pid
+                continue'
+m "a holder skips the other threads" $L '                if hit(target):
+                    found = found or pid' '                if hit(target):
+                    found = found or pid
+                    bad = True
+                    break'
+m "a cwd holder skips the other threads" $L '            if hit(cwd):
+                found = found or pid' '            if hit(cwd):
+                found = found or pid
+                break'
+m "no table pass at the end"        $L '        _, unread = users(proc, None)' '        unread = 0'
+m "an unreadable table at the end is ok" $L '    if unread < 0:
+        return "fail"' '    if False:
+        return "fail"'
+m "a non-regular git config no origin" $L '        raise OSError(f"{cfg}: not a regular file")' '        return None'
+m "no owner re-read in the final pass" $L '                    owner = owner_of(path, os.path.basename(path), owners)
+                except OSError:
+                    by_stat += 1
+                    continue
+                kept.append((r[0], field(owner)) + r[2:])' '                    pass
+                except OSError:
+                    by_stat += 1
+                    continue
+                kept.append(r)'
+m "a moved base is not seen"        $L '        if moved:
+            return "fail"' '        if False:
+            return "fail"'
+m "a base linked in place is not seen" $L 'moved = os.path.realpath(raw_base) != base or ' 'moved = '
+m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
+m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

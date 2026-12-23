@@ -453,6 +453,61 @@ else
 fi
 chmod 755 "$T/locked"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-locked"; has "the same cwd resolvable is a warn (control)" "$OUT" " warn · 4 dirs under $W"
+# --- xreview #631 r3 ------------------------------------------------------------------------------------------------
+# a thread that unshared its fs or fd table can work in a dir its live leader is not in: every thread is read (r3)
+cp -a "$P" "$T/proc-lthr"; mkdir -p "$T/proc-lthr/95/task/96"; ln -s / "$T/proc-lthr/95/cwd"; ln -s "$W/orphan" "$T/proc-lthr/95/task/96/cwd"
+run DREAMTEAM_SRVWT_PROC="$T/proc-lthr"; has "a thread of a live leader working in a dir holds it (r3)" "$OUT" " warn · 3 dirs under $W"
+cp -a "$P" "$T/proc-lthrfd"; mkdir -p "$T/proc-lthrfd/95/task/96/fd"; ln -s / "$T/proc-lthrfd/95/cwd"; ln -s / "$T/proc-lthrfd/95/task/96/cwd"
+ln -s "$W/orphan/blob" "$T/proc-lthrfd/95/task/96/fd/4"
+run DREAMTEAM_SRVWT_PROC="$T/proc-lthrfd"; has "a thread of a live leader holding a file holds its dir (r3)" "$OUT" " warn · 3 dirs under $W"
+cp -a "$P" "$T/proc-lthr0"; mkdir -p "$T/proc-lthr0/95/task/96/fd"; ln -s / "$T/proc-lthr0/95/cwd"; ln -s / "$T/proc-lthr0/95/task/96/cwd"
+run DREAMTEAM_SRVWT_PROC="$T/proc-lthr0"; has "a thread of a live leader outside the tree holds nothing (control)" "$OUT" " warn · 4 dirs under $W"
+# no short circuit hides an unknown: a recent dir, an empty base, a held cwd, a holding thread (r3)
+W15="$T/wt15"; mkbig "$W15/fresh"; cp -a "$P" "$T/proc-unk"; mkdir -p "$T/proc-unk/97"; : > "$T/proc-unk/97/cwd"
+run DREAMTEAM_SRVWT_BASE="$W15" DREAMTEAM_SRVWT_PROC="$T/proc-unk"; has "a recent dir and a process that cannot be read is a fail (r3)" "$OUT" \
+  "fail · incomplete: 1 process(es) of this user could not be inspected"
+run DREAMTEAM_SRVWT_BASE="$W15"; has "the same recent dir with every process readable is ok (control)" "$OUT" " ok · no dir under $W15"
+W16="$T/wt16"; mkdir -p "$W16"
+run DREAMTEAM_SRVWT_BASE="$W16" DREAMTEAM_SRVWT_PROC="$T/proc-unk"; has "no candidate and a process that cannot be read is a fail (r3)" "$OUT" \
+  "fail · incomplete: 1 process(es) of this user could not be inspected"
+run DREAMTEAM_SRVWT_BASE="$W16"; has "no candidate and every process readable is ok (control)" "$OUT" " ok · no dir under $W16"
+cp -a "$P" "$T/proc-cwdfd"; mkdir -p "$T/proc-cwdfd/93"; ln -s "$W11/held" "$T/proc-cwdfd/93/cwd"; : > "$T/proc-cwdfd/93/fd"
+run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-cwdfd"; has "a cwd in the dir does not skip an fd list that cannot be read (r3)" "$OUT" "1 by the process table"
+cp -a "$P" "$T/proc-thrhold"; mkdir -p "$T/proc-thrhold/98/task/a" "$T/proc-thrhold/98/task/b"
+ln -s "$W11/held" "$T/proc-thrhold/98/task/a/cwd"; : > "$T/proc-thrhold/98/task/b/cwd"
+run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-thrhold"; has "a holding thread does not skip a thread that cannot be read (r3)" "$OUT" "1 by the process table"
+rm -f "$T/proc-thrhold/98/task/b/cwd"; ln -s / "$T/proc-thrhold/98/task/b/cwd"
+run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-thrhold"; has "the same two threads readable keep the dir out, ok (control)" "$OUT" " ok · no dir under $W11"
+# a .git/config that is not a regular file is unknown, never "no origin" (r3)
+W17="$T/wt17"; mkbig "$W17/repo"; git_origin "$W17/repo" https://github.com/jphein/realmwatch.git
+mv "$W17/repo/.git/config" "$W17/repo/.git/config.real"; ln -s config.real "$W17/repo/.git/config"; age_all "$W17"
+run DREAMTEAM_SRVWT_BASE="$W17"; has "a symlinked git config is a fail by stat (r3)" "$OUT" "fail · incomplete: 1 dir(s) under $W17 could not be measured (1 by stat"
+rm "$W17/repo/.git/config"; mkdir "$W17/repo/.git/config"; age_all "$W17"
+run DREAMTEAM_SRVWT_BASE="$W17"; has "a git config that is a dir is a fail by stat (r3)" "$OUT" "fail · incomplete: 1 dir(s) under $W17 could not be measured (1 by stat"
+rmdir "$W17/repo/.git/config"; mv "$W17/repo/.git/config.real" "$W17/repo/.git/config"; age_all "$W17"
+run DREAMTEAM_SRVWT_BASE="$W17"; has "the same config as a regular file names its owner (control)" "$(cat "$T/list.tsv")" $'realmwatch\t2\trepo'
+# the final pass reads the owner again: a config made unreadable by a later dir's du is unknown (r3)
+W18="$T/wt18"; mkbig "$W18/a"; mkbig "$W18/b"; git_origin "$W18/a" https://github.com/jphein/realmwatch.git; age_all "$W18"; rm -f "$T/du-first"
+printf '#!/bin/sh\nif [ -e "%s" ]; then chmod 000 "$(cat "%s")/.git/config"; else printf "%%s" "$3" > "%s"; fi\nprintf "3000\\t%%s\\n" "$3"\n' \
+  "$T/du-first" "$T/du-first" "$T/du-first" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W18"
+if ! cat "$W18/a/.git/config" >/dev/null 2>&1; then
+  has "a config made unreadable by a later dir's du is a fail by stat (r3)" "$OUT" "fail · incomplete: 1 dir(s) under $W18 could not be measured (1 by stat"
+else
+  ok "a config made unreadable during du: skipped here (the mode does not bite for this user)"
+fi
+chmod 644 "$W18/a/.git/config"; age_all "$W18"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W18"; has "the same two with their configs readable are listed (control)" "$OUT" " warn · 2 dirs under $W18"
+# the base renamed during the run and a symlink left in its place: its dirs no longer match processes or lanes (r3)
+W19="$T/wt19"; mkbig "$W19/a"; mkbig "$W19/b"; age_all "$W19"; rm -f "$T/du-first"
+printf '#!/bin/sh\nif [ -e "%s" ]; then mv "%s" "%s.moved"; ln -s "%s.moved" "%s"; else printf "%%s" "$3" > "%s"; fi\nprintf "3000\\t%%s\\n" "$3"\n' \
+  "$T/du-first" "$W19" "$W19" "$W19" "$W19" "$T/du-first" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W19"; has "a base renamed and linked during the run is a fail (r3)" "$OUT" "fail · $W19 moved or changed during the run"
+rm "$W19"; mv "$W19.moved" "$W19"; age_all "$W19"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W19"; has "the same base left in place lists both (control)" "$OUT" " warn · 2 dirs under $W19"
+# what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
+grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
+grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"
 if command -v systemd-analyze >/dev/null 2>&1; then
   v=$(systemd-analyze --user verify "$HERE/systemd/dreamteam-srv-wt-stale.service" "$HERE/systemd/dreamteam-srv-wt-stale.timer" 2>&1 | grep -v -e 'Unknown key name' -e 'not executable' -e 'No such file' || true)
   chk "units verify" "$v" ""
