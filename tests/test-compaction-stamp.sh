@@ -312,10 +312,13 @@ run "$(ev SessionStart sid-HD "$LONG" compact)"; ctx
 [ "$(md block 1 <<< "$C")" = "mempalace wake-up --wing ${A250:0:200}" ] \
   && ok "200-character cap: a 250-character name gives 200" || bad "200-character cap: line 1: $(md block 1 <<< "$C" | cut -c1-60)..."
 [ "$(md block 2 <<< "$C")" = "\"$(cut200 "$LONG")\"" ] && ok "200-character cap: a long path gives its first 200" || bad "200-character cap: line 2: $(md block 2 <<< "$C" | cut -c1-60)..."
-E120="$(printf 'é%.0s' $(seq 1 120))"; MB1="$TMP/$E120"; MB2="$MB1/$E120"; mkdir -p "$MB2"
+# MB1 is sized from its base: at most 199 characters (kept whole) yet over 200 bytes (é is 2), whatever TMP's length
+E120="$(printf 'é%.0s' $(seq 1 120))"; NU=$((198 - ${#TMP}))
+{ [ "$NU" -ge 1 ] && [ $(( ${#TMP} + 1 + 2 * NU )) -gt 200 ]; } || bad "200-character cap: TMP is ${#TMP} characters, no room for a multibyte path under 200"
+EU="$(printf 'é%.0s' $(seq 1 "$NU"))"; MB1="$TMP/$EU"; MB2="$MB1/$E120"; mkdir -p "$MB2"
 run "$(ev SessionStart sid-HE "$MB1" compact)"; ctx
 [ "$(cut200 "$MB1")" = "$MB1" ] && [ "$(md block 2 <<< "$C")" = "\"$MB1\"" ] \
-  && ok "200-character cap: a path under 200 characters (240 bytes of é) is kept whole" || bad "200-character cap (multibyte, under): $(md block 2 <<< "$C")"
+  && ok "200-character cap: a path under 200 characters (over 200 bytes, é) is kept whole" || bad "200-character cap (multibyte, under): $(md block 2 <<< "$C")"
 run "$(ev SessionStart sid-HF "$MB2" compact)"; ctx
 [ "$(md block 2 <<< "$C")" = "\"$(cut200 "$MB2")\"" ] \
   && ok "200-character cap: a multibyte path over 200 characters is cut at 200 characters" || bad "200-character cap (multibyte, over): $(md block 2 <<< "$C")"

@@ -79,7 +79,10 @@ pane=$(tm display-message -p -t "=$sess:" '#{pane_id}' 2>/dev/null) || fail "tmu
 #      (/proc/<pid>/fd, a deleted one too) among this user's processes, each holder named with its comm, parent and
 #      child count; a process whose open files (or status, or one descriptor) cannot be read for a reason other than
 #      being gone, and that is younger than the Claude or of unknown age, is "not proven" (exit 3); an older one is named
-#      in the clean line as not read (FDSCAN; xreview r1 #6, #7, r2 #2). A LIMIT, kept on purpose: a leftover of THIS
+#      in the clean line as not read (FDSCAN; xreview r1 #6, #7, r2 #2). So is a younger one whose cgroup is known and is
+#      not the Claude's (read before /exit): an ssh login of the same user mid-settle, a non-dumpable sshd session in its
+#      own logind scope (Flow 5adf9561). LIMIT: a leftover that moved itself to another cgroup AND made itself
+#      non-dumpable is not counted; a readable holder is counted in every cgroup. A LIMIT, kept on purpose: a leftover of THIS
 #      Claude is its descendant, so younger; an older unreadable process (ssh-agent, gpg-agent, sd-pam, an sshd session:
 #      five on a lane host, measured 2026-12-22) is not its leftover, but could hold the transcript for another reason,
 #      and that is not proven either way (xreview r2 #1, declined: counting them would make every exit "not clean"); one whose comm is Claude's is "a
@@ -92,6 +95,13 @@ EWAIT="${LANE_TYPE_EXIT_WAIT:-20}"; SETTLE="${LANE_TYPE_EXIT_SETTLE:-3}"
 proc_start() { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${20:-}" =~ ^[0-9]+$ ]] && printf '%s' "${20}"; }
 proc_ppid()  { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${2:-}" =~ ^[0-9]+$ ]] && printf '%s' "$2"; }
 proc_comm()  { local c=""; { read -r c < "/proc/$1/comm"; } 2>/dev/null; printf '%s' "${c//[^A-Za-z0-9_.: -]/_}"; }
+# the whole of /proc/<pid>/cgroup (one line on cgroup v2, every hierarchy on v1), or fail when it cannot be read or is
+# empty. LANE_TYPE_CGROUP_DIR/<pid>, when that file exists, stands in for it (tests: a process cannot be moved between
+# real cgroups there)
+proc_cgroup() {
+  local f="/proc/$1/cgroup" c
+  [ -n "${LANE_TYPE_CGROUP_DIR:-}" ] && [ -e "$LANE_TYPE_CGROUP_DIR/$1" ] && f="$LANE_TYPE_CGROUP_DIR/$1"
+  c=$(cat -- "$f" 2>/dev/null) && [ -n "$c" ] && printf '%s' "$c"; }
 # the process owns THE PANE's input: its controlling terminal is the pane's terminal (xreview r2 on PR 588 #3: a child
 # that took another terminal can be foreground there while tmux keys still reach the pane's shell) and its process group
 # is that terminal's foreground group (xreview r1 #5). PANE_TTYNR is the pane terminal's device number as /proc encodes it.
@@ -204,7 +214,7 @@ sess_row() {  # <pid>
   exec 4<&-
   [ -n "$row" ] && printf '%s\n' "$row"; }
 do_exit() {
-  local pp k c cpid="" row sid pst st0 i polls answered=0 gone=0 holders fdh
+  local pp k c cpid="" row sid pst st0 cg0 i polls answered=0 gone=0 holders fdh
   for v in "$EWAIT" "$SETTLE"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_EXIT_WAIT/EXIT_SETTLE must be seconds (got '$v')" >&2; exit 22; }; done
   # shellcheck source=lib/lead-record.sh
   . "$ROOT/scripts/lib/lead-record.sh" || fail "no lib/lead-record.sh: nothing typed"
@@ -220,6 +230,7 @@ do_exit() {
   row=$(sess_row "$cpid")
   read -r _ sid _ pst <<< "$row"
   st0=$(proc_start "$cpid")
+  cg0=$(proc_cgroup "$cpid") || cg0=""   # read while it runs; checked again below with its start time (line "changed while")
   [[ "${sid:-}" =~ ^$LR_UUID$ ]] && [ -n "$st0" ] && [ "${pst:-}" = "$st0" ] || fail "the pane's Claude (pid $cpid) has no session id of its own in $SESSIONS: nothing typed (its end could not be proven)"
   fg_owns "$cpid" || fail "the pane's Claude (pid $cpid) does not own the pane's input (not its foreground process group): nothing typed"
   # the screen before any key (xreview r1 on PR 588 #3): an input box, and no dialog, or /exit and Enter could answer one
@@ -256,19 +267,26 @@ do_exit() {
   for p in $fdh; do [ -d "/proc/$p" ] && report+="; $(holder_line "$p" fd)"; done
   # an unreadable process (non-dumpable: ssh-agent, gpg-agent, sd-pam, an sshd session, measured on a lane host 2026-12-22)
   # is a gap in the proof. A leftover of THIS session is younger than its Claude, so one that started after the Claude
-  # counts against clean; an older one is named in the clean line as not read.
-  local older="" ps
+  # counts against clean; an older one is named in the clean line as not read. A younger one is counted only when it is
+  # in the Claude's own cgroup (read before /exit) or its cgroup is unknown: a leftover is the Claude's descendant and
+  # stays in its cgroup, while an ssh login of the same user during the settle is an sshd session in its own logind
+  # scope (Flow 5adf9561: full runs of PRs 562 and 598 went "NOT clean" on one). Outside it, it is named as not read.
+  local older="" outside="" ps pcg
   for p in $unread; do
     [ -d "/proc/$p" ] || continue
     ps=$(proc_start "$p") || { [ -d "/proc/$p" ] && report+="; $(holder_line "$p" unread)"; continue; }   # its age unknown: a gap
-    if [ "$ps" -ge "$st0" ]; then report+="; $(holder_line "$p" unread)"; else older+=" $p($(proc_comm "$p"))"; fi
+    if [ "$ps" -lt "$st0" ]; then older+=" $p($(proc_comm "$p"))"; continue; fi
+    pcg=$(proc_cgroup "$p") || pcg=""
+    [ "$(proc_start "$p")" = "$ps" ] || continue                     # it ended (its pid maybe reused) while read: gone
+    if [ -n "$cg0" ] && [ -n "$pcg" ] && [ "$pcg" != "$cg0" ]; then outside+=" $p($(proc_comm "$p"))"
+    else report+="; $(holder_line "$p" unread)"; fi
   done
   for p in $holders; do [[ " $fdh " == *" $p "* ]] || { [ -d "/proc/$p" ] && report+="; $(holder_line "$p" argv)"; }; done
   if [ -n "$report" ]; then
     echo "lane-type: $sess ($pane): the Claude (pid $cpid) ended but NOT clean: session ${sid:0:8}: ${report#; }" >&2
     exit 3
   fi
-  echo "lane-type: $sess ($pane): exited: session ${sid:0:8} ended (pid $cpid)$([ "$answered" = 1 ] && echo ', the exit dialog answered 1 (Exit and stop tasks)'); no process carries its id or holds its transcript${older:+ (not read, older than this Claude so not its leftover:$older)}"
+  echo "lane-type: $sess ($pane): exited: session ${sid:0:8} ended (pid $cpid)$([ "$answered" = 1 ] && echo ', the exit dialog answered 1 (Exit and stop tasks)'); no process carries its id or holds its transcript${older:+ (not read, older than this Claude so not its leftover:$older)}${outside:+ (not read, younger but outside the cgroup of this Claude:$outside)}"
   exit 0
 }
 [ "$exitmode" = 1 ] && do_exit
