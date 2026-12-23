@@ -49,6 +49,7 @@ unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it whe
 # one slot, whatever host runs the suite: the gate hosts default to two (tests/test-heavy-run-capacity.sh covers slots)
 unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD; export HEAVY_RUN_SLOTS=1
 export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run-capacity.sh's; here the host's memory never decides
+export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 
 # 1. free lock: CMD runs, its status comes back
