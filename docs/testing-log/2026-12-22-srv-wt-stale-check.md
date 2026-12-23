@@ -256,3 +256,22 @@ Suite 182/0. The three mutants: red (run alone, `ONLY`). 106 mutants in all.
 Red first against 2a114e3b: 187/2 (the two raw-base cases; the identity case and the two limits pass there, as they
 pin what was already so). Suite 189/0. **Mutants:** three new (the base identity compare, the raw stat at the start,
 the raw stat in the final pass), each red, run alone. 109 in all.
+
+## Cross-model round 5 (CHANGES, four points)
+
+- (2, reopened) **An absent base still skipped the raw spelling**: `file/../absent` read as "no base", ok. The raw
+  spelling is now stat'ed first; only absence of both is ok. Cases: `file/../absent` (a fail), `dir/../absent` (ok, no
+  base: control), `absent/../present` (a fail: the raw names no dir the kernel reaches).
+- (3, 4) **Uses that the cwd/fd-path test does not see.** A process's root is now read too (each view): a process
+  chrooted into the dir holds it; a root that cannot be read is unknown. Cases: chrooted (kept out), rooted at /
+  (listed: control), root unreadable (by the process table). Pathless kernel references (a bound UNIX socket,
+  inotify, io_uring fixed files, an fd in flight over SCM_RIGHTS) are a stated limit in the docstring and the CHECKS
+  row, pinned by a case (a `socket:` and an `anon_inode:` fd: listed), and the warn line now says what it checked: "no
+  process cwd, root or open path".
+- (5) **With no row, the final pass did not run.** It now runs whatever the rows: the lane list and the base (resolved
+  and raw) are read again. Cases: a lane list gone bad while a dir under the floor was measured (a fail); a base
+  spelling that stopped walking then (a fail); the same with nothing changed (ok: control).
+
+Red first against b7af60af: 192/7 (the six cases and the warn wording). Suite 199/0. **Mutants:** six new, each red
+(run alone); the final pass lost one indent, so five were repointed (red), and "a stat error on the base is ok" was
+retired as equivalent (the raw stat comes first with the same message). 114 in all, every one applies once.

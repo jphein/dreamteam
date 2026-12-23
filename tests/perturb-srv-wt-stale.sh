@@ -80,9 +80,9 @@ m "the reader time is fixed"         $L '        rc = p.wait(timeout=secs)' '   
 m "a reader time of 0 is accepted"   $L 'setting("DREAMTEAM_SRVWT_LIST_SECS", 60, 1, 600)' 'setting("DREAMTEAM_SRVWT_LIST_SECS", 60, 0, 600)'
 m "a seam fail publishes its path"   $L "f\"{env + ' file' if path else script}:" 'f"{path or script}:'
 m "a reason is not cleared"          $L '    WHY.pop(env, None)' '    pass'
-m "a stat error on the base is ok"   $L '    except OSError as e:
-        return "fail", f"could not stat' '    except OSError as e:
-        return "ok", f"could not stat'
+# "a stat error on the base is ok": retired at r5 as equivalent. The raw spelling is stat'ed first (xreview #631 r5),
+# so a refused base fails there with the same message; the resolved stat's own error branch is kept as defense for a
+# race between the two. "a refused raw spelling reads as absent" covers the rule.
 m "a file base is ok"                $L 'return "fail", f"{fbase} is not a directory"' 'return "ok", f"{fbase} is not a directory"'
 m "du's exit status is ignored"      $L '    if out.returncode != 0:
         return None
@@ -181,13 +181,13 @@ m "another user's process is read"     $L '            if os.stat(f"{proc}/{pid}
 m "a process that ended is unknown"    $L 'GONE = (FileNotFoundError, ProcessLookupError)' 'GONE = (ProcessLookupError,)'
 # "no second look after du" (round 1) is retired: the final pass (round 2) re-reads every listed dir after all sizes,
 # so the per-dir re-read was removed, and "no final busy re-read" below covers both uses
-m "no second lane read after du"       $L '            if protected(path, lane_cwds):
-                continue
-            try:
-                st1' '            if False:
-                continue
-            try:
-                st1'
+m "no second lane read after du"       $L '        if protected(path, lane_cwds):
+            continue
+        try:
+            st1' '        if False:
+            continue
+        try:
+            st1'
 m "a path in a fact is raw"            $L 'fbase, fout = field(base), field(out_path)' 'fbase, fout = base, out_path'
 m "the err path in a fact is raw"      $L '(its stderr is in {field(err_path)})' '(its stderr is in {err_path})'
 m "a · is not escaped"                 $L 'o >= 0x80 and (ch == "·" or unicodedata' 'o >= 0x80 and (unicodedata'
@@ -234,9 +234,9 @@ m "an unreadable task list is skipped" $L '    except GONE:
 m "the scan stops at a holder"      $L '            if hit(cwd):
                 found = found or pid' '            if hit(cwd):
                 return pid, unknown'
-m "no final busy re-read"           $L '            why = free(path)
-            if why == "stat":' '            why = None
-            if why == "stat":'
+m "no final busy re-read"           $L '        why = free(path)
+        if why == "stat":' '        why = None
+        if why == "stat":'
 m "a live leader hides its threads" $L '    base = f"{proc}/{pid}"
     try:
         tids' '    base = f"{proc}/{pid}"
@@ -265,25 +265,49 @@ m "an unreadable table at the end is ok" $L '    if unread < 0:
         return "fail"' '    if False:
         return "fail"'
 m "a non-regular git config no origin" $L '        raise OSError(f"{cfg}: not a regular file")' '        return None'
-m "no owner re-read in the final pass" $L '                    owner = owner_of(path, os.path.basename(path), owners)
-                except OSError:
-                    by_stat += 1
-                    continue
-                kept.append((r[0], field(owner)) + r[2:])' '                    pass
-                except OSError:
-                    by_stat += 1
-                    continue
-                kept.append(r)'
-m "a moved base is not seen"        $L '        if moved:
-            return "fail"' '        if False:
-            return "fail"'
+m "no owner re-read in the final pass" $L '                owner = owner_of(path, os.path.basename(path), owners)
+            except OSError:
+                by_stat += 1
+                continue
+            kept.append((r[0], field(owner)) + r[2:])' '                pass
+            except OSError:
+                by_stat += 1
+                continue
+            kept.append(r)'
+m "a moved base is not seen"        $L '    if moved:
+        return "fail"' '    if False:
+        return "fail"'
 m "a base linked in place is not seen" $L 'moved = os.path.realpath(raw_base) != base or ' 'moved = '
 # r4: the base's own identity; the raw spelling walked at the start and again in the final pass
 m "a base replaced in place is not seen" $L ' or (stb.st_dev, stb.st_ino) != (st.st_dev, st.st_ino)' ''
 m "the raw base is not walked"     $L '        st_raw = os.stat(raw_base)' '        st_raw = st'
-m "the raw base is not walked again" $L '            os.stat(raw_base)   # the spelling' '            pass   # the spelling'
-# no mutant for the raw/resolved identity mismatch at the start: no input reaches it once the raw spelling walks (kept
-# as defense)
+m "the raw base is not walked again" $L '        os.stat(raw_base)   # the spelling' '        pass   # the spelling'
+# r5: the raw spelling before absence; root; the final pass with no row
+m "a refused raw spelling reads as absent" $L '    except FileNotFoundError:
+        st_raw = None
+    except OSError as e:' '    except OSError:
+        st_raw = None
+    except ValueError as e:'
+m "an absent raw spelling is fine"  $L '    if st_raw is None or (st_raw.st_dev' '    if st_raw is not None and (st_raw.st_dev'
+m "no root read"                    $L '            if root is not None and hit(root):' '            if False:'
+m "an unreadable root is fine"      $L '            except OSError:
+                unknown += 1
+                break
+            if root is not None' '            except OSError:
+                root = None
+            if root is not None'
+m "no lane re-read with no row"     $L '    lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path)
+    if failed:
+        return failed
+    # the base itself again' '    lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path) if rows else (lane_cwds, None)
+    if failed:
+        return failed
+    # the base itself again'
+m "no base re-check with no row"    $L '    if moved:
+        return "fail", f"{fbase} moved' '    if moved and rows:
+        return "fail", f"{fbase} moved'
+# no mutant for the raw/resolved identity mismatch with both present: no input reaches it once the raw spelling walks
+# (kept as defense)
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule

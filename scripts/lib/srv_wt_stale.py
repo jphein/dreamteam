@@ -16,14 +16,16 @@ A directory directly under the base is LISTED when all of this holds:
      .git/index, .git/logs/HEAD, .git/refs/heads) changed in the last DREAMTEAM_SRVWT_QUIET_HOURS (default 72);
      a deeper change alone is not seen (a full walk of every tree would be the cost; the size pass already walks it
      through du, which reports no times);
-  4. no process of THIS user has its working directory or an open file at or below it (read from <proc>/*/cwd and
-     fd, the whole table each time; a process whose leader exited is read through <proc>/<pid>/task/*). A running
-     heavy-run job is such a process: its cwd is in the tree. NOT seen: a process of another user or a non-dumpable
-     one (its entries are root's and are skipped), a process in another mount namespace or one that reached the dir
-     through a bind mount (its paths name another spelling), a file of the dir held open through a hard link outside
-     it (the fd names the other link; matching every open file by inode is not done), a memory-mapped file with no
-     open fd, and a process
-     that starts after the final pass. An inspectable process of this user that cannot be read is unknown;
+  4. no process of THIS user has its working directory, its root or an open file's PATH at or below it (read from
+     <proc>/*/cwd, root and fd link targets, the whole table each time; a process whose leader exited is read through
+     <proc>/<pid>/task/*). A running heavy-run job is such a process: its cwd is in the tree. NOT seen: a process of
+     another user or a non-dumpable one (its entries are root's and are skipped), a process in another mount
+     namespace or one that reached the dir through a bind mount (its paths name another spelling), a file of the dir
+     held open through a hard link outside it (the fd names the other link; matching every open file by inode is not
+     done), a kernel reference with no path in the fd table (a UNIX socket bound in the dir reads socket:[n], an
+     inotify watch and an io_uring fixed file read anon_inode:…, an fd in flight over SCM_RIGHTS is in no table), a
+     memory-mapped file with no open fd, and a process that starts after the final pass. An inspectable process of
+     this user that cannot be read is unknown;
   5. no registered lane's cwd is at or below it, and it is not inside a lane's cwd (`lane-registry.sh list`, its
      fifth column, made canonical with realpath like the base; a lane cwd of "/" holds every dir; a record that is
      not exactly six tab-separated fields is a fail, since a tab or a newline inside a cwd splits it). A cwd is
@@ -290,6 +292,15 @@ def users(proc, real):
                 break
             if hit(cwd):
                 found = found or pid
+            try:   # its root too: a process chrooted into the dir holds it whatever its cwd (xreview #631 r5)
+                root = os.readlink(f"{v}/root")
+            except GONE:   # the view ended (its fds go with it below), or a fixture with no root: no hit
+                root = None
+            except OSError:
+                unknown += 1
+                break
+            if root is not None and hit(root):
+                found = found or pid
             try:
                 fds = os.listdir(f"{v}/fd")
             except GONE:
@@ -438,22 +449,27 @@ def main():
     out_path = os.environ.get("DREAMTEAM_SRVWT_OUT") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.tsv")
     err_path = os.environ.get("DREAMTEAM_SRVWT_ERR") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.err")
     fbase, fout = field(base), field(out_path)   # every path in a fact is escaped like a name (xreview #631 r1)
-    try:   # only absence is ok: a stat refused (EACCES, ELOOP, ENOTDIR …) is unknown (xreview #602 r1)
+    # the base as given, walked by the kernel FIRST: realpath folds "file/.." and "<dir it cannot search>/.." by text,
+    # so a spelling the kernel refuses would read as the dir it folds to, or as an absent base (xreview #631 r4, r5).
+    # Only absence of both is ok; a stat refused (EACCES, ELOOP, ENOTDIR …) is unknown (xreview #602 r1).
+    try:
+        st_raw = os.stat(raw_base)
+    except FileNotFoundError:
+        st_raw = None
+    except OSError as e:
+        return "fail", f"could not stat {field(raw_base)}: {e.strerror}"
+    try:
         st = os.stat(base)
     except FileNotFoundError:
+        if st_raw is not None:
+            return "fail", f"{field(raw_base)} and its resolved path {fbase} are not the same dir"
         write_list(out_path, [])
         return "ok", f"no {fbase} on this host"
     except OSError as e:
         return "fail", f"could not stat {fbase}: {e.strerror}"
     if not stat.S_ISDIR(st.st_mode):
         return "fail", f"{fbase} is not a directory"
-    # the base as given, walked by the kernel: realpath folds "file/.." and "<dir it cannot search>/.." by text, so a
-    # spelling the kernel refuses would read as the dir it folds to (xreview #631 r4). It must name that same dir.
-    try:
-        st_raw = os.stat(raw_base)
-    except OSError as e:
-        return "fail", f"could not stat {field(raw_base)}: {e.strerror}"
-    if (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
+    if st_raw is None or (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
         return "fail", f"{field(raw_base)} and its resolved path {fbase} are not the same dir"
     try:
         names = sorted(os.listdir(base))
@@ -534,51 +550,52 @@ def main():
                 by_stat += 1
                 continue
             rows.append(((path, st0.st_dev, st0.st_ino), field(owner), kb // 1024, field(name), f"quiet > {quiet_h} h"))
-    if rows:
-        # The final pass, after every size was read (du may run for a long time, and another dir's du is no fence for
-        # this one; it replaces round 1's re-read after each dir's own du): the lane registry
-        # again, then each listed dir's type and identity, its times and its users again (xreview #631 r2). What
-        # changes after this pass is not seen: the list is a sample, never a lock (the stated limit).
-        lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path)
-        if failed:
-            return failed
-        # the base itself again: an ancestor renamed and a symlink left in its place keeps every candidate's identity
-        # while processes and lane cwds name the new spelling, which the cached one would not match (xreview #631 r3)
+    # The final pass runs whatever the rows: a lane list or base spelling that went bad while sizes were read fails
+    # the run even when no dir was listed (xreview #631 r5).
+    # The final pass, after every size was read (du may run for a long time, and another dir's du is no fence for
+    # this one; it replaces round 1's re-read after each dir's own du): the lane registry
+    # again, then each listed dir's type and identity, its times and its users again (xreview #631 r2). What
+    # changes after this pass is not seen: the list is a sample, never a lock (the stated limit).
+    lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path)
+    if failed:
+        return failed
+    # the base itself again: an ancestor renamed and a symlink left in its place keeps every candidate's identity
+    # while processes and lane cwds name the new spelling, which the cached one would not match (xreview #631 r3)
+    try:
+        stb = os.stat(base)
+        os.stat(raw_base)   # the spelling as given must still walk: a component turned into a file is a fail (r4)
+        moved = os.path.realpath(raw_base) != base or (stb.st_dev, stb.st_ino) != (st.st_dev, st.st_ino)
+    except OSError:
+        moved = True
+    if moved:
+        return "fail", f"{fbase} moved or changed during the run: its dirs cannot be matched to processes or lanes"
+    kept = []
+    for r in rows:
+        path, dev, ino = r[0]
+        if protected(path, lane_cwds):
+            continue
         try:
-            stb = os.stat(base)
-            os.stat(raw_base)   # the spelling as given must still walk: a component turned into a file is a fail (r4)
-            moved = os.path.realpath(raw_base) != base or (stb.st_dev, stb.st_ino) != (st.st_dev, st.st_ino)
+            st1 = os.lstat(path)
+        except FileNotFoundError:
+            continue
         except OSError:
-            moved = True
-        if moved:
-            return "fail", f"{fbase} moved or changed during the run: its dirs cannot be matched to processes or lanes"
-        kept = []
-        for r in rows:
-            path, dev, ino = r[0]
-            if protected(path, lane_cwds):
-                continue
-            try:
-                st1 = os.lstat(path)
-            except FileNotFoundError:
-                continue
+            by_stat += 1
+            continue
+        if not stat.S_ISDIR(st1.st_mode) or (st1.st_dev, st1.st_ino) != (dev, ino):
+            continue   # replaced since it was measured (by a symlink, a file, another dir): not this candidate
+        why = free(path)
+        if why == "stat":
+            by_stat += 1
+        elif why == "proc":
+            by_proc += 1
+        elif why is None:
+            try:   # the owner again: a config made unreadable after its first read is unknown too (r3)
+                owner = owner_of(path, os.path.basename(path), owners)
             except OSError:
                 by_stat += 1
                 continue
-            if not stat.S_ISDIR(st1.st_mode) or (st1.st_dev, st1.st_ino) != (dev, ino):
-                continue   # replaced since it was measured (by a symlink, a file, another dir): not this candidate
-            why = free(path)
-            if why == "stat":
-                by_stat += 1
-            elif why == "proc":
-                by_proc += 1
-            elif why is None:
-                try:   # the owner again: a config made unreadable after its first read is unknown too (r3)
-                    owner = owner_of(path, os.path.basename(path), owners)
-                except OSError:
-                    by_stat += 1
-                    continue
-                kept.append((r[0], field(owner)) + r[2:])
-        rows = kept
+            kept.append((r[0], field(owner)) + r[2:])
+    rows = kept
     rows = [r[1:] for r in rows]
     # the whole table once more for unknowns, whatever the candidates: a run with no candidate, or one where every
     # candidate was recent or held before its users were read, still never reports ok past a process it could not
@@ -609,7 +626,7 @@ def main():
         per[o] = (n + 1, s + mb)
     parts = ", ".join(f"{o} {s / 1024:.1f} G ({n})" for o, (n, s) in sorted(per.items(), key=lambda kv: -kv[1][1]))
     total = sum(s for _, s in per.values()) / 1024
-    return "warn", (f"{len(rows)} dirs under {fbase} over {min_mb} MiB, quiet > {quiet_h} h, no process, no lane cwd: "
+    return "warn", (f"{len(rows)} dirs under {fbase} over {min_mb} MiB, quiet > {quiet_h} h, no process cwd, root or open path, no lane cwd: "
                     f"{total:.1f} G: {parts}; list {fout}; review candidates: the owner checks each for "
                     f"uncommitted, unpushed or untracked work before removing it")
 

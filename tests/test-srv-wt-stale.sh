@@ -58,7 +58,7 @@ snap() { (cd "$W" && find . -printf '%p %y %s %T@ %l\n' | sort | sha256sum); }
 before=$(snap)
 run; chk "warn: rc 0 (a line was published)" "$RC" 0
 has "warn: status and host" "$OUT" "CHECK srv-wt-stale-serialhub warn · "
-has "warn: four dirs, per owner" "$OUT" "4 dirs under $W over 2 MiB, quiet > 72 h, no process, no lane cwd"
+has "warn: four dirs, per owner" "$OUT" "4 dirs under $W over 2 MiB, quiet > 72 h, no process cwd, root or open path, no lane cwd"
 has "warn: each owner with its count" "$OUT" "unresolved 0.0 G (2)"
 LIST=$(cat "$T/list.tsv")
 has "origin repo names the owner (realmwatch, not the rw prefix)" "$LIST" $'realmwatch\t2\trw-gate'
@@ -545,6 +545,36 @@ mkdir -p "$T/proc-hl/99/fd"; ln -s / "$T/proc-hl/99/cwd"; ln -s "$T/elsewhere22"
 run DREAMTEAM_SRVWT_BASE="$W22" DREAMTEAM_SRVWT_PROC="$T/proc-hl"; has "a hard link outside the dir held open is not seen (limit, pinned)" "$OUT" " warn · 1 dirs under $W22"
 W23="$T/wt23"; mkbig "$W23/fresh"; mkdir -p "$W23/fresh/.git"; ln -s /dev/null "$W23/fresh/.git/config"
 run DREAMTEAM_SRVWT_BASE="$W23"; has "a recent dir's unreadable config is never read: ok (limit, pinned)" "$OUT" " ok · no dir under $W23"
+# xreview #631 r5. (a) The raw spelling is walked before absence is accepted: "file/../<absent>" is a fail, not "no
+# base"; "dir/../<absent>" is absent (control); "<absent>/../<present>" names no dir the kernel can reach: a fail.
+run DREAMTEAM_SRVWT_BASE="$T/blk21/../absent26"; has "an absent base spelled through a file is a fail (r5)" "$OUT" "fail · could not stat $T/blk21/../absent26: Not a directory"
+mkdir -p "$T/dir26"
+run DREAMTEAM_SRVWT_BASE="$T/dir26/../absent26"; has "an absent base spelled through a dir is ok, no base (control)" "$OUT" " ok · no $T/absent26 on this host"
+run DREAMTEAM_SRVWT_BASE="$T/absent26/../wt21"; has "a base spelled through an absent dir is a fail (r5)" "$OUT" "fail · $T/absent26/../wt21 and its resolved path $W21 are not the same dir"
+# (b) a process chrooted into the dir holds it whatever its cwd; a root that cannot be read is unknown
+W27="$T/wt27"; mkbig "$W27/a"; age_all "$W27"; cp -a "$P" "$T/proc-root"
+mkdir -p "$T/proc-root/99"; ln -s / "$T/proc-root/99/cwd"; ln -s "$W27/a" "$T/proc-root/99/root"
+run DREAMTEAM_SRVWT_BASE="$W27" DREAMTEAM_SRVWT_PROC="$T/proc-root"; has "a process chrooted into the dir keeps it out (r5)" "$OUT" " ok · no dir under $W27"
+rm "$T/proc-root/99/root"; ln -s / "$T/proc-root/99/root"
+run DREAMTEAM_SRVWT_BASE="$W27" DREAMTEAM_SRVWT_PROC="$T/proc-root"; has "the same process rooted at / does not (control)" "$OUT" " warn · 1 dirs under $W27"
+rm "$T/proc-root/99/root"; : > "$T/proc-root/99/root"
+run DREAMTEAM_SRVWT_BASE="$W27" DREAMTEAM_SRVWT_PROC="$T/proc-root"; has "a root that cannot be read is unknown (r5)" "$OUT" "1 by the process table"
+# (c) a kernel reference with no path (a bound UNIX socket, inotify, io_uring) is not seen (limit, pinned)
+cp -a "$P" "$T/proc-sock"; mkdir -p "$T/proc-sock/99/fd"; ln -s / "$T/proc-sock/99/cwd"; ln -s 'socket:[4242]' "$T/proc-sock/99/fd/4"
+ln -s 'anon_inode:inotify' "$T/proc-sock/99/fd/5"
+run DREAMTEAM_SRVWT_BASE="$W27" DREAMTEAM_SRVWT_PROC="$T/proc-sock"; has "a pathless fd is not seen (limit, pinned)" "$OUT" " warn · 1 dirs under $W27"
+# (d) the final pass runs with no row: a lane list gone bad, or a base spelling that stopped walking, while a dir under
+#     the floor was measured, still fails the run
+W28="$T/wt28"; mkbig "$W28/small"; age_all "$W28"; cp "$T/lanes" "$T/lanes-du28"
+printf '#!/bin/sh\ncp "$DU_BAD" "$DU_LANES"\nprintf "5\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W28" DU_LANES="$T/lanes-du28" DU_BAD="$T/lanes-du-bad" DREAMTEAM_SRVWT_LANES="$T/lanes-du28"
+has "a lane list gone bad with no row listed is a fail (r5)" "$OUT" "fail · the lane registry has 1 malformed record(s)"
+mkdir -p "$T/dir28"
+printf '#!/bin/sh\nrmdir "%s" && : > "%s"\nprintf "5\\t%%s\\n" "$3"\n' "$T/dir28" "$T/dir28" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$T/dir28/../wt28"; has "a base spelling that stops walking with no row listed is a fail (r5)" "$OUT" "fail · $W28 moved or changed during the run"
+printf '#!/bin/sh\nprintf "5\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -f "$T/dir28"; mkdir -p "$T/dir28"; cp "$T/lanes" "$T/lanes-du28"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$T/dir28/../wt28" DREAMTEAM_SRVWT_LANES="$T/lanes-du28"; has "the same small dir with nothing changed is ok (control)" "$OUT" " ok · no dir under $W28"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 # what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
 grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"
