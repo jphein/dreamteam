@@ -57,3 +57,8 @@ rows there is not part of this change.
 Red first against 0abf15cc: 21/4 (15a–15d; 15e passed there too, the old pattern also needed plan-chat). Suite 25/0.
 **Mutants** (each on a copy): no fallback head skip (15a) · the nudge unanchored (15b) · any flow id (15d) · any sender
 (15e) · the nudge skip removed (13). 5 red of 5.
+
+## Cross-model round 2 (MERGE, one non-blocking note)
+
+The fallback's frame clearing had no case of its own (15a starts with no frame). Case 15f: a msg head, then a no-msg
+head, then the first head's footer: the footer is printed. Mutant "the fallback keeps the frame": 15f red. Suite 26/0.

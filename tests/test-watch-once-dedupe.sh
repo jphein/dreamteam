@@ -157,6 +157,8 @@ L15="2026-12-23T02:21:27-0800 from=lucid@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAD
 Q15='2026-12-23T02:21:28-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAE task] flow 3f1a8c5c: no raven mailbox for lucid, so this due nudge stays with you: quoted example: no raven mailbox for backlog-worker, so this due nudge stays with you: fixture'
 run "$S15" "$H15" "$B14" "$MARK"
 [ "$(out)" = "$MARK" ] && ok "15a: a card-echo head with no msg id is skipped (the old skip kept)" || bad "15a: a card-echo head with no msg id is skipped (the old skip kept)" "$(out)"
+run "$S15" "$H14" "$H15" "$T14"
+[ "$(out)" = "$T14" ] && ok "15f: a no-msg head clears the frame before it: the earlier head's footer is printed" || bad "15f: a no-msg head clears the frame before it: the earlier head's footer is printed" "$(out)"
 run "$S15" "$J15" "$MARK"
 [ "$(out)" = "$J15" ] && ok "15b: a JP line quoting a backlog-worker nudge is printed" || bad "15b: a JP line quoting a backlog-worker nudge is printed" "$(out)"
 run "$S15" "$L15" "$MARK"
