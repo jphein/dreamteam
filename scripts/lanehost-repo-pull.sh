@@ -92,16 +92,25 @@ folder_state() {
          -w '\n%{http_code}' "http://$addr/rest/config/folders/$FOLDER" 9>&- 2>/dev/null) || { echo unknown; return; }
   code=${resp##*$'\n'}; body=${resp%$'\n'*}
   [ "$code" = 200 ] || { echo unknown; return; }
-  # exactly one top-level "paused" and one "path" (jq alone keeps the last of a duplicated key), and the folder must
-  # hold this tree: its path is $P or a parent of it, never merely some folder with this id (#627 r1 #2)
-  [ "$(printf '%s' "$body" | jq -n --stream '[inputs | select(length == 2) | .[0] | select(. == ["paused"] or . == ["path"]) | .[0]] | (map(select(. == "paused")) | length) == 1 and (map(select(. == "path")) | length) == 1' 2>/dev/null)" = true ] \
-    || { echo unknown; return; }
+  # one JSON object with a "paused" and a "path", and no key given twice anywhere in it (jq alone keeps the last of a
+  # duplicated key). A parser that refuses duplicates, not a count of jq's stream events: a duplicate whose first value
+  # is an object or array reaches the stream only as its members (#627 r1 #2, r2 #2). Then the folder must hold this
+  # tree: its path is $P or a parent of it, never merely some folder with this id
+  printf '%s' "$body" | python3 -I -c '
+import json, sys
+def strict(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+d = json.loads(sys.stdin.read(), object_pairs_hook=strict)
+sys.exit(0 if isinstance(d, dict) and "paused" in d and "path" in d else 1)' 2>/dev/null || { echo unknown; return; }
   local fp pr
   fp=$(printf '%s' "$body" | jq -r 'if (.path|type) == "string" then .path else "" end' 2>/dev/null) || fp=""
   # shellcheck disable=SC2088 # a literal ~ in Syncthing's path, matched on purpose and expanded here by hand
   case "$fp" in "~") fp=$HOME ;; "~/"*) fp="$HOME/${fp#\~/}" ;; esac
   [ -n "$fp" ] && fp=$(realpath -e -- "$fp" 2>/dev/null) && pr=$(realpath -e -- "$P" 2>/dev/null) || { echo unknown; return; }
-  [ "$pr" = "$fp" ] || [[ "$pr" == "$fp"/* ]] || { echo unknown; return; }
+  [ "$pr" = "$fp" ] || [[ "$pr" == "${fp%/}"/* ]] || { echo unknown; return; }   # a folder at / holds every tree (r2 #3)
   v=$(printf '%s' "$body" | jq -r 'if (.paused|type) == "boolean" then (if .paused then "paused" else "syncing" end) else "unknown" end' 2>/dev/null) \
     || { echo unknown; return; }
   case "$v" in paused|syncing) echo "$v" ;; *) echo unknown ;; esac
@@ -111,9 +120,11 @@ folder_state() {
 # Syncthing does not. A folder that is syncing, or whose state cannot be read, makes the run refuse before the
 # whitelist is read and before any git call: no clone is fetched, moved or even opened. Two writers of one tree
 # (Syncthing delivering files, git checking them out) is the conflict this whole design exists to avoid.
-# The state is read again before each clone's first git call and once after the last (#627 r1 #1): a folder resumed
-# mid-run stops the run there, with a fail line. The contract is that narrow, and no narrower: a resume during one
-# clone's git work is seen at the next read, so at most that one clone's fetch and merge can overlap Syncthing's.
+# The state is read again before each clone's first git call and once after the last (#627 r1 #1): a folder SEEN
+# unpaused at any read stops the run there, with a fail line. These reads detect; they do not exclude. A folder resumed
+# and paused again between two reads is never seen, and git may have written alongside Syncthing meanwhile (#627 r2
+# #1). That the folder stays paused is the operator's precondition (the sync-replacement design pauses it on the lane
+# hosts, and only a person resumes it); this script checks it as often as it can, and never claims more.
 fs=$(folder_state)
 if [ "$fs" != paused ]; then
   say "projects folder $fs: refused, no clone touched (the folder must be paused)"

@@ -417,6 +417,14 @@ folder '{"id":"projects"}'; rg "$P"; refuses "no paused field" unknown
 folder '{"id":"projects","paused":"true"}'; rg "$P"; refuses 'paused as the string "true"' unknown
 printf '{"id":"projects","paused":false,"paused":true,"path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated paused key" unknown
 printf '{"id":"projects","paused":true,"path":"/","path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated path key" unknown
+# xreview #627 r2 #2: a duplicate whose FIRST value is an object or array (its members, not the key, reach --stream's
+# length-2 events), and one inside a nested object
+printf '{"id":"projects","paused":{"x":false},"paused":true,"path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated paused key, the first an object" unknown
+printf '{"id":"projects","paused":true,"path":{"x":"elsewhere"},"path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated path key, the first an object" unknown
+printf '{"id":"projects","paused":[false],"paused":true,"path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated paused key, the first an array" unknown
+printf '{"id":"projects","paused":{},"paused":true,"path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated paused key, the first an empty object" unknown
+printf '{"id":"projects","paused":true,"path":"%s","devices":[{"a":1,"a":2}]}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated key anywhere in the answer" unknown
+printf '[{"paused":true,"path":"%s"}]\n' "$TMP" > "$F"; rg "$P"; refuses "an answer that is not one object" unknown
 mkdir -p "$TMP/elsewhere"; folder "{\"id\":\"projects\",\"paused\":true,\"path\":\"$TMP/elsewhere\"}"; rg "$P"; refuses "a paused folder that does not hold this tree" unknown
 folder '{"id":"projects","paused":true,"path":"/no/such/dir"}'; rg "$P"; refuses "a folder path that does not exist" unknown
 folder "{\"id\":\"projects\",\"paused\":true,\"path\":\"$TMP/p2\"}"; rg "$P"; refuses "a sibling whose name is a prefix of this tree's ($TMP/p2 for $TMP/p28)" unknown
@@ -430,6 +438,10 @@ printf '<configuration><gui enabled="true"><address>127.0.0.1:%s</address><addre
 LANEHOST_ST_CONFIG="$TMP/st/two-addr.xml" rg "$P"; refuses "two GUI addresses" unknown
 printf '<configuration><gui enabled="true"><address>127.0.0.1:%s</address><apikey>testkey</apikey><apikey>other</apikey></gui></configuration>\n' "$port" > "$TMP/st/two-key.xml"
 LANEHOST_ST_CONFIG="$TMP/st/two-key.xml" rg "$P"; refuses "two API keys" unknown
+# xreview #627 r2 #3: a folder rooted at / holds every tree: accepted (was refused: "/"/* is "//…")
+c f.txt r28r; folder '{"id":"projects","paused":true,"path":"/"}'; rg "$P"
+[[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && ok "a paused folder rooted at / holds this tree: ok" || bad "28 root: $line"
+c f.txt r28s
 folder '{"id":"projects","paused":true}'; rg "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && ok "paused again: the same tree moves (the refusals were not the tree's fault)" || bad "28 again: $line"
 # a skipped clone whose origin is reachable and ahead: no git call names it, and it is neither fetched nor moved
