@@ -330,8 +330,13 @@ for c in fail junk numfail div expr hang flaky bg recover; do
   chk "a seam clock that $c: fails closed (1 copied, 5 not started)" "$ONE"
   #   every reading is bounded by TRANSCRIPTS_CLOCK_SECS (1) on both sides: a few readings, never one 20-30 s wait
   case "$c" in hang|bg) chk "a seam clock that $c: the run is bounded (${el}s, under 15)" '[ "$el" -lt 15 ]' ;; esac
+  #   the clock never holds the run's lock (fd 9): with bg's children still alive, the very next run is not refused
+  if [ "$c" = bg ]; then
+    reset; bud
+    chk "a seam clock that bg: its children alive, the next run still takes the lock (the reference line)" '[ "$OUT" = "$REF" ]'
+  fi
+  [ -f "$T/bgpids" ] && while read -r p; do kill "$p" 2>/dev/null; done < "$T/bgpids"; rm -f "$T/bgpids"
 done
-[ -f "$T/bgpids" ] && while read -r p; do kill "$p" 2>/dev/null; done < "$T/bgpids"; rm -f "$T/bgpids"
 
 # ===== 9. xreview r1 #3: the base must be a trusted, non-replaceable path
 reset; mkdir -p "$T/wa"; chmod 777 "$T/wa"; mkdir -m 700 "$T/wa/xrd"; XDG_RUNTIME_DIR="$T/wa/xrd" run
