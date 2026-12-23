@@ -16,14 +16,37 @@ git config --file "$TMP/gitconfig" user.name test
 git config --file "$TMP/gitconfig" init.defaultBranch main
 git config --file "$TMP/gitconfig" advice.detachedHead false
 
-# --- a fake Syncthing: config.xml + a static file server answering /rest/config/folders/projects ----------------
-mkdir -p "$TMP/st/rest/config/folders"
-port=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+# --- a fake Syncthing: config.xml + a server answering /rest/config/folders/projects ----------------------------
+# The answer is the file rest/config/folders/projects, with the HTTP status in ./status (default 200) and, when
+# ./location exists, a Location header (xreview #431 r2 #4, #5). Every request is logged to ./hits.
+mkdir -p "$TMP/st/rest/config/folders" "$TMP/st2/rest/config/folders"
+cat > "$TMP/fakest.py" <<'PY'
+import http.server, os, sys
+root, port = sys.argv[1], int(sys.argv[2])
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        with open(os.path.join(root, "hits"), "a") as f: f.write(self.path + "\n")
+        body = b""; status = 200
+        fp = os.path.join(root, self.path.lstrip("/"))
+        if self.path.startswith("/rest/") and os.path.isfile(fp):
+            body = open(fp, "rb").read()
+            if os.path.isfile(os.path.join(root, "status")): status = int(open(os.path.join(root, "status")).read())
+        self.send_response(status)
+        if os.path.isfile(os.path.join(root, "location")): self.send_header("Location", open(os.path.join(root, "location")).read().strip())
+        short = 10 if os.path.isfile(os.path.join(root, "short")) else 0   # ./short: promise more bytes than sent
+        self.send_header("Content-Length", str(len(body) + short)); self.end_headers(); self.wfile.write(body)
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+freeport() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
+port=$(freeport); port2=$(freeport)
 printf '<configuration><gui enabled="true"><address>127.0.0.1:%s</address><apikey>testkey</apikey></gui></configuration>\n' "$port" > "$TMP/st/config.xml"
-python3 -I -m http.server --bind 127.0.0.1 --directory "$TMP/st" "$port" >/dev/null 2>&1 & SRV=$!
+python3 -I "$TMP/fakest.py" "$TMP/st" "$port" >/dev/null 2>&1 & SRV=$!
+python3 -I "$TMP/fakest.py" "$TMP/st2" "$port2" >/dev/null 2>&1 & SRV2=$!
+trap '[ -n "$SRV" ] && kill "$SRV" "$SRV2" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
 export LANEHOST_ST_CONFIG="$TMP/st/config.xml"
 folder() { printf '%s\n' "$1" > "$TMP/st/rest/config/folders/projects"; }
-for _ in $(seq 50); do curl --noproxy '*' -s -m 1 "http://127.0.0.1:$port/config.xml" >/dev/null && break; sleep 0.1; done
+for pp in "$port" "$port2"; do for _ in $(seq 50); do timeout -k 2 3 curl -q --noproxy '*' -s -m 1 "http://127.0.0.1:$pp/" >/dev/null && break; sleep 0.1; done; done
 
 # --- an origin with history, and clones in a lane-host-shaped Projects dir --------------------------------------
 O="$TMP/origin.git"; W="$TMP/work"
@@ -119,10 +142,11 @@ run "$P"
 for f in MERGE_HEAD index.lock rebase-merge; do
   P="$TMP/p10-$f"; mkproj "$P" op; clone "$P/op"
   if [ "$f" = rebase-merge ]; then mkdir "$P/op/.git/$f"; else : > "$P/op/.git/$f"; fi
-  head0=$(git -C "$P/op" rev-parse HEAD); c f.txt "op-$f"
+  head0=$(git -C "$P/op" rev-parse HEAD); trk0=$(git -C "$P/op" rev-parse refs/remotes/origin/main); c f.txt "op-$f"
   run "$P"
+  # r2 #6: refused BEFORE the fetch — the tracking ref has not moved although origin has
   [[ "$line" == *"op: an operation in progress or a lock left behind ($f)"* ]] && [ -e "$P/op/.git/$f" ] \
-    && [ "$(git -C "$P/op" rev-parse HEAD)" = "$head0" ] \
+    && [ "$(git -C "$P/op" rev-parse HEAD)" = "$head0" ] && [ "$(git -C "$P/op" rev-parse refs/remotes/origin/main)" = "$trk0" ] \
     && ok "$f in the git dir: refused, left as it is" || bad "10 $f: $line"
 done
 
@@ -187,6 +211,98 @@ sed "s#<address>127.0.0.1:#<address>10.9.9.9:#" "$TMP/st/config.xml" > "$TMP/st/
 PATH="$TMP/spy:$PATH" LANEHOST_ST_CONFIG="$TMP/st/remote.xml" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$(grep '^CHECK ' "$TMP/out" | tail -1)
 [ ! -s "$TMP/curl-argv" ] && [[ "$line" == *" warn · projects folder unknown,"* ]] \
   && ok "a non-loopback GUI address gets no request: unknown, warn" || bad "16 remote: $line"
+
+# ── xreview #431 r2 ─────────────────────────────────────────────────────────────────────────────────────────────
+# a git spy: logs every call's argv (one line, fields split by \x1f); FAKE_STATUS_FAIL fails `status`;
+# FAKE_MERGE_KILL leaves an index.lock in the clone's git dir, TERMs the script (its topmost ancestor), exits 1
+realgit=$(command -v git); mkdir -p "$TMP/gspy"
+cat > "$TMP/gspy/git" <<SPY
+#!/usr/bin/env bash
+printf '%s\x1f' "\$@" >> "$TMP/git-argv"; printf '\n' >> "$TMP/git-argv"
+dir=""; prev=""; for a in "\$@"; do [ "\$prev" = -C ] && dir=\$a; prev=\$a; done
+case " \$* " in
+  *" status "*) [ -n "\${FAKE_STATUS_FAIL-}" ] && exit 128 ;;
+  *" merge "*) if [ -n "\${FAKE_MERGE_KILL-}" ]; then
+                 : > "\$("$realgit" -C "\$dir" rev-parse --absolute-git-dir)/index.lock"
+                 p=\$PPID; top=""
+                 # up from here while the cmdline is the script's own (timeout, the \$( ) subshell, the script); stop at the
+                 # first ancestor that is not, so nothing above the script is ever signalled
+                 while [ "\$p" -gt 1 ]; do
+                   if tr '\0' ' ' < /proc/\$p/cmdline | grep -q -F "$S"; then top=\$p
+                   elif [ -n "\$top" ]; then break; fi
+                   p=\$(awk '{print \$4}' /proc/\$p/stat)
+                 done
+                 [ -n "\$top" ] && kill -TERM "\$top"; exit 1
+               fi ;;
+esac
+exec "$realgit" "\$@"
+SPY
+chmod +x "$TMP/gspy/git"
+
+# 17. a symbolic tracking ref: the fetch would write THROUGH it into a local branch; refused before any fetch (r2 #1)
+P="$TMP/p17"; mkproj "$P" sy; clone "$P/sy"
+git -C "$P/sy" switch -q -c keep; printf 'kept\n' > "$P/sy/k.txt"; git -C "$P/sy" add k.txt; git -C "$P/sy" commit -q -m kept
+keep0=$(git -C "$P/sy" rev-parse keep); git -C "$P/sy" switch -q main
+git -C "$P/sy" symbolic-ref refs/remotes/origin/main refs/heads/keep
+c f.txt sy-new
+run "$P"
+[ "$(git -C "$P/sy" rev-parse keep)" = "$keep0" ] && [[ "$line" == *" warn · "*"sy: refs/remotes/origin/main is a symbolic ref"* ]] \
+  && ok "a symbolic tracking ref is refused, the branch it points at untouched" || bad "17 symref: keep $(git -C "$P/sy" rev-parse --short keep) vs ${keep0:0:7}; $line"
+
+# 18. an absent whitelist entry warns on its own: one clean clone + one absent name, folder known (r2 #2)
+P="$TMP/p18"; mkproj "$P" a gone; clone "$P/a"; folder '{"id":"projects","paused":true}'
+run "$P"
+[[ "$line" == *" warn · projects folder paused, 1 clones: 0 updated, 1 current, 1 absent"* ]] \
+  && ok "an absent clone alone gives warn, never ok" || bad "18 absent: $line"
+
+# 19. every git call carries the switches: hooks, fsmonitor, auto gc/maintenance and submodule recursion off (r2 #3)
+P="$TMP/p19"; mkproj "$P" a; clone "$P/a"; c f.txt p19; : > "$TMP/git-argv"
+PATH="$TMP/gspy:$PATH" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$(grep '^CHECK ' "$TMP/out" | tail -1)
+calls=$(wc -l < "$TMP/git-argv"); miss=0
+while IFS= read -r l; do
+  for w in core.hooksPath=/dev/null core.fsmonitor=false gc.auto=0 maintenance.auto=false submodule.recurse=false; do
+    [[ "$l" == *$'\x1f'"$w"$'\x1f'* ]] || { miss=$((miss+1)); break; }
+  done
+done < "$TMP/git-argv"
+[ "$calls" -ge 6 ] && [ "$miss" = 0 ] && [[ "$line" == *" ok · "*"1 updated"* ]] \
+  && ok "all $calls git calls run with hooks, fsmonitor, auto gc/maintenance and submodule recursion off" || bad "19 switches: $miss of $calls missing; $line"
+
+# 20. a failed status read is never a state: an HTTP 500 whose body says paused:true reads unknown (r2 #4)
+P="$TMP/p2"; folder '{"id":"projects","paused":true}'; echo 500 > "$TMP/st/status"
+run "$P"; rm -f "$TMP/st/status"
+[[ "$line" == *" warn · projects folder unknown,"* ]] && ok "an HTTP error carrying {paused:true} is unknown, warn" || bad "20 http500: $line"
+
+# 20b. a 200 whose body is cut short: the JSON says paused:true, curl fails (partial transfer); unknown (r2 #4)
+echo 1 > "$TMP/st/short"; run "$P"; rm -f "$TMP/st/short"
+[[ "$line" == *" warn · projects folder unknown,"* ]] && ok "a 200 cut short (curl failed) is unknown, though its body says paused" || bad "20b short: $line"
+
+# 21. no redirect is followed, even with a ~/.curlrc that asks for it; curl reads no config (-q first) (r2 #5)
+mkdir -p "$TMP/curlhome"; printf 'location\n' > "$TMP/curlhome/.curlrc"
+cp "$TMP/st/rest/config/folders/projects" "$TMP/st2/rest/config/folders/projects"; : > "$TMP/st2/hits"
+echo 302 > "$TMP/st/status"; echo "http://127.0.0.1:$port2/rest/config/folders/projects" > "$TMP/st/location"
+: > "$TMP/curl-argv"
+CURL_HOME="$TMP/curlhome" PATH="$TMP/spy:$PATH" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$(grep '^CHECK ' "$TMP/out" | tail -1)
+rm -f "$TMP/st/status" "$TMP/st/location"
+[ ! -s "$TMP/st2/hits" ] && [[ "$line" == *" warn · projects folder unknown,"* ]] && [ "$(head -1 "$TMP/curl-argv")" = -q ] \
+  && ok "a redirect is not followed (the key never leaves), the read is unknown, and -q is curl's first argument" \
+  || bad "21 redirect: $(wc -l < "$TMP/st2/hits") hits on the target; first arg $(head -1 "$TMP/curl-argv"); $line"
+
+# 22. git status fails: refused, never counted clean, nothing moved (r2 #6)
+P="$TMP/p22"; mkproj "$P" sf; clone "$P/sf"; h0=$(git -C "$P/sf" rev-parse HEAD); c f.txt p22
+FAKE_STATUS_FAIL=1 PATH="$TMP/gspy:$PATH" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$(grep '^CHECK ' "$TMP/out" | tail -1)
+[[ "$line" == *"sf: git status failed, behind 1"* ]] && [ "$(git -C "$P/sf" rev-parse HEAD)" = "$h0" ] \
+  && ok "a failing git status refuses the clone and moves nothing" || bad "22 status: $line"
+
+# 23. a run killed in the middle of its merge: fail line; the next run refuses the clone on the lock it left (r2 #6)
+P="$TMP/p23"; mkproj "$P" km; clone "$P/km"; h0=$(git -C "$P/km" rev-parse HEAD); c f.txt p23
+FAKE_MERGE_KILL=1 PATH="$TMP/gspy:$PATH" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; krc=$?
+kline=$(cat "$DREAMTEAM_CHECKS_DIR"/lanehost-repos-gpu9.line 2>/dev/null)
+run "$P"
+[ "$krc" = 143 ] && [[ "$kline" == *" fail · stopped before it finished"* ]] \
+  && [[ "$line" == *" warn · "*"km: an operation in progress or a lock left behind (index.lock)"* ]] \
+  && [ -e "$P/km/.git/index.lock" ] && [ "$(git -C "$P/km" rev-parse HEAD)" = "$h0" ] \
+  && ok "killed mid-merge: exit 143 + fail line; the next run refuses on the lock and repairs nothing" \
+  || bad "23 killed: rc $krc; first [$kline]; next [$line]"
 
 echo "lanehost-repo-pull: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

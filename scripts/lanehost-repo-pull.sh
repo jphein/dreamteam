@@ -25,8 +25,14 @@
 #   - its origin URL is a GitHub repo of jphein or techempower-org (LANEHOST_ORIGIN_RE), never printed;
 #   - the default branch is read from origin itself (ls-remote), never from a local origin/HEAD that may be stale;
 #   - the fetch takes exactly that one branch into exactly refs/remotes/origin/<branch>, with --refmap= so no
-#     configured refspec can move any other ref, and no tags or submodules;
-# and every git call runs with core.hooksPath=/dev/null and core.fsmonitor=false.
+#     configured refspec can move any other ref, and no tags or submodules; and that tracking ref must not be a
+#     symbolic ref, which the fetch would write THROUGH into whatever it names, a local branch included (r2 #1);
+# and every git call runs with core.hooksPath=/dev/null, core.fsmonitor=false, gc.auto=0, maintenance.auto=false and
+# submodule.recurse=false: no hook, no fsmonitor, no automatic gc or maintenance, no submodule update.
+# Code that still runs, ACCEPTED as this user's own code under the boundary above (xreview #431 r2 #3): a filter
+# driver (clean/smudge/process, e.g. git-lfs) that this user's config defines, which a fetched .gitattributes can
+# select for a file the fast-forward checks out (the remote can pick a configured driver, never define one); and
+# the transport this user's config names (ssh, core.sshCommand, credential helpers). Nothing else is run.
 # A run killed in the middle of a merge (the unit's 8 min timeout, a signal) can leave a half-updated work tree and an
 # index.lock: git has no rollback for that. The next run refuses such a clone (the lock, or the tracked changes) and
 # names it; it never repairs or deletes anything.
@@ -74,8 +80,15 @@ folder_state() {
   [ -n "$key" ] && [ -n "$addr" ] || { echo unknown; return; }
   # the key goes only to this host's own Syncthing (r1 #5), and never in argv: curl reads the header from a pipe
   [[ "$addr" =~ ^(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}$ ]] || { echo unknown; return; }
-  v=$(curl --noproxy '*' -s -m 10 -H @<(printf 'X-API-Key: %s\n' "$key") "http://$addr/rest/config/folders/$FOLDER" 9>&- 2>/dev/null \
-      | jq -r 'if (.paused|type) == "boolean" then (if .paused then "paused" else "syncing" end) else "unknown" end' 2>/dev/null)
+  # -q first: no ~/.curlrc (one that says `location` would follow a redirect, key and all, off this host); no
+  # redirect followed in any case, http only; and the answer counts only when curl succeeded with HTTP 200 (r2 #4, #5)
+  local resp code body
+  resp=$(curl -q --noproxy '*' -s --proto =http --max-redirs 0 -m 10 -H @<(printf 'X-API-Key: %s\n' "$key") \
+         -w '\n%{http_code}' "http://$addr/rest/config/folders/$FOLDER" 9>&- 2>/dev/null) || { echo unknown; return; }
+  code=${resp##*$'\n'}; body=${resp%$'\n'*}
+  [ "$code" = 200 ] || { echo unknown; return; }
+  v=$(printf '%s' "$body" | jq -r 'if (.paused|type) == "boolean" then (if .paused then "paused" else "syncing" end) else "unknown" end' 2>/dev/null) \
+    || { echo unknown; return; }
   case "$v" in paused|syncing) echo "$v" ;; *) echo unknown ;; esac
 }
 
@@ -84,9 +97,11 @@ mapfile -t names < <(sed -n 's:^!/\([A-Za-z0-9][A-Za-z0-9._-]*\)$:\1:p' "$P/.sti
 [ "${#names[@]}" -gt 0 ] || { check_line "$CHECK" fail "the whitelist names no clone" "$OWNER"; exit $?; }
 
 ORIGIN_RE="${LANEHOST_ORIGIN_RE:-^(https://github\.com/|git@github\.com(-[A-Za-z0-9._-]+)?:)(jphein|techempower-org)/[A-Za-z0-9._-]+$}"
-# every git call: bounded, the lock fd closed, and no hook or fsmonitor of the clone's config runs (r1 #2)
-g() { timeout -k 5 "$FT" git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$1" "${@:2}" 9>&-; }
-n=0 upd=0 cur=0 absent=0 fetched=0 refused=() far=()
+# every git call: bounded, the lock fd closed, no hook or fsmonitor of the clone's config, no automatic gc or
+# maintenance, no submodule recursion (r1 #2, r2 #3)
+g() { timeout -k 5 "$FT" git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false \
+        -c submodule.recurse=false -C "$1" "${@:2}" 9>&-; }
+n=0 upd=0 cur=0 absent=0 tried=0 netfail=0 refused=() far=()
 refuse() { say "$name refused: $1"; refused+=("$name: $1"); }   # $name: the clone in hand
 toofar() { [ "$1" -le "$WARN_AT" ] || far+=("$name"); }
 for name in "${names[@]}"; do
@@ -107,14 +122,18 @@ for name in "${names[@]}"; do
   done
   [ -z "$busy" ] || { refuse "an operation in progress or a lock left behind ($busy)"; continue; }
   # the default branch from origin itself, never a local origin/HEAD that may be stale (r1 #4)
+  tried=$((tried+1))   # from here on the clone asks origin; netfail counts the ones origin never answered
   def=$(g "$d" ls-remote --symref origin HEAD 2>/dev/null | awk '$1 == "ref:" && $3 == "HEAD" && index($2, "refs/heads/") == 1 { print substr($2, 12); exit }')
-  [ -n "$def" ] || { refuse "fetch failed (origin's default branch unreadable)"; continue; }
+  [ -n "$def" ] || { netfail=$((netfail+1)); refuse "fetch failed (origin's default branch unreadable)"; continue; }
   if [[ ! "$def" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ || "$def" == *..* ]]; then refuse "origin's default branch name is not plain"; continue; fi
+  # the tracking ref must not be symbolic: the fetch would update the ref it names, a local branch included (r2 #1)
+  g "$d" symbolic-ref -q "refs/remotes/origin/$def" >/dev/null 2>&1; src=$?
+  if [ "$src" -eq 0 ]; then refuse "refs/remotes/origin/$def is a symbolic ref"; continue; fi
+  [ "$src" -eq 1 ] || { refuse "cannot read refs/remotes/origin/$def"; continue; }
   # exactly that branch into exactly its tracking ref; --refmap= ignores every configured refspec (r1 #2)
   if ! g "$d" fetch -q --no-tags --no-recurse-submodules --refmap= origin "+refs/heads/$def:refs/remotes/origin/$def" 2>/dev/null; then
-    refuse "fetch failed"; continue
+    netfail=$((netfail+1)); refuse "fetch failed"; continue
   fi
-  fetched=$((fetched+1))
   br=$(g "$d" symbolic-ref -q --short HEAD 2>/dev/null)
   behind=$(g "$d" rev-list --count "HEAD..refs/remotes/origin/$def" 2>/dev/null) || { refuse "cannot count against origin/$def"; continue; }
   if [ "$br" != "$def" ]; then refuse "on ${br:-a detached HEAD}, not $def, behind $behind"; toofar "$behind"; continue; fi
@@ -137,9 +156,11 @@ fact="projects folder $fs, $n clones: $upd updated, $cur current"
 [ "${#refused[@]}" -eq 0 ] || fact="$fact, ${#refused[@]} refused ($(IFS=';'; printf '%s' "${refused[*]}" | sed 's/;/; /g'))"
 [ "$absent" -eq 0 ] || fact="$fact, $absent absent"
 [ "${#far[@]}" -eq 0 ] || fact="$fact, more than $WARN_AT behind: ${far[*]}"
-if [ "$n" -gt 0 ] && [ "$fetched" -eq 0 ]; then
+# "every fetch failed" only when every clone that asked origin got no answer: clones refused before they asked (a
+# lock, an operation in progress) or for a local reason after it answered (a symbolic ref) are a warn (r2 #6)
+if [ "$tried" -gt 0 ] && [ "$netfail" -eq "$tried" ]; then
   check_line "$CHECK" fail "every fetch failed ($fact)" "$OWNER"
-elif [ "${#refused[@]}" -gt 0 ] || [ "$fs" = unknown ] || [ "$n" -eq 0 ]; then
+elif [ "${#refused[@]}" -gt 0 ] || [ "$absent" -gt 0 ] || [ "$fs" = unknown ] || [ "$n" -eq 0 ]; then
   check_line "$CHECK" warn "$fact" "$OWNER"
 else
   check_line "$CHECK" ok "$fact" "$OWNER"
