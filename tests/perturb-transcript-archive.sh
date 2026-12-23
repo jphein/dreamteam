@@ -84,11 +84,14 @@ mutant "the key back in argv"          '--max-time 30 -K - --data-urlencode'    
 mutant "the key not escaped"           'kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}'        'kq=$KEY'
 mutant "a control character passes"    '[[ "$KEY" != *[[:cntrl:]]* ]] ||'             'true ||'
 mutant "the escape order swapped"      'kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}'        'kq=${KEY//\"/\\\"}; kq=${kq//\\/\\\\}'
-mutant "a NUL passes"                  '[ "$KEY_NUL" = 0 ] && [[' '[['
-mutant "NULs counted after \$( )"       "KEY_NUL=\$(sed -n 's/^PALACE_API_KEY=//p' \"\$PENV\" 2>/dev/null | head -n 1 | tr -cd '\\000' | wc -c)" 'KEY_NUL=$(printf %s "$KEY" | tr -cd "\000" | wc -c)'
-mutant "allexport left on"             'set +a; unset KEY kq'                          'unset KEY kq'
-mutant "an inherited export kept"      'set +a; unset KEY kq'                          'set +a'
-mutant "an inherited kq kept"          'set +a; unset KEY kq'                          'set +a; unset KEY'
+mutant "a NUL passes"                  '  [ "$KEY_NUL" = 0 ] || {' '  true || {'
+mutant "the key read through \$( )"     "  if IFS= read -r -d '' KEY < <(sed -n 's/^PALACE_API_KEY=//p' \"\$PENV\" 2>/dev/null | head -n 1); then KEY_NUL=1; fi" "  KEY=\$(sed -n 's/^PALACE_API_KEY=//p' \"\$PENV\" 2>/dev/null | head -n 1)"
+mutant "the key read twice"            "  KEY=\${KEY%\$'\\n'}" "  KEY=\$(sed -n 's/^PALACE_API_KEY=//p' \"\$PENV\" 2>/dev/null | head -n 1 | tr -d '\\000')"
+mutant "allexport left on"             'set +a +x; unset KEY kq'                       'set +x; unset KEY kq'
+mutant "xtrace left on"                'set +a +x; unset KEY kq'                       'set +a; unset KEY kq'
+mutant "an inherited export kept"      'set +a +x; unset KEY kq'                       'set +a +x'
+mutant "an inherited kq kept"          'set +a +x; unset KEY kq'                       'set +a +x; unset KEY'
+mutant "the default curlrc is read"    '| curl -q -s -f -G'                            '| curl -s -f -G'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]

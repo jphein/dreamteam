@@ -46,3 +46,20 @@ allexport); with the fixes 39/0.
 
 **Mutants (round 1):** 36, all red, 0 not applied. New: the escape order swapped · a NUL passes · NULs counted after
 `$( )` · allexport left on · an inherited export kept · an inherited kq kept.
+
+## Review round 2 (cross-model, CHANGES): three findings, fixed red-first
+
+1. **xtrace printed the key.** `bash -x`, or `SHELLOPTS=xtrace` in the environment, traced the key's assignments and
+   the printf that carries it. The script now runs `set +a +x` before it reads the key. New case: with
+   `SHELLOPTS=xtrace` the output holds no key (control: trace lines are present and the palace answer is used).
+2. **The NUL count and the value came from two reads** of the env file, so a file replaced between them could pass a
+   check made on the other. The line is now read once, with `read -r -d ''` from the sed pipe: a NUL stops the read
+   (status 0) and the key is refused; a line without one reads to its end. New case: a sed stub counts the reads of
+   the env file: exactly one (control: the palace answer is used).
+3. **curl read the default curlrc**, whose `trace-ascii` (or an extra URL) would carry the header elsewhere. curl now
+   starts with `-q`. Section 20 gains a control (real curl does write a trace from a `.curlrc` in `CURL_HOME`), then
+   each real-curl run has such a curlrc and xtrace on: no trace file is written, and the output holds no key.
+
+**Red first:** at 3ee7251e the suite is 36/6 (xtrace, the read count, and the four real-curl runs); with the fixes
+42/0. **Mutants:** five repointed at the new lines; new: the key read twice · xtrace left on · the default curlrc is
+read; the 13 key mutants all red.
