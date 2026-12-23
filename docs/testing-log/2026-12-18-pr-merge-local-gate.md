@@ -30,3 +30,16 @@
 `tests/test-pr-merge-stamp.sh`, `tests/test-pr-tools.sh` and `tests/test-local-gate-status.sh` are still green.
 
 **Next:** realmwatch CHECK ci-master reads the newest default-branch `local-gate` status for jphein/* repos (Sen: after this merges), with "N no local gate" as a warn only when the count grows.
+
+## 2026-12-22 — xreview r1 (DO-NOT-MERGE, 7 notes) answered
+
+Merged origin/main first (main had since made the merge verdict read `merged:true`; the merge jq now also returns `.sha`).
+Then: the status is posted only when the merge commit's tree equals the gated head's tree, and two unreadable trees never
+compare equal (#1); `merged:false` in a 2xx answer is NOT MERGED, exit 3 (#2, main's check, now tested here);
+`--gate-rc`, `--suite` and `--ran-on` are each allowed once and a non-zero rc is refused where it is read (#3); a blank
+suite is refused and the suite is documented as the caller's attestation (#4); the by-hand line is `printf %q`-quoted with
+the PR url, and a merge answer without a sha prints the recovery steps (#5); the fake answers the merge PUT only for a jq
+reading `.merged` and `.sha`, the moved-head case records that the gate ran, and duplicate-flag, `merged:false`,
+changed-tree and empty-tree cases were added (#6). `tests/test-pr-merge-local-gate.sh` all ok (10 red on the r1 code);
+11/11 mutants red; test-pr-merge-stamp.sh and test-pr-tools.sh (85) still pass. #7 (the status fields) rests on
+local-gate-status.sh's own tests.

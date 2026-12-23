@@ -39,8 +39,12 @@
 #   merge, the commit the merge API returns gets a "local-gate" commit status through local-gate-status.sh, so a repo
 #   without Actions carries a gate line on its default branch (CHECK ci-master reads it). Posted ONLY when the gated
 #   shortcut was taken (head == --gated-sha): a head that moved re-gates by CI, and the local gate was of another sha.
-#   Both flags or neither; they need --gated-sha. A failed post never undoes the merge: exit 0 and a line
-#   "LOCAL-GATE NOT POSTED" on stderr (the merge is the outcome; the missing line shows up in ci-master's count).
+#   And only when the commit the merge created has the gated head's TREE (xreview #496 r1 #1): if the base moved after
+#   the gate, the merged content is not what was gated, and nothing is posted. Both flags or neither; they need
+#   --gated-sha; each at most once; --gate-rc must be 0 where it is read. The suite is the caller's attestation of
+#   what it ran (pr-merge.sh does not run or check it); it must name a command (not blank). A failed post never
+#   undoes the merge: exit 0 and a line "LOCAL-GATE NOT POSTED" on stderr with a shell-quoted command to post it by
+#   hand, or the steps when the merge answer named no commit (the missing line shows up in ci-master's count).
 #
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
@@ -68,12 +72,14 @@ while [ $# -gt 0 ]; do
                      GATED_SHA=${GATED_SHA,,} ;;
     --method)        [ $# -ge 2 ] || usage; METHOD="$2"; shift 2
                      case "$METHOD" in squash|merge) ;; *) usage ;; esac ;;
-    --gate-rc)       [ $# -ge 2 ] || usage; GATE_RC="$2"; HAS_RC=1; shift 2
-                     case "$GATE_RC" in ''|*[!0-9]*) usage ;; esac ;;
-    --suite)         [ $# -ge 2 ] || usage; SUITE="$2"; HAS_SUITE=1; shift 2
+    --gate-rc)       [ $# -ge 2 ] && [ "$HAS_RC" = 0 ] || usage; GATE_RC="$2"; HAS_RC=1; shift 2   # once (r1 #3)
+                     case "$GATE_RC" in ''|*[!0-9]*) usage ;; esac
+                     [ "$GATE_RC" = 0 ] || { echo "pr-merge: --gate-rc $GATE_RC is not a pass; a failing local gate does not merge" >&2; exit 2; } ;;
+    --suite)         [ $# -ge 2 ] && [ "$HAS_SUITE" = 0 ] || usage; SUITE="$2"; HAS_SUITE=1; shift 2
                      case "$SUITE" in ''|-*) usage ;; esac      # never the next flag, never empty
+                     [[ "$SUITE" =~ ^[[:space:]]*$ ]] && usage  # never blank (r1 #4)
                      case "$SUITE" in *$'\n'*|*$'\r'*) usage ;; esac ;;
-    --ran-on)        [ $# -ge 2 ] || usage; RAN_ON="$2"; HAS_RAN=1; shift 2
+    --ran-on)        [ $# -ge 2 ] && [ "$HAS_RAN" = 0 ] || usage; RAN_ON="$2"; HAS_RAN=1; shift 2
                      [[ "$RAN_ON" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || usage ;;
     -h|--help)       usage ;;
     --) shift; break ;;
@@ -85,7 +91,6 @@ done
 # the local-gate report: both halves, a gated head to report on, and a PASS (a red gate never merges under a pass mark)
 if [ "$HAS_RC" = 1 ] || [ "$HAS_SUITE" = 1 ] || [ "$HAS_RAN" = 1 ]; then
   [ "$HAS_RC" = 1 ] && [ "$HAS_SUITE" = 1 ] && [ -n "$GATED_SHA" ] || usage
-  [ "$GATE_RC" = 0 ] || { echo "pr-merge: --gate-rc $GATE_RC is not a pass; a failing local gate does not merge" >&2; exit 2; }
 fi
 repo="$1"; pr="$2"
 LABEL=squash; [ "$METHOD" = merge ] && LABEL="merge commit"
@@ -214,15 +219,28 @@ echo "MERGED $repo#$pr into $base by $LABEL — new $base head: ${newsha:0:8}"
 # the local gate's line on the commit the merge created (its own answer, never the branch head read afterwards, which a
 # concurrent merge may already have moved)
 if [ "$HAS_RC" = 1 ]; then
+  url="https://github.com/$repo/pull/$pr"
+  lg=(); [ "$HAS_RAN" = 1 ] && lg=(--ran-on "$RAN_ON")
+  # the by-hand line: every argument shell-quoted, so a suite holding $( ), backticks or quotes runs as text (r1 #5)
+  byhand() { printf '%q ' "$LGS" "${lg[@]}" "$repo" "$1" success "$SUITE" "$GATE_RC" "$url"; }
   if [ "$LOCAL_OK" != 1 ]; then
     echo "local-gate: not posted (the head moved since the local gate at ${GATED_SHA:0:8}; it was re-gated by CI instead)"
   elif ! [[ "$msha" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "LOCAL-GATE NOT POSTED: the merge API's answer is not a 40-hex commit sha" >&2
+    echo "LOCAL-GATE NOT POSTED: the merge answer named no commit. To post it: read the merge commit with" \
+         "\`gh api repos/$repo/pulls/$pr --jq .merge_commit_sha\`, check its .commit.tree.sha equals ${headsha:0:8}'s," \
+         "then run: $(byhand '<merge-sha>')" >&2
   else
-    lg=(); [ "$HAS_RAN" = 1 ] && lg=(--ran-on "$RAN_ON")
-    bash "$LGS" "${lg[@]}" "$repo" "$msha" success "$SUITE" "$GATE_RC" "https://github.com/$repo/pull/$pr" >/dev/null 2>&1; lrc=$?
-    if [ "$lrc" -eq 0 ]; then echo "local-gate: posted success on ${msha:0:8} ($SUITE rc $GATE_RC${RAN_ON:+ on $RAN_ON})"
-    else echo "LOCAL-GATE NOT POSTED on ${msha:0:8} (local-gate-status.sh exit $lrc); post it by hand: $LGS ${RAN_ON:+--ran-on $RAN_ON }$repo $msha success \"$SUITE\" $GATE_RC" >&2; fi
+    mtree=$("$GH" api "repos/$repo/commits/$msha" --jq '.commit.tree.sha' 2>/dev/null)
+    htree=$("$GH" api "repos/$repo/commits/$headsha" --jq '.commit.tree.sha' 2>/dev/null)
+    if ! [[ "$mtree" =~ ^[0-9a-f]{40}$ ]] || [ "$mtree" != "$htree" ]; then
+      # r1 #1: the gate was of the head's tree; a base that moved after it merged other content in
+      echo "LOCAL-GATE NOT POSTED: the merged tree (${mtree:0:8}) is not the gated head's tree (${htree:0:8}): the base" \
+           "moved after the gate. Gate ${msha:0:8} on $base, then run: $(byhand "$msha")" >&2
+    else
+      bash "$LGS" "${lg[@]}" "$repo" "$msha" success "$SUITE" "$GATE_RC" "$url" >/dev/null 2>&1; lrc=$?
+      if [ "$lrc" -eq 0 ]; then echo "local-gate: posted success on ${msha:0:8} ($SUITE rc $GATE_RC${RAN_ON:+ on $RAN_ON})"
+      else echo "LOCAL-GATE NOT POSTED on ${msha:0:8} (local-gate-status.sh exit $lrc); post it by hand: $(byhand "$msha")" >&2; fi
+    fi
   fi
 fi
 
