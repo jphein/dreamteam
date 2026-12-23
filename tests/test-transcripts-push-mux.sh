@@ -315,15 +315,23 @@ printf '#!/bin/sh\necho 3\nexit 1\n' > "$T/bin/clk-numfail"
 printf '#!/bin/sh\necho 1/0\n' > "$T/bin/clk-div"
 #   expr: 0+0 is arithmetic bash would accept, but not a whole number
 printf '#!/bin/sh\necho 0+0\n' > "$T/bin/clk-expr"
-printf '#!/bin/sh\nsleep 8\necho 0\n' > "$T/bin/clk-hang"
+printf '#!/bin/sh\nsleep 20\necho 0\n' > "$T/bin/clk-hang"
 #   flaky: answers 0 the first time (before the master's setup), then fails: the setup's span is not a huge number
 #   taken off every later reading
 printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -eq 0 ] && echo 0 || exit 1\n' "$T" "$T" > "$T/bin/clk-flaky"
-chmod +x "$T/bin/clk-fail" "$T/bin/clk-junk" "$T/bin/clk-numfail" "$T/bin/clk-div" "$T/bin/clk-hang" "$T/bin/clk-flaky" "$T/bin/clk-expr"
-for c in fail junk numfail div expr hang flaky; do
-  reset; rm -f "$T/flaky"; CLK="$T/bin/clk-$c" bud
+#   xreview PR 621 r2 #1: bg answers 0 and exits 0 but leaves a child holding its stdout; the reading is still
+#   bounded (it fails closed) and never waits for that child. recover fails ONLY its first reading (before the
+#   setup) and then reads the fake clock: one failed reading latches the budget as spent for the whole pass (#2).
+printf '#!/bin/sh\nsleep 30 &\necho $! >> "%s/bgpids"\necho 0\n' "$T" > "$T/bin/clk-bg"
+printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -eq 0 ] && exit 1\nexec cat "%s/clock"\n' "$T" "$T" "$T" > "$T/bin/clk-recover"
+chmod +x "$T/bin/clk-fail" "$T/bin/clk-junk" "$T/bin/clk-numfail" "$T/bin/clk-div" "$T/bin/clk-hang" "$T/bin/clk-flaky" "$T/bin/clk-expr" "$T/bin/clk-bg" "$T/bin/clk-recover"
+for c in fail junk numfail div expr hang flaky bg recover; do
+  reset; rm -f "$T/flaky"; s0=$SECONDS; CLK="$T/bin/clk-$c" bud; el=$(( SECONDS - s0 ))
   chk "a seam clock that $c: fails closed (1 copied, 5 not started)" "$ONE"
+  #   every reading is bounded by TRANSCRIPTS_CLOCK_SECS (1) on both sides: a few readings, never one 20-30 s wait
+  case "$c" in hang|bg) chk "a seam clock that $c: the run is bounded (${el}s, under 15)" '[ "$el" -lt 15 ]' ;; esac
 done
+[ -f "$T/bgpids" ] && while read -r p; do kill "$p" 2>/dev/null; done < "$T/bgpids"; rm -f "$T/bgpids"
 
 # ===== 9. xreview r1 #3: the base must be a trusted, non-replaceable path
 reset; mkdir -p "$T/wa"; chmod 777 "$T/wa"; mkdir -m 700 "$T/wa/xrd"; XDG_RUNTIME_DIR="$T/wa/xrd" run
