@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for the Sen-stamp gate in scripts/pr-merge.sh (friction row 0caf645; Sen 2026-12-15 16:00: infra, security, vault
-# and CI changes merge ONLY on a Sen stamp at the head). A fake `gh` serves the PR, its files and its comments; the real
-# gate script is replaced by `true` so only the stamp logic is in question. No network, nothing is merged for real.
+# and CI changes merge ONLY on a Sen stamp at the head; Flow 696adf23, Sen 2026-12-23 12:4x: EVERY merge through the
+# script needs one, --gated-sha included). A fake `gh` serves the PR, its files and its comments; the real gate script is
+# replaced by `true` so only the stamp logic is in question. No network, nothing is merged for real.
 set -uo pipefail
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
@@ -34,11 +35,22 @@ esac
 FAKE
 chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
 export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
-run(){ : > "$t/calls"; out=$(bash "$M" o/r 7 2>&1); rc=$?; }
+run(){ : > "$t/calls"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"; : > "$t/comments"
-run; [ "$rc" = 0 ] && merged && ok "ordinary code merges with no stamp" || bad "ordinary [$rc $out]"
+run; [ "$rc" = 4 ] && ! merged && grep -q "no Sen stamp" <<<"$out" && ok "ordinary code with no stamp is refused too (Flow 696adf23)" || bad "ordinary [$rc $out]"
+# Flow 696adf23 (dt#635 12:40): --gated-sha at the head merged with no stamp ('gate skipped: caller already cleared')
+run --gated-sha "$HEAD"; [ "$rc" = 4 ] && ! merged && ! grep -q "gate skipped" <<<"$out" && grep -q "no Sen stamp" <<<"$out" \
+  && ok "--gated-sha at the head with no stamp is refused, before the gate is skipped" || bad "gated-unstamped [$rc $out]"
+run --dry-run --gated-sha "$HEAD"; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" \
+  && ok "a dry run with no stamp says it would be refused (exit 4)" || bad "dry-unstamped [$rc $out]"
+printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"
+run --gated-sha "$HEAD"; [ "$rc" = 0 ] && merged && grep -q "gate skipped" <<<"$out" \
+  && ok "--gated-sha with Sen's stamp (the full sha) at the head merges, the gate skipped" || bad "gated-stamped [$rc $out]"
+run; [ "$rc" = 0 ] && merged && ok "ordinary code with a stamp at the head merges through the gate" || bad "ordinary-stamped [$rc $out]"
+printf 'sen-stamp: 0000000\n' > "$t/comments"
+run --gated-sha "$HEAD"; [ "$rc" = 4 ] && ! merged && ok "--gated-sha with a stamp at ANOTHER sha is refused" || bad "gated-oldstamp [$rc $out]"
 
 for p in systemd/system/x.conf scripts/vault-rename-item.sh hooks/guard.sh .github/workflows/ci.yml deploy/Caddyfile infra/main.tf etc/foo.service etc/foo.timer sudoers.d/x scripts/host/io-shield-install .claude/settings.json; do
   printf 'src/app.py\n%s\n' "$p" > "$t/files"; : > "$t/comments"; run
@@ -56,7 +68,7 @@ printf '> sen-stamp: abc1234\n' > "$t/comments"; run; [ "$rc" = 4 ] && ok "a quo
 printf 'scripts/vault-x.sh\n' > "$t/files"; printf 'sen-stamp: abc1234\n' > "$t/comments"; FILES_FAIL=1 run
 [ "$rc" = 3 ] && ! merged && ok "an unreadable file list fails closed (exit 3)" || bad "filesfail [$rc]"
 COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && ok "unreadable comments fail closed (exit 3)" || bad "commentsfail [$rc]"
-printf 'src/app.py\n' > "$t/files"; : > "$t/comments"; COMMENTS_FAIL=1 run; [ "$rc" = 0 ] && ok "comments are not read for an ordinary PR" || bad "ordinary-comments [$rc]"
+printf 'src/app.py\n' > "$t/files"; : > "$t/comments"; COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && ok "unreadable comments fail closed for an ordinary PR too (exit 3)" || bad "ordinary-comments [$rc]"
 
 for p in .env .env.production .github/actions/x/action.yml scripts/vault.py; do
   printf 'src/app.py\n%s\n' "$p" > "$t/files"; : > "$t/comments"; run
@@ -69,7 +81,7 @@ CHANGED=abc run; [ "$rc" = 3 ] && ok "a non-numeric changed_files fails closed" 
 printf 'scripts/vault-x.sh\n' > "$t/files"; printf '```\nsen-stamp: abc1234\n```\n' > "$t/comments"; run
 [ "$rc" = 4 ] && ok "a stamp line inside a code fence is refused" || bad "fence [$rc]"
 printf 'sen-stamp: abc1234\n' > "$t/comments"; run
-grep -q 'author_association' "$t/calls" && grep -q 'previous_filename' "$t/calls" && grep -q 'sha=abc1234def5678' "$t/calls" && ok "files include previous_filename, comments are filtered to OWNER/MEMBER/COLLABORATOR and the merge is pinned to the checked head" || bad "author-or-pin [$(grep -c . "$t/calls")]"
+grep -q 'author_association | IN("OWNER","MEMBER"))' "$t/calls" && ! grep -q 'COLLABORATOR' "$t/calls" && grep -q 'previous_filename' "$t/calls" && grep -q 'sha=abc1234def5678' "$t/calls" && ok "files include previous_filename, comments are filtered to OWNER/MEMBER (Flow 696adf23: a collaborator's line is no stamp) and the merge is pinned to the checked head" || bad "author-or-pin [$(grep -c . "$t/calls")]"
 
 printf 'scripts/vault-x.sh\n' > "$t/files"
 printf '~~~\nsen-stamp: abc1234\n~~~\n' > "$t/comments"; run; [ "$rc" = 4 ] && ok "a stamp inside a ~~~ fence is refused (xreview #457 r2)" || bad "tilde [$rc]"

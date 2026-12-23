@@ -19,7 +19,7 @@ cat > "$t/gh" <<'FAKE'
 echo "$*" >> "$T/calls"
 case "$*" in
   *"/compare/main...$HEAD"*) cat "$T/files" ;;
-  *"/issues/7/comments"*) exit 0 ;;
+  *"/issues/7/comments"*) printf 'sen-stamp: %s' "$HEAD" | base64 -w0; echo ;;   # every merge needs Sen's stamp (Flow 696adf23)
   *"-X PUT"*"/pulls/7/merge"*)
     case "$*" in *'.merged'*'.sha'*'@tsv'*) ;; *) echo "fake: the merge jq does not read .merged and .sha" >&2; exit 9 ;; esac
     [ "${MERGED-true}" = true ] || { printf 'false\tPull Request is not mergeable\t\n'; exit 0; }
