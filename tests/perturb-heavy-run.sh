@@ -187,6 +187,11 @@ mutant "record: none on --wait 0"   'jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 
 mutant "record: queue not at entry" '[ -n "$q_in" ] || { q_in=$n; h_in=$(holder_who); }' 'q_in=$n; h_in=$(holder_who)'
 mutant "record: holder unnamed"     'h_in=$(holder_who); }' 'h_in=-; }'
 mutant "record: wait not counted"   't_run=$SECONDS; w_in=$((t_run - t_in))' 't_run=$SECONDS; w_in=0'
+# the record asserts take 0-2 s (wait) and 0-1 s (run) for "no time" (whole $SECONDS can straddle a boundary): a count
+# past that range is still red
+mutant "record: wait inflated"      't_run=$SECONDS; w_in=$((t_run - t_in))' 't_run=$SECONDS; w_in=$((t_run - t_in + 3))'
+mutant "record: give-up wait inflated" 'jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; fi' 'jobrec 75 $((SECONDS - t_in + 3)) 0 "$@"; exit 75; fi'
+mutant "record: run inflated"       'jobrec "$r" "$w_in" $((SECONDS - t_run)) "${CMD_IN[@]}"' 'jobrec "$r" "$w_in" $((SECONDS - t_run + 2)) "${CMD_IN[@]}"'
 mutant "record: follows a symlink"  'if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ]' 'if false || { [ -e "$JOBLOG" ]'
 mutant "record: cmd after ionice"   'jobrec "$r" "$w_in" $((SECONDS - t_run)) "${CMD_IN[@]}"' 'jobrec "$r" "$w_in" $((SECONDS - t_run)) "$@"'
 mutant "record: raw who"            'who=$(clean "$WHO" 64) class=$CLASS queue=' 'who=$WHO class=$CLASS queue='
