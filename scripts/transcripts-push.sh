@@ -91,7 +91,17 @@ MUX_SLEEP_S=2760; MUX_STALE_MIN=50; MUX_NS=dreamteam-transcripts-push-mux
 MUX=(); MUXE=""; MUXSPENT=0
 # the pass clock in whole seconds: $SECONDS, or what TRANSCRIPTS_CLOCK_CMD prints (a test seam: the suite drives the
 # budget decision without wall time, which flaked under gate load, Flow fcc171b1)
-pass_now() { if [ -n "${TRANSCRIPTS_CLOCK_CMD:-}" ]; then "$TRANSCRIPTS_CLOCK_CMD"; else printf '%s\n' "$SECONDS"; fi; }
+# The seam fails CLOSED (xreview PR 621 r1): a clock command that exits non-zero, outlives
+# TRANSCRIPTS_CLOCK_SECS (5), or prints anything but a whole number makes pass_now print nothing and return 1;
+# its callers then count no setup time and treat the budget as spent (the first batch still runs).
+pass_now() {
+  local v cs
+  if [ -z "${TRANSCRIPTS_CLOCK_CMD:-}" ]; then printf '%s\n' "$SECONDS"; return 0; fi
+  cs="${TRANSCRIPTS_CLOCK_SECS:-5}"; [[ "$cs" =~ ^[1-9][0-9]{0,2}$ ]] || cs=5
+  v=$(timeout -k 1 "$cs" "$TRANSCRIPTS_CLOCK_CMD" </dev/null 2>/dev/null) || return 1
+  [[ "$v" =~ ^[0-9]{1,12}$ ]] || return 1
+  printf '%s\n' "$((10#$v))"
+}
 # rssh <secs> <host> <remote command words…>: ONE ssh call, bounded. A call that rides the master is bounded first by
 # MUX_CLIENT_SECS (30, never above <secs>): ConnectTimeout does not cover the mux protocol, so a master that answered
 # -O check and then wedges would hold a client forever. On a timeout or an ssh failure (124, 137, 255) the call is
@@ -202,9 +212,11 @@ case "$DEST" in
     rhost="${DEST%%:*}"; rpath="${DEST#*:}"
     BOX="$rhost"; trap 'mux_close' EXIT
     # the time the master takes to open (or to fail) is NOT part of the pass budget: MUXSPENT is taken off the clock
-    mx0=$(pass_now)
+    mx0=$(pass_now) || mx0=""
     mux_open "${XDG_RUNTIME_DIR:-$HOME/.cache}" || echo "transcripts-push: no shared ssh master this run; each ssh call logs in on its own" >&2
-    MUXSPENT=$(( $(pass_now) - mx0 ))
+    mx1=$(pass_now) || mx1=""
+    # a failed clock reading takes nothing off (the setup then counts against the budget: closed, not open)
+    if [ -n "$mx0" ] && [ -n "$mx1" ]; then MUXSPENT=$(( mx1 - mx0 )); else MUXSPENT=0; fi
     rssh 60 "$rhost" test -d "$rpath" -a -w "$rpath" >/dev/null 2>&1 \
       || { check_line "$CHECK" fail "destination $DEST unreachable or not a writable directory" "$OWNER"; exit $?; }
     ;;
@@ -432,7 +444,10 @@ rc=0; sent=0; left=0; vanished=0; batch="$act"; declare -A given=()
 mapfile -d '' -t RECS < <(sort -z -n "$list")
 i=0; started=0
 while [ "$i" -lt "${#RECS[@]}" ]; do
-  if [ "$started" -gt 0 ] && [ $(( $(pass_now) - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
+  if [ "$started" -gt 0 ]; then
+    now=$(pass_now) || now=""   # no reading = the budget is spent (fail closed)
+    if [ -z "$now" ] || [ $(( now - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
+  fi
   : > "$batch"; bsz=0
   while [ "$i" -lt "${#RECS[@]}" ]; do
     rec=${RECS[$i]}; i=$((i + 1)); printf '%s\0' "${rec#* }" >> "$batch"; given["${rec#* }"]=1; bsz=$(( bsz + ${rec%% *} ))

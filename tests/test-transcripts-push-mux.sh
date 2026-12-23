@@ -313,12 +313,14 @@ printf '#!/bin/sh\nexit 1\n' > "$T/bin/clk-fail"
 printf '#!/bin/sh\necho abc\n' > "$T/bin/clk-junk"
 printf '#!/bin/sh\necho 3\nexit 1\n' > "$T/bin/clk-numfail"
 printf '#!/bin/sh\necho 1/0\n' > "$T/bin/clk-div"
+#   expr: 0+0 is arithmetic bash would accept, but not a whole number
+printf '#!/bin/sh\necho 0+0\n' > "$T/bin/clk-expr"
 printf '#!/bin/sh\nsleep 8\necho 0\n' > "$T/bin/clk-hang"
 #   flaky: answers 0 the first time (before the master's setup), then fails: the setup's span is not a huge number
 #   taken off every later reading
 printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -eq 0 ] && echo 0 || exit 1\n' "$T" "$T" > "$T/bin/clk-flaky"
-chmod +x "$T/bin/clk-fail" "$T/bin/clk-junk" "$T/bin/clk-numfail" "$T/bin/clk-div" "$T/bin/clk-hang" "$T/bin/clk-flaky"
-for c in fail junk numfail div hang flaky; do
+chmod +x "$T/bin/clk-fail" "$T/bin/clk-junk" "$T/bin/clk-numfail" "$T/bin/clk-div" "$T/bin/clk-hang" "$T/bin/clk-flaky" "$T/bin/clk-expr"
+for c in fail junk numfail div expr hang flaky; do
   reset; rm -f "$T/flaky"; CLK="$T/bin/clk-$c" bud
   chk "a seam clock that $c: fails closed (1 copied, 5 not started)" "$ONE"
 done
