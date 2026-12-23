@@ -19,7 +19,7 @@
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
+# Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
@@ -122,6 +122,23 @@
 #   answers 5 "low on disk", and --host auto names such a host and never picks it (not even as the busy fallback).
 #   A run sent to another host (--host) is measured there, by that host's own heavy-run. HEAVY_RUN_DF is the seam.
 #
+# TOOLCHAIN PATH AND THE COMPILER PREFLIGHT (friction 85ea0b0, 2026-12-22: a job started over ssh or as a detached unit
+#   has the login-less PATH, so a Rust job built nothing and compared two empty outputs, and a Go job died with "no go").
+#   Every job run on this host gets the user's toolchain dirs APPENDED to its PATH, each only when it is a directory:
+#   HEAVY_RUN_TOOLPATH (colon-separated; empty adds none), default ~/.local/bin, the mise shims and ~/.cargo/bin.
+#   Appended, so a tool the caller's PATH already finds is still the one that runs. Then, before a ticket or a slot: a
+#   job that runs cargo, rustc or go (`go build`, `go test` ...), in its CMD words or on a non-comment line of a file
+#   it names (one level, like the perturb bar), and whose compiler is still on no PATH, is 69 with one line naming the
+#   compiler; CMD never runs. A job that runs none of them is not asked. The look is by name, not a proof. A job's
+#   own exit 127 (command not found) is its status, never 0.
+#
+# --expect-artifact PATH (repeatable; opt-in, the hook a build gate adopts: its job passes the binary it built). PATH is
+#   relative to the job's working directory (with --host, DIR on the far host), or absolute. When the job exits 0 and
+#   a named PATH is missing or 0 bytes, the run says `heavy-run: artifact missing: PATH` or `heavy-run: artifact
+#   empty: PATH`, one line per such PATH, and exits 65: a build that produced nothing is never a pass, and nothing is
+#   compared against it. A nonzero job exit is the run's status as it is, unread. Without the flag nothing changes.
+#   Detached, capped and --host runs carry it.
+#
 # HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
 # --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
 # entry is lowercased. Both lists, and an explicit --host, are read once, before any class goes its way: a heavy job,
@@ -143,7 +160,7 @@
 # and nothing here stops a same-user caller who means to get round it.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -163,9 +180,10 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
 
 WAIT=2700; PROBE=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0
+HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --expect-artifact) [ $# -ge 2 ] && [ -n "$2" ] || usage; ARTS+=("$2"); shift 2 ;;
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
     --probe) PROBE=1; shift ;;
@@ -187,7 +205,7 @@ WAIT=$((10#$WAIT))
 MINFREE=$((10#$MINFREE))
 [ "$DIRSET" = 0 ] || [ -n "$HOST" ] || { echo "heavy-run: --dir goes with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
-[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
+[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ] && [ ${#ARTS[@]} = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach, --attached or --expect-artifact" >&2; exit 22; }
 [ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
 GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
 LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane's own host: --small runs there (see the header)
@@ -235,7 +253,8 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
 fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
-again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS"); }
+again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
+  local a; for a in "${ARTS[@]}"; do AGAIN+=(--expect-artifact "$a"); done; }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
@@ -294,7 +313,9 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
-  run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO") --"
+  run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
+  for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
+  run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
@@ -315,6 +336,25 @@ if [ "$MINFREE" -gt 0 ]; then
     echo "heavy-run: not started: ${MYID:-this host} has $fgb GB free on $(clean "$PWD" 160), under the $MINFREE GB floor (--min-free-gb, HEAVY_RUN_MIN_FREE_GB, overlay .heavyRun.minFreeGB); retry later; CMD not run" >&2
     exit 75
   fi
+fi
+# TOOLCHAIN PATH and the compiler preflight (see the header): this host, before any ticket or slot.
+if [ "$PROBE" = 0 ]; then
+  TP=${HEAVY_RUN_TOOLPATH-$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.cargo/bin}
+  IFS=: read -r -a tpd <<< "$TP"
+  for d in "${tpd[@]}"; do   # appended: a tool the caller's PATH already finds stays the one that runs
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    case ":$PATH:" in *":$d:"*) ;; *) PATH="${PATH:+$PATH:}$d" ;; esac
+  done
+  export PATH
+  jobtext=$(printf '%s ' "$@"; echo; for a in "$@"; do
+    if [ -f "$a" ] && [ -r "$a" ]; then head -c 2000000 -- "$a" 2>/dev/null | grep -avE '^[[:space:]]*#'; fi
+  done)
+  pre='(^|[[:space:];&|(`"'\''])' post='([[:space:];&|)`"'\'']|$)'
+  for c in cargo rustc go; do
+    re="$pre$c$post"; [ "$c" != go ] || re="${pre}go[[:space:]]+(build|test|run|vet|install|generate|mod|tool|list|env|version|get|work|clean|fmt)$post"
+    grep -qE -- "$re" <<< "$jobtext" || continue
+    type -P "$c" > /dev/null 2>&1 || { echo "heavy-run: the job runs $c, and no $c is on its PATH on ${MYID:-this host} (its PATH plus the toolchain dirs: $(clean "$TP" 200)); CMD not run" >&2; exit 69; }
+  done
 fi
 POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
@@ -580,7 +620,7 @@ else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- <&0 &
 fi
-jp=$!; stop=0; r=0; spid=""
+jp=$!; stop=0; r=0; spid=""; reaped=0
 # The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the
 # warn is said only here, while the job is still unreaped (so it ran past the mark), never by a process of its own.
 # The sleep is ended and reaped on every way out but SIGKILL of this wrapper (then it ends at the mark, holding no lock).
@@ -595,12 +635,22 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
     echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
     continue
   fi
-  [ "$w" = 127 ] || r=$w
+  # 127 from a wait AFTER the job was reaped (a signal ended the wait that collected it) is wait's own "no such job":
+  # keep the status already had. Before that, 127 is the job's own (command not found), and stays (friction 85ea0b0: a
+  # job whose compiler was missing exited 127 and the run said 0).
+  [ "$w" = 127 ] && [ "$reaped" = 1 ] || r=$w
+  [ "$w" -gt 128 ] || reaped=1
   [ "$stop" = 1 ] || break
   stop=0
 done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
+fi
+if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
+  for a in "${ARTS[@]}"; do
+    if [ ! -e "$a" ]; then echo "heavy-run: artifact missing: $(clean "$a" 300)" >&2; r=65
+    elif [ ! -s "$a" ]; then echo "heavy-run: artifact empty: $(clean "$a" 300)" >&2; r=65; fi
+  done
 fi
 exit "$r"
