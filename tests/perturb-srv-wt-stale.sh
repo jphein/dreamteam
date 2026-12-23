@@ -4,6 +4,7 @@
 # tests/test-srv-wt-stale.sh red. A mutation whose text is not found once prints NOT APPLIED and fails the harness.
 #   ONLY='<regex>' runs the mutants whose label matches.
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-sws.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
