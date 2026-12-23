@@ -29,6 +29,7 @@ case "$*" in
     # $T/cpage.1.json the plain fixture $T/comments is one page: comments split on a line of ----, all by ${ASSOC-OWNER}.
     # COMMENTS_FROM=N serves $T/later/ from the Nth read on; COMMENTS_FAIL_FROM=N fails the Nth read and later ones.
     n=$(( $(cat "$T/creads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/creads"
+    [ -n "${MOVE_HEAD_AT-}" ] && [ "$n" -ge "$MOVE_HEAD_AT" ] && touch "$T/head-moved"   # this read moves the head (r2 #5)
     [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
     [ -n "${COMMENTS_FAIL_FROM-}" ] && [ "$n" -ge "$COMMENTS_FAIL_FROM" ] && exit 1
     d="$T"; [ -n "${COMMENTS_FROM-}" ] && [ "$n" -ge "$COMMENTS_FROM" ] && d="$T/later"
@@ -49,7 +50,7 @@ case "$*" in
     exit 0 ;;
   *"-X PUT"*"/pulls/7/merge"*) echo true ;;   # the --jq .merged answer of a merged PR
   *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
-  *"--jq .head.sha"*) echo "${HEAD2-$HEAD}" ;;
+  *"--jq .head.sha"*) if [ -f "$T/head-moved" ]; then echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; else echo "${HEAD2-$HEAD}"; fi ;;
   *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the big-PR path (over 300 files)
   *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
   *"/commits/main"*) echo 1111111111 ;;
@@ -57,7 +58,7 @@ esac
 FAKE
 chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
 export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
-run(){ : > "$t/calls"; rm -f "$t/creads"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
@@ -81,8 +82,8 @@ for p in systemd/system/x.conf scripts/vault-rename-item.sh hooks/guard.sh .gith
 done
 
 printf 'scripts/vault-x.sh\n' > "$t/files"
-printf 'ruling\nsen-stamp: abc1234\n' > "$t/comments"; run
-[ "$rc" = 0 ] && merged && grep -q "stamp gate: sen-stamp at abc1234d" <<<"$out" && ok "a stamp line with a prefix of the head passes" || bad "stamped [$rc $out]"
+printf 'sen-stamp: abc1234\n' > "$t/comments"; run
+[ "$rc" = 0 ] && merged && grep -q "stamp gate: sen-stamp at abc1234d" <<<"$out" && ok "a stamp comment with a prefix of the head passes" || bad "stamped [$rc $out]"
 printf 'sen-stamp: ABC1234DEF5678\n' > "$t/comments"; run; [ "$rc" = 0 ] && ok "upper-case sha is accepted" || bad "upper [$rc]"
 printf 'sen-stamp: 0000000\n' > "$t/comments"; run; [ "$rc" = 4 ] && ! merged && ok "a stamp at ANOTHER head (a push voided it) is refused" || bad "oldhead [$rc]"
 printf 'sen-stamp: abc123\n' > "$t/comments"; run; [ "$rc" = 4 ] && ok "a sha shorter than 7 is refused" || bad "short [$rc]"
@@ -157,49 +158,49 @@ printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; CHANGED=
 rm -f "$t"/page.*.json
 
 # ── xreview dt#637 r1 ─────────────────────────────────────────────────────────────────────────────────────────────────
-# #1: a stamp counts only as an UNINDENTED line (column 0) outside a top-level fence. In CommonMark a column-0 line that
-# is not a lazy paragraph continuation ends any list item or block quote, so a fence inside one cannot hold it; a fence
-# at 0-3 spaces is tracked, and only a closer at 0-3 spaces ends it. HTML comments, <pre>/<script>/<style>/<textarea>
-# blocks and a block quote's lazy continuation hide their lines too, and a lone CR is a line ending as GitHub reads it.
+# r2 (Sen-side decision after r2's lazy-list and inline-code bodies): a comment counts only when its WHOLE body is the
+# stamp, as scripts/lead-stamp --sen-stamp posts it. Any other text, quote, fence, list or markup in it, before or after,
+# and it does not count; no Markdown is parsed. r1's contexts are kept as cases of "a stamp line inside a longer comment".
 printf 'scripts/vault-x.sh\n' > "$t/files"; nopages
 refused(){   # refused <name> <body>: exit 4 and no merge, for a real merge AND for a dry run
   printf '%b' "$2" > "$t/comments"; run
-  [ "$rc" = 4 ] && ! merged && ok "r1 #1 refused: $1" || bad "r1 #1 $1 [$rc $out]"
-  run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r1 #1 refused (dry run): $1" || bad "r1 #1 dry $1 [$rc $out]"
+  [ "$rc" = 4 ] && ! merged && ok "refused: $1" || bad "refused $1 [$rc $out]"
+  run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "refused (dry run): $1" || bad "refused dry $1 [$rc $out]"
 }
-counts(){    # counts <name> <body>: the stamp is visible text and merges
+counts(){    # counts <name> <body>: the whole body is the stamp; it merges, and a dry run says it would
   printf '%b' "$2" > "$t/comments"; run
-  [ "$rc" = 0 ] && merged && ok "r1 #1 counts: $1" || bad "r1 #1 counts $1 [$rc $out]"
+  [ "$rc" = 0 ] && merged && ok "counts: $1" || bad "counts $1 [$rc $out]"
+  run --dry-run; [ "$rc" = 0 ] && grep -q "DRY RUN: would merge" <<<"$out" && ok "counts (dry run): $1" || bad "counts dry $1 [$rc $out]"
 }
-refused "a fence in a list item, the stamp indented inside it" '- ```\n  sen-stamp: abc1234\n  ```\n'
-refused "a fence in a list item after text" '1. Example:\n   ```\n   sen-stamp: abc1234\n   ```\n'
-refused "a fence in a block quote, the stamp indented after it" '> ```\n  sen-stamp: abc1234\n> ```\n'
-refused "a fence in a block quote, the stamp quoted inside it" '> ```\n> sen-stamp: abc1234\n> ```\n'
-refused "a 4-space indented code block" 'ruling:\n\n    sen-stamp: abc1234\n'
-refused "a tab-indented code block" 'ruling:\n\n\tsen-stamp: abc1234\n'
-refused "a 1-space indent" ' sen-stamp: abc1234\n'
-refused "a fence whose 4-space indented closer does not close it" '```\n    ```\nsen-stamp: abc1234\n```\n'
-refused "a fence whose tab-indented closer does not close it" '```\n\t```\nsen-stamp: abc1234\n```\n'
-refused "a ~~~ fence is not closed by a backtick line" '~~~\n```\nsen-stamp: abc1234\n~~~\n'
-refused "a closer shorter than the opener does not close it" '````\n```\nsen-stamp: abc1234\n````\n'
-refused "a closer with text after it does not close it" '```\n``` not a closer\nsen-stamp: abc1234\n```\n'
-refused "an HTML comment" '<!--\nsen-stamp: abc1234\n-->\n'
-refused "an HTML comment opened inside a line" 'draft <!-- not yet:\nsen-stamp: abc1234\n-->\n'
-refused "an HTML comment opened after an earlier one closed" '<!-- a --> and <!--\nsen-stamp: abc1234\n-->\n'
-refused "a <pre> block" '<pre>\nsen-stamp: abc1234\n</pre>\n'
-refused "a <SCRIPT> block (any case)" '<SCRIPT type="x">\nsen-stamp: abc1234\n</script>\n'
-refused "a lazy continuation of a block quote" '> Sen said:\nsen-stamp: abc1234\n'
-refused "a lone CR before a fence opener (GitHub reads it as a line ending)" 'x\r```\nsen-stamp: abc1234\n```\n'
-refused "lone CRs throughout" '```\rsen-stamp: abc1234\r```\r'
-counts "a column-0 line after a list item's fence (it ends the list: plain text)" '- ```\n  example\nsen-stamp: abc1234\n'
-# Stated difference, toward hiding more: the tracker knows no lists, so a list item's CLOSER at 2 spaces reads as a
-# top-level opener and hides what follows. A false refusal, never a false stamp (lead-stamp posts the line alone).
-refused "after a list item's closed fence (its closer reads as an opener: hides more, stated)" '- ```\n  example\n  ```\nsen-stamp: abc1234\n'
-counts "after a block quote and a blank line" '> Sen 12:40: yes\n\nsen-stamp: abc1234\n'
-counts "after a closed HTML comment" '<!-- note --> \nsen-stamp: abc1234\n'
-counts "after a closed <pre> block" '<pre>x</pre>\nsen-stamp: abc1234\n'
-counts "after a closed fence" '```\nexample\n```\nsen-stamp: abc1234\n'
-counts "CRLF line endings" 'ruling\r\nsen-stamp: abc1234\r\n'
+L="a stamp line inside a longer comment does not count:"
+refused "$L r2 #1, a lazy list continuation" '- Draft ruling:\nsen-stamp: abc1234\n'
+refused "$L r2 #2, multiline inline code" '`draft\nsen-stamp: abc1234\n`\n'
+refused "$L text after it" 'sen-stamp: abc1234\nmore text\n'
+refused "$L text before it" 'ruling\nsen-stamp: abc1234\n'
+refused "$L a quote before it, a blank line between" '> Sen 12:40: yes\n\nsen-stamp: abc1234\n'
+refused "$L a quote after it" 'sen-stamp: abc1234\n\n> old\n'
+refused "a leading space" ' sen-stamp: abc1234\n'
+refused "a leading newline" '\nsen-stamp: abc1234\n'
+refused "the sha on the next line" 'sen-stamp:\nabc1234\n'
+refused "two spaces after the colon" 'sen-stamp:  abc1234\n'
+refused "a NUL inside the sha (bash would drop it and join the halves)" 'sen-stamp: abc1234\0def\n'
+refused "$L a fence in a list item" '- ```\n  sen-stamp: abc1234\n  ```\n'
+refused "$L a fence in a block quote" '> ```\n> sen-stamp: abc1234\n> ```\n'
+refused "$L indented code" 'ruling:\n\n    sen-stamp: abc1234\n'
+refused "$L a fence with a 4-space closer" '```\n    ```\nsen-stamp: abc1234\n```\n'
+refused "$L a closed fence before it" '```\nexample\n```\nsen-stamp: abc1234\n'
+refused "$L an HTML comment" '<!--\nsen-stamp: abc1234\n-->\n'
+refused "$L a closed HTML comment before it" '<!-- note -->\nsen-stamp: abc1234\n'
+refused "$L a <pre> block" '<pre>\nsen-stamp: abc1234\n</pre>\n'
+refused "$L a lone CR before a fence" 'x\r```\nsen-stamp: abc1234\n```\n'
+refused "$L a block quote heading before it (r2 #4: no Markdown is judged, so none is misjudged)" '> # Heading\nsen-stamp: abc1234\n'
+counts "the stamp alone" 'sen-stamp: abc1234'
+counts "with a trailing newline" 'sen-stamp: abc1234\n'
+counts "with CRLF" 'sen-stamp: abc1234\r\n'
+counts "with trailing spaces and blank lines" 'sen-stamp: abc1234  \n\n'
+counts "no space after the colon" 'sen-stamp:abc1234\n'
+counts "the full sha in upper case" 'sen-stamp: ABC1234DEF5678ABC1234DEF5678ABC1234DEF56\n'
+counts "a later comment when an earlier one holds an unclosed fence" '```\nunclosed\n----\nsen-stamp: abc1234\n'
 
 # #4 and #5: the author filter and the pages, through the script's own --jq over real-shaped JSON
 printf 'src/app.py\n' > "$t/files"; printf 'sen-stamp: abc1234\n' > "$t/comments"; nopages
@@ -225,6 +226,27 @@ page 1 '[{"author_association":"OWNER","body":"sen-stamp: abc1234"}]'; page 2 '{
 [ "$rc" = 3 ] && ! merged && ok "r1 #5: a malformed page 2 after a stamped page 1 refuses (exit 3)" || bad "r1 #5 page2 malformed [$rc $out]"
 page 1 ''; run; [ "$rc" != 0 ] && ! merged && ok "r1 #5: an empty answer is no stamp (exit $rc), never a merge" || bad "r1 #5 empty [$rc $out]"
 nopages
+STAMP='{"author_association":"OWNER","body":"sen-stamp: abc1234"}'
+shape(){   # shape <name> <page1> [<page2>]: exit 3 and no merge, on the first read and on the second, real and dry run
+  local nm=$1; nopages; mkdir -p "$t/later"
+  page 1 "$2"; [ -n "${3-}" ] && page 2 "$3"
+  run; [ "$rc" = 3 ] && ! merged && ok "r2 #3 first read refuses (exit 3): $nm" || bad "r2 #3 first $nm [$rc $out]"
+  run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r2 #3 first read, dry run: $nm" || bad "r2 #3 first dry $nm [$rc $out]"
+  mv "$t"/cpage.*.json "$t/later/"; page 1 "[$STAMP]"
+  COMMENTS_FROM=2 run; [ "$rc" = 3 ] && ! merged && ok "r2 #3 second read refuses (exit 3): $nm" || bad "r2 #3 second $nm [$rc $out]"
+  COMMENTS_FROM=2 run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r2 #3 second read, dry run: $nm" || bad "r2 #3 second dry $nm [$rc $out]"
+  nopages; rm -rf "$t/later"
+}
+shape "an object, not an array, holding an OWNER stamp" "{\"unexpected\":$STAMP}"
+shape "a stamped page with a null entry" "[$STAMP,null]"
+shape "a stamped page with a string entry" "[$STAMP,\"x\"]"
+shape "a stamped page with an entry whose body is null" "[$STAMP,{\"author_association\":\"OWNER\",\"body\":null}]"
+shape "a stamped page with an entry with no author_association" "[$STAMP,{\"body\":\"x\"}]"
+shape "a stamped page with a numeric author_association" "[$STAMP,{\"author_association\":7,\"body\":\"x\"}]"
+shape "a stamped page 1, a malformed page 2" "[$STAMP]" '[{"author_association":"OWNER","body":"x"}'
+shape "a stamped page 1, an object page 2" "[$STAMP]" '{"message":"x"}'
+nopages; page 1 '[]'; run; [ "$rc" = 4 ] && ! merged && ok "r2 #3: an empty array is a readable answer with no stamp (exit 4)" || bad "r2 #3 empty array [$rc $out]"
+nopages
 
 # #2: a dry run reads the head again after the stamp and the gate, and names the sha it checked
 printf 'sen-stamp: abc1234\n' > "$t/comments"
@@ -247,7 +269,16 @@ printf 'sen-stamp: abc1234\n' > "$t/comments"
 COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && ok "r1 #3: comments unreadable at the second read: exit 3, no merge" || bad "r1 #3 fail [$rc $out]"
 run; [ "$rc" = 0 ] && merged && [ "$(grep -c '/issues/7/comments' "$t/calls")" = 2 ] \
   && ok "r1 #3: a merge reads the comments twice, the second after the gate" || bad "r1 #3 twice [$rc $(grep -c '/issues/7/comments' "$t/calls")]"
-grep -q 'REST reads and the merge are not atomic' "$M" && ok "r1 #3: the header states the limit" || bad "r1 #3 header"
+# r2 #5: a gate that deletes the stamp (as a comment deleted during a long CI gate would): the second read must see it
+printf '#!/bin/sh\n: > "$T/comments"\nexit 0\n' > "$t/gate-del"; chmod +x "$t/gate-del"
+printf 'sen-stamp: abc1234\n' > "$t/comments"; nopages
+DREAMTEAM_PR_GATE="$t/gate-del" run; [ "$rc" = 4 ] && ! merged && ok "r2 #5: a stamp deleted during the gate is seen by the second read (exit 4, no merge)" || bad "r2 #5 gate-del [$rc $out]"
+printf 'sen-stamp: abc1234\n' > "$t/comments"
+DREAMTEAM_PR_GATE="$t/gate-del" run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r2 #5: ... and by a dry run's" || bad "r2 #5 gate-del dry [$rc $out]"
+# a second comment read that moves the head: the dry run's head read must come after it
+printf 'sen-stamp: abc1234\n' > "$t/comments"
+MOVE_HEAD_AT=2 run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r2 #5: a head moved during the second comment read is seen by the dry run's head read (exit 3)" || bad "r2 #5 move-at-2 [$rc $out]"
+grep -q 'REST reads and the merge are not atomic' "$M\" && ok "r1 #3: the header states the limit" || bad "r1 #3 header"
 grep -q 'A new push moves the head and voids the stamp\.' "$M" && bad "r1 #6: the push claim is still unqualified" || ok "r1 #6: the push claim is qualified"
 rm -rf "$t/later"
 
