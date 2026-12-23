@@ -7,7 +7,8 @@
 # APPENDED to PATH, so a tool the caller's PATH already resolves keeps resolving to the same binary. A job that runs
 # cargo, rustc or go (in its CMD words, or on a non-comment line of a job script it names) and whose compiler is on no
 # PATH is refused before it takes a ticket: 69, one line naming the compiler, CMD not run. A job that runs no compiler
-# (a test suite) runs as before with no toolchain at all; a compiler named only in a comment is not a run.
+# (a test suite) runs as before with no toolchain at all; a compiler named only in a comment is not a run. A job's own
+# exit 127 is its status. --expect-artifact: a job that exits 0 with a named path missing or empty is 65.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -127,6 +128,31 @@ runit --small -- bash -c 'exit 127'
 [ "$RC" = 127 ] && ok "--small job exiting 127: the run is 127" || bad "--small job exiting 127 (rc $RC)"
 rm -f "$T/det127.log"; HEAVY_RUN_SYSTEMD_RUN="$T/sb/systemd-run" bash "$S" --detach "$T/det127.log" --wait 5 -- bash -c 'exit 127' 2>/dev/null
 grep -q '^heavy-run: exit 127 at' "$T/det127.log" 2>/dev/null && ok "detached job exiting 127: its log ends exit 127" || bad "detached 127 ($(tail -1 "$T/det127.log" 2>/dev/null))"
+
+# 11. --expect-artifact PATH (repeatable; relative to the job's cwd, or absolute): a job that exits 0 with a named path
+# missing or 0 bytes is 65, one line per such path; a nonzero job keeps its own status; without the flag nothing changes
+tools none
+art() { rm -rf out; OUT=$(bash "$S" --wait 5 "$@" 2>&1); RC=$?; }
+art --expect-artifact out/bin -- bash -c 'true'
+[ "$RC" = 65 ] && grep -qx 'heavy-run: artifact missing: out/bin' <<<"$OUT" && ok "artifact missing: 65 and the line" || bad "artifact missing (rc $RC; $OUT)"
+art --expect-artifact out/bin -- bash -c 'mkdir -p out; : > out/bin'
+[ "$RC" = 65 ] && grep -qx 'heavy-run: artifact empty: out/bin' <<<"$OUT" && ok "artifact empty: 65 and the line" || bad "artifact empty (rc $RC; $OUT)"
+art --expect-artifact out/bin -- bash -c 'mkdir -p out; echo x > out/bin'
+[ "$RC" = 0 ] && ! grep -q 'artifact' <<<"$OUT" && ok "artifact present: the job's 0, nothing said" || bad "artifact present (rc $RC; $OUT)"
+art --expect-artifact out/bin -- bash -c 'exit 3'
+[ "$RC" = 3 ] && ! grep -q 'artifact' <<<"$OUT" && ok "nonzero job with a missing artifact: the job's own 3 wins" || bad "nonzero job (rc $RC; $OUT)"
+art --expect-artifact out/a --expect-artifact out/b --expect-artifact "$T/abs-art" -- bash -c "mkdir -p out; echo x > out/a; : > out/b"
+if [ "$RC" = 65 ] && ! grep -q 'out/a' <<<"$OUT" && grep -qx 'heavy-run: artifact empty: out/b' <<<"$OUT" && grep -qx "heavy-run: artifact missing: $T/abs-art" <<<"$OUT"; then
+  ok "several paths: one line per bad path (relative and absolute), a good one unnamed"
+else bad "several paths (rc $RC; $OUT)"; fi
+art --small --expect-artifact out/bin -- bash -c 'true'
+[ "$RC" = 65 ] && ok "--small keeps --expect-artifact" || bad "--small artifact (rc $RC; $OUT)"
+rm -rf out; rm -f "$T/det-art.log"; HEAVY_RUN_SYSTEMD_RUN="$T/sb/systemd-run" bash "$S" --detach "$T/det-art.log" --expect-artifact out/bin --wait 5 -- bash -c 'true' 2>/dev/null
+grep -q '^heavy-run: exit 65 at' "$T/det-art.log" 2>/dev/null && grep -q 'artifact missing: out/bin' "$T/det-art.log" && ok "a detached run keeps --expect-artifact" || bad "detached artifact ($(tail -2 "$T/det-art.log" 2>/dev/null | tr '\n' '|'))"
+OUT=$(bash "$S" --wait 5 --expect-artifact "" -- true 2>&1); RC=$?
+[ "$RC" = 22 ] && ok "an empty --expect-artifact is a usage error" || bad "empty --expect-artifact (rc $RC)"
+art -- bash -c 'true'
+[ "$RC" = 0 ] && ok "no --expect-artifact: a job that builds nothing is still the job's own 0" || bad "no flag (rc $RC)"
 
 # 9. --probe runs no job and asks for no compiler
 tools none
