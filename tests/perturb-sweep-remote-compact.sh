@@ -3,6 +3,7 @@
 # against tests/test-sweep-remote-compact.sh on a copy of the tree. Every mutant must turn the suite red; a mutant whose
 # text is not found exactly once is NOT APPLIED and tests nothing (said, and counted apart).
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 W="$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-src.XXXXXX")" || exit 2
 trap 'rm -rf -- "${W:?}"' EXIT
