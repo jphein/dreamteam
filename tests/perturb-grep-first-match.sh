@@ -26,7 +26,7 @@ fresh
 base=$(bash "$W/t/tests/test-grep-first-match.sh" 2>&1 | tail -n 1)
 case "$base" in *", 0 failed"*) echo "baseline green: $base" ;; *) echo "BASELINE RED: $base"; exit 2 ;; esac
 G=tests/test-grep-first-match.sh
-mutate "pgrep counts as grep"              "$G" 'SHAPE = re.compile(r"(?<![\w-])grep\b' 'SHAPE = re.compile(r"grep\b'
+mutate "pgrep counts as grep"              "$G" 'SHAPE = re.compile(r"(?<![\w\-\\/])' 'SHAPE = re.compile(r"(?<![\-\\/])'
 mutate "comments are not cut"              "$G" '        if c == "#" and word_start:' '        if False:'
 mutate "a marker needs no reason"          "$G" 'MARK = re.compile(r"# grep-head-ok: \S")' 'MARK = re.compile(r"# grep-head-ok:")'
 mutate "backslash-newline leaves a space"  "$G" $'                i += 2; line += 1\n                continue\n            put(text[i:i + 2])' $'                put(" "); i += 2; line += 1\n                continue\n            put(text[i:i + 2])'
@@ -56,7 +56,7 @@ mutate "backticks are not tracked"         "$G" '        if c == "`":           
 mutate "backticks in \"…\" are not tracked"  "$G" $'            if c == "`":\n                stack.append(("`", line)); put(c); i += 1; word_start, ops = True, ""' $'            if False:\n                stack.append(("`", line)); put(c); i += 1; word_start, ops = True, ""'
 mutate "a ) closes a backtick"             "$G" '        elif c == ")" and top in CODE:' '        elif c == ")" and stack:'
 mutate "a link to the suite is skipped"    "$G" '    if self_path and os.path.abspath(path) == self_path:' '    if self_path and os.path.realpath(path) == os.path.realpath(self_path):'
-mutate "head -12 counts as head -1"        "$G" '\+?0*1)(?![0-9])"' '\+?0*1)"'
+mutate "head -12 counts as head -1"        "$G" $'0*1)(?=[\\s|;&)}`\\"\']|$)"' $'0*1)(?=[0-9\\s|;&)}`\\"\']|$)"'
 mutate "|& is not a pipe into head"        "$G" 'grep\b.*\|&?" + PREFIX' 'grep\b.*\|" + PREFIX'
 mutate "head -n1 (no space) is missed"     "$G" '-(?:n\s*\+?0*1|0*1)' '-(?:n\s+\+?0*1|0*1)'
 mutate "a grep bounded by -m1 is excused"  "$G" '        m = SHAPE.search(REDIR.sub(lambda r: " " * len(r.group()), code))' '        m = None if re.search(r"grep -m1\b", code) else SHAPE.search(REDIR.sub(lambda r: " " * len(r.group()), code))'
@@ -65,7 +65,7 @@ mutate "\"\${ … }\" is not a context"        "$G" $'            if text.starts
 mutate "a ( group ends at its newline"     "$G" '        elif c == "(":                     # a subshell or group' '        elif c == "(" and stack:                     # a subshell or group'
 mutate "a { group ends at its newline"     "$G" '        elif c == "{" and word_start and' '        elif False and c == "{" and word_start and'
 mutate "a function body is a group"        "$G" ' and not FUNC.search("".join(code)):' ':'
-mutate "command/env before head missed"    "$G" '|\{|\(|command(?:\s+-p)?|env))*"' '|\{|\())*"'
+mutate "command/env before head missed"    "$G" '|\{|\(|command(?:\s+-p)?(?=\s)|env(?=\s)))*"' '|\{|\())*"'
 mutate "! { ( before head missed"          "$G" 'r"(?:\s*(?:!|\{|\(|command' 'r"(?:\s*(?:command'
 mutate "a redirection is not blanked"      "$G" '        m = SHAPE.search(REDIR.sub(lambda r: " " * len(r.group()), code))' '        m = SHAPE.search(code)'
 mutate "options after head missed"         "$G" 'OPTS = r"(?:\s+(?:-[qvz]+' 'OPTS = r"(?:\s+(?:-[QQ]+'
@@ -73,7 +73,7 @@ mutate "a redirection is cut, not blanked" "$G" 'REDIR.sub(lambda r: " " * len(r
 mutate "&> and &>> are not redirections"  "$G" '(?:&>>?|[0-9]*>&|' '(?:[0-9]*>&|'
 mutate "{fd}> is not a redirection"       "$G" '(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+)?' '(?:[0-9]+)?'
 mutate ">| is not a redirection"          "$G" '|>\|?(?!\()|' '|>(?!\()|'
-mutate "a double-quoted target is cut"   "$G" '\s*(?:"[^"]*"|' '\s*(?:'
+mutate "a double-quoted target is cut"   "$G" '\s*(?:"(?:[^"\\$`]|\\.|\$\{?\w+\}?)*"|' '\s*(?:'
 mutate "-n 01 / -n +1 missed"              "$G" 'n\s*\+?0*1|0*1)' 'n\s*1|0*1)'
 mutate "--lines missed"                    "$G" '|--lines(?:=|\s+)\+?0*1)' ')'
 mutate "a .py name wins over the shebang"  "$G" $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m:' $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m and not path.endswith(".py"):'
@@ -83,6 +83,13 @@ mutate "env -u / -C take no operand"       "$G" '                if c in "uC":' 
 mutate "a hit is at its command's start"   "$G" '            hits.append(max(ln for k, ln in at if k <= m.start()))' '            hits.append(at[0][1])'
 mutate "the boundary widened (a path, \\head)" "$G" 'PREFIX + r"\s*head" + OPTS' 'PREFIX + r"\s*(?:/usr/bin/|\\)?head" + OPTS'
 mutate "one real line back in tests/"      tests/test-prune-nights.sh '"$T/gh.calls" | sed -n 1p)' '"$T/gh.calls" | head -n 1)'   # grep-head-ok: a mutant's to-text
+# #638 r1: a $( ) or escaped redirection target, the excluded grep names, a count that runs on, a wrapper glued to head
+mutate "a \$( ) target is blanked"        "$G" '"(?:[^"\\$`]|\\.|\$\{?\w+\}?)*"' '"[^"]*"'
+mutate "an escape ends an unquoted target" "$G" '|(?:\\.|\$\{?\w+\}?|[^' '|(?:\$\{?\w+\}?|[^'
+mutate "a wrapper needs no space"        "$G" 'command(?:\s+-p)?(?=\s)|env(?=\s)' 'command(?:\s+-p)?|env'
+mutate "a count may run on"              "$G" $'(?=[\\s|;&)}`\\"\']|$)"' '(?![0-9])"'
+mutate "\\grep and /usr/bin/grep count"  "$G" 'SHAPE = re.compile(r"(?<![\w\-\\/])' 'SHAPE = re.compile(r"(?<![\w\-])'
+mutate "a quoted grep name counts"       "$G" $'(?!(?<=[\'\\"])grep[\'\\"])' ''
 mutate "one real line back in scripts/"    scripts/friction-row.sh '"$W/rows" | sed -n 1p || true)' '"$W/rows" | head -1 || true)'   # grep-head-ok: a mutant's to-text
 echo "---"
 echo "$red red, $green still green, $na not applied"

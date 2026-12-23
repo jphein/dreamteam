@@ -45,11 +45,11 @@ import os, re, sys
 # (#630 r6: head</dev/stdin -1, >"out file", >|out, &>/dev/null, {fd}>out). A heredoc (<<) and a process substitution
 # (<( >() are not redirections to a file and stay.
 REDIR = re.compile(r"""(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+)?(?:&>>?|[0-9]*>&|<&|<>|>>|>\|?(?!\()|<(?![<(]))"""
-                   r"""\s*(?:"[^"]*"|'[^']*'|[^\s|;&<>()"']+)+""")
-PREFIX = r"(?:\s*(?:!|\{|\(|command(?:\s+-p)?|env))*"
+                   r"""\s*(?:"(?:[^"\\$`]|\\.|\$\{?\w+\}?)*"|'[^']*'|(?:\\.|\$\{?\w+\}?|[^\s|;&<>()"'\\$`])+)+""")
+PREFIX = r"(?:\s*(?:!|\{|\(|command(?:\s+-p)?(?=\s)|env(?=\s)))*"
 OPTS = r"(?:\s+(?:-[qvz]+|--quiet|--silent|--verbose|--zero-terminated))*"
-COUNT = r"\s+(?:-(?:n\s*\+?0*1|0*1)|--lines(?:=|\s+)\+?0*1)(?![0-9])"
-SHAPE = re.compile(r"(?<![\w-])grep\b.*\|&?" + PREFIX + r"\s*head" + OPTS + COUNT)
+COUNT = r"\s+(?:-(?:n\s*\+?0*1|0*1)|--lines(?:=|\s+)\+?0*1)(?=[\s|;&)}`\"']|$)"
+SHAPE = re.compile(r"(?<![\w\-\\/])(?!(?<=['\"])grep['\"])grep\b.*\|&?" + PREFIX + r"\s*head" + OPTS + COUNT)
 MARK = re.compile(r"# grep-head-ok: \S")
 HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_0-9]+))")
 CARRY = re.compile(r"(?:\||\|&|&&)$")   # unquoted operators that carry a command on past its newline
@@ -488,12 +488,24 @@ grep x "$f" | {fd}>out head -1
 grep x "$f" | head {fd}>out -1
 grep x "$f" >| head -1
 grep x "$f" | head 2>&1 -12
+grep x "$f" | &>>"out file" head -1
+grep x "$f" | head &>>"out file" -1
+printf '%s\n' x >"$(grep x "$f" | head -1)"
+grep x "$f" | head >out\ file -1
+grep x "$f" | head >"out\" file" -1
+\grep x "$f" | head -1
+'grep' x "$f" | head -1
+/usr/bin/grep x "$f" | head -1
+grep x "$f" | head -1x
+grep x "$f" | head -n 1x
+grep x "$f" | envhead -1
+grep x "$f" | commandhead -1
 FX
-want=""; for n in $(seq 1 202); do case " 6 7 10 12 19 93 95 96 97 99 101 103 104 105 108 109 115 117 119 120 121 122 123 125 127 129 133 135 137 138 141 143 150 152 153 155 157 158 160 161 177 178 179 180 181 182 183 184 185 186 187 188 201 202 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
+want=""; for n in $(seq 1 214); do case " 6 7 10 12 19 93 95 96 97 99 101 103 104 105 108 109 115 117 119 120 121 122 123 125 127 129 133 135 137 138 141 143 150 152 153 155 157 158 160 161 177 178 179 180 181 182 183 184 185 186 187 188 201 202 208 209 210 211 212 213 214 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
 got=$(hits "$TMP/fx.sh" | cut -d: -f2 | tr '\n' ' ')
-[ "$got" = "$want" ] && pass "fixture: 148 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern; #630 r1: a line carried on by a trailing | or |&, past a comment line too; a line after a comment ending in a backslash; a marker in quoted text; #630 r2: a # after a quoted part or an escaped space, a command name or option split by backslash-newline, a quote running over lines with a marker-like line in it, a quote in a heredoc body, a heredoc body holding the shape, \"\$( … )\" nesting, an escaped quote in \$'…', a top-level pipe or |& carried over a newline and over comment lines; #630 r6 (the claim): a redirection attached to head or its option (head</dev/stdin -1), >|, &>, {fd}> and a quoted target, before or after head; a # inside \${ … } (a quoted \" #\" in \"\${ … }\" too), { } and ( ) groups over newlines (found at the grep), command/env/!/{/(/redirections before head, -q and redirections after it, -n 01, -n +1, --lines=1, --lines 1; #630 r4: a newline inside a backtick substitution, backticks inside double quotes (a quoted # in them), a case ) inside backticks; #630 r3: a # right after a closing \"\$( … )\" or \$( … )); a quoted | in a pattern, a continuation line (found at its first line), a grep bounded by -m1, \$# and a quoted ' #' (neither is a comment); not found: head -n 10 / --lines=12 / -n +12, a clobber into a file named head (>| head), head 2>&1 -12, a function body's lines (no group), the spellings NOT covered (gr''ep, \\head, /usr/bin/head, \$'gr\\x65p', 'head'), a # after a subshell's ), a || carried line with no head, heredoc bodies and their lines, pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
+[ "$got" = "$want" ] && pass "fixture: 153 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern; #630 r1: a line carried on by a trailing | or |&, past a comment line too; a line after a comment ending in a backslash; a marker in quoted text; #630 r2: a # after a quoted part or an escaped space, a command name or option split by backslash-newline, a quote running over lines with a marker-like line in it, a quote in a heredoc body, a heredoc body holding the shape, \"\$( … )\" nesting, an escaped quote in \$'…', a top-level pipe or |& carried over a newline and over comment lines; #630 r6 (the claim): a redirection attached to head or its option (head</dev/stdin -1), >|, &>, {fd}> and a quoted target, before or after head; a # inside \${ … } (a quoted \" #\" in \"\${ … }\" too), { } and ( ) groups over newlines (found at the grep), command/env/!/{/(/redirections before head, -q and redirections after it, -n 01, -n +1, --lines=1, --lines 1; #630 r4: a newline inside a backtick substitution, backticks inside double quotes (a quoted # in them), a case ) inside backticks; #630 r3: a # right after a closing \"\$( … )\" or \$( … )); a quoted | in a pattern, a continuation line (found at its first line), a grep bounded by -m1, \$# and a quoted ' #' (neither is a comment); not found: head -n 10 / --lines=12 / -n +12, a clobber into a file named head (>| head), head 2>&1 -12, a function body's lines (no group), the spellings NOT covered (gr''ep, \\head, /usr/bin/head, \$'gr\\x65p', 'head'), a # after a subshell's ), a || carried line with no head, heredoc bodies and their lines, pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
   || fail "fixture: expected lines '$want', got '$got'"
-grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 202 ] && pass "control: the fixture has its 202 lines" || fail "fixture lines: $(cat "$TMP/n")"
+grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 214 ] && pass "control: the fixture has its 214 lines" || fail "fixture lines: $(cat "$TMP/n")"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
 # SIGPIPE ignored (as in heavy-run's units: grep's write fails, rc 2) and with it default (grep dies of it, 141); the same

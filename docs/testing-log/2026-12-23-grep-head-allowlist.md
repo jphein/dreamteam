@@ -252,3 +252,25 @@ back) give 6 passed, 2 failed (the fixture case and the scan control, with `scri
 8/0. **Mutants:** four repointed to the blanking and to `env_command()` (one, "a grep bounded by -m1 is excused",
 had gone stale by the same change). Seven new: blanking cut instead of same-length; `&>`, `{fd}>`, `>|`, a
 double-quoted target; `env -u/-C` take no operand; the old `env` filter put back. 58 in all, every one applies once.
+
+## Cross-model round 1 of #638 (CHANGES, six points)
+
+- (1) `&>>` had no fixture line: two added (before and after `head`, with a quoted target).
+- (2) **A redirection target holding `$( … )` was blanked whole**, pipeline and all
+  (`printf '%s\n' x >"$(grep x "$f" | head -1)"` was not found). A target now blanks only when it holds no command
+  substitution: a double-quoted target is plain characters, escapes and `$NAME` / `${NAME}`; a `$(`, a `$((` or a
+  backtick ends the match, so the line is read as code.
+- (3) **An escaped target** (`>out\ file`, `>"out\" file"`) ended at the escape. A backslash and the character after
+  it are now one unit, unquoted and inside double quotes.
+- (4) **Excluded grep names were reported** (`\grep`, `'grep'`, `/usr/bin/grep`). The grep word now needs no `\`, `/`
+  or word character before it, and is not a name quoted on both sides. A Python string such as
+  `cmd = "grep x f | head -1"` is still found (a quote before it, a space after).
+- (5) **A count ran on** (`head -1x`, `head -n 1x`): the count must now end at whitespace, the end, `|`, `;`, `&`,
+  `)`, `}`, a backtick or a quote.
+- (6) **A wrapper glued to `head`** (`envhead -1`, `commandhead -1`) read as `env head`: `command [-p]` and `env` now
+  need whitespace after them.
+
+Fixture 214 lines (12 new: five found, seven not). Red first against the round-1 head: 205–207 missed and 208–214
+reported, matching the review line for line. Suite 8/0. **Mutants:** six new (one per rule; the two grep-name rules
+apart), four repointed ("pgrep counts as grep", "head -12 counts as head -1", "command/env before head missed",
+"a double-quoted target is cut"). 64 in all, every one applies once.
