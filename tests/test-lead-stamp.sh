@@ -32,7 +32,7 @@ cat > "$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # stub: gh api [-X POST] <path> [-F body=@file]
 [ "$1" = api ] || exit 9; shift
-if [ "$1" = -X ]; then shift 2; f="${3#body=@}"; cp -- "$f" "$FAKE_GH/posted.md"; echo '{"id": 9000000001}'; exit 0; fi
+if [ "$1" = -X ]; then shift 2; f="${3#body=@}"; cp -- "$f" "$FAKE_GH/posted.md"; if [ -f "$FAKE_GH/postresp" ]; then cat "$FAKE_GH/postresp"; else echo '{"id": 9000000001}'; fi; exit 0; fi
 case "$1" in
   # pr.next.json / rounds.next: what the SECOND read sees (a head or a round that moved while the signer worked)
   repos/o/r/pulls/7) cat "$FAKE_GH/pr.json"; if [ -f "$FAKE_GH/pr.next.json" ]; then mv "$FAKE_GH/pr.next.json" "$FAKE_GH/pr.json"; fi ;;
@@ -40,6 +40,7 @@ case "$1" in
   repos/o/r/issues/7/comments\?*) echo '[]' ;;
   repos/o/r/issues/comments/9000000001)
     [ -f "$FAKE_GH/readfail" ] && { echo "stub gh: 502" >&2; exit 1; }
+    [ -f "$FAKE_GH/readlist" ] && { echo '[{"body": "sen-stamp: x"}]'; exit 0; }   # a non-empty list: no "or {}" rescue
     if [ -f "$FAKE_GH/tamper" ]; then sed -f "$FAKE_GH/tamper" "$FAKE_GH/posted.md" | jq -Rs '{body: .}'
     else jq -Rs '{body: .}' "$FAKE_GH/posted.md"; fi ;;
   *) echo "stub gh: $1" >&2; exit 1 ;;
@@ -59,6 +60,7 @@ cat > "$T/bin/agent-mail" <<'EOF'
 #!/usr/bin/env bash
 # stub: agent-mail send <to> <text>; one line per call in mail.log; mailfail makes it fail like raven and ssh both did
 [ -f "$FAKE_GH/mailfail" ] && { echo "agent-mail: raven did not take it; ssh fallback failed" >&2; exit 5; }
+[ -f "$FAKE_GH/mailsleep" ] && exec sleep 30
 printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$FAKE_GH/mail.log"
 EOF
 chmod +x "$T/bin/gh" "$T/bin/xreview" "$T/bin/tmux"
@@ -81,7 +83,7 @@ roundlog() {   # roundlog <n> <head> <verdict line> [model]
 }
 run_ls() { python3 -I "$LS" "$@" > "$T/out" 2> "$T/err"; echo $?; }
 reset() {
-  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail"
+  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail" "$T/gh/postresp" "$T/gh/readlist" "$T/gh/mailsleep"
   echo 3 > "$T/gh/rounds"; printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"; FAKE_PANE=spire:0.0
 }
 
@@ -458,5 +460,29 @@ ok "--sen-stamp: a failed mail is exit 6 with the line to send by hand (rc $rc)"
 reset; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb --dry-run)
 ok "--sen-stamp --dry-run prints the line and the mail, posts and sends nothing (rc $rc)" \
   '[ "$rc" = 0 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ] && grep -qx "sen-stamp: $HEAD" "$T/out" && grep -qF "mail lane@hostb:" "$T/out"'
+
+# xreview #623 r1: a live POST whose answer is not a comment (null, no id) never reaches the mail; every failure after
+# a post is exit 4; the address is the whole string; a mail that cannot run or hangs is exit 6.
+for resp in 'null' '{}' '{"id": null}' '{"id": "9000000001"}' '[]'; do
+  reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; printf '%s' "$resp" > "$T/gh/postresp"
+  rc=$(run_ls o/r#7 --mail lane@hostb)
+  ok "r1#1: a signed stamp whose POST answers $resp: exit 4, nobody mailed (rc $rc)" '[ "$rc" = 4 ] && [ "$(mails)" = 0 ]'
+  reset; printf '%s' "$resp" > "$T/gh/postresp"
+  rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+  ok "r1#1: a sen-stamp whose POST answers $resp: exit 4, nobody mailed (rc $rc)" '[ "$rc" = 4 ] && [ "$(mails)" = 0 ]'
+done
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; touch "$T/gh/readlist"
+rc=$(run_ls o/r#7 --mail lane@hostb)
+ok "r1#2: a read-back that answers a JSON list is exit 4, not a crash, nobody mailed (rc $rc)" '[ "$rc" = 4 ] && [ "$(mails)" = 0 ]'
+reset; touch "$T/gh/readlist"; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "r1#2: …and for a sen-stamp (rc $rc)" '[ "$rc" = 4 ] && [ "$(mails)" = 0 ]'
+reset; rc=$(run_ls o/r#7 --sen-stamp "--mail=-x@host")
+ok "r1#3: --mail=-x@host (an option-shaped address) is usage, nothing posted (rc $rc)" '[ "$rc" = 22 ] && [ ! -e "$T/gh/posted.md" ]'
+reset; rc=$(run_ls o/r#7 --sen-stamp --mail "lane@hostb"$'\n')
+ok "r1#3: an address with a trailing newline is usage, nothing posted (rc $rc)" '[ "$rc" = 22 ] && [ ! -e "$T/gh/posted.md" ]'
+reset; rc=$(AGENT_MAIL="$T/bin/no-such-mailer" run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "r1#5: a mail program that is not there is exit 6, the stamp posted (rc $rc)" '[ "$rc" = 6 ] && [ -f "$T/gh/posted.md" ] && grep -q "was NOT mailed" "$T/err"'
+reset; touch "$T/gh/mailsleep"; t0=$(date +%s); rc=$(AGENT_MAIL_TIMEOUT=1 run_ls o/r#7 --sen-stamp --mail lane@hostb); t1=$(date +%s)
+ok "r1#5: a mail that hangs is cut at AGENT_MAIL_TIMEOUT: exit 6 within seconds (rc $rc, $((t1 - t0)) s)" '[ "$rc" = 6 ] && [ $((t1 - t0)) -lt 10 ] && grep -q "TimeoutExpired" "$T/err"'
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

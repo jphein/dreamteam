@@ -34,32 +34,48 @@ A stamp was a PR comment only, and nothing told the lane that gates the PR. The 
 
 ## Red first
 
-- The suite at the head: 195 passed, 0 failed. The 31 existing signed-stamp calls now pass `--mail lane@hostb`.
-- The same suite against main's `lead-stamp`: 139/56.
+- The suite at the head: 211 passed, 0 failed. The 31 existing signed-stamp calls now pass `--mail lane@hostb`.
+- The same suite against main's `lead-stamp`: 141/70.
   - The red that matters is "a stamp with no --mail is refused". Main posts that stamp and exits 0.
-  - The other 55 fail because main has no `--mail` (usage 22).
-- New cases, with an `agent-mail` stub that logs each send or fails on demand:
+  - The rest fail because main has no `--mail` (usage 22).
+- Against the round-1 signer (c4da83da): 201/10. Those 10 are the r1 cases below.
+- New cases, with an `agent-mail` stub that logs each send, fails, or hangs on demand:
   - One mail with the exact line after a signed stamp, and one after a sen-stamp.
   - No `--mail`: usage, nothing posted, nothing mailed.
-  - Seven bad addresses refused.
-  - A failed mail is exit 6, with the line in stderr.
-  - A failed or altered read-back is exit 4 with no mail.
+  - Bad addresses refused: seven shapes, plus `--mail=-x@host` and a trailing newline (r1 #3).
+  - A failed mail is exit 6, with the line in stderr. A mail program that is missing is also exit 6, and so is one
+    that hangs past `AGENT_MAIL_TIMEOUT` (r1 #5).
+  - A failed or altered read-back is exit 4 with no mail. A read-back that answers a JSON list is exit 4, not a crash
+    (r1 #2).
+  - A live POST that answers `null`, `{}`, `{"id": null}`, a string id or a list: exit 4, nobody mailed, in both modes
+    (r1 #1). At r1 the null and string answers mailed an unverified stamp.
   - Dry runs post and send nothing.
   - A refused stamp mails nobody, and a ruling with `--mail` is refused.
   - A sen-stamp outside the lead's pane is refused, and a moved head is refused.
   - pr-merge.sh's own sed reader takes the posted sen-stamp line as the head.
-- `tests/perturb-lead-stamp-mail.sh` (by hand): baseline green, then 10 red, 0 still green, 0 not applied. Each rule's
-  mutant turns the suite red:
-  - `--mail` not required;
-  - any text taken as a lane;
-  - a failed mail exits 0;
-  - a signed stamp mails before its read-back;
-  - a sen-stamp mails before its read-back;
-  - a dry run sends;
-  - a short sha in the sen-stamp line;
-  - one head read;
-  - a ruling may carry `--mail`;
-  - a short sha in the mail.
+- `tests/perturb-lead-stamp-mail.sh` (by hand): baseline green, then 15 red, 0 still green, 0 not applied, 0 harness
+  errors.
+  - A mutant counts as red only when the suite exits non-zero with FAIL lines its summary counts. A crash is a harness
+    error, never a kill (r1 #5).
+  - Mutants:
+    - `--mail` not required;
+    - any text taken as a lane;
+    - `match` instead of `fullmatch`;
+    - a failed mail exits 0;
+    - no mail timeout;
+    - a signed stamp mails before its read-back;
+    - a sen-stamp mails before its read-back;
+    - a dry run sends;
+    - a POST answer with no id taken as posted;
+    - the preview branch keyed on `got is None`;
+    - a read-back shape neither refused nor caught;
+    - a short sha in the sen-stamp line;
+    - one head read;
+    - a ruling may carry `--mail`;
+    - a short sha in the mail.
+
+The head is read twice, and a move seen between the reads refuses. This is not atomic: a push after the second read
+(or A→B→A) is not seen. `pr-merge.sh --gated-sha` checks the head against the stamp at merge time (r1 #4).
 
 ## Not covered
 
