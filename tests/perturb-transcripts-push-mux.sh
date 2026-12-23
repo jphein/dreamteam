@@ -43,8 +43,12 @@ mut "budget on the raw clock"               tp  's/ \] || \[ \$(( now - MUXSPENT
 mut "setup time not taken off the clock"    tp  's/then MUXSPENT=\$(( mx1 - mx0 )); else/then MUXSPENT=0; else/'
 # xreview r1 of PR 621: a nonzero clock origin (finding 4) and the seam failing closed (findings 1-2)
 mut "setup start not subtracted"            tp  's/then MUXSPENT=\$(( mx1 - mx0 )); else/then MUXSPENT=$(( mx1 )); else/'
-mut "a failed reading leaves the budget open" tp 's/    if \[ -z "\$now" \] || \[ \$(( now/    if [ $(( now/'
-mut "a failed clock exit ignored"           tp  's/ <\/dev\/null 2>\/dev\/null) || return 1$/ <\/dev\/null 2>\/dev\/null)/'
+mut "a failed reading leaves the budget open" tp 's/ || \[ -z "\$now" \] || / || /'
+mut "a failed clock exit ignored"           tp  's/ | timeout -k 1 "\$cs" cat) || return 1$/ | timeout -k 1 "$cs" cat)/'
+# xreview r2 of PR 621: a clock child holding the output pipe (finding 1), a failed setup reading latched (finding 2)
+mut "clock output read without a bound"    tp  's/ | timeout -k 1 "\$cs" cat) || return 1$/) || return 1/'
+mut "a failed setup reading not latched"   tp  's/ else MUXSPENT=0; CLOCKBAD=1; fi$/ else MUXSPENT=0; fi/'
+mut "the latch not consulted"              tp  's/    if \[ "\$CLOCKBAD" = 1 \] || /    if /'
 mut "no whole-number check"                 tp  's/^  \[\[ "\$v" =~ \^\[0-9\]{1,12}\$ \]\] || return 1$/  :/'
 mut "no clock timeout"                      tp  's/v=\$(timeout -k 1 "\$cs" "\$TRANSCRIPTS_CLOCK_CMD"/v=$("$TRANSCRIPTS_CLOCK_CMD"/'
 mut "pass clock ignores its seam"           tp  's/^  if \[ -z "\${TRANSCRIPTS_CLOCK_CMD:-}" \]; then printf/  if true; then printf/'

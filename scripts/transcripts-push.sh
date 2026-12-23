@@ -88,17 +88,21 @@ umask 077
 # (TimeoutStartSec=45min = 2700 s, +60 s), so the master of a killed run still ends by itself; a leftover run dir is
 # reclaimed only after the master's sleep is long gone (50 min > 2760 s).
 MUX_SLEEP_S=2760; MUX_STALE_MIN=50; MUX_NS=dreamteam-transcripts-push-mux
-MUX=(); MUXE=""; MUXSPENT=0
+MUX=(); MUXE=""; MUXSPENT=0; CLOCKBAD=0
 # the pass clock in whole seconds: $SECONDS, or what TRANSCRIPTS_CLOCK_CMD prints (a test seam: the suite drives the
 # budget decision without wall time, which flaked under gate load, Flow fcc171b1)
-# The seam fails CLOSED (xreview PR 621 r1): a clock command that exits non-zero, outlives
-# TRANSCRIPTS_CLOCK_SECS (5), or prints anything but a whole number makes pass_now print nothing and return 1;
-# its callers then count no setup time and treat the budget as spent (the first batch still runs).
+# A clock that does not ANSWER fails CLOSED (xreview PR 621 r1-r2): a clock command that exits non-zero, outlives
+# TRANSCRIPTS_CLOCK_SECS (5), leaves a child holding its output past that bound, or prints anything but a whole
+# number makes pass_now print nothing and return 1; one such reading at the setup latches the budget as spent
+# (CLOCKBAD) for the whole pass, and one in the batch loop ends it (the first batch always runs).
+# A clock that answers WRONGLY is not caught: a seam printing a constant, or running backwards, overrides the
+# budget. It is a test seam only; production never sets TRANSCRIPTS_CLOCK_CMD (unset or empty = $SECONDS).
 pass_now() {
   local v cs
   if [ -z "${TRANSCRIPTS_CLOCK_CMD:-}" ]; then printf '%s\n' "$SECONDS"; return 0; fi
   cs="${TRANSCRIPTS_CLOCK_SECS:-5}"; [[ "$cs" =~ ^[1-9][0-9]{0,2}$ ]] || cs=5
-  v=$(timeout -k 1 "$cs" "$TRANSCRIPTS_CLOCK_CMD" </dev/null 2>/dev/null) || return 1
+  # the output is read through a bounded cat: a child of the clock that keeps the pipe open is not waited for
+  v=$(timeout -k 1 "$cs" "$TRANSCRIPTS_CLOCK_CMD" </dev/null 2>/dev/null | timeout -k 1 "$cs" cat) || return 1
   [[ "$v" =~ ^[0-9]{1,12}$ ]] || return 1
   printf '%s\n' "$((10#$v))"
 }
@@ -215,8 +219,9 @@ case "$DEST" in
     mx0=$(pass_now) || mx0=""
     mux_open "${XDG_RUNTIME_DIR:-$HOME/.cache}" || echo "transcripts-push: no shared ssh master this run; each ssh call logs in on its own" >&2
     mx1=$(pass_now) || mx1=""
-    # a failed clock reading takes nothing off (the setup then counts against the budget: closed, not open)
-    if [ -n "$mx0" ] && [ -n "$mx1" ]; then MUXSPENT=$(( mx1 - mx0 )); else MUXSPENT=0; fi
+    # a failed clock reading takes nothing off and latches the budget as spent for the pass (xreview PR 621 r2 #2):
+    # a clock that fails here and then recovers does not reopen it
+    if [ -n "$mx0" ] && [ -n "$mx1" ]; then MUXSPENT=$(( mx1 - mx0 )); else MUXSPENT=0; CLOCKBAD=1; fi
     rssh 60 "$rhost" test -d "$rpath" -a -w "$rpath" >/dev/null 2>&1 \
       || { check_line "$CHECK" fail "destination $DEST unreachable or not a writable directory" "$OWNER"; exit $?; }
     ;;
@@ -446,7 +451,7 @@ i=0; started=0
 while [ "$i" -lt "${#RECS[@]}" ]; do
   if [ "$started" -gt 0 ]; then
     now=$(pass_now) || now=""   # no reading = the budget is spent (fail closed)
-    if [ -z "$now" ] || [ $(( now - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
+    if [ "$CLOCKBAD" = 1 ] || [ -z "$now" ] || [ $(( now - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
   fi
   : > "$batch"; bsz=0
   while [ "$i" -lt "${#RECS[@]}" ]; do
