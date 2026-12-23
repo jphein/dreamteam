@@ -79,8 +79,8 @@ count). A line whose first non-blank character is `#` is a comment. `pgrep`, `zg
 count. A grep bounded by `-m1` is a hit too: the fix is `| sed -n 1p`, which never depends on the bound.
 
 **Not covered (lexical):** a grep and a head joined only through a heredoc, a variable or a function are not seen; a
-`head -1` reached through an alias or `$cmd` is not seen. A line holding the marker anywhere, even inside a string, is
-excused.
+`head -1` reached through an alias or `$cmd` is not seen. (Until round 1 a marker anywhere on the line, even in a
+string, excused it; see below.)
 
 **The fixture** has 97 lines. Lines 1 to 89 are #628's fixture as it stood at round 7, so every shape a review round
 named is a line here; 84 of them are found and five are not (pgrep, a comment, `head -12`, a line marked with a reason,
@@ -102,3 +102,34 @@ copied, so a mutant can put a real line back): pgrep counts as grep · comments 
 reason · continuations are not joined · head -12 counts as head -1 · `|&` is not a pipe into head · `head -n1` with no
 space is missed · a grep bounded by -m1 is excused (the old rule) · one real line back in tests/ · one real line back
 in scripts/ (which also shows scripts/ is scanned). 10 red, 0 still green, 0 not applied.
+
+## Cross-model round 1 (#630, MERGE-AFTER-FIXES, six points)
+
+1. **A pipeline carried on by a trailing `|` or `|&`** (no backslash) escaped. A command line now joins the next
+   physical line when its code ends in an odd backslash or in `|`, `|&`, `||` or `&&`; comment and blank lines between
+   join as nothing.
+2. **A comment ending in a backslash** was joined to the next line and the whole skipped as a comment, though bash runs
+   that next line. Comments are now cut per physical line, before any joining: a `#` that begins a word outside quotes
+   starts one (`$#` and a quoted `#` do not), and it carries nothing on.
+3. **A marker inside quoted text** excused a real pipeline after it. The marker now counts only in a comment.
+4. **Symlinks** under `scripts/` and in `tests/` were left out (`find -type f`). The listing now follows them
+   (`find -L`): a symlinked file, or a file in a symlinked dir, is read where it points.
+5. **The scan failed open:** `mapfile < <(…)` dropped the lint's status, so a crash read as no hits. The scan is now
+   one function, `verdict`, whose status separates clean (0), hits (1), a failed listing (3), a failed lint (4) and a
+   tree under the floor (5); only 0 passes.
+6. **Exit status of the lane-style `sed` rewrites:** the final `sed` returns 0 on no match where `grep | head` under
+   pipefail returned 1. The review found it safe for this caller (no `-e`, the values are checked by regex after), as
+   the table above says; no change.
+
+**Fixture** 111 lines: 14 new (lines 98 to 111): found are a `|` carry, a `|&` carry, a carry past a comment line, the
+line after a backslash-ended comment, a quoted marker before a real pipeline, `$#` unquoted before a pipeline, and a
+quoted ` #` in a pattern; not found are the carried lines themselves (reported at the first line), the comment lines, and a
+`||` carry with no head. Against round 1's lint the new lines 98, 100, 102, 106 and 107 are not found (the suite red, 6/2).
+**Scan controls** (new): a temporary tree with a symlinked file in `scripts/`, one in `tests/`, and a symlinked dir;
+all three are reported. A lint that exits 2 gives status 4, and a listing of a missing tree gives 3; neither passes.
+Suite 8/0.
+
+**Mutants** (ten new, three repointed at the new code): a pipe at the end does not carry · `|&` at the end does not
+carry · a comment's backslash carries · a marker in quoted text counts · `$#` starts a comment · a quoted `#` starts a
+comment · symlinks in scripts/ not followed · symlinks in tests/ not followed · a failed lint is a pass · a failed
+listing is a pass. 20 red, 0 still green, 0 not applied.
