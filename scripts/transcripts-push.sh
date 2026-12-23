@@ -68,7 +68,7 @@
 # Environment: TRANSCRIPTS_SRC (default ~/.claude/projects), TRANSCRIPTS_MOUNT, TRANSCRIPTS_APPEND (0; 1 = append mode),
 #   TRANSCRIPTS_VERIFY_H (24; append mode: hours between verify cycles, 0 = never), TRANSCRIPTS_VERIFY_CHUNK_MB (2048), TRANSCRIPTS_VERIFY_CHUNK_S (1200), TRANSCRIPTS_MAX_MB (300; append mode 999999),
 #   TRANSCRIPTS_MIN_FREE_GB (15), TRANSCRIPTS_DEST_TIMEOUT (60), TRANSCRIPTS_QUIET_S (120; append mode 0), TRANSCRIPTS_PASS_BUDGET_S (360), TRANSCRIPTS_BATCH_MB (32), TRANSCRIPTS_PARTIAL_DIR (a remote destination only), TRANSCRIPTS_ORIGIN (syncthing; off = send other hosts' too). Test seams: TRANSCRIPTS_MOUNTPOINT_CMD,
-#   TRANSCRIPTS_SSH, TRANSCRIPTS_ST_CONFIG, TRANSCRIPTS_ST_API (scripts/lib/st_origin.py). State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/transcripts-push.{dest,cut,lock}.
+#   TRANSCRIPTS_SSH, TRANSCRIPTS_CLOCK_CMD, TRANSCRIPTS_ST_CONFIG, TRANSCRIPTS_ST_API (scripts/lib/st_origin.py). State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/transcripts-push.{dest,cut,lock}.
 # Exit: 0 line published (any status) / init done · 1 line not published · 22 bad arguments · 75 lock held.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -89,6 +89,9 @@ umask 077
 # reclaimed only after the master's sleep is long gone (50 min > 2760 s).
 MUX_SLEEP_S=2760; MUX_STALE_MIN=50; MUX_NS=dreamteam-transcripts-push-mux
 MUX=(); MUXE=""; MUXSPENT=0
+# the pass clock in whole seconds: $SECONDS, or what TRANSCRIPTS_CLOCK_CMD prints (a test seam: the suite drives the
+# budget decision without wall time, which flaked under gate load, Flow fcc171b1)
+pass_now() { if [ -n "${TRANSCRIPTS_CLOCK_CMD:-}" ]; then "$TRANSCRIPTS_CLOCK_CMD"; else printf '%s\n' "$SECONDS"; fi; }
 # rssh <secs> <host> <remote command words…>: ONE ssh call, bounded. A call that rides the master is bounded first by
 # MUX_CLIENT_SECS (30, never above <secs>): ConnectTimeout does not cover the mux protocol, so a master that answered
 # -O check and then wedges would hold a client forever. On a timeout or an ssh failure (124, 137, 255) the call is
@@ -199,9 +202,9 @@ case "$DEST" in
     rhost="${DEST%%:*}"; rpath="${DEST#*:}"
     BOX="$rhost"; trap 'mux_close' EXIT
     # the time the master takes to open (or to fail) is NOT part of the pass budget: MUXSPENT is taken off the clock
-    mx0=$SECONDS
+    mx0=$(pass_now)
     mux_open "${XDG_RUNTIME_DIR:-$HOME/.cache}" || echo "transcripts-push: no shared ssh master this run; each ssh call logs in on its own" >&2
-    MUXSPENT=$(( SECONDS - mx0 ))
+    MUXSPENT=$(( $(pass_now) - mx0 ))
     rssh 60 "$rhost" test -d "$rpath" -a -w "$rpath" >/dev/null 2>&1 \
       || { check_line "$CHECK" fail "destination $DEST unreachable or not a writable directory" "$OWNER"; exit $?; }
     ;;
@@ -429,7 +432,7 @@ rc=0; sent=0; left=0; vanished=0; batch="$act"; declare -A given=()
 mapfile -d '' -t RECS < <(sort -z -n "$list")
 i=0; started=0
 while [ "$i" -lt "${#RECS[@]}" ]; do
-  if [ "$started" -gt 0 ] && [ $(( SECONDS - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
+  if [ "$started" -gt 0 ] && [ $(( $(pass_now) - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
   : > "$batch"; bsz=0
   while [ "$i" -lt "${#RECS[@]}" ]; do
     rec=${RECS[$i]}; i=$((i + 1)); printf '%s\0' "${rec#* }" >> "$batch"; given["${rec#* }"]=1; bsz=$(( bsz + ${rec%% *} ))
