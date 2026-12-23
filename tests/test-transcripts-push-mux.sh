@@ -283,7 +283,7 @@ RSY=$(command -v rsync); mkdir -p "$T/slowbin" "$T/src6/p"
 printf '#!/bin/sh\nc=$(cat "%s/clock"); echo $((c + 4)) > "%s/clock"\nexec %s "$@"\n' "$T" "$T" "$RSY" > "$T/slowbin/rsync"
 printf '#!/bin/sh\nexec cat "%s/clock"\n' "$T" > "$T/bin/clock"; chmod +x "$T/slowbin/rsync" "$T/bin/clock"
 for n in 1 2 3 4 5 6; do head -c 1100000 /dev/zero | tr '\0' x > "$T/src6/p/b$n.jsonl"; done
-bud() { echo 0 > "$T/clock"; OUT=$(PATH="$T/slowbin:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=6 TRANSCRIPTS_CLOCK_CMD="$T/bin/clock" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?; }
+bud() { echo "${ORIGIN:-0}" > "$T/clock"; OUT=$(PATH="$T/slowbin:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=6 TRANSCRIPTS_CLOCK_CMD="${CLK:-$T/bin/clock}" TRANSCRIPTS_CLOCK_SECS=1 TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?; }
 reset; TRANSCRIPTS_MUX_LIB="$T/nonexistent.sh" bud; REF="$OUT"
 reset; MSSH_FAIL_MASTER=1 MSSH_MASTER_TICK=3 bud; GOT="$OUT"
 chk "the reference run (library disabled) really is budget-limited: some batches not started, a warn" 'case "$REF" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 2 copied this pass to $DEST; 4 not started, left for the next pass"*) true;; *) false;; esac'
@@ -295,8 +295,33 @@ chk "a stalled -O exit at the end (teardown) is not counted either" '[ "$OUT" = 
 #   control on the real clock (no seam): rsync takes 2 s a batch, budget 1 s; the first batch always starts and load
 #   only adds time, so exactly 1 is copied however busy the host is
 mkdir -p "$T/slowbin2"; printf '#!/bin/sh\nsleep 2\nexec %s "$@"\n' "$RSY" > "$T/slowbin2/rsync"; chmod +x "$T/slowbin2/rsync"
-reset; OUT=$(PATH="$T/slowbin2:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=1 TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null)
+#   (xreview PR 621 r1 #5: the seam is taken out of the control's environment, even when the caller exported one)
+printf '#!/bin/sh\necho 0\n' > "$T/bin/clk-zero"; chmod +x "$T/bin/clk-zero"
+reset; OUT=$(export TRANSCRIPTS_CLOCK_CMD="$T/bin/clk-zero"; PATH="$T/slowbin2:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=1 TRANSCRIPTS_SSH="$T/bin/mssh" env -u TRANSCRIPTS_CLOCK_CMD bash "$TP" 2>/dev/null)
 chk "without the seam the pass clock is the real one: budget 1 s, 2 s batches, 1 copied and 5 not started" 'case "$OUT" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 1 copied this pass to $DEST; 5 not started, left for the next pass"*) true;; *) false;; esac'
+
+#   xreview PR 621 r1 #4: time before the master's setup counts against the budget. The fake clock starts at 2 (the
+#   pass already ran 2 s): batches at 2 and then 6 >= 6 stop, 1 copied, whether the master open took 3 s or none.
+ONE='case "$OUT" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 1 copied this pass to $DEST; 5 not started, left for the next pass"*) true;; *) false;; esac'
+reset; ORIGIN=2 TRANSCRIPTS_MUX_LIB="$T/nonexistent.sh" bud
+chk "a pass clock that starts at 2 (time before setup): 1 copied, 5 not started" "$ONE"
+reset; ORIGIN=2 MSSH_MASTER_TICK=3 bud
+chk "the same with a master open of 3 s: only the setup is taken off, the 2 s before it still count" "$ONE"
+#   xreview PR 621 r1 #1-#2: a seam that fails, hangs, or prints no whole number fails CLOSED: the budget counts as
+#   spent, so only the first batch (always started) runs; never all six, never an arithmetic error
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/clk-fail"
+printf '#!/bin/sh\necho abc\n' > "$T/bin/clk-junk"
+printf '#!/bin/sh\necho 3\nexit 1\n' > "$T/bin/clk-numfail"
+printf '#!/bin/sh\necho 1/0\n' > "$T/bin/clk-div"
+printf '#!/bin/sh\nsleep 8\necho 0\n' > "$T/bin/clk-hang"
+#   flaky: answers 0 the first time (before the master's setup), then fails: the setup's span is not a huge number
+#   taken off every later reading
+printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -eq 0 ] && echo 0 || exit 1\n' "$T" "$T" > "$T/bin/clk-flaky"
+chmod +x "$T/bin/clk-fail" "$T/bin/clk-junk" "$T/bin/clk-numfail" "$T/bin/clk-div" "$T/bin/clk-hang" "$T/bin/clk-flaky"
+for c in fail junk numfail div hang flaky; do
+  reset; rm -f "$T/flaky"; CLK="$T/bin/clk-$c" bud
+  chk "a seam clock that $c: fails closed (1 copied, 5 not started)" "$ONE"
+done
 
 # ===== 9. xreview r1 #3: the base must be a trusted, non-replaceable path
 reset; mkdir -p "$T/wa"; chmod 777 "$T/wa"; mkdir -m 700 "$T/wa/xrd"; XDG_RUNTIME_DIR="$T/wa/xrd" run
