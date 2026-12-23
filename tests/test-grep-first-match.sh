@@ -1,14 +1,19 @@
 #!/bin/bash
-# The first-match shape `grep … | head -1` is not used in tests/ (Flow 1bc19222, after 6f636d30).
+# The first-match shape `grep … | head -1` is not used in tests/ or scripts/ (Flow 1bc19222, Flow 76d7fdfa).
 #
 # Why: head exits after its first line. When grep still has output to write, the write fails. Where SIGPIPE is ignored
 # (a systemd unit, as heavy-run starts full runs) grep exits 2 with "grep: write error: Broken pipe"; where it is
 # default grep dies of the signal (141). Under pipefail either one fails the pipeline, so a check built on it goes red
-# at random (test-transcripts-push-mux, 2026-12-23: 33/24 in a full run, 57/0 alone). `grep -m1` stops by itself after
-# its first match, writes once and exits 0: nothing is left to break.
+# at random (test-transcripts-push-mux, 2026-12-23: 33/24 in a full run, 57/0 alone). The fix is `| sed -n 1p`, which
+# prints the first line and reads to the end, or `${x%%$'\n'*}` on a captured value.
 #
-# The lint: a grep with no -m/--max-count in the same pipeline segment, piped into `head -1` / `head -n 1`. pgrep,
-# zgrep and other *grep names do not count. A line whose first non-blank character is # is a comment.
+# The lint is an ALLOWLIST, with no reading of grep's options: a line (backslash continuations joined) where a grep word
+# is followed anywhere later by a pipe into `head -1` / `head -n 1` / `head -n1` (`|&` too) is a hit, unless it carries
+# `# grep-head-ok: <reason>`. A grep bounded by -m1 is a hit as well: earlier forms excused a bounded grep, and each of
+# review rounds found, round after round, one more way the bound could be defeated or misread (-o, context, -z, files, globs,
+# quoting, redirections, a pattern holding the word grep). A line whose first non-blank character is # is a comment.
+# pgrep, zgrep and other *grep names do not count. Lexical: grep and head in two different pipelines on one line are a
+# hit too (rewrite it, or mark it); a grep and a head on lines joined only by a heredoc or a variable are not seen.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS=0; FAIL=0
@@ -17,26 +22,34 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 TMP="$(mktemp -d)" || exit 1
 trap 'rm -rf -- "$TMP"' EXIT
 
-# hits FILE…: print file:line for every grep-without-m piped into head -1
-SHAPE='(?<![\w-])grep\b([^|;&]*)\|\s*head\s+-(n\s*)?1(?![0-9])'
-hits() {
-  local f n l segs
-  for f in "$@"; do
-    [ "$(basename "$f")" = test-grep-first-match.sh ] && continue    # its own fixtures and messages hold the shape
-    # read whole, then split: `IFS=: read n l` drops a trailing ":" from l, which hid a marker with no reason
-    while IFS= read -r l; do
-      n=${l%%:*}; l=${l#*:}
-      case "${l#"${l%%[![:space:]]*}"}" in \#*) continue ;; esac
-      case "$l" in *"# grep-head-ok: "?*) continue ;; esac     # named data (a mutant's from-text), never a pipeline run here
-      # every grep→head pair on the line; a pair whose grep carries -m or --max-count is bounded. Here-strings, no
-      # pipes: this lint must not be the shape it looks for.
-      segs=$(grep -oP -- "$SHAPE" <<<"$l")
-      grep -qvP -- '^grep\b[^|]*\s(-m\s*[0-9]|-[a-zA-Z]*m[0-9]|--max-count)' <<<"$segs" && echo "${f#"$ROOT"/}:$n"
-    done < <(grep -nP -- "$SHAPE" "$f" 2>/dev/null)
-  done
-}
+cat > "$TMP/lint.py" <<'PY'
+import re, sys
+SHAPE = re.compile(r"(?<![\w-])grep\b.*\|&?\s*head\s+-(n\s*)?1(?![0-9])")
+MARK = re.compile(r"# grep-head-ok: \S")
+for path in sys.argv[1:]:
+    if path.rsplit("/", 1)[-1] == "test-grep-first-match.sh":
+        continue   # its own fixture holds the shape
+    try:
+        lines = open(path, encoding="utf-8", errors="surrogateescape").read().split("\n")
+    except OSError as e:
+        print(f"{path}:0: unreadable ({e.strerror})"); continue
+    i = 0
+    while i < len(lines):
+        start, text = i + 1, lines[i]
+        while text.endswith("\\") and i + 1 < len(lines):
+            i += 1
+            text = text[:-1] + " " + lines[i]
+        i += 1
+        if text.lstrip().startswith("#") or MARK.search(text):
+            continue
+        if SHAPE.search(text):
+            print(f"{path}:{start}")
+PY
+hits() { python3 -I "$TMP/lint.py" "$@" | sed "s|^$ROOT/||"; }
 
 # Controls first: the instrument must see each shape it claims to see, and pass each it claims to pass.
+# Lines 1-89 are #628's fixture as it stood at its round 7, every shape a review round named; under this rule all are
+# found but five (pgrep, a comment, head -12, a line marked with a reason, sed -n 1p). 90 on are this PR's.
 cat > "$TMP/fx.sh" <<'FX'
 a=$(grep -o 'x' "$f" | head -1)
 b=$(grep -n y "$f" | head -n 1 | cut -d: -f1)
@@ -51,17 +64,132 @@ k=$(grep k "$f" | head -12)
 l=$(id -G | tr ' ' '\n' | grep -vx "$(id -g)" | head -n 1)
 m 'x=$(grep q "$f" | head -1)'   # grep-head-ok: a from-text that must equal another file
 n=$(grep q "$f" | head -1)   # grep-head-ok:
+o=$(grep -m1 a "$f"):$(grep b "$f" | head -1)
+p=$(grep -m1 a "$f"):$(grep -m1 b "$f" | head -1)
+q=$(grep -m5 k "$f" | head -1)
+r=$(grep 'x -m1' "$f" | head -1)
+s=$(grep -h -m1 F "$a" "$b" | head -1)
+t=$(grep -m1 -o 'x' "$f" | sed -n 1p)
+u=$(grep -m10 k "$f" | head -1)
+v=$(grep --max-count=1 -o k "$f" | head -1)
+w=$(grep -m1 -A200000 '^match$' "$f" | head -1)
+x=$(grep -m1 -C2 k "$f" | head -1)
+y=$(grep -m1 -B 3 k "$f" | head -n 1)
+z=$(grep -m1 --context=5 k "$f" | head -1)
+aa=$(grep -m1 -5 k "$f" | head -1)
+ab=$(grep -m1 -z k "$f" | head -1)
+ac=$(grep -m1 -l k "$a" "$b" | head -1)
+ad=$(grep -m1 -nA3 k "$f" | head -1)
+ae=$(grep -m1 -n -i k "$f" | head -n 1)
+af=$(grep -m1 -1A200000 x "$f" | head -1)
+ag=$(grep -m1 --after=200000 x "$f" | head -1)
+ah=$(grep -m1 -n5 x "$f" | head -1)
+ai=$(grep -m1 -e'x' -o "$f" | head -1)
+aj=$(grep -m1 --only x "$f" | head -1)
+ak=$(grep -m1 --c=3 x "$f" | head -1)
+al=$(grep -m1 -V | head -1)
+am=$(grep -m1 -m5 x "$f" | head -1)
+an=$(grep --max=1 --null -H x "$f" | head -1)
+ao=$(grep -m1 -e -o "$f" | head -1)
+ap=$(grep -m1 -- -o "$f" | head -1)
+aq=$(grep -m 1 -ni --regexp x "$f" | head -1)
+ar=$(grep -m1 'a -o b' "$f" | head -1)
+as=$(printf '%s\n' "$o" | grep -m1 '-o' x | head -1)
+at=$(printf '%s\n' "$o" | grep -m1 "-m5" x | head -1)
+au=$(grep -m1 -d recurse x "$d" | head -1)
+av=$(grep -m1 --directories=recurse x "$d" | head -1)
+aw=$(grep -m1 -drec x "$d" | head -1)
+ax=$(grep -m1 --dir=rec x "$d" | head -1)
+ay=$(grep -m1 -d skip x "$f" | head -1)
+az=$(grep -m1 --directories=read x "$f" | head -1)
+ba=$(printf '%s\n' "$o" | grep -m1 \-o x | head -1)
+bb=$(printf '%s\n' "$o" | grep -m1 $'-o' x | head -1)
+bc=$(grep -m5 x "$f" 2> -m1 | head -1)
+bd=$(grep -m1 x "$a" "$b" | head -1)
+be=$(grep -m1 x "$d"/*.log | head -1)
+bf=$(grep -m1 x {a,b}.log | head -1)
+bg=$(grep -m1 x "$f" 2>/dev/null | head -1)
+bh=$(grep -m1 -e x -e y "$f" | head -1)
+bi=$(grep -m1 -e x "$a" "$b" | head -1)
+bj=$(grep -m1 x "${f}" | head -1)
+bk=$(grep -m1 x <"$f" | head -1)
+bl=$(grep -m1 -- -x "$f" | head -1)
+bm=$(printf '%s\n' "$o" | grep -m1 -A 5 x | head -1)
+bn=$(printf '%s\n' "$o" | grep -m1 -e {x,-o} | head -1)
+bo=$(grep -m1 x '2'</dev/null b | head -1)
+bp=$(grep -m1 x "$f" 2</dev/null | head -1)
+bq=$(printf '%s\n' "$o" | grep -m1 -e{x,-o} | head -1)
+br=$(grep -m1 -J x 2>/dev/stdout | head -1)
+bs=$(grep -m1 --text=bad x "$f" 2>&1 | head -1)
+bt=$(grep -m1 -o x "$f" 2>&1 | head -1)
+bu=$(grep -m1 x "$f" >&/dev/stdout | head -1)
+bv=$(grep -m1 x "$f" &>/dev/stdout | head -1)
+bw=$(grep -m1 x "$f" 2>/dev/null >&2 | head -1)
+bx=$(grep -m1 x "$f" &>/dev/null | head -1)
+by=$(grep -m1 -J x 02>/dev/stdout | head -1)
+bz=$(grep -m1 -J x&>/dev/stdout | head -1)
+ca=$(grep -m1 -J x 2>&1>/dev/null | head -1)
+cb=$(grep -m1 -J x 2>|/dev/stdout | head -1)
+cc=$(grep -m1 -o x "$f" >|/dev/stdout | head -1)
+cd=$(grep -m1 -J x |& head -1)
+ce=$(grep -m1 -J x 2>/dev/null |& head -1)
+cf=$(grep -m1 x "$f" 2>|/dev/null | head -1)
+cg=$(grep -m1 '^' <(echo) <(echo) | head -1)
+ch=$(grep -m1 x "$f" 2> >(cat) | head -1)
+ci=$(grep -m1 x '2'>/dev/null b | head -1)
+cj=$(grep -m1 x "$f" 2>/dev/null </dev/null | head -1)
+ck=$(grep -m1 x `ls` | head -1)
+cl=$(grep -m1 -o 'grep -m1 x' "$f" | head -1)
+co=$(grep -o grep -m1 "$f" | head -1)
+cp=$(grep 'a|b' "$f" | head -1)
+cq=$(grep x "$f" \
+  | head -1)
+cr=$(grep -m1 x "$f" | head -n 1)
+cs=$(grep x "$f" | sed -n 1p)
+ct=$(ls | head -1)
+cu=$(grep x "$f" | head -1)   # grep-head-ok: fixture control, a marker with a reason
 FX
-got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-[ "$got" = "1 2 3 11 13 " ] && pass "fixture: the five unbounded shapes are found (lines 1 2 3 11 13; a grep-head-ok marker with no reason does not count), the eight others are not" \
-  || fail "fixture: expected lines '1 2 3 11 13 ', got '$got'"
+want=""; for n in $(seq 1 97); do case " 6 7 10 12 19 93 95 96 97 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
+got=$(hits "$TMP/fx.sh" | cut -d: -f2 | tr '\n' ' ')
+[ "$got" = "$want" ] && pass "fixture: 88 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern), a quoted | in a pattern, a continuation line (found at its first line) and a grep bounded by -m1; not found: pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
+  || fail "fixture: expected lines '$want', got '$got'"
+grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 97 ] && pass "control: the fixture has its 97 lines" || fail "fixture lines: $(cat "$TMP/n")"
 
-# The rule, over every suite and perturb harness in tests/.
-mapfile -t H < <(hits "$ROOT"/tests/*.sh)
-if [ "${#H[@]}" -eq 0 ]; then
-  pass "no grep in tests/ is piped into head -1 without -m1"
+# The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
+# SIGPIPE ignored (as in heavy-run's units: grep's write fails, rc 2) and with it default (grep dies of it, 141); the same
+# grep into `sed -n 1p` does not. Python already ignores SIGPIPE itself; restore_signals decides what the child gets
+# (False: ignored, as a systemd unit; True: default).
+python3 -I -c 'import sys; sys.stdout.write("x " * 200000 + "\n")' > "$TMP/long"
+cat > "$TMP/pipe.py" <<'PY'
+import signal, subprocess, sys
+ign, reader, f = sys.argv[1] == "ign", sys.argv[2], sys.argv[3]
+if ign:
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+cmd = 'set -o pipefail; grep -m1 -o x "$1" | ' + reader + ' >/dev/null 2>&1; echo $?'
+print(subprocess.run(["bash", "-c", cmd, "_", f], capture_output=True, text=True, restore_signals=not ign).stdout.strip())
+PY
+for mode in ign:2 dfl:141; do
+  want_rc=${mode#*:}; mode=${mode%:*}
+  rc_head=$(python3 -I "$TMP/pipe.py" "$mode" 'head -n 1' "$TMP/long")
+  rc_sed=$(python3 -I "$TMP/pipe.py" "$mode" 'sed -n 1p' "$TMP/long")
+  [ "$rc_head" = "$want_rc" ] && [ "$rc_sed" = 0 ] && pass "control ($mode SIGPIPE): -m1 -o on one long line into head -1 fails under pipefail with rc $want_rc; into sed -n 1p it gives 0" \
+    || fail "control ($mode SIGPIPE): head rc '$rc_head' (want $want_rc), sed rc '$rc_sed' (want 0)"
+done
+
+# The rule, over every suite and harness in tests/ and every file under scripts/ (with and without .sh, the libs, any
+# Python that builds a shell line). The instrument must see the tree: a listing with few shell files is a broken one.
+mapfile -t S < <(find "$ROOT/scripts" -type f ! -name '*.pyc' | sort)
+mapfile -t TS < <(find "$ROOT/tests" -maxdepth 1 -type f -name '*.sh' | sort)
+nsh=0; for f in "${S[@]}"; do case "$f" in *.sh) nsh=$((nsh + 1)) ;; esac; done
+if [ "$nsh" -lt 20 ] || [ "${#TS[@]}" -lt 50 ]; then
+  fail "the scan sees $nsh .sh files under scripts/ and ${#TS[@]} under tests/ (expected dozens): it is not looking at the tree"
 else
-  fail "${#H[@]} grep|head -1 line(s) in tests/, use grep -m1: ${H[*]}"
+  mapfile -t H < <(hits "${TS[@]}" "${S[@]}")
+  if [ "${#H[@]}" -eq 0 ]; then
+    pass "no grep is piped into head -1 in tests/ or scripts/ (${#TS[@]} test files, $nsh .sh of ${#S[@]} script files)"
+  else
+    fail "${#H[@]} grep|head -1 line(s): take the first line with sed -n 1p (or mark it '# grep-head-ok: <reason>'): ${H[*]}"
+  fi
 fi
 
 echo "grep-first-match: $PASS passed, $FAIL failed"

@@ -383,7 +383,7 @@ if [ -x "$HOOK" ]; then
 else fail "no pre-push hook in the PR-only clone"; fi
 reset; mkqueue techempower-org/starcharts:2
 FAKE_GH_starcharts="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g >/dev/null
-! grep -q '^PATH1=.*/bin-starcharts' "$TMP/claude.log" && [ ! -e "$(ls -d "$TMP"/wt/*/starcharts 2>/dev/null | head -n1)/.git/hooks/pre-push" ] \
+! grep -q '^PATH1=.*/bin-starcharts' "$TMP/claude.log" && [ ! -e "$(ls -d "$TMP"/wt/*/starcharts 2>/dev/null | sed -n 1p)/.git/hooks/pre-push" ] \
   && pass "merge repo gets no PR-only shim or hook (control: the guardrails are per-repo)" || fail "merge repo was shimmed"
 # #5 spawned teammates pinned to the nightly scope; scope delegates
 reset; mkqueue jphein/realmwatch:2

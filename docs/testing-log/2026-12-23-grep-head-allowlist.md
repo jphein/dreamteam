@@ -1,0 +1,104 @@
+# No grep piped into head -1 in scripts/ or tests/; the lint is an allowlist (2026-12-23)
+
+**Suites:**
+- `tests/test-grep-first-match.sh` (from #622). It now scans every file under `scripts/` as well as `tests/*.sh`, and
+  reads no grep option: the only excuse is a `# grep-head-ok: <reason>` marker.
+- `tests/test-current-team.sh` (new). It pins `dreamteam_current_team` in `scripts/lib.sh`.
+
+This replaces #628 (closed): the same `scripts/` changes, and a lint with no option reading. The `scripts/` lines were
+named out of scope on #622. Why the shape fails is in `2026-12-23-tests-grep-first-match.md`:
+an early `head` breaks grep's write (rc 2, or 141), so a pipeline under pipefail goes red at random. Flow 76d7fdfa.
+
+## The scripts/ lines
+
+There are seven lines in five files. Each became a form with no early reader:
+
+| file | line | form now |
+|---|---|---|
+| `scripts/friction-row.sh` | `http_status` | `grep -m1 -oE …`, then the first match by `${s%%$'\n'*}` (`-o` can give two on one line) |
+| `scripts/gh-paced.sh` | `retry_after` | `grep -m1 -ihE … \| tr -cd '0-9'` (tr reads everything) |
+| `scripts/lane-style-hook.sh` | the lead record's `session=` and `pane=` | `sed -n '/^session=/{s/^session=//p;q}'` (sed stops by itself) |
+| `scripts/lib.sh` | `dreamteam_current_team` | `grep -rl … \|\| :` whole, then the first file by `${hit%%$'\n'*}` |
+| `scripts/gpu/callwatch.sh` | the docker id, twice | `grep -m1 -o …`, then the first match |
+
+The two lane-style lines are `sed | head`. The lint finds them because the `grep -c` earlier on the line reaches across
+`$(`, which #622 kept on purpose. They are rewritten anyway: the hazard is the same one.
+
+**Values.** Each old and new form was compared on 16 inputs with zero, one and several matches. They include two statuses
+on one line, two `session=` lines, an empty first `session=`, two team configs naming one id, and two docker ids. All 16
+agreed. That comparison was a one-off script, not a suite.
+
+**Exit status (xreview r1 #2, #3).** The new forms are not status-equivalent in every shell. With no pipefail, the old
+pipelines took their status from `head` or `tr`, and the new substitutions fail on no match. No caller reads it:
+
+| file | options | how the result is used |
+|---|---|---|
+| `friction-row.sh` | `set -uo pipefail` | `$(http_status)` inside `die` messages; the function returns printf's status |
+| `gh-paced.sh` | `set -u` | the pipe still ends in `tr`, so its status is unchanged |
+| `callwatch.sh` | `set -u` | the next assignment (`id=${id#docker-}`) replaces the status |
+| `lane-style-hook.sh` | `set -uo pipefail` | the strings are validated by regex; the status is not read |
+
+None of them sets `-e`, and that is the contract these lines rely on.
+
+**lib.sh (xreview r1 #4).** At r1 the lookup ran `grep -rl` whole with `|| hit=""` after it. grep exits 2 when a later
+file cannot be read, so that cleared a match it had already printed. Main loses it too whenever its caller runs under
+pipefail. It is now `$(grep … || :)`: what grep printed is kept, and a no-match still does not fail a caller's `set -e`.
+`tests/test-current-team.sh` pins this with eight cases:
+- the session-<8> convention;
+- one config naming the id;
+- the first of two, in glob order;
+- no match;
+- no session id;
+- a control showing that grep over a matched file and a dangling symlink exits 2 (a directory there is no error, because
+  grep -r recurses into it);
+- the match surviving that;
+- a no-match under `set -e`.
+
+The suite is 7/1 against main's lib.sh and against r1's.
+
+
+**The other lines.** The lint below is line-level, so it also finds a grep and a `head -1` that sit in two pipelines on
+one line. Eight more lines are rewritten to `| sed -n 1p`, the same first line: `scripts/friction-row.sh` (the
+malformed-row check, `|| true` kept), `scripts/unpushed-commits-check.sh` (after `sort`, in a process substitution
+whose status is not read), and in tests/ `test-prune-nights.sh` and `test-lane-session-key.sh` (a grep into head:
+the hazard itself), `test-overnight-guarded.sh` (`ls -d`), `test-local-jobs.sh` (`printf`),
+`test-transcripts-push-mux.sh` (`sed -n s///p`, joined to a grep by a continuation) and
+`probe-unpushed-bundle-unit.sh` (a remote `bash -c`).
+
+## The lint: an allowlist, no option parsing
+
+This replaces #628, closed at its round 7. Rounds 1 to 7 there, and the rounds on the PR before it, each found one
+more way a grep that looks bounded is not: `-o`, a larger count, context options, `-z`, files, globs and braces,
+quoting, `$'…'`, redirections of every kind, `|&`, and at round 7 a pattern that is itself the word `grep`. Each was a
+fault in reading grep's options to EXCUSE a line. This lint excuses nothing by reading options.
+
+**The rule.** In every file under `scripts/` and every `tests/*.sh`, a line (backslash continuations joined; reported
+at its first line) where a `grep` word is followed anywhere later by a pipe into `head -1`, `head -n 1` or `head -n1`
+(`|&` too) is a hit. The one excuse is a marker naming why: `# grep-head-ok: <reason>` (a marker with no reason does not
+count). A line whose first non-blank character is `#` is a comment. `pgrep`, `zgrep` and other `*grep` names do not
+count. A grep bounded by `-m1` is a hit too: the fix is `| sed -n 1p`, which never depends on the bound.
+
+**Not covered (lexical):** a grep and a head joined only through a heredoc, a variable or a function are not seen; a
+`head -1` reached through an alias or `$cmd` is not seen. A line holding the marker anywhere, even inside a string, is
+excused.
+
+**The fixture** has 97 lines. Lines 1 to 89 are #628's fixture as it stood at round 7, so every shape a review round
+named is a line here; 84 of them are found and five are not (pgrep, a comment, `head -12`, a line marked with a reason,
+`sed -n 1p`). Lines 90 on are new: round 7's finding (`grep -o grep -m1 "$f" | head -1`), a quoted `|` in a pattern
+(`grep 'a|b' "$f" | head -1`, a gap the segment regex of #622 had), a continuation found at its first line, a grep
+bounded by `-m1` (found), and three controls not found: `sed -n 1p`, `ls | head -1`, a marker with a reason. A
+control checks the fixture has its 97 lines.
+
+The suite keeps the fact behind the rule: `grep -m1 -o x` over one 400 kB line into `head -n 1` fails under pipefail
+with exactly 2 (SIGPIPE ignored, as in a systemd unit) and 141 (default); into `sed -n 1p` it gives 0 both ways.
+
+## Red first
+
+On main's tree the new lint finds 30 lines (21 in tests/, 9 in scripts/: #628's 22 and the eight above, the
+perturb harness's own mutant line among them); at the head, none. Suite 5/0.
+
+**Mutants** (`tests/perturb-grep-first-match.sh`, rewritten for the new rule; the tree, tests/ and scripts/, is
+copied, so a mutant can put a real line back): pgrep counts as grep · comments are not skipped · a marker needs no
+reason · continuations are not joined · head -12 counts as head -1 · `|&` is not a pipe into head · `head -n1` with no
+space is missed · a grep bounded by -m1 is excused (the old rule) · one real line back in tests/ · one real line back
+in scripts/ (which also shows scripts/ is scanned). 10 red, 0 still green, 0 not applied.
