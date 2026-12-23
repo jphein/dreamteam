@@ -432,7 +432,15 @@ out=$(TRANSCRIPTS_SSH="$R/bin/slowssh" TRANSCRIPTS_DEST_TIMEOUT=1 bash "$TP"); e
 xb=""; for i in $(seq 1 400); do case "$(printf '%s' "$TMP/xrd$i/dreamteam-transcripts-push-mux" | sha256sum | cut -c1-24)" in *df*) xb="$TMP/xrd$i"; break ;; esac; done
 : > "$TMP/ssh.log"; t0=$(date +%s)
 out=$(XDG_RUNTIME_DIR="$xb" TRANSCRIPTS_SSH="$R/bin/slowssh" TRANSCRIPTS_DEST_TIMEOUT=1 bash "$TP"); el=$(( $(date +%s) - t0 ))
+#    The pin needs a master to open. ssh-mux refuses a base with a group- or other-writable dir above it, which
+#    run.sh's padded TMPDIR had on 12-23 (#554, mkdir -p under umask 002): then no ControlPath exists to test, the
+#    bound and the line are still checked, and a SKIP line says the control path was not.
+if [ -n "$xb" ] && ! grep -q 'ControlMaster=yes' "$TMP/ssh.log"; then
+  echo "SKIP: the control path holding \"df\" was not tested: no master opened (a dir above '$xb' is not trusted by ssh-mux)"
+  [ "$el" -le 12 ] && case "$out" in "CHECK transcripts-push warn · free space at far:/data/t unknown (no answer in 1 s): nothing sent this pass"*) true ;; *) false ;; esac && ok "…with no master: the remote df bound and line hold" || bad "remote df hang, no master: ${el}s, '$out'"
+else
 [ -n "$xb" ] && grep -q 'ControlPath=[^ ]*df' "$TMP/ssh.log" && [ "$el" -le 12 ] && case "$out" in "CHECK transcripts-push warn · free space at far:/data/t unknown (no answer in 1 s): nothing sent this pass"*) true ;; *) false ;; esac && ok "…also when the mux's control path holds \"df\" (the stand-in sleeps on the df command alone)" || bad "remote df hang, \"df\" in the control path: ${el}s, base '$xb', '$out'"
+fi
 printf '%s\n' "$DEST" > "$ST/transcripts-push.dest"
 mkdir -p "$R/slowdf"; printf '#!/bin/sh\nexec sleep 20\n' > "$R/slowdf/df"; chmod +x "$R/slowdf/df"; echo x > "$H/r2b.jsonl"; t0=$(date +%s)
 out=$(PATH="$R/slowdf:$PATH" TRANSCRIPTS_DEST_TIMEOUT=1 bash "$TP"); el=$(( $(date +%s) - t0 ))

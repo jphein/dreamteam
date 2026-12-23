@@ -25,6 +25,24 @@ bound was never at fault.
 - New pin: a runtime dir is chosen so the control-path hash holds "df"; the case requires the ssh log to show such a path, the
   warn line, and 12 s at most.
 
+## 3. The pin needs a master (12-23)
+
+ssh-mux opens no master when a dir above the base is group- or other-writable. Under `run.sh`, each suite's padded TMPDIR was
+made that way until row 05c973e8, so the pin failed there (1 s, no ControlPath in the ssh log). The pin now checks for a master
+open in the ssh log:
+
+- With one, the full pin runs.
+- Without one, it prints a SKIP line saying the control path was not tested, and still requires the bound and the warn line.
+
+Checked on a copy of the tree:
+
+| TMPDIR | Result |
+|---|---|
+| short 0700 | 181/0, the real pin passes |
+| padded 0700 | 181/0, the real pin passes |
+| padded 0775 | 181/0, one SKIP line |
+| loose stand-in mutant, short 0700 | red, 41 s |
+
 ## Red first
 
 - The pin with the old stand-in: red, 42 s (the plain df-hang case passed in the same run).
