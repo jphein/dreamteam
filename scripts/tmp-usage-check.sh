@@ -33,7 +33,7 @@
 # Name: tmp-usage on the lead host, tmp-usage-<host> elsewhere (check_name).
 # Env (tests): DREAMTEAM_TMP_PATH (default /tmp), DREAMTEAM_TMP_DF_FILE (a file holding `df -Pk` output, read instead
 # of running df), DREAMTEAM_TMP_NOW (epoch seconds), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST.
-# Exit: 0 line published (any status) · 1 line not published · 22 bad argument · 75 another run held the lock
+# Exit: 0 line published (any status) · 1 line not published · 22 bad argument · 75 nothing published: another run held the lock, or no lock could be had (the samples' directory or lock untrusted; stderr says which)
 # for DREAMTEAM_TMP_LOCK_WAIT s (default 120) (nothing published; the measurement, history and line are one locked transaction, r1 #2).
 # It makes no temp file in TMPDIR: the listing, du and df are read straight into variables; the samples file is
 # rewritten through an exclusively created temp file beside it (mktemp in its own directory, then mv -T).
@@ -102,8 +102,8 @@ sd_ok || nolock="$sd_why"
 # directory, so two runs never read the same history, overwrite each other's samples or publish out of order. The
 # lock must be a regular file (or absent) before it is opened: a FIFO would block the open itself, before flock's
 # bounded wait. Nobody else can write the trusted directory, so nothing can swap it between the test and the open.
-# Without the lock the run measures NOTHING and publishes a fail line that says why: a line with no measurement in it
-# cannot overwrite a newer one. A lock another run holds past the wait: nothing is published, exit 75.
+# Without the lock (r2 #2, Sen 10:5x) the run measures and publishes NOTHING and exits 75, stderr saying why (the unit
+# fails, its journal holds the reason); so no unlocked run can overwrite a newer line. Contention past the wait: the same.
 L="$SD/$SB.lock"
 if [ -z "$nolock" ]; then
   if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then nolock="its lock $L is not a regular file"
@@ -112,7 +112,7 @@ if [ -z "$nolock" ]; then
   fi
 fi
 [ -z "$nolock" ] || {
-  check_line "$NAME" fail "cannot run one at a time, so nothing measured: $nolock (samples $STATE)" "$OWNER"; exit $?; }
+  echo "tmp-usage-check: cannot run one at a time, so nothing measured or published: $nolock (samples $STATE)" >&2; exit 75; }
 nosave=""
 # a run killed between its temp file and the rename leaves the temp behind: ours, a regular file, removed here
 for f in "$SD/.$SB".??????; do [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && rm -f -- "$f"; done

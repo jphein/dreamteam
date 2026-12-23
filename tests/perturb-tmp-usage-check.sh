@@ -85,6 +85,8 @@ m 'dir not ours trusted'             '[ -O "$canon" ] ||' 'true ||'
 m 'fifo lock opened'                 'if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then' 'if [ -L "$L" ]; then'
 m 'linked lock followed'             'if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then' 'if false; then'
 m 'unlocked run measures'            '[ -z "$nolock" ] || {' 'true || {'
+m 'unlocked run exits 0'             'published: $nolock (samples $STATE)" >&2; exit 75; }' 'published: $nolock (samples $STATE)" >&2; exit 0; }'
+m 'unlocked run not said'             'echo "tmp-usage-check: cannot run one at a time' 'true "tmp-usage-check: cannot run one at a time'
 m 'du keyed by shown name'           'f=${f#"$P"/}; kb[$f]=' 'f=${f#"$P"/}; f=${f//[[:cntrl:]]/?}; kb[$f]='
 echo "perturb tmp-usage: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
