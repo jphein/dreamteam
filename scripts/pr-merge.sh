@@ -128,7 +128,9 @@ IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 # a line rule and a fence tracker; r2 found a lazy list continuation and multiline inline code past it). A NUL byte is
 # kept as a non-hex character, never dropped. The comments answer is validated whole before anything in it is used:
 # every page must be an array of objects with a string author_association and a string body, or gh exits non-zero and
-# the read refuses (exit 3); a page that fails after a stamped one refuses the same way.
+# the read refuses (exit 3); a page that fails after a stamped one refuses the same way. Each page the filter checks
+# prints a marker first, so an answer with no JSON value at all is unreadable too (exit 3; xreview dt#637 r3). Stated
+# limit: a later page with no JSON value is invisible to the filter; it can only hide comments, never add a stamp.
 # Renames are checked by their old path too, and the merge is pinned to the head that was checked (sha=). The comments
 # are read twice: before the gate, and again just before the merge call (or a dry run's answer), with the same filter
 # and failing closed the same way (r1 #3); a dry run then reads the head once more and refuses (exit 3) if it moved, and
@@ -171,10 +173,11 @@ STAMP_RE='^sen-stamp: ?([0-9a-fA-F]{7,40})[[:space:]]*$'
 stamp_at_head() {
   local cm b64 body sha
   stamped=0
-  cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq 'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then .[] | select(.author_association | IN("OWNER","MEMBER")) | (.body | @base64) else error("unexpected comments answer") end' 2>/dev/null) \
+  cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq 'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end' 2>/dev/null) \
     || return 1
-  while IFS= read -r b64; do
-    [ -n "$b64" ] || continue
+  case "$cm" in page|page$'\n'*) ;; *) return 1 ;; esac   # r3 #1: no page checked at all is no answer
+  while IFS= read -r line; do
+    case "$line" in page) continue ;; c*) b64=${line#c} ;; *) return 1 ;; esac
     body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr '\0' '?')
     [[ $body =~ $STAMP_RE ]] || continue
     sha=${BASH_REMATCH[1],,}
