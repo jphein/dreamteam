@@ -14,8 +14,8 @@
 #
 # The lint: a grep piped into `head -1` / `head -n 1` in the same pipeline segment is a hit unless it carries a count of
 # exactly 1 (-m1, -m 1, --max-count=1, --max=1) and none of the options that write more lines (see bounded() below). The
-# options are read as grep's getopt reads them (clusters, values, long-name prefixes, --); quoted text is one word that
-# is no option, so `grep 'x -m1' f` is not a count. pgrep, zgrep and other *grep names do not count. A line whose
+# options are read as grep's getopt reads them (clusters, values, long-name prefixes, --) from the shell words, quotes
+# removed: `grep 'x -m1' f` has the one pattern word `x -m1` and no count, and `grep -m1 '-o' x f` has -o. pgrep, zgrep and other *grep names do not count. A line whose
 # first non-blank character is # is a comment. Lexical, not a shell parser: several plain file operands (no -h/-r) are
 # not seen, and a pattern holding a `|` inside quotes ends the segment early.
 set -uo pipefail
@@ -50,7 +50,7 @@ hits() {
 }
 # bounded SEGMENT: a count of exactly 1 and no option that lets one match or one call write more than one line:
 #   -o (many matches on a line), -A/-B/-C/-NUM (lines around the match), -z (a "line" is a NUL record, as big as the
-#   file), -r/-R/-h/-l/-L (one line per file), -V/--help (several lines, no match needed).
+#   file), -r/-R/-h/-l/-L and -d/--directories recurse (one line per file), -V/--help (several lines, no match needed).
 # The words are read the way grep's getopt reads them, not matched as text: a short cluster left to right (a digit in
 # it is a context count, so -1A2 and -n5 are context; m, A, B, C, D, d, e, f and X take the rest of the cluster or the
 # next word as their value), a long name exact or as any prefix that names one option (--after= is --after-context;
@@ -75,13 +75,47 @@ long_name() { # NAME: print the long option grep takes NAME for, or fail (unknow
   done
   [ -n "$hit" ] && echo "$hit"
 }
+# split_words TEXT: TEXT's shell words into W. Quotes are removed and what they hold is kept, with its word boundaries:
+# '-o' is the option -o (quoting keeps a word whole, it does not make it an operand), 'x -m1' is one word, \-o is -o.
+# An expansion stays as written ($f, $(…)), so a word whose value is known only at run time is taken as written: a
+# variable that holds an option is outside the lint. Lexical: a quote nested in $( ) inside double quotes is not followed.
+split_words() {
+  local t=$1 i ch q= w= have=
+  W=()
+  for ((i = 0; i < ${#t}; i++)); do
+    ch=${t:i:1}
+    if [ "$q" = "'" ]; then
+      if [ "$ch" = "'" ]; then q=; else w+=$ch; fi; continue
+    elif [ "$q" = '"' ]; then
+      case "$ch" in
+        '"') q= ;;
+        \\) case "${t:i+1:1}" in [\"\\\$\`]) i=$((i + 1)); w+=${t:i:1} ;; *) w+=$ch ;; esac ;;
+        *) w+=$ch ;;
+      esac
+      continue
+    fi
+    case "$ch" in
+      "'"|'"') q=$ch; have=1 ;;
+      \\) i=$((i + 1)); w+=${t:i:1}; have=1 ;;
+      [[:space:]]) [ -n "$have" ] && W+=("$w"); w= have= ;;
+      *) w+=$ch; have=1 ;;
+    esac
+  done
+  [ -n "$have" ] && W+=("$w")
+}
+# dir_ok VALUE: true when the directory action VALUE cannot be recurse. grep takes any unique prefix of read, recurse
+# and skip (rec is recurse; r and re are refused as ambiguous), so only rea, read and s to skip pass.
+dir_ok() { case "$1" in rea|read|s|sk|ski|skip) return 0 ;; *) return 1 ;; esac; }
 bounded() {
-  local s=${1%|*} w c ch n count= skip= i            # the grep's own words: not the `| head -1` it feeds
-  s=$(sed -E "s/'[^']*'/Q/g; s/\"[^\"]*\"/Q/g" <<<"$s")   # quoted text is one word that is no option: -e'x' stays -eQ
-  local -a W; read -ra W <<<"$s"
+  local w c ch n count= skip= i
+  local -a W; split_words "${1%|*}"                 # the grep's own words: not the `| head -1` it feeds
   for ((i = 1; i < ${#W[@]}; i++)); do
     w=${W[i]}
-    case "$skip" in m) count=$w; skip=; continue ;; 1) skip=; continue ;; esac
+    case "$skip" in
+      m) count=$w; skip=; continue ;;
+      d) dir_ok "$w" || return 1; skip=; continue ;;
+      1) skip=; continue ;;
+    esac
     case "$w" in
       --) break ;;
       --*) n=${w#--}; n=${n%%=*}
@@ -89,6 +123,8 @@ bounded() {
            case "$LONG_MANY" in *[[:space:]]"$n"[[:space:]]*) return 1 ;; esac
            if [ "$n" = max-count ]; then
              case "$w" in *=*) count=${w#*=} ;; *) skip=m ;; esac
+           elif [ "$n" = directories ]; then
+             case "$w" in *=*) dir_ok "${w#*=}" || return 1 ;; *) skip=d ;; esac
            else
              case "$w" in *=*) ;; *) case "$LONG_ARG" in *[[:space:]]"$n"[[:space:]]*) skip=1 ;; esac ;; esac
            fi ;;
@@ -98,7 +134,8 @@ bounded() {
              case "$ch" in
                [0-9oRrhzlLABCV]) return 1 ;;
                m) if [ -n "$c" ]; then count=$c; else skip=m; fi; break ;;
-               [DdefX]) [ -n "$c" ] || skip=1; break ;;
+               d) if [ -n "$c" ]; then dir_ok "$c" || return 1; else skip=d; fi; break ;;
+               [DefX]) [ -n "$c" ] || skip=1; break ;;
              esac
            done ;;
     esac
@@ -151,10 +188,19 @@ ao=$(grep -m1 -e -o "$f" | head -1)
 ap=$(grep -m1 -- -o "$f" | head -1)
 aq=$(grep -m 1 -ni --regexp x "$f" | head -1)
 ar=$(grep -m1 'a -o b' "$f" | head -1)
+as=$(grep -m1 '-o' x "$f" | head -1)
+at=$(grep -m1 "-m5" x "$f" | head -1)
+au=$(grep -m1 -d recurse x "$d" | head -1)
+av=$(grep -m1 --directories=recurse x "$d" | head -1)
+aw=$(grep -m1 -drec x "$d" | head -1)
+ax=$(grep -m1 --dir=rec x "$d" | head -1)
+ay=$(grep -m1 -d skip x "$f" | head -1)
+az=$(grep -m1 --directories=read x "$f" | head -1)
+ba=$(grep -m1 \-o x "$f" | head -1)
 FX
 got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 "
-[ "$got" = "$want" ] && pass "fixture: the 29 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5), the 14 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b')" \
+want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 "
+[ "$got" = "$want" ] && pass "fixture: the 36 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o), the 16 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read)" \
   || fail "fixture: expected lines '$want', got '$got'"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with

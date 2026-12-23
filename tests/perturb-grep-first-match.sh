@@ -41,17 +41,27 @@ G=test-grep-first-match.sh
 mutate "a grep with -m1 is not exempt" "$G" '  [ "$count" = 1 ]' '  false'
 mutate "-o, -r or -h no longer stop the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9zlLABCV]) return 1'
 mutate "any count is exempt, not only 1" "$G" '  [ "$count" = 1 ]' '  [ -n "$count" ]'
-mutate "quoted text is read as options" "$G" "s=\$(sed -E \"s/'[^']*'/Q/g; s/\\\"[^\\\"]*\\\"/Q/g\" <<<\"\$s\")" ':'
+mutate "quoted text is split into words (read as options)" "$G" "\"'\"|'\"') q=\$ch; have=1 ;;" "\"'\"|'\"') have=1 ;;"
+mutate "r4: what single quotes hold is dropped ('-o' is not -o)" "$G" "if [ \"\$ch\" = \"'\" ]; then q=; else w+=\$ch; fi" "if [ \"\$ch\" = \"'\" ]; then q=; else w+=Q; fi"
+mutate "r4: what double quotes hold is dropped (\"-m5\" is not -m5)" "$G" '        *) w+=$ch ;;
+      esac
+      continue' '        *) w+=Q ;;
+      esac
+      continue'
+mutate "r4: a backslash-escaped option is read as text" "$G" '\\) i=$((i + 1)); w+=${t:i:1}; have=1 ;;' '\\) w+=Q; have=1 ;;'
+mutate "r4: the value of -d is not read" "$G" 'd) if [ -n "$c" ]; then dir_ok "$c" || return 1; else skip=d; fi; break ;;' 'd) [ -n "$c" ] || skip=1; break ;;'
+mutate "r4: the value of --directories is not read" "$G" '*=*) dir_ok "${w#*=}" || return 1 ;; *) skip=d ;;' '*=*) ;; *) skip=1 ;;'
+mutate "r4: rec, a prefix of recurse, is excused" "$G" 'rea|read|s|sk|ski|skip) return 0' 'rec|rea|read|s|sk|ski|skip) return 0'
 mutate "r2: context options (-A/-B/-C) no longer stop the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9oRrhzlLV]) return 1'
 mutate "r2/r3: a digit (-NUM, -1A2, -n5) is not context" "$G" '[0-9oRrhzlLABCV]) return 1' '[oRrhzlLABCV]) return 1'
 mutate "r2: --context and the other long context names no longer stop the exemption" "$G" 'LONG_MANY=" after-context before-context context ' 'LONG_MANY=" '
 mutate "r2: -z and -l no longer stop the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9oRrhLABCV]) return 1'
-mutate "r2: the head's own -1 is read as a grep option" "$G" 'local s=${1%|*} w c' 'local s=$1 w c'
+mutate "r2: the head's own -1 is read as a grep option" "$G" 'split_words "${1%|*}"' 'split_words "$1"'
 mutate "r3: -V no longer stops the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9oRrhzlLABC]) return 1'
 mutate "r3: a long-name prefix is not read as its option (--after=, --only)" "$G" '[ -n "$hit" ] && echo "$hit"' '[ -n "$hit" ] && echo "$n"'
 mutate "r3: an ambiguous or unknown long name is excused" "$G" 'n=$(long_name "$n") || return 1' 'n=$(long_name "$n") || continue'
 mutate "r3: a later count does not replace an earlier one" "$G" 'then count=$c;' 'then count=${count:-$c};'
-mutate "r3: the value of -e is read as an option" "$G" '[DdefX]) [ -n "$c" ] || skip=1; break ;;' '[DdefX]) break ;;'
+mutate "r3: the value of -e is read as an option" "$G" '[DefX]) [ -n "$c" ] || skip=1; break ;;' '[DefX]) break ;;'
 mutate "r3: -- does not end the options" "$G" '      --) break ;;' '      --) ;;'
 mutate "r2: the ignored-SIGPIPE control does not ignore it (141, not 2)" "$G" 'restore_signals=not ign' 'restore_signals=True'
 mutate "pgrep counts as grep" "$G" "SHAPE='(?<![\\w-])grep" "SHAPE='grep"

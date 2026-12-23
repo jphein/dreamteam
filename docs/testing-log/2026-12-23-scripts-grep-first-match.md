@@ -67,7 +67,9 @@ bounds the output only when nothing else adds lines. A grep piped into `head -1`
 - `-o`: one long line can hold any number of matches;
 - `-A`, `-B`, `-C`, `-NUM` and the long context names: lines around the match (r2: `-m1 -A200000` writes 200,001 lines);
 - `-z`: a "line" is a NUL record, as big as the file;
-- `-r`, `-R`, `-h`, `-l`, `-L`: one line per file;
+- `-r`, `-R`, `-h`, `-l`, `-L`, and `-d`/`--directories` with recurse (r4): one line per file. grep takes any unique
+  prefix of the action (`rec` is recurse; `r` and `re` are refused as ambiguous, checked on GNU grep 3.11), so only
+  `rea`/`read` and `s` to `skip` are excused;
 - `-V`, `--help`: several lines, no match needed.
 
 From r3 the words are read the way grep's getopt reads them, not matched as text with a regex:
@@ -80,8 +82,11 @@ From r3 the words are read the way grep's getopt reads them, not matched as text
 - `--` ends the options.
 
 The options are read from the grep's own words only, not from the `| head -1` it feeds, so head's `-1` is never taken for
-a context count. Quoted text becomes one word that is no option (`-e'x'` stays one word with its value attached), so
-`grep 'x -m1' f | head -1` is a hit and `grep -m1 'a -o b' f | head -1` is not. The rewrite finds the same 22 lines on
+a context count. The words are the shell's words with the quotes removed and what they hold kept (r4: an earlier form
+replaced quoted text with a placeholder, which hid `'-o'` and `"-m5"`; quoting keeps a word whole, it does not make it
+an operand). So `grep 'x -m1' f | head -1` is a hit (one pattern word, no count), `grep -m1 'a -o b' f | head -1` is not,
+and `grep -m1 '-o' x f`, `grep -m1 "-m5" x f` and `grep -m1 \-o x f` into `head -1` are hits. An expansion stays as
+written (`$f`), so a variable that holds an option is outside the lint. The rewrite finds the same 22 lines on
 main's tree as the regex form did (15 in `tests/`, 7 in `scripts/`).
 
 The suite shows the fact behind the rule: `grep -m1 -o x` over one 400 kB line into `head -n 1` fails under pipefail. It
@@ -95,12 +100,13 @@ The first line is the same, and so is the status of a grep that finds nothing or
 the one this PR is for: a grep that matched but met the closed pipe (2 or 141) now gives 0. So the forms are not
 status-equivalent in every case, and the per-caller contract above is what they rely on.
 
-**The fixture** has 43 lines: 29 must be found and 14 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
+**The fixture** has 52 lines: 36 must be found and 16 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
 a quoted `'x -m1'`, `-h` over files, `--max-count=1 -o`, `-m1` with `-A200000`, `-C2`, `-B 3`, `--context=5`, `-5`, `-z`,
 `-l` over files, a clustered `-nA3`, and from r3 `-1A200000`, `--after=200000`, `-n5`, `-e'x' -o`, `--only`, the
-ambiguous `--c=3`, `-V` and `-m1 -m5`. Among the ones not found are a bounded grep into `sed -n 1p`, `-m1 -n -i` into
-`head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`), `-m 1 -ni --regexp x`, and a quoted
-`'a -o b'`.
+ambiguous `--c=3`, `-V` and `-m1 -m5`, and from r4 a quoted `'-o'` and `"-m5"`, an escaped `\-o`, `-d recurse`,
+`--directories=recurse`, `-drec` and `--dir=rec`. Among the ones not found are a bounded grep into `sed -n 1p`, `-m1 -n -i`
+into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`), `-m 1 -ni --regexp x`, a quoted
+`'a -o b'`, `-d skip` and `--directories=read`.
 
 ## Red first
 
@@ -128,7 +134,7 @@ ambiguous `--c=3`, `-V` and `-m1 -m5`. Among the ones not found are a bounded gr
 | unpushed-commits | 477/0 |
 
   lane-style is 98 with the hook uncommitted. Its committed-mode check SKIPs when the tree's git does not hold the hook.
-- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 31 red, 0 still green, 0 not applied, 0 harness
+- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 37 red, 0 still green, 0 not applied, 0 harness
   errors.
   - It copies `scripts/` and `config.json` with `tests/`. A mutant counts as red only when the suite exits non-zero with
     FAIL lines its own summary counts; a crash is a harness error.
@@ -158,8 +164,15 @@ ambiguous `--c=3`, `-V` and `-m1 -m5`. Among the ones not found are a bounded gr
     - an ambiguous or unknown long name excused;
     - a later count not replacing an earlier one;
     - the value of `-e` read as an option;
-    - `--` not ending the options.
-  - The r1 and r2 mutants that named the regex text were repointed to the walker's code.
+    - `--` not ending the options;
+    - r4: what single quotes hold dropped;
+    - what double quotes hold dropped;
+    - a backslash-escaped option read as text;
+    - the value of `-d` not read;
+    - the value of `--directories` not read;
+    - `rec` (a prefix of recurse) excused.
+  - The quoted-text mutant now stops quotes from opening (so `'a -o b'` splits into words). The r1 and r2 mutants that
+    named the regex text were repointed to the walker's code.
   - A first try at that last mutant removed the explicit `SIG_IGN` and stayed green. Python ignores SIGPIPE itself at
     startup, so the child's disposition is set by `restore_signals`, and that is the mutant now.
   - A gh-paced mutant that only dropped `-m1`, and another that only added the head back, stayed green, and the lint was
@@ -169,7 +182,8 @@ ambiguous `--c=3`, `-V` and `-m1 -m5`. Among the ones not found are a bounded gr
 
 - The comparison of old and new forms is by hand, not a suite.
 - The lint is lexical. Several plain file operands without `-h` or `-r` are not seen. The option list is GNU grep 3.11's;
-  a newer grep's new long option that is a prefix match for a listed name could be read as that name. A pattern with a `|` inside quotes
+  a newer grep's new long option that is a prefix match for a listed name could be read as that name. A variable that
+  holds an option, and a quote nested in `$( )` inside double quotes, are not seen. A pattern with a `|` inside quotes
   ends the segment early, so that pipeline is not judged.
 - `printf … | grep -q`, `| sed 1q` and other early readers are still not linted.
 - `perturb-unpushed-allowlist.sh:30` runs only when that harness reports a red, so no green run executes it.
