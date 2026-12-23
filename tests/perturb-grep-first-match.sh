@@ -78,7 +78,7 @@ mutate "r2: the ignored-SIGPIPE control does not ignore it (141, not 2)" "$G" 'r
 mutate "pgrep counts as grep" "$G" "SHAPE='(?<![\\w-])grep" "SHAPE='grep"
 mutate "comments are not skipped" "$G" 'in \#*) continue ;; esac' 'in \#NEVER*) continue ;; esac'
 mutate "a grep-head-ok marker needs no reason" "$G" '*"# grep-head-ok: "?*) continue' '*"# grep-head-ok:"*) continue'
-mutate "a grep with a \$( ) argument is missed" "$G" "(?:[^|;&]|[<>]&|&>))*)" "(?:[^|;&()]|[<>]&|&>))*)"
+mutate "a grep with a \$( ) argument is missed" "$G" "(?:[^|;&]|[<>]&|&>|>\\|))*)" "(?:[^|;&()]|[<>]&|&>|>\\|))*)"
 mutate "one real grep|head line comes back" test-self-audit.sh 'grep -m1 FAIL "$H/out")' 'grep FAIL "$H/out" | head -1)'   # grep-head-ok: a mutant's to-text
 # scripts/: each line fixed in the sweep, put back as it was on main; and a scan that no longer looks at scripts/
 mutate "scripts: friction-row http_status comes back" scripts/friction-row.sh "s=\$(grep -m1 -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null); s=\${s%%\$'\\n'*}" "s=\$(grep -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null | head -n 1)"   # grep-head-ok: a mutant's to-text
@@ -89,14 +89,18 @@ mutate "scripts: lib.sh team lookup comes back" scripts/lib.sh '/*/config.json 2
 mutate "lib.sh: a later unreadable file throws the match away (r1 #4)" scripts/lib.sh '/*/config.json 2>/dev/null || :)"' '/*/config.json 2>/dev/null)" || hit=""' test-current-team.sh
 mutate "a tests/ -m1 -o line comes back with head" test-local-model.sh "-H @[^ ]*' \"\$REC\" | sed -n 1p" "-H @[^ ]*' \"\$REC\" | head -n 1"
 mutate "scripts: callwatch docker id comes back (one of two)" scripts/gpu/callwatch.sh "      id=\$(grep -m1 -o" "      id=\$(grep -o 'x' f | head -1); id=\$(grep -m1 -o"   # grep-head-ok: a mutant's to-text
-mutate "a bounded grep earlier on the line excuses a later one" "$G" "grep\\b((?:(?!(?<![\\w-])grep\\b)(?:[^|;&]|[<>]&|&>))*)" "grep\\b((?:[^|;&]|[<>]&|&>)*)"
+mutate "a bounded grep earlier on the line excuses a later one" "$G" "grep\\b((?:(?!(?<![\\w-])grep\\b)(?:[^|;&]|[<>]&|&>|>\\|))*)" "grep\\b((?:[^|;&]|[<>]&|&>|>\\|)*)"
 mutate "#628 r1: stderr may go anywhere (2>/dev/stdout, 2>&1)" "$G" '[ "$w" = /dev/null ] || ODD=1' ':'
-mutate "#628 r1: the shape stops at the & of 2>&1" "$G" '(?:[^|;&]|[<>]&|&>))*)\|' '(?:[^|;&]))*)\|'
+mutate "#628 r1: the shape stops at the & of 2>&1" "$G" '(?:[^|;&]|[<>]&|&>|>\|))*)\|' '(?:[^|;&]|>\|))*)\|'
 mutate "#628 r1: &> does not redirect stderr" "$G" "then rfd=all; amp=" "then rfd=1; amp="
 mutate "#628 r1: >&word does not redirect stderr" "$G" "&& rfd=dup1" "&& :"
 mutate "#628 r2: 02> is not read as fd 2" "$G" 'rfd=$((10#$w)); w= have= g= qd=' 'rfd=$w; w= have= g= qd='
 mutate "#628 r3: a pending target is read as the next operator's fd (2>&1>f)" "$G" '              if [ -n "$redir" ] && [ -n "$have" ]; then end_word; fi
 ' ''
+mutate "#628 r4: the shape stops at the | of >|" "$G" '|&>|>\|))*)' '|&>))*)'
+mutate "#628 r4: the tokenizer leaves the | of >| in the target" "$G" '[[ ${t:i+1:1} == [\<\>\&\|] ]]' '[[ ${t:i+1:1} == [\<\>\&] ]]'
+mutate "#628 r4: the shape does not see |& head" "$G" '\|&?\s*head' '\|\s*head'
+mutate "#628 r4: |& is excused when the grep sends stderr to /dev/null" "$G" "  case \"\${1##*|}\" in '&'*) return 1 ;; esac" '  :'
 mutate "#628 r2: &> glued to a word is not an operator" "$G" "if [ \"\${t:i+1:1}\" = '>' ]; then end_word; amp=1; else" "if false; then end_word; amp=1; else"
 mutate "the scan no longer reaches scripts/" "$G" 'find "$ROOT/scripts" -type f' 'find "$ROOT/scripts/NEVER" -type f'
 echo "---"

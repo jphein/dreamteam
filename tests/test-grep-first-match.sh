@@ -31,8 +31,9 @@ trap 'rm -rf -- "$TMP"' EXIT
 # hits FILE…: print file:line for every grep-without-m piped into head -1
 # A segment never runs over another grep: in `$(grep -m1 a f):$(grep b f | head -1)` the match must start at the second,
 # unbounded grep, or the first one's -m1 would excuse it.
-# A `&` ends a segment except in a redirection (>&, <&, &>): `grep -o x f 2>&1 | head -1` is one pipeline.
-SHAPE='(?<![\w-])grep\b((?:(?!(?<![\w-])grep\b)(?:[^|;&]|[<>]&|&>))*)\|\s*head\s+-(n\s*)?1(?![0-9])'
+# A `&` ends a segment except in a redirection (>&, <&, &>): `grep -o x f 2>&1 | head -1` is one pipeline. A `|` ends
+# it except in >| (noclobber override). The pipe into head may be |& (stderr too).
+SHAPE='(?<![\w-])grep\b((?:(?!(?<![\w-])grep\b)(?:[^|;&]|[<>]&|&>|>\|))*)\|&?\s*head\s+-(n\s*)?1(?![0-9])'
 hits() {
   local f n l segs
   for f in "$@"; do
@@ -125,7 +126,7 @@ split_words() {
               elif [ -n "$w" ] && [ -z "$qd" ] && [[ $w != *[!0-9]* ]]; then rfd=$((10#$w)); w= have= g= qd=  # 02> is 2>
               else end_word; rfd=; fi
               if [ -z "$rfd" ]; then if [ "$ch" = '<' ]; then rfd=0; else rfd=1; fi; fi
-              while [[ ${t:i+1:1} == [\<\>\&] ]]; do
+              while [[ ${t:i+1:1} == [\<\>\&\|] ]]; do                              # >>, >&, <<<, >| …
                 i=$((i + 1))
                 # >&word with no fd before it: a number dups stdout, anything else sends stdout AND stderr there
                 [ "${t:i:1}" = '&' ] && [ "$ch" = '>' ] && [ "$rfd" = 1 ] && rfd=dup1
@@ -145,6 +146,8 @@ split_words() {
 dir_ok() { case "$1" in rea|read|s|sk|ski|skip) return 0 ;; *) return 1 ;; esac; }
 bounded() {
   local w c ch n count= skip= i ODD pat= done= ops=0
+  # |& puts stderr into the pipe after every redirection the grep names, so 2>/dev/null does not help
+  case "${1##*|}" in '&'*) return 1 ;; esac
   local -a W WG; split_words "${1%|*}"              # the grep's own words: not the `| head -1` it feeds
   [ -z "$ODD" ] || return 1
   for ((i = 1; i < ${#W[@]}; i++)); do
@@ -274,10 +277,15 @@ bx=$(grep -m1 x "$f" &>/dev/null | head -1)
 by=$(grep -m1 -J x 02>/dev/stdout | head -1)
 bz=$(grep -m1 -J x&>/dev/stdout | head -1)
 ca=$(grep -m1 -J x 2>&1>/dev/null | head -1)
+cb=$(grep -m1 -J x 2>|/dev/stdout | head -1)
+cc=$(grep -m1 -o x "$f" >|/dev/stdout | head -1)
+cd=$(grep -m1 -J x |& head -1)
+ce=$(grep -m1 -J x 2>/dev/null |& head -1)
+cf=$(grep -m1 x "$f" 2>|/dev/null | head -1)
 FX
 got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 68 69 70 71 72 73 76 77 78 "
-[ "$got" = "$want" ] && pass "fixture: the 54 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file; #628 r1: stderr into the pipe by 2>/dev/stdout, 2>&1 (the shape now sees a & in a redirection), >&/dev/stdout, &>/dev/stdout; r2: 02>/dev/stdout, x&>/dev/stdout with no space; r3: 2>&1>/dev/null), the 24 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; r6: a bare 2< is an fd; 2>/dev/null >&2 and &>/dev/null)" \
+want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 68 69 70 71 72 73 76 77 78 79 80 81 82 "
+[ "$got" = "$want" ] && pass "fixture: the 58 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file; #628 r1: stderr into the pipe by 2>/dev/stdout, 2>&1 (the shape now sees a & in a redirection), >&/dev/stdout, &>/dev/stdout; r2: 02>/dev/stdout, x&>/dev/stdout with no space; r3: 2>&1>/dev/null; r4: 2>|/dev/stdout, -o into >|/dev/stdout, |& head, 2>/dev/null |& head), the 25 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; r6: a bare 2< is an fd; 2>/dev/null >&2 and &>/dev/null; 2>|/dev/null)" \
   || fail "fixture: expected lines '$want', got '$got'"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
