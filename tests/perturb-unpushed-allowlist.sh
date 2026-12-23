@@ -27,7 +27,7 @@ mut() {  # mut <label> <file> <old> <new> [<old2> <new2>]   (literal text; the s
   UNPUSHED_SCRIPT="$W/t/$CHK" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-commits.sh" >"$W/o1" 2>&1; a=$?
   UNPUSHED_LIB="$W/t/$LIB" UNPUSHED_HELPER="$W/t/scripts/unpushed-local-only.sh" UNPUSHED_BUNDLE="$W/t/$BUN" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-bundle.sh" >"$W/o2" 2>&1; b=$?
   UNPUSHED_LIB="$W/t/$LIB" UNPUSHED_HELPER="$W/t/scripts/unpushed-local-only.sh" CLAUDE_PLUGIN_ROOT="$W/t" bash "$ROOT/tests/test-unpushed-allowlist.sh" >"$W/o3" 2>&1; c=$?
-  if [ "$a" != 0 ] || [ "$b" != 0 ] || [ "$c" != 0 ]; then echo "red          $n $label  ($(grep -h FAIL "$W/o1" "$W/o2" "$W/o3" | head -n 1 | cut -c1-90))"; red=$((red+1))
+  if [ "$a" != 0 ] || [ "$b" != 0 ] || [ "$c" != 0 ]; then echo "red          $n $label  ($(grep -h -m1 FAIL "$W/o1" "$W/o2" "$W/o3" | head -n 1 | cut -c1-90))"; red=$((red+1))
   else echo "NOT RED      $n $label"; notred=$((notred+1)); fi
 }
 mut "no reason accepted"            $LIB 'if len(fields) < 2 or not fields[1].strip():' 'if len(fields) < 2:'
