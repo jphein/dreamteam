@@ -197,3 +197,34 @@ and 145. **Scan control:** `scripts/self-link.sh`, a link to the suite's own pat
 the lint still finds the same 30 lines. Suite 8/0. **Mutants:** four new (backticks not tracked, backticks in double
 quotes not tracked, a `)` closes a backtick, a link to the suite is skipped), one repointed (the basename skip); 36 red,
 0 still green, 0 not applied.
+
+## Cross-model round 5 (#630, CHANGES) and the claim
+
+Round 5 listed about forty more spellings, in five groups: quoted or escaped command names (`gr''ep`, `\head`,
+`$'gr\x65p'`), words before `head` (`command`, `env`, `!`, a redirection, a `{ … }` or `( … )` group) and options
+between `head` and its count (`-q`, a redirection), groups held open over newlines, a `#` inside `${ … }` read as a
+comment, and a Bash script read as Python (by a `.py` name, or by an `env -S bash # python` shebang). It also
+confirmed round 4's two points closed and that every listed file is read.
+
+A regex lint over shell is never a parser, so the class of spellings has no end. The ruling: fix the accidental
+spellings, and in the same head narrow the claim to the shapes a person writes in this repo, listing the excluded
+spellings. Round 6 is the last. The suite's header now states **the claim**: a grep word followed later on its command
+line by a pipe (`|` or `|&`) into `head` taking its first line. Before `head`, it allows `command [-p]`, `env`, `!`,
+`{`, `(` and redirections; after it, `-q`/`-v`/`-z` (with their long forms) and redirections. The count may be `-1`,
+`-01`, `-n1`, `-n 1`, `-n 01`, `-n +1`, `--lines=1` or `--lines 1`. **Not covered:** a quoted or escaped command name,
+a path (`/usr/bin/head`), a variable, a function or alias, and a loop or `if` block piped into `head`.
+
+**The fixes:** `${ … }` is a context (inside double quotes too), so a `#` there is content. A `{ … }` group (not a
+function body) and a `( … )` group hold a command over newlines. The prefix, options and counts above are read. A
+file is Python by its shebang's interpreter (through `env` and its options), else by a `.py` name, so a Bash shebang
+beats the extension. A hit is now reported at the line of its grep word, not the line its command started on.
+
+**Fixture** 189 lines (43 new). The covered spellings from round 5 are found, along with every group and `${ … }`
+line. The controls are not found: `-n 10`, `--lines=12`, `-n +12` and a function body. The boundary lines are not
+found either: `gr''ep`, `\head`, `/usr/bin/head`, `$'gr\x65p'` and `'head'`. This pins the claim both ways, and a
+mutant that widens or narrows it goes red. **Scan controls:** `scripts/sh.py` (a Bash shebang, hit at line 2),
+`scripts/envs` (`env -S bash # python`, line 2), `scripts/envpy` (`env -S python3 -u`, read as Python, line 3). On
+main's tree the lint finds the same 30 lines as before. One is now reported one line lower (`transcripts-push-mux`,
+104 to 105), the grep's own line inside a continued command. Suite 8/0. **Mutants:** sixteen new (one per fix), one
+that widens the boundary to `/usr/bin/head` and `\head`, five SHAPE mutants repointed; 53 red, 0 still green, 0 not
+applied.
