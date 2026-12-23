@@ -146,6 +146,9 @@ split_words() {
       *) w+=$ch; have=1 ;;
     esac
   done
+  # a quote still open at the end: the segment began or ended inside quoted text (a pattern holding `grep` or `|`
+  # moves the shape's start or end there), so its words are not the grep's words. Never excused.
+  [ -z "$q" ] || ODD=1
   end_word
 }
 # dir_ok VALUE: true when the directory action VALUE cannot be recurse. grep takes any unique prefix of read, recurse
@@ -294,10 +297,11 @@ ch=$(grep -m1 x "$f" 2> >(cat) | head -1)
 ci=$(grep -m1 x '2'>/dev/null b | head -1)
 cj=$(grep -m1 x "$f" 2>/dev/null </dev/null | head -1)
 ck=$(grep -m1 x `ls` | head -1)
+cl=$(grep -m1 -o 'grep -m1 x' "$f" | head -1)
 FX
 got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 67 68 69 70 71 72 73 74 76 77 78 79 80 81 82 84 85 86 88 "
-[ "$got" = "$want" ] && pass "fixture: the 64 unbounded or not provably bounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file; #628 r1: stderr into the pipe by 2>/dev/stdout, 2>&1 (the shape now sees a & in a redirection), >&/dev/stdout, &>/dev/stdout; r2: 02>/dev/stdout, x&>/dev/stdout with no space; r3: 2>&1>/dev/null; r4: 2>|/dev/stdout, -o into >|/dev/stdout, |& head, 2>/dev/null |& head; r5: <(echo) <(echo), 2> >(cat); the redirection allowlist also refuses the safe but unproven 2</dev/null and >&2; '2'>/dev/null b is two files; a backtick), the 24 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; &>/dev/null; 2>|/dev/null; 2>/dev/null </dev/null)" \
+want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 67 68 69 70 71 72 73 74 76 77 78 79 80 81 82 84 85 86 88 89 "
+[ "$got" = "$want" ] && pass "fixture: the 65 unbounded or not provably bounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file; #628 r1: stderr into the pipe by 2>/dev/stdout, 2>&1 (the shape now sees a & in a redirection), >&/dev/stdout, &>/dev/stdout; r2: 02>/dev/stdout, x&>/dev/stdout with no space; r3: 2>&1>/dev/null; r4: 2>|/dev/stdout, -o into >|/dev/stdout, |& head, 2>/dev/null |& head; r5: <(echo) <(echo), 2> >(cat); the redirection allowlist also refuses the safe but unproven 2</dev/null and >&2; '2'>/dev/null b is two files; a backtick; r6: a quoted pattern holding grep, which moves the shape's start inside it), the 24 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; &>/dev/null; 2>|/dev/null; 2>/dev/null </dev/null)" \
   || fail "fixture: expected lines '$want', got '$got'"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with

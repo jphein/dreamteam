@@ -119,6 +119,10 @@ that class rather than the next instance of it:
 - The pipe into head may be `|&`, which sends stderr into the pipe after every redirection the grep names, so
   `|& head -1` is never excused, `2>/dev/null` or not.
 
+Round 6: a quoted pattern holding `grep` moved the shape's start inside the quotes (`grep -m1 -o 'grep -m1 x' f`
+matched from the inner `grep`), and the words read from there were not the grep's. A quote still open at the end of a
+segment now means it is never excused.
+
 The fd-number normalization (`02>`), the pending-target rule (`2>&1>f`) and the process-substitution check from rounds 2,
 3 and 5 were dropped once the allowlist made them redundant: their mutants stayed green, which showed no fixture could tell
 them from the allowlist.
@@ -137,7 +141,7 @@ The first line is the same, and so is the status of a grep that finds nothing or
 the one this PR is for: a grep that matched but met the closed pipe (2 or 141) now gives 0. So the forms are not
 status-equivalent in every case, and the per-caller contract above is what they rely on.
 
-**The fixture** has 88 lines: 64 must be found and 24 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
+**The fixture** has 89 lines: 65 must be found and 24 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
 a quoted `'x -m1'`, `-h` over files, `--max-count=1 -o`, `-m1` with `-A200000`, `-C2`, `-B 3`, `--context=5`, `-5`, `-z`,
 `-l` over files, a clustered `-nA3`, and from r3 `-1A200000`, `--after=200000`, `-n5`, `-e'x' -o`, `--only`, the
 ambiguous `--c=3`, `-V` and `-m1 -m5`, and from r4 a quoted `'-o'` and `"-m5"`, an escaped `\-o`, `-d recurse`,
@@ -146,7 +150,7 @@ ambiguous `--c=3`, `-V` and `-m1 -m5`, and from r4 a quoted `'-o'` and `"-m5"`, 
 `--text=bad … 2>&1`, `-o … 2>&1`, `>&/dev/stdout` and `&>/dev/stdout`, and from #628 r2 `02>/dev/stdout` and
 `x&>/dev/stdout`, and from r3 `2>&1>/dev/null`, and from r4 `2>|/dev/stdout`, `-o` into `>|/dev/stdout`, `|& head -1`
 and `2>/dev/null |& head -1`, and from r5 `<(echo) <(echo)` and `2> >(cat)`; with the allowlist also `2</dev/null`, `2>/dev/null >&2`,
-`'2'>/dev/null b` and a backtick. The quoted, escaped and `$'…'` option lines read stdin, so a file count
+`'2'>/dev/null b` and a backtick, and from r6 `-o 'grep -m1 x'`. The quoted, escaped and `$'…'` option lines read stdin, so a file count
 cannot catch them for another reason and hide a broken quote rule. Among the ones not found are a bounded grep into
 `sed -n 1p`, `-m1 -n -i` into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`),
 `-m 1 -ni --regexp x`, a quoted `'a -o b'`, `-d skip`, `--directories=read`, `2>/dev/null`, `-e x -e y` over one file,
@@ -178,7 +182,7 @@ cannot catch them for another reason and hide a broken quote rule. Among the one
 | unpushed-commits | 477/0 |
 
   lane-style is 98 with the hook uncommitted. Its committed-mode check SKIPs when the tree's git does not hold the hook.
-- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 56 red, 0 still green, 0 not applied, 0 harness
+- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 57 red, 0 still green, 0 not applied, 0 harness
   errors.
   - It copies `scripts/` and `config.json` with `tests/`. A mutant counts as red only when the suite exits non-zero with
     FAIL lines its own summary counts; a crash is a harness error.
@@ -233,7 +237,8 @@ cannot catch them for another reason and hide a broken quote rule. Among the one
     - the shape stopping at the `|` of `>|`;
     - the tokenizer leaving that `|` in the target;
     - the shape not seeing `|& head`;
-    - `|&` excused when the grep sends stderr to `/dev/null`.
+    - `|&` excused when the grep sends stderr to `/dev/null`;
+    - #628 r6: a quote still open at the end excused.
   - With the allowlist in, the mutants of the round 2, 3 and 5 rules (`02>`, `2>&1>f`, `<( )`) and of the first `&>`
     rule stayed green: the allowlist already refused what they refused. That code was removed rather than kept as
     rules no fixture can tell apart.

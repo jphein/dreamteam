@@ -94,6 +94,7 @@ mutate "allowlist: an output redirection may go anywhere (2>/dev/stdout, &>f)" "
 mutate "allowlist: a dup is excused (2>&1, >&f)" "$G" "'&') rdup=1 ;;" "'&') ;;"
 mutate "allowlist: an input redirection on any fd is excused" "$G" '[ "$rfd" = 0 ] || ODD=1' ':'
 mutate "allowlist: ( ) and backticks are excused (subshell, process substitution)" "$G" "[\\(\\)\\\`]) ODD=1; w+=\$ch; have=1 ;;" "[\\(\\)\\\`]) w+=\$ch; have=1 ;;"
+mutate "#628 r6: a quote still open at the end is excused" "$G" '  [ -z "$q" ] || ODD=1' '  :'
 mutate "#628 r1: the shape stops at the & of 2>&1" "$G" '(?:[^|;&]|[<>]&|&>|>\|))*)\|' '(?:[^|;&]|>\|))*)\|'
 mutate "#628 r4: the shape stops at the | of >|" "$G" '|&>|>\|))*)' '|&>))*)'
 mutate "#628 r4: the tokenizer leaves the | of >| in the target" "$G" '[[ ${t:i+1:1} == [\<\>\&\|] ]]' '[[ ${t:i+1:1} == [\<\>\&] ]]'
