@@ -62,7 +62,7 @@ case "$(line)" in "CHECK tmp-usage-h warn · "*"last 2:"*) ok "a sample older th
 fresh; for u in 1 2 3 4 5 6; do dfx 524288 $((200000 + u)) 38; run >/dev/null; done
 [ "$(wc -l < "$T/state/s")" = 3 ] && ok "the samples file keeps 3" || bad "samples kept: $(wc -l < "$T/state/s")"
 printf 'junk\n1 2 3\n%s 9zz\n' "$NOW" >> "$T/state/s"; dfx 524288 288358 55; run >/dev/null
-case "$(line)" in *" 9K "*|*": 9K"*) bad "a junk size read as 9K: $(line)" ;; "CHECK tmp-usage-h "*"last 3: 195M 195M 282M"*) ok "junk lines in the samples are skipped" ;; *) bad "junk: $(line)" ;; esac
+case "$(line)" in *" 9K "*|*": 9K"*) bad "a junk size read as 9K: $(line)" ;; "CHECK tmp-usage-h warn · "*"last 1: 282M (history reset: a damaged line; the trend starts over)"*) ok "junk in the samples resets the history, named, warn (r1 #3)" ;; *) bad "junk: $(line)" ;; esac
 
 # 4. thresholds from the environment
 fresh; dfx 524288 104858 20; run DREAMTEAM_TMP_FAIL_PCT=15 DREAMTEAM_TMP_WARN_PCT=10 >/dev/null
@@ -74,11 +74,13 @@ case "$(line)" in "CHECK tmp-usage-h fail · "*) ok "rising over an env warn lin
 fresh; for u in 288358 314573; do dfx 524288 $u $((u * 100 / 524288)); run DREAMTEAM_TMP_RISE_N=2 >/dev/null; done
 case "$(line)" in "CHECK tmp-usage-h fail · "*) ok "RISE_N from env" ;; *) bad "env rise n: $(line)" ;; esac
 run DREAMTEAM_TMP_FAIL_PCT=abc >/dev/null
-case "$(line)" in "CHECK tmp-usage-h fail · "*"threshold"*) ok "a non-number threshold is a fail line" ;; *) bad "bad threshold: $(line)" ;; esac
+case "$(line)" in "CHECK tmp-usage-h fail · "*"threshold is not a whole number"*) ok "a non-number threshold is a fail line" ;; *) bad "bad threshold: $(line)" ;; esac
+run DREAMTEAM_TMP_WARN_PCT=-5 >/dev/null
+case "$(line)" in "CHECK tmp-usage-h fail · "*"threshold is not a whole number"*) ok "a negative threshold is not a whole number" ;; *) bad "negative: $(line)" ;; esac
 run DREAMTEAM_TMP_RISE_N=1 >/dev/null
 case "$(line)" in "CHECK tmp-usage-h fail · "*"threshold"*) ok "RISE_N 1 is refused" ;; *) bad "rise n 1: $(line)" ;; esac
 run DREAMTEAM_TMP_RISE_WINDOW=x >/dev/null
-case "$(line)" in "CHECK tmp-usage-h fail · "*"threshold"*) ok "a non-number window is refused" ;; *) bad "window x: $(line)" ;; esac
+case "$(line)" in "CHECK tmp-usage-h fail · "*"threshold is not a whole number"*) ok "a non-number window is refused" ;; *) bad "window x: $(line)" ;; esac
 
 # 5. samples it cannot save: at least warn, and the line says so (growth would go unseen)
 fresh; dfx 524288 104858 20; run DREAMTEAM_TMP_STATE="$T/df/under-a-file" >/dev/null
@@ -117,6 +119,108 @@ DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=otherhost DREAMTEAM_TMP_PA
 # 9. the run leaves nothing in TMPDIR
 before=$(ls -A "$T/tmp" | wc -l); TMPDIR="$T/tmp" run >/dev/null; after=$(ls -A "$T/tmp" | wc -l)
 [ "$before" = "$after" ] && ok "the check leaves no temp entry" || bad "temp entries $before -> $after"
+
+# 11. xreview #625 r1 #4: thresholds in range and in order, a window of at least a minute
+for kv in "DREAMTEAM_TMP_FAIL_PCT=999 DREAMTEAM_TMP_WARN_PCT=998" "DREAMTEAM_TMP_FAIL_PCT=101" \
+          "DREAMTEAM_TMP_WARN_PCT=90" "DREAMTEAM_TMP_WARN_PCT=80" "DREAMTEAM_TMP_FAIL_PCT=0 DREAMTEAM_TMP_WARN_PCT=0" \
+          "DREAMTEAM_TMP_RISE_WINDOW=0" "DREAMTEAM_TMP_RISE_WINDOW=59"; do
+  fresh; dfx 524288 524288 100
+  # shellcheck disable=SC2086
+  run $kv >/dev/null
+  case "$(line)" in "CHECK tmp-usage-h fail · "*"out of range"*) ok "refused: $kv" ;; *) bad "range [$kv]: $(line)" ;; esac
+done
+fresh; dfx 524288 104858 20; run DREAMTEAM_TMP_FAIL_PCT=100 DREAMTEAM_TMP_WARN_PCT=0 DREAMTEAM_TMP_RISE_WINDOW=60 >/dev/null
+case "$(line)" in "CHECK tmp-usage-h warn · "*) ok "the edges are accepted: FAIL 100, WARN 0, window 60" ;; *) bad "edges: $(line)" ;; esac
+fresh; dfx 524288 104858 20; run DREAMTEAM_TMP_FAIL_PCT=080 DREAMTEAM_TMP_WARN_PCT=050 >/dev/null
+case "$(line)" in "CHECK tmp-usage-h ok · "*) ok "a leading zero is decimal, not octal" ;; *) bad "octal: $(line)" ;; esac
+# 010 and 011 are valid octal (8 and 9), so read as octal they pass quietly; at 9% that is warn, as decimal it is ok
+fresh; dfx 524288 47186 9; run DREAMTEAM_TMP_FAIL_PCT=011 DREAMTEAM_TMP_WARN_PCT=010 >/dev/null
+case "$(line)" in "CHECK tmp-usage-h ok · "*) ok "010/011 are ten and eleven, not eight and nine" ;; *) bad "octal 010: $(line)" ;; esac
+
+# 12. r1 #3: history that cannot be trusted is reset and named, at least warn; a clock step either way is visible
+fresh; dfx 524288 104858 20; run >/dev/null; NOW=$((NOW - 5000)); run >/dev/null
+case "$(line)" in "CHECK tmp-usage-h warn · "*"history reset: a sample after now: the clock stepped back"*) ok "a backward clock step resets, named, warn" ;; *) bad "clock back: $(line)" ;; esac
+run >/dev/null
+case "$(line)" in "CHECK tmp-usage-h ok · "*"last 2:"*) ok "the next run starts a clean history again" ;; *) bad "after reset: $(line)" ;; esac
+fresh; mkdir -p "$T/state"; printf '%s 1\n%s 2\n' $((NOW + 100)) $((NOW + 50)) > "$T/state/s"; NOW=$((NOW + 1000)); dfx 524288 104858 20
+DREAMTEAM_TMP_NOW=$NOW env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=h DREAMTEAM_TMP_PATH="$T/tmp" \
+  DREAMTEAM_TMP_DF_FILE="$T/df" DREAMTEAM_TMP_STATE="$T/state/s" bash "$S" >/dev/null
+case "$(line)" in "CHECK tmp-usage-h warn · "*"history reset: timestamps out of order"*) ok "timestamps out of order reset, named" ;; *) bad "order: $(line)" ;; esac
+fresh; for u in 1 2; do dfx 524288 104858 20; run >/dev/null; done; NOW=$((NOW + 90000)); run >/dev/null
+case "$(line)" in "CHECK tmp-usage-h ok · "*"last 1: "*"(2 older than the 3600 s window dropped)"*) ok "a forward step (or a gap) is named with the count dropped" ;; *) bad "forward: $(line)" ;; esac
+fresh; mkdir -p "$T/state"; printf '%s 100\n' "$((NOW + 900))" > "$T/state/s"; dfx 524288 288358 55; run >/dev/null
+case "$(line)" in *"history reset"*) bad "a sample at this very second is not damage: $(line)" ;; "CHECK tmp-usage-h warn · "*"last 1: 282M"*) ok "a sample at this very second is replaced by this run's" ;; *) bad "same second: $(line)" ;; esac
+fresh; mkdir -p "$T/state"; printf '%s 1\n' "$NOW" > "$T/state/s"; chmod 000 "$T/state/s"; dfx 524288 104858 20
+if [ -r "$T/state/s" ]; then ok "unreadable samples: skipped (running as root)"; else
+  run >/dev/null
+  case "$(line)" in "CHECK tmp-usage-h warn · "*"history reset: unreadable"*) ok "an unreadable samples file resets, named" ;; *) bad "unreadable: $(line)" ;; esac
+fi
+chmod 600 "$T/state/s" 2>/dev/null
+
+# 13. r1 #1: the samples are written only into a directory of our own nobody else can write, never through a link
+fresh; mkdir -p "$T/state"; printf 'keep\n' > "$T/victim"; ln -s "$T/victim" "$T/state/s"; dfx 524288 104858 20; run >/dev/null
+[ "$(cat "$T/victim")" = keep ] && [ -L "$T/state/s" ] && ok "a link at the samples path: the target untouched" || bad "link followed: $(cat "$T/victim")"
+case "$(line)" in "CHECK tmp-usage-h warn · "*"NOT SAVED"*"not a regular file"*) ok "a link at the samples path is named, warn" ;; *) bad "link: $(line)" ;; esac
+fresh; mkdir -p "$T/state/s"; run >/dev/null
+[ -d "$T/state/s" ] && [ -z "$(ls -A "$T/state/s")" ] && ok "a directory at the samples path: nothing written into it" || bad "dir: $(ls -A "$T/state/s")"
+case "$(line)" in "CHECK tmp-usage-h warn · "*"NOT SAVED"*) ok "a directory at the samples path: warn, named" ;; *) bad "dir line: $(line)" ;; esac
+fresh; mkdir -p "$T/state"; chmod 777 "$T/state"; run >/dev/null
+[ ! -e "$T/state/s" ] && ok "a world-writable directory: no samples written" || bad "wrote into a 777 dir"
+case "$(line)" in "CHECK tmp-usage-h warn · "*"NOT SAVED"*"others can write"*) ok "a world-writable directory: warn, named" ;; *) bad "777: $(line)" ;; esac
+chmod 700 "$T/state"
+fresh; mkdir -p "$T/real"; ln -s "$T/real" "$T/state"; run >/dev/null
+[ -z "$(ls -A "$T/real")" ] && ok "a linked directory: nothing written through it" || bad "wrote through a dir link"
+rm -f "$T/state"
+fresh; mkdir -p "$T/state"; printf 'x\n' > "$T/victim2"; ln -s "$T/victim2" "$T/state/.s.AAAAAA"; mkfifo "$T/state/.s.BBBBBB"
+dfx 524288 104858 20; timeout 20 bash -c "$(declare -f run); NOW=$NOW; T=$T; S=$S; run" >/dev/null; rc=$?
+[ $rc -ne 124 ] && [ "$(cat "$T/victim2")" = x ] && [ -L "$T/state/.s.AAAAAA" ] && [ -s "$T/state/s" ] \
+  && ok "planted temp names (a link, a FIFO) are neither followed nor waited on; the samples are saved" || bad "planted: rc=$rc"
+fresh; mkdir -p "$T/state"; printf 'stale\n' > "$T/state/.s.Q1w2E3"; run >/dev/null
+[ ! -e "$T/state/.s.Q1w2E3" ] && ok "a temp left by a killed run is removed" || bad "stale temp kept"
+fresh; run >/dev/null; m=$(stat -c %a "$T/state")
+[ "$m" = 700 ] && ok "the samples directory is made 0700" || bad "mode $m"
+
+# 14. r1 #2: one run at a time; a run that cannot get the lock publishes nothing and exits 75
+fresh; dfx 524288 104858 20; run >/dev/null; before=$(line); exec 7>> "$T/state/s.lock"; flock 7
+NOW=$((NOW + 900)); timeout 60 env DREAMTEAM_TMP_LOCK_WAIT=2 DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=h DREAMTEAM_TMP_PATH="$T/tmp" \
+  DREAMTEAM_TMP_DF_FILE="$T/df" DREAMTEAM_TMP_STATE="$T/state/s" DREAMTEAM_TMP_NOW="$NOW" bash "$S" >/dev/null 2>"$T/err"; rc=$?
+exec 7>&-
+[ $rc = 75 ] && [ "$(line)" = "$before" ] && grep -q "another run held the lock" "$T/err" \
+  && ok "a held lock: exit 75, nothing published, said on stderr" || bad "lock: rc=$rc $(line)"
+grep -c . "$T/state/s" | grep -qx 1 && ok "a held lock: the samples untouched" || bad "lock samples: $(cat "$T/state/s")"
+# six runs at once on the real clock (read after the lock): every one publishes, none resets the history, and the
+# samples stay whole and in order
+fresh; dfx 524288 104858 20; mkdir -p "$T/par"
+for i in 1 2 3 4 5 6; do env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=h DREAMTEAM_TMP_PATH="$T/tmp" \
+  DREAMTEAM_TMP_DF_FILE="$T/df" DREAMTEAM_TMP_STATE="$T/state/s" bash "$S" > "$T/par/$i" 2>&1 & done; wait
+cat "$T/par"/* | grep -q "history reset" && bad "a concurrent run reset the history: $(cat "$T/par"/*)" || ok "six runs at once: no history reset"
+[ "$(cat "$T/par"/* | grep -c '^CHECK tmp-usage-h ok ')" = 6 ] && ok "six runs at once: six ok lines" || bad "par lines: $(cat "$T/par"/*)"
+awk 'NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || (NR > 1 && $1 <= p) { b = 1 } { p = $1 } END { exit b }' "$T/state/s" \
+  && ok "six runs at once: the samples whole, strictly in order" || bad "concurrent samples: $(cat "$T/state/s")"
+
+# 15. r1 #5: names from any local user: newlines, tabs, escapes and very long names never reach the line raw
+rm -rf "$T/tmp"; mkdir -p "$T/tmp"
+head -c 204800 /dev/zero > "$T/tmp/evil"$'\n'"forged ok"; head -c 102400 /dev/zero > "$T/tmp/tab"$'\t'"99999"$'\t'"x"
+head -c 51200 /dev/zero > "$T/tmp/esc"$'\e'"[31mred"; touch "$T/tmp/$(printf 'L%.0s' $(seq 200))"
+fresh; dfx 524288 104858 20; run >/dev/null; l=$(line)
+[ "$(wc -l < "$T/checks/tmp-usage-h.line")" = 1 ] && ok "a newline in a name never splits the line" || bad "lines: $(wc -l < "$T/checks/tmp-usage-h.line")"
+case "$l" in *$'\e'*|*$'\t'*) bad "a control byte reached the line" ;; *) ok "no control byte on the line" ;; esac
+case "$l" in *"4 entries"*) ok "4 entries, a newline name counted once" ;; *) bad "count: $l" ;; esac
+case "$l" in *"biggest: evil?forged ok 20"?"K (1), * 15"?"K (2), "*) ok "the newline name is one entry with its own size; the tab name's 99999 is not read as a size" ;; *) bad "evil/tab: $l" ;; esac
+case "$l" in *"$(printf 'L%.0s' $(seq 40))"*) bad "a 200-character name not cut: $l" ;; *) ok "a long name is cut on the line" ;; esac
+
+# 16. r1 #6: du's exit is read: a timeout or an unreadable entry marks the sizes partial
+mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 124\n' > "$T/bin/timeout"; chmod +x "$T/bin/timeout"
+fresh; dfx 524288 104858 20; PATH="$T/bin:$PATH" run >/dev/null
+case "$(line)" in *"du timed out after 60 s: sizes PARTIAL"*) ok "a du timeout is named" ;; *) bad "timeout: $(line)" ;; esac
+rm -f "$T/bin/timeout"; mkdir -p "$T/tmp/locked"; touch "$T/tmp/locked/x"; chmod 000 "$T/tmp/locked"
+fresh; run >/dev/null
+if [ -r "$T/tmp/locked" ]; then ok "unreadable entry: skipped (running as root)"; else
+  case "$(line)" in *"du rc 1: entries it could not read are not counted; biggest of what du read: "*) ok "an unreadable entry: du's rc named, biggest qualified" ;; *) bad "du rc: $(line)" ;; esac
+fi
+chmod 700 "$T/tmp/locked"; rm -rf "$T/tmp/locked"
+fresh; run >/dev/null
+case "$(line)" in *"du rc"*|*"PARTIAL"*|*"of what du read"*) bad "a clean du marked partial: $(line)" ;; *"biggest: "*) ok "a clean du is not marked" ;; *) bad "clean du: $(line)" ;; esac
 
 # 10. bad argument
 DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_TMP_PATH="$T/tmp" DREAMTEAM_TMP_DF_FILE="$T/df" bash "$S" --nope >/dev/null 2>&1; rc=$?
