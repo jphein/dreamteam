@@ -339,7 +339,7 @@ want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -l
 [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] && ok "the brief is typed and taken; one line says so" || bad "brief: $(cat "$T/out") / $(cat "$T/st/submitted.money" 2>&1)"
 keys=$(cut -f2- "$T/st/log" | grep '^send-keys' | tr '\n' '|')
 [ "$keys" = "send-keys -t %40 C-u|send-keys -t %40 -l read your handoff|send-keys -t %40 Enter|" ] && ok "the keys: C-u, the text typed literally, Enter; nothing else" || bad "keys: $keys"
-t1=$(grep -P '\tsend-keys -t %40 -l ' "$T/st/log" | cut -f1); t2=$(grep -P '\tsend-keys -t %40 Enter' "$T/st/log" | head -n 1 | cut -f1)
+t1=$(grep -P '\tsend-keys -t %40 -l ' "$T/st/log" | cut -f1); t2=$(grep -m1 -P '\tsend-keys -t %40 Enter' "$T/st/log" | cut -f1)
 awk -v a="$t1" -v b="$t2" 'BEGIN { exit (b - a >= 0.38) ? 0 : 1 }' && ok "the pause between the typed line and Enter is there (0.4 s set, $(awk -v a="$t1" -v b="$t2" 'BEGIN { printf "%.2f", b - a }') s measured)" || bad "no pause before Enter: $(awk -v a="$t1" -v b="$t2" 'BEGIN { print b - a }')"
 grep -q '^CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · ' "$T/checks/lane-liveness-hosta.line" && ok "the run leaves the CHECK line: 1 of 1 running" || bad "check line: $(cat "$T/checks/lane-liveness-hosta.line" 2>&1)"
 rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ "$(calls '^new-session')" = 1 ] && [ "$(wc -l < "$T/st/submitted.money")" = 1 ] && ok "a second run is not locked out by what the first one started, starts nothing and types nothing: a running lane is never launched twice" || bad "second run: $(cat "$T/out") new=$(calls '^new-session')"
@@ -518,7 +518,7 @@ fresh; mkdir -p "$T/open"; OPEN=("${E[@]}" "DREAMTEAM_LANE_REGISTRY=$T/open/lane
   && ok "a registry under a directory everyone can write: get, list, record, check and the relaunch all refuse; nothing read, written, locked or started" || bad "writable ancestor: $r0$r1$r2$r3$r4$r5 [$e1] $(cat "$T/out4" "$T/err4")"
 chmod 1777 "$T/open"; "${OPEN[@]}" bash "$REG" get money >/dev/null 2>&1 && ok "control: the same directory with the sticky bit (like /tmp) is accepted" || bad "sticky ancestor refused"
 chmod 755 "$T/open"; chmod 770 "$T/open/lanes"; "${OPEN[@]}" bash "$REG" get money >/dev/null 2>&1 && ok "control: group write for the user's own private group is accepted" || echo "SKIP: this user's primary group is not private here"
-G2=$(id -G | tr ' ' '\n' | grep -vx "$(id -g)" | head -n 1)
+G2=$(id -G | tr ' ' '\n' | grep -m1 -vx "$(id -g)")
 if [ -n "$G2" ] && chgrp "$G2" "$T/open/lanes" 2>/dev/null; then
   "${OPEN[@]}" bash "$REG" get money > "$T/out" 2> "$T/err"; [ "$?" = 1 ] && grep -q "is writable by group $G2, which is not this user's private group" "$T/err" && ok "a registry dir a SHARED group can write is refused" || bad "shared group: $(cat "$T/err")"
 else echo "SKIP: no second group to give the directory to (the rule is driven below with a stand-in stat)"; fi

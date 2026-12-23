@@ -44,7 +44,7 @@ EOF
 chmod +x "$TMP/bin/tmux" "$TMP/bin/ssh"
 
 run() { PATH="$TMP/bin:$PATH" bash "$SURVEY" "$@" 2>&1; }
-line() { printf '%s\n' "$OUT" | grep -E "^$1 " | head -1; }
+line() { grep -m1 -E "^$1 " <<<"$OUT"; }
 
 OUT=$(run ghost typed typedghost busy empty walled nopane)
 

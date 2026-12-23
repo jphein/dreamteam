@@ -29,6 +29,9 @@
 # its holder line says long-after=HH:MM; long and heavy jobs never are; 0 turns it off; no warner outlives the run.
 # --queue [--json] [--small] (20): the holder and the live waiters in order with who, class and since, no cwd or command; a
 # ticket names who queued it; an older empty ticket is who unknown; a dead one is not listed; nothing taken or removed.
+# The job record: one line per job (end, host, who, class, queue at entry, holder at entry, wait, run, exit, cmd) in
+# HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log), a give-up (75) too, once for a capped run, nothing for
+# --probe; control characters cleaned; a symlinked or unwritable log is said and never changes the status.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -638,7 +641,7 @@ hn lo HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lo" bash "$S" --wait 20 -- b
 rm -f t18h/ran-p
 # the defaults: the first default gate host that is not a default lane host refuses; one on both lists runs
 lane1=$(sed -n 's/.*HEAVY_RUN_LANE_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)
-gonly=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | tr ' ' '\n' | grep -vxF -- "${lane1:-none}" | head -n 1)
+gonly=$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1 | tr ' ' '\n' | grep -m1 -vxF -- "${lane1:-none}")
 [ "$lane1" = serialhub ] && ok "default HEAVY_RUN_LANE_HOSTS: serialhub" || bad "default lane list: '$lane1'"
 hn "$lane1" env -u HEAVY_RUN_HOSTS -u HEAVY_RUN_LANE_HOSTS bash "$S" --small --wait 20 -- bash t18h/perturb-y.sh 2>/dev/null; rc=$?
 [ -n "$lane1" ] && [ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "--small on a host of both default lists ($lane1): runs" || bad "18h default lane: rc $rc"
@@ -1160,6 +1163,77 @@ until20 "memq True" && ok "queue: a memory waiter is listed by who, memory true"
 printf 'MemTotal: 16000000 kB\nMemAvailable: 12000000 kB\n' > "$T/mi20c"
 until20 "memq False" && ok "queue: memory back, the waiter's ticket names who again (memory false)" || bad "20c back: $(qs20) [$(cat "$T/small20c.queue"/* 2>&1)]"
 touch "$T/rel20c"; wait $BG $W1 2>/dev/null; BG=""; unset HEAVY_RUN_SMALL_LOCK
+
+# 21. the job record (Flow 4c8b80bf): one line per job in HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log)
+JL="$T/jr/jobs.log"; JLK="$T/jrlock"
+jl() { grep -F " who=$1 " "$JL" 2>/dev/null; }
+# 21a. a run that holds: host, who, class, queue 0, no holder, wait 0, its run seconds, its own exit, its cmd
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-a -- bash -c 'sleep 1; exit 3'; rc=$?
+l=$(jl jr-a)
+[ $rc -eq 3 ] && [ "$(jl jr-a | wc -l)" -eq 1 ] && ok "record: one line for a run, and its status still comes back (3)" || bad "record: rc $rc lines [$(jl jr-a)]"
+[[ "$l" =~ ^end=20[0-9-]{8}T[0-9:]{8}[-+][0-9]{4}\ host=[^\ ]+\ who=jr-a\ class=heavy\ queue=0\ holder=-\ wait=0\ run=[1-9][0-9]*\ exit=3\ cmd=bash\ -c\ sleep\ 1\;\ exit\ 3$ ]] \
+  && ok "record: end, host, who, class, queue 0, holder -, wait 0, run >=1 s, exit 3, cmd" || bad "record line: [$l]"
+# 21b. a waiter behind a holder and a queued run: queue 1 at entry, the holder named, its wait counted; the give-up is a line too
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold -- sleep 3 & BG=$!
+waitfor "[ -s '$JLK.holder' ]" || bad "record: the holder never took the lock"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q1 -- true 2>/dev/null & Q1=$!
+waitfor "[ -n \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the first waiter never queued"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 0 --who jr-busy -- true 2>/dev/null; rc=$?
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q2 -- true 2>/dev/null; rc2=$?
+wait $BG $Q1 2>/dev/null; BG=""
+[ $rc -eq 75 ] && [[ "$(jl jr-busy)" =~ \ queue=1\ holder=jr-hold\ wait=0\ run=0\ exit=75\ cmd=true$ ]] \
+  && ok "record: a --wait 0 give-up is a line: queue 1, the holder named, run 0, exit 75" || bad "record give-up: rc $rc [$(jl jr-busy)]"
+[ $rc2 -eq 0 ] && [[ "$(jl jr-q2)" =~ \ queue=1\ holder=jr-hold\ wait=[1-9][0-9]*\ run=0\ exit=0\ cmd=true$ ]] \
+  && ok "record: a waiter behind a queued run: queue 1 at entry, the holder named, its wait counted" || bad "record waiter: rc $rc2 [$(jl jr-q2)]"
+[ "$(wc -l < "$JL")" -eq 5 ] && ok "record: five runs, five lines (the holder and the first waiter too)" || bad "record: $(wc -l < "$JL") lines"
+# 21b2. a --wait N timeout (not acquired in N s) is a line too: its wait counted, run 0, exit 75
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold2 -- sleep 4 & BG=$!
+waitfor "[ -s '$JLK.holder' ]" || bad "record: the second holder never took the lock"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 1 --who jr-tmo -- true 2>/dev/null; rc=$?
+wait $BG 2>/dev/null; BG=""
+[ $rc -eq 75 ] && [[ "$(jl jr-tmo)" =~ \ queue=0\ holder=jr-hold2\ wait=[1-9][0-9]*\ run=0\ exit=75\ cmd=true$ ]] \
+  && ok "record: a --wait N timeout is a line: the holder named, its wait counted, run 0, exit 75" || bad "record timeout: rc $rc [$(jl jr-tmo)]"
+# 21c. capped (CLAUDECODE): the outer and the inner run are ONE job, one line
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=30 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-cap -- true 2>/dev/null
+[ "$(jl jr-cap | wc -l)" -eq 1 ] && ok "record: a capped run is recorded once" || bad "record capped: [$(jl jr-cap)]"
+# 21d. --small: class small, cmd as given (not the ionice and nice it runs under); --probe records nothing
+PATH="$T/prio:$PATH" STUB_PRIO_LOG="$T/priojr" HEAVY_RUN_SMALL_LOCK="$T/small-jr" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_JOBLOG="$JL" \
+  bash "$S" --small --wait 20 --who jr-small -- true 2>/dev/null
+[[ "$(jl jr-small)" =~ \ class=small\ .*\ exit=0\ cmd=true$ ]] && ok "record: a --small job says class small and its own cmd" || bad "record small: [$(jl jr-small)]"
+n0=$(wc -l < "$JL"); HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --probe > /dev/null
+[ "$(wc -l < "$JL")" -eq "$n0" ] && ok "record: --probe records nothing" || bad "record: --probe wrote a line"
+# 21e. control characters in who and cmd never reach the log raw; one line per job whatever CMD holds
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who "$(printf 'jr\033x')" -- printf '%s' "$(printf 'a\nb\rc')" > /dev/null
+! LC_ALL=C grep -q $'\033\|\r' "$JL" && [ "$(wc -l < "$JL")" -eq $((n0 + 1)) ] && ok "record: control characters cleaned, still one line" || bad "record: raw control chars or extra lines"
+# 21f. a symlinked log is refused and said; its target untouched; the run's status unchanged
+: > "$T/jr-target"; ln -s "$T/jr-target" "$T/jr-link"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$T/jr-link" bash "$S" --wait 20 --who jr-link -- bash -c 'exit 4' 2> "$T/ejr"; rc=$?
+[ $rc -eq 4 ] && [ ! -s "$T/jr-target" ] && grep -q 'is not a regular file; job not recorded' "$T/ejr" \
+  && ok "record: a symlinked log is refused and said, target untouched, status kept (4)" || bad "record symlink: rc $rc $(cat "$T/ejr")"
+# 21g. a log that cannot be written is said and never changes the status
+mkdir -p "$T/jr-ro"; chmod 500 "$T/jr-ro"
+HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$T/jr-ro/sub/jobs.log" bash "$S" --wait 20 --who jr-ro -- true 2> "$T/ejr2"; rc=$?
+chmod 700 "$T/jr-ro"
+[ $rc -eq 0 ] && grep -q 'cannot write .*; job not recorded' "$T/ejr2" && ok "record: an unwritable log is said, status kept" || bad "record unwritable: rc $rc $(cat "$T/ejr2")"
+# 21h. the default log is ~/.local/state/heavy-run/jobs.log
+HEAVY_RUN_LOCK="$JLK" bash "$S" --wait 20 --who jr-default -- true
+grep -q ' who=jr-default ' "$HOME/.local/state/heavy-run/jobs.log" 2>/dev/null && ok "record: the default log is ~/.local/state/heavy-run/jobs.log" || bad "record: no default log line"
+# 21i. a memory-floor give-up (75, CMD not run) is a line too, class small
+printf 'MemTotal: 16000000 kB\nMemAvailable: 1000000 kB\n' > "$T/mi21"
+HEAVY_RUN_SMALL_LOCK="$T/small21" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MEM_FLOOR_MB=6144 HEAVY_RUN_MEMINFO="$T/mi21" \
+  HEAVY_RUN_SMALL_WARN=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_QPOLL=1 HEAVY_RUN_JOBLOG="$JL" bash "$S" --small --wait 1 --who jr-mem -- true 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [[ "$(jl jr-mem)" =~ \ class=small\ .*\ run=0\ exit=75\ cmd=true$ ]] \
+  && ok "record: a memory-floor give-up is a line: class small, run 0, exit 75" || bad "record mem give-up: rc $rc [$(jl jr-mem)]"
+# 21j. on a 2-slot host the holder at entry is found in slot 2 as well
+HEAVY_RUN_SLOTS=2 HEAVY_RUN_LOCK="$T/jr2" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-s1 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel21j" 2>/dev/null & BG=$!
+waitfor "[ -s '$T/jr2.holder' ]" || bad "21j: slot 1 never held"
+HEAVY_RUN_SLOTS=2 HEAVY_RUN_LOCK="$T/jr2" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-s2 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel21j" 2>/dev/null & B2=$!
+waitfor "[ -s '$T/jr2.2.holder' ]" || bad "21j: slot 2 never held"
+kill -0 "$BG" 2>/dev/null; mv -f "$T/jr2.holder" "$T/jr2.holder.away"   # slot 1's holder file gone: only slot 2 can name a holder
+HEAVY_RUN_SLOTS=2 HEAVY_RUN_LOCK="$T/jr2" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 0 --who jr-s3 -- true 2>/dev/null; rc=$?
+touch "$T/rel21j"; wait $BG $B2 2>/dev/null; BG=""
+[ $rc -eq 75 ] && [[ "$(jl jr-s3)" =~ \ holder=jr-s2\ .*\ exit=75\ cmd=true$ ]] \
+  && ok "record: on a 2-slot host a holder in slot 2 is named" || bad "record 2-slot holder: rc $rc [$(jl jr-s3)]"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

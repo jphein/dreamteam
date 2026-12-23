@@ -88,7 +88,8 @@ for t in "$DIR"/test-*.sh; do
   pad=""; need=$(( RUN_TMPDIR_MIN - ${#PRIV} - ${#name} - 4 ))
   while [ "$need" -gt 0 ]; do c=$(( need > 200 ? 200 : need )); pad="$pad/$(printf "%${c}s" '' | tr ' ' p)"; need=$(( need - c - 1 )); done
   st="$PRIV/tmp${pad:-/p}/$name"
-  mkdir -p "$st" || { echo "run.sh: cannot create $st; no suite run"; exit 1; }
+  # owner-only whatever the caller's umask: ssh-mux refuses a base with a group- or other-writable dir above it
+  ( umask 077 && mkdir -p "$st" ) || { echo "run.sh: cannot create $st; no suite run"; exit 1; }
   src=0; env -u TMUX DREAMTEAM_RUN_SUITE="$name" TMPDIR="$st" TMP="$st" TEMP="$st" bash "$t" || src=$?
   why=""; [ "$src" -eq 0 ] || why="exit $src"
   left=$(find "$st" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | LC_ALL=C sort)

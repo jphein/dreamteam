@@ -110,7 +110,7 @@ chk "the master: ControlMaster=yes, ControlPersist=no, keepalives, -f, and a rem
 chk "no client shares before a good -O check, and every client is ControlMaster=no (the stub checks each call)" '[ "$(lg premature)" = 0 ] && [ "$(lg badrole)" = 0 ] && [ "$(lg badmaster)" = 0 ]'
 chk "the EXIT trap closes the master once and the run dir is gone" '[ "$(lg exit)" = 1 ] && nsempty && [ -d "$NS" ]'
 chk "the rsync -e string carries the ControlPath and stays free of spaces in paths" \
-    'grep "rsync --server" "$T/log/calls" | head -1 | grep -q "ControlMaster=no -o ControlPath=$NS/run\.[A-Za-z0-9]*/m " && ! printf %s "$NS" | grep -q "[^A-Za-z0-9/._-]"'
+    'grep -m1 "rsync --server" "$T/log/calls" | grep -q "ControlMaster=no -o ControlPath=$NS/run\.[A-Za-z0-9]*/m " && ! printf %s "$NS" | grep -q "[^A-Za-z0-9/._-]"'
 chk "the files arrived" '[ "$(find "$T/remote/t" -name "*.jsonl" | wc -l)" = 30 ]'
 chk "the socket is under the short root, in the base's namespace, whatever T's length (${#T} chars)" \
     'grep -q -- "-o ControlPath=$NS/run\.[A-Za-z0-9]*/m " "$T/log/calls" && [ "$(stat -c %a "$SR")" = 700 ] && [ "$(stat -c %a "$NS")" = 700 ] && [ -z "$(ls -A "$XDG_RUNTIME_DIR")" ]'
@@ -387,5 +387,11 @@ SL=$(sed -n 's/^MUX_SLEEP_S=\([0-9]*\);.*/\1/p' "$TP"); SM=$(sed -n 's/.*MUX_STA
 TM=$(sed -n 's/^TimeoutStartSec=\([0-9]*\)min$/\1/p' "$ROOT/systemd/dreamteam-transcripts-push.service")
 chk "unit TimeoutStartSec ($TM min) < the master's sleep ($SL s) < the reclaim age ($SM min): a reclaimed dir's master is long gone" '[ -n "$SL" ] && [ -n "$SM" ] && [ -n "$TM" ] && [ $((TM*60)) -lt "$SL" ] && [ "$SL" -lt $((SM*60)) ]'
 
+# Flow 6f636d30 (2026-12-23): under pipefail, "grep … | head -1 | …" fails whenever head exits before grep's last write:
+# with SIGPIPE ignored (a systemd unit, as heavy-run's) grep exits 2 with "write error: Broken pipe"; the run.sh run gave
+# that line and one red, alone the suite passed. The calls log grows with the path length, so long TMPDIRs and a loaded
+# host made it likelier. grep -m1 stops reading itself. No pipeline in this suite may cut grep short with head.
+chk "no grep in this suite is cut short by head under pipefail (grep -m1 instead)" \
+  '! grep -vE "^[[:space:]]*#" "$0" | grep -E "grep [^|]*\| *head -(n *)?1([^0-9]|$)" | grep -vF "no grep in this suite" | grep -q .'
 echo "----"; echo "transcripts-push-mux: $PASS passed, $FAIL failed (logins on the head: $LOGINS_HEAD; master+login total)"
 [ "$FAIL" -eq 0 ]
