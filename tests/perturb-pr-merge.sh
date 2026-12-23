@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mutation run for the sha guard and the merge verdict of scripts/pr-merge.sh (friction row 2026-11-10 22:5x) against
+# Mutation run for the sha guard, the merge verdict (friction row 2026-11-10 22:5x) and the stamp on every merge (Flow 696adf23) of scripts/pr-merge.sh against
 # tests/test-pr-tools.sh and tests/test-pr-merge-stamp.sh. By hand, not under run.sh. Each mutant is applied to a COPY of
 # the three PR scripts and the two suites in a temp tree, never the real files. An unmutated BASELINE runs first and
 # must pass both suites. A mutant is RED only when a suite exits 1 with at least one FAIL line; NOT APPLIED (its text is
@@ -26,6 +26,11 @@ M = {
  "M09 GitHub's words not shown":        (G, "  printf '%s\\n' \"${said:-(nothing)}\" | sed 's/^/  /' >&2\n", ""),
  "M10 stderr of the call dropped":      (G, "said=$(printf '%s\\n%s\\n' \"$mout\" \"$merr\"", "said=$(printf '%s\\n%s\\n' \"$mout\" \"\""),
  "M11 refusal exits 0 (the row)":       (G, '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 3\n', '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 0\n'),
+ # Flow 696adf23: every merge needs Sen's stamp at the head, --gated-sha included
+ "M12 stamp only for a sensitive PR":   (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -n "$hits" ]; then'),
+ "M13 --gated-sha skips the stamp":     (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -z "$GATED_SHA" ]; then'),
+ "M14 a collaborator's line counts":    (G, 'IN("OWNER","MEMBER"))', 'IN("OWNER","MEMBER","COLLABORATOR"))'),
+ "M15 unreadable comments read as none": (G, '  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }', '  || cm=""'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

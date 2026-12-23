@@ -96,7 +96,7 @@ for p in scripts/pr-merge.sh scripts/pr-gate.sh scripts/cascade.sh tests/test-pr
 done
 printf 'src/app.py\nsystemd/x.service\n' > "$t/files"; : > "$t/comments"; CHANGED=301 run
 [ "$rc" = 4 ] && grep -q '/pulls/7/files' "$t/calls" && ok "over 300 files the complete PR file list is used and a sensitive path still needs a stamp (xreview #457 r3)" || bad "big-sensitive [$rc]"
-printf 'src/app.py\n' > "$t/files"; CHANGED=301 run; [ "$rc" = 0 ] && ok "an ordinary PR over 300 files merges" || bad "big-ordinary [$rc]"
+printf 'src/app.py\n' > "$t/files"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"; CHANGED=301 run; [ "$rc" = 0 ] && ok "an ordinary PR over 300 files, stamped, merges" || bad "big-ordinary [$rc]"
 CHANGED=301 HEAD2=ffffffffffffffffffffffffffffffffffffffff run; [ "$rc" = 3 ] && ! merged && ok "over 300 files, a head that moved during the read fails closed" || bad "big-moved [$rc]"
 printf 'scripts/vault-x.sh\n' > "$t/files"; printf -- '- Example:\n\n    ```\n    sen-stamp: abc1234\n    ```\n' > "$t/comments"; run
 [ "$rc" = 4 ] && ok "a stamp inside an indented fence (a list item) is refused (xreview #457 r3)" || bad "indented-fence [$rc]"
@@ -105,7 +105,7 @@ grep -q 'compare/main...abc1234def5678' "$t/calls" && ok "the file list is read 
 
 # friction row 68c073a: a gate that says NO CHECKS (exit 4, a repo without CI) must tell the caller the way through
 printf '#!/bin/sh\nexit 4\n' > "$t/gate4"; chmod +x "$t/gate4"
-printf 'src/app.py\n' > "$t/files"; : > "$t/comments"
+printf 'src/app.py\n' > "$t/files"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"   # stamped: the gate is what is tested
 DREAMTEAM_PR_GATE="$t/gate4" run
 [ "$rc" = 1 ] && ! merged && grep -q -- "--gated-sha $HEAD" <<<"$out" && ok "NO CHECKS refusal names --gated-sha and the head" || bad "gated-sha hint [$rc $out]"
 printf '#!/bin/sh\nexit 1\n' > "$t/gate1"; chmod +x "$t/gate1"
@@ -118,9 +118,9 @@ DREAMTEAM_PR_GATE="$t/gate1" run
 printf '%s' '{"files":[{"filename":"src/app.py"},{"filename":"scripts/vault-x.sh"}],"commits":[]}' > "$t/page.1.json"
 CHANGED=2 COMPARE_PAGES=1 run
 [ "$rc" = 4 ] && ! merged && grep -q "vault-x.sh" <<<"$out" && ok "compare answer read once; its sensitive path refuses without a stamp" || bad "compare sensitive [$rc $out]"
-printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; CHANGED=1 COMPARE_PAGES=1 run
-[ "$rc" = 0 ] && merged && ok "a compare of ordinary code merges" || bad "compare ordinary [$rc $out]"
-printf '%s' '{"files":[{"filename":"src/x.py","previous_filename":"systemd/old.service"}]}' > "$t/page.1.json"; CHANGED=1 COMPARE_PAGES=1 run
+printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"; CHANGED=1 COMPARE_PAGES=1 run
+[ "$rc" = 0 ] && merged && ok "a compare of ordinary code, stamped, merges" || bad "compare ordinary [$rc $out]"
+printf '%s' '{"files":[{"filename":"src/x.py","previous_filename":"systemd/old.service"}]}' > "$t/page.1.json"; : > "$t/comments"; CHANGED=1 COMPARE_PAGES=1 run
 [ "$rc" = 4 ] && ! merged && ok "a rename away from a sensitive path is seen in the compare answer" || bad "compare rename [$rc $out]"
 # every one of these must refuse with exit 3 and no merge call: no file array, a short list, or an unusable entry
 for a in '{"commits":[{"sha":"x"}]}' '{"files":null,"commits":[]}' '{}' '{"message":"Server Error"}' \

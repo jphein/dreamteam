@@ -25,6 +25,8 @@
 #   double gate it replaces. It must be the FULL 40-hex sha (either case): anything shorter or longer is a usage error
 #   (exit 2) before any API call (friction row 2026-11-10 22:5x: a 7-char sha reached GitHub's sha guard, which
 #   refused it with a 422, and the job that printed the refusal exited 0).
+#   It skips the CI gate, never the stamp: the head must also carry Sen's stamp (below), or nothing merges (Flow
+#   696adf23, dt#635 12:40: a --gated-sha merge went through with no stamp, "gate skipped: caller already cleared").
 #
 # The merge counts only when the API says so: a non-zero exit of the merge call, or an answer without merged:true,
 #   exits 3 and prints what GitHub said (same row). The head sha read from the API is that call's sha guard, so it
@@ -51,6 +53,7 @@
 #   1  not merged — the gate said no
 #   2  usage error
 #   3  cannot read the PR / merge call rejected by the API
+#   4  not merged — no Sen stamp at the head
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
@@ -111,14 +114,17 @@ IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 [[ "$headsha" =~ ^[0-9a-f]{40}$ ]] || { echo "NOT MERGED: the head sha of $repo#$pr is not 40 hex ('${headsha:0:48}'): cannot pin the merge to it" >&2; exit 3; }
 
 # SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
-# merged on a lane's own gate; friction row 0caf645). Infra, security, vault and CI changes merge ONLY on a Sen stamp or
-# ruling AT THE HEAD. A PR that touches a sensitive path is refused unless an issue comment carries a line
+# merged on a lane's own gate; friction row 0caf645; Flow 696adf23, Sen 2026-12-23 12:4x: EVERY merge, not only a
+# sensitive one, and --gated-sha included). A PR merges only when an issue comment carries a line
 #   sen-stamp: <sha>
 # whose sha (7+ hex chars) is a prefix of the PR's current head. A new push moves the head and voids the stamp. A file
 # list or comment list that cannot be read refuses too (fail closed). There is no bypass flag: the stamp is the bypass.
-# Only comments by an OWNER, MEMBER or COLLABORATOR count, and a line inside a ``` fence does not; renames are checked by
-# their old path too, and the merge is pinned to the head that was checked (sha=). Limit, stated: every agent posts as the
-# same GitHub user, so the gate proves a stamp LINE exists at the head, not who wrote it; Sen's own raven message (his words) is the evidence the lane cites when it posts the line.
+# A PR that touches a sensitive path (infra, security, vault, CI) is named as such in the refusal, its paths listed.
+# Only comments by an OWNER or MEMBER count (696adf23: not a COLLABORATOR's), and a line inside a ``` fence does not;
+# renames are checked by their old path too, and the merge is pinned to the head that was checked (sha=). Limit, stated:
+# every agent posts as the same GitHub user, so the gate proves a stamp LINE exists at the head, not who wrote it; Sen's
+# own raven message (his words) is the evidence the lane cites when it posts the line. Merges that do not go through
+# this script (a cron's own `gh pr merge` of a data refresh) are outside it.
 SENSITIVE_RE='(^|/)systemd/|\.(service|timer|socket|mount|path)$|(^|/)(hooks?)/|(^|/)scripts/vault|(^|/)vault[^/]*\.(sh|py)$|(^|/)\.github/(workflows|actions)/|(^|/)\.env($|\.)|(^|/)Caddyfile|(^|/)docker-compose[^/]*\.ya?ml$|\.tf$|(^|/)sudoers|(^|/)settings(\.local)?\.json$|(^|/)scripts/host/|(^|/)(secret|credential)[^/]*$'
 SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)tests/test-pr-merge-stamp\.sh\$"   # the enforcement scripts protect themselves (xreview #457 r2)
 # the file list: up to 300 changed files it is the diff of THAT head against the base (compare by sha: a push-and-restore between the
@@ -145,26 +151,32 @@ else
   [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
-if [ -n "$hits" ]; then
-  cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR")) | (.body | @base64)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
-  stamped=0
-  while IFS= read -r sha; do
-    [ "${#sha}" -ge 7 ] && case "$headsha" in "$sha"*) stamped=1; break ;; esac
-  done < <(while IFS= read -r b64; do   # each comment on its own: its fence state never leaks into the next (xreview #457 r2)
-      printf '%s' "$b64" | base64 -d 2>/dev/null | awk '
-        { line = $0 }
-        fc == "" && line ~ /^[ \t]*(```|~~~)/ { sub(/^[ \t]*/, "", line); fc = substr(line, 1, 1); fl = 0; while (substr(line, fl + 1, 1) == fc) fl++; next }
-        fc != "" { l2 = line; sub(/^[ \t]*/, "", l2); n = 0; while (substr(l2, n + 1, 1) == fc) n++; if (n >= fl && substr(l2, n + 1) ~ /^[ \t]*$/) fc = ""; next }
-        { print line }'; printf '\n'
-    done <<< "$cm" | sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
-  if [ "$stamped" != 1 ]; then
+cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[] | select(.author_association | IN("OWNER","MEMBER")) | (.body | @base64)' 2>/dev/null) \
+  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+stamped=0
+while IFS= read -r sha; do
+  [ "${#sha}" -ge 7 ] && case "$headsha" in "$sha"*) stamped=1; break ;; esac
+done < <(while IFS= read -r b64; do   # each comment on its own: its fence state never leaks into the next (xreview #457 r2)
+    printf '%s' "$b64" | base64 -d 2>/dev/null | awk '
+      { line = $0 }
+      fc == "" && line ~ /^[ \t]*(```|~~~)/ { sub(/^[ \t]*/, "", line); fc = substr(line, 1, 1); fl = 0; while (substr(line, fl + 1, 1) == fc) fl++; next }
+      fc != "" { l2 = line; sub(/^[ \t]*/, "", l2); n = 0; while (substr(l2, n + 1, 1) == fc) n++; if (n >= fl && substr(l2, n + 1) ~ /^[ \t]*$/) fc = ""; next }
+      { print line }'; printf '\n'
+  done <<< "$cm" | sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
+if [ "$stamped" != 1 ]; then
+  if [ -n "$hits" ]; then
     echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
     printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
-    echo "  Sen stamps or rules on the head; then post a comment line  sen-stamp: ${headsha:0:8}  citing his message. A push voids it." >&2
-    exit 4
+  else
+    echo "NOT MERGED: $repo#$pr has no Sen stamp at its head ${headsha:0:8}: every merge through this script needs one, --gated-sha included (Flow 696adf23)" >&2
   fi
+  echo "  Sen stamps or rules on the head; then post a comment line  sen-stamp: ${headsha:0:8}  citing his message. A push voids it." >&2
+  exit 4
+fi
+if [ -n "$hits" ]; then
   echo "stamp gate: sen-stamp at ${headsha:0:8} found for $(printf '%s\n' "$hits" | wc -l) sensitive path(s)"
+else
+  echo "stamp gate: sen-stamp at ${headsha:0:8} found"
 fi
 
 # Gate unless the caller already cleared THIS head. The sha comparison is the
