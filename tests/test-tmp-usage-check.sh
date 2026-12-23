@@ -252,6 +252,17 @@ case "$(line)" in "CHECK tmp-usage-h ok · "*) ok "a sticky parent is trusted" ;
 mkdir -p "$T/realp"; ln -s "$T/realp" "$T/lnk"; pin; run DREAMTEAM_TMP_STATE="$T/lnk/st/s" >/dev/null 2>"$T/err"; rc=$?
 [ ! -e "$T/realp/st" ] && ok "a link above the directory: nothing written or made through it (not even st, r3 #2)" || bad "made or wrote through a parent link: $(ls -la "$T/realp" 2>&1 | tail -n +2)"
 unpub $rc "goes through a link" "a link above the directory"
+# r4 #1: a link planted at a MISSING component after it was found missing and before it is made (another user, in a
+# sticky /tmp). A stub mkdir plays that user deterministically: on the first call it plants $T/race -> $T/victim4, then
+# runs the real mkdir. Nothing may be made inside the victim, and the run refuses: 75, unpublished, the link named.
+mkdir -p "$T/plant" "$T/victim4"; RM=$(command -v mkdir)
+printf '#!/bin/sh\n[ -e "%s/planted" ] || { : > "%s/planted"; ln -s "%s" "%s"; }\nexec "%s" "$@"\n' \
+  "$T/plant" "$T/plant" "$T/victim4" "$T/race" "$RM" > "$T/plant/mkdir"; chmod +x "$T/plant/mkdir"
+pin; PATH="$T/plant:$PATH" run DREAMTEAM_TMP_STATE="$T/race/st/s" >/dev/null 2>"$T/err"; rc=$?
+[ -e "$T/plant/planted" ] && [ -z "$(ls -A "$T/victim4")" ] && ok "a link planted at a missing component before it is made: nothing made through it (r4 #1)" \
+  || bad "race: planted=$([ -e "$T/plant/planted" ] && echo y || echo n) victim [$(ls -A "$T/victim4")]"
+unpub $rc "goes through a link ($T/race)" "a link planted at a missing component"
+rm -f -- "$T/race"
 # r3 #1: a path whose walk and whose use differ. "hop/../state3" walks as state3 but is opened through hop, which another
 # user could swap for a link (sticky /tmp lets them replace their own hop). Only a plain absolute path is used: refused.
 fresh; dfx 524288 104858 20; mkdir -p "$T/hop" "$T/state3"; chmod 700 "$T/state3"; pin
@@ -266,13 +277,13 @@ pin; ( cd "$T" && run DREAMTEAM_TMP_STATE="state3/s" ) >/dev/null 2>"$T/err"; rc
 unpub $rc "not a plain absolute path" "a relative path"
 run DREAMTEAM_TMP_STATE="$T/state3/s" >/dev/null
 [ -s "$T/state3/s" ] && ok "the same directory by its plain path: saved (the refusals were the path's shape)" || bad "plain state3 not saved"
-# the directory cannot be made (its parent is ours, trusted, but not writable): the walk after mkdir names the missing
-# directory and stops there, before any lock is opened (r3 mutant 'a missing dir passes the walk'). Root can make it
-# anyway, so the case needs a non-root run.
+# the directory cannot be made (its parent is ours, trusted, but not writable): the walk names the directory it could
+# not make and stops there, before any lock is opened (r3 mutant 'a missing dir passes the walk'; since r4 the walk
+# makes each directory itself, so the reason names that). Root can make it anyway, so the case needs a non-root run.
 if [ "$(id -u)" != 0 ]; then
   mkdir -p "$T/ro"; chmod 500 "$T/ro"; pin; run DREAMTEAM_TMP_STATE="$T/ro/st/s" >/dev/null 2>"$T/err"; rc=$?
   chmod 700 "$T/ro"
-  unpub $rc "its directory $T/ro/st is missing or not a directory" "a directory that cannot be made"
+  unpub $rc "its directory $T/ro/st is missing or not a directory ($T/ro/st cannot be made)" "a directory that cannot be made"
 fi
 
 # 18. r2 #2: a lock that is not a regular file is neither opened (a FIFO would block before flock's wait) nor followed

@@ -85,16 +85,22 @@ sd_plain() {
 }
 # walk <final>: every directory from / down to SD that exists: a real directory (never a link), root's or this user's,
 # and nobody else can write it (a sticky parent excepted). With final=1 the whole path must exist and SD itself must be
-# this user's with no group or other write. With final=0 the walk stops at the first missing directory: what exists
-# above it is checked BEFORE anything is created (r3 #2), so mkdir never goes through a link or an untrusted parent.
+# this user's with no group or other write. With final=0 the walk MAKES each missing directory as it reaches it, one
+# component at a time and only under a parent it has just checked (r3 #2), so nothing is ever made through a link:
+# a single mkdir(2) never follows a link at the name it makes (a name planted there first makes it fail, EEXIST), and
+# the new directory is checked like any other before the walk descends into it (r4 #1: mkdir -p after the walk let
+# another user plant a link at a missing component in between, and mkdir -p followed it). Under a trusted parent
+# (nobody else writes it, or it is sticky) what we made cannot then be swapped by anyone else.
 walk() {
   local final=$1 d m o rest
   d="/"; rest="${SD#/}"
   while :; do
     if [ -L "$d" ]; then sd_why="its directory's path $SD goes through a link ($d)"; return 1; fi
     if [ ! -e "$d" ]; then
-      [ "$final" = 0 ] && return 0
-      sd_why="its directory $SD is missing or not a directory"; return 1
+      [ "$final" = 0 ] || { sd_why="its directory $SD is missing or not a directory"; return 1; }
+      mkdir -m 700 -- "$d" 2>/dev/null
+      if [ -L "$d" ]; then sd_why="its directory's path $SD goes through a link ($d)"; return 1; fi
+      [ -e "$d" ] || { sd_why="its directory $SD is missing or not a directory ($d cannot be made)"; return 1; }
     fi
     [ -d "$d" ] || { sd_why="its directory $SD is missing or not a directory ($d)"; return 1; }
     read -r o m < <(stat -c '%u %a' -- "$d" 2>/dev/null) || { sd_why="cannot read $d"; return 1; }
@@ -112,9 +118,7 @@ nolock=""
 if ! sd_plain; then nolock="its directory's path $SD is not a plain absolute path (no ., .. or empty part)"
 elif ! walk 0; then nolock="$sd_why"
 else
-  # shellcheck disable=SC2174 # only the samples directory itself must be 0700; parents keep the umask
-  [ -e "$SD" ] || [ -L "$SD" ] || mkdir -p -m 700 -- "$SD" 2>/dev/null
-  walk 1 || nolock="$sd_why"
+  walk 1 || nolock="$sd_why"   # the whole chain again, now that it exists (walk 0 made what was missing)
 fi
 
 # One run at a time (r1 #2, r2 #2): the measurement, the history and the line are one transaction under a lock in that

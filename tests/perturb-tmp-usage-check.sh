@@ -58,7 +58,11 @@ m 'warn above fail'                  '[ "$WP" -lt "$FP" ]' 'true'
 m 'fail over 100'                    '[ "$FP" -le 100 ]' 'true'
 m 'leading zero octal'               'FP=$((10#$FP)); WP=$((10#$WP))' 'FP=$(($FP)); WP=$(($WP))'
 m 'link at the samples path'         'if [ -L "$STATE" ] || [ ! -f "$STATE" ] || [ ! -O "$STATE" ]' 'if [ ! -f "$STATE" ] || [ ! -O "$STATE" ]'
-m 'dir made 0755'                    'mkdir -p -m 700 --' 'mkdir -p --'
+m 'dir made 0755'                    'mkdir -m 700 -- "$d"' 'mkdir -- "$d"'
+m 'mkdir -p through the walk (r4 #1)' 'mkdir -m 700 -- "$d"' 'mkdir -p -m 700 -- "$SD"'
+m 'made name a link, kept (r4 #1)'   'mkdir -m 700 -- "$d" 2>/dev/null
+      if [ -L "$d" ]' 'mkdir -m 700 -- "$d" 2>/dev/null
+      if false'
 m 'stale temp kept'                  '[ -O "$f" ] && rm -f -- "$f"; done' '[ -O "$f" ] && :; done'
 m 'no lock'                          'elif ! flock -w "$LW" 8; then' 'elif false; then'
 m 'held lock still publishes'        'nothing done" >&2; exit 75' 'nothing done" >&2'
@@ -80,7 +84,9 @@ m 'others may write a parent'        '{ [ "$d" != "$SD" ] && [ $((8#$m & 8#1000)
 m 'sticky parent refused'            '&& [ $((8#$m & 8#1000)) -ne 0 ]; }' '&& false; }'
 m 'sticky dir itself trusted'        '{ [ "$d" != "$SD" ] &&' '{ true &&'
 m 'parents not walked'               '[ -n "$rest" ] || break' 'break'
-m 'link in the path trusted'         'if [ -L "$d" ]; then sd_why' 'if false; then sd_why'
+m 'link in the path trusted'         'while :; do
+    if [ -L "$d" ]; then sd_why' 'while :; do
+    if false; then sd_why'
 m 'dir not ours trusted'             '[ "$final" = 0 ] || [ -O "$SD" ] ||' '[ "$final" = 0 ] || true ||'
 # xreview #625 r3
 m 'a non-plain path used'            'sd_plain() {
@@ -88,7 +94,7 @@ m 'a non-plain path used'            'sd_plain() {
   case'
 m 'mkdir before the walk'            'elif ! walk 0; then nolock="$sd_why"' 'elif false; then nolock="$sd_why"'
 m 'whole chain not walked after'     'walk 1 || nolock="$sd_why"' 'true || nolock="$sd_why"'
-m 'a missing dir passes the walk'    'sd_why="its directory $SD is missing or not a directory"; return 1' 'return 0'
+m 'an unmade dir passes the walk'    '[ -e "$d" ] || { sd_why="its directory $SD is missing or not a directory ($d cannot be made)"; return 1; }' 'true'
 m 'fifo lock opened'                 'if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then' 'if [ -L "$L" ]; then'
 m 'linked lock followed'             'if [ -L "$L" ] || { [ -e "$L" ] && [ ! -f "$L" ]; }; then' 'if false; then'
 m 'unlocked run measures'            '[ -z "$nolock" ] || {' 'true || {'
