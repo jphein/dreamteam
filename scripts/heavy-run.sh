@@ -19,7 +19,7 @@
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
+# Exit: CMD's status · 69 the job runs a compiler (cargo, rustc, go) found on no PATH (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
@@ -121,6 +121,16 @@
 #   no ticket or holder file is written, so the queue does not count it. 0 turns it off (df is not asked). --probe
 #   answers 5 "low on disk", and --host auto names such a host and never picks it (not even as the busy fallback).
 #   A run sent to another host (--host) is measured there, by that host's own heavy-run. HEAVY_RUN_DF is the seam.
+#
+# TOOLCHAIN PATH AND THE COMPILER PREFLIGHT (friction 85ea0b0, 2026-12-22: a job started over ssh or as a detached unit
+#   has the login-less PATH, so a Rust job built nothing and compared two empty outputs, and a Go job died with "no go").
+#   Every job run on this host gets the user's toolchain dirs APPENDED to its PATH, each only when it is a directory:
+#   HEAVY_RUN_TOOLPATH (colon-separated; empty adds none), default ~/.local/bin, the mise shims and ~/.cargo/bin.
+#   Appended, so a tool the caller's PATH already finds is still the one that runs. Then, before a ticket or a slot: a
+#   job that runs cargo, rustc or go (`go build`, `go test` ...), in its CMD words or on a non-comment line of a file
+#   it names (one level, like the perturb bar), and whose compiler is still on no PATH, is 69 with one line naming the
+#   compiler; CMD never runs. A job that runs none of them is not asked. The look is by name, not a proof. A job's
+#   own exit 127 (command not found) is its status, never 0.
 #
 # HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
 # --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
@@ -315,6 +325,25 @@ if [ "$MINFREE" -gt 0 ]; then
     echo "heavy-run: not started: ${MYID:-this host} has $fgb GB free on $(clean "$PWD" 160), under the $MINFREE GB floor (--min-free-gb, HEAVY_RUN_MIN_FREE_GB, overlay .heavyRun.minFreeGB); retry later; CMD not run" >&2
     exit 75
   fi
+fi
+# TOOLCHAIN PATH and the compiler preflight (see the header): this host, before any ticket or slot.
+if [ "$PROBE" = 0 ]; then
+  TP=${HEAVY_RUN_TOOLPATH-$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.cargo/bin}
+  IFS=: read -r -a tpd <<< "$TP"
+  for d in "${tpd[@]}"; do   # appended: a tool the caller's PATH already finds stays the one that runs
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    case ":$PATH:" in *":$d:"*) ;; *) PATH="${PATH:+$PATH:}$d" ;; esac
+  done
+  export PATH
+  jobtext=$(printf '%s ' "$@"; echo; for a in "$@"; do
+    if [ -f "$a" ] && [ -r "$a" ]; then head -c 2000000 -- "$a" 2>/dev/null | grep -avE '^[[:space:]]*#'; fi
+  done)
+  pre='(^|[[:space:];&|(`"'\''])' post='([[:space:];&|)`"'\'']|$)'
+  for c in cargo rustc go; do
+    re="$pre$c$post"; [ "$c" != go ] || re="${pre}go[[:space:]]+(build|test|run|vet|install|generate|mod|tool|list|env|version|get|work|clean|fmt)$post"
+    grep -qE -- "$re" <<< "$jobtext" || continue
+    type -P "$c" > /dev/null 2>&1 || { echo "heavy-run: the job runs $c, and no $c is on its PATH on ${MYID:-this host} (its PATH plus the toolchain dirs: $(clean "$TP" 200)); CMD not run" >&2; exit 69; }
+  done
 fi
 POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
@@ -580,7 +609,7 @@ else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- <&0 &
 fi
-jp=$!; stop=0; r=0; spid=""
+jp=$!; stop=0; r=0; spid=""; reaped=0
 # The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the
 # warn is said only here, while the job is still unreaped (so it ran past the mark), never by a process of its own.
 # The sleep is ended and reaped on every way out but SIGKILL of this wrapper (then it ends at the mark, holding no lock).
@@ -595,7 +624,11 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
     echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
     continue
   fi
-  [ "$w" = 127 ] || r=$w
+  # 127 from a wait AFTER the job was reaped (a signal ended the wait that collected it) is wait's own "no such job":
+  # keep the status already had. Before that, 127 is the job's own (command not found), and stays (friction 85ea0b0: a
+  # job whose compiler was missing exited 127 and the run said 0).
+  [ "$w" = 127 ] && [ "$reaped" = 1 ] || r=$w
+  [ "$w" -gt 128 ] || reaped=1
   [ "$stop" = 1 ] || break
   stop=0
 done
