@@ -224,8 +224,20 @@ for bad_json in '[{"author_association":"OWNER","body":"sen-stamp: abc1234"}' '{
 done
 page 1 '[{"author_association":"OWNER","body":"sen-stamp: abc1234"}]'; page 2 '{"message":"x"}'; run
 [ "$rc" = 3 ] && ! merged && ok "r1 #5: a malformed page 2 after a stamped page 1 refuses (exit 3)" || bad "r1 #5 page2 malformed [$rc $out]"
-page 1 ''; run; [ "$rc" != 0 ] && ! merged && ok "r1 #5: an empty answer is no stamp (exit $rc), never a merge" || bad "r1 #5 empty [$rc $out]"
-nopages
+nopages; page 1 ''; run; [ "$rc" = 3 ] && ! merged && ok "r3 #1: an answer with no JSON value at all is unreadable (exit 3), never a merge" || bad "r3 #1 empty [$rc $out]"
+run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r3 #1: ... and the dry run says so (exit 3)" || bad "r3 #1 empty dry [$rc $out]"
+# r3 #1 (stated limit): the filter cannot see a page with no JSON value; it can only hide comments, never add a stamp,
+# so a stamped page 1 and an empty page 2 still count (GitHub serves no such page)
+page 1 "[{\"author_association\":\"OWNER\",\"body\":\"sen-stamp: abc1234\"}]"; page 2 ''; run
+[ "$rc" = 0 ] && merged && ok "r3 #1: an empty later page hides comments only: the stamp on page 1 still counts" || bad "r3 #1 empty p2 [$rc $out]"
+nopages; mkdir -p "$t/later"; printf 'sen-stamp: abc1234\n' > "$t/comments"; printf '' > "$t/later/cpage.1.json"
+COMMENTS_FROM=2 run; [ "$rc" = 3 ] && ! merged && ok "r3 #1: an empty answer on the second read: exit 3, no merge" || bad "r3 #1 empty 2nd [$rc $out]"
+COMMENTS_FROM=2 run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r3 #1: ... and the dry run's (exit 3)" || bad "r3 #1 empty 2nd dry [$rc $out]"
+rm -rf "$t/later"; nopages
+# r3 #2: the stamp is a PREFIX of the head, not a fragment anywhere in it (HEAD is abc1234def5678...)
+printf 'sen-stamp: def5678\n' > "$t/comments"; run; [ "$rc" = 4 ] && ! merged && ok "r3 #2: a fragment from inside the head is no stamp (exit 4)" || bad "r3 #2 infix [$rc $out]"
+run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r3 #2: ... nor for a dry run" || bad "r3 #2 infix dry [$rc $out]"
+printf 'sen-stamp: bc1234d\n' > "$t/comments"; run; [ "$rc" = 4 ] && ! merged && ok "r3 #2: one character in from the start is no stamp" || bad "r3 #2 off-by-one [$rc $out]"
 STAMP='{"author_association":"OWNER","body":"sen-stamp: abc1234"}'
 shape(){   # shape <name> <page1> [<page2>]: exit 3 and no merge, on the first read and on the second, real and dry run
   local nm=$1; nopages; mkdir -p "$t/later"
