@@ -38,15 +38,21 @@ for b in test-grep-first-match.sh test-current-team.sh; do
   else echo "BASELINE RED ($b): $(tail -n 1 <<<"$base")"; exit 2; fi
 done
 G=test-grep-first-match.sh
-mutate "a grep with -m1 is not exempt" "$G" 'grep -qP -- "$COUNT1" <<<"$s" &&' 'false &&'
-mutate "-o, -r or -h no longer stop the exemption" "$G" ' && ! grep -qP -- "$MANY" <<<"$s"' ''
-mutate "any count is exempt, not only 1" "$G" "COUNT1='\\s(-m\\s*1|-[a-zA-Z]*m1|--max-count[=\\s]\\s*1)(?![0-9])'" "COUNT1='\\s(-m\\s*[0-9]|-[a-zA-Z]*m[0-9]|--max-count)'"
-mutate "quoted text is read as options" "$G" "s=\$(sed -E \"s/'[^']*'//g; s/\\\"[^\\\"]*\\\"//g\" <<<\"\$s\")" ':'
-mutate "r2: context options (-A/-B/-C) no longer stop the exemption" "$G" '[orRhABCzlL]' '[orRhzlL]'
-mutate "r2: -NUM no longer stops the exemption" "$G" '|-[0-9]+|--only-matching' '|--only-matching'
-mutate "r2: --context no longer stops the exemption" "$G" '|--(after-|before-)?context|' '|--(after-|before-)context|'
-mutate "r2: -z and -l no longer stop the exemption" "$G" '[orRhABCzlL]' '[orRhABC]'
-mutate "r2: the head's own -1 is read as a grep option" "$G" 'local s=${1%|*}' 'local s=$1'
+mutate "a grep with -m1 is not exempt" "$G" '  [ "$count" = 1 ]' '  false'
+mutate "-o, -r or -h no longer stop the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9zlLABCV]) return 1'
+mutate "any count is exempt, not only 1" "$G" '  [ "$count" = 1 ]' '  [ -n "$count" ]'
+mutate "quoted text is read as options" "$G" "s=\$(sed -E \"s/'[^']*'/Q/g; s/\\\"[^\\\"]*\\\"/Q/g\" <<<\"\$s\")" ':'
+mutate "r2: context options (-A/-B/-C) no longer stop the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9oRrhzlLV]) return 1'
+mutate "r2/r3: a digit (-NUM, -1A2, -n5) is not context" "$G" '[0-9oRrhzlLABCV]) return 1' '[oRrhzlLABCV]) return 1'
+mutate "r2: --context and the other long context names no longer stop the exemption" "$G" 'LONG_MANY=" after-context before-context context ' 'LONG_MANY=" '
+mutate "r2: -z and -l no longer stop the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9oRrhLABCV]) return 1'
+mutate "r2: the head's own -1 is read as a grep option" "$G" 'local s=${1%|*} w c' 'local s=$1 w c'
+mutate "r3: -V no longer stops the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9oRrhzlLABC]) return 1'
+mutate "r3: a long-name prefix is not read as its option (--after=, --only)" "$G" '[ -n "$hit" ] && echo "$hit"' '[ -n "$hit" ] && echo "$n"'
+mutate "r3: an ambiguous or unknown long name is excused" "$G" 'n=$(long_name "$n") || return 1' 'n=$(long_name "$n") || continue'
+mutate "r3: a later count does not replace an earlier one" "$G" 'then count=$c;' 'then count=${count:-$c};'
+mutate "r3: the value of -e is read as an option" "$G" '[DdefX]) [ -n "$c" ] || skip=1; break ;;' '[DdefX]) break ;;'
+mutate "r3: -- does not end the options" "$G" '      --) break ;;' '      --) ;;'
 mutate "r2: the ignored-SIGPIPE control does not ignore it (141, not 2)" "$G" 'restore_signals=not ign' 'restore_signals=True'
 mutate "pgrep counts as grep" "$G" "SHAPE='(?<![\\w-])grep" "SHAPE='grep"
 mutate "comments are not skipped" "$G" 'in \#*) continue ;; esac' 'in \#NEVER*) continue ;; esac'

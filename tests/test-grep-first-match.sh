@@ -13,8 +13,9 @@
 # `x=${x%%$'\n'*}` on a captured value.
 #
 # The lint: a grep piped into `head -1` / `head -n 1` in the same pipeline segment is a hit unless it carries a count of
-# exactly 1 (-m1, -m 1, --max-count=1) and none of -o/-r/-R/-h (and their long names). Quoted text is dropped before the
-# options are read, so `grep 'x -m1' f` is not a count. pgrep, zgrep and other *grep names do not count. A line whose
+# exactly 1 (-m1, -m 1, --max-count=1, --max=1) and none of the options that write more lines (see bounded() below). The
+# options are read as grep's getopt reads them (clusters, values, long-name prefixes, --); quoted text is one word that
+# is no option, so `grep 'x -m1' f` is not a count. pgrep, zgrep and other *grep names do not count. A line whose
 # first non-blank character is # is a comment. Lexical, not a shell parser: several plain file operands (no -h/-r) are
 # not seen, and a pattern holding a `|` inside quotes ends the segment early.
 set -uo pipefail
@@ -48,14 +49,61 @@ hits() {
   done
 }
 # bounded SEGMENT: a count of exactly 1 and no option that lets one match or one call write more than one line:
-#   -o (many matches on a line), -A/-B/-C/-NUM and the --*context forms (lines around the match), -z (a "line" is a
-#   NUL record, as big as the file), -r/-R/-h/-l/-L (one line per file).
-COUNT1='\s(-m\s*1|-[a-zA-Z]*m1|--max-count[=\s]\s*1)(?![0-9])'
-MANY='\s(-[a-zA-Z]*[orRhABCzlL][a-zA-Z0-9]*|-[0-9]+|--only-matching|--recursive|--dereference-recursive|--no-filename|--(after-|before-)?context|--null-data|--files-with(out)?-match(es)?)(?![\w-])'
+#   -o (many matches on a line), -A/-B/-C/-NUM (lines around the match), -z (a "line" is a NUL record, as big as the
+#   file), -r/-R/-h/-l/-L (one line per file), -V/--help (several lines, no match needed).
+# The words are read the way grep's getopt reads them, not matched as text: a short cluster left to right (a digit in
+# it is a context count, so -1A2 and -n5 are context; m, A, B, C, D, d, e, f and X take the rest of the cluster or the
+# next word as their value), a long name exact or as any prefix that names one option (--after= is --after-context;
+# an ambiguous or unknown prefix is never excused), the last count wins, and -- ends the options. The long names are
+# GNU grep 3.11's (`grep --help`).
+LONG_ALL="after-context basic-regexp before-context binary binary-files byte-offset color colour context count
+ dereference-recursive devices directories exclude exclude-dir exclude-from extended-regexp file files-with-matches
+ files-without-match fixed-strings group-separator help ignore-case include initial-tab invert-match label line-buffered
+ line-number line-regexp max-count no-filename no-group-separator no-ignore-case no-messages null null-data only-matching
+ perl-regexp quiet recursive regexp silent text version with-filename word-regexp"
+LONG_MANY=" after-context before-context context dereference-recursive files-with-matches files-without-match help
+ no-filename null-data only-matching recursive version "
+LONG_ARG=" after-context before-context binary-files context devices directories exclude exclude-dir exclude-from file
+ group-separator include label max-count regexp "
+long_name() { # NAME: print the long option grep takes NAME for, or fail (unknown, or a prefix of two)
+  local n=$1 x hit=
+  for x in $LONG_ALL; do [ "$x" = "$n" ] && { echo "$x"; return 0; }; done
+  for x in $LONG_ALL; do
+    [[ $x == "$n"* ]] || continue
+    [ -z "$hit" ] || [ "$hit:$x" = color:colour ] || return 1
+    hit=${hit:-$x}
+  done
+  [ -n "$hit" ] && echo "$hit"
+}
 bounded() {
-  local s=${1%|*}                                        # the grep's own words: not the `| head -1` it feeds
-  s=$(sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g" <<<"$s")   # quoted text is a pattern or a file, never an option
-  grep -qP -- "$COUNT1" <<<"$s" && ! grep -qP -- "$MANY" <<<"$s"
+  local s=${1%|*} w c ch n count= skip= i            # the grep's own words: not the `| head -1` it feeds
+  s=$(sed -E "s/'[^']*'/Q/g; s/\"[^\"]*\"/Q/g" <<<"$s")   # quoted text is one word that is no option: -e'x' stays -eQ
+  local -a W; read -ra W <<<"$s"
+  for ((i = 1; i < ${#W[@]}; i++)); do
+    w=${W[i]}
+    case "$skip" in m) count=$w; skip=; continue ;; 1) skip=; continue ;; esac
+    case "$w" in
+      --) break ;;
+      --*) n=${w#--}; n=${n%%=*}
+           n=$(long_name "$n") || return 1
+           case "$LONG_MANY" in *[[:space:]]"$n"[[:space:]]*) return 1 ;; esac
+           if [ "$n" = max-count ]; then
+             case "$w" in *=*) count=${w#*=} ;; *) skip=m ;; esac
+           else
+             case "$w" in *=*) ;; *) case "$LONG_ARG" in *[[:space:]]"$n"[[:space:]]*) skip=1 ;; esac ;; esac
+           fi ;;
+      -?*) c=${w#-}
+           while [ -n "$c" ]; do
+             ch=${c:0:1}; c=${c:1}
+             case "$ch" in
+               [0-9oRrhzlLABCV]) return 1 ;;
+               m) if [ -n "$c" ]; then count=$c; else skip=m; fi; break ;;
+               [DdefX]) [ -n "$c" ] || skip=1; break ;;
+             esac
+           done ;;
+    esac
+  done
+  [ "$count" = 1 ]
 }
 
 # Controls first: the instrument must see each shape it claims to see, and pass each it claims to pass.
@@ -90,10 +138,23 @@ ab=$(grep -m1 -z k "$f" | head -1)
 ac=$(grep -m1 -l k "$a" "$b" | head -1)
 ad=$(grep -m1 -nA3 k "$f" | head -1)
 ae=$(grep -m1 -n -i k "$f" | head -n 1)
+af=$(grep -m1 -1A200000 x "$f" | head -1)
+ag=$(grep -m1 --after=200000 x "$f" | head -1)
+ah=$(grep -m1 -n5 x "$f" | head -1)
+ai=$(grep -m1 -e'x' -o "$f" | head -1)
+aj=$(grep -m1 --only x "$f" | head -1)
+ak=$(grep -m1 --c=3 x "$f" | head -1)
+al=$(grep -m1 -V | head -1)
+am=$(grep -m1 -m5 x "$f" | head -1)
+an=$(grep --max=1 --null -H x "$f" | head -1)
+ao=$(grep -m1 -e -o "$f" | head -1)
+ap=$(grep -m1 -- -o "$f" | head -1)
+aq=$(grep -m 1 -ni --regexp x "$f" | head -1)
+ar=$(grep -m1 'a -o b' "$f" | head -1)
 FX
 got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 "
-[ "$got" = "$want" ] && pass "fixture: the 21 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3), the 9 others are not (-m1 -n -i into head -n 1 among them)" \
+want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 "
+[ "$got" = "$want" ] && pass "fixture: the 29 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5), the 14 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b')" \
   || fail "fixture: expected lines '$want', got '$got'"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
