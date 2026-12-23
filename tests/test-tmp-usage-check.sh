@@ -266,6 +266,14 @@ pin; ( cd "$T" && run DREAMTEAM_TMP_STATE="state3/s" ) >/dev/null 2>"$T/err"; rc
 unpub $rc "not a plain absolute path" "a relative path"
 run DREAMTEAM_TMP_STATE="$T/state3/s" >/dev/null
 [ -s "$T/state3/s" ] && ok "the same directory by its plain path: saved (the refusals were the path's shape)" || bad "plain state3 not saved"
+# the directory cannot be made (its parent is ours, trusted, but not writable): the walk after mkdir names the missing
+# directory and stops there, before any lock is opened (r3 mutant 'a missing dir passes the walk'). Root can make it
+# anyway, so the case needs a non-root run.
+if [ "$(id -u)" != 0 ]; then
+  mkdir -p "$T/ro"; chmod 500 "$T/ro"; pin; run DREAMTEAM_TMP_STATE="$T/ro/st/s" >/dev/null 2>"$T/err"; rc=$?
+  chmod 700 "$T/ro"
+  unpub $rc "its directory $T/ro/st is missing or not a directory" "a directory that cannot be made"
+fi
 
 # 18. r2 #2: a lock that is not a regular file is neither opened (a FIFO would block before flock's wait) nor followed
 fresh; mkdir -p "$T/state"; chmod 700 "$T/state"; mkfifo "$T/state/s.lock"; pin
