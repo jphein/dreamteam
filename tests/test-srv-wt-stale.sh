@@ -88,6 +88,22 @@ done
 run; chk "a warn run first: the list holds four" "$(grep -c '' "$T/list.tsv")" 4
 run DREAMTEAM_SRVWT_LANES="$T/no-such-file"; has "no lane list is a fail" "$OUT" "fail · the lane registry could not be read"
 chk "a fail carries no items" "$(jq -r '.items | length' "$T/checks/srv-wt-stale-serialhub.json")" 0
+has "a seam-file fail says which file and why" "$OUT" "no-such-file: No such file or directory"
+# the real reader (no seam): a copy of the tree whose lane-registry.sh fails says its exit status and first stderr
+# line in the fail fact (Flow 57001bd7: the 12-22 19:59 fail gave no reason and could not be traced afterwards)
+C="$T/copy"; mkdir -p "$C/scripts/lib"
+cp "$HERE/scripts/lib/srv_wt_stale.py" "$HERE/scripts/lib/check-line.sh" "$C/scripts/lib/"
+cp "$CHK" "$C/scripts/"
+printf '#!/bin/bash\necho "lane-registry: %s is writable by others" >&2\necho "second line" >&2\nexit 3\n' /some/dir \
+  > "$C/scripts/lane-registry.sh"
+run_copy() { CLAUDE_PLUGIN_ROOT="$C" CHK="$C/scripts/srv-wt-stale-check.sh" run DREAMTEAM_SRVWT_LANES= "$@"; }
+run_copy; has "a failing registry reader: its status and first stderr line are in the fact" "$OUT" \
+  "fail · the lane registry could not be read (a lane's cwd would not be protected): lane-registry.sh list exit 3: lane-registry: /some/dir is writable by others"
+hasnt "only the first stderr line" "$OUT" "second line"
+printf '#!/bin/bash\nexit 1\n' > "$C/scripts/lane-registry.sh"
+run_copy; has "a silent failing reader says so" "$OUT" "lane-registry.sh list exit 1: no message"
+printf '#!/bin/bash\nprintf "lucid\\th1\\tno\\tsid-1\\t/elsewhere\\tm\\n"\n' > "$C/scripts/lane-registry.sh"
+run_copy; has "a reader that works gives a warn, not a fail (control)" "$OUT" " warn · 5 dirs under"   # lane-in too: this reader's lane is elsewhere
 run DREAMTEAM_SRVWT_PROC="$T/no-proc"; has "no process table is a fail" "$OUT" "fail · could not read"
 run DREAMTEAM_SRVWT_OWNERS="$T/no-owners"; has "no owner map still lists, all unresolved" "$OUT" "owner map unreadable"
 run DREAMTEAM_SRVWT_BASE="$T/absent"; has "no base is ok" "$OUT" "srv-wt-stale-serialhub ok · no $T/absent on this host"

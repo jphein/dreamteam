@@ -30,6 +30,16 @@ the real tree (831 entries, list to a scratch path, no check line): `warn`, 5 di
 real map: a site clone by its origin's owner-map row, a prefix match, and two "unresolved" (one dir with no origin, one
 worktree whose `.git` pointer leads into a tree that does not sync `.git`).
 
+**A fail says why (12-23, Flow 57001bd7).** On 12-22 19:59 a live run published `fail · the lane registry could not
+be read` and nothing more: the reader's stderr went to /dev/null and its exit status was dropped, so on 12-23 the
+cause could not be traced (perms, ACLs, `getent`, `getpwall`, a bare environment and `lane-registry.sh list`'s own
+exit all read clean, and a new run gave `warn`). The fact now ends with the reader's exit status and the first line
+of its stderr (`lane-registry.sh list exit 3: …`), a timeout, or the seam file's error. New cases: a failing reader
+with two stderr lines (only the first shows), a silent one (`no message`), a seam file that is not there, and a
+working reader as the control, on a copy of the tree with a stub `lane-registry.sh`. Suite 48/0 (45/3 against the
+previous head); perturb 26 red, 0 still green, 0 not applied (four new: no reason, stderr dropped, every stderr line,
+a failing reader's output used).
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).

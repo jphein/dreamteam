@@ -53,7 +53,7 @@ m "origin repo not asked"           $L '    repo = origin_repo(path)
     if repo:' '    repo = None
     if repo:'
 m "a prefix needs no boundary"      $L 'name.startswith(k) and name[len(k)] in "-_."' 'name.startswith(k)'
-m "no lane list is ok"              $L 'return "fail", "the lane registry could not be read' 'return "ok", "the lane registry could not be read'
+m "no lane list is ok"              $L 'return "fail", ("the lane registry could not be read' 'return "ok", ("the lane registry could not be read'
 m "no lane list reads as empty"     $L '    if lanes is None:
         return "fail"' '    if lanes is None:
         lanes = []
@@ -73,5 +73,9 @@ m "no line from the measurer is ok" $S '*) st=fail; fact="the measurer failed (n
 m "name not per host"               $S 'NAME=$(check_name srv-wt-stale)' 'NAME=srv-wt-stale'
 m "an argument is accepted"         $S '[ "$#" -eq 0 ] || {' 'true || {'
 m "the timer is daily"              systemd/dreamteam-srv-wt-stale.timer 'OnCalendar=Mon *-*-* 06:40:00' 'OnCalendar=*-*-* 06:40:00'
+m "a registry fail gives no reason" $L '                        + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))' '                        + "unknown reason")'
+m "the reader's stderr is dropped"  $L '            first = " ".join(err[0].split())[:160] if err else "no message"' '            first = "no message"'
+m "every stderr line, not the first" $L '            first = " ".join(err[0].split())[:160] if err else "no message"' '            first = " ".join(" ".join(err).split())[:160] if err else "no message"'
+m "a failing reader's output is used" $L '        if out.returncode != 0:' '        if False:'
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

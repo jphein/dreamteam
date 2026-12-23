@@ -52,18 +52,32 @@ def setting(name, default, lo, hi):
     return int(raw)
 
 
+WHY = {}   # env name -> why the last read_list of it failed (one line), for the fail fact
+
+
 def read_list(env, script):
-    """Lines of a seam file, else of `<script> list`. None when it cannot be read."""
+    """Lines of a seam file, else of `<script> list`. None when it cannot be read; WHY[env] then says why (the
+    reader's exit status and the first line it wrote to stderr), so a fail line can be acted on (Flow 57001bd7: a
+    fail with no reason on 12-22 19:59 could not be traced afterwards)."""
     path = os.environ.get(env, "")
+    WHY.pop(env, None)
     try:
         if path:
             with open(path, encoding="utf-8", errors="surrogateescape") as fh:
                 return fh.read().splitlines()
         out = subprocess.run(["bash", os.path.join(ROOT, "scripts", script), "list"], stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, timeout=60, check=True)
+                             stderr=subprocess.PIPE, timeout=60)
+        if out.returncode != 0:
+            err = out.stderr.decode("utf-8", "replace").strip().splitlines()
+            first = " ".join(err[0].split())[:160] if err else "no message"
+            WHY[env] = f"{script} list exit {out.returncode}: {first}"
+            return None
         return out.stdout.decode("utf-8", "surrogateescape").splitlines()
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except subprocess.TimeoutExpired:
+        WHY[env] = f"{script} list took over 60 s"
+    except OSError as e:
+        WHY[env] = " ".join(f"{e.filename or script}: {e.strerror}".split())[:160]
+    return None
 
 
 def under(path, top):
@@ -181,7 +195,8 @@ def main():
         return "fail", f"could not read {e.filename}: {e.strerror}"
     lanes = read_list("DREAMTEAM_SRVWT_LANES", "lane-registry.sh")
     if lanes is None:
-        return "fail", "the lane registry could not be read (a lane's cwd would not be protected)"
+        return "fail", ("the lane registry could not be read (a lane's cwd would not be protected): "
+                        + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))
     lane_cwds = [f[4] for f in (l.split("\t") for l in lanes) if len(f) >= 5 and f[4].startswith("/")]
     owner_lines = read_list("DREAMTEAM_SRVWT_OWNERS", "owner-map.sh")
     owners = {}
