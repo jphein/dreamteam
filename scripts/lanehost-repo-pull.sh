@@ -128,7 +128,7 @@ sys.exit(0 if isinstance(d, dict) and "paused" in d and "path" in d else 1)' 2>/
 fs=$(folder_state)
 if [ "$fs" != paused ]; then
   say "projects folder $fs: refused, no clone touched (the folder must be paused)"
-  check_line "$CHECK" fail "projects folder $fs: no clone touched (git moves these trees only while the folder is paused; Syncthing and git would both write them)" "$OWNER"
+  check_line "$CHECK" fail "projects folder $fs: no clone touched (this run requires the folder to stay paused; Syncthing and git would both write them)" "$OWNER"
   exit $?
 fi
 
@@ -176,7 +176,7 @@ g() { timeout -k 5 "$FT" git -c core.hooksPath=/dev/null -c core.fsmonitor=false
 n=0 upd=0 cur=0 absent=0 tried=0 netfail=0 begun=0 refused=() far=() skipped=()
 resumed() {   # resumed <state> <where>: the folder is no longer paused; stop with nothing more touched
   say "projects folder $1 $2: stopped, nothing more touched"
-  check_line "$CHECK" fail "projects folder became $1 $2, after $begun clone(s): nothing more touched (git moves these trees only while the folder is paused)" "$OWNER"
+  check_line "$CHECK" fail "projects folder became $1 $2, after $begun clone(s): nothing more touched (this run requires the folder to stay paused)" "$OWNER"
   exit $?
 }
 refuse() { say "$name refused: $1"; refused+=("$name: $1"); }   # $name: the clone in hand
