@@ -478,6 +478,22 @@ ln -s "$W11/held" "$T/proc-thrhold/98/task/a/cwd"; : > "$T/proc-thrhold/98/task/
 run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-thrhold"; has "a holding thread does not skip a thread that cannot be read (r3)" "$OUT" "1 by the process table"
 rm -f "$T/proc-thrhold/98/task/b/cwd"; ln -s / "$T/proc-thrhold/98/task/b/cwd"
 run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-thrhold"; has "the same two threads readable keep the dir out, ok (control)" "$OUT" " ok · no dir under $W11"
+# the same with the holder's hit in an fd, not its cwd: an fd hit does not end the reading either (r4: the end-of-run
+# table pass would still fail the run, but as a process count; the dir is the one this pass could not judge)
+cp -a "$P" "$T/proc-thrfdhold"; mkdir -p "$T/proc-thrfdhold/98/task/a/fd" "$T/proc-thrfdhold/98/task/b"
+ln -s / "$T/proc-thrfdhold/98/task/a/cwd"; ln -s "$W11/held" "$T/proc-thrfdhold/98/task/a/fd/4"; : > "$T/proc-thrfdhold/98/task/b/cwd"
+run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-thrfdhold"; has "a thread holding by an fd does not skip a thread that cannot be read (r4)" "$OUT" "1 by the process table"
+rm -f "$T/proc-thrfdhold/98/task/b/cwd"; ln -s / "$T/proc-thrfdhold/98/task/b/cwd"
+run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-thrfdhold"; has "the same with both threads readable keeps the dir out, ok (control)" "$OUT" " ok · no dir under $W11"
+# a process table that goes unreadable during the run is said as such at the end, never as a count of processes
+# (r4). Unreadable from the start it is caught at the start; here du removes its own dir (so the final pass reads no
+# process for it) and puts a file where the table was, leaving the end-of-run pass as the only reader.
+W19="$T/wt19"; mkbig "$W19/gone"; age_all "$W19"; cp -a "$P" "$T/proc-late"
+printf '#!/bin/sh\ncase "$3" in */gone) rm -rf -- "$3" "$DU_PROC"; : > "$DU_PROC" ;; esac\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W19" DU_PROC="$T/proc-late" DREAMTEAM_SRVWT_PROC="$T/proc-late"
+has "a process table gone unreadable during the run is a fail that says so (r4)" "$OUT" \
+  "fail · could not read the process table: Not a directory"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 # a .git/config that is not a regular file is unknown, never "no origin" (r3)
 W17="$T/wt17"; mkbig "$W17/repo"; git_origin "$W17/repo" https://github.com/jphein/realmwatch.git
 mv "$W17/repo/.git/config" "$W17/repo/.git/config.real"; ln -s config.real "$W17/repo/.git/config"; age_all "$W17"

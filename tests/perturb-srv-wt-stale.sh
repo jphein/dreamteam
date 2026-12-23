@@ -141,7 +141,7 @@ m "a malformed record is ignored"    $L '    if bad:
         return None, ("fail", f"the lane registry has'
 m "a long record passes"             $L '           if len(f) != 6 or not' '           if len(f) < 5 or not'
 m "an empty line is a record"        $L '    recs = [l.split("\t") for l in lanes if l]' '    recs = [l.split("\t") for l in lanes]'
-m "an owner is written raw"          $L 'field(owner), kb' 'owner, kb'
+m "an owner is written raw"          $L 'kept.append((r[0], field(owner)) + r[2:])' 'kept.append((r[0], owner) + r[2:])'   # r4: the final pass writes the owner; the first pass's is replaced
 m "stdout is not capped"             $L '                if size > OUT_CAP:' '                if False:'
 # no mutant for the kill on an over-cap stdout: without it the stalled reader is waited out to the reader time and the
 # line is the same; the kill bounds the run's time, which the suite does not clock

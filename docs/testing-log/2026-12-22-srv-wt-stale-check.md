@@ -221,3 +221,18 @@ twelve new, one per rule: 106 in all, every one applies once (checked by a run w
   spice-vdagent's `StandardError` in `[Install]`) failed it, and the harness baseline with it. It now counts only lines
   naming `dreamteam-srv-wt-stale`. Positive control, by hand: a relative `ExecStart` in a unit of that name still prints
   three lines through the filter.
+
+## The round-3 harness: three mutants still green, closed
+
+The whole harness at f0d37c22: 103 red, 3 still green, 0 not applied. Each green one was a gap in the tests or the
+harness, not in the code:
+- **"an owner is written raw"** was equivalent: it dropped `field()` from the first pass's owner, which the final pass
+  (round 3) replaces with its own re-read. Repointed to the final pass's `field(owner)`.
+- **"a holder skips the other threads"** (an fd hit ends the process): the run still failed, through the end-of-run
+  table pass, as a process count. The new case holds the dir through an fd in one thread with another thread that
+  cannot be read, and asserts the per-dir "1 by the process table"; control: both threads readable, ok.
+- **"an unreadable table at the end is ok"**: the run still failed, as "-1 process(es)". A table unreadable from the
+  start is caught at the start, so the new case has du remove its own dir and put a file where the table was, leaving
+  the end-of-run pass as the only reader; it asserts "could not read the process table".
+
+Suite 182/0. The three mutants: red (run alone, `ONLY`). 106 mutants in all.
