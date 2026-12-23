@@ -1,68 +1,133 @@
-# scripts/: no grep piped into head -1; the lint now covers scripts/ too (2026-12-23)
+# scripts/: no grep piped into head -1; the lint covers scripts/ and bounds -m1 properly (2026-12-23)
 
-**Suite:** `tests/test-grep-first-match.sh` (from #622; it now scans every file under `scripts/` as well as `tests/*.sh`).
-The `scripts/` lines were named out of scope on #622. Why the shape fails (an early `head` breaks grep's write, rc 2 or
-141, so a pipeline under pipefail goes red at random) is in `2026-12-23-tests-grep-first-match.md`.
+**Suites:**
+- `tests/test-grep-first-match.sh` (from #622). It now scans every file under `scripts/` as well as `tests/*.sh`, and
+  exempts only a grep bounded to one line.
+- `tests/test-current-team.sh` (new). It pins `dreamteam_current_team` in `scripts/lib.sh`.
 
-## The lines
+The `scripts/` lines were named out of scope on #622. Why the shape fails is in `2026-12-23-tests-grep-first-match.md`:
+an early `head` breaks grep's write (rc 2, or 141), so a pipeline under pipefail goes red at random. Flow 76d7fdfa.
 
-The `scripts/` part has seven lines in five files. `friction-row.sh` and `lane-style-hook.sh` set pipefail. `lib.sh` is
-sourced, so it runs under whatever its caller sets. `gh-paced.sh` and `callwatch.sh` set neither, so there the shape was
-latent. Each line became a form that has no early reader:
+## The scripts/ lines
+
+There are seven lines in five files. Each became a form with no early reader:
 
 | file | line | form now |
 |---|---|---|
 | `scripts/friction-row.sh` | `http_status` | `grep -m1 -oE …`, then the first match by `${s%%$'\n'*}` (`-o` can give two on one line) |
 | `scripts/gh-paced.sh` | `retry_after` | `grep -m1 -ihE … \| tr -cd '0-9'` (tr reads everything) |
 | `scripts/lane-style-hook.sh` | the lead record's `session=` and `pane=` | `sed -n '/^session=/{s/^session=//p;q}'` (sed stops by itself) |
-| `scripts/lib.sh` | `dreamteam_current_team` | `grep -rl` whole, then the first file by `${hit%%$'\n'*}` (`-m1` does not bound a list of files) |
+| `scripts/lib.sh` | `dreamteam_current_team` | `grep -rl … \|\| :` whole, then the first file by `${hit%%$'\n'*}` |
 | `scripts/gpu/callwatch.sh` | the docker id, twice | `grep -m1 -o …`, then the first match |
 
 The two lane-style lines are `sed | head`. The lint finds them because the `grep -c` earlier on the line reaches across
 `$(`, which #622 kept on purpose. They are rewritten anyway: the hazard is the same one.
 
-The rewrites give the same output as the old forms. I compared each old and new form on 16 inputs with zero, one and
-several matches, including two statuses on one line, two `session=` lines, an empty first `session=`, two team configs
-naming one id, and two docker ids. All 16 agreed. That comparison was a one-off script, not a suite.
+**Values.** Each old and new form was compared on 16 inputs with zero, one and several matches. They include two statuses
+on one line, two `session=` lines, an empty first `session=`, two team configs naming one id, and two docker ids. All 16
+agreed. That comparison was a one-off script, not a suite.
 
-## A gap in the lint, found while adding these
+**Exit status (xreview r1 #2, #3).** The new forms are not status-equivalent in every shell. With no pipefail, the old
+pipelines took their status from `head` or `tr`, and the new substitutions fail on no match. No caller reads it:
 
-A grep segment was allowed to run over a later grep. In `$(grep -m1 a f):$(grep b f | head -1)` the match began at the
-first grep, its `-m1` excused the pair, and the unbounded second grep was never seen. The segment may no longer contain
-another `grep`, so the match starts at the last grep before the head. #622's own harness had one such line, hidden by this
-gap (`perturb-grep-first-match.sh:33`, a mutant's to-text). It and three new to-texts now carry `# grep-head-ok:`.
+| file | options | how the result is used |
+|---|---|---|
+| `friction-row.sh` | `set -uo pipefail` | `$(http_status)` inside `die` messages; the function returns printf's status |
+| `gh-paced.sh` | `set -u` | the pipe still ends in `tr`, so its status is unchanged |
+| `callwatch.sh` | `set -u` | the next assignment (`id=${id#docker-}`) replaces the status |
+| `lane-style-hook.sh` | `set -uo pipefail` | the strings are validated by regex; the status is not read |
 
-Two fixture lines were added: that shape must be found, and the same shape with a bounded second grep must not. The fixture
-is now six found and nine not found.
+None of them sets `-e`, and that is the contract these lines rely on.
+
+**lib.sh (xreview r1 #4).** At r1 the lookup ran `grep -rl` whole with `|| hit=""` after it. grep exits 2 when a later
+file cannot be read, so that cleared a match it had already printed. Main loses it too whenever its caller runs under
+pipefail. It is now `$(grep … || :)`: what grep printed is kept, and a no-match still does not fail a caller's `set -e`.
+`tests/test-current-team.sh` pins this with eight cases:
+- the session-<8> convention;
+- one config naming the id;
+- the first of two, in glob order;
+- no match;
+- no session id;
+- a control showing that grep over a matched file and a dangling symlink exits 2 (a directory there is no error, because
+  grep -r recurses into it);
+- the match surviving that;
+- a no-match under `set -e`.
+
+The suite is 7/1 against main's lib.sh and against r1's.
+
+## The lint
+
+**Segments.** A segment may no longer run over a later grep. In `$(grep -m1 a f):$(grep b f | head -1)` the match used to
+begin at the first grep, its `-m1` excused the pair, and the unbounded second grep was never seen. #622's own harness had
+one such line hidden this way. It and the new mutant to-texts carry `# grep-head-ok:`.
+
+**What counts as bounded (xreview r1 #1, #5).** `-m1` stops after one matching LINE. It does not bound `-o` (one long line
+can hold any number of matches), a larger count, or several files.
+- A grep is exempt only with a count of exactly 1 (`-m1`, `-m 1`, `--max-count=1`) and none of `-o`, `-r`, `-R` or `-h`.
+- Quoted text is dropped before the options are read, so `grep 'x -m1' f | head -1` is a hit.
+- The suite shows the fact behind this rule: `grep -m1 -o x` over one 400 kB line into `head -n 1` fails under pipefail.
+  It gives rc 2 with SIGPIPE ignored and 141 with it default. The same grep into `sed -n 1p` gives 0 both ways.
+
+This finds 14 lines in `tests/` that #622 had passed: `-m1 -o | head -1` and one `grep -h -m1` over three files. The 14 are
+in 7 files (json-contract, local-model, roster ×7, sweep-remote-compact, unpushed-bundle ×2, unpushed-commits, and
+perturb-unpushed-allowlist). Their `| head -1` became `| sed -n 1p`, which prints the first line and reads to the end:
+same output, no early close.
+
+**The fixture** has 21 lines: 13 must be found and 8 must not. The new ones are `-m1 -o`, `-m5`, `-m10`, a quoted
+`'x -m1'`, `-h` over files, `--max-count=1 -o`, and a bounded grep into `sed -n 1p` (not a hit).
 
 ## Red first
 
-- The new lint over main's `tests/` and `scripts/`: 1 passed, 2 failed. The failures are the seven `scripts/` lines and
-  the hidden harness line. At the head it is 3/0, with 114 `.sh` files of 158 under `scripts/` scanned.
-- The scan fails if it sees fewer than 20 `.sh` files: a scan that cannot see the tree is a broken instrument, not a green.
+- The new lint over main's `tests/` and `scripts/` finds the seven `scripts/` lines, the hidden harness line and the 14
+  `-o`/`-h` lines. At the head it is 5/0, with 114 `.sh` files of 158 under `scripts/` scanned. The scan fails if it sees
+  fewer than 20 `.sh` files.
 - The suites that reach the changed lines all pass at the head:
 
 | suite | result |
 |---|---|
-| grep-first-match | 3/0 |
+| grep-first-match | 5/0 |
+| current-team | 8/0 |
 | friction-row | 199/0 |
 | gh-paced | 49/0 |
-| lane-style | 98/0 |
+| lane-style | 99/0 |
 | gpu | 404/0 |
 | gates | 164/0 |
 | roster | 54/0 |
+| roster-live | 50/0 |
 | lessons | 56/0 |
+| json-contract | 50/0 |
+| local-model | 45/0 |
+| sweep-remote-compact | 54/0 |
+| unpushed-bundle | 188/0 |
+| unpushed-commits | 477/0 |
 
-- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 14 red, 0 still green, 0 not applied. It now copies
-  `scripts/` with `tests/`. The mutants are #622's six (the `$( )` one repointed at the new segment), each of the seven
-  `scripts/` lines put back as on main, a bounded earlier grep excusing a later one, and a scan that no longer reaches
-  `scripts/`.
-  - A first gh-paced mutant that only dropped `-m1`, and another that only added the head back, stayed green. The lint
-    was right: neither is the shape. Main's line is both changes at once, and that is the mutant now.
+  lane-style is 98 with the hook uncommitted. Its committed-mode check SKIPs when the tree's git does not hold the hook.
+- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 19 red, 0 still green, 0 not applied, 0 harness
+  errors.
+  - It copies `scripts/` and `config.json` with `tests/`. A mutant counts as red only when the suite exits non-zero with
+    FAIL lines its own summary counts; a crash is a harness error.
+  - The mutants:
+    - `-m1` not exempt;
+    - pgrep counts;
+    - comments not skipped;
+    - a marker needs no reason;
+    - a `$( )` argument missed;
+    - `-o`/`-r`/`-h` no longer disqualify;
+    - any count exempt;
+    - quoted text read as options;
+    - a bounded earlier grep excuses a later one;
+    - the scan no longer reaches `scripts/`;
+    - one real tests/ line back (self-audit);
+    - a tests/ `-m1 -o` line back with head;
+    - each of the seven `scripts/` lines back as on main;
+    - the lib.sh `|| hit=""` back (against test-current-team).
+  - A gh-paced mutant that only dropped `-m1`, and another that only added the head back, stayed green, and the lint was
+    right: neither is the shape. Main's line has both changes at once, and that is the mutant now.
 
 ## Not covered
 
 - The comparison of old and new forms is by hand, not a suite.
-- The changed `scripts/` lines are bounded by what they read (one error file, one header block, a small record, a
-  cgroup file). None of them was seen failing; this change removes the shape so that none can.
-- `printf … | grep -q` and other early readers fed by a pipe are still not linted, as on #622.
+- The lint is lexical. Several plain file operands without `-h` or `-r` are not seen. A pattern with a `|` inside quotes
+  ends the segment early, so that pipeline is not judged.
+- `printf … | grep -q`, `| sed 1q` and other early readers are still not linted.
+- `perturb-unpushed-allowlist.sh:30` runs only when that harness reports a red, so no green run executes it.

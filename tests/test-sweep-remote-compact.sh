@@ -19,7 +19,7 @@ host="$1"; shift; cmd="$*"
 echo "$host $cmd" >> "$SRC_FX/ssh.log"
 case "$cmd" in
   *list-panes*) lane=$(printf '%s' "$cmd" | sed -n "s/.*'=\([^:]*\):'.*/\1/p"); cat "$SRC_FX/panes.$lane" 2>/dev/null ;;
-  *capture-pane*) p=$(grep -m1 -oE '%[0-9]+' <<<"$cmd" | head -1); cat "$SRC_FX/cap.${p#%}" 2>/dev/null ;;
+  *capture-pane*) p=$(grep -m1 -oE '%[0-9]+' <<<"$cmd" | sed -n 1p); cat "$SRC_FX/cap.${p#%}" 2>/dev/null ;;
 esac
 EOS
 chmod +x "$TMP"/*.sh
