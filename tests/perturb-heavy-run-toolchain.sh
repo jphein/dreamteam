@@ -11,7 +11,7 @@ orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run-toolchain.XXXX
 cp -p -- "$S" "$orig"; h0=$(sha256sum < "$S")
 PT=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run-toolchain.d.XXXXXX") || exit 1
 trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
-# Every test run gets a hard bound (Sen 2026-12-15: a mutant that hangs the test counts as killed, never as hung).
+# Every test run gets a hard bound (a mutant that hangs the test counts as killed, never as hung).
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
 # because a killed test never reaches its EXIT trap.
 TMO=${MUTANT_TIMEOUT:-120}
