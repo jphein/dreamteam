@@ -32,5 +32,15 @@ mutant "hostile stderr keeps its control bytes" \
   "tr -cd '[:print:]' | sed" "sed"
 mutant "a failed reader that printed idle is taken as idle" \
   '    0:idle) case "$box" in' '    *:idle) case "$box" in'
+mutant "a NUL in the answer is dropped, not shown (618 r1 #1)" \
+  'turn=$(printf '"'"'%s'"'"' "$raw" | python3 -I "$PLAIN" --busy 2>"$ef" | tr '"'"'\000'"'"' '"'"'\001'"'"'); brc=$?' 'turn=$(printf '"'"'%s'"'"' "$raw" | python3 -I "$PLAIN" --busy 2>"$ef"); brc=$?'
+mutant "no EXIT trap (618 r1 #2)" \
+  "trap 'rm -f -- \"\${ef:-}\"' EXIT" ":"
+mutant "no sweep of an ended pass's stderr files (618 r1 #2)" \
+  "find \"\$ST\" -maxdepth 1 -type f -name 'busy-err.*' -mmin +15 -delete 2>/dev/null" ":"
+mutant "the sweep of ended passes' files takes fresh ones too" \
+  "-name 'busy-err.*' -mmin +15 -delete" "-name 'busy-err.*' -delete"
+mutant "the no-temp-file fallback does not say its stderr was lost (618 r1 #3)" \
+  'berr="its stderr not kept: no temp file in $ST"' 'berr=""'
 echo "---"; echo "$red red, $green still green, $na not applied"
 [ "$green" = 0 ] && [ "$na" = 0 ]

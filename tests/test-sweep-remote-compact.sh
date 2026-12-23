@@ -169,4 +169,50 @@ grep -qF "exit 4: a'b \$(touch $TMP/PWN1) \`touch $TMP/PWN2\` [31mred)" <<< "$OU
 printf '%s' "$OUT" | grep -q $'\033\|\a' && bad "an escape or bell byte reached the line" || ok "no escape or bell byte in the line"
 # control: the real reader on the same pane: poked (the stubs, not the pane, made the holds)
 run; [ "$(nlog)" = 1 ] && ok "control: the real reader on the same pane: poked" || bad "control: nlog $(nlog), $OUT"
+# 16. xreview 618 r1: a NUL in the answer, mktemp failing, per-lane reset, overlapping readers, an ended pass's file
+# a NUL inside "idle" (bash's $(...) would drop it and read "idle"): held, said
+stub_plain "$TMP/pnul.py" '    sys.stdout.write("i\0dle\n"); sys.exit(0)'
+reset; printf 'x\thostb\tno\t-\t/x\tm\n' > "$F/registry"; echo %9 > "$F/panes.x"; box 50 > "$F/cap.9"
+SRC_PLAIN="$TMP/pnul.py" run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane x@hostb: ctx 50% → /compact held (busy state unread: pane_plain.py --busy printed a NUL byte)' <<< "$OUT" && ok "'i<NUL>dle': held, said, not taken as idle" || bad "NUL answer: nlog $(nlog), $OUT"
+# mktemp fails (a stub on PATH): a failing reader is held and says its stderr was not kept; an idle one is still poked
+mkdir -p "$TMP/nomk"; printf '#!/bin/bash\nexit 1\n' > "$TMP/nomk/mktemp"; chmod +x "$TMP/nomk/mktemp"
+reset; printf 'x\thostb\tno\t-\t/x\tm\n' > "$F/registry"; echo %9 > "$F/panes.x"; box 50 > "$F/cap.9"
+PATH="$TMP/nomk:$PATH" SRC_PLAIN="$TMP/pfail.py" run
+[ "$(nlog)" = 0 ] && grep -qxF "pane x@hostb: ctx 50% → /compact held (busy state unread: pane_plain.py --busy exit 3: its stderr not kept: no temp file in $TMP/st)" <<< "$OUT" && ok "no temp file + a failing reader: held, said" || bad "no mktemp + fail: nlog $(nlog), $OUT"
+PATH="$TMP/nomk:$PATH" run
+[ "$(nlog)" = 1 ] && ok "no temp file + an idle reader: poked (the fallback reads)" || bad "no mktemp + idle: nlog $(nlog), $OUT"
+# two lanes in one pass, the first failing, the second idle: the second is poked (nothing carried over)
+printf '#!/usr/bin/env python3\nimport subprocess, sys\nd = sys.stdin.buffer.read()\nif "--busy" in sys.argv and b"FAILME" in d:\n    sys.stderr.write("bad lane\\n"); sys.exit(3)\nsys.exit(subprocess.run([sys.executable, "-I", %s] + sys.argv[1:], input=d).returncode)\n' "'$REAL_PLAIN'" > "$TMP/plane.py"
+reset; printf 'a\thostb\tno\t-\t/x\tm\nb\thostb\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"; echo %2 > "$F/panes.b"
+{ echo FAILME; box 50; } > "$F/cap.1"; box 50 > "$F/cap.2"
+SRC_PLAIN="$TMP/plane.py" run
+grep -qxF 'pane a@hostb: ctx 50% → /compact held (busy state unread: pane_plain.py --busy exit 3: bad lane)' <<< "$OUT" && [ "$(nlog)" = 1 ] && grep -qx 'b /compact' "$F/poke.log" && ok "a failing lane then an idle one: the first held, the second poked" || bad "two lanes: nlog $(nlog), $OUT"
+# two OVERLAPPING passes, each reader failing with its own stderr, a barrier forcing the overlap (a barrier that
+# times out writes bar-timeout.<k> and exits 9, a FAIL): each line carries its own sentinel only; no file left
+for k in A B; do
+  printf '#!/usr/bin/env python3\nimport os, sys, time\ndef wait(pre):\n    for _ in range(400):\n        if len([f for f in os.listdir("%s") if f.startswith(pre)]) >= 2: return\n        time.sleep(0.05)\n    open("%s/bar-timeout.%s", "w").close(); sys.exit(9)\nif "--busy" in sys.argv:\n    b = "%s/bar"; open(b + ".%s", "w").close(); wait("bar.")\n    sys.stderr.write("SENT-%s-%s-%s\\n"); sys.stderr.flush(); open(b + "w.%s", "w").close(); wait("barw.")\n    sys.exit(3)\nos.execv(sys.executable, [sys.executable, "-I", %s] + sys.argv[1:])\n' "$TMP" "$TMP" "$k" "$TMP" "$k" "$k" "$k" "$k" "$k" "'$REAL_PLAIN'" > "$TMP/pc$k.py"
+done
+reset; rm -f "$TMP"/bar.* "$TMP"/barw.* "$TMP"/bar-timeout.*; printf 'x\thostb\tno\t-\t/x\tm\n' > "$F/registry"; echo %9 > "$F/panes.x"; box 50 > "$F/cap.9"
+( SRC_PLAIN="$TMP/pcA.py" bash "$SC" > "$TMP/oA" 2>&1 ) & qa=$!
+( SRC_PLAIN="$TMP/pcB.py" bash "$SC" > "$TMP/oB" 2>&1 ) & qb=$!
+wait "$qa" "$qb"
+ls "$TMP" | grep -q '^bar-timeout' && bad "a barrier timed out: the two reads did not overlap" || ok "both barriers met: the two reads overlapped"
+grep -qF 'exit 3: SENT-A-A-A)' "$TMP/oA" && ! grep -q 'SENT-B' "$TMP/oA" && grep -qF 'exit 3: SENT-B-B-B)' "$TMP/oB" && ! grep -q 'SENT-A' "$TMP/oB" && ok "two overlapping passes: each line carries its own stderr only" || bad "overlap: A=$(cat "$TMP/oA") B=$(cat "$TMP/oB")"
+ls "$TMP/st" | grep -q 'busy-err' && bad "a stderr file is left after the overlap: $(ls "$TMP/st")" || ok "no stderr file left after the overlap"
+# TERM while the reader runs: bash dies at once and its EXIT trap removes the file
+printf '#!/usr/bin/env python3\nimport os, sys, time\nif "--busy" in sys.argv:\n    open("%s/started", "w").close(); time.sleep(2); sys.exit(3)\nos.execv(sys.executable, [sys.executable, "-I", %s] + sys.argv[1:])\n' "$TMP" "'$REAL_PLAIN'" > "$TMP/pslow.py"
+reset; rm -f "$TMP/started"; printf 'x\thostb\tno\t-\t/x\tm\n' > "$F/registry"; echo %9 > "$F/panes.x"; box 50 > "$F/cap.9"
+SRC_PLAIN="$TMP/pslow.py" bash "$SC" > "$TMP/oT" 2>&1 & sp=$!
+for _ in $(seq 100); do [ -e "$TMP/started" ] && break; sleep 0.05; done
+ls "$TMP/st" | grep -q 'busy-err' && ok "CONTROL: the stderr file exists while the reader runs" || bad "control: no stderr file while the reader runs: $(ls "$TMP/st")"
+kill -TERM "$sp"; wait "$sp"; trc=$?
+[ "$trc" = 143 ] && ok "TERM: the pass exits 143" || bad "TERM: exit $trc"
+ls "$TMP/st" | grep -q 'busy-err' && bad "TERM left the stderr file: $(ls "$TMP/st")" || ok "TERM: the trap removed the stderr file"
+# a file an ended (KILLed) pass left: the next pass removes it when older than 15 min, and keeps a fresh one
+reset; printf 'x\thostb\tno\t-\t/x\tm\n' > "$F/registry"; echo %9 > "$F/panes.x"; box 50 > "$F/cap.9"
+touch -d '20 minutes ago' "$TMP/st/busy-err.old111"; touch "$TMP/st/busy-err.new222"
+OUT=$(bash "$SC" 2>&1)   # not run(): case 14 redefined it to clear the state dir first
+[ ! -e "$TMP/st/busy-err.old111" ] && ok "a 20-min-old stderr file from an ended pass is removed" || bad "old stderr file kept"
+[ -e "$TMP/st/busy-err.new222" ] && ok "control: a fresh one (another pass may hold it) is kept" || bad "fresh stderr file removed"
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]
