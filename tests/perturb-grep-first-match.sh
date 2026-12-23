@@ -41,23 +41,27 @@ G=test-grep-first-match.sh
 mutate "a grep with -m1 is not exempt" "$G" '&& [ "$count" = 1 ]' '&& false'
 mutate "-o, -r or -h no longer stop the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9zlLABCV]) return 1'
 mutate "any count is exempt, not only 1" "$G" '&& [ "$count" = 1 ]' '&& [ -n "$count" ]'
-mutate "quoted text is split into words (read as options)" "$G" "\"'\"|'\"') q=\$ch; have=1 ;;" "\"'\"|'\"') have=1 ;;"
+mutate "quoted text is split into words (read as options)" "$G" "\"'\"|'\"') q=\$ch; have=1; qd=1 ;;" "\"'\"|'\"') have=1; qd=1 ;;"
 mutate "r4: what single quotes hold is dropped ('-o' is not -o)" "$G" "if [ \"\$ch\" = \"'\" ]; then q=; else w+=\$ch; fi" "if [ \"\$ch\" = \"'\" ]; then q=; else w+=Q; fi"
 mutate "r4: what double quotes hold is dropped (\"-m5\" is not -m5)" "$G" '        *) w+=$ch ;;
       esac
       continue' '        *) w+=Q ;;
       esac
       continue'
-mutate "r4: a backslash-escaped option is read as text" "$G" '\\) i=$((i + 1)); w+=${t:i:1}; have=1 ;;' '\\) w+=Q; have=1 ;;'
+mutate "r4: a backslash-escaped option is read as text" "$G" '\\) i=$((i + 1)); w+=${t:i:1}; have=1; qd=1 ;;' '\\) w+=Q; have=1; qd=1 ;;'
 mutate "r4: the value of -d is not read" "$G" 'd) if [ -n "$c" ]; then dir_ok "$c" || return 1; else skip=d; fi; break ;;' 'd) [ -n "$c" ] || skip=1; break ;;'
 mutate "r4: the value of --directories is not read" "$G" '*=*) dir_ok "${w#*=}" || return 1 ;; *) skip=d ;;' '*=*) ;; *) skip=1 ;;'
 mutate "r4: rec, a prefix of recurse, is excused" "$G" 'rea|read|s|sk|ski|skip) return 0' 'rec|rea|read|s|sk|ski|skip) return 0'
 mutate "r5: \$'…' quoting is excused" "$G" '  [ -z "$ODD" ] || return 1' '  :'
 mutate "r5: a redirection target is read as a word" "$G" '              redir=1 ;;' '              ;;'
-mutate "r5: the fd number of 2> is read as a word" "$G" '*) w= have= g= ;; esac   # 2>' '*) end_word ;; esac   # 2>'
+mutate "r5: the fd number of 2> is read as a word" "$G" 'then w= have= g= qd=; else end_word; fi' 'then end_word; else end_word; fi'
 mutate "r5: two file operands are excused" "$G" '  [ "$ops" -le 1 ] && [ "$count" = 1 ]' '  [ "$count" = 1 ]'
 mutate "r5: an unquoted glob is excused" "$G" '[*?[]) w+=$ch; have=1; g=1 ;;' '[*?[]) w+=$ch; have=1 ;;'
 mutate "r5: an unquoted brace is excused" "$G" "'{') [ \"\${t:i-1:1}\" = '\$' ] || g=1; w+=\$ch; have=1 ;;" "'{') w+=\$ch; have=1 ;;"
+mutate "r6: a glob or brace is checked in operands only, not in an option or its value" "$G" '    [ -z "${WG[i]}" ] || return 1
+    case "$skip" in' '    [ -z "${WG[i]}" ] || [ -n "$skip" ] || [[ $w == -* ]] || return 1
+    case "$skip" in'
+mutate "r6: a quoted number before < is taken as an fd" "$G" 'if [ -n "$w" ] && [ -z "$qd" ] && [[' 'if [ -n "$w" ] && [['
 mutate "r5: -e does not supply the pattern" "$G" '[ef]) if [ -n "$c" ]; then pat=1; else skip=p; fi; break ;;' '[ef]) [ -n "$c" ] || skip=1; break ;;'
 mutate "r2: context options (-A/-B/-C) no longer stop the exemption" "$G" '[0-9oRrhzlLABCV]) return 1' '[0-9oRrhzlLV]) return 1'
 mutate "r2/r3: a digit (-NUM, -1A2, -n5) is not context" "$G" '[0-9oRrhzlLABCV]) return 1' '[oRrhzlLABCV]) return 1'

@@ -87,10 +87,10 @@ end_word() { # split_words' helper (its locals, by bash's dynamic scope): close 
   if [ -n "$have" ]; then
     if [ -n "$redir" ]; then redir=; else W+=("$w"); WG+=("$g"); fi
   fi
-  w= have= g=
+  w= have= g= qd=
 }
 split_words() {
-  local t=$1 i ch q= w= have= g= redir=
+  local t=$1 i ch q= w= have= g= redir= qd=     # qd: a quote or escape made part of this word
   W=(); WG=(); ODD=
   for ((i = 0; i < ${#t}; i++)); do
     ch=${t:i:1}
@@ -105,11 +105,12 @@ split_words() {
       continue
     fi
     case "$ch" in
-      "'"|'"') q=$ch; have=1 ;;
-      \\) i=$((i + 1)); w+=${t:i:1}; have=1 ;;
+      "'"|'"') q=$ch; have=1; qd=1 ;;
+      \\) i=$((i + 1)); w+=${t:i:1}; have=1; qd=1 ;;
       [[:space:]]) end_word ;;
       '$') case "${t:i+1:1}" in "'"|'"') ODD=1 ;; esac; w+=$ch; have=1 ;;
-      [\<\>]) case "$w" in *[!0-9]*) end_word ;; *) w= have= g= ;; esac   # 2>: the fd number goes with it
+      [\<\>]) # 2>: a bare unquoted number before the operator is its fd and goes with it; '2'< is a file, then a <
+              if [ -n "$w" ] && [ -z "$qd" ] && [[ $w != *[!0-9]* ]]; then w= have= g= qd=; else end_word; fi
               while [[ ${t:i+1:1} == [\<\>\&] ]]; do i=$((i + 1)); done
               redir=1 ;;
       [*?[]) w+=$ch; have=1; g=1 ;;
@@ -128,6 +129,9 @@ bounded() {
   [ -z "$ODD" ] || return 1
   for ((i = 1; i < ${#W[@]}; i++)); do
     w=${W[i]}
+    # an unquoted glob or brace can make several words of any of them, an option or its value as much as a file:
+    # -e {x,-o} is -e x -o
+    [ -z "${WG[i]}" ] || return 1
     case "$skip" in
       m) count=$w; skip=; continue ;;
       d) dir_ok "$w" || return 1; skip=; continue ;;
@@ -137,7 +141,7 @@ bounded() {
     # an operand: the pattern (unless -e/-f gave one) or a file. More than one file is a line per file, and a glob
     # or brace can make more than one.
     case "$done$w" in
-      1*|[!-]*|-|'') [ -z "${WG[i]}" ] || return 1; ops=$((ops + 1)); continue ;;
+      1*|[!-]*|-|'') ops=$((ops + 1)); continue ;;
     esac
     case "$w" in
       --) done=1 ;;
@@ -236,10 +240,14 @@ bj=$(grep -m1 x "${f}" | head -1)
 bk=$(grep -m1 x <"$f" | head -1)
 bl=$(grep -m1 -- -x "$f" | head -1)
 bm=$(printf '%s\n' "$o" | grep -m1 -A 5 x | head -1)
+bn=$(printf '%s\n' "$o" | grep -m1 -e {x,-o} | head -1)
+bo=$(grep -m1 x '2'</dev/null b | head -1)
+bp=$(grep -m1 x "$f" 2</dev/null | head -1)
+bq=$(printf '%s\n' "$o" | grep -m1 -e{x,-o} | head -1)
 FX
 got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 "
-[ "$got" = "$want" ] && pass "fixture: the 43 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them), the 21 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x)" \
+want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 68 "
+[ "$got" = "$want" ] && pass "fixture: the 46 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file), the 22 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; r6: a bare 2< is an fd)" \
   || fail "fixture: expected lines '$want', got '$got'"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
