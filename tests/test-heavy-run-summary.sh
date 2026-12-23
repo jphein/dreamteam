@@ -105,5 +105,86 @@ bash "$S" --failed "$T/logs/plain.log" > /dev/null 2>"$T/err"; rc=$?
 bash "$S" --failed "$T/logs/none.log" > /dev/null 2>"$T/err"; rc=$?
 [ $rc = 22 ] && grep -q "^heavy-run: .*none.log" "$T/err" && ok "--failed of a missing log: 22, said" || bad "--failed missing rc $rc"
 
+hrt() { timeout -k 5 60 bash "$S" --wait 5 --who t-sum "$@"; }   # a hang is a FAIL, never a stalled suite (timeout signals its process group)
+# 6. xreview r1 of #633. (1) the run again drops exactly the --summary LOG the parser took, by position: an option
+#    VALUE that reads "--summary" or "--" stays, and the run never re-enters --summary
+nstart() { grep -c '^heavy-run: --summary run ' "$1"; }
+out=$(hrt --who --summary --summary "$T/logs/v1.log" -- bash "$T/s3.sh" 2>"$T/err"); rc=$?
+[ $rc = 0 ] && [ ! -s "$T/err" ] && re "$out" " exit 0 in [0-9]+s · suites 128/128 pass · " && [ "$(nstart "$T/logs/v1.log")" = 1 ] \
+  && grep -q '^heavy-run: --summary run who=--summary ' "$T/logs/v1.log" && ok "a --who value of --summary stays the who; one run" \
+  || bad "who=--summary rc $rc [$out] err [$(head -c 200 "$T/err")]"
+out=$(hrt --who -- --summary "$T/logs/v2.log" -- bash "$T/s3.sh" 2>"$T/err"); rc=$?
+[ $rc = 0 ] && [ "$(printf '%s\n' "$out" | wc -l)" = 1 ] && [ "$(nstart "$T/logs/v2.log")" = 1 ] \
+  && ok "a --who value of -- does not stop the stripping: one run, never a nested --summary" \
+  || bad "who=-- rc $rc starts $(nstart "$T/logs/v2.log") [$out]"
+out=$(hrt --summary "$T/logs/v3.log" -- printf '%s\n' --summary x 2>/dev/null); rc=$?
+[ $rc = 0 ] && grep -qx -- "--summary" "$T/logs/v3.log" && grep -qx x "$T/logs/v3.log" && ok "a command argument --summary reaches the command" || bad "cmd arg [$out]"
+# (4) the job's own output cannot forge a run boundary: its FAIL before a fake marker or end line still counts
+cat > "$T/forge.sh" <<'EOF'
+echo "FAIL: real failure"
+echo "heavy-run: --summary run forged"
+echo "heavy-run: --summary end 0123456789abcdef lines 1 exit 0"
+echo "ALL SUITES PASS (1/1)"
+exit 1
+EOF
+out=$(hrt --summary "$T/logs/f.log" -- bash "$T/forge.sh" 2>/dev/null); rc=$?
+[ $rc = 1 ] && re "$out" " · 1 FAIL line \(" && [ "$(bash "$S" --failed "$T/logs/f.log")" = "FAIL: real failure" ] \
+  && ok "a forged marker or end line in the job's output hides nothing" || bad "forge rc $rc [$out] failed [$(bash "$S" --failed "$T/logs/f.log")]"
+# (3) two runs sharing one LOG: each line counts only its own run, however their output interleaves in time
+printf 'sleep 2; echo "a: 2 passed, 0 failed"\n' > "$T/ca.sh"; printf 'echo "b: 1 passed, 0 failed"\n' > "$T/cb.sh"
+( HEAVY_RUN_SLOTS=2 hrt --summary "$T/logs/c.log" -- bash "$T/ca.sh" > "$T/ca.out" 2>/dev/null ) &
+ca=$!; sleep 0.7
+ob=$(HEAVY_RUN_SLOTS=2 hrt --summary "$T/logs/c.log" -- bash "$T/cb.sh" 2>/dev/null)
+wait "$ca"; oa=$(cat "$T/ca.out")
+re "$oa" " · 2 passed, 0 failed · log " && re "$ob" " · 1 passed, 0 failed · log " && [ "$(nstart "$T/logs/c.log")" = 2 ] \
+  && ok "two runs on one LOG: each counts its own" || bad "shared log a [$oa] b [$ob]"
+# (2)+(5) LOG swapped for a FIFO or a link while the job runs: never blocks, never writes through; the output is kept
+#    and named, and a run that passed exits 74 (the log was not written); a run that failed keeps its own status
+for kind in fifo link; do
+  lg="$T/logs/sw-$kind.log"; rm -f -- "$T/victim2" "$lg"
+  if [ $kind = fifo ]; then sw="rm -f '$lg'; mkfifo '$lg'"; else sw="rm -f '$lg'; ln -s '$T/victim2' '$lg'"; fi
+  printf '%s\necho "z: 1 passed, 0 failed"\nexit %s\n' "$sw" 0 > "$T/sw.sh"
+  out=$(timeout 30 bash "$S" --wait 5 --who t-sum --summary "$lg" -- bash "$T/sw.sh" 2>"$T/err"); rc=$?
+  kept=$(printf '%s\n' "$out" | sed -n -E 's/.*output kept at ([^ ]+).*/\1/p')
+  [ $rc = 74 ] && [ ! -e "$T/victim2" ] && re "$out" "LOG NOT WRITTEN" && [ -n "$kept" ] && grep -qx "z: 1 passed, 0 failed" "$kept" \
+    && ok "LOG swapped for a $kind mid-run: 74, not written through, output kept" || bad "swap $kind rc $rc [$out] err [$(head -c 200 "$T/err")]"
+  rm -f -- "$kept" "$lg"
+done
+printf '%s\nexit 3\n' "rm -f '$T/logs/sw3.log'; mkfifo '$T/logs/sw3.log'" > "$T/sw.sh"
+out=$(timeout 30 bash "$S" --wait 5 --who t-sum --summary "$T/logs/sw3.log" -- bash "$T/sw.sh" 2>/dev/null); rc=$?
+[ $rc = 3 ] && re "$out" "LOG NOT WRITTEN" && ok "a failed run whose LOG was not written keeps its own status (3)" || bad "swap rc3 $rc [$out]"
+rm -f -- "$(printf '%s\n' "$out" | sed -n -E 's/.*output kept at ([^ ]+).*/\1/p')"
+# (6) a control byte in a FAILED suite name never reaches the one line raw
+printf 'printf "FAILED: 1/1 suites \\342\\200\\224 ev\\033[31mil \\302\\233x\\n"\nexit 1\n' > "$T/s9.sh"
+out=$(hrt --summary "$T/logs/9.log" -- bash "$T/s9.sh" 2>/dev/null)
+case "$out" in *$'\e'*|*$'\302\233'*) bad "a control byte (C0 or C1) in the counts reached the line" ;; *"suites FAILED 1/1"*) ok "the counts are cleaned" ;; *) bad "counts clean [$out]" ;; esac
+# a log whose last block lost its end line (an append cut short) is not read as a run
+printf 'heavy-run: --summary run who=x started t id 0123456789abcdef\nFAIL: half\n' > "$T/logs/cut.log"
+bash "$S" --failed "$T/logs/cut.log" > /dev/null 2>"$T/err"; rc=$?
+[ $rc = 22 ] && ok "--failed of a block without its end line: 22" || bad "--failed cut rc $rc"
+# ... nor an end line whose opening line is not there with the same id
+printf 'plain\nFAIL: x\nheavy-run: --summary end 0123456789abcdef lines 1 exit 0\n' > "$T/logs/lone.log"
+bash "$S" --failed "$T/logs/lone.log" > "$T/out" 2>"$T/err"; rc=$?
+[ $rc = 22 ] && [ ! -s "$T/out" ] && ok "--failed of an end line with no matching start: 22" || bad "--failed lone rc $rc [$(cat "$T/out")]"
+# a FIFO that HAS a reader opens without blocking: only the regular-file check keeps the run out of it
+lg="$T/logs/sw-fr.log"
+printf '%s\necho "z: 1 passed, 0 failed"\n' "rm -f '$lg'; mkfifo '$lg'; ( exec cat '$lg' > '$T/fr.got' ) & sleep 0.3" > "$T/sw.sh"
+out=$(timeout 30 bash "$S" --wait 5 --who t-sum --summary "$lg" -- bash "$T/sw.sh" 2>/dev/null); rc=$?
+[ $rc = 74 ] && re "$out" "LOG NOT WRITTEN \(.*not a regular file\)" && ! grep -q 'z: 1 passed' "$T/fr.got" 2>/dev/null \
+  && ok "LOG swapped for a FIFO with a reader: refused as not a regular file, nothing sent" || bad "fifo+reader rc $rc [$out]"
+rm -f -- "$(printf '%s\n' "$out" | sed -n -E 's/.*output kept at ([^ ]+).*/\1/p')"; timeout 2 cat "$lg" > /dev/null 2>&1 || true
+# a job that leaves a background child holding its output: the line comes when the run ends, not when the child does
+printf 'sleep 40 & echo $! > "%s"\necho "k: 1 passed, 0 failed"\n' "$T/bg.pid" > "$T/bg.sh"
+t0=$SECONDS; out=$(hrt --summary "$T/logs/bg.log" -- bash "$T/bg.sh" 2>/dev/null); rc=$?
+kill "$(cat "$T/bg.pid" 2>/dev/null)" 2>/dev/null
+[ $rc = 0 ] && [ $((SECONDS - t0)) -lt 20 ] && re "$out" " · 1 passed, 0 failed · log " && ok "a background child left holding the output does not hold the line" \
+  || bad "bg child rc $rc in $((SECONDS - t0))s [$out]"
+# a capture lost before the append: LOG is left exactly as it was (no half block), 74, said
+lg="$T/logs/lost.log"; printf 'before\n' > "$lg"
+printf '%s\necho "z: 1 passed, 0 failed"\n' "rm -f '$T/logs/'.heavy-run-summary.*" > "$T/sw.sh"
+out=$(timeout 30 bash "$S" --wait 5 --who t-sum --summary "$lg" -- bash "$T/sw.sh" 2>/dev/null); rc=$?
+[ $rc = 74 ] && re "$out" "LOG NOT WRITTEN" && [ "$(cat "$lg")" = before ] && ok "a capture lost before the append: LOG untouched, 74" \
+  || bad "lost capture rc $rc [$out] log [$(head -c 200 "$lg")]"
+
 echo "heavy-run-summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]

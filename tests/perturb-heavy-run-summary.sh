@@ -45,10 +45,18 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   cp -p -- "$orig" "$S"
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
-Q="'"
-mutant "summary: output not to the log"  'bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY" 2>&1; r=$?' 'bash "$(readlink -f -- "$0")" "${rest[@]}"; r=$?'
-mutant "summary: stderr to the pane"     'bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY" 2>&1; r=$?' 'bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY"; r=$?'
-mutant "summary: log truncated"          'bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY" 2>&1; r=$?' 'bash "$(readlink -f -- "$0")" "${rest[@]}" > "$SUMMARY" 2>&1; r=$?'
+RUN='bash "$(readlink -f -- "$0")" "${rest[@]}" >&"$cw" 2>&1; r=$?'
+mutant "summary: output not captured"    "$RUN" 'bash "$(readlink -f -- "$0")" "${rest[@]}"; r=$?'
+mutant "summary: stderr to the pane"     "$RUN" 'bash "$(readlink -f -- "$0")" "${rest[@]}" >&"$cw"; r=$?'
+mutant "summary: captured through a pipe" "$RUN" 'bash "$(readlink -f -- "$0")" "${rest[@]}" 2>&1 | cat >&"$cw"; r=${PIPESTATUS[0]}'
+mutant "summary: log truncated"          'os.O_WRONLY | os.O_APPEND | os.O_CREAT' 'os.O_WRONLY | os.O_TRUNC | os.O_CREAT'
+mutant "summary: log through a link"     'os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK' 'os.O_CREAT | os.O_NONBLOCK'
+mutant "summary: log open blocks"        'os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC' 'os.O_NOFOLLOW | os.O_CLOEXEC'
+mutant "summary: log not checked regular" 'if not stat.S_ISREG(os.fstat(fd).st_mode):
+        print("not a regular file"' 'if False:
+        print("not a regular file"'
+mutant "summary: half block left"        '            os.ftruncate(fd, start)' '            pass'
+mutant "summary: lines not counted"      'put(chunk); n += chunk.count(b"\n")' 'put(chunk); n += 0'
 mutant "summary: exit 0 always"          '  exit "$r"
 fi
 
@@ -56,20 +64,24 @@ fi
 fi
 
 # the same run again'
-mutant "summary: --summary passed on"    'if [ "$opts" = 1 ] && [ "$a" = --summary ]; then skip=1; continue; fi' ':'
-mutant "summary: no marker"              "printf ${Q}%s%s started %s\\n${Q} \"\$SMARK\"" "printf ${Q}%s%s started %s\\n${Q} \"x\""
+mutant "summary: log failure is a pass"  'if [ "$r" = 0 ] && { [ "$lw" != 0 ] || [ "$capok" != 0 ]; }; then exit 74; fi' ':'
+mutant "summary: --summary passed on"    'case $drop in *" $i "*|*" $((i - 1)) "*) ;;' 'case $drop in *" nope "*) ;;'
+mutant "summary: value dropped"          'SIDX+=($((${#ARGV0[@]} - $#)))' 'SIDX+=($((${#ARGV0[@]} - $# - 1)))'
+mutant "summary: no start line"          '"heavy-run: --summary run who=$(clean "$WHO" 64) started' '"heavy-run: --summary RUN who=$(clean "$WHO" 64) started'
 mutant "summary: tests not summed"       'tp += f[n - 3]; tf += f[n - 1]; tb = 1' 'tp = f[n - 3]; tf = f[n - 1]; tb = 1'
 mutant "summary: run.sh pass unread"     'su = "suites " m " pass" }' 'su = "" }'
-mutant "summary: failed suites unnamed"  'su = "suites FAILED " k (nm != "" ? ": " substr(nm, 1, 120) : "") }' 'su = "suites FAILED " k }'
+mutant "summary: failed suites unnamed"  'su = "suites FAILED " k (nm != "" ? ": " nm : "") }' 'su = "suites FAILED " k }'
+mutant "summary: suite names raw"        'nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)' 'nm = substr(nm, 1, 120)'
 mutant "summary: pytest unread"          'py = "pytest " m }' 'py = "" }'
 mutant "summary: FAIL lines not counted" '[ "$nf" = 0 ] || {' 'true || {'
 mutant "summary: no last line"           'counts="no counts; last: $(clean "${lastl:-(no output)}" 120)"' 'counts="no counts"'
 mutant "summary: last line raw"          'counts="no counts; last: $(clean "${lastl:-(no output)}" 120)"' 'counts="no counts; last: ${lastl:-(no output)}"'
 mutant "summary: far host not read"      's/^heavy-run: on ([^ ]+) \(.*\), class .*/\1/p' 's/^heavy-run: on ([^ ]+) \(.*\), class .*/x/;d'
-mutant "summary: link log trusted"       'if [ -L "$SUMMARY" ] || { [ -e "$SUMMARY" ] && [ ! -f "$SUMMARY" ]; }; then' 'if false; then'
 mutant "summary: relative log"           'case $SUMMARY in /*) ;; *) echo "heavy-run: --summary takes an absolute log path" >&2; exit 22 ;; esac' ':'
 mutant "summary: with --detach"          '[ -z "$DETACH" ] || { echo "heavy-run: --summary and --detach' 'true || { echo "heavy-run: --summary and --detach'
 mutant "failed: whole log"               'sec=$(lastrun "$FAILED") ||' 'sec=$(cat -- "$FAILED") ||'
+mutant "failed: start line not checked"  'sed -n "${s}{p;q}" -- "$1" | grep -q -E "^heavy-run: --summary run .* id $nonce\$" || return 1' ':'
+mutant "failed: first end line"          'lines [0-9]+ exit [0-9]+$'"'"' -- "$1" 2>/dev/null | tail -n 1)' 'lines [0-9]+ exit [0-9]+$'"'"' -- "$1" 2>/dev/null | head -n 1)'
 mutant "failed: pytest lines dropped"    "grep -E '^(FAIL: |FAILED )'" "grep -E '^(FAIL: )'"
 mutant "failed: suite tally as a test"   "grep -E '^(FAIL: |FAILED )'" "grep -E '^(FAIL: |FAILED)'"
 mutant "failed: no-run log is 0"         'holds no --summary run" >&2; exit 22; }' 'holds no --summary run" >&2; exit 0; }'
