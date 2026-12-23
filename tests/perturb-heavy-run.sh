@@ -192,7 +192,7 @@ mutant "record: cmd after ionice"   'jobrec "$r" "$w_in" $((SECONDS - t_run)) "$
 mutant "record: raw who"            'who=$(clean "$WHO" 64) class=$CLASS queue=' 'who=$WHO class=$CLASS queue='
 mutant "record: write failure kills" '2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2' '2>/dev/null || exit 70'
 mutant "record: none on a memory give-up" '(now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' '(now $(memavail) MB); CMD not run" >&2; exit 75; }'
-mutant "record: slot 1 holder only" 'for ((k = 1; k <= SLOTS; k++)); do' 'for ((k = 1; k <= 1; k++)); do'
+mutant "record: slot 1 holder only" '  local k h p w' '  local k h p w SLOTS=1'   # the loop line has 6 sites: shadow SLOTS inside holder_who
 mutant "record: default path"       '${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}' '${HEAVY_RUN_JOBLOG:-$HOME/.cache/jobs.log}'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
