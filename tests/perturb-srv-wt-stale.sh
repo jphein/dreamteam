@@ -74,14 +74,13 @@ m "name not per host"               $S 'NAME=$(check_name srv-wt-stale)' 'NAME=s
 m "an argument is accepted"         $S '[ "$#" -eq 0 ] || {' 'true || {'
 m "the timer is daily"              systemd/dreamteam-srv-wt-stale.timer 'OnCalendar=Mon *-*-* 06:40:00' 'OnCalendar=*-*-* 06:40:00'
 m "a registry fail gives no reason" $L '                        + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))' '                        + "unknown reason")'
-m "a failing reader's output is used" $L '        if out.returncode != 0:' '        if False:'
+m "a failing reader's output is used" $L '        if rc == 0:' '        if True:'
 # xreview #602 r1: stderr private, only absence ok, unknown size never small, review-candidate wording
-m "the reader's stderr is published" $L '                why += f" (its stderr is in {err_path})"' '                why += ": " + out.stderr.decode("utf-8", "replace")'
-m "the reader's stderr is not kept"  $L '.encode() + data[:ERR_CAP])' '.encode())'
-m "the kept stderr is not capped"    $L '.encode() + data[:ERR_CAP])' '.encode() + data)'
+m "the reader's stderr is published" $L '            why += f" (its stderr is in {err_path})"' '            why += ": " + err.decode("utf-8", "replace")'
+m "the reader's stderr is not kept"  $L '.encode() + data)' '.encode())'
 m "the err file is readable by all"  $L '        os.replace(tmp, err_path)' '        os.chmod(tmp, 0o644); os.replace(tmp, err_path)'
-m "a silent reader is not named so"  $L '            if not out.stderr.strip():' '            if False:'
-m "the reader time is fixed"         $L 'stderr=subprocess.PIPE, timeout=secs)' 'stderr=subprocess.PIPE, timeout=60)'
+m "a silent reader is not named so"  $L '        if not seen:' '        if False:'
+m "the reader time is fixed"         $L '        rc = p.wait(timeout=secs)' '        rc = p.wait(timeout=60)'
 m "a reader time of 0 is accepted"   $L 'setting("DREAMTEAM_SRVWT_LIST_SECS", 60, 1, 600)' 'setting("DREAMTEAM_SRVWT_LIST_SECS", 60, 0, 600)'
 m "a seam fail publishes its path"   $L "f\"{env + ' file' if path else script}:" 'f"{path or script}:'
 m "a reason is not cleared"          $L '    WHY.pop(env, None)' '    pass'
@@ -93,16 +92,38 @@ m "du's exit status is ignored"      $L '    if out.returncode != 0:
         return None
     field' '    field'
 m "an unknown size is small"         $L '        if kb is None:
-            unmeasured += 1' '        if kb is None:
+            by_du += 1' '        if kb is None:
             pass'
-m "a candidate stat error skips"     $L '        except OSError:
-            unmeasured += 1' '        except OSError:
-            pass'
-m "an incomplete run is not a fail"  $L '    if unmeasured:
+m "an incomplete run is not a fail"  $L '    if by_stat or by_du:
         return "fail"' '    if False:
         return "fail"'
 m "the wording says regenerable"     $L 'review candidates: the owner checks each for "' 'regenerable: each owner removes theirs "'
-# no mutant for "unreadable entries read as none" (newest's listdir): a dir whose entries cannot be listed also makes
-# `du -skx` exit non-zero, so the size rule fails the run either way; the listdir rule stays as the first guard (r1 fix)
+# xreview #602 r2: every refused stat is unknown, stderr kept on a timeout and drained with a bounded hold
+m "a refused candidate stat skips"   $L '        except OSError:
+            by_stat += 1
+            continue
+        if not stat.S_ISDIR(mode):' '        except OSError:
+            continue
+        if not stat.S_ISDIR(mode):'
+m "a refused time skips"             $L '        except OSError:
+            by_stat += 1
+            continue
+        if users(proc, path):' '        except OSError:
+            continue
+        if users(proc, path):'
+m "unreadable entries read as none"  $L '    names = os.listdir(path)   # unreadable' '    names = []   # unreadable'
+m "a refused entry stat skips"       $L '        except FileNotFoundError:
+            continue
+    for rel in GIT_STATE:' '        except OSError:
+            continue
+    for rel in GIT_STATE:'
+m "a refused git-state stat skips"   $L 'except (FileNotFoundError, NotADirectoryError):' 'except OSError:'
+m "a .git file is unknown"           $L 'except (FileNotFoundError, NotADirectoryError):' 'except FileNotFoundError:'
+m "a timeout drops the stderr"       $L '        if not seen:' '        if not seen or rc is None:'
+m "stderr is held whole"             $L '            if room > 0:
+                kept.extend(b[:room])' '            kept.extend(b)'
+m "a child holding the pipe is done" $L '    if rc is None or any(t.is_alive() for t in threads):' '    if rc is None:'
+# no mutant for the group kill (os.killpg): without it the hung reader is waited out and the line is the same
+# "took over"; the kill bounds the run's time, which the suite does not clock
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

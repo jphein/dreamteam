@@ -60,6 +60,24 @@ retired with the stderr line they mutated). No mutant for newest()'s listdir: a 
 also makes du exit non-zero, so the run fails either way (noted in the perturb file). Live and read-only on the lane
 host (12-23 09:2x): `warn`, 5 dirs, 5.6 G; du exits 0 on every real candidate, so the new rule raises no false fail.
 
+**Cross-model round 2 (12-23, CHANGES), fixed red-first.** (1) A candidate was classified with `isdir()`, which reads
+a refused stat as "not a dir": a base that lists but whose children cannot be stat'ed gave `ok` (shown on the r1
+head). Candidates are classified by `lstat()` now; only ENOENT skips. (2) `newest()` still skipped a refused stat of an
+entry or of the git state: only absence skips now (an entry gone since the listing; no `.git`, or `.git` a file, a
+worktree pointer). The fail fact splits the count (`N by stat …; M by du …`), so a refused stat is told apart from du
+failing on the same dir. (3) A timeout dropped the reader's stderr: it is kept and pointed at on a timeout too. (4)
+`subprocess.run` buffered all of stderr before the cap: the reader now runs under `run_reader`, which drains stderr
+as it comes and holds only its first 4 KiB, runs the reader in its own session and kills the group on a timeout; a
+reader that exits 0 while a child still holds its output is a timeout, not a list. `keep_stderr`'s own slice went (the
+drain already caps; a redundant cap would leave its mutant green). New cases: a base at 0644 (lists, children not
+stat'able) and its control; a dir whose entries cannot be stat'ed; a dir whose `.git/HEAD` cannot be stat'ed and its
+control; a `.git` file (warn, not unknown); a reader that writes stderr and hangs; a reader whose background child
+holds the pipe; 64 MiB of stderr (max RSS of the measurer under 48 MiB, 4 KiB kept); an EIO on one entry, in process
+(a dir without search permission fails the git state too, so only a per-inode error tells the entry rule apart: the
+first perturb run left that mutant green). Suite 82/0 (72/10 against the r1 head ed06c12d); perturb 47 red, 0 still
+green, 0 not applied (one per r2 change; no mutant for the group kill, which bounds the run's time and the suite does
+not clock it; noted in the perturb file).
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).

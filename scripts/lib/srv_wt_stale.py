@@ -41,10 +41,12 @@ seconds), DREAMTEAM_SRVWT_OUT, DREAMTEAM_SRVWT_ERR, DREAMTEAM_SRVWT_LIST_SECS (1
 reader may take)."""
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -66,42 +68,80 @@ ERR_CAP = 4096
 
 
 def keep_stderr(err_path, script, data):
-    """The reader's stderr (first ERR_CAP bytes) to a private file (0600, a temp file renamed over the old one).
-    True when it was written; the fact points at it only then."""
+    """The reader's stderr (run_reader already held only its first ERR_CAP bytes) to a private file (0600, a temp
+    file renamed over the old one). True when it was written; the fact points at it only then."""
     try:
         os.makedirs(os.path.dirname(err_path), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(err_path), prefix=".srv-wt-stale-err.")
         with os.fdopen(fd, "wb") as fh:
-            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {script} list stderr:\n".encode() + data[:ERR_CAP])
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {script} list stderr:\n".encode() + data)
         os.replace(tmp, err_path)
         return True
     except OSError:
         return False
 
 
+def run_reader(cmd, secs):
+    """(exit status, or None when it ran past `secs`; stdout; the first ERR_CAP bytes of stderr; whether stderr held
+    anything but whitespace). stderr is drained as it comes and only that prefix is held, so a noisy reader cannot
+    fill memory (xreview #602 r2); the reader runs in its own session and on a timeout its whole group is killed."""
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         start_new_session=True)
+    out, kept, seen = [], bytearray(), [False]
+
+    def drain_out():
+        for b in iter(lambda: p.stdout.read1(65536), b""):
+            out.append(b)
+
+    def drain_err():
+        for b in iter(lambda: p.stderr.read1(65536), b""):
+            if b.strip():
+                seen[0] = True
+            room = ERR_CAP - len(kept)
+            if room > 0:
+                kept.extend(b[:room])
+
+    threads = [threading.Thread(target=f, daemon=True) for f in (drain_out, drain_err)]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + secs
+    try:
+        rc = p.wait(timeout=secs)
+    except subprocess.TimeoutExpired:
+        rc = None
+    for t in threads:   # a child left holding a pipe is a reader still running
+        t.join(timeout=max(0.0, deadline - time.monotonic()))
+    if rc is None or any(t.is_alive() for t in threads):
+        rc = None
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+        for t in threads:
+            t.join(timeout=2)
+    return rc, b"".join(out), bytes(kept), seen[0]
+
+
 def read_list(env, script, secs=60, err_path=None):
     """Lines of a seam file, else of `<script> list`. None when it cannot be read; WHY[env] then says why in
     allowlisted words (Flow 57001bd7: a fail with no reason on 12-22 19:59 could not be traced afterwards). The
-    reader's stderr is kept in err_path, never in WHY."""
+    reader's stderr is kept in err_path, never in WHY, on a timeout as on an exit (xreview #602 r2)."""
     path = os.environ.get(env, "")
     WHY.pop(env, None)
     try:
         if path:
             with open(path, encoding="utf-8", errors="surrogateescape") as fh:
                 return fh.read().splitlines()
-        out = subprocess.run(["bash", os.path.join(ROOT, "scripts", script), "list"], stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, timeout=secs)
-        if out.returncode != 0:
-            why = f"{script} list exit {int(out.returncode)}"
-            if not out.stderr.strip():
-                why += ", no stderr"
-            elif err_path and keep_stderr(err_path, script, out.stderr):
-                why += f" (its stderr is in {err_path})"
-            WHY[env] = why
-            return None
-        return out.stdout.decode("utf-8", "surrogateescape").splitlines()
-    except subprocess.TimeoutExpired:
-        WHY[env] = f"{script} list took over {int(secs)} s"
+        rc, out, err, seen = run_reader(["bash", os.path.join(ROOT, "scripts", script), "list"], secs)
+        if rc == 0:
+            return out.decode("utf-8", "surrogateescape").splitlines()
+        why = f"{script} list took over {int(secs)} s" if rc is None else f"{script} list exit {int(rc)}"
+        if not seen:
+            why += ", no stderr"
+        elif err_path and keep_stderr(err_path, script, err):
+            why += f" (its stderr is in {err_path})"
+        WHY[env] = why
     except OSError as e:
         WHY[env] = f"{env + ' file' if path else script}: {e.strerror or 'error ' + str(e.errno)}"
     return None
@@ -135,17 +175,20 @@ def users(proc, real):
 
 
 def newest(path):
+    """The newest mtime of the dir, its direct entries and its git state. Only absence is skipped (an entry removed
+    since the listing; no .git, or .git a file); any other error raises, and the caller counts the dir unmeasured
+    (xreview #602 r2: an unreadable time is unknown, never old)."""
     t = os.lstat(path).st_mtime
     names = os.listdir(path)   # unreadable is unknown (the caller counts it), never "no entries"
     for n in names:
         try:
             t = max(t, os.lstat(os.path.join(path, n)).st_mtime)
-        except OSError:
+        except FileNotFoundError:
             continue
     for rel in GIT_STATE:
         try:
             t = max(t, os.lstat(os.path.join(path, rel)).st_mtime)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
     return t
 
@@ -245,12 +288,19 @@ def main():
         if len(f) >= 2 and f[0] and f[1]:
             owners[f[0]] = f[1]
     rows = []
-    unmeasured = 0   # candidates whose times or size could not be read: unknown, so the run cannot be ok
+    by_stat = by_du = 0   # candidates whose type, times or size could not be read: unknown, so the run cannot be ok
     for name in names:
         if name.startswith("."):
             continue
         path = os.path.join(base, name)
-        if os.path.islink(path) or not os.path.isdir(path):
+        try:   # isdir() would read a refused stat as "not a dir" (xreview #602 r2)
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:   # removed since the listing: gone, not unknown
+            continue
+        except OSError:
+            by_stat += 1
+            continue
+        if not stat.S_ISDIR(mode):   # a symlink (lstat), a file, a socket …
             continue
         if any(under(c, path) or under(path, c) for c in lane_cwds):
             continue
@@ -260,13 +310,13 @@ def main():
         except FileNotFoundError:   # removed since the listing: gone, not unknown
             continue
         except OSError:
-            unmeasured += 1
+            by_stat += 1
             continue
         if users(proc, path):
             continue
         kb = size_kb(path)
         if kb is None:
-            unmeasured += 1
+            by_du += 1
             continue
         if kb < min_mb * 1024:
             continue
@@ -275,9 +325,10 @@ def main():
         write_list(out_path, rows)
     except OSError as e:
         return "fail", f"the list could not be written ({e.strerror})"
-    if unmeasured:
-        return "fail", (f"incomplete: {unmeasured} dir(s) under {base} could not be measured (du did not exit 0 or "
-                        f"gave no total, or a stat failed); {len(rows)} listed in {out_path} so far")
+    if by_stat or by_du:
+        return "fail", (f"incomplete: {by_stat + by_du} dir(s) under {base} could not be measured ({by_stat} by stat: "
+                        f"the dir, an entry or its git state; {by_du} by du: no exit 0 or no total); {len(rows)} "
+                        f"listed in {out_path} so far")
     note = "" if owner_lines is not None else " (owner map unreadable: every owner unresolved)"
     if not rows:
         return "ok", f"no dir under {base} is over {min_mb} MiB and quiet > {quiet_h} h{note}"

@@ -121,6 +121,29 @@ printf '#!/bin/bash\nexec sleep 5\n' > "$C/scripts/lane-registry.sh"
 run_copy DREAMTEAM_SRVWT_LIST_SECS=1; has "a reader that hangs is a fail with the time it was given" "$OUT" \
   "lane-registry.sh list took over 1 s"
 run_copy DREAMTEAM_SRVWT_LIST_SECS=0; has "a reader time of 0 is a bad setting" "$OUT" "fail · bad setting"
+# a reader that writes and then hangs: its stderr is kept on the timeout too (xreview #602 r2)
+: > "$T/err"
+printf '#!/bin/bash\necho "hang-diag SEKRET9" >&2\nexec sleep 5\n' > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_LIST_SECS=1; has "a hanging reader's stderr is pointed at" "$OUT" \
+  "lane-registry.sh list took over 1 s (its stderr is in $T/err)"
+hasnt "a hanging reader's stderr is not published" "$OUT" "SEKRET9"
+has "a hanging reader's stderr is in the err file" "$(cat "$T/err")" "hang-diag SEKRET9"
+# a reader that exits 0 but leaves a child holding its output has not finished: unknown, not a list
+printf '#!/bin/bash\nsleep 5 &\necho "lucid\th1\tno\tsid-1\t/elsewhere\tm"\nexit 0\n' > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_LIST_SECS=1; has "a reader whose child holds the pipe is a timeout" "$OUT" "lane-registry.sh list took over 1 s"
+# stderr is drained with only 4 KiB held: 64 MiB of it does not grow the measurer (max RSS, this process only)
+printf '#!/bin/bash\nhead -c 67108864 /dev/zero >&2\nexit 4\n' > "$C/scripts/lane-registry.sh"
+got=$(python3 -I - "$C/scripts/lib" "$T/err-mem" <<'PY'
+import os, resource, sys
+sys.path.insert(0, sys.argv[1])
+import srv_wt_stale as s
+os.environ.pop("DREAMTEAM_SRVWT_LANES", None)
+r = s.read_list("DREAMTEAM_SRVWT_LANES", "lane-registry.sh", 60, sys.argv[2])
+kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(r is None, os.path.getsize(sys.argv[2]) < 4200, kb < 49152)
+PY
+)
+chk "64 MiB of stderr: a fail, 4 KiB kept, max RSS under 48 MiB" "$got" "True True True"
 # a fail then a success on the same key leaves no reason behind (in one process: WHY is per run)
 printf 'lucid\th1\tno\tsid-1\t/elsewhere\tm\n' > "$T/lanes-good"
 got=$(python3 -I - "$C/scripts/lib" "$T/lanes-good" <<'PY'
@@ -151,15 +174,51 @@ run DREAMTEAM_SRVWT_BASE="$T/a-file"; has "a base that is a file is a fail" "$OU
 # a size or time that cannot be measured is unknown, never small (xreview #602 r1)
 mkdir -p "$T/dubin"
 printf '#!/bin/sh\nprintf "5\\t%%s\\n" "$4"\nexit 1\n' > "$T/dubin/du"; chmod +x "$T/dubin/du"
-run PATH="$T/dubin:$PATH"; has "du with a partial total and exit 1 is a fail" "$OUT" " fail · incomplete: 5 dir(s) under $W could not be measured"
+run PATH="$T/dubin:$PATH"; has "du with a partial total and exit 1 is a fail" "$OUT" " fail · incomplete: 5 dir(s) under $W could not be measured (0 by stat"
+has "du's fails are counted as du's" "$OUT" "; 5 by du:"
 printf '#!/bin/sh\nexit 0\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH"; has "du with no total is a fail" "$OUT" "fail · incomplete: 5 dir(s)"
 printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$4"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH"; has "a stub du that works gives a warn (control: the stub is the du used)" "$OUT" " warn · 5 dirs under"
 W2="$T/wt2"; mkbig "$W2/shut"; age_all "$W2"; chmod 000 "$W2/shut"
 run DREAMTEAM_SRVWT_BASE="$W2"; chmod 755 "$W2/shut"
-has "a candidate whose entries cannot be read is a fail" "$OUT" "fail · incomplete: 1 dir(s) under $W2"
+has "a candidate whose entries cannot be read is a fail" "$OUT" "fail · incomplete: 1 dir(s) under $W2 could not be measured (1 by stat"
 run DREAMTEAM_SRVWT_BASE="$W2"; has "the same dir readable is a warn (control)" "$OUT" " warn · 1 dirs under $W2"
+# every stat that is refused is unknown (xreview #602 r2); "1 by stat" tells it from du failing on the same dir
+W3="$T/wt3"; mkbig "$W3/kid"; age_all "$W3"; chmod 644 "$W3"           # the base lists, its children cannot be stat'ed
+run DREAMTEAM_SRVWT_BASE="$W3"; chmod 755 "$W3"
+has "a base that lists but whose children cannot be stat'ed is a fail" "$OUT" "fail · incomplete: 1 dir(s) under $W3 could not be measured (1 by stat"
+run DREAMTEAM_SRVWT_BASE="$W3"; has "the same base searchable is a warn (control)" "$OUT" " warn · 1 dirs under $W3"
+W4="$T/wt4"; mkbig "$W4/ent"; age_all "$W4"; chmod 644 "$W4/ent"       # the dir lists, its entries cannot be stat'ed
+run DREAMTEAM_SRVWT_BASE="$W4"; chmod 755 "$W4/ent"
+has "a dir whose entries cannot be stat'ed is a fail by stat" "$OUT" "fail · incomplete: 1 dir(s) under $W4 could not be measured (1 by stat"
+# a per-inode error on ONE entry (EIO; a dir without search permission fails the git state too, so the case above
+# cannot tell the entry rule from the git-state rule): newest() raises, never skips the entry
+got=$(python3 -I - "$HERE/scripts/lib" "$W4/ent" <<'PY'
+import errno, os, sys
+sys.path.insert(0, sys.argv[1])
+import srv_wt_stale as s
+real = os.lstat
+def fake(p, *a, **k):
+    if str(p).endswith("/blob"):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), str(p))
+    return real(p, *a, **k)
+os.lstat = fake
+try:
+    s.newest(sys.argv[2]); print("skipped")
+except OSError:
+    print("raised")
+PY
+)
+chk "an entry whose stat fails with EIO makes newest() raise" "$got" "raised"
+W5="$T/wt5"; mkbig "$W5/g"; git_origin "$W5/g" https://github.com/jphein/realmwatch.git; : > "$W5/g/.git/HEAD"
+age_all "$W5"; chmod 600 "$W5/g/.git"                                  # .git is an entry; .git/HEAD cannot be stat'ed
+run DREAMTEAM_SRVWT_BASE="$W5"; chmod 755 "$W5/g/.git"
+has "a dir whose git state cannot be stat'ed is a fail by stat" "$OUT" "fail · incomplete: 1 dir(s) under $W5 could not be measured (1 by stat"
+age_all "$W5"
+run DREAMTEAM_SRVWT_BASE="$W5"; has "the same git state readable is a warn (control)" "$OUT" " warn · 1 dirs under $W5"
+W6="$T/wt6"; mkbig "$W6/wt-pointer"; printf 'gitdir: /nowhere\n' > "$W6/wt-pointer/.git"; age_all "$W6"
+run DREAMTEAM_SRVWT_BASE="$W6"; has "a .git FILE (a worktree pointer) is no git state, not unknown" "$OUT" " warn · 1 dirs under $W6"
 run DREAMTEAM_CHECK_HOST=familiar; has "on familiar the name has no host" "$OUT" "CHECK srv-wt-stale warn"
 OUT=$(bash "$CHK" extra 2>&1); chk "an argument is 22" "$?" 22
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/python3"; chmod +x "$T/bin/python3"
