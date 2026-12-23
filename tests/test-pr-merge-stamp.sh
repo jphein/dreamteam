@@ -278,7 +278,7 @@ DREAMTEAM_PR_GATE="$t/gate-del" run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY R
 # a second comment read that moves the head: the dry run's head read must come after it
 printf 'sen-stamp: abc1234\n' > "$t/comments"
 MOVE_HEAD_AT=2 run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r2 #5: a head moved during the second comment read is seen by the dry run's head read (exit 3)" || bad "r2 #5 move-at-2 [$rc $out]"
-grep -q 'REST reads and the merge are not atomic' "$M\" && ok "r1 #3: the header states the limit" || bad "r1 #3 header"
+grep -q 'REST reads and the merge are not atomic' "$M" && ok "r1 #3: the header states the limit" || bad "r1 #3 header"
 grep -q 'A new push moves the head and voids the stamp\.' "$M" && bad "r1 #6: the push claim is still unqualified" || ok "r1 #6: the push claim is qualified"
 rm -rf "$t/later"
 
