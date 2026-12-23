@@ -146,13 +146,28 @@ for p in os.listdir(P):
 PY
 }
 
-KEY=""
-[ -f "$PENV" ] && KEY=$(sed -n 's/^PALACE_API_KEY=//p' "$PENV" 2>/dev/null | head -n 1)
+# The key must never reach a child's environment: allexport (set -a, or SHELLOPTS in the environment) would export
+# it, and so would an inherited exported KEY or kq, whose export flag survives an assignment. unset drops the flag.
+# xtrace (bash -x, or SHELLOPTS) would print the key's assignments and the printf that carries it: off from here on.
+set +a +x; unset KEY kq
+KEY=""; KEY_NUL=0
+if [ -f "$PENV" ]; then
+  # ONE read of the line, validated as read (xreview #601 r2): $( ) would drop a NUL silently, so the value never
+  # passes through it. read -d '' stops at a NUL (status 0); a line without one runs to its end (status 1).
+  if IFS= read -r -d '' KEY < <(sed -n 's/^PALACE_API_KEY=//p' "$PENV" 2>/dev/null | head -n 1); then KEY_NUL=1; fi
+  KEY=${KEY%$'\n'}
+fi
 palace() {   # "drawers lag" for path $1, or a reason on stderr and non-zero
-  local js
+  local js kq
+  [ "$KEY_NUL" = 0 ] || { echo "the palace key in $PENV holds a control character" >&2; return 1; }
   [ -n "$KEY" ] || { echo "no palace key in $PENV" >&2; return 1; }
   [ -n "$PURL" ] || { echo "no palace URL (PALACE_DAEMON_URL)" >&2; return 1; }
-  js=$(curl -s -f -G --max-time 30 -H "X-API-Key: $KEY" --data-urlencode "path=$1" "$PURL/status/source" 2>/dev/null) \
+  [[ "$KEY" != *[[:cntrl:]]* ]] || { echo "the palace key in $PENV holds a control character" >&2; return 1; }
+  # The key never goes in curl's argv (ps shows argv to every user): it is a curl config on stdin (`-K -`), written by
+  # printf, a builtin, so no process carries it in argv either. In a quoted config value \ and " are escaped.
+  # -q first: no default curlrc is read, whose trace-ascii or extra URL would carry the header elsewhere (r2).
+  kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}
+  js=$(printf 'header = "X-API-Key: %s"\n' "$kq" | curl -q -s -f -G --max-time 30 -K - --data-urlencode "path=$1" "$PURL/status/source" 2>/dev/null) \
     || { echo "the palace daemon did not answer" >&2; return 1; }
   jq -r '"\(.drawers // "x") \(.lag_s // "x")"' <<<"$js" 2>/dev/null || { echo "the palace answer is not JSON" >&2; return 1; }
 }

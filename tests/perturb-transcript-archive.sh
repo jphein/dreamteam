@@ -75,9 +75,23 @@ mutant "dry run moves"                'if [ "$REAL" = 0 ]; then say "would archi
 mutant "remote not over ssh"          'if [ -n "$RHOST" ]; then timeout -k 5 "$DTO" "${SSH[@]}" -n "$RHOST" "$1" < /dev/null' 'if false; then :'
 mutant "unknown flag accepted"        '*) usage;; esac; done'                         '*) shift;; esac; done'
 mutant "no destination still runs"     '[ -n "$DEST" ] || { echo "transcript-archive: no archive destination' 'true || { echo "transcript-archive: no archive destination'
-mutant "the list shares stdin"          'done 3< "$cands"'                               'done 3< "$cands" 0<&3'
+# Retired 2026-12-22 (Flow cbec3d5d), equivalent: "the list shares stdin" ('done 3< "$cands"' → '... 0<&3'). Its only
+# detector was curl reading the loop's stdin; curl now reads its config from a printf pipe (-K -) and ssh runs -n with
+# </dev/null, so no reader in the loop sees stdin. The list stays on fd 3 for any reader added later.
 mutant "strict origin rule"            '$ORIGIN_CMD --last-writer --src'                '$ORIGIN_CMD --src'
 mutant "ssh may read stdin"            '"${SSH[@]}" -n "$RHOST" "$1" < /dev/null'      '"${SSH[@]}" "$RHOST" "$1"'
+mutant "the key back in argv"          '--max-time 30 -K - --data-urlencode'          '--max-time 30 -K - -H "X-API-Key: $KEY" --data-urlencode'
+mutant "the key not escaped"           'kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}'        'kq=$KEY'
+mutant "a control character passes"    '[[ "$KEY" != *[[:cntrl:]]* ]] ||'             'true ||'
+mutant "the escape order swapped"      'kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}'        'kq=${KEY//\"/\\\"}; kq=${kq//\\/\\\\}'
+mutant "a NUL passes"                  '  [ "$KEY_NUL" = 0 ] || {' '  true || {'
+mutant "the key read through \$( )"     "  if IFS= read -r -d '' KEY < <(sed -n 's/^PALACE_API_KEY=//p' \"\$PENV\" 2>/dev/null | head -n 1); then KEY_NUL=1; fi" "  KEY=\$(sed -n 's/^PALACE_API_KEY=//p' \"\$PENV\" 2>/dev/null | head -n 1)"
+mutant "the key read twice"            "  KEY=\${KEY%\$'\\n'}" "  KEY=\$(sed -n 's/^PALACE_API_KEY=//p' \"\$PENV\" 2>/dev/null | head -n 1 | tr -d '\\000')"
+mutant "allexport left on"             'set +a +x; unset KEY kq'                       'set +x; unset KEY kq'
+mutant "xtrace left on"                'set +a +x; unset KEY kq'                       'set +a; unset KEY kq'
+mutant "an inherited export kept"      'set +a +x; unset KEY kq'                       'set +a +x'
+mutant "an inherited kq kept"          'set +a +x; unset KEY kq'                       'set +a +x; unset KEY'
+mutant "the default curlrc is read"    '| curl -q -s -f -G'                            '| curl -s -f -G'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]
