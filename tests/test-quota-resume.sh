@@ -6,6 +6,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'tmux -S "$T/lanes.sock" kill-server 2>/dev/null; rm -rf -- "$T"' EXIT
+export XDG_STATE_HOME="$T/xdg-suite"   # the script's default state dir lives under it: no case may reach the real one
 # The script runs from a private copy (QR), so "nothing was written beside the script" is measured where ONLY this suite
 # could write. The repo's scripts/ holds the LIVE instance's state and log on a host that runs it (state defaults beside
 # the script, and those files sync to every host), and the old way of telling them apart, `git diff --quiet -- scripts`,
@@ -806,5 +807,33 @@ t "SEAT WALL send path: default 0 but haiku 2, a haiku lane: continue typed, the
 lbm 3 "haiku:0:$RST"; sstart
 TZ=UTC PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=serialhub QUOTA_RESUME_PROC="$T/pf" QUOTA_RESUME_PROJECTS_DIR="$T/proj" QUOTA_RESUME_KEY_GAP=0 QUOTA_RESUME_READBACK=0 python3 -I "$QR" > "$T/out" 2>&1
 t "…and the default 3 but haiku 0: no key at all, held per model" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: no seat for haiku until Fri 03:04)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+
+# ── 2026-12-22 (Sen 19:2x, Flow 6b75702e): state and log default OUT of the synced tree ─────────────────────────
+# Beside the script they were rewritten every 2 min in scripts/ of a Syncthing'd tree, and every peer pulled each write.
+QH=$(hostname); QD=$(dirname "$QR")
+mk fx-xdg 'Quota resets in 5m.' '❯ '
+dlive() {  # a real run with NO state-dir seam, so the default decides; "$@" = more env options/assignments
+  env -u QUOTA_RESUME_STATE_DIR "$@" QUOTA_RESUME_QUOTA_FILE="$T/q.json" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=fx-host \
+    python3 -I "$QR" --fixture "$T/fx-xdg" > "$T/out" 2>&1
+}
+rm -f -- "$QD"/quota_resume_state.* "$QD"/quota_resume.*.log
+dlive XDG_STATE_HOME="$T/x1"; S="$T/x1/dreamteam/quota-resume" seed; dlive XDG_STATE_HOME="$T/x1"   # the 2nd run resumes: it logs
+t "no state-dir seam: the state goes under XDG_STATE_HOME/dreamteam/quota-resume" test -f "$T/x1/dreamteam/quota-resume/quota_resume_state.$QH.json"
+t "…the log beside it" test -f "$T/x1/dreamteam/quota-resume/quota_resume.$QH.log"
+t "…nothing beside the script" bash -c '[ -z "$(ls "$1"/quota_resume_state.* "$1"/quota_resume.*.log 2>/dev/null)" ]' _ "$QD"
+t "…and the dir is the owner's alone (0700)" bash -c '[ "$(stat -c %a "$1" 2>/dev/null)" = 700 ]' _ "$T/x1/dreamteam/quota-resume"
+mkdir -p "$T/h"
+dlive -u XDG_STATE_HOME HOME="$T/h"
+t "no XDG_STATE_HOME either: ~/.local/state/dreamteam/quota-resume" test -f "$T/h/.local/state/dreamteam/quota-resume/quota_resume_state.$QH.json"
+env -u QUOTA_RESUME_STATE_DIR XDG_STATE_HOME="$T/x3" QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$QR" --dry-run --fixture "$T/fx-xdg" >/dev/null 2>&1
+t "a dry run creates no state dir" test ! -e "$T/x3"
+# the move: this host's old file beside the script is carried over once, then removed; another host's is left alone
+python3 -I -c 'import json, sys, time; json.dump({"_seat:fx-old": time.time()}, open(sys.argv[1], "w"))' "$QD/quota_resume_state.$QH.json"
+echo '{}' > "$QD/quota_resume_state.otherhost.json"
+dlive XDG_STATE_HOME="$T/x2"
+t "this host's old state beside the script is carried into the new dir" grep -q '_seat:fx-old' "$T/x2/dreamteam/quota-resume/quota_resume_state.$QH.json"
+t "…and removed from beside the script once the new one is written" test ! -e "$QD/quota_resume_state.$QH.json"
+t "…another host's old file is left alone (its own host moves it)" test -e "$QD/quota_resume_state.otherhost.json"
+rm -f -- "$QD/quota_resume_state.otherhost.json"
 
 exit $fail
