@@ -102,7 +102,14 @@ From r6:
 - A number before `<`/`>` is an fd only when no quote or escape made part of it: `'2'</dev/null` is the file `2`
   and then a redirection, so `grep -m1 x '2'</dev/null b` has two files.
 
-The rewrite, as of r6, finds the same 22 lines on main's tree as the regex form did (15 in `tests/`, 7 in `scripts/`),
+From #628 round 1 (the restart):
+- grep writes diagnostics to stderr, and a bad option prints a usage text of several lines. A redirection that can send
+  fd 2 into the pipe is never excused unless its target is `/dev/null`: `2>/dev/stdout`, `2>&1`, `&>f`, and `>&f`
+  (a non-number word after `>&` takes stdout and stderr). `>&2` (a number) dups stdout only.
+- A `&` no longer ends the segment when it is part of a redirection (`>&`, `<&`, `&>`). Before, `grep -o x f 2>&1 | head
+  -1` was never matched by the shape at all.
+
+The rewrite, as of #628 round 1, finds the same 22 lines on main's tree as the regex form did (15 in `tests/`, 7 in `scripts/`),
 and none at the head.
 
 The suite shows the fact behind the rule: `grep -m1 -o x` over one 400 kB line into `head -n 1` fails under pipefail. It
@@ -116,16 +123,17 @@ The first line is the same, and so is the status of a grep that finds nothing or
 the one this PR is for: a grep that matched but met the closed pipe (2 or 141) now gives 0. So the forms are not
 status-equivalent in every case, and the per-caller contract above is what they rely on.
 
-**The fixture** has 68 lines: 46 must be found and 22 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
+**The fixture** has 75 lines: 51 must be found and 24 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
 a quoted `'x -m1'`, `-h` over files, `--max-count=1 -o`, `-m1` with `-A200000`, `-C2`, `-B 3`, `--context=5`, `-5`, `-z`,
 `-l` over files, a clustered `-nA3`, and from r3 `-1A200000`, `--after=200000`, `-n5`, `-e'x' -o`, `--only`, the
 ambiguous `--c=3`, `-V` and `-m1 -m5`, and from r4 a quoted `'-o'` and `"-m5"`, an escaped `\-o`, `-d recurse`,
 `--directories=recurse`, `-drec` and `--dir=rec`, and from r5 `$'-o'`, `-m5 … 2> -m1`, two files, a glob, a brace,
-`-e x` over two files and `-A 5` over stdin, and from r6 `-e {x,-o}`, `-e{x,-o}` and a quoted `'2'` before `<`. The quoted, escaped and `$'…'` option lines read stdin, so a file count
+`-e x` over two files and `-A 5` over stdin, and from r6 `-e {x,-o}`, `-e{x,-o}` and a quoted `'2'` before `<`, and from #628 r1 `-J x 2>/dev/stdout`,
+`--text=bad … 2>&1`, `-o … 2>&1`, `>&/dev/stdout` and `&>/dev/stdout`. The quoted, escaped and `$'…'` option lines read stdin, so a file count
 cannot catch them for another reason and hide a broken quote rule. Among the ones not found are a bounded grep into
 `sed -n 1p`, `-m1 -n -i` into `head -n 1`, `--max=1 --null -H`, `-e -o` and `-- -o` (the pattern is `-o`),
 `-m 1 -ni --regexp x`, a quoted `'a -o b'`, `-d skip`, `--directories=read`, `2>/dev/null`, `-e x -e y` over one file,
-`"${f}"`, `<"$f"`, `-- -x "$f"` and a bare `2<` (an fd).
+`"${f}"`, `<"$f"`, `-- -x "$f"`, a bare `2<` (an fd), `2>/dev/null >&2` and `&>/dev/null`.
 
 ## Red first
 
@@ -153,7 +161,7 @@ cannot catch them for another reason and hide a broken quote rule. Among the one
 | unpushed-commits | 477/0 |
 
   lane-style is 98 with the hook uncommitted. Its committed-mode check SKIPs when the tree's git does not hold the hook.
-- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 46 red, 0 still green, 0 not applied, 0 harness
+- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 50 red, 0 still green, 0 not applied, 0 harness
   errors.
   - It copies `scripts/` and `config.json` with `tests/`. A mutant counts as red only when the suite exits non-zero with
     FAIL lines its own summary counts; a crash is a harness error.
@@ -198,7 +206,11 @@ cannot catch them for another reason and hide a broken quote rule. Among the one
     - an unquoted brace excused;
     - `-e` not supplying the pattern;
     - r6: a glob or brace checked in operands only (as in r5), not in an option or its value;
-    - a quoted number before `<` taken as an fd.
+    - a quoted number before `<` taken as an fd;
+    - #628 r1: stderr allowed anywhere;
+    - the shape stopping at the `&` of `2>&1`;
+    - `&>` not redirecting stderr;
+    - `>&word` not redirecting stderr.
   - In the first r5 run five mutants stayed green: the three quote mutants, `$'…'` and `-A`/`-B`/`-C`. The new file
     count caught those fixture lines for a second reason (the broken word became an extra operand), so the rule under
     test was never alone. Those lines now read stdin, `-A 5` over stdin was added, and all five go red.
