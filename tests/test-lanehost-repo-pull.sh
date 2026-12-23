@@ -325,5 +325,20 @@ FAKE_LSREMOTE_LATE_FAIL=1 PATH="$TMP/gspy:$PATH" LANEHOST_PROJECTS="$P" bash "$S
   && ok "an ls-remote that prints and then fails is no answer: no fetch, nothing moved, fail" \
   || bad "25 ls-remote late fail: $line"
 
+# 26. a submodule moved off its recorded commit, with submodule.<name>.ignore=all set: refused, never current (r4 #1)
+CH="$TMP/child"; git init -q -b main "$CH"; printf 'a\n' > "$CH/a"; git -C "$CH" add a; git -C "$CH" commit -q -m a
+k1=$(git -C "$CH" rev-parse HEAD); printf 'b\n' >> "$CH/a"; git -C "$CH" commit -q -am b
+git -C "$W" -c protocol.file.allow=always submodule add -q "$CH" child 2>/dev/null \
+  && git -C "$W" commit -q -m "child" && git -C "$W" push -q origin HEAD:main
+P="$TMP/p26"; mkproj "$P" sm ok26; clone "$P/sm"; clone "$P/ok26"
+git -C "$P/sm" -c protocol.file.allow=always submodule update -q --init 2>/dev/null
+git -C "$P/sm" config submodule.child.ignore all; git -C "$P/sm/child" -c advice.detachedHead=false checkout -q "$k1"
+st_hidden=$(git -C "$P/sm" status --porcelain --untracked-files=no)
+run "$P"
+[ -z "$st_hidden" ] && [[ "$line" == *" warn · "*"sm: local changes to tracked files, behind 0"* ]] \
+  && [[ "$line" == *", 1 current"* ]] && [ "$(git -C "$P/sm/child" rev-parse HEAD)" = "$k1" ] \
+  && ok "a submodule off its recorded commit refuses the clone even with ignore=all set; the submodule stays where it was" \
+  || bad "26 submodule ignore: hidden=[$st_hidden] $line"
+
 echo "lanehost-repo-pull: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

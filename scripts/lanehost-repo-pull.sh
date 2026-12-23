@@ -140,8 +140,10 @@ for name in "${names[@]}"; do
   br=$(g "$d" symbolic-ref -q --short HEAD 2>/dev/null)
   behind=$(g "$d" rev-list --count "HEAD..refs/remotes/origin/$def" 2>/dev/null) || { refuse "cannot count against origin/$def"; continue; }
   if [ "$br" != "$def" ]; then refuse "on ${br:-a detached HEAD}, not $def, behind $behind"; toofar "$behind"; continue; fi
-  # tracked changes refuse a clone whether or not it is behind; a status that fails is never "clean" (r1 #3, #4)
-  st=$(g "$d" status --porcelain --untracked-files=no 2>/dev/null) || { refuse "git status failed, behind $behind"; toofar "$behind"; continue; }
+  # tracked changes refuse a clone whether or not it is behind; a status that fails is never "clean" (r1 #3, #4).
+  # --ignore-submodules=none: a submodule.<name>.ignore or diff.ignoreSubmodules setting would hide a submodule whose
+  # checked-out commit is not the one the superproject records (r4 #1)
+  st=$(g "$d" status --porcelain --untracked-files=no --ignore-submodules=none 2>/dev/null) || { refuse "git status failed, behind $behind"; toofar "$behind"; continue; }
   if [ -n "$st" ]; then refuse "local changes to tracked files, behind $behind"; toofar "$behind"; continue; fi
   # status cannot see a change behind an assume-unchanged or skip-worktree entry: any such entry refuses (r3 #1)
   idx=$(g "$d" ls-files -v 2>/dev/null) || { refuse "cannot read the index, behind $behind"; toofar "$behind"; continue; }
