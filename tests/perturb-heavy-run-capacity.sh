@@ -72,13 +72,14 @@ mutant "bar: auto not a gate"      'if [ "$HOST" = auto ]; then ongate=1'       
 mutant "bar: everywhere"           'local a
   for a in "$@"; do'                                                                'local a; return 0
   for a in "$@"; do'
-mutant "floor: none"               'if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ]; then   # the memory floor' 'if false; then   # the memory floor'
+mutant "floor: none"               'underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }' 'underfloor() { false; }'
 mutant "floor: default lower"      'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}'          'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-1024}'
-mutant "floor: never gives up"     '[ $SECONDS -lt $deadline ] || { echo "heavy-run: MemAvailable stayed' 'true || { echo "heavy-run: MemAvailable stayed'
-mutant "floor: give-up runs CMD"   'for ${WAIT}s (now ${m} MB); CMD not run" >&2; exit 75; }' 'for ${WAIT}s (now ${m} MB); CMD not run" >&2; break; }'
+mutant "floor: never gives up"     'before_dl || { echo "heavy-run: MemAvailable stayed' 'true || { echo "heavy-run: MemAvailable stayed'
+# a `break` here is no mutant: it falls to the generic "not acquired" 75, CMD not run (after the same said line); the status is the rule
+mutant "floor: give-up not 75"     'for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }' 'for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 0; }'
 mutant "floor: unreadable is free" 'printf '"'"'%s'"'"' "$(( ${kb:-0} / 1024 ))"'       'printf '"'"'%s'"'"' "$(( ${kb:-99999999} / 1024 ))"'
 mutant "floor: probe ignores it"   '[ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable' 'false; then echo "heavy-run: busy: MemAvailable'
-mutant "floor: on heavy jobs too"  'if [ "$CLASS" = small ] && [ "$FLOOR" != 0 ]; then   # the memory floor' 'if [ "$FLOOR" != 0 ]; then   # the memory floor'
+mutant "floor: on heavy jobs too"  'underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ]' 'underfloor() { [ "$FLOOR" != 0 ]'
 mutant "small: slots from env"     'SLOTS=1; SLOT=1   # the gate-capacity slots (see the header); slot 1 is LOCK on fd 9
 if [ "$CLASS" = heavy ]; then'                                                     'SLOTS=1; SLOT=1   # the gate-capacity slots (see the header); slot 1 is LOCK on fd 9
 if true; then'
