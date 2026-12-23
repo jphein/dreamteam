@@ -173,9 +173,15 @@ block() {
 [ "$BUDGET" -le 0 ]          && block "no budget for another agent (need ${PER_AGENT}+${BALLOON}MiB headroom)."
 
 # Count cap last — uses `claude agents --json` (real status), pgrep fallback (see lib.sh).
-if command -v count_agents >/dev/null 2>&1; then NAGENTS=$(count_agents); else
+NAGENTS_RC=0
+if command -v count_agents >/dev/null 2>&1; then NAGENTS=$(count_agents) || NAGENTS_RC=$?; else
   NAGENTS=$(pgrep -fc 'claude/versions' 2>/dev/null || true); NAGENTS=${NAGENTS:-0}; fi
-NAGENTS=$(( NAGENTS + RESV_N ))                                   # reserved agents hold a slot too (#256 r3 item 1)
+# the count enters arithmetic only as a plain decimal in 0..100000 (leading zeros are decimal: 08 is 8, 010 is 10); an
+# empty, signed, fractional, hex, spaced, multi-line or oversized answer, or a count_agents that failed, is a BLOCK:
+# an unread count is never zero, and never an arithmetic error, an octal re-read or an overflow.
+{ [ "$NAGENTS_RC" -eq 0 ] && dreamteam_uint "${NAGENTS:-x}" 100000; } \
+  || invalid "the running-agent count is not a plain decimal number (agent count '$(printf '%s' "${NAGENTS:-}" | head -c 40 | tr -c '0-9a-zA-Z .:-' '?')', exit ${NAGENTS_RC})"
+NAGENTS=$(( 10#$NAGENTS + RESV_N ))                                 # reserved agents hold a slot too (#256 r3 item 1)
 [ "$NAGENTS" -ge "$MAX_AGENTS" ] && block "${NAGENTS} agents already running or reserved (cap ${MAX_AGENTS}; ${RESV_N} reserved, not yet running)." "$NAGENTS"
 
 # --- the per-session cap (memory.maxPerSession; the lead, 2026-12-19: on the fleet host 8 lanes + the lead ran 7 sub-agent

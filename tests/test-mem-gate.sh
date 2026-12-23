@@ -272,6 +272,35 @@ done
 rm -rf "$TMP/resv"; hold_lock 4.5; FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
 [ "$GRC" -eq 2 ] && grep -q 'host lock .* not taken within' "$TMP/err" && pass "lock freed at 4.5 s, room for the spawn: a lock block in ${MS} ms (old: admitted)" || fail "lock at 4.5 s: rc=$GRC ${MS} ms $(head -1 "$TMP/err")"
 rm -rf "$TMP/resv"
+echo "── the agent count from count_agents is validated before any arithmetic (fail closed) ──"
+# 19) a count_agents stub (lib.sh in its own plugin root) answers FAKE_COUNT_AGENTS verbatim and exits FAKE_COUNT_RC.
+#     A plain decimal in 0..100000 is read as decimal (08 is 8, 010 is 10 - not octal). Anything else is a block that
+#     names the count, never an arithmetic error that falls through, a re-read as octal, or an overflow.
+mkdir -p "$TMP/cntroot/scripts"
+cat > "$TMP/cntroot/scripts/lib.sh" <<'STUB'
+count_agents() { printf '%s\n' "${FAKE_COUNT_AGENTS-}"; return "${FAKE_COUNT_RC:-0}"; }
+STUB
+CFG_CAP10="$TMP/config-cap10.json"
+printf '%s\n' '{"memory":{"perAgentMB":400,"hostReserveMB":6000,"balloonReserveMB":8000,"minAvailableMB":8000,"maxAgents":10}}' > "$CFG_CAP10"
+cgate() { rm -rf "$TMP/resv"; CLAUDE_PLUGIN_ROOT="$TMP/cntroot" FAKE_AVAIL=60000 gate; }
+nresv() { find "$TMP/resv" -type f 2>/dev/null | wc -l; }
+for c in 08 09 0008 7; do
+  FAKE_COUNT_AGENTS=$c cgate
+  [ "$GRC" -eq 0 ] && pass "count_agents '$c' is read as decimal and admits (under the cap)" || fail "count '$c': rc=$GRC $(head -1 "$TMP/err")"
+done
+DREAMTEAM_CONFIG="$CFG_CAP10" FAKE_COUNT_AGENTS=010 cgate
+[ "$GRC" -eq 2 ] && grep -q 'cap 10' "$TMP/err" && has "agents=10 " && pass "count_agents '010' is 10 (not octal 8): blocked at cap 10" || fail "count 010: rc=$GRC $(line)"
+DREAMTEAM_CONFIG="$CFG_CAP10" FAKE_COUNT_AGENTS=9 cgate
+[ "$GRC" -eq 0 ] && pass "control: count 9 under cap 10 admits" || fail "count 9 cap 10: rc=$GRC $(head -1 "$TMP/err")"
+n400b=$(printf '9%.0s' $(seq 400))
+for c in "" abc -1 +1 1e3 0x10 "5 6" " 5" 1.5 100001 1000000000 99999999999999999999 "$n400b" $'5\n6'; do
+  FAKE_COUNT_AGENTS=$c cgate
+  [ "$GRC" -eq 2 ] && grep -q 'spawn blocked: .*agent count' "$TMP/err" && [ "$(nresv)" -eq 0 ] \
+    && pass "an agent count of '${c:0:24}' (${#c} chars) is a block, no reservation written" || fail "count '${c:0:24}': rc=$GRC $(head -1 "$TMP/err" | cut -c1-160)"
+done
+FAKE_COUNT_AGENTS=3 FAKE_COUNT_RC=1 cgate
+[ "$GRC" -eq 2 ] && grep -q 'agent count' "$TMP/err" && pass "a count_agents that fails (exit 1) is a block even with a number written" || fail "count_agents rc 1: rc=$GRC $(head -1 "$TMP/err")"
+rm -rf "$TMP/resv"
 stray=$(PATH="$RPATH" pgrep -f "$TOK" || true)
 [ -z "$stray" ] && pass "sweep: no process with the token is left" || { fail "sweep: processes with the token left: $(echo $stray)"
   for p in $stray; do kill -KILL "$p" 2>/dev/null; done; }
