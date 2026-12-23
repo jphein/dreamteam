@@ -61,6 +61,7 @@ if [ -n "\$ctl" ]; then
 fi
 if [ -n "\$f" ]; then   # the master open
   [ -z "\${MSSH_MASTER_DELAY:-}" ] || sleep "\$MSSH_MASTER_DELAY"
+  [ -z "\${MSSH_MASTER_TICK:-}" ] || { c=\$(cat "\$T/clock"); echo \$((c + MSSH_MASTER_TICK)) > "\$T/clock"; }   # the fake pass clock (section 8)
   if [ -n "\${MSSH_FAIL_MASTER:-}" ]; then echo masterfail >> "\$T/log/logins"; exit 255; fi
   [ "\$cm" = yes ] || echo badmaster >> "\$T/log/logins"
   echo master >> "\$T/log/logins"; : > "\$cp"; exit 0
@@ -274,20 +275,71 @@ reset; RS_MODE=again rs; G2="$OUT"
 chk "a file BOTH attempts transferred is counted once (4, not 5)" '[ "$G2" = "$REF4" ]'
 
 # ===== 8. xreview r1 #2: master setup time never moves the pass-budget decision
-#   6 batches, rsync takes 1 s each, budget 6 s, rsync 4 s a batch (integer SECONDS: keep one second of margin each side): starts batches at t=0 and t=4, stops at t=8. A master open
-#   that takes 3 s and then FAILS must change nothing: same line, same copied count as with the library disabled.
+#   6 batches of one file, budget 6 s. The pass clock is a FAKE (TRANSCRIPTS_CLOCK_CMD reads $T/clock): each rsync
+#   batch adds 4 and a master open with MSSH_MASTER_TICK adds its ticks, so the decision is exact under any load
+#   (Flow fcc171b1: on wall time, a loaded gate host moved it). Batches start at 0 and 4 and stop at 8: 2 copied. A
+#   master open that takes 3 and then FAILS, or SUCCEEDS, must change nothing: same line as with the library disabled.
 RSY=$(command -v rsync); mkdir -p "$T/slowbin" "$T/src6/p"
-printf '#!/bin/sh\nsleep 4\nexec %s "$@"\n' "$RSY" > "$T/slowbin/rsync"; chmod +x "$T/slowbin/rsync"
+printf '#!/bin/sh\nc=$(cat "%s/clock"); echo $((c + 4)) > "%s/clock"\nexec %s "$@"\n' "$T" "$T" "$RSY" > "$T/slowbin/rsync"
+printf '#!/bin/sh\nexec cat "%s/clock"\n' "$T" > "$T/bin/clock"; chmod +x "$T/slowbin/rsync" "$T/bin/clock"
 for n in 1 2 3 4 5 6; do head -c 1100000 /dev/zero | tr '\0' x > "$T/src6/p/b$n.jsonl"; done
-bud() { OUT=$(PATH="$T/slowbin:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=6 TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?; }
+bud() { echo "${ORIGIN:-0}" > "$T/clock"; OUT=$(PATH="$T/slowbin:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=6 TRANSCRIPTS_CLOCK_CMD="${CLK:-$T/bin/clock}" TRANSCRIPTS_CLOCK_SECS=1 TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null); RC=$?; }
 reset; TRANSCRIPTS_MUX_LIB="$T/nonexistent.sh" bud; REF="$OUT"
-reset; MSSH_FAIL_MASTER=1 MSSH_MASTER_DELAY=3 bud; GOT="$OUT"
+reset; MSSH_FAIL_MASTER=1 MSSH_MASTER_TICK=3 bud; GOT="$OUT"
 chk "the reference run (library disabled) really is budget-limited: some batches not started, a warn" 'case "$REF" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 2 copied this pass to $DEST; 4 not started, left for the next pass"*) true;; *) false;; esac'
-chk "a master open that delays 3 s then fails: the very same line and count as with the library disabled" '[ "$GOT" = "$REF" ]'
-reset; MSSH_MASTER_DELAY=3 bud
-chk "a master open that delays 3 s and SUCCEEDS: the same budget decision too (setup is not part of the pass's clock)" '[ "$OUT" = "$REF" ]'
+chk "a master open that takes 3 s then fails: the very same line and count as with the library disabled" '[ "$GOT" = "$REF" ]'
+reset; MSSH_MASTER_TICK=3 bud
+chk "a master open that takes 3 s and SUCCEEDS: the same budget decision too (setup is not part of the pass's clock)" '[ "$OUT" = "$REF" ]'
 reset; MSSH_EXIT_HANG=1 bud
 chk "a stalled -O exit at the end (teardown) is not counted either" '[ "$OUT" = "$REF" ]'
+#   control on the real clock (no seam): rsync takes 2 s a batch, budget 1 s; the first batch always starts and load
+#   only adds time, so exactly 1 is copied however busy the host is
+mkdir -p "$T/slowbin2"; printf '#!/bin/sh\nsleep 2\nexec %s "$@"\n' "$RSY" > "$T/slowbin2/rsync"; chmod +x "$T/slowbin2/rsync"
+#   (xreview PR 621 r1 #5: the seam is taken out of the control's environment, even when the caller exported one)
+printf '#!/bin/sh\necho 0\n' > "$T/bin/clk-zero"; chmod +x "$T/bin/clk-zero"
+reset; OUT=$(export TRANSCRIPTS_CLOCK_CMD="$T/bin/clk-zero"; PATH="$T/slowbin2:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=1 TRANSCRIPTS_SSH="$T/bin/mssh" env -u TRANSCRIPTS_CLOCK_CMD bash "$TP" 2>/dev/null)
+chk "without the seam the pass clock is the real one: budget 1 s, 2 s batches, 1 copied and 5 not started" 'case "$OUT" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 1 copied this pass to $DEST; 5 not started, left for the next pass"*) true;; *) false;; esac'
+
+#   xreview PR 621 r1 #4: time before the master's setup counts against the budget. The fake clock starts at 2 (the
+#   pass already ran 2 s): batches at 2 and then 6 >= 6 stop, 1 copied, whether the master open took 3 s or none.
+ONE='case "$OUT" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 1 copied this pass to $DEST; 5 not started, left for the next pass"*) true;; *) false;; esac'
+reset; ORIGIN=2 TRANSCRIPTS_MUX_LIB="$T/nonexistent.sh" bud
+chk "a pass clock that starts at 2 (time before setup): 1 copied, 5 not started" "$ONE"
+reset; ORIGIN=2 MSSH_MASTER_TICK=3 bud
+chk "the same with a master open of 3 s: only the setup is taken off, the 2 s before it still count" "$ONE"
+#   xreview PR 621 r1 #1-#2: a seam that fails, hangs, or prints no whole number fails CLOSED: the budget counts as
+#   spent, so only the first batch (always started) runs; never all six, never an arithmetic error
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/clk-fail"
+printf '#!/bin/sh\necho abc\n' > "$T/bin/clk-junk"
+printf '#!/bin/sh\necho 3\nexit 1\n' > "$T/bin/clk-numfail"
+printf '#!/bin/sh\necho 1/0\n' > "$T/bin/clk-div"
+#   expr: 0+0 is arithmetic bash would accept, but not a whole number
+printf '#!/bin/sh\necho 0+0\n' > "$T/bin/clk-expr"
+printf '#!/bin/sh\nsleep 20\necho 0\n' > "$T/bin/clk-hang"
+#   flaky: answers 0 the first time (before the master's setup), then fails: the setup's span is not a huge number
+#   taken off every later reading
+printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -eq 0 ] && echo 0 || exit 1\n' "$T" "$T" > "$T/bin/clk-flaky"
+#   xreview PR 621 r2 #1: bg answers 0 and exits 0 but leaves a child holding its stdout; the reading is still
+#   bounded (it fails closed) and never waits for that child. recover fails ONLY its first reading (before the
+#   setup) and then reads the fake clock: one failed reading latches the budget as spent for the whole pass (#2).
+printf '#!/bin/sh\nsleep 30 &\necho $! >> "%s/bgpids"\necho 0\n' "$T" > "$T/bin/clk-bg"
+printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -eq 0 ] && exit 1\nexec cat "%s/clock"\n' "$T" "$T" "$T" > "$T/bin/clk-recover"
+#   the PR 621 r2 gate's survivor ("a failed reading leaves the budget open"): late answers both setup readings and
+#   fails every one after, so only the batch loop's own empty-reading check can stop the pass (the latch never fires)
+printf '#!/bin/sh\nn=$(cat "%s/flaky" 2>/dev/null || echo 0); echo $((n + 1)) > "%s/flaky"\n[ "$n" -lt 2 ] || exit 1\nexec cat "%s/clock"\n' "$T" "$T" "$T" > "$T/bin/clk-late"
+chmod +x "$T/bin/clk-fail" "$T/bin/clk-junk" "$T/bin/clk-numfail" "$T/bin/clk-div" "$T/bin/clk-hang" "$T/bin/clk-flaky" "$T/bin/clk-expr" "$T/bin/clk-bg" "$T/bin/clk-recover" "$T/bin/clk-late"
+for c in fail junk numfail div expr hang flaky bg recover late; do
+  reset; rm -f "$T/flaky"; s0=$SECONDS; CLK="$T/bin/clk-$c" bud; el=$(( SECONDS - s0 ))
+  chk "a seam clock that $c: fails closed (1 copied, 5 not started)" "$ONE"
+  #   every reading is bounded by TRANSCRIPTS_CLOCK_SECS (1) on both sides: a few readings, never one 20-30 s wait
+  case "$c" in hang|bg) chk "a seam clock that $c: the run is bounded (${el}s, under 15)" '[ "$el" -lt 15 ]' ;; esac
+  #   the clock never holds the run's lock (fd 9): with bg's children still alive, the very next run is not refused
+  if [ "$c" = bg ]; then
+    reset; bud
+    chk "a seam clock that bg: its children alive, the next run still takes the lock (the reference line)" '[ "$OUT" = "$REF" ]'
+  fi
+  [ -f "$T/bgpids" ] && while read -r p; do kill "$p" 2>/dev/null; done < "$T/bgpids"; rm -f "$T/bgpids"
+done
 
 # ===== 9. xreview r1 #3: the base must be a trusted, non-replaceable path
 reset; mkdir -p "$T/wa"; chmod 777 "$T/wa"; mkdir -m 700 "$T/wa/xrd"; XDG_RUNTIME_DIR="$T/wa/xrd" run
