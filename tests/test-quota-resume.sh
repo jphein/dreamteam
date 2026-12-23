@@ -510,35 +510,8 @@ t "a FIRST install refused at the last check: the drop-in this run wrote is remo
 cclean; TMUX= QUOTA_RESUME_TMUX_SOCKET='/x y; touch /nope' ctl install; rc=$?
 t "a socket path that is not plain: exit 2, nothing linked, nothing written" bash -c '[ "$1" = 2 ] && ! grep -q "link\|enable" "$2" && [ ! -e "$3" ]' _ "$rc" "$T/sc.log" "$DROPF"
 
-# THE SOCKET PATH, FOR REAL (where this host has a user manager): a throwaway tmux server on a private socket holds
-# a pane showing a wall; quota_resume.py is started BY THE USER MANAGER (systemd-run --user, its environment, not
-# this shell's) and must read that pane, then type into it. Every call names the private socket, so no other
-# server can be reached; a dry run through the manager must first name that socket, or the real runs do not happen.
-if systemd-run --user --wait --pipe --quiet --collect true 2>/dev/null && command -v tmux > /dev/null; then
-  RS="$T/rstate"; RC="$T/rchecks"; mkdir -p "$RS" "$RC"; mk wallfx 'Quota resets in 5m.' '❯ '
-  env -u TMUX tmux -S "$T/lanes.sock" new-session -d -s fx-sock -x 170 -y 30 "cat '$T/wallfx'; sleep 90" 2>/dev/null; sleep 0.8
-  mgr() { systemd-run --user --wait --pipe --quiet --collect -E QUOTA_RESUME_TMUX_SOCKET="$1" -E QUOTA_RESUME_QUOTA_FILE="$T/q.json" -E QUOTA_RESUME_STATE_DIR="$RS" \
-            -E DREAMTEAM_CHECKS_DIR="$RC" -E DREAMTEAM_CHECK_HOST=fxhost -E QUOTA_RESUME_PROC="$T/noclaude" /usr/bin/python3 -I "$QR" "${@:2}" 2>&1; }
-  out=$(mgr "$T/lanes.sock" --dry-run)
-  if grep -qx "dry-run: 1 panes read via $T/lanes.sock" <<<"$out"; then
-    echo "PASS: REAL: started by the user manager, the script reads the one pane of the server on the private socket"
-    t "REAL: …and sees that pane's wall" grep -q '^match %' <<<"$out"
-    out=$(mgr "$T/none.sock" --dry-run)
-    t "REAL control: another socket path reaches no server (0 panes), so the socket is what decides" grep -qx "dry-run: 0 panes read via $T/none.sock (no server on that socket)" <<<"$out"
-    mgr "$T/lanes.sock" > /dev/null
-    t "REAL: first run through the manager: the line names the tmux SESSION on that socket, waiting" grep -q 'warn · 1 panes read, 1 walled: fx-sock (waits' "$RC/quota-resume-fxhost.line"
-    python3 -I -c 'import json, sys, time, glob
-for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
-    d = json.load(open(f)); [v.__setitem__("first", time.time() - 7200) for v in d.values() if isinstance(v, dict)]; json.dump(d, open(f, "w"))' "$RS"
-    mgr "$T/lanes.sock" > /dev/null; sleep 0.5
-    t "REAL: reset passed: the run started by the user manager TYPES into that pane (the text is on its screen)" bash -c 'tmux -S "$1" capture-pane -p -t fx-sock | grep -q "continue (jp-ab auto-resume after quota reset) \[[0-9:]*\]" && grep -q "fx-sock (resumed)" "$2"' _ "$T/lanes.sock" "$RC/quota-resume-fxhost.line"
-  else
-    echo "FAIL: REAL: the user manager's run did not read the private socket's pane: $out"; fail=1
-  fi
-  tmux -S "$T/lanes.sock" kill-server 2>/dev/null
-else
-  echo "SKIP: REAL socket-path cases: no user manager reachable here (systemd-run --user failed)"
-fi
+# The REAL socket-path cases (the script started by the user manager) are tests/probe-quota-resume-socket.sh, run by
+# hand: tests/run.sh fails any suite that calls systemd-run --user (Flow row 4fc22976).
 
 # ── the PER-SEAT wall (Flow row efbe60b2, TOOLING-FRICTION 12-04 13:1x; measured three times on 2026-12-05) ──────
 # Claude Code's own notice, not the proxy's: the FOOTER below the input box reads "⚠ Usage limit reached · limit
