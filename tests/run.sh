@@ -10,6 +10,11 @@ set -uo pipefail
 # friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 DIR="$(cd "$(dirname "$0")" && pwd)"
+# A suite's tests hold at any TMPDIR path length (2026-12-22: three teamclaude tests overflowed a fixed bound by the temp
+# path's length under heavy-run's private TMPDIR and passed everywhere else). Each suite's TMPDIR is padded to at least
+# RUN_TMPDIR_MIN characters (default 96, about what a heavy-run job already gives), so such a test fails on every host.
+RUN_TMPDIR_MIN="${RUN_TMPDIR_MIN:-96}"
+case "$RUN_TMPDIR_MIN" in ''|*[!0-9]*) echo "run.sh: RUN_TMPDIR_MIN must be a whole number, got '$RUN_TMPDIR_MIN'; no suite run"; exit 1 ;; esac
 
 # No suite may touch REAL state (2026-11-17: a mutated run.sh kept an inherited checks dir and its cleanup rm -rf'd
 # familiar's real ~/.local/state/checks). So every suite runs with a PRIVATE HOME and a private checks dir, both under
@@ -21,6 +26,10 @@ if [ -z "$PRIV" ] || [ ! -d "$PRIV" ] || ! mkdir -p "$PRIV/home/.config" "$PRIV/
   echo "run.sh: cannot create a private test home; no suite run"; exit 1
 fi
 trap 'rm -rf -- "$PRIV"' EXIT
+# node's compile cache (module.enableCompileCache(), used by tsc and eslint) goes to <os.tmpdir()>/node-compile-cache when
+# NODE_COMPILE_CACHE is unset, i.e. into a suite's own TMPDIR below, where it would read as that suite's leftover. It is
+# a cache, not a leftover: keep it in this run's private dir, outside every suite's TMPDIR (removed with it at exit).
+export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$PRIV/node-compile-cache}"
 export DREAMTEAM_REAL_HOME="$HOME" HOME="$PRIV/home" DREAMTEAM_CHECKS_DIR="$PRIV/checks" \
        XDG_CONFIG_HOME="$PRIV/home/.config" XDG_STATE_HOME="$PRIV/home/.local/state" \
        XDG_DATA_HOME="$PRIV/home/.local/share" XDG_CACHE_HOME="$PRIV/home/.cache" \
@@ -72,10 +81,26 @@ for t in "$DIR"/test-*.sh; do
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ $name"
   # TMUX unset for every suite: the weekly audit runs this under a systemd timer, where TMUX is never set, so an
   # interactive run must see the same environment (self-audit 2026-11-15: test-standards.sh read the caller's tmux).
-  if env -u TMUX DREAMTEAM_RUN_SUITE="$name" bash "$t"; then
+  # Each suite gets a TMPDIR of its own (TMP and TEMP too), $PRIV/tmp/<suite>: a temp entry the suite leaves there is
+  # a failure of that suite, named with the count and its first 3 entries, and counted like a failed suite. A leftover
+  # in a shared TMPDIR fills the host's /tmp (a RAM disk on the lead host) and never says which suite left it.
+  # padded to RUN_TMPDIR_MIN: $PRIV/tmp/<p…>/<suite>, the padding in components of at most 200 characters
+  pad=""; need=$(( RUN_TMPDIR_MIN - ${#PRIV} - ${#name} - 4 ))
+  while [ "$need" -gt 0 ]; do c=$(( need > 200 ? 200 : need )); pad="$pad/$(printf "%${c}s" '' | tr ' ' p)"; need=$(( need - c - 1 )); done
+  st="$PRIV/tmp${pad:-/p}/$name"
+  mkdir -p "$st" || { echo "run.sh: cannot create $st; no suite run"; exit 1; }
+  src=0; env -u TMUX DREAMTEAM_RUN_SUITE="$name" TMPDIR="$st" TMP="$st" TEMP="$st" bash "$t" || src=$?
+  why=""; [ "$src" -eq 0 ] || why="exit $src"
+  left=$(find "$st" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | LC_ALL=C sort)
+  if [ -n "$left" ]; then
+    n=$(printf '%s\n' "$left" | wc -l)
+    why="${why:+$why; }left $n temp $([ "$n" -eq 1 ] && echo entry || echo entries): $(printf '%s\n' "$left" | head -3 | tr '\n' ' ' | sed 's/ $//')"
+  fi
+  rm -rf -- "$st"
+  if [ -z "$why" ]; then
     echo "  → $name: OK"
   else
-    echo "  → $name: FAILED (exit $?)"
+    echo "  → $name: FAILED ($why)"
     fail=$((fail + 1)); failed_suites="$failed_suites $name"
   fi
   echo ""
