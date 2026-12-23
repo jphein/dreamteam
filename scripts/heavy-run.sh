@@ -175,6 +175,17 @@
 # environment, so a caller who sets them decides the exception (HEAVY_RUN_LANE_HOSTS=gpu0 lets --small run on gpu0). That
 # is configuration, the same authority that already sets the lock paths, PATH and CMD; it is not a privilege boundary,
 # and nothing here stops a same-user caller who means to get round it.
+#
+# JOB RECORD (Flow 4c8b80bf, plan-62 2026-12-17: a day of plan-gate waits had to be rebuilt by hand): every run that
+# queues on this host's lock appends ONE line to HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log) when it
+# ends, whether its CMD ran or it gave up (75):
+#   end=<ISO time> host=<short name> who=<NAME> class=heavy|small|long queue=<live runs ahead at entry> holder=<who> wait=<s>
+#   run=<s> exit=<status> cmd=<first 120 printable chars>
+# holder is the who= of the run holding the lock at entry (on an N-slot host the first held slot; its holder file, pid alive), or - when none. The line is written by the run that holds the queue
+# and the lock, so a --detach, a capped or a --host run is recorded once, on the host where it ran (a --host run on
+# its far host's own log). --probe and usage errors record nothing. One printf with O_APPEND (a line under 4 KiB):
+# lines from runs ending together never interleave. A log path that is a symlink or not a regular file, or a write
+# that fails, is said on stderr and never changes the run's exit status.
 set -uo pipefail
 
 usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
@@ -610,6 +621,25 @@ printf '%s\n' "$TLINE" > "$QDIR/$ME" \
   || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
 QPOLL=${HEAVY_RUN_QPOLL:-2}
 [[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
+JOBLOG=${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}
+t_in=$SECONDS; q_in=""; h_in=-   # the entry: the clock, the live runs ahead, the live holder (its who=, else -)
+holder_who() {   # the who= of the first slot holder whose pid still runs, else -; for the record only, never a decision
+  local k h p w
+  for ((k = 1; k <= SLOTS; k++)); do
+    h=$(head -c 600 -- "$(slotlock "$k").holder" 2>/dev/null | head -n 1)
+    p=$(sed -n 's/.*\bpid=\([0-9]\{1,9\}\)\b.*/\1/p' <<<"$h"); w=$(sed -n 's/^who=\([^ ]*\) .*/\1/p' <<<"$h")
+    if [ -n "$p" ] && [ -n "$w" ] && kill -0 "$p" 2>/dev/null; then clean "$w" 64; return 0; fi
+  done
+  printf -- -
+}
+jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never changes the exit status
+  local ln d e=$1 w=$2 r=$3; shift 3; d=$(dirname -- "$JOBLOG")
+  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
+  if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ] && [ ! -f "$JOBLOG" ]; }; then
+    echo "heavy-run: $(clean "$JOBLOG" 160) is not a regular file; job not recorded" >&2; return 0; fi
+  { mkdir -p -- "$d" && printf '%s\n' "$ln" >> "$JOBLOG"; } 2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2
+  return 0
+}
 
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
 # The deadline in microseconds (xreview r3 of 571, finding 1): integer SECONDS rounds, so a check "before the deadline"
@@ -631,7 +661,7 @@ while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
-    before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }
+    before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
@@ -641,7 +671,7 @@ while :; do
   # after the loop (r3, finding 1) exempts only it.
   if [ "$looked" = 1 ]; then first=0; before_dl || break; fi
   looked=1; nb=0
-  n=$(ahead)
+  n=$(ahead); [ -n "$q_in" ] || { q_in=$n; h_in=$(holder_who); }
   if [ "$SLOTS" -gt 1 ]; then   # one of N slots, still in arrival order
     if [ "$n" -lt "$SLOTS" ] && take "$n"; then have=1; break; fi
   elif [ "$n" = 0 ]; then   # first in line: only now may we try the lock
@@ -651,7 +681,7 @@ while :; do
   fi
   if [ "$said" = 0 ]; then
     last=$(says "$n")
-    if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; exit 75; fi
+    if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; fi
     if [ "$SLOTS" = 1 ]; then echo "heavy-run: waiting up to ${WAIT}s (one $CLASS job per host): $last" >&2
     else echo "heavy-run: waiting up to ${WAIT}s ($SLOTS $CLASS jobs at once on this host): $last" >&2; fi; said=1
   else
@@ -664,7 +694,7 @@ while :; do
  done
  [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
  flock -u 9; have=0
- before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; exit 75; }
+ before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  nap   # the retry waits its turn like any other look
 done
 # (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
@@ -673,10 +703,11 @@ done
 # or after the deadline lets the lock go and runs nothing.
 if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
   flock -u 9; have=0
-  echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; exit 75
+  echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75
 fi
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
-[ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; exit 75; }
+[ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+t_run=$SECONDS; w_in=$((t_run - t_in))
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
@@ -700,6 +731,7 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # is said, and the job runs with what it inherited. "--" keeps a dash-led CMD the job's, never env's option.
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
+CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice and nice)
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
 # The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONPYCACHEPREFIX,
 # ~/.cache/hr/<id> (short: headroom for a unix socket under it), removed on every way out, never a tmpfs (78, CMD not run). On a --host
@@ -753,4 +785,5 @@ fi
 # the class's last finished run, for --queue (dc09d9ff): who, class, exit and end, written whole then renamed
 { printf 'who=%s class=%s exit=%s end=%s\n' "$(clean "$WHO" 64)" "$CLASS" "$r" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$LOCK.last.$$" \
     && mv -f -- "$LOCK.last.$$" "$LOCK.last"; } 2>/dev/null || rm -f -- "$LOCK.last.$$"
+jobrec "$r" "$w_in" $((SECONDS - t_run)) "${CMD_IN[@]}"
 exit "$r"
