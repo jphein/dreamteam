@@ -98,6 +98,7 @@ folder_state() {
     || { echo unknown; return; }
   local fp pr
   fp=$(printf '%s' "$body" | jq -r 'if (.path|type) == "string" then .path else "" end' 2>/dev/null) || fp=""
+  # shellcheck disable=SC2088 # a literal ~ in Syncthing's path, matched on purpose and expanded here by hand
   case "$fp" in "~") fp=$HOME ;; "~/"*) fp="$HOME/${fp#\~/}" ;; esac
   [ -n "$fp" ] && fp=$(realpath -e -- "$fp" 2>/dev/null) && pr=$(realpath -e -- "$P" 2>/dev/null) || { echo unknown; return; }
   [ "$pr" = "$fp" ] || [[ "$pr" == "$fp"/* ]] || { echo unknown; return; }
@@ -130,6 +131,8 @@ mapfile -t names < <(sed -n 's:^!/\([A-Za-z0-9][A-Za-z0-9._-]*\)$:\1:p' "$P/.sti
 # it changes what syncs to the host (topology, JP's). Each reason must name the Flow row that closes the gap
 # ("credential gap, row c782e97a"), so a skip is never anonymous, and the drop-in goes when that row closes. A
 # malformed value fails before any clone is touched; a skip that names no whitelisted clone warns (stale).
+# So with a skip set, ok means every clone NOT skipped is healthy; the skipped one is named, never vouched for
+# (#627 r1 #3), and its row says whether the reason still holds.
 #   gpu1: ~/.config/systemd/user/dreamteam-lanehost-repo-pull.service.d/50-skip.conf
 #         [Service]
 #         Environment="LANEHOST_SKIP=dreamspace=credential gap, row c782e97a"
