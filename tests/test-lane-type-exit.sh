@@ -121,8 +121,14 @@ start plain; infra "tmux: server" 0; ip=$(cat "$T/out/infra.pid" 2>/dev/null); r
 start plain; infra "keeper" 1; ip=$(cat "$T/out/infra.pid" 2>/dev/null); run
 [ "$(rc)" = 3 ] && grep -q "pid $ip (keeper, parent [^)]*, 2 children) carries its id in its command line: infrastructure, not a leftover" "$T/stderr" && kill -0 "$ip" 2>/dev/null \
   && ok "a process carrying the id with more than one child is infrastructure too: exit 3, it still runs" || bad "infra kids: rc=$(rc) $(cat "$T/stderr")"
-mkdir -p "$T/hold"; cp "$(command -v sleep)" "$T/hold/claude"
-start plain; TP="$T/proj/$SID.jsonl" setsid bash -c 'echo $$ > "$1/out/lc.pid"; exec 3>>"$TP"; exec "$1/hold/claude" 30' x "$T" </dev/null >/dev/null 2>&1 & disown; sleep 0.5; run
+# The stand-in is a shell that renames itself claude (as infra() does), never a copy of sleep: where sleep is a multi-call
+# binary (rust-coreutils, Ubuntu 26.04) a copy named claude says "unknown program 'claude'" and exits at once, so there
+# was no leftover and the case read rc=0 (Flow bd8fd5bc). Its sleep starts BEFORE the transcript is opened, so the
+# stand-in is the only holder; the control below proves it runs as claude before lane-type is judged.
+start plain; TP="$T/proj/$SID.jsonl" setsid bash -c 'printf claude > /proc/$$/comm; echo $$ > "$1/out/lc.pid"; sleep 30 & echo $! >> "$1/out/kids.pid"; exec 3>>"$TP"; wait' x "$T" </dev/null >/dev/null 2>&1 & disown; sleep 0.5
+lc=$(cat "$T/out/lc.pid" 2>/dev/null)
+[ -n "$lc" ] && [ "$(cat "/proc/$lc/comm" 2>/dev/null)" = claude ] && ok "control: the leftover stand-in is running, its comm claude" || bad "control: the leftover stand-in is not running as claude (pid ${lc:-none})"
+run
 [ "$(rc)" = 3 ] && grep -q "pid $(cat "$T/out/lc.pid" 2>/dev/null) (claude, parent [^)]*) holds its transcript open: a leftover Claude" "$T/stderr" \
   && ok "a process whose comm is Claude's and holds the transcript open is a leftover Claude" || bad "leftover claude: rc=$(rc) $(cat "$T/stderr")"
 start unknown; run
