@@ -275,3 +275,12 @@ the raw stat in the final pass), each red, run alone. 109 in all.
 Red first against b7af60af: 192/7 (the six cases and the warn wording). Suite 199/0. **Mutants:** six new, each red
 (run alone); the final pass lost one indent, so five were repointed (red), and "a stat error on the base is ok" was
 retired as equivalent (the raw stat comes first with the same message). 114 in all, every one applies once.
+
+## Cross-model round 6 (CHANGES, one point)
+
+- **A base made searchable but unreadable while sizes were read passed the final pass** (it checks identity and
+  walking, not reading), with no row listed: ok. The final pass now lists the base again; a refusal is a fail ("could
+  not read <base>"), rows or none. Case (where the mode bites; skipped as root): du sets the base to 0111 while a dir
+  under the floor is measured; control: the base left readable, ok.
+
+Red first against 57fa46a9: 200/1. Suite 201/0. **Mutant:** "an unreadable base at the end is fine": red. 115 in all.

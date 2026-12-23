@@ -306,6 +306,12 @@ m "no lane re-read with no row"     $L '    lane_cwds, failed = lane_cwds_or_fai
 m "no base re-check with no row"    $L '    if moved:
         return "fail", f"{fbase} moved' '    if moved and rows:
         return "fail", f"{fbase} moved'
+# r6: the base's readability in the final pass
+m "an unreadable base at the end is fine" $L '        os.listdir(base)
+    except OSError as e:
+        return "fail", f"could not read {fbase}' '        pass
+    except OSError as e:
+        return "fail", f"could not read {fbase}'
 # no mutant for the raw/resolved identity mismatch with both present: no input reaches it once the raw spelling walks
 # (kept as defense)
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'

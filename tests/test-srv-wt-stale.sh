@@ -574,6 +574,19 @@ printf '#!/bin/sh\nrmdir "%s" && : > "%s"\nprintf "5\\t%%s\\n" "$3"\n' "$T/dir28
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$T/dir28/../wt28"; has "a base spelling that stops walking with no row listed is a fail (r5)" "$OUT" "fail · $W28 moved or changed during the run"
 printf '#!/bin/sh\nprintf "5\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -f "$T/dir28"; mkdir -p "$T/dir28"; cp "$T/lanes" "$T/lanes-du28"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$T/dir28/../wt28" DREAMTEAM_SRVWT_LANES="$T/lanes-du28"; has "the same small dir with nothing changed is ok (control)" "$OUT" " ok · no dir under $W28"
+# ... and a base made searchable but unreadable while a dir under the floor was measured is a fail (xreview #631 r6);
+#     as root it reads, so only where the mode bites
+W29="$T/wt29"; mkbig "$W29/small"; age_all "$W29"
+printf '#!/bin/sh\nchmod 0111 "%s"\nprintf "5\\t%%s\\n" "$3"\n' "$W29" > "$T/dubin/du"
+chmod 0111 "$W29"
+if ! ls "$W29" >/dev/null 2>&1; then
+  chmod 0755 "$W29"
+  run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W29"; has "a base made unreadable during the run, no row listed, is a fail (r6)" "$OUT" "fail · could not read $W29: Permission denied"
+else
+  ok "a base made unreadable during the run: skipped here (the mode does not bite for this user)"
+fi
+chmod 0755 "$W29"; printf '#!/bin/sh\nprintf "5\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W29"; has "the same base left readable is ok (control)" "$OUT" " ok · no dir under $W29"
 printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 # what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"

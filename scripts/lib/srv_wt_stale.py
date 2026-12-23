@@ -569,6 +569,10 @@ def main():
         moved = True
     if moved:
         return "fail", f"{fbase} moved or changed during the run: its dirs cannot be matched to processes or lanes"
+    try:   # and still readable: a base made unreadable while sizes were read is unknown, rows or none (xreview #631 r6)
+        os.listdir(base)
+    except OSError as e:
+        return "fail", f"could not read {fbase}: {e.strerror}"
     kept = []
     for r in rows:
         path, dev, ino = r[0]
