@@ -38,9 +38,10 @@
 # names it; it never repairs or deletes anything.
 #
 # Line (docs/CHECKS.md):
-#   CHECK lanehost-repos-<host> ok   · projects folder <paused|syncing>, N clones: U updated, C current · every 10 min, owner Sen
-#   CHECK …                     warn · …, R refused (name: reason, behind B), A absent[, folder state unknown] · …
-#   CHECK …                     fail · <no whitelist | every fetch failed | …> · …           (unknown is never ok)
+#   CHECK lanehost-repos-<host> ok   · projects folder paused, N clones: U updated, C current · every 10 min, owner Sen
+#   CHECK …                     warn · …, R refused (name: reason, behind B), A absent · …
+#   CHECK …                     fail · projects folder <syncing|unknown>: no clone touched … · …   (only paused runs)
+#   CHECK …                     fail · <no whitelist | every fetch failed | …> · …
 # A clone still more than LANEHOST_BEHIND_WARN commits behind after the pass (default 20) is named in the warn.
 # Environment: LANEHOST_PROJECTS (default ~/Projects), LANEHOST_BEHIND_WARN, LANEHOST_FETCH_TIMEOUT (s, default 120),
 # LANEHOST_ST_CONFIG (Syncthing config.xml; default ~/.local/state/syncthing/config.xml, else ~/.config/syncthing/),
@@ -91,6 +92,17 @@ folder_state() {
     || { echo unknown; return; }
   case "$v" in paused|syncing) echo "$v" ;; *) echo unknown ;; esac
 }
+
+# The precondition, checked, not assumed (Sen 2026-12-23 08:2x, after #431): git moves these trees only while
+# Syncthing does not. A folder that is syncing, or whose state cannot be read, makes the run refuse before the
+# whitelist is read and before any git call: no clone is fetched, moved or even opened. Two writers of one tree
+# (Syncthing delivering files, git checking them out) is the conflict this whole design exists to avoid.
+fs=$(folder_state)
+if [ "$fs" != paused ]; then
+  say "projects folder $fs: refused, no clone touched (the folder must be paused)"
+  check_line "$CHECK" fail "projects folder $fs: no clone touched (git moves these trees only while the folder is paused; Syncthing and git would both write them)" "$OWNER"
+  exit $?
+fi
 
 [ -r "$P/.stignore" ] || { check_line "$CHECK" fail "no whitelist (${P/#$HOME/\~}/.stignore unreadable)" "$OWNER"; exit $?; }
 mapfile -t names < <(sed -n 's:^!/\([A-Za-z0-9][A-Za-z0-9._-]*\)$:\1:p' "$P/.stignore" | grep -v -x -F .stignore)
@@ -162,7 +174,6 @@ for name in "${names[@]}"; do
   fi
 done
 
-fs=$(folder_state)
 fact="projects folder $fs, $n clones: $upd updated, $cur current"
 [ "${#refused[@]}" -eq 0 ] || fact="$fact, ${#refused[@]} refused ($(IFS=';'; printf '%s' "${refused[*]}" | sed 's/;/; /g'))"
 [ "$absent" -eq 0 ] || fact="$fact, $absent absent"
@@ -171,7 +182,7 @@ fact="projects folder $fs, $n clones: $upd updated, $cur current"
 # lock, an operation in progress) or for a local reason after it answered (a symbolic ref) are a warn (r2 #6)
 if [ "$tried" -gt 0 ] && [ "$netfail" -eq "$tried" ]; then
   check_line "$CHECK" fail "every fetch failed ($fact)" "$OWNER"
-elif [ "${#refused[@]}" -gt 0 ] || [ "$absent" -gt 0 ] || [ "$fs" = unknown ] || [ "$n" -eq 0 ]; then
+elif [ "${#refused[@]}" -gt 0 ] || [ "$absent" -gt 0 ] || [ "$n" -eq 0 ]; then
   check_line "$CHECK" warn "$fact" "$OWNER"
 else
   check_line "$CHECK" ok "$fact" "$OWNER"

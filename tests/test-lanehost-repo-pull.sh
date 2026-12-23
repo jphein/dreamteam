@@ -85,14 +85,23 @@ c f.txt four
 run "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated, 0 current · "* ]] && ok "one origin commit: both updated, ok" || bad "2 upd: $line"
 
-# 3. the folder state: syncing is named; anything not a boolean is unknown and never ok; no server is unknown
-folder '{"id":"projects","paused":false}'; run "$P"
-[[ "$line" == *" ok · projects folder syncing,"* ]] && ok "an unpaused folder reads syncing" || bad "3 syncing: $line"
+# 3. the folder state: only paused runs (Sen 12-23). Syncing refuses before any git call: a clone behind origin is
+#    neither fetched nor moved; anything not a boolean is unknown, and refuses the same way; no server is unknown
+folder '{"id":"projects","paused":false}'; c f.txt syncing-only
+t0=$(git -C "$P/a" rev-parse refs/remotes/origin/main); h0=$(git -C "$P/a" rev-parse HEAD); run "$P"
+[[ "$line" == *" fail · projects folder syncing: no clone touched"* ]] && [ "$rc" -eq 0 ] \
+  && ok "an unpaused folder: fail, no clone touched" || bad "3 syncing: rc=$rc $line"
+[ "$(git -C "$P/a" rev-parse HEAD)" = "$h0" ] && [ "$(git -C "$P/a" rev-parse refs/remotes/origin/main)" = "$t0" ] \
+  && [ "$h0" != "$(git -C "$O" rev-parse main)" ] \
+  && ok "syncing: the clone behind is not moved and not even fetched" || bad "3 syncing moved a: $(git -C "$P/a" rev-parse --short HEAD)"
+grep -q '^lanehost-repo-pull: projects folder syncing: refused, no clone touched' "$TMP/out" && ok "syncing: one journal line" || bad "3 no journal line"
+folder '{"id":"projects","paused":true}'; run "$P"
+[[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && ok "paused again: the same clones move (positive control)" || bad "3 paused again: $line"
 folder '{"id":"projects"}'; run "$P"
-[[ "$line" == *" warn · projects folder unknown,"* ]] && ok "no paused field: unknown, warn" || bad "3 unknown: $line"
+[[ "$line" == *" fail · projects folder unknown: no clone touched"* ]] && ok "no paused field: unknown, fail, nothing touched" || bad "3 unknown: $line"
 folder '{"id":"projects","paused":true}'
 LANEHOST_ST_CONFIG="$TMP/nowhere.xml" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$(grep '^CHECK ' "$TMP/out" | tail -1)
-[[ "$line" == *" warn · projects folder unknown,"* ]] && ok "no Syncthing config: unknown, warn (never in sync by default)" || bad "3 noconf: $line"
+[[ "$line" == *" fail · projects folder unknown: no clone touched"* ]] && ok "no Syncthing config: unknown, fail (never in sync by default)" || bad "3 noconf: $line"
 
 # 4. a local commit (diverged) and an untracked file in the way: refused, nothing lost
 P="$TMP/p4"; mkproj "$P" div ut; clone "$P/div"; clone "$P/ut"
@@ -209,8 +218,8 @@ PATH="$TMP/spy:$PATH" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$
   && ok "the API key is not in curl's argv, and the paused read still works" || bad "16 argv: $(grep -c testkey "$TMP/curl-argv" 2>/dev/null) hits; $line"
 sed "s#<address>127.0.0.1:#<address>10.9.9.9:#" "$TMP/st/config.xml" > "$TMP/st/remote.xml"; : > "$TMP/curl-argv"
 PATH="$TMP/spy:$PATH" LANEHOST_ST_CONFIG="$TMP/st/remote.xml" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$(grep '^CHECK ' "$TMP/out" | tail -1)
-[ ! -s "$TMP/curl-argv" ] && [[ "$line" == *" warn · projects folder unknown,"* ]] \
-  && ok "a non-loopback GUI address gets no request: unknown, warn" || bad "16 remote: $line"
+[ ! -s "$TMP/curl-argv" ] && [[ "$line" == *" fail · projects folder unknown: no clone touched"* ]] \
+  && ok "a non-loopback GUI address gets no request: unknown, fail, nothing touched" || bad "16 remote: $line"
 
 # ── xreview #431 r2 ─────────────────────────────────────────────────────────────────────────────────────────────
 # a git spy: logs every call's argv (one line, fields split by \x1f); FAKE_STATUS_FAIL fails `status`;
@@ -271,11 +280,11 @@ done < "$TMP/git-argv"
 # 20. a failed status read is never a state: an HTTP 500 whose body says paused:true reads unknown (r2 #4)
 P="$TMP/p2"; folder '{"id":"projects","paused":true}'; echo 500 > "$TMP/st/status"
 run "$P"; rm -f "$TMP/st/status"
-[[ "$line" == *" warn · projects folder unknown,"* ]] && ok "an HTTP error carrying {paused:true} is unknown, warn" || bad "20 http500: $line"
+[[ "$line" == *" fail · projects folder unknown: no clone touched"* ]] && ok "an HTTP error carrying {paused:true} is unknown, fail" || bad "20 http500: $line"
 
 # 20b. a 200 whose body is cut short: the JSON says paused:true, curl fails (partial transfer); unknown (r2 #4)
 echo 1 > "$TMP/st/short"; run "$P"; rm -f "$TMP/st/short"
-[[ "$line" == *" warn · projects folder unknown,"* ]] && ok "a 200 cut short (curl failed) is unknown, though its body says paused" || bad "20b short: $line"
+[[ "$line" == *" fail · projects folder unknown: no clone touched"* ]] && ok "a 200 cut short (curl failed) is unknown, though its body says paused: fail" || bad "20b short: $line"
 
 # 21. no redirect is followed, even with a ~/.curlrc that asks for it; curl reads no config (-q first) (r2 #5)
 mkdir -p "$TMP/curlhome"; printf 'location\n' > "$TMP/curlhome/.curlrc"
@@ -284,8 +293,8 @@ echo 302 > "$TMP/st/status"; echo "http://127.0.0.1:$port2/rest/config/folders/p
 : > "$TMP/curl-argv"
 CURL_HOME="$TMP/curlhome" PATH="$TMP/spy:$PATH" LANEHOST_PROJECTS="$P" bash "$S" > "$TMP/out" 2>&1; line=$(grep '^CHECK ' "$TMP/out" | tail -1)
 rm -f "$TMP/st/status" "$TMP/st/location"
-[ ! -s "$TMP/st2/hits" ] && [[ "$line" == *" warn · projects folder unknown,"* ]] && [ "$(head -1 "$TMP/curl-argv")" = -q ] \
-  && ok "a redirect is not followed (the key never leaves), the read is unknown, and -q is curl's first argument" \
+[ ! -s "$TMP/st2/hits" ] && [[ "$line" == *" fail · projects folder unknown: no clone touched"* ]] && [ "$(head -1 "$TMP/curl-argv")" = -q ] \
+  && ok "a redirect is not followed (the key never leaves), the read is unknown (fail), and -q is curl's first argument" \
   || bad "21 redirect: $(wc -l < "$TMP/st2/hits") hits on the target; first arg $(head -1 "$TMP/curl-argv"); $line"
 
 # 22. git status fails: refused, never counted clean, nothing moved (r2 #6)
