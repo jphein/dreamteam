@@ -67,8 +67,8 @@
 #   whole-file rewrite is the cost: TRANSCRIPTS_APPEND=1 switches to --append (see APPEND MODE below).
 # Environment: TRANSCRIPTS_SRC (default ~/.claude/projects), TRANSCRIPTS_MOUNT, TRANSCRIPTS_APPEND (0; 1 = append mode),
 #   TRANSCRIPTS_VERIFY_H (24; append mode: hours between verify cycles, 0 = never), TRANSCRIPTS_VERIFY_CHUNK_MB (2048), TRANSCRIPTS_VERIFY_CHUNK_S (1200), TRANSCRIPTS_MAX_MB (300; append mode 999999),
-#   TRANSCRIPTS_MIN_FREE_GB (15), TRANSCRIPTS_DEST_TIMEOUT (60), TRANSCRIPTS_QUIET_S (120; append mode 0), TRANSCRIPTS_PASS_BUDGET_S (360), TRANSCRIPTS_BATCH_MB (32), TRANSCRIPTS_PARTIAL_DIR (a remote destination only). Test seams: TRANSCRIPTS_MOUNTPOINT_CMD,
-#   TRANSCRIPTS_SSH. State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/transcripts-push.{dest,cut,lock}.
+#   TRANSCRIPTS_MIN_FREE_GB (15), TRANSCRIPTS_DEST_TIMEOUT (60), TRANSCRIPTS_QUIET_S (120; append mode 0), TRANSCRIPTS_PASS_BUDGET_S (360), TRANSCRIPTS_BATCH_MB (32), TRANSCRIPTS_PARTIAL_DIR (a remote destination only), TRANSCRIPTS_ORIGIN (syncthing; off = send other hosts' too). Test seams: TRANSCRIPTS_MOUNTPOINT_CMD,
+#   TRANSCRIPTS_SSH, TRANSCRIPTS_ST_CONFIG, TRANSCRIPTS_ST_API (scripts/lib/st_origin.py). State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/transcripts-push.{dest,cut,lock}.
 # Exit: 0 line published (any status) / init done · 1 line not published · 22 bad arguments · 75 lock held.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -257,6 +257,14 @@ esac
 # Any value other than 0, 1 or unset (empty included) is a fail line, never a guess.
 APPEND="${TRANSCRIPTS_APPEND-0}"
 case "$APPEND" in 0|1) ;; *) check_line "$CHECK" fail "TRANSCRIPTS_APPEND must be 0 or 1 (got '$APPEND')" "$OWNER"; exit $? ;; esac
+ORIGIN="${TRANSCRIPTS_ORIGIN-syncthing}"
+case "$ORIGIN" in syncthing|off) ;; *) check_line "$CHECK" fail "TRANSCRIPTS_ORIGIN must be syncthing or off (got '$ORIGIN')" "$OWNER"; exit $? ;; esac
+# the origin phase's budget, checked as text before any arithmetic (xreview r3 on 498): bash arithmetic on a raw value
+# evaluates names and subscripts, and an expansion error there skipped the whole filter block (every transcript sent)
+OBUDGET="${TRANSCRIPTS_ORIGIN_BUDGET_S:-300}"
+if ! [[ "$OBUDGET" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$OBUDGET" -gt 86400 ]; then
+  check_line "$CHECK" fail "TRANSCRIPTS_ORIGIN_BUDGET_S must be whole seconds from 1 to 86400" "$OWNER"; exit $?
+fi
 DEFMAX=300; DEFQUIET=120; [ "$APPEND" = 1 ] && { DEFMAX=999999; DEFQUIET=0; }
 VERIFYH="${TRANSCRIPTS_VERIFY_H-24}"; VCHUNK="${TRANSCRIPTS_VERIFY_CHUNK_MB-2048}"; VCHUNKS="${TRANSCRIPTS_VERIFY_CHUNK_S-1200}"; VERIFY=0
 VSTAMP="$STATE/transcripts-push.verified"; VCUR="$STATE/transcripts-push.verify-cursor"; VRETRY="$STATE/transcripts-push.verify-retry"
@@ -350,15 +358,56 @@ trap 'rm -f -- "$list" "$big" "$rout" "$act"; mux_close' EXIT
 KMAX=$(( MAXMB * 1024 )); QT=(); [ "$QUIET" -eq 0 ] || QT=(! -newermt "$QUIET seconds ago")
 if ! ( cd "$SRC" && find . -type f -name '*.jsonl' -newer "$CUT" "${QT[@]}" ! -size +"${KMAX}"k -printf '%s %P\0' ) > "$list" 2>/dev/null \
    || ! ( cd "$SRC" && find . -type f -name '*.jsonl' -newer "$CUT" "${QT[@]}" -size +"${KMAX}"k -printf '%s %P\0' ) > "$big" 2>/dev/null \
-   || ! ( cd "$SRC" && { [ "$QUIET" -eq 0 ] || find . -type f -name '*.jsonl' -newer "$CUT" -newermt "$QUIET seconds ago" -printf '%P\0'; } ) > "$act" 2>/dev/null; then
+   || ! ( cd "$SRC" && { [ "$QUIET" -eq 0 ] || find . -type f -name '*.jsonl' -newer "$CUT" -newermt "$QUIET seconds ago" -printf '0 %P\0'; } ) > "$act" 2>/dev/null; then
   check_line "$CHECK" fail "the walk of the source was incomplete" "$OWNER"; exit $?
+fi
+# 4. THIS HOST'S OWN TRANSCRIPTS ONLY (Flow row fa1cd859, Sen 2026-12-18 13:4x). ~/.claude syncs between the hosts, so
+#    the source also holds every other host's transcripts; each host used to send those copies too (the share held
+#    every transcript once per host, 1.04 GB a day of copies). scripts/lib/st_origin.py keeps a file only when
+#    Syncthing's global record says this device last modified it AND every version counter is this device's: the
+#    rule of claude-config#302 (stignore-live, origin_is_me), so the two tools agree on what "own session" means.
+#    Unknown is not sent: a file Syncthing has not scanned yet (asked again next pass), a failed lookup, no version
+#    vector or of the wrong shape; a session resumed on another host (a mixed vector) is nobody's. The API unusable
+#    (status down, EVERY file lookup failing, or the phase past its deadline): nothing sent, a warn. Some lookups
+#    failing (403, 5xx, timeout; not a 404): those files are not sent and the pass is a warn that counts them.
+#    The phase has one deadline for its three calls: TRANSCRIPTS_ORIGIN_BUDGET_S (default 300) from here.
+#    No Syncthing on the host, or a source in no Syncthing folder: nothing can have been received, all are kept
+#    (the first adds nothing to the line, so a host without Syncthing reads as before; the second is said).
+#    TRANSCRIPTS_ORIGIN=off turns the filter off (said in the line).
+ORG=""; OWARN=""
+if [ "$ORIGIN" = off ]; then
+  ORG="; origin filter off (TRANSCRIPTS_ORIGIN=off): every transcript here was sent, other hosts' included"
+else
+  osum="$(mktemp "$STATE/.transcripts-push.osum.XXXXXX")" && ofil="$(mktemp "$STATE/.transcripts-push.ofil.XXXXXX")" \
+    || { rm -f -- "${osum:-}"; check_line "$CHECK" fail "cannot create a temp file" "$OWNER"; exit $?; }
+  trap 'rm -f -- "$list" "$big" "$rout" "$act" "$osum" "$ofil"; mux_close' EXIT
+  ofor=0; ounk=0; ofl=0; omode=""
+  odl=$(( $(date +%s) + OBUDGET ))
+  for ol in "$list" "$big" "$act"; do
+    if ! TRANSCRIPTS_ORIGIN_DEADLINE="$odl" python3 -I "$ROOT/scripts/lib/st_origin.py" --src "$SRC" --summary "$osum" \
+         < "$ol" > "$ofil" 2>/dev/null \
+       || ! read -r omode okept of ou ofa owhy < "$osum" || ! cat -- "$ofil" > "$ol"; then
+      check_line "$CHECK" fail "the origin filter (scripts/lib/st_origin.py) did not finish: nothing sent this pass" "$OWNER"; exit $?
+    fi
+    of=${of#foreign=}; ou=${ou#unknown=}; ofa=${ofa#failed=}; omode=${omode#mode=}
+    [[ "$of" =~ ^[0-9]+$ && "$ou" =~ ^[0-9]+$ && "$ofa" =~ ^[0-9]+$ ]] || { check_line "$CHECK" fail "the origin filter gave an unreadable summary: nothing sent this pass" "$OWNER"; exit $?; }
+    ofor=$((ofor + of)); ounk=$((ounk + ou)); ofl=$((ofl + ofa))
+    if [ "$omode" = error ]; then
+      check_line "$CHECK" warn "the Syncthing API could not tell this host's transcripts from received ones (${owhy#why=}): nothing sent this pass (unknown = not sent)$SW$SWBAD" "$OWNER"; exit $?
+    fi
+  done
+  case "$omode" in
+    nofolder) ORG="; $SRC is in no Syncthing folder: every transcript here is its own" ;;
+  esac
+  [ $((ofor + ounk)) -eq 0 ] || ORG="$ORG; not sent by the origin rule: $ofor from other hosts, $ounk not known to Syncthing yet"
+  [ "$ofl" -eq 0 ] || { OWARN=1; ORG="$ORG; $ofl Syncthing lookups failed (403/5xx/timeout): those files not sent"; }
 fi
 # a name as one safe word: plain when it is plain, shell-quoted (one line, nothing lost) when it is not
 enc() { case "$1" in *[!A-Za-z0-9._/-]*) printf '%q' "$1" ;; *) printf '%s' "$1" ;; esac; }
 mb() { echo $(( ($1 + 524288) / 1048576 )); }
 nover=0; NAMES=""; nlate=0; LNAMES=""; nact=0; ANAMES=""
 while IFS= read -r -d '' rec; do nover=$((nover + 1)); NAMES="$NAMES${NAMES:+, }$(enc "${rec#* }") ($(mb "${rec%% *}") MB)"; done < <(sort -z -rn "$big")
-while IFS= read -r -d '' rec; do nact=$((nact + 1)); ANAMES="$ANAMES${ANAMES:+, }$(enc "$rec")"; done < <(sort -z "$act")
+while IFS= read -r -d '' rec; do nact=$((nact + 1)); ANAMES="$ANAMES${ANAMES:+, }$(enc "${rec#* }")"; done < <(sort -z "$act")
 n=$(tr -cd '\0' < "$list" | wc -c) && [[ "$n" =~ ^[0-9]+$ ]] || { check_line "$CHECK" fail "cannot count the list" "$OWNER"; exit $?; }
 
 # 4. the copy.
@@ -496,9 +545,9 @@ if [ "$VERIFY" = 1 ]; then
     *) verify_chunk ;;
   esac
 fi
-ACT="$ACT$VLINE$VWARN"
+ACT="$ACT$VLINE$VWARN$ORG"
 case "$rc" in
-  0)  if [ "$nover" -gt 0 ] || [ "$nlate" -gt 0 ] || [ "$left" -gt 0 ] || [ -n "$SWBAD" ] || [ -n "$VWARN" ]; then check_line "$CHECK" warn "$n transcripts changed since the cut, $sent copied this pass to $DEST$LEFT$BIG$ACT$SW$SWBAD" "$OWNER"
+  0)  if [ "$nover" -gt 0 ] || [ "$nlate" -gt 0 ] || [ "$left" -gt 0 ] || [ -n "$SWBAD" ] || [ -n "$VWARN" ] || [ -n "$OWARN" ]; then check_line "$CHECK" warn "$n transcripts changed since the cut, $sent copied this pass to $DEST$LEFT$BIG$ACT$SW$SWBAD" "$OWNER"
       else check_line "$CHECK" ok "$n transcripts changed since the cut, all at $DEST ($sent copied this pass)$ACT$SW" "$OWNER"; fi ;;
   24) check_line "$CHECK" warn "$n listed for $DEST, some vanished mid-pass (next pass retries)$LEFT$BIG$ACT$SW$SWBAD" "$OWNER" ;;   # a session file rotated away while it was read
   *)  check_line "$CHECK" fail "FAILED: rsync exit $rc to $DEST: $sent transfers finished before it, not counted as copied ($n listed)$BIG$ACT$SW$SWBAD" "$OWNER" ;;

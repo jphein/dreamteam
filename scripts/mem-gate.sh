@@ -10,6 +10,14 @@
 # there isn't headroom for another ~400 MB agent PLUS a balloon reserve. The balloon
 # reserve is non-negotiable: 06-30 had TWO agents balloon at once (3.7 + 3.4 GB).
 set -uo pipefail
+# --- the hook's own deadline: hooks/hooks.json gives this hook 5 s, and a hook that runs past it is no block. The clock
+#     starts here (bash's own start-up before this line is not counted); the host-lock wait and the RAM block's process
+#     count both spend from it (tests/test-mem-gate.sh pins HOOK_MS to the hooks.json timeout). It budgets those two steps
+#     only: it is no end-to-end bound (the other steps are not timed, and EPOCHREALTIME is wall-clock, not monotonic).
+HOOK_MS=5000
+now_ms() { local u="${EPOCHREALTIME:-}"; u=${u//[!0-9]/}; if [ "${#u}" -gt 6 ]; then echo $(( 10#$u / 1000 )); else date +%s%3N; fi; }
+T0_MS=$(now_ms)
+left_ms() { echo $(( HOOK_MS - ( $(now_ms) - T0_MS ) )); }
 
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CFG="${DREAMTEAM_CONFIG:-$ROOT/config.json}"
@@ -48,6 +56,8 @@ BALLOON=$(getcfg balloonReserveMB 8000) || exit 2
 MIN_AVAIL=$(getcfg minAvailableMB 8000) || exit 2
 MIN_SWAP_FREE=$(getcfg minSwapFreeMB 0) || exit 2
 MAX_AGENTS=$(getcfg maxAgents 30) || exit 2
+# per-session sub-agent cap (the lead, 2026-12-19): 0 = off (the base); a host overlay sets it (the fleet host: 1)
+MAX_PER_SESSION=$(getcfg maxPerSession 0) || exit 2
 [ "$PER_AGENT" -ge 1 ] || invalid "memory.perAgentMB is 0"
 SCOPE_ONLY=$(getbool memory scopeToDreamteam false) || exit 2
 
@@ -82,6 +92,23 @@ HLOCK="${DREAMTEAM_HOST_LOCK:-$HOME/.local/state/dreamteam/host.lock}"; HLOCK_WA
 mkdir -p "$(dirname "$HLOCK")" 2>/dev/null || invalid "cannot create the host lock directory $(dirname "$HLOCK")"
 ( : >>"$HLOCK" ) 2>/dev/null || invalid "cannot open the host lock $HLOCK"
 exec 9>>"$HLOCK"
+# the wait is cut to what the hook has left after POST_LOCK_MS for the steps that follow it (without the count, which
+# has its own check below): a lock that comes free later than that is a lock block before the hook limit, not a timeout.
+# That is an admission change: a lock that frees between the cut wait (about 3.9 s) and 5 s was taken and admitted
+# before, and is a lock block now. The 1000 ms reserve does not bound the steps after the lock; nothing here does.
+POST_LOCK_MS=1000
+# the wait: the plain decimal forms flock -w takes (5, 0.5, .5, 5., 0.0001, 0009; up to 9 integer digits after leading
+# zeros), read to the millisecond (finer digits are dropped). Refused, a block naming it: anything else, including forms
+# flock itself takes (1e0, +1, 0x1, a leading space, an integer part of 10 or more digits): a seam this gate cannot read
+# exactly is not waited on. The long integer part is refused, never cut: a value flock rejects (400 nines) makes main
+# block, so reading it as a long wait would admit where main blocks.
+[[ "$HLOCK_WAIT" == *[0-9]* && "$HLOCK_WAIT" =~ ^([0-9]*)(\.([0-9]*))?$ ]] || invalid "DREAMTEAM_HOST_LOCK_WAIT is '$HLOCK_WAIT', not plain seconds (digits with an optional decimal point: 5, 0.5, .5)"
+wip="${BASH_REMATCH[1]}"; frac="${BASH_REMATCH[3]}000"; wip=${wip#"${wip%%[!0]*}"}   # leading zeros off: 0009 is 9
+[ "${#wip}" -le 9 ] || invalid "DREAMTEAM_HOST_LOCK_WAIT has an integer part of ${#wip} digits, over 9: not plain seconds this gate reads"
+wait_ms=$(( 10#${wip:-0} * 1000 + 10#${frac:0:3} ))
+lock_left=$(( $(left_ms) - POST_LOCK_MS )); [ "$lock_left" -lt 0 ] && lock_left=0
+[ "$wait_ms" -gt "$lock_left" ] && wait_ms=$lock_left
+HLOCK_WAIT=$(printf '%d.%03d' $(( wait_ms / 1000 )) $(( wait_ms % 1000 )))
 flock -w "$HLOCK_WAIT" 9 || invalid "host lock $HLOCK not taken within ${HLOCK_WAIT}s (a GPU claim is probing this host, or another lane is starting): retry"
 # --- outstanding reservations (#256 r3 item 1): lanes already admitted whose processes are not yet visible. Read
 #     under the lock; their MB comes off the available RAM and their count goes on the agent count below, so two
@@ -89,6 +116,7 @@ flock -w "$HLOCK_WAIT" 9 || invalid "host lock $HLOCK not taken within ${HLOCK_W
 RESV_OUT=$(bash "$RSV" outstanding --locked 2>"$STATE_ERR") || invalid "cannot read the outstanding reservations ($(head -c 160 "$STATE_ERR" 2>/dev/null))"
 read -r RESV_MB RESV_N <<<"$RESV_OUT"
 dreamteam_uint "${RESV_MB:-x}" "$MAXMB" && dreamteam_uint "${RESV_N:-x}" 100000 || invalid "outstanding reservations unreadable ('${RESV_MB:-}' '${RESV_N:-}')"
+RESV_MB=$((10#$RESV_MB)); RESV_N=$((10#$RESV_N))   # decimal from here on: 08 is not an arithmetic error, 010 is not 8
 
 # --- measure RAM (instant — this is the real OOM guard, runs BEFORE the count) ---
 AVAIL=$(free -m | awk '/^Mem:/{print $7}')
@@ -101,10 +129,35 @@ if [ "$MIN_SWAP_FREE" -gt 0 ]; then dreamteam_uint "${SWAP_FREE:-x}" "$MAXMB" ||
 HEADROOM=$(( AVAIL - HOST_RESERVE - BALLOON - LOCAL_EFF ))
 BUDGET=$(( HEADROOM / PER_AGENT )); [ "$BUDGET" -lt 0 ] && BUDGET=0
 
+# the agent count a RAM block prints (TOOLING-FRICTION 2026-11-10 11:0x): the RAM blocks fire before the gate's own
+# count, whose CLI half (`claude agents --json`) can take 4 s inside the hook's 5 s timeout, and a timed-out hook is
+# no block. So a RAM block counts processes only (pgrep, instant) plus the reservations, and says so; a count it
+# cannot read is "unreadable", never a made-up 0. The count-cap block passes its own full count as $2.
+# Bounded: TERM at 1 s, KILL 0.5 s later (a pgrep that ignores TERM would otherwise hold the block). It runs only when
+# the hook has COUNT_NEED_MS left of its own limit (the lock wait and everything before it spent the rest); otherwise
+# the message says "unread (time ...)". Believed only on exit 0, or exit 1 (no match) with a count of 0: a number
+# written before a timeout (124), a kill (137) or an error (3) is not a count, and neither is a missing pgrep (127).
+# The pattern is the needle with its first character in a bracket class ([c]laude/versions): it matches every argv
+# that holds the needle (each real session) and not its own text, so the `timeout` parent, whose argv holds the
+# pattern while pgrep reads /proc, is not counted. Any other process whose argv holds the needle itself IS counted (an
+# ancestor or wrapper such as sh -c '... claude/versions/...'): a process count, not a session count.
+# Seam: DREAMTEAM_MEMGATE_COUNT_NEEDLE ([A-Za-z0-9/_-] only).
+COUNT_NEED_MS=2000
+CNEEDLE="${DREAMTEAM_MEMGATE_COUNT_NEEDLE:-claude/versions}"
+block_count() {
+  local pg rc left
+  left=$(left_ms)
+  if [ "$left" -lt "$COUNT_NEED_MS" ]; then echo "unread (time: ${left} ms of the hook's ${HOOK_MS} ms left, the count needs ${COUNT_NEED_MS}; ${RESV_N} reserved)"; return; fi
+  [[ "$CNEEDLE" =~ ^[A-Za-z0-9][A-Za-z0-9/_-]{0,63}$ ]] || { echo "unreadable (the count needle is not [A-Za-z0-9/_-]; ${RESV_N} reserved)"; return; }
+  pg=$(timeout -k 0.5 1 pgrep -fc "[${CNEEDLE:0:1}]${CNEEDLE:1}" 2>/dev/null); rc=$?
+  if dreamteam_uint "${pg:-x}" 100000 && { [ "$rc" -eq 0 ] || { [ "$rc" -eq 1 ] && [ "$((10#$pg))" -eq 0 ]; }; }; then
+    echo "$(( 10#$pg + RESV_N )) (process count, incl. ${RESV_N} reserved; RAM block: the CLI count is skipped)"
+  else echo "unreadable (pgrep gave '$(printf '%s' "${pg:-}" | head -c 40 | tr -c '0-9a-zA-Z .:-' '?')', exit ${rc}; ${RESV_N} reserved)"; fi
+}
 block() {
   {
     echo "🚫 DREAMTEAM MEMORY GATE — spawn blocked: $1"
-    echo "   avail=${AVAIL}MiB (after ${RESV_MB}MiB reserved by ${RESV_N} admitted, not yet running)  swap_used=${SWAP_USED}MiB  agents=${2:-not counted (RAM block fires before the count)}  budget=${BUDGET} more"
+    echo "   avail=${AVAIL}MiB (after ${RESV_MB}MiB reserved by ${RESV_N} admitted, not yet running)  swap_used=${SWAP_USED}MiB  agents=${2:-$(block_count)}  budget=${BUDGET} more"
     echo "   (per_agent=${PER_AGENT}  host_reserve=${HOST_RESERVE}  balloon_reserve=${BALLOON}  floor=${MIN_AVAIL}${LOCAL_NOTE})"
     echo "   Recover headroom: let in-flight agents finish + merge, reuse an idle teammate"
     echo "   (/dreamteam-roster), close Waydroid (waydroid session stop) + the browser, or"
@@ -124,6 +177,35 @@ if command -v count_agents >/dev/null 2>&1; then NAGENTS=$(count_agents); else
   NAGENTS=$(pgrep -fc 'claude/versions' 2>/dev/null || true); NAGENTS=${NAGENTS:-0}; fi
 NAGENTS=$(( NAGENTS + RESV_N ))                                   # reserved agents hold a slot too (#256 r3 item 1)
 [ "$NAGENTS" -ge "$MAX_AGENTS" ] && block "${NAGENTS} agents already running or reserved (cap ${MAX_AGENTS}; ${RESV_N} reserved, not yet running)." "$NAGENTS"
+
+# --- the per-session cap (memory.maxPerSession; the lead, 2026-12-19: on the fleet host 8 lanes + the lead ran 7 sub-agent
+#     panes beside ~11 GB of Claude and 15 GB of swap). THIS session's sub-agents = its teammate processes + its STARTED
+#     reservations + its UNSTARTED reservations: a teammate is a process started with `--parent-session-id <this
+#     session>` (scripts/lib/session_children.py); an in-process sub-agent has no process of its own, only its started
+#     reservation; a spawn in flight has only its unstarted one. The SUM, an upper bound (xreview r1 #529 F2): nothing
+#     ties a process to its reservation, so max() could miss a teammate with no reservation beside a different in-process
+#     sub-agent. A teammate WITH its own started reservation counts twice: an over-count, never an under-count, and at
+#     cap 1 the same decision. Read under the host lock, like the reservations above. A count that cannot be read, or a
+#     session id that is missing or not one JSON string of a plain token (checked on the hook's JSON value, r1 F3), is a
+#     BLOCK: an unread count is never zero.
+#     Known limit (r1 F4): a started reservation whose SubagentStop never came (the sub-agent crashed) keeps counting for
+#     its session, which then stays at the cap until it is released by hand: `scripts/reservation.sh stop <session>
+#     <type>` (or `--id ID`; the records are in the reservations directory).
+if [ "$MAX_PER_SESSION" -gt 0 ]; then
+  case "$SESSION" in ""|-) block "the spawning session id is unknown, so the per-session cap (${MAX_PER_SESSION}) cannot be counted." "$NAGENTS" ;; esac
+  SESSION_OK=$(printf '%s' "$INPUT" | jq -r 'if (.session_id | type) == "string" and (.session_id | test("\\A[A-Za-z0-9._:-]{1,128}\\z")) then "yes" else "no" end' 2>/dev/null || echo no)
+  [ "$SESSION_OK" = yes ] && [[ "$SESSION" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || block "the spawning session id is not a plain token, so the per-session cap cannot be counted." "$NAGENTS"
+  KIDS=$(timeout --kill-after=1 5 python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/session_children.py" "$SESSION" 2>"$STATE_ERR") \
+    && dreamteam_uint "${KIDS:-x}" 100000 \
+    || block "cannot count this session's teammate processes ($(head -c 160 "$STATE_ERR" 2>/dev/null)); per-session cap ${MAX_PER_SESSION}, fail closed." "$NAGENTS"
+  SRES=$(bash "$RSV" session "$SESSION" --locked 2>"$STATE_ERR") \
+    || block "cannot count this session's reservations ($(head -c 160 "$STATE_ERR" 2>/dev/null)); per-session cap ${MAX_PER_SESSION}, fail closed." "$NAGENTS"
+  read -r S_STARTED S_UNSTARTED <<<"$SRES"
+  { dreamteam_uint "${S_STARTED:-x}" 100000 && dreamteam_uint "${S_UNSTARTED:-x}" 100000; } \
+    || block "this session's reservations are unreadable ('$SRES'); per-session cap ${MAX_PER_SESSION}, fail closed." "$NAGENTS"
+  MINE=$(( KIDS + S_STARTED + S_UNSTARTED ))
+  [ "$MINE" -ge "$MAX_PER_SESSION" ] && block "this session already has ${MINE} sub-agent(s) (${KIDS} teammate process(es), ${S_STARTED} started and ${S_UNSTARTED} unstarted reservation(s)); the per-session cap on this host is ${MAX_PER_SESSION} (memory.maxPerSession). Reuse that teammate with SendMessage, or wait until it is done." "$NAGENTS"
+fi
 
 # --- the reservation (dreamteam #256 r2): admitted, and still under the host lock, so a GPU claim that locks next
 #     sees this lane's budget before its process exists. The lane's SubagentStart marks it started (hooks.json) and its

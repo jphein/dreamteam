@@ -12,11 +12,19 @@ cat > "$t/gh" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$T/calls"
 case "$*" in
-  *"/compare/main...$HEAD"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the diff of THAT head, by sha
+  *"/compare/main...$HEAD"*) [ "${FILES_FAIL-}" = 1 ] && exit 1
+    # COMPARE_PAGES: serve real compare pages and run the script's own --jq program over them, as gh does per page.
+    # --paginate on compare pages the COMMITS; a later page carries no .files (eyeplus#7, 163 commits, 2026-12-21).
+    q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
+    if [ -n "${COMPARE_PAGES-}" ]; then
+      case "$*" in *--paginate*) echo "compare must not be paginated (it pages commits)" >&2; exit 1 ;; esac
+      jq -r "$q" "$T/page.1.json" || exit 1; exit 0   # the script's own filter over a real-shaped answer
+    fi
+    cat "$T/files" ;;   # the diff of THAT head, by sha (the stamp cases: the filter is not exercised here)
   *"/issues/7/comments"*) [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
     # one base64 line per comment; comments in the fixture are separated by a line of ----
     [ -s "$T/comments" ] && awk -v RS='\n----\n' '{ printf "%s", $0 | "base64 -w0"; close("base64 -w0"); print "" }' "$T/comments"; exit 0 ;;
-  *"-X PUT"*"/pulls/7/merge"*) echo MERGESHA ;;
+  *"-X PUT"*"/pulls/7/merge"*) echo true ;;   # the --jq .merged answer of a merged PR
   *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
   *"--jq .head.sha"*) echo "${HEAD2-$HEAD}" ;;
   *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the big-PR path (over 300 files)
@@ -91,6 +99,27 @@ DREAMTEAM_PR_GATE="$t/gate4" run
 printf '#!/bin/sh\nexit 1\n' > "$t/gate1"; chmod +x "$t/gate1"
 DREAMTEAM_PR_GATE="$t/gate1" run
 [ "$rc" = 1 ] && ! grep -q -- "--gated-sha" <<<"$out" && ok "a red gate (exit 1) gets no gated-sha hint" || bad "red gate hint [$rc $out]"
+
+# The compare answer, read once and validated by the script's own jq (xreview #585 r1+r2; eyeplus#7: 163 commits, so a
+# paginated read hit a page with no .files). The fake refuses --paginate on compare and runs the real filter.
+: > "$t/comments"
+printf '%s' '{"files":[{"filename":"src/app.py"},{"filename":"scripts/vault-x.sh"}],"commits":[]}' > "$t/page.1.json"
+CHANGED=2 COMPARE_PAGES=1 run
+[ "$rc" = 4 ] && ! merged && grep -q "vault-x.sh" <<<"$out" && ok "compare answer read once; its sensitive path refuses without a stamp" || bad "compare sensitive [$rc $out]"
+printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; CHANGED=1 COMPARE_PAGES=1 run
+[ "$rc" = 0 ] && merged && ok "a compare of ordinary code merges" || bad "compare ordinary [$rc $out]"
+printf '%s' '{"files":[{"filename":"src/x.py","previous_filename":"systemd/old.service"}]}' > "$t/page.1.json"; CHANGED=1 COMPARE_PAGES=1 run
+[ "$rc" = 4 ] && ! merged && ok "a rename away from a sensitive path is seen in the compare answer" || bad "compare rename [$rc $out]"
+# every one of these must refuse with exit 3 and no merge call: no file array, a short list, or an unusable entry
+for a in '{"commits":[{"sha":"x"}]}' '{"files":null,"commits":[]}' '{}' '{"message":"Server Error"}' \
+         '{"files":[{}]}' '{"files":[{"filename":""}]}' '{"files":[{"filename":null}]}' '{"files":["src/app.py"]}' \
+         '{"files":[{"filename":"src/app.py","previous_filename":7}]}' '{"files":[{"filename":"src/app.py","previous_filename":""}]}'; do
+  printf '%s' "$a" > "$t/page.1.json"; CHANGED=1 COMPARE_PAGES=1 run
+  [ "$rc" = 3 ] && ! merged && ok "refuses (exit 3, no merge): $a" || bad "compare shape $a [$rc $out]"
+done
+printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; CHANGED=2 COMPARE_PAGES=1 run
+[ "$rc" = 3 ] && ! merged && ok "a compare listing fewer files than changed_files refuses (exit 3)" || bad "count mismatch [$rc $out]"
+rm -f "$t"/page.*.json
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"

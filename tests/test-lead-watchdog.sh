@@ -498,6 +498,31 @@ grep -qx "pane=lwtest:0.1" "$T/state/lead.session" && ok "DREAMTEAM_LEAD_PANE na
 rm -f "$T/state/lead.session"
 hook "$T/home" "$SID2" othersession; [ ! -e "$T/state/lead.session" ] && ok "a session in another tmux session writes nothing" || bad "writer wrote for a non-lead session"
 hook "$T/home" "bad id" lwtest; rc=$?; [ "$rc" = 0 ] && [ ! -e "$T/state/lead.session" ] && ok "a bad session id writes nothing and still exits 0" || bad "writer with a bad id"
+# a stand-in for uutils timeout (Ubuntu 26.04, #290): on expiry it signals ONLY its direct child, never the group
+mkdir -p "$T/uu"; cat > "$T/uu/timeout" <<'S'
+#!/usr/bin/env bash
+k=0
+while :; do case "$1" in -k) k=$2; shift 2 ;; --kill-after=*) k=${1#*=}; shift ;; -*) shift ;; *) break ;; esac; done
+s=$1; shift
+"$@" 0<&0 & c=$!   # stdin kept: a non-interactive `cmd &` would read /dev/null
+( sleep "$s"; kill -TERM "$c" 2>/dev/null; sleep "$k"; kill -KILL "$c" 2>/dev/null ) > /dev/null 2>&1 &
+w=$!; wait "$c"; rc=$?; kill "$w" 2>/dev/null; exit "$rc"
+S
+chmod +x "$T/uu/timeout"
+# #290: the writer's pane read under that timeout, with a tmux that is a wrapper: it answers at once and leaves a child
+# holding stdout for 9 s. The record is written from the answer, and the hook returns within the bound.
+mkdir -p "$T/forkbin"; REALTMUX=$(command -v tmux)
+printf '#!/usr/bin/env bash\nsleep 9 &\nexec "%s" "$@"\n' "$REALTMUX" > "$T/forkbin/tmux"; chmod +x "$T/forkbin/tmux"
+rm -f "$T/state/lead.session"; t0=$(date +%s)
+( cd "$T/home" && printf '{"session_id":"%s"}' "$SID2" | PATH="$T/uu:$T/forkbin:$PATH" HOME="$T/home" TMUX_PANE="$pane_id" DREAMTEAM_LEAD_SESSION=lwtest bash "$WR" ); rc=$?; t1=$(date +%s)
+[ "$rc" = 0 ] && grep -qx "pane=lwtest:0.0" "$T/state/lead.session" 2>/dev/null && [ $((t1 - t0)) -le 5 ] \
+  && ok "#290 uutils timeout: a forking tmux wrapper that answers → the lead's record is written, within the bound ($((t1 - t0)) s)" || bad "writer under a child-only timeout: rc=$rc $((t1 - t0)) s $(cat "$T/state/lead.session" 2>&1 | head -2)"
+printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 9 &\nwait\n' > "$T/forkbin/tmux"
+rm -f "$T/state/lead.session"; t0=$(date +%s)
+( cd "$T/home" && printf '{"session_id":"%s"}' "$SID2" | PATH="$T/uu:$T/forkbin:$PATH" HOME="$T/home" TMUX_PANE="$pane_id" DREAMTEAM_LEAD_SESSION=lwtest bash "$WR" ); rc=$?; t1=$(date +%s)
+[ "$rc" = 0 ] && [ ! -e "$T/state/lead.session" ] && [ $((t1 - t0)) -le 5 ] \
+  && ok "#290 uutils timeout: a TERM-ignoring wrapper that never answers → nothing written, exit 0, within the bound ($((t1 - t0)) s)" || bad "writer, mute wrapper: rc=$rc $((t1 - t0)) s"
+rm -f "$T/state/lead.session"
 # round trip: what the writer wrote is what the watchdog relaunches from
 hook "$T/home" "$SID2" lwtest; fresh ""; hook "$T/home" "$SID2" lwtest; sleep 1.0; out=$(run)
 grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:0.0 .* from lead.session' <<<"$out" && [ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$(cd "$T/home" && pwd -P)" ] && ok "round trip: the hook's file is enough for the watchdog to relaunch, in the directory the hook recorded" || bad "round trip: $out"
@@ -705,4 +730,117 @@ t0=$(date +%s); ( cd "$T/home" && env -u TMUX_PANE HOME="$T/home" bash "$WR" < "
 [ "$rc" = 0 ] && [ $((t1 - t0)) -le 1 ] && ok "outside tmux the hook returns at once without reading stdin" || bad "non-tmux: rc=$rc after $((t1 - t0)) s"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 
+# ── #266: the keys could not be sent. The relaunch is ONE tmux call (Ctrl-E Ctrl-U, the launcher's line, Enter); when
+# that call fails, the watchdog says so (fail, "nothing typed"), records no relaunch and starts no claude. A `tmux` in
+# front of the real one fails every send-keys and passes every other command through, so the dead pane, the record
+# and the gates are all real; only the typing fails.
+REALTMUX=$(command -v tmux); mkdir -p "$T/sendfail"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = send-keys ] && { echo send-keys >> "%s/sendfail.log"; exit 1; }; done\nexec "%s" "$@"\n' "$T" "$REALTMUX" > "$T/sendfail/tmux"
+chmod +x "$T/sendfail/tmux"; rm -f "$T/sendfail.log"
+fresh ""; sess_file; sleep 1.2
+out=$(PATH="$T/sendfail:$PATH" run)
+grep -q '^CHECK lead-liveness fail · the keys could not be sent to lwtest:0.0: nothing typed' <<<"$out" && [ -s "$T/sendfail.log" ] && typed_nothing \
+  && ok "#266: the relaunch's one tmux call fails → fail, \"nothing typed\", no relaunch recorded, no claude started" || bad "send-keys failure: $out (sends: $(wc -l < "$T/sendfail.log" 2>/dev/null))"
+! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "#266: …and the pane holds none of the launcher's line" || bad "send-keys failure: the pane shows the launcher: $(tmux -L $LW capture-pane -p -t lwtest:0.0 | tail -3)"
+
+# ── DRY RUN (Flow row f5640d41, 2026-12-22): --dry-run [--as-if-down] makes every look and changes NOTHING: no directory,
+# no lock opened or taken, no check line, no mail, the relaunch history as it was, no record rewritten, nothing made,
+# respawned or typed. --as-if-down sets aside what it finds alive and says what it would make and type.
+STATEREAL=$(cd "$T/state" && pwd -P)
+drun() { LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" "$@" 2>&1; }
+dprep() { rm -f "$T/checks/lead-liveness.line" "$T/state/lead.lock"; : > "$T/mail.log"; DPANES=$(panes); }
+untouched() {  # untouched <label>: nothing typed, made, written or mailed
+    local why=""
+    [ -e "$T/claude.args" ] && why="$why claude started;"
+    [ -e "$T/state/lead-watchdog.relaunches" ] && why="$why history written;"
+    [ -s "$T/mail.log" ] && why="$why mail sent ($(head -c 120 "$T/mail.log"));"
+    [ -e "$T/checks/lead-liveness.line" ] && why="$why check line written;"
+    [ -e "$T/state/lead.lock" ] && why="$why lock file made;"
+    [ "$(panes)" = "$DPANES" ] || why="$why panes changed ($DPANES -> $(panes));"
+    tmux -L $LW capture-pane -p -t lwtest:0.0 2>/dev/null | grep -q 'lead-launch' && why="$why the launcher's line is in the pane;"
+    [ -z "$why" ] && ok "dry run: $1: nothing typed, made, written or mailed" || bad "dry run: $1:$why"
+}
+out=$(drun --as-if-down); rc=$?
+[ "$rc" = 2 ] && grep -q 'only for --dry-run' <<<"$out" && ok "dry run: --as-if-down without --dry-run is refused (exit 2)" || bad "as-if-down alone: rc=$rc $out"
+out=$(drun --dry-run --bogus); rc=$?
+[ "$rc" = 2 ] && grep -q 'usage:' <<<"$out" && ok "dry run: an unknown argument is refused (exit 2)" || bad "unknown arg: rc=$rc $out"
+: > "$T/mail.log"; out=$(LEAD_WATCHDOG_STATE="$T/nostate" CHECKS_DIR="$T/nochecks" drun --dry-run)
+{ [ ! -e "$T/nostate" ] && [ ! -e "$T/nochecks" ] && [ ! -s "$T/mail.log" ] && grep -q '^DRY would report: CHECK lead-liveness fail · no valid lead.session (there is no lead.session)' <<<"$out" \
+  && grep -q '^DRY would mail sen: no valid lead.session' <<<"$out" && ! grep -qv '^DRY ' <<<"$out"; } \
+  && ok "dry run: no state dir: none is made, the fail and the mail are only said, every line starts with DRY" || bad "dry no state: $(ls -d "$T/nostate" "$T/nochecks" 2>&1) $out"
+
+fresh ""; sess_file; live "sleep 25"; KID=$(pane_kids); dprep
+out=$(drun --dry-run)
+grep -q '^DRY would report: CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ! grep -q 'verdict' <<<"$out" \
+  && ok "dry run: a live lead → what the tick would report (ok), no plan" || bad "dry alive: $out"
+untouched "lead alive"
+dprep; printf 'keep\n' > "$T/state/lead.lock"
+out=$(drun --dry-run --as-if-down)
+grep -q "^DRY gate before anything is made: alive now, set aside as if down: pane lwtest:0.0 has a running child (pid ${KID% })" <<<"$out" \
+  && ok "dry run, as if down: the gate makes its looks and SHOWS what it set aside" || bad "dry asif gate: $out"
+grep -q '^DRY step 4: would make session lwtest: tmux new-session -d -s lwtest -x 200 -y 50 -c '"$CWDR" <<<"$out" \
+  && grep -q "^DRY step 6: would send ONE tmux call to the pane: C-e C-u, then the line: bash .*/scripts/lead-launch.sh $STATEREAL, then Enter" <<<"$out" \
+  && grep -q "^DRY verdict: would relaunch ${S8} into lwtest:0.0 (made: session); nothing was done" <<<"$out" \
+  && ok "dry run, as if down: the session it would make in the recorded directory, the one line it would type, the verdict" || bad "dry asif plan: $out"
+grep -q "^DRY record: session ${S8} pane lwtest:0.0 cwd $CWDR scope lead-lwtest$$.scope; no launch= line" <<<"$out" && ok "dry run: the record is shown as read" || bad "dry record line: $out"
+[ "$(cat "$T/state/lead.lock")" = keep ] && rm -f "$T/state/lead.lock" && ok "dry run: an existing lead.lock is not opened for writing (its content is as it was)" || bad "lock truncated: '$(cat "$T/state/lead.lock" 2>&1)'"
+[ "$(pane_kids)" = "$KID" ] && ok "dry run, as if down: the live lead's process is still the same one" || bad "dry asif: pane child $KID -> $(pane_kids)"
+untouched "as if down, lead alive"
+
+fresh ""; sess_file; sleep 1.2; dprep
+out=$(drun --dry-run)
+grep -q '^DRY steps 4-5: pane lwtest:0.0 is there, childless, at a prompt: nothing to make' <<<"$out" \
+  && grep -q "^DRY verdict: would relaunch ${S8} into lwtest:0.0; nothing was done" <<<"$out" \
+  && grep -q '^DRY relaunches in the last hour: 0 of 3' <<<"$out" && ok "dry run: the lead dead at a prompt → would relaunch, nothing to make" || bad "dry dead: $out"
+sleep 2; untouched "lead dead at a prompt"
+
+fresh ""; tmux -L $LW new-session -d -s lwother "bash --norc --noprofile"; tmux -L $LW kill-session -t =lwtest; sess_file; dprep
+out=$(drun --dry-run)
+grep -q '^DRY step 4: would make session lwtest: .*(the tmux server is up)' <<<"$out" && ! tmux -L $LW has-session -t =lwtest 2>/dev/null \
+  && ok "dry run: the session is gone → says it would make it, and does not" || bad "dry no session: $out $(panes)"
+untouched "session gone"
+
+fresh ""; sess_file; sleep 1.2; dprep; n=$(date +%s)
+printf '%s\n' "$((n - 7200))" "$((n - 60))" "$((n - 50))" "$((n - 40))" > "$T/state/lead-watchdog.relaunches"; H=$(sha256sum < "$T/state/lead-watchdog.relaunches")
+out=$(drun --dry-run)
+grep -q '^DRY relaunches in the last hour: 3 of 3' <<<"$out" && grep -q '^DRY would report: CHECK lead-liveness fail · .*3 relaunches already in the last hour' <<<"$out" \
+  && [ "$(sha256sum < "$T/state/lead-watchdog.relaunches")" = "$H" ] && ok "dry run: the hour's budget is counted, and the history is not rewritten (its old line stays)" || bad "dry budget: $out"
+rm -f "$T/state/lead-watchdog.relaunches"
+
+fresh ""; sess_file; sleep 1.2; dprep; ( flock -x 8; sleep 6 ) 8>"$T/state/lead.lock" & lholder=$!; sleep 0.5
+out=$(drun --dry-run)
+! grep -q 'lock is held' <<<"$out" && grep -q '^DRY lock: .* not opened and not taken' <<<"$out" && grep -q '^DRY verdict: would relaunch' <<<"$out" \
+  && ok "dry run: a held lead lock is not waited on or taken (the dry run looks on)" || bad "dry held lock: $out"
+kill "$lholder" 2>/dev/null; wait "$lholder" 2>/dev/null; rm -f "$T/state/lead.lock"
+
+fresh ""; sess_file; : > "$T/state/lead-watchdog.off"; dprep
+out=$(drun --dry-run)
+grep -q '^DRY would report: CHECK lead-liveness warn · watchdog off' <<<"$out" && [ -e "$T/state/lead-watchdog.off" ] && ok "dry run: the kill switch is reported, and left in place" || bad "dry off: $out"
+rm -f "$T/state/lead-watchdog.off"
+
+rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; stale; dprep; rm -f "$T/claude.args"
+out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --dry-run)   # the reconcile group unset both
+grep -q "^DRY would rewrite lead.session: it said session ${OTHER:0:8} in lwtest:0.0, directory $CWDR; the live lead is aaaaaaaa in lwtest:0.0, directory $CWDR (not written)" <<<"$out" \
+  && [ "$(cat "$T/state/lead.session")" = "$STALE" ] && ok "dry run: a stale record is shown with what it would become, and not rewritten" || bad "dry reconcile: $out $(cat "$T/state/lead.session")"
+untouched "stale record"
+# xreview r1 on PR 588: the rest of the dry run decides from the record as it would have been rewritten (held in memory)
+grep -q "^DRY record: session aaaaaaaa pane lwtest:0.0 cwd $CWDR .*launch=bash .* (as the rewrite would write it)" <<<"$out" && ! grep -q 'relaunch by hand' <<<"$out" \
+  && ok "dry run: after a would-rewrite, the rest of the run reads the rewritten record, not the stale file" || bad "dry reconcile carry: $out"
+rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; printf 'garbage\n' > "$T/state/lead.session"; dprep; rm -f "$T/claude.args"
+out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --dry-run)
+grep -q "^DRY would rewrite lead.session: " <<<"$out" && grep -q "^DRY record: session aaaaaaaa" <<<"$out" && ! grep -q 'no valid lead.session' <<<"$out" && [ "$(cat "$T/state/lead.session")" = garbage ] \
+  && ok "dry run: a corrupt record with a live lead is shown repaired and the run goes on from it (the file stays as it was)" || bad "dry corrupt: $out"
+untouched "corrupt record"
+# xreview r2 on PR 588 #4: a FIFO where the record should be does not hang a dry run either (the rewrite is held in memory)
+rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; rm -f "$T/state/lead.session"; mkfifo "$T/state/lead.session"; dprep; rm -f "$T/claude.args"
+t0=$(date +%s); out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 timeout 30 env LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" --dry-run 2>&1); t1=$(date +%s)
+{ [ "$((t1 - t0))" -le 15 ] && [ -p "$T/state/lead.session" ] && grep -q "^DRY record: session aaaaaaaa" <<<"$out"; } \
+  && ok "dry run: a FIFO where the record should be does not hang it; the record is shown as rebuilt and the FIFO is left" || bad "dry FIFO: $((t1 - t0)) s, $out"
+untouched "FIFO record"
+rm -f "$T/state/lead.session"
+# xreview r1 on PR 588: a dry run never runs the test seam (it can write and start)
+fresh ""; sess_file; dprep; rm -f "$T/hook.count"; echo 1 > "$T/hook.at"
+out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" drun --dry-run --as-if-down)
+[ ! -e "$T/hook.count" ] && grep -q '^DRY verdict: would relaunch' <<<"$out" && ok "dry run: the test hook is never run (nothing it would count or start)" || bad "dry hook: count=$(cat "$T/hook.count" 2>&1) $out"
+untouched "dry hook"; rm -f "$T/hook.at"
 echo "lead-watchdog: $pass ok, $fail failed"; [ "$fail" = 0 ]

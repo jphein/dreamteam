@@ -25,7 +25,7 @@ EOS
 chmod +x "$TMP"/*.sh
 export SRC_FX="$F" SRC_REGISTRY="$TMP/reg.sh" SRC_POKE="$TMP/poke.sh" SRC_SSH="$TMP/ssh.sh" SRC_HOST=familiar SRC_STATE="$TMP/st"
 reset() { rm -f "$F"/* "$TMP"/st/*; }
-box() { printf 'work\nctx %s%%\n╭────────╮\n│ ❯ %s │\n╰────────╯\n' "$1" "${2:-}"; }
+box() { printf 'work\n╭────────╮\n│ ❯ %s │\n╰────────╯\n  ctx %s%% (%sk/1M)\n' "${2:-}" "$1" "$(( $1 * 10 ))"; }
 run() { OUT=$(bash "$SC" "$@" 2>&1); RC=$?; }
 nlog() { [ -f "$F/poke.log" ] && wc -l < "$F/poke.log" || echo 0; }
 
@@ -38,7 +38,7 @@ grep -q 'pane nebula@serialhub: ctx 47% → /compact sent (item 2)' <<< "$OUT" &
 reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %4 > "$F/panes.e"; box 45 > "$F/cap.4"; run
 [ "$(nlog)" = 1 ] && ok "exactly 45 % is poked" || bad "45 % not poked"
 # 1c. a marker older than the hold lets the next nudge through
-touch -d '7 hours ago' "$TMP/st/nudged-e"; rm -f "$F/poke.log"; run
+touch -d '7 hours ago' "$TMP/st/nudged-e" "$TMP/st/tried-e"; rm -f "$F/poke.log"; run   # both markers old (the attempt one is 30 min)
 [ "$(nlog)" = 1 ] && ok "a 7-hour-old marker does not block a new /compact" || bad "old marker blocked"
 reset; printf 'nebula\tserialhub\tno\tsid\t/x\tm\n' > "$F/registry"; echo %7 > "$F/panes.nebula"; box 47 > "$F/cap.7"; run
 # 2. the same again inside the hold: not poked twice
@@ -50,7 +50,7 @@ run; [ "$(nlog)" = 0 ] && ok "44 %, same-host and parked lanes are left alone" |
 # 4. typed text in the box, and a busy pane: not poked
 reset; printf 'a\tserialhub\tno\t-\t/x\tm\nb\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"
 echo %1 > "$F/panes.a"; box 60 'half a line' > "$F/cap.1"
-echo %2 > "$F/panes.b"; printf '● Thinking…\nctx 60%%\n╭────╮\n│ ❯  │\n╰────╯\n' > "$F/cap.2"
+echo %2 > "$F/panes.b"; printf '● Thinking…\n╭────╮\n│ ❯  │\n╰────╯\n  ctx 60%% (600k/1M) · esc to interrupt\n' > "$F/cap.2"
 run; [ "$(nlog)" = 0 ] && ok "typed box and busy pane are not poked" || bad "poked a typed or busy pane"
 # 5. unreadable lanes are SAID: two panes, a failed capture
 reset; printf 'a\tserialhub\tno\t-\t/x\tm\nb\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"
@@ -62,7 +62,82 @@ grep -q 'pane a@serialhub: UNREAD' <<< "$OUT" && grep -q 'pane b@serialhub: UNRE
 reset; printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"; box 50 > "$F/cap.1"; echo 4 > "$F/poke.rc"
 run; grep -q 'NOT taken (poke exit 4)' <<< "$OUT" && [ ! -e "$TMP/st/nudged-a" ] && ok "a failed poke is said and leaves no marker" || bad "failed poke: $OUT"
 # 7. dry run types nothing; an unreadable registry exits 1
-echo 0 > "$F/poke.rc"; rm -f "$F/poke.log"; run --dry-run
+echo 0 > "$F/poke.rc"; rm -f "$F/poke.log" "$TMP/st/tried-a"; run --dry-run   # (6) left an attempt marker: 30 min hold
 grep -q 'would send /compact' <<< "$OUT" && [ "$(nlog)" = 0 ] && ok "--dry-run says it would, types nothing" || bad "dry run: $OUT"
 printf '#!/bin/bash\nexit 1\n' > "$TMP/reg.sh"; run; [ "$RC" = 1 ] && ok "an unreadable registry exits 1" || bad "registry failure rc=$RC"
+# 8. Flow 3010dc18 (Sen 2026-12-18 15:3x): a pane MID-TURN is held and SAID, no marker, and compacted on the first
+#    idle pass. fbox <ctx> [footer tail]: a framed box with Claude Code's status line under it.
+printf '%s\n' '#!/bin/bash' 'cat "$SRC_FX/registry"' > "$TMP/reg.sh"   # (7) left a registry that fails on purpose
+fbox() { printf '● out\n╭────────╮\n│ ❯  │\n╰────────╯\n  Fable 5.2 · ctx %s%% (500k/1M)%s\n' "$1" "${2:-}"; }
+reset; printf 'b\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %2 > "$F/panes.b"; fbox 50 ' · esc to interrupt' > "$F/cap.2"
+run
+[ "$(nlog)" = 0 ] && ok "busy ('esc to interrupt' in the footer, ctx 50 %): not poked" || bad "busy pane poked: $(cat "$F/poke.log")"
+grep -qF 'pane b@serialhub: ctx 50% → /compact held (busy)' <<< "$OUT" && ok "busy: the held line is printed" || bad "no held line: $OUT"
+[ -z "$(ls -A "$TMP/st")" ] && ok "busy: no marker of any kind (the first idle pass is not blocked)" || bad "busy wrote a marker: $(ls "$TMP/st")"
+fbox 50 > "$F/cap.2"; run
+[ "$(nlog)" = 1 ] && grep -q 'pane b@serialhub: ctx 50% → /compact sent (item 2)' <<< "$OUT" && ok "the same pane idle on the next pass: compacted" || bad "idle pass not compacted: $OUT"
+reset; printf 'b\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %2 > "$F/panes.b"
+printf '● out\n✻ Thinking… (12s · ↓ 1.2k tokens)\n\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 60%% (600k/1M)\n' > "$F/cap.2"; run
+[ "$(nlog)" = 0 ] && grep -qF 'ctx 60% → /compact held (busy)' <<< "$OUT" && ok "a live spinner above the box: held (busy)" || bad "spinner pane: $OUT"
+printf '● out\n✻ Worked for 3m 2s\n\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 60%% (600k/1M)\n' > "$F/cap.2"; run
+[ "$(nlog)" = 1 ] && ok "a past-tense 'Worked for' line is idle: compacted (the old regex read it as busy)" || bad "past-tense pane not compacted: $OUT"
+# 9. a QUEUED box (a line rendered faint waits behind a turn, the hint under it) is not idle either
+reset; printf 'q\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %3 > "$F/panes.q"
+printf '● out\n╭────────╮\n│ ❯ \033[2m/compact\033[0m │\n│ Press up to edit queued messages │\n╰────────╯\n  ctx 55%% (550k/1M)\n' > "$F/cap.3"; run
+[ "$(nlog)" = 0 ] && grep -qF 'pane q@serialhub: ctx 55% → /compact held (queued)' <<< "$OUT" && ok "a queued box: held (queued), not poked" || bad "queued pane: nlog $(nlog), $OUT"
+# 10. ONE send per 30 min whatever poke's exit: a poke that fails, a second pass inside 30 min: no second send
+reset; printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"; fbox 50 > "$F/cap.1"; echo 5 > "$F/poke.rc"
+run; run
+[ "$(nlog)" = 1 ] && ok "poke exit 5, then a second pass: ONE send, not two" || bad "sent $(nlog) times"
+grep -qE 'pane a@serialhub: ctx 50% → /compact held \(tried [0-9]+ min ago\)' <<< "$OUT" && ok "the second pass says why it held" || bad "no tried line: $OUT"
+[ -e "$TMP/st/tried-a" ] && [ ! -e "$TMP/st/nudged-a" ] && ok "the attempt marker is written, the 6 h marker is not (no confirmed send)" || bad "markers: $(ls "$TMP/st")"
+touch -d '31 minutes ago' "$TMP/st/tried-a"; run
+[ "$(nlog)" = 2 ] && ok "control: an attempt 31 min old lets the next send through" || bad "31-min-old attempt blocked: $(nlog)"
+echo 0 > "$F/poke.rc"; touch -d '31 minutes ago' "$TMP/st/tried-a"; run; touch -d '31 minutes ago' "$TMP/st/tried-a"; run
+[ "$(nlog)" = 3 ] && [ -e "$TMP/st/nudged-a" ] && ok "a confirmed send keeps the 6 h hold (one more send, then none)" || bad "6 h hold after a confirmed send: $(nlog)"
+# 11. control (Sen 17:1x): a frame holding only a sent-prompt echo (❯ on background 48;5;237, the line dreamteam PR 502
+#     measured on a live pane). Only --state empty | ghost may get /compact (line "case "$box" in empty|ghost)").
+#     This PR's parser reads that frame as TYPED (the echo's text is not faint): held (typed text in its box).
+#     PR 502's parser (88f00af, not merged) reads it as state none with --typed empty: a stub prints that reading
+#     through SRC_PLAIN, with --busy FORCED to idle (only the plain read goes to the real parser), and it is held (no
+#     input box). This is a forced-idle check of the state gate, not of PR 502's busy reading (xreview 501 r1 #7).
+#     Either way: no /compact.
+echobox() { printf '● out\n╭────────╮\n\033[38;5;246m\033[48;5;237m❯ \033[38;5;231mlane mail: line 1097\033[39m\n╰────────╯\n  Fable 5.2 · ctx 50%% (500k/1M)\n'; }
+reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %6 > "$F/panes.e"; echobox > "$F/cap.6"; run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane e@serialhub: ctx 50% → /compact held (typed text in its box)' <<< "$OUT" && ok "control: an echo-only frame under this parser reads typed: held, not poked" || bad "echo frame (this parser): nlog $(nlog), $OUT"
+printf '#!/usr/bin/env python3\nimport os, sys\nif "--state" in sys.argv: print("none"); sys.exit(0)\nif "--typed" in sys.argv: sys.exit(0)\nif "--busy" in sys.argv: print("idle"); sys.exit(0)\nos.execv(sys.executable, [sys.executable, "-I", sys.argv[0] + ".real"] + sys.argv[1:])\n' > "$TMP/p502.py"
+cp "$ROOT/scripts/lib/pane_plain.py" "$TMP/p502.py.real"
+reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %6 > "$F/panes.e"; echobox > "$F/cap.6"; SRC_PLAIN="$TMP/p502.py" run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane e@serialhub: ctx 50% → /compact held (no input box)' <<< "$OUT" && ok "control: the same frame under PR 502's reading (state none, --typed empty): held (no input box), not poked" || bad "echo frame (502 reading): nlog $(nlog), $OUT"
+# 12. xreview 501 r1 #1: two OVERLAPPING passes send ONE /compact. A `touch` stub on PATH is a two-party barrier at the
+#     attempt marker (tried-<lane>), which a pass writes only after it judged both markers absent: it waits there
+#     until the other pass has reached it too, or has exited (a pass held by the lock never does), so both have judged
+#     before either writes, however slowly either starts (60 s cap): only a per-lane lock taken before the judgement
+#     makes it one send. Any other touch goes straight to the real one.
+mkdir -p "$TMP/bar"; RT=$(command -v touch)
+printf '#!/bin/bash\ncase "${*: -1}" in */tried-*) %s "$SRC_FX/bar.$$"; for _ in $(seq 600); do [ "$(ls "$SRC_FX"/bar.* 2>/dev/null | wc -l)" -ge 2 ] && break; ls "$SRC_FX"/done.* >/dev/null 2>&1 && break; sleep 0.1; done ;; esac\nexec %s "$@"\n' "$RT" "$RT" > "$TMP/bar/touch"; chmod +x "$TMP/bar/touch"
+reset; printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"; fbox 50 > "$F/cap.1"
+{ PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o1" 2>&1; touch "$F/done.1"; } & p1=$!
+{ PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o2" 2>&1; touch "$F/done.2"; } & p2=$!
+wait "$p1" "$p2"
+[ "$(nlog)" = 1 ] && ok "two overlapping passes: ONE /compact" || bad "overlapping passes sent $(nlog): $(cat "$TMP/o1" "$TMP/o2")"
+cat "$TMP/o1" "$TMP/o2" | grep -qE 'pane a@serialhub: ctx 50% → /compact held \((another pass holds this lane|tried [0-9]+ min ago)\)' && ok "…and the other pass says it held" || bad "no held line: $(cat "$TMP/o1" "$TMP/o2")"
+# 13. xreview 501 r1 #2: the spinner above the reader's window: --busy reads unknown, the sweep holds and says so
+reset; printf 'u\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %8 > "$F/panes.u"
+printf '✻ Thinking… (12s)\noutput 1\noutput 2\noutput 3\noutput 4\noutput 5\noutput 6\noutput 7\noutput 8\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 50%% (500k/1M)\n' > "$F/cap.8"; run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane u@serialhub: ctx 50% → /compact held (busy state unknown)' <<< "$OUT" && ok "a spinner above the window: held (busy state unknown), not poked" || bad "spinner above the window: nlog $(nlog), $OUT"
+# 14. Flow 19994633: ctx is read from the STATUS LINE only (sen-sweep's ctx_of). A number quoted in the transcript
+#     ("ctx 80%") is not the lane's own: with a real 30 % status line it is not poked; with no full-form status line
+#     at all, nothing is read, nothing is poked; the status line's own number still counts when a quote sits above it
+#     and when the agents panel below it quotes a different one.
+run() { rm -f "$F/poke.log" "$TMP"/st/*; OUT=$(bash "$SC" "$@" 2>&1); RC=$?; }   # each case below is a fresh pass
+reset; printf 'q\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %3 > "$F/panes.q"
+printf '● the lane said: ctx 80%% (800k/1M) is high\nctx 82%%\n╭────────╮\n│ ❯  │\n╰────────╯\n  Fable 5.2 · ctx 30%% (300k/1M)\n' > "$F/cap.3"; run
+[ "$(nlog)" = 0 ] && ok "a quoted 'ctx 80%' in the transcript, real status line 30 %: not poked" || bad "quoted ctx poked: $(cat "$F/poke.log")"
+printf '● the lane said: ctx 80%% (800k/1M) is high\n╭────────╮\n│ ❯  │\n╰────────╯\n' > "$F/cap.3"; run
+[ "$(nlog)" = 0 ] && [ -z "$OUT" ] && ok "a quote and no status line: nothing read, not poked" || bad "no status line: nlog $(nlog), $OUT"
+printf '● quoting ctx 80%% (800k/1M)\n╭────────╮\n│ ❯ ctx 90%% (900k/1M) │\n╰────────╯\n  Fable 5.2 · ctx 30%% (300k/1M)\n' > "$F/cap.3"; run
+[ "$(nlog)" = 0 ] && ok "a quote typed in the input box does not count either" || bad "box quote poked: $(cat "$F/poke.log")"
+printf '● quoting ctx 20%% (200k/1M)\n╭────────╮\n│ ❯  │\n╰────────╯\n  Fable 5.2 · ctx 50%% (500k/1M)\n  ⎿ task: ctx 10%% (100k/1M)\n' > "$F/cap.3"; run
+[ "$(nlog)" = 1 ] && grep -qF 'pane q@serialhub: ctx 50% → /compact sent (item 2)' <<< "$OUT" && ok "the status line's 50 % counts over a quote above and one below it" || bad "status line not read: nlog $(nlog), $OUT"
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]
