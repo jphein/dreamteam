@@ -54,6 +54,8 @@ mut "no whole-number check"                 tp  's/^  \[\[ "\$v" =~ \^\[0-9\]{1,
 mut "no clock timeout"                      tp  's/v=\$(timeout -k 1 "\$cs" "\$TRANSCRIPTS_CLOCK_CMD"/v=$("$TRANSCRIPTS_CLOCK_CMD"/'
 mut "pass clock ignores its seam"           tp  's/^  if \[ -z "\${TRANSCRIPTS_CLOCK_CMD:-}" \]; then printf/  if true; then printf/'
 mut "seam clock always used"                tp  's/then printf .%s\\n. "\$SECONDS"; return 0; fi$/then echo 0; return 0; fi/'
+# xreview r3 of PR 621 #5 (Flow 29e1b87e): an exported empty seam is unset, not a command
+mut "an empty seam taken as set"        tp  's/^  if \[ -z "\${TRANSCRIPTS_CLOCK_CMD:-}" \]; then printf/  if [ -z "${TRANSCRIPTS_CLOCK_CMD+x}" ]; then printf/'
 mut "others-writable ancestor accepted"     lib 's/8#022 )) -ne 0/8#000 )) -ne 0/'
 mut "sticky ancestor of any owner accepted" lib 's/ \&\& \[ "\$o" = 0 \]; } || return 1/; } || return 1/'
 mut "symlinked base component accepted"     lib 's/^  \[ "\$(realpath -e -- "\$p" 2>\/dev\/null)" = "\$p" \] || return 1/  true/; s/ || \[ "\$rd" != "\$ns\/\${MUX_DIR##\*\/}" \]//; s/ || ! mux_trusted "\$base"//; s/stat -c .%u %a. -- "\$d"/stat -L -c "%u %a" -- "$d"/'   # the other layers overlap (a symlink is mode 777 to lstat): off as well
