@@ -228,3 +228,27 @@ main's tree the lint finds the same 30 lines as before. One is now reported one 
 104 to 105), the grep's own line inside a continued command. Suite 8/0. **Mutants:** sixteen new (one per fix), one
 that widens the boundary to `/usr/bin/head` and `\head`, five SHAPE mutants repointed; 53 red, 0 still green, 0 not
 applied.
+
+## Cross-model round 6 (#630, CHANGES, three covered misses) and the fresh PR
+
+Round 6 found shapes inside the claim that the lint missed, so #630 closed and this PR carries every round's finding:
+
+- (1, 2) **Redirections.** The old pattern wanted whitespace after `head` and knew only `N>`, `N>>`, `N<` with an
+  unquoted target. Missed: `head</dev/stdin -1`, `head>/dev/null -1`, `head -q</dev/stdin -1`, a quoted target with a
+  space (`>"out file"`), `>|`, `&>` and `&>>`, and `{fd}>`, before or after `head`. Now every redirection is blanked
+  (replaced by spaces of the same length, so a hit keeps its line) before the shape is matched, wherever it stands
+  and however it is attached: `N>`, `N>>`, `>|`, `&>`, `&>>`, `N>&M`, `N<`, `<>`, `N<&M`, `{fd}>`, with a plain,
+  quoted or concatenated target. A heredoc (`<<`) and a process substitution (`<(`, `>(`) are not redirections to
+  a file and stay. Every spelling above is a fixture line.
+- (3) **`env` operands.** The shebang reader dropped `env`'s options but not their operands, so `env -u python3 bash`
+  read as Python. `env_command()` now skips `-u NAME`, `-C DIR` (attached or as the next word, also inside a short
+  cluster), `NAME=VALUE` and long options, and reads `-S` / `--split-string` as the start of the command line.
+  Scan controls: `scripts/envu` (`env -u python3 bash`, read as shell, hit at line 2) and `scripts/envc`
+  (`env -C /tmp python3`, read as Python, hit at line 3).
+- (4) The claim keeps its named exclusions; these were not among them.
+
+Red first: the new fixture and scan controls against the round-6 lint (its REDIR, PREFIX, OPTS and shebang lines put
+back) give 6 passed, 2 failed (the fixture case and the scan control, with `scripts/envc` misread as shell). Suite
+8/0. **Mutants:** four repointed to the blanking and to `env_command()` (one, "a grep bounded by -m1 is excused",
+had gone stale by the same change). Seven new: blanking cut instead of same-length; `&>`, `{fd}>`, `>|`, a
+double-quoted target; `env -u/-C` take no operand; the old `env` filter put back. 58 in all, every one applies once.

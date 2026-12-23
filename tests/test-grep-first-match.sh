@@ -40,9 +40,14 @@ import os, re, sys
 # the shapes a person writes in this repo (#630 r6, the claim): before head, command [-p], env, !, { or ( and
 # redirections; after it, -q/-v/-z (and long forms) and redirections; the count as -1, -01, -n 1, -n1, -n 01, -n +1,
 # --lines=1, --lines 1. NOT covered: a quoted or escaped name (gr''ep, \head, $'head'), a path (/usr/bin/head).
-REDIR = r"\d*[<>]{1,2}&?\s*[^\s|;&]+"
-PREFIX = r"(?:\s*(?:!|\{|\(|command(?:\s+-p)?|env|" + REDIR + r"))*"
-OPTS = r"(?:\s+(?:-[qvz]+|--quiet|--silent|--verbose|--zero-terminated|" + REDIR + r"))*"
+# A redirection is blanked (same length, so a hit keeps its line) before the shape is matched, wherever it stands and
+# however it is attached: N>, N>>, >|, &>, &>>, N>&M, N<, <>, N<&M, {fd}>, with a plain, quoted or concatenated target
+# (#630 r6: head</dev/stdin -1, >"out file", >|out, &>/dev/null, {fd}>out). A heredoc (<<) and a process substitution
+# (<( >() are not redirections to a file and stay.
+REDIR = re.compile(r"""(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+)?(?:&>>?|[0-9]*>&|<&|<>|>>|>\|?(?!\()|<(?![<(]))"""
+                   r"""\s*(?:"[^"]*"|'[^']*'|[^\s|;&<>()"']+)+""")
+PREFIX = r"(?:\s*(?:!|\{|\(|command(?:\s+-p)?|env))*"
+OPTS = r"(?:\s+(?:-[qvz]+|--quiet|--silent|--verbose|--zero-terminated))*"
 COUNT = r"\s+(?:-(?:n\s*\+?0*1|0*1)|--lines(?:=|\s+)\+?0*1)(?![0-9])"
 SHAPE = re.compile(r"(?<![\w-])grep\b.*\|&?" + PREFIX + r"\s*head" + OPTS + COUNT)
 MARK = re.compile(r"# grep-head-ok: \S")
@@ -195,14 +200,46 @@ def commands(text, first=1):
     return out, stack[-1] if stack else None
 
 
+def env_command(args):
+    """The program env runs: its options and their operands skipped (-u NAME, -C DIR, short clusters such as -iu NAME),
+    NAME=VALUE skipped, and -S STRING (or -SSTRING, --split-string[=]STRING) read as the start of the command line
+    (#630 r6: `env -u python3 bash` runs bash)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--unset", "--chdir"):
+            i += 2; continue
+        if a == "--split-string":
+            args, i = args[i + 1:], 0; continue
+        if a.startswith("--split-string="):
+            args, i = [a.split("=", 1)[1]] + args[i + 1:], 0; continue
+        if a.startswith("--") or a == "-":
+            i += 1; continue
+        if a.startswith("-"):
+            step, split = 1, None
+            for j, c in enumerate(a[1:], 1):
+                if c in "uC":
+                    step = 1 if a[j + 1:] else 2   # the operand is attached, or the next word
+                    break
+                if c == "S":
+                    split = [a[j + 1:]] if a[j + 1:] else []
+                    break
+            if split is not None:
+                args, i = split + args[i + 1:], 0; continue
+            i += step; continue
+        if "=" in a:
+            i += 1; continue
+        return a
+    return None
+
+
 def python_file(path, text):
     """The shebang decides (its interpreter, through env and its options); with none, a .py name is Python."""
     m = re.match(r"#!\s*(\S+)([^\n]*)", text)
     if m:
         prog, rest = os.path.basename(m.group(1)), m.group(2).split()
         if prog == "env":
-            rest = [a for a in rest if not a.startswith("-") and "=" not in a]
-            prog = os.path.basename(rest[0]) if rest else ""
+            prog = os.path.basename(env_command(rest) or "")
         return re.fullmatch(r"python[0-9.]*", prog) is not None
     return path.endswith(".py")
 
@@ -219,7 +256,7 @@ def scan(path, text):
         res, open_ctx = commands(text)
     hits = []
     for _, code, coms, at in res:
-        m = SHAPE.search(code)
+        m = SHAPE.search(REDIR.sub(lambda r: " " * len(r.group()), code))
         if m and not any(MARK.search(c) for c in coms):   # reported at the line its grep word came from
             hits.append(max(ln for k, ln in at if k <= m.start()))
     return hits, open_ctx
@@ -438,12 +475,25 @@ grep x "$f" | /usr/bin/head -1
 $'gr\x65p' x "$f" | head -1
 grep x "$f" | 'head' -1
 x="${v:-" #"}"; grep x "$f" | head -1
+grep x "$f" | head</dev/stdin -1
+grep x "$f" | head>/dev/null -1
+grep x "$f" | head -q</dev/stdin -1
+grep x "$f" | >"out file" head -1
+grep x "$f" | head >"out file" -1
+grep x "$f" | >|out head -1
+grep x "$f" | head >|out -1
+grep x "$f" | &>/dev/null head -1
+grep x "$f" | head &>/dev/null -1
+grep x "$f" | {fd}>out head -1
+grep x "$f" | head {fd}>out -1
+grep x "$f" >| head -1
+grep x "$f" | head 2>&1 -12
 FX
-want=""; for n in $(seq 1 189); do case " 6 7 10 12 19 93 95 96 97 99 101 103 104 105 108 109 115 117 119 120 121 122 123 125 127 129 133 135 137 138 141 143 150 152 153 155 157 158 160 161 177 178 179 180 181 182 183 184 185 186 187 188 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
+want=""; for n in $(seq 1 202); do case " 6 7 10 12 19 93 95 96 97 99 101 103 104 105 108 109 115 117 119 120 121 122 123 125 127 129 133 135 137 138 141 143 150 152 153 155 157 158 160 161 177 178 179 180 181 182 183 184 185 186 187 188 201 202 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
 got=$(hits "$TMP/fx.sh" | cut -d: -f2 | tr '\n' ' ')
-[ "$got" = "$want" ] && pass "fixture: 137 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern; #630 r1: a line carried on by a trailing | or |&, past a comment line too; a line after a comment ending in a backslash; a marker in quoted text; #630 r2: a # after a quoted part or an escaped space, a command name or option split by backslash-newline, a quote running over lines with a marker-like line in it, a quote in a heredoc body, a heredoc body holding the shape, \"\$( … )\" nesting, an escaped quote in \$'…', a top-level pipe or |& carried over a newline and over comment lines; #630 r6 (the claim): a # inside \${ … } (a quoted \" #\" in \"\${ … }\" too), { } and ( ) groups over newlines (found at the grep), command/env/!/{/(/redirections before head, -q and redirections after it, -n 01, -n +1, --lines=1, --lines 1; #630 r4: a newline inside a backtick substitution, backticks inside double quotes (a quoted # in them), a case ) inside backticks; #630 r3: a # right after a closing \"\$( … )\" or \$( … )); a quoted | in a pattern, a continuation line (found at its first line), a grep bounded by -m1, \$# and a quoted ' #' (neither is a comment); not found: head -n 10 / --lines=12 / -n +12, a function body's lines (no group), the spellings NOT covered (gr''ep, \\head, /usr/bin/head, \$'gr\\x65p', 'head'), a # after a subshell's ), a || carried line with no head, heredoc bodies and their lines, pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
+[ "$got" = "$want" ] && pass "fixture: 148 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern; #630 r1: a line carried on by a trailing | or |&, past a comment line too; a line after a comment ending in a backslash; a marker in quoted text; #630 r2: a # after a quoted part or an escaped space, a command name or option split by backslash-newline, a quote running over lines with a marker-like line in it, a quote in a heredoc body, a heredoc body holding the shape, \"\$( … )\" nesting, an escaped quote in \$'…', a top-level pipe or |& carried over a newline and over comment lines; #630 r6 (the claim): a redirection attached to head or its option (head</dev/stdin -1), >|, &>, {fd}> and a quoted target, before or after head; a # inside \${ … } (a quoted \" #\" in \"\${ … }\" too), { } and ( ) groups over newlines (found at the grep), command/env/!/{/(/redirections before head, -q and redirections after it, -n 01, -n +1, --lines=1, --lines 1; #630 r4: a newline inside a backtick substitution, backticks inside double quotes (a quoted # in them), a case ) inside backticks; #630 r3: a # right after a closing \"\$( … )\" or \$( … )); a quoted | in a pattern, a continuation line (found at its first line), a grep bounded by -m1, \$# and a quoted ' #' (neither is a comment); not found: head -n 10 / --lines=12 / -n +12, a clobber into a file named head (>| head), head 2>&1 -12, a function body's lines (no group), the spellings NOT covered (gr''ep, \\head, /usr/bin/head, \$'gr\\x65p', 'head'), a # after a subshell's ), a || carried line with no head, heredoc bodies and their lines, pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
   || fail "fixture: expected lines '$want', got '$got'"
-grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 189 ] && pass "control: the fixture has its 189 lines" || fail "fixture lines: $(cat "$TMP/n")"
+grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 202 ] && pass "control: the fixture has its 202 lines" || fail "fixture lines: $(cat "$TMP/n")"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
 # SIGPIPE ignored (as in heavy-run's units: grep's write fails, rc 2) and with it default (grep dies of it, 141); the same
@@ -502,10 +552,12 @@ printf "s = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/py.py"   #
 printf '#!/bin/bash\ngrep x "$f" |\n  head -1\n' > "$T/scripts/sh.py"            # a bash shebang wins over .py: line 2
 printf '#!/usr/bin/env -S bash # python\ngrep x "$f" |\n  head -1\n' > "$T/scripts/envs"   # env -S bash is bash
 printf "#!/usr/bin/env -S python3 -u\ns = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/envpy"   # env -S python3: Python, line 3
+printf '#!/usr/bin/env -u python3 bash\ngrep x "$f" |\n  head -1\n' > "$T/scripts/envu"   # env -u NAME bash is bash: NAME is -u's operand
+printf "#!/usr/bin/env -C /tmp python3\ns = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/envc"   # env -C DIR python3: Python, line 3
 cp "$TMP/away/bad.sh" "$T/scripts/new"$'\n'"line.sh"   # a name holding a newline is one file, reported as one line
 printf ':\n' > "$T/scripts/new"                        # the two halves exist and are clean: they must not stand in for it
 res=$(verdict "$T" "$TMP/lint.py" 1 1); rc=$?
-want="scripts/envpy:3 scripts/envs:2 scripts/link.sh:1 scripts/linkdir/bad2.sh:1 scripts/new\\nline.sh:1 scripts/open.sh:0: a ' opened at line 1 is still open at the end: the lint cannot read it scripts/py.py:2 scripts/self-link.sh:1 scripts/sh.py:2 scripts/test-grep-first-match.sh:1 tests/test-link.sh:1 "
+want="scripts/envc:3 scripts/envpy:3 scripts/envs:2 scripts/envu:2 scripts/link.sh:1 scripts/linkdir/bad2.sh:1 scripts/new\\nline.sh:1 scripts/open.sh:0: a ' opened at line 1 is still open at the end: the lint cannot read it scripts/py.py:2 scripts/self-link.sh:1 scripts/sh.py:2 scripts/test-grep-first-match.sh:1 tests/test-link.sh:1 "
 got=$(printf '%s\n' "$res" | tail -n +2 | LC_ALL=C sort | tr '\n' ' ')
 [ "$rc" = 1 ] && [ "$got" = "$want" ] \
   && pass "control: symlinked files (scripts/, tests/) and a symlinked dir are scanned where they point; a file with this suite's name outside its path, and a link to the suite, are scanned; a shell file ending inside a quote is reported, never passed; a Python file is read line by line (its own quoting reaches no further), and the shebang decides what is Python (a bash shebang on a .py, env -S bash with 'python' in a comment); a name holding a newline is read as one file" \
