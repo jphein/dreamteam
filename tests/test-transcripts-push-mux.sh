@@ -299,6 +299,10 @@ mkdir -p "$T/slowbin2"; printf '#!/bin/sh\nsleep 2\nexec %s "$@"\n' "$RSY" > "$T
 printf '#!/bin/sh\necho 0\n' > "$T/bin/clk-zero"; chmod +x "$T/bin/clk-zero"
 reset; OUT=$(export TRANSCRIPTS_CLOCK_CMD="$T/bin/clk-zero"; PATH="$T/slowbin2:$PATH" TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_PASS_BUDGET_S=1 TRANSCRIPTS_SSH="$T/bin/mssh" env -u TRANSCRIPTS_CLOCK_CMD bash "$TP" 2>/dev/null)
 chk "without the seam the pass clock is the real one: budget 1 s, 2 s batches, 1 copied and 5 not started" 'case "$OUT" in "CHECK transcripts-push warn · 6 transcripts changed since the cut, 1 copied this pass to $DEST; 5 not started, left for the next pass"*) true;; *) false;; esac'
+#   xreview PR 621 r3 #5 (Flow 29e1b87e): an exported but EMPTY seam is the real clock, as an unset one is. Budget 360 s,
+#   plain rsync: all 6 copied (a seam that ran the empty command would fail closed and copy 1)
+reset; OUT=$(export TRANSCRIPTS_CLOCK_CMD=""; TRANSCRIPTS_SRC="$T/src6" TRANSCRIPTS_SSH="$T/bin/mssh" bash "$TP" 2>/dev/null)
+chk "an exported EMPTY seam is the real clock: all 6 copied" 'case "$OUT" in "CHECK transcripts-push ok · 6 transcripts changed since the cut, all at $DEST (6 copied this pass)"*) true;; *) false;; esac'
 
 #   xreview PR 621 r1 #4: time before the master's setup counts against the budget. The fake clock starts at 2 (the
 #   pass already ran 2 s): batches at 2 and then 6 >= 6 stop, 1 copied, whether the master open took 3 s or none.
@@ -383,6 +387,14 @@ rm -rf "$T/victim"
 reset; run
 chk "the namespace is named with 24 hex digits of sha256 (96 bits, r1 finding 4)" \
     '[ "$RC" = 0 ] && [ "$(lg master)" = 1 ] && [ -d "$NS" ] && [[ "${NS##*/}" =~ ^[0-9a-f]{24}$ ]]'
+reset
+
+#   Flow 29e1b87e (the mutant "path characters not checked" lived): a short root with a space in its path would put the
+#   space in rsync's -e string; the library refuses the socket path before it makes the namespace: no mux at all
+mkdir -m 700 "$MR/s p"
+reset; MUX_ROOT="$MR/s p" run
+chk "a short root with a space in its path = no mux at all, no namespace made, the run is ok" \
+    '[ "$RC" = 0 ] && [ "$(lg master)" = 0 ] && [ "$OUT" = "$WANT" ] && [ -z "$(ls -A "$MR/s p/dtmux-$(id -u)" 2>/dev/null)" ] && ! grep -q ControlPath "$T/log/calls"'
 reset
 
 # ===== 10. the numbers the reclaim age rests on (xreview r1 question)
