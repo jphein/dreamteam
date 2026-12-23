@@ -271,9 +271,10 @@ rm -f "$T/lanes/listed-lane.lane" "$T/cfg.json"; before=$(cat "$T/lanes/money.la
 echo '{"laneRegistry":{"lanes":["spire"]}}' > "$T/cfg.json"
 hook spire:0.0 "$J"; [ "$(lsl "$T/lanes")" = money.lane ] && ok "hook: the lead is never a lane, also when a config lists it" || bad "hook recorded the lead"
 rm -f "$T/cfg.json"; printf 'money:1.2' > "$T/st/display"; J1="{\"session_id\":\"$SID6\",\"source\":\"resume\"}"     # a session with ONE transcript: inside tmux this WOULD be written
+: > "$T/st/log"   # "nothing is READ" too: tmux is never asked (a real tmux takes an empty -t as the current pane)
 ( cd "$T/work/a" && printf '%s' "$J1" | "${E[@]}" bash "$REG" record --hook >/dev/null 2>&1 ); r1=$?
 ( cd "$T/work/a" && printf '%s' "$J1" | "${E[@]}" TMUX_PANE= bash "$REG" record --hook >/dev/null 2>&1 ); r2=$?
-[ "$r1$r2" = 00 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: outside tmux (no pane variable, or an empty one) nothing is read or written" || bad "hook outside tmux"
+[ "$r1$r2" = 00 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && [ "$(calls display)" = 0 ] && ok "hook: outside tmux (no pane variable, or an empty one) nothing is read or written" || bad "hook outside tmux: rc $r1$r2, display calls $(calls display)"
 mkdir -p "$T/projects/-elsewhere/sub"; trx "$T/work/a" > "$T/projects/-elsewhere/sub/$SID4.jsonl"      # reachable only through an id that is not a uuid
 n=0; for in_ in 'not json' '{}' '{"session_id":"x"}' '{"session_id":["a"]}' '' "{\"session_id\":\"sub/$SID4\",\"source\":\"resume\"}"; do hook money:1.2 "$in_"; [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && n=$((n + 1)); done
 [ "$n" = 6 ] && ok "hook: input that is not JSON, holds no session id, or an id that is not a uuid (one that would reach a transcript through a sub-path): exit 0, the record untouched" || bad "hook bad input: $n of 6"
