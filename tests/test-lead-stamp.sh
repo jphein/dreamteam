@@ -55,9 +55,16 @@ cat > "$T/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 [ -n "${FAKE_PANE:-}" ] && echo "$FAKE_PANE"
 EOF
+cat > "$T/bin/agent-mail" <<'EOF'
+#!/usr/bin/env bash
+# stub: agent-mail send <to> <text>; one line per call in mail.log; mailfail makes it fail like raven and ssh both did
+[ -f "$FAKE_GH/mailfail" ] && { echo "agent-mail: raven did not take it; ssh fallback failed" >&2; exit 5; }
+printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$FAKE_GH/mail.log"
+EOF
 chmod +x "$T/bin/gh" "$T/bin/xreview" "$T/bin/tmux"
+chmod +x "$T/bin/agent-mail"
 export PATH="$T/bin:$PATH" FAKE_GH="$T/gh" GH="$T/bin/gh" XREVIEW="$T/bin/xreview" LEAD_WATCHDOG_STATE="$T/state"
-export LEAD_STAMP_KEY="$T/key/id_ed25519" TMUX_PANE=%11 FAKE_PANE=spire:0.0
+export LEAD_STAMP_KEY="$T/key/id_ed25519" TMUX_PANE=%11 FAKE_PANE=spire:0.0 AGENT_MAIL="$T/bin/agent-mail"
 printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"
 
 # comments.json from (id, association, body) triples
@@ -74,7 +81,7 @@ roundlog() {   # roundlog <n> <head> <verdict line> [model]
 }
 run_ls() { python3 -I "$LS" "$@" > "$T/out" 2> "$T/err"; echo $?; }
 reset() {
-  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json"
+  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail"
   echo 3 > "$T/gh/rounds"; printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"; FAKE_PANE=spire:0.0
 }
 
@@ -93,7 +100,7 @@ verify() {   # verify <namespace> <message> <token>: the gate's check, written o
 
 # ---- the stamp
 reset; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
-rc=$(run_ls o/r#7); ok "a stamp is posted for a last round that says VERDICT: MERGE at the head (rc $rc)" '[ "$rc" = 0 ] && [ -f "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "a stamp is posted for a last round that says VERDICT: MERGE at the head (rc $rc)" '[ "$rc" = 0 ] && [ -f "$T/gh/posted.md" ]'
 ok "its first line is the canonical stamp at the full head" '[ "$(head -n 1 "$T/gh/posted.md")" = "xreview: MERGE · $MODEL · rounds 3 · $HEAD" ]'
 TOK=$(sed -n 's/^lead-stamp: v1 //p' "$T/gh/posted.md")
 ok "its second line is the signature" '[ "${#TOK}" -gt 100 ]'
@@ -102,42 +109,42 @@ ok "and not over another PR's message" '! verify lead-stamp "lead-stamp v1 o/r#8
 ok "and not in the ruling namespace" '! verify lead-ruling "lead-stamp v1 o/r#7 MERGE $MODEL 3 $HEAD" "$TOK"'
 
 reset; FAKE_PANE=lanes:0.0
-rc=$(run_ls o/r#7); ok "refused outside the lead's pane (rc $rc), nothing posted" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not the lead" "$T/err"'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused outside the lead's pane (rc $rc), nothing posted" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not the lead" "$T/err"'
 reset; FAKE_PANE=""
-rc=$(run_ls o/r#7); ok "refused when tmux names no pane (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused when tmux names no pane (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 
 for case in "MERGE-AFTER-FIXES:VERDICT: MERGE-AFTER-FIXES" "HOLD:VERDICT: MERGE (HOLD)" "DO-NOT-MERGE:VERDICT: DO-NOT-MERGE"; do
   reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" "${case#*:}")"
-  rc=$(run_ls o/r#7); ok "refused when the last round says ${case%%:*} (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+  rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused when the last round says ${case%%:*} (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 done
 reset; comments 7300000001 OWNER "$(roundlog 2 "$HEAD" 'VERDICT: MERGE')"
-rc=$(run_ls o/r#7); ok "refused when the MERGE round is not the last counted round (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused when the MERGE round is not the last counted round (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 decade2 'VERDICT: MERGE')"
-rc=$(run_ls o/r#7); ok "refused when the round read another head (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused when the round read another head (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 reset; comments 7300000001 NONE "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
-rc=$(run_ls o/r#7); ok "refused when the round's comment is not by a trusted author (rc $rc)" '[ "$rc" = 3 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused when the round's comment is not by a trusted author (rc $rc)" '[ "$rc" = 3 ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\nmodel: gpt-other'
-rc=$(run_ls o/r#7); ok "refused when the round names two models (rc $rc)" '[ "$rc" = 3 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused when the round names two models (rc $rc)" '[ "$rc" = 3 ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\nVERDICT: DO-NOT-MERGE'
-rc=$(run_ls o/r#7); ok "refused when the round carries a second VERDICT line (rc $rc)" '[ "$rc" = 3 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused when the round carries a second VERDICT line (rc $rc)" '[ "$rc" = 3 ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000002 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
-rc=$(run_ls o/r#7); ok "refused when two comments claim the last round (rc $rc)" '[ "$rc" = 3 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused when two comments claim the last round (rc $rc)" '[ "$rc" = 3 ]'
 reset; echo 0 > "$T/gh/rounds"; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
-rc=$(run_ls o/r#7); ok "refused with no counted round, said as such (rc $rc)" '[ "$rc" = 3 ] && grep -q "has no counted xreview round" "$T/err"'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused with no counted round, said as such (rc $rc)" '[ "$rc" = 3 ] && grep -q "has no counted xreview round" "$T/err"'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
-rc=$(run_ls o/r#7 --dry-run); ok "--dry-run prints the stamp and posts nothing (rc $rc)" '[ "$rc" = 0 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "^lead-stamp: v1 " "$T/out"'
+rc=$(run_ls o/r#7 --mail lane@hostb --dry-run); ok "--dry-run prints the stamp and posts nothing (rc $rc)" '[ "$rc" = 0 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "^lead-stamp: v1 " "$T/out"'
 chmod 644 "$LEAD_STAMP_KEY"; reset
-rc=$(run_ls o/r#7); ok "refused with a key that is not 0600 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not a plain 0600 file" "$T/err"'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "refused with a key that is not 0600 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not a plain 0600 file" "$T/err"'
 chmod 600 "$LEAD_STAMP_KEY"
 ln -s "$LEAD_STAMP_KEY" "$T/key/link"; reset
-rc=$(LEAD_STAMP_KEY="$T/key/link" run_ls o/r#7); ok "refused with a key that is a symlink (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(LEAD_STAMP_KEY="$T/key/link" run_ls o/r#7 --mail lane@hostb); ok "refused with a key that is a symlink (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 mkdir -m 600 "$T/key/dir"; reset
-rc=$(LEAD_STAMP_KEY="$T/key/dir" run_ls o/r#7); ok "refused with a key path that is a 0600 directory, not a file (rc $rc)" '[ "$rc" = 3 ] && grep -q "not a plain 0600 file" "$T/err"'
+rc=$(LEAD_STAMP_KEY="$T/key/dir" run_ls o/r#7 --mail lane@hostb); ok "refused with a key path that is a 0600 directory, not a file (rc $rc)" '[ "$rc" = 3 ] && grep -q "not a plain 0600 file" "$T/err"'
 chmod 700 "$T/key/dir"
 reset; cp "$T/state/lead.session" "$T/lead.ok"; printf 'session=%s\npane=spire:0.0\npane=lanes:0.0\n' "$SID" > "$T/state/lead.session"
-rc=$(run_ls o/r#7); ok "a lead record with two pane lines makes nobody the lead (rc $rc)" '[ "$rc" = 3 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "a lead record with two pane lines makes nobody the lead (rc $rc)" '[ "$rc" = 3 ]'
 rm -f "$T/state/lead.session"; ln -s "$T/lead.ok" "$T/state/lead.session"
-rc=$(run_ls o/r#7); ok "a lead record that is a symlink makes nobody the lead (rc $rc)" '[ "$rc" = 3 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "a lead record that is a symlink makes nobody the lead (rc $rc)" '[ "$rc" = 3 ]'
 rm -f "$T/state/lead.session"; cp "$T/lead.ok" "$T/state/lead.session"
 
 # ---- a ruling
@@ -205,7 +212,7 @@ ok "guard: an unrelated Bash call passes" '[ "$(guard Bash "$OTHER_SID" "git sta
 FAKE_PANE=spire:0.0
 stamp_ok() {  # stamp_ok <label> <comment body>: refused, nothing posted
   reset; comments 7300000001 OWNER "$2"
-  rc=$(run_ls o/r#7); ok "r1#1: refused when $1 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+  rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#1: refused when $1 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 }
 # r1 #1 — declarations behind Markdown, malformed or doubled
 stamp_ok "a second verdict hides behind underscore emphasis" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n**_VERDICT: DO-NOT-MERGE_**'
@@ -216,36 +223,36 @@ stamp_ok "a second verdict sits in an HTML tag" "$(roundlog 3 "$HEAD" 'VERDICT: 
 stamp_ok "a second, malformed model line is added" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\nmodel: gpt-x extra'
 stamp_ok "the one model line is malformed" "$(roundlog 3 "$HEAD" 'VERDICT: MERGE' 'gpt-x extra')"
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" '**VERDICT: MERGE**')"
-rc=$(run_ls o/r#7); ok "r1#1: a bold VERDICT: MERGE is still the one declaration (rc $rc)" '[ "$rc" = 0 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#1: a bold VERDICT: MERGE is still the one declaration (rc $rc)" '[ "$rc" = 0 ]'
 # r1 #2 — a later round, and a head or count that moves between the two reads
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000002 OWNER "$(roundlog 4 "$HEAD" 'VERDICT: DO-NOT-MERGE')"
-rc=$(run_ls o/r#7); ok "r1#2: refused when a trusted round 4 exists past the counter's 3 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "past the counter" "$T/err"'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#2: refused when a trusted round 4 exists past the counter's 3 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "past the counter" "$T/err"'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo 4 > "$T/gh/rounds.next"
-rc=$(run_ls o/r#7); ok "r1#2: refused when the count moves while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#2: refused when the count moves while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE' gpt-other)"; mv "$T/gh/comments.json" "$T/gh/comments.next.json"; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
-rc=$(run_ls o/r#7); ok "r1#2: refused when the last round's record changes while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "changed while signing" "$T/err"'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#2: refused when the last round's record changes while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "changed while signing" "$T/err"'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; printf '{"head": {"sha": "%s"}}' "${HEAD//c/d}" > "$T/gh/pr.next.json"
-rc=$(run_ls o/r#7); ok "r1#2: refused when the head moves while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#2: refused when the head moves while signing (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 # r1 #7 — preflight of the public half; read-back rebuilt from the posted comment; failures after a post are 4
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
 mv "$LEAD_STAMP_KEY.pub" "$T/pub.save"
-rc=$(run_ls o/r#7); ok "r1#7: a missing .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#7: a missing .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 echo "not a key" > "$LEAD_STAMP_KEY.pub"
-rc=$(run_ls o/r#7); ok "r1#7: a malformed .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#7: a malformed .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ]'
 ssh-keygen -q -t ed25519 -N "" -f "$T/other" && cp "$T/other.pub" "$LEAD_STAMP_KEY.pub"
-rc=$(run_ls o/r#7); ok "r1#7: another key's .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not the public half" "$T/err"'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#7: another key's .pub refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not the public half" "$T/err"'
 mv "$T/pub.save" "$LEAD_STAMP_KEY.pub"
 mkdir -m 700 "$T/rsa"; ssh-keygen -q -t rsa -b 2048 -N "" -f "$T/rsa/id_rsa"
-rc=$(LEAD_STAMP_KEY="$T/rsa/id_rsa" run_ls o/r#7); ok "r1#7: a key pair that is not ed25519 refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
+rc=$(LEAD_STAMP_KEY="$T/rsa/id_rsa" run_ls o/r#7 --mail lane@hostb); ok "r1#7: a key pair that is not ed25519 refuses before posting (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
 cp "$LEAD_STAMP_KEY.pub" "$T/pub.save"; sed -i 's/^ssh-ed25519 /ssh-rsa /' "$LEAD_STAMP_KEY.pub"
-rc=$(run_ls o/r#7); ok "r1#7: the right blob under another key type refuses as not ed25519 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#7: the right blob under another key type refuses as not ed25519 (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "not an ssh-ed25519" "$T/err"'
 mv "$T/pub.save" "$LEAD_STAMP_KEY.pub"
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo 's/rounds 3/rounds 2/' > "$T/gh/tamper"
-rc=$(run_ls o/r#7); ok "r1#7: a read-back whose stamp line changed (token intact) is 4 (rc $rc)" '[ "$rc" = 4 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#7: a read-back whose stamp line changed (token intact) is 4 (rc $rc)" '[ "$rc" = 4 ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; echo '/^xreview: MERGE/d' > "$T/gh/tamper"
-rc=$(run_ls o/r#7); ok "r1#7: a read-back without the stamp line is 4 (rc $rc)" '[ "$rc" = 4 ]'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#7: a read-back without the stamp line is 4 (rc $rc)" '[ "$rc" = 4 ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; touch "$T/gh/readfail"
-rc=$(run_ls o/r#7); ok "r1#7: a read-back the API fails is 4, not 5 (rc $rc)" '[ "$rc" = 4 ] && grep -q "could not be checked" "$T/err"'
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "r1#7: a read-back the API fails is 4, not 5 (rc $rc)" '[ "$rc" = 4 ] && grep -q "could not be checked" "$T/err"'
 reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"; echo 's/comment 7300000005/comment 7300000006/' > "$T/gh/tamper"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "r1#7: a ruling read-back that no longer cites the verdict is 4 (rc $rc)" '[ "$rc" = 4 ]'
 reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"
@@ -391,5 +398,65 @@ ok "r4#2: a signer line inside <<'E\\OF' is data" '[ "$(guard Bash "$OTHER_SID" 
 ok "r4#3: a leading redirection does not hide the signer (blocked)" '[ "$(guard Bash "$OTHER_SID" "> $T/out scripts/lead-stamp o/r#7")" = 2 ]'
 ok "r4#3: 2>file before the signer does not hide it (blocked)" '[ "$(guard Bash "$OTHER_SID" "2>$T/err2 scripts/lead-stamp o/r#7")" = 2 ]'
 ok "r4#3: an ordinary redirect passes" '[ "$(guard Bash "$OTHER_SID" "echo a > $T/out")" = 0 ]'
+
+# A STAMP MAILS ITS LANE (Flow 3b1fbcd2, Sen 2026-12-23 06:4x): two stamps sat on their PRs unseen because nothing told
+# the lane. Both stamp modes need --mail <lane@host>, and send exactly one mail once the read-back verifies.
+mails() { [ -f "$T/gh/mail.log" ] && wc -l < "$T/gh/mail.log" || echo 0; }
+WANT=$(printf 'send\tlane@hostb\tstamped o/r#7 at %s: merge --gated-sha' "$HEAD")
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7 --mail lane@hostb)
+ok "a signed stamp mails its lane once, after the post: 'stamped o/r#7 at <sha40>: merge --gated-sha' (rc $rc)" \
+  '[ "$rc" = 0 ] && [ -f "$T/gh/posted.md" ] && [ "$(mails)" = 1 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7)
+ok "THE RED: a stamp with no --mail is refused as usage (rc $rc): nothing posted, nothing mailed" \
+  '[ "$rc" = 22 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ] && grep -q "needs --mail" "$T/err"'
+for bad in 'lane' 'lane@' '@host' 'Lane@host' 'lane@host;id' 'lane@host b' '-x@host'; do
+  reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+  rc=$(run_ls o/r#7 --mail "$bad")
+  ok "--mail '$bad' is not a lane address: usage (rc $rc), nothing posted" '[ "$rc" = 22 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+done
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; touch "$T/gh/mailfail"
+rc=$(run_ls o/r#7 --mail lane@hostb)
+ok "a mail that fails is exit 6 (rc $rc): the stamp is posted, stderr says NOT mailed and gives the line to send" \
+  '[ "$rc" = 6 ] && [ -f "$T/gh/posted.md" ] && grep -q "was NOT mailed" "$T/err" && grep -qF "stamped o/r#7 at $HEAD" "$T/err"'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; touch "$T/gh/readfail"
+rc=$(run_ls o/r#7 --mail lane@hostb)
+ok "a read-back that fails is exit 4 and mails nobody (rc $rc): that stamp is not merged on" '[ "$rc" = 4 ] && [ "$(mails)" = 0 ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7 --mail lane@hostb --dry-run)
+ok "--dry-run prints the stamp and the mail, posts and sends nothing (rc $rc)" \
+  '[ "$rc" = 0 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ] && grep -qF "mail lane@hostb: stamped o/r#7 at $HEAD" "$T/out"'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: FAIL')"
+rc=$(run_ls o/r#7 --mail lane@hostb)
+ok "a refused stamp (last verdict not MERGE) mails nobody (rc $rc)" '[ "$rc" = 3 ] && [ "$(mails)" = 0 ]'
+printf 'Lead ruling (Sen) on comment 7300000002\n' > "$T/ruling.txt"
+rc=$(run_ls o/r#7 --ruling 7300000002 --text-file "$T/ruling.txt" --mail lane@hostb)
+ok "a ruling with --mail is usage (rc $rc): a ruling mails nobody, its stamp does" '[ "$rc" = 22 ] && [ "$(mails)" = 0 ]'
+
+# --sen-stamp: the "sen-stamp: <sha>" line scripts/pr-merge.sh reads, posted by the signer and mailed the same way
+reset
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "--sen-stamp posts exactly 'sen-stamp: <head sha40>' and mails the lane once (rc $rc)" \
+  '[ "$rc" = 0 ] && [ "$(cat "$T/gh/posted.md")" = "sen-stamp: $HEAD" ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
+got=$(sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' "$T/gh/posted.md")
+ok "…and pr-merge.sh's own reader takes that line as the head" '[ "$got" = "$HEAD" ] && grep -qF "sen-stamp:[[:space:]]*\\([0-9a-fA-F]\\{7,40\\}\\)" "$ROOT/scripts/pr-merge.sh"'
+reset; rc=$(run_ls o/r#7 --sen-stamp)
+ok "--sen-stamp with no --mail: usage (rc $rc), nothing posted" '[ "$rc" = 22 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; FAKE_PANE=other:0.0; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "--sen-stamp outside the lead's pane: refused (rc $rc), nothing posted or mailed" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; printf '{"head": {"sha": "%s"}}' "${HEAD%1}2" > "$T/gh/pr.next.json"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "--sen-stamp: a head that moves between the two reads is refused (rc $rc), nothing posted or mailed" \
+  '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; echo 's/^sen-stamp: c0ffee/sen-stamp: deadbe/' > "$T/gh/tamper"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "--sen-stamp: a read-back that is not the posted line is exit 4, no mail (rc $rc)" '[ "$rc" = 4 ] && [ "$(mails)" = 0 ]'
+reset; touch "$T/gh/mailfail"; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "--sen-stamp: a failed mail is exit 6 with the line to send by hand (rc $rc)" \
+  '[ "$rc" = 6 ] && [ -f "$T/gh/posted.md" ] && grep -q "was NOT mailed" "$T/err"'
+reset; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb --dry-run)
+ok "--sen-stamp --dry-run prints the line and the mail, posts and sends nothing (rc $rc)" \
+  '[ "$rc" = 0 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ] && grep -qx "sen-stamp: $HEAD" "$T/out" && grep -qF "mail lane@hostb:" "$T/out"'
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

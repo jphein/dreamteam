@@ -14,7 +14,11 @@ Those two message formats are the contract with the gate: tests/test-lead-stamp.
 
     lead-stamp --init                         make the lead's key (refuses if one exists); prints the allowed_signers
                                               line to add to realmwatch
-    lead-stamp <owner/repo#N> [--dry-run]     sign and post the stamp for the PR's head
+    lead-stamp <owner/repo#N> --mail <lane@host> [--dry-run]
+                                              sign and post the stamp for the PR's head, then mail the gate lane
+    lead-stamp <owner/repo#N> --sen-stamp --mail <lane@host> [--dry-run]
+                                              post "sen-stamp: <head sha40>" (the line scripts/pr-merge.sh reads),
+                                              then mail the gate lane
     lead-stamp <owner/repo#N> --ruling <verdict comment id> --text-file <file> [--dry-run]
                                               sign and post a lead ruling (the file's text, then the signature line)
     lead-stamp --am-i-lead [--session <id>]   exit 0 when this process runs as the lead (used by stamp-guard.sh)
@@ -45,6 +49,14 @@ After posting it reads the comment back, rebuilds the signed message FROM THAT C
 for a ruling its citation and the cited verdict read again) and verifies the token against it; a comment that does not
 verify, or a read-back that fails, is exit 4 (posted, but say so).
 
+A STAMP MAILS ITS LANE (Flow 3b1fbcd2, Sen 2026-12-23 06:4x): on 12-23 two stamps (04:52, 05:37) sat on their PRs
+unseen, because a stamp was a PR comment only and nothing told the lane that gates the PR; the lane's raven wake works,
+but there was no mail to wake on. So both stamp modes take --mail <lane@host> (required: a stamp with no mail sent is a
+failed stamp) and, once the posted comment's read-back verifies, send that lane one raven mail through agent-mail:
+"stamped <owner/repo>#N at <sha40>: merge --gated-sha". A mail that fails is exit 6: the stamp is on the PR, the lane
+was not told, mail it by hand. A read-back that fails (exit 4) sends no mail: that stamp is not to be merged on.
+--dry-run prints the comment and the mail and sends neither. A ruling mails nobody: the stamp that follows it does.
+
 THE RACE, stated (xreview dt#430 r1 #2): the second read and the post are two API calls; a round posted between them is
 not seen here. The gate re-reads the last round itself, so a stamp that a later round overtakes stops counting there.
 
@@ -52,9 +64,10 @@ THE LIMIT, stated (Sen 12:03): the lead and every lane run as one Unix user with
 read this key. The signature makes an accidental stamp impossible and leaves evidence of a deliberate one; it is not
 proof against a forger. scripts/stamp-guard.sh is the speed bump in front of the key and the stamp shape.
 
-Env: GH (default gh), XREVIEW (default ~/.claude/scripts/xreview), LEAD_STAMP_KEY (default
-~/.config/lead-stamp/id_ed25519), LEAD_WATCHDOG_STATE, TMUX_PANE, LEAD_TMUX_SOCKET.
-Exit: 0 ok · 3 refused · 4 posted but the read-back did not verify · 22 usage · 5 a tool failed (gh, ssh-keygen).
+Env: GH (default gh), XREVIEW (default ~/.claude/scripts/xreview), AGENT_MAIL (default agent-mail), LEAD_STAMP_KEY
+(default ~/.config/lead-stamp/id_ed25519), LEAD_WATCHDOG_STATE, TMUX_PANE, LEAD_TMUX_SOCKET.
+Exit: 0 ok · 3 refused · 4 posted but the read-back did not verify · 6 posted and verified, but the lane's mail failed
+· 22 usage · 5 a tool failed (gh, ssh-keygen).
 """
 from __future__ import annotations
 
@@ -95,6 +108,9 @@ MD_TAG = re.compile(r"</?[A-Za-z][^>]{0,200}>")
 MD_MARK = re.compile(r"[*`~]")
 MD_UNDERSCORE = re.compile(r"(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
 SIGNER = "lead-stamp@realm"
+# a raven address: <agent>@<host>, plain names only (it is an argv word to agent-mail, never a shell word)
+LANE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}@[a-z0-9][a-z0-9.-]{0,63}$")
+SEN_STAMP = re.compile(r"^sen-stamp: ([0-9a-f]{40})$")
 
 
 class Refused(Exception):
@@ -352,7 +368,56 @@ def checked_after_post(what: str, cid, verify) -> int:
     return 4
 
 
-def do_stamp(target: str, dry: bool) -> int:
+def mail_line(target: str, sha: str) -> str:
+    return f"stamped {target} at {sha}: merge --gated-sha"
+
+
+def mail_lane(lane: str, target: str, sha: str, dry: bool) -> int:
+    """Send the gate lane its one stamp mail; 0 sent (or dry), 6 not sent (the stamp is on the PR either way)."""
+    text = mail_line(target, sha)
+    if dry:
+        print(f"mail {lane}: {text}")
+        return 0
+    am = os.environ.get("AGENT_MAIL", "agent-mail")
+    try:
+        p = subprocess.run([am, "send", lane, text], capture_output=True, text=True, timeout=60)
+        rc, why = p.returncode, (p.stderr or p.stdout).strip()[:160]
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        rc, why = -1, f"{exc.__class__.__name__}: {exc}"[:160]
+    if rc == 0:
+        print(f"lead-stamp: mailed {lane}: {text}")
+        return 0
+    print(f"lead-stamp: the stamp on {target} is posted, but {lane} was NOT mailed (agent-mail rc {rc}: {why}): "
+          f"mail it by hand: {text}", file=sys.stderr)
+    return 6
+
+
+def do_sen_stamp(target: str, lane: str, dry: bool) -> int:
+    owner, repo, n = parse(target)
+
+    def head() -> str:
+        h = str((gh(f"repos/{owner}/{repo}/pulls/{n}") or {}).get("head", {}).get("sha") or "").lower()
+        if not SHA40.match(h):
+            raise ToolFailed(f"{target}: no 40-hex head sha")
+        return h
+    first = head()
+    body = f"sen-stamp: {first}"
+    if not dry and head() != first:
+        raise Refused("the head moved while stamping: nothing posted, run again")
+    got = post(owner, repo, n, body, dry)
+    if got is None:
+        return mail_lane(lane, target, first, dry)
+
+    def verify() -> bool:
+        lines = [x.rstrip("\r") for x in read_back(owner, repo, got.get("id")).splitlines()]
+        return len(lines) == 1 and bool(SEN_STAMP.match(lines[0])) and lines[0] == body
+    if checked_after_post("sen-stamp", got.get("id"), verify):
+        return 4
+    print(f"lead-stamp: sen-stamp posted on {target} at {first[:12]}: comment {got.get('id')}")
+    return mail_lane(lane, target, first, dry)
+
+
+def do_stamp(target: str, dry: bool, lane: str) -> int:
     owner, repo, n = parse(target)
     key = key_path()
     check_key(key)
@@ -376,7 +441,7 @@ def do_stamp(target: str, dry: bool) -> int:
         raise Refused("the head, the round count or the last round changed while signing: nothing posted, run again")
     got = post(owner, repo, n, body, dry)
     if got is None:
-        return 0
+        return mail_lane(lane, target, head, dry)
 
     def verify() -> bool:
         back = posted_stamp_message(read_back(owner, repo, got.get("id")), f"{owner}/{repo}", n)
@@ -384,7 +449,7 @@ def do_stamp(target: str, dry: bool) -> int:
     if checked_after_post("comment", got.get("id"), verify):
         return 4
     print(f"lead-stamp: stamp posted on {target} at {head[:12]}, rounds {k}, model {model}: comment {got.get('id')}")
-    return 0
+    return mail_lane(lane, target, head, dry)
 
 
 def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
@@ -465,6 +530,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--ruling")
     ap.add_argument("--text-file")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--sen-stamp", action="store_true")
+    ap.add_argument("--mail")
     try:
         a = ap.parse_args(argv)
     except SystemExit:
@@ -477,15 +544,22 @@ def main(argv: list[str]) -> int:
         if a.init:
             return do_init()
         if not a.target or not TARGET.match(a.target):
-            print("lead-stamp: usage: lead-stamp <owner/repo#N> [--ruling <id> --text-file <f>] [--dry-run]",
-                  file=sys.stderr)
+            print("lead-stamp: usage: lead-stamp <owner/repo#N> [--sen-stamp] --mail <lane@host> | "
+                  "--ruling <id> --text-file <f>  [--dry-run]", file=sys.stderr)
             return 22
         if a.ruling or a.text_file:
-            if not (a.ruling and a.text_file):
-                print("lead-stamp: --ruling and --text-file go together", file=sys.stderr)
+            if not (a.ruling and a.text_file) or a.sen_stamp or a.mail:
+                print("lead-stamp: --ruling and --text-file go together, without --sen-stamp or --mail "
+                      "(a ruling mails nobody: its stamp does)", file=sys.stderr)
                 return 22
             return do_ruling(a.target, a.ruling, a.text_file, a.dry_run)
-        return do_stamp(a.target, a.dry_run)
+        if not a.mail or not LANE.match(a.mail):
+            print("lead-stamp: a stamp needs --mail <lane@host>, the lane that gates the PR (a stamp with no mail "
+                  "sent is a failed stamp; Flow 3b1fbcd2)", file=sys.stderr)
+            return 22
+        if a.sen_stamp:
+            return do_sen_stamp(a.target, a.mail, a.dry_run)
+        return do_stamp(a.target, a.dry_run, a.mail)
     except Refused as exc:
         print(f"lead-stamp: REFUSED: {exc}", file=sys.stderr)
         return 3
