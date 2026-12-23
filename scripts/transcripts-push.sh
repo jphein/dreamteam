@@ -101,8 +101,9 @@ pass_now() {
   local v cs
   if [ -z "${TRANSCRIPTS_CLOCK_CMD:-}" ]; then printf '%s\n' "$SECONDS"; return 0; fi
   cs="${TRANSCRIPTS_CLOCK_SECS:-5}"; [[ "$cs" =~ ^[1-9][0-9]{0,2}$ ]] || cs=5
-  # the output is read through a bounded cat: a child of the clock that keeps the pipe open is not waited for
-  v=$(timeout -k 1 "$cs" "$TRANSCRIPTS_CLOCK_CMD" </dev/null 2>/dev/null | timeout -k 1 "$cs" cat) || return 1
+  # the output is read through a bounded cat: a child of the clock that keeps the pipe open is not waited for; the
+  # clock gets no lock fd (9), so a child it leaves behind never holds the run's lock against the next pass
+  v=$(timeout -k 1 "$cs" "$TRANSCRIPTS_CLOCK_CMD" </dev/null 2>/dev/null 9>&- | timeout -k 1 "$cs" cat) || return 1
   [[ "$v" =~ ^[0-9]{1,12}$ ]] || return 1
   printf '%s\n' "$((10#$v))"
 }

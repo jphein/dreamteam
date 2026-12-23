@@ -47,6 +47,7 @@ mut "a failed reading leaves the budget open" tp 's/ || \[ -z "\$now" \] || / ||
 mut "a failed clock exit ignored"           tp  's/ | timeout -k 1 "\$cs" cat) || return 1$/ | timeout -k 1 "$cs" cat)/'
 # xreview r2 of PR 621: a clock child holding the output pipe (finding 1), a failed setup reading latched (finding 2)
 mut "clock output read without a bound"    tp  's/ | timeout -k 1 "\$cs" cat) || return 1$/) || return 1/'
+mut "the clock inherits the lock fd"       tp  's/ 2>\/dev\/null 9>&- | / 2>\/dev\/null | /'
 mut "a failed setup reading not latched"   tp  's/ else MUXSPENT=0; CLOCKBAD=1; fi$/ else MUXSPENT=0; fi/'
 mut "the latch not consulted"              tp  's/    if \[ "\$CLOCKBAD" = 1 \] || /    if /'
 mut "no whole-number check"                 tp  's/^  \[\[ "\$v" =~ \^\[0-9\]{1,12}\$ \]\] || return 1$/  :/'
