@@ -9,13 +9,18 @@
 #
 # The lint is an ALLOWLIST, with no reading of grep's options: a command line where a grep word is followed anywhere
 # later by a pipe into `head -1` / `head -n 1` / `head -n1` (`|&` too) is a hit, unless a comment on it carries
-# `# grep-head-ok: <reason>` (a marker in quoted text does not count). A command line is a physical line joined with the
-# next when its code ends in an odd backslash or in |, |&, || or && (comment and blank lines between join as nothing);
-# a comment runs to its line's end, so a comment ending in a backslash carries nothing on. A comment starts at a # that
-# begins a word outside quotes (`$#` and a quoted # do not). A grep bounded by -m1 is a hit as well: earlier forms
-# excused a bounded grep, and review rounds found, round after round, one more way the bound could be defeated or
-# misread (-o, context, -z, files, globs, quoting, redirections, a pattern holding the word grep). pgrep, zgrep and other *grep names do not count. Lexical: grep and head in two different pipelines on one line are a
-# hit too (rewrite it, or mark it); a grep and a head on lines joined only by a heredoc or a variable are not seen.
+# `# grep-head-ok: <reason>` (a marker in quoted text does not count). A grep bounded by -m1 is a hit as well: earlier
+# forms excused a bounded grep, and review rounds found, round after round, one more way the bound could be defeated
+# or misread (-o, context, -z, files, globs, quoting, redirections, a pattern holding the word grep). pgrep, zgrep and
+# other *grep names do not count.
+#
+# Command lines come from one pass over the whole file that keeps word and quote state across lines (#630 r1, r2):
+# '…', $'…', "…" and $( … ) nest (inside double quotes too); a # that begins an unquoted word starts a comment, which
+# ends at its line; backslash-newline is removed with no space; a newline outside every context ends the command
+# unless a pipe, |&, || or && carries it; a heredoc body is linted as text of its own, so a stray quote there reaches
+# no further. A shell file that ends inside a quote is reported (the lint cannot read it), never passed. A Python file
+# is read one physical line at a time. Lexical still: grep and head in two pipelines on one command line are a hit
+# (rewrite it, or mark it); a grep and a head joined only through a variable, a function or an alias are not seen.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS=0; FAIL=0
@@ -25,65 +30,148 @@ TMP="$(mktemp -d)" || exit 1
 trap 'rm -rf -- "$TMP"' EXIT
 
 cat > "$TMP/lint.py" <<'PY'
-import re, sys
+import os, re, sys
 SHAPE = re.compile(r"(?<![\w-])grep\b.*\|&?\s*head\s+-(n\s*)?1(?![0-9])")
 MARK = re.compile(r"# grep-head-ok: \S")
-COMMENT = re.compile(r"(?:^|(?<=[\s;|&()]))#")    # a # at a word start, outside quotes, begins a comment
-CARRY = re.compile(r"(?:\|&?|&&)\s*$")             # a line ending in |, |&, || or && goes on to the next line
+HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_0-9]+))")
+CARRY = re.compile(r"(?:\||\|&|&&)$")   # unquoted operators that carry a command on past its newline
+CODE = ("$(", "(")                      # contexts that are code: `$(` and a `(` inside one
 
-def unquoted(t):
-    """t with quoted text and escaped characters blanked, one for one, so positions still match t."""
-    out, q, esc = [], None, False
-    for c in t:
-        if esc:
-            out.append(" "); esc = False
-        elif c == "\\" and q != "'":
-            out.append(" "); esc = True
-        elif q:
-            out.append(" ")
-            if c == q:
-                q = None
-        elif c in "'\"":
-            out.append(" "); q = c
+
+def commands(text, first=1):
+    """([(line, code, comments) per command line of shell text], (the context still open at the end, the line it
+    opened on) or None), in one pass that keeps word and quote state across physical lines. Contexts nest: '…',
+    $'…', "…", and $( … ) (inside double quotes too), whose ( and ) are counted. A # that begins an unquoted word
+    starts a comment, which ends at its line (a backslash in it carries nothing). Backslash-newline outside single
+    quotes is removed, with no space, as the shell does. A newline outside every context ends the command unless the
+    unquoted operators before it end in |, |&, || or &&. A heredoc's body (after the newline that ends its line, in
+    any code context) is read as shell text of its own, confined to the body, so a stray quote there reaches no
+    further."""
+    i, n, line = 0, len(text), first
+    code, coms, start = [], [], first
+    stack, word_start, ops, pending = [], True, "", []   # stack: [(context, line opened)]
+    out = []
+
+    def emit():
+        if "".join(code).strip() or coms:
+            out.append((start, "".join(code).replace("\n", " "), list(coms)))
+
+    while i < n:
+        c = text[i]
+        top = stack[-1][0] if stack else None
+        if top == "'":                     # single quotes: everything literal up to the next '
+            code.append(c); i += 1; line += c == "\n"
+            if c == "'":
+                stack.pop()
+            continue
+        if c == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":        # continuation: removed, nothing put in its place
+                i += 2; line += 1
+                continue
+            code.append(text[i:i + 2]); i += 2; line += text[i - 1] == "\n"
+            word_start, ops = False, ""
+            continue
+        if top == "$'":
+            code.append(c); i += 1; line += c == "\n"
+            if c == "'":
+                stack.pop()
+            continue
+        if top == '"':
+            if text.startswith("$(", i):
+                stack.append(("$(", line)); code.append("$("); i += 2; word_start, ops = True, ""
+                continue
+            code.append(c); i += 1; line += c == "\n"
+            if c == '"':
+                stack.pop()
+            continue
+        # code: the top level, or inside $( … )
+        if c == "#" and word_start:
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            coms.append(text[i:j]); i = j
+            continue
+        if c == "\n":
+            i += 1; line += 1
+            for strip, delim in pending:   # the bodies of this line's heredocs come first, in order
+                body, body_start = [], line
+                while i < n:
+                    j = text.find("\n", i)
+                    j = n if j < 0 else j
+                    raw = text[i:j]; i = j + 1; line += 1
+                    if (raw.lstrip("\t") if strip else raw) == delim:
+                        break
+                    body.append(raw)
+                out.extend(commands("\n".join(body), body_start)[0])
+            pending = []
+            if stack or CARRY.search(ops):  # inside $( … ), or a pipe carries it: the command goes on
+                code.append(" "); word_start = True
+                continue
+            emit()
+            code, coms, start, word_start, ops = [], [], line, True, ""
+            continue
+        if c == "'":
+            stack.append(("'", line))
+        elif c == '"':
+            stack.append(('"', line))
+        elif text.startswith("$'", i):
+            stack.append(("$'", line)); code.append("$"); i += 1; c = "'"
+        elif text.startswith("$(", i):
+            stack.append(("$(", line)); code.append("$"); i += 1; c = "("
+        elif c == "(" and stack:
+            stack.append(("(", line))
+        elif c == ")" and stack:
+            stack.pop()
+        elif text.startswith("<<", i) and not text.startswith("<<<", i) and (i == 0 or text[i - 1] != "<"):
+            m = HEREDOC.match(text, i)
+            if m:
+                pending.append((m.group(1) == "-", next(g for g in m.groups()[1:] if g is not None)))
+        code.append(c); i += 1
+        if c in "'\"":
+            word_start, ops = False, ""
+        elif c in " \t":
+            word_start = True
+        elif c in ";|&()<>":
+            word_start = True
+            ops = ops + c if c in "|&" else ""
         else:
-            out.append(c)
-    return "".join(out)
+            word_start, ops = False, ""
+    emit()
+    return out, stack[-1] if stack else None
 
-def split(line):
-    """(code, comment) of one physical line; a comment ends at its line, whatever it ends with."""
-    m = COMMENT.search(unquoted(line))
-    return (line[:m.start()], line[m.start():]) if m else (line, "")
 
-def odd_backslashes(code):
-    return (len(code) - len(code.rstrip("\\"))) % 2 == 1
+def python_file(path, text):
+    return path.endswith(".py") or re.match(r"#![^\n]*python", text) is not None
 
-for path in sys.argv[1:]:
-    if path.rsplit("/", 1)[-1] == "test-grep-first-match.sh":
-        continue   # its own fixture holds the shape
+
+def scan(path, text):
+    """(hit lines, the context left open at the end of a shell file, else None). A Python file is not shell: each of
+    its physical lines is read alone, so its own quoting rules can reach no further than the line."""
+    if python_file(path, text):
+        res = []
+        for k, raw in enumerate(text.split("\n"), 1):
+            res.extend(commands(raw, k)[0])
+        open_ctx = None
+    else:
+        res, open_ctx = commands(text)
+    return [s for s, code, coms in res if SHAPE.search(code) and not any(MARK.search(c) for c in coms)], open_ctx
+
+
+args = sys.argv[1:]
+self_path = None
+if args[:1] == ["--self"]:
+    self_path, args = os.path.realpath(args[1]), args[2:]
+for path in args:
+    if self_path and os.path.realpath(path) == self_path:
+        continue   # this suite itself, by its path: its fixture holds the shape
     try:
-        lines = open(path, encoding="utf-8", errors="surrogateescape").read().split("\n")
+        text = open(path, encoding="utf-8", errors="surrogateescape").read()
     except OSError as e:
         print(f"{path}:0: unreadable ({e.strerror})"); continue
-    i, n = 0, len(lines)
-    while i < n:
-        code, com = split(lines[i]); start = i + 1; i += 1
-        if not code.strip():
-            continue      # a blank or comment line: it carries nothing on, even ending in a backslash
-        comments = [com]
-        while i < n:
-            if not com and odd_backslashes(code):
-                nxt, com = split(lines[i]); i += 1
-                code = code[:-1] + " " + nxt; comments.append(com)
-            elif CARRY.search(code):
-                # a comment or blank line between a pipe and its next command joins as nothing, so the pipe carries on
-                nxt, com = split(lines[i]); i += 1
-                code = code + " " + nxt; comments.append(com)
-            else:
-                break
-        if any(MARK.search(c) for c in comments):
-            continue      # the marker counts only in a comment, never in quoted text
-        if SHAPE.search(code):
-            print(f"{path}:{start}")
+    hits, open_ctx = scan(path, text)
+    for s in hits:
+        print(f"{path}:{s}")
+    if open_ctx:
+        print(f"{path}:0: a {open_ctx[0]} opened at line {open_ctx[1]} is still open at the end: the lint cannot read it")
 PY
 hits() { python3 -I "$TMP/lint.py" "$@" | sed "s|^$ROOT/||"; }
 
@@ -202,12 +290,39 @@ cz=$(grep -c x "$f" ||
   echo 0)
 da=$(echo $# | grep x | head -1)
 db=$(grep ' #x' "$f" | head -1)
+dc=$(grep 'x'#suffix "$f" | head -1)
+dd=$(grep x\ #suffix "$f" | head -1)
+de=$(gre\
+p x "$f" | head -1)
+df=$(grep x "$f" | head -\
+1)
+grep x "$f" | head -1; printf '%s\n' 'text|
+# grep-head-ok: this is quoted data, not a comment
+end'
+cat > "$x" <<'EOF'
+it's a body
+EOF
+dg=$(grep x "$f" | head -1)
+cat > "$x" <<EOF
+grep y "$f" | head -1
+EOF
+dh="$(printf '%s' "$y" | grep x | head -1)"
+di="$(grep x "$f" | sed -n 1p)" # it's a control
+dj=$(grep x "$f" | head -1)
+dk=$(grep x $'it\'s' "$f" | head -1)
+grep x "$f" |
+  head -1
+grep x "$f" |&
+  head -1
+grep x "$f" |   # a comment
+  # and a comment line
+  head -1
 FX
-want=""; for n in $(seq 1 111); do case " 6 7 10 12 19 93 95 96 97 99 101 103 104 105 108 109 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
+want=""; for n in $(seq 1 138); do case " 6 7 10 12 19 93 95 96 97 99 101 103 104 105 108 109 115 117 119 120 121 122 123 125 127 129 133 135 137 138 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
 got=$(hits "$TMP/fx.sh" | cut -d: -f2 | tr '\n' ' ')
-[ "$got" = "$want" ] && pass "fixture: 95 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern; #630 r1: a line carried on by a trailing | or |&, past a comment line too; a line after a comment ending in a backslash; a marker in quoted text), a quoted | in a pattern, a continuation line (found at its first line), a grep bounded by -m1, \$# and a quoted ' #' (neither is a comment); not found: a || carried line with no head,pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
+[ "$got" = "$want" ] && pass "fixture: 108 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern; #630 r1: a line carried on by a trailing | or |&, past a comment line too; a line after a comment ending in a backslash; a marker in quoted text; #630 r2: a # after a quoted part or an escaped space, a command name or option split by backslash-newline, a quote running over lines with a marker-like line in it, a quote in a heredoc body, a heredoc body holding the shape, \"\$( … )\" nesting, an escaped quote in \$'…', a top-level pipe or |& carried over a newline and over comment lines), a quoted | in a pattern, a continuation line (found at its first line), a grep bounded by -m1, \$# and a quoted ' #' (neither is a comment); not found: a || carried line with no head, heredoc bodies and their lines, pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
   || fail "fixture: expected lines '$want', got '$got'"
-grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 111 ] && pass "control: the fixture has its 111 lines" || fail "fixture lines: $(cat "$TMP/n")"
+grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 138 ] && pass "control: the fixture has its 138 lines" || fail "fixture lines: $(cat "$TMP/n")"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
 # SIGPIPE ignored (as in heavy-run's units: grep's write fails, rc 2) and with it default (grep dies of it, 141); the same
@@ -243,7 +358,7 @@ verdict() {
   for f in "${A[@]}"; do case "$f" in "$r"/scripts/*.sh) nsh=$((nsh + 1)) ;; "$r"/tests/*) nts=$((nts + 1)) ;; esac; done
   echo "$nts test files, $nsh .sh of $((${#A[@]} - nts)) script files"
   [ "$nsh" -ge "$fsh" ] && [ "$nts" -ge "$fts" ] || return 5
-  out=$(python3 -I "$lint" "${A[@]}") || return 4
+  out=$(python3 -I "$lint" --self "$r/tests/test-grep-first-match.sh" "${A[@]}") || return 4
   [ -n "$out" ] || return 0
   printf '%s\n' "$out" | sed "s|^$r/||"; return 1
 }
@@ -256,10 +371,16 @@ printf 'x=$(grep a "$f" | head -1)\n' > "$TMP/away/bad.sh"
 cp "$TMP/away/bad.sh" "$TMP/away/d/bad2.sh"; cp "$TMP/away/bad.sh" "$TMP/away/bad3.sh"
 ln -s "$TMP/away/bad.sh" "$T/scripts/link.sh"; ln -s "$TMP/away/d" "$T/scripts/linkdir"
 ln -s "$TMP/away/bad3.sh" "$T/tests/test-link.sh"
+cp "$TMP/away/bad.sh" "$T/scripts/test-grep-first-match.sh"   # this suite's name, elsewhere: scanned
+cp "$TMP/away/bad.sh" "$T/tests/test-grep-first-match.sh"     # this suite's own path: skipped
+printf "x='never closed\ny=1\n" > "$T/scripts/open.sh"
+printf "s = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/py.py"   # Python, read line by line: line 2
 res=$(verdict "$T" "$TMP/lint.py" 1 1); rc=$?
-[ "$rc" = 1 ] && [ "$(printf '%s\n' "$res" | tail -n +2 | LC_ALL=C sort | tr '\n' ' ')" = "scripts/link.sh:1 scripts/linkdir/bad2.sh:1 tests/test-link.sh:1 " ] \
-  && pass "control: symlinked files (scripts/, tests/) and a symlinked dir are scanned where they point" \
-  || fail "control: symlinks: rc $rc, '$res'"
+want="scripts/link.sh:1 scripts/linkdir/bad2.sh:1 scripts/open.sh:0: a ' opened at line 1 is still open at the end: the lint cannot read it scripts/py.py:2 scripts/test-grep-first-match.sh:1 tests/test-link.sh:1 "
+got=$(printf '%s\n' "$res" | tail -n +2 | LC_ALL=C sort | tr '\n' ' ')
+[ "$rc" = 1 ] && [ "$got" = "$want" ] \
+  && pass "control: symlinked files (scripts/, tests/) and a symlinked dir are scanned where they point; a file with this suite's name outside its path is scanned; a shell file ending inside a quote is reported, never passed; a Python file is read line by line (its own quoting reaches no further)" \
+  || fail "control: scan: rc $rc, got '$got', want '$want'"
 printf 'raise SystemExit(2)\n' > "$TMP/broken.py"
 verdict "$T" "$TMP/broken.py" 1 1 > /dev/null; rc=$?
 [ "$rc" = 4 ] && pass "control: a lint that fails is a failed scan (4), never a pass" || fail "control: a failing lint gave rc $rc"

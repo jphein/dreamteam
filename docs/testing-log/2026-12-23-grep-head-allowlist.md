@@ -133,3 +133,35 @@ Suite 8/0.
 carry · a comment's backslash carries · a marker in quoted text counts · `$#` starts a comment · a quoted `#` starts a
 comment · symlinks in scripts/ not followed · symlinks in tests/ not followed · a failed lint is a pass · a failed
 listing is a pass. 20 red, 0 still green, 0 not applied.
+
+## Cross-model round 2 (#630, CHANGES, four points)
+
+Each point was a lexer that read a line at a time missing shell's own rules: (2) a `#` after a quoted part
+(`'x'#suffix`) or an escaped space (`x\ #suffix`) was read as a comment; (3) backslash-newline was joined with a space,
+so `gre\`+`p` or `head -\`+`1` was missed; (4) quote state reset at every line, so a quote running over lines with a
+marker-like line inside excused a real pipeline; (5) the self-skip matched the suite's basename anywhere.
+
+**The lexer is now one pass over the whole file**, keeping word and quote state across lines: `'…'`, `$'…'`, `"…"` and
+`$( … )` nest (inside double quotes too, with `(` and `)` counted); a `#` that begins an unquoted word starts a comment
+that ends at its line; backslash-newline is removed with nothing in its place; a newline outside every context ends the
+command unless a pipe, `|&`, `||` or `&&` carries it; a heredoc's body is linted as text of its own, so a quote in it
+reaches no further. Two guards keep it honest: **a shell file that ends inside a quote is reported** (status 1, with the
+line the quote opened on), so a misread can never pass silently; and **a Python file is read one line at a time**, since
+its quoting is not shell's. The self-skip is by the suite's own path. On this tree no file ends inside a quote and none
+is hit; on main's tree it finds the same 30 lines as round 1's lint, line for line.
+
+**Fixture** 138 lines, 27 new (112 to 138). Found: `'x'#suffix`, `x\ #suffix`, `gre\`+`p`, `head -\`+`1`, a quote over
+three lines holding a marker-like line, the line after a heredoc whose body has an apostrophe, a heredoc body holding
+the shape, `"$(… | head -1)"`, the line after `"$(…)" # it's`, `$'it\'s'`, and a top-level pipe and `|&` carried over a
+newline and over comment lines. Against round 1's lint, 112, 113, 114, 116 and 118 are not found (suite 5/3).
+**Scan controls** (new in the tree control): a file named like this suite under `scripts/` is scanned; this suite's own
+path is skipped; a shell file ending inside a quote is reported; a Python file with `'it\'s'` on line 1 is hit at line 2.
+Suite 8/0.
+
+**Mutants** rewritten for the lexer: 29 red, 0 still green, 0 not applied. New: comments not cut · backslash-newline
+leaves a space · a pipe or `|&` at the end does not carry · a comment's backslash carries · a marker in quoted text
+counts · `$#` starts a comment · a `#` after a closing quote is a comment · an escaped space ends a word · a quote ends
+at its line · heredoc bodies not split off · heredoc bodies not linted · `"$( … )"` does not nest · `$'…'` is a plain
+quote · the self skip is by basename · an open quote at the end passes · Python lexed as shell. The two pipe-carry
+mutants were green until top-level carries were added to the fixture: every earlier carry sat inside `$( … )`, where a
+newline goes on anyway.
