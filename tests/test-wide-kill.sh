@@ -250,6 +250,25 @@ GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"pkill -f pytest"}}' | PATH
 if [ "$GRC" -eq 0 ]; then pass "the kill switch is the bypass for a failing detector"; else fail "kill switch with a failing detector → exit $GRC"; fi
 GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"ls -la; echo skill"}}' | PATH="$TMP/badpy:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" bash "$GUARD" 2>/dev/null || GRC=$?
 if [ "$GRC" -eq 0 ]; then pass "a command with no killer or listing never reaches the detector, failing or not"; else fail "ordinary command with a failing detector → exit $GRC"; fi
+# A READER THAT STOPS EARLY (Flow 1a2948f9): where SIGPIPE is ignored (a systemd unit, some hook runners), a printf
+# into a reader that has gone prints "printf: write error: Broken pipe" to stderr. A command bigger than a pipe
+# buffer makes it certain rather than a race: the failing judge exits unread, and grep -q stops at its first match.
+pad=$(printf '%*s' 100000 '' | tr ' ' x)
+GRC=0; jq -nc --arg c "pkill -f pytest # $pad" '{tool_name:"Bash",tool_input:{command:$c}}' | (trap '' PIPE; PATH="$TMP/badpy:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>"$TMP/err" || GRC=$?
+if [ "$GRC" -eq 2 ] && [ "$(wc -l < "$TMP/err")" -eq 1 ] && grep -q 'detector failed (exit 3, not a verdict)' "$TMP/err"; then pass "SIGPIPE ignored, a 100 kB command, the judge exits unread: still a BLOCK with ONE line"; else fail "SIGPIPE ignored, erroring judge, 100 kB → exit $GRC, $(wc -l < "$TMP/err") lines: $(grep -v 'detector failed' "$TMP/err" | head -c 200)"; fi
+mkdir -p "$TMP/okpy"; printf '#!/bin/sh\ncat > /dev/null\nexit 21\n' > "$TMP/okpy/python3"; chmod +x "$TMP/okpy/python3"
+# grep reads a whole line before it can match, so only a command of many lines (a heredoc) lets it stop early.
+GRC=0; jq -nc --arg c "pkill -f pytest"$'\n'"# $pad" '{tool_name:"Bash",tool_input:{command:$c}}' | (trap '' PIPE; PATH="$TMP/okpy:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>"$TMP/err" || GRC=$?
+if [ "$GRC" -eq 0 ] && [ ! -s "$TMP/err" ]; then pass "SIGPIPE ignored, a 100 kB two-line command whose first line matches: the early-stopping grep -q leaves stderr empty"; else fail "SIGPIPE ignored, early grep -q match, 100 kB two lines → exit $GRC, stderr: $(head -c 200 "$TMP/err")"; fi
+# …and the PRE-FILTER must not fail open: under pipefail a printf cut short by that grep made the pipeline fail,
+# and "|| exit 0" let the command through unjudged. A wide kill on line 1 of a 100 kB command is judged and
+# blocked, with SIGPIPE ignored (printf exits 1) and with it default (printf dies of the signal, 141).
+GRC=0; jq -nc --arg c "pkill -f pytest"$'\n'"# $pad" '{tool_name:"Bash",tool_input:{command:$c}}' | (trap '' PIPE; DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>/dev/null || GRC=$?
+if [ "$GRC" -eq 2 ]; then pass "SIGPIPE ignored: a wide kill on line 1 of a 100 kB command is still judged and blocked"; else fail "SIGPIPE ignored: wide kill + 100 kB second line → exit $GRC (the pre-filter failed open)"; fi
+GRC=0; jq -nc --arg c "pkill -f pytest"$'\n'"# $pad" '{tool_name:"Bash",tool_input:{command:$c}}' | (trap - PIPE; DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>/dev/null || GRC=$?
+if [ "$GRC" -eq 2 ]; then pass "SIGPIPE default: a wide kill on line 1 of a 100 kB command is still judged and blocked"; else fail "SIGPIPE default: wide kill + 100 kB second line → exit $GRC (the pre-filter failed open)"; fi
+GRC=0; printf 'not json but kill\n%s' "$pad" | (trap '' PIPE; DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>"$TMP/err" || GRC=$?
+if [ "$GRC" -eq 0 ] && [ ! -s "$TMP/err" ]; then pass "SIGPIPE ignored, 100 kB of malformed stdin: jq stops early, the guard fails open and stderr stays empty"; else fail "SIGPIPE ignored, 100 kB malformed stdin → exit $GRC, stderr: $(head -c 200 "$TMP/err")"; fi
 for t in jq grep cat bash dirname; do ln -s "$(command -v "$t")" "$TMP/nopy/$t" 2>/dev/null; done
 GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"pkill -f pytest"}}' | PATH="$TMP/nopy" DREAMTEAM_CONFIG="$TMP/on.json" "$(command -v bash)" "$GUARD" 2>/dev/null || GRC=$?
 GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"pkill -f pytest"}}' | PATH="$TMP/nopy" DREAMTEAM_CONFIG="$TMP/on.json" "$(command -v bash)" "$GUARD" 2>"$TMP/err" || GRC=$?

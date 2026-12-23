@@ -49,11 +49,16 @@ INPUT="$(cat 2>/dev/null || true)"
 case "$INPUT" in *kill*) ;; *) exit 0 ;; esac          # nearly every Bash call leaves here, before any fork
 command -v jq >/dev/null 2>&1 || exit 0
 TOOL=""; CMD=""
-{ IFS= read -r TOOL; CMD="$(cat)"; } < <(printf '%s' "$INPUT" | jq -r '(.tool_name // ""), (.tool_input.command // "")' 2>/dev/null) || true
+# Every printf into a reader that can stop early sends its own stderr away: where SIGPIPE is ignored (a systemd unit,
+# some hook runners) a gone reader makes bash print "printf: write error: Broken pipe", a second line on a block
+# message that must be one (Flow 1a2948f9). The reader's own exit status is what is judged, never printf's.
+{ IFS= read -r TOOL; CMD="$(cat)"; } < <(printf '%s' "$INPUT" 2>/dev/null | jq -r '(.tool_name // ""), (.tool_input.command // "")' 2>/dev/null) || true
 [ "$TOOL" = "Bash" ] || exit 0
 [ -n "$CMD" ] || exit 0
 # no killer and no listing in the text: nothing for the judge to find, so python is never started
-printf '%s' "$CMD" | grep -Eq '(pkill|killall|pgrep|pidof|(^|[^[:alnum:]_.-])ps[[:space:]])' || exit 0
+# A here-string, never a pipe: grep -q stops at its first match, and under pipefail the printf it cut short made
+# the pipeline fail, so "|| exit 0" let a wide kill on line 1 of a long command through unjudged (Flow 1a2948f9).
+grep -Eq '(pkill|killall|pgrep|pidof|(^|[^[:alnum:]_.-])ps[[:space:]])' <<<"$CMD" || exit 0
 
 ENFORCE=$(jq -r 'if .widekill.enforce == false then "false" else "true" end' "$CFG" 2>/dev/null || echo true)
 LOG="${DREAMTEAM_WIDEKILL_LOG:-$HOME/.claude/state/dreamteam/wide-kill-guard.log}"
@@ -76,7 +81,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "🛑 DREAMTEAM WIDE-KILL GUARD — python3 is missing, so this kill or listing command cannot be judged: blocked (kill switch: config widekill.enforce=false)" >&2
   exit 2
 fi
-printf '%s' "$CMD" | python3 -I "$ROOT/scripts/lib/widekill_text.py" 2>/dev/null
+printf '%s' "$CMD" 2>/dev/null | python3 -I "$ROOT/scripts/lib/widekill_text.py" 2>/dev/null
 JRC=$?
 # The detector's two verdicts are 20 (a wide kill) and 21 (judged, not one). EVERYTHING else is a failure: 1 is
 # what Python exits with on an uncaught exception, a syntax error or a failed import, and 0 would be a detector
