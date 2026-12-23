@@ -120,7 +120,9 @@ def commands(text, first=1):
         elif c == "(" and stack:
             stack.append(("(", line))
         elif c == ")" and stack:
-            stack.pop()
+            if stack.pop()[0] == "$(":     # the end of a substitution is part of a word ($(x)#y is one word)
+                code.append(c); i += 1; word_start, ops = False, ""
+                continue
         elif text.startswith("<<", i) and not text.startswith("<<<", i) and (i == 0 or text[i - 1] != "<"):
             m = HEREDOC.match(text, i)
             if m:
@@ -163,15 +165,16 @@ if args[:1] == ["--self"]:
 for path in args:
     if self_path and os.path.realpath(path) == self_path:
         continue   # this suite itself, by its path: its fixture holds the shape
+    shown = path.replace("\\", "\\\\").replace("\n", "\\n")   # one report line per hit, whatever the name holds
     try:
         text = open(path, encoding="utf-8", errors="surrogateescape").read()
     except OSError as e:
-        print(f"{path}:0: unreadable ({e.strerror})"); continue
+        print(f"{shown}:0: unreadable ({e.strerror})"); continue
     hits, open_ctx = scan(path, text)
     for s in hits:
-        print(f"{path}:{s}")
+        print(f"{shown}:{s}")
     if open_ctx:
-        print(f"{path}:0: a {open_ctx[0]} opened at line {open_ctx[1]} is still open at the end: the lint cannot read it")
+        print(f"{shown}:0: a {open_ctx[0]} opened at line {open_ctx[1]} is still open at the end: the lint cannot read it")
 PY
 hits() { python3 -I "$TMP/lint.py" "$@" | sed "s|^$ROOT/||"; }
 
@@ -317,12 +320,15 @@ grep x "$f" |&
 grep x "$f" |   # a comment
   # and a comment line
   head -1
+grep "$(printf x)"#suffix "$f" | head -1
+grep $(printf x)#suffix "$f" | head -1
+(true)#a comment after a subshell: grep x "$f" | head -1
 FX
-want=""; for n in $(seq 1 138); do case " 6 7 10 12 19 93 95 96 97 99 101 103 104 105 108 109 115 117 119 120 121 122 123 125 127 129 133 135 137 138 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
+want=""; for n in $(seq 1 141); do case " 6 7 10 12 19 93 95 96 97 99 101 103 104 105 108 109 115 117 119 120 121 122 123 125 127 129 133 135 137 138 141 " in *" $n "*) ;; *) want="$want$n " ;; esac; done
 got=$(hits "$TMP/fx.sh" | cut -d: -f2 | tr '\n' ' ')
-[ "$got" = "$want" ] && pass "fixture: 108 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern; #630 r1: a line carried on by a trailing | or |&, past a comment line too; a line after a comment ending in a backslash; a marker in quoted text; #630 r2: a # after a quoted part or an escaped space, a command name or option split by backslash-newline, a quote running over lines with a marker-like line in it, a quote in a heredoc body, a heredoc body holding the shape, \"\$( … )\" nesting, an escaped quote in \$'…', a top-level pipe or |& carried over a newline and over comment lines), a quoted | in a pattern, a continuation line (found at its first line), a grep bounded by -m1, \$# and a quoted ' #' (neither is a comment); not found: a || carried line with no head, heredoc bodies and their lines, pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
+[ "$got" = "$want" ] && pass "fixture: 110 shapes are found, every one a review round named (#622; #628 r1-r7: -o, counts, context, -z, files, globs, quoting, redirections, |&, and r7's grep with the word grep as its pattern; #630 r1: a line carried on by a trailing | or |&, past a comment line too; a line after a comment ending in a backslash; a marker in quoted text; #630 r2: a # after a quoted part or an escaped space, a command name or option split by backslash-newline, a quote running over lines with a marker-like line in it, a quote in a heredoc body, a heredoc body holding the shape, \"\$( … )\" nesting, an escaped quote in \$'…', a top-level pipe or |& carried over a newline and over comment lines; #630 r3: a # right after a closing \"\$( … )\" or \$( … )); a quoted | in a pattern, a continuation line (found at its first line), a grep bounded by -m1, \$# and a quoted ' #' (neither is a comment); not found: a # after a subshell's ), a || carried line with no head, heredoc bodies and their lines, pgrep, a comment, head -12, a marker with a reason, sed -n 1p, head with no grep" \
   || fail "fixture: expected lines '$want', got '$got'"
-grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 138 ] && pass "control: the fixture has its 138 lines" || fail "fixture lines: $(cat "$TMP/n")"
+grep -c . "$TMP/fx.sh" > "$TMP/n"; [ "$(cat "$TMP/n")" = 141 ] && pass "control: the fixture has its 141 lines" || fail "fixture lines: $(cat "$TMP/n")"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with
 # SIGPIPE ignored (as in heavy-run's units: grep's write fails, rc 2) and with it default (grep dies of it, 141); the same
@@ -351,10 +357,12 @@ done
 # verdict ROOT LINT [FLOOR_SH FLOOR_TESTS] prints a count line, then the hits. Status: 0 clean, 1 hits, 3 the listing
 # failed, 4 the lint itself failed, 5 under the floor. Only 0 is a pass: a scan that did not run never passes.
 verdict() {
-  local r=$1 lint=$2 fsh=${3:-20} fts=${4:-50} list out f nsh=0 nts=0
+  local r=$1 lint=$2 fsh=${3:-20} fts=${4:-50} out f nsh=0 nts=0
   local -a A
-  list=$( { find -L "$r/scripts" -type f ! -name '*.pyc' && find -L "$r/tests" -maxdepth 1 -type f -name '*.sh'; } | sort) || return 3
-  mapfile -t A <<< "$list"
+  # names NUL-delimited end to end: a name holding a newline is one file, never two (#630 r3)
+  { find -L "$r/scripts" -type f ! -name '*.pyc' -print0 && find -L "$r/tests" -maxdepth 1 -type f -name '*.sh' -print0; } \
+    | sort -z > "$TMP/list" || return 3
+  mapfile -d '' -t A < "$TMP/list"
   for f in "${A[@]}"; do case "$f" in "$r"/scripts/*.sh) nsh=$((nsh + 1)) ;; "$r"/tests/*) nts=$((nts + 1)) ;; esac; done
   echo "$nts test files, $nsh .sh of $((${#A[@]} - nts)) script files"
   [ "$nsh" -ge "$fsh" ] && [ "$nts" -ge "$fts" ] || return 5
@@ -375,11 +383,13 @@ cp "$TMP/away/bad.sh" "$T/scripts/test-grep-first-match.sh"   # this suite's nam
 cp "$TMP/away/bad.sh" "$T/tests/test-grep-first-match.sh"     # this suite's own path: skipped
 printf "x='never closed\ny=1\n" > "$T/scripts/open.sh"
 printf "s = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/py.py"   # Python, read line by line: line 2
+cp "$TMP/away/bad.sh" "$T/scripts/new"$'\n'"line.sh"   # a name holding a newline is one file, reported as one line
+printf ':\n' > "$T/scripts/new"                        # the two halves exist and are clean: they must not stand in for it
 res=$(verdict "$T" "$TMP/lint.py" 1 1); rc=$?
-want="scripts/link.sh:1 scripts/linkdir/bad2.sh:1 scripts/open.sh:0: a ' opened at line 1 is still open at the end: the lint cannot read it scripts/py.py:2 scripts/test-grep-first-match.sh:1 tests/test-link.sh:1 "
+want="scripts/link.sh:1 scripts/linkdir/bad2.sh:1 scripts/new\\nline.sh:1 scripts/open.sh:0: a ' opened at line 1 is still open at the end: the lint cannot read it scripts/py.py:2 scripts/test-grep-first-match.sh:1 tests/test-link.sh:1 "
 got=$(printf '%s\n' "$res" | tail -n +2 | LC_ALL=C sort | tr '\n' ' ')
 [ "$rc" = 1 ] && [ "$got" = "$want" ] \
-  && pass "control: symlinked files (scripts/, tests/) and a symlinked dir are scanned where they point; a file with this suite's name outside its path is scanned; a shell file ending inside a quote is reported, never passed; a Python file is read line by line (its own quoting reaches no further)" \
+  && pass "control: symlinked files (scripts/, tests/) and a symlinked dir are scanned where they point; a file with this suite's name outside its path is scanned; a shell file ending inside a quote is reported, never passed; a Python file is read line by line (its own quoting reaches no further); a name holding a newline is read as one file" \
   || fail "control: scan: rc $rc, got '$got', want '$want'"
 printf 'raise SystemExit(2)\n' > "$TMP/broken.py"
 verdict "$T" "$TMP/broken.py" 1 1 > /dev/null; rc=$?
