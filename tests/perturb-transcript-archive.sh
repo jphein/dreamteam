@@ -83,6 +83,12 @@ mutant "ssh may read stdin"            '"${SSH[@]}" -n "$RHOST" "$1" < /dev/null
 mutant "the key back in argv"          '--max-time 30 -K - --data-urlencode'          '--max-time 30 -K - -H "X-API-Key: $KEY" --data-urlencode'
 mutant "the key not escaped"           'kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}'        'kq=$KEY'
 mutant "a control character passes"    '[[ "$KEY" != *[[:cntrl:]]* ]] ||'             'true ||'
+mutant "the escape order swapped"      'kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}'        'kq=${KEY//\"/\\\"}; kq=${kq//\\/\\\\}'
+mutant "a NUL passes"                  '[ "$KEY_NUL" = 0 ] && [[' '[['
+mutant "NULs counted after \$( )"       "KEY_NUL=\$(sed -n 's/^PALACE_API_KEY=//p' \"\$PENV\" 2>/dev/null | head -n 1 | tr -cd '\\000' | wc -c)" 'KEY_NUL=$(printf %s "$KEY" | tr -cd "\000" | wc -c)'
+mutant "allexport left on"             'set +a; unset KEY kq'                          'unset KEY kq'
+mutant "an inherited export kept"      'set +a; unset KEY kq'                          'set +a'
+mutant "an inherited kq kept"          'set +a; unset KEY kq'                          'set +a; unset KEY'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]

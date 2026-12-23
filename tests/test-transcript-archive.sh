@@ -20,6 +20,7 @@ mkdir -p "$T/bin"
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 [ -z "${TA_TEST_CURLARGV:-}" ] || { printf '%s\n' "$@"; echo "--"; } >> "$TA_TEST_CURLARGV"
+[ -z "${TA_TEST_CURLENV:-}" ] || env >> "$TA_TEST_CURLENV"   # what curl inherits
 k=0; prev=""; for a in "$@"; do [ "$prev $a" != "-K -" ] || k=1; prev=$a; done
 if [ "$k" = 1 ]; then cfg=$(cat); [ -z "${TA_TEST_CURLCFG:-}" ] || printf '%s\n' "$cfg" >> "$TA_TEST_CURLCFG"
 elif [ "${TA_TEST_CURL_EATS:-0}" != 0 ]; then cat > /dev/null; fi   # a reader of stdin inside the loop
@@ -262,6 +263,83 @@ fresh keycr; printf 'PALACE_API_KEY=ab\rc\n' > "$C/penv"; : > "$C/cfg"
 EXTRA_ENV="TA_TEST_CURLCFG=$C/cfg" run --real; EXTRA_ENV=""
 if [ -s "$C/cfg" ]; then bad "a control character in the key: curl was called: $(cat -A "$C/cfg")"
 else kept "a control character in the key: no call, the file is kept" "control character"; fi
+# a NUL in the key: $( ) drops it, so the check must look at the raw line, not the value read into the shell
+fresh keynul; printf 'PALACE_API_KEY=ab\0c\n' > "$C/penv"; : > "$C/cfg"
+EXTRA_ENV="TA_TEST_CURLCFG=$C/cfg" run --real; EXTRA_ENV=""
+if [ -s "$C/cfg" ]; then bad "a NUL in the key: curl was called: $(cat -A "$C/cfg")"
+else kept "a NUL in the key: no call, the file is kept" "control character"; fi
+
+# 19. the key is never in a child's environment: not by allexport (SHELLOPTS in the environment turns on set -a),
+# not by an inherited exported KEY or kq (an assignment keeps the export flag). Control: curl ran and env was read.
+fresh keyallexport; printf 'PALACE_API_KEY=fixture-not-a-key\n' > "$C/penv"; : > "$C/env"
+EXTRA_ENV="TA_TEST_CURLENV=$C/env SHELLOPTS=allexport" run; EXTRA_ENV=""
+if grep -q '^PATH=' "$C/env" && ! grep -q 'fixture-not-a-key' "$C/env"; then ok "allexport does not put the key in curl's environment"
+else bad "allexport: key in curl env (or curl never ran): $(grep -c . "$C/env") lines"; fi
+fresh keyinherit; printf 'PALACE_API_KEY=fixture-not-a-key\n' > "$C/penv"; : > "$C/env"
+EXTRA_ENV="TA_TEST_CURLENV=$C/env KEY=inherited kq=inherited" run; EXTRA_ENV=""
+if grep -q '^PATH=' "$C/env" && ! grep -q 'fixture-not-a-key' "$C/env" && ! grep -qE '^(KEY|kq)=' "$C/env"; then
+  ok "an inherited exported KEY or kq is not passed on, and the key is not in curl's environment"
+else bad "inherited export: $(grep -E '^(KEY|kq)=' "$C/env" | sed 's/=.*/=…/' | tr '\n' ' ')"; fi
+
+# 20. real curl against a local server, inspected live: the server holds the request until the wrapper has read the
+# running curl's /proc cmdline and environ. Keys with a quote, a backslash and a trailing backslash must arrive exact.
+RCURL=$(command -v curl || true)
+if [ -z "$RCURL" ] || ! command -v python3 > /dev/null; then bad "real-curl case needs curl and python3 on PATH"
+else
+  mkdir -p "$T/rbin" "$T/srv"
+  cat > "$T/srv.py" <<'PY'
+import http.server, os, sys, time
+d = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(f"{d}/keys", "a", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(self.headers.get("X-API-Key", "<none>") + "\n")
+        open(f"{d}/got", "w").close()
+        for _ in range(200):
+            if os.path.exists(f"{d}/go"):
+                break
+            time.sleep(0.025)
+        b = b'{"exists":true,"drawers":12,"lag_s":0}\n'
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self, *a):
+        pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(f"{d}/port.tmp", "w") as f:
+    f.write(str(s.server_port))
+os.rename(f"{d}/port.tmp", f"{d}/port")
+s.serve_forever()
+PY
+  cat > "$T/rbin/curl" <<'EOF'
+#!/usr/bin/env bash
+# start the real curl, wait until the server holds its request, read the live process, then let the server answer
+exec 3<&0
+"$TA_REAL_CURL" "$@" <&3 & p=$!
+for _ in $(seq 200); do [ -e "$TA_SRV/got" ] && break; sleep 0.025; done
+tr '\0' '\n' < "/proc/$p/cmdline" > "$TA_SRV/argv" 2>/dev/null
+tr '\0' '\n' < "/proc/$p/environ" > "$TA_SRV/env" 2>/dev/null
+: > "$TA_SRV/go"
+wait "$p"
+EOF
+  chmod +x "$T/rbin/curl"
+  python3 -I "$T/srv.py" "$T/srv" & SRVPID=$!
+  for _ in $(seq 200); do [ -s "$T/srv/port" ] && break; sleep 0.025; done
+  PORT=$(cat "$T/srv/port" 2>/dev/null || true)
+  n=0
+  for k in 'a"b\c' 'end\' '"\\"' 'plain-fixture-key'; do
+    n=$((n + 1)); fresh "realcurl$n"; printf 'PALACE_API_KEY=%s\n' "$k" > "$C/penv"
+    rm -f "$T/srv/got" "$T/srv/go" "$T/srv/keys" "$T/srv/argv" "$T/srv/env"
+    EXTRA_ENV="PATH=$T/rbin:$PATH HOME=$C TA_REAL_CURL=$RCURL TA_SRV=$T/srv TA_PALACE_URL=http://127.0.0.1:$PORT \
+      http_proxy= HTTP_PROXY= all_proxy= ALL_PROXY= NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 SHELLOPTS=allexport KEY=inherited kq=inherited" run
+    EXTRA_ENV=""
+    if [ -n "$PORT" ] && [ "$(cat "$T/srv/keys" 2>/dev/null)" = "$k" ] && grep -q "would archive .*$SID.jsonl" <<<"$OUT" \
+       && grep -q '^-K$' "$T/srv/argv" && grep -q '^PATH=' "$T/srv/env" \
+       && ! grep -qF -- "$k" "$T/srv/argv" && ! grep -qF -- "$k" "$T/srv/env"; then
+      ok "real curl $n: the server got the key exact; the live curl's argv and environ do not hold it"
+    else bad "real curl $n (port=$PORT rc=$RC): keys=$(cat -A "$T/srv/keys" 2>/dev/null) argv-lines=$(grep -c . "$T/srv/argv" 2>/dev/null) | $OUT"; fi
+  done
+  kill "$SRVPID" 2>/dev/null; wait "$SRVPID" 2>/dev/null
+fi
 
 echo "transcript-archive: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

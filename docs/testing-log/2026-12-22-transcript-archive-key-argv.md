@@ -22,3 +22,27 @@ stdin; curl now reads a printf pipe and ssh runs `-n` with `</dev/null`; the not
 
 **Not covered:** the key still lives in an unexported shell variable of the script and passes through a pipe to curl;
 neither is visible through `ps`. A same-user process can read curl's memory, as before.
+
+## Review round 1 (cross-model, CHANGES): three points fixed, one moved to its own row
+
+1. **The key could reach a child's environment.** An inherited exported `KEY` or `kq` keeps its export flag through an
+   assignment, and allexport (`set -a`, or `SHELLOPTS=allexport` in the environment) exports every assignment. The
+   script now runs `set +a; unset KEY kq` before it reads the key. Section 19: the curl stub records its environment
+   (`TA_TEST_CURLENV`); with `SHELLOPTS=allexport`, and with `KEY` and `kq` exported, the key and those names are absent
+   (control: the dump holds `PATH=`).
+2. **A NUL in the key passed the control check**, because `$( )` drops a NUL before the value is seen. The raw line is
+   now counted for NULs first (`tr -cd '\000' | wc -c`), and a key holding one is refused like any control character:
+   no call, the file is kept with the reason.
+3. **A real curl, inspected live.** Section 20 starts a throwaway HTTP server on 127.0.0.1 that holds each request
+   until a wrapper has read the running curl's `/proc/<pid>/cmdline` and `/proc/<pid>/environ`, then answers. Four
+   fixture keys (`a"b\c`, `end\`, `"\\"`, a plain one), with allexport and an inherited `KEY`/`kq` set: the server
+   receives each key exact, the run uses its answer, and neither the live argv nor the live environment holds the key
+   (control: argv holds `-K`, the environment `PATH=`).
+4. **The source can change between the post-copy check and `rm`** (a writer appending in that window loses the
+   appended bytes). That is #592's design, not this change; it is Flow row fa909e8d.
+
+**Red first:** at b96a63a0 the suite is 32/7 (the NUL case, both environment cases, and the four real-curl runs through
+allexport); with the fixes 39/0.
+
+**Mutants (round 1):** 36, all red, 0 not applied. New: the escape order swapped · a NUL passes · NULs counted after
+`$( )` · allexport left on · an inherited export kept · an inherited kq kept.
