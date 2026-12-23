@@ -60,6 +60,7 @@ mutant "an empty artifact passes"       'elif [ ! -s "$a" ]; then echo'         
 mutant "artifact check overrides a fail" 'if [ "$r" = 0 ]; then   # --expect-artifact'      'if true; then   # --expect-artifact'
 mutant "detach drops the artifacts"     'do AGAIN+=(--expect-artifact "$a"); done'         'do :; done'
 mutant "--host drops the artifacts"     'do run="$run --expect-artifact $(q "$a")"; done'  'do :; done'
+mutant "mise shim resolve check skipped" 'if [ "$shim" = 1 ]; then'                         'if false; then'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]

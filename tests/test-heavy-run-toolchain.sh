@@ -158,6 +158,34 @@ OUT=$(bash "$S" --wait 5 --expect-artifact "" -- true 2>&1); RC=$?
 art -- bash -c 'true'
 [ "$RC" = 0 ] && ok "no --expect-artifact: a job that builds nothing is still the job's own 0" || bad "no flag (rc $RC)"
 
+# 12. a compiler behind a mise shim must resolve: a shim with no version set for its tool exits nonzero ("No version is
+#     set for shim"), and type -P alone found it, so the job ran and printed the error while the run said 0. Now the
+#     preflight asks the shim for its version and refuses with 69, naming the shim; a shim that resolves runs as before;
+#     a real binary (not a shim) is not asked, as before.
+noshim() {   # a mise shim for $1 that names no version, as mise prints it
+  printf '#!/bin/sh\necho "mise ERROR No version is set for shim: %s" >&2\nexit 1\n' "$1" > "$HOME/.local/share/mise/shims/$1"
+  chmod +x "$HOME/.local/share/mise/shims/$1"
+}
+tools cargo; noshim go
+runit -- bash "$T/build.sh"
+if [ "$RC" = 69 ] && grep -q 'mise shim' <<<"$OUT" && grep -q 'no version' <<<"$OUT" && grep -q 'CMD not run' <<<"$OUT" && [ ! -e out ]; then
+  ok "a go job whose go is a mise shim with no version: 69, the line names the shim, CMD never runs"
+else bad "unresolved go shim (rc $RC; $OUT)"; fi
+runit --small -- go version
+[ "$RC" = 69 ] && grep -q 'mise shim' <<<"$OUT" && ok "the same as CMD words with --small" || bad "unresolved go shim, CMD words (rc $RC; $OUT)"
+# a shim reached through a symlink to the mise binary, as mise installs them (the shim's own name is not 'go' there)
+tools cargo; mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\necho "mise ERROR No version is set for shim: $(basename "$0")" >&2\nexit 1\n' > "$HOME/.local/bin/mise"
+chmod +x "$HOME/.local/bin/mise"; mkdir -p "$T/lshims"; ln -sf "$HOME/.local/bin/mise" "$T/lshims/go"
+HEAVY_RUN_TOOLPATH="$T/lshims:$HOME/.cargo/bin" runit -- bash "$T/build.sh"
+[ "$RC" = 69 ] && grep -q 'mise shim' <<<"$OUT" && [ ! -e out ] && ok "a symlinked shim (-> mise) with no version: 69" || bad "symlinked unresolved shim (rc $RC; $OUT)"
+rm -rf "$T/lshims"
+# a shim that resolves runs the job as before (case 1 covers it too); a real binary that fails --version is not asked
+tools cargo go
+printf '#!/bin/sh\n[ "$1" = --version ] && exit 3\necho "cargo-stub $*"\n' > "$HOME/.cargo/bin/cargo"; chmod +x "$HOME/.cargo/bin/cargo"
+runit -- bash "$T/build.sh"
+[ "$RC" = 0 ] && grep -q '^cargo-stub build --release$' out/cargo.txt 2>/dev/null && grep -q '^go-stub build ./...$' out/go.txt 2>/dev/null \
+  && ok "a resolving shim and a real binary run as before (the binary is not asked for its version)" || bad "resolving shim / real binary (rc $RC; $OUT)"
+
 # 9. --probe runs no job and asks for no compiler
 tools none
 bash "$S" --probe > /dev/null 2>&1; [ $? = 0 ] && ok "--probe unaffected" || bad "--probe unaffected"
