@@ -22,7 +22,13 @@
 #   "trust me, it's green" flag would merge straight through a force-push landed
 #   between the caller's gate and this merge; comparing the sha closes that race
 #   AND saves a check-runs round trip, so it is both cheaper and safer than the
-#   double gate it replaces.
+#   double gate it replaces. It must be the FULL 40-hex sha (either case): anything shorter or longer is a usage error
+#   (exit 2) before any API call (friction row 2026-11-10 22:5x: a 7-char sha reached GitHub's sha guard, which
+#   refused it with a 422, and the job that printed the refusal exited 0).
+#
+# The merge counts only when the API says so: a non-zero exit of the merge call, or an answer without merged:true,
+#   exits 3 and prints what GitHub said (same row). The head sha read from the API is that call's sha guard, so it
+#   must be 40 hex too (exit 3).
 #
 # --method squash|merge (default squash; friction row 2026-12-15 21:56): `merge` keeps a merge commit, for a repo whose
 #   history must show its branches (teamclaude's upstream-sync merges). Anything else, rebase included, is a usage
@@ -56,7 +62,10 @@ while [ $# -gt 0 ]; do
     --gated-sha)     [ $# -ge 2 ] || usage; GATED_SHA="$2"; shift 2
                      # a sha, never the next flag: `--gated-sha --dry-run` must not eat --dry-run (xreview #471 r1)
                      # (any other value that is not the head just re-gates, below)
-                     case "$GATED_SHA" in ''|-*) usage ;; esac ;;
+                     case "$GATED_SHA" in ''|-*) usage ;; esac
+                     # the full sha only (friction row 2026-11-10 22:5x); upper case is the same sha
+                     [[ "$GATED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "pr-merge.sh: --gated-sha needs the full 40-hex head sha (got ${#GATED_SHA} chars: '${GATED_SHA:0:48}')" >&2; usage; }
+                     GATED_SHA=${GATED_SHA,,} ;;
     --method)        [ $# -ge 2 ] || usage; METHOD="$2"; shift 2
                      case "$METHOD" in squash|merge) ;; *) usage ;; esac ;;
     --gate-rc)       [ $# -ge 2 ] || usage; GATE_RC="$2"; HAS_RC=1; shift 2
@@ -93,6 +102,8 @@ case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
 meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha] | @tsv' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
 IFS=$'\t' read -r title number branch base headsha <<< "$meta"
+# the head is the merge call's sha guard: a short or odd one would be refused by GitHub, or worse, read as a prefix
+[[ "$headsha" =~ ^[0-9a-f]{40}$ ]] || { echo "NOT MERGED: the head sha of $repo#$pr is not 40 hex ('${headsha:0:48}'): cannot pin the merge to it" >&2; exit 3; }
 
 # SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
 # merged on a lane's own gate; friction row 0caf645). Infra, security, vault and CI changes merge ONLY on a Sen stamp or
@@ -114,8 +125,14 @@ nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) 
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
 if [ "$nchanged" -le 300 ]; then
-  files=$("$GH" api --paginate "repos/$repo/compare/$base...$headsha" --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+  # ONE request, validated and read by one jq program (xreview #585 r1+r2). The compare endpoint lists the whole
+  # diff (at most 300 files) on its first page; --paginate pages the COMMITS, and a later page carries no .files
+  # (eyeplus#7, 163 commits, 2026-12-21: '.files[]' errored there and the gate failed closed on a 46-file PR), so it is
+  # not paginated. The answer must be a file array of exactly the PR's changed_files, each entry an object with a
+  # non-empty string filename (and previous_filename, when present, a non-empty string); any other shape is a jq
+  # error and refuses. A probe and a second read would be two answers: the one validated must be the one used.
+  files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>/dev/null) \
+    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)" >&2; exit 3; }
 else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
     || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
@@ -173,9 +190,23 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
-msha=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
-  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '.sha' 2>/dev/null) \
-  || { echo "NOT MERGED: the merge API rejected $repo#$pr (conflict, protection, or already merged)" >&2; exit 3; }
+# The verdict is the call's exit code AND merged:true in its answer: a wrapper that swallows the status must not
+# turn a refusal into a MERGED line. On a refusal gh prints the raw body on stdout and "gh: <message> (HTTP <code>)" on
+# stderr; both are kept and shown (friction row 2026-11-10 22:5x: the refusal was printed, the exit was 0).
+# stderr apart from stdout, so a warning on stderr cannot stand in front of the answer
+merr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the merge answer" >&2; exit 3; }
+mout=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
+  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>"$merr_f")
+mrc=$?
+merr=$(cat "$merr_f" 2>/dev/null); rm -f "$merr_f"
+mline=${mout%%$'\n'*}
+if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
+  echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2
+  said=$(printf '%s\n%s\n' "$mout" "$merr" | tr '\t' ' ' | grep -v '^[[:space:]]*$' | head -n 6 | cut -c1-300)
+  printf '%s\n' "${said:-(nothing)}" | sed 's/^/  /' >&2
+  exit 3
+fi
+msha=${mline##*$'\t'}   # the merge commit GitHub created: its own answer (a merged:true reply without one posts nothing)
 
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
 echo "MERGED $repo#$pr into $base by $LABEL — new $base head: ${newsha:0:8}"

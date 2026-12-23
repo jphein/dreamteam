@@ -148,5 +148,15 @@ out=$(PATH="$TMP/gitstub:$PATH" python3 "$S" --root "$T" --no-size 2>"$TMP/summa
 [ "$(wc -l < "$TMP/git-env.log")" = 2 ] && ok "partial clone: only rev-parse and the config read ran (2 git calls)" || bad "partial clone git calls: $(wc -l < "$TMP/git-env.log")"
 grep -q "dirs not fully measured: 1 " "$TMP/summary4" && ok "partial clone counts as not fully measured" || bad "summary4: $(cat "$TMP/summary4")"
 
+# --- #246 note 1: a rename in the WORKTREE position (" R", git shows it for an intent-to-add file after a mv) also
+# carries its source path as a second -z entry; that path is not an entry of its own, so dirty is 1, not 2
+RN="$TMP/rn"; mkdir -p "$RN"
+g init "$RN/wtrename"; echo content-long-enough > "$RN/wtrename/original-name.txt"
+g -C "$RN/wtrename" add original-name.txt; g -C "$RN/wtrename" commit -m one
+mv "$RN/wtrename/original-name.txt" "$RN/wtrename/renamed-file.txt"; g -C "$RN/wtrename" add -N renamed-file.txt
+[ "$(git -C "$RN/wtrename" status --porcelain=v1 -z | head -c 3)" = " R " ] && ok "fixture: git reports the rename in the worktree position ( R)" || bad "fixture: no worktree-side rename: $(git -C "$RN/wtrename" status --porcelain=v1 | head -2)"
+rout=$(python3 -I "$S" --root "$RN" 2>/dev/null)
+rcol() { awk -F'\t' -v n="$1" -v c="$2" 'NR==1{for(i=1;i<=NF;i++)h[$i]=i} $1==n{print $h[c]}' <<< "$rout"; }
+[ "$(rcol wtrename dirty)|$(rcol wtrename untracked)" = "1|0" ] && ok "a worktree-side rename is ONE dirty entry, its source path is not counted again" || bad "worktree rename: dirty=$(rcol wtrename dirty) untracked=$(rcol wtrename untracked)"
 echo "----"; echo "sync-inventory: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
