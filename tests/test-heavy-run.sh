@@ -1167,12 +1167,14 @@ touch "$T/rel20c"; wait $BG $W1 2>/dev/null; BG=""; unset HEAVY_RUN_SMALL_LOCK
 # 21. the job record (Flow 4c8b80bf): one line per job in HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log)
 JL="$T/jr/jobs.log"; JLK="$T/jrlock"
 jl() { grep -F " who=$1 " "$JL" 2>/dev/null; }
-# 21a. a run that holds: host, who, class, queue 0, no holder, wait 0, its run seconds, its own exit, its cmd
+# 21a. a run that holds: host, who, class, queue 0, no holder, wait 0 or 1, its run seconds, its own exit, its cmd.
+# wait= is whole seconds (SECONDS at entry and at the lock), so a run that never waited reads wait=1 when the two land
+# in different seconds, as on a loaded gate host (gpu0 12-23: red in 2 of 4 runs; Flow d0d59b25): bound it, never =0.
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-a -- bash -c 'sleep 1; exit 3'; rc=$?
 l=$(jl jr-a)
 [ $rc -eq 3 ] && [ "$(jl jr-a | wc -l)" -eq 1 ] && ok "record: one line for a run, and its status still comes back (3)" || bad "record: rc $rc lines [$(jl jr-a)]"
-[[ "$l" =~ ^end=20[0-9-]{8}T[0-9:]{8}[-+][0-9]{4}\ host=[^\ ]+\ who=jr-a\ class=heavy\ queue=0\ holder=-\ wait=0\ run=[1-9][0-9]*\ exit=3\ cmd=bash\ -c\ sleep\ 1\;\ exit\ 3$ ]] \
-  && ok "record: end, host, who, class, queue 0, holder -, wait 0, run >=1 s, exit 3, cmd" || bad "record line: [$l]"
+[[ "$l" =~ ^end=20[0-9-]{8}T[0-9:]{8}[-+][0-9]{4}\ host=[^\ ]+\ who=jr-a\ class=heavy\ queue=0\ holder=-\ wait=[01]\ run=[1-9][0-9]*\ exit=3\ cmd=bash\ -c\ sleep\ 1\;\ exit\ 3$ ]] \
+  && ok "record: end, host, who, class, queue 0, holder -, wait 0 or 1, run >=1 s, exit 3, cmd" || bad "record line: [$l]"
 # 21b. a waiter behind a holder and a queued run: queue 1 at entry, the holder named, its wait counted; the give-up is a line too
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold -- sleep 3 & BG=$!
 waitfor "[ -s '$JLK.holder' ]" || bad "record: the holder never took the lock"
@@ -1181,7 +1183,7 @@ waitfor "[ -n \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the firs
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 0 --who jr-busy -- true 2>/dev/null; rc=$?
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q2 -- true 2>/dev/null; rc2=$?
 wait $BG $Q1 2>/dev/null; BG=""
-[ $rc -eq 75 ] && [[ "$(jl jr-busy)" =~ \ queue=1\ holder=jr-hold\ wait=0\ run=0\ exit=75\ cmd=true$ ]] \
+[ $rc -eq 75 ] && [[ "$(jl jr-busy)" =~ \ queue=1\ holder=jr-hold\ wait=[01]\ run=0\ exit=75\ cmd=true$ ]] \
   && ok "record: a --wait 0 give-up is a line: queue 1, the holder named, run 0, exit 75" || bad "record give-up: rc $rc [$(jl jr-busy)]"
 [ $rc2 -eq 0 ] && [[ "$(jl jr-q2)" =~ \ queue=1\ holder=jr-hold\ wait=[1-9][0-9]*\ run=0\ exit=0\ cmd=true$ ]] \
   && ok "record: a waiter behind a queued run: queue 1 at entry, the holder named, its wait counted" || bad "record waiter: rc $rc2 [$(jl jr-q2)]"
