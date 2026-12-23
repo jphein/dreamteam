@@ -54,7 +54,7 @@ mutate "r4: the value of --directories is not read" "$G" '*=*) dir_ok "${w#*=}" 
 mutate "r4: rec, a prefix of recurse, is excused" "$G" 'rea|read|s|sk|ski|skip) return 0' 'rec|rea|read|s|sk|ski|skip) return 0'
 mutate "r5: \$'…' quoting is excused" "$G" '  [ -z "$ODD" ] || return 1' '  :'
 mutate "r5: a redirection target is read as a word" "$G" '              redir=1 ;;' '              ;;'
-mutate "r5: the fd number of 2> is read as a word" "$G" 'then rfd=$w; w= have= g= qd=' 'then rfd=$w; end_word'
+mutate "r5: the fd number of 2> is read as a word" "$G" 'then rfd=$((10#$w)); w= have= g= qd=' 'then rfd=$((10#$w)); end_word'
 mutate "r5: two file operands are excused" "$G" '  [ "$ops" -le 1 ] && [ "$count" = 1 ]' '  [ "$count" = 1 ]'
 mutate "r5: an unquoted glob is excused" "$G" '[*?[]) w+=$ch; have=1; g=1 ;;' '[*?[]) w+=$ch; have=1 ;;'
 mutate "r5: an unquoted brace is excused" "$G" "'{') [ \"\${t:i-1:1}\" = '\$' ] || g=1; w+=\$ch; have=1 ;;" "'{') w+=\$ch; have=1 ;;"
@@ -92,8 +92,10 @@ mutate "scripts: callwatch docker id comes back (one of two)" scripts/gpu/callwa
 mutate "a bounded grep earlier on the line excuses a later one" "$G" "grep\\b((?:(?!(?<![\\w-])grep\\b)(?:[^|;&]|[<>]&|&>))*)" "grep\\b((?:[^|;&]|[<>]&|&>)*)"
 mutate "#628 r1: stderr may go anywhere (2>/dev/stdout, 2>&1)" "$G" '[ "$w" = /dev/null ] || ODD=1' ':'
 mutate "#628 r1: the shape stops at the & of 2>&1" "$G" '(?:[^|;&]|[<>]&|&>))*)\|' '(?:[^|;&]))*)\|'
-mutate "#628 r1: &> does not redirect stderr" "$G" "rfd=all; w= have= g= qd=" "rfd=1; w= have= g= qd="
+mutate "#628 r1: &> does not redirect stderr" "$G" "then rfd=all; amp=" "then rfd=1; amp="
 mutate "#628 r1: >&word does not redirect stderr" "$G" "&& rfd=dup1" "&& :"
+mutate "#628 r2: 02> is not read as fd 2" "$G" 'rfd=$((10#$w)); w= have= g= qd=' 'rfd=$w; w= have= g= qd='
+mutate "#628 r2: &> glued to a word is not an operator" "$G" "if [ \"\${t:i+1:1}\" = '>' ]; then end_word; amp=1; else" "if false; then end_word; amp=1; else"
 mutate "the scan no longer reaches scripts/" "$G" 'find "$ROOT/scripts" -type f' 'find "$ROOT/scripts/NEVER" -type f'
 echo "---"
 echo "$red red, $green still green, $na not applied, $herr harness errors"
