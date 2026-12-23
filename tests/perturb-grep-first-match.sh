@@ -95,6 +95,8 @@ mutate "#628 r1: the shape stops at the & of 2>&1" "$G" '(?:[^|;&]|[<>]&|&>))*)\
 mutate "#628 r1: &> does not redirect stderr" "$G" "then rfd=all; amp=" "then rfd=1; amp="
 mutate "#628 r1: >&word does not redirect stderr" "$G" "&& rfd=dup1" "&& :"
 mutate "#628 r2: 02> is not read as fd 2" "$G" 'rfd=$((10#$w)); w= have= g= qd=' 'rfd=$w; w= have= g= qd='
+mutate "#628 r3: a pending target is read as the next operator's fd (2>&1>f)" "$G" '              if [ -n "$redir" ] && [ -n "$have" ]; then end_word; fi
+' ''
 mutate "#628 r2: &> glued to a word is not an operator" "$G" "if [ \"\${t:i+1:1}\" = '>' ]; then end_word; amp=1; else" "if false; then end_word; amp=1; else"
 mutate "the scan no longer reaches scripts/" "$G" 'find "$ROOT/scripts" -type f' 'find "$ROOT/scripts/NEVER" -type f'
 echo "---"
