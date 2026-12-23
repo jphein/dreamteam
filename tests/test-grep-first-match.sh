@@ -120,6 +120,9 @@ split_words() {
       [[:space:]]) end_word ;;
       '$') case "${t:i+1:1}" in "'"|'"') ODD=1 ;; esac; w+=$ch; have=1 ;;
       [\<\>]) # 2>: a bare unquoted number before the operator is its fd and goes with it; '2'< is a file, then a <
+              # <( ) and >( ) are process substitutions, file operands whose number and content the walker does not
+              # read: never excused
+              if [ "${t:i+1:1}" = '(' ]; then ODD=1; fi
               # a target still being read ends here first: in 2>&1>/dev/null the 1 is 2>&'s target, not >'s fd
               if [ -n "$redir" ] && [ -n "$have" ]; then end_word; fi
               if [ -n "$amp" ]; then rfd=all; amp=                                  # &> and &>>: both
@@ -282,10 +285,12 @@ cc=$(grep -m1 -o x "$f" >|/dev/stdout | head -1)
 cd=$(grep -m1 -J x |& head -1)
 ce=$(grep -m1 -J x 2>/dev/null |& head -1)
 cf=$(grep -m1 x "$f" 2>|/dev/null | head -1)
+cg=$(grep -m1 '^' <(echo) <(echo) | head -1)
+ch=$(grep -m1 x "$f" 2> >(cat) | head -1)
 FX
 got=$(hits "$TMP/fx.sh"); got=$(cut -d: -f2 <<<"$got" | tr '\n' ' ')
-want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 68 69 70 71 72 73 76 77 78 79 80 81 82 "
-[ "$got" = "$want" ] && pass "fixture: the 58 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file; #628 r1: stderr into the pipe by 2>/dev/stdout, 2>&1 (the shape now sees a & in a redirection), >&/dev/stdout, &>/dev/stdout; r2: 02>/dev/stdout, x&>/dev/stdout with no space; r3: 2>&1>/dev/null; r4: 2>|/dev/stdout, -o into >|/dev/stdout, |& head, 2>/dev/null |& head), the 25 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; r6: a bare 2< is an fd; 2>/dev/null >&2 and &>/dev/null; 2>|/dev/null)" \
+want="1 2 3 4 5 11 13 14 16 17 18 20 21 22 23 24 25 26 27 28 29 31 32 33 34 35 36 37 38 44 45 46 47 48 49 52 53 54 55 56 57 60 64 65 66 68 69 70 71 72 73 76 77 78 79 80 81 82 84 85 "
+[ "$got" = "$want" ] && pass "fixture: the 60 unbounded shapes are found (lines $want: no count, -m1 with -o, -m5, -m10, a quoted 'x -m1', -h over files, a marker with no reason, a later grep after a bounded one, -A/-C/-B/--context/-NUM context, -z, -l, a clustered -nA3; r3: -1A200000, --after=, -n5, -e'x' -o, --only, the ambiguous --c=3, -V, a later -m5; r4: a quoted '-o' and \"-m5\", -d recurse, --directories=recurse, -drec, --dir=rec, an escaped \\-o; r5: \$'-o', a redirection target -m1, two files, a glob, a brace, -e with two files, -A 5 over stdin; the quoted, escaped and \$'' options read stdin so no file count hides them; r6: -e {x,-o} and -e{x,-o} over stdin, a quoted '2' before < as a second file; #628 r1: stderr into the pipe by 2>/dev/stdout, 2>&1 (the shape now sees a & in a redirection), >&/dev/stdout, &>/dev/stdout; r2: 02>/dev/stdout, x&>/dev/stdout with no space; r3: 2>&1>/dev/null; r4: 2>|/dev/stdout, -o into >|/dev/stdout, |& head, 2>/dev/null |& head; r5: <(echo) <(echo), 2> >(cat)), the 25 others are not (-m1 -n -i, --max=1 --null, -e -o and -- -o as patterns, -m 1 with --regexp x, a quoted 'a -o b', -d skip, --directories=read; r5: 2>/dev/null, -e x -e y over one file, \${f}, <\"\$f\", -- -x; r6: a bare 2< is an fd; 2>/dev/null >&2 and &>/dev/null; 2>|/dev/null)" \
   || fail "fixture: expected lines '$want', got '$got'"
 
 # The fact behind the rule, shown: -m1 -o over ONE line holding many matches still breaks on an early head, with

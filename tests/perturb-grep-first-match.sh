@@ -97,6 +97,7 @@ mutate "#628 r1: >&word does not redirect stderr" "$G" "&& rfd=dup1" "&& :"
 mutate "#628 r2: 02> is not read as fd 2" "$G" 'rfd=$((10#$w)); w= have= g= qd=' 'rfd=$w; w= have= g= qd='
 mutate "#628 r3: a pending target is read as the next operator's fd (2>&1>f)" "$G" '              if [ -n "$redir" ] && [ -n "$have" ]; then end_word; fi
 ' ''
+mutate "#628 r5: a process substitution is read as a redirection" "$G" "if [ \"\${t:i+1:1}\" = '(' ]; then ODD=1; fi" ':'
 mutate "#628 r4: the shape stops at the | of >|" "$G" '|&>|>\|))*)' '|&>))*)'
 mutate "#628 r4: the tokenizer leaves the | of >| in the target" "$G" '[[ ${t:i+1:1} == [\<\>\&\|] ]]' '[[ ${t:i+1:1} == [\<\>\&] ]]'
 mutate "#628 r4: the shape does not see |& head" "$G" '\|&?\s*head' '\|\s*head'
