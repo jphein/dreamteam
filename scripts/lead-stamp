@@ -64,7 +64,8 @@ THE LIMIT, stated (Sen 12:03): the lead and every lane run as one Unix user with
 read this key. The signature makes an accidental stamp impossible and leaves evidence of a deliberate one; it is not
 proof against a forger. scripts/stamp-guard.sh is the speed bump in front of the key and the stamp shape.
 
-Env: GH (default gh), XREVIEW (default ~/.claude/scripts/xreview), AGENT_MAIL (default agent-mail), LEAD_STAMP_KEY
+Env: GH (default gh), XREVIEW (default ~/.claude/scripts/xreview), AGENT_MAIL (default agent-mail),
+AGENT_MAIL_TIMEOUT (seconds, in (0, 3600], default 60; anything else is exit 6), LEAD_STAMP_KEY
 (default ~/.config/lead-stamp/id_ed25519), LEAD_WATCHDOG_STATE, TMUX_PANE, LEAD_TMUX_SOCKET.
 Exit: 0 ok · 3 refused · 4 posted but the read-back did not verify · 6 posted and verified, but the lane's mail failed
 · 22 usage · 5 a tool failed (gh, ssh-keygen).
@@ -73,6 +74,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import re
 import socket
@@ -397,14 +399,20 @@ def mail_lane(lane: str, target: str, sha: str, dry: bool) -> int:
         print(f"mail {lane}: {text}")
         return 0
     am = os.environ.get("AGENT_MAIL", "agent-mail")
+    raw = os.environ.get("AGENT_MAIL_TIMEOUT") or "60"
     try:
-        p = subprocess.run([am, "send", lane, text], capture_output=True, text=True,
-                           timeout=float(os.environ.get("AGENT_MAIL_TIMEOUT") or 60))
-        rc, why = p.returncode, (p.stderr or p.stdout).strip()[:160]
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        rc, why = -1, f"{exc.__class__.__name__}: {exc}"[:160]
-    except ValueError as exc:   # AGENT_MAIL_TIMEOUT not a number
-        rc, why = -1, f"AGENT_MAIL_TIMEOUT: {exc}"[:160]
+        secs = float(raw)
+    except ValueError:
+        secs = math.nan
+    if not (math.isfinite(secs) and 0 < secs <= 3600):
+        # nan, inf, zero, negative or over an hour: a bad setting takes the not-mailed path, never a traceback
+        rc, why = -1, f"AGENT_MAIL_TIMEOUT {raw[:40]!r} is not a number of seconds in (0, 3600]"
+    else:
+        try:
+            p = subprocess.run([am, "send", lane, text], capture_output=True, text=True, timeout=secs)
+            rc, why = p.returncode, (p.stderr or p.stdout).strip()[:160]
+        except (OSError, subprocess.TimeoutExpired, ValueError, OverflowError) as exc:
+            rc, why = -1, f"{exc.__class__.__name__}: {exc}"[:160]
     if rc == 0:
         print(f"lead-stamp: mailed {lane}: {text}")
         return 0

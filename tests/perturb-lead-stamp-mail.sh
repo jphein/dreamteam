@@ -83,7 +83,9 @@ mutate2 "r1#2: a read-back that is not an object is neither refused nor caught (
         raise ToolFailed' '    if False:
         raise ToolFailed' 'ValueError, TypeError, AttributeError, KeyError,' 'ValueError, TypeError, KeyError,'
 mutate "r1#3: the address is matched, not fullmatched" '        if not a.mail or not LANE.fullmatch(a.mail):' '        if not a.mail or not LANE.match(a.mail):'
-mutate "r1#5: the mail has no timeout of its own" 'timeout=float(os.environ.get("AGENT_MAIL_TIMEOUT") or 60))' 'timeout=None)'
+mutate "r1#5: the mail has no timeout of its own" 'text=True, timeout=secs)' 'text=True, timeout=None)'
+mutate2 "r2#1: an infinite timeout reaches the mail call uncaught (exit 1, not 6)" '    if not (math.isfinite(secs) and 0 < secs <= 3600):' '    if not (secs == secs and 0 < secs):' 'ValueError, OverflowError) as exc:' 'ValueError) as exc:'
+mutate "r2#1: a timeout of over an hour is taken" '0 < secs <= 3600):' '0 < secs):'
 echo "---"
 echo "$red red, $green still green, $na not applied, $herr harness errors"
 [ "$green" -eq 0 ] && [ "$na" -eq 0 ] && [ "$herr" -eq 0 ]

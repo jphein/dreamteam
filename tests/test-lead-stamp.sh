@@ -484,5 +484,27 @@ reset; rc=$(AGENT_MAIL="$T/bin/no-such-mailer" run_ls o/r#7 --sen-stamp --mail l
 ok "r1#5: a mail program that is not there is exit 6, the stamp posted (rc $rc)" '[ "$rc" = 6 ] && [ -f "$T/gh/posted.md" ] && grep -q "was NOT mailed" "$T/err"'
 reset; touch "$T/gh/mailsleep"; t0=$(date +%s); rc=$(AGENT_MAIL_TIMEOUT=1 run_ls o/r#7 --sen-stamp --mail lane@hostb); t1=$(date +%s)
 ok "r1#5: a mail that hangs is cut at AGENT_MAIL_TIMEOUT: exit 6 within seconds (rc $rc, $((t1 - t0)) s)" '[ "$rc" = 6 ] && [ $((t1 - t0)) -lt 10 ] && grep -q "TimeoutExpired" "$T/err"'
+
+# xreview #623 r2: a timeout that parses but is not a usable number of seconds (inf crashed the subprocess call after
+# the post) takes the exit-6 path with the hand-mail line, never a traceback, and nothing is sent.
+for to in inf -inf nan 0 -1 abc 1e9; do
+  reset; rc=$(AGENT_MAIL_TIMEOUT="$to" run_ls o/r#7 --sen-stamp --mail lane@hostb)
+  ok "r2#1: AGENT_MAIL_TIMEOUT=$to is exit 6, the stamp posted, the hand-mail line given, no traceback (rc $rc)" \
+    '[ "$rc" = 6 ] && [ -f "$T/gh/posted.md" ] && grep -q "mail it by hand: stamped o/r#7 at $HEAD" "$T/err" && ! grep -q Traceback "$T/err" && [ "$(mails)" = 0 ]'
+  ok "r2#1: …refused by the setting check, before any mail runs ($to)" 'grep -qF "is not a number of seconds in (0, 3600]" "$T/err"'
+done
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; rc=$(AGENT_MAIL_TIMEOUT=inf run_ls o/r#7 --mail lane@hostb)
+ok "r2#1: …and for a signed stamp (rc $rc)" '[ "$rc" = 6 ] && grep -q "mail it by hand" "$T/err" && ! grep -q Traceback "$T/err"'
+reset; rc=$(AGENT_MAIL_TIMEOUT=5 run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "r2#1: control: AGENT_MAIL_TIMEOUT=5 mails (rc $rc)" '[ "$rc" = 0 ] && [ "$(mails)" = 1 ]'
+# r2 evidence gap: the malformed-POST answers reach a ruling too
+for resp in 'null' '{}' '{"id": null}' '{"id": "9000000001"}' '[]'; do
+  reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"; printf '%s' "$resp" > "$T/gh/postresp"
+  rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md")
+  ok "r2#2: a ruling whose POST answers $resp: exit 4 (rc $rc)" '[ "$rc" = 4 ]'
+done
+reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"; touch "$T/gh/readlist"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md")
+ok "r2#2: a ruling read-back that answers a JSON list is exit 4, not a crash (rc $rc)" '[ "$rc" = 4 ] && ! grep -q Traceback "$T/err"'
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

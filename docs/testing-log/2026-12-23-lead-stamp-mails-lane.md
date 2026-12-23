@@ -34,17 +34,23 @@ A stamp was a PR comment only, and nothing told the lane that gates the PR. The 
 
 ## Red first
 
-- The suite at the head: 211 passed, 0 failed. The 31 existing signed-stamp calls now pass `--mail lane@hostb`.
+- The suite at the head: 233 passed, 0 failed. The 31 existing signed-stamp calls now pass `--mail lane@hostb`.
 - The same suite against main's `lead-stamp`: 141/70.
   - The red that matters is "a stamp with no --mail is refused". Main posts that stamp and exits 0.
   - The rest fail because main has no `--mail` (usage 22).
-- Against the round-1 signer (c4da83da): 201/10. Those 10 are the r1 cases below.
+- Against the round-1 signer (c4da83da): 201/10 (the r1 suite). Those 10 are the r1 cases below.
+- Against the round-2 signer (28bc68d0): 223/3. `AGENT_MAIL_TIMEOUT=inf` and `=1e9` crashed the mail call after the
+  post (exit 1, a traceback, no hand-mail line), in both stamp modes (r2 #1).
 - New cases, with an `agent-mail` stub that logs each send, fails, or hangs on demand:
   - One mail with the exact line after a signed stamp, and one after a sen-stamp.
   - No `--mail`: usage, nothing posted, nothing mailed.
   - Bad addresses refused: seven shapes, plus `--mail=-x@host` and a trailing newline (r1 #3).
   - A failed mail is exit 6, with the line in stderr. A mail program that is missing is also exit 6, and so is one
     that hangs past `AGENT_MAIL_TIMEOUT` (r1 #5).
+  - A timeout setting that is not a number of seconds in (0, 3600] (`inf`, `-inf`, `nan`, `0`, `-1`, `abc`, `1e9`) is
+    exit 6 with the hand-mail line, no traceback and no send. `5` mails (the control) (r2 #1).
+  - A ruling whose POST answers `null`, `{}`, `{"id": null}`, a string id or a list, or whose read-back is a list: exit
+    4, no traceback (r2: the evidence gap).
   - A failed or altered read-back is exit 4 with no mail. A read-back that answers a JSON list is exit 4, not a crash
     (r1 #2).
   - A live POST that answers `null`, `{}`, `{"id": null}`, a string id or a list: exit 4, nobody mailed, in both modes
@@ -53,7 +59,7 @@ A stamp was a PR comment only, and nothing told the lane that gates the PR. The 
   - A refused stamp mails nobody, and a ruling with `--mail` is refused.
   - A sen-stamp outside the lead's pane is refused, and a moved head is refused.
   - pr-merge.sh's own sed reader takes the posted sen-stamp line as the head.
-- `tests/perturb-lead-stamp-mail.sh` (by hand): baseline green, then 15 red, 0 still green, 0 not applied, 0 harness
+- `tests/perturb-lead-stamp-mail.sh` (by hand): baseline green, then 17 red, 0 still green, 0 not applied, 0 harness
   errors.
   - A mutant counts as red only when the suite exits non-zero with FAIL lines its summary counts. A crash is a harness
     error, never a kill (r1 #5).
@@ -63,6 +69,8 @@ A stamp was a PR comment only, and nothing told the lane that gates the PR. The 
     - `match` instead of `fullmatch`;
     - a failed mail exits 0;
     - no mail timeout;
+    - an infinite timeout reaching the mail call uncaught (two places);
+    - a timeout over an hour taken;
     - a signed stamp mails before its read-back;
     - a sen-stamp mails before its read-back;
     - a dry run sends;
