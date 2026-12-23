@@ -349,5 +349,46 @@ run "$P"
   && ok "a submodule off its recorded commit refuses the clone even with ignore=all set; the submodule stays where it was" \
   || bad "26 submodule ignore: hidden=[$st_hidden] $line"
 
+# 27. LANEHOST_SKIP (Sen 12-23 08:4x, Flow 7028f622): a known gap named in a unit drop-in, never an .stignore edit.
+#     A skipped clone is never opened (not fetched, not moved) and the line stays ok, naming it and its row; the
+#     positive control is the same tree without the skip (warn, fetch failed). Malformed values fail with nothing
+#     touched; a skip naming no whitelisted clone warns.
+runs() { LANEHOST_SKIP="$1" LANEHOST_PROJECTS="$2" bash "$S" > "$TMP/out" 2>&1; rc=$?; line=$(grep '^CHECK ' "$TMP/out" | tail -1); }
+P="$TMP/p27"; mkproj "$P" a priv b; clone "$P/a"; clone "$P/priv"; clone "$P/b"; folder '{"id":"projects","paused":true}'
+git -C "$P/priv" remote set-url origin "$TMP/no-such-origin.git"   # a private repo with no credential: origin unreadable
+run "$P"
+[[ "$line" == *" warn · projects folder paused, 3 clones: 0 updated, 2 current, 1 refused (priv: fetch failed"* ]] \
+  && ok "positive control: the unreadable clone without a skip warns" || bad "27 control: $line"
+c f.txt skip27; h0=$(git -C "$P/priv" rev-parse HEAD); t0=$(git -C "$P/priv" rev-parse refs/remotes/origin/main)
+runs "priv=credential gap, row c782e97a" "$P"
+[ "$rc" -eq 0 ] && [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated, 0 current, 1 skipped (priv: credential gap, row c782e97a) · "* ]] \
+  && ok "a skipped clone: ok, named with its reason and row, not counted a clone" || bad "27 skip: rc=$rc $line"
+[ "$(git -C "$P/priv" rev-parse HEAD)" = "$h0" ] && [ "$(git -C "$P/priv" rev-parse refs/remotes/origin/main)" = "$t0" ] \
+  && ok "the skipped clone is neither moved nor fetched" || bad "27 priv touched"
+grep -q '^lanehost-repo-pull: priv skipped: credential gap, row c782e97a$' "$TMP/out" && ok "one journal line for the skip" || bad "27 no skip journal line"
+c f.txt skip27b
+runs " b=parked, row 0123abcd ; priv=credential gap, row c782e97a ; " "$P"
+[[ "$line" == *" ok · projects folder paused, 1 clones: 1 updated, 0 current, 2 skipped (priv: credential gap, row c782e97a; b: parked, row 0123abcd) · "* ]] \
+  && ok "two skips, spaces trimmed, listed in whitelist order" || bad "27 two: $line"
+c f.txt skip27c; ha=$(git -C "$P/a" rev-parse HEAD); ta=$(git -C "$P/a" rev-parse refs/remotes/origin/main)
+nl=$'priv=credential gap, row c782e97a\nb=x, row 0123abcd'
+for v in "priv" "priv=credential gap" "priv=credential gap, arrow c782e97a" "priv=credential gap, row c782e97" \
+         "priv=credential gap, row C782E97A" "p riv=credential gap, row c782e97a" "=credential gap, row c782e97a" \
+         "priv=gap \$(id), row c782e97a" "priv=a, row c782e97a;priv=b, row c782e97a" "priv=, row c782e97a" "$nl" \
+         "priv=$(printf 'x%.0s' $(seq 80)), row c782e97a"; do
+  runs "$v" "$P"
+  if [ "$rc" -eq 0 ] && [[ "$line" == *" fail · LANEHOST_SKIP malformed ("*"no clone touched"* ]] \
+     && [ "$(git -C "$P/a" rev-parse HEAD)" = "$ha" ] && [ "$(git -C "$P/a" rev-parse refs/remotes/origin/main)" = "$ta" ]; then
+    ok "malformed LANEHOST_SKIP fails, nothing fetched: [${v//$'\n'/\\n}]"
+  else bad "27 malformed [${v//$'\n'/\\n}]: $line"; fi
+done
+runs "priv" "$P"; [[ "$line" == *"LANEHOST_SKIP malformed (an entry without =)"* ]] && ok "the refusal says which rule the value broke" || bad "27 eq reason: $line"
+runs "priv=credential gap" "$P"; [[ "$line" == *"LANEHOST_SKIP malformed (a reason that names no Flow row)"* ]] && ok "a reason with no row is named as such" || bad "27 row reason: $line"
+runs "gone27=old gap, row 12345678;priv=credential gap, row c782e97a" "$P"
+[[ "$line" == *" warn · projects folder paused, 2 clones: 2 updated, 0 current, 1 skipped (priv: credential gap, row c782e97a), LANEHOST_SKIP names no whitelisted clone: gone27 · "* ]] \
+  && ok "a skip naming no whitelisted clone warns (stale), the rest still runs" || bad "27 stale: $line"
+runs "" "$P"
+[[ "$line" == *" warn · "*"1 refused (priv: fetch failed"* ]] && ok "an empty LANEHOST_SKIP skips nothing" || bad "27 empty: $line"
+
 echo "lanehost-repo-pull: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
