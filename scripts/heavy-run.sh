@@ -23,6 +23,17 @@
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
+# SUMMARY (Sen 2026-12-23 10:3x, Flow 1e52c57e: a lane's pane went 0% -> 61% of its context in 38 min of three gates):
+#   heavy-run.sh --summary LOG [any run options] -- CMD [ARG...]   |   heavy-run.sh --failed LOG
+# --summary LOG appends the whole run to LOG (an absolute path; a new file, or a regular one: never a link): a marker
+# line, then CMD's stdout and stderr and heavy-run's own lines (wait, host, refusal). The caller sees ONE line:
+#   heavy-run: <host> exit <N> in <S>s · <counts> · log <LOG>
+# <counts>, read from this run's part of LOG: run.sh's "suites n/n pass" or "suites FAILED k/n: <names>", the bash
+# suites' "<name>: N passed, M failed" lines summed, pytest's last "N passed, M failed, … in Ts" tally, and the number
+# of failing lines ("FAIL: …", pytest's "FAILED …") with how to see them; no tally: "no counts; last: <last line>".
+# The exit status is the run's own. --failed LOG prints the failing lines of the last --summary run in LOG (22 when LOG
+# is missing or holds no --summary run). --summary does not go with --detach (whose LOG already holds the run),
+# --probe, --queue or --failed.
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
 # checks while others are ahead, default 2).
 #
@@ -188,7 +199,7 @@
 # that fails, is said on stderr and never changes the run's exit status.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -206,7 +217,8 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
   done
 }
 
-WAIT=2700; PROBE=0; QUEUE=0; JSON=0   # never from the environment
+ARGV0=("$@")   # as given: a --summary run runs this script again with these, less --summary LOG
+WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 while [ $# -gt 0 ]; do
@@ -221,12 +233,34 @@ while [ $# -gt 0 ]; do
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
     --attached) ATTACHED=1; shift ;;
+    --summary) [ $# -ge 2 ] && [ -n "$2" ] || usage; SUMMARY=$2; shift 2 ;;
+    --failed) [ $# -ge 2 ] && [ -n "$2" ] || usage; FAILED=$2; shift 2 ;;
     --small|--long) [ "$CLASS" = heavy ] || [ "$CLASS" = "${1#--}" ] || { echo "heavy-run: --small and --long are two classes; give one" >&2; exit 22; }; CLASS=${1#--}; shift ;;
     --min-free-gb) [ $# -ge 2 ] || usage; MINFREE=$2; MINFREESET=1; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
+SMARK="heavy-run: --summary run "   # the line that opens each --summary run in its LOG
+# the failing lines of a run's part of a log: bash suites' "FAIL: …", pytest's short summary "FAILED …" (run.sh's own
+# "FAILED: k/n suites" is a tally, not a test)
+failing() { grep -E '^(FAIL: |FAILED [^:])' || true; }
+lastrun() { local n; n=$(grep -n -F -- "$SMARK" "$1" 2>/dev/null | tail -n 1 | cut -d: -f1); [ -n "$n" ] || return 1; tail -n "+$((n + 1))" -- "$1"; }
+if [ -n "$FAILED" ]; then
+  [ -z "$SUMMARY" ] && [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ $# -eq 0 ] || { echo "heavy-run: --failed LOG takes nothing else" >&2; exit 22; }
+  [ -f "$FAILED" ] && [ -r "$FAILED" ] || { echo "heavy-run: --failed: no readable log $(clean "$FAILED" 160)" >&2; exit 22; }
+  sec=$(lastrun "$FAILED") || { echo "heavy-run: --failed: $(clean "$FAILED" 160) holds no --summary run" >&2; exit 22; }
+  printf '%s\n' "$sec" | failing | while IFS= read -r l; do clean "$l" 300; echo; done
+  exit 0
+fi
+if [ -n "$SUMMARY" ]; then
+  [ -z "$DETACH" ] || { echo "heavy-run: --summary and --detach: --detach's LOG already holds the run; give one" >&2; exit 22; }
+  [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] || { echo "heavy-run: --summary summarises a run; it does not go with --probe or --queue" >&2; exit 22; }
+  case $SUMMARY in /*) ;; *) echo "heavy-run: --summary takes an absolute log path" >&2; exit 22 ;; esac
+  [ -d "$(dirname -- "$SUMMARY")" ] || { echo "heavy-run: --summary: no directory for the log: $(clean "$SUMMARY" 160)" >&2; exit 22; }
+  if [ -L "$SUMMARY" ] || { [ -e "$SUMMARY" ] && [ ! -f "$SUMMARY" ]; }; then
+    echo "heavy-run: --summary: $(clean "$SUMMARY" 160) is a link or not a regular file; refusing to write through it" >&2; exit 22; fi
+fi
 if [ "${PROBE:-0}" = 1 ] || [ "$QUEUE" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
 [ "$JSON" = 0 ] || [ "$QUEUE" = 1 ] || { echo "heavy-run: --json goes with --queue" >&2; exit 22; }
 [ "$QUEUE" = 0 ] || { [ "$PROBE" = 0 ] && [ -z "$HOST" ] && [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } \
@@ -283,6 +317,40 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
   if [ "$ongate" = 1 ] && perturbish "$@"; then
     echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
   fi
+fi
+
+# --summary (see SUMMARY in the header): this same run again, every line of it into LOG, then one line here.
+if [ -n "$SUMMARY" ]; then
+  rest=(); skip=0; opts=1
+  for a in "${ARGV0[@]}"; do
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    if [ "$opts" = 1 ] && [ "$a" = --summary ]; then skip=1; continue; fi
+    [ "$a" != -- ] || opts=0
+    rest+=("$a")
+  done
+  printf '%s%s started %s\n' "$SMARK" "who=$(clean "$WHO" 64)" "$(date +%Y-%m-%dT%H:%M:%S%z)" >> "$SUMMARY" \
+    || { echo "heavy-run: --summary: cannot write $(clean "$SUMMARY" 160)" >&2; exit 22; }
+  t_s=$SECONDS
+  bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY" 2>&1; r=$?
+  dur=$((SECONDS - t_s))
+  sec=$(lastrun "$SUMMARY") || sec=""
+  where=$(printf '%s\n' "$sec" | sed -n -E 's/^heavy-run: on this host \(([^)]*)\), class .*/\1/p; s/^heavy-run: on ([^ ]+) \(.*\), class .*/\1/p' | tail -n 1)
+  [ -n "$where" ] || where=$(hostname -s 2>/dev/null || hostname); where=${where%%.*}
+  counts=$(printf '%s\n' "$sec" | awk '
+    /^ALL SUITES PASS \([0-9]+\/[0-9]+\)/ { m = $0; sub(/^ALL SUITES PASS \(/, "", m); sub(/\).*/, "", m); su = "suites " m " pass" }
+    /^FAILED: [0-9]+\/[0-9]+ suites/ { m = $0; sub(/^FAILED: /, "", m); k = m; sub(/ suites.*/, "", k); nm = m
+      if (sub(/^[^ ]+ suites[^a-zA-Z0-9]*/, "", nm) == 0) nm = ""; su = "suites FAILED " k (nm != "" ? ": " substr(nm, 1, 120) : "") }
+    /^[^ ]+: [0-9]+ passed, [0-9]+ failed$/ { n = split($0, f, " "); tp += f[n - 3]; tf += f[n - 1]; tb = 1 }
+    /^(=+ )?[0-9]+ [a-z]+(, [0-9]+ [a-z]+)* in [0-9.]+s/ { m = $0; sub(/^=+ /, "", m); sub(/ in [0-9.]+s.*/, "", m); py = "pytest " m }
+    END { o = su; if (tb) o = o (o != "" ? " · " : "") tp " passed, " tf " failed"; if (py != "") o = o (o != "" ? " · " : "") py; print o }')
+  nf=$(printf '%s\n' "$sec" | failing | wc -l)
+  [ "$nf" = 0 ] || { [ "$nf" = 1 ] && fw=line || fw=lines; counts="${counts:+$counts · }$nf FAIL $fw (heavy-run.sh --failed $(clean "$SUMMARY" 160))"; }
+  if [ -z "$counts" ]; then
+    lastl=$(printf '%s\n' "$sec" | awk 'NF { l = $0 } END { print l }')
+    counts="no counts; last: $(clean "${lastl:-(no output)}" 120)"
+  fi
+  printf 'heavy-run: %s exit %s in %ss · %s · log %s\n' "$(clean "$where" 64)" "$r" "$dur" "$counts" "$(clean "$SUMMARY" 160)"
+  exit "$r"
 fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached

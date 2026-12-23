@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# One mutant per rule of heavy-run.sh --summary / --failed (Flow 1e52c57e); tests/test-heavy-run-summary.sh must go red for each.
+# and NOT through heavy-run: it is a small script's test, not a heavy job, and the tests use their own private lock.
+# Each test run is bounded by MUTANT_TIMEOUT (default 60 s); a hang there counts as RED (killed).
+# Each mutant must apply exactly once (else it tests nothing and the runner fails); the script is restored and its
+# sha256 checked after every mutant. ONLY=<regex> runs a few.
+set -uo pipefail
+R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"; T="$R/tests/test-heavy-run-summary.sh"
+orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run.XXXXXX") || exit 1
+cp -p -- "$S" "$orig"; h0=$(sha256sum < "$S")
+PT=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run.d.XXXXXX") || exit 1
+trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
+# Every test run gets a hard bound (Sen 2026-12-15: a mutant that hangs the test counts as killed, never as hung).
+# timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
+# because a killed test never reaches its EXIT trap.
+TMO=${MUTANT_TIMEOUT:-150}
+runtest() {   # 0 green, 1 red, 124 killed at the bound
+  local rc
+  mkdir -p -- "$PT/x"
+  XDG_RUNTIME_DIR="$PT/x" timeout -k 5 "$TMO" bash "$T" > /dev/null 2>&1; rc=$?
+  rm -rf -- "$PT/x"
+  case $rc in 0) return 0 ;; 124|137) return 124 ;; *) return 1 ;; esac
+}
+# positive control: the unmutated script passes, inside the same bound, or no RED below means anything
+t0=$SECONDS; runtest; rc=$?
+[ $rc -eq 0 ] || { echo "CONTROL: the unmutated test is not green (rc $rc) within ${TMO}s"; exit 1; }
+echo "control: unmutated test green in $((SECONDS - t0))s (bound ${TMO}s)"
+problems=0; n=0
+mutant() {   # name, old text, new text (each must occur exactly once)
+  local name=$1
+  [ -n "${ONLY:-}" ] && ! [[ "$name" =~ $ONLY ]] && return
+  n=$((n + 1))
+  if ! OLD=$2 NEW=$3 python3 -c '
+import os, sys
+p = sys.argv[1]; s = open(p).read(); o, w = os.environ["OLD"], os.environ["NEW"]
+if s.count(o) != 1: sys.exit(3)
+open(p, "w").write(s.replace(o, w))' "$S"; then
+    echo "$name: NOT APPLIED"; problems=$((problems + 1)); return
+  fi
+  runtest; case $? in
+    0) echo "$name: NOT RED"; problems=$((problems + 1)) ;;
+    124) echo "$name: RED (hung; killed at ${TMO}s)" ;;
+    *) echo "$name: RED" ;;
+  esac
+  cp -p -- "$orig" "$S"
+  [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
+}
+Q="'"
+mutant "summary: output not to the log"  'bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY" 2>&1; r=$?' 'bash "$(readlink -f -- "$0")" "${rest[@]}"; r=$?'
+mutant "summary: stderr to the pane"     'bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY" 2>&1; r=$?' 'bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY"; r=$?'
+mutant "summary: log truncated"          'bash "$(readlink -f -- "$0")" "${rest[@]}" >> "$SUMMARY" 2>&1; r=$?' 'bash "$(readlink -f -- "$0")" "${rest[@]}" > "$SUMMARY" 2>&1; r=$?'
+mutant "summary: exit 0 always"          '  exit "$r"
+fi
+
+# the same run again' '  exit 0
+fi
+
+# the same run again'
+mutant "summary: --summary passed on"    'if [ "$opts" = 1 ] && [ "$a" = --summary ]; then skip=1; continue; fi' ':'
+mutant "summary: no marker"              "printf ${Q}%s%s started %s\\n${Q} \"\$SMARK\"" "printf ${Q}%s%s started %s\\n${Q} \"x\""
+mutant "summary: tests not summed"       'tp += f[n - 3]; tf += f[n - 1]; tb = 1' 'tp = f[n - 3]; tf = f[n - 1]; tb = 1'
+mutant "summary: run.sh pass unread"     'su = "suites " m " pass" }' 'su = "" }'
+mutant "summary: failed suites unnamed"  'su = "suites FAILED " k (nm != "" ? ": " substr(nm, 1, 120) : "") }' 'su = "suites FAILED " k }'
+mutant "summary: pytest unread"          'py = "pytest " m }' 'py = "" }'
+mutant "summary: FAIL lines not counted" '[ "$nf" = 0 ] || {' 'true || {'
+mutant "summary: no last line"           'counts="no counts; last: $(clean "${lastl:-(no output)}" 120)"' 'counts="no counts"'
+mutant "summary: last line raw"          'counts="no counts; last: $(clean "${lastl:-(no output)}" 120)"' 'counts="no counts; last: ${lastl:-(no output)}"'
+mutant "summary: far host not read"      's/^heavy-run: on ([^ ]+) \(.*\), class .*/\1/p' 's/^heavy-run: on ([^ ]+) \(.*\), class .*/x/;d'
+mutant "summary: link log trusted"       'if [ -L "$SUMMARY" ] || { [ -e "$SUMMARY" ] && [ ! -f "$SUMMARY" ]; }; then' 'if false; then'
+mutant "summary: relative log"           'case $SUMMARY in /*) ;; *) echo "heavy-run: --summary takes an absolute log path" >&2; exit 22 ;; esac' ':'
+mutant "summary: with --detach"          '[ -z "$DETACH" ] || { echo "heavy-run: --summary and --detach' 'true || { echo "heavy-run: --summary and --detach'
+mutant "failed: whole log"               'sec=$(lastrun "$FAILED") ||' 'sec=$(cat -- "$FAILED") ||'
+mutant "failed: pytest lines dropped"    "grep -E '^(FAIL: |FAILED [^:])'" "grep -E '^(FAIL: )'"
+mutant "failed: suite tally as a test"   "grep -E '^(FAIL: |FAILED [^:])'" "grep -E '^(FAIL: |FAILED )'"
+mutant "failed: no-run log is 0"         'holds no --summary run" >&2; exit 22; }' 'holds no --summary run" >&2; exit 0; }'
+echo "$n mutants, problems=$problems"
+[ $problems -eq 0 ]
