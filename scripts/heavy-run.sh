@@ -112,6 +112,23 @@
 #   never holds inside --wait. The floor is read again once the lock is taken; under it the lock is let go at once.
 #   --probe --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
 #
+#   heavy-run.sh --queue [--json] [--small | --long]
+#
+# --queue is a read for a gate-hosts card: who holds this host's lock (from the holder file, since when) and the live
+# runs waiting for it in arrival order, each with who queued it, its class and since when; never a working directory or
+# a command. It takes no ticket, removes nothing and runs nothing; exit 0 (22 for usage). Each ticket now holds one line
+# `who=W class=C since=T`; a ticket written by an older copy is empty, so its who is unknown (null in JSON); a dead
+# waiter's ticket is skipped, not removed. --json prints one object: {"host", "class", "free", "holder": null or
+# {"who", "since"}, "slots", "free_slots", "holders": [{"slot", "who", "since"}], "queue": [{"position", "who", "class",
+# "since", "memory"}], "disk": {"mount", "free_gb", "floor_gb"}, "last": null or {"who", "class", "exit", "end"}}. On
+# an N-slot host every held slot is read: "free" is any slot free, "holder" is the first held slot's, and the line reads
+# `F of N slots free; held by A since T, B since T`. --small and --long read their own locks. A waiter under the memory
+# floor ("mem who=W ...") is listed by W with memory true; its ticket says who=W again when memory returns (dc09d9ff,
+# 2026-12-22). "disk" is the free space of the filesystem --queue runs in, by df (HEAVY_RUN_DF), with the floor a run
+# here would meet; asked even at floor 0, never a refusal (null when df gives no number); the mount point names it,
+# never the working directory. "last" is the class's last finished run, from LOCK.last, which every run writes whole
+# (temp file, then rename) as it ends: who, class, its exit status and when; a run killed by SIGKILL writes none.
+#
 # FREE-SPACE PREFLIGHT (Sen 2026-12-22 11:4x: a GPU gate host reached 51 MB free and a gate died mid-rsync; a lane host's root
 #   filled at 05:10 the same day). Before a job takes a ticket or a slot, the filesystem of its working directory must
 #   have at least the floor free: --min-free-gb N, else HEAVY_RUN_MIN_FREE_GB, else 10 (whole GB, 0-99999; anything
@@ -160,7 +177,7 @@
 # and nothing here stops a same-user caller who means to get round it.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -178,7 +195,7 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
   done
 }
 
-WAIT=2700; PROBE=0   # never from the environment
+WAIT=2700; PROBE=0; QUEUE=0; JSON=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 while [ $# -gt 0 ]; do
@@ -187,6 +204,8 @@ while [ $# -gt 0 ]; do
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
     --probe) PROBE=1; shift ;;
+    --queue) QUEUE=1; shift ;;
+    --json) JSON=1; shift ;;
     --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
@@ -197,7 +216,10 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
-if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
+if [ "${PROBE:-0}" = 1 ] || [ "$QUEUE" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
+[ "$JSON" = 0 ] || [ "$QUEUE" = 1 ] || { echo "heavy-run: --json goes with --queue" >&2; exit 22; }
+[ "$QUEUE" = 0 ] || { [ "$PROBE" = 0 ] && [ -z "$HOST" ] && [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } \
+  || { echo "heavy-run: --queue reads this host's queue; it takes no --probe, --host, --detach or --attached" >&2; exit 22; }
 [[ "$WAIT" =~ ^[0-9]{1,6}$ ]] || { echo "heavy-run: --wait must be whole seconds (0-999999)" >&2; exit 22; }
 WAIT=$((10#$WAIT))
 [ "$MINFREESET" = 1 ] || MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}
@@ -324,7 +346,11 @@ fi
 HR_ROOT=$(cd "$(dirname "$(readlink -f -- "$0")")/.." 2>/dev/null && pwd)
 ov=$(python3 -I "$HR_ROOT/scripts/lib/config_merge.py" "${HEAVY_RUN_CONFIG:-$HR_ROOT/config.json}" 2>/dev/null | jq -r '.heavyRun.minFreeGB // empty' 2>/dev/null)
 if [[ "$ov" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$ov))" -gt "$MINFREE" ]; then MINFREE=$((10#$ov)); fi
-if [ "$MINFREE" -gt 0 ]; then
+QFKB=""; QMNT=""
+if [ "$QUEUE" = 1 ]; then   # a read (dc09d9ff): the card's free disk and floor, asked even at floor 0, never a refusal
+  read -r QFKB QMNT < <(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- "$PWD" 2>/dev/null | awk 'NR == 2 { print $4, $6 }')
+  [[ "${QFKB:-}" =~ ^[0-9]{1,15}$ ]] || QFKB=""   # the mount point names the filesystem; never the working directory
+elif [ "$MINFREE" -gt 0 ]; then
   fkb=$(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- "$PWD" 2>/dev/null | awk 'NR == 2 { print $4 }')
   if ! [[ "$fkb" =~ ^[0-9]{1,15}$ ]]; then
     if [ "$PROBE" = 1 ]; then echo "heavy-run: low on disk: free space on $(clean "$PWD" 160) unknown (df gave no number); the floor is $MINFREE GB"; exit 5; fi
@@ -365,7 +391,7 @@ memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds 
   printf '%s' "$(( ${kb:-0} / 1024 ))"
 }
 if [ "$CLASS" != heavy ]; then
-  [ "$PROBE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2
+  [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2   # --queue prints only its read
   if [ "$CLASS" = small ]; then LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
   else LOCK=${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}; fi
 else LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}; fi
@@ -481,7 +507,9 @@ memwaiters() {   # "; N waiting for memory: who=... floor=...MB since=HH:MM, ...
   done
   [ "$k" = 0 ] || printf '; %s waiting for memory: %s' "$k" "$out"
 }
-mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else : > "$QDIR/$ME"; fi; }
+# mark 1: the ticket says it waits for memory; mark 0: it says who queued it again (TLINE, below), so --queue keeps the
+# name (dc09d9ff; it was emptied, and the waiter read as who unknown)
+mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else printf '%s\n' "${TLINE:-}" > "$QDIR/$ME"; fi; }
 says() {     # the holder, plus the queue ahead of us when there is one, plus any job waiting for memory
   local n=$1
   if [ "$n" -gt 0 ]; then
@@ -495,6 +523,73 @@ if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then
   echo "heavy-run: $QDIR is not a directory; refusing to queue through it" >&2; exit 22
 fi
 mkdir -p -m 700 -- "$QDIR" || { echo "heavy-run: cannot create $QDIR" >&2; exit 22; }
+if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live waiters; no ticket, nothing removed or run
+  iso() { date -d "@$1" +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || printf '?'; }
+  js() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
+  jsn() { if [ -n "$1" ]; then js "$1"; else printf 'null'; fi; }
+  nf=0; hk=(); hw=(); hs=()   # every slot (gate capacity): a held one's holder file says who and since (cwd and cmd stay in the file)
+  for ((k = 1; k <= SLOTS; k++)); do
+    exec {fd}>>"$(slotlock "$k")" || continue
+    if flock -n "$fd"; then flock -u "$fd"; nf=$((nf + 1))
+    else
+      h=$(tickethead "$(slotlock "$k").holder")   # the one reader (no follow, a regular file, 300 bytes)
+      hk+=("$k"); hw+=("$(sed -n 's/^who=\(.*\) host=.*/\1/p' <<<"$h")"); hs+=("$(sed -n 's/.* start=\([^ ]*\) .*/\1/p' <<<"$h")")
+    fi
+    exec {fd}>&-
+  done
+  free=0; [ "$nf" = 0 ] || free=1
+  qw=(); qc=(); qs=(); qm=()
+  for f in "$QDIR"/*; do
+    b=${f##*/}
+    [[ "$b" =~ ^([0-9]{20})\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
+    alive "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || continue
+    n=${BASH_REMATCH[1]}; t=$(tickethead "$f"); m=false
+    if [ "${t:0:4}" = "mem " ]; then m=true; qw+=("$(sed -n 's/^mem who=\(.*\) floor=.*/\1/p' <<<"$t")")   # waiting for memory
+    else qw+=("$(sed -n 's/^who=\(.*\) class=.*/\1/p' <<<"$t")"); fi
+    qm+=("$m")
+    c=$(sed -n 's/.* class=\([a-z]*\) .*/\1/p' <<<"$t"); qc+=("${c:-$CLASS}")
+    qs+=("$(iso "$((10#${n:0:11}))")")
+  done
+  me=$(hostname -s 2>/dev/null || hostname)
+  fgb=null; [ -z "$QFKB" ] || fgb=$(awk -v k="$QFKB" 'BEGIN { printf "%.1f", k / 1048576 }')
+  l=$(tickethead "$LOCK.last"); lw=$(sed -n 's/^who=\(.*\) class=.*/\1/p' <<<"$l")
+  lc=$(sed -n 's/.* class=\([a-z]*\) .*/\1/p' <<<"$l"); le=$(sed -n 's/.* exit=\([0-9]\{1,3\}\) .*/\1/p' <<<"$l")
+  lt=$(sed -n 's/.* end=\([^ ]*\)$/\1/p' <<<"$l")
+  if [ "$JSON" = 1 ]; then
+    printf '{"host":%s,"class":%s,"free":%s,"holder":' "$(js "$(clean "${me%%.*}" 64)")" "$(js "$CLASS")" "$([ "$free" = 1 ] && echo true || echo false)"
+    if [ "${#hw[@]}" = 0 ]; then printf 'null'; else printf '{"who":%s,"since":%s}' "$(jsn "${hw[0]}")" "$(jsn "${hs[0]}")"; fi
+    printf ',"slots":%d,"free_slots":%d,"holders":[' "$SLOTS" "$nf"
+    for i in "${!hw[@]}"; do
+      [ "$i" = 0 ] || printf ','
+      printf '{"slot":%d,"who":%s,"since":%s}' "${hk[$i]}" "$(jsn "${hw[$i]}")" "$(jsn "${hs[$i]}")"
+    done
+    printf ']'
+    printf ',"queue":['
+    for i in "${!qw[@]}"; do
+      [ "$i" = 0 ] || printf ','
+      printf '{"position":%d,"who":%s,"class":%s,"since":%s,"memory":%s}' "$((i + 1))" "$(jsn "${qw[$i]}")" "$(js "${qc[$i]}")" "$(js "${qs[$i]}")" "${qm[$i]}"
+    done
+    printf '],"disk":{"mount":%s,"free_gb":%s,"floor_gb":%d}' "$(jsn "$(clean "${QMNT:-}" 160)")" "$fgb" "$MINFREE"
+    printf ',"last":'
+    if [ -n "$le" ]; then printf '{"who":%s,"class":%s,"exit":%d,"end":%s}' "$(jsn "$lw")" "$(js "${lc:-$CLASS}")" "$((10#$le))" "$(jsn "$lt")"
+    else printf 'null'; fi
+    printf '}\n'
+  else
+    hl=""; for i in "${!hw[@]}"; do hl="${hl:+$hl, }${hw[$i]:-unknown} since ${hs[$i]:-?}"; done
+    if [ "$SLOTS" = 1 ]; then
+      if [ "$free" = 1 ]; then line="heavy-run: free"; else line="heavy-run: held by ${hl:-unknown since ?}"; fi
+    else
+      line="heavy-run: $nf of $SLOTS slots free"; [ -z "$hl" ] || line="$line; held by $hl"
+    fi
+    if [ "${#qw[@]}" = 0 ]; then line="$line; nothing queued"
+    else
+      line="$line; ${#qw[@]} queued:"
+      for i in "${!qw[@]}"; do [ "$i" = 0 ] || line="$line,"; line="$line $((i + 1)) ${qw[$i]:-unknown} since ${qs[$i]}"; done
+    fi
+    printf '%s\n' "$line"
+  fi
+  exit 0
+fi
 if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND the flock free; takes no ticket, runs nothing
   ME=99999999999999999999; n=$(ahead)
   if [ "$SLOTS" -gt 1 ]; then f=$(nfree)
@@ -510,7 +605,9 @@ fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
-: > "$QDIR/$ME" || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }
+TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$(date +%Y-%m-%dT%H:%M:%S%z)"
+printf '%s\n' "$TLINE" > "$QDIR/$ME" \
+  || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
 QPOLL=${HEAVY_RUN_QPOLL:-2}
 [[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
 
@@ -653,4 +750,7 @@ if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built not
     elif [ ! -s "$a" ]; then echo "heavy-run: artifact empty: $(clean "$a" 300)" >&2; r=65; fi
   done
 fi
+# the class's last finished run, for --queue (dc09d9ff): who, class, exit and end, written whole then renamed
+{ printf 'who=%s class=%s exit=%s end=%s\n' "$(clean "$WHO" 64)" "$CLASS" "$r" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$LOCK.last.$$" \
+    && mv -f -- "$LOCK.last.$$" "$LOCK.last"; } 2>/dev/null || rm -f -- "$LOCK.last.$$"
 exit "$r"
