@@ -52,8 +52,8 @@
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
 #   2  usage error
-#   3  cannot read the PR / merge call rejected by the API
-#   4  not merged — no Sen stamp at the head
+#   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
+#   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
@@ -117,11 +117,23 @@ IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 # merged on a lane's own gate; friction row 0caf645; Flow 696adf23, Sen 2026-12-23 12:4x: EVERY merge, not only a
 # sensitive one, and --gated-sha included). A PR merges only when an issue comment carries a line
 #   sen-stamp: <sha>
-# whose sha (7+ hex chars) is a prefix of the PR's current head. A new push moves the head and voids the stamp. A file
-# list or comment list that cannot be read refuses too (fail closed). There is no bypass flag: the stamp is the bypass.
-# A PR that touches a sensitive path (infra, security, vault, CI) is named as such in the refusal, its paths listed.
-# Only comments by an OWNER or MEMBER count (696adf23: not a COLLABORATOR's), and a line inside a ``` fence does not;
-# renames are checked by their old path too, and the merge is pinned to the head that was checked (sha=). Limit, stated:
+# whose sha (7+ hex chars) is a prefix of the PR's current head. A new push moves the head and voids the stamp, unless
+# the stamp is short and the new head starts with the same prefix (prefixes are the policy; lead-stamp posts all 40). A
+# file list or comment list that cannot be read refuses too (fail closed). There is no bypass flag: the stamp is the
+# bypass. A PR that touches a sensitive path (infra, security, vault, CI) is named as such in the refusal, its paths
+# listed. Only comments by an OWNER or MEMBER count (696adf23: not a COLLABORATOR's). The line counts only UNINDENTED
+# (column 0) and outside a top-level ``` or ~~~ fence (xreview dt#637 r1 #1): in CommonMark a column-0 line that is not
+# a lazy paragraph line ends any list item or block quote, so a fence inside one cannot hold it, and a fence at 0-3
+# spaces is tracked to a closer at 0-3 spaces. HTML comments, <pre>/<script>/<style>/<textarea> blocks and a block
+# quote's lazy continuation hide their lines too, and a lone CR is a line ending, as GitHub reads one; each of these
+# can only hide more. Raw HTML beyond them (<details>, attributes) is not modelled: the rule keeps an example, a quote
+# or a draft from counting, it is not a defence against the one GitHub user every agent posts as (below).
+# Renames are checked by their old path too, and the merge is pinned to the head that was checked (sha=). The comments
+# are read twice: before the gate, and again just before the merge call (or a dry run's answer), with the same filter
+# and failing closed the same way (r1 #3); a dry run then reads the head once more and refuses (exit 3) if it moved, and
+# names the head it checked (r1 #2). The REST reads and the merge are not atomic: a stamp deleted or edited after the
+# second read, or a push after a dry run's last read, is not seen by this run (a real merge is still pinned by sha=).
+# Limit, stated:
 # every agent posts as the same GitHub user, so the gate proves a stamp LINE exists at the head, not who wrote it; Sen's
 # own raven message (his words) is the evidence the lane cites when it posts the line. Merges that do not go through
 # this script (a cron's own `gh pr merge` of a data refresh) are outside it.
@@ -151,18 +163,41 @@ else
   [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
-cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[] | select(.author_association | IN("OWNER","MEMBER")) | (.body | @base64)' 2>/dev/null) \
+# shown_lines: one comment body on stdin; prints the lines that can count (the rest dropped). Line endings first: CRLF
+# and a lone CR are line endings to GitHub (r1 #1). Then, per line: inside a top-level fence only its closer (0-3
+# spaces, the same character, at least as long, nothing after) ends it; inside an HTML comment only `-->`; inside a
+# <pre>/<script>/<style>/<textarea> block only one of their end tags; a block quote line, and any non-blank line after
+# it until a blank line (a lazy continuation), are quoted. A comment opened anywhere outside a fence hides what follows.
+shown_lines() {
+  sed 's/\r$//' | tr '\r' '\n' | awk '
+    function opens(s,   p, q) { while ((p = index(s, "<!--")) > 0) { s = substr(s, p + 4); q = index(s, "-->"); if (q == 0) return 1; s = substr(s, q + 3) } return 0 }
+    { line = $0 }
+    fc != "" { if (line ~ /^ ? ? ?(```|~~~)/) { l2 = line; sub(/^ */, "", l2); n = 0; while (substr(l2, n + 1, 1) == fc) n++; if (n >= fl && substr(l2, n + 1) ~ /^[ \t]*$/) fc = "" } next }
+    ic { q = index(line, "-->"); if (q) ic = opens(substr(line, q + 3)); next }
+    h1 { if (tolower(line) ~ /<\/(pre|script|style|textarea)>/) { h1 = 0; ic = opens(line) } next }
+    line ~ /^ ? ? ?(```|~~~)/ { l2 = line; sub(/^ */, "", l2); fc = substr(l2, 1, 1); fl = 0; while (substr(l2, fl + 1, 1) == fc) fl++; lq = 0; next }
+    tolower(line) ~ /^ ? ? ?<(pre|script|style|textarea)([ \t>]|$)/ { lq = 0; if (tolower(line) ~ /<\/(pre|script|style|textarea)>/) ic = opens(line); else h1 = 1; next }
+    line ~ /^[ \t]*$/ { lq = 0; next }
+    line ~ /^ ? ? ?>/ { lq = 1; ic = opens(line); next }
+    lq { ic = opens(line); next }
+    { ic = opens(line); print line }'
+}
+# stamp_at_head: stamped=1 when an OWNER or MEMBER comment carries an unindented stamp line at the head; returns 1 when
+# the comments cannot be read (gh's exit: a failing page or an answer its --jq cannot read), and nothing is believed
+stamp_at_head() {
+  local cm sha
+  stamped=0
+  cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[] | select(.author_association | IN("OWNER","MEMBER")) | (.body | @base64)' 2>/dev/null) \
+    || return 1
+  while IFS= read -r sha; do
+    [ "${#sha}" -ge 7 ] && case "$headsha" in "$sha"*) stamped=1; break ;; esac
+  done < <(while IFS= read -r b64; do   # each comment on its own: its fence state never leaks into the next (xreview #457 r2)
+      printf '%s' "$b64" | base64 -d 2>/dev/null | shown_lines; printf '\n'
+    done <<< "$cm" | sed -n 's/^sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
+  return 0
+}
+stamp_at_head \
   || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
-stamped=0
-while IFS= read -r sha; do
-  [ "${#sha}" -ge 7 ] && case "$headsha" in "$sha"*) stamped=1; break ;; esac
-done < <(while IFS= read -r b64; do   # each comment on its own: its fence state never leaks into the next (xreview #457 r2)
-    printf '%s' "$b64" | base64 -d 2>/dev/null | awk '
-      { line = $0 }
-      fc == "" && line ~ /^[ \t]*(```|~~~)/ { sub(/^[ \t]*/, "", line); fc = substr(line, 1, 1); fl = 0; while (substr(line, fl + 1, 1) == fc) fl++; next }
-      fc != "" { l2 = line; sub(/^[ \t]*/, "", l2); n = 0; while (substr(l2, n + 1, 1) == fc) n++; if (n >= fl && substr(l2, n + 1) ~ /^[ \t]*$/) fc = ""; next }
-      { print line }'; printf '\n'
-  done <<< "$cm" | sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
 if [ "$stamped" != 1 ]; then
   if [ -n "$hits" ]; then
     echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
@@ -170,7 +205,7 @@ if [ "$stamped" != 1 ]; then
   else
     echo "NOT MERGED: $repo#$pr has no Sen stamp at its head ${headsha:0:8}: every merge through this script needs one, --gated-sha included (Flow 696adf23)" >&2
   fi
-  echo "  Sen stamps or rules on the head; then post a comment line  sen-stamp: ${headsha:0:8}  citing his message. A push voids it." >&2
+  echo "  Sen stamps or rules on the head; then post a comment line  sen-stamp: $headsha  (its own line, unindented, outside any code) citing his message. A push voids it." >&2
   exit 4
 fi
 if [ -n "$hits" ]; then
@@ -197,8 +232,17 @@ else
   fi
 fi
 
+# r1 #3: the stamp again, just before the merge call (or the dry run's answer): a comment deleted or edited during the
+# gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
+stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
+[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }
+
 if [ "$DRY" -eq 1 ]; then
-  echo "DRY RUN: would merge ($LABEL) $repo#$pr \"$title\" into $base (head branch: $branch)"
+  # r1 #2: the head, read last; a dry run has no sha= guard, so a head that moved is refused here (exit 3)
+  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head3=""
+  [ "$head3" = "$headsha" ] \
+    || { echo "NOT MERGED (dry run): the head of $repo#$pr moved from ${headsha:0:8} to ${head3:0:8} during the run (or could not be read again): nothing checked holds for it" >&2; exit 3; }
+  echo "DRY RUN: would merge ($LABEL) $repo#$pr \"$title\" at head $headsha into $base (head branch: $branch)"
   [ "$DELETE" -eq 1 ] && echo "DRY RUN: would then delete branch $branch"
   if [ "$HAS_RC" = 1 ]; then
     if [ "$LOCAL_OK" = 1 ]; then echo "DRY RUN: would post local-gate success ($SUITE rc $GATE_RC${RAN_ON:+ on $RAN_ON}) on the merge commit"

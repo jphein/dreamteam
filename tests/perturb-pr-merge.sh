@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Mutation run for the sha guard, the merge verdict (friction row 2026-11-10 22:5x) and the stamp on every merge (Flow 696adf23) of scripts/pr-merge.sh against
+# Mutation run for the sha guard, the merge verdict (friction row 2026-11-10 22:5x), the stamp on every merge (Flow 696adf23) and
+# where a stamp line may stand, its second read and the dry run's head (xreview dt#637 r1) of scripts/pr-merge.sh against
 # tests/test-pr-tools.sh and tests/test-pr-merge-stamp.sh. By hand, not under run.sh. Each mutant is applied to a COPY of
 # the three PR scripts and the two suites in a temp tree, never the real files. An unmutated BASELINE runs first and
 # must pass both suites. A mutant is RED only when a suite exits 1 with at least one FAIL line; NOT APPLIED (its text is
@@ -30,7 +31,16 @@ M = {
  "M12 stamp only for a sensitive PR":   (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -n "$hits" ]; then'),
  "M13 --gated-sha skips the stamp":     (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -z "$GATED_SHA" ]; then'),
  "M14 a collaborator's line counts":    (G, 'IN("OWNER","MEMBER"))', 'IN("OWNER","MEMBER","COLLABORATOR"))'),
- "M15 unreadable comments read as none": (G, '  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }', '  || cm=""'),
+ "M15 unreadable comments read as none": (G, '  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }', '  || true'),
+ # xreview dt#637 r1: where a stamp line may stand, the second read, the dry run's head, the pages
+ "M16 an indented stamp counts again":  (G, "sed -n 's/^sen-stamp:", "sed -n 's/^[[:space:]]*sen-stamp:"),
+ "M17 dry run's head re-read dropped":  (G, '  [ "$head3" = "$headsha" ] \\\n', '  true \\\n'),
+ "M18 pre-merge re-read dropped":       (G, 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''),
+ "M19 comments not paginated":          (G, '"$GH" api --paginate "repos/$repo/issues/$pr/comments"', '"$GH" api "repos/$repo/issues/$pr/comments"'),
+ "M20 a closer at any indent closes":   (G, 'fc != "" { if (line ~ /^ ? ? ?(```|~~~)/)', 'fc != "" { if (line ~ /^[ \\t]*(```|~~~)/)'),
+ "M21 HTML comments not tracked":       (G, '    { ic = opens(line); print line }', '    { print line }'),
+ "M22 a lone CR is no line ending":     (G, "sed 's/\\r$//' | tr '\\r' '\\n' | awk", "sed 's/\\r$//' | awk"),
+ "M23 a lazy quote line counts":        (G, '    lq { ic = opens(line); next }\n', ''),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

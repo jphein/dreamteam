@@ -191,7 +191,10 @@ refused "a <SCRIPT> block (any case)" '<SCRIPT type="x">\nsen-stamp: abc1234\n</
 refused "a lazy continuation of a block quote" '> Sen said:\nsen-stamp: abc1234\n'
 refused "a lone CR before a fence opener (GitHub reads it as a line ending)" 'x\r```\nsen-stamp: abc1234\n```\n'
 refused "lone CRs throughout" '```\rsen-stamp: abc1234\r```\r'
-counts "a column-0 line after a list item's fence (it ends the list: plain text)" '- ```\n  example\n  ```\nsen-stamp: abc1234\n'
+counts "a column-0 line after a list item's fence (it ends the list: plain text)" '- ```\n  example\nsen-stamp: abc1234\n'
+# Stated difference, toward hiding more: the tracker knows no lists, so a list item's CLOSER at 2 spaces reads as a
+# top-level opener and hides what follows. A false refusal, never a false stamp (lead-stamp posts the line alone).
+refused "after a list item's closed fence (its closer reads as an opener: hides more, stated)" '- ```\n  example\n  ```\nsen-stamp: abc1234\n'
 counts "after a block quote and a blank line" '> Sen 12:40: yes\n\nsen-stamp: abc1234\n'
 counts "after a closed HTML comment" '<!-- note --> \nsen-stamp: abc1234\n'
 counts "after a closed <pre> block" '<pre>x</pre>\nsen-stamp: abc1234\n'
