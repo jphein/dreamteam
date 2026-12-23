@@ -19,5 +19,26 @@ The pattern names the sender as `from=plan-chat@` with any host after it.
 **Mutants** (by hand, each on a copy of the tree): the skip widened to any lane name (13b red) · the skip line removed
 (13 red). Both red.
 
+## A lane-note's frame footer (Sen 12-23 11:5x, the same row)
+
+**Why:** at 11:55 ten lane-notes ended the lead's watch four times in one minute. The plan's watch frames each message
+as a head (`[plan-chat · plan-chat system · <time> · msg N · ask …]`), a body, hint lines and a footer
+(`↩ plan-chat reply N "…"  ·  ask verbs: …`). The head, body and hints of a card echo were already skipped; the footer
+was not, and it is what woke the watch (read from the lead's own task outputs). A lane-note is a notice for its lane,
+never a wake for the lead.
+
+**The change:** a skipped card-echo head records its msg id, and the footer of THAT message is skipped with it. The old
+head-only skip line is gone (the new case covers it).
+
+**What it pins:**
+- 14: a whole lane-note frame (head, body, two hint lines, footer) then a mail line: the mail line is the event;
+- 14b (control): a footer of another message after a skipped head is printed;
+- 14c (control): a footer with no skipped head before it is printed (JP's own frames end the watch at their head).
+
+**Red first:** before the change 19/1 (case 14, the footer printed); with it 20/0.
+
+**Mutants** (by hand, each on a copy): the head records no frame (14 red) · any footer goes after a skipped head (14b
+red) · a card-echo head is printed (14, 14b red) · the backlog-worker skip removed (13 red). 4 red of 4.
+
 **Not covered:** the CHECK that counts overdue rows lives in another repo, so the matching exclusion for backlog-worker
 rows there is not part of this change.

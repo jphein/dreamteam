@@ -128,5 +128,24 @@ run "$S13" "$BW" "$LN"
 run "$S13" "$BW" "$DU"
 [ "$(out)" = "$DU" ] && ok "13c: an ordinary due nudge is printed (control)" || bad "13c: an ordinary due nudge is printed (control)" "$(out)"
 
+# 14. a lane-note is a notice for its lane, never a wake for the lead (Sen 12-23 11:5x, Flow 2089b2bb: ten lane-notes
+#     ended his watch four times in a minute). The plan's watch frames each message as head, body, hint lines and a
+#     footer "↩ plan-chat reply <msg> …"; the head, body and hints were skipped, the footer was not. A skipped card echo's
+#     head now takes its own frame's footer with it. Controls: a footer of another message is printed, and so is a
+#     footer with no skipped head before it (JP's own frames end the watch at their head).
+S14="$T/s14"; mkdir -p "$S14"
+H14='[plan-chat] [plan-chat · plan-chat system · Wed 11:55 · msg 5727 · ask 0f0f0f0f0f0f "fixture card" · for Fixture (fixture)]'
+B14="[plan-chat] Luna, deadlines noted on JP's ask for the fixture lane: fixture card — only JP: fixture reason"
+N14="[plan-chat] (A lane wrote this on JP's ask; it stays on his list. The words after the dash are that lane's, quoted.)"
+F14='[plan-chat] (This is to the fixture lane: forward this there; it answers with plan-chat reply 5727 "…".)'
+T14='[plan-chat] ↩ plan-chat reply 5727 "…"  ·  ask verbs: ask done|no|snooze 0f0f0f0f0f0f'
+O14='[plan-chat] ↩ plan-chat reply 5800 "…"  ·  ask verbs: ask done|no|snooze 1f0f0f0f0f0f'
+run "$S14" "$H14" "$B14" "$N14" "$F14" "$T14" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "14: a lane-note frame, its footer too, is skipped" || bad "14: a lane-note frame, its footer too, is skipped" "$(out)"
+run "$S14" "$H14" "$B14" "$O14"
+[ "$(out)" = "$O14" ] && ok "14b: another message's footer is printed (control)" || bad "14b: another message's footer is printed (control)" "$(out)"
+run "$S14" "$T14"
+[ "$(out)" = "$T14" ] && ok "14c: a footer with no skipped head before it is printed (control)" || bad "14c: a footer with no skipped head before it is printed (control)" "$(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

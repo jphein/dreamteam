@@ -92,12 +92,20 @@ seen_recently() {
   fi
   return 1
 }
+frame=   # the msg id of the plan-chat frame whose head was just skipped: its own footer goes with it (Flow 2089b2bb)
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   case "$line" in
+    "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
+      frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
+      continue ;;
+    "[plan-chat] ↩ plan-chat reply "*)   # a frame's footer; only that skipped head's own one is skipped (Sen 12-23 11:5x:
+      # a lane-note is a notice for its lane, never a wake for the lead; ten ended his watch four times in a minute)
+      if [ -n "$frame" ] && [[ $line == "[plan-chat] ↩ plan-chat reply $frame \""* ]]; then frame=; continue; fi ;;
+  esac
+  case "$line" in
     *"CHECK quota-resume"*" ok · "*" panes read, 0 walled"*) continue ;;
     *"CHECK quota-resume warn"*"Claude Code resumes it at"*"not typed into"*) continue ;;  # a seat wall Claude Code resumes by itself; repeats every 2 min
-    "[plan-chat] [plan-chat · plan-chat system · "*" · ask "*) continue ;;  # card-echo lines (a lane's note on a card); JP's own lines and other system lines still come through
     "[plan-chat] "*" noted on JP's ask "*|"[plan-chat] sen noted on "*) continue ;;  # card-note echoes (mine and lanes')
     *"from=plan-chat@familiar: [raven "*"] plan-chat #"*": a lane-note for the "*) continue ;;  # a lane's own card note, relayed
     *"from=plan-chat@familiar: [raven "*"] plan-chat #"*": a moved for the "*) continue ;;  # a card re-laned to a new owner (12-15 open-work relaning), relayed
