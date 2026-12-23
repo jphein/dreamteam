@@ -140,4 +140,33 @@ printf '● quoting ctx 80%% (800k/1M)\n╭────────╮\n│ ❯ 
 [ "$(nlog)" = 0 ] && ok "a quote typed in the input box does not count either" || bad "box quote poked: $(cat "$F/poke.log")"
 printf '● quoting ctx 20%% (200k/1M)\n╭────────╮\n│ ❯  │\n╰────────╯\n  Fable 5.2 · ctx 50%% (500k/1M)\n  ⎿ task: ctx 10%% (100k/1M)\n' > "$F/cap.3"; run
 [ "$(nlog)" = 1 ] && grep -qF 'pane q@serialhub: ctx 50% → /compact sent (item 2)' <<< "$OUT" && ok "the status line's 50 % counts over a quote above and one below it" || bad "status line not read: nlog $(nlog), $OUT"
+# 15. Flow 93b17b4f (owner Sen, 2026-12-23): the --busy read dropped its stderr and exit code (2>/dev/null || turn=""),
+#     so a failed reader was held as plain "busy". Now each failure HOLDS (the fail-safe) and is said: the reader's exit
+#     code and the first of its stderr; an answer that is not one word (pane_plain.py prints the whole screen, exit 0,
+#     when it fails inside); an empty answer. Hostile stderr is text. No stderr file is left in the state dir.
+reset; printf 'x\thostb\tno\t-\t/x\tm\n' > "$F/registry"; echo %9 > "$F/panes.x"; box 50 > "$F/cap.9"
+REAL_PLAIN="$ROOT/scripts/lib/pane_plain.py"
+stub_plain() {   # stub_plain <file> <python lines for the --busy mode>: every other mode goes to the real reader
+  printf '#!/usr/bin/env python3\nimport os, sys\nif "--busy" in sys.argv:\n%s\nos.execv(sys.executable, [sys.executable, "-I", %s] + sys.argv[1:])\n' "$2" "'$REAL_PLAIN'" > "$1"
+}
+stub_plain "$TMP/pfail.py" '    sys.stderr.write("Traceback (most recent call last):\nValueError: boom\n"); sys.exit(3)'
+SRC_PLAIN="$TMP/pfail.py" run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane x@hostb: ctx 50% → /compact held (busy state unread: pane_plain.py --busy exit 3: Traceback (most recent call last): ValueError: boom)' <<< "$OUT" && ok "a failing reader: held, its exit code and stderr said" || bad "failing reader: nlog $(nlog), $OUT"
+ls "$TMP/st" | grep -q 'busy-err' && bad "a stderr file is left in the state dir: $(ls "$TMP/st")" || ok "no stderr file left in the state dir"
+stub_plain "$TMP/pscreen.py" '    print("the whole\nscreen as text"); sys.exit(0)'
+SRC_PLAIN="$TMP/pscreen.py" run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane x@hostb: ctx 50% → /compact held (busy state unread: pane_plain.py --busy printed 5 words, not one answer)' <<< "$OUT" && ok "a screen instead of an answer: held, said" || bad "screen answer: nlog $(nlog), $OUT"
+stub_plain "$TMP/pidlefail.py" '    print("idle"); sys.stderr.write("late failure\n"); sys.exit(1)'
+SRC_PLAIN="$TMP/pidlefail.py" run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane x@hostb: ctx 50% → /compact held (busy state unread: pane_plain.py --busy exit 1: late failure)' <<< "$OUT" && ok "'idle' from a reader that exits 1: held, not taken as idle" || bad "idle + exit 1: nlog $(nlog), $OUT"
+stub_plain "$TMP/pnone.py" '    sys.exit(0)'
+SRC_PLAIN="$TMP/pnone.py" run
+[ "$(nlog)" = 0 ] && grep -qxF 'pane x@hostb: ctx 50% → /compact held (busy state unread: pane_plain.py --busy printed nothing)' <<< "$OUT" && ok "an empty answer: held, said" || bad "empty answer: nlog $(nlog), $OUT"
+stub_plain "$TMP/phostile.py" "    sys.stderr.write(\"a\\x27b \$(touch $TMP/PWN1) \`touch $TMP/PWN2\` \\x1b[31mred\\x07\\n\"); sys.exit(4)"
+SRC_PLAIN="$TMP/phostile.py" run
+[ ! -e "$TMP/PWN1" ] && [ ! -e "$TMP/PWN2" ] && ok "hostile stderr: nothing in it ran" || bad "hostile stderr ran"
+grep -qF "exit 4: a'b \$(touch $TMP/PWN1) \`touch $TMP/PWN2\` [31mred)" <<< "$OUT" && ok "hostile stderr: said as text" || bad "hostile line: $(printf '%s' "$OUT" | od -c | head -4)"
+printf '%s' "$OUT" | grep -q $'\033\|\a' && bad "an escape or bell byte reached the line" || ok "no escape or bell byte in the line"
+# control: the real reader on the same pane: poked (the stubs, not the pane, made the holds)
+run; [ "$(nlog)" = 1 ] && ok "control: the real reader on the same pane: poked" || bad "control: nlog $(nlog), $OUT"
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]
