@@ -51,14 +51,18 @@ command -v jq >/dev/null 2>&1 || exit 0
 TOOL=""; CMD=""
 # Every printf into a reader that can stop early sends its own stderr away: where SIGPIPE is ignored (a systemd unit,
 # some hook runners) a gone reader makes bash print "printf: write error: Broken pipe", a second line on a block
-# message that must be one (Flow 1a2948f9). The reader's own exit status is what is judged, never printf's.
+# message that must be one (Flow 1a2948f9). Only stderr changes: a status taken from such a pipeline is still the
+# pipeline's (the rightmost non-zero under pipefail), so a reader that exits 0 after a printf failed yields printf's.
 { IFS= read -r TOOL; CMD="$(cat)"; } < <(printf '%s' "$INPUT" 2>/dev/null | jq -r '(.tool_name // ""), (.tool_input.command // "")' 2>/dev/null) || true
 [ "$TOOL" = "Bash" ] || exit 0
 [ -n "$CMD" ] || exit 0
 # no killer and no listing in the text: nothing for the judge to find, so python is never started
 # A here-string, never a pipe: grep -q stops at its first match, and under pipefail the printf it cut short made
 # the pipeline fail, so "|| exit 0" let a wide kill on line 1 of a long command through unjudged (Flow 1a2948f9).
-grep -Eq '(pkill|killall|pgrep|pidof|(^|[^[:alnum:]_.-])ps[[:space:]])' <<<"$CMD" || exit 0
+# Only grep's "no match" (1) leaves here; a grep error (2 and up) goes on to the judge. A here-string that cannot be
+# set up also gives 1: that one case still leaves unjudged (xreview #620 r1).
+grep -Eq '(pkill|killall|pgrep|pidof|(^|[^[:alnum:]_.-])ps[[:space:]])' <<<"$CMD"
+[ "$?" -eq 1 ] && exit 0
 
 ENFORCE=$(jq -r 'if .widekill.enforce == false then "false" else "true" end' "$CFG" 2>/dev/null || echo true)
 LOG="${DREAMTEAM_WIDEKILL_LOG:-$HOME/.claude/state/dreamteam/wide-kill-guard.log}"
@@ -85,7 +89,8 @@ printf '%s' "$CMD" 2>/dev/null | python3 -I "$ROOT/scripts/lib/widekill_text.py"
 JRC=$?
 # The detector's two verdicts are 20 (a wide kill) and 21 (judged, not one). EVERYTHING else is a failure: 1 is
 # what Python exits with on an uncaught exception, a syntax error or a failed import, and 0 would be a detector
-# that ended without a verdict.
+# that ended without a verdict. JRC is the PIPELINE's status: a detector that exits 0 after a printf it never read
+# failed gives printf's 1 or 141, also a failure, so also a block.
 [ "$JRC" -eq 21 ] && exit 0
 if [ "$JRC" -ne 20 ]; then
   if [ "$ENFORCE" = "false" ]; then bypass "widekill.enforce=false" "UNJUDGED(detector-exit-$JRC)"; exit 0; fi

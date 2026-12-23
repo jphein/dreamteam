@@ -250,25 +250,50 @@ GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"pkill -f pytest"}}' | PATH
 if [ "$GRC" -eq 0 ]; then pass "the kill switch is the bypass for a failing detector"; else fail "kill switch with a failing detector → exit $GRC"; fi
 GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"ls -la; echo skill"}}' | PATH="$TMP/badpy:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" bash "$GUARD" 2>/dev/null || GRC=$?
 if [ "$GRC" -eq 0 ]; then pass "a command with no killer or listing never reaches the detector, failing or not"; else fail "ordinary command with a failing detector → exit $GRC"; fi
-# A READER THAT STOPS EARLY (Flow 1a2948f9): where SIGPIPE is ignored (a systemd unit, some hook runners), a printf
-# into a reader that has gone prints "printf: write error: Broken pipe" to stderr. A command bigger than a pipe
-# buffer makes it certain rather than a race: the failing judge exits unread, and grep -q stops at its first match.
+# A READER THAT STOPS EARLY (Flow 1a2948f9; xreview #620 r1). The guard feeds the command text to readers that can
+# leave before reading all of it. Every case starts the guard with SIGPIPE set on purpose: a helper sets SIG_IGN or
+# SIG_DFL and execs, and /proc's SigIgn proves which one the guard got. The text is 100 kB over two lines. On this
+# platform (64 KiB pipes; GNU grep, which reads a whole line before it can match) the early close reproduced in every
+# run measured (testing log). Elsewhere it may not, and these cases would then pass without testing anything.
+PY3=$(command -v python3)
+printf '%s\n' 'import os, signal, sys' 'signal.signal(signal.SIGPIPE, signal.SIG_IGN if sys.argv[1] == "ign" else signal.SIG_DFL)' 'os.execvp(sys.argv[2], sys.argv[2:])' > "$TMP/sigrun.py"
+sig() { local m=$1; shift; env "$@" "$PY3" -I "$TMP/sigrun.py" "$m" bash "$GUARD"; }   # sig ign|dfl VAR=… …
+for m in ign dfl; do
+  mask=$(env "$PY3" -I "$TMP/sigrun.py" "$m" bash -c 'grep "^SigIgn:" "/proc/$$/status"' | awk '{print $2}')
+  bit=$(( (0x${mask:-0} >> 12) & 1 ))
+  if { [ "$m" = ign ] && [ "$bit" -eq 1 ]; } || { [ "$m" = dfl ] && [ "$bit" -eq 0 ]; }; then pass "the helper really gives the guard SIGPIPE $m (SigIgn $mask)"; else fail "helper $m: SigIgn ${mask:-unread}, SIGPIPE bit $bit"; fi
+done
 pad=$(printf '%*s' 100000 '' | tr ' ' x)
-GRC=0; jq -nc --arg c "pkill -f pytest # $pad" '{tool_name:"Bash",tool_input:{command:$c}}' | (trap '' PIPE; PATH="$TMP/badpy:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>"$TMP/err" || GRC=$?
-if [ "$GRC" -eq 2 ] && [ "$(wc -l < "$TMP/err")" -eq 1 ] && grep -q 'detector failed (exit 3, not a verdict)' "$TMP/err"; then pass "SIGPIPE ignored, a 100 kB command, the judge exits unread: still a BLOCK with ONE line"; else fail "SIGPIPE ignored, erroring judge, 100 kB → exit $GRC, $(wc -l < "$TMP/err") lines: $(grep -v 'detector failed' "$TMP/err" | head -c 200)"; fi
+W="pkill -f pytest"$'\n'"# $pad"
+wj() { jq -nc --arg c "$W" '{tool_name:"Bash",tool_input:{command:$c}}'; }
+# The pre-filter: under pipefail the printf that grep -q cut short made the pipeline fail, and "|| exit 0" let the
+# command through unjudged. A wide kill on line 1 is judged and blocked, in both modes.
+for m in ign dfl; do
+  GRC=0; wj | sig "$m" DREAMTEAM_CONFIG="$TMP/on.json" 2>"$TMP/err" || GRC=$?
+  if [ "$GRC" -eq 2 ] && ! grep -q 'write error' "$TMP/err"; then pass "SIGPIPE $m: a wide kill on line 1 of a 100 kB command is judged and blocked"; else fail "SIGPIPE $m: wide kill + 100 kB second line → exit $GRC (the pre-filter failed open?) $(grep 'write error' "$TMP/err" | head -c 150)"; fi
+done
 mkdir -p "$TMP/okpy"; printf '#!/bin/sh\ncat > /dev/null\nexit 21\n' > "$TMP/okpy/python3"; chmod +x "$TMP/okpy/python3"
-# grep reads a whole line before it can match, so only a command of many lines (a heredoc) lets it stop early.
-GRC=0; jq -nc --arg c "pkill -f pytest"$'\n'"# $pad" '{tool_name:"Bash",tool_input:{command:$c}}' | (trap '' PIPE; PATH="$TMP/okpy:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>"$TMP/err" || GRC=$?
-if [ "$GRC" -eq 0 ] && [ ! -s "$TMP/err" ]; then pass "SIGPIPE ignored, a 100 kB two-line command whose first line matches: the early-stopping grep -q leaves stderr empty"; else fail "SIGPIPE ignored, early grep -q match, 100 kB two lines → exit $GRC, stderr: $(head -c 200 "$TMP/err")"; fi
-# …and the PRE-FILTER must not fail open: under pipefail a printf cut short by that grep made the pipeline fail,
-# and "|| exit 0" let the command through unjudged. A wide kill on line 1 of a 100 kB command is judged and
-# blocked, with SIGPIPE ignored (printf exits 1) and with it default (printf dies of the signal, 141).
-GRC=0; jq -nc --arg c "pkill -f pytest"$'\n'"# $pad" '{tool_name:"Bash",tool_input:{command:$c}}' | (trap '' PIPE; DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>/dev/null || GRC=$?
-if [ "$GRC" -eq 2 ]; then pass "SIGPIPE ignored: a wide kill on line 1 of a 100 kB command is still judged and blocked"; else fail "SIGPIPE ignored: wide kill + 100 kB second line → exit $GRC (the pre-filter failed open)"; fi
-GRC=0; jq -nc --arg c "pkill -f pytest"$'\n'"# $pad" '{tool_name:"Bash",tool_input:{command:$c}}' | (trap - PIPE; DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>/dev/null || GRC=$?
-if [ "$GRC" -eq 2 ]; then pass "SIGPIPE default: a wide kill on line 1 of a 100 kB command is still judged and blocked"; else fail "SIGPIPE default: wide kill + 100 kB second line → exit $GRC (the pre-filter failed open)"; fi
-GRC=0; printf 'not json but kill\n%s' "$pad" | (trap '' PIPE; DREAMTEAM_CONFIG="$TMP/on.json" exec bash "$GUARD") 2>"$TMP/err" || GRC=$?
-if [ "$GRC" -eq 0 ] && [ ! -s "$TMP/err" ]; then pass "SIGPIPE ignored, 100 kB of malformed stdin: jq stops early, the guard fails open and stderr stays empty"; else fail "SIGPIPE ignored, 100 kB malformed stdin → exit $GRC, stderr: $(head -c 200 "$TMP/err")"; fi
+GRC=0; wj | sig ign PATH="$TMP/okpy:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" 2>"$TMP/err" || GRC=$?
+if [ "$GRC" -eq 0 ] && [ ! -s "$TMP/err" ]; then pass "SIGPIPE ign: the early-stopping pre-filter leaves stderr empty (a judge that reads all says 21)"; else fail "SIGPIPE ign, early pre-filter match → exit $GRC, stderr: $(head -c 200 "$TMP/err")"; fi
+# A grep that errors (2) is not "no match": the command goes on to the judge. At the r1 head "|| exit 0" let it pass.
+mkdir -p "$TMP/grep2"; printf '#!/bin/sh\nexit 2\n' > "$TMP/grep2/grep"; chmod +x "$TMP/grep2/grep"
+GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"pkill -f pytest"}}' | sig dfl PATH="$TMP/grep2:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" 2>/dev/null || GRC=$?
+if [ "$GRC" -eq 2 ]; then pass "a pre-filter grep that errors (exit 2) sends a wide kill on to the judge: blocked"; else fail "pre-filter grep exit 2 → guard exit $GRC (left unjudged)"; fi
+# Judges that read NOTHING and exit with each status, in both modes. Under pipefail JRC is the pipeline's status: a
+# verdict (20, 21) is the rightmost non-zero and wins; a judge that exits 0 leaves printf's 1 or 141, a failure.
+for st in 20 21 0 3; do mkdir -p "$TMP/j$st"; printf '#!/bin/sh\nexit %s\n' "$st" > "$TMP/j$st/python3"; chmod +x "$TMP/j$st/python3"; done
+for m in ign dfl; do
+  GRC=0; wj | sig "$m" PATH="$TMP/j20:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" 2>"$TMP/err" || GRC=$?
+  if [ "$GRC" -eq 2 ] && grep -q 'host-wide kill' "$TMP/err" && ! grep -q 'write error' "$TMP/err"; then pass "SIGPIPE $m: a judge that reads nothing and says 20 is a wide-kill block"; else fail "SIGPIPE $m, unread judge 20 → exit $GRC: $(head -c 200 "$TMP/err")"; fi
+  GRC=0; wj | sig "$m" PATH="$TMP/j21:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" 2>"$TMP/err" || GRC=$?
+  if [ "$GRC" -eq 0 ] && [ ! -s "$TMP/err" ]; then pass "SIGPIPE $m: a judge that reads nothing and says 21 is an allow, stderr empty"; else fail "SIGPIPE $m, unread judge 21 → exit $GRC: $(head -c 200 "$TMP/err")"; fi
+  for st in 0 3; do
+    GRC=0; wj | sig "$m" PATH="$TMP/j$st:$PATH" DREAMTEAM_CONFIG="$TMP/on.json" 2>"$TMP/err" || GRC=$?
+    if [ "$GRC" -eq 2 ] && [ "$(wc -l < "$TMP/err")" -eq 1 ] && grep -q 'detector failed (exit [0-9]*, not a verdict)' "$TMP/err"; then pass "SIGPIPE $m: a judge that reads nothing and exits $st is unjudged: a BLOCK with ONE line ($(grep -o 'exit [0-9]*' "$TMP/err"))"; else fail "SIGPIPE $m, unread judge $st → exit $GRC, $(wc -l < "$TMP/err") lines: $(head -c 200 "$TMP/err")"; fi
+  done
+done
+GRC=0; printf 'not json but kill\n%s' "$pad" | sig ign DREAMTEAM_CONFIG="$TMP/on.json" 2>"$TMP/err" || GRC=$?
+if [ "$GRC" -eq 0 ] && [ ! -s "$TMP/err" ]; then pass "SIGPIPE ign, 100 kB of malformed stdin: jq stops early, the guard fails open and stderr stays empty"; else fail "SIGPIPE ign, 100 kB malformed stdin → exit $GRC, stderr: $(head -c 200 "$TMP/err")"; fi
 for t in jq grep cat bash dirname; do ln -s "$(command -v "$t")" "$TMP/nopy/$t" 2>/dev/null; done
 GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"pkill -f pytest"}}' | PATH="$TMP/nopy" DREAMTEAM_CONFIG="$TMP/on.json" "$(command -v bash)" "$GUARD" 2>/dev/null || GRC=$?
 GRC=0; jq -nc '{tool_name:"Bash",tool_input:{command:"pkill -f pytest"}}' | PATH="$TMP/nopy" DREAMTEAM_CONFIG="$TMP/on.json" "$(command -v bash)" "$GUARD" 2>"$TMP/err" || GRC=$?

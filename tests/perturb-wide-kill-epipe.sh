@@ -26,8 +26,12 @@ cp -a "$ROOT/." "$W/" 2>/dev/null
 base=$(bash "$W/tests/test-wide-kill.sh" 2>&1 | tail -n 1)
 case "$base" in *", 0 failed"*) echo "baseline green: $base" ;; *) echo "BASELINE RED: $base"; exit 2 ;; esac
 mutate "the pre-filter is a pipe again (fails open under pipefail)" \
-  "grep -Eq '(pkill|killall|pgrep|pidof|(^|[^[:alnum:]_.-])ps[[:space:]])' <<<\"\$CMD\" || exit 0" \
+  "grep -Eq '(pkill|killall|pgrep|pidof|(^|[^[:alnum:]_.-])ps[[:space:]])' <<<\"\$CMD\"
+[ \"\$?\" -eq 1 ] && exit 0" \
   "printf '%s' \"\$CMD\" | grep -Eq '(pkill|killall|pgrep|pidof|(^|[^[:alnum:]_.-])ps[[:space:]])' || exit 0"
+mutate "the pre-filter leaves on a grep error too (r1: || exit 0)" \
+  "[ \"\$?\" -eq 1 ] && exit 0" \
+  "[ \"\$?\" -ne 0 ] && exit 0"
 mutate "the judge's printf keeps its stderr" \
   "printf '%s' \"\$CMD\" 2>/dev/null | python3" \
   "printf '%s' \"\$CMD\" | python3"
