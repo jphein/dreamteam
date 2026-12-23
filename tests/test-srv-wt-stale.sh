@@ -268,10 +268,11 @@ head -c 16777000 /dev/zero | tr '\0' '\n' > "$T/lanes-near"; cat "$T/lanes" >> "
 run DREAMTEAM_SRVWT_LANES="$T/lanes-near"; has "a lane file just under 16 MiB is read (control)" "$OUT" " warn · 4 dirs under"
 # a process of this user that cannot be inspected is unknown, never "not in use" (xreview #631 r1)
 cp -a "$P" "$T/proc-bad"; mkdir -p "$T/proc-bad/88"; : > "$T/proc-bad/88/cwd"   # a file, not a link: readlink fails (EINVAL)
+# 7, not 5: the two dirs another process holds count too, since an uninspectable process is unknown even there (r2)
 run DREAMTEAM_SRVWT_PROC="$T/proc-bad"; has "a process of ours whose cwd cannot be read is a fail by the process table" "$OUT" \
-  "fail · incomplete: 5 dir(s) under $W could not be measured (0 by stat: the dir, an entry or its git state; 0 by du: no exit 0 or no total; 5 by the process table"
+  "fail · incomplete: 7 dir(s) under $W could not be measured (0 by stat: the dir, an entry or its git state; 0 by du: no exit 0 or no total; 7 by the process table"
 cp -a "$P" "$T/proc-badfd"; mkdir -p "$T/proc-badfd/89"; ln -s /nowhere "$T/proc-badfd/89/cwd"; : > "$T/proc-badfd/89/fd"
-run DREAMTEAM_SRVWT_PROC="$T/proc-badfd"; has "a process of ours whose fd list cannot be read is a fail" "$OUT" "5 by the process table"
+run DREAMTEAM_SRVWT_PROC="$T/proc-badfd"; has "a process of ours whose fd list cannot be read is a fail" "$OUT" "7 by the process table"   # held dirs too (r2)
 cp -a "$P" "$T/proc-gone"; mkdir -p "$T/proc-gone/90"   # no cwd, no fd: it ended since the listing
 run DREAMTEAM_SRVWT_PROC="$T/proc-gone"; has "a process that ended since the listing is skipped (control)" "$OUT" " warn · 4 dirs under"
 # another user's process cannot be read and is skipped by design: a real /proc/1 (root's) linked into the table
@@ -393,6 +394,65 @@ mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/python3"; chmod +x "$T
 run PATH="$T/bin:$PATH"; has "a measurer that prints nothing is a fail" "$OUT" "srv-wt-stale-serialhub fail · the measurer failed"
 chk "nothing under the base changed after every run" "$(snap)" "$before"
 
+# --- xreview #631 r2 ------------------------------------------------------------------------------------------------
+# a process whose leader exited while a thread lives on is read through its threads (ENOENT on the leader is no proof)
+cp -a "$P" "$T/proc-thr"; mkdir -p "$T/proc-thr/91/task/92/fd"; ln -s "$W/orphan" "$T/proc-thr/91/task/92/cwd"
+run DREAMTEAM_SRVWT_PROC="$T/proc-thr"; has "a live thread of an exited leader holds its dir (r2)" "$OUT" " warn · 3 dirs under $W"
+hasnt "the dir a thread holds is not listed" "$(cat "$T/list.tsv")" $'\torphan\t'
+cp -a "$P" "$T/proc-thr0"; mkdir -p "$T/proc-thr0/91/task"
+run DREAMTEAM_SRVWT_PROC="$T/proc-thr0"; has "an exited leader with no thread left is skipped (control)" "$OUT" " warn · 4 dirs under $W"
+cp -a "$P" "$T/proc-thrfile"; mkdir -p "$T/proc-thrfile/91"; : > "$T/proc-thrfile/91/task"   # listdir: ENOTDIR, not gone
+run DREAMTEAM_SRVWT_PROC="$T/proc-thrfile"; has "an exited leader whose thread list cannot be read is unknown (r2)" "$OUT" "fail · incomplete: "
+cp -a "$P" "$T/proc-thrbad"; mkdir -p "$T/proc-thrbad/91/task/92"; : > "$T/proc-thrbad/91/task/92/cwd"
+run DREAMTEAM_SRVWT_PROC="$T/proc-thrbad"; has "a thread whose cwd cannot be read is unknown (r2)" "$OUT" "fail · incomplete: "
+# an uninspectable process is unknown even when another process holds the dir: a held dir alone counts it (r2)
+W11="$T/wt11"; mkbig "$W11/held"; age_all "$W11"; cp -a "$P" "$T/proc-held"
+mkdir -p "$T/proc-held/93"; ln -s "$W11/held" "$T/proc-held/93/cwd"; mkdir -p "$T/proc-held/94"; : > "$T/proc-held/94/cwd"
+run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-held"; has "busy and unknown together is unknown (r2)" "$OUT" "1 by the process table"
+rm -f "$T/proc-held/94/cwd"; rmdir "$T/proc-held/94"
+run DREAMTEAM_SRVWT_BASE="$W11" DREAMTEAM_SRVWT_PROC="$T/proc-held"; has "busy alone keeps the dir out, ok (control)" "$OUT" " ok · no dir under $W11"
+# a malformed owner-map record is a fail, never skipped or cut (r2)
+printf 'orphan\tlane\n\nrealmwatch\n' > "$T/owners-bad1"; printf 'orphan\tlane\tnote\textra\n' > "$T/owners-bad2"
+printf 'orphan\t\n' > "$T/owners-bad3"; printf 'orphan\tlane\t2026-12-23 a note\n\n' > "$T/owners-good"
+for b in bad1 bad2 bad3; do
+  run DREAMTEAM_SRVWT_OWNERS="$T/owners-$b"; has "owner map $b is a fail (r2)" "$OUT" "fail · the owner map has 1 malformed record(s)"
+done
+run DREAMTEAM_SRVWT_OWNERS="$T/owners-good"; has "a key, a lane and a note, blank lines too, is a warn (control)" "$OUT" " warn · 4 dirs under $W"
+# an unreadable .git/config is unknown, never "no origin" (r2); as root it reads, so only where the mode bites
+W12="$T/wt12"; mkbig "$W12/repo"; git_origin "$W12/repo" https://github.com/jphein/realmwatch.git; age_all "$W12"
+chmod 000 "$W12/repo/.git/config"
+if ! cat "$W12/repo/.git/config" >/dev/null 2>&1; then
+  run DREAMTEAM_SRVWT_BASE="$W12"; has "an unreadable git config is a fail by stat (r2)" "$OUT" "fail · incomplete: 1 dir(s) under $W12 could not be measured (1 by stat"
+else
+  ok "an unreadable git config: skipped here (the mode does not bite for this user)"
+fi
+chmod 644 "$W12/repo/.git/config"; age_all "$W12"
+run DREAMTEAM_SRVWT_BASE="$W12"; has "the same config readable names its owner (control)" "$(cat "$T/list.tsv")" $'realmwatch\t2\trepo'
+# the final pass: a dir made busy by a later candidate's du is not listed (r2: one du is no fence for another)
+W13="$T/wt13"; mkbig "$W13/a"; mkbig "$W13/b"; age_all "$W13"
+rm -f "$T/du-first"   # the second du touches the first dir, after the first's own re-read
+printf '#!/bin/sh\nif [ -e "%s" ]; then touch "$(cat "%s")/blob"; else printf "%%s" "$3" > "%s"; fi\nprintf "3000\\t%%s\\n" "$3"\n' \
+  "$T/du-first" "$T/du-first" "$T/du-first" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W13"; has "a dir changed by a later dir's du is not listed (r2)" "$OUT" " warn · 1 dirs under $W13"
+age_all "$W13"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W13"; has "the same two with a du that touches nothing are listed (control)" "$OUT" " warn · 2 dirs under $W13"
+# the final pass: a dir replaced after it was measured (another dir, a symlink) is not that candidate (r2)
+for kind in dir link; do
+  W14="$T/wt14-$kind"; mkbig "$W14/a"; mkbig "$W14/b"; age_all "$W14"; rm -f "$T/du-n" "$T/du-first"
+  printf '#!/bin/sh\nif [ -e "%s" ]; then f=$(cat "%s"); mv "$f" "$f.old"\n  if [ "%s" = dir ]; then mkdir "$f"; touch -h -d "5 days ago" "$f" "$(dirname "$f")"; else ln -s "$f.old" "$f"; fi\nelse printf "%%s" "$3" > "%s"; fi\nprintf "3000\\t%%s\\n" "$3"\n' \
+    "$T/du-first" "$T/du-first" "$kind" "$T/du-first" > "$T/dubin/du"
+  run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W14"; has "a dir replaced by a $kind after its du is not listed (r2)" "$OUT" " warn · 1 dirs under $W14"
+done
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+# a lane cwd that cannot be resolved is a fail, never an unresolved spelling that protects nothing (r2)
+mkdir -p "$T/locked/in"; cp "$T/lanes" "$T/lanes-locked"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/locked/in" >> "$T/lanes-locked"; chmod 000 "$T/locked"
+if ! ls "$T/locked" >/dev/null 2>&1; then
+  run DREAMTEAM_SRVWT_LANES="$T/lanes-locked"; has "a lane cwd that cannot be resolved is a fail (r2)" "$OUT" "fail · a lane's cwd could not be resolved"
+else
+  ok "an unresolvable lane cwd: skipped here (the mode does not bite for this user)"
+fi
+chmod 755 "$T/locked"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-locked"; has "the same cwd resolvable is a warn (control)" "$OUT" " warn · 4 dirs under $W"
 if command -v systemd-analyze >/dev/null 2>&1; then
   v=$(systemd-analyze --user verify "$HERE/systemd/dreamteam-srv-wt-stale.service" "$HERE/systemd/dreamteam-srv-wt-stale.timer" 2>&1 | grep -v -e 'Unknown key name' -e 'not executable' -e 'No such file' || true)
   chk "units verify" "$v" ""

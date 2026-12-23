@@ -37,17 +37,15 @@ m "dot dirs listed"                 $L '        if name.startswith("."):
 # link itself (0 KiB) and the size floor keeps it out; the rule stays as the first, cheaper guard (2026-12-22, still green)
 m "a lane cwd inside does not keep" $L '    return any(under(c, path) or under(path, c) for c in lane_cwds)' '    return any(under(path, c) for c in lane_cwds)'
 m "a lane cwd around does not keep" $L '    return any(under(c, path) or under(path, c) for c in lane_cwds)' '    return any(under(c, path) for c in lane_cwds)'
-m "the whole lane line is the cwd"  $L 'return [os.path.realpath(f[4]) for f in recs if f[4].startswith("/")], None' 'return [os.path.realpath("\t".join(f)) for f in recs if "\t".join(f).startswith("/")], None'
+m "the whole lane line is the cwd"  $L 'cwds.append(os.path.realpath(f[4], strict=True))' 'cwds.append(os.path.realpath("\t".join(f), strict=True))'
 m "recent dirs listed"              $L '            if now - newest(path) < quiet_h * 3600:' '            if False:'
 m "a direct entry is not looked at" $L '    for n in names:
         try:
             t = max(t, os.lstat(os.path.join(path, n)).st_mtime)' '    for n in []:
         try:
             t = max(t, os.lstat(os.path.join(path, n)).st_mtime)'
-m "a process cwd does not keep"     $L '            if under(os.readlink(f"{proc}/{pid}/cwd"), real):
-                return pid' '            if False:
-                return pid'
-m "an open file does not keep"      $L '                if under(os.readlink(f"{proc}/{pid}/fd/{fd}"), real):' '                if False:'
+m "a process cwd does not keep"     $L '                if under(os.readlink(f"{v}/cwd"), real):' '                if False:'
+m "an open file does not keep"      $L '                    if under(os.readlink(f"{v}/fd/{fd}"), real):' '                    if False:'
 m "no size floor"                   $L '        if kb < min_mb * 1024:' '        if False:'
 m "origin repo not asked"           $L '    repo = origin_repo(path)
     if repo:' '    repo = None
@@ -103,9 +101,9 @@ m "the wording says regenerable"     $L 'review candidates: the owner checks eac
 m "a refused candidate stat skips"   $L '        except OSError:
             by_stat += 1
             continue
-        if not stat.S_ISDIR(mode):' '        except OSError:
+        if not stat.S_ISDIR(st0.st_mode):' '        except OSError:
             continue
-        if not stat.S_ISDIR(mode):'
+        if not stat.S_ISDIR(st0.st_mode):'
 m "a refused time skips"             $L '        except OSError:
             return "stat"' '        except OSError:
             return "busy"'
@@ -115,8 +113,12 @@ m "a refused entry stat skips"       $L '        except FileNotFoundError:
     for rel in GIT_STATE:' '        except OSError:
             continue
     for rel in GIT_STATE:'
-m "a refused git-state stat skips"   $L 'except (FileNotFoundError, NotADirectoryError):' 'except OSError:'
-m "a .git file is unknown"           $L 'except (FileNotFoundError, NotADirectoryError):' 'except FileNotFoundError:'
+m "a refused git-state stat skips"   $L 'st_mtime)
+        except (FileNotFoundError, NotADirectoryError):' 'st_mtime)
+        except OSError:'
+m "a .git file is unknown"           $L 'st_mtime)
+        except (FileNotFoundError, NotADirectoryError):' 'st_mtime)
+        except FileNotFoundError:'
 m "a timeout drops the stderr"       $L '        if not seen:' '        if not seen or rc is None:'
 m "stderr is held whole"             $L '                if room > 0:
                     kept.extend(b[:room])' '                kept.extend(b)'
@@ -130,7 +132,7 @@ m "a drain error is swallowed"       $L 'never a list (xreview #602 r3)
             pass'
 # xreview #602 r4: lane cwds canonical and "/" holds all; dir names one escaped field
 m "/ is not every path"              $L '    return top == "/" or path == top' '    return path == top'
-m "lane cwds not canonical"          $L '[os.path.realpath(f[4]) for f' '[f[4] for f'
+m "lane cwds not canonical"          $L 'cwds.append(os.path.realpath(f[4], strict=True))' 'cwds.append(f[4])'
 m "names are written raw"            $L 'field(name), f"quiet' 'name, f"quiet'
 m "a backslash is not doubled"       $L '            out.append("\\\\")' '            out.append("\\")'
 m "a control character is kept"      $L '        elif o < 0x20 or o == 0x7F:' '        elif False:'
@@ -141,7 +143,7 @@ m "a malformed record is ignored"    $L '    if bad:
         return None, ("fail", f"the lane registry has'
 m "a long record passes"             $L '           if len(f) != 6 or not' '           if len(f) < 5 or not'
 m "an empty line is a record"        $L '    recs = [l.split("\t") for l in lanes if l]' '    recs = [l.split("\t") for l in lanes]'
-m "an owner is written raw"          $L 'field(owner_of(path, name, owners))' 'owner_of(path, name, owners)'
+m "an owner is written raw"          $L 'field(owner), kb' 'owner, kb'
 m "stdout is not capped"             $L '                if size > OUT_CAP:' '                if False:'
 # no mutant for the kill on an over-cap stdout: without it the stalled reader is waited out to the reader time and the
 # line is the same; the kill bounds the run's time, which the suite does not clock
@@ -167,34 +169,82 @@ m "an unreadable owner map is a warn"  $L '    if owner_lines is None:   # a rea
 m "a seam file may be a FIFO"          $L '                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):' '                if False:'
 m "a seam file has no size cap"        $L '            if len(data) > OUT_CAP:' '            if False:'
 m "a seam open may block"              $L 'fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)' 'fd = os.open(path, os.O_RDONLY)'
-m "an uninspectable cwd is no use"     $L '        except OSError:
-            unknown += 1
-            continue
-        try:
-            fds' '        except OSError:
-            continue
-        try:
-            fds'
-m "an unlistable fd dir is no use"     $L '            fds = os.listdir(f"{proc}/{pid}/fd")
-        except GONE:
-            continue
-        except OSError:
-            unknown += 1
-            continue' '            fds = os.listdir(f"{proc}/{pid}/fd")
-        except GONE:
-            continue
-        except OSError:
-            continue'
+m "an uninspectable cwd is no use"     $L '                if under(os.readlink(f"{v}/cwd"), real):
+                    found = found or pid
+                    break
+            except GONE:
+                continue
+            except OSError:
+                unknown += 1
+                break' '                if under(os.readlink(f"{v}/cwd"), real):
+                    found = found or pid
+                    break
+            except GONE:
+                continue
+            except OSError:
+                break'
+m "an unlistable fd dir is no use"     $L '                fds = os.listdir(f"{v}/fd")
+            except GONE:
+                continue
+            except OSError:
+                unknown += 1
+                break' '                fds = os.listdir(f"{v}/fd")
+            except GONE:
+                continue
+            except OSError:
+                break'
 m "another user's process is read"     $L '            if os.stat(f"{proc}/{pid}").st_uid != me:' '            if False:'
 m "a process that ended is unknown"    $L 'GONE = (FileNotFoundError, ProcessLookupError)' 'GONE = (ProcessLookupError,)'
-m "no second look after du"            $L '            why = free(path)
-        if why == "stat":' '            pass
-        if why == "stat":'
-m "no second lane read after du"       $L '    if rows:   # a lane registered while the sizes were read still protects its dir' '    if False:'
+# "no second look after du" (round 1) is retired: the final pass (round 2) re-reads every listed dir after all sizes,
+# so the per-dir re-read was removed, and "no final busy re-read" below covers both uses
+m "no second lane read after du"       $L '            if protected(path, lane_cwds):
+                continue
+            try:
+                st1' '            if False:
+                continue
+            try:
+                st1'
 m "a path in a fact is raw"            $L 'fbase, fout = field(base), field(out_path)' 'fbase, fout = base, out_path'
 m "the err path in a fact is raw"      $L '(its stderr is in {field(err_path)})' '(its stderr is in {err_path})'
 m "a · is not escaped"                 $L 'o >= 0x80 and (ch == "·" or unicodedata' 'o >= 0x80 and (unicodedata'
 m "a C1 control is not escaped"        $L 'ch == "·" or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")' 'ch == "·"'
+# --- xreview #631 r2 ---
+m "a live thread is not read"          $L '        return [f"{base}/task/{t}" for t in sorted(os.listdir(f"{base}/task"))]' '        return []'
+m "an unreadable task list is skipped" $L '        return [f"{base}/task/{t}" for t in sorted(os.listdir(f"{base}/task"))]
+    except GONE:' '        return [f"{base}/task/{t}" for t in sorted(os.listdir(f"{base}/task"))]
+    except OSError:'
+m "the scan stops at a holder"         $L '                    found = found or pid
+                    break' '                    return pid, unknown'
+m "busy hides an unknown"              $L '        if unknown:   # before busy' '        if unknown and not pid:   # before busy'
+m "a malformed owner record skipped"   $L '    if bad_owner:   # a record' '    if False:   # a record'
+m "an owner record of 4 fields ok"     $L '        if len(f) not in (2, 3) or not f[0] or not f[1]:' '        if len(f) < 2 or not f[0] or not f[1]:'
+m "an empty owner lane ok"             $L '        if len(f) not in (2, 3) or not f[0] or not f[1]:' '        if len(f) not in (2, 3) or not f[0]:'
+m "a blank owner line malformed"       $L '        if not l:   # the end of the last line' '        if False:   # the end of the last line'
+m "an unreadable git config no origin" $L '            try:   # an unreadable .git/config is unknown, never "no origin" (xreview #631 r2)
+                owner = owner_of(path, name, owners)
+            except OSError:' '            try:   # an unreadable .git/config is unknown, never "no origin" (xreview #631 r2)
+                owner = owner_of(path, name, owners)
+            except ValueError:'
+m "no final busy re-read"              $L '            why = free(path)
+            if why == "stat":
+                by_stat += 1
+            elif why == "proc":
+                by_proc += 1
+            elif why is None:
+                kept.append(r)' '            kept.append(r)'
+m "no identity re-read"                $L 'or (st1.st_dev, st1.st_ino) != (dev, ino):' ':'
+# no mutant for the final pass's type re-read: a dir replaced by anything gets a new inode, which the identity check
+# already drops; the type check guards only inode reuse (a new symlink given the old dir's inode), which no hermetic
+# case can force
+m "an unresolvable lane cwd skipped"   $L '        except OSError as e:
+            return None, ("fail", f"a lane' '        except OSError as e:
+            continue
+            return None, ("fail", f"a lane'
+m "a gone lane cwd a fail"             $L '            cwds.append(os.path.realpath(f[4], strict=True))
+        except (FileNotFoundError, NotADirectoryError):
+            continue' '            cwds.append(os.path.realpath(f[4], strict=True))
+        except (FileNotFoundError, NotADirectoryError) as e:
+            return None, ("fail", f"a lane cwd is gone {e}")'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

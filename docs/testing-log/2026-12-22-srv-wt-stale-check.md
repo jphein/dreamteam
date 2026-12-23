@@ -157,3 +157,36 @@ rerun: 13 red. That makes 82 of 82 red, though the whole harness has not been ru
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).
+
+**Cross-model round 2 of #631 (12-23, CHANGES, seven points), closed red-first or narrowed.**
+- (1) Not every case was pinned: each point below has its own case and control, and a mutant.
+- (2) A candidate could turn busy after its last check, during another candidate's `du`. Now, after every size is
+  read, a final pass reads the lane registry again and, for each listed dir, its type and identity, its times and
+  its users. Cases: a later dir's du touches an earlier one (W13), and a dir is replaced by another dir or by a
+  symlink after its du (W14). What changes after that pass is the stated residual race: the list is a sample.
+- (3) Process detection: `users()` now reads the whole table every time, so an unknown process after a holder still
+  counts. A process whose leader exited is read through `<proc>/<pid>/task/*` (ENOENT on the leader is no proof it
+  ended). Other users, other mount namespaces, bind-mount aliases and mmap-only files are stated as not seen.
+- (4) Lane cwds are resolved with `realpath(strict=True)`. One that cannot be resolved is a fail; one that no longer
+  exists protects nothing. Bind-mount aliases are stated as not seen.
+- (5) The mtime sample is stated as a sample, not proof, and type and identity are read again before publication.
+- (6) An unknown was discarded when "busy" was also found: `free()` now says unknown first. An unreadable
+  `.git/config` was "no origin": only absence is (`lstat` ENOENT/ENOTDIR), and anything else counts by stat. An
+  owner-map record that is not a key, a lane and an optional note is a fail (blank lines are skipped).
+- (7) The published line's per-owner sums are stated as a summary of the TSV list, which is the record.
+
+Red first against 6d46cf07 (the round-1 measurer, the new suite): 14 failed, 145 passed, every control green. Two
+older expectations changed on purpose: the uninspectable-process cases now count 7 dirs, not 5, because the two dirs
+another process holds count too (point 6). Suite 159/0, then 160/0 with the thread-list case added below.
+
+**Mutants:** fourteen new, one per rule. Eleven older ones were repointed (the `users()` rewrite, the strict lane cwd,
+the `st0` stat and the owner variable). Three that a block edit had dropped were restored, and checked against the
+git copy by label. A first run of the 28 new, repointed or restored ones gave 25 red and 3 still green, each read:
+- "no second look after du" (round 1): the final pass now re-reads every listed dir after all sizes, so round 1's
+  re-read after each dir's own du was redundant. It was removed and that mutant retired; "no final busy re-read"
+  covers both uses.
+- "an exited leader is unknown" was mislabelled. It turns an unreadable thread list into "skipped", which no case
+  pinned. Added: `task` as a file (ENOTDIR) is a fail. Relabelled "an unreadable task list is skipped".
+- "no type re-read": a dir replaced by anything gets a new inode, which the identity check already drops. The type
+  check guards only inode reuse, which no hermetic case can force; it stays as stated defense, with no mutant.
+Suite 160/0. The whole harness then ran in one pass at this head: 94 red, 0 still green, 0 not applied.

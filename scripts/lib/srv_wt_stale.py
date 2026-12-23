@@ -16,12 +16,21 @@ A directory directly under the base is LISTED when all of this holds:
      .git/index, .git/logs/HEAD, .git/refs/heads) changed in the last DREAMTEAM_SRVWT_QUIET_HOURS (default 72);
      a deeper change alone is not seen (a full walk of every tree would be the cost; the size pass already walks it
      through du, which reports no times);
-  4. no process has its working directory or an open file at or below it (read from <proc>/*/cwd and fd; an entry
-     that cannot be read is skipped, so a process of another user is not seen). A running heavy-run job is such a
-     process: its cwd is in the tree;
+  4. no process of THIS user has its working directory or an open file at or below it (read from <proc>/*/cwd and
+     fd, the whole table each time; a process whose leader exited is read through <proc>/<pid>/task/*). A running
+     heavy-run job is such a process: its cwd is in the tree. NOT seen: a process of another user or a non-dumpable
+     one (its entries are root's and are skipped), a process in another mount namespace or one that reached the dir
+     through a bind mount (its paths name another spelling), a memory-mapped file with no open fd, and a process
+     that starts after the final pass. An inspectable process of this user that cannot be read is unknown;
   5. no registered lane's cwd is at or below it, and it is not inside a lane's cwd (`lane-registry.sh list`, its
      fifth column, made canonical with realpath like the base; a lane cwd of "/" holds every dir; a record that is
-     not exactly six tab-separated fields is a fail, since a tab or a newline inside a cwd splits it).
+     not exactly six tab-separated fields is a fail, since a tab or a newline inside a cwd splits it). A cwd is
+     resolved strictly: one that cannot be resolved is a fail; one that no longer exists protects nothing. A lane
+     reaching a dir through a bind mount or another alias that realpath does not fold is not seen.
+The list is a SAMPLE, never a lock: after every size is read, a final pass reads the lane registry again and, for each
+listed dir, its type and identity (device and inode, as first read: a dir replaced since by another dir or a symlink
+is dropped), its times and its users. What changes after that pass is not seen, and "quiet" is the times of rule 3,
+not proof that nothing changed deeper down.
 Unknown is never ok: a base, process table or lane list that cannot be read is a fail, and so is a run in which a
 candidate's size (du's exit status not 0, or no total) or its times could not be measured. Only a base that does not
 exist (ENOENT) is ok. A failing reader's stderr is never published: the fact names the reader and its exit status,
@@ -29,11 +38,13 @@ and the stderr itself (its first 4 KiB) goes to DREAMTEAM_SRVWT_ERR (default ~/.
 srv-wt-stale.err, mode 0600).
 
 Owner: the repo named by `remote "origin"` url in .git/config (read as text, git is not run; the last path part,
-".git" dropped, then "<owner>/<name>"), looked up in the owner map (`owner-map.sh list`: key TAB lane); else the
+".git" dropped, then "<owner>/<name>"; a config that exists but cannot be read is unknown), looked up in the owner
+map (`owner-map.sh list`: key TAB lane, an optional TAB note; any other record is a fail); else the
 longest owner-map key that the directory name starts with, followed by "-", "_", "." or the end; else "unresolved".
 
 The full list goes to DREAMTEAM_SRVWT_OUT (default ~/.local/state/dreamteam/srv-wt-stale.tsv): owner, MiB, name, why
-(quiet hours), written to a temp file and renamed over the old one. The name is escaped reversibly (`\\\\` for a
+(quiet hours), written to a temp file and renamed over the old one. The list is the record; the published line's
+per-owner sums are a summary of it, with names escaped for display, not meant to be parsed back. The name is escaped reversibly (`\\\\` for a
 backslash, `\\xNN` for a control character, tab and newline among them, and for a byte that is not UTF-8), so a name
 can neither add a field or a row nor stop the write.
 
@@ -226,49 +237,76 @@ def field(name):
 GONE = (FileNotFoundError, ProcessLookupError)   # a process, or one of its fds, that ended since the listing
 
 
+def views(proc, pid):
+    """Where a process's cwd and fds can be read: <proc>/<pid> itself, or, when its leader has exited while its
+    threads live on (the leader's cwd reads as gone but <proc>/<pid> is still there), each thread's
+    <proc>/<pid>/task/<tid> (xreview #631 r2: ENOENT on the leader is not proof the process ended). Empty when it
+    ended. Any other error raises: the caller counts it unknown."""
+    base = f"{proc}/{pid}"
+    try:
+        os.readlink(f"{base}/cwd")
+        return [base]
+    except GONE:
+        pass
+    try:
+        return [f"{base}/task/{t}" for t in sorted(os.listdir(f"{base}/task"))]
+    except GONE:
+        return []
+
+
 def users(proc, real):
     """(pid of a process of this user with its cwd or an open file at or below `real`, else None; how many of this
-    user's processes could not be inspected). A process that ended since the listing is skipped. A process whose
-    <proc>/<pid> is not this user's (another user's, or a non-dumpable one, whose entries are root's) is skipped by
-    design: it cannot be read. Any other error on one of this user's processes is unknown, never "not in use"; the
-    caller fails the run (xreview #631 r1). An unreadable process table raises."""
-    me, unknown = os.getuid(), 0
-    for pid in os.listdir(proc):
+    user's processes could not be inspected, the whole table read even after a holder is found). A process that ended since the listing is skipped; one whose leader
+    exited is read through its threads. A process whose <proc>/<pid> is not this user's (another user's, or a
+    non-dumpable one, whose entries are root's) is skipped by design: it cannot be read (the stated limit). Any other
+    error on one of this user's processes is unknown, never "not in use"; the caller fails the run (xreview #631 r1).
+    An unreadable process table raises."""
+    me, unknown, found = os.getuid(), 0, None
+    for pid in os.listdir(proc):   # the whole table, even after a holder: an unknown after it still counts (r2)
         if not pid.isdigit():
             continue
         try:
             if os.stat(f"{proc}/{pid}").st_uid != me:
                 continue
+            places = views(proc, pid)
         except GONE:
             continue
         except OSError:
             unknown += 1
             continue
-        try:
-            if under(os.readlink(f"{proc}/{pid}/cwd"), real):
-                return pid, unknown
-        except GONE:
-            continue
-        except OSError:
-            unknown += 1
-            continue
-        try:
-            fds = os.listdir(f"{proc}/{pid}/fd")
-        except GONE:
-            continue
-        except OSError:
-            unknown += 1
-            continue
-        for fd in fds:
+        for v in places:
             try:
-                if under(os.readlink(f"{proc}/{pid}/fd/{fd}"), real):
-                    return pid, unknown
+                if under(os.readlink(f"{v}/cwd"), real):
+                    found = found or pid
+                    break
             except GONE:
                 continue
             except OSError:
                 unknown += 1
                 break
-    return None, unknown
+            try:
+                fds = os.listdir(f"{v}/fd")
+            except GONE:
+                continue
+            except OSError:
+                unknown += 1
+                break
+            bad = False
+            for fd in fds:
+                try:
+                    if under(os.readlink(f"{v}/fd/{fd}"), real):
+                        found = found or pid
+                        bad = True   # held: the rest of this process is not needed
+                        break
+                except GONE:
+                    continue
+                except OSError:
+                    unknown += 1
+                    bad = True
+                    break
+            if bad:
+                break
+    return found, unknown
 
 
 def newest(path):
@@ -294,12 +332,14 @@ def origin_repo(path):
     """("name", "owner/name") of remote "origin"'s url in .git/config, else None. Read as text; git is not run."""
     cfg = os.path.join(path, ".git", "config")
     try:
-        if os.path.islink(cfg) or not os.path.isfile(cfg):
-            return None
-        with open(cfg, encoding="utf-8", errors="replace") as fh:
-            text = fh.read(65536)
-    except OSError:
+        st = os.lstat(cfg)
+    except (FileNotFoundError, NotADirectoryError):   # no .git, or .git a file (a worktree's): no config of its own
         return None
+    if not stat.S_ISREG(st.st_mode):   # a symlink or anything else is not read
+        return None
+    # an unreadable config (or a refused lstat above) raises: unknown, never "no origin" (xreview #631 r2)
+    with open(cfg, encoding="utf-8", errors="replace") as fh:
+        text = fh.read(65536)
     m = re.search(r'^\[remote "origin"\][^\[]*?^\s*url\s*=\s*(\S+)', text, re.M | re.S)
     if not m:
         return None
@@ -366,7 +406,17 @@ def lane_cwds_or_fail(list_secs, err_path):
     if bad:
         return None, ("fail", f"the lane registry has {len(bad)} malformed record(s), not six tab-separated fields of "
                               f"the registry's form (first at record {bad[0]}): a lane's cwd would not be protected")
-    return [os.path.realpath(f[4]) for f in recs if f[4].startswith("/")], None
+    # resolved strictly: a cwd that cannot be resolved (a refused component, a loop) is unknown, never kept as an
+    # unresolved spelling that matches nothing (xreview #631 r2); one that no longer exists holds nothing
+    cwds = []
+    for f in recs:
+        try:
+            cwds.append(os.path.realpath(f[4], strict=True))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            return None, ("fail", f"a lane's cwd could not be resolved ({e.strerror}): it would not be protected")
+    return cwds, None
 
 
 def main():
@@ -403,11 +453,17 @@ def main():
     if owner_lines is None:   # a reader that failed is a fail, as for the lanes (xreview #631 r1)
         return "fail", ("the owner map could not be read (every owner would be unresolved): "
                         + WHY.get("DREAMTEAM_SRVWT_OWNERS", "unknown reason"))
-    owners = {}
-    for l in owner_lines:
+    owners, bad_owner = {}, 0
+    for l in owner_lines:   # `owner-map.sh list` prints key, lane and an optional note, tab-separated
+        if not l:   # the end of the last line, or a blank line: no record
+            continue
         f = l.split("\t")
-        if len(f) >= 2 and f[0] and f[1]:
-            owners[f[0]] = f[1]
+        if len(f) not in (2, 3) or not f[0] or not f[1]:
+            bad_owner += 1
+            continue
+        owners[f[0]] = f[1]
+    if bad_owner:   # a record that is not the map's form is unknown, never skipped or cut (xreview #631 r2)
+        return "fail", f"the owner map has {bad_owner} malformed record(s), not a key, a lane and an optional note"
 
     def free(path):
         """None while the dir is quiet and no process of this user holds it; else "busy", "gone", "stat" (a time
@@ -423,9 +479,9 @@ def main():
             pid, unknown = users(proc, path)
         except OSError:
             return "proc"
-        if pid:
-            return "busy"
-        return "proc" if unknown else None
+        if unknown:   # before busy: an uninspectable process is unknown even when another holds the dir (r2)
+            return "proc"
+        return "busy" if pid else None
 
     rows = []
     # candidates whose type, times, size or users could not be read: unknown, so the run cannot be ok
@@ -435,13 +491,13 @@ def main():
             continue
         path = os.path.join(base, name)
         try:   # isdir() would read a refused stat as "not a dir" (xreview #602 r2)
-            mode = os.lstat(path).st_mode
+            st0 = os.lstat(path)
         except FileNotFoundError:   # removed since the listing: gone, not unknown
             continue
         except OSError:
             by_stat += 1
             continue
-        if not stat.S_ISDIR(mode):   # a symlink (lstat), a file, a socket …
+        if not stat.S_ISDIR(st0.st_mode):   # a symlink (lstat), a file, a socket …
             continue
         if protected(path, lane_cwds):
             continue
@@ -453,19 +509,47 @@ def main():
                 continue
             if kb < min_mb * 1024:
                 continue
-            # du may run for a long time: what held before it is read again after it (xreview #631 r1)
-            why = free(path)
         if why == "stat":
             by_stat += 1
         elif why == "proc":
             by_proc += 1
         elif why is None:
-            rows.append((path, field(owner_of(path, name, owners)), kb // 1024, field(name), f"quiet > {quiet_h} h"))
-    if rows:   # a lane registered while the sizes were read still protects its dir
+            try:   # an unreadable .git/config is unknown, never "no origin" (xreview #631 r2)
+                owner = owner_of(path, name, owners)
+            except OSError:
+                by_stat += 1
+                continue
+            rows.append(((path, st0.st_dev, st0.st_ino), field(owner), kb // 1024, field(name), f"quiet > {quiet_h} h"))
+    if rows:
+        # The final pass, after every size was read (du may run for a long time, and another dir's du is no fence for
+        # this one; it replaces round 1's re-read after each dir's own du): the lane registry
+        # again, then each listed dir's type and identity, its times and its users again (xreview #631 r2). What
+        # changes after this pass is not seen: the list is a sample, never a lock (the stated limit).
         lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path)
         if failed:
             return failed
-        rows = [r for r in rows if not protected(r[0], lane_cwds)]
+        kept = []
+        for r in rows:
+            path, dev, ino = r[0]
+            if protected(path, lane_cwds):
+                continue
+            try:
+                st1 = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                by_stat += 1
+                continue
+            if not stat.S_ISDIR(st1.st_mode) or (st1.st_dev, st1.st_ino) != (dev, ino):
+                continue   # replaced since it was measured (by a symlink, a file, another dir): not this candidate
+            why = free(path)
+            if why == "stat":
+                by_stat += 1
+            elif why == "proc":
+                by_proc += 1
+            elif why is None:
+                kept.append(r)
+        rows = kept
     rows = [r[1:] for r in rows]
     try:
         write_list(out_path, rows)
