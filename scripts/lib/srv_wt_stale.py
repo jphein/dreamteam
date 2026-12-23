@@ -20,7 +20,7 @@ A directory directly under the base is LISTED when all of this holds:
      that cannot be read is skipped, so a process of another user is not seen). A running heavy-run job is such a
      process: its cwd is in the tree;
   5. no registered lane's cwd is at or below it, and it is not inside a lane's cwd (`lane-registry.sh list`, its
-     fifth column).
+     fifth column, made canonical with realpath like the base; a lane cwd of "/" holds every dir).
 Unknown is never ok: a base, process table or lane list that cannot be read is a fail, and so is a run in which a
 candidate's size (du's exit status not 0, or no total) or its times could not be measured. Only a base that does not
 exist (ENOENT) is ok. A failing reader's stderr is never published: the fact names the reader and its exit status,
@@ -32,7 +32,9 @@ Owner: the repo named by `remote "origin"` url in .git/config (read as text, git
 longest owner-map key that the directory name starts with, followed by "-", "_", "." or the end; else "unresolved".
 
 The full list goes to DREAMTEAM_SRVWT_OUT (default ~/.local/state/dreamteam/srv-wt-stale.tsv): owner, MiB, name, why
-(quiet hours), written to a temp file and renamed over the old one.
+(quiet hours), written to a temp file and renamed over the old one. The name is escaped reversibly (`\\\\` for a
+backslash, `\\xNN` for a control character, tab and newline among them, and for a byte that is not UTF-8), so a name
+can neither add a field or a row nor stop the write.
 
 Settings (each also a test seam): DREAMTEAM_SRVWT_BASE (~/srv/wt), DREAMTEAM_SRVWT_MIN_MB, DREAMTEAM_SRVWT_QUIET_HOURS,
 DREAMTEAM_SRVWT_LANES (a file holding `lane-registry.sh list` output; default: run it), DREAMTEAM_SRVWT_OWNERS (a file
@@ -160,7 +162,25 @@ def read_list(env, script, secs=60, err_path=None):
 
 
 def under(path, top):
-    return path == top or path.startswith(top + "/")
+    """path is top or inside it; "/" holds every path (xreview #602 r4: "/" + "/" was never a prefix)."""
+    return top == "/" or path == top or path.startswith(top + "/")
+
+
+def field(name):
+    """A dir name as one TSV field, reversibly: a backslash doubled; a control character (a tab and a newline among
+    them) and a byte that is not UTF-8 as \\xNN. The list's consumer splits on newline and tab (xreview #602 r4)."""
+    out = []
+    for ch in name:   # os.listdir gives a non-UTF-8 byte as a surrogate (surrogateescape)
+        o = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif 0xDC80 <= o <= 0xDCFF:
+            out.append(f"\\x{o - 0xDC00:02x}")
+        elif o < 0x20 or o == 0x7F:
+            out.append(f"\\x{o:02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def users(proc, real):
@@ -292,7 +312,8 @@ def main():
     if lanes is None:
         return "fail", ("the lane registry could not be read (a lane's cwd would not be protected): "
                         + WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))
-    lane_cwds = [f[4] for f in (l.split("\t") for l in lanes) if len(f) >= 5 and f[4].startswith("/")]
+    # canonical like the base, so a symlink alias or a ".." spelling of a lane's cwd still protects it (xreview #602 r4)
+    lane_cwds = [os.path.realpath(f[4]) for f in (l.split("\t") for l in lanes) if len(f) >= 5 and f[4].startswith("/")]
     owner_lines = read_list("DREAMTEAM_SRVWT_OWNERS", "owner-map.sh", list_secs, err_path)
     owners = {}
     for l in owner_lines or []:
@@ -332,7 +353,7 @@ def main():
             continue
         if kb < min_mb * 1024:
             continue
-        rows.append((owner_of(path, name, owners), kb // 1024, name, f"quiet > {quiet_h} h"))
+        rows.append((owner_of(path, name, owners), kb // 1024, field(name), f"quiet > {quiet_h} h"))
     try:
         write_list(out_path, rows)
     except OSError as e:

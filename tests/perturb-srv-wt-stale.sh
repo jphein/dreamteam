@@ -37,7 +37,7 @@ m "dot dirs listed"                 $L '        if name.startswith("."):
 # link itself (0 KiB) and the size floor keeps it out; the rule stays as the first, cheaper guard (2026-12-22, still green)
 m "a lane cwd inside does not keep" $L 'if any(under(c, path) or under(path, c) for c in lane_cwds):' 'if any(under(path, c) for c in lane_cwds):'
 m "a lane cwd around does not keep" $L 'if any(under(c, path) or under(path, c) for c in lane_cwds):' 'if any(under(c, path) for c in lane_cwds):'
-m "the whole lane line is the cwd"  $L 'lane_cwds = [f[4] for f in (l.split("\t") for l in lanes) if len(f) >= 5 and f[4].startswith("/")]' 'lane_cwds = [l for l in lanes if l.startswith("/")]'
+m "the whole lane line is the cwd"  $L 'lane_cwds = [os.path.realpath(f[4]) for f in (l.split("\t") for l in lanes) if len(f) >= 5 and f[4].startswith("/")]' 'lane_cwds = [os.path.realpath(l) for l in lanes if l.startswith("/")]'
 m "recent dirs listed"              $L '            if now - newest(path) < quiet_h * 3600:' '            if False:'
 m "a direct entry is not looked at" $L '    for n in names:
         try:
@@ -130,5 +130,12 @@ m "a broken read is still a list"    $L '        if rc == 0 and broke is None:' 
 m "a drain error is swallowed"       $L 'never a list (xreview #602 r3)
             broke.append(e)' 'never a list (xreview #602 r3)
             pass'
+# xreview #602 r4: lane cwds canonical and "/" holds all; dir names one escaped field
+m "/ is not every path"              $L '    return top == "/" or path == top' '    return path == top'
+m "lane cwds not canonical"          $L '[os.path.realpath(f[4]) for f' '[f[4] for f'
+m "names are written raw"            $L 'field(name), f"quiet' 'name, f"quiet'
+m "a backslash is not doubled"       $L '            out.append("\\\\")' '            out.append("\\")'
+m "a control character is kept"      $L '        elif o < 0x20 or o == 0x7F:' '        elif False:'
+m "a non-UTF-8 byte is kept"         $L '        elif 0xDC80 <= o <= 0xDCFF:' '        elif False:'
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

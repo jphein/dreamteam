@@ -86,6 +86,18 @@ read raises EIO, behind a reader that prints one valid lane line and exits 0. Su
 7b883e87); perturb 49 red, 0 still green, 0 not applied (two new; three r2 mutants repointed after the drains moved
 into try blocks, each re-run red).
 
+**Cross-model round 4 (12-23, CHANGES, two findings), fixed red-first.** (1) A lane cwd of `/` protected nothing
+(`under()` looked for a `//` prefix), and a lane cwd spelled through a symlink or with `..` did not match the
+canonical candidate path: lane cwds are made canonical with `realpath` like the base, and `/` holds every path. (2) A
+dir name with a tab or a newline added fields or rows to the list (and items to the sidecar), and a name that is not
+UTF-8 stopped the write (`UnicodeEncodeError`, so the line said only "the measurer failed"): the name is one field,
+escaped reversibly (a backslash doubled, a control character and a non-UTF-8 byte as `\xNN`). New cases: a lane cwd
+of `/`; a lane cwd through a symlink alias of the base, with its control (the other four still listed); a `..`
+spelling; a base holding a tab name, a newline name, a backslash name and a `\xff` name (four rows of four fields,
+each escape, four sidecar items). Suite 95/0 (84/11 against the r3 head 024fcaea; there the odd names made the
+measurer fail); perturb 55 red, 0 still green, 0 not applied (six new; the lane-line mutant repointed at the realpath
+line and re-run red).
+
 **Not covered:** a change deeper than the direct entries of a dir is not seen as recent (no full walk for times; the
 size pass already walks every tree with `du`); a process of another user is not seen (its `/proc` entries cannot be
 read); a lane registered only on another host is not seen as a lane here (registries are per host).

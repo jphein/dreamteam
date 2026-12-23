@@ -82,6 +82,15 @@ printf 'lucid\tserialhub\tno\tsid-1\t%s\tclaude-sonnet-5-5\n' "$W/orphan" > "$T/
 run DREAMTEAM_SRVWT_LANES="$T/lanes2"; hasnt "a lane cwd equal to the dir keeps it" "$(cat "$T/list.tsv")" $'\torphan\t'
 printf 'lucid\tserialhub\tno\tsid-1\t%s\tclaude-sonnet-5-5\n' "$W" > "$T/lanes3"
 run DREAMTEAM_SRVWT_LANES="$T/lanes3"; has "a lane whose cwd holds the base keeps every dir" "$OUT" "srv-wt-stale-serialhub ok"
+# a lane cwd of "/", a symlink alias and a ".." spelling protect like the canonical path (xreview #602 r4)
+printf 'lucid\th1\tno\tsid-1\t/\tm\n' > "$T/lanes-root"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-root"; has "a lane whose cwd is / keeps every dir" "$OUT" " ok · no dir under"
+ln -s "$W" "$T/alias"
+printf 'lucid\th1\tno\tsid-1\t%s\tm\n' "$T/alias/orphan" > "$T/lanes-alias"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-alias"; hasnt "a lane cwd through a symlink alias keeps the dir" "$(cat "$T/list.tsv")" $'\torphan\t'
+has "the alias run still lists the others (control)" "$OUT" " warn · 4 dirs under"   # lane-in is free here: 4 listed
+printf 'lucid\th1\tno\tsid-1\t%s\tm\n' "$W/small/../orphan" > "$T/lanes-dots"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-dots"; hasnt "a lane cwd spelled with .. keeps the dir" "$(cat "$T/list.tsv")" $'\torphan\t'
 # the floor and the quiet period are settings
 run DREAMTEAM_SRVWT_MIN_MB=0; has "floor 0 lists the small dir too" "$(cat "$T/list.tsv")" $'\tsmall\t'
 run DREAMTEAM_SRVWT_MIN_MB=3; has "floor above every dir is ok" "$OUT" "srv-wt-stale-serialhub ok · no dir under"
@@ -248,6 +257,17 @@ run DREAMTEAM_SRVWT_BASE="$W5"; chmod 755 "$W5/g/.git"
 has "a dir whose git state cannot be stat'ed is a fail by stat" "$OUT" "fail · incomplete: 1 dir(s) under $W5 could not be measured (1 by stat"
 age_all "$W5"
 run DREAMTEAM_SRVWT_BASE="$W5"; has "the same git state readable is a warn (control)" "$OUT" " warn · 1 dirs under $W5"
+# a name with a tab, a newline, a backslash or a byte that is not UTF-8 is one escaped field (xreview #602 r4)
+W7="$T/wt7"; mkbig "$W7/tab"$'\t'"name"; mkbig "$W7/nl"$'\n'"name"; mkbig "$W7/back\\slash"; mkbig "$W7/"$'\xff'"bin"
+age_all "$W7"
+run DREAMTEAM_SRVWT_BASE="$W7"; has "odd names: a warn, four dirs" "$OUT" " warn · 4 dirs under $W7"
+chk "odd names: four rows" "$(grep -c '' "$T/list.tsv")" 4
+chk "odd names: four fields in every row" "$(awk -F '\t' 'NF != 4' "$T/list.tsv" | wc -l)" 0
+has "a tab is \\x09" "$(cat "$T/list.tsv")" 'tab\x09name'
+has "a newline is \\x0a" "$(cat "$T/list.tsv")" 'nl\x0aname'
+has "a backslash is doubled" "$(cat "$T/list.tsv")" 'back\\slash'
+has "a byte that is not UTF-8 is \\xff" "$(cat "$T/list.tsv")" '\xffbin'
+chk "the sidecar has four items" "$(jq -r '.items | length' "$T/checks/srv-wt-stale-serialhub.json")" 4
 W6="$T/wt6"; mkbig "$W6/wt-pointer"; printf 'gitdir: /nowhere\n' > "$W6/wt-pointer/.git"; age_all "$W6"
 run DREAMTEAM_SRVWT_BASE="$W6"; has "a .git FILE (a worktree pointer) is no git state, not unknown" "$OUT" " warn · 1 dirs under $W6"
 run DREAMTEAM_CHECK_HOST=familiar; has "on familiar the name has no host" "$OUT" "CHECK srv-wt-stale warn"
