@@ -6,6 +6,8 @@
 # first and must be green, else the runner stops.
 # Run:  bash tests/perturb-lead-watchdog-dry.sh > log 2>&1; every mutant line must say "red".  ONLY='^E(1|4) ' runs a subset.
 set -u
+# a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/var/tmp}/perturb-ltexit.XXXXXX")
 trap 'rm -rf "$work"' EXIT
