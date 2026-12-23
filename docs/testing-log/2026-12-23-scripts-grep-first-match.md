@@ -61,20 +61,33 @@ The suite is 7/1 against main's lib.sh and against r1's.
 begin at the first grep, its `-m1` excused the pair, and the unbounded second grep was never seen. #622's own harness had
 one such line hidden this way. It and the new mutant to-texts carry `# grep-head-ok:`.
 
-**What counts as bounded (xreview r1 #1, #5).** `-m1` stops after one matching LINE. It does not bound `-o` (one long line
-can hold any number of matches), a larger count, or several files.
-- A grep is exempt only with a count of exactly 1 (`-m1`, `-m 1`, `--max-count=1`) and none of `-o`, `-r`, `-R` or `-h`.
-- Quoted text is dropped before the options are read, so `grep 'x -m1' f | head -1` is a hit.
-- The suite shows the fact behind this rule: `grep -m1 -o x` over one 400 kB line into `head -n 1` fails under pipefail.
-  It gives rc 2 with SIGPIPE ignored and 141 with it default. The same grep into `sed -n 1p` gives 0 both ways.
+**What counts as bounded (xreview r1 #1, #5; r2 #1, #4).** `-m1` stops after one matching LINE, and that bounds the output
+only when nothing else adds lines. A grep piped into `head -1` is exempt only with a count of exactly 1 (`-m1`, `-m 1`,
+`--max-count=1`) and none of these:
+- `-o`: one long line can hold any number of matches;
+- `-A`, `-B`, `-C`, `-NUM` and the `--*context` forms: lines around the match (r2: `-m1 -A200000` writes 200,001 lines);
+- `-z`: a "line" is a NUL record, as big as the file;
+- `-r`, `-R`, `-h`, `-l`, `-L`: one line per file.
+
+Clustered short options count (`-nA3`, `-oE`). The options are read from the grep's own words only, not from the
+`| head -1` it feeds, so head's `-1` is never taken for a context count. Quoted text is dropped first, so
+`grep 'x -m1' f | head -1` is a hit.
+
+The suite shows the fact behind the rule: `grep -m1 -o x` over one 400 kB line into `head -n 1` fails under pipefail. It
+asserts the exact status: 2 with SIGPIPE ignored (the child keeps it ignored, as in a systemd unit) and 141 with it
+default. The same grep into `sed -n 1p` gives 0 both ways.
 
 This finds 14 lines in `tests/` that #622 had passed: `-m1 -o | head -1` and one `grep -h -m1` over three files. The 14 are
 in 7 files (json-contract, local-model, roster ×7, sweep-remote-compact, unpushed-bundle ×2, unpushed-commits, and
-perturb-unpushed-allowlist). Their `| head -1` became `| sed -n 1p`, which prints the first line and reads to the end:
-same output, no early close.
+perturb-unpushed-allowlist). Their `| head -1` became `| sed -n 1p`, which prints the first line and reads to the end.
+The first line is the same, and so is the status of a grep that finds nothing or fails. The one status that changes is
+the one this PR is for: a grep that matched but met the closed pipe (2 or 141) now gives 0. So the forms are not
+status-equivalent in every case, and the per-caller contract above is what they rely on.
 
-**The fixture** has 21 lines: 13 must be found and 8 must not. The new ones are `-m1 -o`, `-m5`, `-m10`, a quoted
-`'x -m1'`, `-h` over files, `--max-count=1 -o`, and a bounded grep into `sed -n 1p` (not a hit).
+**The fixture** has 30 lines: 21 must be found and 9 must not. Beyond #622's, the found ones are `-m1 -o`, `-m5`, `-m10`,
+a quoted `'x -m1'`, `-h` over files, `--max-count=1 -o`, `-m1` with `-A200000`, `-C2`, `-B 3`, `--context=5`, `-5`, `-z`,
+`-l` over files, and a clustered `-nA3`. Among the ones not found are a bounded grep into `sed -n 1p` and `-m1 -n -i` into
+`head -n 1`.
 
 ## Red first
 
@@ -102,7 +115,7 @@ same output, no early close.
 | unpushed-commits | 477/0 |
 
   lane-style is 98 with the hook uncommitted. Its committed-mode check SKIPs when the tree's git does not hold the hook.
-- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 19 red, 0 still green, 0 not applied, 0 harness
+- `tests/perturb-grep-first-match.sh` (by hand): baseline green, then 25 red, 0 still green, 0 not applied, 0 harness
   errors.
   - It copies `scripts/` and `config.json` with `tests/`. A mutant counts as red only when the suite exits non-zero with
     FAIL lines its own summary counts; a crash is a harness error.
@@ -120,7 +133,15 @@ same output, no early close.
     - one real tests/ line back (self-audit);
     - a tests/ `-m1 -o` line back with head;
     - each of the seven `scripts/` lines back as on main;
-    - the lib.sh `|| hit=""` back (against test-current-team).
+    - the lib.sh `|| hit=""` back (against test-current-team);
+    - r2: `-A`/`-B`/`-C` not disqualifying;
+    - `-NUM` not disqualifying;
+    - `--context` not disqualifying;
+    - `-z`/`-l` not disqualifying;
+    - head's own `-1` read as a grep option;
+    - the ignored-SIGPIPE control not ignoring it.
+  - A first try at that last mutant removed the explicit `SIG_IGN` and stayed green. Python ignores SIGPIPE itself at
+    startup, so the child's disposition is set by `restore_signals`, and that is the mutant now.
   - A gh-paced mutant that only dropped `-m1`, and another that only added the head back, stayed green, and the lint was
     right: neither is the shape. Main's line has both changes at once, and that is the mutant now.
 

@@ -41,7 +41,13 @@ G=test-grep-first-match.sh
 mutate "a grep with -m1 is not exempt" "$G" 'grep -qP -- "$COUNT1" <<<"$s" &&' 'false &&'
 mutate "-o, -r or -h no longer stop the exemption" "$G" ' && ! grep -qP -- "$MANY" <<<"$s"' ''
 mutate "any count is exempt, not only 1" "$G" "COUNT1='\\s(-m\\s*1|-[a-zA-Z]*m1|--max-count[=\\s]\\s*1)(?![0-9])'" "COUNT1='\\s(-m\\s*[0-9]|-[a-zA-Z]*m[0-9]|--max-count)'"
-mutate "quoted text is read as options" "$G" "s=\$(sed -E \"s/'[^']*'//g; s/\\\"[^\\\"]*\\\"//g\" <<<\"\$1\")" 's=$1'
+mutate "quoted text is read as options" "$G" "s=\$(sed -E \"s/'[^']*'//g; s/\\\"[^\\\"]*\\\"//g\" <<<\"\$s\")" ':'
+mutate "r2: context options (-A/-B/-C) no longer stop the exemption" "$G" '[orRhABCzlL]' '[orRhzlL]'
+mutate "r2: -NUM no longer stops the exemption" "$G" '|-[0-9]+|--only-matching' '|--only-matching'
+mutate "r2: --context no longer stops the exemption" "$G" '|--(after-|before-)?context|' '|--(after-|before-)context|'
+mutate "r2: -z and -l no longer stop the exemption" "$G" '[orRhABCzlL]' '[orRhABC]'
+mutate "r2: the head's own -1 is read as a grep option" "$G" 'local s=${1%|*}' 'local s=$1'
+mutate "r2: the ignored-SIGPIPE control does not ignore it (141, not 2)" "$G" 'restore_signals=not ign' 'restore_signals=True'
 mutate "pgrep counts as grep" "$G" "SHAPE='(?<![\\w-])grep" "SHAPE='grep"
 mutate "comments are not skipped" "$G" 'in \#*) continue ;; esac' 'in \#NEVER*) continue ;; esac'
 mutate "a grep-head-ok marker needs no reason" "$G" '*"# grep-head-ok: "?*) continue' '*"# grep-head-ok:"*) continue'
