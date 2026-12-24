@@ -297,3 +297,19 @@ blanked" was a test gap: the hit's line is read from its offset in the blanked t
 case put a grep on a line after redirections. New case: `cat 2>>e1 3>>e2 4>>e3 "$f" |` then `grep x | head -1` on
 line 2 must be reported at line 2 (the cut gives line 1; checked on both before the case went in). Suite 9/0; the
 three mutants red, run alone.
+
+## Cross-model round 4 of #638 (CHANGES, three points), fixed
+
+- (1) The case above pins the **shortening** of a blanked redirection only: a padding substitution shifts the offset
+  forward and still mapped to line 2. New case: twelve redirections before `| grep x |` near the end of line 1, `head -1`
+  on line 2, must be reported at line 1 (a substitution that lengthens pushes the offset onto line 2). Mutant "a
+  redirection is padded, not blanked" (one space more per redirection).
+- (2) The mutant "{fd}> is not a redirection" removes brace descriptors for every operator: renamed "brace descriptors
+  are not recognized".
+- (3) Each option the rule promises after `head` is pinned: fixture lines `head -v -1`, `-z`, `--quiet`, `--silent`,
+  `--verbose`, `--zero-terminated` (all found), one mutant per option (seven: -q, -v, -z and the four long forms).
+
+Fixture 225 lines, 163 found. Suite 10/0. The harness takes `ONLY='<regex>'` to run a part. The round-4 part at this
+head: 10 red, 0 still green, 0 not applied. Red first, the same part against the tests at e81ec8b7: 2 red ("options
+after head missed", "-q after head missed", already pinned by `head -q`), 7 still green (the five new options and the
+padding): the new cases are what kill them. 74 mutants in all.

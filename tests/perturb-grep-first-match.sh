@@ -2,6 +2,7 @@
 # By hand, not under run.sh: one mutant per rule of tests/test-grep-first-match.sh (Flow 1bc19222, Flow 76d7fdfa). Each
 # must turn the lint red; a mutant whose text is not found exactly once is NOT APPLIED and tests nothing (said, and
 # counted apart). The tree (tests/ and scripts/) is copied, so a mutant may put a real line back in either.
+#   ONLY='<regex>' runs the mutants whose label matches (a part, for a --small slot).
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,6 +11,7 @@ trap 'rm -rf -- "$W"' EXIT
 red=0; green=0; na=0
 fresh() { rm -rf -- "${W:?}/t"; mkdir -p "$W/t"; cp -a "$ROOT/tests" "$ROOT/scripts" "$W/t/"; }
 mutate() { # name, file under the root, from, to
+  [[ -z "${ONLY:-}" || $1 =~ $ONLY ]] || return 0
   fresh
   python3 -I - "$W/t/$2" "$3" "$4" <<'P' || { echo "NOT APPLIED: $1"; na=$((na+1)); return; }
 import sys
@@ -69,9 +71,17 @@ mutate "command/env before head missed"    "$G" '|\{|\(|command(?:\s+-p)?(?=\s)|
 mutate "! { ( before head missed"          "$G" 'r"(?:\s*(?:!|\{|\(|command' 'r"(?:\s*(?:command'
 mutate "a redirection is not blanked"      "$G" '        m = SHAPE.search(REDIR.sub(lambda r: " " * len(r.group()), code))' '        m = SHAPE.search(code)'
 mutate "options after head missed"         "$G" 'OPTS = r"(?:\s+(?:-[qvz]+' 'OPTS = r"(?:\s+(?:-[QQ]+'
+mutate "-q after head missed"              "$G" 'OPTS = r"(?:\s+(?:-[qvz]+' 'OPTS = r"(?:\s+(?:-[vz]+'   # #638 r4: one per promised option
+mutate "-v after head missed"              "$G" 'OPTS = r"(?:\s+(?:-[qvz]+' 'OPTS = r"(?:\s+(?:-[qz]+'
+mutate "-z after head missed"              "$G" 'OPTS = r"(?:\s+(?:-[qvz]+' 'OPTS = r"(?:\s+(?:-[qv]+'
+mutate "--quiet after head missed"         "$G" '|--quiet|--silent' '|--silent'
+mutate "--silent after head missed"        "$G" '|--silent|' '|'
+mutate "--verbose after head missed"       "$G" '|--verbose|' '|'
+mutate "--zero-terminated after head missed" "$G" '|--zero-terminated))' '))'
+mutate "a redirection is padded, not blanked" "$G" 'REDIR.sub(lambda r: " " * len(r.group()), code)' 'REDIR.sub(lambda r: " " * (len(r.group()) + 1), code)'   # #638 r4
 mutate "a redirection is cut, not blanked" "$G" 'REDIR.sub(lambda r: " " * len(r.group()), code)' 'REDIR.sub(" ", code)'
 mutate "&> and &>> are not redirections"  "$G" '(?:&>>?|>&|<&|' '(?:>&|<&|'   # repointed: r2 rewrote REDIR
-mutate "{fd}> is not a redirection"       "$G" '(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+))?' '(?:[0-9]+))?'   # repointed: r2 rewrote REDIR
+mutate "brace descriptors are not recognized" "$G" '(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+))?' '(?:[0-9]+))?'   # repointed: r2 rewrote REDIR
 mutate ">| is not a redirection"          "$G" '|>\|?(?!\()|' '|>(?!\()|'
 mutate "a double-quoted target is cut"   "$G" '\s*(?:"(?:[^"\\$`]|\\.|\$\{?\w+\}?)*"|' '\s*(?:'
 mutate "-n 01 / -n +1 missed"              "$G" 'n\s*\+?0*1|0*1)' 'n\s*1|0*1)'
