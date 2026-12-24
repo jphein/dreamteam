@@ -978,60 +978,68 @@ py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-loop"
 hasnt "the measurer: the same table, a list file off the loop device: it measures (control)" "$OUT" "loop device"
 run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-loop" DREAMTEAM_SRVWT_SYSBLOCK="$T/no-sysblk" DREAMTEAM_CHECKS_DIR="$T/loopmnt"
 chk "the wrapper: a checks dir on a loop device publishes nothing (rc 1)" "$RC" 1
+# a stand-in sysfs shaped like the real one: $SB for /sys/dev/block, physical disks ($PB) under devices/pci0000:00, virtual
+# ones (dm, md, loop, nbd, ublk, zram) under devices/virtual/block. The base's own device (the real root mount's,
+# as 8:240) is a physical disk there, so the shared-storage check can read it (#648 r4)
+SB="$T/sys/dev/block"; PB="$T/sys/devices/pci0000:00/0000:00:1f.2"; V="$T/sys/devices/virtual/block"
+# goodS is the real root mount with its device set to 8:240, so no host's own root device number can collide with
+# the stand-in's
+goodS=$(printf '%s\n' "$good" | awk '{$3 = "8:240"; print}')
+mkdir -p "$SB" "$PB/rootdisk" "$V"; ln -s "$PB/rootdisk" "$SB/8:240"
 # a device STACKED on a loop (device-mapper, md, LVM) has a major of its own: its slaves are walked in sysfs
 # (DREAMTEAM_SRVWT_SYSBLOCK stands in for /sys/dev/block). dm-0 sits on loop3 (refused); dm-1 on a disk (control);
 # dm-2's slaves cannot be listed (refused: unknown is never safe)
-mkdir -p "$T/devs/dm-0/slaves" "$T/devs/loop3" "$T/devs/dm-1/slaves" "$T/devs/sdz1" "$T/devs/dm-2/slaves" "$T/sysblk" \
+mkdir -p "$V/dm-0/slaves" "$V/loop3" "$V/dm-1/slaves" "$PB/sdz1" "$V/dm-2/slaves" \
   "$T/dmmnt0" "$T/dmmnt1" "$T/dmmnt2"
-ln -s "$T/devs/loop3" "$T/devs/dm-0/slaves/loop3"; ln -s "$T/devs/sdz1" "$T/devs/dm-1/slaves/sdz1"
-ln -s "$T/devs/dm-0" "$T/sysblk/253:0"; ln -s "$T/devs/dm-1" "$T/sysblk/253:1"; ln -s "$T/devs/dm-2" "$T/sysblk/253:2"
-chmod 000 "$T/devs/dm-2/slaves"
-{ printf '%s\n' "$good"; for i in 0 1 2; do
+ln -s "$V/loop3" "$V/dm-0/slaves/loop3"; ln -s "$PB/sdz1" "$V/dm-1/slaves/sdz1"
+ln -s "$V/dm-0" "$SB/253:0"; ln -s "$V/dm-1" "$SB/253:1"; ln -s "$V/dm-2" "$SB/253:2"
+chmod 000 "$V/dm-2/slaves"
+{ printf '%s\n' "$goodS"; for i in 0 1 2; do
     printf '%s %s 253:%s / %s rw - ext4 /dev/mapper/probe-none-%s rw\n' "$((gid + 900010 + i))" "$gid" "$i" "$T/dmmnt$i" "$i"
   done; } > "$T/mi-dm"
-py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/dmmnt0/list.tsv"
-has "the measurer: a list file on a device stacked on a loop is refused" "$OUT" "fail	the list file $T/dmmnt0/list.tsv: its dir is on a loop device"
-py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/dmmnt1/list.tsv"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/dmmnt0/list.tsv"
+has "the measurer: a list file on a device stacked on a loop is refused" "$OUT" "fail	the list file $T/dmmnt0/list.tsv: its dir is on a device that is not a disk on a PCI bus"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/dmmnt1/list.tsv"
 hasnt "the measurer: a device stacked on a disk: it measures (control)" "$OUT" "fail	the list file"
-py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/dmmnt2/list.tsv"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/dmmnt2/list.tsv"
 has "the measurer: a device whose slaves cannot be listed is refused (unknown)" "$OUT" "fail	the list file $T/dmmnt2/list.tsv: the devices under its dir could not be read"
-chmod 755 "$T/devs/dm-2/slaves"
+chmod 755 "$V/dm-2/slaves"
 # a PARTITION has no slaves of its own: sysfs puts it under its parent device (with a `partition` file), and the
 # parent's slaves are the ones walked. md0p1 sits on md0, which sits on loop4 (refused); sdy2 on a plain disk (control)
-mkdir -p "$T/devs/md0/slaves" "$T/devs/md0/md0p1" "$T/devs/loop4" "$T/devs/sdy/slaves" "$T/devs/sdy/sdy2" \
+mkdir -p "$V/md0/slaves" "$V/md0/md0p1" "$V/loop4" "$PB/sdy/slaves" "$PB/sdy/sdy2" \
   "$T/partmnt0" "$T/partmnt1"
-: > "$T/devs/md0/md0p1/partition"; : > "$T/devs/sdy/sdy2/partition"
-ln -s "$T/devs/loop4" "$T/devs/md0/slaves/loop4"
-ln -s "$T/devs/md0/md0p1" "$T/sysblk/259:7"; ln -s "$T/devs/sdy/sdy2" "$T/sysblk/8:130"
-{ printf '%s\n' "$good"
+: > "$V/md0/md0p1/partition"; : > "$PB/sdy/sdy2/partition"
+ln -s "$V/loop4" "$V/md0/slaves/loop4"
+ln -s "$V/md0/md0p1" "$SB/259:7"; ln -s "$PB/sdy/sdy2" "$SB/8:130"
+{ printf '%s\n' "$goodS"
   printf '%s %s 259:7 / %s rw - ext4 /dev/md0p1 rw\n' "$((gid + 900020))" "$gid" "$T/partmnt0"
   printf '%s %s 8:130 / %s rw - ext4 /dev/sdy2 rw\n' "$((gid + 900021))" "$gid" "$T/partmnt1"
 } > "$T/mi-part"
-py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-part" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/partmnt0/list.tsv"
-has "the measurer: a partition of a device stacked on a loop is refused" "$OUT" "fail	the list file $T/partmnt0/list.tsv: its dir is on a loop device"
-py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-part" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/partmnt1/list.tsv"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-part" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/partmnt0/list.tsv"
+has "the measurer: a partition of a device stacked on a loop is refused" "$OUT" "fail	the list file $T/partmnt0/list.tsv: its dir is on a device that is not a disk on a PCI bus"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-part" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/partmnt1/list.tsv"
 hasnt "the measurer: a partition of a plain disk: it measures (control)" "$OUT" "fail	the list file"
 # nbd and ublk are loops by another name: a userspace server stores the writes wherever it likes (a file under the base
 # too), and they have no slaves. nbd0, ublkb0 and a partition of nbd1 are refused
-mkdir -p "$T/devs/nbd0" "$T/devs/ublkb0" "$T/devs/nbd1/nbd1p1" "$T/srvmnt0" "$T/srvmnt1" "$T/srvmnt2"
-: > "$T/devs/nbd1/nbd1p1/partition"
-ln -s "$T/devs/nbd0" "$T/sysblk/43:0"; ln -s "$T/devs/ublkb0" "$T/sysblk/259:9"; ln -s "$T/devs/nbd1/nbd1p1" "$T/sysblk/43:33"
-{ printf '%s\n' "$good"; i=0; for d in 43:0 259:9 43:33; do
+mkdir -p "$V/nbd0" "$V/ublkb0" "$V/nbd1/nbd1p1" "$T/srvmnt0" "$T/srvmnt1" "$T/srvmnt2"
+: > "$V/nbd1/nbd1p1/partition"
+ln -s "$V/nbd0" "$SB/43:0"; ln -s "$V/ublkb0" "$SB/259:9"; ln -s "$V/nbd1/nbd1p1" "$SB/43:33"
+{ printf '%s\n' "$goodS"; i=0; for d in 43:0 259:9 43:33; do
     printf '%s %s %s / %s rw - ext4 /dev/x%s rw\n' "$((gid + 900025 + i))" "$gid" "$d" "$T/srvmnt$i" "$i"; i=$((i + 1))
   done; } > "$T/mi-srv"
 for i in 0 1 2; do
-  py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-srv" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/srvmnt$i/list.tsv"
+  py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-srv" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/srvmnt$i/list.tsv"
   has "the measurer: a list file on a server-backed block device ($i: nbd, ublk, nbd partition) is refused" "$OUT" \
-    "fail	the list file $T/srvmnt$i/list.tsv: its dir is on a loop device"
+    "fail	the list file $T/srvmnt$i/list.tsv: its dir is on a device that is not a disk on a PCI bus"
 done
 # r3 points 1-3: only filesystems whose storage the table ties to ONE block device are written, and only on such a
 # base: ext2/3/4, xfs and tmpfs. btrfs (a subvolume of the base's fs mounted anywhere gets its own anonymous device;
 # several devices, one of them maybe a loop), FUSE (bindfs writes under another path), NFS/SMB of this host: refused,
 # destination or base. xfs with a separate log or realtime device is refused (that device is not followed); a block
 # filesystem whose device sysfs does not know is refused (unknown is never safe). tmpfs is the anonymous control.
-mkdir -p "$T/bsub" "$T/fusemnt" "$T/nfsmnt" "$T/xfsmnt" "$T/xfsrt" "$T/xfsok" "$T/nosys" "$T/anon" "$T/tmpmnt" "$T/devs/sdq1"
-ln -s "$T/devs/sdq1" "$T/sysblk/8:17"
-{ printf '%s\n' "$good"
+mkdir -p "$T/bsub" "$T/fusemnt" "$T/nfsmnt" "$T/xfsmnt" "$T/xfsrt" "$T/xfsok" "$T/nosys" "$T/anon" "$T/tmpmnt" "$PB/sdq1"
+ln -s "$PB/sdq1" "$SB/8:17"
+{ printf '%s\n' "$goodS"
   printf '%s %s 0:978 /wt/sub %s rw - btrfs /dev/sdq1 rw,subvolid=257,subvol=/wt/sub\n' "$((gid + 900030))" "$gid" "$T/bsub"
   printf '%s %s 0:979 / %s rw,nosuid - fuse.bindfs bindfs rw,user_id=1000\n' "$((gid + 900031))" "$gid" "$T/fusemnt"
   printf '%s %s 0:980 / %s rw - nfs4 localhost:/srv rw,vers=4.2\n' "$((gid + 900032))" "$gid" "$T/nfsmnt"
@@ -1040,9 +1048,9 @@ ln -s "$T/devs/sdq1" "$T/sysblk/8:17"
   printf '%s %s 8:17 / %s rw - xfs /dev/sdq1 rw,attr2,inode64,noquota\n' "$((gid + 900035))" "$gid" "$T/xfsok"
   printf '%s %s 8:99 / %s rw - ext4 /dev/sdx9 rw\n' "$((gid + 900036))" "$gid" "$T/nosys"
   printf '%s %s 0:983 / %s rw - ext4 /dev/sdx8 rw\n' "$((gid + 900037))" "$gid" "$T/anon"
-  printf '%s %s 0:982 / %s rw - tmpfs tmpfs rw\n' "$((gid + 900038))" "$gid" "$T/tmpmnt"
+  printf '%s %s 0:982 / %s rw - tmpfs tmpfs rw,noswap\n' "$((gid + 900038))" "$gid" "$T/tmpmnt"
 } > "$T/mi-fs"
-fsy() { py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-fs" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/$1/list.tsv"; }
+fsy() { py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-fs" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/$1/list.tsv"; }
 for x in bsub:btrfs fusemnt:FUSE nfsmnt:NFS; do
   fsy "${x%%:*}"; has "the measurer: a list file on ${x#*:} is refused (r3)" "$OUT" \
     "fail	the list file $T/${x%%:*}/list.tsv: its dir is on a filesystem type the check cannot tie to one block device"
@@ -1052,7 +1060,74 @@ fsy xfsrt; has "the measurer: xfs with a realtime device is refused (r3)" "$OUT"
 fsy xfsok; hasnt "the measurer: xfs with neither: it measures (control)" "$OUT" "fail	the list file"
 fsy nosys; has "the measurer: a block filesystem on a device sysfs does not know is refused (r3)" "$OUT" "fail	the list file $T/nosys/list.tsv: the devices under its dir could not be read"
 fsy anon; has "the measurer: a block filesystem on an anonymous device is refused (r3)" "$OUT" "fail	the list file $T/anon/list.tsv: the devices under its dir could not be read"
-fsy tmpmnt; hasnt "the measurer: tmpfs (anonymous, no backing device): it measures (control)" "$OUT" "fail	the list file"
+fsy tmpmnt; hasnt "the measurer: tmpfs with noswap (no backing device, no swap): it measures (control)" "$OUT" "fail	the list file"
+# #648 r4: a device is written only when every device at the bottom of its stack is a disk on a PCI bus. A same-host
+# SCSI target (tcm_loop, or iSCSI to this host) and zram (its writeback device) look like plain leaves, and may store
+# the writes in a file under the base: refused. ext2/3/4 with an external journal (journal_dev=, journal_path=) is
+# refused like xfs logdev. A tmpfs without noswap can be swapped to a swap file under the base: refused.
+mkdir -p "$T/sys/devices/tcm_loop_0/tcm_loop_adapter_0/host9/target9:0:1/9:0:1:0/block/sdt" \
+  "$T/sys/devices/platform/host7/session1/target7:0:0/7:0:0:0/block/sdu" "$V/zram0" "$PB/sdq2"
+ln -s "$T/sys/devices/tcm_loop_0/tcm_loop_adapter_0/host9/target9:0:1/9:0:1:0/block/sdt" "$SB/65:48"
+ln -s "$T/sys/devices/platform/host7/session1/target7:0:0/7:0:0:0/block/sdu" "$SB/65:64"
+ln -s "$V/zram0" "$SB/252:0"; ln -s "$PB/sdq2" "$SB/8:18"
+for d in tcmmnt iscsimnt zrammnt jdevmnt jpathmnt extok tmpswap; do mkdir -p "$T/$d"; done
+{ printf '%s\n' "$goodS"
+  printf '%s %s 65:48 / %s rw - ext4 /dev/sdt rw\n' "$((gid + 900050))" "$gid" "$T/tcmmnt"
+  printf '%s %s 65:64 / %s rw - ext4 /dev/sdu rw\n' "$((gid + 900051))" "$gid" "$T/iscsimnt"
+  printf '%s %s 252:0 / %s rw - ext4 /dev/zram0 rw\n' "$((gid + 900052))" "$gid" "$T/zrammnt"
+  printf '%s %s 8:18 / %s rw - ext4 /dev/sdq2 rw,journal_dev=0x0705\n' "$((gid + 900053))" "$gid" "$T/jdevmnt"
+  printf '%s %s 8:18 / %s rw - ext4 /dev/sdq2 rw,journal_path=/dev/loop5\n' "$((gid + 900054))" "$gid" "$T/jpathmnt"
+  printf '%s %s 8:18 / %s rw - ext4 /dev/sdq2 rw,errors=remount-ro\n' "$((gid + 900055))" "$gid" "$T/extok"
+  printf '%s %s 0:984 / %s rw - tmpfs tmpfs rw,size=1024k\n' "$((gid + 900056))" "$gid" "$T/tmpswap"
+} > "$T/mi-r4"
+r4() { py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-r4" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/$1/list.tsv"; }
+for x in tcmmnt:"a same-host SCSI target" iscsimnt:"an iSCSI disk" zrammnt:zram; do
+  r4 "${x%%:*}"; has "the measurer: a list file on ${x#*:} is refused (r4)" "$OUT" \
+    "fail	the list file $T/${x%%:*}/list.tsv: its dir is on a device that is not a disk on a PCI bus"
+done
+r4 jdevmnt; has "the measurer: ext4 with an external journal (journal_dev) is refused (r4)" "$OUT" "fail	the list file $T/jdevmnt/list.tsv: its dir is on an ext2/3/4 mount with an external journal"
+r4 jpathmnt; has "the measurer: ext4 with an external journal (journal_path) is refused (r4)" "$OUT" "fail	the list file $T/jpathmnt/list.tsv: its dir is on an ext2/3/4 mount with an external journal"
+r4 extok; hasnt "the measurer: ext4 on a PCI disk's partition, no journal device: it measures (control)" "$OUT" "fail	the list file"
+r4 tmpswap; has "the measurer: a tmpfs without noswap is refused (r4)" "$OUT" "fail	the list file $T/tmpswap/list.tsv: its dir is on a tmpfs mounted without noswap"
+# #648 r4 point 5: two devices can map the same sectors (two dm-linear views of one partition, or one of a whole disk
+# and a partition of it), so a destination on ANOTHER device than the base's is refused when the two share any storage
+# node. The base is on dm-20 over sdw1. dm-21 over sdw1: refused; sdw (the whole disk under sdw1): refused; dm-23 over
+# sdw: refused; dm-22 over sdw2 (another partition of that disk): it measures (control)
+mkdir -p "$PB/sdw/sdw1" "$PB/sdw/sdw2" "$PB/sdw/slaves"; : > "$PB/sdw/sdw1/partition"; : > "$PB/sdw/sdw2/partition"
+for i in 20 21 22 23; do mkdir -p "$V/dm-$i/slaves"; ln -s "$V/dm-$i" "$SB/253:$i"; done
+ln -s "$PB/sdw/sdw1" "$V/dm-20/slaves/sdw1"; ln -s "$PB/sdw/sdw1" "$V/dm-21/slaves/sdw1"
+ln -s "$PB/sdw/sdw2" "$V/dm-22/slaves/sdw2"; ln -s "$PB/sdw" "$V/dm-23/slaves/sdw"; ln -s "$PB/sdw" "$SB/8:96"
+for i in 0 1 2 3; do mkdir -p "$T/shmnt$i"; done
+{ printf '%s\n' "$goodS"
+  printf '%s %s 253:20 / %s rw - ext4 /dev/mapper/b rw\n' "$((gid + 900060))" "$gid" "$W"
+  printf '%s %s 253:21 / %s rw - ext4 /dev/mapper/d1 rw\n' "$((gid + 900061))" "$gid" "$T/shmnt0"
+  printf '%s %s 8:96 / %s rw - ext4 /dev/sdw rw\n' "$((gid + 900062))" "$gid" "$T/shmnt1"
+  printf '%s %s 253:23 / %s rw - ext4 /dev/mapper/d3 rw\n' "$((gid + 900063))" "$gid" "$T/shmnt2"
+  printf '%s %s 253:22 / %s rw - ext4 /dev/mapper/d2 rw\n' "$((gid + 900064))" "$gid" "$T/shmnt3"
+} > "$T/mi-shared"
+for i in 0 1 2; do
+  py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-shared" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/shmnt$i/list.tsv"
+  has "the measurer: a device sharing storage with the base's ($i: dm over the same partition, the whole disk, dm over the whole disk) is refused (r4)" \
+    "$OUT" "fail	the list file $T/shmnt$i/list.tsv: its dir is on a device that shares storage with the base's device"
+done
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-shared" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/shmnt3/list.tsv"
+hasnt "the measurer: dm over another partition of the base's disk: it measures (control)" "$OUT" "fail	the list file"
+# a partition of an md array built on two physical disks' partitions: its storage is md1's (the parent walked), whose
+# bottoms are on the PCI bus: it measures (control; without the parent walk md1p1 is a virtual bottom). A base on a
+# device sysfs does not know refuses a destination on another device (its storage cannot be compared)
+mkdir -p "$PB/sdm/sdm1" "$PB/sdn/sdn1" "$V/md1/slaves" "$V/md1/md1p1" "$T/partmnt2" "$T/unkbase"
+: > "$PB/sdm/sdm1/partition"; : > "$PB/sdn/sdn1/partition"; : > "$V/md1/md1p1/partition"
+ln -s "$PB/sdm/sdm1" "$V/md1/slaves/sdm1"; ln -s "$PB/sdn/sdn1" "$V/md1/slaves/sdn1"; ln -s "$V/md1/md1p1" "$SB/259:11"
+printf '%s\n%s %s 259:11 / %s rw - ext4 /dev/md1p1 rw\n' "$goodS" "$((gid + 900070))" "$gid" "$T/partmnt2" > "$T/mi-md1"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-md1" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/partmnt2/list.tsv"
+hasnt "the measurer: a partition of an md array on physical disks: it measures (control)" "$OUT" "fail	the list file"
+{ printf '%s\n' "$goodS"
+  printf '%s %s 253:99 / %s rw - ext4 /dev/mapper/gone rw\n' "$((gid + 900071))" "$gid" "$W"
+  printf '%s %s 8:18 / %s rw - ext4 /dev/sdq2 rw\n' "$((gid + 900072))" "$gid" "$T/unkbase"
+} > "$T/mi-unkbase"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-unkbase" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/unkbase/list.tsv"
+has "the measurer: a base on a device sysfs does not know refuses a destination on another device (r4)" "$OUT" \
+  "fail	the list file $T/unkbase/list.tsv: the devices under its dir could not be read"
 printf '%s\n%s %s 0:981 / %s rw - fuse.bindfs bindfs rw\n' "$good" "$((gid + 900039))" "$gid" "$W" > "$T/mi-bfuse"
 py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-bfuse"
 has "the measurer: a base on FUSE refuses a list file off it (r3)" "$OUT" "fail	the list file $T/list.tsv: the base is on a filesystem type the check cannot tie to one block device"

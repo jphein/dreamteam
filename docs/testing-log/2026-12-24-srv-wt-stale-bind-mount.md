@@ -213,3 +213,35 @@ one under the base too) and have no slaves. `SERVED_DEVS` (loop, nbd, ublkb) is 
 Cases (red before: 3 failed): ext4 on nbd0, on ublkb0, on a partition of nbd1. Mutants: nbd written, ublk written.
 **Not covered:** a SCSI disk that is really a file (an iSCSI or tcm_loop target on this host serving a file): it reads as
 a plain `sd` leaf.
+
+## Review round 4 (CHANGES: storage below the filesystem, the journal, swap, the probe's failed read)
+
+Round 4 found that a device-name list cannot prove a device is real storage: a same-host SCSI target (tcm_loop, or
+iSCSI to this host) and zram with a writeback device look like plain leaves and can store the writes in a file under
+the base; a tmpfs can be swapped to a swap file under the base; an ext3/ext4 external journal IS shown
+(`journal_dev=`), so the round-3 "the table does not name it" was wrong; two device-mapper views of one partition map
+the same sectors under two device numbers, which the device compare skipped; and the probe still diffed an emptied
+file after a failed read. The answer is an allowlist at the bottom of the stack instead of a name list:
+`block_nodes()` walks a block filesystem's device (slaves; a partition through its parent's) and, for a destination,
+every device at the bottom must hang off a PCI root bus in sysfs (`pciDDDD:BB`); loop, nbd, ublk, zram, md/dm with
+such bottoms, SCSI targets and every other virtual device are refused. ext2/3/4 with `journal_dev=` or
+`journal_path=` is refused like xfs `logdev=`; a tmpfs is written only when mounted `noswap`; a destination on another
+device than the base's is refused when the two stacks share a node (or a partition's whole disk); a base whose device
+cannot be read refuses a destination on another device. The suite's stand-in sysfs is now shaped like the real one
+(`sys/dev/block`, `sys/devices/pci0000:00`, `sys/devices/virtual/block`), and the base's mount in those fixtures is
+the real root line with its device set to 8:240, so no host's root number can collide with the stand-in's.
+
+Cases (red at 5702fe64: 14 failed; 9 new refusals and 5 cases whose message is now the PCI-bus one): SCSI target,
+iSCSI, zram; ext4 journal_dev, journal_path; tmpfs without noswap; dm over the base's partition, the base's whole
+disk, dm over that disk; a base on a device sysfs does not know. Controls: ext4 on a PCI disk's partition, dm over
+another partition of the base's disk, a partition of an md array on PCI disks (the parent walk), tmpfs with noswap,
+dm over a PCI disk, xfs plain. 403/0 after. Live: the probe's tmpfs mounts are noswap and a new case mounts one
+without it (refused): 26/0, table equal. Read on four hosts' real tables: the checks dir, the state dir and /var/tmp
+still written; /boot on another partition of the base's disk (two hosts) still written; /run/user and /dev/shm
+(tmpfs, no noswap) now refused. Mutants: the loop major (repointed), the partition's parent, the slaves walk,
+unlistable slaves, an unknown device, a missing level, an anonymous device (repointed to `walk_dev`/`block_nodes`),
+any bus, the ext journal, journal_path, tmpfs swap, shared storage, the whole-disk clause, the base's unreadable
+device; the nbd/ublk name mutants retired with the name list. **Not covered:** a PCI disk that is itself a file (a
+VM's emulated disk: the VM host is outside the check); two partitions whose ranges overlap (a corrupt table); two
+LVs on one PV are refused when base and destination sit on different LVs (fail closed; no host runs that); the
+probe's options compare and failed read still have no mutant; no live dm, md or SCSI-target case.

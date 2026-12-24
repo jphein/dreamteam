@@ -450,26 +450,34 @@ m "the guard passes a failed mount check"  $S '  if [ "$rc" -ne 0 ] || [ -n "$wh
 # #648 r2: no overlay is written through, and a base on one refuses every write
 m "an overlay destination is allowed"   $L '    if md[5] == "overlay":' '    if False:'
 m "a base on an overlay is allowed"     $L '    if mb[5] == "overlay":' '    if False:'
-m "a loop device is written"            $L '    if lb:
-        return ON_LOOP' '    if False:
-        return ON_LOOP'
-m "the loop major is not asked"         $L '    if major == LOOP_MAJOR:
-        return True' '    if False:
-        return True'   # repointed r3
-m "an nbd device is written (served devices)" $L 'SERVED_DEVS = ("loop", "nbd", "ublkb")' 'SERVED_DEVS = ("loop", "ublkb")'
-m "a ublk device is written (served devices)" $L 'SERVED_DEVS = ("loop", "nbd", "ublkb")' 'SERVED_DEVS = ("loop", "nbd")'
-m "a partition's parent device is not walked" $L '        return sysfs_loopy(os.path.dirname(rp), depth + 1)' '        return False'
-m "a stacked device's slaves are not walked" $L '        r = sysfs_loopy(os.path.join(rp, "slaves", n), depth + 1)' '        r = False'
+m "a loop device is written"            $L '    if dest and major == LOOP_MAJOR:
+        return ON_LOOP, None' '    if False:
+        return ON_LOOP, None'   # repointed r4 (the loop major, now in block_nodes)
+# "the loop major is not asked" merged into the mutant above at r4: the major is the one loop test left; nbd/ublk
+# name mutants retired at r4 (the PCI-bus rule replaced the name list)
+m "a partition's parent device is not walked" $L '        rp = os.path.dirname(rp)
+    try:' '        pass
+    try:'
+m "a stacked device's slaves are not walked" $L '    return all(walk_dev(os.path.join(rp, "slaves", n), nodes, bottoms, depth + 1) for n in names)' '    return True'
 # "the mount's source is not asked" retired at r3: the source was asked only for anonymous-device filesystems (btrfs),
 # which the type allowlist now refuses before any device is read
 m "slaves that cannot be listed are fine" $L '    except OSError:
-        return None
-    for n in sorted(names):' '    except OSError:
         return False
-    for n in sorted(names):'
-m "an unknown device is fine"           $L '    if lb is None:
-        return NO_DEV' '    if False:
-        return NO_DEV'
+    if not names:' '    except OSError:
+        names = []
+    if not names:'
+m "an unknown device is fine"           $L '    if not walk_dev(os.path.join(sb, m[2]), nodes, bottoms):
+        return NO_DEV, None' '    if not walk_dev(os.path.join(sb, m[2]), nodes, bottoms) and False:
+        return NO_DEV, None'
+m "any bus is a disk's (r4)"            $L '            if not PCI_ROOT.fullmatch(rel[0]):' '            if False:'
+m "an ext external journal is not asked (r4)" $L '    if md[5] in EXT_FS and any(' '    if False and any('
+m "journal_path is not asked (r4)"     $L 'in ("journal_dev", "journal_path")' 'in ("journal_dev",)'
+m "a tmpfs may swap (r4)"               $L '    if md[5] == "tmpfs" and "noswap" not in keys:' '    if False:'
+m "shared storage is not asked (r4)"    $L '        if nb is not None and shares(nd, nb):' '        if False:'
+m "a whole disk is not its partitions' storage (r4)" $L '    return bool(a & b) or any(os.path.dirname(x) in b for x in a) or any(os.path.dirname(x) in a for x in b)' '    return bool(a & b)'
+m "the base's device may be unreadable (r4)" $L '        why, nb = block_nodes(mb, False)
+        if why:' '        why, nb = block_nodes(mb, False)
+        if False:'
 # #648 r3: only types the table ties to one block device, for the destination and the base
 m "btrfs is written"                    $L 'FS_OK = BLOCK_FS + ("tmpfs",)' 'FS_OK = BLOCK_FS + ("tmpfs", "btrfs")'
 m "tmpfs is not written"                $L 'FS_OK = BLOCK_FS + ("tmpfs",)' 'FS_OK = BLOCK_FS'
@@ -481,14 +489,14 @@ m "any base type is fine"               $L '    if mb[5] not in FS_OK:
         return BASE_OTHER_FS'
 m "xfs log devices are not asked"       $L '    if md[5] == "xfs" and any(' '    if False and any('
 m "an xfs realtime device is not asked" $L 'in ("logdev", "rtdev")' 'in ("logdev",)'
-m "a device unknown to sysfs is fine"   $L '    if not os.path.lexists(path):
-        return None
-    return sysfs_loopy(path)' '    if not os.path.lexists(path):
+m "a device unknown to sysfs is fine"   $L '    if depth > 16 or not os.path.lexists(path):
+        return False' '    if depth > 16:
         return False
-    return sysfs_loopy(path)'
+    if not os.path.lexists(path):
+        return True'   # repointed r4 (walk_dev)
 m "an anonymous block device is fine"   $L '    if major == "0":
-        return None' '    if major == "0":
-        return False'
+        return NO_DEV, None' '    if major == "0":
+        return "", None'   # repointed r4
 # no mutant for "an empty table is a table" alone: an empty read is also a read without a final newline, which is
 # refused by the same parse; nor for the helper's exit 1 on a reason alone, since the guard refuses on the printed
 # reason too (both kept as belts)

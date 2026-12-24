@@ -127,11 +127,18 @@ UNDER = "its dir is now under the base"
 MOUNTED = "its dir is the base through another mount of it"
 ON_OVERLAY = "its dir is on an overlay mount, whose writes land in dirs the mount table cannot tie to the base"
 BASE_OVERLAY = "the base is on an overlay mount, whose backing dirs the mount table cannot tie to its dir"
-ON_LOOP = ("its dir is on a loop device, or an nbd or ublk device a userspace server backs, whose backing file the"
-           " mount table does not show")
-SERVED_DEVS = ("loop", "nbd", "ublkb")   # sysfs names of devices whose writes land in a file (#648 r4: nbd, ublk)
+ON_LOOP = "its dir is on a loop device, whose backing file the mount table does not show"
+ON_VIRTUAL = ("its dir is on a device that is not a disk on a PCI bus (a loop, nbd, ublk, zram or SCSI-target device,"
+              " or one stacked on such, may store its writes in a file the mount table does not show)")
+ON_SHARED = ("its dir is on a device that shares storage with the base's device (two device-mapper or md views of one"
+             " disk), so its place there cannot be compared with the base's")
+ON_EXT_JOURNAL = "its dir is on an ext2/3/4 mount with an external journal, which the check does not follow"
+ON_TMPFS_SWAP = ("its dir is on a tmpfs mounted without noswap, whose pages can be swapped to a swap file the check does"
+                 " not follow")
+PCI_ROOT = re.compile(r"pci[0-9a-f]{4}:[0-9a-f]{2}")   # a PCI root bus in /sys/devices: every physical disk hangs off one
 LOOP_MAJOR = "7"   # the block major of every loop device (Linux's LOOP_MAJOR)
-BLOCK_FS = ("ext2", "ext3", "ext4", "xfs")   # one block device in the table holds all of it (xfs: no logdev/rtdev)
+EXT_FS = ("ext2", "ext3", "ext4")
+BLOCK_FS = EXT_FS + ("xfs",)   # one block device in the table holds all of it (xfs: no logdev/rtdev)
 FS_OK = BLOCK_FS + ("tmpfs",)   # #648 r3: the only types written, and the only types a base may be on
 ON_OTHER_FS = ("its dir is on a filesystem type the check cannot tie to one block device (it writes only on ext2, "
                "ext3, ext4, xfs and tmpfs)")
@@ -176,51 +183,61 @@ def mount_table():
     return rows
 
 
-def sysfs_loopy(path, depth=0):
-    """True when the sysfs block device at `path` is a loop, nbd or ublk device (SERVED_DEVS) or is stacked on one (its
-    `slaves`, walked; a partition's parent device); False when it is not, or `path` is no block device at all (an
-    anonymous device: tmpfs, overlay, btrfs); None when a level cannot be read (unknown, refused)."""
-    if depth > 16:
-        return None
-    if not os.path.lexists(path):
+def walk_dev(path, nodes, bottoms, depth=0):
+    """Walk the sysfs block device at `path` down its stack: each device met (its resolved sysfs dir) goes into
+    `nodes`, each device at the bottom (no slaves) into `bottoms`. A partition is a node, and its storage is its parent
+    device's: the parent's slaves are walked, and the parent is a bottom when it has none, never a node (two partitions
+    of one disk share no node). False when a level is missing or cannot be read (unknown, refused), or past depth 16."""
+    if depth > 16 or not os.path.lexists(path):
         return False
     rp = os.path.realpath(path)
-    if os.path.basename(rp).startswith(SERVED_DEVS):
-        return True
+    nodes.add(rp)
     if os.path.lexists(os.path.join(rp, "partition")):
-        # a partition has no slaves of its own: sysfs puts it under its parent device, whose slaves are the ones that
-        # hold it (md0p1 on md0 on a loop; #648 r4)
-        return sysfs_loopy(os.path.dirname(rp), depth + 1)
+        rp = os.path.dirname(rp)
     try:
-        names = os.listdir(os.path.join(rp, "slaves"))
+        names = sorted(os.listdir(os.path.join(rp, "slaves")))
     except FileNotFoundError:
-        return False
+        names = []
     except OSError:
-        return None
-    for n in sorted(names):
-        r = sysfs_loopy(os.path.join(rp, "slaves", n), depth + 1)
-        if r is not False:
-            return r
-    return False
-
-
-def loop_backed(m):
-    """For a mount of a block filesystem (BLOCK_FS): True when its device is a loop (block major 7) or a device stacked
-    on one (device-mapper, md, LVM: their slaves are walked in sysfs); None when its device is anonymous (major 0),
-    unknown to sysfs, or a level of it cannot be read (#648 r3 point 2: unknown is never safe). A loop's writes are
-    stored in a backing FILE, which may sit under the base and which the table does not show. tmpfs has no backing
-    device: False. DREAMTEAM_SRVWT_SYSBLOCK (/sys/dev/block) is a test seam."""
-    if m[5] not in BLOCK_FS:
         return False
-    major = m[2].split(":")[0]
-    if major == LOOP_MAJOR:
+    if not names:
+        bottoms.add(rp)
         return True
+    return all(walk_dev(os.path.join(rp, "slaves", n), nodes, bottoms, depth + 1) for n in names)
+
+
+def block_nodes(m, dest):
+    """For a mount of a block filesystem (BLOCK_FS): (why it must not be written, or "", the sysfs nodes of its
+    storage). Every filesystem type else: ("", None), nothing to walk. Its device is walked in sysfs (walk_dev); a
+    device that is anonymous (major 0), unknown to sysfs or not readable at some level is NO_DEV (unknown is never
+    safe). For the DESTINATION (`dest`), a loop (block major 7) is ON_LOOP, and every bottom of its stack must be a disk
+    on a PCI bus (#648 r4): a loop, nbd, ublk or zram device, a same-host SCSI target (tcm_loop, iSCSI) and any other
+    virtual device can store its writes in a FILE, which may sit under the base and which the table does not show.
+    DREAMTEAM_SRVWT_SYSBLOCK (/sys/dev/block; the devices are read in its ../../devices) is a test seam."""
+    if m[5] not in BLOCK_FS:
+        return "", None
+    major = m[2].split(":")[0]
+    if dest and major == LOOP_MAJOR:
+        return ON_LOOP, None
     if major == "0":
-        return None
-    path = os.path.join(os.environ.get("DREAMTEAM_SRVWT_SYSBLOCK") or "/sys/dev/block", m[2])
-    if not os.path.lexists(path):
-        return None
-    return sysfs_loopy(path)
+        return NO_DEV, None
+    sb = os.environ.get("DREAMTEAM_SRVWT_SYSBLOCK") or "/sys/dev/block"
+    nodes, bottoms = set(), set()
+    if not walk_dev(os.path.join(sb, m[2]), nodes, bottoms):
+        return NO_DEV, None
+    if dest:
+        devroot = os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(sb)), "devices"))
+        for b in bottoms:
+            rel = os.path.relpath(b, devroot).split(os.sep)
+            if not PCI_ROOT.fullmatch(rel[0]):
+                return ON_VIRTUAL, None
+    return "", nodes
+
+
+def shares(a, b):
+    """True when two sets of sysfs nodes (block_nodes) share storage: a node in both, or a partition in one whose whole
+    disk is in the other."""
+    return bool(a & b) or any(os.path.dirname(x) in b for x in a) or any(os.path.dirname(x) in a for x in b)
 
 
 def mount_of(path, table):
@@ -269,15 +286,20 @@ def mount_alias(d, table=None):
     mount objects it was given, so the paths in its options can name other storage (a mount laid over the upper dir
     after it was mounted) and cannot prove where a write lands; and a base on an overlay is backed by dirs that a
     destination off the overlay reaches directly. A dir on a loop device, or on a device stacked on one, is never written
-    either (loop_backed()): its writes are stored in a backing FILE, which may sit under the base and which the table
+    either (block_nodes()): its writes are stored in a backing FILE, which may sit under the base and which the table
     does not show; a device whose sysfs levels cannot be read is refused. Only filesystems whose storage the table ties
     to ONE block device are written, and only beside a base on one (FS_OK, #648 r3): btrfs (a subvolume of the base's
     filesystem mounted elsewhere has its own anonymous device; several devices), FUSE (bindfs, fuse-overlayfs), NFS or
-    SMB of this host, and every other type are refused, as is xfs with a separate log or realtime device. The mount
-    table that cannot be read refuses, and so does a base
-    that cannot be stat'ed: the check never depends on stat'ing the base (r1 point 2: an unsearchable parent made the
-    guard pass), only on its resolved path and the table. Not seen: an ext3/ext4 external journal (the table does not
-    name it; its writes are journal blocks, never the list's files)."""
+    SMB of this host, and every other type are refused, as is xfs with a separate log or realtime device. #648 r4: an
+    ext2/3/4 with an external journal (journal_dev=, journal_path=) is refused like xfs logdev; a tmpfs is written only
+    when mounted noswap (its pages could be swapped to a swap file under the base); a block device is written only
+    when every device at the bottom of its stack is a disk on a PCI bus (block_nodes); and a destination on ANOTHER
+    device than the base's is refused when the two stacks share storage (two device-mapper views of one partition map
+    the same sectors under two device numbers). The mount table that cannot be read refuses, and so does a base that
+    cannot be stat'ed: the check never depends on stat'ing the base (r1 point 2: an unsearchable parent made the guard
+    pass), only on its resolved path and the table. Not refused: two partitions of one disk whose ranges overlap (a
+    corrupt partition table); a disk on a PCI bus that is itself a file (an emulated disk inside a VM: the VM's host is
+    outside the check)."""
     if not BASE:
         return ""
     if table is None:
@@ -295,15 +317,24 @@ def mount_alias(d, table=None):
         return BASE_OTHER_FS
     if md[5] not in FS_OK:
         return ON_OTHER_FS
-    if md[5] == "xfs" and any(o.split("=", 1)[0] in ("logdev", "rtdev") for o in md[6].split(",")):
+    keys = [o.split("=", 1)[0] for o in md[6].split(",")]
+    if md[5] == "xfs" and any(k in ("logdev", "rtdev") for k in keys):
         return ON_XFS_DEV
-    lb = loop_backed(md)
-    if lb is None:
-        return NO_DEV
-    if lb:
-        return ON_LOOP
-    if md[2] == mb[2] and under(on_device(d, md), on_device(BASE[0], mb)):
-        return MOUNTED
+    if md[5] in EXT_FS and any(k in ("journal_dev", "journal_path") for k in keys):
+        return ON_EXT_JOURNAL
+    if md[5] == "tmpfs" and "noswap" not in keys:
+        return ON_TMPFS_SWAP
+    why, nd = block_nodes(md, True)
+    if why:
+        return why
+    if md[2] == mb[2]:
+        return MOUNTED if under(on_device(d, md), on_device(BASE[0], mb)) else ""
+    if nd is not None:
+        why, nb = block_nodes(mb, False)
+        if why:
+            return why
+        if nb is not None and shares(nd, nb):
+            return ON_SHARED
     return ""
 
 

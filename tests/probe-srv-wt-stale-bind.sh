@@ -28,17 +28,20 @@ CHK="$HERE/scripts/srv-wt-stale-check.sh"
 
 if [ "${1:-}" = --inner ]; then   # as root, inside the private namespace: --inner <fixture> <uid> <gid>
   d=$2 uid=$3 gid=$4
-  mount -t tmpfs -o mode=0755 probe-sws "$d/ns" || { echo "inner: tmpfs mount failed"; exit 1; }
+  mount -t tmpfs -o mode=0755,noswap probe-sws "$d/ns" || { echo "inner: tmpfs mount failed"; exit 1; }
   # ctl: the tmpfs itself; ctl2: a dir on the tmpfs whose place ON THE TMPFS is the base's path (another device: the
   # device is what tells them apart); over: a bind of <base>/sub with a tmpfs mounted over it (the top mount is what is
   # written: the later line of the table wins a tie)
   mkdir -p "$d/ns/alias" "$d/ns/ctl" "$d/ns$d/wt/sub" "$d/ns/over" && chown "$uid:$gid" "$d/ns/ctl" "$d/ns$d/wt/sub" || exit 1
   mount --bind "$d/wt/sub" "$d/ns/alias" || { echo "inner: bind failed"; exit 1; }
-  mount --bind "$d/wt/sub" "$d/ns/over" && mount -t tmpfs -o mode=0755 probe-sws-over "$d/ns/over" \
+  mount --bind "$d/wt/sub" "$d/ns/over" && mount -t tmpfs -o mode=0755,noswap probe-sws-over "$d/ns/over" \
     && chown "$uid:$gid" "$d/ns/over" || { echo "inner: the over-mount failed"; exit 1; }
   # r1 point 1: a tmpfs on <ns>/hid/deep, then <base>/sub bound over <ns>/hid: the tmpfs is hidden, still in the table
-  mkdir -p "$d/ns/hid/deep" && mount -t tmpfs -o mode=0777 probe-sws-hid "$d/ns/hid/deep" \
+  mkdir -p "$d/ns/hid/deep" && mount -t tmpfs -o mode=0777,noswap probe-sws-hid "$d/ns/hid/deep" \
     && mount --bind "$d/wt/sub" "$d/ns/hid" || { echo "inner: the hidden mount failed"; exit 1; }
+  # r4 point 3: a tmpfs WITHOUT noswap (its pages can be swapped to a swap file under the base); every other tmpfs
+  # here is noswap, so it is written
+  mkdir -p "$d/ns/swp" && mount -t tmpfs -o mode=0777 probe-sws-swp "$d/ns/swp" || { echo "inner: the swap tmpfs failed"; exit 1; }
   # r1 point 2: the base's parent root's and 0700; <locked>/wt/sub bound onto <ns>/lalias
   chown root:root "$d/locked" && chmod 700 "$d/locked" && mkdir -p "$d/ns/lalias" \
     && mount --bind "$d/locked/wt/sub" "$d/ns/lalias" || { echo "inner: the locked bind failed"; exit 1; }
@@ -64,6 +67,7 @@ if [ "${1:-}" = --inner ]; then   # as root, inside the private namespace: --inn
   echo "control:     $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/ctl/list.tsv" | tr '\n' ' ')"
   echo "control2:    $(as_user DREAMTEAM_SRVWT_OUT="$d/ns$d/wt/sub/list.tsv" | tr '\n' ' ')"
   echo "control3:    $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/over/list.tsv" | tr '\n' ' ')"
+  echo "case swap:   $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/swp/list.tsv" | tr '\n' ' ')"
   echo "case hidden: $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/hid/deep/list.tsv" | tr '\n' ' ')"
   echo "case locked: $(as_user DREAMTEAM_SRVWT_BASE="$d/locked/wt" DREAMTEAM_CHECKS_DIR="$d/ns/lalias/checks" | tr '\n' ' ')"
   echo "case overlay: $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/ovl/list.tsv" | tr '\n' ' ')"
@@ -116,14 +120,19 @@ out=$(sudo -n unshare -m --propagation private bash "$0" --inner "$d" "$(id -u)"
 # sudo's own PAM session can mount root's runtime dir (/run/user/0, and a portal on it) for a few seconds after the
 # command: the whole table (target, source, type, options; sorted) is read again each second, up to 30 s, until it
 # is the same as before (a remount read-only changes the options); a count alone would pass one mount gone and another made (#648 r2). Any line that still differs is printed
-same=no
+# A failed read keeps the last good one (snap writes the sorted file only on success) and is never compared: `got`
+# says a read succeeded, `same` is the state of the LAST attempt (#648 r4 point 6: an emptied file was diffed)
+same=no; got=no
 for _ in $(seq 30); do
-  if snap "$d/mounts.after"; then cmp -s "$d/mounts.before" "$d/mounts.after" && { same=yes; break; }
-  else same=unread; : > "$d/mounts.after"; fi
+  if snap "$d/mounts.after"; then got=yes; same=no; cmp -s "$d/mounts.before" "$d/mounts.after" && { same=yes; break; }
+  else same=unread; fi
   sleep 1
 done
-after=$(wc -l < "$d/mounts.after")
-[ "$same" = yes ] || { echo "host mount table differs ($same):"; diff "$d/mounts.before" "$d/mounts.after" | grep '^[<>]'; }
+if [ "$got" = yes ]; then after=$(wc -l < "$d/mounts.after"); else after=unread; fi
+if [ "$same" != yes ]; then
+  echo "host mount table not shown equal (last read: $same)"
+  [ "$got" = yes ] && { echo "the last table read differs from the one before:"; diff "$d/mounts.before" "$d/mounts.after" | grep '^[<>]'; }
+fi
 printf '%s\n' "$out"
 echo "namespace command: rc $urc"
 echo "host mount table after: $after lines"
@@ -141,6 +150,7 @@ has "a checks dir in the alias: not published, rc 1" "$out" "case checks: srv-wt
 has "the control on the namespace's tmpfs: the check runs (ok)" "$out" "control:     CHECK srv-wt-stale-probe ok · "
 has "a dir on another device at the base's path there: the check runs (control: the device tells)" "$out" "control2:    CHECK srv-wt-stale-probe ok · "
 has "a tmpfs over a bind of the base: the check runs (control: the top mount is written)" "$out" "control3:    CHECK srv-wt-stale-probe ok · "
+has "a list file on a tmpfs without noswap: a fail (r4 point 3)" "$out" "case swap:   CHECK srv-wt-stale-probe fail · the list file $d/ns/swp/list.tsv: its dir is on a tmpfs mounted without noswap"
 has "a list file in a tmpfs hidden under a bind of <base>/sub: a fail (r1 point 1)" "$out" "case hidden: CHECK srv-wt-stale-probe fail · the list file $d/ns/hid/deep/list.tsv: its dir is the base through another mount of it"
 has "a base the user cannot stat, its sub bound onto the checks dir: not published, rc 1 (r1 point 2)" "$out" "case locked: srv-wt-stale: the checks dir $d/ns/lalias/checks: its dir is the base through another mount of it; not published rc=1"
 has "a list file in an overlay whose upper dir is <base>/sub: a fail (r1 point 3)" "$out" "case overlay: CHECK srv-wt-stale-probe fail · the list file $d/ns/ovl/list.tsv: its dir is on an overlay mount"
