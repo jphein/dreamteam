@@ -125,6 +125,13 @@
 #   THE MARK: the holder line carries `long-after=HH:MM` (HEAVY_RUN_SMALL_WARN seconds, default 900; 0 = no mark), so
 #   every waiting line says when it passes; a mark under 900 s is also warned once in the job's own log. The wrapper
 #   keeps the mark (one sleep it waits on beside the job; bash 5.1+ for wait -n -p, else no mark, said).
+# - LANE CAP (Sen 2026-12-24 12:39, Flow row 61837b19: one lane ran SIX units at once on serialhub, load 72, and the plan's JP-facing gate
+#   waited two hours): a lane (the --who name) may have at most HEAVY_RUN_LANE_CAP units RUNNING on this host (default 2; 0 = no cap; 1-8;
+#   anything else is 22), counted across the heavy, small and long classes from the holder files (who= this lane, pid alive: a stale file
+#   is not a running unit). A submit above it waits like a job under the memory floor: no slot, its ticket marked so other lanes go first,
+#   said once ("lane cap: ...") and runs, in its own class, when one of the lane's units ends; the wait counts against --wait (75, CMD not
+#   run, when it runs out). A --detach unit waits inside its own unit, so the caller's session is never held. Waiting units are not running
+#   units: submitting more than the cap queues them, it does not break the cap.
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -707,6 +714,9 @@ POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
 
 FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}; [[ "$FLOOR" =~ ^[0-9]{1,7}$ ]] || FLOOR=6144; FLOOR=$((10#$FLOOR))
+# PER-LANE RUNNING CAP (Sen 2026-12-24 12:39, Flow row 61837b19: one lane ran six units at once, load 72): see the header.
+LANECAP=${HEAVY_RUN_LANE_CAP-2}
+[[ "$LANECAP" =~ ^[0-8]$ ]] || { echo "heavy-run: HEAVY_RUN_LANE_CAP must be 0-8 (0 = no cap; default 2): $(clean "$LANECAP" 20)" >&2; exit 22; }
 memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds the job (fail closed)
   local kb; kb=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]\{1,12\}\) kB$/\1/p' "${HEAVY_RUN_MEMINFO:-/proc/meminfo}" 2>/dev/null | head -n 1)
   printf '%s' "$(( ${kb:-0} / 1024 ))"
@@ -769,6 +779,18 @@ holder() {   # one line about the current holder(s), for people; a missing or ju
   printf '%s' "$out"
 }
 held() { local k; for ((k = 1; k <= SLOTS; k++)); do [ ! -s "$(slotlock "$k").holder" ] || return 0; done; return 1; }
+lane_running() {   # this lane's RUNNING units on this host, every class: holder files whose who= is this lane and whose pid still runs
+  local base f h p w me c=0; me=$(clean "$WHO" 64)
+  for base in "${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}" "${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}" "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do
+    for f in "$base.holder" "$base".{2..8}.holder; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      h=$(head -c 600 -- "$f" 2>/dev/null | head -n 1)
+      w=$(sed -n 's/^who=\([^ ]*\) .*/\1/p' <<<"$h"); p=$(sed -n 's/.*\bpid=\([0-9]\{1,9\}\)\b.*/\1/p' <<<"$h")
+      [ "$w" = "$me" ] && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && c=$((c + 1))
+    done
+  done
+  printf '%s' "$c"
+}
 
 # The queue: one ticket file per waiting run, named <20-digit ns arrival>.<pid>.<pid's start time in clock ticks>.
 # Only the run whose ticket is the oldest LIVE one may try the flock, so the lock goes to waiters in arrival order and
@@ -964,7 +986,7 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
   [ "$l" -gt $((QPOLL * 1000000)) ] && l=$((QPOLL * 1000000))
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
 }
-dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1
+dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1; capsaid=0
 underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
  while :; do
@@ -972,6 +994,12 @@ while :; do
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
     before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+    looked=1; nap; continue
+  fi
+  if [ "$LANECAP" != 0 ] && [ "$(lane_running)" -ge "$LANECAP" ]; then   # the lane is at its running cap: wait without a slot, marked, so other lanes go first
+    [ "$marked" = 1 ] || { mark 1; marked=1; }
+    [ "$capsaid" = 1 ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) has $(lane_running) units running on this host (cap $LANECAP, HEAVY_RUN_LANE_CAP); waiting for one to end, holding no slot" >&2; capsaid=1; }
+    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed at its cap of $LANECAP running units for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
