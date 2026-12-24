@@ -453,11 +453,15 @@ m "a base on an overlay is allowed"     $L '    if mb[5] == "overlay":' '    if 
 m "a loop device is written"            $L '    if lb:
         return ON_LOOP' '    if False:
         return ON_LOOP'
-m "the loop major is not asked"         $L '        if dv.split(":")[0] == LOOP_MAJOR:
-            return True' '        if False:
-            return True'
+m "the loop major is not asked"         $L '    if major == LOOP_MAJOR:
+        return True' '    if False:
+        return True'   # repointed r3
+m "an nbd device is written (served devices)" $L 'SERVED_DEVS = ("loop", "nbd", "ublkb")' 'SERVED_DEVS = ("loop", "ublkb")'
+m "a ublk device is written (served devices)" $L 'SERVED_DEVS = ("loop", "nbd", "ublkb")' 'SERVED_DEVS = ("loop", "nbd")'
+m "a partition's parent device is not walked" $L '        return sysfs_loopy(os.path.dirname(rp), depth + 1)' '        return False'
 m "a stacked device's slaves are not walked" $L '        r = sysfs_loopy(os.path.join(rp, "slaves", n), depth + 1)' '        r = False'
-m "the mount's source is not asked"     $L '    if m[7].startswith("/dev/"):' '    if False:'
+# "the mount's source is not asked" retired at r3: the source was asked only for anonymous-device filesystems (btrfs),
+# which the type allowlist now refuses before any device is read
 m "slaves that cannot be listed are fine" $L '    except OSError:
         return None
     for n in sorted(names):' '    except OSError:
@@ -466,6 +470,25 @@ m "slaves that cannot be listed are fine" $L '    except OSError:
 m "an unknown device is fine"           $L '    if lb is None:
         return NO_DEV' '    if False:
         return NO_DEV'
+# #648 r3: only types the table ties to one block device, for the destination and the base
+m "btrfs is written"                    $L 'FS_OK = BLOCK_FS + ("tmpfs",)' 'FS_OK = BLOCK_FS + ("tmpfs", "btrfs")'
+m "tmpfs is not written"                $L 'FS_OK = BLOCK_FS + ("tmpfs",)' 'FS_OK = BLOCK_FS'
+m "any destination type is written"     $L '    if md[5] not in FS_OK:
+        return ON_OTHER_FS' '    if False:
+        return ON_OTHER_FS'
+m "any base type is fine"               $L '    if mb[5] not in FS_OK:
+        return BASE_OTHER_FS' '    if False:
+        return BASE_OTHER_FS'
+m "xfs log devices are not asked"       $L '    if md[5] == "xfs" and any(' '    if False and any('
+m "an xfs realtime device is not asked" $L 'in ("logdev", "rtdev")' 'in ("logdev",)'
+m "a device unknown to sysfs is fine"   $L '    if not os.path.lexists(path):
+        return None
+    return sysfs_loopy(path)' '    if not os.path.lexists(path):
+        return False
+    return sysfs_loopy(path)'
+m "an anonymous block device is fine"   $L '    if major == "0":
+        return None' '    if major == "0":
+        return False'
 # no mutant for "an empty table is a table" alone: an empty read is also a read without a final newline, which is
 # refused by the same parse; nor for the helper's exit 1 on a reason alone, since the guard refuses on the printed
 # reason too (both kept as belts)

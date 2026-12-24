@@ -176,3 +176,40 @@ capability stays unknown. Mutants: every refused root / fd dir / fd entry skippe
 by design; "every refused cwd is skipped" repointed (its text now occurs three times). Live, two runs back to back:
 warn, 5 dirs listed, 0 incomplete. **Not covered:** a root refused BY DESIGN after its cwd read (no fixture makes
 readlink of root alone refuse; its control is the EINVAL case), and the real transition itself (a live race, seen once).
+
+## Review round 3 (CHANGES: three escapes and the probe's claim)
+
+Round 3 judged the round-2 fixes, the thread setup and the root/fd by-design rule sound, and found three ways a write
+could still reach the base: a btrfs subvolume of the base's filesystem mounted elsewhere (its own anonymous device, so
+the device comparison misses it); loop escapes past the source check (a hidden `/dev/loopN`, a loop node outside
+`/dev`, a multi-device btrfs with one loop member); and FUSE (bindfs), NFS or SMB of this host, which the docstring had
+called a stated limit against a requirement that says NEVER. One rule answers all three: only filesystems whose storage
+the table ties to ONE block device are written, and only beside a base on one (`FS_OK`: ext2, ext3, ext4, xfs, tmpfs);
+every other type, destination or base, is refused with its reason, and so is xfs with a `logdev=` or `rtdev=`. For a
+block type the device must be a real block device sysfs knows (an anonymous 0:N or a device with no
+`/sys/dev/block` entry refuses: unknown is never safe); the source path is no longer asked. The probe's table is read
+with the options too (a remount read-only changes them), a failed `findmnt` is never compared, and the assertion now
+says what it shows: the two reads are equal, not that nothing was mounted and removed in between.
+
+Cases (red at the round-2 code: 9 failed): a list file on btrfs, FUSE, NFS; xfs with a log device, with a realtime
+device; ext4 on a device sysfs does not know, on an anonymous device; a base on FUSE (measurer and wrapper, rc 1).
+Controls: xfs with neither, tmpfs. The btrfs-with-a-loop-source case is replaced (btrfs is refused by type), and the
+loop case now reads an empty sysfs stand-in, so only the major can refuse it. Mutants: btrfs written, tmpfs not written,
+any destination type written, any base type fine, xfs log devices not asked, the realtime device not asked, a device
+unknown to sysfs fine, an anonymous block device fine; "the loop major is not asked" repointed; "the mount's source is
+not asked" retired with its code. Live probe 25/0. **Not covered:** an ext3/ext4 external journal on a loop device
+(the table does not name it; its writes are journal blocks, never the list's files); a host whose temp dir is on a type
+outside `FS_OK` now fails the suite's controls (every lane host is ext4); the probe's options compare and its failed
+read have no mutant (either would need the host's table to change, or findmnt to fail, during a run).
+
+Found while writing the round-4 question: a partition has no `slaves` of its own. sysfs puts it under its parent
+device (with a `partition` file), so `md0p1` on an md0 built on a loop read as no loop. `sysfs_loopy` now walks a
+partition's parent. Case (red before: 1 failed): a partition of an md device on a loop is refused; control: a partition
+of a plain disk measures. Mutant: a partition's parent is not walked. Read on the real table of one host: its root, an
+NVMe partition, walks up to the disk (empty `slaves`) and is not a loop, so it is still written.
+
+Also before round 4: nbd and ublk devices are loops by another name (a userspace server stores the writes in any file,
+one under the base too) and have no slaves. `SERVED_DEVS` (loop, nbd, ublkb) is matched on each sysfs level's name.
+Cases (red before: 3 failed): ext4 on nbd0, on ublkb0, on a partition of nbd1. Mutants: nbd written, ublk written.
+**Not covered:** a SCSI disk that is really a file (an iSCSI or tcm_loop target on this host serving a file): it reads as
+a plain `sd` leaf.

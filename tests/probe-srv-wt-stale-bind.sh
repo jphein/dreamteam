@@ -10,8 +10,10 @@
 # namespace of its own, mounts a tmpfs on an empty dir of the fixture (so the alias exists only inside the namespace),
 # binds <base>/sub onto <tmpfs>/alias, and runs the CHECK as the calling user (setpriv: that user's uid, gid and
 # groups) with the list file, the stderr file and the checks dir each in the alias, then a control with the list on
-# the tmpfs. The namespace dies with the command. The host's mount table is counted (findmnt) before and after and
-# must be equal. It runs only on a host named in SRVWT_PROBE_HOSTS (the lane hosts; never the fleet host or a desktop).
+# the tmpfs. The namespace dies with the command. The host's mount table (target, source, type, options) is read
+# before and after and the two reads must be equal: that is what it shows, not that nothing was mounted and removed
+# in between (#648 r3 point 5; the private namespace is what keeps the host's table out of reach). It runs only on a
+# host named in SRVWT_PROBE_HOSTS (the lane hosts; never the fleet host or a desktop).
 # Round 1 of the PR's review (#648) added: a tmpfs hidden under a bind of <base>/sub laid over its parent (the visible
 # mount is the bind); a base whose parent the user cannot search, with <base>/sub bound onto the checks dir; an
 # overlay whose upper dir is <base>/sub; and a process whose leader holds a capability while a worker thread, with
@@ -103,20 +105,25 @@ touch -d '5 days ago' "$d/wt/held" "$d/wt/free"
 # (/run/user/0, and a portal on it) for some seconds: the table is taken once those are gone (up to 45 s), so the
 # "before" is not a passing session's (a probe run straight after another once compared a dirty before)
 for _ in $(seq 45); do findmnt -rn -o TARGET | awk '$1 == "/run/user/0" || index($1, "/run/user/0/") == 1 {f=1} END {exit !f}' || break; sleep 1; done
-findmnt -rn -o TARGET,SOURCE,FSTYPE | sort > "$d/mounts.before"
+snap() {   # snap <file>: the host's mount table, sorted; fails when findmnt does (never compared then)
+  findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS > "$1.raw" || return 1
+  sort "$1.raw" > "$1"
+}
+snap "$d/mounts.before" || { echo "refused: findmnt failed (the table before)"; exit 2; }
 before=$(wc -l < "$d/mounts.before")
 echo "host mount table before: $before lines"
 out=$(sudo -n unshare -m --propagation private bash "$0" --inner "$d" "$(id -u)" "$(id -g)" 2>&1); urc=$?
 # sudo's own PAM session can mount root's runtime dir (/run/user/0, and a portal on it) for a few seconds after the
-# command: the whole table (target, source, type; sorted) is read again each second, up to 30 s, until it is the same
-# as before; a count alone would pass one mount gone and another made (#648 r2). Any line that still differs is printed
+# command: the whole table (target, source, type, options; sorted) is read again each second, up to 30 s, until it
+# is the same as before (a remount read-only changes the options); a count alone would pass one mount gone and another made (#648 r2). Any line that still differs is printed
 same=no
 for _ in $(seq 30); do
-  findmnt -rn -o TARGET,SOURCE,FSTYPE | sort > "$d/mounts.after"
-  cmp -s "$d/mounts.before" "$d/mounts.after" && { same=yes; break; }; sleep 1
+  if snap "$d/mounts.after"; then cmp -s "$d/mounts.before" "$d/mounts.after" && { same=yes; break; }
+  else same=unread; : > "$d/mounts.after"; fi
+  sleep 1
 done
 after=$(wc -l < "$d/mounts.after")
-[ "$same" = yes ] || { echo "host mount table differs:"; diff "$d/mounts.before" "$d/mounts.after" | grep '^[<>]'; }
+[ "$same" = yes ] || { echo "host mount table differs ($same):"; diff "$d/mounts.before" "$d/mounts.after" | grep '^[<>]'; }
 printf '%s\n' "$out"
 echo "namespace command: rc $urc"
 echo "host mount table after: $after lines"
@@ -125,7 +132,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
 has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (no '$3')" ;; esac; }
-[ "$same" = yes ] && ok "the host's mount table is the same, line for line ($before lines)" || bad "the host's mount table changed ($before -> $after lines)"
+[ "$same" = yes ] && ok "the host's mount table read after equals the one read before (target, source, type, options; $before lines)" || bad "the host's mount table read after differs from before, or could not be read ($same; $before -> $after lines)"
 [ "$urc" = 0 ] && ok "the namespace command ran" || bad "the namespace command failed (rc $urc)"
 has "the alias is a real bind of <base>/sub" "$out" "inside: the base is $(stat -c 'dev %d' "$d/wt/sub")"
 has "a list file in the alias: a fail, nothing written" "$out" "case list:   CHECK srv-wt-stale-probe fail · the list file $d/ns/alias/list.tsv: its dir is the base through another mount of it"
