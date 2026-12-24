@@ -827,6 +827,40 @@ run DREAMTEAM_SRVWT_ERR="$L1.line"; has "a stderr file that is the check's .line
 run DREAMTEAM_SRVWT_OUT="$T/same" DREAMTEAM_SRVWT_ERR="$T/same"; has "the list file and the stderr file one file: a fail (#641 r5)" "$OUT" "fail · the list file and the stderr file are one file"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/checks/list.tsv"; has "another file in the checks dir is a list as usual (control)" "$OUT" " warn · 5 dirs under $W"
 rm -f "$T/chkalias" "$T/checks/list.tsv" "$T/same"
+# --- #642 whole harness: three mutants no case saw ------------------------------------------------------------------
+#     (a) a clash is a fail with the measurer NOT run: the list and the stderr file one file, nothing is written there
+run DREAMTEAM_SRVWT_OUT="$T/same" DREAMTEAM_SRVWT_ERR="$T/same"; has "one file again: a fail" "$OUT" "fail · the list file and the stderr file are one file"
+chk "and the measurer did not run: nothing was written to that file" "$([ -e "$T/same" ] && echo written || echo none)" "none"
+rm -f "$T/same"
+#     (b) the list's path in the line is a field: a backslash in its dir is doubled, as every path in a fact is
+mkdir -p "$T/o\\b"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/o\\b/list.tsv"; has "a list path with a backslash is named escaped" "$OUT" "; list $T/o\\\\b/list.tsv; review candidates"
+rm -rf "$T/o\\b"
+#     (c) the base given as a link and repointed during the run onto a destination's dir: that dir is not under the
+#     base as first resolved, nor under its identity, but the base as given now resolves there. Repointed while du
+#     ran, the base check after du fails the run before any list is written; repointed by a failing lane-registry
+#     reader, the stderr writer's own re-check of the base as given is what refuses it
+rm -rf "$T/bl" "$T/b2"; mkdir -p "$T/b2"; ln -s "$W" "$T/bl"
+printf '#!/bin/sh\nln -sfn "%s" "%s"\nprintf "3000\\t%%s\\n" "$3"\n' "$T/b2" "$T/bl" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$T/bl" DREAMTEAM_SRVWT_OUT="$T/b2/list.tsv"
+has "a base link repointed onto the list's dir while du ran: a fail" "$OUT" "moved or changed during the run"
+chk "and no list is in the dir the base now names" "$([ -e "$T/b2/list.tsv" ] && echo written || echo none)" "none"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -rf "$T/bl" "$T/b2"; mkdir -p "$T/b2"; ln -s "$W" "$T/bl"
+cp "$C/scripts/lane-registry.sh" "$T/lr-saved2"
+printf '#!/bin/bash\nln -sfn "%s" "%s"\necho boom >&2; exit 3\n' "$T/b2" "$T/bl" > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_BASE="$T/bl" DREAMTEAM_SRVWT_ERR="$T/b2/err"
+has "a base link repointed by a failing reader: a fail" "$OUT" "lane-registry.sh list exit 3"
+hasnt "its stderr is not kept where the base now resolves" "$OUT" "(its stderr is in"
+chk "and nothing was written there" "$(ls -A "$T/b2" | tr '\n' ' ')" ""
+rm -rf "$T/bl" "$T/b2"; mkdir -p "$T/b2"; ln -s "$W" "$T/bl"
+printf '#!/bin/bash\necho boom >&2; exit 3\n' > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_BASE="$T/bl" DREAMTEAM_SRVWT_ERR="$T/b2/err"
+has "the same failing reader, the link left alone, keeps its stderr there (control)" "$OUT" "(its stderr is in $T/b2/err)"
+cp "$T/lr-saved2" "$C/scripts/lane-registry.sh"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -rf "$T/bl" "$T/b2"; mkdir -p "$T/b2"; ln -s "$W" "$T/bl"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$T/bl" DREAMTEAM_SRVWT_OUT="$T/b2/list.tsv"
+has "the same base link left alone: the list is written there (control)" "$OUT" "; list $T/b2/list.tsv; review candidates"
+rm -rf "$T/bl" "$T/b2"
 #     and again after the measurer: a link in the list's dir repointed onto the checks dir while du ran put the list on
 #     the .line; the line published is that fail, naming no list
 rm -rf "$T/ca" "$T/clk"; mkdir -p "$T/ca"; ln -s "$T/ca" "$T/clk"

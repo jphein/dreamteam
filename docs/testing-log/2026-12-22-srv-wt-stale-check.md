@@ -522,3 +522,21 @@ one applies. Under the round cap (six), this fix is carried by the fresh PR that
 Red first against 87846fdc: 310/2 (the r7 case is green on 3.12 either way; red on 3.14 in the full run). Suite 312/0.
 **Mutants:** two new (the strict refusal holds nothing; an unreadable fold holds nothing); one repointed (a gone lane
 cwd a fail, whose anchor this fix moved). 168 in all, every one applies.
+
+## Fresh PR #642, the whole harness at e13083f2: three mutants still green
+
+The whole harness at e13083f2 gave 165 red, 3 still green, 0 not applied. The three were green at 87846fdc too (the
+apply-only pass had shown only that they apply). Each now has a case that sees it; the code is unchanged.
+
+- **"a clash still runs the measurer"**: the clash re-check after the measurer published the same fail, so only the
+  measurer's own writes showed it. Case: with the list and the stderr file one file, nothing is written to that file.
+- **"a path in a fact is raw"**: no list path held a character `field()` escapes. Case: a list dir with a backslash
+  in its name is named with the backslash doubled.
+- **"the base as given is not resolved again"**: a base given as a link and repointed during the run onto a
+  destination's dir is neither under the base as first resolved nor under its identity. Repointed while du ran, the
+  base check after du fails the run before a list is written (pinned: a fail, no list there). Repointed by a failing
+  lane-registry reader, the stderr writer's own re-check of the base as given is the only thing that refuses it. Case:
+  the reader repoints the link and fails; its stderr is not kept, and nothing is written in the dir the link now
+  names. Control: the same failing reader with the link left alone keeps its stderr there.
+
+Suite 322/0. The three mutants: red. 168 in all.
