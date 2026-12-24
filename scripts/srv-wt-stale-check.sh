@@ -67,12 +67,40 @@ guard() {   # 0: the checks dir is not at or under the base, nor in the base's o
   done
 }
 guard || exit 1
-out=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" 2>/dev/null)
-st=${out%%$'\t'*}; fact=${out#*$'\t'}
-case "$st" in
-  ok|warn|fail) [ "$fact" != "$out" ] && [ -n "$fact" ] || { st=fail; fact="the measurer printed no line"; } ;;
-  *) st=fail; fact="the measurer failed (no status line)" ;;
-esac
+# A destination of the run that is one of this check's own published files, or both destinations one file, would be
+# overwritten and then named wrongly: a fail is published and the measurer is not run (xreview #641 r5). Compared as
+# the writers write them: the dir resolved, the name kept (an alias of the checks dir counts).
+pdest() {   # pdest VAR PATH
+  local p=$2 d dd
+  case "$p" in */*) ;; *) p=./$p ;; esac
+  dd=${p%/*}; [ -n "$dd" ] || dd=/
+  canon d "$dd" || return 1
+  printf -v "$1" '%s' "${d%/}/${p##*/}"
+}
+clash_check() {   # sets clash to the reason, or empty; CDIR is the checks dir as the last guard resolved it
+  local po pe x
+  clash=
+  if pdest po "$DREAMTEAM_SRVWT_OUT" && pdest pe "${DREAMTEAM_SRVWT_ERR:-$HOME/.local/state/dreamteam/srv-wt-stale.err}"; then
+    for x in line json; do
+      [ "$po" = "$CDIR/$NAME.$x" ] && clash="the list file is this check's own .$x file in the checks dir: it would be overwritten"
+      [ "$pe" = "$CDIR/$NAME.$x" ] && clash="the stderr file is this check's own .$x file in the checks dir: it would be overwritten"
+    done
+    [ "$po" = "$pe" ] && clash="the list file and the stderr file are one file: one would overwrite the other"
+  else
+    clash="the list file or the stderr file could not be resolved"
+  fi
+}
+clash_check
+if [ -n "$clash" ]; then
+  st=fail; fact=$clash
+else
+  out=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" 2>/dev/null)
+  st=${out%%$'\t'*}; fact=${out#*$'\t'}
+  case "$st" in
+    ok|warn|fail) [ "$fact" != "$out" ] && [ -n "$fact" ] || { st=fail; fact="the measurer printed no line"; } ;;
+    *) st=fail; fact="the measurer failed (no status line)" ;;
+  esac
+fi
 # the per-directory list rides in the JSON sidecar's items (owner, MiB, name, why), so the Watch can show it; only
 # this run's list: a fail writes no list, so its sidecar carries none rather than last week's
 export CHECK_LINE_JSON=1
@@ -85,6 +113,10 @@ fi
 # again just before publishing: a base or checks dir that changed while the measurer ran (a link put in place of a
 # missing part) is refused too (xreview #640 r5); what changes after this check is the stated residual race
 guard || exit 1
+# and the destinations again, against the checks dir as just resolved: a link repointed while the measurer ran may have
+# put the list or the stderr file on a published file (xreview #641 r5); the line is then that fail, naming no list
+clash_check
+if [ -n "$clash" ]; then st=fail; fact=$clash; unset CHECK_LINE_ITEMS; fi
 # published through the checks dir as resolved by that check, never its spelling: mkdir -p of "<base>/new/../../x"
 # would make <base>/new on the way (xreview #641 r3)
 export DREAMTEAM_CHECKS_DIR="$CDIR"

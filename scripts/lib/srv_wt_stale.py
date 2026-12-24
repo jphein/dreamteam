@@ -432,7 +432,8 @@ def owner_of(path, name, owners):
 
 def write_list(out_path, rows):
     """owner, MiB, name, why per row, largest first within an owner; a temp file renamed over the old list. Its dir is
-    checked against the base again first, like the stderr file's (xreview #640 r5, r6)."""
+    checked against the base again first, like the stderr file's (xreview #640 r5, r6). Returns the path written: the
+    fact names that, resolved when the write is made (xreview #641 r5: a link in its dir changed while du ran)."""
     dest = physical(out_path)
     why = under_base(dest)
     if why:
@@ -443,6 +444,7 @@ def write_list(out_path, rows):
         for r in sorted(rows, key=lambda r: (r[0], -r[1])):
             fh.write("\t".join(str(x) for x in r) + "\n")
     os.replace(tmp, dest)
+    return dest
 
 
 def size_kb(path):
@@ -521,9 +523,9 @@ def main():
     proc = os.environ.get("DREAMTEAM_SRVWT_PROC") or "/proc"
     out_path = os.environ.get("DREAMTEAM_SRVWT_OUT") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.tsv")
     err_path = os.environ.get("DREAMTEAM_SRVWT_ERR") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.err")
-    # every path in a fact is escaped like a name (xreview #631 r1); the list is named where it is written, its dir
-    # resolved, so the path a reader is given opens (xreview #641 r4)
-    fbase, fout = field(base), field(physical(out_path))
+    # every path in a fact is escaped like a name (xreview #631 r1); the list is named by the path its writer used, so
+    # the path a reader is given opens (xreview #641 r4, r5)
+    fbase = field(base)
     # Nothing this run writes goes under the base, checked FIRST: before the base is stat'ed (an absent base would
     # otherwise be created by the empty list's write) and before any reader can write its stderr (xreview #640 r2, r3).
     # Each destination's dir is resolved, so an alias of the base counts. The publisher's checks dir is the wrapper's
@@ -696,7 +698,7 @@ def main():
     except OSError as e:
         unread, why_table = -1, e.strerror
     try:
-        write_list(out_path, rows)
+        fout = field(write_list(out_path, rows))
     except OSError as e:
         return "fail", f"the list could not be written ({e.strerror})"
     if by_stat or by_du or by_proc:

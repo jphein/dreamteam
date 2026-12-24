@@ -790,6 +790,31 @@ has "and the line names the list where it was written (#641 r4)" "$OUT" "; list 
 lp=${OUT#*; list }; lp=${lp%%; review candidates*}; [ -r "$lp" ] && ok "and that path opens (#641 r4)" || bad "the named list path does not open: $lp"
 [ ! -e "$W/new" ] && ok "and nothing was made in the base (#641 r3)" || { bad "the list made $W/new"; rm -rf "$W/new"; }
 rm -rf "$T/wnout2"
+#     the list is named by the path its writer used (#641 r5): a link in the list's dir repointed while du ran (both
+#     places outside the base) gives the new place in the line, and that path opens
+rm -rf "$T/oa" "$T/ob" "$T/olk"; mkdir -p "$T/oa" "$T/ob"; ln -s "$T/oa" "$T/olk"
+printf '#!/bin/sh\nln -sfn "%s" "%s"\nprintf "3000\\t%%s\\n" "$3"\n' "$T/ob" "$T/olk" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/olk/list.tsv"; has "a list dir repointed while du ran: the line names where the list was written (#641 r5)" "$OUT" "; list $T/ob/list.tsv; review candidates"
+[ -r "$T/ob/list.tsv" ] && [ ! -e "$T/oa/list.tsv" ] && ok "and the list is there, not at the old place (#641 r5)" || bad "the list is not where the line says"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -rf "$T/oa" "$T/ob" "$T/olk"
+#     a destination that is this check's own published file (#641 r5): the publisher would overwrite it, and the line
+#     would name a file holding something else. A fail is published, the measurer not run; an alias of the checks dir
+#     counts; the list and the stderr file being one file is the same fail; control: another file in the checks dir
+L1="$T/checks/srv-wt-stale-serialhub"; ln -sfn "$T/checks" "$T/chkalias"
+run DREAMTEAM_SRVWT_OUT="$L1.line"; has "a list file that is the check's .line: a fail (#641 r5)" "$OUT" "fail · the list file is this check's own .line file in the checks dir: it would be overwritten"
+chk "and the .line holds that line, not a list (#641 r5)" "$(cut -c1-5 "$L1.line")" "CHECK"
+run DREAMTEAM_SRVWT_OUT="$T/chkalias/srv-wt-stale-serialhub.json"; has "a list file that is the check's .json through an alias of the checks dir: a fail (#641 r5)" "$OUT" "fail · the list file is this check's own .json file in the checks dir"
+run DREAMTEAM_SRVWT_ERR="$L1.line"; has "a stderr file that is the check's .line: a fail (#641 r5)" "$OUT" "fail · the stderr file is this check's own .line file in the checks dir"
+run DREAMTEAM_SRVWT_OUT="$T/same" DREAMTEAM_SRVWT_ERR="$T/same"; has "the list file and the stderr file one file: a fail (#641 r5)" "$OUT" "fail · the list file and the stderr file are one file"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/checks/list.tsv"; has "another file in the checks dir is a list as usual (control)" "$OUT" " warn · 5 dirs under $W"
+rm -f "$T/chkalias" "$T/checks/list.tsv" "$T/same"
+#     and again after the measurer: a link in the list's dir repointed onto the checks dir while du ran put the list on
+#     the .line; the line published is that fail, naming no list
+rm -rf "$T/ca" "$T/clk"; mkdir -p "$T/ca"; ln -s "$T/ca" "$T/clk"
+printf '#!/bin/sh\nln -sfn "%s" "%s"\nprintf "3000\\t%%s\\n" "$3"\n' "$T/checks" "$T/clk" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/clk/srv-wt-stale-serialhub.line"; has "a list dir repointed onto the checks dir while du ran: a fail (#641 r5)" "$OUT" "fail · the list file is this check's own .line file in the checks dir: it would be overwritten"
+hasnt "and the line names no list (#641 r5)" "$OUT" "; list "
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -rf "$T/ca" "$T/clk"
 #     a list dir whose ancestor cannot be searched is unknown at the write's re-check: refused with that reason
 mkdir -p "$T/nop"; chmod 000 "$T/nop"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/nop/sub/list.tsv"; has "a list dir that cannot be checked against the base is refused (#640 r6)" "$OUT" \

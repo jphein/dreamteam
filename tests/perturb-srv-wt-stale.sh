@@ -191,7 +191,7 @@ m "no second lane read after du"       $L '        if protected(path, lane_cwds)
             continue
         try:
             st1'
-m "a path in a fact is raw"            $L 'fbase, fout = field(base), field(physical(out_path))' 'fbase, fout = base, physical(out_path)'   # repointed #641 r4
+m "a path in a fact is raw"            $L '        fout = field(write_list(out_path, rows))' '        fout = write_list(out_path, rows)'   # repointed #641 r4, r5
 m "the err path in a fact is raw"      $L '(its stderr is in {field(physical(err_path))})' '(its stderr is in {physical(err_path)})'   # repointed #641 r4
 m "a · is not escaped"                 $L 'o >= 0x80 and (ch == "·" or unicodedata' 'o >= 0x80 and (unicodedata'
 m "a C1 control is not escaped"        $L 'ch == "·" or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")' 'ch == "·"'
@@ -362,7 +362,7 @@ m "the checks dir is not resolved"       $S 'canon sdir "${DREAMTEAM_CHECKS_DIR:
 # #640 r5: every byte of a name kept; the guard again before publishing
 m "a name's trailing newline is stripped" $S 'r=$(realpath -m -- "$2" && printf x) || return 1' 'r=$(realpath -m -- "$2") || return 1'
 m "no re-check before publishing"       $S 'guard || exit 1
-# published through' '# published through'   # repointed #641 r3
+# and the destinations again' '# and the destinations again'   # repointed #641 r3, r5
 # #641 r1: the publisher holds the base dir's identity and walks the checks dir's ancestors against it
 m "the publisher holds no base identity" $S 'BID=$(stat -c '"'"'%d:%i'"'"' -- "$sbase" 2>/dev/null) || BID=; }' 'BID=; }'
 m "the publisher takes the identity again" $S '[ -n "$BID_SET" ] || { BID_SET=1;' '{ BID_SET=1;'
@@ -391,8 +391,22 @@ m "the stderr writer creates by its spelling" $L '    dest = physical(err_path)'
 m "the checks dir is published by its spelling" $S 'export DREAMTEAM_CHECKS_DIR="$CDIR"' ':'
 m "the items are read through the list's spelling" $S 'export CHECK_LINE_ITEMS="${od%/}/${o##*/}"' 'export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"'
 # #641 r4: each pointer in a fact names where the file was written
-m "the list is named by its spelling"   $L 'fbase, fout = field(base), field(physical(out_path))' 'fbase, fout = field(base), field(out_path)'
+m "the list is named by its spelling"   $L '    os.replace(tmp, dest)
+    return dest' '    os.replace(tmp, dest)
+    return out_path'   # repointed #641 r5: the writer returns what it wrote
 m "the stderr is named by its spelling" $L '(its stderr is in {field(physical(err_path))})' '(its stderr is in {field(err_path)})'
+# #641 r5: a destination that is the check's own published file, or both one file, is a fail before the measurer
+m "the list clash is not caught"        $S '[ "$po" = "$CDIR/$NAME.$x" ] && clash=' 'false && clash='
+m "the stderr clash is not caught"      $S '[ "$pe" = "$CDIR/$NAME.$x" ] && clash=' 'false && clash='
+m "one file for both is fine"           $S '[ "$po" = "$pe" ] && clash=' 'false && clash='
+m "a clash still runs the measurer"     $S 'if [ -n "$clash" ]; then
+  st=fail; fact=$clash
+else' 'if false; then
+  st=fail; fact=$clash
+else'
+m "the clash is not checked again"     $S 'clash_check
+if [ -n "$clash" ]; then st=fail; fact=$clash; unset CHECK_LINE_ITEMS; fi' ':'
+m "a destination's dir is not resolved" $S '  canon d "$dd" || return 1' '  d=$dd'
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'

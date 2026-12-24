@@ -474,3 +474,22 @@ one applies once.
 
 Red first against 36c4620b: 294/3. Suite 297/0. **Mutants:** two new (each pointer by its spelling); three repointed
 at the new lines (found by the apply-only pass). 159 in all, every one applies once.
+
+## Fresh PR #641, cross-model round 5 (CHANGES, two points; round 4's confirmed closed)
+
+- (1) **The list was named before it was written**: the fact's list path was resolved at the start, the writer's at
+  the write, so a link in the list's dir repointed while du ran (both places outside the base) gave a line naming the
+  old place. `write_list()` returns the path it wrote and the fact names that. Case: du repoints `olk` from `oa` to
+  `ob`; the line says `list …/ob/list.tsv`, the list is there and not in `oa`.
+- (2) **A destination could be one of the check's own published files**: a list or stderr file that is the check's
+  `.line` or `.json` (directly or through an alias of the checks dir) was overwritten by the publisher and named
+  anyway. The wrapper compares both destinations, as the writers write them (dir resolved, name kept), with
+  `<checks dir>/<name>.line` and `.json` and with each other: a clash is a published fail and the measurer is not run.
+  The comparison runs again after the measurer, against the checks dir as the second guard resolved it, so a link
+  repointed while du ran is caught too (the line is that fail, naming no list). Cases: the list as `.line`, as
+  `.json` through an alias, the stderr file as `.line`, both one file, each a fail; a list dir repointed onto the
+  checks dir while du ran is the same fail with no list named; control: another file in the checks dir is a list.
+
+Red first against 7ba0a9f1: 300/7; the re-check alone, against the wrapper without it: 305/2. Suite 307/0, check-line
+52/0. **Mutants:** six new (each clash not caught, the measurer run anyway, the re-check dropped, a destination's dir
+not resolved); four repointed (the writer returns its spelling; a path in a fact is raw; two moved by this round's own edits). 165 in all, every one applies.
