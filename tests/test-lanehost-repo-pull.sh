@@ -123,6 +123,33 @@ if [ -r "$P/locked/in" ] && [ "$(id -u)" -eq 0 ]; then ok "unreadable-walk case 
 else [[ "$line" == *" warn · projects folder syncing (parity): sync-conflict files not counted (the walk ended rc="* ]] \
   && ok "a walk that cannot see everything is not counted, never 0" || bad "3 walk: $line"; fi
 rm -rf "$P/locked" "$P/.stversions" "$P/a/.git/odd.sync-conflict-20261201-000000-AAAAAAA"
+# xreview #661 r1. A df stub decides the room: (1) 19.5 GiB is under a 20 GiB minimum, never rounded up to it;
+# (5) a df that fails is unreadable even when it printed numbers; (4) a minimum bash cannot hold is refused, not
+# compared; (2) a tree reached through a symlink is walked; (6) a name holding a newline is one file, and a
+# directory named like a conflict is no file
+mkdir -p "$TMP/dfstub"
+cat > "$TMP/dfstub/df" <<'DF'
+#!/usr/bin/env bash
+printf 'Filesystem 1-blocks Used Available Capacity Mounted on\nroot 100000000000 50000000000 %s 50%% /\n' "${STUB_AVAIL:-60000000000}"
+exit "${STUB_RC:-0}"
+DF
+chmod +x "$TMP/dfstub/df"
+STUB_AVAIL=20937965568 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_MIN_GB=20 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): root 19G free, under 20G · "* ]] && ok "r1#1: 19.5 GiB is under 20 GiB (bytes compared, shown rounded down)" || bad "r1#1 rounding: $line"
+STUB_RC=1 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_MIN_GB=20 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): root free space unreadable"* ]] && ok "r1#5: a df that fails is unreadable though it printed numbers" || bad "r1#5 dfrc: $line"
+LANEHOST_ROOT_MIN_GB=9223372036854775808 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): LANEHOST_ROOT_MIN_GB is not a number"* ]] && ok "r1#4: a minimum bash cannot hold is refused" || bad "r1#4 bigmin: $line"
+ln -s "$P" "$TMP/p2link"; : > "$P/a/s.sync-conflict-20261224-120003-ABCDEFG.txt"
+LANEHOST_ROOT_MIN_GB=0 run "$TMP/p2link"
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: a/s.sync-conflict-20261224-120003-ABCDEFG.txt)"* ]] \
+  && ok "r1#2: a tree reached through a symlink is walked (and named from its real top)" || bad "r1#2 symlink: $line"
+rm -f "$P/a/s.sync-conflict-20261224-120003-ABCDEFG.txt" "$TMP/p2link"
+: > "$P/a/n.sync-conflict-20261224-120004-ABCDEFG"$'\n'"x.txt"; mkdir "$P/a/d.sync-conflict-20261224-120005-ABCDEFG"
+LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: a/n.sync-conflict-20261224-120004-ABCDEFG?x.txt)"* ]] \
+  && ok "r1#6: a newline in a name is one file (shown as ?), a directory is no file" || bad "r1#6 count: $line"
+rm -rf "$P/a/n.sync-conflict-20261224-120004-ABCDEFG"$'\n'"x.txt" "$P/a/d.sync-conflict-20261224-120005-ABCDEFG"
 folder '{"id":"projects","paused":true}'; run "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && ok "paused again: the same clones move (positive control)" || bad "3 paused again: $line"
 folder '{"id":"projects"}'; run "$P"
