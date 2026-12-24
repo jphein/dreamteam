@@ -137,10 +137,17 @@ setup; PRUNE_TEST_HOOK_BEFORE_RM='echo late > "$1/late-untracked"' run --commit
 has eligible && ok "6.1 a file written after the check keeps the clone" || bad "6.1 removed a clone changed after its check"
 
 # --- 7. recency reads the work tree and a person's git work, never what the prune's own fetch wrote ---------------
-setup; run; run
+setup; busy_on; run; run; busy_off
 [[ "$LINE" == *"1 of 11 clones eligible"* ]] && ok "7.1 a second run still finds the clone eligible (its own fetch is not use)" || bad "7.1 line: $LINE"
-setup; git -C "$WT/eligible" commit -q --allow-empty -m empty; git -C "$WT/eligible" push -q origin main 2>/dev/null; run
+setup; busy_on; git -C "$WT/eligible" commit -q --allow-empty -m empty; git -C "$WT/eligible" push -q origin main 2>/dev/null; run; busy_off
 [[ "$LINE" == *"0 of 11 clones eligible"* && "$LINE" == *"recent 2"* ]] && ok "7.2 a commit that touches only .git makes the clone recent" || bad "7.2 line: $LINE"
+
+# --- 8. the lead's clones are kept by name (Sen 15:07); every removal prints what it removed ----------------------
+setup; busy_on; for k in realm-cloud-lead rc-conf claude-config pbx-deploy; do clone "$k"; old "$WT/$k"; done; run --commit; busy_off
+all=1; for k in realm-cloud-lead rc-conf claude-config pbx-deploy; do has "$k" || all=0; done
+[ $all = 1 ] && [[ "$LINE" == *"keep 5"* ]] && ok "8.1 the lead's four clones (clean, pushed, old) are kept by name" || bad "8.1 line: $LINE; left: $(ls "$WT" | tr '\n' ' ')"
+grep -qE "^removed $WT/eligible \([0-9]+ KiB, HEAD [0-9a-f]{7,}, held by origin/main\)$" "$TMP/out" && ok "8.2 the removal is printed with its size, HEAD and the ref that holds it" || bad "8.2 out: $(grep -v '^CHECK' "$TMP/out" | head -3)"
+[ "$(grep -c '^removed ' "$TMP/out")" = 1 ] && ok "8.3 one line per removal, none for a kept clone" || bad "8.3 removed lines: $(grep -c '^removed ' "$TMP/out")"
 
 echo "--- $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

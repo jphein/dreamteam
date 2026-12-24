@@ -65,6 +65,8 @@ for p in /proc/[0-9]*; do
   done
 done
 declare -A keep=()
+# the lead's clones are never pruned, whatever their state (Sen 2026-12-24 15:07); PRUNE_KEEP adds the host's own
+for k in realm-cloud-lead rc-conf claude-config pbx-deploy keep-j5; do keep["$WT/$k"]=1; done
 if [ -f "$KEEP" ] && [ ! -L "$KEEP" ]; then
   while IFS= read -r k || [ -n "$k" ]; do [ -n "$k" ] && keep["${k%/}"]=1; done < "$KEEP"
 fi
@@ -130,7 +132,9 @@ if [ "$commit" = 1 ]; then
     [ -z "${PRUNE_TEST_HOOK_BEFORE_RM-}" ] || bash -c "$PRUNE_TEST_HOOK_BEFORE_RM" _ "$e"
     if inprogress "$e" || dirty "$e" || stashed "$e" || busy_now "$e"; then why[changed]=$(( ${why[changed]-0} + 1 )); continue; fi
     kb=$(du -sk -- "$e" 2>/dev/null | cut -f1)
+    head=$(git -C "$e" rev-parse --short HEAD 2>/dev/null) ref=$(git -C "$e" for-each-ref --contains HEAD --count=1 --format='%(refname:short)' refs/remotes 2>/dev/null)
     if rm -rf -- "$e" 2>/dev/null && [ ! -e "$e" ]; then removed=$((removed+1)); rm_kb=$((rm_kb + ${kb:-0}))
+      printf 'removed %q (%s KiB, HEAD %s, held by %s)\n' "$e" "${kb:-?}" "${head:-?}" "${ref:-?}"
     else failed+="${failed:+, }removing ${e##*/} failed"; fi
   done
   [ -z "${why[changed]-}" ] || kept+=", changed before removal ${why[changed]}"
