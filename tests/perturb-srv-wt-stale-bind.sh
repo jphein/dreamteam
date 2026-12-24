@@ -44,10 +44,11 @@ m "one mount per point (no stacking)" '            seen.add(nxt[0])
             cur = nxt' '            seen.add(nxt[0])
             cur = nxt
             break'
-m "an overlay's upper dir is not followed" '    if md[5] == "overlay":' '    if False:'
+m "an overlay destination is allowed" '    if md[5] == "overlay":' '    if False:'   # repointed #648 r2: no overlay is written through
+m "a base on an overlay is allowed"   '    if mb[5] == "overlay":' '    if False:'   # #648 r2 point 4
 m "a view refused by design stops the process" '                    continue   # this view only' '                    break   # this view only'
 # no mutant for "the earlier sibling wins a tie" (two mounts with one parent at one point need propagation, which the
-# probe does not make) nor for following an upper dir through a second overlay (no nested overlay in the probe): both
-# are named in the testing log as not covered
+# probe does not make): named in the testing log as not covered. Since r2 no overlay is followed, so there is no
+# nested-overlay mutant
 echo "perturb srv-wt-stale-bind: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

@@ -936,6 +936,29 @@ gid=${good%% *}
 printf '%s\n%s %s 8:1 / /mnt/a\\040-\\040b rw shared:1 master:2 - ext4 /dev/sda rw\n' "$good" "$((gid + 900000))" "$gid" > "$T/mi-okx"
 py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-okx"
 hasnt "the measurer: optional fields and an escaped ' - ' in a path parse (control)" "$OUT" "mount table"
+# r2 points 1-4: an overlay's writes land in its upper AND work dirs, held by the kernel as mount objects that the
+# table's option paths cannot be tied to (an escaped comma, a hidden upper mount); and a base on an overlay is backed
+# by dirs a destination can reach from below. Neither is modelled: a dir on an overlay is never written, and a base on
+# one refuses every write (fail closed). Upper and work dirs here are OUTSIDE the base: refused all the same.
+mkdir -p "$T/ovl" "$T/low" "$T/up" "$T/ovw"
+printf '%s\n%s %s 0:900 / %s rw - overlay ovl rw,lowerdir=%s,upperdir=%s,workdir=%s\n' "$good" "$((gid + 900001))" \
+  "$gid" "$T/ovl" "$T/low" "$T/up" "$T/ovw" > "$T/mi-ovl"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovl" DREAMTEAM_SRVWT_OUT="$T/ovl/list.tsv"
+has "the measurer: a list file on an overlay, its upper and work dirs outside the base, is refused (r2)" "$OUT" \
+  "fail	the list file $T/ovl/list.tsv: its dir is on an overlay mount"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovl"
+hasnt "the measurer: the same table, a list file off the overlay: it measures (control)" "$OUT" "overlay"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovl" DREAMTEAM_CHECKS_DIR="$T/ovl"
+chk "the wrapper: a checks dir on an overlay publishes nothing (rc 1, r2)" "$RC" 1
+has "and the guard says why" "$OUT" "the checks dir $T/ovl: its dir is on an overlay mount"
+printf '%s\n%s %s 0:901 / %s rw - overlay ovlb rw,lowerdir=%s,upperdir=%s,workdir=%s\n' "$good" "$((gid + 900002))" \
+  "$gid" "$W" "$T/low" "$T/bup" "$T/bw" > "$T/mi-ovlb"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovlb"
+has "the measurer: a base on an overlay refuses a list file off it (r2 point 4)" "$OUT" \
+  "fail	the list file $T/list.tsv: the base is on an overlay mount"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovlb"
+chk "the wrapper: a base on an overlay publishes nothing (rc 1, r2 point 4)" "$RC" 1
+has "and the guard says why" "$OUT" "the base is on an overlay mount"
 printf '%s\n%s' "$good" "$good" > "$T/mi-nonl"   # two lines, the last cut short: never dropped silently
 py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-nonl"
 has "the measurer: a table cut short (no final newline) refuses" "$OUT" "the mount table could not be read"

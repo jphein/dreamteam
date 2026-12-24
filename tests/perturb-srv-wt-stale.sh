@@ -447,6 +447,9 @@ m "main's first check drops the mount reason" $L '        if why:
             return "fail", f"the {what} {field(p)}: {why}: the check never writes there"'
 m "the guard does not ask the mount table" $S '  why=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" --mount-check "$sbase" "$sdir" 2>/dev/null); rc=$?' '  why=; rc=0'
 m "the guard passes a failed mount check"  $S '  if [ "$rc" -ne 0 ] || [ -n "$why" ]; then' '  if [ -n "$why" ]; then'
+# #648 r2: no overlay is written through, and a base on one refuses every write
+m "an overlay destination is allowed"   $L '    if md[5] == "overlay":' '    if False:'
+m "a base on an overlay is allowed"     $L '    if mb[5] == "overlay":' '    if False:'
 # no mutant for "an empty table is a table" alone: an empty read is also a read without a final newline, which is
 # refused by the same parse; nor for the helper's exit 1 on a reason alone, since the guard refuses on the printed
 # reason too (both kept as belts)

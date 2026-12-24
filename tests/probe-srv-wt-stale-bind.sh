@@ -14,8 +14,11 @@
 # must be equal. It runs only on a host named in SRVWT_PROBE_HOSTS (the lane hosts; never the fleet host or a desktop).
 # Round 1 of the PR's review (#648) added: a tmpfs hidden under a bind of <base>/sub laid over its parent (the visible
 # mount is the bind); a base whose parent the user cannot search, with <base>/sub bound onto the checks dir; an
-# overlay whose upper dir is <base>/sub (and a control overlay whose upper dir is elsewhere); and a process whose
-# leader holds a capability while a worker thread, with none, works in a candidate dir (the candidate is held).
+# overlay whose upper dir is <base>/sub; and a process whose leader holds a capability while a worker thread, with
+# none, works in a candidate dir (the candidate is held). Round 2 made every overlay refused (its upper and work dirs
+# cannot be tied to the base by the table): an overlay whose upper and work dirs are outside the base is refused too,
+# and so is a base on an overlay with the list file in that overlay's upper tree. The host's mount table is compared
+# whole (target, source, type; sorted), not counted.
 # Exit 0: every assertion held · 1: one failed · 2: refused (host, sudo, tools).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,10 +40,12 @@ if [ "${1:-}" = --inner ]; then   # as root, inside the private namespace: --inn
   # r1 point 2: the base's parent root's and 0700; <locked>/wt/sub bound onto <ns>/lalias
   chown root:root "$d/locked" && chmod 700 "$d/locked" && mkdir -p "$d/ns/lalias" \
     && mount --bind "$d/locked/wt/sub" "$d/ns/lalias" || { echo "inner: the locked bind failed"; exit 1; }
-  # r1 point 3: an overlay whose upper dir is <base>/sub, and one whose upper dir is outside the base
-  mkdir -p "$d/ns/low" "$d/ns/ovl" "$d/ns/ovl2" \
+  # r1 point 3: an overlay whose upper dir is <base>/sub, and one whose upper and work dirs are outside the base;
+  # r2 point 4: a base on an overlay (<ns>/ovb/wt), its upper tree (<bup>/wt/sub) reached directly
+  mkdir -p "$d/ns/low" "$d/ns/ovl" "$d/ns/ovl2" "$d/ns/ovb" \
     && mount -t overlay probe-sws-ovl -o "lowerdir=$d/ns/low,upperdir=$d/wt/sub,workdir=$d/ovw" "$d/ns/ovl" \
     && mount -t overlay probe-sws-ovl2 -o "lowerdir=$d/ns/low,upperdir=$d/up2,workdir=$d/ovw2" "$d/ns/ovl2" \
+    && mount -t overlay probe-sws-ovb -o "lowerdir=$d/ns/low,upperdir=$d/bup,workdir=$d/bw" "$d/ns/ovb" \
     || { echo "inner: the overlay mounts failed"; exit 1; }
   echo "inside: $(grep -F " $d/ns/alias " /proc/self/mountinfo | cut -d' ' -f3-5)"
   echo "inside: the base is $(stat -c 'dev %d ino %i' "$d/wt/sub"), the alias is $(stat -c 'dev %d ino %i' "$d/ns/alias")"
@@ -60,20 +65,25 @@ if [ "${1:-}" = --inner ]; then   # as root, inside the private namespace: --inn
   echo "case hidden: $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/hid/deep/list.tsv" | tr '\n' ' ')"
   echo "case locked: $(as_user DREAMTEAM_SRVWT_BASE="$d/locked/wt" DREAMTEAM_CHECKS_DIR="$d/ns/lalias/checks" | tr '\n' ' ')"
   echo "case overlay: $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/ovl/list.tsv" | tr '\n' ' ')"
-  echo "control4:    $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/ovl2/list.tsv" | tr '\n' ' ')"
-  echo "inside: the control overlay's list landed in its upper dir: $([ -f "$d/up2/list.tsv" ] && echo yes || echo no)"
+  echo "case overlay2: $(as_user DREAMTEAM_SRVWT_OUT="$d/ns/ovl2/list.tsv" | tr '\n' ' ')"
+  echo "inside: in the outside overlay's upper dir: $(find "$d/up2" -mindepth 1 | wc -l) entries"
+  echo "case base-overlay: $(as_user DREAMTEAM_SRVWT_BASE="$d/ns/ovb/wt" DREAMTEAM_SRVWT_OUT="$d/bup/wt/sub/list.tsv" | tr '\n' ' ')"
+  echo "inside: in the base overlay's upper <wt>/sub: $(find "$d/bup/wt/sub" -mindepth 1 | wc -l) entries"
   # r1 point 5: the leader keeps CAP_WAKE_ALARM (permitted), a worker thread with none works in <base>/held
   setpriv --reuid="$uid" --regid="$gid" --init-groups --inh-caps=+wake_alarm --ambient-caps=+wake_alarm \
     python3 -I "$HERE/tests/lib/probe_thread_holder.py" "$d/wt/held" "$d/thr.ready" & tp=$!
   for _ in $(seq 50); do [ -s "$d/thr.ready" ] && break; sleep 0.1; done
   ln -s "/proc/$tp" "$d/proc/$tp"
+  tid=$(awk '{print $4}' "$d/thr.ready" 2>/dev/null)
+  wcwd=$(readlink "/proc/$tp/task/$tid/cwd" 2>/dev/null); lcwd=$(readlink "/proc/$tp/cwd" 2>/dev/null)
+  echo "inside: worker cwd $wcwd; leader cwd $lcwd; the leader's is the worker's: $([ "$wcwd" = "$lcwd" ] && echo yes || echo no)"
   echo "inside: thread holder $(cat "$d/thr.ready" 2>/dev/null | tr -d '\n'); leader CapPrm $(awk '/^CapPrm/{print $2}' "/proc/$tp/status"); leader cwd to the user: $(setpriv --reuid="$uid" --regid="$gid" --init-groups readlink "/proc/$tp/cwd" >/dev/null 2>&1 && echo readable || echo refused)"
   echo "case thread: $(as_user DREAMTEAM_SRVWT_MIN_MB=0 DREAMTEAM_SRVWT_OUT="$d/ns/ctl/thr.tsv" | tr '\n' ' ')"
   echo "inside: held listed: $(grep -q $'\theld\t' "$d/ns/ctl/thr.tsv" 2>/dev/null && echo yes || echo no); free listed: $(grep -q $'\tfree\t' "$d/ns/ctl/thr.tsv" 2>/dev/null && echo yes || echo no)"
   kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null; rm -f "$d/proc/$tp"
   echo "inside: in <base>/sub: $(find "$d/wt/sub" -mindepth 1 -not -path "$d/wt/sub/deep" | wc -l) entries"
   echo "inside: in <locked>/wt/sub: $(find "$d/locked/wt/sub" -mindepth 1 | wc -l) entries"
-  umount "$d/ns/ovl" "$d/ns/ovl2"; rm -rf "$d/ovw" "$d/ovw2"; chown "$uid:$gid" "$d/locked"; chmod 755 "$d/locked"
+  umount "$d/ns/ovl" "$d/ns/ovl2" "$d/ns/ovb"; rm -rf "$d/ovw" "$d/ovw2" "$d/bw"; chown "$uid:$gid" "$d/locked"; chmod 755 "$d/locked"
   exit 0
 fi
 
@@ -84,18 +94,25 @@ sudo -n true 2>/dev/null || { echo "refused: sudo needs a password here"; exit 2
 d=$(mktemp -d "${TMPDIR:-/var/tmp}/probe-sws.XXXXXX") || exit 2
 trap 'rm -rf "${d:?}"' EXIT
 chmod 755 "$d"
-mkdir -p "$d/wt/sub/deep" "$d/wt/held" "$d/wt/free" "$d/ns" "$d/proc" "$d/checks" "$d/home" "$d/locked/wt/sub" "$d/up2" "$d/ovw" "$d/ovw2"
+mkdir -p "$d/wt/sub/deep" "$d/wt/held" "$d/wt/free" "$d/ns" "$d/proc" "$d/checks" "$d/home" "$d/locked/wt/sub" "$d/up2" "$d/ovw" "$d/ovw2" \
+  "$d/bup/wt/sub" "$d/bw"
 touch -d '5 days ago' "$d/wt/held" "$d/wt/free"
 : > "$d/lanes"; : > "$d/owners"
 
 findmnt -rn -o TARGET,SOURCE,FSTYPE | sort > "$d/mounts.before"
-before=$(findmnt -rn | wc -l)
+before=$(wc -l < "$d/mounts.before")
 echo "host mount table before: $before lines"
 out=$(sudo -n unshare -m --propagation private bash "$0" --inner "$d" "$(id -u)" "$(id -g)" 2>&1); urc=$?
 # sudo's own PAM session can mount root's runtime dir (/run/user/0, and a portal on it) for a few seconds after the
-# command: counted again each second, up to 30 s, until the count is back; any line that still differs is printed
-for _ in $(seq 30); do after=$(findmnt -rn | wc -l); [ "$after" = "$before" ] && break; sleep 1; done
-[ "$after" = "$before" ] || { echo "host mount table differs:"; findmnt -rn -o TARGET,SOURCE,FSTYPE | sort | diff "$d/mounts.before" - | grep '^[<>]'; }
+# command: the whole table (target, source, type; sorted) is read again each second, up to 30 s, until it is the same
+# as before; a count alone would pass one mount gone and another made (#648 r2). Any line that still differs is printed
+same=no
+for _ in $(seq 30); do
+  findmnt -rn -o TARGET,SOURCE,FSTYPE | sort > "$d/mounts.after"
+  cmp -s "$d/mounts.before" "$d/mounts.after" && { same=yes; break; }; sleep 1
+done
+after=$(wc -l < "$d/mounts.after")
+[ "$same" = yes ] || { echo "host mount table differs:"; diff "$d/mounts.before" "$d/mounts.after" | grep '^[<>]'; }
 printf '%s\n' "$out"
 echo "namespace command: rc $urc"
 echo "host mount table after: $after lines"
@@ -104,7 +121,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
 has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (no '$3')" ;; esac; }
-[ "$before" = "$after" ] && ok "the host's mount table is untouched ($before = $after)" || bad "the host's mount table changed ($before -> $after)"
+[ "$same" = yes ] && ok "the host's mount table is the same, line for line ($before lines)" || bad "the host's mount table changed ($before -> $after lines)"
 [ "$urc" = 0 ] && ok "the namespace command ran" || bad "the namespace command failed (rc $urc)"
 has "the alias is a real bind of <base>/sub" "$out" "inside: the base is $(stat -c 'dev %d' "$d/wt/sub")"
 has "a list file in the alias: a fail, nothing written" "$out" "case list:   CHECK srv-wt-stale-probe fail · the list file $d/ns/alias/list.tsv: its dir is the base through another mount of it"
@@ -115,10 +132,15 @@ has "a dir on another device at the base's path there: the check runs (control: 
 has "a tmpfs over a bind of the base: the check runs (control: the top mount is written)" "$out" "control3:    CHECK srv-wt-stale-probe ok · "
 has "a list file in a tmpfs hidden under a bind of <base>/sub: a fail (r1 point 1)" "$out" "case hidden: CHECK srv-wt-stale-probe fail · the list file $d/ns/hid/deep/list.tsv: its dir is the base through another mount of it"
 has "a base the user cannot stat, its sub bound onto the checks dir: not published, rc 1 (r1 point 2)" "$out" "case locked: srv-wt-stale: the checks dir $d/ns/lalias/checks: its dir is the base through another mount of it; not published rc=1"
-has "a list file in an overlay whose upper dir is <base>/sub: a fail (r1 point 3)" "$out" "case overlay: CHECK srv-wt-stale-probe fail · the list file $d/ns/ovl/list.tsv: its dir is the base through an overlay whose upper dir is in it"
-has "an overlay whose upper dir is outside the base: the check runs (control)" "$out" "control4:    CHECK srv-wt-stale-probe ok · "
-has "and its list landed in that upper dir (control)" "$out" "the control overlay's list landed in its upper dir: yes"
+has "a list file in an overlay whose upper dir is <base>/sub: a fail (r1 point 3)" "$out" "case overlay: CHECK srv-wt-stale-probe fail · the list file $d/ns/ovl/list.tsv: its dir is on an overlay mount"
+has "an overlay whose upper and work dirs are outside the base: a fail too (r2 points 1-3)" "$out" "case overlay2: CHECK srv-wt-stale-probe fail · the list file $d/ns/ovl2/list.tsv: its dir is on an overlay mount"
+has "and nothing landed in its upper dir" "$out" "inside: in the outside overlay's upper dir: 0 entries"
+has "a base on an overlay, the list in its upper tree: not published, rc 1 (r2 point 4; the wrapper's guard refuses first, the measurer's own refusal is the hermetic suite's)" "$out" "case base-overlay: srv-wt-stale: the checks dir $d/checks: the base is on an overlay mount, whose backing dirs the mount table cannot tie to its dir; not published rc=1"
+has "and nothing landed in that upper tree" "$out" "inside: in the base overlay's upper <wt>/sub: 0 entries"
 has "the thread case is real: the leader holds a capability, its cwd is refused to the user" "$out" "leader cwd to the user: refused"
+has "the worker's unshare and capset both returned 0 (r2)" "$out" "thread holder ready 0 0 "
+has "the worker's cwd is its own: <base>/held, the leader's is not (r2)" "$out" "inside: worker cwd $d/wt/held;"
+has "and the leader's cwd is not the worker's (r2: an unshare that failed would share it)" "$out" "the leader's is the worker's: no"
 has "a dir a worker thread works in is held, though the leader's view is refused (r1 point 5)" "$out" "inside: held listed: no"
 has "the same run lists an unheld dir (control: the run measured)" "$out" "free listed: yes"
 has "nothing was made in <base>/sub" "$out" "inside: in <base>/sub: 0 entries"

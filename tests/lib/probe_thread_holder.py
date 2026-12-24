@@ -4,7 +4,8 @@ ambient capability) while one worker thread drops every capability, unshares its
 
     python3 -I probe_thread_holder.py <dir to work in> <ready file>
 
-The ready file gets "ready <capset rc> <thread id>" once the worker is in place; the process ends after 120 s."""
+The ready file gets "ready <unshare rc> <capset rc> <thread id>" once the worker is in place (the probe needs both 0:
+an unshare that failed would leave the worker sharing the leader's cwd, #648 r2); the process ends after 120 s."""
 import ctypes
 import os
 import sys
@@ -24,11 +25,11 @@ class Data(ctypes.Structure):
 
 
 def worker():
-    libc.unshare(0x200)   # CLONE_FS: this thread's cwd is its own
+    urc = libc.unshare(0x200)   # CLONE_FS: this thread's cwd is its own
     os.chdir(sys.argv[1])
     rc = libc.capset(ctypes.byref(Header(0x20080522, 0)), (Data * 2)())   # this thread only: every set empty
     with open(sys.argv[2], "w") as fh:
-        fh.write(f"ready {rc} {threading.get_native_id()}\n")
+        fh.write(f"ready {urc} {rc} {threading.get_native_id()}\n")
     time.sleep(120)
 
 

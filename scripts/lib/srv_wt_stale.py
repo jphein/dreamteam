@@ -16,8 +16,9 @@ fold): the mount table (/proc/self/mountinfo) gives the mount each dir is reache
 root mount, at each leading part of the path, the mount whose parent is the current one, followed while one is
 stacked on it: a mount hidden under a bind laid over its parent is never chosen); a destination dir on the base's
 device whose place there (the mount's root joined with the path under its mount point) is at or under the base's
-place there is refused, and so is one on an overlay whose upper dir, where its writes land, is at or under the base
-or reaches it through another mount or overlay (#648 r1). The base is never stat'ed for this check (a base whose parent
+place there is refused (#648 r1). A dir on an overlay mount is never written, and a base on one refuses every write
+(#648 r2): an overlay's writes land in upper and work dirs the kernel holds as mount objects, which the paths in its
+options cannot be tied to. The base is never stat'ed for this check (a base whose parent
 cannot be searched is checked by its resolved path like any other). A table that cannot be read, is empty, over
 4 MiB or cut short, or holds one line that is not exactly the kernel's shape refuses every write (fail closed). A
 mount made between that read and the write is the same residual race. Not seen (the stated limit): a filesystem that
@@ -122,9 +123,9 @@ BASE_ID = []   # the base dir's (device, inode) once stat'ed: that dir is never 
 MOUNTINFO_CAP = 4 * 1024 * 1024   # a mount table past this is not read: refused, like one that cannot be read
 UNDER = "its dir is now under the base"
 MOUNTED = "its dir is the base through another mount of it"
-OVERLAID = "its dir is the base through an overlay whose upper dir is in it"
+ON_OVERLAY = "its dir is on an overlay mount, whose writes land in dirs the mount table cannot tie to the base"
+BASE_OVERLAY = "the base is on an overlay mount, whose backing dirs the mount table cannot tie to its dir"
 NO_TABLE = "the mount table could not be read, so its dir could not be checked against the base"
-OVERLAY_DEPTH = 8   # overlays whose upper dir is on another overlay: past this many, refused
 
 
 def unesc(s):
@@ -199,24 +200,17 @@ def on_device(path, m):
     return os.path.normpath(os.path.join(m[3], rel)) if rel else m[3]
 
 
-def upper_dir(m):
-    """An overlay mount's upper dir from its super options ("" for a read-only overlay, None when the option cannot be
-    read). Options are split on "," (a comma in a path is escaped \054), then unescaped."""
-    for opt in m[6].split(","):
-        if opt.startswith("upperdir="):
-            u = unesc(opt[len("upperdir="):])
-            return u if u[:1] == "/" else None
-    return ""
-
-
-def mount_alias(d, table=None, depth=0):
+def mount_alias(d, table=None):
     """Why the dir `d` (resolved) must not be written ("" when it may be): it is the base, or under it, reached
     through ANOTHER mount of the base's device (a bind of <base>/sub onto an alias: realpath and the identity walk of
-    d's ancestors both miss it, #642 post-merge r1), or through an overlay whose upper dir (where its writes land) is
-    the base or under it, followed through any overlay below that (#648 r1 point 3). The mount table that cannot be
-    read refuses, and so does a base that cannot be stat'ed: the check never depends on stat'ing the base (r1 point 2:
-    an unsearchable parent made the guard pass), only on its resolved path and the table. A filesystem that stores
-    its files in another path by a daemon or a network export (FUSE, NFS or SMB of this host) is not seen: the stated
+    d's ancestors both miss it, #642 post-merge r1). An overlay is never written through, and a base on an overlay
+    refuses every write (#648 r2): an overlay's writes land in its upper AND work dirs, which the kernel holds as the
+    mount objects it was given, so the paths in its options can name other storage (a mount laid over the upper dir
+    after it was mounted) and cannot prove where a write lands; and a base on an overlay is backed by dirs that a
+    destination off the overlay reaches directly. The mount table that cannot be read refuses, and so does a base
+    that cannot be stat'ed: the check never depends on stat'ing the base (r1 point 2: an unsearchable parent made the
+    guard pass), only on its resolved path and the table. A filesystem that stores its files in another path by a
+    daemon or a network export (FUSE, including fuse-overlayfs, NFS or SMB of this host) is not seen: the stated
     limit."""
     if not BASE:
         return ""
@@ -227,19 +221,12 @@ def mount_alias(d, table=None, depth=0):
     mb, md = mount_of(BASE[0], table), mount_of(d, table)
     if mb is None or md is None:
         return NO_TABLE
+    if mb[5] == "overlay":
+        return BASE_OVERLAY
+    if md[5] == "overlay":
+        return ON_OVERLAY
     if md[2] == mb[2] and under(on_device(d, md), on_device(BASE[0], mb)):
         return MOUNTED
-    if md[5] == "overlay":
-        up = upper_dir(md)
-        if up is None or depth >= OVERLAY_DEPTH:
-            return NO_TABLE
-        if up:
-            rel = "" if d == md[4] else d[len(md[4]):].lstrip("/")
-            real_up = os.path.realpath(os.path.join(up, rel) if rel else up)
-            if any(under(real_up, b) for b in BASE):
-                return OVERLAID
-            if mount_alias(real_up, table, depth + 1):
-                return OVERLAID
     return ""
 
 

@@ -105,8 +105,33 @@ The full suite on a second lane host failed the parse control: its extra line ha
 root mount has parent 1, so the table had no root and refused. The extra line is now a child of the host's root line
 with an id 900000 above it (the suite alone there: 353/1 before, 354/0 after).
 
-**Not covered:** two sibling mounts with one parent at one point (made by propagation; the later line is taken); an upper
-dir that reaches the base through a second overlay (followed in the code, no probe case); the effective-set rule
-(point 6); a mount made between the table's read and the write (the stated residual race, as for links); a
+## Review round 2 (CHANGES, four overlay points, two probe points)
+
+1-3. An overlay's writes land in its upper dir AND its work dir (a copy-up of a lower-only dir is staged there), and the
+   kernel holds both as the mount objects it was given: a tmpfs laid over the upper dir's path after the overlay was
+   mounted hides the real one from the table's option path, and an escaped comma was named as a parse risk (the super
+   options were in fact kept escaped until after the split; moot now). Following the upper dir cannot prove where a
+   write lands, so it is no longer modelled: a dir on an overlay mount is never written ("its dir is on an overlay
+   mount"). Hermetic: a list file and a checks dir on an overlay whose upper and work dirs are outside the base (red
+   before: both written); control, a list file off the overlay in the same table. Probe: "overlay2", an overlay with
+   upper and work dirs outside the base, refused and nothing in its upper dir (before: written there).
+4. A base on an overlay is backed by an upper tree a destination off the overlay reaches directly (another device, so
+   the device check passed it). A base on an overlay now refuses every write ("the base is on an overlay mount").
+   Hermetic: the measurer refuses a list file off the overlay, the wrapper publishes nothing (both red before). Probe:
+   "base-overlay", the list file in the base overlay's upper `<wt>/sub`: the wrapper's guard refuses first, rc 1,
+   nothing written (before: written).
+5. No defect found in the wrapper (the reviewer's read).
+6. The probe compared the host's mount table by line count; it now compares the whole sorted table (target, source,
+   type), waiting up to 30 s for sudo's session mounts to go. The thread holder now records unshare's result and the
+   probe needs it 0, and needs the worker's cwd (`<base>/held`) to differ from the leader's.
+
+Probe at the r2 fix: 25 passed, 0 failed; against cec50987 with the new probe: 5 failed (four real, one the changed
+message). Each of the base and state dirs is ext4 on every lane host and on the fleet host, so the new refusals
+refuse nothing that runs today. Mutants: "an overlay destination is allowed" (repointed from "an overlay's upper dir is
+not followed") and "a base on an overlay is allowed", in both harnesses.
+
+**Not covered:** two sibling mounts with one parent at one point (made by propagation; the later line is taken); a host
+whose root is an overlay (a container) refuses every write by the new rule, and no case shows that; the effective-set
+rule (point 6 of round 1); a mount made between the table's read and the write (the stated residual race, as for links); a
 mount namespace other than the check's own (the table is the reader's view); the probe proves one host's kernel and
 filesystems (ext4 root, tmpfs); the six hermetic bind cases run on no lane host while the sysctl is 1.
