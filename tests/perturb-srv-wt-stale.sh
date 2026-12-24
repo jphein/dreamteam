@@ -341,7 +341,9 @@ m "the measurer hides the metadata limit" $L 'neither is a change of metadata on
 # #640 r2: the run's own files never under the base; stdout printed with printf
 m "the run's files may go under the base" $L '        if under_base(p):' '        if False:'   # repointed r5: under_base()
 m "the stderr file may go under the base" $L 'for what, p in (("list file", out_path), ("stderr file", err_path)):' 'for what, p in (("list file", out_path),):'   # repointed r5
-m "an alias of the base is not resolved" $L '    d = os.path.realpath(os.path.dirname(os.path.abspath(path)))' '    d = os.path.dirname(os.path.abspath(path))'   # repointed r5
+m "an alias of the base is not resolved" $L '    d = os.path.realpath(os.path.dirname(path) or ".")' '    d = os.path.dirname(path) or "."'   # repointed r5, #641 r2
+m "a destination's .. is folded by text first" $L '    d = os.path.realpath(os.path.dirname(path) or ".")' '    d = os.path.realpath(os.path.dirname(os.path.abspath(path)))'   # #641 r2
+m "the checks dir's .. is folded by text first" $S 'r=$(realpath -m -- "$2" && printf x)' 'r=$(realpath -m -L -- "$2" && printf x)'   # #641 r2
 # #640 r3: the checks dir too, and the guard before the absent-base write
 # #640 r4: the checks dir is the wrapper's, checked before the measurer runs (r3's measurer-side flag retired)
 m "the wrapper does not check the checks dir" $S 'if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then' 'if false; then'

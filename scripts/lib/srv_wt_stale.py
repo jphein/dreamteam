@@ -108,7 +108,9 @@ def under_base(path):
     the base as given no longer resolves where it did (moved during the run); or the dir or one of its ancestors is
     the base's own dir by identity (renamed during the run). An ancestor that cannot be stat'ed for a reason other than
     being absent is unknown, and refused."""
-    d = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+    # realpath alone, never abspath first: abspath folds ".." by text, so "<link into the base>/../x" read as outside
+    # the base while the kernel, following the link first, wrote in it (xreview #641 r2)
+    d = os.path.realpath(os.path.dirname(path) or ".")
     if any(under(d, b) for b in BASE):
         return "its dir is now under the base"
     for r in RAW_BASE:

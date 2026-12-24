@@ -431,3 +431,17 @@ the PR: this fix is carried by the fresh PR that replaces #640, its findings eac
 Red first against ef3bf5d0: 269/2; the whole new suite against a41af79c: 264/7 (every case of round 6 and this one).
 Suite 277/0, check-line 52/0. **Mutants:** four new on the publisher (no identity held, the identity taken again at
 the second call, no walk up, no comparison). 150 in all.
+
+## Fresh PR #641, cross-model round 2 (CHANGES, one point, pre-existing; round 1's confirmed closed)
+
+- **A destination spelled through a link and `..` was written under the base, with no race**: `under_base()` ran
+  `abspath()` before `realpath()`, and `abspath()` folds `..` by text, so `<link into the base>/../list.tsv` read as
+  outside the base while the kernel, following the link first, wrote in it (the stderr file likewise). The dir is now
+  resolved by `realpath()` alone, which follows each link before applying `..`, as the kernel does. The wrapper's
+  `realpath -m` already resolves physically; its checks dir gets the same case as a pin. Cases: the list file, the
+  stderr file and the checks dir each spelled `<link into the base>/../x` (refused, nothing made in the base);
+  control: the same spelling through a link to a dir outside the base is written there.
+
+Red first against ef410bde: 280/3 (the two writers and the base snapshot; the checks-dir case passes there). Suite
+283/0. **Mutants:** two new ("a destination's .. is folded by text first": abspath put back; "the checks dir's .. is
+folded by text first": `realpath -m -L`); "an alias of the base is not resolved" repointed. 152 in all.

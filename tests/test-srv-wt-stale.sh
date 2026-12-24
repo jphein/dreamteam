@@ -750,6 +750,21 @@ printf '#!/bin/bash\necho boom >&2; exit 3\n' > "$C/scripts/lane-registry.sh"
 run_copy DREAMTEAM_SRVWT_BASE="$PM" DREAMTEAM_CHECKS_DIR="$PM.moved/checks" DREAMTEAM_SRVWT_ERR="$PM.moved/err"
 chk "the same checks dir with no move is published, rc 0 (control)" "$RC" 0
 cp "$T/lr-saved" "$C/scripts/lane-registry.sh"; rm -rf "$PM" "$PM.moved"
+#     a destination spelled through a link and .. (#641 r2): the kernel follows the link first, then ..; resolving the
+#     text first (abspath) put it outside the base while the write went in. The list file, the stderr file and the
+#     checks dir, each so spelled, are refused and nothing is made in the base; control: the same spelling through a
+#     link to a dir outside it is written
+JB="$T/wj"; rm -rf "$JB" "$T/wjo" "$T/jump" "$T/jumpo"; mkdir -p "$JB/sub" "$T/wjo/sub"
+ln -s "$JB/sub" "$T/jump"; ln -s "$T/wjo/sub" "$T/jumpo"
+run DREAMTEAM_SRVWT_BASE="$JB" DREAMTEAM_SRVWT_OUT="$T/jump/../list.tsv"
+has "a list file spelled through a link into the base and .. is a fail (#641 r2)" "$OUT" "fail · the list file $T/jump/../list.tsv is under $JB: the check never writes there"
+run DREAMTEAM_SRVWT_BASE="$JB" DREAMTEAM_SRVWT_ERR="$T/jump/../err"
+has "a stderr file spelled through a link into the base and .. is a fail (#641 r2)" "$OUT" "fail · the stderr file $T/jump/../err is under $JB: the check never writes there"
+run DREAMTEAM_SRVWT_BASE="$JB" DREAMTEAM_CHECKS_DIR="$T/jump/../checks"; chk "a checks dir spelled through a link into the base and ..: not published, rc 1 (#641 r2)" "$RC" 1
+chk "nothing was made in the base by those three (#641 r2)" "$(ls -A "$JB" | tr '\n' ' ')" "sub "
+run DREAMTEAM_SRVWT_BASE="$JB" DREAMTEAM_SRVWT_OUT="$T/jumpo/../list.tsv"; chk "the same spelling through a link outside the base: published, rc 0 (control)" "$RC" 0
+[ -e "$T/wjo/list.tsv" ] && ok "and its list is written where the kernel puts it (control)" || bad "the control's list was not written in $T/wjo"
+rm -rf "$JB" "$T/wjo" "$T/jump" "$T/jumpo"
 #     a list dir whose ancestor cannot be searched is unknown at the write's re-check: refused with that reason
 mkdir -p "$T/nop"; chmod 000 "$T/nop"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/nop/sub/list.tsv"; has "a list dir that cannot be checked against the base is refused (#640 r6)" "$OUT" \
