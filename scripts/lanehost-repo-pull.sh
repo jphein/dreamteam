@@ -40,9 +40,10 @@
 # Line (docs/CHECKS.md):
 #   CHECK lanehost-repos-<host> ok   · projects folder paused, N clones: U updated, C current[, K skipped (name: reason)] · every 10 min, owner Sen
 #   CHECK …                     warn · …, R refused (name: reason, behind B), A absent · …
-#   CHECK …                     ok   · projects folder syncing (parity): 0 sync-conflict files, root F G free (min M G) · …
+#   CHECK …                     ok   · projects folder syncing (parity): 0 sync-conflict files, root F GiB free (min M GiB) · …
 #   CHECK …                     warn · projects folder syncing (parity): N sync-conflict files (first: …) | not counted … · …
-#   CHECK …                     fail · projects folder syncing (parity): root F G free, under M G | unreadable · …
+#   CHECK …                     fail · projects folder syncing (parity): root F GiB free, under M GiB | unreadable · …
+#   ("root" names /; with LANEHOST_ROOT_PATH set elsewhere the line names that path instead)
 #   CHECK …                     fail · projects folder unknown: no clone touched … · …
 #   CHECK …                     fail · <no whitelist | every fetch failed | LANEHOST_SKIP malformed | …> · …
 #   CHECK …                     warn · …, LANEHOST_SKIP names no whitelisted clone: <names> · …   (a stale skip)
@@ -72,7 +73,19 @@ ST="${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam/lanehost-repo-pull"
 mkdir -p -- "$ST" 2>/dev/null && [ -d "$ST" ] && [ ! -L "$ST" ] || { check_line "$CHECK" fail "no state dir" "$OWNER"; exit $?; }
 exec 9>> "$ST/lock" || { check_line "$CHECK" fail "cannot open the lock" "$OWNER"; exit $?; }
 flock -n 9 || { say "another run holds the lock; nothing done"; exit 75; }
-trap 'check_line "$CHECK" fail "stopped before it finished (timeout or signal)" "$OWNER" >/dev/null; exit 143' TERM INT HUP
+CF=""   # parity's results file while it exists; a signal removes it too
+trap '[ -z "$CF" ] || rm -f -- "$CF"; check_line "$CHECK" fail "stopped before it finished (timeout or signal)" "$OWNER" >/dev/null; exit 143' TERM INT HUP
+
+# canon <var> <path>: <path>'s canonical form into <var>, every byte kept. A plain $(realpath …) strips trailing
+# newlines, so "Projects<newline>" would read as its twin "Projects" (xreview #661 r2 #3): a sentinel after the
+# output survives the substitution, then exactly it and realpath's one line terminator come off. 1 when unresolvable.
+canon() {
+  local c
+  c=$(realpath -e -- "$2" 2>/dev/null && printf x) || return 1
+  c=${c%x}; c=${c%$'\n'}
+  [ -n "$c" ] || return 1
+  printf -v "$1" '%s' "$c"
+}
 
 # The folder's own paused flag, from Syncthing's config API: "paused", "syncing", or "unknown" (never "in sync" by
 # default). /rest/db/status is NOT used: for a paused folder it answers all zeros.
@@ -110,10 +123,12 @@ def strict(pairs):
 d = json.loads(sys.stdin.read(), object_pairs_hook=strict)
 sys.exit(0 if isinstance(d, dict) and "paused" in d and "path" in d else 1)' 2>/dev/null || { echo unknown; return; }
   local fp pr
-  fp=$(printf '%s' "$body" | jq -r 'if (.path|type) == "string" then .path else "" end' 2>/dev/null) || fp=""
+  # -j (no newline added) and a sentinel: a path that ends in a newline keeps it (#661 r2 #3)
+  fp=$(printf '%s' "$body" | jq -j 'if (.path|type) == "string" then .path else "" end' 2>/dev/null && printf x) || fp=x
+  fp=${fp%x}
   # shellcheck disable=SC2088 # a literal ~ in Syncthing's path, matched on purpose and expanded here by hand
   case "$fp" in "~") fp=$HOME ;; "~/"*) fp="$HOME/${fp#\~/}" ;; esac
-  [ -n "$fp" ] && fp=$(realpath -e -- "$fp" 2>/dev/null) && pr=$(realpath -e -- "$P" 2>/dev/null) || { echo unknown; return; }
+  [ -n "$fp" ] && canon fp "$fp" && canon pr "$P" || { echo unknown; return; }
   [ "$pr" = "$fp" ] || [[ "$pr" == "${fp%/}"/* ]] || { echo unknown; return; }   # a folder at / holds every tree (r2 #3)
   v=$(printf '%s' "$body" | jq -r 'if (.paused|type) == "boolean" then (if .paused then "paused" else "syncing" end) else "unknown" end' 2>/dev/null) \
     || { echo unknown; return; }
@@ -131,35 +146,48 @@ parity() {
   # can hold it; the walk starts at the tree's real path (a symlinked ~/Projects is followed) and crosses mounts
   # (no -xdev: the line says "under the tree"); only files and links count, NUL-delimited, so a newline in a name is
   # one file and a directory named like a conflict is none
+  # xreview #661 r2: both numbers forced to base ten (a leading 0 is octal to bash: 024 read as 20, 08 an error); the
+  # results go to a fresh file of their own (mktemp: never a fixed name that can already exist, unreadable or a link
+  # to /dev/null), a read that fails is "not counted", and the file goes after; the tree's real path keeps a trailing
+  # newline (canon); the line names what it measured (root only for /), in GiB
   local m="${LANEHOST_ROOT_MIN_GB:-20}" rp="${LANEHOST_ROOT_PATH:-/}" ct="${LANEHOST_CONFLICT_TIMEOUT:-300}"
-  local dfo drc avail free rP frc f first="" hits=()
+  local dfo drc avail free rP frc mrc f first="" hits=() at room
   [[ "$m" =~ ^[0-9]{1,6}$ ]] || { check_line "$CHECK" fail "projects folder syncing (parity): LANEHOST_ROOT_MIN_GB is not a number (1 to 6 digits)" "$OWNER"; exit $?; }
+  m=$((10#$m))
+  if [ "$rp" = / ]; then at=root; else at=${rp//[[:cntrl:]]/?}; fi
   dfo=$(df -P -B1 -- "$rp" 2>/dev/null); drc=$?
   avail=$(printf '%s\n' "$dfo" | awk 'NR == 2 && $4 ~ /^[0-9]+$/ && length($4) <= 18 { print $4 }')
   if [ "$drc" -ne 0 ] || [ -z "$avail" ]; then
-    check_line "$CHECK" fail "projects folder syncing (parity): root free space unreadable ($rp)" "$OWNER"; exit $?
+    check_line "$CHECK" fail "projects folder syncing (parity): $at free space unreadable" "$OWNER"; exit $?
   fi
+  avail=$((10#$avail))
   free=$(( avail / 1073741824 ))   # shown rounded down, never up
   if [ "$avail" -lt $(( m * 1073741824 )) ]; then
-    check_line "$CHECK" fail "projects folder syncing (parity): root ${free}G free, under ${m}G" "$OWNER"; exit $?
+    check_line "$CHECK" fail "projects folder syncing (parity): $at ${free} GiB free, under ${m} GiB" "$OWNER"; exit $?
   fi
-  rP=$(realpath -e -- "$P" 2>/dev/null) && [ -d "$rP" ] || {
-    check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (the tree's real path is unreadable), root ${free}G free (min ${m}G)" "$OWNER"; exit $?; }
-  : > "$ST/conflicts" 2>/dev/null || { check_line "$CHECK" fail "no state dir" "$OWNER"; exit $?; }
+  room="$at ${free} GiB free (min ${m} GiB)"
+  canon rP "$P" && [ -d "$rP" ] || {
+    check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (the tree's real path is unreadable), $room" "$OWNER"; exit $?; }
+  CF=$(mktemp -- "$ST/conflicts.XXXXXX" 2>/dev/null) && [ -f "$CF" ] || { CF="";
+    check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (no results file), $room" "$OWNER"; exit $?; }
   timeout -k 5 "$ct" ionice -c3 nice -n 15 find "$rP" \( -name .stversions -o -name .git \) -prune \
-    -o \( -type f -o -type l \) -name '*.sync-conflict-*' -print0 > "$ST/conflicts" 9>&- 2>/dev/null; frc=$?
+    -o \( -type f -o -type l \) -name '*.sync-conflict-*' -print0 > "$CF" 9>&- 2>/dev/null; frc=$?
+  mrc=1; [ "$frc" -ne 0 ] || { mapfile -d '' -t hits < "$CF"; mrc=$?; } 2>/dev/null
+  rm -f -- "$CF"; CF=""
   if [ "$frc" -ne 0 ]; then
-    check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (the walk ended rc=$frc), root ${free}G free (min ${m}G)" "$OWNER"; exit $?
+    check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (the walk ended rc=$frc), $room" "$OWNER"; exit $?
   fi
-  mapfile -d '' -t hits < "$ST/conflicts"
+  if [ "$mrc" -ne 0 ]; then
+    check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (the results could not be read), $room" "$OWNER"; exit $?
+  fi
   if [ "${#hits[@]}" -gt 0 ]; then
     while IFS= read -r -d '' f; do
       f="${f#"$rP"/}"; first="$first${first:+ }${f//[[:cntrl:]]/?}"
     done < <(printf '%s\0' "${hits[@]}" | LC_ALL=C sort -z | head -z -n 3)
     say "projects folder syncing: ${#hits[@]} sync-conflict files"
-    check_line "$CHECK" warn "projects folder syncing (parity): ${#hits[@]} sync-conflict files (first: $first), root ${free}G free (min ${m}G)" "$OWNER"; exit $?
+    check_line "$CHECK" warn "projects folder syncing (parity): ${#hits[@]} sync-conflict files (first: $first), $room" "$OWNER"; exit $?
   fi
-  check_line "$CHECK" ok "projects folder syncing (parity): 0 sync-conflict files, root ${free}G free (min ${m}G)" "$OWNER"; exit $?
+  check_line "$CHECK" ok "projects folder syncing (parity): 0 sync-conflict files, $room" "$OWNER"; exit $?
 }
 
 # The precondition, checked, not assumed (Sen 2026-12-23 08:2x, after #431): git moves these trees only while
