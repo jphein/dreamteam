@@ -92,6 +92,12 @@ mutant "xtrace left on"                'set +a +x; unset KEY kq'                
 mutant "an inherited export kept"      'set +a +x; unset KEY kq'                       'set +a +x'
 mutant "an inherited kq kept"          'set +a +x; unset KEY kq'                       'set +a +x; unset KEY'
 mutant "the default curlrc is read"    '| curl -q -s -f -G'                            '| curl -s -f -G'
+# the Syncthing scan after a move (Flow 637922f6)
+mutant "no scan after the move"        'if [ "$SCAN" != off ]; then'                   'if false; then'
+mutant "TA_SCAN=off ignored"           'if [ "$SCAN" != off ]; then'                   'if true; then'
+mutant "the marker not scanned"        '"$rel" "$rel.archived"'                        '"$rel"'
+mutant "scan before the removal"       '  rm -f -- "$f" || {'                          '  timeout 40 $SCAN_CMD --src "$SRC" -- "$rel" "$rel.archived" >/dev/null 2>&1; rm -f -- "$f" || {'
+mutant "a scan failure fails the move" 'next rescan"; fi'                              'next rescan"; nfail=$((nfail + 1)); fi'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]

@@ -40,8 +40,15 @@ Exit 0 always when the summary was written (the caller reads the mode); 64 usage
 
 The Syncthing API key is read from config.xml into a variable, sent only in a header, and never printed. Requests go
 only to a loopback address, never through a proxy, and a redirect is refused (the header is never forwarded).
+
+  st_origin.py --scan --src <dir> [--] <path below dir>...
+
+--scan (transcript-archive.sh, after a move; Flow row 637922f6) asks this host's Syncthing to rescan those paths now
+(POST /rest/db/scan?folder=<id>&sub=<path>...), so a removal reaches the other hosts at once instead of at their next
+rescan. One line out: scan=asked | nosync | nofolder (exit 0) or scan=error why=<word> (exit 1); 64 usage.
+
 Seams (tests): TRANSCRIPTS_ST_CONFIG (the config.xml), TRANSCRIPTS_ST_API (base URL, loopback only),
-TRANSCRIPTS_ORIGIN_BUDGET_S / TRANSCRIPTS_ORIGIN_DEADLINE (the phase deadline)."""
+TRANSCRIPTS_ORIGIN_BUDGET_S / TRANSCRIPTS_ORIGIN_DEADLINE (the phase deadline), TRANSCRIPTS_SCAN_BUDGET_S (--scan, 30)."""
 import ipaddress, json, os, re, signal, sys, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
@@ -144,6 +151,13 @@ class Api:
         with self.opener.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
+    def post(self, path, pairs, timeout=15):
+        """POST with the query as ordered (name, value) pairs (a name may repeat); the body is read and dropped."""
+        url = self.base + path + ("?" + urllib.parse.urlencode(pairs) if pairs else "")
+        req = urllib.request.Request(url, data=b"", method="POST", headers={"X-API-Key": self._key})
+        with self.opener.open(req, timeout=timeout) as r:
+            r.read()
+
 
 def folder_of(root, src):
     """(folder id, rel prefix) of the Syncthing folder holding src, or None."""
@@ -162,7 +176,75 @@ def folder_of(root, src):
     return best[0], pre
 
 
+def find_cfg():
+    """The config.xml this host's Syncthing reads, or None (TRANSCRIPTS_ST_CONFIG in tests)."""
+    if E("TRANSCRIPTS_ST_CONFIG"):
+        cfgs = [E("TRANSCRIPTS_ST_CONFIG")]
+    else:   # Syncthing's own order: XDG state, XDG config, then the defaults (same paths when XDG is unset)
+        cfgs = [(E("XDG_STATE_HOME") or HOME + "/.local/state") + "/syncthing/config.xml",
+                (E("XDG_CONFIG_HOME") or HOME + "/.config") + "/syncthing/config.xml",
+                HOME + "/.local/state/syncthing/config.xml", HOME + "/.config/syncthing/config.xml"]
+    return next((c for c in cfgs if os.path.isfile(c)), None)
+
+
+def scan_main(argv):
+    """--scan --src <dir> [--] <path below dir>...: ask this host's Syncthing to rescan those paths now (one POST
+    /rest/db/scan, one sub per path). Prints one line: scan=asked | nosync | nofolder (exit 0) or
+    scan=error why=<word> (exit 1); 64 usage. A path that is empty, absolute or holds a `..` part is never sent."""
+    src, rels, it = None, [], iter(argv)
+    for a in it:
+        if a == "--src":
+            src = next(it, None)
+        elif a == "--":
+            rels.extend(it)
+        elif a.startswith("-"):
+            src = None
+            break
+        else:
+            rels.append(a)
+    bad = [r for r in rels if not r or r.startswith("/") or ".." in r.split("/")]
+    if not src or not rels or bad:
+        print("usage: st_origin.py --scan --src <dir> [--] <path below dir>...", file=sys.stderr)
+        return 64
+    src = os.path.realpath(src)
+    try:
+        deadline = time.time() + float(E("TRANSCRIPTS_SCAN_BUDGET_S") or 30)
+    except ValueError:
+        deadline = time.time() + 30.0
+    cfg = find_cfg()
+    try:
+        if cfg is None:
+            print("scan=nosync")
+            return 0
+        try:
+            root = ET.parse(cfg).getroot()
+        except (ET.ParseError, OSError):
+            raise Unusable("configunreadable")
+        fo = folder_of(root, src)
+        if fo is None:
+            print("scan=nofolder")
+            return 0
+        fid, pre = fo
+        api = Api(root)
+        pairs = [("folder", fid)] + [("sub", pre + r) for r in rels]
+        try:
+            bounded(deadline, lambda t: api.post("/rest/db/scan", pairs, timeout=t))
+        except Deadline:
+            raise Unusable("deadline")
+        except urllib.error.HTTPError as e:
+            raise Unusable(f"http{e.code}")
+        except Exception as e:
+            raise Unusable(type(e).__name__)
+    except Unusable as e:
+        print(f"scan=error why={e}")
+        return 1
+    print("scan=asked")
+    return 0
+
+
 def main(argv):
+    if argv[:1] == ["--scan"]:
+        return scan_main(argv[1:])
     src = summ = None
     last_writer = False
     it = iter(argv)
@@ -189,13 +271,7 @@ def main(argv):
     except ValueError:
         deadline = time.time() + 300.0
 
-    if E("TRANSCRIPTS_ST_CONFIG"):
-        cfgs = [E("TRANSCRIPTS_ST_CONFIG")]
-    else:   # Syncthing's own order: XDG state, XDG config, then the defaults (same paths when XDG is unset)
-        cfgs = [(E("XDG_STATE_HOME") or HOME + "/.local/state") + "/syncthing/config.xml",
-                (E("XDG_CONFIG_HOME") or HOME + "/.config") + "/syncthing/config.xml",
-                HOME + "/.local/state/syncthing/config.xml", HOME + "/.config/syncthing/config.xml"]
-    cfg = next((c for c in cfgs if os.path.isfile(c)), None)
+    cfg = find_cfg()
     try:
         if cfg is None:
             mode, kept = "nosync", recs
