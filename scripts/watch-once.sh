@@ -130,6 +130,12 @@ BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} fro
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   muted_line "$line" && continue
+  # A plan-chat event whose text is empty after trim (a typing or delete event: "[plan-chat] " and nothing else) wakes nobody: skipped,
+  # with one line in $STATE/watch-once-skipped.log (Sen 12-23 19:2x; it ended the lead's watch at 19:06). Only the plan-chat tag is trimmed.
+  if [[ $line =~ ^\[plan-chat\][[:space:]]*$ ]]; then
+    printf '%s\tskipped an empty plan-chat event (no text after trim)\n' "$(date +%s)" >> "${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-skipped.log" 2>/dev/null
+    continue
+  fi
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=

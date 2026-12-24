@@ -297,5 +297,32 @@ SM12="$T/sm12"; mkdir -p "$SM12"
 run_m "$SM12" "rum-tag,starred-cards" "$SC" "$CF"
 [ "$(out)" = "$CF" ] && ok "41: a comma list in the env mutes each name" || bad "41: a comma list in the env mutes each name" "$(out)"
 
+# 42-47 (were 27-32 before the muted-checks cases landed). Sen 12-23 19:2x: at 19:06 the plan-chat follower printed "[plan-chat] " with NO text and ended the lead's watch (an event with an
+#     empty body: a typing or delete event). An event whose text is empty after trim is skipped, with one line in the skipped log.
+SKIPLOG() { echo "$1/watch-once-skipped.log"; }
+SK27="$T/sk27"; mkdir -p "$SK27"
+run "$SK27" "[plan-chat] " "[plan-chat] hello Sen"
+[ "$(out)" = "[plan-chat] hello Sen" ] && ok "42: an empty plan-chat event does not end the watch; the next event with text does" || bad "42: an empty plan-chat event ended the watch" "$(out)"
+[ "$(wc -l < "$(SKIPLOG "$SK27")" 2>/dev/null)" = 1 ] && grep -q "empty plan-chat event" "$(SKIPLOG "$SK27")" && ok "42: one line in the skipped log" || bad "42: skipped log: $(cat "$(SKIPLOG "$SK27")" 2>&1)"
+awk -F'\t' 'NF >= 2 && $1 ~ /^[0-9]+$/' "$(SKIPLOG "$SK27")" | grep -q . && ok "42: the log line starts with an epoch" || bad "42: log line shape: $(cat "$(SKIPLOG "$SK27")")"
+SK28="$T/sk28"; mkdir -p "$SK28"
+run "$SK28" "[plan-chat]" "[plan-chat]   " $'[plan-chat] \t ' "$MARK"
+[ "$(out)" = "$MARK" ] && [ "$(wc -l < "$(SKIPLOG "$SK28")")" = 3 ] && ok "43: a bare tag, spaces and a tab are all empty after trim: three skipped, three logged, the next source's line is the event" || bad "43: whitespace events" "$(out) / $(cat "$(SKIPLOG "$SK28")" 2>&1 | wc -l) log lines"
+SK29="$T/sk29"; mkdir -p "$SK29"
+run "$SK29" "[plan-chat]  hi "
+[ "$(out)" = "[plan-chat]  hi " ] && [ ! -e "$(SKIPLOG "$SK29")" ] && ok "44: an event with text (spaces around it) is printed and nothing is logged as skipped" || bad "44: an event with text was skipped" "$(out)"
+SK30="$T/sk30"; mkdir -p "$SK30"
+HEAD='[plan-chat] [plan-chat · JP · Sat 00:41 · msg 5301]'
+run "$SK30" "$HEAD"
+[ "$(out)" = "$HEAD" ] && ok "45: a real plan-chat head line is printed" || bad "45: a real plan-chat head was skipped" "$(out)"
+SK31="$T/sk31"; mkdir -p "$SK31"
+run "$SK31" "[agent-mail] " "[agent-mail] x"
+[ "$(out)" = "[agent-mail] " ] && [ ! -e "$(SKIPLOG "$SK31")" ] && ok "46: only plan-chat is trimmed: an empty-bodied line of another source is unchanged" || bad "46: another source's line was touched" "$(out)"
+SK32="$T/sk32"; mkdir -p "$SK32/sub"
+mkdir -p "$SK32/ro"; chmod 500 "$SK32/ro"
+run "$SK32/ro" "[plan-chat] " "[plan-chat] after"
+chmod 700 "$SK32/ro"
+[ "$(out)" = "[plan-chat] after" ] && ok "47: an unwritable skipped log never turns a skip into a wake (the empty event is still skipped)" || bad "47: unwritable skipped log" "$(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
