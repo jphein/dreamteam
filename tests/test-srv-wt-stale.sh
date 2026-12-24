@@ -657,6 +657,11 @@ before=$(snap)
 run DREAMTEAM_CHECKS_DIR="$W/checks"; chk "a checks dir under the base: not published, rc 1 (#640 r3)" "$RC" 1
 has "a checks dir under the base says why on stderr (#640 r3)" "$OUT" "srv-wt-stale: the checks dir $W/checks is under $W: the check never writes there; not published"
 run DREAMTEAM_CHECKS_DIR="$T/alias/checks"; chk "a checks dir under an alias of the base: not published, rc 1 (#640 r3)" "$RC" 1
+has "and it is refused by its resolved path, under the base (#641 r1: not only by identity)" "$OUT" "the checks dir $T/alias/checks is under $W: the check never writes there"
+#     a base that does not exist has no identity to compare: its spelling alone keeps a checks dir under it out (#641 r1)
+run DREAMTEAM_SRVWT_BASE="$T/absent31" DREAMTEAM_CHECKS_DIR="$T/absent31/checks"; chk "a checks dir under an absent base: not published, rc 1 (#641 r1)" "$RC" 1
+has "and says why (#641 r1)" "$OUT" "the checks dir $T/absent31/checks is under $T/absent31: the check never writes there"
+[ ! -e "$T/absent31" ] && ok "the absent base was not made (#641 r1)" || bad "the absent base was made: $(ls -A "$T/absent31")"
 chk "nothing was made under the base by those runs (#640 r3)" "$(snap)" "$before"
 [ ! -e "$W/checks" ] && ok "no checks dir appeared under the base (#640 r3)" || bad "a checks dir appeared under the base"
 # r4: the checks dir is checked before anything else can return: with the list file, the stderr file or a bad setting
@@ -671,8 +676,10 @@ chk "nothing was made under the base by the combined runs (#640 r4)" "$(snap)" "
 run DREAMTEAM_SRVWT_QUIET_HOURS=abc; has "a bad setting with the checks dir elsewhere is published as a fail (control)" "$OUT" "fail · bad setting"
 chk "that fail is published, rc 0 (control)" "$RC" 0
 run DREAMTEAM_SRVWT_BASE=/ DREAMTEAM_CHECKS_DIR="$T/checks"; chk "a base of / holds every checks dir: not published, rc 1 (#640 r4)" "$RC" 1
+has "and says it is under / (#641 r1: not only by identity)" "$OUT" "the checks dir $T/checks is under /: the check never writes there"
 before=$(snap)
 run DREAMTEAM_CHECKS_DIR="$W"; chk "a checks dir that IS the base: not published, rc 1 (#640 r4)" "$RC" 1
+has "and says it is under the base (#641 r1: not only by identity)" "$OUT" "the checks dir $W is under $W: the check never writes there"
 chk "nothing was written into the base by it (#640 r4)" "$(snap)" "$before"
 # r5: a base whose name ends in a newline is resolved with every byte ($( ) would strip it and the guard compare
 #     another path): a checks dir under it is refused, nothing made
@@ -731,6 +738,18 @@ printf '#!/bin/bash\necho boom >&2; exit 3\n' > "$C/scripts/lane-registry.sh"
 run_copy DREAMTEAM_SRVWT_BASE="$MV" DREAMTEAM_SRVWT_ERR="$MV.moved/err"
 has "the same failing reader with no move keeps its stderr in that dir (control)" "$OUT" "(its stderr is in $MV.moved/err)"
 cp "$T/lr-saved" "$C/scripts/lane-registry.sh"; rm -rf "$MV" "$MV.moved"
+#     the publisher too (#641 r1): a base renamed while the measurer ran, the checks dir inside the moved dir, is never
+#     published in (the base's own dir by identity); control: an unrelated dir of that name
+PM="$T/pmv"; rm -rf "$PM" "$PM.moved"; mkdir -p "$PM/a"; cp "$C/scripts/lane-registry.sh" "$T/lr-saved"
+printf '#!/bin/bash\nmv "%s" "%s.moved"\necho boom >&2; exit 3\n' "$PM" "$PM" > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_BASE="$PM" DREAMTEAM_CHECKS_DIR="$PM.moved/checks" DREAMTEAM_SRVWT_ERR="$PM.moved/err"
+chk "a base renamed during the run, the checks dir in the moved dir: not published, rc 1 (#641 r1)" "$RC" 1
+chk "nothing was published into the renamed base (#641 r1)" "$(ls -A "$PM.moved" | tr '\n' ' ')" "a "
+rm -rf "$PM" "$PM.moved"; mkdir -p "$PM/a" "$PM.moved"
+printf '#!/bin/bash\necho boom >&2; exit 3\n' > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_BASE="$PM" DREAMTEAM_CHECKS_DIR="$PM.moved/checks" DREAMTEAM_SRVWT_ERR="$PM.moved/err"
+chk "the same checks dir with no move is published, rc 0 (control)" "$RC" 0
+cp "$T/lr-saved" "$C/scripts/lane-registry.sh"; rm -rf "$PM" "$PM.moved"
 #     a list dir whose ancestor cannot be searched is unknown at the write's re-check: refused with that reason
 mkdir -p "$T/nop"; chmod 000 "$T/nop"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/nop/sub/list.tsv"; has "a list dir that cannot be checked against the base is refused (#640 r6)" "$OUT" \

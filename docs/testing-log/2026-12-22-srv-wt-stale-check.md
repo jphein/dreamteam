@@ -414,3 +414,20 @@ Red first against a41af79c: 263/4 (the four move cases; the control passes). Sui
 base not resolved again, the identity walk dropped, the identity never recorded, an unreadable ancestor skipped); the
 list writer's repointed at the new text. The whole harness at a41af79c showed "no base leaves the old list" NOT APPLIED: round 5 put the absent base's empty-list write in a try, so its text moved; repointed at the write alone. 146 in all. Under the round cap (six), a last round that is not MERGE closes
 the PR: this fix is carried by the fresh PR that replaces #640, its findings each listed with its red test.
+
+## Fresh PR #641 (replaces #640), cross-model round 1 (CHANGES, one point; round 6's writer fix confirmed closed)
+
+- **The publisher had the same hole as the writers**: the wrapper's second guard compared spellings only, so a base
+  renamed while the measurer ran (no link left) with the checks dir in the moved dir was published there, inside the
+  base's own dir. The guard now takes the base dir's identity (device:inode) on its first call, when the base exists,
+  and walks the checks dir and each of its ancestors against it on every call; a part that cannot be stat'ed is passed
+  over (nothing can be published through it). Case: the rename with the checks dir in `<base>.moved` (rc 1, the
+  moved dir unchanged); control: an unrelated dir of that name is published. Holding the first resolution as well was
+  tried and dropped: a checks dir under it at the start is the first guard's refusal already.
+- The identity walk also refuses every checks dir under an existing base, so the textual checks are pinned by their
+  own reason: the alias, `/` and equal-to-the-base cases now assert "is under …", and a checks dir under an absent
+  base (no identity to compare) is refused by its spelling alone, the base not made.
+
+Red first against ef3bf5d0: 269/2; the whole new suite against a41af79c: 264/7 (every case of round 6 and this one).
+Suite 277/0, check-line 52/0. **Mutants:** four new on the publisher (no identity held, the identity taken again at
+the second call, no walk up, no comparison). 150 in all.

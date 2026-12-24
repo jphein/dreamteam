@@ -37,8 +37,13 @@ canon() {   # canon VAR PATH
   local r; r=$(realpath -m -- "$2" && printf x) || return 1
   r=${r%x}; printf -v "$1" '%s' "${r%$'\n'}"
 }
-guard() {   # 0: the checks dir is not at or under the base; else 1, the reason on stderr
-  local sbase sdir
+# The base dir's identity (device:inode), held from the first call when it exists: a base renamed while the measurer
+# ran no longer matches by its spelling, so the checks dir and each of its ancestors are compared with it, and the
+# base's own dir is never published in wherever it went (xreview #641 r1). A part that cannot be stat'ed (absent, or
+# under a dir that cannot be searched) is passed over: nothing can be published through it either.
+BID=; BID_SET=
+guard() {   # 0: the checks dir is not at or under the base, nor in the base's own dir; else 1, the reason on stderr
+  local sbase sdir p id
   canon sbase "${DREAMTEAM_SRVWT_BASE:-$HOME/srv/wt}" && canon sdir "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" \
     || { echo "srv-wt-stale: the base or the checks dir could not be resolved; not published" >&2; return 1; }
   if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then
@@ -46,6 +51,18 @@ guard() {   # 0: the checks dir is not at or under the base; else 1, the reason 
       "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" "$sbase" >&2
     return 1
   fi
+  [ -n "$BID_SET" ] || { BID_SET=1; BID=$(stat -c '%d:%i' -- "$sbase" 2>/dev/null) || BID=; }
+  [ -n "$BID" ] || return 0
+  p=$sdir
+  while :; do
+    if id=$(stat -c '%d:%i' -- "$p" 2>/dev/null) && [ "$id" = "$BID" ]; then
+      printf 'srv-wt-stale: the checks dir %s is in the base'"'"'s own dir, moved during the run: the check never writes there; not published\n' \
+        "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" >&2
+      return 1
+    fi
+    [ "$p" = / ] && break
+    p=${p%/*}; p=${p:-/}
+  done
 }
 guard || exit 1
 out=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" 2>/dev/null)

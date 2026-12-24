@@ -356,6 +356,11 @@ m "the checks dir is not resolved"       $S 'canon sdir "${DREAMTEAM_CHECKS_DIR:
 m "a name's trailing newline is stripped" $S 'r=$(realpath -m -- "$2" && printf x) || return 1' 'r=$(realpath -m -- "$2") || return 1'
 m "no re-check before publishing"       $S 'guard || exit 1
 check_line' 'check_line'
+# #641 r1: the publisher holds the base dir's identity and walks the checks dir's ancestors against it
+m "the publisher holds no base identity" $S 'BID=$(stat -c '"'"'%d:%i'"'"' -- "$sbase" 2>/dev/null) || BID=; }' 'BID=; }'
+m "the publisher takes the identity again" $S '[ -n "$BID_SET" ] || { BID_SET=1;' '{ BID_SET=1;'
+m "the publisher does not walk up"       $S '    p=${p%/*}; p=${p:-/}' '    break'
+m "the publisher's identity is not compared" $S '&& [ "$id" = "$BID" ]; then' '&& false; then'
 m "the guard skips an absent base"     $L '        if under_base(p):' '        if os.path.exists(base) and under_base(p):'   # repointed r5
 # r5: each writer checks its dir against the base again
 m "the list writer does not check again" $L '    why = under_base(out_path)
