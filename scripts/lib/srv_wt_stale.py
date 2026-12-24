@@ -18,7 +18,8 @@ stacked on it: a mount hidden under a bind laid over its parent is never chosen)
 device whose place there (the mount's root joined with the path under its mount point) is at or under the base's
 place there is refused (#648 r1). A dir on an overlay mount is never written, and a base on one refuses every write
 (#648 r2): an overlay's writes land in upper and work dirs the kernel holds as mount objects, which the paths in its
-options cannot be tied to. The base is never stat'ed for this check (a base whose parent
+options cannot be tied to. A dir on a loop device, or a device stacked on one, is never written (its backing file may be under the base). The
+base is never stat'ed for this check (a base whose parent
 cannot be searched is checked by its resolved path like any other). A table that cannot be read, is empty, over
 4 MiB or cut short, or holds one line that is not exactly the kernel's shape refuses every write (fail closed). A
 mount made between that read and the write is the same residual race. Not seen (the stated limit): a filesystem that
@@ -80,7 +81,8 @@ Settings (each also a test seam): DREAMTEAM_SRVWT_BASE (~/srv/wt), DREAMTEAM_SRV
 DREAMTEAM_SRVWT_LANES (a file holding `lane-registry.sh list` output; default: run it), DREAMTEAM_SRVWT_OWNERS (a file
 holding `owner-map.sh list` output; default: run it), DREAMTEAM_SRVWT_PROC (/proc), DREAMTEAM_SRVWT_NOW (epoch
 seconds), DREAMTEAM_SRVWT_OUT, DREAMTEAM_SRVWT_ERR, DREAMTEAM_SRVWT_LIST_SECS (1 to 600, default 60: how long a
-reader may take). DREAMTEAM_SRVWT_MOUNTINFO (/proc/self/mountinfo) is a test seam for the fail-closed refusals only."""
+reader may take). DREAMTEAM_SRVWT_MOUNTINFO (/proc/self/mountinfo) and DREAMTEAM_SRVWT_SYSBLOCK (/sys/dev/block) are
+test seams: the fail-closed refusals and the overlay and loop cases; a real bind is the probe's."""
 import errno
 import os
 import re
@@ -125,6 +127,9 @@ UNDER = "its dir is now under the base"
 MOUNTED = "its dir is the base through another mount of it"
 ON_OVERLAY = "its dir is on an overlay mount, whose writes land in dirs the mount table cannot tie to the base"
 BASE_OVERLAY = "the base is on an overlay mount, whose backing dirs the mount table cannot tie to its dir"
+ON_LOOP = "its dir is on a loop device, whose backing file the mount table does not show"
+LOOP_MAJOR = "7"   # the block major of every loop device (Linux's LOOP_MAJOR)
+NO_DEV = "the devices under its dir could not be read, so its dir could not be checked against the base"
 NO_TABLE = "the mount table could not be read, so its dir could not be checked against the base"
 
 
@@ -135,12 +140,12 @@ def unesc(s):
 
 def mount_table():
     """One row per line of the mount table, in its order: (id, parent id, device, root on its device, mount point,
-    fs type, super options); None when it cannot be read, is empty or too big, or ANY line is not exactly the kernel's
+    fs type, super options, source); None when it cannot be read, is empty or too big, or ANY line is not exactly the kernel's
     shape (fail closed, #642 post-merge r1; #648 r1 point 4): numeric ids, major:minor, a mount point that is a path,
     options, any number of optional fields, the "-" separator, then exactly fs type, source and super options. The root
     is not always a path (an nsfs mount's is "net:[4026531840]"). A " - " inside a path is escaped (\040-\040), so the
-    first "-" field from the seventh on is the separator. DREAMTEAM_SRVWT_MOUNTINFO is a test seam for those refusals
-    only; every mount case reads the real table."""
+    first "-" field from the seventh on is the separator. DREAMTEAM_SRVWT_MOUNTINFO is a test seam (fail-closed
+    refusals, overlay and loop cases); a real bind is the live probe's."""
     try:
         with open(os.environ.get("DREAMTEAM_SRVWT_MOUNTINFO") or "/proc/self/mountinfo", "rb") as fh:
             data = fh.read(MOUNTINFO_CAP + 1)
@@ -158,8 +163,58 @@ def mount_table():
         if (len(f) != sep + 4 or not f[0].isdigit() or not f[1].isdigit() or not re.fullmatch(r"\d+:\d+", f[2])
                 or not f[3] or f[4][:1] != "/" or not f[5] or not f[sep + 1]):
             return None
-        rows.append((f[0], f[1], f[2], unesc(f[3]), unesc(f[4]), f[sep + 1], f[sep + 3]))
+        rows.append((f[0], f[1], f[2], unesc(f[3]), unesc(f[4]), f[sep + 1], f[sep + 3], unesc(f[sep + 2])))
     return rows
+
+
+def sysfs_loopy(path, depth=0):
+    """True when the sysfs block device at `path` is a loop device or is stacked on one (its `slaves`, walked); False
+    when it is not, or `path` is no block device at all (an anonymous device: tmpfs, overlay, btrfs); None when a level
+    cannot be read (unknown, refused)."""
+    if depth > 16:
+        return None
+    if not os.path.lexists(path):
+        return False
+    rp = os.path.realpath(path)
+    if os.path.basename(rp).startswith("loop"):
+        return True
+    try:
+        names = os.listdir(os.path.join(rp, "slaves"))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    for n in sorted(names):
+        r = sysfs_loopy(os.path.join(rp, "slaves", n), depth + 1)
+        if r is not False:
+            return r
+    return False
+
+
+def loop_backed(m):
+    """True when the mount m's storage is a loop device (block major 7) or a device stacked on one (device-mapper, md,
+    LVM: their slaves are walked in sysfs), by the table's device and by its source when that is a block device (btrfs
+    shows an anonymous 0:N in the table); None when that cannot be read. A loop's writes are stored in a backing FILE,
+    which may sit under the base and which the table does not show. DREAMTEAM_SRVWT_SYSBLOCK (/sys/dev/block) is a test
+    seam."""
+    devs = [m[2]]
+    if m[7].startswith("/dev/"):
+        try:
+            st = os.stat(m[7])
+        except FileNotFoundError:
+            st = None
+        except OSError:
+            return None
+        if st is not None and stat.S_ISBLK(st.st_mode):
+            devs.append(f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}")
+    sysblock = os.environ.get("DREAMTEAM_SRVWT_SYSBLOCK") or "/sys/dev/block"
+    for dv in devs:
+        if dv.split(":")[0] == LOOP_MAJOR:
+            return True
+        r = sysfs_loopy(os.path.join(sysblock, dv))
+        if r is not False:
+            return r
+    return False
 
 
 def mount_of(path, table):
@@ -207,7 +262,10 @@ def mount_alias(d, table=None):
     refuses every write (#648 r2): an overlay's writes land in its upper AND work dirs, which the kernel holds as the
     mount objects it was given, so the paths in its options can name other storage (a mount laid over the upper dir
     after it was mounted) and cannot prove where a write lands; and a base on an overlay is backed by dirs that a
-    destination off the overlay reaches directly. The mount table that cannot be read refuses, and so does a base
+    destination off the overlay reaches directly. A dir on a loop device, or on a device stacked on one, is never written
+    either (loop_backed()): its writes are stored in a backing FILE, which may sit under the base and which the table
+    does not show; a device whose sysfs levels cannot be read is refused. The mount
+    table that cannot be read refuses, and so does a base
     that cannot be stat'ed: the check never depends on stat'ing the base (r1 point 2: an unsearchable parent made the
     guard pass), only on its resolved path and the table. A filesystem that stores its files in another path by a
     daemon or a network export (FUSE, including fuse-overlayfs, NFS or SMB of this host) is not seen: the stated
@@ -225,6 +283,11 @@ def mount_alias(d, table=None):
         return BASE_OVERLAY
     if md[5] == "overlay":
         return ON_OVERLAY
+    lb = loop_backed(md)
+    if lb is None:
+        return NO_DEV
+    if lb:
+        return ON_LOOP
     if md[2] == mb[2] and under(on_device(d, md), on_device(BASE[0], mb)):
         return MOUNTED
     return ""

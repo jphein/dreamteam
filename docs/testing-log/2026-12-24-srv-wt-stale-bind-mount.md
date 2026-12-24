@@ -133,7 +133,19 @@ message). Each of the base and state dirs is ext4 on every lane host and on the 
 refuse nothing that runs today. Mutants: "an overlay destination is allowed" (repointed from "an overlay's upper dir is
 not followed") and "a base on an overlay is allowed", in both harnesses.
 
-**Not covered:** two sibling mounts with one parent at one point (made by propagation; the later line is taken); a host
+Found while writing the round 3 question: a loop device stores its writes in a backing FILE, which may sit under the
+base, on a device of its own (block major 7), so the device check passed it. So may a device STACKED on a loop
+(device-mapper, md, LVM: a major of their own), and a btrfs on one (the table shows an anonymous 0:N). A dir on a loop
+device or a device stacked on one is now never written: `loop_backed()` asks the table's device and the mount's source
+(when a block device), and walks each one's `slaves` in sysfs; a level that cannot be read is refused. Hermetic, red
+before (5 failed in two steps): a list file and a checks dir on a loop-backed mount; a dm device on a loop; a dm device
+whose slaves cannot be listed; a btrfs-like 0:N mount whose source is /dev/loop0 (skipped, named, without
+/dev/loop0); controls off the loop and a dm device on a disk. Live: `--mount-check` on the real checks dir passes on
+the four hosts that run the check, and a real snap mount (squashfs on a loop) is refused (positive control). Mutants (6):
+the refusal dropped, the major not asked, the slaves not walked, the source not asked, unreadable slaves fine, an
+unknown device fine; all red. No probe case (a loop device is host-global state).
+
+**Not covered:** a live loop device in the probe (hermetic and the snap control only); two sibling mounts with one parent at one point (made by propagation; the later line is taken); a host
 whose root is an overlay (a container) refuses every write by the new rule, and no case shows that; the effective-set
 rule (point 6 of round 1); a mount made between the table's read and the write (the stated residual race, as for links); a
 mount namespace other than the check's own (the table is the reader's view); the probe proves one host's kernel and

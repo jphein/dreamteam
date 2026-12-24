@@ -450,6 +450,22 @@ m "the guard passes a failed mount check"  $S '  if [ "$rc" -ne 0 ] || [ -n "$wh
 # #648 r2: no overlay is written through, and a base on one refuses every write
 m "an overlay destination is allowed"   $L '    if md[5] == "overlay":' '    if False:'
 m "a base on an overlay is allowed"     $L '    if mb[5] == "overlay":' '    if False:'
+m "a loop device is written"            $L '    if lb:
+        return ON_LOOP' '    if False:
+        return ON_LOOP'
+m "the loop major is not asked"         $L '        if dv.split(":")[0] == LOOP_MAJOR:
+            return True' '        if False:
+            return True'
+m "a stacked device's slaves are not walked" $L '        r = sysfs_loopy(os.path.join(rp, "slaves", n), depth + 1)' '        r = False'
+m "the mount's source is not asked"     $L '    if m[7].startswith("/dev/"):' '    if False:'
+m "slaves that cannot be listed are fine" $L '    except OSError:
+        return None
+    for n in sorted(names):' '    except OSError:
+        return False
+    for n in sorted(names):'
+m "an unknown device is fine"           $L '    if lb is None:
+        return NO_DEV' '    if False:
+        return NO_DEV'
 # no mutant for "an empty table is a table" alone: an empty read is also a read without a final newline, which is
 # refused by the same parse; nor for the helper's exit 1 on a reason alone, since the guard refuses on the printed
 # reason too (both kept as belts)

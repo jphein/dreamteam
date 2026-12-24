@@ -959,6 +959,43 @@ has "the measurer: a base on an overlay refuses a list file off it (r2 point 4)"
 run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovlb"
 chk "the wrapper: a base on an overlay publishes nothing (rc 1, r2 point 4)" "$RC" 1
 has "and the guard says why" "$OUT" "the base is on an overlay mount"
+# a loop device (block major 7) stores its writes in a backing FILE, which may sit under the base; the table does not
+# show that file, so a dir on one is never written (#648, before r3)
+mkdir -p "$T/loopmnt"
+printf '%s\n%s %s 7:3 / %s rw - ext4 /dev/loop3 rw\n' "$good" "$((gid + 900003))" "$gid" "$T/loopmnt" > "$T/mi-loop"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-loop" DREAMTEAM_SRVWT_OUT="$T/loopmnt/list.tsv"
+has "the measurer: a list file on a loop device is refused (its backing file may be under the base)" "$OUT" \
+  "fail	the list file $T/loopmnt/list.tsv: its dir is on a loop device"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-loop"
+hasnt "the measurer: the same table, a list file off the loop device: it measures (control)" "$OUT" "loop device"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-loop" DREAMTEAM_CHECKS_DIR="$T/loopmnt"
+chk "the wrapper: a checks dir on a loop device publishes nothing (rc 1)" "$RC" 1
+# a device STACKED on a loop (device-mapper, md, LVM) has a major of its own: its slaves are walked in sysfs
+# (DREAMTEAM_SRVWT_SYSBLOCK stands in for /sys/dev/block). dm-0 sits on loop3 (refused); dm-1 on a disk (control);
+# dm-2's slaves cannot be listed (refused: unknown is never safe)
+mkdir -p "$T/devs/dm-0/slaves" "$T/devs/loop3" "$T/devs/dm-1/slaves" "$T/devs/sdz1" "$T/devs/dm-2/slaves" "$T/sysblk" \
+  "$T/dmmnt0" "$T/dmmnt1" "$T/dmmnt2"
+ln -s "$T/devs/loop3" "$T/devs/dm-0/slaves/loop3"; ln -s "$T/devs/sdz1" "$T/devs/dm-1/slaves/sdz1"
+ln -s "$T/devs/dm-0" "$T/sysblk/253:0"; ln -s "$T/devs/dm-1" "$T/sysblk/253:1"; ln -s "$T/devs/dm-2" "$T/sysblk/253:2"
+chmod 000 "$T/devs/dm-2/slaves"
+{ printf '%s\n' "$good"; for i in 0 1 2; do
+    printf '%s %s 253:%s / %s rw - ext4 /dev/mapper/probe-none-%s rw\n' "$((gid + 900010 + i))" "$gid" "$i" "$T/dmmnt$i" "$i"
+  done; } > "$T/mi-dm"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/dmmnt0/list.tsv"
+has "the measurer: a list file on a device stacked on a loop is refused" "$OUT" "fail	the list file $T/dmmnt0/list.tsv: its dir is on a loop device"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/dmmnt1/list.tsv"
+hasnt "the measurer: a device stacked on a disk: it measures (control)" "$OUT" "fail	the list file"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/dmmnt2/list.tsv"
+has "the measurer: a device whose slaves cannot be listed is refused (unknown)" "$OUT" "fail	the list file $T/dmmnt2/list.tsv: the devices under its dir could not be read"
+chmod 755 "$T/devs/dm-2/slaves"
+# a filesystem whose table device is anonymous (btrfs shows 0:N) is checked by its SOURCE too: /dev/loop0 is a loop
+if [ -b /dev/loop0 ]; then
+  printf '%s\n%s %s 0:977 / %s rw - btrfs /dev/loop0 rw\n' "$good" "$((gid + 900020))" "$gid" "$T/dmmnt1" > "$T/mi-btr"
+  py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-btr" DREAMTEAM_SRVWT_SYSBLOCK="$T/sysblk" DREAMTEAM_SRVWT_OUT="$T/dmmnt1/list.tsv"
+  has "the measurer: an anonymous-device fs whose source is a loop device is refused" "$OUT" "fail	the list file $T/dmmnt1/list.tsv: its dir is on a loop device"
+else
+  echo "SKIP: the anonymous-device fs on a loop source (1 case): no /dev/loop0 on this host"
+fi
 printf '%s\n%s' "$good" "$good" > "$T/mi-nonl"   # two lines, the last cut short: never dropped silently
 py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-nonl"
 has "the measurer: a table cut short (no final newline) refuses" "$OUT" "the mount table could not be read"
