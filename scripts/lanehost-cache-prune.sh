@@ -132,7 +132,7 @@ if [ "$commit" = 1 ]; then
     [ -z "${PRUNE_TEST_HOOK_BEFORE_RM-}" ] || bash -c "$PRUNE_TEST_HOOK_BEFORE_RM" _ "$e"
     if inprogress "$e" || dirty "$e" || stashed "$e" || busy_now "$e"; then why[changed]=$(( ${why[changed]-0} + 1 )); continue; fi
     kb=$(du -sk -- "$e" 2>/dev/null | cut -f1)
-    head=$(git -C "$e" rev-parse --short HEAD 2>/dev/null) ref=$(git -C "$e" for-each-ref --contains HEAD --count=1 --format='%(refname:short)' refs/remotes 2>/dev/null)
+    head=$(git -C "$e" rev-parse --short HEAD 2>/dev/null) ref=$(git -C "$e" for-each-ref --contains HEAD --format='%(refname:short)%09%(symref)' refs/remotes 2>/dev/null | awk -F'\t' '$2 == "" { print $1; exit }')   # origin/HEAD is a symref, short name "origin": name the branch
     if rm -rf -- "$e" 2>/dev/null && [ ! -e "$e" ]; then removed=$((removed+1)); rm_kb=$((rm_kb + ${kb:-0}))
       printf 'removed %q (%s KiB, HEAD %s, held by %s)\n' "$e" "${kb:-?}" "${head:-?}" "${ref:-?}"
     else failed+="${failed:+, }removing ${e##*/} failed"; fi
