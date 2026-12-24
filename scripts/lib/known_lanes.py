@@ -6,8 +6,10 @@
 
 Three sources, unioned:
   1. this host's lane registry (`scripts/lane-registry.sh list`, first column): the lanes registered HERE;
-  2. the agents catalog (lexicon's agents.yaml, found as org_lookup.catalog_path() finds it): `id` and
-     `current_name` of every agent whose status is active (or has no status);
+  2. the agents catalog (lexicon's agents.yaml, found as org_lookup.catalog_path() finds it): `id`,
+     `current_name` and every string in the `aliases` list (a lane the agent runs as, such as luna-deadlines;
+     Flow 5550c573) of every agent whose status is active (or has no status); an `aliases` that is not a list
+     adds nothing;
   3. `.ownerMap.knownLanes` in config.json merged with this host's overlay (config_merge.load): the lanes that run on
      ANOTHER host, since every host's registry lists only its own lanes. A host names them in its overlay.
 A source that cannot be read adds nothing; a name is a plain lane name ([a-z0-9][a-z0-9-]{0,62}) or it is skipped.
@@ -40,6 +42,9 @@ def main(root):
                 for a in agents:
                     if str(a.get("status", "active")).lower() == "active":
                         names |= {str(a.get(k, "")).lower() for k in ("id", "current_name")}
+                        al = a.get("aliases")
+                        if isinstance(al, list):
+                            names |= {x.lower() for x in al if isinstance(x, str)}
     except Exception:
         pass
     try:
