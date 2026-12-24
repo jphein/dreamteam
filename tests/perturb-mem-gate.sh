@@ -46,6 +46,15 @@ M = {
  "M28 a long wait saturates again":     (G, '[ "${#wip}" -le 9 ] || invalid "DREAMTEAM_HOST_LOCK_WAIT has', '[ "${#wip}" -le 9 ] || wip=999999999 || invalid "DREAMTEAM_HOST_LOCK_WAIT has'),
  "M29 leading zeros not dropped":       (G, 'wip=${wip#"${wip%%[!0]*}"}', ':'),
  "M30 the fraction not read":           (G, '+ 10#${frac:0:3} ))', ' ))'),
+ "M34 one-pass ints: no number check": ('scripts/lib/config.sh', 'if ($x | type) == "number" and $x == ($x | floor) and $x >= 0 and $x <= 10000000', 'if true'),
+ "M35 one-pass: the last reason wins": ('scripts/lib/config.sh', '| ([ $r[] | select(has("e")) ] | first) as $bad', '| ([ $r[] | select(has("e")) ] | last) as $bad'),
+ "M36 one-pass: pos 0 passes": ('scripts/lib/config.sh', 'then (if $t == "pos" and $x < 1 then', 'then (if false then'),
+ "M37 one-pass: not an object not seen": ('scripts/lib/config.sh', 'if type != "object" then "O"', 'if false then "O"'),
+ "M38 one input pass: a bad field hides the rest": (G, '(try (.tool_input.subagent_type // .tool_input.name // "agent") catch "agent" | r)', '(.tool_input.subagent_type // .tool_input.name // "agent" | r)'),
+ "M39 one input pass: two values read as one": (G, 'if ($all | type) != "array" or ($all | length) != 1 then', 'if ($all | type) != "array" or ($all | length) < 1 then'),
+ "M40 one input pass: a bad read stands aside": (G, '[ "$INSTATUS" = one ] && [ "$INEND" = END ] || {', '{ [ "$INSTATUS" = one ] || exit 0; } || {'),
+ "M41 one input pass: no END check": (G, '[ "$INSTATUS" = one ] && [ "$INEND" = END ] || {', '[ "$INSTATUS" = one ] || {'),
+ "M42 cfg-many: a default over 10^7 passes": ('scripts/lib/config.sh', '[ "$((10#${line##*:}))" -le 10000000 ] ||', 'true ||'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
