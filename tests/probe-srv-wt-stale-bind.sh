@@ -99,6 +99,10 @@ mkdir -p "$d/wt/sub/deep" "$d/wt/held" "$d/wt/free" "$d/ns" "$d/proc" "$d/checks
 touch -d '5 days ago' "$d/wt/held" "$d/wt/free"
 : > "$d/lanes"; : > "$d/owners"
 
+# sudo's own PAM session (this script's `sudo -n true` above, or an earlier run's) mounts root's runtime dir
+# (/run/user/0, and a portal on it) for some seconds: the table is taken once those are gone (up to 45 s), so the
+# "before" is not a passing session's (a probe run straight after another once compared a dirty before)
+for _ in $(seq 45); do findmnt -rn -o TARGET | awk '$1 == "/run/user/0" || index($1, "/run/user/0/") == 1 {f=1} END {exit !f}' || break; sleep 1; done
 findmnt -rn -o TARGET,SOURCE,FSTYPE | sort > "$d/mounts.before"
 before=$(wc -l < "$d/mounts.before")
 echo "host mount table before: $before lines"

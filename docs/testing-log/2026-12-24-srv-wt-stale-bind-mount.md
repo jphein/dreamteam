@@ -122,7 +122,10 @@ with an id 900000 above it (the suite alone there: 353/1 before, 354/0 after).
    nothing written (before: written).
 5. No defect found in the wrapper (the reviewer's read).
 6. The probe compared the host's mount table by line count; it now compares the whole sorted table (target, source,
-   type), waiting up to 30 s for sudo's session mounts to go. The thread holder now records unshare's result and the
+   type), waiting up to 30 s for sudo's session mounts to go. The "before" table is taken only once root's session
+   mounts from an earlier sudo are gone (up to 45 s): the probe-mutant harness's baseline, started straight after a
+   probe run, once failed one assertion (the line was not kept; a dirty "before" is the inferred cause), and two runs
+   back to back pass with the wait. A red baseline now prints its FAIL lines. The thread holder now records unshare's result and the
    probe needs it 0, and needs the worker's cwd (`<base>/held`) to differ from the leader's.
 
 Probe at the r2 fix: 25 passed, 0 failed; against cec50987 with the new probe: 5 failed (four real, one the changed

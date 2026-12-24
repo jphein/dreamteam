@@ -33,7 +33,7 @@ P
   elif grep -q '^refused:' "$T/probe.log"; then echo "$1: REFUSED ($(grep -m1 '^refused:' "$T/probe.log"))"; na=$((na+1))
   else echo "$1: red ($(grep -c '^FAIL:' "$T/probe.log") failed)"; red=$((red+1)); fi
 }
-fresh; if probe; then echo "baseline: green"; else echo "baseline: RED (stop)"; tail -5 "$T/probe.log"; exit 1; fi
+fresh; if probe; then echo "baseline: green"; else echo "baseline: RED (stop)"; grep -E '^FAIL|differs|^[<>]' "$T/probe.log"; tail -1 "$T/probe.log"; exit 1; fi
 m "the device is not compared"        '    if md[2] == mb[2] and under(' '    if under('
 m "the mount root is not joined"      '    rel = "" if path == m[4] else path[len(m[4]):].lstrip("/")' '    return path
     rel = ""'
