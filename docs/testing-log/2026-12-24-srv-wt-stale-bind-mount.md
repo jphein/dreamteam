@@ -150,3 +150,14 @@ whose root is an overlay (a container) refuses every write by the new rule, and 
 rule (point 6 of round 1); a mount made between the table's read and the write (the stated residual race, as for links); a
 mount namespace other than the check's own (the table is the reader's view); the probe proves one host's kernel and
 filesystems (ext4 root, tmpfs); the six hermetic bind cases run on no lane host while the sysctl is 1.
+
+## A private HOME for the suite (found by the fleet checks, not a review)
+
+A whole run of `tests/perturb-srv-wt-stale.sh` published the REAL `srv-wt-stale-<host>.line` and err file on the lane
+host (07:13, "lane-registry.sh list exit 127", the reader path inside the harness's copy). The case "an argument is 22"
+runs the check with no seams, so the mutant "an argument is accepted" (on main since #642) ran the whole check on its
+defaults: `$HOME/.local/state/checks`, the list and the err file, `~/srv/wt`. The suite now exports `HOME="$T/home"` at
+the top, so every default the check and its lib fall back to (the shell's `$HOME/...` and Python's `expanduser`) is under
+`$T`; and pins "an argument publishes nothing, even at its defaults" (no `srv-wt-stale*` under the private
+`~/.local/state`). Red: under that mutant the new case FAILS (3 files, all under `$T`) and the real line, err file and
+list keep their mtimes; green: 369/0. The real `/proc` is still read when a case drops `DREAMTEAM_SRVWT_PROC` (read-only).

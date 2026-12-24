@@ -14,6 +14,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHK="$HERE/scripts/srv-wt-stale-check.sh"
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-sws.XXXXXX") || exit 1
 trap 'rm -rf "${T:?}"' EXIT
+# a private HOME: every default the check and its lib fall back to ($HOME/.local/state/checks, the list, the err file,
+# ~/srv/wt) is then under $T, so a case or a mutant that drops a seam can never write the real ones
+export HOME="$T/home"; mkdir -p "$HOME" || exit 1
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
@@ -390,6 +393,10 @@ W6="$T/wt6"; mkbig "$W6/wt-pointer"; printf 'gitdir: /nowhere\n' > "$W6/wt-point
 run DREAMTEAM_SRVWT_BASE="$W6"; has "a .git FILE (a worktree pointer) is no git state, not unknown" "$OUT" " warn · 1 dirs under $W6"
 run DREAMTEAM_CHECK_HOST=familiar; has "on familiar the name has no host" "$OUT" "CHECK srv-wt-stale warn"
 OUT=$(bash "$CHK" extra 2>&1); chk "an argument is 22" "$?" 22
+# the call above has no seams, so a mutant that accepts the argument runs the whole check on its defaults: those are
+# under the private HOME set at the top, never the real checks dir (a whole mutant run once published the real line)
+chk "an argument publishes nothing, even at its defaults" \
+  "$(find "$HOME/.local/state" -name 'srv-wt-stale*' 2>/dev/null | wc -l)" 0
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/python3"; chmod +x "$T/bin/python3"
 run PATH="$T/bin:$PATH"; chk "a python that fails: the mount check cannot run, nothing is published (fail closed)" "$RC" 1
 has "and the guard says so" "$OUT" "its dir could not be checked against the base (the mount check failed); not published"
