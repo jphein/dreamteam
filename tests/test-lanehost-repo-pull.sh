@@ -91,16 +91,38 @@ c f.txt four
 run "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated, 0 current · "* ]] && ok "one origin commit: both updated, ok" || bad "2 upd: $line"
 
-# 3. the folder state: only paused runs (Sen 12-23). Syncing refuses before any git call: a clone behind origin is
-#    neither fetched nor moved; anything not a boolean is unknown, and refuses the same way; no server is unknown
+# 3. the folder state (Sen 2026-12-24 12:10, a7ee39d4). Syncing is PARITY (gpu0/gpu1 since order 6b309691): no git
+#    call at all, so a clone behind origin is neither fetched nor moved; the line reads the parity facts instead:
+#    sync-conflict files under the tree (never inside .stversions or .git) and the root's free room. Anything not a
+#    boolean is unknown and refuses; no server is unknown
 folder '{"id":"projects","paused":false}'; c f.txt syncing-only
-t0=$(git -C "$P/a" rev-parse refs/remotes/origin/main); h0=$(git -C "$P/a" rev-parse HEAD); run "$P"
-[[ "$line" == *" fail · projects folder syncing: no clone touched"* ]] && [ "$rc" -eq 0 ] \
-  && ok "an unpaused folder: fail, no clone touched" || bad "3 syncing: rc=$rc $line"
+t0=$(git -C "$P/a" rev-parse refs/remotes/origin/main); h0=$(git -C "$P/a" rev-parse HEAD)
+mkdir -p "$P/.stversions"; : > "$P/.stversions/old.sync-conflict-20261201-000000-AAAAAAA.txt"
+: > "$P/a/.git/odd.sync-conflict-20261201-000000-AAAAAAA"   # neither may count
+LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" ok · projects folder syncing (parity): 0 sync-conflict files, root "*"G free (min 0G) · "* ]] && [ "$rc" -eq 0 ] \
+  && ok "syncing with no conflict and room: parity ok" || bad "3 parity ok: rc=$rc $line"
 [ "$(git -C "$P/a" rev-parse HEAD)" = "$h0" ] && [ "$(git -C "$P/a" rev-parse refs/remotes/origin/main)" = "$t0" ] \
   && [ "$h0" != "$(git -C "$O" rev-parse main)" ] \
   && ok "syncing: the clone behind is not moved and not even fetched" || bad "3 syncing moved a: $(git -C "$P/a" rev-parse --short HEAD)"
-grep -q '^lanehost-repo-pull: projects folder syncing: refused, no clone touched' "$TMP/out" && ok "syncing: one journal line" || bad "3 no journal line"
+: > "$P/a/f.sync-conflict-20261224-120000-ABCDEFG.txt"; : > "$P/cur/g.sync-conflict-20261224-120001-ABCDEFG.txt"
+LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" warn · projects folder syncing (parity): 2 sync-conflict files (first: a/f.sync-conflict-20261224-120000-ABCDEFG.txt cur/g.sync-conflict-20261224-120001-ABCDEFG.txt), root "* ]] \
+  && ok "a conflict file warns, each named from the tree's top" || bad "3 conflict: $line"
+grep -q '^lanehost-repo-pull: projects folder syncing: 2 sync-conflict files' "$TMP/out" && ok "conflicts: one journal line" || bad "3 conflict journal"
+rm -f "$P/a/f.sync-conflict-20261224-120000-ABCDEFG.txt" "$P/cur/g.sync-conflict-20261224-120001-ABCDEFG.txt"
+LANEHOST_ROOT_MIN_GB=999999 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): root "*"G free, under 999999G · "* ]] && ok "too little room on the root: fail" || bad "3 room: $line"
+LANEHOST_ROOT_PATH="$TMP/nowhere" LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): root free space unreadable"* ]] && ok "room that cannot be read: fail, never ok" || bad "3 noroom: $line"
+LANEHOST_ROOT_MIN_GB=lots run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): LANEHOST_ROOT_MIN_GB is not a number"* ]] && ok "a malformed minimum: fail" || bad "3 badmin: $line"
+mkdir -p "$P/locked/in"; : > "$P/locked/in/h.sync-conflict-20261224-120002-ABCDEFG.txt"; chmod 000 "$P/locked"
+LANEHOST_ROOT_MIN_GB=0 run "$P"; chmod 755 "$P/locked"
+if [ -r "$P/locked/in" ] && [ "$(id -u)" -eq 0 ]; then ok "unreadable-walk case skipped (root reads anything)"
+else [[ "$line" == *" warn · projects folder syncing (parity): sync-conflict files not counted (the walk ended rc="* ]] \
+  && ok "a walk that cannot see everything is not counted, never 0" || bad "3 walk: $line"; fi
+rm -rf "$P/locked" "$P/.stversions" "$P/a/.git/odd.sync-conflict-20261201-000000-AAAAAAA"
 folder '{"id":"projects","paused":true}'; run "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && ok "paused again: the same clones move (positive control)" || bad "3 paused again: $line"
 folder '{"id":"projects"}'; run "$P"
@@ -412,7 +434,9 @@ folder '{"id":"projects","paused":true}'; rg "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && [ -s "$TMP/git-argv" ] \
   && ok "positive control: paused, the spy sees git calls and both clones move" || bad "28 control: $line"
 c f.txt r28b
-folder '{"id":"projects","paused":false}'; rg "$P"; refuses "syncing" syncing
+folder '{"id":"projects","paused":false}'; LANEHOST_ROOT_MIN_GB=0 rg "$P"
+[[ "$line" == *" ok · projects folder syncing (parity): 0 sync-conflict files"* ]] && [ ! -s "$TMP/git-argv" ] \
+  && ok "syncing: parity line and no git call at all (the spy's log stays empty)" || bad "28 syncing: $(wc -l < "$TMP/git-argv") git calls; $line"
 folder '{"id":"projects"}'; rg "$P"; refuses "no paused field" unknown
 folder '{"id":"projects","paused":"true"}'; rg "$P"; refuses 'paused as the string "true"' unknown
 printf '{"id":"projects","paused":false,"paused":true,"path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated paused key" unknown

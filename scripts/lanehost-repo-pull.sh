@@ -40,13 +40,17 @@
 # Line (docs/CHECKS.md):
 #   CHECK lanehost-repos-<host> ok   · projects folder paused, N clones: U updated, C current[, K skipped (name: reason)] · every 10 min, owner Sen
 #   CHECK …                     warn · …, R refused (name: reason, behind B), A absent · …
-#   CHECK …                     fail · projects folder <syncing|unknown>: no clone touched … · …   (only paused runs)
+#   CHECK …                     ok   · projects folder syncing (parity): 0 sync-conflict files, root F G free (min M G) · …
+#   CHECK …                     warn · projects folder syncing (parity): N sync-conflict files (first: …) | not counted … · …
+#   CHECK …                     fail · projects folder syncing (parity): root F G free, under M G | unreadable · …
+#   CHECK …                     fail · projects folder unknown: no clone touched … · …
 #   CHECK …                     fail · <no whitelist | every fetch failed | LANEHOST_SKIP malformed | …> · …
 #   CHECK …                     warn · …, LANEHOST_SKIP names no whitelisted clone: <names> · …   (a stale skip)
 # A clone still more than LANEHOST_BEHIND_WARN commits behind after the pass (default 20) is named in the warn.
 # Environment: LANEHOST_PROJECTS (default ~/Projects), LANEHOST_BEHIND_WARN, LANEHOST_FETCH_TIMEOUT (s, default 120),
 # LANEHOST_ST_CONFIG (Syncthing config.xml; default ~/.local/state/syncthing/config.xml, else ~/.config/syncthing/),
-# LANEHOST_ST_FOLDER (the folder id, default projects),
+# LANEHOST_ST_FOLDER (the folder id, default projects), LANEHOST_ROOT_PATH (the filesystem whose free space parity
+# reads, default /), LANEHOST_ROOT_MIN_GB (default 20), LANEHOST_CONFLICT_TIMEOUT (s, the conflict walk, default 300),
 # LANEHOST_SKIP ("name=reason[;name=reason…]", each reason naming its Flow row as "row <8 hex>"; see below).
 # Exit: 0 line published (any status) · 1 line not published · 75 another run holds the lock.
 set -uo pipefail
@@ -116,6 +120,34 @@ sys.exit(0 if isinstance(d, dict) and "paused" in d and "path" in d else 1)' 2>/
   case "$v" in paused|syncing) echo "$v" ;; *) echo unknown ;; esac
 }
 
+# Two shapes (Sen 2026-12-24 12:10, a7ee39d4). PARITY: the folder syncing, as on gpu0 and gpu1 since Sen's order
+# 6b309691 (unpaused 12-23 once each root had 20 G free, under CHECK gate-host-disk). Syncthing then delivers the
+# trees, so this script makes NO git call at all (git writing a tree Syncthing writes is the conflict below) and the
+# line reads the parity facts instead: no *.sync-conflict-* file under the tree (outside .stversions and .git), and
+# the root filesystem at least LANEHOST_ROOT_MIN_GB free. A conflict file warns (named); too little room, or room that
+# cannot be read, fails; a walk that fails or times out is "not counted", never 0. PAUSED: the git pull below.
+parity() {
+  local free m="${LANEHOST_ROOT_MIN_GB:-20}" rp="${LANEHOST_ROOT_PATH:-/}" ct="${LANEHOST_CONFLICT_TIMEOUT:-300}" out frc n f first=""
+  [[ "$m" =~ ^[0-9]+$ ]] || { check_line "$CHECK" fail "projects folder syncing (parity): LANEHOST_ROOT_MIN_GB is not a number" "$OWNER"; exit $?; }
+  free=$(df -P -B1G -- "$rp" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print $4 }')
+  [ -n "$free" ] || { check_line "$CHECK" fail "projects folder syncing (parity): root free space unreadable ($rp)" "$OWNER"; exit $?; }
+  if [ "$free" -lt "$m" ]; then
+    check_line "$CHECK" fail "projects folder syncing (parity): root ${free}G free, under ${m}G" "$OWNER"; exit $?
+  fi
+  out=$(timeout -k 5 "$ct" ionice -c3 nice -n 15 find "$P" -xdev \( -name .stversions -o -name .git \) -prune \
+          -o -name '*.sync-conflict-*' -print 9>&- 2>/dev/null); frc=$?
+  if [ "$frc" -ne 0 ]; then
+    check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (the walk ended rc=$frc), root ${free}G free (min ${m}G)" "$OWNER"; exit $?
+  fi
+  n=$(printf '%s' "$out" | grep -c .) || true
+  if [ "$n" -gt 0 ]; then
+    while IFS= read -r f; do first="$first${first:+ }${f#"$P"/}"; done < <(printf '%s\n' "$out" | LC_ALL=C sort | head -3)
+    say "projects folder syncing: $n sync-conflict files"
+    check_line "$CHECK" warn "projects folder syncing (parity): $n sync-conflict files (first: $first), root ${free}G free (min ${m}G)" "$OWNER"; exit $?
+  fi
+  check_line "$CHECK" ok "projects folder syncing (parity): 0 sync-conflict files, root ${free}G free (min ${m}G)" "$OWNER"; exit $?
+}
+
 # The precondition, checked, not assumed (Sen 2026-12-23 08:2x, after #431): git moves these trees only while
 # Syncthing does not. A folder that is syncing, or whose state cannot be read, makes the run refuse before the
 # whitelist is read and before any git call: no clone is fetched, moved or even opened. Two writers of one tree
@@ -126,9 +158,10 @@ sys.exit(0 if isinstance(d, dict) and "paused" in d and "path" in d else 1)' 2>/
 # #1). That the folder stays paused is the operator's precondition (the sync-replacement design pauses it on the lane
 # hosts, and only a person resumes it); this script checks it as often as it can, and never claims more.
 fs=$(folder_state)
+[ "$fs" = syncing ] && parity   # no git call; parity exits
 if [ "$fs" != paused ]; then
-  say "projects folder $fs: refused, no clone touched (the folder must be paused)"
-  check_line "$CHECK" fail "projects folder $fs: no clone touched (this run requires the folder to stay paused; Syncthing and git would both write them)" "$OWNER"
+  say "projects folder $fs: refused, no clone touched (the folder must read paused or syncing)"
+  check_line "$CHECK" fail "projects folder $fs: no clone touched (its state cannot be read; Syncthing and git could both write the trees)" "$OWNER"
   exit $?
 fi
 
