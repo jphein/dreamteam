@@ -91,6 +91,8 @@ mutate "a double-quoted head counts"     "$G" 'PREFIX + r"\s*head" + OPTS' 'PREF
 mutate "env's long options take no operand" "$G" '        if a in ("--unset", "--chdir"):' '        if False:'   # #638 r6
 mutate "N<&M is not a redirection"        "$G" '|>&|<&|<>|' '|>&|<>|'   # #643 r1
 mutate "a double-quoted grep counts"      "$G" "(?!(?<=['\\\"])grep['\\\"])" "(?!(?<=')grep')"   # #643 r1
+mutate "<> is not a redirection"          "$G" '|<&|<>|>>|' '|<&|>>|'   # #647 r1
+mutate "an attached env -S is not split"  "$G" '                if c == "S":' '                if False:'   # #647 r1
 mutate "--lines missed"                    "$G" '|--lines(?:=|\s+)\+?0*1)' ')'
 mutate "a .py name wins over the shebang"  "$G" $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m:' $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m and not path.endswith(".py"):'
 mutate "python anywhere in the shebang"    "$G" '        return re.fullmatch(r"python[0-9.]*", prog) is not None' '        return "python" in m.group(0)'

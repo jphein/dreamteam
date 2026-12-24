@@ -347,3 +347,16 @@ The three points carried from #638 round 6 were confirmed closed. Two promised r
 
 Red first: both mutants still green against main's test file, red against this one. Fixture 231 lines, 166 found.
 Suite 10/0. 80 mutants.
+
+## #647 cross-model round 1 (CHANGES)
+
+Both #643 r1 points confirmed closed. Two more promised rules had no case:
+
+- (1) `<>` is in the `REDIR` promise but unused: `grep x "$f" | head <>file -1`, found. Mutant "<> is not a
+  redirection".
+- (2) `env_command()` promises an attached `-SSTRING`; only the separated `-S python3` was pinned (dropping the
+  branch still skips the `-S` word and reaches the interpreter). Synthetic file `scripts/envsa` with
+  `#!/usr/bin/env -Spython3` is Python: line 3 only. Mutant "an attached env -S is not split".
+
+Red first: both mutants still green against the previous test file, red here. Fixture 232 lines, 167 found. Suite
+10/0. 82 mutants.
