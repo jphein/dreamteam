@@ -498,7 +498,15 @@ def lane_cwds_or_fail(list_secs, err_path):
             st = os.stat(real)
         except (FileNotFoundError, NotADirectoryError):
             if st_raw is None:
-                continue
+                # a strict refusal is not "nothing there": 3.14 refuses "file/../dir" that 3.12 folds, and a dangling
+                # link before ".." is refused by both; the text fold is what would be protected, so look there too
+                try:
+                    os.lstat(os.path.realpath(f[4]))
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as e:
+                    return None, ("fail", f"a lane's cwd could not be resolved ({e.strerror}): "
+                                          "it would not be protected")
             return None, ("fail", "a lane's cwd as recorded and its resolved path are not the same dir: "
                                   "it would not be protected")
         except OSError as e:

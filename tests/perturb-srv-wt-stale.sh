@@ -216,9 +216,15 @@ m "an unresolvable lane cwd skipped"   $L '            st_raw = None
         except OSError as e:
             continue
             return None, ("fail", f"a lane'   # repointed r7: the refusal now comes from the spelling's stat
-m "a gone lane cwd a fail"             $L '            if st_raw is None:
-                continue' '            if st_raw is None:
-                return None, ("fail", "a lane cwd is gone")'   # repointed r7
+m "a gone lane cwd a fail"             $L '                except (FileNotFoundError, NotADirectoryError):
+                    continue' '                except (FileNotFoundError, NotADirectoryError):
+                    return None, ("fail", "a lane cwd is gone")'   # repointed r7, again at #642's 3.14 fix
+# #642 full run on Python 3.14: a strict realpath refusal is not "nothing there"; the text fold is looked at
+m "a strict refusal holds nothing"     $L '                    os.lstat(os.path.realpath(f[4]))' '                    raise FileNotFoundError'
+m "an unreadable fold holds nothing"   $L '                except OSError as e:
+                    return None, ("fail", f"a lane' '                except OSError as e:
+                    continue
+                    return None, ("fail", f"a lane'
 # no mutant for the realpath OSError after the spelling's stat: a refusal (a loop, a refused search) already stops the
 # spelling's stat, so only a race between the two reaches it (kept as defense, like the base's)
 # --- xreview #631 r3: repointed (views and users rewritten; the final pass gained the owner re-read) and new ---------

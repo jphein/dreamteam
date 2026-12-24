@@ -606,6 +606,25 @@ cp "$T/lanes" "$T/lanes-f7"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/file7/../els
 run DREAMTEAM_SRVWT_LANES="$T/lanes-f7"; has "a lane cwd spelled file/.. over a dir that exists is a fail (r7)" "$OUT" "fail · a lane's cwd as recorded and its resolved path are not the same dir"
 cp "$T/lanes" "$T/lanes-g7"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/file7/../gone7" >> "$T/lanes-g7"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-g7"; has "file/.. over nothing holds nothing (control)" "$OUT" " warn · 4 dirs under $W"
+# --- full run at #642's head, Python 3.14 -----------------------------------------------------------------------------
+# a strict realpath refusal is not "nothing there": 3.14's strict realpath refuses "file/../dir" (3.12 folds it), and
+# a dangling link before ".." is refused by both, while the text fold names a dir that exists; that is a fail on any
+# version. Nothing at the fold holds nothing; a fold that cannot be looked at is unknown
+mkdir -p "$T/else8"; ln -s "$T/missing8" "$T/dang8"
+cp "$T/lanes" "$T/lanes-d8"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/dang8/../else8" >> "$T/lanes-d8"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-d8"; has "a lane cwd spelled dangling/.. over a dir that exists is a fail, on any Python" "$OUT" "fail · a lane's cwd as recorded and its resolved path are not the same dir"
+cp "$T/lanes" "$T/lanes-e8"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/dang8/../gone8" >> "$T/lanes-e8"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-e8"; has "dangling/.. over nothing holds nothing (control)" "$OUT" " warn · 4 dirs under $W"
+# the kernel stops at missing9 (nothing there); the text fold goes on to locked8/x8, which cannot be looked at
+mkdir -p "$T/locked8"; ln -s "$T/missing9/../locked8/sub" "$T/dangl8"
+cp "$T/lanes" "$T/lanes-u8"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/dangl8/../x8" >> "$T/lanes-u8"
+chmod 000 "$T/locked8"
+if ! ls "$T/locked8" >/dev/null 2>&1; then
+  run DREAMTEAM_SRVWT_LANES="$T/lanes-u8"; has "a fold that cannot be looked at is a fail (unknown)" "$OUT" "fail · a lane's cwd could not be resolved (Permission denied)"
+else
+  ok "a fold that cannot be looked at: skipped here (the mode does not bite for this user)"
+fi
+chmod 755 "$T/locked8"
 # --- xreview #640 r1 ------------------------------------------------------------------------------------------------
 # (2) each git-state path counts on its own: one touched alone (its parent left old) keeps its dir out
 W31="$T/wt31"

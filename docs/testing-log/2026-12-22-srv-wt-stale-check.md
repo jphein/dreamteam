@@ -505,3 +505,20 @@ not resolved); four repointed (the writer returns its spelling; a path in a fact
 
 Red first against b2c13156: 307/2. Suite 309/0. **Mutants:** one new (the slash kept); two repointed. 166 in all, every
 one applies. Under the round cap (six), this fix is carried by the fresh PR that replaces #641.
+
+## Fresh PR #642, the full run on Python 3.14 (before any review round)
+
+- **A strict realpath refusal was taken for "nothing there"**: the full run on a lane host with Python 3.14 failed
+  "a lane cwd spelled file/.. over a dir that exists is a fail (r7)" (308/1; 309/0 on 3.12). 3.14's
+  `os.path.realpath(strict=True)` raises `NotADirectoryError` on `file/../dir`, where 3.12 folds it by text, so the
+  lane cwd fell through to "holds nothing" and the dir its text folds to was not reported. The same gap is open on every
+  version for a dangling link before `..` (the kernel stops at the link, strict realpath raises, the text fold names a
+  dir that exists). Now, when nothing is at the spelling and the strict resolution refuses, the text fold is looked
+  at: something there is the "not the same dir" fail, nothing there holds nothing, and a fold that cannot be looked at
+  is "could not be resolved". Cases (each on any Python): `dangling/../<dir that exists>` is a fail;
+  `dangling/../<nothing>` holds nothing (control); a link whose text fold lands in an unsearchable dir while the kernel
+  stops before it is "could not be resolved" (run only where the mode bites).
+
+Red first against 87846fdc: 310/2 (the r7 case is green on 3.12 either way; red on 3.14 in the full run). Suite 312/0.
+**Mutants:** two new (the strict refusal holds nothing; an unreadable fold holds nothing); one repointed (a gone lane
+cwd a fail, whose anchor this fix moved). 168 in all, every one applies.
