@@ -374,3 +374,23 @@ Both round-1 points confirmed closed. Three more spellings `env_command()`'s doc
 
 Red first: both mutants still green against the previous test file, red here. Fixture 232 lines, 167 found. Suite
 10/0. 84 mutants.
+
+## #647 cross-model round 3 (CHANGES)
+
+Round 2's three points confirmed closed, and the `--split-string WORD` equivalence confirmed. Four more gaps:
+
+- (3) env's attached operand: synthetic `scripts/envca`, `#!/usr/bin/env -C/tmp python3`, Python, line 3. Mutant
+  "an attached -C operand skips a word" (`step = 2`).
+- (4) `NAME=VALUE` skipped: synthetic `scripts/envnv`, `#!/usr/bin/env TEST=value python3`, Python, line 3. Mutant
+  "NAME=VALUE is the program".
+- (5) A `#` inside a nested `${ … ${ … } … }`: fixture line `: ${v:-${w:-x} #}; grep x f | head -1`, found. Mutant
+  "a nested ${ is not held".
+- (6) The listing floor: a clean tree with one `.sh` in `scripts/` at a floor of 2 is a failed scan (5); the same tree
+  at a floor of 1 is clean (0). Mutant "no listing floor".
+
+On the way: the first draft of the fixture message held an unescaped `${ … }`, which bash ran as an expansion. The
+check then printed neither PASS nor FAIL, and the suite still said 0 failed. The text is now escaped (`\${`), and the
+count was read: 11 PASS lines for 11 checks.
+
+Red first: the four mutants still green against the previous test file, red here. Fixture 233 lines, 168 found.
+Suite 11/0. 88 mutants.

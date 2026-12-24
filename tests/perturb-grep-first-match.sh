@@ -97,6 +97,10 @@ mutate "--split-string= is not split"     "$G" '        if a.startswith("--split
 # no mutant for `if a == "--split-string":` dropped (#647 r2): the generic "--" skip then steps over the same one word
 # and scanning goes on from the next, exactly as the branch's restart does, so no input can tell them apart; the
 # synthetic scripts/envss2 still pins the behaviour
+mutate "an attached -C operand skips a word" "$G" 'step = 1 if a[j + 1:] else 2' 'step = 2'   # #647 r3
+mutate "NAME=VALUE is the program"         "$G" '        if "=" in a:' '        if False:'   # #647 r3
+mutate "a nested \${ is not held"           "$G" $'            if text.startswith("${", i):\n                stack.append((top, line));' $'            if False:\n                stack.append((top, line));'   # #647 r3
+mutate "no listing floor"                  "$G" '  [ "$nsh" -ge "$fsh" ] && [ "$nts" -ge "$fts" ] || return 5' '  :'   # #647 r3
 mutate "u or C only first in a cluster"   "$G" '                if c in "uC":' '                if c in "uC" and j == 1:'   # #647 r2
 mutate "--lines missed"                    "$G" '|--lines(?:=|\s+)\+?0*1)' ')'
 mutate "a .py name wins over the shebang"  "$G" $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m:' $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m and not path.endswith(".py"):'
