@@ -36,7 +36,10 @@ hook's new input was read after its timeout").
 
 **Hook input:**
 - An Agent call whose tool_input is a string is still a block (the stamp cannot be built). A failing field does not empty the others.
-- Two JSON values on stdin: the gate stands aside, with no stamp and no reservation.
+- Input that is not exactly one readable JSON value is a block, with no stamp and no reservation (xreview #665 r1 items 1-2; the
+  matcher is Agent|Task, so it is a spawn). Cases: `{Agent} {}`, `{Agent} [`, two Agents, nothing, not JSON.
+- A jq that fails on the input pass, and one that dies part way through it (status and tool written, no END): each is a block
+  before any reservation.
 - A non-Agent tool passes.
 - A number session id or subagent_type reads as its JSON text, as `jq -r` gave it.
 
@@ -44,7 +47,9 @@ hook's new input was read after its timeout").
 - not an object → rc 3;
 - pos 0 → "… is 0", rc 2;
 - a pos default of 0 → bad spec;
-- values come back in spec order (7.0 → 7, defaults filled in).
+- values come back in spec order (7.0 → 7, defaults filled in);
+- a default above 10^7 is a bad spec, and exactly 10^7 is a value. This is the one deliberate difference from dreamteam_int, which
+  printed any default for an absent key.
 
 ## `tests/test-roster.sh`
 
@@ -55,13 +60,16 @@ pin is unchanged: dashboard-data, mem-budget and mem-gate must agree on every de
 
 - **Red:** the new suite against main's scripts: 89 passed, 7 failed. Main's gate makes 21 jq calls and takes 7535 ms with the slow
   jq (7345 ms more than with the real jq), and the lib checks find no reader.
-- **Mutants:** `tests/perturb-mem-gate.sh` M34-M39:
+- **Mutants:** `tests/perturb-mem-gate.sh` M34-M42:
   - M34: the int check is `if true`;
   - M35: the last reason wins instead of the first;
   - M36: pos 0 passes;
   - M37: a non-object is not seen;
   - M38: a field read without its `try`, so one bad field hides the rest;
-  - M39: two input values read as one.
+  - M39: two input values read as one;
+  - M40: a bad read stands aside;
+  - M41: no END check;
+  - M42: a default over 10^7 passes.
 - M31-M33 are left free for an open PR that adds them.
 
 ## Not covered

@@ -49,7 +49,9 @@ dreamteam_bool() {
 # dreamteam_bool judge it, with the same
 # reason text: absent (or its section absent) → the default; a section present but not an object → "<section> is not an
 # object"; an int must be a JSON number, integral, 0..10^7 (750.0 and -0 are 750 and 0; strings, booleans, null and
-# fractions are invalid); pos is an int that must also be at least 1 ("<section>.<key> is 0"), and its default must be too;
+# fractions are invalid); pos is an int that must also be at least 1 ("<section>.<key> is 0"), and its default must be too.
+# ONE deliberate difference from dreamteam_int (xreview #665 r1 item 4): a default above 10^7 is a bad spec here (rc 2),
+# where dreamteam_int printed it for an absent key; every default the callers pass is a literal at or under 10^7.
 # a bool must be true or false. Prints one value per line in spec order, and returns 0. The FIRST
 # invalid key in spec order prints its reason on stderr and returns 2 (nothing on stdout). rc 3: the input is not one JSON
 # object. A jq that cannot run, or output that is not one value per spec, is rc 2 too: never a default.
@@ -60,6 +62,7 @@ dreamteam_cfg_many() {
   for line in "${spec[@]}"; do   # the spec is the caller's literal text; a malformed one is a bug, never a default
     [[ "$line" =~ ^[A-Za-z][A-Za-z0-9]*\.[A-Za-z][A-Za-z0-9]*:((int|pos):[0-9]{1,8}|bool:(true|false))$ ]] \
       || { echo "dreamteam_cfg_many: bad spec '$line'" >&2; return 2; }
+    case "$line" in *:int:*|*:pos:*) [ "$((10#${line##*:}))" -le 10000000 ] || { echo "dreamteam_cfg_many: bad spec '$line' (a default is at most 10000000)" >&2; return 2; } ;; esac
     case "$line" in *:pos:*) [ "$((10#${line##*:}))" -ge 1 ] || { echo "dreamteam_cfg_many: bad spec '$line' (a pos default is at least 1)" >&2; return 2; } ;; esac
   done
   out=$(jq -r --arg spec "${spec[*]}" '

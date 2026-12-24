@@ -351,9 +351,26 @@ PATH="$SLOWJQ:$PATH" SLOWJQ_LOG="$TMP/jq.log" DREAMTEAM_CONFIG="$TMP/cfg-bad6.js
 AGENT='{"tool_name":"Agent","session_id":"s1","tool_input":"x"}' FAKE_AVAIL=60000 gate
 [ "$GRC" -eq 2 ] && grep -qF "cannot stamp the reservation id" "$TMP/err" \
   && pass "an Agent call whose tool_input is not an object is a block (the stamp cannot be built), as before" || fail "string tool_input: rc=$GRC $(head -1 "$TMP/err")"
-rm -rf "$TMP/resv"; AGENT='{"tool_name":"Agent"}{"tool_name":"Agent"}' FAKE_AVAIL=60000 gate
-[ "$GRC" -eq 0 ] && [ ! -s "$TMP/out" ] && [ "$(nresv)" -eq 0 ] \
-  && pass "two JSON values on stdin: the gate stands aside (no stamp, no reservation), as before" || fail "two values: rc=$GRC out=$(head -c 80 "$TMP/out")"
+# input that is not exactly one readable JSON value is a block, never a stand-aside (xreview #665 r1 items 1-2): the matcher
+# is Agent|Task, so it is a spawn; each case with room to admit, so only the input rule can block it
+for c in 'agent+empty|{"tool_name":"Agent","session_id":"s1","tool_input":{"prompt":"p"}} {}' \
+         'agent+trunc|{"tool_name":"Agent","session_id":"s1","tool_input":{"prompt":"p"}} [' \
+         'two-agents|{"tool_name":"Agent"}{"tool_name":"Agent"}' 'nothing|' 'not-json|Agent'; do
+  rm -rf "$TMP/resv"; AGENT="${c#*|}" FAKE_AVAIL=60000 gate
+  [ "$GRC" -eq 2 ] && grep -qF "not exactly one readable JSON value" "$TMP/err" && [ ! -s "$TMP/out" ] && [ "$(nresv)" -eq 0 ] \
+    && pass "input ${c%%|*}: a block (not one JSON value), no stamp, no reservation" || fail "input ${c%%|*}: rc=$GRC $(head -1 "$TMP/err")"
+done
+# a jq that fails on the input pass (and works for every other call) is a block, never an admit: the read did not come back whole
+FAILJQ="$TMP/failjq"; mkdir -p "$FAILJQ"
+printf '#!/usr/bin/env bash\ncase " $* " in *" -nj "*) exit 5 ;; esac\nexec %q "$@"\n' "$RJQ" > "$FAILJQ/jq"; chmod +x "$FAILJQ/jq"
+rm -rf "$TMP/resv"; PATH="$FAILJQ:$PATH" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "not exactly one readable JSON value" "$TMP/err" && [ "$(nresv)" -eq 0 ] \
+  && pass "a jq that fails on the input pass: a block, no reservation" || fail "failing input jq: rc=$GRC $(head -1 "$TMP/err")"
+# a jq that dies part way through the input pass (status and tool written, no END): a block before any reservation
+printf '#!/usr/bin/env bash\ncase " $* " in *" -nj "*) printf "one\\0Agent\\0s1\\0"; exit 0 ;; esac\nexec %q "$@"\n' "$RJQ" > "$FAILJQ/jq"
+rm -rf "$TMP/resv"; PATH="$FAILJQ:$PATH" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "not exactly one readable JSON value" "$TMP/err" && [ "$(nresv)" -eq 0 ] \
+  && pass "a jq that dies part way through the input pass (no END): a block before any reservation" || fail "truncated input jq: rc=$GRC $(head -1 "$TMP/err") resv=$(nresv)"
 AGENT='{"tool_name":"Read","tool_input":{}}' FAKE_AVAIL=60000 gate
 [ "$GRC" -eq 0 ] && [ ! -s "$TMP/out" ] && pass "control: a tool that is not Agent or Task is passed through" || fail "non-agent: rc=$GRC"
 rm -rf "$TMP/resv"; AGENT='{"tool_name":"Agent","session_id":5,"tool_input":{"prompt":"p","subagent_type":7}}' FAKE_AVAIL=60000 gate
@@ -367,6 +384,11 @@ LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{"memory":{"perAg
 rc=2" ] && pass "lib: a pos key of 0 is its own reason, rc 2" || fail "lib pos 0: '$LIBOUT'"
 LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{}' memory.x:pos:0 2>&1 >/dev/null; echo "rc=$?")
 [[ "$LIBOUT" == *"bad spec"*"rc=2" ]] && pass "lib: a pos default of 0 is a bad spec (rc 2), never a value" || fail "lib pos default: '$LIBOUT'"
+LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{}' memory.x:int:10000001 2>&1 >/dev/null; echo "rc=$?")
+[[ "$LIBOUT" == *"bad spec"*"at most 10000000"*"rc=2" ]] && pass "lib: a default above 10^7 is a bad spec (rc 2; the one deliberate difference from dreamteam_int)" || fail "lib big default: '$LIBOUT'"
+LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{}' memory.x:int:10000000 2>&1; echo "rc=$?")
+[ "$LIBOUT" = "10000000
+rc=0" ] && pass "lib: control: a default of exactly 10^7 is a value" || fail "lib 10^7 default: '$LIBOUT'"
 LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{"memory":{"a":7.0},"local":{"b":true}}' memory.a:int:1 local.b:bool:false memory.c:pos:5 local.d:bool:true 2>&1; echo "rc=$?")
 [ "$LIBOUT" = "7
 true

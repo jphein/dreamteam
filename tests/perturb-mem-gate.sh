@@ -51,7 +51,10 @@ M = {
  "M36 one-pass: pos 0 passes": ('scripts/lib/config.sh', 'then (if $t == "pos" and $x < 1 then', 'then (if false then'),
  "M37 one-pass: not an object not seen": ('scripts/lib/config.sh', 'if type != "object" then "O"', 'if false then "O"'),
  "M38 one input pass: a bad field hides the rest": (G, '(try (.tool_input.subagent_type // .tool_input.name // "agent") catch "agent" | r)', '(.tool_input.subagent_type // .tool_input.name // "agent" | r)'),
- "M39 one input pass: two values read as one": (G, '[inputs] | if length != 1 then empty else .[0] |', '[inputs] | if length < 1 then empty else .[0] |'),
+ "M39 one input pass: two values read as one": (G, 'if ($all | type) != "array" or ($all | length) != 1 then', 'if ($all | type) != "array" or ($all | length) < 1 then'),
+ "M40 one input pass: a bad read stands aside": (G, '[ "$INSTATUS" = one ] && [ "$INEND" = END ] || {', '{ [ "$INSTATUS" = one ] || exit 0; } || {'),
+ "M41 one input pass: no END check": (G, '[ "$INSTATUS" = one ] && [ "$INEND" = END ] || {', '[ "$INSTATUS" = one ] || {'),
+ "M42 cfg-many: a default over 10^7 passes": ('scripts/lib/config.sh', '[ "$((10#${line##*:}))" -le 10000000 ] ||', 'true ||'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

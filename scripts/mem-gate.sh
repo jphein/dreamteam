@@ -31,22 +31,33 @@ STATE="${DREAMTEAM_STATE:-$ROOT/state}"
 # errors gets that fallback, so one bad field never hides the others), and builds the spawn's stamped input now with the
 # reservation id minted first; that id is judged below, where it is used, and the stamp is printed only after the
 # reservation is written. Fields are NUL-terminated; a NUL inside a value is dropped and trailing newlines are cut, as
-# $( ) did. Input that is not exactly one JSON value gives nothing, so TOOL is empty and the gate stands aside, as before.
+# $( ) did.
+# FAIL CLOSED on the input itself (xreview #665 r1 items 1-2): this hook's matcher is Agent|Task, so whatever reaches it is
+# a spawn. Input that is not exactly one JSON value (none, two, or a parse error anywhere: jq's try catches it) is a
+# block, never a stand-aside; so is a read that does not come back whole (a jq that fails or dies gives no "one" status
+# and no END sentinel). The old five streaming reads could stand aside on such input and admit nothing worse, but they
+# also blocked "{Agent} {}" at low memory; one rule for all of it is simpler and never weaker.
 RID=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n') || RID=""   # 128 random bits; od's own status reaches us through pipefail (#289 r2)
 INPUT="$(cat 2>/dev/null || true)"
-TOOL="" SESSION="-" ATYPE="agent" SESSION_OK="no" TPATH="" STAMPED=""
-{ IFS= read -r -d '' TOOL; IFS= read -r -d '' SESSION; IFS= read -r -d '' ATYPE; IFS= read -r -d '' SESSION_OK
-  IFS= read -r -d '' TPATH; IFS= read -r -d '' STAMPED; } < <(printf '%s' "$INPUT" | jq -nj --arg id "$RID" '
+INSTATUS="" TOOL="" SESSION="-" ATYPE="agent" SESSION_OK="no" TPATH="" STAMPED="" INEND=""
+{ IFS= read -r -d '' INSTATUS; IFS= read -r -d '' TOOL; IFS= read -r -d '' SESSION; IFS= read -r -d '' ATYPE
+  IFS= read -r -d '' SESSION_OK; IFS= read -r -d '' TPATH; IFS= read -r -d '' STAMPED; IFS= read -r -d '' INEND
+} < <(printf '%s' "$INPUT" | jq -nj --arg id "$RID" '
   def r: (if type == "string" then . else tojson end) | gsub("\u0000"; "") | sub("\n+\\z"; "");
-  [inputs] | if length != 1 then empty else .[0] |
-  [ (try (.tool_name // "") catch "" | r),
+  (try [inputs] catch "unreadable") as $all
+  | if ($all | type) != "array" or ($all | length) != 1 then ["bad", "", "-", "agent", "no", "", "", "END"] else $all[0] |
+  [ "one",
+    (try (.tool_name // "") catch "" | r),
     (try (.session_id // "-") catch "-" | r),
     (try (.tool_input.subagent_type // .tool_input.name // "agent") catch "agent" | r),
     (try (if (.session_id | type) == "string" and (.session_id | test("\\A[A-Za-z0-9._:-]{1,128}\\z")) then "yes" else "no" end) catch "no"),
     (try (.transcript_path // "") catch "" | r),
     (try ({hookSpecificOutput: {hookEventName: "PreToolUse",
-       updatedInput: (.tool_input | .prompt = ("[dreamteam reservation " + $id + "]\n" + (.prompt // "")))}} | tojson) catch "")
-  ] | map(. + "\u0000") | add end' 2>/dev/null)
+       updatedInput: (.tool_input | .prompt = ("[dreamteam reservation " + $id + "]\n" + (.prompt // "")))}} | tojson) catch ""),
+    "END"
+  ] end | map(. + "\u0000") | add' 2>/dev/null)
+[ "$INSTATUS" = one ] && [ "$INEND" = END ] || {
+  echo "🚫 DREAMTEAM MEMORY GATE — spawn blocked: the hook input is not exactly one readable JSON value (or jq could not read it); fail closed." >&2; exit 2; }
 case "$TOOL" in Agent|Task) ;; *) exit 0 ;; esac
 # the reservation TOKEN (#256 r3 item 3): this session's id (SESSION) and the Agent call's subagent_type (ATYPE), which the
 # lane's SubagentStart hook sees again as session_id and agent_type
