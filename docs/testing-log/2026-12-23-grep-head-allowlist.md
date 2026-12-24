@@ -287,3 +287,13 @@ apart), four repointed ("pgrep counts as grep", "head -12 counts as head -1", "c
 Fixture 219 lines (five new: four found, one not), 157 found. Red first against the round-1 head: 215–216 missed,
 the rest as before. Suite 8/0. **Mutants:** two new ("a descriptor inside a word": the word-start lookbehind
 dropped; "command -p needs no space": the whitespace check moved before `-p`). 66 in all, every one applies once.
+
+## The whole harness at the round-3 head (25599fdd): one green, two not applied, closed
+
+The line above ("every one applies once") was wrong: the whole harness at 25599fdd gave 63 red, 1 still green and 2
+not applied. Round 2's word-start lookbehind rewrote the head of `REDIR`, so "&> and &>> are not redirections" and
+"{fd}> is not a redirection" no longer found their text: both repointed at the new pattern. "A redirection is cut, not
+blanked" was a test gap: the hit's line is read from its offset in the blanked text, so a cut shifts it left, and no
+case put a grep on a line after redirections. New case: `cat 2>>e1 3>>e2 4>>e3 "$f" |` then `grep x | head -1` on
+line 2 must be reported at line 2 (the cut gives line 1; checked on both before the case went in). Suite 9/0; the
+three mutants red, run alone.

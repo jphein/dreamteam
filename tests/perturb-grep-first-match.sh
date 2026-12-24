@@ -70,8 +70,8 @@ mutate "! { ( before head missed"          "$G" 'r"(?:\s*(?:!|\{|\(|command' 'r"
 mutate "a redirection is not blanked"      "$G" '        m = SHAPE.search(REDIR.sub(lambda r: " " * len(r.group()), code))' '        m = SHAPE.search(code)'
 mutate "options after head missed"         "$G" 'OPTS = r"(?:\s+(?:-[qvz]+' 'OPTS = r"(?:\s+(?:-[QQ]+'
 mutate "a redirection is cut, not blanked" "$G" 'REDIR.sub(lambda r: " " * len(r.group()), code)' 'REDIR.sub(" ", code)'
-mutate "&> and &>> are not redirections"  "$G" '(?:&>>?|[0-9]*>&|' '(?:[0-9]*>&|'
-mutate "{fd}> is not a redirection"       "$G" '(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+)?' '(?:[0-9]+)?'
+mutate "&> and &>> are not redirections"  "$G" '(?:&>>?|>&|<&|' '(?:>&|<&|'   # repointed: r2 rewrote REDIR
+mutate "{fd}> is not a redirection"       "$G" '(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+))?' '(?:[0-9]+))?'   # repointed: r2 rewrote REDIR
 mutate ">| is not a redirection"          "$G" '|>\|?(?!\()|' '|>(?!\()|'
 mutate "a double-quoted target is cut"   "$G" '\s*(?:"(?:[^"\\$`]|\\.|\$\{?\w+\}?)*"|' '\s*(?:'
 mutate "-n 01 / -n +1 missed"              "$G" 'n\s*\+?0*1|0*1)' 'n\s*1|0*1)'
