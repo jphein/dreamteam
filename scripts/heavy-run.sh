@@ -23,6 +23,18 @@
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
+# SUMMARY (Sen 2026-12-23 10:3x, Flow 1e52c57e: a lane's pane went 0% -> 61% of its context in 38 min of three gates):
+#   heavy-run.sh --summary LOG [any run options] -- CMD [ARG...]   |   heavy-run.sh --failed LOG
+# --summary LOG appends the whole run to LOG (an absolute path; a new file, or a regular one: never a link): a marker
+# line, then CMD's stdout and stderr and heavy-run's own lines (wait, host, refusal). The caller sees ONE line:
+#   heavy-run: <host> exit <N> in <S>s · <counts> · log <LOG>
+# <counts>, read from this run's part of LOG: run.sh's "suites n/n pass" or "suites FAILED k/n: <names>", the bash
+# suites' "<name>: N passed, M failed" lines summed, pytest's last "N passed, M failed, … in Ts" tally, and the number
+# of failing lines ("FAIL: …", pytest's "FAILED …") with how to see them; no tally: "no counts; last: <last line>".
+# The exit status is the run's own; a run that passed but whose capture or LOG write failed is 74. Output a background
+# process writes after the run has ended is not kept, and the line says so. --failed LOG prints the failing lines of the
+# last --summary run in LOG (22 when LOG is missing or holds no --summary run). --summary does not go with --detach
+# (whose LOG already holds the run), --probe, --queue or --failed.
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
 # checks while others are ahead, default 2).
 #
@@ -191,7 +203,7 @@
 # that fails, is said on stderr and never changes the run's exit status.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -209,7 +221,8 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
   done
 }
 
-WAIT=2700; PROBE=0; QUEUE=0; JSON=0   # never from the environment
+ARGV0=("$@")   # as given: a --summary run runs this script again with these, less each --summary LOG the parser took
+WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 while [ $# -gt 0 ]; do
@@ -224,12 +237,168 @@ while [ $# -gt 0 ]; do
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
     --attached) ATTACHED=1; shift ;;
+    --summary) [ $# -ge 2 ] && [ -n "$2" ] || usage; SUMMARY=$2; SIDX+=($((${#ARGV0[@]} - $#))); shift 2 ;;   # its place in ARGV0
+    --failed) [ $# -ge 2 ] && [ -n "$2" ] || usage; FAILED=$2; shift 2 ;;
     --small|--long) [ "$CLASS" = heavy ] || [ "$CLASS" = "${1#--}" ] || { echo "heavy-run: --small and --long are two classes; give one" >&2; exit 22; }; CLASS=${1#--}; shift ;;
     --min-free-gb) [ $# -ge 2 ] || usage; MINFREE=$2; MINFREESET=1; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
+# the failing lines of a run's part of a log: bash suites' "FAIL: …", pytest's short summary "FAILED …" (run.sh's own
+# "FAILED: k/n suites" is a tally, not a test: the colon, not a space, follows FAILED there)
+# -a: a NUL or other binary byte in a job's output never turns the capture into a "binary file" (#633 xreview r2 #2)
+failing() { grep -a -E '^(FAIL: |FAILED )' || true; }
+# A --summary run reaches LOG as ONE block, appended under an flock on LOG after the run has ended (#633 xreview r1):
+#   heavy-run: --summary run who=W started TS id NONCE
+#   <the run's output, every line>
+#   heavy-run: --summary end NONCE lines N exit R
+# NONCE (16 hex) is drawn after the job has finished, so nothing the job printed can carry it. The LAST end line in LOG
+# closes the last block; it is read only when the line N+1 above it opens a block with the same NONCE.
+lastrun() {   # $1 a LOG: the run lines of its last complete block; 1 when there is none
+  local e ln nonce n s
+  e=$(grep -a -n -E '^heavy-run: --summary end [0-9a-f]{16} lines [0-9]+ exit [0-9]+$' -- "$1" 2>/dev/null | tail -n 1) && [ -n "$e" ] || return 1
+  ln=${e%%:*}; read -r _ _ _ nonce _ n _ <<< "${e#*:}"
+  s=$((ln - n - 1)); [ "$s" -ge 1 ] || return 1
+  sed -n "${s}{p;q}" -- "$1" | grep -q -E "^heavy-run: --summary run .* id $nonce\$" || return 1
+  # a NUL becomes "?": the caller holds these lines in a shell variable, which cannot hold one
+  [ "$n" = 0 ] || sed -n "$((s + 1)),$((ln - 1))p" -- "$1" | tr '\000' '?'
+}
+# copy CAPTURE STATUS: the run's output, read from a pipe, written to CAPTURE by this process alone, so a write that fails
+# (a full filesystem, a quota, a file-size limit) is seen here and never inferred (#633 xreview r2 #1); the job's own
+# limits do not apply to it. At EOF, or on SIGUSR1 (the run has ended but a background process still holds the pipe:
+# take only the bytes queued in it at that moment, FIONREAD, so a writer that keeps refilling it cannot keep the copier
+# capturing (#633 xreview r3 #1), and stop), it writes STATUS as "<1 if a write failed> <1 if output was still coming>
+# <reason>", then drains the pipe to nothing until EOF, so that background process is neither blocked nor broken. Its
+# stdout and stderr are /dev/null and it closes every other inherited descriptor: a caller reading heavy-run's output
+# (a command substitution) must see EOF when heavy-run exits, not when that background process does.
+summary_copy() {
+  python3 -I -c 'import errno, fcntl, os, select, signal, struct, sys, termios
+cap, st = sys.argv[1], sys.argv[2]
+os.closerange(3, os.sysconf("SC_OPEN_MAX"))   # it may outlive the run: it holds no descriptor of the caller but the pipe
+stop = [False]
+signal.signal(signal.SIGUSR1, lambda *_: stop.__setitem__(0, True))
+err = [""]
+try:
+    fd = os.open(cap, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC)
+except OSError as e:
+    fd, err[0] = -1, "cannot open the capture: " + (e.strerror or "error")
+def put(b):
+    if err[0]:
+        return
+    try:
+        while b:
+            b = b[os.write(fd, b):]
+    except OSError as e:
+        err[0] = "capture write failed: " + (e.strerror or "error")
+held = 0
+while True:
+    if stop[0]:
+        n = struct.unpack("i", fcntl.ioctl(0, termios.FIONREAD, b"\0\0\0\0"))[0]
+        while n > 0:
+            b = os.read(0, min(n, 1 << 16))
+            if not b:
+                break
+            n -= len(b)
+            put(b)
+        os.set_blocking(0, False)
+        try:
+            held = 1 if os.read(0, 1) else 0   # a byte here came after the stop: not kept, and said
+        except BlockingIOError:
+            held = 1
+        break
+    if select.select([0], [], [], 0.2)[0]:
+        b = os.read(0, 1 << 16)
+        if not b:
+            break
+        put(b)
+if fd >= 0:
+    try:
+        os.fsync(fd)
+    except OSError as e:   # EINVAL: a file that cannot be synced (not a regular file), nothing lost
+        if e.errno != errno.EINVAL:
+            err[0] = err[0] or "capture fsync failed: " + (e.strerror or "error")
+    os.close(fd)
+with open(st + ".tmp", "w") as f:
+    f.write("%d %d %s\n" % (1 if err[0] else 0, held, err[0] or "-"))
+os.replace(st + ".tmp", st)
+if held:
+    signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+    os.set_blocking(0, True)
+    while os.read(0, 1 << 16):
+        pass' "$@"
+}
+# check LOG | append LOG CAPTURE HEAD NONCE EXIT. LOG is opened as it will be written: never through a link (O_NOFOLLOW),
+# never waiting on a FIFO (O_NONBLOCK: with no reader the open fails), and only a regular file is kept (fstat). append
+# takes an flock on that same descriptor and writes HEAD, the capture and the end line; a failed write is cut back to
+# where the block began, so a half block never stands in LOG. The reason for a refusal is the one line on stderr.
+summary_log() {
+  python3 -I -c 'import fcntl, os, stat, sys
+mode, log = sys.argv[1], sys.argv[2]
+try:
+    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+except OSError as e:
+    print("cannot open it: " + (e.strerror or "error"), file=sys.stderr); sys.exit(1)
+try:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        print("not a regular file", file=sys.stderr); sys.exit(1)
+    if mode == "check":
+        sys.exit(0)
+    cap, head, nonce, rc = sys.argv[3:7]
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    start = os.fstat(fd).st_size
+    def put(b):
+        while b:
+            b = b[os.write(fd, b):]
+    try:
+        # a LOG whose last line has no newline: one first, or the opening line would not start a line (#633 xreview r2 #3)
+        # (read through a second descriptor on the same, already checked inode; unreadable: assume no newline)
+        if start > 0:
+            try:
+                rfd = os.open("/proc/self/fd/%d" % fd, os.O_RDONLY | os.O_CLOEXEC)
+                try:
+                    lastb = os.pread(rfd, 1, start - 1)
+                finally:
+                    os.close(rfd)
+            except OSError:
+                lastb = b""
+            if lastb != b"\n":
+                put(b"\n")
+        put(head.encode() + b"\n")
+        n, last = 0, b"\n"
+        with open(cap, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                put(chunk); n += chunk.count(b"\n"); last = chunk[-1:]
+        if last != b"\n":
+            put(b"\n"); n += 1
+        put(("heavy-run: --summary end %s lines %d exit %s\n" % (nonce, n, rc)).encode())
+        os.fsync(fd)
+    except OSError as e:
+        try:
+            os.ftruncate(fd, start)
+        except OSError:
+            pass
+        print("write failed: " + (e.strerror or "error"), file=sys.stderr); sys.exit(1)
+finally:
+    os.close(fd)' "$@"
+}
+if [ -n "$FAILED" ]; then
+  [ -z "$SUMMARY" ] && [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ $# -eq 0 ] || { echo "heavy-run: --failed LOG takes nothing else" >&2; exit 22; }
+  [ -f "$FAILED" ] && [ -r "$FAILED" ] || { echo "heavy-run: --failed: no readable log $(clean "$FAILED" 160)" >&2; exit 22; }
+  sec=$(lastrun "$FAILED") || { echo "heavy-run: --failed: $(clean "$FAILED" 160) holds no --summary run" >&2; exit 22; }
+  printf '%s\n' "$sec" | failing | while IFS= read -r l; do clean "$l" 300; echo; done
+  exit 0
+fi
+if [ -n "$SUMMARY" ]; then
+  [ -z "$DETACH" ] || { echo "heavy-run: --summary and --detach: --detach's LOG already holds the run; give one" >&2; exit 22; }
+  [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] || { echo "heavy-run: --summary summarises a run; it does not go with --probe or --queue" >&2; exit 22; }
+  case $SUMMARY in /*) ;; *) echo "heavy-run: --summary takes an absolute log path" >&2; exit 22 ;; esac
+  [ -d "$(dirname -- "$SUMMARY")" ] || { echo "heavy-run: --summary: no directory for the log: $(clean "$SUMMARY" 160)" >&2; exit 22; }
+  if [ -L "$SUMMARY" ] || { [ -e "$SUMMARY" ] && [ ! -f "$SUMMARY" ]; }; then
+    echo "heavy-run: --summary: $(clean "$SUMMARY" 160) is a link or not a regular file; refusing to write through it" >&2; exit 22; fi
+  why=$(summary_log check "$SUMMARY" 2>&1) \
+    || { echo "heavy-run: --summary: $(clean "$SUMMARY" 160): $(clean "$why" 120); refusing to write through it" >&2; exit 22; }
+fi
 if [ "${PROBE:-0}" = 1 ] || [ "$QUEUE" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
 [ "$JSON" = 0 ] || [ "$QUEUE" = 1 ] || { echo "heavy-run: --json goes with --queue" >&2; exit 22; }
 [ "$QUEUE" = 0 ] || { [ "$PROBE" = 0 ] && [ -z "$HOST" ] && [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } \
@@ -286,6 +455,69 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
   if [ "$ongate" = 1 ] && perturbish "$@"; then
     echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
   fi
+fi
+
+# --summary (see SUMMARY in the header): this same run again, its every line captured to a file of its own, then that
+# capture appended to LOG as one block (summary_log) and one line here (#633 xreview r1: the counts come from this run's
+# capture only, so a run sharing LOG, or a line the job printed, cannot change them).
+if [ -n "$SUMMARY" ]; then
+  # the run again: ARGV0 less the --summary LOG pairs at the places the parser took them, never by matching text, so an
+  # option value that reads "--summary" or "--" stays and the run cannot come back to --summary
+  drop=" ${SIDX[*]} "; rest=(); i=0
+  for a in "${ARGV0[@]}"; do
+    case $drop in *" $i "*|*" $((i - 1)) "*) ;; *) rest+=("$a") ;; esac
+    i=$((i + 1))
+  done
+  cap=$(mktemp "$(dirname -- "$SUMMARY")/.heavy-run-summary.XXXXXX") \
+    || { echo "heavy-run: --summary: cannot make a capture file beside $(clean "$SUMMARY" 160)" >&2; exit 22; }
+  started=$(date +%Y-%m-%dT%H:%M:%S%z); t_s=$SECONDS
+  # the output goes through a pipe to summary_copy, the capture's only writer, so a write to the capture that fails is
+  # seen (#633 xreview r2 #1). The line never waits on a background process the job left holding the pipe: once the run
+  # has ended, the copier gets 2 s to reach EOF, then SIGUSR1 (take what is in the pipe, report, stop capturing).
+  capst="$cap.status"
+  exec {cw}> >(trap '' USR1; exec > /dev/null 2>&1; summary_copy "$cap" "$capst") \
+    || { rm -f -- "$cap"; echo "heavy-run: --summary: cannot start the capture beside $(clean "$SUMMARY" 160)" >&2; exit 22; }
+  cpid=$!
+  bash "$(readlink -f -- "$0")" "${rest[@]}" >&"$cw" 2>&1; r=$?
+  exec {cw}>&-
+  # the wait ends when STATUS is there or the copier is gone (it died before writing it: #633 xreview r3 #2)
+  waitst() { local w=0; while [ ! -e "$capst" ] && [ "$w" -lt "$1" ] && kill -0 "$cpid" 2>/dev/null; do sleep 0.1; w=$((w + 1)); done; }
+  waitst 20; [ -e "$capst" ] || { kill -USR1 "$cpid" 2>/dev/null; waitst 300; }
+  read -r capfail capheld capwhy 2>/dev/null < "$capst" || { capfail=1; capheld=0; capwhy="the capture never reported"; }
+  rm -f -- "$capst"
+  capok=0; [ "$capfail" = 0 ] || capok=1
+  dur=$((SECONDS - t_s))
+  where=$(sed -n -E 's/^heavy-run: on this host \(([^)]*)\), class .*/\1/p; s/^heavy-run: on ([^ ]+) \(.*\), class .*/\1/p' -- "$cap" | tr '\000' '?' | tail -n 1)
+  [ -n "$where" ] || where=$(hostname -s 2>/dev/null || hostname); where=${where%%.*}
+  # LC_ALL=C: a byte outside printable ASCII in a suite name or a pytest tally becomes "?" before it reaches the line
+  counts=$(LC_ALL=C awk '
+    /^ALL SUITES PASS \([0-9]+\/[0-9]+\)/ { m = $0; sub(/^ALL SUITES PASS \(/, "", m); sub(/\).*/, "", m); su = "suites " m " pass" }
+    /^FAILED: [0-9]+\/[0-9]+ suites/ { m = $0; sub(/^FAILED: /, "", m); k = m; sub(/ suites.*/, "", k); nm = m
+      if (sub(/^[^ ]+ suites[^a-zA-Z0-9]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)
+      su = "suites FAILED " k (nm != "" ? ": " nm : "") }
+    /^[^ ]+: [0-9]+ passed, [0-9]+ failed$/ { n = split($0, f, " "); tp += f[n - 3]; tf += f[n - 1]; tb = 1 }
+    /^(=+ )?[0-9]+ [a-z]+(, [0-9]+ [a-z]+)* in [0-9.]+s/ { m = $0; sub(/^=+ /, "", m); sub(/ in [0-9.]+s.*/, "", m); gsub(/[^ -~]/, "?", m); py = "pytest " m }
+    END { o = su; if (tb) o = o (o != "" ? " · " : "") tp " passed, " tf " failed"; if (py != "") o = o (o != "" ? " · " : "") py; print o }' "$cap")
+  counts=$(printf '%s' "$counts" | LC_ALL=C tr '[:cntrl:]' '?')
+  nf=$(failing < "$cap" | wc -l)
+  [ "$nf" = 0 ] || { [ "$nf" = 1 ] && fw=line || fw=lines; counts="${counts:+$counts · }$nf FAIL $fw (heavy-run.sh --failed $(clean "$SUMMARY" 160))"; }
+  if [ -z "$counts" ]; then
+    lastl=$(awk 'NF { l = $0 } END { print l }' "$cap" | tr '\000' '?')
+    counts="no counts; last: $(clean "${lastl:-(no output)}" 120)"
+  fi
+  [ "$capheld" = 0 ] || counts="output after the run's end not kept (a background process held it) · $counts"
+  [ "$capok" = 0 ] || counts="capture INCOMPLETE ($(clean "$capwhy" 80)) · $counts"
+  nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  why=$(summary_log append "$SUMMARY" "$cap" "heavy-run: --summary run who=$(clean "$WHO" 64) started $started id $nonce" "$nonce" "$r" 2>&1); lw=$?
+  if [ "$lw" = 0 ]; then
+    rm -f -- "$cap"; tail="log $(clean "$SUMMARY" 160)"
+  else   # the run's output is not lost: the capture stays, named
+    tail="LOG NOT WRITTEN ($(clean "$SUMMARY" 160): $(clean "$why" 120)); output kept at $(clean "$cap" 200)"
+  fi
+  printf 'heavy-run: %s exit %s in %ss · %s · %s\n' "$(clean "$where" 64)" "$r" "$dur" "$counts" "$tail"
+  # the run's own status; a run that passed but whose capture or LOG failed is 74 (EX_IOERR), never a quiet 0
+  if [ "$r" = 0 ] && { [ "$lw" != 0 ] || [ "$capok" != 0 ]; }; then exit 74; fi
+  exit "$r"
 fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
