@@ -369,5 +369,17 @@ EOF
   kill "$SRVPID" 2>/dev/null; wait "$SRVPID" 2>/dev/null
 fi
 
+# the script is committed executable (Flow row 97f20990: it was 100644, so running it by path exited 126). git knows the
+# committed mode only where its index entry IS this file (a synced tree can be newer than its host's .git): else SKIP.
+if git -C "$R" rev-parse --git-dir > /dev/null 2>&1; then
+  e=$(git -C "$R" ls-files -s -- scripts/transcript-archive.sh); b=$(git -C "$R" hash-object -- scripts/transcript-archive.sh 2>/dev/null)
+  if [ -n "$e" ] && [ "$(cut -d' ' -f2 <<<"$e")" = "$b" ]; then
+    if [ "$(cut -c1-6 <<<"$e")" = 100755 ]; then ok "the script's index mode is 100755 (runs by path)"
+    else bad "the script's index mode is $(cut -c1-6 <<<"$e"), not 100755: running it by path exits 126"; fi
+  else
+    echo "SKIP: the script's committed mode: this tree's .git does not hold the script's content (a .git that lags a synced tree)"
+  fi
+fi
+
 echo "transcript-archive: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
