@@ -78,12 +78,12 @@ pdest() {   # pdest VAR PATH
   printf -v "$1" '%s' "${d%/}/${p##*/}"
 }
 clash_check() {   # sets clash to the reason, or empty; CDIR is the checks dir as the last guard resolved it
-  local po pe x
+  local po pe x cd=${CDIR%/}   # a checks dir of / holds /<name>.line, never //<name>.line (xreview #641 r6)
   clash=
   if pdest po "$DREAMTEAM_SRVWT_OUT" && pdest pe "${DREAMTEAM_SRVWT_ERR:-$HOME/.local/state/dreamteam/srv-wt-stale.err}"; then
     for x in line json; do
-      [ "$po" = "$CDIR/$NAME.$x" ] && clash="the list file is this check's own .$x file in the checks dir: it would be overwritten"
-      [ "$pe" = "$CDIR/$NAME.$x" ] && clash="the stderr file is this check's own .$x file in the checks dir: it would be overwritten"
+      [ "$po" = "$cd/$NAME.$x" ] && clash="the list file is this check's own .$x file in the checks dir: it would be overwritten"
+      [ "$pe" = "$cd/$NAME.$x" ] && clash="the stderr file is this check's own .$x file in the checks dir: it would be overwritten"
     done
     [ "$po" = "$pe" ] && clash="the list file and the stderr file are one file: one would overwrite the other"
   else

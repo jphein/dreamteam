@@ -493,3 +493,15 @@ at the new lines (found by the apply-only pass). 159 in all, every one applies o
 Red first against 7ba0a9f1: 300/7; the re-check alone, against the wrapper without it: 305/2. Suite 307/0, check-line
 52/0. **Mutants:** six new (each clash not caught, the measurer run anyway, the re-check dropped, a destination's dir
 not resolved); four repointed (the writer returns its spelling; a path in a fact is raw; two moved by this round's own edits). 165 in all, every one applies.
+
+## Fresh PR #641, cross-model round 6 (CHANGES, one point; round 5's first point confirmed closed) — the last round #641 may have
+
+- **A checks dir of `/` slipped the clash check**: the guard keeps the checks dir as resolved (`/`), and the clash
+  check compared each destination with `$CDIR/<name>.line`, which is `//<name>.line`, while a destination resolves to
+  `/<name>.line`: the same file the publisher writes. The checks dir's trailing slash is now dropped before the
+  comparison. Cases (run only where this user cannot write in `/`; the line is on stdout before the publisher writes,
+  and nothing is written): a list file `/srv-wt-stale-<host>.line` and a stderr file `/srv-wt-stale-<host>.json` with a
+  checks dir of `/`, each the clash fail.
+
+Red first against b2c13156: 307/2. Suite 309/0. **Mutants:** one new (the slash kept); two repointed. 166 in all, every
+one applies. Under the round cap (six), this fix is carried by the fresh PR that replaces #641.

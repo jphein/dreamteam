@@ -815,6 +815,16 @@ printf '#!/bin/sh\nln -sfn "%s" "%s"\nprintf "3000\\t%%s\\n" "$3"\n' "$T/checks"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/clk/srv-wt-stale-serialhub.line"; has "a list dir repointed onto the checks dir while du ran: a fail (#641 r5)" "$OUT" "fail · the list file is this check's own .line file in the checks dir: it would be overwritten"
 hasnt "and the line names no list (#641 r5)" "$OUT" "; list "
 printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -rf "$T/ca" "$T/clk"
+#     a checks dir of / (#641 r6): its files are /<name>.line and .json, never //<name>.line, so a list file there is the
+#     same clash. Run only where this user cannot write in /: the line is on stdout before the publisher writes, and
+#     nothing is written (the measurer is not run, the publish fails)
+if [ -w / ]; then bad "the checks-dir-/ case needs a / this user cannot write: not run"
+else
+  run DREAMTEAM_CHECKS_DIR=/ DREAMTEAM_SRVWT_OUT=/srv-wt-stale-serialhub.line
+  has "a list file that is the .line of a checks dir of /: a fail (#641 r6)" "$OUT" "fail · the list file is this check's own .line file in the checks dir: it would be overwritten"
+  run DREAMTEAM_CHECKS_DIR=/ DREAMTEAM_SRVWT_ERR=/srv-wt-stale-serialhub.json
+  has "a stderr file that is the .json of a checks dir of /: a fail (#641 r6)" "$OUT" "fail · the stderr file is this check's own .json file in the checks dir"
+fi
 #     a list dir whose ancestor cannot be searched is unknown at the write's re-check: refused with that reason
 mkdir -p "$T/nop"; chmod 000 "$T/nop"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/nop/sub/list.tsv"; has "a list dir that cannot be checked against the base is refused (#640 r6)" "$OUT" \

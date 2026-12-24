@@ -396,8 +396,9 @@ m "the list is named by its spelling"   $L '    os.replace(tmp, dest)
     return out_path'   # repointed #641 r5: the writer returns what it wrote
 m "the stderr is named by its spelling" $L '(its stderr is in {field(physical(err_path))})' '(its stderr is in {field(err_path)})'
 # #641 r5: a destination that is the check's own published file, or both one file, is a fail before the measurer
-m "the list clash is not caught"        $S '[ "$po" = "$CDIR/$NAME.$x" ] && clash=' 'false && clash='
-m "the stderr clash is not caught"      $S '[ "$pe" = "$CDIR/$NAME.$x" ] && clash=' 'false && clash='
+m "the list clash is not caught"        $S '[ "$po" = "$cd/$NAME.$x" ] && clash=' 'false && clash='
+m "the stderr clash is not caught"      $S '[ "$pe" = "$cd/$NAME.$x" ] && clash=' 'false && clash='
+m "a checks dir of / keeps its slash"    $S 'local po pe x cd=${CDIR%/}' 'local po pe x cd=$CDIR'   # #641 r6
 m "one file for both is fine"           $S '[ "$po" = "$pe" ] && clash=' 'false && clash='
 m "a clash still runs the measurer"     $S 'if [ -n "$clash" ]; then
   st=fail; fact=$clash
