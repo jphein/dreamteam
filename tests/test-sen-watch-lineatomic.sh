@@ -9,7 +9,8 @@
 # quiet watch can be told from a dead one. What is pinned:
 #   • two concurrent writers of 6000-byte lines and of short lines, through lineout, give every line whole: its own
 #     prefix, intact, and either its full text or the "[cut]" mark; none is merged with another; the count is exact;
-#   • the same race through the OLD writer (sed -u) loses lines: the control that proves the race is real here;
+#   • the same race through the OLD writer (sed -u) loses lines: the control that proves the race is real here
+#     (up to LINEATOMIC_CONTROL_TRIES runs, default 5: one run under load can come out clean; the retry is proved on a stub);
 #   • no writer in sen-watch.sh is a bare `sed -u 's/^/[x] /'` any more;
 #   • lanes_emit's block (up to 8 KiB) leaves as lines of at most 4096 bytes;
 #   • heartbeat_once writes "<epoch> <pid>" whole, replaces the file, leaves no temp file, and the loop is armed.
@@ -67,8 +68,49 @@ out=$(race lo_pfx 20 20000 | classify)
 [ "$out" = "whole=40000 bad=0" ] && pass "two writers of short lines through lineout: all 40000 lines whole" || fail "short lines: $out"
 out=$(race lo_pfx 6000 100 | grep -c 'x\[cut\]$')
 [ "$out" = 200 ] && pass "a 6000-byte line is cut and says so ([cut]) every time" || fail "cut marks: $out"
-out=$(race sed_pfx 6000 3000 | classify)
-case "$out" in "whole=6000 bad=0") fail "CONTROL: the old sed -u writer lost nothing here, so this test would not see the race ($out)";; *) pass "CONTROL: the old sed -u writer loses lines in the same race ($out)";; esac
+# The CONTROL is a race, and under load one run can come out clean by luck (Flow row fda6a3ce). control_retry runs the
+# trial up to TRIES times and stops at the first run that loses a line. Only TRIES clean runs in a row fail the CONTROL.
+# control_retry <tries> <trial cmd...>: sets CONTROL_OUT (last outcome) and CONTROL_TRY (runs made); 0 = a loss was seen.
+control_retry() {
+  local tries=$1 i; shift
+  case "$tries" in ''|*[!0-9]*|0) tries=5;; esac
+  CONTROL_OUT=""; CONTROL_TRY=0
+  for ((i = 1; i <= tries; i++)); do
+    CONTROL_TRY=$i; CONTROL_OUT=$("$@")
+    [ "$CONTROL_OUT" != "whole=6000 bad=0" ] && return 0
+  done
+  return 1
+}
+# the retry itself, proved with a stub trial (a counter file: each trial runs in a command substitution)
+stub_trial() {  # clean until run $STUB_LOSE_AT, then a loss; STUB_LOSE_AT=0 is never a loss
+  local n; n=$(( $(cat "$TMP/stub.n") + 1 )); echo "$n" > "$TMP/stub.n"
+  if [ "$STUB_LOSE_AT" -gt 0 ] && [ "$n" -ge "$STUB_LOSE_AT" ]; then echo "whole=5990 bad=7"; else echo "whole=6000 bad=0"; fi
+}
+echo 0 > "$TMP/stub.n"; STUB_LOSE_AT=3
+control_retry 5 stub_trial; rc=$?
+[ "$rc" = 0 ] && [ "$CONTROL_TRY" = 3 ] && [ "$(cat "$TMP/stub.n")" = 3 ] && [ "$CONTROL_OUT" = "whole=5990 bad=7" ] \
+  && pass "control_retry (stub): two clean runs, a loss on the third: passes, and stops there (3 runs)" \
+  || fail "control_retry (stub, loss on run 3): rc=$rc try=$CONTROL_TRY runs=$(cat "$TMP/stub.n") out=$CONTROL_OUT"
+echo 0 > "$TMP/stub.n"; STUB_LOSE_AT=0
+control_retry 5 stub_trial; rc=$?
+[ "$rc" = 1 ] && [ "$CONTROL_TRY" = 5 ] && [ "$(cat "$TMP/stub.n")" = 5 ] && [ "$CONTROL_OUT" = "whole=6000 bad=0" ] \
+  && pass "control_retry (stub): never a loss: fails after exactly 5 runs (bounded)" \
+  || fail "control_retry (stub, never a loss): rc=$rc try=$CONTROL_TRY runs=$(cat "$TMP/stub.n")"
+echo 0 > "$TMP/stub.n"; STUB_LOSE_AT=1
+control_retry 5 stub_trial; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$TMP/stub.n")" = 1 ] && pass "control_retry (stub): a loss on the first run is one run, no retry" \
+  || fail "control_retry (stub, loss on run 1): rc=$rc runs=$(cat "$TMP/stub.n")"
+echo 0 > "$TMP/stub.n"; STUB_LOSE_AT=0
+control_retry junk stub_trial; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$TMP/stub.n")" = 5 ] && pass "control_retry (stub): a tries count that is not a positive number falls back to 5" \
+  || fail "control_retry (stub, tries=junk): rc=$rc runs=$(cat "$TMP/stub.n")"
+sed_trial() { race sed_pfx 6000 3000 | classify; }
+ctries=${LINEATOMIC_CONTROL_TRIES:-5}
+if control_retry "$ctries" sed_trial; then
+  pass "CONTROL: the old sed -u writer loses lines in the same race ($CONTROL_OUT, run $CONTROL_TRY)"
+else
+  fail "CONTROL: the old sed -u writer lost nothing in $CONTROL_TRY runs, so this test would not see the race ($CONTROL_OUT)"
+fi
 
 # --- the script no longer has a bare sed -u prefix writer ----------------------------------------------------
 n=$(grep -c "sed -u 's/^/\[" "$W" || true)
