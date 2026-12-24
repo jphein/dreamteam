@@ -86,6 +86,9 @@ mutate ">| is not a redirection"          "$G" '|>\|?(?!\()|' '|>(?!\()|'
 mutate "a double-quoted target is cut"   "$G" '\s*(?:"(?:[^"\\$`]|\\.|\$\{?\w+\}?)*"|' '\s*(?:'
 mutate "-n 01 / -n +1 missed"              "$G" 'n\s*\+?0*1|0*1)' 'n\s*1|0*1)'
 mutate "bare -01 missed"                "$G" '-(?:n\s*\+?0*1|0*1)' '-(?:n\s*\+?0*1|1)'   # #638 r5
+mutate "&& does not carry a line"       "$G" 'CARRY = re.compile(r"(?:\||\|&|&&)$")' 'CARRY = re.compile(r"(?:\||\|&)$")'   # #638 r6
+mutate "a double-quoted head counts"     "$G" 'PREFIX + r"\s*head" + OPTS' 'PREFIX + r'"'"'\s*"?head"?'"'"' + OPTS'   # #638 r6
+mutate "env's long options take no operand" "$G" '        if a in ("--unset", "--chdir"):' '        if False:'   # #638 r6
 mutate "--lines missed"                    "$G" '|--lines(?:=|\s+)\+?0*1)' ')'
 mutate "a .py name wins over the shebang"  "$G" $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m:' $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m and not path.endswith(".py"):'
 mutate "python anywhere in the shebang"    "$G" '        return re.fullmatch(r"python[0-9.]*", prog) is not None' '        return "python" in m.group(0)'

@@ -319,3 +319,17 @@ padding): the new cases are what kill them. 74 mutants in all.
 - A bare zero-padded count (`head -01`) was promised and unpinned: the `0*` of the bare form could be dropped with the
   suite green. Fixture line `grep x "$f" | head -01` (found); mutant "bare -01 missed" (`0*1` → `1` in the bare form).
   Fixture 226 lines, 164 found. Suite 10/0. 75 mutants in all.
+
+## Cross-model round 6 of #638 (CHANGES, three points; round 5's confirmed closed) — the last round #638 may have
+
+- (1) The `&&` newline carry the header promises was unpinned (the multiline `||` case holds no head): fixture lines
+  `grep x "$f" &&` / `printf '%s\n' x | head -1`, found at line 1 (its second line not). Mutant "&& does not carry a
+  line" (`&&` dropped from CARRY).
+- (2) A double-quoted `"head"` is an exclusion the header names (a quoted command name) but only `'head'` and `\head`
+  were pinned: fixture line `grep x "$f" | "head" -1`, not found. Mutant "a double-quoted head counts".
+- (3) env's long options with an operand (`--unset NAME`, `--chdir DIR`) in a shebang were unpinned (the short `-u`
+  and `-C` were): `#!/usr/bin/env --unset python3 bash` is bash (its split pipeline found at line 2) and
+  `#!/usr/bin/env --chdir /tmp python3` is Python (line 3). Mutant "env's long options take no operand".
+
+Fixture 229 lines, 165 found. Suite 10/0. 78 mutants. Under the round cap (six), a last round that is not MERGE closes
+the PR: these fixes are carried by the fresh PR that replaces #638, every finding listed with its red test.
