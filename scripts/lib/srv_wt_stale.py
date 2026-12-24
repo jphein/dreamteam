@@ -12,11 +12,17 @@ each refused when their dir resolves to the base or below it: at the start, and 
 writes (the wrapper checks the checks dir before the measurer and again before publishing). A link swapped in between
 such a check and the write it guards is the residual race, as for the list itself (xreview #640 r2-r5). The same
 checks refuse the base reached through ANOTHER MOUNT of it (a bind of <base>/sub onto an alias, which realpath cannot
-fold): the mount table (/proc/self/mountinfo) gives the mount each dir is reached through (the longest mount point
-holding it, the later line on a tie); a destination dir on the base's device whose place there (the mount's root
-joined with the path under its mount point) is at or under the base's place there is refused. A table that cannot be
-read, is empty or over 4 MiB, or holds one line that cannot be parsed refuses every write (fail closed). A mount made
-between that read and the write is the same residual race. The wrapper asks the same question through
+fold): the mount table (/proc/self/mountinfo) gives the mount each dir is reached through, by the mount tree (from the
+root mount, at each leading part of the path, the mount whose parent is the current one, followed while one is
+stacked on it: a mount hidden under a bind laid over its parent is never chosen); a destination dir on the base's
+device whose place there (the mount's root joined with the path under its mount point) is at or under the base's
+place there is refused, and so is one on an overlay whose upper dir, where its writes land, is at or under the base
+or reaches it through another mount or overlay (#648 r1). The base is never stat'ed for this check (a base whose parent
+cannot be searched is checked by its resolved path like any other). A table that cannot be read, is empty, over
+4 MiB or cut short, or holds one line that is not exactly the kernel's shape refuses every write (fail closed). A
+mount made between that read and the write is the same residual race. Not seen (the stated limit): a filesystem that
+stores its files in another path by a daemon or a network export (FUSE such as bindfs or mergerfs, NFS or SMB of this
+host). The wrapper asks the same question through
 `srv_wt_stale.py --mount-check <base> <dir>` (exit 0 and silent: not an alias; anything else is refused). Proof on a
 host without unprivileged mount namespaces: tests/probe-srv-wt-stale-bind.sh, by hand, under sudo (#642 post-merge r1).
 
@@ -74,6 +80,7 @@ DREAMTEAM_SRVWT_LANES (a file holding `lane-registry.sh list` output; default: r
 holding `owner-map.sh list` output; default: run it), DREAMTEAM_SRVWT_PROC (/proc), DREAMTEAM_SRVWT_NOW (epoch
 seconds), DREAMTEAM_SRVWT_OUT, DREAMTEAM_SRVWT_ERR, DREAMTEAM_SRVWT_LIST_SECS (1 to 600, default 60: how long a
 reader may take). DREAMTEAM_SRVWT_MOUNTINFO (/proc/self/mountinfo) is a test seam for the fail-closed refusals only."""
+import errno
 import os
 import re
 import signal
@@ -115,70 +122,124 @@ BASE_ID = []   # the base dir's (device, inode) once stat'ed: that dir is never 
 MOUNTINFO_CAP = 4 * 1024 * 1024   # a mount table past this is not read: refused, like one that cannot be read
 UNDER = "its dir is now under the base"
 MOUNTED = "its dir is the base through another mount of it"
+OVERLAID = "its dir is the base through an overlay whose upper dir is in it"
 NO_TABLE = "the mount table could not be read, so its dir could not be checked against the base"
+OVERLAY_DEPTH = 8   # overlays whose upper dir is on another overlay: past this many, refused
+
+
+def unesc(s):
+    """A mount table field as the kernel escaped it (\040 space, \011 tab, \012 newline, \134 backslash, \054 comma)."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
 
 
 def mount_table():
-    """(mount point, root on its device, device) per line of the mount table, in its order; None when it cannot be
-    read, is empty or too big, or any line cannot be parsed: the caller refuses then (fail closed, #642 post-merge
-    r1). DREAMTEAM_SRVWT_MOUNTINFO is a test seam for those refusals only; the bind-mount case reads the real table."""
+    """One row per line of the mount table, in its order: (id, parent id, device, root on its device, mount point,
+    fs type, super options); None when it cannot be read, is empty or too big, or ANY line is not exactly the kernel's
+    shape (fail closed, #642 post-merge r1; #648 r1 point 4): numeric ids, major:minor, a mount point that is a path,
+    options, any number of optional fields, the "-" separator, then exactly fs type, source and super options. The root
+    is not always a path (an nsfs mount's is "net:[4026531840]"). A " - " inside a path is escaped (\040-\040), so the
+    first "-" field from the seventh on is the separator. DREAMTEAM_SRVWT_MOUNTINFO is a test seam for those refusals
+    only; every mount case reads the real table."""
     try:
         with open(os.environ.get("DREAMTEAM_SRVWT_MOUNTINFO") or "/proc/self/mountinfo", "rb") as fh:
             data = fh.read(MOUNTINFO_CAP + 1)
     except OSError:
         return None
-    if not data or len(data) > MOUNTINFO_CAP:
+    if not data or len(data) > MOUNTINFO_CAP or not data.endswith(b"\n"):
         return None
-    unesc = lambda s: re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)   # \040 space, \011, \012, \134
     rows = []
-    for line in os.fsdecode(data).split("\n")[:-1] if data.endswith(b"\n") else [None]:
-        f = (line or "").split(" ")
-        # id parent major:minor root mount-point options [optional fields…] - fstype source super-options; the root is
-        # not always a path (an nsfs mount's is "net:[4026531840]"), the mount point always is
-        if len(f) < 10 or "-" not in f[6:] or not re.fullmatch(r"\d+:\d+", f[2]) or not f[3] or f[4][:1] != "/":
+    for line in os.fsdecode(data).split("\n")[:-1]:
+        f = line.split(" ")
+        try:
+            sep = f.index("-", 6)
+        except ValueError:
             return None
-        rows.append((unesc(f[4]), unesc(f[3]), f[2]))
+        if (len(f) != sep + 4 or not f[0].isdigit() or not f[1].isdigit() or not re.fullmatch(r"\d+:\d+", f[2])
+                or not f[3] or f[4][:1] != "/" or not f[5] or not f[sep + 1]):
+            return None
+        rows.append((f[0], f[1], f[2], unesc(f[3]), unesc(f[4]), f[sep + 1], f[sep + 3]))
     return rows
 
 
 def mount_of(path, table):
-    """The mount `path` (resolved) is reached through: the longest mount point holding it, the later line on a tie
-    (mounted over the earlier one)."""
-    best = None
-    for m in table:
-        if under(path, m[0]) and (best is None or len(m[0]) >= len(best[0])):
-            best = m
-    return best
+    """The mount `path` (resolved) is reached through, by the mount TREE (#648 r1 point 1: the longest mount point
+    alone picked a mount hidden under a bind laid over its parent). From the namespace's root mount (mount point "/",
+    its parent not in the table), at each leading part of the path ("/", "/a", "/a/b" …) a mount whose PARENT is the
+    current one and whose mount point is that part replaces it, again and again while one is stacked on it (the later
+    line when two qualify). A mount whose parent is not on the visible chain is hidden and never chosen. None when no
+    root mount is found or the parents loop: the caller refuses."""
+    ids = {r[0] for r in table}
+    cur = None
+    for r in table:
+        if r[4] == "/" and (r[1] not in ids or r[1] == r[0]):
+            cur = r
+    if cur is None:
+        return None
+    parts = [p for p in path.split("/") if p]
+    seen = {cur[0]}
+    for i in range(len(parts) + 1):
+        point = "/" + "/".join(parts[:i])
+        while True:
+            nxt = None
+            for r in table:
+                if r[1] == cur[0] and r[4] == point and r[0] != cur[0]:
+                    nxt = r
+            if nxt is None:
+                break
+            if nxt[0] in seen:
+                return None
+            seen.add(nxt[0])
+            cur = nxt
+    return cur
 
 
 def on_device(path, m):
     """Where `path` is on its device: the mount's root joined with the path under the mount point."""
-    rel = "" if path == m[0] else path[len(m[0]):].lstrip("/")
-    return os.path.normpath(os.path.join(m[1], rel)) if rel else m[1]
+    rel = "" if path == m[4] else path[len(m[4]):].lstrip("/")
+    return os.path.normpath(os.path.join(m[3], rel)) if rel else m[3]
 
 
-def mount_alias(d):
+def upper_dir(m):
+    """An overlay mount's upper dir from its super options ("" for a read-only overlay, None when the option cannot be
+    read). Options are split on "," (a comma in a path is escaped \054), then unescaped."""
+    for opt in m[6].split(","):
+        if opt.startswith("upperdir="):
+            u = unesc(opt[len("upperdir="):])
+            return u if u[:1] == "/" else None
+    return ""
+
+
+def mount_alias(d, table=None, depth=0):
     """Why the dir `d` (resolved) must not be written ("" when it may be): it is the base, or under it, reached
     through ANOTHER mount of the base's device (a bind of <base>/sub onto an alias: realpath and the identity walk of
-    d's ancestors both miss it, #642 post-merge r1). The mount table that cannot be read refuses. A base that does not
-    exist has no other path to it; one that cannot be stat'ed is refused once the run has stat'ed it, and before that
-    is main's own fail (no write comes first)."""
+    d's ancestors both miss it, #642 post-merge r1), or through an overlay whose upper dir (where its writes land) is
+    the base or under it, followed through any overlay below that (#648 r1 point 3). The mount table that cannot be
+    read refuses, and so does a base that cannot be stat'ed: the check never depends on stat'ing the base (r1 point 2:
+    an unsearchable parent made the guard pass), only on its resolved path and the table. A filesystem that stores
+    its files in another path by a daemon or a network export (FUSE, NFS or SMB of this host) is not seen: the stated
+    limit."""
     if not BASE:
         return ""
-    try:
-        os.stat(BASE[0])
-    except FileNotFoundError:
-        return ""
-    except OSError:
-        return "its dir could not be checked against the base" if BASE_ID else ""
-    table = mount_table()
     if table is None:
-        return NO_TABLE
+        table = mount_table()
+        if table is None:
+            return NO_TABLE
     mb, md = mount_of(BASE[0], table), mount_of(d, table)
     if mb is None or md is None:
         return NO_TABLE
     if md[2] == mb[2] and under(on_device(d, md), on_device(BASE[0], mb)):
         return MOUNTED
+    if md[5] == "overlay":
+        up = upper_dir(md)
+        if up is None or depth >= OVERLAY_DEPTH:
+            return NO_TABLE
+        if up:
+            rel = "" if d == md[4] else d[len(md[4]):].lstrip("/")
+            real_up = os.path.realpath(os.path.join(up, rel) if rel else up)
+            if any(under(real_up, b) for b in BASE):
+                return OVERLAID
+            if mount_alias(real_up, table, depth + 1):
+                return OVERLAID
     return ""
 
 
@@ -390,29 +451,33 @@ def views(proc, pid):
     return [base] + [f"{base}/task/{t}" for t in tids]
 
 
-def cap_prm(status_path):
-    """The permitted capability set from a status file, None when it cannot be read or holds no CapPrm line."""
+def cap_set(status_path, key):
+    """A capability set ("CapPrm", "CapEff" …) from a status file, None when it cannot be read or has no such line."""
     try:
         with open(status_path, encoding="ascii", errors="replace") as fh:
             for line in fh:
-                if line.startswith("CapPrm:"):
+                if line.startswith(key + ":"):
                     return int(line.split()[1], 16)
     except (OSError, ValueError, IndexError):
         return None
     return None
 
 
-def refused_by_design(view, me):
+def refused_by_design(view, me, err):
     """True when the kernel refuses this view's cwd to this user by design, the stated limit (12-24, the first live run
-    of the installed unit: sshd, gpg-agent, ssh-agent and the systemd user manager made every run "incomplete"): the
-    process is non-dumpable (its dir is this user's, but its cwd entry is root's), or it holds a capability this
-    process lacks (the ptrace access check; the user manager's CAP_WAKE_ALARM). Anything else refused stays unknown."""
+    of the installed unit: sshd, gpg-agent, ssh-agent and the systemd user manager made every run "incomplete"). Only
+    an access refusal (EACCES, EPERM) qualifies (#648 r1 point 7: an I/O error is unknown), and only when the process is
+    non-dumpable (its dir is this user's, but its cwd entry is root's) or holds a permitted capability this process
+    does not hold EFFECTIVELY: /proc/<pid>/cwd is checked with PTRACE_MODE_READ_FSCREDS, which compares the target's
+    permitted set with the caller's effective one (r1 point 6). Anything else refused stays unknown."""
+    if err.errno not in (errno.EACCES, errno.EPERM):
+        return False
     try:
         if os.lstat(f"{view}/cwd").st_uid != me:
             return True
     except OSError:
         return False
-    theirs, mine = cap_prm(f"{view}/status"), cap_prm("/proc/self/status")
+    theirs, mine = cap_set(f"{view}/status", "CapPrm"), cap_set("/proc/self/status", "CapEff")
     return theirs is not None and mine is not None and theirs & ~mine != 0
 
 
@@ -446,9 +511,10 @@ def users(proc, real):
                 cwd = os.readlink(f"{v}/cwd")
             except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
                 continue
-            except OSError:
-                if not refused_by_design(v, me):
-                    unknown += 1
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # this view only: another thread of the process may still be read (#648 r1 point 5)
+                unknown += 1
                 break
             if hit(cwd):
                 found = found or pid

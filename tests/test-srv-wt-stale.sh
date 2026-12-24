@@ -922,6 +922,28 @@ has "the measurer: one bad line among good ones refuses the write (never skipped
 : > "$T/mi-empty"
 py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-empty"
 has "the measurer: an empty mount table refuses the write (fail closed)" "$OUT" "the mount table could not be read"
+# r1 point 4: every line exactly the kernel's shape; one malformed line refuses the whole table
+good=$(grep -m1 ' / / ' /proc/self/mountinfo)
+for bad in '1 0 8:1 / / rw junk junk - ext4' 'x y 8:1 / / rw - ext4 /dev/sda rw' '1 0 8:1 / / rw - ext4 /dev/sda' \
+           '1 0 8:1 / / rw - ext4 /dev/sda rw extra' '1 0 8:1 / relative rw - ext4 /dev/sda rw' '1 0 8:1 / / rw shared:1'; do
+  printf '%s\n%s\n' "$good" "$bad" > "$T/mi-bad"
+  py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-bad"
+  has "the measurer: a malformed line refuses the table ($bad)" "$OUT" "the mount table could not be read"
+done
+printf '%s\n1 0 8:1 / /mnt/a\\040-\\040b rw shared:1 master:2 - ext4 /dev/sda rw\n' "$good" > "$T/mi-okx"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-okx"
+hasnt "the measurer: optional fields and an escaped ' - ' in a path parse (control)" "$OUT" "mount table"
+printf '%s\n%s' "$good" "$good" > "$T/mi-nonl"   # two lines, the last cut short: never dropped silently
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-nonl"
+has "the measurer: a table cut short (no final newline) refuses" "$OUT" "the mount table could not be read"
+# r1 point 2: a base that cannot be stat'ed never skips the mount check (the table is read whatever the base)
+mkdir -p "$T/locked2/wt"; chmod 000 "$T/locked2"
+run DREAMTEAM_SRVWT_BASE="$T/locked2/wt" DREAMTEAM_SRVWT_MOUNTINFO="$T/no-mountinfo"
+chk "the wrapper: a base that cannot be stat'ed and a table that cannot be read publish nothing (rc 1)" "$RC" 1
+has "and the guard names the table" "$OUT" "the mount table could not be read"
+run DREAMTEAM_SRVWT_BASE="$T/locked2/wt"
+has "the same base with the real table: the measurer's own stat fail is published (control)" "$OUT" " fail · could not stat $T/locked2/wt: Permission denied"
+chmod 755 "$T/locked2"
 py; has "the measurer: the real mount table, no alias: it measures (control)" "$OUT" "warn	"
 hasnt "the measurer: the real mount table parses (control)" "$OUT" "mount table"
 run DREAMTEAM_SRVWT_MOUNTINFO="$T/no-mountinfo"
@@ -1001,6 +1023,8 @@ run DREAMTEAM_SRVWT_PROC="$P3"; has "a process dir that cannot be searched is st
 chmod 700 "$P3/9"; rm -rf "${P3:?}/9"
 mkdir -p "$P3/8"; : > "$P3/8/cwd"   # its cwd is no link (EINVAL): refused, but neither non-dumpable nor capability
 run DREAMTEAM_SRVWT_PROC="$P3"; has "a cwd refused for another reason is still unknown (control)" "$OUT" "could not be inspected"
+printf 'Name:\tx\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\n' > "$P3/8/status"   # r1 point 7
+run DREAMTEAM_SRVWT_PROC="$P3"; has "a cwd error that is not an access refusal is unknown, whatever the capabilities" "$OUT" "could not be inspected"
 rm -rf "${P3:?}/8"
 UM=
 for s in /proc/[0-9]*/status; do   # the user manager: this user's process named systemd

@@ -14,7 +14,7 @@ chmod 755 "$T"   # the probe runs the copy as this user inside the namespace; ro
 red=0; notred=0; na=0
 L=scripts/lib/srv_wt_stale.py
 fresh() {
-  rm -rf -- "$T/r"; mkdir -p "$T/r/scripts/lib" "$T/r/tests"
+  rm -rf -- "$T/r"; mkdir -p "$T/r/scripts/lib" "$T/r/tests/lib"; cp "$R/tests/lib/probe_thread_holder.py" "$T/r/tests/lib/"
   cp "$R/$L" "$R/scripts/lib/check-line.sh" "$T/r/scripts/lib/"; cp "$R/scripts/srv-wt-stale-check.sh" "$T/r/scripts/"
   cp "$R/tests/probe-srv-wt-stale-bind.sh" "$T/r/tests/"
 }
@@ -35,10 +35,19 @@ P
 }
 fresh; if probe; then echo "baseline: green"; else echo "baseline: RED (stop)"; tail -5 "$T/probe.log"; exit 1; fi
 m "the device is not compared"        '    if md[2] == mb[2] and under(' '    if under('
-m "the mount root is not joined"      '    rel = "" if path == m[0] else path[len(m[0]):].lstrip("/")' '    return path
+m "the mount root is not joined"      '    rel = "" if path == m[4] else path[len(m[4]):].lstrip("/")' '    return path
     rel = ""'
-m "the first mount point holding it"  'if under(path, m[0]) and (best is None or len(m[0]) >= len(best[0])):' 'if under(path, m[0]) and best is None:'
-m "the earlier line wins a tie"       'if under(path, m[0]) and (best is None or len(m[0]) >= len(best[0])):' 'if under(path, m[0]) and (best is None or len(m[0]) > len(best[0])):'
 m "only the mount point is compared"  '    if md[2] == mb[2] and under(on_device(d, md), on_device(BASE[0], mb)):' '    if md[2] == mb[2] and under(d, BASE[0]):'
+# #648 r1: the mount TREE, overlays, and a view refused by design
+m "the parent is not followed"        '                if r[1] == cur[0] and r[4] == point and r[0] != cur[0]:' '                if r[4] == point and r[0] != cur[0]:'
+m "one mount per point (no stacking)" '            seen.add(nxt[0])
+            cur = nxt' '            seen.add(nxt[0])
+            cur = nxt
+            break'
+m "an overlay's upper dir is not followed" '    if md[5] == "overlay":' '    if False:'
+m "a view refused by design stops the process" '                    continue   # this view only' '                    break   # this view only'
+# no mutant for "the earlier sibling wins a tie" (two mounts with one parent at one point need propagation, which the
+# probe does not make) nor for following an upper dir through a second overlay (no nested overlay in the probe): both
+# are named in the testing log as not covered
 echo "perturb srv-wt-stale-bind: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

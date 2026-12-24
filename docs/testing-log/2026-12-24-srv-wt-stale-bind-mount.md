@@ -61,6 +61,43 @@ stays as the cheaper first guard. "An uninspectable cwd is no use" was the same 
 skipped". The whole harness at 20952b31 gave 175 red, 1 still green and 2 not applied: those are the three named here.
 After the fixes, the repointed mutant and the one it folds into are red.
 
-**Not covered:** a mount made between the table's read and the write (the stated residual race, as for links); a
+**Review round 1 (#648, CHANGES, 7 points), each fixed red first:**
+1. A tmpfs hidden under a bind of `<base>/sub` laid over its parent was still in the table, and the longest mount point
+   picked it. `mount_of()` now walks the mount tree: from the root mount, at each leading part of the path, the child
+   of the current mount at that point, followed while one is stacked on it. Probe case "hidden".
+2. A base whose parent the user cannot search skipped the mount check: it returned before reading the table. The
+   base is no longer stat'ed for this check. Hermetic: such a base with an unreadable table publishes nothing (rc 1);
+   with the real table the measurer's own stat fail is published (control). Probe case "locked": `<locked>/wt/sub`
+   bound onto the checks dir is refused.
+3. An overlay whose upper dir is `<base>/sub` has its own device, so the device check passed it, and its writes land
+   in the base. The overlay's upper dir (from its super options) is now followed: refused when it is at or under the
+   base, or reaches it through another mount or overlay (up to 8 deep). Probe case "overlay", plus a control overlay
+   whose upper dir is outside the base (its list lands there).
+4. The parser accepted malformed lines. Every line must now be exactly the kernel's shape: numeric ids, major:minor,
+   a path mount point, options, optional fields, `-`, then exactly fs type, source and super options. A table cut
+   short also refuses. Hermetic: six malformed lines (three were red before), a two-line table missing its final
+   newline, and a control with optional fields and an escaped ` - ` in a path.
+5. A view refused by design stopped the scan of the process's other views. Now only that view is skipped. Probe case
+   "thread": a leader holding CAP_WAKE_ALARM (ambient, via `setpriv`) and a worker thread with no capabilities working
+   in a candidate (`tests/lib/probe_thread_holder.py`). The candidate is held; an unheld old dir in the same run is
+   listed (control).
+6. `/proc/<pid>/cwd` is checked with PTRACE_MODE_READ_FSCREDS, which compares the target's permitted set with the
+   caller's EFFECTIVE set; `refused_by_design()` now reads CapEff. No case or mutant: the suite runs without
+   capabilities, so the two sets are equal there.
+7. Any OSError was classified; now only EACCES and EPERM are. Hermetic: a cwd that is no link (EINVAL) with every
+   capability bit in its status is still unknown (red before).
+
+Probe at the r1 fix: 20 passed, 0 failed. Against the head before it (836fc71c): 7 failed, with 2 entries written in
+`<base>/sub` and 3 in `<locked>/wt/sub`. The probe's mount count now waits up to 30 s after the namespace command for
+sudo's own PAM session to unmount root's runtime dir (`/run/user/0` and a portal on it). That session once made the
+count 57 against 56, and it was back to 56 twenty seconds later. Any line that still differs is printed. Probe mutants
+(7): the device not compared, the mount root not joined, only the mount point compared, the parent not followed, one
+mount per point (no stacking), an overlay's upper dir not followed, a refused view stops the process; all red.
+Hermetic mutants (5): a line with extra fields parses, the ids need not be numbers, a table cut short parses, a base
+that cannot be stat'ed skips the mount check, any cwd error is by design.
+
+**Not covered:** two sibling mounts with one parent at one point (made by propagation; the later line is taken); an upper
+dir that reaches the base through a second overlay (followed in the code, no probe case); the effective-set rule
+(point 6); a mount made between the table's read and the write (the stated residual race, as for links); a
 mount namespace other than the check's own (the table is the reader's view); the probe proves one host's kernel and
 filesystems (ext4 root, tmpfs); the six hermetic bind cases run on no lane host while the sysctl is 1.

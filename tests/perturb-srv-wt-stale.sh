@@ -447,6 +447,23 @@ m "a process with a capability is unknown" $L '    return theirs is not None and
 m "every refused cwd is skipped"         $L '                if not refused_by_design(v, me):
                     unknown += 1' '                if False:
                     unknown += 1'
+# #648 r1 points 2, 4, 7 (point 6, the caller's effective set, has no mutant: the test runs with no capabilities, so
+# permitted and effective are equal there)
+m "a line with extra fields parses"     $L '        if (len(f) != sep + 4 or' '        if (len(f) < sep + 4 or'
+m "the ids need not be numbers"         $L 'or not f[0].isdigit() or not f[1].isdigit() or' 'or'
+m "a table cut short parses"            $L 'or len(data) > MOUNTINFO_CAP or not data.endswith(b"\n"):' 'or len(data) > MOUNTINFO_CAP:'
+m "a base that cannot be stat'ed skips the mount check" $L '    if not BASE:
+        return ""
+    if table is None:' '    if not BASE:
+        return ""
+    try:
+        os.stat(BASE[0])
+    except OSError:
+        return ""
+    if table is None:'
+m "any cwd error is by design"          $L '    if err.errno not in (errno.EACCES, errno.EPERM):
+        return False
+' ''
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
