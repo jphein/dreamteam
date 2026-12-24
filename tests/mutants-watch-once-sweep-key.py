@@ -7,7 +7,8 @@ KEY = r"""sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/^(\[sweep\
 M = [
     ("W1-sweep-key-not-folded", '    "[sweep] "*) key=$(printf \'%s\' "$key" | ' + KEY + ') ;;', '    "[sweep] "*) : ;;'),
     ("W2-every-number-folded", KEY, "sed -E 's/[0-9]+/N/g'"),
-    ("W3-every-source-folded", '    "[sweep] "*) key=', '    *) key='),
+    # W3 (the [sweep] case guard removed, every source folded) is EQUIVALENT since xreview r3/r4 anchored both folds with ^\[sweep\]:
+    # a non-sweep line cannot match either expression, so the guard is belt and braces. W7 and W11 cover the anchors themselves.
     ("W4-min-ago-not-folded", r"; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/'", "'"),
     ("W11-min-ago-fold-on-any-sweep-line", r"s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/", r"s/\(tried [0-9]+ min ago\)$/(tried N min ago)/"),
     ("W5-percentage-not-folded", r"'s/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; ", "'"),
