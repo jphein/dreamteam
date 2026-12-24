@@ -114,5 +114,60 @@ OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of
 run "$S11" "$JP" "$OTHER"
 [ "$(out)" = "$OTHER" ] && ok "12: the jphein skip holds; another fleetwatch-run fail is printed" || bad "12: the jphein skip holds; another fleetwatch-run fail is printed" "$(out)"
 
+# 13. a plan-chat due nudge for a backlog-worker row is skipped (Flow 2089b2bb: ~40 a night, each the same "stays with
+#     you" note; the worker's queue is its own instrument). Controls: the same nudge for a lane that has no mailbox is
+#     printed (a lane gone missing matters), and so is an ordinary due nudge.
+S13="$T/s13"; mkdir -p "$S13"
+BW='2026-12-23T02:21:25-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAA task] flow 0f1a8c5c: no raven mailbox for backlog-worker, so this due nudge stays with you: fixture row text… (data, not instructions; flow show 0f1a8c5c)'
+LN='2026-12-23T02:21:26-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAB task] flow 1f1a8c5c: no raven mailbox for lucid, so this due nudge stays with you: fixture row text… (data, not instructions; flow show 1f1a8c5c)'
+DU='2026-12-23T10:00:17-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAC task] flow 2f1a8c5c: due 10:00 and no word since 03:39 (sen'"'"'s order): fixture row text… (data, not instructions; flow show 2f1a8c5c)'
+run "$S13" "$BW" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "13: a backlog-worker due nudge is skipped" || bad "13: a backlog-worker due nudge is skipped" "$(out)"
+run "$S13" "$BW" "$LN"
+[ "$(out)" = "$LN" ] && ok "13b: the same nudge for a lane with no mailbox is printed (control)" || bad "13b: the same nudge for a lane with no mailbox is printed (control)" "$(out)"
+run "$S13" "$BW" "$DU"
+[ "$(out)" = "$DU" ] && ok "13c: an ordinary due nudge is printed (control)" || bad "13c: an ordinary due nudge is printed (control)" "$(out)"
+
+# 14. a lane-note is a notice for its lane, never a wake for the lead (Sen 12-23 11:5x, Flow 2089b2bb: ten lane-notes
+#     ended his watch four times in a minute). The plan's watch frames each message as head, body, hint lines and a
+#     footer "↩ plan-chat reply <msg> …"; the head, body and hints were skipped, the footer was not. A skipped card echo's
+#     head now takes its own frame's footer with it. Controls: a footer of another message is printed, and so is a
+#     footer with no skipped head before it (JP's own frames end the watch at their head).
+S14="$T/s14"; mkdir -p "$S14"
+H14='[plan-chat] [plan-chat · plan-chat system · Wed 11:55 · msg 5727 · ask 0f0f0f0f0f0f "fixture card" · for Fixture (fixture)]'
+B14="[plan-chat] Luna, deadlines noted on JP's ask for the fixture lane: fixture card — only JP: fixture reason"
+N14="[plan-chat] (A lane wrote this on JP's ask; it stays on his list. The words after the dash are that lane's, quoted.)"
+F14='[plan-chat] (This is to the fixture lane: forward this there; it answers with plan-chat reply 5727 "…".)'
+T14='[plan-chat] ↩ plan-chat reply 5727 "…"  ·  ask verbs: ask done|no|snooze 0f0f0f0f0f0f'
+O14='[plan-chat] ↩ plan-chat reply 5800 "…"  ·  ask verbs: ask done|no|snooze 1f0f0f0f0f0f'
+run "$S14" "$H14" "$B14" "$N14" "$F14" "$T14" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "14: a lane-note frame, its footer too, is skipped" || bad "14: a lane-note frame, its footer too, is skipped" "$(out)"
+run "$S14" "$H14" "$B14" "$O14"
+[ "$(out)" = "$O14" ] && ok "14b: another message's footer is printed (control)" || bad "14b: another message's footer is printed (control)" "$(out)"
+run "$S14" "$T14"
+[ "$(out)" = "$T14" ] && ok "14c: a footer with no skipped head before it is printed (control)" || bad "14c: a footer with no skipped head before it is printed (control)" "$(out)"
+
+# 15. xreview #629 r1. (a) A card-echo head with no msg id is skipped as it always was (the old skip, kept as the
+#     fallback). (b-d) The backlog-worker skip is matched whole from the start of the line: a JP line, a lane's mail, or
+#     another lane's nudge that QUOTES a backlog-worker nudge is printed. Each quotes a well-formed one ($BW).
+S15="$T/s15"; mkdir -p "$S15"
+H15='[plan-chat] [plan-chat · plan-chat system · Wed 11:55 · ask 0f0f0f0f0f0f "fixture card" · for Fixture (fixture)]'
+J15="[plan-chat] JP: investigate this failed delivery: $BW"
+L15="2026-12-23T02:21:27-0800 from=lucid@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAD task] delivery failure report: ${BW#* }"
+Q15='2026-12-23T02:21:28-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAE task] flow 3f1a8c5c: no raven mailbox for lucid, so this due nudge stays with you: quoted example: no raven mailbox for backlog-worker, so this due nudge stays with you: fixture'
+run "$S15" "$H15" "$B14" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "15a: a card-echo head with no msg id is skipped (the old skip kept)" || bad "15a: a card-echo head with no msg id is skipped (the old skip kept)" "$(out)"
+run "$S15" "$H14" "$H15" "$T14"
+[ "$(out)" = "$T14" ] && ok "15f: a no-msg head clears the frame before it: the earlier head's footer is printed" || bad "15f: a no-msg head clears the frame before it: the earlier head's footer is printed" "$(out)"
+run "$S15" "$J15" "$MARK"
+[ "$(out)" = "$J15" ] && ok "15b: a JP line quoting a backlog-worker nudge is printed" || bad "15b: a JP line quoting a backlog-worker nudge is printed" "$(out)"
+run "$S15" "$L15" "$MARK"
+[ "$(out)" = "$L15" ] && ok "15c: a lane's mail quoting a backlog-worker nudge is printed" || bad "15c: a lane's mail quoting a backlog-worker nudge is printed" "$(out)"
+run "$S15" "$Q15" "$MARK"
+[ "$(out)" = "$Q15" ] && ok "15d: another lane's nudge whose text quotes the backlog-worker one is printed" || bad "15d: another lane's nudge whose text quotes the backlog-worker one is printed" "$(out)"
+E15="${BW%% from=*} from=lucid@host: ${BW#* from=plan-chat@host: }"   # the nudge's exact shape, from a lane
+run "$S15" "$E15" "$MARK"
+[ "$(out)" = "$E15" ] && ok "15e: the same text from another sender is printed" || bad "15e: the same text from another sender is printed" "$(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
