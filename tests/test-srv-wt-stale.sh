@@ -711,6 +711,31 @@ rm -f "$T/elink"; printf '#!/bin/bash\nif [ -e "%s" ]; then echo boom >&2; exit 
 printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run_copy PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_ERR="$T/elink/err"; has "the same failing reader with no link keeps its stderr (control)" "$OUT" "(its stderr is in $T/elink/err)"
 cp "$T/lr-saved" "$C/scripts/lane-registry.sh"; rm -rf "$T/elink" "$T/lr-n"
+#     the base itself moved during the run (#640 r6): a reader that renames the base and links its old spelling to the
+#     new place, then fails. The stderr destination is inside the moved dir: the base as given now resolves there, and
+#     its identity is that dir's, so nothing is written into it. The same rename with no link left behind (the spelling
+#     now absent) is caught by identity alone; control: a dir of that name that never was the base keeps the stderr.
+MV="$T/wmv"; rm -rf "$MV" "$MV.moved"; mkdir -p "$MV/a"; cp "$C/scripts/lane-registry.sh" "$T/lr-saved"
+printf '#!/bin/bash\nmv "%s" "%s.moved" && ln -s "%s.moved" "%s"\necho boom >&2; exit 3\n' "$MV" "$MV" "$MV" "$MV" > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_BASE="$MV" DREAMTEAM_SRVWT_ERR="$MV.moved/err"
+has "a base moved and linked during the run, then a failing reader: a fail (#640 r6)" "$OUT" "lane-registry.sh list exit 3"
+hasnt "its stderr is not kept in the moved base (#640 r6)" "$OUT" "(its stderr is in"
+chk "nothing was written into the moved base (#640 r6)" "$(ls -A "$MV.moved" | tr '\n' ' ')" "a "
+rm -rf "$MV" "$MV.moved"; mkdir -p "$MV/a"
+printf '#!/bin/bash\nmv "%s" "%s.moved"\necho boom >&2; exit 3\n' "$MV" "$MV" > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_BASE="$MV" DREAMTEAM_SRVWT_ERR="$MV.moved/err"
+hasnt "a base renamed during the run with no link left: its stderr is not kept in it (#640 r6)" "$OUT" "(its stderr is in"
+chk "nothing was written into the renamed base (#640 r6)" "$(ls -A "$MV.moved" | tr '\n' ' ')" "a "
+rm -rf "$MV" "$MV.moved"; mkdir -p "$MV/a" "$MV.moved"
+printf '#!/bin/bash\necho boom >&2; exit 3\n' > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_BASE="$MV" DREAMTEAM_SRVWT_ERR="$MV.moved/err"
+has "the same failing reader with no move keeps its stderr in that dir (control)" "$OUT" "(its stderr is in $MV.moved/err)"
+cp "$T/lr-saved" "$C/scripts/lane-registry.sh"; rm -rf "$MV" "$MV.moved"
+#     a list dir whose ancestor cannot be searched is unknown at the write's re-check: refused with that reason
+mkdir -p "$T/nop"; chmod 000 "$T/nop"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/nop/sub/list.tsv"; has "a list dir that cannot be checked against the base is refused (#640 r6)" "$OUT" \
+  "fail · the list could not be written (its dir could not be checked against the base)"
+chmod 700 "$T/nop"; rm -rf "$T/nop"
 # (2) an absent base: the list file under it is refused BEFORE the empty list is written, so the base stays absent
 run DREAMTEAM_SRVWT_BASE="$T/absent30" DREAMTEAM_SRVWT_OUT="$T/absent30/results.tsv"
 has "a list file under an absent base is a fail (#640 r3)" "$OUT" "fail · the list file $T/absent30/results.tsv is under $T/absent30: the check never writes there"

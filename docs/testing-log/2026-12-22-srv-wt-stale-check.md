@@ -395,3 +395,22 @@ dropped); two wrapper ones repointed at the function. 140 in all.
   unchanged; control: no link, the list written); a reader that fails after du linked the stderr file's dir into the
   base (no pointer, snapshot unchanged; control: no link, the stderr kept). Red first against 8512429b: 257/4. Suite
   261/0. Two more mutants (each writer's re-check dropped); four repointed at `under_base`. 142 in all.
+
+## Fresh PR #640, cross-model round 6 (CHANGES, one point; round 5's confirmed closed) — the last round #640 may have
+
+- **A base moved during the run slipped the writers' re-check**: each writer resolved its own dir again but compared it
+  with the base as first resolved. A reader that renames the base to `wt.moved`, links `wt` to it and fails leaves a
+  stderr destination `wt.moved/err` outside `…/wt` by text, and the err file was written into the base's own dir (this
+  is a move before the check, not the stated check-to-write race). Each writer now also resolves the base as given
+  again (a base that no longer resolves where it did refuses the write: "the base moved during the run") and walks
+  its dir and that dir's ancestors comparing each one's identity with the base dir's (device, inode), recorded once
+  the base is stat'ed, so the base's own dir is never written in wherever it has gone; an ancestor that cannot be
+  stat'ed for a reason other than absence is unknown and refused. Cases: the move and link with a failing reader (a
+  fail, no stderr pointer, nothing written into the moved dir); the rename with no link left (caught by identity
+  alone); control: a dir of that name that never was the base keeps the stderr; a list dir whose ancestor cannot be
+  searched is refused ("its dir could not be checked against the base").
+
+Red first against a41af79c: 263/4 (the four move cases; the control passes). Suite 268/0. **Mutants:** four new (the
+base not resolved again, the identity walk dropped, the identity never recorded, an unreadable ancestor skipped); the
+list writer's repointed at the new text. The whole harness at a41af79c showed "no base leaves the old list" NOT APPLIED: round 5 put the absent base's empty-list write in a try, so its text moved; repointed at the write alone. 146 in all. Under the round cap (six), a last round that is not MERGE closes
+the PR: this fix is carried by the fresh PR that replaces #640, its findings each listed with its red test.

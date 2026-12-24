@@ -61,8 +61,9 @@ m "no proc table is ok"             $L '        os.listdir(proc)
     except OSError as e:
         return "ok"'
 m "a bad setting is accepted"       $L 'if not re.fullmatch(r"[0-9]{1,9}", raw) or not lo <= int(raw) <= hi:' 'if not re.fullmatch(r"-?[0-9.]{1,9}", raw):'
-m "no base leaves the old list"     $L '        write_list(out_path, [])
-        return "ok", f"no {fbase} on this host"' '        return "ok", f"no {fbase} on this host"'
+m "no base leaves the old list"     $L '            write_list(out_path, [])
+' '            pass
+'   # repointed r6: r5 put the write in a try
 m "owners not counted per owner"    $L '        per[o] = (n + 1, s + mb)' '        per[o] = (1, s + mb)'
 m "a fail carries last list"        $S 'if [ "$st" = fail ]; then unset CHECK_LINE_ITEMS; else' 'if false; then unset CHECK_LINE_ITEMS; else'
 m "no line from the measurer is ok" $S '*) st=fail; fact="the measurer failed (no status line)" ;;' '*) st=ok; fact="the measurer failed (no status line)" ;;'
@@ -357,12 +358,21 @@ m "no re-check before publishing"       $S 'guard || exit 1
 check_line' 'check_line'
 m "the guard skips an absent base"     $L '        if under_base(p):' '        if os.path.exists(base) and under_base(p):'   # repointed r5
 # r5: each writer checks its dir against the base again
-m "the list writer does not check again" $L '    if under_base(out_path):
-        raise OSError(1, "its dir is now under the base")
-' ''
+m "the list writer does not check again" $L '    why = under_base(out_path)
+    if why:
+        raise OSError(1, why)
+' ''   # repointed r6
 m "the stderr writer does not check again" $L '    if under_base(err_path):
         return False
 ' ''
+# r6: a base moved, linked or renamed during the run is seen by each writer
+m "the base as given is not resolved again" $L '        if os.path.realpath(r) not in BASE:' '        if False:'
+m "the base's identity is not walked"   $L '    while BASE_ID:' '    while False:'
+m "the base's identity is never recorded" $L '    BASE_ID[:] = [(st.st_dev, st.st_ino)]
+' ''
+m "an ancestor that cannot be read is skipped" $L '        except OSError:
+            return "its dir could not be checked against the base"' '        except OSError:
+            pass'
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'

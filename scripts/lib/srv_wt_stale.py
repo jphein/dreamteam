@@ -98,19 +98,43 @@ RX_LANE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 RX_LANE_CWD = re.compile(r"/[A-Za-z0-9_./ +@-]*")
 
 
-BASE = []   # the resolved base, set by main(); each writer checks its own dir against it again (xreview #640 r5)
+BASE = []      # the resolved base, set by main(); each writer checks its own dir against it again (xreview #640 r5)
+RAW_BASE = []  # the base as given: resolved again at each write, so a base moved and linked is seen (xreview #640 r6)
+BASE_ID = []   # the base dir's (device, inode) once stat'ed: that dir is never written in, wherever it has moved (r6)
 
 
 def under_base(path):
-    """True when the dir `path` is written in resolves to the base or below it."""
+    """Why the dir `path` is written in must not be written ("" when it may be): it resolves to the base or below it;
+    the base as given no longer resolves where it did (moved during the run); or the dir or one of its ancestors is
+    the base's own dir by identity (renamed during the run). An ancestor that cannot be stat'ed for a reason other than
+    being absent is unknown, and refused."""
     d = os.path.realpath(os.path.dirname(os.path.abspath(path)))
-    return any(under(d, b) for b in BASE)
+    if any(under(d, b) for b in BASE):
+        return "its dir is now under the base"
+    for r in RAW_BASE:
+        if os.path.realpath(r) not in BASE:
+            return "the base moved during the run"
+    p = d
+    while BASE_ID:
+        try:
+            st = os.stat(p)
+            if (st.st_dev, st.st_ino) in BASE_ID:
+                return "its dir is now under the base"
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return "its dir could not be checked against the base"
+        if os.path.dirname(p) == p:
+            break
+        p = os.path.dirname(p)
+    return ""
 
 
 def keep_stderr(err_path, script, data):
     """The reader's stderr (run_reader already held only its first ERR_CAP bytes) to a private file (0600, a temp
     file renamed over the old one). True when it was written; the fact points at it only then. Its dir is checked
-    against the base again first: a link put there during the run is never written through (xreview #640 r5)."""
+    against the base again first: a link put there during the run is never written through (xreview #640 r5), and
+    neither is a base moved, linked or renamed during the run (r6)."""
     if under_base(err_path):
         return False
     try:
@@ -398,9 +422,10 @@ def owner_of(path, name, owners):
 
 def write_list(out_path, rows):
     """owner, MiB, name, why per row, largest first within an owner; a temp file renamed over the old list. Its dir is
-    checked against the base again first, like the stderr file's (xreview #640 r5)."""
-    if under_base(out_path):
-        raise OSError(1, "its dir is now under the base")
+    checked against the base again first, like the stderr file's (xreview #640 r5, r6)."""
+    why = under_base(out_path)
+    if why:
+        raise OSError(1, why)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out_path), prefix=".srv-wt-stale.")
     with os.fdopen(fd, "w") as fh:
@@ -490,7 +515,7 @@ def main():
     # otherwise be created by the empty list's write) and before any reader can write its stderr (xreview #640 r2, r3).
     # Each destination's dir is resolved, so an alias of the base counts. The publisher's checks dir is the wrapper's
     # to check, before this runs at all (r4): a fail line published there would be a write under the base too.
-    BASE[:] = [base]
+    BASE[:], RAW_BASE[:], BASE_ID[:] = [base], [raw_base], []
     for what, p in (("list file", out_path), ("stderr file", err_path)):
         if under_base(p):
             return "fail", f"the {what} {field(p)} is under {fbase}: the check never writes there"
@@ -519,6 +544,7 @@ def main():
         return "fail", f"{fbase} is not a directory"
     if st_raw is None or (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
         return "fail", f"{field(raw_base)} and its resolved path {fbase} are not the same dir"
+    BASE_ID[:] = [(st.st_dev, st.st_ino)]
     try:
         names = sorted(os.listdir(base))
         os.listdir(proc)
