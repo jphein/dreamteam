@@ -6,7 +6,9 @@
 # host), by lead.session; another host's file by Syncthing's record; changed within the quiet window; held open by a
 # process; palace 0 drawers, palace unreachable, mining lag over the bound; free space at the archive under the
 # floor; a copy that does not match; a source that changed after the copy; a name already at the archive with other
-# content; a symlinked transcript. A remote destination goes over ssh (stubbed); usage errors are 2.
+# content; a symlinked transcript. A remote destination goes over ssh (stubbed); usage errors are 2. After a move the
+# local Syncthing is asked once to scan the removed file and its marker (stubbed; the real st_origin.py --scan request
+# against a loopback stand-in), never on a dry run or a failed move, and a scan that fails leaves the move done.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/transcript-archive.sh"
 pass=0; fail=0
@@ -45,6 +47,16 @@ case "$*" in rsync\ --server*) exec bash -c "$*";; esac   # rsync's own channel:
 [ "$n" = 1 ] || [ "${TA_TEST_SSH_EATS:-0}" = 0 ] || cat > /dev/null   # real ssh forwards (reads) its stdin unless -n
 exec bash -c "$*" < /dev/null
 EOF
+# Syncthing scan stub (TA_SCAN_CMD): logs its argv on one line, then whether the source and its marker exist at the
+# moment of the call; exits $TA_TEST_SCAN_RC (default 0). Never the real Syncthing.
+cat > "$T/bin/st-scan" <<'EOF'
+#!/usr/bin/env bash
+src=""; a=("$@"); for ((i = 0; i < ${#a[@]}; i++)); do [ "${a[i]}" != --src ] || src=${a[i+1]}; done
+{ echo "argv: $*"
+  for r in "$@"; do case "$r" in */*.jsonl) [ -e "$src/$r" ] && echo "exists $r" || echo "gone $r";; */*.archived) [ -e "$src/$r" ] && echo "exists $r" || echo "gone $r";; esac; done
+} >> "$TA_TEST_SCANLOG"
+exit "${TA_TEST_SCAN_RC:-0}"
+EOF
 chmod +x "$T/bin/"*
 
 setup() {   # fresh tree: src/<proj>/<sid>.jsonl of $2 bytes (default 300), old enough, mined
@@ -55,13 +67,14 @@ setup() {   # fresh tree: src/<proj>/<sid>.jsonl of $2 bytes (default 300), old 
   head -c "${2:-300}" /dev/urandom | base64 -w0 > "$F"; echo >> "$F"
   touch -d '3 days ago' "$F"
   printf '{"exists":true,"drawers":12,"lag_s":0}\n' > "$C/palace/$SID.jsonl.json"
-  : > "$C/reg"; : > "$C/sshlog"
+  : > "$C/reg"; : > "$C/sshlog"; : > "$C/scanlog"
 }
 run() {   # run the script with the case's seams; output in $OUT, status in $RC
   OUT=$(env PATH="$T/bin:$PATH" TA_MIN_FREE_GB=0 TA_TEST_PALACE="$C/palace" TA_TEST_REG="$C/reg" TA_TEST_SSHLOG="$C/sshlog" \
     TA_SRC="$C/src" TA_DEST="${DEST:-$C/dest}" TA_HOST=hostx TA_MIN_BYTES=100 TA_ORIGIN=off \
     TA_PALACE_ENV="$C/penv" TA_PALACE_URL=http://palace.test TA_SESSIONS="$C/sessions" TA_LEAD_SESSION="$C/state/lead.session" \
-    TA_REGISTRY="$T/bin/lane-registry" TA_LOCK="$C/lock" ${EXTRA_ENV:-} bash "$S" "$@" < /dev/null 2>&1); RC=$?
+    TA_REGISTRY="$T/bin/lane-registry" TA_LOCK="$C/lock" TA_SCAN_CMD="${SCAN_CMD-$T/bin/st-scan}" TA_TEST_SCANLOG="$C/scanlog" \
+    ${EXTRA_ENV:-} bash "$S" "$@" < /dev/null 2>&1); RC=$?
 }
 printf 'PALACE_API_KEY=k\n' > "$T/penv0"
 fresh() { setup "$@"; cp "$T/penv0" "$C/penv"; }
@@ -76,6 +89,7 @@ run
 if [ "$RC" = 0 ] && [ -f "$F" ] && [ -z "$(ls -A "$C/dest")" ] && grep -q "would archive .*$SID.jsonl" <<<"$OUT" \
    && grep -q 'dry run' <<<"$OUT"; then ok "dry run is the default: listed, nothing copied or removed"
 else bad "dry default (rc=$RC) $OUT"; fi
+[ ! -s "$C/scanlog" ] && ok "dry run: no Syncthing scan asked" || bad "dry run asked a scan: $(cat "$C/scanlog")"
 
 # 2. --real moves it
 fresh real
@@ -86,6 +100,23 @@ if [ "$RC" = 0 ] && [ ! -e "$F" ] && [ -f "$D" ] && [ "$(sha256sum < "$D" | cut 
    && [ -f "$F.archived" ] && [ "$(wc -l < "$F.archived")" = 1 ] && grep -q "$want" "$F.archived" \
    && grep -q "archived .*$SID.jsonl" <<<"$OUT"; then ok "--real: copied, sha256 proven, marker, source removed"
 else bad "--real move (rc=$RC) $OUT"; fi
+# 2b. after the move the local Syncthing is asked to scan the removed file and its marker, once, after the removal:
+# other hosts would otherwise keep the file until their next rescan (Flow row 637922f6)
+if [ "$(grep -c '^argv:' "$C/scanlog")" = 1 ] && grep -q -- "^argv: .*--src $C/src " "$C/scanlog" \
+   && grep -qx "gone -p-one/$SID.jsonl" "$C/scanlog" && grep -qx "exists -p-one/$SID.jsonl.archived" "$C/scanlog" \
+   && grep -qi "syncthing.*scan" <<<"$OUT"; then ok "--real: Syncthing asked once to scan the removed file and its marker, after the removal"
+else bad "scan after the move (rc=$RC): $(cat "$C/scanlog") | $OUT"; fi
+# 2c. the scan cannot be asked: the move stands (rc 0), and the line says other hosts wait for their rescan
+fresh scanfail
+EXTRA_ENV="TA_TEST_SCAN_RC=1" run --real; EXTRA_ENV=""
+if [ "$RC" = 0 ] && [ ! -e "$F" ] && [ -f "$F.archived" ] && grep -q '^argv:' "$C/scanlog" && grep -q "next rescan" <<<"$OUT" \
+   && grep -q "1 archived" <<<"$OUT"; then ok "a scan that fails leaves the move done (rc 0) and says other hosts wait for their rescan"
+else bad "scan failure (rc=$RC): $(cat "$C/scanlog") | $OUT"; fi
+# 2d. TA_SCAN=off: no scan asked (control for the seam)
+fresh scanoff
+EXTRA_ENV="TA_SCAN=off" run --real; EXTRA_ENV=""
+if [ "$RC" = 0 ] && [ ! -e "$F" ] && [ ! -s "$C/scanlog" ]; then ok "TA_SCAN=off: moved, no scan asked"
+else bad "scan off (rc=$RC): $(cat "$C/scanlog") | $OUT"; fi
 
 # 3. under the size floor: not a candidate
 fresh small 30
@@ -177,6 +208,7 @@ chmod +x "$T/bin/rsync-bad"
 EXTRA_ENV="TA_RSYNC=$T/bin/rsync-bad" run --real; EXTRA_ENV=""
 if [ -f "$F" ] && [ ! -e "$F.archived" ] && [ "$RC" = 1 ] && grep -q "sha256" <<<"$OUT"; then ok "a copy that does not match keeps the source (rc 1)"
 else bad "mismatch (rc=$RC) $OUT"; fi
+[ ! -s "$C/scanlog" ] && ok "a failed move asks no Syncthing scan" || bad "failed move asked a scan: $(cat "$C/scanlog")"
 
 # 13. the source changed after the copy
 fresh grew
@@ -241,6 +273,56 @@ print(sum(f(d, me) == w for d, w in cases), len(cases), o(g(me, [B + ":1", me + 
 PY
 )
 [ "$lw" = "7 7 False" ] && ok "last writer: modifiedBy me keeps a mixed vector, the strict rule still refuses it (7/7)" || bad "last-writer table: $lw"
+
+# 16e. the real scan request (st_origin.py --scan, the default TA_SCAN_CMD) against a stand-in Syncthing on loopback:
+# one POST /rest/db/scan with the folder id, one sub per path (the folder's prefix in front), the API key in a header.
+cat > "$T/st.py" <<'PY'
+import http.server, os, sys
+d = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def _rec(self):
+        with open(f"{d}/reqs", "a") as f:
+            f.write(f"{self.command} {self.path} key={self.headers.get('X-API-Key', '<none>')}\n")
+        code = 500 if os.path.exists(f"{d}/fail") else 200
+        self.send_response(code); self.send_header("Content-Length", "0"); self.end_headers()
+    do_GET = do_POST = _rec
+    def log_message(self, *a):
+        pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(f"{d}/port.tmp", "w") as f:
+    f.write(str(s.server_port))
+os.rename(f"{d}/port.tmp", f"{d}/port")
+s.serve_forever()
+PY
+mkdir -p "$T/st"; python3 -I "$T/st.py" "$T/st" & STPID=$!
+for _ in $(seq 200); do [ -s "$T/st/port" ] && break; sleep 0.025; done
+STPORT=$(cat "$T/st/port" 2>/dev/null || true)
+stcfg() {   # $1 folder path
+  printf '<configuration><folder id="claude-x" path="%s"></folder><gui tls="false"><address>127.0.0.1:%s</address><apikey>fixture-st-key</apikey></gui></configuration>\n' "$1" "$STPORT" > "$C/st.xml"
+}
+fresh streal; stcfg "$C"; rm -f "$T/st/reqs"
+SCAN_CMD="" EXTRA_ENV="TRANSCRIPTS_ST_CONFIG=$C/st.xml" run --real; unset SCAN_CMD
+want="POST /rest/db/scan?folder=claude-x&sub=src%2F-p-one%2F$SID.jsonl&sub=src%2F-p-one%2F$SID.jsonl.archived key=fixture-st-key"
+if [ -n "$STPORT" ] && [ "$RC" = 0 ] && [ ! -e "$F" ] && [ "$(cat "$T/st/reqs" 2>/dev/null)" = "$want" ]; then
+  ok "the default scan: one POST /rest/db/scan, folder id, both paths under the folder's prefix, key in the header"
+else bad "real scan (port=$STPORT rc=$RC): $(cat "$T/st/reqs" 2>&1) | $OUT"; fi
+# Syncthing answers 500: the move stands, the line says the scan was not asked
+fresh stfail; stcfg "$C"; rm -f "$T/st/reqs"; : > "$T/st/fail"
+SCAN_CMD="" EXTRA_ENV="TRANSCRIPTS_ST_CONFIG=$C/st.xml" run --real; unset SCAN_CMD; rm -f "$T/st/fail"
+if [ "$RC" = 0 ] && [ ! -e "$F" ] && grep -q '^POST /rest/db/scan' "$T/st/reqs" 2>/dev/null && grep -q "next rescan" <<<"$OUT"; then
+  ok "Syncthing refusing the scan leaves the move done and says so"
+else bad "scan 500 (rc=$RC): $(cat "$T/st/reqs" 2>&1) | $OUT"; fi
+# the source lies in no Syncthing folder: no request at all (control: the same server, another folder path)
+fresh stnofolder; stcfg "$T/elsewhere"; rm -f "$T/st/reqs"
+SCAN_CMD="" EXTRA_ENV="TRANSCRIPTS_ST_CONFIG=$C/st.xml" run --real; unset SCAN_CMD
+if [ "$RC" = 0 ] && [ ! -e "$F" ] && [ ! -e "$T/st/reqs" ]; then ok "a source in no Syncthing folder: moved, no scan request"
+else bad "nofolder scan (rc=$RC): $(cat "$T/st/reqs" 2>&1) | $OUT"; fi
+# a path that climbs out of the folder is never sent
+rm -f "$T/st/reqs"; stcfg "$C"
+o=$(TRANSCRIPTS_ST_CONFIG="$C/st.xml" python3 -I "$R/scripts/lib/st_origin.py" --scan --src "$C/src" -- "../x.jsonl" 2>&1); r=$?
+if [ "$r" != 0 ] && [ ! -e "$T/st/reqs" ]; then ok "a scan path with .. is refused, nothing sent"
+else bad "scan .. (rc=$r): $o $(cat "$T/st/reqs" 2>&1)"; fi
+kill "$STPID" 2>/dev/null; wait "$STPID" 2>/dev/null
 
 # 17. usage
 fresh usage

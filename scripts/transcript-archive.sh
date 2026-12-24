@@ -26,14 +26,17 @@
 # have the size and mtime it had before the copy, and must still be not live and closed; then a 1-line marker
 # `<session id>.jsonl.archived` (when, where, sha256, size, drawers) is written beside it, and only then is the source
 # removed. A different file of that name already at the archive is never overwritten. Nothing is ever deleted at
-# the archive, and no source is removed without its copy proven.
+# the archive, and no source is removed without its copy proven. After the removal the local Syncthing is asked to
+# scan the file and its marker (`st_origin.py --scan`: one POST /rest/db/scan), so the other hosts drop it now and
+# not at their next rescan; a scan that cannot be asked is a line in the output, never a failed move (Flow 637922f6).
 #
 # Lines: `keep <path>: <reason>` · `would archive <path> → <dest> (<MB>)` · `archived <path> → <dest> (<MB>, sha256 …)` ·
 #        `FAILED <path>: <why>: kept`. The last line counts them.
 # Exit: 0 done (dry or real, every move that was tried proven); 1 some move failed or the origin/registry could not
 # be read; 2 usage; 75 another run holds the lock.
 # Seams (tests): TA_SRC TA_DEST TA_CONFIG TA_HOST TA_MIN_BYTES TA_QUIET_S TA_MAX_LAG_S TA_MIN_FREE_GB TA_PALACE_URL TA_PALACE_ENV
-# TA_SESSIONS TA_LEAD_SESSION TA_REGISTRY TA_ORIGIN (syncthing|off) TA_ORIGIN_CMD TA_RSYNC TA_LOCK TA_PROC TA_DEST_TIMEOUT.
+# TA_SESSIONS TA_LEAD_SESSION TA_REGISTRY TA_ORIGIN (syncthing|off) TA_ORIGIN_CMD TA_RSYNC TA_LOCK TA_PROC TA_DEST_TIMEOUT
+# TA_SCAN (on|off) TA_SCAN_CMD.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="${TA_SRC:-$HOME/.claude/projects}"
@@ -53,6 +56,8 @@ RSYNC="${TA_RSYNC:-rsync}"
 LOCK="${TA_LOCK:-$HOME/.cache/transcript-archive.lock}"
 PROC="${TA_PROC:-/proc}"
 DTO="${TA_DEST_TIMEOUT:-60}"
+SCAN="${TA_SCAN:-on}"
+SCAN_CMD="${TA_SCAN_CMD:-python3 -I $ROOT/scripts/lib/st_origin.py --scan}"   # given --src <src> -- <rel>...
 REAL=0
 
 usage() { echo "usage: transcript-archive.sh [--real]   (dry run is the default)" >&2; exit 2; }
@@ -227,6 +232,14 @@ while IFS= read -r -d '' -u 3 rec; do   # the list on fd 3: nothing in the loop 
     && mv -f -- "$tmk" "$mk" || { say "FAILED $f: the marker could not be written: kept"; nfail=$((nfail + 1)); continue; }
   rm -f -- "$f" || { say "FAILED $f: copied and marked, but the source could not be removed"; nfail=$((nfail + 1)); continue; }
   say "archived $f → $shown ($(mb "$s0") MB, sha256 ${lsha:0:12}…)"; ndone=$((ndone + 1))
+  # Tell the local Syncthing now, so the removal (and the marker) reach the other hosts at once, not at the next
+  # rescan. The move is done either way: a scan that cannot be asked is said, never a failure.
+  if [ "$SCAN" != off ]; then
+    # shellcheck disable=SC2086
+    if sc=$(timeout -k 2 40 $SCAN_CMD --src "$SRC" -- "$rel" "$rel.archived" < /dev/null 2>/dev/null); then
+      say "  Syncthing scan of $rel: ${sc:-asked}"
+    else say "  Syncthing scan of $rel not asked (${sc:-no answer}): other hosts drop it at their next rescan"; fi
+  fi
 done 3< "$cands"
 
 [ "$nfail" -eq 0 ] || rc=1
