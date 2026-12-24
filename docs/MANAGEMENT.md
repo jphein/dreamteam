@@ -158,6 +158,13 @@ lead's sweep reads every pane, its own included, for that dialog and reports it 
 claude-config #175, tracked on Flow row `443f55aa`. Until (2) is merged the detection is the owner noticing, which
 is the failure this rule exists to end.
 
+**Tested 2026-12-19 13:08-13:10** (friction row of 2026-12-03 08:22). With the lead at its pane (bypass,
+`crossSessionInbound` accept) and the lead watching, morpheus-raven (bypass) sent one message per path: `raven send`,
+`agent-mail send` (it took the raven path), and, for the test only, SendMessage to the lead's raven socket. All three
+arrived injected with no dialog. So with both sessions in one mode nothing prompts; the 12-03 dialog fits the
+mode mismatch named above, which the test did not repeat. (3) The lane style now says the lead and the lanes are
+started in one permission mode, and a lane in another mode says so to the lead once by raven.
+
 ## Sources
 
 1. Andrew S. Grove, *High Output Management*, Random House, 1983 (leverage, task-relevant maturity, indicators, one-on-ones).

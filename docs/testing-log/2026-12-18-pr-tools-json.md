@@ -16,4 +16,11 @@ The comparison caught a usage line that had gained `[--json]`; it was restored t
 green: test-pr-tools 74, test-pr-merge-stamp, test-overnight-guarded 236, test-no-poll-guard 92 (1 skipped),
 test-overnight-workflow 13. Mutants: 17, each on a fresh copy, 17 red.
 
+**After merging main (aeb6caf, 2026-12-24):** main's pr-merge.sh had gained `--gate-rc/--suite/--ran-on`, a stamp on
+every merge read twice, a validated compare file list and a checked merge answer. The `--json` delta was ported onto it:
+the pre-scan skips the new valued options' arguments, `stamp` is `found|missing` (every merge needs one now), and new
+reasons `head_unreadable`, `stamp_gone`. The test's fixtures follow main's rules (40-hex shas, a stamp comment on each
+merging PR) and its comparison base is aeb6caf. Green 64/64, the 28 comparisons identical; test-pr-tools 85,
+test-pr-merge-stamp all ok, test-pr-merge-local-gate 31.
+
 **Not covered:** a real GitHub call (gh is a stub serving fixtures through the real jq); cascade's `--rebase` path under `--json`.

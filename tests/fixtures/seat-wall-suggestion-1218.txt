@@ -1,0 +1,12 @@
+● Your usage limit was reached, so I'm stopping here.
+
+  No subagents are running.
+
+✻ Sautéed for 33s · done 7:12 PM · 1 shell still running
+                                                                      ✔ Update installed · Restart to update
+────────────────────────────────────────────────────────────
+❯ [2mopen the friction docs PR now[0m
+────────────────────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets 10pm · clau.de/wrap-up
+  Opus 5.5 · effort:high · ctx 22% (87k/1M) · 🕯 0 procs · 27330MiB free
+  ⏵⏵ bypass permissions on · 10 background tasks · ↓ to manage
