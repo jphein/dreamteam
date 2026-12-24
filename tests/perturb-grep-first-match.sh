@@ -59,7 +59,7 @@ mutate "backticks in \"…\" are not tracked"  "$G" $'            if c == "`":\n
 mutate "a ) closes a backtick"             "$G" '        elif c == ")" and top in CODE:' '        elif c == ")" and stack:'
 mutate "a link to the suite is skipped"    "$G" '    if self_path and os.path.abspath(path) == self_path:' '    if self_path and os.path.realpath(path) == os.path.realpath(self_path):'
 mutate "head -12 counts as head -1"        "$G" $'0*1)(?=[\\s|;&)}`\\"\']|$)"' $'0*1)(?=[0-9\\s|;&)}`\\"\']|$)"'
-mutate "|& is not a pipe into head"        "$G" 'grep\b.*\|&?" + PREFIX' 'grep\b.*\|" + PREFIX'
+mutate "|& is not a pipe into head"        "$G" 'grep(?=\s).*\|&?" + PREFIX' 'grep(?=\s).*\|" + PREFIX'   # repointed #647 r4
 mutate "head -n1 (no space) is missed"     "$G" '-(?:n\s*\+?0*1|0*1)' '-(?:n\s+\+?0*1|0*1)'
 mutate "a grep bounded by -m1 is excused"  "$G" '        m = SHAPE.search(REDIR.sub(lambda r: " " * len(r.group()), code))' '        m = None if re.search(r"grep -m1\b", code) else SHAPE.search(REDIR.sub(lambda r: " " * len(r.group()), code))'
 mutate "\${ … } is not a context"          "$G" $'        elif text.startswith("${", i):\n            stack.append(("${", line))' $'        elif False:\n            stack.append(("${", line))'
@@ -100,12 +100,14 @@ mutate "--split-string= is not split"     "$G" '        if a.startswith("--split
 mutate "an attached -C operand skips a word" "$G" 'step = 1 if a[j + 1:] else 2' 'step = 2'   # #647 r3
 mutate "NAME=VALUE is the program"         "$G" '        if "=" in a:' '        if False:'   # #647 r3
 mutate "a nested \${ is not held"           "$G" $'            if text.startswith("${", i):\n                stack.append((top, line));' $'            if False:\n                stack.append((top, line));'   # #647 r3
-mutate "no listing floor"                  "$G" '  [ "$nsh" -ge "$fsh" ] && [ "$nts" -ge "$fts" ] || return 5' '  :'   # #647 r3
+mutate "grep ends at any word boundary"    "$G" 'grep(?=\s).*\|&?' 'grep\b.*\|&?'   # #647 r4 defect
+mutate "env -S keeps a quoted word"        "$G" '(env_command(rest) or "").strip("\"'"'"'")' '(env_command(rest) or "")'   # #647 r4 defect
+mutate "no listing floor"                "$G" '  [ "$nsh" -ge "$fsh" ] && [ "$nts" -ge "$fts" ] || return 5' '  :'   # #647 r3
 mutate "u or C only first in a cluster"   "$G" '                if c in "uC":' '                if c in "uC" and j == 1:'   # #647 r2
 mutate "--lines missed"                    "$G" '|--lines(?:=|\s+)\+?0*1)' ')'
 mutate "a .py name wins over the shebang"  "$G" $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m:' $'    m = re.match(r"#!\\s*(\\S+)([^\\n]*)", text)\n    if m and not path.endswith(".py"):'
 mutate "python anywhere in the shebang"    "$G" '        return re.fullmatch(r"python[0-9.]*", prog) is not None' '        return "python" in m.group(0)'
-mutate "env options are not skipped"       "$G" '            prog = os.path.basename(env_command(rest) or "")' '            rest = [a for a in rest if not a.startswith("-") and "=" not in a]; prog = os.path.basename(rest[0]) if rest else ""'
+mutate "env options are not skipped"       "$G" '            prog = os.path.basename((env_command(rest) or "").strip("\"'"'"'"))   # env -S "python3": a quoted word' '            rest = [a for a in rest if not a.startswith("-") and "=" not in a]; prog = os.path.basename(rest[0]) if rest else ""'   # repointed #647 r4
 mutate "env -u / -C take no operand"       "$G" '                if c in "uC":' '                if False:'
 mutate "a hit is at its command's start"   "$G" '            hits.append(max(ln for k, ln in at if k <= m.start()))' '            hits.append(at[0][1])'
 mutate "the boundary widened (a path, \\head)" "$G" 'PREFIX + r"\s*head" + OPTS' 'PREFIX + r"\s*(?:/usr/bin/|\\)?head" + OPTS'

@@ -394,3 +394,20 @@ count was read: 11 PASS lines for 11 checks.
 
 Red first: the four mutants still green against the previous test file, red here. Fixture 233 lines, 168 found.
 Suite 11/0. 88 mutants.
+
+## #647 cross-model round 4 (CHANGES): the two defects; the rounds stop here (lead's ruling)
+
+Round 3's four points confirmed closed. Round 4 listed about forty more unpinned docstring promises and two real
+defects. By the lead's ruling (a test-only PR owes no review round; a reviewer that finds forty unpinned promises per
+round on a lint's docstrings is not a path to MERGE) the rounds stop: the two defects are fixed red first, and the
+docstrings are trimmed to what the tests pin (next commit), every unpinned form named as a limit.
+
+- **Over-reporting**: `grep\b` let `grep-helper`, `grep''` and `grep""` through as a grep word. The claim excludes
+  another name and a quoted spelling of the name. A grep word now needs whitespace after it (`grep(?=\s)`). Fixture
+  lines 234–236, each not found. Mutant "grep ends at any word boundary".
+- **`env -S "python3"`**: the shebang's words keep their quotes, so the interpreter read as `"python3"` and the file
+  as shell. The word's quotes are now stripped. Synthetic `scripts/envsq`, `#!/usr/bin/env -S "python3" -u`: Python,
+  line 3 only. Mutant "env -S keeps a quoted word".
+
+Red first: 9/2 against the previous lint (the fixture and the scan control), 11/0 after. Fixture 236 lines, 168 found.
+90 mutants.
