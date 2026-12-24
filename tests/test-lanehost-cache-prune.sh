@@ -45,7 +45,8 @@ mkorigin() { git init -q --bare "$TMP/origin.git"; git clone -q "$TMP/origin.git
 clone() { git clone -q "$TMP/origin.git" "$WT/$1" 2>/dev/null; }
 
 setup() {   # a fresh work dir with one entry per case; every entry old unless the case says otherwise
-  rm -rf "$TMP/wt" "$TMP/origin.git" "$TMP/seed" "$TMP/calls" "$TMP/free" "$TMP"/fail-* "$TMP/df-fail" "$TMP/keep" "$TMP/checks"
+  rm -rf "$TMP/wt" "$TMP/origin.git" "$TMP/seed" "$TMP/calls" "$TMP/free" "$TMP"/fail-* "$TMP/df-fail" "$TMP/keep" "$TMP/checks" "$TMP/reg"
+  : > "$TMP/lanes"   # no lane registered: each case that needs one writes its records (lane-registry.sh list --all)
   WT="$TMP/wt"; mkdir -p "$WT"; mkorigin
   clone eligible
   clone dirty;     echo x > "$WT/dirty/new-untracked"
@@ -71,7 +72,7 @@ setup() {   # a fresh work dir with one entry per case; every entry old unless t
   # recent's push moved origin/main: everyone else stays old and their HEAD is still on origin/main's history
   printf '%s\n' "$WT/kept" > "$TMP/keep"
 }
-run() { PRUNE_WT="$WT" PRUNE_KEEP="$TMP/keep" PRUNE_DAYS=14 PRUNE_WARN_GIB=15 bash "$S" "$@" > "$TMP/out" 2>&1; RC=$?; LINE=$(grep '^CHECK ' "$TMP/out" | tail -n 1); }
+run() { PRUNE_LANES="${LANES-$TMP/lanes}" PRUNE_WT="$WT" PRUNE_KEEP="$TMP/keep" PRUNE_DAYS=14 PRUNE_WARN_GIB=15 bash "$S" "$@" > "$TMP/out" 2>&1; RC=$?; LINE=$(grep '^CHECK ' "$TMP/out" | tail -n 1); }
 has() { [ -e "$WT/$1" ] || [ -L "$WT/$1" ]; }
 busy_on() { ( cd "$WT/busy" && exec sleep 300 ) & BUSY=$!; sleep 0.3; }
 busy_off() { [ -n "$BUSY" ] && kill "$BUSY" 2>/dev/null; wait "$BUSY" 2>/dev/null; BUSY=""; }
@@ -148,6 +149,24 @@ all=1; for k in realm-cloud-lead rc-conf claude-config pbx-deploy; do has "$k" |
 [ $all = 1 ] && [[ "$LINE" == *"keep 5"* ]] && ok "8.1 the lead's four clones (clean, pushed, old) are kept by name" || bad "8.1 line: $LINE; left: $(ls "$WT" | tr '\n' ' ')"
 grep -qE "^removed $WT/eligible \([0-9]+ KiB, HEAD [0-9a-f]{7,}, held by origin/main\)$" "$TMP/out" && ok "8.2 the removal is printed with its size, HEAD and the ref that holds it" || bad "8.2 out: $(grep -v '^CHECK' "$TMP/out" | head -3)"
 [ "$(grep -c '^removed ' "$TMP/out")" = 1 ] && ok "8.3 one line per removal, none for a kept clone" || bad "8.3 removed lines: $(grep -c '^removed ' "$TMP/out")"
+
+# --- 9. every registered lane's cwd is kept (Sen 15:07), any host's; a registry that cannot be read removes nothing --
+lane() { printf '%s\tfamiliar\tno\t-\t%s\t-\n' "$1" "$2" >> "$TMP/lanes"; }
+setup; lane realmwatch "$WT/eligible"; busy_on; run --commit; busy_off
+has eligible && [[ "$LINE" == *"lane 1"* ]] && ok "9.1 a clone that is a lane's cwd is kept and counted as lane" || bad "9.1 line: $LINE"
+setup; lane deep "$WT/eligible/sub"; mkdir -p "$WT/eligible/sub"; old "$WT/eligible"; busy_on; run --commit; busy_off
+has eligible && [[ "$LINE" == *"lane 1"* ]] && ok "9.2 a lane's cwd inside a clone keeps the clone" || bad "9.2 line: $LINE"
+setup; lane wide "$WT"; busy_on; run --commit; busy_off
+has eligible && [[ "$LINE" == *"0 clones removed"* ]] && ok "9.3 a lane whose cwd holds the work dir keeps every clone" || bad "9.3 line: $LINE"
+setup; lane gone "$TMP/no-such-dir"; busy_on; run --commit; busy_off
+! has eligible && ok "9.4 a lane cwd that no longer exists protects nothing" || bad "9.4 line: $LINE"
+setup; printf 'broken\tfamiliar\tno\t%s\n' "$WT/eligible" >> "$TMP/lanes"; busy_on; run --commit; busy_off
+has eligible && [ "$RC" != 0 ] && [[ "$LINE" == *" fail "* && "$LINE" == *"nothing removed"* ]] && ok "9.5 a record not of the registry's form is a fail; nothing removed" || bad "9.5 rc=$RC line: $LINE"
+setup; busy_on; LANES="$TMP/no-such-file" run --commit; busy_off
+has eligible && [ "$RC" != 0 ] && [[ "$LINE" == *" fail "* && "$LINE" == *"nothing removed"* ]] && ok "9.6 a registry that cannot be read is a fail; nothing removed" || bad "9.6 rc=$RC line: $LINE"
+setup; mkdir -p "$TMP/reg"; DREAMTEAM_LANE_REGISTRY="$TMP/reg" bash "$ROOT/scripts/lane-registry.sh" record ctl --cwd "$WT/eligible" > /dev/null 2>&1
+busy_on; DREAMTEAM_LANE_REGISTRY="$TMP/reg" LANES="" run --commit; busy_off
+has eligible && [[ "$LINE" == *"lane 1"* ]] && ok "9.7 with no PRUNE_LANES the registry itself is read (lane-registry.sh list --all)" || bad "9.7 line: $LINE; reg: $(ls "$TMP/reg" 2>&1 | head -3)"
 
 echo "--- $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
