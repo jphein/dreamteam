@@ -44,6 +44,7 @@ canon() {   # canon VAR PATH
 BID=; BID_SET=
 guard() {   # 0: the checks dir is not at or under the base, nor in the base's own dir; else 1, the reason on stderr
   local sbase sdir p id
+  CDIR=
   canon sbase "${DREAMTEAM_SRVWT_BASE:-$HOME/srv/wt}" && canon sdir "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" \
     || { echo "srv-wt-stale: the base or the checks dir could not be resolved; not published" >&2; return 1; }
   if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then
@@ -51,6 +52,7 @@ guard() {   # 0: the checks dir is not at or under the base, nor in the base's o
       "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" "$sbase" >&2
     return 1
   fi
+  CDIR=$sdir
   [ -n "$BID_SET" ] || { BID_SET=1; BID=$(stat -c '%d:%i' -- "$sbase" 2>/dev/null) || BID=; }
   [ -n "$BID" ] || return 0
   p=$sdir
@@ -74,9 +76,17 @@ esac
 # the per-directory list rides in the JSON sidecar's items (owner, MiB, name, why), so the Watch can show it; only
 # this run's list: a fail writes no list, so its sidecar carries none rather than last week's
 export CHECK_LINE_JSON=1
-if [ "$st" = fail ]; then unset CHECK_LINE_ITEMS; else export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"; fi
+# the list as the measurer wrote it: its dir resolved, its name kept (xreview #641 r3)
+if [ "$st" = fail ]; then unset CHECK_LINE_ITEMS
+else
+  o=$DREAMTEAM_SRVWT_OUT; case "$o" in */*) ;; *) o=./$o ;; esac
+  if canon od "${o%/*}"; then export CHECK_LINE_ITEMS="${od%/}/${o##*/}"; else unset CHECK_LINE_ITEMS; fi
+fi
 # again just before publishing: a base or checks dir that changed while the measurer ran (a link put in place of a
 # missing part) is refused too (xreview #640 r5); what changes after this check is the stated residual race
 guard || exit 1
+# published through the checks dir as resolved by that check, never its spelling: mkdir -p of "<base>/new/../../x"
+# would make <base>/new on the way (xreview #641 r3)
+export DREAMTEAM_CHECKS_DIR="$CDIR"
 check_line "$NAME" "$st" "$fact" "$OWNER"
 exit $?

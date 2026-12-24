@@ -445,3 +445,22 @@ the second call, no walk up, no comparison). 150 in all.
 Red first against ef410bde: 280/3 (the two writers and the base snapshot; the checks-dir case passes there). Suite
 283/0. **Mutants:** two new ("a destination's .. is folded by text first": abspath put back; "the checks dir's .. is
 folded by text first": `realpath -m -L`); "an alias of the base is not resolved" repointed. 152 in all.
+
+## Fresh PR #641, cross-model round 3 (CHANGES, one point; round 2's confirmed closed)
+
+- **A destination was created by its spelling**: a destination spelled `<base>/new/../../out/list.tsv` resolves
+  outside the base and passed the check, but `os.makedirs()` of that spelling made `<base>/new` on the way (the stderr
+  file likewise, and the publisher's `mkdir -p` of a checks dir so spelled). Each writer now resolves its dir once
+  (`physical()`: the dir by `realpath()`, the name kept), checks that, and creates and writes through it; the wrapper
+  publishes through the checks dir as its guard resolved it and hands check-line the list where it was written.
+  Cases: the list file, the checks dir and the stderr file each so spelled are written where they resolve and make
+  nothing in the base (one check per writer); a warn run whose list is so spelled under the real base carries its five
+  items in the sidecar.
+- An apply-only pass of the harness (each mutant applied with the suite stubbed out) found five mutants NOT APPLIED:
+  four of this round's edits (repointed) and "an absent raw spelling is fine", NOT APPLIED since #631 r7 copied its
+  line for the lane cwds (the target matched twice); repointed at the base's line, with a twin for the lane cwd's.
+
+Red first against a0f17d50: 291/4 (the four no-make checks; the items case passes there only because the old code
+made the dir its spelling goes through). Suite 295/0, check-line 52/0. **Mutants:** five new (the list writer, the
+stderr writer, the checks dir and the items each by spelling; the lane-cwd twin); five repointed. 157 in all, every
+one applies once.

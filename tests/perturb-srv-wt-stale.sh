@@ -65,7 +65,7 @@ m "no base leaves the old list"     $L '            write_list(out_path, [])
 ' '            pass
 '   # repointed r6: r5 put the write in a try
 m "owners not counted per owner"    $L '        per[o] = (n + 1, s + mb)' '        per[o] = (1, s + mb)'
-m "a fail carries last list"        $S 'if [ "$st" = fail ]; then unset CHECK_LINE_ITEMS; else' 'if false; then unset CHECK_LINE_ITEMS; else'
+m "a fail carries last list"        $S 'if [ "$st" = fail ]; then unset CHECK_LINE_ITEMS' 'if false; then unset CHECK_LINE_ITEMS'   # repointed #641 r3
 m "no line from the measurer is ok" $S '*) st=fail; fact="the measurer failed (no status line)" ;;' '*) st=ok; fact="the measurer failed (no status line)" ;;'
 m "name not per host"               $S 'NAME=$(check_name srv-wt-stale)' 'NAME=srv-wt-stale'
 m "an argument is accepted"         $S '[ "$#" -eq 0 ] || {' 'true || {'
@@ -75,7 +75,9 @@ m "a failing reader's output is used" $L '        if rc == 0 and broke is None:'
 # xreview #602 r1: stderr private, only absence ok, unknown size never small, review-candidate wording
 m "the reader's stderr is published" $L '            why += f" (its stderr is in {field(err_path)})"' '            why += ": " + err.decode("utf-8", "replace")'
 m "the reader's stderr is not kept"  $L '.encode() + data)' '.encode())'
-m "the err file is readable by all"  $L '        os.replace(tmp, err_path)' '        os.chmod(tmp, 0o644); os.replace(tmp, err_path)'
+m "the err file is readable by all"  $L '        os.replace(tmp, dest)
+        return True' '        os.chmod(tmp, 0o644); os.replace(tmp, dest)
+        return True'   # repointed #641 r3
 m "a silent reader is not named so"  $L '        if not seen:' '        if False:'
 m "the reader time is fixed"         $L '        rc = p.wait(timeout=secs)' '        rc = p.wait(timeout=60)'
 m "a reader time of 0 is accepted"   $L 'setting("DREAMTEAM_SRVWT_LIST_SECS", 60, 1, 600)' 'setting("DREAMTEAM_SRVWT_LIST_SECS", 60, 0, 600)'
@@ -291,7 +293,10 @@ m "a refused raw spelling reads as absent" $L '    except FileNotFoundError:
     except OSError as e:' '    except OSError:
         st_raw = None
     except ValueError as e:'
-m "an absent raw spelling is fine"  $L '    if st_raw is None or (st_raw.st_dev' '    if st_raw is not None and (st_raw.st_dev'
+m "an absent raw spelling is fine"  $L '    if st_raw is None or (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
+        return "fail", f"{field(raw_base)}' '    if st_raw is not None and (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
+        return "fail", f"{field(raw_base)}'   # repointed #641 r3: NOT APPLIED since #631 r7 copied the line for lane cwds
+m "an absent raw lane cwd is fine"  $L '        if st_raw is None or (st_raw.st_dev' '        if st_raw is not None and (st_raw.st_dev'   # #641 r3: its twin
 m "no root read"                    $L '            if root is not None and hit(root):' '            if False:'
 m "an unreadable root is fine"      $L '            except OSError:
                 unknown += 1
@@ -357,7 +362,7 @@ m "the checks dir is not resolved"       $S 'canon sdir "${DREAMTEAM_CHECKS_DIR:
 # #640 r5: every byte of a name kept; the guard again before publishing
 m "a name's trailing newline is stripped" $S 'r=$(realpath -m -- "$2" && printf x) || return 1' 'r=$(realpath -m -- "$2") || return 1'
 m "no re-check before publishing"       $S 'guard || exit 1
-check_line' 'check_line'
+# published through' '# published through'   # repointed #641 r3
 # #641 r1: the publisher holds the base dir's identity and walks the checks dir's ancestors against it
 m "the publisher holds no base identity" $S 'BID=$(stat -c '"'"'%d:%i'"'"' -- "$sbase" 2>/dev/null) || BID=; }' 'BID=; }'
 m "the publisher takes the identity again" $S '[ -n "$BID_SET" ] || { BID_SET=1;' '{ BID_SET=1;'
@@ -365,13 +370,13 @@ m "the publisher does not walk up"       $S '    p=${p%/*}; p=${p:-/}' '    brea
 m "the publisher's identity is not compared" $S '&& [ "$id" = "$BID" ]; then' '&& false; then'
 m "the guard skips an absent base"     $L '        if under_base(p):' '        if os.path.exists(base) and under_base(p):'   # repointed r5
 # r5: each writer checks its dir against the base again
-m "the list writer does not check again" $L '    why = under_base(out_path)
+m "the list writer does not check again" $L '    why = under_base(dest)
     if why:
         raise OSError(1, why)
-' ''   # repointed r6
-m "the stderr writer does not check again" $L '    if under_base(err_path):
+' ''   # repointed r6, #641 r3
+m "the stderr writer does not check again" $L '    if under_base(dest):
         return False
-' ''
+' ''   # repointed #641 r3
 # r6: a base moved, linked or renamed during the run is seen by each writer
 m "the base as given is not resolved again" $L '        if os.path.realpath(r) not in BASE:' '        if False:'
 m "the base's identity is not walked"   $L '    while BASE_ID:' '    while False:'
@@ -380,6 +385,11 @@ m "the base's identity is never recorded" $L '    BASE_ID[:] = [(st.st_dev, st.s
 m "an ancestor that cannot be read is skipped" $L '        except OSError:
             return "its dir could not be checked against the base"' '        except OSError:
             pass'
+# #641 r3: every destination is created and written through its resolved dir, never its spelling
+m "the list writer creates by its spelling" $L '    dest = physical(out_path)' '    dest = out_path'
+m "the stderr writer creates by its spelling" $L '    dest = physical(err_path)' '    dest = err_path'
+m "the checks dir is published by its spelling" $S 'export DREAMTEAM_CHECKS_DIR="$CDIR"' ':'
+m "the items are read through the list's spelling" $S 'export CHECK_LINE_ITEMS="${od%/}/${o##*/}"' 'export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"'
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'

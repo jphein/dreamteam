@@ -765,6 +765,29 @@ chk "nothing was made in the base by those three (#641 r2)" "$(ls -A "$JB" | tr 
 run DREAMTEAM_SRVWT_BASE="$JB" DREAMTEAM_SRVWT_OUT="$T/jumpo/../list.tsv"; chk "the same spelling through a link outside the base: published, rc 0 (control)" "$RC" 0
 [ -e "$T/wjo/list.tsv" ] && ok "and its list is written where the kernel puts it (control)" || bad "the control's list was not written in $T/wjo"
 rm -rf "$JB" "$T/wjo" "$T/jump" "$T/jumpo"
+#     a destination spelled through a missing dir of the base and .. out of it (#641 r3): creating it by its spelling
+#     made that missing dir under the base on the way. The list file, the stderr file and the checks dir so spelled are
+#     written where they resolve, outside, and nothing is made in the base
+NB="$T/wn"; rm -rf "$NB" "$T/wnout"; mkdir -p "$NB/sub"
+run DREAMTEAM_SRVWT_BASE="$NB" DREAMTEAM_SRVWT_OUT="$NB/new/../../wnout/list.tsv"; chk "a list file spelled through a missing dir of the base and .. out of it: published, rc 0 (#641 r3)" "$RC" 0
+[ -e "$T/wnout/list.tsv" ] && ok "and its list is written where it resolves (#641 r3)" || bad "the list was not written in $T/wnout"
+[ ! -e "$NB/new" ] && ok "the list file made nothing in the base (#641 r3)" || { bad "the list file made $NB/new"; rm -rf "$NB/new"; }
+run DREAMTEAM_SRVWT_BASE="$NB" DREAMTEAM_CHECKS_DIR="$NB/new/../../wnout/checks"; chk "a checks dir so spelled: published, rc 0 (#641 r3)" "$RC" 0
+[ -e "$T/wnout/checks/srv-wt-stale-serialhub.line" ] && ok "and its line is written where it resolves (#641 r3)" || bad "no line in $T/wnout/checks"
+[ ! -e "$NB/new" ] && ok "the checks dir made nothing in the base (#641 r3)" || { bad "the checks dir made $NB/new"; rm -rf "$NB/new"; }
+cp "$C/scripts/lane-registry.sh" "$T/lr-saved"; printf '#!/bin/bash\necho boom >&2; exit 3\n' > "$C/scripts/lane-registry.sh"
+run_copy DREAMTEAM_SRVWT_BASE="$NB" DREAMTEAM_SRVWT_ERR="$NB/new/../../wnout/err"
+has "a stderr file so spelled is kept where it resolves (#641 r3)" "$OUT" "(its stderr is in $NB/new/../../wnout/err)"
+[ -e "$T/wnout/err" ] && ok "and the err file is there (#641 r3)" || bad "no err file in $T/wnout"
+[ ! -e "$NB/new" ] && ok "the stderr file made nothing in the base (#641 r3)" || { bad "the stderr file made $NB/new"; rm -rf "$NB/new"; }
+cp "$T/lr-saved" "$C/scripts/lane-registry.sh"
+rm -rf "$NB" "$T/wnout"
+#     and the sidecar's items are read from the list where it was written, not through its spelling (#641 r3)
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -rf "$T/wnout2"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$W/new/../../wnout2/list.tsv"; has "a list so spelled under the real base: a warn (#641 r3)" "$OUT" " warn · 5 dirs under $W"
+chk "and the sidecar carries its five items (#641 r3)" "$(jq -r '.items | length' "$T/checks/srv-wt-stale-serialhub.json")" 5
+[ ! -e "$W/new" ] && ok "and nothing was made in the base (#641 r3)" || { bad "the list made $W/new"; rm -rf "$W/new"; }
+rm -rf "$T/wnout2"
 #     a list dir whose ancestor cannot be searched is unknown at the write's re-check: refused with that reason
 mkdir -p "$T/nop"; chmod 000 "$T/nop"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/nop/sub/list.tsv"; has "a list dir that cannot be checked against the base is refused (#640 r6)" "$OUT" \

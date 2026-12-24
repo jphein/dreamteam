@@ -132,19 +132,27 @@ def under_base(path):
     return ""
 
 
+def physical(path):
+    """The path the kernel reaches, its dir resolved (links first, then ..) and its own name kept: a writer creates and
+    writes through this, never through the spelling, so "<base>/new/../../x" makes nothing in the base on the way
+    (xreview #641 r3). The name is not followed: the temp file is renamed over it."""
+    return os.path.join(os.path.realpath(os.path.dirname(path) or "."), os.path.basename(path))
+
+
 def keep_stderr(err_path, script, data):
     """The reader's stderr (run_reader already held only its first ERR_CAP bytes) to a private file (0600, a temp
     file renamed over the old one). True when it was written; the fact points at it only then. Its dir is checked
     against the base again first: a link put there during the run is never written through (xreview #640 r5), and
     neither is a base moved, linked or renamed during the run (r6)."""
-    if under_base(err_path):
+    dest = physical(err_path)
+    if under_base(dest):
         return False
     try:
-        os.makedirs(os.path.dirname(err_path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(err_path), prefix=".srv-wt-stale-err.")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".srv-wt-stale-err.")
         with os.fdopen(fd, "wb") as fh:
             fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {script} list stderr:\n".encode() + data)
-        os.replace(tmp, err_path)
+        os.replace(tmp, dest)
         return True
     except OSError:
         return False
@@ -425,15 +433,16 @@ def owner_of(path, name, owners):
 def write_list(out_path, rows):
     """owner, MiB, name, why per row, largest first within an owner; a temp file renamed over the old list. Its dir is
     checked against the base again first, like the stderr file's (xreview #640 r5, r6)."""
-    why = under_base(out_path)
+    dest = physical(out_path)
+    why = under_base(dest)
     if why:
         raise OSError(1, why)
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out_path), prefix=".srv-wt-stale.")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".srv-wt-stale.")
     with os.fdopen(fd, "w") as fh:
         for r in sorted(rows, key=lambda r: (r[0], -r[1])):
             fh.write("\t".join(str(x) for x in r) + "\n")
-    os.replace(tmp, out_path)
+    os.replace(tmp, dest)
 
 
 def size_kb(path):
