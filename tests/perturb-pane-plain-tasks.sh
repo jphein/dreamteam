@@ -2,6 +2,7 @@
 # perturb-pane-plain-tasks.sh: by hand, under heavy-run --small. Each mutant of scripts/lib/pane_plain.py (mutants-pane-plain-tasks.py)
 # must turn tests/test-pane-plain.sh red. NOT APPLIED, BUILD ERROR and SURVIVED fail the run. Exit 0 only on ALL KILLED.
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"; TAB="$R/tests/mutants-pane-plain-tasks.py"; SUITE="$R/tests/test-pane-plain.sh"
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/pp-perturb.XXXXXX") || exit 1; trap 'rm -rf "${W:?}"' EXIT
 PANE_PLAIN="$R/scripts/lib/pane_plain.py" bash "$SUITE" > "$W/base.log" 2>&1 || { echo "FAIL: the unmutated parser is not green"; exit 1; }
