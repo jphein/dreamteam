@@ -41,8 +41,10 @@ check; the items dir is `realpath` of its text; repointed: the items read throug
 (5): the device not compared, the mount root not joined, the first mount point holding it, the earlier line on a tie,
 only the mount point compared; each red through the probe.
 
-**(3) Found by the first live run of the installed weekly unit (12-24):** on every lane host the line was `fail ·
+**(3) Found by the first live run of the installed weekly unit (12-24, one lane host):** the line was `fail ·
 incomplete: … dir(s) could not be measured (… by the process table: a process of this user could not be inspected)`.
+The unit has not yet run on the other three hosts it is installed on, but the same scan finds processes refused the
+same way on each of them.
 The processes were this user's sshd sessions, gpg-agent and ssh-agent, which are non-dumpable (the `/proc/<pid>` dir is
 the user's but its `cwd`, `root` and `fd` entries are root's). The systemd user manager was another: it holds
 CAP_WAKE_ALARM, which the ptrace access check refuses to a process without it. The header already named non-dumpable
@@ -52,7 +54,12 @@ Cases: a non-dumpable child of the test's own (made with `prctl(PR_SET_DUMPABLE,
 warn, not incomplete (red before). The user manager linked the same way, where one is refused by capability (else
 skipped with the reason). Controls: a process dir that cannot be searched, and a `cwd` that is no link (EINVAL), both
 still unknown. Mutants (3): a non-dumpable process is unknown; a process with a capability is unknown; every refused cwd
-is skipped. All red. One older mutant was repointed (the guard skips an absent base).
+is skipped. All red. Two older mutants were repointed to the new text: the guard skips an absent base, and the run's
+files may go under the base. Two were retired. "Another user's process is read" is now equivalent, because without the
+uid gate that process's cwd is refused and its entry is not this user's, so `refused_by_design` skips it too; the gate
+stays as the cheaper first guard. "An uninspectable cwd is no use" was the same mutation as "every refused cwd is
+skipped". The whole harness at 20952b31 gave 175 red, 1 still green and 2 not applied: those are the three named here.
+After the fixes, the repointed mutant and the one it folds into are red.
 
 **Not covered:** a mount made between the table's read and the write (the stated residual race, as for links); a
 mount namespace other than the check's own (the table is the reader's view); the probe proves one host's kernel and

@@ -180,7 +180,8 @@ m "an unlistable fd dir is no use"     $L '                fds = os.listdir(f"{v
                 continue
             except OSError:
                 break'
-m "another user's process is read"     $L '            if os.stat(f"{proc}/{pid}").st_uid != me:' '            if False:'
+# "another user's process is read" is retired (#648): without the uid gate, another user's cwd is refused to this one
+# and its entry is that user's, so refused_by_design skips it the same way; the gate stays as the cheaper first guard
 m "a process that ended is unknown"    $L 'GONE = (FileNotFoundError, ProcessLookupError)' 'GONE = (ProcessLookupError,)'
 # "no second look after du" (round 1) is retired: the final pass (round 2) re-reads every listed dir after all sizes,
 # so the per-dir re-read was removed, and "no final busy re-read" below covers both uses
@@ -230,14 +231,7 @@ m "an unreadable fold holds nothing"   $L '                except OSError as e:
 # --- xreview #631 r3: repointed (views and users rewritten; the final pass gained the owner re-read) and new ---------
 m "a process cwd does not keep"     $L '            if hit(cwd):' '            if False:'
 m "an open file does not keep"      $L '                if hit(target):' '                if False:'
-m "an uninspectable cwd is no use"  $L '            except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
-                continue
-            except OSError:
-                unknown += 1
-                break' '            except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
-                continue
-            except OSError:
-                break'
+# "an uninspectable cwd is no use" is folded into "every refused cwd is skipped" (#648: the same mutation of the new text)
 m "a live thread is not read"       $L '    return [base] + [f"{base}/task/{t}" for t in tids]' '    return [base]'
 m "an unreadable task list is skipped" $L '    except GONE:
         tids = []' '    except OSError:
@@ -350,7 +344,9 @@ m "du counts other filesystems"        $L '"du", "-skx", "--", path' '"du", "-sk
 m "the row hides the metadata limit"   docs/CHECKS.md 'a metadata-only change such as a chmod are not seen' 'a metadata-only change such as a chmod is seen'
 m "the measurer hides the metadata limit" $L 'neither is a change of metadata only' 'so is a change of metadata only'
 # #640 r2: the run's own files never under the base; stdout printed with printf
-m "the run's files may go under the base" $L '        if under_base(p):' '        if False:'   # repointed r5: under_base()
+m "the run's files may go under the base" $L '        why = under_base(p)
+        if why == UNDER:' '        why = ""
+        if why == UNDER:'   # repointed r5: under_base(); #648
 m "the stderr file may go under the base" $L 'for what, p in (("list file", out_path), ("stderr file", err_path)):' 'for what, p in (("list file", out_path),):'   # repointed r5
 m "an alias of the base is not resolved" $L '    d = os.path.realpath(os.path.dirname(path) or ".")' '    d = os.path.dirname(path) or "."'   # repointed r5, #641 r2
 m "a destination's .. is folded by text first" $L '    d = os.path.realpath(os.path.dirname(path) or ".")' '    d = os.path.realpath(os.path.dirname(os.path.abspath(path)))'   # #641 r2
