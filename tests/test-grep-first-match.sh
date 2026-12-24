@@ -593,6 +593,9 @@ printf '#!/bin/bash\ngrep x "$f" |\n  head -1\n' > "$T/scripts/sh.py"           
 printf '#!/usr/bin/env -S bash # python\ngrep x "$f" |\n  head -1\n' > "$T/scripts/envs"   # env -S bash is bash
 printf "#!/usr/bin/env -S python3 -u\ns = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/envpy"   # env -S python3: Python, line 3
 printf "#!/usr/bin/env -Spython3\ns = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/envsa"   # env -Spython3 (attached): Python, line 3 (#647 r1)
+printf "#!/usr/bin/env --split-string=python3\ns = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/envss1"   # env --split-string=STRING: Python, line 3 (#647 r2)
+printf "#!/usr/bin/env --split-string python3\ns = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/envss2"   # env --split-string STRING: Python, line 3 (#647 r2)
+printf '#!/usr/bin/env -iu python3 bash\ngrep x "$f" |\n  head -1\n' > "$T/scripts/enviu"   # env -iu NAME bash: u after another option takes its operand: bash, line 2 (#647 r2)
 printf '#!/usr/bin/env -u python3 bash\ngrep x "$f" |\n  head -1\n' > "$T/scripts/envu"   # env -u NAME bash is bash: NAME is -u's operand
 printf "#!/usr/bin/env -C /tmp python3\ns = 'it\\\\'s'\ncmd = \"grep x f | head -1\"\n" > "$T/scripts/envc"   # env -C DIR python3: Python, line 3
 printf '#!/usr/bin/env --unset python3 bash\ngrep x "$f" |\n  head -1\n' > "$T/scripts/envlu"   # env --unset NAME bash is bash (#638 r6)
@@ -600,7 +603,7 @@ printf "#!/usr/bin/env --chdir /tmp python3\ns = 'it\\\\'s'\ncmd = \"grep x f | 
 cp "$TMP/away/bad.sh" "$T/scripts/new"$'\n'"line.sh"   # a name holding a newline is one file, reported as one line
 printf ':\n' > "$T/scripts/new"                        # the two halves exist and are clean: they must not stand in for it
 res=$(verdict "$T" "$TMP/lint.py" 1 1); rc=$?
-want="scripts/envc:3 scripts/envlc:3 scripts/envlu:2 scripts/envpy:3 scripts/envs:2 scripts/envsa:3 scripts/envu:2 scripts/link.sh:1 scripts/linkdir/bad2.sh:1 scripts/new\\nline.sh:1 scripts/open.sh:0: a ' opened at line 1 is still open at the end: the lint cannot read it scripts/py.py:2 scripts/self-link.sh:1 scripts/sh.py:2 scripts/test-grep-first-match.sh:1 tests/test-link.sh:1 "
+want="scripts/envc:3 scripts/enviu:2 scripts/envlc:3 scripts/envlu:2 scripts/envpy:3 scripts/envs:2 scripts/envsa:3 scripts/envss1:3 scripts/envss2:3 scripts/envu:2 scripts/link.sh:1 scripts/linkdir/bad2.sh:1 scripts/new\\nline.sh:1 scripts/open.sh:0: a ' opened at line 1 is still open at the end: the lint cannot read it scripts/py.py:2 scripts/self-link.sh:1 scripts/sh.py:2 scripts/test-grep-first-match.sh:1 tests/test-link.sh:1 "
 got=$(printf '%s\n' "$res" | tail -n +2 | LC_ALL=C sort | tr '\n' ' ')
 [ "$rc" = 1 ] && [ "$got" = "$want" ] \
   && pass "control: symlinked files (scripts/, tests/) and a symlinked dir are scanned where they point; a file with this suite's name outside its path, and a link to the suite, are scanned; a shell file ending inside a quote is reported, never passed; a Python file is read line by line (its own quoting reaches no further), and the shebang decides what is Python (a bash shebang on a .py, env -S bash with 'python' in a comment); a name holding a newline is read as one file" \

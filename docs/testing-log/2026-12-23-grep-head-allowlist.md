@@ -360,3 +360,17 @@ Both #643 r1 points confirmed closed. Two more promised rules had no case:
 
 Red first: both mutants still green against the previous test file, red here. Fixture 232 lines, 167 found. Suite
 10/0. 82 mutants.
+
+## #647 cross-model round 2 (CHANGES)
+
+Both round-1 points confirmed closed. Three more spellings `env_command()`'s docstring promises had no case:
+
+- (1) `--split-string=STRING`: synthetic `scripts/envss1`, `#!/usr/bin/env --split-string=python3`, Python, line 3
+  only. Mutant "--split-string= is not split".
+- (2) `--split-string STRING`: synthetic `scripts/envss2`, Python, line 3 only. No mutant: dropping that branch is
+  equivalent (the generic `--` skip steps over the same word and scanning goes on as after the branch's restart).
+- (3) A short cluster with `u` after another option, `-iu NAME`: synthetic `scripts/enviu`,
+  `#!/usr/bin/env -iu python3 bash`, bash, line 2. Mutant "u or C only first in a cluster".
+
+Red first: both mutants still green against the previous test file, red here. Fixture 232 lines, 167 found. Suite
+10/0. 84 mutants.
