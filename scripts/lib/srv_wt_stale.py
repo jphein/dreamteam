@@ -10,7 +10,15 @@ dir need not be a git clone at all). This lists such directories PER OWNER and n
 anything under the base. It only reads. Its own files (the list, the stderr file) and the wrapper's checks dir are
 each refused when their dir resolves to the base or below it: at the start, and again by each writer right before it
 writes (the wrapper checks the checks dir before the measurer and again before publishing). A link swapped in between
-such a check and the write it guards is the residual race, as for the list itself (xreview #640 r2-r5).
+such a check and the write it guards is the residual race, as for the list itself (xreview #640 r2-r5). The same
+checks refuse the base reached through ANOTHER MOUNT of it (a bind of <base>/sub onto an alias, which realpath cannot
+fold): the mount table (/proc/self/mountinfo) gives the mount each dir is reached through (the longest mount point
+holding it, the later line on a tie); a destination dir on the base's device whose place there (the mount's root
+joined with the path under its mount point) is at or under the base's place there is refused. A table that cannot be
+read, is empty or over 4 MiB, or holds one line that cannot be parsed refuses every write (fail closed). A mount made
+between that read and the write is the same residual race. The wrapper asks the same question through
+`srv_wt_stale.py --mount-check <base> <dir>` (exit 0 and silent: not an alias; anything else is refused). Proof on a
+host without unprivileged mount namespaces: tests/probe-srv-wt-stale-bind.sh, by hand, under sudo (#642 post-merge r1).
 
 A directory directly under the base is LISTED when all of this holds:
   1. it is a real directory (not a symlink) and its name does not start with "." (a trash or quarantine dir);
@@ -24,7 +32,8 @@ A directory directly under the base is LISTED when all of this holds:
   4. no process of THIS user has its working directory, its root or an open file's PATH at or below it (read from
      <proc>/*/cwd, root and fd link targets, the whole table each time; a process whose leader exited is read through
      <proc>/<pid>/task/*). A running heavy-run job is such a process: its cwd is in the tree. NOT seen: a process of
-     another user or a non-dumpable one (its entries are root's and are skipped), a process in another mount
+     another user, a non-dumpable one (its entries are root's) or one holding a capability this process lacks
+     (the kernel refuses its cwd to this user; each is skipped), a process in another mount
      namespace or one that reached the dir through a bind mount (its paths name another spelling), a file of the dir
      held open through a hard link outside it (the fd names the other link; matching every open file by inode is not
      done), a kernel reference with no path in the fd table (a UNIX socket bound in the dir reads socket:[n], an
@@ -64,7 +73,7 @@ Settings (each also a test seam): DREAMTEAM_SRVWT_BASE (~/srv/wt), DREAMTEAM_SRV
 DREAMTEAM_SRVWT_LANES (a file holding `lane-registry.sh list` output; default: run it), DREAMTEAM_SRVWT_OWNERS (a file
 holding `owner-map.sh list` output; default: run it), DREAMTEAM_SRVWT_PROC (/proc), DREAMTEAM_SRVWT_NOW (epoch
 seconds), DREAMTEAM_SRVWT_OUT, DREAMTEAM_SRVWT_ERR, DREAMTEAM_SRVWT_LIST_SECS (1 to 600, default 60: how long a
-reader may take)."""
+reader may take). DREAMTEAM_SRVWT_MOUNTINFO (/proc/self/mountinfo) is a test seam for the fail-closed refusals only."""
 import os
 import re
 import signal
@@ -103,6 +112,76 @@ RAW_BASE = []  # the base as given: resolved again at each write, so a base move
 BASE_ID = []   # the base dir's (device, inode) once stat'ed: that dir is never written in, wherever it has moved (r6)
 
 
+MOUNTINFO_CAP = 4 * 1024 * 1024   # a mount table past this is not read: refused, like one that cannot be read
+UNDER = "its dir is now under the base"
+MOUNTED = "its dir is the base through another mount of it"
+NO_TABLE = "the mount table could not be read, so its dir could not be checked against the base"
+
+
+def mount_table():
+    """(mount point, root on its device, device) per line of the mount table, in its order; None when it cannot be
+    read, is empty or too big, or any line cannot be parsed: the caller refuses then (fail closed, #642 post-merge
+    r1). DREAMTEAM_SRVWT_MOUNTINFO is a test seam for those refusals only; the bind-mount case reads the real table."""
+    try:
+        with open(os.environ.get("DREAMTEAM_SRVWT_MOUNTINFO") or "/proc/self/mountinfo", "rb") as fh:
+            data = fh.read(MOUNTINFO_CAP + 1)
+    except OSError:
+        return None
+    if not data or len(data) > MOUNTINFO_CAP:
+        return None
+    unesc = lambda s: re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)   # \040 space, \011, \012, \134
+    rows = []
+    for line in os.fsdecode(data).split("\n")[:-1] if data.endswith(b"\n") else [None]:
+        f = (line or "").split(" ")
+        # id parent major:minor root mount-point options [optional fields…] - fstype source super-options; the root is
+        # not always a path (an nsfs mount's is "net:[4026531840]"), the mount point always is
+        if len(f) < 10 or "-" not in f[6:] or not re.fullmatch(r"\d+:\d+", f[2]) or not f[3] or f[4][:1] != "/":
+            return None
+        rows.append((unesc(f[4]), unesc(f[3]), f[2]))
+    return rows
+
+
+def mount_of(path, table):
+    """The mount `path` (resolved) is reached through: the longest mount point holding it, the later line on a tie
+    (mounted over the earlier one)."""
+    best = None
+    for m in table:
+        if under(path, m[0]) and (best is None or len(m[0]) >= len(best[0])):
+            best = m
+    return best
+
+
+def on_device(path, m):
+    """Where `path` is on its device: the mount's root joined with the path under the mount point."""
+    rel = "" if path == m[0] else path[len(m[0]):].lstrip("/")
+    return os.path.normpath(os.path.join(m[1], rel)) if rel else m[1]
+
+
+def mount_alias(d):
+    """Why the dir `d` (resolved) must not be written ("" when it may be): it is the base, or under it, reached
+    through ANOTHER mount of the base's device (a bind of <base>/sub onto an alias: realpath and the identity walk of
+    d's ancestors both miss it, #642 post-merge r1). The mount table that cannot be read refuses. A base that does not
+    exist has no other path to it; one that cannot be stat'ed is refused once the run has stat'ed it, and before that
+    is main's own fail (no write comes first)."""
+    if not BASE:
+        return ""
+    try:
+        os.stat(BASE[0])
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return "its dir could not be checked against the base" if BASE_ID else ""
+    table = mount_table()
+    if table is None:
+        return NO_TABLE
+    mb, md = mount_of(BASE[0], table), mount_of(d, table)
+    if mb is None or md is None:
+        return NO_TABLE
+    if md[2] == mb[2] and under(on_device(d, md), on_device(BASE[0], mb)):
+        return MOUNTED
+    return ""
+
+
 def under_base(path):
     """Why the dir `path` is written in must not be written ("" when it may be): it resolves to the base or below it;
     the base as given no longer resolves where it did (moved during the run); or the dir or one of its ancestors is
@@ -112,7 +191,10 @@ def under_base(path):
     # the base while the kernel, following the link first, wrote in it (xreview #641 r2)
     d = os.path.realpath(os.path.dirname(path) or ".")
     if any(under(d, b) for b in BASE):
-        return "its dir is now under the base"
+        return UNDER
+    why = mount_alias(d)
+    if why:
+        return why
     for r in RAW_BASE:
         if os.path.realpath(r) not in BASE:
             return "the base moved during the run"
@@ -121,7 +203,7 @@ def under_base(path):
         try:
             st = os.stat(p)
             if (st.st_dev, st.st_ino) in BASE_ID:
-                return "its dir is now under the base"
+                return UNDER
         except FileNotFoundError:
             pass
         except OSError:
@@ -308,13 +390,39 @@ def views(proc, pid):
     return [base] + [f"{base}/task/{t}" for t in tids]
 
 
+def cap_prm(status_path):
+    """The permitted capability set from a status file, None when it cannot be read or holds no CapPrm line."""
+    try:
+        with open(status_path, encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("CapPrm:"):
+                    return int(line.split()[1], 16)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def refused_by_design(view, me):
+    """True when the kernel refuses this view's cwd to this user by design, the stated limit (12-24, the first live run
+    of the installed unit: sshd, gpg-agent, ssh-agent and the systemd user manager made every run "incomplete"): the
+    process is non-dumpable (its dir is this user's, but its cwd entry is root's), or it holds a capability this
+    process lacks (the ptrace access check; the user manager's CAP_WAKE_ALARM). Anything else refused stays unknown."""
+    try:
+        if os.lstat(f"{view}/cwd").st_uid != me:
+            return True
+    except OSError:
+        return False
+    theirs, mine = cap_prm(f"{view}/status"), cap_prm("/proc/self/status")
+    return theirs is not None and mine is not None and theirs & ~mine != 0
+
+
 def users(proc, real):
     """(pid of a process of this user with its cwd or an open file at or below `real`, else None; how many of this
     user's processes could not be inspected). Every process, every view, its cwd and every fd are read, even after a
     holder is found: an unknown anywhere still counts (xreview #631 r2, r3). `real` None reads the table for unknowns
     only. A process that ended since the listing is skipped. A process whose <proc>/<pid> is not this user's (another
-    user's, or a non-dumpable one, whose entries are root's) is skipped by design: it cannot be read (the stated
-    limit). Any other error on one of this user's processes is unknown, never "not in use"; the caller fails the run
+    user's), and one whose cwd the kernel refuses by design (refused_by_design: non-dumpable, or holding a capability
+    this process lacks), is skipped: it cannot be read (the stated limit). Any other error on one of this user's processes is unknown, never "not in use"; the caller fails the run
     (xreview #631 r1). An unreadable process table raises."""
     me, unknown, found = os.getuid(), 0, None
 
@@ -339,7 +447,8 @@ def users(proc, real):
             except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
                 continue
             except OSError:
-                unknown += 1
+                if not refused_by_design(v, me):
+                    unknown += 1
                 break
             if hit(cwd):
                 found = found or pid
@@ -540,8 +649,11 @@ def main():
     # to check, before this runs at all (r4): a fail line published there would be a write under the base too.
     BASE[:], RAW_BASE[:], BASE_ID[:] = [base], [raw_base], []
     for what, p in (("list file", out_path), ("stderr file", err_path)):
-        if under_base(p):
+        why = under_base(p)
+        if why == UNDER:
             return "fail", f"the {what} {field(p)} is under {fbase}: the check never writes there"
+        if why:
+            return "fail", f"the {what} {field(p)}: {why}: the check never writes there"
     # the base as given, walked by the kernel FIRST: realpath folds "file/.." and "<dir it cannot search>/.." by text,
     # so a spelling the kernel refuses would read as the dir it folds to, or as an absent base (xreview #631 r4, r5).
     # Only absence of both is ok; a stat refused (EACCES, ELOOP, ENOTDIR …) is unknown (xreview #602 r1).
@@ -732,6 +844,19 @@ def main():
                     f"uncommitted, unpushed or untracked work before removing it")
 
 
+def mount_check(base, d):
+    """The wrapper's checks-dir guard: exit 0 and print nothing when `d` (resolved) is not the base through another
+    mount, else exit 1 and print why (an unreadable table too); any other failure is a non-zero exit, refused."""
+    BASE[:] = [os.path.realpath(base)]
+    why = mount_alias(os.path.realpath(d))
+    if why:
+        print(why)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--mount-check"] and len(sys.argv) == 4:
+        sys.exit(mount_check(sys.argv[2], sys.argv[3]))
     st, fact = main()
     print(f"{st}\t{fact}")

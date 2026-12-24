@@ -374,7 +374,9 @@ m "the publisher holds no base identity" $S 'BID=$(stat -c '"'"'%d:%i'"'"' -- "$
 m "the publisher takes the identity again" $S '[ -n "$BID_SET" ] || { BID_SET=1;' '{ BID_SET=1;'
 m "the publisher does not walk up"       $S '    p=${p%/*}; p=${p:-/}' '    break'
 m "the publisher's identity is not compared" $S '&& [ "$id" = "$BID" ]; then' '&& false; then'
-m "the guard skips an absent base"     $L '        if under_base(p):' '        if os.path.exists(base) and under_base(p):'   # repointed r5
+m "the guard skips an absent base"     $L '        why = under_base(p)
+        if why == UNDER:' '        why = under_base(p) if os.path.exists(base) else ""
+        if why == UNDER:'   # repointed r5, #642 post-merge r1
 # r5: each writer checks its dir against the base again
 m "the list writer does not check again" $L '    why = under_base(dest)
     if why:
@@ -395,7 +397,7 @@ m "an ancestor that cannot be read is skipped" $L '        except OSError:
 m "the list writer creates by its spelling" $L '    dest = physical(out_path)' '    dest = out_path'
 m "the stderr writer creates by its spelling" $L '    dest = physical(err_path)' '    dest = err_path'
 m "the checks dir is published by its spelling" $S 'export DREAMTEAM_CHECKS_DIR="$CDIR"' ':'
-m "the items are read through the list's spelling" $S 'export CHECK_LINE_ITEMS="${od%/}/${o##*/}"' 'export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"'
+m "the items are read through the list's spelling" $S 'export CHECK_LINE_ITEMS=$od' 'export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"'   # repointed #642 r1
 # #641 r4: each pointer in a fact names where the file was written
 m "the list is named by its spelling"   $L '    os.replace(tmp, dest)
     return dest' '    os.replace(tmp, dest)
@@ -417,6 +419,38 @@ m "a destination's dir is not resolved" $S '  canon d "$dd" || return 1' '  d=$d
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
+# #642 post-merge r1 (2): the items path of a list file directly in / (its dir part is empty, which is /)
+m "the items dir is realpath of its text"  $S '  if pdest od "$DREAMTEAM_SRVWT_OUT"; then export CHECK_LINE_ITEMS=$od; else unset CHECK_LINE_ITEMS; fi' '  o=$DREAMTEAM_SRVWT_OUT; case "$o" in */*) ;; *) o=./$o ;; esac
+  if canon od "${o%/*}"; then export CHECK_LINE_ITEMS="${od%/}/${o##*/}"; else unset CHECK_LINE_ITEMS; fi'
+# #642 post-merge r1 (1): the base through another mount, from the mount table, fail closed. The mapping itself (the
+# device compared, the mount root joined, the longest mount point, the later line on a tie) is seen only by a real
+# bind mount: those mutants are in tests/perturb-srv-wt-stale-bind.sh, run through the live probe
+m "the writers do not ask the mount table" $L '    why = mount_alias(d)
+    if why:
+        return why
+' ''
+m "an unreadable mount table is fine"      $L '    if table is None:
+        return NO_TABLE' '    if table is None:
+        return ""'
+m "a mount table line it cannot parse is skipped" $L '            return None
+        rows.append' '            continue
+        rows.append'
+m "main's first check drops the mount reason" $L '        if why:
+            return "fail", f"the {what} {field(p)}: {why}: the check never writes there"' '        if False:
+            return "fail", f"the {what} {field(p)}: {why}: the check never writes there"'
+m "the guard does not ask the mount table" $S '  why=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" --mount-check "$sbase" "$sdir" 2>/dev/null); rc=$?' '  why=; rc=0'
+m "the guard passes a failed mount check"  $S '  if [ "$rc" -ne 0 ] || [ -n "$why" ]; then' '  if [ -n "$why" ]; then'
+# no mutant for "an empty table is a table" alone: an empty read is also a read without a final newline, which is
+# refused by the same parse; nor for the helper's exit 1 on a reason alone, since the guard refuses on the printed
+# reason too (both kept as belts)
+# 12-24 live run: a process the kernel refuses by design is the stated limit, anything else refused stays unknown
+m "a non-dumpable process is unknown"    $L '        if os.lstat(f"{view}/cwd").st_uid != me:
+            return True' '        if os.lstat(f"{view}/cwd").st_uid != me:
+            return False'
+m "a process with a capability is unknown" $L '    return theirs is not None and mine is not None and theirs & ~mine != 0' '    return False'
+m "every refused cwd is skipped"         $L '                if not refused_by_design(v, me):
+                    unknown += 1' '                if False:
+                    unknown += 1'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

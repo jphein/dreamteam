@@ -1,0 +1,59 @@
+# 2026-12-24 — CHECK srv-wt-stale: the base through another mount, and a list file directly in / (post-merge r1 of #642)
+
+**Suite:** `tests/test-srv-wt-stale.sh` (extended) for `scripts/srv-wt-stale-check.sh` and `scripts/lib/srv_wt_stale.py`;
+hermetic mutants in `tests/perturb-srv-wt-stale.sh`; the live probe `tests/probe-srv-wt-stale-bind.sh` (by hand, sudo) and
+its mutants in `tests/perturb-srv-wt-stale-bind.sh` (by hand, sudo).
+
+**Why:** the cross-model review of the merged #642 head found (1) a bind of `<base>/sub` onto another path is a second
+path to the base's own dir that `realpath` cannot fold and the identity walk of a destination's ancestors misses, so
+the list, the stderr file or the checks dir could be written in the base through it; (2) a list file directly in `/`
+left the JSON sidecar's items empty (the wrapper took `realpath` of an empty dir part). Ruled: ENFORCE, never narrow;
+the mount table read fails closed; the red test uses a REAL bind mount, in the test's own namespace or skipped with a
+named reason, never a stub of the mount table; (2) red first in the same PR (lead, 12-24 00:0x and 00:3x).
+
+**What it pins:**
+- hermetic, any host: the measurer alone refuses the write when the mount table cannot be read, is empty, holds a line
+  it cannot parse, or holds one such line among good ones (never skipped); the real table with no alias measures
+  (control); the wrapper publishes nothing (rc 1, one stderr line) when the table cannot be read or parsed; a `python3`
+  that fails outright publishes nothing (the guard cannot ask), and one that answers the mount check but fails as the
+  measurer is still the old "measurer failed" fail line;
+- hermetic, where an unprivileged mount namespace can be made (`unshare -Urm`): six cases with a real bind of
+  `<base>/sub` onto an alias (list file, stderr file, checks dir each refused, nothing written in `<base>/sub`; a bind of
+  a dir outside the base is written). Where it cannot (`kernel.apparmor_restrict_unprivileged_userns=1`, both lane
+  hosts), the suite prints `SKIP: … : apparmor_restrict_unprivileged_userns=1` and the six cases are not counted;
+- (2) a copy of the tree whose measurer prints a fixed `ok` and writes nothing, and whose `check-line.sh` prints the items
+  path it is handed: a list file `/srv-wt-stale-items.tsv` gives that path (red before: `realpath: '': No such file or
+  directory` and no items); a `x/../` spelling gives its resolved path and a bare name the cwd (controls). No file is
+  made in `/`.
+- live, by the probe (root, `unshare -m --propagation private`; the check itself runs as the calling user through
+  `setpriv`): a tmpfs in the namespace holds the alias, so it exists only there; `<base>/sub` bound onto it; the list
+  file, the stderr file and the checks dir in the alias are each refused (the checks dir: not published, rc 1) and
+  `<base>/sub` stays empty; controls: the list on the tmpfs, on a tmpfs dir whose place on THAT device is the base's
+  path (the device tells them apart), and on a tmpfs mounted over a bind of the base (the top mount is written). The
+  host's mount table is counted with `findmnt` before and after: equal. Runs only on a host named in
+  `SRVWT_PROBE_HOSTS`.
+
+**Red first:** the new suite cases against the old code: 7 failed (the six fail-closed and items cases; the bind cases
+skipped). The probe against main's code: 5 failed (every alias case `ok`, and 4 entries written in `<base>/sub` through
+the bind). Hermetic mutants (7 new, 1 repointed): the writers do not ask the table; an unreadable table is fine; a bad
+line is skipped; main's first check drops the mount reason; the guard does not ask; the guard passes a failed mount
+check; the items dir is `realpath` of its text; repointed: the items read through the list's spelling. Probe mutants
+(5): the device not compared, the mount root not joined, the first mount point holding it, the earlier line on a tie,
+only the mount point compared; each red through the probe.
+
+**(3) Found by the first live run of the installed weekly unit (12-24):** on every lane host the line was `fail ·
+incomplete: … dir(s) could not be measured (… by the process table: a process of this user could not be inspected)`.
+The processes were this user's sshd sessions, gpg-agent and ssh-agent, which are non-dumpable (the `/proc/<pid>` dir is
+the user's but its `cwd`, `root` and `fd` entries are root's). The systemd user manager was another: it holds
+CAP_WAKE_ALARM, which the ptrace access check refuses to a process without it. The header already named non-dumpable
+processes as the stated limit, but the code counted them as unknown. Now a refused `cwd` is skipped only when its entry
+is not this user's, or when the process holds a permitted capability this one lacks. Any other refusal stays unknown.
+Cases: a non-dumpable child of the test's own (made with `prctl(PR_SET_DUMPABLE, 0)`) linked into a fixture `/proc`:
+warn, not incomplete (red before). The user manager linked the same way, where one is refused by capability (else
+skipped with the reason). Controls: a process dir that cannot be searched, and a `cwd` that is no link (EINVAL), both
+still unknown. Mutants (3): a non-dumpable process is unknown; a process with a capability is unknown; every refused cwd
+is skipped. All red. One older mutant was repointed (the guard skips an absent base).
+
+**Not covered:** a mount made between the table's read and the write (the stated residual race, as for links); a
+mount namespace other than the check's own (the table is the reader's view); the probe proves one host's kernel and
+filesystems (ext4 root, tmpfs); the six hermetic bind cases run on no lane host while the sysctl is 1.

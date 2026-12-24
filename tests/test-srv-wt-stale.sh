@@ -391,6 +391,9 @@ run DREAMTEAM_SRVWT_BASE="$W6"; has "a .git FILE (a worktree pointer) is no git 
 run DREAMTEAM_CHECK_HOST=familiar; has "on familiar the name has no host" "$OUT" "CHECK srv-wt-stale warn"
 OUT=$(bash "$CHK" extra 2>&1); chk "an argument is 22" "$?" 22
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/python3"; chmod +x "$T/bin/python3"
+run PATH="$T/bin:$PATH"; chk "a python that fails: the mount check cannot run, nothing is published (fail closed)" "$RC" 1
+has "and the guard says so" "$OUT" "its dir could not be checked against the base (the mount check failed); not published"
+printf '#!/bin/sh\n[ "$3" = --mount-check ] && exit 0\nexit 1\n' > "$T/bin/python3"
 run PATH="$T/bin:$PATH"; has "a measurer that prints nothing is a fail" "$OUT" "srv-wt-stale-serialhub fail · the measurer failed"
 chk "nothing under the base changed after every run" "$(snap)" "$before"
 
@@ -895,6 +898,122 @@ hasnt "under xpg_echo no raw ESC reaches stdout (#640 r2)" "$OUT" $'\e'
 # what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
 grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"
+# --- the base reached through ANOTHER MOUNT of it (#642 post-merge r1, finding 1; ruled: enforce, never narrow). A
+# bind of <base>/sub onto an alias is a second path to the base's own dir that realpath cannot see and the identity
+# walk misses (the alias's ancestors are not the base). Each writer and the wrapper's checks-dir guard read the mount
+# table (/proc/self/mountinfo): a destination dir whose mount is on the base's device and maps (mount root + the path
+# under the mount point) at or under the base's place on that device is refused. The table that cannot be read or
+# parsed refuses too (fail closed). The red case is a REAL bind mount in the test's own mount namespace; where no
+# unprivileged namespace can be made it is SKIPPED with the reason, never passed (Sen 12-24 00:0x / 00:3x).
+py() {   # py [env…]: the measurer alone, its own guards (the wrapper's are not in the way); line in $OUT
+  OUT=$(env DREAMTEAM_SRVWT_BASE="$W" DREAMTEAM_SRVWT_PROC="$P" DREAMTEAM_SRVWT_LANES="$T/lanes" \
+        DREAMTEAM_SRVWT_OWNERS="$T/owners" DREAMTEAM_SRVWT_MIN_MB=2 DREAMTEAM_SRVWT_OUT="$T/list.tsv" \
+        DREAMTEAM_SRVWT_ERR="$T/err" "$@" python3 -I "$HERE/scripts/lib/srv_wt_stale.py" 2>&1); RC=$?
+}
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/no-mountinfo"
+has "the measurer: a mount table that cannot be read refuses the write (fail closed)" "$OUT" \
+  "fail	the list file $T/list.tsv: the mount table could not be read, so its dir could not be checked against the base: the check never writes there"
+printf '36 35 98:0 /mnt1 /mnt\n' > "$T/mi-short"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-short"
+has "the measurer: a mount table line it cannot parse refuses the write (fail closed)" "$OUT" "the mount table could not be read"
+{ grep -m1 ' / / ' /proc/self/mountinfo; printf '36 35 98:0 /mnt1 /mnt\n'; } > "$T/mi-mixed"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-mixed"
+has "the measurer: one bad line among good ones refuses the write (never skipped)" "$OUT" "the mount table could not be read"
+: > "$T/mi-empty"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-empty"
+has "the measurer: an empty mount table refuses the write (fail closed)" "$OUT" "the mount table could not be read"
+py; has "the measurer: the real mount table, no alias: it measures (control)" "$OUT" "warn	"
+hasnt "the measurer: the real mount table parses (control)" "$OUT" "mount table"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/no-mountinfo"
+chk "the wrapper: a mount table that cannot be read publishes nothing (rc 1)" "$RC" 1
+has "the wrapper: and says why, once" "$OUT" "the mount table could not be read"
+chk "the wrapper: one line on stderr" "$(grep -c '' <<< "$OUT")" 1
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-short"; chk "the wrapper: an unparsable mount table publishes nothing (rc 1)" "$RC" 1
+#     the real bind mount, in a mount namespace of the test's own (it dies with the command)
+nsreason=
+if ! unshare -Urm true 2>/dev/null; then
+  if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+    nsreason="apparmor_restrict_unprivileged_userns=1"
+  else
+    nsreason="unshare -Urm refused: no unprivileged mount namespace here"
+  fi
+fi
+nsrun() {   # nsrun SRC DST [env…]: the wrapper with SRC bound onto DST in a private mount namespace; line in $OUT
+  local src=$1 dst=$2; shift 2
+  OUT=$(env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=h1 DREAMTEAM_SRVWT_BASE="$W" \
+        DREAMTEAM_SRVWT_PROC="$P" DREAMTEAM_SRVWT_LANES="$T/lanes" DREAMTEAM_SRVWT_OWNERS="$T/owners" \
+        DREAMTEAM_SRVWT_MIN_MB=2 DREAMTEAM_SRVWT_OUT="$T/list.tsv" DREAMTEAM_SRVWT_ERR="$T/err" "$@" \
+        unshare -Urm sh -c 'mount --bind "$1" "$2" && exec bash "$3"' sh "$src" "$dst" "$CHK" 2>&1); RC=$?
+}
+if [ -n "$nsreason" ]; then
+  echo "SKIP: the base bound onto an alias (a real bind mount, 6 cases): $nsreason"
+else
+  mkdir -p "$W/bsub" "$T/alias" "$T/elsewhere"
+  nsrun "$W/bsub" "$T/alias" DREAMTEAM_SRVWT_OUT="$T/alias/list.tsv"
+  has "a list file in a bind of <base>/sub is a fail" "$OUT" \
+    "fail · the list file $T/alias/list.tsv: its dir is the base through another mount of it: the check never writes there"
+  [ ! -e "$W/bsub/list.tsv" ] && ok "nothing was written in <base>/sub through the bind" || bad "the list was written in <base>/sub"
+  nsrun "$W/bsub" "$T/alias" DREAMTEAM_SRVWT_ERR="$T/alias/err"
+  has "a stderr file in a bind of <base>/sub is a fail" "$OUT" "fail · the stderr file $T/alias/err: its dir is the base through another mount of it"
+  nsrun "$W/bsub" "$T/alias" DREAMTEAM_CHECKS_DIR="$T/alias/checks"
+  chk "a checks dir in a bind of <base>/sub publishes nothing (rc 1)" "$RC" 1
+  has "and says why" "$OUT" "the checks dir $T/alias/checks: its dir is the base through another mount of it; not published"
+  nsrun "$T/elsewhere" "$T/alias" DREAMTEAM_SRVWT_OUT="$T/alias/list.tsv"
+  has "a list file in a bind of a dir outside the base is written (control)" "$OUT" " warn · "
+  rm -rf "${W:?}/bsub"
+fi
+# --- (2) the list file directly in / (#642 post-merge r1, finding 2): the JSON sidecar's items name /<file>, never
+# nothing. Hermetic: a copy of the tree whose measurer prints a fixed ok and writes nothing, and whose check-line.sh
+# prints the items path it was handed, so no file is made in /.
+C3="$T/copy3"; mkdir -p "$C3/scripts/lib"
+cp "$CHK" "$C3/scripts/"
+printf 'import sys\nif len(sys.argv) < 2:\n    print("ok\\tfixed")\n' >"$C3/scripts/lib/srv_wt_stale.py"
+printf 'check_name() { printf "%%s-h1" "$1"; }\ncheck_line() { printf "items=%%s\\n" "${CHECK_LINE_ITEMS-<unset>}"; }\n' > "$C3/scripts/lib/check-line.sh"
+OUT=$(env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_SRVWT_BASE="$W" DREAMTEAM_SRVWT_OUT=/srv-wt-stale-items.tsv \
+      DREAMTEAM_SRVWT_ERR="$T/err" CLAUDE_PLUGIN_ROOT="$C3" bash "$C3/scripts/srv-wt-stale-check.sh" 2>&1)
+chk "a list file directly in / is the sidecar's items file" "$OUT" "items=/srv-wt-stale-items.tsv"
+OUT=$(env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_SRVWT_BASE="$W" DREAMTEAM_SRVWT_OUT="$T/x/../list3.tsv" \
+      DREAMTEAM_SRVWT_ERR="$T/err" CLAUDE_PLUGIN_ROOT="$C3" bash "$C3/scripts/srv-wt-stale-check.sh" 2>&1)
+chk "a list file elsewhere is its resolved path (control)" "$OUT" "items=$T/list3.tsv"
+OUT=$(cd "$T" && env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_SRVWT_BASE="$W" DREAMTEAM_SRVWT_OUT=list4.tsv \
+      DREAMTEAM_SRVWT_ERR="$T/err" CLAUDE_PLUGIN_ROOT="$C3" bash "$C3/scripts/srv-wt-stale-check.sh" 2>&1)
+chk "a bare list file name is in the cwd (control)" "$OUT" "items=$T/list4.tsv"
+# --- (3) a process the kernel refuses to this user BY DESIGN is the stated limit, never "unknown" (found 12-24 by the
+# first live run of the installed unit: "incomplete: 105 dir(s) … a process of this user could not be inspected", every
+# host). Two kinds: a non-dumpable process (its /proc dir is this user's, its entries are root's: sshd, gpg-agent,
+# ssh-agent) and one holding a capability this one lacks (the systemd user manager's CAP_WAKE_ALARM: the ptrace
+# access check). A fixture /proc whose entry links to the real process makes each case: a non-dumpable child of the
+# test's own, and the user manager where one runs (else skipped with the reason).
+P3="$T/proc3"; mkdir -p "$P3"
+python3 -c 'import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); time.sleep(60)' & ND=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(stat -c %u "/proc/$ND/cwd" 2>/dev/null)" = 0 ] && break; sleep 0.2; done
+if [ "$(stat -c %u "/proc/$ND/cwd" 2>/dev/null)" = 0 ]; then
+  ln -s "/proc/$ND" "$P3/$ND"
+  run DREAMTEAM_SRVWT_PROC="$P3"; has "a non-dumpable process of this user is the stated limit, not unknown" "$OUT" " warn · "
+  hasnt "and the run is not incomplete" "$OUT" "could not be inspected"
+  rm -f "$P3/$ND"
+else
+  echo "SKIP: a non-dumpable child (its entries did not turn root's): no case"
+fi
+kill "$ND" 2>/dev/null; wait "$ND" 2>/dev/null
+mkdir -p "$P3/9" && : > "$P3/9/status"; chmod 000 "$P3/9"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "a process dir that cannot be searched is still unknown (control)" "$OUT" "could not be inspected"
+chmod 700 "$P3/9"; rm -rf "${P3:?}/9"
+mkdir -p "$P3/8"; : > "$P3/8/cwd"   # its cwd is no link (EINVAL): refused, but neither non-dumpable nor capability
+run DREAMTEAM_SRVWT_PROC="$P3"; has "a cwd refused for another reason is still unknown (control)" "$OUT" "could not be inspected"
+rm -rf "${P3:?}/8"
+UM=
+for s in /proc/[0-9]*/status; do   # the user manager: this user's process named systemd
+  [ "$(stat -c %u "${s%/status}" 2>/dev/null)" = "$(id -u)" ] && grep -qx $'Name:\tsystemd' "$s" 2>/dev/null && { UM=${s#/proc/}; UM=${UM%/status}; break; }
+done
+if [ -n "$UM" ] && ! readlink "/proc/$UM/cwd" >/dev/null 2>&1 \
+   && [ "$(stat -c %u "/proc/$UM/cwd" 2>/dev/null)" = "$(id -u)" ]; then
+  ln -s "/proc/$UM" "$P3/$UM"
+  run DREAMTEAM_SRVWT_PROC="$P3"; has "a process holding a capability this one lacks is the stated limit, not unknown" "$OUT" " warn · "
+  rm -f "$P3/$UM"
+else
+  echo "SKIP: a process holding a capability this one lacks: no user manager refused by capability here"
+fi
 if command -v systemd-analyze >/dev/null 2>&1; then
   v=$(systemd-analyze --user verify "$HERE/systemd/dreamteam-srv-wt-stale.service" "$HERE/systemd/dreamteam-srv-wt-stale.timer" 2>&1 | grep -F 'dreamteam-srv-wt-stale' | grep -v -e 'Unknown key name' -e 'not executable' -e 'No such file' || true)   # only our units: a host's other units warn too (another unit, 2026-12-23)
   chk "units verify" "$v" ""
