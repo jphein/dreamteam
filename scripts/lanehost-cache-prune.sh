@@ -9,6 +9,9 @@
 # `pip3 cache purge`, `npm cache verify` (drops only garbage). A tool not installed is skipped; one that fails is a
 # warn and is named.
 #
+# pytest run dirs: PRUNE_PYTEST (default ~/.cache/pytest)/<repo>/run-<pid>-<epoch>, a basetemp a killed run left behind,
+# removed when started more than a day ago, its pid not alive, nothing holding it (read again just before the removal).
+#
 # Clones: each direct entry of the work dir (PRUNE_WT, default ~/srv/wt). An entry is removed ONLY when every one of
 # these holds, checked in this order (the first that fails is the reason it is kept, and the line counts reasons):
 #   a git clone   a real directory (not a symlink) holding a .git DIRECTORY (a worktree's .git file points into
@@ -41,6 +44,7 @@ case "${1-}" in --commit) commit=1 ;; "") ;; *) check_line "$CHECK" fail "usage:
 
 WT="${PRUNE_WT:-$HOME/srv/wt}" KEEP="${PRUNE_KEEP:-$HOME/.config/lanehost-cache-prune/keep}"
 days="${PRUNE_DAYS:-14}" floor="${PRUNE_WARN_GIB:-15}" rootp="${PRUNE_ROOT_PATH:-/}"
+PYT="${PRUNE_PYTEST:-$HOME/.cache/pytest}"
 [[ "$days" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$days))" -ge 1 ] || { check_line "$CHECK" fail "PRUNE_DAYS is not a number of days (1 to 9999); nothing removed" "$OWNER"; exit 1; }
 [[ "$floor" =~ ^[0-9]{1,6}$ ]] || { check_line "$CHECK" fail "PRUNE_WARN_GIB is not a number (1 to 6 digits); nothing removed" "$OWNER"; exit 1; }
 days=$((10#$days)) floor=$((10#$floor))
@@ -136,6 +140,22 @@ for e in "$WT"/* "$WT"/.[!.]*; do
   why[$r]=$(( ${why[$r]-0} + 1 ))
 done
 
+# pytest run dirs (Flow 20e1c2e9 names pytest): a suite's per-run basetemp `<PYT>/<repo>/run-<pid>-<epoch>` (realmwatch's
+# conftest) is removed at the run's end, so one left behind is from a killed run. It goes when it started more than a day
+# ago, its pid is not alive and no process holds anything in it. Anything else under PYT, a symlink at any level, is
+# never touched.
+py_eligible=()
+if [ -d "$PYT" ] && [ ! -L "$PYT" ]; then
+  now=$(date +%s)
+  for r in "$PYT"/*/run-*; do
+    [ -d "$r" ] && [ ! -L "$r" ] && [ ! -L "${r%/*}" ] || continue
+    [[ "${r##*/}" =~ ^run-([0-9]{1,9})-([0-9]{9,11})$ ]] || continue
+    [ $(( now - 10#${BASH_REMATCH[2]} )) -ge 86400 ] || continue
+    [ ! -e "/proc/$((10#${BASH_REMATCH[1]}))" ] || continue
+    busy_now "$r" && continue
+    py_eligible+=("$r")
+  done
+fi
 kept=""
 for r in keep lane busy recent "in progress" dirty stash unpushed; do [ -z "${why[$r]-}" ] || kept+="${kept:+, }$r ${why[$r]}"; done
 kept=${kept:-none}
@@ -158,9 +178,19 @@ if [ "$commit" = 1 ]; then
     else failed+="${failed:+, }removing ${e##*/} failed"; fi
   done
   [ -z "${why[changed]-}" ] || kept+=", changed before removal ${why[changed]}"
-  done_txt="pruned: caches by their tools; $removed clone$([ $removed = 1 ] || echo s) removed ($(gib $((rm_kb * 1024))) GiB) of ${#eligible[@]} eligible of $clones clones"
+  py_removed=0 py_kb=0
+  for r in ${py_eligible[@]+"${py_eligible[@]}"}; do
+    [[ "${r##*/}" =~ ^run-([0-9]{1,9})- ]] || continue
+    pid=$((10#${BASH_REMATCH[1]}))
+    if [ -e "/proc/$pid" ] || busy_now "$r"; then continue; fi
+    kb=$(du -sk -- "$r" 2>/dev/null | cut -f1)
+    if rm -rf -- "$r" 2>/dev/null && [ ! -e "$r" ]; then py_removed=$((py_removed+1)); py_kb=$((py_kb + ${kb:-0}))
+      printf 'removed %q (%s KiB, pytest run of pid %s, gone)\n' "$r" "${kb:-?}" "$pid"
+    else failed+="${failed:+, }removing pytest ${r##*/} failed"; fi
+  done
+  done_txt="pruned: caches by their tools; $removed clone$([ $removed = 1 ] || echo s) removed ($(gib $((rm_kb * 1024))) GiB) of ${#eligible[@]} eligible of $clones clones; $py_removed pytest run dir$([ $py_removed = 1 ] || echo s) removed ($(gib $((py_kb * 1024))) GiB)"
 else
-  done_txt="dry run: ${#eligible[@]} of $clones clones eligible, no cache tool called"
+  done_txt="dry run: ${#eligible[@]} of $clones clones eligible, ${#py_eligible[@]} pytest run dir$([ ${#py_eligible[@]} = 1 ] || echo s) eligible, no cache tool called"
 fi
 [ -z "$failed" ] || warn=1
 fb=$(free_bytes) || { check_line "$CHECK" fail "$done_txt; kept: $kept; $notclone entries not clones (untouched); free space not read on $rootp${failed:+; $failed}" "$OWNER"; exit 1; }

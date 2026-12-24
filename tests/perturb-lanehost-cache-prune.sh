@@ -57,6 +57,15 @@ m "a failed tool is not named"        $S '|| failed+="${failed:+, }$cmd failed"'
 m "a removal is not printed"          $S "      printf 'removed %q" "      : printf 'removed %q"
 m "held by names origin/HEAD"         $S "awk -F'\\t' '\$2 == \"\" { print \$1; exit }'" "awk -F'\\t' '{ print \$1; exit }'"
 m "an age of 0 days is accepted"      $S '[ "$((10#$days))" -ge 1 ]' '[ "$((10#$days))" -ge 0 ]'
+m "a run dir of today goes"          $S '-ge 86400 ] || continue' '-ge 0 ] || continue'
+m "a live pid's run dir is eligible"  $S '    [ ! -e "/proc/$((10#${BASH_REMATCH[1]}))" ] || continue
+' ''
+m "a held run dir is eligible"        $S '    busy_now "$r" && continue
+' ''
+m "a symlinked run dir is a run dir"  $S '[ -d "$r" ] && [ ! -L "$r" ] && [ ! -L "${r%/*}" ] || continue' '[ -d "$r" ] || continue'
+m "no pytest dir is removed"          $S 'for r in ${py_eligible[@]+"${py_eligible[@]}"}; do' 'for r in; do'
+m "a pytest removal is not printed"   $S "      printf 'removed %q (%s KiB, pytest" "      : printf 'removed %q (%s KiB, pytest"
+# no mutant for the name pattern: an entry not named run-<pid>-<epoch> fails the regex too (equivalent here)
 m "the service is a dry run"          $U.service 'lanehost-cache-prune.sh --commit' 'lanehost-cache-prune.sh'
 m "the service runs at full I/O"      $U.service 'IOSchedulingClass=idle' 'IOSchedulingClass=best-effort'
 m "the timer is daily"                $U.timer 'OnCalendar=Sun *-*-* 04:40' 'OnCalendar=*-*-* 04:40'
