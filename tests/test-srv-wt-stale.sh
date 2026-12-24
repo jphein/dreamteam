@@ -642,6 +642,18 @@ W32="$T/wt32"; mkbig "$W32/meta"; age_all "$W32"; chmod 600 "$W32/meta/blob"
 run DREAMTEAM_SRVWT_BASE="$W32"; has "a chmod alone does not make a dir recent: the stated limit (#640 r1)" "$OUT" " warn · 1 dirs under $W32"
 grep -q 'a metadata-only change such as a chmod are not seen' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says a metadata-only change is not seen (#640 r1)" || bad "CHECKS.md says a metadata-only change is not seen (#640 r1)"
 grep -q 'neither is a change of metadata only' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says a metadata-only change is not seen (#640 r1)" || bad "the measurer says a metadata-only change is not seen (#640 r1)"
+# --- xreview #640 r2 ------------------------------------------------------------------------------------------------
+# (1) the run's own files never go under the base, spelled directly or through an alias of it; nothing is written there
+before=$(snap)
+run DREAMTEAM_SRVWT_OUT="$W/results.tsv"; has "a list file under the base is a fail (#640 r2)" "$OUT" "fail · the list file $W/results.tsv is under $W: the check never writes there"
+run DREAMTEAM_SRVWT_ERR="$W/sub-err"; has "a stderr file under the base is a fail (#640 r2)" "$OUT" "fail · the stderr file $W/sub-err is under $W: the check never writes there"
+run DREAMTEAM_SRVWT_OUT="$T/alias/results.tsv"; has "a list file under an alias of the base is a fail (#640 r2)" "$OUT" "fail · the list file $T/alias/results.tsv is under $W"
+chk "nothing was written under the base by those runs (#640 r2)" "$(snap)" "$before"
+run DREAMTEAM_SRVWT_OUT="$T/wt-sibling.tsv"; has "a list file beside the base, its name sharing the prefix, is not under it (control)" "$OUT" " warn · 4 dirs under $W"
+# (2) stdout is the line as published: under xpg_echo an escaped ESC stays \x1b (echo would decode it)
+run BASHOPTS=xpg_echo DREAMTEAM_SRVWT_BASE="$W9" DREAMTEAM_SRVWT_OWNERS="$T/owners-dot"
+has "under xpg_echo the base's ESC is still escaped on stdout (#640 r2)" "$OUT" '\x1bx over'
+hasnt "under xpg_echo no raw ESC reaches stdout (#640 r2)" "$OUT" $'\e'
 # what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
 grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"

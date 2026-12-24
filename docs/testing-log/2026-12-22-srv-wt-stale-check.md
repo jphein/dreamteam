@@ -321,3 +321,23 @@ Red first against 248b67b9: 218/2 (the two wording checks; the other cases pin w
 mutants show they see it). Suite 220/0. **Mutants:** ten new (four git-state paths, the qualified owner lookup, the
 first prefix instead of the longest, a thread's root, `-sk` for `-skx`, the two wording pins), all red, run alone.
 128 in all.
+
+## Fresh PR #640, cross-model round 2 (CHANGES, two points; round 1's five confirmed closed)
+
+- (1) **"Never writes under the base" was not enforced**: a list file or stderr file set under the base (directly or
+  through an alias) was written there. Before any reader runs, each one's dir is resolved and a file under the base is
+  a fail ("the list file … is under …: the check never writes there"). Cases: the list file under the base, the
+  stderr file under it, the list file under a symlink alias of it, each a fail, and the tree snapshot unchanged across
+  the three; control: a list file beside the base whose name shares its prefix.
+- (2) **stdout could decode the escapes again**: `check_line` printed with `echo`, which under bash's `xpg_echo`
+  turns a fact's literal `\x1b` or `\x0a` back into raw bytes (the `.line` file and the sidecar were already written
+  with printf). Both prints (published and refused) are `printf '%s\n'` now. Cases: here, under `BASHOPTS=xpg_echo`, a
+  base holding ESC still shows `\x1b` on stdout and no raw ESC; in `tests/test-check-line.sh`, under `shopt -s
+  xpg_echo`, stdout equals the published line and keeps `\x1b` and `\x0a`, and a refused name's stdout keeps them too.
+
+Red first against 5c96c055: srv-wt-stale 221/6 (the old code wrote under the base: the snapshot moved), check-line
+50/2. Suites 227/0 and 52/0. **Mutants:** four here (the check removed, the stderr file not checked, the alias not
+resolved, the line echoed), and two in `tests/perturb-check-json.sh` against test-check-line (each print echoed).
+132 here in all.
+`tests/perturb-check-json.sh`'s "the switch changes stdout" targeted the old `echo "$line"` and no longer applied:
+repointed at the printf line (found by applying every mutant of that harness with its suites stubbed out).

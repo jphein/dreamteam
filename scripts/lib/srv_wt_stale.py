@@ -490,6 +490,11 @@ def main():
         return "fail", f"{fbase} is not a directory"
     if st_raw is None or (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
         return "fail", f"{field(raw_base)} and its resolved path {fbase} are not the same dir"
+    # the run's own files never go under the base, before any reader can write its stderr there: the check never
+    # writes under the base (xreview #640 r2); the dir each is written in is resolved, so an alias of the base counts
+    for what, p in (("list file", out_path), ("stderr file", err_path)):
+        if under(os.path.realpath(os.path.dirname(os.path.abspath(p))), base):
+            return "fail", f"the {what} {field(p)} is under {fbase}: the check never writes there"
     try:
         names = sorted(os.listdir(base))
         os.listdir(proc)

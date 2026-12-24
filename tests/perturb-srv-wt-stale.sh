@@ -337,6 +337,11 @@ m "a thread's root is not read"        $L 'root = os.readlink(f"{v}/root")' 'roo
 m "du counts other filesystems"        $L '"du", "-skx", "--", path' '"du", "-sk", "--", path'
 m "the row hides the metadata limit"   docs/CHECKS.md 'a metadata-only change such as a chmod are not seen' 'a metadata-only change such as a chmod is seen'
 m "the measurer hides the metadata limit" $L 'neither is a change of metadata only' 'so is a change of metadata only'
+# #640 r2: the run's own files never under the base; stdout printed with printf
+m "the run's files may go under the base" $L '        if under(os.path.realpath(os.path.dirname(os.path.abspath(p))), base):' '        if False:'
+m "the stderr file may go under the base" $L 'for what, p in (("list file", out_path), ("stderr file", err_path)):' 'for what, p in (("list file", out_path),):'
+m "an alias of the base is not resolved" $L 'under(os.path.realpath(os.path.dirname(os.path.abspath(p))), base)' 'under(os.path.dirname(os.path.abspath(p)), base)'
+m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
