@@ -104,7 +104,7 @@ chk "one run, 30 batches: exactly ONE master, ZERO own logins, every other call 
 chk "the CHECK line is exactly what it was without the mux" '[ "$OUT" = "$WANT" ]'
 chk "the master: ControlMaster=yes, ControlPersist=no, keepalives, -f, and a remote sleep PAST the unit's TimeoutStartSec" \
     'grep -q -- "-o ControlMaster=yes -o ControlPersist=no -o ServerAliveInterval=15 -o ServerAliveCountMax=4 .* -f -- far sleep [0-9]*\$" "$T/log/calls" \
-     && sl=$(sed -n "s/.* -f -- far sleep \([0-9]*\)\$/\1/p" "$T/log/calls" | head -1) \
+     && sl=$(sed -n "s/.* -f -- far sleep \([0-9]*\)\$/\1/p" "$T/log/calls" | sed -n 1p) \
      && tm=$(sed -n "s/^TimeoutStartSec=\([0-9]*\)min\$/\1/p" "$ROOT/systemd/dreamteam-transcripts-push.service") \
      && [ -n "$tm" ] && [ "$sl" -gt $((tm * 60)) ]'
 chk "no client shares before a good -O check, and every client is ControlMaster=no (the stub checks each call)" '[ "$(lg premature)" = 0 ] && [ "$(lg badrole)" = 0 ] && [ "$(lg badmaster)" = 0 ]'
