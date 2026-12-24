@@ -266,5 +266,20 @@ is "501 r1 #2 control: nine output lines under a completion line in the window: 
 is "501 r1 #3: '● Searching for 3 matches' above a live spinner is busy" "$(busyw "$(printf '✻ Thinking… (12s)\n● Searching for 3 matches\n%s\nctx 50%%' "$(boxed '❯ ')")")" "busy"
 is "501 r1 #3: any word + 'for <digit>' is no completion ('● Ran for 3 minutes'): the live spinner above wins" "$(busyw "$(printf '✻ Thinking… (12s)\n● Ran for 3 minutes\n%s' "$(boxed '❯ ')")")" "busy"
 is "501 r1 #3 control: an accented past-tense completion ('✻ Sautéed for 1m 2s') is idle" "$(busyw "$(printf '● out\n✻ Sautéed for 1m 2s\n%s' "$(boxed '❯ ')")")" "idle"
+# --tasks (Sen 12-23 20:0x): a lane waiting on its own background tasks is not stalled. The status line under the frame says
+# "N shells" or "N background tasks"; the serialhub watch's IDLE rule woke the lead twice for a lane holding 3 shells.
+tasksw() { printf '%s' "$1" | python3 -I "$PP" --tasks; }
+TFRAME() { printf '● out\n──── @lane ──\n❯ \n────\n  Opus 5.5 · effort:high · ctx 39%% (155k/1M) · 🕯 2 procs · 24812MiB free\n  ⏵⏵ bypass permissions on%s' "$1"; }
+is "--tasks: '3 shells' in the mode line" "$(tasksw "$(TFRAME ' · 3 shells · ↓ to manage')")" "3 shells"
+is "--tasks: '2 background tasks' in the mode line" "$(tasksw "$(TFRAME ' · 2 background tasks · ↓ to manage')")" "2 background tasks"
+is "--tasks: one shell" "$(tasksw "$(TFRAME ' · 1 shell · ↓ to manage')")" "1 shell"
+is "--tasks: one background task" "$(tasksw "$(TFRAME ' · 1 background task · esc to interrupt')")" "1 background task"
+is "--tasks: no tasks in the mode line is empty" "$(tasksw "$(TFRAME ' · ↓ to manage')")" ""
+is "--tasks: text above the frame ('I started 3 shells') is not the status line" "$(tasksw "$(printf 'I started 3 shells and 2 background tasks\n● out\n──── @lane ──\n❯ \n────\n  Opus 5.5 · ctx 39%%\n  ⏵⏵ bypass permissions on')")" ""
+is "--tasks: with no frame there is no status line" "$(tasksw "$(printf '  ⏵⏵ bypass permissions on · 3 shells · ↓ to manage')")" ""
+is "--tasks: a typed line in the box that says '3 shells' is not it" "$(tasksw "$(printf '──── @lane ──\n❯ run 3 shells now\n────\n  Opus 5.5 · ctx 39%%')")" ""
+is "--tasks: coloured capture (-e shaped) reads the same" "$(tasksw "$(TFRAME " · ${E}[2m3 shells${E}[0m · ↓ to manage")")" "3 shells"
+is "--tasks: the other modes are unchanged (state of the same pane)" "$(state "$(TFRAME ' · 3 shells · ↓ to manage')")" "empty"
+printf '%s' "x" | python3 -I "$PP" --nope >/dev/null 2>&1; is "an unknown mode is still a usage error (22)" "$?" "22"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -6,6 +6,7 @@
     tmux capture-pane -p -e -t <pane> | pane_plain.py --ghost    the faint suggestion in the input box (or nothing)
     tmux capture-pane -p -e -t <pane> | pane_plain.py --state    typed | queued | ghost | empty | none (one word)
     tmux capture-pane -p -e -t <pane> | pane_plain.py --busy     busy | idle | unknown | none (one word: is a turn running?)
+    tmux capture-pane -p -e -t <pane> | pane_plain.py --tasks    "N shells" | "N background tasks" from the status line (or nothing)
 
 Why (measured 2026-11-21 17:38 on a lane pane): Claude Code shows its predicted next prompt in the input box as a
 PLACEHOLDER, rendered faint (SGR 2, `ESC[2m`). `capture-pane -p` drops the attribute, so the suggestion reads as
@@ -217,20 +218,46 @@ def busy(text):
     return "idle"                        # every line above the frame was read: no spinner on screen
 
 
+BG_TASKS = re.compile(r"\b(\d+) (shells?|background (?:tasks?|shells?|agents?))\b", re.I)
+
+
+def tasks(text):
+    """→ "3 shells" | "2 background tasks" | "": the background work the status line under the input frame reports (Sen 12-23 20:0x:
+    a lane waiting on its own shells is not stalled). Only the lines BELOW the last frame count, so conversation text, the typed
+    box and a pane with no frame never match."""
+    raws = text.split("\n")
+    wholes = [split_line_plain(r) for r in raws]
+    box = box_index(wholes)
+    if box is None:
+        box = hint_box(raws, wholes)
+    if box is None:
+        return ""
+    bottom = min((i for i, w in enumerate(wholes) if RULE.match(w) and i > box), default=None)
+    if bottom is None:
+        return ""
+    for w in wholes[bottom + 1:]:
+        m = BG_TASKS.search(w)
+        if m:
+            return f"{m.group(1)} {m.group(2).lower()}"
+    return ""
+
+
 def split_line_plain(raw):
     return CSI.sub("", OTHER_ESC.sub("", raw))
 
 
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
-    if mode not in ("", "--typed", "--ghost", "--state", "--busy"):
-        print("usage: pane_plain.py [--typed | --ghost | --state | --busy] < capture-pane -p -e output", file=sys.stderr)
+    if mode not in ("", "--typed", "--ghost", "--state", "--busy", "--tasks"):
+        print("usage: pane_plain.py [--typed | --ghost | --state | --busy | --tasks] < capture-pane -p -e output", file=sys.stderr)
         return 22
     data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
     try:
         lines, typed, ghost, state = process(data)
         if mode == "--busy":
             state = busy(data)
+        elif mode == "--tasks":
+            state = tasks(data)
     except Exception:                                  # show more, never less
         sys.stdout.buffer.write(split_line_plain(data).encode("utf-8", "surrogateescape"))
         return 0
@@ -238,7 +265,7 @@ def main(argv):
         text = typed
     elif mode == "--ghost":
         text = ghost
-    elif mode in ("--state", "--busy"):
+    elif mode in ("--state", "--busy", "--tasks"):
         text = state
     else:
         text = "\n".join(lines)
