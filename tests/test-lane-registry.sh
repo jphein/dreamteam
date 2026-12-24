@@ -130,13 +130,16 @@ n=0
 for body in 'name=x\nhost=hosta\ncwd=/w\nparked=no\nextra=1\n' 'name=x\nhost=hosta\ncwd=/w\ncwd=/v\nparked=no\n' 'name=other\nhost=hosta\ncwd=/w\nparked=no\n' \
             'name=x\nhost=hosta\ncwd=/w\nsid=not-a-uuid\nparked=no\n' 'name=x\ncwd=/w\nparked=no\n' 'name=x\nhost=hosta\ncwd=/w; rm -rf /\nparked=no\n' \
             'name=x\nhost=hosta\ncwd=/w\nparked=perhaps\n' 'just words\n' 'name=x\nhost=hosta\ncwd=/a/../b\nparked=no\n' 'name=x\nhost=HOSTA!\ncwd=/w\nparked=no\n' \
-            'name=x\nhost=hosta\ncwd=/w\nparked=no\nmodel=$(id)\n' ''; do
+            'name=x\nhost=hosta\ncwd=/w\nparked=no\nmodel=$(id)\n' '' \
+            'name=x\nhost=hosta\ncwd=/w\tfake\nparked=no\n' 'name=x\nhost=hosta\ncwd=/w\tfake\nx\ty\nparked=no\n'; do
+  # the last two: a tab, and tabs with a newline, in a cwd; `list` must never print a record a tab or newline splits
+  # (srv-wt-stale reads list's six tab-separated fields per lane: xreview #602 r6)
   badrec x "$body"
   reg get x; g=$?; reg list; l=$?; lo=$(cat "$T/out"); rel; r=$?
   [ "$g" = 1 ] && [ "$l" = 1 ] && [ "$lo" = "good	hosta	no	$SID1	$T/work/a	-" ] && [ "$r" = 1 ] && grep -q "lane x: record refused, skipped" "$T/out" && grep -q "lane good: relaunched" "$T/out" && [ "$(calls 'new-session -d -s x ')" = 0 ] && n=$((n + 1)) \
     || bad "bad record accepted or mishandled: $(printf '%q' "$body") get=$g list=$l rel=$r out=$(cat "$T/out")"
 done
-[ "$n" = 12 ] && ok "twelve malformed records (unknown, doubled or missing keys, a name that is not the file's, values outside their pattern, empty): refused by get, list and the relaunch, which still serves the good one" || bad "malformed: $n of 12"
+[ "$n" = 14 ] && ok "fourteen malformed records (unknown, doubled or missing keys, a name that is not the file's, values outside their pattern, empty, a tab or a newline in a cwd): refused by get, list and the relaunch, which still serves the good one" || bad "malformed: $n of 14"
 badrec x ''; rm -f "$T/lanes/x.lane"; ln -s "$T/lanes/good.lane" "$T/lanes/x.lane"; reg get x; [ "$?" = 1 ] && grep -q "not a plain readable file" "$T/err" && ok "a symlinked record is refused" || bad "symlinked record read"
 
 # 4. the SessionStart hook refreshes a REGISTERED lane and writes nothing for anyone else
