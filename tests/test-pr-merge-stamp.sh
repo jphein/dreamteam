@@ -184,6 +184,11 @@ refused "a leading newline" '\nsen-stamp: abc1234\n'
 refused "the sha on the next line" 'sen-stamp:\nabc1234\n'
 refused "two spaces after the colon" 'sen-stamp:  abc1234\n'
 refused "a NUL inside the sha (bash would drop it and join the halves)" 'sen-stamp: abc1234\0def\n'
+# a trailing NUL is kept as a non-hex character, never read as whitespace (xreview dt#637 r4 low #5, Flow 43951817): a
+# reader that turned NUL into a space would take these as the stamp line
+refused "a NUL after the sha, then a newline" 'sen-stamp: abc1234\0\n'
+refused "a NUL after the sha, the last byte" 'sen-stamp: abc1234\0'
+refused "a NUL then spaces after the sha" 'sen-stamp: abc1234\0  \r\n'
 refused "$L a fence in a list item" '- ```\n  sen-stamp: abc1234\n  ```\n'
 refused "$L a fence in a block quote" '> ```\n> sen-stamp: abc1234\n> ```\n'
 refused "$L indented code" 'ruling:\n\n    sen-stamp: abc1234\n'
