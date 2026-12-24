@@ -45,7 +45,8 @@ mkorigin() { git init -q --bare "$TMP/origin.git"; git clone -q "$TMP/origin.git
 clone() { git clone -q "$TMP/origin.git" "$WT/$1" 2>/dev/null; }
 
 setup() {   # a fresh work dir with one entry per case; every entry old unless the case says otherwise
-  rm -rf "$TMP/wt" "$TMP/origin.git" "$TMP/seed" "$TMP/calls" "$TMP/free" "$TMP"/fail-* "$TMP/df-fail" "$TMP/keep" "$TMP/checks" "$TMP/reg"
+  rm -rf "$TMP/wt" "$TMP/origin.git" "$TMP/seed" "$TMP/calls" "$TMP/free" "$TMP"/fail-* "$TMP/df-fail" "$TMP/keep" "$TMP/checks" "$TMP/reg" "$TMP/pyt"
+  mkdir -p "$TMP/pyt/realmwatch"   # pytest's per-run basetemp root (realmwatch conftest: run-<pid>-<epoch>)
   : > "$TMP/lanes"   # no lane registered: each case that needs one writes its records (lane-registry.sh list --all)
   WT="$TMP/wt"; mkdir -p "$WT"; mkorigin
   clone eligible
@@ -72,7 +73,7 @@ setup() {   # a fresh work dir with one entry per case; every entry old unless t
   # recent's push moved origin/main: everyone else stays old and their HEAD is still on origin/main's history
   printf '%s\n' "$WT/kept" > "$TMP/keep"
 }
-run() { PRUNE_LANES="${LANES-$TMP/lanes}" PRUNE_WT="$WT" PRUNE_KEEP="$TMP/keep" PRUNE_DAYS=14 PRUNE_WARN_GIB=15 bash "$S" "$@" > "$TMP/out" 2>&1; RC=$?; LINE=$(grep '^CHECK ' "$TMP/out" | tail -n 1); }
+run() { PRUNE_PYTEST="$TMP/pyt" PRUNE_LANES="${LANES-$TMP/lanes}" PRUNE_WT="$WT" PRUNE_KEEP="$TMP/keep" PRUNE_DAYS=14 PRUNE_WARN_GIB=15 bash "$S" "$@" > "$TMP/out" 2>&1; RC=$?; LINE=$(grep '^CHECK ' "$TMP/out" | tail -n 1); }
 has() { [ -e "$WT/$1" ] || [ -L "$WT/$1" ]; }
 busy_on() { ( cd "$WT/busy" && exec sleep 300 ) & BUSY=$!; sleep 0.3; }
 busy_off() { [ -n "$BUSY" ] && kill "$BUSY" 2>/dev/null; wait "$BUSY" 2>/dev/null; BUSY=""; }
@@ -175,6 +176,28 @@ grep -qxF 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lanehost-cache-
 grep -qxF 'OnCalendar=Sun *-*-* 04:40' "$U.timer" && grep -qxF 'Persistent=true' "$U.timer" && grep -qxF 'WantedBy=timers.target' "$U.timer" \
   && ok "10.2 the timer is weekly (Sunday 04:40), persistent" || bad "10.2 $U.timer"
 grep -q '^| lanehost-cache-prune-<host> |' "$ROOT/docs/CHECKS.md" && ok "10.3 docs/CHECKS.md has the row" || bad "10.3 no CHECKS.md row"
+
+# --- 11. pytest run dirs a killed run left behind: a day old, its pid gone, nothing holding it -----------------------
+pyt() { mkdir -p "$TMP/pyt/realmwatch/$1"; head -c 4096 /dev/zero > "$TMP/pyt/realmwatch/$1/f"; }
+pysetup() { setup; now=$(date +%s); D=$((now - 3 * 86400))
+  pyt "run-999999999-$D"                  # pid above pid_max: never alive; three days old -> goes
+  pyt "run-999999998-$((now - 3600))"     # started an hour ago: kept (a run may still be going on another clock)
+  pyt "run-$$-$D"                         # this test's own pid: alive -> kept
+  pyt "run-999999996-$D"                  # held: a process sits inside -> kept
+  pyt "not-a-run"; touch -d '30 days ago' "$TMP/pyt/realmwatch/not-a-run"
+  mkdir -p "$TMP/elsewhere/keepme"; ln -s "$TMP/elsewhere/keepme" "$TMP/pyt/realmwatch/run-999999995-$D"; }
+pyhas() { [ -e "$TMP/pyt/realmwatch/$1" ] || [ -L "$TMP/pyt/realmwatch/$1" ]; }
+pyheld_on() { ( cd "$TMP/pyt/realmwatch/run-999999996-$D" && exec sleep 300 ) & PYHELD=$!; sleep 0.3; }
+pyheld_off() { kill "$PYHELD" 2>/dev/null; wait "$PYHELD" 2>/dev/null; }
+pysetup; pyheld_on; busy_on; run; busy_off; pyheld_off
+pyhas "run-999999999-$D" && [[ "$LINE" == *"1 pytest run dir eligible"* ]] && ok "11.1 a dry run counts the dead run dir and removes nothing" || bad "11.1 line: $LINE"
+pysetup; pyheld_on; busy_on; run --commit; busy_off; pyheld_off
+! pyhas "run-999999999-$D" && [[ "$LINE" == *"1 pytest run dir removed"* ]] && ok "11.2 --commit removes the dead, day-old run dir" || bad "11.2 line: $LINE"
+pyhas "run-999999998-$((now - 3600))" && ok "11.3 a run dir started within the day is kept" || bad "11.3 removed a recent run dir"
+pyhas "run-$$-$D" && ok "11.4 a run dir whose pid is alive is kept" || bad "11.4 removed a live run's dir"
+pyhas "run-999999996-$D" && ok "11.5 a run dir a process holds is kept" || bad "11.5 removed a held run dir"
+pyhas "not-a-run" && [ -e "$TMP/elsewhere/keepme" ] && pyhas "run-999999995-$D" && ok "11.6 a dir not named run-<pid>-<epoch>, and a symlink, are never touched" || bad "11.6 touched a non-run entry"
+grep -qE "^removed $TMP/pyt/realmwatch/run-999999999-$D \([0-9]+ KiB, pytest run of pid 999999999, gone\)$" "$TMP/out" && ok "11.7 the removal is printed" || bad "11.7 out: $(grep '^removed' "$TMP/out" | head -3)"
 
 echo "--- $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
