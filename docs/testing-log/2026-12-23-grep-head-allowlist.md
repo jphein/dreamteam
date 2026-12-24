@@ -411,3 +411,19 @@ docstrings are trimmed to what the tests pin (next commit), every unpinned form 
 
 Red first: 9/2 against the previous lint (the fixture and the scan control), 11/0 after. Fixture 236 lines, 168 found.
 90 mutants.
+
+### The docstrings trimmed to what is pinned (lead's ruling)
+
+The header's claim, the lint's REDIR comment and the `commands()` / `env_command()` docstrings now name only what a
+case pins; every other form the code reads is named under LIMITS (a limit named is not a promise broken). Named as
+limits, from round 4's list: repeated prefixes and repeated or clustered options after head; head-side N>>, N>&M, '…',
+concatenated or $var targets; a newline inside "…" or $'…'; a quoted nested "${ … ${ … } … }"; a $( … ) inside
+${ … }; a backtick ending a word; a top-level || carry; `function name {`; heredocs <<-, <<"EOF", <<\EOF, two bodies
+on one line, one inside a code context; a direct interpreter and env's other options (-i, --ignore-environment,
+-uNAME, C or S after another option in a cluster); an unreadable file's report, a backslash in a file name, the open
+quote's line, an open ", $' or ` at the end, the test-file floor, the default floors, the scan's count line.
+
+None of these is a shape the lint misses today by the reviewer's own reading: the code handles each, and only the
+pin is missing. So none is a gap in what the lint must catch, and no row is filed for them. Two mutants moved by the
+defect fixes were repointed ("|& is not a pipe into head", "env options are not skipped"). An apply-only pass shows
+all 90 apply.

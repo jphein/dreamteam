@@ -7,26 +7,37 @@
 # at random (test-transcripts-push-mux, 2026-12-23: 33/24 in a full run, 57/0 alone). The fix is `| sed -n 1p`, which
 # prints the first line and reads to the end, or `${x%%$'\n'*}` on a captured value.
 #
-# THE CLAIM (the contract, #630 r6): the lint finds the shapes a person writes in this repo; a regex lint over shell is
-# never a parser. A command line where a grep word is followed anywhere later by a pipe (| or |&) into head taking its
-# first line is a hit, unless a comment on it carries `# grep-head-ok: <reason>` (a marker in quoted text does not
-# count). Before head: command [-p], env, !, { or (, and redirections. After it: -q, -v, -z (and their long forms) and
-# redirections. The count: -1, -01, -n1, -n 1, -n 01, -n +1, --lines=1, --lines 1. It reads no grep option: a grep
-# bounded by -m1 is a hit too (earlier forms excused a bounded grep, and review rounds found, round after round, one
-# more way the bound could be defeated or misread). pgrep, zgrep and other *grep names do not count.
-# NOT covered, by the claim: a quoted or escaped command name (gr''ep, g"rep", gr\ep, \head, 'head', $'gr\x65p'), a
-# path (/usr/bin/head), a variable, function or alias, and a loop or if block piped into head (while … done | head -1).
+# THE CLAIM (the contract, #630 r6; trimmed to what the fixture and controls pin, #647 r4): the lint finds the shapes
+# a person writes in this repo; a regex lint over shell is never a parser. A command line where a grep word (grep then
+# whitespace) is followed anywhere later by a pipe (| or |&) into head taking its first line is a hit, unless a comment
+# on it carries `# grep-head-ok: <reason>` (a marker in quoted text does not count). Pinned before head: command,
+# command -p, env, !, { or (, and redirections. Pinned after it: -q, -v, -z, --quiet, --silent, --verbose,
+# --zero-terminated, and redirections. The count: -1, -01, -n1, -n 1, -n 01, -n +1, --lines=1, --lines 1. It reads no
+# grep option: a grep bounded by -m1 is a hit too. pgrep, zgrep, grep-helper and other names do not count.
+# NOT covered, by the claim: a quoted or escaped command name (gr''ep, grep'', "grep", 'grep', \head, 'head', "head",
+# $'gr\x65p'), a path (/usr/bin/head), a variable, function or alias, and a loop or if block piped into head.
 # The fixture pins this boundary both ways: covered spellings found, excluded spellings not found.
 #
-# Command lines come from one pass over the whole file that keeps word and quote state across lines (#630 r1-r6):
-# '…', $'…', "…", $( … ), ` … ` and ${ … } nest (inside double quotes too); ( … ) and { … } groups (not a function
-# body, which stays line by line) hold a command over newlines; a # that begins an unquoted word starts a comment,
+# Command lines come from one pass over the whole file that keeps word and quote state across lines (#630 r1-r6).
+# Pinned: '…', $'…', "…", $( … ), ` … ` and ${ … } nest (a nested ${ … ${ … } … } too); ( … ) and { … } groups hold
+# a command over newlines; a name() { … } body stays line by line; a # that begins an unquoted word starts a comment,
 # which ends at its line (a # inside ${ … } is content); backslash-newline is removed with no space; a newline outside
-# every context ends the command unless a pipe, |&, || or && carries it; a heredoc body is linted as text of its own,
-# so a stray quote there reaches no further. A hit is reported at the line of its grep word. A shell file that ends
-# inside a quote is reported (the lint cannot read it), never passed. A file is Python by its shebang's interpreter
-# (through env and its options), else by a .py name; Python is read one physical line at a time. Lexical still: grep
-# and head in two pipelines on one command line are a hit (rewrite it, or mark it).
+# every context ends the command unless a trailing |, |& or && carries it; a heredoc body (<<EOF, <<'EOF') is linted as
+# text of its own. A hit is reported at the line of its grep word. A shell file that ends inside a '…' quote is
+# reported (the lint cannot read it), never passed. A file is Python by its shebang's interpreter through env (-u NAME,
+# -C DIR and -C/tmp attached, --unset, --chdir, -S STRING, -SSTRING, --split-string[=]STRING, a quoted -S word, a
+# -iu cluster, NAME=VALUE), else by a .py name; Python is read one physical line at a time. Lexical still: grep and
+# head in two pipelines on one command line are a hit (rewrite it, or mark it).
+#
+# LIMITS (#647 r4): the code reads these too, but no case pins them, so a change there can go unseen. Repeated
+# prefixes (command -p env head) and repeated or clustered options after head (-q -v, -qvz); head-side redirections
+# other than <, >|, &>, {fd}>, N<&M, <> and a double-quoted target (N>>, N>&M, a '…', concatenated or $var target); a
+# newline inside "…" or $'…' carrying a pipeline; a quoted nested "${ … ${ … } … }"; a $( … ) inside ${ … }; a
+# backtick ending a word; a top-level || carry; a `function name {` body; heredocs <<-, <<"EOF" and <<\EOF, two bodies
+# on one line, a heredoc inside a code context; a direct interpreter (#!/usr/bin/python3) and env's other options (-i,
+# --ignore-environment, -uNAME, a cluster with C or S after another option); an unreadable file's report, a backslash
+# in a file name, the line an open quote is reported at, an open ", $' or ` at the end, the test-file floor, the default
+# floors, and the scan's count line.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS=0; FAIL=0
@@ -37,13 +48,11 @@ trap 'rm -rf -- "$TMP"' EXIT
 
 cat > "$TMP/lint.py" <<'PY'
 import os, re, sys
-# the shapes a person writes in this repo (#630 r6, the claim): before head, command [-p], env, !, { or ( and
-# redirections; after it, -q/-v/-z (and long forms) and redirections; the count as -1, -01, -n 1, -n1, -n 01, -n +1,
-# --lines=1, --lines 1. NOT covered: a quoted or escaped name (gr''ep, \head, $'head'), a path (/usr/bin/head).
+# the shapes, and which of them a case pins, are the header's (THE CLAIM and LIMITS; #630 r6, trimmed #647 r4).
 # A redirection is blanked (same length, so a hit keeps its line) before the shape is matched, wherever it stands and
-# however it is attached: N>, N>>, >|, &>, &>>, N>&M, N<, <>, N<&M, {fd}>, with a plain, quoted or concatenated target
-# (#630 r6: head</dev/stdin -1, >"out file", >|out, &>/dev/null, {fd}>out). A heredoc (<<) and a process substitution
-# (<( >() are not redirections to a file and stay.
+# however it is attached. Pinned at head: <, >|, &>, {fd}>, N<&M, <> and a double-quoted target (head</dev/stdin -1,
+# >"out file", >|out, &>/dev/null, {fd}>out); the pattern also blanks N>, N>>, N>&M and '…', concatenated or $var
+# targets, not pinned at head. A heredoc (<<) and a process substitution (<( >() are not redirections to a file and stay.
 REDIR = re.compile(r"""(?:(?<![^\s|;&()])(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+))?(?:&>>?|>&|<&|<>|>>|>\|?(?!\()|<(?![<(]))"""
                    r"""\s*(?:"(?:[^"\\$`]|\\.|\$\{?\w+\}?)*"|'[^']*'|(?:\\.|\$\{?\w+\}?|[^\s|;&<>()"'\\$`])+)+""")
 PREFIX = r"(?:\s*(?:!|\{|\(|command(?:\s+-p)?(?=\s)|env(?=\s)))*"
@@ -59,14 +68,8 @@ FUNC = re.compile(r"(?:\(\s*\)|(?:^|[\s;&|])function\s+\S+)\s*$")   # code endin
 
 def commands(text, first=1):
     """([(line, code, comments) per command line of shell text], (the context still open at the end, the line it
-    opened on) or None), in one pass that keeps word and quote state across physical lines. Contexts nest: '…',
-    $'…', "…", $( … ), ` … ` and ${ … } (all inside double quotes too); ( … ) and { … } groups (not a function
-    body) hold a command over newlines; a # inside ${ … } is content. A # that begins an unquoted word
-    starts a comment, which ends at its line (a backslash in it carries nothing). Backslash-newline outside single
-    quotes is removed, with no space, as the shell does. A newline outside every context ends the command unless the
-    unquoted operators before it end in |, |&, || or &&. A heredoc's body (after the newline that ends its line, in
-    any code context) is read as shell text of its own, confined to the body, so a stray quote there reaches no
-    further."""
+    opened on) or None), in one pass that keeps word and quote state across physical lines. What it reads, and which
+    of those a case pins, is in the header (THE CLAIM and LIMITS)."""
     i, n, line = 0, len(text), first
     code, coms, start, where = [], [], first, []   # where: the line of each code chunk
     stack, word_start, ops, pending = [], True, "", []   # stack: [(context, line opened)]
@@ -201,9 +204,9 @@ def commands(text, first=1):
 
 
 def env_command(args):
-    """The program env runs: its options and their operands skipped (-u NAME, -C DIR, short clusters such as -iu NAME),
-    NAME=VALUE skipped, and -S STRING (or -SSTRING, --split-string[=]STRING) read as the start of the command line
-    (#630 r6: `env -u python3 bash` runs bash)."""
+    """The program env runs: its options and their operands skipped, NAME=VALUE skipped, and -S / --split-string read
+    as the start of the command line (#630 r6: `env -u python3 bash` runs bash). The pinned spellings, and the limits,
+    are in the header."""
     i = 0
     while i < len(args):
         a = args[i]
