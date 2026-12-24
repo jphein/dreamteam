@@ -169,5 +169,67 @@ E15="${BW%% from=*} from=lucid@host: ${BW#* from=plan-chat@host: }"   # the nudg
 run "$S15" "$E15" "$MARK"
 [ "$(out)" = "$E15" ] && ok "15e: the same text from another sender is printed" || bad "15e: the same text from another sender is printed" "$(out)"
 
+# 16-21. a [sweep] line about ONE pane whose context number climbs is ONE line per window (friction row d9039fd, 12-23 15:18-15:30:
+#     "[sweep] pane ha: ctx 83% -> /compact held (busy)" came back with 84, 85, 86 and woke the lead nine times). The key of a
+#     [sweep] line folds a percentage and "N min ago" only: another lane, another outcome, another pane id still print.
+SWA='[sweep] pane ha: ctx 83% → /compact held (busy)'
+SWB='[sweep] pane ha: ctx 84% → /compact held (busy)'
+SK13="$T/sk13"; mkdir -p "$SK13"
+run "$SK13" "$SWA"; first=$(out)
+run "$SK13" "$SWB" "$MARK"
+[ "$first" = "$SWA" ] && [ "$(out)" = "$MARK" ] && ok "16: the same pane's [sweep] line with a climbed percentage is skipped" || bad "16: the same pane's [sweep] line with a climbed percentage is skipped" "$first / $(out)"
+SWC='[sweep] pane money: ctx 84% → /compact held (busy)'
+run "$SK13" "$SWC"
+[ "$(out)" = "$SWC" ] && ok "17: another lane's line (same text, other pane) is printed" || bad "17: another lane's line is printed" "$(out)"
+SWD='[sweep] pane ha: ctx 85% → /compact sent (item 2)'
+run "$SK13" "$SWD"
+[ "$(out)" = "$SWD" ] && ok "18: the same lane with another outcome is printed" || bad "18: the same lane with another outcome is printed" "$(out)"
+SK16="$T/sk16"; mkdir -p "$SK16"
+SW19='[sweep] pane %19: UNREAD: capture failed'; SW20='[sweep] pane %20: UNREAD: capture failed'
+run "$SK16" "$SW19"; first=$(out)
+run "$SK16" "$SW20"
+[ "$first" = "$SW19" ] && [ "$(out)" = "$SW20" ] && ok "19: a different pane id is not folded (only a percentage and N min ago are)" || bad "19: a different pane id is not folded" "$first / $(out)"
+SK17="$T/sk17"; mkdir -p "$SK17"
+DK1='[check-fail] CHECK disk-pressure fail · / at 83% · serialhub'; DK2='[check-fail] CHECK disk-pressure fail · / at 84% · serialhub'
+run "$SK17" "$DK1"; first=$(out)
+run "$SK17" "$DK2"
+[ "$first" = "$DK1" ] && [ "$(out)" = "$DK2" ] && ok "20: another source's percentage is NOT folded" || bad "20: another source's percentage is not folded" "$first / $(out)"
+SK18="$T/sk18"; mkdir -p "$SK18"
+RH1='[sweep] pane ha@serialhub: ctx 61% → /compact held (tried 3 min ago)'; RH2='[sweep] pane ha@serialhub: ctx 62% → /compact held (tried 18 min ago)'
+run "$SK18" "$RH1"; first=$(out)
+run "$SK18" "$RH2" "$MARK"
+[ "$first" = "$RH1" ] && [ "$(out)" = "$MARK" ] && ok "21: 'tried N min ago' is folded too" || bad "21: 'tried N min ago' is folded" "$first / $(out)"
+SK19="$T/sk19"; mkdir -p "$SK19"
+run "$SK19" "$SWA"
+awk -v old="$(( $(date +%s) - 601 ))" '{print old, $2}' "$SK19/watch-once-seen" > "$SK19/aged" && mv "$SK19/aged" "$SK19/watch-once-seen"
+run "$SK19" "$SWB"
+[ "$(out)" = "$SWB" ] && ok "22: past the window the pane's line is printed again (one line per 600 s)" || bad "22: past the window the line is printed again" "$(out)"
+
+# 23-24. xreview r1 (dt #639): the fold is ANCHORED to the context field and the retry age; text a lane typed or a diagnostic is not folded
+SK20="$T/sk20"; mkdir -p "$SK20"
+TY1="[sweep] pane lane-a: TYPED-NOT-SENT: ❯ echo '83%'"; TY2="[sweep] pane lane-a: TYPED-NOT-SENT: ❯ echo '84%'"
+run "$SK20" "$TY1"; first=$(out)
+run "$SK20" "$TY2"
+[ "$first" = "$TY1" ] && [ "$(out)" = "$TY2" ] && ok "23: a different typed command with another percentage is printed" || bad "23: a different typed command is printed" "$first / $(out)"
+SK21="$T/sk21"; mkdir -p "$SK21"
+TC1="[sweep] pane lane-a: TYPED-NOT-SENT: ❯ ctx 83% → go"; TC2="[sweep] pane lane-a: TYPED-NOT-SENT: ❯ ctx 84% → go"
+run "$SK21" "$TC1"; first=$(out)
+run "$SK21" "$TC2"
+[ "$first" = "$TC1" ] && [ "$(out)" = "$TC2" ] && ok "24: typed text that looks like a context field is not folded" || bad "24: typed text that looks like a context field is not folded" "$first / $(out)"
+
+# 25. another source's line that ENDS like a sweep retry age is not folded (the [sweep] guard of the key, not only the anchor)
+SK22="$T/sk22"; mkdir -p "$SK22"
+AM1='[agent-mail] a mail waits (tried 3 min ago)'; AM2='[agent-mail] a mail waits (tried 18 min ago)'
+run "$SK22" "$AM1"; first=$(out)
+run "$SK22" "$AM2"
+[ "$first" = "$AM1" ] && [ "$(out)" = "$AM2" ] && ok "25: another source's '(tried N min ago)' is not folded" || bad "25: another source's '(tried N min ago)' is not folded" "$first / $(out)"
+
+# 26. xreview r3 (dt #639): the retry age is folded only in the watcher's own held line, never in typed text that happens to end the same way
+SK26="$T/sk26"; mkdir -p "$SK26"
+TA1='[sweep] pane lane-a: TYPED-NOT-SENT: ❯ args=(tried 3 min ago)'; TA2='[sweep] pane lane-a: TYPED-NOT-SENT: ❯ args=(tried 18 min ago)'
+run "$SK26" "$TA1"; first=$(out)
+run "$SK26" "$TA2"
+[ "$first" = "$TA1" ] && [ "$(out)" = "$TA2" ] && ok "26: typed text ending '(tried N min ago)' is not folded" || bad "26: typed text ending '(tried N min ago)' is not folded" "$first / $(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

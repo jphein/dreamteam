@@ -72,8 +72,14 @@ case "$DEDUPE_SECS" in ''|*[!0-9]*) DEDUPE_SECS=600 ;; esac
 SEEN="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-seen"
 # seen_recently LINE: 0 (skip) when the same line was printed within DEDUPE_SECS; else records it and returns 1 (print).
 seen_recently() {
-  local h now t hh found=1 keep=()
-  h=$(printf '%s' "$1" | sha256sum | cut -c1-32)
+  local h now t hh found=1 keep=() key="$1"
+  # A [sweep] line about ONE pane carries a number that climbs (friction row d9039fd, 12-23 15:18-15:30: "pane ha: ctx 83% ->
+  # /compact held (busy)" came back as 84, 85, 86 and woke the lead nine times). Its KEY folds the context number
+  # of "pane <lane>: ctx N% " (at the start of the line only) and a trailing "(tried N min ago)"; the line that is PRINTED is untouched. Another lane, another outcome or another pane id still makes a new key.
+  case "$key" in
+    "[sweep] "*) key=$(printf '%s' "$key" | sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/') ;;
+  esac
+  h=$(printf '%s' "$key" | sha256sum | cut -c1-32)
   now=$(date +%s)
   if [ -r "$SEEN" ]; then
     while read -r t hh; do
