@@ -264,12 +264,13 @@ lastrun() {   # $1 a LOG: the run lines of its last complete block; 1 when there
 # copy CAPTURE STATUS: the run's output, read from a pipe, written to CAPTURE by this process alone, so a write that fails
 # (a full filesystem, a quota, a file-size limit) is seen here and never inferred (#633 xreview r2 #1); the job's own
 # limits do not apply to it. At EOF, or on SIGUSR1 (the run has ended but a background process still holds the pipe:
-# take what is already in it and stop), it writes STATUS as "<1 if a write failed> <1 if output was still coming>
+# take only the bytes queued in it at that moment, FIONREAD, so a writer that keeps refilling it cannot keep the copier
+# capturing (#633 xreview r3 #1), and stop), it writes STATUS as "<1 if a write failed> <1 if output was still coming>
 # <reason>", then drains the pipe to nothing until EOF, so that background process is neither blocked nor broken. Its
 # stdout and stderr are /dev/null and it closes every other inherited descriptor: a caller reading heavy-run's output
 # (a command substitution) must see EOF when heavy-run exits, not when that background process does.
 summary_copy() {
-  python3 -I -c 'import os, select, signal, sys
+  python3 -I -c 'import errno, fcntl, os, select, signal, struct, sys, termios
 cap, st = sys.argv[1], sys.argv[2]
 os.closerange(3, os.sysconf("SC_OPEN_MAX"))   # it may outlive the run: it holds no descriptor of the caller but the pipe
 stop = [False]
@@ -290,13 +291,16 @@ def put(b):
 held = 0
 while True:
     if stop[0]:
+        n = struct.unpack("i", fcntl.ioctl(0, termios.FIONREAD, b"\0\0\0\0"))[0]
+        while n > 0:
+            b = os.read(0, min(n, 1 << 16))
+            if not b:
+                break
+            n -= len(b)
+            put(b)
         os.set_blocking(0, False)
         try:
-            while True:
-                b = os.read(0, 1 << 16)
-                if not b:
-                    break
-                put(b)
+            held = 1 if os.read(0, 1) else 0   # a byte here came after the stop: not kept, and said
         except BlockingIOError:
             held = 1
         break
@@ -308,8 +312,9 @@ while True:
 if fd >= 0:
     try:
         os.fsync(fd)
-    except OSError as e:
-        err[0] = err[0] or "capture fsync failed: " + (e.strerror or "error")
+    except OSError as e:   # EINVAL: a file that cannot be synced (not a regular file), nothing lost
+        if e.errno != errno.EINVAL:
+            err[0] = err[0] or "capture fsync failed: " + (e.strerror or "error")
     os.close(fd)
 with open(st + ".tmp", "w") as f:
     f.write("%d %d %s\n" % (1 if err[0] else 0, held, err[0] or "-"))
@@ -472,13 +477,14 @@ if [ -n "$SUMMARY" ]; then
   cpid=$!
   bash "$(readlink -f -- "$0")" "${rest[@]}" >&"$cw" 2>&1; r=$?
   exec {cw}>&-
-  waitst() { local w=0; while [ ! -e "$capst" ] && [ "$w" -lt "$1" ]; do sleep 0.1; w=$((w + 1)); done; }
+  # the wait ends when STATUS is there or the copier is gone (it died before writing it: #633 xreview r3 #2)
+  waitst() { local w=0; while [ ! -e "$capst" ] && [ "$w" -lt "$1" ] && kill -0 "$cpid" 2>/dev/null; do sleep 0.1; w=$((w + 1)); done; }
   waitst 20; [ -e "$capst" ] || { kill -USR1 "$cpid" 2>/dev/null; waitst 300; }
-  read -r capfail capheld capwhy < "$capst" 2>/dev/null || { capfail=1; capheld=0; capwhy="the capture never reported"; }
+  read -r capfail capheld capwhy 2>/dev/null < "$capst" || { capfail=1; capheld=0; capwhy="the capture never reported"; }
   rm -f -- "$capst"
   capok=0; [ "$capfail" = 0 ] || capok=1
   dur=$((SECONDS - t_s))
-  where=$(sed -n -E 's/^heavy-run: on this host \(([^)]*)\), class .*/\1/p; s/^heavy-run: on ([^ ]+) \(.*\), class .*/\1/p' -- "$cap" | tail -n 1)
+  where=$(sed -n -E 's/^heavy-run: on this host \(([^)]*)\), class .*/\1/p; s/^heavy-run: on ([^ ]+) \(.*\), class .*/\1/p' -- "$cap" | tr '\000' '?' | tail -n 1)
   [ -n "$where" ] || where=$(hostname -s 2>/dev/null || hostname); where=${where%%.*}
   # LC_ALL=C: a byte outside printable ASCII in a suite name or a pytest tally becomes "?" before it reaches the line
   counts=$(LC_ALL=C awk '

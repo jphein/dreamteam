@@ -97,5 +97,11 @@ mutant "failed: NUL into a variable"     'sed -n "$((s + 1)),$((ln - 1))p" -- "$
 mutant "summary: last line NUL raw"      'lastl=$(awk '"'NF { l = \$0 } END { print l }'"' "$cap" | tr '"'\\000'"' '"'?'"')' 'lastl=$(awk '"'NF { l = \$0 } END { print l }'"' "$cap")'
 mutant "summary: no separator"           '            if lastb != b"\n":' '            if False:'
 mutant "failed: no-run log is 0"         'holds no --summary run" >&2; exit 22; }' 'holds no --summary run" >&2; exit 0; }'
+# xreview r3 of #633
+mutant "stop: capture unbounded"         'n = struct.unpack("i", fcntl.ioctl(0, termios.FIONREAD, b"\0\0\0\0"))[0]' 'n = 1 << 40'
+mutant "stop: later byte kept quiet"     'held = 1 if os.read(0, 1) else 0' 'held = 0 if os.read(0, 1) else 0'
+mutant "status: missing file loud"       'read -r capfail capheld capwhy 2>/dev/null < "$capst"' 'read -r capfail capheld capwhy < "$capst" 2>/dev/null'
+mutant "status: dead copier waited on"   '[ "$w" -lt "$1" ] && kill -0 "$cpid" 2>/dev/null; do' '[ "$w" -lt "$1" ]; do'
+mutant "summary: host NUL raw"           "class .*/\1/p' -- \"\$cap\" | tr '\\000' '?' | tail -n 1)" "class .*/\1/p' -- \"\$cap\" | tail -n 1)"
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

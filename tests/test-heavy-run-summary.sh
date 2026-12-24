@@ -239,5 +239,34 @@ kill "$(cat "$T/bg5.pid" 2>/dev/null)" 2>/dev/null
 re "$(cat "$T/bg.out" 2>/dev/null)" "output after the run's end not kept \(a background process held it\)" \
   && ok "a background process still holding the output is said on the line" || bad "bg not said [$(cat "$T/bg.out" 2>/dev/null)]"
 
+# 8. xreview r3 of #633. (1) a stop takes only what was queued: the copier is held in its open of the capture (a FIFO
+#    with no reader yet) while a writer fills the pipe and keeps 10 MB more waiting; after SIGUSR1 it keeps at most one
+#    pipe's worth and says the rest was still coming
+eval "$(sed -n '/^summary_copy() {/,/^}/p' "$S")"
+mkfifo "$T/cf.fifo"
+python3 -I -c 'import os
+for _ in range(160): os.write(1, b"w" * 65536)' 2>/dev/null | ( trap '' USR1; summary_copy "$T/cf.fifo" "$T/cf.st" ) &
+cfp=$!; sleep 0.5; kill -USR1 "$cfp" 2>/dev/null; pkill -USR1 -P "$cfp" 2>/dev/null; sleep 0.2
+timeout 20 cat "$T/cf.fifo" > "$T/cf.got"
+w=0; while [ ! -e "$T/cf.st" ] && [ "$w" -lt 100 ]; do sleep 0.1; w=$((w + 1)); done
+cfs=$(stat -c %s "$T/cf.got" 2>/dev/null || echo -1)
+[ "$cfs" -ge 0 ] && [ "$cfs" -le 1048576 ] && [ "$(cat "$T/cf.st" 2>/dev/null)" = "0 1 -" ] \
+  && ok "a stop with a writer still filling the pipe keeps at most one pipe's worth ($cfs bytes) and says the rest came" \
+  || bad "stop kept $cfs bytes, status [$(cat "$T/cf.st" 2>/dev/null)]"
+kill "$cfp" 2>/dev/null; wait "$cfp" 2>/dev/null
+# (2) the copier cannot write its STATUS (its .tmp is a directory): nothing on stderr, said INCOMPLETE, 74, and the
+#     line comes when the copier is gone, not after the 32 s wait
+mkdir -p "$T/logs/st"
+printf 'for c in "%s"/.heavy-run-summary.??????; do mkdir -- "$c.status.tmp"; done\necho "k: 1 passed, 0 failed"\n' "$T/logs/st" > "$T/st.sh"
+t0=$SECONDS; out=$(hrt --summary "$T/logs/st/st.log" -- bash "$T/st.sh" 2>"$T/err"); rc=$?
+[ $rc = 74 ] && [ ! -s "$T/err" ] && [ $((SECONDS - t0)) -lt 20 ] && re "$out" "capture INCOMPLETE \(the capture never reported\)" \
+  && ok "a STATUS the copier cannot write: said, 74, stderr empty, no 32 s wait" \
+  || bad "no status rc $rc in $((SECONDS - t0))s [$out] err [$(head -c 200 "$T/err")]"
+rmdir -- "$T/logs/st/".heavy-run-summary.*.status.tmp 2>/dev/null
+# (3) a NUL in the job's own "on this host" line: the host shows it as "?", nothing on stderr
+out=$(hr --summary "$T/logs/nulh.log" -- bash -c 'printf "heavy-run: on this host (a\0b), class heavy\nk: 1 passed, 0 failed\n"' 2>"$T/err"); rc=$?
+[ $rc = 0 ] && [ ! -s "$T/err" ] && re "$out" "^heavy-run: a\?b exit 0 in " && ok "a NUL in the host line: shown as ?, stderr empty" \
+  || bad "nul host rc $rc [$out] err [$(head -c 200 "$T/err")]"
+
 echo "heavy-run-summary: $pass passed, $fail failed"
 [ "$fail" = 0 ]
