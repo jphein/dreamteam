@@ -231,5 +231,71 @@ run "$SK26" "$TA1"; first=$(out)
 run "$SK26" "$TA2"
 [ "$first" = "$TA1" ] && [ "$(out)" = "$TA2" ] && ok "26: typed text ending '(tried N min ago)' is not folded" || bad "26: typed text ending '(tried N min ago)' is not folded" "$first / $(out)"
 
+# 27-34. a RULED, known check-fail (Sen 12-24 06:4x: starred-cards, hourly since 01:34) is muted by NAME: it no longer ends the
+# watch, is still PRINTED on stderr with "(muted)", and the exit summary counts it. Names come from SEN_WATCH_MUTED (words or
+# commas) and the file scripts/watch-once.muted beside the watch (SEN_WATCH_MUTED_FILE overrides it); names only.
+SC='[check-fail] CHECK starred-cards fail · 3 cards starred without a lane · plan'
+SM="$T/sm"; mkdir -p "$SM"
+# runs: the err file is $T/err
+run_m() { local st=$1 mu=$2; shift 2; printf '%s\n' "$@" > "$T/lines"
+  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" SEN_WATCH_MUTED="$mu" SEN_WATCH_MUTED_FILE=/nonexistent timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"; echo $? > "$T/rc"; }
+run_m "$SM" "starred-cards" "$SC" "$CF"
+[ "$(out)" = "$CF" ] && [ "$(rc)" = 0 ] && ok "27: a muted check-fail does not end the watch; the next unmuted line is the event" || bad "27: a muted check-fail does not end the watch" "$(out) rc=$(rc)"
+grep -qF "$SC (muted)" "$T/err" && ok "28: the muted line is still printed, with (muted), on stderr" || bad "28: the muted line is still printed, with (muted), on stderr" "$(cat "$T/err")"
+SM2="$T/sm2"; mkdir -p "$SM2"
+run_m "$SM2" "starred-cards" "$SC" "$SC" "$SC"
+[ -z "$(out)" ] && [ "$(rc)" = 1 ] && grep -q "muted 3 check-fail line" "$T/err" && grep -q "starred-cards x3" "$T/err" && ok "29: nothing but muted lines ends nothing on stdout, and the exit summary counts them (3, by name)" || bad "29: the exit summary counts muted lines" "out=[$(out)] rc=$(rc) err=$(cat "$T/err")"
+SM3="$T/sm3"; mkdir -p "$SM3"
+run_m "$SM3" "starred-cards" "$CF"
+[ "$(out)" = "$CF" ] && ! grep -q "muted" "$T/err" && ok "30: an unmuted check-fail still ends the watch (and nothing is said about muting)" || bad "30: an unmuted check-fail still ends the watch" "$(out) / $(cat "$T/err")"
+SM4="$T/sm4"; mkdir -p "$SM4"
+SC2='[check-fail] CHECK starred-cards-2 fail · other · plan'; SC3='[check-fail] CHECK starred fail · other · plan'
+run_m "$SM4" "starred-cards" "$SC2"
+[ "$(out)" = "$SC2" ] && ok "31: a longer name is not muted by a shorter one (exact name only)" || bad "31: a longer name is not muted by a shorter one" "$(out)"
+run_m "$SM4" "starred-cards" "$SC3"
+[ "$(out)" = "$SC3" ] && ok "32: a shorter name is not muted by a longer one" || bad "32: a shorter name is not muted by a longer one" "$(out)"
+SM5="$T/sm5"; mkdir -p "$SM5"
+QUOTE="[agent-mail] from lane: it said $SC"
+run_m "$SM5" "starred-cards" "$QUOTE"
+[ "$(out)" = "$QUOTE" ] && ok "33: a line that merely QUOTES a muted check-fail is still printed" || bad "33: a line that quotes a muted check-fail is still printed" "$(out)"
+SM6="$T/sm6"; mkdir -p "$SM6"
+run_m "$SM6" "* ? ,, /x" "$SC"
+[ "$(out)" = "$SC" ] && ok "34: a malformed name (a glob, a path) mutes nothing" || bad "34: a malformed name mutes nothing" "$(out)"
+# 35-37. the file beside the watch: names only, # comments, blank lines; env and file add up
+SM7="$T/sm7"; mkdir -p "$SM7"
+printf '# ruled known, 12-24\nhelpdesk-asks\n\nstarred-cards   # hourly since 01:34\n' > "$T/muted.list"
+printf '%s\n' "$SC" "$CF" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM7" SEN_WATCH_MUTED_FILE="$T/muted.list" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+[ "$(out)" = "$CF" ] && grep -qF "$SC (muted)" "$T/err" && ok "35: names from the file are muted (comments and blanks ignored)" || bad "35: names from the file are muted" "$(out) / $(cat "$T/err")"
+SM8="$T/sm8"; mkdir -p "$SM8"
+HA='[check-fail] CHECK helpdesk-asks fail · 2 asks open · plan'
+printf '%s\n' "$HA" "$SC" "$CF" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM8" SEN_WATCH_MUTED="starred-cards" SEN_WATCH_MUTED_FILE="$T/muted.list" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+[ "$(out)" = "$CF" ] && grep -q "muted 2 check-fail line" "$T/err" && ok "36: env and file names add up (2 muted)" || bad "36: env and file names add up" "$(out) / $(cat "$T/err")"
+# 37. with no env and no file nothing is muted (the default is the old behaviour)
+SM9="$T/sm9"; mkdir -p "$SM9"
+printf '%s\n' "$SC" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM9" SEN_WATCH_MUTED_FILE=/nonexistent timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+[ "$(out)" = "$SC" ] && ok "37: no env and no file mutes nothing" || bad "37: no env and no file mutes nothing" "$(out)"
+# 38. the committed seed list (scripts/watch-once.muted) carries the ruled set and only names
+seed="$ROOT/scripts/watch-once.muted"
+miss=""; for n in helpdesk-asks fleetwatch-run rum-tag vault-locked docuseal-cve starred-cards; do grep -qxE "$n( *#.*)?" "$seed" 2>/dev/null || miss="$miss $n"; done
+[ -z "$miss" ] && ! grep -vE '^[[:space:]]*(#.*)?$|^[A-Za-z0-9][A-Za-z0-9._-]*[[:space:]]*(#.*)?$' "$seed" | grep -q . && ok "38: the seed list holds the six ruled names, names only" || bad "38: the seed list holds the six ruled names, names only" "missing:$miss"
+
+# 39-41. file and env corners: a name inside a comment mutes nothing; a last line with no newline counts; a comma list works
+SM10="$T/sm10"; mkdir -p "$SM10"
+printf '# starred-cards is ruled known\n' > "$T/muted.c"
+printf '%s\n' "$SC" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM10" SEN_WATCH_MUTED_FILE="$T/muted.c" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+[ "$(out)" = "$SC" ] && ok "39: a name written inside a comment mutes nothing" || bad "39: a name written inside a comment mutes nothing" "$(out)"
+SM11="$T/sm11"; mkdir -p "$SM11"
+printf 'starred-cards' > "$T/muted.n"
+printf '%s\n' "$SC" "$CF" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM11" SEN_WATCH_MUTED_FILE="$T/muted.n" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+[ "$(out)" = "$CF" ] && ok "40: a last line with no newline is read" || bad "40: a last line with no newline is read" "$(out)"
+SM12="$T/sm12"; mkdir -p "$SM12"
+run_m "$SM12" "rum-tag,starred-cards" "$SC" "$CF"
+[ "$(out)" = "$CF" ] && ok "41: a comma list in the env mutes each name" || bad "41: a comma list in the env mutes each name" "$(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

@@ -17,6 +17,7 @@
 # Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
 #       · 4 the check-fail lock is held · 22 usage.
 # Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
+# MUTED CHECKS (Sen 12-24 06:4x): SEN_WATCH_MUTED (names) and scripts/watch-once.muted (SEN_WATCH_MUTED_FILE): a ruled, known [check-fail] CHECK <name> no longer ends the watch; it prints on stderr with "(muted)" and the exit summary counts it.
 # REPEATS (Sen 12-18 21:1x; every source since Sen 12-19 00:4x): an identical line printed within
 # WATCH_ONCE_DEDUPE_SECS (default 600) is skipped, whatever its source ([sweep] too: on 12-19 one sweep line about
 # one pane came back every ~2 min), except "[plan-chat]" lines, JP's channel, which are never deduped. The follower
@@ -99,9 +100,36 @@ seen_recently() {
   return 1
 }
 frame=   # the msg id of the plan-chat frame whose head was just skipped: its own footer goes with it (Flow 2089b2bb)
+# MUTED CHECKS (Sen 12-24 06:4x): a check-fail the lead has RULED as known and repeating (starred-cards, hourly since 01:34) must
+# not end the watch. Names only, from SEN_WATCH_MUTED (words or commas) and the file SEN_WATCH_MUTED_FILE (default
+# scripts/watch-once.muted: one name per line, '#' comments). A line that STARTS "[check-fail] CHECK <name> " for a muted name is
+# printed on STDERR with " (muted)" (the event stream, stdout, is untouched) and counted; the exit summary names each count.
+# Exact names only (a malformed name mutes nothing); a line that merely quotes a check-fail is not muted.
+declare -A MUTED=() MUTED_CT=()
+mute_add() { local n; for n in "$@"; do [[ $n =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && MUTED["$n"]=1; done; }
+mute_env=${SEN_WATCH_MUTED:-}; mute_env=${mute_env//,/ }
+set -f; mute_add $mute_env; set +f
+mute_file="${SEN_WATCH_MUTED_FILE:-$ROOT/scripts/watch-once.muted}"
+if [ -r "$mute_file" ] && [ -f "$mute_file" ]; then
+  while IFS= read -r ml || [ -n "$ml" ]; do ml=${ml%%#*}; set -f; mute_add $ml; set +f; done < "$mute_file" 2>/dev/null
+fi
+muted_total=0
+MUTED_RE='^\[check-fail\] CHECK ([A-Za-z0-9][A-Za-z0-9._-]*) '
+muted_line() {   # 0 (and counted, printed to stderr) when the line is a muted check-fail
+  [[ ${#MUTED[@]} -gt 0 && $1 =~ $MUTED_RE && -n ${MUTED[${BASH_REMATCH[1]}]:-} ]] || return 1
+  MUTED_CT["${BASH_REMATCH[1]}"]=$(( ${MUTED_CT[${BASH_REMATCH[1]}]:-0} + 1 )); muted_total=$((muted_total + 1))
+  printf '%s (muted)\n' "$1" >&2
+  return 0
+}
+muted_summary() {
+  [ "$muted_total" -gt 0 ] || return 0
+  local n out=""; for n in "${!MUTED_CT[@]}"; do out="$out $n x${MUTED_CT[$n]}"; done
+  echo "watch-once: muted $muted_total check-fail line(s) (${out# }); see scripts/watch-once.muted" >&2
+}
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this due nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
+  muted_line "$line" && continue
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
@@ -153,6 +181,7 @@ if running "$wpid"; then   # only while the wrapper itself runs (its pid is its 
   # shellcheck disable=SC2086
   kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null
 fi
+muted_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1
