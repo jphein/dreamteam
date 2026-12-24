@@ -76,7 +76,7 @@ mutant "floor: none"               'underfloor() { [ "$CLASS" != heavy ] && [ "$
 mutant "floor: default lower"      'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}'          'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-1024}'
 mutant "floor: never gives up"     'before_dl || { echo "heavy-run: MemAvailable stayed' 'true || { echo "heavy-run: MemAvailable stayed'
 # a `break` here is no mutant: it falls to the generic "not acquired" 75, CMD not run (after the same said line); the status is the rule
-mutant "floor: give-up not 75"     'for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }' 'for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 0; }'
+mutant "floor: give-up not 75"     'for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' 'for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 0; }'
 mutant "floor: unreadable is free" 'printf '"'"'%s'"'"' "$(( ${kb:-0} / 1024 ))"'       'printf '"'"'%s'"'"' "$(( ${kb:-99999999} / 1024 ))"'
 mutant "floor: probe ignores it"   '[ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable' 'false; then echo "heavy-run: busy: MemAvailable'
 mutant "floor: on heavy jobs too"  'underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ]' 'underfloor() { [ "$FLOOR" != 0 ]'
