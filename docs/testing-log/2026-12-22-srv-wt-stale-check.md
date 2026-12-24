@@ -341,3 +341,18 @@ resolved, the line echoed), and two in `tests/perturb-check-json.sh` against tes
 132 here in all.
 `tests/perturb-check-json.sh`'s "the switch changes stdout" targeted the old `echo "$line"` and no longer applied:
 repointed at the printf line (found by applying every mutant of that harness with its suites stubbed out).
+
+## Fresh PR #640, cross-model round 3 (CHANGES, two points; round 2's regressions confirmed pinned)
+
+- (1) **The publisher still wrote under the base**: a checks dir (`DREAMTEAM_CHECKS_DIR`) under the base, or under an
+  alias of it, got the `.line` and `.json`. The measurer now checks the checks dir (the publisher's own default) with
+  the list and stderr files; one under the base makes the run unpublishable: exit 3, and the wrapper prints the reason
+  on stderr and publishes nothing (exit 1, "line not published"). Cases: the checks dir under the base and under an
+  alias of it, rc 1 with the reason, the snapshot unchanged, no checks dir made.
+- (2) **An absent base bypassed the guard**: the empty list was written first and created the base. The guard is now
+  the first thing after the settings, before the base is stat'ed. Case: an absent base with the list file under it is
+  a fail and the base stays absent; control: the same base with the list elsewhere is ok ("no … on this host").
+
+Red first against 0fdd93eb: 227/8 (the seven cases, and the control: there the case before it had created the base).
+Suite 235/0. **Mutants:** four new (the checks dir not checked, the flag not set, the wrapper publishing anyway, the
+guard skipping an absent base); round 2's three repointed at the one moved guard. 136 in all.

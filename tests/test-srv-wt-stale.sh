@@ -650,6 +650,20 @@ run DREAMTEAM_SRVWT_ERR="$W/sub-err"; has "a stderr file under the base is a fai
 run DREAMTEAM_SRVWT_OUT="$T/alias/results.tsv"; has "a list file under an alias of the base is a fail (#640 r2)" "$OUT" "fail · the list file $T/alias/results.tsv is under $W"
 chk "nothing was written under the base by those runs (#640 r2)" "$(snap)" "$before"
 run DREAMTEAM_SRVWT_OUT="$T/wt-sibling.tsv"; has "a list file beside the base, its name sharing the prefix, is not under it (control)" "$OUT" " warn · 4 dirs under $W"
+# --- xreview #640 r3 ------------------------------------------------------------------------------------------------
+# (1) the publisher's checks dir under the base (directly or through an alias): a fail that is NOT published, exit 1,
+#     and nothing is made there
+before=$(snap)
+run DREAMTEAM_CHECKS_DIR="$W/checks"; chk "a checks dir under the base: not published, rc 1 (#640 r3)" "$RC" 1
+has "a checks dir under the base says why on stderr (#640 r3)" "$OUT" "srv-wt-stale: the checks dir $W/checks is under $W: the check never writes there; not published"
+run DREAMTEAM_CHECKS_DIR="$T/alias/checks"; chk "a checks dir under an alias of the base: not published, rc 1 (#640 r3)" "$RC" 1
+chk "nothing was made under the base by those runs (#640 r3)" "$(snap)" "$before"
+[ ! -e "$W/checks" ] && ok "no checks dir appeared under the base (#640 r3)" || bad "a checks dir appeared under the base"
+# (2) an absent base: the list file under it is refused BEFORE the empty list is written, so the base stays absent
+run DREAMTEAM_SRVWT_BASE="$T/absent30" DREAMTEAM_SRVWT_OUT="$T/absent30/results.tsv"
+has "a list file under an absent base is a fail (#640 r3)" "$OUT" "fail · the list file $T/absent30/results.tsv is under $T/absent30: the check never writes there"
+[ ! -e "$T/absent30" ] && ok "the absent base was not created (#640 r3)" || bad "the absent base was created"
+run DREAMTEAM_SRVWT_BASE="$T/absent30"; has "the same absent base with the list elsewhere is ok (control)" "$OUT" " ok · no $T/absent30 on this host"
 # (2) stdout is the line as published: under xpg_echo an escaped ESC stays \x1b (echo would decode it)
 run BASHOPTS=xpg_echo DREAMTEAM_SRVWT_BASE="$W9" DREAMTEAM_SRVWT_OWNERS="$T/owners-dot"
 has "under xpg_echo the base's ESC is still escaped on stdout (#640 r2)" "$OUT" '\x1bx over'

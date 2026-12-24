@@ -338,9 +338,15 @@ m "du counts other filesystems"        $L '"du", "-skx", "--", path' '"du", "-sk
 m "the row hides the metadata limit"   docs/CHECKS.md 'a metadata-only change such as a chmod are not seen' 'a metadata-only change such as a chmod is seen'
 m "the measurer hides the metadata limit" $L 'neither is a change of metadata only' 'so is a change of metadata only'
 # #640 r2: the run's own files never under the base; stdout printed with printf
-m "the run's files may go under the base" $L '        if under(os.path.realpath(os.path.dirname(os.path.abspath(p))), base):' '        if False:'
-m "the stderr file may go under the base" $L 'for what, p in (("list file", out_path), ("stderr file", err_path)):' 'for what, p in (("list file", out_path),):'
-m "an alias of the base is not resolved" $L 'under(os.path.realpath(os.path.dirname(os.path.abspath(p))), base)' 'under(os.path.dirname(os.path.abspath(p)), base)'
+m "the run's files may go under the base" $L '        if under(os.path.realpath(d), base):' '        if False:'   # repointed r3: one guard, moved first
+m "the stderr file may go under the base" $L '                       ("stderr file", err_path, os.path.dirname(os.path.abspath(err_path))),
+' ''   # repointed r3
+m "an alias of the base is not resolved" $L 'under(os.path.realpath(d), base)' 'under(d, base)'   # repointed r3
+# #640 r3: the checks dir too, and the guard before the absent-base write
+m "the checks dir may go under the base" $L '                       ("checks dir", checks_dir, os.path.abspath(checks_dir))):' '                       ):'
+m "a checks dir under the base is published" $L '                STATE["publish"] = False' '                pass'
+m "the wrapper publishes an unpublishable run" $S 'if [ "$rc" -eq 3 ]; then' 'if false; then'
+m "the guard skips an absent base"     $L '        if under(os.path.realpath(d), base):' '        if os.path.exists(base) and under(os.path.realpath(d), base):'
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
