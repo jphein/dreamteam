@@ -55,14 +55,14 @@ mutant "holder file left behind"   'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && 
 mutant "holder not written"        "printf ${Q}%s\\n${Q} \"\$line\" > \"\$HOLDER.\$\$\" && mv -f -- \"\$HOLDER.\$\$\" \"\$HOLDER\"" ':'
 mutant "no cleaning"               "| LC_ALL=C tr -c ${Q}[:print:]${Q} ${Q}?${Q} |"   '|'
 mutant "symlink lock followed"     'if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then' 'if false; then'
-mutant "job inherits the lock"     'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP,INT -- "${JOB[@]}"'
+mutant "job inherits the lock"     'env --default-signal=HUP,INT -- "$TAGV=1" "${JOB[@]}" 9>&-' 'env --default-signal=HUP,INT -- "$TAGV=1" "${JOB[@]}"'
 mutant "status not CMD's"          'fi
 exit "$r"'                                       'fi
 exit 0'
-mutant "inherited ignores kept"    'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     '"${JOB[@]}" 9>&-'
-mutant "only HUP reset"            'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP -- "${JOB[@]}" 9>&-'
+mutant "inherited ignores kept"    'env --default-signal=HUP,INT -- "$TAGV=1" "${JOB[@]}" 9>&-' 'env -- "$TAGV=1" "${JOB[@]}" 9>&-'
+mutant "only HUP reset"            'env --default-signal=HUP,INT -- "$TAGV=1" "${JOB[@]}" 9>&-' 'env --default-signal=HUP -- "$TAGV=1" "${JOB[@]}" 9>&-'
 mutant "old env fallback silent"   'echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2' ':'
-mutant "old env drops the job"     $'  "${JOB[@]}" 9>&- <&0 &\nfi'                       $'  : &\nfi'
+mutant "old env drops the job"     $'  env -- "$TAGV=1" "${JOB[@]}" 9>&- <&0 &\nfi'      $'  : &\nfi'
 mutant "octal wait"                'WAIT=$((10#$WAIT))'                           'WAIT=$((WAIT))'
 mutant "who ignores env"           'WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"' 'WHO="${USER:-$(id -un)}"'
 mutant "stale note missing"        'h="$h (pid $pid gone: a stale holder file; the lock is held by something else)"' ':'
@@ -194,5 +194,15 @@ mutant "record: write failure kills" '2>/dev/null || echo "heavy-run: cannot wri
 mutant "record: none on a memory give-up" '(now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' '(now $(memavail) MB); CMD not run" >&2; exit 75; }'
 mutant "record: slot 1 holder only" '  local k h p w' '  local k h p w SLOTS=1'   # the loop line has 6 sites: shadow SLOTS inside holder_who
 mutant "record: default path"       '${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}' '${HEAVY_RUN_JOBLOG:-$HOME/.cache/jobs.log}'
+# the hold cap ends every descendant (Flow 221f413b): section 22 of the suite
+mutant "cap: no sweep"              $'  capsweep\nfi'                                  $'  :\nfi'
+mutant "cap: job not tagged"        'env --default-signal=HUP,INT -- "$TAGV=1" "${JOB[@]}"' 'env --default-signal=HUP,INT -- "${JOB[@]}"'
+mutant "cap: escapee unnamed"       '[ "$cn" = 0 ] || echo "heavy-run: hold cap: $cn process(es)' '[ "$cn" = 0 ] || true "heavy-run: hold cap: $cn process(es)'
+mutant "cap: no KILL"               'capsig KILL'                                     'capsig TERM'
+mutant "cap: KILL unsaid"           '[ "$cn" = 0 ] || echo "heavy-run: hold cap: KILL' '[ "$cn" = 0 ] || true "heavy-run: hold cap: KILL'
+mutant "cap: survivor unsaid"       '[ "$cn" = 0 ] || echo "heavy-run: hold cap: still running' '[ "$cn" = 0 ] || true "heavy-run: hold cap: still running'
+mutant "cap: grace ignored"         'GRACE=${HEAVY_RUN_CAP_GRACE:-30}'                'GRACE=${HEAVY_RUN_CAP_GRACE_X:-30}'
+mutant "cap: grace default not 30"  'GRACE=${HEAVY_RUN_CAP_GRACE:-30}'                'GRACE=${HEAVY_RUN_CAP_GRACE:-300}'
+mutant "cap: sweeps a finished job" $'  capsweep\nfi'                                  $'fi\ncapsweep'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
