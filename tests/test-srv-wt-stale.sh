@@ -659,6 +659,21 @@ has "a checks dir under the base says why on stderr (#640 r3)" "$OUT" "srv-wt-st
 run DREAMTEAM_CHECKS_DIR="$T/alias/checks"; chk "a checks dir under an alias of the base: not published, rc 1 (#640 r3)" "$RC" 1
 chk "nothing was made under the base by those runs (#640 r3)" "$(snap)" "$before"
 [ ! -e "$W/checks" ] && ok "no checks dir appeared under the base (#640 r3)" || bad "a checks dir appeared under the base"
+# r4: the checks dir is checked before anything else can return: with the list file, the stderr file or a bad setting
+#     failing first, nothing is still published under the base
+before=$(snap)
+run DREAMTEAM_CHECKS_DIR="$W/checks" DREAMTEAM_SRVWT_OUT="$W/results.tsv"; chk "a checks dir and a list file under the base: not published, rc 1 (#640 r4)" "$RC" 1
+run DREAMTEAM_CHECKS_DIR="$W/checks" DREAMTEAM_SRVWT_ERR="$W/e"; chk "a checks dir and a stderr file under the base: not published, rc 1 (#640 r4)" "$RC" 1
+run DREAMTEAM_CHECKS_DIR="$W/checks" DREAMTEAM_SRVWT_QUIET_HOURS=abc; chk "a checks dir under the base with a bad setting: not published, rc 1 (#640 r4)" "$RC" 1
+has "the bad-setting run says why on stderr (#640 r4)" "$OUT" "the checks dir $W/checks is under $W: the check never writes there; not published"
+chk "nothing was made under the base by the combined runs (#640 r4)" "$(snap)" "$before"
+[ ! -e "$W/checks" ] && ok "still no checks dir under the base (#640 r4)" || bad "a checks dir appeared under the base (r4)"
+run DREAMTEAM_SRVWT_QUIET_HOURS=abc; has "a bad setting with the checks dir elsewhere is published as a fail (control)" "$OUT" "fail · bad setting"
+chk "that fail is published, rc 0 (control)" "$RC" 0
+run DREAMTEAM_SRVWT_BASE=/ DREAMTEAM_CHECKS_DIR="$T/checks"; chk "a base of / holds every checks dir: not published, rc 1 (#640 r4)" "$RC" 1
+before=$(snap)
+run DREAMTEAM_CHECKS_DIR="$W"; chk "a checks dir that IS the base: not published, rc 1 (#640 r4)" "$RC" 1
+chk "nothing was written into the base by it (#640 r4)" "$(snap)" "$before"
 # (2) an absent base: the list file under it is refused BEFORE the empty list is written, so the base stays absent
 run DREAMTEAM_SRVWT_BASE="$T/absent30" DREAMTEAM_SRVWT_OUT="$T/absent30/results.tsv"
 has "a list file under an absent base is a fail (#640 r3)" "$OUT" "fail · the list file $T/absent30/results.tsv is under $T/absent30: the check never writes there"

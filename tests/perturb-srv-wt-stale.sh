@@ -339,13 +339,19 @@ m "the row hides the metadata limit"   docs/CHECKS.md 'a metadata-only change su
 m "the measurer hides the metadata limit" $L 'neither is a change of metadata only' 'so is a change of metadata only'
 # #640 r2: the run's own files never under the base; stdout printed with printf
 m "the run's files may go under the base" $L '        if under(os.path.realpath(d), base):' '        if False:'   # repointed r3: one guard, moved first
-m "the stderr file may go under the base" $L '                       ("stderr file", err_path, os.path.dirname(os.path.abspath(err_path))),
-' ''   # repointed r3
+m "the stderr file may go under the base" $L '("list file", out_path, os.path.dirname(os.path.abspath(out_path))),
+                       ("stderr file", err_path, os.path.dirname(os.path.abspath(err_path)))):' '("list file", out_path, os.path.dirname(os.path.abspath(out_path))),):'   # repointed r4
 m "an alias of the base is not resolved" $L 'under(os.path.realpath(d), base)' 'under(d, base)'   # repointed r3
 # #640 r3: the checks dir too, and the guard before the absent-base write
-m "the checks dir may go under the base" $L '                       ("checks dir", checks_dir, os.path.abspath(checks_dir))):' '                       ):'
-m "a checks dir under the base is published" $L '                STATE["publish"] = False' '                pass'
-m "the wrapper publishes an unpublishable run" $S 'if [ "$rc" -eq 3 ]; then' 'if false; then'
+# #640 r4: the checks dir is the wrapper's, checked before the measurer runs (r3's measurer-side flag retired)
+m "the wrapper does not check the checks dir" $S 'if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then' 'if false; then'
+m "a checks dir under the base is still published" $S '"$sbase" >&2
+  exit 1
+fi' '"$sbase" >&2
+fi'
+m "/ does not hold the checks dir"      $S '[ "$sbase" = / ] || [ "$sdir"' '[ "$sdir"'
+m "a checks dir equal to the base is not caught" $S '[ "$sdir" = "$sbase" ] || [[' '[['
+m "the checks dir is not resolved"       $S 'sdir=$(realpath -m -- "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}")' 'sdir=${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}'
 m "the guard skips an absent base"     $L '        if under(os.path.realpath(d), base):' '        if os.path.exists(base) and under(os.path.realpath(d), base):'
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'

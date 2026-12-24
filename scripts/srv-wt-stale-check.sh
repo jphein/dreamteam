@@ -27,10 +27,19 @@ ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 NAME=$(check_name srv-wt-stale)
 OWNER="weekly, owner Sen"
 export DREAMTEAM_SRVWT_OUT="${DREAMTEAM_SRVWT_OUT:-$HOME/.local/state/dreamteam/srv-wt-stale.tsv}"
-out=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" 2>/dev/null); rc=$?
+# The publisher's checks dir under the base (or an alias of it): any line published there, a fail too, is a write
+# under the base, so nothing runs and nothing is published: exit 1 with the reason on stderr. Checked here, before the
+# measurer, so no setting, destination or early return of the measurer can skip it (xreview #640 r3, r4). Both are
+# resolved like the measurer resolves them (realpath, missing parts kept), and the defaults are the same.
+sbase=$(realpath -m -- "${DREAMTEAM_SRVWT_BASE:-$HOME/srv/wt}") && sdir=$(realpath -m -- "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}") \
+  || { echo "srv-wt-stale: the base or the checks dir could not be resolved; not published" >&2; exit 1; }
+if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then
+  printf 'srv-wt-stale: the checks dir %s is under %s: the check never writes there; not published\n' \
+    "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" "$sbase" >&2
+  exit 1
+fi
+out=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" 2>/dev/null)
 st=${out%%$'\t'*}; fact=${out#*$'\t'}
-# 3: the checks dir is under the base. Publishing would write there, so nothing is published (xreview #640 r3)
-if [ "$rc" -eq 3 ]; then printf 'srv-wt-stale: %s; not published\n' "$fact" >&2; exit 1; fi
 case "$st" in
   ok|warn|fail) [ "$fact" != "$out" ] && [ -n "$fact" ] || { st=fail; fact="the measurer printed no line"; } ;;
   *) st=fail; fact="the measurer failed (no status line)" ;;

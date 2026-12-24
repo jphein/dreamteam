@@ -356,3 +356,20 @@ repointed at the printf line (found by applying every mutant of that harness wit
 Red first against 0fdd93eb: 227/8 (the seven cases, and the control: there the case before it had created the base).
 Suite 235/0. **Mutants:** four new (the checks dir not checked, the flag not set, the wrapper publishing anyway, the
 guard skipping an absent base); round 2's three repointed at the one moved guard. 136 in all.
+
+## Fresh PR #640, cross-model round 4 (CHANGES, two points: the checks-dir guard could still be skipped)
+
+- (1) **Another destination failing first skipped it**: with the list or stderr file also under the base, the
+  measurer returned before reaching the checks dir, the flag stayed unset, and the wrapper published there.
+- (2) **A bad setting skipped it**: the setting's fail returned before any guard, and was published under the base.
+
+Both were the measurer-side flag's ordering, so the flag is retired: the wrapper now resolves the base and the checks
+dir itself (`realpath -m`, the same defaults) BEFORE the measurer runs, and a checks dir at, under, or (with a base of
+`/`) anywhere below the base stops the run: nothing runs, nothing is published, exit 1 with the reason on stderr. The
+measurer keeps its own list/stderr guard, first. Cases: the checks dir with the list file, with the stderr file and
+with a bad setting under the base (each rc 1, snapshot unchanged, no checks dir made); a base of `/`; a checks dir
+that is the base; control: a bad setting with the checks dir elsewhere is published as a fail.
+
+Red first against 411335ea: 237/7. Suite 246/0. **Mutants:** five on the wrapper's guard (not checked, no exit, `/`
+not holding, equal not caught, not resolved); round 3's three measurer-side ones retired with the flag; round 2's
+stderr one repointed. 138 in all.

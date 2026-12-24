@@ -74,7 +74,6 @@ import time
 import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-STATE = {"publish": True}   # False: the checks dir is under the base (main() sets it; exit 3)
 GIT_STATE = (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/refs/heads")
 
 
@@ -471,16 +470,11 @@ def main():
     fbase, fout = field(base), field(out_path)   # every path in a fact is escaped like a name (xreview #631 r1)
     # Nothing this run writes goes under the base, checked FIRST: before the base is stat'ed (an absent base would
     # otherwise be created by the empty list's write) and before any reader can write its stderr (xreview #640 r2, r3).
-    # Each destination's dir is resolved, so an alias of the base counts. The checks dir is the publisher's
-    # (check-line.sh, the same default); one under the base makes the run unpublishable: exit 3, the wrapper publishes
-    # nothing.
-    checks_dir = os.environ.get("DREAMTEAM_CHECKS_DIR") or os.path.expanduser("~/.local/state/checks")
+    # Each destination's dir is resolved, so an alias of the base counts. The publisher's checks dir is the wrapper's
+    # to check, before this runs at all (r4): a fail line published there would be a write under the base too.
     for what, p, d in (("list file", out_path, os.path.dirname(os.path.abspath(out_path))),
-                       ("stderr file", err_path, os.path.dirname(os.path.abspath(err_path))),
-                       ("checks dir", checks_dir, os.path.abspath(checks_dir))):
+                       ("stderr file", err_path, os.path.dirname(os.path.abspath(err_path)))):
         if under(os.path.realpath(d), base):
-            if what == "checks dir":
-                STATE["publish"] = False
             return "fail", f"the {what} {field(p)} is under {fbase}: the check never writes there"
     # the base as given, walked by the kernel FIRST: realpath folds "file/.." and "<dir it cannot search>/.." by text,
     # so a spelling the kernel refuses would read as the dir it folds to, or as an absent base (xreview #631 r4, r5).
@@ -671,4 +665,3 @@ def main():
 if __name__ == "__main__":
     st, fact = main()
     print(f"{st}\t{fact}")
-    sys.exit(0 if STATE["publish"] else 3)   # 3: the checks dir is under the base, so the line is not to be published
