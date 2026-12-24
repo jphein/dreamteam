@@ -1237,5 +1237,41 @@ touch "$T/rel21j"; wait $BG $B2 2>/dev/null; BG=""
 [ $rc -eq 75 ] && [[ "$(jl jr-s3)" =~ \ holder=jr-s2\ .*\ exit=75\ cmd=true$ ]] \
   && ok "record: on a 2-slot host a holder in slot 2 is named" || bad "record 2-slot holder: rc $rc [$(jl jr-s3)]"
 
+# 22. the perturb bar's look at a job script (Flow 6c4676a8, 80c91003).
+# 22a-b (6c4676a8): the script is read whole. A long script whose FIRST line runs a perturb was let through: under
+# pipefail the reader's early exit on a match (grep -q) left the comment filter to die of SIGPIPE (141), and the
+# pipeline's status read as "no match". A long benign script still runs (control).
+rm -f t18h/ran-p t18h/ran-m t18h/ran-d
+{ echo 'bash t18h/perturb-y.sh'; for _ in $(seq 1 4000); do echo ': benign line padding the script well past one pipe buffer of text, 64 KiB and more'; done; } > t18h/big-m.sh
+{ echo 'touch t18h/ran-d'; for _ in $(seq 1 4000); do echo ': benign line padding the script well past one pipe buffer of text, 64 KiB and more'; done; } > t18h/big-ok.sh
+dflt serialhub bash "$S" --wait 5 -- bash t18h/big-m.sh 2> "$T/e22a"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'never runs on a gate host' "$T/e22a" \
+  && ok "22a: a long job script whose first line runs a perturb is barred (22)" || bad "22a long perturb script: rc $rc $(head -c 300 "$T/e22a")"
+rm -f t18h/ran-d
+dflt serialhub bash "$S" --wait 5 -- bash t18h/big-ok.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-d ] && ok "22b: a long benign job script runs (control)" || bad "22b long benign script: rc $rc"
+# 22c-h (80c91003): only the script in execution position is read (CMD's program, or the first operand of an
+# interpreter, after wrappers such as env, timeout, nice); an operand the script reads as data is not. A data file that
+# names mutant records, handed to a benign job, runs (c). Still barred: a wrapped job script (d: timeout; e: env with
+# -u and VAR=val), a job script run as the program itself (f), a python job (g), a script after interpreter options (h).
+printf 'touch t18h/ran-d\n' > t18h/job-d.sh
+printf 'mutant records read by the job: none of them run here\n' > t18h/notes.txt
+rm -f t18h/ran-d
+dflt serialhub bash "$S" --wait 5 -- bash t18h/job-d.sh t18h/notes.txt 2> "$T/e22c"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-d ] && ok "22c: a benign job given a data file that names mutants runs" || bad "22c data file: rc $rc $(head -c 300 "$T/e22c")"
+dflt serialhub bash "$S" --wait 5 -- timeout -k 5 30 bash t18h/job-m.sh 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22d: a job script under timeout that runs a perturb is barred (22)" || bad "22d timeout wrapper: rc $rc"
+dflt serialhub bash "$S" --wait 5 -- env -u XX FOO=1 bash t18h/job-m.sh 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22e: a job script under env -u X VAR=val that runs a perturb is barred (22)" || bad "22e env wrapper: rc $rc"
+cp t18h/job-m.sh t18h/job-mx.sh; chmod +x t18h/job-mx.sh
+dflt serialhub bash "$S" --wait 5 -- t18h/job-mx.sh 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22f: a job script run as the program that runs a perturb is barred (22)" || bad "22f program script: rc $rc"
+printf 'import subprocess\nsubprocess.run(["bash", "t18h/mutant-z.sh"])\n' > t18h/job-p.py
+dflt serialhub bash "$S" --wait 5 -- python3 -u t18h/job-p.py 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22g: a python job (after -u) that runs a mutant is barred (22)" || bad "22g python job: rc $rc"
+dflt serialhub bash "$S" --wait 5 -- bash -e t18h/job-m.sh t18h/notes.txt 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22h: bash -e JOB DATA: the job script is still read and barred (22)" || bad "22h bash -e: rc $rc"
+rm -f t18h/ran-p t18h/ran-m t18h/ran-d
+
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
