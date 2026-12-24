@@ -690,6 +690,27 @@ chk "nothing was made under the base by it (#640 r5)" "$(snap)" "$before"
 rm -f "$T/cklink"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH" DREAMTEAM_CHECKS_DIR="$T/cklink/checks"; chk "the same checks dir with no link made is published, rc 0 (control)" "$RC" 0
 rm -rf "$T/cklink"
+#     the measurer's own writers check their dir again: a link into the base put in place of the list file's dir, or
+#     the stderr file's, during the run is never written through
+rm -rf "$T/olink"; before=$(snap)
+printf '#!/bin/sh\n[ -e "%s" ] || ln -s "%s" "%s"\nprintf "3000\\t%%s\\n" "$3"\n' "$T/olink" "$W" "$T/olink" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/olink/list.tsv"; has "a list dir linked into the base during the run is not written through (#640 r5)" "$OUT" \
+  "fail · the list could not be written (its dir is now under the base)"
+chk "nothing was written under the base by it (#640 r5)" "$(snap)" "$before"
+rm -f "$T/olink"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$T/olink/list.tsv"; has "the same list dir with no link made is a warn (control)" "$OUT" " warn · 5 dirs under $W"
+[ -s "$T/olink/list.tsv" ] && ok "and its list is written there (control)" || bad "the control's list was not written"
+rm -rf "$T/olink"; cp "$C/scripts/lane-registry.sh" "$T/lr-saved"; before=$(snap)
+printf '#!/bin/bash\nif [ -L "%s" ]; then echo boom >&2; exit 3; fi\ncat "%s"\n' "$T/elink" "$T/lanes" > "$C/scripts/lane-registry.sh"
+printf '#!/bin/sh\n[ -e "%s" ] || ln -s "%s" "%s"\nprintf "3000\\t%%s\\n" "$3"\n' "$T/elink" "$W" "$T/elink" > "$T/dubin/du"
+run_copy PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_ERR="$T/elink/err"
+has "a reader failing after its stderr dir was linked into the base: a fail (#640 r5)" "$OUT" "lane-registry.sh list exit 3"
+hasnt "its stderr is not kept through the link (#640 r5)" "$OUT" "(its stderr is in"
+chk "nothing was written under the base by it (#640 r5)" "$(snap)" "$before"
+rm -f "$T/elink"; printf '#!/bin/bash\nif [ -e "%s" ]; then echo boom >&2; exit 3; fi\n: > "%s"\ncat "%s"\n' "$T/lr-n" "$T/lr-n" "$T/lanes" > "$C/scripts/lane-registry.sh"; rm -f "$T/lr-n"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run_copy PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_ERR="$T/elink/err"; has "the same failing reader with no link keeps its stderr (control)" "$OUT" "(its stderr is in $T/elink/err)"
+cp "$T/lr-saved" "$C/scripts/lane-registry.sh"; rm -rf "$T/elink" "$T/lr-n"
 # (2) an absent base: the list file under it is refused BEFORE the empty list is written, so the base stays absent
 run DREAMTEAM_SRVWT_BASE="$T/absent30" DREAMTEAM_SRVWT_OUT="$T/absent30/results.tsv"
 has "a list file under an absent base is a fail (#640 r3)" "$OUT" "fail · the list file $T/absent30/results.tsv is under $T/absent30: the check never writes there"

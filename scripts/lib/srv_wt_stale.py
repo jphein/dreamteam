@@ -7,7 +7,10 @@ A gate clone or bundle extract under ~/srv/wt that is over a size floor, quiet f
 in it and holds no registered lane's working directory is a REVIEW CANDIDATE: its owner looks at it and removes it
 only after checking it holds no uncommitted, unpushed or untracked work (none of that is checked here, and a listed
 dir need not be a git clone at all). This lists such directories PER OWNER and never deletes, moves or writes
-anything under the base. It only reads.
+anything under the base. It only reads. Its own files (the list, the stderr file) and the wrapper's checks dir are
+each refused when their dir resolves to the base or below it: at the start, and again by each writer right before it
+writes (the wrapper checks the checks dir before the measurer and again before publishing). A link swapped in between
+such a check and the write it guards is the residual race, as for the list itself (xreview #640 r2-r5).
 
 A directory directly under the base is LISTED when all of this holds:
   1. it is a real directory (not a symlink) and its name does not start with "." (a trash or quarantine dir);
@@ -95,9 +98,21 @@ RX_LANE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 RX_LANE_CWD = re.compile(r"/[A-Za-z0-9_./ +@-]*")
 
 
+BASE = []   # the resolved base, set by main(); each writer checks its own dir against it again (xreview #640 r5)
+
+
+def under_base(path):
+    """True when the dir `path` is written in resolves to the base or below it."""
+    d = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+    return any(under(d, b) for b in BASE)
+
+
 def keep_stderr(err_path, script, data):
     """The reader's stderr (run_reader already held only its first ERR_CAP bytes) to a private file (0600, a temp
-    file renamed over the old one). True when it was written; the fact points at it only then."""
+    file renamed over the old one). True when it was written; the fact points at it only then. Its dir is checked
+    against the base again first: a link put there during the run is never written through (xreview #640 r5)."""
+    if under_base(err_path):
+        return False
     try:
         os.makedirs(os.path.dirname(err_path), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(err_path), prefix=".srv-wt-stale-err.")
@@ -382,7 +397,10 @@ def owner_of(path, name, owners):
 
 
 def write_list(out_path, rows):
-    """owner, MiB, name, why per row, largest first within an owner; a temp file renamed over the old list."""
+    """owner, MiB, name, why per row, largest first within an owner; a temp file renamed over the old list. Its dir is
+    checked against the base again first, like the stderr file's (xreview #640 r5)."""
+    if under_base(out_path):
+        raise OSError(1, "its dir is now under the base")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out_path), prefix=".srv-wt-stale.")
     with os.fdopen(fd, "w") as fh:
@@ -472,9 +490,9 @@ def main():
     # otherwise be created by the empty list's write) and before any reader can write its stderr (xreview #640 r2, r3).
     # Each destination's dir is resolved, so an alias of the base counts. The publisher's checks dir is the wrapper's
     # to check, before this runs at all (r4): a fail line published there would be a write under the base too.
-    for what, p, d in (("list file", out_path, os.path.dirname(os.path.abspath(out_path))),
-                       ("stderr file", err_path, os.path.dirname(os.path.abspath(err_path)))):
-        if under(os.path.realpath(d), base):
+    BASE[:] = [base]
+    for what, p in (("list file", out_path), ("stderr file", err_path)):
+        if under_base(p):
             return "fail", f"the {what} {field(p)} is under {fbase}: the check never writes there"
     # the base as given, walked by the kernel FIRST: realpath folds "file/.." and "<dir it cannot search>/.." by text,
     # so a spelling the kernel refuses would read as the dir it folds to, or as an absent base (xreview #631 r4, r5).
@@ -490,7 +508,10 @@ def main():
     except FileNotFoundError:
         if st_raw is not None:
             return "fail", f"{field(raw_base)} and its resolved path {fbase} are not the same dir"
-        write_list(out_path, [])
+        try:
+            write_list(out_path, [])
+        except OSError as e:
+            return "fail", f"the list could not be written ({e.strerror})"
         return "ok", f"no {fbase} on this host"
     except OSError as e:
         return "fail", f"could not stat {fbase}: {e.strerror}"

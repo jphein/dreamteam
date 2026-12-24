@@ -388,3 +388,10 @@ stderr one repointed. 138 in all.
 
 Red first against 72c26e72: 249/4. Suite 253/0. **Mutants:** two new (the sentinel dropped, the second guard
 dropped); two wrapper ones repointed at the function. 140 in all.
+- The same race on the measurer's own writers: the list and stderr destinations were checked once, at the start. Each
+  writer now checks its dir against the base again right before writing (`under_base`, the same resolution as the
+  first guard): the list refuses ("the list could not be written (its dir is now under the base)"), the stderr file
+  is not kept (the fact then names no file). Cases: du links the list file's missing dir into the base (fail, snapshot
+  unchanged; control: no link, the list written); a reader that fails after du linked the stderr file's dir into the
+  base (no pointer, snapshot unchanged; control: no link, the stderr kept). Red first against 8512429b: 257/4. Suite
+  261/0. Two more mutants (each writer's re-check dropped); four repointed at `under_base`. 142 in all.

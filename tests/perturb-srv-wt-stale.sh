@@ -338,10 +338,9 @@ m "du counts other filesystems"        $L '"du", "-skx", "--", path' '"du", "-sk
 m "the row hides the metadata limit"   docs/CHECKS.md 'a metadata-only change such as a chmod are not seen' 'a metadata-only change such as a chmod is seen'
 m "the measurer hides the metadata limit" $L 'neither is a change of metadata only' 'so is a change of metadata only'
 # #640 r2: the run's own files never under the base; stdout printed with printf
-m "the run's files may go under the base" $L '        if under(os.path.realpath(d), base):' '        if False:'   # repointed r3: one guard, moved first
-m "the stderr file may go under the base" $L '("list file", out_path, os.path.dirname(os.path.abspath(out_path))),
-                       ("stderr file", err_path, os.path.dirname(os.path.abspath(err_path)))):' '("list file", out_path, os.path.dirname(os.path.abspath(out_path))),):'   # repointed r4
-m "an alias of the base is not resolved" $L 'under(os.path.realpath(d), base)' 'under(d, base)'   # repointed r3
+m "the run's files may go under the base" $L '        if under_base(p):' '        if False:'   # repointed r5: under_base()
+m "the stderr file may go under the base" $L 'for what, p in (("list file", out_path), ("stderr file", err_path)):' 'for what, p in (("list file", out_path),):'   # repointed r5
+m "an alias of the base is not resolved" $L '    d = os.path.realpath(os.path.dirname(os.path.abspath(path)))' '    d = os.path.dirname(os.path.abspath(path))'   # repointed r5
 # #640 r3: the checks dir too, and the guard before the absent-base write
 # #640 r4: the checks dir is the wrapper's, checked before the measurer runs (r3's measurer-side flag retired)
 m "the wrapper does not check the checks dir" $S 'if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then' 'if false; then'
@@ -356,7 +355,14 @@ m "the checks dir is not resolved"       $S 'canon sdir "${DREAMTEAM_CHECKS_DIR:
 m "a name's trailing newline is stripped" $S 'r=$(realpath -m -- "$2" && printf x) || return 1' 'r=$(realpath -m -- "$2") || return 1'
 m "no re-check before publishing"       $S 'guard || exit 1
 check_line' 'check_line'
-m "the guard skips an absent base"     $L '        if under(os.path.realpath(d), base):' '        if os.path.exists(base) and under(os.path.realpath(d), base):'
+m "the guard skips an absent base"     $L '        if under_base(p):' '        if os.path.exists(base) and under_base(p):'   # repointed r5
+# r5: each writer checks its dir against the base again
+m "the list writer does not check again" $L '    if under_base(out_path):
+        raise OSError(1, "its dir is now under the base")
+' ''
+m "the stderr writer does not check again" $L '    if under_base(err_path):
+        return False
+' ''
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
