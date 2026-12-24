@@ -313,3 +313,9 @@ Fixture 225 lines, 163 found. Suite 10/0. The harness takes `ONLY='<regex>'` to 
 head: 10 red, 0 still green, 0 not applied. Red first, the same part against the tests at e81ec8b7: 2 red ("options
 after head missed", "-q after head missed", already pinned by `head -q`), 7 still green (the five new options and the
 padding): the new cases are what kill them. 74 mutants in all.
+
+## Cross-model round 5 of #638 (CHANGES, one point; round 4's three confirmed closed)
+
+- A bare zero-padded count (`head -01`) was promised and unpinned: the `0*` of the bare form could be dropped with the
+  suite green. Fixture line `grep x "$f" | head -01` (found); mutant "bare -01 missed" (`0*1` → `1` in the bare form).
+  Fixture 226 lines, 164 found. Suite 10/0. 75 mutants in all.
