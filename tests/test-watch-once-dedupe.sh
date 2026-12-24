@@ -224,5 +224,12 @@ run "$SK22" "$AM1"; first=$(out)
 run "$SK22" "$AM2"
 [ "$first" = "$AM1" ] && [ "$(out)" = "$AM2" ] && ok "25: another source's '(tried N min ago)' is not folded" || bad "25: another source's '(tried N min ago)' is not folded" "$first / $(out)"
 
+# 26. xreview r3 (dt #639): the retry age is folded only in the watcher's own held line, never in typed text that happens to end the same way
+SK26="$T/sk26"; mkdir -p "$SK26"
+TA1='[sweep] pane lane-a: TYPED-NOT-SENT: ❯ args=(tried 3 min ago)'; TA2='[sweep] pane lane-a: TYPED-NOT-SENT: ❯ args=(tried 18 min ago)'
+run "$SK26" "$TA1"; first=$(out)
+run "$SK26" "$TA2"
+[ "$first" = "$TA1" ] && [ "$(out)" = "$TA2" ] && ok "26: typed text ending '(tried N min ago)' is not folded" || bad "26: typed text ending '(tried N min ago)' is not folded" "$first / $(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

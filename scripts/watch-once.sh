@@ -77,7 +77,7 @@ seen_recently() {
   # /compact held (busy)" came back as 84, 85, 86 and woke the lead nine times). Its KEY folds the context number
   # of "pane <lane>: ctx N% " (at the start of the line only) and a trailing "(tried N min ago)"; the line that is PRINTED is untouched. Another lane, another outcome or another pane id still makes a new key.
   case "$key" in
-    "[sweep] "*) key=$(printf '%s' "$key" | sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/\(tried [0-9]+ min ago\)$/(tried N min ago)/') ;;
+    "[sweep] "*) key=$(printf '%s' "$key" | sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/') ;;
   esac
   h=$(printf '%s' "$key" | sha256sum | cut -c1-32)
   now=$(date +%s)

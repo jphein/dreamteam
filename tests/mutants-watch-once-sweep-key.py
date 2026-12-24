@@ -3,12 +3,13 @@
 usage: mutants-watch-once-sweep-key.py list | apply IDX SRC DST   (exit 3 when the old text is not found exactly once)"""
 import sys
 
-KEY = r"sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/\(tried [0-9]+ min ago\)$/(tried N min ago)/'"
+KEY = r"""sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/'"""
 M = [
     ("W1-sweep-key-not-folded", '    "[sweep] "*) key=$(printf \'%s\' "$key" | ' + KEY + ') ;;', '    "[sweep] "*) : ;;'),
     ("W2-every-number-folded", KEY, "sed -E 's/[0-9]+/N/g'"),
     ("W3-every-source-folded", '    "[sweep] "*) key=', '    *) key='),
-    ("W4-min-ago-not-folded", r"; s/\(tried [0-9]+ min ago\)$/(tried N min ago)/'", "'"),
+    ("W4-min-ago-not-folded", r"; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/'", "'"),
+    ("W11-min-ago-fold-on-any-sweep-line", r"s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/", r"s/\(tried [0-9]+ min ago\)$/(tried N min ago)/"),
     ("W5-percentage-not-folded", r"'s/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; ", "'"),
     ("W6-printed-line-is-the-key", '  h=$(printf \'%s\' "$key" | sha256sum | cut -c1-32)', '  h=$(printf \'%s\' "$1" | sha256sum | cut -c1-32)'),
     ("W7-percentage-fold-not-anchored", r"s/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/", r"s/(ctx )[0-9]+(% )/\1N\2/"),
