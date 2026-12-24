@@ -427,3 +427,10 @@ None of these is a shape the lint misses today by the reviewer's own reading: th
 pin is missing. So none is a gap in what the lint must catch, and no row is filed for them. Two mutants moved by the
 defect fixes were repointed ("|& is not a pipe into head", "env options are not skipped"). An apply-only pass shows
 all 90 apply.
+
+### The whole harness at 46081380: two still green, the dead quote guard
+
+The whole harness at 46081380 gave 88 red, 2 still green, 0 not applied. Both green mutants weakened the old quote
+guard on the grep word (`(?!(?<=['"])grep['"])`). Once a grep word needs whitespace after it, `'grep'` and `"grep"`
+can never match, so the guard is dead code: removed, along with its two mutants. The mutant "grep ends at any word
+boundary" now sees both quoted fixture lines too (red). 88 mutants, all apply.

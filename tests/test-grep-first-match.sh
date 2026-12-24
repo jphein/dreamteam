@@ -58,7 +58,7 @@ REDIR = re.compile(r"""(?:(?<![^\s|;&()])(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+))?
 PREFIX = r"(?:\s*(?:!|\{|\(|command(?:\s+-p)?(?=\s)|env(?=\s)))*"
 OPTS = r"(?:\s+(?:-[qvz]+|--quiet|--silent|--verbose|--zero-terminated))*"
 COUNT = r"\s+(?:-(?:n\s*\+?0*1|0*1)|--lines(?:=|\s+)\+?0*1)(?=[\s|;&)}`\"']|$)"
-SHAPE = re.compile(r"(?<![\w\-\\/])(?!(?<=['\"])grep['\"])grep(?=\s).*\|&?" + PREFIX + r"\s*head" + OPTS + COUNT)
+SHAPE = re.compile(r"(?<![\w\-\\/])grep(?=\s).*\|&?" + PREFIX + r"\s*head" + OPTS + COUNT)
 MARK = re.compile(r"# grep-head-ok: \S")
 HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_0-9]+))")
 CARRY = re.compile(r"(?:\||\|&|&&)$")   # unquoted operators that carry a command on past its newline

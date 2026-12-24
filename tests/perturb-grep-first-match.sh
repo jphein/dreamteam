@@ -90,7 +90,6 @@ mutate "&& does not carry a line"       "$G" 'CARRY = re.compile(r"(?:\||\|&|&&)
 mutate "a double-quoted head counts"     "$G" 'PREFIX + r"\s*head" + OPTS' 'PREFIX + r'"'"'\s*"?head"?'"'"' + OPTS'   # #638 r6
 mutate "env's long options take no operand" "$G" '        if a in ("--unset", "--chdir"):' '        if False:'   # #638 r6
 mutate "N<&M is not a redirection"        "$G" '|>&|<&|<>|' '|>&|<>|'   # #643 r1
-mutate "a double-quoted grep counts"      "$G" "(?!(?<=['\\\"])grep['\\\"])" "(?!(?<=')grep')"   # #643 r1
 mutate "<> is not a redirection"          "$G" '|<&|<>|>>|' '|<&|>>|'   # #647 r1
 mutate "an attached env -S is not split"  "$G" '                if c == "S":' '                if False:'   # #647 r1
 mutate "--split-string= is not split"     "$G" '        if a.startswith("--split-string="):' '        if False:'   # #647 r2
@@ -100,6 +99,8 @@ mutate "--split-string= is not split"     "$G" '        if a.startswith("--split
 mutate "an attached -C operand skips a word" "$G" 'step = 1 if a[j + 1:] else 2' 'step = 2'   # #647 r3
 mutate "NAME=VALUE is the program"         "$G" '        if "=" in a:' '        if False:'   # #647 r3
 mutate "a nested \${ is not held"           "$G" $'            if text.startswith("${", i):\n                stack.append((top, line));' $'            if False:\n                stack.append((top, line));'   # #647 r3
+# no mutant for a quote guard on the grep word (#647 r4): a grep word needs whitespace after it, so 'grep' and
+# "grep" never match and the old guard was dead code, removed; the mutant below sees both fixture lines
 mutate "grep ends at any word boundary"    "$G" 'grep(?=\s).*\|&?' 'grep\b.*\|&?'   # #647 r4 defect
 mutate "env -S keeps a quoted word"        "$G" '(env_command(rest) or "").strip("\"'"'"'")' '(env_command(rest) or "")'   # #647 r4 defect
 mutate "no listing floor"                "$G" '  [ "$nsh" -ge "$fsh" ] && [ "$nts" -ge "$fts" ] || return 5' '  :'   # #647 r3
@@ -118,7 +119,6 @@ mutate "an escape ends an unquoted target" "$G" '|(?:\\.|\$\{?\w+\}?|[^' '|(?:\$
 mutate "a wrapper needs no space"        "$G" 'command(?:\s+-p)?(?=\s)|env(?=\s)' 'command(?:\s+-p)?|env'
 mutate "a count may run on"              "$G" $'(?=[\\s|;&)}`\\"\']|$)"' '(?![0-9])"'
 mutate "\\grep and /usr/bin/grep count"  "$G" 'SHAPE = re.compile(r"(?<![\w\-\\/])' 'SHAPE = re.compile(r"(?<![\w\-])'
-mutate "a quoted grep name counts"       "$G" $'(?!(?<=[\'\\"])grep[\'\\"])' ''
 mutate "a descriptor inside a word"      "$G" '(?:(?<![^\s|;&()])(?:\{' '(?:(?:\{'
 mutate "command -p needs no space"       "$G" 'command(?:\s+-p)?(?=\s)|env(?=\s)' 'command(?=\s)(?:\s+-p)?|env(?=\s)'
 mutate "one real line back in scripts/"    scripts/friction-row.sh '"$W/rows" | sed -n 1p || true)' '"$W/rows" | head -1 || true)'   # grep-head-ok: a mutant's to-text
