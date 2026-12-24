@@ -129,7 +129,9 @@ IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 # kept as a non-hex character, never dropped. The comments answer is validated whole before anything in it is used:
 # every page must be an array of objects with a string author_association and a string body, or gh exits non-zero and
 # the read refuses (exit 3); a page that fails after a stamped one refuses the same way. Each page the filter checks
-# prints a marker first, so an answer with no JSON value at all is unreadable too (exit 3; xreview dt#637 r3). Stated
+# prints a line "page" first and each comment as "c" + base64, and the reader takes only those two shapes: any other
+# line, the one empty line of an answer with no JSON value at all included, is unreadable (exit 3; xreview dt#637 r3),
+# while a page with no OWNER or MEMBER comment still prints its "page" and reads as no stamp (exit 4). Stated
 # limit: a later page with no JSON value is invisible to the filter; it can only hide comments, never add a stamp.
 # Renames are checked by their old path too, and the merge is pinned to the head that was checked (sha=). The comments
 # are read twice: before the gate, and again just before the merge call (or a dry run's answer), with the same filter
@@ -175,8 +177,8 @@ stamp_at_head() {
   stamped=0
   cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq 'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end' 2>/dev/null) \
     || return 1
-  case "$cm" in page|page$'\n'*) ;; *) return 1 ;; esac   # r3 #1: no page checked at all is no answer
   while IFS= read -r line; do
+    # r3 #1: only the filter's two shapes; an empty answer is one empty line here, so it is unreadable, never "no stamp"
     case "$line" in page) continue ;; c*) b64=${line#c} ;; *) return 1 ;; esac
     body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr '\0' '?')
     [[ $body =~ $STAMP_RE ]] || continue
