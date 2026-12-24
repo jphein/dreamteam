@@ -777,7 +777,7 @@ run DREAMTEAM_SRVWT_BASE="$NB" DREAMTEAM_CHECKS_DIR="$NB/new/../../wnout/checks"
 [ ! -e "$NB/new" ] && ok "the checks dir made nothing in the base (#641 r3)" || { bad "the checks dir made $NB/new"; rm -rf "$NB/new"; }
 cp "$C/scripts/lane-registry.sh" "$T/lr-saved"; printf '#!/bin/bash\necho boom >&2; exit 3\n' > "$C/scripts/lane-registry.sh"
 run_copy DREAMTEAM_SRVWT_BASE="$NB" DREAMTEAM_SRVWT_ERR="$NB/new/../../wnout/err"
-has "a stderr file so spelled is kept where it resolves (#641 r3)" "$OUT" "(its stderr is in $NB/new/../../wnout/err)"
+has "a stderr file so spelled is kept, and named, where it resolves (#641 r3, r4)" "$OUT" "(its stderr is in $T/wnout/err)"
 [ -e "$T/wnout/err" ] && ok "and the err file is there (#641 r3)" || bad "no err file in $T/wnout"
 [ ! -e "$NB/new" ] && ok "the stderr file made nothing in the base (#641 r3)" || { bad "the stderr file made $NB/new"; rm -rf "$NB/new"; }
 cp "$T/lr-saved" "$C/scripts/lane-registry.sh"
@@ -786,6 +786,8 @@ rm -rf "$NB" "$T/wnout"
 printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"; rm -rf "$T/wnout2"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_OUT="$W/new/../../wnout2/list.tsv"; has "a list so spelled under the real base: a warn (#641 r3)" "$OUT" " warn · 5 dirs under $W"
 chk "and the sidecar carries its five items (#641 r3)" "$(jq -r '.items | length' "$T/checks/srv-wt-stale-serialhub.json")" 5
+has "and the line names the list where it was written (#641 r4)" "$OUT" "; list $T/wnout2/list.tsv; review candidates"
+lp=${OUT#*; list }; lp=${lp%%; review candidates*}; [ -r "$lp" ] && ok "and that path opens (#641 r4)" || bad "the named list path does not open: $lp"
 [ ! -e "$W/new" ] && ok "and nothing was made in the base (#641 r3)" || { bad "the list made $W/new"; rm -rf "$W/new"; }
 rm -rf "$T/wnout2"
 #     a list dir whose ancestor cannot be searched is unknown at the write's re-check: refused with that reason

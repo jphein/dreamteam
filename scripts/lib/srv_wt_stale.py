@@ -253,7 +253,7 @@ def read_list(env, script, secs=60, err_path=None):
         if not seen:
             why += ", no stderr"
         elif err_path and keep_stderr(err_path, script, err):
-            why += f" (its stderr is in {field(err_path)})"
+            why += f" (its stderr is in {field(physical(err_path))})"   # where it was written (xreview #641 r4)
         WHY[env] = why
     except OSError as e:
         WHY[env] = f"{env + ' file' if path else script}: {e.strerror or 'error ' + str(e.errno)}"
@@ -521,7 +521,9 @@ def main():
     proc = os.environ.get("DREAMTEAM_SRVWT_PROC") or "/proc"
     out_path = os.environ.get("DREAMTEAM_SRVWT_OUT") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.tsv")
     err_path = os.environ.get("DREAMTEAM_SRVWT_ERR") or os.path.expanduser("~/.local/state/dreamteam/srv-wt-stale.err")
-    fbase, fout = field(base), field(out_path)   # every path in a fact is escaped like a name (xreview #631 r1)
+    # every path in a fact is escaped like a name (xreview #631 r1); the list is named where it is written, its dir
+    # resolved, so the path a reader is given opens (xreview #641 r4)
+    fbase, fout = field(base), field(physical(out_path))
     # Nothing this run writes goes under the base, checked FIRST: before the base is stat'ed (an absent base would
     # otherwise be created by the empty list's write) and before any reader can write its stderr (xreview #640 r2, r3).
     # Each destination's dir is resolved, so an alias of the base counts. The publisher's checks dir is the wrapper's

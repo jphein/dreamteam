@@ -73,7 +73,7 @@ m "the timer is daily"              systemd/dreamteam-srv-wt-stale.timer 'OnCale
 m "a registry fail gives no reason" $L '+ WHY.get("DREAMTEAM_SRVWT_LANES", "unknown reason"))' '+ "unknown reason")'
 m "a failing reader's output is used" $L '        if rc == 0 and broke is None:' '        if True:'
 # xreview #602 r1: stderr private, only absence ok, unknown size never small, review-candidate wording
-m "the reader's stderr is published" $L '            why += f" (its stderr is in {field(err_path)})"' '            why += ": " + err.decode("utf-8", "replace")'
+m "the reader's stderr is published" $L '            why += f" (its stderr is in {field(physical(err_path))})"' '            why += ": " + err.decode("utf-8", "replace")'
 m "the reader's stderr is not kept"  $L '.encode() + data)' '.encode())'
 m "the err file is readable by all"  $L '        os.replace(tmp, dest)
         return True' '        os.chmod(tmp, 0o644); os.replace(tmp, dest)
@@ -191,8 +191,8 @@ m "no second lane read after du"       $L '        if protected(path, lane_cwds)
             continue
         try:
             st1'
-m "a path in a fact is raw"            $L 'fbase, fout = field(base), field(out_path)' 'fbase, fout = base, out_path'
-m "the err path in a fact is raw"      $L '(its stderr is in {field(err_path)})' '(its stderr is in {err_path})'
+m "a path in a fact is raw"            $L 'fbase, fout = field(base), field(physical(out_path))' 'fbase, fout = base, physical(out_path)'   # repointed #641 r4
+m "the err path in a fact is raw"      $L '(its stderr is in {field(physical(err_path))})' '(its stderr is in {physical(err_path)})'   # repointed #641 r4
 m "a · is not escaped"                 $L 'o >= 0x80 and (ch == "·" or unicodedata' 'o >= 0x80 and (unicodedata'
 m "a C1 control is not escaped"        $L 'ch == "·" or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")' 'ch == "·"'
 # --- xreview #631 r2 ---
@@ -390,6 +390,9 @@ m "the list writer creates by its spelling" $L '    dest = physical(out_path)' '
 m "the stderr writer creates by its spelling" $L '    dest = physical(err_path)' '    dest = err_path'
 m "the checks dir is published by its spelling" $S 'export DREAMTEAM_CHECKS_DIR="$CDIR"' ':'
 m "the items are read through the list's spelling" $S 'export CHECK_LINE_ITEMS="${od%/}/${o##*/}"' 'export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"'
+# #641 r4: each pointer in a fact names where the file was written
+m "the list is named by its spelling"   $L 'fbase, fout = field(base), field(physical(out_path))' 'fbase, fout = field(base), field(out_path)'
+m "the stderr is named by its spelling" $L '(its stderr is in {field(physical(err_path))})' '(its stderr is in {field(err_path)})'
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'

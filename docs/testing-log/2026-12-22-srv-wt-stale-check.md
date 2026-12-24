@@ -464,3 +464,13 @@ Red first against a0f17d50: 291/4 (the four no-make checks; the items case passe
 made the dir its spelling goes through). Suite 295/0, check-line 52/0. **Mutants:** five new (the list writer, the
 stderr writer, the checks dir and the items each by spelling; the lane-cwd twin); five repointed. 157 in all, every
 one applies once.
+
+## Fresh PR #641, cross-model round 4 (CHANGES, one point; round 3's confirmed closed)
+
+- **The fact named a destination by its spelling**: with round 3's fix a list spelled `<base>/new/../../out/list.tsv`
+  is written in `out/`, but the warn line said `list <base>/new/../../out/list.tsv`, which does not open (`<base>/new`
+  is never made); the stderr pointer likewise. Both now name the path the writer used (`physical()`, escaped).
+  Cases: the stderr pointer names `…/wnout/err`; the warn line names `…/wnout2/list.tsv` and that path opens.
+
+Red first against 36c4620b: 294/3. Suite 297/0. **Mutants:** two new (each pointer by its spelling); three repointed
+at the new lines (found by the apply-only pass). 159 in all, every one applies once.
