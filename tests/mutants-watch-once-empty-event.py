@@ -7,7 +7,7 @@ OLD = r'''if [[ $line =~ ^\[plan-chat\][[:space:]]*$ ]]; then'''
 M = [
     ("E1-empty-event-not-skipped", OLD, "if false; then"),
     ("E2-only-the-exact-tag-and-one-space", OLD, r'''if [[ $line == "[plan-chat] " ]]; then'''),
-    ("E3-whitespace-is-not-empty", r'[[:space:]]*$ ]]; then', r' ?$ ]]; then'),
+    ("E3-whitespace-is-not-empty", r'[[:space:]]*$ ]]; then', r'\ ?$ ]]; then'),
     ("E4-any-source-trimmed", OLD, r'''if [[ $line =~ ^\[[a-z-]+\][[:space:]]*$ ]]; then'''),
     ("E5-tag-anywhere-with-any-text", OLD, r'''if [[ $line =~ ^\[plan-chat\] ]]; then'''),
     ("E6-skip-is-logged-elsewhere", "/watch-once-skipped.log\" 2>/dev/null", "/watch-once-elsewhere.log\" 2>/dev/null"),
