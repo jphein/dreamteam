@@ -16,14 +16,18 @@ fresh() {   # a copy of exactly what the suite reads, at $T/r
   cp "$R/tests/test-srv-wt-stale.sh" "$T/r/tests/"; cp "$R"/systemd/dreamteam-srv-wt-stale.* "$T/r/systemd/"
   cp "$R/docs/CHECKS.md" "$T/r/docs/"
 }
-m() {   # m <label> <file> <old> <new>
+m() {   # m <label> <file> <old> <new> [<old2> <new2>]: a second pair, in the same file, makes ONE mutant of both
   [[ -z "${ONLY:-}" || $1 =~ $ONLY ]] || return 0
   fresh
-  OLD="$3" NEW="$4" python3 -I - "$T/r/$2" <<'P'
+  OLD="$3" NEW="$4" OLD2="${5-}" NEW2="${6-}" python3 -I - "$T/r/$2" <<'P'
 import os, sys
-p = sys.argv[1]; t = open(p, encoding="utf-8").read(); o = os.environ["OLD"]
-if t.count(o) != 1: sys.exit(3)
-open(p, "w", encoding="utf-8").write(t.replace(o, os.environ["NEW"]))
+p = sys.argv[1]; t = open(p, encoding="utf-8").read()
+for o, n in ((os.environ["OLD"], os.environ["NEW"]), (os.environ["OLD2"], os.environ["NEW2"])):
+    if not o:
+        continue
+    if t.count(o) != 1: sys.exit(3)
+    t = t.replace(o, n)
+open(p, "w", encoding="utf-8").write(t)
 P
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
   if CLAUDE_PLUGIN_ROOT="$T/r" timeout 300 bash "$T/r/tests/test-srv-wt-stale.sh" >/dev/null 2>&1; then
@@ -354,10 +358,15 @@ m "the checks dir's .. is folded by text first" $S 'r=$(realpath -m -- "$2" && p
 # #640 r3: the checks dir too, and the guard before the absent-base write
 # #640 r4: the checks dir is the wrapper's, checked before the measurer runs (r3's measurer-side flag retired)
 m "the wrapper does not check the checks dir" $S 'if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then' 'if false; then'
-m "a checks dir under the base is still published" $S '"$sbase" >&2
+# "a checks dir under the base is still published" (the text check's return 1 dropped) is retired as equivalent
+# (#648): the mount check right after it refuses every dir the text check refuses (same device, a place under the
+# base's), so the run still prints the text check's reason and publishes nothing. The text check stays as the first,
+# cheaper guard with its own message; dropping BOTH is the mutant below.
+m "neither the text nor the mount check refuses a checks dir" $S '"$sbase" >&2
     return 1
   fi' '"$sbase" >&2
-  fi'   # repointed r5: the guard is a function
+  fi' \
+  '  why=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" --mount-check "$sbase" "$sdir" 2>/dev/null); rc=$?' '  why=; rc=0'
 m "/ does not hold the checks dir"      $S '[ "$sbase" = / ] || [ "$sdir"' '[ "$sdir"'
 m "a checks dir equal to the base is not caught" $S '[ "$sdir" = "$sbase" ] || [[' '[['
 m "the checks dir is not resolved"       $S 'canon sdir "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}"' 'sdir=${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}'   # repointed r5
@@ -425,9 +434,11 @@ m "the writers do not ask the mount table" $L '    why = mount_alias(d)
     if why:
         return why
 ' ''
-m "an unreadable mount table is fine"      $L '    if table is None:
-        return NO_TABLE' '    if table is None:
-        return ""'
+m "an unreadable mount table is fine"      $L '        table = mount_table()
+        if table is None:
+            return NO_TABLE' '        table = mount_table()
+        if table is None:
+            return ""'   # repointed #648 r1: the table is read only when none is passed in
 m "a mount table line it cannot parse is skipped" $L '            return None
         rows.append' '            continue
         rows.append'
@@ -444,9 +455,9 @@ m "a non-dumpable process is unknown"    $L '        if os.lstat(f"{view}/cwd").
             return True' '        if os.lstat(f"{view}/cwd").st_uid != me:
             return False'
 m "a process with a capability is unknown" $L '    return theirs is not None and mine is not None and theirs & ~mine != 0' '    return False'
-m "every refused cwd is skipped"         $L '                if not refused_by_design(v, me):
-                    unknown += 1' '                if False:
-                    unknown += 1'
+m "every refused cwd is skipped"         $L '                if refused_by_design(v, me, e):
+                    continue' '                if True:
+                    continue'   # repointed #648 r1: a by-design refusal skips the view, anything else is unknown
 # #648 r1 points 2, 4, 7 (point 6, the caller's effective set, has no mutant: the test runs with no capabilities, so
 # permitted and effective are equal there)
 m "a line with extra fields parses"     $L '        if (len(f) != sep + 4 or' '        if (len(f) < sep + 4 or'

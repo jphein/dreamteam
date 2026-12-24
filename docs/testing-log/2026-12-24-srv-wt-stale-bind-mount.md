@@ -96,6 +96,15 @@ mount per point (no stacking), an overlay's upper dir not followed, a refused vi
 Hermetic mutants (5): a line with extra fields parses, the ids need not be numbers, a table cut short parses, a base
 that cannot be stat'ed skips the mount check, any cwd error is by design.
 
+The whole harness at the r1 fix: 178 red, 1 still green, 2 not applied. The two not applied are repointed to the
+new text ("an unreadable mount table is fine", "every refused cwd is skipped"); both red. The still green one ("a
+checks dir under the base is still published", the wrapper's text check without its `return 1`) is equivalent now:
+the mount check right after it refuses every dir the text check refuses. It is retired, and `m()` takes a second
+old/new pair so ONE mutant drops both checks ("neither the text nor the mount check refuses a checks dir"); red.
+The full suite on a second lane host failed the parse control: its extra line had the fixed id 1, and that host's
+root mount has parent 1, so the table had no root and refused. The extra line is now a child of the host's root line
+with an id 900000 above it (the suite alone there: 353/1 before, 354/0 after).
+
 **Not covered:** two sibling mounts with one parent at one point (made by propagation; the later line is taken); an upper
 dir that reaches the base through a second overlay (followed in the code, no probe case); the effective-set rule
 (point 6); a mount made between the table's read and the write (the stated residual race, as for links); a
