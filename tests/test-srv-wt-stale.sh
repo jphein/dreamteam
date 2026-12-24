@@ -930,7 +930,10 @@ for bad in '1 0 8:1 / / rw junk junk - ext4' 'x y 8:1 / / rw - ext4 /dev/sda rw'
   py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-bad"
   has "the measurer: a malformed line refuses the table ($bad)" "$OUT" "the mount table could not be read"
 done
-printf '%s\n1 0 8:1 / /mnt/a\\040-\\040b rw shared:1 master:2 - ext4 /dev/sda rw\n' "$good" > "$T/mi-okx"
+# the extra line is a CHILD of the host's root line, with an id no host uses: a fixed "1 0" made the root's parent
+# (1 on one lane host) appear in the table, so no root was found and the control refused there
+gid=${good%% *}
+printf '%s\n%s %s 8:1 / /mnt/a\\040-\\040b rw shared:1 master:2 - ext4 /dev/sda rw\n' "$good" "$((gid + 900000))" "$gid" > "$T/mi-okx"
 py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-okx"
 hasnt "the measurer: optional fields and an escaped ' - ' in a path parse (control)" "$OUT" "mount table"
 printf '%s\n%s' "$good" "$good" > "$T/mi-nonl"   # two lines, the last cut short: never dropped silently
