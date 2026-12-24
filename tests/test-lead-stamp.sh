@@ -441,8 +441,10 @@ reset
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "--sen-stamp posts exactly 'sen-stamp: <head sha40>' and mails the lane once (rc $rc)" \
   '[ "$rc" = 0 ] && [ "$(cat "$T/gh/posted.md")" = "sen-stamp: $HEAD" ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
-got=$(sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' "$T/gh/posted.md")
-ok "…and pr-merge.sh's own reader takes that line as the head" '[ "$got" = "$HEAD" ] && grep -qF "sen-stamp:[[:space:]]*\\([0-9a-fA-F]\\{7,40\\}\\)" "$ROOT/scripts/pr-merge.sh"'
+# pr-merge.sh's own pattern, read from the script: the whole comment body must match it, as its reader requires
+stamp_re=$(sed -n "s/^STAMP_RE='\\(.*\\)'\$/\\1/p" "$ROOT/scripts/pr-merge.sh")
+got=; [ -n "$stamp_re" ] && [[ $(cat "$T/gh/posted.md") =~ $stamp_re ]] && got=${BASH_REMATCH[1]}
+ok "…and pr-merge.sh's own reader takes that line as the head" '[ -n "$stamp_re" ] && [ "$got" = "$HEAD" ]'
 reset; rc=$(run_ls o/r#7 --sen-stamp)
 ok "--sen-stamp with no --mail: usage (rc $rc), nothing posted" '[ "$rc" = 22 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
 reset; FAKE_PANE=other:0.0; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
