@@ -333,3 +333,17 @@ padding): the new cases are what kill them. 74 mutants in all.
 
 Fixture 229 lines, 165 found. Suite 10/0. 78 mutants. Under the round cap (six), a last round that is not MERGE closes
 the PR: these fixes are carried by the fresh PR that replaces #638, every finding listed with its red test.
+
+## #643 cross-model round 1, on the merged head (CHANGES; evidence after the merge) — this follow-up
+
+The three points carried from #638 round 6 were confirmed closed. Two promised rules had no case:
+
+- (1) `N<&M` is in the `REDIR` comment's list but no fixture line used it: `grep x "$f" | head 0<&3 -1`, found.
+  Mutant "N<&M is not a redirection" (`<&` dropped from REDIR).
+- (2) The header excludes a quoted command name, but only `'grep'` was pinned: `"grep" x "$f" | head -1`, not
+  found. Mutant "a double-quoted grep counts" (the quote guard narrowed to single quotes).
+- (3) The review asked for the whole harness at the final head, reported as red / still green / not applied: the gate
+  line carries it.
+
+Red first: both mutants still green against main's test file, red against this one. Fixture 231 lines, 166 found.
+Suite 10/0. 80 mutants.
