@@ -12,10 +12,12 @@ anything under the base. It only reads.
 A directory directly under the base is LISTED when all of this holds:
   1. it is a real directory (not a symlink) and its name does not start with "." (a trash or quarantine dir);
   2. its size (`du -skx`, this filesystem only) is at least DREAMTEAM_SRVWT_MIN_MB (default 1024 MiB);
-  3. it is quiet: nothing among the directory itself, its direct entries and its git state (.git, .git/HEAD,
-     .git/index, .git/logs/HEAD, .git/refs/heads) changed in the last DREAMTEAM_SRVWT_QUIET_HOURS (default 72);
-     a deeper change alone is not seen (a full walk of every tree would be the cost; the size pass already walks it
-     through du, which reports no times);
+  3. it is quiet: no MODIFICATION time (mtime) among the directory itself, its direct entries and its git state
+     (.git, .git/HEAD, .git/index, .git/logs/HEAD, .git/refs/heads) is within the last DREAMTEAM_SRVWT_QUIET_HOURS
+     (default 72); a deeper change alone is not seen (a full walk of every tree would be the cost; the size pass
+     already walks it through du, which reports no times), and neither is a change of metadata only (a chmod, a
+     chown, a new hard link: the ctime moves, the mtime does not; ctime is not read, since no fixture or restore can
+     set it back) (xreview #640 r1);
   4. no process of THIS user has its working directory, its root or an open file's PATH at or below it (read from
      <proc>/*/cwd, root and fd link targets, the whole table each time; a process whose leader exited is read through
      <proc>/<pid>/task/*). A running heavy-run job is such a process: its cwd is in the tree. NOT seen: a process of

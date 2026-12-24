@@ -300,3 +300,24 @@ walked", "a lane cwd refused counts as absent", "a lane cwd's identity is not co
 to the new lines ("the whole lane line is the cwd", "lane cwds not canonical", "an unresolvable lane cwd skipped", "a
 gone lane cwd a fail"). No mutant for realpath's own refusal after the spelling's stat: only a race between the two
 reaches it (kept as defense, like the base's).
+
+## Fresh PR #640, cross-model round 1 (CHANGES, five points; the sixth found no unescaped path)
+
+#631 was closed after eight rounds (two past the cap) and its last head opened as #640, whose body lists every finding
+with its red case (today's suite against #631's first head 4eb2ca58: 143 passed, 62 failed). Round 1 there:
+- (1) **A metadata-only change** (a chmod: the ctime moves, the mtime does not) left a dir "quiet" while rule 3 said
+  nothing changed. The rule is narrowed and stated: recency is by mtime; ctime is not read (no fixture or restore can
+  set it back, so every dir would read as recent after any copy). Pinned by a case (an aged dir with its blob chmodded
+  is listed) and by the docstring and CHECKS row wording, each with a mutant.
+- (2) **Each git-state path alone was not pinned**: four dirs, each with only one of `.git/HEAD`, `.git/index`,
+  `.git/logs/HEAD`, `.git/refs/heads` touched (its parent left old), are kept out; a fifth with all old is listed.
+- (3) **A thread's root was not pinned**: a thread whose root is the dir, its leader and cwd at `/`, holds it;
+  control: the same thread rooted at `/`.
+- (4) **Owner precedence was not pinned**: origin `team/repo` with map keys `repo` and `team/repo` names `team/repo`'s
+  lane; a name `site-assistant-build` with keys `site` (first) and `site-assistant` names the longer one's.
+- (5) **`du -x` was not pinned**: a stub du records its first argument; it must be `-skx`.
+
+Red first against 248b67b9: 218/2 (the two wording checks; the other cases pin what the code already did, and their
+mutants show they see it). Suite 220/0. **Mutants:** ten new (four git-state paths, the qualified owner lookup, the
+first prefix instead of the longest, a thread's root, `-sk` for `-skx`, the two wording pins), all red, run alone.
+128 in all.

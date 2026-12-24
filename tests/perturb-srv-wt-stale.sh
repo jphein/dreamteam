@@ -326,6 +326,17 @@ m "a lane cwd refused counts as absent" $L '        except (FileNotFoundError, N
 m "a lane cwd's identity is not compared" $L '        if st_raw is None or (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
             return None' '        if False:
             return None'
+# #640 r1: rules the suite did not pin (each case pins what the code already did; the mutant shows the case sees it)
+m "no .git/HEAD in the git state"      $L 'GIT_STATE = (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/refs/heads")' 'GIT_STATE = (".git", ".git/index", ".git/logs/HEAD", ".git/refs/heads")'
+m "no .git/index in the git state"     $L 'GIT_STATE = (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/refs/heads")' 'GIT_STATE = (".git", ".git/HEAD", ".git/logs/HEAD", ".git/refs/heads")'
+m "no .git/logs/HEAD in the git state" $L 'GIT_STATE = (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/refs/heads")' 'GIT_STATE = (".git", ".git/HEAD", ".git/index", ".git/refs/heads")'
+m "no .git/refs/heads in the git state" $L 'GIT_STATE = (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/refs/heads")' 'GIT_STATE = (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD")'
+m "origin's owner/name not looked up"  $L 'for k in (repo[1], repo[0]):' 'for k in (repo[0],):'
+m "the first owner prefix wins"        $L 'if len(k) > len(best) and' 'if not best and'
+m "a thread's root is not read"        $L 'root = os.readlink(f"{v}/root")' 'root = os.readlink(f"{v}/root") if v == f"{proc}/{pid}" else None'
+m "du counts other filesystems"        $L '"du", "-skx", "--", path' '"du", "-sk", "--", path'
+m "the row hides the metadata limit"   docs/CHECKS.md 'a metadata-only change such as a chmod are not seen' 'a metadata-only change such as a chmod is seen'
+m "the measurer hides the metadata limit" $L 'neither is a change of metadata only' 'so is a change of metadata only'
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule

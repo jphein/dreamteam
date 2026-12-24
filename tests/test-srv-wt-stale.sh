@@ -606,6 +606,42 @@ cp "$T/lanes" "$T/lanes-f7"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/file7/../els
 run DREAMTEAM_SRVWT_LANES="$T/lanes-f7"; has "a lane cwd spelled file/.. over a dir that exists is a fail (r7)" "$OUT" "fail · a lane's cwd as recorded and its resolved path are not the same dir"
 cp "$T/lanes" "$T/lanes-g7"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/file7/../gone7" >> "$T/lanes-g7"
 run DREAMTEAM_SRVWT_LANES="$T/lanes-g7"; has "file/.. over nothing holds nothing (control)" "$OUT" " warn · 4 dirs under $W"
+# --- xreview #640 r1 ------------------------------------------------------------------------------------------------
+# (2) each git-state path counts on its own: one touched alone (its parent left old) keeps its dir out
+W31="$T/wt31"
+for g in head index logs refs old; do
+  mkbig "$W31/g-$g"; mkdir -p "$W31/g-$g/.git/logs" "$W31/g-$g/.git/refs/heads"
+  : > "$W31/g-$g/.git/HEAD"; : > "$W31/g-$g/.git/index"; : > "$W31/g-$g/.git/logs/HEAD"
+done
+age_all "$W31"
+touch "$W31/g-head/.git/HEAD" "$W31/g-index/.git/index" "$W31/g-logs/.git/logs/HEAD" "$W31/g-refs/.git/refs/heads"
+run DREAMTEAM_SRVWT_BASE="$W31"; has "one git-state path changed keeps its dir out, each alone (#640 r1)" "$OUT" " warn · 1 dirs under $W31"
+for g in head index logs refs; do hasnt "not listed: g-$g (#640 r1)" "$(cat "$T/list.tsv")" $'\t'"g-$g"$'\t'; done
+has "the same tree with its git state old is listed (control)" "$(cat "$T/list.tsv")" $'\tg-old\t'
+# (4) origin's owner/name before its name; the LONGEST owner-map prefix, not the first that matches
+W30="$T/wt30"; mkbig "$W30/qual-x"; git_origin "$W30/qual-x" https://example.org/team/repo.git; mkbig "$W30/site-assistant-build"
+age_all "$W30"
+printf 'repo\tlane-b\nteam/repo\tlane-a\nsite\tlane-c\nsite-assistant\tlane-d\n' > "$T/owners30"
+run DREAMTEAM_SRVWT_BASE="$W30" DREAMTEAM_SRVWT_OWNERS="$T/owners30"
+has "origin's owner/name is looked up before its name (#640 r1)" "$(cat "$T/list.tsv")" $'lane-a\t2\tqual-x'
+has "the longest owner-map prefix names the owner (#640 r1)" "$(cat "$T/list.tsv")" $'lane-d\t2\tsite-assistant-build'
+# (3) a thread's root is read like its cwd: a thread chrooted into a dir holds it, its leader and cwd elsewhere
+cp -a "$P" "$T/proc-troot"; mkdir -p "$T/proc-troot/97/task/98"
+ln -s / "$T/proc-troot/97/cwd"; ln -s / "$T/proc-troot/97/root"; ln -s / "$T/proc-troot/97/task/98/cwd"
+ln -s "$W/orphan" "$T/proc-troot/97/task/98/root"
+run DREAMTEAM_SRVWT_PROC="$T/proc-troot"; has "a thread chrooted into a dir holds it (#640 r1)" "$OUT" " warn · 3 dirs under $W"
+hasnt "the dir a thread is chrooted in is not listed (#640 r1)" "$(cat "$T/list.tsv")" $'\torphan\t'
+ln -sfn / "$T/proc-troot/97/task/98/root"
+run DREAMTEAM_SRVWT_PROC="$T/proc-troot"; has "the same thread rooted at / does not hold it (control)" "$OUT" " warn · 4 dirs under $W"
+# (5) the size is this filesystem's only: du is asked for -skx (a mounted child is not counted)
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s"\nprintf "3000\\t%%s\\n" "$3"\n' "$T/du-args" > "$T/dubin/du"; rm -f "$T/du-args"
+run PATH="$T/dubin:$PATH"; chk "du is asked for this filesystem only, -skx (#640 r1)" "$(sort -u "$T/du-args")" "-skx"
+printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+# (1) recency is by mtime: a metadata-only change (chmod: the ctime moves) is not seen, the stated limit, pinned
+W32="$T/wt32"; mkbig "$W32/meta"; age_all "$W32"; chmod 600 "$W32/meta/blob"
+run DREAMTEAM_SRVWT_BASE="$W32"; has "a chmod alone does not make a dir recent: the stated limit (#640 r1)" "$OUT" " warn · 1 dirs under $W32"
+grep -q 'a metadata-only change such as a chmod are not seen' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says a metadata-only change is not seen (#640 r1)" || bad "CHECKS.md says a metadata-only change is not seen (#640 r1)"
+grep -q 'neither is a change of metadata only' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says a metadata-only change is not seen (#640 r1)" || bad "the measurer says a metadata-only change is not seen (#640 r1)"
 # what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
 grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"
