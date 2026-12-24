@@ -37,7 +37,7 @@ m "dot dirs listed"                 $L '        if name.startswith("."):
 # link itself (0 KiB) and the size floor keeps it out; the rule stays as the first, cheaper guard (2026-12-22, still green)
 m "a lane cwd inside does not keep" $L '    return any(under(c, path) or under(path, c) for c in lane_cwds)' '    return any(under(path, c) for c in lane_cwds)'
 m "a lane cwd around does not keep" $L '    return any(under(c, path) or under(path, c) for c in lane_cwds)' '    return any(under(c, path) for c in lane_cwds)'
-m "the whole lane line is the cwd"  $L 'cwds.append(os.path.realpath(f[4], strict=True))' 'cwds.append(os.path.realpath("\t".join(f), strict=True))'
+m "the whole lane line is the cwd"  $L 'real = os.path.realpath(f[4], strict=True)' 'real = os.path.realpath("\t".join(f), strict=True)'   # repointed r7
 m "recent dirs listed"              $L '            if now - newest(path) < quiet_h * 3600:' '            if False:'
 m "a direct entry is not looked at" $L '    for n in names:
         try:
@@ -130,7 +130,7 @@ m "a drain error is swallowed"       $L 'never a list (xreview #602 r3)
             pass'
 # xreview #602 r4: lane cwds canonical and "/" holds all; dir names one escaped field
 m "/ is not every path"              $L '    return top == "/" or path == top' '    return path == top'
-m "lane cwds not canonical"          $L 'cwds.append(os.path.realpath(f[4], strict=True))' 'cwds.append(f[4])'
+m "lane cwds not canonical"          $L 'cwds.append(real)' 'cwds.append(f[4])'   # repointed r7
 m "names are written raw"            $L 'field(name), f"quiet' 'name, f"quiet'
 m "a backslash is not doubled"       $L '            out.append("\\\\")' '            out.append("\\")'
 m "a control character is kept"      $L '        elif o < 0x20 or o == 0x7F:' '        elif False:'
@@ -207,15 +207,17 @@ m "no identity re-read"                $L 'or (st1.st_dev, st1.st_ino) != (dev, 
 # no mutant for the final pass's type re-read: a dir replaced by anything gets a new inode, which the identity check
 # already drops; the type check guards only inode reuse (a new symlink given the old dir's inode), which no hermetic
 # case can force
-m "an unresolvable lane cwd skipped"   $L '        except OSError as e:
-            return None, ("fail", f"a lane' '        except OSError as e:
+m "an unresolvable lane cwd skipped"   $L '            st_raw = None
+        except OSError as e:
+            return None, ("fail", f"a lane' '            st_raw = None
+        except OSError as e:
             continue
-            return None, ("fail", f"a lane'
-m "a gone lane cwd a fail"             $L '            cwds.append(os.path.realpath(f[4], strict=True))
-        except (FileNotFoundError, NotADirectoryError):
-            continue' '            cwds.append(os.path.realpath(f[4], strict=True))
-        except (FileNotFoundError, NotADirectoryError) as e:
-            return None, ("fail", f"a lane cwd is gone {e}")'
+            return None, ("fail", f"a lane'   # repointed r7: the refusal now comes from the spelling's stat
+m "a gone lane cwd a fail"             $L '            if st_raw is None:
+                continue' '            if st_raw is None:
+                return None, ("fail", "a lane cwd is gone")'   # repointed r7
+# no mutant for the realpath OSError after the spelling's stat: a refusal (a loop, a refused search) already stops the
+# spelling's stat, so only a race between the two reaches it (kept as defense, like the base's)
 # --- xreview #631 r3: repointed (views and users rewritten; the final pass gained the owner re-read) and new ---------
 m "a process cwd does not keep"     $L '            if hit(cwd):' '            if False:'
 m "an open file does not keep"      $L '                if hit(target):' '                if False:'
@@ -314,6 +316,16 @@ m "an unreadable base at the end is fine" $L '        os.listdir(base)
         return "fail", f"could not read {fbase}'
 # no mutant for the raw/resolved identity mismatch with both present: no input reaches it once the raw spelling walks
 # (kept as defense)
+# r7: a lane cwd is walked by the kernel as recorded, and must be the dir it resolves to
+m "a lane cwd's spelling is not walked" $L '            st_raw = os.stat(f[4])' '            st_raw = os.stat(os.path.realpath(f[4]))'
+m "a lane cwd refused counts as absent" $L '        except (FileNotFoundError, NotADirectoryError):
+            st_raw = None
+        except OSError as e:' '        except OSError:
+            st_raw = None
+        except ValueError as e:'
+m "a lane cwd's identity is not compared" $L '        if st_raw is None or (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
+            return None' '        if False:
+            return None'
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule

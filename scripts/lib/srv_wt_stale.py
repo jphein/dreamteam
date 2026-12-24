@@ -424,14 +424,31 @@ def lane_cwds_or_fail(list_secs, err_path):
                               f"the registry's form (first at record {bad[0]}): a lane's cwd would not be protected")
     # resolved strictly: a cwd that cannot be resolved (a refused component, a loop) is unknown, never kept as an
     # unresolved spelling that matches nothing (xreview #631 r2); one that no longer exists holds nothing
+    # The cwd as recorded is walked by the kernel FIRST, like the base: realpath folds "<dir it cannot search>/.." and
+    # "file/.." by text, so a spelling the kernel refuses would protect the dir it folds to (xreview #631 r7). Nothing
+    # at the spelling and nothing at the resolved path holds nothing; any other refusal is unknown; both must be one dir.
     cwds = []
     for f in recs:
         try:
-            cwds.append(os.path.realpath(f[4], strict=True))
+            st_raw = os.stat(f[4])
         except (FileNotFoundError, NotADirectoryError):
-            continue
+            st_raw = None
         except OSError as e:
             return None, ("fail", f"a lane's cwd could not be resolved ({e.strerror}): it would not be protected")
+        try:
+            real = os.path.realpath(f[4], strict=True)
+            st = os.stat(real)
+        except (FileNotFoundError, NotADirectoryError):
+            if st_raw is None:
+                continue
+            return None, ("fail", "a lane's cwd as recorded and its resolved path are not the same dir: "
+                                  "it would not be protected")
+        except OSError as e:
+            return None, ("fail", f"a lane's cwd could not be resolved ({e.strerror}): it would not be protected")
+        if st_raw is None or (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
+            return None, ("fail", "a lane's cwd as recorded and its resolved path are not the same dir: "
+                                  "it would not be protected")
+        cwds.append(real)
     return cwds, None
 
 

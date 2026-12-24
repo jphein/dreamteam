@@ -284,3 +284,19 @@ retired as equivalent (the raw stat comes first with the same message). 114 in a
   under the floor is measured; control: the base left readable, ok.
 
 Red first against 57fa46a9: 200/1. Suite 201/0. **Mutant:** "an unreadable base at the end is fine": red. 115 in all.
+
+## Cross-model round 7 (over the cap, run with the reason on the Flow row; CHANGES, one point, pre-existing)
+
+- **A lane cwd was resolved by realpath alone**, which folds `<dir it cannot search>/..` and `file/..` by text: a
+  record spelled `locked/../elsewhere` protected `elsewhere` although the kernel refuses that path. A lane cwd is now
+  walked like the base: the recorded spelling is stat'ed first (absent: protects nothing; any other refusal: fail), and
+  when both the spelling and its resolved path exist they must be one dir (device and inode), else a fail. Cases: a
+  cwd through a mode-000 dir and `..` (skipped where the mode does not bite, as root), a fail; the same through a
+  searchable dir, a warn (control); `file/..` over a dir that exists, a fail; `file/..` over nothing, protects nothing
+  (control).
+
+Red first against e801c9c8: 203/2 (the two new fail cases). Suite 205/0. **Mutants:** "a lane cwd's spelling is not
+walked", "a lane cwd refused counts as absent", "a lane cwd's identity is not compared"; four lane-cwd mutants repointed
+to the new lines ("the whole lane line is the cwd", "lane cwds not canonical", "an unresolvable lane cwd skipped", "a
+gone lane cwd a fail"). No mutant for realpath's own refusal after the spelling's stat: only a race between the two
+reaches it (kept as defense, like the base's).

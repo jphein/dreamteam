@@ -588,6 +588,24 @@ fi
 chmod 0755 "$W29"; printf '#!/bin/sh\nprintf "5\\t%%s\\n" "$3"\n' > "$T/dubin/du"
 run PATH="$T/dubin:$PATH" DREAMTEAM_SRVWT_BASE="$W29"; has "the same base left readable is ok (control)" "$OUT" " ok · no dir under $W29"
 printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+# --- xreview #631 r7 ------------------------------------------------------------------------------------------------
+# a lane cwd is walked by the kernel as recorded, like the base: realpath folds "<unsearchable dir>/.." and "file/.."
+# by text, so the dir it folds to would be protected by a spelling the kernel refuses (r7); as root the mode does not bite
+mkdir -p "$T/locked7" "$T/open7" "$T/else7"; : > "$T/file7"
+cp "$T/lanes" "$T/lanes-l7"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/locked7/../else7" >> "$T/lanes-l7"
+chmod 000 "$T/locked7"
+if ! ls "$T/locked7" >/dev/null 2>&1; then
+  run DREAMTEAM_SRVWT_LANES="$T/lanes-l7"; has "a lane cwd through an unsearchable dir and .. is a fail (r7)" "$OUT" "fail · a lane's cwd could not be resolved (Permission denied)"
+else
+  ok "a lane cwd through an unsearchable dir: skipped here (the mode does not bite for this user)"
+fi
+chmod 755 "$T/locked7"
+cp "$T/lanes" "$T/lanes-o7"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/open7/../else7" >> "$T/lanes-o7"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-o7"; has "the same spelling through a searchable dir is a warn (control)" "$OUT" " warn · 4 dirs under $W"
+cp "$T/lanes" "$T/lanes-f7"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/file7/../else7" >> "$T/lanes-f7"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-f7"; has "a lane cwd spelled file/.. over a dir that exists is a fail (r7)" "$OUT" "fail · a lane's cwd as recorded and its resolved path are not the same dir"
+cp "$T/lanes" "$T/lanes-g7"; printf 'l\th1\tno\tsid-l\t%s\tm\n' "$T/file7/../gone7" >> "$T/lanes-g7"
+run DREAMTEAM_SRVWT_LANES="$T/lanes-g7"; has "file/.. over nothing holds nothing (control)" "$OUT" " warn · 4 dirs under $W"
 # what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
 grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"
