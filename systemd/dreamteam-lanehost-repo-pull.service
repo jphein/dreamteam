@@ -1,0 +1,8 @@
+[Unit]
+Description=dreamteam: fast-forward this lane host's whitelisted ~/Projects clones (git, never discards); CHECK lanehost-repos
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lanehost-repo-pull.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=8min

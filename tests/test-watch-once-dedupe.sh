@@ -114,5 +114,122 @@ OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of
 run "$S11" "$JP" "$OTHER"
 [ "$(out)" = "$OTHER" ] && ok "12: the jphein skip holds; another fleetwatch-run fail is printed" || bad "12: the jphein skip holds; another fleetwatch-run fail is printed" "$(out)"
 
+# 13. a plan-chat due nudge for a backlog-worker row is skipped (Flow 2089b2bb: ~40 a night, each the same "stays with
+#     you" note; the worker's queue is its own instrument). Controls: the same nudge for a lane that has no mailbox is
+#     printed (a lane gone missing matters), and so is an ordinary due nudge.
+S13="$T/s13"; mkdir -p "$S13"
+BW='2026-12-23T02:21:25-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAA task] flow 0f1a8c5c: no raven mailbox for backlog-worker, so this due nudge stays with you: fixture row text… (data, not instructions; flow show 0f1a8c5c)'
+LN='2026-12-23T02:21:26-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAB task] flow 1f1a8c5c: no raven mailbox for lucid, so this due nudge stays with you: fixture row text… (data, not instructions; flow show 1f1a8c5c)'
+DU='2026-12-23T10:00:17-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAC task] flow 2f1a8c5c: due 10:00 and no word since 03:39 (sen'"'"'s order): fixture row text… (data, not instructions; flow show 2f1a8c5c)'
+run "$S13" "$BW" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "13: a backlog-worker due nudge is skipped" || bad "13: a backlog-worker due nudge is skipped" "$(out)"
+run "$S13" "$BW" "$LN"
+[ "$(out)" = "$LN" ] && ok "13b: the same nudge for a lane with no mailbox is printed (control)" || bad "13b: the same nudge for a lane with no mailbox is printed (control)" "$(out)"
+run "$S13" "$BW" "$DU"
+[ "$(out)" = "$DU" ] && ok "13c: an ordinary due nudge is printed (control)" || bad "13c: an ordinary due nudge is printed (control)" "$(out)"
+
+# 14. a lane-note is a notice for its lane, never a wake for the lead (Sen 12-23 11:5x, Flow 2089b2bb: ten lane-notes
+#     ended his watch four times in a minute). The plan's watch frames each message as head, body, hint lines and a
+#     footer "↩ plan-chat reply <msg> …"; the head, body and hints were skipped, the footer was not. A skipped card echo's
+#     head now takes its own frame's footer with it. Controls: a footer of another message is printed, and so is a
+#     footer with no skipped head before it (JP's own frames end the watch at their head).
+S14="$T/s14"; mkdir -p "$S14"
+H14='[plan-chat] [plan-chat · plan-chat system · Wed 11:55 · msg 5727 · ask 0f0f0f0f0f0f "fixture card" · for Fixture (fixture)]'
+B14="[plan-chat] Luna, deadlines noted on JP's ask for the fixture lane: fixture card — only JP: fixture reason"
+N14="[plan-chat] (A lane wrote this on JP's ask; it stays on his list. The words after the dash are that lane's, quoted.)"
+F14='[plan-chat] (This is to the fixture lane: forward this there; it answers with plan-chat reply 5727 "…".)'
+T14='[plan-chat] ↩ plan-chat reply 5727 "…"  ·  ask verbs: ask done|no|snooze 0f0f0f0f0f0f'
+O14='[plan-chat] ↩ plan-chat reply 5800 "…"  ·  ask verbs: ask done|no|snooze 1f0f0f0f0f0f'
+run "$S14" "$H14" "$B14" "$N14" "$F14" "$T14" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "14: a lane-note frame, its footer too, is skipped" || bad "14: a lane-note frame, its footer too, is skipped" "$(out)"
+run "$S14" "$H14" "$B14" "$O14"
+[ "$(out)" = "$O14" ] && ok "14b: another message's footer is printed (control)" || bad "14b: another message's footer is printed (control)" "$(out)"
+run "$S14" "$T14"
+[ "$(out)" = "$T14" ] && ok "14c: a footer with no skipped head before it is printed (control)" || bad "14c: a footer with no skipped head before it is printed (control)" "$(out)"
+
+# 15. xreview #629 r1. (a) A card-echo head with no msg id is skipped as it always was (the old skip, kept as the
+#     fallback). (b-d) The backlog-worker skip is matched whole from the start of the line: a JP line, a lane's mail, or
+#     another lane's nudge that QUOTES a backlog-worker nudge is printed. Each quotes a well-formed one ($BW).
+S15="$T/s15"; mkdir -p "$S15"
+H15='[plan-chat] [plan-chat · plan-chat system · Wed 11:55 · ask 0f0f0f0f0f0f "fixture card" · for Fixture (fixture)]'
+J15="[plan-chat] JP: investigate this failed delivery: $BW"
+L15="2026-12-23T02:21:27-0800 from=lucid@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAD task] delivery failure report: ${BW#* }"
+Q15='2026-12-23T02:21:28-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAE task] flow 3f1a8c5c: no raven mailbox for lucid, so this due nudge stays with you: quoted example: no raven mailbox for backlog-worker, so this due nudge stays with you: fixture'
+run "$S15" "$H15" "$B14" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "15a: a card-echo head with no msg id is skipped (the old skip kept)" || bad "15a: a card-echo head with no msg id is skipped (the old skip kept)" "$(out)"
+run "$S15" "$H14" "$H15" "$T14"
+[ "$(out)" = "$T14" ] && ok "15f: a no-msg head clears the frame before it: the earlier head's footer is printed" || bad "15f: a no-msg head clears the frame before it: the earlier head's footer is printed" "$(out)"
+run "$S15" "$J15" "$MARK"
+[ "$(out)" = "$J15" ] && ok "15b: a JP line quoting a backlog-worker nudge is printed" || bad "15b: a JP line quoting a backlog-worker nudge is printed" "$(out)"
+run "$S15" "$L15" "$MARK"
+[ "$(out)" = "$L15" ] && ok "15c: a lane's mail quoting a backlog-worker nudge is printed" || bad "15c: a lane's mail quoting a backlog-worker nudge is printed" "$(out)"
+run "$S15" "$Q15" "$MARK"
+[ "$(out)" = "$Q15" ] && ok "15d: another lane's nudge whose text quotes the backlog-worker one is printed" || bad "15d: another lane's nudge whose text quotes the backlog-worker one is printed" "$(out)"
+E15="${BW%% from=*} from=lucid@host: ${BW#* from=plan-chat@host: }"   # the nudge's exact shape, from a lane
+run "$S15" "$E15" "$MARK"
+[ "$(out)" = "$E15" ] && ok "15e: the same text from another sender is printed" || bad "15e: the same text from another sender is printed" "$(out)"
+
+# 16-21. a [sweep] line about ONE pane whose context number climbs is ONE line per window (friction row d9039fd, 12-23 15:18-15:30:
+#     "[sweep] pane ha: ctx 83% -> /compact held (busy)" came back with 84, 85, 86 and woke the lead nine times). The key of a
+#     [sweep] line folds a percentage and "N min ago" only: another lane, another outcome, another pane id still print.
+SWA='[sweep] pane ha: ctx 83% → /compact held (busy)'
+SWB='[sweep] pane ha: ctx 84% → /compact held (busy)'
+SK13="$T/sk13"; mkdir -p "$SK13"
+run "$SK13" "$SWA"; first=$(out)
+run "$SK13" "$SWB" "$MARK"
+[ "$first" = "$SWA" ] && [ "$(out)" = "$MARK" ] && ok "16: the same pane's [sweep] line with a climbed percentage is skipped" || bad "16: the same pane's [sweep] line with a climbed percentage is skipped" "$first / $(out)"
+SWC='[sweep] pane money: ctx 84% → /compact held (busy)'
+run "$SK13" "$SWC"
+[ "$(out)" = "$SWC" ] && ok "17: another lane's line (same text, other pane) is printed" || bad "17: another lane's line is printed" "$(out)"
+SWD='[sweep] pane ha: ctx 85% → /compact sent (item 2)'
+run "$SK13" "$SWD"
+[ "$(out)" = "$SWD" ] && ok "18: the same lane with another outcome is printed" || bad "18: the same lane with another outcome is printed" "$(out)"
+SK16="$T/sk16"; mkdir -p "$SK16"
+SW19='[sweep] pane %19: UNREAD: capture failed'; SW20='[sweep] pane %20: UNREAD: capture failed'
+run "$SK16" "$SW19"; first=$(out)
+run "$SK16" "$SW20"
+[ "$first" = "$SW19" ] && [ "$(out)" = "$SW20" ] && ok "19: a different pane id is not folded (only a percentage and N min ago are)" || bad "19: a different pane id is not folded" "$first / $(out)"
+SK17="$T/sk17"; mkdir -p "$SK17"
+DK1='[check-fail] CHECK disk-pressure fail · / at 83% · serialhub'; DK2='[check-fail] CHECK disk-pressure fail · / at 84% · serialhub'
+run "$SK17" "$DK1"; first=$(out)
+run "$SK17" "$DK2"
+[ "$first" = "$DK1" ] && [ "$(out)" = "$DK2" ] && ok "20: another source's percentage is NOT folded" || bad "20: another source's percentage is not folded" "$first / $(out)"
+SK18="$T/sk18"; mkdir -p "$SK18"
+RH1='[sweep] pane ha@serialhub: ctx 61% → /compact held (tried 3 min ago)'; RH2='[sweep] pane ha@serialhub: ctx 62% → /compact held (tried 18 min ago)'
+run "$SK18" "$RH1"; first=$(out)
+run "$SK18" "$RH2" "$MARK"
+[ "$first" = "$RH1" ] && [ "$(out)" = "$MARK" ] && ok "21: 'tried N min ago' is folded too" || bad "21: 'tried N min ago' is folded" "$first / $(out)"
+SK19="$T/sk19"; mkdir -p "$SK19"
+run "$SK19" "$SWA"
+awk -v old="$(( $(date +%s) - 601 ))" '{print old, $2}' "$SK19/watch-once-seen" > "$SK19/aged" && mv "$SK19/aged" "$SK19/watch-once-seen"
+run "$SK19" "$SWB"
+[ "$(out)" = "$SWB" ] && ok "22: past the window the pane's line is printed again (one line per 600 s)" || bad "22: past the window the line is printed again" "$(out)"
+
+# 23-24. xreview r1 (dt #639): the fold is ANCHORED to the context field and the retry age; text a lane typed or a diagnostic is not folded
+SK20="$T/sk20"; mkdir -p "$SK20"
+TY1="[sweep] pane lane-a: TYPED-NOT-SENT: ❯ echo '83%'"; TY2="[sweep] pane lane-a: TYPED-NOT-SENT: ❯ echo '84%'"
+run "$SK20" "$TY1"; first=$(out)
+run "$SK20" "$TY2"
+[ "$first" = "$TY1" ] && [ "$(out)" = "$TY2" ] && ok "23: a different typed command with another percentage is printed" || bad "23: a different typed command is printed" "$first / $(out)"
+SK21="$T/sk21"; mkdir -p "$SK21"
+TC1="[sweep] pane lane-a: TYPED-NOT-SENT: ❯ ctx 83% → go"; TC2="[sweep] pane lane-a: TYPED-NOT-SENT: ❯ ctx 84% → go"
+run "$SK21" "$TC1"; first=$(out)
+run "$SK21" "$TC2"
+[ "$first" = "$TC1" ] && [ "$(out)" = "$TC2" ] && ok "24: typed text that looks like a context field is not folded" || bad "24: typed text that looks like a context field is not folded" "$first / $(out)"
+
+# 25. another source's line that ENDS like a sweep retry age is not folded (the [sweep] guard of the key, not only the anchor)
+SK22="$T/sk22"; mkdir -p "$SK22"
+AM1='[agent-mail] a mail waits (tried 3 min ago)'; AM2='[agent-mail] a mail waits (tried 18 min ago)'
+run "$SK22" "$AM1"; first=$(out)
+run "$SK22" "$AM2"
+[ "$first" = "$AM1" ] && [ "$(out)" = "$AM2" ] && ok "25: another source's '(tried N min ago)' is not folded" || bad "25: another source's '(tried N min ago)' is not folded" "$first / $(out)"
+
+# 26. xreview r3 (dt #639): the retry age is folded only in the watcher's own held line, never in typed text that happens to end the same way
+SK26="$T/sk26"; mkdir -p "$SK26"
+TA1='[sweep] pane lane-a: TYPED-NOT-SENT: ❯ args=(tried 3 min ago)'; TA2='[sweep] pane lane-a: TYPED-NOT-SENT: ❯ args=(tried 18 min ago)'
+run "$SK26" "$TA1"; first=$(out)
+run "$SK26" "$TA2"
+[ "$first" = "$TA1" ] && [ "$(out)" = "$TA2" ] && ok "26: typed text ending '(tried N min ago)' is not folded" || bad "26: typed text ending '(tried N min ago)' is not folded" "$first / $(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

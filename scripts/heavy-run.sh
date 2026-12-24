@@ -19,7 +19,7 @@
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
+# Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH, or behind a mise shim with no version set (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
@@ -112,6 +112,53 @@
 #   never holds inside --wait. The floor is read again once the lock is taken; under it the lock is let go at once.
 #   --probe --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
 #
+#   heavy-run.sh --queue [--json] [--small | --long]
+#
+# --queue is a read for a gate-hosts card: who holds this host's lock (from the holder file, since when) and the live
+# runs waiting for it in arrival order, each with who queued it, its class and since when; never a working directory or
+# a command. It takes no ticket, removes nothing and runs nothing; exit 0 (22 for usage). Each ticket now holds one line
+# `who=W class=C since=T`; a ticket written by an older copy is empty, so its who is unknown (null in JSON); a dead
+# waiter's ticket is skipped, not removed. --json prints one object: {"host", "class", "free", "holder": null or
+# {"who", "since"}, "slots", "free_slots", "holders": [{"slot", "who", "since"}], "queue": [{"position", "who", "class",
+# "since", "memory"}], "disk": {"mount", "free_gb", "floor_gb"}, "last": null or {"who", "class", "exit", "end"}}. On
+# an N-slot host every held slot is read: "free" is any slot free, "holder" is the first held slot's, and the line reads
+# `F of N slots free; held by A since T, B since T`. --small and --long read their own locks. A waiter under the memory
+# floor ("mem who=W ...") is listed by W with memory true; its ticket says who=W again when memory returns (dc09d9ff,
+# 2026-12-22). "disk" is the free space of the filesystem --queue runs in, by df (HEAVY_RUN_DF), with the floor a run
+# here would meet; asked even at floor 0, never a refusal (null when df gives no number); the mount point names it,
+# never the working directory. "last" is the class's last finished run, from LOCK.last, which every run writes whole
+# (temp file, then rename) as it ends: who, class, its exit status and when; a run killed by SIGKILL writes none.
+#
+# FREE-SPACE PREFLIGHT (Sen 2026-12-22 11:4x: a GPU gate host reached 51 MB free and a gate died mid-rsync; a lane host's root
+#   filled at 05:10 the same day). Before a job takes a ticket or a slot, the filesystem of its working directory must
+#   have at least the floor free: --min-free-gb N, else HEAVY_RUN_MIN_FREE_GB, else 10 (whole GB, 0-99999; anything
+#   else is 22). The host overlay's .heavyRun.minFreeGB (config.json merged with config.<host>.json, or HEAVY_RUN_CONFIG)
+#   can only RAISE it; a value there that is not a whole number is ignored. Under the floor, or when df cannot say
+#   (unknown is never plenty), the run is 75 with one line naming the host, the free GB and the floor: CMD never runs,
+#   no ticket or holder file is written, so the queue does not count it. 0 turns it off (df is not asked). --probe
+#   answers 5 "low on disk", and --host auto names such a host and never picks it (not even as the busy fallback).
+#   A run sent to another host (--host) is measured there, by that host's own heavy-run. HEAVY_RUN_DF is the seam.
+#
+# TOOLCHAIN PATH AND THE COMPILER PREFLIGHT (friction 85ea0b0, 2026-12-22: a job started over ssh or as a detached unit
+#   has the login-less PATH, so a Rust job built nothing and compared two empty outputs, and a Go job died with "no go").
+#   Every job run on this host gets the user's toolchain dirs APPENDED to its PATH, each only when it is a directory:
+#   HEAVY_RUN_TOOLPATH (colon-separated; empty adds none), default ~/.local/bin, the mise shims and ~/.cargo/bin.
+#   Appended, so a tool the caller's PATH already finds is still the one that runs. Then, before a ticket or a slot: a
+#   job that runs cargo, rustc or go (`go build`, `go test` ...), in its CMD words or on a non-comment line of a file
+#   it names (one level, like the perturb bar), and whose compiler is still on no PATH, is 69 with one line naming the
+#   compiler; CMD never runs. A job that runs none of them is not asked. The look is by name, not a proof. When the
+#   compiler found is a mise shim (in a mise/shims dir, or a link to the mise binary), it is asked for its version in
+#   the job's cwd (`go version`, `cargo --version`; 30 s); a shim with no version set for its tool exits nonzero, and
+#   the run is 69 with one line naming the shim and its first error line. A real binary is not asked. A job's
+#   own exit 127 (command not found) is its status, never 0.
+#
+# --expect-artifact PATH (repeatable; opt-in, the hook a build gate adopts: its job passes the binary it built). PATH is
+#   relative to the job's working directory (with --host, DIR on the far host), or absolute. When the job exits 0 and
+#   a named PATH is missing or 0 bytes, the run says `heavy-run: artifact missing: PATH` or `heavy-run: artifact
+#   empty: PATH`, one line per such PATH, and exits 65: a build that produced nothing is never a pass, and nothing is
+#   compared against it. A nonzero job exit is the run's status as it is, unread. Without the flag nothing changes.
+#   Detached, capped and --host runs carry it.
+#
 # HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
 # --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
 # entry is lowercased. Both lists, and an explicit --host, are read once, before any class goes its way: a heavy job,
@@ -131,9 +178,20 @@
 # environment, so a caller who sets them decides the exception (HEAVY_RUN_LANE_HOSTS=gpu0 lets --small run on gpu0). That
 # is configuration, the same authority that already sets the lock paths, PATH and CMD; it is not a privilege boundary,
 # and nothing here stops a same-user caller who means to get round it.
+#
+# JOB RECORD (Flow 4c8b80bf, plan-62 2026-12-17: a day of plan-gate waits had to be rebuilt by hand): every run that
+# queues on this host's lock appends ONE line to HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log) when it
+# ends, whether its CMD ran or it gave up (75):
+#   end=<ISO time> host=<short name> who=<NAME> class=heavy|small|long queue=<live runs ahead at entry> holder=<who> wait=<s>
+#   run=<s> exit=<status> cmd=<first 120 printable chars>
+# holder is the who= of the run holding the lock at entry (on an N-slot host the first held slot; its holder file, pid alive), or - when none. The line is written by the run that holds the queue
+# and the lock, so a --detach, a capped or a --host run is recorded once, on the host where it ran (a --host run on
+# its far host's own log). --probe and usage errors record nothing. One printf with O_APPEND (a line under 4 KiB):
+# lines from runs ending together never interleave. A log path that is a symlink or not a regular file, or a write
+# that fails, is said on stderr and never changes the run's exit status.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... -- CMD [ARG...]  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -151,29 +209,39 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
   done
 }
 
-WAIT=2700; PROBE=0   # never from the environment
+WAIT=2700; PROBE=0; QUEUE=0; JSON=0   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy
+HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --expect-artifact) [ $# -ge 2 ] && [ -n "$2" ] || usage; ARTS+=("$2"); shift 2 ;;
     --wait) [ $# -ge 2 ] || usage; WAIT=$2; shift 2 ;;
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
     --probe) PROBE=1; shift ;;
+    --queue) QUEUE=1; shift ;;
+    --json) JSON=1; shift ;;
     --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
     --attached) ATTACHED=1; shift ;;
     --small|--long) [ "$CLASS" = heavy ] || [ "$CLASS" = "${1#--}" ] || { echo "heavy-run: --small and --long are two classes; give one" >&2; exit 22; }; CLASS=${1#--}; shift ;;
+    --min-free-gb) [ $# -ge 2 ] || usage; MINFREE=$2; MINFREESET=1; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
-if [ "${PROBE:-0}" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
+if [ "${PROBE:-0}" = 1 ] || [ "$QUEUE" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
+[ "$JSON" = 0 ] || [ "$QUEUE" = 1 ] || { echo "heavy-run: --json goes with --queue" >&2; exit 22; }
+[ "$QUEUE" = 0 ] || { [ "$PROBE" = 0 ] && [ -z "$HOST" ] && [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } \
+  || { echo "heavy-run: --queue reads this host's queue; it takes no --probe, --host, --detach or --attached" >&2; exit 22; }
 [[ "$WAIT" =~ ^[0-9]{1,6}$ ]] || { echo "heavy-run: --wait must be whole seconds (0-999999)" >&2; exit 22; }
 WAIT=$((10#$WAIT))
+[ "$MINFREESET" = 1 ] || MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}
+[[ "$MINFREE" =~ ^[0-9]{1,5}$ ]] || { echo "heavy-run: the free-space floor must be whole GB (0-99999): --min-free-gb or HEAVY_RUN_MIN_FREE_GB" >&2; exit 22; }
+MINFREE=$((10#$MINFREE))
 [ "$DIRSET" = 0 ] || [ -n "$HOST" ] || { echo "heavy-run: --dir goes with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
-[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach or --attached" >&2; exit 22; }
+[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ] && [ ${#ARTS[@]} = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach, --attached or --expect-artifact" >&2; exit 22; }
 [ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
 GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
 LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane's own host: --small runs there (see the header)
@@ -221,7 +289,8 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
 fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
-again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS"); }
+again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
+  local a; for a in "${ARTS[@]}"; do AGAIN+=(--expect-artifact "$a"); done; }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
@@ -267,6 +336,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
       75) seen+=("$h busy"); [ -n "$busy" ] || busy=$h ;;
       3) seen+=("$h has no $(clean "$DIR" 160)") ;;
       4) seen+=("$h has no $(clean "$SELF" 160)") ;;
+      5) seen+=("$h low on disk") ;;
       22) seen+=("$h refuses --probe (an older heavy-run, or a bad lock path)") ;;
       *) seen+=("$h unreachable (rc $r)") ;;
     esac
@@ -279,10 +349,61 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
-  run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO") --"
+  run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
+  for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
+  run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
+fi
+# The free-space preflight (see FREE-SPACE PREFLIGHT in the header): this host, before any ticket or slot.
+HR_ROOT=$(cd "$(dirname "$(readlink -f -- "$0")")/.." 2>/dev/null && pwd)
+ov=$(python3 -I "$HR_ROOT/scripts/lib/config_merge.py" "${HEAVY_RUN_CONFIG:-$HR_ROOT/config.json}" 2>/dev/null | jq -r '.heavyRun.minFreeGB // empty' 2>/dev/null)
+if [[ "$ov" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$ov))" -gt "$MINFREE" ]; then MINFREE=$((10#$ov)); fi
+QFKB=""; QMNT=""
+if [ "$QUEUE" = 1 ]; then   # a read (dc09d9ff): the card's free disk and floor, asked even at floor 0, never a refusal
+  read -r QFKB QMNT < <(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- "$PWD" 2>/dev/null | awk 'NR == 2 { print $4, $6 }')
+  [[ "${QFKB:-}" =~ ^[0-9]{1,15}$ ]] || QFKB=""   # the mount point names the filesystem; never the working directory
+elif [ "$MINFREE" -gt 0 ]; then
+  fkb=$(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- "$PWD" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  if ! [[ "$fkb" =~ ^[0-9]{1,15}$ ]]; then
+    if [ "$PROBE" = 1 ]; then echo "heavy-run: low on disk: free space on $(clean "$PWD" 160) unknown (df gave no number); the floor is $MINFREE GB"; exit 5; fi
+    echo "heavy-run: not started: ${MYID:-this host}: free space on $(clean "$PWD" 160) unknown (df gave no number), the floor is $MINFREE GB; retry later; CMD not run" >&2; exit 75
+  fi
+  if [ "$fkb" -lt "$((MINFREE * 1048576))" ]; then
+    fgb=$(awk -v k="$fkb" 'BEGIN { printf "%.1f", k / 1048576 }')
+    if [ "$PROBE" = 1 ]; then echo "heavy-run: low on disk: $fgb GB free on $(clean "$PWD" 160), under the $MINFREE GB floor"; exit 5; fi
+    echo "heavy-run: not started: ${MYID:-this host} has $fgb GB free on $(clean "$PWD" 160), under the $MINFREE GB floor (--min-free-gb, HEAVY_RUN_MIN_FREE_GB, overlay .heavyRun.minFreeGB); retry later; CMD not run" >&2
+    exit 75
+  fi
+fi
+# TOOLCHAIN PATH and the compiler preflight (see the header): this host, before any ticket or slot.
+if [ "$PROBE" = 0 ]; then
+  TP=${HEAVY_RUN_TOOLPATH-$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.cargo/bin}
+  IFS=: read -r -a tpd <<< "$TP"
+  for d in "${tpd[@]}"; do   # appended: a tool the caller's PATH already finds stays the one that runs
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    case ":$PATH:" in *":$d:"*) ;; *) PATH="${PATH:+$PATH:}$d" ;; esac
+  done
+  export PATH
+  jobtext=$(printf '%s ' "$@"; echo; for a in "$@"; do
+    if [ -f "$a" ] && [ -r "$a" ]; then head -c 2000000 -- "$a" 2>/dev/null | grep -avE '^[[:space:]]*#'; fi
+  done)
+  pre='(^|[[:space:];&|(`"'\''])' post='([[:space:];&|)`"'\'']|$)'
+  for c in cargo rustc go; do
+    re="$pre$c$post"; [ "$c" != go ] || re="${pre}go[[:space:]]+(build|test|run|vet|install|generate|mod|tool|list|env|version|get|work|clean|fmt)$post"
+    grep -qE -- "$re" <<< "$jobtext" || continue
+    cp=$(type -P "$c" 2>/dev/null) || { echo "heavy-run: the job runs $c, and no $c is on its PATH on ${MYID:-this host} (its PATH plus the toolchain dirs: $(clean "$TP" 200)); CMD not run" >&2; exit 69; }
+    # a mise shim is on PATH whether or not a version is set for its tool: ask it (here, the job's cwd, so a local
+    # mise config counts). A real binary is not asked.
+    case "$cp" in */mise/shims/*) shim=1 ;; *) shim=0; [ "$(basename -- "$(readlink -f -- "$cp" 2>/dev/null)")" != mise ] || shim=1 ;; esac
+    if [ "$shim" = 1 ]; then
+      vargs=(--version); [ "$c" != go ] || vargs=(version)
+      if ! verr=$(timeout -k 5 30 "$cp" "${vargs[@]}" 2>&1 >/dev/null); then
+        echo "heavy-run: the job runs $c, and the $c on its PATH on ${MYID:-this host} is a mise shim that resolves to no version ($(clean "$cp" 200): $(clean "$(head -1 <<<"$verr")" 200)); CMD not run" >&2; exit 69
+      fi
+    fi
+  done
 fi
 POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
@@ -293,7 +414,7 @@ memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds 
   printf '%s' "$(( ${kb:-0} / 1024 ))"
 }
 if [ "$CLASS" != heavy ]; then
-  [ "$PROBE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2
+  [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2   # --queue prints only its read
   if [ "$CLASS" = small ]; then LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
   else LOCK=${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}; fi
 else LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}; fi
@@ -409,7 +530,9 @@ memwaiters() {   # "; N waiting for memory: who=... floor=...MB since=HH:MM, ...
   done
   [ "$k" = 0 ] || printf '; %s waiting for memory: %s' "$k" "$out"
 }
-mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else : > "$QDIR/$ME"; fi; }
+# mark 1: the ticket says it waits for memory; mark 0: it says who queued it again (TLINE, below), so --queue keeps the
+# name (dc09d9ff; it was emptied, and the waiter read as who unknown)
+mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else printf '%s\n' "${TLINE:-}" > "$QDIR/$ME"; fi; }
 says() {     # the holder, plus the queue ahead of us when there is one, plus any job waiting for memory
   local n=$1
   if [ "$n" -gt 0 ]; then
@@ -423,6 +546,73 @@ if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then
   echo "heavy-run: $QDIR is not a directory; refusing to queue through it" >&2; exit 22
 fi
 mkdir -p -m 700 -- "$QDIR" || { echo "heavy-run: cannot create $QDIR" >&2; exit 22; }
+if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live waiters; no ticket, nothing removed or run
+  iso() { date -d "@$1" +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || printf '?'; }
+  js() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
+  jsn() { if [ -n "$1" ]; then js "$1"; else printf 'null'; fi; }
+  nf=0; hk=(); hw=(); hs=()   # every slot (gate capacity): a held one's holder file says who and since (cwd and cmd stay in the file)
+  for ((k = 1; k <= SLOTS; k++)); do
+    exec {fd}>>"$(slotlock "$k")" || continue
+    if flock -n "$fd"; then flock -u "$fd"; nf=$((nf + 1))
+    else
+      h=$(tickethead "$(slotlock "$k").holder")   # the one reader (no follow, a regular file, 300 bytes)
+      hk+=("$k"); hw+=("$(sed -n 's/^who=\(.*\) host=.*/\1/p' <<<"$h")"); hs+=("$(sed -n 's/.* start=\([^ ]*\) .*/\1/p' <<<"$h")")
+    fi
+    exec {fd}>&-
+  done
+  free=0; [ "$nf" = 0 ] || free=1
+  qw=(); qc=(); qs=(); qm=()
+  for f in "$QDIR"/*; do
+    b=${f##*/}
+    [[ "$b" =~ ^([0-9]{20})\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
+    alive "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || continue
+    n=${BASH_REMATCH[1]}; t=$(tickethead "$f"); m=false
+    if [ "${t:0:4}" = "mem " ]; then m=true; qw+=("$(sed -n 's/^mem who=\(.*\) floor=.*/\1/p' <<<"$t")")   # waiting for memory
+    else qw+=("$(sed -n 's/^who=\(.*\) class=.*/\1/p' <<<"$t")"); fi
+    qm+=("$m")
+    c=$(sed -n 's/.* class=\([a-z]*\) .*/\1/p' <<<"$t"); qc+=("${c:-$CLASS}")
+    qs+=("$(iso "$((10#${n:0:11}))")")
+  done
+  me=$(hostname -s 2>/dev/null || hostname)
+  fgb=null; [ -z "$QFKB" ] || fgb=$(awk -v k="$QFKB" 'BEGIN { printf "%.1f", k / 1048576 }')
+  l=$(tickethead "$LOCK.last"); lw=$(sed -n 's/^who=\(.*\) class=.*/\1/p' <<<"$l")
+  lc=$(sed -n 's/.* class=\([a-z]*\) .*/\1/p' <<<"$l"); le=$(sed -n 's/.* exit=\([0-9]\{1,3\}\) .*/\1/p' <<<"$l")
+  lt=$(sed -n 's/.* end=\([^ ]*\)$/\1/p' <<<"$l")
+  if [ "$JSON" = 1 ]; then
+    printf '{"host":%s,"class":%s,"free":%s,"holder":' "$(js "$(clean "${me%%.*}" 64)")" "$(js "$CLASS")" "$([ "$free" = 1 ] && echo true || echo false)"
+    if [ "${#hw[@]}" = 0 ]; then printf 'null'; else printf '{"who":%s,"since":%s}' "$(jsn "${hw[0]}")" "$(jsn "${hs[0]}")"; fi
+    printf ',"slots":%d,"free_slots":%d,"holders":[' "$SLOTS" "$nf"
+    for i in "${!hw[@]}"; do
+      [ "$i" = 0 ] || printf ','
+      printf '{"slot":%d,"who":%s,"since":%s}' "${hk[$i]}" "$(jsn "${hw[$i]}")" "$(jsn "${hs[$i]}")"
+    done
+    printf ']'
+    printf ',"queue":['
+    for i in "${!qw[@]}"; do
+      [ "$i" = 0 ] || printf ','
+      printf '{"position":%d,"who":%s,"class":%s,"since":%s,"memory":%s}' "$((i + 1))" "$(jsn "${qw[$i]}")" "$(js "${qc[$i]}")" "$(js "${qs[$i]}")" "${qm[$i]}"
+    done
+    printf '],"disk":{"mount":%s,"free_gb":%s,"floor_gb":%d}' "$(jsn "$(clean "${QMNT:-}" 160)")" "$fgb" "$MINFREE"
+    printf ',"last":'
+    if [ -n "$le" ]; then printf '{"who":%s,"class":%s,"exit":%d,"end":%s}' "$(jsn "$lw")" "$(js "${lc:-$CLASS}")" "$((10#$le))" "$(jsn "$lt")"
+    else printf 'null'; fi
+    printf '}\n'
+  else
+    hl=""; for i in "${!hw[@]}"; do hl="${hl:+$hl, }${hw[$i]:-unknown} since ${hs[$i]:-?}"; done
+    if [ "$SLOTS" = 1 ]; then
+      if [ "$free" = 1 ]; then line="heavy-run: free"; else line="heavy-run: held by ${hl:-unknown since ?}"; fi
+    else
+      line="heavy-run: $nf of $SLOTS slots free"; [ -z "$hl" ] || line="$line; held by $hl"
+    fi
+    if [ "${#qw[@]}" = 0 ]; then line="$line; nothing queued"
+    else
+      line="$line; ${#qw[@]} queued:"
+      for i in "${!qw[@]}"; do [ "$i" = 0 ] || line="$line,"; line="$line $((i + 1)) ${qw[$i]:-unknown} since ${qs[$i]}"; done
+    fi
+    printf '%s\n' "$line"
+  fi
+  exit 0
+fi
 if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND the flock free; takes no ticket, runs nothing
   ME=99999999999999999999; n=$(ahead)
   if [ "$SLOTS" -gt 1 ]; then f=$(nfree)
@@ -438,9 +628,30 @@ fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
-: > "$QDIR/$ME" || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }
+TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$(date +%Y-%m-%dT%H:%M:%S%z)"
+printf '%s\n' "$TLINE" > "$QDIR/$ME" \
+  || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
 QPOLL=${HEAVY_RUN_QPOLL:-2}
 [[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
+JOBLOG=${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}
+t_in=$SECONDS; q_in=""; h_in=-   # the entry: the clock, the live runs ahead, the live holder (its who=, else -)
+holder_who() {   # the who= of the first slot holder whose pid still runs, else -; for the record only, never a decision
+  local k h p w
+  for ((k = 1; k <= SLOTS; k++)); do
+    h=$(head -c 600 -- "$(slotlock "$k").holder" 2>/dev/null | head -n 1)
+    p=$(sed -n 's/.*\bpid=\([0-9]\{1,9\}\)\b.*/\1/p' <<<"$h"); w=$(sed -n 's/^who=\([^ ]*\) .*/\1/p' <<<"$h")
+    if [ -n "$p" ] && [ -n "$w" ] && kill -0 "$p" 2>/dev/null; then clean "$w" 64; return 0; fi
+  done
+  printf -- -
+}
+jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never changes the exit status
+  local ln d e=$1 w=$2 r=$3; shift 3; d=$(dirname -- "$JOBLOG")
+  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
+  if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ] && [ ! -f "$JOBLOG" ]; }; then
+    echo "heavy-run: $(clean "$JOBLOG" 160) is not a regular file; job not recorded" >&2; return 0; fi
+  { mkdir -p -- "$d" && printf '%s\n' "$ln" >> "$JOBLOG"; } 2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2
+  return 0
+}
 
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
 # The deadline in microseconds (xreview r3 of 571, finding 1): integer SECONDS rounds, so a check "before the deadline"
@@ -462,7 +673,7 @@ while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
-    before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; exit 75; }
+    before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
@@ -472,7 +683,7 @@ while :; do
   # after the loop (r3, finding 1) exempts only it.
   if [ "$looked" = 1 ]; then first=0; before_dl || break; fi
   looked=1; nb=0
-  n=$(ahead)
+  n=$(ahead); [ -n "$q_in" ] || { q_in=$n; h_in=$(holder_who); }
   if [ "$SLOTS" -gt 1 ]; then   # one of N slots, still in arrival order
     if [ "$n" -lt "$SLOTS" ] && take "$n"; then have=1; break; fi
   elif [ "$n" = 0 ]; then   # first in line: only now may we try the lock
@@ -482,7 +693,7 @@ while :; do
   fi
   if [ "$said" = 0 ]; then
     last=$(says "$n")
-    if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; exit 75; fi
+    if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; fi
     if [ "$SLOTS" = 1 ]; then echo "heavy-run: waiting up to ${WAIT}s (one $CLASS job per host): $last" >&2
     else echo "heavy-run: waiting up to ${WAIT}s ($SLOTS $CLASS jobs at once on this host): $last" >&2; fi; said=1
   else
@@ -495,7 +706,7 @@ while :; do
  done
  [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
  flock -u 9; have=0
- before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; exit 75; }
+ before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  nap   # the retry waits its turn like any other look
 done
 # (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
@@ -504,10 +715,11 @@ done
 # or after the deadline lets the lock go and runs nothing.
 if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
   flock -u 9; have=0
-  echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; exit 75
+  echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75
 fi
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
-[ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; exit 75; }
+[ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+t_run=$SECONDS; w_in=$((t_run - t_in))
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
@@ -531,6 +743,7 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # is said, and the job runs with what it inherited. "--" keeps a dash-led CMD the job's, never env's option.
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
+CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice and nice)
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
 # The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONPYCACHEPREFIX,
 # ~/.cache/hr/<id> (short: headroom for a unix socket under it), removed on every way out, never a tmpfs (78, CMD not run). On a --host
@@ -548,7 +761,7 @@ else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- <&0 &
 fi
-jp=$!; stop=0; r=0; spid=""
+jp=$!; stop=0; r=0; spid=""; reaped=0
 # The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the
 # warn is said only here, while the job is still unreaped (so it ran past the mark), never by a process of its own.
 # The sleep is ended and reaped on every way out but SIGKILL of this wrapper (then it ends at the mark, holding no lock).
@@ -563,7 +776,11 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
     echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
     continue
   fi
-  [ "$w" = 127 ] || r=$w
+  # 127 from a wait AFTER the job was reaped (a signal ended the wait that collected it) is wait's own "no such job":
+  # keep the status already had. Before that, 127 is the job's own (command not found), and stays (friction 85ea0b0: a
+  # job whose compiler was missing exited 127 and the run said 0).
+  [ "$w" = 127 ] && [ "$reaped" = 1 ] || r=$w
+  [ "$w" -gt 128 ] || reaped=1
   [ "$stop" = 1 ] || break
   stop=0
 done
@@ -571,4 +788,14 @@ done
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
 fi
+if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
+  for a in "${ARTS[@]}"; do
+    if [ ! -e "$a" ]; then echo "heavy-run: artifact missing: $(clean "$a" 300)" >&2; r=65
+    elif [ ! -s "$a" ]; then echo "heavy-run: artifact empty: $(clean "$a" 300)" >&2; r=65; fi
+  done
+fi
+# the class's last finished run, for --queue (dc09d9ff): who, class, exit and end, written whole then renamed
+{ printf 'who=%s class=%s exit=%s end=%s\n' "$(clean "$WHO" 64)" "$CLASS" "$r" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$LOCK.last.$$" \
+    && mv -f -- "$LOCK.last.$$" "$LOCK.last"; } 2>/dev/null || rm -f -- "$LOCK.last.$$"
+jobrec "$r" "$w_in" $((SECONDS - t_run)) "${CMD_IN[@]}"
 exit "$r"

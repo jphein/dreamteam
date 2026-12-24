@@ -81,10 +81,10 @@ printf '#!/usr/bin/env bash\n[ "$*" = "-C bash -o args=" ] && { echo "bash wz-di
 chmod +x "$T/home/.local/bin/"* "$T/bin/"*
 
 # run_env <run>: the environment of one run (its tag, pid dir and state dir)
-run_env() {
+run_env() {   # run_env <run> [<src prefix>]: the prefix runs first in the follower's source (k8: trap '' TERM;)
   local r=$1; mkdir -p "$T/pids/$r" "$T/state-$r"; : > "$T/tags/$BASE-$r"
   E=(env HOME="$T/home" PATH="$T/bin:$PATH" WO_TAG="$BASE-$r" WO_PIDS="$T/pids/$r" SEN_WATCH_STATE="$T/state-$r"
-     CHECK_FAIL_TEST_MODE=1 SEN_WATCH_CHECK_SRC="echo \$\$ > $T/pids/$r/src; exec sleep 600"
+     CHECK_FAIL_TEST_MODE=1 SEN_WATCH_CHECK_SRC="${2:-}echo \$\$ > $T/pids/$r/src; exec sleep 600"
      SEN_SWEEP="$T/bin/noop" REMOTE_COMPACT="$T/bin/noop" LANE_PY=/bin/true LANE_REQUESTS=x SWEEP_LAST="$T/sweep-last-$r")
 }
 # up <run>: wait (UP_SECS, a deadline) until the fake plan-chat, agent-mail, follower source and the follower (lock
@@ -144,6 +144,58 @@ kill_case k4 sen-watch TERM
 kill_case k5 direct KILL
 kill_case k6 direct TERM
 kill_case k7 wrapper KILL
+
+# --- k8: a follower that is slow to go does not hold the others back (Flow 8876a395) --------------------------------
+# k7 failed on a loaded gate host (12-21): children alive 2 s after the wrapper's KILL, and the run's processes
+# 10 s after. sen-watch's TERM path waited for the follower (up to 2 s, polling ps) BEFORE it signalled anything else,
+# so every slow step was added to plan-chat's and agent-mail's lifetime. Here the follower's source ignores TERM, so
+# its wrapper must KILL it after the 1 s grace: plan-chat and agent-mail must be gone while that source still runs
+# (told at once, not after the follower), and everything must still be gone in the usual bounds. Under watch-once the
+# timer loops (sen-watch's own subshells) must be gone by then too: the group TERM comes first. k9 is the direct run
+# (no group of its own: the two watches are told by pid).
+loops_of() {   # loops_of <run> <sen-watch pid>: sen-watch's subshells (same command line), the main shell left out
+  local p
+  for p in $(tagged "$BASE-$1"); do
+    [ "$p" = "$2" ] && continue
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "^bash [^ ]*/scripts/sen-watch.sh *$" && echo "$p"
+  done
+}
+slow_case() {   # slow_case <run> <wrapper|direct>
+  local r=$1 who=$2 w sw src pc am order out
+  want "$r" || return 0
+  run_env "$r" "trap '' TERM; "
+  if [ "$who" = direct ]; then "${E[@]}" bash "$RT/scripts/sen-watch.sh" > "$T/out-$r" 2>&1 & sw=$!
+  else "${E[@]}" bash "$RT/scripts/watch-once.sh" sen > "$T/out-$r" 2>&1 &
+  fi
+  if ! up "$r"; then bad "$r: the watch did not come up (kids: $KIDS)" "$(head -c 300 "$T/out-$r")"; cleanup_tag "$BASE-$r"; return; fi
+  if [ "$who" = wrapper ]; then
+    w=$(wrapper_pid "$r"); sw=$(awk '{print $1}' "/proc/$w/task/$w/children" 2>/dev/null)
+    [ -n "$w" ] && [ -n "$sw" ] || { bad "$r: no wrapper or sen-watch pid ($w/$sw)"; cleanup_tag "$BASE-$r"; return; }
+  fi
+  src=$(cat "$T/pids/$r/src"); pc=$(cat "$T/pids/$r/plan-chat"); am=$(cat "$T/pids/$r/agent-mail")
+  if [ "$who" = wrapper ]; then kill -KILL "$w"; else kill -TERM "$sw"; fi
+  order=none
+  for _ in $(seq 1 60); do   # 3 s: until plan-chat, agent-mail (and under watch-once the loops) are gone; the source then?
+    if ! alive "$pc" && ! alive "$am" && { [ "$who" = direct ] || [ -z "$(loops_of "$r" "$sw")" ]; }; then
+      alive "$src" && order=before || order=after; break
+    fi
+    sleep 0.05
+  done
+  local what="plan-chat and agent-mail"; [ "$who" = direct ] || what="plan-chat, agent-mail and the timer loops"
+  [ "$order" = before ] && ok "$r: $who: $what end while the slow follower is still being swept (told at once)" \
+    || bad "$r: $who: $what ended $order the slow follower's source (they waited for it)" "$(names $pc $am $src $(loops_of "$r" "$sw"))"
+  # shellcheck disable=SC2086
+  gone_within 3 $KIDS && ok "$r: every child is gone within 3 s (the follower by its wrapper's KILL)" || bad "$r: children alive 3 s after the kill" "$(names $KIDS)"
+  if [ "$who" = wrapper ]; then
+    for _ in $(seq 1 50); do [ -z "$(tagged "$BASE-$r")" ] && break; sleep 0.2; done
+    # shellcheck disable=SC2046
+    out=$(names $(tagged "$BASE-$r"))
+    [ -z "$out" ] && ok "$r: nothing of the run is left after the kill" || bad "$r: processes of the run left 10 s after the kill" "$out"
+  fi
+  cleanup_tag "$BASE-$r"
+}
+slow_case k8 wrapper
+slow_case k9 direct
 
 # --- 5: a lock held by a process whose path is gone: refused, holder named with its pid, NOT killed ------------------
 fake_holder() {   # fake_holder <run> <dir>: a follower-shaped holder of the run's lock, cwd <dir>; sets HP.

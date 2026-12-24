@@ -102,7 +102,7 @@ out=$(run scratch-check 2>&1); rc=$?
 L=$(cat "$TMP/checks/scratch-ignore-hostx.line" 2>/dev/null)
 [ "$rc" = 1 ] && grep -q '/a/scratch' <<<"$L" && ok "a scratch line after a ! line is not counted (first match wins)" || bad "neg check: rc=$rc [$L]"
 run scratch-ignore >/dev/null 2>&1
-na=$(grep -nxF -- '/a/scratch' "$P/.stignore" | head -n 1 | cut -d: -f1); nb=$(grep -nxF -- '/b/scratch' "$P/.stignore" | cut -d: -f1)
+na=$(grep -m1 -nxF -- '/a/scratch' "$P/.stignore" | cut -d: -f1); nb=$(grep -nxF -- '/b/scratch' "$P/.stignore" | cut -d: -f1)
 nn=$(grep -nxF -- '!.env.example' "$P/.stignore" | cut -d: -f1)
 [ -n "$na" ] && [ -n "$nb" ] && [ -n "$nn" ] && [ "$na" -lt "$nn" ] && [ "$nb" -lt "$nn" ] && grep -qx '(?d)tmp' "$P/.stignore" \
   && ok "scratch-ignore puts the lines before the first ! line" || bad "neg order: [$(cat "$P/.stignore")]"

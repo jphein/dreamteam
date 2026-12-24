@@ -36,7 +36,7 @@ m "an empty outer command line is not Claude"     $G '      [ "$args" -gt 0 ] ||
 m "session_kind takes the first Claude as the only one" $G '  [ "$n" -eq 1 ] || { echo child; return; }' '  :'
 m "the walk starts from a literal \$, not \$\$"   $G 'SELF="${DREAMTEAM_LANE_HOOK_SELF:-$$}"' 'SELF="${DREAMTEAM_LANE_HOOK_SELF:-$}"'
 m "an unreadable ancestor named Claude is not Claude" $G '|| [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && { echo unknown; return; }' '|| [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && :'
-m "an empty command line reads as interactive"    $G '  [ "$args" -gt 0 ] || { echo unknown; return; }' '  :'
+m "an empty command line reads as interactive"    $G '  [ "$args" -gt 0 ] || { echo unknown; return; }   # an empty read (it exited' '  :   # an empty read (it exited'
 m "an unknown key is accepted"                   $G '      *)       echo "lane-registry: $f: unknown key '"'"'$k'"'"': refused" >&2; return 1 ;;' '      *)       : ;;'
 m "a doubled key is accepted"                    $G '    case "$seen" in *" $k "*) echo "lane-registry: $f holds $k twice: refused" >&2; return 1 ;; esac' ':'
 m "a record may name another lane"               $G '  [ "$R_name" = "$1" ] || { echo' '  true || { echo'
@@ -71,20 +71,21 @@ m "reader: a file of another user is read"        $TC '        if not stat.S_ISR
 m "reader: a FIFO is read"                       $TC '        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():' '        if st.st_uid != os.geteuid():'
 m "hook: who fired it is not asked"              $G '      [ "$kind" = interactive ] || { hooklog' '      true || { hooklog'
 m "hook: says nothing when another kind fired it" $G '(${kind:-unknown}): the record is left as it was"; exit 0; }' '(${kind:-unknown}): the record is left as it was" 2>/dev/null >/dev/null </dev/null; exit 0; } ; hooklog() { :; }'
-m "hook: a run another session started counts"   $G '  [ "$#" -eq 1 ] || { echo child; return; }' '  :'
-m "hook: -p and --print are not looked for"      $G '  while IFS= read -r -d '"''"' a; do case "$a" in -p|--print) echo headless; return ;; esac; done < "$f"' '  :'
-m "hook: --print is not looked for"              $G 'case "$a" in -p|--print) echo headless; return ;; esac' 'case "$a" in -p) echo headless; return ;; esac'
-m "hook: an argument that contains -p is a -p"   $G 'case "$a" in -p|--print) echo headless; return ;; esac' 'case "$a" in *-p*) echo headless; return ;; esac'
+# retired (friction row 000a6e8): "hook: a run another session started counts" became the same edit as
+# "session_kind takes the first Claude as the only one" above when session_kind began counting Claudes in $n
+m "hook: -p and --print are not looked for"      $G '  while IFS= read -r -d '"''"' a; do args=$((args + 1)); case "$a" in --) break ;; -p|--print) echo headless; return ;; esac; done < "$f"' '  while IFS= read -r -d '"''"' a; do args=$((args + 1)); done < "$f"'
+m "hook: --print is not looked for"              $G 'case "$a" in --) break ;; -p|--print) echo headless; return ;; esac' 'case "$a" in --) break ;; -p) echo headless; return ;; esac'
+m "hook: an argument that contains -p is a -p"   $G 'case "$a" in --) break ;; -p|--print) echo headless; return ;; esac' 'case "$a" in --) break ;; *-p*) echo headless; return ;; esac'
 m "hook: the entrypoint variable is not read"    $G '  [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = cli ] || { echo headless; return; }' '  :'
-m "hook: a version number as comm is interactive" $G '  [ "$c" = claude ] || { echo headless; return; }' '  :'
+# retired (friction row 000a6e8): "hook: a version number as comm is interactive" tested a rule that was inverted on
+# 12-11 (since 2.1.334 every Claude Code process has a version number as comm); session_kind reads no comm now
 m "hook: an unreadable command line is interactive" $G '  [ -r "$f" ] || { echo unknown; return; }' '  [ -r "$f" ] || { echo interactive; return; }'
-m "hook: no Claude above the hook is interactive" $G '  [ "$#" -ge 1 ] || { echo unknown; return; }' '  [ "$#" -ge 1 ] || { echo interactive; return; }'
+m "hook: no Claude above the hook is interactive" $G '  [ "$n" -ge 1 ] || { echo unknown; return; }' '  [ "$n" -ge 1 ] || { echo interactive; return; }'
 m "hook: a session in another pane always writes" $G '      if [ -n "$R_pane" ] && [ "$R_pane" != "$pane" ] && pane_live "$R_pane"; then' '      if false; then'
 m "hook: a lane that moved panes is never taken" $G '      if [ -n "$R_pane" ] && [ "$R_pane" != "$pane" ] && pane_live "$R_pane"; then' '      if [ -n "$R_pane" ] && [ "$R_pane" != "$pane" ]; then'
 m "hook: the recorded pane is asked by a prefix name" $G 'display -p -t "=$1" '"'"'#{pane_pid}'"'"'' 'display -p -t "$1" '"'"'#{pane_pid}'"'"''
-m "hook: a shell or headless run keeps the recorded pane" $G '    END { for (i = 1; i <= NR; i++) { c = pid[i]; if (comm[c] != "claude") continue
-            for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c == ENVIRON["ROOT_PID"])' '    END { for (i = 1; i <= NR; i++) { c = pid[i]; if (comm[c] == "") continue
-            for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c == ENVIRON["ROOT_PID"])'
+m "hook: a shell keeps the recorded pane"         $G '  under "$pp" interactive' '  return 0'
+m "hook: a headless run keeps the recorded pane" $G '  under "$pp" interactive' '  under "$pp"'
 m "hook: a resume without a transcript takes the payload" $G '    0) [ "$4" = startup ] || {' '    0) true || {'
 m "hook: a new session's payload cwd is taken unchecked" $G '       [ -n "$2" ] && [ "$3" = "$PROJECTS/$key/$1.jsonl" ] || {' '       [ -n "$2" ] || {'
 m "hook: a new session is never recorded"        $G '       SD_CWD=$2 ;;' '       SD_WHY="x"; return 1 ;;'
@@ -93,9 +94,9 @@ m "hook: runs outside tmux"                      $G '      [ -n "${TMUX_PANE:-}"
 m "hook: the session id is not checked"          $G '      [[ "$sid" =~ $RX_SID ]] || exit 0' '      :'
 m "hook: the model is not taken"                 $G 'R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid; [ -z "$model" ] || R_model=$model' 'R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid'
 # alive and the check
-m "alive: a session name is enough"              $G '          exit found ? 0 : 1 }'"'"'' '          exit 0 }'"'"''
-m "alive: any claude on the host counts"         $G 'if (c in root) { found = 1; break } c = par[c] }' 'found = 1; break }'
-m "alive: a name that starts with claude counts" $G 'if (comm[c] != "claude") continue' 'if (comm[c] !~ /^claude/) continue'
+m "alive: a session name is enough"              $G '  under "$pids"' '  return 0'
+m "alive: any claude on the host counts"         $G 'if (c in root) { print pid[i]; break } c = par[c] }' 'print pid[i]; break }'
+m "alive: a name that starts with claude counts" $G '[[ "$x" =~ ^/.*/claude$ ]]' '[[ "$x" =~ ^/.*/claude ]]'
 m "check: parked lanes count as down"            $G '      if is_parked "$n"; then parked=$((parked + 1)); continue; fi' ':'
 m "check: a lane that is down is still ok"       $G '    if [ -n "$down" ]; then check_line "$NAME" fail' '    if false; then check_line "$NAME" fail'
 m "check: refused records are not said"          $G '    elif [ "$bad" -gt 0 ]; then check_line "$NAME" warn' '    elif false; then check_line "$NAME" warn'
@@ -116,11 +117,11 @@ m "relaunch: Enter is not tried again"           $LB '  sleep "$PAUSE_S"; tm sen
 m "relaunch: typed before the prompt is there"   $LB '    [ "$waited" -lt "$READY_S" ] || return 1' '    [ "$waited" -lt "$READY_S" ] || break'
 m "relaunch: no C-u before the text"             $LB '  tm send-keys -t "$1" C-u 2>/dev/null || return 1' ':'
 m "relaunch: another permission mode"            $LB '--permission-mode bypassPermissions${4' '--permission-mode default${4'
-m "relaunch: the env file is not sourced"        $LB "bash -lc '. \$ENVF; claude\${3:+" "bash -lc 'claude\${3:+"
+m "relaunch: the env file is not sourced"        $LB "bash -lc '. \$ENVF; export" "bash -lc 'export"
 m "relaunch: the model is not passed"            $LB '${4:+ --model \"$4\"}' ''
 m "relaunch: what it starts keeps the run's lock"  $LB '"$cmd" 2>/dev/null 9>&-' '"$cmd" 2>/dev/null'
 m "relaunch: no lock"                            $L 'flock -n 9 || fail "another relaunch run holds the lock" 75' ':'
-m "relaunch: --dry-run starts lanes"             $L '  if [ "$DRY" = 1 ]; then echo "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model})"; continue; fi' ':'
+m "relaunch: --dry-run starts lanes"             $L '  if [ "$DRY" = 1 ]; then say "lane $name: would relaunch' '  if false; then say "lane $name: would relaunch'
 m "relaunch: failures still exit 0"              $L 'exit "$rc"' 'exit 0'
 m "relaunch: a brief of two lines is typed"      $L 'case "$BRIEF" in *$'"'"'\n'"'"'*|*$'"'"'\r'"'"'*|"") fail "the brief must be one line" 22 ;; esac' ':'
 # wiring
@@ -209,7 +210,7 @@ m "crons: the brief does not re-arm"           $L '    BRIEF="$BRIEF0 Re-arm you
 m "crons: the boot path needs a dump too"      $L '  if [ -n "$ONLY" ]; then' '  if true; then'
 m "crons: the max age is not checked"          $L '[ -z "$ONLY" ] || [[ "$REARM_MAX_S" =~ ^[0-9]+$ ]] ||' 'true ||'
 m "pane: tmux is not asked for the pane id"      $LB "new-session -d -P -F '#{pane_id}' -s" "new-session -d -s"
-m "brief: an unknown screen reads as taken"      $LB '  ready "$1" || return 3                                # no input box to read' '  :                                # no input box to read'
+m "brief: an unknown screen reads as taken"      $LB '  [ "$r" = 0 ] || return 3                              # no input box to read' '  :                              # no input box to read'
 m "unit: the wait is not 120 s"                  $U '[ "$$n" -lt 120 ]' '[ "$$n" -lt 5 ]'
 m "unit: a missing script fails the unit"        $U 'nothing relaunched"; exit 0; }' 'nothing relaunched"; exit 1; }'
 m "unit: the wait says nothing"                  $U 'echo "lane-relaunch: $$f is not there after 120 s: nothing relaunched"; ' ''
