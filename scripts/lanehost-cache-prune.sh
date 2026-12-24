@@ -14,6 +14,7 @@
 #   a git clone   a real directory (not a symlink) holding a .git DIRECTORY (a worktree's .git file points into
 #                 another repo, whose metadata a removal would orphan: never touched)
 #   keep          not listed in PRUNE_KEEP (default ~/.config/lanehost-cache-prune/keep: one absolute path a line)
+#   lane          not a registered lane's cwd, not holding one, not inside one (`lane-registry.sh list --all`)
 #   busy          no process has its cwd, root or an open file inside it (read from /proc)
 #   recent        nothing inside, .git included, was modified in the last PRUNE_DAYS days (default 14)
 #   in progress   no merge, rebase, cherry-pick, revert or bisect in progress
@@ -70,6 +71,24 @@ for k in realm-cloud-lead rc-conf claude-config pbx-deploy keep-j5; do keep["$WT
 if [ -f "$KEEP" ] && [ ! -L "$KEEP" ]; then
   while IFS= read -r k || [ -n "$k" ]; do [ -n "$k" ] && keep["${k%/}"]=1; done < "$KEEP"
 fi
+# every registered lane's cwd, of any host, is kept too (Sen 2026-12-24 15:07): `lane-registry.sh list --all`, whose
+# directory ~/.claude syncs to the lane hosts (PRUNE_LANES: a file holding that output, for tests). A clone holding a
+# lane's cwd, or inside one, stays. Unknown is never ok (srv_wt_stale.py's rule): a registry that cannot be read, or a
+# record that is not six tab-separated fields of the registry's form, is a fail with nothing removed. A cwd that no
+# longer exists protects nothing.
+if [ -n "${PRUNE_LANES-}" ]; then lanes=$(cat -- "$PRUNE_LANES" 2>/dev/null); lrc=$?
+else lanes=$(timeout -k 5 60 bash "$ROOT/scripts/lane-registry.sh" list --all < /dev/null 2>/dev/null); lrc=$?; fi
+[ "$lrc" = 0 ] || { check_line "$CHECK" fail "the lane registry could not be read (rc $lrc): a lane's cwd would not be protected; nothing removed" "$OWNER"; exit 1; }
+bad=$(printf '%s\n' "$lanes" | awk -F'\t' 'NF && (NF != 6 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ || ($3 != "yes" && $3 != "no") || $5 !~ /^\/[A-Za-z0-9_.\/ +@-]*$/) { n++ } END { print n + 0 }')
+[ "$bad" = 0 ] || { check_line "$CHECK" fail "the lane registry has $bad record(s) not of its form: a lane's cwd would not be protected; nothing removed" "$OWNER"; exit 1; }
+lane_cwds=()
+while IFS= read -r c; do
+  [ -n "$c" ] || continue
+  c=$(realpath -e -- "$c" 2>/dev/null) || continue
+  lane_cwds+=("$c")
+done < <(printf '%s\n' "$lanes" | awk -F'\t' 'NF == 6 { print $5 }')
+lane_holds() { local c; for c in ${lane_cwds[@]+"${lane_cwds[@]}"}; do
+  [ "$c" = / ] || [ "$c" = "$1" ] || [[ "$c" == "$1"/* ]] || [[ "$1" == "$c"/* ]] && return 0; done; return 1; }
 
 # recent: a work-tree file (any, .git excluded) or a file a person's own git work writes (HEAD, index, logs/HEAD,
 # refs/heads/…) newer than the cut. Never what a fetch writes (FETCH_HEAD, refs/remotes, packed-refs, objects): this
@@ -106,6 +125,7 @@ for e in "$WT"/* "$WT"/.[!.]*; do
   if [ -L "$e" ] || [ ! -d "$e" ] || [ ! -d "$e/.git" ] || [ -L "$e/.git" ]; then notclone=$((notclone+1)); continue; fi
   clones=$((clones+1))
   if [ -n "${keep[$e]-}" ]; then r=keep
+  elif lane_holds "$e"; then r=lane
   elif [ -n "${held[$n]-}" ]; then r=busy
   elif recent "$e"; then r=recent
   elif inprogress "$e"; then r="in progress"
@@ -117,7 +137,7 @@ for e in "$WT"/* "$WT"/.[!.]*; do
 done
 
 kept=""
-for r in keep busy recent "in progress" dirty stash unpushed; do [ -z "${why[$r]-}" ] || kept+="${kept:+, }$r ${why[$r]}"; done
+for r in keep lane busy recent "in progress" dirty stash unpushed; do [ -z "${why[$r]-}" ] || kept+="${kept:+, }$r ${why[$r]}"; done
 kept=${kept:-none}
 warn=0 done_txt="" failed=""
 if [ "$commit" = 1 ]; then
