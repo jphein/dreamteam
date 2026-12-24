@@ -32,6 +32,9 @@
 # The job record: one line per job (end, host, who, class, queue at entry, holder at entry, wait, run, exit, cmd) in
 # HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log), a give-up (75) too, once for a capped run, nothing for
 # --probe; control characters cleaned; a symlinked or unwritable log is said and never changes the status.
+# The hold cap ends every descendant (22): a nested timeout (its own process group) and its child end at the cap and are
+# named; a TERM-ignoring escapee gets KILL after HEAVY_RUN_CAP_GRACE (default 30), said; one still running after KILL is
+# named as outside any slot; children in the job's group add no line; a job that ends under the cap is never swept.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -1236,6 +1239,59 @@ HEAVY_RUN_SLOTS=2 HEAVY_RUN_LOCK="$T/jr2" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wai
 touch "$T/rel21j"; wait $BG $B2 2>/dev/null; BG=""
 [ $rc -eq 75 ] && [[ "$(jl jr-s3)" =~ \ holder=jr-s2\ .*\ exit=75\ cmd=true$ ]] \
   && ok "record: on a 2-slot host a holder in slot 2 is named" || bad "record 2-slot holder: rc $rc [$(jl jr-s3)]"
+
+# 22. the hold cap ends every descendant (Flow 221f413b): timeout's TERM goes to the job's process group, and a child in
+# a group of its own (a nested timeout, setsid) outlived the cap and ran on outside any slot. Each process the job starts
+# carries the run's tag in its environment; at the cap every one still running is named, sent TERM, KILL after
+# HEAVY_RUN_CAP_GRACE seconds, and one still running after that is named as running outside any slot.
+gone() { [ -n "$1" ] && ! kill -0 "$1" 2>/dev/null; }
+reap22() { local p; for p in "$@"; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done; }   # a red run leaves no stray
+# 22a. a nested timeout (its own process group) and its child: both ended at the cap, the escapee named
+cat > "$T/job22a.sh" <<'EOF'
+timeout 300 bash -c 'echo $$ > "$1"; exec sleep 300' x "$1/in22a" &
+echo $! > "$1/to22a"
+sleep 30
+EOF
+t0=$SECONDS
+HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=2 bash "$S" --wait 10 -- bash "$T/job22a.sh" "$T" 2> "$T/e22a"; rc=$?; el=$((SECONDS - t0))
+to=$(cat "$T/to22a" 2>/dev/null); in=$(cat "$T/in22a" 2>/dev/null)
+[ $rc -eq 124 ] && ok "22a: a capped job with a nested timeout: 124" || bad "22a: rc $rc $(cat "$T/e22a")"
+waitfor "gone '$to' && gone '$in'" && ok "22a: the nested timeout ($to) and its child ($in) ended at the cap" \
+  || bad "22a: still running after the cap: timeout $to $(kill -0 "$to" 2>/dev/null && echo alive) child $in $(kill -0 "$in" 2>/dev/null && echo alive)"
+grep -q "hold cap: .*outlived.*pid=$to timeout 300 " "$T/e22a" && ok "22a: the escaped timeout is named (pid and command)" || bad "22a: escapee not named: $(cat "$T/e22a")"
+[ $el -le 12 ] && ok "22a: ended in ${el}s" || bad "22a: took ${el}s"
+reap22 "$to" "$in"
+# 22b. an escapee (setsid) that ignores TERM gets KILL after the grace, and the KILL is said
+cat > "$T/job22b.sh" <<'EOF'
+setsid bash -c 'trap "" TERM; echo $$ > "$1"; while :; do sleep 0.2; done' x "$1/in22b" &
+sleep 30
+EOF
+t0=$SECONDS
+HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash "$T/job22b.sh" "$T" 2> "$T/e22b"; rc=$?; el=$((SECONDS - t0))
+in=$(cat "$T/in22b" 2>/dev/null)
+[ $rc -eq 124 ] && waitfor "gone '$in'" && ok "22b: a TERM-ignoring escapee ($in) is ended (124)" || bad "22b: rc $rc, $in still runs: $(cat "$T/e22b")"
+[ $el -le 10 ] && ok "22b: KILL came after HEAVY_RUN_CAP_GRACE=1, not the default (${el}s)" || bad "22b: took ${el}s"
+gg=$(sed -n 's/.*HEAVY_RUN_CAP_GRACE:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
+[ "$gg" = 30 ] && ok "22b: the default grace is 30 s (timeout's own -k 30)" || bad "22b: default grace [$gg]"
+grep -q "hold cap: KILL .*pid=$in " "$T/e22b" && ok "22b: its KILL after the grace is said" || bad "22b: no KILL line: $(cat "$T/e22b")"
+! grep -q 'still running after KILL' "$T/e22b" && ok "22b: no survivor claimed when KILL worked" || bad "22b: a survivor claimed: $(cat "$T/e22b")"
+reap22 "$in"
+# 22c. one still running after KILL is named (a process table seam, HEAVY_RUN_PROC: a pid above pid_max never dies)
+F22=$T/proc22; mkdir -p "$F22"
+HEAVY_RUN_PROC="$F22" HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c '
+  mkdir -p "$1/4194999"; cat /proc/$$/environ > "$1/4194999/environ"; cat /proc/$$/stat > "$1/4194999/stat"
+  printf "fake\0survivor\0" > "$1/4194999/cmdline"; sleep 30' x "$F22" 2> "$T/e22c"; rc=$?
+[ $rc -eq 124 ] && grep -q 'hold cap: still running after KILL, outside any slot: pid=4194999 fake survivor' "$T/e22c" \
+  && ok "22c: a process still running after KILL is named as outside any slot" || bad "22c: rc $rc $(cat "$T/e22c")"
+# 22d. negative controls: a capped job whose children all end with its group says nothing more; a job that ends under
+# the cap leaves what it leaves (no sweep: only the cap ends a job's processes)
+HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c 'sleep 30 & sleep 30' 2> "$T/e22d"; rc=$?
+[ $rc -eq 124 ] && ! grep -q 'outlived\|KILL' "$T/e22d" && ok "22d: children in the job's group: no escapee line" || bad "22d: rc $rc $(cat "$T/e22d")"
+HEAVY_RUN_MAX_HOLD=30 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c 'setsid sleep 30 < /dev/null > /dev/null 2>&1 & echo $! > "$1"' x "$T/in22d" 2> "$T/e22d2"; rc=$?
+in=$(cat "$T/in22d" 2>/dev/null); sleep 0.3
+[ $rc -eq 0 ] && [ -n "$in" ] && kill -0 "$in" 2>/dev/null && ! grep -q 'hold cap' "$T/e22d2" \
+  && ok "22d: a job that ends under the cap: its leftover is not swept (0)" || bad "22d2: rc $rc in [$in] $(cat "$T/e22d2")"
+reap22 "$in"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

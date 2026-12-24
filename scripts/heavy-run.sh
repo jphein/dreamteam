@@ -98,7 +98,14 @@
 #   one slot always.
 # - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (default 3600; 0 = no cap; a small job has
 #   no cap). At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
-#   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
+#   says so and its status is timeout's (124, or 137). A descendant out of that group's reach (a nested timeout or setsid
+#   gives itself a group of its own; or one that ignored TERM and stayed after the job's first process ended) is found
+#   by a tag in its environment that every process the job starts inherits (Flow 221f413b): while the slot is still
+#   held, each one still running is named (pid and command) and sent TERM, then KILL after HEAVY_RUN_CAP_GRACE seconds
+#   (default 30), and one still running after that is named as running outside any slot. Not found: a process that
+#   drops the tag from its environment (env -i, a fresh environment at exec) or whose environment this user cannot read
+#   (another user, a setuid program). Only the cap sweeps: a job that ends by itself leaves what it leaves, as before.
+#   HEAVY_RUN_PROC (default /proc) is the process table it reads, a seam for the suite. The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
@@ -984,14 +991,67 @@ CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice 
 JOB=("$@"); LTR="$(dirname -- "$(readlink -f -- "$0")")/lane-tmp-run.sh"
 if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
-# The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
+# The hold cap: timeout runs the job in its own process group and ends that group at the cap (see the header). A child
+# in a group of its own (a nested timeout, setsid) is out of timeout's reach (Flow 221f413b), so every process the job
+# starts carries this run's tag in its environment (TAGV=1, a name of its own per run, so a nested heavy-run keeps the
+# outer tag; not HEAVY_RUN_*, so a --detach unit started from the job does not carry it) and capsweep, after timeout,
+# ends each one still running while this run still holds the slot.
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
+TAGV="HRJOB_${ns//[!0-9]/}_$$"
+PROC=${HEAVY_RUN_PROC:-/proc}   # the process table (a seam for the suite)
+GRACE=${HEAVY_RUN_CAP_GRACE:-30}; [[ "$GRACE" =~ ^[0-9]{1,4}$ ]] || GRACE=30; GRACE=$((10#$GRACE))
+capscan() {   # PID:START of every process whose environment holds the tag, this run itself never
+  local f p s fl rest
+  mapfile -t fl < <(grep -lzxF -- "$TAGV=1" "$PROC"/[0-9]*/environ 2>/dev/null)
+  for f in "${fl[@]}"; do
+    p=${f%/environ}; p=${p##*/}; [[ "$p" =~ ^[0-9]{1,9}$ ]] && [ "$p" != $$ ] || continue
+    s=$(cat "$PROC/$p/stat" 2>/dev/null) || continue
+    rest=${s##*) }; read -r -a s <<<"$rest"; [[ "${s[19]:-}" =~ ^[0-9]+$ ]] || continue
+    printf '%s:%s\n' "$p" "${s[19]}"
+  done
+}
+capnames() {   # sets cn (how many) and cs ("pid=P cmd, ...", at most 10 named) for the PID:START entries still there;
+  # one gone since the look (its cmdline unreadable: a short-lived child of the job, say) is neither counted nor named
+  local e p c
+  cn=0; cs=""
+  for e in "$@"; do
+    p=${e%%:*}; c=$({ tr '\0' ' ' < "$PROC/$p/cmdline"; } 2>/dev/null) || continue
+    cn=$((cn + 1)); [ "$cn" -le 10 ] && cs+="${cs:+, }pid=$p $(clean "${c% }" 120)"
+  done
+  [ "$cn" -le 10 ] || cs+=", and $((cn - 10)) more"
+}
+capsig() {   # SIG PID:START...: signal each entry whose pid still has the start time it was found with
+  local sig=$1 e p s rest; shift
+  for e in "$@"; do
+    p=${e%%:*}; s=$(cat "$PROC/$p/stat" 2>/dev/null) || continue
+    rest=${s##*) }; read -r -a s <<<"$rest"; [ "${s[19]:-}" = "${e#*:}" ] && kill "-$sig" "$p" 2>/dev/null
+  done
+}
+capwait() {   # TENTHS: look again every 0.1 s until no tagged process runs or TENTHS pass; left: the ones still running
+  local i
+  for ((i = 0; ; i++)); do mapfile -t left < <(capscan); [ "${#left[@]}" -gt 0 ] && [ "$i" -lt "$1" ] || return 0; sleep 0.1; done
+}
+capsweep() {   # at the cap: name, TERM, KILL after GRACE, and name any survivor (the slot is still ours throughout)
+  local left=() cn cs
+  capwait 10   # a process timeout's TERM already reached may take a moment to go: only what stays is named
+  [ "${#left[@]}" -gt 0 ] || return 0
+  capnames "${left[@]}"
+  [ "$cn" = 0 ] || echo "heavy-run: hold cap: $cn process(es) of the job outlived its stop (a process group of their own, or TERM ignored): $cs; sent TERM" >&2
+  capsig TERM "${left[@]}"; capwait $((GRACE * 10))
+  [ "${#left[@]}" -gt 0 ] || return 0
+  capnames "${left[@]}"
+  [ "$cn" = 0 ] || echo "heavy-run: hold cap: KILL to $cn still running ${GRACE}s after TERM: $cs" >&2
+  capsig KILL "${left[@]}"; capwait 10
+  [ "${#left[@]}" -gt 0 ] || return 0
+  capnames "${left[@]}"
+  [ "$cn" = 0 ] || echo "heavy-run: hold cap: still running after KILL, outside any slot: $cs" >&2
+}
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
-  env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &
+  env --default-signal=HUP,INT -- "$TAGV=1" "${JOB[@]}" 9>&- <&0 &
 else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
-  "${JOB[@]}" 9>&- <&0 &
+  env -- "$TAGV=1" "${JOB[@]}" 9>&- <&0 &
 fi
 jp=$!; stop=0; r=0; spid=""; reaped=0
 # The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the
@@ -1019,6 +1079,7 @@ done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
+  capsweep
 fi
 if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
   for a in "${ARTS[@]}"; do
