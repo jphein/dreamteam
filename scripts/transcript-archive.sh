@@ -25,7 +25,8 @@
 # The move: rsync to the archive; the archive's own sha256sum and size must equal this host's; the source must still
 # have the size and mtime it had before the copy, and must still be not live and closed; then a 1-line marker
 # `<session id>.jsonl.archived` (when, where, sha256, size, drawers) is written beside it, and only then is the source
-# removed. A different file of that name already at the archive is never overwritten. Nothing is ever deleted at
+# removed: renamed aside in its own directory, checked again (no holder, same size, mtime and sha256), then unlinked; a
+# write after the first check puts it back and drops the marker (Flow fa909e8d). A different file of that name already at the archive is never overwritten. Nothing is ever deleted at
 # the archive, and no source is removed without its copy proven.
 #
 # Lines: `keep <path>: <reason>` · `would archive <path> → <dest> (<MB>)` · `archived <path> → <dest> (<MB>, sha256 …)` ·
@@ -225,7 +226,25 @@ while IFS= read -r -d '' -u 3 rec; do   # the list on fd 3: nothing in the loop 
   mk="$f.archived"; tmk="$SRC/$proj/.$base.archived.tmp"
   printf 'archived %s by %s to %s sha256 %s size %s drawers %s\n' "$(date -Is)" "$HOST" "$shown" "$lsha" "$s0" "$drw" > "$tmk" \
     && mv -f -- "$tmk" "$mk" || { say "FAILED $f: the marker could not be written: kept"; nfail=$((nfail + 1)); continue; }
-  rm -f -- "$f" || { say "FAILED $f: copied and marked, but the source could not be removed"; nfail=$((nfail + 1)); continue; }
+  # The removal (Flow fa909e8d, xreview #601 r1 point 4): a writer appending after the checks above would lose its bytes to
+  # a plain rm. So the source is renamed aside in its own directory (atomic: a new open of the path no longer reaches it),
+  # nothing may hold the aside copy open, and it must still be the bytes the archive holds; only then is it unlinked. Any
+  # mismatch puts it back (never over a new file at the path), drops the marker, and fails the file.
+  aside="$SRC/$proj/.$base.removing.$$"
+  mv -n -T -- "$f" "$aside" 2>/dev/null && [ -f "$aside" ] && [ ! -e "$f" ] \
+    || { rm -f -- "$mk"; say "FAILED $f: copied, but the source could not be renamed aside for removal: kept, marker dropped"; nfail=$((nfail + 1)); continue; }
+  h=$(holder "$aside")
+  read -r s2 m2 < <(stat -c '%s %Y' -- "$aside" 2>/dev/null)
+  if [ -n "$h" ] || [ "$s2" != "$s0" ] || [ "$m2" != "$m0" ] || [ "$(sha256sum < "$aside" | cut -d' ' -f1)" != "$lsha" ]; then
+    rm -f -- "$mk"
+    if mv -n -T -- "$aside" "$f" 2>/dev/null && [ ! -e "$aside" ]; then
+      say "FAILED $f: the source changed after the check${h:+ (held open by pid $h)}: put back, marker dropped"
+    else
+      say "FAILED $f: the source changed after the check, and a new file is at its path: the old bytes are kept at $aside"
+    fi
+    nfail=$((nfail + 1)); continue
+  fi
+  rm -f -- "$aside" || { say "FAILED $f: copied and marked, but the source could not be removed (it is at $aside)"; nfail=$((nfail + 1)); continue; }
   say "archived $f → $shown ($(mb "$s0") MB, sha256 ${lsha:0:12}…)"; ndone=$((ndone + 1))
 done 3< "$cands"
 

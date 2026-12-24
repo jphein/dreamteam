@@ -70,7 +70,7 @@ mutant "copy not proven"              'if [ "${got%%$'"'"'\n'"'"'*}" != "$lsha" 
 mutant "source change not seen"       'if [ "$s1" != "$s0" ] || [ "$m1" != "$m0" ] || [ "$(sha256sum < "$f" | cut -d'"'"' '"'"' -f1)" != "$lsha" ]; then' 'if false; then'
 mutant "no marker"                    '> "$tmk" \
     && mv -f -- "$tmk" "$mk"'                                                              '> /dev/null'
-mutant "source not removed"           'rm -f -- "$f" ||'                               'true ||'
+mutant "source not removed"           'mv -n -T -- "$f" "$aside" 2>/dev/null && [ -f "$aside" ] && [ ! -e "$f" ]' 'cp -p -- "$f" "$aside" 2>/dev/null && [ -f "$aside" ]'
 mutant "dry run moves"                'if [ "$REAL" = 0 ]; then say "would archive' 'if false; then say "would archive'
 mutant "remote not over ssh"          'if [ -n "$RHOST" ]; then timeout -k 5 "$DTO" "${SSH[@]}" -n "$RHOST" "$1" < /dev/null' 'if false; then :'
 mutant "unknown flag accepted"        '*) usage;; esac; done'                         '*) shift;; esac; done'
@@ -92,6 +92,13 @@ mutant "xtrace left on"                'set +a +x; unset KEY kq'                
 mutant "an inherited export kept"      'set +a +x; unset KEY kq'                       'set +a +x'
 mutant "an inherited kq kept"          'set +a +x; unset KEY kq'                       'set +a +x; unset KEY'
 mutant "the default curlrc is read"    '| curl -q -s -f -G'                            '| curl -s -f -G'
+# the removal (Flow fa909e8d): renamed aside, re-verified, only then unlinked; a mismatch puts it back and drops the marker
+mutant "the sha256 not re-read aside"   '[ "$(sha256sum < "$aside" | cut -d'"'"' '"'"' -f1)" != "$lsha" ]; then' 'false; then'
+mutant "a changed source is not put back" 'if mv -n -T -- "$aside" "$f" 2>/dev/null && [ ! -e "$aside" ]; then' 'if true; then'
+mutant "the marker stays on a mismatch"  '  if [ -n "$h" ] || [ "$s2" != "$s0" ] || [ "$m2" != "$m0" ] || [ "$(sha256sum < "$aside" | cut -d'"'"' '"'"' -f1)" != "$lsha" ]; then
+    rm -f -- "$mk"' '  if [ -n "$h" ] || [ "$s2" != "$s0" ] || [ "$m2" != "$m0" ] || [ "$(sha256sum < "$aside" | cut -d'"'"' '"'"' -f1)" != "$lsha" ]; then
+    :'
+mutant "the aside copy is left behind"   '  rm -f -- "$aside" || { say "FAILED $f: copied and marked' '  : || { say "FAILED $f: copied and marked'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]
