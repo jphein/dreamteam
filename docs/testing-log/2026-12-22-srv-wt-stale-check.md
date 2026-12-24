@@ -373,3 +373,18 @@ that is the base; control: a bad setting with the checks dir elsewhere is publis
 Red first against 411335ea: 237/7. Suite 246/0. **Mutants:** five on the wrapper's guard (not checked, no exit, `/`
 not holding, equal not caught, not resolved); round 3's three measurer-side ones retired with the flag; round 2's
 stderr one repointed. 138 in all.
+
+## Fresh PR #640, cross-model round 5 (CHANGES, one point)
+
+- **A base named with a trailing newline slipped the wrapper's guard**: `$( )` strips every trailing newline, so the
+  wrapper compared `…/wt` while the measurer and `check_line` used `…/wt<LF>`, and a checks dir under the real base was
+  published there. `canon` now keeps every byte (realpath's output carries a sentinel; exactly its own newline is
+  removed). Case: a base `wtnl<LF>` with the checks dir under it (rc 1, nothing made); control: the same base with the
+  checks dir elsewhere is published and reads as empty.
+- Found while re-reading the wrapper for this round: the guard ran only before the measurer, so a link put in place of
+  a missing part of the checks dir during the run went unseen. The guard is now a function, run again just before
+  `check_line`. Case: du makes `cklink -> <base>` while the checks dir is `cklink/checks` (rc 1, nothing made under the
+  base); control: no link made, published. What changes after that second check is the residual race.
+
+Red first against 72c26e72: 249/4. Suite 253/0. **Mutants:** two new (the sentinel dropped, the second guard
+dropped); two wrapper ones repointed at the function. 140 in all.

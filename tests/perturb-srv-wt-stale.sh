@@ -346,12 +346,16 @@ m "an alias of the base is not resolved" $L 'under(os.path.realpath(d), base)' '
 # #640 r4: the checks dir is the wrapper's, checked before the measurer runs (r3's measurer-side flag retired)
 m "the wrapper does not check the checks dir" $S 'if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then' 'if false; then'
 m "a checks dir under the base is still published" $S '"$sbase" >&2
-  exit 1
-fi' '"$sbase" >&2
-fi'
+    return 1
+  fi' '"$sbase" >&2
+  fi'   # repointed r5: the guard is a function
 m "/ does not hold the checks dir"      $S '[ "$sbase" = / ] || [ "$sdir"' '[ "$sdir"'
 m "a checks dir equal to the base is not caught" $S '[ "$sdir" = "$sbase" ] || [[' '[['
-m "the checks dir is not resolved"       $S 'sdir=$(realpath -m -- "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}")' 'sdir=${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}'
+m "the checks dir is not resolved"       $S 'canon sdir "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}"' 'sdir=${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}'   # repointed r5
+# #640 r5: every byte of a name kept; the guard again before publishing
+m "a name's trailing newline is stripped" $S 'r=$(realpath -m -- "$2" && printf x) || return 1' 'r=$(realpath -m -- "$2") || return 1'
+m "no re-check before publishing"       $S 'guard || exit 1
+check_line' 'check_line'
 m "the guard skips an absent base"     $L '        if under(os.path.realpath(d), base):' '        if os.path.exists(base) and under(os.path.realpath(d), base):'
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'

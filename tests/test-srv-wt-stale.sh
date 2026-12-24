@@ -674,6 +674,22 @@ run DREAMTEAM_SRVWT_BASE=/ DREAMTEAM_CHECKS_DIR="$T/checks"; chk "a base of / ho
 before=$(snap)
 run DREAMTEAM_CHECKS_DIR="$W"; chk "a checks dir that IS the base: not published, rc 1 (#640 r4)" "$RC" 1
 chk "nothing was written into the base by it (#640 r4)" "$(snap)" "$before"
+# r5: a base whose name ends in a newline is resolved with every byte ($( ) would strip it and the guard compare
+#     another path): a checks dir under it is refused, nothing made
+WNL="$T/wtnl"$'\n'; mkdir -p "$WNL"
+run DREAMTEAM_SRVWT_BASE="$WNL" DREAMTEAM_CHECKS_DIR="$WNL/checks"; chk "a checks dir under a base named with a trailing newline: not published, rc 1 (#640 r5)" "$RC" 1
+[ -z "$(ls -A "$WNL")" ] && ok "nothing was made in that base (#640 r5)" || bad "something was made in the newline-named base: $(ls -A "$WNL")"
+run DREAMTEAM_SRVWT_BASE="$WNL"; chk "the same base with the checks dir elsewhere is published, rc 0 (control)" "$RC" 0
+has "and reads as an empty base (control)" "$OUT" " ok · no dir under $T/wtnl\\x0a is over"
+#     the guard runs again just before publishing: a link into the base put in place of a missing part of the checks
+#     dir while the measurer ran is refused (du makes it), nothing made under the base
+rm -f "$T/cklink"; before=$(snap)
+printf '#!/bin/sh\n[ -e "%s" ] || ln -s "%s" "%s"\nprintf "3000\\t%%s\\n" "$3"\n' "$T/cklink" "$W" "$T/cklink" > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_CHECKS_DIR="$T/cklink/checks"; chk "a checks dir linked into the base during the run: not published, rc 1 (#640 r5)" "$RC" 1
+chk "nothing was made under the base by it (#640 r5)" "$(snap)" "$before"
+rm -f "$T/cklink"; printf '#!/bin/sh\nprintf "3000\\t%%s\\n" "$3"\n' > "$T/dubin/du"
+run PATH="$T/dubin:$PATH" DREAMTEAM_CHECKS_DIR="$T/cklink/checks"; chk "the same checks dir with no link made is published, rc 0 (control)" "$RC" 0
+rm -rf "$T/cklink"
 # (2) an absent base: the list file under it is refused BEFORE the empty list is written, so the base stays absent
 run DREAMTEAM_SRVWT_BASE="$T/absent30" DREAMTEAM_SRVWT_OUT="$T/absent30/results.tsv"
 has "a list file under an absent base is a fail (#640 r3)" "$OUT" "fail · the list file $T/absent30/results.tsv is under $T/absent30: the check never writes there"

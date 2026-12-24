@@ -31,13 +31,23 @@ export DREAMTEAM_SRVWT_OUT="${DREAMTEAM_SRVWT_OUT:-$HOME/.local/state/dreamteam/
 # under the base, so nothing runs and nothing is published: exit 1 with the reason on stderr. Checked here, before the
 # measurer, so no setting, destination or early return of the measurer can skip it (xreview #640 r3, r4). Both are
 # resolved like the measurer resolves them (realpath, missing parts kept), and the defaults are the same.
-sbase=$(realpath -m -- "${DREAMTEAM_SRVWT_BASE:-$HOME/srv/wt}") && sdir=$(realpath -m -- "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}") \
-  || { echo "srv-wt-stale: the base or the checks dir could not be resolved; not published" >&2; exit 1; }
-if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then
-  printf 'srv-wt-stale: the checks dir %s is under %s: the check never writes there; not published\n' \
-    "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" "$sbase" >&2
-  exit 1
-fi
+# Every byte of a name is kept: $( ) strips ALL trailing newlines, one of which may be the name's own, so realpath's
+# output carries a sentinel and exactly its own newline is removed (xreview #640 r5: a base named "wt<LF>").
+canon() {   # canon VAR PATH
+  local r; r=$(realpath -m -- "$2" && printf x) || return 1
+  r=${r%x}; printf -v "$1" '%s' "${r%$'\n'}"
+}
+guard() {   # 0: the checks dir is not at or under the base; else 1, the reason on stderr
+  local sbase sdir
+  canon sbase "${DREAMTEAM_SRVWT_BASE:-$HOME/srv/wt}" && canon sdir "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" \
+    || { echo "srv-wt-stale: the base or the checks dir could not be resolved; not published" >&2; return 1; }
+  if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then
+    printf 'srv-wt-stale: the checks dir %s is under %s: the check never writes there; not published\n' \
+      "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" "$sbase" >&2
+    return 1
+  fi
+}
+guard || exit 1
 out=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" 2>/dev/null)
 st=${out%%$'\t'*}; fact=${out#*$'\t'}
 case "$st" in
@@ -48,5 +58,8 @@ esac
 # this run's list: a fail writes no list, so its sidecar carries none rather than last week's
 export CHECK_LINE_JSON=1
 if [ "$st" = fail ]; then unset CHECK_LINE_ITEMS; else export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"; fi
+# again just before publishing: a base or checks dir that changed while the measurer ran (a link put in place of a
+# missing part) is refused too (xreview #640 r5); what changes after this check is the stated residual race
+guard || exit 1
 check_line "$NAME" "$st" "$fact" "$OWNER"
 exit $?
