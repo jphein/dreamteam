@@ -3,6 +3,7 @@
 # placed in a tree of its own, and tests/test-watch-once-dedupe.sh (WO_ROOT = that tree) must go red. NOT APPLIED, BUILD ERROR and
 # SURVIVED fail the run. Exit 0 only on ALL KILLED.
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"; TAB="$R/tests/mutants-watch-once-sweep-key.py"; SUITE="$R/tests/test-watch-once-dedupe.sh"
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/wo-perturb.XXXXXX") || exit 1; trap 'rm -rf "${W:?}"' EXIT
 bash "$SUITE" > "$W/base.log" 2>&1 || { echo "FAIL: the unmutated tree is not green"; exit 1; }
