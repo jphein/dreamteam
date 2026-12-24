@@ -333,3 +333,104 @@ padding): the new cases are what kill them. 74 mutants in all.
 
 Fixture 229 lines, 165 found. Suite 10/0. 78 mutants. Under the round cap (six), a last round that is not MERGE closes
 the PR: these fixes are carried by the fresh PR that replaces #638, every finding listed with its red test.
+
+## #643 cross-model round 1, on the merged head (CHANGES; evidence after the merge) — this follow-up
+
+The three points carried from #638 round 6 were confirmed closed. Two promised rules had no case:
+
+- (1) `N<&M` is in the `REDIR` comment's list but no fixture line used it: `grep x "$f" | head 0<&3 -1`, found.
+  Mutant "N<&M is not a redirection" (`<&` dropped from REDIR).
+- (2) The header excludes a quoted command name, but only `'grep'` was pinned: `"grep" x "$f" | head -1`, not
+  found. Mutant "a double-quoted grep counts" (the quote guard narrowed to single quotes).
+- (3) The review asked for the whole harness at the final head, reported as red / still green / not applied: the gate
+  line carries it.
+
+Red first: both mutants still green against main's test file, red against this one. Fixture 231 lines, 166 found.
+Suite 10/0. 80 mutants.
+
+## #647 cross-model round 1 (CHANGES)
+
+Both #643 r1 points confirmed closed. Two more promised rules had no case:
+
+- (1) `<>` is in the `REDIR` promise but unused: `grep x "$f" | head <>file -1`, found. Mutant "<> is not a
+  redirection".
+- (2) `env_command()` promises an attached `-SSTRING`; only the separated `-S python3` was pinned (dropping the
+  branch still skips the `-S` word and reaches the interpreter). Synthetic file `scripts/envsa` with
+  `#!/usr/bin/env -Spython3` is Python: line 3 only. Mutant "an attached env -S is not split".
+
+Red first: both mutants still green against the previous test file, red here. Fixture 232 lines, 167 found. Suite
+10/0. 82 mutants.
+
+## #647 cross-model round 2 (CHANGES)
+
+Both round-1 points confirmed closed. Three more spellings `env_command()`'s docstring promises had no case:
+
+- (1) `--split-string=STRING`: synthetic `scripts/envss1`, `#!/usr/bin/env --split-string=python3`, Python, line 3
+  only. Mutant "--split-string= is not split".
+- (2) `--split-string STRING`: synthetic `scripts/envss2`, Python, line 3 only. No mutant: dropping that branch is
+  equivalent (the generic `--` skip steps over the same word and scanning goes on as after the branch's restart).
+- (3) A short cluster with `u` after another option, `-iu NAME`: synthetic `scripts/enviu`,
+  `#!/usr/bin/env -iu python3 bash`, bash, line 2. Mutant "u or C only first in a cluster".
+
+Red first: both mutants still green against the previous test file, red here. Fixture 232 lines, 167 found. Suite
+10/0. 84 mutants.
+
+## #647 cross-model round 3 (CHANGES)
+
+Round 2's three points confirmed closed, and the `--split-string WORD` equivalence confirmed. Four more gaps:
+
+- (3) env's attached operand: synthetic `scripts/envca`, `#!/usr/bin/env -C/tmp python3`, Python, line 3. Mutant
+  "an attached -C operand skips a word" (`step = 2`).
+- (4) `NAME=VALUE` skipped: synthetic `scripts/envnv`, `#!/usr/bin/env TEST=value python3`, Python, line 3. Mutant
+  "NAME=VALUE is the program".
+- (5) A `#` inside a nested `${ … ${ … } … }`: fixture line `: ${v:-${w:-x} #}; grep x f | head -1`, found. Mutant
+  "a nested ${ is not held".
+- (6) The listing floor: a clean tree with one `.sh` in `scripts/` at a floor of 2 is a failed scan (5); the same tree
+  at a floor of 1 is clean (0). Mutant "no listing floor".
+
+On the way: the first draft of the fixture message held an unescaped `${ … }`, which bash ran as an expansion. The
+check then printed neither PASS nor FAIL, and the suite still said 0 failed. The text is now escaped (`\${`), and the
+count was read: 11 PASS lines for 11 checks.
+
+Red first: the four mutants still green against the previous test file, red here. Fixture 233 lines, 168 found.
+Suite 11/0. 88 mutants.
+
+## #647 cross-model round 4 (CHANGES): the two defects; the rounds stop here (lead's ruling)
+
+Round 3's four points confirmed closed. Round 4 listed about forty more unpinned docstring promises and two real
+defects. By the lead's ruling (a test-only PR owes no review round; a reviewer that finds forty unpinned promises per
+round on a lint's docstrings is not a path to MERGE) the rounds stop: the two defects are fixed red first, and the
+docstrings are trimmed to what the tests pin (next commit), every unpinned form named as a limit.
+
+- **Over-reporting**: `grep\b` let `grep-helper`, `grep''` and `grep""` through as a grep word. The claim excludes
+  another name and a quoted spelling of the name. A grep word now needs whitespace after it (`grep(?=\s)`). Fixture
+  lines 234–236, each not found. Mutant "grep ends at any word boundary".
+- **`env -S "python3"`**: the shebang's words keep their quotes, so the interpreter read as `"python3"` and the file
+  as shell. The word's quotes are now stripped. Synthetic `scripts/envsq`, `#!/usr/bin/env -S "python3" -u`: Python,
+  line 3 only. Mutant "env -S keeps a quoted word".
+
+Red first: 9/2 against the previous lint (the fixture and the scan control), 11/0 after. Fixture 236 lines, 168 found.
+90 mutants.
+
+### The docstrings trimmed to what is pinned (lead's ruling)
+
+The header's claim, the lint's REDIR comment and the `commands()` / `env_command()` docstrings now name only what a
+case pins; every other form the code reads is named under LIMITS (a limit named is not a promise broken). Named as
+limits, from round 4's list: repeated prefixes and repeated or clustered options after head; head-side N>>, N>&M, '…',
+concatenated or $var targets; a newline inside "…" or $'…'; a quoted nested "${ … ${ … } … }"; a $( … ) inside
+${ … }; a backtick ending a word; a top-level || carry; `function name {`; heredocs <<-, <<"EOF", <<\EOF, two bodies
+on one line, one inside a code context; a direct interpreter and env's other options (-i, --ignore-environment,
+-uNAME, C or S after another option in a cluster); an unreadable file's report, a backslash in a file name, the open
+quote's line, an open ", $' or ` at the end, the test-file floor, the default floors, the scan's count line.
+
+None of these is a shape the lint misses today by the reviewer's own reading: the code handles each, and only the
+pin is missing. So none is a gap in what the lint must catch, and no row is filed for them. Two mutants moved by the
+defect fixes were repointed ("|& is not a pipe into head", "env options are not skipped"). An apply-only pass shows
+all 90 apply.
+
+### The whole harness at 46081380: two still green, the dead quote guard
+
+The whole harness at 46081380 gave 88 red, 2 still green, 0 not applied. Both green mutants weakened the old quote
+guard on the grep word (`(?!(?<=['"])grep['"])`). Once a grep word needs whitespace after it, `'grep'` and `"grep"`
+can never match, so the guard is dead code: removed, along with its two mutants. The mutant "grep ends at any word
+boundary" now sees both quoted fixture lines too (red). 88 mutants, all apply.
