@@ -519,7 +519,9 @@ def refused_by_design(view, me, err):
     an access refusal (EACCES, EPERM) qualifies (#648 r1 point 7: an I/O error is unknown), and only when the process is
     non-dumpable (its dir is this user's, but its cwd entry is root's) or holds a permitted capability this process
     does not hold EFFECTIVELY: /proc/<pid>/cwd is checked with PTRACE_MODE_READ_FSCREDS, which compares the target's
-    permitted set with the caller's effective one (r1 point 6). Anything else refused stays unknown."""
+    permitted set with the caller's effective one (r1 point 6). Anything else refused stays unknown. The same rule is
+    asked of a refused root, fd dir or fd entry (12-24 08:26 live run: a cwd read, then the fds refused, a process that
+    turned non-dumpable or exec'd a setuid program between the reads): the kernel guards them as it guards the cwd."""
     if err.errno not in (errno.EACCES, errno.EPERM):
         return False
     try:
@@ -537,7 +539,8 @@ def users(proc, real):
     holder is found: an unknown anywhere still counts (xreview #631 r2, r3). `real` None reads the table for unknowns
     only. A process that ended since the listing is skipped. A process whose <proc>/<pid> is not this user's (another
     user's), and one whose cwd the kernel refuses by design (refused_by_design: non-dumpable, or holding a capability
-    this process lacks), is skipped: it cannot be read (the stated limit). Any other error on one of this user's processes is unknown, never "not in use"; the caller fails the run
+    this process lacks), is skipped: it cannot be read (the stated limit); so is a view whose root, fd dir or an fd
+    is refused that way after its cwd was read. Any other error on one of this user's processes is unknown, never "not in use"; the caller fails the run
     (xreview #631 r1). An unreadable process table raises."""
     me, unknown, found = os.getuid(), 0, None
 
@@ -572,7 +575,9 @@ def users(proc, real):
                 root = os.readlink(f"{v}/root")
             except GONE:   # the view ended (its fds go with it below), or a fixture with no root: no hit
                 root = None
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the cwd read, then the view turned unreadable by design (non-dumpable, a setuid exec)
                 unknown += 1
                 break
             if root is not None and hit(root):
@@ -581,7 +586,9 @@ def users(proc, real):
                 fds = os.listdir(f"{v}/fd")
             except GONE:
                 continue
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
                 unknown += 1
                 break
             bad = False
@@ -590,7 +597,9 @@ def users(proc, real):
                     target = os.readlink(f"{v}/fd/{fd}")
                 except GONE:
                     continue
-                except OSError:
+                except OSError as e:
+                    if refused_by_design(v, me, e):
+                        break   # this view only, as above
                     unknown += 1
                     bad = True
                     break

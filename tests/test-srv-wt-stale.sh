@@ -1096,6 +1096,24 @@ run DREAMTEAM_SRVWT_PROC="$P3"; has "a cwd refused for another reason is still u
 printf 'Name:\tx\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\n' > "$P3/8/status"   # r1 point 7
 run DREAMTEAM_SRVWT_PROC="$P3"; has "a cwd error that is not an access refusal is unknown, whatever the capabilities" "$OUT" "could not be inspected"
 rm -rf "${P3:?}/8"
+# the cwd reads but the fds (or the root) are refused: a process that turned non-dumpable or exec'd a setuid program
+# between the two reads (a live run on a lane host, 12-24 08:26: "3 dir(s) … could not be inspected", a bash gone a
+# moment later). The kernel guards its fd dir and root as it guards its cwd, so the same by-design rule applies there.
+mkdir -p "$P3/7/fd"; ln -s / "$P3/7/cwd"; ln -s / "$P3/7/root"; chmod 000 "$P3/7/fd"
+printf 'Name:\tx\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n' > "$P3/7/status"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "fds refused, nothing by design: still unknown (control)" "$OUT" "could not be inspected"
+printf 'Name:\tx\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\n' > "$P3/7/status"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "fds refused to a process holding a capability this one lacks: the stated limit" "$OUT" " warn · "
+hasnt "and that run is not incomplete" "$OUT" "could not be inspected"
+chmod 700 "$P3/7/fd"; ln -s / "$P3/7/fd/3"; chmod 400 "$P3/7/fd"   # listed (r), its entries refused (no x): EACCES
+run DREAMTEAM_SRVWT_PROC="$P3"; has "an fd entry refused to a process holding a capability this one lacks: the stated limit" "$OUT" " warn · "
+printf 'Name:\tx\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n' > "$P3/7/status"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "an fd entry refused, nothing by design: still unknown (control)" "$OUT" "could not be inspected"
+chmod 700 "$P3/7/fd"; rm -rf "${P3:?}/7"
+mkdir -p "$P3/6/fd"; ln -s / "$P3/6/cwd"; : > "$P3/6/root"   # root is no link: EINVAL
+printf 'Name:\tx\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\n' > "$P3/6/status"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "a root error that is not an access refusal is unknown, whatever the capabilities" "$OUT" "could not be inspected"
+rm -rf "${P3:?}/6"
 UM=
 for s in /proc/[0-9]*/status; do   # the user manager: this user's process named systemd
   [ "$(stat -c %u "${s%/status}" 2>/dev/null)" = "$(id -u)" ] && grep -qx $'Name:\tsystemd' "$s" 2>/dev/null && { UM=${s#/proc/}; UM=${UM%/status}; break; }

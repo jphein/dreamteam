@@ -475,8 +475,26 @@ m "a non-dumpable process is unknown"    $L '        if os.lstat(f"{view}/cwd").
             return False'
 m "a process with a capability is unknown" $L '    return theirs is not None and mine is not None and theirs & ~mine != 0' '    return False'
 m "every refused cwd is skipped"         $L '                if refused_by_design(v, me, e):
-                    continue' '                if True:
-                    continue'   # repointed #648 r1: a by-design refusal skips the view, anything else is unknown
+                    continue   # this view only' '                if True:
+                    continue   # this view only'   # repointed #648 r1, and again for the root and fd branches below
+# 12-24 08:26 live run: a cwd read, then the root or the fds refused by design (a process turning non-dumpable between
+# the reads). No "a refused root is never by design": no fixture makes readlink of root alone refuse (EACCES needs the
+# view dir unsearchable, which refuses the cwd first); the root branch's control is the EINVAL case
+m "every refused root is skipped"       $L '                if refused_by_design(v, me, e):
+                    continue   # the cwd read, then' '                if True:
+                    continue   # the cwd read, then'
+m "every refused fd dir is skipped"     $L '                if refused_by_design(v, me, e):
+                    continue   # the kernel guards' '                if True:
+                    continue   # the kernel guards'
+m "a refused fd dir is never by design" $L '                if refused_by_design(v, me, e):
+                    continue   # the kernel guards' '                if False:
+                    continue   # the kernel guards'
+m "every refused fd entry is skipped"   $L '                    if refused_by_design(v, me, e):
+                        break   # this view only, as above' '                    if True:
+                        break   # this view only, as above'
+m "a refused fd entry is never by design" $L '                    if refused_by_design(v, me, e):
+                        break   # this view only, as above' '                    if False:
+                        break   # this view only, as above'
 # #648 r1 points 2, 4, 7 (point 6, the caller's effective set, has no mutant: the test runs with no capabilities, so
 # permitted and effective are equal there)
 m "a line with extra fields parses"     $L '        if (len(f) != sep + 4 or' '        if (len(f) < sep + 4 or'

@@ -161,3 +161,18 @@ the top, so every default the check and its lib fall back to (the shell's `$HOME
 `$T`; and pins "an argument publishes nothing, even at its defaults" (no `srv-wt-stale*` under the private
 `~/.local/state`). Red: under that mutant the new case FAILS (3 files, all under `$T`) and the real line, err file and
 list keep their mtimes; green: 369/0. The real `/proc` is still read when a case drops `DREAMTEAM_SRVWT_PROC` (read-only).
+
+## The by-design rule for the root and the fds too (found by the live line, not a review)
+
+The installed unit (main, #642) read "incomplete: 109 dir(s) … by the process table" on a lane host: sshd, gpg-agent,
+ssh-agent, sd-pam and the user manager, which this PR's `refused_by_design` already skips. With this PR's code the same
+host still read "incomplete: 3 dir(s)": a process whose cwd read and whose fd dir was then refused (EACCES), gone a
+moment later (one that turned non-dumpable or exec'd a setuid program between the two reads; lanes ssh in all day).
+`users()` now asks `refused_by_design` of a refused root, fd dir and fd entry as it does of the cwd: the kernel guards
+them with the same check. Cases (red at the earlier code: 2 failed): a fixture view whose cwd reads and whose fd dir is
+mode 000 with a CapPrm this process lacks is the stated limit; the same with an fd dir of mode 0400 (listed, its entry
+refused, the per-fd branch); controls: both with CapPrm 0 stay unknown, and a root that is no link (EINVAL) with every
+capability stays unknown. Mutants: every refused root / fd dir / fd entry skipped, and a refused fd dir / fd entry never
+by design; "every refused cwd is skipped" repointed (its text now occurs three times). Live, two runs back to back:
+warn, 5 dirs listed, 0 incomplete. **Not covered:** a root refused BY DESIGN after its cwd read (no fixture makes
+readlink of root alone refuse; its control is the EINVAL case), and the real transition itself (a live race, seen once).
