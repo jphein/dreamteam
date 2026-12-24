@@ -158,7 +158,7 @@ setup; lane deep "$WT/eligible/sub"; mkdir -p "$WT/eligible/sub"; old "$WT/eligi
 has eligible && [[ "$LINE" == *"lane 1"* ]] && ok "9.2 a lane's cwd inside a clone keeps the clone" || bad "9.2 line: $LINE"
 setup; lane wide "$WT"; busy_on; run --commit; busy_off
 has eligible && [[ "$LINE" == *"0 clones removed"* ]] && ok "9.3 a lane whose cwd holds the work dir keeps every clone" || bad "9.3 line: $LINE"
-setup; lane gone "$TMP/no-such-dir"; busy_on; run --commit; busy_off
+setup; lane gone "$WT/eligible/gone-sub"; busy_on; run --commit; busy_off   # inside the clone, but no longer there
 ! has eligible && ok "9.4 a lane cwd that no longer exists protects nothing" || bad "9.4 line: $LINE"
 setup; printf 'broken\tfamiliar\tno\t%s\n' "$WT/eligible" >> "$TMP/lanes"; busy_on; run --commit; busy_off
 has eligible && [ "$RC" != 0 ] && [[ "$LINE" == *" fail "* && "$LINE" == *"nothing removed"* ]] && ok "9.5 a record not of the registry's form is a fail; nothing removed" || bad "9.5 rc=$RC line: $LINE"
@@ -167,6 +167,14 @@ has eligible && [ "$RC" != 0 ] && [[ "$LINE" == *" fail "* && "$LINE" == *"nothi
 setup; mkdir -p "$TMP/reg"; DREAMTEAM_LANE_REGISTRY="$TMP/reg" bash "$ROOT/scripts/lane-registry.sh" record ctl --cwd "$WT/eligible" > /dev/null 2>&1
 busy_on; DREAMTEAM_LANE_REGISTRY="$TMP/reg" LANES="" run --commit; busy_off
 has eligible && [[ "$LINE" == *"lane 1"* ]] && ok "9.7 with no PRUNE_LANES the registry itself is read (lane-registry.sh list --all)" || bad "9.7 line: $LINE; reg: $(ls "$TMP/reg" 2>&1 | head -3)"
+
+# --- 10. the units: weekly, --commit, at low priority; the CHECK has its row --------------------------------------
+U="$ROOT/systemd/dreamteam-lanehost-cache-prune"
+grep -qxF 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lanehost-cache-prune.sh --commit' "$U.service" && grep -qxF 'Type=oneshot' "$U.service" \
+  && grep -qxF 'Nice=10' "$U.service" && grep -qxF 'IOSchedulingClass=idle' "$U.service" && ok "10.1 the service prunes (--commit), oneshot, nice 10, idle I/O" || bad "10.1 $U.service"
+grep -qxF 'OnCalendar=Sun *-*-* 04:40' "$U.timer" && grep -qxF 'Persistent=true' "$U.timer" && grep -qxF 'WantedBy=timers.target' "$U.timer" \
+  && ok "10.2 the timer is weekly (Sunday 04:40), persistent" || bad "10.2 $U.timer"
+grep -q '^| lanehost-cache-prune-<host> |' "$ROOT/docs/CHECKS.md" && ok "10.3 docs/CHECKS.md has the row" || bad "10.3 no CHECKS.md row"
 
 echo "--- $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
