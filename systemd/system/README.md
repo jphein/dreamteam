@@ -13,9 +13,12 @@ directory and `scripts/host/` now hold the text that is deployed.
 | `sudoers.d/dreamteam-io-shield` | `/etc/sudoers.d/` (0440) | the one grant: the login user may run the helper's two read-only `status` forms as root | `sudoers.d/dreamteam-io-shield.in` (the user's name is put in at install) |
 | `user@.service.d/20-delegate-io.conf` | `/etc/systemd/system/user@<uid>.service.d/` | hands the io controller to that user's manager (effective inside it from the next boot) | here |
 | `user@.service.d/30-projects-mount.conf` | `/etc/systemd/system/user@<uid>.service.d/` | starts that user's manager after `home-jp-Projects.mount` (Wants + After, never Requires), so no user unit under ~/Projects runs before the mount (friction row 2026-12-04 07:48); test `tests/test-projects-mount-dropin.sh` | here |
+| `dreamteam-lanehost-cache-prune@.timer` / `.service` | `/etc/systemd/system/` | `/usr/local/libexec/dreamteam/lanehost-prune %i --commit` as root, weekly; does nothing without `/var/lib/dreamteam/lanehost-prune.accepted` | here, and `scripts/host/lanehost-prune` |
+| `dreamteam-lanehost-prune-accept` | `/usr/local/sbin/` | the throwaway first use under the unit's own sandbox; the only writer of the acceptance flag | `scripts/host/lanehost-prune-accept` |
 
 The `reap-fambuild-agents` files are copied to the host by hand, with root and `systemctl daemon-reload`. The
-io-shield files are installed by `scripts/host/io-shield-install` and by nothing else (below).
+io-shield files are installed by `scripts/host/io-shield-install` and by nothing else (below), and the lane-host prune's
+by `scripts/host/lanehost-prune-install` and by nothing else (dreamteam #667; docs/CHECKS.md `lanehost-cache-prune-<host>`).
 
 What `tests/test-vendored-units.sh` does and does not hold:
 - It pins the script and both unit files by sha256, so any edit here is red until the digest is changed in the same

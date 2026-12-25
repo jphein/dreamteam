@@ -49,8 +49,8 @@ put() { # put <mode> <source> <destination>
 }
 put 0755 "$SRC/scripts/host/lanehost-prune" "$ORCH"
 put 0755 "$SRC/scripts/host/lanehost-prune-accept" "$P/usr/local/sbin/dreamteam-lanehost-prune-accept"
-put 0644 "$SRC/systemd/dreamteam-lanehost-cache-prune@.service" "$P/etc/systemd/system/dreamteam-lanehost-cache-prune@.service"
-put 0644 "$SRC/systemd/dreamteam-lanehost-cache-prune@.timer" "$P/etc/systemd/system/dreamteam-lanehost-cache-prune@.timer"
+put 0644 "$SRC/systemd/system/dreamteam-lanehost-cache-prune@.service" "$P/etc/systemd/system/dreamteam-lanehost-cache-prune@.service"
+put 0644 "$SRC/systemd/system/dreamteam-lanehost-cache-prune@.timer" "$P/etc/systemd/system/dreamteam-lanehost-cache-prune@.timer"
 [ "$rc" -eq 0 ] || exit 1
 # the read-back: what is installed is byte for byte what the repo holds
 want=$(sha256sum "$SRC/scripts/host/lanehost-prune" | cut -d' ' -f1); got=$(sha256sum "$ORCH" 2>/dev/null | cut -d' ' -f1)

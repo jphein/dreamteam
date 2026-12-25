@@ -12,7 +12,7 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lcp.XXXXXX") || exit 2
 trap 'chmod -R u+rwx -- "$T" 2>/dev/null; rm -rf -- "$T"' EXIT
 red=0; notred=0; na=0; to=0; idx=0
-S=scripts/lanehost-cache-prune.sh; U=systemd/dreamteam-lanehost-cache-prune@ M=scripts/lanehost-mark-disposable.sh
+S=scripts/lanehost-cache-prune.sh; U=systemd/system/dreamteam-lanehost-cache-prune@ M=scripts/lanehost-mark-disposable.sh
 O=scripts/host/lanehost-prune; F=scripts/lanehost-prune-fs.py; HR=scripts/heavy-run.sh
 IN=scripts/host/lanehost-prune-install; AC=scripts/host/lanehost-prune-accept
 suite() { case "$1" in U) echo tests/test-lanehost-prune-orchestrator.sh ;; I) echo tests/test-lanehost-prune-install.sh ;; H) echo tests/test-heavy-run.sh ;; *) echo tests/test-lanehost-cache-prune.sh ;; esac; }

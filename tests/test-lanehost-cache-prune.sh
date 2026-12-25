@@ -231,12 +231,12 @@ has eligible && [[ "$LINE" == *"lane 1"* ]] && ok "9.7 with no PRUNE_LANES the r
 # A user unit's sandbox is skipped on the lane hosts (apparmor_restrict_unprivileged_userns=1, measured 12-24); %h in a
 # system unit is /root, so every path names /home/%i (xreview r1 finding 7). xreview r2: the unit runs the ROOT-OWNED
 # orchestrator as root (no User=), which runs every user-mode step as %i with no capability.
-U="$ROOT/systemd/dreamteam-lanehost-cache-prune@"
+U="$ROOT/systemd/system/dreamteam-lanehost-cache-prune@"
 grep -qxF 'ExecStart=/usr/local/libexec/dreamteam/lanehost-prune %i --commit' "$U.service" && grep -qxF 'Type=oneshot' "$U.service" \
   && grep -qxF 'Nice=10' "$U.service" && grep -qxF 'IOSchedulingClass=idle' "$U.service" && ok "10.1 the service runs the installed orchestrator for %i with --commit, oneshot, nice 10, idle I/O" || bad "10.1 $U.service"
 grep -qxF 'ProtectSystem=strict' "$U.service" && grep -qxF 'ProtectHome=read-only' "$U.service" \
   && grep -qxF 'ReadWritePaths=/home/%i/srv/wt' "$U.service" && grep -qxF 'NoNewPrivileges=yes' "$U.service" && grep -qxF 'PrivateTmp=yes' "$U.service" \
-  && ! grep -v '^#' "$U.service" | grep -qE '^ReadWritePaths=-?/home/%i/?$|%h' && [ ! -e "$ROOT/systemd/dreamteam-lanehost-cache-prune.service" ] \
+  && ! grep -v '^#' "$U.service" | grep -qE '^ReadWritePaths=-?/home/%i/?$|%h' && [ ! -e "$ROOT/systemd/dreamteam-lanehost-cache-prune.service" ] && [ ! -e "$ROOT/systemd/system/dreamteam-lanehost-cache-prune.service" ] && [ ! -e "$ROOT/systemd/dreamteam-lanehost-cache-prune@.service" ] \
   && ok "10.4 the tree read-only, ~ read-only, writable only where it prunes, no %h" || bad "10.4 $U.service"
 grep -qxF 'OnCalendar=Sun *-*-* 04:40' "$U.timer" && grep -qxF 'Persistent=true' "$U.timer" && grep -qxF 'WantedBy=timers.target' "$U.timer" \
   && ok "10.2 the timer is weekly (Sunday 04:40), persistent" || bad "10.2 $U.timer"
