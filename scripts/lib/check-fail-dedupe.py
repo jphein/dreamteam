@@ -17,8 +17,9 @@ the recorded one, or EQUAL with the same digest, is ignored: a replay of the jou
 last 200 lines) can never overwrite a newer state. An equal timestamp with a different digest is applied.
 Otherwise: fail -> printed unless the record is the identical fail; ok/warn -> record updated, nothing printed.
 Delivery before commit: the line (with its "[check-fail] " prefix, flushed) is written BEFORE the state is saved; if
-the write fails (closed pipe) the process exits 1 without saving. A hard kill between print and save can at worst
-re-announce that one fail. While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
+the write fails (closed pipe) the process exits 1 without saving. A TERM or HUP between the lock and the save waits for
+the save, then ends the process by that signal (watch-once TERMs the follower right after its first line); only a hard
+kill (KILL) between print and save can re-announce that one fail, and the temp file it leaves is swept at the next start. While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
 name+digest (an in-memory SET of digests per name, and the latest unsaved state per name overriding the loaded record, cleared by an ok/warn; consulted only then, so with a working state
 the decision is always from the freshly loaded record, never from this process's history), with one stderr line per failure kind, so an unwritable state dir does not re-announce
 every check. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
@@ -47,7 +48,7 @@ Test seams (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 ex
 CHECK_FAIL_PAUSE_AFTER_PRINT=<secs> sleeps there (a signal lands between print and save);
 CHECK_FAIL_FAULT_LOCK=1 makes the lock call fail.
 """
-import datetime, errno, fcntl, hashlib, json, os, re, sys, time
+import datetime, errno, fcntl, hashlib, json, os, re, signal, sys, time
 
 MAXLINE = 4096
 MAXNAMES = 2000
@@ -95,6 +96,51 @@ def load(path):
     except Exception:
         warn_once('check-fail-dedupe: state file corrupt; using this process\'s own memory of it')
         return None
+
+
+_busy = False         # True from the lock to the save: a TERM/HUP then waits for the save (friction row 2026-12-18 21:16)
+_deferred = None      # the signal that arrived while _busy
+
+
+def _die(signum):
+    """End by the signal itself (the caller sees 128+n), its default action restored first."""
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+    os._exit(128 + signum)
+
+
+def _on_signal(signum, frame):
+    global _deferred
+    if _busy:
+        _deferred = signum
+        return
+    _die(signum)
+
+
+def sweep_tmp(path):
+    """Remove STATE_FILE.tmp.<pid> files whose writer is gone (a SIGKILL mid-save leaves one). A pid that answers (alive,
+    or reused by another process) keeps its file; any other name is left alone."""
+    d = os.path.dirname(os.path.abspath(path))
+    pat = re.compile(re.escape(os.path.basename(path)) + r'\.tmp\.([0-9]+)$')
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for n in names:
+        m = pat.match(n)
+        if not m or int(m.group(1)) == os.getpid():
+            continue
+        try:
+            os.kill(int(m.group(1)), 0)
+            continue
+        except ProcessLookupError:
+            pass
+        except (OSError, OverflowError):
+            continue
+        try:
+            os.unlink(os.path.join(d, n))
+        except OSError:
+            pass
 
 
 def save(path, state):
@@ -162,7 +208,7 @@ def handle(path, lockf, line):
     full = '%s %s' % (status, rest)
     dig = hashlib.sha256(full.encode('utf-8', 'replace')).hexdigest()[:32]
     cur = full[:MAXCUR]
-    global _last, _nolock
+    global _last, _nolock, _busy
     locked = False
     if not _nolock:
         try:
@@ -173,6 +219,7 @@ def handle(path, lockf, line):
         except OSError as e:           # ENOLCK, EOPNOTSUPP ...: print anyway, with this process's memory only
             _nolock = True
             warn_once('check-fail-dedupe: cannot lock the state (%s); running without the lock' % e.__class__.__name__)
+    _busy = True
     try:
         state = load(path)
         if state is None:
@@ -209,6 +256,9 @@ def handle(path, lockf, line):
     finally:
         if locked:
             fcntl.flock(lockf, fcntl.LOCK_UN)
+        _busy = False
+        if _deferred is not None:
+            _die(_deferred)
 
 
 def main(argv):
@@ -217,6 +267,9 @@ def main(argv):
         print('usage: check-fail-dedupe.py STATE_FILE', file=sys.stderr)
         return 2
     path = argv[1]
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _on_signal)
+    sweep_tmp(path)
     try:
         lockf = open(path + '.lock', 'a')
     except OSError as e:
