@@ -88,6 +88,12 @@ run --commit
 fresh; ln -s "../../cache/archive-v0/orphan2" "$V/v2/rel"; run --commit
 [ -d "$A/orphan2" ] && ok "5.3 a relative symlink into an entry keeps it" || bad "5.3 removed"
 
+fresh; mkdir -p "$C/wheels-v8/pypi/six" "$C/sdists-v11/x"; ln -s "$A/orphan" "$C/wheels-v8/pypi/six/six-1.16.0"; ln -s "$A/orphan2" "$C/sdists-v11/x/y"
+export UVR_SCAN_DIRS="$V:$TMP"; run --commit
+{ [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ] && [ -d "$A/symlinked" ]; } && ok "5.4 uv's own index symlinks inside the cache do not keep an entry; a venv's still does" || bad "5.4 ($rc: $out)"
+ln -s "$C/wheels-v8/pypi/six/six-1.16.0" "$V/v2/via-index" 2>/dev/null; mkdir -p "$A/orphan"; old "$A/orphan"; run --commit
+[ -d "$A/orphan" ] && ok "5.5 a venv symlink that reaches an entry through the index still keeps it" || bad "5.5 removed"
+
 # 6. no cache, no archive: nothing to do, rc 0
 fresh; rm -rf "$C"; run --commit
 { [ $rc = 0 ] && has "no uv cache"; } && ok "6.1 no uv cache: rc 0, nothing to reclaim" || bad "6.1 ($rc: $out)"

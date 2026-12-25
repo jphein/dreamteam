@@ -43,12 +43,16 @@ A=$(cd -P -- "$A" && pwd -P) || { echo "uv archive: $A not readable; nothing rec
 [ -f "$cache/.lock" ] && [ ! -L "$cache/.lock" ] || { echo "uv archive: no $cache/.lock (a uv that does not lock its cache); nothing reclaimed"; exit 1; }
 
 # --- which entries does a symlink point into? (uv's symlink link mode leaves every link count at 1) ----------------
+# The cache itself is not scanned: uv's index (wheels-v*, sdists-v*) points at archive entries with symlinks, so
+# every entry has one (gpu0 dry run 2026-12-24 21:3x: 650 of 650 "symlinked", 484 from wheels-v8, 166 from
+# sdists-v11). Those are the pointers `uv cache prune` drops when they dangle, not environments.
+creal=$(cd -P -- "$cache" && pwd -P) || { echo "uv archive: cache $cache not readable; nothing reclaimed"; exit 1; }
 dirs=()
 IFS=: read -r -a cand <<< "$scan"
 for d in "${cand[@]}"; do [ -n "$d" ] && [ -d "$d" ] && dirs+=("$d"); done
 declare -A linked_by_symlink=()
 if [ ${#dirs[@]} -gt 0 ]; then
-  out=$(timeout -k 10 "$tmo" nice -n 15 ionice -c3 find "${dirs[@]}" -xdev -type l -print0 2>/dev/null | while IFS= read -r -d '' l; do
+  out=$(timeout -k 10 "$tmo" nice -n 15 ionice -c3 find "${dirs[@]}" -xdev \( -path "$cache" -o -path "$creal" \) -prune -o -type l -print0 2>/dev/null | while IFS= read -r -d '' l; do
           t=$(readlink -f -- "$l" 2>/dev/null) || continue
           case "$t" in "$A"/*) r=${t#"$A"/}; printf '%s\n' "${r%%/*}" ;; esac
         done; exit "${PIPESTATUS[0]}")
