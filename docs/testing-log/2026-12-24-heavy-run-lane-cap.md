@@ -28,6 +28,10 @@ a lane at two units that submits `--long` stays queued (says lane cap, has not s
 long unit running count as two, so a third (small) unit waits. They were green on the first run (the check is class-blind); mutant L13
 (the long lock dropped from the count) pins the second.
 
+Case 6 first raced (second perturbation run: L8, the waiting ticket not marked, SURVIVED once at load): the other lane submitted before lane1's
+third job had written its ticket, so the ticket was never 'ahead'. It now waits for the third job's lane-cap line before the other lane
+submits (the ticket exists by then); L8 is red on it and the suite is 23/0 on the real script.
+
 Mutants: `tests/mutants-heavy-run-lane-cap.py` (12), run by `tests/perturb-heavy-run-lane-cap.sh` under heavy-run --small.
 
 ## NOT covered

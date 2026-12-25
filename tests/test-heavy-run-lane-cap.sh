@@ -78,6 +78,7 @@ reset
 
 # 6. a queued submit holds no slot and is not counted as running: another lane takes a slot beside lane1's two
 J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]"; J 3
+waitfor "grep -q 'lane cap' '$T/err.3' 2>/dev/null"            # lane1's third job is queued (its ticket exists) BEFORE the other lane submits: no start-up race
 WHO=other J 4; WHO=other J 5
 waitfor "[ -e '$T/st.4' ] && [ -e '$T/st.5' ]" && ok "a queued submit takes no slot: two other-lane jobs run beside lane1's two" || bad "a queued submit held a slot"
 reset
