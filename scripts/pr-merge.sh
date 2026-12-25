@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
+# dreamteam — pr-merge.sh [--json] [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
 #
 # Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.
 # REST, not GraphQL, for the reason in pr-gate.sh's header.
@@ -48,12 +48,44 @@
 #   undoes the merge: exit 0 and a line "LOCAL-GATE NOT POSTED" on stderr with a shell-quoted command to post it by
 #   hand, or the steps when the merge answer named no commit (the missing line shows up in ci-master's count).
 #
+# --json (dreamteam#199): ONE object on stdout when the script exits, and every human line (the gate's too) goes to stderr:
+#   {"tool":"pr-merge","ok","outcome":"merged|would_merge|gate_refused|usage|error|no_stamp|unknown","reason","exit_code","repo",
+#    "pr","title","sha","base","branch","method","dry_run","stamp":"found|missing","gate":"passed|skipped|refused",
+#    "gate_exit","new_base_sha","branch_deleted"}   (a value not reached yet is null; reason names the refusal, e.g.
+#   pr_unreadable, head_unreadable, file_list_unreadable, comments_unreadable, head_moved, no_stamp, stamp_gone,
+#   gate_refused, merge_rejected, merge_result_unknown, interrupted_during_merge, signal:TERM|HUP|INT). The exit code is the same as without it. --json needs a working jq: without one the
+#   script exits 5 before any API call, so nothing is merged.
+#   WITHOUT --json NOTHING CHANGES: every lane's merge runs through this script, and tests/test-pr-json.sh runs main's
+#   copy and this one through the same scenarios and compares stdout, stderr, the exit code and every API call.
+#   "stamp" is null when the comments could not be read (unknown, not missing).
+#   Without jq (exit 5) or when the object cannot be built, a fallback object still carries every key: "outcome":"error",
+#   "reason":"no_jq" or "json_build_failed", the exit code, the rest null. Text fields read through @tsv (names,
+#   titles, branches) are decoded (\t \n \r \\), so they are the real text; the human lines keep the escaped form.
+#   The object is written by an EXIT trap: a kill no shell can catch (SIGKILL, the OOM killer) prints no object, so a
+#   caller treats "no object" as "unknown", never as success.
+#   TERM, HUP and INT under --json: the script records the signal and exits 128+n (143, 129, 130) instead of dying by
+#   it, and the object says so (reason "signal:TERM" and so on; ok false). Without --json no trap is set: nothing changes.
+#   Invalid UTF-8 in a name or a title cannot be kept in a JSON string: jq normalises it to U+FFFD.
+#   "merged": true once GitHub's answer said merged, null when that is unknown, false otherwise. A signal while the
+#   merge call is out (from just before the PUT until its answer is judged): outcome "unknown", merged null, reason
+#   "interrupted_during_merge" (it may or may not have merged: read the PR). A signal during the gate: gate "unknown".
+#   A signal after GitHub answered merged: outcome "merged", ok false, the signal's reason. With --json the merge call
+#   adds -i (the status line), and its answer is judged by type: merged true = HTTP 200 and the boolean true; merged
+#   false = HTTP 200 and the boolean false, or a 405, 409 or 422 refusal; anything else (a 202, a 5xx, no answer, a
+#   merged that is missing or a string) gives outcome "unknown", merged null, reason "merge_result_unknown", ok false.
+#   The exit code and the human lines stay main's (a 202 or a string "true" still exits 0 as main does).
+#   A signal while the object is being built is recorded (the first one wins), never an exit inside the EXIT trap: the
+#   object is built again with it, printed, and the script exits 128+n. From the last look at that record to the exit,
+#   TERM/HUP/INT are ignored (the publication boundary): one arriving then changes nothing. A closed stdout or SIGPIPE: no object can be delivered (no object
+#   means unknown, as after SIGKILL).
+#
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
 #   2  usage error
 #   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
+#   5  --json and no working jq (nothing was read or merged)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
@@ -62,8 +94,66 @@ LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
 
 usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
 DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0
+JSON=0; R=""; GSTATE=""; grc=""; DELETED=""; newsha=""; SIG=""; INFLIGHT=""; MERGED=false
+skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is reported in JSON too
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in --) break ;; --gated-sha|--method|--gate-rc|--suite|--ran-on) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
+done
+# shellcheck disable=SC2329  # invoked by the EXIT trap set below, under --json
+# every key of the object, all null but the outcome, the reason and the exit code: when jq is missing (reason no_jq,
+# exit 5) or cannot build the object (json_build_failed; ok and exit_code are still the script's own)
+merge_fallback() {
+  local ok=false; [ "$1" = 0 ] && ok=true
+  printf '{"tool":"pr-merge","ok":%s,"outcome":"error","reason":"%s","exit_code":%d,"repo":null,"pr":null,"title":null,"sha":null,"base":null,"branch":null,"method":null,"dry_run":null,"stamp":null,"gate":null,"gate_exit":null,"new_base_sha":null,"branch_deleted":null,"merged":null}\n' "$ok" "$2" "$1"
+}
+merge_obj() {   # the object for exit status $1, on stdout
+  local rc=$1 o st obj
+  case "$rc" in 0) if [ "$DRY" = 1 ]; then o=would_merge; else o=merged; fi ;; 1) o=gate_refused ;; 2) o=usage ;; 3) o=error ;; 4) o=no_stamp ;; *) o=error ;; esac
+  [ "$rc" = 2 ] && R=usage
+  [ "$R" = merge_result_unknown ] && o=unknown
+  if [ -n "$SIG" ]; then
+    if [ "$INFLIGHT" = merge ]; then o=unknown; R=interrupted_during_merge; MERGED=""
+    else R="signal:$SIG"; if [ "$MERGED" = true ]; then o=merged; else o=error; fi; fi   # a known merge stays merged
+  fi
+  st=""; if [ -n "${stamped+x}" ]; then if [ "$stamped" = 1 ]; then st=found; else st=missing; fi; fi
+  [ "$R" = comments_unreadable ] && st=""   # the comments could not be read: the stamp is unknown, not missing
+  obj=$(jq -nc --argjson rc "$rc" --arg o "$o" --arg r "$R" --arg repo "${repo:-}" --arg pr "${pr:-}" --arg title "${title:-}" \
+          --arg sha "${headsha:-}" --arg base "${base:-}" --arg branch "${branch:-}" --arg method "$METHOD" --argjson dry "$DRY" \
+          --arg st "$st" --arg g "$GSTATE" --arg grc "$grc" --arg nb "$newsha" --arg del "$DELETED" --arg m "$MERGED" '
+        def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
+        def untsv: gsub("\\\\(?<c>[tnr\\\\])"; {"t": "\t", "n": "\n", "r": "\r", "\\": "\\"}[.c]);
+        {tool: "pr-merge", ok: ($rc == 0 and $o != "unknown"), outcome: $o, reason: ($r | s), exit_code: $rc, repo: ($repo | s), pr: ($pr | n),
+         title: ($title | untsv | s), sha: ($sha | s), base: ($base | untsv | s), branch: ($branch | untsv | s), method: $method, dry_run: ($dry == 1),
+         stamp: ($st | s), gate: ($g | s), gate_exit: ($grc | n), new_base_sha: ($nb | s),
+         branch_deleted: (if $del == "" then null else $del == "true" end),
+         merged: (if $m == "" then null else $m == "true" end)}' 2>/dev/null) \
+    || obj=$(merge_fallback "$rc" json_build_failed)
+  printf '%s\n' "$obj"
+}
+merge_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3)
+  local rc=$1 obj
+  # TERM/HUP/INT while the object is built are only recorded, the first one wins (xreview r3, r4): an exit here would
+  # print nothing. Then the publication boundary: all three are IGNORED from before the last look at the record until
+  # the exit (children inherit that, so a signal to the whole group cannot kill the rebuild's jq either). A signal
+  # recorded before the boundary (and none before the emitter) rebuilds the object with it and exits 128+n; one after
+  # it is ignored by design: the object then printed is the one the run's state gave at the boundary.
+  SIG2=""; trap '[ -n "$SIG2" ] || SIG2=TERM' TERM; trap '[ -n "$SIG2" ] || SIG2=HUP' HUP; trap '[ -n "$SIG2" ] || SIG2=INT' INT
+  obj=$(merge_obj "$rc")
+  trap '' TERM HUP INT
+  if [ -n "$SIG2" ] && [ -z "$SIG" ]; then SIG=$SIG2; case "$SIG2" in TERM) rc=143 ;; HUP) rc=129 ;; *) rc=130 ;; esac; obj=$(merge_obj "$rc"); fi
+  printf '%s\n' "$obj" >&3
+  exit "$rc"
+}
+if [ "$JSON" = 1 ]; then
+  jq -n 1 >/dev/null 2>&1 || { echo "pr-merge: --json needs a working jq; nothing was read or merged" >&2; merge_fallback 5 no_jq; exit 5; }
+  exec 3>&1 1>&2; trap 'merge_json $?' EXIT
+  # TERM, HUP, INT (xreview r2): bash can run the EXIT trap with the LAST command's status, so an interrupted run could
+  # report success. Record the signal and exit 128+n: the one emitter sees a failing status and names the signal.
+  for s in TERM:15 HUP:1 INT:2; do trap "SIG=${s%:*}; trap '' TERM HUP INT; exit $((128 + ${s#*:}))" "${s%:*}"; done
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
+    --json)          shift ;;
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
     --gated-sha)     [ $# -ge 2 ] || usage; GATED_SHA="$2"; shift 2
@@ -108,10 +198,10 @@ case "/$repo/" in */./*|*/../*) usage ;; esac
 case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
 
 meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha] | @tsv' 2>/dev/null) \
-  || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
+  || { R=pr_unreadable; echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
 IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 # the head is the merge call's sha guard: a short or odd one would be refused by GitHub, or worse, read as a prefix
-[[ "$headsha" =~ ^[0-9a-f]{40}$ ]] || { echo "NOT MERGED: the head sha of $repo#$pr is not 40 hex ('${headsha:0:48}'): cannot pin the merge to it" >&2; exit 3; }
+[[ "$headsha" =~ ^[0-9a-f]{40}$ ]] || { R=head_unreadable; echo "NOT MERGED: the head sha of $repo#$pr is not 40 hex ('${headsha:0:48}'): cannot pin the merge to it" >&2; exit 3; }
 
 # SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
 # merged on a lane's own gate; friction row 0caf645; Flow 696adf23, Sen 2026-12-23 12:4x: EVERY merge, not only a
@@ -149,9 +239,9 @@ SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)t
 # is the only complete list (3000 cap), and the head is re-read afterwards and must not have moved. Over 3000, or any unreadable answer,
 # refuses (xreview #457 r1-r3).
 nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) \
-  || { echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
-case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
-[ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
+  || { R=changed_files_unreadable; echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+case "$nchanged" in ''|*[!0-9]*) R=changed_files_unreadable; echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
+[ "$nchanged" -le 3000 ] || { R=too_many_files; echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
 if [ "$nchanged" -le 300 ]; then
   # ONE request, validated and read by one jq program (xreview #585 r1+r2). The compare endpoint lists the whole
   # diff (at most 300 files) on its first page; --paginate pages the COMMITS, and a later page carries no .files
@@ -160,12 +250,12 @@ if [ "$nchanged" -le 300 ]; then
   # non-empty string filename (and previous_filename, when present, a non-empty string); any other shape is a jq
   # error and refuses. A probe and a second read would be two answers: the one validated must be the one used.
   files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)" >&2; exit 3; }
+    || { R=file_list_unreadable; echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)" >&2; exit 3; }
 else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+    || { R=file_list_unreadable; echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
   head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
-  [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
+  [ "$head2" = "$headsha" ] || { R=head_moved; echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 # stamp_at_head: stamped=1 when an OWNER or MEMBER comment's whole body is a stamp at the head; returns 1 when the
@@ -188,8 +278,9 @@ stamp_at_head() {
   return 0
 }
 stamp_at_head \
-  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+  || { R=comments_unreadable; echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 if [ "$stamped" != 1 ]; then
+  R=no_stamp
   if [ -n "$hits" ]; then
     echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
     printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
@@ -209,13 +300,16 @@ fi
 # whole safety of the shortcut — see --gated-sha in the header.
 LOCAL_OK=0   # 1 only when the local gate the caller reports is of THIS head
 if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" = "$headsha" ]; then
-  echo "gate skipped: caller already cleared ${headsha:0:8}"
+  echo "gate skipped: caller already cleared ${headsha:0:8}"; GSTATE=skipped
   LOCAL_OK=1
 else
   [ -n "$GATED_SHA" ] && echo "head moved since it was gated (${GATED_SHA:0:8} → ${headsha:0:8}) — re-gating"
   # The gate's verdict is its EXIT CODE. Do not pipe it; do not read its stdout.
+  GSTATE=unknown   # until the gate's exit code is read (a signal during the gate leaves it unknown)
   bash "$GATE" "$repo" "$pr"; grc=$?
+  GSTATE=passed
   if [ "$grc" -ne 0 ]; then
+    GSTATE=refused; R=gate_refused
     echo "NOT MERGED: gate refused $repo#$pr" >&2
     # exit 4 = no check runs (a repo without CI, e.g. Actions out): the way through is a local gate, then --gated-sha at this head
     [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha $repo $pr" >&2
@@ -225,14 +319,14 @@ fi
 
 # r1 #3: the stamp again, just before the merge call (or the dry run's answer): a comment deleted or edited during the
 # gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
-stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
-[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }
+stamp_at_head || { R=comments_unreadable; echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
+[ "$stamped" = 1 ] || { R=stamp_gone; echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }
 
 if [ "$DRY" -eq 1 ]; then
   # r1 #2: the head, read last; a dry run has no sha= guard, so a head that moved is refused here (exit 3)
   head3=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head3=""
   [ "$head3" = "$headsha" ] \
-    || { echo "NOT MERGED (dry run): the head of $repo#$pr moved from ${headsha:0:8} to ${head3:0:8} during the run (or could not be read again): nothing checked holds for it" >&2; exit 3; }
+    || { R=head_moved; echo "NOT MERGED (dry run): the head of $repo#$pr moved from ${headsha:0:8} to ${head3:0:8} during the run (or could not be read again): nothing checked holds for it" >&2; exit 3; }
   echo "DRY RUN: would merge ($LABEL) $repo#$pr \"$title\" at head $headsha into $base (head branch: $branch)"
   [ "$DELETE" -eq 1 ] && echo "DRY RUN: would then delete branch $branch"
   if [ "$HAS_RC" = 1 ]; then
@@ -246,18 +340,50 @@ fi
 # turn a refusal into a MERGED line. On a refusal gh prints the raw body on stdout and "gh: <message> (HTTP <code>)" on
 # stderr; both are kept and shown (friction row 2026-11-10 22:5x: the refusal was printed, the exit was 0).
 # stderr apart from stdout, so a warning on stderr cannot stand in front of the answer
-merr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the merge answer" >&2; exit 3; }
-mout=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
-  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>"$merr_f")
-mrc=$?
+merr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { R=merge_rejected; echo "NOT MERGED: cannot make a temp file for the merge answer" >&2; exit 3; }
+INFLIGHT=merge   # from here until the answer is judged, a signal leaves the merge unknown (--json)
+mstat=""; mtyped=""
+if [ "$JSON" = 1 ]; then
+  # --json: the status line and the raw body as well (gh api -i), so the answer is judged by its HTTP status and its
+  # typed merged field (xreview r4 on #519), never by a TSV field or a substring of stderr. The decision, the exit and
+  # the human lines are main's: mout is the same TSV (the raw body on a refusal, as gh prints it), mrc gh's exit.
+  mraw=$("$GH" api -i -X PUT "repos/$repo/pulls/$pr/merge" \
+    -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" 2>"$merr_f")
+  mrc=$?
+  mraw=${mraw//$'\r'/}
+  [[ "${mraw%%$'\n'*}" =~ ^HTTP/[0-9.]+\ ([0-9][0-9][0-9])(\ |$) ]] && mstat=${BASH_REMATCH[1]}
+  mbody=$(printf '%s\n' "$mraw" | awk 'b { print } !b && $0 == "" { b = 1 }')
+  mtyped=$(printf '%s' "$mbody" | jq -r 'if (.merged | type) == "boolean" then (.merged | tostring) else "other" end' 2>/dev/null) || mtyped=other
+  if [ "$mrc" -eq 0 ]; then mout=$(printf '%s' "$mbody" | jq -r '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>/dev/null) || mout=""
+  else mout=$mbody; fi
+else
+  mout=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
+    -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>"$merr_f")
+  mrc=$?
+fi
+# the answer's class (--json): merged = HTTP 200 and the boolean true; refused = HTTP 200 and the boolean false, or one
+# of GitHub's refusals for this call (405 not mergeable, 409 the head moved, 422 invalid); anything else (202, 5xx, no
+# status, merged missing or not a boolean) is unknown: it may have merged
+mclass() {
+  if [ "$mstat" = 200 ] && [ "$mtyped" = true ]; then echo merged
+  elif { [ "$mstat" = 200 ] && [ "$mtyped" = false ]; } || [[ "$mstat" =~ ^(405|409|422)$ ]]; then echo refused
+  else echo unknown; fi
+}
 merr=$(cat "$merr_f" 2>/dev/null); rm -f "$merr_f"
 mline=${mout%%$'\n'*}
 if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
+  # only GitHub's own typed answer means "not merged" (mclass); a call killed or failed with no answer, or any other
+  # answer, may have merged on the server: unknown (--json; exit 3 all the same)
+  if [ "$(mclass)" = refused ]; then R=merge_rejected; else R=merge_result_unknown; MERGED=""; fi
+  INFLIGHT=""
   echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2
   said=$(printf '%s\n%s\n' "$mout" "$merr" | tr '\t' ' ' | grep -v '^[[:space:]]*$' | head -n 6 | cut -c1-300)
   printf '%s\n' "${said:-(nothing)}" | sed 's/^/  /' >&2
   exit 3
 fi
+# main's decision stands (exit 0, the MERGED line); --json says merged only on HTTP 200 and the boolean true
+if [ "$JSON" = 1 ] && [ "$(mclass)" != merged ]; then R=merge_result_unknown; MERGED=""; else MERGED=true; fi
+INFLIGHT=""
 msha=${mline##*$'\t'}   # the merge commit GitHub created: its own answer (a merged:true reply without one posts nothing)
 
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
@@ -293,9 +419,9 @@ fi
 
 if [ "$DELETE" -eq 1 ]; then
   if "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
-    echo "deleted branch $branch"
+    echo "deleted branch $branch"; DELETED=true
   else
-    echo "could not delete branch $branch (already gone, or protected)"
+    echo "could not delete branch $branch (already gone, or protected)"; DELETED=false
   fi
 else
   echo "kept branch $branch — pass --delete-branch to remove it."
