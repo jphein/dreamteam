@@ -153,7 +153,18 @@ base; STUB_PUT=500 run "the tool" "it blocked a read" "open"; rc=$?
 
 # 10. who
 base; WHO="" ASKWHO="ask-lane" run "the tool" "it blocked a read" "open"; [ "$(cat "$T/fx/message")" = "docs(friction): one row from ask-lane (the tool)" ] && ok "with no explicit name the lane is \$ASK_WHO" || bad "who: [$(cat "$T/fx/message" 2>/dev/null)]"
-base; WHO='ev il$(x)|name' run "the tool" "it blocked a read" "open"; case "$(cat "$T/fx/message")" in "docs(friction): one row from evilxname (the tool)") ok "the name is reduced to plain characters" ;; *) bad "who sanitised: [$(cat "$T/fx/message")]" ;; esac
+# the commit message names the filer by the lane's own rule (one helper): no WHO is fleet, never the tmux session or
+# the hostname (the git log of this public repository is public too); a WHO that is not a lane name is refused (22).
+# Main's earlier rule reduced any name to plain characters ('ev il$(x)|name' -> evilxname); that is gone on purpose.
+base; WHO='ev il$(x)|name' run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'not a lane name' "$T/err" && ok "a WHO that is not a lane name is refused for the commit name too (22, nothing sent; no reduction)" || bad "bad who message: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+mkdir -p "$T/hn"; printf '#!/usr/bin/env bash\necho leaky-host.example.lan\n' > "$T/hn/hostname"; chmod +x "$T/hn/hostname"
+base; rm -f "$T/fx/message"; WHO="" ASKWHO="" XPATH="$T/hn" run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/fx/message" 2>/dev/null)" = "docs(friction): one row from fleet (the tool)" ] && ok "no WHO: the commit message says fleet, never the host's name" || bad "message from host: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+base; rm -f "$T/fx/message"; WHO="" ASKWHO="" XPATH="$T/hn" run --closed "it misfired" "by design"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/fx/message" 2>/dev/null)" = "docs(friction): closed one row from fleet" ] && ok "…and so does a mark's commit (--closed)" || bad "closed message from host: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+base; WHO="Some.Host" run --closed "it misfired" "by design"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && ok "a mark with a WHO that is not a lane name: 22, nothing sent" || bad "closed bad who: rc=$rc"
 
 # 11. arguments
 base; run; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "no arguments: 22, no call" || bad "no args: rc=$rc"
@@ -440,7 +451,6 @@ lbase; WHO="$(printf 'a%.0s' $(seq 32))" run "the tool" "it blocked a read" "ope
 printf '#!/usr/bin/env bash\ncat -- "${!#}" >> "$FX/pd.saw"; echo "PD-SCAN ok · 0 hits"\n' > "$T/pdsaw"; chmod +x "$T/pdsaw"
 lbase; rm -f "$T/fx/pd.saw"; PDSCAN="$T/pdsaw" run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && grep -qxF "$LROW" "$T/fx/pd.saw" && ok "the personal-data pass sees the row with its Lane cell" || bad "pd saw: rc=$rc [$(cat "$T/fx/pd.saw" 2>/dev/null)]"
-base; WHO='ev il$(x)|name' run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = "$ROW" ] && ok "a ledger with no Lane column writes no lane, so the name is not judged as one" || bad "four-cell bad who: rc=$rc"
 lbase; run "the tool" "it blocked a read" "open"; WHO=other-lane run "the tool" "it blocked a read" "fixed elsewhere"; rc=$?
 [ "$rc" = 4 ] && [ "$(puts)" = 1 ] && ok "the same incident filed by another lane: still the same row (4); the lane is not part of the incident" || bad "lane dup: rc=$rc puts=$(puts)"
 lbase; printf '%s\n' '| 2026-12-01 | tool one | first | open |' '| 2026-12-01 | a \| b | second | fixed |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
