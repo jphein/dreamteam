@@ -46,6 +46,8 @@ f="$FIX/${method}_${key}.json"
 cnt="$FIX/.n_${method}_${key}"; n=$(( $(cat "$cnt" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$cnt"
 if [ -f "$f.after" ] && [ "$n" -gt "$(cat "$f.after_n")" ]; then f="$f.after"; fi
 [ -f "$f" ] || { echo "stub: no fixture for $method $path" >&2; exit 1; }
+# the signal tests: the call named by STUB_BLOCK says it was reached, then waits on a fifo until the test releases it
+if [ -n "${STUB_BLOCK:-}" ] && [ "$STUB_BLOCK" = "${method}_${key}" ]; then : > "$STUB_FIFO.reached"; read -r _ < "$STUB_FIFO"; fi
 jq -r "$jqf" < "$f"
 GHEOF
 chmod +x "$TMP/gh"
@@ -127,6 +129,10 @@ rm -f "$FIX/GET_repos_o_r_compare_main...$S25.json"                             
 pull 26 $S26 false open false feat/move main; checks $S26 "test-linux@success@completed"; stamp 26 $S26
 sed "s/$S26/2727272727272727272727272727272727272727/" "$FIX/GET_repos_o_r_pulls_26.json" > "$FIX/GET_repos_o_r_pulls_26.json.after"
 echo 2 > "$FIX/GET_repos_o_r_pulls_26.json.after_n"                                               # the third read: moved
+S27=2727272727272727272727272727272727272727; S28=2828282828282828282828282828282828282828
+pull 27 $S27 false open false feat/dd main; checks $S27 "--@@queued" "test-linux@success@completed"
+pull 28 $S28 false open false feat/utf main
+printf '{"check_runs":[{"name":"bad\xffname","conclusion":"failure","status":"completed"}]}\n' > "$FIX/GET_repos_o_r_commits_${S28}_check-runs.json"
 mkdir -p "$TMP/badjq"; REALJQ=$(command -v jq)
 cat > "$TMP/badjq/jq" <<EOF
 #!/usr/bin/env bash
@@ -135,6 +141,14 @@ case "\$*" in *'tool: "'*) exit 1 ;; esac
 exec "$REALJQ" "\$@"
 EOF
 chmod +x "$TMP/badjq/jq"
+mkdir -p "$TMP/badrowjq"
+cat > "$TMP/badrowjq/jq" <<EOF
+#!/usr/bin/env bash
+# a jq that works, except for cascade's row builder (its filter names the lane); the final object's builder works
+case "\$*" in *'lane: (\$lane'*) exit 1 ;; esac
+exec "$REALJQ" "\$@"
+EOF
+chmod +x "$TMP/badrowjq/jq"
 
 RC=0; OUT=""; JENV=()
 # a child override (DREAMTEAM_PR_GATE, DREAMTEAM_PR_MERGE) from the caller's shell must not replace the scripts under test
@@ -146,6 +160,22 @@ jok() { # jok <label> <expected rc> <jq filter>
   if [ "$RC" = "$2" ] && one && printf '%s' "$OUT" | jq -e "$3" >/dev/null 2>&1; then pass "$1"
   else fail "$1 — rc $RC (want $2): $OUT $(head -c 300 "$TMP/err")"; fi
 }
+# sigrun <signal> <call> <script> <args…>: run it until the stub blocks at <call> (METHOD_path_key), send <signal> to the
+# script, then release the call. Deterministic: the signal is sent while the script waits on that call. set -m: a
+# background job of a non-interactive shell ignores INT otherwise, and an ignored signal cannot be trapped.
+sigrun() {
+  local sig=$1 call=$2 pid i; shift 2
+  : > "$LOG"; rm -f "$FIX"/.n_* "$TMP/fifo" "$TMP/fifo.reached"; mkfifo "$TMP/fifo"; RC=0; OUT=""
+  set -m
+  env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" STUB_BLOCK="$call" STUB_FIFO="$TMP/fifo" bash "$@" > "$TMP/sig.out" 2> "$TMP/err" &
+  pid=$!
+  set +m
+  for i in $(seq 100); do [ -e "$TMP/fifo.reached" ] && break; sleep 0.1; done
+  [ -e "$TMP/fifo.reached" ] && kill -"$sig" "$pid"
+  sleep 0.2; timeout 5 sh -c 'echo go > "$1"' _ "$TMP/fifo"
+  wait "$pid"; RC=$?; OUT=$(cat "$TMP/sig.out"); rm -f "$TMP/fifo" "$TMP/fifo.reached"
+}
+signo() { case "$1" in TERM) echo 143 ;; HUP) echo 129 ;; INT) echo 130 ;; esac; }
 mkdir -p "$TMP/nojq"; printf '#!/bin/sh\nexit 127\n' > "$TMP/nojq/jq"; chmod +x "$TMP/nojq/jq"
 
 echo "── pr-gate.sh --json ─────────────────────────────────────────────"
@@ -259,6 +289,43 @@ jrun "$CASCADE" --json --dry-run o/r 22
 jok "cascade: a title with a backslash and a tab, the real title" 0 '.prs[0].title == "fix C:\\path and a\ttab"'
 jrun "$CASCADE" --json --dry-run o/r 1 999
 jok "per-PR fields reset: PR 999 unreadable after PR 1 reports no behind_by of PR 1" 3 '.stopped_at == 999 and .reason == "pr_unreadable" and .behind_by == null and .base_sha == null and (.prs | length) == 1'
+
+echo "── round 2: signals under --json, boundary fixtures ──────────────"
+# a TERM, HUP or INT reached the EXIT trap with the last command's status: an interrupted run could print ok:true
+for sig in TERM HUP INT; do
+  n=$(signo $sig)
+  sigrun $sig "GET_repos_o_r_commits_aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111_check-runs" "$GATE" --json o/r 1
+  jok "gate, $sig while reading the checks: verdict unknown, reason signal:$sig, exit $n" "$n" ".ok == false and .verdict == \"unknown\" and .reason == \"signal:$sig\" and .exit_code == $n and .sha == \"aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111\""
+  [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$GKEYS" ] && pass "gate, $sig: every key of the schema" || fail "gate $sig keys: $OUT"
+  sigrun $sig "GET_repos_o_r_pulls_1" "$MERGE" --json o/r 1
+  jok "merge, $sig before the PUT: error, signal:$sig, merged false, exit $n" "$n" ".ok == false and .outcome == \"error\" and .reason == \"signal:$sig\" and .merged == false and .exit_code == $n"
+  ! grep -q '^PUT' "$LOG" && pass "merge, $sig before the PUT: no PUT" || fail "merge $sig early: a PUT"
+  sigrun $sig "GET_repos_o_r_commits_aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111_check-runs" "$MERGE" --json o/r 1
+  jok "merge, $sig during the gate: the gate unknown, merged false, exit $n" "$n" ".ok == false and .outcome == \"error\" and .gate == \"unknown\" and .gate_exit == null and .reason == \"signal:$sig\" and .merged == false"
+  ! grep -q '^PUT' "$LOG" && pass "merge, $sig during the gate: no PUT" || fail "merge $sig gate: a PUT"
+  sigrun $sig "PUT_repos_o_r_pulls_1_merge" "$MERGE" --json o/r 1
+  jok "merge, $sig during the merge call: outcome unknown, merged null, interrupted_during_merge, exit $n" "$n" ".ok == false and .outcome == \"unknown\" and .merged == null and .reason == \"interrupted_during_merge\" and .exit_code == $n and .new_base_sha == null"
+  [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$MKEYS" ] && pass "merge, $sig: every key of the schema" || fail "merge $sig keys: $OUT"
+  sigrun $sig "GET_repos_o_r_pulls_1" "$CASCADE" --json o/r 1:lane-a
+  jok "cascade, $sig before the merge: stopped, signal:$sig, stopped at 1, no row, exit $n" "$n" ".ok == false and .outcome == \"stopped\" and .reason == \"signal:$sig\" and .stopped_at == 1 and .prs == []"
+  sigrun $sig "PUT_repos_o_r_pulls_1_merge" "$CASCADE" --json o/r 1:lane-a
+  jok "cascade, $sig during a merge: outcome unknown, interrupted_during_merge, the PR's row unknown, exit $n" "$n" ".ok == false and .outcome == \"unknown\" and .reason == \"interrupted_during_merge\" and .stopped_at == 1 and .prs == [{\"pr\":1,\"lane\":\"lane-a\",\"outcome\":\"unknown\",\"sha\":\"aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111\",\"branch\":\"feat/x\",\"base\":\"main\",\"title\":\"change 1\"}]"
+  [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$CKEYS" ] && pass "cascade, $sig: every key of the schema" || fail "cascade $sig keys: $OUT"
+done
+jrun "$MERGE" --json o/r 1;          jok "merged: merged true" 0 '.outcome == "merged" and .merged == true'
+jrun "$MERGE" --json --dry-run o/r 1; jok "a dry run: merged false" 0 '.outcome == "would_merge" and .merged == false'
+jrun "$MERGE" --json o/r 8;          jok "the merge API refuses: merged false" 3 '.reason == "merge_rejected" and .merged == false'
+: > "$LOG"; RC=0; OUT=$(env "${GHENV[@]}" PATH="$TMP/nojq:$PATH" bash "$MERGE" --json o/r 1 2>"$TMP/err") || RC=$?
+jq_ok '.reason == "no_jq" and .merged == null' && pass "merge, no jq: merged null (unknown)" || fail "merge no-jq merged: $OUT"
+xrun "$TMP/badrowjq" "$CASCADE" --json --dry-run o/r 1
+[ "$RC" = 0 ] && jq_ok '.outcome == "error" and .reason == "json_build_failed" and .exit_code == 0' && [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$CKEYS" ] \
+  && pass "cascade, only the row builder fails (the final builder works): json_build_failed, the exit code kept, never a short prs list" || fail "cascade row-build failure: rc $RC $OUT"
+JENV=(DREAMTEAM_GATE_IGNORE='--'); jrun "$GATE" --json o/r 27; JENV=()
+jok "an ignored check named -- is a name: ignored_names [\"--\"]" 0 '.verdict == "green" and .ignored == 1 and .ignored_names == ["--"] and .counted == 1'
+jrun "$CASCADE" --json --dry-run o/r '1:a"b\c'
+jok "a lane holding a quote and a backslash: the lane whole" 0 '(.prs | length) == 1 and .prs[0].lane == "a\"b\\c"'
+jrun "$GATE" --json o/r 28
+jok "a check name with invalid UTF-8: one valid object, the byte as U+FFFD" 1 '.verdict == "not_green" and .failing == [{"name":"bad\ufffdname","conclusion":"failure","status":"completed"}]'
 
 echo "── without --json: byte-identical to main's scripts ──────────────"
 GITDIR="${PR_JSON_GIT:-$ROOT}"   # where main's copy is read from (a test run on a copy of the tree points it at a checkout)
