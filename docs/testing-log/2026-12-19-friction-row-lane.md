@@ -136,6 +136,32 @@ Fixed by structure, not by case (two rounds left):
 - **The real ledger** (main's file through the stub gh): unchanged by this round. The migration dry run gives 22 with 83
   row problems, none structural; --by-lane: unparsed 83; row mode files with the warning; no PUT.
 
+## Round 5 (xreview, DO-NOT-MERGE at 2a146f2), 2026-12-25
+The last round (6 of 6). Every item fixed, the note too, then a self-review of the five write paths:
+- **HTML comments:** a `<!--` anywhere before or inside the ledger table is structural (22): what a comment hides
+  cannot be read safely. After the table, a ledger-shaped line inside one refuses like any other. No row written (a new
+  row, a mark, a migrated row) may hold `<!--`, because every later run would refuse the ledger on it.
+- **An empty Fix cell:** Lane is placed, Fix read (infer) and the marks' Fix cell found by the parsed cell boundaries
+  (UPOS), never by " | " text. `| d | t | w | |` gets `| d | t | w | lane | |`, and a mark there is `; <mark>`.
+- **The migration checks every row it rewrites:** lp_rowcheck refuses control bytes, so a row with a CR, a tab inside
+  a cell, another C0 byte or DEL refuses the whole run, on a read after a 409 too.
+- **A batch with the same incident twice** (date, tool, what happened, trimmed cells) is refused (22) before any write.
+- **--out:** the time is read and checked first (date's status and an ISO match; else 3, the last file kept). A
+  directory, or a link to one, is refused (22). The rename is mv -T, so a directory appearing after the check makes mv
+  fail (3) rather than receive the file.
+- **Prefixed tables, pinned:** a quoted (> ) or listed (- , * , 1. ) table is never the ledger and never ambiguity (GitHub
+  renders it inside the quote or item); a four-blank-indented header (a code block) refuses.
+- **Self-review findings, fixed red first:** a new row or mark text holding `<!--` was written; the three marks
+  refused any row whose Fix cell was empty (the mark was appended by text position: refused as mixed delimiters, never
+  misplaced). Two pins for defences no test reached: date printing a valid time but failing, and a directory racing the
+  --out check (a stub mv that makes it).
+- **Red** 82f681c: 16 of 339 fail on 2a146f2; the rest pin the nearest variants and the prefix policy. Self-review red
+  573386f: 2 of 341 (`<!--` written), then 4 of 345 (marks on an empty Fix). Fix 5562e59. Green: 347 passed, 0 failed.
+- **Mutants:** 28 on this round's code (15 new: comments, the written-row comment check, Lane and Fix by cells, the row check's control bytes, the batch repeat, date status and shape, the directory and mv -T, the marks' split and an empty Fix; 4 re-anchored; 9 existing ones on rewritten code), each on a copy under ionice: 28 red, 0 survived. All 157 mutants of the file apply (anchor check).
+- **The real ledger** (main's file, read through gh, dry runs only): migration 22 with 83 row problems, none
+  structural; --by-lane: unparsed 83, 11 lanes; row mode files with the misfit warning; --count shipped=371 rows=1060;
+  no PUT.
+
 ## Not verified
 - The move has not run on main yet; it runs once after the merge, by hand, with `--dry-run` first.
 - A row written by an old copy of the script (a host whose tree is not yet aligned) after the move has four cells. The
