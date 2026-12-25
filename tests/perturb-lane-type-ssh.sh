@@ -45,8 +45,8 @@ mutant "S10 the local copy typed instead (ssh skipped)" '[ -n "$REMOTE" ] && do_
 mutant "S11 the remote's stderr read for the verdict" '  done < "$1"' '  done < <(cat "$1" "$err")'
 mutant "S12 --exit not forwarded as --exit" 'elif [ "$exitmode" = 1 ]; then args=(--exit "$sess")' 'elif [ "$exitmode" = 1 ]; then args=("$sess" "$text")'
 mutant "S13 a non-numeric ssh timeout accepted" '[[ "$tmo" =~ ^[0-9]+$ ]] && [ "$tmo" -gt 0 ] ||' 'true ||'
-mutant "S14 the verdict not bound to the session" '"lane-type: $sess (%"' '"lane-type: "*" (%"'
-mutant "S15 the verdict not bound to the operation" '"): $2: "*' '"): "*": "*'
+mutant "S14 the verdict not bound to the session" '    [[ "$l" == "lane-type: $sess "* ]] || continue' '    [[ "$l" == "lane-type: "* ]] || continue; l="lane-type: $sess ${l#lane-type: * }"'
+mutant "S15 the verdict not bound to the operation" 'rest re="^\(%[0-9]+\): $2: "' 'rest re="^\(%[0-9]+\): (submitted|exited): "'
 mutant "S16 an unterminated verdict line accepted" '  while IFS= read -r l; do ' '  while IFS= read -r l || [ -n "$l" ]; do '
 mutant "S17 a verdict accepted despite a nonzero remote status" 'if [ "$rc" = 0 ] && verdict_ok "$out" "$want"; then' 'if verdict_ok "$out" "$want"; then'
 mutant "S18 the session name not validated" '[[ "$sess" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] ||' 'true ||'
@@ -56,6 +56,11 @@ mutant "S21 no kill-after grace" 'timeout -k 5 "$tmo" ssh' 'timeout "$tmo" ssh'
 mutant "S22 an odd remote status or a missing script exits 0" '    *)   echo "lane-type: $sess@$REMOTE: NOT submitted: the remote run exited' '    *) exit 0 ;;
     97) echo "lane-type: $sess@$REMOTE: NOT submitted: the remote run exited'
 mutant "S23 exit 0 with no verdict line exits 0" "so the order counts as not sent: \$(head -c 300 \"\$out\" \"\$err\" | tr '\\n' ' ')\" >&2; rm -f \"\$out\" \"\$err\"; exit 3 ;;" "so the order counts as not sent: \$(head -c 300 \"\$out\" \"\$err\" | tr '\\n' ' ')\" >&2; rm -f \"\$out\" \"\$err\"; exit 0 ;;"
+mutant "S24 the loose glob restored" '    [[ "$rest" =~ $re ]] && return 0' '    [[ "$l" == "lane-type: $sess (%"[0-9]*"): $2: "* ]] && return 0'
+mutant "S25 the verdict regex not anchored at its start" 'rest re="^\(%[0-9]+\): $2: "' 'rest re="\(%[0-9]+\): $2: "'
+mutant "S26 an empty pane id accepted" 'rest re="^\(%[0-9]+\): $2: "' 'rest re="^\(%[0-9]*\): $2: "'
+mutant "S27 the pane id not closed by a parenthesis" 'rest re="^\(%[0-9]+\): $2: "' 'rest re="^\(%[0-9]+.*: $2: "'
+mutant "S28 the session name as a regex (a dot is a wildcard)" '    [[ "$l" == "lane-type: $sess "* ]] || continue     # the session as a LITERAL prefix (no glob, no regex: dots in a name are dots)' '    [[ "$l" =~ ^lane-type:\ $sess\  ]] || continue; l="lane-type: $sess ${l#lane-type: * }"'
 # a stand-in that says nothing and exits 0
 printf '#!/bin/bash\nexit 0\n' > "$work/stub.sh"
 if LANE_TYPE_UNDER_TEST="$work/stub.sh" bash "$T" > "$work/stub.log" 2>&1; then echo "GREEN (not caught): a do-nothing stand-in"; bad=1

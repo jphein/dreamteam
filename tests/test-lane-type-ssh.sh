@@ -49,6 +49,12 @@ case "$(cat "$S/remote_mode")" in
   submit4exit) echo "lane-type: $2 (%7): submitted: x"; exit 0 ;;
   prefix)    echo "lane-type: x$1 (%7): submitted: x"; exit 0 ;;
   nopane)    echo "lane-type: $1 (%x): submitted: x"; exit 0 ;;
+  trail7)    echo "lane-type: $1 (%7garbage): submitted: x"; exit 0 ;;
+  nested)    echo "lane-type: $1 (%7): exited: junk (%8): submitted: x"; exit 0 ;;
+  emptypane) echo "lane-type: $1 (%): submitted: x"; exit 0 ;;
+  spacepane) echo "lane-type: $1 (%7 ): submitted: x"; exit 0 ;;
+  midjunk)   echo "lane-type: $1 junk (%7): submitted: x"; exit 0 ;;
+  dotname)   echo "lane-type: lane-a (%7): submitted: x"; exit 0 ;;
   exited)    echo "lane-type: $2 (%7): exited: session abcd1234 ended (pid 1)"; exit 0 ;;
   notsub)    echo "lane-type: $1 (%7): NOT submitted: the text is still in the input box after two Enters; box: x" >&2; exit 3 ;;
   silent0)   exit 0 ;;
@@ -119,6 +125,12 @@ run ok prefix --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && ok "a session name that only ends with ours is not ours: exit 3" || bad "prefix: rc=$RC"
 run ok nopane --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && ok "a verdict with no pane id is not a verdict: exit 3" || bad "nopane: rc=$RC"
+for m in trail7 nested emptypane spacepane midjunk; do
+  run ok $m --host HOST1 lane-a "hello"
+  [ "$RC" = 3 ] && ok "$m: a malformed verdict line with exit 0 is not a verdict: exit 3" || bad "$m: rc=$RC out=$OUT"
+done
+run ok dotname --host HOST1 lane.a "hello"
+[ "$RC" = 3 ] && ok "a dot in the session name is a literal dot, not a wildcard: exit 3" || bad "dotname: rc=$RC"
 run ok exited4sub --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && ok "a submit never accepts an exited: verdict: exit 3" || bad "exited4sub: rc=$RC"
 run ok submit4exit --host HOST1 --exit lane-a

@@ -71,9 +71,11 @@ sq() { local s=$1; printf "'%s'" "${s//\'/\'\\\'\'}"; }
 # verdict_ok FILE WORD: the FILE (the remote's stdout) holds a COMPLETE line (newline-terminated) of the form
 # `lane-type: <this session> (%<pane>): <WORD>: …` for the session and the operation that were asked for. An unterminated last line is not a verdict.
 verdict_ok() {
-  local l
+  local l rest re="^\(%[0-9]+\): $2: "           # the pane id is %digits and nothing else; the operation word is the one asked for
   while IFS= read -r l; do                       # read fails on a last line with no newline, so an unterminated line is never tested
-    [[ "$l" == "lane-type: $sess (%"[0-9]*"): $2: "* ]] && return 0
+    [[ "$l" == "lane-type: $sess "* ]] || continue     # the session as a LITERAL prefix (no glob, no regex: dots in a name are dots)
+    rest=${l#"lane-type: $sess "}
+    [[ "$rest" =~ $re ]] && return 0
   done < "$1"
   return 1
 }
