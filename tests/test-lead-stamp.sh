@@ -512,7 +512,7 @@ ok "r2#2: a ruling read-back that answers a JSON list is exit 4, not a crash (rc
 # THE CONDITION TRAVELS WITH THE STAMP (Flow 343a0ea8, 2026-12-25): a guard PR's ruling said "merge via pr-merge.sh after
 # the full suite's line at <sha>", the stamp mail said only "merge --gated-sha", and the merge went first. The mail now
 # quotes the newest trusted ruling's condition: the sentence that starts at the word "merge" in the ruling's body.
-RUL=$(printf '**Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n\nGuard class (a hook log). Evidence: suites pass; gitleaks 0. Guard class keeps the full suite at head: merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (gpu1 queue, or the first host free). The lead aligns after. Stamp.')
+RUL=$(printf '**Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n\nGuard class (a hook log). Evidence: xreview r2 MERGE (rounds 2); suites pass; gitleaks 0. Guard class keeps the full suite at head: merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (gpu1 queue, or the first host free). The lead aligns after. Stamp.')
 COND='merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (gpu1 queue, or the first host free).'
 WANTC=$(printf 'send\tlane@hostb\tstamped o/r#7 at %s: merge --gated-sha · condition (ruling 7300000009): "%s"' "$HEAD" "$COND")
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL"
