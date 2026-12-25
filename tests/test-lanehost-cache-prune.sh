@@ -280,5 +280,10 @@ bash "$MARK" "$WT/plain-dir" realmwatch > /dev/null 2>&1; r1=$?; bash "$MARK" "$
 bash "$MARK" "$WT/a-link" realmwatch > /dev/null 2>&1; r3=$?
 [ "$r1" = 2 ] && [ "$r2" = 2 ] && [ "$r3" = 2 ] && ok "13.12 the marker refuses a plain dir, a bad owner, a symlinked clone" || bad "13.12 rc $r1 $r2 $r3"
 
+# 5, its race: a process exiting while it is read (a zombie: its links read ENOENT) is gone, not unreadable
+setup; ( sleep 0.1 & exec sleep 300 ) & ZP=$!; sleep 0.5
+zst=$(ps -o stat= --ppid "$ZP" 2>/dev/null | tr -d ' '); busy_on; run --commit; busy_off; kill "$ZP" 2>/dev/null; wait "$ZP" 2>/dev/null
+[[ "$zst" == Z* ]] && ! has eligible && [[ "$LINE" != *"could not be read"* ]] && ok "13.13 a zombie of this user (links read ENOENT) is not unreadable" || bad "13.13 zombie=$zst line: $LINE"
+
 echo "--- $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

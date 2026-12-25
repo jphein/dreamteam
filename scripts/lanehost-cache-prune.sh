@@ -89,33 +89,42 @@ gib() { awk -v b="$1" 'BEGIN { printf "%.1f", int(b / 1073741824 * 10) / 10 }'; 
 NONDUMP="systemd (sd-pam) sshd sshd-session ssh-agent gpg-agent"
 declare -A held=()
 unobs=0 unobs_who=""
+unread() {   # unread <pid dir> <path>: count a link of this process that could not be read, unless it holds nothing
+  local p="$1" c="" st=""
+  [ -d "$p" ] || return 0                                        # the process is gone
+  read -r st < "$p/stat" 2>/dev/null || true; st=${st##*) }; st=${st%% *}
+  [ "$st" = Z ] || [ "$st" = X ] && return 0                     # a zombie holds nothing (its fd dir reads EACCES)
+  [[ "$(LC_ALL=C stat -L -- "$2" 2>&1 > /dev/null)" == *"No such file or directory"* ]] && return 0   # exiting, an fd closed
+  read -r c < "$p/comm" 2>/dev/null || true
+  case " $NONDUMP " in *" $c "*) [ -n "$c" ] && return 0 ;; esac
+  unobs=$((unobs+1)); [ -n "$unobs_who" ] || unobs_who="${c:-?} pid ${p##*/}"
+}
 scan_proc() {   # scan_proc <prefix> [record] → unobs; 0 when something holds prefix; with "record", fills held[]
   # One find for every process of this user (a fork per link was ~6000 forks a scan on serialhub). find prints each
-  # link with its target; an empty target is a link it could not read (the kernel hides a non-dumpable process's), and
-  # an fd directory it could not list comes on stderr. A path that vanished meanwhile (No such file) is not unreadable.
-  local p t x c pid line hit=1 args=()
+  # link with its target; an empty target is a link it could not read, and an fd directory it could not list comes on
+  # stderr, read apart (merged, find's errors land inside its lines). unread() decides which of those count.
+  local p t x line out errf hit=1 args=()
   for p in "$PROC"/[0-9]*; do [ -O "$p" ] && args+=("$p/cwd" "$p/root" "$p/fd"); done
   [ ${#args[@]} -gt 0 ] || return 1
+  errf=$(mktemp) || { unobs=$((unobs+1)); unobs_who="no temp file for the scan"; return 1; }
+  out=$(LC_ALL=C find "${args[@]}" -maxdepth 1 -printf '%p\t%l\n' 2> "$errf")
   while IFS= read -r line; do
-    if [[ "$line" == "find: '"* ]]; then
-      [[ "$line" == *"No such file or directory"* ]] && continue
-      x=${line#"find: '"}; x=${x%%"': "*}
-      [[ "$x" == */fd ]] || continue          # a cwd or root it could not read also prints its line: counted there
-      p=${x%/fd}
-    else
-      x=${line%%$'\t'*}; t=${line#*$'\t'}
-      [[ "$x" == "$line" || "$x" == */fd ]] && continue
-      if [ -n "$t" ]; then
-        case "$t" in "$1"|"$1"/*) hit=0; if [ "${2-}" = record ]; then t=${t#"$1"/}; held["${t%%/*}"]=1; fi ;; esac
-        continue
-      fi
-      p=${x%/*}; [[ "$p" == */fd ]] && p=${p%/fd}
+    x=${line%%$'\t'*}; t=${line#*$'\t'}
+    [[ -z "$line" || "$x" == "$line" || "$x" == */fd ]] && continue
+    if [ -n "$t" ]; then
+      case "$t" in "$1"|"$1"/*) hit=0; if [ "${2-}" = record ]; then t=${t#"$1"/}; held["${t%%/*}"]=1; fi ;; esac
+      continue
     fi
-    [ -d "$p" ] || continue                   # the process is gone: nothing to read
-    c=""; read -r c < "$p/comm" 2>/dev/null || true
-    case " $NONDUMP " in *" $c "*) [ -n "$c" ] && continue ;; esac
-    pid=${p##*/}; unobs=$((unobs+1)); [ -n "$unobs_who" ] || unobs_who="${c:-?} pid $pid"
-  done < <(LC_ALL=C find "${args[@]}" -maxdepth 1 -printf '%p\t%l\n' 2>&1)
+    p=${x%/*}; [[ "$p" == */fd ]] && p=${p%/fd}
+    unread "$p" "$x"
+  done <<< "$out"
+  while IFS= read -r line; do                 # find: '<path>': <error>
+    [[ "$line" == "find: '"*"/fd': "* ]] || continue   # a cwd or root it could not read printed its line: counted above
+    [[ "$line" == *"No such file or directory"* ]] && continue
+    x=${line#"find: '"}; x=${x%%"': "*}
+    unread "${x%/fd}" "$x"
+  done < "$errf"
+  rm -f -- "$errf"
   return $hit
 }
 scan_proc "$WT" record || true

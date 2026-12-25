@@ -63,6 +63,7 @@ m "a failed rev-list is pushed"       $S '2>/dev/null) || return 0   # failed = 
 # no mutant for "a failed ls-remote is pushed" alone: its tip list is then empty, and no tip is not pushed (equivalent)
 m "the dry run prunes refs"           $S '[ "$commit" = 1 ] && prune=(--prune)' 'prune=(--prune)'
 m "an unreadable process is ok"       $S '[ "$unobs" = 0 ] || {' 'true || {'
+m "a zombie is unreadable"           $S '  [ "$st" = Z ] || [ "$st" = X ] && return 0' '  false && return 0'
 m "no session daemon is excused"      $S 'NONDUMP="systemd (sd-pam) sshd sshd-session ssh-agent gpg-agent"' 'NONDUMP=""'
 m "a symlinked ancestor is followed"  $S '    [ -d "$p" ] && [ ! -L "$p" ] || return 1' '    [ -d "$p" ] || return 1'
 # no mutant for the work dir's device:inode recheck: a swapped work dir is a symlink, which the walk above refuses (equivalent here)
