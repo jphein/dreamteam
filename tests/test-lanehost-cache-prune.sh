@@ -203,5 +203,13 @@ pyhas "run-999999996-$D" && ok "11.5 a run dir a process holds is kept" || bad "
 pyhas "not-a-run" && [ -e "$TMP/elsewhere/keepme" ] && pyhas "run-999999995-$D" && ok "11.6 a dir not named run-<pid>-<epoch>, and a symlink, are never touched" || bad "11.6 touched a non-run entry"
 grep -qE "^removed $TMP/pyt/realmwatch/run-999999999-$D \([0-9]+ KiB, pytest run of pid 999999999, gone\)$" "$TMP/out" && ok "11.7 the removal is printed" || bad "11.7 out: $(grep '^removed' "$TMP/out" | head -3)"
 
+# --- 12. a commit on a local branch that is not checked out keeps the clone (HEAD alone is not the whole clone) -----
+# every case above has its unpushed commit at HEAD, so the --branches check had no case of its own (mutant stayed green)
+setup; clone side-branch; git -C "$WT/side-branch" switch -q -c side; echo s > "$WT/side-branch/s"
+  git -C "$WT/side-branch" add s; git -C "$WT/side-branch" commit -qm side; git -C "$WT/side-branch" switch -q -
+old "$WT/side-branch"; run --commit
+has side-branch && ok "12.1 a commit on another local branch keeps the clone" || bad "12.1 removed a clone whose side branch was never pushed"
+[[ "$LINE" == *"unpushed 4"* ]] && ok "12.2 it counts as unpushed" || bad "12.2 line: $LINE"
+
 echo "--- $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
