@@ -36,6 +36,7 @@ die() { echo "ship: $*; nothing committed" >&2; exit 1; }
 case "$REPO$STAGE$BRANCH" in *CHANGE-ME*) echo "ship: fill in the CONFIG block (REPO, STAGE, BRANCH)" >&2; exit 2 ;; esac
 # STAGE and MSG_FILE are made absolute ONCE, here, before the synced check: the very values checked below are the ones
 # used after the cd into REPO (a relative path would be checked in one dir and read in another). No cd until then.
+# So a relative SHIP_STAGE or SHIP_MSG_FILE is relative to the caller's working directory, never to REPO.
 case $STAGE in /*) ;; *) STAGE="$PWD/$STAGE" ;; esac
 case $MSG_FILE in /*) ;; *) MSG_FILE="$PWD/$MSG_FILE" ;; esac
 # The stage and the commit message are per-run working state: under a synced tree every rewrite is copied to every
@@ -65,7 +66,11 @@ synced_path() {  # 0 synced (or the helper refuses) · 1 not synced · 2 a path 
   local p r1 r2
   p=$(strict_path "$1") && r1=$(strict_path "$HOME/Projects") && r2=$(strict_path "$HOME/.claude") || return 2
   [ -n "$p" ] && [ -n "$r1" ] && [ -n "$r2" ] || return 2
-  case "$p/" in "$r1"/*|"$r2"/*) return 0 ;; esac
+  # the boundary slash goes on the root with its own trailing slash stripped, so a root of / is "" + "/*" (everything
+  # is under it), never "//*" (nothing is). Stripped into variables first: bash 5.3 does not apply ${r%/} written
+  # inside a case pattern (measured: r=/ there gave no match, the same value from a variable did).
+  local b1=${r1%/} b2=${r2%/}
+  case "$p/" in "$b1"/*|"$b2"/*) return 0 ;; esac
   return 1
 }
 [ -x "$LANE_WORKDIR" ] || echo "ship: lane-workdir.sh not found at $LANE_WORKDIR: only ~/Projects and ~/.claude are checked; configured sync folders are not checked" >&2

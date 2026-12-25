@@ -130,6 +130,33 @@ def read_config(c: str) -> list[str]:
     return out
 
 
+def config_present(c: str) -> bool:
+    """True when the config file c is there, False when it is truly absent. Absent means a component of the path does
+    not exist at all (lstat: ENOENT), or one is a plain file where a dir goes (ENOTDIR). A dangling symlink, the file
+    itself or any dir on the way, is refused: it names a config that should be there (a broken link is never "no
+    config"), as is anything that cannot be told (an unreadable dir, a loop). Walks from / with lstat, so every link
+    on the way is seen and checked to resolve."""
+    cur = "/"
+    for comp in [x for x in c.split("/") if x not in ("", ".")]:
+        nxt = os.path.join(cur, comp)
+        try:
+            st = os.lstat(nxt)
+        except (FileNotFoundError, NotADirectoryError):
+            return False                        # truly absent (everything before it resolved)
+        except OSError as e:
+            raise Refuse(f"cannot tell whether the Syncthing config {c} exists ({e.strerror})")
+        if stat.S_ISLNK(st.st_mode):
+            try:
+                os.stat(nxt)
+            except (FileNotFoundError, NotADirectoryError):
+                raise Refuse(f"the Syncthing config {c} is behind a dangling symlink ({nxt}): "
+                             "a broken link is not 'no config'")
+            except OSError as e:
+                raise Refuse(f"cannot tell whether the Syncthing config {c} exists ({nxt}: {e.strerror})")
+        cur = nxt
+    return True
+
+
 def synced_roots(state_home: str) -> list[str]:
     roots = [os.path.join(home(), "Projects"), os.path.join(home(), ".claude")]
     if "LANE_WORKDIR_SYNCTHING_CONFIG" in os.environ:   # set means set: an empty value is refused, not "unset"
@@ -143,13 +170,8 @@ def synced_roots(state_home: str) -> list[str]:
         cfgs.append(os.path.join(xdg("XDG_CONFIG_HOME", ".config"), "syncthing", "config.xml"))
         found = []
         for c in cfgs:
-            try:
-                os.stat(c)
-            except (FileNotFoundError, NotADirectoryError):
-                continue                        # truly absent
-            except OSError as e:                # cannot tell (an unreadable dir on the way): not "no config"
-                raise Refuse(f"cannot tell whether the Syncthing config {c} exists ({e.strerror})")
-            found.append(c)
+            if config_present(c):               # absent vs dangling vs cannot tell: see config_present
+                found.append(c)
         if not found:
             print("lane-workdir: no Syncthing config found; the synced roots are ~/Projects and ~/.claude only",
                   file=sys.stderr)

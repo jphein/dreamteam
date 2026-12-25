@@ -35,7 +35,7 @@ mutant "template: the synced check dropped" "$ROOT/scripts/ship-template.sh" \
 mutant "template: the helper's verdict inverted" "$ROOT/scripts/ship-template.sh" \
   '"$LANE_WORKDIR" --check "$1" && return 1; return 0' '"$LANE_WORKDIR" --check "$1" && return 0; return 1' SHIP_TEMPLATE_SH
 mutant "template: the built-in check dropped" "$ROOT/scripts/ship-template.sh" \
-  'case "$p/" in "$r1"/*|"$r2"/*) return 0 ;; esac' ':' SHIP_TEMPLATE_SH
+  'case "$p/" in "$b1"/*|"$b2"/*) return 0 ;; esac' ':' SHIP_TEMPLATE_SH
 mutant "template: a failed realpath passes" "$ROOT/scripts/ship-template.sh" \
   '"$HOME/.claude") || return 2' '"$HOME/.claude") || return 1' SHIP_TEMPLATE_SH
 mutant "template: the no-helper warning dropped" "$ROOT/scripts/ship-template.sh" \
@@ -52,4 +52,6 @@ mutant "template: a relative STAGE not made absolute" "$ROOT/scripts/ship-templa
   'case $STAGE in /*) ;; *) STAGE="$PWD/$STAGE" ;; esac' ':' SHIP_TEMPLATE_SH
 mutant "template: a newline in a given path not refused" "$ROOT/scripts/ship-template.sh" \
   'case $p in *"$nl"*) return 1 ;; esac' ':' SHIP_TEMPLATE_SH
+mutant "template: a root's trailing slash kept (a root of / matches nothing)" "$ROOT/scripts/ship-template.sh" \
+  'local b1=${r1%/} b2=${r2%/}' 'local b1=$r1 b2=$r2' SHIP_TEMPLATE_SH
 exit "$status"

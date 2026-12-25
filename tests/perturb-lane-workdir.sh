@@ -34,9 +34,11 @@ mutant "the no-config warning dropped" '        if not found:' '        if False
 mutant "the state dir is not checked" 'if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o022:' 'if False:'
 mutant "dir identity not compared after the walk" 'if (now.st_dev, now.st_ino) != walked:' 'if False:'
 mutant "an uninterpretable folder is dropped" '        if not os.path.isabs(p):' '        if not os.path.isabs(p) and False:'
-mutant "a stat error on a config counts as absent" '            except OSError as e:                # cannot tell' '            except PermissionError:
-                continue
-            except OSError as e:                # cannot tell'
+mutant "a stat error on a config counts as absent" '            return False                        # truly absent (everything before it resolved)
+        except OSError as e:' '            return False                        # truly absent (everything before it resolved)
+        except PermissionError:
+            return False
+        except OSError as e:'
 mutant "an empty override counts as unset" 'if "LANE_WORKDIR_SYNCTHING_CONFIG" in os.environ:' 'if os.environ.get("LANE_WORKDIR_SYNCTHING_CONFIG"):'
 mutant "resolution not strict" 'r = os.path.realpath(cur, strict=True)' 'r = os.path.realpath(cur)'
 mutant "a relative XDG value falls back silently" 'raise Refuse(f"{var}={v!r} is not an absolute path")' 'return os.path.join(home(), default)'
@@ -45,6 +47,8 @@ mutant "a '..' after a missing name accepted" 'if ".." in tail:' 'if False:'
 mutant "an old Python not refused" 'if ver < (3, 10):' 'if False:'
 mutant "XDG_CONFIG_HOME not validated under an override" '        xdg("XDG_CONFIG_HOME", ".config")       # validated' '        pass       # validated'
 mutant "--check does not resolve the state dir" '        resolve(state_home)                     # as strict' '        pass                     # as strict'
+mutant "a dangling link on the way to the default config read as absent" 'raise Refuse(f"the Syncthing config {c} is behind' 'return False; (f"the Syncthing config {c} is behind'
+mutant "the config walk follows links (stat, not lstat)" '            st = os.lstat(nxt)' '            st = os.stat(nxt)'
 # the shell wrapper's own version check (round 5): on a copy of scripts/, the probe made always true
 d="$TMP/m"; rm -rf "$d"; mkdir -p "$d"; cp -r "$ROOT/scripts" "$d/scripts"
 if python3 -I -c 'import sys; p,o,n=sys.argv[1:4]; s=open(p).read(); assert s.count(o)==1; open(p,"w").write(s.replace(o,n))' "$d/scripts/lane-workdir.sh" \

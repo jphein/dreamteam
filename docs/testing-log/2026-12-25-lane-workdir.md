@@ -47,7 +47,17 @@ $HOME.
   `sync<newline>`, a stage under it and a stage elsewhere both 2 (the root cannot be established); a message path with a
   newline in it 2. STAGE and MSG_FILE are made absolute once (ship-template.sh lines 39-40), checked (72), and the same
   values used after the only cd, into REPO (88: 84/86 read them before it, 96/106/119 after); a relative SHIP_STAGE run
-  from another dir commits that dir's files.
+  from another dir commits that dir's files (so a relative SHIP_STAGE or SHIP_MSG_FILE is relative to the caller's
+  working directory, never to REPO; the template says so).
+- round 6: a synced root that resolves to `/` (~/Projects a symlink to /) makes every stage synced in the no-helper
+  fallback (2): the boundary slash goes on the root with its trailing slash stripped, so `/` gives `/*`, never `//*`.
+  The strip is done into variables first: bash 5.3 did not apply `${r%/}` written inside the case pattern (measured).
+  A dangling default config is not "no config": `config_present` walks the path from / with lstat, so the config
+  itself a dangling symlink, or a dangling dir on the way to it (~/.config/syncthing, the state dir's syncthing),
+  is 22, said, no dir made; control: a live symlinked config dir with no config.xml in it is still "no config".
+  Grep of the whole change for the same two shapes: `under()` already strips before its boundary (`rstrip("/") +
+  "/"`, plus equality), `resolve()` already tells absent from dangling by lstat, the template's walk by `[ -e ] ||
+  [ -L ]`, W4 is a text match; no other site.
 
 **Mutants (all red):** synced result made, config folders not read, names unchecked, '..' before symlinks, symlinks
 followed in the walk, existing wide dir accepted, unparseable config skipped, unexpected root accepted, no-config warning
@@ -57,7 +67,12 @@ symlink accepted, a '..' after a missing name accepted, an old Python not refuse
 an override, --check not resolving the state dir; W4 off, template synced check dropped, helper verdict inverted, built-in check
 dropped, a failed realpath passes, the no-helper warning dropped, a missing name below an unsearchable dir accepted, a
 lenient realpath -m in the fallback; round 5: the sentinel dropped, a resolved name with a newline accepted, a newline
-in a given path not refused, a relative STAGE not made absolute, the wrapper's version check dropped.
+in a given path not refused, a relative STAGE not made absolute, the wrapper's version check dropped; round 6: a root's trailing slash kept, a dangling link on the way to the config
+read as absent, the config walk following links (stat, not lstat); two anchors moved with the code (the stat error on a
+config, the built-in check) and still go red.
+
+**Red on 3ed8808 (8f82db2, tests only):** 4 FAIL: the dangling config, ancestor and state-dir ancestor (3), the root of
+/ (1).
 
 **Red on c88d54d (ad5fb57, tests only):** 4 FAIL: the wrapper check (1), the newline root under/elsewhere (2), the
 relative stage (1). The newline-in-a-given-path test was added with the fix: dropping that input check survived until
