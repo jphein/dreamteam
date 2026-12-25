@@ -49,5 +49,16 @@ grep -q 'trusted_tmp_parent "${TMPDIR:-/tmp}"' "$S" && ok "the push-mux suite bu
 grep -q 'mktemp -d "${TMPDIR:-/tmp}/' "$S" && bad "the push-mux suite still makes its base straight under TMPDIR" \
   || ok "no base made straight under TMPDIR in the push-mux suite"
 
+# the fixtures never trust the HOME they are given (Flow 4ea25294): the suite itself, run with HOME under a
+# group-writable ancestor this case builds (as a gate's job dir under umask 0002 is), still passes every case
+if [ -z "${TRUSTED_TMP_INNER:-}" ]; then
+  mkdir -m 775 "$P/g775"; mkdir -m 700 "$P/g775/h"; mkdir -m 700 "$P/g775/h/.cache"
+  o=$(HOME="$P/g775/h" TRUSTED_TMP_INNER=1 bash "$0" 2>&1); rc=$?
+  case "$rc:$o" in
+    "0:"*"trusted-tmp: "*" passed, 0 failed"*) ok "the suite run with HOME under a 0775 ancestor still passes every case" ;;
+    *) bad "HOME under a 0775 ancestor: rc $rc: $(printf '%s\n' "$o" | grep -E '^FAIL|passed' | tr '\n' ' ')" ;;
+  esac
+fi
+
 echo "trusted-tmp: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
