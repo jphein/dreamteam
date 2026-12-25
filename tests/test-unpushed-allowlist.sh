@@ -427,6 +427,17 @@ done
 mkdir -p "$T/numcwd" && : > "$T/numcwd/1" && : > "$T/numcwd/2"; printf '#!/bin/sh\necho ran >> "%s/suite.ran"\nexit 0\n' "$T" > "$RT/tests/test-unpushed-commits.sh"; rm -f "${T:?}/suite.ran"
 ( export PERTURB_ONLY='*'; cd "$T/numcwd" && TMPDIR="$T" timeout 60 bash "$RT/tests/perturb-unpushed-allowlist.sh" > "$T/rn.out" 2>&1 ); rc=$?
 [ "$rc" = 2 ] && grep -q "refused, nothing was run" "$T/rn.out" && [ ! -e "$T/suite.ran" ] && ok || bad "runner control: PERTURB_ONLY='*' in a numeric-only cwd was not refused with no suite run (rc $rc, suite ran: $([ -e "$T/suite.ran" ] && echo yes || echo no)): $(tail -2 "$T/rn.out")"
+# the value is split whole, not line by line: a valid selection across lines runs every id, and a valid first line followed by
+# an invalid token is refused with no suite run
+( export PERTURB_ONLY=$'1\n2'; runner ); rc=$?
+[ "$rc" = 0 ] && grep -q "red 2 " "$T/rn.out" && ok || bad "runner control: a two-line selection did not run both ids (rc $rc): $(tail -3 "$T/rn.out")"
+( export PERTURB_ONLY=$'1\t2 \n'; runner ); rc=$?
+[ "$rc" = 0 ] && grep -q "red 2 " "$T/rn.out" && ok || bad "runner control: tab, space and a trailing newline are separators (rc $rc): $(tail -3 "$T/rn.out")"
+rm -f "${T:?}/suite.ran"; printf '#!/bin/sh\necho ran >> "%s/suite.ran"\nexit 0\n' "$T" > "$RT/tests/test-unpushed-commits.sh"
+for badml in $'1\njunk' $'1\n3' $'1\n0' $'1\n*'; do
+  ( export PERTURB_ONLY="$badml"; runner ); rc=$?
+  [ "$rc" = 2 ] && grep -q "refused, nothing was run" "$T/rn.out" && [ ! -e "$T/suite.ran" ] && ok || bad "runner control: a valid first line then an invalid token ($(printf '%s' "$badml" | tr '\n' '|')) was not refused with no suite run (rc $rc, suite ran: $([ -e "$T/suite.ran" ] && echo yes || echo no))"
+done
 printf '#!/bin/sh\nexit 0\n' > "$RT/tests/test-unpushed-commits.sh"
 ( export PERTURB_ONLY="1 2" STUB_BASE_RC=1; runner ); rc=$?
 [ "$rc" = 1 ] && grep -q "BASELINE NOT GREEN" "$T/rn.out" && ! grep -q "^red " "$T/rn.out" && ok || bad "runner control: a red baseline did not abort (rc $rc): $(tail -2 "$T/rn.out")"

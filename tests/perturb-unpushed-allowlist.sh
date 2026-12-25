@@ -22,7 +22,7 @@ suites() {  # suites <script-root> <outprefix>  -> sets sa sb sc
 if [ -n "${PERTURB_ONLY:-}" ]; then
   total=$(grep -c '^mut ' "${BASH_SOURCE[0]}")
   set -f   # no globbing: a token like '*' is judged as the text it is, never expanded to file names in the cwd
-  read -ra _ids <<< "$PERTURB_ONLY"
+  _ifs=$IFS; IFS=$' \t\n'; _ids=( $PERTURB_ONLY ); IFS=$_ifs   # the WHOLE value, every line (read -ra reads only the first); set -f keeps it from globbing
   for tok in "${_ids[@]}"; do
     case "$tok" in ''|*[!0-9]*|0*) echo "PERTURB_ONLY: '$tok' is not a canonical positive mutant number: refused, nothing was run"; exit 2 ;; esac
     [ "$tok" -le "$total" ] || { echo "PERTURB_ONLY: $tok is past the last mutant ($total): refused, nothing was run"; exit 2; }

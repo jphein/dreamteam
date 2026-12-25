@@ -210,3 +210,15 @@ the 2026-12-17 file and have shifted since.)
   and `2`, with a stub suite that writes a marker if invoked; must exit 2, say "refused, nothing was run" and leave no marker.
   Against the 5a50075 runner it is red (exit 0, the suite ran): 122 passed, 1 failed. Now 123 passed, 0 failed.
 - Still not run: the 12-mutant acceptance subset, the bundle and commits suites.
+
+## Review round 6 (xreview on 337a7c9: MERGE-AFTER-FIXES, one item)
+
+- **Only the first line was read.** `read -ra _ids <<< "$PERTURB_ONLY"` stops at the first newline, so `$'76\njunk'` ran 76 and
+  `$'76\n77'` ran only 76. The value is now split whole: with globbing off, `_ids=( $PERTURB_ONLY )` under `IFS=$' \t\n'`
+  (restored afterwards), then validated and de-duplicated as before.
+- **Controls** (runner-control section of `tests/test-unpushed-allowlist.sh`): a two-line selection `$'1\n2'` runs both ids (red 2);
+  a valid first line followed by an invalid token (`$'1\njunk'`, `$'1\n3'`, `$'1\n0'`, `$'1\n*'`) exits 2, "refused, nothing was run",
+  with no suite marker. Against the 337a7c9 runner five are red (the two-line selection ran one id; the four invalid selections
+  ran the first line and exited 0): 124 passed, 5 failed. A tab/space/trailing-newline separator control already held there (coverage pin).
+  Now 129 passed, 0 failed (three runs).
+- Still not run: the 12-mutant acceptance subset, the bundle and commits suites.
