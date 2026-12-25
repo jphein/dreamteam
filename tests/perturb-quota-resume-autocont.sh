@@ -38,11 +38,11 @@ m "Escape is not a try (no debounce)"         '        state[key] = now
         post_raw = capture(pid)'
 m "the resume still up after Escape is typed into" 'elif post["continuing"]:' 'elif False:'
 m "a working pane after Escape is typed into" 'if (post is None or post["working"]) and any(' 'if False and any('
-m "a box not empty after Escape is typed into" 'elif pane_state(post_raw)[3] != "empty":' 'elif False:'
+m "a box not empty after Escape is typed into" 'elif pane_state(post_raw)[3] not in ("empty", "ghost"):' 'elif False:'
 m "taken over with no seat serving"           '    if not serves:
         log(f"hold {pid}: seat wall, {held}; no key sent")' '    if not serves and not cont:
         log(f"hold {pid}: seat wall, {held}; no key sent")'
-m "Escape on a box with words in it"          'if cont and (v["dialog"] or pane_state(raw)[3] != "empty"):' 'if cont and v["dialog"]:'
+m "Escape on a box with words in it"          'if cont and (v["dialog"] or pane_state(raw)[3] not in ("empty", "ghost")):' 'if cont and v["dialog"]:'
 m "the recapture ignores the continuing line" 'again["dialog"] or again["continuing"] != cont' 'again["dialog"]'
 m "the gap still needs the notice"            'need_seat = False     #' 'need_seat = True     #'
 m "no seat serving, the old words lost"       '(f"Claude Code resumes it at {cont}: not typed into" if cont else held)' 'held'

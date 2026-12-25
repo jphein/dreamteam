@@ -568,7 +568,7 @@ def seat_wall(pid, cmd, name, raw, v):
     why = "seat wall: "
     cont = v["continuing"]
     # Claude Code's own resume with a dialog open or words in the box: left to it (Escape could cost those words)
-    if cont and (v["dialog"] or pane_state(raw)[3] != "empty"):
+    if cont and (v["dialog"] or pane_state(raw)[3] not in ("empty", "ghost")):
         walled.append((name, why + f"Claude Code resumes it at {cont}: not typed into"))
         return
     if v["dialog"]:
