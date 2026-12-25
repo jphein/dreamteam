@@ -135,12 +135,12 @@ base; STUB_RAW=fail run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 
 # the rows go after the LAST TABLE ROW, not at the end of the file
 base; printf '\nNotes below the table.\nA last line of prose.\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$ROW" ] && [ "$(tail -n 1 "$T/fx/file")" = "A last line of prose." ] && [ "$(wc -l < "$T/fx/file")" = 9 ] && { sed 6d "$T/fx/file" | cmp -s - "$T/fx/base"; } && ok "a ledger ending in prose: the row lands right after the last table row, the prose stays below, byte for byte" || bad "prose tail: rc=$rc $(cat -A "$T/fx/file" | tail -n 5)"
-base; printf 'no table here\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && ok "a file with no table row: 3, nothing sent" || bad "no table: rc=$rc"
-base; printf '|---|---|---|---|\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && ok "a file holding only a separator line: no table, 3, nothing sent" || bad "separator only: rc=$rc puts=$(puts)"
+base; printf 'no table here\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "a file with no ledger table: 22, nothing sent" || bad "no table: rc=$rc"
+base; printf '|---|---|---|---|\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "a file holding only a separator line: no ledger, 22, nothing sent" || bad "separator only: rc=$rc puts=$(puts)"
 base; printf '# Ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n\nProse.\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 5p "$T/fx/file")" = "$ROW" ] && [ "$(sed -n 4p "$T/fx/file")" = '|---|---|---|---|' ] && ok "a table with a header and separator but no row yet: the row lands below the separator" || bad "empty table: rc=$rc $(sed -n 3,6p "$T/fx/file")"
 # an existing FIVE-cell row must not block a four-cell row whose own key differs (keys are compared equal, not by prefix)
-base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' >> "$T/fx/file"; printf '%s\n' '| 2026-11-29 | t | w | x |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+base; printf '%s\n' '| 2026-11-29 | t | w x | fixed |' >> "$T/fx/file"; printf '%s\n' '| 2026-11-29 | t | w | x |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "a longer existing row that merely starts with our key is not a duplicate" || bad "prefix dup: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 # the same incident with ANOTHER fix text is still a duplicate; another incident of the same tool is not
 base; run "the tool" "it blocked a read" "open"; run "the tool" "it blocked a read" "fixed in PR 1"; rc=$?
@@ -464,6 +464,55 @@ lbase; run --cmd-lost "the session was compacted" "bw-output-guard" "it blocked 
 [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | bw-output-guard | it blocked x; cmd: lost (the session was compacted) | example-lane | open |' ] && ok "--cmd-lost in a ledger with a Lane column: the gap and the lane both written" || bad "lane+lost: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
 lbase; printf '%s\n' '| 2026-12-01 | memory-secret-guard.sh | it blocked y; cmd: a \| b | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | memory-secret-guard.sh | it blocked y; cmd: a \| b | example-lane | open |' ] && ok "a row file's guard row with its cmd: field gets its lane before Fix" || bad "lane+rowfile cmd: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+
+# round 3 on PR 544: ONE ledger parser for every path (row mode, the migration, --by-lane)
+# row mode refuses a file it cannot read as one ledger: an adjacent table, a second header, a bad separator
+printf '%s\n' lane-one ops-two lead > "$T/lanes.txt"
+nowrite() { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base"; }
+base; printf '%s\n' '| Name | Count |' '|---|---|' '| apples | 3 |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && ok "row mode, a second table right under the ledger: 22, nothing written" || bad "adjacent table: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '\n%s\n%s\n%s\n' '| Name | Count |' '|---|---|' '| apples | 3 |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && ok "row mode, a second table after a blank line: 22, nothing written" || bad "table after blank: rc=$rc puts=$(puts)"
+base; printf '%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "row mode, a second ledger header right under the table: 22, said" || bad "adjacent dup header: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\nProse.\n\n%s\n%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "row mode, a second (empty) ledger after prose: 22, said" || bad "dup header after prose: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'separator' "$T/err" && ok "row mode, a separator of 3 cells under a 4-cell header: 22, said" || bad "narrow separator: rc=$rc err=[$(cat "$T/err")]"
+# row mode checks the rows it writes with the ledger's own rule, from both entry paths
+base; printf '%s\n' '| 2026-12-01 | t | w | open|follow-up |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && ok "a row file's row with an unspaced pipe (five cells on GitHub): 22, nothing written" || bad "rowfile open|follow-up: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-01 | t | w | x | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && ok "a row file's five-cell row (it would become six): 22, nothing written" || bad "rowfile 5 cells: rc=$rc puts=$(puts)"
+base; printf '%s\n' '| sometime | t | w | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && ok "a row file's undated row: 22, nothing written" || bad "rowfile undated: rc=$rc puts=$(puts)"
+base; run "the tool" "it blocked a read" 'a\\|b'; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | a\\\|b |' ] && ok "a pipe after an even run of backslashes is escaped (a\\\\|b -> a\\\\\\|b)" || bad "parity: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+# the round trip: what row mode writes, the migration takes
+base; run 'x | y' 'a\\|b and \| here' 'open|follow-up'; rc=$?
+run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+{ [ "$rc" = 0 ] && [ "$rc2" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | x \| y | a\\\|b and \| here | fleet | open\|follow-up |' ]; } \
+  && ok "round trip, three arguments: row mode writes, the migration accepts it (Lane before Fix)" || bad "round trip args: rc=$rc/$rc2 last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-02 | t | w \| v | fixed in a\\\|b |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+{ [ "$rc" = 0 ] && [ "$rc2" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-02 | t | w \| v | fleet | fixed in a\\\|b |' ]; } \
+  && ok "round trip, a row file: row mode writes, the migration accepts it" || bad "round trip rowfile: rc=$rc/$rc2 last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+lbase; run 'x | y' 'it blocked a read' 'open'; rc=$?
+run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+[ "$rc" = 0 ] && [ "$rc2" = 4 ] && ok "round trip into a Lane table: the migration finds nothing to do (4)" || bad "round trip lane: rc=$rc/$rc2 err=[$(cat "$T/err")]"
+# the migration: a second ledger anywhere, and every diagnostic kept
+base; printf '\nProse.\n\n%s\n%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 9: a second ledger header' "$T/err" && ok "migration: an empty second ledger after prose: 22, no PUT, line 9 named" || bad "migrate dup after prose: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n\n%s\n%s\n' '| 2026-12-06 | t | short |' 'Prose.' '| 2026-12-20 | x | y | z |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '^line 6: 3 cells' "$T/err" && grep -q '^line 9: a dated row after the ledger table' "$T/err"; } \
+  && ok "migration: a bad row AND a later structural problem are both named (one pass)" || bad "both diagnostics: rc=$rc err=[$(cat "$T/err")]"
+# --by-lane reads rows with the same trimmed parser
+lbase; printf '%s\n' '| 2026-12-01 | t | w | alpha | fixed |   ' '| 2026-12-02 | t | w | beta | open |	' '| 2026-12-03 | t | w | gamma | fixed |	 ' '| 2026-12-04 | t | w | delta | open |  ' >> "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c .lanes "$T/out" 2>/dev/null)" = '{"beta":1,"delta":1}' ] && ok "--by-lane: closed and open five-cell rows with trailing spaces and tabs read right" || bad "by-lane trailing blanks: rc=$rc out=[$(cat "$T/out")]"
+lbase; printf '%s\n' '| 2026-12-01 | t | w | alpha | open |' '| 2026-12-02 | t | w | x | y | beta | open |' >> "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '[.lanes, .unparsed]' "$T/out" 2>/dev/null)" = '[{"alpha":1},1]' ] && ok "--by-lane: a row the parser cannot read is counted as unparsed, in no lane" || bad "by-lane unparsed: rc=$rc out=[$(cat "$T/out")]"
+base; printf '%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 3 ] && grep -q 'second ledger header' "$T/err" && ok "--by-lane on a ledger that does not parse: 3, nothing counted" || bad "by-lane struct: rc=$rc err=[$(cat "$T/err")]"
 
 # --count --by-lane
 bbase() { lbase; printf '%s\n' \
