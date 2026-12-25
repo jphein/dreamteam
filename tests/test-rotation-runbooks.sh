@@ -95,6 +95,52 @@ chk "control: interrupted after the swap" "$?" 9
 back lane-x:0.0 lane-x-next:0.0 "$OLD" "$NEW" >/dev/null; chk "retried: rc 0" "$?" 0
 chk "retried: the old session stays in the lane's place" "$(sid_at lane-x:0.0)" "$OLD"
 
+# 2d retiring the temporary session kills the panes that were judged, never the session on one pane's word
+second() { tmux new-window -d -t "$1:" 'exec sleep 600'; }
+panes() { tmux list-panes -s -t "=$1" -F '#{window_index}.#{pane_index}' 2>/dev/null | tr '\n' ' '; }
+retire() { bash -c ". '$LIB' && rotation_retire \"\$@\"" _ "$@" >"$T/out" 2>&1; }
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
+retire lane-x-next "$OLD"; chk "rotation_retire refuses another session than the one expected" "$?" 1
+retire lane-x-next ""; chk "rotation_retire refuses a live Claude when none is expected" "$?" 1
+retire lane-x-next "$NEW"; chk "rotation_retire: the expected session alone is retired" "$?/$(sessions)" "0/lane-x "
+retire lane-x-next "$NEW"; chk "rotation_retire: a session already gone is fine" "$?" 0
+for how in missing dead; do
+  fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; second lane-x-next
+  if [ "$how" = dead ]; then tmux set-option -w -t lane-x-next:0 remain-on-exit on; kill "$(pane_of "=lane-x-next:0.0")"; sleep 0.3
+  else tmux kill-pane -t lane-x-next:0.0; fi
+  reg record lane-x --cwd "$T/work" --sid "$NEW" --pane lane-x:0.0 >/dev/null 2>&1
+  reg record lane-x-next --cwd "$T/work" --sid "$NEW" --pane lane-x-next:0.0 >/dev/null 2>&1
+  (cd "$HERE" && LANE=lane-x OLD=$OLD NEW=$NEW LPANE=lane-x:0.0 ACK="$T/work/rotation.ack" bash -c "$(block docs/LANE-ROTATION.md '## Rolling back')") >"$T/out" 2>&1
+  case "$(panes lane-x-next)" in *1.0*) ok "rollback, :0.0 $how and a live second window: the window is left" ;; *) bad "rollback, :0.0 $how and a live second window: the window is left" ;; esac
+  [ -e "$T/reg/lane-x-next.lane" ] && ok "rollback, :0.0 $how: the temporary record is kept" || bad "rollback, :0.0 $how: the temporary record is kept"
+done
+# step 7 as written: a second window stops the retirement; without it the old session goes
+step() { awk -v h="**$2" 'index($0, h) == 1 {s=1} s && /^```bash$/ {b=1; next} b && /^```$/ {exit} b' "$1"; }
+for extra in yes no; do
+  fresh; start lane-x "$NEW"; start lane-x-next "$OLD"; [ "$extra" = no ] || second lane-x-next
+  reg record lane-x --cwd "$T/work" --sid "$NEW" --pane lane-x:0.0 >/dev/null 2>&1
+  reg record lane-x-next --cwd "$T/work" --sid "$NEW" --pane lane-x-next:0.0 >/dev/null 2>&1
+  (cd "$HERE" && LANE=lane-x bash -c "$(step docs/LANE-ROTATION.md 7.)") >"$T/out" 2>&1
+  if [ "$extra" = yes ]; then
+    chk "step 7 with a second window: nothing is killed" "$(panes lane-x-next)" "0.0 1.0 "
+  else
+    chk "step 7: the old session is retired" "$(sessions)" "lane-x "
+    [ ! -e "$T/reg/lane-x-next.lane" ] && ok "step 7: the temporary record is forgotten" || bad "step 7: the temporary record is forgotten"
+  fi
+done
+for d in LANE-ROTATION LEAD-ROTATION; do
+  chk "$d: no command block kills a whole session on one pane's word" "$(awk '/^```bash$/ {b=1; next} b && /^```$/ {b=0} b && /kill-session/ && !/Before|temporary lane/' "$HERE/docs/$d.md" | wc -l)" 0
+done
+# the first probe needs an id: two failed lookups are not a match
+fresh; start lane-x "$OLD"; : > "$T/mbox"
+(cd "$HERE" && LANE=lane-x OLD=$OLD NONCE="" ACK=/dev/null MBOX="$T/mbox" HANDOFF="$T/handoff" bash -c "$(step docs/LANE-ROTATION.md 4.)") >"$T/out" 2>&1
+chk "lane probe with no new session: no success line" "$(grep -c 'runs the new id' "$T/out")" 0
+(cd "$HERE" && NONCE="" bash -c "$(step docs/LEAD-ROTATION.md 4.)") >"$T/out" 2>&1
+chk "lead probe with no new session: no success line" "$(grep -c 'runs the new id' "$T/out")" 0
+start lane-x-next "$NEW"; reg record lane-x-next --cwd "$T/work" --sid "$NEW" --pane lane-x-next:0.0 >/dev/null 2>&1
+(cd "$HERE" && LANE=lane-x OLD=$OLD NONCE="" ACK=/dev/null MBOX="$T/mbox" HANDOFF="$T/handoff" bash -c "$(step docs/LANE-ROTATION.md 4.)") >"$T/out" 2>&1
+chk "control: lane probe with the new session says so" "$(grep -c 'runs the new id' "$T/out")" 1
+
 # 3 the lane runbook's rollback block, as written: after the swap, and before it
 rec_sid() { reg get lane-x 2>/dev/null | sed -n 's/^sid=//p'; }
 for when in swapped not-swapped; do

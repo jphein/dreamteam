@@ -81,6 +81,16 @@ lanes "lane-a:$SA:$WA" "lane-b:$SB:$WB"
 sparse "$TA" 120100000; sparse "$TB" 120400000; run
 has "largest is chosen by bytes, not by rounded MB" "$OUT" "largest 120 MB (lane-b)"
 lanes "lane-a:$SA:$WA"
+# an access ACL on the project dir is refused without being read; a default ACL alone grants nothing on the dir
+lanes "lane-a:$SA:$WA" "lane-b:$SB:$WB"; sparse "$TA" 120000000; sparse "$TB" 80000000
+D="$PJ/$(key "$WB")"; mode=$(stat -c %a "$D")
+if setfacl -m u:nobody:rwx "$D" 2>/dev/null; then
+  run; has "a project dir with an access ACL: fail" "$OUT" "lane-b (session bbbbbbbb: its project dir is not this user's alone to write)"
+  setfacl -b "$D"; chmod "$mode" "$D"
+  setfacl -d -m u:nobody:rwx "$D"; run; has "a default ACL alone is fine" "$OUT" "lane-transcript-size-host-a ok"
+  setfacl -k "$D"
+else bad "access ACL: setfacl is needed, on a filesystem with ACLs"; fi
+lanes "lane-a:$SA:$WA"
 # 4 a lane that cannot be judged is a fail with its reason, never an ok
 sparse "$TA" 120000000; sparse "$TB" 80000000
 lanes "lane-a:$SA:$WA" "lane-n:-:$WB"; run
