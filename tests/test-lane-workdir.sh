@@ -27,7 +27,7 @@ ok() { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/       /'; }
 run() { "$SUT" "$@" >"$TMP/out" 2>"$TMP/err"; }
 mode() { stat -c %a "$1" 2>/dev/null; }
-fresh() { chmod -R u+rwx "$HOME" "$TMP/wide" 2>/dev/null; rm -rf "$HOME" "$TMP/xdg" "$TMP/cfg" "$TMP/base" "$TMP/shared" "$TMP/wide"; mkdir -p "$HOME"
+fresh() { chmod -R u+rwx "$HOME" "$TMP/wide" 2>/dev/null; unset LANE_WORKDIR_TEST_PYVER; rm -rf "$HOME" "$TMP/xdg" "$TMP/cfg" "$TMP/base" "$TMP/shared" "$TMP/wide"; mkdir -p "$HOME"
   unset XDG_STATE_HOME XDG_CONFIG_HOME LANE_WORKDIR_SYNCTHING_CONFIG LANE_WORKDIR_TEST_MODE LANE_WORKDIR_HOLD_AFTER_WALK; }
 stcfg() { # stcfg <config.xml path> <folder path>...: a Syncthing config naming these folders
   local f="$1"; shift; mkdir -p "$(dirname "$f")"
@@ -156,6 +156,27 @@ fresh; mkdir -p "$HOME/ok"; run --check "$HOME/ok/not/yet/made.md"; rc=$?
 [ "$rc" = 0 ] && ok "control: a missing tail under an ordinary dir is fine (0)" || bad "missing tail (rc=$rc)" "$(cat "$TMP/err")"
 run --check "$HOME/ok/missing/../../Projects/x"; rc=$?
 [ "$rc" = 22 ] && ok "a '..' after a missing name: 22 (it cannot be resolved)" || bad "dotdot after missing (rc=$rc)" "$(cat "$TMP/err")"
+
+# round 4 (1): strict resolution needs Python 3.10+: an older one is refused (22, said), never a traceback
+# (seam, test mode: LANE_WORKDIR_TEST_PYVER)
+fresh; LANE_WORKDIR_TEST_MODE=1 LANE_WORKDIR_TEST_PYVER=3.9 "$SUT" lane-a task-1 >"$TMP/out" 2>"$TMP/err"; rc=$?
+[ "$rc" = 22 ] && grep -q 'needs Python 3.10' "$TMP/err" && ! grep -q Traceback "$TMP/err" && [ ! -e "$HOME/.local/state/lane-work" ] && ok "Python 3.9 (stubbed): 22, 'needs Python 3.10+', nothing made" || bad "py 3.9 (rc=$rc)" "$(cat "$TMP/err")"
+LANE_WORKDIR_TEST_MODE=1 LANE_WORKDIR_TEST_PYVER=3.9 "$SUT" --check "$TMP/elsewhere/x" >"$TMP/out" 2>"$TMP/err"; rc=$?
+[ "$rc" = 22 ] && grep -q 'needs Python 3.10' "$TMP/err" && ok "Python 3.9 (stubbed): --check 22 too" || bad "py 3.9 check (rc=$rc)" "$(cat "$TMP/err")"
+# round 4 (2): both XDG vars are validated whatever config is used: a relative XDG_CONFIG_HOME with an explicit override
+fresh; stcfg "$TMP/cfg/ok.xml" "$TMP/elsewhere"; export LANE_WORKDIR_SYNCTHING_CONFIG="$TMP/cfg/ok.xml"
+XDG_CONFIG_HOME=relcfg "$SUT" lane-a task-1 >"$TMP/out" 2>"$TMP/err"; rc=$?
+[ "$rc" = 22 ] && grep -q XDG_CONFIG_HOME "$TMP/err" && ok "a relative XDG_CONFIG_HOME with an explicit override: 22 on creation" || bad "rel config + override create (rc=$rc)" "$(cat "$TMP/err")"
+XDG_CONFIG_HOME=relcfg "$SUT" --check "$TMP/elsewhere2/x" >"$TMP/out" 2>"$TMP/err"; rc=$?
+[ "$rc" = 22 ] && grep -q XDG_CONFIG_HOME "$TMP/err" && ok "a relative XDG_CONFIG_HOME with an explicit override: 22 on --check" || bad "rel config + override check (rc=$rc)" "$(cat "$TMP/err")"
+# round 4 (3): --check resolves the state dir as strictly as creation: a dangling XDG_STATE_HOME is 22, with or without
+# an override
+fresh; ln -s "$TMP/no-such-state" "$TMP/dangling-state"; export XDG_STATE_HOME="$TMP/dangling-state"
+run --check "$TMP/elsewhere/x"; rc=$?
+[ "$rc" = 22 ] && ok "a dangling XDG_STATE_HOME: --check 22 (no override)" || bad "dangling state check (rc=$rc)" "$(cat "$TMP/err")"
+stcfg "$TMP/cfg/ok.xml" "$TMP/elsewhere3"; export LANE_WORKDIR_SYNCTHING_CONFIG="$TMP/cfg/ok.xml"; run --check "$TMP/elsewhere/x"; rc=$?
+[ "$rc" = 22 ] && ok "a dangling XDG_STATE_HOME: --check 22 (with an override)" || bad "dangling state check override (rc=$rc)" "$(cat "$TMP/err")"
+rm -f "$TMP/dangling-state"
 
 echo "== --check"
 fresh; mkdir -p "$TMP/other"

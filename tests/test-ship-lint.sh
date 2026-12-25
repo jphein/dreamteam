@@ -216,6 +216,14 @@ mkdir -p "$TMP/fakebin"; printf '#!/bin/sh\nexit 1\n' >"$TMP/fakebin/realpath"; 
 before=$(commits)
 out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" PATH="$TMP/fakebin:$PATH"); rc=$?
 [ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh and realpath fails: 2, said, no commit (not judged by an empty path)" || bad "realpath fails (rc=$rc)" "$out"
+# round 4 (4): without the helper the longest existing prefix resolves strictly: a stage behind a real unsearchable dir
+# (hidden/link -> ~/Projects, hidden chmod 000) is refused (2), not read as an unresolved, unsynced path
+mkdir -p "$HOME/hidden" "$HOME/Projects/p"; ln -s "$HOME/Projects/p" "$HOME/hidden/link"; chmod 000 "$HOME/hidden"
+before=$(commits)
+out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$HOME/hidden/link/stage"); rc=$?
+chmod 700 "$HOME/hidden"; rm -rf "$HOME/hidden" "$HOME/Projects"
+[ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: a stage behind a chmod 000 dir is 2 (cannot resolve), no commit" || bad "unsearchable stage (rc=$rc)" "$out"
+git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd
 git -C "$REPO" switch -q master && git -C "$REPO" reset -q --hard && git -C "$REPO" clean -qfd
 
 out=$(env SHIP_TESTS="tests/f.test.sh" SHIP_FIX="lib/f.sh" bash "$TEMPLATE" 2>&1); rc=$?
