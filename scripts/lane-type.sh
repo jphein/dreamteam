@@ -76,7 +76,8 @@ verdict_ok() {
   local nb_all nb_kept l rest re="^\(%[0-9]+\): $2: " nre='^[[:space:]]*([0-9]+)[[:space:]]*$'   # nre: a count as wc prints it (BSD wc pads)
   nb_all=$(wc -c < "$1") || return 1
   nb_kept=$(tr -d '\000' < "$1" | wc -c) || return 1
-  [[ "$nb_all" =~ $nre ]] || return 1; nb_all=${BASH_REMATCH[1]}      # the digits of BOTH counts, then compared
+  # the digits of BOTH counts are captured, then compared
+  [[ "$nb_all" =~ $nre ]] || return 1; nb_all=${BASH_REMATCH[1]}
   [[ "$nb_kept" =~ $nre ]] || return 1; nb_kept=${BASH_REMATCH[1]}
   [ "$nb_all" = "$nb_kept" ] || return 1           # the pane id is %digits and nothing else; the operation word is the one asked for
   while IFS= read -r l; do                       # read fails on a last line with no newline, so an unterminated line is never tested

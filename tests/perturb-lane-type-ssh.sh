@@ -66,9 +66,9 @@ mutant "S30 the NUL check ignores the exit status of both counts" '  nb_all=$(wc
   nb_kept=$(tr -d '"'"'\000'"'"' < "$1" | wc -c) || return 1' '  nb_all=$(wc -c < "$1")
   nb_kept=$(tr -d '"'"'\000'"'"' < "$1" | wc -c)'
 mutant "S30b drops ONLY the exit status of the tr pipeline (the first count keeps its check; wcnum, not wcfail, proves the status checks)" '  nb_kept=$(tr -d '"'"'\000'"'"' < "$1" | wc -c) || return 1' '  nb_kept=$(tr -d '"'"'\000'"'"' < "$1" | wc -c)'
-mutant "S30c a non-numeric count accepted (killed by wcjunk)" '  [[ "$nb_all" =~ $nre ]] || return 1; nb_all=${BASH_REMATCH[1]}' '  :'
+mutant "S30c the first count not matched or captured (killed by wcpad: padded digits against raw)" '  [[ "$nb_all" =~ $nre ]] || return 1; nb_all=${BASH_REMATCH[1]}' '  :'
 mutant "S31 only the first count's digits captured (the second compared raw)" '  [[ "$nb_kept" =~ $nre ]] || return 1; nb_kept=${BASH_REMATCH[1]}' '  :'
-mutant "S32 the raw count strings compared (no digits captured)" '  [[ "$nb_all" =~ $nre ]] || return 1; nb_all=${BASH_REMATCH[1]}
+mutant "S32 the raw count strings compared (no digits captured; killed by wcasym)" '  [[ "$nb_all" =~ $nre ]] || return 1; nb_all=${BASH_REMATCH[1]}
   [[ "$nb_kept" =~ $nre ]] || return 1; nb_kept=${BASH_REMATCH[1]}' '  [[ "$nb_all" =~ $nre ]] || return 1
   [[ "$nb_kept" =~ $nre ]] || return 1'
 mutant "S33 a padded count refused (the old strict digits-only match)" 'nre='"'"'^[[:space:]]*([0-9]+)[[:space:]]*$'"'" 'nre='"'"'^([0-9]+)$'"'"

@@ -104,6 +104,10 @@ STUBPATH="$TMP/wcpad" run ok submitted --host HOST1 lane-a "hello"
 [ "$RC" = 0 ] && ok "a wc that pads its count with spaces, clean verdict: exit 0" || bad "wcpad: rc=$RC err=$ERR"
 STUBPATH="$TMP/wcpad" run ok nulpane --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && ok "a padding wc, NUL verdict: exit 3" || bad "wcpad nul: rc=$RC"
+# a wc that pads only when its stdin is a file (the first count) and not when it is a pipe (the second): the digits, not the strings, are compared
+mkdir -p "$TMP/wcasym"; printf '#!/bin/sh\nn=$(%s "$@") || exit 1\nif [ -f /dev/stdin ]; then printf "%%8s\\n" "$n"; else echo "$n"; fi\n' "$REALWC" > "$TMP/wcasym/wc"; chmod +x "$TMP/wcasym/wc"
+STUBPATH="$TMP/wcasym" run ok submitted --host HOST1 lane-a "hello"
+[ "$RC" = 0 ] && ok "a wc that pads one count and not the other, clean verdict: exit 0 (digits compared)" || bad "wcasym: rc=$RC err=$ERR"
 # (wcnum, not wcfail, is the fixture that proves the exit-status checks: a failing wc with no output is also refused by the numeric match)
 STUBPATH="$TMP/passthru" run ok submitted --host HOST1 lane-a "hello"
 [ "$RC" = 0 ] && ok "control: pass-through wc and tr stubs, a clean verdict: exit 0" || bad "passthru: rc=$RC err=$ERR"
