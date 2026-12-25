@@ -48,8 +48,8 @@
 #
 # --json (dreamteam#199): ONE object on stdout when the script exits, and every human line (the gate's and the merge's
 #   too) goes to stderr:
-#   {"tool":"cascade","ok","outcome":"complete|needs_rebase|usage|stopped","reason","exit_code","repo","dry_run",
-#    "merged_count","total","prs":[{"pr","lane","outcome":"already_merged|merged|would_merge","sha","branch","base","title"}],
+#   {"tool":"cascade","ok","outcome":"complete|needs_rebase|usage|stopped|unknown","reason","exit_code","repo","dry_run",
+#    "merged_count","total","prs":[{"pr","lane","outcome":"already_merged|merged|would_merge|unknown","sha","branch","base","title"}],
 #    "stopped_at","behind_by","base_sha","head_sha"}   (a value not reached yet is null; reason names the stop, e.g.
 #   pr_unreadable, not_open, behind_unknown, rebase_needed, rebased_push_needed, rebase_conflict, no_ci, not_green,
 #   merge_failed). The exit code is the same as without it. --json needs a working jq: without one the script exits 5
@@ -61,6 +61,11 @@
 #   titles, branches) are decoded (\t \n \r \\), so they are the real text; the human lines keep the escaped form.
 #   The object is written by an EXIT trap: a kill no shell can catch (SIGKILL, the OOM killer) prints no object, so a
 #   caller treats "no object" as "unknown", never as success.
+#   TERM, HUP and INT under --json: the script records the signal and exits 128+n (143, 129, 130) instead of dying by
+#   it, and the object says so (reason "signal:TERM" and so on; ok false). Without --json no trap is set: nothing changes.
+#   Invalid UTF-8 in a name or a title cannot be kept in a JSON string: jq normalises it to U+FFFD.
+#   A signal while a PR's merge runs (pr-merge.sh, until its exit code is read): outcome "unknown", reason
+#   "interrupted_during_merge", and that PR's row has outcome "unknown" (it may or may not have merged: read it).
 #
 # EXIT CODES
 #   0  every PR in the queue is merged
@@ -81,7 +86,7 @@ usage() {
 
 DRY=0; DELETE=0; REBASE=0; REPO_PATH="${PWD}"; ALLOW_NO_CI=
 POST_REBASE="${DREAMTEAM_POST_REBASE:-}"
-JSON=0; R=""; ROWJ=""; ROWFAIL=0; CUR=""; behind=""; basesha=""; newsha=""
+JSON=0; R=""; ROWJ=""; ROWFAIL=0; CUR=""; behind=""; basesha=""; newsha=""; SIG=""; INFLIGHT=""
 JQDEFS='def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
   def untsv: gsub("\\\\(?<c>[tnr\\\\])"; {"t": "\t", "n": "\n", "r": "\r", "\\": "\\"}[.c]);'
 
@@ -98,6 +103,9 @@ cascade_fallback() {
 cascade_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
   local rc=$1 o obj prs
   case "$rc" in 0) o=complete ;; 1) o=needs_rebase ;; 2) o=usage; R=usage ;; *) o=stopped ;; esac
+  if [ -n "$SIG" ]; then
+    if [ "$INFLIGHT" = merge ]; then o=unknown; R=interrupted_during_merge; row unknown; else o=stopped; R="signal:$SIG"; fi
+  fi
   prs=$(printf '%s' "$ROWJ" | jq -sc . 2>/dev/null) || ROWFAIL=1
   [ "$ROWFAIL" = 0 ] && obj=$(jq -nc --argjson rc "$rc" --arg o "$o" --arg r "$R" --arg repo "${repo:-}" --argjson dry "$DRY" --argjson prs "$prs" \
           --arg mc "${merged_count:-}" --arg total "${total:-}" --arg cur "$CUR" --arg behind "$behind" --arg bs "$basesha" --arg nh "$newsha" "$JQDEFS"'
@@ -119,6 +127,9 @@ row() {
 if [ "$JSON" = 1 ]; then
   jq -n 1 >/dev/null 2>&1 || { echo "cascade: --json needs a working jq; nothing was read or merged" >&2; cascade_fallback 5 no_jq; exit 5; }
   exec 3>&1 1>&2; trap 'cascade_json $?' EXIT
+  # TERM, HUP, INT (xreview r2): bash can run the EXIT trap with the LAST command's status, so an interrupted run could
+  # report success. Record the signal and exit 128+n: the one emitter sees a failing status and names the signal.
+  for s in TERM:15 HUP:1 INT:2; do trap "SIG=${s%:*}; trap '' TERM HUP INT; exit $((128 + ${s#*:}))" "${s%:*}"; done
 fi
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -243,11 +254,12 @@ for spec in "$@"; do
   # only if it moved. Saves a round trip AND closes the force-push race.
   margs=(--gated-sha "$headsha")
   [ "$DELETE" -eq 1 ] && margs+=(--delete-branch)
+  INFLIGHT=merge   # until pr-merge's exit code is read, a signal leaves this PR's merge unknown (--json)
   if ! bash "$MERGE" "${margs[@]}" "$repo" "$pr"; then
-    R=merge_failed; echo "  CASCADE STOPPED: merge of $repo#$pr failed"
+    INFLIGHT=""; R=merge_failed; echo "  CASCADE STOPPED: merge of $repo#$pr failed"
     exit 3
   fi
-  merged_count=$((merged_count + 1)); row merged
+  merged_count=$((merged_count + 1)); INFLIGHT=""; row merged
 done
 
 hr

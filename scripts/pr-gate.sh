@@ -26,17 +26,21 @@
 #      e.g. palace-daemon has no .github/; gate on the local suite + review instead)
 #
 # --json (dreamteam#199): ONE object on stdout when the script exits, and every human line goes to stderr (once):
-#   {"tool":"pr-gate","ok","verdict":"green|not_green|usage|unreadable|no_checks|error","reason","exit_code","repo","pr","sha",
+#   {"tool":"pr-gate","ok","verdict":"green|not_green|usage|unreadable|no_checks|error|unknown","reason","exit_code","repo","pr","sha",
 #    "draft","state","counted","bad","ignored","ignored_names":[…],"failing":[{"name","conclusion","status"}],"message"}
 #   (a value not reached yet is null). The exit code is the same as without it. --json needs a working jq: without
 #   one the script exits 5 before reading anything. Without --json nothing changes (tests/test-pr-json.sh compares
-#   the output, the exit code and the API calls with main's script). "reason" is null but in the fallback below.
+#   the output, the exit code and the API calls with main's script). "reason" is null but in the fallback below and after a signal.
 #   Without jq (exit 5) or when the object cannot be built, a fallback object still carries every key: "verdict":"error",
 #   "reason":"no_jq" or "json_build_failed", the exit code, the rest null. Text fields read through @tsv (names,
 #   titles, branches) are decoded (\t \n \r \\), so they are the real text; the human lines keep the escaped form.
 #   The object is written by an EXIT trap: a kill no shell can catch (SIGKILL, the OOM killer) prints no object, so a
 #   caller treats "no object" as "unknown", never as success.
 #   An ignored check's name reaches jq after --args --, so a name like --help stays a name.
+#   TERM, HUP and INT under --json: the script records the signal and exits 128+n (143, 129, 130) instead of dying by
+#   it, and the object says so (reason "signal:TERM" and so on; ok false). Without --json no trap is set: nothing changes.
+#   Invalid UTF-8 in a name or a title cannot be kept in a JSON string: jq normalises it to U+FFFD.
+#   A signal: verdict "unknown" (the checks were not all judged).
 #
 # IGNORED CHECKS: external review apps that may never reach a conclusion are not
 # counted, but they ARE listed — a silent ignore is how a required check hides
@@ -50,7 +54,7 @@
 set -uo pipefail
 
 usage() { echo "usage: pr-gate.sh <owner/repo> <pr>   (exit: 0 green, 1 not green, 2 usage, 3 unreadable, 4 no checks)" >&2; exit 2; }
-JSON=0; MSG=""; IGN=(); FAILING=""; args=()
+JSON=0; MSG=""; IGN=(); FAILING=""; args=(); SIG=""
 for a in "$@"; do if [ "$a" = --json ]; then JSON=1; else args+=("$a"); fi; done
 set -- ${args[@]+"${args[@]}"}
 # every key of the object, all null but the verdict, the reason and the exit code: when jq is missing (reason no_jq,
@@ -61,12 +65,14 @@ gate_fallback() {
 }
 gate_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
   local rc=$1 v obj
+  local r=""
   case "$rc" in 0) v=green ;; 1) v=not_green ;; 2) v=usage ;; 3) v=unreadable ;; 4) v=no_checks ;; *) v=error ;; esac
-  obj=$(printf '%s' "$FAILING" | jq -Rsc --argjson rc "$rc" --arg v "$v" --arg repo "${repo:-}" --arg pr "${pr:-}" \
+  [ -n "$SIG" ] && { v=unknown; r="signal:$SIG"; }
+  obj=$(printf '%s' "$FAILING" | jq -Rsc --argjson rc "$rc" --arg v "$v" --arg r "$r" --arg repo "${repo:-}" --arg pr "${pr:-}" \
           --arg sha "${sha:-}" --arg draft "${draft:-}" --arg state "${state:-}" --arg counted "${counted:-}" --arg bad "${bad:-}" --arg msg "$MSG" '
         def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
         def untsv: gsub("\\\\(?<c>[tnr\\\\])"; {"t": "\t", "n": "\n", "r": "\r", "\\": "\\"}[.c]);
-        {tool: "pr-gate", ok: ($rc == 0), verdict: $v, reason: null, exit_code: $rc, repo: ($repo | s), pr: ($pr | n), sha: ($sha | s),
+        {tool: "pr-gate", ok: ($rc == 0), verdict: $v, reason: ($r | s), exit_code: $rc, repo: ($repo | s), pr: ($pr | n), sha: ($sha | s),
          draft: (if $draft == "" then null else $draft == "true" end), state: ($state | untsv | s),
          counted: ($counted | n), bad: ($bad | n), ignored: ($ARGS.positional | length), ignored_names: ($ARGS.positional | map(untsv)),
          failing: (split("\n") | map(select(length > 0) | split("\t") | map(untsv) | {name: .[0], conclusion: (.[1] // ""), status: (.[2] // "")})),
@@ -77,6 +83,9 @@ gate_json() {   # the EXIT trap under --json: one object on the saved stdout (fd
 if [ "$JSON" = 1 ]; then
   jq -n 1 >/dev/null 2>&1 || { echo "pr-gate: --json needs a working jq; nothing was read" >&2; gate_fallback 5 no_jq; exit 5; }
   exec 3>&1 1>&2; trap 'gate_json $?' EXIT
+  # TERM, HUP, INT (xreview r2): bash can run the EXIT trap with the LAST command's status, so an interrupted run could
+  # report success. Record the signal and exit 128+n: the one emitter sees a failing status and names the signal.
+  for s in TERM:15 HUP:1 INT:2; do trap "SIG=${s%:*}; trap '' TERM HUP INT; exit $((128 + ${s#*:}))" "${s%:*}"; done
 fi
 [ $# -eq 2 ] || usage
 repo="$1"; pr="$2"
