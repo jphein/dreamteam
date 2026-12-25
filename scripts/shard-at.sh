@@ -33,7 +33,16 @@ find . -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null
 echo "== SHARD-AT $K at $(git rev-parse HEAD) (branch $BR) host $(hostname) $(date +%FT%T%z)"
 if [ "$K" != - ]; then
   echo "meter before: $(meter)"
-  xargs -a "$L/shard-$K.txt" "$PY" -B -m pytest -q -p no:cacheprovider > "$L/shard-$K-at-$AT.log" 2>&1
+  # The list is taken at the branch head, so it can name a test file the branch adds. That file does not exist at
+  # COMMIT, and pytest then refuses the whole invocation ("ERROR: file or directory not found", no tests ran;
+  # mempalace 769 proof1, 2026-12-25 11:24). Keep the order, drop such files, and name them.
+  : > "$L/shard-$K-at-$AT.txt"; : > "$L/shard-$K-at-$AT.absent"
+  while IFS= read -r f || [ -n "$f" ]; do
+    [ -n "$f" ] || continue
+    if [ -e "$f" ]; then printf '%s\n' "$f" >> "$L/shard-$K-at-$AT.txt"; else printf '%s\n' "$f" >> "$L/shard-$K-at-$AT.absent"; fi
+  done < "$L/shard-$K.txt"
+  echo "files at $AT: $(wc -l < "$L/shard-$K-at-$AT.txt") of $(grep -c . "$L/shard-$K.txt"); absent there: $(tr '\n' ' ' < "$L/shard-$K-at-$AT.absent")"
+  xargs -a "$L/shard-$K-at-$AT.txt" "$PY" -B -m pytest -q -p no:cacheprovider > "$L/shard-$K-at-$AT.log" 2>&1
   echo "shard $K at $AT rc=$? $(tail -n 1 "$L/shard-$K-at-$AT.log")"
   grep -E "^(FAILED|ERROR)" "$L/shard-$K-at-$AT.log" | sed -E 's/ - .*//; s/^/    /'
 fi
