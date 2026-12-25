@@ -510,8 +510,43 @@ run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-09 | t | w9 | lead | open, lead has it |' ] && { head -n -1 "$T/fx/file" | cmp -s - <(head -n -1 "$T/fx/mid"); } && ok "a four-cell row an old copy wrote after the move: only that row gets its lane" || bad "straggler: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
 base; printf '\n%s\n\n%s\n' '| 2026-12-10 | t | after a blank line | open, lead |' '| 2026-12-11 | t | after another | fixed |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 [ "$rc" = 0 ] && grep -qxF '| 2026-12-10 | t | after a blank line | lead | open, lead |' "$T/fx/file" && grep -qxF '| 2026-12-11 | t | after another | fleet | fixed |' "$T/fx/file" && [ "$(grep -c '^$' "$T/fx/file")" = 3 ] && ok "dated rows after a blank line inside the ledger (the real one has three) get their lane too; the blank lines stay" || bad "blank-split table: rc=$rc $(tail -n 4 "$T/fx/file")"
-base; printf '%s\n' '| 2026-12-12 | t | three cells only, a damaged row |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
-[ "$rc" = 0 ] && [ "$rc2" = 4 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-12 | t | three cells only, a damaged row |' ] && ok "a row with fewer than four cells is left as it is (else a second run would take it for an old copy's row)" || bad "short row: rc=$rc rc2=$rc2 last=[$(tail -n 1 "$T/fx/file")]"
+base; printf '%s\n' '| 2026-12-12 | t | three cells only, a damaged row |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -q '3 cells' "$T/err" && ok "a row with fewer than four cells refuses the whole migration (22, no PUT), the row named" || bad "short row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# round 1 on PR 544: the header is validated and converted BEFORE any row, the rewrite stays in the ledger table, and
+# a row whose cells do not match the header refuses the whole migration (22, no PUT), named
+mhdr() {  # mhdr <header line> <separator line>: base's rows under another header spelling
+  printf '# Tooling friction ledger\n\n%s\n%s\n| 2026-11-30 | a tool | it misfired | fixed |\n| 2026-12-01 | t | w1 | open, lead |\n' "$1" "$2" > "$T/fx/file"
+  cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race"; }
+mwant() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Lane | Fix |\n|---|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fleet | fixed |\n| 2026-12-01 | t | w1 | lead | open, lead |\n' > "$T/want2.md"; }
+mwant
+for hv in 'compact|Date|Tool|What happened|Fix|' 'spaced, trailing blanks|| Date | Tool | What happened | Fix |   ' 'mixed|| Date|Tool |What happened| Fix|'; do
+  label=${hv%%|*}; h=${hv#*|}
+  mhdr "$h" '|---|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; cp "$T/fx/file" "$T/fx/after1"
+  run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+  { [ "$rc" = 0 ] && cmp -s "$T/fx/after1" "$T/want2.md" && [ "$rc2" = 4 ] && [ "$(puts)" = 1 ] && cmp -s "$T/fx/file" "$T/fx/after1"; } \
+    && ok "a $label ledger header: converted with the rows; a second run is byte-identical, 4, no second PUT" || bad "header $label: rc=$rc rc2=$rc2 puts=$(puts) diff=[$(diff "$T/want2.md" "$T/fx/after1" | head -4)]"
+done
+mhdr '| Date | Tool | What | Fix |' '|---|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'header' "$T/err" && ok "an unsupported ledger header: 22, no PUT, said" || bad "unsupported header: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+mhdr '| Date | Tool | What happened | Fix |' '|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'separator' "$T/err" && ok "a separator whose cells do not match the header: 22, no PUT" || bad "bad separator: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# a second table after the ledger (prose between): left byte for byte; one with a DATED row: ambiguous, 22, no PUT
+base; printf '\nOther notes.\n\n| Name | Count |\n|---|---|\n| apples | 3 |\n' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && tail -n 3 "$T/fx/file" | cmp -s - <(printf '| Name | Count |\n|---|---|\n| apples | 3 |\n') && grep -qxF '| 2026-11-30 | a tool | it misfired | fleet | fixed |' "$T/fx/file"; } \
+  && ok "a second table after the ledger is left byte for byte; the ledger is migrated" || bad "second table: rc=$rc tail=[$(tail -n 3 "$T/fx/file")]"
+base; printf '\nOther notes.\n\n| When | What | Who | Note |\n|---|---|---|---|\n| 2026-12-20 | x | y | z |\n' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 11' "$T/err" && ok "a dated row in a second table after the ledger: ambiguous, 22, no PUT, the line named" || bad "second table dated: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| sometime | t | an undated row | open |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -qi 'no date' "$T/err" && ok "an undated row inside the ledger: 22, no PUT, the row named" || bad "undated row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-01 | t | w | fixed in PR 12 | follow-up pending |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -q '5 cells' "$T/err" && ! grep -q 'fleet | follow-up' "$T/fx/file"; } && ok "an unescaped ' | ' in Fix (five cells under a four-column header): 22, no PUT, the row named; Lane never inside Fix" || bad "ambiguous fix: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '|2026-12-05|t|w|open|' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'compact' "$T/err" && ok "a compact row (|a|b|): refused explicitly, 22, no PUT" || bad "compact row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# the migration's 409: the stub refuses the first PUT once, after a foreign row landed on the remote; the next PUT holds
+# the NEW content, migrated (the foreign row with its lane)
+base; echo 1 > "$T/fx/race"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 2 ] && grep -qxF '| 2026-01-01 | another lane | a foreign row 1 | fleet | open |' "$T/fx/file" && grep -qxF '| Date | Tool | What happened | Lane | Fix |' "$T/fx/file" && grep -qxF '| 2026-11-30 | a tool | it misfired | fleet | fixed |' "$T/fx/file"; } \
+  && ok "a 409 on the migration: read again; the second PUT holds the concurrent row, migrated with the rest" || bad "migrate 409: rc=$rc puts=$(puts) file=[$(tail -n 3 "$T/fx/file")]"
 mbase; run --dry-run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'nothing sent' "$T/out" && ok "--dry-run --migrate-lane: shown, nothing sent" || bad "migrate dry: rc=$rc puts=$(puts)"
 mbase; run --migrate-lane; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--migrate-lane without --lanes: 22" || bad "migrate no lanes: rc=$rc"
 # a good lane first, so the bad-line refusal is the one that answers (a file with no lane at all is refused anyway)
