@@ -92,6 +92,9 @@ for m in nulpane submitted; do
   STUBPATH="$TMP/trfail" run ok $m --host HOST1 lane-a "hello"
   [ "$RC" = 3 ] && ok "a tr that copies its input then fails ($m): exit 3" || bad "trfail $m: rc=$RC out=$OUT"
 done
+mkdir -p "$TMP/wcnum"; printf '#!/bin/sh\n%s "$@"; exit 1\n' "$REALWC" > "$TMP/wcnum/wc"; chmod +x "$TMP/wcnum/wc"
+STUBPATH="$TMP/wcnum" run ok submitted --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "a wc that prints the right count and then fails (clean verdict, equal numeric counts): exit 3" || bad "wcnum: rc=$RC out=$OUT"
 mkdir -p "$TMP/wcjunk"; printf '#!/bin/sh\necho junk\n' > "$TMP/wcjunk/wc"; chmod +x "$TMP/wcjunk/wc"
 STUBPATH="$TMP/wcjunk" run ok nulpane --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && ok "a wc that prints a non-number twice (equal strings) exits 0 itself: still exit 3" || bad "wcjunk: rc=$RC out=$OUT"

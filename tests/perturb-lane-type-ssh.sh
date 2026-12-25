@@ -62,7 +62,9 @@ mutant "S26 an empty pane id accepted" 'rest re="^\(%[0-9]+\): $2: "' 'rest re="
 mutant "S27 the pane id not closed by a parenthesis (killed by unclosed: its only defect is the missing paren)" 'rest re="^\(%[0-9]+\): $2: "' 'rest re="^\(%[0-9]+.*: $2: "'
 mutant "S28 the session name as a regex (a dot is a wildcard)" '    [[ "$l" == "lane-type: $sess "* ]] || continue     # the session as a LITERAL prefix (no glob, no regex: dots in a name are dots)' '    [[ "$l" =~ ^lane-type:\ $sess\  ]] || continue; l="lane-type: $sess ${l#lane-type: * }"'
 mutant "S29 the NUL count comparison removed (killed by nulpane, nulsess, nultext)" '  [[ "$nb_all" =~ ^[0-9]+$ ]] && [ "$nb_all" = "$nb_kept" ] || return 1' '  :'
-mutant "S30 the NUL check ignores the exit status of wc and tr" '  nb_all=$(wc -c < "$1") || return 1' '  nb_all=$(wc -c < "$1")'
+mutant "S30 the NUL check ignores the exit status of both counts" '  nb_all=$(wc -c < "$1") || return 1
+  nb_kept=$(tr -d '"'"'\000'"'"' < "$1" | wc -c) || return 1' '  nb_all=$(wc -c < "$1")
+  nb_kept=$(tr -d '"'"'\000'"'"' < "$1" | wc -c)'
 mutant "S30b the NUL check ignores the exit status of the tr pipeline" '  nb_kept=$(tr -d '"'"'\000'"'"' < "$1" | wc -c) || return 1' '  nb_kept=$(tr -d '"'"'\000'"'"' < "$1" | wc -c)'
 mutant "S30c a non-numeric count accepted" '[[ "$nb_all" =~ ^[0-9]+$ ]] && [ "$nb_all" = "$nb_kept" ] || return 1' '[ "$nb_all" = "$nb_kept" ] || return 1'
 # a stand-in that says nothing and exits 0
