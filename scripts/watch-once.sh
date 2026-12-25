@@ -17,6 +17,14 @@
 # Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
 #       · 4 the check-fail lock is held · 22 usage.
 # Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
+# MUTED CHECKS (Sen 12-24 06:4x): SEN_WATCH_MUTED (names) and scripts/watch-once.muted (SEN_WATCH_MUTED_FILE): a ruled, known [check-fail] CHECK <name> no longer ends the watch; it prints on stderr with "(muted)" and the exit summary counts it.
+# REPEATS (Sen 12-18 21:1x; every source since Sen 12-19 00:4x): an identical line printed within
+# WATCH_ONCE_DEDUPE_SECS (default 600) is skipped, whatever its source ([sweep] too: on 12-19 one sweep line about
+# one pane came back every ~2 min), except "[plan-chat]" lines, JP's channel, which are never deduped. The follower
+# dedupes too, but this script kills it right after the first line, sometimes before it
+# saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
+# 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
+# When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-sen}"
@@ -60,12 +68,81 @@ fi
 exec 3< <(export SECRET_NOTE_OK=1; exec python3 -I "$ROOT/scripts/lib/die-with-parent.py" -- "${cmd[@]}" 2>&1)
 wpid=$!
 said=0
+DEDUPE_SECS="${WATCH_ONCE_DEDUPE_SECS:-600}"
+case "$DEDUPE_SECS" in ''|*[!0-9]*) DEDUPE_SECS=600 ;; esac
+SEEN="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-seen"
+# seen_recently LINE: 0 (skip) when the same line was printed within DEDUPE_SECS; else records it and returns 1 (print).
+seen_recently() {
+  local h now t hh found=1 keep=() key="$1"
+  # A [sweep] line about ONE pane carries a number that climbs (friction row d9039fd, 12-23 15:18-15:30: "pane ha: ctx 83% ->
+  # /compact held (busy)" came back as 84, 85, 86 and woke the lead nine times). Its KEY folds the context number
+  # of "pane <lane>: ctx N% " (at the start of the line only) and a trailing "(tried N min ago)"; the line that is PRINTED is untouched. Another lane, another outcome or another pane id still makes a new key.
+  case "$key" in
+    "[sweep] "*) key=$(printf '%s' "$key" | sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/') ;;
+  esac
+  h=$(printf '%s' "$key" | sha256sum | cut -c1-32)
+  now=$(date +%s)
+  if [ -r "$SEEN" ]; then
+    while read -r t hh; do
+      case "$t" in ''|*[!0-9]*) continue ;; esac
+      [ $((now - t)) -lt "$DEDUPE_SECS" ] || continue   # older than the window: dropped
+      [ $((t - now)) -le 60 ] || continue                # a stamp in the future is not believed
+      [ "$hh" = "$h" ] && found=0
+      keep+=("$t $hh")
+    done < "$SEEN"
+  fi
+  [ "$found" = 0 ] && return 0
+  keep+=("$now $h")
+  if ! { printf '%s\n' "${keep[@]}" > "$SEEN.tmp.$$" && mv -f "$SEEN.tmp.$$" "$SEEN"; } 2>/dev/null; then
+    rm -f "$SEEN.tmp.$$" 2>/dev/null
+    echo "watch-once: cannot record the line in $SEEN; printing it anyway" >&2
+  fi
+  return 1
+}
+frame=   # the msg id of the plan-chat frame whose head was just skipped: its own footer goes with it (Flow 2089b2bb)
+# MUTED CHECKS (Sen 12-24 06:4x): a check-fail the lead has RULED as known and repeating (starred-cards, hourly since 01:34) must
+# not end the watch. Names only, from SEN_WATCH_MUTED (words or commas) and the file SEN_WATCH_MUTED_FILE (default
+# scripts/watch-once.muted: one name per line, '#' comments). A line that STARTS "[check-fail] CHECK <name> " for a muted name is
+# printed on STDERR with " (muted)" (the event stream, stdout, is untouched) and counted; the exit summary names each count.
+# Exact names only (a malformed name mutes nothing); a line that merely quotes a check-fail is not muted.
+declare -A MUTED=() MUTED_CT=()
+mute_add() { local n; for n in "$@"; do [[ $n =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && MUTED["$n"]=1; done; }
+mute_env=${SEN_WATCH_MUTED:-}; mute_env=${mute_env//,/ }
+set -f; mute_add $mute_env; set +f
+mute_file="${SEN_WATCH_MUTED_FILE:-$ROOT/scripts/watch-once.muted}"
+if [ -r "$mute_file" ] && [ -f "$mute_file" ]; then
+  while IFS= read -r ml || [ -n "$ml" ]; do ml=${ml%%#*}; set -f; mute_add $ml; set +f; done < "$mute_file" 2>/dev/null
+fi
+muted_total=0
+MUTED_RE='^\[check-fail\] CHECK ([A-Za-z0-9][A-Za-z0-9._-]*) '
+muted_line() {   # 0 (and counted, printed to stderr) when the line is a muted check-fail
+  [[ ${#MUTED[@]} -gt 0 && $1 =~ $MUTED_RE && -n ${MUTED[${BASH_REMATCH[1]}]:-} ]] || return 1
+  MUTED_CT["${BASH_REMATCH[1]}"]=$(( ${MUTED_CT[${BASH_REMATCH[1]}]:-0} + 1 )); muted_total=$((muted_total + 1))
+  printf '%s (muted)\n' "$1" >&2
+  return 0
+}
+muted_summary() {
+  [ "$muted_total" -gt 0 ] || return 0
+  local n out=""; for n in "${!MUTED_CT[@]}"; do out="$out $n x${MUTED_CT[$n]}"; done
+  echo "watch-once: muted $muted_total check-fail line(s) (${out# }); see scripts/watch-once.muted" >&2
+}
+BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
+  muted_line "$line" && continue
+  case "$line" in
+    "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
+      frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
+      continue ;;
+    "[plan-chat] [plan-chat · plan-chat system · "*" · ask "*)   # such a head with no msg id: skipped as it always was;
+      frame=; continue ;;                                        # no footer is known to be its own (xreview #629 r1)
+    "[plan-chat] ↩ plan-chat reply "*)   # a frame's footer; only that skipped head's own one is skipped (Sen 12-23 11:5x:
+      # a lane-note is a notice for its lane, never a wake for the lead; ten ended his watch four times in a minute)
+      if [ -n "$frame" ] && [[ $line == "[plan-chat] ↩ plan-chat reply $frame \""* ]]; then frame=; continue; fi ;;
+  esac
   case "$line" in
     *"CHECK quota-resume"*" ok · "*" panes read, 0 walled"*) continue ;;
     *"CHECK quota-resume warn"*"Claude Code resumes it at"*"not typed into"*) continue ;;  # a seat wall Claude Code resumes by itself; repeats every 2 min
-    "[plan-chat] [plan-chat · plan-chat system · "*" · ask "*) continue ;;  # card-echo lines (a lane's note on a card); JP's own lines and other system lines still come through
     "[plan-chat] "*" noted on JP's ask "*|"[plan-chat] sen noted on "*) continue ;;  # card-note echoes (mine and lanes')
     *"from=plan-chat@familiar: [raven "*"] plan-chat #"*": a lane-note for the "*) continue ;;  # a lane's own card note, relayed
     *"from=plan-chat@familiar: [raven "*"] plan-chat #"*": a moved for the "*) continue ;;  # a card re-laned to a new owner (12-15 open-work relaning), relayed
@@ -76,7 +153,17 @@ while IFS= read -r line <&3; do
     *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
     *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
     *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
+    *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when dt#493 (judge the line by realmwatch's known-red script) merges
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
+  esac
+  # a backlog-worker row's order or due nudge (~40 a night; the order nudge carries the same note, Flow a6476dcb); the
+  # worker's queue and its run summary are the instrument (Flow 2089b2bb, Sen 12-23 03:4x). Matched whole from the
+  # start of the line: plan-chat's own envelope, one raven id, one flow id, then the owner, so a JP line, a lane's mail
+  # or another lane's nudge that QUOTES it is still printed (xreview #629 r1)
+  [[ $line =~ $BW_NUDGE ]] && continue
+  case "$line" in
+    "[plan-chat]"*) ;;   # JP's channel is never deduped (its watch keeps a cursor and does not replay)
+    *) seen_recently "$line" && continue ;;
   esac
   printf '%s\n' "$line"
   said=1
@@ -94,6 +181,7 @@ if running "$wpid"; then   # only while the wrapper itself runs (its pid is its 
   # shellcheck disable=SC2086
   kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null
 fi
+muted_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1

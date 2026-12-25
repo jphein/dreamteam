@@ -2,11 +2,18 @@
 # lead-launch.sh — the ONE way the fleet lead's Claude Code is started again: by the watchdog (which types exactly
 # `bash <this file>` into the lead's pane and nothing else) or by a person (lead.session's launch= line names it).
 #
-#   bash scripts/lead-launch.sh [STATE]  who the lead is comes from lead.session in the state directory, read here.
+#   bash scripts/lead-launch.sh [--fresh] [STATE]  who the lead is comes from lead.session in the state directory, read here.
 #       STATE, when given (the watchdog always gives it), is the state directory the CALLER locked and read. The
 #       launcher derives its own ($LEAD_WATCHDOG_STATE, else ~/.local/state/dreamteam) from the environment it runs
 #       in, which is the pane's and may differ from the caller's. If the two are not the same directory it REFUSES
 #       (exit 3) before it opens any lock: both sides lock the same file or nothing is started.
+#
+#       --fresh starts the lead on a NEW session id (`claude --session-id <new uuid>`, never --resume) with a brief that
+#       says to read its HANDOFF first (Flow row d3158a29): for a lead whose old session is too heavy or ended to resume.
+#       Everything else is the resume form's: the lock, the "no lead is there" checks on the RECORDED id, the scope, the
+#       model, the flags. The launcher does NOT write lead.session: the new session's own SessionStart hook
+#       (scripts/lead-session-write.sh) records the new id when it starts in the lead's pane, and from then on the watchdog
+#       resumes that id. Until that hook has run the record still names the old id (the watchdog's reconcile also fixes it).
 #
 # Why a launcher (xreview #281 round 2): a watchdog that checks "is a lead alive" and then types a command can
 # always lose to a lead that starts in between; no number of repeated checks makes that atomic. So the last check
@@ -55,7 +62,9 @@ refuse() {  # <exit code> <reason>
     printf '%s %s\n' "$(date +%s)" "$2" > "$STATE/lead-launch.last" 2>/dev/null
     exit "$1"
 }
-[ "$#" -le 1 ] || { echo "lead-launch: refused: usage: lead-launch.sh [STATE]" >&2; exit 3; }
+FRESH=0
+if [ "${1:-}" = "--fresh" ]; then FRESH=1; shift; fi
+[ "$#" -le 1 ] || { echo "lead-launch: refused: usage: lead-launch.sh [--fresh] [STATE]" >&2; exit 3; }
 [ -d "$STATE" ] || { echo "lead-launch: refused: no state directory $STATE" >&2; exit 3; }
 if [ "$#" -eq 1 ]; then
     mine=$(cd "$STATE" && pwd -P) || mine=""
@@ -119,7 +128,16 @@ launch() {
     # 4d. the resume brief: one initial prompt, so a relaunched lead re-arms its watches without waiting to be asked
     #     (row 0f36e0d9). Built here, from the clock only: never from the record, the env file or the session, so
     #     nothing a record holds can reach the lead's input. One argv, after the options, never starting with `-`.
-    BRIEF="relaunched by lead-watchdog at $(date '+%Y-%m-%d %H:%M %Z'): re-arm your watches (sen-watch, plan-chat watch: scratch/lead/watch-once.sh <sen|serialhub>), then read the tail of your session and the mail since"
+    WATCHES="re-arm your watches (sen-watch, plan-chat watch: scratch/lead/watch-once.sh <sen|serialhub>)"
+    BRIEF="relaunched by lead-watchdog at $(date '+%Y-%m-%d %H:%M %Z'): $WATCHES, then read the tail of your session and the mail since"
+    if [ "$FRESH" = 1 ]; then
+        # --fresh: a new id from the kernel (a uuid in the same shape lead.session accepts), the HANDOFF brief, no --resume.
+        read -r NEWSID < /proc/sys/kernel/random/uuid || refuse 126 "cannot draw a new session id"
+        [[ "$NEWSID" =~ ^$LR_UUID$ ]] || refuse 126 "the new session id is not in the expected form"
+        BRIEF="started fresh by lead-launch at $(date '+%Y-%m-%d %H:%M %Z'): read your HANDOFF first (scratch/lead/HANDOFF.md), then $WATCHES and read the mail since"
+        exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --session-id "$NEWSID" --permission-mode bypassPermissions --model "$MODEL" "$BRIEF"
+        refuse 126 "the scope runner could not be started"
+    fi
     exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions --model "$MODEL" "$BRIEF"
     refuse 126 "the scope runner could not be started"
 }
