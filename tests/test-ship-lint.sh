@@ -10,7 +10,8 @@
 # ship-template (run for real in a throwaway git repo): a missing TESTS file stops it before git is touched; tests
 # that already pass on the old code stop it (red first); a red gate stops it; the happy path commits exactly the
 # TESTS and FIX files, by name, and nothing is pushed. Without SHIP_STAGE the stage is the lane work dir
-# (scripts/lane-workdir.sh, Flow 6d0bc531); a stage or message under a synced root, or no helper, exits 2.
+# (Flow 6d0bc531): an unset SHIP_STAGE keeps \$HOME/ship-stage and a filled one commits; a stage or message under a
+# synced root exits 2, through lane-workdir.sh --check or, without the helper, the built-in ~/Projects / ~/.claude check.
 #
 # Hermetic: everything lives under a mktemp dir, HOME included; the SUTs come from this checkout (seams SHIP_LINT_SH,
 # SHIP_TEMPLATE_SH). tests/perturb-ship-lint.sh runs this suite against a mutant reader and expects it red.
@@ -134,11 +135,12 @@ git bundle create ~/Projects/p/scratch/x.bundle HEAD
 printf 'gate\n' > "${HOME}/.claude/scratch/gate-comment.md"
 printf 'notes\n' > ~/Projects/p/scratch/findings.md
 printf 'body\n' > ~/.local/state/lane-work/lane-a/t/pr-body.md
+cp out.json ~/Projects/p/scratch/payloads/payload-1.json
 EOF
 )
 out=$(lint "$f"); rc=$?
-[ "$rc" = 0 ] && echo "$out" | grep -q ':3: W4 synced-draft' && echo "$out" | grep -q ':4: W4 synced-draft' && echo "$out" | grep -q ':5: W4 synced-draft' &&
-  ok "W4: a PR body, a bundle and a gate comment under ~/Projects or ~/.claude are warned (exit stays 0)" || bad "W4 (rc=$rc)" "$out"
+[ "$rc" = 0 ] && echo "$out" | grep -q ':3: W4 synced-draft' && echo "$out" | grep -q ':4: W4 synced-draft' && echo "$out" | grep -q ':5: W4 synced-draft' && echo "$out" | grep -q ':8: W4 synced-draft' &&
+  ok "W4: a PR body, a bundle, a gate comment and a payload under ~/Projects or ~/.claude are warned (exit stays 0)" || bad "W4 (rc=$rc)" "$out"
 echo "$out" | grep -qE ':(6|7): W4' && bad "W4 controls: findings.md in scratch and a lane-work body must not warn" "$out" || ok "W4 controls: a findings note in scratch and a body in lane-work are not warned"
 
 out=$(lint "$TMP/does-not-exist.sh"); rc=$?
@@ -186,21 +188,28 @@ files=$(git -C "$REPO" show --name-only --format= fix/f 2>/dev/null | sort | tr 
   ok "the happy path commits exactly TESTS+FIX by name, after red first; nothing pushed" ||
   bad "happy path (rc=$rc, files=$files)" "$out"
 
-# the stage defaults to the lane's work dir, never a synced tree (Flow 6d0bc531)
-before=$(commits)
-out=$(env SHIP_REPO="$REPO" SHIP_LANE=lane-a SHIP_BRANCH=fix/f SHIP_BASE=master SHIP_TESTS="tests/f.test.sh" SHIP_FIX="lib/f.sh" \
+# an unset SHIP_STAGE keeps its old place, $HOME/ship-stage (not a synced tree): a caller that fills it still commits
+git -C "$REPO" switch -q master && git -C "$REPO" reset -q --hard && git -C "$REPO" clean -qfd
+mkdir -p "$HOME/ship-stage/lib" "$HOME/ship-stage/tests"
+cp "$STAGE/lib/f.sh" "$HOME/ship-stage/lib/f.sh"; cp "$STAGE/tests/f.test.sh" "$HOME/ship-stage/tests/f.test.sh"; printf 'fix(g): new\n' >"$HOME/ship-stage/COMMIT_MSG"
+out=$(env SHIP_REPO="$REPO" SHIP_BRANCH=fix/g SHIP_BASE=master SHIP_TESTS="tests/f.test.sh" SHIP_FIX="lib/f.sh" \
   SHIP_COUNT_FAILING_CMD="$COUNT" SHIP_GATE_CMD="$GATE" bash "$TEMPLATE" 2>&1); rc=$?
-W="$HOME/.local/state/lane-work/lane-a/fix-f"
-[ "$rc" = 1 ] && echo "$out" | grep -qF "staged file missing: $W/stage/tests/f.test.sh" && [ -d "$W" ] && [ "$(stat -c %a "$W")" = 700 ] &&
-  [ ! -e "$HOME/Projects" ] && [ ! -e "$HOME/ship-stage" ] && [ "$(commits)" = "$before" ] &&
-  ok "no SHIP_STAGE: the stage is ~/.local/state/lane-work/<lane>/<branch>/stage (0700); nothing under ~/Projects" || bad "default stage (rc=$rc)" "$out"
+files=$(git -C "$REPO" show --name-only --format= fix/g 2>/dev/null | sort | tr '\n' ' ')
+[ "$rc" = 0 ] && [ "$files" = "lib/f.sh tests/f.test.sh " ] && [ "$(git -C "$REPO" log -1 --format=%s fix/g)" = "fix(g): new" ] && [ ! -e "$HOME/.local/state/lane-work" ] &&
+  ok "no SHIP_STAGE: the stage is still \$HOME/ship-stage, and a filled one commits as before" || bad "default stage (rc=$rc, files=$files)" "$out"
+git -C "$REPO" switch -q master && git -C "$REPO" reset -q --hard && git -C "$REPO" clean -qfd
+# a stage or commit message under a synced tree is refused (exit 2), with the helper or without it
+before=$(commits)
 out=$(run_template SHIP_STAGE="$HOME/Projects/p/scratch/stage"); rc=$?
 [ "$rc" = 2 ] && echo "$out" | grep -q 'synced' && [ "$(commits)" = "$before" ] && [ ! -e "$HOME/Projects" ] &&
   ok "a SHIP_STAGE under ~/Projects: 2, nothing made or committed" || bad "synced stage (rc=$rc)" "$out"
 out=$(run_template SHIP_MSG_FILE="$HOME/.claude/scratch/COMMIT_MSG"); rc=$?
 [ "$rc" = 2 ] && echo "$out" | grep -q 'synced' && [ "$(commits)" = "$before" ] && ok "a SHIP_MSG_FILE under ~/.claude: 2, no commit" || bad "synced msg (rc=$rc)" "$out"
+out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$HOME/Projects/p/scratch/stage"); rc=$?
+[ "$rc" = 2 ] && echo "$out" | grep -q 'synced' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: the built-in check still refuses a stage under ~/Projects (2)" || bad "no helper synced (rc=$rc)" "$out"
 out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh"); rc=$?
-[ "$rc" = 2 ] && echo "$out" | grep -q 'lane-workdir' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: 2, it says which helper is missing" || bad "no helper (rc=$rc)" "$out"
+[ "$rc" = 0 ] && ok "no lane-workdir.sh: an ordinary stage still commits (a copy of the template keeps working)" || bad "no helper ordinary (rc=$rc)" "$out"
+git -C "$REPO" switch -q master && git -C "$REPO" reset -q --hard && git -C "$REPO" clean -qfd
 
 out=$(env SHIP_TESTS="tests/f.test.sh" SHIP_FIX="lib/f.sh" bash "$TEMPLATE" 2>&1); rc=$?
 [ "$rc" = 2 ] && echo "$out" | grep -q 'fill in the CONFIG' && ok "an unfilled CONFIG exits 2" || bad "unfilled CONFIG (rc=$rc)" "$out"
