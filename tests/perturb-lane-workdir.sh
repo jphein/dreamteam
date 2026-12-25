@@ -24,7 +24,7 @@ mutant() { # name, python-literal old, python-literal new: on a copy of scripts/
 mutant "a synced result is made anyway" 'r = under(want, roots)' 'r = None'
 mutant "the config's folders are not read" '        out.append(p)' '        pass'
 mutant "names are not checked" 'if not NAME.fullmatch(n):' 'if False:'
-mutant "'..' applied before symlinks (abspath first)" 'return os.path.realpath(p)' 'return os.path.realpath(os.path.abspath(p))'
+mutant "'..' applied before symlinks (abspath first)" 'cur = p if os.path.isabs(p) else os.path.join(os.getcwd(), p)' 'cur = os.path.abspath(p)'
 mutant "symlinks followed in the walk" 'os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd' 'os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd'
 mutant "an existing wide dir is accepted" 'if stat.S_IMODE(st.st_mode) & 0o077:' 'if False:'
 mutant "an unparseable config is skipped" '        raise Refuse(f"the Syncthing config {c} cannot be read' '        return []
@@ -38,4 +38,8 @@ mutant "a stat error on a config counts as absent" '            except OSError a
                 continue
             except OSError as e:                # cannot tell'
 mutant "an empty override counts as unset" 'if "LANE_WORKDIR_SYNCTHING_CONFIG" in os.environ:' 'if os.environ.get("LANE_WORKDIR_SYNCTHING_CONFIG"):'
+mutant "resolution not strict" 'r = os.path.realpath(cur, strict=True)' 'r = os.path.realpath(cur)'
+mutant "a relative XDG value falls back silently" 'raise Refuse(f"{var}={v!r} is not an absolute path")' 'return os.path.join(home(), default)'
+mutant "a dangling symlink on the way accepted" 'raise Refuse(f"cannot resolve {p}: {cur} is or holds a dangling symlink")' 'pass'
+mutant "a '..' after a missing name accepted" 'if ".." in tail:' 'if False:'
 exit "$status"

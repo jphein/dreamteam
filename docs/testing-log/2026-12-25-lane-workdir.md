@@ -6,7 +6,7 @@ Mutants: `tests/perturb-lane-workdir.sh` (new), `tests/perturb-ship-lint.sh` (4 
 **Why:** per-run working state (gate comments, PR bodies, ship stages, bundles, payloads) was written in a synced scratch
 tree and copied to every host on each rewrite (1948 writes in 24 h in one lane's scratch, 65 MB of bundles). Flow
 6d0bc531. PR 676; round-1 review findings 1-4, 6 and 7 folded in (5, case folding, is named under Not covered); round-2
-findings 1-6 folded in.
+findings 1-6 and round-3 findings 1-4 folded in.
 
 **Threat model:** a single-user host where no other user can write the state dir. The guard stops our own tools from
 writing per-run state into a synced tree by accident; it is not a defence against an attacker who already controls
@@ -23,7 +23,12 @@ $HOME.
   (st_dev/st_ino of the path against the walked descriptor; seam `LANE_WORKDIR_HOLD_AFTER_WALK`, test mode); a folder
   entry with no path, an empty, a relative or an unexpanded `~user` path refused and named; a default config behind an
   unreadable dir and an empty override refused. The suite pins `umask 022` (a 0002 umask makes fixtures group-writable,
-  and the state-dir check would then mask the per-component checks: two mutants survived until it was pinned).
+  and the state-dir check would then mask the per-component checks: two mutants survived until it was pinned); a
+  caller umask of 0002 with no state dir yet still makes it 0700, and an existing 0775 state dir is refused by design;
+  a relative XDG_CONFIG_HOME (creation and --check) and a relative XDG_STATE_HOME (--check too) refused, named;
+  resolution strict but for a missing tail: a configured root or a candidate behind an unsearchable dir, a symlink
+  loop, a dangling symlink into ~/Projects, and a '..' after a missing name all refused (22); a missing tail under an
+  ordinary dir is fine.
 - ship-lint W4: a body, a bundle, a gate comment and a payload under ~/Projects or ~/.claude warn, exit 0; controls: a
   findings note in scratch, a body in the lane work dir.
 - ship-template: an unset SHIP_STAGE keeps `$HOME/ship-stage`, and a filled one commits; a synced stage or message exits
@@ -33,10 +38,12 @@ $HOME.
 **Mutants (all red):** synced result made, config folders not read, names unchecked, '..' before symlinks, symlinks
 followed in the walk, existing wide dir accepted, unparseable config skipped, unexpected root accepted, no-config warning
 dropped, state dir unchecked, dir identity not compared, uninterpretable folder dropped, a stat error read as absent,
-an empty override read as unset; W4 off, template synced check dropped, helper verdict inverted, built-in check
+an empty override read as unset, resolution not strict, a relative XDG value falling back silently, a dangling
+symlink accepted, a '..' after a missing name accepted; W4 off, template synced check dropped, helper verdict inverted, built-in check
 dropped, a failed realpath passes, the no-helper warning dropped.
 
-**Not covered:** case folding (a case-insensitive mount could alias a root); a swap of the state dir itself, or of a dir
+**Not covered:** a swap after the post-walk stat or after the path is printed (the identity check is a snapshot:
+it narrows the race, it does not close it); case folding (a case-insensitive mount could alias a root); a swap of the state dir itself, or of a dir
 above it, during the run; a dir owned by another user (cannot be made without privilege in a test); the post-walk
 attacker who controls $HOME (threat model); a swap of a dir above the state dir; configured sync folders when the
 template runs without the helper (warned); a `/home/<user>/...` spelling in W4.

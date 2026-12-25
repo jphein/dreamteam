@@ -154,6 +154,8 @@ run --check "$HOME/x/link/body.md"; rc=$?
 [ "$rc" = 22 ] && ok "a candidate through a dangling symlink into ~/Projects: 22" || bad "dangling (rc=$rc)" "$(cat "$TMP/err")"
 fresh; mkdir -p "$HOME/ok"; run --check "$HOME/ok/not/yet/made.md"; rc=$?
 [ "$rc" = 0 ] && ok "control: a missing tail under an ordinary dir is fine (0)" || bad "missing tail (rc=$rc)" "$(cat "$TMP/err")"
+run --check "$HOME/ok/missing/../../Projects/x"; rc=$?
+[ "$rc" = 22 ] && ok "a '..' after a missing name: 22 (it cannot be resolved)" || bad "dotdot after missing (rc=$rc)" "$(cat "$TMP/err")"
 
 echo "== --check"
 fresh; mkdir -p "$TMP/other"

@@ -11,8 +11,10 @@ one directory outside every synced tree:
 
 Names: a lower-case letter or digit, then up to 63 of a-z 0-9 . _ - (no slash, no leading dot or dash).
 
-Paths are resolved the way the filesystem walks them (realpath of the path as given, so `link/..` goes through the
-link), a path that does not exist yet by its nearest existing parent, then compared component-wise with each root.
+Paths are resolved the way the filesystem walks them (strict realpath of the path as given, so `link/..` goes through
+the link), a path that does not exist yet by its nearest existing parent, then compared component-wise with each root.
+Only a missing tail is allowed: an unsearchable dir, a symlink loop or a dangling symlink on the way refuses (22), for
+a root and for a candidate alike. XDG_STATE_HOME and XDG_CONFIG_HOME must be absolute when set (else 22, every mode).
 
 Synced roots: ~/Projects and ~/.claude always, plus every folder path in the Syncthing config:
   LANE_WORKDIR_SYNCTHING_CONFIG when set (missing or unusable: 22, named), else each of
@@ -31,7 +33,9 @@ or is group- or world-writable. Below <state>, each of lane-work,
 or anywhere else) is refused, and a component swapped for a symlink during the walk is refused too. A dir this call
 makes is 0700. A dir that already exists must be a plain dir owned by the caller with no group or other bits: else 22
 (it is never chmodded). After the walk the returned path must be the very dir that was walked (st_dev and st_ino of the
-path against the walked descriptor, not the path string), and resolve to itself outside every synced root.
+path against the walked descriptor, not the path string), and resolve to itself outside every synced root. That is a
+snapshot check: it narrows the race, it does not close it (a swap after the stat, or after the path is printed, is not
+seen), which the threat model below accepts.
 
 Not covered: case folding (Linux file systems here are case-sensitive; a case-insensitive mount could alias a root under
 another spelling); a swap of <state> itself or of a dir above it during the run; a pid namespace or host of another
@@ -59,19 +63,48 @@ def home() -> str:
     return os.path.expanduser("~")
 
 
-def xdg(var: str, default: str):
+def xdg(var: str, default: str) -> str:
+    """$var, or ~/<default> when unset or empty. A value that is not absolute is refused (22) in every mode: a config
+    location is never silently dropped, and --check never accepts what creation refuses."""
     v = os.environ.get(var, "")
     if not v:
         return os.path.join(home(), default)
     if not os.path.isabs(v):
-        return None
+        raise Refuse(f"{var}={v!r} is not an absolute path")
     return v
 
 
 def resolve(p: str) -> str:
-    """The path the filesystem walks: symlinks resolved in order, '..' applied after them (os.path.realpath on the
-    path as given, never abspath first), a missing tail kept as written."""
-    return os.path.realpath(p)
+    """The path the filesystem walks: symlinks resolved in order, '..' applied after them (strict realpath on the path
+    as given, never abspath first). Only a missing tail is allowed: the longest existing prefix resolves strictly and
+    the missing names are kept as written. Refused (22): any other resolution error (an unsearchable dir, a symlink
+    loop), a dangling symlink on the way, and a '..' after a missing name (it cannot be resolved)."""
+    cur = p if os.path.isabs(p) else os.path.join(os.getcwd(), p)
+    tail: list[str] = []
+    while True:
+        try:
+            r = os.path.realpath(cur, strict=True)
+            break
+        except FileNotFoundError:
+            try:
+                os.lstat(cur)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise Refuse(f"cannot resolve {p}: {cur}: {e.strerror}")
+            else:
+                raise Refuse(f"cannot resolve {p}: {cur} is or holds a dangling symlink")
+            head, last = os.path.split(cur.rstrip("/") or "/")
+            if head == cur or not last:
+                raise Refuse(f"cannot resolve {p}")
+            tail.insert(0, last)
+            cur = head
+        except OSError as e:
+            raise Refuse(f"cannot resolve {p}: {e.strerror}")
+    tail = [t for t in tail if t != "."]
+    if ".." in tail:
+        raise Refuse(f"cannot resolve {p}: '..' after a name that does not exist")
+    return os.path.join(r, *tail)
 
 
 def read_config(c: str) -> list[str]:
@@ -94,7 +127,7 @@ def read_config(c: str) -> list[str]:
     return out
 
 
-def synced_roots(state_home: str | None) -> list[str]:
+def synced_roots(state_home: str) -> list[str]:
     roots = [os.path.join(home(), "Projects"), os.path.join(home(), ".claude")]
     if "LANE_WORKDIR_SYNCTHING_CONFIG" in os.environ:   # set means set: an empty value is refused, not "unset"
         override = os.environ["LANE_WORKDIR_SYNCTHING_CONFIG"]
@@ -103,11 +136,8 @@ def synced_roots(state_home: str | None) -> list[str]:
         roots += read_config(override)          # missing or unusable: refused (read_config names it)
     else:
         cfgs = []
-        if state_home:
-            cfgs.append(os.path.join(state_home, "syncthing", "config.xml"))
-        conf_home = xdg("XDG_CONFIG_HOME", ".config")
-        if conf_home:
-            cfgs.append(os.path.join(conf_home, "syncthing", "config.xml"))
+        cfgs.append(os.path.join(state_home, "syncthing", "config.xml"))
+        cfgs.append(os.path.join(xdg("XDG_CONFIG_HOME", ".config"), "syncthing", "config.xml"))
         found = []
         for c in cfgs:
             try:
@@ -205,8 +235,8 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 0
-    state_home = xdg("XDG_STATE_HOME", os.path.join(".local", "state"))
     try:
+        state_home = xdg("XDG_STATE_HOME", os.path.join(".local", "state"))
         if argv and argv[0] == "--check":
             paths = argv[1:]
             if not paths:
@@ -223,8 +253,6 @@ def main(argv: list[str]) -> int:
         for n in argv:
             if not NAME.fullmatch(n):
                 raise Refuse(f"{n!r} is not a lane or task name (a-z or 0-9 first, then a-z 0-9 . _ -, 64 at most)")
-        if state_home is None:
-            raise Refuse("XDG_STATE_HOME is not an absolute path")
         print(make(state_home, argv[0], argv[1]))
         return 0
     except Refuse as e:
