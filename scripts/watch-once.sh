@@ -17,7 +17,7 @@
 # Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
 #       · 4 the check-fail lock is held · 22 usage.
 # Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
-# HOST MUTES (friction row e92c82e): SEN_WATCH_MUTED_HOSTS and $SEN_WATCH_STATE/watch-once-host-muted: a dated per-host mute for the squire "ssh <host> failed" line, cleared when the host answers (see the block below).
+# HOST MUTES (friction row e92c82e, xreview #678 r1): SEN_WATCH_MUTED_HOSTS and $SEN_WATCH_STATE/watch-once-host-muted: a dated per-host mute for the squire "ssh <host> failed" line, dropped by a conservative invalidation (another squire line, or silence past the gap; see the block below).
 # MUTED CHECKS (Sen 12-24 06:4x): SEN_WATCH_MUTED (names) and scripts/watch-once.muted (SEN_WATCH_MUTED_FILE): a ruled, known [check-fail] CHECK <name> no longer ends the watch; it prints on stderr with "(muted)" and the exit summary counts it.
 # REPEATS (Sen 12-18 21:1x; every source since Sen 12-19 00:4x): an identical line printed within
 # WATCH_ONCE_DEDUPE_SECS (default 600) is skipped, whatever its source ([sweep] too: on 12-19 one sweep line about
@@ -127,79 +127,123 @@ muted_summary() {
   local n out=""; for n in "${!MUTED_CT[@]}"; do out="$out $n x${MUTED_CT[$n]}"; done
   echo "watch-once: muted $muted_total check-fail line(s) (${out# }); see scripts/watch-once.muted" >&2
 }
-# HOST MUTES (friction row e92c82e, Sen 12-25 04:10): while a host sleeps, the squire loop of sen-watch prints
-# "[squire] squire-watch: ssh <host> failed HH:MM" every ~90 s; the time makes each line new, so the dedupe never holds it
-# and the watch ended on a known state every time. A DATED mute per host: "<host> <YYYY-MM-DD>" lines ('#' comments) in
-# SEN_WATCH_MUTED_HOSTS_FILE (default $SEN_WATCH_STATE/watch-once-host-muted: a STATE file, since this script rewrites it)
-# and "<host>:<YYYY-MM-DD>" words or commas in SEN_WATCH_MUTED_HOSTS. A mute holds through the end of its date (local);
-# a past date or a malformed entry mutes nothing. Only that whole line, for that exact host, is muted: printed on stderr
-# with " (muted)" and counted in the exit summary. Sen mode only (the script's other mode has no squire loop).
-# THE HOST ANSWERING CLEARS IT: (a) any other "[squire] " line, which only a squire ssh that worked can print, clears every
-# host mute (that line is still the event); (b) more than WATCH_ONCE_HOST_GAP_SECS (default 300, over three ~90 s loop
-# turns) of THIS run without a down line from a muted host, counted from the run's start or its last down line, means a
-# turn of the loop reached it: its next down line clears the mute and alerts, and at the end of the run the mute is
-# cleared too. Cleared = its line is removed from the file (comments and other hosts kept) and the mute is gone for the
-# rest of the run; an env mute is the caller's and comes back with the next run. A file that cannot be rewritten is named
-# on stderr; the mute is still gone for this run (when in doubt, PRINT).
+# HOST MUTES (friction row e92c82e, Sen 12-25 04:10; xreview #678 r1): while a host sleeps, the squire loop of sen-watch
+# prints "[squire] squire-watch: ssh <host> failed HH:MM" every ~90 s; the time makes each line new, so the dedupe never
+# holds it and the watch ended on a known state every time. A DATED mute per host: "<host> <YYYY-MM-DD>" records ('#'
+# comments; a trailing comment after the date is allowed) in SEN_WATCH_MUTED_HOSTS_FILE (default
+# $SEN_WATCH_STATE/watch-once-host-muted: a STATE file, since this script rewrites it) and "<host>:<YYYY-MM-DD>" words or
+# commas in SEN_WATCH_MUTED_HOSTS. A date is a real calendar date with an exact round trip (`date -d D +%F` gives D back:
+# no month 13, no 02-29 outside a leap year); anything else is not a mute record and mutes nothing. Per host the latest
+# date given wins, and the mute holds through the end of that date: the date is checked at load AND at every down line,
+# so a watch running past midnight lets the line through ("expired"). Only that whole line, for that exact host, is
+# muted: printed on stderr with " (muted)" and counted in the exit summary. Sen mode only (the other mode has no squire
+# loop). The clock (seconds and the day) is `${WATCH_ONCE_DATE:-date}` (a test seam).
+# CONSERVATIVE INVALIDATION, NOT PROOF THE HOST ANSWERED: (a) any other "[squire] " line drops every host mute: a squire ssh
+# worked, which is evidence about the squire host only, so other muted hosts lose their mutes too (the squire loop reaches
+# one host); that line is still the event. (b) more than WATCH_ONCE_HOST_GAP_SECS (default 300, over three ~90 s loop turns)
+# of THIS run without a down line from a muted host, counted from the run's start or its last down line, drops that
+# host's mute at its next down line (which then alerts) or at the end of the run. Silence can also be a stalled or dead
+# squire loop: either way the mute is dropped, so the error is an extra alert, never a hidden one.
+# Dropping a mute removes the dropped hosts' UNDERSTOOD records from the file (the same parser as the loader); comments,
+# other hosts and anything not understood are kept byte for byte. The rewrite: refused when the file or its directory is
+# a symlink (read, never rewritten); under flock on the directory (cooperating writers: `flock <dir> <cmd>`), waiting up to
+# WATCH_ONCE_HOST_LOCK_SECS (default 5); the file is re-read under the lock, written to an exclusive mktemp file in the
+# same directory and renamed over it. A refusal or failure is named on stderr; the mute is still gone for this run (when
+# in doubt, PRINT). An env mute is the caller's and comes back with the next run.
 declare -A HMUTED=() HDOWN=() HMUTED_CT=()
 hmuted_total=0
 HOST_GAP="${WATCH_ONCE_HOST_GAP_SECS:-300}"
 case "$HOST_GAP" in ''|*[!0-9]*) HOST_GAP=300 ;; esac
-RUN_START=$(date +%s)
-TODAY=$(date +%F)
+HOST_LOCK_SECS="${WATCH_ONCE_HOST_LOCK_SECS:-5}"
+case "$HOST_LOCK_SECS" in ''|*[!0-9]*) HOST_LOCK_SECS=5 ;; esac
+WO_DATE="${WATCH_ONCE_DATE:-date}"
+wo_clock() { read -r CLK_S CLK_D < <("$WO_DATE" '+%s %F' 2>/dev/null); }   # sets CLK_S (epoch) and CLK_D (YYYY-MM-DD)
+wo_clock; RUN_START=$CLK_S; TODAY=$CLK_D
 HOST_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
 HOST_DOWN_RE='^\[squire\] squire-watch: ssh ([A-Za-z0-9][A-Za-z0-9._-]*) failed( [0-9]{2}:[0-9]{2})?$'
-hmute_add() {   # hmute_add HOST DATE: kept when both are well formed and the date is today or later
-  [[ $1 =~ $HOST_RE && $2 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 0
-  [[ $2 < $TODAY ]] || HMUTED["$1"]=1
+hm_valid() {   # hm_valid HOST DATE: a well-formed host and a real calendar date, written exactly as date writes it
+  [[ $1 =~ $HOST_RE && $2 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  [ "$(date -d "$2" +%F 2>/dev/null)" = "$2" ]
+}
+hm_parse() {   # hm_parse LINE: 0 and PH, PD set when the line is an understood mute record
+  local a b c
+  read -r a b c <<< "$1"
+  [[ -n $a && $a != \#* && ( -z $c || $c == \#* ) ]] || return 1
+  hm_valid "$a" "$b" || return 1
+  PH=$a; PD=$b
+}
+hmute_add() {   # hmute_add HOST DATE (already valid): the latest date per host wins; a date before today mutes nothing
+  [[ -n ${HMUTED[$1]:-} && ! ${HMUTED[$1]} < $2 ]] && return 0
+  [[ $2 < $TODAY ]] || HMUTED["$1"]=$2
 }
 hmute_file="${SEN_WATCH_MUTED_HOSTS_FILE:-${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-host-muted}"
-if [ "$mode" = sen ]; then
+if [ "$mode" = sen ] && [ -n "$TODAY" ]; then
   hm_env=${SEN_WATCH_MUTED_HOSTS:-}; hm_env=${hm_env//,/ }
-  set -f; for hw in $hm_env; do [[ $hw == *:* ]] && hmute_add "${hw%%:*}" "${hw#*:}"; done; set +f
+  set -f; for hw in $hm_env; do [[ $hw == *:* ]] && hm_valid "${hw%%:*}" "${hw#*:}" && hmute_add "${hw%%:*}" "${hw#*:}"; done; set +f
   if [ -r "$hmute_file" ] && [ -f "$hmute_file" ]; then
-    while read -r hh hd hx || [ -n "$hh" ]; do
-      [[ -z $hh || $hh == \#* ]] && continue
-      [[ -z $hx || $hx == \#* ]] && hmute_add "$hh" "$hd"
-    done < "$hmute_file" 2>/dev/null
+    while IFS= read -r hl || [ -n "$hl" ]; do hm_parse "$hl" && hmute_add "$PH" "$PD"; done < "$hmute_file" 2>/dev/null
   fi
 fi
-host_clear() {   # host_clear REASON HOST...: the hosts answered; drop their mutes and their lines in the file
-  local why=$1 h l first keep=() drop=" "; shift
-  for h in "$@"; do unset 'HMUTED[$h]'; drop="$drop$h "; echo "watch-once: $h answered ($why); its host mute is cleared" >&2; done
-  [ -f "$hmute_file" ] || return 0
+hm_keep_lines() {   # HM_KEEP = the file's lines minus the understood records of the hosts in $1 (" a b ")
+  local l; HM_KEEP=()
   while IFS= read -r l || [ -n "$l" ]; do
-    read -r first _ <<< "$l"
-    [[ -n $first && $drop == *" $first "* ]] && continue
-    keep+=("$l")
+    hm_parse "$l" && [[ $1 == *" $PH "* ]] && continue
+    HM_KEEP+=("$l")
   done < "$hmute_file"
-  if ! { printf '%s' "${keep[@]/%/$'\n'}" > "$hmute_file.tmp.$$" && mv -f "$hmute_file.tmp.$$" "$hmute_file"; } 2>/dev/null; then
-    rm -f "$hmute_file.tmp.$$" 2>/dev/null
-    echo "watch-once: cannot rewrite $hmute_file; remove the line(s) for$drop by hand" >&2
+}
+host_clear() {   # host_clear REASON HOST...: drop these hosts' mutes, then their records in the file
+  local why=$1 h drop=" " dir tmp lk=; shift
+  for h in "$@"; do
+    unset 'HMUTED[$h]'; drop="$drop$h "
+    echo "watch-once: host mute for $h dropped ($why; a conservative invalidation, not proof that it answered)" >&2
+  done
+  [ -e "$hmute_file" ] || [ -L "$hmute_file" ] || return 0
+  dir=$(dirname -- "$hmute_file")
+  if [ -L "$hmute_file" ] || [ -L "$dir" ]; then
+    echo "watch-once: $hmute_file or its directory is a symlink: read, never rewritten; remove the record(s) for$drop by hand" >&2
+    return 0
   fi
+  if ! { exec {lk}<"$dir"; } 2>/dev/null || ! flock -w "$HOST_LOCK_SECS" "$lk"; then
+    [ -n "$lk" ] && exec {lk}<&-
+    echo "watch-once: cannot lock $dir within ${HOST_LOCK_SECS}s to rewrite $hmute_file; remove the record(s) for$drop by hand" >&2
+    return 0
+  fi
+  hm_keep_lines "$drop"   # re-read under the lock: a record added meanwhile is kept
+  local ok=0
+  if tmp=$(mktemp -- "$hmute_file.XXXXXX" 2>/dev/null); then
+    chmod --reference="$hmute_file" -- "$tmp" 2>/dev/null
+    if { printf '%s' "${HM_KEEP[@]/%/$'\n'}" > "$tmp" && mv -f -T -- "$tmp" "$hmute_file"; } 2>/dev/null; then ok=1
+    else rm -f -- "$tmp" 2>/dev/null; fi
+  fi
+  [ "$ok" = 1 ] || echo "watch-once: cannot rewrite $hmute_file; remove the record(s) for$drop by hand" >&2
+  exec {lk}<&-
 }
 host_muted_line() {   # 0 (and counted, printed to stderr) when the line is a held host-down line
   [ "${#HMUTED[@]}" -gt 0 ] || return 1
-  local h now
+  local h
   if [[ $1 =~ $HOST_DOWN_RE ]]; then
     h=${BASH_REMATCH[1]}
     [ -n "${HMUTED[$h]:-}" ] || return 1
-    now=$(date +%s)
-    if [ $((now - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ]; then
+    wo_clock
+    if [[ -z $CLK_D || ${HMUTED[$h]} < $CLK_D ]]; then
+      echo "watch-once: host mute for $h expired (it held through ${HMUTED[$h]})" >&2
+      unset 'HMUTED[$h]'; return 1
+    fi
+    if [ $((CLK_S - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ]; then
       host_clear "no down line for over ${HOST_GAP}s of this watch" "$h"; return 1
     fi
-    HDOWN["$h"]=$now
+    HDOWN["$h"]=$CLK_S
     HMUTED_CT["$h"]=$(( ${HMUTED_CT[$h]:-0} + 1 )); hmuted_total=$((hmuted_total + 1))
     printf '%s (muted)\n' "$1" >&2
     return 0
   fi
-  [[ $1 == "[squire] "* ]] && host_clear "a squire line came through" "${!HMUTED[@]}"
+  [[ $1 == "[squire] "* ]] && host_clear "another squire line came through" "${!HMUTED[@]}"
   return 1
 }
-host_mute_end() {   # at the end of a run: a muted host silent for longer than the gap answered (none load outside sen)
+host_mute_end() {   # at the end of a run: a muted host silent for longer than the gap loses its mute (none load outside sen)
   [ "${#HMUTED[@]}" -gt 0 ] || return 0
-  local h now gone=(); now=$(date +%s)
-  for h in "${!HMUTED[@]}"; do [ $((now - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ] && gone+=("$h"); done
+  local h gone=(); wo_clock
+  for h in "${!HMUTED[@]}"; do [ $((CLK_S - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ] && gone+=("$h"); done
   [ "${#gone[@]}" -eq 0 ] || host_clear "no down line for over ${HOST_GAP}s of this watch" "${gone[@]}"
 }
 hmuted_summary() {
