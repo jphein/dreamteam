@@ -551,6 +551,18 @@ m "a base that cannot be stat'ed skips the mount check" $L '    if not BASE:
 m "any cwd error is by design"          $L '    if err.errno not in (errno.EACCES, errno.EPERM):
         return False
 ' ''
+# transient unknown (Flow row e00d5dbf): a vanished view is gone, an unknown is read again, the unknowns are named
+m "a vanished view is unknown"          $L '    except GONE:
+        return True   # the process or view ended since the refusal: gone, which the caller skips (not unknown)' '    except GONE:
+        return False'
+m "an unknown is not read again"        $L 'hit2, bad = inspect(proc, pid, me, real)' 'hit2, bad = False, bad'
+m "a process gone at the re-read counts" $L 'bad = None   # it ended between the two reads: gone' 'pass'
+m "the re-read hit is dropped"          $L 'hit = hit or hit2' 'pass'
+m "unknowns are never named"            $L '    if len(UNKNOWN_SEEN) >= SEEN_CAP or any(s[0] == pid for s in UNKNOWN_SEEN):
+        return' '    return'
+m "more than three are named"           $L 'SEEN_CAP = 3' 'SEEN_CAP = 99'
+m "one process is named twice"          $L ' or any(s[0] == pid for s in UNKNOWN_SEEN):' ':'
+m "a comm is printed raw"               $L 'SAFE_COMM.sub("_", name)[:15]' 'name[:15]'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
