@@ -61,10 +61,13 @@
 # The Lane column (Flow 630329cd, 2026-12-19): | Date | Tool | What happened | Lane | Fix |. It sits BEFORE Fix so the
 #   fix stays the last cell, the one every reader takes (the plan's burn-down, open_work.py, the marks here). When main's
 #   header has a Lane cell, a new row (and each row of a row file, written as the four old cells) gets the filer's lane:
-#   DREAMTEAM_FRICTION_WHO, else ASK_WHO, used as it is and refused (22) unless it is a lane name
-#   (^[a-z0-9][a-z0-9-]{0,31}$); neither set: "fleet". Never the tmux session or the hostname (this repository is
-#   public). The lane is in the row before the public-data, personal-data and gitleaks checks run, so they see it.
-#   Without that header a row is written in the old four cells (and the name is not judged as a lane). The same incident is still the same date, tool and what happened:
+#   the filer (below). The lane is in the row before the public-data, personal-data and gitleaks checks run, so they
+#   see it. Without that header a row is written in the old four cells.
+# The filer (the commit message's "from <filer>" and the Lane cell, one helper): DREAMTEAM_FRICTION_WHO, else ASK_WHO,
+#   used as it is and refused (22, before any call, in every mode that writes) unless it is a lane name
+#   (^[a-z0-9][a-z0-9-]{0,31}$); neither set: "fleet". Never the tmux session or the hostname: the ledger and the git
+#   log of this repository are public. (Until 2026-12-24 the commit name fell back to them and any name was reduced to
+#   plain characters; that is gone on purpose.) The same incident is still the same date, tool and what happened:
 #   the lane is not part of it.
 # --count --by-lane prints {"lanes": {lane: n}, "at": <ISO time>, "main": <blob sha>}: n = that lane's OPEN rows, a row
 #   being open when its Fix cell names none of closed, shipped, fixed, merged, done (whole word, any case: the plan's
@@ -88,7 +91,7 @@
 #       fix mark) is already on main ·
 #       5 main kept changing (three tries) · 22 bad arguments or a row that is refused.
 # Seams (tests): DREAMTEAM_FRICTION_REPO (default jphein/dreamteam), DREAMTEAM_FRICTION_PATH, DREAMTEAM_FRICTION_BRANCH,
-#   DREAMTEAM_FRICTION_NOW (the stamp), DREAMTEAM_FRICTION_WHO (else $ASK_WHO, else the tmux session, else the host).
+#   DREAMTEAM_FRICTION_NOW (the stamp), DREAMTEAM_FRICTION_WHO (else $ASK_WHO, else fleet: the filer, above).
 set -uo pipefail
 REPO="${DREAMTEAM_FRICTION_REPO:-jphein/dreamteam}"; FPATH="${DREAMTEAM_FRICTION_PATH:-docs/TOOLING-FRICTION.md}"
 BRANCH="${DREAMTEAM_FRICTION_BRANCH:-main}"
@@ -189,20 +192,19 @@ http_status() {  # the HTTP status gh reported, and nothing else of its text
   local s; s=$(grep -m1 -oE 'HTTP [0-9]{3}' "$W/err" 2>/dev/null); s=${s%%$'\n'*}   # -m1: no head to break the pipe
   printf '%s' "${s:-no HTTP status}"
 }
-who() {
-  local w="${DREAMTEAM_FRICTION_WHO:-${ASK_WHO:-}}"
-  [ -n "$w" ] || { [ -n "${TMUX:-}" ] && w=$(tmux display-message -p '#S' 2>/dev/null); }
-  [ -n "$w" ] || w=$(hostname 2>/dev/null)
-  printf '%s' "${w:-a lane}" | tr -cd 'A-Za-z0-9._@-' | cut -c1-40
-}
 WHO_RE='^[a-z0-9][a-z0-9-]{0,31}$'
-lane() {  # the filer's lane: DREAMTEAM_FRICTION_WHO, else ASK_WHO, as it is; neither set: fleet. 1 when the name set is
-  # not a lane name. Never the tmux session or the hostname (this repository is public: a host's name stays out of it)
+filer() {  # the filer, for the commit message AND the Lane cell (one rule, so they cannot drift apart):
+  # DREAMTEAM_FRICTION_WHO, else ASK_WHO, as it is; neither set: fleet. 1 when the name set is not a lane name. Never
+  # the tmux session or the hostname: this repository, its ledger and its git log are public
   local w="${DREAMTEAM_FRICTION_WHO:-${ASK_WHO:-}}"
   [ -n "$w" ] || { printf 'fleet'; return 0; }
   [[ "$w" =~ $WHO_RE ]] || return 1
   printf '%s' "$w"
 }
+FILER=fleet
+if [ "$MODE" != count ]; then   # every mode that writes names its filer; a bad name stops it before any call
+  FILER=$(filer) || die 22 "the filer's name (DREAMTEAM_FRICTION_WHO, else ASK_WHO) is not a lane name (^[a-z0-9][a-z0-9-]{0,31}\$): set it to the lane, or unset both for fleet; nothing sent"
+fi
 lane_table() {  # 1 when main's ledger header (the first "| Date | Tool |" line) has a Lane cell, else 0
   awk '/^\| *Date *\| *Tool *\|/ { f = 1; print (/\| *Lane *\|/ ? 1 : 0); exit } END { if (!f) print 0 }' "$W/cur"
 }
@@ -305,10 +307,8 @@ N=$(grep -c '' "$W/rows"); [ "$N" -gt 0 ] || die 22 "no row to append"
 # every line a whole table row: starts with "| ", ends with " |", at least four cells
 BAD=$(grep -vnE '^\| .+ \| .+ \| .+ \| .+ \|$' "$W/rows" | sed -n 1p || true)
 [ -z "$BAD" ] || die 22 "not a whole table row (| date | tool | what happened | fix |): line ${BAD%%:*}"
-# the rows as they go into a Lane table, built BEFORE the checks so they see the whole row; a name that is not a lane
-# name is refused below once main's header shows a Lane column (a four-cell ledger writes no lane)
-LBAD=""; L=$(lane) || { LBAD=1; L=fleet; }
-awk -v L="$L" "$AWK_LIB"'{ x = put_lane($0, L); if (x == "") exit 1; print x }' "$W/rows" > "$W/rows5" \
+# the rows as they go into a Lane table, built BEFORE the checks so they see the whole row
+awk -v L="$FILER" "$AWK_LIB"'{ x = put_lane($0, L); if (x == "") exit 1; print x }' "$W/rows" > "$W/rows5" \
   || die 22 "a row the Lane cell cannot be put in: not a whole table row"
 public_check "$W/rows5"
 # a guard's or hook's row in a row file carries its own cmd: field (the three-argument form checked this above)
@@ -333,14 +333,14 @@ if grep -qE "$CMDFIELD" "$W/rows"; then
   fi
 fi
 
-WHO=$(who)
+WHO=$FILER
 if [ "$N" -eq 1 ]; then MSG="docs(friction): one row from $WHO ($LABEL)"; else MSG="docs(friction): $N rows from $WHO ($LABEL)"; fi
 DONE="$N row(s)"
 fi
-[ "$MODE" = shipped ] && { MSG="docs(friction): shipped $SFIX for one row from $(who)"; DONE="the shipped mark"; }
-[ "$MODE" = dated ] && { MSG="docs(friction): due $DDATE $DOWNER for one row from $(who)"; DONE="the due mark"; }
-[ "$MODE" = closed ] && { MSG="docs(friction): closed one row from $(who)"; DONE="the closed mark"; }
-[ "$MODE" = migrate ] && { MSG="docs(friction): Lane column, a lane cell before Fix on each row ($(who))"; DONE="the Lane column"; }
+[ "$MODE" = shipped ] && { MSG="docs(friction): shipped $SFIX for one row from $FILER"; DONE="the shipped mark"; }
+[ "$MODE" = dated ] && { MSG="docs(friction): due $DDATE $DOWNER for one row from $FILER"; DONE="the due mark"; }
+[ "$MODE" = closed ] && { MSG="docs(friction): closed one row from $FILER"; DONE="the closed mark"; }
+[ "$MODE" = migrate ] && { MSG="docs(friction): Lane column, a lane cell before Fix on each row ($FILER)"; DONE="the Lane column"; }
 MSG=$(printf '%s' "${MSG:-}" | tr -d '\r\n' | cut -c1-200)
 
 read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt is 3
@@ -506,7 +506,6 @@ while :; do
   # before the last two); the fix and the lane may differ
   LT=$(lane_table); cp "$W/rows" "$W/put"
   if [ "$LT" = 1 ]; then
-    [ -z "$LBAD" ] || die 22 "the filer's name '$(who)' is not a lane name (^[a-z0-9][a-z0-9-]{0,31}\$): set DREAMTEAM_FRICTION_WHO or ASK_WHO to the lane, or unset both for fleet; nothing sent"
     cp "$W/rows5" "$W/put"
   fi
   while IFS= read -r r; do

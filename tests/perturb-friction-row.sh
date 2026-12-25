@@ -53,7 +53,7 @@ m "dry run sends"                'if [ "$DRY" -eq 1 ]; then
     echo "friction-row: dry run, nothing sent. Would append'
 m "no newline before the row"    '[ -z "$(tail -c1 "$W/new")" ] || echo >> "$W/new"' ':'
 m "symlinked row file read"      '[ -f "$ROWFILE" ] && [ ! -L "$ROWFILE" ] || die 22' '[ -f "$ROWFILE" ] || die 22'
-m "name not reduced"             "| tr -cd 'A-Za-z0-9._@-' | cut -c1-40" "| cut -c1-40"
+m "name not checked"             '[[ "$w" =~ $WHO_RE ]] || return 1' 'true || return 1'   # was "name not reduced" (the reduction is gone: a bad name is refused)
 m "scratch left behind"          "trap 'rm -rf -- \"\${W:?}\"' EXIT" "trap ':' EXIT"
 m "a refused write reads as 5"   'die 3 "the write was refused' 'die 5 "the write was refused'
 m "the write error shows gh's text" 'die 3 "the write was refused ($(http_status))"' 'die 3 "the write was refused ($(http_status)): $(head -c 200 "$W/err")"'
@@ -109,7 +109,8 @@ m "pd: seam ignored"               '"${DREAMTEAM_FRICTION_PD_SCAN:-$HOME/.claude
 m "pd: missing pass refuses"       '    echo "friction-row: note: no personal-data pass on this host' '    die 22 "x"; echo "friction-row: note: no personal-data pass on this host'
 # the Lane column, --count --by-lane, --migrate-lane (Flow 630329cd, 2026-12-19)
 m "lane: no WHO falls back to the host" "[ -n \"\$w\" ] || { printf 'fleet'; return 0; }" "[ -n \"\$w\" ] || { printf '%s' \"\$(hostname)\"; return 0; }"
-m "lane: a bad WHO taken"           '[ -z "$LBAD" ] || die 22 "the filer' 'true || die 22 "the filer'
+m "lane: a bad WHO taken"           'FILER=$(filer) || die 22' 'FILER=$(filer) || FILER=${DREAMTEAM_FRICTION_WHO:-x} || die 22'
+m "filer: the commit names the host" 'WHO=$FILER' 'WHO=$(hostname)'
 m "lane: the checks see four cells" 'public_check "$W/rows5"' 'public_check "$W/rows"'
 m "lane: the Lane header not seen"  'print (/\| *Lane *\|/ ? 1 : 0)' 'print 0'
 m "lane: the row written without it" 'cat "$W/put" >> "$W/new"' 'cat "$W/rows" >> "$W/new"'
