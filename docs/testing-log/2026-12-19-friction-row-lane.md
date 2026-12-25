@@ -109,6 +109,33 @@ lane. This change gives every row one and writes the per-lane count the plan rea
 - **The real ledger** (main's file through the stub gh): the migration dry run, 22, no PUT, 83 problems, all row
   problems, none structural; --by-lane: unparsed 83. Row mode files on it, warning about the 83.
 
+## Round 4 (xreview, DO-NOT-MERGE at 149b4ef), 2026-12-25
+Fixed by structure, not by case (two rounds left):
+- **Ambiguity found leniently, the ledger matched strictly.** lstrip (leading blanks gone, tabs as blanks) and lower case
+  feed hdr_like and dated_like, which only REFUSE: an indented, lower-case or tab-spaced header, or an indented dated
+  row, anywhere outside the table; an indented table line right under it. ledger_hdr, ledger_sep and lp_rowcheck stay
+  strict.
+- **Fenced code blocks** (``` or ~~~, up to 3 blanks; closed by the same char, at least as long, nothing after): lp
+  skips them whole. A fence ends the table; a fence right under the header is a missing separator; a fenced example as
+  the only ledger means no ledger (22); a header inside a fence is ignored.
+- **One structural check for every writing mode, on every read.** It sits at the top of the write loop, so row mode
+  and the marks (--shipped, --dated, --closed) are checked on the first read and on each read after a 409. A mark finds
+  only lines of the ledger table (the parser lists them), and the marked row must pass lp_rowcheck.
+- **The incident key** is the first three cells as the shared parser splits them, trimmed, over every line of the
+  table (a misfit too). A row file's rows are trimmed once at input, so the checks, the key and the bytes written agree.
+- **No control character** in anything written (CR, a tab inside a cell, other C0 bytes, DEL), whatever the entry path
+  (the arguments, the stamp, a row file, a mark): 22.
+- **--by-lane** reads every pipeline status at once: a failed or partial sort is 3 and the last --out file stays.
+- **Nit:** the migration keeps a last line that had no newline, byte for byte.
+- **Red** 92949ff: 24 of 310 fail on 149b4ef (the 25th, row mode after a 409, already held: the variant). Fix 8df6755,
+  with six more tests that name parser branches found while choosing mutants (an indented line under the table, a
+  fence's char and length, a fence under the header, a fence ending the table, a misfit row as the same incident). Two
+  checks that could never fire alone were dropped (a mark target's class, a mark text's control bytes: the marked row is
+  checked). Green: 316 passed, 0 failed.
+- **Mutants:** 28 on the changed lines (19 new for this round, 9 re-anchored on the moved or rewritten code), each on a copy, under ionice: 28 red, 0 survived.
+- **The real ledger** (main's file through the stub gh): unchanged by this round. The migration dry run gives 22 with 83
+  row problems, none structural; --by-lane: unparsed 83; row mode files with the warning; no PUT.
+
 ## Not verified
 - The move has not run on main yet; it runs once after the merge, by hand, with `--dry-run` first.
 - A row written by an old copy of the script (a host whose tree is not yet aligned) after the move has four cells. The
