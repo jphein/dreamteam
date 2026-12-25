@@ -2,6 +2,7 @@
 """dreamteam - scripts/lib/check-fail-dedupe.py: print each NEW CHECK fail state once.
 
   python3 -I check-fail-dedupe.py STATE_FILE   < journal lines  >  "[check-fail] CHECK ..." lines
+  python3 -I check-fail-dedupe.py --host-id     print the host id this host puts in temp file names
 
 Input is `journalctl --user -o short-iso-precise` text:
   2026-12-14T08:47:21.138805-08:00 serialhub bash[187810]: CHECK lane-liveness-serialhub ok · 2 of 2 ... · ...
@@ -19,8 +20,9 @@ Otherwise: fail -> printed unless the record is the identical fail; ok/warn -> r
 Delivery before commit: the line (with its "[check-fail] " prefix, flushed) is written BEFORE the state is saved; if
 the write fails (closed pipe) the process exits 1 without saving. A TERM or HUP between the lock and the save waits for
 the save, then ends the process by that signal (watch-once TERMs the follower right after its first line); only a hard
-kill (KILL) between print and save can re-announce that one fail. Its temp file (<state>.tmp.<host>.<pid>) is swept by a
-later start on the same host once it is 10 min old and its pid is gone (sweep_tmp; another host's file is never touched). While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
+kill (KILL) between print and save can re-announce that one fail. Its temp file (<state>.tmp.<host id>.<pid>; host_id()
+says what must be unique per host) is swept by a later start on the same host once it is 10 min old and its pid is gone
+(sweep_tmp); another host's file, and the old host-less <state>.tmp.<pid> form, are never removed (the latter counted). While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
 name+digest (an in-memory SET of digests per name, and the latest unsaved state per name overriding the loaded record, cleared by an ok/warn; consulted only then, so with a working state
 the decision is always from the freshly loaded record, never from this process's history), with one stderr line per failure kind, so an unwritable state dir does not re-announce
 every check. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
@@ -105,10 +107,16 @@ _busy = False         # True from the lock to the save: a TERM/HUP then waits fo
 _deferred = None      # the signal that arrived while _busy
 
 
+_SIGS = {signal.SIGTERM, signal.SIGHUP}
+
+
 def _die(signum):
-    """End by the signal itself (the caller sees 128+n), its default action restored first."""
+    """End by the signal itself (the caller sees 128+n), its default action restored first. TERM and HUP are blocked
+    for the whole transition, so no second signal can run a handler in it; only `signum` is unblocked, last."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, _SIGS)
     signal.signal(signum, signal.SIG_DFL)
-    os.kill(os.getpid(), signum)
+    os.kill(os.getpid(), signum)                     # pending while blocked
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signum})
     os._exit(128 + signum)
 
 
@@ -121,17 +129,39 @@ def _on_signal(signum, frame):
     _die(signum)
 
 
-HOST = re.sub(r'[^A-Za-z0-9-]', '_', socket.gethostname().split('.')[0]) or 'host'   # in each temp file's name
-SWEEP_MIN_AGE = 600   # seconds: a save takes milliseconds, so a temp file this old has no writer left
+def host_id():
+    """This host's id in temp file names: the first 16 hex chars of SHA-256 over /etc/machine-id, else over the FULL
+    host name (never cut at the first dot). A hash, so no sanitizing step can fold two values together.
+    REQUIREMENT: every host that writes into one state dir (a shared or NFS dir) has its own /etc/machine-id, or, when
+    none has one, its own full host name. A cloned image that kept its machine-id breaks the sweep's "this host" test.
+    Test seams (CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_MACHINE_ID_FILE, CHECK_FAIL_HOSTNAME."""
+    test = os.environ.get('CHECK_FAIL_TEST_MODE') == '1'
+    mid_file = (test and os.environ.get('CHECK_FAIL_MACHINE_ID_FILE')) or '/etc/machine-id'
+    try:
+        with open(mid_file, 'rb') as f:
+            mid = f.read(256).strip()
+    except OSError:
+        mid = b''
+    if mid:
+        src = b'machine-id:' + mid
+    else:
+        src = b'hostname:' + ((test and os.environ.get('CHECK_FAIL_HOSTNAME')) or socket.gethostname()).encode('utf-8', 'surrogateescape')
+    return hashlib.sha256(src).hexdigest()[:16]
+
+
+HOST = host_id()      # in each temp file's name
+SWEEP_MIN_AGE = 600   # seconds: a save takes milliseconds, so a temp file this old has no writer left on THIS host
 
 
 def sweep_tmp(path):
-    """Remove temp files a killed save left: STATE_FILE.tmp.<this host>.<pid>, and the old STATE_FILE.tmp.<pid> form,
-    when the pid does not exist here AND the file is older than SWEEP_MIN_AGE (CHECK_FAIL_SWEEP_MIN_AGE in test mode).
-    Another host's file is never touched (its pid means nothing here: a shared or NFS state dir), nor a file younger
-    than the floor, nor one whose pid answers (alive, or reused), nor any other name."""
+    """Remove temp files a killed save left on THIS host: STATE_FILE.tmp.<this host's id>.<pid>, when the pid does not
+    exist here AND the file is older than SWEEP_MIN_AGE (CHECK_FAIL_SWEEP_MIN_AGE in test mode). Never touched: another
+    host's file (its pid means nothing here), a file younger than the floor, one whose pid answers (alive, or reused),
+    any other name, and the old host-less form STATE_FILE.tmp.<pid>: its writer may be live on another host sharing
+    the dir (a suspended host, stalled I/O: age is no proof of death), so those are only counted, in one stderr line."""
     d = os.path.dirname(os.path.abspath(path))
-    pat = re.compile(re.escape(os.path.basename(path)) + r'\.tmp\.(?:' + re.escape(HOST) + r'\.)?([0-9]+)$')
+    pat = re.compile(re.escape(os.path.basename(path)) + r'\.tmp\.' + re.escape(HOST) + r'\.([0-9]+)$')
+    legacy = re.compile(re.escape(os.path.basename(path)) + r'\.tmp\.[0-9]+$')
     floor = SWEEP_MIN_AGE
     if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_SWEEP_MIN_AGE'):
         floor = float(os.environ['CHECK_FAIL_SWEEP_MIN_AGE'])
@@ -140,6 +170,11 @@ def sweep_tmp(path):
     except OSError:
         return
     now = time.time()
+    old = sum(1 for n in names if legacy.match(n))
+    if old:
+        print('check-fail-dedupe: %d old-format temp file%s (%s.tmp.<pid>, no host in the name) left in place: '
+              'remove by hand once no writer of the old version runs on any host sharing %s'
+              % (old, '' if old == 1 else 's', os.path.basename(path), d), file=sys.stderr)
     for n in names:
         m = pat.match(n)
         if not m or int(m.group(1)) == os.getpid():
@@ -286,14 +321,19 @@ def handle(path, lockf, line):
     finally:
         if locked:
             fcntl.flock(lockf, fcntl.LOCK_UN)
-        _busy = False
+        signal.pthread_sigmask(signal.SIG_BLOCK, _SIGS)   # from the end of the save through _die: a signal now waits,
+        _busy = False                                     # so a pending first signal always decides how this ends
         _hold('CHECK_FAIL_HOLD_BEFORE_DIE')     # test seam: the shutdown window
         if _deferred is not None:
             _die(_deferred)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGS)  # nothing pending: a signal held here now runs its handler
 
 
 def main(argv):
     global _unwritable
+    if argv[1:] == ['--host-id']:
+        print(HOST)
+        return 0
     if len(argv) != 2:
         print('usage: check-fail-dedupe.py STATE_FILE', file=sys.stderr)
         return 2
