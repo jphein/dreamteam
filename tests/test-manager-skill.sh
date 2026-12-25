@@ -101,6 +101,13 @@ present 'FOR-AGENTS\.md. rule 29'                   "REACHING JP: points at FOR-
 present "Push now\*=push-2m"                        "REACHING JP: names the Push now choice (push-<N>m)"
 present 'why-jp hardware-key'                       "REACHING JP: names --why-jp hardware-key"
 
+# ── Message delivery between tool rounds (TOOLING-FRICTION 2026-11-13 13:2x and 2026-12-04 10:5x) ──────────────────
+present '^### Messages land between tool rounds'                  "delivery: the section exists"
+present 'conditions go in the spawn prompt'                        "delivery: conditions are sent before spawning, not after"
+present 'long wait runs in the background'                         "delivery: a teammate's long wait is backgrounded so its mailbox drains"
+present 'never blocks more than about 60 s in one foreground call' "delivery: the lead's foreground cap (JP's mid-turn lines)"
+present 'Mechanism: none yet \(2026-12-25'                         "delivery: the rule names its mechanism state"
+
 echo ""
 echo "test-manager-skill: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
