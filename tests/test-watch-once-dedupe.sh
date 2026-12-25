@@ -297,5 +297,23 @@ SM12="$T/sm12"; mkdir -p "$SM12"
 run_m "$SM12" "rum-tag,starred-cards" "$SC" "$CF"
 [ "$(out)" = "$CF" ] && ok "41: a comma list in the env mutes each name" || bad "41: a comma list in the env mutes each name" "$(out)"
 
+# 42-45. the ORDER nudge too (Flow a6476dcb): plan-chat sends a backlog-worker row's order with the same "stays with
+#     you" note ("so this order nudge"), 171 of the 210 such lines in a week; 13 matched only "due nudge". Controls: a lane
+#     with no mailbox still prints its order nudge; a nudge kind other than order or due prints; a lane's order nudge that
+#     QUOTES the backlog-worker one prints.
+S42="$T/s42"; mkdir -p "$S42"
+BWO="${BW/so this due nudge/so this order nudge}"
+LNO="${LN/so this due nudge/so this order nudge}"
+BWX="${BW/so this due nudge/so this other nudge}"
+LQO='2026-12-23T02:21:29-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAF task] flow 4f1a8c5c: no raven mailbox for lucid, so this order nudge stays with you: quoted: no raven mailbox for backlog-worker, so this order nudge stays with you: fixture'
+run "$S42" "$BWO" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "42: a backlog-worker order nudge is skipped" || bad "42: a backlog-worker order nudge is skipped" "$(out)"
+run "$S42" "$BWO" "$LNO"
+[ "$(out)" = "$LNO" ] && ok "43: the order nudge for a lane with no mailbox is printed (control)" || bad "43: the order nudge for a lane with no mailbox is printed (control)" "$(out)"
+run "$S42" "$BWX"
+[ "$(out)" = "$BWX" ] && ok "44: a backlog-worker nudge of another kind is printed (control)" || bad "44: a backlog-worker nudge of another kind is printed (control)" "$(out)"
+run "$S42" "$LQO" "$MARK"
+[ "$(out)" = "$LQO" ] && ok "45: a lane's order nudge quoting the backlog-worker one is printed (control)" || bad "45: a lane's order nudge quoting the backlog-worker one is printed (control)" "$(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

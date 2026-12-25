@@ -305,5 +305,97 @@ stray=$(PATH="$RPATH" pgrep -f "$TOK" || true)
 [ -z "$stray" ] && pass "sweep: no process with the token is left" || { fail "sweep: processes with the token left: $(echo $stray)"
   for p in $stray; do kill -KILL "$p" 2>/dev/null; done; }
 
+echo "── one jq pass for the tunables (Flow 45ac2fc5) ──"
+# A jq that costs 0.3 s a call, as on a loaded lane host (load 40-60 on 8 cores); each call is logged. The old reader ran two
+# jq per tunable (raw read + numeric check) for ten tunables, which put the gate past its 5 s hook timeout, and the harness
+# dropped every spawn ("the hook's new input was read after its timeout").
+SLOWJQ="$TMP/slowjq"; mkdir -p "$SLOWJQ"; RJQ=$(command -v jq)
+printf '#!/usr/bin/env bash\necho x >> "$SLOWJQ_LOG"\nsleep 0.3\nexec %q "$@"\n' "$RJQ" > "$SLOWJQ/jq"; chmod +x "$SLOWJQ/jq"
+# the same admitting run with the real jq first: the slow run's extra time is what the gate spends in jq, a number that
+# does not move with the host's load or a nice level the way the whole run's time does
+rm -rf "$TMP/resv"; t0=$(date +%s%N); FAKE_AVAIL=60000 gate; fast=$(( ($(date +%s%N) - t0) / 1000000 ))
+rm -rf "$TMP/resv"; : > "$TMP/jq.log"
+t0=$(date +%s%N); PATH="$SLOWJQ:$PATH" SLOWJQ_LOG="$TMP/jq.log" FAKE_AVAIL=60000 gate; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+njq=$(wc -l < "$TMP/jq.log")
+[ "$GRC" -eq 0 ] && pass "control: the slow-jq run admits (rc 0)" || fail "slow-jq admit: rc=$GRC $(head -2 "$TMP/err")"
+[ "$njq" -le 2 ] && pass "an admitting gate run makes $njq jq calls (at most 2: one over the hook input, one over the config)" || fail "an admitting gate run makes $njq jq calls (more than 2)"
+[ "$ms" -lt 5000 ] && pass "with jq at 0.3 s a call the gate answers in $ms ms, under its 5 s hook timeout" || fail "with jq at 0.3 s a call the gate took $ms ms (hook timeout 5 s)"
+[ $(( ms - fast )) -lt 1500 ] && pass "with jq at 0.3 s a call the gate spends $(( ms - fast )) ms more than with the real jq (under 1.5 s)" || fail "with jq at 0.3 s a call the gate spends $(( ms - fast )) ms more than with the real jq ($ms vs $fast; 1.5 s or more)"
+grep -qE '^\{"hookSpecificOutput":\{"hookEventName":"PreToolUse","updatedInput":\{"prompt":"\[dreamteam reservation [0-9a-f]{32}\]\\nx","subagent_type":"luna"\}\}\}$' "$TMP/out" \
+  && pass "the one input pass still stamps the reservation id into the spawn's prompt" || fail "stamp: $(head -c 200 "$TMP/out")"
+# the readers still judge each key: an invalid key in each pass, and its reason, reached with the slow jq too
+rm -rf "$TMP/resv"; printf '%s\n' '{"memory":{"perAgentMB":400,"maxAgents":"30"}}' > "$TMP/cfg-bad1.json"
+PATH="$SLOWJQ:$PATH" SLOWJQ_LOG="$TMP/jq.log" DREAMTEAM_CONFIG="$TMP/cfg-bad1.json" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "memory.maxAgents is '\"30\"', not an integer 0..10000000" "$TMP/err" && [ "$(nresv)" -eq 0 ] \
+  && pass "first pass: a string maxAgents is a block with its reason, no reservation" || fail "bad maxAgents: rc=$GRC $(head -1 "$TMP/err")"
+printf '%s\n' '{"memory":{"perAgentMB":400},"local":{"enabled":true,"reserveMB":-5}}' > "$TMP/cfg-bad2.json"
+PATH="$SLOWJQ:$PATH" SLOWJQ_LOG="$TMP/jq.log" DREAMTEAM_CONFIG="$TMP/cfg-bad2.json" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "local.reserveMB is '-5', not an integer 0..10000000" "$TMP/err" && [ "$(nresv)" -eq 0 ] \
+  && pass "second pass: a negative local.reserveMB is a block with its reason, no reservation" || fail "bad reserveMB: rc=$GRC $(head -1 "$TMP/err")"
+printf '%s\n' '{"memory":{"perAgentMB":0,"scopeToDreamteam":"yes"}}' > "$TMP/cfg-bad3.json"
+PATH="$SLOWJQ:$PATH" SLOWJQ_LOG="$TMP/jq.log" DREAMTEAM_CONFIG="$TMP/cfg-bad3.json" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "memory.perAgentMB is 0" "$TMP/err" \
+  && pass "order kept: perAgentMB 0 is judged before scopeToDreamteam (the first reason wins, as before)" || fail "order: rc=$GRC $(head -1 "$TMP/err")"
+printf '%s\n' '{"memory":"x"}' > "$TMP/cfg-bad4.json"
+PATH="$SLOWJQ:$PATH" SLOWJQ_LOG="$TMP/jq.log" DREAMTEAM_CONFIG="$TMP/cfg-bad4.json" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "memory is not an object" "$TMP/err" && pass "a memory section that is not an object is a block with its reason" || fail "bad section: rc=$GRC $(head -1 "$TMP/err")"
+printf '%s\n' '{"memory":{"perAgentMB":400,"hostReserveMB":"x","maxAgents":"y"}}' > "$TMP/cfg-bad5.json"
+PATH="$SLOWJQ:$PATH" SLOWJQ_LOG="$TMP/jq.log" DREAMTEAM_CONFIG="$TMP/cfg-bad5.json" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "memory.hostReserveMB is '\"x\"'" "$TMP/err" && ! grep -qF "maxAgents" "$TMP/err" \
+  && pass "two invalid keys in one pass: the first in key order is the reason (hostReserveMB, not maxAgents)" || fail "two bad: rc=$GRC $(head -1 "$TMP/err")"
+printf '%s\n' '{"memory":{"perAgentMB":0,"hostReserveMB":"x"}}' > "$TMP/cfg-bad6.json"
+PATH="$SLOWJQ:$PATH" SLOWJQ_LOG="$TMP/jq.log" DREAMTEAM_CONFIG="$TMP/cfg-bad6.json" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "memory.hostReserveMB is '\"x\"'" "$TMP/err" && ! grep -qF "is 0" "$TMP/err" \
+  && pass "order kept: a bad integer is judged before perAgentMB 0 (as before: the integers, then perAgentMB >= 1)" || fail "order int/pos: rc=$GRC $(head -1 "$TMP/err")"
+# the hook input, read in one pass: one bad field never hides the others, and input that is not one JSON value stands aside
+AGENT='{"tool_name":"Agent","session_id":"s1","tool_input":"x"}' FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "cannot stamp the reservation id" "$TMP/err" \
+  && pass "an Agent call whose tool_input is not an object is a block (the stamp cannot be built), as before" || fail "string tool_input: rc=$GRC $(head -1 "$TMP/err")"
+# input that is not exactly one readable JSON value is a block, never a stand-aside (xreview #665 r1 items 1-2): the matcher
+# is Agent|Task, so it is a spawn; each case with room to admit, so only the input rule can block it
+for c in 'agent+empty|{"tool_name":"Agent","session_id":"s1","tool_input":{"prompt":"p"}} {}' \
+         'agent+trunc|{"tool_name":"Agent","session_id":"s1","tool_input":{"prompt":"p"}} [' \
+         'two-agents|{"tool_name":"Agent"}{"tool_name":"Agent"}' 'nothing|' 'not-json|Agent'; do
+  rm -rf "$TMP/resv"; AGENT="${c#*|}" FAKE_AVAIL=60000 gate
+  [ "$GRC" -eq 2 ] && grep -qF "not exactly one readable JSON value" "$TMP/err" && [ ! -s "$TMP/out" ] && [ "$(nresv)" -eq 0 ] \
+    && pass "input ${c%%|*}: a block (not one JSON value), no stamp, no reservation" || fail "input ${c%%|*}: rc=$GRC $(head -1 "$TMP/err")"
+done
+# a jq that fails on the input pass (and works for every other call) is a block, never an admit: the read did not come back whole
+FAILJQ="$TMP/failjq"; mkdir -p "$FAILJQ"
+printf '#!/usr/bin/env bash\ncase " $* " in *" -nj "*) exit 5 ;; esac\nexec %q "$@"\n' "$RJQ" > "$FAILJQ/jq"; chmod +x "$FAILJQ/jq"
+rm -rf "$TMP/resv"; PATH="$FAILJQ:$PATH" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "not exactly one readable JSON value" "$TMP/err" && [ "$(nresv)" -eq 0 ] \
+  && pass "a jq that fails on the input pass: a block, no reservation" || fail "failing input jq: rc=$GRC $(head -1 "$TMP/err")"
+# a jq that dies part way through the input pass (status and tool written, no END): a block before any reservation
+printf '#!/usr/bin/env bash\ncase " $* " in *" -nj "*) printf "one\\0Agent\\0s1\\0"; exit 0 ;; esac\nexec %q "$@"\n' "$RJQ" > "$FAILJQ/jq"
+rm -rf "$TMP/resv"; PATH="$FAILJQ:$PATH" FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 2 ] && grep -qF "not exactly one readable JSON value" "$TMP/err" && [ "$(nresv)" -eq 0 ] \
+  && pass "a jq that dies part way through the input pass (no END): a block before any reservation" || fail "truncated input jq: rc=$GRC $(head -1 "$TMP/err") resv=$(nresv)"
+AGENT='{"tool_name":"Read","tool_input":{}}' FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 0 ] && [ ! -s "$TMP/out" ] && pass "control: a tool that is not Agent or Task is passed through" || fail "non-agent: rc=$GRC"
+rm -rf "$TMP/resv"; AGENT='{"tool_name":"Agent","session_id":5,"tool_input":{"prompt":"p","subagent_type":7}}' FAKE_AVAIL=60000 gate
+[ "$GRC" -eq 0 ] && grep -q '"subagent_type":7' "$TMP/out" && [ "$(nresv)" -eq 1 ] \
+  && pass "non-string session id and type read as their JSON text (5, 7), as jq -r gave them" || fail "non-string fields: rc=$GRC $(head -1 "$TMP/err")"
+# the one-pass reader itself (scripts/lib/config.sh; the gate is its only caller)
+LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '[1,2]' memory.perAgentMB:int:400 2>/dev/null; echo "rc=$?")
+[ "$LIBOUT" = "rc=3" ] && pass "lib: a config that is not one JSON object is rc 3, with nothing on stdout" || fail "lib not-object: '$LIBOUT'"
+LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{"memory":{"perAgentMB":0}}' memory.perAgentMB:int:400 memory.perAgentMB:pos:400 2>&1; echo "rc=$?")
+[ "$LIBOUT" = "memory.perAgentMB is 0
+rc=2" ] && pass "lib: a pos key of 0 is its own reason, rc 2" || fail "lib pos 0: '$LIBOUT'"
+LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{}' memory.x:pos:0 2>&1 >/dev/null; echo "rc=$?")
+[[ "$LIBOUT" == *"bad spec"*"rc=2" ]] && pass "lib: a pos default of 0 is a bad spec (rc 2), never a value" || fail "lib pos default: '$LIBOUT'"
+LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{}' memory.x:int:10000001 2>&1 >/dev/null; echo "rc=$?")
+[[ "$LIBOUT" == *"bad spec"*"at most 10000000"*"rc=2" ]] && pass "lib: a default above 10^7 is a bad spec (rc 2; the one deliberate difference from dreamteam_int)" || fail "lib big default: '$LIBOUT'"
+LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{}' memory.x:int:10000000 2>&1; echo "rc=$?")
+[ "$LIBOUT" = "10000000
+rc=0" ] && pass "lib: control: a default of exactly 10^7 is a value" || fail "lib 10^7 default: '$LIBOUT'"
+LIBOUT=$( . "$ROOT/scripts/lib/config.sh"; dreamteam_cfg_many '{"memory":{"a":7.0},"local":{"b":true}}' memory.a:int:1 local.b:bool:false memory.c:pos:5 local.d:bool:true 2>&1; echo "rc=$?")
+[ "$LIBOUT" = "7
+true
+5
+true
+rc=0" ] && pass "lib: values in spec order (7.0 as 7, a bool, two defaults)" || fail "lib values: '$LIBOUT'"
+rm -rf "$TMP/resv"
+
 echo "---"; echo "mem-gate: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

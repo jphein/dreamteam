@@ -126,7 +126,7 @@ muted_summary() {
   local n out=""; for n in "${!MUTED_CT[@]}"; do out="$out $n x${MUTED_CT[$n]}"; done
   echo "watch-once: muted $muted_total check-fail line(s) (${out# }); see scripts/watch-once.muted" >&2
 }
-BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this due nudge stays with you: '
+BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   muted_line "$line" && continue
@@ -156,10 +156,10 @@ while IFS= read -r line <&3; do
     *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when dt#493 (judge the line by realmwatch's known-red script) merges
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
   esac
-  # a backlog-worker row's due nudge (~40 a night); the worker's queue and its run summary are the instrument (Flow
-  # 2089b2bb, Sen 12-23 03:4x). Matched whole from the start of the line: plan-chat's own envelope, one raven id, one
-  # flow id, then the owner, so a JP line, a lane's mail or another lane's nudge that QUOTES it is still printed
-  # (xreview #629 r1)
+  # a backlog-worker row's order or due nudge (~40 a night; the order nudge carries the same note, Flow a6476dcb); the
+  # worker's queue and its run summary are the instrument (Flow 2089b2bb, Sen 12-23 03:4x). Matched whole from the
+  # start of the line: plan-chat's own envelope, one raven id, one flow id, then the owner, so a JP line, a lane's mail
+  # or another lane's nudge that QUOTES it is still printed (xreview #629 r1)
   [[ $line =~ $BW_NUDGE ]] && continue
   case "$line" in
     "[plan-chat]"*) ;;   # JP's channel is never deduped (its watch keeps a cursor and does not replay)

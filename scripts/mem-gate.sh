@@ -26,13 +26,41 @@ STATE="${DREAMTEAM_STATE:-$ROOT/state}"
 [ -f "$ROOT/scripts/lib.sh" ] && . "$ROOT/scripts/lib.sh"
 
 # --- read hook input ---
+# ONE jq pass over the hook input (Flow 45ac2fc5: at 0.3 s a jq call on a loaded lane host, the gate's jq calls ate its 5 s
+# hook timeout). It reads every field the gate uses, each with the fallback it had as its own call (a field whose read
+# errors gets that fallback, so one bad field never hides the others), and builds the spawn's stamped input now with the
+# reservation id minted first; that id is judged below, where it is used, and the stamp is printed only after the
+# reservation is written. Fields are NUL-terminated; a NUL inside a value is dropped and trailing newlines are cut, as
+# $( ) did.
+# FAIL CLOSED on the input itself (xreview #665 r1 items 1-2): this hook's matcher is Agent|Task, so whatever reaches it is
+# a spawn. Input that is not exactly one JSON value (none, two, or a parse error anywhere: jq's try catches it) is a
+# block, never a stand-aside; so is a read that does not come back whole (a jq that fails or dies gives no "one" status
+# and no END sentinel). The old five streaming reads could stand aside on such input and admit nothing worse, but they
+# also blocked "{Agent} {}" at low memory; one rule for all of it is simpler and never weaker.
+RID=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n') || RID=""   # 128 random bits; od's own status reaches us through pipefail (#289 r2)
 INPUT="$(cat 2>/dev/null || true)"
-TOOL="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null || true)"
+INSTATUS="" TOOL="" SESSION="-" ATYPE="agent" SESSION_OK="no" TPATH="" STAMPED="" INEND=""
+{ IFS= read -r -d '' INSTATUS; IFS= read -r -d '' TOOL; IFS= read -r -d '' SESSION; IFS= read -r -d '' ATYPE
+  IFS= read -r -d '' SESSION_OK; IFS= read -r -d '' TPATH; IFS= read -r -d '' STAMPED; IFS= read -r -d '' INEND
+} < <(printf '%s' "$INPUT" | jq -nj --arg id "$RID" '
+  def r: (if type == "string" then . else tojson end) | gsub("\u0000"; "") | sub("\n+\\z"; "");
+  (try [inputs] catch "unreadable") as $all
+  | if ($all | type) != "array" or ($all | length) != 1 then ["bad", "", "-", "agent", "no", "", "", "END"] else $all[0] |
+  [ "one",
+    (try (.tool_name // "") catch "" | r),
+    (try (.session_id // "-") catch "-" | r),
+    (try (.tool_input.subagent_type // .tool_input.name // "agent") catch "agent" | r),
+    (try (if (.session_id | type) == "string" and (.session_id | test("\\A[A-Za-z0-9._:-]{1,128}\\z")) then "yes" else "no" end) catch "no"),
+    (try (.transcript_path // "") catch "" | r),
+    (try ({hookSpecificOutput: {hookEventName: "PreToolUse",
+       updatedInput: (.tool_input | .prompt = ("[dreamteam reservation " + $id + "]\n" + (.prompt // "")))}} | tojson) catch ""),
+    "END"
+  ] end | map(. + "\u0000") | add' 2>/dev/null)
+[ "$INSTATUS" = one ] && [ "$INEND" = END ] || {
+  echo "🚫 DREAMTEAM MEMORY GATE — spawn blocked: the hook input is not exactly one readable JSON value (or jq could not read it); fail closed." >&2; exit 2; }
 case "$TOOL" in Agent|Task) ;; *) exit 0 ;; esac
-# the reservation TOKEN (#256 r3 item 3): this session's id and the Agent call's subagent_type, which the lane's
-# SubagentStart hook sees again as session_id and agent_type
-SESSION="$(printf '%s' "$INPUT" | jq -r '.session_id // "-"' 2>/dev/null || echo -)"
-ATYPE="$(printf '%s' "$INPUT" | jq -r '.tool_input.subagent_type // .tool_input.name // "agent"' 2>/dev/null || echo agent)"
+# the reservation TOKEN (#256 r3 item 3): this session's id (SESSION) and the Agent call's subagent_type (ATYPE), which the
+# lane's SubagentStart hook sees again as session_id and agent_type
 RSV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/reservation.sh"
 
 # --- config (defaults baked in so it works before config.json exists) ---
@@ -42,24 +70,22 @@ invalid() { echo "🚫 DREAMTEAM MEMORY GATE — spawn blocked: $1 (config $CFG 
 # the config with this host's overlay (config.<host>.json) deep-merged over it: scripts/lib/config.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/config.sh" 2>/dev/null || invalid "scripts/lib/config.sh did not load"
 CFGJSON="$(dreamteam_config "$CFG")" || invalid "this host's overlay $(basename "${CFG%.json}").$(dreamteam_host).json exists but is not one readable JSON object"
-jq -e 'type == "object"' <<<"$CFGJSON" >/dev/null 2>&1 || invalid "the merged config is not one JSON object"
 MAXMB=10000000
 STATE_ERR=$(mktemp -p "${XDG_RUNTIME_DIR:-${TMPDIR:-$HOME/.cache}}" .memgate.XXXXXX 2>/dev/null || mktemp) || invalid "no temp file"
 trap 'rm -f "$STATE_ERR"' EXIT
 # the shared validated readers (scripts/lib/config.sh): absent → default; present but invalid (false, null, "", "3000",
 # negative, fractional, oversized: xreview #230 r2) → exit 2
-getcfg() { local v e; v=$(dreamteam_int "$CFGJSON" memory "$1" "$2" 2>"$STATE_ERR") || { e=$(cat "$STATE_ERR"); invalid "$e"; }; printf '%s' "$v"; }
-getbool() { local v e; v=$(dreamteam_bool "$CFGJSON" "$1" "$2" "$3" 2>"$STATE_ERR") || { e=$(cat "$STATE_ERR"); invalid "$e"; }; printf '%s' "$v"; }
-PER_AGENT=$(getcfg perAgentMB 400) || exit 2
-HOST_RESERVE=$(getcfg hostReserveMB 6000) || exit 2
-BALLOON=$(getcfg balloonReserveMB 8000) || exit 2
-MIN_AVAIL=$(getcfg minAvailableMB 8000) || exit 2
-MIN_SWAP_FREE=$(getcfg minSwapFreeMB 0) || exit 2
-MAX_AGENTS=$(getcfg maxAgents 30) || exit 2
-# per-session sub-agent cap (the lead, 2026-12-19): 0 = off (the base); a host overlay sets it (the fleet host: 1)
-MAX_PER_SESSION=$(getcfg maxPerSession 0) || exit 2
-[ "$PER_AGENT" -ge 1 ] || invalid "memory.perAgentMB is 0"
-SCOPE_ONLY=$(getbool memory scopeToDreamteam false) || exit 2
+# ONE jq pass for every tunable (dreamteam_cfg_many, Flow 45ac2fc5: two jq per key for ten keys put the gate past its 5 s
+# hook timeout on a loaded host). The keys keep the order they were judged in before, so the first reason is the same: the
+# seven memory integers (and "one JSON object"), then perAgentMB >= 1 (the same key again as pos: by then it is a valid
+# integer, so its only reason is "memory.perAgentMB is 0"), then scopeToDreamteam and the local lane keys.
+CFGV=$(dreamteam_cfg_many "$CFGJSON" memory.perAgentMB:int:400 memory.hostReserveMB:int:6000 memory.balloonReserveMB:int:8000 \
+  memory.minAvailableMB:int:8000 memory.minSwapFreeMB:int:0 memory.maxAgents:int:30 memory.maxPerSession:int:0 \
+  memory.perAgentMB:pos:400 memory.scopeToDreamteam:bool:false local.enabled:bool:false local.reserveMB:int:9000 2>"$STATE_ERR")
+case $? in 0) ;; 3) invalid "the merged config is not one JSON object" ;; *) invalid "$(cat "$STATE_ERR")" ;; esac
+# per-session sub-agent cap (the lead, 2026-12-19): maxPerSession, 0 = off (the base); a host overlay sets it (the fleet host: 1)
+{ read -r PER_AGENT; read -r HOST_RESERVE; read -r BALLOON; read -r MIN_AVAIL; read -r MIN_SWAP_FREE; read -r MAX_AGENTS
+  read -r MAX_PER_SESSION; read -r _; read -r SCOPE_ONLY; read -r LA; read -r LOCAL_RESERVE; } <<<"$CFGV"
 
 # Local-model lane reserve (#37): when the ollama lane is ARMED (.local.enabled ==
 # true), hold back reserveMB for the resident model. Its RSS/VRAM is invisible to
@@ -67,9 +93,8 @@ SCOPE_ONLY=$(getbool memory scopeToDreamteam false) || exit 2
 # reserve whether or not the model is currently loaded — exactly as BALLOON reserves
 # for post-admission growth. ==false-safe (only a literal true arms it); zero effect
 # when the lane is off (the default).
-getlocal() { local v e; v=$(dreamteam_int "$CFGJSON" local "$1" "$2" 2>"$STATE_ERR") || { e=$(cat "$STATE_ERR"); invalid "$e"; }; printf '%s' "$v"; }
-LA=$(getbool local enabled false) || exit 2; [ "$LA" = true ] && LOCAL_ARMED=1 || LOCAL_ARMED=0
-LOCAL_RESERVE=$(getlocal reserveMB 9000) || exit 2
+# (local.enabled and local.reserveMB are read above, in the one config pass)
+[ "$LA" = true ] && LOCAL_ARMED=1 || LOCAL_ARMED=0
 if [ "$LOCAL_ARMED" = 1 ]; then LOCAL_EFF=$LOCAL_RESERVE; LOCAL_NOTE="  local_reserve=${LOCAL_RESERVE} (ollama lane armed)"; else LOCAL_EFF=0; LOCAL_NOTE=""; fi
 # the scope exemption only AFTER every admission key validated (xreview #230 r5): an invalid config blocks whether or not
 # the gate would otherwise stand aside, so the gate, mem-budget and the dashboard agree on "invalid"
@@ -199,7 +224,7 @@ NAGENTS=$(( 10#$NAGENTS + RESV_N ))                                 # reserved a
 #     <type>` (or `--id ID`; the records are in the reservations directory).
 if [ "$MAX_PER_SESSION" -gt 0 ]; then
   case "$SESSION" in ""|-) block "the spawning session id is unknown, so the per-session cap (${MAX_PER_SESSION}) cannot be counted." "$NAGENTS" ;; esac
-  SESSION_OK=$(printf '%s' "$INPUT" | jq -r 'if (.session_id | type) == "string" and (.session_id | test("\\A[A-Za-z0-9._:-]{1,128}\\z")) then "yes" else "no" end' 2>/dev/null || echo no)
+  # SESSION_OK: the session id is a JSON string of plain-token characters (read in the one input pass above)
   [ "$SESSION_OK" = yes ] && [[ "$SESSION" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || block "the spawning session id is not a plain token, so the per-session cap cannot be counted." "$NAGENTS"
   KIDS=$(timeout --kill-after=1 5 python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/session_children.py" "$SESSION" 2>"$STATE_ERR") \
     && dreamteam_uint "${KIDS:-x}" 100000 \
@@ -221,13 +246,12 @@ fi
 #     updatedInput, into the spawn itself: SubagentStart sees no env and no prompt, SubagentStop sees the subagent's
 #     transcript, which is where the id comes back for an exact release. No permissionDecision is returned: the gate
 #     admits on memory, it never approves the call for the user (security review on 10d4aa7a).
-RID=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n') || invalid "cannot mint a reservation id (od on /dev/urandom failed)"   # 128 random bits; od's own status reaches us through this script's pipefail (#289 r2)
+[ -n "$RID" ] || invalid "cannot mint a reservation id (od on /dev/urandom failed)"   # minted before the input pass, judged here
 { [ "${#RID}" -eq 32 ] && case "$RID" in *[!0-9a-f]*) false ;; *) true ;; esac; } || invalid "cannot mint a reservation id (not 32 hex)"
 # the session's transcript directory, recorded at spawn: the stop hook reads the subagent transcript ONLY under it
-TPATH="$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null || true)"
+# (TPATH is read in the one input pass above)
 if [ -n "$TPATH" ]; then bash "$RSV" record-session "$SESSION" "$(dirname -- "$TPATH")" --locked >/dev/null || invalid "cannot record the session's transcript directory"; fi
 bash "$RSV" add "$PER_AGENT" 90 "$SESSION" "$ATYPE" --id "$RID" --locked >/dev/null || invalid "cannot write the lane reservation (scripts/reservation.sh beside this gate)"
-printf '%s' "$INPUT" | jq -c --arg id "$RID" '{hookSpecificOutput: {hookEventName: "PreToolUse",
-  updatedInput: (.tool_input | .prompt = ("[dreamteam reservation " + $id + "]\n" + (.prompt // "")))}}' 2>/dev/null \
-  || invalid "cannot stamp the reservation id into the spawn (jq on the hook input failed)"
+# the stamped input was built in the one input pass, with this RID
+[ -n "$STAMPED" ] && printf '%s\n' "$STAMPED" || invalid "cannot stamp the reservation id into the spawn (jq on the hook input failed)"
 exit 0
