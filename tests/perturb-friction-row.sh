@@ -191,10 +191,21 @@ m "r5: control bytes pass the row check" 'if (has_ctl(t)) return "a control char
 m "r5: a batch repeat not refused"       'if (kk in K) { print "BATCH\t" $0; exit }' 'if (0) { print "BATCH\t" $0; exit }'
 m "r5: a batch repeat as already on main" 'die 22 "two rows of the batch' 'die 4 "two rows of the batch'
 m "r5: date status ignored"              'at=$(date -Iseconds) && [[' 'at=$(date -Iseconds); [[ -n "$at" ]] && [['
-m "r5: the time not validated"           '=~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2} ]]' '=~ . ]]'
+m "r5: the time not validated"           '[[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$ ]] \
+    && [ "$(date -d "$at" -Iseconds 2>/dev/null)" = "$at" ] || die 3' '[[ -n "$at" ]] || die 3'
 m "r5: a directory destination accepted" '[ ! -d "$OUT" ] || die 22 "--out' 'true || die 22 "--out'
 m "r5: mv without -T"                    'mv -T -f -- "$tmpo" "$OUT"' 'mv -f -- "$tmpo" "$OUT"'
 m "r5: marks lose the | before Fix"      'function fix_pre(r,   n) { n = ucells(r); return substr(r, 1, UPOS[n]) }' 'function fix_pre(r,   n) { n = ucells(r); return substr(r, 1, UPOS[n] - 1) }'
 m "r5: an empty Fix takes due: bare"     'put = 0; if (NF == 0) a[++n] = ""' 'put = 0'
 m "r5: marks keep the Fix cell blank"    'sub(/^ /, "", x); sub(/[ \t]+$/, "", x); return x }' 'return x }'
+# round 6 (xreview DO-NOT-MERGE at f8e08da, fixed in the PR)
+m "r6: raw HTML not refused"             'if (LP_ST < 3 && t ~ /^ ? ? ?<[A-Za-z\/]/) {' 'if (0) {'
+m "r6: HTML inside the table passes"     'if (LP_ST < 3 && t ~ /^ ? ? ?<[A-Za-z\/]/) {' 'if (LP_ST < 2 && t ~ /^ ? ? ?<[A-Za-z\/]/) {'
+m "r6: indented HTML passes"             't ~ /^ ? ? ?<[A-Za-z\/]/) {' 't ~ /^<[A-Za-z\/]/) {'
+m "r6: closing tags pass"                't ~ /^ ? ? ?<[A-Za-z\/]/) {' 't ~ /^ ? ? ?<[A-Za-z]/) {'
+m "r6: any < is HTML"                    't ~ /^ ? ? ?<[A-Za-z\/]/) {' 't ~ /^ ? ? ?</) {'
+m "r6: NUL not counted"                  '[ "$(tr -d '"'"'\000'"'"' < "$W/cur" | wc -c)" -eq "$(wc -c < "$W/cur")" ] || die 22' 'true || die 22'
+m "r6: the time not read back"           '    && [ "$(date -d "$at" -Iseconds 2>/dev/null)" = "$at" ] || die 3' '    || die 3'
+# (the shape check alone, unanchored or gone, is equivalent while the read-back stands: a value that reads back equal to
+# date -d ... -Iseconds has that shape; the read-back alone is "the time not read back" above)
 echo "perturb-friction-row: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

@@ -162,6 +162,20 @@ The last round (6 of 6). Every item fixed, the note too, then a self-review of t
   structural; --by-lane: unparsed 83, 11 lanes; row mode files with the misfit warning; --count shipped=371 rows=1060;
   no PUT.
 
+## Round 6 (xreview, DO-NOT-MERGE at f8e08da), 2026-12-25
+The cap (6 of 6) for a non-guard PR. The three blockers are in this PR's own code, so they are fixed here, red first,
+with no seventh round:
+- **Raw HTML** (`<` then a letter or `/`, up to 3 blanks first) before or inside the table is structural (22; --by-lane
+  3). The block types are not modelled. Pinned as accepted: a `< ` line that is no tag; HTML after prose has ended the
+  table.
+- **NUL** anywhere in main's file: 22, counted on the raw bytes in read_main (every mode, every read after a 409).
+- **--out's time:** the whole date -Iseconds shape, anchored, and it must read back equal through date -d (month 99
+  does not).
+- **Red** 04230bc: 15 of 364 fail on f8e08da. Fix e3a5911. Green: 364 passed, 0 failed.
+- **Mutants:** 12 on the changed lines and their neighbours (7 new: HTML not refused, HTML inside the table, indented HTML, closing tags, any < as HTML, NUL not counted, the time not read back; the r5 time mutant re-anchored to drop both time checks; r5 date status, both comment mutants, the blob-sha check), each on a copy under ionice: 12 red, 0 survived. The shape check alone (unanchored or gone) is equivalent while the read-back stands: a value that reads back equal to date -d ... -Iseconds has that shape. All 164 mutants of the file apply.
+- **Real ledger:** unchanged (migration 22 with 83 row problems, none structural; --by-lane unparsed 83; row mode files
+  with the warning; no PUT).
+
 ## Not verified
 - The move has not run on main yet; it runs once after the merge, by hand, with `--dry-run` first.
 - A row written by an old copy of the script (a host whose tree is not yet aligned) after the move has four cells. The
