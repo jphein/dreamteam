@@ -57,7 +57,7 @@ swap-pane` moves a pane id (`%N`) together with its process: after step 5 the la
 and the new session keeps `$NEWPANE` while the old one keeps the id it had. So a record is never given a `%N`, and
 anything that does hold a `%N` still reaches the process it named, not the lane's place.
 
-**Helpers.** `pane_claude`, `pane_sid`, `pane_position`, `unit_of` and `rotation_back` are in
+**Helpers.** `pane_claude`, `pane_sid`, `unit_of` and `rotation_back` are in
 `scripts/lib/rotation.sh`. Each block below that calls one sources it, so it works for either session, in any shell.
 
 Set these once:
@@ -161,30 +161,12 @@ Then:
 3. Re-spawn or re-brief each in-process teammate the handoff lists as not done.
 4. Run the check once: `bash scripts/lane-transcript-size-check.sh` no longer names this lane.
 
-## If the new session runs in another window, not the lane's pane
+## A new session in another window
 
-The steps above move the new session INTO the lane's recorded pane, and step 6 writes the record by hand. A rotation
-that skips the swap and leaves the new session in a second window or tmux session (one lane did, 2026-12-19) must
-still write the record by hand. Nothing else will:
-
-- The SessionStart hook (`lane-registry.sh record --hook`) re-points a lane's record only when the new session
-  starts after the recorded pane is gone, or after that pane holds no interactive session. While the old session
-  still runs there, the hook leaves the record as it was, and logs that it did.
-- The hook does not fire again when the old window exits later. The record keeps pointing at the dead pane and the
-  old id, and the boot relaunch would resume the OLD session.
-
-So, as the old session's last act (or the new session's first), with `NEWAT` the tmux target of the new session's
-pane. The record takes its position, never its `%N`:
-
-```bash
-. scripts/lib/rotation.sh
-: "${NEWAT:?set NEWAT to the tmux target of the new session}"
-bash scripts/lane-registry.sh record "$LANE" --sid "$NEW" --pane "$(pane_position "$NEWAT")"
-[ "$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^sid=//p')" = "$NEW" ] && echo "record ${NEW:0:8}"
-```
-
-Expected: `record <the new 8>`. Mail still binds by pane: until this is done, mail goes to whichever session the raven
-bridge finds in the recorded pane.
+**Not supported.** The rotation is complete only through the swap (steps 5 to 7). A new session left in a second window
+or tmux session is not the lane: the registry's SessionStart hook leaves the record alone while
+the recorded pane still holds the old session, step 7 cannot retire anything, and no record is written for it by hand.
+Swap it into the lane's pane (step 5, with its pane as the temporary one), or roll back.
 
 ## Rolling back
 
@@ -207,7 +189,8 @@ else echo "REFUSED: nothing retired, nothing rewritten"; fi
 `rotation_back` swaps at most once (not at all when step 5 never ran) and reads both panes back before anything is
 retired. Expected: its line naming the old session, then `record <the old 8>`. The old session is the lane again; it
 picks its work back up and reads the mail from the mailbox line. The old transcript is untouched throughout. On
-`REFUSED`, leave both sessions running and ask the lead.
+`REFUSED`, leave both sessions running and ask the lead. A temporary pane that "could not be judged" holds a live
+process with no readable session: look at it (`tmux capture-pane -p -t "$LANE-next:0.0"`) before anyone ends it.
 
 ## What this procedure does not have yet
 

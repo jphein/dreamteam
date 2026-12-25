@@ -73,7 +73,7 @@ chk "rotation_back reads the panes back after its swap" "$?" 1
 rc_of() { bash -c ". '$LIB' && pane_sid '$1'" >/dev/null 2>&1; echo $?; }
 fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
 chk "pane_sid: a pane that is not there is absent" "$(rc_of lane-none:0.0)" 1
-f="$T/sessions/$(pane_of =lane-x-next:0.0).json"; cp "$f" "$T/keep.json"
+f="$T/sessions/$(pane_of "=lane-x-next:0.0").json"; cp "$f" "$T/keep.json"
 rm -f "$f"; chk "pane_sid: a live pane with no sessions file is unjudged" "$(rc_of lane-x-next:0.0)" 2
 back lane-x:0.0 lane-x-next:0.0 "$OLD" "$NEW" >/dev/null; chk "rotation_back refuses an unjudged temporary pane (no file)" "$?" 1
 reg() { bash "$HERE/scripts/lane-registry.sh" "$@"; }
@@ -83,7 +83,7 @@ chk "rollback with an unidentified live session: nothing is retired" "$(sessions
 printf 'junk' > "$f"; back lane-x:0.0 lane-x-next:0.0 "$OLD" "$NEW" >/dev/null; chk "rotation_back refuses an unjudged temporary pane (bad file)" "$?" 1
 cp "$T/keep.json" "$f"
 tmux respawn-pane -k -t lane-x-next:0.0 'sleep 600 & exec sleep 600'; sleep 0.3
-for p in $(pane_of =lane-x-next:0.0) $(pgrep -P "$(pane_of =lane-x-next:0.0)"); do
+for p in $(pane_of "=lane-x-next:0.0") $(pgrep -P "$(pane_of "=lane-x-next:0.0")"); do
   printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"1"}' "$p" "$NEW" "$T/work" > "$T/sessions/$p.json"
 done
 chk "pane_sid: two candidates are unjudged" "$(rc_of lane-x-next:0.0)" 2

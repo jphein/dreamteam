@@ -101,7 +101,7 @@ row() { [ -z "$items" ] || printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$WA
 
 # shown <bytes> <limit MB>: whole MB, or the bytes when rounding would print an over-limit size as the limit itself
 shown() { local mb=$(( ($1 + 500000) / 1000000 )); if [ "$mb" -gt "$2" ]; then echo "$mb MB"; else echo "$1 bytes"; fi; }
-total=0; over_fail=(); over_warn=(); unknown=(); best_mb=-1; best_lane=""
+total=0; over_fail=(); over_warn=(); unknown=(); best_b=-1; best_mb=0; best_lane=""
 while IFS=$'\t' read -r lane _ _ sid cwd _; do
   [ -n "$lane" ] || continue
   total=$((total + 1))
@@ -125,7 +125,7 @@ while IFS=$'\t' read -r lane _ _ sid cwd _; do
   if [ "$b" -gt $((FAIL_MB * 1000000)) ]; then over_fail+=("$b $lane $(shown "$b" "$FAIL_MB")"); row "$lane" "$sid" "$b" fail
   elif [ "$b" -gt $((WARN_MB * 1000000)) ]; then over_warn+=("$b $lane $(shown "$b" "$WARN_MB")"); row "$lane" "$sid" "$b" warn
   else row "$lane" "$sid" "$b" ok; fi
-  if [ "$mb" -gt "$best_mb" ]; then best_mb=$mb; best_lane=$lane; fi
+  if [ "$b" -gt "$best_b" ]; then best_b=$b; best_mb=$mb; best_lane=$lane; fi
 done <<<"$listing"
 
 # "<lane> <MB> MB, …", largest first

@@ -72,3 +72,8 @@ The section's command block passes `bash -n`.
   server, sleepers for the two sessions); the helpers they source are `scripts/lib/rotation.sh`.
 - The transcript is opened O_NOFOLLOW|O_NONBLOCK from its project dir's descriptor (suite now 79 checks, the lead's 61).
 - 15 mutants on copies, each red.
+
+## After review round 2
+
+- A pane that cannot be judged is no longer read as empty; a dir a shared group can write is refused; the largest
+  lane is chosen by bytes; rotating into another window is documented as not supported.

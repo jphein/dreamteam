@@ -165,7 +165,7 @@ The OLD lead runs steps 1 to 8 in its own session, in the dreamteam checkout.
 swap-pane` moves a pane id (`%N`) together with its process: after step 7 the lead's position holds the new session,
 and each session keeps the `%N` it had.
 
-**Helpers.** `pane_claude`, `pane_sid`, `pane_position`, `unit_of` and `rotation_back` are in
+**Helpers.** `pane_claude`, `pane_sid`, `unit_of` and `rotation_back` are in
 `scripts/lib/rotation.sh`. Each block below that calls one sources it, so it works for either session, in any shell.
 
 Set these once:
@@ -344,7 +344,8 @@ else echo "REFUSED: nothing retired; the watchdog's off switch stays on"; fi
 `rotation_back` swaps at most once (not at all when step 7 never ran) and reads both panes back before anything is
 retired. Expected: its line naming the old session, then `record <the old 8>`. Then restart the old lead's watches if
 step 5 stopped them. The old transcript is untouched throughout. On `REFUSED`, leave both sessions running, keep the
-switch on and file it.
+switch on and file it. A temporary pane that "could not be judged" holds a live process with no readable session:
+look at it (`tmux capture-pane -p -t lead-next:0.0`) before anyone ends it.
 
 ## What this procedure does not have yet
 

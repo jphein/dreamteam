@@ -117,7 +117,7 @@ if [ -n "$other" ] && chgrp "$other" "$PJ/$(key "$WB")" 2>/dev/null; then
   chgrp "$(id -g)" "$PJ/$(key "$WB")"; chmod g-w "$PJ/$(key "$WB")"
 else bad "a shared group to test with: this user needs a second group"; fi
 # who else is in the primary group cannot be staged without root: the opener's own question, asked with stubbed tables
-P=$(python3 -I - "$HERE/scripts/lib" <<'PY' 2>&1
+P=$(python3 -I -B - "$HERE/scripts/lib" <<'PY' 2>&1
 import collections, os, sys
 sys.path.insert(0, sys.argv[1])
 import transcript_open as t

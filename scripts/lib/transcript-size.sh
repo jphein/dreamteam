@@ -8,7 +8,7 @@
 #       none      no <id>.jsonl under the projects dir
 #       many      TS_N files of that id in different project dirs (which one Claude Code reads is not known here)
 #       link      the name or its project dir is a symlink, or it cannot be opened
-#       baddir    the project dir is not this user's, or anyone can write it
+#       baddir    the project dir is not this user's, or someone else could write it
 #       notreg    what was opened is not a regular file
 #       notmine   what was opened is not this user's
 #       nomeasure its length could not be read
@@ -22,11 +22,13 @@
 # reading 500 MB to measure it would be the very load the checks that call this exist to prevent). The open itself
 # refuses a symlink (O_NOFOLLOW) and never waits on a FIFO (O_NONBLOCK).
 # DIRECTORIES: the projects dir is the configured root and is taken as given, symlinks and all. The project dir below
-# it is opened O_NOFOLLOW, must be this user's and not writable by others, and the file is opened from that descriptor.
-# Nothing above the projects dir is judged.
+# it is opened O_NOFOLLOW, must be this user's, not writable by others, and not group-writable unless the group is this
+# user's own private group (umask 002 makes 0775 dirs); the file is opened from that descriptor (lib/transcript_open.py).
+# Nothing above the projects dir is judged, and ACLs are not read.
 #
 # Callers: scripts/lead-transcript-size-check.sh (the lead, by the lead record), scripts/lane-transcript-size-check.sh
 # (every registered lane, by its registry record). Each words the reasons itself.
+_TS_LIB=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 transcript_measure() {
   local projects="$1" cwd="$2" sid="$3" key t x opened bytes found=()
   TS_PATH=""; TS_BYTES=""; TS_CODE=""; TS_N=0
@@ -39,23 +41,7 @@ transcript_measure() {
     t=${found[0]}
   fi
   # the open refuses, not a test made before it: whatever is at the name at that instant is what is judged
-  opened=$(python3 -I -c 'import os, stat, sys
-root, sub, name = sys.argv[1:]
-try:
-    r = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    d = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=r)
-    s = os.fstat(d)
-    if s.st_uid != os.getuid() or s.st_mode & 0o002:
-        print("baddir"); sys.exit()
-    s = os.fstat(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d))
-except OSError:
-    print("link"); sys.exit()
-if not stat.S_ISREG(s.st_mode):
-    print("notreg")
-elif s.st_uid != os.getuid():
-    print("notmine")
-else:
-    print("ok", s.st_size)' "$projects" "$(basename -- "$(dirname -- "$t")")" "$sid.jsonl" 2>/dev/null)
+  opened=$(python3 -I "$_TS_LIB/transcript_open.py" "$projects" "$(basename -- "$(dirname -- "$t")")" "$sid.jsonl" 2>/dev/null)
   case "$opened" in
     "ok "*) bytes=${opened#ok } ;;
     link | baddir | notreg | notmine) TS_CODE=$opened; return 1 ;;
