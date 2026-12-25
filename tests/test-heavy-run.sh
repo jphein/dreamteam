@@ -1275,5 +1275,25 @@ dflt serialhub bash "$S" --wait 5 -- bash -e t18h/job-m.sh t18h/notes.txt 2>/dev
 [ $rc -eq 22 ] && nojob && ok "22h: bash -e JOB DATA: the job script is still read and barred (22)" || bad "22h bash -e: rc $rc"
 rm -f t18h/ran-p t18h/ran-m t18h/ran-d
 
+# 23. the clones lock (dreamteam #667, xreview r2 finding 4): held SHARED for the whole run, so the lane-host prune
+# (exclusive, non-blocking) skips while a gate runs; the job itself never holds it; a prune holding it makes the run
+# wait, then 75 with CMD not run; a symlinked lock path is 22, its target untouched.
+CL="$HOME/.cache/dreamteam/lanehost-clones.lock"
+# made first, so a flock that cannot open the file never reads as "held" (on 657fad8f 23a passed that way)
+mkdir -p "${CL%/*}" && : >> "$CL" && flock -x -n "$CL" true && ok "23-: the clones lock exists and is free before any run (the control)" || bad "23-: cannot make or take $CL"
+bash "$S" --wait 20 -- bash -c "flock -x -n '$CL' true && echo free > '$T/c23' || echo held > '$T/c23'; ls -l /proc/self/fd/ 2>/dev/null | grep -c lanehost-clones > '$T/c23fd'; exit 0"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/c23" 2>/dev/null)" = held ] && ok "23a: while the job runs, an exclusive try on the clones lock fails (heavy-run holds it shared)" || bad "23a: rc $rc, during the job: $(cat "$T/c23" 2>/dev/null)"
+[ "$(cat "$T/c23" 2>/dev/null)" = held ] && [ "$(cat "$T/c23fd" 2>/dev/null)" = 0 ] && ok "23b: the lock is held, but by heavy-run: the job has no descriptor of it" || bad "23b: during the job: $(cat "$T/c23" 2>/dev/null), job fds on it: $(cat "$T/c23fd" 2>/dev/null)"
+[ "$(cat "$T/c23" 2>/dev/null)" = held ] && flock -x -n "$CL" true && ok "23c: held during the run, free after it" || bad "23c: during: $(cat "$T/c23" 2>/dev/null); after: $(flock -x -n "$CL" true && echo free || echo held)"
+bash "$S" --wait 20 -- bash -c "! flock -x -n '$CL' true && flock -s -n '$CL' true && echo shared-ok > '$T/c23s'"
+[ "$(cat "$T/c23s" 2>/dev/null)" = shared-ok ] && ok "23d: shared, not exclusive: another gate's shared hold goes through while an exclusive one cannot" || bad "23d: during the job: $(cat "$T/c23s" 2>/dev/null)"
+flock -x "$CL" sleep 4 & BG=$!; sleep 0.3
+HEAVY_RUN_CLONES_WAIT=1 bash "$S" --wait 20 -- touch "$T/ran23e" 2> "$T/err23e"; rc=$?
+kill $BG 2>/dev/null; wait $BG 2>/dev/null; BG=""
+[ $rc -eq 75 ] && [ ! -e "$T/ran23e" ] && grep -q 'clones lock stayed held' "$T/err23e" && ok "23e: a prune holding the clones lock: the run waits, then 75, CMD not run" || bad "23e: rc $rc, ran=$([ -e "$T/ran23e" ] && echo yes), err: $(head -c 200 "$T/err23e")"
+mkdir -p "$T/cl23"; ln -s "$T/cl23/target" "$T/cl23/lock"
+HEAVY_RUN_CLONES_LOCK="$T/cl23/lock" bash "$S" --wait 20 -- touch "$T/ran23f" 2> /dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran23f" ] && [ ! -e "$T/cl23/target" ] && ok "23f: a symlinked clones lock is 22, CMD not run, its target never made" || bad "23f: rc $rc"
+
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

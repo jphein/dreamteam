@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# dreamteam — lanehost-prune-install: the ONE way the lane-host prune's root orchestrator gets onto a host, and the
+# gate on its timer (xreview r2 of #667; the shape of scripts/host/io-shield-install).
+#
+#   sudo scripts/host/lanehost-prune-install <user>            copy the orchestrator, the acceptance script and the two
+#                                                              system units; read the orchestrator's sha256 back. The
+#                                                              timer is NOT enabled.
+#   sudo scripts/host/lanehost-prune-install <user> --enable   the same, then enable dreamteam-lanehost-cache-prune@<user>
+#                                                              .timer, ONLY when the acceptance flag is there for the
+#                                                              orchestrator just installed.
+#
+# THE GATE. `--enable` refuses (exit 3) unless /var/lib/dreamteam/lanehost-prune.accepted exists, is a regular file of
+# root's that nobody else can write, and holds the sha256 of the installed orchestrator. Only
+# `dreamteam-lanehost-prune-accept <user> throwaway` writes that flag, after a throwaway first use passed. So the order
+# on a host is: install, throwaway acceptance, install --enable. The same flag is checked again by the orchestrator's
+# own --commit and by the service unit (ConditionPathExists), so a timer enabled by hand removes nothing either. An
+# orchestrator that differs from the accepted one (an update) is not accepted: this script then DISABLES the timer.
+#
+# What it writes, and nothing else:
+#   /usr/local/libexec/dreamteam/lanehost-prune          0755 root   from scripts/host/lanehost-prune (sha256 read back)
+#   /usr/local/sbin/dreamteam-lanehost-prune-accept      0755 root   from scripts/host/lanehost-prune-accept
+#   /etc/systemd/system/dreamteam-lanehost-cache-prune@.{service,timer}   0644
+# The user-mode steps (scripts/lanehost-cache-prune.sh, scripts/lanehost-prune-fs.py) stay in the user's own tree and
+# run as the user: they are never copied, and never run as root.
+# As root every LANEHOST_PRUNE_* variable is dropped and PATH is fixed; LANEHOST_PRUNE_INSTALL_ROOT (a directory to
+# install under) with LANEHOST_PRUNE_ASSUME_ROOT=1 is for a caller that is not root (tests).
+# Exit: 0 done · 1 a copy, the read-back or systemctl failed · 2 not root · 3 --enable without a valid acceptance flag
+# (the timer is left disabled) · 22 bad argument.
+set -uo pipefail
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] && [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && { [ "$#" -eq 1 ] || [ "$2" = --enable ]; } \
+  || { echo "usage: lanehost-prune-install <user> [--enable]" >&2; exit 22; }
+WHO=$1; ENABLE=0; [ "$#" -eq 2 ] && ENABLE=1
+P=""; SYSTEMCTL=systemctl
+if [ "$(id -u)" -eq 0 ]; then
+  for v in $(compgen -v | grep '^LANEHOST_PRUNE_' || true); do unset "$v"; done
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+else
+  [ "${LANEHOST_PRUNE_ASSUME_ROOT:-}" = 1 ] && [ -n "${LANEHOST_PRUNE_INSTALL_ROOT:-}" ] || { echo "lanehost-prune-install: needs root" >&2; exit 2; }
+  P=$LANEHOST_PRUNE_INSTALL_ROOT; SYSTEMCTL=${LANEHOST_PRUNE_SYSTEMCTL:-systemctl}
+fi
+getent passwd "$WHO" > /dev/null || { echo "lanehost-prune-install: no user $WHO on this host" >&2; exit 22; }
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ACCEPTED="$P/var/lib/dreamteam/lanehost-prune.accepted"
+ORCH="$P/usr/local/libexec/dreamteam/lanehost-prune"
+TIMER="dreamteam-lanehost-cache-prune@$WHO.timer"
+rc=0
+put() { # put <mode> <source> <destination>
+  mkdir -p "$(dirname "$3")" && install -m "$1" "$2" "$3.new.$$" && mv -f "$3.new.$$" "$3" && echo "installed $3 ($1)" || { echo "lanehost-prune-install: could not install $3" >&2; rc=1; }
+}
+put 0755 "$SRC/scripts/host/lanehost-prune" "$ORCH"
+put 0755 "$SRC/scripts/host/lanehost-prune-accept" "$P/usr/local/sbin/dreamteam-lanehost-prune-accept"
+put 0644 "$SRC/systemd/dreamteam-lanehost-cache-prune@.service" "$P/etc/systemd/system/dreamteam-lanehost-cache-prune@.service"
+put 0644 "$SRC/systemd/dreamteam-lanehost-cache-prune@.timer" "$P/etc/systemd/system/dreamteam-lanehost-cache-prune@.timer"
+[ "$rc" -eq 0 ] || exit 1
+# the read-back: what is installed is byte for byte what the repo holds
+want=$(sha256sum "$SRC/scripts/host/lanehost-prune" | cut -d' ' -f1); got=$(sha256sum "$ORCH" 2>/dev/null | cut -d' ' -f1)
+[[ "$want" =~ ^[0-9a-f]{64}$ ]] && [ "$got" = "$want" ] || { echo "lanehost-prune-install: read-back FAILED: $ORCH is sha256 ${got:-unreadable}, the source is $want" >&2; exit 1; }
+echo "read back: $ORCH sha256 $got"
+[ -d "/home/$WHO/Projects/dreamteam/scripts" ] || echo "note: /home/$WHO/Projects/dreamteam/scripts is not there: the user-mode steps the orchestrator runs live there"
+"$SYSTEMCTL" daemon-reload || { echo "lanehost-prune-install: daemon-reload failed" >&2; exit 1; }
+
+flag_ok() {   # the flag: there, root's (or this caller's under a test root), nobody else can write it, for THIS orchestrator
+  [ -f "$ACCEPTED" ] && [ ! -L "$ACCEPTED" ] || return 1
+  [ "$(stat -c %u "$ACCEPTED" 2>/dev/null)" = "$(id -u)" ] || return 1
+  case "$(stat -c %A "$ACCEPTED" 2>/dev/null)" in ?????w????|????????w?) return 1 ;; esac
+  grep -qxF "sha256=$got" "$ACCEPTED"
+}
+if flag_ok; then
+  echo "acceptance flag: present, and it is for the orchestrator just installed"
+  if [ "$ENABLE" -eq 1 ]; then
+    "$SYSTEMCTL" enable --now "$TIMER" && echo "enabled $TIMER" || { echo "lanehost-prune-install: could not enable $TIMER" >&2; exit 1; }
+  else
+    echo "the timer is NOT enabled by this run (add --enable)"
+  fi
+  exit 0
+fi
+"$SYSTEMCTL" disable --now "$TIMER" > /dev/null 2>&1 && echo "disabled $TIMER: the installed orchestrator is not the accepted one" || true
+echo "NOT ACCEPTED: $ACCEPTED is missing, not root's, or for another orchestrator. Next:"
+echo "    sudo dreamteam-lanehost-prune-accept $WHO throwaway"
+echo "and only then: sudo scripts/host/lanehost-prune-install $WHO --enable"
+if [ "$ENABLE" -eq 1 ]; then echo "lanehost-prune-install: --enable refused: no acceptance of this orchestrator on this host; the timer is left disabled" >&2; exit 3; fi
+exit 0

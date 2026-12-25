@@ -36,7 +36,11 @@
 # last --summary run in LOG (22 when LOG is missing or holds no --summary run). --summary does not go with --detach
 # (whose LOG already holds the run), --probe, --queue or --failed.
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
-# checks while others are ahead, default 2).
+# checks while others are ahead, default 2), HEAVY_RUN_CLONES_LOCK (default ~/.cache/dreamteam/lanehost-clones.lock)
+# and HEAVY_RUN_CLONES_WAIT (seconds, default 7200). The clones lock is held SHARED from before the queue to the end of
+# the run (the job itself gets no descriptor of it), so the lane-host prune, which takes it exclusive and non-blocking,
+# skips a week rather than remove a clone a run is using; while a prune holds it, a run waits up to CLONES_WAIT, then 75.
+# A symlink or a non-file there is 22.
 #
 #   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
 #   heavy-run.sh --detach LOG [any of the above] -- CMD [ARG...]
@@ -927,6 +931,23 @@ jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never
   return 0
 }
 
+# THE CLONES LOCK (dreamteam #667, xreview r2 finding 4; Sen 2026-12-25 00:05): held SHARED from here to the end of the
+# run, queue wait included, so the weekly lane-host prune (scripts/host/lanehost-prune, which takes it EXCLUSIVE and
+# non-blocking) never removes a clone while a gate waits or runs: it skips instead. A prune holding it makes this run
+# wait up to HEAVY_RUN_CLONES_WAIT seconds (default 7200, the prune's own TimeoutStartSec), then 75, CMD not run. Path:
+# HEAVY_RUN_CLONES_LOCK, default ~/.cache/dreamteam/lanehost-clones.lock; a symlink or non-regular file there is 22.
+# The job runs with it closed, as with fd 9: a process the job leaves behind never holds it (the prune's /proc scan
+# sees such a process inside a clone anyway).
+CLK=${HEAVY_RUN_CLONES_LOCK:-$HOME/.cache/dreamteam/lanehost-clones.lock}
+if [ -L "$CLK" ] || { [ -e "$CLK" ] && [ ! -f "$CLK" ]; }; then
+  echo "heavy-run: $(clean "$CLK" 160) is not a regular file; refusing to lock through it" >&2; exit 22
+fi
+{ mkdir -p -- "$(dirname -- "$CLK")" && exec {clk}>>"$CLK"; } || { echo "heavy-run: cannot open $(clean "$CLK" 160)" >&2; exit 22; }
+CLW=${HEAVY_RUN_CLONES_WAIT:-7200}; [[ "$CLW" =~ ^[0-9]{1,6}$ ]] || CLW=7200
+if ! flock -s -n "$clk"; then
+  echo "heavy-run: the lane-host prune holds the clones lock; waiting up to ${CLW}s" >&2
+  flock -s -w "$((10#$CLW))" "$clk" || { echo "heavy-run: the clones lock stayed held for ${CLW}s (a prune); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+fi
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
 # The deadline in microseconds (xreview r3 of 571, finding 1): integer SECONDS rounds, so a check "before the deadline"
 # could pass most of a second after it. EPOCHREALTIME (bash 5; its decimal mark follows the locale, so only its digits
@@ -1030,10 +1051,10 @@ else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; f
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
-  env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &
+  env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- {clk}>&- <&0 &
 else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
-  "${JOB[@]}" 9>&- <&0 &
+  "${JOB[@]}" 9>&- {clk}>&- <&0 &
 fi
 jp=$!; stop=0; r=0; spid=""; reaped=0
 # The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the

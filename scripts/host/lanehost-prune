@@ -1,0 +1,521 @@
+#!/usr/bin/python3 -I
+# dreamteam — lanehost-prune: the ROOT orchestrator of the weekly lane-host prune (xreview r2 of #667; Sen 12-25
+# 00:03–00:10). Installed root-owned to /usr/local/libexec/dreamteam/lanehost-prune by scripts/host/lanehost-prune-install
+# (the hash read back), run by the system unit dreamteam-lanehost-cache-prune@<user>.service.
+#
+#   lanehost-prune <user>              dry run: decide and say, remove nothing, call no cache tool, fetch nothing
+#   lanehost-prune <user> --commit     prune
+#   lanehost-prune <user> --probe-sandbox   (the acceptance's throwaway use) run the IPC probes as the user, say what
+#                                      they reached; removes nothing
+#   lanehost-prune <user> --throwaway  (the acceptance) prune its fixture: ~/srv/wt/.lanehost-prune-throwaway, --commit
+#                                      there and in its own .pytest, never the real work dirs; needs no flag
+#
+# WHAT RUNS AS ROOT, and nothing else does: reading /proc, and holding the clones lock. Every git call, every file
+# change and the CHECK line run AS THE USER with no capability at all:
+#   setpriv --reuid=<uid> --regid=<gid> --init-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all
+# in a fresh environment this script builds (HOME, USER, LOGNAME, PATH, LC_ALL; never the bus or runtime dir). The
+# user-mode steps are the user's own scripts: scripts/lanehost-cache-prune.sh (--evaluate, --recheck, --caches,
+# --report) and scripts/lanehost-prune-fs.py (ensure-lock, stage, delete, restore). Root never acts on a path one of
+# them printed: it only compares those paths with what /proc says and hands them back to a user-mode step.
+#
+# ORDER (the first that fails stops the run, and nothing is removed):
+#   1. the clones lock ~/.cache/dreamteam/lanehost-clones.lock (made by the user if missing), opened by root one
+#      component at a time with O_NOFOLLOW, a regular file of the user; flock EXCLUSIVE, NON-BLOCKING. Held (a gate:
+#      scripts/heavy-run.sh holds it SHARED for its whole run): skip, warn, nothing removed.
+#   2. the /proc scan (below). Blind: warn, nothing removed.
+#   3. --evaluate (user): every candidate with its dev:ino and its parent's, and why each other clone is kept.
+#   4. --commit only: --caches (user): go/uv/pip3/npm by their own prune verbs.
+#   5. per candidate: --recheck (user: marker, keep, lane, recency, HEAD, worktrees, refs, tags, push state; the
+#      fetch first, every fast check after it) → root rescan → stage (user: renameat2 at the parent's fd to
+#      .prune-<rand>, dev:ino before and after) → root rescan of the staged name → delete (user, by descriptors) or
+#      restore. A rescan that is blind stops the whole run: nothing more is removed, and the line is a warn.
+#   6. --report (user): the one CHECK line.
+#
+# THE /proc SCAN: every process of every uid, and every thread of each (/proc/<pid>/task/<tid>): cwd, root, exe, each
+# fd, each mapped file. A target at or under a candidate holds it. No name is exempt. A link that cannot be read is
+# BLIND unless the process is gone, a zombie (state Z or X), the read said ENOENT (the process is exiting, or the fd
+# closed between the listing and the read), or it is a kernel thread's exe. A scan that saw no process at all, or
+# (on the real /proc) not this process, is blind too.
+#
+# As root every LANEHOST_PRUNE_* and PRUNE_* variable is ignored and the paths are the user's: /home/<user>/srv/wt,
+# ~/.cache/pytest, ~/.config/lanehost-cache-prune/keep, ~/Projects/dreamteam. The seams below are for a caller that is
+# not root (the tests): LANEHOST_PRUNE_REPO, PRUNE_WT, PRUNE_PYTEST, PRUNE_PROC, LANEHOST_PRUNE_SCAN_UNDER (scan only
+# that pid's descendants), LANEHOST_PRUNE_ASSUME_ROOT=1 with LANEHOST_PRUNE_SETPRIV (wrap each user step in that
+# setpriv), PRUNE_TEST_HOOK_BEFORE_RM (before each recheck), LANEHOST_PRUNE_TEST_HOOK_AFTER_STAGE.
+# Exit: 0 the line was written (ok or warn) · 1 a fail line, or a step failed · 22 usage.
+import errno
+import fcntl
+import os
+import pwd
+import re
+import stat
+import subprocess
+import sys
+
+UNSET = ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DBUS_SYSTEM_BUS_ADDRESS")
+SETPRIV_FLAGS = ["--init-groups", "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all"]
+PF_KTHREAD = 0x00200000
+ZOMBIE = ("Z", "X")   # a zombie or a dead task holds nothing (its fd dir reads EACCES, its cwd ENOENT)
+ROOT_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def is_root():
+    return os.getuid() == 0
+
+
+def seams():
+    return not is_root()
+
+
+def env_get(name, default):
+    if seams() and os.environ.get(name):
+        return os.environ[name]
+    return default
+
+
+ACCEPTED = "/var/lib/dreamteam/lanehost-prune.accepted"
+
+
+def self_sha():
+    import hashlib
+    with open(os.path.realpath(__file__), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def accepted(flag=ACCEPTED, sha=None):
+    """The acceptance flag is a regular file of root's that nobody else can write, holding this file's sha256."""
+    try:
+        fd = os.open(flag, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+        body = os.read(fd, 4096).decode("utf-8", "replace").splitlines()
+    finally:
+        os.close(fd)
+    return ("sha256=" + (sha or self_sha())) in body
+
+
+class Ctx:
+    def __init__(self, user, commit, probe=False, throwaway=False):
+        try:
+            pw = pwd.getpwnam(user)
+        except KeyError:
+            usage("no such user: %s" % user)
+        if pw.pw_uid == 0:
+            usage("the prune never runs for root")
+        self.pw = pw
+        self.commit = commit
+        self.probe = probe
+        home = pw.pw_dir if is_root() else os.environ.get("HOME", pw.pw_dir)
+        self.home = home
+        self.repo = env_get("LANEHOST_PRUNE_REPO", os.path.join(pw.pw_dir, "Projects/dreamteam"))
+        self.wt = env_get("PRUNE_WT", os.path.join(home, "srv/wt"))
+        self.pyt = env_get("PRUNE_PYTEST", os.path.join(home, ".cache/pytest"))
+        self.throwaway = throwaway
+        if throwaway:  # the acceptance's first use: its own fixture inside the work dir (writable in the sandbox)
+            self.wt = os.path.join(home, "srv/wt/.lanehost-prune-throwaway")
+            self.pyt = os.path.join(self.wt, ".pytest")
+            self.commit = True
+        self.proc = env_get("PRUNE_PROC", "/proc")
+        self.real_proc = self.proc == "/proc"
+        su = env_get("LANEHOST_PRUNE_SCAN_UNDER", "")
+        self.scan_under = int(su) if su.isdigit() and self.real_proc else None
+        self.lock = os.path.join(home, ".cache/dreamteam/lanehost-clones.lock")
+        self.assume_root = seams() and os.environ.get("LANEHOST_PRUNE_ASSUME_ROOT") == "1"
+        self.setpriv = env_get("LANEHOST_PRUNE_SETPRIV", "/usr/bin/setpriv")
+        self.script = os.path.join(self.repo, "scripts/lanehost-cache-prune.sh")
+        self.fs = os.path.join(self.repo, "scripts/lanehost-prune-fs.py")
+
+    # --- the user-mode steps -----------------------------------------------------------------------------------
+    def child_env(self):
+        if is_root():
+            h = self.pw.pw_dir
+            return {"HOME": h, "USER": self.pw.pw_name, "LOGNAME": self.pw.pw_name, "LC_ALL": "C", "LANG": "C",
+                    "PATH": "%s/.local/share/mise/shims:%s/.local/bin:/usr/local/bin:/usr/bin:/bin" % (h, h),
+                    "PRUNE_WT": self.wt, "PRUNE_PYTEST": self.pyt, "SHELL": "/bin/bash"}
+        e = {k: v for k, v in os.environ.items() if k not in UNSET}
+        e["PRUNE_WT"], e["PRUNE_PYTEST"] = self.wt, self.pyt
+        return e
+
+    def as_user(self, argv):
+        if is_root() or self.assume_root:
+            return [self.setpriv, "--reuid=%d" % self.pw.pw_uid, "--regid=%d" % self.pw.pw_gid] + SETPRIV_FLAGS + ["--"] + argv
+        if os.getuid() != self.pw.pw_uid:
+            usage("not root: the prune can only run for this user (%d), not %s" % (os.getuid(), self.pw.pw_name))
+        return argv
+
+    def run(self, argv, stdin=""):
+        try:
+            p = subprocess.run(self.as_user(argv), input=stdin, capture_output=True, text=True, env=self.child_env(),
+                               cwd="/", timeout=4 * 3600, errors="surrogateescape")
+        except (OSError, subprocess.SubprocessError) as e:
+            return 127, "", str(e)
+        return p.returncode, p.stdout, p.stderr
+
+    def sh(self, *args, stdin=""):
+        return self.run(["/usr/bin/bash", self.script] + list(args), stdin)
+
+    def fsop(self, *args):
+        return self.run(["/usr/bin/python3", "-I", self.fs] + list(args))
+
+
+def usage(msg):
+    print("lanehost-prune: %s" % msg, file=sys.stderr)
+    print("usage: lanehost-prune <user> [--commit | --probe-sandbox | --throwaway]", file=sys.stderr)
+    sys.exit(22)
+
+
+# --- the lock ------------------------------------------------------------------------------------------------------
+def open_lock(ctx):
+    """root opens the user's lock file without following any symlink; returns an fd, or raises with the reason."""
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    parts = [c for c in ctx.lock.split("/") if c]
+    try:
+        for c in parts[:-1]:
+            nfd = os.open(c, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        lfd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=fd)
+    finally:
+        os.close(fd)
+    st = os.fstat(lfd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != ctx.pw.pw_uid:
+        os.close(lfd)
+        raise OSError(errno.EPERM, "not a regular file of %s" % ctx.pw.pw_name)
+    return lfd
+
+
+# --- the /proc scan ----------------------------------------------------------------------------------------------------
+class Scan:
+    def __init__(self):
+        self.targets = []
+        self.blind = []  # "<name> pid <pid> (<what>: <error>)"
+        self.pids = 0
+        self.saw_self = False
+
+
+def _status(d):
+    out = {}
+    with open(os.path.join(d, "status"), encoding="utf-8", errors="replace") as f:
+        for ln in f:
+            k, _, v = ln.partition(":")
+            out[k] = v.strip()
+    return out
+
+
+def _kthread(d, st):
+    if st.get("Kthread") == "1":
+        return True
+    try:
+        with open(os.path.join(d, "stat"), encoding="utf-8", errors="replace") as f:
+            s = f.read()
+        return int(s[s.rindex(")") + 2:].split()[6]) & PF_KTHREAD != 0
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def _gone_or_zombie(d):
+    try:
+        s = _status(d).get("State", "")
+    except OSError:
+        return True
+    return s[:1] in ZOMBIE
+
+
+def _maps(path):
+    out = []
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+        for ln in f:
+            f6 = ln.rstrip("\n").split(None, 5)
+            if len(f6) == 6 and f6[5].startswith("/"):
+                p = f6[5]
+                if p.endswith(" (deleted)"):
+                    p = p[: -len(" (deleted)")]
+                out.append(p)
+    return out
+
+
+def _pgid(proc, pid):
+    with open(os.path.join(proc, str(pid), "stat"), encoding="utf-8", errors="replace") as f:
+        s = f.read()
+    return int(s[s.rindex(")") + 2:].split()[2])
+
+
+def descendants(proc, root):
+    """(tests only) root, its descendants, and every process in root's process group (an orphan a hook left keeps it)"""
+    kids, group = {}, set()
+    try:
+        g = _pgid(proc, root)
+    except (OSError, ValueError, IndexError):
+        g = None
+    for e in os.listdir(proc):
+        if not e.isdigit():
+            continue
+        try:
+            pp = int(_status(os.path.join(proc, e)).get("PPid", "0"))
+            if g is not None and _pgid(proc, e) == g:
+                group.add(int(e))
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(pp, []).append(int(e))
+    seen, todo = set(), [root]
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        todo.extend(kids.get(p, []))
+    return seen | group
+
+
+def scan(ctx):
+    sc = Scan()
+    me = os.getpid()
+    try:
+        pids = [e for e in os.listdir(ctx.proc) if e.isdigit()]
+    except OSError as e:
+        sc.blind.append("%s not listed (%s)" % (ctx.proc, os.strerror(e.errno)))
+        return sc
+    only = descendants(ctx.proc, ctx.scan_under) if ctx.scan_under is not None else None
+    for pid in pids:
+        if only is not None and int(pid) not in only and int(pid) != me:
+            continue
+        pd = os.path.join(ctx.proc, pid)
+        try:
+            st = _status(pd)
+        except OSError as e:
+            if e.errno == errno.ENOENT or not os.path.exists(pd):
+                continue  # gone
+            sc.blind.append("pid %s (status: %s)" % (pid, os.strerror(e.errno)))
+            continue
+        if st.get("State", "")[:1] in ZOMBIE:
+            continue
+        name = st.get("Name", "?")
+        kthread = _kthread(pd, st)
+        sc.pids += 1
+        if int(pid) == me:
+            sc.saw_self = True
+        try:
+            tids = [t for t in os.listdir(os.path.join(pd, "task")) if t.isdigit()]
+            dirs = [os.path.join(pd, "task", t) for t in tids] or [pd]
+        except OSError as e:
+            if e.errno == errno.ENOENT:
+                dirs = [pd]  # a fake /proc (tests), or the process exiting: the pid's own links
+            else:
+                if not _gone_or_zombie(pd):
+                    sc.blind.append("%s pid %s (task: %s)" % (name, pid, os.strerror(e.errno)))
+                continue
+
+        def unread(what, err):
+            if err == errno.ENOENT or _gone_or_zombie(pd):
+                return  # gone, a zombie, exiting, an fd closed, or a kernel thread's exe (ENOENT: it has no mm)
+            sc.blind.append("%s pid %s (%s: %s)" % (name, pid, what, os.strerror(err)))
+
+        for td in dirs:
+            for what in ("cwd", "root", "exe"):
+                try:
+                    sc.targets.append(os.readlink(os.path.join(td, what)))
+                except OSError as e:
+                    unread(what, e.errno)
+            fdd = os.path.join(td, "fd")
+            try:
+                fds = os.listdir(fdd)
+            except OSError as e:
+                unread("fd", e.errno)
+                fds = []
+            for f in fds:
+                try:
+                    sc.targets.append(os.readlink(os.path.join(fdd, f)))
+                except OSError as e:
+                    unread("fd/" + f, e.errno)
+            if not kthread:
+                try:
+                    sc.targets.extend(_maps(os.path.join(td, "maps")))
+                except OSError as e:
+                    unread("maps", e.errno)
+    if sc.pids == 0:
+        sc.blind.append("the scan saw no process at all")
+    elif ctx.real_proc and not sc.saw_self:
+        sc.blind.append("the scan did not see itself (pid %d)" % me)
+    return sc
+
+
+def holds(sc, path):
+    p = path.rstrip("/")
+    return any(t == p or t.startswith(p + "/") for t in sc.targets)
+
+
+def under(sc, prefixes):
+    ps = [p.rstrip("/") for p in prefixes if p]
+    return sorted({t for t in sc.targets if any(t == p or t.startswith(p + "/") for p in ps)})
+
+
+# --- the run -----------------------------------------------------------------------------------------------------------
+def hook(name, arg):
+    h = os.environ.get(name) if seams() else None
+    if h:
+        subprocess.run(["bash", "-c", h, "_", arg])
+
+
+def report(ctx, lines):
+    rc, out, err = ctx.sh("--report", stdin="".join(l + "\n" for l in lines))
+    sys.stdout.write(out)
+    if err:
+        sys.stderr.write(err)
+    return 0 if rc == 0 else 1
+
+
+def probe_sandbox(ctx):
+    """For the acceptance's throwaway run: what can a user-mode step of this unit reach?"""
+    uid = ctx.pw.pw_uid
+    run = env_get("LANEHOST_PRUNE_PROBE_RUN", "/run")
+    probes = [
+        ("systemd-run --user", ["systemd-run", "--user", "--quiet", "--collect", "true"]),
+        ("user bus", ["/usr/bin/python3", "-I", "-c",
+                      "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(sys.argv[1])",
+                      "%s/user/%d/bus" % (run, uid)]),
+        ("system bus", ["/usr/bin/python3", "-I", "-c",
+                        "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(sys.argv[1])",
+                        run + "/dbus/system_bus_socket"]),
+        ("write ~", ["/usr/bin/bash", "-c", 'f="$HOME/.lanehost-prune-probe.$$"; : > "$f" && rm -f -- "$f"']),
+    ]
+    reached = 0
+    for label, argv in probes:
+        rc, _, _ = ctx.run(argv)
+        print("probe %s: %s" % (label, "REACHED" if rc == 0 else "refused (rc %d)" % rc))
+        reached += rc == 0
+    return 1 if reached else 0
+
+
+def main(argv):
+    if not argv or argv[0].startswith("-"):
+        usage("the first argument is the user")
+    user, rest = argv[0], argv[1:]
+    if rest not in ([], ["--commit"], ["--probe-sandbox"], ["--throwaway"]):
+        usage("bad arguments: %s" % " ".join(rest))
+    if is_root():
+        for k in list(os.environ):
+            if k.startswith(("LANEHOST_PRUNE_", "PRUNE_")) or k in UNSET:
+                del os.environ[k]
+        os.environ["PATH"] = ROOT_PATH
+    ctx = Ctx(user, rest == ["--commit"], rest == ["--probe-sandbox"], rest == ["--throwaway"])
+    if ctx.probe:
+        return probe_sandbox(ctx)
+    mode = "commit" if ctx.commit else "dry"
+    if is_root() and ctx.commit and not ctx.throwaway and not accepted():
+        return report(ctx, ["MODE\t" + mode, "STOP\tfail\tnot accepted on this host: %s does not hold this orchestrator's sha256 "
+                            "(run dreamteam-lanehost-prune-accept %s throwaway)" % (ACCEPTED, ctx.pw.pw_name)])
+
+    # 1. the lock
+    rc, _, err = ctx.fsop("ensure-lock", ctx.lock)
+    if rc != 0:
+        return report(ctx, ["MODE\t" + mode, "STOP\tfail\tthe clones lock could not be made (%s)" % err.strip()[:200]])
+    try:
+        lfd = open_lock(ctx)
+    except OSError as e:
+        return report(ctx, ["MODE\t" + mode, "STOP\tfail\tthe clones lock %s could not be opened safely (%s)" % (ctx.lock, e.strerror or e)])
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+            print("lanehost-prune: the clones lock is held (a gate is running): skipped, nothing removed")
+            return report(ctx, ["MODE\t" + mode, "STOP\twarn\tskipped: the clones lock is held (a gate holds it shared while it runs)"])
+        return report(ctx, ["MODE\t" + mode, "STOP\tfail\tflock on the clones lock failed (%s)" % e.strerror])
+
+    # 2. the scan
+    sc = scan(ctx)
+    if sc.blind:
+        return report(ctx, ["MODE\t" + mode, "STOP\twarn\t%d link(s) or process(es) could not be read (first: %s): who holds a clone is unknown"
+                            % (len(sc.blind), sc.blind[0])])
+
+    # 3. evaluate
+    held = under(sc, [ctx.wt, ctx.pyt])
+    ev = ["--evaluate"] + (["--commit"] if ctx.commit else [])
+    rc, out, err = ctx.sh(*ev, stdin="".join(t + "\n" for t in held))
+    if err:
+        sys.stderr.write(err)
+    if rc != 0:
+        sys.stdout.write(out)  # the evaluation wrote its own fail line
+        return 1
+    cands, carry = [], []
+    for ln in out.splitlines():
+        f = ln.split("\t")
+        if f[0] == "CAND" and len(f) == 5 and f[1] in ("clone", "pytest"):
+            cands.append(f[1:])
+        elif f[0] in ("COUNT", "KEPT"):
+            carry.append(ln)
+        elif ln.startswith("CHECK "):
+            sys.stdout.write(ln + "\n")
+    lines = ["MODE\t" + mode] + carry
+    if not ctx.commit:
+        for kind, path, _, _ in cands:
+            lines.append("ELIGIBLE\t%s" % kind)
+        return report(ctx, lines)
+
+    # 4. caches
+    rc, out, _ = ctx.sh("--caches")
+    for ln in out.splitlines():
+        if ln.startswith("FAILED\t"):
+            lines.append(ln)
+
+    # 5. each candidate
+    blind = None
+    for kind, path, ident, pident in cands:
+        lines.append("ELIGIBLE\t%s" % kind)
+        if blind:
+            continue
+        hook("PRUNE_TEST_HOOK_BEFORE_RM", path)
+        rc, out, _ = ctx.sh("--recheck", kind, path, ident, pident)
+        if rc != 0:
+            lines.append("CHANGED\t%s" % kind)
+            continue
+        info = dict(l.split("\t", 1) for l in out.splitlines() if "\t" in l)
+        sc = scan(ctx)
+        if sc.blind:
+            blind = sc.blind[0]
+            break
+        if holds(sc, path):
+            lines.append("CHANGED\t%s" % kind)
+            continue
+        rc, out, err = ctx.fsop("stage", path, ident, pident)
+        if rc != 0:
+            lines.append("FAILED\t%s refused: %s" % (os.path.basename(path), (err.strip().splitlines() or ["?"])[-1][:160]))
+            continue
+        staged = out.strip()
+        parent = os.path.dirname(path.rstrip("/"))
+        hook("LANEHOST_PRUNE_TEST_HOOK_AFTER_STAGE", os.path.join(parent, staged))
+        sc = scan(ctx)
+        if sc.blind or holds(sc, os.path.join(parent, staged)) or holds(sc, path):
+            r2, _, e2 = ctx.fsop("restore", parent, staged, os.path.basename(path), ident, pident)
+            if r2 != 0:
+                lines.append("FAILED\t%s could not be put back from %s" % (os.path.basename(path), staged))
+            if sc.blind:
+                blind = sc.blind[0]
+                break
+            lines.append("CHANGED\t%s" % kind)
+            continue
+        rc, _, err = ctx.fsop("delete", parent, staged, ident, pident)
+        if rc != 0:
+            why = (err.strip().splitlines() or ["?"])[-1][:160]
+            if rc == 1:  # refused before anything was removed: put it back under its own name
+                r2, _, _ = ctx.fsop("restore", parent, staged, os.path.basename(path), ident, pident)
+                lines.append("FAILED\tremoving %s refused%s: %s" % (os.path.basename(path), "" if r2 == 0 else " (left at %s)" % staged, why))
+            else:
+                lines.append("FAILED\tremoving %s stopped part way (the rest is at %s): %s" % (os.path.basename(path), staged, why))
+            continue
+        kb = info.get("KB", "?")
+        if kind == "clone":
+            print("removed %s (%s KiB, HEAD %s, held by %s)" % (path, kb, info.get("HEAD", "?"), info.get("REF", "?")))
+        else:
+            print("removed %s (%s KiB, pytest run of pid %s, gone)" % (path, kb, info.get("PID", "?")))
+        lines.append("REMOVED\t%s\t%s" % (kind, kb if kb.isdigit() else "0"))
+    if blind:
+        lines.append("STOP\twarn\ta rescan could not read a link (first: %s): who holds a clone is unknown; the run stopped" % blind)
+    return report(ctx, lines)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
