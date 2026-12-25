@@ -233,9 +233,17 @@ def _hold(var):
         time.sleep(0.02)
 
 
-def save(path, state):
+def save(path, state, locked=True):
+    """Write the state through a temp file beside it, then rename. A LOCKED save uses <state>.tmp.<host id>.<pid>,
+    the name sweep_tmp may remove once its writer is gone (the sweep holds the same lock, so never mid-save). An
+    UNLOCKED save (the lock call failed) cannot be fenced off from a sweep by the lock, so it uses
+    <state>.nolock.<host id>.<pid>.<random>: a name no sweep ever matches, removed by this writer only (renamed, or
+    unlinked on an error). A hard kill mid-save leaves that one file behind for removal by hand."""
     global _unwritable
-    tmp = '%s.tmp.%s.%d' % (path, HOST, os.getpid())
+    if locked:
+        tmp = '%s.tmp.%s.%d' % (path, HOST, os.getpid())
+    else:
+        tmp = '%s.nolock.%s.%d.%s' % (path, HOST, os.getpid(), os.urandom(4).hex())
     try:
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(state, f)
@@ -339,7 +347,7 @@ def handle(path, lockf, line):
                 os._exit(9)
             _hold('CHECK_FAIL_HOLD_AFTER_PRINT')    # test seam: a signal lands here
         _last = state
-        if save(path, state):
+        if save(path, state, locked):
             _eff.clear()
         elif name in _eff or len(_eff) < MAXNAMES:
             _eff[name] = state[name]
@@ -372,9 +380,10 @@ def main(argv):
         _unwritable = True
         lockf = open(os.devnull, 'a')
     else:
-        # the sweep runs under the state lock that every save holds, so no writer can be between its temp write and its
-        # rename meanwhile (a dead writer's pid reused by a new writer would otherwise be mid-save with that very name);
-        # lock busy or unavailable: no sweep this start, the next one does it
+        # the sweep runs under the state lock that every LOCKED save holds, so no locked writer can be between its temp
+        # write and its rename meanwhile (a dead writer's pid reused by a new writer would otherwise be mid-save with
+        # that very name); an unlocked save uses a .nolock. name the sweep never matches (save()); lock busy or
+        # unavailable here: no sweep this start, the next one does it
         try:
             fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
