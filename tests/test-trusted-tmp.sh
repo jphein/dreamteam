@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# dreamteam tests — tests/lib/trusted-tmp.sh picks a temp parent ssh-mux trusts (Flow 4ea25294), and
+# test-transcripts-push-mux.sh builds its base through it. A gate's TMPDIR made with mkdir under umask 0002 is 0775;
+# the suite built its base there, the library refused it, and the suite went 33/24 on the gate hosts.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
+P="$(mktemp -d "$HOME/.cache/trusted-tmp.XXXXXX")" || exit 2; trap 'chmod -R u+rwx "$P" 2>/dev/null; rm -rf -- "$P"' EXIT
+H="$ROOT/tests/lib/trusted-tmp.sh"
+if [ -f "$H" ]; then . "$H"; else bad "tests/lib/trusted-tmp.sh exists"; fi
+pick() { trusted_tmp_parent "$@" 2> "$P/err"; }
+
+mkdir -m 700 "$P/fb"                                     # a trusted fallback the cases can name
+mkdir -m 755 "$P/ok"; mkdir -m 775 "$P/gw"; mkdir -m 700 "$P/gw2"; mkdir -m 700 "$P/gw2/in"; chmod 775 "$P/gw2"
+ln -s "$P/ok" "$P/link"
+
+out=$(pick "$P/ok" "$P/fb"); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$P/ok" ] && [ ! -s "$P/err" ] && ok "a 0755 dir is used as it is, no note" || bad "0755: rc $rc out '$out' err '$(cat "$P/err")'"
+out=$(pick "$P/gw" "$P/fb"); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$P/fb" ] && grep -q "NOTE: $P/gw is not a trusted base" "$P/err" \
+  && ok "a 0775 dir (a gate's TMPDIR under umask 0002): the fallback, with a note naming it" || bad "0775: rc $rc out '$out' err '$(cat "$P/err")'"
+out=$(pick "$P/gw2/in" "$P/fb"); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$P/fb" ] && ok "a 0700 dir under a 0775 ancestor: the fallback" || bad "0775 ancestor: rc $rc out '$out'"
+out=$(pick "$P/link" "$P/fb"); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$P/ok" ] && ok "a symlink to a trusted dir: its realpath" || bad "symlink: rc $rc out '$out'"
+out=$(pick "$P/absent" "$P/fb"); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$P/fb" ] && ok "a missing dir: the fallback" || bad "missing: rc $rc out '$out'"
+out=$(pick "$P/gw" "$P/gw"); rc=$?
+[ "$rc" = 1 ] && [ -z "$out" ] && ok "neither trusted: exit 1, nothing printed" || bad "neither: rc $rc out '$out'"
+out=$(pick "$P/gw"); rc=$?
+[ "$rc" = 0 ] && [ "$out" = /tmp ] && ok "the default fallback is /tmp (sticky, root's)" || bad "default fallback: rc $rc out '$out'"
+
+S="$ROOT/tests/test-transcripts-push-mux.sh"
+grep -q 'trusted_tmp_parent "${TMPDIR:-/tmp}"' "$S" && ok "the push-mux suite builds its base through trusted_tmp_parent" \
+  || bad "the push-mux suite does not use trusted_tmp_parent for its base"
+grep -q 'mktemp -d "${TMPDIR:-/tmp}/' "$S" && bad "the push-mux suite still makes its base straight under TMPDIR" \
+  || ok "no base made straight under TMPDIR in the push-mux suite"
+
+echo "trusted-tmp: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
