@@ -73,10 +73,32 @@ chmod +x "$TMP/bin/ssh" "$FH/Projects/dreamteam/scripts/lane-type.sh"
 run() {   # run <ssh_mode> <remote_mode> args… ; sets RC OUT ERR; stdin is junk so a missing < /dev/null shows
   local sm=$1 rm=$2; shift 2
   echo "$sm" > "$S/ssh_mode"; echo "$rm" > "$S/remote_mode"; : > "$S/ssh.log"
-  OUT=$(printf 'junk-on-stdin\n' | env PATH="$TMP/bin:$PATH" LT_STATE="$S" LT_HOME="$FH" LANE_TYPE_SSH_TIMEOUT="${SSHT:-20}" timeout 25 bash "$LT" "$@" 2> "$TMP/err"); RC=$?
+  OUT=$(printf 'junk-on-stdin\n' | env PATH="${STUBPATH:+$STUBPATH:}$TMP/bin:$PATH" LT_STATE="$S" LT_HOME="$FH" LANE_TYPE_SSH_TIMEOUT="${SSHT:-20}" timeout 25 bash "$LT" "$@" 2> "$TMP/err"); RC=$?
   ERR=$(cat "$TMP/err")
 }
 argv() { tr '\0' '\n' < "$S/remote.argv"; }
+
+# 0. the NUL check's own tools failing (PATH stubs): a failing wc, or a tr that copies its input and then fails, must not read as two
+# equal counts. Each is tried on a NUL-bearing verdict with remote exit 0 (and on a clean one: the check fails closed)
+REALTR=$(command -v tr); REALWC=$(command -v wc)
+mkdir -p "$TMP/wcfail" "$TMP/trfail" "$TMP/passthru"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/wcfail/wc"
+printf '#!/bin/sh\nif [ "$1" = -d ]; then cat; exit 1; fi\nexec %s "$@"\n' "$REALTR" > "$TMP/trfail/tr"
+printf '#!/bin/sh\nexec %s "$@"\n' "$REALTR" > "$TMP/passthru/tr"; printf '#!/bin/sh\nexec %s "$@"\n' "$REALWC" > "$TMP/passthru/wc"
+chmod +x "$TMP/wcfail/wc" "$TMP/trfail/tr" "$TMP/passthru/tr" "$TMP/passthru/wc"
+for m in nulpane submitted; do
+  STUBPATH="$TMP/wcfail" run ok $m --host HOST1 lane-a "hello"
+  [ "$RC" = 3 ] && ok "a wc that fails with no output ($m): exit 3" || bad "wcfail $m: rc=$RC out=$OUT"
+  STUBPATH="$TMP/trfail" run ok $m --host HOST1 lane-a "hello"
+  [ "$RC" = 3 ] && ok "a tr that copies its input then fails ($m): exit 3" || bad "trfail $m: rc=$RC out=$OUT"
+done
+mkdir -p "$TMP/wcjunk"; printf '#!/bin/sh\necho junk\n' > "$TMP/wcjunk/wc"; chmod +x "$TMP/wcjunk/wc"
+STUBPATH="$TMP/wcjunk" run ok nulpane --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "a wc that prints a non-number twice (equal strings) exits 0 itself: still exit 3" || bad "wcjunk: rc=$RC out=$OUT"
+STUBPATH="$TMP/passthru" run ok submitted --host HOST1 lane-a "hello"
+[ "$RC" = 0 ] && ok "control: pass-through wc and tr stubs, a clean verdict: exit 0" || bad "passthru: rc=$RC err=$ERR"
+STUBPATH="$TMP/passthru" run ok nulpane --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "control: pass-through stubs, a NUL verdict: exit 3" || bad "passthru nul: rc=$RC"
 
 # 1. the order goes through the remote copy of the script, to the named host, as a plain submit
 run ok submitted --host HOST1 lane-a "hello there"
