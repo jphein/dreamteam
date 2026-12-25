@@ -66,6 +66,9 @@
 #   Invalid UTF-8 in a name or a title cannot be kept in a JSON string: jq normalises it to U+FFFD.
 #   A signal while a PR's merge runs (pr-merge.sh, until its exit code is read): outcome "unknown", reason
 #   "interrupted_during_merge", and that PR's row has outcome "unknown" (it may or may not have merged: read it).
+#   A signal while the object is being built is recorded, never an exit inside the EXIT trap: the object is built again
+#   with it, printed, and the script exits 128+n. A closed stdout or SIGPIPE: no object can be delivered (no object
+#   means unknown, as after SIGKILL).
 #
 # EXIT CODES
 #   0  every PR in the queue is merged
@@ -100,7 +103,7 @@ cascade_fallback() {
   local ok=false; [ "$1" = 0 ] && ok=true
   printf '{"tool":"cascade","ok":%s,"outcome":"error","reason":"%s","exit_code":%d,"repo":null,"dry_run":null,"merged_count":null,"total":null,"prs":null,"stopped_at":null,"behind_by":null,"base_sha":null,"head_sha":null}\n' "$ok" "$2" "$1"
 }
-cascade_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
+cascade_obj() {   # the object for exit status $1, on stdout
   local rc=$1 o obj prs
   case "$rc" in 0) o=complete ;; 1) o=needs_rebase ;; 2) o=usage; R=usage ;; *) o=stopped ;; esac
   if [ -n "$SIG" ]; then
@@ -114,7 +117,17 @@ cascade_json() {   # the EXIT trap under --json: one object on the saved stdout 
          stopped_at: (if $rc == 0 or $rc == 2 then null else ($cur | n) end), behind_by: ($behind | n), base_sha: ($bs | s),
          head_sha: ($nh | s)}' 2>/dev/null) \
     || obj=$(cascade_fallback "$rc" json_build_failed)
+  printf '%s\n' "$obj"
+}
+cascade_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3)
+  local rc=$1 obj
+  # TERM/HUP/INT while the object is built are only recorded (xreview r3): an exit here would print nothing. With one
+  # recorded (and none before), the object is built again with it and the script exits 128+n; else its own status.
+  SIG2=""; trap 'SIG2=TERM' TERM; trap 'SIG2=HUP' HUP; trap 'SIG2=INT' INT
+  obj=$(cascade_obj "$rc")
+  if [ -n "$SIG2" ] && [ -z "$SIG" ]; then SIG=$SIG2; case "$SIG2" in TERM) rc=143 ;; HUP) rc=129 ;; *) rc=130 ;; esac; obj=$(cascade_obj "$rc"); fi
   printf '%s\n' "$obj" >&3
+  exit "$rc"
 }
 # one PR's row, built as a JSON object at once (jq -c: one line), so a lane or a title cannot shift a field or add a
 # row; the @tsv-escaped fields (branch, base, title) are decoded; the lane is the caller's own text. Only under --json.

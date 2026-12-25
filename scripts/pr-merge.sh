@@ -53,7 +53,7 @@
 #    "pr","title","sha","base","branch","method","dry_run","stamp":"found|missing","gate":"passed|skipped|refused",
 #    "gate_exit","new_base_sha","branch_deleted"}   (a value not reached yet is null; reason names the refusal, e.g.
 #   pr_unreadable, head_unreadable, file_list_unreadable, comments_unreadable, head_moved, no_stamp, stamp_gone,
-#   gate_refused, merge_rejected). The exit code is the same as without it. --json needs a working jq: without one the
+#   gate_refused, merge_rejected, merge_result_unknown, interrupted_during_merge, signal:TERM|HUP|INT). The exit code is the same as without it. --json needs a working jq: without one the
 #   script exits 5 before any API call, so nothing is merged.
 #   WITHOUT --json NOTHING CHANGES: every lane's merge runs through this script, and tests/test-pr-json.sh runs main's
 #   copy and this one through the same scenarios and compares stdout, stderr, the exit code and every API call.
@@ -69,6 +69,12 @@
 #   "merged": true once GitHub's answer said merged, null when that is unknown, false otherwise. A signal while the
 #   merge call is out (from just before the PUT until its answer is judged): outcome "unknown", merged null, reason
 #   "interrupted_during_merge" (it may or may not have merged: read the PR). A signal during the gate: gate "unknown".
+#   A signal after GitHub answered merged: outcome "merged", ok false, the signal's reason. "merged" is false only on
+#   GitHub's own answer (a 200 saying merged false, or a refusal with its HTTP 4xx status); a merge call killed or
+#   failed with no answer gives outcome "unknown", merged null, reason "merge_result_unknown" (exit 3 as before).
+#   A signal while the object is being built is recorded, never an exit inside the EXIT trap: the object is built again
+#   with it, printed, and the script exits 128+n. A closed stdout or SIGPIPE: no object can be delivered (no object
+#   means unknown, as after SIGKILL).
 #
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
@@ -97,13 +103,14 @@ merge_fallback() {
   local ok=false; [ "$1" = 0 ] && ok=true
   printf '{"tool":"pr-merge","ok":%s,"outcome":"error","reason":"%s","exit_code":%d,"repo":null,"pr":null,"title":null,"sha":null,"base":null,"branch":null,"method":null,"dry_run":null,"stamp":null,"gate":null,"gate_exit":null,"new_base_sha":null,"branch_deleted":null,"merged":null}\n' "$ok" "$2" "$1"
 }
-merge_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
+merge_obj() {   # the object for exit status $1, on stdout
   local rc=$1 o st obj
   case "$rc" in 0) if [ "$DRY" = 1 ]; then o=would_merge; else o=merged; fi ;; 1) o=gate_refused ;; 2) o=usage ;; 3) o=error ;; 4) o=no_stamp ;; *) o=error ;; esac
   [ "$rc" = 2 ] && R=usage
+  [ "$R" = merge_result_unknown ] && o=unknown
   if [ -n "$SIG" ]; then
     if [ "$INFLIGHT" = merge ]; then o=unknown; R=interrupted_during_merge; MERGED=""
-    else R="signal:$SIG"; [ "$MERGED" = true ] || o=error; fi
+    else R="signal:$SIG"; if [ "$MERGED" = true ]; then o=merged; else o=error; fi; fi   # a known merge stays merged
   fi
   st=""; if [ -n "${stamped+x}" ]; then if [ "$stamped" = 1 ]; then st=found; else st=missing; fi; fi
   [ "$R" = comments_unreadable ] && st=""   # the comments could not be read: the stamp is unknown, not missing
@@ -118,7 +125,17 @@ merge_json() {   # the EXIT trap under --json: one object on the saved stdout (f
          branch_deleted: (if $del == "" then null else $del == "true" end),
          merged: (if $m == "" then null else $m == "true" end)}' 2>/dev/null) \
     || obj=$(merge_fallback "$rc" json_build_failed)
+  printf '%s\n' "$obj"
+}
+merge_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3)
+  local rc=$1 obj
+  # TERM/HUP/INT while the object is built are only recorded (xreview r3): an exit here would print nothing. With one
+  # recorded (and none before), the object is built again with it and the script exits 128+n; else its own status.
+  SIG2=""; trap 'SIG2=TERM' TERM; trap 'SIG2=HUP' HUP; trap 'SIG2=INT' INT
+  obj=$(merge_obj "$rc")
+  if [ -n "$SIG2" ] && [ -z "$SIG" ]; then SIG=$SIG2; case "$SIG2" in TERM) rc=143 ;; HUP) rc=129 ;; *) rc=130 ;; esac; obj=$(merge_obj "$rc"); fi
   printf '%s\n' "$obj" >&3
+  exit "$rc"
 }
 if [ "$JSON" = 1 ]; then
   jq -n 1 >/dev/null 2>&1 || { echo "pr-merge: --json needs a working jq; nothing was read or merged" >&2; merge_fallback 5 no_jq; exit 5; }
@@ -324,7 +341,11 @@ mrc=$?
 merr=$(cat "$merr_f" 2>/dev/null); rm -f "$merr_f"
 mline=${mout%%$'\n'*}
 if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
-  R=merge_rejected; INFLIGHT=""
+  # only GitHub's own answer means "not merged": a 200 that says merged false, or a refusal with its HTTP 4xx status. A
+  # call killed or failed with no answer may have merged on the server: unknown (--json; exit 3 all the same)
+  if { [ "$mrc" -eq 0 ] && [ "${mline%%$'\t'*}" = false ]; } || grep -qE '\(HTTP 4[0-9][0-9]\)' <<< "$merr"; then R=merge_rejected
+  else R=merge_result_unknown; MERGED=""; fi
+  INFLIGHT=""
   echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2
   said=$(printf '%s\n%s\n' "$mout" "$merr" | tr '\t' ' ' | grep -v '^[[:space:]]*$' | head -n 6 | cut -c1-300)
   printf '%s\n' "${said:-(nothing)}" | sed 's/^/  /' >&2
