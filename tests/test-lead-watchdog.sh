@@ -130,7 +130,7 @@ fresh ""; printf 'touch %s/SOURCED\n' "$T" > "$T/evil-env.sh"
 printf 'session=%s\npane=lwtest:0.0\ncwd=%s\nlaunch=. %s/evil-env.sh; claude --resume %s --permission-mode bypassPermissions\n' "$SID" "$CWDR" "$T" "$SID" > "$T/state/lead.session"; out=$(run); sleep 0.4
 [ ! -e "$T/SOURCED" ] && resumed && ok "a right-shaped launch= naming another env file is not typed either" || bad "evil env: $out"
 # the launcher must be there before anything is typed: a copy of the watchdog with no launcher beside it
-mkdir -p "$T/nolaunch/lib"; cp "$WD" "$T/nolaunch/"; cp "$here/scripts/lib/lead-record.sh" "$T/nolaunch/lib/"
+mkdir -p "$T/nolaunch/lib"; cp "$WD" "$T/nolaunch/"; cp "$here/scripts/lib/lead-record.sh" "$here/scripts/lib/lead-scope.sh" "$T/nolaunch/lib/"
 fresh ""; sess_file; sleep 1.0; out=$(bash "$T/nolaunch/lead-watchdog.sh" 2>&1); sleep 0.4
 grep -q "^CHECK lead-liveness fail · the launcher (.*/nolaunch/lead-launch.sh) is missing" <<<"$out" && typed_nothing && ! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' \
   && ok "no launcher beside the watchdog: fail, nothing typed (not a command that cannot run)" || bad "missing launcher: $out"
