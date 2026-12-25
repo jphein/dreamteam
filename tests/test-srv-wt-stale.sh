@@ -14,6 +14,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHK="$HERE/scripts/srv-wt-stale-check.sh"
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-sws.XXXXXX") || exit 1
 trap 'rm -rf "${T:?}"' EXIT
+# a private HOME: every default the check and its lib fall back to ($HOME/.local/state/checks, the list, the err file,
+# ~/srv/wt) is then under $T, so a case or a mutant that drops a seam can never write the real ones
+export HOME="$T/home"; mkdir -p "$HOME" || exit 1
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
@@ -390,7 +393,14 @@ W6="$T/wt6"; mkbig "$W6/wt-pointer"; printf 'gitdir: /nowhere\n' > "$W6/wt-point
 run DREAMTEAM_SRVWT_BASE="$W6"; has "a .git FILE (a worktree pointer) is no git state, not unknown" "$OUT" " warn · 1 dirs under $W6"
 run DREAMTEAM_CHECK_HOST=familiar; has "on familiar the name has no host" "$OUT" "CHECK srv-wt-stale warn"
 OUT=$(bash "$CHK" extra 2>&1); chk "an argument is 22" "$?" 22
+# the call above has no seams, so a mutant that accepts the argument runs the whole check on its defaults: those are
+# under the private HOME set at the top, never the real checks dir (a whole mutant run once published the real line)
+chk "an argument publishes nothing, even at its defaults" \
+  "$(find "$HOME/.local/state" -name 'srv-wt-stale*' 2>/dev/null | wc -l)" 0
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/python3"; chmod +x "$T/bin/python3"
+run PATH="$T/bin:$PATH"; chk "a python that fails: the mount check cannot run, nothing is published (fail closed)" "$RC" 1
+has "and the guard says so" "$OUT" "its dir could not be checked against the base (the mount check failed); not published"
+printf '#!/bin/sh\n[ "$3" = --mount-check ] && exit 0\nexit 1\n' > "$T/bin/python3"
 run PATH="$T/bin:$PATH"; has "a measurer that prints nothing is a fail" "$OUT" "srv-wt-stale-serialhub fail · the measurer failed"
 chk "nothing under the base changed after every run" "$(snap)" "$before"
 
@@ -895,6 +905,357 @@ hasnt "under xpg_echo no raw ESC reaches stdout (#640 r2)" "$OUT" $'\e'
 # what the list is: a sample, and the line's sums a summary of it (r2 points 5 and 7, stated where the CHECK is read)
 grep -q 'listed per owner as a sample, never a lock' "$HERE/docs/CHECKS.md" && ok "CHECKS.md says the list is a sample (r3)" || bad "CHECKS.md says the list is a sample (r3)"
 grep -q 'per-owner sums are a summary of it' "$HERE/scripts/lib/srv_wt_stale.py" && ok "the measurer says the sums are a summary (r3)" || bad "the measurer says the sums are a summary (r3)"
+# --- the base reached through ANOTHER MOUNT of it (#642 post-merge r1, finding 1; ruled: enforce, never narrow). A
+# bind of <base>/sub onto an alias is a second path to the base's own dir that realpath cannot see and the identity
+# walk misses (the alias's ancestors are not the base). Each writer and the wrapper's checks-dir guard read the mount
+# table (/proc/self/mountinfo): a destination dir whose mount is on the base's device and maps (mount root + the path
+# under the mount point) at or under the base's place on that device is refused. The table that cannot be read or
+# parsed refuses too (fail closed). The red case is a REAL bind mount in the test's own mount namespace; where no
+# unprivileged namespace can be made it is SKIPPED with the reason, never passed (Sen 12-24 00:0x / 00:3x).
+py() {   # py [env…]: the measurer alone, its own guards (the wrapper's are not in the way); line in $OUT
+  OUT=$(env DREAMTEAM_SRVWT_BASE="$W" DREAMTEAM_SRVWT_PROC="$P" DREAMTEAM_SRVWT_LANES="$T/lanes" \
+        DREAMTEAM_SRVWT_OWNERS="$T/owners" DREAMTEAM_SRVWT_MIN_MB=2 DREAMTEAM_SRVWT_OUT="$T/list.tsv" \
+        DREAMTEAM_SRVWT_ERR="$T/err" "$@" python3 -I "$HERE/scripts/lib/srv_wt_stale.py" 2>&1); RC=$?
+}
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/no-mountinfo"
+has "the measurer: a mount table that cannot be read refuses the write (fail closed)" "$OUT" \
+  "fail	the list file $T/list.tsv: the mount table could not be read, so its dir could not be checked against the base: the check never writes there"
+printf '36 35 98:0 /mnt1 /mnt\n' > "$T/mi-short"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-short"
+has "the measurer: a mount table line it cannot parse refuses the write (fail closed)" "$OUT" "the mount table could not be read"
+{ grep -m1 ' / / ' /proc/self/mountinfo; printf '36 35 98:0 /mnt1 /mnt\n'; } > "$T/mi-mixed"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-mixed"
+has "the measurer: one bad line among good ones refuses the write (never skipped)" "$OUT" "the mount table could not be read"
+: > "$T/mi-empty"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-empty"
+has "the measurer: an empty mount table refuses the write (fail closed)" "$OUT" "the mount table could not be read"
+# r1 point 4: every line exactly the kernel's shape; one malformed line refuses the whole table
+good=$(grep -m1 ' / / ' /proc/self/mountinfo)
+for bad in '1 0 8:1 / / rw junk junk - ext4' 'x y 8:1 / / rw - ext4 /dev/sda rw' '1 0 8:1 / / rw - ext4 /dev/sda' \
+           '1 0 8:1 / / rw - ext4 /dev/sda rw extra' '1 0 8:1 / relative rw - ext4 /dev/sda rw' '1 0 8:1 / / rw shared:1'; do
+  printf '%s\n%s\n' "$good" "$bad" > "$T/mi-bad"
+  py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-bad"
+  has "the measurer: a malformed line refuses the table ($bad)" "$OUT" "the mount table could not be read"
+done
+# the extra line is a CHILD of the host's root line, with an id no host uses: a fixed "1 0" made the root's parent
+# (1 on one lane host) appear in the table, so no root was found and the control refused there
+gid=${good%% *}
+printf '%s\n%s %s 8:1 / /mnt/a\\040-\\040b rw shared:1 master:2 - ext4 /dev/sda rw\n' "$good" "$((gid + 900000))" "$gid" > "$T/mi-okx"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-okx"
+hasnt "the measurer: optional fields and an escaped ' - ' in a path parse (control)" "$OUT" "mount table"
+# r2 points 1-4: an overlay's writes land in its upper AND work dirs, held by the kernel as mount objects that the
+# table's option paths cannot be tied to (an escaped comma, a hidden upper mount); and a base on an overlay is backed
+# by dirs a destination can reach from below. Neither is modelled: a dir on an overlay is never written, and a base on
+# one refuses every write (fail closed). Upper and work dirs here are OUTSIDE the base: refused all the same.
+mkdir -p "$T/ovl" "$T/low" "$T/up" "$T/ovw"
+printf '%s\n%s %s 0:900 / %s rw - overlay ovl rw,lowerdir=%s,upperdir=%s,workdir=%s\n' "$good" "$((gid + 900001))" \
+  "$gid" "$T/ovl" "$T/low" "$T/up" "$T/ovw" > "$T/mi-ovl"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovl" DREAMTEAM_SRVWT_OUT="$T/ovl/list.tsv"
+has "the measurer: a list file on an overlay, its upper and work dirs outside the base, is refused (r2)" "$OUT" \
+  "fail	the list file $T/ovl/list.tsv: its dir is on an overlay mount"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovl"
+hasnt "the measurer: the same table, a list file off the overlay: it measures (control)" "$OUT" "overlay"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovl" DREAMTEAM_CHECKS_DIR="$T/ovl"
+chk "the wrapper: a checks dir on an overlay publishes nothing (rc 1, r2)" "$RC" 1
+has "and the guard says why" "$OUT" "the checks dir $T/ovl: its dir is on an overlay mount"
+printf '%s\n%s %s 0:901 / %s rw - overlay ovlb rw,lowerdir=%s,upperdir=%s,workdir=%s\n' "$good" "$((gid + 900002))" \
+  "$gid" "$W" "$T/low" "$T/bup" "$T/bw" > "$T/mi-ovlb"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovlb"
+has "the measurer: a base on an overlay refuses a list file off it (r2 point 4)" "$OUT" \
+  "fail	the list file $T/list.tsv: the base is on an overlay mount"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-ovlb"
+chk "the wrapper: a base on an overlay publishes nothing (rc 1, r2 point 4)" "$RC" 1
+has "and the guard says why" "$OUT" "the base is on an overlay mount"
+# a loop device (block major 7) stores its writes in a backing FILE, which may sit under the base; the table does not
+# show that file, so a dir on one is never written (#648, before r3); an empty sysfs stand-in, so only the major can
+# refuse it (the host's /sys/dev/block/7:3 may name a loop)
+mkdir -p "$T/loopmnt"
+printf '%s\n%s %s 7:3 / %s rw - ext4 /dev/loop3 rw\n' "$good" "$((gid + 900003))" "$gid" "$T/loopmnt" > "$T/mi-loop"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-loop" DREAMTEAM_SRVWT_SYSBLOCK="$T/no-sysblk" DREAMTEAM_SRVWT_OUT="$T/loopmnt/list.tsv"
+has "the measurer: a list file on a loop device is refused (its backing file may be under the base)" "$OUT" \
+  "fail	the list file $T/loopmnt/list.tsv: its dir is on a loop device"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-loop"
+hasnt "the measurer: the same table, a list file off the loop device: it measures (control)" "$OUT" "loop device"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-loop" DREAMTEAM_SRVWT_SYSBLOCK="$T/no-sysblk" DREAMTEAM_CHECKS_DIR="$T/loopmnt"
+chk "the wrapper: a checks dir on a loop device publishes nothing (rc 1)" "$RC" 1
+# a stand-in sysfs shaped like the real one: $SB for /sys/dev/block, physical disks ($PB) under devices/pci0000:00, virtual
+# ones (dm, md, loop, nbd, ublk, zram) under devices/virtual/block. The base's own device (the real root mount's,
+# as 8:240) is a physical disk there, so the shared-storage check can read it (#648 r4)
+SB="$T/sys/dev/block"; PB="$T/sys/devices/pci0000:00/0000:00:1f.2"; V="$T/sys/devices/virtual/block"
+# goodS is the real root mount with its device set to 8:240, so no host's own root device number can collide with
+# the stand-in's
+goodS=$(printf '%s\n' "$good" | awk '{$3 = "8:240"; print}')
+mkdir -p "$SB" "$PB/rootdisk" "$V"; ln -s "$PB/rootdisk" "$SB/8:240"
+# a device STACKED on a loop (device-mapper, md, LVM) has a major of its own: its slaves are walked in sysfs
+# (DREAMTEAM_SRVWT_SYSBLOCK stands in for /sys/dev/block). dm-0 sits on loop3 (refused); dm-1 on a disk (control);
+# dm-2's slaves cannot be listed (refused: unknown is never safe)
+mkdir -p "$V/dm-0/slaves" "$V/loop3" "$V/dm-1/slaves" "$PB/sdz1" "$V/dm-2/slaves" \
+  "$T/dmmnt0" "$T/dmmnt1" "$T/dmmnt2"
+ln -s "$V/loop3" "$V/dm-0/slaves/loop3"; ln -s "$PB/sdz1" "$V/dm-1/slaves/sdz1"
+ln -s "$V/dm-0" "$SB/253:0"; ln -s "$V/dm-1" "$SB/253:1"; ln -s "$V/dm-2" "$SB/253:2"
+chmod 000 "$V/dm-2/slaves"
+{ printf '%s\n' "$goodS"; for i in 0 1 2; do
+    printf '%s %s 253:%s / %s rw - ext4 /dev/mapper/probe-none-%s rw\n' "$((gid + 900010 + i))" "$gid" "$i" "$T/dmmnt$i" "$i"
+  done; } > "$T/mi-dm"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/dmmnt0/list.tsv"
+has "the measurer: a list file on a device stacked on a loop is refused" "$OUT" "fail	the list file $T/dmmnt0/list.tsv: its dir is on a device that is not a disk on a PCI bus"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/dmmnt1/list.tsv"
+hasnt "the measurer: a device stacked on a disk: it measures (control)" "$OUT" "fail	the list file"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-dm" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/dmmnt2/list.tsv"
+has "the measurer: a device whose slaves cannot be listed is refused (unknown)" "$OUT" "fail	the list file $T/dmmnt2/list.tsv: the devices under its dir could not be read"
+chmod 755 "$V/dm-2/slaves"
+# a PARTITION has no slaves of its own: sysfs puts it under its parent device (with a `partition` file), and the
+# parent's slaves are the ones walked. md0p1 sits on md0, which sits on loop4 (refused); sdy2 on a plain disk (control)
+mkdir -p "$V/md0/slaves" "$V/md0/md0p1" "$V/loop4" "$PB/sdy/slaves" "$PB/sdy/sdy2" \
+  "$T/partmnt0" "$T/partmnt1"
+: > "$V/md0/md0p1/partition"; : > "$PB/sdy/sdy2/partition"
+ln -s "$V/loop4" "$V/md0/slaves/loop4"
+ln -s "$V/md0/md0p1" "$SB/259:7"; ln -s "$PB/sdy/sdy2" "$SB/8:130"
+{ printf '%s\n' "$goodS"
+  printf '%s %s 259:7 / %s rw - ext4 /dev/md0p1 rw\n' "$((gid + 900020))" "$gid" "$T/partmnt0"
+  printf '%s %s 8:130 / %s rw - ext4 /dev/sdy2 rw\n' "$((gid + 900021))" "$gid" "$T/partmnt1"
+} > "$T/mi-part"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-part" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/partmnt0/list.tsv"
+has "the measurer: a partition of a device stacked on a loop is refused" "$OUT" "fail	the list file $T/partmnt0/list.tsv: its dir is on a device that is not a disk on a PCI bus"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-part" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/partmnt1/list.tsv"
+hasnt "the measurer: a partition of a plain disk: it measures (control)" "$OUT" "fail	the list file"
+# nbd and ublk are loops by another name: a userspace server stores the writes wherever it likes (a file under the base
+# too), and they have no slaves. nbd0, ublkb0 and a partition of nbd1 are refused
+mkdir -p "$V/nbd0" "$V/ublkb0" "$V/nbd1/nbd1p1" "$T/srvmnt0" "$T/srvmnt1" "$T/srvmnt2"
+: > "$V/nbd1/nbd1p1/partition"
+ln -s "$V/nbd0" "$SB/43:0"; ln -s "$V/ublkb0" "$SB/259:9"; ln -s "$V/nbd1/nbd1p1" "$SB/43:33"
+{ printf '%s\n' "$goodS"; i=0; for d in 43:0 259:9 43:33; do
+    printf '%s %s %s / %s rw - ext4 /dev/x%s rw\n' "$((gid + 900025 + i))" "$gid" "$d" "$T/srvmnt$i" "$i"; i=$((i + 1))
+  done; } > "$T/mi-srv"
+for i in 0 1 2; do
+  py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-srv" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/srvmnt$i/list.tsv"
+  has "the measurer: a list file on a server-backed block device ($i: nbd, ublk, nbd partition) is refused" "$OUT" \
+    "fail	the list file $T/srvmnt$i/list.tsv: its dir is on a device that is not a disk on a PCI bus"
+done
+# r3 points 1-3: only filesystems whose storage the table ties to ONE block device are written, and only on such a
+# base: ext2/3/4, xfs and tmpfs. btrfs (a subvolume of the base's fs mounted anywhere gets its own anonymous device;
+# several devices, one of them maybe a loop), FUSE (bindfs writes under another path), NFS/SMB of this host: refused,
+# destination or base. xfs with a separate log or realtime device is refused (that device is not followed); a block
+# filesystem whose device sysfs does not know is refused (unknown is never safe). tmpfs is the anonymous control.
+mkdir -p "$T/bsub" "$T/fusemnt" "$T/nfsmnt" "$T/xfsmnt" "$T/xfsrt" "$T/xfsok" "$T/nosys" "$T/anon" "$T/tmpmnt" "$PB/sdq1"
+ln -s "$PB/sdq1" "$SB/8:17"
+{ printf '%s\n' "$goodS"
+  printf '%s %s 0:978 /wt/sub %s rw - btrfs /dev/sdq1 rw,subvolid=257,subvol=/wt/sub\n' "$((gid + 900030))" "$gid" "$T/bsub"
+  printf '%s %s 0:979 / %s rw,nosuid - fuse.bindfs bindfs rw,user_id=1000\n' "$((gid + 900031))" "$gid" "$T/fusemnt"
+  printf '%s %s 0:980 / %s rw - nfs4 localhost:/srv rw,vers=4.2\n' "$((gid + 900032))" "$gid" "$T/nfsmnt"
+  printf '%s %s 8:17 / %s rw - xfs /dev/sdq1 rw,attr2,inode64,logdev=/dev/loop5,noquota\n' "$((gid + 900033))" "$gid" "$T/xfsmnt"
+  printf '%s %s 8:17 / %s rw - xfs /dev/sdq1 rw,attr2,inode64,rtdev=/dev/loop6,noquota\n' "$((gid + 900034))" "$gid" "$T/xfsrt"
+  printf '%s %s 8:17 / %s rw - xfs /dev/sdq1 rw,attr2,inode64,noquota\n' "$((gid + 900035))" "$gid" "$T/xfsok"
+  printf '%s %s 8:99 / %s rw - ext4 /dev/sdx9 rw\n' "$((gid + 900036))" "$gid" "$T/nosys"
+  printf '%s %s 0:983 / %s rw - ext4 /dev/sdx8 rw\n' "$((gid + 900037))" "$gid" "$T/anon"
+  printf '%s %s 0:982 / %s rw - tmpfs tmpfs rw,noswap\n' "$((gid + 900038))" "$gid" "$T/tmpmnt"
+} > "$T/mi-fs"
+fsy() { py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-fs" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/$1/list.tsv"; }
+for x in bsub:btrfs fusemnt:FUSE nfsmnt:NFS; do
+  fsy "${x%%:*}"; has "the measurer: a list file on ${x#*:} is refused (r3)" "$OUT" \
+    "fail	the list file $T/${x%%:*}/list.tsv: its dir is on a filesystem type the check cannot tie to one block device"
+done
+fsy xfsmnt; has "the measurer: xfs with a separate log device is refused (r3)" "$OUT" "fail	the list file $T/xfsmnt/list.tsv: its dir is on an xfs mount with a separate log or realtime device"
+fsy xfsrt; has "the measurer: xfs with a realtime device is refused (r3)" "$OUT" "fail	the list file $T/xfsrt/list.tsv: its dir is on an xfs mount with a separate log or realtime device"
+fsy xfsok; hasnt "the measurer: xfs with neither: it measures (control)" "$OUT" "fail	the list file"
+fsy nosys; has "the measurer: a block filesystem on a device sysfs does not know is refused (r3)" "$OUT" "fail	the list file $T/nosys/list.tsv: the devices under its dir could not be read"
+fsy anon; has "the measurer: a block filesystem on an anonymous device is refused (r3)" "$OUT" "fail	the list file $T/anon/list.tsv: the devices under its dir could not be read"
+fsy tmpmnt; hasnt "the measurer: tmpfs with noswap (no backing device, no swap): it measures (control)" "$OUT" "fail	the list file"
+# #648 r4: a device is written only when every device at the bottom of its stack is a disk on a PCI bus. A same-host
+# SCSI target (tcm_loop, or iSCSI to this host) and zram (its writeback device) look like plain leaves, and may store
+# the writes in a file under the base: refused. ext2/3/4 with an external journal (journal_dev=, journal_path=) is
+# refused like xfs logdev. A tmpfs without noswap can be swapped to a swap file under the base: refused.
+mkdir -p "$T/sys/devices/tcm_loop_0/tcm_loop_adapter_0/host9/target9:0:1/9:0:1:0/block/sdt" \
+  "$T/sys/devices/platform/host7/session1/target7:0:0/7:0:0:0/block/sdu" "$V/zram0" "$PB/sdq2"
+ln -s "$T/sys/devices/tcm_loop_0/tcm_loop_adapter_0/host9/target9:0:1/9:0:1:0/block/sdt" "$SB/65:48"
+ln -s "$T/sys/devices/platform/host7/session1/target7:0:0/7:0:0:0/block/sdu" "$SB/65:64"
+ln -s "$V/zram0" "$SB/252:0"; ln -s "$PB/sdq2" "$SB/8:18"
+for d in tcmmnt iscsimnt zrammnt jdevmnt jpathmnt extok tmpswap; do mkdir -p "$T/$d"; done
+{ printf '%s\n' "$goodS"
+  printf '%s %s 65:48 / %s rw - ext4 /dev/sdt rw\n' "$((gid + 900050))" "$gid" "$T/tcmmnt"
+  printf '%s %s 65:64 / %s rw - ext4 /dev/sdu rw\n' "$((gid + 900051))" "$gid" "$T/iscsimnt"
+  printf '%s %s 252:0 / %s rw - ext4 /dev/zram0 rw\n' "$((gid + 900052))" "$gid" "$T/zrammnt"
+  printf '%s %s 8:18 / %s rw - ext4 /dev/sdq2 rw,journal_dev=0x0705\n' "$((gid + 900053))" "$gid" "$T/jdevmnt"
+  printf '%s %s 8:18 / %s rw - ext4 /dev/sdq2 rw,journal_path=/dev/loop5\n' "$((gid + 900054))" "$gid" "$T/jpathmnt"
+  printf '%s %s 8:18 / %s rw - ext4 /dev/sdq2 rw,errors=remount-ro\n' "$((gid + 900055))" "$gid" "$T/extok"
+  printf '%s %s 0:984 / %s rw - tmpfs tmpfs rw,size=1024k\n' "$((gid + 900056))" "$gid" "$T/tmpswap"
+} > "$T/mi-r4"
+r4() { py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-r4" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/$1/list.tsv"; }
+for x in tcmmnt:"a same-host SCSI target" iscsimnt:"an iSCSI disk" zrammnt:zram; do
+  r4 "${x%%:*}"; has "the measurer: a list file on ${x#*:} is refused (r4)" "$OUT" \
+    "fail	the list file $T/${x%%:*}/list.tsv: its dir is on a device that is not a disk on a PCI bus"
+done
+r4 jdevmnt; has "the measurer: ext4 with an external journal (journal_dev) is refused (r4)" "$OUT" "fail	the list file $T/jdevmnt/list.tsv: its dir is on an ext2/3/4 mount with an external journal"
+r4 jpathmnt; has "the measurer: ext4 with an external journal (journal_path) is refused (r4)" "$OUT" "fail	the list file $T/jpathmnt/list.tsv: its dir is on an ext2/3/4 mount with an external journal"
+r4 extok; hasnt "the measurer: ext4 on a PCI disk's partition, no journal device: it measures (control)" "$OUT" "fail	the list file"
+r4 tmpswap; has "the measurer: a tmpfs without noswap is refused (r4)" "$OUT" "fail	the list file $T/tmpswap/list.tsv: its dir is on a tmpfs mounted without noswap"
+# #648 r4 point 5: two devices can map the same sectors (two dm-linear views of one partition, or one of a whole disk
+# and a partition of it), so a destination on ANOTHER device than the base's is refused when the two share any storage
+# node. The base is on dm-20 over sdw1. dm-21 over sdw1: refused; sdw (the whole disk under sdw1): refused; dm-23 over
+# sdw: refused; dm-22 over sdw2 (another partition of that disk): it measures (control)
+mkdir -p "$PB/sdw/sdw1" "$PB/sdw/sdw2" "$PB/sdw/slaves"; : > "$PB/sdw/sdw1/partition"; : > "$PB/sdw/sdw2/partition"
+for i in 20 21 22 23; do mkdir -p "$V/dm-$i/slaves"; ln -s "$V/dm-$i" "$SB/253:$i"; done
+ln -s "$PB/sdw/sdw1" "$V/dm-20/slaves/sdw1"; ln -s "$PB/sdw/sdw1" "$V/dm-21/slaves/sdw1"
+ln -s "$PB/sdw/sdw2" "$V/dm-22/slaves/sdw2"; ln -s "$PB/sdw" "$V/dm-23/slaves/sdw"; ln -s "$PB/sdw" "$SB/8:96"
+for i in 0 1 2 3; do mkdir -p "$T/shmnt$i"; done
+{ printf '%s\n' "$goodS"
+  printf '%s %s 253:20 / %s rw - ext4 /dev/mapper/b rw\n' "$((gid + 900060))" "$gid" "$W"
+  printf '%s %s 253:21 / %s rw - ext4 /dev/mapper/d1 rw\n' "$((gid + 900061))" "$gid" "$T/shmnt0"
+  printf '%s %s 8:96 / %s rw - ext4 /dev/sdw rw\n' "$((gid + 900062))" "$gid" "$T/shmnt1"
+  printf '%s %s 253:23 / %s rw - ext4 /dev/mapper/d3 rw\n' "$((gid + 900063))" "$gid" "$T/shmnt2"
+  printf '%s %s 253:22 / %s rw - ext4 /dev/mapper/d2 rw\n' "$((gid + 900064))" "$gid" "$T/shmnt3"
+} > "$T/mi-shared"
+for i in 0 1 2; do
+  py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-shared" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/shmnt$i/list.tsv"
+  has "the measurer: a device sharing storage with the base's ($i: dm over the same partition, the whole disk, dm over the whole disk) is refused (r4)" \
+    "$OUT" "fail	the list file $T/shmnt$i/list.tsv: its dir is on a device that shares storage with the base's device"
+done
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-shared" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/shmnt3/list.tsv"
+hasnt "the measurer: dm over another partition of the base's disk: it measures (control)" "$OUT" "fail	the list file"
+# a partition of an md array built on two physical disks' partitions: its storage is md1's (the parent walked), whose
+# bottoms are on the PCI bus: it measures (control; without the parent walk md1p1 is a virtual bottom). A base on a
+# device sysfs does not know refuses a destination on another device (its storage cannot be compared)
+mkdir -p "$PB/sdm/sdm1" "$PB/sdn/sdn1" "$V/md1/slaves" "$V/md1/md1p1" "$T/partmnt2" "$T/unkbase"
+: > "$PB/sdm/sdm1/partition"; : > "$PB/sdn/sdn1/partition"; : > "$V/md1/md1p1/partition"
+ln -s "$PB/sdm/sdm1" "$V/md1/slaves/sdm1"; ln -s "$PB/sdn/sdn1" "$V/md1/slaves/sdn1"; ln -s "$V/md1/md1p1" "$SB/259:11"
+printf '%s\n%s %s 259:11 / %s rw - ext4 /dev/md1p1 rw\n' "$goodS" "$((gid + 900070))" "$gid" "$T/partmnt2" > "$T/mi-md1"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-md1" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/partmnt2/list.tsv"
+hasnt "the measurer: a partition of an md array on physical disks: it measures (control)" "$OUT" "fail	the list file"
+{ printf '%s\n' "$goodS"
+  printf '%s %s 253:99 / %s rw - ext4 /dev/mapper/gone rw\n' "$((gid + 900071))" "$gid" "$W"
+  printf '%s %s 8:18 / %s rw - ext4 /dev/sdq2 rw\n' "$((gid + 900072))" "$gid" "$T/unkbase"
+} > "$T/mi-unkbase"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-unkbase" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/unkbase/list.tsv"
+has "the measurer: a base on a device sysfs does not know refuses a destination on another device (r4)" "$OUT" \
+  "fail	the list file $T/unkbase/list.tsv: the devices under its dir could not be read"
+printf '%s\n%s %s 0:981 / %s rw - fuse.bindfs bindfs rw\n' "$good" "$((gid + 900039))" "$gid" "$W" > "$T/mi-bfuse"
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-bfuse"
+has "the measurer: a base on FUSE refuses a list file off it (r3)" "$OUT" "fail	the list file $T/list.tsv: the base is on a filesystem type the check cannot tie to one block device"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-bfuse"
+chk "the wrapper: a base on FUSE publishes nothing (rc 1, r3)" "$RC" 1
+printf '%s\n%s' "$good" "$good" > "$T/mi-nonl"   # two lines, the last cut short: never dropped silently
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-nonl"
+has "the measurer: a table cut short (no final newline) refuses" "$OUT" "the mount table could not be read"
+# r1 point 2: a base that cannot be stat'ed never skips the mount check (the table is read whatever the base)
+mkdir -p "$T/locked2/wt"; chmod 000 "$T/locked2"
+run DREAMTEAM_SRVWT_BASE="$T/locked2/wt" DREAMTEAM_SRVWT_MOUNTINFO="$T/no-mountinfo"
+chk "the wrapper: a base that cannot be stat'ed and a table that cannot be read publish nothing (rc 1)" "$RC" 1
+has "and the guard names the table" "$OUT" "the mount table could not be read"
+run DREAMTEAM_SRVWT_BASE="$T/locked2/wt"
+has "the same base with the real table: the measurer's own stat fail is published (control)" "$OUT" " fail · could not stat $T/locked2/wt: Permission denied"
+chmod 755 "$T/locked2"
+py; has "the measurer: the real mount table, no alias: it measures (control)" "$OUT" "warn	"
+hasnt "the measurer: the real mount table parses (control)" "$OUT" "mount table"
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/no-mountinfo"
+chk "the wrapper: a mount table that cannot be read publishes nothing (rc 1)" "$RC" 1
+has "the wrapper: and says why, once" "$OUT" "the mount table could not be read"
+chk "the wrapper: one line on stderr" "$(grep -c '' <<< "$OUT")" 1
+run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-short"; chk "the wrapper: an unparsable mount table publishes nothing (rc 1)" "$RC" 1
+#     the real bind mount, in a mount namespace of the test's own (it dies with the command)
+nsreason=
+if ! unshare -Urm true 2>/dev/null; then
+  if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+    nsreason="apparmor_restrict_unprivileged_userns=1"
+  else
+    nsreason="unshare -Urm refused: no unprivileged mount namespace here"
+  fi
+fi
+nsrun() {   # nsrun SRC DST [env…]: the wrapper with SRC bound onto DST in a private mount namespace; line in $OUT
+  local src=$1 dst=$2; shift 2
+  OUT=$(env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=h1 DREAMTEAM_SRVWT_BASE="$W" \
+        DREAMTEAM_SRVWT_PROC="$P" DREAMTEAM_SRVWT_LANES="$T/lanes" DREAMTEAM_SRVWT_OWNERS="$T/owners" \
+        DREAMTEAM_SRVWT_MIN_MB=2 DREAMTEAM_SRVWT_OUT="$T/list.tsv" DREAMTEAM_SRVWT_ERR="$T/err" "$@" \
+        unshare -Urm sh -c 'mount --bind "$1" "$2" && exec bash "$3"' sh "$src" "$dst" "$CHK" 2>&1); RC=$?
+}
+if [ -n "$nsreason" ]; then
+  echo "SKIP: the base bound onto an alias (a real bind mount, 6 cases): $nsreason"
+else
+  mkdir -p "$W/bsub" "$T/alias" "$T/elsewhere"
+  nsrun "$W/bsub" "$T/alias" DREAMTEAM_SRVWT_OUT="$T/alias/list.tsv"
+  has "a list file in a bind of <base>/sub is a fail" "$OUT" \
+    "fail · the list file $T/alias/list.tsv: its dir is the base through another mount of it: the check never writes there"
+  [ ! -e "$W/bsub/list.tsv" ] && ok "nothing was written in <base>/sub through the bind" || bad "the list was written in <base>/sub"
+  nsrun "$W/bsub" "$T/alias" DREAMTEAM_SRVWT_ERR="$T/alias/err"
+  has "a stderr file in a bind of <base>/sub is a fail" "$OUT" "fail · the stderr file $T/alias/err: its dir is the base through another mount of it"
+  nsrun "$W/bsub" "$T/alias" DREAMTEAM_CHECKS_DIR="$T/alias/checks"
+  chk "a checks dir in a bind of <base>/sub publishes nothing (rc 1)" "$RC" 1
+  has "and says why" "$OUT" "the checks dir $T/alias/checks: its dir is the base through another mount of it; not published"
+  nsrun "$T/elsewhere" "$T/alias" DREAMTEAM_SRVWT_OUT="$T/alias/list.tsv"
+  has "a list file in a bind of a dir outside the base is written (control)" "$OUT" " warn · "
+  rm -rf "${W:?}/bsub"
+fi
+# --- (2) the list file directly in / (#642 post-merge r1, finding 2): the JSON sidecar's items name /<file>, never
+# nothing. Hermetic: a copy of the tree whose measurer prints a fixed ok and writes nothing, and whose check-line.sh
+# prints the items path it was handed, so no file is made in /.
+C3="$T/copy3"; mkdir -p "$C3/scripts/lib"
+cp "$CHK" "$C3/scripts/"
+printf 'import sys\nif len(sys.argv) < 2:\n    print("ok\\tfixed")\n' >"$C3/scripts/lib/srv_wt_stale.py"
+printf 'check_name() { printf "%%s-h1" "$1"; }\ncheck_line() { printf "items=%%s\\n" "${CHECK_LINE_ITEMS-<unset>}"; }\n' > "$C3/scripts/lib/check-line.sh"
+OUT=$(env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_SRVWT_BASE="$W" DREAMTEAM_SRVWT_OUT=/srv-wt-stale-items.tsv \
+      DREAMTEAM_SRVWT_ERR="$T/err" CLAUDE_PLUGIN_ROOT="$C3" bash "$C3/scripts/srv-wt-stale-check.sh" 2>&1)
+chk "a list file directly in / is the sidecar's items file" "$OUT" "items=/srv-wt-stale-items.tsv"
+OUT=$(env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_SRVWT_BASE="$W" DREAMTEAM_SRVWT_OUT="$T/x/../list3.tsv" \
+      DREAMTEAM_SRVWT_ERR="$T/err" CLAUDE_PLUGIN_ROOT="$C3" bash "$C3/scripts/srv-wt-stale-check.sh" 2>&1)
+chk "a list file elsewhere is its resolved path (control)" "$OUT" "items=$T/list3.tsv"
+OUT=$(cd "$T" && env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_SRVWT_BASE="$W" DREAMTEAM_SRVWT_OUT=list4.tsv \
+      DREAMTEAM_SRVWT_ERR="$T/err" CLAUDE_PLUGIN_ROOT="$C3" bash "$C3/scripts/srv-wt-stale-check.sh" 2>&1)
+chk "a bare list file name is in the cwd (control)" "$OUT" "items=$T/list4.tsv"
+# --- (3) a process the kernel refuses to this user BY DESIGN is the stated limit, never "unknown" (found 12-24 by the
+# first live run of the installed unit: "incomplete: 105 dir(s) … a process of this user could not be inspected", every
+# host). Two kinds: a non-dumpable process (its /proc dir is this user's, its entries are root's: sshd, gpg-agent,
+# ssh-agent) and one holding a capability this one lacks (the systemd user manager's CAP_WAKE_ALARM: the ptrace
+# access check). A fixture /proc whose entry links to the real process makes each case: a non-dumpable child of the
+# test's own, and the user manager where one runs (else skipped with the reason).
+P3="$T/proc3"; mkdir -p "$P3"
+python3 -c 'import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); time.sleep(60)' & ND=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(stat -c %u "/proc/$ND/cwd" 2>/dev/null)" = 0 ] && break; sleep 0.2; done
+if [ "$(stat -c %u "/proc/$ND/cwd" 2>/dev/null)" = 0 ]; then
+  ln -s "/proc/$ND" "$P3/$ND"
+  run DREAMTEAM_SRVWT_PROC="$P3"; has "a non-dumpable process of this user is the stated limit, not unknown" "$OUT" " warn · "
+  hasnt "and the run is not incomplete" "$OUT" "could not be inspected"
+  rm -f "$P3/$ND"
+else
+  echo "SKIP: a non-dumpable child (its entries did not turn root's): no case"
+fi
+kill "$ND" 2>/dev/null; wait "$ND" 2>/dev/null
+mkdir -p "$P3/9" && : > "$P3/9/status"; chmod 000 "$P3/9"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "a process dir that cannot be searched is still unknown (control)" "$OUT" "could not be inspected"
+chmod 700 "$P3/9"; rm -rf "${P3:?}/9"
+mkdir -p "$P3/8"; : > "$P3/8/cwd"   # its cwd is no link (EINVAL): refused, but neither non-dumpable nor capability
+run DREAMTEAM_SRVWT_PROC="$P3"; has "a cwd refused for another reason is still unknown (control)" "$OUT" "could not be inspected"
+printf 'Name:\tx\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\n' > "$P3/8/status"   # r1 point 7
+run DREAMTEAM_SRVWT_PROC="$P3"; has "a cwd error that is not an access refusal is unknown, whatever the capabilities" "$OUT" "could not be inspected"
+rm -rf "${P3:?}/8"
+# the cwd reads but the fds (or the root) are refused: a process that turned non-dumpable or exec'd a setuid program
+# between the two reads (a live run on a lane host, 12-24 08:26: "3 dir(s) … could not be inspected", a bash gone a
+# moment later). The kernel guards its fd dir and root as it guards its cwd, so the same by-design rule applies there.
+mkdir -p "$P3/7/fd"; ln -s / "$P3/7/cwd"; ln -s / "$P3/7/root"; chmod 000 "$P3/7/fd"
+printf 'Name:\tx\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n' > "$P3/7/status"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "fds refused, nothing by design: still unknown (control)" "$OUT" "could not be inspected"
+printf 'Name:\tx\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\n' > "$P3/7/status"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "fds refused to a process holding a capability this one lacks: the stated limit" "$OUT" " warn · "
+hasnt "and that run is not incomplete" "$OUT" "could not be inspected"
+chmod 700 "$P3/7/fd"; ln -s / "$P3/7/fd/3"; chmod 400 "$P3/7/fd"   # listed (r), its entries refused (no x): EACCES
+run DREAMTEAM_SRVWT_PROC="$P3"; has "an fd entry refused to a process holding a capability this one lacks: the stated limit" "$OUT" " warn · "
+printf 'Name:\tx\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n' > "$P3/7/status"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "an fd entry refused, nothing by design: still unknown (control)" "$OUT" "could not be inspected"
+chmod 700 "$P3/7/fd"; rm -rf "${P3:?}/7"
+mkdir -p "$P3/6/fd"; ln -s / "$P3/6/cwd"; : > "$P3/6/root"   # root is no link: EINVAL
+printf 'Name:\tx\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\n' > "$P3/6/status"
+run DREAMTEAM_SRVWT_PROC="$P3"; has "a root error that is not an access refusal is unknown, whatever the capabilities" "$OUT" "could not be inspected"
+rm -rf "${P3:?}/6"
+UM=
+for s in /proc/[0-9]*/status; do   # the user manager: this user's process named systemd
+  [ "$(stat -c %u "${s%/status}" 2>/dev/null)" = "$(id -u)" ] && grep -qx $'Name:\tsystemd' "$s" 2>/dev/null && { UM=${s#/proc/}; UM=${UM%/status}; break; }
+done
+if [ -n "$UM" ] && ! readlink "/proc/$UM/cwd" >/dev/null 2>&1 \
+   && [ "$(stat -c %u "/proc/$UM/cwd" 2>/dev/null)" = "$(id -u)" ]; then
+  ln -s "/proc/$UM" "$P3/$UM"
+  run DREAMTEAM_SRVWT_PROC="$P3"; has "a process holding a capability this one lacks is the stated limit, not unknown" "$OUT" " warn · "
+  rm -f "$P3/$UM"
+else
+  echo "SKIP: a process holding a capability this one lacks: no user manager refused by capability here"
+fi
 if command -v systemd-analyze >/dev/null 2>&1; then
   v=$(systemd-analyze --user verify "$HERE/systemd/dreamteam-srv-wt-stale.service" "$HERE/systemd/dreamteam-srv-wt-stale.timer" 2>&1 | grep -F 'dreamteam-srv-wt-stale' | grep -v -e 'Unknown key name' -e 'not executable' -e 'No such file' || true)   # only our units: a host's other units warn too (another unit, 2026-12-23)
   chk "units verify" "$v" ""
