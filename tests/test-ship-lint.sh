@@ -236,6 +236,12 @@ out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$TMP/p
 git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd
 [ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: a synced root that resolves to a name with a newline cannot be established: 2" || bad "newline root, plain stage (rc=$rc)" "$out"
 rm -f "$HOME/Projects"; rm -rf "$NLD" "$TMP/plain-stage"
+# a newline in the given path itself (no symlink, nothing synced): refused before any $( ), never trimmed
+mkdir -p "$TMP/nlin"; cp -r "$STAGE/." "$TMP/nlin/"
+out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$TMP/nlin" SHIP_MSG_FILE="$TMP/nlin/COMMIT"$'\n'"MSG"); rc=$?
+git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd
+[ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: a newline in the message path itself: 2 (cannot resolve), no commit" || bad "newline in a given path (rc=$rc)" "$out"
+rm -rf "$TMP/nlin"
 # round 5 (3): a relative SHIP_STAGE is made absolute once, before the check, and the same value is used after the
 # template's cd into REPO: run from another dir, the stage there is what gets committed
 mkdir -p "$TMP/relbase"; cp -r "$STAGE" "$TMP/relbase/rel-stage"

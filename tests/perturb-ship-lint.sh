@@ -43,5 +43,13 @@ mutant "template: the no-helper warning dropped" "$ROOT/scripts/ship-template.sh
 mutant "template: a missing name below an unsearchable dir accepted" "$ROOT/scripts/ship-template.sh" \
   '[ -z "$tail" ] || { [ -d "$r" ] && [ -x "$r" ]; } || return 1' ':' SHIP_TEMPLATE_SH
 mutant "template: lenient realpath -m in the fallback" "$ROOT/scripts/ship-template.sh" \
-  'if r=$(realpath -e -- "$p" 2>/dev/null)' 'if r=$(realpath -m -- "$p" 2>/dev/null)' SHIP_TEMPLATE_SH
+  'realpath -e -- "$p" 2>/dev/null && printf .' 'realpath -m -- "$p" 2>/dev/null && printf .' SHIP_TEMPLATE_SH
+mutant "template: the sentinel dropped (a trailing newline stripped)" "$ROOT/scripts/ship-template.sh" \
+  'if r=$(realpath -e -- "$p" 2>/dev/null && printf .); then' 'if r=$(realpath -e -- "$p" 2>/dev/null); then' SHIP_TEMPLATE_SH
+mutant "template: a resolved name with a newline accepted" "$ROOT/scripts/ship-template.sh" \
+  "case \$r in ''|*\"\$nl\"*) return 1 ;; esac" ':' SHIP_TEMPLATE_SH
+mutant "template: a relative STAGE not made absolute" "$ROOT/scripts/ship-template.sh" \
+  'case $STAGE in /*) ;; *) STAGE="$PWD/$STAGE" ;; esac' ':' SHIP_TEMPLATE_SH
+mutant "template: a newline in a given path not refused" "$ROOT/scripts/ship-template.sh" \
+  'case $p in *"$nl"*) return 1 ;; esac' ':' SHIP_TEMPLATE_SH
 exit "$status"

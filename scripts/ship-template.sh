@@ -34,16 +34,23 @@ gate() {
 
 die() { echo "ship: $*; nothing committed" >&2; exit 1; }
 case "$REPO$STAGE$BRANCH" in *CHANGE-ME*) echo "ship: fill in the CONFIG block (REPO, STAGE, BRANCH)" >&2; exit 2 ;; esac
+# STAGE and MSG_FILE are made absolute ONCE, here, before the synced check: the very values checked below are the ones
+# used after the cd into REPO (a relative path would be checked in one dir and read in another). No cd until then.
+case $STAGE in /*) ;; *) STAGE="$PWD/$STAGE" ;; esac
+case $MSG_FILE in /*) ;; *) MSG_FILE="$PWD/$MSG_FILE" ;; esac
 # The stage and the commit message are per-run working state: under a synced tree every rewrite is copied to every
 # host, so a stage or message path there is refused (Flow 6d0bc531). The judge is scripts/lane-workdir.sh --check
 # when it is beside this script (or at SHIP_LANE_WORKDIR); without it, a built-in check of ~/Projects and ~/.claude, so
 # a copy of this template elsewhere keeps working. The default stage above is not in a synced tree.
 LANE_WORKDIR="${SHIP_LANE_WORKDIR:-$(cd "$(dirname "$0")" && pwd)/lane-workdir.sh}"
 strict_path() {  # the path with its longest existing prefix resolved strictly; 1 when that cannot be established
-  local p="$1" tail="" r
-  case $p in /*) ;; *) p="$PWD/$p" ;; esac
+  local p="$1" tail="" r nl=$'\n'
+  case $p in *"$nl"*) return 1 ;; esac          # $( ) strips trailing newlines: a newline in a path is refused, so
+  case $p in /*) ;; *) p="$PWD/$p" ;; esac      # every value passed through $( ) here is lossless
   while :; do
-    if r=$(realpath -e -- "$p" 2>/dev/null) && [ -n "$r" ]; then
+    if r=$(realpath -e -- "$p" 2>/dev/null && printf .); then   # the sentinel keeps a trailing newline visible
+      r=${r%.}; r=${r%"$nl"}
+      case $r in ''|*"$nl"*) return 1 ;; esac   # a resolved name with a newline in it: refused, never trimmed
       [ -z "$tail" ] || { [ -d "$r" ] && [ -x "$r" ]; } || return 1   # below it, "missing" must be a real ENOENT
       if [ "$r" = / ]; then printf '%s\n' "${tail:-/}"; else printf '%s%s\n' "$r" "$tail"; fi; return 0
     fi
@@ -66,7 +73,7 @@ for p in "$STAGE" "$MSG_FILE"; do
   sp=0; synced_path "$p" || sp=$?
   case $sp in
     0) echo "ship: $p is under a synced tree: keep the stage and the commit message outside it (scripts/lane-workdir.sh <lane> <task>)" >&2; exit 2 ;;
-    2) echo "ship: cannot resolve $p or a synced root (an unsearchable dir, a loop, a dangling link, or no realpath): refused" >&2; exit 2 ;;
+    2) echo "ship: cannot resolve $p or a synced root (an unsearchable dir, a loop, a dangling link, a newline in a name, or no realpath): refused" >&2; exit 2 ;;
   esac
 done
 [ "${#TESTS[@]}" -gt 0 ] || { echo "ship: TESTS is empty: a ship script without a test is not this template" >&2; exit 2; }

@@ -45,4 +45,16 @@ mutant "a '..' after a missing name accepted" 'if ".." in tail:' 'if False:'
 mutant "an old Python not refused" 'if ver < (3, 10):' 'if False:'
 mutant "XDG_CONFIG_HOME not validated under an override" '        xdg("XDG_CONFIG_HOME", ".config")       # validated' '        pass       # validated'
 mutant "--check does not resolve the state dir" '        resolve(state_home)                     # as strict' '        pass                     # as strict'
+# the shell wrapper's own version check (round 5): on a copy of scripts/, the probe made always true
+d="$TMP/m"; rm -rf "$d"; mkdir -p "$d"; cp -r "$ROOT/scripts" "$d/scripts"
+if python3 -I -c 'import sys; p,o,n=sys.argv[1:4]; s=open(p).read(); assert s.count(o)==1; open(p,"w").write(s.replace(o,n))' "$d/scripts/lane-workdir.sh" \
+    "python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null ||" 'true ||' 2>/dev/null; then
+  if LANE_WORKDIR_SH="$d/scripts/lane-workdir.sh" bash "$ROOT/tests/test-lane-workdir.sh" >"$TMP/out" 2>&1; then
+    echo "SURVIVED     the wrapper's version check dropped"; status=1
+  else
+    echo "red (killed) the wrapper's version check dropped: $(grep -c '  FAIL' "$TMP/out") failing checks"
+  fi
+else
+  echo "NOT APPLIED  the wrapper's version check dropped"; status=1
+fi
 exit "$status"

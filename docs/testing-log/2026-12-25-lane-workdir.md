@@ -1,7 +1,7 @@
 # lane-workdir.sh, the ship template's synced-path refusal, ship-lint W4 (2026-12-25)
 
 **Suites:** `tests/test-lane-workdir.sh` (new), `tests/test-ship-lint.sh` (W4 and template checks added).
-Mutants: `tests/perturb-lane-workdir.sh` (new), `tests/perturb-ship-lint.sh` (4 added).
+Mutants: `tests/perturb-lane-workdir.sh` (new), `tests/perturb-ship-lint.sh` (template mutants added).
 
 **Why:** per-run working state (gate comments, PR bodies, ship stages, bundles, payloads) was written in a synced scratch
 tree and copied to every host on each rewrite (1948 writes in 24 h in one lane's scratch, 65 MB of bundles). Flow
@@ -29,7 +29,10 @@ $HOME.
   a relative XDG_CONFIG_HOME (creation and --check) and a relative XDG_STATE_HOME (--check too) refused, named;
   resolution strict but for a missing tail: a configured root or a candidate behind an unsearchable dir, a symlink
   loop, a dangling symlink into ~/Projects, and a '..' after a missing name all refused (22); a missing tail under an
-  ordinary dir is fine; a stubbed Python 3.9 refused (22, 'needs Python 3.10+', no traceback) in both modes; a
+  ordinary dir is fine; a stubbed Python 3.9 refused (22, 'needs Python 3.10+', no traceback) in both modes, by the module run directly;
+  the shell wrapper probes the version before it loads the module (a python3 that fails the probe: 22, said), so a
+  Python too old even to parse the module gets the same clean refusal (the module alone refuses 3.7-3.9; older fails to
+  parse); a
   relative XDG_CONFIG_HOME refused under an explicit override too; a dangling XDG_STATE_HOME refused by --check, with
   and without an override.
 - ship-lint W4: a body, a bundle, a gate comment and a payload under ~/Projects or ~/.claude warn, exit 0; controls: a
@@ -38,7 +41,13 @@ $HOME.
   2, through the helper or, without it, the built-in check; without the helper an ordinary stage still commits with one
   warning that configured sync folders are not checked; a realpath that fails refuses (2, said); without the helper the longest existing prefix
   resolves strictly (`realpath -e` walking up; below it a missing name must sit in a searchable dir), so a stage behind
-  a real chmod 000 dir is 2.
+  a real chmod 000 dir is 2. Paths stay lossless through `$( )`: a newline in a given path is refused before any
+  substitution, and `realpath` output carries a sentinel (`printf .`, stripped after) so a trailing newline is seen,
+  never trimmed; a resolved name with a newline is refused. Regressions: ~/Projects a symlink to a real dir named
+  `sync<newline>`, a stage under it and a stage elsewhere both 2 (the root cannot be established); a message path with a
+  newline in it 2. STAGE and MSG_FILE are made absolute once (ship-template.sh lines 39-40), checked (72), and the same
+  values used after the only cd, into REPO (88: 84/86 read them before it, 96/106/119 after); a relative SHIP_STAGE run
+  from another dir commits that dir's files.
 
 **Mutants (all red):** synced result made, config folders not read, names unchecked, '..' before symlinks, symlinks
 followed in the walk, existing wide dir accepted, unparseable config skipped, unexpected root accepted, no-config warning
@@ -47,7 +56,13 @@ an empty override read as unset, resolution not strict, a relative XDG value fal
 symlink accepted, a '..' after a missing name accepted, an old Python not refused, XDG_CONFIG_HOME unvalidated under
 an override, --check not resolving the state dir; W4 off, template synced check dropped, helper verdict inverted, built-in check
 dropped, a failed realpath passes, the no-helper warning dropped, a missing name below an unsearchable dir accepted, a
-lenient realpath -m in the fallback.
+lenient realpath -m in the fallback; round 5: the sentinel dropped, a resolved name with a newline accepted, a newline
+in a given path not refused, a relative STAGE not made absolute, the wrapper's version check dropped.
+
+**Red on c88d54d (ad5fb57, tests only):** 4 FAIL: the wrapper check (1), the newline root under/elsewhere (2), the
+relative stage (1). The newline-in-a-given-path test was added with the fix: dropping that input check survived until
+then (the resolved-name check gives the same synced verdict, since trimming never removes a root prefix), so the
+documented refusal got its own test.
 
 **Not covered:** a swap after the post-walk stat or after the path is printed (the identity check is a snapshot:
 it narrows the race, it does not close it); case folding (a case-insensitive mount could alias a root); a swap of the state dir itself, or of a dir

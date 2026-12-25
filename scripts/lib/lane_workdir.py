@@ -15,8 +15,9 @@ Paths are resolved the way the filesystem walks them (strict realpath of the pat
 the link), a path that does not exist yet by its nearest existing parent, then compared component-wise with each root.
 Only a missing tail is allowed: an unsearchable dir, a symlink loop or a dangling symlink on the way refuses (22), for
 a root and for a candidate alike, and for the state dir in every mode. XDG_STATE_HOME and XDG_CONFIG_HOME must be
-absolute when set (else 22, every mode, whichever config is used). Needs Python 3.10+ (strict realpath); an older one
-is refused (22), never a traceback.
+absolute when set (else 22, every mode, whichever config is used). Needs Python 3.10+ (strict realpath). lane-workdir.sh checks
+that before it loads this module, so any older python3 gets a clean 22. Run directly, this module refuses 3.7-3.9 with
+a clean 22 itself; a Python older than that fails to parse it.
 
 Synced roots: ~/Projects and ~/.claude always, plus every folder path in the Syncthing config:
   LANE_WORKDIR_SYNCTHING_CONFIG when set (missing or unusable: 22, named), else each of
