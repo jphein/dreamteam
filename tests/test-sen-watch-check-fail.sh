@@ -473,6 +473,50 @@ if entered "$TMP/go9" "(9e)"; then
   : > "$TMP/go9"; wait "$pa"; rca=$?
   [ "$rca" = 0 ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* "$S".nolock.* 2>/dev/null)" ] && pass "(9e) and finishes its save, no temp file left" || fail "(9e) the unlocked writer did not finish (rc=$rca)"
 else abandon "$pa" "$TMP/go9"; fi
+# (9f) an unlocked save creates its temp file exclusively and never through a symlink: a regular file, or a symlink,
+# already at the very name it would pick is left untouched, and the save still succeeds under another name. The name
+# is pinned (os.urandom and tempfile's candidate names patched) so the collision is deterministic.
+mkdir -p "$TMP/x9f"
+out9f=$(python3 -I - "$D" "$TMP/x9f" <<'PY9F'
+import importlib.util, json, os, sys, tempfile
+D, T = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location('cfd', D); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+os.urandom = lambda n: b'\0' * n
+tempfile._get_candidate_names = lambda: iter(['00000000', 'fresh123', 'fresh456'])
+def read(f):
+    try:
+        return open(f).read()
+    except OSError:
+        return None
+for kind in ('file', 'link'):
+    st = os.path.join(T, 'st-%s.json' % kind)
+    name = '%s.nolock.%s.%d.00000000' % (st, m.HOST, os.getpid())
+    victim = os.path.join(T, 'victim-%s' % kind)
+    open(victim, 'w').write('victim')
+    if kind == 'file':
+        open(name, 'w').write('orphan')
+    else:
+        os.symlink(victim, name)
+    ok = m.save(st, {'a': [1, 'd', 'x']}, locked=False)
+    if kind == 'file':
+        intact = read(name) == 'orphan'
+    else:
+        intact = os.path.islink(name) and os.readlink(name) == victim and read(victim) == 'victim'
+    saved = ok and read(st) is not None and json.loads(read(st)) == {'a': [1, 'd', 'x']}
+    left = [n for n in os.listdir(T) if '.nolock.' in n and n != os.path.basename(name)]
+    print(kind, 'intact' if intact else 'CLOBBERED', 'saved' if saved else 'NOTSAVED', 'left=%d' % len(left))
+PY9F
+)
+eq "(9f) a regular file already at the unlocked save's name: untouched, and the save succeeds elsewhere" "$(echo "$out9f" | grep '^file')" "file intact saved left=0"
+eq "(9f) a symlink already at that name: not followed (its target untouched), the save succeeds elsewhere" "$(echo "$out9f" | grep '^link')" "link intact saved left=0"
+rm -rf "$TMP/x9f"
+# (9g) leftover .nolock. files (a hard kill mid-save in unlocked mode) are counted in the same stderr line as the
+# old-format files, and never removed
+reset; sh -c 'exit 0' & dp=$!; wait "$dp"
+: > "$S.nolock.$H.$dp.abc123"; : > "$S.tmp.$dp"; touch -d '-20 minutes' "$S.nolock.$H.$dp.abc123" "$S.tmp.$dp"
+L 1 $N ok fine | feed >/dev/null
+grep '1 old-format temp file' "$TMP/err" | grep -q '1 unlocked-save temp file' && pass "(9g) one stderr line counts the old-format and the .nolock. files" || fail "(9g) no line counting the .nolock. files (err: $(head -c 300 "$TMP/err"))"
+[ -e "$S.nolock.$H.$dp.abc123" ] && [ -e "$S.tmp.$dp" ] && pass "(9g) and neither is removed" || fail "(9g) a counted leftover was removed"
 reset
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
 grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"
