@@ -430,43 +430,8 @@ grep -q '^CHECK lead-liveness fail · the lead ('"$S8"') is gone from lwtest:0.0
   && ! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "a live server and no scope runner: fail, NOTHING typed (the lead is never started outside its scope)" || bad "no runner, live server: $out"
 fresh ""; sess_file; out=$(LEAD_SCOPE_RUN='/x; touch /nope' run); grep -q 'the scope runner is not a plain path to a program' <<<"$out" && typed_nothing && ok "a scope runner that is not a plain path: nothing typed" || bad "runner form: $out"
 
-# ── REAL user systemd, where there is one: the cgroup the lead lands in, and survival past the unit's end ───
-if systemd-run --user --scope --quiet --collect true 2>/dev/null; then
-  U="lead-lwtest$$r"; STUBRUN=$LEAD_SCOPE_RUN; STUBUNIT=$LEAD_SCOPE_UNIT; unset LEAD_SCOPE_RUN; export LEAD_SCOPE_UNIT="$U"
-  fresh ""; sess_file; sleep 1.0; out=$(run); sleep 0.5
-  cpid=$(cat "$T/claude.pid" 2>/dev/null); cg=$(cut -d: -f3- /proc/"$cpid"/cgroup 2>/dev/null)
-  case "$cg" in */"$U.scope") ok "real systemd: the lead's process is in its named scope ($U.scope)" ;; *) bad "real scope: cgroup '$cg' out: $out" ;; esac
-  [ "$(systemctl --user show "$U.scope" -p ManagedOOMPreference --value 2>/dev/null)" = avoid ] \
-    && [ "$(python3 -I -c 'import os,sys; print(os.getxattr(sys.argv[1],"user.oomd_avoid").decode())' "/sys/fs/cgroup$cg" 2>/dev/null)" = 1 ] \
-    && ok "real systemd: the scope carries ManagedOOMPreference=avoid AND the mark oomd reads (set at creation)" || bad "real scope: no avoid mark on $cg"
-  # the named scope is ACTIVE (something of the lead's still lives in it) while the pane sits at a prompt with no
-  # child and no claude process exists: the scope alone must stop the relaunch
-  systemctl --user stop "$U.scope" 2>/dev/null; reap_stubs; fresh ""; sess_file; sleep 1.0
-  systemd-run --user --scope --quiet --collect --unit="$U" sleep 30 > /dev/null 2>&1 &
-  for _i in 1 2 3 4 5 6 7 8 9 10; do systemctl --user is-active --quiet "$U.scope" && break; sleep 0.2; done
-  out=$(run)
-  grep -q "the lead's scope $U.scope is active: nothing made, nothing typed" <<<"$out" && typed_nothing && ok "real systemd: while the named scope is active nothing is typed, though the pane is at a prompt and no claude runs" || bad "active scope: $out"
-  # the launcher on its own against that live scope: refused, and systemd would refuse a second scope of that name too
-  out=$(la); rc=$?
-  [ "$rc" = 4 ] && grep -q "refused: a lead is already there: its scope $U.scope is active" <<<"$out" && [ ! -e "$T/claude.args" ] && ok "real systemd: the launcher refuses while the named scope is active (exit 4), no claude ran" || bad "launcher vs live scope: rc=$rc $out"
-  ( cd "$T" && systemd-run --user --scope --quiet --collect --unit="$U" "$T/bin/claude" --resume "$OTHER" ) > /dev/null 2>&1; rc=$?
-  [ "$rc" != 0 ] && [ ! -e "$T/claude.args" ] && ok "real systemd: a second scope of the lead's name cannot be created while the first lives (systemd-run exits $rc, the command never runs)" || bad "systemd let a second scope of the name start: rc=$rc"
-  systemctl --user stop "$U.scope" 2>/dev/null; reap_stubs
-  # the watchdog as a oneshot unit with NO tmux server: what it starts must outlive the unit
-  tmux -L $LW kill-server 2>/dev/null; sleep 0.5; reset; sess_file lwtest:3.0
-  systemd-run --user --quiet --wait --collect --unit="lwtest-wd-$$" -p Type=oneshot \
-    -E STUB_OUT -E PATH -E LEAD_WATCHDOG_STATE -E CHECKS_DIR -E LEAD_LAUNCH_ENV -E LEAD_WATCHDOG_MAIL -E LEAD_TMUX_SOCKET -E LEAD_WATCHDOG_WAIT -E LEAD_SHELL_CMD \
-    -E LEAD_SCOPE_UNIT="$U" -E HOME -E TMUX_TMPDIR="${TMUX_TMPDIR:-/tmp}" bash "$WD" > "$T/unit.out" 2>&1
-  sleep 1.5
-  if tmux -L $LW has-session -t =lwtest 2>/dev/null && kill -0 "$(cat "$T/claude.pid" 2>/dev/null)" 2>/dev/null && ! systemctl --user is-active --quiet "lwtest-wd-$$.service"; then
-    ok "real systemd: the unit has ended; the tmux server it started and the lead in it are still alive"
-  else bad "survival past the unit: session=$(tmux -L $LW has-session -t =lwtest 2>&1) line=$(cat "$T/checks/lead-liveness.line" 2>&1)"; fi
-  case "$(cut -d: -f3- /proc/"$(cat "$T/claude.pid" 2>/dev/null)"/cgroup 2>/dev/null)" in */"$U.scope") ok "real systemd: …and that lead is in its named scope, not in the watchdog unit's cgroup" ;; *) bad "lead cgroup after unit run" ;; esac
-  systemctl --user stop "$U.scope" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null
-  export LEAD_SCOPE_RUN="$STUBRUN" LEAD_SCOPE_UNIT="$STUBUNIT"
-else
-  echo "skip real-systemd cases: no user systemd here (systemd-run --user --scope failed)"
-fi
+# The REAL user systemd cases (the named scope's cgroup, survival past the unit) are tests/probe-lead-watchdog-systemd.sh,
+# run by hand: tests/run.sh fails any suite that calls systemd-run --user (Flow row 4fc22976).
 grep -q '^Type=oneshot$' "$here/systemd/dreamteam-lead-watchdog.service" && ! grep -qE '^KillMode=' "$here/systemd/dreamteam-lead-watchdog.service" && grep -q '^TimeoutStartSec=90$' "$here/systemd/dreamteam-lead-watchdog.service" \
   && ok "the unit is a plain oneshot with the default KillMode (nothing may be left in its cgroup) and a start timeout" || bad "unit file"
 rm -f "$T/state/lead.session"; SID2=$SID
@@ -742,4 +707,146 @@ out=$(PATH="$T/sendfail:$PATH" run)
 grep -q '^CHECK lead-liveness fail · the keys could not be sent to lwtest:0.0: nothing typed' <<<"$out" && [ -s "$T/sendfail.log" ] && typed_nothing \
   && ok "#266: the relaunch's one tmux call fails → fail, \"nothing typed\", no relaunch recorded, no claude started" || bad "send-keys failure: $out (sends: $(wc -l < "$T/sendfail.log" 2>/dev/null))"
 ! tmux -L $LW capture-pane -p -t lwtest:0.0 | grep -q 'lead-launch' && ok "#266: …and the pane holds none of the launcher's line" || bad "send-keys failure: the pane shows the launcher: $(tmux -L $LW capture-pane -p -t lwtest:0.0 | tail -3)"
+
+# ── DRY RUN (Flow row f5640d41, 2026-12-22): --dry-run [--as-if-down] makes every look and changes NOTHING: no directory,
+# no lock opened or taken, no check line, no mail, the relaunch history as it was, no record rewritten, nothing made,
+# respawned or typed. --as-if-down sets aside what it finds alive and says what it would make and type.
+STATEREAL=$(cd "$T/state" && pwd -P)
+drun() { LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" "$@" 2>&1; }
+dprep() { rm -f "$T/checks/lead-liveness.line" "$T/state/lead.lock"; : > "$T/mail.log"; DPANES=$(panes); }
+untouched() {  # untouched <label>: nothing typed, made, written or mailed
+    local why=""
+    [ -e "$T/claude.args" ] && why="$why claude started;"
+    [ -e "$T/state/lead-watchdog.relaunches" ] && why="$why history written;"
+    [ -s "$T/mail.log" ] && why="$why mail sent ($(head -c 120 "$T/mail.log"));"
+    [ -e "$T/checks/lead-liveness.line" ] && why="$why check line written;"
+    [ -e "$T/state/lead.lock" ] && why="$why lock file made;"
+    [ "$(panes)" = "$DPANES" ] || why="$why panes changed ($DPANES -> $(panes));"
+    tmux -L $LW capture-pane -p -t lwtest:0.0 2>/dev/null | grep -q 'lead-launch' && why="$why the launcher's line is in the pane;"
+    [ -z "$why" ] && ok "dry run: $1: nothing typed, made, written or mailed" || bad "dry run: $1:$why"
+}
+out=$(drun --as-if-down); rc=$?
+[ "$rc" = 2 ] && grep -q 'only for --dry-run' <<<"$out" && ok "dry run: --as-if-down without --dry-run is refused (exit 2)" || bad "as-if-down alone: rc=$rc $out"
+out=$(drun --dry-run --bogus); rc=$?
+[ "$rc" = 2 ] && grep -q 'usage:' <<<"$out" && ok "dry run: an unknown argument is refused (exit 2)" || bad "unknown arg: rc=$rc $out"
+: > "$T/mail.log"; out=$(LEAD_WATCHDOG_STATE="$T/nostate" CHECKS_DIR="$T/nochecks" drun --dry-run)
+{ [ ! -e "$T/nostate" ] && [ ! -e "$T/nochecks" ] && [ ! -s "$T/mail.log" ] && grep -q '^DRY would report: CHECK lead-liveness fail · no valid lead.session (there is no lead.session)' <<<"$out" \
+  && grep -q '^DRY would mail sen: no valid lead.session' <<<"$out" && ! grep -qv '^DRY ' <<<"$out"; } \
+  && ok "dry run: no state dir: none is made, the fail and the mail are only said, every line starts with DRY" || bad "dry no state: $(ls -d "$T/nostate" "$T/nochecks" 2>&1) $out"
+
+fresh ""; sess_file; live "sleep 25"; KID=$(pane_kids); dprep
+out=$(drun --dry-run)
+grep -q '^DRY would report: CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ! grep -q 'verdict' <<<"$out" \
+  && ok "dry run: a live lead → what the tick would report (ok), no plan" || bad "dry alive: $out"
+untouched "lead alive"
+dprep; printf 'keep\n' > "$T/state/lead.lock"
+out=$(drun --dry-run --as-if-down)
+grep -q "^DRY gate before anything is made: alive now, set aside as if down: pane lwtest:0.0 has a running child (pid ${KID% })" <<<"$out" \
+  && ok "dry run, as if down: the gate makes its looks and SHOWS what it set aside" || bad "dry asif gate: $out"
+grep -q '^DRY step 4: would make session lwtest: tmux new-session -d -s lwtest -x 200 -y 50 -c '"$CWDR" <<<"$out" \
+  && grep -q "^DRY step 6: would send ONE tmux call to the pane: C-e C-u, then the line: bash .*/scripts/lead-launch.sh $STATEREAL, then Enter" <<<"$out" \
+  && grep -q "^DRY verdict: would relaunch ${S8} into lwtest:0.0 (made: session); nothing was done" <<<"$out" \
+  && ok "dry run, as if down: the session it would make in the recorded directory, the one line it would type, the verdict" || bad "dry asif plan: $out"
+grep -q "^DRY record: session ${S8} pane lwtest:0.0 cwd $CWDR scope lead-lwtest$$.scope; no launch= line" <<<"$out" && ok "dry run: the record is shown as read" || bad "dry record line: $out"
+[ "$(cat "$T/state/lead.lock")" = keep ] && rm -f "$T/state/lead.lock" && ok "dry run: an existing lead.lock is not opened for writing (its content is as it was)" || bad "lock truncated: '$(cat "$T/state/lead.lock" 2>&1)'"
+[ "$(pane_kids)" = "$KID" ] && ok "dry run, as if down: the live lead's process is still the same one" || bad "dry asif: pane child $KID -> $(pane_kids)"
+untouched "as if down, lead alive"
+
+fresh ""; sess_file; sleep 1.2; dprep
+out=$(drun --dry-run)
+grep -q '^DRY steps 4-5: pane lwtest:0.0 is there, childless, at a prompt: nothing to make' <<<"$out" \
+  && grep -q "^DRY verdict: would relaunch ${S8} into lwtest:0.0; nothing was done" <<<"$out" \
+  && grep -q '^DRY relaunches in the last hour: 0 of 3' <<<"$out" && ok "dry run: the lead dead at a prompt → would relaunch, nothing to make" || bad "dry dead: $out"
+sleep 2; untouched "lead dead at a prompt"
+
+fresh ""; tmux -L $LW new-session -d -s lwother "bash --norc --noprofile"; tmux -L $LW kill-session -t =lwtest; sess_file; dprep
+out=$(drun --dry-run)
+grep -q '^DRY step 4: would make session lwtest: .*(the tmux server is up)' <<<"$out" && ! tmux -L $LW has-session -t =lwtest 2>/dev/null \
+  && ok "dry run: the session is gone → says it would make it, and does not" || bad "dry no session: $out $(panes)"
+untouched "session gone"
+
+fresh ""; sess_file; sleep 1.2; dprep; n=$(date +%s)
+printf '%s\n' "$((n - 7200))" "$((n - 60))" "$((n - 50))" "$((n - 40))" > "$T/state/lead-watchdog.relaunches"; H=$(sha256sum < "$T/state/lead-watchdog.relaunches")
+out=$(drun --dry-run)
+grep -q '^DRY relaunches in the last hour: 3 of 3' <<<"$out" && grep -q '^DRY would report: CHECK lead-liveness fail · .*3 relaunches already in the last hour' <<<"$out" \
+  && [ "$(sha256sum < "$T/state/lead-watchdog.relaunches")" = "$H" ] && ok "dry run: the hour's budget is counted, and the history is not rewritten (its old line stays)" || bad "dry budget: $out"
+rm -f "$T/state/lead-watchdog.relaunches"
+
+fresh ""; sess_file; sleep 1.2; dprep; ( flock -x 8; sleep 6 ) 8>"$T/state/lead.lock" & lholder=$!; sleep 0.5
+out=$(drun --dry-run)
+! grep -q 'lock is held' <<<"$out" && grep -q '^DRY lock: .* not opened and not taken' <<<"$out" && grep -q '^DRY verdict: would relaunch' <<<"$out" \
+  && ok "dry run: a held lead lock is not waited on or taken (the dry run looks on)" || bad "dry held lock: $out"
+kill "$lholder" 2>/dev/null; wait "$lholder" 2>/dev/null; rm -f "$T/state/lead.lock"
+
+fresh ""; sess_file; : > "$T/state/lead-watchdog.off"; dprep
+out=$(drun --dry-run)
+grep -q '^DRY would report: CHECK lead-liveness warn · watchdog off' <<<"$out" && [ -e "$T/state/lead-watchdog.off" ] && ok "dry run: the kill switch is reported, and left in place" || bad "dry off: $out"
+rm -f "$T/state/lead-watchdog.off"
+
+rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; stale; dprep; rm -f "$T/claude.args"
+out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --dry-run)   # the reconcile group unset both
+grep -q "^DRY would rewrite lead.session: it said session ${OTHER:0:8} in lwtest:0.0, directory $CWDR; the live lead is aaaaaaaa in lwtest:0.0, directory $CWDR (not written)" <<<"$out" \
+  && [ "$(cat "$T/state/lead.session")" = "$STALE" ] && ok "dry run: a stale record is shown with what it would become, and not rewritten" || bad "dry reconcile: $out $(cat "$T/state/lead.session")"
+untouched "stale record"
+# xreview r1 on PR 588: the rest of the dry run decides from the record as it would have been rewritten (held in memory)
+grep -q "^DRY record: session aaaaaaaa pane lwtest:0.0 cwd $CWDR .*launch=bash .* (as the rewrite would write it)" <<<"$out" && ! grep -q 'relaunch by hand' <<<"$out" \
+  && ok "dry run: after a would-rewrite, the rest of the run reads the rewritten record, not the stale file" || bad "dry reconcile carry: $out"
+rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; printf 'garbage\n' > "$T/state/lead.session"; dprep; rm -f "$T/claude.args"
+out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --dry-run)
+grep -q "^DRY would rewrite lead.session: " <<<"$out" && grep -q "^DRY record: session aaaaaaaa" <<<"$out" && ! grep -q 'no valid lead.session' <<<"$out" && [ "$(cat "$T/state/lead.session")" = garbage ] \
+  && ok "dry run: a corrupt record with a live lead is shown repaired and the run goes on from it (the file stays as it was)" || bad "dry corrupt: $out"
+untouched "corrupt record"
+# xreview r2 on PR 588 #4: a FIFO where the record should be does not hang a dry run either (the rewrite is held in memory)
+rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; rm -f "$T/state/lead.session"; mkfifo "$T/state/lead.session"; dprep; rm -f "$T/claude.args"
+t0=$(date +%s); out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 timeout 30 env LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" --dry-run 2>&1); t1=$(date +%s)
+{ [ "$((t1 - t0))" -le 15 ] && [ -p "$T/state/lead.session" ] && grep -q "^DRY record: session aaaaaaaa" <<<"$out"; } \
+  && ok "dry run: a FIFO where the record should be does not hang it; the record is shown as rebuilt and the FIFO is left" || bad "dry FIFO: $((t1 - t0)) s, $out"
+untouched "FIFO record"
+rm -f "$T/state/lead.session"
+# xreview r1 on PR 588: a dry run never runs the test seam (it can write and start)
+fresh ""; sess_file; dprep; rm -f "$T/hook.count"; echo 1 > "$T/hook.at"
+out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" drun --dry-run --as-if-down)
+[ ! -e "$T/hook.count" ] && grep -q '^DRY verdict: would relaunch' <<<"$out" && ok "dry run: the test hook is never run (nothing it would count or start)" || bad "dry hook: count=$(cat "$T/hook.count" 2>&1) $out"
+untouched "dry hook"; rm -f "$T/hook.at"
+# 13. lead-launch.sh --fresh (Flow row d3158a29): a NEW session id (`claude --session-id <uuid>`, never --resume), the same
+#     scope, model and flags, a brief that says to read the HANDOFF first. lead.session is NOT written by the launcher: the
+#     new session's own SessionStart hook (lead-session-write.sh) records the new id, and the watchdog then resumes THAT id.
+laf() { ( cd "$T" && timeout 10 bash "$LA" --fresh "$@" ) 2>&1; }
+UUIDRE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+newid() { grep -oE -- "--session-id $UUIDRE" "$T/claude.args" 2>/dev/null | awk '{print $2}'; }
+fresh ""; sess_file; sleep 0.5; out=$(laf); rc=$?
+NEWID=$(newid)
+{ [ -n "$NEWID" ] && [ "$NEWID" != "$SID" ] && ! grep -q -- '--resume' "$T/claude.args" && ! grep -q "$SID" "$T/claude.args"; } \
+  && ok "--fresh: the lead starts on a NEW session id (--session-id <uuid>), no --resume, the old id is not reused" || bad "fresh start: rc=$rc $out / $(cat "$T/claude.args" 2>&1)"
+grep -q -- "--session-id $NEWID --permission-mode bypassPermissions --model claude-mythos-5-1 " "$T/claude.args" \
+  && grep -q -- "^--unit=lead-lwtest$$ -p ManagedOOMPreference=avoid claude --session-id $NEWID " "$T/scope-run.log" \
+  && ok "--fresh: the same scope unit, oomd preference, permission mode and model logic as the resume form" || bad "fresh flags: $(cat "$T/claude.args" "$T/scope-run.log" 2>&1)"
+[ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] && case "$(cat "$T/claude.last" 2>/dev/null)" in "started fresh by lead-launch at "[0-9][0-9][0-9][0-9]-*"HANDOFF"*) true ;; *) false ;; esac \
+  && ok "--fresh: ONE brief argument, built from the clock, telling the lead to read its HANDOFF at start" || bad "fresh brief: argc=$(cat "$T/claude.argc" 2>&1) last=$(cat "$T/claude.last" 2>&1)"
+[ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$CWDR" ] && [ "$(cat "$T/claude.mailfrom" 2>/dev/null)" = sen ] \
+  && ok "--fresh: still in the recorded directory with AGENT_MAIL_FROM=sen" || bad "fresh cwd/mail: $(cat "$T/claude.cwd" "$T/claude.mailfrom" 2>&1)"
+grep -qx "session=$SID" "$T/state/lead.session" \
+  && ok "--fresh: the launcher itself leaves lead.session alone (the hook is the writer)" || bad "launcher wrote lead.session: $(cat "$T/state/lead.session")"
+# the new session's SessionStart hook records the NEW id; the old one is gone from the record
+fresh ""; sess_file; pane_id=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_id}'); mkdir -p "$T/home"
+hook "$T/home" "$NEWID" lwtest
+{ grep -qx "session=$NEWID" "$T/state/lead.session" && ! grep -q "$SID" "$T/state/lead.session"; } \
+  && ok "--fresh: after the new session's start hook, lead.session names the NEW id and not the old one" || bad "record after fresh: $(cat "$T/state/lead.session" 2>&1)"
+# and the watchdog, the lead being dead again, resumes the NEW id
+sleep 1.2; out=$(run)
+{ grep -q -- "--resume $NEWID --permission-mode bypassPermissions" "$T/claude.args" && ! grep -q "$SID" "$T/claude.args"; } \
+  && ok "the watchdog after a fresh start resumes the NEW id, never the old one" || bad "watchdog after fresh: $out / $(cat "$T/claude.args" 2>&1)"
+# two fresh starts never share an id
+reset; sess_file; laf >/dev/null; ID1=$(newid); reap_stubs; rm -f "$T/claude.args"; laf >/dev/null; ID2=$(newid)
+{ [ -n "$ID1" ] && [ -n "$ID2" ] && [ "$ID1" != "$ID2" ]; } && ok "--fresh: each start draws its own id" || bad "ids: '$ID1' '$ID2'"
+# a live old lead still refuses a fresh start (the same last check, under the same lock)
+reap_stubs; reset; sess_file; elsewhere; out=$(laf); rc=$?
+{ [ "$rc" = 4 ] && [ ! -e "$T/claude.args" ]; } && ok "--fresh with the old lead alive → exit 4, nothing started" || bad "fresh over a live lead: rc=$rc $out"
+reap_stubs; reset; sess_file; out=$(( cd "$T" && timeout 10 bash "$LA" --bogus ) 2>&1); rc=$?
+{ [ "$rc" = 3 ] && [ ! -e "$T/claude.args" ]; } && ok "an unknown option → exit 3, nothing started" || bad "unknown option: rc=$rc $out"
+# NEGATIVE CONTROL: the plain form is still the resume of the recorded id
+reap_stubs; reset; sess_file; out=$(la)
+{ resumed && ! grep -q -- '--session-id' "$T/claude.args" && grep -q "relaunched by lead-watchdog at" "$T/claude.last"; } \
+  && ok "control: without --fresh the launcher still resumes the recorded id with the relaunch brief" || bad "plain form changed: $(cat "$T/claude.args" 2>&1)"
+reap_stubs
 echo "lead-watchdog: $pass ok, $fail failed"; [ "$fail" = 0 ]

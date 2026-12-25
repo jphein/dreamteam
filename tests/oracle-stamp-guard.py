@@ -286,7 +286,7 @@ def read_known(path: str) -> dict[str, str]:
 
 def sandbox(base: str) -> dict[str, str]:
     s = tempfile.mkdtemp(prefix="sg-oracle-", dir=base)
-    p = {k: os.path.join(s, k) for k in ("home", "work", "bin", "posted", "state")}
+    p = {k: os.path.join(s, k) for k in ("home", "work", "bin", "posted", "state", "tmp")}
     for d in p.values():
         os.makedirs(d)
     p["root"] = s
@@ -353,7 +353,10 @@ def sandbox(base: str) -> dict[str, str]:
 
 def base_env(p: dict[str, str]) -> dict[str, str]:
     keep = {k: os.environ[k] for k in ("LANG", "LC_ALL", "TERM") if k in os.environ}
-    return dict(keep, HOME=p["home"], PATH=p["bin"] + ":/usr/local/bin:/usr/bin:/bin", USER=os.environ.get("USER", "jp"))
+    # a case's temp files stay in its sandbox (removed with it): with no TMPDIR, `T=$(mktemp -d)` in a case left a dir
+    # in the host's /tmp on every run
+    return dict(keep, HOME=p["home"], PATH=p["bin"] + ":/usr/local/bin:/usr/bin:/bin", USER=os.environ.get("USER", "jp"),
+                TMPDIR=p["tmp"], TMP=p["tmp"], TEMP=p["tmp"])
 
 
 def verdict(p: dict[str, str], cmd: str) -> tuple[int, str]:

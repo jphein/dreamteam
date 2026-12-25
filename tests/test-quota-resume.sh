@@ -6,6 +6,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'tmux -S "$T/lanes.sock" kill-server 2>/dev/null; rm -rf -- "$T"' EXIT
+export XDG_STATE_HOME="$T/xdg-suite"   # the script's default state dir lives under it: no case may reach the real one
 # The script runs from a private copy (QR), so "nothing was written beside the script" is measured where ONLY this suite
 # could write. The repo's scripts/ holds the LIVE instance's state and log on a host that runs it (state defaults beside
 # the script, and those files sync to every host), and the old way of telling them apart, `git diff --quiet -- scripts`,
@@ -510,35 +511,8 @@ t "a FIRST install refused at the last check: the drop-in this run wrote is remo
 cclean; TMUX= QUOTA_RESUME_TMUX_SOCKET='/x y; touch /nope' ctl install; rc=$?
 t "a socket path that is not plain: exit 2, nothing linked, nothing written" bash -c '[ "$1" = 2 ] && ! grep -q "link\|enable" "$2" && [ ! -e "$3" ]' _ "$rc" "$T/sc.log" "$DROPF"
 
-# THE SOCKET PATH, FOR REAL (where this host has a user manager): a throwaway tmux server on a private socket holds
-# a pane showing a wall; quota_resume.py is started BY THE USER MANAGER (systemd-run --user, its environment, not
-# this shell's) and must read that pane, then type into it. Every call names the private socket, so no other
-# server can be reached; a dry run through the manager must first name that socket, or the real runs do not happen.
-if systemd-run --user --wait --pipe --quiet --collect true 2>/dev/null && command -v tmux > /dev/null; then
-  RS="$T/rstate"; RC="$T/rchecks"; mkdir -p "$RS" "$RC"; mk wallfx 'Quota resets in 5m.' '❯ '
-  env -u TMUX tmux -S "$T/lanes.sock" new-session -d -s fx-sock -x 170 -y 30 "cat '$T/wallfx'; sleep 90" 2>/dev/null; sleep 0.8
-  mgr() { systemd-run --user --wait --pipe --quiet --collect -E QUOTA_RESUME_TMUX_SOCKET="$1" -E QUOTA_RESUME_QUOTA_FILE="$T/q.json" -E QUOTA_RESUME_STATE_DIR="$RS" \
-            -E DREAMTEAM_CHECKS_DIR="$RC" -E DREAMTEAM_CHECK_HOST=fxhost -E QUOTA_RESUME_PROC="$T/noclaude" /usr/bin/python3 -I "$QR" "${@:2}" 2>&1; }
-  out=$(mgr "$T/lanes.sock" --dry-run)
-  if grep -qx "dry-run: 1 panes read via $T/lanes.sock" <<<"$out"; then
-    echo "PASS: REAL: started by the user manager, the script reads the one pane of the server on the private socket"
-    t "REAL: …and sees that pane's wall" grep -q '^match %' <<<"$out"
-    out=$(mgr "$T/none.sock" --dry-run)
-    t "REAL control: another socket path reaches no server (0 panes), so the socket is what decides" grep -qx "dry-run: 0 panes read via $T/none.sock (no server on that socket)" <<<"$out"
-    mgr "$T/lanes.sock" > /dev/null
-    t "REAL: first run through the manager: the line names the tmux SESSION on that socket, waiting" grep -q 'warn · 1 panes read, 1 walled: fx-sock (waits' "$RC/quota-resume-fxhost.line"
-    python3 -I -c 'import json, sys, time, glob
-for f in glob.glob(sys.argv[1] + "/quota_resume_state.*.json"):
-    d = json.load(open(f)); [v.__setitem__("first", time.time() - 7200) for v in d.values() if isinstance(v, dict)]; json.dump(d, open(f, "w"))' "$RS"
-    mgr "$T/lanes.sock" > /dev/null; sleep 0.5
-    t "REAL: reset passed: the run started by the user manager TYPES into that pane (the text is on its screen)" bash -c 'tmux -S "$1" capture-pane -p -t fx-sock | grep -q "continue (jp-ab auto-resume after quota reset) \[[0-9:]*\]" && grep -q "fx-sock (resumed)" "$2"' _ "$T/lanes.sock" "$RC/quota-resume-fxhost.line"
-  else
-    echo "FAIL: REAL: the user manager's run did not read the private socket's pane: $out"; fail=1
-  fi
-  tmux -S "$T/lanes.sock" kill-server 2>/dev/null
-else
-  echo "SKIP: REAL socket-path cases: no user manager reachable here (systemd-run --user failed)"
-fi
+# The REAL socket-path cases (the script started by the user manager) are tests/probe-quota-resume-socket.sh, run by
+# hand: tests/run.sh fails any suite that calls systemd-run --user (Flow row 4fc22976).
 
 # ── the PER-SEAT wall (Flow row efbe60b2, TOOLING-FRICTION 12-04 13:1x; measured three times on 2026-12-05) ──────
 # Claude Code's own notice, not the proxy's: the FOOTER below the input box reads "⚠ Usage limit reached · limit
@@ -549,7 +523,7 @@ fi
 # then Enter when the box is empty, 2 s between text and Enter, a read-back of at least 5 s, at most once per 10 min
 # per pane, never while a working marker shows, and the line names what happened.
 SEATFX="$ROOT/tests/fixtures/seat-wall-pane.txt"
-t "the fixture is the real thing: pane_plain reads the bounced line as ghost (faint), not typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$SEATFX"
+t "the fixture is the real thing: pane_plain reads the faint box line as ghost (a suggestion), not typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$SEATFX"
 t "…and the notice is in the footer, below the box" bash -c 'awk "/❯/ {b=NR} /Usage limit reached/ {n=NR} END {exit !(b && n && n > b)}" "$1"' _ "$SEATFX"
 # 2026-12-18: that faint line is Claude Code's placeholder, and Enter on it sends nothing; Enter is for TYPED text only.
 # The Enter-path cases below use the same capture with the line TYPED (the faint attribute dropped, nothing else).
@@ -679,6 +653,19 @@ sstart; echo working > "$T/gap-mode"; sreal
 t "a working marker appearing during the gap: the text is left in the box and Enter is NOT pressed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -q "send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: continue typed, changed during the gap: text left in the box, no Enter)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 sstart; sreal   # gap-mode unset: the gap capture shows the box still EMPTY (the text never landed)
 t "the text not in the box at the gap capture: no Enter, said" bash -c '! grep -q "send-keys -t %7 Enter" "$1" && grep -q "changed during the gap: text left in the box, no Enter" <<<"$2"' _ "$T/tmux.log" "$(L)"
+# L712 (2026-12-21): the 12-18 pane (19:13, the box showing the lane's own predicted next prompt, faint).
+# Rebuilt from a plain capture with the box line marked faint: the original capture kept no attributes.
+SUGFX="$ROOT/tests/fixtures/seat-wall-suggestion-1218.txt"
+t "the 12-18 fixture: the suggestion reads as ghost, the notice in the footer" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ] && awk "/❯/ {b=NR} /Usage limit reached/ {n=NR} END {exit !(b && n && n > b)}" "$2"' _ "$ROOT/scripts/lib/pane_plain.py" "$SUGFX"
+cp "$SUGFX" "$T/seatpane"; sstart; echo typed > "$T/gap-mode"; echo 4 > "$T/second-from"; working_pane "$T/seatpane.second"; sreal
+t "the 12-18 pane: continue typed over the suggestion, then Enter, resumed (it got a bare Enter and bounced)" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume" "$1" && grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+sstart; sreal   # gap-mode unset: the gap capture still shows the suggestion, not our text
+t "…a suggestion still in the box at the gap capture is not our text: no Enter, said" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -q "send-keys -t %7 Enter" "$1" && grep -q "changed during the gap: text left in the box, no Enter" <<<"$2"' _ "$T/tmux.log" "$(L)"
+# a line really TYPED in the box (not faint) keeps the Enter-only path: a real bounced message is submitted as it is
+sed 's/\x1b\[2m\(open the friction docs PR now\)\x1b\[0m/\1/' "$SUGFX" > "$T/seatpane"
+t "the typed variant reads as typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = typed ]' _ "$ROOT/scripts/lib/pane_plain.py" "$T/seatpane"
+sstart; working_pane "$T/seatpane.second"; sreal
+t "a TYPED box: Enter alone on that line, nothing typed, resumed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 cp "$SEATFX" "$T/seatpane"
 
 # S1 (round 1, Sen; measured on money %7 and plan-62 %13 on familiar): Claude Code's OWN resume. A pane walled
