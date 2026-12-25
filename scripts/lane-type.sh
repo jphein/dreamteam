@@ -6,6 +6,7 @@
 #
 #   lane-type.sh <session> <text…>      type the text, submit it, verify
 #   lane-type.sh --compact <session>     type /compact, submit it, verify that compaction started
+#   lane-type.sh --host HOST <any form above>   the same, on HOST over ssh (see "--host" below)
 #   lane-type.sh --exit <session>        end the pane's Claude, answer the background-work dialog with 1, and prove
 #                                        no process still carries its session (see "--exit" below)
 #
@@ -30,6 +31,14 @@
 #   Otherwise exit 3 with "NOT submitted" and the box's text on stderr. Every tmux failure is 3, naming the step.
 # The text is one line: a control character (newline, tab, ESC, CR) is refused (22) before any key is sent.
 #
+# --host HOST (friction row 85a9828: a lead fed a lane on another host its orders with raw `ssh HOST tmux send-keys`; two orders sat
+# typed-not-sent in the lane's box for about 50 min and nobody saw). The WHOLE discipline runs on HOST, by HOST's own copy of this
+# script ($HOME/Projects/dreamteam/scripts/lane-type.sh, synced there): C-u, the text with send-keys -l, the pause, Enter as its own
+# command, the box read back through pane_plain.py, at most one second Enter. Here: the text and every argument reach the remote shell
+# printf %q-quoted inside one `bash -c` (no interpolation: quotes, $ and ; stay data); ssh runs as `timeout -k 5 N ssh … < /dev/null`
+# (N = LANE_TYPE_SSH_TIMEOUT, 90 s). The remote verdict is relayed exactly: a `submitted: …` (or, for --exit, `exited: …`) line on
+# stdout with exit 0 -> 0; `NOT submitted …` -> the remote's stderr, 3; an ssh failure or timeout -> its own message, 3. A run with no
+# verdict line is NOT sent (3), whatever its exit code: only a verdict line makes 0. A remote usage error (22) stays 22.
 # Env: LANE_TYPE_PAUSE (1), LANE_TYPE_WAIT (8), LANE_TYPE_STEP (0.5), LANE_TYPE_COMPACT_WAIT (25): seconds; DREAMTEAM_TMUX_SOCKET (tmux -L);
 #   CLAUDE_PLUGIN_ROOT (where scripts/lib/pane_plain.py is).
 # Exit: 0 submitted and seen · 3 not submitted, unconfirmed, or a tmux step failed · 22 usage.
@@ -40,7 +49,12 @@ PAUSE="${LANE_TYPE_PAUSE:-1}"; WAIT="${LANE_TYPE_WAIT:-8}"; STEP="${LANE_TYPE_ST
 num='^[0-9]+([.][0-9]+)?$'
 for v in "$PAUSE" "$WAIT" "$STEP" "$CWAIT"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_PAUSE/WAIT/STEP/COMPACT_WAIT must be seconds (got '$v')" >&2; exit 22; }; done
 
-usage() { echo "usage: lane-type.sh <session> <text…> | lane-type.sh --compact <session> | lane-type.sh --exit <session>" >&2; exit 22; }
+usage() { echo "usage: lane-type.sh [--host HOST] <session> <text…> | lane-type.sh --compact <session> | lane-type.sh --exit <session>" >&2; exit 22; }
+REMOTE=""
+if [ "${1:-}" = --host ]; then
+  [ "$#" -ge 2 ] || usage; REMOTE=$2; shift 2
+  [[ "$REMOTE" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$ ]] || { echo "lane-type: '$REMOTE' is not a plain host name: nothing typed" >&2; exit 22; }
+fi
 compact=0; exitmode=0
 if [ "${1:-}" = --compact ]; then compact=1; shift; [ "$#" -eq 1 ] || usage; sess=$1; text=/compact
 elif [ "${1:-}" = --exit ]; then exitmode=1; shift; [ "$#" -eq 1 ] || usage; sess=$1; text=/exit
@@ -48,6 +62,31 @@ else [ "$#" -ge 2 ] || usage; sess=$1; shift; text="$*"; fi
 [[ "$sess" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || { echo "lane-type: '$sess' is not a plain tmux session name" >&2; exit 22; }
 [ -n "$text" ] || usage
 case "$text" in *[[:cntrl:]]*) echo "lane-type: the text holds a control character (a newline, tab, ESC or CR): one line only, nothing typed" >&2; exit 22;; esac
+# --host: the same line, typed on HOST by HOST's own copy of this script
+do_remote() {
+  local inner v out err rc verdict_re="^lane-type: .*: (submitted|exited): " tmo="${LANE_TYPE_SSH_TIMEOUT:-90}" args=()
+  [[ "$tmo" =~ ^[0-9]+$ ]] && [ "$tmo" -gt 0 ] || { echo "lane-type: LANE_TYPE_SSH_TIMEOUT must be whole seconds (got '$tmo')" >&2; exit 22; }
+  inner=""
+  for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do
+    n="LANE_TYPE_$v"; [ -n "${!n:-}" ] || continue
+    [[ "${!n}" =~ $num ]] || { echo "lane-type: $n must be seconds (got '${!n}')" >&2; exit 22; }
+    inner+="$n=$(printf %q "${!n}") "
+  done
+  inner+='exec bash "$HOME/Projects/dreamteam/scripts/lane-type.sh"'
+  if [ "$compact" = 1 ]; then args=(--compact "$sess"); elif [ "$exitmode" = 1 ]; then args=(--exit "$sess"); else args=("$sess" "$text"); fi
+  for v in "${args[@]}"; do inner+=" $(printf %q "$v")"; done
+  out=$(mktemp) && err=$(mktemp) || { echo "lane-type: $sess@$REMOTE: no temp file: nothing sent" >&2; exit 3; }
+  timeout -k 5 "$tmo" ssh -o BatchMode=yes -o ConnectTimeout=10 "$REMOTE" "bash -c $(printf %q "$inner")" < /dev/null > "$out" 2> "$err"; rc=$?
+  if [ "$rc" = 0 ] && grep -Eq "$verdict_re" "$out"; then cat "$out"; cat "$err" >&2; rm -f "$out" "$err"; exit 0; fi
+  case "$rc" in
+    0)   echo "lane-type: $sess@$REMOTE: NOT submitted: the remote run gave no verdict line (exit 0), so the order counts as not sent: $(head -c 300 "$out" "$err" | tr '\n' ' ')" >&2; rm -f "$out" "$err"; exit 3 ;;
+    124|137) echo "lane-type: $sess@$REMOTE: NOT submitted: ssh did not finish within ${tmo} s (timeout): the order counts as not sent" >&2; rm -f "$out" "$err"; exit 3 ;;
+    255) echo "lane-type: $sess@$REMOTE: NOT submitted: ssh failed (exit 255): $(head -c 300 "$err" | tr '\n' ' '): the order was not sent" >&2; rm -f "$out" "$err"; exit 3 ;;
+    3|22) cat "$out"; cat "$err" >&2; v=$rc; rm -f "$out" "$err"; exit "$v" ;;
+    *)   echo "lane-type: $sess@$REMOTE: NOT submitted: the remote run exited $rc with no verdict (no copy of this script there? $(head -c 300 "$err" | tr '\n' ' ')): the order counts as not sent" >&2; rm -f "$out" "$err"; exit 3 ;;
+  esac
+}
+[ -n "$REMOTE" ] && do_remote
 [ -f "$PANE_PLAIN" ] || { echo "lane-type: no box reader at $PANE_PLAIN: nothing typed" >&2; exit 3; }
 
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
