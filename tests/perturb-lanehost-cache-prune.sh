@@ -59,7 +59,8 @@ m "a worktree's .git file is a clone" $S '[ ! -d "$e/.git" ] || [ -L "$e/.git" ]
 m "the floor is a GiB short"          $S '[ "$fb" -ge $((floor * 1073741824)) ] || warn=1' '[ "$fb" -ge $((floor * 1073741824 - 1073741824)) ] || warn=1'
 m "free space unread is ok"           $S 'fb=$(free_bytes) || {' 'fb=$(free_bytes || echo 99999999999) || {'
 m "a failed tool is not named"        $S '|| failed+="${failed:+, }$cmd failed"' '|| true'
-m "a removal is not printed"          $S "      printf 'removed %q" "      : printf 'removed %q"
+m "a removal is not printed"          $S "      printf 'removed %q (%s KiB, HEAD" "      : printf 'removed %q (%s KiB, HEAD"
+m "a pytest removal is not printed"   $S "      printf 'removed %q (%s KiB, pytest" "      : printf 'removed %q (%s KiB, pytest"
 m "held by names origin/HEAD"         $S "awk -F'\\t' '\$2 == \"\" { print \$1; exit }'" "awk -F'\\t' '{ print \$1; exit }'"
 m "an age of 0 days is accepted"      $S '[ "$((10#$days))" -ge 1 ]' '[ "$((10#$days))" -ge 0 ]'
 m "a run dir of today goes"          $S '-ge 86400 ] || continue' '-ge 0 ] || continue'
