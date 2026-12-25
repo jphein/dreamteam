@@ -135,6 +135,9 @@ echo 2 > "$FIX/GET_repos_o_r_pulls_26.json.after_n"                             
 S27=2727272727272727272727272727272727272727; S28=2828282828282828282828282828282828282828
 pull 27 $S27 false open false feat/dd main; checks $S27 "--@@queued" "test-linux@success@completed"
 pull 28 $S28 false open false feat/utf main
+S29=2929292929292929292929292929292929292929
+pull 29 $S29 false open false feat/m0 main; checks $S29 "test-linux@success@completed"; stamp 29 $S29
+fixture PUT_repos_o_r_pulls_29_merge <<< '{"merged":false,"message":"Head branch was modified"}'
 printf '{"check_runs":[{"name":"bad\xffname","conclusion":"failure","status":"completed"}]}\n' > "$FIX/GET_repos_o_r_commits_${S28}_check-runs.json"
 mkdir -p "$TMP/badjq"; REALJQ=$(command -v jq)
 cat > "$TMP/badjq/jq" <<EOF
@@ -361,6 +364,8 @@ SIGTGT=child; sigrun TERM "PUT_repos_o_r_pulls_1_merge" "$MERGE" --json o/r 1; S
 jok "TERM to the gh child alone during the PUT: outcome unknown, merged null, merge_result_unknown, exit 3" 3 '.outcome == "unknown" and .merged == null and .reason == "merge_result_unknown"'
 jrun "$MERGE" --json o/r 8
 jok "GitHub's own refusal (HTTP 405, its body read): merge_rejected, merged false" 3 '.outcome == "error" and .reason == "merge_rejected" and .merged == false'
+jrun "$MERGE" --json o/r 29
+jok "a 200 answer saying merged false: merge_rejected, merged false (GitHub's own answer)" 3 '.outcome == "error" and .reason == "merge_rejected" and .merged == false'
 # a signal after a known merge keeps outcome merged; a cascade signalled between two PRs
 sigrun TERM "GET_repos_o_r_commits_main" "$MERGE" --json o/r 1
 jok "TERM after the merge answered merged: outcome merged, merged true, ok false, signal:TERM" 143 '.ok == false and .outcome == "merged" and .merged == true and .reason == "signal:TERM"'
