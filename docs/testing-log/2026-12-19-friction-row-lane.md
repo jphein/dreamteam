@@ -79,6 +79,30 @@ lane. This change gives every row one and writes the per-lane count the plan rea
 - **The real ledger, dry run** (main's file through the stub gh): 22, no PUT, 83 rows named (1 of two cells, 23 of
   three, 41 of five, 13 of six, 3 of eight, 2 mixed spacing): up from 71, because unspaced pipes now count.
 
+## Round 3 (xreview, DO-NOT-MERGE), 2026-12-25
+- **The cause:** row mode, the migration and --by-lane each had their own idea of the ledger. Now ONE parser in the
+  shared awk library (lp) reads the whole file for all three: exactly one ledger header, a separator with as many
+  cells, then rows and blank lines; a second header anywhere (even empty, even after prose), a dated row outside the
+  table, a separator, header or undated line inside it are structural problems (ambiguity); a dated row inside it
+  that is not a ledger row (lp_rowcheck: spaced, the cell count GitHub sees, no mixed spacing) is a row problem (a
+  misfit). Every line is
+  trimmed of trailing blanks and tabs first. Every problem is collected.
+- **Row mode** (the lead's option b: it tolerates misfits, not ambiguity) refuses (22, every problem listed) on any
+  structural problem; existing misfit rows are filed past, with one stderr line naming the count and the first three
+  line numbers, exit 0. It inserts after the parsed last table line and checks each row it writes with lp_rowcheck
+  (four cells, five after the Lane cell): a row file's open|follow-up, five-cell or undated row is refused. cell() escapes a | after an even run of backslashes (a\\|b becomes a\\\|b);
+  the --cmd encoder does the same, reversibly (k backslashes and a | become 2k+1 and the |). A file with no ledger is
+  22 now (was 3).
+- **The migration** uses the parse and prints EVERY problem, row and structural, one per line (a structural refusal no
+  longer drops the row list); an empty second ledger after prose refuses.
+- **--by-lane** reads rows with the same parser (trailing blanks and tabs no longer turn a closed row open);
+  "unparsed" counts the dated rows it refuses; a structural problem counts nothing (3).
+- **Red** (1126ce0, on 91868b7): 17 of 275 fail. Second red (881dd62: option b, the --cmd round trip for k = 0..3
+  backslashes before a pipe, each checked to stay in one cell by parity and to decode back): 25 of 282 fail on the
+  same scripts (k = 0 already passed: a bare pipe was escaped before too). Green: 282 passed, 0 failed.
+- **The real ledger** (main's file through the stub gh): the migration dry run, 22, no PUT, 83 problems, all row
+  problems, none structural; --by-lane: unparsed 83. Row mode files on it, warning about the 83.
+
 ## Not verified
 - The move has not run on main yet; it runs once after the merge, by hand, with `--dry-run` first.
 - A row written by an old copy of the script (a host whose tree is not yet aligned) after the move has four cells. The
