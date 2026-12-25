@@ -66,3 +66,18 @@ that merges on the server and dies unanswered; TERM to the gh child alone during
 TERM after a known merge; a cascade signalled between two PRs; a deadline on every wait. Red 8968d48: 6 of 148 fail on
 4d10eef. Green: test-pr-json 149/0 (35 comparisons with main identical), test-pr-tools 85, test-pr-merge-stamp and
 test-pr-merge-local-gate ok, testing-log 7. Mutants: 11 on the changed lines, 11 red (one survived the first run: a 200 answer saying merged false had no test; the test was added and the mutant re-run red). shellcheck not run.
+
+**Round 4 (xreview MERGE-AFTER-FIXES at 924980e, 2026-12-25):** three blockers. (1) A late signal was swallowed: the
+emitter looked at its record once and stayed record-only through the print. It is now a publication boundary: TERM/HUP/
+INT are recorded (the first one recorded wins) while the object is built, then ignored (children inherit it) from
+before the last look at the record to the exit; a recorded signal rebuilds the object, and one after the boundary is
+ignored by design. (2, 3) The merge answer was classified from TSV text and a stderr substring. Under --json the merge
+call adds -i: merged true = HTTP 200 and the boolean true; merged false = HTTP 200 and the boolean false, or a 405, 409
+or 422; anything else (a 202, a 5xx, no status, a string, missing) is unknown, merged null, ok false. Without --json
+the call is main's. Tests: TERM in the first build and a second signal to the whole process group in the rebuild (all
+three scripts; on 924980e the group signal killed the rebuild's jq and gave the fallback object); the rebuild's jq
+failing after a signal; a signal sent as the last build's jq exits; two signals during one build (the first kept:
+TERM and HUP only, since bash handles an INT during a child's run apart); the string "true", a 202, a 500 saying
+"(HTTP 405)", the string "false", a 409, a 422, a 200 with the boolean true; 5 new comparisons with main. Red 2ecedb6: 7
+of 169 fail on 924980e. Fix a9627e2. Green: test-pr-json 171/0 twice (40 comparisons with main identical), test-pr-tools
+85, test-pr-merge-stamp and test-pr-merge-local-gate ok. Mutants: 15 on the changed lines, 15 red, 0 survived (no boundary, x3 scripts; the last signal wins, x2; no rebuild; merged true without 200; the type unchecked; any 4xx/5xx a refusal; only 405; a 200 saying false not a refusal; the success branch untyped; ok true when unknown; CR kept; the stderr text read again). shellcheck not run.
