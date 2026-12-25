@@ -197,7 +197,7 @@ sigrun() {
   for i in $(seq 100); do [ -s "$TMP/fifo.reached" ] && break; sleep 0.1; done
   if [ -s "$TMP/fifo.reached" ]; then
     if [ "$SIGTGT" = child ]; then cpid=$(cat "$TMP/fifo.reached"); kill -"$sig" "$cpid"
-    else kill -"$sig" "$pid"; sleep 0.2; timeout 5 sh -c 'echo go > "$1"' _ "$TMP/fifo"; fi
+    else kill -"$sig" "$pid"; if [ -n "${SIGEXTRA:-}" ]; then sleep 0.1; kill -"$SIGEXTRA" "$pid"; fi; sleep 0.2; timeout 5 sh -c 'echo go > "$1"' _ "$TMP/fifo"; fi
   fi
   # a deadline on the wait: a broken handler must fail the case, never hang the suite
   for i in $(seq 150); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
@@ -428,7 +428,15 @@ jok "cascade: HUP, then TERM to the group in the rebuild: signal:HUP, the full o
 SIGPATH="$TMP/slowjq"; export FAIL2=1
 sigrun TERM NONE "$MERGE" --json --dry-run o/r 1
 jok "merge: the rebuild fails after TERM: one object (the fallback), ok false, exit 143" 143 '.ok == false and .exit_code == 143'
-unset FAIL2; SIGPATH=""
+unset FAIL2
+# two signals to the script alone during the ONE build, 0.1 s apart: each record trap runs as its signal arrives (the
+# read of the build's output is interrupted), and the first recorded is never overwritten. TERM and HUP only: bash
+# treats an INT during a child's run apart (it waits to see whether the child died of it).
+SIGEXTRA=HUP sigrun TERM NONE "$MERGE" --json --dry-run o/r 1
+jok "merge: TERM, then HUP, during the one build: the first (TERM) kept, exit 143" 143 '.ok == false and .reason == "signal:TERM" and .exit_code == 143 and .merged == false'
+SIGEXTRA=TERM sigrun HUP NONE "$GATE" --json o/r 1
+jok "gate: HUP, then TERM, during the one build: the first (HUP) kept, exit 129" 129 '.ok == false and .reason == "signal:HUP" and .exit_code == 129'
+SIGPATH=""
 # a signal as the last build's jq exits: the latest moment one can be recorded, right before the boundary
 for t in "GATE:$GATE:--json o/r 1:verdict" "MERGE:$MERGE:--json --dry-run o/r 1:merged"; do
   IFS=: read -r nm sc ar fld <<< "$t"
