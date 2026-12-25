@@ -2,6 +2,9 @@
 # dreamteam — friction-row.sh: put a tooling-friction row on MAIN, in one step, from any host.
 #
 #   friction-row.sh "<tool>" "<what happened>" "<fix, or 'open'>"     one row, dated now
+#   friction-row.sh --cmd "<exact command>" "<tool>" "<what>" "<fix>"  … with the command it blocked: "; cmd: <command>"
+#   friction-row.sh --cmd-file <file|-> "<tool>" "<what>" "<fix>"      … the command from a file or stdin (heredocs)
+#   friction-row.sh --cmd-lost '<reason>' "<tool>" "<what>" "<fix>"    … the command was not kept: "; cmd: lost (<reason>)"
 #   friction-row.sh --row-file <file>                                  rows already written (each a whole table row)
 #   friction-row.sh --dry-run …                                        print what would be appended; send nothing
 #   friction-row.sh --shipped <row> <fix>                              mark one row shipped: "; fixed: <fix> <date>"
@@ -26,6 +29,18 @@
 #      ledger that ends in prose keeps its rows inside the table), carrying that sha: GitHub refuses it when main's file changed in
 #      between (two lanes at once), and then the command reads again and appends again, three tries in all. It never
 #      overwrites a row somebody else added.
+# A guard's or hook's row carries the exact command it blocked (2026-12-20: three guard rows of 2026-12-19 were closed
+#   "not reproducible" because none kept the command; the two that kept it reproduced in minutes). A NEW row whose TOOL
+#   cell matches /guard|hook/ (any case) is refused (22) unless it carries a "cmd:" field: --cmd, --cmd-file, or
+#   --cmd-lost '<reason>' when the command truly is gone (the gap is then written on the row, never silent). In a
+#   --row-file each such row must hold "cmd: <…>" itself. Trade-off, measured on the ledger's 792 rows on 2026-12-20: 278
+#   tool cells match; a guard filed under another name (mem-gate.sh, vault-gate, no-valuables-in-tmp.sh, a lead's
+#   name) is not caught, and a hook that blocks nothing (SessionStart, hooks.json loading, time-anchor) is: that row
+#   uses --cmd-lost with its reason. The command goes through scripts/lib/friction_cmd.py (redaction, /home/<user> to
+#   ~, '|' escaped, line breaks as '⏎', mark words escaped, 600 characters; its header says what it cannot catch) and
+#   is appended to the what-happened cell. Any new row holding a "cmd:" field is then scanned by gitleaks when gitleaks
+#   is on PATH (`gitleaks dir`, the row text in the scratch dir): a finding refuses the row (22), a scanner failure is
+#   3, nothing sent either way; without gitleaks a note says the redactor alone checked it.
 # --shipped (Sen 2026-12-17: "tooling fixes shipped" must be countable): <row> is the commit that added the row (a sha;
 #   it must have added exactly one row, still on main as added) or a key, a plain string found in exactly one dated row.
 #   <fix> is a sha or owner/repo@sha. The row's last cell gains "; fixed: <fix> <YYYY-MM-DD>"; the same fix twice is 4.
@@ -76,12 +91,16 @@ set -uo pipefail
 REPO="${DREAMTEAM_FRICTION_REPO:-jphein/dreamteam}"; FPATH="${DREAMTEAM_FRICTION_PATH:-docs/TOOLING-FRICTION.md}"
 BRANCH="${DREAMTEAM_FRICTION_BRANCH:-main}"
 die() { echo "friction-row: $2" >&2; exit "$1"; }
-usage() { sed -n '3,12p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
+usage() { sed -n '3,15p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
 
 DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""; DDATE=""; DOWNER=""; CREASON=""; MTEXT=""; BYLANE=0; OUT=""
 LANESF=""; LANE_RE='^[a-z0-9][a-z0-9-]{0,39}$'
+CMDN=0; CMDSRC=""; CMDARG=""; CMDLOST=""
 while [ "$#" -gt 0 ]; do case "$1" in
   --dry-run) DRY=1; shift ;;
+  --cmd) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=text; CMDARG=$2; shift 2 ;;
+  --cmd-file) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=file; CMDARG=$2; shift 2 ;;
+  --cmd-lost) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=lost; CMDLOST=$2; shift 2 ;;
   --shipped) [ "$#" -ge 3 ] || usage; MODE=shipped; SROW=$2; SFIX=$3; shift 3 ;;
   --dated) [ "$#" -ge 4 ] || usage; MODE=dated; SROW=$2; DDATE=$3; DOWNER=$4; shift 4 ;;
   --closed) [ "$#" -ge 3 ] || usage; MODE=closed; SROW=$2; CREASON=$3; shift 3 ;;
@@ -106,6 +125,20 @@ CLOSED='; closed: [^;|]+ [0-9]{4}-[0-9]{2}-[0-9]{2}(; | \|$)'                   
 [ -z "$OUT" ] || [ "$BYLANE" = 1 ] || usage
 [ "$BYLANE" = 0 ] || [ -z "$SINCE" ] || usage
 [ -z "$LANESF" ] || [ "$MODE" = migrate ] || usage
+# the command of a blocked call: one of --cmd, --cmd-file, --cmd-lost, and only for a new row from three arguments
+[ "$CMDN" -le 1 ] || die 22 "give ONE of --cmd, --cmd-file and --cmd-lost"
+[ "$CMDN" -eq 0 ] || { [ "$MODE" = row ] && [ -z "$ROWFILE" ]; } \
+  || die 22 "--cmd, --cmd-file and --cmd-lost go with a new row from three arguments (a row file writes its own cmd: field)"
+if [ "$CMDSRC" = lost ]; then
+  case "$CMDLOST" in
+    *$'\n'*|*$'\r'*) die 22 "the --cmd-lost reason holds a line break: one row is one line" ;;
+    *'|'*) die 22 "the --cmd-lost reason holds a '|' (it would split the cell)" ;;
+    *';'*) die 22 "the --cmd-lost reason holds a ';' (it could forge a mark)" ;;
+  esac
+  CMDLOST="${CMDLOST#"${CMDLOST%%[![:space:]]*}"}"; CMDLOST="${CMDLOST%"${CMDLOST##*[![:space:]]}"}"
+  [ -n "$CMDLOST" ] || die 22 "an empty --cmd-lost reason: say why the command was not kept"
+  [ "${#CMDLOST}" -le 200 ] || die 22 "the --cmd-lost reason is over 200 characters: say it shorter"
+fi
 case "$MODE" in
   migrate)
     [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] && [ -n "$LANESF" ] || usage
@@ -151,7 +184,7 @@ W=$(mktemp -d "${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/friction-row.
 trap 'rm -rf -- "${W:?}"' EXIT
 
 http_status() {  # the HTTP status gh reported, and nothing else of its text
-  local s; s=$(grep -oE 'HTTP [0-9]{3}' "$W/err" 2>/dev/null | head -n 1)
+  local s; s=$(grep -m1 -oE 'HTTP [0-9]{3}' "$W/err" 2>/dev/null); s=${s%%$'\n'*}   # -m1: no head to break the pipe
   printf '%s' "${s:-no HTTP status}"
 }
 who() {
@@ -194,6 +227,14 @@ cell() {  # one table cell: no newline, pipes escaped, trimmed
   printf '%s' "$s"
 }
 
+FCLIB="$(cd "$(dirname "$0")" && pwd)/lib/friction_cmd.py"
+CMDFIELD='(^|[[:space:];(])cmd: [^[:space:]]'   # a cmd: field with something after it
+guard_tool() {  # $1 a tool cell: does it name a guard or a hook? (any case)
+  local t; t=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  [[ "$t" =~ guard|hook ]]
+}
+has_cmd() { [[ "$1" =~ $CMDFIELD ]]; }
+
 public_check() {  # $1 a file of what is written: this repository is public, no private network address, no e-mail address
   # "private address" = an RFC 1918 or loopback IPv4 address (10/8, 172.16/12, 192.168/16, 127/8); not a street address
   if grep -qE '(^|[^0-9.])(10\.[0-9]{1,3}|127\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)' "$1"; then
@@ -201,6 +242,27 @@ public_check() {  # $1 a file of what is written: this repository is public, no 
   fi
   if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$1"; then
     die 22 "a row holds an e-mail address: this repository is public, leave it out"
+  fi
+  # A mail message id: a mail.google.com link, or 16 hex digits on a line that talks about mail (2026-12-20: a row named
+  # one, with the outside person who wrote it).
+  if grep -qiE 'mail\.google\.com' "$1" \
+     || grep -iE 'mail|thread|message|inbox' "$1" | grep -qE '(^|[^0-9A-Fa-f])[0-9a-f]{16}([^0-9A-Fa-f]|$)'; then
+    die 22 "a row holds a mail message id: this repository is public, say 'in the mail record' instead"
+  fi
+  # Names of people (and the other personal-data shapes) through the personal-data pass, in block mode against this
+  # host's contacts set. A hit refuses the row; its output names the class and a hash, never the value. A host where the
+  # pass or its contacts set is missing gets a note and the row goes on (warn first, block where the pass is set up).
+  local pd="${DREAMTEAM_FRICTION_PD_SCAN:-$HOME/.claude/scripts/pd-scan}" r
+  if [ -x "$pd" ]; then
+    "$pd" --mode block "$1" > "$W/pd.out" 2>&1; r=$?
+    case "$r" in
+      0) ;;
+      1) sed -n '/^PD /p' "$W/pd.out" | sed "s#$W/##" >&2
+         die 22 "a row holds personal data (a person's name, phone, street or mail id): this repository is public, leave it out" ;;
+      *) echo "friction-row: note: the personal-data pass could not run here (exit $r); names not checked" >&2 ;;
+    esac
+  else
+    echo "friction-row: note: no personal-data pass on this host; names not checked" >&2
   fi
 }
 
@@ -217,15 +279,48 @@ else
   # each cell on its own line: a refusal inside $( ) ends only that subshell, so its status is checked here
   c1=$(cell "$1") || exit 22; c2=$(cell "$2") || exit 22; c3=$(cell "$3") || exit 22
   case "$NOW" in *$'\n'*|*'|'*|'') die 22 "the stamp is not one plain line" ;; esac
+  if [ "$CMDSRC" = text ] || [ "$CMDSRC" = file ]; then
+    command -v python3 >/dev/null 2>&1 && [ -f "$FCLIB" ] || die 3 "--cmd needs python3 and lib/friction_cmd.py beside this script: nothing sent"
+    enc=$(python3 -I -B "$FCLIB" "$CMDSRC" "$CMDARG"); erc=$?
+    [ "$erc" -ne 22 ] || exit 22
+    [ "$erc" -eq 0 ] && [ -n "$enc" ] || die 3 "the command encoder failed (exit $erc): nothing sent"
+    case "$enc" in *$'\n'*|*$'\r'*) die 3 "the command encoder gave more than one line: nothing sent" ;; esac
+    c2="$c2; cmd: $enc"
+  elif [ "$CMDSRC" = lost ]; then
+    c2="$c2; cmd: lost ($CMDLOST)"
+  elif guard_tool "$c1"; then
+    die 22 "the tool '$c1' names a guard or hook: its row must carry the exact command it blocked (rule: a guard's row keeps its command, or it cannot be reproduced). Give --cmd '<command>', or --cmd-file <file|-> for several lines or a heredoc, or --cmd-lost '<reason>' when the command truly was not kept (the gap is written on the row)"
+  fi
   printf '| %s | %s | %s | %s |\n' "$NOW" "$c1" "$c2" "$c3" > "$W/rows"
   LABEL=$(printf '%s' "$c1" | tr -d '`' | cut -c1-60)
 fi
 if [ "$MODE" = row ]; then
 N=$(grep -c '' "$W/rows"); [ "$N" -gt 0 ] || die 22 "no row to append"
 # every line a whole table row: starts with "| ", ends with " |", at least four cells
-BAD=$(grep -vnE '^\| .+ \| .+ \| .+ \| .+ \|$' "$W/rows" | head -1 || true)
+BAD=$(grep -vnE '^\| .+ \| .+ \| .+ \| .+ \|$' "$W/rows" | sed -n 1p || true)
 [ -z "$BAD" ] || die 22 "not a whole table row (| date | tool | what happened | fix |): line ${BAD%%:*}"
 public_check "$W/rows"
+# a guard's or hook's row in a row file carries its own cmd: field (the three-argument form checked this above)
+if [ -n "$ROWFILE" ]; then
+  i=0
+  while IFS= read -r r; do
+    i=$((i + 1)); t=${r#| }; t=${t#* | }; t=${t%% | *}
+    if guard_tool "$t" && ! has_cmd "$r"; then
+      die 22 "line $i: the tool '$(printf '%s' "$t" | cut -c1-60)' names a guard or hook: its row must carry the exact command it blocked as 'cmd: <command>' (or 'cmd: lost (<reason>)'); friction-row.sh --cmd writes it redacted"
+    fi
+  done < "$W/rows"
+fi
+# any row holding a cmd: field is scanned by gitleaks before anything is sent (this repository is public)
+if grep -qE "$CMDFIELD" "$W/rows"; then
+  if GL=$(command -v gitleaks 2>/dev/null); then
+    mkdir "$W/scan" && cp "$W/rows" "$W/scan/row.txt" || die 3 "scratch copy failed"
+    "$GL" dir --no-banner --log-level error --redact --ignore-gitleaks-allow --exit-code 42 -i "$W/scan" "$W/scan/row.txt" >/dev/null 2>&1; glrc=$?
+    [ "$glrc" -ne 42 ] || die 22 "gitleaks flags the row text: a secret is still in it after redaction; take it out (or use --cmd-lost '<reason>'): nothing sent"
+    [ "$glrc" -eq 0 ] || die 3 "gitleaks could not scan the row (exit $glrc): nothing sent"
+  else
+    echo "friction-row: gitleaks not on PATH: the cmd: field was checked by the built-in redactor only (lib/friction_cmd.py)" >&2
+  fi
+fi
 
 WHO=$(who)
 if [ "$N" -eq 1 ]; then MSG="docs(friction): one row from $WHO ($LABEL)"; else MSG="docs(friction): $N rows from $WHO ($LABEL)"; fi

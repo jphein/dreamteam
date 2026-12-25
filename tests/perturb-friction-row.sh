@@ -3,12 +3,19 @@
 # turn tests/test-friction-row.sh red. A mutation whose text is not found prints NOT APPLIED and counts as a failure of
 # this harness (a mutant that was never applied tests nothing). Each run is bounded (120 s): a mutant that loops is red.
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-friction-row.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
 red=0; notred=0; na=0
+copy() {
+  rm -rf "$T/t"; mkdir -p "$T/t/scripts/lib" "$T/t/tests"; cp "$R/scripts/friction-row.sh" "$R/scripts/gh-paced.sh" "$T/t/scripts/"; cp "$R/tests/test-friction-row.sh" "$T/t/tests/"
+  cp "$R/scripts/lib/friction_cmd.py" "$T/t/scripts/lib/"   # the --cmd encoder: without it section 18 is red for every mutant
+}
+# the UNMUTATED copy must be green first: a copy that is red for another reason makes every "red" below say nothing
+copy; timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1 || { echo "perturb-friction-row: the unmutated copy is not green: no mutant can be judged"; exit 2; }
 m() {  # m <name> <old literal> <new literal>
-  rm -rf "$T/t"; mkdir -p "$T/t/scripts" "$T/t/tests"; cp "$R/scripts/friction-row.sh" "$R/scripts/gh-paced.sh" "$T/t/scripts/"; cp "$R/tests/test-friction-row.sh" "$T/t/tests/"
+  copy
   OLD="$2" NEW="$3" python3 -I - "$T/t/scripts/friction-row.sh" <<'EOF'
 import os, sys
 p = sys.argv[1]; t = open(p, encoding="utf-8").read(); old = os.environ["OLD"]
@@ -28,7 +35,7 @@ m "the row goes to the end of file" 'head -n "$last" "$W/cur" > "$W/new"' 'cat "
 m "no table is accepted"         '[ "$last" -gt 0 ] || die 3' '[ "$last" -gt 0 ] || last=1 || die 3'
 m "status dropped on the read"   'on $BRANCH of $REPO ($(http_status))"' 'on $BRANCH of $REPO"'
 m "status dropped on the content read" 'the content of $FPATH ($(http_status))"' 'the content of $FPATH"'
-m "the whole gh text shown"      "s=\$(grep -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null | head -n 1)" 's=$(cat "$W/err")'
+m "the whole gh text shown"      "s=\$(grep -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null | head -n 1)" 's=$(cat "$W/err")'   # grep-head-ok: the from-text must equal scripts/friction-row.sh
 m "loopback allowed"             '|127\.[0-9]{1,3}|' '|'
 m "no retry on a stale write"    '&& [ "$try" -lt 3 ]; then return 1; fi' '&& [ "$try" -lt 1 ]; then return 1; fi'
 m "retries without end"          '&& [ "$try" -lt 3 ]; then return 1; fi' '&& [ "$try" -lt 99 ]; then return 1; fi'
@@ -77,7 +84,7 @@ m "dated: any owner"                '[[ "$DOWNER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,3
 m "dated: the same mark twice"      '&& die 4 "already due' '&& true "already due'
 m "dated: a closed row dated"       '&& die 22 "that row is closed' '&& true "that row is closed'
 m "closed: closed twice"            '&& die 4 "already closed' '&& true "already closed'
-m "closed: a ; in the reason"       "*';'*) die 22" "*';'*) :"
+m "closed: a ; in the reason"       "*';'*) die 22 \"the reason holds a ';'" "*';'*) : \"the reason holds a ';'"   # not the --cmd-lost one
 m "closed: no length cap"           '[ "${#CREASON}" -le 200 ]' '[ "${#CREASON}" -le 2000 ]'
 m "closed: the mark skips the public check" 'then printf '"'"'%s\n'"'"' "$MTEXT" > "$W/mark"; public_check "$W/mark"' 'then :'
 m "closed: an empty reason"         '[ -n "$CREASON" ] || die 22' 'true || die 22'
@@ -92,6 +99,14 @@ m "by commit: a bare prefix"        'p = substr(a, 1, length(a) - 2) "; "' 'p = 
 m "pacer: the PUT bypasses it"      '$("$GHP" api -X PUT' '$(gh api -X PUT'
 m "pacer: its refusal not named"    '[ "$prc" -ne 75 ] || die 3' 'true || die 3'
 m "pacer: none beside the script"   '[ -x "$GHP" ] || die 3' 'true || die 3'
+# personal data (2026-12-20): mail message ids and names
+m "pd: mail id not refused"        'die 22 "a row holds a mail message id' 'true || die 22 "a row holds a mail message id'
+m "pd: mail link not seen"         "grep -qiE 'mail\.google\.com' \"\$1\"" 'false'
+m "pd: mail id needs no mail word" "grep -iE 'mail|thread|message|inbox' \"\$1\"" 'cat "$1"'
+m "pd: a name hit is not refused"  '         die 22 "a row holds personal data' '         true || die 22 "a row holds personal data'
+m "pd: pass failure refuses"       '*) echo "friction-row: note: the personal-data pass could not run' '*) die 22 "x"; echo "friction-row: note: the personal-data pass could not run'
+m "pd: seam ignored"               '"${DREAMTEAM_FRICTION_PD_SCAN:-$HOME/.claude/scripts/pd-scan}"' '"$HOME/.claude/scripts/pd-scan"'
+m "pd: missing pass refuses"       '    echo "friction-row: note: no personal-data pass on this host' '    die 22 "x"; echo "friction-row: note: no personal-data pass on this host'
 # the Lane column, --count --by-lane, --migrate-lane (Flow 630329cd, 2026-12-19)
 m "lane: the host part kept"        'l=${l%%@*}; ' ''
 m "lane: dots and underscores kept" "| sed 's/[._]/-/g' " ''

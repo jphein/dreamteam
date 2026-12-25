@@ -164,7 +164,7 @@ secondary_limited() {
   grep -qiE 'secondary rate limit|content creation' "$OUT" "$ERR" 2>/dev/null && grep -qE '403' "$OUT" "$ERR" 2>/dev/null
 }
 retry_after() { # seconds from a Retry-After header in the output, if the caller asked for headers
-  local ra; ra=$(grep -ihE '^retry-after:[[:space:]]*[0-9]+' "$OUT" 2>/dev/null | head -1 | tr -cd '0-9')
+  local ra; ra=$(grep -m1 -ihE '^retry-after:[[:space:]]*[0-9]+' "$OUT" 2>/dev/null | tr -cd '0-9')
   if [ -n "$ra" ] && [ "$ra" -gt 0 ] && [ "$ra" -le 3600 ]; then echo "$ra"; else echo "$HOLD"; fi
 }
 
