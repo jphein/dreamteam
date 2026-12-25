@@ -206,6 +206,34 @@ STUB_AVAIL=107374182400 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_PATH=/mnt/data LA
 STUB_AVAIL=10737418240 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_PATH=/mnt/data LANEHOST_ROOT_MIN_GB=20 run "$P"
 [[ "$line" == *" fail · projects folder syncing (parity): /mnt/data 10 GiB free, under 20 GiB · "* ]] \
   && ok "r2#4: too little room names the path measured" || bad "r2#4 path fail: $line"
+# xreview #661 r3. (1) mapfile's status does not prove the results were read (a directory opens, its read fails, and
+# mapfile still says 0 with no records): a find that walks for real and then leaves a directory at its results path
+# is "not counted", never 0, and nothing is left behind; (2) a relative LANEHOST_ROOT_PATH is refused, so a path
+# named "root" in the working directory can never be printed as the root filesystem
+mkdir -p "$TMP/fdstub"; : > "$P/a/t.sync-conflict-20261224-120008-ABCDEFG.txt"
+cat > "$TMP/fdstub/find" <<FD
+#!/usr/bin/env bash
+PATH="$PATH" find "\$@"; rc=\$?
+out=\$(readlink /proc/\$\$/fd/1)
+case "\$out" in */lanehost-repo-pull/conflicts.*) rm -f -- "\$out" && mkdir -- "\$out" ;; esac
+exit \$rc
+FD
+chmod +x "$TMP/fdstub/find"
+PATH="$TMP/fdstub:$PATH" LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" warn · projects folder syncing (parity): sync-conflict files not counted (the results could not be read), root "* ]] \
+  && ok "r3#1: results that are a directory by read time: not counted, never 0" || bad "r3#1 dir results: $line"
+left=$(find "$STD" -mindepth 1 -name 'conflicts*' | wc -l)
+[ "$left" -eq 0 ] && ok "r3#1: no results file or directory is left behind" || bad "r3#1 left: $left"
+rm -rf "$STD"/conflicts.*
+LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: a/t.sync-conflict-20261224-120008-ABCDEFG.txt)"* ]] \
+  && ok "r3#1: the same tree with a readable results file counts 1 (positive control)" || bad "r3#1 control: $line"
+rm -f "$P/a/t.sync-conflict-20261224-120008-ABCDEFG.txt"
+mkdir -p "$TMP/cwd/root"
+(cd "$TMP/cwd" && STUB_AVAIL=107374182400 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_PATH=root LANEHOST_ROOT_MIN_GB=20 run "$P"; printf '%s\n' "$line" > "$TMP/r3line")
+line=$(cat "$TMP/r3line")
+[[ "$line" == *" fail · projects folder syncing (parity): LANEHOST_ROOT_PATH is not an absolute path"* ]] \
+  && ok "r3#2: a relative LANEHOST_ROOT_PATH (root) is refused, never printed as the root filesystem" || bad "r3#2 relative: $line"
 folder '{"id":"projects","paused":true}'; run "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && ok "paused again: the same clones move (positive control)" || bad "3 paused again: $line"
 folder '{"id":"projects"}'; run "$P"
