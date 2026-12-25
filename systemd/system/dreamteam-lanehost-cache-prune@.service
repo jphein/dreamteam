@@ -1,0 +1,37 @@
+[Unit]
+Description=dreamteam: weekly prune on a lane host for user %i (go/uv/npm caches by their own tools; gate clones marked .disposable that are pushed and idle); CHECK lanehost-cache-prune
+# A SYSTEM unit, run as ROOT (xreview r2 of #667, Sen 12-25 00:10): root reads every process's links in /proc and holds
+# the clones lock; nothing else. The orchestrator is root-owned (/usr/local/libexec/dreamteam, installed by
+# scripts/host/lanehost-prune-install with its sha256 read back) and runs every git call, every removal and the CHECK
+# line AS %i with no capability (setpriv --bounding-set=-all …). A capability on the user-owned script would be an
+# escalation: ~/Projects/dreamteam/scripts is writable by the user (and synced).
+# %h is /root here, so paths name /home/%i. The timer does nothing until the acceptance flag is there.
+# Install: sudo scripts/host/lanehost-prune-install %i; sudo dreamteam-lanehost-prune-accept %i throwaway;
+#          sudo scripts/host/lanehost-prune-install %i --enable
+ConditionPathExists=/var/lib/dreamteam/lanehost-prune.accepted
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/dreamteam/lanehost-prune %i --commit
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
+# the capabilities root keeps: reading every process's links (SYS_PTRACE, DAC_READ_SEARCH) and becoming %i
+# (SETUID, SETGID); SETPCAP only so setpriv can empty the child's bounding set (PR_CAPBSET_DROP needs it)
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_SETPCAP
+AmbientCapabilities=
+NoNewPrivileges=yes
+# xreview r1 finding 7: the whole tree read-only, writable only where the prune works. Caches: go-build, uv and pytest
+# under ~/.cache (and the clones lock), npm's under ~/.npm; the CHECK line under ~/.local/state/checks; mise's state.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/%i/srv/wt
+ReadWritePaths=-/home/%i/.cache
+ReadWritePaths=-/home/%i/.npm
+ReadWritePaths=-/home/%i/.local/state/checks
+ReadWritePaths=-/home/%i/.local/state/mise
+PrivateTmp=yes
+# xreview r2 finding 7: no way out through the user's manager or a bus (systemd-run --user, a D-Bus activation): the
+# runtime dirs and the system bus are gone from the sandbox, and their addresses from the environment
+InaccessiblePaths=/run/user /run/dbus
+InaccessiblePaths=-/run/systemd/private
+UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR

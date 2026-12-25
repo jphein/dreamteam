@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# dreamteam — lanehost-prune-accept: the throwaway first use of the lane-host prune on THIS host, under the unit's own
+# sandbox, and the only writer of its acceptance flag (xreview r2 of #667; the shape of scripts/host/io-shield-accept).
+#
+#   sudo dreamteam-lanehost-prune-accept <user> throwaway
+#
+# It exits 0, prints ACCEPT and writes /var/lib/dreamteam/lanehost-prune.accepted (root's, 0600, holding the sha256 of
+# the installed orchestrator) ONLY when every step holds; the first that fails is exit 1 with a REJECT line:
+#   SANDBOX   the installed unit's [Service] lines are read; every sandbox key is passed to a transient unit
+#             (systemd-run -p …) and a key this script does not know is a REJECT (the throwaway must run in the
+#             sandbox the timer will use, not a lesser one). Nothing in the unit is copied by hand.
+#   FIXTURE   as the user (setpriv, no capability): <home>/srv/wt/.lanehost-prune-throwaway with a bare origin and four
+#             clones: `go` (marked disposable a month ago, clean, pushed, idle), `keep-unmarked`, `keep-dirty` (marked,
+#             an untracked file), `keep-busy` (marked; a process of the user sits inside).
+#   RUN       the installed orchestrator `<user> --throwaway` in that transient unit: `go` must be gone and printed as
+#             removed, the three keeps must all be there, and the line must not be a fail.
+#   IPC       the orchestrator `<user> --probe-sandbox` in the same sandbox: systemd-run --user, a connect to the user
+#             bus and to the system bus, and a write to ~ must ALL be refused. Positive control first, outside the
+#             sandbox, as the user: systemd-run --user must work there (a host where it cannot, e.g. no lingering,
+#             cannot prove the probe and is a REJECT).
+# The fixture and the busy process are removed on every way out. Production --commit, the installer's --enable and the
+# timer's unit all refuse without the flag; an orchestrator changed since is a different sha256 and must be accepted
+# again.
+# AS ROOT THIS SCRIPT IS NOT STEERABLE: every LANEHOST_PRUNE_* variable is dropped, PATH is fixed. The seams
+# (LANEHOST_PRUNE_ASSUME_ROOT=1 with LANEHOST_PRUNE_{ORCH,UNIT,ACCEPTED,SETPRIV,SYSTEMD_RUN,HOME}) are for a caller that
+# is not root (the tests).
+# Exit: 0 ACCEPT · 1 REJECT · 2 refused (not root, nothing installed) · 22 bad argument.
+set -uo pipefail
+[ "$#" -eq 2 ] && [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$2" = throwaway ] || { echo "usage: lanehost-prune-accept <user> throwaway" >&2; exit 22; }
+WHO=$1
+if [ "$(id -u)" -eq 0 ]; then
+  for v in $(compgen -v | grep '^LANEHOST_PRUNE_' || true); do unset "$v"; done
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+else
+  [ "${LANEHOST_PRUNE_ASSUME_ROOT:-}" = 1 ] || { echo "lanehost-prune-accept: needs root" >&2; exit 2; }
+fi
+ORCH=${LANEHOST_PRUNE_ORCH:-/usr/local/libexec/dreamteam/lanehost-prune}
+UNIT=${LANEHOST_PRUNE_UNIT:-/etc/systemd/system/dreamteam-lanehost-cache-prune@.service}
+ACCEPTED=${LANEHOST_PRUNE_ACCEPTED:-/var/lib/dreamteam/lanehost-prune.accepted}
+SETPRIV=${LANEHOST_PRUNE_SETPRIV:-setpriv}; SDRUN=${LANEHOST_PRUNE_SYSTEMD_RUN:-systemd-run}
+pw=$(getent passwd "$WHO") || { echo "lanehost-prune-accept: no user $WHO" >&2; exit 22; }
+IFS=: read -r _ _ UIDN GIDN _ HOMED _ <<< "$pw"
+[ "$UIDN" != 0 ] || { echo "lanehost-prune-accept: never for root" >&2; exit 22; }
+HOMED=${LANEHOST_PRUNE_HOME:-$HOMED}
+[ -f "$ORCH" ] && [ -x "$ORCH" ] || { echo "lanehost-prune-accept: no orchestrator at $ORCH (install it first: lanehost-prune-install)" >&2; exit 2; }
+[ -r "$UNIT" ] || { echo "lanehost-prune-accept: no unit at $UNIT (install it first)" >&2; exit 2; }
+reject() { echo "REJECT: $1"; echo "        Do not enable the timer."; exit 1; }
+rm -f -- "$ACCEPTED" 2>/dev/null || true   # a flag from an earlier acceptance does not survive a failed one
+FIX="$HOMED/srv/wt/.lanehost-prune-throwaway"
+asuser() { "$SETPRIV" --reuid="$UIDN" --regid="$GIDN" --init-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- \
+  env -i HOME="$HOMED" USER="$WHO" LOGNAME="$WHO" PATH="$HOMED/.local/bin:/usr/local/bin:/usr/bin:/bin" LC_ALL=C "$@"; }
+BUSYPID=""
+cleanup() { [ -z "$BUSYPID" ] || kill "$BUSYPID" 2>/dev/null; asuser bash -c 'rm -rf -- "$1"' _ "$FIX" 2>/dev/null; }
+trap cleanup EXIT
+
+echo "== SANDBOX from $UNIT"
+props=()
+known=" Nice IOSchedulingClass CapabilityBoundingSet AmbientCapabilities NoNewPrivileges ProtectSystem ProtectHome ReadWritePaths PrivateTmp InaccessiblePaths UnsetEnvironment "
+sec=""
+while IFS= read -r ln || [ -n "$ln" ]; do
+  case "$ln" in ''|'#'*) continue ;; '['*']') sec=$ln; continue ;; esac
+  [ "$sec" = "[Service]" ] || continue
+  k=${ln%%=*} v=${ln#*=}
+  case "$k" in Type|ExecStart|TimeoutStartSec) continue ;; esac
+  case "$known" in *" $k "*) ;; *) reject "the unit has [Service] $k, which the throwaway does not reproduce: its sandbox would not be the timer's" ;; esac
+  props+=(-p "$k=${v//%i/$WHO}")
+  echo "   $k=${v//%i/$WHO}"
+done < "$UNIT"
+[ ${#props[@]} -ge 20 ] || reject "only $(( ${#props[@]} / 2 )) sandbox line(s) read from $UNIT: not the unit this script knows"
+sandboxed() { "$SDRUN" --wait --pipe --collect --quiet --service-type=oneshot "${props[@]}" -- "$@"; }
+
+echo "== FIXTURE $FIX (as $WHO)"
+asuser bash -s -- "$FIX" "$HOMED/Projects/dreamteam/scripts/lanehost-mark-disposable.sh" > /dev/null 2>&1 <<'B' || reject "the throwaway fixture could not be made as $WHO"
+set -eu
+F=$1 MARK=$2
+export GIT_AUTHOR_NAME=accept GIT_AUTHOR_EMAIL=accept@invalid GIT_COMMITTER_NAME=accept GIT_COMMITTER_EMAIL=accept@invalid GIT_CONFIG_NOSYSTEM=1
+rm -rf -- "$F"; mkdir -p -- "$F"
+git init -q --bare "$F/origin.git"
+git clone -q "$F/origin.git" "$F/seed"; echo a > "$F/seed/f"; git -C "$F/seed" add f; git -C "$F/seed" commit -qm one
+git -C "$F/seed" push -q origin HEAD; rm -rf -- "$F/seed"
+for c in go keep-unmarked keep-dirty keep-busy; do git clone -q "$F/origin.git" "$F/$c"; done
+for c in go keep-dirty keep-busy; do bash "$MARK" "$F/$c" accept > /dev/null; sed -i "s/^when=.*/when=$(( $(date +%s) - 30 * 86400 ))/" "$F/$c/.disposable"; done
+echo x > "$F/keep-dirty/untracked"
+find "$F" -exec touch -h -d '30 days ago' {} +
+B
+( cd "$FIX/keep-busy" && exec "$SETPRIV" --reuid="$UIDN" --regid="$GIDN" --init-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- sleep 900 ) & BUSYPID=$!
+sleep 0.5; kill -0 "$BUSYPID" 2>/dev/null || reject "the busy process could not be started as $WHO"
+
+echo "== RUN $ORCH $WHO --throwaway (in the unit's sandbox)"
+out=$(sandboxed "$ORCH" "$WHO" --throwaway 2>&1); rc=$?
+printf '%s\n' "$out" | sed 's/^/   /'
+line=$(printf '%s\n' "$out" | grep '^CHECK ' | tail -n 1)
+[ -n "$line" ] || reject "the throwaway run printed no CHECK line (rc $rc)"
+[[ "$line" != *" fail · "* ]] || reject "the throwaway run's line is a fail: $line"
+[ ! -e "$FIX/go" ] && printf '%s\n' "$out" | grep -q "^removed $FIX/go " || reject "the eligible clone 'go' was not removed"
+for c in keep-unmarked keep-dirty keep-busy; do [ -d "$FIX/$c/.git" ] || reject "$c was removed: it had to be kept"; done
+[[ "$line" == *"1 clone removed"* ]] || reject "the line does not say 1 clone removed: $line"
+
+echo "== IPC: the positive control (outside the sandbox, as $WHO)"
+asuser env XDG_RUNTIME_DIR="/run/user/$UIDN" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UIDN/bus" "$SDRUN" --user --quiet --collect true > /dev/null 2>&1 \
+  || reject "systemd-run --user does not work for $WHO even outside the sandbox (no lingering? no user manager?): the probe would prove nothing"
+echo "   systemd-run --user works outside the sandbox"
+echo "== IPC: the probes (inside the sandbox)"
+pout=$(sandboxed "$ORCH" "$WHO" --probe-sandbox 2>&1); prc=$?
+printf '%s\n' "$pout" | sed 's/^/   /'
+[ "$(printf '%s\n' "$pout" | grep -c '^probe .*: refused')" = 4 ] && [ "$prc" = 0 ] && ! printf '%s\n' "$pout" | grep -q REACHED \
+  || reject "a user-mode step of the unit reached something it must not (or the probes did not all run)"
+
+sha=$(sha256sum "$ORCH" | cut -d' ' -f1); [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "lanehost-prune-accept: could not hash $ORCH" >&2; exit 2; }
+mkdir -p "$(dirname "$ACCEPTED")" && [ ! -L "$ACCEPTED" ] && umask 077 \
+  && printf 'sha256=%s\nhost=%s\nuser=%s\nat=%s\n' "$sha" "$(hostname -s 2>/dev/null || hostname)" "$WHO" "$(date -Iseconds)" > "$ACCEPTED.tmp.$$" \
+  && mv -f "$ACCEPTED.tmp.$$" "$ACCEPTED" || { echo "lanehost-prune-accept: the run passed but the flag $ACCEPTED could not be written" >&2; exit 2; }
+echo "ACCEPT (throwaway for $WHO): the eligible clone removed, unmarked, dirty and busy kept; every IPC probe refused"
+echo "        flag written: $ACCEPTED (sha256 ${sha:0:16}… of $ORCH). The timer may now be enabled for THIS orchestrator."
+exit 0
