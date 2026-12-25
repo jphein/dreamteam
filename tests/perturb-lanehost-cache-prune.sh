@@ -145,7 +145,7 @@ m "a non-dumpable process is skipped" $O '        name = st.get("Name", "?")
 ' '        name = st.get("Name", "?")
         if os.stat(pd).st_uid != os.getuid():
             continue
-'
+' U
 m "an empty scan is fine"             $O '    if sc.pids == 0:
         sc.blind.append' '    if False:
         sc.blind.append'
