@@ -76,7 +76,16 @@
 #   go through the same check on every read, the read after a 409 too; they mark only a row of the ledger table that
 #   fits, and the marked row must still be a ledger row. Nothing written may hold a control character (a CR, a tab
 #   inside a cell, any other C0 byte, DEL): 22. A row file's rows are trimmed of trailing blanks and tabs first, and
-#   the same incident is found on the parser's cells, trimmed. Each line is trimmed of trailing blanks and tabs before its cells are read. Cells are counted as GitHub
+#   the same incident is found on the parser's cells, trimmed.
+#   (xreview r5) An HTML comment (<!--) before or inside the table refuses (what it hides cannot be read); after the
+#   table a ledger-shaped line inside one refuses like any other. A quoted (> ) or listed (- , * , 1. ) table is never
+#   the ledger and never ambiguity (GitHub renders it inside the quote or the item); a four-blank-indented one (a code
+#   block) refuses. Lane is placed, and Fix read, by the parsed cell boundaries (an empty Fix cell too). The migration
+#   checks every row it rewrites (control bytes and the five-cell row) and refuses the whole run. A batch holding the
+#   same incident twice is refused (22) before any write. An escaped pipe stays part of a cell, so keys that differ by
+#   one compare as different. --out: the time is read and checked first, a directory (or a link to one) is refused,
+#   and the file is replaced with mv -T.
+#   Each line is trimmed of trailing blanks and tabs before its cells are read. Cells are counted as GitHub
 #   splits them: every | after an EVEN run of backslashes (none included) is a break, inside a code span too.
 #   Escaping (cell(), and the --cmd encoder): a | after an even run gets one more backslash, so a\|b becomes a\\\|b
 #   and the row keeps its cells.
@@ -240,13 +249,16 @@ if [ "$MODE" != count ]; then   # every mode that writes names its filer; a bad 
 fi
 # awk pieces shared by the lane modes (POSIX awk: no {n} intervals, no gensub)
 AWK_LIB='
-function seps(s, pos,   n, p, i) { n = 0; p = 0                       # positions of " | " in s (cell breaks)
-  while ((i = index(substr(s, p + 1), " | ")) > 0) { p += i; pos[++n] = p }
-  return n }
-function body(r) { return (substr(r, length(r) - 1) == " |") ? substr(r, 1, length(r) - 2) : "" }
-function put_lane(r, L,   s, n, pos) { s = body(r); if (s == "") return ""   # L as a cell before the last one
-  n = seps(s, pos); if (n == 0) return ""
-  return substr(s, 1, pos[n] - 1) " | " L " | " substr(s, pos[n] + 3) " |" }
+BEGIN { CTL = "["; for (_ci = 1; _ci < 32; _ci++) CTL = CTL sprintf("%c", _ci); CTL = CTL sprintf("%c", 127) "]" }
+function has_ctl(t) { return t ~ CTL }   # a C0 byte (a CR, a tab) or DEL
+# L as a cell before the last one, placed at the parsed cell boundary (UPOS, as GitHub splits): never by " | " text, so
+# an empty Fix cell ("| d | t | w | |") keeps What happened where it is (xreview r5 on PR 544)
+function put_lane(r, L,   n) { n = ucells(r); if (n < 2 || substr(r, length(r) - 1) != " |") return ""
+  return substr(r, 1, UPOS[n]) " " L " |" substr(r, UPOS[n] + 1) }
+# the marks split a row at its last cell by the same boundaries: fix_pre is the row up to and with the | before Fix,
+# fix_raw the Fix cell (its one leading blank and its trailing blanks off; "" for an empty cell)
+function fix_pre(r,   n) { n = ucells(r); return substr(r, 1, UPOS[n]) }
+function fix_raw(r,   n, x) { n = ucells(r); x = substr(r, UPOS[n] + 1, UPOS[n + 1] - UPOS[n] - 1); sub(/^ /, "", x); sub(/[ \t]+$/, "", x); return x }
 function lname(x) { x = tolower(x); gsub(/[._]/, "-", x)
   return (x ~ /^[a-z0-9][a-z0-9-]*$/ && length(x) <= 40) ? x : "" }
 function due_owner(fix,   rest, o, i, w) { o = ""; rest = fix                 # the last "; due: <date> <owner>" mark
@@ -284,8 +296,11 @@ function ucells(t,   i, n, c, L) { n = 0; UMIX = 0; L = length(t)
   return n - 1 }
 function ucell(t, k,   x) { x = substr(t, UPOS[k] + 1, UPOS[k + 1] - UPOS[k] - 1); gsub(/^[ \t]+|[ \t]+$/, "", x); return x }  # after ucells(t)
 # "" when t (trimmed) is a ledger row for a table without (has 0: four cells) or with a Lane cell (has 1: five, or four
-# from an old copy of this script), else why it is not: dated, spaced (| a | b |), the cell count GitHub sees, no mixed spacing
+# from an old copy of this script), else why it is not: no control byte, dated, spaced (| a | b |), the cell count GitHub
+# sees, no mixed spacing
 function lp_rowcheck(t, has,   c) {
+  if (has_ctl(t)) return "a control character in the row (a CR, a tab inside a cell, another C0 byte or DEL): one row is one plain line"
+  if (index(t, "<!--")) return "an HTML comment opener (<!--) in the row: every later run would refuse the ledger on it (write &lt;!-- for the text)"
   if (!dated(t)) return "a table row with no date inside the ledger (an undated row, or an adjacent second table)"
   if (t !~ /^\| / || substr(t, length(t) - 1) != " |") return "compact delimiters (|cell|): write the row with \" | \" between cells"
   c = ucells(t)
@@ -315,6 +330,13 @@ function lp(t,   k, why) {
     if (LP_ST == 1) { LP_ST = 2; LP_LAST = FNR; lp_struct("no separator line under the ledger header") }
     else if (LP_ST == 2) LP_ST = 3
     return "fence" }
+  # an HTML comment before or inside the table: what it hides cannot be read safely, so it refuses (xreview r5); after
+  # the table its lines are read like any other (a ledger-shaped one there refuses as a second header)
+  if (LP_ST < 3 && index(t, "<!--")) {
+    lp_struct("an HTML comment before or inside the ledger table: what it hides cannot be read safely")
+    if (LP_ST == 0) return "pre"
+    if (LP_ST == 1) { LP_ST = 2; LP_LAST = FNR }
+    return "bad" }
   if (LP_ST == 0) {
     if (ledger_hdr(t)) { LP_ST = 1; LP_HAS = (t ~ /\| *Lane *\|/) ? 1 : 0; return "hdr" }
     if (hdr_like(t)) lp_struct("a ledger header this script does not know (" short(t) "): it must be Date, Tool, What happened, [Lane,] Fix")
@@ -449,7 +471,7 @@ public_check "$W/rows5"
 if [ -n "$ROWFILE" ]; then
   i=0
   while IFS= read -r r; do
-    i=$((i + 1)); t=${r#| }; t=${t#* | }; t=${t%% | *}
+    i=$((i + 1)); t=$(printf '%s\n' "$r" | awk "$AWK_LIB"'{ ucells($0); print ucell($0, 2) }')
     if guard_tool "$t" && ! has_cmd "$r"; then
       die 22 "line $i: the tool '$(printf '%s' "$t" | cut -c1-60)' names a guard or hook: its row must carry the exact command it blocked as 'cmd: <command>' (or 'cmd: lost (<reason>)'); friction-row.sh --cmd writes it redacted"
     fi
@@ -520,13 +542,16 @@ if [ "$MODE" = count ] && [ "$BYLANE" = 1 ]; then
   [ "${ps[0]}" -ne 3 ] || die 3 "$FPATH on $BRANCH does not parse as one ledger ($(head -c 300 "$W/blerr")): nothing counted"
   [ "${ps[0]}" -eq 0 ] && [ "${ps[1]}" -eq 0 ] || die 3 "counting by lane failed (awk ${ps[0]}, sort ${ps[1]}): nothing counted, the last file left as it was"
   [ -s "$W/unparsed" ] || die 3 "counting by lane failed"
-  jq -Rn --arg at "$(date -Iseconds)" --arg main "$sha" --argjson un "$(cat "$W/unparsed")" \
+  at=$(date -Iseconds) && [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2} ]] || die 3 "no valid time to stamp the count with: nothing counted, the last file left as it was"
+  jq -Rn --arg at "$at" --arg main "$sha" --argjson un "$(cat "$W/unparsed")" \
     '{lanes: ([inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}), unparsed: $un, at: $at, main: $main}' < "$W/lanes" > "$W/json" \
     || die 3 "the by-lane JSON failed"
   if [ -z "$OUT" ]; then cat "$W/json"; exit 0; fi
+  [ ! -d "$OUT" ] || die 22 "--out $OUT is a directory (or a link to one): name the file itself"
   od=$(dirname -- "$OUT"); mkdir -p -- "$od" || die 3 "cannot make $od"
   tmpo=$(mktemp "$od/.by-lane.XXXXXX") || die 3 "cannot write in $od"
-  if cp "$W/json" "$tmpo" && chmod 644 "$tmpo" && mv -f -- "$tmpo" "$OUT"; then
+  # -T: the name itself is replaced, never a directory it names (a directory appearing there since is refused by mv)
+  if cp "$W/json" "$tmpo" && chmod 644 "$tmpo" && mv -T -f -- "$tmpo" "$OUT"; then
     echo "friction-row: open rows by lane in $OUT ($(jq -r '[.lanes[]] | add // 0' "$W/json") open, $(jq -r '.lanes | length' "$W/json") lanes)"; exit 0
   fi
   rm -f -- "$tmpo"; die 3 "could not write $OUT (the last file is left as it was)"
@@ -538,8 +563,8 @@ if [ "$MODE" = migrate ]; then
     read_main
     awk "$AWK_LIB"'
       FNR == NR { if ($0 ~ /^[a-z0-9]/) known[++nk] = $0; next }
-      function infer(r,   s, n, pos, fix, L, lf, i, k, j, q, b, a, best, bp) {
-        s = body(r); n = seps(s, pos); fix = substr(s, pos[n] + 3); L = due_owner(fix); if (L != "") return L
+      function infer(r,   n, fix, L, lf, i, k, j, q, b, a, best, bp) {
+        n = ucells(r); fix = ucell(r, n); L = due_owner(fix); if (L != "") return L
         lf = tolower(fix); best = ""; bp = 0
         for (k = 1; k <= nk; k++) { q = 0
           while ((j = index(substr(lf, q + 1), known[k])) > 0) { q += j
@@ -554,7 +579,9 @@ if [ "$MODE" = migrate ]; then
         t = rtrim($0); k = lp(t)
         if (k == "hdr") { if (!LP_HAS) { print "| Date | Tool | What happened | Lane | Fix |"; ch++ } else print; next }
         if (k == "sep") { if (!LP_HAS) { print "|---|---|---|---|---|"; ch++ } else print; next }
-        if (k == "row" && ucells(t) == 4) { x = put_lane(t, infer(t)); if (x == "") lp_struct("the Lane cell could not be placed"); print x; ch++; next }
+        if (k == "row" && ucells(t) == 4) { x = put_lane(t, infer(t))   # every row it rewrites is checked as written
+          if (x == "" || lp_rowcheck(x, 1) != "" || ucells(x) != 5) lp_bad("the row with its Lane cell would not be a ledger row")
+          print x; ch++; next }
         print
       }
       END { lp_end()
@@ -639,26 +666,27 @@ while :; do
     [ "$nh" -eq 1 ] || die 22 "the key matches $nh rows: give words found in one row only"
     ln=$(head -n 1 "$W/hits"); ln=${ln%%:*}
     old=$(sed -n "${ln}p" "$W/cur")
+    # the Fix cell by the parsed cell boundaries (xreview r5): an empty one takes the mark as "; <mark>"
+    pre=$(printf '%s\n' "$old" | awk "$AWK_LIB"'{ print fix_pre($0) }') && fixc=$(printf '%s\n' "$old" | awk "$AWK_LIB"'{ print fix_raw($0) }') || die 3 "scratch copy failed"
     case "$MODE" in
     shipped)
     printf '%s\n' "$old" | grep -oE "$MARK" | grep -qE "^fixed: ${SFIX//./\\.} " && die 4 "already marked: $SFIX on that row"
-    new="${old% |}; fixed: $SFIX $SDATE |" ;;
+    new="$pre $fixc; fixed: $SFIX $SDATE |" ;;
     dated)
       printf '%s\n' "$old" | grep -qE "$CLOSED" && die 22 "that row is closed: a closed row is not dated"
       printf '%s\n' "$old" | grep -qE "; due: $DDATE ${DOWNER//./\\.}(; | \\|\$)" && die 4 "already due $DDATE $DOWNER on that row"
       # the fix cell's parts ("; "-separated): the first due mark becomes the new one where it stands, any further one
       # goes, every other part stays as it is; no due mark yet: the new one goes last
-      pre=${old% |}; fix=${pre##* | }; pre=${pre% | *}
-      fix=$(printf '%s\n' "$fix" | M="$MTEXT" awk 'BEGIN { FS = "; " } { n = 0; put = 0
+      fix=$(printf '%s\n' "$fixc" | M="$MTEXT" awk 'BEGIN { FS = "; " } { n = 0; put = 0; if (NF == 0) a[++n] = ""
         for (i = 1; i <= NF; i++) { s = $i
           if (i > 1 && s ~ /^due: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*$/) { if (put) continue; s = ENVIRON["M"]; put = 1 }
           a[++n] = s }
         if (!put) a[++n] = ENVIRON["M"]
         o = a[1]; for (i = 2; i <= n; i++) o = o "; " a[i]; print o }') || die 3 "scratch copy failed"
-      new="$pre | $fix |" ;;
+      new="$pre $fix |" ;;
     closed)
       printf '%s\n' "$old" | grep -qE "$CLOSED" && die 4 "already closed: that row carries a closed mark"
-      new="${old% |}; $MTEXT |" ;;
+      new="$pre $fixc; $MTEXT |" ;;
     esac
     # the marked row, checked as a ledger row of this table before it is written
     printf '%s\n' "$new" > "$W/newrow"; no_ctl "$W/newrow"
@@ -681,9 +709,10 @@ while :; do
   # the same incident = the same date, tool and what happened: the first three cells as the shared parser splits
   # them, each trimmed, of every line of the ledger table (a misfit too); the fix and the lane may differ
   dup=$(awk "$AWK_LIB"'function key(t) { ucells(t); return ucell(t, 1) SUBSEP ucell(t, 2) SUBSEP ucell(t, 3) }
-      FNR == NR { K[key($0)] = $0; next }
+      FNR == NR { kk = key($0); if (kk in K) { print "BATCH\t" $0; exit } K[kk] = $0; next }
       { t = rtrim($0); k = lp(t); if ((k == "row" || k == "bad") && ucells(t) >= 3 && (key(t) in K)) { print K[key(t)]; exit } }' "$W/rows" "$W/cur") \
     || die 3 "the incident check failed"
+  case "$dup" in BATCH$'\t'*) die 22 "two rows of the batch are the same incident (date, tool, what happened): file it once: $(printf '%s' "${dup#*$'\t'}" | cut -c1-100)" ;; esac
   [ -z "$dup" ] || die 4 "already on $BRANCH: $(printf '%s' "$dup" | cut -c1-100)"
   # the rows go right after the parsed ledger's last table line (its separator when it has none); head and tail
   # keep main's bytes as they are
