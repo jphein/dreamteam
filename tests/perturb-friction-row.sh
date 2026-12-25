@@ -35,7 +35,7 @@ m "the row goes to the end of file" 'head -n "$last" "$W/cur" > "$W/new"' 'cat "
 m "no table is accepted"         '[ "$last" -gt 0 ] || die 3' '[ "$last" -gt 0 ] || last=1 || die 3'
 m "status dropped on the read"   'on $BRANCH of $REPO ($(http_status))"' 'on $BRANCH of $REPO"'
 m "status dropped on the content read" 'the content of $FPATH ($(http_status))"' 'the content of $FPATH"'
-m "the whole gh text shown"      "s=\$(grep -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null | head -n 1)" 's=$(cat "$W/err")'   # grep-head-ok: the from-text must equal scripts/friction-row.sh
+m "the whole gh text shown"      "s=\$(grep -m1 -oE 'HTTP [0-9]{3}' \"\$W/err\" 2>/dev/null); s=\${s%%\$'\\n'*}" 's=$(cat "$W/err")'   # the from-text must equal scripts/friction-row.sh
 m "loopback allowed"             '|127\.[0-9]{1,3}|' '|'
 m "no retry on a stale write"    '&& [ "$try" -lt 3 ]; then return 1; fi' '&& [ "$try" -lt 1 ]; then return 1; fi'
 m "retries without end"          '&& [ "$try" -lt 3 ]; then return 1; fi' '&& [ "$try" -lt 99 ]; then return 1; fi'
@@ -108,8 +108,9 @@ m "pd: pass failure refuses"       '*) echo "friction-row: note: the personal-da
 m "pd: seam ignored"               '"${DREAMTEAM_FRICTION_PD_SCAN:-$HOME/.claude/scripts/pd-scan}"' '"$HOME/.claude/scripts/pd-scan"'
 m "pd: missing pass refuses"       '    echo "friction-row: note: no personal-data pass on this host' '    die 22 "x"; echo "friction-row: note: no personal-data pass on this host'
 # the Lane column, --count --by-lane, --migrate-lane (Flow 630329cd, 2026-12-19)
-m "lane: the host part kept"        'l=${l%%@*}; ' ''
-m "lane: dots and underscores kept" "| sed 's/[._]/-/g' " ''
+m "lane: no WHO falls back to the host" "[ -n \"\$w\" ] || { printf 'fleet'; return 0; }" "[ -n \"\$w\" ] || { printf '%s' \"\$(hostname)\"; return 0; }"
+m "lane: a bad WHO taken"           '[ -z "$LBAD" ] || die 22 "the filer' 'true || die 22 "the filer'
+m "lane: the checks see four cells" 'public_check "$W/rows5"' 'public_check "$W/rows"'
 m "lane: the Lane header not seen"  'print (/\| *Lane *\|/ ? 1 : 0)' 'print 0'
 m "lane: the row written without it" 'cat "$W/put" >> "$W/new"' 'cat "$W/rows" >> "$W/new"'
 m "lane: the lane is part of the incident" 'if (m > 0 && split(s, z, " \\| ") >= 5) p = m' 'if (0) p = m'

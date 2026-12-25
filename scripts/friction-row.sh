@@ -61,8 +61,10 @@
 # The Lane column (Flow 630329cd, 2026-12-19): | Date | Tool | What happened | Lane | Fix |. It sits BEFORE Fix so the
 #   fix stays the last cell, the one every reader takes (the plan's burn-down, open_work.py, the marks here). When main's
 #   header has a Lane cell, a new row (and each row of a row file, written as the four old cells) gets the filer's lane:
-#   the who-name below, lower case, the host part after '@' dropped, '.' and '_' as '-', else "fleet". Without that
-#   header a row is written in the old four cells. The same incident is still the same date, tool and what happened:
+#   DREAMTEAM_FRICTION_WHO, else ASK_WHO, used as it is and refused (22) unless it is a lane name
+#   (^[a-z0-9][a-z0-9-]{0,31}$); neither set: "fleet". Never the tmux session or the hostname (this repository is
+#   public). The lane is in the row before the public-data, personal-data and gitleaks checks run, so they see it.
+#   Without that header a row is written in the old four cells (and the name is not judged as a lane). The same incident is still the same date, tool and what happened:
 #   the lane is not part of it.
 # --count --by-lane prints {"lanes": {lane: n}, "at": <ISO time>, "main": <blob sha>}: n = that lane's OPEN rows, a row
 #   being open when its Fix cell names none of closed, shipped, fixed, merged, done (whole word, any case: the plan's
@@ -193,9 +195,13 @@ who() {
   [ -n "$w" ] || w=$(hostname 2>/dev/null)
   printf '%s' "${w:-a lane}" | tr -cd 'A-Za-z0-9._@-' | cut -c1-40
 }
-lane() {  # the filer's lane: the who-name, host part dropped, lower case, '.' and '_' as '-'; else "fleet"
-  local l; l=$(who); l=${l%%@*}; l=$(printf '%s' "$l" | tr '[:upper:]' '[:lower:]' | sed 's/[._]/-/g' | tr -cd 'a-z0-9-' | cut -c1-40)
-  if [[ "$l" =~ $LANE_RE ]]; then printf '%s' "$l"; else printf 'fleet'; fi
+WHO_RE='^[a-z0-9][a-z0-9-]{0,31}$'
+lane() {  # the filer's lane: DREAMTEAM_FRICTION_WHO, else ASK_WHO, as it is; neither set: fleet. 1 when the name set is
+  # not a lane name. Never the tmux session or the hostname (this repository is public: a host's name stays out of it)
+  local w="${DREAMTEAM_FRICTION_WHO:-${ASK_WHO:-}}"
+  [ -n "$w" ] || { printf 'fleet'; return 0; }
+  [[ "$w" =~ $WHO_RE ]] || return 1
+  printf '%s' "$w"
 }
 lane_table() {  # 1 when main's ledger header (the first "| Date | Tool |" line) has a Lane cell, else 0
   awk '/^\| *Date *\| *Tool *\|/ { f = 1; print (/\| *Lane *\|/ ? 1 : 0); exit } END { if (!f) print 0 }' "$W/cur"
@@ -299,7 +305,12 @@ N=$(grep -c '' "$W/rows"); [ "$N" -gt 0 ] || die 22 "no row to append"
 # every line a whole table row: starts with "| ", ends with " |", at least four cells
 BAD=$(grep -vnE '^\| .+ \| .+ \| .+ \| .+ \|$' "$W/rows" | sed -n 1p || true)
 [ -z "$BAD" ] || die 22 "not a whole table row (| date | tool | what happened | fix |): line ${BAD%%:*}"
-public_check "$W/rows"
+# the rows as they go into a Lane table, built BEFORE the checks so they see the whole row; a name that is not a lane
+# name is refused below once main's header shows a Lane column (a four-cell ledger writes no lane)
+LBAD=""; L=$(lane) || { LBAD=1; L=fleet; }
+awk -v L="$L" "$AWK_LIB"'{ x = put_lane($0, L); if (x == "") exit 1; print x }' "$W/rows" > "$W/rows5" \
+  || die 22 "a row the Lane cell cannot be put in: not a whole table row"
+public_check "$W/rows5"
 # a guard's or hook's row in a row file carries its own cmd: field (the three-argument form checked this above)
 if [ -n "$ROWFILE" ]; then
   i=0
@@ -313,7 +324,7 @@ fi
 # any row holding a cmd: field is scanned by gitleaks before anything is sent (this repository is public)
 if grep -qE "$CMDFIELD" "$W/rows"; then
   if GL=$(command -v gitleaks 2>/dev/null); then
-    mkdir "$W/scan" && cp "$W/rows" "$W/scan/row.txt" || die 3 "scratch copy failed"
+    mkdir "$W/scan" && cp "$W/rows5" "$W/scan/row.txt" || die 3 "scratch copy failed"
     "$GL" dir --no-banner --log-level error --redact --ignore-gitleaks-allow --exit-code 42 -i "$W/scan" "$W/scan/row.txt" >/dev/null 2>&1; glrc=$?
     [ "$glrc" -ne 42 ] || die 22 "gitleaks flags the row text: a secret is still in it after redaction; take it out (or use --cmd-lost '<reason>'): nothing sent"
     [ "$glrc" -eq 0 ] || die 3 "gitleaks could not scan the row (exit $glrc): nothing sent"
@@ -495,8 +506,8 @@ while :; do
   # before the last two); the fix and the lane may differ
   LT=$(lane_table); cp "$W/rows" "$W/put"
   if [ "$LT" = 1 ]; then
-    L=$(lane); awk -v L="$L" "$AWK_LIB"'{ x = put_lane($0, L); if (x == "") exit 1; print x }' "$W/rows" > "$W/put" \
-      || die 22 "a row the Lane cell cannot be put in: not a whole table row"
+    [ -z "$LBAD" ] || die 22 "the filer's name '$(who)' is not a lane name (^[a-z0-9][a-z0-9-]{0,31}\$): set DREAMTEAM_FRICTION_WHO or ASK_WHO to the lane, or unset both for fleet; nothing sent"
+    cp "$W/rows5" "$W/put"
   fi
   while IFS= read -r r; do
     key=${r% |}; key=${key% | *}
