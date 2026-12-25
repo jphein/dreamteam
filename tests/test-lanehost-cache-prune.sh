@@ -133,6 +133,10 @@ setup; rm -rf "$WT"; run --commit
 setup; mv "$WT" "$TMP/wt-real"; ln -s "$TMP/wt-real" "$WT"; run --commit
 [[ "$LINE" == "CHECK lanehost-cache-prune-gpu9 fail · "*"work dir"* ]] && [ -e "$TMP/wt-real/eligible" ] && ok "5.4 a symlinked work dir is refused" || bad "5.4 line: $LINE"
 rm -f "$WT"; mv "$TMP/wt-real" "$WT"
+# an age of 0 days would make every clean clone eligible at once: it is a fail, like 0x (the age-0 mutant stayed green)
+setup; PRUNE_DAYS=0 bash -c 'PRUNE_WT="$1" PRUNE_KEEP="$2" bash "$3" --commit' _ "$WT" "$TMP/keep" "$S" > "$TMP/out" 2>&1
+LINE=$(grep '^CHECK ' "$TMP/out" | tail -n 1)
+[[ "$LINE" == "CHECK lanehost-cache-prune-gpu9 fail · "*"PRUNE_DAYS"* ]] && has eligible && ok "5.5 an age of 0 days fails, nothing removed" || bad "5.5 line: $LINE"
 
 # --- 6. a clone that changes between the check and the removal is kept (the re-check) ---------------------------
 setup; PRUNE_TEST_HOOK_BEFORE_RM='echo late > "$1/late-untracked"' run --commit
