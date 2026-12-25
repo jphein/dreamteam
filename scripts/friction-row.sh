@@ -42,7 +42,8 @@
 # --shipped (Sen 2026-12-17: "tooling fixes shipped" must be countable): <row> is the commit that added the row (a sha;
 #   it must have added exactly one row, still on main as added) or a key, a plain string found in exactly one dated row.
 #   <fix> is a sha or owner/repo@sha. The row's last cell gains "; fixed: <fix> <YYYY-MM-DD>"; the same fix twice is 4.
-#   Same read, blob-sha check, single PUT and 409 retry as a new row.
+#   Same read, blob-sha check, single PUT and 409 retry as a new row. Every read takes the sha, then the content; when
+#   they disagree (a write landed between) both are read again, three reads at most, then 3 (2026-12-25).
 # --dated (2026-12-18): same row lookup, read, check, PUT and retry as --shipped. <date> is a real calendar day
 #   (YYYY-MM-DD), <owner> a lane name (a letter, then letters, digits, '.', '_', '-'; 40 at most). A row holds ONE due
 #   mark: dating it again REPLACES the mark where it stands (the same date and owner again is 4); a fixed mark before or
@@ -273,11 +274,18 @@ fi
 MSG=$(printf '%s' "${MSG:-}" | tr -d '\r\n' | cut -c1-200)
 
 read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt is 3
-  meta=$(gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" 2>"$W/err") || die 3 "could not read $FPATH on $BRANCH of $REPO ($(http_status))"
-  sha=$(printf '%s' "$meta" | jq -r 'if type == "object" then (.sha // "") else "" end' 2>/dev/null)
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die 3 "no blob sha for $FPATH on $BRANCH of $REPO"
-  gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" -H 'Accept: application/vnd.github.raw' > "$W/cur" 2>"$W/err" || die 3 "could not read the content of $FPATH ($(http_status))"
-  [ "$(git hash-object "$W/cur")" = "$sha" ] || die 3 "the content read does not match its blob sha (a partial read): nothing sent"
+  # The sha and the content are two reads: another lane's write can land between them (12-19 09:1x, 4 of 8 marks died
+  # here). A mismatch reads BOTH again, three reads in all; still no match is 3 (a partial read, or main kept changing).
+  local reads=0
+  while :; do
+    reads=$((reads + 1))
+    meta=$(gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" 2>"$W/err") || die 3 "could not read $FPATH on $BRANCH of $REPO ($(http_status))"
+    sha=$(printf '%s' "$meta" | jq -r 'if type == "object" then (.sha // "") else "" end' 2>/dev/null)
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die 3 "no blob sha for $FPATH on $BRANCH of $REPO"
+    gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" -H 'Accept: application/vnd.github.raw' > "$W/cur" 2>"$W/err" || die 3 "could not read the content of $FPATH ($(http_status))"
+    [ "$(git hash-object "$W/cur")" = "$sha" ] && return 0
+    [ "$reads" -lt 3 ] || die 3 "the content read does not match its blob sha after $reads reads (a partial read, or main kept changing): nothing sent"
+  done
 }
 put_main() {  # one PUT of $W/new over blob $sha; 0 written, 1 stale (read again); anything else ends the run
   base64 -w0 "$W/new" > "$W/b64" || die 3 "encoding failed"
