@@ -820,6 +820,10 @@ for pid, cmd, raw in all_panes:
             print(f"skip {pid}: typed input {v['typed'][:40]!r}")
         walled.append((name, kind + "typed text in its box"))
         continue
+    if pane_state(raw)[3] == "queued":   # input waits behind a turn: the Ctrl-U below would wipe it (as the seat-wall path)
+        if DRY: print(f"skip {pid}: input queued behind a turn")
+        walled.append((name, kind + "input is queued behind a turn: not typed into"))
+        continue
     collapsed = v["collapsed"]
     wait = None if failover else reset_wait(collapsed)
     # a quota notice names its own reset, and gets 30 s of grace on top, held at most LONG_WAIT_CAP before the proxy
@@ -887,8 +891,9 @@ for pid, cmd, raw in all_panes:
     # 2. Look at the pane AGAIN, now. The first capture is as old as the walk over every other pane and the quota
     #    call: someone may have typed, a dialog may have opened, the agent may be working. Only a pane that still
     #    shows the SAME stall, an empty box, no dialog and no work gets a key.
-    again = look(capture(pid))
-    if (again is None or again["kind"] != v["kind"] or again["collapsed"] != collapsed or again["context"] != v["context"]
+    again_raw = capture(pid)
+    again = look(again_raw)
+    if (again is None or pane_state(again_raw)[3] == "queued" or again["kind"] != v["kind"] or again["collapsed"] != collapsed or again["context"] != v["context"]
             or again["working"] or again["above"] or again["dialog"] or again["typed"] or turn_mark(pid) != mark):
         log(f"skip {pid}: the pane changed between the first look and the send; no key sent")
         walled.append((name, kind + "changed while being looked at: left alone, looked at again next run"))
