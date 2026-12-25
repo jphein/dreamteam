@@ -8,6 +8,8 @@
 #   PERTURB_SHARD=k/n runs every n-th mutant from the k-th (0-based), for parallel runs; PERTURB_CHECK_ONLY=1 only
 #   checks that each mutation applies (no copy, no suite); PERTURB_BASE_H=1 adds the heavy-run baseline.
 set -uo pipefail
+# source is always what runs: no mutant may load a previous one's .pyc (tests/test-perturb-bytecode.sh, friction row 537)
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lcp.XXXXXX") || exit 2
 trap 'chmod -R u+rwx -- "$T" 2>/dev/null; rm -rf -- "$T"' EXIT
