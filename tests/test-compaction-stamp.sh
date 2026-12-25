@@ -412,34 +412,36 @@ STUB_HANG_ROSTER=1 hrun "$TMP/hang-all" "$(ev PostCompact sid-T4 "$P")"
 STUB_HANG_ROSTER=1 hrun "$TMP/hang-all" "$(ev SessionStart sid-T5 "$P" compact)"; ctx
 [ -e "$MARK/roster" ] && [ "$RC" = 0 ] && [ "$MS" -lt 8000 ] && [ "$(nlines)" = 4 ] \
   && ok "all hung, SessionStart: the checklist printed inside 8 s (${MS} ms)" || bad "all hung SessionStart: rc $RC ${MS} ms marks [$(ls "$MARK")] [$C]"
-# the stamp is on the same deadline: with a 500 ms budget, a stamp whose tmux lookup hangs or whose hostname lookup hangs
-# ends in time, and PostCompact prints inside the budget plus 700 ms. That timing alone cannot show the tmux lookup's own
+# the stamp is on the same deadline: with a 3000 ms budget, a stamp whose tmux lookup hangs or whose hostname lookup hangs
+# ends in time, and PostCompact prints inside the budget plus 700 ms. 3000, not 500: the stamp gets half the time left
+# (about 1.5 s here), so a stamp slow to start on a loaded host still reaches its hung lookup; at 500 it got about 250 ms,
+# and on a loaded host the lookup was never reached (marks []), so the case tested nothing and failed. That timing alone cannot show the tmux lookup's own
 # bound: the launcher's TERM goes to the stamp's process group, which holds the lookup's readers (head, cut) and the
 # script, so the hook returns on time even with the lookup unbounded, and only the lookup (timeout and tmux, a group of
 # their own) is left running. So two more checks: the hung lookup is gone within 300 ms of the hook's return, and run
 # alone (no launcher) with COMPACT_STAMP_DEADLINE_MS 600 ms away the script returns before its own 2 s cap.
-TMUX=x COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/hang-tmux" "$(ev PostCompact sid-T6 "$P")"
-[ -e "$MARK/tmux" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
-  && ok "hung stamp (tmux), 500 ms budget: PostCompact printed inside the budget (${MS} ms)" || bad "hung stamp tmux: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
+TMUX=x COMPACT_GUARD_BUDGET_MS=3000 hrun "$TMP/hang-tmux" "$(ev PostCompact sid-T6 "$P")"
+[ -e "$MARK/tmux" ] && [ "$RC" = 0 ] && [ "$MS" -lt 3700 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
+  && ok "hung stamp (tmux), 3000 ms budget: PostCompact printed inside the budget (${MS} ms)" || bad "hung stamp tmux: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
 for _w in 1 2 3 4 5 6; do stubalive "$MARK/tmux" || break; sleep 0.05; done
 [ -s "$MARK/tmux" ] && ! stubalive "$MARK/tmux" && ok "hung stamp (tmux): the lookup ended by the stamp's deadline, not left running" \
   || bad "tmux lookup left running after the hook: pid [$(cat "$MARK/tmux" 2>&1)] still alive after the hook returned"
 stubsweep "$MARK/tmux"
-COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/hang-hostname" "$(ev PostCompact sid-T7 "$P")"
-[ -e "$MARK/hostname" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
-  && ok "hung stamp (hostname), 500 ms budget: PostCompact printed inside the budget (${MS} ms)" || bad "hung stamp hostname: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
+COMPACT_GUARD_BUDGET_MS=3000 hrun "$TMP/hang-hostname" "$(ev PostCompact sid-T7 "$P")"
+[ -e "$MARK/hostname" ] && [ "$RC" = 0 ] && [ "$MS" -lt 3700 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
+  && ok "hung stamp (hostname), 3000 ms budget: PostCompact printed inside the budget (${MS} ms)" || bad "hung stamp hostname: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
 stubsweep "$MARK/hostname"
 # the same two with the stamp slow to start (a loaded host; a sharded gate, 2026-12-24: "hung stamp tmux: rc 0 837 ms
 # marks []", the stub never reached): the hung lookup must still be reached, and still end by the deadline
-TMUX=x COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/slow-tmux" "$(ev PostCompact sid-T6s "$P")"
-[ -e "$MARK/tmux" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
+TMUX=x COMPACT_GUARD_BUDGET_MS=3000 hrun "$TMP/slow-tmux" "$(ev PostCompact sid-T6s "$P")"
+[ -e "$MARK/tmux" ] && [ "$RC" = 0 ] && [ "$MS" -lt 3700 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
   && ok "slow stamp, hung tmux: the lookup reached, PostCompact printed inside the budget (${MS} ms)" || bad "slow stamp tmux: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
 for _w in 1 2 3 4 5 6; do stubalive "$MARK/tmux" || break; sleep 0.05; done
 [ -s "$MARK/tmux" ] && ! stubalive "$MARK/tmux" && ok "slow stamp, hung tmux: the lookup ended by the stamp's deadline" \
   || bad "slow stamp: tmux lookup [$(cat "$MARK/tmux" 2>&1)] never reached or still alive after the hook returned"
 stubsweep "$MARK/tmux"
-COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/slow-hostname" "$(ev PostCompact sid-T7s "$P")"
-[ -e "$MARK/hostname" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
+COMPACT_GUARD_BUDGET_MS=3000 hrun "$TMP/slow-hostname" "$(ev PostCompact sid-T7s "$P")"
+[ -e "$MARK/hostname" ] && [ "$RC" = 0 ] && [ "$MS" -lt 3700 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
   && ok "slow stamp, hung hostname: the lookup reached, PostCompact printed inside the budget (${MS} ms)" || bad "slow stamp hostname: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
 stubsweep "$MARK/hostname"
 # alone: nothing but COMPACT_STAMP_DEADLINE_MS ends the hung lookup (100 ms before it), so the script returns well under
