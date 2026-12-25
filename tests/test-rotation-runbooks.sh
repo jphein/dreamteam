@@ -19,9 +19,11 @@ mkdir -p "$T/bin" "$T/home" "$T/sessions" "$T/state" "$T/work"; mkdir -m 700 "$T
 cat > "$T/bin/tmux" <<EOS
 #!/bin/sh
 # LATE=<session>: a new window appears there just before a kill. RESPAWN=<pane>: it is respawned just before a kill.
+# LINK=<session>: its first window is linked into lane-x just before a kill, after every read.
 case "\$1" in if-shell | kill-pane | kill-session)
   [ -z "\${LATE:-}" ] || $REAL_TMUX -S $S/s new-window -d -t "\$LATE:" 'exec sleep 600'
-  [ -z "\${RESPAWN:-}" ] || $REAL_TMUX -S $S/s respawn-pane -k -t "\$RESPAWN" 'exec sleep 600' ;;
+  [ -z "\${RESPAWN:-}" ] || $REAL_TMUX -S $S/s respawn-pane -k -t "\$RESPAWN" 'exec sleep 600'
+  [ -z "\${LINK:-}" ] || $REAL_TMUX -S $S/s link-window -d -s "\$LINK:0" -t lane-x:5 2>/dev/null ;;
 esac
 exec $REAL_TMUX -S $S/s -f /dev/null "\$@"
 EOS
@@ -199,6 +201,16 @@ chk "respawned just before the kill: refused, the new process lives" "$rc/$(pane
 # a pane shared with another session is not this session's to kill
 fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; tmux link-window -s lane-x-next:0 -t lane-x:5
 retire lane-x-next "$NEW"; chk "a window linked into another session: refused" "$?/$(panes lane-x-next)" "1/0.0 "
+# linked AFTER the judgement, just before the kill: only the server's own condition can see it
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
+LINK=lane-x-next retire lane-x-next "$NEW"; rc=$?
+chk "a window linked just before the kill: refused, the shared pane lives" "$rc/$(panes lane-x-next)/$(panes lane-x)" "1/0.0 /0.0 5.0 "
+# the start time is field 22 of /proc/PID/stat, after a command name that may hold spaces and parentheses
+odd="$T/a) (b )( c"; printf '#!/bin/sh\nsleep 30\n:\n' > "$odd"; chmod +x "$odd"; "$odd" & op=$!; sleep 0.3
+chk "control: the command name holds spaces and nested parentheses" "$(cat "/proc/$op/comm")" "a) (b )( c"
+chk "the start time is read past such a name" "$(bash -c ". '$LIB' && _rotation_start $op")" \
+  "$(python3 -I -c 'import sys; print(open("/proc/%s/stat" % sys.argv[1]).read().rpartition(")")[2].split()[19])' "$op")"
+kids=$(pgrep -P "$op"); kill "$op" $kids 2>/dev/null; wait "$op" 2>/dev/null
 # the only session on the server: it goes, and the server with it
 fresh; start lane-x-next "$NEW"; retire lane-x-next "$NEW"; chk "the last session of the server: retired" "$?/$(sessions)" "0/"
 
