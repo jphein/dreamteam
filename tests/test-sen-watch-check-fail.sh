@@ -371,22 +371,48 @@ grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-foll
 grep -q 'kill -TERM -- "-\$CF_PID"' "$W" && grep -q 'kill -TERM "\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"
 grep -q 'unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT' "$W" && pass "(7) sen-watch.sh unsets the follower's seams unless in test mode" || fail "(7) sen-watch.sh does not unset the seams"
 # (8) a TERM between the print and the save (friction row 2026-12-18 21:16: watch-once TERMs the follower right after
-# its first line; the save was lost, so the next watch re-announced the fail, and each kill left a state tmp file)
-reset; L 1 $N fail down > "$TMP/in8"
-CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_PAUSE_AFTER_PRINT=1 python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
-for _ in $(seq 1 100); do [ -s "$TMP/o8" ] && break; sleep 0.05; done
-kill -TERM "$bp" 2>/dev/null; wait "$bp"; rc8=$?
+# its first line; the save was lost, so the next watch re-announced the fail, and each kill left a state tmp file).
+# The window is held open by a file, not a delay: CHECK_FAIL_HOLD_AFTER_PRINT=<file> waits (30 s at most) until the
+# file exists. The TERM is sent while the deduper is held there, then the file is made: deterministic on any load.
+hold_wait() { for _ in $(seq 1 200); do [ -s "$1" ] && return 0; sleep 0.05; done; return 1; }
+reset; rm -f "$TMP/go8"; L 1 $N fail down > "$TMP/in8"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
 eq "(8) the line was printed before the TERM" "$(cat "$TMP/o8")" "$(P $N fail down)"
 [ -s "$S" ] && grep -q "$N" "$S" && pass "(8) a TERM between print and save: the state is saved first" || fail "(8) the TERM lost the save (state: $(head -c 100 "$S" 2>/dev/null))"
 eq "(8) no temp file left behind after the TERM" "$(ls -a "$TMP" | grep -c 'state.json.tmp')" "0"
 eq "(8) the deduper still ends by the TERM (143)" "$rc8" "143"
 eq "(8) so the next run does not re-announce it" "$(L 1 $N fail down | feed)" ""
-# (9) temp files of writers that are gone are swept at start; a live writer's file and other names are left alone
+# (8b) TERM, then HUP, both inside the window: the FIRST signal decides how it ends (143, not 129)
+reset; rm -f "$TMP/go8"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; kill -HUP "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
+eq "(8b) TERM then HUP: ends by the first, TERM (143)" "$rc8" "143"
+[ -s "$S" ] && grep -q "$N" "$S" && pass "(8b) and the state is saved" || fail "(8b) TERM then HUP lost the save"
+# (9) the sweep at start removes THIS host's temp files whose writer is gone and that are older than the age floor
+# (10 min; CHECK_FAIL_SWEEP_MIN_AGE in test mode), and old-format <state>.tmp.<pid> files the same way. Kept: another
+# host's file (its pid means nothing here: a shared or NFS state dir), a file younger than the floor, a live pid's file,
+# a name that is not a temp file of ours.
+H=$(python3 -I -c 'import re, socket; print(re.sub(r"[^A-Za-z0-9-]", "_", socket.gethostname().split(".")[0]) or "host")')
 reset; sh -c 'exit 0' & dp=$!; wait "$dp"
-: > "$S.tmp.$dp"; : > "$S.tmp.$$"; : > "$S.tmp.abc"
+for f in "$S.tmp.$H.$dp" "$S.tmp.$dp" "$S.tmp.other-host.$dp" "$S.tmp.$H.$$" "$S.tmp.abc"; do : > "$f"; touch -d '-20 minutes' "$f"; done
+: > "$S.tmp.$H.1$dp"; sh -c 'exit 0' & dq=$!; wait "$dq"; mv "$S.tmp.$H.1$dp" "$S.tmp.$H.$dq"   # young (now), writer gone
 L 1 $N ok fine | feed >/dev/null
-[ ! -e "$S.tmp.$dp" ] && pass "(9) a dead writer's temp file is swept at start" || fail "(9) a dead writer's temp file stayed"
-[ -e "$S.tmp.$$" ] && [ -e "$S.tmp.abc" ] && pass "(9) a live writer's temp file and a non-pid name are kept" || fail "(9) a live writer's or a non-pid temp file was removed"
+[ ! -e "$S.tmp.$H.$dp" ] && pass "(9) this host's old temp file of a gone writer is swept" || fail "(9) this host's old dead-writer temp file stayed"
+[ ! -e "$S.tmp.$dp" ] && pass "(9) an old-format old temp file of a gone writer is swept" || fail "(9) the old-format dead-writer temp file stayed"
+[ -e "$S.tmp.other-host.$dp" ] && pass "(9) another host's temp file is kept (a pid probed here says nothing about it)" || fail "(9) another host's temp file was removed"
+[ -e "$S.tmp.$H.$dq" ] && pass "(9) a temp file younger than the age floor is kept" || fail "(9) a young temp file was removed"
+[ -e "$S.tmp.$H.$$" ] && [ -e "$S.tmp.abc" ] && pass "(9) a live pid's temp file and a non-pid name are kept" || fail "(9) a live pid's or a non-pid temp file was removed"
+# (9b) a REAL concurrent writer: A holds inside its save (its temp file written, not yet renamed; CHECK_FAIL_HOLD_IN_SAVE),
+# B starts with the age floor at 0 and sweeps; A's file must survive and A must finish its save
+reset; rm -f "$TMP/go9"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go9" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o9" 2>"$TMP/e9" & pa=$!
+for _ in $(seq 1 200); do ls "$S".tmp.* >/dev/null 2>&1 && break; sleep 0.05; done
+held=$(ls "$S".tmp.* 2>/dev/null | head -n 1)
+: | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_SWEEP_MIN_AGE=0 python3 -I "$D" "$S" 2>/dev/null
+[ -n "$held" ] && [ -e "$held" ] && pass "(9b) a live writer's temp file, mid-save, survives another deduper's sweep" || fail "(9b) the live writer's temp file was swept (held=[$held])"
+: > "$TMP/go9"; wait "$pa"; rca=$?
+[ "$rca" = 0 ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(9b) and that writer then finishes its save" || fail "(9b) the held writer did not finish (rc=$rca)"
 reset
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
 grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"

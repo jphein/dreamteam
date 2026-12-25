@@ -45,7 +45,8 @@ KNOWN GAPS (documented, not fixed; this is a watch, not a ledger):
 A state lock that cannot be taken (ENOLCK, EOPNOTSUPP) is one stderr line and the run goes on without it. A state file that
 is saved fine but cannot be read back (an odd umask) is replaced, for decisions, by this process's own last state.
 Test seams (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 exits between print and save;
-CHECK_FAIL_PAUSE_AFTER_PRINT=<secs> sleeps there (a signal lands between print and save);
+CHECK_FAIL_HOLD_AFTER_PRINT=<file> waits there until <file> exists (30 s at most: a signal lands between print and
+save); CHECK_FAIL_HOLD_IN_SAVE=<file> waits the same way inside save(), the temp file written and not yet renamed;
 CHECK_FAIL_FAULT_LOCK=1 makes the lock call fail.
 """
 import datetime, errno, fcntl, hashlib, json, os, re, signal, sys, time
@@ -143,12 +144,23 @@ def sweep_tmp(path):
             pass
 
 
+def _hold(var):
+    """Test seam (CHECK_FAIL_TEST_MODE=1 only): wait until the file named by $var exists, 30 s at most."""
+    f = os.environ.get(var) if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' else None
+    if not f:
+        return
+    end = time.monotonic() + 30
+    while not os.path.exists(f) and time.monotonic() < end:
+        time.sleep(0.02)
+
+
 def save(path, state):
     global _unwritable
     tmp = '%s.tmp.%d' % (path, os.getpid())
     try:
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(state, f)
+        _hold('CHECK_FAIL_HOLD_IN_SAVE')        # test seam: the temp file is written, not yet renamed
         os.replace(tmp, path)
         _unwritable = False
         return True
@@ -246,8 +258,7 @@ def handle(path, lockf, line):
             _seen.setdefault(name, set()).add(dig)
             if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT') == '1':
                 os._exit(9)
-            if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_PAUSE_AFTER_PRINT'):
-                time.sleep(float(os.environ['CHECK_FAIL_PAUSE_AFTER_PRINT']))   # test seam: a signal lands here
+            _hold('CHECK_FAIL_HOLD_AFTER_PRINT')    # test seam: a signal lands here
         _last = state
         if save(path, state):
             _eff.clear()
