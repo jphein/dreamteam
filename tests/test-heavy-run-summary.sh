@@ -20,6 +20,7 @@ export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MIN_FREE_GB
 export HEAVY_RUN_SLOTS=1 HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_HOSTS="gate-a gate-b" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MIN_FREE_GB=0
+export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
 export HEAVY_RUN_CONFIG="$T/no-config.json"
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
 L="$T/logs/run.log"; mkdir -p "$T/logs"

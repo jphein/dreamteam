@@ -20,7 +20,7 @@
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
 # Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH, or behind a mise shim with no version set (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
-# acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
+# acquired in time, or over the ADMISSION CAP to the end of --wait · 22 usage (also a bad admission or hold knob, also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
 # SUMMARY (Sen 2026-12-23 10:3x, Flow 1e52c57e: a lane's pane went 0% -> 61% of its context in 38 min of three gates):
@@ -125,6 +125,26 @@
 #   old place. The wait is said once and named in every waiting line and --probe; 75 with CMD not run when the floor
 #   never holds inside --wait. The floor is read again once the lock is taken; under it the lock is let go at once.
 #   --probe --small says busy below it. HEAVY_RUN_MEMINFO (default /proc/meminfo) is where it reads.
+# - ADMISSION CAP (Flow ad0149a0, 2026-12-25: three gate hosts reached a 1-min load of 33-69, because a job was
+#   admitted by its own class's slots alone, blind to jobs started any other way and to the other classes' units):
+#   every class (heavy, small, long) starts only while this host's 1-min load is under HEAVY_RUN_MAX_LOAD (decimal;
+#   default 1.5 x nproc) AND fewer than HEAVY_RUN_MAX_PAYLOAD (whole number; default 6) heavy-run units have a working
+#   payload, both read by scripts/heavy-run-meter.sh (HEAVY_RUN_METER; its header has the rule for "working"). The
+#   check comes after the queue, with the slot held (so arrival order holds while the host is over; the holder line
+#   says `admitting`), under one host-wide admission lock (HEAVY_RUN_ADMIT_LOCK, default ~/.cache/heavy-admit.lock,
+#   shared by every class). Over the cap: the lock is let go, one line names the reading, and the run sleeps
+#   HEAVY_RUN_ADMIT_POLL seconds (default 30, and never less: a waiter costs CPU), or what is left of --wait, and reads
+#   again. The wait counts against --wait: at the deadline 75, CMD not run (--wait 0: one reading). Under the cap: the
+#   job starts, and the admission lock stays held for HEAVY_RUN_ADMIT_SETTLE seconds more (default 15; 0 = none) by a
+#   sleep of its own, so the next start reads a meter that can see this job (the meter counts a process from its 10th
+#   second). The race bound: one start per host per settle window, whatever the class; a job outside a heavy-run unit
+#   is seen by the load alone, which lags. The meter unreadable (it failed, or its line is not one): over the cap,
+#   said, until it reads or --wait ends. 0 turns a limit off (both 0: no meter, no lock). A knob that is not its shape
+#   is 22 (HEAVY_RUN_MAX_LOAD up to 99999.999, HEAVY_RUN_MAX_PAYLOAD 0-999, HEAVY_RUN_ADMIT_POLL and _SETTLE whole
+#   seconds; HEAVY_RUN_MAX_HOLD, for a heavy job, 0-999999, which used to fall back to 3600 unsaid). --probe and
+#   --queue never read it (--probe is never limited). A --host run is checked on the far host by its own heavy-run:
+#   the run sent there carries HEAVY_RUN_MAX_HOLD, HEAVY_RUN_MAX_LOAD and HEAVY_RUN_MAX_PAYLOAD when they are set here
+#   (friction 2026-12-25 04:26: a granted longer hold was lost over ssh). A --detach unit carries every HEAVY_RUN_*.
 #
 #   heavy-run.sh --queue [--json] [--small | --long]
 #
@@ -414,6 +434,26 @@ MINFREE=$((10#$MINFREE))
 [ "$PROBE" = 0 ] || [ -z "$HOST" ] || { echo "heavy-run: --probe asks this host; it does not go with --host" >&2; exit 22; }
 [ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ] && [ ${#ARTS[@]} = 0 ]; } || { echo "heavy-run: --probe runs nothing; it takes no --detach, --attached or --expect-artifact" >&2; exit 22; }
 [ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] || { echo "heavy-run: --detach and --attached are opposites" >&2; exit 22; }
+# The ADMISSION CAP's knobs (see the header), read once, before any class or host goes its way, so a bad one is 22 for a
+# --host, --detach or capped run too; --probe and --queue never use them.
+AMAXLOAD=""; AMAXPAY=6; APOLL=30; ASETTLE=15; ADMIT=0
+if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ]; then
+  AMAXLOAD=${HEAVY_RUN_MAX_LOAD:-}   # empty: 1.5 x nproc, read from the meter
+  [ -z "$AMAXLOAD" ] || [[ "$AMAXLOAD" =~ ^[0-9]{1,5}(\.[0-9]{1,3})?$ ]] || { echo "heavy-run: HEAVY_RUN_MAX_LOAD must be a load (0-99999.999; 0 = no load limit): $(clean "$AMAXLOAD" 20)" >&2; exit 22; }
+  AMAXPAY=${HEAVY_RUN_MAX_PAYLOAD:-6}
+  [[ "$AMAXPAY" =~ ^[0-9]{1,3}$ ]] || { echo "heavy-run: HEAVY_RUN_MAX_PAYLOAD must be a whole number (0-999; 0 = no payload limit): $(clean "$AMAXPAY" 20)" >&2; exit 22; }
+  AMAXPAY=$((10#$AMAXPAY))
+  APOLL=${HEAVY_RUN_ADMIT_POLL:-30}
+  [[ "$APOLL" =~ ^[0-9]{1,5}$ ]] || { echo "heavy-run: HEAVY_RUN_ADMIT_POLL must be whole seconds: $(clean "$APOLL" 20)" >&2; exit 22; }
+  APOLL=$((10#$APOLL)); [ "$APOLL" -ge 30 ] || APOLL=30   # never under 30 s: each waiter costs CPU
+  ASETTLE=${HEAVY_RUN_ADMIT_SETTLE:-15}
+  [[ "$ASETTLE" =~ ^[0-9]{1,3}$ ]] || { echo "heavy-run: HEAVY_RUN_ADMIT_SETTLE must be whole seconds (0-999): $(clean "$ASETTLE" 20)" >&2; exit 22; }
+  ASETTLE=$((10#$ASETTLE))
+  if [ "$CLASS" = heavy ] && ! [[ "${HEAVY_RUN_MAX_HOLD:-3600}" =~ ^[0-9]{1,6}$ ]]; then
+    echo "heavy-run: HEAVY_RUN_MAX_HOLD must be whole seconds (0-999999; 0 = no cap): $(clean "$HEAVY_RUN_MAX_HOLD" 20)" >&2; exit 22; fi
+  # on unless both limits are 0 ("0.0" is 0 too)
+  if [ "$AMAXPAY" != 0 ] || [ -z "$AMAXLOAD" ] || awk -v m="$AMAXLOAD" 'BEGIN { exit !(m > 0) }'; then ADMIT=1; fi
+fi
 GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
 LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane's own host: --small runs there (see the header)
 # Both lists, an explicit --host and this host's name are read here, once, before any class goes its way (a heavy job,
@@ -623,6 +663,11 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
+  # the hold cap and the admission limits set here go with the run (friction 2026-12-25 04:26); ssh carries no
+  # environment, so without this the far side applied its own defaults. Each was checked above (a bad one is 22).
+  for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do
+    [ -z "${!v:-}" ] || run="$run && export $v=$(q "${!v}")"
+  done
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
   run="$run --"
@@ -993,10 +1038,56 @@ if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
 fi
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
 [ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
-t_run=$SECONDS; w_in=$((t_run - t_in))
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
+# The ADMISSION CAP (see the header): with the slot held, under the host-wide admission lock (fd 8), read the meter;
+# over the cap, let the lock go, say the reading, sleep APOLL (or what is left of --wait) and read again.
+if [ "$ADMIT" = 1 ]; then
+  tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
+  printf 'who=%s host=%s class=%s %s slot=%s/%s admitting cwd=%s cmd=%s\n' "$(clean "$WHO" 64)" "$(clean "$(hostname -s 2>/dev/null || hostname)" 64)" "$CLASS" "$tok" "$SLOT" "$SLOTS" "$(clean "$PWD" 160)" "$(clean "$*" 200)" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
+  trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+  ALOCK=${HEAVY_RUN_ADMIT_LOCK:-$HOME/.cache/heavy-admit.lock}
+  METER=${HEAVY_RUN_METER:-$(dirname -- "$(readlink -f -- "$0")")/heavy-run-meter.sh}
+  if [ -L "$ALOCK" ] || { [ -e "$ALOCK" ] && [ ! -f "$ALOCK" ]; }; then
+    echo "heavy-run: $(clean "$ALOCK" 160) is not a regular file; refusing to lock through it; CMD not run" >&2; jobrec 22 $((SECONDS - t_in)) 0 "$@"; exit 22; fi
+  mkdir -p -- "$(dirname -- "$ALOCK")" 2>/dev/null
+  exec 8>>"$ALOCK" || { echo "heavy-run: cannot open $(clean "$ALOCK" 160); CMD not run" >&2; jobrec 22 $((SECONDS - t_in)) 0 "$@"; exit 22; }
+  us_s() { printf '%s.%06d' "$(($1 / 1000000))" "$(($1 % 1000000))"; }   # microseconds as fractional seconds
+  admit() {   # 0: under the cap, fd 8 holding the admission lock; 1: not within --wait (said)
+    local rd rc p l np lim over reading s
+    while :; do
+      if ! flock -n 8; then   # another start's reading or settle: wait for it, never past the deadline
+        s=$(left_us)
+        if [ "$s" -le 0 ] || ! flock -w "$(us_s "$s")" 8 || ! before_dl; then
+          flock -u 8 2>/dev/null
+          echo "heavy-run: admission: the admission lock ($(clean "$ALOCK" 160)) was held by other starts to the ${WAIT}s deadline; CMD not run" >&2; return 1
+        fi
+      fi
+      rd=$(timeout -k 2 20 bash "$METER" 2>&1); rc=$?
+      over=0
+      if [ "$rc" = 0 ] && [[ "$rd" =~ ^payload=([0-9]{1,4})\ load=([0-9]{1,6}(\.[0-9]{1,3})?)\ nproc=([1-9][0-9]{0,4})$ ]]; then
+        p=$((10#${BASH_REMATCH[1]})); l=${BASH_REMATCH[2]}; np=${BASH_REMATCH[4]}
+        lim=$AMAXLOAD; [ -n "$lim" ] || lim=$(awk -v n="$np" 'BEGIN { printf "%.1f", 1.5 * n }')
+        reading="load $l (limit $lim${AMAXLOAD:+, HEAVY_RUN_MAX_LOAD}${AMAXLOAD:- = 1.5 x $np cpus}), $p working heavy-run units (limit $AMAXPAY)"
+        if awk -v l="$l" -v m="$lim" 'BEGIN { exit !(m > 0 && l >= m) }'; then over=1; fi
+        if [ "$AMAXPAY" != 0 ] && [ "$p" -ge "$AMAXPAY" ]; then over=1; fi
+      else
+        over=1; reading="the meter cannot read (rc $rc: $(clean "$(head -n 1 <<< "$rd")" 160)), counted as over"
+      fi
+      [ "$over" = 1 ] || return 0   # under the cap: fd 8 stays held for the settle
+      flock -u 8
+      [ "$WAIT" -gt 0 ] || { echo "heavy-run: admission: ${MYID:-this host} over the cap: $reading; not waiting (--wait 0); CMD not run" >&2; return 1; }
+      before_dl || { echo "heavy-run: admission: ${MYID:-this host} still over the cap at the ${WAIT}s deadline: $reading; CMD not run" >&2; return 1; }
+      s=$(left_us); [ "$s" -le $((APOLL * 1000000)) ] || s=$((APOLL * 1000000))
+      echo "heavy-run: admission: ${MYID:-this host} over the cap: $reading; reading again in $(us_s "$s" | sed 's/\.\?0*$//')s (HEAVY_RUN_MAX_LOAD, HEAVY_RUN_MAX_PAYLOAD)" >&2
+      sleep "$(us_s "$s")" 9>&- 8>&-
+      before_dl || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the ${WAIT}s deadline: $reading; CMD not run" >&2; return 1; }
+    done
+  }
+  admit || { exec 8>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+fi
+t_run=$SECONDS; w_in=$((t_run - t_in))
 HOLDMAX=0
 if [ "$CLASS" = heavy ]; then HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=3600; HOLDMAX=$((10#$HOLDMAX)); fi
 capw=""; [ "$HOLDMAX" = 0 ] || capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"
@@ -1028,6 +1119,12 @@ if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
+# The admission settle (see ADMISSION CAP in the header): a sleep of ours holds the admission lock ASETTLE s past the
+# start, so the next start's meter can see this job; then the lock leaves this wrapper, and the job never gets fd 8.
+if [ "$ADMIT" = 1 ]; then
+  if [ "$ASETTLE" != 0 ]; then sleep "$ASETTLE" 9>&- </dev/null >/dev/null 2>&1 & fi
+  exec 8>&-
+fi
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
   env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &
