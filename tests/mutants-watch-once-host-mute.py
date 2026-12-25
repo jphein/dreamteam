@@ -7,7 +7,13 @@ H15 (xreview #678 r2): the shape check is NOT equivalent to the round trip over 
 GNU date writes an expanded year with a sign (+99999-01-01), so the round trip refuses 99999-01-01 by itself here, but a
 date that writes it unsigned would pass it; case 53 stands one in with a PATH stub, so only the shape check refuses it.
 H2 asserts the LOAD-time expiry through what only that guard controls: an expired record is never loaded, so its down
-line alerts with no "expired" note (5, 18) and a drop leaves the record in the file (36)."""
+line alerts with no "expired" note (5, 18) and a drop leaves the record in the file (36).
+Attribution (xreview #678 r3): a kill is not always the named destruction. H32 drops the file check of hm_link_refused,
+but hm_keep_lines refuses a link by itself, so no rewrite goes through the link: case 37 kills it on the missing
+"symlink" diagnostic, and so does case 43 (named "-diagnostic" for that). H35 drops the check under the lock: case 43 (a swapped FILE) dies
+on its diagnostic for the same reason; case 44 (a swapped DIRECTORY) is the rewrite only that check stops. H49 drops
+BOTH file refusals, so a rewrite through a symlinked file really happens, and cases 37 and 43 kill it on bytes (the link
+replaced). H30 (no lock) also fails the handshakes of 41, 43 and 44 (no waiter in that run's own tree)."""
 import sys
 
 M = [
@@ -32,7 +38,7 @@ M = [
     ("H16-muted-line-not-on-stderr", "    printf '%s (muted)\\n' \"$1\" >&2\n    return 0", "    return 0"),
     ("H17-no-host-summary", 'hmuted_summary\n[ "$said"', '[ "$said"'),
     ("H18-comments-dropped-on-rewrite", '    HM_KEEP+=("$l")\n', '    [[ $l == \\#* ]] || HM_KEEP+=("$l")\n'),
-    ("H19-every-host-record-dropped", 'hm_parse "$l" && [[ $1 == *" $PH "* ]] && continue', 'hm_parse "$l" && continue'),
+    ("H19-every-host-record-dropped", '    if hm_parse "$l" && [[ $1 == *" $PH "* ]]; then', '    if hm_parse "$l"; then'),   # repointed r3
     ("H20-temp-failure-silent", '|| { hm_fail "cannot create a temp file beside it" "$2"; return 0; }', '|| { return 0; }'),
     ("H21-end-check-ignores-last-down",
      '[ $((CLK_S - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ] && gone+=', '[ $((CLK_S - RUN_START)) -gt "$HOST_GAP" ] && gone+='),
@@ -49,12 +55,12 @@ M = [
      '  if ! { exec {lk}<"$dir"; } 2>/dev/null; then'),
     ("H31-read-before-the-lock", '  if ! hm_keep_lines "$2" || [ "$HOST_FAULT" = read ]; then', '  if [ "$HOST_FAULT" = read ]; then',
      '  hm_link_refused "$dir" "$drop" && return 0\n  if ! { exec', '  hm_link_refused "$dir" "$drop" && return 0\n  hm_keep_lines "$drop"\n  if ! { exec'),
-    ("H32-symlinked-file-rewritten", '  [ -L "$hmute_file" ] || [ -L "$1" ] || return 1', '  [ -L "$1" ] || return 1'),
+    ("H32-file-symlink-diagnostic-lost", '  [ -L "$hmute_file" ] || [ -L "$1" ] || return 1', '  [ -L "$1" ] || return 1'),
     ("H33-symlinked-dir-rewritten", '  [ -L "$hmute_file" ] || [ -L "$1" ] || return 1', '  [ -L "$hmute_file" ] || return 1'),
     ("H34-words-after-the-date-understood", '[[ -n $a && $a != \\#* && ( -z $c || $c == \\#* ) ]] || return 1',
      '[[ -n $a && $a != \\#* ]] || return 1'),
     # --- xreview #678 r2 ---
-    ("H35-no-symlink-check-under-the-lock", '  hm_link_refused "$1" "$2" && return 0   # again under the lock', '  :   # again under the lock'),
+    ("H35-no-symlink-check-under-the-lock-dir-swap", '  hm_link_refused "$1" "$2" && return 0   # again under the lock', '  :   # again under the lock'),
     ("H36-read-failure-ignored", '  if ! hm_keep_lines "$2" || [ "$HOST_FAULT" = read ]; then',
      '  hm_keep_lines "$2"\n  if false; then'),
     ("H37-nul-file-read-for-the-rewrite", '  hm_no_nul || return 1\n  data=', '  data='),
@@ -70,6 +76,12 @@ M = [
     ("H44-last-line-always-terminated", '  [ "$HM_TAIL_NL" = 1 ] || out=${out%$\'\\n\'}   # an unterminated', '  :   # an unterminated'),
     ("H45-nul-file-loaded", '    if hm_no_nul; then\n      while', '    if true; then\n      while'),
     ("H46-lock-failure-silent", '    hm_fail "cannot lock $dir within ${HOST_LOCK_SECS}s" "$drop"', '    :'),
+    # --- xreview #678 r3 ---
+    ("H47-removed-unterminated-record-drops-a-newline",
+     '      [ "$i" -eq $((n - 1)) ] && HM_TAIL_NL=1   # the unterminated', '      :   # the unterminated'),
+    ("H48-mode-copy-failure-misnamed", 'hm_fail "cannot give the temp file its mode"', 'hm_fail "cannot read it whole"'),
+    ("H49-both-file-symlink-refusals-removed", '  [ -L "$hmute_file" ] || [ -L "$1" ] || return 1', '  [ -L "$1" ] || return 1',
+     '  [ -f "$hmute_file" ] && [ ! -L "$hmute_file" ] || return 1', '  [ -f "$hmute_file" ] || return 1'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

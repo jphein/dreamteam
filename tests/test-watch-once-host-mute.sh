@@ -211,30 +211,52 @@ STUB_LINES="$T/lines" SEN_WATCH_STATE="$S" SEN_WATCH_MUTED_FILE=/nonexistent tim
   bash -c 'ln -s "$1" "$2.tmp.$$"; exec bash "$3" sen' _ "$T/victim" "$S/$MF" "$R/scripts/watch-once.sh" > "$T/out" 2> "$T/err"; echo $? > "$T/rc"
 chk "39: a pre-placed symlink at the old temp name and its target are untouched" '[ "$(out)" = "$SQ" ] && [ "$(cat "$T/victim")" = victim ] && [ ! -L "$S/$MF" ] && [ ! -s "$S/$MF" ] && ls "$S" | grep -q "\.tmp\."'
 
-# Handshakes for the lock cases (xreview #678 r2: no fixed sleeps). holder DIR TAG takes the directory lock, then touches
-# $T/TAG.ready, waits for $T/TAG.go, runs $T/TAG.do if there is one (still holding the lock) and exits. waitfor polls a
-# marker; waiting_flock N polls for a `flock -w N <fd>` process, the rewrite waiting for the lock. All bounded (10 s).
+# Handshakes for the lock cases (xreview #678 r2, r3: no fixed sleeps, and a handshake that fails is a failed check).
+# holder DIR TAG takes the directory lock, touches $T/TAG.ready, waits for $T/TAG.go, runs $T/TAG.do if there is one
+# (still holding the lock) and exits; HS is "ok" once the ready marker is there, else "holder". waiter_of PID N is 0 when a
+# DESCENDANT of PID (this run's own process tree, never another watch) is `flock -w N <fd>`: the rewrite waiting for the
+# lock. lockcase TAG DIR runs the watch over $SQ behind holder TAG, checks the waiter, then releases the holder and reaps
+# both whatever happened; HS ends "ok" or names the handshake that failed. All waits bounded (10 s; the run's own 30 s).
 waitfor() { local i; for i in $(seq 1 200); do [ -e "$1" ] && return 0; sleep 0.05; done; return 1; }
 holder() {
   flock "$1" sh -c 'touch "$1.ready"; until [ -e "$1.go" ]; do sleep 0.05; done; [ -f "$1.do" ] && sh "$1.do"; exit 0' _ "$T/$2" &
-  HP=$!; waitfor "$T/$2.ready" || echo "holder $2 never took the lock"
+  HP=$!; if waitfor "$T/$2.ready"; then HS=ok; else HS=holder; fi
 }
-waiting_flock() { local i; for i in $(seq 1 200); do pgrep -f "^flock -w $1 [0-9]+\$" >/dev/null && return 0; sleep 0.05; done; return 1; }
+descendants() { local c; for c in $(cat /proc/"$1"/task/*/children 2>/dev/null); do echo "$c"; descendants "$c"; done; }
+waiter_of() {
+  local i p c
+  for i in $(seq 1 200); do
+    for p in $(descendants "$1"); do
+      c=$(tr '\0' ' ' < /proc/"$p"/cmdline 2>/dev/null)
+      [[ $c =~ ^flock\ -w\ $2\ [0-9]+\ $ ]] && return 0
+    done
+    sleep 0.05
+  done
+  return 1
+}
+release() {   # release TAG RUNPID: let the holder go (killed if it never took the lock), then reap it and the run
+  touch "$T/$1.go"; [ "$HS" = holder ] && kill "$HP" 2>/dev/null
+  [ -n "$2" ] && wait "$2"; wait "$HP" 2>/dev/null
+}
+lockcase() {
+  local rp
+  holder "$2" "$1"
+  ( E=(WATCH_ONCE_HOST_LOCK_SECS=17); run "$2" "$SQ" ) & rp=$!
+  if [ "$HS" = ok ] && ! waiter_of "$rp" 17; then HS=waiter; fi
+  release "$1" "$rp"
+}
 # 40. a held lock (the deterministic failure, root or not): the rewrite waits WATCH_ONCE_HOST_LOCK_SECS, gives up, says
 #     so, and leaves the file as it was; the line is still printed. The holder is released after the run
 S=$(newstate s40); printf 'hostA 2030-06-20\n' > "$S/$MF"
 holder "$S" h40
-E=(WATCH_ONCE_HOST_LOCK_SECS=1); run "$S" "$SQ"; E=(); touch "$T/h40.go"; wait "$HP"
-chk "40: a held lock: no rewrite, and the log line says so" '[ "$(out)" = "$SQ" ] && grep -q "cannot lock" "$T/err" && grep -q "not rewritten" "$T/err" && [ "$(cat "$S/$MF")" = "hostA 2030-06-20" ]'
+E=(WATCH_ONCE_HOST_LOCK_SECS=1); run "$S" "$SQ"; E=(); release h40 ""
+chk "40: a held lock: no rewrite, and the log line says so" '[ "$HS" = ok ] && [ "$(out)" = "$SQ" ] && grep -q "cannot lock" "$T/err" && grep -q "not rewritten" "$T/err" && [ "$(cat "$S/$MF")" = "hostA 2030-06-20" ]'
 # 41. the supported procedure: a writer that takes the directory lock adds a record while the rewrite waits for it; the
 #     rewrite re-reads under the lock, so the record survives
 S=$(newstate s41); printf 'hostA 2030-06-20\n' > "$S/$MF"
 printf 'printf "hostC 2030-06-22\\n" >> %q\n' "$S/$MF" > "$T/h41.do"
-holder "$S" h41
-( E=(WATCH_ONCE_HOST_LOCK_SECS=17); run "$S" "$SQ" ) & RP=$!
-waiting_flock 17 || echo "the rewrite never waited for the lock"
-touch "$T/h41.go"; wait "$RP"; wait "$HP"
-chk "41: a record added under the lock while the rewrite waits survives" '[ "$(out)" = "$SQ" ] && [ "$(cat "$S/$MF")" = "hostC 2030-06-22" ]'
+lockcase h41 "$S"
+chk "41: a record added under the lock while the rewrite waits survives" '[ "$HS" = ok ] && [ "$(out)" = "$SQ" ] && [ "$(cat "$S/$MF")" = "hostC 2030-06-22" ]'
 # 42. a temp file that cannot be made (root or not: a mute file named with 250 characters leaves no room for mktemp's 7
 #     more, over NAME_MAX) is named on stderr, the file is left as it was and the line is still printed
 S=$(newstate s42); LONG="$S/$(printf 'm%.0s' $(seq 1 250))"; printf 'hostA 2030-06-20\n' > "$LONG"
@@ -243,28 +265,25 @@ chk "42: a temp file that cannot be made is named and leaves the file as it was"
 
 # --- xreview #678 r2 ---------------------------------------------------------------------------------------------
 # 43-44. the symlink check again UNDER the lock: a writer swaps in a symlink for the file (43) or the state dir (44)
-#     while the rewrite waits; once it holds the lock the rewrite refuses, and the link and its target are untouched
+#     while the rewrite waits; once it holds the lock the rewrite refuses, and the link and its target are untouched.
+#     For the file, the re-read's own refusal of a link (hm_keep_lines) also stops the rewrite, so 43's bytes hold
+#     without the second check and only its "symlink" diagnostic shows it; 44 is the case only that check protects
 S=$(newstate s43); printf 'hostA 2030-06-20\n' > "$S/$MF"; printf 'hostA 2030-06-20\n' > "$T/real43"
 printf 'rm -f %q; ln -s %q %q\n' "$S/$MF" "$T/real43" "$S/$MF" > "$T/h43.do"
-holder "$S" h43
-( E=(WATCH_ONCE_HOST_LOCK_SECS=17); run "$S" "$SQ" ) & RP=$!
-waiting_flock 17 || echo "the rewrite never waited for the lock"
-touch "$T/h43.go"; wait "$RP"; wait "$HP"
-chk "43: a file swapped for a symlink while the rewrite waits is not rewritten" '[ "$(out)" = "$SQ" ] && [ -L "$S/$MF" ] && [ "$(cat "$T/real43")" = "hostA 2030-06-20" ] && grep -q "symlink" "$T/err"'
+lockcase h43 "$S"
+chk "43: a file swapped for a symlink while the rewrite waits is not rewritten" '[ "$HS" = ok ] && [ "$(out)" = "$SQ" ] && [ -L "$S/$MF" ] && [ "$(cat "$T/real43")" = "hostA 2030-06-20" ] && grep -q "symlink" "$T/err"'
 S=$(newstate s44); printf 'hostA 2030-06-20\n' > "$S/$MF"
 printf 'mv %q %q; ln -s %q %q\n' "$S" "$S.real" "$S.real" "$S" > "$T/h44.do"
-holder "$S" h44
-( E=(WATCH_ONCE_HOST_LOCK_SECS=17); run "$S" "$SQ" ) & RP=$!
-waiting_flock 17 || echo "the rewrite never waited for the lock"
-touch "$T/h44.go"; wait "$RP"; wait "$HP"
-chk "44: a state dir swapped for a symlink while the rewrite waits is not rewritten" '[ "$(out)" = "$SQ" ] && [ -L "$S" ] && [ "$(cat "$S.real/$MF")" = "hostA 2030-06-20" ] && grep -q "symlink" "$T/err"'
+lockcase h44 "$S"
+chk "44: a state dir swapped for a symlink while the rewrite waits is not rewritten" '[ "$HS" = ok ] && [ "$(out)" = "$SQ" ] && [ -L "$S" ] && [ "$(cat "$S.real/$MF")" = "hostA 2030-06-20" ] && grep -q "symlink" "$T/err"'
 
 # 45-48. each step of the rewrite failing (WATCH_ONCE_HOST_FAULT: after the read, the mode copy, the write, the rename):
-#     the original bytes are kept, stderr names the step, and no temp file is left
+#     the original bytes are kept, stderr names THAT step, and no temp file is left
+declare -A STEP=([read]="cannot read it whole" [chmod]="cannot give the temp file its mode" [write]="cannot write the temp file" [mv]="cannot rename the temp file over it")
 n=45; for f in read chmod write mv; do
-  S=$(newstate "s$n"); printf 'hostA 2030-06-20\n# keep\n' > "$S/$MF"; cp "$S/$MF" "$T/orig$n"
+  S=$(newstate "s$n"); printf 'hostA 2030-06-20\n# keep\n' > "$S/$MF"; cp "$S/$MF" "$T/orig$n"; W=${STEP[$f]}
   E=(WATCH_ONCE_HOST_FAULT=$f); run "$S" "$SQ"; E=()
-  chk "$n: a failure at the $f step keeps the original, names it and leaves no temp file" '[ "$(out)" = "$SQ" ] && cmp -s "$S/$MF" "$T/orig'$n'" && grep -q "not rewritten" "$T/err" && [ "$(ls "$S" | grep -c "^$MF\.")" = 0 ]'
+  chk "$n: a failure at the $f step keeps the original, names that step and leaves no temp file" '[ "$(out)" = "$SQ" ] && cmp -s "$S/$MF" "$T/orig'$n'" && grep -qF "watch-once: $W" "$T/err" && [ "$(grep -c "not rewritten" "$T/err")" = 1 ] && [ "$(ls "$S" | grep -c "^$MF\.")" = 0 ]'
   n=$((n+1))
 done
 
@@ -292,6 +311,19 @@ printf '#!/bin/sh\ncase "$*" in "-d 99999-01-01 +%%F") echo 99999-01-01 ;; *) ex
 S=$(newstate s53); printf 'hostA 99999-01-01\n' > "$S/$MF"
 E=(PATH="$T/datebin:$PATH"); run "$S" "$DA" "$MARK"; E=()
 chk "53: an expanded year that round-trips through date still mutes nothing (the shape check)" '[ "$(out)" = "$DA" ] && [ "$(PATH="$T/datebin:$PATH" date -d 99999-01-01 +%F)" = 99999-01-01 ]'
+
+# --- xreview #678 r3 ---------------------------------------------------------------------------------------------
+# 54-56. the unterminated last line is the REMOVED record: every kept line keeps its newline (54); the boundaries: a file
+#     holding only that record (55) and an empty file (56, an env mute dropped) both end empty
+S=$(newstate s54); printf '# keep\nhostA 2030-06-20' > "$S/$MF"; printf '# keep\n' > "$T/want54"
+run "$S" "$SQ"
+chk "54: the removed unterminated last record leaves the kept lines terminated" '[ "$(out)" = "$SQ" ] && cmp -s "$S/$MF" "$T/want54"'
+S=$(newstate s55); printf 'hostA 2030-06-20' > "$S/$MF"
+run "$S" "$SQ"
+chk "55: a file holding only the removed unterminated record ends empty" '[ "$(out)" = "$SQ" ] && [ -f "$S/$MF" ] && [ ! -s "$S/$MF" ]'
+S=$(newstate s56); : > "$S/$MF"
+E=(SEN_WATCH_MUTED_HOSTS="hostA:2030-06-20"); run "$S" "$DA" "$SQ"; E=()
+chk "56: an empty file stays empty when an env mute is dropped" '[ "$(out)" = "$SQ" ] && grep -qxF "$DA (muted)" "$T/err" && [ -f "$S/$MF" ] && [ ! -s "$S/$MF" ]'
 
 echo "watch-once host mute: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

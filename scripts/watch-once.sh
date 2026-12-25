@@ -145,9 +145,11 @@ muted_summary() {
 # host's mute at its next down line (which then alerts) or at the end of the run. Silence can also be a stalled or dead
 # squire loop: either way the mute is dropped, so the error is an extra alert, never a hidden one.
 # Dropping a mute removes the dropped hosts' UNDERSTOOD records from the file (the same parser as the loader); comments,
-# other hosts and anything not understood are kept byte for byte, an unterminated last line too. A file holding a NUL
-# byte is out of contract: it is not read (it mutes nothing) and never rewritten. THE REWRITE, step by step, each failure
-# named on stderr with the file kept exactly as it was and no temp file left: refused when the file or its directory is
+# other hosts and anything not understood are kept byte for byte: an unterminated last line stays unterminated if it is
+# kept, and when it is the record removed, every kept line keeps its newline. A file holding a NUL byte is out of
+# contract: it is not read (it mutes nothing) and never rewritten. THE REWRITE, step by step, each failure named on
+# stderr by its step, with the file kept exactly as it was and the temp file removed (an unchecked `rm -f`: "no temp
+# file left" holds when that removal succeeds): refused when the file or its directory is
 # a symlink (read, never rewritten); flock on the directory, waiting up to WATCH_ONCE_HOST_LOCK_SECS (default 5); the
 # symlink check AGAIN under the lock (a link swapped in while it waited); the file re-read whole (gone, not a regular
 # file, unreadable or holding a NUL: no rewrite); an exclusive mktemp file in the same directory, given the file's mode,
@@ -210,8 +212,13 @@ hm_keep_lines() {   # HM_KEEP = the file's lines minus the understood records of
   [ -n "$data" ] || return 0
   if [[ $data == *$'\n' ]]; then data=${data%$'\n'}; else HM_TAIL_NL=0; fi
   mapfile -t lines <<< "$data"
-  for l in "${lines[@]}"; do
-    hm_parse "$l" && [[ $1 == *" $PH "* ]] && continue
+  local i n=${#lines[@]}
+  for ((i = 0; i < n; i++)); do
+    l=${lines[i]}
+    if hm_parse "$l" && [[ $1 == *" $PH "* ]]; then
+      [ "$i" -eq $((n - 1)) ] && HM_TAIL_NL=1   # the unterminated last line itself goes: every kept line had its newline
+      continue
+    fi
     HM_KEEP+=("$l")
   done
 }
