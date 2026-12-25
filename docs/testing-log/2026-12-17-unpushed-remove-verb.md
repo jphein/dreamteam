@@ -184,3 +184,18 @@ the 2026-12-17 file and have shifted since.)
   else "SELECTION NOT RUN IN FULL" and a non-zero exit. Whole-run mode is unchanged. NOT RUN: the runner changes were only syntax-checked
   (`bash -n`), because mutants and the commits suite are frozen.
 - Suite: 106 before, 111 passed, 0 failed after. Not run: the bundle and commits suites, any mutant, the 12-mutant subset.
+
+## Review round 4 (xreview on 96180db: MERGE-AFTER-FIXES)
+
+- **PERTURB_ONLY validation.** Before any suite runs, every token must be a canonical positive integer (no sign, no leading zero,
+  no suffix) no larger than the number of mutants the runner declares; anything else exits 2 with "refused, nothing was run".
+  The ids are then de-duplicated exactly (they were counted with `sort -un`, which let "76 76junk" collapse to one id).
+- **Runner controls** (in `tests/test-unpushed-allowlist.sh`; the real runner's header and footer around two stub mutants, a stub
+  library and stub suites, so no real mutant runs; `PERTURB_RUNNER=<file>` points the section at another runner): a whole run, a valid
+  selection ("baseline green", red 2), a duplicate selection ("2 2 1 2", red 2), seven refused selections ("1 2junk", "0", "01", "3",
+  "-1", "1,2", "+1": exit 2, no baseline run), and a red baseline (exit 1, "BASELINE NOT GREEN", no mutant reported).
+  Against the round-3 runner (96180db) the seven refusals are red (7 failed, 115 passed); the whole-run, valid, duplicate and
+  red-baseline controls already held there and are coverage pins.
+- **Remaining pipe-to-grep checks.** The last `printf '%s' "$out" | grep -q "tab or newline"` and the `status | grep -q "refused"`
+  in the control-character loop are here-strings now; the only pipes into grep left in the file are `grep -c` counts (no early exit).
+- Suite: 111 before, 122 passed, 0 failed after. Still not run: the 12-mutant acceptance subset, the bundle and commits suites.

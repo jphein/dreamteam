@@ -17,6 +17,17 @@ suites() {  # suites <script-root> <outprefix>  -> sets sa sb sc
   UNPUSHED_LIB="$1/$LIB" UNPUSHED_HELPER="$1/scripts/unpushed-local-only.sh" UNPUSHED_BUNDLE="$1/$BUN" CLAUDE_PLUGIN_ROOT="$1" bash "$ROOT/tests/test-unpushed-bundle.sh" >"$2.2" 2>&1; sb=$?
   UNPUSHED_LIB="$1/$LIB" UNPUSHED_HELPER="$1/scripts/unpushed-local-only.sh" CLAUDE_PLUGIN_ROOT="$1" bash "$ROOT/tests/test-unpushed-allowlist.sh" >"$2.3" 2>&1; sc=$?
 }
+# PERTURB_ONLY: every token a canonical positive integer (no sign, no leading zero, no suffix) naming a mutant this file declares,
+# checked BEFORE any suite runs; then the ids are de-duplicated exactly. "76junk", "0", "077" or an id past the last mutant is refused.
+if [ -n "${PERTURB_ONLY:-}" ]; then
+  total=$(grep -c '^mut ' "${BASH_SOURCE[0]}")
+  for tok in $PERTURB_ONLY; do
+    case "$tok" in ''|*[!0-9]*|0*) echo "PERTURB_ONLY: '$tok' is not a canonical positive mutant number: refused, nothing was run"; exit 2 ;; esac
+    [ "$tok" -le "$total" ] || { echo "PERTURB_ONLY: $tok is past the last mutant ($total): refused, nothing was run"; exit 2; }
+  done
+  PERTURB_ONLY=$(printf '%s\n' $PERTURB_ONLY | sort -un | tr '\n' ' '); PERTURB_ONLY=${PERTURB_ONLY% }
+  [ -n "$PERTURB_ONLY" ] || { echo "PERTURB_ONLY holds no mutant number: refused, nothing was run"; exit 2; }
+fi
 # A SELECTED run (PERTURB_ONLY set) is an acceptance check only if the unmutated suites are green first: mut() calls any
 # non-zero suite a kill, so a red baseline would make every mutant look red. Whole-run mode keeps its old behaviour.
 if [ -n "${PERTURB_ONLY:-}" ]; then
@@ -216,7 +227,7 @@ mut "a failed directory sync reported as success" $LIB '"the change is not confi
             return rc'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
 if [ -n "${PERTURB_ONLY:-}" ]; then
-  want=$(printf '%s\n' $PERTURB_ONLY | sort -un | wc -l)
+  want=$(printf '%s\n' $PERTURB_ONLY | wc -l)
   [ "$selected" = "$want" ] && [ "$((red+notred+notapplied))" = "$want" ] || { echo "SELECTION NOT RUN IN FULL: asked for $want ids, $selected selected, $((red+notred+notapplied)) reported (an id past the last mutant, or a repeat, runs nothing)"; exit 1; }
 fi
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

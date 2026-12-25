@@ -72,10 +72,10 @@ mk "$P/nul"; mk "$P/ok1"; EVIL=$(realpath "$P/nul")
 printf '%s\tx\0no-remote\0forged\t2026-12-10\tjp\n' "$EVIL" > "$LO"
 out=$(status); grep -qx $'LISTED\t0' <<< "$out" && grep -q "refused: .*control character" <<< "$out" && ok || bad "a NUL in a reason was accepted: $out"
 for bad_line in "$(printf '%s\tr\2x\t2026-12-10\tjp' "$EVIL")" "$(printf '%s\tr\t2026-12-10\tj\rp' "$EVIL")" "$(printf '%s\tr\t2026-12-10\tjp\tno-remote\1' "$EVIL")"; do
-  printf '%s\n' "$bad_line" > "$LO"; status | grep -q "refused" && ok || bad "a control character in another field was accepted: $(printf '%s' "$bad_line" | od -c | head -2)"
+  printf '%s\n' "$bad_line" > "$LO"; out_=$(status); grep -q "refused" <<< "$out_" && ok || bad "a control character in another field was accepted: $(printf '%s' "$bad_line" | od -c | head -2)"
 done
 out=$(helper add "$P/ok1" "a$(printf '\001')b" jp 2>&1); rc=$?; [ "$rc" = 4 ] && ok || bad "the helper accepted a control character in the reason"
-printf '%s' "$out" | grep -q "tab or newline" && ok || bad "the helper's own field check did not refuse (message: $out)"
+grep -q "tab or newline" <<< "$out" && ok || bad "the helper's own field check did not refuse (message: $out)"
 helper add "$P/ok1" "fine" "j$(printf '\001')p" >/dev/null 2>&1; [ "$?" = 4 ] && ok || bad "the helper accepted a control character in who"
 # the directory-name grammar: a name with a space (or a leading dot) is refused up front
 mk "$P/with space"; mk "$P/.dotrepo"
@@ -399,6 +399,33 @@ done
 cp "$T/r2.orig" "$LO"; env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && ! grep -q "^$R1"$'\t' "$LO" && ok || bad "negative control: remove with no injection (rc $rc)"
 rm -f "${LO:?}"
+
+# --- review of PR 494, round 4: the mutant runner's own controls. The runner under test is the real file's header and footer around
+# two stub mutants (a stub library, stub suites: no real mutant is run). PERTURB_RUNNER=<file> points the section at another runner
+RUNNER="${PERTURB_RUNNER:-$ROOT/tests/perturb-unpushed-allowlist.sh}"
+RT="$T/rt"; rm -rf "${RT:?}"; mkdir -p "$RT/tests" "$RT/scripts/lib" "$RT/systemd"
+{ sed -n '1,/^mut "/p' "$RUNNER" | sed '$d'
+  printf '%s\n' 'mut "stub one" $LIB '"'ORIG_A'"' '"'MUT_A'" 'mut "stub two" $LIB '"'ORIG_B'"' '"'MUT_B'"
+  sed -n '/^echo "mutants:/,$p' "$RUNNER"; } > "$RT/tests/perturb-unpushed-allowlist.sh"
+printf 'ORIG_A = 1\nORIG_B = 2\n' > "$RT/scripts/lib/unpushed_allowlist.py"
+printf '#!/bin/sh\nexit 0\n' > "$RT/scripts/unpushed-commits-check.sh"; cp "$RT/scripts/unpushed-commits-check.sh" "$RT/scripts/unpushed-bundle.sh"; cp "$RT/scripts/unpushed-commits-check.sh" "$RT/scripts/unpushed-local-only.sh"
+printf '#!/bin/sh\nexit 0\n' > "$RT/tests/test-unpushed-commits.sh"
+printf '#!/bin/sh\nexit ${STUB_BASE_RC:-0}\n' > "$RT/tests/test-unpushed-bundle.sh"
+printf '#!/bin/sh\ngrep -q ORIG_A "$UNPUSHED_LIB" && grep -q ORIG_B "$UNPUSHED_LIB"\n' > "$RT/tests/test-unpushed-allowlist.sh"
+runner() { ( cd "$RT" && TMPDIR="$T" timeout 60 bash tests/perturb-unpushed-allowlist.sh ) > "$T/rn.out" 2>&1; }
+( export PERTURB_ONLY=; unset PERTURB_ONLY; runner ); rc=$?
+[ "$rc" = 0 ] && grep -q "red 2 · not red 0 · not applied 0" "$T/rn.out" && ok || bad "runner control: the whole run of two stub mutants (rc $rc): $(tail -3 "$T/rn.out")"
+( export PERTURB_ONLY="1 2"; runner ); rc=$?
+[ "$rc" = 0 ] && grep -q "baseline green" "$T/rn.out" && grep -q "red 2 " "$T/rn.out" && ok || bad "runner control: a valid selection (rc $rc): $(tail -3 "$T/rn.out")"
+( export PERTURB_ONLY="2 2 1 2"; runner ); rc=$?
+[ "$rc" = 0 ] && grep -q "red 2 " "$T/rn.out" && ok || bad "runner control: a duplicate selection is one id each (rc $rc): $(tail -3 "$T/rn.out")"
+for badsel in "1 2junk" "0" "01" "3" "-1" "1,2" "+1"; do
+  ( export PERTURB_ONLY="$badsel"; runner ); rc=$?
+  [ "$rc" = 2 ] && grep -q "refused, nothing was run" "$T/rn.out" && ! grep -q "baseline green" "$T/rn.out" && ok || bad "runner control: PERTURB_ONLY='$badsel' was not refused before any suite ran (rc $rc): $(tail -2 "$T/rn.out")"
+done
+( export PERTURB_ONLY="1 2" STUB_BASE_RC=1; runner ); rc=$?
+[ "$rc" = 1 ] && grep -q "BASELINE NOT GREEN" "$T/rn.out" && ! grep -q "^red " "$T/rn.out" && ok || bad "runner control: a red baseline did not abort (rc $rc): $(tail -2 "$T/rn.out")"
+rm -rf "${RT:?}"
 
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written with ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
