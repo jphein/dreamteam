@@ -424,8 +424,23 @@ lbase() { printf '# Ledger\n\n| Date | Tool | What happened | Lane | Fix |\n|---
 LROW='| 2026-12-01 10:00 PST | the tool | it blocked a read | example-lane | open |'
 lbase; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = "$LROW" ] && head -n 5 "$T/fx/file" | cmp -s - "$T/fx/base" && ok "a ledger with a Lane column: the new row carries the filer's lane before the fix" || bad "lane row: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
-lbase; WHO="Lead@somehost" run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | lead | open |' ] && ok "the lane is the filer's name, lower case, the host part dropped" || bad "lane normalised: [$(tail -n 1 "$T/fx/file")]"
-lbase; WHO="x_y.z" run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | x-y-z | open |' ] && ok "'.' and '_' in a filer's name become '-' (lane names are lower case, digits and dashes)" || bad "lane dashes: [$(tail -n 1 "$T/fx/file")]"
+# the lane never comes from the host: no WHO is the literal fleet (no tmux, no hostname); a WHO that is not a lane
+# name (^[a-z0-9][a-z0-9-]{0,31}$) is refused (22), never reduced to one; the public and personal-data checks see the
+# row WITH its lane (this repository is public)
+mkdir -p "$T/hn"; printf '#!/usr/bin/env bash\necho leaky-host.example.lan\n' > "$T/hn/hostname"; chmod +x "$T/hn/hostname"
+lbase; WHO="" ASKWHO="" XPATH="$T/hn" run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | fleet | open |' ] && ! grep -q leaky "$T/fx/file" && ok "no WHO: the lane is fleet, never the host's name" || bad "lane from host: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+lbase; WHO="" ASKWHO="ask-lane" run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | ask-lane | open |' ] && ok "ASK_WHO when DREAMTEAM_FRICTION_WHO is empty" || bad "ask lane: [$(tail -n 1 "$T/fx/file")]"
+for w in some.host.name Lead@somehost x_y Upper-lane -lead "$(printf 'a%.0s' $(seq 33))" 'ev il'; do
+  lbase; WHO="$w" run "the tool" "it blocked a read" "open"; rc=$?
+  [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'not a lane name' "$T/err" || { bad "bad WHO [$w]: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"; continue; }
+  ok "a WHO that is not a lane name is refused (22), nothing sent: [${w:0:12}]"
+done
+lbase; WHO="$(printf 'a%.0s' $(seq 32))" run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 0 ] && ok "a 32-character lane name is taken" || bad "32 chars: rc=$rc err=[$(cat "$T/err")]"
+printf '#!/usr/bin/env bash\ncat -- "${!#}" >> "$FX/pd.saw"; echo "PD-SCAN ok · 0 hits"\n' > "$T/pdsaw"; chmod +x "$T/pdsaw"
+lbase; rm -f "$T/fx/pd.saw"; PDSCAN="$T/pdsaw" run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && grep -qxF "$LROW" "$T/fx/pd.saw" && ok "the personal-data pass sees the row with its Lane cell" || bad "pd saw: rc=$rc [$(cat "$T/fx/pd.saw" 2>/dev/null)]"
+base; WHO='ev il$(x)|name' run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = "$ROW" ] && ok "a ledger with no Lane column writes no lane, so the name is not judged as one" || bad "four-cell bad who: rc=$rc"
 lbase; run "the tool" "it blocked a read" "open"; WHO=other-lane run "the tool" "it blocked a read" "fixed elsewhere"; rc=$?
 [ "$rc" = 4 ] && [ "$(puts)" = 1 ] && ok "the same incident filed by another lane: still the same row (4); the lane is not part of the incident" || bad "lane dup: rc=$rc puts=$(puts)"
 lbase; printf '%s\n' '| 2026-12-01 | tool one | first | open |' '| 2026-12-01 | a \| b | second | fixed |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
