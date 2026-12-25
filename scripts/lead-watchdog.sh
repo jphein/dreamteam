@@ -46,7 +46,27 @@
 # with the unit).
 #
 # CHECK lead-liveness <ok|warn|fail> · <detail> · every 2 min, owner Sen      (dreamteam docs/CHECKS.md)
+#
+# DRY RUN (Flow row f5640d41, 2026-12-22: prove the watchdog before the fleet host's reboot window):
+#   lead-watchdog.sh --dry-run                 every look a real tick makes, and what it WOULD do now
+#   lead-watchdog.sh --dry-run --as-if-down    the same, as if the lead's tmux session, pane and process were gone:
+#                                              what it would make and the one line it would type
+# A dry run reads and prints, and changes nothing: it makes no directory, opens and takes NO lock (so a real tick is
+# never told "the lock is held" by it), writes no check line, sends no mail, keeps the relaunch history as it is,
+# rewrites no lead.session, makes, respawns and types nothing. Every line it prints starts with "DRY ", so it is
+# never taken for the check line. --as-if-down without --dry-run is refused (exit 2): it is a way to look, never to act.
 set -u
+DRY=0 ASIF=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --dry-run) DRY=1 ;;
+        --as-if-down) ASIF=1 ;;
+        *) echo "lead-watchdog: usage: lead-watchdog.sh [--dry-run [--as-if-down]]" >&2; exit 2 ;;
+    esac
+    shift
+done
+[ "$ASIF" = 1 ] && [ "$DRY" = 0 ] && { echo "lead-watchdog: --as-if-down is only for --dry-run" >&2; exit 2; }
+dry() { printf 'DRY %s\n' "$*"; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 0
 STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
 CHECKS="${CHECKS_DIR:-$HOME/.local/state/checks}"
@@ -57,25 +77,42 @@ LAUNCHER="$here/lead-launch.sh"
 LAUNCH_ENV="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 MAIL="${LEAD_WATCHDOG_MAIL:-agent-mail}"    # `agent-mail send sen "<text>"`; set to "true" in tests
 MAX_PER_HOUR=3
-mkdir -p "$STATE" "$CHECKS"
+[ "$DRY" = 1 ] || mkdir -p "$STATE" "$CHECKS"
 
-line() {  # <status> <detail>: the one fixed-shape line
+line() {  # <status> <detail>: the one fixed-shape line (a dry run prints what it would be and writes no file)
+    if [ "$DRY" = 1 ]; then dry "would report: CHECK lead-liveness $1 · $2"; return 0; fi
     printf 'CHECK lead-liveness %s · %s · every 2 min, owner Sen\n' "$1" "$2" | tee "$LINE"
 }
-tell() { "$MAIL" send sen "lead-watchdog $(date +%H:%M): $1" >/dev/null 2>&1 || true; }
+tell() {
+    if [ "$DRY" = 1 ]; then dry "would mail sen: $1"; return 0; fi
+    "$MAIL" send sen "lead-watchdog $(date +%H:%M): $1" >/dev/null 2>&1 || true
+}
 # shellcheck source=lib/lead-record.sh
 . "$here/lib/lead-record.sh" || { line fail "cannot read $here/lib/lead-record.sh: nothing done"; exit 0; }
 
+if [ "$DRY" = 1 ]; then
+    dry "lead-watchdog dry run on $(hostname 2>/dev/null) at $(date '+%Y-%m-%d %H:%M:%S %Z')$([ "$ASIF" = 1 ] && echo ', as if the lead were down'): state $STATE; nothing is made, typed, written or mailed"
+    [ -d "$STATE" ] || dry "the state directory $STATE does not exist (a real tick makes it)"
+fi
 [ -e "$OFF" ] && { line warn "watchdog off ($OFF present)"; exit 0; }
 
 LOCK="$STATE/lead.lock"                     # the ONE lock: this script and lead-launch.sh (lib/lead-record.sh names it too)
-exec 9>"$LOCK" || { line fail "cannot open the lead lock in $STATE"; exit 0; }
-flock -n 9 || { exec 9>&-; line warn "the lead lock is held (a launch of the lead, or another lead-watchdog run): nothing done this tick"; exit 0; }
+if [ "$DRY" = 1 ]; then
+    dry "lock: $LOCK not opened and not taken (a dry run takes no lock; a real tick holds it from the first look to the keys)"
+else
+    exec 9>"$LOCK" || { line fail "cannot open the lead lock in $STATE"; exit 0; }
+    flock -n 9 || { exec 9>&-; line warn "the lead lock is held (a launch of the lead, or another lead-watchdog run): nothing done this tick"; exit 0; }
+fi
 
 tm() { tmux ${LEAD_TMUX_SOCKET:+-L "$LEAD_TMUX_SOCKET"} "$@"; }   # LEAD_TMUX_SOCKET: a private server (tests)
 SHELL_CMD="${LEAD_SHELL_CMD:-}"                                    # what a pane made here runs (default: the user's shell)
 budget_left() {
-    local t; t=$(date +%s)
+    local t n; t=$(date +%s)
+    if [ "$DRY" = 1 ]; then   # counted, never rewritten
+        n=$(awk -v t="$((t - 3600))" '$1 >= t' "$HIST" 2>/dev/null | wc -l)
+        dry "relaunches in the last hour: $n of $MAX_PER_HOUR ($HIST read, not rewritten)"
+        [ "$n" -lt "$MAX_PER_HOUR" ]; return
+    fi
     touch "$HIST"; awk -v t="$((t - 3600))" '$1 >= t' "$HIST" > "$HIST.tmp" && mv "$HIST.tmp" "$HIST"
     [ "$(wc -l < "$HIST")" -lt "$MAX_PER_HOUR" ]
 }
@@ -98,17 +135,28 @@ scope_active() { systemctl --user is-active --quiet "$UNIT.scope" 2>/dev/null; }
 # Test seam (a plain path, tests only; unset in production, where it is one failed pattern match): called with
 # `gate` before every gate, with `respawn` between the gate and respawn-pane, and with `send` between the LAST
 # gate and the keys. It lets a test start a launch at exactly the moments the lock has to cover.
-hook() { [[ "${LEAD_WATCHDOG_TEST_HOOK:-}" =~ $LR_PLAIN ]] && "$LEAD_WATCHDOG_TEST_HOOK" "$1" >/dev/null 2>&1; return 0; }
+hook() { [ "$DRY" = 1 ] && return 0   # a dry run never runs the test seam: it can write and start (xreview r1 on PR 588)
+    [[ "${LEAD_WATCHDOG_TEST_HOOK:-}" =~ $LR_PLAIN ]] && "$LEAD_WATCHDOG_TEST_HOOK" "$1" >/dev/null 2>&1; return 0; }
 # THE GATE: is a lead alive, anywhere, in any form? Run inside the lock right before every step that creates,
 # respawns or types.
 alive=""
-gate() {
+gate() {   # gate [label]: the label only names the gate in a dry run's lines
     hook gate
     local p
+    if [ "$ASIF" = 1 ] && [ "$DRY" = 1 ]; then  # dry run, as if down (both, never ASIF alone): every look is made, and what it finds is SHOWN and set aside
+        local seen=""
+        if pane_exists && p=$(pane_child) && [ -n "$p" ]; then seen="pane $PANE has a running child (pid $p); "; fi
+        if p=$(lead_id_holders "$SID"); then seen="${seen}the lead's id ${SID:0:8} is in the command line of $(echo $p); "; fi
+        if scope_active; then seen="${seen}the lead's scope $UNIT.scope is active; "; fi
+        if [ -n "$seen" ]; then dry "gate${1:+ $1}: alive now, set aside as if down: ${seen%; }"
+        else dry "gate${1:+ $1}: no lead alive (pane child, id holders, scope)"; fi
+        return 0
+    fi
     if pane_exists && p=$(pane_child) && [ -n "$p" ]; then alive="pane $PANE has a running child (pid $p)"; return 1; fi
     if pane_exists && p=$(pane_claude) && [ -n "$p" ]; then alive="pane $PANE runs a Claude as its own process (pid $p)"; return 1; fi
     if p=$(lead_id_holders "$SID"); then alive="the lead's id ${SID:0:8} is in the command line of $(echo $p), outside $PANE"; return 1; fi
     if scope_active; then alive="the lead's scope $UNIT.scope is active"; return 1; fi
+    [ "$DRY" = 1 ] && dry "gate${1:+ $1}: no lead alive (pane child, id holders, scope)"
     return 0
 }
 stop_alive() { line warn "$alive: nothing made, nothing typed${1:+ ($1)}"; tell "$alive; not relaunching"; exit 0; }
@@ -190,6 +238,12 @@ reconcile() {
     before=$(timeout 1 cat "$STATE/lead.session" 2>/dev/null)   # bounded: a FIFO there must not hold the lock (xreview round 2)
     if lead_record_read "$STATE/lead.session" && [ "$LR_SID" = "$sid" ] && [ "$LR_PANE" = "$LEAD_HOME_PANE" ] && [ "$LR_CWD" = "$cwd" ]; then return 0; fi
     was="${LR_ERR:-it said session ${LR_SID:0:8} in $LR_PANE, directory $LR_CWD}"
+    if [ "$DRY" = 1 ]; then
+        dry "would rewrite lead.session: $was; the live lead is ${sid:0:8} in $LEAD_HOME_PANE, directory $cwd (not written)"
+        # the rest of the dry run decides from the record as the real run would have rewritten it: held here, never written
+        DRY_SID=$sid; DRY_PANE=$LEAD_HOME_PANE; DRY_CWD=$cwd
+        return 0
+    fi
     tmp=$(mktemp "$STATE/.lead.session.XXXXXX" 2>/dev/null) || { line warn "lead.session does not match the live lead and could not be rewritten (no temp file)"; return 0; }
     # last look before the write: the same lead, and the record as read (a hook that wrote meanwhile wins; the next tick looks again)
     if live_lead && [ "$LV_SID" = "$sid" ] && [ "$LV_CWD" = "$cwd" ] && [ "$(timeout 1 cat "$STATE/lead.session" 2>/dev/null)" = "$before" ] \
@@ -202,11 +256,46 @@ reconcile() {
     return 0
 }
 
+# DRY PLAN: steps 4 to 6 of act(), said and not done. Every look is the real one (has-session, list-sessions, the pane
+# list, pane_dead, the prompt); every make, respawn and key is a line. Ends the run.
+dry_plan() {
+    local made=""
+    if [ "$ASIF" = 1 ] || ! tm has-session -t "=$SESSION" 2>/dev/null; then
+        if tm list-sessions >/dev/null 2>&1; then
+            dry "step 4: would make session $SESSION: tmux new-session -d -s $SESSION -x 200 -y 50 -c $CWD${SHELL_CMD:+ $SHELL_CMD} (the tmux server is up)"
+        else
+            dry "step 4: no tmux server: would start one in a scope of its own: ${LR_RUN[*]} --unit=tmux-${UNIT#lead-}-$now tmux new-session -d -s $SESSION -x 200 -y 50 -c $CWD${SHELL_CMD:+ $SHELL_CMD}"
+        fi
+        dry "step 4: its first window would be moved to index $WIN if it is not there; the line goes to $PANE, or to the newest pane of window $WIN when that pane index cannot be given"
+        made="session"
+    elif ! pane_exists; then
+        if tm list-windows -t "=$SESSION" -F '#{window_index}' 2>/dev/null | grep -qx "$WIN"; then
+            dry "step 4: pane $PANE is gone, window $WIN is there: would split it (-c $CWD); the line goes to the newest pane of window $WIN"
+        else
+            dry "step 4: window $WIN is gone: would make it (-c $CWD); the line goes to its pane"
+        fi
+        made="pane"
+    elif [ "$(tm display -p -t "$PANE" '#{pane_dead}' 2>/dev/null)" = 1 ] || ! prompt_now; then
+        dry "step 5: pane $PANE is dead or not at a shell prompt: would respawn it (respawn-pane -k -c $CWD) and wait for the prompt"
+        made="respawn"
+    else
+        dry "steps 4-5: pane $PANE is there, childless, at a prompt: nothing to make"
+    fi
+    gate "last, before the keys" || stop_alive "it started while the pane was being prepared"
+    dry "step 6: would send ONE tmux call to the pane: C-e C-u, then the line: bash $LAUNCHER $STATE_REAL, then Enter"
+    dry "then: $LAUNCHER reads lead.session itself, takes $STATE_REAL/lead.lock and starts the lead (${SID:0:8}) in $UNIT.scope; a real tick waits ${LEAD_WATCHDOG_WAIT:-20} s for it"
+    dry "verdict: would relaunch ${SID:0:8} into $PANE${made:+ (made: $made)}; nothing was done"
+    exit 0
+}
+
 typed=0
 act() {
+    DRY_SID=""; DRY_PANE=""; DRY_CWD=""
     reconcile
     # 0. THE RECORD FIRST. Not valid → fail, before any pane, session or process is looked at.
-    if ! lead_record_read "$STATE/lead.session"; then
+    if [ -n "$DRY_SID" ]; then
+        LR_SID=$DRY_SID; LR_PANE=$DRY_PANE; LR_CWD=$DRY_CWD   # dry: the record the reconcile would have written
+    elif ! lead_record_read "$STATE/lead.session"; then
         line fail "no valid lead.session ($LR_ERR): the record is the only source of the lead's id, pane and directory, so nothing is looked at, made or typed"
         tell "no valid lead.session ($LR_ERR); relaunch by hand"; exit 0
     fi
@@ -214,10 +303,20 @@ act() {
     SESSION="${PANE%%:*}"; WIN="${PANE#*:}"; WIN="${WIN%%.*}"
     lead_unit "$PANE" || { line fail "the scope unit name is not in a plain form: nothing done"; exit 0; }
     UNIT=$LR_UNIT
+    if [ "$DRY" = 1 ]; then
+        local ln
+        # never reopen a record the dry reconcile already replaced in memory (xreview r2 on PR 588 #4: a FIFO there
+        # would block the read); the display-only read of a valid one is bounded
+        if [ -n "$DRY_SID" ]; then ln="launch=bash $LAUNCHER (as the rewrite would write it)"
+        else ln=$(timeout 2 grep -m1 '^launch=' "$STATE/lead.session" 2>/dev/null | cut -c1-300); fi
+        dry "record: session ${SID:0:8} pane $PANE cwd $CWD scope $UNIT.scope; ${ln:-no launch= line} (read for a person, never run)"
+    fi
 
     # 1. The recorded pane has a running child: alive. (The process table is the instrument on purpose: "is
     #    anything running in that shell", not "is it healthy".)
-    if tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_child) && [ -n "$c" ]; then
+    if [ "$ASIF" = 1 ] && [ "$DRY" = 1 ]; then
+        dry "step 1: as if down, the recorded pane is taken as gone (session $SESSION, pane $PANE)"
+    elif tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_child) && [ -n "$c" ]; then
         line ok "pane $PANE has a running child (pid $c)"; exit 0
     fi
     if tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_claude) && [ -n "$c" ]; then
@@ -238,12 +337,16 @@ act() {
         tell "$LR_ERR; the lead is not relaunched outside its scope; relaunch by hand"; exit 0
     fi
 
+    [ "$DRY" = 1 ] && dry "needs: launcher $LAUNCHER present; state $STATE_REAL plain; launch env $LAUNCH_ENV plain; scope runner ${LR_RUN[*]}"
+
     # 3. Is the lead alive somewhere else? Asked BEFORE anything is made.
-    gate || stop_alive
+    gate "before anything is made" || stop_alive
 
     # Someone typing in the session? (a human may be at the keys)
     now=$(date +%s)
-    if tm has-session -t "=$SESSION" 2>/dev/null; then
+    if [ "$ASIF" = 1 ] && [ "$DRY" = 1 ]; then
+        dry "client activity: not asked (as if down, there is no session to type in)"
+    elif tm has-session -t "=$SESSION" 2>/dev/null; then
         act=$(tm display -p -t "=$SESSION:" '#{client_activity}' 2>/dev/null || echo 0)
         if [ "${act:-0}" -gt 0 ] && [ $((now - act)) -lt 60 ]; then
             line warn "the lead (${SID:0:8}) is gone from $PANE but a client typed $((now - act)) s ago: retry next tick"; exit 0
@@ -253,6 +356,7 @@ act() {
         line fail "the lead (${SID:0:8}) is gone from $PANE; $MAX_PER_HOUR relaunches already in the last hour: stopping (clear $HIST)"
         tell "lead relaunch loop: $MAX_PER_HOUR in an hour; not relaunching ${SID:0:8}"; exit 0
     fi
+    [ "$DRY" = 1 ] && dry_plan
 
     # 4. Restore the place as recorded: the session, the window at its recorded index, the working directory.
     made=""

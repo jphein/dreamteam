@@ -34,7 +34,7 @@ ARGS=(jphein/forge-gateway "$sha" failure "go test ./..." 1 https://plan.realm.w
 a=$(argv); [ "$r" = 0 ] && case "$a" in *"state=failure"*"target_url=https://plan.realm.watch/flow/427260a7"*) ok "a red gate posts failure with the target url" ;; *) bad "failure+url" "$a" ;; esac || bad "failure exit" "rc $r"
 
 long=$(printf 'x%.0s' $(seq 1 200)); ARGS=(jphein/x "$sha" success "$long" 0); r=$(run env); a=$(argv)
-d=$(grep -o 'description=.*' "$T/argv" | head -1); [ "${#d}" -le $((140+12)) ] && ok "the description is cut to GitHub's 140 chars" || bad "140 cut" "${#d}"
+d=$(grep -m1 -o 'description=.*' "$T/argv"); [ "${#d}" -le $((140+12)) ] && ok "the description is cut to GitHub's 140 chars" || bad "140 cut" "${#d}"
 
 ARGS=(jphein/x "${sha:0:12}" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && grep -q "40-hex" "$T/err" && ok "a short sha is refused (exit 2, nothing posted)" || bad "short sha" "rc $r"
 ARGS=(jphein/x "$sha" green s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "an unknown state is refused (exit 2, nothing posted)" || bad "state refusal" "rc $r"
@@ -53,7 +53,7 @@ ARGS=(--ran-on=serialhub jphein/x "$sha" success s 0); r=$(run env); a=$(argv)
 ARGS=(--ran-on testhost jphein/x "$sha" success s 0); r=$(run env); a=$(argv)
 case "$a" in *"description=testhost: s rc 0 ("*) ok "--ran-on the posting host itself: no '(via …)'" ;; *) bad "--ran-on same host" "$a" ;; esac
 long=$(printf 'y%.0s' $(seq 1 200)); ARGS=(--ran-on serialhub jphein/x "$sha" success "$long" 0); r=$(run env)
-d=$(grep -o 'description=.*' "$T/argv" | head -1); case "$d" in "description=serialhub (via testhost): y"*) [ "${#d}" -le $((140+12)) ] && ok "--ran-on with a long suite: the host survives the 140 cut" || bad "--ran-on 140" "${#d}" ;; *) bad "--ran-on long prefix" "$d" ;; esac
+d=$(grep -m1 -o 'description=.*' "$T/argv"); case "$d" in "description=serialhub (via testhost): y"*) [ "${#d}" -le $((140+12)) ] && ok "--ran-on with a long suite: the host survives the 140 cut" || bad "--ran-on 140" "${#d}" ;; *) bad "--ran-on long prefix" "$d" ;; esac
 ARGS=(--ran-on 'bad host' jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && grep -q "ran-on" "$T/err" && ok "--ran-on with a malformed host is refused (exit 2, nothing posted)" || bad "--ran-on bad host" "rc $r: $(cat "$T/err")"
 ARGS=(--ran-on '-x' jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on with a flag-like value is refused (exit 2, nothing posted)" || bad "--ran-on -x" "rc $r"
 ARGS=(--ran-on); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on with no value: usage, exit 2" || bad "--ran-on no value" "rc $r"
