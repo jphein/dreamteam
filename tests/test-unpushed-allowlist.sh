@@ -53,7 +53,7 @@ for i in 1 2 3 4 5 6 7 8; do helper remove "$P/c$i" >/dev/null 2>&1 & done; wait
 
 # --- the reader: what it refuses, and the control that a good line is kept
 printf '%s\tfine\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"
-out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q 'refused' && ok || bad "negative control: a good line was not read cleanly: $out"
+out=$(status); grep -qx $'LISTED\t1' <<< "$out" && ! grep -q 'refused' <<< "$out" && ok || bad "negative control: a good line was not read cleanly: $out"
 # a RESOLVED path that is a delimiter or starts with a dash is refused (the unlisted look-alike is never used)
 mk "$P/victim"; mkdir "$P/victim"$'\t'"suffix"; mk "$P/victim"$'\t'"suffix"
 ln -s "$P/victim"$'\t'"suffix" "$P/tablink"
@@ -61,7 +61,7 @@ mkdir "$P/nl"$'\n'"dir"; mk "$P/nl"$'\n'"dir"; ln -s "$P/nl"$'\n'"dir" "$P/nllin
 mk "$P/-dash"
 printf '%s\tt\t2026-12-10\tjp\n%s\tn\t2026-12-10\tjp\n%s\td\t2026-12-10\tjp\n' "$P/tablink" "$P/nllink" "$P/-dash" > "$LO"
 out=$(status); rc=$?
-[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx $'LISTED\t0' && [ "$(printf '%s\n' "$out" | grep -c 'refused')" = 3 ] && ok || bad "a tab, newline or dash-leading resolved path was not refused (rc $rc): $out"
+[ "$rc" = 0 ] && grep -qx $'LISTED\t0' <<< "$out" && [ "$(printf '%s\n' "$out" | grep -c 'refused')" = 3 ] && ok || bad "a tab, newline or dash-leading resolved path was not refused (rc $rc): $out"
 # a control character in a PARENT directory (the directory's own name is clean): refused, cleanly (status 0, a warn on stdout)
 mkdir "$P/par"$'\t'"dir"; mk "$P/par"$'\t'"dir/child"; ln -s "$P/par"$'\t'"dir/child" "$P/parlink"
 printf '%s\tp\t2026-12-10\tjp\n' "$P/parlink" > "$LO"
@@ -70,7 +70,7 @@ env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$LO" > "$T/st.out"
 # a NUL (or any control character) in ANY field is refused
 mk "$P/nul"; mk "$P/ok1"; EVIL=$(realpath "$P/nul")
 printf '%s\tx\0no-remote\0forged\t2026-12-10\tjp\n' "$EVIL" > "$LO"
-out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t0' && printf '%s\n' "$out" | grep -q "refused: .*control character" && ok || bad "a NUL in a reason was accepted: $out"
+out=$(status); grep -qx $'LISTED\t0' <<< "$out" && grep -q "refused: .*control character" <<< "$out" && ok || bad "a NUL in a reason was accepted: $out"
 for bad_line in "$(printf '%s\tr\2x\t2026-12-10\tjp' "$EVIL")" "$(printf '%s\tr\t2026-12-10\tj\rp' "$EVIL")" "$(printf '%s\tr\t2026-12-10\tjp\tno-remote\1' "$EVIL")"; do
   printf '%s\n' "$bad_line" > "$LO"; status | grep -q "refused" && ok || bad "a control character in another field was accepted: $(printf '%s' "$bad_line" | od -c | head -2)"
 done
@@ -85,9 +85,9 @@ printf '%s\ts\t2026-12-10\tjp\n%s\td\t2026-12-10\tjp\n' "$(realpath "$P/with spa
 printf '%s\tr\t2026-13-45\tjp\n%s\tr\t2026-12-10\tjp\tsideways\n%s\tr\t2026-12-10\tjp\n%s\tagain\t2026-12-10\tjp\n%s\t\t2026-12-10\tjp\n' \
   "$P/r1" "$P/r1" "$P/ok1" "$P/ok1" "$P/r3" > "$LO"; mk "$V/r3" 2>/dev/null
 out=$(status); for w in "line 1 refused: bad date" "line 2 refused: bad kind" "line 4 refused: duplicate path" "line 5 refused: no reason"; do
-  printf '%s\n' "$out" | grep -q "$w" && ok || bad "missing refusal '$w': $out"
+  grep -q "$w" <<< "$out" && ok || bad "missing refusal '$w': $out"
 done
-printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ok || bad "only the one good line should be listed: $out"
+grep -qx $'LISTED\t1' <<< "$out" && ok || bad "only the one good line should be listed: $out"
 # the editor never writes through a predictable temp name: a symlink planted there is left alone, and a failed edit leaves no temp
 printf '%s\n' 'import importlib.util, os, sys' 'os.getpid = lambda: 4242' \
   'if os.environ.get("DRV_FAIL_REPLACE"):' '    def _boom(*a, **k): raise OSError("boom")' '    os.replace = _boom' \
@@ -114,16 +114,16 @@ RP=$(realpath "$P/ok1")
 for shape in "$(printf '%s\treason\t2026-12-10' "$RP")" "$(printf '%s\treason\t2026-12-10\t' "$RP")" "$(printf '%s\treason\t2026-12-10\t \t' "$RP")" \
              "$(printf '%s\treason\t2026-12-10\tjp\tahead\textra' "$RP")" "$(printf '%s\treason\t2026-12-10\tjp\t' "$RP")" "$(printf '%s\treason\t2026-12-10\tjp\tahead\t' "$RP")"; do
   printf '%s\n' "$shape" > "$LO"; out=$(status)
-  printf '%s\n' "$out" | grep -qx $'LISTED\t0' && printf '%s\n' "$out" | grep -q "refused" && ok || bad "a malformed record was accepted: $(printf '%s' "$shape" | od -c | tail -3 | head -2) -> $out"
+  grep -qx $'LISTED\t0' <<< "$out" && grep -q "refused" <<< "$out" && ok || bad "a malformed record was accepted: $(printf '%s' "$shape" | od -c | tail -3 | head -2) -> $out"
 done
 printf '%s\treason\t2026-12-10\tjp\n%s\treason\t2026-12-10\tjp\tahead\n' "$RP" "$(realpath "$P/r1")" > "$LO"; out=$(status)
-printf '%s\n' "$out" | grep -qx $'LISTED\t2' && ! printf '%s\n' "$out" | grep -q refused && ok || bad "negative control: a 4-field and a 5-field record were not both read: $out"
+grep -qx $'LISTED\t2' <<< "$out" && ! grep -q refused <<< "$out" && ok || bad "negative control: a 4-field and a 5-field record were not both read: $out"
 # the helper never writes a record without a who
 helper add "$P/r3x" "x" "" >/dev/null 2>&1; [ "$?" = 4 ] && ok || bad "the helper wrote a record with an empty who"
 # (2) nothing is trimmed before validation: a trailing CR is a control character (one before the newline too: CRLF is refused, by design)
 for tail_ in 'jp\r\r\n' 'jp\r\n' 'jp\r'; do
   printf "%s\\treason\\t2026-12-10\\t$tail_" "$RP" > "$LO"; out=$(status)
-  printf '%s\n' "$out" | grep -qx $'LISTED\t0' && printf '%s\n' "$out" | grep -q "control character" && ok || bad "a record ending in $tail_ was accepted: $out"
+  grep -qx $'LISTED\t0' <<< "$out" && grep -q "control character" <<< "$out" && ok || bad "a record ending in $tail_ was accepted: $out"
 done
 printf '%s\treason\t2026-12-10\tjp\n' "$RP" > "$LO"; [ "$(status | grep -c '^LISTED.1$')" = 1 ] && ok || bad "negative control: a plain record was refused"
 # (3) the editor opens the live list under the lock, O_NOFOLLOW: a symlink swapped in after the lock was taken is a refusal
@@ -148,7 +148,7 @@ for kind_ in symlink regular; do
 done
 # a FIFO as the list is refused by both and never blocks
 mkfifo "$LO"
-: > "$T/empty.findings"; out=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/empty.findings" 2>&1); printf '%s\n' "$out" | grep -q "not a regular file" && ok || bad "a FIFO list was read: $out"
+: > "$T/empty.findings"; out=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/empty.findings" 2>&1); grep -q "not a regular file" <<< "$out" && ok || bad "a FIFO list was read: $out"
 helper_rc=$(timeout 10 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" bash "$H" add "$P/ok1" "x" jp >/dev/null 2>&1; echo $?)
 [ "$helper_rc" = 1 ] && ok || bad "the editor on a FIFO list: rc $helper_rc"
 rm -f "${LO:?}"
@@ -180,7 +180,7 @@ grep -a -v "^$(realpath "$P/r1")"$'\t'first "$T/lo.orig" > "$T/lo.expect"
 cp "$T/lo.orig" "$LO"; DRV_REALPATH_RAISES=1 env_ python3 -I "$T/drv.py" "$PYLIB" remove "$P/r2" >/dev/null 2>&1; rc=$?
 [ "$rc" = 1 ] && cmp -s "$LO" "$T/lo.orig" && ok || bad "a refused record was removed or counted as listed (rc $rc)"
 # the reader agrees: the refused rows are warned about and only the valid ones are listed
-cp "$T/lo.orig" "$LO"; out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t2' && [ "$(printf '%s\n' "$out" | grep -c refused)" = 4 ] && ok || bad "the reader's view of the mixed list differs: $out"
+cp "$T/lo.orig" "$LO"; out=$(status); grep -qx $'LISTED\t2' <<< "$out" && [ "$(printf '%s\n' "$out" | grep -c refused)" = 4 ] && ok || bad "the reader's view of the mixed list differs: $out"
 rm -f "${LO:?}"
 # --- review round 7 (xreview round 3 on Part 1 at 8170fe5): the remove path
 R1=$(realpath "$P/r1"); R2=$(realpath "$P/r2"); R3=$(realpath "$P/ok1")
@@ -198,10 +198,10 @@ rmcase "the only record, unterminated" "$A1" "$P/r1" ""
 rmcase "CRLF-refused and blank lines, comments and an unterminated tail untouched" "\n\n$A2\r\n# c\n$A1\n\n$A3\r\nlast\tline" "$P/r1" "\n\n$A2\r\n# c\n\n$A3\r\nlast\tline"
 # one duplicate rule: the first valid record for a path is the accepted one; remove deletes only that one and leaves the refused duplicate
 printf "$A1\n$R1\tsecond\t2026-12-10\tjp\n" > "$LO"; out=$(status)
-printf '%s\n' "$out" | grep -qx $'LISTED\t1' && printf '%s\n' "$out" | grep -q "line 2 refused: duplicate path" && ok || bad "status on a duplicate pair: $out"
+grep -qx $'LISTED\t1' <<< "$out" && grep -q "line 2 refused: duplicate path" <<< "$out" && ok || bad "status on a duplicate pair: $out"
 helper add "$P/r1" "again" >/dev/null 2>&1; [ "$?" = 3 ] && ok || bad "add did not see the accepted record as a duplicate"
 rmcase "the accepted record of a duplicate pair (the refused duplicate stays byte for byte)" "$A1\n$R1\tsecond\t2026-12-10\tjp\n" "$P/r1" "$R1\tsecond\t2026-12-10\tjp\n"
-out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q refused && ok || bad "status after removing the accepted record of a pair: $out"
+out=$(status); grep -qx $'LISTED\t1' <<< "$out" && ! grep -q refused <<< "$out" && ok || bad "status after removing the accepted record of a pair: $out"
 # the documented limit: a swap right after the final lstat is overwritten, never merged, and leaves no temp (outside the lock's contract)
 printf "$A1\n" > "$LO"; printf 'FOREIGN\n' > "$T/swap.foreign"
 DRV_SWAP_BEFORE_REPLACE=1 DRV_SWAP_NEW="$T/swap.foreign" env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ok1" "c" jp >/dev/null 2>&1; rc=$?
@@ -210,12 +210,12 @@ rm -f "${LO:?}"
 # the findings file handed to `status` is opened like the list: a FIFO there is not waited on
 printf '%s\tby decision\t2026-12-10\tjp\n' "$(realpath "$P/r1")" > "$LO"; rm -f "${T:?}/findings.fifo"; mkfifo "$T/findings.fifo"
 out=$(timeout 5 env DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" HOME="$T" python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/findings.fifo" 2>&1); rc=$?
-[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ok || bad "status hung or failed on a FIFO findings file (rc $rc; 124 is a hang): $out"
+[ "$rc" = 0 ] && grep -qx $'LISTED\t1' <<< "$out" && ok || bad "status hung or failed on a FIFO findings file (rc $rc; 124 is a hang): $out"
 rm -f "${T:?}/findings.fifo" "${LO:?}"
 # the list as a symlink is refused by the editor and ignored (with a warn) by the reader
 rm -f "${LO:?}"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ok1")" > "$T/real.tsv"; ln -s "$T/real.tsv" "$LO"
 helper add "$P/r1" "x" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "the editor wrote through a symlinked list"
-out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t0' && printf '%s\n' "$out" | grep -q "symlink" && ok || bad "a symlinked list was read: $out"
+out=$(status); grep -qx $'LISTED\t0' <<< "$out" && grep -q "symlink" <<< "$out" && ok || bad "a symlinked list was read: $out"
 rm -f "${LO:?}"
 # --- review of PR 494, round 1: remove's exit codes, one reading, raw bytes, a failed write, durability and the mode
 # drv2.py: deterministic stubs. DRV_TRACE logs fsync (file or directory, by fstat) and replace in order; DRV_DIRSYNC_FAIL makes a
@@ -301,7 +301,7 @@ tmps() { find "$T/cfg" -name '.unpushed-local-only.*' ! -name '.unpushed-local-o
 printf '# owner note \377\n%s\tr\377\t2026-13-45\top\n%s\taccepted\t2026-12-10\top\n%s/bad\377name\tr\t2026-12-10\top\n\377 not a record\n%s\tkeep \377\t2026-12-10\top' "$R2" "$R1" "$P" "$R3" > "$LO"
 printf '# owner note \377\n%s\tr\377\t2026-13-45\top\n%s/bad\377name\tr\t2026-12-10\top\n\377 not a record\n%s\tkeep \377\t2026-12-10\top' "$R2" "$P" "$R3" > "$T/ff.expect"
 [ "$(LC_ALL=C tr -cd '\377' < "$LO" | wc -c)" = 5 ] && ok || bad "positive control: the \\xff fixture does not hold five 0xff bytes"
-out=$(status); printf '%s\n' "$out" | grep -qx $'LISTED\t2' && [ "$(printf '%s\n' "$out" | grep -c refused)" = 3 ] && ok || bad "the reader's view of the \\xff fixture: $out"
+out=$(status); grep -qx $'LISTED\t2' <<< "$out" && [ "$(printf '%s\n' "$out" | grep -c refused)" = 3 ] && ok || bad "the reader's view of the \\xff fixture: $out"
 helper remove "$P/r1" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && cmp -s "$LO" "$T/ff.expect" && [ -z "$(tmps)" ] && ok || bad "remove among \\xff rows: rc $rc, bytes: $(od -c "$LO" | head -4), temps: $(tmps)"
 # (2) an alias/canonical duplicate pair: two spellings, one resolved path. The alias (first) is the accepted record; either
@@ -309,7 +309,7 @@ helper remove "$P/r1" >/dev/null 2>&1; rc=$?
 ln -s "$P/r1" "$P/alias"
 printf '%s\tfirst\t2026-12-10\top\n%s\tsecond\t2026-12-10\top\n' "$P/alias" "$R1" > "$T/al.orig"; printf '%s\tsecond\t2026-12-10\top\n' "$R1" > "$T/al.expect"
 cp "$T/al.orig" "$LO"; out=$(status)
-printf '%s\n' "$out" | grep -qx $'LISTED\t1' && printf '%s\n' "$out" | grep -q "line 2 refused: duplicate path" && ok || bad "status on an alias/canonical pair: $out"
+grep -qx $'LISTED\t1' <<< "$out" && grep -q "line 2 refused: duplicate path" <<< "$out" && ok || bad "status on an alias/canonical pair: $out"
 for spelling in "$P/r1" "$P/alias"; do
   cp "$T/al.orig" "$LO"; helper remove "$spelling" >/dev/null 2>&1; rc=$?
   [ "$rc" = 0 ] && cmp -s "$LO" "$T/al.expect" && [ -z "$(tmps)" ] && ok || bad "remove $spelling of an alias/canonical pair: rc $rc, left: $(cat "$LO"), temps: $(tmps)"
@@ -372,6 +372,29 @@ for inj in DRV_MKSTEMP_FAIL DRV_FILESYNC_FAIL DRV_REPLACE_FAIL; do
   cp "$T/r2.orig" "$LO"
   ( export "$inj=1"; env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>"$T/inj.err" ); rc=$?
   [ "$rc" = 22 ] && cmp -s "$LO" "$T/r2.orig" && [ -z "$(tmps)" ] && ! grep -q Traceback "$T/inj.err" && ok || bad "remove with $inj: rc $rc, temps: $(tmps), err: $(head -c 200 "$T/inj.err")"
+done
+# round 3: a wait value that is not a number, and a configured root that cannot be resolved while the list is judged, are the
+# verb's failure (22 for remove, 1 for add), never an escaped crash (exit 1 = "not listed" for remove); the lock fd is closed on every return
+cp "$T/r2.orig" "$LO"
+( export DREAMTEAM_UNPUSHED_LOCK_WAIT=soon; env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>"$T/bw.err" ); rc=$?
+[ "$rc" = 22 ] && cmp -s "$LO" "$T/r2.orig" && [ -z "$(tmps)" ] && ! grep -q Traceback "$T/bw.err" && ok || bad "remove with a bad wait value: rc $rc, err: $(head -c 200 "$T/bw.err")"
+( export DREAMTEAM_UNPUSHED_LOCK_WAIT=soon; env_ python3 -I "$T/drv2.py" "$PYLIB" add "$P/ok1" x jp >/dev/null 2>&1 ); [ "$?" = 1 ] && ok || bad "add with a bad wait value is not 1"
+( export DRV_REALPATH_RAISE="$V"; env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>"$T/rt.err" ); rc=$?
+[ "$rc" = 22 ] && cmp -s "$LO" "$T/r2.orig" && [ -z "$(tmps)" ] && ! grep -q Traceback "$T/rt.err" && ok || bad "remove with an unresolvable root: rc $rc, err: $(head -c 200 "$T/rt.err")"
+cat > "$T/fdleak.py" <<'PY'
+import errno, importlib.util, os, sys
+s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+def nfd(): return len(os.listdir("/proc/self/fd"))
+_flock = m.fcntl.flock
+def fl(fd, op): raise OSError(getattr(errno, sys.argv[2]), "injected")
+m.fcntl.flock = fl
+os.environ["DREAMTEAM_UNPUSHED_LOCK_WAIT"] = "0"
+before = nfd(); rc = m.locked_edit(lambda old: (None, 0), fail_rc=22)
+print(rc, nfd() - before)
+PY
+for e in ENOLCK EWOULDBLOCK; do
+  out=$(env_ python3 -I "$T/fdleak.py" "$PYLIB" $e 2>/dev/null); want=$([ $e = ENOLCK ] && echo 22 || echo 75)
+  [ "$out" = "$want 0" ] && ok || bad "locked_edit with $e: '$out' (want '$want 0': the exit code, and no descriptor left open)"
 done
 cp "$T/r2.orig" "$LO"; env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && ! grep -q "^$R1"$'\t' "$LO" && ok || bad "negative control: remove with no injection (rc $rc)"

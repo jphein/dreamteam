@@ -10,10 +10,25 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 W=$(mktemp -d "${TMPDIR:-/tmp}/perturb-unpushed.XXXXXX") || exit 1
 trap 'rm -rf -- "${W:?}"' EXIT
 LIB=scripts/lib/unpushed_allowlist.py; CHK=scripts/unpushed-commits-check.sh; BUN=scripts/unpushed-bundle.sh
-red=0; notred=0; notapplied=0; n=0
+red=0; notred=0; notapplied=0; n=0; selected=0
+# the three suites, run once through the same seams as a mutant run
+suites() {  # suites <script-root> <outprefix>  -> sets sa sb sc
+  UNPUSHED_SCRIPT="$1/$CHK" CLAUDE_PLUGIN_ROOT="$1" bash "$ROOT/tests/test-unpushed-commits.sh" >"$2.1" 2>&1; sa=$?
+  UNPUSHED_LIB="$1/$LIB" UNPUSHED_HELPER="$1/scripts/unpushed-local-only.sh" UNPUSHED_BUNDLE="$1/$BUN" CLAUDE_PLUGIN_ROOT="$1" bash "$ROOT/tests/test-unpushed-bundle.sh" >"$2.2" 2>&1; sb=$?
+  UNPUSHED_LIB="$1/$LIB" UNPUSHED_HELPER="$1/scripts/unpushed-local-only.sh" CLAUDE_PLUGIN_ROOT="$1" bash "$ROOT/tests/test-unpushed-allowlist.sh" >"$2.3" 2>&1; sc=$?
+}
+# A SELECTED run (PERTURB_ONLY set) is an acceptance check only if the unmutated suites are green first: mut() calls any
+# non-zero suite a kill, so a red baseline would make every mutant look red. Whole-run mode keeps its old behaviour.
+if [ -n "${PERTURB_ONLY:-}" ]; then
+  suites "$ROOT" "$W/base"
+  if [ "$sa" != 0 ] || [ "$sb" != 0 ] || [ "$sc" != 0 ]; then
+    echo "BASELINE NOT GREEN: commits $sa, bundle $sb, allowlist $sc (unmutated); no mutant was run"; exit 1
+  fi
+  echo "baseline green: the three suites pass unmutated"
+fi
 mut() {  # mut <label> <file> <old> <new> [<old2> <new2>]   (literal text; the second pair for two guards that cover each other)
   local label=$1 f=$2 old=$3 new=$4 c
-  n=$((n+1)); case " ${PERTURB_ONLY:-$n} " in *" $n "*) ;; *) return ;; esac; rm -rf "${W:?}/t"; mkdir -p "$W/t"; cp -r "$ROOT/scripts" "$ROOT/tests" "$ROOT/systemd" "$W/t/" 2>/dev/null
+  n=$((n+1)); case " ${PERTURB_ONLY:-$n} " in *" $n "*) ;; *) return ;; esac; selected=$((selected+1)); rm -rf "${W:?}/t"; mkdir -p "$W/t"; cp -r "$ROOT/scripts" "$ROOT/tests" "$ROOT/systemd" "$W/t/" 2>/dev/null
   c=$(cat "$W/t/$f"; echo x); c=${c%x}
   case "$c" in *"$old"*) ;; *) echo "NOT APPLIED  $n $label (pattern absent)"; notapplied=$((notapplied+1)); return ;; esac
   c=${c/"$old"/"$new"}
@@ -200,4 +215,8 @@ mut "a failed directory sync reported as success" $LIB '"the change is not confi
             return fail_rc' '"the change is not confirmed on disk", file=sys.stderr)
             return rc'
 echo "mutants: $n · red $red · not red $notred · not applied $notapplied"
+if [ -n "${PERTURB_ONLY:-}" ]; then
+  want=$(printf '%s\n' $PERTURB_ONLY | sort -un | wc -l)
+  [ "$selected" = "$want" ] && [ "$((red+notred+notapplied))" = "$want" ] || { echo "SELECTION NOT RUN IN FULL: asked for $want ids, $selected selected, $((red+notred+notapplied)) reported (an id past the last mutant, or a repeat, runs nothing)"; exit 1; }
+fi
 [ "$notred" = 0 ] && [ "$notapplied" = 0 ]

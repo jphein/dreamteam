@@ -447,6 +447,30 @@ def _unlink_quiet(path):
         pass
 
 
+def _take_lock(lockfd, fail_rc):
+    """None once the lock is held; else the exit code. Only contention (EWOULDBLOCK, EAGAIN) is waited out, up to
+    DREAMTEAM_UNPUSHED_LOCK_WAIT seconds (default 10) and then 75; any other lock error, or an unreadable wait value, is the verb's
+    failure code. The caller closes the descriptor on every return."""
+    import time
+    try:
+        deadline = time.monotonic() + float(os.environ.get("DREAMTEAM_UNPUSHED_LOCK_WAIT", "10"))
+    except ValueError:
+        print("unpushed-local-only: DREAMTEAM_UNPUSHED_LOCK_WAIT is not a number", file=sys.stderr)
+        return fail_rc
+    while True:
+        try:
+            fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return None
+        except OSError as e:
+            if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):   # contention is waited out; any other failure is not "held"
+                print(f"unpushed-local-only: cannot take the lock: {e}", file=sys.stderr)
+                return fail_rc
+            if time.monotonic() > deadline:
+                print("unpushed-local-only: the lock is held (another change is being made)", file=sys.stderr)
+                return 75
+            time.sleep(0.05)
+
+
 def locked_edit(mutate, fail_rc=1):
     """one change, from the live file read inside the lock; temp file in the same directory, then rename, then an fsync of the
     directory. `fail_rc` is the verb's code for a refused or failed edit (the list or the lock file refused or unreadable, the
@@ -463,21 +487,10 @@ def locked_edit(mutate, fail_rc=1):
     except OSError as e:
         print(f"unpushed-local-only: cannot open the lock: {e}", file=sys.stderr)
         return fail_rc
-    import time
-    deadline = time.monotonic() + float(os.environ.get("DREAMTEAM_UNPUSHED_LOCK_WAIT", "10"))
-    while True:
-        try:
-            fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except OSError as e:
-            if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):   # contention is waited out; any other failure is not "held"
-                print(f"unpushed-local-only: cannot take the lock: {e}", file=sys.stderr)
-                return fail_rc
-            if time.monotonic() > deadline:
-                print("unpushed-local-only: the lock is held (another change is being made)", file=sys.stderr)
-                return 75
-            time.sleep(0.05)
     try:
+        rc_ = _take_lock(lockfd, fail_rc)
+        if rc_ is not None:
+            return rc_
         # The live list is opened HERE, under the lock, with O_NOFOLLOW (a symlink or a non-regular file is a refusal):
         # nothing about it was decided before the lock was held.
         try:
@@ -488,7 +501,11 @@ def locked_edit(mutate, fail_rc=1):
         except OSError as e:
             print(f"unpushed-local-only: cannot read the list: {e}", file=sys.stderr)
             return fail_rc
-        new, rc = mutate(old)
+        try:
+            new, rc = mutate(old)
+        except (ValueError, OSError) as e:   # e.g. a configured root that cannot be resolved: a failure of the verb, never "not listed"
+            print(f"unpushed-local-only: the list could not be judged: {e}", file=sys.stderr)
+            return fail_rc
         if new is None:
             return rc
         # a fresh, exclusively created temp file (never a predictable name: that one could be a planted symlink),

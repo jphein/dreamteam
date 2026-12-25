@@ -155,12 +155,32 @@ the 2026-12-17 file and have shifted since.)
   (`EWOULDBLOCK`, `EAGAIN`) is waited out; any other error (for example `ENOLCK`) is the verb's failure code: 22 for remove, 1 for add.
 - **Item 4.** Remove had no injection for temp creation, the temp file's fsync or the rename.
 - **Red before, green after** (`tests/test-unpushed-allowlist.sh`): 97 passed before; 106 passed, 0 failed after. Run against the
-  c348fe6 library with the new tests: 102 passed, 3 FAIL lines (the unresolvable target answered 4; remove with `ENOLCK` answered 75;
-  add with `ENOLCK` answered 75 instead of 1; the runner's summary line counted 4 failed, one more than the lines it printed, not
-  traced). The temp-creation, temp-sync and rename injections already held at 22 on c348fe6: coverage pins, not red-first.
+  c348fe6 library with the new tests: 103 passed, 3 failed in four of five reruns (the unresolvable target answered 4; remove with
+  `ENOLCK` answered 75; add with `ENOLCK` answered 75 instead of 1). The one run that read "102 passed, 4 failed" had a 4th failure that
+  was NOT the library: a flaky older check, "a record ending in jp\r\n was accepted", which also failed once in six runs on the
+  fixed library as "missing refusal 'line 1 refused: bad date'" (the refusal text was in the output). Cause: the suite runs with
+  `pipefail`, and `printf ... | grep -q` can fail on SIGPIPE when grep exits on its match before printf writes its newline.
+  Fixed in round 3 by reading the variable with a here-string (`grep -q ... <<< "$out"`) in every such check; four runs after the fix: 111/0 every time.
+  The temp-creation, temp-sync and rename injections already held at 22 on c348fe6: coverage pins, not red-first.
 - **New fixtures** (driver `drv2.py` gained `DRV_REALPATH_RAISE`, `DRV_FLOCK_ERRNO`, `DRV_MKSTEMP_FAIL`, `DRV_FILESYNC_FAIL`,
   `DRV_REPLACE_FAIL`), each with exactly the named exit code, the original byte for byte (`cmp`) and no temp file left:
   an unresolvable target (22) with a negative control (the same unlisted path resolving normally is 1); `ENOLCK` for remove (22,
   no "lock is held" message) and for add (1); a genuinely held lock for remove (75); and the three write-path injections for remove (22).
   A final negative control runs the same driver with no injection and removes the record.
 - Not run: the 12-mutant acceptance subset (item 5) and any new mutants for items 2 and 3; the full suite. Only this suite was run.
+
+## Review round 3 (xreview on 95402f3: MERGE-AFTER-FIXES)
+
+- **Lock descriptor.** The lock-acquisition loop moved into `_take_lock`, called inside the `try/finally` that closes the
+  descriptor, so the 75 return and the non-contention return both close it. Test: an in-process `locked_edit` with a failing lock
+  call must return 22 (`ENOLCK`) or 75 (`EWOULDBLOCK`, wait 0) and leave the process's open descriptors unchanged. Red on 95402f3
+  (one descriptor left open in both), green now.
+- **Failures that escaped as exit 1.** A `DREAMTEAM_UNPUSHED_LOCK_WAIT` that is not a number, and a resolution error from a
+  configured root while `parse_records` judges the list (any `ValueError` or `OSError` out of the verb's judging step), are now the
+  verb's failure code: 22 for remove, 1 for add. Tests: remove with a bad wait value (22, no traceback, list unchanged), add with a
+  bad wait value (1; this one already held, a coverage pin), remove with an unresolvable root (22). The two remove tests are red on 95402f3 (rc 1, a traceback).
+- **Perturb runner.** With `PERTURB_ONLY` set, the runner first runs all three suites unmutated and stops ("BASELINE NOT GREEN") if
+  any is red; at the end it requires that every distinct selected id was selected and reported (red, not red or not applied),
+  else "SELECTION NOT RUN IN FULL" and a non-zero exit. Whole-run mode is unchanged. NOT RUN: the runner changes were only syntax-checked
+  (`bash -n`), because mutants and the commits suite are frozen.
+- Suite: 106 before, 111 passed, 0 failed after. Not run: the bundle and commits suites, any mutant, the 12-mutant subset.
