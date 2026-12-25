@@ -377,6 +377,8 @@ grep -q 'unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_P
 hold_wait() { for _ in $(seq 1 200); do [ -s "$1" ] && return 0; sleep 0.05; done; return 1; }
 # each hold seam writes <file>.entered when it starts waiting: a test waits for that ack, and FAILS on a timeout
 entered() { for _ in $(seq 1 200); do [ -e "$1.entered" ] && return 0; sleep 0.05; done; fail "$2: the hold was never entered ($1.entered)"; return 1; }
+# a section whose hold was never entered stops there: the held process is killed and reaped, its later asserts skipped
+abandon() { local pid="$1"; shift; kill -KILL "$pid" 2>/dev/null; for f in "$@"; do : > "$f"; done; wait "$pid" 2>/dev/null; }
 reset; rm -f "$TMP/go8"; L 1 $N fail down > "$TMP/in8"
 CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
 hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
@@ -394,19 +396,20 @@ eq "(8b) TERM then HUP: ends by the first, TERM (143)" "$rc8" "143"
 # (8c) a TERM while held INSIDE the save (temp written, not yet renamed): the save completes, then 143
 reset; rm -f "$TMP/go8" "$TMP/go8.entered"
 CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
-entered "$TMP/go8" "(8c)"
-kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
-eq "(8c) a TERM inside the save: still ends by it (143)" "$rc8" "143"
-[ -s "$S" ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(8c) and the save completed (renamed, no temp left)" || fail "(8c) a TERM inside the save lost it"
+if entered "$TMP/go8" "(8c)"; then
+  kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
+  eq "(8c) a TERM inside the save: still ends by it (143)" "$rc8" "143"
+  [ -s "$S" ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(8c) and the save completed (renamed, no temp left)" || fail "(8c) a TERM inside the save lost it"
+else abandon "$bp" "$TMP/go8"; fi
 # (8d) the shutdown window: the save is done and a TERM is pending; a HUP that lands before the process ends must not
 # replace it (CHECK_FAIL_HOLD_BEFORE_DIE=<file> holds right there)
 # The HUP is sent only after the seam's ack (<file>.entered): saved state alone proves the rename, not that _busy is over.
 reset; rm -f "$TMP/go8" "$TMP/go8d" "$TMP/go8.entered" "$TMP/go8d.entered"
 CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" CHECK_FAIL_HOLD_BEFORE_DIE="$TMP/go8d" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
-entered "$TMP/go8" "(8d) after print"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"
-entered "$TMP/go8d" "(8d) shutdown window"
-kill -HUP "$bp" 2>/dev/null; sleep 0.3; : > "$TMP/go8d"; wait "$bp"; rc8=$?
-eq "(8d) a HUP in the shutdown window does not replace the pending TERM (143, not 129)" "$rc8" "143"
+if entered "$TMP/go8" "(8d) after print" && { kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; entered "$TMP/go8d" "(8d) shutdown window"; }; then
+  kill -HUP "$bp" 2>/dev/null; sleep 0.3; : > "$TMP/go8d"; wait "$bp"; rc8=$?
+  eq "(8d) a HUP in the shutdown window does not replace the pending TERM (143, not 129)" "$rc8" "143"
+else abandon "$bp" "$TMP/go8" "$TMP/go8d"; fi
 # (9) the sweep at start removes THIS host's temp files whose writer is gone and that are older than the age floor
 # (10 min; CHECK_FAIL_SWEEP_MIN_AGE in test mode), under the state lock. Kept: old-format <state>.tmp.<pid> files, another
 # host's file (its pid means nothing here: a shared or NFS state dir), a file younger than the floor, a live pid's file,
@@ -439,13 +442,14 @@ k1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=a_b); k2=$(h
 # B starts with the age floor at 0 and sweeps; A's file must survive and A must finish its save
 reset; rm -f "$TMP/go9" "$TMP/go9.entered"
 CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go9" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o9" 2>"$TMP/e9" & pa=$!
-entered "$TMP/go9" "(9b)"
-held=$(ls "$S".tmp.* 2>/dev/null | head -n 1)
-: | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_SWEEP_MIN_AGE=0 python3 -I "$D" "$S" 2>/dev/null
-[ -n "$held" ] && [ -e "$held" ] && pass "(9b) a live writer's temp file, mid-save, survives another deduper's sweep" || fail "(9b) the live writer's temp file was swept (held=[$held])"
-: > "$TMP/go9"; wait "$pa"; rca=$?
-[ "$rca" = 0 ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(9b) and that writer then finishes its save" || fail "(9b) the held writer did not finish (rc=$rca)"
-# (9d) the sweep runs only under the state lock (the one handle() saves under): while another process holds it, a dead
+if entered "$TMP/go9" "(9b)"; then
+  held=$(ls "$S".tmp.* 2>/dev/null | head -n 1)
+  : | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_SWEEP_MIN_AGE=0 python3 -I "$D" "$S" 2>/dev/null
+  [ -n "$held" ] && [ -e "$held" ] && pass "(9b) a live writer's temp file, mid-save, survives another deduper's sweep" || fail "(9b) the live writer's temp file was swept (held=[$held])"
+  : > "$TMP/go9"; wait "$pa"; rca=$?
+  [ "$rca" = 0 ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(9b) and that writer then finishes its save" || fail "(9b) the held writer did not finish (rc=$rca)"
+else abandon "$pa" "$TMP/go9"; fi
+# (9d) the sweep runs only under the state lock (the one every LOCKED save holds): while another process holds it, a dead
 # writer's old temp file is left alone (a pid reused by a new writer could be mid-save with that very name); once the
 # lock is free, the next start sweeps it
 reset; sh -c 'exit 0' & dp=$!; wait "$dp"; : > "$S.tmp.$H.$dp"; touch -d '-20 minutes' "$S.tmp.$H.$dp"; : >> "$S.lock"
@@ -453,6 +457,22 @@ flock "$S.lock" sh -c ': | CHECK_FAIL_TEST_MODE=1 python3 -I "$1" "$2" 2>/dev/nu
 [ -e "$S.tmp.$H.$dp" ] && pass "(9d) while the state lock is held elsewhere, the sweep does not run" || fail "(9d) the sweep ran without the state lock"
 : | CHECK_FAIL_TEST_MODE=1 python3 -I "$D" "$S" 2>/dev/null
 [ ! -e "$S.tmp.$H.$dp" ] && pass "(9d) with the lock free, the next start sweeps it" || fail "(9d) the dead writer's file stayed with the lock free"
+# (9e) an UNLOCKED writer (its lock call fails: CHECK_FAIL_FAULT_LOCK=1) does not hold the lock the sweep relies on, so
+# its temp file is named outside every sweep pattern (<state>.nolock.<host id>.<pid>.<random>): held mid-save, it is
+# not sweep-eligible even if its pid were reused, survives a locked sweeper (age floor 0), and then finishes its save
+reset; rm -f "$TMP/go9" "$TMP/go9.entered"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_FAULT_LOCK=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go9" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o9" 2>"$TMP/e9" & pa=$!
+if entered "$TMP/go9" "(9e)"; then
+  held=$(ls "$S".tmp.* "$S".nolock.* 2>/dev/null | head -n 1)
+  case "$held" in
+    "$S.nolock.$H.$pa."?*) pass "(9e) an unlocked writer's temp file is <state>.nolock.<host id>.<pid>.<random>: outside the sweep's patterns" ;;
+    *) fail "(9e) an unlocked writer's temp file is sweep-eligible or misnamed ([$held])" ;;
+  esac
+  : | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_SWEEP_MIN_AGE=0 python3 -I "$D" "$S" 2>/dev/null
+  [ -n "$held" ] && [ -e "$held" ] && pass "(9e) it survives a locked sweeper" || fail "(9e) the unlocked writer's temp file was swept (held=[$held])"
+  : > "$TMP/go9"; wait "$pa"; rca=$?
+  [ "$rca" = 0 ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* "$S".nolock.* 2>/dev/null)" ] && pass "(9e) and finishes its save, no temp file left" || fail "(9e) the unlocked writer did not finish (rc=$rca)"
+else abandon "$pa" "$TMP/go9"; fi
 reset
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
 grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"
