@@ -174,15 +174,20 @@ m "an unreadable owner map is a warn"  $L '    if owner_lines is None:   # a rea
 m "a seam file may be a FIFO"          $L '                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):' '                if False:'
 m "a seam file has no size cap"        $L '            if len(data) > OUT_CAP:' '            if False:'
 m "a seam open may block"              $L 'fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)' 'fd = os.open(path, os.O_RDONLY)'
+# repointed (r4 added the refused_by_design skip to this except, so the old text no longer matched: NOT APPLIED)
 m "an unlistable fd dir is no use"     $L '                fds = os.listdir(f"{v}/fd")
             except GONE:
                 continue
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
                 unknown += 1
                 break' '                fds = os.listdir(f"{v}/fd")
             except GONE:
                 continue
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
                 break'
 # "another user's process is read" is retired (#648): without the uid gate, another user's cwd is refused to this one
 # and its entry is that user's, so refused_by_design skips it the same way; the gate stays as the cheaper first guard
@@ -302,7 +307,10 @@ m "an absent raw spelling is fine"  $L '    if st_raw is None or (st_raw.st_dev,
         return "fail", f"{field(raw_base)}'   # repointed #641 r3: NOT APPLIED since #631 r7 copied the line for lane cwds
 m "an absent raw lane cwd is fine"  $L '        if st_raw is None or (st_raw.st_dev' '        if st_raw is not None and (st_raw.st_dev'   # #641 r3: its twin
 m "no root read"                    $L '            if root is not None and hit(root):' '            if False:'
-m "an unreadable root is fine"      $L '            except OSError:
+# repointed (r4 added the refused_by_design skip to this except, so the old text no longer matched: NOT APPLIED)
+m "an unreadable root is fine"      $L '            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the cwd read, then the view turned unreadable by design (non-dumpable, a setuid exec)
                 unknown += 1
                 break
             if root is not None' '            except OSError:
