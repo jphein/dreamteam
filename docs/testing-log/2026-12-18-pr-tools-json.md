@@ -37,3 +37,20 @@ cases with and without `--json` (stamp gone at the second read, comments or file
 Red 68387c8: 15 of 98 fail on 08888c8. Green: test-pr-json 98/0 (35 comparisons with main identical), test-pr-tools 85,
 test-pr-merge-stamp and test-pr-merge-local-gate ok. Mutants: 14, one or more per fix, each on a fresh copy, 14 red.
 shellcheck not run this round (the gate hosts were frozen), so it is skipped, not passed.
+
+**Round 2 (xreview MERGE-AFTER-FIXES at 12095a5, 2026-12-25):** one blocker: under `--json` a TERM, HUP or INT could
+reach the EXIT trap with the last command's status, so an interrupted run printed ok:true (merged, green, complete).
+The red tests showed it, and showed that an INT sent to pr-merge alone during the gate let the merge go on (bash
+waits for the child and carries on when the child exits normally). Now, under `--json` only, each of the three
+signals is trapped, recorded and turned into `exit 128+n`; the object names it (reason `signal:TERM` …, ok false).
+pr-merge marks the merge call in flight from just before the PUT until its answer is judged: a signal then gives
+outcome `unknown`, a new key `merged` null and reason `interrupted_during_merge` (`merged` is true after GitHub said
+merged, false otherwise). A signal during the gate leaves `gate` `unknown`; pr-gate's verdict is `unknown`; cascade
+gives the PR whose merge was cut off an `unknown` row. Without `--json` no trap is set: the 35 comparisons with main
+stay identical. The tests block the stub on a fifo at a named call and send each signal while the script waits
+(`set -m`: a background job ignores INT otherwise), before the PUT, during the gate and during the merge call, and
+check the exit status, one object and its fields. Also: a row-build-only failure, an ignored check named `--`, a
+lane with a quote and a backslash, an invalid-UTF-8 check name (jq normalises it to U+FFFD; the headers say so).
+Red f06dd4d: 22 of 139 fail on 12095a5. Green: test-pr-json 139/0, test-pr-tools 85, test-pr-merge-stamp and
+test-pr-merge-local-gate ok. Mutants (trap, exit status, in-flight flag, gate state): 12 of 12 red.
+shellcheck not run (the gate hosts were frozen).
