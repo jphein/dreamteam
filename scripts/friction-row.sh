@@ -401,7 +401,7 @@ if [ "$MODE" = row ]; then
 N=$(grep -c '' "$W/rows"); [ "$N" -gt 0 ] || die 22 "no row to append"
 # every line a ledger row by the parser's own rule (lp_rowcheck: dated, spaced, four cells as GitHub counts them, no
 # mixed spacing), so the migration accepts what row mode writes; and, after the Lane cell, five
-BAD=$(awk "$AWK_LIB"'{ why = lp_rowcheck(rtrim($0), 0); if (why == "" && ucells(rtrim($0)) != 4) why = "not four cells"
+BAD=$(awk "$AWK_LIB"'{ why = lp_rowcheck(rtrim($0), 0)
     if (why != "") { print "line " NR ": " why; exit } }' "$W/rows")
 [ -z "$BAD" ] || die 22 "not a ledger row (| date | tool | what happened | fix |): $BAD"
 # the rows as they go into a Lane table, built BEFORE the checks so they see the whole row

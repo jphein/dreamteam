@@ -44,7 +44,6 @@ m "e-mail address allowed"       'die 22 "a row holds an e-mail address' 'true "
 m "e-mail: one domain label only" "@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}'" "@[A-Za-z0-9-]+\\.[A-Za-z]{2,}'"
 m "pipes not escaped"            'if (c == "|" && b % 2 == 0) o = o' 'if (0) o = o'
 m "a pipe after an even backslash run kept" 'if (c == "|" && b % 2 == 0) o = o' 'if (c == "|" && b == 0) o = o'
-m "three cells pass as a row"    'if (why == "" && ucells(rtrim($0)) != 4) why' 'if (0) why'
 m "the row check skipped"        '[ -z "$BAD" ] || die 22 "not a ledger row' 'true || die 22 "not a ledger row'
 m "a line break allowed"         'die 22 "a cell holds a line break' 'true "a cell holds a line break'
 m "an empty cell allowed"        '[ -n "$s" ] || die 22 "an empty cell' '[ -n "$s" ] || true "an empty cell'

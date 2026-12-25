@@ -99,7 +99,12 @@ lane. This change gives every row one and writes the per-lane count the plan rea
   "unparsed" counts the dated rows it refuses; a structural problem counts nothing (3).
 - **Red** (1126ce0, on 91868b7): 17 of 275 fail. Second red (881dd62: option b, the --cmd round trip for k = 0..3
   backslashes before a pipe, each checked to stay in one cell by parity and to decode back): 25 of 282 fail on the
-  same scripts (k = 0 already passed: a bare pipe was escaped before too). Green: 282 passed, 0 failed.
+  same scripts (k = 0 already passed: a bare pipe was escaped before too). Green: 284 passed, 0 failed.
+- **Mutants:** three of the first run's survived. "a separator inside the table swallowed" and "a dated row before the
+  header taken" were caught by no test (the line still refused, under another name, or nothing tested it): two tests
+  added, each naming the line and its problem. "three cells pass as a row" was equivalent: the row check
+  lp_rowcheck(t, 0) already requires four cells, so the extra cell count after it was dead; it is removed, with its
+  mutant.
 - **The real ledger** (main's file through the stub gh): the migration dry run, 22, no PUT, 83 problems, all row
   problems, none structural; --by-lane: unparsed 83. Row mode files on it, warning about the 83.
 
