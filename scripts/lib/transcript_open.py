@@ -3,9 +3,14 @@
 
     transcript_open.py <projects> <sub> <name>   → prints "ok <bytes>", or link | baddir | notreg | notmine
 
-No symlink is followed at <sub> or <name>, and a FIFO never blocks the open. <sub> must be this user's alone to write:
-never other-writable, and group-writable only when the group is this user's private group.
+THREAT MODEL: a single-user lane host. This measures a size, and guards against our own tools' mistakes (a symlinked
+or swapped transcript, a FIFO, the wrong file). It is NOT a security boundary against a hostile local user.
+No symlink is followed at <sub> or <name>, and a FIFO never blocks the open. <sub> must be this user's, not
+other-writable, without an access ACL (a default ACL alone is fine), and group-writable only when the group looks like
+this user's private group. Limits: an ACL is refused, not read; the private-group test asks NSS, whose enumeration can
+be incomplete, and is a heuristic, not proof; the projects dir and everything above it are not judged.
 """
+import errno
 import grp
 import os
 import pwd
@@ -14,7 +19,7 @@ import sys
 
 
 def private_group(gid):
-    """True only when gid is this user's primary group and no other account is in it."""
+    """A heuristic, not proof: gid is this user's primary group and NSS lists no other account in it."""
     try:
         me = pwd.getpwuid(os.getuid())
         if gid != me.pw_gid or not set(grp.getgrgid(gid).gr_mem) <= {me.pw_name}:
@@ -24,6 +29,15 @@ def private_group(gid):
         return False
 
 
+def has_access_acl(fd):
+    try:
+        return "system.posix_acl_access" in os.listxattr(fd)
+    except OSError as e:
+        if e.errno == errno.ENOTSUP:   # no extended attributes here, so no ACL
+            return False
+        raise
+
+
 def judge(root, sub, name):
     try:
         r = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -31,7 +45,7 @@ def judge(root, sub, name):
         s = os.fstat(d)
         if s.st_uid != os.getuid() or s.st_mode & stat.S_IWOTH:
             return "baddir"
-        if s.st_mode & stat.S_IWGRP and not private_group(s.st_gid):
+        if has_access_acl(d) or s.st_mode & stat.S_IWGRP and not private_group(s.st_gid):
             return "baddir"
         s = os.fstat(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d))
     except OSError:

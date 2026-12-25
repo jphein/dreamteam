@@ -57,7 +57,7 @@ swap-pane` moves a pane id (`%N`) together with its process: after step 5 the la
 and the new session keeps `$NEWPANE` while the old one keeps the id it had. So a record is never given a `%N`, and
 anything that does hold a `%N` still reaches the process it named, not the lane's place.
 
-**Helpers.** `pane_claude`, `pane_sid`, `unit_of` and `rotation_back` are in
+**Helpers.** `pane_claude`, `pane_sid`, `unit_of`, `rotation_back` and `rotation_retire` are in
 `scripts/lib/rotation.sh`. Each block below that calls one sources it, so it works for either session, in any shell.
 
 Set these once:
@@ -101,7 +101,7 @@ bash scripts/lane-launch.sh "$LANE-next" --cwd "$LCWD" ${LMODEL:+--model "$LMODE
 for i in $(seq 60); do [ "$(cat "$ACK" 2>/dev/null)" = "$NONCE" ] && break; sleep 5; done
 cat "$ACK"; echo
 NEW=$(bash scripts/lane-registry.sh get "$LANE-next" | sed -n 's/^sid=//p'); echo "new ${NEW:0:8}"
-[ "$(pane_sid "$LANE-next:0.0")" = "$NEW" ] && echo "$LANE-next runs the new id"
+[ -n "$NEW" ] && SEEN=$(pane_sid "$LANE-next:0.0") && [ "$SEEN" = "$NEW" ] && echo "$LANE-next runs the new id"
 NEWPANE=$(tmux display -p -t "$LANE-next:0.0" '#{pane_id}'); echo "new pane $NEWPANE"
 echo "mailbox line: $(wc -l < "$MBOX")" >> "$HANDOFF"
 ```
@@ -148,8 +148,7 @@ the swap, `<lane>-next` holds the NEW session. The guard refuses the kill unless
 NEW=$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^sid=//p'); LPANE=$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^pane=//p')
 NSID=$(pane_sid "$LPANE"); OSID=$(pane_sid "$LANE-next:0.0")
 if [ "$NSID" = "$NEW" ] && [ -n "$OSID" ] && [ "$OSID" != "$NEW" ]; then
-  tmux kill-session -t "=$LANE-next" && echo "old session retired"
-  bash scripts/lane-registry.sh forget "$LANE-next"
+  rotation_retire "$LANE-next" "$OSID" && echo "old session retired" && bash scripts/lane-registry.sh forget "$LANE-next"
   bash scripts/lane-registry.sh alive "$LANE" && echo "$LANE alive"
 else echo "REFUSED: $LANE-next holds the new id, or the lane's pane does not: swap first"; fi
 ```
@@ -179,9 +178,7 @@ if rotation_back "$LPANE" "$LANE-next:0.0" "$OLD" "$NEW"; then
   bash scripts/lane-registry.sh record "$LANE" --sid "$OLD" --pane "$LPANE"
   if [ "$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^sid=//p')" = "$OLD" ]; then
     echo "record ${OLD:0:8}"
-    tmux kill-session -t "=$LANE-next" 2>/dev/null
-    bash scripts/lane-registry.sh forget "$LANE-next"
-    rm -f -- "$ACK"
+    rotation_retire "$LANE-next" "$NEW" && { bash scripts/lane-registry.sh forget "$LANE-next"; rm -f -- "$ACK"; }
   fi
 else echo "REFUSED: nothing retired, nothing rewritten"; fi
 ```
@@ -191,6 +188,8 @@ retired. Expected: its line naming the old session, then `record <the old 8>`. T
 picks its work back up and reads the mail from the mailbox line. The old transcript is untouched throughout. On
 `REFUSED`, leave both sessions running and ask the lead. A temporary pane that "could not be judged" holds a live
 process with no readable session: look at it (`tmux capture-pane -p -t "$LANE-next:0.0"`) before anyone ends it.
+`rotation_retire` refuses when the temporary session holds any other live pane: look at every pane of it first
+(`tmux list-panes -s -t "=$LANE-next"`).
 
 ## What this procedure does not have yet
 

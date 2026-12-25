@@ -104,6 +104,10 @@ retire lane-x-next "$OLD"; chk "rotation_retire refuses another session than the
 retire lane-x-next ""; chk "rotation_retire refuses a live Claude when none is expected" "$?" 1
 retire lane-x-next "$NEW"; chk "rotation_retire: the expected session alone is retired" "$?/$(sessions)" "0/lane-x "
 retire lane-x-next "$NEW"; chk "rotation_retire: a session already gone is fine" "$?" 0
+# a pane opened between the judgement and the kill keeps the session
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
+bash -c ". '$LIB'; rotation_tmux() { case \$1 in kill-*) tmux new-window -d -t lane-x-next: 'exec sleep 600' ;; esac; tmux \"\$@\"; }; rotation_retire lane-x-next $NEW" >"$T/out" 2>&1
+chk "a pane opened during retirement survives it" "$(panes lane-x-next)" "1.0 "
 for how in missing dead; do
   fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; second lane-x-next
   if [ "$how" = dead ]; then tmux set-option -w -t lane-x-next:0 remain-on-exit on; kill "$(pane_of "=lane-x-next:0.0")"; sleep 0.3

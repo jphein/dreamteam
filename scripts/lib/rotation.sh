@@ -38,7 +38,7 @@ unit_of() { sed -n 's#^0::.*/##p' "/proc/$1/cgroup" 2>/dev/null; }      # the sy
 # session. It swaps at most once, and only when the temporary pane holds the old session. rc 0 means both identities
 # were read back: the lane's place runs the old id, and the temporary pane runs the new id or is positively absent (an
 # unjudged pane is refused, never taken for empty). Only
-# then may the caller restore the record and retire the temporary session. rc 1: nothing may be retired.
+# then may the caller restore the record and retire the temporary session (rotation_retire). rc 1: nothing may be.
 rotation_back() {
   local lane="$1" temp="$2" old="$3" new="$4" l t trc
   [[ "$lane" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] || { echo "rotation_back: REFUSED: the lane's place must be session:window.pane, not '$lane'" >&2; return 1; }
@@ -57,4 +57,26 @@ rotation_back() {
     *) echo "rotation_back: REFUSED: who runs in $temp could not be judged; look at that pane" >&2; return 1 ;;
   esac
   echo "rotation_back: $lane runs the old session ${old:0:8}"
+}
+
+# rotation_retire <temporary session> <session id expected in its :0.0>
+# Retires the temporary session by killing the panes that were judged, never the whole session: every pane of it is
+# looked at first. A live pane other than :0.0, or a :0.0 that does not run the expected id (an empty one expects no
+# Claude), refuses and kills nothing. Then the judged pane and any dead ones are killed by their %N; the session ends
+# with its last pane, so a pane opened meanwhile keeps it. rc 0: retired, or there was no such session. rc 1: refused.
+rotation_retire() {
+  local s="$1" expect="$2" listing name pos id dead first="" sid kill=()
+  listing=$(rotation_tmux list-panes -a -F '#{session_name} #{window_index}.#{pane_index} #{pane_id} #{pane_dead}' 2>/dev/null) || { echo "rotation_retire: REFUSED: tmux could not be asked" >&2; return 1; }
+  while read -r name pos id dead; do
+    [ "$name" = "$s" ] || continue
+    if [ "$dead" = 1 ]; then kill+=("$id")
+    elif [ "$pos" = 0.0 ]; then first=$id
+    else echo "rotation_retire: REFUSED: $s has another live pane ($pos); look at it; nothing killed" >&2; return 1
+    fi
+  done <<<"$listing"
+  if [ -n "$first" ]; then
+    sid=$(pane_sid "$first") && [ "$sid" = "$expect" ] || { echo "rotation_retire: REFUSED: $s:0.0 does not run the expected session; nothing killed" >&2; return 1; }
+    kill+=("$first")
+  fi
+  for id in "${kill[@]}"; do rotation_tmux kill-pane -t "$id" || return 1; done
 }

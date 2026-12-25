@@ -8,7 +8,7 @@
 #       none      no <id>.jsonl under the projects dir
 #       many      TS_N files of that id in different project dirs (which one Claude Code reads is not known here)
 #       link      the name or its project dir is a symlink, or it cannot be opened
-#       baddir    the project dir is not this user's, or someone else could write it
+#       baddir    the project dir is not this user's, is writable by others, or carries an access ACL
 #       notreg    what was opened is not a regular file
 #       notmine   what was opened is not this user's
 #       nomeasure its length could not be read
@@ -21,10 +21,12 @@
 # HOW: the length of the OPENED file (fstat of the descriptor, never a stat of a name and never a read of its bytes:
 # reading 500 MB to measure it would be the very load the checks that call this exist to prevent). The open itself
 # refuses a symlink (O_NOFOLLOW) and never waits on a FIFO (O_NONBLOCK).
-# DIRECTORIES: the projects dir is the configured root and is taken as given, symlinks and all. The project dir below
-# it is opened O_NOFOLLOW, must be this user's, not writable by others, and not group-writable unless the group is this
-# user's own private group (umask 002 makes 0775 dirs); the file is opened from that descriptor (lib/transcript_open.py).
-# Nothing above the projects dir is judged, and ACLs are not read.
+# DIRECTORIES: the project dir below the configured projects dir is opened O_NOFOLLOW and the file is opened from that
+# descriptor. It must be this user's, not other-writable, without an access ACL, and group-writable only when the group
+# looks like this user's private group (umask 002 makes 0775 dirs); see lib/transcript_open.py.
+# THREAT MODEL: a single-user lane host. A size measurement guarding against our own tools' mistakes, NOT a security
+# boundary against a hostile local user. Limits: ACLs are refused, not read; the private-group test (NSS) is a
+# heuristic, not proof; the projects dir and everything above it are not judged.
 #
 # Callers: scripts/lead-transcript-size-check.sh (the lead, by the lead record), scripts/lane-transcript-size-check.sh
 # (every registered lane, by its registry record). Each words the reasons itself.

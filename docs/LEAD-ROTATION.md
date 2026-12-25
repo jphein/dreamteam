@@ -104,8 +104,9 @@ on its command line, and it is not in the lead's named scope. Here is what each 
 
 ## What the old session's end can stop (read from the code)
 
-Step 9 ends the old session with `tmux kill-session -t lead-next`. That signals the processes of the panes in
-`lead-next`, and after the swap that is only the old session's pane. Nothing that can run then stops a unit the new
+Step 9 ends the old session with `rotation_retire`, which kills the judged pane of `lead-next` by its `%N`, and
+refuses when `lead-next` holds any other live pane. That signals the processes of that pane only, and after the swap
+it is the old session's pane. Nothing that can run then stops a unit the new
 lead lives in:
 
 - **The old session's SessionEnd hook** (`scripts/cleanup-marker.sh`) stops two scopes at most: this project's
@@ -165,7 +166,7 @@ The OLD lead runs steps 1 to 8 in its own session, in the dreamteam checkout.
 swap-pane` moves a pane id (`%N`) together with its process: after step 7 the lead's position holds the new session,
 and each session keeps the `%N` it had.
 
-**Helpers.** `pane_claude`, `pane_sid`, `unit_of` and `rotation_back` are in
+**Helpers.** `pane_claude`, `pane_sid`, `unit_of`, `rotation_back` and `rotation_retire` are in
 `scripts/lib/rotation.sh`. Each block below that calls one sources it, so it works for either session, in any shell.
 
 Set these once:
@@ -204,7 +205,7 @@ bash scripts/lane-launch.sh lead-next --cwd "$LCWD" --model "$LEAD_MODEL" \
 for i in $(seq 60); do [ "$(cat "$STATE/lead-rotation.ack" 2>/dev/null)" = "$NONCE" ] && break; sleep 5; done
 cat "$STATE/lead-rotation.ack"; echo
 NEW=$(bash scripts/lane-registry.sh get lead-next | sed -n 's/^sid=//p'); echo "new ${NEW:0:8}"
-[ "$(pane_sid lead-next:0.0)" = "$NEW" ] && echo "lead-next runs the new id"
+[ -n "$NEW" ] && SEEN=$(pane_sid lead-next:0.0) && [ "$SEEN" = "$NEW" ] && echo "lead-next runs the new id"
 NEWPANE=$(tmux display -p -t lead-next:0.0 '#{pane_id}'); echo "new pane $NEWPANE"
 ```
 
@@ -281,8 +282,8 @@ echo "new ${NSID:0:8} pid $NPID in $NUNIT"; echo "old ${OSID:0:8} pid $OPID in $
 ok=1
 [ "$NSID" = "$NEW" ] && [ -n "$OSID" ] && [ "$OSID" != "$NEW" ] || { ok=0; echo "REFUSED: lead-next holds the new id, or the lead's pane does not: swap first"; }
 case "$NUNIT" in "" | "$OUNIT" | lead-*.scope | dreamteam-*.scope) ok=0; echo "REFUSED: the new lead is in '$NUNIT', a unit the old session's end could stop" ;; esac
-if [ "$ok" = 1 ]; then
-  tmux kill-session -t =lead-next && echo "old session retired"
+if [ "$ok" = 1 ] && rotation_retire lead-next "$OSID"; then
+  echo "old session retired"
   bash scripts/lane-registry.sh alive lead-next; echo "alive rc $?"
   kill -0 "$NPID" && [ "$(unit_of "$NPID")" = "$NUNIT" ] && echo "new lead still running in $NUNIT"
   bash scripts/lane-registry.sh forget lead-next
@@ -334,9 +335,9 @@ if rotation_back "$LPANE" lead-next:0.0 "$OLD" "$NEW"; then
   (cd "$LCWD" && printf '{"session_id":"%s"}' "$OLD" | TMUX_PANE=$LP bash "$OLDPWD/scripts/lead-session-write.sh")
   if lead_record_read "$STATE/lead.session" && [ "$LR_SID" = "$OLD" ]; then
     echo "record ${OLD:0:8}"
-    tmux kill-session -t =lead-next 2>/dev/null
-    bash scripts/lane-registry.sh forget lead-next
-    rm -f -- "$STATE/lead-rotation.ack" "$STATE/lead-watchdog.off"
+    rotation_retire lead-next "$NEW" && {
+      bash scripts/lane-registry.sh forget lead-next
+      rm -f -- "$STATE/lead-rotation.ack" "$STATE/lead-watchdog.off"; }
   fi
 else echo "REFUSED: nothing retired; the watchdog's off switch stays on"; fi
 ```

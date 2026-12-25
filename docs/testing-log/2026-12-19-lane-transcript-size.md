@@ -57,7 +57,9 @@ record's transcript.
 - No timer or units.
 - The runbook's steps were not run against a live lane. They are commands to run, not a script with its own suite.
 - A FIFO swapped in between the name check and the open would block the open: bash has no `O_NONBLOCK` (as in the lead
-  check).
+  check). **Superseded by review round 1** (the open is O_NONBLOCK now).
+
+**Superseded by review round 2 (the other-window path was removed; what follows is history).**
 
 **Added after a live rotation (2026-12-19):** one lane rotated by starting its new session in a second window,
 without the pane swap. The SessionStart hook left the record on the old pane, because that pane still held the
@@ -77,3 +79,10 @@ The section's command block passes `bash -n`.
 
 - A pane that cannot be judged is no longer read as empty; a dir a shared group can write is refused; the largest
   lane is chosen by bytes; rotating into another window is documented as not supported.
+
+## After review round 3
+
+- The threat model is stated: single-user lane hosts, a size measurement, not a boundary against hostile local users.
+  An access ACL on the project dir is refused.
+- No whole tmux session is killed: `rotation_retire` judges every pane and kills the judged ones by id.
+- A first probe needs a nonempty new id.

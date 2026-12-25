@@ -43,4 +43,4 @@ itself.
 **Not covered:**
 - No timer or units.
 - The runbook's steps were not run against a live lead. They are commands to run, not a script with its own suite.
-- A FIFO swapped in between the name check and the open would block the open: bash has no `O_NONBLOCK`.
+- A FIFO swapped in between the name check and the open would block the open: bash has no `O_NONBLOCK`. **Superseded by review round 1** (the open is O_NONBLOCK now).
