@@ -799,6 +799,12 @@ echo '{"lanes":{"old":9}}' > "$T/state/keep3.json"; bbase; XPATH="$T/baddate" ru
 printf '#!/bin/sh\necho soon\n' > "$T/baddate/date"
 bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
 [ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r5.5 date printing no ISO time: 3, the last file kept" || bad "r5.5 date junk: rc=$rc [$(cat "$T/state/keep3.json")]"
+printf '#!/bin/sh\necho 2026-12-01T10:00:00-08:00; exit 1\n' > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r5.5 date printing a time but failing: 3, the last file kept" || bad "r5.5 date rc: rc=$rc [$(cat "$T/state/keep3.json")]"
+mkdir -p "$T/racemv"; printf '#!/bin/sh\nfor a; do last=$a; done\ncase $last in *race.json) mkdir -p "$last" ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$T/racemv/mv"; chmod +x "$T/racemv/mv"
+bbase; XPATH="$T/racemv" run --count --by-lane --out "$T/state/race.json"; rc=$?
+[ "$rc" = 3 ] && [ -d "$T/state/race.json" ] && [ -z "$(ls -A "$T/state/race.json")" ] && ok "r5.5 a directory appearing at the name after the check: mv -T refuses (3), nothing put inside it" || bad "r5.5 out race: rc=$rc [$(ls -A "$T/state/race.json" 2>/dev/null)]"
 mkdir -p "$T/state/adir"; bbase; run --count --by-lane --out "$T/state/adir"; rc=$?
 [ "$rc" = 22 ] && [ -z "$(ls -A "$T/state/adir")" ] && ok "r5.5 --out naming a directory: 22, nothing put inside it" || bad "r5.5 out dir: rc=$rc [$(ls -A "$T/state/adir")]"
 ln -sfn "$T/state/adir" "$T/state/alink"; bbase; run --count --by-lane --out "$T/state/alink"; rc=$?
