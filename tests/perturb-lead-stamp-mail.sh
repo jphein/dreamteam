@@ -63,16 +63,16 @@ mutate "the sen-stamp reads the head once" '    if not dry and head() != first:
         raise Refused("the head moved while stamping' '    if False:
         raise Refused("the head moved while stamping'
 mutate "a ruling may carry --mail" "            if not (a.ruling and a.text_file) or a.sen_stamp or a.mail:" "            if not (a.ruling and a.text_file) or a.sen_stamp:"
-mutate "the mail names a short sha" '    return f"stamped {target} at {sha}: merge --gated-sha"' '    return f"stamped {target} at {sha[:8]}: merge --gated-sha"'
+mutate "the mail names a short sha" '    return f"stamped {target} at {sha}: merge --gated-sha{cond}"' '    return f"stamped {target} at {sha[:8]}: merge --gated-sha{cond}"'
 mutate "r1#1: a POST answer with no comment id is taken as posted" '    return cid if isinstance(cid, int) and not isinstance(cid, bool) and cid > 0 else None' '    return cid if cid is not None else 9000000001'
 mutate "r1#1: the sen-stamp preview branch is 'got is None' again" '    if dry:
         post(owner, repo, n, body, dry)
-        return mail_lane(lane, target, first, dry)
+        return mail_lane(lane, target, first, dry, cond)
     cid = posted_id(post(owner, repo, n, body, dry))
     if cid is None:
         return no_id("sen-stamp", target)' '    got = post(owner, repo, n, body, dry)
     if got is None:
-        return mail_lane(lane, target, first, dry)
+        return mail_lane(lane, target, first, dry, cond)
     cid = got.get("id")'
 mutate "a stamp without --mail goes ahead" "        if not a.mail or not LANE.fullmatch(a.mail):" "        if a.mail and not LANE.fullmatch(a.mail):"
 mutate "the signed stamp mails before its read-back verifies" '    if checked_after_post("comment", cid, verify):' '    mail_lane(lane, target, head, dry)
@@ -86,6 +86,13 @@ mutate "r1#3: the address is matched, not fullmatched" '        if not a.mail or
 mutate "r1#5: the mail has no timeout of its own" 'text=True, timeout=secs)' 'text=True, timeout=None)'
 mutate2 "r2#1: an infinite timeout reaches the mail call uncaught (exit 1, not 6)" '    if not (math.isfinite(secs) and 0 < secs <= 3600):' '    if not (secs == secs and 0 < secs):' 'ValueError, OverflowError) as exc:' 'ValueError) as exc:'
 mutate "r2#1: a timeout of over an hour is taken" '0 < secs <= 3600):' '0 < secs):'
+# Flow 343a0ea8 (2026-12-25): the ruling's condition travels in the mail
+mutate "the mail drops the ruling's condition" '    return f"stamped {target} at {sha}: merge --gated-sha{cond}"' '    return f"stamped {target} at {sha}: merge --gated-sha"'
+mutate "the merge word is read case-blind (a MERGE verdict is quoted)" 'MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?=\s)")' 'MERGE_WORD = re.compile(r"(?<![\w./-])merge(?=\s)", re.I)'
+mutate "the oldest ruling is quoted, not the newest" '    for c in reversed(cs):' '    for c in cs:'
+mutate "an untrusted ruling is quoted" '        if str(c.get("author_association") or "").upper() not in TRUSTED:
+            continue
+        lines = str(c.get("body")' '        lines = str(c.get("body")'
 echo "---"
 echo "$red red, $green still green, $na not applied, $herr harness errors"
 [ "$green" -eq 0 ] && [ "$na" -eq 0 ] && [ "$herr" -eq 0 ]
