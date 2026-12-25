@@ -61,6 +61,24 @@ lane. This change gives every row one and writes the per-lane count the plan rea
 - **The real ledger, dry run** (main's file through the suite's stub gh, 2026-12-25): 22, no PUT, "71 row(s) do not
   fit the ledger, the whole migration refused", the first 40 line numbers listed and the first three explained.
 
+## Round 2 (xreview, DO-NOT-MERGE), 2026-12-25
+- **Red** (b3f7cc7, on 8e765d4): 7 of 258 fail. `open|follow-up` and an unescaped | in a code span (five cells on
+  GitHub) were migrated as four; mixed spacing (|t|) refused only by accident (as "2 cells"); row mode put a new row
+  into a second table after the ledger, before and after the migration; the refusal named at most 40 lines. Pins that
+  held: an escaped \| (bare and in a code span) is literal; three 409s in a row on the migration give 5.
+- **Fix:** ucells() counts every unescaped | and flags a break without a space on each side; ledger_hdr(),
+  ledger_sep() and table_line() define the ledger table once, for the migration and for row mode's insertion point;
+  the refusal prints every offending line, one per line. Green: 258 passed, 0 failed.
+- **Two of my new tests were wrong first** (they expected today's date and the lane "fleet"; the suite pins
+  2026-12-01 10:00 PST and the filer example-lane). Corrected before the red commit; the red run above is with them.
+- **Mutants** (the migrate and row-scope mutants, on a copy, one at a time): 27 run, 25 red, 2 survivors, both
+  unreachable code. "A short row given a lane" (c <= 4 at the c == 4 branch) is equivalent now that the cell-count
+  guard runs first; it is re-anchored on that guard and is red. "A row ending in text passed" survived because the
+  compact check already refuses any row not ending in " |": that check was dead code and is removed, with its mutant.
+  26 of 26 red.
+- **The real ledger, dry run** (main's file through the stub gh): 22, no PUT, 83 rows named (1 of two cells, 23 of
+  three, 41 of five, 13 of six, 3 of eight, 2 mixed spacing): up from 71, because unspaced pipes now count.
+
 ## Not verified
 - The move has not run on main yet; it runs once after the merge, by hand, with `--dry-run` first.
 - A row written by an old copy of the script (a host whose tree is not yet aligned) after the move has four cells. The

@@ -25,8 +25,9 @@
 #      fix cell may differ, an "open" row filed again as "fixed" is still the same incident), a line that is not a
 #      whole table row, and text this PUBLIC repo must not carry: a private network address (an RFC 1918 or loopback
 #      IP address, nothing else is meant by "private address" here) or an e-mail address;
-#   3. ONE PUT of the old content with the rows placed right after the LAST TABLE ROW (not at the end of the file: a
-#      ledger that ends in prose keeps its rows inside the table), carrying that sha: GitHub refuses it when main's file changed in
+#   3. ONE PUT of the old content with the rows placed right after the last line of the LEDGER table (its header,
+#      separator and rows, the scope --migrate-lane uses; not at the end of the file, and never in a table further
+#      down; no ledger header and separator: 3), carrying that sha: GitHub refuses it when main's file changed in
 #      between (two lanes at once), and then the command reads again and appends again, three tries in all. It never
 #      overwrites a row somebody else added.
 # A guard's or hook's row carries the exact command it blocked (2026-12-20: three guard rows of 2026-12-19 were closed
@@ -89,10 +90,12 @@
 #   trailing blanks allowed), the separator under it, then dated rows and blank lines up to the first line that is
 #   neither. The header and separator are checked and converted BEFORE any row; every line outside the table is kept
 #   byte for byte. Refused, 22, no PUT: an unknown header or separator, a second ledger header, a dated row outside the
-#   table (before it, or after it ended: ambiguous). Rows must be spaced ("| a | b |") with exactly the header's cells
-#   (four; with the column, four or five): an undated row, a compact row, or a row with more or fewer cells (an
-#   unescaped " | " in a cell, a damaged row) refuses the WHOLE migration, every such line named in one message, so
-#   Lane is never put inside a Fix. Repair those rows (escape the pipe as \|) and run it again.
+#   table (before it, or after it ended: ambiguous). Cells are counted as GitHub splits them: EVERY unescaped | is a
+#   break, inside a code span too; only \| is literal. Rows must be spaced ("| a | b |") with exactly the header's
+#   cells (four; with the column, four or five): an undated row, a compact row, mixed spacing (|t|), a row not ending
+#   in |, or a row with more or fewer cells (open|follow-up, a damaged row) refuses the WHOLE migration, and every
+#   such line is printed, one per line, no cap, so Lane is never put inside a Fix. Repair those rows (escape the pipe
+#   as \|) and run it again.
 # Every write (the PUT) goes through scripts/gh-paced.sh beside this script, the host-wide GitHub write pacer (one
 #   bucket for every lane; TOOLING-FRICTION 2026-12-18 18:23: about 400 writes in 15 min from lanes' issue and ledger
 #   passes tripped the account's secondary rate limit). Reads go to gh directly. No pacer beside the script: 3, no call.
@@ -238,6 +241,21 @@ function due_owner(fix,   rest, o, i, w) { o = ""; rest = fix                 # 
       w = substr(rest, 12); sub(/;.*/, "", w); if (lname(w) != "") o = lname(w) } }
   return o }
 function is_open(fix) { return tolower(fix) !~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/ }
+# the ledger table, one definition for row mode and --migrate-lane: its header line, the separator under it, then the
+# lines that stay in the table (| lines and blank lines) up to the first other line
+function ledger_hdr(t) { return t ~ /^\| *Date *\| *Tool *\| *What happened *\|( *Lane *\|)? *Fix *\|$/ }
+function ledger_sep(t) { return t ~ /^\|( *:?-+:? *\|)+$/ }
+function table_line(t) { return t == "" || t ~ /^\|/ }
+# cells as GitHub splits them: EVERY unescaped | is a break, inside a code span too; only \| is literal. Sets UMIX when
+# a break has no space on its inner side(s); returns breaks - 1 (a row not ending in " |" is refused as compact first)
+function ucells(t,   i, n, c, L) { n = 0; UMIX = 0; L = length(t)
+  for (i = 1; i <= L; i++) { c = substr(t, i, 1)
+    if (c == "\\") { i++; continue }
+    if (c != "|") continue
+    n++
+    if (i > 1 && substr(t, i - 1, 1) != " ") UMIX = 1
+    if (i < L && substr(t, i + 1, 1) != " ") UMIX = 1 }
+  return n - 1 }
 '
 cell() {  # one table cell: no newline, pipes escaped, trimmed
   local s=$1
@@ -423,16 +441,16 @@ if [ "$MODE" = migrate ]; then
       # dated row outside it, any other table row inside it, a second ledger header, a row whose cells do not match
       # the header, or a compact row refuses the WHOLE migration (exit 2 here, 22 to the caller, no PUT), the line named.
       function refuse(m) { if (!refused) print "REFUSE " m > "/dev/stderr"; refused = 1; exit 2 }
-      # a row that does not fit is collected, not the end of the read: every such line is named in ONE refusal, so a
-      # repair is one pass (the ledger had 71 such rows of 1049 on 2026-12-25)
-      function badrow(m) { nb++; if (nb <= 40) bl = bl (bl == "" ? "" : ",") FNR; if (nb <= 3) bd = bd "; line " FNR ": " m }
+      # a row that does not fit is collected, not the end of the read: every such line is named, one line each and
+      # with no cap, in ONE refusal, so a repair is one pass (the ledger had 71 such rows of 1049 on 2026-12-25)
+      function badrow(m) { nb++; bd = bd "line " FNR ": " m "\n" }
       function trim(x) { sub(/[ \t]+$/, "", x); return x }
       function short(x) { return (length(x) > 80) ? substr(x, 1, 80) "..." : x }
       function dated(x) { return x ~ /^\| *[0-9][0-9][0-9][0-9]-/ }
       {
         t = trim($0)
         if (st == 0) {
-          if (t ~ /^\| *Date *\| *Tool *\| *What happened *\|( *Lane *\|)? *Fix *\|$/) {
+          if (ledger_hdr(t)) {
             has = (t ~ /\| *Lane *\|/); st = 1
             if (!has) { print "| Date | Tool | What happened | Lane | Fix |"; ch++ } else print
             next }
@@ -440,29 +458,34 @@ if [ "$MODE" = migrate ]; then
           if (dated(t)) refuse("line " FNR ": a dated row before the ledger header: which table it belongs to is ambiguous")
           print; next }
         if (st == 1) {
-          if (t !~ /^\|( *:?-+:? *\|)+$/) refuse("line " FNR ": no separator line under the ledger header")
+          if (!ledger_sep(t)) refuse("line " FNR ": no separator line under the ledger header")
           k = gsub(/\|/, "|", t) - 1
           if (k != (has ? 5 : 4)) refuse("line " FNR ": the separator under the ledger header has " k " cells, the header " (has ? 5 : 4))
           if (!has) { print "|---|---|---|---|---|"; ch++ } else print
           st = 2; next }
         if (st == 2) {
+          if (!table_line(t)) { st = 3; print; next }
           if (t == "") { print; next }
-          if (t !~ /^\|/) { st = 3; print; next }
           if (t ~ /^\| *Date *\|/) refuse("line " FNR ": a second ledger header")
           if (!dated(t)) { badrow("a table row with no date inside the ledger (an undated row, or a second table with no line between)"); print; next }
           if (t !~ /^\| / || substr(t, length(t) - 1) != " |") { badrow("compact delimiters (|cell|): write the row with \" | \" between cells"); print; next }
-          sb = body(t); c = seps(sb, pos) + 1
+          c = ucells(t)
+          if (c != 4 && !(has && c == 5)) { badrow(c " cells where the ledger has " (has ? "4 or 5" : 4) " (an unescaped | inside a cell: GitHub splits there, inside a code span too; write \\| for a literal pipe; or a damaged row)"); print; next }
+          if (UMIX) { badrow("a | without a space on each side (mixed delimiters): write \" | \" between cells and \\| inside one"); print; next }
           if (has && c == 5) { print; next }
           if (c == 4) { x = put_lane(t, infer(t)); if (x == "") refuse("line " FNR ": the Lane cell could not be placed"); print x; ch++; next }
-          badrow(c " cells where the ledger has " (has ? "4 or 5" : 4) " (an unescaped \" | \" inside a cell, or a damaged row)"); print; next }
+          refuse("line " FNR ": the row could not be classified"); next }
         if (dated(t)) refuse("line " FNR ": a dated row after the ledger table ended: which table it belongs to is ambiguous")
         print
       }
       END { if (refused) exit 2
-            if (nb) { print "REFUSE " nb " row(s) do not fit the ledger, the whole migration refused (lines " bl (nb > 40 ? ",..." : "") ")" bd > "/dev/stderr"; exit 2 }
+            if (nb) { print "REFUSE " nb " row(s) do not fit the ledger, the whole migration refused; each is named below" > "/dev/stderr"; printf "%s", bd > "/dev/stderr"; exit 2 }
             if (st < 2) { print "REFUSE no ledger header (| Date | Tool | What happened | Fix |) and separator found" > "/dev/stderr"; exit 2 }
             print ch + 0 > "/dev/stderr" }' "$LANESF" "$W/cur" > "$W/new" 2> "$W/nch"; arc=$?
-    [ "$arc" -eq 2 ] && die 22 "$(grep -m1 '^REFUSE ' "$W/nch" | cut -c8- | cut -c1-900): nothing sent"
+    if [ "$arc" -eq 2 ]; then   # the reason, then every offending line on its own line: no cap, no cut
+      { echo "friction-row: $(grep -m1 '^REFUSE ' "$W/nch" | cut -c8-): nothing sent"; grep '^line [0-9][0-9]*: ' "$W/nch"; } >&2
+      exit 22
+    fi
     [ "$arc" -eq 0 ] || die 3 "the lane back-fill failed"
     nch=$(tail -n 1 "$W/nch")
     [ "${nch:-0}" -gt 0 ] || die 4 "every row on $BRANCH already has its Lane cell: nothing to do"
@@ -563,10 +586,15 @@ while :; do
          if (lt == 1 && p > 0) { q = 0; m = 0; while ((i = index(substr(s, q + 1), " | ")) > 0) { q += i; if (q < p) m = q }; if (m > 0 && split(s, z, " \\| ") >= 5) p = m }
          if (p > 0 && substr(s, 1, p - 1) == ENVIRON["KEY"]) { f = 1; exit } } END { exit !f }' "$W/cur"; then die 4 "already on $BRANCH: $(printf '%s' "$r" | cut -c1-100)"; fi
   done < "$W/rows"
-  # the rows go right after the LAST table row, wherever the file ends; head and tail keep main's bytes as they are
-  # a separator line (|---|---|) holds a place in the table but is not a row: a file with only that has no table
-  last=$(awk '/^\|.*\|[[:space:]]*$/ { n = NR; if ($0 !~ /^[-:|[:space:]]+$/) real = 1 } END { print (real ? n : 0) }' "$W/cur")
-  [ "$last" -gt 0 ] || die 3 "no table row in $FPATH on $BRANCH: nothing sent"
+  # the rows go right after the last line of the LEDGER table (ledger_hdr, ledger_sep, table_line: the scope
+  # --migrate-lane uses), never into a table further down; head and tail keep main's bytes as they are
+  last=$(awk "$AWK_LIB"'{ t = $0; sub(/[ \t]+$/, "", t)
+      if (st == 0) { if (ledger_hdr(t)) st = 1; next }
+      if (st == 1) { if (!ledger_sep(t)) exit; st = 2; n = NR; next }
+      if (!table_line(t)) exit
+      if (t != "") n = NR }
+    END { print (st == 2 ? n : 0) }' "$W/cur")
+  [ "$last" -gt 0 ] || die 3 "no ledger table (| Date | Tool | What happened | [Lane |] Fix | and its separator) in $FPATH on $BRANCH: nothing sent"
   head -n "$last" "$W/cur" > "$W/new" || die 3 "scratch copy failed"
   [ -z "$(tail -c1 "$W/new")" ] || echo >> "$W/new"
   cat "$W/put" >> "$W/new"
