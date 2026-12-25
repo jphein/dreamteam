@@ -133,6 +133,11 @@ t "typed text in the box: never resumed, and the line says why (the case that sa
 mk fx-ghost 'Quota resets in 5m.' "$(printf '❯ \033[2mResend your message to try again\033[0m')"
 fresh_state; live fx-ghost; seed; live fx-ghost
 t "a FAINT placeholder in the box is not typed text: the pane is resumed" grep -q 'fx-ghost (resumed)' <<<"$(line)"
+# Flow e4240e07 (follow-up of W7): the ● wall path refuses a box that only shows the queued hint (input waits behind a
+# turn), as the seat-wall path does; Ctrl-U there would wipe the queued line.
+mk fx-queued 'Quota resets in 5m.' "$(printf '❯\xc2\xa0\033[2mPress up to edit queued messages\033[0m')"
+fresh_state; live fx-queued; seed; live fx-queued
+t "e4240e07: a box holding only the queued hint: not resumed, named with the reason, no Ctrl-U" bash -c 'grep -q "fx-queued (input is queued behind a turn: not typed into)" <<<"$1" && ! grep -qs "would resume\|cleared dim box" "$2"/quota_resume.*.log' _ "$(line)" "$S"
 mk fx-dialog 'Quota resets in 5m.' '❯ ' 'Do you want to proceed?'
 fresh_state; live fx-dialog; seed; live fx-dialog
 t "a dialog on a walled pane: not touched, named with the reason" bash -c 'grep -q "fx-dialog (a dialog is open)" <<<"$1" && ! grep -qs "would resume" "$2"/quota_resume.*.log' _ "$(line)" "$S"
