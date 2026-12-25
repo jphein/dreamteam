@@ -39,7 +39,9 @@ case " $* " in
     [ "${STUB_RAW:-}" = fail ] && { echo "gh: Bad Gateway secret-looking-detail (HTTP 502)" >&2; exit 1; }
     if [ "${STUB_RAW:-}" = trunc ]; then head -c 10 "$FX/file"; else cat "$FX/file"; fi
     n=$(cat "$FX/race" 2>/dev/null || echo 0)
-    if [ "$n" -gt 0 ]; then echo "| 2026-01-01 | another lane | a foreign row $n | open |" >> "$FX/file"; echo $((n-1)) > "$FX/race"; fi ;;
+    if [ "$n" -gt 0 ]; then
+      if [ -f "$FX/race_text" ]; then cat "$FX/race_text" >> "$FX/file"; else echo "| 2026-01-01 | another lane | a foreign row $n | open |" >> "$FX/file"; fi
+      echo $((n-1)) > "$FX/race"; fi ;;
   *"/commits/"*)
     [ "${STUB_COMMIT:-}" = fail ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     cat "$FX/commit.json" ;;
@@ -62,11 +64,11 @@ if grep -q "Zebulon Quartzfield" "$f"; then echo "PD contact-name $f:1: value#0b
 echo "PD-SCAN ok · 0 hits"
 STUB
 chmod +x "$T/bin/pd-scan"
-base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/metarace" "$T/fx/branch" "$T/fx/commit.json"; }
+base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/race_text" "$T/fx/metarace" "$T/fx/branch" "$T/fx/commit.json"; }
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="${XPATH:+$XPATH:}$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
           STUB_GL_RC="${STUB_GL_RC:-}" STUB_PD_RC="${STUB_PD_RC:-}" DREAMTEAM_FRICTION_PD_SCAN="${PDSCAN-$T/bin/pd-scan}" \
-          DREAMTEAM_FRICTION_NOW="2026-12-01 10:00 PST" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
+          DREAMTEAM_FRICTION_NOW="${NOWX-2026-12-01 10:00 PST}" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
           STUB_META="${STUB_META:-}" STUB_COMMIT="${STUB_COMMIT:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" \
           GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT="${LOCKWAIT:-900}" \
           bash "${SX:-$S}" "$@" >"$T/out" 2>"$T/err"; }
@@ -145,12 +147,12 @@ base; STUB_RAW=fail run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 
 # the rows go after the LAST TABLE ROW, not at the end of the file
 base; printf '\nNotes below the table.\nA last line of prose.\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$ROW" ] && [ "$(tail -n 1 "$T/fx/file")" = "A last line of prose." ] && [ "$(wc -l < "$T/fx/file")" = 9 ] && { sed 6d "$T/fx/file" | cmp -s - "$T/fx/base"; } && ok "a ledger ending in prose: the row lands right after the last table row, the prose stays below, byte for byte" || bad "prose tail: rc=$rc $(cat -A "$T/fx/file" | tail -n 5)"
-base; printf 'no table here\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && ok "a file with no table row: 3, nothing sent" || bad "no table: rc=$rc"
-base; printf '|---|---|---|---|\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && ok "a file holding only a separator line: no table, 3, nothing sent" || bad "separator only: rc=$rc puts=$(puts)"
+base; printf 'no table here\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "a file with no ledger table: 22, nothing sent" || bad "no table: rc=$rc"
+base; printf '|---|---|---|---|\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "a file holding only a separator line: no ledger, 22, nothing sent" || bad "separator only: rc=$rc puts=$(puts)"
 base; printf '# Ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n\nProse.\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 5p "$T/fx/file")" = "$ROW" ] && [ "$(sed -n 4p "$T/fx/file")" = '|---|---|---|---|' ] && ok "a table with a header and separator but no row yet: the row lands below the separator" || bad "empty table: rc=$rc $(sed -n 3,6p "$T/fx/file")"
 # an existing FIVE-cell row must not block a four-cell row whose own key differs (keys are compared equal, not by prefix)
-base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' >> "$T/fx/file"; printf '%s\n' '| 2026-11-29 | t | w | x |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+base; printf '%s\n' '| 2026-11-29 | t | w x | fixed |' >> "$T/fx/file"; printf '%s\n' '| 2026-11-29 | t | w | x |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "a longer existing row that merely starts with our key is not a duplicate" || bad "prefix dup: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 # the same incident with ANOTHER fix text is still a duplicate; another incident of the same tool is not
 base; run "the tool" "it blocked a read" "open"; run "the tool" "it blocked a read" "fixed in PR 1"; rc=$?
@@ -163,7 +165,18 @@ base; STUB_PUT=500 run "the tool" "it blocked a read" "open"; rc=$?
 
 # 10. who
 base; WHO="" ASKWHO="ask-lane" run "the tool" "it blocked a read" "open"; [ "$(cat "$T/fx/message")" = "docs(friction): one row from ask-lane (the tool)" ] && ok "with no explicit name the lane is \$ASK_WHO" || bad "who: [$(cat "$T/fx/message" 2>/dev/null)]"
-base; WHO='ev il$(x)|name' run "the tool" "it blocked a read" "open"; case "$(cat "$T/fx/message")" in "docs(friction): one row from evilxname (the tool)") ok "the name is reduced to plain characters" ;; *) bad "who sanitised: [$(cat "$T/fx/message")]" ;; esac
+# the commit message names the filer by the lane's own rule (one helper): no WHO is fleet, never the tmux session or
+# the hostname (the git log of this public repository is public too); a WHO that is not a lane name is refused (22).
+# Main's earlier rule reduced any name to plain characters ('ev il$(x)|name' -> evilxname); that is gone on purpose.
+base; WHO='ev il$(x)|name' run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'not a lane name' "$T/err" && ok "a WHO that is not a lane name is refused for the commit name too (22, nothing sent; no reduction)" || bad "bad who message: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+mkdir -p "$T/hn"; printf '#!/usr/bin/env bash\necho leaky-host.example.lan\n' > "$T/hn/hostname"; chmod +x "$T/hn/hostname"
+base; rm -f "$T/fx/message"; WHO="" ASKWHO="" XPATH="$T/hn" run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/fx/message" 2>/dev/null)" = "docs(friction): one row from fleet (the tool)" ] && ok "no WHO: the commit message says fleet, never the host's name" || bad "message from host: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+base; rm -f "$T/fx/message"; WHO="" ASKWHO="" XPATH="$T/hn" run --closed "it misfired" "by design"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/fx/message" 2>/dev/null)" = "docs(friction): closed one row from fleet" ] && ok "…and so does a mark's commit (--closed)" || bad "closed message from host: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+base; WHO="Some.Host" run --closed "it misfired" "by design"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && ok "a mark with a WHO that is not a lane name: 22, nothing sent" || bad "closed bad who: rc=$rc"
 
 # 11. arguments
 base; run; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "no arguments: 22, no call" || bad "no args: rc=$rc"
@@ -361,7 +374,7 @@ base; run --cmd $'printf \e[31mred' "pipe-gate-guard.sh" "ctl" "open"; rc=$?
 base; run --cmd 'ps aux | grep x | open | fixed |' "pipe-gate-guard.sh" "it blocked a pipe" "open"; rc=$?
 last=$(tail -n 1 "$T/fx/file"); bare=$(printf '%s' "$last" | sed 's/\\|//g' | tr -cd '|' | wc -c)
 [ "$rc" = 0 ] && [ "$bare" = 5 ] && [ "$(cmdpart)" = 'ps aux \| grep x \| open \| fixed \|' ] && ok "a '|' in the command is escaped: it cannot add or forge a column (5 bare pipes, 4 cells)" || bad "pipe: rc=$rc bare=$bare last=[$last]"
-base; run --cmd 'grep "a\|b" f' "pipe-gate-guard.sh" "bre alternation" "open"; [ "$(cmdpart)" = 'grep "a\\|b" f' ] && ok "a '\\|' already in the command keeps its backslash (every '|' escaped, decoding is the reverse)" || bad "bre pipe: cmd=[$(cmdpart)]"
+base; run --cmd 'grep "a\|b" f' "pipe-gate-guard.sh" "bre alternation" "open"; [ "$(cmdpart)" = 'grep "a\\\|b" f' ] && ok "a '\\|' already in the command: its backslash doubled, then the pipe escaped (an odd run: GitHub keeps the cell; decoding is the reverse)" || bad "bre pipe: cmd=[$(cmdpart)]"
 UPW="adm""in:hun""ter2"; TOK="gh""p_aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"; AKI="AK""IAZ7QW3RT5YU8IOP2A"; B64="Zm9vYmFyQmF6MTIzNDU2""Nzg5MGFiY2RlZmdoaWo="
 HEX32="fedcba9876543210""fedcba9876543210"; SHA40="0123456789abcdef0123456789abcdef01234567"
 SECRETCMD="curl -H \"Authorization: Basic dXNlcjpwYXNz\" -H \"X-Auth: Bearer qwertyuiop123\" -u $UPW https://bob:s3cretpw@git.example.com/r -H \"Authorization: Bearer abcDEF123ghiJKL456\" --token toklive123 PASSWORD=pa55w0rd TOKEN=\$TOKEN_VAR api_key: \"zzz111\" $TOK $AKI mail me@example.com ssh 10.1.2.3 hex $HEX32 sha $SHA40 b64 $B64 uuid 123e4567-e89b-12d3-a456-426614174000 bw get password vault-item"
@@ -429,5 +442,437 @@ base; for args in '--cmd' '--cmd-file' '--cmd-lost' "--cmd||bw-guard|w|open" "--
 done
 ln -sf "$T/heredoc.txt" "$T/heredoc.link"; base; run --cmd-file "$T/heredoc.link" "bw-guard" "w" "open"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--cmd-file through a symlink: 22, no call" || bad "cmd-file link: rc=$rc"
 head -c 1100000 /dev/zero | tr '\0' 'a' > "$T/big.txt"; base; run --cmd-file "$T/big.txt" "bw-guard" "w" "open"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'over 1 MiB' "$T/err" && ok "--cmd-file over 1 MiB: 22, no call" || bad "big cmd file: rc=$rc err=[$(cat "$T/err")]"
+# 19. the Lane column (Flow 630329cd): a lane per row, before Fix (every reader takes the LAST cell as the fix), and
+#     --count --by-lane for the plan's per-lane burn-down. Open = the Fix cell names none of closed, shipped, fixed,
+#     merged, done (whole word, any case): the plan's own fleet rule, so the lanes sum to its fleet total.
+lbase() { printf '# Ledger\n\n| Date | Tool | What happened | Lane | Fix |\n|---|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | alpha | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/branch"; }
+LROW='| 2026-12-01 10:00 PST | the tool | it blocked a read | example-lane | open |'
+lbase; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = "$LROW" ] && head -n 5 "$T/fx/file" | cmp -s - "$T/fx/base" && ok "a ledger with a Lane column: the new row carries the filer's lane before the fix" || bad "lane row: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+# the lane never comes from the host: no WHO is the literal fleet (no tmux, no hostname); a WHO that is not a lane
+# name (^[a-z0-9][a-z0-9-]{0,31}$) is refused (22), never reduced to one; the public and personal-data checks see the
+# row WITH its lane (this repository is public)
+mkdir -p "$T/hn"; printf '#!/usr/bin/env bash\necho leaky-host.example.lan\n' > "$T/hn/hostname"; chmod +x "$T/hn/hostname"
+lbase; WHO="" ASKWHO="" XPATH="$T/hn" run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | fleet | open |' ] && ! grep -q leaky "$T/fx/file" && ok "no WHO: the lane is fleet, never the host's name" || bad "lane from host: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+lbase; WHO="" ASKWHO="ask-lane" run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | ask-lane | open |' ] && ok "ASK_WHO when DREAMTEAM_FRICTION_WHO is empty" || bad "ask lane: [$(tail -n 1 "$T/fx/file")]"
+for w in some.host.name Lead@somehost x_y Upper-lane -lead "$(printf 'a%.0s' $(seq 33))" 'ev il'; do
+  lbase; WHO="$w" run "the tool" "it blocked a read" "open"; rc=$?
+  [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'not a lane name' "$T/err" || { bad "bad WHO [$w]: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"; continue; }
+  ok "a WHO that is not a lane name is refused (22), nothing sent: [${w:0:12}]"
+done
+lbase; WHO="$(printf 'a%.0s' $(seq 32))" run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 0 ] && ok "a 32-character lane name is taken" || bad "32 chars: rc=$rc err=[$(cat "$T/err")]"
+printf '#!/usr/bin/env bash\ncat -- "${!#}" >> "$FX/pd.saw"; echo "PD-SCAN ok · 0 hits"\n' > "$T/pdsaw"; chmod +x "$T/pdsaw"
+lbase; rm -f "$T/fx/pd.saw"; PDSCAN="$T/pdsaw" run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && grep -qxF "$LROW" "$T/fx/pd.saw" && ok "the personal-data pass sees the row with its Lane cell" || bad "pd saw: rc=$rc [$(cat "$T/fx/pd.saw" 2>/dev/null)]"
+lbase; run "the tool" "it blocked a read" "open"; WHO=other-lane run "the tool" "it blocked a read" "fixed elsewhere"; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 1 ] && ok "the same incident filed by another lane: still the same row (4); the lane is not part of the incident" || bad "lane dup: rc=$rc puts=$(puts)"
+lbase; printf '%s\n' '| 2026-12-01 | tool one | first | open |' '| 2026-12-01 | a \| b | second | fixed |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 2 "$T/fx/file" | head -1)" = '| 2026-12-01 | tool one | first | example-lane | open |' ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | a \| b | second | example-lane | fixed |' ] && ok "a row file's four-cell rows get the filer's lane before the fix (an escaped pipe is not a cell break)" || bad "lane row file: rc=$rc $(tail -n 2 "$T/fx/file")"
+base; run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = "$ROW" ] && ok "a ledger with no Lane column yet: the row stays four cells" || bad "old shape: [$(tail -n 1 "$T/fx/file")]"
+# the Lane column beside the cmd: field (section 18): the lane goes before Fix, never inside an escaped '\|' of the command
+lbase; run --cmd 'ps aux | grep x | open | fixed |' "pipe-gate-guard.sh" "it blocked a pipe" "open"; rc=$?
+last=$(tail -n 1 "$T/fx/file"); bare=$(printf '%s' "$last" | sed 's/\\|//g' | tr -cd '|' | wc -c)
+[ "$rc" = 0 ] && [ "$last" = '| 2026-12-01 10:00 PST | pipe-gate-guard.sh | it blocked a pipe; cmd: ps aux \| grep x \| open \| fixed \| | example-lane | open |' ] && [ "$bare" = 6 ] && ok "a guard row with --cmd holding '|' in a ledger with a Lane column: the lane before Fix, the command whole (6 bare pipes, 5 cells)" || bad "lane+cmd: rc=$rc bare=$bare last=[$last]"
+lbase; run --cmd-lost "the session was compacted" "bw-output-guard" "it blocked x" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | bw-output-guard | it blocked x; cmd: lost (the session was compacted) | example-lane | open |' ] && ok "--cmd-lost in a ledger with a Lane column: the gap and the lane both written" || bad "lane+lost: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+lbase; printf '%s\n' '| 2026-12-01 | memory-secret-guard.sh | it blocked y; cmd: a \| b | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | memory-secret-guard.sh | it blocked y; cmd: a \| b | example-lane | open |' ] && ok "a row file's guard row with its cmd: field gets its lane before Fix" || bad "lane+rowfile cmd: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+
+# round 3 on PR 544: ONE ledger parser for every path (row mode, the migration, --by-lane)
+# row mode refuses a file it cannot read as one ledger: an adjacent table, a second header, a bad separator
+printf '%s\n' lane-one ops-two lead > "$T/lanes.txt"
+nowrite() { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base"; }
+base; printf '%s\n' '| Name | Count |' '|---|---|' '| apples | 3 |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && ok "row mode, a second table right under the ledger: 22, nothing written" || bad "adjacent table: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '\n%s\n%s\n%s\n' '| Name | Count |' '|---|---|' '| apples | 3 |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && ok "row mode, a second table after a blank line: 22, nothing written" || bad "table after blank: rc=$rc puts=$(puts)"
+base; printf '%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "row mode, a second ledger header right under the table: 22, said" || bad "adjacent dup header: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\nProse.\n\n%s\n%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "row mode, a second (empty) ledger after prose: 22, said" || bad "dup header after prose: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'separator' "$T/err" && ok "row mode, a separator of 3 cells under a 4-cell header: 22, said" || bad "narrow separator: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '|---|---|---|---|' '| 2026-11-29 | t | w | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 6: a separator line inside the ledger table' "$T/err" && ok "row mode, a separator line inside the table: 22, named as a separator" || bad "sep inside: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n| 2026-11-01 | t | w | fixed |\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 3: a dated row before the ledger header' "$T/err" && ok "row mode, a dated row before the ledger header: 22, named" || bad "dated before header: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '| alpha | beta | gamma | delta |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 6: a table line with no date inside the ledger' "$T/err" && ok "row mode, an undated table line inside the ledger (no separator): ambiguity, 22, never filed past as a misfit" || bad "undated in table: rc=$rc err=[$(cat "$T/err")]"
+# the trade: row mode tolerates misfits (warns, files) but not ambiguity (refuses)
+base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q '1 existing row(s) do not fit the ledger; run --migrate-lane --dry-run (first lines: 6)' "$T/err"; } \
+  && ok "row mode, one misfit row elsewhere: filed, one warning naming it" || bad "row on misfit ledger: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' '|2026-11-28|t|compact|open|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q '2 existing row(s) do not fit the ledger; run --migrate-lane --dry-run (first lines: 6,7)' "$T/err" \
+  && [ "$(sed -n 8p "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && [ "$(wc -l < "$T/fx/file")" = 8 ]; } \
+  && ok "row mode, two misfit rows and a clean new row: filed after the last table line, one warning (lines 6,7)" || bad "two misfits: rc=$rc err=[$(cat "$T/err")] file=[$(tail -n 3 "$T/fx/file")]"
+base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' '|2026-11-28|t|compact|open|' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "row mode, the same two misfits plus a duplicate header: 22, nothing written" || bad "misfits+dup: rc=$rc err=[$(cat "$T/err")]"
+# the --cmd encoder: k backslashes before a | (k = 0..3) stay inside ONE cell (GitHub parity) and decode back exactly
+rtcheck() { python3 -I -c '
+import re, sys
+row, raw = sys.argv[1], sys.argv[2]
+n = 0; b = 0
+for c in row:
+    if c == "|" and b % 2 == 0: n += 1
+    b = b + 1 if c == "\\" else 0
+enc = row.split("; cmd: ", 1)[1].rsplit(" | ", 1)[0]
+dec = re.sub(r"(\\+)\|", lambda m: "\\" * ((len(m.group(1)) - 1) // 2) + "|", enc)
+sys.exit(0 if n == 5 and dec == raw else 1)' "$1" "$2"; }
+for k in 0 1 2 3; do
+  raw="x$(printf '%*s' "$k" '' | tr ' ' '\\')|y"
+  base; run --cmd "$raw" "pipe-gate-guard.sh" "k=$k" "open"; rc=$?
+  [ "$rc" = 0 ] && rtcheck "$(tail -n 1 "$T/fx/file")" "$raw" && ok "--cmd round trip, $k backslash(es) before a pipe: one cell, decodes back" || bad "cmd k=$k: rc=$rc row=[$(tail -n 1 "$T/fx/file")]"
+done
+# row mode checks the rows it writes with the ledger's own rule, from both entry paths
+base; printf '%s\n' '| 2026-12-01 | t | w | open|follow-up |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && ok "a row file's row with an unspaced pipe (five cells on GitHub): 22, nothing written" || bad "rowfile open|follow-up: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-01 | t | w | x | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && ok "a row file's five-cell row (it would become six): 22, nothing written" || bad "rowfile 5 cells: rc=$rc puts=$(puts)"
+base; printf '%s\n' '| sometime | t | w | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && ok "a row file's undated row: 22, nothing written" || bad "rowfile undated: rc=$rc puts=$(puts)"
+base; run "the tool" "it blocked a read" 'a\\|b'; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | a\\\|b |' ] && ok "a pipe after an even run of backslashes is escaped (a\\\\|b -> a\\\\\\|b)" || bad "parity: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+# the round trip: what row mode writes, the migration takes
+base; run 'x | y' 'a\\|b and \| here' 'open|follow-up'; rc=$?
+run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+{ [ "$rc" = 0 ] && [ "$rc2" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | x \| y | a\\\|b and \| here | fleet | open\|follow-up |' ]; } \
+  && ok "round trip, three arguments: row mode writes, the migration accepts it (Lane before Fix)" || bad "round trip args: rc=$rc/$rc2 last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-02 | t | w \| v | fixed in a\\\|b |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+{ [ "$rc" = 0 ] && [ "$rc2" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-02 | t | w \| v | fleet | fixed in a\\\|b |' ]; } \
+  && ok "round trip, a row file: row mode writes, the migration accepts it" || bad "round trip rowfile: rc=$rc/$rc2 last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+lbase; run 'x | y' 'it blocked a read' 'open'; rc=$?
+run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+[ "$rc" = 0 ] && [ "$rc2" = 4 ] && ok "round trip into a Lane table: the migration finds nothing to do (4)" || bad "round trip lane: rc=$rc/$rc2 err=[$(cat "$T/err")]"
+# the migration: a second ledger anywhere, and every diagnostic kept
+base; printf '\nProse.\n\n%s\n%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 9: a second ledger header' "$T/err" && ok "migration: an empty second ledger after prose: 22, no PUT, line 9 named" || bad "migrate dup after prose: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n\n%s\n%s\n' '| 2026-12-06 | t | short |' 'Prose.' '| 2026-12-20 | x | y | z |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '^line 6: 3 cells' "$T/err" && grep -q '^line 9: a dated row after the ledger table' "$T/err"; } \
+  && ok "migration: a bad row AND a later structural problem are both named (one pass)" || bad "both diagnostics: rc=$rc err=[$(cat "$T/err")]"
+# --by-lane reads rows with the same trimmed parser
+lbase; printf '%s\n' '| 2026-12-01 | t | w | alpha | fixed |   ' '| 2026-12-02 | t | w | beta | open |	' '| 2026-12-03 | t | w | gamma | fixed |	 ' '| 2026-12-04 | t | w | delta | open |  ' >> "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c .lanes "$T/out" 2>/dev/null)" = '{"beta":1,"delta":1}' ] && ok "--by-lane: closed and open five-cell rows with trailing spaces and tabs read right" || bad "by-lane trailing blanks: rc=$rc out=[$(cat "$T/out")]"
+lbase; printf '%s\n' '| 2026-12-01 | t | w | alpha | open |' '| 2026-12-02 | t | w | x | y | beta | open |' >> "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '[.lanes, .unparsed]' "$T/out" 2>/dev/null)" = '[{"alpha":1},1]' ] && ok "--by-lane: a row the parser cannot read is counted as unparsed, in no lane" || bad "by-lane unparsed: rc=$rc out=[$(cat "$T/out")]"
+base; printf '%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 3 ] && grep -q 'second ledger header' "$T/err" && ok "--by-lane on a ledger that does not parse: 3, nothing counted" || bad "by-lane struct: rc=$rc err=[$(cat "$T/err")]"
+
+# --count --by-lane
+bbase() { lbase; printf '%s\n' \
+  '| 2026-12-01 | t1 | w1 | alpha | open |' \
+  '| 2026-12-02 | t2 | w2 | alpha | open; due: 2026-12-21 beta |' \
+  '| 2026-12-03 | t3 | w3 | alpha | Fixed in PR 12 |' \
+  '| 2026-12-04 | t4 | w4 | gamma | open; closed: a duplicate 2026-12-05 |' \
+  '| 2026-12-05 | t5 | w5 | Bad Lane! | open |' \
+  '| 2026-12-06 | t6 | w6 | open, an old copy of the script wrote this |' \
+  '| 2026-12-07 | t7 | w7 | alpha | prefixed text, still open |' \
+  '| 2026-12-08 | t8 | w8 | delta | MERGED |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+bbase; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c .lanes "$T/out" 2>/dev/null)" = '{"alpha":2,"beta":1,"fleet":2}' ] && ok "--by-lane: open rows per lane (a due owner first, else the Lane cell, else fleet); the five words close a row" || bad "by lane: rc=$rc out=[$(cat "$T/out")] err=[$(cat "$T/err")]"
+[ "$(jq -r '.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T")' "$T/out" 2>/dev/null)" = true ] && [ "$(jq -r '.main | test("^[0-9a-f]{40}$")' "$T/out" 2>/dev/null)" = true ] && ok "…with the time read and main's blob sha" || bad "by lane fields: [$(cat "$T/out")]"
+[ "$(jq '[.lanes[]] | add' "$T/out" 2>/dev/null)" = "$(grep -E '^\| 20' "$T/fx/file" | awk -F' \\| ' '{ f = $NF; sub(/ \|$/, "", f); if (tolower(f) !~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/) n++ } END { print n }')" ] && ok "the lanes sum to the fleet count of open rows" || bad "sum: $(jq '[.lanes[]] | add' "$T/out" 2>/dev/null)"
+[ "$(puts)" = 0 ] && ok "--by-lane writes nothing to GitHub" || bad "by lane put: $(puts)"
+bbase; mkdir -p "$T/state"; run --count --by-lane --out "$T/state/sub/by-lane.json"; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c .lanes "$T/state/sub/by-lane.json" 2>/dev/null)" = '{"alpha":2,"beta":1,"fleet":2}' ] && [ "$(ls -A "$T/state/sub")" = by-lane.json ] && ok "--out: the file written whole (its directory made), no temporary left beside it" || bad "out file: rc=$rc ls=[$(ls -A "$T/state/sub" 2>/dev/null)] err=[$(cat "$T/err")]"
+echo '{"lanes":{"old":9}}' > "$T/state/keep.json"; bbase; STUB_RAW=fail run --count --by-lane --out "$T/state/keep.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep.json")" = '{"lanes":{"old":9}}' ] && ok "a failed read: 3, the last good file is left as it was" || bad "out kept: rc=$rc [$(cat "$T/state/keep.json")]"
+bbase; run --by-lane; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--by-lane without --count: 22" || bad "by-lane alone: rc=$rc"
+bbase; run --count --out "$T/state/x.json"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--out without --by-lane: 22" || bad "out alone: rc=$rc"
+bbase; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=9 dated=1 closed=1" ] && ok "--count without --by-lane: the old line, unchanged" || bad "plain count: [$(cat "$T/out")]"
+
+# --migrate-lane: the one-time back-fill (and later, rows an old copy of the script wrote with four cells)
+printf '%s\n' lane-one ops-two lead > "$T/lanes.txt"
+mbase() { base; printf '%s\n' \
+  '| 2026-12-01 | t | w1 | open; due: 2026-12-21 zed-lane |' \
+  '| 2026-12-02 | t | w2 | open, ops-two takes it; lead agreed |' \
+  '| 2026-12-03 | t | w3 | open, lane-onex said no |' \
+  '| 2026-12-04 | a \| b | w4 | open |' >> "$T/fx/file"; printf '\nProse after the table.\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+mbase; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+printf '%s\n' '# Tooling friction ledger' '' '| Date | Tool | What happened | Lane | Fix |' '|---|---|---|---|---|' \
+  '| 2026-11-30 | a tool | it misfired | fleet | fixed |' \
+  '| 2026-12-01 | t | w1 | zed-lane | open; due: 2026-12-21 zed-lane |' \
+  '| 2026-12-02 | t | w2 | ops-two | open, ops-two takes it; lead agreed |' \
+  '| 2026-12-03 | t | w3 | fleet | open, lane-onex said no |' \
+  '| 2026-12-04 | a \| b | w4 | fleet | open |' '' 'Prose after the table.' > "$T/want.md"
+[ "$rc" = 0 ] && cmp -s "$T/fx/file" "$T/want.md" && [ "$(puts)" = 1 ] && ok "--migrate-lane: header, separator and every row get the Lane cell before Fix (due owner, else the first lane the fix names, else fleet); prose kept" || bad "migrate: rc=$rc err=[$(cat "$T/err")] diff=[$(diff "$T/want.md" "$T/fx/file" | head -6)]"
+grep -q 'Lane column' "$T/fx/message" && ok "…one commit saying so" || bad "migrate message: [$(cat "$T/fx/message" 2>/dev/null)]"
+run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; [ "$rc" = 4 ] && [ "$(puts)" = 1 ] && ok "run again: nothing left to do (4), no second write" || bad "migrate twice: rc=$rc puts=$(puts)"
+lbase; printf '%s\n' '| 2026-12-09 | t | w9 | open, lead has it |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/mid"
+run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-09 | t | w9 | lead | open, lead has it |' ] && { head -n -1 "$T/fx/file" | cmp -s - <(head -n -1 "$T/fx/mid"); } && ok "a four-cell row an old copy wrote after the move: only that row gets its lane" || bad "straggler: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+base; printf '\n%s\n\n%s\n' '| 2026-12-10 | t | after a blank line | open, lead |' '| 2026-12-11 | t | after another | fixed |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 0 ] && grep -qxF '| 2026-12-10 | t | after a blank line | lead | open, lead |' "$T/fx/file" && grep -qxF '| 2026-12-11 | t | after another | fleet | fixed |' "$T/fx/file" && [ "$(grep -c '^$' "$T/fx/file")" = 3 ] && ok "dated rows after a blank line inside the ledger (the real one has three) get their lane too; the blank lines stay" || bad "blank-split table: rc=$rc $(tail -n 4 "$T/fx/file")"
+base; printf '%s\n' '| 2026-12-12 | t | three cells only, a damaged row |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -q '3 cells' "$T/err" && ok "a row with fewer than four cells refuses the whole migration (22, no PUT), the row named" || bad "short row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# round 1 on PR 544: the header is validated and converted BEFORE any row, the rewrite stays in the ledger table, and
+# a row whose cells do not match the header refuses the whole migration (22, no PUT), named
+mhdr() {  # mhdr <header line> <separator line>: base's rows under another header spelling
+  printf '# Tooling friction ledger\n\n%s\n%s\n| 2026-11-30 | a tool | it misfired | fixed |\n| 2026-12-01 | t | w1 | open, lead |\n' "$1" "$2" > "$T/fx/file"
+  cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race"; }
+mwant() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Lane | Fix |\n|---|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fleet | fixed |\n| 2026-12-01 | t | w1 | lead | open, lead |\n' > "$T/want2.md"; }
+mwant
+for hv in 'compact||Date|Tool|What happened|Fix|' 'spaced, trailing blanks|| Date | Tool | What happened | Fix |   ' 'mixed|| Date|Tool |What happened| Fix|'; do
+  label=${hv%%|*}; h=${hv#*|}
+  mhdr "$h" '|---|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; cp "$T/fx/file" "$T/fx/after1"
+  run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
+  { [ "$rc" = 0 ] && cmp -s "$T/fx/after1" "$T/want2.md" && [ "$rc2" = 4 ] && [ "$(puts)" = 1 ] && cmp -s "$T/fx/file" "$T/fx/after1"; } \
+    && ok "a $label ledger header: converted with the rows; a second run is byte-identical, 4, no second PUT" || bad "header $label: rc=$rc rc2=$rc2 puts=$(puts) diff=[$(diff "$T/want2.md" "$T/fx/after1" | head -4)]"
+done
+mhdr '| Date | Tool | What | Fix |' '|---|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'line 3: a ledger header this script does not know' "$T/err" && ok "an unsupported ledger header: 22, no PUT, said (as the header, not through the rows under it)" || bad "unsupported header: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+mhdr '| Date | Tool | What happened | Fix |' '|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'separator' "$T/err" && ok "a separator whose cells do not match the header: 22, no PUT" || bad "bad separator: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# a second table after the ledger (prose between): left byte for byte; one with a DATED row: ambiguous, 22, no PUT
+base; printf '\nOther notes.\n\n| Name | Count |\n|---|---|\n| apples | 3 |\n' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && tail -n 3 "$T/fx/file" | cmp -s - <(printf '| Name | Count |\n|---|---|\n| apples | 3 |\n') && grep -qxF '| 2026-11-30 | a tool | it misfired | fleet | fixed |' "$T/fx/file"; } \
+  && ok "a second table after the ledger is left byte for byte; the ledger is migrated" || bad "second table: rc=$rc tail=[$(tail -n 3 "$T/fx/file")]"
+base; printf '\nOther notes.\n\n| When | What | Who | Note |\n|---|---|---|---|\n| 2026-12-20 | x | y | z |\n' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 11' "$T/err" && ok "a dated row in a second table after the ledger: ambiguous, 22, no PUT, the line named" || bad "second table dated: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| sometime | t | an undated row | open |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -qi 'no date' "$T/err" && ok "an undated row inside the ledger: 22, no PUT, the row named" || bad "undated row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-01 | t | w | fixed in PR 12 | follow-up pending |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -q '5 cells' "$T/err" && ! grep -q 'fleet | follow-up' "$T/fx/file"; } && ok "an unescaped ' | ' in Fix (five cells under a four-column header): 22, no PUT, the row named; Lane never inside Fix" || bad "ambiguous fix: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-06 | t | two | pipes | here | open |' '| 2026-12-07 | t | fine | open |' '| 2026-12-08 | t | short |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '2 problem(s) in the ledger' "$T/err" && grep -q '^line 6: ' "$T/err" && grep -q '^line 8: ' "$T/err" && ! grep -q '^line 7: ' "$T/err"; } && ok "every row that does not fit is named in ONE refusal, one line each (6 and 8, not 7), so the repair is one pass" || bad "bad rows listed: rc=$rc err=[$(cat "$T/err")]"
+# ...and with no cap: 60 misfit rows, all 60 named
+base; for i in $(seq 1 60); do printf '| 2026-12-%02d | t | w%d |\n' $(( (i % 28) + 1 )) "$i"; done >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(grep -c '^line [0-9]*: 3 cells' "$T/err")" = 60 ] && grep -q '^line 65: ' "$T/err" && ok "60 misfit rows: all 60 named, one line each, no cut" || bad "60 misfits: rc=$rc named=$(grep -c '^line [0-9]*: ' "$T/err")"
+# round 2 on PR 544: every UNESCAPED pipe is a cell break (GitHub splits a code span too); only \| is literal
+base; printf '%s\n' '| 2026-12-01 | t | w | open|follow-up |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '^line 6: ' "$T/err" && ok "an unspaced pipe inside Fix (open|follow-up: five cells on GitHub): 22, no PUT, the row named" || bad "open|follow-up: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-02 |t| w | open |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '^line 6: ' "$T/err" && ok "mixed internal spacing (|t|): 22, no PUT, the row named" || bad "mixed spacing: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-04 | t | w | run `a|b` |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '^line 6: ' "$T/err" && ok "an unescaped pipe inside a code span (a cell break on GitHub): 22, no PUT" || bad "backtick pipe: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-03 | t | w | open\|follow-up |' '| 2026-12-05 | t | w | run `a\|b` |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && grep -qxF '| 2026-12-03 | t | w | fleet | open\|follow-up |' "$T/fx/file" && grep -qxF '| 2026-12-05 | t | w | fleet | run `a\|b` |' "$T/fx/file"; } && ok "an escaped \\| (bare, and inside a code span) is literal: the row is migrated, Lane before Fix" || bad "escaped pipes: rc=$rc err=[$(cat "$T/err")] tail=[$(tail -n 2 "$T/fx/file")]"
+# three 409s in a row on the migration: 5, nothing of ours written (three foreign rows landed, the header untouched)
+base; echo 3 > "$T/fx/race"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 5 ] && [ "$(puts)" = 3 ] && [ "$(grep -c 'a foreign row' "$T/fx/file")" = 3 ] && grep -qxF '| Date | Tool | What happened | Fix |' "$T/fx/file"; } && ok "three 409s in a row on the migration: 5, nothing of ours written" || bad "migrate 3x409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# row mode files into the LEDGER table only, never into a table after it: before and after the migration
+base; printf '\nOther notes.\n\n| Name | Count |\n|---|---|\n| apples | 3 |\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file" | cut -c1-22)" = "| 2026-12-01 10:00 PST" ] && tail -n 3 "$T/fx/file" | cmp -s - <(printf '| Name | Count |\n|---|---|\n| apples | 3 |\n'); } \
+  && ok "row mode, a second table after the ledger: the row goes right under the ledger's last row; the second table untouched" || bad "row into second table: rc=$rc file=[$(cat "$T/fx/file")]"
+lbase; printf '\nOther notes.\n\n| Name | Count |\n|---|---|\n| apples | 3 |\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file" | cut -c1-22)" = "| 2026-12-01 10:00 PST" ] && sed -n 6p "$T/fx/file" | grep -q ' | example-lane | open |$' && tail -n 3 "$T/fx/file" | cmp -s - <(printf '| Name | Count |\n|---|---|\n| apples | 3 |\n'); } \
+  && ok "row mode after the migration (a Lane table), a second table after it: the five-cell row goes into the ledger; the second table untouched" || bad "lane row into second table: rc=$rc file=[$(cat "$T/fx/file")]"
+base; printf '%s\n' '|2026-12-05|t|w|open|' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'compact' "$T/err" && ok "a compact row (|a|b|): refused explicitly, 22, no PUT" || bad "compact row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# the migration's 409: the stub refuses the first PUT once, after a foreign row landed on the remote; the next PUT holds
+# the NEW content, migrated (the foreign row with its lane)
+base; echo 1 > "$T/fx/race"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 2 ] && grep -qxF '| 2026-01-01 | another lane | a foreign row 1 | fleet | open |' "$T/fx/file" && grep -qxF '| Date | Tool | What happened | Lane | Fix |' "$T/fx/file" && grep -qxF '| 2026-11-30 | a tool | it misfired | fleet | fixed |' "$T/fx/file"; } \
+  && ok "a 409 on the migration: read again; the second PUT holds the concurrent row, migrated with the rest" || bad "migrate 409: rc=$rc puts=$(puts) file=[$(tail -n 3 "$T/fx/file")]"
+mbase; run --dry-run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'nothing sent' "$T/out" && ok "--dry-run --migrate-lane: shown, nothing sent" || bad "migrate dry: rc=$rc puts=$(puts)"
+mbase; run --migrate-lane; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--migrate-lane without --lanes: 22" || bad "migrate no lanes: rc=$rc"
+# a good lane first, so the bad-line refusal is the one that answers (a file with no lane at all is refused anyway)
+printf 'plan\nNot A Lane\n' > "$T/badlanes.txt"; mbase; run --migrate-lane --lanes "$T/badlanes.txt"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'line 2' "$T/err" && ok "a lanes file with a name that is not a lane, beside a good one: 22, the line named" || bad "bad lanes: rc=$rc $(cat "$T/err")"
+
+# round 4 on PR 544 (xreview DO-NOT-MERGE at 149b4ef): each blocker with the reviewer's input and its nearest variant
+# 1. ambiguity found leniently (leading blanks, any case, tabs as blanks); the canonical ledger stays strict
+base; printf '\nProse.\n\n%s\n%s\n' ' | Date | Tool | What happened | Fix |' ' |---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "r4.1 an indented second ledger header after prose: 22" || bad "r4.1 indented hdr: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\nProse.\n\n%s\n%s\n' '| date | tool | what happened | fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "r4.1 a lower-case second header after prose: 22" || bad "r4.1 lower hdr: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\nProse.\n\n|\tDate\t| Tool | What happened | Fix |\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "r4.1 a tab-spaced second header after prose: 22" || bad "r4.1 tab hdr: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\nProse.\n\n%s\n' '  | 2026-11-01 | t | w | fixed |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'dated row after the ledger table' "$T/err" && ok "r4.1 an indented dated row after the table: 22" || bad "r4.1 indented dated: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n | 2026-11-01 | t | w | fixed |\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'dated row before the ledger header' "$T/err" && ok "r4.1 an indented dated row before the header: 22" || bad "r4.1 indented dated before: rc=$rc err=[$(cat "$T/err")]"
+# 2. a fenced example is never the ledger, and a header inside a fence is ignored
+printf '# L\n\n```markdown\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n```\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'no ledger header' "$T/err" && ok "r4.2 a file whose only ledger is a fenced example: 22, nothing written" || bad "r4.2 fence only: rc=$rc err=[$(cat "$T/err")] file=[$(cat "$T/fx/file")]"
+printf '# L\n\n```markdown\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n```\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+nowrite && ok "r4.2 the migration on a fenced example only: 22, nothing written" || bad "r4.2 fence migrate: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n  ~~~~\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-01-02 | ex | an example | open |\n  ~~~~\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(sed -n 12p "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && [ "$(sed -n 3,7p "$T/fx/file")" = "$(sed -n 3,7p "$T/fx/base")" ] && [ "$(wc -l < "$T/fx/file")" = 12 ]; } \
+  && ok "r4.2 an indented ~~~ fenced example before the real ledger: ignored, the row goes into the real one" || bad "r4.2 fence before: rc=$rc err=[$(cat "$T/err")] file=[$(cat "$T/fx/file")]"
+# 3. the mark modes check the ledger (every read, the one after a 409 too) and the row they write
+base; printf '%s\n%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --closed "it misfired" "by design"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "r4.3 --closed with a second ledger header: 22, nothing written" || bad "r4.3 closed dup hdr: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n%s\n' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --dated "it misfired" 2026-12-20 lane-a; rc=$?
+nowrite && ok "r4.3 --dated with a second ledger header: 22, nothing written" || bad "r4.3 dated dup hdr: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; echo 1 > "$T/fx/race"; printf '%s\n' '| Date | Tool | What happened | Fix |' > "$T/fx/race_text"; run --closed "it misfired" "by design"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'second ledger header' "$T/err" && [ "$(head -n 5 "$T/fx/file")" = "$(head -n 5 "$T/fx/base")" ]; } \
+  && ok "r4.3 --closed: a second header arriving with the 409 is seen on the read again: 22, the one PUT was the refused one" || bad "r4.3 closed 409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; echo 1 > "$T/fx/race"; printf '%s\n' '| Date | Tool | What happened | Fix |' > "$T/fx/race_text"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 1 ]; } && ok "r4.3 row mode: the same after a 409" || bad "r4.3 row 409: rc=$rc puts=$(puts)"
+base; printf '%s\n' '| 2026-11-29 | t | w | x | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --closed "| 2026-11-29 | t | w | x" "by design"; rc=$?
+nowrite && ok "r4.3 --closed on a row that does not fit (5 cells in a 4-cell ledger): 22, never rewritten unchecked" || bad "r4.3 closed misfit: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n```\n| 2026-11-29 | t | fenced example | open |\n```\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --closed "fenced example" "by design"; rc=$?
+nowrite && ok "r4.3 --closed whose key matches only a row in a fenced example: 22, the example untouched" || bad "r4.3 closed fenced: rc=$rc err=[$(cat "$T/err")]"
+# 4. the same incident is found after normalising (trailing blanks and tabs), with the shared parser's cells
+base; printf '%s\n' '| 2026-12-01 | t | w | fixed |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"
+printf '%s\n' '| 2026-12-01 | t | w | open |   ' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+{ [ "$rc" = 4 ] && [ "$(puts)" = 0 ]; } && ok "r4.4 a row file's row with trailing blanks, the incident already there: 4" || bad "r4.4 dup trailing: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+lbase; printf '%s\n' '| 2026-12-01 | t | w | beta | fixed |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"
+printf '| 2026-12-01 | t |  w  | open |\t\n' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+{ [ "$rc" = 4 ] && [ "$(puts)" = 0 ]; } && ok "r4.4 a Lane ledger, a trailing tab and extra blanks in a cell: still the same incident, 4" || bad "r4.4 dup lane tab: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-01 | t | w | open |   ' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | t | w | open |' ]; } && ok "r4.4 the row is written as normalised (no trailing blanks)" || bad "r4.4 written: rc=$rc last=[$(tail -n 1 "$T/fx/file" | od -c | head -3)]"
+# 5. no CR or other control character in anything written
+base; printf '%s\n' $'| 2026-12-01 | t | w\r# outside | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && grep -q 'control character' "$T/err" && ok "r4.5 a row file's row with a CR inside: 22" || bad "r4.5 cr rowfile: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' $'| 2026-12-01 | t | w\x01x | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && ok "r4.5 a row file's row with another control character (0x01): 22" || bad "r4.5 c0 rowfile: rc=$rc"
+base; NOWX=$'2026-12-01\r10:00' run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && ok "r4.5 a stamp holding a CR: 22" || bad "r4.5 cr stamp: rc=$rc err=[$(cat "$T/err")]"
+base; run "the tool" $'it\x0bblocked' "open"; rc=$?
+nowrite && ok "r4.5 an argument holding a vertical tab: 22" || bad "r4.5 vt arg: rc=$rc"
+# 6. every stage of the --by-lane pipeline is checked; a failed count leaves the last --out file as it was
+mkdir -p "$T/badsort"; printf '#!/bin/sh\ncat > /dev/null; exit 1\n' > "$T/badsort/sort"; chmod +x "$T/badsort/sort"
+echo '{"lanes":{"old":9}}' > "$T/state/keep2.json"; bbase; XPATH="$T/badsort" run --count --by-lane --out "$T/state/keep2.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep2.json")" = '{"lanes":{"old":9}}' ] && ok "r4.6 sort failing in the by-lane pipeline: 3, the last file kept" || bad "r4.6 badsort: rc=$rc [$(cat "$T/state/keep2.json")]"
+printf '#!/bin/sh\nhead -n 1; exit 2\n' > "$T/badsort/sort"
+bbase; XPATH="$T/badsort" run --count --by-lane --out "$T/state/keep2.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep2.json")" = '{"lanes":{"old":9}}' ] && ok "r4.6 sort giving part of its output and failing: 3, the last file kept" || bad "r4.6 partsort: rc=$rc [$(cat "$T/state/keep2.json")]"
+# 7. the migration keeps a last line with no newline as it was
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n\nend' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(tail -c 3 "$T/fx/file")" = end ] && [ "$(sed -n 3p "$T/fx/file")" = '| Date | Tool | What happened | Lane | Fix |' ]; } && ok "r4.7 the migration keeps a final line without a newline byte for byte" || bad "r4.7 final newline: rc=$rc tail=[$(tail -c 5 "$T/fx/file" | od -c | head -2)]"
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(tail -c 2 "$T/fx/file")" = ' |' ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-11-30 | a tool | it misfired | fleet | fixed |' ]; } && ok "r4.7 …and a converted last row without a newline" || bad "r4.7 final row: rc=$rc tail=[$(tail -c 5 "$T/fx/file" | od -c | head -2)]"
+
+# r4 follow-ups found while choosing mutants: each branch of the parser named by a test
+base; printf '%s\n' ' | 2026-12-02 | t | w | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 6: an indented table line right under the ledger table' "$T/err" && ok "r4.1 an indented table line right under the table: 22, named" || bad "r4.1 indented under: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n```\n~~~\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n```\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 12p "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && ok "r4.2 a ~~~ line inside a backtick fence does not close it" || bad "r4.2 fence char: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n````\n```\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n````\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 12p "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && ok "r4.2 a shorter fence inside a longer one does not close it" || bad "r4.2 fence len: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n| Date | Tool | What happened | Fix |\n```\n|---|---|---|---|\n```\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 4: no separator line under the ledger header' "$T/err" && ok "r4.2 a fence right under the header: no separator, 22, named" || bad "r4.2 hdr fence: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '```' 'code' '```' '| 2026-12-02 | t | w | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'dated row after the ledger table' "$T/err" && ok "r4.2 a fence ends the table: a dated row after it is ambiguity, 22" || bad "r4.2 fence ends: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-01 | t | w | x | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"
+printf '%s\n' '| 2026-12-01 | t | w | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+{ [ "$rc" = 4 ] && [ "$(puts)" = 0 ]; } && ok "r4.4 the incident already there as a row that does not fit: still the same incident, 4" || bad "r4.4 dup misfit: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+
+# round 5 on PR 544 (xreview DO-NOT-MERGE at 2a146f2): each item with the reviewer's input and its nearest variant
+# 1. HTML comments: one before or inside the table refuses; a ledger-shaped line in one after the table refuses too
+printf '<!--\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-12-01 | t | example | open |\n-->\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'HTML comment' "$T/err" && ok "r5.1 a table only inside an HTML comment: row mode 22, nothing written" || bad "r5.1 comment row: rc=$rc err=[$(cat "$T/err")] file=[$(cat "$T/fx/file")]"
+cp "$T/fx/base" "$T/fx/file"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+nowrite && ok "r5.1 …the migration: 22, nothing written" || bad "r5.1 comment migrate: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; : > "$T/fx/puts"; run --closed "example" "by design"; rc=$?
+nowrite && ok "r5.1 …a mark on its example row: 22, nothing written" || bad "r5.1 comment closed: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n<!-- a note -->\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 3: an HTML comment' "$T/err" && ok "r5.1 a one-line comment before the table: 22 (any comment before or inside the table)" || bad "r5.1 comment before: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-02 | t | w <!-- hidden | open |' '| 2026-12-03 | t | x --> | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 6: an HTML comment' "$T/err" && ok "r5.1 a comment opened inside a table row: 22" || bad "r5.1 comment in row: rc=$rc err=[$(cat "$T/err")]"
+base; echo 1 > "$T/fx/race"; printf '%s\n' '<!--' '| Date | Tool | What happened | Fix |' '-->' > "$T/fx/race_text"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'second ledger header' "$T/err"; } && ok "r5.1 a commented ledger header arriving with a 409: seen on the read again, 22" || bad "r5.1 comment 409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+#    nothing written may open a comment either (the next run would refuse the whole ledger on it)
+base; run "the tool" "it blocked <!-- a read" "open"; rc=$?
+nowrite && grep -q 'HTML comment' "$T/err" && ok "r5.1 a new row holding <!--: 22, nothing written" || bad "r5.1 new row comment: rc=$rc err=[$(cat "$T/err")]"
+base; run --closed "it misfired" "see <!-- here"; rc=$?
+nowrite && ok "r5.1 a mark text holding <!--: 22, nothing written" || bad "r5.1 mark comment: rc=$rc err=[$(cat "$T/err")]"
+# 2. an empty Fix cell: Lane goes before it and Fix is read by the parsed cell boundaries
+lbase; printf '%s\n' '| 2026-12-01 | t | w | |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | t | w | example-lane | |' ] && ok "r5.2 a row file's row with an empty Fix cell (one blank): Lane before Fix, What happened kept" || bad "r5.2 empty fix row: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+lbase; printf '%s\n' '| 2026-12-01 | t | w |  |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | t | w | example-lane |  |' ] && ok "r5.2 …two blanks in the Fix cell" || bad "r5.2 empty fix 2: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-29 | t | w | |\n| 2026-11-30 | u | lane-one wrote it | |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(sed -n 5p "$T/fx/file")" = '| 2026-11-29 | t | w | fleet | |' ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-11-30 | u | lane-one wrote it | fleet | |' ]; } \
+  && ok "r5.2 the migration: Lane before an empty Fix; the lane read from the Fix cell only (fleet)" || bad "r5.2 migrate empty fix: rc=$rc [$(sed -n 5,6p "$T/fx/file")] err=[$(cat "$T/err")]"
+bbase; printf '%s\n' '| 2026-11-29 | t | w | beta | |' >> "$T/fx/file"; run --count --by-lane > "$T/out"; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c .lanes "$T/out" 2>/dev/null)" = '{"alpha":2,"beta":2,"fleet":2}' ] && ok "r5.2 --by-lane: an empty Fix is open, counted in its Lane cell's lane" || bad "r5.2 by-lane empty fix: rc=$rc out=[$(cat "$T/out")]"
+#    the marks too: the Fix cell is found by the parsed cells, so an empty one takes the mark as "; <mark>"
+ebase() { base; printf '%s\n' '| 2026-12-02 | the tool | it blocked a read | |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+ebase; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | ; fixed: abc1234 2026-12-01 |' ] && ok "r5.2 --shipped on a row with an empty Fix cell: the mark in the Fix cell" || bad "r5.2 shipped empty: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+ebase; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | ; due: 2026-12-20 lane-a |' ] && ok "r5.2 --dated on a row with an empty Fix cell: '; due: …' (a due mark the readers see)" || bad "r5.2 dated empty: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+ebase; run --closed "it blocked a read" "by design"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | ; closed: by design 2026-12-01 |' ] && ok "r5.2 --closed on a row with an empty Fix cell" || bad "r5.2 closed empty: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+lbase; printf '%s\n' '| 2026-12-02 | t | w x | beta | |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run --dated "w x" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | t | w x | beta | ; due: 2026-12-20 lane-a |' ] && ok "r5.2 --dated in a Lane ledger, empty Fix: the Lane cell kept" || bad "r5.2 dated lane empty: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+# 3. the migration checks every row it rewrites: a control byte refuses the whole run (a read after a 409 too)
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-29 | t | w\rx | open |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+nowrite && grep -q 'control character' "$T/err" && ok "r5.3 the migration, a row with a CR inside: 22, nothing written" || bad "r5.3 migrate cr: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-29 | t | w\tx | open |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+nowrite && ok "r5.3 …a tab inside a cell: 22" || bad "r5.3 migrate tab: rc=$rc err=[$(cat "$T/err")]"
+base; echo 1 > "$T/fx/race"; printf '| 2026-01-01 | other | a foreign\001row | open |\n' > "$T/fx/race_text"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'control character' "$T/err"; } && ok "r5.3 …a control byte arriving with a 409: 22 on the read again" || bad "r5.3 migrate 409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# 4. a batch with the same incident twice is refused before any PUT
+base; printf '%s\n' '| 2026-12-01 | t | w | open |' '| 2026-12-01 | t |  w  | fixed elsewhere |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && grep -q 'same incident' "$T/err" && ok "r5.4 a row file holding the same incident twice: 22, nothing written" || bad "r5.4 batch dup: rc=$rc err=[$(cat "$T/err")]"
+lbase; printf '%s\n' '| 2026-12-01 | t | w | open |' '| 2026-12-02 | t | w | open |' '| 2026-12-01 | t | w | fixed |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+nowrite && ok "r5.4 …in a Lane ledger, the repeat not adjacent: 22" || bad "r5.4 batch dup lane: rc=$rc"
+# 5. --out: the time read and checked first; a directory (or a link to one) is never the destination
+mkdir -p "$T/baddate"; printf '#!/bin/sh\nexit 1\n' > "$T/baddate/date"; chmod +x "$T/baddate/date"
+echo '{"lanes":{"old":9}}' > "$T/state/keep3.json"; bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r5.5 date failing: 3, the last file kept" || bad "r5.5 date fail: rc=$rc [$(cat "$T/state/keep3.json")]"
+printf '#!/bin/sh\necho soon\n' > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r5.5 date printing no ISO time: 3, the last file kept" || bad "r5.5 date junk: rc=$rc [$(cat "$T/state/keep3.json")]"
+printf '#!/bin/sh\necho 2026-12-01T10:00:00-08:00; exit 1\n' > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r5.5 date printing a time but failing: 3, the last file kept" || bad "r5.5 date rc: rc=$rc [$(cat "$T/state/keep3.json")]"
+mkdir -p "$T/racemv"; printf '#!/bin/sh\nfor a; do last=$a; done\ncase $last in *race.json) mkdir -p "$last" ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$T/racemv/mv"; chmod +x "$T/racemv/mv"
+bbase; XPATH="$T/racemv" run --count --by-lane --out "$T/state/race.json"; rc=$?
+[ "$rc" = 3 ] && [ -d "$T/state/race.json" ] && [ -z "$(ls -A "$T/state/race.json")" ] && ok "r5.5 a directory appearing at the name after the check: mv -T refuses (3), nothing put inside it" || bad "r5.5 out race: rc=$rc [$(ls -A "$T/state/race.json" 2>/dev/null)]"
+mkdir -p "$T/state/adir"; bbase; run --count --by-lane --out "$T/state/adir"; rc=$?
+[ "$rc" = 22 ] && [ -z "$(ls -A "$T/state/adir")" ] && ok "r5.5 --out naming a directory: 22, nothing put inside it" || bad "r5.5 out dir: rc=$rc [$(ls -A "$T/state/adir")]"
+ln -sfn "$T/state/adir" "$T/state/alink"; bbase; run --count --by-lane --out "$T/state/alink"; rc=$?
+[ "$rc" = 22 ] && [ -z "$(ls -A "$T/state/adir")" ] && ok "r5.5 --out naming a link to a directory: 22, nothing put inside it" || bad "r5.5 out link: rc=$rc [$(ls -A "$T/state/adir")]"
+# 6. the policy for prefixed tables, pinned: a quoted or listed table is never the ledger and never ambiguity;
+#    a four-blank-indented one (a code block) is refused
+printf '# L\n\n> | Date | Tool | What happened | Fix |\n> |---|---|---|---|\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'no ledger header' "$T/err" && ok "r5.6 a quoted table only: no ledger, 22" || bad "r5.6 quote only: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\n%s\n%s\n' '> | Date | Tool | What happened | Fix |' '> |---|---|---|---|' >> "$T/fx/file"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && ok "r5.6 a quoted table after the ledger: ignored, the row filed in the ledger" || bad "r5.6 quote after: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n- | Date | Tool | What happened | Fix |\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && ok "r5.6 a list item holding a header before the ledger: ignored" || bad "r5.6 list before: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\n%s\n' '    | Date | Tool | What happened | Fix |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && ok "r5.6 a four-blank-indented header (a code block) after the ledger: refused, 22" || bad "r5.6 indented4: rc=$rc"
+
+# round 6 on PR 544 (xreview DO-NOT-MERGE at f8e08da, fixed in the PR): raw HTML, NUL, the full timestamp
+# 1. a raw HTML line (< then a letter or /, up to 3 blanks first) before or inside the table refuses: what GitHub
+#    renders inside <pre>, <script>, <style>, <textarea> (or any HTML block) is not a table
+printf '<pre>\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-12-01 | t | example | open |\n</pre>\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'raw HTML' "$T/err" && ok "r6.1 a table only inside <pre>: row mode 22, nothing written" || bad "r6.1 pre row: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+nowrite && ok "r6.1 …the migration: 22, nothing written" || bad "r6.1 pre migrate: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; : > "$T/fx/puts"; run --closed "example" "by design"; rc=$?
+nowrite && ok "r6.1 …a mark on its example row: 22, nothing written" || bad "r6.1 pre closed: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; run --count --by-lane > "$T/out"; rc=$?
+[ "$rc" = 3 ] && grep -q 'raw HTML' "$T/err" && ok "r6.1 …--by-lane: 3 (a structural problem), nothing counted" || bad "r6.1 pre by-lane: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n  <STYLE>\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 3: a raw HTML' "$T/err" && ok "r6.1 an indented upper-case <STYLE> before the ledger: 22" || bad "r6.1 style before: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '<script>' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 6: a raw HTML' "$T/err" && ok "r6.1 <script> right under the last row (inside the table): 22" || bad "r6.1 script in table: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\n%s\n' '</div>' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && ok "r6.1 a closing tag after a blank under the table (the table not yet ended by prose): 22" || bad "r6.1 close tag: rc=$rc"
+base; echo 1 > "$T/fx/race"; printf '%s\n' '<textarea>' > "$T/fx/race_text"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'raw HTML' "$T/err"; } && ok "r6.1 <textarea> arriving with a 409: seen on the read again, 22" || bad "r6.1 html 409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' 'Prose ends the table.' '<details>' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$ROW" ] && ok "r6.1 HTML after prose has ended the table: the row filed in the ledger (pinned)" || bad "r6.1 html after: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '< 5 minutes is fine' > "$T/fx/pre"; cat "$T/fx/pre" "$T/fx/file" > "$T/fx/f2"; mv "$T/fx/f2" "$T/fx/file"; rm -f "$T/fx/pre"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && ok "r6.1 a line starting '< ' (no tag) before the ledger: not HTML, accepted (pinned)" || bad "r6.1 lt prose: rc=$rc err=[$(cat "$T/err")]"
+# 2. NUL anywhere in main's file: 22, from the raw bytes, on every read
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-29 | t | w\000x | open |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+nowrite && grep -q 'NUL' "$T/err" && ok "r6.2 a NUL in a row: the migration 22, nothing written" || bad "r6.2 nul migrate: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'NUL' "$T/err" && ok "r6.2 …row mode: 22, nothing written" || bad "r6.2 nul row: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; run --count --by-lane > "$T/out"; rc=$?
+[ "$rc" = 22 ] && grep -q 'NUL' "$T/err" && ok "r6.2 …--by-lane: 22, nothing counted" || bad "r6.2 nul by-lane: rc=$rc err=[$(cat "$T/err")]"
+base; echo 1 > "$T/fx/race"; printf '| 2026-01-01 | other | a foreign\000row | open |\n' > "$T/fx/race_text"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'NUL' "$T/err"; } && ok "r6.2 …a NUL arriving with a 409: 22 on the read again" || bad "r6.2 nul 409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# 3. the stamp time: the whole date -Iseconds shape, and it reads back the same (date -d)
+printf '#!/bin/sh\ncase "$1" in -d) exec %s "$@" ;; esac\necho 2026-12-01T10:00garbage\n' "$(command -v date)" > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r6.3 an ISO prefix and junk, status 0: 3, the last file kept" || bad "r6.3 prefix junk: rc=$rc [$(cat "$T/state/keep3.json")]"
+printf '#!/bin/sh\ncase "$1" in -d) exec %s "$@" ;; esac\necho 2026-99-99T10:00:00-08:00\n' "$(command -v date)" > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r6.3 the full shape with month 99: 3 (it does not read back)" || bad "r6.3 month 99: rc=$rc [$(cat "$T/state/keep3.json")]"
+printf '#!/bin/sh\ncase "$1" in -d) exec %s "$@" ;; esac\necho 2026-12-01T10:00:00-08:00x\n' "$(command -v date)" > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && ok "r6.3 the full shape and one byte more: 3" || bad "r6.3 suffix: rc=$rc"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
