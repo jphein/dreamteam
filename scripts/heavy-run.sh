@@ -96,8 +96,10 @@
 #   1-8, else 22. The queue stays one line: the run with K live tickets ahead takes a free slot only while more than K
 #   are free, so arrival order holds. The taken slot's lock is moved to fd 9, which the job never gets. A small job has
 #   one slot always.
-# - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (default 3600; 0 = no cap; a small job has
-#   no cap). At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
+# - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (0 = no cap; this cap is
+#   for heavy jobs only). Unset, it is 3600, or 7200 for a FULL RUN (Flow 767715af: two green full runs were killed at 3600): a CMD
+#   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
+#   tests/run.sh. A set value is kept, above or below. By name only: `cd tests && bash run.sh` is not seen. At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
 #   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
@@ -442,12 +444,9 @@ if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-
     [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
   done
 fi
-perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
-  local a i=0 n=$# w script= hits
+jobscript() {   # the readable script CMD runs, printed; 1 when there is none
+  local i=0 n=$# w script=
   local -a v=("$@")
-  for a in "$@"; do
-    [[ "${a##*/}" =~ [Pp][Ee][Rr][Tt][Uu][Rr][Bb]|[Mm][Uu][Tt][Aa][Nn][Tt] ]] && return 0
-  done
   # the script in execution position (Flow 80c91003): past wrappers (env, timeout, nice …) with their options and
   # values and any VAR=val, CMD's program, or an interpreter's first operand after its options; an operand the script
   # reads as data is never read here
@@ -485,9 +484,25 @@ perturbish() {   # a CMD word whose last path part names perturb/mutant, or the 
     *) script=$w ;;
   esac
   [ -n "$script" ] && [ -f "$script" ] && [ -r "$script" ] || return 1
+  printf '%s\n' "$script"
+}
+perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
+  local a script hits
+  for a in "$@"; do
+    [[ "${a##*/}" =~ [Pp][Ee][Rr][Tt][Uu][Rr][Bb]|[Mm][Uu][Tt][Aa][Nn][Tt] ]] && return 0
+  done
+  script=$(jobscript "$@") || return 1
   # the whole file is read (Flow 6c4676a8): grep -c reads all its input, so the comment filter never dies of SIGPIPE
   # (141 under pipefail, which an early grep -q exit made read as "no match")
   hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -ciE 'perturb|mutant')
+  [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
+}
+FULLRE='(^|[^A-Za-z0-9_.-])tests/run\.sh($|[^A-Za-z0-9_.-])'
+fullrun() {   # a CMD word, or a line of the job script CMD runs that is not a comment, names tests/run.sh (see HOLD CAP)
+  local a script hits
+  for a in "$@"; do [[ $a =~ $FULLRE ]] && return 0; done
+  script=$(jobscript "$@") || return 1
+  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -cE -- "$FULLRE")
   [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
 }
 if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the header)
@@ -998,7 +1013,10 @@ t_run=$SECONDS; w_in=$((t_run - t_in))
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
 HOLDMAX=0
-if [ "$CLASS" = heavy ]; then HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=3600; HOLDMAX=$((10#$HOLDMAX)); fi
+if [ "$CLASS" = heavy ]; then
+  HOLDDEF=3600; ! fullrun "$@" || HOLDDEF=7200
+  HOLDMAX=${HEAVY_RUN_MAX_HOLD:-$HOLDDEF}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=$HOLDDEF; HOLDMAX=$((10#$HOLDMAX))
+fi
 capw=""; [ "$HOLDMAX" = 0 ] || capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"
 SWARN=0   # the 15-min rule for the small slot (see the header): a warn, never a stop
 if [ "$CLASS" = small ]; then SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
