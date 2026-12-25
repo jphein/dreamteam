@@ -5,10 +5,12 @@
 # ship-lint (a text reader): red on a script without errexit (R1) and on its unguarded cp/git stages (R2); red on a
 # stage after `set +e`; red on a repo write after the commit (R3); green on the negative controls (errexit on, a
 # `-o errexit` spelling, a heredoc commit message or a multi-line quoted -m that mentions cp or '>'); green on the
-# template; exit 2 on an unreadable file.
+# template; exit 2 on an unreadable file. W4 (a warning): a PR body, gate comment, payload or bundle path under
+# ~/Projects or ~/.claude; controls: a findings note in scratch, a body in the lane work dir.
 # ship-template (run for real in a throwaway git repo): a missing TESTS file stops it before git is touched; tests
 # that already pass on the old code stop it (red first); a red gate stops it; the happy path commits exactly the
-# TESTS and FIX files, by name, and nothing is pushed.
+# TESTS and FIX files, by name, and nothing is pushed. Without SHIP_STAGE the stage is the lane work dir
+# (scripts/lane-workdir.sh, Flow 6d0bc531); a stage or message under a synced root, or no helper, exits 2.
 #
 # Hermetic: everything lives under a mktemp dir, HOME included; the SUTs come from this checkout (seams SHIP_LINT_SH,
 # SHIP_TEMPLATE_SH). tests/perturb-ship-lint.sh runs this suite against a mutant reader and expects it red.
@@ -20,6 +22,9 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 export HOME="$TMP/home"
 mkdir -p "$HOME"
+# the template finds lane-workdir.sh through SHIP_LANE_WORKDIR (a mutant copy of the template lives elsewhere)
+export SHIP_LANE_WORKDIR="${LANE_WORKDIR_SH:-$ROOT/scripts/lane-workdir.sh}"
+unset XDG_STATE_HOME XDG_CONFIG_HOME SHIP_STAGE SHIP_LANE SHIP_MSG_FILE
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_CONFIG_GLOBAL=/dev/null
 
 PASS=0 FAIL=0
@@ -119,6 +124,23 @@ out=$(lint "$f"); rc=$?
 out=$(lint "$TEMPLATE"); rc=$?
 [ "$rc" = 0 ] && ok "the template passes ship-lint" || bad "template lint (rc=$rc)" "$out"
 
+# W4 synced-draft (Flow 6d0bc531): a PR body, gate comment, payload or bundle written under ~/Projects or ~/.claude is
+# copied to every synced host on each rewrite; a warning (exit stays 0), the line named
+f=$(fx drafts.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+gh api repos/o/r/pulls -f title=t -F body=@$HOME/Projects/p/scratch/pr-body.md
+git bundle create ~/Projects/p/scratch/x.bundle HEAD
+printf 'gate\n' > "${HOME}/.claude/scratch/gate-comment.md"
+printf 'notes\n' > ~/Projects/p/scratch/findings.md
+printf 'body\n' > ~/.local/state/lane-work/lane-a/t/pr-body.md
+EOF
+)
+out=$(lint "$f"); rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q ':3: W4 synced-draft' && echo "$out" | grep -q ':4: W4 synced-draft' && echo "$out" | grep -q ':5: W4 synced-draft' &&
+  ok "W4: a PR body, a bundle and a gate comment under ~/Projects or ~/.claude are warned (exit stays 0)" || bad "W4 (rc=$rc)" "$out"
+echo "$out" | grep -qE ':(6|7): W4' && bad "W4 controls: findings.md in scratch and a lane-work body must not warn" "$out" || ok "W4 controls: a findings note in scratch and a body in lane-work are not warned"
+
 out=$(lint "$TMP/does-not-exist.sh"); rc=$?
 [ "$rc" = 2 ] && ok "an unreadable file exits 2" || bad "unreadable (rc=$rc)" "$out"
 
@@ -163,6 +185,22 @@ files=$(git -C "$REPO" show --name-only --format= fix/f 2>/dev/null | sort | tr 
   [ "$(git -C "$REPO" log -1 --format=%s fix/f)" = "fix(f): new" ] && [ -z "$(git -C "$REPO" remote)" ] &&
   ok "the happy path commits exactly TESTS+FIX by name, after red first; nothing pushed" ||
   bad "happy path (rc=$rc, files=$files)" "$out"
+
+# the stage defaults to the lane's work dir, never a synced tree (Flow 6d0bc531)
+before=$(commits)
+out=$(env SHIP_REPO="$REPO" SHIP_LANE=lane-a SHIP_BRANCH=fix/f SHIP_BASE=master SHIP_TESTS="tests/f.test.sh" SHIP_FIX="lib/f.sh" \
+  SHIP_COUNT_FAILING_CMD="$COUNT" SHIP_GATE_CMD="$GATE" bash "$TEMPLATE" 2>&1); rc=$?
+W="$HOME/.local/state/lane-work/lane-a/fix-f"
+[ "$rc" = 1 ] && echo "$out" | grep -qF "staged file missing: $W/stage/tests/f.test.sh" && [ -d "$W" ] && [ "$(stat -c %a "$W")" = 700 ] &&
+  [ ! -e "$HOME/Projects" ] && [ ! -e "$HOME/ship-stage" ] && [ "$(commits)" = "$before" ] &&
+  ok "no SHIP_STAGE: the stage is ~/.local/state/lane-work/<lane>/<branch>/stage (0700); nothing under ~/Projects" || bad "default stage (rc=$rc)" "$out"
+out=$(run_template SHIP_STAGE="$HOME/Projects/p/scratch/stage"); rc=$?
+[ "$rc" = 2 ] && echo "$out" | grep -q 'synced' && [ "$(commits)" = "$before" ] && [ ! -e "$HOME/Projects" ] &&
+  ok "a SHIP_STAGE under ~/Projects: 2, nothing made or committed" || bad "synced stage (rc=$rc)" "$out"
+out=$(run_template SHIP_MSG_FILE="$HOME/.claude/scratch/COMMIT_MSG"); rc=$?
+[ "$rc" = 2 ] && echo "$out" | grep -q 'synced' && [ "$(commits)" = "$before" ] && ok "a SHIP_MSG_FILE under ~/.claude: 2, no commit" || bad "synced msg (rc=$rc)" "$out"
+out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh"); rc=$?
+[ "$rc" = 2 ] && echo "$out" | grep -q 'lane-workdir' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: 2, it says which helper is missing" || bad "no helper (rc=$rc)" "$out"
 
 out=$(env SHIP_TESTS="tests/f.test.sh" SHIP_FIX="lib/f.sh" bash "$TEMPLATE" 2>&1); rc=$?
 [ "$rc" = 2 ] && echo "$out" | grep -q 'fill in the CONFIG' && ok "an unfilled CONFIG exits 2" || bad "unfilled CONFIG (rc=$rc)" "$out"

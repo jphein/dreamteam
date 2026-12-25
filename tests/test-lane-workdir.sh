@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# dreamteam tests — scripts/lane-workdir.sh (Flow 6d0bc531): a lane's per-run working state (gate comments, PR bodies,
+# ship stages, bundles) lives in ${XDG_STATE_HOME:-~/.local/state}/lane-work/<lane>/<task>/, never in a Syncthing'd
+# tree, where every rewrite is copied to every other host.
+#
+# Pins: the path printed and made (0700, lane dir too), XDG_STATE_HOME honoured, a relative XDG_STATE_HOME refused;
+# names refused (empty, '..', a slash, a leading dot, a space, upper case, 65 characters) with nothing made; a result
+# under a synced root refused: a folder from the Syncthing config (both config places, a '~/' folder path), and the
+# built-in roots ~/Projects and ~/.claude when there is no config; a symlink in the path into a synced root refused;
+# a second call is idempotent; a garbage config falls back to the built-in roots with one stderr note.
+# --check PATH...: 0 when no path is under a synced root, 22 naming the first that is (a path that does not exist yet
+# is judged by its nearest existing parent); no path is 22.
+#
+# Hermetic: HOME, XDG_STATE_HOME and XDG_CONFIG_HOME under a mktemp dir. SUT seam: LANE_WORKDIR_SH.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SUT="${LANE_WORKDIR_SH:-$ROOT/scripts/lane-workdir.sh}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT INT TERM
+export HOME="$TMP/home"
+mkdir -p "$HOME"
+unset XDG_STATE_HOME XDG_CONFIG_HOME LANE_WORKDIR_SYNCTHING_CONFIG
+
+PASS=0 FAIL=0
+ok() { PASS=$((PASS + 1)); echo "  ok   $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/       /'; }
+run() { "$SUT" "$@" >"$TMP/out" 2>"$TMP/err"; }
+mode() { stat -c %a "$1" 2>/dev/null; }
+fresh() { rm -rf "$HOME" "$TMP/xdg" "$TMP/cfg"; mkdir -p "$HOME"; unset XDG_STATE_HOME XDG_CONFIG_HOME; }
+stcfg() { # stcfg <config.xml path> <folder path>...: a Syncthing config naming these folders
+  local f="$1"; shift; mkdir -p "$(dirname "$f")"
+  { echo '<configuration version="37">'; for p in "$@"; do echo "  <folder id=\"x$RANDOM\" path=\"$p\" type=\"sendreceive\"></folder>"; done; echo '</configuration>'; } >"$f"
+}
+
+echo "== the work dir"
+fresh; run lane-a task-1; rc=$?; W="$HOME/.local/state/lane-work/lane-a/task-1"
+[ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = "$W" ] && [ -d "$W" ] && ok "prints and makes ~/.local/state/lane-work/<lane>/<task>" || bad "default (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+[ "$(mode "$W")" = 700 ] && [ "$(mode "$HOME/.local/state/lane-work/lane-a")" = 700 ] && ok "the task and lane dirs are 0700" || bad "modes $(mode "$W") $(mode "$HOME/.local/state/lane-work/lane-a")"
+run lane-a task-1; rc=$?; [ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = "$W" ] && ok "a second call is idempotent" || bad "second call (rc=$rc)" "$(cat "$TMP/err")"
+fresh; export XDG_STATE_HOME="$TMP/xdg"; run lane-a task-1; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = "$TMP/xdg/lane-work/lane-a/task-1" ] && ok "XDG_STATE_HOME is honoured" || bad "xdg (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+fresh; export XDG_STATE_HOME="rel/state"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/rel" ] && [ ! -e rel ] && ok "a relative XDG_STATE_HOME: 22, nothing made" || bad "relative xdg (rc=$rc)" "$(cat "$TMP/err")"
+
+echo "== names"
+fresh
+for n in '' '..' '.' 'a/b' '.hidden' 'two words' 'Upper' "$(printf 'a%.0s' $(seq 65))" '-dash'; do
+  run "$n" task-1; r1=$?; run lane-a "$n"; r2=$?
+  [ "$r1" = 22 ] && [ "$r2" = 22 ] || { bad "name [$n]: rc $r1/$r2" "$(cat "$TMP/err")"; continue; }
+done
+[ ! -e "$HOME/.local/state/lane-work" ] && ok "bad lane or task names (empty, '..', '.', a slash, a leading dot or dash, a space, upper case, 65 chars): 22, nothing made" || bad "a bad name made $(find "$HOME/.local/state/lane-work" | head -3)"
+run lane-a; rc=$?; [ "$rc" = 22 ] && ok "one argument: 22" || bad "one arg (rc=$rc)"
+run lane-a task-1 extra; rc=$?; [ "$rc" = 22 ] && ok "three arguments: 22" || bad "three args (rc=$rc)"
+
+echo "== synced roots"
+fresh; export XDG_STATE_HOME="$HOME/Projects/state"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && grep -q 'synced' "$TMP/err" && [ ! -e "$HOME/Projects/state/lane-work" ] && ok "no config: a result under ~/Projects is refused (22), nothing made" || bad "projects root (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+fresh; export XDG_STATE_HOME="$HOME/.claude/state"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/.claude/state/lane-work" ] && ok "no config: a result under ~/.claude is refused (22)" || bad "claude root (rc=$rc)" "$(cat "$TMP/err")"
+fresh; stcfg "$HOME/.config/syncthing/config.xml" "~/Sync"; export XDG_STATE_HOME="$HOME/Sync/state"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/Sync/state/lane-work" ] && ok "a '~/' folder of the Syncthing config in ~/.config is a synced root (22)" || bad "config ~/Sync (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+fresh; mkdir -p "$TMP/xdg"; stcfg "$TMP/xdg/syncthing/config.xml" "$TMP/xdg"; export XDG_STATE_HOME="$TMP/xdg"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && ok "a folder of the Syncthing config in XDG_STATE_HOME/syncthing is a synced root (22)" || bad "config in state (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+fresh; stcfg "$HOME/.config/syncthing/config.xml" "$TMP/elsewhere"; run lane-a task-1; rc=$?
+[ "$rc" = 0 ] && ok "control: a config whose folders are elsewhere leaves ~/.local/state allowed" || bad "config control (rc=$rc)" "$(cat "$TMP/err")"
+fresh; stcfg "$HOME/.config/syncthing/config.xml" "$TMP/elsewhere"; export XDG_STATE_HOME="$HOME/Projects/state"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && ok "the built-in ~/Projects root holds even when the config does not name it" || bad "built-in with config (rc=$rc)"
+fresh; mkdir -p "$HOME/.config/syncthing"; printf '<configuration><folder path=' >"$HOME/.config/syncthing/config.xml"; run lane-a task-1; rc=$?
+[ "$rc" = 0 ] && grep -q 'cannot read' "$TMP/err" && ok "a garbage config: one stderr note, the built-in roots still apply" || bad "garbage config (rc=$rc)" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/Projects/x" "$HOME/.local/state"; ln -s "$HOME/Projects/x" "$HOME/.local/state/lane-work"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/Projects/x/lane-a" ] && ok "a symlink in the path into ~/Projects is refused (22), nothing made through it" || bad "symlink (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+
+echo "== --check"
+fresh; mkdir -p "$TMP/other"
+run --check "$TMP/other/body.txt"; rc=$?; [ "$rc" = 0 ] && ok "--check: a path outside every synced root is 0" || bad "check other (rc=$rc)" "$(cat "$TMP/err")"
+run --check "$TMP/other/a" "$HOME/Projects/p/scratch/pr-body.md"; rc=$?
+[ "$rc" = 22 ] && grep -q 'Projects/p/scratch/pr-body.md' "$TMP/err" && ok "--check: a path under ~/Projects (not there yet) is 22, named" || bad "check projects (rc=$rc)" "$(cat "$TMP/err")"
+run --check; rc=$?; [ "$rc" = 22 ] && ok "--check with no path: 22" || bad "check none (rc=$rc)"
+
+echo
+echo "lane-workdir: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]
