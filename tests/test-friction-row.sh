@@ -541,7 +541,31 @@ base; printf '%s\n' '| sometime | t | an undated row | open |' >> "$T/fx/file"; 
 base; printf '%s\n' '| 2026-12-01 | t | w | fixed in PR 12 | follow-up pending |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -q '5 cells' "$T/err" && ! grep -q 'fleet | follow-up' "$T/fx/file"; } && ok "an unescaped ' | ' in Fix (five cells under a four-column header): 22, no PUT, the row named; Lane never inside Fix" || bad "ambiguous fix: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 base; printf '%s\n' '| 2026-12-06 | t | two | pipes | here | open |' '| 2026-12-07 | t | fine | open |' '| 2026-12-08 | t | short |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
-{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '2 row(s) do not fit' "$T/err" && grep -q 'lines 6,8' "$T/err"; } && ok "every row that does not fit is named in ONE refusal (lines 6,8), so the repair is one pass" || bad "bad rows listed: rc=$rc err=[$(cat "$T/err")]"
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '2 row(s) do not fit' "$T/err" && grep -q '^line 6: ' "$T/err" && grep -q '^line 8: ' "$T/err" && ! grep -q '^line 7: ' "$T/err"; } && ok "every row that does not fit is named in ONE refusal, one line each (6 and 8, not 7), so the repair is one pass" || bad "bad rows listed: rc=$rc err=[$(cat "$T/err")]"
+# ...and with no cap: 60 misfit rows, all 60 named
+base; for i in $(seq 1 60); do printf '| 2026-12-%02d | t | w%d |\n' $(( (i % 28) + 1 )) "$i"; done >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(grep -c '^line [0-9]*: 3 cells' "$T/err")" = 60 ] && grep -q '^line 65: ' "$T/err" && ok "60 misfit rows: all 60 named, one line each, no cut" || bad "60 misfits: rc=$rc named=$(grep -c '^line [0-9]*: ' "$T/err")"
+# round 2 on PR 544: every UNESCAPED pipe is a cell break (GitHub splits a code span too); only \| is literal
+base; printf '%s\n' '| 2026-12-01 | t | w | open|follow-up |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '^line 6: ' "$T/err" && ok "an unspaced pipe inside Fix (open|follow-up: five cells on GitHub): 22, no PUT, the row named" || bad "open|follow-up: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-02 |t| w | open |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '^line 6: ' "$T/err" && ok "mixed internal spacing (|t|): 22, no PUT, the row named" || bad "mixed spacing: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-04 | t | w | run `a|b` |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '^line 6: ' "$T/err" && ok "an unescaped pipe inside a code span (a cell break on GitHub): 22, no PUT" || bad "backtick pipe: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-03 | t | w | open\|follow-up |' '| 2026-12-05 | t | w | run `a\|b` |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 0 ] && grep -qxF '| 2026-12-03 | t | w | fleet | open\|follow-up |' "$T/fx/file" && grep -qxF '| 2026-12-05 | t | w | fleet | run `a\|b` |' "$T/fx/file"; } && ok "an escaped \\| (bare, and inside a code span) is literal: the row is migrated, Lane before Fix" || bad "escaped pipes: rc=$rc err=[$(cat "$T/err")] tail=[$(tail -n 2 "$T/fx/file")]"
+# three 409s in a row on the migration: 5, nothing of ours written (three foreign rows landed, the header untouched)
+base; echo 3 > "$T/fx/race"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 5 ] && [ "$(puts)" = 3 ] && [ "$(grep -c 'a foreign row' "$T/fx/file")" = 3 ] && grep -qxF '| Date | Tool | What happened | Fix |' "$T/fx/file"; } && ok "three 409s in a row on the migration: 5, nothing of ours written" || bad "migrate 3x409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# row mode files into the LEDGER table only, never into a table after it: before and after the migration
+base; printf '\nOther notes.\n\n| Name | Count |\n|---|---|\n| apples | 3 |\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file" | cut -c1-22)" = "| 2026-12-01 10:00 PST" ] && tail -n 3 "$T/fx/file" | cmp -s - <(printf '| Name | Count |\n|---|---|\n| apples | 3 |\n'); } \
+  && ok "row mode, a second table after the ledger: the row goes right under the ledger's last row; the second table untouched" || bad "row into second table: rc=$rc file=[$(cat "$T/fx/file")]"
+lbase; printf '\nOther notes.\n\n| Name | Count |\n|---|---|\n| apples | 3 |\n' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file" | cut -c1-22)" = "| 2026-12-01 10:00 PST" ] && sed -n 6p "$T/fx/file" | grep -q ' | example-lane | open |$' && tail -n 3 "$T/fx/file" | cmp -s - <(printf '| Name | Count |\n|---|---|\n| apples | 3 |\n'); } \
+  && ok "row mode after the migration (a Lane table), a second table after it: the five-cell row goes into the ledger; the second table untouched" || bad "lane row into second table: rc=$rc file=[$(cat "$T/fx/file")]"
 base; printf '%s\n' '|2026-12-05|t|w|open|' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'compact' "$T/err" && ok "a compact row (|a|b|): refused explicitly, 22, no PUT" || bad "compact row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 # the migration's 409: the stub refuses the first PUT once, after a foreign row landed on the remote; the next PUT holds
