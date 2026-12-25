@@ -52,7 +52,7 @@ entry replaces the patch's edit of that file.
     keep-two fixture `<stem>-2020.bundle` was an empty file. bundle-ok calls an empty file invalid, so it was left in place whether
     or not the glob matched it. The fixture is now a valid r1 bundle (a copy of the first one), so only the name keeps it out of the
     prune. With `PERTURB_ONLY=14` the mutant is red, and the bundle suite still passes 188/0.
-- **Count:** the full runner ran on serialhub 2026-12-17 18:50:19 to 20:44:12 (126 mutants then): 110 red, 1 not red, 15 not applied.
+- **Count:** the full runner ran on the mutant host 2026-12-17 18:50:19 to 20:44:12 (126 mutants then): 110 red, 1 not red, 15 not applied.
   The 16 non-red lines were each re-read:
   - One was a duplicate: "refused records counted as listed" stood twice. The patch's form (`accepted_records`, the helper this
     lib now uses) is red. Main's form (`parse_records(...) if rec is not None and rec[3] is None`) no longer matches and is
@@ -146,3 +146,21 @@ pass at this head (each mutant applied in memory, no suite run) finds these 14 s
 Mutant 115, "invalid/ as a symlink is followed", applies but was NOT RED in the 2026-12-17 run. All 15 are the same on main and
 none is a remove mutant. They are repointed in their own test-only PR. (The mutant numbers quoted earlier in this entry are from
 the 2026-12-17 file and have shifted since.)
+
+## Review round 2 (xreview on c348fe6: MERGE-AFTER-FIXES, items 2 to 4)
+
+- **Item 2.** `cmd_remove` returned 4 when the target path could not be resolved; remove's documented outcomes are 0, 1, 22 and 75,
+  so it is now 22.
+- **Item 3.** `locked_edit` waited and answered 75 ("the lock is held") for ANY error from the lock call. Now only contention
+  (`EWOULDBLOCK`, `EAGAIN`) is waited out; any other error (for example `ENOLCK`) is the verb's failure code: 22 for remove, 1 for add.
+- **Item 4.** Remove had no injection for temp creation, the temp file's fsync or the rename.
+- **Red before, green after** (`tests/test-unpushed-allowlist.sh`): 97 passed before; 106 passed, 0 failed after. Run against the
+  c348fe6 library with the new tests: 102 passed, 3 FAIL lines (the unresolvable target answered 4; remove with `ENOLCK` answered 75;
+  add with `ENOLCK` answered 75 instead of 1; the runner's summary line counted 4 failed, one more than the lines it printed, not
+  traced). The temp-creation, temp-sync and rename injections already held at 22 on c348fe6: coverage pins, not red-first.
+- **New fixtures** (driver `drv2.py` gained `DRV_REALPATH_RAISE`, `DRV_FLOCK_ERRNO`, `DRV_MKSTEMP_FAIL`, `DRV_FILESYNC_FAIL`,
+  `DRV_REPLACE_FAIL`), each with exactly the named exit code, the original byte for byte (`cmp`) and no temp file left:
+  an unresolvable target (22) with a negative control (the same unlisted path resolving normally is 1); `ENOLCK` for remove (22,
+  no "lock is held" message) and for add (1); a genuinely held lock for remove (75); and the three write-path injections for remove (22).
+  A final negative control runs the same driver with no injection and removes the record.
+- Not run: the 12-mutant acceptance subset (item 5) and any new mutants for items 2 and 3; the full suite. Only this suite was run.

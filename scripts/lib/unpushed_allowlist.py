@@ -47,6 +47,7 @@ Read-only except add/remove, which write only the list's own directory (a fresh 
 lock file beside it).
 """
 import datetime
+import errno
 import fcntl
 import hashlib
 import os
@@ -468,7 +469,10 @@ def locked_edit(mutate, fail_rc=1):
         try:
             fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
-        except OSError:
+        except OSError as e:
+            if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):   # contention is waited out; any other failure is not "held"
+                print(f"unpushed-local-only: cannot take the lock: {e}", file=sys.stderr)
+                return fail_rc
             if time.monotonic() > deadline:
                 print("unpushed-local-only: the lock is held (another change is being made)", file=sys.stderr)
                 return 75
@@ -585,7 +589,7 @@ def cmd_remove(path):
             target = os.path.realpath(path) if path.startswith("/") else path   # resolved under the lock, with the list
         except (ValueError, OSError):
             print(f"unpushed-local-only: {path} cannot be resolved", file=sys.stderr)
-            return None, 4
+            return None, 22
         # only the ACCEPTED record for this path can be removed (the first valid one, the reader's rule): a refused record,
         # a later duplicate included, is left byte for byte. The file is rebuilt by concatenating the kept lines WITH their
         # own terminators, so every other byte stays exactly where it was (an unterminated last record included).

@@ -221,7 +221,9 @@ rm -f "${LO:?}"
 # drv2.py: deterministic stubs. DRV_TRACE logs fsync (file or directory, by fstat) and replace in order; DRV_DIRSYNC_FAIL makes a
 # directory fsync raise EIO; DRV_ENOSPC=<marker> writes half of the temp file's bytes, then raises ENOSPC; DRV_REALPATH_FLIP=
 # "<spelling><TAB><later>" answers the first resolution of <spelling> truly and every later one with <later>, and
-# DRV_REALPATH_COUNT=<file> records how many times <spelling> was resolved.
+# DRV_REALPATH_COUNT=<file> records how many times <spelling> was resolved. Round 2: DRV_REALPATH_RAISE=<substring> makes
+# realpath raise OSError for a path holding it; DRV_FLOCK_ERRNO=<name> makes the lock call fail with that errno;
+# DRV_MKSTEMP_FAIL, DRV_FILESYNC_FAIL and DRV_REPLACE_FAIL make temp creation, the temp file's fsync and the rename raise.
 cat > "$T/drv2.py" <<'PY'
 import errno, importlib.util, os, stat, sys
 s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
@@ -230,7 +232,22 @@ def trace(t):
     if E("DRV_TRACE"):
         with open(E("DRV_TRACE"), "a") as f:
             f.write(t + "\n")
-if E("DRV_TRACE") or E("DRV_DIRSYNC_FAIL"):
+if E("DRV_FLOCK_ERRNO"):
+    _flock = m.fcntl.flock
+    def flock_(fd, op):
+        if op & m.fcntl.LOCK_EX: raise OSError(getattr(errno, E("DRV_FLOCK_ERRNO")), "injected lock failure")
+        return _flock(fd, op)
+    m.fcntl.flock = flock_
+if E("DRV_REALPATH_RAISE"):
+    _rpr = m.os.path.realpath
+    def realpath_r(p, *a, **k):
+        if E("DRV_REALPATH_RAISE") in str(p): raise OSError(errno.EIO, "injected resolution failure")
+        return _rpr(p, *a, **k)
+    m.os.path.realpath = realpath_r
+if E("DRV_MKSTEMP_FAIL"):
+    def mkstemp_(*a, **k): raise OSError(errno.EACCES, "injected temp creation failure")
+    m.tempfile.mkstemp = mkstemp_
+if E("DRV_TRACE") or E("DRV_DIRSYNC_FAIL") or E("DRV_FILESYNC_FAIL") or E("DRV_REPLACE_FAIL"):
     _fsync, _replace = m.os.fsync, m.os.replace
     def fsync_(fd):
         st = os.fstat(fd)
@@ -240,8 +257,12 @@ if E("DRV_TRACE") or E("DRV_DIRSYNC_FAIL"):
                 raise OSError(errno.EIO, "injected directory sync failure")
         else:
             trace("fsync-file")
+            if E("DRV_FILESYNC_FAIL"):
+                raise OSError(errno.EIO, "injected temp file sync failure")
         return _fsync(fd)
     def replace_(a, b):
+        if E("DRV_REPLACE_FAIL"):
+            raise OSError(errno.EXDEV, "injected rename failure")
         r = _replace(a, b); trace("replace"); return r
     m.os.fsync, m.os.replace = fsync_, replace_
 if E("DRV_ENOSPC"):
@@ -336,6 +357,25 @@ printf "$A1\n$A2\n" > "$LO"
 DRV_DIRSYNC_FAIL=1 env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r2" >/dev/null 2>"$T/ds.err"; rc=$?
 [ "$rc" = 22 ] && grep -q "not confirmed" "$T/ds.err" && cmp -s "$LO" "$T/md.expect" && [ -z "$(tmps)" ] && ok || bad "remove with a failed directory sync: rc $rc, err: $(head -c 300 "$T/ds.err")"
 rm -f "${LO:?}" "${P:?}/alias"
+# --- review of PR 494, round 2: a target that cannot be resolved, a lock failure that is not contention, and remove's own
+# temp-creation, temp-sync and rename failures. Each: exactly 22, the original byte for byte (cmp), no temp file left
+printf "$A1\n$A2\n" > "$LO"; cp "$LO" "$T/r2.orig"
+DRV_REALPATH_RAISE=UNRESOLVABLE env_ python3 -I "$T/drv2.py" "$PYLIB" remove "/UNRESOLVABLE/x" >/dev/null 2>"$T/rr.err"; rc=$?
+[ "$rc" = 22 ] && cmp -s "$LO" "$T/r2.orig" && [ -z "$(tmps)" ] && grep -q "cannot be resolved" "$T/rr.err" && ok || bad "remove of an unresolvable target: rc $rc, err: $(head -c 200 "$T/rr.err")"
+env_ python3 -I "$T/drv2.py" "$PYLIB" remove "/UNRESOLVABLE/x" >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "negative control: the same unlisted path, resolving fine, is exit 1"
+DRV_FLOCK_ERRNO=ENOLCK env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>"$T/fl.err"; rc=$?
+[ "$rc" = 22 ] && cmp -s "$LO" "$T/r2.orig" && [ -z "$(tmps)" ] && ! grep -q "lock is held" "$T/fl.err" && ok || bad "remove with ENOLCK: rc $rc, err: $(head -c 200 "$T/fl.err")"
+DRV_FLOCK_ERRNO=ENOLCK env_ python3 -I "$T/drv2.py" "$PYLIB" add "$P/ok1" x jp >/dev/null 2>&1; [ "$?" = 1 ] && ok || bad "add with ENOLCK is not its fail code (1)"
+( exec 8>> "$LO.lock"; flock -n 8; DREAMTEAM_UNPUSHED_LOCK_WAIT=0.2 helper remove "$P/r1" >/dev/null 2>"$T/held.err"; rc=$?
+  [ "$rc" = 75 ] && grep -q "lock is held" "$T/held.err" ) && cmp -s "$LO" "$T/r2.orig" && ok || bad "remove against a held lock was not 75"
+for inj in DRV_MKSTEMP_FAIL DRV_FILESYNC_FAIL DRV_REPLACE_FAIL; do
+  cp "$T/r2.orig" "$LO"
+  ( export "$inj=1"; env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>"$T/inj.err" ); rc=$?
+  [ "$rc" = 22 ] && cmp -s "$LO" "$T/r2.orig" && [ -z "$(tmps)" ] && ! grep -q Traceback "$T/inj.err" && ok || bad "remove with $inj: rc $rc, temps: $(tmps), err: $(head -c 200 "$T/inj.err")"
+done
+cp "$T/r2.orig" "$LO"; env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && ! grep -q "^$R1"$'\t' "$LO" && ok || bad "negative control: remove with no injection (rc $rc)"
+rm -f "${LO:?}"
 
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written with ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
