@@ -25,21 +25,37 @@ PY
   if LANE_TYPE_UNDER_TEST="$m" bash "$T" > "$work/m.log" 2>&1; then echo "GREEN (not caught): $name"; bad=1
   else echo "RED: $name ($(grep -c '^FAIL' "$work/m.log") failing: $(grep -m1 '^FAIL' "$work/m.log" | cut -c1-90))"; fi
 }
-mutant "S1 ssh reads the caller's stdin (no < /dev/null)" '"bash -c $(printf %q "$inner")" < /dev/null > "$out"' '"bash -c $(printf %q "$inner")" > "$out"'
+mutant "S1 ssh reads the caller's stdin (no < /dev/null)" '"bash -c $(sq "$inner")" < /dev/null > "$out"' '"bash -c $(sq "$inner")" > "$out"'
 mutant "S2 no timeout around ssh" 'timeout -k 5 "$tmo" ssh -o BatchMode=yes' 'ssh -o BatchMode=yes'
-mutant "S3 the text interpolated into the remote shell" 'for v in "${args[@]}"; do inner+=" $(printf %q "$v")"; done' 'for v in "${args[@]}"; do inner+=" $v"; done'
-mutant "S4 exit 0 without a verdict line" 'if [ "$rc" = 0 ] && grep -Eq "$verdict_re" "$out"; then' 'if [ "$rc" = 0 ]; then'
+mutant "S3 the text interpolated into the remote shell" 'for v in "${args[@]}"; do inner+=" $(sq "$v")"; done' 'for v in "${args[@]}"; do inner+=" $v"; done'
+mutant "S4 exit 0 without a verdict line" 'if [ "$rc" = 0 ] && verdict_ok "$out" "$want"; then' 'if [ "$rc" = 0 ]; then'
 mutant "S5 an ssh failure exits 0" '    255) echo "lane-type: $sess@$REMOTE: NOT submitted: ssh failed' '    255) exit 0 ;;
     99) echo "lane-type: $sess@$REMOTE: NOT submitted: ssh failed'
 mutant "S6 the remote 22 and 3 collapsed to 3" 'v=$rc; rm -f "$out" "$err"; exit "$v"' 'v=3; rm -f "$out" "$err"; exit "$v"'
-mutant "S7 the env knobs not forwarded" '    inner+="$n=$(printf %q "${!n}") "' '    :'
+mutant "S7a PAUSE not forwarded" 'for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do' 'for v in WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do'
+mutant "S7b WAIT not forwarded" 'for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do' 'for v in PAUSE STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do'
+mutant "S7c STEP not forwarded" 'for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do' 'for v in PAUSE WAIT COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do'
+mutant "S7d COMPACT_WAIT not forwarded" 'for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do' 'for v in PAUSE WAIT STEP EXIT_WAIT EXIT_SETTLE; do'
+mutant "S7e EXIT_WAIT not forwarded" 'for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do' 'for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_SETTLE; do'
+mutant "S7f EXIT_SETTLE not forwarded" 'for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do' 'for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT; do'
 mutant "S8 the host not validated" '[[ "$REMOTE" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$ ]] ||' 'true ||'
 mutant "S9 a hung ssh not reported" '    124|137) echo' '    124|137) exit 0 ;;
     98) echo'
 mutant "S10 the local copy typed instead (ssh skipped)" '[ -n "$REMOTE" ] && do_remote' ': "$REMOTE"'
-mutant "S11 the remote verdict from stderr taken as sent" 'verdict_re="^lane-type: .*: (submitted|exited): "' 'verdict_re="submitted|NOT submitted"'
+mutant "S11 the remote's stderr read for the verdict" '  done < "$1"' '  done < <(cat "$1" "$err")'
 mutant "S12 --exit not forwarded as --exit" 'elif [ "$exitmode" = 1 ]; then args=(--exit "$sess")' 'elif [ "$exitmode" = 1 ]; then args=("$sess" "$text")'
 mutant "S13 a non-numeric ssh timeout accepted" '[[ "$tmo" =~ ^[0-9]+$ ]] && [ "$tmo" -gt 0 ] ||' 'true ||'
+mutant "S14 the verdict not bound to the session" '"lane-type: $sess (%"' '"lane-type: "*" (%"'
+mutant "S15 the verdict not bound to the operation" '"): $2: "*' '"): "*": "*'
+mutant "S16 an unterminated verdict line accepted" '  while IFS= read -r l; do ' '  while IFS= read -r l || [ -n "$l" ]; do '
+mutant "S17 a verdict accepted despite a nonzero remote status" 'if [ "$rc" = 0 ] && verdict_ok "$out" "$want"; then' 'if verdict_ok "$out" "$want"; then'
+mutant "S18 the session name not validated" '[[ "$sess" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] ||' 'true ||'
+mutant "S19 a control character let through" 'case "$text" in *[[:cntrl:]]*)' 'case "$text" in NEVER)'
+mutant "S20 no connect timeout" ' -o ConnectTimeout=10 ' ' '
+mutant "S21 no kill-after grace" 'timeout -k 5 "$tmo" ssh' 'timeout "$tmo" ssh'
+mutant "S22 an odd remote status or a missing script exits 0" '    *)   echo "lane-type: $sess@$REMOTE: NOT submitted: the remote run exited' '    *) exit 0 ;;
+    97) echo "lane-type: $sess@$REMOTE: NOT submitted: the remote run exited'
+mutant "S23 exit 0 with no verdict line exits 0" "so the order counts as not sent: \$(head -c 300 \"\$out\" \"\$err\" | tr '\\n' ' ')\" >&2; rm -f \"\$out\" \"\$err\"; exit 3 ;;" "so the order counts as not sent: \$(head -c 300 \"\$out\" \"\$err\" | tr '\\n' ' ')\" >&2; rm -f \"\$out\" \"\$err\"; exit 0 ;;"
 # a stand-in that says nothing and exits 0
 printf '#!/bin/bash\nexit 0\n' > "$work/stub.sh"
 if LANE_TYPE_UNDER_TEST="$work/stub.sh" bash "$T" > "$work/stub.log" 2>&1; then echo "GREEN (not caught): a do-nothing stand-in"; bad=1

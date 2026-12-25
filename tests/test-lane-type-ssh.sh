@@ -26,8 +26,10 @@ wc -c < /dev/stdin > "$S/stdin.bytes" 2>/dev/null || echo X > "$S/stdin.bytes"
 case "$(cat "$S/ssh_mode")" in
   fail)  echo "ssh: connect to host $host port 22: No route to host" >&2; exit 255 ;;
   hang)  sleep 30; exit 0 ;;
+  hangterm) trap '' TERM; sleep 30; exit 0 ;;
+  verdicthang) HOME="$LT_HOME" LT_STATE="$S" bash -c "$cmd"; trap '' TERM; sleep 30; exit 0 ;;
 esac
-exec env -i HOME="$LT_HOME" PATH="$PATH" LT_STATE="$S" bash -c "$cmd"   # a remote shell inherits none of the caller's environment
+exec env -i HOME="$LT_HOME" PATH="$PATH" LT_STATE="$S" "${LT_LOGIN_SHELL:-bash}" -c "$cmd"   # a remote shell inherits none of the caller's environment
 EOF
 cat > "$FH/Projects/dreamteam/scripts/lane-type.sh" <<'EOF'
 #!/bin/bash
@@ -36,6 +38,17 @@ S="$LT_STATE"
 env | grep '^LANE_TYPE_' | sort > "$S/remote.env"
 case "$(cat "$S/remote_mode")" in
   submitted) echo "lane-type: $1 (%7): submitted: ${2-}"; exit 0 ;;
+  compacted) echo "lane-type: $2 (%7): submitted: /compact"; exit 0 ;;
+  stderr0)   echo "lane-type: $1 (%7): submitted: ${2-}" >&2; exit 0 ;;
+  verdict5)  echo "lane-type: $1 (%7): submitted: ${2-}"; exit 5 ;;
+  verdict3)  echo "lane-type: $1 (%7): submitted: ${2-}"; exit 3 ;;
+  unterm)    printf 'lane-type: %s (%%7): submitted: x' "$1"; exit 0 ;;
+  unrelated) echo "lane-type: unrelated (%7): submitted: x"; exit 0 ;;
+  unrelated2) printf 'lane-type: unrelated: submitted: '; exit 0 ;;
+  exited4sub) echo "lane-type: $1 (%7): exited: session abcd1234 ended (pid 1)"; exit 0 ;;
+  submit4exit) echo "lane-type: $2 (%7): submitted: x"; exit 0 ;;
+  prefix)    echo "lane-type: x$1 (%7): submitted: x"; exit 0 ;;
+  nopane)    echo "lane-type: $1 (%x): submitted: x"; exit 0 ;;
   exited)    echo "lane-type: $2 (%7): exited: session abcd1234 ended (pid 1)"; exit 0 ;;
   notsub)    echo "lane-type: $1 (%7): NOT submitted: the text is still in the input box after two Enters; box: x" >&2; exit 3 ;;
   silent0)   exit 0 ;;
@@ -78,12 +91,40 @@ run ok notsub --host HOST1 lane-a "hello"
 run ok exited --host HOST1 --exit lane-a
 [ "$RC" = 0 ] && [[ "$OUT" == *"exited: session abcd1234"* ]] && ok "--exit over ssh: the exited verdict relayed, exit 0" || bad "exit: rc=$RC out=$OUT"
 [ "$(argv)" = "$(printf -- '--exit\nlane-a')" ] && ok "--exit and the session reach the remote" || bad "exit argv: $(argv)"
-run ok submitted --host HOST1 --compact lane-a
+run ok compacted --host HOST1 --compact lane-a
 [ "$(argv)" = "$(printf -- '--compact\nlane-a')" ] && ok "--compact reaches the remote with no text" || bad "compact argv: $(argv)"
 run ok usage --host HOST1 lane-a "x"
 [ "$RC" = 22 ] && ok "a remote usage error stays 22" || bad "usage rc=$RC"
 
 # 4. no verdict line is never exit 0
+# each guard on its own: a good verdict line that fails ONE other condition is still not sent
+run ok stderr0 --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && [ -z "$OUT" ] && ok "an exit-0 verdict on stderr ONLY is not a verdict: exit 3" || bad "stderr0: rc=$RC out=$OUT"
+run ok verdict5 --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "a good stdout verdict followed by exit 5: exit 3" || bad "verdict5: rc=$RC"
+run ok verdict3 --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "a good stdout verdict followed by exit 3: exit 3" || bad "verdict3: rc=$RC"
+SSHT=1 run verdicthang submitted --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && [[ "$ERR" == *"did not finish within 1 s"* ]] && ok "a good stdout verdict followed by a hang: timeout, exit 3" || bad "verdicthang: rc=$RC err=$ERR"
+SSHT=1 run hangterm submitted --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && [[ "$ERR" == *"did not finish within 1 s"* ]] && ok "an ssh that ignores TERM is KILLed after the grace (timeout -k 5): exit 3" || bad "hangterm: rc=$RC err=$ERR"
+# the verdict is bound to the session and the operation asked for, and must be a whole line
+run ok unterm --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "an unterminated verdict line is not a verdict: exit 3" || bad "unterm: rc=$RC out=$OUT"
+run ok unrelated --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "another session's verdict line: exit 3" || bad "unrelated: rc=$RC"
+run ok unrelated2 --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "an unrelated unterminated line: exit 3" || bad "unrelated2: rc=$RC"
+run ok prefix --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "a session name that only ends with ours is not ours: exit 3" || bad "prefix: rc=$RC"
+run ok nopane --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "a verdict with no pane id is not a verdict: exit 3" || bad "nopane: rc=$RC"
+run ok exited4sub --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "a submit never accepts an exited: verdict: exit 3" || bad "exited4sub: rc=$RC"
+run ok submit4exit --host HOST1 --exit lane-a
+[ "$RC" = 3 ] && ok "--exit never accepts a submitted: verdict: exit 3" || bad "submit4exit: rc=$RC"
+run ok compacted --host HOST1 --compact lane-a
+[ "$RC" = 0 ] && ok "control: --compact accepts the submitted: verdict for its session" || bad "compacted: rc=$RC"
 run ok silent0 --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && [[ "$ERR" == *"no verdict line"* ]] && ok "exit 0 with no output: NOT sent, exit 3" || bad "silent0: rc=$RC err=$ERR"
 run ok chatty0 --host HOST1 lane-a "hello"
@@ -101,9 +142,21 @@ SSHT=1 run hang submitted --host HOST1 lane-a "hello"
 run ok submitted --host HOST1 lane-a "hello"
 [ "$(tr -d ' \n' < "$S/stdin.bytes")" = 0 ] && ok "ssh runs with < /dev/null (the caller's stdin is not consumed)" || bad "ssh stdin bytes: $(cat "$S/stdin.bytes")"
 
+# 5b. the remote login shell: any POSIX sh reads the quoting back as the same bytes (non-ASCII too, which %q would spell $'...')
+for sh in bash dash sh; do
+  command -v "$sh" >/dev/null 2>&1 || continue
+  for t in "it's \"quoted\"; \$HOME \$(id) \`id\` \\ *" "héllo wörld ✓" "-n --compact" "a'b'c''d"; do
+    LC_ALL=C LT_LOGIN_SHELL=$sh run ok submitted --host HOST1 lane-b "$t"
+    [ "$(argv)" = "$(printf 'lane-b\n%s' "$t")" ] && ok "login shell $sh: text arrives unchanged: $t" || bad "login shell $sh, text [$t]: $(argv | od -c | head -3)"
+  done
+done
+
 # 6. env knobs reach the remote; bad ones are refused before ssh
-LANE_TYPE_PAUSE=0.2 run ok submitted --host HOST1 lane-a "hello"
-grep -qx 'LANE_TYPE_PAUSE=0.2' "$S/remote.env" && ok "LANE_TYPE_PAUSE is forwarded" || bad "env: $(cat "$S/remote.env")"
+for knob in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do
+  eval "LANE_TYPE_$knob=0.2 run ok submitted --host HOST1 lane-a hello"
+  grep -qx "LANE_TYPE_$knob=0.2" "$S/remote.env" && ok "LANE_TYPE_$knob is forwarded" || bad "LANE_TYPE_$knob not forwarded: $(cat "$S/remote.env")"
+done
+grep -qF -- '[ConnectTimeout=10]' "$S/ssh.log" && ok "ssh is called with a connect timeout" || bad "ssh args: $(cat "$S/ssh.log")"
 LANE_TYPE_WAIT='1; touch x' run ok submitted --host HOST1 lane-a "hello"
 [ "$RC" = 22 ] && ok "a non-numeric knob is refused (22), nothing sent" || bad "bad knob rc=$RC"
 
