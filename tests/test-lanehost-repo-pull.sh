@@ -91,16 +91,149 @@ c f.txt four
 run "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated, 0 current · "* ]] && ok "one origin commit: both updated, ok" || bad "2 upd: $line"
 
-# 3. the folder state: only paused runs (Sen 12-23). Syncing refuses before any git call: a clone behind origin is
-#    neither fetched nor moved; anything not a boolean is unknown, and refuses the same way; no server is unknown
+# 3. the folder state (Sen 2026-12-24 12:10, a7ee39d4). Syncing is PARITY (gpu0/gpu1 since order 6b309691): no git
+#    call at all, so a clone behind origin is neither fetched nor moved; the line reads the parity facts instead:
+#    sync-conflict files under the tree (never inside .stversions or .git) and the root's free room. Anything not a
+#    boolean is unknown and refuses; no server is unknown
 folder '{"id":"projects","paused":false}'; c f.txt syncing-only
-t0=$(git -C "$P/a" rev-parse refs/remotes/origin/main); h0=$(git -C "$P/a" rev-parse HEAD); run "$P"
-[[ "$line" == *" fail · projects folder syncing: no clone touched"* ]] && [ "$rc" -eq 0 ] \
-  && ok "an unpaused folder: fail, no clone touched" || bad "3 syncing: rc=$rc $line"
+t0=$(git -C "$P/a" rev-parse refs/remotes/origin/main); h0=$(git -C "$P/a" rev-parse HEAD)
+mkdir -p "$P/.stversions"; : > "$P/.stversions/old.sync-conflict-20261201-000000-AAAAAAA.txt"
+: > "$P/a/.git/odd.sync-conflict-20261201-000000-AAAAAAA"   # neither may count
+LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" ok · projects folder syncing (parity): 0 sync-conflict files, root "*" GiB free (min 0 GiB) · "* ]] && [ "$rc" -eq 0 ] \
+  && ok "syncing with no conflict and room: parity ok" || bad "3 parity ok: rc=$rc $line"
 [ "$(git -C "$P/a" rev-parse HEAD)" = "$h0" ] && [ "$(git -C "$P/a" rev-parse refs/remotes/origin/main)" = "$t0" ] \
   && [ "$h0" != "$(git -C "$O" rev-parse main)" ] \
   && ok "syncing: the clone behind is not moved and not even fetched" || bad "3 syncing moved a: $(git -C "$P/a" rev-parse --short HEAD)"
-grep -q '^lanehost-repo-pull: projects folder syncing: refused, no clone touched' "$TMP/out" && ok "syncing: one journal line" || bad "3 no journal line"
+: > "$P/a/f.sync-conflict-20261224-120000-ABCDEFG.txt"; : > "$P/cur/g.sync-conflict-20261224-120001-ABCDEFG.txt"
+LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" warn · projects folder syncing (parity): 2 sync-conflict files (first: a/f.sync-conflict-20261224-120000-ABCDEFG.txt cur/g.sync-conflict-20261224-120001-ABCDEFG.txt), root "* ]] \
+  && ok "a conflict file warns, each named from the tree's top" || bad "3 conflict: $line"
+grep -q '^lanehost-repo-pull: projects folder syncing: 2 sync-conflict files' "$TMP/out" && ok "conflicts: one journal line" || bad "3 conflict journal"
+rm -f "$P/a/f.sync-conflict-20261224-120000-ABCDEFG.txt" "$P/cur/g.sync-conflict-20261224-120001-ABCDEFG.txt"
+LANEHOST_ROOT_MIN_GB=999999 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): root "*" GiB free, under 999999 GiB · "* ]] && ok "too little room on the root: fail" || bad "3 room: $line"
+LANEHOST_ROOT_PATH="$TMP/nowhere" LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): $TMP/nowhere free space unreadable"* ]] && ok "room that cannot be read: fail, never ok, naming the path" || bad "3 noroom: $line"
+LANEHOST_ROOT_MIN_GB=lots run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): LANEHOST_ROOT_MIN_GB is not a number"* ]] && ok "a malformed minimum: fail" || bad "3 badmin: $line"
+mkdir -p "$P/locked/in"; : > "$P/locked/in/h.sync-conflict-20261224-120002-ABCDEFG.txt"; chmod 000 "$P/locked"
+LANEHOST_ROOT_MIN_GB=0 run "$P"; chmod 755 "$P/locked"
+if [ -r "$P/locked/in" ] && [ "$(id -u)" -eq 0 ]; then ok "unreadable-walk case skipped (root reads anything)"
+else [[ "$line" == *" warn · projects folder syncing (parity): sync-conflict files not counted (the walk ended rc="* ]] \
+  && ok "a walk that cannot see everything is not counted, never 0" || bad "3 walk: $line"; fi
+rm -rf "$P/locked" "$P/.stversions" "$P/a/.git/odd.sync-conflict-20261201-000000-AAAAAAA"
+# xreview #661 r1. A df stub decides the room: (1) 19.5 GiB is under a 20 GiB minimum, never rounded up to it;
+# (5) a df that fails is unreadable even when it printed numbers; (4) a minimum bash cannot hold is refused, not
+# compared; (2) a tree reached through a symlink is walked; (6) a name holding a newline is one file, and a
+# directory named like a conflict is no file
+mkdir -p "$TMP/dfstub"
+cat > "$TMP/dfstub/df" <<'DF'
+#!/usr/bin/env bash
+printf 'Filesystem 1-blocks Used Available Capacity Mounted on\nroot 100000000000 50000000000 %s 50%% /\n' "${STUB_AVAIL:-60000000000}"
+exit "${STUB_RC:-0}"
+DF
+chmod +x "$TMP/dfstub/df"
+STUB_AVAIL=20937965568 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_MIN_GB=20 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): root 19 GiB free, under 20 GiB · "* ]] && ok "r1#1: 19.5 GiB is under 20 GiB (bytes compared, shown rounded down)" || bad "r1#1 rounding: $line"
+STUB_RC=1 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_MIN_GB=20 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): root free space unreadable"* ]] && ok "r1#5: a df that fails is unreadable though it printed numbers" || bad "r1#5 dfrc: $line"
+LANEHOST_ROOT_MIN_GB=9223372036854775808 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): LANEHOST_ROOT_MIN_GB is not a number"* ]] && ok "r1#4: a minimum bash cannot hold is refused" || bad "r1#4 bigmin: $line"
+ln -s "$P" "$TMP/p2link"; : > "$P/a/s.sync-conflict-20261224-120003-ABCDEFG.txt"
+LANEHOST_ROOT_MIN_GB=0 run "$TMP/p2link"
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: a/s.sync-conflict-20261224-120003-ABCDEFG.txt)"* ]] \
+  && ok "r1#2: a tree reached through a symlink is walked (and named from its real top)" || bad "r1#2 symlink: $line"
+rm -f "$P/a/s.sync-conflict-20261224-120003-ABCDEFG.txt" "$TMP/p2link"
+: > "$P/a/n.sync-conflict-20261224-120004-ABCDEFG"$'\n'"x.txt"; mkdir "$P/a/d.sync-conflict-20261224-120005-ABCDEFG"
+LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: a/n.sync-conflict-20261224-120004-ABCDEFG?x.txt)"* ]] \
+  && ok "r1#6: a newline in a name is one file (shown as ?), a directory is no file" || bad "r1#6 count: $line"
+rm -rf "$P/a/n.sync-conflict-20261224-120004-ABCDEFG"$'\n'"x.txt" "$P/a/d.sync-conflict-20261224-120005-ABCDEFG"
+# xreview #661 r2. (1) a minimum or a df figure with leading zeros is base ten, never octal; (2) the walk's results go
+# to a fresh file of its own, never a fixed name that can already exist (unreadable, or a link to /dev/null), and a
+# read that fails is "not counted", never 0; the file is removed after; (3) a tree whose name ends in a newline is
+# walked as itself, not as its newline-less twin, and the folder must hold that exact tree; (4) the line names the
+# filesystem it measured (root only for /), in GiB
+STUB_AVAIL=23622320128 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_MIN_GB=024 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): root 22 GiB free, under 24 GiB · "* ]] \
+  && ok "r2#1: a minimum of 024 is 24, not octal 20 (22 GiB fails)" || bad "r2#1 min024: rc=$rc $line"
+PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_MIN_GB=08 run "$P"
+[[ "$line" == *" ok · projects folder syncing (parity): 0 sync-conflict files, root 55 GiB free (min 8 GiB) · "* ]] && [ "$rc" -eq 0 ] \
+  && ok "r2#1: a minimum of 08 is 8, a CHECK line, no arithmetic error" || bad "r2#1 min08: rc=$rc $line"
+STUB_AVAIL=080000000000 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_MIN_GB=20 run "$P"
+[[ "$line" == *" ok · projects folder syncing (parity): 0 sync-conflict files, root 74 GiB free (min 20 GiB) · "* ]] && [ "$rc" -eq 0 ] \
+  && ok "r2#1: a df figure with a leading zero is base ten" || bad "r2#1 avail08: rc=$rc $line"
+STD="$TMP/state/dreamteam/lanehost-repo-pull"; : > "$P/a/r.sync-conflict-20261224-120006-ABCDEFG.txt"
+rm -f "$STD/conflicts"; : > "$STD/conflicts"; chmod 0200 "$STD/conflicts"
+LANEHOST_ROOT_MIN_GB=0 run "$P"; chmod 0600 "$STD/conflicts"; rm -f "$STD/conflicts"
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: a/r.sync-conflict-20261224-120006-ABCDEFG.txt)"* ]] \
+  && ok "r2#2: an unreadable file at the old results name changes nothing (1 counted)" || bad "r2#2 0200: $line"
+ln -s /dev/null "$STD/conflicts"; LANEHOST_ROOT_MIN_GB=0 run "$P"; rm -f "$STD/conflicts"
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: a/r.sync-conflict-20261224-120006-ABCDEFG.txt)"* ]] \
+  && ok "r2#2: a link to /dev/null at the old results name changes nothing (1 counted)" || bad "r2#2 devnull: $line"
+mkdir -p "$TMP/mkstub"; : > "$TMP/mkstub.log"   # only the results file (check_line makes its own)
+cat > "$TMP/mkstub/mktemp" <<MK
+#!/usr/bin/env bash
+f=\$(PATH="$PATH" mktemp "\$@") || exit
+case "\$*" in */lanehost-repo-pull/conflicts.*) chmod 0200 "\$f"; printf '%s\n' "\$f" >> "$TMP/mkstub.log" ;; esac
+printf '%s\n' "\$f"
+MK
+chmod +x "$TMP/mkstub/mktemp"
+PATH="$TMP/mkstub:$PATH" LANEHOST_ROOT_MIN_GB=0 run "$P"
+if [ "$(id -u)" -eq 0 ]; then ok "r2#2 unreadable-results case skipped (root reads anything)"
+else [ -s "$TMP/mkstub.log" ] && [[ "$line" == *" warn · projects folder syncing (parity): sync-conflict files not counted (the results could not be read), root "* ]] \
+  && ok "r2#2: results written but unreadable: not counted, never 0" || bad "r2#2 unreadable: $(wc -l < "$TMP/mkstub.log") mktemp calls; $line"; fi
+left=$(find "$STD" -mindepth 1 -name 'conflicts*' | wc -l)
+[ "$left" -eq 0 ] && ok "r2#2: no results file is left behind" || bad "r2#2 left: $left files"
+rm -f "$P/a/r.sync-conflict-20261224-120006-ABCDEFG.txt"
+PN="$TMP/pn"; mkdir -p "$PN" "$PN"$'\n'; : > "$PN"$'\n'"/q.sync-conflict-20261224-120007-ABCDEFG.txt"
+LANEHOST_ROOT_MIN_GB=0 run "$PN"$'\n'
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: q.sync-conflict-20261224-120007-ABCDEFG.txt)"* ]] \
+  && ok "r2#3: a tree whose name ends in a newline is walked, not its newline-less twin" || bad "r2#3 parity: $line"
+jq -cn --arg p "$PN"$'\n' '{id:"projects",paused:false,path:$p}' > "$TMP/st/rest/config/folders/projects"
+LANEHOST_ROOT_MIN_GB=0 run "$PN"$'\n'
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: q.sync-conflict-20261224-120007-ABCDEFG.txt)"* ]] \
+  && ok "r2#3: Syncthing's path ending in a newline holds that tree (folder_state keeps the newline)" || bad "r2#3 folder exact: $line"
+jq -cn --arg p "$PN" '{id:"projects",paused:false,path:$p}' > "$TMP/st/rest/config/folders/projects"
+LANEHOST_ROOT_MIN_GB=0 run "$PN"$'\n'
+[[ "$line" == *" fail · projects folder unknown: no clone touched"* ]] \
+  && ok "r2#3: a folder at the newline-less twin does not hold the newline tree: unknown" || bad "r2#3 folder twin: $line"
+folder '{"id":"projects","paused":false}'; rm -rf "$PN" "$PN"$'\n'
+STUB_AVAIL=107374182400 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_PATH=/mnt/data LANEHOST_ROOT_MIN_GB=20 run "$P"
+[[ "$line" == *" ok · projects folder syncing (parity): 0 sync-conflict files, /mnt/data 100 GiB free (min 20 GiB) · "* ]] \
+  && ok "r2#4: the line names the filesystem it measured, not root" || bad "r2#4 path: $line"
+STUB_AVAIL=10737418240 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_PATH=/mnt/data LANEHOST_ROOT_MIN_GB=20 run "$P"
+[[ "$line" == *" fail · projects folder syncing (parity): /mnt/data 10 GiB free, under 20 GiB · "* ]] \
+  && ok "r2#4: too little room names the path measured" || bad "r2#4 path fail: $line"
+# xreview #661 r3. (1) mapfile's status does not prove the results were read (a directory opens, its read fails, and
+# mapfile still says 0 with no records): a find that walks for real and then leaves a directory at its results path
+# is "not counted", never 0, and nothing is left behind; (2) a relative LANEHOST_ROOT_PATH is refused, so a path
+# named "root" in the working directory can never be printed as the root filesystem
+mkdir -p "$TMP/fdstub"; : > "$P/a/t.sync-conflict-20261224-120008-ABCDEFG.txt"
+cat > "$TMP/fdstub/find" <<FD
+#!/usr/bin/env bash
+PATH="$PATH" find "\$@"; rc=\$?
+out=\$(readlink /proc/\$\$/fd/1)
+case "\$out" in */lanehost-repo-pull/conflicts.*) rm -f -- "\$out" && mkdir -- "\$out" ;; esac
+exit \$rc
+FD
+chmod +x "$TMP/fdstub/find"
+PATH="$TMP/fdstub:$PATH" LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" warn · projects folder syncing (parity): sync-conflict files not counted (the results could not be read), root "* ]] \
+  && ok "r3#1: results that are a directory by read time: not counted, never 0" || bad "r3#1 dir results: $line"
+left=$(find "$STD" -mindepth 1 -name 'conflicts*' | wc -l)
+[ "$left" -eq 0 ] && ok "r3#1: no results file or directory is left behind" || bad "r3#1 left: $left"
+rm -rf "$STD"/conflicts.*
+LANEHOST_ROOT_MIN_GB=0 run "$P"
+[[ "$line" == *" warn · projects folder syncing (parity): 1 sync-conflict files (first: a/t.sync-conflict-20261224-120008-ABCDEFG.txt)"* ]] \
+  && ok "r3#1: the same tree with a readable results file counts 1 (positive control)" || bad "r3#1 control: $line"
+rm -f "$P/a/t.sync-conflict-20261224-120008-ABCDEFG.txt"
+mkdir -p "$TMP/cwd/root"
+(cd "$TMP/cwd" && STUB_AVAIL=107374182400 PATH="$TMP/dfstub:$PATH" LANEHOST_ROOT_PATH=root LANEHOST_ROOT_MIN_GB=20 run "$P"; printf '%s\n' "$line" > "$TMP/r3line")
+line=$(cat "$TMP/r3line")
+[[ "$line" == *" fail · projects folder syncing (parity): LANEHOST_ROOT_PATH is not an absolute path"* ]] \
+  && ok "r3#2: a relative LANEHOST_ROOT_PATH (root) is refused, never printed as the root filesystem" || bad "r3#2 relative: $line"
 folder '{"id":"projects","paused":true}'; run "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && ok "paused again: the same clones move (positive control)" || bad "3 paused again: $line"
 folder '{"id":"projects"}'; run "$P"
@@ -412,7 +545,9 @@ folder '{"id":"projects","paused":true}'; rg "$P"
 [[ "$line" == *" ok · projects folder paused, 2 clones: 2 updated"* ]] && [ -s "$TMP/git-argv" ] \
   && ok "positive control: paused, the spy sees git calls and both clones move" || bad "28 control: $line"
 c f.txt r28b
-folder '{"id":"projects","paused":false}'; rg "$P"; refuses "syncing" syncing
+folder '{"id":"projects","paused":false}'; LANEHOST_ROOT_MIN_GB=0 rg "$P"
+[[ "$line" == *" ok · projects folder syncing (parity): 0 sync-conflict files"* ]] && [ ! -s "$TMP/git-argv" ] \
+  && ok "syncing: parity line and no git call at all (the spy's log stays empty)" || bad "28 syncing: $(wc -l < "$TMP/git-argv") git calls; $line"
 folder '{"id":"projects"}'; rg "$P"; refuses "no paused field" unknown
 folder '{"id":"projects","paused":"true"}'; rg "$P"; refuses 'paused as the string "true"' unknown
 printf '{"id":"projects","paused":false,"paused":true,"path":"%s"}\n' "$TMP" > "$F"; rg "$P"; refuses "a duplicated paused key" unknown

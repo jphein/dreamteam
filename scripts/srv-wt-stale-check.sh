@@ -52,6 +52,16 @@ guard() {   # 0: the checks dir is not at or under the base, nor in the base's o
       "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" "$sbase" >&2
     return 1
   fi
+  # the base reached through another mount of it (a bind of <base>/sub onto the checks dir or above it): realpath and
+  # the identity walk below both miss that, so the mount table is asked, as the measurer's writers ask it. A table that
+  # cannot be read, or a helper that fails, is refused (fail closed; #642 post-merge r1)
+  local why rc
+  why=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" --mount-check "$sbase" "$sdir" 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ] || [ -n "$why" ]; then
+    printf 'srv-wt-stale: the checks dir %s: %s; not published\n' "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}" \
+      "${why:-its dir could not be checked against the base (the mount check failed)}" >&2
+    return 1
+  fi
   CDIR=$sdir
   [ -n "$BID_SET" ] || { BID_SET=1; BID=$(stat -c '%d:%i' -- "$sbase" 2>/dev/null) || BID=; }
   [ -n "$BID" ] || return 0
@@ -107,8 +117,9 @@ export CHECK_LINE_JSON=1
 # the list as the measurer wrote it: its dir resolved, its name kept (xreview #641 r3)
 if [ "$st" = fail ]; then unset CHECK_LINE_ITEMS
 else
-  o=$DREAMTEAM_SRVWT_OUT; case "$o" in */*) ;; *) o=./$o ;; esac
-  if canon od "${o%/*}"; then export CHECK_LINE_ITEMS="${od%/}/${o##*/}"; else unset CHECK_LINE_ITEMS; fi
+  # through pdest, as the clash check resolves it: a list file directly in / has an empty dir part, which is / (#642
+  # post-merge r1: realpath of "" failed, so the sidecar carried no items)
+  if pdest od "$DREAMTEAM_SRVWT_OUT"; then export CHECK_LINE_ITEMS=$od; else unset CHECK_LINE_ITEMS; fi
 fi
 # again just before publishing: a base or checks dir that changed while the measurer ran (a link put in place of a
 # missing part) is refused too (xreview #640 r5); what changes after this check is the stated residual race

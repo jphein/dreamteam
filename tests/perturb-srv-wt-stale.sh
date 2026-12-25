@@ -16,14 +16,18 @@ fresh() {   # a copy of exactly what the suite reads, at $T/r
   cp "$R/tests/test-srv-wt-stale.sh" "$T/r/tests/"; cp "$R"/systemd/dreamteam-srv-wt-stale.* "$T/r/systemd/"
   cp "$R/docs/CHECKS.md" "$T/r/docs/"
 }
-m() {   # m <label> <file> <old> <new>
+m() {   # m <label> <file> <old> <new> [<old2> <new2>]: a second pair, in the same file, makes ONE mutant of both
   [[ -z "${ONLY:-}" || $1 =~ $ONLY ]] || return 0
   fresh
-  OLD="$3" NEW="$4" python3 -I - "$T/r/$2" <<'P'
+  OLD="$3" NEW="$4" OLD2="${5-}" NEW2="${6-}" python3 -I - "$T/r/$2" <<'P'
 import os, sys
-p = sys.argv[1]; t = open(p, encoding="utf-8").read(); o = os.environ["OLD"]
-if t.count(o) != 1: sys.exit(3)
-open(p, "w", encoding="utf-8").write(t.replace(o, os.environ["NEW"]))
+p = sys.argv[1]; t = open(p, encoding="utf-8").read()
+for o, n in ((os.environ["OLD"], os.environ["NEW"]), (os.environ["OLD2"], os.environ["NEW2"])):
+    if not o:
+        continue
+    if t.count(o) != 1: sys.exit(3)
+    t = t.replace(o, n)
+open(p, "w", encoding="utf-8").write(t)
 P
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
   if CLAUDE_PLUGIN_ROOT="$T/r" timeout 300 bash "$T/r/tests/test-srv-wt-stale.sh" >/dev/null 2>&1; then
@@ -170,17 +174,23 @@ m "an unreadable owner map is a warn"  $L '    if owner_lines is None:   # a rea
 m "a seam file may be a FIFO"          $L '                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):' '                if False:'
 m "a seam file has no size cap"        $L '            if len(data) > OUT_CAP:' '            if False:'
 m "a seam open may block"              $L 'fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)' 'fd = os.open(path, os.O_RDONLY)'
+# repointed (r4 added the refused_by_design skip to this except, so the old text no longer matched: NOT APPLIED)
 m "an unlistable fd dir is no use"     $L '                fds = os.listdir(f"{v}/fd")
             except GONE:
                 continue
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
                 unknown += 1
                 break' '                fds = os.listdir(f"{v}/fd")
             except GONE:
                 continue
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
                 break'
-m "another user's process is read"     $L '            if os.stat(f"{proc}/{pid}").st_uid != me:' '            if False:'
+# "another user's process is read" is retired (#648): without the uid gate, another user's cwd is refused to this one
+# and its entry is that user's, so refused_by_design skips it the same way; the gate stays as the cheaper first guard
 m "a process that ended is unknown"    $L 'GONE = (FileNotFoundError, ProcessLookupError)' 'GONE = (ProcessLookupError,)'
 # "no second look after du" (round 1) is retired: the final pass (round 2) re-reads every listed dir after all sizes,
 # so the per-dir re-read was removed, and "no final busy re-read" below covers both uses
@@ -230,14 +240,7 @@ m "an unreadable fold holds nothing"   $L '                except OSError as e:
 # --- xreview #631 r3: repointed (views and users rewritten; the final pass gained the owner re-read) and new ---------
 m "a process cwd does not keep"     $L '            if hit(cwd):' '            if False:'
 m "an open file does not keep"      $L '                if hit(target):' '                if False:'
-m "an uninspectable cwd is no use"  $L '            except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
-                continue
-            except OSError:
-                unknown += 1
-                break' '            except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
-                continue
-            except OSError:
-                break'
+# "an uninspectable cwd is no use" is folded into "every refused cwd is skipped" (#648: the same mutation of the new text)
 m "a live thread is not read"       $L '    return [base] + [f"{base}/task/{t}" for t in tids]' '    return [base]'
 m "an unreadable task list is skipped" $L '    except GONE:
         tids = []' '    except OSError:
@@ -304,7 +307,10 @@ m "an absent raw spelling is fine"  $L '    if st_raw is None or (st_raw.st_dev,
         return "fail", f"{field(raw_base)}'   # repointed #641 r3: NOT APPLIED since #631 r7 copied the line for lane cwds
 m "an absent raw lane cwd is fine"  $L '        if st_raw is None or (st_raw.st_dev' '        if st_raw is not None and (st_raw.st_dev'   # #641 r3: its twin
 m "no root read"                    $L '            if root is not None and hit(root):' '            if False:'
-m "an unreadable root is fine"      $L '            except OSError:
+# repointed (r4 added the refused_by_design skip to this except, so the old text no longer matched: NOT APPLIED)
+m "an unreadable root is fine"      $L '            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the cwd read, then the view turned unreadable by design (non-dumpable, a setuid exec)
                 unknown += 1
                 break
             if root is not None' '            except OSError:
@@ -350,7 +356,9 @@ m "du counts other filesystems"        $L '"du", "-skx", "--", path' '"du", "-sk
 m "the row hides the metadata limit"   docs/CHECKS.md 'a metadata-only change such as a chmod are not seen' 'a metadata-only change such as a chmod is seen'
 m "the measurer hides the metadata limit" $L 'neither is a change of metadata only' 'so is a change of metadata only'
 # #640 r2: the run's own files never under the base; stdout printed with printf
-m "the run's files may go under the base" $L '        if under_base(p):' '        if False:'   # repointed r5: under_base()
+m "the run's files may go under the base" $L '        why = under_base(p)
+        if why == UNDER:' '        why = ""
+        if why == UNDER:'   # repointed r5: under_base(); #648
 m "the stderr file may go under the base" $L 'for what, p in (("list file", out_path), ("stderr file", err_path)):' 'for what, p in (("list file", out_path),):'   # repointed r5
 m "an alias of the base is not resolved" $L '    d = os.path.realpath(os.path.dirname(path) or ".")' '    d = os.path.dirname(path) or "."'   # repointed r5, #641 r2
 m "a destination's .. is folded by text first" $L '    d = os.path.realpath(os.path.dirname(path) or ".")' '    d = os.path.realpath(os.path.dirname(os.path.abspath(path)))'   # #641 r2
@@ -358,10 +366,15 @@ m "the checks dir's .. is folded by text first" $S 'r=$(realpath -m -- "$2" && p
 # #640 r3: the checks dir too, and the guard before the absent-base write
 # #640 r4: the checks dir is the wrapper's, checked before the measurer runs (r3's measurer-side flag retired)
 m "the wrapper does not check the checks dir" $S 'if [ "$sbase" = / ] || [ "$sdir" = "$sbase" ] || [[ "$sdir" == "$sbase"/* ]]; then' 'if false; then'
-m "a checks dir under the base is still published" $S '"$sbase" >&2
+# "a checks dir under the base is still published" (the text check's return 1 dropped) is retired as equivalent
+# (#648): the mount check right after it refuses every dir the text check refuses (same device, a place under the
+# base's), so the run still prints the text check's reason and publishes nothing. The text check stays as the first,
+# cheaper guard with its own message; dropping BOTH is the mutant below.
+m "neither the text nor the mount check refuses a checks dir" $S '"$sbase" >&2
     return 1
   fi' '"$sbase" >&2
-  fi'   # repointed r5: the guard is a function
+  fi' \
+  '  why=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" --mount-check "$sbase" "$sdir" 2>/dev/null); rc=$?' '  why=; rc=0'
 m "/ does not hold the checks dir"      $S '[ "$sbase" = / ] || [ "$sdir"' '[ "$sdir"'
 m "a checks dir equal to the base is not caught" $S '[ "$sdir" = "$sbase" ] || [[' '[['
 m "the checks dir is not resolved"       $S 'canon sdir "${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}"' 'sdir=${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}'   # repointed r5
@@ -374,7 +387,9 @@ m "the publisher holds no base identity" $S 'BID=$(stat -c '"'"'%d:%i'"'"' -- "$
 m "the publisher takes the identity again" $S '[ -n "$BID_SET" ] || { BID_SET=1;' '{ BID_SET=1;'
 m "the publisher does not walk up"       $S '    p=${p%/*}; p=${p:-/}' '    break'
 m "the publisher's identity is not compared" $S '&& [ "$id" = "$BID" ]; then' '&& false; then'
-m "the guard skips an absent base"     $L '        if under_base(p):' '        if os.path.exists(base) and under_base(p):'   # repointed r5
+m "the guard skips an absent base"     $L '        why = under_base(p)
+        if why == UNDER:' '        why = under_base(p) if os.path.exists(base) else ""
+        if why == UNDER:'   # repointed r5, #642 post-merge r1
 # r5: each writer checks its dir against the base again
 m "the list writer does not check again" $L '    why = under_base(dest)
     if why:
@@ -395,7 +410,7 @@ m "an ancestor that cannot be read is skipped" $L '        except OSError:
 m "the list writer creates by its spelling" $L '    dest = physical(out_path)' '    dest = out_path'
 m "the stderr writer creates by its spelling" $L '    dest = physical(err_path)' '    dest = err_path'
 m "the checks dir is published by its spelling" $S 'export DREAMTEAM_CHECKS_DIR="$CDIR"' ':'
-m "the items are read through the list's spelling" $S 'export CHECK_LINE_ITEMS="${od%/}/${o##*/}"' 'export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"'
+m "the items are read through the list's spelling" $S 'export CHECK_LINE_ITEMS=$od' 'export CHECK_LINE_ITEMS="$DREAMTEAM_SRVWT_OUT"'   # repointed #642 r1
 # #641 r4: each pointer in a fact names where the file was written
 m "the list is named by its spelling"   $L '    os.replace(tmp, dest)
     return dest' '    os.replace(tmp, dest)
@@ -417,6 +432,125 @@ m "a destination's dir is not resolved" $S '  canon d "$dd" || return 1' '  d=$d
 m "the line is echoed to stdout"      scripts/lib/check-line.sh "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
 m "the list is not called a sample" docs/CHECKS.md 'listed per owner as a sample, never a lock' 'listed per owner, never a lock'
 m "the sums are not called a summary" $L 'per-owner sums are a summary of it' 'per-owner sums are it'
+# #642 post-merge r1 (2): the items path of a list file directly in / (its dir part is empty, which is /)
+m "the items dir is realpath of its text"  $S '  if pdest od "$DREAMTEAM_SRVWT_OUT"; then export CHECK_LINE_ITEMS=$od; else unset CHECK_LINE_ITEMS; fi' '  o=$DREAMTEAM_SRVWT_OUT; case "$o" in */*) ;; *) o=./$o ;; esac
+  if canon od "${o%/*}"; then export CHECK_LINE_ITEMS="${od%/}/${o##*/}"; else unset CHECK_LINE_ITEMS; fi'
+# #642 post-merge r1 (1): the base through another mount, from the mount table, fail closed. The mapping itself (the
+# device compared, the mount root joined, the longest mount point, the later line on a tie) is seen only by a real
+# bind mount: those mutants are in tests/perturb-srv-wt-stale-bind.sh, run through the live probe
+m "the writers do not ask the mount table" $L '    why = mount_alias(d)
+    if why:
+        return why
+' ''
+m "an unreadable mount table is fine"      $L '        table = mount_table()
+        if table is None:
+            return NO_TABLE' '        table = mount_table()
+        if table is None:
+            return ""'   # repointed #648 r1: the table is read only when none is passed in
+m "a mount table line it cannot parse is skipped" $L '            return None
+        rows.append' '            continue
+        rows.append'
+m "main's first check drops the mount reason" $L '        if why:
+            return "fail", f"the {what} {field(p)}: {why}: the check never writes there"' '        if False:
+            return "fail", f"the {what} {field(p)}: {why}: the check never writes there"'
+m "the guard does not ask the mount table" $S '  why=$(python3 -I "$ROOT/scripts/lib/srv_wt_stale.py" --mount-check "$sbase" "$sdir" 2>/dev/null); rc=$?' '  why=; rc=0'
+m "the guard passes a failed mount check"  $S '  if [ "$rc" -ne 0 ] || [ -n "$why" ]; then' '  if [ -n "$why" ]; then'
+# #648 r2: no overlay is written through, and a base on one refuses every write
+m "an overlay destination is allowed"   $L '    if md[5] == "overlay":' '    if False:'
+m "a base on an overlay is allowed"     $L '    if mb[5] == "overlay":' '    if False:'
+m "a loop device is written"            $L '    if dest and major == LOOP_MAJOR:
+        return ON_LOOP, None' '    if False:
+        return ON_LOOP, None'   # repointed r4 (the loop major, now in block_nodes)
+# "the loop major is not asked" merged into the mutant above at r4: the major is the one loop test left; nbd/ublk
+# name mutants retired at r4 (the PCI-bus rule replaced the name list)
+m "a partition's parent device is not walked" $L '        rp = os.path.dirname(rp)
+    try:' '        pass
+    try:'
+m "a stacked device's slaves are not walked" $L '    return all(walk_dev(os.path.join(rp, "slaves", n), nodes, bottoms, depth + 1) for n in names)' '    return True'
+# "the mount's source is not asked" retired at r3: the source was asked only for anonymous-device filesystems (btrfs),
+# which the type allowlist now refuses before any device is read
+m "slaves that cannot be listed are fine" $L '    except OSError:
+        return False
+    if not names:' '    except OSError:
+        names = []
+    if not names:'
+m "an unknown device is fine"           $L '    if not walk_dev(os.path.join(sb, m[2]), nodes, bottoms):
+        return NO_DEV, None' '    if not walk_dev(os.path.join(sb, m[2]), nodes, bottoms) and False:
+        return NO_DEV, None'
+m "any bus is a disk's (r4)"            $L '            if not PCI_ROOT.fullmatch(rel[0]):' '            if False:'
+m "an ext external journal is not asked (r4)" $L '    if md[5] in EXT_FS and any(' '    if False and any('
+m "journal_path is not asked (r4)"     $L 'in ("journal_dev", "journal_path")' 'in ("journal_dev",)'
+m "a tmpfs may swap (r4)"               $L '    if md[5] == "tmpfs" and "noswap" not in keys:' '    if False:'
+m "shared storage is not asked (r4)"    $L '        if nb is not None and shares(nd, nb):' '        if False:'
+m "a whole disk is not its partitions' storage (r4)" $L '    return bool(a & b) or any(os.path.dirname(x) in b for x in a) or any(os.path.dirname(x) in a for x in b)' '    return bool(a & b)'
+m "the base's device may be unreadable (r4)" $L '        why, nb = block_nodes(mb, False)
+        if why:' '        why, nb = block_nodes(mb, False)
+        if False:'
+# #648 r3: only types the table ties to one block device, for the destination and the base
+m "btrfs is written"                    $L 'FS_OK = BLOCK_FS + ("tmpfs",)' 'FS_OK = BLOCK_FS + ("tmpfs", "btrfs")'
+m "tmpfs is not written"                $L 'FS_OK = BLOCK_FS + ("tmpfs",)' 'FS_OK = BLOCK_FS'
+m "any destination type is written"     $L '    if md[5] not in FS_OK:
+        return ON_OTHER_FS' '    if False:
+        return ON_OTHER_FS'
+m "any base type is fine"               $L '    if mb[5] not in FS_OK:
+        return BASE_OTHER_FS' '    if False:
+        return BASE_OTHER_FS'
+m "xfs log devices are not asked"       $L '    if md[5] == "xfs" and any(' '    if False and any('
+m "an xfs realtime device is not asked" $L 'in ("logdev", "rtdev")' 'in ("logdev",)'
+m "a device unknown to sysfs is fine"   $L '    if depth > 16 or not os.path.lexists(path):
+        return False' '    if depth > 16:
+        return False
+    if not os.path.lexists(path):
+        return True'   # repointed r4 (walk_dev)
+m "an anonymous block device is fine"   $L '    if major == "0":
+        return NO_DEV, None' '    if major == "0":
+        return "", None'   # repointed r4
+# no mutant for "an empty table is a table" alone: an empty read is also a read without a final newline, which is
+# refused by the same parse; nor for the helper's exit 1 on a reason alone, since the guard refuses on the printed
+# reason too (both kept as belts)
+# 12-24 live run: a process the kernel refuses by design is the stated limit, anything else refused stays unknown
+m "a non-dumpable process is unknown"    $L '        if os.lstat(f"{view}/cwd").st_uid != me:
+            return True' '        if os.lstat(f"{view}/cwd").st_uid != me:
+            return False'
+m "a process with a capability is unknown" $L '    return theirs is not None and mine is not None and theirs & ~mine != 0' '    return False'
+m "every refused cwd is skipped"         $L '                if refused_by_design(v, me, e):
+                    continue   # this view only' '                if True:
+                    continue   # this view only'   # repointed #648 r1, and again for the root and fd branches below
+# 12-24 08:26 live run: a cwd read, then the root or the fds refused by design (a process turning non-dumpable between
+# the reads). No "a refused root is never by design": no fixture makes readlink of root alone refuse (EACCES needs the
+# view dir unsearchable, which refuses the cwd first); the root branch's control is the EINVAL case
+m "every refused root is skipped"       $L '                if refused_by_design(v, me, e):
+                    continue   # the cwd read, then' '                if True:
+                    continue   # the cwd read, then'
+m "every refused fd dir is skipped"     $L '                if refused_by_design(v, me, e):
+                    continue   # the kernel guards' '                if True:
+                    continue   # the kernel guards'
+m "a refused fd dir is never by design" $L '                if refused_by_design(v, me, e):
+                    continue   # the kernel guards' '                if False:
+                    continue   # the kernel guards'
+m "every refused fd entry is skipped"   $L '                    if refused_by_design(v, me, e):
+                        break   # this view only, as above' '                    if True:
+                        break   # this view only, as above'
+m "a refused fd entry is never by design" $L '                    if refused_by_design(v, me, e):
+                        break   # this view only, as above' '                    if False:
+                        break   # this view only, as above'
+# #648 r1 points 2, 4, 7 (point 6, the caller's effective set, has no mutant: the test runs with no capabilities, so
+# permitted and effective are equal there)
+m "a line with extra fields parses"     $L '        if (len(f) != sep + 4 or' '        if (len(f) < sep + 4 or'
+m "the ids need not be numbers"         $L 'or not f[0].isdigit() or not f[1].isdigit() or' 'or'
+m "a table cut short parses"            $L 'or len(data) > MOUNTINFO_CAP or not data.endswith(b"\n"):' 'or len(data) > MOUNTINFO_CAP:'
+m "a base that cannot be stat'ed skips the mount check" $L '    if not BASE:
+        return ""
+    if table is None:' '    if not BASE:
+        return ""
+    try:
+        os.stat(BASE[0])
+    except OSError:
+        return ""
+    if table is None:'
+m "any cwd error is by design"          $L '    if err.errno not in (errno.EACCES, errno.EPERM):
+        return False
+' ''
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

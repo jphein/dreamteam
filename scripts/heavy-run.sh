@@ -134,8 +134,10 @@
 #   HUP passes it to the job's process group.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
-#   when a CMD word's last path part names perturb or mutant, or a CMD word is a readable file (a job script) with such
-#   a word on a line that is not a comment. Run those with --small on the lane's own host (a lane host on the gate list
+#   when a CMD word's last path part names perturb or mutant, or the job script CMD runs (its program, or an
+#   interpreter's first operand, past env, timeout, nice and the like) is a readable file with such a word on a line that
+#   is not a comment, read whole (Flow 6c4676a8, 80c91003: a data file the job reads is not looked at). Run those with
+#   --small on the lane's own host (a lane host on the gate list
 #   included: the bar is for heavy runs only, and HEAVY_RUN_LANE_HOSTS never lifts it). The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
@@ -492,13 +494,53 @@ if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-
     [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
   done
 fi
-perturbish() {   # a CMD word whose last path part names perturb/mutant, or a job script that runs one (see the header)
-  local a
+perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
+  local a i=0 n=$# w script= hits
+  local -a v=("$@")
   for a in "$@"; do
     [[ "${a##*/}" =~ [Pp][Ee][Rr][Tt][Uu][Rr][Bb]|[Mm][Uu][Tt][Aa][Nn][Tt] ]] && return 0
-    if [ -f "$a" ] && [ -r "$a" ] && grep -vE '^[[:space:]]*#' -- "$a" 2>/dev/null | grep -qiE 'perturb|mutant'; then return 0; fi
   done
-  return 1
+  # the script in execution position (Flow 80c91003): past wrappers (env, timeout, nice …) with their options and
+  # values and any VAR=val, CMD's program, or an interpreter's first operand after its options; an operand the script
+  # reads as data is never read here
+  while [ "$i" -lt "$n" ]; do
+    w=${v[$i]}
+    case "${w##*/}" in
+      env|timeout|nice|ionice|nohup|setsid|stdbuf|chrt|taskset|time)
+        i=$((i + 1))
+        while [ "$i" -lt "$n" ]; do
+          case "${v[$i]}" in
+            -u|--unset|-C|--chdir|-n|--adjustment|-c|--class|-k|--kill-after|-s|--signal|-p|--pid) i=$((i + 2)) ;;
+            -*) i=$((i + 1)) ;;
+            *) if [[ ${v[$i]} =~ ^[0-9.]+[smhd]?$ ]]; then i=$((i + 1)); else break; fi ;;
+          esac
+        done ;;
+      *) if [[ $w =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then i=$((i + 1)); else break; fi ;;
+    esac
+  done
+  [ "$i" -lt "$n" ] || return 1
+  w=${v[$i]}
+  case "${w##*/}" in
+    sh|bash|dash|zsh|ksh|python|python[0-9]*|pypy*|perl|perl[0-9]*|node|ruby)
+      i=$((i + 1))
+      while [ "$i" -lt "$n" ]; do
+        case "${w##*/}:${v[$i]}" in   # inline code or a module: its words were read by name above
+          sh:-c|bash:-c|dash:-c|zsh:-c|ksh:-c|py*:-c|py*:-m|perl*:-e|perl*:-E|node:-e|node:-p|ruby:-e) return 1 ;;
+        esac
+        case "${v[$i]}" in
+          -o|-O|-W|-X) i=$((i + 2)) ;;
+          -*) i=$((i + 1)) ;;
+          *) break ;;
+        esac
+      done
+      [ "$i" -lt "$n" ] && script=${v[$i]} ;;
+    *) script=$w ;;
+  esac
+  [ -n "$script" ] && [ -f "$script" ] && [ -r "$script" ] || return 1
+  # the whole file is read (Flow 6c4676a8): grep -c reads all its input, so the comment filter never dies of SIGPIPE
+  # (141 under pipefail, which an early grep -q exit made read as "no match")
+  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -ciE 'perturb|mutant')
+  [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
 }
 if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the header)
   ongate=0
