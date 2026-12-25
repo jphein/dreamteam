@@ -159,9 +159,19 @@ Step 9's guard prints both units and refuses the kill when the new lead shares t
 
 ## The procedure
 
-The OLD lead runs steps 1 to 8 in its own session, in the dreamteam checkout. Set these once:
+The OLD lead runs steps 1 to 8 in its own session, in the dreamteam checkout.
+
+**Panes and positions.** The lead record's `pane=` is a POSITION (`session:window.pane`), and so is `$LPANE`. `tmux
+swap-pane` moves a pane id (`%N`) together with its process: after step 7 the lead's position holds the new session,
+and each session keeps the `%N` it had.
+
+**Helpers.** `pane_claude`, `pane_sid`, `pane_position`, `unit_of` and `rotation_back` are in
+`scripts/lib/rotation.sh`. Each block below that calls one sources it, so it works for either session, in any shell.
+
+Set these once:
 
 ```bash
+. scripts/lib/rotation.sh
 STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
 : "${LEAD_MODEL:?set LEAD_MODEL to the model of the lead, as the launch-env file names it: the rotation does not guess}"
 . scripts/lib/lead-record.sh && lead_record_read "$STATE/lead.session" && OLD=$LR_SID LCWD=$LR_CWD LPANE=$LR_PANE
@@ -169,17 +179,6 @@ echo "old ${OLD:0:8} in $LCWD at $LPANE"
 NONCE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 HANDOFF="$LCWD/scratch/lead/HANDOFF-rotation-$(date +%Y%m%d-%H%M).md"
 MBOX="$HOME/.local/state/agent-mail/${AGENT_MAIL_FROM:?the lead names its mailbox}.md"
-pane_claude() {   # pane_claude <tmux target>: "<pid> <session id>" of the ONE Claude in that pane (its own process or a child)
-  local pp p n=0 got=""
-  pp=$(tmux display -p -t "$1" '#{pane_pid}') || return 1
-  for p in "$pp" $(pgrep -P "$pp"); do
-    [ -f "$HOME/.claude/sessions/$p.json" ] || continue
-    n=$((n + 1)); got=$(python3 -I scripts/lib/session_meta.py "$p" < "$HOME/.claude/sessions/$p.json" | cut -d' ' -f1,2)
-  done
-  [ "$n" = 1 ] && [ -n "$got" ] && echo "$got"
-}
-pane_sid() { local r; r=$(pane_claude "$1") && echo "${r#* }"; }       # the session id only
-unit_of() { sed -n 's#^0::.*/##p' "/proc/$1/cgroup" 2>/dev/null; }      # the systemd unit a pid lives in
 ```
 
 **1. Write the handoff.** Fill in every field above except the mailbox line.
@@ -201,6 +200,7 @@ bash scripts/lane-launch.sh lead-next --cwd "$LCWD" --model "$LEAD_MODEL" \
 **4. Probe it: it answers, and the registry has its id.**
 
 ```bash
+. scripts/lib/rotation.sh
 for i in $(seq 60); do [ "$(cat "$STATE/lead-rotation.ack" 2>/dev/null)" = "$NONCE" ] && break; sleep 5; done
 cat "$STATE/lead-rotation.ack"; echo
 NEW=$(bash scripts/lane-registry.sh get lead-next | sed -n 's/^sid=//p'); echo "new ${NEW:0:8}"
@@ -244,13 +244,14 @@ From this instant the lead-stamp key belongs to the new session.
 into `lead-next:0.0`:
 
 ```bash
+. scripts/lib/rotation.sh
 tmux swap-pane -d -s lead-next:0.0 -t "$LPANE"
 [ "$(tmux display -p -t "$LPANE" '#{pane_id}')" = "$NEWPANE" ] && echo "lead pane is the new pane"
 [ "$(pane_sid "$LPANE")" = "$NEW" ] && echo "lead pane runs the new id"
 [ "$(pane_sid lead-next:0.0)" = "$OLD" ] && echo "lead-next runs the old id"
 ```
 
-Expected: all three lines. If any is missing, swap back with the same command and roll back.
+Expected: all three lines. If any is missing, roll back (below). Do not swap by hand: the rollback does the one reversal.
 
 **8. Hand over.** This is the old session's last act. Afterwards it only waits, and the new lead retires it:
 
@@ -273,7 +274,7 @@ before the swap, `lead-next` would still hold the NEW session. The guard refuses
 ```bash
 STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
 . scripts/lib/lead-record.sh && lead_record_read "$STATE/lead.session" && NEW=$LR_SID LPANE=$LR_PANE
-# pane_claude, pane_sid and unit_of as defined in the setup above
+. scripts/lib/rotation.sh
 read -r NPID NSID < <(pane_claude "$LPANE"); read -r OPID OSID < <(pane_claude lead-next:0.0)
 NUNIT=$(unit_of "$NPID"); OUNIT=$(unit_of "$OPID")
 echo "new ${NSID:0:8} pid $NPID in $NUNIT"; echo "old ${OSID:0:8} pid $OPID in $OUNIT"; cat "/proc/$NPID/cgroup"
@@ -281,7 +282,7 @@ ok=1
 [ "$NSID" = "$NEW" ] && [ -n "$OSID" ] && [ "$OSID" != "$NEW" ] || { ok=0; echo "REFUSED: lead-next holds the new id, or the lead's pane does not: swap first"; }
 case "$NUNIT" in "" | "$OUNIT" | lead-*.scope | dreamteam-*.scope) ok=0; echo "REFUSED: the new lead is in '$NUNIT', a unit the old session's end could stop" ;; esac
 if [ "$ok" = 1 ]; then
-  tmux kill-session -t lead-next && echo "old session retired"
+  tmux kill-session -t =lead-next && echo "old session retired"
   bash scripts/lane-registry.sh alive lead-next; echo "alive rc $?"
   kill -0 "$NPID" && [ "$(unit_of "$NPID")" = "$NUNIT" ] && echo "new lead still running in $NUNIT"
   bash scripts/lane-registry.sh forget lead-next
@@ -294,7 +295,7 @@ if [ "$ok" = 1 ]; then
 fi
 ```
 
-If either REFUSED line prints, stop: the switch stays on. Take the rollback "after step 7".
+If either REFUSED line prints, stop: the switch stays on. Roll back (below).
 
 Expected output:
 - the two unit lines and the new lead's cgroup. Expected: `lane-lead-next.scope`, or a `tmux-spawn-….scope` if the
@@ -320,17 +321,30 @@ the line is not `ok`, the rotation has failed: fix it now, before anything else.
 
 ## Rolling back
 
-- **Before step 6** (a probe failed, or anything else):
-  - end the temporary lane: `tmux kill-session -t lead-next`, then `bash scripts/lane-registry.sh forget lead-next`;
-  - `rm -f "$STATE/lead-watchdog.off" "$STATE/lead-rotation.ack"`;
-  - restart the old lead's watches if step 5 stopped them.
+One rollback, for a failure at any step up to step 9. The OLD lead runs it, with `LPANE`, `LCWD`, `OLD` and `NEW`
+still set from the steps above (`NEW` may be empty when the new session never registered). The record is rewritten
+with step 6's writer, run for the lead's pane, whether or not step 6 ran:
 
-  The record was never changed.
-- **After step 6, before step 7:** run step 6's writer again with `$OLD` instead of `$NEW` and read it back. Then do
-  all of the above.
-- **After step 7, before step 9:** swap back (`tmux swap-pane -d -s lead-next:0.0 -t "$LPANE"`), check with
-  `pane_sid` that the lead's pane runs `$OLD`, write `$OLD` back with step 6's writer, then do all of the above.
-  The old transcript is untouched throughout.
+```bash
+. scripts/lib/rotation.sh
+. scripts/lib/lead-record.sh
+STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
+if rotation_back "$LPANE" lead-next:0.0 "$OLD" "$NEW"; then
+  LP=$(tmux display -p -t "$LPANE" '#{pane_id}')
+  (cd "$LCWD" && printf '{"session_id":"%s"}' "$OLD" | TMUX_PANE=$LP bash "$OLDPWD/scripts/lead-session-write.sh")
+  if lead_record_read "$STATE/lead.session" && [ "$LR_SID" = "$OLD" ]; then
+    echo "record ${OLD:0:8}"
+    tmux kill-session -t =lead-next 2>/dev/null
+    bash scripts/lane-registry.sh forget lead-next
+    rm -f -- "$STATE/lead-rotation.ack" "$STATE/lead-watchdog.off"
+  fi
+else echo "REFUSED: nothing retired; the watchdog's off switch stays on"; fi
+```
+
+`rotation_back` swaps at most once (not at all when step 7 never ran) and reads both panes back before anything is
+retired. Expected: its line naming the old session, then `record <the old 8>`. Then restart the old lead's watches if
+step 5 stopped them. The old transcript is untouched throughout. On `REFUSED`, leave both sessions running, keep the
+switch on and file it.
 
 ## What this procedure does not have yet
 

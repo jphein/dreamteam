@@ -213,6 +213,6 @@ R="$HERE/docs/LANE-ROTATION.md"
 grep -qi 'the old session ends only after the new one has answered' "$R" 2>/dev/null && ok "the runbook keeps the old session until the new one answers" || bad "the runbook keeps the old session until the new one answers"
 grep -qi 'long jobs' "$R" 2>/dev/null && ok "the runbook deals with the lane's long jobs first" || bad "the runbook deals with the lane's long jobs first"
 # a rotation into another window: the record is written by hand, because the hook leaves it while the old pane lives
-awk '/^## If the new session runs in another window/ {s=1} s && /^## Rolling back/ {exit} s' "$R" 2>/dev/null | grep -qF 'lane-registry.sh record "$LANE" --sid "$NEW" --pane "$NEWPANE"' && ok "the runbook names the hand record step for a rotation into another window" || bad "the runbook names the hand record step for a rotation into another window"
+awk '/^## If the new session runs in another window/ {s=1} s && /^## Rolling back/ {exit} s' "$R" 2>/dev/null | grep -qF 'lane-registry.sh record "$LANE" --sid "$NEW" --pane "$(pane_position "$NEWAT")"' && ok "the runbook names the hand record step for a rotation into another window" || bad "the runbook names the hand record step for a rotation into another window"
 echo "lane-transcript-size: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

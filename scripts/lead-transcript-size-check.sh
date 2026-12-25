@@ -88,6 +88,7 @@ if ! transcript_measure "$PROJECTS" "$LR_CWD" "$LR_SID"; then
   case "$TS_CODE" in
     none)    say fail "no transcript of the lead's session $SHORT under the projects dir" ;;
     many)    say fail "$TS_N transcripts of the lead's session $SHORT in different project dirs; which one is read is not known" ;;
+    baddir)  say fail "the project dir of the lead's transcript (session $SHORT) is not this user's alone to write" ;;
     link)    say fail "the lead's transcript (session $SHORT) is a symlink, not a plain file or unreadable" ;;
     notreg)  say fail "the lead's transcript (session $SHORT) is not a regular file" ;;
     notmine) say fail "the lead's transcript (session $SHORT) is not this user's" ;;
@@ -96,6 +97,11 @@ if ! transcript_measure "$PROJECTS" "$LR_CWD" "$LR_SID"; then
 fi
 bytes=$TS_BYTES
 mb=$(( (bytes + 500000) / 1000000 ))
+# whole MB, or the bytes when rounding would print an over-limit size as the limit itself
+size="$mb MB"
+for limit_mb in "$WARN_MB" "$FAIL_MB"; do
+  [ "$mb" != "$limit_mb" ] || [ "$bytes" -le $((limit_mb * 1000000)) ] || size="$bytes bytes"
+done
 
 if [ "$CHECK_LINE_JSON" = 1 ]; then
   # shellcheck disable=SC2034  # CHECK_LINE_ITEMS is read by check_line (scripts/lib/check-line.sh)
@@ -105,8 +111,8 @@ if [ "$CHECK_LINE_JSON" = 1 ]; then
     && CHECK_LINE_ITEMS=$items   # read by check_line (scripts/lib/check-line.sh)
 fi
 if [ "$bytes" -gt $((FAIL_MB * 1000000)) ]; then
-  say fail "lead transcript $mb MB (session $SHORT), over the $FAIL_MB MB limit; the lead rotates itself now, at its first quiet point: $RUNBOOK"
+  say fail "lead transcript $size (session $SHORT), over the $FAIL_MB MB limit; the lead rotates itself now, at its first quiet point: $RUNBOOK"
 elif [ "$bytes" -gt $((WARN_MB * 1000000)) ]; then
-  say warn "lead transcript $mb MB (session $SHORT), over the $WARN_MB MB warn limit (fail over $FAIL_MB MB); rotate the lead at its next quiet point: $RUNBOOK"
+  say warn "lead transcript $size (session $SHORT), over the $WARN_MB MB warn limit (fail over $FAIL_MB MB); rotate the lead at its next quiet point: $RUNBOOK"
 fi
 say ok "lead transcript $mb MB (session $SHORT), warn over $WARN_MB MB, fail over $FAIL_MB MB"

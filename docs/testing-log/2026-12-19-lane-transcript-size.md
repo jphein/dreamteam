@@ -65,3 +65,10 @@ lane's interactive session (`lane-registry.sh` hook rules). Nothing re-pointed i
 the record was rewritten by hand. The runbook now has a section for this path, with the hand record step and why the
 hook does not do it. Check 13 pins that section (the suite is 64/64); against the doc before this change it is red.
 The section's command block passes `bash -n`.
+
+## After review round 1
+
+- The runbooks' rollback blocks are now run as written by `tests/test-rotation-runbooks.sh` (38 checks, a private tmux
+  server, sleepers for the two sessions); the helpers they source are `scripts/lib/rotation.sh`.
+- The transcript is opened O_NOFOLLOW|O_NONBLOCK from its project dir's descriptor (suite now 79 checks, the lead's 61).
+- 15 mutants on copies, each red.

@@ -47,8 +47,8 @@ done
 
 # 2 the helpers: a position keeps its place, a pane id moves with its process
 fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
-chk "pane_sid reads a pane's own process" "$(sid_at =lane-x:0.0)" "$OLD"
-chk "pane_position names the place" "$(bash -c ". '$LIB' && pane_position =lane-x-next:0.0")" "lane-x-next:0.0"
+chk "pane_sid reads a pane's own process" "$(sid_at "=lane-x:0.0")" "$OLD"
+chk "pane_position names the place" "$(bash -c ". '$LIB' && pane_position '=lane-x-next:0.0'")" "lane-x-next:0.0"
 oid=$(tmux display -p -t lane-x:0.0 '#{pane_id}'); tmux swap-pane -d -s lane-x-next:0.0 -t lane-x:0.0
 chk "after a swap the position holds the new session" "$(sid_at lane-x:0.0)" "$NEW"
 chk "after a swap the old pane id still holds the old session" "$(sid_at "$oid")" "$OLD"
@@ -64,6 +64,11 @@ back lane-x:0.0 lane-x-next:0.0 "$OLD" 22222222-2222-4222-8222-222222222222 >/de
 chk "rotation_back refuses a stranger in the temporary pane" "$?" 1
 tmux kill-session -t =lane-x-next
 back lane-x:0.0 lane-x-next:0.0 "$OLD" "$NEW" >/dev/null; chk "rotation_back: a new session already gone is fine" "$?" 0
+
+# a swap that reports success but leaves the lane's place as it was (here the temporary pane dies) is read back
+fresh; start lane-x "$NEW"; start lane-x-next "$OLD"
+bash -c ". '$LIB'; rotation_tmux() { if [ \"\$1\" = swap-pane ]; then tmux kill-session -t =lane-x-next; else tmux \"\$@\"; fi; }; rotation_back lane-x:0.0 lane-x-next:0.0 $OLD $NEW" >/dev/null 2>&1
+chk "rotation_back reads the panes back after its swap" "$?" 1
 
 # 3 the lane runbook's rollback block, as written: after the swap, and before it
 reg() { bash "$HERE/scripts/lane-registry.sh" "$@"; }
@@ -82,8 +87,10 @@ for when in swapped not-swapped; do
 done
 # a refusal retires nothing
 fresh; start lane-x 33333333-2222-4222-8222-222222222222; start lane-x-next "$NEW"
+reg record lane-x --cwd "$T/work" --sid "$NEW" --pane lane-x:0.0 >/dev/null 2>&1
 (cd "$HERE" && LANE=lane-x OLD=$OLD NEW=$NEW LPANE=lane-x:0.0 ACK="$T/work/rotation.ack" bash -c "$(block docs/LANE-ROTATION.md '## Rolling back')") >"$T/out" 2>&1
 chk "lane rollback refused: both sessions are left" "$(sessions)" "lane-x lane-x-next "
+chk "lane rollback refused: the record is not rewritten" "$(rec_sid)" "$NEW"
 
 # 4 the lead runbook's rollback block, as written, after the swap
 fresh; start leadx "$OLD"; start lead-next "$NEW"

@@ -7,7 +7,8 @@
 #     rc 1: TS_CODE says why, and TS_N is set for "many":
 #       none      no <id>.jsonl under the projects dir
 #       many      TS_N files of that id in different project dirs (which one Claude Code reads is not known here)
-#       link      the name is a symlink, not a plain file, or it cannot be opened
+#       link      the name or its project dir is a symlink, or it cannot be opened
+#       baddir    the project dir is not this user's, or anyone can write it
 #       notreg    what was opened is not a regular file
 #       notmine   what was opened is not this user's
 #       nomeasure its length could not be read
@@ -17,14 +18,17 @@
 # that file is not there (a session resumed in another directory), the ONE file <projects>/*/<id>.jsonl is measured;
 # two or more are refused. Never "the newest or biggest file in a directory".
 #
-# HOW: the length of the OPENED file (fstat through the descriptor, never a stat of a name and never a read of its
-# bytes: reading 500 MB to measure it would be the very load the checks that call this exist to prevent). A symlink at
-# the name, a non-regular file or a file of another user is refused.
+# HOW: the length of the OPENED file (fstat of the descriptor, never a stat of a name and never a read of its bytes:
+# reading 500 MB to measure it would be the very load the checks that call this exist to prevent). The open itself
+# refuses a symlink (O_NOFOLLOW) and never waits on a FIFO (O_NONBLOCK).
+# DIRECTORIES: the projects dir is the configured root and is taken as given, symlinks and all. The project dir below
+# it is opened O_NOFOLLOW, must be this user's and not writable by others, and the file is opened from that descriptor.
+# Nothing above the projects dir is judged.
 #
 # Callers: scripts/lead-transcript-size-check.sh (the lead, by the lead record), scripts/lane-transcript-size-check.sh
 # (every registered lane, by its registry record). Each words the reasons itself.
 transcript_measure() {
-  local projects="$1" cwd="$2" sid="$3" key t x isreg meta uid bytes found=()
+  local projects="$1" cwd="$2" sid="$3" key t x opened bytes found=()
   TS_PATH=""; TS_BYTES=""; TS_CODE=""; TS_N=0
   key=$(printf '%s' "$cwd" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
   t="$projects/$key/$sid.jsonl"
@@ -34,14 +38,29 @@ transcript_measure() {
     [ "${#found[@]}" -eq 1 ] || { TS_CODE='many'; TS_N=${#found[@]}; return 1; }
     t=${found[0]}
   fi
-  # no symlink followed, a regular file of this user, length by fstat, no byte read
-  if [ -L "$t" ] || [ ! -f "$t" ] || ! exec 3< "$t" 2>/dev/null; then TS_CODE='link'; return 1; fi
-  # /dev/fd/3 is the descriptor opened above: what is judged is the file that was opened, whatever the name says now
-  isreg=no; [ -f /dev/fd/3 ] && isreg=yes
-  meta=$(stat -L -c '%u %s' /dev/fd/3 2>/dev/null); exec 3<&-
-  read -r uid bytes <<<"$meta"
-  [ "$isreg" = yes ] || { TS_CODE='notreg'; return 1; }
-  [ "$uid" = "$(id -u)" ] || { TS_CODE='notmine'; return 1; }
+  # the open refuses, not a test made before it: whatever is at the name at that instant is what is judged
+  opened=$(python3 -I -c 'import os, stat, sys
+root, sub, name = sys.argv[1:]
+try:
+    r = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    d = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=r)
+    s = os.fstat(d)
+    if s.st_uid != os.getuid() or s.st_mode & 0o002:
+        print("baddir"); sys.exit()
+    s = os.fstat(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d))
+except OSError:
+    print("link"); sys.exit()
+if not stat.S_ISREG(s.st_mode):
+    print("notreg")
+elif s.st_uid != os.getuid():
+    print("notmine")
+else:
+    print("ok", s.st_size)' "$projects" "$(basename -- "$(dirname -- "$t")")" "$sid.jsonl" 2>/dev/null)
+  case "$opened" in
+    "ok "*) bytes=${opened#ok } ;;
+    link | baddir | notreg | notmine) TS_CODE=$opened; return 1 ;;
+    *) TS_CODE='nomeasure'; return 1 ;;
+  esac
   [[ "$bytes" =~ ^[0-9]+$ ]] || { TS_CODE='nomeasure'; return 1; }
   TS_PATH=$t; TS_BYTES=$bytes
 }

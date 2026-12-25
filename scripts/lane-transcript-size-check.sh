@@ -22,7 +22,7 @@
 # object is a fail.
 #
 # Status: fail when any lane is over the fail limit, or any lane could not be judged (no session id in its record, no
-# transcript of its id, two of them, a refused file), or the registry could not be listed at all; else warn when any
+# transcript of its id, two of them, a refused file), or the registry's listing failed or did not finish; else warn when any
 # lane is over the warn limit or any record was refused by the registry; else ok. Unknown is never ok. No lane
 # registered on this host is ok ("0 lanes registered"): the registry is the list of lanes, and it says none.
 #
@@ -56,9 +56,9 @@ PROJECTS="${DREAMTEAM_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
 CFG="${DREAMTEAM_CONFIG:-$ROOT/config.json}"
 REG="${DREAMTEAM_LANE_REGISTRY_CMD:-$ROOT/scripts/lane-registry.sh}"
 RUNBOOK="docs/LANE-ROTATION.md"
-items=""
+items=""; errs=""
 # shellcheck disable=SC2329  # run by the EXIT trap
-cleanup() { [ -z "$items" ] || rm -f -- "$items"; }
+cleanup() { [ -z "$items" ] || rm -f -- "$items"; [ -z "$errs" ] || rm -f -- "$errs"; }
 trap cleanup EXIT
 say() { check_line "$NAME" "$1" "$2" "$OWNER"; exit $?; }
 
@@ -79,19 +79,28 @@ limit "${DREAMTEAM_LANE_TRANSCRIPT_WARN_MB:-}" warnMB 300 DREAMTEAM_LANE_TRANSCR
 limit "${DREAMTEAM_LANE_TRANSCRIPT_FAIL_MB:-}" failMB 500 DREAMTEAM_LANE_TRANSCRIPT_FAIL_MB || say fail "$LIM_WHY"; FAIL_MB=$LIM
 [ "$WARN_MB" -lt "$FAIL_MB" ] || say fail "the warn limit ($WARN_MB MB) must be below the fail limit ($FAIL_MB MB)"
 
-# the lanes: this host's records. rc 1 WITH lines = some records were refused (the registry names them on stderr);
-# rc != 0 with NO line = the registry itself could not be read (an untrusted dir, a missing script): nothing judged
-listing=$(timeout --kill-after=2 30 bash "$REG" list 2>/dev/null); lrc=$?
-if [ "$lrc" -ne 0 ] && [ -z "$listing" ]; then
-  say fail "the lane registry could not be listed (lane-registry.sh list exit $lrc); no lane judged"
+# the lanes: this host's records. The registry's ONE partial answer is exit 1 after listing every record it accepts,
+# having named each refused one on stderr. Any other exit (a timeout, a crash), or an exit 1 that names no refused
+# record, is a listing that may be cut short: nothing is judged from it.
+errs=$(mktemp "${TMPDIR:-/tmp}/lane-transcript-errs.XXXXXX") || say fail "no temp file; no lane judged"
+listing=$(timeout --kill-after=2 30 bash "$REG" list 2>"$errs"); lrc=$?
+cat -- "$errs" >&2
+refused=$(sed -n 's#^lane-registry: .*/\([A-Za-z0-9_.-]*\)\.lane[ :].*refused$#\1#p' "$errs" | LC_ALL=C sort -u | paste -sd, - | sed 's/,/, /g')
+if [ "$lrc" -ne 0 ]; then
+  if [ -z "$listing" ]; then
+    say fail "the lane registry could not be listed (lane-registry.sh list exit $lrc); no lane judged"
+  elif [ "$lrc" -ne 1 ] || [ -z "$refused" ]; then
+    say fail "the lane registry listing did not finish (lane-registry.sh list exit $lrc); no lane judged"
+  fi
 fi
-refused=0; [ "$lrc" -eq 0 ] || refused=1
 
 if [ "$CHECK_LINE_JSON" = 1 ]; then
   items=$(mktemp "${TMPDIR:-/tmp}/lane-transcript-items.XXXXXX") || items=""
 fi
 row() { [ -z "$items" ] || printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$WARN_MB" "$FAIL_MB" "$4" >> "$items"; }
 
+# shown <bytes> <limit MB>: whole MB, or the bytes when rounding would print an over-limit size as the limit itself
+shown() { local mb=$(( ($1 + 500000) / 1000000 )); if [ "$mb" -gt "$2" ]; then echo "$mb MB"; else echo "$1 bytes"; fi; }
 total=0; over_fail=(); over_warn=(); unknown=(); best_mb=-1; best_lane=""
 while IFS=$'\t' read -r lane _ _ sid cwd _; do
   [ -n "$lane" ] || continue
@@ -105,6 +114,7 @@ while IFS=$'\t' read -r lane _ _ sid cwd _; do
       none)    why="no transcript of session $short" ;;
       many)    why="$TS_N transcripts of session $short in different project dirs" ;;
       link)    why="session $short: a symlink, not a plain file or unreadable" ;;
+      baddir)  why="session $short: its project dir is not this user's alone to write" ;;
       notreg)  why="session $short: not a regular file" ;;
       notmine) why="session $short: not this user's" ;;
       *)       why="session $short: could not be measured" ;;
@@ -112,18 +122,18 @@ while IFS=$'\t' read -r lane _ _ sid cwd _; do
     unknown+=("$lane ($why)"); row "$lane" "$sid" - unknown; continue
   fi
   b=$TS_BYTES; mb=$(( (b + 500000) / 1000000 ))
-  if [ "$b" -gt $((FAIL_MB * 1000000)) ]; then over_fail+=("$b $lane $mb"); row "$lane" "$sid" "$b" fail
-  elif [ "$b" -gt $((WARN_MB * 1000000)) ]; then over_warn+=("$b $lane $mb"); row "$lane" "$sid" "$b" warn
+  if [ "$b" -gt $((FAIL_MB * 1000000)) ]; then over_fail+=("$b $lane $(shown "$b" "$FAIL_MB")"); row "$lane" "$sid" "$b" fail
+  elif [ "$b" -gt $((WARN_MB * 1000000)) ]; then over_warn+=("$b $lane $(shown "$b" "$WARN_MB")"); row "$lane" "$sid" "$b" warn
   else row "$lane" "$sid" "$b" ok; fi
   if [ "$mb" -gt "$best_mb" ]; then best_mb=$mb; best_lane=$lane; fi
 done <<<"$listing"
 
 # "<lane> <MB> MB, …", largest first
-named() { [ "$#" -gt 0 ] || return 0; printf '%s\n' "$@" | sort -k1,1nr -k2,2 | awk '{ printf "%s%s %s MB", (NR > 1 ? ", " : ""), $2, $3 }'; }
+named() { [ "$#" -gt 0 ] || return 0; printf '%s\n' "$@" | sort -k1,1nr -k2,2 | awk '{ printf "%s%s %s %s", (NR > 1 ? ", " : ""), $2, $3, $4 }'; }
 # shellcheck disable=SC2034  # CHECK_LINE_ITEMS is read by check_line (scripts/lib/check-line.sh)
 [ -z "$items" ] || CHECK_LINE_ITEMS=$items
 
-ref=""; [ "$refused" = 0 ] || ref="; records refused by the registry (lane-registry.sh list names them)"
+ref=""; [ -z "$refused" ] || ref="; records refused by the registry: $refused"
 nf=${#over_fail[@]}; nw=${#over_warn[@]}; nu=${#unknown[@]}
 if [ "$nf" -gt 0 ] || [ "$nu" -gt 0 ]; then
   fact=""
@@ -138,6 +148,6 @@ fi
 if [ "$nw" -gt 0 ]; then
   say warn "$nw of $total lanes over the $WARN_MB MB warn limit: $(named "${over_warn[@]}") (fail over $FAIL_MB MB); rotate each at its next quiet point: $RUNBOOK$ref"
 fi
-[ "$refused" = 0 ] || say warn "$total lanes judged, none over the $WARN_MB MB warn limit$ref"
+[ -z "$refused" ] || say warn "$total lanes judged, none over the $WARN_MB MB warn limit$ref"
 [ "$total" -gt 0 ] || say ok "0 lanes registered on this host, warn over $WARN_MB MB, fail over $FAIL_MB MB"
 say ok "$total lanes, largest $best_mb MB ($best_lane), warn over $WARN_MB MB, fail over $FAIL_MB MB"

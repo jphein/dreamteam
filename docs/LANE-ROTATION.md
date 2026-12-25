@@ -50,9 +50,20 @@ with a rotation section) has:
 
 ## The procedure
 
-The OLD session runs steps 1 to 6 in its own pane, in the dreamteam checkout. Set these once:
+The OLD session runs steps 1 to 6 in its own pane, in the dreamteam checkout.
+
+**Panes and positions.** The record's `pane=` is a POSITION (`session:window.pane`), and so is `$LPANE`. `tmux
+swap-pane` moves a pane id (`%N`) together with its process: after step 5 the lane's position holds the new session,
+and the new session keeps `$NEWPANE` while the old one keeps the id it had. So a record is never given a `%N`, and
+anything that does hold a `%N` still reaches the process it named, not the lane's place.
+
+**Helpers.** `pane_claude`, `pane_sid`, `pane_position`, `unit_of` and `rotation_back` are in
+`scripts/lib/rotation.sh`. Each block below that calls one sources it, so it works for either session, in any shell.
+
+Set these once:
 
 ```bash
+. scripts/lib/rotation.sh
 : "${LANE:?set LANE to the name of this lane: its tmux session name and its registry name}"
 REC=$(bash scripts/lane-registry.sh get "$LANE") || echo "no record: stop"
 OLD=$(sed -n 's/^sid=//p' <<<"$REC"); LCWD=$(sed -n 's/^cwd=//p' <<<"$REC"); LPANE=$(sed -n 's/^pane=//p' <<<"$REC")
@@ -63,8 +74,6 @@ ACK="$LCWD/scratch/$LANE/rotation.ack"; mkdir -p "$(dirname "$ACK")"
 HANDOFF="$LCWD/scratch/$LANE/HANDOFF-rotation-$(date +%Y%m%d-%H%M).md"
 MBOX="$HOME/.local/state/agent-mail/$LANE.md"
 ```
-
-`pane_claude` and `pane_sid` are the helpers of `docs/LEAD-ROTATION.md` ("The procedure"), defined the same way here.
 
 **1. Long jobs first.** For each long job the old session started (background shells, monitors, waits on a gate):
 - let it finish, if it ends within the quiet window; or
@@ -88,6 +97,7 @@ bash scripts/lane-launch.sh "$LANE-next" --cwd "$LCWD" ${LMODEL:+--model "$LMODE
 **4. Probe it: it answers, and the registry has its id. Then stop reading mail.**
 
 ```bash
+. scripts/lib/rotation.sh
 for i in $(seq 60); do [ "$(cat "$ACK" 2>/dev/null)" = "$NONCE" ] && break; sleep 5; done
 cat "$ACK"; echo
 NEW=$(bash scripts/lane-registry.sh get "$LANE-next" | sed -n 's/^sid=//p'); echo "new ${NEW:0:8}"
@@ -104,13 +114,14 @@ From the mailbox line on, the old session starts no work and answers no mail.
 `<lane>-next:0.0`:
 
 ```bash
+. scripts/lib/rotation.sh
 tmux swap-pane -d -s "$LANE-next:0.0" -t "$LPANE"
 [ "$(tmux display -p -t "$LPANE" '#{pane_id}')" = "$NEWPANE" ] && echo "lane pane is the new pane"
 [ "$(pane_sid "$LPANE")" = "$NEW" ] && echo "lane pane runs the new id"
 [ "$(pane_sid "$LANE-next:0.0")" = "$OLD" ] && echo "$LANE-next runs the old id"
 ```
 
-Expected: all three lines. If any is missing, swap back with the same command and roll back.
+Expected: all three lines. If any is missing, roll back (below). Do not swap by hand: the rollback does the one reversal.
 
 **6. Write the new id into the lane's record, read it back, and hand over.** This is the old session's last act:
 
@@ -132,11 +143,12 @@ the swap, `<lane>-next` holds the NEW session. The guard refuses the kill unless
 `<lane>-next` does not:
 
 ```bash
+. scripts/lib/rotation.sh
 : "${LANE:?set LANE to the name of this lane}"
 NEW=$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^sid=//p'); LPANE=$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^pane=//p')
 NSID=$(pane_sid "$LPANE"); OSID=$(pane_sid "$LANE-next:0.0")
 if [ "$NSID" = "$NEW" ] && [ -n "$OSID" ] && [ "$OSID" != "$NEW" ]; then
-  tmux kill-session -t "$LANE-next" && echo "old session retired"
+  tmux kill-session -t "=$LANE-next" && echo "old session retired"
   bash scripts/lane-registry.sh forget "$LANE-next"
   bash scripts/lane-registry.sh alive "$LANE" && echo "$LANE alive"
 else echo "REFUSED: $LANE-next holds the new id, or the lane's pane does not: swap first"; fi
@@ -161,10 +173,13 @@ still write the record by hand. Nothing else will:
 - The hook does not fire again when the old window exits later. The record keeps pointing at the dead pane and the
   old id, and the boot relaunch would resume the OLD session.
 
-So, as the old session's last act (or the new session's first), with `NEWPANE` the new session's pane:
+So, as the old session's last act (or the new session's first), with `NEWAT` the tmux target of the new session's
+pane. The record takes its position, never its `%N`:
 
 ```bash
-bash scripts/lane-registry.sh record "$LANE" --sid "$NEW" --pane "$NEWPANE"
+. scripts/lib/rotation.sh
+: "${NEWAT:?set NEWAT to the tmux target of the new session}"
+bash scripts/lane-registry.sh record "$LANE" --sid "$NEW" --pane "$(pane_position "$NEWAT")"
 [ "$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^sid=//p')" = "$NEW" ] && echo "record ${NEW:0:8}"
 ```
 
@@ -173,12 +188,26 @@ bridge finds in the recorded pane.
 
 ## Rolling back
 
-- **Before step 5** (a probe failed, or anything else): `tmux kill-session -t "$LANE-next"`, then
-  `bash scripts/lane-registry.sh forget "$LANE-next"` and `rm -f "$ACK"`. The old session is still the lane and its
-  record was never changed; it picks its work back up and reads the mail from the mailbox line.
-- **After step 5, before step 7:** swap back (`tmux swap-pane -d -s "$LANE-next:0.0" -t "$LPANE"`), check with
-  `pane_sid` that the lane's pane runs `$OLD`, write `$OLD` back (`lane-registry.sh record "$LANE" --sid "$OLD"`), then
-  do all of the above. The old transcript is untouched throughout.
+One rollback, for a failure at any step up to step 7. The OLD session runs it, with `LANE`, `LPANE`, `OLD`, `NEW` and
+`ACK` still set from the steps above (`NEW` may be empty when the new session never registered):
+
+```bash
+. scripts/lib/rotation.sh
+if rotation_back "$LPANE" "$LANE-next:0.0" "$OLD" "$NEW"; then
+  bash scripts/lane-registry.sh record "$LANE" --sid "$OLD" --pane "$LPANE"
+  if [ "$(bash scripts/lane-registry.sh get "$LANE" | sed -n 's/^sid=//p')" = "$OLD" ]; then
+    echo "record ${OLD:0:8}"
+    tmux kill-session -t "=$LANE-next" 2>/dev/null
+    bash scripts/lane-registry.sh forget "$LANE-next"
+    rm -f -- "$ACK"
+  fi
+else echo "REFUSED: nothing retired, nothing rewritten"; fi
+```
+
+`rotation_back` swaps at most once (not at all when step 5 never ran) and reads both panes back before anything is
+retired. Expected: its line naming the old session, then `record <the old 8>`. The old session is the lane again; it
+picks its work back up and reads the mail from the mailbox line. The old transcript is untouched throughout. On
+`REFUSED`, leave both sessions running and ask the lead.
 
 ## What this procedure does not have yet
 
