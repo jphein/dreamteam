@@ -2,7 +2,7 @@
 # dreamteam — perturb-lane-workdir.sh (by hand, not under run.sh): each mutant of scripts/lib/lane_workdir.py must turn
 # tests/test-lane-workdir.sh red. A mutant that does not apply is reported as NOT APPLIED (it tests nothing).
 set -uo pipefail
-export PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
