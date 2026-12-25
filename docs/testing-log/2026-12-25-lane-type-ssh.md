@@ -1,6 +1,6 @@
 # lane-type.sh --host HOST (friction row 85a9828)
 
-Suite: `tests/test-lane-type-ssh.sh` (83 checks); mutants: `tests/perturb-lane-type-ssh.sh` (S1-S30c, S7 split per knob a-f, plus a do-nothing stand-in; all RED).
+Suite: `tests/test-lane-type-ssh.sh` (85 checks); mutants: `tests/perturb-lane-type-ssh.sh` (S1-S33, S7 split per knob a-f, plus a do-nothing stand-in; all RED).
 Source: friction row 85a9828 (a lead fed a lane on another host its orders with raw `ssh HOST tmux send-keys`; two orders sat typed-not-sent
 for about 50 min), assigned by Sen via realmwatch 2026-12-25.
 
@@ -12,3 +12,4 @@ the LANE_TYPE_* knobs are forwarded and validated; a bad host, session, control 
 Red first: on the previous `scripts/lane-type.sh` (before this change) 21 of 33 checks failed; the r1 fixtures (verdict bound to the session and operation, no unterminated line) failed 7 of 65 on the first head.
 The verdict is a complete stdout line for THIS session and the operation asked for, with remote exit 0; fixtures isolate each guard (stderr-only, verdict then exit 5/3, verdict then hang, hang ignoring TERM, unterminated, other session, session suffix, no pane id, exited: for a submit, submitted: for --exit). The remote login shell must be POSIX-sh compatible (checked with bash, dash, sh).
 NOT covered: a real ssh and a real remote tmux (the remote script is a stub here); the end-to-end run of the real script on a second host.
+The NUL check compares the DIGITS of both counts (a BSD-style padded count such as "      49" is a count; fixture: a padding wc stub, clean verdict exit 0, NUL verdict exit 3). S30b drops ONLY the exit status of the tr pipeline; S30 drops both statuses; the fixture that proves the status checks is wcnum (right count, then exit 1), not wcfail (a failing wc with no output is also refused by the numeric match).

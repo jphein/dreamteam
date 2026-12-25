@@ -73,10 +73,12 @@ sq() { local s=$1; printf "'%s'" "${s//\'/\'\\\'\'}"; }
 verdict_ok() {
   # bash `read` drops NUL bytes, which would let `(%7<NUL>)` read as `(%7)`: a stdout holding ANY NUL is not a verdict (checked on the bytes, never stripped)
   # (each count's own exit status is checked: a failing wc or tr must not read as two equal counts; pipefail is set at the top)
-  local nb_all nb_kept l rest re="^\(%[0-9]+\): $2: "
+  local nb_all nb_kept l rest re="^\(%[0-9]+\): $2: " nre='^[[:space:]]*([0-9]+)[[:space:]]*$'   # nre: a count as wc prints it (BSD wc pads)
   nb_all=$(wc -c < "$1") || return 1
   nb_kept=$(tr -d '\000' < "$1" | wc -c) || return 1
-  [[ "$nb_all" =~ ^[0-9]+$ ]] && [ "$nb_all" = "$nb_kept" ] || return 1           # the pane id is %digits and nothing else; the operation word is the one asked for
+  [[ "$nb_all" =~ $nre ]] || return 1; nb_all=${BASH_REMATCH[1]}      # the digits of BOTH counts, then compared
+  [[ "$nb_kept" =~ $nre ]] || return 1; nb_kept=${BASH_REMATCH[1]}
+  [ "$nb_all" = "$nb_kept" ] || return 1           # the pane id is %digits and nothing else; the operation word is the one asked for
   while IFS= read -r l; do                       # read fails on a last line with no newline, so an unterminated line is never tested
     [[ "$l" == "lane-type: $sess "* ]] || continue     # the session as a LITERAL prefix (no glob, no regex: dots in a name are dots)
     rest=${l#"lane-type: $sess "}

@@ -98,6 +98,13 @@ STUBPATH="$TMP/wcnum" run ok submitted --host HOST1 lane-a "hello"
 mkdir -p "$TMP/wcjunk"; printf '#!/bin/sh\necho junk\n' > "$TMP/wcjunk/wc"; chmod +x "$TMP/wcjunk/wc"
 STUBPATH="$TMP/wcjunk" run ok nulpane --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && ok "a wc that prints a non-number twice (equal strings) exits 0 itself: still exit 3" || bad "wcjunk: rc=$RC out=$OUT"
+# a BSD-style wc pads its count with leading spaces: a padded real count is still a count (r5), a NUL verdict still exit 3
+mkdir -p "$TMP/wcpad"; printf '#!/bin/sh\nn=$(%s "$@") || exit 1\nprintf "%%8s\\n" "$n"\n' "$REALWC" > "$TMP/wcpad/wc"; chmod +x "$TMP/wcpad/wc"
+STUBPATH="$TMP/wcpad" run ok submitted --host HOST1 lane-a "hello"
+[ "$RC" = 0 ] && ok "a wc that pads its count with spaces, clean verdict: exit 0" || bad "wcpad: rc=$RC err=$ERR"
+STUBPATH="$TMP/wcpad" run ok nulpane --host HOST1 lane-a "hello"
+[ "$RC" = 3 ] && ok "a padding wc, NUL verdict: exit 3" || bad "wcpad nul: rc=$RC"
+# (wcnum, not wcfail, is the fixture that proves the exit-status checks: a failing wc with no output is also refused by the numeric match)
 STUBPATH="$TMP/passthru" run ok submitted --host HOST1 lane-a "hello"
 [ "$RC" = 0 ] && ok "control: pass-through wc and tr stubs, a clean verdict: exit 0" || bad "passthru: rc=$RC err=$ERR"
 STUBPATH="$TMP/passthru" run ok nulpane --host HOST1 lane-a "hello"
