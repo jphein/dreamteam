@@ -126,10 +126,27 @@ muted_summary() {
   local n out=""; for n in "${!MUTED_CT[@]}"; do out="$out $n x${MUTED_CT[$n]}"; done
   echo "watch-once: muted $muted_total check-fail line(s) (${out# }); see scripts/watch-once.muted" >&2
 }
+# HELPER NOTES (friction row 75cbdaa, 12-25 10:28-11:05): sen-watch's stderr is part of this stream, so a helper's own
+# diagnostic arrives as a line. The check-fail follower's "check-fail-dedupe: ... left in place" note is printed at every
+# follower start; past the dedupe window it came back as a new line and ended five watches with an "event" that was only
+# that note. A line that STARTS "check-fail-dedupe: " is the helper speaking, not an event: printed on STDERR with
+# " (note)", never recorded as seen, counted in the exit summary. A line that quotes it (any prefix before it) is an event.
+note_total=0
+helper_note() {   # 0 (and counted, printed to stderr) when the line is a helper's own diagnostic
+  case "$1" in
+    "check-fail-dedupe: "*) printf '%s (note)\n' "$1" >&2; note_total=$((note_total + 1)); return 0 ;;
+  esac
+  return 1
+}
+note_summary() {
+  [ "$note_total" -gt 0 ] || return 0
+  echo "watch-once: $note_total helper note line(s) (check-fail-dedupe) went to stderr; none ended the watch" >&2
+}
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   muted_line "$line" && continue
+  helper_note "$line" && continue
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
@@ -182,6 +199,7 @@ if running "$wpid"; then   # only while the wrapper itself runs (its pid is its 
   kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null
 fi
 muted_summary
+note_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1
