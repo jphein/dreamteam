@@ -105,6 +105,8 @@ JSON
   # pr-merge.sh's Sen-stamp gate (#457) reads the PR's file list by head sha: one ordinary file, no sensitive path, so
   # this suite keeps testing the CI gate and the merge path; the stamp gate has its own suite (test-pr-merge-stamp.sh)
   fixture "GET_repos_o_r_compare_$7...$2" <<< '{"files":[{"filename":"README.md"}]}'
+  # the commit messages, read for closing keywords before a merge (Flow b4fe66c2; tests/test-pr-merge-closing.sh)
+  fixture "GET_repos_o_r_pulls_$1_commits" <<< '[{"commit":{"message":"a change"}}]'
   # and Sen's stamp at that head: every merge through pr-merge.sh needs one (Flow 696adf23)
   fixture "GET_repos_o_r_issues_$1_comments" <<< "[{\"author_association\":\"OWNER\",\"body\":\"sen-stamp: $2\"}]"
 }
