@@ -18,13 +18,18 @@
 # The 10 s is the rule proven on a loaded host (2026-12-25): a CPU-time rule counted waiters as working, because a
 # waiter's helpers (ps, grep, date, python3 reading a ticket) burn CPU; they live milliseconds to seconds, a payload has
 # run 10 s. Age is read from /proc: uptime less the process's start time (field 22 of /proc/PID/stat, in clock ticks).
-#   - the ssh of a --host run (an ssh whose command names heavy-run.sh): its job runs, and is metered, on the far host.
-#     Any other ssh a job starts counts.
+#   - the ssh of a --host run (an ssh whose REMOTE COMMAND runs heavy-run.sh: `bash .../heavy-run.sh` or `exec bash
+#     .../heavy-run.sh`, as --host sends it): its job runs, and is metered, on the far host. Any other ssh a job
+#     starts counts, one that only mentions heavy-run.sh (in an option, a file name, an argument) too.
+# A HEURISTIC FOR A COOPERATING FLEET (xreview r1 of #681, item 5): the meter reads command lines, which a process sets
+# itself, so a payload that names itself sleep, flock or heavy-run.sh is not seen, and an idle old process is counted.
+# It is a count of how the fleet's own jobs look, never a security boundary. Admission does not depend on it seeing a
+# NEW payload: the settle record (heavy-run.sh, ADMISSION CAP) keeps the next start out for the settle window anyway.
 # Not counted: a heavy job that runs outside a heavy-run unit (an attached run, plain ssh); the load sees it.
 #
-# Exit: 0 read · 3 cannot read (systemctl failed, no load, no nproc, a cgroup that exists but cannot be read; one line on
-# stderr says what; nothing on stdout) · 22 usage. A unit that went away between the list and the look (no cgroup)
-# is not payload.
+# Exit: 0 read · 3 cannot read (systemctl list-units or a unit's show failed, no load, no nproc, a cgroup, cmdline or stat
+# that is still there but cannot be read; one line on stderr says what; nothing on stdout) · 22 usage. A unit that went
+# away between the list and the look (an empty ControlGroup, no cgroup dir) and a process that exited are not payload.
 # Seams (tests): HEAVY_RUN_SYSTEMCTL (the systemctl command), HEAVY_RUN_CGROOT (default /sys/fs/cgroup), HEAVY_RUN_PROC
 # (default /proc: its PID/cmdline, PID/stat and uptime, the clock), HEAVY_RUN_LOADAVG (default /proc/loadavg),
 # HEAVY_RUN_NPROC (a number; default nproc), HEAVY_RUN_CLK_TCK (default getconf CLK_TCK).
@@ -61,11 +66,28 @@ while read -r u _; do
   [[ "$u" =~ ^heavy-run-[A-Za-z0-9_.@:-]+\.service$ ]] && units+=("$u")
 done <<< "$list"
 
+# sshrun: the ssh in A runs heavy-run.sh as its REMOTE COMMAND (the words after the destination, joined as ssh joins
+# them): `bash .../heavy-run.sh` or `exec bash .../heavy-run.sh` at a command start, as heavy-run --host sends it. A
+# mention anywhere else (an option's value such as -o ProxyCommand=..., a file name, an argument) is not enough.
+sshrun() {
+  local i=1 n=${#A[@]} c re='(^|[;&|[:space:]])(exec[[:space:]]+)?bash[[:space:]]+([^[:space:]]*/)?heavy-run\.sh([[:space:]]|$)'
+  while [ "$i" -lt "$n" ]; do   # options: those that take a value skip it (ssh(1)); -- ends them
+    case "${A[$i]}" in
+      --) i=$((i + 1)); break ;;
+      -[BbcDEeFIiJLlmOoPpQRSWw]) i=$((i + 2)) ;;
+      -*) i=$((i + 1)) ;;
+      *) break ;;
+    esac
+  done
+  [ "$((i + 1))" -lt "$n" ] || return 1   # no destination, or no command after it
+  c="${A[*]:$((i + 1))}"
+  [[ "$c" =~ $re ]]
+}
 waiter() {   # the argv in A: one of heavy-run's own waiting processes (see the header)?
   local b0=${A[0]##*/} i s
   case "$b0" in
     sleep|flock|heavy-run.sh|heavy-run-meter.sh) return 0 ;;
-    ssh) for s in "${A[@]:1}"; do [[ "$s" != *heavy-run.sh* ]] || return 0; done ;;   # a --host run's ssh: its job is the far host's
+    ssh) sshrun && return 0 ;;   # a --host run's ssh: its job is the far host's
     bash|sh|dash)
       [ "${A[1]:-}" = -c ] && [[ "${A[2]:-}" == *'heavy-run: unit '* ]] && return 0
       for ((i = 1; i < ${#A[@]}; i++)); do   # the script operand: the first word that is no option
@@ -76,26 +98,30 @@ waiter() {   # the argv in A: one of heavy-run's own waiting processes (see the 
   esac
   return 1
 }
-working() {   # $1 a cgroup dir: does it (or one below it) hold a payload process?
-  local f pid st f22 A
+# working <cgroup dir>: does it (or one below it) hold a payload process? An object that is GONE (a cgroup removed, a
+# process that exited during the look) is not payload; one that is still there but cannot be read is unknown, and
+# unknown is cant (exit 3: heavy-run counts it as over), never idle (xreview r1 of #681, item 3). cat, not read, reads
+# cgroup.procs: read gives the same status for an error after the open as for the end of the file.
+working() {
+  local f pid pids st f22 A
   for f in "$1"/cgroup.procs "$1"/**/cgroup.procs; do
-    [ -r "$f" ] || { [ -d "$1" ] || return 1; cant "$f"; }   # a unit that ended during the look is not payload
-    while read -r pid; do
-      [[ "$pid" =~ ^[0-9]{1,9}$ ]] || continue
-      mapfile -d '' -t A < "$PROC/$pid/cmdline" 2>/dev/null || continue   # gone since the list
+    pids=$(cat -- "$f" 2>/dev/null) || { [ ! -d "${f%/*}" ] || cant "$f"; continue; }   # its cgroup gone: not payload
+    for pid in $pids; do
+      [[ "$pid" =~ ^[0-9]{1,9}$ ]] || cant "$f (not a pid list)"
+      { mapfile -d '' -t A < "$PROC/$pid/cmdline"; } 2>/dev/null || { [ ! -e "$PROC/$pid" ] || cant "$PROC/$pid/cmdline"; continue; }
       [ "${#A[@]}" -gt 0 ] || continue                                    # a zombie or a kernel thread
       waiter && continue
-      st=$(cat "$PROC/$pid/stat" 2>/dev/null) || continue
+      st=$(cat -- "$PROC/$pid/stat" 2>/dev/null) || { [ ! -e "$PROC/$pid" ] || cant "$PROC/$pid/stat"; continue; }
       st=${st##*) }; read -r -a f22 <<< "$st"
-      [[ "${f22[19]:-}" =~ ^[0-9]{1,20}$ ]] || continue
+      [[ "${f22[19]:-}" =~ ^[0-9]{1,20}$ ]] || cant "$PROC/$pid/stat (no start time)"
       [ $((up_cs - 10#${f22[19]} * 100 / tck)) -ge "$MINAGE_CS" ] && return 0
-    done < "$f" 2>/dev/null
+    done
   done
   return 1
 }
 payload=0; out=()
 for u in "${units[@]}"; do
-  cg=$("$SYSTEMCTL" --user show -p ControlGroup --value "$u" 2>/dev/null) || cg=""
+  cg=$("$SYSTEMCTL" --user show -p ControlGroup --value "$u" 2>/dev/null) || cant "systemctl --user show $u"   # unknown, never idle; an empty value: the unit is gone
   w=false
   if [ -n "$cg" ] && [ -d "$CGROOT$cg" ] && working "$CGROOT$cg"; then w=true; payload=$((payload + 1)); fi
   out+=("$u" "$w")

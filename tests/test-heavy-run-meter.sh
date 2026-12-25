@@ -13,6 +13,7 @@ R="$(cd "$(dirname "$0")/.." && pwd)"; M="$R/scripts/heavy-run-meter.sh"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+unset STUB_SC_FAIL STUB_SHOW_FAIL STUB_SLEEP_REAL HEAVY_RUN_CAPPED   # never the caller's (xreview r1 of #681, item 7)
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-hr-meter.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 trap 'rm -rf -- "$T"' EXIT
 [ -f "$M" ] || { echo "FAIL: no $M"; echo "test-heavy-run-meter: 0 passed, 1 failed"; exit 1; }
@@ -25,6 +26,7 @@ cat > "$T/sb/systemctl" <<'EOF'
 [ -z "${STUB_SC_FAIL:-}" ] || exit 1
 case " $* " in
   *" list-units "*) cat "$STUB_DIR/units" 2>/dev/null; exit 0 ;;
+  *" show "*" ${STUB_SHOW_FAIL:-none} ") exit 1 ;;
   *" show "*) u=${*: -1}; cat "$STUB_DIR/cg.$u" 2>/dev/null; exit 0 ;;
 esac
 exit 1
@@ -120,6 +122,40 @@ if ! cat "$T/cg/app.slice/$U1/cgroup.procs" >/dev/null 2>&1; then
   run; [ $rc -eq 3 ] && ok "a cgroup that exists but cannot be read: 3" || bad "unreadable cgroup: rc $rc '$out'"
 else ok "unreadable cgroup: skipped (root reads anything)"; fi
 chmod 644 "$T/cg/app.slice/$U1/cgroup.procs"
+
+# 10. unknown is not idle (xreview r1 of #681, item 3): a unit's own show failing, a cgroup.procs whose read fails after
+#     the open, an unreadable cmdline or stat of a process that is still there: 3. A process gone since the list: idle.
+reset; unit $U1; unit $U2; proc $U2 60 make
+STUB_SHOW_FAIL=$U1 run; [ $rc -eq 3 ] && [ -z "$out" ] && grep -q "cannot read: systemctl --user show $U1" "$T/err" && ok "meter: show fails for one unit: 3, not idle" || bad "show fail: rc $rc '$out' $(cat "$T/err")"
+reset; unit $U1; rm -f "$T/cg/app.slice/$U1/cgroup.procs"; mkdir "$T/cg/app.slice/$U1/cgroup.procs"
+run; [ $rc -eq 3 ] && [ -z "$out" ] && ok "meter: cgroup.procs passes -r but its read fails: 3" || bad "read after check: rc $rc '$out' $(cat "$T/err")"
+reset; unit $U1; echo 4242 >> "$T/cg/app.slice/$U1/cgroup.procs"
+run; [ $rc -eq 0 ] && [ "$out" = "payload=0 load=3.25 nproc=8" ] && ok "meter: a pid gone since the list (no /proc entry): idle, rc 0" || bad "vanished pid: rc $rc '$out' $(cat "$T/err")"
+reset; unit $U1; proc $U1 60 make; chmod 000 "$T/proc/$NEXTPID/cmdline"
+if ! cat "$T/proc/$NEXTPID/cmdline" >/dev/null 2>&1; then
+  run; [ $rc -eq 3 ] && grep -q 'cannot read: .*cmdline' "$T/err" && ok "meter: a live process's cmdline unreadable: 3" || bad "cmdline unreadable: rc $rc '$out' $(cat "$T/err")"
+else ok "meter: cmdline unreadable: skipped (root reads anything)"; fi
+chmod 644 "$T/proc/$NEXTPID/cmdline"
+reset; unit $U1; proc $U1 60 make; chmod 000 "$T/proc/$NEXTPID/stat"
+if ! cat "$T/proc/$NEXTPID/stat" >/dev/null 2>&1; then
+  run; [ $rc -eq 3 ] && grep -q 'cannot read: .*stat' "$T/err" && ok "meter: a live process's stat unreadable: 3" || bad "stat unreadable: rc $rc '$out' $(cat "$T/err")"
+else ok "meter: stat unreadable: skipped (root reads anything)"; fi
+chmod 644 "$T/proc/$NEXTPID/stat"
+
+# 11. the ssh exclusion is an ssh whose REMOTE COMMAND runs heavy-run.sh (xreview r1 of #681, item 5); a mention
+#     elsewhere (an option's value, an argument) counts as payload
+reset; unit $U1; unit $U2; unit $U3
+proc $U1 900 ssh -o 'ProxyCommand=bash /x/heavy-run.sh' hostb make -j8
+proc $U2 900 ssh hostb cat /x/scripts/heavy-run.sh
+proc $U3 900 ssh -p 22 hostb 'cd -- /w && bash /x/scripts/heavy-run.sh --probe'
+run --json
+case $out in *"\"unit\":\"$U1\",\"payload\":true"*) ok "meter: ssh naming heavy-run.sh only in an option: payload" ;; *) bad "ssh option mention: $out" ;; esac
+case $out in *"\"unit\":\"$U2\",\"payload\":true"*) ok "meter: ssh whose command only reads heavy-run.sh: payload" ;; *) bad "ssh cat mention: $out" ;; esac
+case $out in *"\"unit\":\"$U3\",\"payload\":false"*) ok "meter: ssh -p 22 whose command runs bash .../heavy-run.sh: not payload" ;; *) bad "ssh bash heavy-run: $out" ;; esac
+# an option's value is skipped, not read as the destination: ssh -i KEY HOST CMD to a host named bash runs
+# /x/heavy-run.sh with no bash before it: payload
+reset; unit $U1; proc $U1 900 ssh -i key bash /x/scripts/heavy-run.sh --wait 60
+run; [ "$out" = "payload=1 load=3.25 nproc=8" ] && ok "meter: ssh -i key bash /x/heavy-run.sh (host bash): payload (the option's value skipped)" || bad "ssh -i value: '$out'"
 
 # 9. usage
 run --bogus; [ $rc -eq 22 ] && ok "a bad argument: 22" || bad "usage: rc $rc"

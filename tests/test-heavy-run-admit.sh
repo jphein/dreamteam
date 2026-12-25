@@ -23,9 +23,11 @@ BGS=()
 cleanup() { local p; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 mkdir -p -- "$T/cwd" "$T/home/.cache" "$T/sb" "$T/cg" "$T/proc" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
-REAL_SLEEP=$(type -P sleep); export REAL_SLEEP
+REAL_SLEEP=$(type -P sleep); REAL_DATE=$(type -P date); REAL_FLOCK=$(type -P flock); REAL_ENV=$(type -P env); export REAL_SLEEP REAL_DATE REAL_FLOCK REAL_ENV
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO \
-  HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_ADMIT_POLL HEAVY_RUN_ADMIT_SETTLE HEAVY_RUN_ADMIT_LOCK HEAVY_RUN_METER HEAVY_RUN_SSH
+  HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_ADMIT_POLL HEAVY_RUN_ADMIT_SETTLE HEAVY_RUN_ADMIT_LOCK HEAVY_RUN_METER HEAVY_RUN_SSH \
+  HEAVY_RUN_CAPPED HEAVY_RUN_PROC HEAVY_RUN_CGROOT STUB_SC_FAIL STUB_SHOW_FAIL STUB_SLEEP_REAL STUB_SLEEP_ALLREAL STUB_ON_SLEEP \
+  STUB_SLOW_LAUNCH STUB_SLOW_DATE STUB_SLOW_DATE_TAG STUB_FLOCK_SLOW_AT STUB_FLOCK_SLOW_SECS STUB_FLOCK_TAG SPAWNLOG   # never the caller's (xreview r1 of #681, item 7)
 export HOME="$T/home" HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1 HEAVY_RUN_QPOLL_MIN=1 HEAVY_RUN_SLOTS=1 HEAVY_RUN_MEM_FLOOR_MB=0 \
   HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json HEAVY_RUN_HOSTS="gate-a gate-b" HEAVY_RUN_LANE_HOSTS="" \
   HEAVY_RUN_SMALL_WARN=0 HEAVY_RUN_JOBLOG="$T/jobs.log" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_LONG_LOCK="$T/long"
@@ -48,13 +50,37 @@ cat > "$T/sb/sleep" <<'EOF'
 echo "$*" >> "$STUB_DIR/sleeplog"
 [ -z "${SPAWNLOG:-}" ] || echo "sleep $*" >> "$SPAWNLOG"
 [ -z "${STUB_SLEEP_REAL:-}" ] || exec "$REAL_SLEEP" "$STUB_SLEEP_REAL"   # section 16: a short real nap for any request
+[ -z "${STUB_SLEEP_ALLREAL:-}" ] || exec "$REAL_SLEEP" "$@"              # section 10: real time, as asked
 [ -z "${STUB_ON_SLEEP:-}" ] || bash -c "$STUB_ON_SLEEP"
 case $1 in ''|*[!0-9.]*) exec "$REAL_SLEEP" "$@" ;; esac
 awk -v s="$1" 'BEGIN { exit !(s >= 5) }' && exit 0
 exec "$REAL_SLEEP" "$@"
 EOF
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/sb/df"   # lane-tmp-run asks df for the fs type; the temp dir is a tmpfs
-chmod +x "$T/sb/systemctl" "$T/sb/sleep" "$T/sb/df"
+# env: STUB_SLOW_LAUNCH makes heavy-run's signal probe (before the job's launch) take that long, and says it started
+cat > "$T/sb/env" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${STUB_SLOW_LAUNCH:-}" ] && [ "$*" = "--default-signal=HUP,INT true" ]; then : > "$STUB_DIR/probing"; "$REAL_SLEEP" "$STUB_SLOW_LAUNCH"; fi
+exec "$REAL_ENV" "$@"
+EOF
+chmod +x "$T/sb/systemctl" "$T/sb/sleep" "$T/sb/df" "$T/sb/env"
+# section 18 only (on PATH for two runs): a date slow ONCE on the submit-time format, a flock slow on its Nth call
+mkdir -p "$T/sb2"
+cat > "$T/sb2/date" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${STUB_SLOW_DATE:-}" ] && [ "$*" = "+%Y-%m-%dT%H:%M:%S%z" ] && [ ! -e "$STUB_DIR/slowdate.$STUB_SLOW_DATE_TAG" ]; then
+  : > "$STUB_DIR/slowdate.$STUB_SLOW_DATE_TAG"; "$REAL_SLEEP" "$STUB_SLOW_DATE"; fi
+exec "$REAL_DATE" "$@"
+EOF
+cat > "$T/sb2/flock" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${STUB_FLOCK_SLOW_AT:-}" ]; then
+  c=$(( $(cat "$STUB_DIR/flockn.$STUB_FLOCK_TAG" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$STUB_DIR/flockn.$STUB_FLOCK_TAG"
+  [ "$c" != "$STUB_FLOCK_SLOW_AT" ] || "$REAL_SLEEP" "$STUB_FLOCK_SLOW_SECS"
+fi
+exec "$REAL_FLOCK" "$@"
+EOF
+chmod +x "$T/sb2/date" "$T/sb2/flock"
 export PATH="$T/sb:$PATH" STUB_DIR="$T" HEAVY_RUN_SYSTEMCTL="$T/sb/systemctl" HEAVY_RUN_CGROOT="$T/cg" HEAVY_RUN_PROC="$T/proc" \
   HEAVY_RUN_LOADAVG="$T/loadavg" HEAVY_RUN_NPROC=8 HEAVY_RUN_CLK_TCK=100
 echo "1000.00 4000.00" > "$T/proc/uptime"
@@ -117,6 +143,18 @@ reset; setload 50.00; export STUB_ON_SLEEP="echo '1.00 1 1 1/1 1' > '$T/loadavg'
 hr --wait 2 --who a5b -- touch "$T/ran"
 [ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "the load falls only at the deadline: 75, CMD not run" || bad "late reading ran: rc $rc $(cat "$T/err")"
 
+# the deadline after a reading (xreview r1 of #681, item 2): a meter that is slow but reads under the cap, returning
+# after --wait, runs nothing; the meter is bounded by the time left; --wait 0's one first reading keeps its time
+printf '#!/usr/bin/env bash\n"$REAL_SLEEP" "${SLOWM:-3}"\necho "payload=0 load=1.00 nproc=8"\n' > "$T/slowmeter.sh"
+# a time limit that did not fire (sb3/timeout runs the command whole): the re-check after the reading is what stops it
+mkdir -p "$T/sb3"; printf '#!/usr/bin/env bash\n[ "$1" != -k ] || shift 2\nshift\nexec "$@"\n' > "$T/sb3/timeout"; chmod +x "$T/sb3/timeout"
+reset; PATH="$T/sb3:$PATH" SLOWM=3 HEAVY_RUN_METER="$T/slowmeter.sh" hr --wait 1 --who a5c -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && grep -q 'came at or after the 1s deadline' "$T/err" && ok "slow-successful-meter: an under reading that returns after --wait: 75, CMD not run" || bad "slow meter ran late: rc $rc $(cat "$T/err")"
+reset; t0=$SECONDS; SLOWM=40 HEAVY_RUN_METER="$T/slowmeter.sh" hr --wait 2 --who a5d -- touch "$T/ran"; el=$((SECONDS - t0))
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && [ "$el" -lt 10 ] && ok "meter-bounded: a 40 s meter under --wait 2 is cut at the deadline (${el}s), 75" || bad "meter bound: rc $rc ${el}s $(cat "$T/err")"
+reset; SLOWM=2 HEAVY_RUN_METER="$T/slowmeter.sh" hr --wait 0 --who a5e -- touch "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "control: --wait 0's first reading may take its time (2 s) and run" || bad "--wait 0 slow meter: rc $rc $(cat "$T/err")"
+
 # 6. --wait 0 over the cap: 75 at once
 reset; working 6; hr --wait 0 --who a6 -- touch "$T/ran"
 [ $rc -eq 75 ] && [ ! -e "$T/ran" ] && grep -q 'not waiting (--wait 0)' "$T/err" && [ "$(sleeps)" = 0 ] && ok "--wait 0 over: 75 at once, said, no sleep" || bad "--wait 0: rc $rc $(cat "$T/err")"
@@ -167,7 +205,8 @@ d=$(sed -n 's/.*HEAVY_RUN_MAX_PAYLOAD:-\([0-9]*\)}.*/\1/p; s/.*HEAVY_RUN_ADMIT_P
 # bad knobs: 22, CMD not run (a --host run before any ssh)
 reset
 for kv in HEAVY_RUN_MAX_LOAD=x HEAVY_RUN_MAX_LOAD=1.2.3 HEAVY_RUN_MAX_LOAD=-1 HEAVY_RUN_MAX_LOAD=1.2345 HEAVY_RUN_MAX_PAYLOAD=a \
-  HEAVY_RUN_MAX_PAYLOAD=1.5 HEAVY_RUN_MAX_PAYLOAD=1000 HEAVY_RUN_ADMIT_POLL=abc HEAVY_RUN_ADMIT_SETTLE=x HEAVY_RUN_MAX_HOLD=abc HEAVY_RUN_MAX_HOLD=1e3; do
+  HEAVY_RUN_MAX_PAYLOAD=1.5 HEAVY_RUN_MAX_PAYLOAD=1000 HEAVY_RUN_ADMIT_POLL=abc HEAVY_RUN_ADMIT_SETTLE=x HEAVY_RUN_ADMIT_SETTLE=1 \
+  HEAVY_RUN_ADMIT_SETTLE=9 HEAVY_RUN_ADMIT_SETTLE=05 HEAVY_RUN_MAX_HOLD=abc HEAVY_RUN_MAX_HOLD=1e3; do
   env "$kv" bash "$S" --wait 5 -- touch "$T/ran" 2> "$T/err"; rc=$?
   [ $rc -eq 22 ] && [ ! -e "$T/ran" ] && grep -q "${kv%%=*}" "$T/err" && ok "$kv: 22, named, CMD not run" || bad "$kv: rc $rc $(cat "$T/err")"
 done
@@ -178,24 +217,55 @@ ln -s "$T/elsewhere" "$T/alink"
 HEAVY_RUN_ADMIT_LOCK="$T/alink" hr --wait 5 -- touch "$T/ran"
 [ $rc -eq 22 ] && [ ! -e "$T/ran" ] && [ ! -e "$T/elsewhere" ] && ok "a symlinked admission lock: 22, not followed" || bad "admit lock link: rc $rc $(cat "$T/err")"
 
-# 10. the settle: a sleep of ours holds the admission lock past the start; the job never holds it; two runs released
-#     together start a settle apart
-reset
-HEAVY_RUN_ADMIT_SETTLE=3 hr --wait 30 -- bash -c 'readlink /proc/$$/fd/8 > "$0"; exit 0' "$T/fd8"
-[ $rc -eq 0 ] && ! flock -n "$ALOCK" true && ok "settle: the admission lock is still held after the run returned" || bad "settle: lock free at once (rc $rc)"
+# 10. the settle record (xreview r1 of #681, item 1): under the cap the run writes its start time to the admission
+#     lock's .start file, at admission and again right after the launch, holding the lock between the two; the next
+#     admitter waits until that time plus HEAVY_RUN_ADMIT_SETTLE before it reads the meter. No helper holds the lock;
+#     the job never gets fd 8.
+reset; rm -f "$ALOCK.start"
+t0us=$(( $(date +%s%N) / 1000 ))
+HEAVY_RUN_ADMIT_SETTLE=10 hr --wait 30 -- bash -c 'readlink /proc/$$/fd/8 > "$0"; exit 0' "$T/fd8"
+rec=$(cat "$ALOCK.start" 2>/dev/null)
+[ $rc -eq 0 ] && [[ "$rec" =~ ^[0-9]+$ ]] && [ "$rec" -ge "$t0us" ] && ok "settle: the run wrote its start time to the record" || bad "settle record: rc $rc '$rec' $(cat "$T/err")"
 [ ! -s "$T/fd8" ] && ok "the job holds no fd 8 (the admission lock)" || bad "job got fd 8: $(cat "$T/fd8")"
-for _i in $(seq 1 100); do flock -n "$ALOCK" true && break; "$REAL_SLEEP" 0.1; done
-flock -n "$ALOCK" true && ok "settle: the lock frees after about 3 s" || bad "settle: lock never freed"
-reset; rm -f "$T/t1" "$T/t2"
-export HEAVY_RUN_SLOTS=2
-HEAVY_RUN_ADMIT_SETTLE=3 bash "$S" --wait 60 --who r1 -- bash -c "date +%s.%N > '$T/t1'" 2>/dev/null & BGS+=($!)
-HEAVY_RUN_ADMIT_SETTLE=3 bash "$S" --wait 60 --who r2 -- bash -c "date +%s.%N > '$T/t2'" 2>/dev/null & BGS+=($!)
-wait; BGS=()
+flock -n "$ALOCK" true && ok "settle: no helper holds the admission lock once the run is over" || bad "settle: the admission lock is still held"
+# a second start inside the window waits for the rest of it, said, then runs (the stand-in sleep: at once)
+rm -f "$T/sleeplog"
+HEAVY_RUN_ADMIT_SETTLE=10 hr --wait 30 --who s2 -- touch "$T/ran"
+w=$(awk '$1 >= 1 && $1 <= 10' "$T/sleeplog" 2>/dev/null | head -n 1)
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && [ -n "$w" ] && grep -q 'admission: the last start on this host was under 10s ago; waiting' "$T/err" \
+  && ok "settle: a start inside the window waits the rest of it (${w}s), said, then runs" || bad "settle wait: rc $rc sleeps '$(cat "$T/sleeplog" 2>/dev/null)' $(cat "$T/err")"
+# --wait 0 inside the window: 75 at once
+rm -f "$T/ran"; HEAVY_RUN_ADMIT_SETTLE=10 hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && grep -q 'not waiting (--wait 0)' "$T/err" && ok "settle: --wait 0 inside the window: 75, CMD not run" || bad "settle --wait 0: rc $rc $(cat "$T/err")"
+# a record from the future (the clock went back) holds one settle at most (--wait 20: a record that held forever ends in 75)
+reset; echo $(( $(date +%s%N) / 1000 + 3600000000 )) > "$ALOCK.start"
+HEAVY_RUN_ADMIT_SETTLE=10 hr --wait 20 -- touch "$T/ran"
+big=$(awk '$1 > 10.000001' "$T/sleeplog" 2>/dev/null | head -n 1)
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && [ -z "$big" ] && ok "settle: a record an hour ahead waits one settle at most, then runs" || bad "future record: rc $rc sleeps '$(cat "$T/sleeplog" 2>/dev/null)'"
+rm -f "$ALOCK.start"
+# Sen 06:43 (a) settle-slow-launch: a slow launch must not let a second admission in inside the window. Run A's launch
+# takes 12 s, longer than the settle (its env probe, before the job); run B arrives meanwhile. Real time here
+# (STUB_SLEEP_ALLREAL): B's job must start at least a settle (10 s) after A's job, never a settle after A's admission
+# (and never before A's job: a lock let go at admission would let B read the meter while A is still launching).
+reset; rm -f "$T/t1" "$T/t2" "$T/probing"; export HEAVY_RUN_SLOTS=2
+STUB_SLEEP_ALLREAL=1 STUB_SLOW_LAUNCH=12 HEAVY_RUN_ADMIT_SETTLE=10 bash "$S" --wait 60 --who sa -- bash -c "date +%s.%N > '$T/t1'" 2>/dev/null & A=$!; BGS+=($A)
+for _i in $(seq 1 100); do [ -e "$T/probing" ] && break; "$REAL_SLEEP" 0.05; done
+STUB_SLEEP_ALLREAL=1 HEAVY_RUN_ADMIT_SETTLE=10 bash "$S" --wait 60 --who sb -- bash -c "date +%s.%N > '$T/t2'" 2>/dev/null & B=$!; BGS+=($B)
+wait $A $B 2>/dev/null; BGS=()
 if [ -s "$T/t1" ] && [ -s "$T/t2" ]; then
-  gap=$(awk -v a="$(cat "$T/t1")" -v b="$(cat "$T/t2")" 'BEGIN { d = a - b; if (d < 0) d = -d; printf "%.1f", d }')
-  awk -v g="$gap" 'BEGIN { exit !(g >= 2.5) }' && ok "two runs released together start a settle apart (${gap}s)" || bad "two starts ${gap}s apart (settle 3)"
-else bad "two settle runs: one did not run"; fi
-export HEAVY_RUN_SLOTS=1
+  gap=$(awk -v a="$(cat "$T/t1")" -v b="$(cat "$T/t2")" 'BEGIN { printf "%.1f", b - a }')
+  awk -v g="$gap" 'BEGIN { exit !(g >= 9.5) }' && ok "settle-slow-launch: a second start waits a settle from the slow launch (${gap}s)" || bad "settle-slow-launch: the second job started ${gap}s after the first (settle 10)"
+else bad "settle-slow-launch: a run did not run ($(cat "$T/t1" 2>/dev/null) / $(cat "$T/t2" 2>/dev/null))"; fi
+# settle-record-outlives-wrapper: run A's whole process group is killed after admission (in its slow launch); the record
+# still keeps run B out for the window (a helper sleep in A's group would have died with it)
+reset; rm -f "$T/probing" "$ALOCK.start"
+STUB_SLOW_LAUNCH=4 HEAVY_RUN_ADMIT_SETTLE=10 setsid bash "$S" --wait 60 --who sk -- touch "$T/ranA" 2>/dev/null & A=$!; BGS+=($A)
+for _i in $(seq 1 100); do [ -e "$T/probing" ] && break; "$REAL_SLEEP" 0.05; done
+kill -KILL -- "-$A" 2>/dev/null; wait $A 2>/dev/null; BGS=()
+HEAVY_RUN_ADMIT_SETTLE=10 hr --wait 60 --who sk2 -- touch "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && [ ! -e "$T/ranA" ] && grep -q 'waiting .*for it to show in the meter' "$T/err" \
+  && ok "settle-record-outlives-wrapper: A killed after admission, B still waits out A's window" || bad "record outlives wrapper: rc $rc ranA=$([ -e "$T/ranA" ] && echo y) $(cat "$T/err")"
+export HEAVY_RUN_SLOTS=1; rm -f "$ALOCK.start"
 
 # 11. --host carries HEAVY_RUN_MAX_HOLD, HEAVY_RUN_MAX_LOAD and HEAVY_RUN_MAX_PAYLOAD; a stub ssh drops them from the
 #     environment (as ssh does) and logs the command; the far job prints what it sees
@@ -320,20 +390,26 @@ bad_naps=$(grep '^sleep ' "$T/spawn.log" | awk '$2 < 30' | head -n 3 | tr '\n' '
 spywait HEAVY_RUN_QPOLL=2
 bad_naps=$(grep '^sleep ' "$T/spawn.log" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
 [ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.log")" -ge 1 ] && ok "HEAVY_RUN_QPOLL=2 still naps 30 s (the floor)" || bad "16 QPOLL=2 naps: $bad_naps"
-d=$(sed -n 's/.*HEAVY_RUN_QPOLL:-\([0-9]*\)}.*/\1/p; s/.*HEAVY_RUN_QPOLL_MIN:-\([0-9]*\)}.*/\1/p' "$S" | tr '\n' ' ')
-[ "$d" = "30 30 " ] && ok "defaults: HEAVY_RUN_QPOLL 30, HEAVY_RUN_QPOLL_MIN 30" || bad "qpoll defaults: '$d'"
+spywait HEAVY_RUN_QPOLL_MIN=1   # the floor at 1: the naps are HEAVY_RUN_QPOLL's own default (a runtime check, item 7)
+bad_naps=$(grep '^sleep ' "$T/spawn.log" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+[ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.log")" -ge 1 ] && ok "qpoll-default: with the floor at 1, HEAVY_RUN_QPOLL unset naps 30 s (its default)" || bad "16 QPOLL default naps: $bad_naps"
 # the queue dir is checked once, at entry: a group- or world-writable one is made this user's alone (0700)
 rm -rf "$T/lock.queue"; mkdir -m 777 "$T/lock.queue"; chmod 777 "$T/lock.queue"
 hr --wait 5 -- true
 [ $rc -eq 0 ] && [ "$(stat -c %a "$T/lock.queue")" = 700 ] && ok "a world-writable queue dir is made 0700 at entry" || bad "queue dir mode: rc $rc $(stat -c %a "$T/lock.queue")"
 
 # 17. a frozen waiter does not count as ahead (Sen 05:44, 2026-12-25: three head waiters in an older freeze stalled a
-#     gate host's heavy class with two slots free for 30+ min). The waiter's cgroup comes from its /proc/PID/cgroup;
-#     cgroup.freeze is read under HEAVY_RUN_CGROOT (a tree of this test's, never the real one).
-reset; rm -rf "$T/lock.queue"; mkdir -m 700 "$T/lock.queue"
+#     gate host's heavy class with two slots free for 30+ min). SYNTHETIC fixtures (xreview r1 of #681, item 7): the
+#     waiter's /proc entry is this test's (HEAVY_RUN_PROC: its stat, copied from the stand-in so the ticket's start time
+#     matches, and a cgroup line naming a path under this test's HEAVY_RUN_CGROOT); no real cgroup path is used.
+reset; rm -rf "$T/lock.queue" "$T/outside" "$T/cgoutside"; mkdir -m 700 "$T/lock.queue"
 "$REAL_SLEEP" 120 & LIVE=$!; BGS+=($LIVE)
-cg=$(sed -n 's/^0:://p' "/proc/$LIVE/cgroup")
-mkdir -p "$T/cg$cg"; FZ="$T/cg$cg/cgroup.freeze"
+fixproc() {   # fixproc CGLINE [STAT]: the stand-in's synthetic /proc entry
+  mkdir -p "$T/proc/$LIVE"; printf '%s\n' "$1" > "$T/proc/$LIVE/cgroup"
+  if [ -n "${2:-}" ]; then printf '%s\n' "$2" > "$T/proc/$LIVE/stat"; else cat "/proc/$LIVE/stat" > "$T/proc/$LIVE/stat"; fi
+}
+CGP=/fz.slice/heavy-run-w-1-1.service/sub
+fixproc "0::$CGP"; mkdir -p "$T/cg$CGP"; FZ="$T/cg$CGP/cgroup.freeze"
 echo "who=frozen class=heavy since=x" > "$(tick "$T/lock.queue")"
 echo 1 > "$FZ"
 hr --wait 0 -- touch "$T/ran"
@@ -341,12 +417,39 @@ hr --wait 0 -- touch "$T/ran"
 echo 0 > "$FZ"; rm -f "$T/ran"
 hr --wait 0 -- touch "$T/ran"
 [ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "control: the same ticket thawed blocks again (its place kept)" || bad "thawed ticket did not block: rc $rc"
-mkdir -p "$T/cg${cg%/*}"; echo 1 > "$T/cg${cg%/*}/cgroup.freeze"
+echo 1 > "$T/cg/fz.slice/cgroup.freeze"
 hr --wait 0 -- touch "$T/ran"
-[ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "a freeze on the cgroup above counts too" || bad "parent freeze ignored: rc $rc"
-echo 0 > "$T/cg${cg%/*}/cgroup.freeze"; rm -f "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "a freeze on a cgroup above counts too" || bad "parent freeze ignored: rc $rc"
+echo 0 > "$T/cg/fz.slice/cgroup.freeze"; rm -f "$T/ran"
+echo 1 > "$T/cg/cgroup.freeze"
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "a freeze on the root cgroup counts too (its own freeze file is read)" || bad "root freeze ignored: rc $rc"
+rm -f "$T/cg/cgroup.freeze" "$T/ran"
+# Sen 06:43 (c) frozen-confined: a waiter's cgroup path with ".." or that is not absolute is refused and never read
+# outside HEAVY_RUN_CGROOT: a "1" planted where such a path would land outside the root must not count, so the older
+# ticket keeps blocking (75)
+mkdir -p "$T/outside" "$T/cgoutside"; echo 1 > "$T/outside/cgroup.freeze"; echo 1 > "$T/cgoutside/cgroup.freeze"
+fixproc "0::/../outside"
+rm -f "$T/ran"
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "frozen-confined-dotdot: a path /../outside is refused, the freeze outside the root never read" || bad "frozen-confined-dotdot: rc $rc ran=$([ -e "$T/ran" ] && echo y)"
+fixproc "0::/fz.slice/../../outside"
+rm -f "$T/ran"
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "frozen-confined-dotdot: a path with .. in the middle is refused" || bad "frozen-confined-dotdot mid: rc $rc"
+fixproc "0::outside"
+rm -f "$T/ran"
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "frozen-confined-relative: a path that is not absolute is refused" || bad "frozen-confined-relative: rc $rc"
+# identity: the pid's start time is read with its cgroup; a pid whose start time is not the ticket's (reused) is
+# another process, and its cgroup's freeze is not the ticket's
+fixproc "0::$CGP" "$LIVE (sleep) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0"; echo 1 > "$FZ"
+rm -f "$T/ran"
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "frozen-identity: a pid whose start time is not the ticket's: its frozen cgroup does not count" || bad "pid reuse frozen: rc $rc"
+fixproc "0::$CGP"
 # the gate host's case: two slots, one held, a frozen head ticket: the younger run takes the free slot
-export HEAVY_RUN_SLOTS=2; echo 1 > "$FZ"
+export HEAVY_RUN_SLOTS=2; echo 1 > "$FZ"; rm -f "$T/ran"
 flock "$T/lock" "$REAL_SLEEP" 4 & HOLD=$!; BGS+=($HOLD)   # waited for, never killed
 for _i in $(seq 1 100); do flock -n "$T/lock" true || break; "$REAL_SLEEP" 0.05; done
 hr --wait 0 -- touch "$T/ran"
@@ -356,7 +459,37 @@ out=$(bash "$S" --probe 2>&1); rc=$?
 echo 0 > "$FZ"; out=$(bash "$S" --probe 2>&1); rc=$?
 [ $rc -eq 75 ] && ok "--probe control: thawed, the head ticket makes it busy (one slot free, one ahead)" || bad "probe thawed: rc $rc $out"
 wait $HOLD 2>/dev/null; export HEAVY_RUN_SLOTS=1
-kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=()
+kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=(); rm -rf "$T/proc/$LIVE"
+
+# 18. Sen 06:43 (b) take-atomic (xreview r1 of #681, item 6): two younger waiters on 3 free slots must not both start
+#     ahead of two older live tickets. Y1 (the older of the two) is slow between naming its ticket and writing it (its
+#     submit-time date, 2 s); Y2 arrives 0.5 s later and is slow just before it takes (its 7th flock call, 3 s). With
+#     the queue lock, Y2 waits for Y1's ticket and counts it: only Y1 runs. Without it, Y2 misses Y1, both run, and
+#     one slot is left for the two older tickets.
+reset; rm -f "$T/lock.queue"/* "$T/ran1" "$T/ran2" "$T"/slowdate.* "$T"/flockn.*
+"$REAL_SLEEP" 120 & LIVE=$!; BGS+=($LIVE)
+echo "who=old1 class=heavy since=x" > "$(tick "$T/lock.queue")"
+echo "who=old2 class=heavy since=x" > "$T/lock.queue/00000000000000000002.$LIVE.$(pst $LIVE)"
+export HEAVY_RUN_SLOTS=3
+PATH="$T/sb2:$PATH" STUB_SLOW_DATE=2 STUB_SLOW_DATE_TAG=y1 bash "$S" --wait 0 --who y1 -- touch "$T/ran1" 2> "$T/err1" & Y1=$!; BGS+=($Y1)
+"$REAL_SLEEP" 0.5
+PATH="$T/sb2:$PATH" STUB_FLOCK_SLOW_AT=7 STUB_FLOCK_SLOW_SECS=3 STUB_FLOCK_TAG=y2 bash "$S" --wait 0 --who y2 -- touch "$T/ran2" 2> "$T/err2" & Y2=$!; BGS+=($Y2)
+wait $Y1 $Y2 2>/dev/null
+[ -e "$T/ran1" ] && [ ! -e "$T/ran2" ] && ok "take-atomic: of two younger waiters on 3 free slots behind 2 older tickets, only the older one starts" \
+  || bad "take-atomic: ran1=$([ -e "$T/ran1" ] && echo y) ran2=$([ -e "$T/ran2" ] && echo y) | $(cat "$T/err1") | $(cat "$T/err2")"
+export HEAVY_RUN_SLOTS=1; kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=(); rm -f "$T/lock.queue"/*
+
+# 19. a FIFO at a .holder never blocks a look (xreview r1 of #681, item 6): every holder file is read by the bounded
+#     reader (no follow, non-blocking, a regular file). Slot 1's holder is a FIFO nobody writes; slot 2's names a run;
+#     two older live tickets make --probe say who holds, so it reads both.
+reset; rm -f "$T/lock.queue"/* "$T/lock.holder" "$T/lock.2.holder"
+"$REAL_SLEEP" 120 & LIVE=$!; BGS+=($LIVE)
+echo "who=old1 class=heavy since=x" > "$(tick "$T/lock.queue")"
+echo "who=old2 class=heavy since=x" > "$T/lock.queue/00000000000000000002.$LIVE.$(pst $LIVE)"
+mkfifo "$T/lock.holder"; echo "who=other host=h class=heavy pid=$LIVE start=x slot=2/2" > "$T/lock.2.holder"
+out=$(HEAVY_RUN_SLOTS=2 timeout 15 bash "$S" --probe 2>&1); rc=$?
+[ $rc -eq 75 ] && [[ "$out" == *"who=other"* ]] && ok "holder-fifo: a FIFO at slot 1's holder does not block --probe; slot 2's holder is said" || bad "holder-fifo: rc $rc '$out'"
+rm -f "$T/lock.holder" "$T/lock.2.holder" "$T/lock.queue"/*; kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=()
 
 echo "test-heavy-run-admit: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

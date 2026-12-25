@@ -44,9 +44,9 @@ HEAVY_RUN_MAX_HOLD over ssh, so a granted longer hold was lost on the far host).
   set here; the far side's heavy-run applies the cap on the far host.
 
 **Suites:**
-- `tests/test-heavy-run-meter.sh` (new, 23 checks; stub systemctl, cgroup and /proc trees, loadavg, nproc, CLK_TCK). Red on
+- `tests/test-heavy-run-meter.sh` (new, 23 checks, 32 after round 1; stub systemctl, cgroup and /proc trees, loadavg, nproc, CLK_TCK). Red on
   main: the meter does not exist (0/1).
-- `tests/test-heavy-run-admit.sh` (new, 78 checks; the real meter through its seams, a stand-in sleep that logs each request and
+- `tests/test-heavy-run-admit.sh` (new, 78 checks, 95 after round 1; the real meter through its seams, a stand-in sleep that logs each request and
   returns at once for 5 s or more, STUB_ON_SLEEP to change the reading "during" a wait, a stub ssh that drops the
   HEAVY_RUN_MAX_* variables as ssh does). Red on main: 28 passed, 50 failed. The passes are the controls (under the
   cap, --probe, both limits off, the thawed-ticket controls) and the eight FIFO and memory-floor pins, which pass on main
@@ -93,9 +93,79 @@ dead tickets block, stale tickets kept, probe ignores the lock, probe capped, re
 behind); each was repointed to the new text and dry-applied (exactly one match, as on main). That runner was not run
 here (a full test-heavy-run per mutant).
 
+**Round 1 of #681 (xreview DO-NOT-MERGE at cf13ef99; the lead's decided fix per item):**
+1. The settle record. The settle helper (a `sleep` holding the admission lock) started before the launch, values 1-9
+   were accepted, and killing the helper let the lock go early. Now the run writes its start time to
+   `HEAVY_RUN_ADMIT_LOCK.start` (whole, then renamed, under the lock): once at admission and again right after the launch,
+   holding the lock between the two. The next admitter waits until that time plus the settle before it reads the meter.
+   A record from the future holds one settle at most. Settle 1-9 is 22 (the meter sees a process from its 10th second).
+   The lock, record and units are per user (the header says so).
+2. The deadline. The meter's time is bounded by what is left of --wait (at most 20 s). A reading that returns at or after
+   the deadline runs nothing (75), except --wait 0's one first reading. The admission lock is not a queue (documented:
+   a finite wait ends in 75).
+3. The meter's unknown states. A unit's own `systemctl show` failing, a cgroup.procs whose read fails after the open
+   (read by cat, not read), and an unreadable cmdline or stat of a process still in /proc are all exit 3, never idle. A pid
+   gone since the list stays idle.
+4. Frozen. A cgroup path that is not absolute, or has a "." or ".." component, is refused (not frozen, never joined to
+   the root). The root's own cgroup.freeze is read. The waiter's cgroup is read inside the look's one python3 (qread),
+   between two reads of its start time, both equal to the ticket's (HEAVY_RUN_PROC, a test seam, default /proc).
+   Snapshot semantics are documented: no atomic freeze-to-slot claim.
+5. The ssh exclusion is an ssh whose REMOTE COMMAND runs `bash .../heavy-run.sh` (options and their values skipped). The
+   meter's header calls it a heuristic for a cooperating fleet.
+6. The queue lock `LOCK.queue.lock` (beside the queue dir; links refused): tickets are named and written under it, and each look's scan and take run under it, the
+   taker's ticket removed inside it. FIFO is slot-TAKE order (documented). Holder files are read by the same bounded reader
+   as tickets (qread: O_NONBLOCK, O_NOFOLLOW, fstat regular, 600 bytes), in the look's one python3; holder_who uses those
+   lines too (no head, no sed).
+7. Tests. Synthetic cgroup fixtures (HEAVY_RUN_PROC and HEAVY_RUN_CGROOT trees; no real /proc/PID/cgroup path). Both
+   suites unset STUB_SC_FAIL, STUB_SLEEP_REAL, HEAVY_RUN_CAPPED and every stub variable at the start. The admit runner
+   keeps every run's log and counts a mutant RED only when its intended check fails. `qpoll default 2` has a runtime
+   check (floor at 1, HEAVY_RUN_QPOLL unset: the naps are 30 s).
+
+Named tests the lead asked for (Sen 06:43), each red at cf13ef99:
+- **settle-slow-launch**: run A's launch takes 12 s, longer than the settle (its env probe); run B arrives meanwhile, and B's job must start at
+  least 10 s (the settle) after A's job. At cf13ef99: -2.0 s (B's job started before A's).
+- **take-atomic**: two younger waiters on 3 free slots behind 2 older live tickets. Y1 is slow between naming and writing
+  its ticket; Y2 is slow just before it takes. Only Y1 may start. At cf13ef99 both started.
+- **frozen-confined-dotdot** (and its `mid` case): a waiter cgroup `/../outside` (or `/fz.slice/../../outside`) with a
+  `1` planted outside the root must be refused, and the older ticket keeps blocking. cf13ef99 read the real /proc, which
+  no hermetic fixture can reach, so this one is shown red at cf13ef99 plus the one-line HEAVY_RUN_PROC seam in frozen()
+  (rc 0, the younger ran). frozen-confined-relative is green there (cf13ef99 already required `0::/`) and is pinned for
+  the new code.
+Also red at cf13ef99: settle-record-outlives-wrapper, slow-successful-meter, meter-bounded (21 s), holder-fifo (hung:
+rc 124), the root-freeze case, frozen-identity (with the seam), the settle 1-9 knobs, and six of the meter's new checks.
+
+Round 1 counts, one suite at a time under ionice/nice at the committed tree: test-heavy-run-meter 32/0 (cf13ef99: 25/6),
+test-heavy-run-admit 95/0 (cf13ef99 plus the seam: 76/19), test-heavy-run 383/0 (a first run was 382/1: 7c "stale holder
+while held" holds a raw flock for 3 s and missed it at load 21; 383/0 alone), -capacity 73/0, -disk 21/0, -summary 50/0,
+-toolchain 29/0, test-testing-log 7/0, test-roster 54/0. The capacity suite's 9c swap shim matches the ticket among all
+of qread's arguments, and 1c counts slot-lock (fd 9) flock tries only.
+
+Round 1 mutants: 77, all applied, all red on their intended check ("no settle" went with the helper; 25 new: settle 1-9
+accepted · settle record not read · record not written at admission · record not rewritten after the launch · admission
+lock let go before the launch · a waited-out record waits again · future record not clamped · settle --wait 0 waits ·
+no deadline check after a reading · meter not bounded by the time left · --wait 0 first reading bounded · ticket written
+outside the queue lock · holder read without the bounded reader · root freeze not read · dotdot path followed · relative
+path followed · waiter identity not checked · meter: show failure is idle · read error after the open is idle ·
+unreadable cmdline is idle · unreadable stat is idle · a gone pid is unknown · any ssh mention excluded · any command word
+excluded · option values not skipped). "no deadline after a wait" now names the expiry line as its check: without the
+check before the nap, item 2's no-time-left check before the next reading still stops the late run, so the mutant
+changes only how the expiry is said. settle-slow-launch's slow launch is 12 s, longer than the settle: at 4 s, the mutant
+that lets the admission lock go at admission stayed green.
+
+`tests/perturb-heavy-run.sh` gained ONLY_FILE (one exact name per line) and MUTANT_LOGS. Dry-applied against the final
+heavy-run.sh: 134, every anchor exactly once. 14 repointed: ten were already stale on main 1dc79bf6 (status not CMD's · no
+ticket written · PROBE from the environment · probe with detach · small: --host allowed · small: unit or cap drops it ·
+small: probe line · class: pick word wrong · heavy: no name no refusal · probe: no name refused) and four moved in round 1
+(no lock at all · never waits · old env drops the job · dead tickets block). The header grew, so every anchor moved: all
+134 count as touched, and that runner is run whole on a gate host, not here.
+
 **Not covered:**
-- The meter's race where a unit's cgroup vanishes between the directory check and the read (a gone cgroup is not payload;
-  the read of one that still exists and cannot be read is 3). Not reproducible hermetically without a timing seam.
+- The meter's race where a unit's cgroup vanishes between the failed read and the directory check (a gone cgroup is not
+  payload; one that still exists and cannot be read is 3). Not reproducible hermetically without a timing seam.
+- qread's SECOND start-time read (after the cgroup read) has no hermetic test: it needs the pid reused inside one python3
+  call. The first read against the ticket's start time is pinned (frozen-identity).
+- The look's own hold on the queue lock has no mutant. Once tickets are written under the lock, a look counts every older
+  ticket, so dropping that hold changes no outcome the suites can see (an equivalent mutant).
 - A job outside a heavy-run unit is seen by the load alone, which lags about a minute; two attached runs released together
   inside one settle window are bounded by the settle, not by the meter.
 - The live path: the meter was run by hand on the lane host (11 units, payload 2, agreeing with the field meter but for the

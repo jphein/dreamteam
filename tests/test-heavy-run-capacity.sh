@@ -245,7 +245,8 @@ rm -f "$(tk 1)"
 mkdir -p "$T/swshim"
 RHEAD=$(command -v head); RPY=$(command -v python3)
 { printf '#!/usr/bin/env bash\n'
-  printf 'if [ "${!#}" = "${SW_T:-}" ] && [ -e "$SW_ARM" ]; then\n'
+  printf 'on=0; for a in "$@"; do [ "$a" != "${SW_T:-}" ] || on=1; done   # the ticket among the args (one reader call per look reads several)\n'
+  printf 'if [ "$on" = 1 ] && [ -e "$SW_ARM" ]; then\n'
   printf '  rm -f "$SW_ARM" "$SW_T"\n'
   printf '  case "$SW_KIND" in fifo) mkfifo "$SW_T" ;; link) ln -s "$SW_SRC" "$SW_T" ;; esac\n'
   printf '  : > "$SW_DONE"\nfi\n'
@@ -372,14 +373,14 @@ timeout 30 env PATH="$T/dshim:$T/mshim:$PATH" MSEQ_TARGET="$T/meminfo" MSEQ_N="$
 #     0 s and every later look made a non-blocking try with no sleep: a busy poll to the deadline. A flock shim counts the
 #     tries; after the first look a failed try sleeps (at most to the deadline), so a 1 s wait makes a handful, not dozens
 mkdir -p "$T/fshim"; RFL=$(command -v flock)
-{ printf '#!/usr/bin/env bash\n'; printf 'echo x >> "$FLK_LOG"\n'; printf 'exec %q "$@"\n' "$RFL"; } > "$T/fshim/flock"
+{ printf '#!/usr/bin/env bash\n'; printf 'echo "$*" >> "$FLK_LOG"\n'; printf 'exec %q "$@"\n' "$RFL"; } > "$T/fshim/flock"
 chmod +x "$T/fshim/flock"
 mi 8000000; rm -f "$T/rel3" "$T/hl3" "$T/flk.log" "$T/ran1c" "$T/e1c"
 bg flock "$T/small9c" bash -c "touch '$T/hl3'; for i in \$(seq 600); do [ -e '$T/rel3' ] && break; sleep 0.05; done"
 waitfor "[ -e '$T/hl3' ]" || bad "9c 1c: the lock holder never started"
 timeout 30 env PATH="$T/fshim:$PATH" FLK_LOG="$T/flk.log" bash "$S" --small --wait 1 -- touch "$T/ran1c" 2> "$T/e1c" </dev/null; rc=$?
 : > "$T/rel3"
-TRIES=$(grep -c . "$T/flk.log" 2>/dev/null); TRIES=${TRIES:-0}
+TRIES=$(grep -c ' 9$' "$T/flk.log" 2>/dev/null); TRIES=${TRIES:-0}   # tries on the slot lock (fd 9); the queue lock's own calls are not tries
 [ $rc -eq 75 ] && [ ! -e "$T/ran1c" ] && [ "$TRIES" -ge 1 ] && [ "$TRIES" -le 4 ] && grep -q 'not acquired in 1s' "$T/e1c" \
   && ok "9c: a holder past a 1s deadline: $TRIES lock tries, then 75, CMD not run (no busy poll in the last second)" \
   || bad "9c: holder past the deadline: rc $rc, $TRIES lock tries (want 1-4), ran $([ -e "$T/ran1c" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e1c" | cut -c1-200)"

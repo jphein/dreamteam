@@ -3,7 +3,9 @@
 # and NOT through heavy-run: it is a small script's test, not a heavy job, and the tests use their own private lock.
 # Each test run is bounded by MUTANT_TIMEOUT (default 60 s); a hang there counts as RED (killed).
 # Each mutant must apply exactly once (else it tests nothing and the runner fails); the script is restored and its
-# sha256 checked after every mutant. ONLY=<regex> runs a few.
+# sha256 checked after every mutant. ONLY=<regex> runs a few; ONLY_FILE=<file> runs the mutants named in it, one exact
+# name per line. MUTANT_LOGS=<dir> keeps each run's output there (control.log, then NNN-<name>.log), to re-read every
+# line that is not RED; without it the output is dropped, as before.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"; T="$R/tests/test-heavy-run.sh"
 orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-heavy-run.XXXXXX") || exit 1
@@ -14,21 +16,24 @@ trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
 # because a killed test never reaches its EXIT trap.
 TMO=${MUTANT_TIMEOUT:-150}   # the suite takes ~60 s since section 17 (detach and cap)
-runtest() {   # 0 green, 1 red, 124 killed at the bound
-  local rc
+LOGS=${MUTANT_LOGS:-}; [ -z "$LOGS" ] || mkdir -p -- "$LOGS" || exit 1
+runtest() {   # runtest [LOGNAME]: 0 green, 1 red, 124 killed at the bound
+  local rc out=/dev/null
+  [ -z "$LOGS" ] || out="$LOGS/${1:-run}.log"
   mkdir -p -- "$PT/x"
-  XDG_RUNTIME_DIR="$PT/x" timeout -k 5 "$TMO" bash "$T" > /dev/null 2>&1; rc=$?
+  XDG_RUNTIME_DIR="$PT/x" timeout -k 5 "$TMO" bash "$T" > "$out" 2>&1; rc=$?
   rm -rf -- "$PT/x"
   case $rc in 0) return 0 ;; 124|137) return 124 ;; *) return 1 ;; esac
 }
 # positive control: the unmutated script passes, inside the same bound, or no RED below means anything
-t0=$SECONDS; runtest; rc=$?
+t0=$SECONDS; runtest control; rc=$?
 [ $rc -eq 0 ] || { echo "CONTROL: the unmutated test is not green (rc $rc) within ${TMO}s"; exit 1; }
 echo "control: unmutated test green in $((SECONDS - t0))s (bound ${TMO}s)"
 problems=0; n=0
 mutant() {   # name, old text, new text (each must occur exactly once)
   local name=$1
   [ -n "${ONLY:-}" ] && ! [[ "$name" =~ $ONLY ]] && return
+  [ -n "${ONLY_FILE:-}" ] && ! grep -qxF -- "$name" "$ONLY_FILE" && return
   n=$((n + 1))
   if ! OLD=$2 NEW=$3 python3 -c '
 import os, sys
@@ -37,7 +42,7 @@ if s.count(o) != 1: sys.exit(3)
 open(p, "w").write(s.replace(o, w))' "$S"; then
     echo "$name: NOT APPLIED"; problems=$((problems + 1)); return
   fi
-  runtest; case $? in
+  runtest "$(printf '%03d' "$n")-${name//[^A-Za-z0-9._-]/_}"; case $? in
     0) echo "$name: NOT RED"; problems=$((problems + 1)) ;;
     124) echo "$name: RED (hung; killed at ${TMO}s)" ;;
     *) echo "$name: RED" ;;
@@ -46,8 +51,8 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
 Q="'"
-mutant "no lock at all"            'flock -n 9 && { have=1; break; }'             'true && { have=1; break; }'
-mutant "never waits"               'else flock -w "$step" 9 && { have=1; break; }; fi' 'else break; fi'
+mutant "no lock at all"            'flock -n 9 && { rm -f -- "$QDIR/$ME"; flock -u "$QFD"; have=1; break; }' 'true && { rm -f -- "$QDIR/$ME"; flock -u "$QFD"; have=1; break; }'
+mutant "never waits"               'flock -u "$QFD"; flock -w "$step" 9 && { rm -f -- "$QDIR/$ME"; have=1; break; }; fi' 'flock -u "$QFD"; break; fi'
 mutant "wait ignores its bound"    'dl_us=$(( $(now_us) + WAIT * 1000000 ))'      'dl_us=$(( $(now_us) + WAIT * 5000000 ))'
 mutant "fail-open after an error"  '[ "$have" = 1 ] ||'                           'true ||'
 mutant "busy --wait 0 waits"       'if [ "$WAIT" -eq 0 ]; then'                   'if false; then'
@@ -56,13 +61,13 @@ mutant "holder not written"        "printf ${Q}%s\\n${Q} \"\$line\" > \"\$HOLDER
 mutant "no cleaning"               'c=${c//[![:print:]]/?}; printf'                 'printf'
 mutant "symlink lock followed"     'if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then' 'if false; then'
 mutant "job inherits the lock"     'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP,INT -- "${JOB[@]}"'
-mutant "status not CMD's"          'fi
-exit "$r"'                                       'fi
+mutant "status not CMD's"          '"${CMD_IN[@]}"
+exit "$r"'                                       '"${CMD_IN[@]}"
 exit 0'
 mutant "inherited ignores kept"    'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     '"${JOB[@]}" 9>&-'
 mutant "only HUP reset"            'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP -- "${JOB[@]}" 9>&-'
 mutant "old env fallback silent"   'echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2' ':'
-mutant "old env drops the job"     $'  "${JOB[@]}" 9>&- <&0 &\nfi'                       $'  : &\nfi'
+mutant "old env drops the job"     $'  "${JOB[@]}" 9>&- 8>&- <&0 &\nfi'                  $'  : &\nfi'
 mutant "octal wait"                'WAIT=$((10#$WAIT))'                           'WAIT=$((WAIT))'
 mutant "who ignores env"           'WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"' 'WHO="${USER:-$(id -un)}"'
 mutant "stale note missing"        'h="$h (pid $pid gone: a stale holder file; the lock is held by something else)"' ':'
@@ -73,16 +78,16 @@ mutant "no queue: any run tries"   'if [ "$n" = 0 ]; then   # first in line'    
 mutant "newest first"              'if [[ "$b" < "$ME" ]]; then older+=(1)'        'if [[ "$b" > "$ME" ]]; then older+=(1)'
 mutant "pid alone (reuse)"         '[ "$2" = 0 ] || [ "$s" = "$2" ]; }'            'true; }'
 mutant "dead tickets block"        'if alive "$p" "$st"; then
-      paths+=' 'if true; then
-      paths+='
+      tk+=' 'if true; then
+      tk+='
 mutant "stale tickets kept"        'elif [[ "$b" < "$ME" ]]; then rm -f -- "$f"; fi' 'fi'
 mutant "holder stays queued"       'rm -f -- "$QDIR/$ME"   # holding'              ':   # holding'
 mutant "ticket without start time" '.$$.$(pstart $$ || echo 0)"'                  '.$$.0"'
 mutant "symlink queue followed"    'if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then' 'if false; then'
-mutant "no ticket written"         ': > "$QDIR/$ME" ||'                           'true ||'
+mutant "no ticket written"         $'printf \'%s\\n\' "$TLINE" > "$QDIR/$ME" \\\n  ||' $'true \\\n  ||'
 mutant "probe ignores the queue"   '[ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }' ':'
 mutant "probe ignores the lock"    'flock -n 9 || { echo "heavy-run: busy: $(holder)$MEMW"; exit 75; }' ':'
-mutant "PROBE from the environment" 'WAIT=2700; PROBE=0   #'                       'WAIT=2700   #'
+mutant "PROBE from the environment" 'WAIT=2700; PROBE=0; QUEUE=0;'                 'WAIT=2700; QUEUE=0;'
 mutant "auto takes a busy host"    '75) seen+=("$h busy"); [ -n "$busy" ] || busy=$h ;;' '75) seen+=("$h busy"); pick=$h; break ;;'
 mutant "probe skipped remote"      'bash $(q "$SELF") --probe >/dev/null 2>&1"' 'true"'
 mutant "old copy counted free"     '22) seen+=("$h refuses --probe' '22) pick=$h; break; seen+=("$h refuses --probe'
@@ -116,7 +121,7 @@ mutant "detach drops HEAVY_RUN_"   'for v in ${!HEAVY_RUN_@}; do envs+='        
 mutant "relative log allowed"      'case $DETACH in /*) ;; *)'                    'case $DETACH in *) ;; /*)'
 mutant "dir-less log allowed"      '[ -d "$(dirname -- "$DETACH")" ] ||'          'true ||'
 mutant "detach with attached"      '[ -z "$DETACH" ] || [ "$ATTACHED" = 0 ] ||'   'true ||'
-mutant "probe with detach"         '[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } ||' 'true ||'
+mutant "probe with detach"         '[ "$PROBE" = 0 ] || { [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ] && [ ${#ARTS[@]} = 0 ]; } ||' 'true ||'
 mutant "unit start failure is 0"   '[ "$r" = 0 ] || { echo "heavy-run: systemd-run could not start' 'true || { echo "heavy-run: systemd-run could not start'
 mutant "not a user unit"           '--user --collect --quiet'                      '--collect --quiet'
 # --small (Flow bf75f578): this host only, never a gate host, under ionice -c3 nice -n 15, on its own lock; the class named
@@ -128,11 +133,11 @@ mutant "small: default heavy path" '${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-s
 mutant "small: gate refusal gone"  '[ "$(ident "$g")" != "$SHORT" ] ||'           'true ||'
 mutant "small: gate name not short" '[ "$(ident "$g")" != "$SHORT" ]'             '[ "$g" != "$SHORT" ]'
 mutant "small: no name, no refusal" '[ -n "$MYID" ] || { echo'                     'true || { echo'
-mutant "small: --host allowed"     '[ -z "$HOST" ] || { echo "heavy-run: --small runs on this host' 'true || { echo "heavy-run: --small runs on this host'
-mutant "small: unit or cap drops it" '[ "$CLASS" = heavy ] || AGAIN+=(--small); }' ':; }'
-mutant "small: probe line"         'echo "heavy-run: free (class small)$(memwaiters)"' 'echo "heavy-run: free$(memwaiters)"'
+mutant "small: --host allowed"     '[ -z "$HOST" ] || { echo "heavy-run: --$CLASS runs on this host' 'true || { echo "heavy-run: --$CLASS runs on this host'
+mutant "small: unit or cap drops it" '[ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")' ':'
+mutant "small: probe line"         'echo "heavy-run: free (class $CLASS)$MEMW"' 'echo "heavy-run: free$MEMW"'
 mutant "class: holder word wrong"  'class=$CLASS $tok'                             'class=heavy $tok'
-mutant "class: pick word wrong"    '), class small" >&2'                           '), class heavy" >&2'
+mutant "class: pick word wrong"    '"$SHORT" 64)), class $CLASS" >&2'             '"$SHORT" 64)), class heavy" >&2'
 mutant "class: unit word wrong"    'heavy-run "$unit.service" "$CLASS"'            'heavy-run "$unit.service" heavy'
 mutant "class: host pick unnamed"  '($said), class $CLASS"'                        '($said)"'
 mutant "class: waiting line heavy" '(one $CLASS job per host)'                     '(one heavy job per host)'
@@ -169,8 +174,8 @@ mutant "name: no root dot"         'local n=${1%.} re='                         
 mutant "name: two root dots"       'local n=${1%.} re='                             'local n=${1%.}; n=${n%.}; local re='
 mutant "ident: not short"          'printf '"'"'%s'"'"' "${n%%.*}"; }'                'printf '"'"'%s'"'"' "$n"; }'
 mutant "run: this host as written" 'if islocal "$pick"; then exec' 'if [ "$pick" = "$MYID" ]; then exec'
-mutant "heavy: no name, no refusal" '[ "$PROBE" = 0 ] || [ "$CLASS" = small ]; then' '[ "$CLASS" = small ]; then'
-mutant "probe: no name refused"    '[ "$PROBE" = 0 ] || [ "$CLASS" = small ]; then' 'true; then'
+mutant "heavy: no name, no refusal" '[ "$PROBE" = 0 ] || [ "$CLASS" != heavy ]; then' '[ "$CLASS" != heavy ]; then'
+mutant "probe: no name refused"    '[ "$PROBE" = 0 ] || [ "$CLASS" != heavy ]; then' 'true; then'
 # round 3 (2026-12-21): this host's name counts only from a hostname call that succeeded and only when all of it is a
 # host name; routing keeps the domain (its own name, or its bare short name), the gate class stays the short name
 mutant "name: call status ignored" 'MYNAME=$(hostname -s 2>/dev/null) || MYNAME=$(hostname 2>/dev/null) || { MYNAME=""; return 1; }' 'MYNAME=$(hostname -s 2>/dev/null || hostname 2>/dev/null)'
