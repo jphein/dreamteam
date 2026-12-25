@@ -118,6 +118,16 @@ fresh; export LANE_WORKDIR_SYNCTHING_CONFIG=""; run lane-a task-1; rc=$?
 [ "$rc" = 22 ] && [ ! -e "$HOME/.local/state/lane-work" ] && ok "an empty LANE_WORKDIR_SYNCTHING_CONFIG: 22" || bad "empty override (rc=$rc)" "$(cat "$TMP/err")"
 fresh; run lane-a task-1; rc=$?
 [ "$rc" = 0 ] && [ "$(grep -c 'no Syncthing config' "$TMP/err")" = 1 ] && ok "no config at all: allowed, with exactly one warning line" || bad "no config (rc=$rc)" "$(cat "$TMP/err")"
+# round 6 (2): a dangling default config is not "no config": the config itself a dangling symlink, or a dangling
+# symlink on the way to it (both default places), each 22 with no dir made, said; a broken link is never read as absent
+fresh; mkdir -p "$HOME/.config/syncthing"; ln -s "$TMP/gone-cfg.xml" "$HOME/.config/syncthing/config.xml"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/.local/state/lane-work" ] && grep -q 'dangling' "$TMP/err" && ok "a dangling default config.xml symlink: 22, said, no dir made" || bad "dangling config (rc=$rc)" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/.config"; ln -s "$TMP/gone-dir" "$HOME/.config/syncthing"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/.local/state/lane-work" ] && grep -q 'dangling' "$TMP/err" && ok "a dangling ancestor of the default config (~/.config/syncthing): 22, said, no dir made" || bad "dangling ancestor (rc=$rc)" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/.local/state"; ln -s "$TMP/gone-dir" "$HOME/.local/state/syncthing"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/.local/state/lane-work" ] && grep -q 'dangling' "$TMP/err" && ok "a dangling ancestor of the state-dir config: 22, said, no dir made" || bad "dangling state ancestor (rc=$rc)" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/.config/real"; ln -s "$HOME/.config/real" "$HOME/.config/syncthing"; run lane-a task-1; rc=$?
+[ "$rc" = 0 ] && [ "$(grep -c 'no Syncthing config' "$TMP/err")" = 1 ] && ok "control: a live symlinked config dir with no config.xml in it is 'no config' (0, one warning)" || bad "live link control (rc=$rc)" "$(cat "$TMP/err")"
 fresh; mkdir -p "$HOME/Projects/x" "$HOME/.local/state"; ln -s "$HOME/Projects/x" "$HOME/.local/state/lane-work"; run lane-a task-1; rc=$?
 [ "$rc" = 22 ] && [ ! -e "$HOME/Projects/x/lane-a" ] && ok "a symlink in the path into ~/Projects is refused (22), nothing made through it" || bad "symlink (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 # round 1 (1): symlinks are resolved BEFORE '..' is applied: link/.. lands where the filesystem says, not where the text says

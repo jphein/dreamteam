@@ -235,6 +235,12 @@ git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git
 out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$TMP/plain-stage"); rc=$?
 git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd
 [ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: a synced root that resolves to a name with a newline cannot be established: 2" || bad "newline root, plain stage (rc=$rc)" "$out"
+# round 6 (1): a synced root that resolves to "/" (~/Projects a symlink to /): every stage is under it, so 2, never
+# a pattern "//*" that matches nothing
+rm -f "$HOME/Projects"; ln -s / "$HOME/Projects"
+out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$TMP/plain-stage"); rc=$?
+git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd
+[ "$rc" = 2 ] && echo "$out" | grep -q 'under a synced tree' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: ~/Projects a symlink to /: any stage is under it, 2, no commit" || bad "root / (rc=$rc)" "$out"
 rm -f "$HOME/Projects"; rm -rf "$NLD" "$TMP/plain-stage"
 # a newline in the given path itself (no symlink, nothing synced): refused before any $( ), never trimmed
 mkdir -p "$TMP/nlin"; cp -r "$STAGE/." "$TMP/nlin/"
