@@ -38,6 +38,9 @@ pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-run.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
+# The clones lock's wait (default 7200 s) bounded for the suite: a heavy-run that took the clones lock exclusively would
+# make every overlapping run wait two hours, and the suite time out instead of failing (perturb 12-25, dreamteam #667).
+export HEAVY_RUN_CLONES_WAIT=${HEAVY_RUN_CLONES_WAIT:-30}
 cleanup() { [ -n "${BG:-}" ] && kill $BG 2>/dev/null; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 # run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo

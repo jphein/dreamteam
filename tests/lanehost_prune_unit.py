@@ -108,13 +108,39 @@ class RootMode(unittest.TestCase):
         f = os.path.join(TMP, "flag")
         with open(f, "w") as fh:
             fh.write("sha256=%s\n" % lp.self_sha())
+        # mode 0644, so only the owner check can refuse it (perturb 12-25: at the umask's 0664 the group-write rule
+        # refused it first, and a mutant dropping the root-owner rule stayed green)
+        os.chmod(f, 0o644)
         self.assertFalse(lp.accepted(f))  # this user's, not root's: never a flag
+        # the control: the same file, seen as root's, is a flag (so the refusal above is the owner rule's)
+        real = lp.os.fstat
+        lp.os.fstat = lambda fd: os.stat_result((lambda s: (s[0], s[1], s[2], s[3], 0) + tuple(s[5:10]))(real(fd)))
+        try:
+            self.assertTrue(lp.accepted(f))
+        finally:
+            lp.os.fstat = real
         self.assertFalse(lp.accepted(os.path.join(TMP, "no-flag")))
         os.symlink(f, f + ".lnk")
         self.assertFalse(lp.accepted(f + ".lnk"))
 
 
 class TheScan(unittest.TestCase):
+    def test_another_users_unreadable_process_is_blind_never_skipped(self):
+        # perturb 12-25: a mutant skipping every process not of this uid stayed green, since a fake /proc is all ours.
+        # A pid entry that is the real init's /proc dir: root's, its status readable, its cwd not (EACCES for a user).
+        if ME == 0 or not os.path.exists("/proc/1/status"):
+            self.skipTest("needs a non-root user and a real /proc/1")
+        try:
+            os.readlink("/proc/1/cwd")
+            self.skipTest("/proc/1/cwd is readable here: no unreadable process to point at")
+        except PermissionError:
+            pass
+        p = fakeproc("p-other", {10: {"cwd": "/w/a"}})
+        os.symlink("/proc/1", os.path.join(p, "1"))
+        sc = lp.scan(ctx_for(p))
+        self.assertTrue(any("pid 1 " in b for b in sc.blind), sc.blind)
+        self.assertTrue(lp.holds(sc, "/w/a"))  # the control: our own process is still read
+
     def test_readable_targets_and_holds(self):
         p = fakeproc("p1", {10: {"cwd": "/w/a/sub", "fds": {3: "/w/b/f", 4: "pipe:[1]"}}})
         sc = lp.scan(ctx_for(p))
