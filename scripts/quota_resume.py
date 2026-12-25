@@ -113,7 +113,17 @@ cannot be read is doubt too (0); the per-seat walk is only for a proxy that send
 read from the transcript's last 4 MB: a lane whose last claude- record lies further back falls back to --model, then to
 the default count (bounded: a hold is asked again every run, never kept).
 
-Seams: QUOTA_RESUME_STATE_DIR (state and log; default beside this file), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
+2026-12-21 (L712): A FAINT BOX IS A SUGGESTION. The 12-05 text above read the faint line in the box as the
+message that bounced and pressed a bare Enter on it. It is Claude Code's prompt suggestion (scripts/lib/pane_plain.py
+says so): on 2026-12-18 19:13 a lane's box showed its own predicted next prompt, Enter submitted nothing,
+and the pane waited 10 min for the same useless Enter (fleet logs to 12-21: "continue typed" 21 resumed, 0 bounced;
+"Enter pressed" 2 resumed, 5 bounced). A ghost box now takes the empty-box path: "continue" typed over the
+suggestion, the gap capture must show exactly that text, then Enter. Enter alone stays for a line really typed.
+The fixture tests/fixtures/seat-wall-suggestion-1218.txt is that pane rebuilt from a plain capture with the box line
+marked faint (the original capture kept no attributes).
+
+Seams: QUOTA_RESUME_STATE_DIR (state and log; default ${XDG_STATE_HOME:-~/.local/state}/dreamteam/quota-resume, out of
+the synced tree), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_KEY_GAP and QUOTA_RESUME_READBACK (seconds; tests only).
 A fixture pane is never typed into: the run goes through every decision and logs what it would have typed.
 """
@@ -123,9 +133,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
 from pane_plain import process as pane_state   # the one reader of the input box (typed | queued | ghost | empty | none)
 HOST = socket.gethostname()
-SDIR = os.environ.get("QUOTA_RESUME_STATE_DIR") or HERE
+# State and log live OUT of the synced tree (Flow 6b75702e, 2026-12-22): beside this script they were rewritten every
+# 2 min in a Syncthing'd scripts/ dir, and every peer pulled each write. The old file beside the script is read once
+# when the new one is missing, and removed after the first write here.
+SDIR = os.environ.get("QUOTA_RESUME_STATE_DIR") or os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state"), "dreamteam", "quota-resume")
 STATE = os.path.join(SDIR, f"quota_resume_state.{HOST}.json")   # host-suffixed: the dir may be mirrored
 LOG = os.path.join(SDIR, f"quota_resume.{HOST}.log")
+OLD_STATE = os.path.join(HERE, f"quota_resume_state.{HOST}.json")
+
+
+def state_dir():   # made only by a run that writes (a dry run writes nothing), the owner's alone
+    os.makedirs(SDIR, mode=0o700, exist_ok=True)
 # The real error is one "●" output block; quoting it elsewhere never starts with the bullet.
 ERR = re.compile(r"● API Error: .*?(Server is temporarily limiting requests|all \d+ accounts are at their quota)")
 # A turn the proxy served from its local failover model: the mark is the first words of the block.
@@ -144,9 +163,10 @@ SGR = re.compile(r"\x1b\[[0-9;]*m")
 BLANKISH = re.compile(r"^[\s│─┃┆┊╎┊]*$")   # whitespace or leftover split borders only
 # THE PER-SEAT WALL (Flow row efbe60b2, TOOLING-FRICTION 12-04 13:1x; three on 2026-12-05 with live_seats ≥ 1). Not the
 # proxy's ● block: Claude Code's own footer line below the input box, "⚠ Usage limit reached · limit resets 1pm ·
-# clau.de/wrap-up", with the message that bounced put back in the box rendered FAINT (pane_plain reads it as ghost).
-# The seat is not the pool: there is no reset to wait for when another seat serves, so the pane gets Enter on that
-# line AT ONCE (or "continue" then Enter when the box is empty), SEAT_KEY_GAP seconds between text and Enter, a
+# clau.de/wrap-up". A FAINT line in the box (pane_plain: ghost) is Claude Code's prompt suggestion, never the bounced
+# message (2026-12-21, L712: Enter on it submitted nothing, 5 bounces to 2 resumes). The seat is not the pool: there
+# is no reset to wait for when another seat serves, so the pane gets "continue" then Enter AT ONCE when the box is
+# empty or ghost (Enter alone only on a line really typed there), SEAT_KEY_GAP seconds between text and Enter, a
 # read-back of SEAT_READBACK seconds that decides resumed or bounced, at most once per SEAT_RETRY seconds per pane.
 # Only the footer counts: the same words above the box are a quote (a report, an echo), never a wall.
 SEAT = re.compile(r"Usage limit reached")
@@ -174,6 +194,7 @@ def log(msg):
     if DRY:
         print(msg)
         return
+    state_dir()
     with open(LOG, "a") as f:
         f.write(time.strftime("%F %T ") + msg + "\n")
 
@@ -584,8 +605,9 @@ def seat_wall(pid, cmd, name, raw, v):
         log(f"skip {pid}: the pane changed between the first look and the key; no key sent")
         walled.append((name, why + "changed while being looked at: left alone, looked at again next run"))
         return
-    # 3. the keys: Enter on the line in the box (typed or the bounced message rendered faint); an empty box gets the
-    #    text, SEAT_KEY_GAP seconds, then Enter. Each key checked; a refused key is reported and is not a try.
+    # 3. the keys: Enter on a line really TYPED in the box; an empty box, or one showing only a faint line (ghost: Claude
+    #    Code's prompt SUGGESTION, never typed text, 2026-12-21 L712), gets the text, SEAT_KEY_GAP seconds, then Enter.
+    #    Each key checked; a refused key is reported and is not a try.
     did = "Enter pressed on the line in its box"
     failed = None
     need_seat = True
@@ -612,7 +634,7 @@ def seat_wall(pid, cmd, name, raw, v):
             stop = "it still shows"
         elif post["working"]:
             stop = "the pane is working"
-        elif pane_state(post_raw)[3] != "empty":
+        elif pane_state(post_raw)[3] not in ("empty", "ghost"):   # a suggestion is no text (L712)
             stop = "the box is not empty after it"
         if stop:
             log(f"escaped {pid} ({cmd}): seat wall, {stop}; nothing typed")
@@ -620,7 +642,7 @@ def seat_wall(pid, cmd, name, raw, v):
             return
         raw = post_raw        # the read-back below compares against the pane as Escape left it
         need_seat = False     # the notice may go with the resume it announced; the box and the gap decide
-    if st == "empty":
+    if st in ("empty", "ghost"):
         did = (f"{esc}, " if cont else "") + "continue typed"
         message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
         if not keys(pid, "-l", message):
@@ -667,7 +689,7 @@ def seat_wall(pid, cmd, name, raw, v):
 
 
 try:
-    state = json.load(open(STATE))
+    state = json.load(open(STATE if os.path.exists(STATE) or STATE == OLD_STATE else OLD_STATE))
 except Exception:
     state = {}
 now = time.time()
@@ -795,7 +817,13 @@ if DRY:
 if not DRY:
     state = {k: v for k, v in state.items() if k in seen_now or (k.startswith("_failover:") and any(t > now - 3600 for t in v))
              or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)}
+    state_dir()
     json.dump(state, open(STATE, "w"))
+    if STATE != OLD_STATE and os.path.exists(OLD_STATE):
+        try:
+            os.unlink(OLD_STATE)
+        except OSError:
+            pass
     if walled:
         # EVERY walled pane is named, with its reason: the line exists so that none of them sits unseen
         note = f"; no transcript found for {', '.join(sorted(unmarked))}: turns told apart by time" if unmarked else ""

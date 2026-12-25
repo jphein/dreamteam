@@ -13,6 +13,12 @@ ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st" CLAUDE_PLUGIN_ROOT="$ROOT"
 unset TMUX COMPACT_LOG_MAX
+# The HANDOFF rotation compact-guard.sh launches on PreCompact: a fixture host (its overlay never exists, so the shipped
+# config's empty lane list applies), a temp lane registry and a temp log; never this host's overlay or real state
+# (tests/test-compact-guard-hermetic.sh runs this suite standalone on a lane host's shape to prove it).
+export DREAMTEAM_HOST=dreamteam-test DREAMTEAM_LANE_REGISTRY="$TMP/lane-registry" DREAMTEAM_HANDOFF_ROTATE_LOG="$TMP/handoff-rotation.log"
+# and no seam inherited from the caller reaches it (xreview #556 r1 item 7): a config, a registry log, the tests-only pauses and trace
+export DREAMTEAM_LANE_REGISTRY_LOG="$TMP/lane-registry.log"; unset DREAMTEAM_CONFIG DREAMTEAM_HANDOFF_ROTATE_PAUSE DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT DREAMTEAM_HANDOFF_ROTATE_TRACE
 # main's hook without the log, for the byte-for-byte stdout check (the log is the only change to the hook)
 sed '/^compaction_log() {/,/^}/d; /compaction_log >\/dev\/null || true/d' "$CG" > "$TMP/cg-base.sh"
 grep -q -e compaction_log -e 'scripts/compaction-log.sh"' "$TMP/cg-base.sh" && { echo "the baseline still logs"; exit 2; }
@@ -91,12 +97,30 @@ PATH="$TMP/shim:$PATH" run "$(pre s8 /tmp/j)"
 [ "$RC" = 0 ] && same && [ "$(wc -l < "$LOG")" = "$n0" ] && ok "jq fails for the line: exit 0, same stdout, no line" || bad "jq shim: rc $RC"
 [ "$(errn)" = 1 ] && grep -q "couldn't build the line" <<< "$ERR" && ok "jq fails: one stderr line" || bad "jq stderr: $ERR"
 
-# 9. twenty sessions at once, across a trim: every new line kept, every line valid
+# 9. twenty sessions at once, across a trim: no line lost, every line valid. LOST means a session's line is not in the
+#    log AND the session said nothing: a lock not taken within 1 s skips the line and says so on stderr (the logger's
+#    design, scripts/compaction-log.sh), and how many skip depends on the host's load, so a said skip is counted apart,
+#    never as lost. A trim that dropped another session's line leaves that line missing with nothing said: lost.
+# outcomes <prefix>: KEPT, SAID and LOST over sessions <prefix>-1..20, each session's stderr in $TMP/err.<prefix>.<i>
+outcomes() { KEPT=0; SAID=0; LOST=0; local i
+  for i in $(seq 1 20); do
+    if grep -q "\"$1-$i\"" "$LOG"; then KEPT=$((KEPT+1))
+    elif grep -q '^compact-guard: compaction log: ' "$TMP/err.$1.$i" 2>/dev/null; then SAID=$((SAID+1))
+    else LOST=$((LOST+1)); fi
+  done; }
 : > "$LOG"; for i in $(seq 1 1195); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
-for i in $(seq 1 20); do (pre "par-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=0.3 bash "$CG" >/dev/null 2>>"$TMP/par.err") & sleep 0.05; done; wait
-miss=0; for i in $(seq 1 20); do grep -q "\"par-$i\"" "$LOG" || miss=$((miss+1)); done
-[ "$miss" = 0 ] && ok "20 at once across a trim: no line lost" || bad "20 at once: $miss lost; $(sort "$TMP/par.err" | uniq -c | head -3)"
+for i in $(seq 1 20); do (pre "par-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=0.3 bash "$CG" >/dev/null 2>"$TMP/err.par.$i") & sleep 0.05; done; wait
+outcomes par
+[ "$LOST" = 0 ] && [ "$KEPT" -ge 1 ] && ok "20 at once across a trim: no line lost ($KEPT kept, $SAID skipped and said so)" || bad "20 at once: $LOST lost, $KEPT kept, $SAID said; $(cat "$TMP"/err.par.* | sort | uniq -c | head -3)"
 jq -e . "$LOG" >/dev/null 2>&1 && [ "$(wc -l < "$LOG")" -le 1200 ] && ok "every line valid JSON, under the soft cap" || bad "corrupt or over: $(wc -l < "$LOG")"
+# 9b. the same with the trim holding the lock past the 1 s wait (COMPACT_LOG_TEST_DELAY=2; the seam takes 0.N, 0.NN or
+#     a whole 1-5): what a loaded host does to case 9 (a sharded gate, 2026-12-24: "20 at once: 3 lost"). The log starts
+#     at the soft cap, so the first line kept trims, and the sessions that arrive during the trim wait longer than 1 s.
+: > "$LOG"; for i in $(seq 1 1200); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
+for i in $(seq 1 20); do (pre "slow-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=2 bash "$CG" >/dev/null 2>"$TMP/err.slow.$i") & sleep 0.05; done; wait
+outcomes slow
+[ "$LOST" = 0 ] && [ "$KEPT" -ge 1 ] && [ "$SAID" -ge 1 ] && ok "a trim past the lock wait: no line lost ($KEPT kept, $SAID skipped and said so)" || bad "a trim past the lock wait: $LOST lost, $KEPT kept, $SAID said; $(cat "$TMP"/err.slow.* | sort | uniq -c | head -3)"
+[ "$(wc -l < "$LOG")" -le 1020 ] && jq -e . "$LOG" >/dev/null 2>&1 && ok "a trim past the lock wait: the trim ran, every line valid JSON" || bad "trim past the wait: $(wc -l < "$LOG") lines"
 
 # 10. DREAMTEAM_STATE unset (the usual case): the hook's own state dir, $ROOT/state
 mkdir -p "$TMP/root"; cp -r "$ROOT/scripts" "$TMP/root/"
@@ -150,8 +174,10 @@ rm -f "$LOG"; mv "$LOG.real" "$LOG"
 # 15. the launcher can't start (no timeout; no logger script): exit 0, same stdout, exactly one stderr line
 mkdir -p "$TMP/notimeout"; for b in bash jq hostname uname tr cut date basename cat wc tail mv mktemp rm sleep head sed git dirname mkdir seq ls grep flock tmux; do
   p="$(command -v "$b" 2>/dev/null)" && ln -sf "$p" "$TMP/notimeout/$b"; done
+# (the HANDOFF rotation is launched the same way, so it adds exactly one line of its own: two in all)
 PATH="$TMP/notimeout" run "$(pre s15 /tmp/l)"
-[ "$RC" = 0 ] && same && [ "$(errn)" = 1 ] && grep -q "can't start" <<< "$ERR" && ok "no timeout command: one stderr line" || bad "no timeout ($(errn)): $ERR"
+[ "$RC" = 0 ] && same && [ "$(errn)" = 2 ] && [ "$(grep -c "compaction log: can't start" <<< "$ERR")" = 1 ] \
+  && [ "$(grep -c "handoff rotation: can't start" <<< "$ERR")" = 1 ] && ok "no timeout command: one stderr line each" || bad "no timeout ($(errn)): $ERR"
 mkdir -p "$TMP/root2"; cp -r "$ROOT/scripts" "$TMP/root2/"; rm -f "$TMP/root2/scripts/compaction-log.sh"
 printf '%s' "$(pre s16 /tmp/m)" | CLAUDE_PLUGIN_ROOT="$TMP/root2" bash "$TMP/root2/scripts/compact-guard.sh" >/dev/null 2>"$TMP/err16"; RC=$?
 [ "$RC" = 0 ] && [ "$(wc -l < "$TMP/err16" | tr -d ' ')" = 1 ] && grep -q "can't start" "$TMP/err16" && ok "no logger script: one stderr line" || bad "no script: $(cat "$TMP/err16")"

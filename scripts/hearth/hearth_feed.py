@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""hearth feed: writes the hearth/1 feed (contract: ~/.local/state/hearth/CONTRACT.md on familiar; Flow 0e097724).
+
+Every tick (about 5 s) on familiar:
+  - hearth_collect.py here (familiar's lanes), and over ONE ssh each on serialhub (lanes + gate) and gpu0, gpu1 (gate
+    only), in parallel; each host's lines are redacted on that host before they leave it;
+  - the plan's /api/flow (one read): each lane's current row (in-progress, else blocked, else needs-jp, else ordered;
+    the newest), blocked_since = state_at while the row is blocked;
+  - hearth_edges.py in the hearth venv: the broker's per-subject counts as the read-only checker; an edge is the rise of
+    a subject's count since the last tick (clamped at 0: the streams keep 7 days, so an expiry can hide an arrival);
+then writes fleet.json by tmp + rename, mode 0640. Read-only everywhere else; it types nothing.
+
+Usage: hearth_feed.py [--once] [--out FILE] [--every SECONDS]
+Seams (tests only): HEARTH_SSH, HEARTH_COLLECT (local command), HEARTH_REMOTE_COLLECT (path on the remote host),
+HEARTH_EDGES (command), HEARTH_FLOW_JSON (a file instead of the plan), HEARTH_REGISTRY, HEARTH_HOSTS.
+"""
+import datetime as dt
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.expanduser("~/.local/state/hearth/fleet.json")
+WINDOW_S, STALE_S = 5, 15
+LANE_HOSTS = ("familiar", "serialhub")
+GATE_HOSTS = ("serialhub", "gpu0", "gpu1")
+ORDER = {"in-progress": 0, "blocked": 1, "needs-jp": 2, "ordered": 3}
+OPEN = set(ORDER)
+
+
+def now_iso():
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def registry(path=None):
+    """agents.yaml -> {id: {host, teams, mailbox}}, {alias or id: id}."""
+    import yaml
+    path = path or os.environ.get("HEARTH_REGISTRY", os.path.expanduser("~/Projects/raven/agents.yaml"))
+    with open(path, encoding="utf-8") as f:
+        agents = (yaml.safe_load(f) or {}).get("agents") or {}
+    info, names = {}, {}
+    for aid, a in agents.items():
+        a = a or {}
+        info[aid] = {"host": a.get("host"), "teams": list(a.get("teams") or []), "mailbox": a.get("mailbox") or aid}
+        names[aid] = aid
+        for al in a.get("aliases") or []:
+            names.setdefault(al, aid)
+    names.setdefault("spire", "sen")
+    return info, names
+
+
+def collect_cmd(host, info, names):
+    maps = []
+    for sess, aid in sorted(names.items()):
+        if info.get(aid, {}).get("host") == host:
+            maps += ["--map", f"{sess}={aid}:{info[aid]['mailbox']}"]
+    lanes = host in LANE_HOSTS
+    args = ["--host", host] + ([] if lanes else ["--no-lanes"]) + (maps if lanes else [])
+    if host == "familiar":
+        return shlex.split(os.environ.get("HEARTH_COLLECT", f"python3 -I {HERE}/hearth_collect.py")) + args
+    remote = os.environ.get("HEARTH_REMOTE_COLLECT", "~/Projects/dreamteam/scripts/hearth/hearth_collect.py")
+    ssh = shlex.split(os.environ.get("HEARTH_SSH", "ssh -o BatchMode=yes -o ConnectTimeout=4"))
+    return ssh + [host, "python3 -I " + remote + " " + " ".join(shlex.quote(a) for a in args)]
+
+
+def run_json(cmd, timeout):
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        data = json.loads(p.stdout.decode("utf-8", "replace"))
+        return data if isinstance(data, dict) else None, None if isinstance(data, dict) else "not an object"
+    except subprocess.TimeoutExpired:
+        return None, "timed out"
+    except (ValueError, OSError) as e:
+        return None, type(e).__name__
+
+
+def flow_rows():
+    src = os.environ.get("HEARTH_FLOW_JSON")
+    if src:
+        with open(src, encoding="utf-8") as f:
+            return json.load(f).get("rows") or []
+    url = "http://127.0.0.1:7810"
+    try:
+        with open(os.path.expanduser("~/.config/plan-realm-watch/plan-url"), encoding="utf-8") as f:
+            url = f.read().strip() or url
+    except OSError:
+        pass
+    with open(os.path.expanduser("~/Projects/plan.realm.watch/data/ask.key"), encoding="utf-8") as f:
+        key = f.read().strip()
+    req = urllib.request.Request(url.rstrip("/") + "/api/flow?limit=500", headers={"X-Ask-Key": key})
+    with urllib.request.urlopen(req, timeout=4) as r:
+        return json.load(r).get("rows") or []
+
+
+def ts_iso(v):
+    return dt.datetime.fromtimestamp(float(v)).astimezone().isoformat(timespec="seconds") if v else None
+
+
+def flow_for(rows, lane):
+    mine = [r for r in rows if r.get("lane") == lane and r.get("state") in OPEN]
+    if not mine:
+        return None
+    r = min(mine, key=lambda r: (ORDER[r["state"]], -(r.get("updated_at") or 0)))
+    cp = None
+    if r.get("last_checkpoint_at") and r.get("last_line"):
+        cp = {"at": ts_iso(r["last_checkpoint_at"]), "text": str(r["last_line"])[:300]}
+    return {"row": r.get("id"), "title": str(r.get("what") or "")[:120], "status": r["state"], "last_checkpoint": cp,
+            "blocked_since": ts_iso(r.get("state_at")) if r["state"] == "blocked" else None}
+
+
+def pick_gate(units):
+    """Oldest holding unit, else the oldest queued; queued = the others."""
+    if not units:
+        return None
+    best = sorted(units, key=lambda u: (not u["holding"], u.get("since") or ""))[0]
+    return {"host": best["host"], "unit": best["unit"], "since": best.get("since"), "class": best.get("class"),
+            "holding": bool(best["holding"]), "queued": len(units) - 1}
+
+
+def edge_deltas(prev, cur, info):
+    """Per-subject count rises -> (edges, host_edges). Subjects: raven.inbox.TO.from.FROM, raven.team.T.from.FROM."""
+    edges, hosts = {}, {}
+    for subj, n in cur.items():
+        d = n - prev.get(subj, n)
+        if d <= 0:
+            continue
+        p = subj.split(".")
+        if len(p) != 5 or p[0] != "raven" or p[3] != "from":
+            continue
+        frm = p[4]
+        fh = info.get(frm, {}).get("host")
+        if p[1] == "inbox":
+            to = p[2]
+            edges[(frm, to)] = edges.get((frm, to), 0) + d
+            th = [info.get(to, {}).get("host")]
+        elif p[1] == "team":
+            to = "team:" + p[2]
+            edges[(frm, to)] = edges.get((frm, to), 0) + d
+            th = sorted({a["host"] for a in info.values() if p[2] in a["teams"] and a.get("host")})
+        else:
+            continue
+        for h in th:
+            if fh and h:
+                hosts[(fh, h)] = hosts.get((fh, h), 0) + d
+    return ([{"from": f, "to": t, "count": c} for (f, t), c in sorted(edges.items())],
+            [{"from": f, "to": t, "count": c} for (f, t), c in sorted(hosts.items())])
+
+
+class Feed:
+    def __init__(self):
+        self.prev_subjects = None
+        self.seen = {}        # host -> the lanes last read there (name, pane), re-emitted while it is unreachable
+
+    def tick(self):
+        info, names = registry()
+        hosts = os.environ.get("HEARTH_HOSTS", "familiar,serialhub,gpu0,gpu1").split(",")
+        with ThreadPoolExecutor(len(hosts) + 1) as ex:
+            futs = {h: ex.submit(run_json, collect_cmd(h, info, names), 4 if h == "familiar" else 6) for h in hosts}
+            efut = ex.submit(run_json, shlex.split(os.environ.get(
+                "HEARTH_EDGES", os.path.expanduser("~/.local/share/hearth/venv/bin/python") + f" -I {HERE}/hearth_edges.py")), 9)
+            try:
+                rows, ferr = flow_rows(), None
+            except Exception as e:
+                rows, ferr = [], f"flow: {type(e).__name__}"
+            got = {h: f.result() for h, f in futs.items()}
+            edata, eerr = efut.result()
+        out_hosts, lanes, units = [], [], {}
+        for h in hosts:
+            data, err = got[h]
+            out_hosts.append({"name": h, "reachable": data is not None, "sampled_at": data.get("sampled_at") if data else None})
+            if not data:
+                for name, pane in self.seen.get(h, []):
+                    lanes.append({"name": name, "host": h, "pane": pane, "model": None, "ctx_pct": None,
+                                  "state": "unknown", "lines": [], "redactions": 0, "raven_last": None,
+                                  "error": "host unreachable" + (f" ({err})" if err else "")})
+                continue
+            if h in LANE_HOSTS:
+                self.seen[h] = [(ln.get("name"), ln.get("pane")) for ln in data.get("lanes") or []]
+            if h in GATE_HOSTS:
+                for u in data.get("gate") or []:
+                    units.setdefault(u["lane"], []).append({**u, "host": h})
+            for ln in data.get("lanes") or []:
+                ln = {k: ln.get(k) for k in ("name", "host", "pane", "model", "ctx_pct", "state", "lines", "redactions",
+                                             "raven_last", "error")}
+                if data.get("errors") and not ln.get("error"):
+                    ln["error"] = "; ".join(data["errors"])[:200]
+                lanes.append(ln)
+        for ln in lanes:
+            ln["flow"] = flow_for(rows, ln["name"])
+            ln["gate"] = pick_gate(units.get(ln["name"], []))
+            if ferr and not ln.get("error"):
+                ln["error"] = ferr
+        edges, host_edges = [], []
+        if edata and edata.get("ok"):
+            cur = edata.get("subjects") or {}
+            if self.prev_subjects is not None:
+                edges, host_edges = edge_deltas(self.prev_subjects, cur, info)
+            self.prev_subjects = cur
+        doc = {"schema": "hearth/1", "generated_at": now_iso(), "window_s": WINDOW_S, "stale_after_s": STALE_S,
+               "hosts": out_hosts, "lanes": lanes, "edges": edges, "host_edges": host_edges}
+        if not (edata and edata.get("ok")):
+            doc["edges_error"] = (edata or {}).get("error") or eerr or "edges unavailable"
+        return doc
+
+
+def write(doc, out):
+    d = os.path.dirname(out)
+    os.makedirs(d, mode=0o750, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".fleet.", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, sort_keys=True)
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, out)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main(argv):
+    once, out, every = False, OUT, float(WINDOW_S)
+    args = argv[1:]
+    while args:
+        a = args.pop(0)
+        if a == "--once":
+            once = True
+        elif a == "--out" and args:
+            out = os.path.expanduser(args.pop(0))
+        elif a == "--every" and args:
+            every = max(1.0, float(args.pop(0)))
+        else:
+            print(__doc__.strip(), file=sys.stderr)
+            return 22
+    feed = Feed()
+    while True:
+        start = time.monotonic()
+        write(feed.tick(), out)
+        if once:
+            return 0
+        time.sleep(max(0.0, every - (time.monotonic() - start)))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
