@@ -126,6 +126,10 @@ its key remains (tmux cannot check and type in one step): see the residual-windo
 2026-12-19 09:4x (Sen; #514 DO-NOT-MERGE in rounds 1 and 2, both on this path): THE SEAT PATH IS OFF. Unless
 QUOTA_RESUME_SEAT_TYPE is exactly 1 a seat wall is seen and named in the line and nothing is typed; the unit sets
 nothing. It comes back through its own Flow row, a composer-positive test first.
+Scope of that claim (#514 round 3): it covers the seat path, seat_wall(), and no more. A pane that shows both the seat
+footer and a pool-error or failover block is dispatched by the pool path (it needs kind is None) and keys as before; that is
+inherited, not new. QUOTA_RESUME_QUOTA_URL also steers the pool path's routing read (proxy_serves), and the dry-run summary
+line gained "typing=on|off": behaviour with the default URL is as on main, output is not byte-identical.
 
 2026-12-21 (L712, #576, on main): the faint-box-types-continue part landed there first, from the same 12-18 pane; this
 file keeps it, with the composer check and the typed-box refusal above on top.

@@ -569,9 +569,15 @@ working_pane() { printf '%s\n' '● Working on it' '' '────────'
 # leaves a seat-walled pane untouched, says so in the line, and the unit sets nothing.
 sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; ( unset QUOTA_RESUME_SEAT_TYPE; sreal )
 t "seat path off by default: a seat serving, the placeholder box, and no key at all" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
-t "…the line names the wall and that the seat path is off" grep -q 'fx-seat (seat wall: the seat path is off' <<<"$(L)"
-sstart; ( QUOTA_RESUME_SEAT_TYPE=yes; export QUOTA_RESUME_SEAT_TYPE; sreal )
-t "seat path off for any value but 1 (yes): no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
+t "…the line names the wall and that the seat path is off, whole (#514 round 3 item 3)" grep -qF 'fx-seat (seat wall: the seat path is off (QUOTA_RESUME_SEAT_TYPE is not 1): not typed into)' <<<"$(L)"
+# the flag is EXACTLY 1: each of these six leaves the pane untouched with the full off reason (round 3 item 3: a
+# .strip() or a startswith would turn " 1" or "1\n" on and pass an unset/yes-only test)
+printf -v NL1 '1\n'
+for v in "" 0 yes " 1" "$NL1" "1 "; do
+  sstart; ( QUOTA_RESUME_SEAT_TYPE="$v"; export QUOTA_RESUME_SEAT_TYPE; sreal )
+  t "seat path off for the value [$(printf %q "$v")]: no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
+  t "…and the full off reason is in the line [$(printf %q "$v")]" grep -qF 'fx-seat (seat wall: the seat path is off (QUOTA_RESUME_SEAT_TYPE is not 1): not typed into)' <<<"$(L)"
+done
 t "the unit does not turn the seat path on" bash -c '! grep -q QUOTA_RESUME_SEAT_TYPE "$1"/quota-resume.service "$1"/quota-resume.timer' _ "$ROOT/systemd"
 export QUOTA_RESUME_SEAT_TYPE=1   # the cases below test the path itself, ON
 
