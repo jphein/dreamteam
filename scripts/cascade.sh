@@ -45,11 +45,25 @@
 #   --post-rebase <cmd>    run in the worktree after a successful rebase — the
 #                          seam for a repo's docs rebuild (entry sha, renderers,
 #                          check-docs). Also DREAMTEAM_POST_REBASE.
+#   --gate-rc <pr>=0 --suite <pr>=<cmd> [--ran-on <pr>=<host>]
+#                          the local full-suite line for ONE PR of the queue,
+#                          handed to pr-merge.sh for that PR alone (its
+#                          --gate-rc/--suite/--ran-on). pr-merge.sh refuses
+#                          --gated-sha alone on a PR that touches a sensitive
+#                          path, and the cascade always merges with --gated-sha,
+#                          so a sensitive PR merges through the cascade only with
+#                          this line; without it the cascade stops (exit 2) and
+#                          names the form. Repeat the three per PR. The rc must be
+#                          0, the suite a command (not blank), both or neither for
+#                          a PR, the PR in the queue: else exit 2 before any API
+#                          call. The suite is the caller's attestation of what it
+#                          ran at that head; the cascade does not run it.
 #
 # EXIT CODES
 #   0  every PR in the queue is merged
 #   1  stopped: the next PR needs a rebase (a lane must act, or re-run --rebase)
-#   2  usage error
+#   2  usage error (also: pr-merge.sh refused the call as a usage error, e.g. a
+#      sensitive PR merged without its --gate-rc/--suite pass-through)
 #   3  stopped: a PR is not green, its merge was rejected, or it merged but --delete-branch had to keep its branch
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,14 +73,36 @@ MERGE="${DREAMTEAM_PR_MERGE:-$HERE/pr-merge.sh}"
 
 usage() {
   echo "usage: cascade.sh [--dry-run] [--delete-branch] [--rebase] [--repo-path DIR]" >&2
-  echo "                  [--post-rebase CMD] <owner/repo> <pr>[:<lane>] …" >&2
+  echo "                  [--post-rebase CMD] [--gate-rc PR=0 --suite PR=CMD [--ran-on PR=HOST]]…" >&2
+  echo "                  <owner/repo> <pr>[:<lane>] …" >&2
   exit 2
 }
 
 DRY=0; DELETE=0; REBASE=0; REPO_PATH="${PWD}"; ALLOW_NO_CI=
 POST_REBASE="${DREAMTEAM_POST_REBASE:-}"
+declare -A LG_RC=() LG_SUITE=() LG_RAN=()
+# lg_kv <value>: split "<pr>=<rest>" into KV_PR and KV_VAL; the PR a positive number with no leading zero
+lg_kv() {
+  case "$1" in *=*) ;; *) usage ;; esac
+  KV_PR="${1%%=*}"; KV_VAL="${1#*=}"
+  [[ "$KV_PR" =~ ^[1-9][0-9]*$ ]] || usage
+}
 while [ $# -gt 0 ]; do
   case "$1" in
+    --gate-rc)       [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
+                     [ -z "${LG_RC[$KV_PR]+x}" ] || usage                       # once per PR
+                     case "$KV_VAL" in ''|*[!0-9]*) usage ;; esac
+                     [ "$KV_VAL" = 0 ] || { echo "cascade: --gate-rc $KV_PR=$KV_VAL is not a pass; a failing local gate does not merge" >&2; exit 2; }
+                     LG_RC[$KV_PR]=0 ;;
+    --suite)         [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
+                     [ -z "${LG_SUITE[$KV_PR]+x}" ] || usage
+                     case "$KV_VAL" in ''|-*|*$'\n'*|*$'\r'*) usage ;; esac    # a command: never empty, a flag, or two lines
+                     [[ "$KV_VAL" =~ ^[[:space:]]*$ ]] && usage                 # never blank
+                     LG_SUITE[$KV_PR]="$KV_VAL" ;;
+    --ran-on)        [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
+                     [ -z "${LG_RAN[$KV_PR]+x}" ] || usage
+                     [[ "$KV_VAL" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || usage   # pr-merge.sh's own rule
+                     LG_RAN[$KV_PR]="$KV_VAL" ;;
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
     --rebase)        REBASE=1; shift ;;
@@ -83,6 +119,14 @@ done
 [ $# -ge 2 ] || usage
 repo="$1"; shift
 case "$repo" in */*) ;; *) usage ;; esac
+# the pass-through, checked before any API call: each named PR is in the queue, and has both halves
+declare -A INQ=()
+for spec in "$@"; do INQ[${spec%%:*}]=1; done
+for p in "${!LG_RC[@]}" "${!LG_SUITE[@]}" "${!LG_RAN[@]}"; do
+  [ -n "${INQ[$p]+x}" ] || { echo "cascade: a local-gate line names #$p, which is not in the queue" >&2; usage; }
+  [ -n "${LG_RC[$p]+x}" ] && [ -n "${LG_SUITE[$p]+x}" ] \
+    || { echo "cascade: #$p needs both --gate-rc $p=0 and --suite $p=<cmd> (--ran-on alone or a half pair is not a gate line)" >&2; usage; }
+done
 
 hr() { echo "────────────────────────────────────────────────────────────"; }
 
@@ -185,9 +229,20 @@ for spec in "$@"; do
   # --gated-sha: this exact head was just cleared above, so pr-merge re-gates
   # only if it moved. Saves a round trip AND closes the force-push race.
   margs=(--gated-sha "$headsha")
+  # the local full-suite line for this PR alone (pr-merge.sh needs it on a sensitive PR)
+  if [ -n "${LG_SUITE[$pr]+x}" ]; then
+    margs+=(--gate-rc 0 --suite "${LG_SUITE[$pr]}")
+    [ -n "${LG_RAN[$pr]+x}" ] && margs+=(--ran-on "${LG_RAN[$pr]}")
+  fi
   [ "$DELETE" -eq 1 ] && margs+=(--delete-branch)
-  bash "$MERGE" "${margs[@]}" "$repo" "$pr"; mrc=$?
-  if [ "$mrc" -eq 5 ]; then   # merged; a PR stacked on its branch could not be retargeted, so the branch was kept
+  mrc=0; bash "$MERGE" "${margs[@]}" "$repo" "$pr" || mrc=$?
+  if [ "$mrc" -eq 2 ]; then
+    # pr-merge.sh refused the call itself: on a sensitive PR, --gated-sha without the full-suite line
+    echo "  CASCADE STOPPED at $repo#$pr: pr-merge.sh refused the call (exit 2)."
+    [ -n "${LG_SUITE[$pr]+x}" ] \
+      || echo "  If it touches a sensitive path, run the full suite at ${headsha:0:8}, then re-run with: --gate-rc $pr=0 --suite \"$pr=<the full suite command>\" [--ran-on $pr=HOST]"
+    exit 2
+  elif [ "$mrc" -eq 5 ]; then   # merged; a PR stacked on its branch could not be retargeted, so the branch was kept
     echo "  CASCADE STOPPED: $repo#$pr merged, but its branch was kept (see above). Fix that, then re-run."
     exit 3
   elif [ "$mrc" -ne 0 ]; then

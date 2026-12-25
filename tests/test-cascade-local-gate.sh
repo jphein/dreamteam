@@ -78,7 +78,7 @@ run --gate-rc 7=1 --suite "7=make check" o/r 7
 [ "$rc" = 2 ] && ! api_calls && ok "a failing local gate (--gate-rc 7=1) never merges: usage error before any API call" \
   || bad "rc 1 [$rc]"
 
-for b in "--gate-rc 7" "--gate-rc =0" "--gate-rc x=0" "--suite 7=" "--suite 7=   " "--ran-on 7=-x"; do
+for b in "--gate-rc 7" "--gate-rc =0" "--gate-rc x=0" "--gate-rc 07=0" "--suite 7=" "--suite 7=   " "--suite 7=-x" "--suite 7=again" "--ran-on 7=-x"; do
   read -r f v <<<"$b"
   run --gate-rc 7=0 --suite "7=make check" "$f" "$v" o/r 7
   [ "$rc" = 2 ] && ! api_calls || bad "malformed '$b' [$rc]"
