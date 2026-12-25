@@ -755,6 +755,11 @@ base; printf '%s\n' '| 2026-12-02 | t | w <!-- hidden | open |' '| 2026-12-03 | 
 nowrite && grep -q '^line 6: an HTML comment' "$T/err" && ok "r5.1 a comment opened inside a table row: 22" || bad "r5.1 comment in row: rc=$rc err=[$(cat "$T/err")]"
 base; echo 1 > "$T/fx/race"; printf '%s\n' '<!--' '| Date | Tool | What happened | Fix |' '-->' > "$T/fx/race_text"; run "the tool" "it blocked a read" "open"; rc=$?
 { [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'second ledger header' "$T/err"; } && ok "r5.1 a commented ledger header arriving with a 409: seen on the read again, 22" || bad "r5.1 comment 409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+#    nothing written may open a comment either (the next run would refuse the whole ledger on it)
+base; run "the tool" "it blocked <!-- a read" "open"; rc=$?
+nowrite && grep -q 'HTML comment' "$T/err" && ok "r5.1 a new row holding <!--: 22, nothing written" || bad "r5.1 new row comment: rc=$rc err=[$(cat "$T/err")]"
+base; run --closed "it misfired" "see <!-- here"; rc=$?
+nowrite && ok "r5.1 a mark text holding <!--: 22, nothing written" || bad "r5.1 mark comment: rc=$rc err=[$(cat "$T/err")]"
 # 2. an empty Fix cell: Lane goes before it and Fix is read by the parsed cell boundaries
 lbase; printf '%s\n' '| 2026-12-01 | t | w | |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | t | w | example-lane | |' ] && ok "r5.2 a row file's row with an empty Fix cell (one blank): Lane before Fix, What happened kept" || bad "r5.2 empty fix row: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
@@ -765,6 +770,16 @@ printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-
   && ok "r5.2 the migration: Lane before an empty Fix; the lane read from the Fix cell only (fleet)" || bad "r5.2 migrate empty fix: rc=$rc [$(sed -n 5,6p "$T/fx/file")] err=[$(cat "$T/err")]"
 bbase; printf '%s\n' '| 2026-11-29 | t | w | beta | |' >> "$T/fx/file"; run --count --by-lane > "$T/out"; rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c .lanes "$T/out" 2>/dev/null)" = '{"alpha":2,"beta":2,"fleet":2}' ] && ok "r5.2 --by-lane: an empty Fix is open, counted in its Lane cell's lane" || bad "r5.2 by-lane empty fix: rc=$rc out=[$(cat "$T/out")]"
+#    the marks too: the Fix cell is found by the parsed cells, so an empty one takes the mark as "; <mark>"
+ebase() { base; printf '%s\n' '| 2026-12-02 | the tool | it blocked a read | |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+ebase; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | ; fixed: abc1234 2026-12-01 |' ] && ok "r5.2 --shipped on a row with an empty Fix cell: the mark in the Fix cell" || bad "r5.2 shipped empty: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+ebase; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | ; due: 2026-12-20 lane-a |' ] && ok "r5.2 --dated on a row with an empty Fix cell: '; due: …' (a due mark the readers see)" || bad "r5.2 dated empty: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+ebase; run --closed "it blocked a read" "by design"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | ; closed: by design 2026-12-01 |' ] && ok "r5.2 --closed on a row with an empty Fix cell" || bad "r5.2 closed empty: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+lbase; printf '%s\n' '| 2026-12-02 | t | w x | beta | |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run --dated "w x" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | t | w x | beta | ; due: 2026-12-20 lane-a |' ] && ok "r5.2 --dated in a Lane ledger, empty Fix: the Lane cell kept" || bad "r5.2 dated lane empty: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
 # 3. the migration checks every row it rewrites: a control byte refuses the whole run (a read after a 409 too)
 printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-29 | t | w\rx | open |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 nowrite && grep -q 'control character' "$T/err" && ok "r5.3 the migration, a row with a CR inside: 22, nothing written" || bad "r5.3 migrate cr: rc=$rc err=[$(cat "$T/err")]"
