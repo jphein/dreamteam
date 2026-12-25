@@ -121,6 +121,31 @@ panes_of() { tm list-panes -s -t "=$SESSION" -F '#{session_name}:#{window_index}
 # loosely and answers for another pane.
 pane_exists() { panes_of | grep -qxF "$PANE"; }
 pane_child() { local pp; pp=$(tm display -p -t "$PANE" '#{pane_pid}' 2>/dev/null) && [ -n "$pp" ] && pgrep -P "$pp" 2>/dev/null | head -1; }
+# The pane's OWN process is a Claude (claude_like, below): a session started with the command itself and no shell between,
+# as a lane is (`bash -lc '…; claude …'` execs claude) and as a rotated-in lead is (docs/LEAD-ROTATION.md). Such a Claude has
+# no child at some moments, and pane_child alone then saw no lead and respawned the pane over it (2026-12-19).
+# This is process resemblance, not proof that the recorded lead session is healthy: it keeps the watchdog from
+# respawning over a live Claude, the same conservative policy as pane_child (any child at all counts).
+# Only a LIVE Claude in a LIVE pane counts (xreview r1 on PR 527): with remain-on-exit a dead pane keeps its pane_pid,
+# and the kernel can give that pid to another process. So the pane must not be dead, the pid must not be a zombie
+# (or dead), and after /proc is read the pane is asked again: the same pane id, still live, the same pid, and that pid
+# still the process that was read (its start time unchanged).
+pane_claude() {
+    local a b pp s0 s1 st
+    a=$(tm display -p -t "$PANE" '#{pane_id} #{pane_dead} #{pane_pid}' 2>/dev/null) || return 1
+    set -- $a
+    [ $# = 3 ] && [ "$2" = 0 ] && [[ "$3" =~ ^[0-9]+$ ]] || return 1
+    pp=$3
+    s0=$(proc_start "$pp") || return 1
+    claude_like "$pp" || return 1
+    st=$(proc_state "$pp") || return 1
+    case $st in Z|X|x) return 1 ;; esac
+    s1=$(proc_start "$pp") || return 1
+    [ "$s0" = "$s1" ] || return 1
+    b=$(tm display -p -t "$PANE" '#{pane_id} #{pane_dead} #{pane_pid}' 2>/dev/null) || return 1
+    [ "$a" = "$b" ] || return 1
+    echo "$pp"
+}
 prompt_now() {
     local l; l=$(tm capture-pane -p -t "$PANE" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -1)
     case "$l" in *'$'|*'$ '|*'# '|*'#') return 0 ;; esac
@@ -142,6 +167,7 @@ gate() {   # gate [label]: the label only names the gate in a dry run's lines
     if [ "$ASIF" = 1 ] && [ "$DRY" = 1 ]; then  # dry run, as if down (both, never ASIF alone): every look is made, and what it finds is SHOWN and set aside
         local seen=""
         if pane_exists && p=$(pane_child) && [ -n "$p" ]; then seen="pane $PANE has a running child (pid $p); "; fi
+        if pane_exists && p=$(pane_claude) && [ -n "$p" ]; then seen="${seen}pane $PANE runs a Claude as its own process (pid $p); "; fi
         if p=$(lead_id_holders "$SID"); then seen="${seen}the lead's id ${SID:0:8} is in the command line of $(echo $p); "; fi
         if scope_active; then seen="${seen}the lead's scope $UNIT.scope is active; "; fi
         if [ -n "$seen" ]; then dry "gate${1:+ $1}: alive now, set aside as if down: ${seen%; }"
@@ -149,6 +175,7 @@ gate() {   # gate [label]: the label only names the gate in a dry run's lines
         return 0
     fi
     if pane_exists && p=$(pane_child) && [ -n "$p" ]; then alive="pane $PANE has a running child (pid $p)"; return 1; fi
+    if pane_exists && p=$(pane_claude) && [ -n "$p" ]; then alive="pane $PANE runs a Claude as its own process (pid $p)"; return 1; fi
     if p=$(lead_id_holders "$SID"); then alive="the lead's id ${SID:0:8} is in the command line of $(echo $p), outside $PANE"; return 1; fi
     if scope_active; then alive="the lead's scope $UNIT.scope is active"; return 1; fi
     [ "$DRY" = 1 ] && dry "gate${1:+ $1}: no lead alive (pane child, id holders, scope)"
@@ -179,6 +206,10 @@ LV_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 claude_like() {   # claude_like <pid>: the process's comm is `claude` or a version number
     local c; c=$(cat "/proc/$1/comm" 2>/dev/null) || return 1
     [[ "$c" =~ ^(claude|[0-9]+\.[0-9]+\.[0-9]+)$ ]]
+}
+proc_state() {    # proc_state <pid> → field 3 of /proc/<pid>/stat, the state letter (read after the comm's closing parenthesis)
+    local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    rest=${s##*) }; set -- $rest; [[ "${1:-}" =~ ^[A-Za-z]$ ]] && printf '%s' "$1"
 }
 proc_start() {    # proc_start <pid> → field 22 of /proc/<pid>/stat (read after the comm's closing parenthesis)
     local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
@@ -313,6 +344,9 @@ act() {
         dry "step 1: as if down, the recorded pane is taken as gone (session $SESSION, pane $PANE)"
     elif tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_child) && [ -n "$c" ]; then
         line ok "pane $PANE has a running child (pid $c)"; exit 0
+    elif tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_claude) && [ -n "$c" ]; then
+        # an elif, so a dry run as if down (above) never ends here as ok: the pane is taken as gone
+        line ok "pane $PANE runs a Claude as its own process (pid $c)"; exit 0
     fi
 
     # 2. The lead is not in its pane. What a relaunch needs must all be there BEFORE anything is made: the
