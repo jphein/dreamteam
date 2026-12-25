@@ -17,6 +17,7 @@
 # Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
 #       · 4 the check-fail lock is held · 22 usage.
 # Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
+# HOST MUTES (friction row e92c82e): SEN_WATCH_MUTED_HOSTS and $SEN_WATCH_STATE/watch-once-host-muted: a dated per-host mute for the squire "ssh <host> failed" line, cleared when the host answers (see the block below).
 # MUTED CHECKS (Sen 12-24 06:4x): SEN_WATCH_MUTED (names) and scripts/watch-once.muted (SEN_WATCH_MUTED_FILE): a ruled, known [check-fail] CHECK <name> no longer ends the watch; it prints on stderr with "(muted)" and the exit summary counts it.
 # REPEATS (Sen 12-18 21:1x; every source since Sen 12-19 00:4x): an identical line printed within
 # WATCH_ONCE_DEDUPE_SECS (default 600) is skipped, whatever its source ([sweep] too: on 12-19 one sweep line about
@@ -126,10 +127,91 @@ muted_summary() {
   local n out=""; for n in "${!MUTED_CT[@]}"; do out="$out $n x${MUTED_CT[$n]}"; done
   echo "watch-once: muted $muted_total check-fail line(s) (${out# }); see scripts/watch-once.muted" >&2
 }
+# HOST MUTES (friction row e92c82e, Sen 12-25 04:10): while a host sleeps, the squire loop of sen-watch prints
+# "[squire] squire-watch: ssh <host> failed HH:MM" every ~90 s; the time makes each line new, so the dedupe never holds it
+# and the watch ended on a known state every time. A DATED mute per host: "<host> <YYYY-MM-DD>" lines ('#' comments) in
+# SEN_WATCH_MUTED_HOSTS_FILE (default $SEN_WATCH_STATE/watch-once-host-muted: a STATE file, since this script rewrites it)
+# and "<host>:<YYYY-MM-DD>" words or commas in SEN_WATCH_MUTED_HOSTS. A mute holds through the end of its date (local);
+# a past date or a malformed entry mutes nothing. Only that whole line, for that exact host, is muted: printed on stderr
+# with " (muted)" and counted in the exit summary. Sen mode only (the script's other mode has no squire loop).
+# THE HOST ANSWERING CLEARS IT: (a) any other "[squire] " line, which only a squire ssh that worked can print, clears every
+# host mute (that line is still the event); (b) more than WATCH_ONCE_HOST_GAP_SECS (default 300, over three ~90 s loop
+# turns) of THIS run without a down line from a muted host, counted from the run's start or its last down line, means a
+# turn of the loop reached it: its next down line clears the mute and alerts, and at the end of the run the mute is
+# cleared too. Cleared = its line is removed from the file (comments and other hosts kept) and the mute is gone for the
+# rest of the run; an env mute is the caller's and comes back with the next run. A file that cannot be rewritten is named
+# on stderr; the mute is still gone for this run (when in doubt, PRINT).
+declare -A HMUTED=() HDOWN=() HMUTED_CT=()
+hmuted_total=0
+HOST_GAP="${WATCH_ONCE_HOST_GAP_SECS:-300}"
+case "$HOST_GAP" in ''|*[!0-9]*) HOST_GAP=300 ;; esac
+RUN_START=$(date +%s)
+TODAY=$(date +%F)
+HOST_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+HOST_DOWN_RE='^\[squire\] squire-watch: ssh ([A-Za-z0-9][A-Za-z0-9._-]*) failed( [0-9]{2}:[0-9]{2})?$'
+hmute_add() {   # hmute_add HOST DATE: kept when both are well formed and the date is today or later
+  [[ $1 =~ $HOST_RE && $2 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 0
+  [[ $2 < $TODAY ]] || HMUTED["$1"]=1
+}
+hmute_file="${SEN_WATCH_MUTED_HOSTS_FILE:-${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-host-muted}"
+if [ "$mode" = sen ]; then
+  hm_env=${SEN_WATCH_MUTED_HOSTS:-}; hm_env=${hm_env//,/ }
+  set -f; for hw in $hm_env; do [[ $hw == *:* ]] && hmute_add "${hw%%:*}" "${hw#*:}"; done; set +f
+  if [ -r "$hmute_file" ] && [ -f "$hmute_file" ]; then
+    while read -r hh hd hx || [ -n "$hh" ]; do
+      [[ -z $hh || $hh == \#* ]] && continue
+      [[ -z $hx || $hx == \#* ]] && hmute_add "$hh" "$hd"
+    done < "$hmute_file" 2>/dev/null
+  fi
+fi
+host_clear() {   # host_clear REASON HOST...: the hosts answered; drop their mutes and their lines in the file
+  local why=$1 h l first keep=() drop=" "; shift
+  for h in "$@"; do unset 'HMUTED[$h]'; drop="$drop$h "; echo "watch-once: $h answered ($why); its host mute is cleared" >&2; done
+  [ -f "$hmute_file" ] || return 0
+  while IFS= read -r l || [ -n "$l" ]; do
+    read -r first _ <<< "$l"
+    [[ -n $first && $drop == *" $first "* ]] && continue
+    keep+=("$l")
+  done < "$hmute_file"
+  if ! { printf '%s' "${keep[@]/%/$'\n'}" > "$hmute_file.tmp.$$" && mv -f "$hmute_file.tmp.$$" "$hmute_file"; } 2>/dev/null; then
+    rm -f "$hmute_file.tmp.$$" 2>/dev/null
+    echo "watch-once: cannot rewrite $hmute_file; remove the line(s) for$drop by hand" >&2
+  fi
+}
+host_muted_line() {   # 0 (and counted, printed to stderr) when the line is a held host-down line
+  [ "${#HMUTED[@]}" -gt 0 ] || return 1
+  local h now
+  if [[ $1 =~ $HOST_DOWN_RE ]]; then
+    h=${BASH_REMATCH[1]}
+    [ -n "${HMUTED[$h]:-}" ] || return 1
+    now=$(date +%s)
+    if [ $((now - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ]; then
+      host_clear "no down line for over ${HOST_GAP}s of this watch" "$h"; return 1
+    fi
+    HDOWN["$h"]=$now
+    HMUTED_CT["$h"]=$(( ${HMUTED_CT[$h]:-0} + 1 )); hmuted_total=$((hmuted_total + 1))
+    printf '%s (muted)\n' "$1" >&2
+    return 0
+  fi
+  [[ $1 == "[squire] "* ]] && host_clear "a squire line came through" "${!HMUTED[@]}"
+  return 1
+}
+host_mute_end() {   # at the end of a run: a muted host silent for longer than the gap answered (none load outside sen)
+  [ "${#HMUTED[@]}" -gt 0 ] || return 0
+  local h now gone=(); now=$(date +%s)
+  for h in "${!HMUTED[@]}"; do [ $((now - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ] && gone+=("$h"); done
+  [ "${#gone[@]}" -eq 0 ] || host_clear "no down line for over ${HOST_GAP}s of this watch" "${gone[@]}"
+}
+hmuted_summary() {
+  [ "$hmuted_total" -gt 0 ] || return 0
+  local n out=""; for n in "${!HMUTED_CT[@]}"; do out="$out $n x${HMUTED_CT[$n]}"; done
+  echo "watch-once: muted $hmuted_total host-down line(s) (${out# }); see $hmute_file" >&2
+}
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   muted_line "$line" && continue
+  host_muted_line "$line" && continue
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
@@ -181,7 +263,9 @@ if running "$wpid"; then   # only while the wrapper itself runs (its pid is its 
   # shellcheck disable=SC2086
   kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null
 fi
+host_mute_end
 muted_summary
+hmuted_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1
