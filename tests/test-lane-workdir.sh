@@ -26,7 +26,8 @@ ok() { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/       /'; }
 run() { "$SUT" "$@" >"$TMP/out" 2>"$TMP/err"; }
 mode() { stat -c %a "$1" 2>/dev/null; }
-fresh() { rm -rf "$HOME" "$TMP/xdg" "$TMP/cfg" "$TMP/base" "$TMP/shared"; mkdir -p "$HOME"; unset XDG_STATE_HOME XDG_CONFIG_HOME LANE_WORKDIR_SYNCTHING_CONFIG; }
+fresh() { chmod -R u+rwx "$HOME" "$TMP/wide" 2>/dev/null; rm -rf "$HOME" "$TMP/xdg" "$TMP/cfg" "$TMP/base" "$TMP/shared" "$TMP/wide"; mkdir -p "$HOME"
+  unset XDG_STATE_HOME XDG_CONFIG_HOME LANE_WORKDIR_SYNCTHING_CONFIG LANE_WORKDIR_TEST_MODE LANE_WORKDIR_HOLD_AFTER_WALK; }
 stcfg() { # stcfg <config.xml path> <folder path>...: a Syncthing config naming these folders
   local f="$1"; shift; mkdir -p "$(dirname "$f")"
   { echo '<configuration version="37">'; for p in "$@"; do echo "  <folder id=\"x$RANDOM\" path=\"$p\" type=\"sendreceive\"></folder>"; done; echo '</configuration>'; } >"$f"
@@ -46,6 +47,20 @@ fresh; export XDG_STATE_HOME="$TMP/xdg"; run lane-a task-1; rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = "$TMP/xdg/lane-work/lane-a/task-1" ] && ok "XDG_STATE_HOME is honoured" || bad "xdg (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 fresh; export XDG_STATE_HOME="rel/state"; run lane-a task-1; rc=$?
 [ "$rc" = 22 ] && [ ! -e "$HOME/rel" ] && [ ! -e rel ] && ok "a relative XDG_STATE_HOME: 22, nothing made" || bad "relative xdg (rc=$rc)" "$(cat "$TMP/err")"
+
+# round 2 (1): the state dir itself must be ours and not group- or world-writable (0755 is fine)
+fresh; mkdir -p "$TMP/wide"; chmod 777 "$TMP/wide"; export XDG_STATE_HOME="$TMP/wide"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$TMP/wide/lane-work" ] && ok "a world-writable state dir: 22, nothing made in it" || bad "wide state dir (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+fresh; mkdir -p "$TMP/wide"; chmod 755 "$TMP/wide"; export XDG_STATE_HOME="$TMP/wide"; run lane-a task-1; rc=$?
+[ "$rc" = 0 ] && ok "control: a 0755 state dir is fine" || bad "0755 state dir (rc=$rc)" "$(cat "$TMP/err")"
+# round 2 (1): the returned path must be the very dir that was walked (st_dev + st_ino), not just the same string:
+# lane-work renamed away and a replacement hierarchy put at its name after the walk (seam: LANE_WORKDIR_HOLD_AFTER_WALK)
+fresh; export LANE_WORKDIR_TEST_MODE=1 LANE_WORKDIR_HOLD_AFTER_WALK="$TMP/go"; rm -f "$TMP/go" "$TMP/go.waiting"
+"$SUT" lane-a task-1 >"$TMP/out" 2>"$TMP/err" & sp=$!
+for _ in $(seq 1 100); do [ -e "$TMP/go.waiting" ] && break; sleep 0.05; done
+L="$HOME/.local/state/lane-work"; mv "$L" "$L.orig" 2>/dev/null; mkdir -p "$L/lane-a/task-1"; chmod 700 "$L" "$L/lane-a" "$L/lane-a/task-1"
+: > "$TMP/go"; wait "$sp"; rc=$?
+[ "$rc" = 22 ] && ok "lane-work swapped for a replacement after the walk: 22 (dir identity, not the path string)" || bad "swap after walk (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 
 echo "== names"
 fresh
@@ -81,6 +96,17 @@ fresh; mkdir -p "$TMP/cfg"; printf 'not xml' >"$TMP/cfg/bad.xml"; export LANE_WO
 [ "$rc" = 22 ] && [ ! -e "$HOME/.local/state/lane-work" ] && ok "an explicit config override that does not parse: 22" || bad "override garbage (rc=$rc)" "$(cat "$TMP/err")"
 fresh; stcfg "$TMP/cfg/ok.xml" "$HOME/.local/state"; export LANE_WORKDIR_SYNCTHING_CONFIG="$TMP/cfg/ok.xml"; run lane-a task-1; rc=$?
 [ "$rc" = 22 ] && ok "an explicit config override is read (its folder is a synced root)" || bad "override read (rc=$rc)" "$(cat "$TMP/err")"
+# round 2 (4): a folder entry that cannot be interpreted is refused, named, never dropped
+for fx in '<folder id="nopath"></folder>' '<folder id="empty" path=""></folder>' '<folder id="rel" path="rel/dir"></folder>' '<folder id="tuser" path="~nosuchuser9q/x"></folder>'; do
+  fresh; mkdir -p "$HOME/.config/syncthing"; printf '<configuration>%s</configuration>\n' "$fx" >"$HOME/.config/syncthing/config.xml"; run lane-a task-1; rc=$?
+  id=$(printf '%s' "$fx" | sed 's/.*id="\([a-z]*\)".*/\1/')
+  [ "$rc" = 22 ] && grep -q "$id" "$TMP/err" && [ ! -e "$HOME/.local/state/lane-work" ] && ok "a folder entry ($id) the parser cannot interpret: 22, named" || bad "folder $id (rc=$rc)" "$(cat "$TMP/err")"
+done
+# round 2 (5): a config that cannot be stat'ed (unreadable parent) is not "no config"; an empty override is not unset
+fresh; stcfg "$HOME/.config/syncthing/config.xml" "$TMP/elsewhere"; chmod 000 "$HOME/.config/syncthing"; run lane-a task-1; rc=$?; chmod 700 "$HOME/.config/syncthing"
+[ "$rc" = 22 ] && [ ! -e "$HOME/.local/state/lane-work" ] && ok "a default config behind an unreadable dir: 22, not 'no config'" || bad "unreadable parent (rc=$rc)" "$(cat "$TMP/err")"
+fresh; export LANE_WORKDIR_SYNCTHING_CONFIG=""; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/.local/state/lane-work" ] && ok "an empty LANE_WORKDIR_SYNCTHING_CONFIG: 22" || bad "empty override (rc=$rc)" "$(cat "$TMP/err")"
 fresh; run lane-a task-1; rc=$?
 [ "$rc" = 0 ] && [ "$(grep -c 'no Syncthing config' "$TMP/err")" = 1 ] && ok "no config at all: allowed, with exactly one warning line" || bad "no config (rc=$rc)" "$(cat "$TMP/err")"
 fresh; mkdir -p "$HOME/Projects/x" "$HOME/.local/state"; ln -s "$HOME/Projects/x" "$HOME/.local/state/lane-work"; run lane-a task-1; rc=$?

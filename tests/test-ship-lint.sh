@@ -208,7 +208,14 @@ out=$(run_template SHIP_MSG_FILE="$HOME/.claude/scratch/COMMIT_MSG"); rc=$?
 out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$HOME/Projects/p/scratch/stage"); rc=$?
 [ "$rc" = 2 ] && echo "$out" | grep -q 'synced' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: the built-in check still refuses a stage under ~/Projects (2)" || bad "no helper synced (rc=$rc)" "$out"
 out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh"); rc=$?
-[ "$rc" = 0 ] && ok "no lane-workdir.sh: an ordinary stage still commits (a copy of the template keeps working)" || bad "no helper ordinary (rc=$rc)" "$out"
+[ "$rc" = 0 ] && [ "$(echo "$out" | grep -c 'sync folders are not checked')" = 1 ] &&
+  ok "no lane-workdir.sh: an ordinary stage still commits, with one warning that configured sync folders are not checked" || bad "no helper ordinary (rc=$rc)" "$out"
+git -C "$REPO" switch -q master && git -C "$REPO" reset -q --hard && git -C "$REPO" clean -qfd
+# round 2 (3): without the helper, a realpath that fails is a refusal (2), never a silent pass
+mkdir -p "$TMP/fakebin"; printf '#!/bin/sh\nexit 1\n' >"$TMP/fakebin/realpath"; chmod +x "$TMP/fakebin/realpath"
+before=$(commits)
+out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" PATH="$TMP/fakebin:$PATH"); rc=$?
+[ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh and realpath fails: 2, said, no commit (not judged by an empty path)" || bad "realpath fails (rc=$rc)" "$out"
 git -C "$REPO" switch -q master && git -C "$REPO" reset -q --hard && git -C "$REPO" clean -qfd
 
 out=$(env SHIP_TESTS="tests/f.test.sh" SHIP_FIX="lib/f.sh" bash "$TEMPLATE" 2>&1); rc=$?
