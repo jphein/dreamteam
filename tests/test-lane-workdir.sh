@@ -63,6 +63,14 @@ L="$HOME/.local/state/lane-work"; mv "$L" "$L.orig" 2>/dev/null; mkdir -p "$L/la
 : > "$TMP/go"; wait "$sp"; rc=$?
 [ "$rc" = 22 ] && ok "lane-work swapped for a replacement after the walk: 22 (dir identity, not the path string)" || bad "swap after walk (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 
+# round 3 (4): the umask 022 pin stays; a caller umask of 0002 with a MISSING state dir still makes it 0700, and an
+# EXISTING 0775 state dir is refused by design (group-writable)
+fresh; ( umask 0002; "$SUT" lane-a task-1 >"$TMP/out" 2>"$TMP/err" ); rc=$?
+[ "$rc" = 0 ] && [ "$(mode "$HOME/.local/state")" = 700 ] && [ "$(mode "$HOME/.local/state/lane-work/lane-a/task-1")" = 700 ] &&
+  ok "umask 0002, no state dir yet: made, 0700 all the way" || bad "umask 0002 (rc=$rc, state $(mode "$HOME/.local/state"))" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/.local/state"; chmod 775 "$HOME/.local/state"; run lane-a task-1; rc=$?
+[ "$rc" = 22 ] && [ ! -e "$HOME/.local/state/lane-work" ] && ok "an existing 0775 state dir: 22 by design" || bad "0775 state dir (rc=$rc)" "$(cat "$TMP/err")"
+
 echo "== names"
 fresh
 for n in '' '..' '.' 'a/b' '.hidden' 'two words' 'Upper' "$(printf 'a%.0s' $(seq 65))" '-dash'; do
@@ -120,6 +128,32 @@ fresh; mkdir -p "$TMP/shared" "$HOME/.local/state"; chmod 700 "$TMP/shared"; ln 
 [ "$rc" = 22 ] && [ -z "$(ls -A "$TMP/shared")" ] && ok "lane-work a symlink to a dir outside the state dir (not synced): 22, nothing made there" || bad "lane-work escape (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 fresh; mkdir -p "$TMP/shared" "$HOME/.local/state/lane-work"; chmod 700 "$HOME/.local/state/lane-work" "$TMP/shared"; ln -s "$TMP/shared" "$HOME/.local/state/lane-work/lane-a"; run lane-a task-1; rc=$?
 [ "$rc" = 22 ] && [ -z "$(ls -A "$TMP/shared")" ] && ok "a lane dir that is a symlink out of the state dir: 22, nothing made there" || bad "lane escape (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+
+# round 3 (1): an XDG value that is not absolute is refused (22) the same way everywhere: never a config location
+# silently dropped, never --check accepting what creation refuses
+fresh; stcfg "$TMP/rel/relcfg/syncthing/config.xml" "$HOME/.local/state"; ( cd "$TMP/rel" && XDG_CONFIG_HOME=relcfg "$SUT" lane-a task-1 >"$TMP/out" 2>"$TMP/err" ); rc=$?
+[ "$rc" = 22 ] && grep -q XDG_CONFIG_HOME "$TMP/err" && [ ! -e "$HOME/.local/state/lane-work" ] && ok "a relative XDG_CONFIG_HOME: 22 on creation, named" || bad "relative XDG_CONFIG_HOME create (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
+( cd "$TMP/rel" && XDG_CONFIG_HOME=relcfg "$SUT" --check "$TMP/elsewhere/x" >"$TMP/out" 2>"$TMP/err" ); rc=$?
+[ "$rc" = 22 ] && grep -q XDG_CONFIG_HOME "$TMP/err" && ok "a relative XDG_CONFIG_HOME: 22 on --check" || bad "relative XDG_CONFIG_HOME check (rc=$rc)" "$(cat "$TMP/err")"
+rm -rf "$TMP/rel"
+fresh; XDG_STATE_HOME=rel/state "$SUT" --check "$TMP/elsewhere/x" >"$TMP/out" 2>"$TMP/err"; rc=$?
+[ "$rc" = 22 ] && grep -q XDG_STATE_HOME "$TMP/err" && ok "a relative XDG_STATE_HOME: 22 on --check too (creation refuses it)" || bad "relative XDG_STATE_HOME check (rc=$rc)" "$(cat "$TMP/err")"
+# round 3 (2): resolution is strict but for a missing tail: an unreadable dir or a loop on the way refuses, for a
+# configured root and for a candidate alike
+fresh; mkdir -p "$HOME/hidden" "$HOME/public-sync"; ln -s "$HOME/public-sync" "$HOME/hidden/link"; stcfg "$HOME/.config/syncthing/config.xml" "$HOME/hidden/link"; chmod 000 "$HOME/hidden"
+run --check "$HOME/public-sync/x"; rc=$?; chmod 700 "$HOME/hidden"
+[ "$rc" = 22 ] && ok "a configured root behind an unsearchable dir (hidden/link -> public-sync): --check public-sync/x is 22" || bad "unresolvable root (rc=$rc)" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/hidden" "$HOME/public-sync"; ln -s "$HOME/public-sync" "$HOME/hidden/link"; stcfg "$HOME/.config/syncthing/config.xml" "$HOME/public-sync"; chmod 000 "$HOME/hidden"
+run --check "$HOME/hidden/link/x"; rc=$?; chmod 700 "$HOME/hidden"
+[ "$rc" = 22 ] && ok "a candidate behind an unsearchable dir (hidden/link/x, link -> a synced root): 22" || bad "unresolvable candidate (rc=$rc)" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/loop"; ln -s "$HOME/loop/b" "$HOME/loop/a"; ln -s "$HOME/loop/a" "$HOME/loop/b"
+run --check "$HOME/loop/a/x"; rc=$?
+[ "$rc" = 22 ] && ok "a candidate through a symlink loop: 22" || bad "loop (rc=$rc)" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/x"; ln -s "$HOME/Projects/new" "$HOME/x/link"
+run --check "$HOME/x/link/body.md"; rc=$?
+[ "$rc" = 22 ] && ok "a candidate through a dangling symlink into ~/Projects: 22" || bad "dangling (rc=$rc)" "$(cat "$TMP/err")"
+fresh; mkdir -p "$HOME/ok"; run --check "$HOME/ok/not/yet/made.md"; rc=$?
+[ "$rc" = 0 ] && ok "control: a missing tail under an ordinary dir is fine (0)" || bad "missing tail (rc=$rc)" "$(cat "$TMP/err")"
 
 echo "== --check"
 fresh; mkdir -p "$TMP/other"
