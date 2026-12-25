@@ -525,8 +525,8 @@ t "a socket path that is not plain: exit 2, nothing linked, nothing written" bas
 SEATFX="$ROOT/tests/fixtures/seat-wall-pane.txt"
 t "the fixture is the real thing: pane_plain reads the faint box line as ghost (a suggestion), not typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$SEATFX"
 t "…and the notice is in the footer, below the box" bash -c 'awk "/❯/ {b=NR} /Usage limit reached/ {n=NR} END {exit !(b && n && n > b)}" "$1"' _ "$SEATFX"
-# 2026-12-18: that faint line is Claude Code's placeholder, and Enter on it sends nothing; Enter is for TYPED text only.
-# The Enter-path cases below use the same capture with the line TYPED (the faint attribute dropped, nothing else).
+# 2026-12-18: that faint line is Claude Code's placeholder, and Enter on it sends nothing, so it gets continue then Enter.
+# A TYPED line gets no key at all (#514 round 4); SEATTY is the same capture with the line TYPED (faint attribute dropped).
 SEATTY="$T/seat-wall-pane-typed.txt"
 sed 's/\x1b\[2mcontinue (Sen: pick up issue 339/continue (Sen: pick up issue 339/' "$SEATFX" > "$SEATTY"
 t "the typed variant reads as typed, the notice still in the footer" bash -c '[ "$(python3 -I "$1" --state < "$2")" = typed ] && grep -q "Usage limit reached" "$2"' _ "$ROOT/scripts/lib/pane_plain.py" "$SEATTY"
@@ -667,11 +667,11 @@ cp "$SUGFX" "$T/seatpane"; sstart; echo typed > "$T/gap-mode"; echo 4 > "$T/seco
 t "the 12-18 pane: continue typed over the suggestion, then Enter, resumed (it got a bare Enter and bounced)" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume" "$1" && grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 sstart; sreal   # gap-mode unset: the gap capture still shows the suggestion, not our text
 t "…a suggestion still in the box at the gap capture is not our text: no Enter, said" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -q "send-keys -t %7 Enter" "$1" && grep -q "changed during the gap: text left in the box, no Enter" <<<"$2"' _ "$T/tmux.log" "$(L)"
-# a line really TYPED in the box (not faint) keeps the Enter-only path: a real bounced message is submitted as it is
+# a line really TYPED in the box (not faint) gets NO key (#514 round 4): the Enter-only path was removed, Enter would choose for the agent
 sed 's/\x1b\[2m\(open the friction docs PR now\)\x1b\[0m/\1/' "$SUGFX" > "$T/seatpane"
 t "the typed variant reads as typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = typed ]' _ "$ROOT/scripts/lib/pane_plain.py" "$T/seatpane"
 sstart; working_pane "$T/seatpane.second"; sreal
-t "a TYPED box: Enter alone on that line, nothing typed, resumed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: Enter pressed on the line in its box, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+t "a TYPED box (the suggestion capture with its line in normal weight): no key at all, the whole typed-box refusal in the line" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -qF "fx-seat (seat wall: typed text in its box: not typed into)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 cp "$SEATFX" "$T/seatpane"
 
 # S1 (round 1, Sen; measured on money %7 and plan-62 %13 on familiar): Claude Code's OWN resume. A pane walled
@@ -909,5 +909,34 @@ t "PERTURBATION: live_seats 0 at the endpoint: no key at all, held, named" bash 
 kill "$WWW" 2>/dev/null; wait "$WWW" 2>/dev/null
 sstart; echo typed > "$T/gap-mode"; ureal
 t "the endpoint down: no key, a connection fault, never a usage wall" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: TeamClaude not answering (URLError): a connection fault, not a usage limit)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+
+# ── 2026-12-22 (Sen 19:2x, Flow 6b75702e): state and log default OUT of the synced tree ─────────────────────────
+# Beside the script they were rewritten every 2 min in scripts/ of a Syncthing'd tree, and every peer pulled each write.
+QH=$(hostname); QD=$(dirname "$QR")
+mk fx-xdg 'Quota resets in 5m.' '❯ '
+dlive() {  # a real run with NO state-dir seam, so the default decides; "$@" = more env options/assignments
+  env -u QUOTA_RESUME_STATE_DIR "$@" QUOTA_RESUME_QUOTA_FILE="$T/q.json" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=fx-host \
+    python3 -I "$QR" --fixture "$T/fx-xdg" > "$T/out" 2>&1
+}
+rm -f -- "$QD"/quota_resume_state.* "$QD"/quota_resume.*.log
+dlive XDG_STATE_HOME="$T/x1"; S="$T/x1/dreamteam/quota-resume" seed; dlive XDG_STATE_HOME="$T/x1"   # the 2nd run resumes: it logs
+t "no state-dir seam: the state goes under XDG_STATE_HOME/dreamteam/quota-resume" test -f "$T/x1/dreamteam/quota-resume/quota_resume_state.$QH.json"
+t "…the log beside it" test -f "$T/x1/dreamteam/quota-resume/quota_resume.$QH.log"
+t "…nothing beside the script" bash -c '[ -z "$(ls "$1"/quota_resume_state.* "$1"/quota_resume.*.log 2>/dev/null)" ]' _ "$QD"
+t "…and the dir is the owner's alone (0700)" bash -c '[ "$(stat -c %a "$1" 2>/dev/null)" = 700 ]' _ "$T/x1/dreamteam/quota-resume"
+mkdir -p "$T/h"
+dlive -u XDG_STATE_HOME HOME="$T/h"
+t "no XDG_STATE_HOME either: ~/.local/state/dreamteam/quota-resume" test -f "$T/h/.local/state/dreamteam/quota-resume/quota_resume_state.$QH.json"
+env -u QUOTA_RESUME_STATE_DIR XDG_STATE_HOME="$T/x3" QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$QR" --dry-run --fixture "$T/fx-xdg" >/dev/null 2>&1
+t "a dry run creates no state dir" test ! -e "$T/x3"
+# the move: this host's old file beside the script is carried over once, then removed; another host's is left alone
+python3 -I -c 'import json, sys, time; json.dump({"_seat:fx-old": time.time()}, open(sys.argv[1], "w"))' "$QD/quota_resume_state.$QH.json"
+echo '{}' > "$QD/quota_resume_state.otherhost.json"
+dlive XDG_STATE_HOME="$T/x2"
+t "this host's old state beside the script is carried into the new dir" grep -q '_seat:fx-old' "$T/x2/dreamteam/quota-resume/quota_resume_state.$QH.json"
+t "…and removed from beside the script once the new one is written" test ! -e "$QD/quota_resume_state.$QH.json"
+t "…another host's old file is left alone (its own host moves it)" test -e "$QD/quota_resume_state.otherhost.json"
+rm -f -- "$QD/quota_resume_state.otherhost.json"
+
 
 exit $fail

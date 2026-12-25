@@ -605,8 +605,8 @@ def keys(pid, *args):
 
 
 def seat_wall(pid, cmd, name, raw, v):
-    """The per-seat wall on one pane (row efbe60b2): the footer's notice with no working marker. Decides, types at
-    most Enter (or the text, a gap, Enter), reads the pane back and names the outcome in the line."""
+    """The per-seat wall on one pane (row efbe60b2): the footer's notice with no working marker. Decides, types only into an
+    empty or faint box (the text, a gap, Enter; a typed box gets no key), reads the pane back and names the outcome in the line."""
     why = "seat wall: "
     if v["continuing"]:   # Claude Code resumes this one itself; a key would cancel that
         walled.append((name, why + f"Claude Code resumes it at {v['continuing']}: not typed into"))
