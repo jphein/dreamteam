@@ -42,4 +42,7 @@ mutant "resolution not strict" 'r = os.path.realpath(cur, strict=True)' 'r = os.
 mutant "a relative XDG value falls back silently" 'raise Refuse(f"{var}={v!r} is not an absolute path")' 'return os.path.join(home(), default)'
 mutant "a dangling symlink on the way accepted" 'raise Refuse(f"cannot resolve {p}: {cur} is or holds a dangling symlink")' 'pass'
 mutant "a '..' after a missing name accepted" 'if ".." in tail:' 'if False:'
+mutant "an old Python not refused" 'if ver < (3, 10):' 'if False:'
+mutant "XDG_CONFIG_HOME not validated under an override" '        xdg("XDG_CONFIG_HOME", ".config")       # validated' '        pass       # validated'
+mutant "--check does not resolve the state dir" '        resolve(state_home)                     # as strict' '        pass                     # as strict'
 exit "$status"

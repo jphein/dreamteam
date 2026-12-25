@@ -14,7 +14,9 @@ Names: a lower-case letter or digit, then up to 63 of a-z 0-9 . _ - (no slash, n
 Paths are resolved the way the filesystem walks them (strict realpath of the path as given, so `link/..` goes through
 the link), a path that does not exist yet by its nearest existing parent, then compared component-wise with each root.
 Only a missing tail is allowed: an unsearchable dir, a symlink loop or a dangling symlink on the way refuses (22), for
-a root and for a candidate alike. XDG_STATE_HOME and XDG_CONFIG_HOME must be absolute when set (else 22, every mode).
+a root and for a candidate alike, and for the state dir in every mode. XDG_STATE_HOME and XDG_CONFIG_HOME must be
+absolute when set (else 22, every mode, whichever config is used). Needs Python 3.10+ (strict realpath); an older one
+is refused (22), never a traceback.
 
 Synced roots: ~/Projects and ~/.claude always, plus every folder path in the Syncthing config:
   LANE_WORKDIR_SYNCTHING_CONFIG when set (missing or unusable: 22, named), else each of
@@ -236,7 +238,14 @@ def main(argv: list[str]) -> int:
         print(__doc__.strip())
         return 0
     try:
+        ver = sys.version_info[:2]
+        if os.environ.get("LANE_WORKDIR_TEST_MODE") == "1" and os.environ.get("LANE_WORKDIR_TEST_PYVER"):
+            ver = tuple(int(x) for x in os.environ["LANE_WORKDIR_TEST_PYVER"].split(".")[:2])   # test seam
+        if ver < (3, 10):
+            raise Refuse("needs Python 3.10+ (strict path resolution), this is %d.%d" % ver)
         state_home = xdg("XDG_STATE_HOME", os.path.join(".local", "state"))
+        xdg("XDG_CONFIG_HOME", ".config")       # validated in every mode, whichever config is used
+        resolve(state_home)                     # as strict in --check as in creation (a dangling one refuses)
         if argv and argv[0] == "--check":
             paths = argv[1:]
             if not paths:

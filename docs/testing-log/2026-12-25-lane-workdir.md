@@ -6,7 +6,8 @@ Mutants: `tests/perturb-lane-workdir.sh` (new), `tests/perturb-ship-lint.sh` (4 
 **Why:** per-run working state (gate comments, PR bodies, ship stages, bundles, payloads) was written in a synced scratch
 tree and copied to every host on each rewrite (1948 writes in 24 h in one lane's scratch, 65 MB of bundles). Flow
 6d0bc531. PR 676; round-1 review findings 1-4, 6 and 7 folded in (5, case folding, is named under Not covered); round-2
-findings 1-6 and round-3 findings 1-4 folded in.
+findings 1-6 round-3 findings 1-4 and round-4 findings 1-4
+folded in.
 
 **Threat model:** a single-user host where no other user can write the state dir. The guard stops our own tools from
 writing per-run state into a synced tree by accident; it is not a defence against an attacker who already controls
@@ -28,19 +29,25 @@ $HOME.
   a relative XDG_CONFIG_HOME (creation and --check) and a relative XDG_STATE_HOME (--check too) refused, named;
   resolution strict but for a missing tail: a configured root or a candidate behind an unsearchable dir, a symlink
   loop, a dangling symlink into ~/Projects, and a '..' after a missing name all refused (22); a missing tail under an
-  ordinary dir is fine.
+  ordinary dir is fine; a stubbed Python 3.9 refused (22, 'needs Python 3.10+', no traceback) in both modes; a
+  relative XDG_CONFIG_HOME refused under an explicit override too; a dangling XDG_STATE_HOME refused by --check, with
+  and without an override.
 - ship-lint W4: a body, a bundle, a gate comment and a payload under ~/Projects or ~/.claude warn, exit 0; controls: a
   findings note in scratch, a body in the lane work dir.
 - ship-template: an unset SHIP_STAGE keeps `$HOME/ship-stage`, and a filled one commits; a synced stage or message exits
   2, through the helper or, without it, the built-in check; without the helper an ordinary stage still commits with one
-  warning that configured sync folders are not checked; a realpath that fails refuses (2, said).
+  warning that configured sync folders are not checked; a realpath that fails refuses (2, said); without the helper the longest existing prefix
+  resolves strictly (`realpath -e` walking up; below it a missing name must sit in a searchable dir), so a stage behind
+  a real chmod 000 dir is 2.
 
 **Mutants (all red):** synced result made, config folders not read, names unchecked, '..' before symlinks, symlinks
 followed in the walk, existing wide dir accepted, unparseable config skipped, unexpected root accepted, no-config warning
 dropped, state dir unchecked, dir identity not compared, uninterpretable folder dropped, a stat error read as absent,
 an empty override read as unset, resolution not strict, a relative XDG value falling back silently, a dangling
-symlink accepted, a '..' after a missing name accepted; W4 off, template synced check dropped, helper verdict inverted, built-in check
-dropped, a failed realpath passes, the no-helper warning dropped.
+symlink accepted, a '..' after a missing name accepted, an old Python not refused, XDG_CONFIG_HOME unvalidated under
+an override, --check not resolving the state dir; W4 off, template synced check dropped, helper verdict inverted, built-in check
+dropped, a failed realpath passes, the no-helper warning dropped, a missing name below an unsearchable dir accepted, a
+lenient realpath -m in the fallback.
 
 **Not covered:** a swap after the post-walk stat or after the path is printed (the identity check is a snapshot:
 it narrows the race, it does not close it); case folding (a case-insensitive mount could alias a root); a swap of the state dir itself, or of a dir

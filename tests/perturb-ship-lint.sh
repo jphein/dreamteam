@@ -40,4 +40,8 @@ mutant "template: a failed realpath passes" "$ROOT/scripts/ship-template.sh" \
   '"$HOME/.claude") || return 2' '"$HOME/.claude") || return 1' SHIP_TEMPLATE_SH
 mutant "template: the no-helper warning dropped" "$ROOT/scripts/ship-template.sh" \
   '[ -x "$LANE_WORKDIR" ] || echo "ship: lane-workdir.sh not found' '[ -x "$LANE_WORKDIR" ] || : "ship: lane-workdir.sh not found' SHIP_TEMPLATE_SH
+mutant "template: a missing name below an unsearchable dir accepted" "$ROOT/scripts/ship-template.sh" \
+  '[ -z "$tail" ] || { [ -d "$r" ] && [ -x "$r" ]; } || return 1' ':' SHIP_TEMPLATE_SH
+mutant "template: lenient realpath -m in the fallback" "$ROOT/scripts/ship-template.sh" \
+  'if r=$(realpath -e -- "$p" 2>/dev/null)' 'if r=$(realpath -m -- "$p" 2>/dev/null)' SHIP_TEMPLATE_SH
 exit "$status"
