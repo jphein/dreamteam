@@ -375,6 +375,8 @@ grep -q 'unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_P
 # The window is held open by a file, not a delay: CHECK_FAIL_HOLD_AFTER_PRINT=<file> waits (30 s at most) until the
 # file exists. The TERM is sent while the deduper is held there, then the file is made: deterministic on any load.
 hold_wait() { for _ in $(seq 1 200); do [ -s "$1" ] && return 0; sleep 0.05; done; return 1; }
+# each hold seam writes <file>.entered when it starts waiting: a test waits for that ack, and FAILS on a timeout
+entered() { for _ in $(seq 1 200); do [ -e "$1.entered" ] && return 0; sleep 0.05; done; fail "$2: the hold was never entered ($1.entered)"; return 1; }
 reset; rm -f "$TMP/go8"; L 1 $N fail down > "$TMP/in8"
 CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
 hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
@@ -390,22 +392,23 @@ hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; kill -HUP "$bp" 2>
 eq "(8b) TERM then HUP: ends by the first, TERM (143)" "$rc8" "143"
 [ -s "$S" ] && grep -q "$N" "$S" && pass "(8b) and the state is saved" || fail "(8b) TERM then HUP lost the save"
 # (8c) a TERM while held INSIDE the save (temp written, not yet renamed): the save completes, then 143
-reset; rm -f "$TMP/go8"
+reset; rm -f "$TMP/go8" "$TMP/go8.entered"
 CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
-for _ in $(seq 1 200); do ls "$S".tmp.* >/dev/null 2>&1 && break; sleep 0.05; done
+entered "$TMP/go8" "(8c)"
 kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
 eq "(8c) a TERM inside the save: still ends by it (143)" "$rc8" "143"
 [ -s "$S" ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(8c) and the save completed (renamed, no temp left)" || fail "(8c) a TERM inside the save lost it"
 # (8d) the shutdown window: the save is done and a TERM is pending; a HUP that lands before the process ends must not
 # replace it (CHECK_FAIL_HOLD_BEFORE_DIE=<file> holds right there)
-reset; rm -f "$TMP/go8" "$TMP/go8d"
+# The HUP is sent only after the seam's ack (<file>.entered): saved state alone proves the rename, not that _busy is over.
+reset; rm -f "$TMP/go8" "$TMP/go8d" "$TMP/go8.entered" "$TMP/go8d.entered"
 CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" CHECK_FAIL_HOLD_BEFORE_DIE="$TMP/go8d" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
-hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"
-for _ in $(seq 1 200); do grep -q "$N" "$S" 2>/dev/null && break; sleep 0.05; done; sleep 0.2
+entered "$TMP/go8" "(8d) after print"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"
+entered "$TMP/go8d" "(8d) shutdown window"
 kill -HUP "$bp" 2>/dev/null; sleep 0.3; : > "$TMP/go8d"; wait "$bp"; rc8=$?
 eq "(8d) a HUP in the shutdown window does not replace the pending TERM (143, not 129)" "$rc8" "143"
 # (9) the sweep at start removes THIS host's temp files whose writer is gone and that are older than the age floor
-# (10 min; CHECK_FAIL_SWEEP_MIN_AGE in test mode), and old-format <state>.tmp.<pid> files the same way. Kept: another
+# (10 min; CHECK_FAIL_SWEEP_MIN_AGE in test mode), under the state lock. Kept: old-format <state>.tmp.<pid> files, another
 # host's file (its pid means nothing here: a shared or NFS state dir), a file younger than the floor, a live pid's file,
 # a name that is not a temp file of ours.
 H=$(python3 -I "$D" --host-id </dev/null 2>/dev/null)
@@ -419,26 +422,37 @@ grep -q '1 old-format temp file' "$TMP/err" && pass "(9) and one stderr line cou
 [ -e "$S.tmp.other-host.$dp" ] && pass "(9) another host's temp file is kept (a pid probed here says nothing about it)" || fail "(9) another host's temp file was removed"
 [ -e "$S.tmp.$H.$dq" ] && pass "(9) a temp file younger than the age floor is kept" || fail "(9) a young temp file was removed"
 [ -e "$S.tmp.$H.$$" ] && [ -e "$S.tmp.abc" ] && pass "(9) a live pid's temp file and a non-pid name are kept" || fail "(9) a live pid's or a non-pid temp file was removed"
-# (9c) the host id in a temp file's name: a short hash of /etc/machine-id, else of the FULL host name; distinct values
-# never collapse (seams, test mode: CHECK_FAIL_MACHINE_ID_FILE, CHECK_FAIL_HOSTNAME)
+# (9c) the host id in a temp file's name: an app-specific 64-bit hash of /etc/machine-id, else of the FULL host name;
+# these distinct values differ (a 64-bit id can collide, so this is not a uniqueness proof). Seams, test mode:
+# CHECK_FAIL_MACHINE_ID_FILE, CHECK_FAIL_HOSTNAME
 hid() { env CHECK_FAIL_TEST_MODE=1 "$@" timeout 10 python3 -I "$D" --host-id </dev/null 2>/dev/null; }
 printf 'aaaa1111\n' > "$TMP/mid1"; printf 'aaaa2222\n' > "$TMP/mid2"
 i1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/mid1"); i2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/mid2")
 [[ "$i1" =~ ^[0-9a-f]{16}$ ]] && [ "$i1" != "$i2" ] && pass "(9c) two machine ids give two host ids (16 hex)" || fail "(9c) machine ids: [$i1] [$i2]"
+g1=$(printf 'machine-id:aaaa1111' | sha256sum | cut -c1-16); g2=$(printf 'aaaa1111' | sha256sum | cut -c1-16)
+[ -n "$i1" ] && [ "$i1" != "$g1" ] && [ "$i1" != "$g2" ] && pass "(9c) the id is app-specific: not a plain SHA-256 of the machine id" || fail "(9c) the id is a generic hash of the machine id ([$i1])"
 j1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=worker.example-a); j2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=worker.example-b)
 [[ "$j1" =~ ^[0-9a-f]{16}$ ]] && [ "$j1" != "$j2" ] && pass "(9c) no machine id: the full host name decides (worker.example-a and -b differ)" || fail "(9c) host names: [$j1] [$j2]"
 k1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=a_b); k2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=a-b)
-[ -n "$k1" ] && [ "$k1" != "$k2" ] && pass "(9c) names that one sanitizer would fold together (a_b, a-b) stay distinct" || fail "(9c) a_b/a-b: [$k1] [$k2]"
+[ -n "$k1" ] && [ "$k1" != "$k2" ] && pass "(9c) names that one sanitizer would fold together (a_b, a-b) give two ids" || fail "(9c) a_b/a-b: [$k1] [$k2]"
 # (9b) a REAL concurrent writer: A holds inside its save (its temp file written, not yet renamed; CHECK_FAIL_HOLD_IN_SAVE),
 # B starts with the age floor at 0 and sweeps; A's file must survive and A must finish its save
-reset; rm -f "$TMP/go9"
+reset; rm -f "$TMP/go9" "$TMP/go9.entered"
 CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go9" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o9" 2>"$TMP/e9" & pa=$!
-for _ in $(seq 1 200); do ls "$S".tmp.* >/dev/null 2>&1 && break; sleep 0.05; done
+entered "$TMP/go9" "(9b)"
 held=$(ls "$S".tmp.* 2>/dev/null | head -n 1)
 : | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_SWEEP_MIN_AGE=0 python3 -I "$D" "$S" 2>/dev/null
 [ -n "$held" ] && [ -e "$held" ] && pass "(9b) a live writer's temp file, mid-save, survives another deduper's sweep" || fail "(9b) the live writer's temp file was swept (held=[$held])"
 : > "$TMP/go9"; wait "$pa"; rca=$?
 [ "$rca" = 0 ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(9b) and that writer then finishes its save" || fail "(9b) the held writer did not finish (rc=$rca)"
+# (9d) the sweep runs only under the state lock (the one handle() saves under): while another process holds it, a dead
+# writer's old temp file is left alone (a pid reused by a new writer could be mid-save with that very name); once the
+# lock is free, the next start sweeps it
+reset; sh -c 'exit 0' & dp=$!; wait "$dp"; : > "$S.tmp.$H.$dp"; touch -d '-20 minutes' "$S.tmp.$H.$dp"; : >> "$S.lock"
+flock "$S.lock" sh -c ': | CHECK_FAIL_TEST_MODE=1 python3 -I "$1" "$2" 2>/dev/null' _ "$D" "$S"
+[ -e "$S.tmp.$H.$dp" ] && pass "(9d) while the state lock is held elsewhere, the sweep does not run" || fail "(9d) the sweep ran without the state lock"
+: | CHECK_FAIL_TEST_MODE=1 python3 -I "$D" "$S" 2>/dev/null
+[ ! -e "$S.tmp.$H.$dp" ] && pass "(9d) with the lock free, the next start sweeps it" || fail "(9d) the dead writer's file stayed with the lock free"
 reset
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
 grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"
