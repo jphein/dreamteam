@@ -1185,7 +1185,9 @@ HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q2 -- 
 wait $BG $Q1 2>/dev/null; BG=""
 [ $rc -eq 75 ] && [[ "$(jl jr-busy)" =~ \ queue=1\ holder=jr-hold\ wait=[01]\ run=0\ exit=75\ cmd=true$ ]] \
   && ok "record: a --wait 0 give-up is a line: queue 1, the holder named, run 0, exit 75" || bad "record give-up: rc $rc [$(jl jr-busy)]"
-[ $rc2 -eq 0 ] && [[ "$(jl jr-q2)" =~ \ queue=1\ holder=jr-hold\ wait=[1-9][0-9]*\ run=0\ exit=0\ cmd=true$ ]] \
+# run= is whole seconds too (SECONDS before and after CMD), so `true` reads run=1 when the two land in different seconds,
+# as on a loaded gate host (two of them 12-24, the line: ... wait=4 run=1 exit=0 cmd=true): bound it like wait= in 21a.
+[ $rc2 -eq 0 ] && [[ "$(jl jr-q2)" =~ \ queue=1\ holder=jr-hold\ wait=[1-9][0-9]*\ run=[01]\ exit=0\ cmd=true$ ]] \
   && ok "record: a waiter behind a queued run: queue 1 at entry, the holder named, its wait counted" || bad "record waiter: rc $rc2 [$(jl jr-q2)]"
 [ "$(wc -l < "$JL")" -eq 5 ] && ok "record: five runs, five lines (the holder and the first waiter too)" || bad "record: $(wc -l < "$JL") lines"
 # 21b2. a --wait N timeout (not acquired in N s) is a line too: its wait counted, run 0, exit 75
