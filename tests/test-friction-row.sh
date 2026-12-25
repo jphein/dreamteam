@@ -360,7 +360,7 @@ base; run --cmd $'printf \e[31mred' "pipe-gate-guard.sh" "ctl" "open"; rc=$?
 base; run --cmd 'ps aux | grep x | open | fixed |' "pipe-gate-guard.sh" "it blocked a pipe" "open"; rc=$?
 last=$(tail -n 1 "$T/fx/file"); bare=$(printf '%s' "$last" | sed 's/\\|//g' | tr -cd '|' | wc -c)
 [ "$rc" = 0 ] && [ "$bare" = 5 ] && [ "$(cmdpart)" = 'ps aux \| grep x \| open \| fixed \|' ] && ok "a '|' in the command is escaped: it cannot add or forge a column (5 bare pipes, 4 cells)" || bad "pipe: rc=$rc bare=$bare last=[$last]"
-base; run --cmd 'grep "a\|b" f' "pipe-gate-guard.sh" "bre alternation" "open"; [ "$(cmdpart)" = 'grep "a\\|b" f' ] && ok "a '\\|' already in the command keeps its backslash (every '|' escaped, decoding is the reverse)" || bad "bre pipe: cmd=[$(cmdpart)]"
+base; run --cmd 'grep "a\|b" f' "pipe-gate-guard.sh" "bre alternation" "open"; [ "$(cmdpart)" = 'grep "a\\\|b" f' ] && ok "a '\\|' already in the command: its backslash doubled, then the pipe escaped (an odd run: GitHub keeps the cell; decoding is the reverse)" || bad "bre pipe: cmd=[$(cmdpart)]"
 UPW="adm""in:hun""ter2"; TOK="gh""p_aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"; AKI="AK""IAZ7QW3RT5YU8IOP2A"; B64="Zm9vYmFyQmF6MTIzNDU2""Nzg5MGFiY2RlZmdoaWo="
 HEX32="fedcba9876543210""fedcba9876543210"; SHA40="0123456789abcdef0123456789abcdef01234567"
 SECRETCMD="curl -H \"Authorization: Basic dXNlcjpwYXNz\" -H \"X-Auth: Bearer qwertyuiop123\" -u $UPW https://bob:s3cretpw@git.example.com/r -H \"Authorization: Bearer abcDEF123ghiJKL456\" --token toklive123 PASSWORD=pa55w0rd TOKEN=\$TOKEN_VAR api_key: \"zzz111\" $TOK $AKI mail me@example.com ssh 10.1.2.3 hex $HEX32 sha $SHA40 b64 $B64 uuid 123e4567-e89b-12d3-a456-426614174000 bw get password vault-item"
@@ -479,6 +479,32 @@ base; printf '\nProse.\n\n%s\n%s\n' '| Date | Tool | What happened | Fix |' '|--
 nowrite && grep -q 'second ledger header' "$T/err" && ok "row mode, a second (empty) ledger after prose: 22, said" || bad "dup header after prose: rc=$rc err=[$(cat "$T/err")]"
 printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
 nowrite && grep -q 'separator' "$T/err" && ok "row mode, a separator of 3 cells under a 4-cell header: 22, said" || bad "narrow separator: rc=$rc err=[$(cat "$T/err")]"
+# the trade: row mode tolerates misfits (warns, files) but not ambiguity (refuses)
+base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q '1 existing row(s) do not fit the ledger; run --migrate-lane --dry-run (first lines: 6)' "$T/err"; } \
+  && ok "row mode, one misfit row elsewhere: filed, one warning naming it" || bad "row on misfit ledger: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' '|2026-11-28|t|compact|open|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q '2 existing row(s) do not fit the ledger; run --migrate-lane --dry-run (first lines: 6,7)' "$T/err" \
+  && [ "$(sed -n 8p "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && [ "$(wc -l < "$T/fx/file")" = 8 ]; } \
+  && ok "row mode, two misfit rows and a clean new row: filed after the last table line, one warning (lines 6,7)" || bad "two misfits: rc=$rc err=[$(cat "$T/err")] file=[$(tail -n 3 "$T/fx/file")]"
+base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' '|2026-11-28|t|compact|open|' '| Date | Tool | What happened | Fix |' '|---|---|---|---|' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'second ledger header' "$T/err" && ok "row mode, the same two misfits plus a duplicate header: 22, nothing written" || bad "misfits+dup: rc=$rc err=[$(cat "$T/err")]"
+# the --cmd encoder: k backslashes before a | (k = 0..3) stay inside ONE cell (GitHub parity) and decode back exactly
+rtcheck() { python3 -I -c '
+import re, sys
+row, raw = sys.argv[1], sys.argv[2]
+n = 0; b = 0
+for c in row:
+    if c == "|" and b % 2 == 0: n += 1
+    b = b + 1 if c == "\\" else 0
+enc = row.split("; cmd: ", 1)[1].rsplit(" | ", 1)[0]
+dec = re.sub(r"(\\+)\|", lambda m: "\\" * ((len(m.group(1)) - 1) // 2) + "|", enc)
+sys.exit(0 if n == 5 and dec == raw else 1)' "$1" "$2"; }
+for k in 0 1 2 3; do
+  raw="x$(printf '%*s' "$k" '' | tr ' ' '\\')|y"
+  base; run --cmd "$raw" "pipe-gate-guard.sh" "k=$k" "open"; rc=$?
+  [ "$rc" = 0 ] && rtcheck "$(tail -n 1 "$T/fx/file")" "$raw" && ok "--cmd round trip, $k backslash(es) before a pipe: one cell, decodes back" || bad "cmd k=$k: rc=$rc row=[$(tail -n 1 "$T/fx/file")]"
+done
 # row mode checks the rows it writes with the ledger's own rule, from both entry paths
 base; printf '%s\n' '| 2026-12-01 | t | w | open|follow-up |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 nowrite && ok "a row file's row with an unspaced pipe (five cells on GitHub): 22, nothing written" || bad "rowfile open|follow-up: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
@@ -590,7 +616,7 @@ base; printf '%s\n' '| sometime | t | an undated row | open |' >> "$T/fx/file"; 
 base; printf '%s\n' '| 2026-12-01 | t | w | fixed in PR 12 | follow-up pending |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -q '5 cells' "$T/err" && ! grep -q 'fleet | follow-up' "$T/fx/file"; } && ok "an unescaped ' | ' in Fix (five cells under a four-column header): 22, no PUT, the row named; Lane never inside Fix" || bad "ambiguous fix: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 base; printf '%s\n' '| 2026-12-06 | t | two | pipes | here | open |' '| 2026-12-07 | t | fine | open |' '| 2026-12-08 | t | short |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
-{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '2 row(s) do not fit' "$T/err" && grep -q '^line 6: ' "$T/err" && grep -q '^line 8: ' "$T/err" && ! grep -q '^line 7: ' "$T/err"; } && ok "every row that does not fit is named in ONE refusal, one line each (6 and 8, not 7), so the repair is one pass" || bad "bad rows listed: rc=$rc err=[$(cat "$T/err")]"
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '2 problem(s) in the ledger' "$T/err" && grep -q '^line 6: ' "$T/err" && grep -q '^line 8: ' "$T/err" && ! grep -q '^line 7: ' "$T/err"; } && ok "every row that does not fit is named in ONE refusal, one line each (6 and 8, not 7), so the repair is one pass" || bad "bad rows listed: rc=$rc err=[$(cat "$T/err")]"
 # ...and with no cap: 60 misfit rows, all 60 named
 base; for i in $(seq 1 60); do printf '| 2026-12-%02d | t | w%d |\n' $(( (i % 28) + 1 )) "$i"; done >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 [ "$rc" = 22 ] && [ "$(grep -c '^line [0-9]*: 3 cells' "$T/err")" = 60 ] && grep -q '^line 65: ' "$T/err" && ok "60 misfit rows: all 60 named, one line each, no cut" || bad "60 misfits: rc=$rc named=$(grep -c '^line [0-9]*: ' "$T/err")"
