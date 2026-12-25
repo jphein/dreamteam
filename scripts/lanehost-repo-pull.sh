@@ -43,7 +43,7 @@
 #   CHECK …                     ok   · projects folder syncing (parity): 0 sync-conflict files, root F GiB free (min M GiB) · …
 #   CHECK …                     warn · projects folder syncing (parity): N sync-conflict files (first: …) | not counted … · …
 #   CHECK …                     fail · projects folder syncing (parity): root F GiB free, under M GiB | unreadable · …
-#   ("root" names /; with LANEHOST_ROOT_PATH set elsewhere the line names that path instead)
+#   ("root" names /; with LANEHOST_ROOT_PATH set elsewhere, an absolute path, the line names that path instead)
 #   CHECK …                     fail · projects folder unknown: no clone touched … · …
 #   CHECK …                     fail · <no whitelist | every fetch failed | LANEHOST_SKIP malformed | …> · …
 #   CHECK …                     warn · …, LANEHOST_SKIP names no whitelisted clone: <names> · …   (a stale skip)
@@ -51,7 +51,7 @@
 # Environment: LANEHOST_PROJECTS (default ~/Projects), LANEHOST_BEHIND_WARN, LANEHOST_FETCH_TIMEOUT (s, default 120),
 # LANEHOST_ST_CONFIG (Syncthing config.xml; default ~/.local/state/syncthing/config.xml, else ~/.config/syncthing/),
 # LANEHOST_ST_FOLDER (the folder id, default projects), LANEHOST_ROOT_PATH (the filesystem whose free space parity
-# reads, default /), LANEHOST_ROOT_MIN_GB (1-6 digits, default 20), LANEHOST_CONFLICT_TIMEOUT (s, the conflict walk, default 300),
+# reads, absolute, default /), LANEHOST_ROOT_MIN_GB (1-6 digits, default 20), LANEHOST_CONFLICT_TIMEOUT (s, the conflict walk, default 300),
 # LANEHOST_SKIP ("name=reason[;name=reason…]", each reason naming its Flow row as "row <8 hex>"; see below).
 # Exit: 0 line published (any status) · 1 line not published · 75 another run holds the lock.
 set -uo pipefail
@@ -151,9 +151,11 @@ parity() {
   # to /dev/null), a read that fails is "not counted", and the file goes after; the tree's real path keeps a trailing
   # newline (canon); the line names what it measured (root only for /), in GiB
   local m="${LANEHOST_ROOT_MIN_GB:-20}" rp="${LANEHOST_ROOT_PATH:-/}" ct="${LANEHOST_CONFLICT_TIMEOUT:-300}"
-  local dfo drc avail free rP frc mrc f first="" hits=() at room
+  local dfo drc avail free rP frc mrc nrec f first="" hits=() at room
   [[ "$m" =~ ^[0-9]{1,6}$ ]] || { check_line "$CHECK" fail "projects folder syncing (parity): LANEHOST_ROOT_MIN_GB is not a number (1 to 6 digits)" "$OWNER"; exit $?; }
   m=$((10#$m))
+  # xreview #661 r3 #2: only an absolute path is measured, so the label "root" (for /) and a path ("/…") never meet
+  [[ "$rp" == /* ]] || { check_line "$CHECK" fail "projects folder syncing (parity): LANEHOST_ROOT_PATH is not an absolute path" "$OWNER"; exit $?; }
   if [ "$rp" = / ]; then at=root; else at=${rp//[[:cntrl:]]/?}; fi
   dfo=$(df -P -B1 -- "$rp" 2>/dev/null); drc=$?
   avail=$(printf '%s\n' "$dfo" | awk 'NR == 2 && $4 ~ /^[0-9]+$/ && length($4) <= 18 { print $4 }')
@@ -172,8 +174,14 @@ parity() {
     check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (no results file), $room" "$OWNER"; exit $?; }
   timeout -k 5 "$ct" ionice -c3 nice -n 15 find "$rP" \( -name .stversions -o -name .git \) -prune \
     -o \( -type f -o -type l \) -name '*.sync-conflict-*' -print0 > "$CF" 9>&- 2>/dev/null; frc=$?
-  mrc=1; [ "$frc" -ne 0 ] || { mapfile -d '' -t hits < "$CF"; mrc=$?; } 2>/dev/null
-  rm -f -- "$CF"; CF=""
+  # xreview #661 r3 #1: mapfile's status is not proof of a read (a directory opens, its read fails, mapfile says 0 with
+  # no records). The results must still be a plain file, and tr, which does fail on a failed read, must count as many
+  # NUL-ended records as mapfile kept; anything else is "not counted"
+  mrc=1
+  if [ "$frc" -eq 0 ] && [ -f "$CF" ] && [ ! -L "$CF" ]; then
+    { mapfile -d '' -t hits < "$CF" && nrec=$(tr -cd '\000' < "$CF" | wc -c) && [ "$nrec" -eq "${#hits[@]}" ] && mrc=0; } 2>/dev/null
+  fi
+  rm -f -- "$CF" 2>/dev/null || rmdir -- "$CF" 2>/dev/null; CF=""
   if [ "$frc" -ne 0 ]; then
     check_line "$CHECK" warn "projects folder syncing (parity): sync-conflict files not counted (the walk ended rc=$frc), $room" "$OWNER"; exit $?
   fi
