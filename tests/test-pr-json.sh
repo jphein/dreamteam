@@ -23,7 +23,7 @@ FIX="$TMP/fix"; mkdir -p "$FIX"
 cat > "$TMP/gh" <<'GHEOF'
 #!/usr/bin/env bash
 set -uo pipefail
-FIX="${STUB_FIX:?}"; LOG="${STUB_LOG:?}"
+FIX="${STUB_FIX:?}"; LOG="${STUB_LOG:?}"; ARGV=("$@")
 method="GET"; path=""; jqf="."; seen_api=0; extra=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,10 +37,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$seen_api" = "1" ] || { echo "stub: only 'gh api' is supported (got: $path)" >&2; exit 1; }
-echo "$method $path$extra" >> "$LOG"
+# the summary first (method, path, merge_method, sha: what the greps below read), then EVERY argument, %q-quoted, so a
+# change to any argument of any call (a --jq filter, --paginate, commit_title) shows in the comparison with main
+{ printf '%s %s%s |' "$method" "$path" "$extra"; printf ' %q' "${ARGV[@]}"; echo; } >> "$LOG"
 key=$(printf '%s' "${path%%\?*}" | tr '/' '_')
 f="$FIX/${method}_${key}.json"
 [ -f "$f" ] || f="$FIX/GET_${key}.json"
+cnt="$FIX/.n_${method}_${key}"; n=$(( $(cat "$cnt" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$cnt"
+if [ -f "$f.after" ] && [ "$n" -gt "$(cat "$f.after_n")" ]; then f="$f.after"; fi
 [ -f "$f" ] || { echo "stub: no fixture for $method $path" >&2; exit 1; }
 jq -r "$jqf" < "$f"
 GHEOF
@@ -98,9 +102,45 @@ fixture GET_repos_o_r_compare_main...feat_x <<< '{"behind_by":0}'
 fixture GET_repos_o_r_compare_main...feat_y <<< '{"behind_by":0}'
 fixture GET_repos_o_r_compare_main...feat_nociv <<< '{"behind_by":0}'
 fixture GET_repos_o_r_compare_main...feat_behind <<< '{"behind_by":2}'
+# round 1 (xreview r1): hostile check names, titles and lanes; reads that change between the first and the second look
+S20=2020202020202020202020202020202020202020; S21=2121212121212121212121212121212121212121; S22=2222222222222222222222222222222222222222
+S23=2323232323232323232323232323232323232323; S24=2424242424242424242424242424242424242424; S25=2525252525252525252525252525252525252525
+S26=2626262626262626262626262626262626262626
+pull 20 $S20 false open false feat/ign main
+checks $S20 "--help@@queued" "--version@@queued" "-n@@queued" "test-linux@success@completed"
+pull 21 $S21 false open false feat/esc main
+cat > "$FIX/GET_repos_o_r_commits_${S21}_check-runs.json" <<'JSON'
+{"check_runs":[{"name":"multi\nline","conclusion":"failure","status":"completed"},{"name":"tab\there","conclusion":"failure","status":"completed"},{"name":"back\\slash","conclusion":"failure","status":"completed"},{"name":"ok","conclusion":"success","status":"completed"}]}
+JSON
+pull 22 $S22 false open false feat/bs main
+fixture GET_repos_o_r_pulls_22 <<JSON
+{"number":22,"title":"fix C:\\\\path and a\\ttab","head":{"sha":"$S22","ref":"feat/bs"},"base":{"ref":"main"},
+ "draft":false,"state":"open","merged":false,"changed_files":1}
+JSON
+checks $S22 "test-linux@success@completed"; stamp 22 $S22
+fixture GET_repos_o_r_compare_main...feat_bs <<< '{"behind_by":0}'
+pull 23 $S23 false open false feat/gone main; checks $S23 "test-linux@success@completed"; stamp 23 $S23
+echo '[]' > "$FIX/GET_repos_o_r_issues_23_comments.json.after"; echo 1 > "$FIX/GET_repos_o_r_issues_23_comments.json.after_n"
+pull 24 $S24 false open false feat/nocm main; checks $S24 "test-linux@success@completed"        # no comments fixture: unreadable
+pull 25 $S25 false open false feat/nofl main; checks $S25 "test-linux@success@completed"; stamp 25 $S25
+rm -f "$FIX/GET_repos_o_r_compare_main...$S25.json"                                               # no file list: unreadable
+pull 26 $S26 false open false feat/move main; checks $S26 "test-linux@success@completed"; stamp 26 $S26
+sed "s/$S26/2727272727272727272727272727272727272727/" "$FIX/GET_repos_o_r_pulls_26.json" > "$FIX/GET_repos_o_r_pulls_26.json.after"
+echo 2 > "$FIX/GET_repos_o_r_pulls_26.json.after_n"                                               # the third read: moved
+mkdir -p "$TMP/badjq"; REALJQ=$(command -v jq)
+cat > "$TMP/badjq/jq" <<EOF
+#!/usr/bin/env bash
+# a jq that works, except for the JSON object a script builds at exit (its filter names the tool)
+case "\$*" in *'tool: "'*) exit 1 ;; esac
+exec "$REALJQ" "\$@"
+EOF
+chmod +x "$TMP/badjq/jq"
 
-RC=0; OUT=""
-jrun() { : > "$LOG"; RC=0; OUT=$(env "${GHENV[@]}" bash "$@" 2>"$TMP/err") || RC=$?; }
+RC=0; OUT=""; JENV=()
+# a child override (DREAMTEAM_PR_GATE, DREAMTEAM_PR_MERGE) from the caller's shell must not replace the scripts under test
+jrun() { : > "$LOG"; rm -f "$FIX"/.n_*; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" ${JENV[@]+"${JENV[@]}"} bash "$@" 2>"$TMP/err") || RC=$?; }
+xrun() { local d=$1; shift; : > "$LOG"; rm -f "$FIX"/.n_*; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" PATH="$d:$PATH" bash "$@" 2>"$TMP/err") || RC=$?; }
+jq_ok() { printf '%s' "$OUT" | "$REALJQ" -e "$1" >/dev/null 2>&1; }
 one() { [ -n "$OUT" ] && [ "$(printf '%s\n' "$OUT" | wc -l)" = 1 ] && printf '%s' "$OUT" | jq -e . >/dev/null 2>&1; }
 jok() { # jok <label> <expected rc> <jq filter>
   if [ "$RC" = "$2" ] && one && printf '%s' "$OUT" | jq -e "$3" >/dev/null 2>&1; then pass "$1"
@@ -112,6 +152,14 @@ echo "── pr-gate.sh --json ────────────────�
 jrun "$GATE" --json o/r 1
 jok "green: verdict green, the counts, the ignored names whole" 0 '.tool == "pr-gate" and .ok == true and .verdict == "green" and .exit_code == 0 and .repo == "o/r" and .pr == 1 and .sha == "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111" and .draft == false and .state == "open" and .counted == 2 and .bad == 0 and .ignored == 2 and .ignored_names == ["CodeRabbit","DeepSource: Analysis"] and .failing == [] and (.message | startswith("GATE OK"))'
 grep -q "GATE OK" "$TMP/err" && pass "green: the human verdict is on stderr" || fail "green: no verdict on stderr"
+GKEYS=$(printf '%s' "$OUT" | jq -c 'keys')
+JENV=(DREAMTEAM_GATE_IGNORE='--help|--version|-n'); jrun "$GATE" --json o/r 20; JENV=()
+jok "ignored checks named --help, --version and -n are names, not jq options" 0 '.verdict == "green" and .ignored == 3 and .ignored_names == ["--help","--version","-n"] and .counted == 1'
+jrun "$GATE" --json o/r 21
+jok "check names with a newline, a tab and a backslash: the real names in failing, not @tsv escapes" 1 '.failing | map(.name) == ["multi\nline","tab\there","back\\slash"]'
+grep -qF 'NOT GREEN: multi\nline conclusion=' "$TMP/err" && pass "the human lines keep the escaped form (unchanged)" || fail "human line: $(head -c 300 "$TMP/err")"
+JENV=(DREAMTEAM_GATE_IGNORE='multi*|back*'); jrun "$GATE" --json o/r 21; JENV=()
+jok "ignored names with a newline and a backslash: the real names" 1 '.ignored_names == ["multi\nline","back\\slash"]'
 jrun "$GATE" o/r 2 --json
 jok "failing + running: not_green, both named in failing, --json after the operands" 1 '.verdict == "not_green" and .bad == 2 and .counted == 3 and .failing == [{"name":"test-linux","conclusion":"failure","status":"completed"},{"name":"test-macos","conclusion":"","status":"in_progress"}]'
 [ "$(grep -c 'GATE FAILED' "$TMP/err")" = 1 ] && pass "the verdict line is on stderr once, not twice, under --json" || fail "verdict count on stderr: $(grep -c 'GATE FAILED' "$TMP/err")"
@@ -122,15 +170,22 @@ jrun "$GATE" --json o/r;     jok "usage: exit 2, verdict usage, nothing read" 2 
 [ ! -s "$LOG" ] && pass "usage: no API call" || fail "usage called: $(cat "$LOG")"
 : > "$LOG"; RC=0; OUT=$(env "${GHENV[@]}" PATH="$TMP/nojq:$PATH" bash "$GATE" --json o/r 1 2>"$TMP/err") || RC=$?
 [ "$RC" = 5 ] && [ ! -s "$LOG" ] && pass "--json without a working jq: exit 5, nothing read" || fail "no jq — rc $RC, calls $(cat "$LOG")"
+jq_ok '.tool == "pr-gate" and .ok == false and .verdict == "error" and .reason == "no_jq" and .exit_code == 5' && [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$GKEYS" ] \
+  && pass "gate, no jq: verdict error, reason no_jq, every key of the schema" || fail "gate no-jq object: $OUT (keys want $GKEYS)"
+xrun "$TMP/badjq" "$GATE" --json o/r 1
+[ "$RC" = 0 ] && jq_ok '.ok == true and .verdict == "error" and .reason == "json_build_failed" and .exit_code == 0' && [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$GKEYS" ] \
+  && pass "gate, the object cannot be built: verdict error, json_build_failed, the exit code kept, every key" || fail "gate build-failure object: rc $RC $OUT"
 
 echo "── pr-merge.sh --json ────────────────────────────────────────────"
 jrun "$MERGE" --json --dry-run o/r 1
+MKEYS=$(printf '%s' "$OUT" | jq -c 'keys')
 jok "dry run: would_merge, the gate passed, the stamp found" 0 '.tool == "pr-merge" and .ok == true and .outcome == "would_merge" and .reason == null and .dry_run == true and .pr == 1 and .sha == "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111" and .base == "main" and .branch == "feat/x" and .method == "squash" and .gate == "passed" and .gate_exit == 0 and .stamp == "found" and .new_base_sha == null and .branch_deleted == null and .title == "change 1"'
 ! grep -q '^PUT' "$LOG" && pass "dry run: no PUT" || fail "dry run merged: $(cat "$LOG")"
 grep -q "DRY RUN: would merge (squash)" "$TMP/err" && grep -q "GATE OK" "$TMP/err" && pass "dry run: the merge's and the gate's lines are on stderr" || fail "dry run stderr: $(cat "$TMP/err")"
 jrun "$MERGE" --json --delete-branch --method merge o/r 1
 jok "merge: merged, the new base sha, the branch deleted, the method" 0 '.outcome == "merged" and .new_base_sha == "9999abcd0000" and .branch_deleted == true and .method == "merge" and .dry_run == false'
 grep -q 'PUT repos/o/r/pulls/1/merge merge_method=merge sha=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111' "$LOG" && pass "merge: the PUT carries the method and the gated head" || fail "merge PUT: $(cat "$LOG")"
+grep -qF -- "$(printf ' %q' -f 'commit_title=change 1 (#1)')" "$LOG" && pass "the call log keeps every argument (commit_title too)" || fail "call log lost arguments: $(grep '^PUT' "$LOG")"
 jrun "$MERGE" --json --gated-sha aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1
 jok "--gated-sha at the head: gate skipped, merged, branch kept" 0 '.gate == "skipped" and .gate_exit == null and .outcome == "merged" and .branch_deleted == null'
 jrun "$MERGE" --json o/r 2
@@ -149,9 +204,29 @@ jrun "$MERGE" --gated-sha 1234567000000000000000000000000000000000 --json o/r 1
 jok "--json after a valued option is still seen" 0 '.outcome == "merged" and .gate == "passed"'
 : > "$LOG"; RC=0; OUT=$(env "${GHENV[@]}" PATH="$TMP/nojq:$PATH" bash "$MERGE" --json o/r 1 2>"$TMP/err") || RC=$?
 [ "$RC" = 5 ] && [ ! -s "$LOG" ] && pass "--json without a working jq: exit 5, no API call, nothing merged" || fail "no jq — rc $RC, calls $(cat "$LOG")"
+jq_ok '.tool == "pr-merge" and .ok == false and .outcome == "error" and .reason == "no_jq" and .exit_code == 5' && [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$MKEYS" ] \
+  && pass "merge, no jq: outcome error, reason no_jq, every key of the schema" || fail "merge no-jq object: $OUT (keys want $MKEYS)"
+xrun "$TMP/badjq" "$MERGE" --json --dry-run o/r 1
+[ "$RC" = 0 ] && jq_ok '.outcome == "error" and .reason == "json_build_failed" and .exit_code == 0' && [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$MKEYS" ] \
+  && pass "merge, the object cannot be built: outcome error, json_build_failed, the exit code kept, every key" || fail "merge build-failure object: rc $RC $OUT"
+jrun "$MERGE" --json --dry-run o/r 22
+jok "a title with a backslash and a tab: the real title, not @tsv escapes" 0 '.title == "fix C:\\path and a\ttab"'
+# the safety cases, with --json here and without it in the comparison with main below
+jrun "$MERGE" --json o/r 23
+jok "the stamp gone at the second read: no_stamp, stamp_gone, exit 4" 4 '.outcome == "no_stamp" and .reason == "stamp_gone" and .gate == "passed"'
+! grep -q '^PUT' "$LOG" && pass "stamp gone: no PUT" || fail "stamp gone merged: $(cat "$LOG")"
+jrun "$MERGE" --json o/r 24
+jok "comments unreadable: error, comments_unreadable, exit 3" 3 '.outcome == "error" and .reason == "comments_unreadable" and .stamp == null'
+! grep -q '^PUT' "$LOG" && pass "comments unreadable: no PUT" || fail "comments unreadable merged: $(cat "$LOG")"
+jrun "$MERGE" --json o/r 25
+jok "file list unreadable: error, file_list_unreadable, exit 3" 3 '.outcome == "error" and .reason == "file_list_unreadable"'
+! grep -q '^PUT' "$LOG" && pass "file list unreadable: no PUT" || fail "file list unreadable merged: $(cat "$LOG")"
+jrun "$MERGE" --json --dry-run --gated-sha $S26 o/r 26
+jok "the head moved during a dry run: error, head_moved, exit 3" 3 '.outcome == "error" and .reason == "head_moved"'
 
 echo "── cascade.sh --json ─────────────────────────────────────────────"
 jrun "$CASCADE" --json --dry-run o/r 10 1:lane-a
+CKEYS=$(printf '%s' "$OUT" | jq -c 'keys')
 jok "dry run: complete, an already-merged row and a would_merge row" 0 '.tool == "cascade" and .ok == true and .outcome == "complete" and .dry_run == true and .merged_count == 2 and .total == 2 and .stopped_at == null and .head_sha == "9999abcd0000" and .prs == [{"pr":10,"lane":null,"outcome":"already_merged","sha":"dddd1010dddd1010dddd1010dddd1010dddd1010","branch":"feat/old","base":"main","title":"change 10"},{"pr":1,"lane":"lane-a","outcome":"would_merge","sha":"aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111","branch":"feat/x","base":"main","title":"change 1"}]'
 grep -q "CASCADE COMPLETE" "$TMP/err" && pass "dry run: the human lines are on stderr" || fail "cascade stderr: $(cat "$TMP/err")"
 jrun "$CASCADE" --json o/r 1
@@ -171,52 +246,82 @@ jrun "$CASCADE" --allow-no-ci "reviewed by a person" --json o/r 6
 jok "--json after a valued option is still seen; --allow-no-ci proceeds" 0 '.outcome == "complete"'
 : > "$LOG"; RC=0; OUT=$(env "${GHENV[@]}" PATH="$TMP/nojq:$PATH" bash "$CASCADE" --json o/r 1 2>"$TMP/err") || RC=$?
 [ "$RC" = 5 ] && [ ! -s "$LOG" ] && pass "--json without a working jq: exit 5, no API call" || fail "no jq — rc $RC, calls $(cat "$LOG")"
+jq_ok '.tool == "cascade" and .ok == false and .outcome == "error" and .reason == "no_jq" and .exit_code == 5' && [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$CKEYS" ] \
+  && pass "cascade, no jq: outcome error, reason no_jq, every key of the schema" || fail "cascade no-jq object: $OUT (keys want $CKEYS)"
+xrun "$TMP/badjq" "$CASCADE" --json --dry-run o/r 1
+[ "$RC" = 0 ] && jq_ok '.outcome == "error" and .reason == "json_build_failed" and .exit_code == 0' && [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$CKEYS" ] \
+  && pass "cascade, the object cannot be built: outcome error, json_build_failed, the exit code kept, every key" || fail "cascade build-failure object: rc $RC $OUT"
+jrun "$CASCADE" --json --dry-run o/r "1:la"$'\t'"ne"
+jok "a lane holding a tab: one row, the lane whole" 0 '(.prs | length) == 1 and .prs[0].lane == "la\tne" and .prs[0].outcome == "would_merge" and .prs[0].sha == "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"'
+jrun "$CASCADE" --json --dry-run o/r "1:x"$'\n'"99"$'\t'"lane"$'\t'"merged"
+jok "a lane holding a newline cannot fake a row" 0 '(.prs | length) == 1 and .prs[0].pr == 1 and .prs[0].lane == "x\n99\tlane\tmerged"'
+jrun "$CASCADE" --json --dry-run o/r 22
+jok "cascade: a title with a backslash and a tab, the real title" 0 '.prs[0].title == "fix C:\\path and a\ttab"'
+jrun "$CASCADE" --json --dry-run o/r 1 999
+jok "per-PR fields reset: PR 999 unreadable after PR 1 reports no behind_by of PR 1" 3 '.stopped_at == 999 and .reason == "pr_unreadable" and .behind_by == null and .base_sha == null and (.prs | length) == 1'
 
 echo "── without --json: byte-identical to main's scripts ──────────────"
 GITDIR="${PR_JSON_GIT:-$ROOT}"   # where main's copy is read from (a test run on a copy of the tree points it at a checkout)
 BASE="${PR_JSON_BASE:-aeb6caff2ff937c0143d8594a5d6916b13a249a0}"; M="$TMP/main/scripts"; B="$TMP/branch/scripts"; mkdir -p "$M" "$B"
 if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
-  for s in pr-gate pr-merge cascade; do git -C "$GITDIR" show "$BASE:scripts/$s.sh" > "$M/$s.sh"; cp "$ROOT/scripts/$s.sh" "$B/$s.sh"; done
-  same() { # same <label> <script> <args…>: main's copy and this tree's copy, the same fixtures, the same everything
-    local l=$1 s=$2 d; shift 2
+  xok=1
+  for s in pr-gate pr-merge cascade; do
+    git -C "$GITDIR" show "$BASE:scripts/$s.sh" > "$M/$s.sh" && [ -s "$M/$s.sh" ] || xok=0
+    cp "$ROOT/scripts/$s.sh" "$B/$s.sh" && cmp -s "$ROOT/scripts/$s.sh" "$B/$s.sh" || xok=0
+  done
+  [ "$xok" = 1 ] && pass "main's three scripts read from $BASE and this tree's copied, every one checked" || fail "a baseline or a copy failed: the comparison below is not trustworthy"
+  # a child override in the caller's shell would make BOTH copies run the same child: set one here, same() must drop it
+  printf '#!/bin/sh\necho BOGUS CHILD\nexit 0\n' > "$TMP/bogus"; chmod +x "$TMP/bogus"; export DREAMTEAM_PR_GATE="$TMP/bogus" DREAMTEAM_PR_MERGE="$TMP/bogus"
+  same() { # same <label> <want rc> <want calls> <script> <args…>: main's copy and this tree's copy, the same fixtures,
+    # the same everything; the exit code and the number of API calls are pinned too (both copies agreeing is not enough)
+    local l=$1 wrc=$2 wn=$3 s=$4 d; shift 4
     for d in main branch; do
-      : > "$LOG"; local rc=0
-      env "${GHENV[@]}" bash "$TMP/$d/scripts/$s.sh" "$@" > "$TMP/$d.out" 2> "$TMP/$d.err" || rc=$?
+      : > "$LOG"; rm -f "$FIX"/.n_*; local rc=0
+      env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" bash "$TMP/$d/scripts/$s.sh" "$@" > "$TMP/$d.out" 2> "$TMP/$d.err" || rc=$?
       echo "$rc" > "$TMP/$d.rc"; cp "$LOG" "$TMP/$d.calls"
       sed -i "s|$TMP/$d/scripts|DIR|g" "$TMP/$d.out" "$TMP/$d.err"
     done
-    if cmp -s "$TMP/main.out" "$TMP/branch.out" && cmp -s "$TMP/main.err" "$TMP/branch.err" && cmp -s "$TMP/main.rc" "$TMP/branch.rc" && cmp -s "$TMP/main.calls" "$TMP/branch.calls"; then
+    if cmp -s "$TMP/main.out" "$TMP/branch.out" && cmp -s "$TMP/main.err" "$TMP/branch.err" && cmp -s "$TMP/main.rc" "$TMP/branch.rc" && cmp -s "$TMP/main.calls" "$TMP/branch.calls" \
+       && [ "$(cat "$TMP/main.rc")" = "$wrc" ] && [ "$(wc -l < "$TMP/main.calls")" = "$wn" ]; then
       pass "same as main: $l (rc $(cat "$TMP/main.rc"), $(wc -l < "$TMP/main.calls") calls)"
-    else fail "differs from main: $l — $(diff "$TMP/main.out" "$TMP/branch.out" | head -5) $(diff "$TMP/main.err" "$TMP/branch.err" | head -5) rc $(cat "$TMP/main.rc")/$(cat "$TMP/branch.rc")"; fi
+    else fail "differs from main: $l — $(diff "$TMP/main.out" "$TMP/branch.out" | head -5) $(diff "$TMP/main.err" "$TMP/branch.err" | head -5) rc $(cat "$TMP/main.rc")/$(cat "$TMP/branch.rc") (want $wrc), calls $(wc -l < "$TMP/main.calls") (want $wn)"; fi
   }
-  same "gate green"                pr-gate o/r 1
-  same "gate red + running"        pr-gate o/r 2
-  same "gate draft"                pr-gate o/r 5
-  same "gate no checks"            pr-gate o/r 6
-  same "gate unreadable"           pr-gate o/r 999
-  same "gate usage"                pr-gate o/r
-  same "merge dry run"             pr-merge --dry-run o/r 1
-  same "merge"                     pr-merge o/r 1
-  same "merge --delete-branch"     pr-merge --delete-branch o/r 1
-  same "merge --method merge"      pr-merge --method merge o/r 1
-  same "merge --gated-sha head"    pr-merge --gated-sha aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1
-  same "merge --gated-sha moved"   pr-merge --gated-sha 1234567000000000000000000000000000000000 o/r 1
-  same "merge red gate"            pr-merge o/r 2
-  same "merge no CI"               pr-merge o/r 6
-  same "merge sensitive, no stamp" pr-merge o/r 7
-  same "merge rejected"            pr-merge o/r 8
-  same "merge unreadable"          pr-merge o/r 999
-  same "merge usage (rebase)"      pr-merge --method rebase o/r 1
-  same "merge usage (no operands)" pr-merge --dry-run
-  same "cascade dry run"           cascade --dry-run o/r 10 1:lane-a
-  same "cascade merge"             cascade o/r 1
-  same "cascade behind"            cascade o/r 1 11:lane-b
-  same "cascade red"               cascade o/r 2
-  same "cascade no CI"             cascade o/r 6
-  same "cascade --allow-no-ci"     cascade --allow-no-ci "reviewed by a person" o/r 6
-  same "cascade unreadable"        cascade o/r 999
-  same "cascade bad spec"          cascade o/r x1
-  same "cascade usage"             cascade o/r
+  noput() { ! grep -q '^PUT' "$TMP/main.calls" && ! grep -q '^PUT' "$TMP/branch.calls" && pass "$1: no PUT from either copy" || fail "$1: a PUT"; }
+  same "gate green"                0 2 pr-gate o/r 1
+  same "gate red + running"        1 2 pr-gate o/r 2
+  same "gate draft"                1 1 pr-gate o/r 5
+  same "gate no checks"            4 2 pr-gate o/r 6
+  same "gate unreadable"           3 1 pr-gate o/r 999
+  same "gate usage"                2 0 pr-gate o/r
+  same "merge dry run"             0 8 pr-merge --dry-run o/r 1
+  same "merge"                     0 9 pr-merge o/r 1
+  same "merge --delete-branch"     0 10 pr-merge --delete-branch o/r 1
+  same "merge --method merge"      0 9 pr-merge --method merge o/r 1
+  same "merge --gated-sha head"    0 7 pr-merge --gated-sha aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1
+  same "merge --gated-sha moved"   0 9 pr-merge --gated-sha 1234567000000000000000000000000000000000 o/r 1
+  same "merge red gate"            1 6 pr-merge o/r 2
+  same "merge no CI"               1 6 pr-merge o/r 6
+  same "merge sensitive, no stamp" 4 4 pr-merge o/r 7
+  same "merge rejected"            3 8 pr-merge o/r 8
+  same "merge unreadable"          3 1 pr-merge o/r 999
+  same "merge usage (rebase)"      2 0 pr-merge --method rebase o/r 1
+  same "merge usage (no operands)" 2 0 pr-merge --dry-run
+  same "cascade dry run"           0 6 cascade --dry-run o/r 10 1:lane-a
+  same "cascade merge"             0 12 cascade o/r 1
+  same "cascade behind"            1 14 cascade o/r 1 11:lane-b
+  same "cascade red"               3 4 cascade o/r 2
+  same "cascade no CI"             3 4 cascade o/r 6
+  same "cascade --allow-no-ci"     0 12 cascade --allow-no-ci "reviewed by a person" o/r 6
+  same "cascade unreadable"        3 1 cascade o/r 999
+  same "cascade bad spec"          2 0 cascade o/r x1
+  same "cascade usage"             2 0 cascade o/r
+  same "merge stamp gone"          4 7 pr-merge o/r 23;  noput "stamp gone, no --json"
+  same "merge comments unreadable" 3 4 pr-merge o/r 24;  noput "comments unreadable, no --json"
+  same "merge file list unreadable" 3 3 pr-merge o/r 25; noput "file list unreadable, no --json"
+  same "merge dry run, head moved" 3 6 pr-merge --dry-run --gated-sha $S26 o/r 26
+  same "gate hostile names"        1 2 pr-gate o/r 21
+  same "merge backslash title"     0 8 pr-merge --dry-run o/r 22
+  same "cascade backslash title"   0 5 cascade --dry-run o/r 22
 else
   SKIP=$((SKIP+1)); echo "SKIP: main's scripts ($BASE) are not in reach of $GITDIR; the byte-identical comparison did not run"
 fi
