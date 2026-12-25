@@ -224,6 +224,26 @@ out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$HOME/
 chmod 700 "$HOME/hidden"; rm -rf "$HOME/hidden" "$HOME/Projects"
 [ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: a stage behind a chmod 000 dir is 2 (cannot resolve), no commit" || bad "unsearchable stage (rc=$rc)" "$out"
 git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd
+# round 5 (1): $( ) strips trailing newlines, so the fallback refuses any newline in a path or in a resolved root:
+# ~/Projects a symlink to a real dir named "sync<newline>"; a stage under that dir, and a stage elsewhere, are both 2
+NLD="$TMP/sync"$'\n'; mkdir -p "$NLD/stage" "$TMP/plain-stage"; cp -r "$STAGE/." "$NLD/stage/"; cp -r "$STAGE/." "$TMP/plain-stage/"
+ln -s "$NLD" "$HOME/Projects"
+before=$(commits)
+out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$NLD/stage"); rc=$?
+git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd
+[ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: a stage under a synced root whose real name ends in a newline: 2, no commit" || bad "newline root, stage under it (rc=$rc)" "$out"
+out=$(run_template SHIP_LANE_WORKDIR="$TMP/no-such-helper.sh" SHIP_STAGE="$TMP/plain-stage"); rc=$?
+git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd
+[ "$rc" = 2 ] && echo "$out" | grep -q 'cannot resolve' && [ "$(commits)" = "$before" ] && ok "no lane-workdir.sh: a synced root that resolves to a name with a newline cannot be established: 2" || bad "newline root, plain stage (rc=$rc)" "$out"
+rm -f "$HOME/Projects"; rm -rf "$NLD" "$TMP/plain-stage"
+# round 5 (3): a relative SHIP_STAGE is made absolute once, before the check, and the same value is used after the
+# template's cd into REPO: run from another dir, the stage there is what gets committed
+mkdir -p "$TMP/relbase"; cp -r "$STAGE" "$TMP/relbase/rel-stage"
+before=$(commits)
+out=$(cd "$TMP/relbase" && run_template SHIP_STAGE=rel-stage SHIP_BRANCH=fix/rel); rc=$?
+files=$(git -C "$REPO" show --name-only --format= fix/rel 2>/dev/null | sort | tr '\n' ' ')
+[ "$rc" = 0 ] && [ "$files" = "lib/f.sh tests/f.test.sh " ] && ok "a relative SHIP_STAGE: made absolute once, checked and used as the same path (after the cd into REPO)" || bad "relative stage (rc=$rc, files=$files)" "$out"
+git -C "$REPO" switch -q master 2>/dev/null; git -C "$REPO" reset -q --hard; git -C "$REPO" clean -qfd; rm -rf "$TMP/relbase"
 git -C "$REPO" switch -q master && git -C "$REPO" reset -q --hard && git -C "$REPO" clean -qfd
 
 out=$(env SHIP_TESTS="tests/f.test.sh" SHIP_FIX="lib/f.sh" bash "$TEMPLATE" 2>&1); rc=$?

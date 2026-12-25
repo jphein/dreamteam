@@ -163,6 +163,12 @@ fresh; LANE_WORKDIR_TEST_MODE=1 LANE_WORKDIR_TEST_PYVER=3.9 "$SUT" lane-a task-1
 [ "$rc" = 22 ] && grep -q 'needs Python 3.10' "$TMP/err" && ! grep -q Traceback "$TMP/err" && [ ! -e "$HOME/.local/state/lane-work" ] && ok "Python 3.9 (stubbed): 22, 'needs Python 3.10+', nothing made" || bad "py 3.9 (rc=$rc)" "$(cat "$TMP/err")"
 LANE_WORKDIR_TEST_MODE=1 LANE_WORKDIR_TEST_PYVER=3.9 "$SUT" --check "$TMP/elsewhere/x" >"$TMP/out" 2>"$TMP/err"; rc=$?
 [ "$rc" = 22 ] && grep -q 'needs Python 3.10' "$TMP/err" && ok "Python 3.9 (stubbed): --check 22 too" || bad "py 3.9 check (rc=$rc)" "$(cat "$TMP/err")"
+# round 5 (2): the shell wrapper refuses a python3 older than 3.10 before it loads the module (a Python too old to
+# parse it gets the same clean 22): a stub python3 that fails the version probe
+fresh; mkdir -p "$TMP/fakepy"; printf '#!/bin/sh\nexit 1\n' >"$TMP/fakepy/python3"; chmod +x "$TMP/fakepy/python3"
+PATH="$TMP/fakepy:$PATH" "$SUT" lane-a task-1 >"$TMP/out" 2>"$TMP/err"; rc=$?
+[ "$rc" = 22 ] && grep -q 'needs Python 3.10' "$TMP/err" && ok "the wrapper: a python3 that fails the version probe is 22, said, before the module loads" || bad "wrapper py check (rc=$rc)" "$(cat "$TMP/err")"
+rm -rf "$TMP/fakepy"
 # round 4 (2): both XDG vars are validated whatever config is used: a relative XDG_CONFIG_HOME with an explicit override
 fresh; stcfg "$TMP/cfg/ok.xml" "$TMP/elsewhere"; export LANE_WORKDIR_SYNCTHING_CONFIG="$TMP/cfg/ok.xml"
 XDG_CONFIG_HOME=relcfg "$SUT" lane-a task-1 >"$TMP/out" 2>"$TMP/err"; rc=$?
