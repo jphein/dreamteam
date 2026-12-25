@@ -63,7 +63,7 @@ chk "4: no mute: the down line ends the watch (control)" '[ "$(out)" = "$DA" ]'
 # 5. an expired mute (yesterday's date) alerts; a mute dated tomorrow holds
 S=$(newstate s5); printf 'hostA %s\n' "$YDAY" > "$S/watch-once-host-muted"
 run "$S" "$DA" "$MARK"
-chk "5: an expired mute alerts" '[ "$(out)" = "$DA" ]'
+chk "5: an expired record is not loaded: the line alerts, with no expiry note" '[ "$(out)" = "$DA" ] && ! grep -q "expired" "$T/err"'
 S=$(newstate s5b); printf 'hostA %s\n' "$TMRW" > "$S/watch-once-host-muted"
 run "$S" "$DA" "$MARK"
 chk "6: a mute dated tomorrow holds" '[ "$(out)" = "$MARK" ]'
@@ -116,7 +116,7 @@ E=(SEN_WATCH_MUTED_HOSTS="hostA:$TODAY,hostB:$TODAY"); run "$S" "$DA" "$DB" "$MA
 chk "17: env mutes (comma list) hold for each host" '[ "$(out)" = "$MARK" ]'
 S=$(newstate s17b)
 E=(SEN_WATCH_MUTED_HOSTS="hostA:$YDAY"); run "$S" "$DA" "$MARK"; E=()
-chk "18: an expired env mute alerts" '[ "$(out)" = "$DA" ]'
+chk "18: an expired env mute is not loaded: the line alerts, with no expiry note" '[ "$(out)" = "$DA" ] && ! grep -q "expired" "$T/err"'
 # 19. a malformed entry mutes nothing (no date, a bad date, a glob)
 S=$(newstate s19); printf 'hostA\nhostA tomorrow\n* %s\n' "$TODAY" > "$S/watch-once-host-muted"
 run "$S" "$DA" "$MARK"
@@ -211,22 +211,87 @@ STUB_LINES="$T/lines" SEN_WATCH_STATE="$S" SEN_WATCH_MUTED_FILE=/nonexistent tim
   bash -c 'ln -s "$1" "$2.tmp.$$"; exec bash "$3" sen' _ "$T/victim" "$S/$MF" "$R/scripts/watch-once.sh" > "$T/out" 2> "$T/err"; echo $? > "$T/rc"
 chk "39: a pre-placed symlink at the old temp name and its target are untouched" '[ "$(out)" = "$SQ" ] && [ "$(cat "$T/victim")" = victim ] && [ ! -L "$S/$MF" ] && [ ! -s "$S/$MF" ] && ls "$S" | grep -q "\.tmp\."'
 
+# Handshakes for the lock cases (xreview #678 r2: no fixed sleeps). holder DIR TAG takes the directory lock, then touches
+# $T/TAG.ready, waits for $T/TAG.go, runs $T/TAG.do if there is one (still holding the lock) and exits. waitfor polls a
+# marker; waiting_flock N polls for a `flock -w N <fd>` process, the rewrite waiting for the lock. All bounded (10 s).
+waitfor() { local i; for i in $(seq 1 200); do [ -e "$1" ] && return 0; sleep 0.05; done; return 1; }
+holder() {
+  flock "$1" sh -c 'touch "$1.ready"; until [ -e "$1.go" ]; do sleep 0.05; done; [ -f "$1.do" ] && sh "$1.do"; exit 0' _ "$T/$2" &
+  HP=$!; waitfor "$T/$2.ready" || echo "holder $2 never took the lock"
+}
+waiting_flock() { local i; for i in $(seq 1 200); do pgrep -f "^flock -w $1 [0-9]+\$" >/dev/null && return 0; sleep 0.05; done; return 1; }
 # 40. a held lock (the deterministic failure, root or not): the rewrite waits WATCH_ONCE_HOST_LOCK_SECS, gives up, says
-#     so, and leaves the file as it was; the line is still printed
+#     so, and leaves the file as it was; the line is still printed. The holder is released after the run
 S=$(newstate s40); printf 'hostA 2030-06-20\n' > "$S/$MF"
-flock "$S" sleep 4 & HP=$!; sleep 0.5
-E=(WATCH_ONCE_HOST_LOCK_SECS=1); run "$S" "$SQ"; E=(); wait "$HP"
-chk "40: a held lock: no rewrite, and the log line says so" '[ "$(out)" = "$SQ" ] && grep -q "cannot lock" "$T/err" && [ "$(cat "$S/$MF")" = "hostA 2030-06-20" ]'
-# 41. a concurrent addition survives: a record appended while the rewrite waits on the lock is kept (re-read under it)
+holder "$S" h40
+E=(WATCH_ONCE_HOST_LOCK_SECS=1); run "$S" "$SQ"; E=(); touch "$T/h40.go"; wait "$HP"
+chk "40: a held lock: no rewrite, and the log line says so" '[ "$(out)" = "$SQ" ] && grep -q "cannot lock" "$T/err" && grep -q "not rewritten" "$T/err" && [ "$(cat "$S/$MF")" = "hostA 2030-06-20" ]'
+# 41. the supported procedure: a writer that takes the directory lock adds a record while the rewrite waits for it; the
+#     rewrite re-reads under the lock, so the record survives
 S=$(newstate s41); printf 'hostA 2030-06-20\n' > "$S/$MF"
-flock "$S" sleep 2 & HP=$!; sleep 0.5
-( run "$S" "$SQ" ) & RP=$!; sleep 1; printf 'hostC 2030-06-22\n' >> "$S/$MF"; wait "$RP"; wait "$HP"
-chk "41: a record added while the rewrite waits for the lock survives" '[ "$(out)" = "$SQ" ] && [ "$(cat "$S/$MF")" = "hostC 2030-06-22" ]'
-# 42. a rewrite that fails (root or not: a mute file named with 250 characters leaves no room for mktemp's 7 more, over
-#     NAME_MAX) is named on stderr, the file is left as it was and the line is still printed
+printf 'printf "hostC 2030-06-22\\n" >> %q\n' "$S/$MF" > "$T/h41.do"
+holder "$S" h41
+( E=(WATCH_ONCE_HOST_LOCK_SECS=17); run "$S" "$SQ" ) & RP=$!
+waiting_flock 17 || echo "the rewrite never waited for the lock"
+touch "$T/h41.go"; wait "$RP"; wait "$HP"
+chk "41: a record added under the lock while the rewrite waits survives" '[ "$(out)" = "$SQ" ] && [ "$(cat "$S/$MF")" = "hostC 2030-06-22" ]'
+# 42. a temp file that cannot be made (root or not: a mute file named with 250 characters leaves no room for mktemp's 7
+#     more, over NAME_MAX) is named on stderr, the file is left as it was and the line is still printed
 S=$(newstate s42); LONG="$S/$(printf 'm%.0s' $(seq 1 250))"; printf 'hostA 2030-06-20\n' > "$LONG"
 E=(SEN_WATCH_MUTED_HOSTS_FILE="$LONG"); run "$S" "$DA" "$SQ"; E=()
-chk "42: a failed rewrite is named and leaves the file as it was" '[ "$(out)" = "$SQ" ] && grep -qxF "$DA (muted)" "$T/err" && grep -q "cannot rewrite" "$T/err" && [ "$(cat "$LONG")" = "hostA 2030-06-20" ] && [ "$(ls "$S" | wc -l)" = 2 ]'
+chk "42: a temp file that cannot be made is named and leaves the file as it was" '[ "$(out)" = "$SQ" ] && grep -qxF "$DA (muted)" "$T/err" && grep -q "cannot create a temp file" "$T/err" && [ "$(cat "$LONG")" = "hostA 2030-06-20" ] && [ "$(ls "$S" | wc -l)" = 2 ]'
+
+# --- xreview #678 r2 ---------------------------------------------------------------------------------------------
+# 43-44. the symlink check again UNDER the lock: a writer swaps in a symlink for the file (43) or the state dir (44)
+#     while the rewrite waits; once it holds the lock the rewrite refuses, and the link and its target are untouched
+S=$(newstate s43); printf 'hostA 2030-06-20\n' > "$S/$MF"; printf 'hostA 2030-06-20\n' > "$T/real43"
+printf 'rm -f %q; ln -s %q %q\n' "$S/$MF" "$T/real43" "$S/$MF" > "$T/h43.do"
+holder "$S" h43
+( E=(WATCH_ONCE_HOST_LOCK_SECS=17); run "$S" "$SQ" ) & RP=$!
+waiting_flock 17 || echo "the rewrite never waited for the lock"
+touch "$T/h43.go"; wait "$RP"; wait "$HP"
+chk "43: a file swapped for a symlink while the rewrite waits is not rewritten" '[ "$(out)" = "$SQ" ] && [ -L "$S/$MF" ] && [ "$(cat "$T/real43")" = "hostA 2030-06-20" ] && grep -q "symlink" "$T/err"'
+S=$(newstate s44); printf 'hostA 2030-06-20\n' > "$S/$MF"
+printf 'mv %q %q; ln -s %q %q\n' "$S" "$S.real" "$S.real" "$S" > "$T/h44.do"
+holder "$S" h44
+( E=(WATCH_ONCE_HOST_LOCK_SECS=17); run "$S" "$SQ" ) & RP=$!
+waiting_flock 17 || echo "the rewrite never waited for the lock"
+touch "$T/h44.go"; wait "$RP"; wait "$HP"
+chk "44: a state dir swapped for a symlink while the rewrite waits is not rewritten" '[ "$(out)" = "$SQ" ] && [ -L "$S" ] && [ "$(cat "$S.real/$MF")" = "hostA 2030-06-20" ] && grep -q "symlink" "$T/err"'
+
+# 45-48. each step of the rewrite failing (WATCH_ONCE_HOST_FAULT: after the read, the mode copy, the write, the rename):
+#     the original bytes are kept, stderr names the step, and no temp file is left
+n=45; for f in read chmod write mv; do
+  S=$(newstate "s$n"); printf 'hostA 2030-06-20\n# keep\n' > "$S/$MF"; cp "$S/$MF" "$T/orig$n"
+  E=(WATCH_ONCE_HOST_FAULT=$f); run "$S" "$SQ"; E=()
+  chk "$n: a failure at the $f step keeps the original, names it and leaves no temp file" '[ "$(out)" = "$SQ" ] && cmp -s "$S/$MF" "$T/orig'$n'" && grep -q "not rewritten" "$T/err" && [ "$(ls "$S" | grep -c "^$MF\.")" = 0 ]'
+  n=$((n+1))
+done
+
+# 49. byte preservation: an unterminated last line stays unterminated, and an empty line in the middle stays
+S=$(newstate s49); printf 'hostA 2030-06-20\n\n# keep me' > "$S/$MF"; printf '\n# keep me' > "$T/want49"
+run "$S" "$SQ"
+chk "49: an unterminated last line stays unterminated" '[ "$(out)" = "$SQ" ] && cmp -s "$S/$MF" "$T/want49"'
+# 50-51. a NUL byte is out of contract: such a file is not read (an env mute still holds the line), and when a drop comes
+#     it is never rewritten (its bytes kept, stderr says why); with no env mute its records mute nothing
+S=$(newstate s50); printf 'hostA 2030-06-20\n# a\000b\n' > "$S/$MF"; cp "$S/$MF" "$T/orig50"
+E=(SEN_WATCH_MUTED_HOSTS="hostA:2030-06-20"); run "$S" "$DA" "$SQ"; E=()
+chk "50: a file holding a NUL byte is never rewritten" '[ "$(out)" = "$SQ" ] && grep -qxF "$DA (muted)" "$T/err" && cmp -s "$S/$MF" "$T/orig50" && grep -q "NUL" "$T/err" && grep -q "not rewritten" "$T/err"'
+S=$(newstate s51); printf 'hostA 2030-06-20\n# a\000b\n' > "$S/$MF"
+run "$S" "$DA" "$MARK"
+chk "51: a file holding a NUL byte is not read: its records mute nothing" '[ "$(out)" = "$DA" ] && grep -q "NUL byte (out of contract): not read" "$T/err"'
+
+# 52-53. the shape check (four-digit year): an expanded year mutes nothing, with this host's date (which writes it with
+#     a sign, so the round trip refuses it too) and with a date that writes it unsigned (a PATH stub standing in for
+#     another implementation, so that only the shape check refuses it)
+S=$(newstate s52); printf 'hostA 99999-01-01\n' > "$S/$MF"
+run "$S" "$DA" "$MARK"
+chk "52: an expanded year mutes nothing" '[ "$(out)" = "$DA" ]'
+mkdir -p "$T/datebin"; RD=$(command -v date)
+printf '#!/bin/sh\ncase "$*" in "-d 99999-01-01 +%%F") echo 99999-01-01 ;; *) exec %q "$@" ;; esac\n' "$RD" > "$T/datebin/date"; chmod +x "$T/datebin/date"
+S=$(newstate s53); printf 'hostA 99999-01-01\n' > "$S/$MF"
+E=(PATH="$T/datebin:$PATH"); run "$S" "$DA" "$MARK"; E=()
+chk "53: an expanded year that round-trips through date still mutes nothing (the shape check)" '[ "$(out)" = "$DA" ] && [ "$(PATH="$T/datebin:$PATH" date -d 99999-01-01 +%F)" = 99999-01-01 ]'
 
 echo "watch-once host mute: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

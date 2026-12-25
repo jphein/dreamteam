@@ -145,10 +145,20 @@ muted_summary() {
 # host's mute at its next down line (which then alerts) or at the end of the run. Silence can also be a stalled or dead
 # squire loop: either way the mute is dropped, so the error is an extra alert, never a hidden one.
 # Dropping a mute removes the dropped hosts' UNDERSTOOD records from the file (the same parser as the loader); comments,
-# other hosts and anything not understood are kept byte for byte. The rewrite: refused when the file or its directory is
-# a symlink (read, never rewritten); under flock on the directory (cooperating writers: `flock <dir> <cmd>`), waiting up to
-# WATCH_ONCE_HOST_LOCK_SECS (default 5); the file is re-read under the lock, written to an exclusive mktemp file in the
-# same directory and renamed over it. A refusal or failure is named on stderr; the mute is still gone for this run (when
+# other hosts and anything not understood are kept byte for byte, an unterminated last line too. A file holding a NUL
+# byte is out of contract: it is not read (it mutes nothing) and never rewritten. THE REWRITE, step by step, each failure
+# named on stderr with the file kept exactly as it was and no temp file left: refused when the file or its directory is
+# a symlink (read, never rewritten); flock on the directory, waiting up to WATCH_ONCE_HOST_LOCK_SECS (default 5); the
+# symlink check AGAIN under the lock (a link swapped in while it waited); the file re-read whole (gone, not a regular
+# file, unreadable or holding a NUL: no rewrite); an exclusive mktemp file in the same directory, given the file's mode,
+# written, and renamed over the file. WATCH_ONCE_HOST_FAULT=read|chmod|write|mv makes that step fail (a test seam).
+# TRUSTED BOUNDARY: the state dir's ancestors belong to this user and are trusted; the dir itself and the file are
+# checked, before and after the lock. Bash has no directory-relative operations, so a same-user process that swaps a path
+# between the second check and the rename is outside what this guards. ONLY WRITERS THAT TAKE THE DIRECTORY LOCK are
+# safe: a plain `echo >>` that lands after the re-read can be lost at the rename. The supported way to add or renew a mute:
+#   flock "$SEN_WATCH_STATE" sh -c 'printf "%s %s\n" hostA 2026-12-26 >> "$SEN_WATCH_STATE/watch-once-host-muted"'
+# No fsync: the rename is atomic (a reader sees the old file or the new one) but not durable across a crash, which can
+# leave the old file; a mute file is cheap to write again. The mute is gone for this run whatever the rewrite does (when
 # in doubt, PRINT). An env mute is the caller's and comes back with the next run.
 declare -A HMUTED=() HDOWN=() HMUTED_CT=()
 hmuted_total=0
@@ -177,45 +187,75 @@ hmute_add() {   # hmute_add HOST DATE (already valid): the latest date per host 
   [[ $2 < $TODAY ]] || HMUTED["$1"]=$2
 }
 hmute_file="${SEN_WATCH_MUTED_HOSTS_FILE:-${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-host-muted}"
+hm_no_nul() { tr -d '\000' < "$hmute_file" 2>/dev/null | cmp -s -- - "$hmute_file"; }   # 0: read whole, no NUL byte
 if [ "$mode" = sen ] && [ -n "$TODAY" ]; then
   hm_env=${SEN_WATCH_MUTED_HOSTS:-}; hm_env=${hm_env//,/ }
   set -f; for hw in $hm_env; do [[ $hw == *:* ]] && hm_valid "${hw%%:*}" "${hw#*:}" && hmute_add "${hw%%:*}" "${hw#*:}"; done; set +f
   if [ -r "$hmute_file" ] && [ -f "$hmute_file" ]; then
-    while IFS= read -r hl || [ -n "$hl" ]; do hm_parse "$hl" && hmute_add "$PH" "$PD"; done < "$hmute_file" 2>/dev/null
+    if hm_no_nul; then
+      while IFS= read -r hl || [ -n "$hl" ]; do hm_parse "$hl" && hmute_add "$PH" "$PD"; done < "$hmute_file" 2>/dev/null
+    else
+      echo "watch-once: $hmute_file holds a NUL byte (out of contract): not read, it mutes nothing" >&2
+    fi
   fi
 fi
-hm_keep_lines() {   # HM_KEEP = the file's lines minus the understood records of the hosts in $1 (" a b ")
-  local l; HM_KEEP=()
-  while IFS= read -r l || [ -n "$l" ]; do
+HOST_FAULT="${WATCH_ONCE_HOST_FAULT:-}"
+hm_keep_lines() {   # HM_KEEP = the file's lines minus the understood records of the hosts in $1 (" a b "); HM_TAIL_NL =
+  local data l lines=()   # 1 when the file ended in a newline. Nonzero when it cannot be read whole as a NUL-free file.
+  HM_KEEP=(); HM_TAIL_NL=1
+  [ -f "$hmute_file" ] && [ ! -L "$hmute_file" ] || return 1
+  hm_no_nul || return 1
+  data=$(cat -- "$hmute_file" && printf x) || return 1
+  data=${data%x}
+  [ -n "$data" ] || return 0
+  if [[ $data == *$'\n' ]]; then data=${data%$'\n'}; else HM_TAIL_NL=0; fi
+  mapfile -t lines <<< "$data"
+  for l in "${lines[@]}"; do
     hm_parse "$l" && [[ $1 == *" $PH "* ]] && continue
     HM_KEEP+=("$l")
-  done < "$hmute_file"
+  done
+}
+hm_link_refused() {   # hm_link_refused DIR DROP: 0 (and said) when the file or its directory is a symlink
+  [ -L "$hmute_file" ] || [ -L "$1" ] || return 1
+  echo "watch-once: $hmute_file or its directory is a symlink: read, never rewritten; remove the record(s) for$2 by hand" >&2
+}
+hm_fail() {   # hm_fail WHAT DROP
+  echo "watch-once: $1; $hmute_file not rewritten (kept as it was); remove the record(s) for$2 by hand" >&2
+}
+hm_rewrite() {   # hm_rewrite DIR DROP, under the directory lock
+  local tmp l out=
+  hm_link_refused "$1" "$2" && return 0   # again under the lock: a link swapped in while it waited
+  if ! hm_keep_lines "$2" || [ "$HOST_FAULT" = read ]; then
+    hm_fail "cannot read it whole (gone, not a regular file, unreadable, or holding a NUL byte)" "$2"; return 0
+  fi
+  for l in "${HM_KEEP[@]}"; do out+="$l"$'\n'; done
+  [ "$HM_TAIL_NL" = 1 ] || out=${out%$'\n'}   # an unterminated last line stays unterminated
+  tmp=$(mktemp -- "$hmute_file.XXXXXX" 2>/dev/null) || { hm_fail "cannot create a temp file beside it" "$2"; return 0; }
+  if ! chmod --reference="$hmute_file" -- "$tmp" 2>/dev/null || [ "$HOST_FAULT" = chmod ]; then
+    rm -f -- "$tmp"; hm_fail "cannot give the temp file its mode" "$2"; return 0
+  fi
+  if ! { [ "$HOST_FAULT" != write ] && printf '%s' "$out" > "$tmp"; } 2>/dev/null; then
+    rm -f -- "$tmp"; hm_fail "cannot write the temp file" "$2"; return 0
+  fi
+  if ! { [ "$HOST_FAULT" != mv ] && mv -f -T -- "$tmp" "$hmute_file"; } 2>/dev/null; then
+    rm -f -- "$tmp"; hm_fail "cannot rename the temp file over it" "$2"; return 0
+  fi
 }
 host_clear() {   # host_clear REASON HOST...: drop these hosts' mutes, then their records in the file
-  local why=$1 h drop=" " dir tmp lk=; shift
+  local why=$1 h drop=" " dir lk=; shift
   for h in "$@"; do
     unset 'HMUTED[$h]'; drop="$drop$h "
     echo "watch-once: host mute for $h dropped ($why; a conservative invalidation, not proof that it answered)" >&2
   done
   [ -e "$hmute_file" ] || [ -L "$hmute_file" ] || return 0
   dir=$(dirname -- "$hmute_file")
-  if [ -L "$hmute_file" ] || [ -L "$dir" ]; then
-    echo "watch-once: $hmute_file or its directory is a symlink: read, never rewritten; remove the record(s) for$drop by hand" >&2
-    return 0
-  fi
+  hm_link_refused "$dir" "$drop" && return 0
   if ! { exec {lk}<"$dir"; } 2>/dev/null || ! flock -w "$HOST_LOCK_SECS" "$lk"; then
     [ -n "$lk" ] && exec {lk}<&-
-    echo "watch-once: cannot lock $dir within ${HOST_LOCK_SECS}s to rewrite $hmute_file; remove the record(s) for$drop by hand" >&2
+    hm_fail "cannot lock $dir within ${HOST_LOCK_SECS}s" "$drop"
     return 0
   fi
-  hm_keep_lines "$drop"   # re-read under the lock: a record added meanwhile is kept
-  local ok=0
-  if tmp=$(mktemp -- "$hmute_file.XXXXXX" 2>/dev/null); then
-    chmod --reference="$hmute_file" -- "$tmp" 2>/dev/null
-    if { printf '%s' "${HM_KEEP[@]/%/$'\n'}" > "$tmp" && mv -f -T -- "$tmp" "$hmute_file"; } 2>/dev/null; then ok=1
-    else rm -f -- "$tmp" 2>/dev/null; fi
-  fi
-  [ "$ok" = 1 ] || echo "watch-once: cannot rewrite $hmute_file; remove the record(s) for$drop by hand" >&2
+  hm_rewrite "$dir" "$drop"
   exec {lk}<&-
 }
 host_muted_line() {   # 0 (and counted, printed to stderr) when the line is a held host-down line
