@@ -1,8 +1,0 @@
-[Unit]
-Description=dreamteam: lanehost-cache-prune weekly, Sunday early morning (lane hosts: gpu0, gpu1, serialhub)
-[Timer]
-OnCalendar=Sun *-*-* 04:40
-RandomizedDelaySec=20min
-Persistent=true
-[Install]
-WantedBy=timers.target

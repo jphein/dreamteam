@@ -8,7 +8,7 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lcp.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
 red=0; notred=0; na=0; to=0
-S=scripts/lanehost-cache-prune.sh; U=systemd/dreamteam-lanehost-cache-prune
+S=scripts/lanehost-cache-prune.sh; U=systemd/dreamteam-lanehost-cache-prune@ M=scripts/lanehost-mark-disposable.sh
 fresh() {   # a copy of what the suite reads, at $T/r (lane-registry.sh and its libs for 9.7)
   rm -rf -- "$T/r"; mkdir -p "$T/r/tests" "$T/r/systemd" "$T/r/docs"
   cp -r "$R/scripts" "$T/r/"; cp "$R/tests/test-lanehost-cache-prune.sh" "$T/r/tests/"
@@ -50,10 +50,26 @@ m "an operation in progress goes"     $S 'elif inprogress "$e"; then r="in progr
 m "a dirty clone goes"                $S 'elif dirty "$e"; then r=dirty' 'elif false; then r=dirty'
 m "a stash goes"                      $S 'elif stashed "$e"; then r=stash' 'elif false; then r=stash'
 m "an unpushed clone goes"            $S 'elif unpushed "$e"; then r=unpushed' 'elif false; then r=unpushed'
-m "local branches are not read"       $S '  [ -z "$(git -C "$d" log --oneline --branches --tags --not --remotes -n 1 2>/dev/null)" ] || return 0
-' ''
-m "a deleted branch still holds"      $S 'fetch -q --prune --no-tags' 'fetch -q --no-tags'
-m "no re-check before the removal"    $S 'if inprogress "$e" || dirty "$e" || stashed "$e" || busy_now "$e"; then why[changed]' 'if false; then why[changed]'
+m "local branches are not read"       $S 'rev-list -n 1 HEAD --branches --tags --not' 'rev-list -n 1 HEAD --not'
+m "no re-check before the removal"    $S '      why[changed]=$(( ${why[changed]-0} + 1 )); continue; fi' '      :; fi'
+# the opt-in marker (Sen 12-24 22:59)
+m "an unmarked clone is a candidate"  $S 'marked "$e"; mrc=$?' 'marked "$e" || true; mrc=0'
+m "a symlinked marker is a marker"    $S '[ ! -L "$m" ] || return 2' 'true || return 2'
+m "a garbled marker is a marker"      $S '[[ "$o" =~ ^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$ && "$s" =~' 'true || [[ "$o" =~ ^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$ && "$s" =~'
+m "a moved HEAD goes"                 $S 'elif moved "$e"; then r=moved' 'elif false; then r=moved'
+# xreview r1 findings 2-6
+m "a linked worktree goes"            $S 'elif worktrees "$e"; then r=worktrees' 'elif false; then r=worktrees'
+m "a failed rev-list is pushed"       $S '2>/dev/null) || return 0   # failed = NOT pushed' '2>/dev/null) || return 1   # failed = NOT pushed'
+# no mutant for "a failed ls-remote is pushed" alone: its tip list is then empty, and no tip is not pushed (equivalent)
+m "the dry run prunes refs"           $S '[ "$commit" = 1 ] && prune=(--prune)' 'prune=(--prune)'
+m "an unreadable process is ok"       $S '[ "$unobs" = 0 ] || {' 'true || {'
+m "no session daemon is excused"      $S 'NONDUMP="systemd (sd-pam) sshd sshd-session ssh-agent gpg-agent"' 'NONDUMP=""'
+m "a symlinked ancestor is followed"  $S '    [ -d "$p" ] && [ ! -L "$p" ] || return 1' '    [ -d "$p" ] || return 1'
+# no mutant for the work dir's device:inode recheck: a swapped work dir is a symlink, which the walk above refuses (equivalent here)
+m "a symlinked keep file is read"     $S '[ -f "$KEEP" ] && [ ! -L "$KEEP" ] && [ -r "$KEEP" ] || fail_now' '[ -f "$KEEP" ] && [ -r "$KEEP" ] || fail_now'
+m "the marker names another sha"      $M "\"\$owner\" \"\$sha\" \"\$(date +%s)\"" "\"\$owner\" \"\${sha:0:39}x\" \"\$(date +%s)\""
+m "the marker dirties the clone"      $M "grep -qxF '/.disposable' \"\$ex\" 2>/dev/null || printf '/.disposable\\n' >> \"\$ex\" || exit 1" 'true'
+m "the marker takes any owner"        $M '[[ "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$ ]] || {' 'true || {'
 m "a symlink entry is a clone"        $S 'if [ -L "$e" ] || [ ! -d "$e" ]' 'if [ ! -d "$e" ]'
 m "a worktree's .git file is a clone" $S '[ ! -d "$e/.git" ] || [ -L "$e/.git" ]' '[ ! -e "$e/.git" ]'
 m "the floor is a GiB short"          $S '[ "$fb" -ge $((floor * 1073741824)) ] || warn=1' '[ "$fb" -ge $((floor * 1073741824 - 1073741824)) ] || warn=1'
@@ -75,5 +91,10 @@ m "a pytest removal is not printed"   $S "      printf 'removed %q (%s KiB, pyte
 m "the service is a dry run"          $U.service 'lanehost-cache-prune.sh --commit' 'lanehost-cache-prune.sh'
 m "the service runs at full I/O"      $U.service 'IOSchedulingClass=idle' 'IOSchedulingClass=best-effort'
 m "the timer is daily"                $U.timer 'OnCalendar=Sun *-*-* 04:40' 'OnCalendar=*-*-* 04:40'
+m "a user unit (no User=)"            $U.service 'User=%i
+' ''
+m "the tree is writable"              $U.service 'ProtectSystem=strict' 'ProtectSystem=full'
+m "~ is writable"                     $U.service 'ProtectHome=read-only' 'ProtectHome=no'
+m "the unit names %h"                 $U.service 'ReadWritePaths=/home/%i/srv/wt' 'ReadWritePaths=%h/srv/wt'
 echo "mutants: $red red, $notred still green, $to timed out, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ] && [ "$to" = 0 ]

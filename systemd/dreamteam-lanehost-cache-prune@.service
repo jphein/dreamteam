@@ -1,0 +1,26 @@
+[Unit]
+Description=dreamteam: weekly prune on a lane host for user %i (go/uv/npm caches by their own tools; gate clones marked .disposable that are pushed and idle); CHECK lanehost-cache-prune
+# A SYSTEM unit with User=: a user unit's sandbox is silently skipped on these hosts (Ubuntu's
+# kernel.apparmor_restrict_unprivileged_userns=1 denies the user manager its mount namespace; measured on gpu1 and
+# serialhub 2026-12-24: a user unit with ProtectSystem=strict still wrote to ~). %h is /root here, so paths name /home/%i.
+# Install: sudo cp systemd/dreamteam-lanehost-cache-prune@.* /etc/systemd/system/ && sudo systemctl daemon-reload &&
+#          sudo systemctl enable --now dreamteam-lanehost-cache-prune@jp.timer
+[Service]
+Type=oneshot
+User=%i
+Environment=PATH=/home/%i/.local/share/mise/shims:/home/%i/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/bash /home/%i/Projects/dreamteam/scripts/lanehost-cache-prune.sh --commit
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
+# xreview r1 finding 7 (Sen 22:59): the whole tree read-only, writable only where the prune works. Caches: go-build,
+# uv and pytest under ~/.cache, npm's under ~/.npm; the CHECK line under ~/.local/state/checks; mise's own state.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/%i/srv/wt
+ReadWritePaths=-/home/%i/.cache
+ReadWritePaths=-/home/%i/.npm
+ReadWritePaths=-/home/%i/.local/state/checks
+ReadWritePaths=-/home/%i/.local/state/mise
+PrivateTmp=yes
+NoNewPrivileges=yes

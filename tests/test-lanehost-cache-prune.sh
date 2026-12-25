@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # dreamteam tests — scripts/lanehost-cache-prune.sh (Flow 20e1c2e9): the weekly prune on a lane host. Caches through
-# their own tools (stubs here, each call logged); a clone under the work dir is removed only when it is a git clone
-# (a .git directory), untouched for the age limit, clean (no untracked file either), with no stash, no operation in
-# progress, every local commit and HEAD on a live remote ref (after a fetch), no process inside, and not on the keep
-# list. Dry run unless --commit. One CHECK line: warn under the free-space floor after the prune or when a tool failed.
+# their own tools (stubs here, each call logged); a clone under the work dir is a candidate ONLY when a gate marked it
+# disposable (scripts/lanehost-mark-disposable.sh; Sen 12-24 22:59), and is removed only when it is a git clone (a
+# .git directory), marked and untouched for the age limit, HEAD still the marked sha, no linked worktree, clean (no
+# untracked file either), with no stash, no operation in progress, every local commit and HEAD on a remote's live tip,
+# no process inside, and not on the keep list. Dry run unless --commit. One CHECK line: warn under the free-space floor
+# after the prune, when a tool failed, or when a process could not be read.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 S="$ROOT/scripts/lanehost-cache-prune.sh"
@@ -37,15 +39,30 @@ f=\$(cat "$TMP/free" 2>/dev/null || echo 42949672960)
 printf 'Filesystem 1-blocks Used Available Capacity Mounted on\n/dev/x 107374182400 1 %s 50%% /\n' "\$f"
 EOF
 chmod +x "$TMP/bin/df"
+# git: the real one, except `rev-list` / `ls-remote` fail while $TMP/fail-revlist / $TMP/fail-lsremote exist
+REALGIT=$(command -v git)
+cat > "$TMP/bin/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  [ "\$a" = rev-list ] && [ -e "$TMP/fail-revlist" ] && exit 1
+  [ "\$a" = ls-remote ] && [ -e "$TMP/fail-lsremote" ] && exit 128
+done
+exec "$REALGIT" "\$@"
+EOF
+chmod +x "$TMP/bin/git"
 export PATH="$TMP/bin:$PATH"
+MARK="$ROOT/scripts/lanehost-mark-disposable.sh"
 
 old() { find "$1" -exec touch -h -d '30 days ago' {} + ; }
 mkorigin() { git init -q --bare "$TMP/origin.git"; git clone -q "$TMP/origin.git" "$TMP/seed" 2>/dev/null
   echo a > "$TMP/seed/f"; git -C "$TMP/seed" add f; git -C "$TMP/seed" commit -qm one; git -C "$TMP/seed" push -q origin main; }
 clone() { git clone -q "$TMP/origin.git" "$WT/$1" 2>/dev/null; }
+# mark: what a gate does after its checkout; the marked time is then set a month back (as old() does for mtimes)
+mark() { bash "$MARK" "$WT/$1" test > /dev/null || echo "mark failed: $1"
+  sed -i "s/^when=.*/when=$(( $(date +%s) - 30 * 86400 ))/" "$WT/$1/.disposable"; }
 
 setup() {   # a fresh work dir with one entry per case; every entry old unless the case says otherwise
-  rm -rf "$TMP/wt" "$TMP/origin.git" "$TMP/seed" "$TMP/calls" "$TMP/free" "$TMP"/fail-* "$TMP/df-fail" "$TMP/keep" "$TMP/checks" "$TMP/reg" "$TMP/pyt"
+  rm -rf "$TMP/wt" "$TMP/wt.real" "$TMP/origin.git" "$TMP/seed" "$TMP/calls" "$TMP/free" "$TMP"/fail-* "$TMP/df-fail" "$TMP/keep" "$TMP/checks" "$TMP/reg" "$TMP/pyt" "$TMP/outside-wt" "$TMP/proc"
   mkdir -p "$TMP/pyt/realmwatch"   # pytest's per-run basetemp root (realmwatch conftest: run-<pid>-<epoch>)
   : > "$TMP/lanes"   # no lane registered: each case that needs one writes its records (lane-registry.sh list --all)
   WT="$TMP/wt"; mkdir -p "$WT"; mkorigin
@@ -63,6 +80,11 @@ setup() {   # a fresh work dir with one entry per case; every entry old unless t
   clone gone-branch; git -C "$WT/gone-branch" switch -q -c topic; echo t > "$WT/gone-branch/t"
     git -C "$WT/gone-branch" add t; git -C "$WT/gone-branch" commit -qm topic; git -C "$WT/gone-branch" push -q origin topic 2>/dev/null
     git --git-dir="$TMP/origin.git" branch -q -D topic   # the remote branch is deleted; the local tracking ref is stale
+  for e in eligible dirty modified unpushed detached-local stashed merging recent busy kept gone-branch; do mark "$e"; done
+  clone unmarked   # clean, pushed, old: it would be eligible, but no gate marked it disposable
+  clone moved; mark moved; echo m > "$WT/moved/m"; git -C "$WT/moved" add m; git -C "$WT/moved" commit -qm after-gate
+    git -C "$WT/moved" push -q origin main 2>/dev/null   # pushed, but someone worked in it after the gate marked it
+  clone badmark; echo /.disposable >> "$WT/badmark/.git/info/exclude"; printf 'owner=x\nsha=zzz\nwhen=1\n' > "$WT/badmark/.disposable"
   mkdir -p "$WT/plain-dir"; echo log > "$WT/plain-dir/out.log"
   mkdir -p "$WT/wt-file"; echo "gitdir: /elsewhere" > "$WT/wt-file/.git"
   ln -s "$WT/eligible" "$WT/a-link"
@@ -81,17 +103,17 @@ busy_off() { [ -n "$BUSY" ] && kill "$BUSY" 2>/dev/null; wait "$BUSY" 2>/dev/nul
 # --- 1. dry run: nothing removed, no tool that frees anything is called, the line names what would go -------------
 setup; busy_on; run
 busy_off
-all=1; for e in eligible dirty modified unpushed detached-local stashed merging recent busy kept gone-branch plain-dir wt-file a-link loose.out; do has "$e" || all=0; done
+all=1; for e in eligible dirty modified unpushed detached-local stashed merging recent busy kept gone-branch unmarked moved badmark plain-dir wt-file a-link loose.out; do has "$e" || all=0; done
 [ $all = 1 ] && ok "1.1 dry run removes nothing" || bad "1.1 dry run removed something: $(ls "$WT" | tr '\n' ' ')"
 [ ! -e "$TMP/calls" ] && ok "1.2 dry run calls no cache tool" || bad "1.2 dry run called: $(cat "$TMP/calls")"
-[[ "$LINE" == "CHECK lanehost-cache-prune-gpu9 ok · dry run"*"1 of 11 clones eligible"* ]] && ok "1.3 dry run line counts 1 eligible of 11 clones" || bad "1.3 line: $LINE"
+[[ "$LINE" == "CHECK lanehost-cache-prune-gpu9 ok · dry run"*"1 of 14 clones eligible (1 unmarked)"* ]] && ok "1.3 dry run line counts 1 eligible of 14 clones, 1 unmarked" || bad "1.3 line: $LINE"
 [ "$RC" = 0 ] && ok "1.4 rc 0" || bad "1.4 rc $RC"
 
 # --- 2. --commit: only the eligible clone goes; every refusal reason keeps its clone -----------------------------
 setup; busy_on; run --commit
 busy_off
 has eligible && bad "2.1 the eligible clone is still there" || ok "2.1 the eligible clone is removed"
-for e in dirty modified unpushed detached-local stashed merging recent busy kept gone-branch; do
+for e in dirty modified unpushed detached-local stashed merging recent busy kept gone-branch unmarked moved badmark; do
   has "$e" && ok "2.2 kept: $e" || bad "2.2 removed a clone it must keep: $e"
 done
 for e in plain-dir wt-file a-link loose.out; do has "$e" && ok "2.3 not a clone, untouched: $e" || bad "2.3 removed $e"; done
@@ -99,7 +121,7 @@ for e in plain-dir wt-file a-link loose.out; do has "$e" && ok "2.3 not a clone,
 grep -qx 'go clean -cache' "$TMP/calls" && grep -qx 'uv cache prune' "$TMP/calls" && grep -qx 'pip3 cache purge' "$TMP/calls" \
   && grep -qx 'npm cache verify' "$TMP/calls" && ok "2.5 each cache tool called once, by its own prune verb" || bad "2.5 calls: $(cat "$TMP/calls" 2>/dev/null | tr '\n' ';')"
 [[ "$LINE" == "CHECK lanehost-cache-prune-gpu9 ok · pruned"*"1 clone removed"* ]] && ok "2.6 commit line" || bad "2.6 line: $LINE"
-for r in "dirty 2" "unpushed 3" "recent 1" "busy 1" "keep 1" "in progress 1" "stash 1"; do
+for r in "dirty 2" "unpushed 3" "recent 1" "busy 1" "keep 1" "in progress 1" "stash 1" "moved 1" "bad marker 1" "(1 unmarked)"; do
   [[ "$LINE" == *"$r"* ]] && ok "2.7 the line counts: $r" || bad "2.7 '$r' missing: $LINE"
 done
 [[ "$LINE" == *"40.0 GiB free"* ]] && ok "2.8 free space named in GiB" || bad "2.8 line: $LINE"
@@ -144,12 +166,12 @@ has eligible && ok "6.1 a file written after the check keeps the clone" || bad "
 
 # --- 7. recency reads the work tree and a person's git work, never what the prune's own fetch wrote ---------------
 setup; busy_on; run; run; busy_off
-[[ "$LINE" == *"1 of 11 clones eligible"* ]] && ok "7.1 a second run still finds the clone eligible (its own fetch is not use)" || bad "7.1 line: $LINE"
+[[ "$LINE" == *"1 of 14 clones eligible (1 unmarked)"* ]] && ok "7.1 a second run still finds the clone eligible (its own fetch is not use)" || bad "7.1 line: $LINE"
 setup; busy_on; git -C "$WT/eligible" commit -q --allow-empty -m empty; git -C "$WT/eligible" push -q origin main 2>/dev/null; run; busy_off
-[[ "$LINE" == *"0 of 11 clones eligible"* && "$LINE" == *"recent 2"* ]] && ok "7.2 a commit that touches only .git makes the clone recent" || bad "7.2 line: $LINE"
+[[ "$LINE" == *"0 of 14 clones eligible (1 unmarked)"* && "$LINE" == *"recent 2"* ]] && ok "7.2 a commit that touches only .git makes the clone recent" || bad "7.2 line: $LINE"
 
 # --- 8. the lead's clones are kept by name (Sen 15:07); every removal prints what it removed ----------------------
-setup; busy_on; for k in realm-cloud-lead rc-conf claude-config pbx-deploy; do clone "$k"; old "$WT/$k"; done; run --commit; busy_off
+setup; busy_on; for k in realm-cloud-lead rc-conf claude-config pbx-deploy; do clone "$k"; mark "$k"; old "$WT/$k"; done; run --commit; busy_off
 all=1; for k in realm-cloud-lead rc-conf claude-config pbx-deploy; do has "$k" || all=0; done
 [ $all = 1 ] && [[ "$LINE" == *"keep 5"* ]] && ok "8.1 the lead's four clones (clean, pushed, old) are kept by name" || bad "8.1 line: $LINE; left: $(ls "$WT" | tr '\n' ' ')"
 grep -qE "^removed $WT/eligible \([0-9]+ KiB, HEAD [0-9a-f]{7,}, held by origin/main\)$" "$TMP/out" && ok "8.2 the removal is printed with its size, HEAD and the ref that holds it" || bad "8.2 out: $(grep -v '^CHECK' "$TMP/out" | head -3)"
@@ -173,10 +195,16 @@ setup; mkdir -p "$TMP/reg"; DREAMTEAM_LANE_REGISTRY="$TMP/reg" bash "$ROOT/scrip
 busy_on; DREAMTEAM_LANE_REGISTRY="$TMP/reg" LANES="" run --commit; busy_off
 has eligible && [[ "$LINE" == *"lane 1"* ]] && ok "9.7 with no PRUNE_LANES the registry itself is read (lane-registry.sh list --all)" || bad "9.7 line: $LINE; reg: $(ls "$TMP/reg" 2>&1 | head -3)"
 
-# --- 10. the units: weekly, --commit, at low priority; the CHECK has its row --------------------------------------
-U="$ROOT/systemd/dreamteam-lanehost-cache-prune"
-grep -qxF 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lanehost-cache-prune.sh --commit' "$U.service" && grep -qxF 'Type=oneshot' "$U.service" \
+# --- 10. the units: weekly, --commit, at low priority, sandboxed as a SYSTEM template (User=%i); the CHECK has its row --
+# A user unit's sandbox is skipped on the lane hosts (apparmor_restrict_unprivileged_userns=1, measured 12-24): the
+# sandbox only holds in a system unit, and %h there is /root, so every path names /home/%i (xreview r1 finding 7).
+U="$ROOT/systemd/dreamteam-lanehost-cache-prune@"
+grep -qxF 'ExecStart=/usr/bin/bash /home/%i/Projects/dreamteam/scripts/lanehost-cache-prune.sh --commit' "$U.service" && grep -qxF 'Type=oneshot' "$U.service" \
   && grep -qxF 'Nice=10' "$U.service" && grep -qxF 'IOSchedulingClass=idle' "$U.service" && ok "10.1 the service prunes (--commit), oneshot, nice 10, idle I/O" || bad "10.1 $U.service"
+grep -qxF 'User=%i' "$U.service" && grep -qxF 'ProtectSystem=strict' "$U.service" && grep -qxF 'ProtectHome=read-only' "$U.service" \
+  && grep -qxF 'ReadWritePaths=/home/%i/srv/wt' "$U.service" && grep -qxF 'NoNewPrivileges=yes' "$U.service" \
+  && ! grep -v '^#' "$U.service" | grep -qE '^ReadWritePaths=-?/home/%i/?$|%h' && [ ! -e "$ROOT/systemd/dreamteam-lanehost-cache-prune.service" ] \
+  && ok "10.4 a system template: User=%i, the tree read-only, ~ read-only, writable only where it prunes, no %h" || bad "10.4 $U.service"
 grep -qxF 'OnCalendar=Sun *-*-* 04:40' "$U.timer" && grep -qxF 'Persistent=true' "$U.timer" && grep -qxF 'WantedBy=timers.target' "$U.timer" \
   && ok "10.2 the timer is weekly (Sunday 04:40), persistent" || bad "10.2 $U.timer"
 grep -q '^| lanehost-cache-prune-<host> |' "$ROOT/docs/CHECKS.md" && ok "10.3 docs/CHECKS.md has the row" || bad "10.3 no CHECKS.md row"
@@ -207,9 +235,50 @@ grep -qE "^removed $TMP/pyt/realmwatch/run-999999999-$D \([0-9]+ KiB, pytest run
 # every case above has its unpushed commit at HEAD, so the --branches check had no case of its own (mutant stayed green)
 setup; clone side-branch; git -C "$WT/side-branch" switch -q -c side; echo s > "$WT/side-branch/s"
   git -C "$WT/side-branch" add s; git -C "$WT/side-branch" commit -qm side; git -C "$WT/side-branch" switch -q -
-old "$WT/side-branch"; run --commit
+mark side-branch; old "$WT/side-branch"; run --commit
 has side-branch && ok "12.1 a commit on another local branch keeps the clone" || bad "12.1 removed a clone whose side branch was never pushed"
 [[ "$LINE" == *"unpushed 4"* ]] && ok "12.2 it counts as unpushed" || bad "12.2 line: $LINE"
+
+# --- 13. xreview r1 findings 2-6 and the opt-in marker (Sen 12-24 22:59) ------------------------------------------
+# 2: a linked worktree outside the work dir would be orphaned by the rm
+setup; git -C "$WT/eligible" worktree add -q "$TMP/outside-wt" -b wtb 2>/dev/null; old "$WT/eligible"; busy_on; run --commit; busy_off
+has eligible && [ -d "$TMP/outside-wt" ] && [[ "$LINE" == *"worktrees 1"* ]] && ok "13.1 a clone with a linked worktree (outside the work dir) is kept" || bad "13.1 line: $LINE"
+# 3: a git step that fails is NOT pushed (and a stale tracking ref is never the evidence)
+setup; : > "$TMP/fail-revlist"; busy_on; run --commit; busy_off
+has eligible && [[ "$LINE" == *"unpushed 4"* ]] && ok "13.2 a failed rev-list reads as not pushed" || bad "13.2 line: $LINE"
+setup; : > "$TMP/fail-lsremote"; busy_on; run --commit; busy_off
+has eligible && [[ "$LINE" == *"unpushed 4"* ]] && ok "13.3 a failed ls-remote reads as not pushed" || bad "13.3 line: $LINE"
+# 5: a process of this user whose links cannot be read: who holds what is unknown, nothing removed
+setup; mkdir -p "$TMP/proc/4242" "$TMP/proc/4243"; : > "$TMP/proc/4242/cwd"; echo sleep > "$TMP/proc/4242/comm"
+: > "$TMP/proc/4243/cwd"; echo ssh-agent > "$TMP/proc/4243/comm"   # a non-dumpable session daemon: never counted
+PRUNE_PROC="$TMP/proc" run --commit
+has eligible && [ "$RC" = 0 ] && [[ "$LINE" == "CHECK lanehost-cache-prune-gpu9 warn · 1 link(s) "*"could not be read (first: sleep pid 4242)"*"nothing removed"* ]] && [ ! -e "$TMP/calls" ] \
+  && ok "13.4 an unreadable process link warns, names it, removes nothing; a session daemon's is not counted" || bad "13.4 rc=$RC line: $LINE"
+setup; rm -f "$TMP/proc/4242/cwd"; busy_on; PRUNE_PROC="$TMP/proc" run --commit; busy_off
+! has eligible && ok "13.4b only the daemons' unreadable links: the prune goes on" || bad "13.4b line: $LINE"
+# 6: the dry run fetches without --prune: a stale remote-tracking ref survives it, and only --commit prunes it
+setup; busy_on; run; busy_off
+git -C "$WT/gone-branch" rev-parse -q --verify refs/remotes/origin/topic > /dev/null && ok "13.5 the dry run leaves a stale remote ref in place" || bad "13.5 the dry run pruned refs/remotes/origin/topic"
+busy_on; run --commit; busy_off
+! git -C "$WT/gone-branch" rev-parse -q --verify refs/remotes/origin/topic > /dev/null && ok "13.6 --commit prunes it (the check above can see)" || bad "13.6 --commit kept the stale ref"
+# 4: the work dir swapped for a symlink between the checks and the rm: refused, the real clone untouched
+setup; busy_on; PRUNE_TEST_HOOK_BEFORE_RM='d=${1%/*}; mv "$d" "$d.real" && ln -s "$d.real" "$d"' run --commit; busy_off
+[ -d "$TMP/wt.real/eligible" ] && [[ "$LINE" == "CHECK lanehost-cache-prune-gpu9 warn · "*"refused"* ]] && ok "13.7 a symlinked ancestor at the rm is refused" || bad "13.7 line: $LINE"
+[ -L "$WT" ] && rm -f "$WT" && mv "$TMP/wt.real" "$WT"
+setup; busy_on; PRUNE_TEST_HOOK_BEFORE_RM='mv "$1" "$1.moved" && ln -s "$1.moved" "$1"' run --commit; busy_off
+[ -d "$WT/eligible.moved" ] && [[ "$LINE" == *"refused"* ]] && ok "13.8 the clone itself swapped for a symlink is refused" || bad "13.8 line: $LINE"
+# keep and marker inputs
+setup; rm -f "$TMP/keep"; ln -s /etc/hostname "$TMP/keep"; busy_on; run --commit; busy_off
+has eligible && [ "$RC" != 0 ] && [[ "$LINE" == *" fail "*"keep file"*"nothing removed"* ]] && ok "13.9 a symlinked keep file fails, nothing removed" || bad "13.9 rc=$RC line: $LINE"
+setup; rm -f "$WT/eligible/.disposable"; ln -s "$WT/moved/.disposable" "$WT/eligible/.disposable"; busy_on; run --commit; busy_off
+has eligible && [[ "$LINE" == *"bad marker 2"* ]] && ok "13.10 a symlinked marker is not a marker" || bad "13.10 line: $LINE"
+setup; clone fresh; out=$(bash "$MARK" "$WT/fresh" realmwatch); m="$WT/fresh/.disposable"
+[ "$(stat -c %a "$m")" = 600 ] && grep -qx 'owner=realmwatch' "$m" && grep -qx "sha=$(git -C "$WT/fresh" rev-parse HEAD)" "$m" \
+  && grep -qE '^when=[0-9]{10}$' "$m" && [ -z "$(git -C "$WT/fresh" status --porcelain)" ] && [[ "$out" == "marked $WT/fresh disposable"* ]] \
+  && ok "13.11 the marker: 0600, owner, HEAD sha, time; the clone stays clean" || bad "13.11 marker: $(tr '\n' ' ' < "$m" 2>&1) status: $(git -C "$WT/fresh" status --porcelain)"
+bash "$MARK" "$WT/plain-dir" realmwatch > /dev/null 2>&1; r1=$?; bash "$MARK" "$WT/fresh" 'bad owner;x' > /dev/null 2>&1; r2=$?
+bash "$MARK" "$WT/a-link" realmwatch > /dev/null 2>&1; r3=$?
+[ "$r1" = 2 ] && [ "$r2" = 2 ] && [ "$r3" = 2 ] && ok "13.12 the marker refuses a plain dir, a bad owner, a symlinked clone" || bad "13.12 rc $r1 $r2 $r3"
 
 echo "--- $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

@@ -1,8 +1,0 @@
-[Unit]
-Description=dreamteam: weekly prune on a lane host (go/uv/pip/npm caches by their own tools; clean, pushed, idle ~/srv/wt clones); CHECK lanehost-cache-prune
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lanehost-cache-prune.sh --commit
-Nice=10
-IOSchedulingClass=idle
-TimeoutStartSec=2h
