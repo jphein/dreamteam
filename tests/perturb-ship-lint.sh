@@ -30,8 +30,10 @@ mutant "template: staged-file check dropped" "$ROOT/scripts/ship-template.sh" \
   '[ -f "$STAGE/$f" ] || die' 'true || die' SHIP_TEMPLATE_SH
 mutant "W4 off (a synced draft never warned)" "$ROOT/scripts/lib/ship_lint.py" \
   'if DRAFT.search(sm.group(0)):' 'if False:' SHIP_LINT_PY
-mutant "template: synced-stage check dropped" "$ROOT/scripts/ship-template.sh" \
-  '"$LANE_WORKDIR" --check "$STAGE" "$MSG_FILE" ||' 'true ||' SHIP_TEMPLATE_SH
-mutant "template: default stage back in a fixed home dir" "$ROOT/scripts/ship-template.sh" \
-  'STAGE="$work/stage"' 'STAGE="$HOME/ship-stage"' SHIP_TEMPLATE_SH
+mutant "template: the synced check dropped" "$ROOT/scripts/ship-template.sh" \
+  '  if synced_path "$p"; then' '  if false; then' SHIP_TEMPLATE_SH
+mutant "template: the helper's verdict inverted" "$ROOT/scripts/ship-template.sh" \
+  '! "$LANE_WORKDIR" --check "$1"; return' '"$LANE_WORKDIR" --check "$1"; return' SHIP_TEMPLATE_SH
+mutant "template: the built-in check dropped" "$ROOT/scripts/ship-template.sh" \
+  'case "$p/" in "$(realpath -m -- "$HOME/Projects")"/*|"$(realpath -m -- "$HOME/.claude")"/*) return 0 ;; esac' ':' SHIP_TEMPLATE_SH
 exit "$status"

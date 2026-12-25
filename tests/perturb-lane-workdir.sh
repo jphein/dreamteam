@@ -21,9 +21,14 @@ mutant() { # name, python-literal old, python-literal new: on a copy of scripts/
   fi
 }
 
-mutant "a synced result is made anyway" 'r = under(d, synced_roots(state_home))' 'r = None'
-mutant "the Syncthing config is not read" 'folders = ET.parse(c).getroot().findall("folder")' 'folders = []'
+mutant "a synced result is made anyway" 'r = under(want, roots)' 'r = None'
+mutant "the config's folders are not read" '            out.append(p)' '            pass'
 mutant "names are not checked" 'if not NAME.fullmatch(n):' 'if False:'
-mutant "a symlink is not resolved" 'return os.path.join(os.path.realpath(p), *reversed(rest))' 'return os.path.join(p, *reversed(rest))'
-mutant "the dirs keep the umask mode" 'os.chmod(p, 0o700)' 'pass'
+mutant "'..' applied before symlinks (abspath first)" 'return os.path.realpath(p)' 'return os.path.realpath(os.path.abspath(p))'
+mutant "symlinks followed in the walk" 'os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd' 'os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd'
+mutant "an existing wide dir is accepted" 'if stat.S_IMODE(st.st_mode) & 0o077:' 'if False:'
+mutant "an unparseable config is skipped" '        raise Refuse(f"the Syncthing config {c} cannot be read' '        return []
+        raise Refuse(f"the Syncthing config {c} cannot be read'
+mutant "an unexpected XML root is accepted" 'if root.tag != "configuration":' 'if False:'
+mutant "the no-config warning dropped" '        if not found:' '        if False:'
 exit "$status"

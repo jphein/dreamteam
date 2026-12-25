@@ -89,9 +89,9 @@ fresh; mkdir -p "$HOME/Projects/x" "$HOME/.local/state"; ln -s "$HOME/Projects/x
 fresh; mkdir -p "$TMP/base" "$HOME/Projects/sub"; ln -s "$HOME/Projects/sub" "$TMP/base/link"; export XDG_STATE_HOME="$TMP/base/link/../state"; run lane-a task-1; rc=$?
 [ "$rc" = 22 ] && [ ! -e "$HOME/Projects/state" ] && [ ! -e "$TMP/base/state" ] && ok "XDG_STATE_HOME=<link into ~/Projects>/../state: 22, nothing made" || bad "link/.. create (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 # round 1 (2): the work dir must resolve inside the state dir: a symlinked lane-work or lane dir is refused, synced or not
-fresh; mkdir -p "$TMP/shared" "$HOME/.local/state"; ln -s "$TMP/shared" "$HOME/.local/state/lane-work"; run lane-a task-1; rc=$?
+fresh; mkdir -p "$TMP/shared" "$HOME/.local/state"; chmod 700 "$TMP/shared"; ln -s "$TMP/shared" "$HOME/.local/state/lane-work"; run lane-a task-1; rc=$?
 [ "$rc" = 22 ] && [ -z "$(ls -A "$TMP/shared")" ] && ok "lane-work a symlink to a dir outside the state dir (not synced): 22, nothing made there" || bad "lane-work escape (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
-fresh; mkdir -p "$TMP/shared" "$HOME/.local/state/lane-work"; chmod 700 "$HOME/.local/state/lane-work"; ln -s "$TMP/shared" "$HOME/.local/state/lane-work/lane-a"; run lane-a task-1; rc=$?
+fresh; mkdir -p "$TMP/shared" "$HOME/.local/state/lane-work"; chmod 700 "$HOME/.local/state/lane-work" "$TMP/shared"; ln -s "$TMP/shared" "$HOME/.local/state/lane-work/lane-a"; run lane-a task-1; rc=$?
 [ "$rc" = 22 ] && [ -z "$(ls -A "$TMP/shared")" ] && ok "a lane dir that is a symlink out of the state dir: 22, nothing made there" || bad "lane escape (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 
 echo "== --check"
