@@ -726,4 +726,19 @@ printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-
 printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 { [ "$rc" = 0 ] && [ "$(tail -c 2 "$T/fx/file")" = ' |' ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-11-30 | a tool | it misfired | fleet | fixed |' ]; } && ok "r4.7 …and a converted last row without a newline" || bad "r4.7 final row: rc=$rc tail=[$(tail -c 5 "$T/fx/file" | od -c | head -2)]"
 
+# r4 follow-ups found while choosing mutants: each branch of the parser named by a test
+base; printf '%s\n' ' | 2026-12-02 | t | w | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 6: an indented table line right under the ledger table' "$T/err" && ok "r4.1 an indented table line right under the table: 22, named" || bad "r4.1 indented under: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n```\n~~~\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n```\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 12p "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && ok "r4.2 a ~~~ line inside a backtick fence does not close it" || bad "r4.2 fence char: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n````\n```\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n````\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 12p "$T/fx/file")" = '| 2026-12-01 10:00 PST | the tool | it blocked a read | open |' ] && ok "r4.2 a shorter fence inside a longer one does not close it" || bad "r4.2 fence len: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n| Date | Tool | What happened | Fix |\n```\n|---|---|---|---|\n```\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 4: no separator line under the ledger header' "$T/err" && ok "r4.2 a fence right under the header: no separator, 22, named" || bad "r4.2 hdr fence: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '```' 'code' '```' '| 2026-12-02 | t | w | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'dated row after the ledger table' "$T/err" && ok "r4.2 a fence ends the table: a dated row after it is ambiguity, 22" || bad "r4.2 fence ends: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-01 | t | w | x | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"
+printf '%s\n' '| 2026-12-01 | t | w | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+{ [ "$rc" = 4 ] && [ "$(puts)" = 0 ]; } && ok "r4.4 the incident already there as a row that does not fit: still the same incident, 4" || bad "r4.4 dup misfit: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
