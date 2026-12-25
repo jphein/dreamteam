@@ -54,3 +54,15 @@ lane with a quote and a backslash, an invalid-UTF-8 check name (jq normalises it
 Red f06dd4d: 22 of 139 fail on 12095a5. Green: test-pr-json 139/0, test-pr-tools 85, test-pr-merge-stamp and
 test-pr-merge-local-gate ok. Mutants (trap, exit status, in-flight flag, gate state): 12 of 12 red.
 shellcheck not run (the gate hosts were frozen).
+
+**Round 3 (xreview MERGE-AFTER-FIXES at 4d10eef, 2026-12-25):** two blockers. (1) A signal while the EXIT emitter
+waited on its jq ran `exit 143` inside the trap and printed nothing: the emitter now records TERM/HUP/INT instead,
+builds the object again with a recorded signal, prints it and exits 128+n. (2) A merge call killed or failed with no
+answer said merged false: now only GitHub's own answer (a 200 saying merged false, or a refusal with its HTTP 4xx
+status) is merged false; no answer is outcome unknown, merged null, reason merge_result_unknown, exit 3 as before. A
+signal after GitHub answered merged keeps outcome merged. The headers say a closed stdout or SIGPIPE delivers no
+object. Tests: a jq that blocks once on the final builder (TERM during the emitter, all three scripts); a PUT stub
+that merges on the server and dies unanswered; TERM to the gh child alone during the PUT; GitHub's 405 as a fixture;
+TERM after a known merge; a cascade signalled between two PRs; a deadline on every wait. Red 8968d48: 6 of 148 fail on
+4d10eef. Green: test-pr-json 149/0 (35 comparisons with main identical), test-pr-tools 85, test-pr-merge-stamp and
+test-pr-merge-local-gate ok, testing-log 7. Mutants: 11 on the changed lines, 11 red (one survived the first run: a 200 answer saying merged false had no test; the test was added and the mutant re-run red). shellcheck not run.
