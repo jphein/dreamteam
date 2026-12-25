@@ -148,7 +148,7 @@ case "$MODE" in
   migrate)
     [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] && [ -n "$LANESF" ] || usage
     [ -f "$LANESF" ] && [ ! -L "$LANESF" ] || die 22 "lanes file $LANESF is not a regular file"
-    BADL=$(grep -v '^[[:space:]]*$' -- "$LANESF" | grep -vnE "$LANE_RE" | head -1 || true)
+    BADL=$(grep -v '^[[:space:]]*$' -- "$LANESF" | grep -vnE "$LANE_RE" | sed -n 1p || true)
     [ -z "$BADL" ] || die 22 "lanes file line ${BADL%%:*} is not a lane name (lower case, digits, '-'; 40 at most)"
     grep -qE "$LANE_RE" -- "$LANESF" || die 22 "lanes file $LANESF names no lane" ;;
   count)
