@@ -44,6 +44,7 @@ KNOWN GAPS (documented, not fixed; this is a watch, not a ledger):
 A state lock that cannot be taken (ENOLCK, EOPNOTSUPP) is one stderr line and the run goes on without it. A state file that
 is saved fine but cannot be read back (an odd umask) is replaced, for decisions, by this process's own last state.
 Test seams (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 exits between print and save;
+CHECK_FAIL_PAUSE_AFTER_PRINT=<secs> sleeps there (a signal lands between print and save);
 CHECK_FAIL_FAULT_LOCK=1 makes the lock call fail.
 """
 import datetime, errno, fcntl, hashlib, json, os, re, sys, time
@@ -198,6 +199,8 @@ def handle(path, lockf, line):
             _seen.setdefault(name, set()).add(dig)
             if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_FAULT_AFTER_PRINT') == '1':
                 os._exit(9)
+            if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_PAUSE_AFTER_PRINT'):
+                time.sleep(float(os.environ['CHECK_FAIL_PAUSE_AFTER_PRINT']))   # test seam: a signal lands here
         _last = state
         if save(path, state):
             _eff.clear()

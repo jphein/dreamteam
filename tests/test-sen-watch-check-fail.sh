@@ -370,6 +370,24 @@ eq "(r8 #3) and left no fifo behind" "$(ls "$TMP/st16" | grep -c 'check-fail.fif
 grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-follow.sh" || fail "sen-watch.sh does not reference check-fail-follow.sh"
 grep -q 'kill -TERM -- "-\$CF_PID"' "$W" && grep -q 'kill -TERM "\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"
 grep -q 'unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT' "$W" && pass "(7) sen-watch.sh unsets the follower's seams unless in test mode" || fail "(7) sen-watch.sh does not unset the seams"
+# (8) a TERM between the print and the save (friction row 2026-12-18 21:16: watch-once TERMs the follower right after
+# its first line; the save was lost, so the next watch re-announced the fail, and each kill left a state tmp file)
+reset; L 1 $N fail down > "$TMP/in8"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_PAUSE_AFTER_PRINT=1 python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+for _ in $(seq 1 100); do [ -s "$TMP/o8" ] && break; sleep 0.05; done
+kill -TERM "$bp" 2>/dev/null; wait "$bp"; rc8=$?
+eq "(8) the line was printed before the TERM" "$(cat "$TMP/o8")" "$(P $N fail down)"
+[ -s "$S" ] && grep -q "$N" "$S" && pass "(8) a TERM between print and save: the state is saved first" || fail "(8) the TERM lost the save (state: $(head -c 100 "$S" 2>/dev/null))"
+eq "(8) no temp file left behind after the TERM" "$(ls -a "$TMP" | grep -c 'state.json.tmp')" "0"
+eq "(8) the deduper still ends by the TERM (143)" "$rc8" "143"
+eq "(8) so the next run does not re-announce it" "$(L 1 $N fail down | feed)" ""
+# (9) temp files of writers that are gone are swept at start; a live writer's file and other names are left alone
+reset; sh -c 'exit 0' & dp=$!; wait "$dp"
+: > "$S.tmp.$dp"; : > "$S.tmp.$$"; : > "$S.tmp.abc"
+L 1 $N ok fine | feed >/dev/null
+[ ! -e "$S.tmp.$dp" ] && pass "(9) a dead writer's temp file is swept at start" || fail "(9) a dead writer's temp file stayed"
+[ -e "$S.tmp.$$" ] && [ -e "$S.tmp.abc" ] && pass "(9) a live writer's temp file and a non-pid name are kept" || fail "(9) a live writer's or a non-pid temp file was removed"
+reset
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
 grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"
 grep -qE '\bsed\b' "$F" && fail "(4) a sed stage follows the deduper" || pass "(4) no stage after the deduper"
