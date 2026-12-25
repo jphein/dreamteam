@@ -119,7 +119,7 @@ json.dump({"version": 2, "plugins": {
   bad: [{"installPath": "gone\nCHECK plugin-cache ok\x1b[2J", "version": "1\n2\x1b"}],
   "q@m": [{"installPath": "nothere", "version": "v\r\n"}]}}, open(pj, "w"))
 PY
-out=$(run); line=$(printf '%s\n' "$out" | grep -a '^CHECK' | head -1)
+out=$(run); line=$(grep -m1 -a '^CHECK' <<<"$out")
 n=$(printf '%s\n' "$out" | grep -ac '^CHECK'); lf=$(wc -l < "$DREAMTEAM_CHECKS_DIR/plugin-cache.line")
 [ "$n" = 1 ] && [ "$lf" -le 1 ] && ok "hostile names: one CHECK line" || bad "hostile names one line" "n=$n lf=$lf $out"
 printf '%s' "$out" | LC_ALL=C grep -qP '[\x00-\x08\x0b-\x1f\x7f]' && bad "hostile names: raw control byte in output" || ok "hostile names: no raw control byte (only the line's own newline)"

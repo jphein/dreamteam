@@ -177,7 +177,7 @@ polls "a:idle b:active" "a:idle b:active" "a:idle b:active" "a:idle b:active"
 stuck a 1 1; stuck a 1 2
 watch --self hyp
 [ "$(count "TRUST-DIALOG @")" -eq 1 ] && pass "TRUST-DIALOG: announced once on the first poll (no baseline seed)" || fail "want 1 TRUST-DIALOG, got: $OUT"
-printf '%s\n' "$OUT" | grep "TRUST-DIALOG" | head -1 | grep -q "a pane dreamteam@w:1.1 .*Quick safety check.*hasTrustDialogAccepted" \
+grep -m1 "TRUST-DIALOG" <<<"$OUT" | grep -q "a pane dreamteam@w:1.1 .*Quick safety check.*hasTrustDialogAccepted" \
   && pass "TRUST-DIALOG: names the agent, the pane and both fixes" || fail "TRUST-DIALOG text: $OUT"
 [ "$(count "SETTLED-IDLE")" -eq 0 ] && pass "TRUST-DIALOG: the stuck agent's idle status is baseline-seeded as before" || fail "unexpected SETTLED-IDLE: $OUT"
 rm -f "$FIX"/act.*.json; stuck a 1 1; stuck a 1 3

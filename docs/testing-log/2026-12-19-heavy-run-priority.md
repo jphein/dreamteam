@@ -131,3 +131,12 @@ Not covered:
 - a real older copy taking the lock ahead of a priority run (the limit is stated, not tested);
 - auto-classification edge cases (`bash -c 'bash tests/perturb-x.sh'` is not bulk by itself);
 - a missing or malformed config.json for the lead list.
+
+## Merge with main (2026-12-24)
+
+Main had added gate slots (N per host), the --small and --long classes, --queue and the job record. Resolution: the
+size class (CLASS) is main's; priority and bulk became an order in that class's queue (ORDER, ticket names). After a
+slot is won the queue is read again (every run now ahead must still have a free slot). --queue reads the arrival time
+of priority and bulk tickets. The reservation mutex variable is PSLOT (SLOT is the slot number). The holder line says
+order=bulk where the branch said class=bulk. New section 25 (2 slots and --queue). tests/test-heavy-run.sh 434/434.
+Ten mutants in tests/perturb-heavy-run.sh do not apply on main itself and still do not here.
