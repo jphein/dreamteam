@@ -820,4 +820,47 @@ printf '# L\n\n- | Date | Tool | What happened | Fix |\n\n| Date | Tool | What h
 base; printf '\n%s\n' '    | Date | Tool | What happened | Fix |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
 nowrite && ok "r5.6 a four-blank-indented header (a code block) after the ledger: refused, 22" || bad "r5.6 indented4: rc=$rc"
 
+# round 6 on PR 544 (xreview DO-NOT-MERGE at f8e08da, fixed in the PR): raw HTML, NUL, the full timestamp
+# 1. a raw HTML line (< then a letter or /, up to 3 blanks first) before or inside the table refuses: what GitHub
+#    renders inside <pre>, <script>, <style>, <textarea> (or any HTML block) is not a table
+printf '<pre>\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-12-01 | t | example | open |\n</pre>\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'raw HTML' "$T/err" && ok "r6.1 a table only inside <pre>: row mode 22, nothing written" || bad "r6.1 pre row: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+nowrite && ok "r6.1 …the migration: 22, nothing written" || bad "r6.1 pre migrate: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; : > "$T/fx/puts"; run --closed "example" "by design"; rc=$?
+nowrite && ok "r6.1 …a mark on its example row: 22, nothing written" || bad "r6.1 pre closed: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; run --count --by-lane > "$T/out"; rc=$?
+[ "$rc" = 3 ] && grep -q 'raw HTML' "$T/err" && ok "r6.1 …--by-lane: 3 (a structural problem), nothing counted" || bad "r6.1 pre by-lane: rc=$rc err=[$(cat "$T/err")]"
+printf '# L\n\n  <STYLE>\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 3: a raw HTML' "$T/err" && ok "r6.1 an indented upper-case <STYLE> before the ledger: 22" || bad "r6.1 style before: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '<script>' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 6: a raw HTML' "$T/err" && ok "r6.1 <script> right under the last row (inside the table): 22" || bad "r6.1 script in table: rc=$rc err=[$(cat "$T/err")]"
+base; printf '\n%s\n' '</div>' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && ok "r6.1 a closing tag after a blank under the table (the table not yet ended by prose): 22" || bad "r6.1 close tag: rc=$rc"
+base; echo 1 > "$T/fx/race"; printf '%s\n' '<textarea>' > "$T/fx/race_text"; run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'raw HTML' "$T/err"; } && ok "r6.1 <textarea> arriving with a 409: seen on the read again, 22" || bad "r6.1 html 409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' 'Prose ends the table.' '<details>' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$ROW" ] && ok "r6.1 HTML after prose has ended the table: the row filed in the ledger (pinned)" || bad "r6.1 html after: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '< 5 minutes is fine' > "$T/fx/pre"; cat "$T/fx/pre" "$T/fx/file" > "$T/fx/f2"; mv "$T/fx/f2" "$T/fx/file"; rm -f "$T/fx/pre"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && ok "r6.1 a line starting '< ' (no tag) before the ledger: not HTML, accepted (pinned)" || bad "r6.1 lt prose: rc=$rc err=[$(cat "$T/err")]"
+# 2. NUL anywhere in main's file: 22, from the raw bytes, on every read
+printf '# L\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-29 | t | w\000x | open |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+nowrite && grep -q 'NUL' "$T/err" && ok "r6.2 a NUL in a row: the migration 22, nothing written" || bad "r6.2 nul migrate: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q 'NUL' "$T/err" && ok "r6.2 …row mode: 22, nothing written" || bad "r6.2 nul row: rc=$rc err=[$(cat "$T/err")]"
+cp "$T/fx/base" "$T/fx/file"; run --count --by-lane > "$T/out"; rc=$?
+[ "$rc" = 22 ] && grep -q 'NUL' "$T/err" && ok "r6.2 …--by-lane: 22, nothing counted" || bad "r6.2 nul by-lane: rc=$rc err=[$(cat "$T/err")]"
+base; echo 1 > "$T/fx/race"; printf '| 2026-01-01 | other | a foreign\000row | open |\n' > "$T/fx/race_text"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && grep -q 'NUL' "$T/err"; } && ok "r6.2 …a NUL arriving with a 409: 22 on the read again" || bad "r6.2 nul 409: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+# 3. the stamp time: the whole date -Iseconds shape, and it reads back the same (date -d)
+printf '#!/bin/sh\ncase "$1" in -d) exec %s "$@" ;; esac\necho 2026-12-01T10:00garbage\n' "$(command -v date)" > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r6.3 an ISO prefix and junk, status 0: 3, the last file kept" || bad "r6.3 prefix junk: rc=$rc [$(cat "$T/state/keep3.json")]"
+printf '#!/bin/sh\ncase "$1" in -d) exec %s "$@" ;; esac\necho 2026-99-99T10:00:00-08:00\n' "$(command -v date)" > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && [ "$(cat "$T/state/keep3.json")" = '{"lanes":{"old":9}}' ] && ok "r6.3 the full shape with month 99: 3 (it does not read back)" || bad "r6.3 month 99: rc=$rc [$(cat "$T/state/keep3.json")]"
+printf '#!/bin/sh\ncase "$1" in -d) exec %s "$@" ;; esac\necho 2026-12-01T10:00:00-08:00x\n' "$(command -v date)" > "$T/baddate/date"
+bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
+[ "$rc" = 3 ] && ok "r6.3 the full shape and one byte more: 3" || bad "r6.3 suffix: rc=$rc"
+
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
