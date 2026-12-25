@@ -75,11 +75,24 @@
 #   the fix), else its Lane cell, else "fleet" (a four-cell row, or a cell that is not a lane name). --out <file>
 #   writes the JSON there instead (its directory made, a temporary beside it renamed over it: never half a file; a
 #   failed read leaves the last file as it was). The plan reads the file the unit names
-#   (systemd/dreamteam-friction-by-lane.timer, hourly).
+#   (systemd/dreamteam-friction-by-lane.timer, hourly at :17, Persistent). A failed read, auth included, keeps the
+#   last file, so the file can be stale: a reader takes it as valid for at most 3 hours after its "at" (three missed
+#   runs) and treats a missing, unparsable or older file as UNKNOWN (no per-lane figure shown), never as zero open
+#   rows. That is the reader's rule; this script cannot enforce it, and the unit's TimeoutStartSec bounds only the
+#   timer's run, not a --count started by hand.
 # --migrate-lane --lanes <file> (one lane name per line, the Flow lanes): main's ledger without a Lane column gets one,
 #   header, separator and every row; each row's lane is its due owner, else the first lane of <file> its Fix cell names
 #   as a whole word, else "fleet". With the column already there, only rows with four cells (an old copy of this
-#   script wrote them) get theirs; none such: 4. Same read, check, single PUT and retry as the rest.
+#   script wrote them) get theirs; none such: 4. Same read, check, single PUT and retry as the rest (a 409 reads
+#   main again and migrates what is there NOW).
+#   Scope: the ledger table only: its header (Date, Tool, What happened, [Lane,] Fix; spaced or compact delimiters,
+#   trailing blanks allowed), the separator under it, then dated rows and blank lines up to the first line that is
+#   neither. The header and separator are checked and converted BEFORE any row; every line outside the table is kept
+#   byte for byte. Refused, 22, no PUT: an unknown header or separator, a second ledger header, a dated row outside the
+#   table (before it, or after it ended: ambiguous). Rows must be spaced ("| a | b |") with exactly the header's cells
+#   (four; with the column, four or five): an undated row, a compact row, or a row with more or fewer cells (an
+#   unescaped " | " in a cell, a damaged row) refuses the WHOLE migration, every such line named in one message, so
+#   Lane is never put inside a Fix. Repair those rows (escape the pipe as \|) and run it again.
 # Every write (the PUT) goes through scripts/gh-paced.sh beside this script, the host-wide GitHub write pacer (one
 #   bucket for every lane; TOOLING-FRICTION 2026-12-18 18:23: about 400 writes in 15 min from lanes' issue and ledger
 #   passes tripped the account's secondary rate limit). Reads go to gh directly. No pacer beside the script: 3, no call.
@@ -404,19 +417,53 @@ if [ "$MODE" = migrate ]; then
             b = (q == 1) ? "" : substr(lf, q - 1, 1); a = substr(lf, q + length(known[k]), 1)
             if (b !~ /[a-z0-9_-]/ && a !~ /[a-z0-9_-]/) { if (bp == 0 || q < bp) { bp = q; best = known[k] }; break } } }
         return (best != "") ? best : "fleet" }
-      !hdr && /^\| *Date *\| *Tool *\|/ { hdr = 1; has = /\| *Lane *\|/
-        if (!has) { x = put_lane($0, "Lane"); if (x != "") { $0 = x; ch++ } }
-        print; next }
-      # the separator right under the header; then EVERY dated row below it (the ledger has blank lines inside)
-      hdr == 1 && /^\|[-:| ]+\|$/ { hdr = 2; if (!has) $0 = $0 "---|"; print; next }
-      hdr && /^\| [0-9][0-9][0-9][0-9]-/ {
-        s = body($0); n = (s == "") ? 0 : seps(s, pos)
-        # four cells or more before the move; exactly four after it (a row an old copy wrote). A shorter row is damaged
-        # and left as it is: given a lane it would look to the next run like a row an old copy wrote
-        if ((!has && n >= 3) || (has && n == 3)) { x = put_lane($0, infer($0)); if (x != "") { $0 = x; ch++ } }
-        print; next }
-      { print }
-      END { print ch + 0 > "/dev/stderr" }' "$LANESF" "$W/cur" > "$W/new" 2> "$W/nch" || die 3 "the lane back-fill failed"
+      # THE SCOPE (xreview r1 on PR 544): the ledger table is the one header line below, its separator, then dated rows
+      # and blank lines (the ledger has blank lines inside) up to the first line that is neither blank nor a table row.
+      # The header is validated and converted BEFORE any row. Every line outside the table is kept byte for byte; a
+      # dated row outside it, any other table row inside it, a second ledger header, a row whose cells do not match
+      # the header, or a compact row refuses the WHOLE migration (exit 2 here, 22 to the caller, no PUT), the line named.
+      function refuse(m) { if (!refused) print "REFUSE " m > "/dev/stderr"; refused = 1; exit 2 }
+      # a row that does not fit is collected, not the end of the read: every such line is named in ONE refusal, so a
+      # repair is one pass (the ledger had 71 such rows of 1049 on 2026-12-25)
+      function badrow(m) { nb++; if (nb <= 40) bl = bl (bl == "" ? "" : ",") FNR; if (nb <= 3) bd = bd "; line " FNR ": " m }
+      function trim(x) { sub(/[ \t]+$/, "", x); return x }
+      function short(x) { return (length(x) > 80) ? substr(x, 1, 80) "..." : x }
+      function dated(x) { return x ~ /^\| *[0-9][0-9][0-9][0-9]-/ }
+      {
+        t = trim($0)
+        if (st == 0) {
+          if (t ~ /^\| *Date *\| *Tool *\| *What happened *\|( *Lane *\|)? *Fix *\|$/) {
+            has = (t ~ /\| *Lane *\|/); st = 1
+            if (!has) { print "| Date | Tool | What happened | Lane | Fix |"; ch++ } else print
+            next }
+          if (t ~ /^\| *Date *\|/) refuse("line " FNR ": a ledger header this script does not know (" short(t) "): it must be Date, Tool, What happened, [Lane,] Fix")
+          if (dated(t)) refuse("line " FNR ": a dated row before the ledger header: which table it belongs to is ambiguous")
+          print; next }
+        if (st == 1) {
+          if (t !~ /^\|( *:?-+:? *\|)+$/) refuse("line " FNR ": no separator line under the ledger header")
+          k = gsub(/\|/, "|", t) - 1
+          if (k != (has ? 5 : 4)) refuse("line " FNR ": the separator under the ledger header has " k " cells, the header " (has ? 5 : 4))
+          if (!has) { print "|---|---|---|---|---|"; ch++ } else print
+          st = 2; next }
+        if (st == 2) {
+          if (t == "") { print; next }
+          if (t !~ /^\|/) { st = 3; print; next }
+          if (t ~ /^\| *Date *\|/) refuse("line " FNR ": a second ledger header")
+          if (!dated(t)) { badrow("a table row with no date inside the ledger (an undated row, or a second table with no line between)"); print; next }
+          if (t !~ /^\| / || substr(t, length(t) - 1) != " |") { badrow("compact delimiters (|cell|): write the row with \" | \" between cells"); print; next }
+          sb = body(t); c = seps(sb, pos) + 1
+          if (has && c == 5) { print; next }
+          if (c == 4) { x = put_lane(t, infer(t)); if (x == "") refuse("line " FNR ": the Lane cell could not be placed"); print x; ch++; next }
+          badrow(c " cells where the ledger has " (has ? "4 or 5" : 4) " (an unescaped \" | \" inside a cell, or a damaged row)"); print; next }
+        if (dated(t)) refuse("line " FNR ": a dated row after the ledger table ended: which table it belongs to is ambiguous")
+        print
+      }
+      END { if (refused) exit 2
+            if (nb) { print "REFUSE " nb " row(s) do not fit the ledger, the whole migration refused (lines " bl (nb > 40 ? ",..." : "") ")" bd > "/dev/stderr"; exit 2 }
+            if (st < 2) { print "REFUSE no ledger header (| Date | Tool | What happened | Fix |) and separator found" > "/dev/stderr"; exit 2 }
+            print ch + 0 > "/dev/stderr" }' "$LANESF" "$W/cur" > "$W/new" 2> "$W/nch"; arc=$?
+    [ "$arc" -eq 2 ] && die 22 "$(grep -m1 '^REFUSE ' "$W/nch" | cut -c8- | cut -c1-900): nothing sent"
+    [ "$arc" -eq 0 ] || die 3 "the lane back-fill failed"
     nch=$(tail -n 1 "$W/nch")
     [ "${nch:-0}" -gt 0 ] || die 4 "every row on $BRANCH already has its Lane cell: nothing to do"
     if [ "$DRY" -eq 1 ]; then

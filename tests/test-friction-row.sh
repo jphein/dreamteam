@@ -519,7 +519,7 @@ mhdr() {  # mhdr <header line> <separator line>: base's rows under another heade
   cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race"; }
 mwant() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Lane | Fix |\n|---|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fleet | fixed |\n| 2026-12-01 | t | w1 | lead | open, lead |\n' > "$T/want2.md"; }
 mwant
-for hv in 'compact|Date|Tool|What happened|Fix|' 'spaced, trailing blanks|| Date | Tool | What happened | Fix |   ' 'mixed|| Date|Tool |What happened| Fix|'; do
+for hv in 'compact||Date|Tool|What happened|Fix|' 'spaced, trailing blanks|| Date | Tool | What happened | Fix |   ' 'mixed|| Date|Tool |What happened| Fix|'; do
   label=${hv%%|*}; h=${hv#*|}
   mhdr "$h" '|---|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?; cp "$T/fx/file" "$T/fx/after1"
   run --migrate-lane --lanes "$T/lanes.txt"; rc2=$?
@@ -527,7 +527,7 @@ for hv in 'compact|Date|Tool|What happened|Fix|' 'spaced, trailing blanks|| Date
     && ok "a $label ledger header: converted with the rows; a second run is byte-identical, 4, no second PUT" || bad "header $label: rc=$rc rc2=$rc2 puts=$(puts) diff=[$(diff "$T/want2.md" "$T/fx/after1" | head -4)]"
 done
 mhdr '| Date | Tool | What | Fix |' '|---|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
-[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'header' "$T/err" && ok "an unsupported ledger header: 22, no PUT, said" || bad "unsupported header: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+[ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'line 3: a ledger header this script does not know' "$T/err" && ok "an unsupported ledger header: 22, no PUT, said (as the header, not through the rows under it)" || bad "unsupported header: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 mhdr '| Date | Tool | What happened | Fix |' '|---|---|---|'; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'separator' "$T/err" && ok "a separator whose cells do not match the header: 22, no PUT" || bad "bad separator: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 # a second table after the ledger (prose between): left byte for byte; one with a DATED row: ambiguous, 22, no PUT
@@ -540,6 +540,8 @@ base; printf '%s\n' '| sometime | t | an undated row | open |' >> "$T/fx/file"; 
 [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -qi 'no date' "$T/err" && ok "an undated row inside the ledger: 22, no PUT, the row named" || bad "undated row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 base; printf '%s\n' '| 2026-12-01 | t | w | fixed in PR 12 | follow-up pending |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 6' "$T/err" && grep -q '5 cells' "$T/err" && ! grep -q 'fleet | follow-up' "$T/fx/file"; } && ok "an unescaped ' | ' in Fix (five cells under a four-column header): 22, no PUT, the row named; Lane never inside Fix" || bad "ambiguous fix: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+base; printf '%s\n' '| 2026-12-06 | t | two | pipes | here | open |' '| 2026-12-07 | t | fine | open |' '| 2026-12-08 | t | short |' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q '2 row(s) do not fit' "$T/err" && grep -q 'lines 6,8' "$T/err"; } && ok "every row that does not fit is named in ONE refusal (lines 6,8), so the repair is one pass" || bad "bad rows listed: rc=$rc err=[$(cat "$T/err")]"
 base; printf '%s\n' '|2026-12-05|t|w|open|' >> "$T/fx/file"; run --migrate-lane --lanes "$T/lanes.txt"; rc=$?
 [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'compact' "$T/err" && ok "a compact row (|a|b|): refused explicitly, 22, no PUT" || bad "compact row: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 # the migration's 409: the stub refuses the first PUT once, after a foreign row landed on the remote; the next PUT holds
