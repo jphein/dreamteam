@@ -519,9 +519,9 @@ t "a socket path that is not plain: exit 2, nothing linked, nothing written" bas
 # resets 1pm · clau.de/wrap-up" and the message that bounced sits in the box rendered FAINT (pane_plain: ghost).
 # The fixture is a REAL capture (`tmux capture-pane -p -e` of nebula-management on serialhub, 2026-12-05 12:2x,
 # walled with live_seats 2): a hand-written pane would not carry the faint attribute or the OSC 8 link. With a seat
-# serving, the pane gets Enter on that line at once (no reset to wait for: the seat is not the pool), or "continue"
-# then Enter when the box is empty, 2 s between text and Enter, a read-back of at least 5 s, at most once per 10 min
-# per pane, never while a working marker shows, and the line names what happened.
+# serving, the pane gets "continue" then Enter at once (no reset to wait for: the seat is not the pool) when its box is
+# empty or holds only a faint placeholder, and no key when the box is typed; 2 s between text and Enter, a read-back of at
+# least 5 s, at most once per 30 min per pane, never while a working marker shows, and the line names what happened.
 SEATFX="$ROOT/tests/fixtures/seat-wall-pane.txt"
 t "the fixture is the real thing: pane_plain reads the faint box line as ghost (a suggestion), not typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = ghost ]' _ "$ROOT/scripts/lib/pane_plain.py" "$SEATFX"
 t "…and the notice is in the footer, below the box" bash -c 'awk "/❯/ {b=NR} /Usage limit reached/ {n=NR} END {exit !(b && n && n > b)}" "$1"' _ "$SEATFX"

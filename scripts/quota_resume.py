@@ -666,9 +666,10 @@ def seat_wall(pid, cmd, name, raw, v):
     #    Each key checked; a refused key is reported and is not a try.
     #    THE RESIDUAL WINDOW (#514 round 1, Sen 2026-12-19 00:0x): tmux cannot check and type in one step. The pane is
     #    read right before each key (the look before the text, the gap capture before Enter), so what is left is the
-    #    time from that capture to its send-keys, two subprocess calls (milliseconds). A walled agent runs no turn,
-    #    so no prompt of its own can open in it; something else drawing a prompt into a walled pane in those
-    #    milliseconds is the case this cannot rule out. Wrong keys on an agent's prompt are worse than a stall: any
+    #    time from that capture to its send-keys, two subprocess calls (usually
+    #    milliseconds; scheduling gives no bound). A walled agent runs no turn,
+    #    so no prompt of its own can open in it; something else drawing a prompt into a walled pane in that
+    #    window is the case this cannot rule out. Wrong keys on an agent's prompt are worse than a stall: any
     #    doubt above leaves the pane alone and the wall waits for its reset.
     did = "continue typed"
     failed = None
