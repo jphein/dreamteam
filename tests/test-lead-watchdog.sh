@@ -808,4 +808,45 @@ fresh ""; sess_file; dprep; rm -f "$T/hook.count"; echo 1 > "$T/hook.at"
 out=$(LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" drun --dry-run --as-if-down)
 [ ! -e "$T/hook.count" ] && grep -q '^DRY verdict: would relaunch' <<<"$out" && ok "dry run: the test hook is never run (nothing it would count or start)" || bad "dry hook: count=$(cat "$T/hook.count" 2>&1) $out"
 untouched "dry hook"; rm -f "$T/hook.at"
+# 13. lead-launch.sh --fresh (Flow row d3158a29): a NEW session id (`claude --session-id <uuid>`, never --resume), the same
+#     scope, model and flags, a brief that says to read the HANDOFF first. lead.session is NOT written by the launcher: the
+#     new session's own SessionStart hook (lead-session-write.sh) records the new id, and the watchdog then resumes THAT id.
+laf() { ( cd "$T" && timeout 10 bash "$LA" --fresh "$@" ) 2>&1; }
+UUIDRE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+newid() { grep -oE -- "--session-id $UUIDRE" "$T/claude.args" 2>/dev/null | awk '{print $2}'; }
+fresh ""; sess_file; sleep 0.5; out=$(laf); rc=$?
+NEWID=$(newid)
+{ [ -n "$NEWID" ] && [ "$NEWID" != "$SID" ] && ! grep -q -- '--resume' "$T/claude.args" && ! grep -q "$SID" "$T/claude.args"; } \
+  && ok "--fresh: the lead starts on a NEW session id (--session-id <uuid>), no --resume, the old id is not reused" || bad "fresh start: rc=$rc $out / $(cat "$T/claude.args" 2>&1)"
+grep -q -- "--session-id $NEWID --permission-mode bypassPermissions --model claude-mythos-5-1 " "$T/claude.args" \
+  && grep -q -- "^--unit=lead-lwtest$$ -p ManagedOOMPreference=avoid claude --session-id $NEWID " "$T/scope-run.log" \
+  && ok "--fresh: the same scope unit, oomd preference, permission mode and model logic as the resume form" || bad "fresh flags: $(cat "$T/claude.args" "$T/scope-run.log" 2>&1)"
+[ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] && case "$(cat "$T/claude.last" 2>/dev/null)" in "started fresh by lead-launch at "[0-9][0-9][0-9][0-9]-*"HANDOFF"*) true ;; *) false ;; esac \
+  && ok "--fresh: ONE brief argument, built from the clock, telling the lead to read its HANDOFF at start" || bad "fresh brief: argc=$(cat "$T/claude.argc" 2>&1) last=$(cat "$T/claude.last" 2>&1)"
+[ "$(cat "$T/claude.cwd" 2>/dev/null)" = "$CWDR" ] && [ "$(cat "$T/claude.mailfrom" 2>/dev/null)" = sen ] \
+  && ok "--fresh: still in the recorded directory with AGENT_MAIL_FROM=sen" || bad "fresh cwd/mail: $(cat "$T/claude.cwd" "$T/claude.mailfrom" 2>&1)"
+grep -qx "session=$SID" "$T/state/lead.session" \
+  && ok "--fresh: the launcher itself leaves lead.session alone (the hook is the writer)" || bad "launcher wrote lead.session: $(cat "$T/state/lead.session")"
+# the new session's SessionStart hook records the NEW id; the old one is gone from the record
+fresh ""; sess_file; pane_id=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_id}'); mkdir -p "$T/home"
+hook "$T/home" "$NEWID" lwtest
+{ grep -qx "session=$NEWID" "$T/state/lead.session" && ! grep -q "$SID" "$T/state/lead.session"; } \
+  && ok "--fresh: after the new session's start hook, lead.session names the NEW id and not the old one" || bad "record after fresh: $(cat "$T/state/lead.session" 2>&1)"
+# and the watchdog, the lead being dead again, resumes the NEW id
+sleep 1.2; out=$(run)
+{ grep -q -- "--resume $NEWID --permission-mode bypassPermissions" "$T/claude.args" && ! grep -q "$SID" "$T/claude.args"; } \
+  && ok "the watchdog after a fresh start resumes the NEW id, never the old one" || bad "watchdog after fresh: $out / $(cat "$T/claude.args" 2>&1)"
+# two fresh starts never share an id
+reset; sess_file; laf >/dev/null; ID1=$(newid); reap_stubs; rm -f "$T/claude.args"; laf >/dev/null; ID2=$(newid)
+{ [ -n "$ID1" ] && [ -n "$ID2" ] && [ "$ID1" != "$ID2" ]; } && ok "--fresh: each start draws its own id" || bad "ids: '$ID1' '$ID2'"
+# a live old lead still refuses a fresh start (the same last check, under the same lock)
+reap_stubs; reset; sess_file; elsewhere; out=$(laf); rc=$?
+{ [ "$rc" = 4 ] && [ ! -e "$T/claude.args" ]; } && ok "--fresh with the old lead alive → exit 4, nothing started" || bad "fresh over a live lead: rc=$rc $out"
+reap_stubs; reset; sess_file; out=$(( cd "$T" && timeout 10 bash "$LA" --bogus ) 2>&1); rc=$?
+{ [ "$rc" = 3 ] && [ ! -e "$T/claude.args" ]; } && ok "an unknown option → exit 3, nothing started" || bad "unknown option: rc=$rc $out"
+# NEGATIVE CONTROL: the plain form is still the resume of the recorded id
+reap_stubs; reset; sess_file; out=$(la)
+{ resumed && ! grep -q -- '--session-id' "$T/claude.args" && grep -q "relaunched by lead-watchdog at" "$T/claude.last"; } \
+  && ok "control: without --fresh the launcher still resumes the recorded id with the relaunch brief" || bad "plain form changed: $(cat "$T/claude.args" 2>&1)"
+reap_stubs
 echo "lead-watchdog: $pass ok, $fail failed"; [ "$fail" = 0 ]

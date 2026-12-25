@@ -5,7 +5,8 @@
 # Covers: the row's shape and stamp, pipes escaped, what is refused before any call (a line break, an empty cell, a line
 # that is not a table row, a private address, an e-mail address), a row already on main (4), a row file, --dry-run,
 # a missing final newline, the base kept byte for byte, the race (a foreign row lands between read and write: retried,
-# BOTH rows there), a file that keeps changing (5, nothing of ours), a partial read (3, nothing sent), GitHub down or
+# BOTH rows there), a file that keeps changing (5, nothing of ours), a partial read (3, nothing sent), a foreign row between the sha read and the content read (both read again,
+# up to three times, then 3), GitHub down or
 # refusing (3), who is named in the commit message, arguments (22), and the scratch directory gone afterwards.
 # Section 18: a guard's or hook's row carries the blocked command (--cmd, --cmd-file, --cmd-lost), redacted, on one line,
 # scanned by a stub gitleaks (and by the host's real one when it has it). Mutants: tests/perturb-friction-row-cmd.sh.
@@ -46,7 +47,11 @@ case " $* " in
     cat "$FX/commit.json" ;;
   *)
     [ "${STUB_META:-}" = fail ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-    printf '{"sha":"%s","path":"docs/TOOLING-FRICTION.md"}\n' "$(sha)" ;;
+    printf '{"sha":"%s","path":"docs/TOOLING-FRICTION.md"}\n' "$(sha)"
+    # $FX/metarace: a FOREIGN row lands right after the blob sha was answered, before the content is read (the two reads
+    # then disagree: the friction row of 12-19 09:1x, 4 of 8 marks died 3 while other lanes wrote)
+    n=$(cat "$FX/metarace" 2>/dev/null || echo 0)
+    if [ "$n" -gt 0 ]; then echo "| 2026-01-02 | another lane | a foreign row between the reads $n | open |" >> "$FX/file"; echo $((n-1)) > "$FX/metarace"; fi ;;
 esac
 STUB
 chmod +x "$T/bin/gh"
@@ -59,7 +64,7 @@ if grep -q "Zebulon Quartzfield" "$f"; then echo "PD contact-name $f:1: value#0b
 echo "PD-SCAN ok · 0 hits"
 STUB
 chmod +x "$T/bin/pd-scan"
-base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/race_text" "$T/fx/branch" "$T/fx/commit.json"; }
+base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; rm -f "$T/fx/calls" "$T/fx/puts" "$T/fx/message" "$T/fx/race" "$T/fx/race_text" "$T/fx/metarace" "$T/fx/branch" "$T/fx/commit.json"; }
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="${XPATH:+$XPATH:}$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
           STUB_GL_RC="${STUB_GL_RC:-}" STUB_PD_RC="${STUB_PD_RC:-}" DREAMTEAM_FRICTION_PD_SCAN="${PDSCAN-$T/bin/pd-scan}" \
@@ -132,6 +137,11 @@ base; echo 9 > "$T/fx/race"; run "the tool" "it blocked a read" "open"; rc=$?
 # 9. reads and writes that fail
 base; STUB_RAW=trunc run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && grep -q 'partial read' "$T/err" && ok "a content that does not hash to its blob sha (a partial read): 3, nothing sent" || bad "partial read: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+metas() { if [ -e "$T/fx/calls" ]; then grep -v -e 'vnd.github.raw' -e ' PUT ' "$T/fx/calls" | grep -c 'contents/'; else echo 0; fi; }
+base; echo 1 > "$T/fx/metarace"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ "$(metas)" = 2 ] && grep -qxF '| 2026-01-02 | another lane | a foreign row between the reads 1 | open |' "$T/fx/file" && [ "$(tail -n 1 "$T/fx/file")" = "$ROW" ] && ok "a foreign row landed between the sha and the content read: both read again, one PUT, BOTH rows on main" || bad "read race: rc=$rc puts=$(puts) metas=$(metas) err=[$(cat "$T/err")]"
+base; echo 9 > "$T/fx/metarace"; run "the tool" "it blocked a read" "open"; rc=$?
+[ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ "$(metas)" = 3 ] && grep -q 'partial read' "$T/err" && ok "the two reads keep disagreeing: three reads, then 3, nothing sent" || bad "read race always: rc=$rc puts=$(puts) metas=$(metas) err=[$(cat "$T/err")]"
 base; STUB_META=fail run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && grep -q '(HTTP 404)' "$T/err" && ! grep -q 'Not Found' "$T/err" && ok "GitHub refusing the read: 3, nothing sent, the HTTP status kept and nothing else of gh's text" || bad "meta fail: rc=$rc err=[$(cat "$T/err")]"
 base; STUB_RAW=fail run "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && grep -q '(HTTP 502)' "$T/err" && ! grep -q 'secret-looking' "$T/err" && ok "GitHub refusing the content read: 3, nothing sent, the HTTP status kept and nothing else" || bad "raw fail: rc=$rc err=[$(cat "$T/err")]"
 # the rows go after the LAST TABLE ROW, not at the end of the file
@@ -274,6 +284,8 @@ sbase; run --dry-run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
 [ "$rc" = 0 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -qxF -- "$DONE6" "$T/out" && grep -q 'nothing sent' "$T/out" && ok "--dry-run --dated: the new row shown, nothing sent" || bad "dry dated: rc=$rc out=[$(cat "$T/out")]"
 sbase; echo 1 > "$T/fx/race"; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
 [ "$rc" = 0 ] && [ "$(puts)" = 2 ] && grep -qxF -- "$DONE6" "$T/fx/file" && grep -q 'a foreign row 1' "$T/fx/file" && ok "--dated racing a foreign row: read again, both on main" || bad "dated race: rc=$rc puts=$(puts)"
+sbase; echo 1 > "$T/fx/metarace"; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
+[ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -qxF -- "$DONE6" "$T/fx/file" && grep -q 'a foreign row between the reads 1' "$T/fx/file" && ok "--dated with a foreign row between the sha and the content read: read again, both on main" || bad "dated read race: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 sbase; run --dated "open" 2026-12-20 lane-a; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'matches 2 rows' "$T/err" && ok "--dated with a key in two rows: refused (22)" || bad "dated ambiguous: rc=$rc"
 sbase; run --dated "no such words" 2026-12-20 lane-a; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'no dated row' "$T/err" && ok "--dated with a key in no row: refused (22)" || bad "dated none: rc=$rc"
 sbase; run --dated "it blocked a read" 2026-12-20; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--dated with two arguments: 22" || bad "dated two args: rc=$rc"

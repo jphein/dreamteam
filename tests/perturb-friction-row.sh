@@ -25,7 +25,7 @@ EOF
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
   if timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
 }
-m "no blob-sha check"            '[ "$(git hash-object "$W/cur")" = "$sha" ] || die 3' 'true || die 3'
+m "no blob-sha check"            '[ "$(git hash-object "$W/cur")" = "$sha" ] && break' 'break'
 m "duplicate not refused"        '[ -z "$dup" ] || die 4 "already on' 'true || die 4 "already on'
 m "duplicate by prefix"          'function key(t) { ucells(t); return ucell(t, 1) SUBSEP ucell(t, 2) SUBSEP ucell(t, 3) }' 'function key(t) { ucells(t); return ucell(t, 1) SUBSEP ucell(t, 2) SUBSEP substr(ucell(t, 3), 1, 3) }'
 m "duplicate needs all four cells" 'return ucell(t, 1) SUBSEP ucell(t, 2) SUBSEP ucell(t, 3) }' 'return ucell(t, 1) SUBSEP ucell(t, 2) SUBSEP ucell(t, 3) SUBSEP ucell(t, 4) }'
