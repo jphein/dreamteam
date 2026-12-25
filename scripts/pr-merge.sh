@@ -57,6 +57,12 @@
 #   script exits 5 before any API call, so nothing is merged.
 #   WITHOUT --json NOTHING CHANGES: every lane's merge runs through this script, and tests/test-pr-json.sh runs main's
 #   copy and this one through the same scenarios and compares stdout, stderr, the exit code and every API call.
+#   "stamp" is null when the comments could not be read (unknown, not missing).
+#   Without jq (exit 5) or when the object cannot be built, a fallback object still carries every key: "outcome":"error",
+#   "reason":"no_jq" or "json_build_failed", the exit code, the rest null. Text fields read through @tsv (names,
+#   titles, branches) are decoded (\t \n \r \\), so they are the real text; the human lines keep the escaped form.
+#   The object is written by an EXIT trap: a kill no shell can catch (SIGKILL, the OOM killer) prints no object, so a
+#   caller treats "no object" as "unknown", never as success.
 #
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
@@ -79,24 +85,32 @@ skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is 
   case "$a" in --) break ;; --gated-sha|--method|--gate-rc|--suite|--ran-on) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
 done
 # shellcheck disable=SC2329  # invoked by the EXIT trap set below, under --json
+# every key of the object, all null but the outcome, the reason and the exit code: when jq is missing (reason no_jq,
+# exit 5) or cannot build the object (json_build_failed; ok and exit_code are still the script's own)
+merge_fallback() {
+  local ok=false; [ "$1" = 0 ] && ok=true
+  printf '{"tool":"pr-merge","ok":%s,"outcome":"error","reason":"%s","exit_code":%d,"repo":null,"pr":null,"title":null,"sha":null,"base":null,"branch":null,"method":null,"dry_run":null,"stamp":null,"gate":null,"gate_exit":null,"new_base_sha":null,"branch_deleted":null}\n' "$ok" "$2" "$1"
+}
 merge_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
   local rc=$1 o st obj
   case "$rc" in 0) if [ "$DRY" = 1 ]; then o=would_merge; else o=merged; fi ;; 1) o=gate_refused ;; 2) o=usage ;; 3) o=error ;; 4) o=no_stamp ;; *) o=error ;; esac
   [ "$rc" = 2 ] && R=usage
   st=""; if [ -n "${stamped+x}" ]; then if [ "$stamped" = 1 ]; then st=found; else st=missing; fi; fi
+  [ "$R" = comments_unreadable ] && st=""   # the comments could not be read: the stamp is unknown, not missing
   obj=$(jq -nc --argjson rc "$rc" --arg o "$o" --arg r "$R" --arg repo "${repo:-}" --arg pr "${pr:-}" --arg title "${title:-}" \
           --arg sha "${headsha:-}" --arg base "${base:-}" --arg branch "${branch:-}" --arg method "$METHOD" --argjson dry "$DRY" \
           --arg st "$st" --arg g "$GSTATE" --arg grc "$grc" --arg nb "$newsha" --arg del "$DELETED" '
         def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
+        def untsv: gsub("\\\\(?<c>[tnr\\\\])"; {"t": "\t", "n": "\n", "r": "\r", "\\": "\\"}[.c]);
         {tool: "pr-merge", ok: ($rc == 0), outcome: $o, reason: ($r | s), exit_code: $rc, repo: ($repo | s), pr: ($pr | n),
-         title: ($title | s), sha: ($sha | s), base: ($base | s), branch: ($branch | s), method: $method, dry_run: ($dry == 1),
+         title: ($title | untsv | s), sha: ($sha | s), base: ($base | untsv | s), branch: ($branch | untsv | s), method: $method, dry_run: ($dry == 1),
          stamp: ($st | s), gate: ($g | s), gate_exit: ($grc | n), new_base_sha: ($nb | s),
          branch_deleted: (if $del == "" then null else $del == "true" end)}' 2>/dev/null) \
-    || obj=$(printf '{"tool":"pr-merge","ok":false,"exit_code":%d,"error":"the JSON could not be built"}' "$rc")
+    || obj=$(merge_fallback "$rc" json_build_failed)
   printf '%s\n' "$obj" >&3
 }
 if [ "$JSON" = 1 ]; then
-  jq -n 1 >/dev/null 2>&1 || { echo "pr-merge: --json needs a working jq; nothing was read or merged" >&2; printf '{"tool":"pr-merge","ok":false,"exit_code":5}\n'; exit 5; }
+  jq -n 1 >/dev/null 2>&1 || { echo "pr-merge: --json needs a working jq; nothing was read or merged" >&2; merge_fallback 5 no_jq; exit 5; }
   exec 3>&1 1>&2; trap 'merge_json $?' EXIT
 fi
 while [ $# -gt 0 ]; do

@@ -54,6 +54,13 @@
 #   pr_unreadable, not_open, behind_unknown, rebase_needed, rebased_push_needed, rebase_conflict, no_ci, not_green,
 #   merge_failed). The exit code is the same as without it. --json needs a working jq: without one the script exits 5
 #   before any API call. Without --json nothing changes (tests/test-pr-json.sh compares with main's script).
+#   Each row is built as a JSON object when it happens, so a lane or a title holding a tab or a newline cannot shift a
+#   field or add a row; behind_by, base_sha and the PR's fields are reset before each PR is read.
+#   Without jq (exit 5) or when the object cannot be built, a fallback object still carries every key: "outcome":"error",
+#   "reason":"no_jq" or "json_build_failed", the exit code, the rest null. Text fields read through @tsv (names,
+#   titles, branches) are decoded (\t \n \r \\), so they are the real text; the human lines keep the escaped form.
+#   The object is written by an EXIT trap: a kill no shell can catch (SIGKILL, the OOM killer) prints no object, so a
+#   caller treats "no object" as "unknown", never as success.
 #
 # EXIT CODES
 #   0  every PR in the queue is merged
@@ -74,29 +81,43 @@ usage() {
 
 DRY=0; DELETE=0; REBASE=0; REPO_PATH="${PWD}"; ALLOW_NO_CI=
 POST_REBASE="${DREAMTEAM_POST_REBASE:-}"
-JSON=0; R=""; ROWS=""; CUR=""; behind=""; basesha=""; newsha=""
+JSON=0; R=""; ROWJ=""; ROWFAIL=0; CUR=""; behind=""; basesha=""; newsha=""
+JQDEFS='def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
+  def untsv: gsub("\\\\(?<c>[tnr\\\\])"; {"t": "\t", "n": "\n", "r": "\r", "\\": "\\"}[.c]);'
+
 skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is reported in JSON too
   if [ "$skip" = 1 ]; then skip=0; continue; fi
   case "$a" in --) break ;; --allow-no-ci|--repo-path|--post-rebase) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
 done
+# every key of the object, all null but the outcome, the reason and the exit code: when jq is missing (reason no_jq,
+# exit 5) or cannot build the object (json_build_failed; ok and exit_code are still the script's own)
+cascade_fallback() {
+  local ok=false; [ "$1" = 0 ] && ok=true
+  printf '{"tool":"cascade","ok":%s,"outcome":"error","reason":"%s","exit_code":%d,"repo":null,"dry_run":null,"merged_count":null,"total":null,"prs":null,"stopped_at":null,"behind_by":null,"base_sha":null,"head_sha":null}\n' "$ok" "$2" "$1"
+}
 cascade_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3); the exit status stays the script's own
-  local rc=$1 o obj
+  local rc=$1 o obj prs
   case "$rc" in 0) o=complete ;; 1) o=needs_rebase ;; 2) o=usage; R=usage ;; *) o=stopped ;; esac
-  obj=$(printf '%s' "$ROWS" | jq -Rsc --argjson rc "$rc" --arg o "$o" --arg r "$R" --arg repo "${repo:-}" --argjson dry "$DRY" \
-          --arg mc "${merged_count:-}" --arg total "${total:-}" --arg cur "$CUR" --arg behind "$behind" --arg bs "$basesha" --arg nh "$newsha" '
-        def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
+  prs=$(printf '%s' "$ROWJ" | jq -sc . 2>/dev/null) || ROWFAIL=1
+  [ "$ROWFAIL" = 0 ] && obj=$(jq -nc --argjson rc "$rc" --arg o "$o" --arg r "$R" --arg repo "${repo:-}" --argjson dry "$DRY" --argjson prs "$prs" \
+          --arg mc "${merged_count:-}" --arg total "${total:-}" --arg cur "$CUR" --arg behind "$behind" --arg bs "$basesha" --arg nh "$newsha" "$JQDEFS"'
         {tool: "cascade", ok: ($rc == 0), outcome: $o, reason: ($r | s), exit_code: $rc, repo: ($repo | s), dry_run: ($dry == 1),
-         merged_count: ($mc | n), total: ($total | n),
-         prs: (split("\n") | map(select(length > 0) | split("\t")
-               | {pr: (.[0] | n), lane: (.[1] | s), outcome: .[2], sha: (.[3] | s), branch: (.[4] | s), base: (.[5] | s), title: (.[6] // "" | s)})),
+         merged_count: ($mc | n), total: ($total | n), prs: $prs,
          stopped_at: (if $rc == 0 or $rc == 2 then null else ($cur | n) end), behind_by: ($behind | n), base_sha: ($bs | s),
          head_sha: ($nh | s)}' 2>/dev/null) \
-    || obj=$(printf '{"tool":"cascade","ok":false,"exit_code":%d,"error":"the JSON could not be built"}' "$rc")
+    || obj=$(cascade_fallback "$rc" json_build_failed)
   printf '%s\n' "$obj" >&3
 }
-row() { ROWS+="$pr"$'\t'"$lane"$'\t'"$1"$'\t'"${headsha:-}"$'\t'"${branch:-}"$'\t'"${base:-}"$'\t'"${title:-}"$'\n'; }
+# one PR's row, built as a JSON object at once (jq -c: one line), so a lane or a title cannot shift a field or add a
+# row; the @tsv-escaped fields (branch, base, title) are decoded; the lane is the caller's own text. Only under --json.
+row() {
+  [ "$JSON" = 1 ] || return 0
+  ROWJ+=$(jq -nc --arg pr "$pr" --arg lane "$lane" --arg o "$1" --arg sha "${headsha:-}" --arg branch "${branch:-}" --arg base "${base:-}" \
+            --arg title "${title:-}" "$JQDEFS"'{pr: ($pr | n), lane: ($lane | s), outcome: $o, sha: ($sha | s),
+            branch: ($branch | untsv | s), base: ($base | untsv | s), title: ($title | untsv | s)}' 2>/dev/null)$'\n' || ROWFAIL=1
+}
 if [ "$JSON" = 1 ]; then
-  jq -n 1 >/dev/null 2>&1 || { echo "cascade: --json needs a working jq; nothing was read or merged" >&2; printf '{"tool":"cascade","ok":false,"exit_code":5}\n'; exit 5; }
+  jq -n 1 >/dev/null 2>&1 || { echo "cascade: --json needs a working jq; nothing was read or merged" >&2; cascade_fallback 5 no_jq; exit 5; }
   exec 3>&1 1>&2; trap 'cascade_json $?' EXIT
 fi
 while [ $# -gt 0 ]; do
@@ -126,7 +147,7 @@ for spec in "$@"; do
   pr="${spec%%:*}"; lane=""
   case "$spec" in *:*) lane="${spec#*:}" ;; esac
   case "$pr" in ''|*[!0-9]*) echo "bad PR spec: $spec" >&2; exit 2 ;; esac
-  CUR=$pr
+  CUR=$pr; behind=""; basesha=""; state=""; merged=""; branch=""; base=""; headsha=""; title=""   # nothing of the last PR
 
   hr
   meta=$("$GH" api "repos/$repo/pulls/$pr" \

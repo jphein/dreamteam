@@ -24,3 +24,16 @@ merging PR) and its comparison base is aeb6caf. Green 64/64, the 28 comparisons 
 test-pr-merge-stamp all ok, test-pr-merge-local-gate 31.
 
 **Not covered:** a real GitHub call (gh is a stub serving fixtures through the real jq); cascade's `--rebase` path under `--json`.
+
+**Round 1 (xreview MERGE-AFTER-FIXES at 08888c8, 2026-12-25):** no merge-decision bypass; five blocking points on the
+JSON side, fixed. Ignored check names reach jq after `--args --` (a name like `--help` stays a name); cascade rows are
+built as JSON objects when they happen, so a lane holding a tab or a newline cannot shift a field or add a row; text
+read through @tsv is decoded (`\t \n \r \\`) in the JSON and left as it was in the human lines; the no-jq and
+build-failure objects carry every key (`error`, reason `no_jq` or `json_build_failed`); the cascade resets its per-PR
+fields; pr-merge's `stamp` is null when the comments cannot be read; each header says an uncatchable kill prints no
+object. The harness logs every argument of every call (`%q`), drops caller overrides of the child scripts (proved with a
+bogus one), checks the baseline extraction, pins each comparison's exit code and call count, and adds paired safety
+cases with and without `--json` (stamp gone at the second read, comments or file list unreadable, head moved).
+Red 68387c8: 15 of 98 fail on 08888c8. Green: test-pr-json 98/0 (35 comparisons with main identical), test-pr-tools 85,
+test-pr-merge-stamp and test-pr-merge-local-gate ok. Mutants: 14, one or more per fix, each on a fresh copy, 14 red.
+shellcheck not run this round (the gate hosts were frozen), so it is skipped, not passed.
