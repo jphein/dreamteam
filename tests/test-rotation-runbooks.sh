@@ -48,7 +48,6 @@ done
 # 2 the helpers: a position keeps its place, a pane id moves with its process
 fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
 chk "pane_sid reads a pane's own process" "$(sid_at "=lane-x:0.0")" "$OLD"
-chk "pane_position names the place" "$(bash -c ". '$LIB' && pane_position '=lane-x-next:0.0'")" "lane-x-next:0.0"
 oid=$(tmux display -p -t lane-x:0.0 '#{pane_id}'); tmux swap-pane -d -s lane-x-next:0.0 -t lane-x:0.0
 chk "after a swap the position holds the new session" "$(sid_at lane-x:0.0)" "$NEW"
 chk "after a swap the old pane id still holds the old session" "$(sid_at "$oid")" "$OLD"
@@ -70,8 +69,33 @@ fresh; start lane-x "$NEW"; start lane-x-next "$OLD"
 bash -c ". '$LIB'; rotation_tmux() { if [ \"\$1\" = swap-pane ]; then tmux kill-session -t =lane-x-next; else tmux \"\$@\"; fi; }; rotation_back lane-x:0.0 lane-x-next:0.0 $OLD $NEW" >/dev/null 2>&1
 chk "rotation_back reads the panes back after its swap" "$?" 1
 
-# 3 the lane runbook's rollback block, as written: after the swap, and before it
+# 2b "no Claude there" and "cannot tell" are different answers, and only the first lets anything be retired
+rc_of() { bash -c ". '$LIB' && pane_sid '$1'" >/dev/null 2>&1; echo $?; }
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
+chk "pane_sid: a pane that is not there is absent" "$(rc_of lane-none:0.0)" 1
+f="$T/sessions/$(pane_of =lane-x-next:0.0).json"; cp "$f" "$T/keep.json"
+rm -f "$f"; chk "pane_sid: a live pane with no sessions file is unjudged" "$(rc_of lane-x-next:0.0)" 2
+back lane-x:0.0 lane-x-next:0.0 "$OLD" "$NEW" >/dev/null; chk "rotation_back refuses an unjudged temporary pane (no file)" "$?" 1
 reg() { bash "$HERE/scripts/lane-registry.sh" "$@"; }
+reg record lane-x --cwd "$T/work" --sid "$OLD" --pane lane-x:0.0 >/dev/null 2>&1
+(cd "$HERE" && LANE=lane-x OLD=$OLD NEW=$NEW LPANE=lane-x:0.0 ACK="$T/work/rotation.ack" bash -c "$(block docs/LANE-ROTATION.md '## Rolling back')") >"$T/out" 2>&1
+chk "rollback with an unidentified live session: nothing is retired" "$(sessions)" "lane-x lane-x-next "
+printf 'junk' > "$f"; back lane-x:0.0 lane-x-next:0.0 "$OLD" "$NEW" >/dev/null; chk "rotation_back refuses an unjudged temporary pane (bad file)" "$?" 1
+cp "$T/keep.json" "$f"
+tmux respawn-pane -k -t lane-x-next:0.0 'sleep 600 & exec sleep 600'; sleep 0.3
+for p in $(pane_of =lane-x-next:0.0) $(pgrep -P "$(pane_of =lane-x-next:0.0)"); do
+  printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"1"}' "$p" "$NEW" "$T/work" > "$T/sessions/$p.json"
+done
+chk "pane_sid: two candidates are unjudged" "$(rc_of lane-x-next:0.0)" 2
+tmux kill-server 2>/dev/null; chk "pane_sid: no tmux to ask is unjudged" "$(rc_of lane-x-next:0.0)" 2
+# 2c interrupted after its swap and before its read-back, then run again: no second swap
+fresh; start lane-x "$NEW"; start lane-x-next "$OLD"
+bash -c ". '$LIB'; rotation_tmux() { tmux \"\$@\"; local r=\$?; [ \"\$1\" != swap-pane ] || exit 9; return \$r; }; rotation_back lane-x:0.0 lane-x-next:0.0 $OLD $NEW" >/dev/null 2>&1
+chk "control: interrupted after the swap" "$?" 9
+back lane-x:0.0 lane-x-next:0.0 "$OLD" "$NEW" >/dev/null; chk "retried: rc 0" "$?" 0
+chk "retried: the old session stays in the lane's place" "$(sid_at lane-x:0.0)" "$OLD"
+
+# 3 the lane runbook's rollback block, as written: after the swap, and before it
 rec_sid() { reg get lane-x 2>/dev/null | sed -n 's/^sid=//p'; }
 for when in swapped not-swapped; do
   fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
@@ -102,15 +126,6 @@ chk "lead rollback: the old session holds the lead's place" "$(sid_at leadx:0.0)
 chk "lead rollback: only the lead's session is left" "$(sessions)" "leadx "
 chk "lead rollback: the record names the old id" "$(sed -n 's/^session=//p' "$T/state/lead.session")" "$OLD"
 [ ! -e "$T/state/lead-watchdog.off" ] && ok "lead rollback: the watchdog's off switch is gone" || bad "lead rollback: the watchdog's off switch is gone"
-
-# 5 the hand record step for another window gives the registry a position, which it accepts
-R="$HERE/docs/LANE-ROTATION.md"
-b=$(block "$R" '## If the new session runs in another window, not the lane'"'"'s pane')
-fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
-reg record lane-x --cwd "$T/work" --sid "$OLD" --pane lane-x:0.0 >/dev/null 2>&1
-(cd "$HERE" && LANE=lane-x NEW=$NEW NEWAT=lane-x-next:0.0 bash -c "$b") >"$T/out" 2>&1
-chk "another window: the record names the new id" "$(rec_sid)" "$NEW"
-chk "another window: the record names the new position" "$(reg get lane-x 2>/dev/null | sed -n 's/^pane=//p')" "lane-x-next:0.0"
 
 echo "rotation-runbooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

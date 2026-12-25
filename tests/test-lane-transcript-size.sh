@@ -77,6 +77,10 @@ has "edge: one byte over is shown in bytes, not as the limit" "$OUT" "over the 3
 sparse "$TA" 500000000; run; has "edge: 500000000 bytes warns, not fails" "$OUT" "lane-transcript-size-host-a warn"
 sparse "$TA" 500000001; run; has "edge: 500000001 bytes fails" "$OUT" "lane-transcript-size-host-a fail"
 has "edge: one byte over the fail limit is shown in bytes" "$OUT" "over the 500 MB limit: lane-a 500000001 bytes"
+lanes "lane-a:$SA:$WA" "lane-b:$SB:$WB"
+sparse "$TA" 120100000; sparse "$TB" 120400000; run
+has "largest is chosen by bytes, not by rounded MB" "$OUT" "largest 120 MB (lane-b)"
+lanes "lane-a:$SA:$WA"
 # 4 a lane that cannot be judged is a fail with its reason, never an ok
 sparse "$TA" 120000000; sparse "$TB" 80000000
 lanes "lane-a:$SA:$WA" "lane-n:-:$WB"; run
@@ -105,6 +109,30 @@ rm -f "$PJ/$(key "$WB")"; mv "$T/moved-b" "$PJ/$(key "$WB")"
 chmod o+w "$PJ/$(key "$WB")"; run
 has "a project dir anyone can write: fail" "$OUT" "lane-b (session bbbbbbbb: its project dir is not this user's alone to write)"
 chmod o-w "$PJ/$(key "$WB")"
+# group-write: refused for a group others could be in, taken for this user's private group (umask 002 makes such dirs)
+other=""; for g in $(id -G); do [ "$g" = "$(id -g)" ] || { other=$g; break; }; done
+if [ -n "$other" ] && chgrp "$other" "$PJ/$(key "$WB")" 2>/dev/null; then
+  chmod g+w "$PJ/$(key "$WB")"; run
+  has "a project dir a shared group can write: fail" "$OUT" "lane-b (session bbbbbbbb: its project dir is not this user's alone to write)"
+  chgrp "$(id -g)" "$PJ/$(key "$WB")"; chmod g-w "$PJ/$(key "$WB")"
+else bad "a shared group to test with: this user needs a second group"; fi
+# who else is in the primary group cannot be staged without root: the opener's own question, asked with stubbed tables
+P=$(python3 -I - "$HERE/scripts/lib" <<'PY' 2>&1
+import collections, os, sys
+sys.path.insert(0, sys.argv[1])
+import transcript_open as t
+G = collections.namedtuple("G", "gr_name gr_mem")
+U = collections.namedtuple("U", "pw_name pw_uid pw_gid")
+me = U("me", os.getuid(), os.getgid())
+t.pwd.getpwuid = lambda uid: me
+def ask(members, users, gid=os.getgid()):
+    t.grp.getgrgid = lambda g: G("g", members)
+    t.pwd.getpwall = lambda: users
+    return t.private_group(gid)
+print(ask([], [me]), ask(["me"], [me]), ask(["you"], [me]), ask([], [me, U("you", me.pw_uid + 1, me.pw_gid)]), ask([], [me], me.pw_gid + 1))
+PY
+)
+chk "private group: only the user's primary group with nobody else in it" "$P" "True True False False False"
 # the race: a symlink put at the name just before the open (a DEBUG trap makes the moment exact)
 sparse "$TB" 80000000; sparse "$T/elsewhere.jsonl" 1000
 OUT=$(set -T; . "$HERE/scripts/lib/transcript-size.sh"
@@ -212,7 +240,9 @@ R="$HERE/docs/LANE-ROTATION.md"
 [ -f "$R" ] && ok "the runbook exists" || bad "the runbook exists"
 grep -qi 'the old session ends only after the new one has answered' "$R" 2>/dev/null && ok "the runbook keeps the old session until the new one answers" || bad "the runbook keeps the old session until the new one answers"
 grep -qi 'long jobs' "$R" 2>/dev/null && ok "the runbook deals with the lane's long jobs first" || bad "the runbook deals with the lane's long jobs first"
-# a rotation into another window: the record is written by hand, because the hook leaves it while the old pane lives
-awk '/^## If the new session runs in another window/ {s=1} s && /^## Rolling back/ {exit} s' "$R" 2>/dev/null | grep -qF 'lane-registry.sh record "$LANE" --sid "$NEW" --pane "$(pane_position "$NEWAT")"' && ok "the runbook names the hand record step for a rotation into another window" || bad "the runbook names the hand record step for a rotation into another window"
+# a rotation into another window has no completion path: the runbook says so and offers no hand record for it
+sec=$(awk '/^## A new session in another window/ {s=1} s && /^## Rolling back/ {exit} s' "$R" 2>/dev/null)
+case "$sec" in *"Not supported"*) ok "the runbook says another window is not supported" ;; *) bad "the runbook says another window is not supported" ;; esac
+case "$sec" in *'lane-registry.sh record'*) bad "the runbook gives no hand record for another window" ;; *) ok "the runbook gives no hand record for another window" ;; esac
 echo "lane-transcript-size: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
