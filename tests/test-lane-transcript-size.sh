@@ -91,6 +91,29 @@ if setfacl -m u:nobody:rwx "$D" 2>/dev/null; then
   setfacl -k "$D"
 else bad "access ACL: setfacl is needed, on a filesystem with ACLs"; fi
 lanes "lane-a:$SA:$WA"
+# the ACL question itself, with the system call stubbed: no xattrs at all is "no ACL" by design; any other error refuses
+P=$(python3 -I -B - "$HERE/scripts/lib" "$D" 2>&1 <<'PY'
+import errno, os, sys
+sys.path.insert(0, sys.argv[1])
+import transcript_open as t
+def raising(code):
+    def f(fd):
+        raise OSError(code, os.strerror(code))
+    return f
+out = []
+for code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EACCES, errno.EIO):
+    t.os.listxattr = raising(code)
+    try:
+        out.append(str(t.has_access_acl(0)))
+    except OSError:
+        out.append("raises")
+t.os.listxattr = raising(errno.EIO)
+root, sub = os.path.split(sys.argv[2])
+out.append(t.judge(root, sub, "x.jsonl"))
+print(*out)
+PY
+)
+chk "xattr errors: unsupported is no ACL, permission and I/O errors refuse" "$P" "False False raises raises link"
 # 4 a lane that cannot be judged is a fail with its reason, never an ok
 sparse "$TA" 120000000; sparse "$TB" 80000000
 lanes "lane-a:$SA:$WA" "lane-n:-:$WB"; run

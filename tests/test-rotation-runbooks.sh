@@ -16,7 +16,16 @@ chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"; f
 
 unset CLAUDE_PLUGIN_ROOT DREAMTEAM_TMUX_SOCKET LEAD_TMUX_SOCKET TMUX TMUX_PANE DREAMTEAM_LEAD_PANE LEAD_LAUNCH_ENV
 mkdir -p "$T/bin" "$T/home" "$T/sessions" "$T/state" "$T/work"; mkdir -m 700 "$T/reg"
-printf '#!/bin/sh\nexec %s -S %s/s -f /dev/null "$@"\n' "$REAL_TMUX" "$S" > "$T/bin/tmux"; chmod +x "$T/bin/tmux"
+cat > "$T/bin/tmux" <<EOS
+#!/bin/sh
+# LATE=<session>: a new window appears there just before a kill. RESPAWN=<pane>: it is respawned just before a kill.
+case "\$1" in if-shell | kill-pane | kill-session)
+  [ -z "\${LATE:-}" ] || $REAL_TMUX -S $S/s new-window -d -t "\$LATE:" 'exec sleep 600'
+  [ -z "\${RESPAWN:-}" ] || $REAL_TMUX -S $S/s respawn-pane -k -t "\$RESPAWN" 'exec sleep 600' ;;
+esac
+exec $REAL_TMUX -S $S/s -f /dev/null "\$@"
+EOS
+printf '#!/bin/sh\necho "$*" >> "%s/systemctl.log"\necho active\n' "$T" > "$T/bin/systemctl"; chmod +x "$T/bin/tmux" "$T/bin/systemctl"
 export PATH="$T/bin:$PATH" HOME="$T/home" DREAMTEAM_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LANE_REGISTRY="$T/reg"
 export DREAMTEAM_CHECK_HOST=host-a LEAD_WATCHDOG_STATE="$T/state" DREAMTEAM_LEAD_SESSION=leadx
 
@@ -144,6 +153,71 @@ chk "lead probe with no new session: no success line" "$(grep -c 'runs the new i
 start lane-x-next "$NEW"; reg record lane-x-next --cwd "$T/work" --sid "$NEW" --pane lane-x-next:0.0 >/dev/null 2>&1
 (cd "$HERE" && LANE=lane-x OLD=$OLD NONCE="" ACK=/dev/null MBOX="$T/mbox" HANDOFF="$T/handoff" bash -c "$(step docs/LANE-ROTATION.md 4.)") >"$T/out" 2>&1
 chk "control: lane probe with the new session says so" "$(grep -c 'runs the new id' "$T/out")" 1
+
+# 2e what was judged is what is killed: each change between the judgement and the kill refuses
+# hooked <session> <expected> <command>: rotation_retire, running <command> once, right after the judged Claude is read
+hooked() {
+  rm -f "$T/once"
+  bash -c ". '$LIB'; eval \"real_\$(declare -f pane_claude)\"
+    pane_claude() { local r rc; r=\$(real_pane_claude \"\$@\"); rc=\$?; if [ ! -e '$T/once' ]; then : > '$T/once'; $3; fi; [ -z \"\$r\" ] || echo \"\$r\"; return \$rc; }
+    rotation_retire $1 $2" >"$T/out" 2>&1
+}
+sessfile() { printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"1"}' "$1" "$2" "$T/work" > "$T/sessions/$1.json"; }
+deadpane() { second "$1"; tmux set-option -w -t "$1:1" remain-on-exit on; kill "$(pane_of "=$1:1.0")"; sleep 0.3; }
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; deadpane lane-x-next
+chk "control: the second window's pane is dead" "$(tmux display -p -t lane-x-next:1.0 '#{pane_dead}')" 1
+hooked lane-x-next "$NEW" "tmux respawn-pane -t lane-x-next:1.0 'exec sleep 600'"
+chk "a judged dead pane that came back: refused, nothing killed" "$?/$(panes lane-x-next)" "1/0.0 1.0 "
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
+hooked lane-x-next "$NEW" "tmux respawn-pane -k -t lane-x-next:0.0 'exec sleep 600'; sleep 0.2; p=\$(tmux display -p -t lane-x-next:0.0 '#{pane_pid}'); printf '{\"kind\":\"interactive\",\"pid\":%s,\"sessionId\":\"$NEW\",\"cwd\":\"/w\",\"procStart\":\"1\"}' \$p > '$T/sessions/'\$p.json"
+chk "the judged Claude replaced, same session id: refused" "$?/$(panes lane-x-next)" "1/0.0 "
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; f="$T/sessions/$(pane_of "=lane-x-next:0.0").json"
+hooked lane-x-next "$NEW" "sed -i 's/$NEW/$OLD/' '$f'"
+chk "the judged process runs another session by the kill: refused" "$?/$(panes lane-x-next)" "1/0.0 "
+# after the last recheck: the server's own guard on the kill
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; before=$(pane_of "=lane-x-next:0.0")
+RESPAWN=lane-x-next:0.0 retire lane-x-next "$NEW"; rc=$?
+chk "respawned just before the kill: refused, the new process lives" "$rc/$(panes lane-x-next)" "1/0.0 "
+[ "$(pane_of "=lane-x-next:0.0")" != "$before" ] && ok "control: the pane was respawned" || bad "control: the pane was respawned"
+# a pane shared with another session is not this session's to kill
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; tmux link-window -s lane-x-next:0 -t lane-x:5
+retire lane-x-next "$NEW"; chk "a window linked into another session: refused" "$?/$(panes lane-x-next)" "1/0.0 "
+# the only session on the server: it goes, and the server with it
+fresh; start lane-x-next "$NEW"; retire lane-x-next "$NEW"; chk "the last session of the server: retired" "$?/$(sessions)" "0/"
+
+# 2f a retirement that could not finish is not "retired", for any caller
+fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
+LATE=lane-x-next retire lane-x-next "$NEW"; chk "a pane appearing mid-retirement: rc 1" "$?" 1
+case "$(cat "$T/out")" in *"incomplete retirement"*) ok "and it says incomplete retirement" ;; *) bad "and it says incomplete retirement" ;; esac
+stepb() { awk -v h="**$2" 'index($0, h) == 1 {s=1} s && /^```bash$/ {b=1; next} b && /^```$/ {exit} b' "$1"; }
+tmprec() { reg get "$1" >/dev/null 2>&1 && echo kept || echo forgotten; }
+lanes_up() {   # lanes_up <session id in the lane's place> <in the temporary one>
+  fresh; start lane-x "$1"; start lane-x-next "$2"; : > "$T/work/rotation.ack"
+  reg record lane-x --cwd "$T/work" --sid "$NEW" --pane lane-x:0.0 >/dev/null 2>&1
+  reg record lane-x-next --cwd "$T/work" --sid "$NEW" --pane lane-x-next:0.0 >/dev/null 2>&1
+}
+lanes_up "$NEW" "$OLD"; (cd "$HERE" && LANE=lane-x LATE=lane-x-next bash -c "$(stepb docs/LANE-ROTATION.md 7.)") >"$T/out" 2>&1
+chk "step 7, incomplete: does not say retired, keeps the temporary record" "$(grep -c '^old session retired' "$T/out")/$(tmprec lane-x-next)" "0/kept"
+lanes_up "$OLD" "$NEW"; (cd "$HERE" && LANE=lane-x OLD=$OLD NEW=$NEW LPANE=lane-x:0.0 ACK="$T/work/rotation.ack" LATE=lane-x-next bash -c "$(block docs/LANE-ROTATION.md '## Rolling back')") >"$T/out" 2>&1
+chk "lane rollback, incomplete: keeps the temporary record and the ack" "$(tmprec lane-x-next)/$([ -e "$T/work/rotation.ack" ] && echo ack)" "kept/ack"
+leads_up() {   # leads_up <in the lead's place> <in lead-next>
+  fresh; start leadx "$1"; start lead-next "$2"; : > "$T/state/lead-watchdog.off"; : > "$T/state/lead-rotation.ack"
+  printf 'session=%s\npane=leadx:0.0\ncwd=%s\nlaunch=bash /x/lead-launch.sh\n' "$NEW" "$T/work" > "$T/state/lead.session"; chmod 600 "$T/state/lead.session"
+  reg record lead-next --cwd "$T/work" --sid "$NEW" --pane lead-next:0.0 >/dev/null 2>&1
+}
+offack() { [ -e "$T/state/lead-watchdog.off" ] && printf 'off '; [ -e "$T/state/lead-rotation.ack" ] && printf ack; }
+leads_up "$OLD" "$NEW"; (cd "$HERE" && OLD=$OLD NEW=$NEW LPANE=leadx:0.0 LCWD="$T/work" LATE=lead-next bash -c "$(block docs/LEAD-ROTATION.md '## Rolling back')") >"$T/out" 2>&1
+chk "lead rollback, incomplete: the switch stays on, the record is kept" "$(offack)/$(tmprec lead-next)" "off ack/kept"
+# step 9 as written; unit_of is replaced, because both sleepers live in this suite's one unit
+nine=$(stepb docs/LEAD-ROTATION.md 9. | sed 's|^\. scripts/lib/rotation\.sh$|&; unit_of() { echo "u$1.scope"; }|')
+for late in lead-next ""; do
+  leads_up "$NEW" "$OLD"; (cd "$HERE" && LATE=$late bash -c "$nine") >"$T/out" 2>&1
+  if [ -n "$late" ]; then
+    chk "step 9, incomplete: does not say retired, the switch stays on" "$(grep -c '^old session retired' "$T/out")/$(offack)/$(tmprec lead-next)" "0/off ack/kept"
+  else
+    chk "control: step 9 retires, forgets and turns the watchdog on" "$(grep -c '^old session retired' "$T/out")/$(offack)/$(tmprec lead-next)" "1//forgotten"
+  fi
+done
 
 # 3 the lane runbook's rollback block, as written: after the swap, and before it
 rec_sid() { reg get lane-x 2>/dev/null | sed -n 's/^sid=//p'; }
