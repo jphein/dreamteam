@@ -94,5 +94,42 @@ X='check-fail-dedupe-report ready'
 run "$S10" 20 2 "$X"
 [ "$(rc)" = 0 ] && [ "$(out)" = "$X" ] && ok "10: a look-alike without the note's prefix is an event (control)" || bad "10: a look-alike" "rc=$(rc) out=[$(out)]"
 
+# 11. one case per entry of HELPER_NOTE_PREFIXES: each helper's real message text (fixtures, from the helpers' own sources)
+#     goes to stderr with (note) and the next real line is the event
+declare -A FIX=(
+  ['check-fail-dedupe: ']="$NOTE"
+  ['check-fail: state dir cannot hold the follower lock; ']='check-fail: state dir cannot hold the follower lock; running without it (two followers could double-print)'
+  ['check-fail: flock failed (status ']='check-fail: flock failed (status 1); running without the single-follower lock'
+  ['check-fail: no fifo can be created; ']='check-fail: no fifo can be created; following through a plain pipe'
+)
+i=0
+for p in "${!FIX[@]}"; do
+  i=$((i + 1)); S="$T/s11-$i"; mkdir -p "$S"
+  run "$S" 20 2 "${FIX[$p]}" "$NEW"
+  [ "$(rc)" = 0 ] && [ "$(out)" = "$NEW" ] && grep -qxF "${FIX[$p]} (note)" "$T/err" \
+    && ok "11: entry '$p': a note, and the next real line is the event" || bad "11: entry '$p'" "rc=$(rc) out=[$(out)] err=$(cat "$T/err")"
+done
+# 12. the list in the script and the fixtures above are the same set: a new entry needs its own case here
+listed=$(sed -n '/^HELPER_NOTE_PREFIXES=(/,/^)/p' "$R/scripts/watch-once.sh" | sed -n "s/^  '\\([^']*\\)'.*/\\1/p" | sort)
+fixed=$(printf '%s\n' "${!FIX[@]}" | sort)
+[ -n "$listed" ] && [ "$listed" = "$fixed" ] && ok "12: every HELPER_NOTE_PREFIXES entry has its case, and no case lacks an entry" \
+  || bad "12: the list and the cases differ" "listed=[$listed] cases=[$fixed]"
+
+# 13. the summary names each helper's count
+S13="$T/s13"; mkdir -p "$S13"
+run "$S13" 20 1 "$NOTE" "${FIX['check-fail: no fifo can be created; ']}" "$NOTE"
+grep -q 'watch-once: 3 helper note line(s)' "$T/err" && grep -q 'check-fail-dedupe x2' "$T/err" && grep -q 'check-fail x1' "$T/err" \
+  && ok "13: the summary counts notes by helper (check-fail-dedupe x2, check-fail x1)" || bad "13: the summary by helper" "$(cat "$T/err")"
+
+# 14-16. controls: a helper that STOPS is not a note and still ends the watch (checked against the helpers' sources:
+#     the follower losing its lock exits; die-with-parent failing to run a command; agent-mail refusing a mailbox)
+for X in 'check-fail: another follower holds the lock' \
+         'die-with-parent: cannot run agent-mail: [Errno 2] No such file or directory' \
+         'usage: agent-mail watch [--json] <name>'; do
+  i=$((i + 1)); S="$T/s14-$i"; mkdir -p "$S"
+  run "$S" 20 2 "$X"
+  [ "$(rc)" = 0 ] && [ "$(out)" = "$X" ] && ok "14: a stopping helper's line is an event: ${X%%:*}" || bad "14: a stopping helper's line is an event: $X" "rc=$(rc) out=[$(out)]"
+done
+
 echo "watch-once notes: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
