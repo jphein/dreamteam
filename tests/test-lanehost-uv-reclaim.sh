@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# dreamteam tests — scripts/lanehost-uv-reclaim.sh (Flow 4c2320a3): an uv archive entry is removed only when it is a
+# real directory, no symlink points into it, no file inside has a second link (an environment uses it), and nothing
+# inside is newer than the age limit; all of it decided and done under uv's cache lock held exclusively. Dry run
+# unless --commit. Real hard links, real symlinks and a real flock here: only `uv` is a stub (it logs its argv).
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+S="$ROOT/scripts/lanehost-uv-reclaim.sh"
+TMP="$(mktemp -d)"; HOLD=""
+trap '[ -n "$HOLD" ] && kill "$HOLD" 2>/dev/null; chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
+export HOME="$TMP/home"
+mkdir -p "$TMP/bin" "$HOME"
+cat > "$TMP/bin/uv" <<EOF
+#!/usr/bin/env bash
+echo "uv \$* cache=\${UV_CACHE_DIR-}" >> "$TMP/calls"
+[ ! -e "$TMP/fail-uv" ]
+EOF
+chmod +x "$TMP/bin/uv"
+export PATH="$TMP/bin:$PATH"
+
+C="$TMP/cache" A="$TMP/cache/archive-v0" V="$TMP/venvs"
+old() { find "$1" -exec touch -h -d '30 days ago' {} + ; }
+entry() { mkdir -p "$A/$1/pkg"; printf '%s\n' "$1" > "$A/$1/pkg/mod.py"; printf 'x\n' > "$A/$1/pkg/__init__.py"; old "$A/$1"; }
+fresh() {   # a cache with: orphan (eligible), linked (a venv hard-links a file), recent, symlinked, a plain file
+  rm -rf "$C" "$V" "$TMP/calls"; mkdir -p "$A" "$V/v1/lib" "$V/v2/lib"; : > "$C/.lock"
+  entry orphan; entry orphan2; entry linked; entry recent; entry symlinked
+  ln "$A/linked/pkg/mod.py" "$V/v1/lib/mod.py"
+  touch "$A/recent/pkg/mod.py"
+  ln -s "$A/symlinked/pkg/mod.py" "$V/v2/lib/mod.py"
+  echo note > "$A/README"
+  export UVR_CACHE="$C" UVR_SCAN_DIRS="$V" UVR_DAYS=14
+}
+run() { out=$(bash "$S" "$@" 2>"$TMP/err"); rc=$?; }
+has() { case "$out" in *"$1"*) return 0 ;; esac; return 1; }
+
+# 1. dry run: decides, removes nothing, calls no uv
+fresh; run
+{ [ $rc = 0 ] && has "dry run, 2 of 6 entries eligible" && has "symlinked 1" && has "linked 1" && has "recent 1" && has "not dirs 1" \
+  && [ -d "$A/orphan" ] && [ -d "$A/orphan2" ] && [ ! -e "$TMP/calls" ]; } && ok "1.1 dry run counts 2 eligible, removes nothing, calls no uv" || bad "1.1 dry run ($rc: $out)"
+
+# 2. commit: only the orphans go; the linked, recent and symlinked entries and the plain file stay; then uv cache prune
+fresh; run --commit
+{ [ $rc = 0 ] && [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ] && has "2 of 6 entries removed"; } && ok "2.1 the orphaned entries are removed" || bad "2.1 ($rc: $out)"
+[ -d "$A/linked" ] && ok "2.2 an entry a venv hard-links is kept" || bad "2.2 linked entry removed"
+[ -d "$A/recent" ] && ok "2.3 an entry with a file newer than the age limit is kept" || bad "2.3 recent entry removed"
+[ -d "$A/symlinked" ] && ok "2.4 an entry a symlink points into is kept" || bad "2.4 symlinked entry removed"
+[ -f "$A/README" ] && ok "2.5 a plain file in archive-v0 is never touched" || bad "2.5 plain file removed"
+grep -qx "uv cache prune cache=$C" "$TMP/calls" 2>/dev/null && ok "2.6 uv cache prune runs on that cache after the removal" || bad "2.6 calls: $(cat "$TMP/calls" 2>/dev/null)"
+[ "$(cat "$V/v1/lib/mod.py")" = linked ] && ok "2.7 the venv's linked file still reads" || bad "2.7 venv file broken"
+
+# 3. the lock: a uv holding it (shared) means nothing is removed; the decision runs under it
+fresh; ( flock -s 9; sleep 30 ) 9< "$C/.lock" & HOLD=$!; sleep 0.3
+run --commit
+{ [ $rc = 0 ] && has "uv is running" && [ -d "$A/orphan" ] && [ ! -e "$TMP/calls" ]; } && ok "3.1 a held cache lock: nothing removed, rc 0, said so" || bad "3.1 ($rc: $out)"
+kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; HOLD=""
+fresh; rm -f "$C/.lock"; run --commit
+{ [ $rc = 1 ] && has "no $C/.lock" && [ -d "$A/orphan" ]; } && ok "3.2 no .lock: refused, nothing removed" || bad "3.2 ($rc: $out)"
+fresh; run --commit
+( exec 9<> "$C/.lock"; flock -n -x 9 && echo free || echo held ) > "$TMP/peek-after"
+[ "$(cat "$TMP/peek-after")" = free ] && ok "3.3 the lock is free again after a run" || bad "3.3 lock left held"
+
+# 4. fail closed
+fresh; mkdir -p "$V/locked/inner"; chmod 000 "$V/locked"; run --commit; chmod 700 "$V/locked"
+{ [ $rc = 1 ] && has "symlink scan failed" && [ -d "$A/orphan" ]; } && ok "4.1 a symlink scan that cannot read a dir: nothing removed, rc 1" || bad "4.1 ($rc: $out)"
+fresh; mv "$C" "$TMP/real-cache"; ln -s "$TMP/real-cache" "$C"; run --commit
+{ [ $rc = 1 ] && has "not a real directory" && [ -d "$TMP/real-cache/archive-v0/orphan" ]; } && ok "4.2 a cache dir that is a symlink is refused" || bad "4.2 ($rc: $out)"
+rm -f "$C"; rm -rf "$TMP/real-cache"
+fresh; mv "$A" "$TMP/real-archive"; ln -s "$TMP/real-archive" "$A"; run --commit
+{ [ $rc = 1 ] && [ -d "$TMP/real-archive/orphan" ]; } && ok "4.3 an archive-v0 that is a symlink is refused" || bad "4.3 ($rc: $out)"
+rm -f "$A"; rm -rf "$TMP/real-archive"
+fresh; UVR_DAYS=0 run --commit
+{ [ $rc = 1 ] && [ -d "$A/orphan" ]; } && ok "4.4 an age of 0 days is refused, nothing removed" || bad "4.4 ($rc: $out)"
+fresh; UVR_DAYS=abc run --commit
+{ [ $rc = 1 ] && [ -d "$A/orphan" ]; } && ok "4.5 an age that is not a number is refused" || bad "4.5 ($rc: $out)"
+fresh; run --bogus
+[ $rc = 22 ] && ok "4.6 an unknown argument is rc 22" || bad "4.6 ($rc)"
+
+# 5. the checks look inside: a deep second link or a deep recent file keeps the entry
+fresh; mkdir -p "$A/orphan/pkg/sub"; printf 'y\n' > "$A/orphan/pkg/sub/deep.py"; old "$A/orphan"; ln "$A/orphan/pkg/sub/deep.py" "$V/v1/lib/deep.py"
+run --commit
+[ -d "$A/orphan" ] && ok "5.1 a second link on a file deep inside keeps the entry" || bad "5.1 removed"
+fresh; mkdir -p "$A/orphan/pkg/sub"; old "$A/orphan"; printf 'y\n' > "$A/orphan/pkg/sub/new.py"
+run --commit
+[ -d "$A/orphan" ] && ok "5.2 a recent file deep inside keeps the entry" || bad "5.2 removed"
+fresh; ln -s "../../cache/archive-v0/orphan2" "$V/v2/rel"; run --commit
+[ -d "$A/orphan2" ] && ok "5.3 a relative symlink into an entry keeps it" || bad "5.3 removed"
+
+# 6. no cache, no archive: nothing to do, rc 0
+fresh; rm -rf "$C"; run --commit
+{ [ $rc = 0 ] && has "no uv cache"; } && ok "6.1 no uv cache: rc 0, nothing to reclaim" || bad "6.1 ($rc: $out)"
+fresh; rm -rf "$A"; run --commit
+{ [ $rc = 0 ] && has "no archive-v0"; } && ok "6.2 no archive-v0: rc 0" || bad "6.2 ($rc: $out)"
+
+# 7. a failing uv cache prune is rc 1 after the removal is done
+fresh; touch "$TMP/fail-uv"; run --commit; rm -f "$TMP/fail-uv"
+{ [ $rc = 1 ] && has "uv cache prune failed" && [ ! -e "$A/orphan" ]; } && ok "7.1 a failing uv cache prune is rc 1 and named" || bad "7.1 ($rc: $out)"
+
+echo "lanehost-uv-reclaim: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]
