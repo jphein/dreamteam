@@ -85,6 +85,10 @@
 #   same incident twice is refused (22) before any write. An escaped pipe stays part of a cell, so keys that differ by
 #   one compare as different. --out: the time is read and checked first, a directory (or a link to one) is refused,
 #   and the file is replaced with mv -T.
+#   (xreview r6) A raw HTML line (< then a letter or /, up to 3 blanks first) before or inside the table refuses (22;
+#   --by-lane 3), as a comment does: GitHub may render what follows inside an HTML block. A NUL byte anywhere in the
+#   file is 22, found on the raw bytes on every read. --out's time is the whole date -Iseconds shape and must read back
+#   the same through date -d.
 #   Each line is trimmed of trailing blanks and tabs before its cells are read. Cells are counted as GitHub
 #   splits them: every | after an EVEN run of backslashes (none included) is a break, inside a code span too.
 #   Escaping (cell(), and the --cmd encoder): a | after an even run gets one more backslash, so a\|b becomes a\\\|b
@@ -332,6 +336,14 @@ function lp(t,   k, why) {
     return "fence" }
   # an HTML comment before or inside the table: what it hides cannot be read safely, so it refuses (xreview r5); after
   # the table its lines are read like any other (a ledger-shaped one there refuses as a second header)
+  # a raw HTML line (< then a letter or /, up to 3 blanks first) before or inside the table: GitHub may render what
+  # follows inside <pre>, <script>, <style>, <textarea> or another HTML block, not as a table; refused, never modelled
+  # (xreview r6)
+  if (LP_ST < 3 && t ~ /^ ? ? ?<[A-Za-z\/]/) {
+    lp_struct("a raw HTML line before or inside the ledger table: GitHub may not render what follows as a table")
+    if (LP_ST == 0) return "pre"
+    if (LP_ST == 1) { LP_ST = 2; LP_LAST = FNR }
+    return "bad" }
   if (LP_ST < 3 && index(t, "<!--")) {
     lp_struct("an HTML comment before or inside the ledger table: what it hides cannot be read safely")
     if (LP_ST == 0) return "pre"
@@ -505,6 +517,8 @@ read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt i
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die 3 "no blob sha for $FPATH on $BRANCH of $REPO"
   gh api "repos/$REPO/contents/$FPATH?ref=$BRANCH" -H 'Accept: application/vnd.github.raw' > "$W/cur" 2>"$W/err" || die 3 "could not read the content of $FPATH ($(http_status))"
   [ "$(git hash-object "$W/cur")" = "$sha" ] || die 3 "the content read does not match its blob sha (a partial read): nothing sent"
+  # a NUL byte anywhere: awk cannot hold one portably, so the raw bytes are counted before any parse (xreview r6)
+  [ "$(tr -d '\000' < "$W/cur" | wc -c)" -eq "$(wc -c < "$W/cur")" ] || die 22 "a NUL byte in $FPATH on $BRANCH: the ledger cannot be read safely: nothing sent"
 }
 put_main() {  # one PUT of $W/new over blob $sha; 0 written, 1 stale (read again); anything else ends the run
   base64 -w0 "$W/new" > "$W/b64" || die 3 "encoding failed"
@@ -542,7 +556,9 @@ if [ "$MODE" = count ] && [ "$BYLANE" = 1 ]; then
   [ "${ps[0]}" -ne 3 ] || die 3 "$FPATH on $BRANCH does not parse as one ledger ($(head -c 300 "$W/blerr")): nothing counted"
   [ "${ps[0]}" -eq 0 ] && [ "${ps[1]}" -eq 0 ] || die 3 "counting by lane failed (awk ${ps[0]}, sort ${ps[1]}): nothing counted, the last file left as it was"
   [ -s "$W/unparsed" ] || die 3 "counting by lane failed"
-  at=$(date -Iseconds) && [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2} ]] || die 3 "no valid time to stamp the count with: nothing counted, the last file left as it was"
+  # the whole date -Iseconds shape, anchored, and it must read back the same (date -d): a month 99 does not (xreview r6)
+  at=$(date -Iseconds) && [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$ ]] \
+    && [ "$(date -d "$at" -Iseconds 2>/dev/null)" = "$at" ] || die 3 "no valid time to stamp the count with: nothing counted, the last file left as it was"
   jq -Rn --arg at "$at" --arg main "$sha" --argjson un "$(cat "$W/unparsed")" \
     '{lanes: ([inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}), unparsed: $un, at: $at, main: $main}' < "$W/lanes" > "$W/json" \
     || die 3 "the by-lane JSON failed"
