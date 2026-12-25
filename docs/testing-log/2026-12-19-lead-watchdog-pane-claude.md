@@ -14,7 +14,9 @@ lead swapped into the lead's pane (docs/LEAD-ROTATION.md, its own PR) found a wa
   The miss needs one tick where the Claude has none.
 
 **The fix:** `pane_claude` asks the existing `claude_like()` about the pane's own pid. Step 1 and the gate each take
-it as a second clause. Nothing else changes, and a shell with no child is still no lead.
+it as a second clause. Nothing else changes, and a shell with no child is still no lead. This is process resemblance,
+not proof that the recorded lead session is healthy: a childless Claude of another session, or a stopped one, also
+passes. It only keeps the watchdog from respawning over a live Claude, the same conservative policy as `pane_child`.
 
 **Suite: `tests/test-lead-watchdog.sh`, 196 checks (188 before, at d3c107d).** New in 11d, each run on a private
 tmux socket with a stub named `claude` whose only wait is a builtin `read` on a FIFO, so it has no child:
@@ -42,6 +44,31 @@ a shell and a launch started.
 **Also run:** `tests/test-unit-path.sh` (the watchdog's unit), ALL PASS (88). shellcheck `-S warning`: the same 6
 warnings at the base and the head, all on lines this change does not touch.
 
-**Not run:** `tests/perturb-lead-launch-model.sh`. It is a by-hand runner of the launcher's model mutants, using this
-suite as its instrument, about 14 suite runs, and belongs on a lane host. This change adds checks and removes none,
-so it cannot let one of those mutants survive.
+**Not run:** `tests/perturb-lead-launch-model.sh` (the launcher-model perturbation suite, about 14 suite runs). The
+guard mutants above do not stand in for it.
+
+## Round 1 (xreview, MERGE-AFTER-FIXES), 2026-12-25
+- **A dead pane's reused pid (blocking).** With remain-on-exit a dead pane keeps its pane_pid; a childless claude-like
+  process that got that pid made step 1 say ok forever. `pane_claude` now counts only a LIVE Claude in a LIVE pane:
+  one tmux look gives `#{pane_id} #{pane_dead} #{pane_pid}` (dead: no); the pid's state must not be Z or X; its start
+  time is read before and after the comm and state, and must match; and the pane is asked again after /proc was read
+  and must answer exactly as the first time. Test seam: a tmux wrapper on PATH rewrites one pid to another in `display`
+  answers (the reuse), and can answer the SECOND pane_dead look as dead (a pane that dies between looks).
+- **Found while fixing, same PR:** step 1's new clause sat after the `if/elif` block, so a dry run as if down took the
+  pane as gone and then reported it ok. It is now an `elif`, and the as-if-down gate lists a pane Claude among what it
+  sets aside.
+- **Counts.** At the merge base (c1b379e3) the suite has 205 checks. 11d adds 11 (216 at 7bfd807), and 11e adds 6
+  (222 now). The new tests against main's own watchdog (unchanged since the merge base): 215 ok, 7 failed:
+  - red on main, the regressions this PR fixes: 11d's "not respawned", "no launcher ran", the reconcile mail, the
+    reconciled pane not respawned, the gate case; 11e's pane looked at again, and the as-if-down dry run;
+  - pass on main, by design: the two 11d controls (a childless stub, a plain shell), the shell relaunch and the
+    reconcile rewrite (today's behaviour, pinned), "the record is kept" (a relaunch keeps it too), and 11e's two
+    controls; 11e's dead-pane and zombie cases pass on main (main has no `pane_claude`) and guard the new predicate:
+    both were red on 7bfd807;
+  - "…and the tick says ok" passed on main because a relaunch's line also starts "CHECK lead-liveness ok". It now
+    requires "runs a Claude as its own process".
+- **Red:** 0c3c543, 4 FAIL on 7bfd807 (dead pane, zombie, pane looked at again, as-if-down). **Green:** 222 ok,
+  0 failed.
+- **Mutants**, on copies, one at a time: the dead-pane check dropped, a zombie accepted, the pane not looked at again,
+  step 1's clause a separate `if` again: 1 red each. Not covered by a test: a pid reused DURING the /proc read (the
+  start-time comparison), which needs the kernel to recycle a pid on cue.

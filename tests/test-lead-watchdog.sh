@@ -663,7 +663,8 @@ rm -rf "$T/sessions"; sfile "$PP" interactive "$LIVE" "$CWDR"; SID=$LIVE sess_fi
 out=$(wd)
 PP2=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}' 2>/dev/null)
 { [ "$PP2" = "$PP" ] && kill -0 "$PP" 2>/dev/null; } && ok "a childless Claude that is the pane's process is not respawned (rotation)" || bad "childless pane Claude respawned or gone: pid $PP -> ${PP2:-none}; $out"
-grep -q '^CHECK lead-liveness ok ' <<<"$out" && ok "…and the tick says ok" || bad "childless pane Claude line: $out"
+# the ok must be THIS ok: a relaunch's line also starts "CHECK lead-liveness ok" (on main this check passed for that)
+grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 runs a Claude as its own process' <<<"$out" && ok "…and the tick says ok, because the pane runs a Claude" || bad "childless pane Claude line: $out"
 [ ! -e "$T/claude.starts" ] && ok "…and no launcher ran" || bad "childless pane Claude: a launch started ($(wc -l < "$T/claude.starts") starts)"
 [ "$(cat "$T/state/lead.session")" = "$REC" ] && ok "…and the record is kept" || bad "childless pane Claude: record changed to $(cat "$T/state/lead.session")"
 kill "$PP" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null; rm -rf "$T/bin-nochild" "$T/nochild.fifo"
