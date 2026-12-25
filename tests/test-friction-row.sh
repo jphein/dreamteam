@@ -483,6 +483,8 @@ base; printf '%s\n' '|---|---|---|---|' '| 2026-11-29 | t | w | open |' >> "$T/f
 nowrite && grep -q '^line 6: a separator line inside the ledger table' "$T/err" && ok "row mode, a separator line inside the table: 22, named as a separator" || bad "sep inside: rc=$rc err=[$(cat "$T/err")]"
 printf '# L\n\n| 2026-11-01 | t | w | fixed |\n\n| Date | Tool | What happened | Fix |\n|---|---|---|---|\n| 2026-11-30 | a tool | it misfired | fixed |\n' > "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; : > "$T/fx/puts"; run "the tool" "it blocked a read" "open"; rc=$?
 nowrite && grep -q '^line 3: a dated row before the ledger header' "$T/err" && ok "row mode, a dated row before the ledger header: 22, named" || bad "dated before header: rc=$rc err=[$(cat "$T/err")]"
+base; printf '%s\n' '| alpha | beta | gamma | delta |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
+nowrite && grep -q '^line 6: a table line with no date inside the ledger' "$T/err" && ok "row mode, an undated table line inside the ledger (no separator): ambiguity, 22, never filed past as a misfit" || bad "undated in table: rc=$rc err=[$(cat "$T/err")]"
 # the trade: row mode tolerates misfits (warns, files) but not ambiguity (refuses)
 base; printf '%s\n' '| 2026-11-29 | t | w | x | fixed |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; run "the tool" "it blocked a read" "open"; rc=$?
 { [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q '1 existing row(s) do not fit the ledger; run --migrate-lane --dry-run (first lines: 6)' "$T/err"; } \
