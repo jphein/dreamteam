@@ -156,7 +156,9 @@ check "$(claim gpu1:0 --lane drift-gems --until 2h --peak-ram 4322 --peak-vram 3
 export RESV_DIR="$TMP/resv"
 # the sampler's own RESV line: unexpired summed, expired and malformed ignored, under a fake HOME; the helper agrees
 h="$TMP/h"; rd="$h/.local/state/dreamteam/reservations"; mkdir -p "$rd"; nowe=$(date +%s)
-printf '700 %s s-a morpheus 0\n' "$((nowe + 60))" > "$rd/10-1"; printf '500 %s s-a morpheus 0\n' "$((nowe - 1))" > "$rd/11-2"; printf '300 %s s-b luna 0\n' "$((nowe + 30))" > "$rd/13-4"
+# the two unstarted, unexpired records expire an hour and half an hour ahead: the checks that read them run minutes later
+# on a loaded host (a sharded gate, 2026-12-24: at +60 and +30 they had expired by line ~250, RESV,OK,300)
+printf '700 %s s-a morpheus 0\n' "$((nowe + 3600))" > "$rd/10-1"; printf '500 %s s-a morpheus 0\n' "$((nowe - 1))" > "$rd/11-2"; printf '300 %s s-b luna 0\n' "$((nowe + 1800))" > "$rd/13-4"
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
 check "$resv" "RESV,OK,1000" "sampler: unexpired reservations summed (700 + 300), the expired one ignored"
 [ -f "$rd/11-2" ] && [ ! -e "$rd/11-2.expired" ] && pass "sampler: the PROBE never mutates: the expired record is still a plain file (prune is the helper's one writer, #280 r2)" || fail "PROBE mutated: $(ls "$rd" | tr '\n' ' ')"
