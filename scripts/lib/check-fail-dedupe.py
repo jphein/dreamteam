@@ -15,7 +15,10 @@ State file: JSON {name: [timestamp_in_microseconds, digest, "<status> · <rest>"
 name. The digest is the first 32 hex chars of SHA-256 over the FULL status+detail, and is the identity (two fails that
 differ only after char 300 differ); the cut text is for display and eviction only. A line whose timestamp is OLDER than
 the recorded one, or EQUAL with the same digest, is ignored: a replay of the journal (a follower restart re-reads the
-last 200 lines) can never overwrite a newer state. An equal timestamp with a different digest is applied.
+last 200 lines) can never overwrite a newer state while the state lock is held. An equal timestamp with a different
+digest is applied. UNLOCKED saves (made when the lock call fails, e.g. no flock on the file system) are atomic (a
+rename) but last-writer-wins: two writers that both run without the lock, or one with it and one without, can lose a
+concurrent update or step a recorded timestamp back.
 Otherwise: fail -> printed unless the record is the identical fail; ok/warn -> record updated, nothing printed.
 Delivery before commit: the line (with its "[check-fail] " prefix, flushed) is written BEFORE the state is saved; if
 the write fails (closed pipe) the process exits 1 without saving. A TERM or HUP between the lock and the save waits for
@@ -27,7 +30,8 @@ says what must be unique per host) is swept by a later start on the same host on
 one decides (_on_signal says when that can differ from the first delivered). While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
 name+digest (an in-memory SET of digests per name, and the latest unsaved state per name overriding the loaded record, cleared by an ok/warn; consulted only then, so with a working state
 the decision is always from the freshly loaded record, never from this process's history), with one stderr line per failure kind, so an unwritable state dir does not re-announce
-every check. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
+every check. Load, decide, print and save run under an flock on STATE_FILE.lock when it can be taken; when the lock call
+fails they run without it (atomic but last-writer-wins, above). At most MAXNAMES names are kept: a
 new name evicts the oldest non-fail record (else the oldest record), a new fail is never refused. Unreadable / corrupt /
 wrong-shape (including the older two-element shape) state is treated as empty, one stderr line.
 
@@ -56,7 +60,7 @@ CHECK_FAIL_HOLD_BEFORE_DIE=<file> waits after the save, before a pending signal 
 writes <file>.entered first;
 CHECK_FAIL_FAULT_LOCK=1 makes the lock call fail.
 """
-import datetime, errno, fcntl, hashlib, hmac, json, os, re, signal, socket, sys, time
+import datetime, errno, fcntl, hashlib, hmac, json, os, re, signal, socket, sys, tempfile, time
 
 MAXLINE = 4096
 MAXNAMES = 2000
@@ -181,10 +185,16 @@ def sweep_tmp(path):
     exist here AND the file is older than SWEEP_MIN_AGE (CHECK_FAIL_SWEEP_MIN_AGE in test mode). Never touched: another
     host's file (its pid means nothing here), a file younger than the floor, one whose pid answers (alive, or reused),
     any other name, and the old host-less form STATE_FILE.tmp.<pid>: its writer may be live on another host sharing
-    the dir (a suspended host, stalled I/O: age is no proof of death), so those are only counted, in one stderr line."""
+    the dir (a suspended host, stalled I/O: age is no proof of death), so those are only counted, in one stderr line,
+    together with leftover unlocked-save files STATE_FILE.nolock.* (a hard kill mid-save in unlocked mode), also never
+    removed here. By hand, once no deduper runs on any host sharing the dir:
+        find DIR -maxdepth 1 -regextype posix-extended -regex '.*/STATE_FILE\\.tmp\\.[0-9]+' -delete
+        rm -f DIR/STATE_FILE.nolock.*
+    (the old-format pattern is the exact shape: a <host id> may start with a digit, so never STATE_FILE.tmp.[0-9]*)."""
     d = os.path.dirname(os.path.abspath(path))
     pat = re.compile(re.escape(os.path.basename(path)) + r'\.tmp\.' + re.escape(HOST) + r'\.([0-9]+)$')
     legacy = re.compile(re.escape(os.path.basename(path)) + r'\.tmp\.[0-9]+$')
+    nolock = re.compile(re.escape(os.path.basename(path)) + r'\.nolock\.')
     floor = SWEEP_MIN_AGE
     if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_SWEEP_MIN_AGE'):
         floor = float(os.environ['CHECK_FAIL_SWEEP_MIN_AGE'])
@@ -194,10 +204,13 @@ def sweep_tmp(path):
         return
     now = time.time()
     old = sum(1 for n in names if legacy.match(n))
-    if old:
-        print('check-fail-dedupe: %d old-format temp file%s (%s.tmp.<pid>, no host in the name) left in place: '
-              'remove by hand once no writer of the old version runs on any host sharing %s'
-              % (old, '' if old == 1 else 's', os.path.basename(path), d), file=sys.stderr)
+    nl = sum(1 for n in names if nolock.match(n))
+    if old or nl:
+        b = os.path.basename(path)
+        print('check-fail-dedupe: %d old-format temp file%s (%s.tmp.<pid>, no host in the name) and %d unlocked-save temp '
+              'file%s (%s.nolock.*) left in place, never removed here: remove by hand once no deduper runs on any host '
+              'sharing %s (see sweep_tmp)' % (old, '' if old == 1 else 's', b, nl, '' if nl == 1 else 's', b, d),
+              file=sys.stderr)
     for n in names:
         m = pat.match(n)
         if not m or int(m.group(1)) == os.getpid():
@@ -237,15 +250,21 @@ def save(path, state, locked=True):
     """Write the state through a temp file beside it, then rename. A LOCKED save uses <state>.tmp.<host id>.<pid>,
     the name sweep_tmp may remove once its writer is gone (the sweep holds the same lock, so never mid-save). An
     UNLOCKED save (the lock call failed) cannot be fenced off from a sweep by the lock, so it uses
-    <state>.nolock.<host id>.<pid>.<random>: a name no sweep ever matches, removed by this writer only (renamed, or
-    unlinked on an error). A hard kill mid-save leaves that one file behind for removal by hand."""
+    <state>.nolock.<host id>.<pid>.<random>, made by tempfile.mkstemp: O_CREAT|O_EXCL, so it never opens a file that
+    is already there and never follows a symlink planted at that name, mode 0600 (so the state file is 0600 after an
+    unlocked save). No sweep ever matches it; only this call removes it (renamed, or unlinked on an error, and only
+    once mkstemp has created it). A hard kill mid-save leaves that one file behind, counted by sweep_tmp."""
     global _unwritable
-    if locked:
-        tmp = '%s.tmp.%s.%d' % (path, HOST, os.getpid())
-    else:
-        tmp = '%s.nolock.%s.%d.%s' % (path, HOST, os.getpid(), os.urandom(4).hex())
+    tmp = None
     try:
-        with open(tmp, 'w', encoding='utf-8') as f:
+        if locked:
+            tmp = '%s.tmp.%s.%d' % (path, HOST, os.getpid())
+            f = open(tmp, 'w', encoding='utf-8')
+        else:
+            fd, tmp = tempfile.mkstemp(prefix='%s.nolock.%s.%d.' % (os.path.basename(path), HOST, os.getpid()),
+                                       dir=os.path.dirname(os.path.abspath(path)))
+            f = os.fdopen(fd, 'w', encoding='utf-8')
+        with f:
             json.dump(state, f)
         _hold('CHECK_FAIL_HOLD_IN_SAVE')        # test seam: the temp file is written, not yet renamed
         os.replace(tmp, path)
@@ -254,10 +273,11 @@ def save(path, state, locked=True):
     except OSError as e:
         _unwritable = True
         warn_once('check-fail-dedupe: cannot write state (%s); fails are announced once per process' % e.__class__.__name__)
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        if tmp is not None:                     # only a file this call named (locked) or created (mkstemp)
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return False
 
 

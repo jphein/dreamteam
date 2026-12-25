@@ -475,14 +475,20 @@ if entered "$TMP/go9" "(9e)"; then
 else abandon "$pa" "$TMP/go9"; fi
 # (9f) an unlocked save creates its temp file exclusively and never through a symlink: a regular file, or a symlink,
 # already at the very name it would pick is left untouched, and the save still succeeds under another name. The name
-# is pinned (os.urandom and tempfile's candidate names patched) so the collision is deterministic.
+# is pinned (os.urandom and tempfile's candidate names patched) so the collision is deterministic; tries=2 proves the
+# colliding name was really tried first and refused (a Python whose mkstemp ignored the patch would not test this).
 mkdir -p "$TMP/x9f"
 out9f=$(python3 -I - "$D" "$TMP/x9f" <<'PY9F'
 import importlib.util, json, os, sys, tempfile
 D, T = sys.argv[1], sys.argv[2]
 spec = importlib.util.spec_from_file_location('cfd', D); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 os.urandom = lambda n: b'\0' * n
-tempfile._get_candidate_names = lambda: iter(['00000000', 'fresh123', 'fresh456'])
+tries = []
+def names():
+    for n in ('00000000', 'fresh123', 'fresh456'):
+        tries.append(n)
+        yield n
+tempfile._get_candidate_names = names     # private: tries=2 below proves mkstemp used it (else the collision is not tested)
 def read(f):
     try:
         return open(f).read()
@@ -497,18 +503,19 @@ for kind in ('file', 'link'):
         open(name, 'w').write('orphan')
     else:
         os.symlink(victim, name)
+    del tries[:]
     ok = m.save(st, {'a': [1, 'd', 'x']}, locked=False)
     if kind == 'file':
         intact = read(name) == 'orphan'
     else:
         intact = os.path.islink(name) and os.readlink(name) == victim and read(victim) == 'victim'
     saved = ok and read(st) is not None and json.loads(read(st)) == {'a': [1, 'd', 'x']}
-    left = [n for n in os.listdir(T) if '.nolock.' in n and n != os.path.basename(name)]
-    print(kind, 'intact' if intact else 'CLOBBERED', 'saved' if saved else 'NOTSAVED', 'left=%d' % len(left))
+    left = [n for n in os.listdir(T) if n.startswith(os.path.basename(st) + '.nolock.') and n != os.path.basename(name)]
+    print(kind, 'intact' if intact else 'CLOBBERED', 'saved' if saved else 'NOTSAVED', 'left=%d' % len(left), 'tries=%d' % len(tries))
 PY9F
 )
-eq "(9f) a regular file already at the unlocked save's name: untouched, and the save succeeds elsewhere" "$(echo "$out9f" | grep '^file')" "file intact saved left=0"
-eq "(9f) a symlink already at that name: not followed (its target untouched), the save succeeds elsewhere" "$(echo "$out9f" | grep '^link')" "link intact saved left=0"
+eq "(9f) a regular file already at the unlocked save's name: untouched, and the save succeeds elsewhere" "$(echo "$out9f" | grep '^file')" "file intact saved left=0 tries=2"
+eq "(9f) a symlink already at that name: not followed (its target untouched), the save succeeds elsewhere" "$(echo "$out9f" | grep '^link')" "link intact saved left=0 tries=2"
 rm -rf "$TMP/x9f"
 # (9g) leftover .nolock. files (a hard kill mid-save in unlocked mode) are counted in the same stderr line as the
 # old-format files, and never removed

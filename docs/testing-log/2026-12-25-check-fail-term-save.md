@@ -1,11 +1,12 @@
 # check-fail-dedupe.py: a TERM between print and save waits for the save; dead writers' temp files are swept (2026-12-25)
 
-**Suite:** `tests/test-sen-watch-check-fail.sh`, sections (8), (8b), (8c), (8d), (9), (9b), (9c), (9d) and (9e) new.
+**Suite:** `tests/test-sen-watch-check-fail.sh`, sections (8), (8b), (8c), (8d), (9), (9b)-(9g) new.
 
 **Why:** watch-once TERMs the check-fail follower right after its first line. A TERM between the deduper's print and its
 save lost the save (the next watch re-announced the fail) and left `STATE_FILE.tmp.<pid>` behind (51 in a real state dir,
 2026-12-25). Friction row 2026-12-18 21:16. PR 675; round-1 review findings F1, F3, F6, F7, round-2 findings 1-3 and
-round-3 findings 1-6 and round-4 findings 1-3 folded in.
+round-3 findings 1-6 and round-4 findings 1-3 and round-5 findings 1-3
+folded in.
 
 **What it pins:**
 - (8) a TERM while the deduper is held between print and save (`CHECK_FAIL_HOLD_AFTER_PRINT=<file>`: it waits until the
@@ -31,7 +32,16 @@ round-3 findings 1-6 and round-4 findings 1-3 folded in.
 - (9e) an UNLOCKED save (the lock call fails, `CHECK_FAIL_FAULT_LOCK=1`) is not fenced by that lock, so its temp file is
   `<state>.nolock.<host id>.<pid>.<random>`, a name no sweep matches: held mid-save, it survives a locked sweeper (age
   floor 0) and then finishes, leaving no temp file. Chosen over refusing to save without the lock: a state dir on a file
-  system without flock still saves.
+  system without flock still saves. Unlocked saves are atomic but last-writer-wins: they can lose a concurrent update
+  or step a recorded timestamp back (the module docstring says so);
+- (9f) the unlocked temp file comes from `tempfile.mkstemp` (O_CREAT|O_EXCL, no symlink follow, 0600): a regular file
+  or a symlink already at the very name it picks (pinned by patching `os.urandom` and tempfile's candidate names) is
+  left untouched, and the save succeeds under the next name; `tries=2` proves the colliding name was really tried;
+- (9g) leftover `.nolock.` files are counted in the same stderr line as old-format files and never removed. By hand,
+  once no deduper runs on any host sharing the dir (dots in the state name escaped in the regex):
+  `find DIR -maxdepth 1 -regextype posix-extended -regex '.*/check-fail-state\.json\.tmp\.[0-9]+' -delete` and
+  `rm -f DIR/check-fail-state.json.nolock.*` (never `.tmp.[0-9]*`: a host id may start with a digit; the find was
+  checked against a legacy name, two host-id names, one starting with a digit, and a `.nolock.` name).
 
 **Red on the old code for the right reason:** main's deduper plus only the 4-line hold seam fails (8) on the lost save
 itself ("the TERM lost the save"), not only on the exit code.
@@ -44,6 +54,8 @@ regression test.
 **Red on the round-3 head (b3a81f9, tests only):** 1 FAIL: (9e) the unlocked writer's temp file was
 `<state>.tmp.<host id>.<pid>`, sweep-eligible.
 
+**Red on the round-4 head (a890e92, tests only):** 3 FAIL: (9f) file and symlink clobbered, (9g) no `.nolock.` count.
+
 **Mutants (all red):** round 1: deferral off (3), first signal wins off (1), age floor off (1), any host swept (1), pid
 probe off (3), sweep off (2). Round 2: old-format files swept (1), host name cut at the first dot (1), a
 sanitizer for the id (3), no block after the save (1), the count line dropped (1). One survived, judged equivalent on CPython/Linux:
@@ -53,7 +65,8 @@ guarantee. Round 3: the sweep without the state lock (1), no ack from the hold s
 after the save (1, now with the ack, so the HUP lands in the window), a generic machine-id hash (1). Survived, as
 expected: no mask while the handler records. The nested-handler window it closes cannot be hit deterministically from
 a test; it is named under Not covered and the contract is "first recorded". Round 4: an unlocked save using the sweepable name (1), the .nolock.
-name without its random part (1), no hold ack (4 FAIL, each section stopped at its ack, no later assert run).
+name without its random part (1), no hold ack (4 FAIL, each section stopped at its ack, no later assert run). Round 5: the unlocked temp opened
+without exclusive creation (2), the `.nolock.` count removed (1).
 
 **Not covered:** KILL between print and save (one lost save, by design; in an unlocked save it also leaves its
 `.nolock.` temp file, for removal by hand); a second signal landing in the first
