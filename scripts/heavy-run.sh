@@ -36,7 +36,9 @@
 # last --summary run in LOG (22 when LOG is missing or holds no --summary run). --summary does not go with --detach
 # (whose LOG already holds the run), --probe, --queue or --failed.
 # Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
-# checks while others are ahead, default 2).
+# checks while others are ahead, default 30 and never under HEAVY_RUN_QPOLL_MIN, default 30: a test seam). Each look
+# starts ONE python3 for every ticket (ticketheads; Flow ad0149a0 item nine: it was one per live ticket every 2 s), and
+# between looks a waiter starts only sleep and flock (a small or long one also reads MemAvailable: sed and head).
 #
 #   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
 #   heavy-run.sh --detach LOG [any of the above] -- CMD [ARG...]
@@ -50,7 +52,7 @@
 # environment; LOG's last line is `heavy-run: exit N at <time>`, N the run's own status. The unit belongs to the user
 # manager, not to the session, so the session's reaper cannot reach it (needs lingering for a run that must outlive
 # the login; serialhub and gpu0 linger). An ATTACHED run inside a Claude Code session (CLAUDECODE set) is stopped
-# after HEAVY_RUN_ATTACHED_MAX seconds (default 60; the queue wait counts) with exit 124 and a line saying to run it
+# after HEAVY_RUN_ATTACHED_MAX seconds (default 60; the queue wait counts; --queue, a read, is never capped) with exit 124 and a line saying to run it
 # with --detach LOG; --attached lifts the limit for a caller that is not reaped (a script, a unit, a person's shell
 # under Claude Code that knows better). The cap keys on CLAUDECODE, not on the host: the reaper belongs to the
 # session, wherever it calls from, and a session on familiar or katana is reaped the same as one on a lane host.
@@ -99,7 +101,13 @@
 # - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (default 3600; 0 = no cap; a small job has
 #   no cap). At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
 #   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
-#   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
+#   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. It also says when the run was
+#   submitted (`start=T submitted=S`: start= is when it took the slot, submitted= when it entered the queue; Flow
+#   ad0149a0: a 04:24 submit that took the slot at 04:59 read as a 04:59 submit jumping an older waiter). The queue
+#   is first come, first served per class (ticket queue, below): the oldest live waiter of the class takes a freed slot.
+#   Two exceptions, each keeping its place for when it ends: a waiter under its memory floor (MEMORY FLOOR), and a waiter
+#   whose cgroup is frozen (cgroup.freeze 1 on its cgroup or one above it, read under HEAVY_RUN_CGROOT; Sen 05:44
+#   2026-12-25: three frozen head waiters stalled a gate host's heavy class with two slots free). A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
@@ -226,7 +234,7 @@
 set -uo pipefail
 
 usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
-clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
+clean() { local LC_ALL=C c=${1-}; c=${c//[![:print:]]/?}; printf '%s' "${c:0:${2:-200}}"; }   # bytes: every unprintable one is ?, then at most $2; builtins only (the wait loop calls it)
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
   local n=${1%.} re='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'
@@ -620,7 +628,7 @@ if [ -n "$DETACH" ]; then
   echo "heavy-run: detached as $unit.service, class $CLASS; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
   exit 0
 fi
-if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
+if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
   MAX=${HEAVY_RUN_ATTACHED_MAX:-60}; [[ "$MAX" =~ ^[1-9][0-9]{0,5}$ ]] || MAX=60
   echo "heavy-run: attached inside a Claude Code session: limited to ${MAX}s (its reaper kills session background shells); a long job: --detach LOG" >&2
   again
@@ -777,27 +785,28 @@ take() {    # with $1 live tickets ahead: take a slot only while more than $1 ar
   return 1
 }
 
-holder() {   # one line about the current holder(s), for people; a missing or junk file says so
-  local h pid k out=""
+holder() {   # one line about the current holder(s), for people; a missing or junk file says so. Builtins only (the wait loop)
+  local h pid k f out=""
   for ((k = 1; k <= SLOTS; k++)); do
-    h=$(head -c 600 -- "$(slotlock "$k").holder" 2>/dev/null | head -n 1)
+    f=$LOCK; [ "$k" = 1 ] || f="$LOCK.$k"
+    h=""; { IFS= read -r -n 600 h < "$f.holder"; } 2>/dev/null
     [ -n "$h" ] || continue
-    pid=$(sed -n 's/.*\bpid=\([0-9]\{1,9\}\)\b.*/\1/p' <<<"$h")
+    pid=""; [[ "$h" =~ (^|[[:space:]])pid=([0-9]{1,9})([[:space:]]|$) ]] && pid=${BASH_REMATCH[2]}
     if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then h="$h (pid $pid gone: a stale holder file; the lock is held by something else)"; fi
     out="${out:+$out; }$(clean "$h" 600)"
   done
   [ -n "$out" ] || { echo "holder unknown (no $HOLDER: an older heavy-run, or a raw flock on the lock)"; return; }
   printf '%s' "$out"
 }
-held() { local k; for ((k = 1; k <= SLOTS; k++)); do [ ! -s "$(slotlock "$k").holder" ] || return 0; done; return 1; }
+held() { local k f; for ((k = 1; k <= SLOTS; k++)); do f=$LOCK; [ "$k" = 1 ] || f="$LOCK.$k"; [ ! -s "$f.holder" ] || return 0; done; return 1; }
 
 # The queue: one ticket file per waiting run, named <20-digit ns arrival>.<pid>.<pid's start time in clock ticks>.
 # Only the run whose ticket is the oldest LIVE one may try the flock, so the lock goes to waiters in arrival order and
 # a newcomer can never jump the line (realmwatch-dt, serialhub 2026-12-15: queued 04:42, waited 2700 s while three
 # later arrivals each took the lock; exit 75). A ticket is live only while its pid runs AND that pid's start time still
 # matches (a reused pid is a different process); a dead or stale ticket is removed by whoever meets it, never waited on.
-pstart() {   # field 22 of /proc/PID/stat (start time in clock ticks); the comm field may hold spaces or ')'
-  local s f; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+pstart() {   # field 22 of /proc/PID/stat (start time in clock ticks); the comm field may hold spaces or ')'. Builtins only
+  local s f; { read -r s < "/proc/$1/stat"; } 2>/dev/null || return 1
   s=${s##*) }; read -r -a f <<<"$s"; [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 1; printf '%s' "${f[19]}"
 }
 alive() { local s; s=$(pstart "$1") || return 1; [ "$2" = 0 ] || [ "$s" = "$2" ]; }
@@ -807,7 +816,7 @@ alive() { local s; s=$(pstart "$1") || return 1; [ "$2" = 0 ] || [ "$s" = "$2" ]
 # regular file (fstat): a replacement after the open cannot redirect it. O_NOFOLLOW refuses a symlink only as the LAST
 # component (the ticket itself); directories above it are followed as usual, so the claim holds for a ticket in a queue
 # directory that is not itself swapped (QDIR is this user's, checked at start, not pinned after). It reads at most 300
-# bytes: that bounds the input taken from a ticket, not how long a scan takes (each live ticket still starts a python3;
+# bytes: that bounds the input taken from a ticket, not how long a scan takes (a look starts one python3 for all tickets, ticketheads;
 # the deadline is re-checked after any acquisition, below, so a slow scan cannot run CMD late). A ticket it cannot read is an
 # ordinary live ticket: it keeps its place in line and is never reported as a memory waiter. No python3: every ticket
 # reads as ordinary (fail closed: a memory waiter then takes a place in line again, as before 0a8ffd0).
@@ -825,39 +834,76 @@ finally:
     os.close(fd)
 sys.stdout.write(b.split(b"\n", 1)[0].decode("utf-8", "replace"))' "$1" 2>/dev/null
 }
-ahead() {    # how many live tickets are before ours; dead or stale ones are removed on the way; one waiting for memory
-  local f b l c=0   # ("mem ..." in it) takes no slot and does not count (friction 0a8ffd0)
-  for f in "$QDIR"/*; do
-    b=${f##*/}
-    [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
-    [[ "$b" < "$ME" ]] || continue
-    if alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then
-      l=$(tickethead "$f"); [ "${l:0:4}" = "mem " ] || c=$((c + 1))
-    else rm -f -- "$f"; fi
-  done
-  printf '%s' "$c"
+# ticketheads <path>...: the same reader, ONE python3 for every path, one output line per path in order (empty when the
+# path cannot be read: an ordinary live ticket). Flow ad0149a0 item nine (Sen 05:43, 2026-12-25): one python3 per live
+# ticket per look, every 2 s, from about 30 waiters, held a gate host's load at 38; the open, the fstat and the 300-byte
+# read are tickethead's, unchanged, only the call is batched. No python3: no lines, every ticket ordinary (fail closed).
+ticketheads() {
+  python3 -I -c 'import os, stat, sys
+for p in sys.argv[1:]:
+    line = b""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY)
+    except OSError:
+        fd = -1
+    if fd >= 0:
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                line = os.read(fd, 300).split(b"\n", 1)[0]
+        except OSError:
+            line = b""
+        finally:
+            os.close(fd)
+    sys.stdout.write(line.replace(b"\r", b"?").decode("utf-8", "replace") + "\n")' "$@" 2>/dev/null
 }
-memwaiters() {   # "; N waiting for memory: who=... floor=...MB since=HH:MM, ..." for every live ticket that says so, else ""
-  local f b l out="" k=0
+# frozen <pid>: its cgroup, or one above it, is frozen (cgroup.freeze holds 1; Flow ad0149a0, Sen 05:44: three head
+# waiters in an older freeze stalled a gate host's heavy class with two slots free for 30+ min). Read from
+# /proc/PID/cgroup (the v2 line "0::PATH") and HEAVY_RUN_CGROOT (default /sys/fs/cgroup); builtins only. A unit's
+# waiter is in its unit's cgroup, an attached run in its own; a file it cannot read counts as not frozen.
+frozen() {
+  local line cg="" v root=${HEAVY_RUN_CGROOT:-/sys/fs/cgroup}
+  { while read -r line; do [[ "$line" == 0::/* ]] && { cg=${line#0::}; break; }; done < "/proc/$1/cgroup"; } 2>/dev/null
+  while [ -n "$cg" ] && [ "$cg" != / ]; do
+    v=""; { read -r v < "$root$cg/cgroup.freeze"; } 2>/dev/null
+    [ "$v" = 1 ] && return 0
+    cg=${cg%/*}
+  done
+  return 1
+}
+# scan: one look at the queue, ONE python3 (ticketheads) for every live ticket but ours. Sets AHEAD, the live tickets
+# before ours that count, and MEMW, "; N waiting for memory: who=... floor=...MB since=HH:MM, ..." (else ""). Dead or
+# stale tickets before ours are removed on the way. Two kinds take no slot and do not count: a waiter under its memory
+# floor ("mem ..." in its ticket; friction 0a8ffd0) and a waiter whose cgroup is frozen (Sen 05:44). Each keeps its
+# place: its ticket is not touched, so when memory returns or it is thawed it counts again where it was.
+scan() {
+  local f b p st i l k=0 paths=() pids=() older=() lines=()
+  AHEAD=0; MEMW=""
   for f in "$QDIR"/*; do
     b=${f##*/}
     [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
+    p=${BASH_REMATCH[1]}; st=${BASH_REMATCH[2]}
     [ "$b" != "${ME:-}" ] || continue
-    alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || continue
-    l=$(tickethead "$f"); [ "${l:0:4}" = "mem " ] || continue
-    k=$((k + 1)); out="${out:+$out, }$(clean "${l:4}" 200)"
+    if alive "$p" "$st"; then
+      paths+=("$f"); pids+=("$p"); if [[ "$b" < "$ME" ]]; then older+=(1); else older+=(0); fi
+    elif [[ "$b" < "$ME" ]]; then rm -f -- "$f"; fi
   done
-  [ "$k" = 0 ] || printf '; %s waiting for memory: %s' "$k" "$out"
+  [ "${#paths[@]}" -gt 0 ] || return 0
+  mapfile -t lines < <(ticketheads "${paths[@]}")
+  for i in "${!paths[@]}"; do
+    l=${lines[$i]:-}
+    if [ "${l:0:4}" = "mem " ]; then k=$((k + 1)); MEMW="${MEMW:+$MEMW, }$(clean "${l:4}" 200)"
+    elif [ "${older[$i]}" = 1 ] && ! frozen "${pids[$i]}"; then AHEAD=$((AHEAD + 1)); fi
+  done
+  [ "$k" = 0 ] || MEMW="; $k waiting for memory: $MEMW"
 }
-# mark 1: the ticket says it waits for memory; mark 0: it says who queued it again (TLINE, below), so --queue keeps the
-# name (dc09d9ff; it was emptied, and the waiter read as who unknown)
+AHEAD=0; MEMW=""
 mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else printf '%s\n' "${TLINE:-}" > "$QDIR/$ME"; fi; }
-says() {     # the holder, plus the queue ahead of us when there is one, plus any job waiting for memory
+says() {     # the holder, plus the queue ahead of us when there is one, plus any job waiting for memory (from the last scan)
   local n=$1
   if [ "$n" -gt 0 ]; then
     if held; then printf '%s; %s queued ahead' "$(holder)" "$n"; else printf 'no holder; %s queued ahead' "$n"; fi
   else holder; fi
-  memwaiters
+  printf '%s' "$MEMW"   # from the last scan
 }
 
 QDIR="$LOCK.queue"
@@ -865,6 +911,9 @@ if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then
   echo "heavy-run: $QDIR is not a directory; refusing to queue through it" >&2; exit 22
 fi
 mkdir -p -m 700 -- "$QDIR" || { echo "heavy-run: cannot create $QDIR" >&2; exit 22; }
+# checked once, here (item nine: the wait loop probes no path): this user's, and nobody else's to write (0700)
+[ -O "$QDIR" ] || { echo "heavy-run: $QDIR is not this user's; refusing to queue through it" >&2; exit 22; }
+chmod 700 -- "$QDIR" 2>/dev/null || { echo "heavy-run: cannot make $QDIR this user's alone (0700)" >&2; exit 22; }
 if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live waiters; no ticket, nothing removed or run
   iso() { date -d "@$1" +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || printf '?'; }
   js() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
@@ -933,25 +982,30 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
   exit 0
 fi
 if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND the flock free; takes no ticket, runs nothing
-  ME=99999999999999999999; n=$(ahead)
+  ME=99999999999999999999; scan; n=$AHEAD
   if [ "$SLOTS" -gt 1 ]; then f=$(nfree)
     [ "$f" -gt "$n" ] || { echo "heavy-run: busy: $(says "$n")"; exit 75; }
     echo "heavy-run: free ($f of $SLOTS slots)"; exit 0
   fi
   [ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }
-  flock -n 9 || { echo "heavy-run: busy: $(holder)$(memwaiters)"; exit 75; }
+  flock -n 9 || { echo "heavy-run: busy: $(holder)$MEMW"; exit 75; }
   flock -u 9
-  if [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB$(memwaiters)"; exit 75; fi
-  if [ "$CLASS" != heavy ]; then echo "heavy-run: free (class $CLASS)$(memwaiters)"; else echo "heavy-run: free"; fi; exit 0
+  if [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB$MEMW"; exit 75; fi
+  if [ "$CLASS" != heavy ]; then echo "heavy-run: free (class $CLASS)$MEMW"; else echo "heavy-run: free"; fi; exit 0
 fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
-TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$(date +%Y-%m-%dT%H:%M:%S%z)"
+SUBMITTED=$(date +%Y-%m-%dT%H:%M:%S%z)   # the queue entry: the holder line's submitted=, beside start= (the slot taken)
+TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$SUBMITTED"
 printf '%s\n' "$TLINE" > "$QDIR/$ME" \
   || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
-QPOLL=${HEAVY_RUN_QPOLL:-2}
-[[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
+# between two queue looks a waiter sleeps QPOLL s: default 30 and never under HEAVY_RUN_QPOLL_MIN (default 30; a test
+# seam, never a lane's knob). Flow ad0149a0 item nine: at 2 s, about 30 waiters were a gate host's load.
+QMIN=${HEAVY_RUN_QPOLL_MIN:-30}; [[ "$QMIN" =~ ^[1-9][0-9]{0,3}$ ]] || QMIN=30
+QPOLL=${HEAVY_RUN_QPOLL:-30}
+[[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=30
+[ "$QPOLL" -ge "$QMIN" ] || QPOLL=$QMIN
 JOBLOG=${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}
 t_in=$SECONDS; q_in=""; h_in=-   # the entry: the clock, the live runs ahead, the live holder (its who=, else -)
 holder_who() {   # the who= of the first slot holder whose pid still runs, else -; for the record only, never a decision
@@ -991,7 +1045,7 @@ while :; do
  while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
     [ "$marked" = 1 ] || { mark 1; marked=1; }
-    [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
+    [ "$memsaid" = 1 ] || { scan; echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$MEMW" >&2; memsaid=1; }
     before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
   fi
@@ -1002,7 +1056,7 @@ while :; do
   # after the loop (r3, finding 1) exempts only it.
   if [ "$looked" = 1 ]; then first=0; before_dl || break; fi
   looked=1; nb=0
-  n=$(ahead); [ -n "$q_in" ] || { q_in=$n; h_in=$(holder_who); }
+  scan; n=$AHEAD; [ -n "$q_in" ] || { q_in=$n; h_in=$(holder_who); }   # one python3 per look, whatever the ticket count
   if [ "$SLOTS" -gt 1 ]; then   # one of N slots, still in arrival order
     if [ "$n" -lt "$SLOTS" ] && take "$n"; then have=1; break; fi
   elif [ "$n" = 0 ]; then   # first in line: only now may we try the lock
@@ -1037,7 +1091,7 @@ if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
   echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75
 fi
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
-[ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+[ "$have" = 1 ] || { scan; echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$AHEAD"); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
@@ -1045,8 +1099,8 @@ HOLDER="$(slotlock "$SLOT").holder"
 # over the cap, let the lock go, say the reading, sleep APOLL (or what is left of --wait) and read again.
 if [ "$ADMIT" = 1 ]; then
   tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
-  printf 'who=%s host=%s class=%s %s slot=%s/%s admitting cwd=%s cmd=%s\n' "$(clean "$WHO" 64)" "$(clean "$(hostname -s 2>/dev/null || hostname)" 64)" "$CLASS" "$tok" "$SLOT" "$SLOTS" "$(clean "$PWD" 160)" "$(clean "$*" 200)" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
-  trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+  printf 'who=%s host=%s class=%s %s slot=%s/%s admitting cwd=%s cmd=%s\n' "$(clean "$WHO" 64)" "$(clean "$(hostname -s 2>/dev/null || hostname)" 64)" "$CLASS" "$tok submitted=$SUBMITTED" "$SLOT" "$SLOTS" "$(clean "$PWD" 160)" "$(clean "$*" 200)" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
+  trap '! grep -qF -- "$tok" "$HOLDER" 2>/dev/null || rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT   # (the final trap, below, the same)
   ALOCK=${HEAVY_RUN_ADMIT_LOCK:-$HOME/.cache/heavy-admit.lock}
   METER=${HEAVY_RUN_METER:-$(dirname -- "$(readlink -f -- "$0")")/heavy-run-meter.sh}
   if [ -L "$ALOCK" ] || { [ -e "$ALOCK" ] && [ ! -f "$ALOCK" ]; }; then
@@ -1098,7 +1152,7 @@ if [ "$SWARN" != 0 ] && ! { [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSI
 fi
 [ "$SWARN" = 0 ] || capw=" long-after=$(date -d "+$SWARN seconds" +%H:%M)"
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
-line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
+line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok submitted=$SUBMITTED slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
 trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched

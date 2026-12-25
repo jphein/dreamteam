@@ -26,7 +26,7 @@ mkdir -p -- "$T/cwd" "$T/home/.cache" "$T/sb" "$T/cg" "$T/proc" && cd -- "$T/cwd
 REAL_SLEEP=$(type -P sleep); export REAL_SLEEP
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO \
   HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_ADMIT_POLL HEAVY_RUN_ADMIT_SETTLE HEAVY_RUN_ADMIT_LOCK HEAVY_RUN_METER HEAVY_RUN_SSH
-export HOME="$T/home" HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1 HEAVY_RUN_SLOTS=1 HEAVY_RUN_MEM_FLOOR_MB=0 \
+export HOME="$T/home" HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1 HEAVY_RUN_QPOLL_MIN=1 HEAVY_RUN_SLOTS=1 HEAVY_RUN_MEM_FLOOR_MB=0 \
   HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json HEAVY_RUN_HOSTS="gate-a gate-b" HEAVY_RUN_LANE_HOSTS="" \
   HEAVY_RUN_SMALL_WARN=0 HEAVY_RUN_JOBLOG="$T/jobs.log" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_LONG_LOCK="$T/long"
 export HEAVY_RUN_ADMIT_SETTLE=0   # the settle has its own section (10); elsewhere each case starts with the lock free
@@ -46,6 +46,8 @@ EOF
 cat > "$T/sb/sleep" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/sleeplog"
+[ -z "${SPAWNLOG:-}" ] || echo "sleep $*" >> "$SPAWNLOG"
+[ -z "${STUB_SLEEP_REAL:-}" ] || exec "$REAL_SLEEP" "$STUB_SLEEP_REAL"   # section 16: a short real nap for any request
 [ -z "${STUB_ON_SLEEP:-}" ] || bash -c "$STUB_ON_SLEEP"
 case $1 in ''|*[!0-9.]*) exec "$REAL_SLEEP" "$@" ;; esac
 awk -v s="$1" 'BEGIN { exit !(s >= 5) }' && exit 0
@@ -218,6 +220,143 @@ grep -q 'export HEAVY_RUN_MAX_HOLD=7200 && export HEAVY_RUN_MAX_LOAD=40.5 && exp
 setload 50.00
 HEAVY_RUN_SSH="$T/sb/ssh" bash "$S" --host gate-b --dir "$T/cwd" --wait 0 -- touch "$T/ran" 2> "$T/err"; rc=$?
 [ $rc -eq 75 ] && [ ! -e "$T/ran" ] && grep -q 'admission: .* over the cap' "$T/err" && ok "--host: the far host's heavy-run applies the cap" || bad "--host far cap: rc $rc $(cat "$T/err")"
+
+# 12. FIFO per class (Flow ad0149a0 add-on, 05:00): the oldest live waiter of a class takes a freed slot. The ticket queue
+#     (LOCK.queue/, since 2026-12-15) already did this; these pin it for the small class, across classes and on two
+#     slots. The cap is off from here: only the queue decides.
+export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0
+reset
+pst() { local s; s=$(cat "/proc/$1/stat") && s=${s##*) } && set -- $s && printf '%s' "${20}"; }
+"$REAL_SLEEP" 120 & LIVE=$!; BGS+=($LIVE)
+tick() { local st; st=$(pst $LIVE) || { echo "FAIL: the live stand-in waiter is gone" >&2; return 1; }; printf '%s/00000000000000000001.%s.%s' "$1" "$LIVE" "$st"; }   # an OLDER live waiter's ticket in queue dir $1
+mkdir -p "$T/small.queue" "$T/lock.queue" "$T/long.queue"
+# 12a. a younger small run, the small lock free, an older live small waiter queued: it must not take the slot
+echo "who=old class=small since=x" > "$(tick "$T/small.queue")"
+hr --small --wait 0 -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "small: an older live waiter keeps a younger run off a free slot (75, CMD not run)" || bad "small jumped the queue: rc $rc $(cat "$T/err")"
+# 12c. per class: that small waiter does not hold back a heavy or a long run
+hr --wait 0 -- touch "$T/ran"; [ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "an older small waiter does not block a heavy run" || bad "small ticket blocked heavy: rc $rc"
+rm -f "$T/ran"; hr --long --wait 0 -- touch "$T/ran"; [ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "an older small waiter does not block a long run" || bad "small ticket blocked long: rc $rc"
+rm -f "$T/small.queue"/*; echo "who=old class=heavy since=x" > "$(tick "$T/lock.queue")"
+rm -f "$T/ran"; hr --small --wait 0 -- touch "$T/ran"; [ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "an older heavy waiter does not block a small run" || bad "heavy ticket blocked small: rc $rc"
+# 12d. two slots, one held, an older live heavy waiter: the younger run must not take the last free slot
+export HEAVY_RUN_SLOTS=2
+flock "$T/lock" "$REAL_SLEEP" 3 & HOLD=$!; BGS+=($HOLD)   # waited for, never killed: a killed flock leaves its sleep holding the lock
+for _i in $(seq 1 100); do flock -n "$T/lock" true || break; "$REAL_SLEEP" 0.05; done
+rm -f "$T/ran"; hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "two slots: an older live waiter keeps the last free slot from a younger run" || bad "two-slot jump: rc $rc"
+wait $HOLD 2>/dev/null; export HEAVY_RUN_SLOTS=1; rm -f "$T/lock.queue"/*
+# 12b. a dead older waiter's ticket never blocks: the younger run proceeds and the ticket is reaped
+"$REAL_SLEEP" 30 & DEAD=$!; dst=$(pst $DEAD); kill $DEAD; wait $DEAD 2>/dev/null
+echo "who=gone class=small since=x" > "$T/small.queue/00000000000000000001.$DEAD.$dst"
+rm -f "$T/ran"; hr --small --wait 0 -- touch "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && [ ! -e "$T/small.queue/00000000000000000001.$DEAD.$dst" ] && ok "a dead older small ticket: the younger run proceeds, the ticket reaped" || bad "dead ticket blocked: rc $rc"
+# 12e. two real small waiters behind a held lock: the older runs first, whichever looks first after the release
+flock "$T/small" "$REAL_SLEEP" 3 & HOLD=$!; BGS+=($HOLD)
+for _i in $(seq 1 100); do flock -n "$T/small" true || break; "$REAL_SLEEP" 0.05; done
+bash "$S" --small --wait 60 --who older -- bash -c "date +%s.%N > '$T/o1'" 2>/dev/null & W1=$!; BGS+=($W1)
+"$REAL_SLEEP" 1
+bash "$S" --small --wait 60 --who younger -- bash -c "date +%s.%N > '$T/o2'" 2>/dev/null & W2=$!; BGS+=($W2)
+wait $HOLD $W1 $W2 2>/dev/null; BGS=($LIVE)   # never a bare wait: LIVE is a child too
+if [ -s "$T/o1" ] && [ -s "$T/o2" ] && awk -v a="$(cat "$T/o1")" -v b="$(cat "$T/o2")" 'BEGIN { exit !(a < b) }'; then ok "small: the older waiter ran first"
+else bad "small order: older $(cat "$T/o1" 2>/dev/null) younger $(cat "$T/o2" 2>/dev/null)"; fi
+
+# 13. the stated exception (friction 0a8ffd0): an older small waiter UNDER its memory floor ("mem ..." ticket) does not
+#     hold back a younger run whose floor holds
+rm -f "$T/small.queue"/*
+echo "mem who=old floor=6144MB since=04:00" > "$(tick "$T/small.queue")"
+rm -f "$T/ran"; hr --small --wait 0 -- touch "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "memory-floor exception: an older waiter under its floor does not block a younger run" || bad "mem waiter blocked: rc $rc $(cat "$T/err")"
+rm -f "$T/small.queue"/*; kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=()
+
+# 14. the holder line says when the run was submitted (submitted=, its queue entry) beside start= (when it took the
+#     slot): a waiting line names both, so start= is never read as the submit time
+flock "$T/lock" "$REAL_SLEEP" 2 & HOLD=$!; BGS+=($HOLD)
+for _i in $(seq 1 100); do flock -n "$T/lock" true || break; "$REAL_SLEEP" 0.05; done
+hr --wait 30 --who sub -- bash -c "cat '$T/lock.holder' > '$T/h14'"
+wait $HOLD 2>/dev/null; BGS=()
+if [[ "$(cat "$T/h14" 2>/dev/null)" =~ \ pid=[0-9]+\ start=([^ ]+)\ submitted=([^ ]+)\ slot= ]]; then
+  st=$(date -d "${BASH_REMATCH[1]}" +%s 2>/dev/null); sb=$(date -d "${BASH_REMATCH[2]}" +%s 2>/dev/null)
+  [ -n "$st" ] && [ -n "$sb" ] && [ $((st - sb)) -ge 1 ] && ok "holder line: submitted= (queue entry) before start= (slot taken, $((st - sb))s later)" || bad "submitted vs start: ${BASH_REMATCH[*]}"
+else bad "holder line has no submitted=: $(cat "$T/h14" 2>&1)"; fi
+
+# 15. --queue inside a Claude Code session (CLAUDECODE set) is a read: never the attached-run cap, which dropped --queue
+out=$(CLAUDECODE=1 bash "$S" --queue 2>&1); rc=$?
+[ $rc -eq 0 ] && [[ "$out" == "heavy-run: free; nothing queued" ]] && ok "--queue under CLAUDECODE: the read, rc 0" || bad "--queue capped: rc $rc '$out'"
+out=$(CLAUDECODE=1 bash "$S" --queue --json --small 2>/dev/null); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | python3 -c 'import json, sys; d = json.load(sys.stdin); sys.exit(d["class"] != "small")' 2>/dev/null && ok "--queue --json --small under CLAUDECODE: the read" || bad "--queue --json capped: rc $rc '$out'"
+
+# 16. what a waiter costs (Flow ad0149a0 item nine, Sen 05:43: about 30 waiters with payload 0 held a gate host's load at
+#     38; the top of ps was their python3 ticket reads, one per live ticket per look, and `sleep 2`). Between two looks a
+#     waiter sleeps at least 30 s (HEAVY_RUN_QPOLL default 30, never under HEAVY_RUN_QPOLL_MIN, default 30), each look
+#     starts ONE python3 whatever the ticket count, and nothing else but sleep and flock: every other program heavy-run
+#     could start is a spy on PATH that logs its name. The stand-in sleep naps 0.3 s whatever it is asked.
+mkdir -p "$T/spy"
+for c in python3 cat head sed tr date grep awk stat hostname flock mkdir rm dpkg-query systemctl readlink dirname basename od mktemp; do
+  real=$(PATH=${PATH#"$T/sb:"} type -P "$c") || continue
+  printf '#!/bin/sh\necho %s >> "$SPAWNLOG"\nexec %s "$@"\n' "$c" "$real" > "$T/spy/$c"; chmod +x "$T/spy/$c"
+done
+spywait() {   # spywait ENV...: one heavy waiter behind THREE older live tickets for ~2.5 s, then their waiters end
+  rm -f "$T/spawn.log" "$T/lock.queue"/* "$T/ran"
+  "$REAL_SLEEP" 60 & LIVE=$!; BGS+=($LIVE)
+  local st; st=$(pst $LIVE)
+  for a in 1 2 3; do echo "who=old$a class=heavy since=x" > "$T/lock.queue/0000000000000000000$a.$LIVE.$st"; done
+  env -u HEAVY_RUN_QPOLL -u HEAVY_RUN_QPOLL_MIN "$@" PATH="$T/spy:$PATH" SPAWNLOG="$T/spawn.log" STUB_SLEEP_REAL=0.3 \
+    bash "$S" --wait 100 --who spy -- touch "$T/ran" 2>/dev/null & W=$!; BGS+=($W)
+  "$REAL_SLEEP" 2.5; kill $LIVE; wait $LIVE 2>/dev/null; wait $W 2>/dev/null; BGS=()
+}
+# per look: the programs started between one nap and the next (the run's entry and its job lie outside the naps)
+perlook() { awk '/^sleep /{ if (seen) print (line == "" ? "-" : line); seen = 1; line = ""; next } seen { line = line " " $1 }' "$T/spawn.log"; }
+spywait
+naps=$(grep -c '^sleep ' "$T/spawn.log" 2>/dev/null); naps=${naps:-0}
+[ -e "$T/ran" ] && [ "$naps" -ge 3 ] && ok "a waiter behind three older live tickets looked $naps times, then ran" || bad "16 waiter: ran=$([ -e "$T/ran" ] && echo y) naps=$naps"
+looks=$(perlook | head -n $((naps - 1)))
+bad_looks=$(printf '%s\n' "$looks" | awk '{ n = 0; for (i = 1; i <= NF; i++) if ($i == "python3") n++; if (n != 1) print "python3 x" n ": " $0 }' | head -n 3)
+[ -n "$looks" ] && [ -z "$bad_looks" ] && ok "each look starts exactly one python3 for three tickets" || bad "16 python3 per look: $bad_looks | $(printf '%s' "$looks" | head -n 3 | tr '\n' ';')"
+others=$(printf '%s\n' "$looks" | tr ' ' '\n' | grep -vE '^(python3|flock|-|)$' | sort | uniq -c | tr -s ' ' | tr '\n' ';')
+[ -z "$others" ] && ok "between looks nothing else but sleep and flock (no cat, sed, head, tr, date)" || bad "16 also started: $others"
+bad_naps=$(grep '^sleep ' "$T/spawn.log" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+[ -z "$bad_naps" ] && ok "every nap between looks is 30 s or more (default)" || bad "16 short naps: $bad_naps"
+spywait HEAVY_RUN_QPOLL=2
+bad_naps=$(grep '^sleep ' "$T/spawn.log" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+[ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.log")" -ge 1 ] && ok "HEAVY_RUN_QPOLL=2 still naps 30 s (the floor)" || bad "16 QPOLL=2 naps: $bad_naps"
+d=$(sed -n 's/.*HEAVY_RUN_QPOLL:-\([0-9]*\)}.*/\1/p; s/.*HEAVY_RUN_QPOLL_MIN:-\([0-9]*\)}.*/\1/p' "$S" | tr '\n' ' ')
+[ "$d" = "30 30 " ] && ok "defaults: HEAVY_RUN_QPOLL 30, HEAVY_RUN_QPOLL_MIN 30" || bad "qpoll defaults: '$d'"
+# the queue dir is checked once, at entry: a group- or world-writable one is made this user's alone (0700)
+rm -rf "$T/lock.queue"; mkdir -m 777 "$T/lock.queue"; chmod 777 "$T/lock.queue"
+hr --wait 5 -- true
+[ $rc -eq 0 ] && [ "$(stat -c %a "$T/lock.queue")" = 700 ] && ok "a world-writable queue dir is made 0700 at entry" || bad "queue dir mode: rc $rc $(stat -c %a "$T/lock.queue")"
+
+# 17. a frozen waiter does not count as ahead (Sen 05:44, 2026-12-25: three head waiters in an older freeze stalled a
+#     gate host's heavy class with two slots free for 30+ min). The waiter's cgroup comes from its /proc/PID/cgroup;
+#     cgroup.freeze is read under HEAVY_RUN_CGROOT (a tree of this test's, never the real one).
+reset; rm -rf "$T/lock.queue"; mkdir -m 700 "$T/lock.queue"
+"$REAL_SLEEP" 120 & LIVE=$!; BGS+=($LIVE)
+cg=$(sed -n 's/^0:://p' "/proc/$LIVE/cgroup")
+mkdir -p "$T/cg$cg"; FZ="$T/cg$cg/cgroup.freeze"
+echo "who=frozen class=heavy since=x" > "$(tick "$T/lock.queue")"
+echo 1 > "$FZ"
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "an older live ticket in a frozen cgroup, the slot free: the younger run takes it" || bad "frozen ticket blocked: rc $rc $(cat "$T/err")"
+echo 0 > "$FZ"; rm -f "$T/ran"
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && ok "control: the same ticket thawed blocks again (its place kept)" || bad "thawed ticket did not block: rc $rc"
+mkdir -p "$T/cg${cg%/*}"; echo 1 > "$T/cg${cg%/*}/cgroup.freeze"
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "a freeze on the cgroup above counts too" || bad "parent freeze ignored: rc $rc"
+echo 0 > "$T/cg${cg%/*}/cgroup.freeze"; rm -f "$T/ran"
+# the gate host's case: two slots, one held, a frozen head ticket: the younger run takes the free slot
+export HEAVY_RUN_SLOTS=2; echo 1 > "$FZ"
+flock "$T/lock" "$REAL_SLEEP" 4 & HOLD=$!; BGS+=($HOLD)   # waited for, never killed
+for _i in $(seq 1 100); do flock -n "$T/lock" true || break; "$REAL_SLEEP" 0.05; done
+hr --wait 0 -- touch "$T/ran"
+[ $rc -eq 0 ] && [ -e "$T/ran" ] && ok "two slots, one held, a frozen head ticket: the younger run takes the free slot" || bad "two slots frozen: rc $rc $(cat "$T/err")"
+out=$(bash "$S" --probe 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "--probe: a frozen head ticket does not make the host busy" || bad "probe with frozen head: rc $rc $out"
+echo 0 > "$FZ"; out=$(bash "$S" --probe 2>&1); rc=$?
+[ $rc -eq 75 ] && ok "--probe control: thawed, the head ticket makes it busy (one slot free, one ahead)" || bad "probe thawed: rc $rc $out"
+wait $HOLD 2>/dev/null; export HEAVY_RUN_SLOTS=1
+kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=()
 
 echo "test-heavy-run-admit: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

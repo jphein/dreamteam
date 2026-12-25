@@ -80,6 +80,23 @@ mutant "$S" "bad ADMIT_SETTLE accepted" '[[ "$ASETTLE" =~ ^[0-9]{1,3}$ ]] ||' 't
 mutant "$S" "bad MAX_HOLD accepted"     'if [ "$CLASS" = heavy ] && ! [[ "${HEAVY_RUN_MAX_HOLD:-3600}"' 'if false && ! [[ "${HEAVY_RUN_MAX_HOLD:-3600}"'
 mutant "$S" "--host forwards nothing"   '[ -z "${!v:-}" ] || run="$run && export $v=$(q "${!v}")"' ':'
 mutant "$S" "--host forwards hold only" 'for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do' 'for v in HEAVY_RUN_MAX_HOLD; do'
+# heavy-run.sh: FIFO per class (the ticket queue; these pins pass on main, so red comes from the mutants), the memory-floor
+# exception, submitted= on the holder line, and --queue never capped under CLAUDECODE
+mutant "$S" "ticket order ignored"      'if [[ "$b" < "$ME" ]]; then older+=(1); else older+=(0); fi' 'older+=(0)'
+mutant "$S" "one queue for every class" 'QDIR="$LOCK.queue"' 'QDIR="${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}.queue"'
+mutant "$S" "mem waiter counts ahead"   'if [ "${l:0:4}" = "mem " ]; then k=$((k + 1));' 'if false; then k=$((k + 1));'
+mutant "$S" "holder: no submitted"      'class=$CLASS $tok submitted=$SUBMITTED slot=' 'class=$CLASS $tok slot='
+mutant "$S" "--queue capped"            '[ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ]' '[ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ]'
+# heavy-run.sh: what a waiter costs (item nine) and the frozen exception (Sen 05:44)
+mutant "$S" "per-ticket python restored" 'mapfile -t lines < <(ticketheads "${paths[@]}")' 'lines=(); for f in "${paths[@]}"; do lines+=("$(ticketheads "$f")"); done'
+mutant "$S" "qpoll floor gone"          '[ "$QPOLL" -ge "$QMIN" ] || QPOLL=$QMIN' ':'
+mutant "$S" "qpoll floor default 1"     'QMIN=${HEAVY_RUN_QPOLL_MIN:-30}' 'QMIN=${HEAVY_RUN_QPOLL_MIN:-1}'
+mutant "$S" "qpoll default 2"           'QPOLL=${HEAVY_RUN_QPOLL:-30}' 'QPOLL=${HEAVY_RUN_QPOLL:-2}'
+mutant "$S" "queue dir not made 0700"   'chmod 700 -- "$QDIR" 2>/dev/null ||' 'true ||'
+mutant "$S" "frozen ignored"            'elif [ "${older[$i]}" = 1 ] && ! frozen "${pids[$i]}"; then' 'elif [ "${older[$i]}" = 1 ]; then'
+mutant "$S" "freeze above ignored"      '    cg=${cg%/*}
+  done' '    cg=/
+  done'
 # heavy-run-meter.sh: what counts as a working payload
 mutant "$MS" "meter: sleep counts"            'sleep|flock|heavy-run.sh|heavy-run-meter.sh) return 0 ;;' 'flock|heavy-run.sh|heavy-run-meter.sh) return 0 ;;'
 mutant "$MS" "meter: flock counts"            'sleep|flock|heavy-run.sh|heavy-run-meter.sh) return 0 ;;' 'sleep|heavy-run.sh|heavy-run-meter.sh) return 0 ;;'
