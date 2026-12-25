@@ -7,7 +7,18 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
-P="$(mktemp -d "$HOME/.cache/trusted-tmp.XXXXXX")" || exit 2; trap 'chmod -R u+rwx "$P" 2>/dev/null; rm -rf -- "$P"' EXIT
+# The fixtures' root must itself be one the library trusts, whatever HOME the suite is given: a gate's HOME can sit
+# under a group-writable job dir, and then every case below would be refused for its ancestor, not its own mode.
+# The parent is the first of $HOME/.cache and /tmp that the library's own mux_trusted accepts; the root under it is
+# 0700 (mktemp -d), so its fixtures differ from one another only in the modes the cases set.
+PP=""
+for c in "$HOME/.cache" /tmp; do
+  r="$(realpath -e -- "$c" 2>/dev/null)" || continue
+  if ( . "$ROOT/scripts/lib/ssh-mux.sh" > /dev/null 2>&1 && mux_trusted "$r" ); then PP="$r"; break; fi
+done
+[ -n "$PP" ] || { echo "FAIL: no trusted parent for the fixtures (HOME/.cache and /tmp both refused)"; exit 2; }
+P="$(mktemp -d "$PP/trusted-tmp.XXXXXX")" || exit 2; trap 'chmod -R u+rwx "$P" 2>/dev/null; rm -rf -- "$P"' EXIT
+chmod 700 "$P"
 H="$ROOT/tests/lib/trusted-tmp.sh"
 if [ -f "$H" ]; then . "$H"; else bad "tests/lib/trusted-tmp.sh exists"; fi
 pick() { trusted_tmp_parent "$@" 2> "$P/err"; }
