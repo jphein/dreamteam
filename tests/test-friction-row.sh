@@ -431,6 +431,14 @@ lbase; run "the tool" "it blocked a read" "open"; WHO=other-lane run "the tool" 
 lbase; printf '%s\n' '| 2026-12-01 | tool one | first | open |' '| 2026-12-01 | a \| b | second | fixed |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -n 2 "$T/fx/file" | head -1)" = '| 2026-12-01 | tool one | first | example-lane | open |' ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | a \| b | second | example-lane | fixed |' ] && ok "a row file's four-cell rows get the filer's lane before the fix (an escaped pipe is not a cell break)" || bad "lane row file: rc=$rc $(tail -n 2 "$T/fx/file")"
 base; run "the tool" "it blocked a read" "open"; [ "$(tail -n 1 "$T/fx/file")" = "$ROW" ] && ok "a ledger with no Lane column yet: the row stays four cells" || bad "old shape: [$(tail -n 1 "$T/fx/file")]"
+# the Lane column beside the cmd: field (section 18): the lane goes before Fix, never inside an escaped '\|' of the command
+lbase; run --cmd 'ps aux | grep x | open | fixed |' "pipe-gate-guard.sh" "it blocked a pipe" "open"; rc=$?
+last=$(tail -n 1 "$T/fx/file"); bare=$(printf '%s' "$last" | sed 's/\\|//g' | tr -cd '|' | wc -c)
+[ "$rc" = 0 ] && [ "$last" = '| 2026-12-01 10:00 PST | pipe-gate-guard.sh | it blocked a pipe; cmd: ps aux \| grep x \| open \| fixed \| | example-lane | open |' ] && [ "$bare" = 6 ] && ok "a guard row with --cmd holding '|' in a ledger with a Lane column: the lane before Fix, the command whole (6 bare pipes, 5 cells)" || bad "lane+cmd: rc=$rc bare=$bare last=[$last]"
+lbase; run --cmd-lost "the session was compacted" "bw-output-guard" "it blocked x" "open"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 10:00 PST | bw-output-guard | it blocked x; cmd: lost (the session was compacted) | example-lane | open |' ] && ok "--cmd-lost in a ledger with a Lane column: the gap and the lane both written" || bad "lane+lost: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
+lbase; printf '%s\n' '| 2026-12-01 | memory-secret-guard.sh | it blocked y; cmd: a \| b | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | memory-secret-guard.sh | it blocked y; cmd: a \| b | example-lane | open |' ] && ok "a row file's guard row with its cmd: field gets its lane before Fix" || bad "lane+rowfile cmd: rc=$rc last=[$(tail -n 1 "$T/fx/file")]"
 
 # --count --by-lane
 bbase() { lbase; printf '%s\n' \
