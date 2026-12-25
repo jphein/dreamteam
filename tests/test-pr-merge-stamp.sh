@@ -299,5 +299,19 @@ grep -q 'REST reads and the merge are not atomic' "$M" && ok "r1 #3: the header 
 grep -q 'A new push moves the head and voids the stamp\.' "$M" && bad "r1 #6: the push claim is still unqualified" || ok "r1 #6: the push claim is qualified"
 rm -rf "$t/later"
 
+# Flow 343a0ea8 (a guard PR, 2026-12-25 03:24): the stamp's condition was the full suite at the head, and the merge went
+# through on --gated-sha before that line existed. On a sensitive PR, --gated-sha now needs --gate-rc 0 --suite <cmd>
+# (the full-suite line); alone it is a usage error (exit 2) that names the allowed form. Other PRs are unchanged.
+nopages; printf 'src/app.py\nhooks/guard.sh\n' > "$t/files"; printf 'sen-stamp: abc1234\n' > "$t/comments"
+run --gated-sha "$HEAD"; [ "$rc" = 2 ] && ! merged && grep -qF -- "--gated-sha $HEAD --gate-rc 0 --suite" <<<"$out" && grep -q "hooks/guard.sh" <<<"$out" \
+  && ok "a sensitive PR with --gated-sha alone is refused (exit 2), naming the path and the allowed form" || bad "sens-gated [$rc $out]"
+run --dry-run --gated-sha "$HEAD"; [ "$rc" = 2 ] && ! merged && ! grep -q "DRY RUN: would merge" <<<"$out" \
+  && ok "... and a dry run says the same (exit 2)" || bad "sens-gated dry [$rc $out]"
+DREAMTEAM_LOCAL_GATE_STATUS=/bin/true run --gated-sha "$HEAD" --gate-rc 0 --suite "bash tests/run.sh"
+[ "$rc" = 0 ] && merged && grep -q "gate skipped" <<<"$out" && ok "with --gate-rc 0 --suite the sensitive PR merges on the gated head" || bad "sens-suite [$rc $out]"
+run; [ "$rc" = 0 ] && merged && ok "a sensitive PR without --gated-sha goes through the CI gate as before" || bad "sens-ci [$rc $out]"
+printf 'src/app.py\ndocs/README.md\n' > "$t/files"
+run --gated-sha "$HEAD"; [ "$rc" = 0 ] && merged && ok "an ordinary PR with --gated-sha alone still merges (old behaviour)" || bad "plain-gated [$rc $out]"
+
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
