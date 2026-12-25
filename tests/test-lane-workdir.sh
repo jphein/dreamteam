@@ -7,7 +7,7 @@
 # names refused (empty, '..', a slash, a leading dot, a space, upper case, 65 characters) with nothing made; a result
 # under a synced root refused: a folder from the Syncthing config (both config places, a '~/' folder path), and the
 # built-in roots ~/Projects and ~/.claude when there is no config; a symlink in the path into a synced root refused;
-# a second call is idempotent; a garbage config falls back to the built-in roots with one stderr note.
+# a second call is idempotent and puts back 0700 on existing dirs; a garbage config falls back to the built-in roots with one stderr note.
 # --check PATH...: 0 when no path is under a synced root, 22 naming the first that is (a path that does not exist yet
 # is judged by its nearest existing parent); no path is 22.
 #
@@ -36,7 +36,8 @@ echo "== the work dir"
 fresh; run lane-a task-1; rc=$?; W="$HOME/.local/state/lane-work/lane-a/task-1"
 [ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = "$W" ] && [ -d "$W" ] && ok "prints and makes ~/.local/state/lane-work/<lane>/<task>" || bad "default (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 [ "$(mode "$W")" = 700 ] && [ "$(mode "$HOME/.local/state/lane-work/lane-a")" = 700 ] && ok "the task and lane dirs are 0700" || bad "modes $(mode "$W") $(mode "$HOME/.local/state/lane-work/lane-a")"
-run lane-a task-1; rc=$?; [ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = "$W" ] && ok "a second call is idempotent" || bad "second call (rc=$rc)" "$(cat "$TMP/err")"
+chmod 755 "$W" "$HOME/.local/state/lane-work/lane-a"
+run lane-a task-1; rc=$?; [ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = "$W" ] && [ "$(mode "$W")" = 700 ] && [ "$(mode "$HOME/.local/state/lane-work/lane-a")" = 700 ] && ok "a second call is idempotent and puts back 0700 on dirs that were opened up" || bad "second call (rc=$rc, modes $(mode "$W"))" "$(cat "$TMP/err")"
 fresh; export XDG_STATE_HOME="$TMP/xdg"; run lane-a task-1; rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = "$TMP/xdg/lane-work/lane-a/task-1" ] && ok "XDG_STATE_HOME is honoured" || bad "xdg (rc=$rc)" "$(cat "$TMP/out" "$TMP/err")"
 fresh; export XDG_STATE_HOME="rel/state"; run lane-a task-1; rc=$?

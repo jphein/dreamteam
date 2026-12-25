@@ -28,4 +28,10 @@ mutant "template: red-first check dropped" "$ROOT/scripts/ship-template.sh" \
   '[ "$red" -gt 0 ] || die' 'true || die' SHIP_TEMPLATE_SH
 mutant "template: staged-file check dropped" "$ROOT/scripts/ship-template.sh" \
   '[ -f "$STAGE/$f" ] || die' 'true || die' SHIP_TEMPLATE_SH
+mutant "W4 off (a synced draft never warned)" "$ROOT/scripts/lib/ship_lint.py" \
+  'if DRAFT.search(sm.group(0)):' 'if False:' SHIP_LINT_PY
+mutant "template: synced-stage check dropped" "$ROOT/scripts/ship-template.sh" \
+  '"$LANE_WORKDIR" --check "$STAGE" "$MSG_FILE" ||' 'true ||' SHIP_TEMPLATE_SH
+mutant "template: default stage back in a fixed home dir" "$ROOT/scripts/ship-template.sh" \
+  'STAGE="$work/stage"' 'STAGE="$HOME/ship-stage"' SHIP_TEMPLATE_SH
 exit "$status"
