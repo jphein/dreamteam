@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
+# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] [--allow-close N]... <owner/repo> <pr>
 #
 # Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.
 # REST, not GraphQL, for the reason in pr-gate.sh's header.
@@ -48,11 +48,21 @@
 #   undoes the merge: exit 0 and a line "LOCAL-GATE NOT POSTED" on stderr with a shell-quoted command to post it by
 #   hand, or the steps when the merge answer named no commit (the missing line shows up in ci-master's count).
 #
+# CLOSING KEYWORDS (Flow b4fe66c2; friction 515e646: a squash of a body saying "It closes #115's listed residuals"
+#   closed the open PR 115 unmerged). Before the merge call, after the stamp gate, the title, the body and every commit
+#   message (they make up the squash message, or land as they are with --method merge) are read for GitHub's closing
+#   keywords (close/closes/closed, fix/fixes/fixed, resolve/resolves/resolved, any case, optional colon) before #N,
+#   GH-N, owner/repo#N or a github.com URL of THIS repo. An N that is an OPEN pull request refuses (exit 3) unless
+#   --allow-close N is given. An issue (404 on pulls), a closed PR and this PR's own number pass. Nothing is edited.
+#   Fails closed: text or a named number that cannot be read, or 250 commits (the API's cap: the rest are unseen).
+#   Not read: a squash message typed by hand elsewhere, and a keyword GitHub may honour in a form not listed here.
+#
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
 #   2  usage error
 #   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
+#      / the text would close an open pull request, or cannot be checked for that
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,8 +70,8 @@ GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
 
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0
+usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] [--allow-close N]... <owner/repo> <pr>" >&2; exit 2; }
+ALLOW=" "; DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)       DRY=1; shift ;;
@@ -75,6 +85,7 @@ while [ $# -gt 0 ]; do
                      GATED_SHA=${GATED_SHA,,} ;;
     --method)        [ $# -ge 2 ] || usage; METHOD="$2"; shift 2
                      case "$METHOD" in squash|merge) ;; *) usage ;; esac ;;
+    --allow-close)   [ $# -ge 2 ] || usage; [[ "$2" =~ ^[1-9][0-9]{0,9}$ ]] || usage; ALLOW="$ALLOW$2 "; shift 2 ;;
     --gate-rc)       [ $# -ge 2 ] && [ "$HAS_RC" = 0 ] || usage; GATE_RC="$2"; HAS_RC=1; shift 2   # once (r1 #3)
                      case "$GATE_RC" in ''|*[!0-9]*) usage ;; esac
                      [ "$GATE_RC" = 0 ] || { echo "pr-merge: --gate-rc $GATE_RC is not a pass; a failing local gate does not merge" >&2; exit 2; } ;;
@@ -227,6 +238,37 @@ fi
 # gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
 stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
 [ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }
+
+# CLOSING KEYWORDS (see the header): read now, so an edit made during the gate is seen
+text=$("$GH" api "repos/$repo/pulls/$pr" --jq '(.title // ""), (.body // "") | gsub("[\r\n]+"; " ")' 2>/dev/null) \
+  || { echo "NOT MERGED: cannot read the title and body of $repo#$pr to check them for closing keywords (fails closed)" >&2; exit 3; }
+msgs=$("$GH" api --paginate "repos/$repo/pulls/$pr/commits?per_page=100" --jq '.[] | .commit.message | gsub("[\r\n]+"; " ")' 2>/dev/null) \
+  || { echo "NOT MERGED: cannot read the commit messages of $repo#$pr to check them for closing keywords (fails closed)" >&2; exit 3; }
+[ "$(printf '%s\n' "$msgs" | wc -l)" -lt 250 ] \
+  || { echo "NOT MERGED: $repo#$pr has 250 or more commits, the most the API lists: their messages cannot all be checked for closing keywords" >&2; exit 3; }
+CLOSE_RE='(^|[^A-Za-z0-9_])(close[sd]?|fix(es|ed)?|resolve[sd]?)[*_]*([[:space:]]*:[[:space:]]*|[[:space:]]+)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#|#|GH-|https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/)[0-9]+'
+closing=0; seen=" "
+while IFS= read -r hit; do
+  [ -n "$hit" ] || continue
+  [[ $hit =~ ^[^A-Za-z] ]] && hit=${hit:1}
+  [[ $hit =~ [0-9]+$ ]]; n=${BASH_REMATCH[0]}
+  other=""; low=${hit,,}
+  if [[ $low =~ github\.com/([a-z0-9_.-]+/[a-z0-9_.-]+)/(pull|issues)/[0-9]+$ ]]; then other=${BASH_REMATCH[1]}
+  elif [[ $low =~ ([a-z0-9_.-]+/[a-z0-9_.-]+)#[0-9]+$ ]]; then other=${BASH_REMATCH[1]}; fi
+  [ -z "$other" ] || [ "$other" = "${repo,,}" ] || continue
+  [ "$n" != "$pr" ] || continue
+  case "$seen$ALLOW" in *" $n "*) continue ;; esac
+  seen="$seen$n "
+  if state=$("$GH" api "repos/$repo/pulls/$n" --jq '.state' 2>&1); then
+    [ "$state" = open ] || { [ "$state" = closed ] && continue; echo "NOT MERGED: cannot tell whether #$n, named by '$hit', is an open pull request (fails closed)" >&2; exit 3; }
+    echo "NOT MERGED: '$hit' closes an open pull request, #$n, when this merges; reword it, or pass --allow-close $n to close it" >&2
+    closing=1
+  else
+    case "$state" in *"(HTTP 404)"*) continue ;; esac   # an issue, or no such number
+    echo "NOT MERGED: cannot read repos/$repo/pulls/$n, named by '$hit' (fails closed)" >&2; exit 3
+  fi
+done < <(printf '%s\n%s\n' "$text" "$msgs" | grep -oiE -- "$CLOSE_RE")
+[ "$closing" = 0 ] || exit 3
 
 if [ "$DRY" -eq 1 ]; then
   # r1 #2: the head, read last; a dry run has no sha= guard, so a head that moved is refused here (exit 3)
