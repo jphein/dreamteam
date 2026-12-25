@@ -22,7 +22,9 @@ the write fails (closed pipe) the process exits 1 without saving. A TERM or HUP 
 the save, then ends the process by that signal (watch-once TERMs the follower right after its first line); only a hard
 kill (KILL) between print and save can re-announce that one fail. Its temp file (<state>.tmp.<host id>.<pid>; host_id()
 says what must be unique per host) is swept by a later start on the same host once it is 10 min old and its pid is gone
-(sweep_tmp); another host's file, and the old host-less <state>.tmp.<pid> form, are never removed (the latter counted). While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
+(sweep_tmp, under the state lock, skipped when the lock is busy); another host's file, and the old host-less
+<state>.tmp.<pid> form, are never removed (the latter counted). A TERM and a HUP during the window: the FIRST RECORDED
+one decides (_on_signal says when that can differ from the first delivered). While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
 name+digest (an in-memory SET of digests per name, and the latest unsaved state per name overriding the loaded record, cleared by an ok/warn; consulted only then, so with a working state
 the decision is always from the freshly loaded record, never from this process's history), with one stderr line per failure kind, so an unwritable state dir does not re-announce
 every check. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
@@ -50,10 +52,11 @@ is saved fine but cannot be read back (an odd umask) is replaced, for decisions,
 Test seams (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 exits between print and save;
 CHECK_FAIL_HOLD_AFTER_PRINT=<file> waits there until <file> exists (30 s at most: a signal lands between print and
 save); CHECK_FAIL_HOLD_IN_SAVE=<file> waits the same way inside save(), the temp file written and not yet renamed;
-CHECK_FAIL_HOLD_BEFORE_DIE=<file> waits after the save, before a pending signal ends the process;
+CHECK_FAIL_HOLD_BEFORE_DIE=<file> waits after the save, before a pending signal ends the process; each hold
+writes <file>.entered first;
 CHECK_FAIL_FAULT_LOCK=1 makes the lock call fail.
 """
-import datetime, errno, fcntl, hashlib, json, os, re, signal, socket, sys, time
+import datetime, errno, fcntl, hashlib, hmac, json, os, re, signal, socket, sys, time
 
 MAXLINE = 4096
 MAXNAMES = 2000
@@ -112,7 +115,9 @@ _SIGS = {signal.SIGTERM, signal.SIGHUP}
 
 def _die(signum):
     """End by the signal itself (the caller sees 128+n), its default action restored first. TERM and HUP are blocked
-    for the whole transition, so no second signal can run a handler in it; only `signum` is unblocked, last."""
+    for the whole transition, so no second signal can run a handler in it. Only `signum` is unblocked, last: this is
+    the one place a mask is not restored, because the pending own signal (now at SIG_DFL) must be delivered to end
+    the process. os._exit is the fallback if it somehow is not."""
     signal.pthread_sigmask(signal.SIG_BLOCK, _SIGS)
     signal.signal(signum, signal.SIG_DFL)
     os.kill(os.getpid(), signum)                     # pending while blocked
@@ -121,19 +126,31 @@ def _die(signum):
 
 
 def _on_signal(signum, frame):
+    """While _busy, record the FIRST RECORDED signal (TERM then HUP ends by TERM) and return; else end by this one.
+    TERM and HUP are blocked while the record is made, so a second signal cannot run its handler between the test
+    and the assignment. Limit (CPython runs Python-level handlers between bytecodes): a second signal that lands in
+    the first instructions of this handler, before the mask call returns, can still run its handler first and be the
+    one recorded. So the contract is "first recorded", which is the first delivered in every case but that one."""
     global _deferred
-    if _busy:
-        if _deferred is None:       # the first signal decides how the process ends (TERM then HUP ends by TERM)
-            _deferred = signum
-        return
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, _SIGS)
+    try:
+        if _busy:
+            if _deferred is None:
+                _deferred = signum
+            return
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
     _die(signum)
 
 
+_HOST_ID_KEY = b'dreamteam check-fail-dedupe temp-file host id v1'   # app-specific: machine-id(5) asks for this
+
+
 def host_id():
-    """This host's id in temp file names: the first 16 hex chars of SHA-256 over /etc/machine-id, else over the FULL
-    host name (never cut at the first dot). A hash, so no sanitizing step can fold two values together.
-    REQUIREMENT: every host that writes into one state dir (a shared or NFS dir) has its own /etc/machine-id, or, when
-    none has one, its own full host name. A cloned image that kept its machine-id breaks the sweep's "this host" test.
+    """This host's id in temp file names: the first 16 hex chars of HMAC-SHA256, keyed by an app-specific constant,
+    over /etc/machine-id, else over the FULL host name (never cut at the first dot). An app-specific keyed hash, so the
+    name does not publish a value that matches other software's machine-id hashes, and no sanitizing step can fold two
+    values together. It is 64 bits: two hosts can collide, with negligible odds; the requirement below still holds.
     Test seams (CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_MACHINE_ID_FILE, CHECK_FAIL_HOSTNAME."""
     test = os.environ.get('CHECK_FAIL_TEST_MODE') == '1'
     mid_file = (test and os.environ.get('CHECK_FAIL_MACHINE_ID_FILE')) or '/etc/machine-id'
@@ -143,14 +160,20 @@ def host_id():
     except OSError:
         mid = b''
     if mid:
-        src = b'machine-id:' + mid
+        src = b'machine-id\0' + mid
     else:
-        src = b'hostname:' + ((test and os.environ.get('CHECK_FAIL_HOSTNAME')) or socket.gethostname()).encode('utf-8', 'surrogateescape')
-    return hashlib.sha256(src).hexdigest()[:16]
+        src = b'hostname\0' + ((test and os.environ.get('CHECK_FAIL_HOSTNAME')) or socket.gethostname()).encode('utf-8', 'surrogateescape')
+    return hmac.new(_HOST_ID_KEY, src, hashlib.sha256).hexdigest()[:16]
 
 
 HOST = host_id()      # in each temp file's name
 SWEEP_MIN_AGE = 600   # seconds: a save takes milliseconds, so a temp file this old has no writer left on THIS host
+
+
+# ASSUMPTION (unique host): every host that writes into one state dir (a shared or NFS dir) has its own /etc/machine-id,
+#   or, when none has one, its own full host name. A cloned image that kept its machine-id breaks the "this host" test.
+# ASSUMPTION (one pid namespace): every writer of the state dir on one host shares one pid namespace; a writer in
+#   another namespace (a container) has pids that mean nothing to the probe here (the age floor and the lock still apply).
 
 
 def sweep_tmp(path):
@@ -199,10 +222,12 @@ def sweep_tmp(path):
 
 
 def _hold(var):
-    """Test seam (CHECK_FAIL_TEST_MODE=1 only): wait until the file named by $var exists, 30 s at most."""
+    """Test seam (CHECK_FAIL_TEST_MODE=1 only): write <file>.entered (the ack a test waits for), then wait until the
+    file named by $var exists, 30 s at most."""
     f = os.environ.get(var) if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' else None
     if not f:
         return
+    open(f + '.entered', 'w').close()
     end = time.monotonic() + 30
     while not os.path.exists(f) and time.monotonic() < end:
         time.sleep(0.02)
@@ -321,12 +346,12 @@ def handle(path, lockf, line):
     finally:
         if locked:
             fcntl.flock(lockf, fcntl.LOCK_UN)
-        signal.pthread_sigmask(signal.SIG_BLOCK, _SIGS)   # from the end of the save through _die: a signal now waits,
-        _busy = False                                     # so a pending first signal always decides how this ends
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, _SIGS)  # from the end of the save through _die: a signal
+        _busy = False                                     # now waits, so a pending first signal always decides
         _hold('CHECK_FAIL_HOLD_BEFORE_DIE')     # test seam: the shutdown window
         if _deferred is not None:
             _die(_deferred)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGS)  # nothing pending: a signal held here now runs its handler
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)  # nothing pending: the caller's mask back; a held signal runs
 
 
 def main(argv):
@@ -340,13 +365,25 @@ def main(argv):
     path = argv[1]
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, _on_signal)
-    sweep_tmp(path)
     try:
         lockf = open(path + '.lock', 'a')
     except OSError as e:
         warn_once('check-fail-dedupe: cannot write state (%s); fails are announced once per process' % e.__class__.__name__)
         _unwritable = True
         lockf = open(os.devnull, 'a')
+    else:
+        # the sweep runs under the state lock that every save holds, so no writer can be between its temp write and its
+        # rename meanwhile (a dead writer's pid reused by a new writer would otherwise be mid-save with that very name);
+        # lock busy or unavailable: no sweep this start, the next one does it
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            pass
+        else:
+            try:
+                sweep_tmp(path)
+            finally:
+                fcntl.flock(lockf, fcntl.LOCK_UN)
     inp = sys.stdin.buffer
     while True:
         raw = inp.readline(MAXLINE + 1)
