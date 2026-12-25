@@ -13,6 +13,7 @@
 #
 # Hermetic: HOME, XDG_STATE_HOME and XDG_CONFIG_HOME under a mktemp dir. SUT seam: LANE_WORKDIR_SH.
 set -uo pipefail
+umask 022   # hermetic: fixture dirs are 0755 whatever the caller's umask (0002 would make them group-writable)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SUT="${LANE_WORKDIR_SH:-$ROOT/scripts/lane-workdir.sh}"
 TMP="$(mktemp -d)"

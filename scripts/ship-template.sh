@@ -39,17 +39,21 @@ case "$REPO$STAGE$BRANCH" in *CHANGE-ME*) echo "ship: fill in the CONFIG block (
 # when it is beside this script (or at SHIP_LANE_WORKDIR); without it, a built-in check of ~/Projects and ~/.claude, so
 # a copy of this template elsewhere keeps working. The default stage above is not in a synced tree.
 LANE_WORKDIR="${SHIP_LANE_WORKDIR:-$(cd "$(dirname "$0")" && pwd)/lane-workdir.sh}"
-synced_path() {  # 0 when the path is under a synced tree (or the helper cannot tell: it fails closed)
-  if [ -x "$LANE_WORKDIR" ]; then ! "$LANE_WORKDIR" --check "$1"; return; fi
-  local p; p=$(realpath -m -- "$1")
-  case "$p/" in "$(realpath -m -- "$HOME/Projects")"/*|"$(realpath -m -- "$HOME/.claude")"/*) return 0 ;; esac
+synced_path() {  # 0 synced (or the helper refuses) · 1 not synced · 2 a path could not be resolved
+  if [ -x "$LANE_WORKDIR" ]; then "$LANE_WORKDIR" --check "$1" && return 1; return 0; fi
+  local p r1 r2
+  p=$(realpath -m -- "$1") && r1=$(realpath -m -- "$HOME/Projects") && r2=$(realpath -m -- "$HOME/.claude") || return 2
+  [ -n "$p" ] && [ -n "$r1" ] && [ -n "$r2" ] || return 2
+  case "$p/" in "$r1"/*|"$r2"/*) return 0 ;; esac
   return 1
 }
+[ -x "$LANE_WORKDIR" ] || echo "ship: lane-workdir.sh not found at $LANE_WORKDIR: only ~/Projects and ~/.claude are checked; configured sync folders are not checked" >&2
 for p in "$STAGE" "$MSG_FILE"; do
-  if synced_path "$p"; then
-    echo "ship: $p is under a synced tree: keep the stage and the commit message outside it (scripts/lane-workdir.sh <lane> <task>)" >&2
-    exit 2
-  fi
+  sp=0; synced_path "$p" || sp=$?
+  case $sp in
+    0) echo "ship: $p is under a synced tree: keep the stage and the commit message outside it (scripts/lane-workdir.sh <lane> <task>)" >&2; exit 2 ;;
+    2) echo "ship: cannot resolve $p or a synced root (realpath failed): refused" >&2; exit 2 ;;
+  esac
 done
 [ "${#TESTS[@]}" -gt 0 ] || { echo "ship: TESTS is empty: a ship script without a test is not this template" >&2; exit 2; }
 [ "${#FIX[@]}" -gt 0 ] || { echo "ship: FIX is empty" >&2; exit 2; }

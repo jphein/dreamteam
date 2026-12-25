@@ -31,9 +31,13 @@ mutant "template: staged-file check dropped" "$ROOT/scripts/ship-template.sh" \
 mutant "W4 off (a synced draft never warned)" "$ROOT/scripts/lib/ship_lint.py" \
   'if DRAFT.search(sm.group(0)):' 'if False:' SHIP_LINT_PY
 mutant "template: the synced check dropped" "$ROOT/scripts/ship-template.sh" \
-  '  if synced_path "$p"; then' '  if false; then' SHIP_TEMPLATE_SH
+  '    0) echo "ship: $p is under a synced tree' '    9) echo "ship: $p is under a synced tree' SHIP_TEMPLATE_SH
 mutant "template: the helper's verdict inverted" "$ROOT/scripts/ship-template.sh" \
-  '! "$LANE_WORKDIR" --check "$1"; return' '"$LANE_WORKDIR" --check "$1"; return' SHIP_TEMPLATE_SH
+  '"$LANE_WORKDIR" --check "$1" && return 1; return 0' '"$LANE_WORKDIR" --check "$1" && return 0; return 1' SHIP_TEMPLATE_SH
 mutant "template: the built-in check dropped" "$ROOT/scripts/ship-template.sh" \
-  'case "$p/" in "$(realpath -m -- "$HOME/Projects")"/*|"$(realpath -m -- "$HOME/.claude")"/*) return 0 ;; esac' ':' SHIP_TEMPLATE_SH
+  'case "$p/" in "$r1"/*|"$r2"/*) return 0 ;; esac' ':' SHIP_TEMPLATE_SH
+mutant "template: a failed realpath passes" "$ROOT/scripts/ship-template.sh" \
+  '"$HOME/.claude") || return 2' '"$HOME/.claude") || return 1' SHIP_TEMPLATE_SH
+mutant "template: the no-helper warning dropped" "$ROOT/scripts/ship-template.sh" \
+  '[ -x "$LANE_WORKDIR" ] || echo "ship: lane-workdir.sh not found' '[ -x "$LANE_WORKDIR" ] || : "ship: lane-workdir.sh not found' SHIP_TEMPLATE_SH
 exit "$status"

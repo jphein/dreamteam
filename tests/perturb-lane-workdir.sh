@@ -22,7 +22,7 @@ mutant() { # name, python-literal old, python-literal new: on a copy of scripts/
 }
 
 mutant "a synced result is made anyway" 'r = under(want, roots)' 'r = None'
-mutant "the config's folders are not read" '            out.append(p)' '            pass'
+mutant "the config's folders are not read" '        out.append(p)' '        pass'
 mutant "names are not checked" 'if not NAME.fullmatch(n):' 'if False:'
 mutant "'..' applied before symlinks (abspath first)" 'return os.path.realpath(p)' 'return os.path.realpath(os.path.abspath(p))'
 mutant "symlinks followed in the walk" 'os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd' 'os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd'
@@ -31,4 +31,11 @@ mutant "an unparseable config is skipped" '        raise Refuse(f"the Syncthing 
         raise Refuse(f"the Syncthing config {c} cannot be read'
 mutant "an unexpected XML root is accepted" 'if root.tag != "configuration":' 'if False:'
 mutant "the no-config warning dropped" '        if not found:' '        if False:'
+mutant "the state dir is not checked" 'if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o022:' 'if False:'
+mutant "dir identity not compared after the walk" 'if (now.st_dev, now.st_ino) != walked:' 'if False:'
+mutant "an uninterpretable folder is dropped" '        if not os.path.isabs(p):' '        if not os.path.isabs(p) and False:'
+mutant "a stat error on a config counts as absent" '            except OSError as e:                # cannot tell' '            except PermissionError:
+                continue
+            except OSError as e:                # cannot tell'
+mutant "an empty override counts as unset" 'if "LANE_WORKDIR_SYNCTHING_CONFIG" in os.environ:' 'if os.environ.get("LANE_WORKDIR_SYNCTHING_CONFIG"):'
 exit "$status"

@@ -17,15 +17,21 @@ link), a path that does not exist yet by its nearest existing parent, then compa
 Synced roots: ~/Projects and ~/.claude always, plus every folder path in the Syncthing config:
   LANE_WORKDIR_SYNCTHING_CONFIG when set (missing or unusable: 22, named), else each of
   ${XDG_STATE_HOME:-~/.local/state}/syncthing/config.xml and ${XDG_CONFIG_HOME:-~/.config}/syncthing/config.xml that
-  exists. A config that exists but cannot be read, does not parse, or whose root is not <configuration> fails closed
-  (22, named): a synced root it may list cannot be ruled out. No config at all: one warning line, built-in roots only.
+  exists. Fails closed (22, named): a set but empty override; a config whose existence cannot be told (a stat error
+  other than not-found, e.g. an unreadable dir on the way); one that cannot be read, does not parse, or whose root is
+  not <configuration>; a <folder> whose path is missing, empty, relative or an unexpanded ~user. A synced root it may
+  list cannot be ruled out. No config at all: one warning line, built-in roots only.
 
-Making the dir: refused (22, nothing made) when the result is under a synced root. Below <state>, each of lane-work,
+Threat model: a single-user host where no other user can write the state dir. This stops our own tools from writing
+per-run state into a synced tree by accident; it is not a defence against an attacker who already controls $HOME.
+
+Making the dir: refused (22, nothing made) when the result is under a synced root, or when <state> is not the caller's
+or is group- or world-writable. Below <state>, each of lane-work,
 <lane>, <task> is opened relative to its parent's descriptor with O_NOFOLLOW, so a symlink there (to a synced tree
 or anywhere else) is refused, and a component swapped for a symlink during the walk is refused too. A dir this call
 makes is 0700. A dir that already exists must be a plain dir owned by the caller with no group or other bits: else 22
-(it is never chmodded). After the walk the result is resolved again and must still be <state>/lane-work/<lane>/<task>
-and outside every synced root.
+(it is never chmodded). After the walk the returned path must be the very dir that was walked (st_dev and st_ino of the
+path against the walked descriptor, not the path string), and resolve to itself outside every synced root.
 
 Not covered: case folding (Linux file systems here are case-sensitive; a case-insensitive mount could alias a root under
 another spelling); a swap of <state> itself or of a dir above it during the run; a pid namespace or host of another
@@ -39,6 +45,7 @@ import os
 import re
 import stat
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -80,15 +87,19 @@ def read_config(c: str) -> list[str]:
         p = f.get("path") or ""
         if p.startswith("~"):
             p = os.path.expanduser(p)
-        if os.path.isabs(p):
-            out.append(p)
+        if not os.path.isabs(p):            # missing, empty, relative, or a ~user that did not expand: never dropped
+            raise Refuse(f"the Syncthing config {c} has a folder (id {f.get('id')!r}) whose path "
+                         f"{f.get('path')!r} cannot be read as an absolute path: a synced root cannot be ruled out")
+        out.append(p)
     return out
 
 
 def synced_roots(state_home: str | None) -> list[str]:
     roots = [os.path.join(home(), "Projects"), os.path.join(home(), ".claude")]
-    override = os.environ.get("LANE_WORKDIR_SYNCTHING_CONFIG")
-    if override:
+    if "LANE_WORKDIR_SYNCTHING_CONFIG" in os.environ:   # set means set: an empty value is refused, not "unset"
+        override = os.environ["LANE_WORKDIR_SYNCTHING_CONFIG"]
+        if not override:
+            raise Refuse("LANE_WORKDIR_SYNCTHING_CONFIG is set but empty")
         roots += read_config(override)          # missing or unusable: refused (read_config names it)
     else:
         cfgs = []
@@ -97,7 +108,15 @@ def synced_roots(state_home: str | None) -> list[str]:
         conf_home = xdg("XDG_CONFIG_HOME", ".config")
         if conf_home:
             cfgs.append(os.path.join(conf_home, "syncthing", "config.xml"))
-        found = [c for c in cfgs if os.path.lexists(c)]
+        found = []
+        for c in cfgs:
+            try:
+                os.stat(c)
+            except (FileNotFoundError, NotADirectoryError):
+                continue                        # truly absent
+            except OSError as e:                # cannot tell (an unreadable dir on the way): not "no config"
+                raise Refuse(f"cannot tell whether the Syncthing config {c} exists ({e.strerror})")
+            found.append(c)
         if not found:
             print("lane-workdir: no Syncthing config found; the synced roots are ~/Projects and ~/.claude only",
                   file=sys.stderr)
@@ -114,6 +133,18 @@ def under(p: str, roots: list[str]):
     return None
 
 
+def _hold_after_walk():
+    """Test seam (LANE_WORKDIR_TEST_MODE=1 only): touch $LANE_WORKDIR_HOLD_AFTER_WALK.waiting, then wait until
+    $LANE_WORKDIR_HOLD_AFTER_WALK exists (10 s at most)."""
+    f = os.environ.get("LANE_WORKDIR_HOLD_AFTER_WALK") if os.environ.get("LANE_WORKDIR_TEST_MODE") == "1" else None
+    if not f:
+        return
+    open(f + ".waiting", "w").close()
+    end = time.monotonic() + 10
+    while not os.path.exists(f) and time.monotonic() < end:
+        time.sleep(0.02)
+
+
 def make(state_home: str, lane: str, task: str) -> str:
     base = resolve(state_home)
     want = os.path.join(base, "lane-work", lane, task)
@@ -128,6 +159,10 @@ def make(state_home: str, lane: str, task: str) -> str:
             raise Refuse(f"{state_home} changed while it was made")
         fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
         try:
+            st = os.fstat(fd)
+            if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o022:
+                raise Refuse(f"the state dir {base} is not this user's, or is group- or world-writable "
+                             f"(uid {st.st_uid}, mode {stat.S_IMODE(st.st_mode):o})")
             for name in ("lane-work", lane, task):
                 try:
                     os.mkdir(name, 0o700, dir_fd=fd)
@@ -145,10 +180,18 @@ def make(state_home: str, lane: str, task: str) -> str:
                 if stat.S_IMODE(st.st_mode) & 0o077:
                     raise Refuse(f"{name} under {base} has mode {stat.S_IMODE(st.st_mode):o}: a work dir is 0700 "
                                  "(an existing dir is never chmodded here)")
+            walked = (st.st_dev, st.st_ino)
         finally:
             os.close(fd)
     finally:
         os.umask(old)
+    _hold_after_walk()
+    try:
+        now = os.stat(want)
+    except OSError as e:
+        raise Refuse(f"{want} is gone after it was made ({e.strerror})")
+    if (now.st_dev, now.st_ino) != walked:
+        raise Refuse(f"{want} is not the dir that was made and checked (swapped after the walk): refused")
     got = resolve(want)
     if got != want:
         raise Refuse(f"{want} resolves to {got} after it was made: refused")
