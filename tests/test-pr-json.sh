@@ -24,7 +24,7 @@ cat > "$TMP/gh" <<'GHEOF'
 #!/usr/bin/env bash
 set -uo pipefail
 FIX="${STUB_FIX:?}"; LOG="${STUB_LOG:?}"; ARGV=("$@")
-method="GET"; path=""; jqf="."; seen_api=0; extra=""
+method="GET"; path=""; jqf="."; seen_api=0; extra=""; inc=0
 while [ $# -gt 0 ]; do
   case "$1" in
     api)        seen_api=1; shift ;;
@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     --jq)       jqf="$2"; shift 2 ;;
     -f|-F)      case "${2:-}" in merge_method=*|sha=*) extra="$extra $2" ;; esac; shift 2 ;;
     --paginate|--silent) shift ;;
+    -i|--include) inc=1; shift ;;
     -*)         shift ;;
     *)          [ -z "$path" ] && path="$1"; shift ;;
   esac
@@ -49,6 +50,12 @@ if [ -f "$f.after" ] && [ "$n" -gt "$(cat "$f.after_n")" ]; then f="$f.after"; f
 # the signal tests: the call named by STUB_BLOCK says it was reached, then waits on a fifo until the test releases it
 if [ -n "${STUB_BLOCK:-}" ] && [ "$STUB_BLOCK" = "${method}_${key}" ]; then echo $$ > "$STUB_FIFO.reached"; read -r _ < "$STUB_FIFO"; fi
 if [ "$method" = PUT ] && [ -n "${STUB_PUT_DIE:-}" ]; then : > "$FIX/server_merged"; kill -KILL $$; fi
+if [ "$inc" = 1 ]; then
+  code=200; [ -f "$f.status" ] && code=$(cat "$f.status"); [ -f "$f.http" ] && code=$(cat "$f.http")
+  printf 'HTTP/2.0 %s Status\r\nContent-Type: application/json\r\n\r\n' "$code"; cat "$f"
+  if [ "$code" -ge 400 ]; then echo "gh: $(jq -r .message < "$f") (HTTP $code)" >&2; exit 1; fi
+  exit 0
+fi
 if [ -f "$f.http" ]; then cat "$f"; echo "gh: $(jq -r .message < "$f") (HTTP $(cat "$f.http"))" >&2; exit 1; fi
 jq -r "$jqf" < "$f"
 GHEOF
@@ -138,6 +145,16 @@ pull 28 $S28 false open false feat/utf main
 S29=2929292929292929292929292929292929292929
 pull 29 $S29 false open false feat/m0 main; checks $S29 "test-linux@success@completed"; stamp 29 $S29
 fixture PUT_repos_o_r_pulls_29_merge <<< '{"merged":false,"message":"Head branch was modified"}'
+# round 4: the PUT's answer classified by its HTTP status and its typed body (xreview r4)
+for n in 30 31 32 33 34 35; do
+  sn=$(printf '%040d' "$n"); pull "$n" "$sn" false open false "feat/a$n" main; checks "$sn" "test-linux@success@completed"; stamp "$n" "$sn"
+done
+fixture PUT_repos_o_r_pulls_30_merge <<< '{"merged":"true","message":"Pull Request successfully merged","sha":"3030303030303030303030303030303030303030"}'
+fixture PUT_repos_o_r_pulls_31_merge <<< '{"merged":true,"message":"Accepted","sha":"3131313131313131313131313131313131313131"}'; echo 202 > "$FIX/PUT_repos_o_r_pulls_31_merge.json.status"
+fixture PUT_repos_o_r_pulls_32_merge <<< '{"message":"backend error (HTTP 405)"}'; echo 500 > "$FIX/PUT_repos_o_r_pulls_32_merge.json.http"
+fixture PUT_repos_o_r_pulls_33_merge <<< '{"merged":"false","message":"not merged"}'
+fixture PUT_repos_o_r_pulls_34_merge <<< '{"message":"Head branch was modified. Review and try the merge again."}'; echo 409 > "$FIX/PUT_repos_o_r_pulls_34_merge.json.http"
+fixture PUT_repos_o_r_pulls_35_merge <<< '{"message":"Validation Failed"}'; echo 422 > "$FIX/PUT_repos_o_r_pulls_35_merge.json.http"
 printf '{"check_runs":[{"name":"bad\xffname","conclusion":"failure","status":"completed"}]}\n' > "$FIX/GET_repos_o_r_commits_${S28}_check-runs.json"
 mkdir -p "$TMP/badjq"; REALJQ=$(command -v jq)
 cat > "$TMP/badjq/jq" <<EOF
@@ -344,7 +361,17 @@ echo "── round 3: a signal while the object is built; the PUT's answer lost 
 mkdir -p "$TMP/slowjq"
 cat > "$TMP/slowjq/jq" <<EOF
 #!/usr/bin/env bash
-case "\$*" in *'tool: "'*) if [ ! -s "\$STUB_FIFO.reached" ]; then echo \$\$ > "\$STUB_FIFO.reached"; read -r _ < "\$STUB_FIFO"; fi ;; esac
+case "\$*" in *'tool: "'*)
+  if [ -n "\${SIGAFTER:-}" ]; then
+    "$REALJQ" "\$@"; r=\$?
+    for i in \$(seq 50); do [ -s "\$STUB_FIFO.pid" ] && break; sleep 0.1; done
+    [ ! -e "\$STUB_FIFO.sent" ] && : > "\$STUB_FIFO.sent" && kill -"\$SIGAFTER" "\$(cat "\$STUB_FIFO.pid")"
+    exit \$r
+  fi
+  if [ ! -s "\$STUB_FIFO.reached" ]; then echo \$\$ > "\$STUB_FIFO.reached"; read -r _ < "\$STUB_FIFO"
+  elif [ -n "\${FAIL2:-}" ]; then exit 5
+  elif [ -n "\${SLOW2:-}" ] && [ ! -s "\$STUB_FIFO.reached2" ]; then echo \$\$ > "\$STUB_FIFO.reached2"; read -r _ < "\$STUB_FIFO.2"; fi ;;
+esac
 exec "$REALJQ" "\$@"
 EOF
 chmod +x "$TMP/slowjq/jq"
@@ -371,6 +398,68 @@ sigrun TERM "GET_repos_o_r_commits_main" "$MERGE" --json o/r 1
 jok "TERM after the merge answered merged: outcome merged, merged true, ok false, signal:TERM" 143 '.ok == false and .outcome == "merged" and .merged == true and .reason == "signal:TERM"'
 sigrun TERM "GET_repos_o_r_pulls_2" "$CASCADE" --json o/r 1:lane-a 2
 jok "cascade, TERM between two PRs: stopped at 2, PR 1's merged row kept, signal:TERM" 143 '.outcome == "stopped" and .reason == "signal:TERM" and .stopped_at == 2 and (.prs | length) == 1 and .prs[0].outcome == "merged" and .merged_count == 1'
+
+echo "── round 4: a publication boundary; the PUT's answer by status and type ─"
+# sig2run <sig1> <sig2> <script> <args>: sig1 to the script while its first build blocks; then, while the rebuild blocks,
+# sig2 to the WHOLE process group (the rebuild's jq too). set -m: the job is its own group.
+sig2run() {
+  local s1=$1 s2=$2 pid i; shift 2
+  : > "$LOG"; rm -f "$FIX"/.n_* "$TMP/fifo" "$TMP/fifo.2" "$TMP/fifo.reached" "$TMP/fifo.reached2"; mkfifo "$TMP/fifo" "$TMP/fifo.2"; RC=0; OUT=""
+  set -m
+  env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" "${JENV[@]}" PATH="$TMP/slowjq:$PATH" SLOW2=1 STUB_BLOCK=NONE STUB_FIFO="$TMP/fifo" bash "$@" > "$TMP/sig.out" 2> "$TMP/err" &
+  pid=$!
+  set +m
+  for i in $(seq 100); do [ -s "$TMP/fifo.reached" ] && break; sleep 0.1; done
+  kill -"$s1" "$pid"; sleep 0.2; timeout 5 sh -c 'echo go > "$1"' _ "$TMP/fifo"
+  for i in $(seq 100); do [ -s "$TMP/fifo.reached2" ] && break; sleep 0.1; done
+  [ -s "$TMP/fifo.reached2" ] && { kill -"$s2" -- -"$pid" 2>/dev/null; sleep 0.2; timeout 5 sh -c 'echo go > "$1"' _ "$TMP/fifo.2"; }
+  for i in $(seq 150); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; echo "sig2run: deadline hit, killed" >> "$TMP/err"; fi
+  wait "$pid"; RC=$?; OUT=$(cat "$TMP/sig.out"); rm -f "$TMP/fifo" "$TMP/fifo.2" "$TMP/fifo.reached" "$TMP/fifo.reached2"
+}
+JENV=()
+sig2run TERM HUP "$MERGE" --json --dry-run o/r 1
+jok "merge: TERM in the first build, HUP to the whole group in the rebuild: the first signal wins, the full object (merged false), exit 143" 143 '.ok == false and .reason == "signal:TERM" and .exit_code == 143 and .merged == false'
+sig2run TERM INT "$GATE" --json o/r 1
+jok "gate: TERM, then INT to the group in the rebuild: signal:TERM, the full object (verdict unknown), exit 143" 143 '.ok == false and .verdict == "unknown" and .reason == "signal:TERM" and .exit_code == 143'
+sig2run HUP TERM "$CASCADE" --json --dry-run o/r 1
+jok "cascade: HUP, then TERM to the group in the rebuild: signal:HUP, the full object (outcome stopped), exit 129" 129 '.ok == false and .outcome == "stopped" and .reason == "signal:HUP" and .exit_code == 129'
+# the rebuild's jq fails after a signal: still one object, the signal's status
+SIGPATH="$TMP/slowjq"; export FAIL2=1
+sigrun TERM NONE "$MERGE" --json --dry-run o/r 1
+jok "merge: the rebuild fails after TERM: one object (the fallback), ok false, exit 143" 143 '.ok == false and .exit_code == 143'
+unset FAIL2; SIGPATH=""
+# a signal as the last build's jq exits: the latest moment one can be recorded, right before the boundary
+for t in "GATE:$GATE:--json o/r 1:verdict" "MERGE:$MERGE:--json --dry-run o/r 1:merged"; do
+  IFS=: read -r nm sc ar fld <<< "$t"
+  rm -f "$TMP/fifo" "$TMP/fifo.pid" "$TMP/fifo.sent" "$TMP/fifo.reached"; : > "$LOG"; rm -f "$FIX"/.n_*
+  set -m
+  # shellcheck disable=SC2086
+  env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" PATH="$TMP/slowjq:$PATH" SIGAFTER=TERM STUB_BLOCK=NONE STUB_FIFO="$TMP/fifo" bash "$sc" $ar > "$TMP/sig.out" 2> "$TMP/err" &
+  pid=$!; set +m; echo "$pid" > "$TMP/fifo.pid"
+  for i in $(seq 150); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid"
+  wait "$pid"; RC=$?; OUT=$(cat "$TMP/sig.out")
+  [ -e "$TMP/fifo.sent" ] && pass "$nm: the signal was sent as the last build's jq exited" || fail "$nm: the SIGAFTER jq never signalled"
+  jok "$nm: TERM right before publication: rebuilt with it, signal:TERM, exit 143 ($fld present)" 143 ".ok == false and .reason == \"signal:TERM\" and .exit_code == 143 and has(\"$fld\")"
+  rm -f "$TMP/fifo.pid" "$TMP/fifo.sent"
+done
+# the PUT's answer: merged true needs HTTP 200 and the boolean true; merged false needs HTTP 200 and the boolean false,
+# or GitHub's refusals for this call (405, 409, 422); anything else is unknown. The exit and the human lines stay main's.
+jrun "$MERGE" --json o/r 30
+jok "a 200 whose merged is the STRING \"true\": merged null, outcome unknown, merge_result_unknown (exit 0, main's decision)" 0 '.ok == false and .outcome == "unknown" and .merged == null and .reason == "merge_result_unknown"'
+jrun "$MERGE" --json o/r 31
+jok "a 202 with merged true: merged null, outcome unknown (exit 0, main's decision)" 0 '.ok == false and .outcome == "unknown" and .merged == null and .reason == "merge_result_unknown"'
+jrun "$MERGE" --json o/r 32
+jok "a 500 whose message holds \"(HTTP 405)\": merged null, unknown, exit 3 (the status is read, not the text)" 3 '.outcome == "unknown" and .merged == null and .reason == "merge_result_unknown"'
+jrun "$MERGE" --json o/r 33
+jok "a 200 whose merged is the STRING \"false\": merged null, unknown, exit 3" 3 '.outcome == "unknown" and .merged == null and .reason == "merge_result_unknown"'
+jrun "$MERGE" --json o/r 34
+jok "a 409 (the head changed): GitHub's refusal, merged false, merge_rejected, exit 3" 3 '.outcome == "error" and .merged == false and .reason == "merge_rejected"'
+jrun "$MERGE" --json o/r 35
+jok "a 422: GitHub's refusal, merged false, merge_rejected, exit 3" 3 '.outcome == "error" and .merged == false and .reason == "merge_rejected"'
+jrun "$MERGE" --json o/r 1
+jok "a 200 with the boolean true: merged true, outcome merged, ok true, exit 0" 0 '.ok == true and .outcome == "merged" and .merged == true'
 
 echo "── without --json: byte-identical to main's scripts ──────────────"
 GITDIR="${PR_JSON_GIT:-$ROOT}"   # where main's copy is read from (a test run on a copy of the tree points it at a checkout)
@@ -412,6 +501,11 @@ if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
   same "merge --gated-sha head"    0 7 pr-merge --gated-sha aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1
   same "merge --gated-sha moved"   0 9 pr-merge --gated-sha 1234567000000000000000000000000000000000 o/r 1
   same "merge red gate"            1 6 pr-merge o/r 2
+  same "merge, a 200 with the string true"  0 9 pr-merge o/r 30
+  same "merge, a 202"                       0 9 pr-merge o/r 31
+  same "merge, a 500 saying (HTTP 405)"     3 8 pr-merge o/r 32
+  same "merge, a 200 with the string false" 3 8 pr-merge o/r 33
+  same "merge, a 409"                       3 8 pr-merge o/r 34
   same "merge no CI"               1 6 pr-merge o/r 6
   same "merge sensitive, no stamp" 4 4 pr-merge o/r 7
   same "merge rejected"            3 8 pr-merge o/r 8
