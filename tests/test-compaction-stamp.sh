@@ -376,6 +376,14 @@ exec sleep 21'
   stub "$TMP/hang-all" "$t" ': > "$STUB_MARK/'"$t"'"
 exec sleep 21'
 done
+# a stamp slow to start, as on a loaded host: a bash shim that waits 0.4 s before it runs compaction-stamp.sh (every other
+# script starts at once), beside the hung tmux or hostname stub. The shim execs the real bash by its path.
+RB="$(command -v bash)"
+for t in tmux hostname; do
+  stub "$TMP/slow-$t" "$t" 'printf "%s" "$$" > "$STUB_MARK/'"$t"'"
+exec sleep 21'
+  printf '#!%s\ncase "${1:-}" in */compaction-stamp.sh) sleep 0.4 ;; esac\nexec %s "$@"\n' "$RB" "$RB" > "$TMP/slow-$t/bash"; chmod +x "$TMP/slow-$t/bash"
+done
 hrun() { # hrun <PATH dir or ""> <payload>: the copied hook under an outer cap; OUT RC MS ERR
   local s e
   find "$MARK" -mindepth 1 -delete
@@ -420,6 +428,19 @@ stubsweep "$MARK/tmux"
 COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/hang-hostname" "$(ev PostCompact sid-T7 "$P")"
 [ -e "$MARK/hostname" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
   && ok "hung stamp (hostname), 500 ms budget: PostCompact printed inside the budget (${MS} ms)" || bad "hung stamp hostname: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
+stubsweep "$MARK/hostname"
+# the same two with the stamp slow to start (a loaded host; a sharded gate, 2026-12-24: "hung stamp tmux: rc 0 837 ms
+# marks []", the stub never reached): the hung lookup must still be reached, and still end by the deadline
+TMUX=x COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/slow-tmux" "$(ev PostCompact sid-T6s "$P")"
+[ -e "$MARK/tmux" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
+  && ok "slow stamp, hung tmux: the lookup reached, PostCompact printed inside the budget (${MS} ms)" || bad "slow stamp tmux: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
+for _w in 1 2 3 4 5 6; do stubalive "$MARK/tmux" || break; sleep 0.05; done
+[ -s "$MARK/tmux" ] && ! stubalive "$MARK/tmux" && ok "slow stamp, hung tmux: the lookup ended by the stamp's deadline" \
+  || bad "slow stamp: tmux lookup [$(cat "$MARK/tmux" 2>&1)] never reached or still alive after the hook returned"
+stubsweep "$MARK/tmux"
+COMPACT_GUARD_BUDGET_MS=500 hrun "$TMP/slow-hostname" "$(ev PostCompact sid-T7s "$P")"
+[ -e "$MARK/hostname" ] && [ "$RC" = 0 ] && [ "$MS" -lt 1200 ] && printf '%s' "$OUT" | jq -e '.systemMessage | test("Before acting:")' >/dev/null 2>&1 \
+  && ok "slow stamp, hung hostname: the lookup reached, PostCompact printed inside the budget (${MS} ms)" || bad "slow stamp hostname: rc $RC ${MS} ms marks [$(ls "$MARK")] [$OUT]"
 stubsweep "$MARK/hostname"
 # alone: nothing but COMPACT_STAMP_DEADLINE_MS ends the hung lookup (100 ms before it), so the script returns well under
 # the 2 s cap (1.5 s) with tmux "" in its stamp and nothing on stderr; with the lookup on 2 s it takes over 2 s

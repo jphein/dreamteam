@@ -248,6 +248,12 @@ check "$p" "RESV,ERR" "sampler: an unreadable record is RESV,ERR, never skipped 
 printf '300 %s s-a morpheus %s\n' "$((nowe - 5))" "$((nowe - 10))" > "$rd/16-7"       # started, past its expiry: still counted
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
 check "$resv" "RESV,OK,1300" "sampler: a STARTED reservation past its expiry still counts (1000 + 300): released by SubagentStop, not by time (r4 item 2)"
+# the same read 120 s later, as a loaded host reaches this line (a sharded gate, 2026-12-24: RESV,OK,300): a date stub
+# on PATH answers +%s with nowe + 120 (its own control first); the unstarted reservations above must still count
+mkdir -p "$TMP/clock120"; printf '#!/bin/sh\n[ "$1" = +%%s ] && { echo %s; exit 0; }\nexec %s "$@"\n' "$((nowe + 120))" "$(command -v date)" > "$TMP/clock120/date"; chmod +x "$TMP/clock120/date"
+check "$(PATH="$TMP/clock120:$PATH" date +%s)" "$((nowe + 120))" "control: the clock stub answers nowe + 120"
+resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/clock120:$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
+check "$resv" "RESV,OK,1300" "sampler, read 120 s later (a loaded host): the unstarted reservations still count (1000 + 300)"
 rm -f "$rd/16-7"
 fresh; probe_fixture gpu1 1 0 10240; sed -i 's/^RESV,.*/RESV,ERR/' "$PROBES/gpu1.probe"; unset RESV_DIR
 check "$(claim gpu1:0 --lane drift-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 75 "RESV,ERR (the reservations could not be read on the host): REFUSED"

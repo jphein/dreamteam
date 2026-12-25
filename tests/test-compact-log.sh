@@ -103,6 +103,14 @@ for i in $(seq 1 20); do (pre "par-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG
 miss=0; for i in $(seq 1 20); do grep -q "\"par-$i\"" "$LOG" || miss=$((miss+1)); done
 [ "$miss" = 0 ] && ok "20 at once across a trim: no line lost" || bad "20 at once: $miss lost; $(sort "$TMP/par.err" | uniq -c | head -3)"
 jq -e . "$LOG" >/dev/null 2>&1 && [ "$(wc -l < "$LOG")" -le 1200 ] && ok "every line valid JSON, under the soft cap" || bad "corrupt or over: $(wc -l < "$LOG")"
+# 9b. the same with the trim holding the lock past the 1 s wait (COMPACT_LOG_TEST_DELAY=2; the seam takes 0.N, 0.NN or
+#     a whole 1-5): what a loaded host does to case 9 (a sharded gate, 2026-12-24: "20 at once: 3 lost"). The log starts
+#     at the soft cap, so the first line kept trims, and the sessions that arrive during the trim wait longer than 1 s.
+: > "$LOG"; for i in $(seq 1 1200); do printf '{"n":%d}\n' "$i" >> "$LOG"; done; : > "$TMP/par.err"
+for i in $(seq 1 20); do (pre "slow-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=2 bash "$CG" >/dev/null 2>>"$TMP/par.err") & sleep 0.05; done; wait
+miss=0; for i in $(seq 1 20); do grep -q "\"slow-$i\"" "$LOG" || miss=$((miss+1)); done
+[ "$miss" = 0 ] && ok "a trim past the lock wait: no line lost" || bad "a trim past the lock wait: $miss lost; $(sort "$TMP/par.err" | uniq -c | head -3)"
+[ "$(wc -l < "$LOG")" -le 1020 ] && jq -e . "$LOG" >/dev/null 2>&1 && ok "a trim past the lock wait: the trim ran, every line valid JSON" || bad "trim past the wait: $(wc -l < "$LOG") lines"
 
 # 10. DREAMTEAM_STATE unset (the usual case): the hook's own state dir, $ROOT/state
 mkdir -p "$TMP/root"; cp -r "$ROOT/scripts" "$TMP/root/"
