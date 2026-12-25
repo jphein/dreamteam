@@ -88,5 +88,19 @@ printf 'who=lane1 host=h class=heavy pid=999998 start=2026-12-24T00:00:00-0800 s
 J 1; waitfor "[ -e '$T/st.1' ]" && ok "two stale holder files (dead pids) are not running units" || bad "stale holders counted"
 reset; rm -f "$T/lock.holder" "$T/lock.2.holder"
 
+# 8. Sen 12-24 17:13: the cap is per lane per host ACROSS classes. A lane at two units that submits with --long (the class that has its own idle
+#    lock) stays queued: moving a job to --long is no way round the cap
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]"
+CLS="--long" J 3
+neg 3 && ok "a lane at 2 units that submits --long stays queued (says lane cap, has not started): --long is no loophole" || bad "a --long submit above the cap started or was not held by the cap"
+touch "$T/rel.1"
+waitfor "[ -e '$T/st.3' ]" && ok "...and that --long job starts when one of the lane's two ends" || bad "the queued --long job never started after a finish"
+reset
+# 9. a --long unit counts as a running unit: one heavy + one long running = two, so a third (small) waits
+J 1; CLS="--long" J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" && ok "a heavy and a long unit of one lane run together" || bad "heavy+long did not start"
+CLS="--small" J 3
+neg 3 && ok "the cap counts the long class: heavy + long running, a third (small) unit is queued" || bad "third ran beside heavy+long"
+reset
+
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]
