@@ -389,20 +389,46 @@ CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" python3 -I "$D" "$
 hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; kill -HUP "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
 eq "(8b) TERM then HUP: ends by the first, TERM (143)" "$rc8" "143"
 [ -s "$S" ] && grep -q "$N" "$S" && pass "(8b) and the state is saved" || fail "(8b) TERM then HUP lost the save"
+# (8c) a TERM while held INSIDE the save (temp written, not yet renamed): the save completes, then 143
+reset; rm -f "$TMP/go8"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+for _ in $(seq 1 200); do ls "$S".tmp.* >/dev/null 2>&1 && break; sleep 0.05; done
+kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
+eq "(8c) a TERM inside the save: still ends by it (143)" "$rc8" "143"
+[ -s "$S" ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(8c) and the save completed (renamed, no temp left)" || fail "(8c) a TERM inside the save lost it"
+# (8d) the shutdown window: the save is done and a TERM is pending; a HUP that lands before the process ends must not
+# replace it (CHECK_FAIL_HOLD_BEFORE_DIE=<file> holds right there)
+reset; rm -f "$TMP/go8" "$TMP/go8d"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" CHECK_FAIL_HOLD_BEFORE_DIE="$TMP/go8d" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"
+for _ in $(seq 1 200); do grep -q "$N" "$S" 2>/dev/null && break; sleep 0.05; done; sleep 0.2
+kill -HUP "$bp" 2>/dev/null; sleep 0.3; : > "$TMP/go8d"; wait "$bp"; rc8=$?
+eq "(8d) a HUP in the shutdown window does not replace the pending TERM (143, not 129)" "$rc8" "143"
 # (9) the sweep at start removes THIS host's temp files whose writer is gone and that are older than the age floor
 # (10 min; CHECK_FAIL_SWEEP_MIN_AGE in test mode), and old-format <state>.tmp.<pid> files the same way. Kept: another
 # host's file (its pid means nothing here: a shared or NFS state dir), a file younger than the floor, a live pid's file,
 # a name that is not a temp file of ours.
-H=$(python3 -I -c 'import re, socket; print(re.sub(r"[^A-Za-z0-9-]", "_", socket.gethostname().split(".")[0]) or "host")')
+H=$(python3 -I "$D" --host-id </dev/null 2>/dev/null)
 reset; sh -c 'exit 0' & dp=$!; wait "$dp"
 for f in "$S.tmp.$H.$dp" "$S.tmp.$dp" "$S.tmp.other-host.$dp" "$S.tmp.$H.$$" "$S.tmp.abc"; do : > "$f"; touch -d '-20 minutes' "$f"; done
 : > "$S.tmp.$H.1$dp"; sh -c 'exit 0' & dq=$!; wait "$dq"; mv "$S.tmp.$H.1$dp" "$S.tmp.$H.$dq"   # young (now), writer gone
 L 1 $N ok fine | feed >/dev/null
-[ ! -e "$S.tmp.$H.$dp" ] && pass "(9) this host's old temp file of a gone writer is swept" || fail "(9) this host's old dead-writer temp file stayed"
-[ ! -e "$S.tmp.$dp" ] && pass "(9) an old-format old temp file of a gone writer is swept" || fail "(9) the old-format dead-writer temp file stayed"
+[ -n "$H" ] && [ ! -e "$S.tmp.$H.$dp" ] && pass "(9) this host's old temp file of a gone writer is swept" || fail "(9) this host's old dead-writer temp file stayed (host id [$H])"
+[ -e "$S.tmp.$dp" ] && pass "(9) an old-format temp file (no host in its name) is never swept: a live writer elsewhere cannot be ruled out" || fail "(9) the old-format temp file was removed"
+grep -q '1 old-format temp file' "$TMP/err" && pass "(9) and one stderr line counts the old-format files" || fail "(9) no line counting the old-format files (err: $(head -c 200 "$TMP/err"))"
 [ -e "$S.tmp.other-host.$dp" ] && pass "(9) another host's temp file is kept (a pid probed here says nothing about it)" || fail "(9) another host's temp file was removed"
 [ -e "$S.tmp.$H.$dq" ] && pass "(9) a temp file younger than the age floor is kept" || fail "(9) a young temp file was removed"
 [ -e "$S.tmp.$H.$$" ] && [ -e "$S.tmp.abc" ] && pass "(9) a live pid's temp file and a non-pid name are kept" || fail "(9) a live pid's or a non-pid temp file was removed"
+# (9c) the host id in a temp file's name: a short hash of /etc/machine-id, else of the FULL host name; distinct values
+# never collapse (seams, test mode: CHECK_FAIL_MACHINE_ID_FILE, CHECK_FAIL_HOSTNAME)
+hid() { env CHECK_FAIL_TEST_MODE=1 "$@" timeout 10 python3 -I "$D" --host-id </dev/null 2>/dev/null; }
+printf 'aaaa1111\n' > "$TMP/mid1"; printf 'aaaa2222\n' > "$TMP/mid2"
+i1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/mid1"); i2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/mid2")
+[[ "$i1" =~ ^[0-9a-f]{16}$ ]] && [ "$i1" != "$i2" ] && pass "(9c) two machine ids give two host ids (16 hex)" || fail "(9c) machine ids: [$i1] [$i2]"
+j1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=worker.example-a); j2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=worker.example-b)
+[[ "$j1" =~ ^[0-9a-f]{16}$ ]] && [ "$j1" != "$j2" ] && pass "(9c) no machine id: the full host name decides (worker.example-a and -b differ)" || fail "(9c) host names: [$j1] [$j2]"
+k1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=a_b); k2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=a-b)
+[ -n "$k1" ] && [ "$k1" != "$k2" ] && pass "(9c) names that one sanitizer would fold together (a_b, a-b) stay distinct" || fail "(9c) a_b/a-b: [$k1] [$k2]"
 # (9b) a REAL concurrent writer: A holds inside its save (its temp file written, not yet renamed; CHECK_FAIL_HOLD_IN_SAVE),
 # B starts with the age floor at 0 and sweeps; A's file must survive and A must finish its save
 reset; rm -f "$TMP/go9"

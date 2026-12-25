@@ -48,6 +48,7 @@ is saved fine but cannot be read back (an odd umask) is replaced, for decisions,
 Test seams (only with CHECK_FAIL_TEST_MODE=1): CHECK_FAIL_FAULT_AFTER_PRINT=1 exits between print and save;
 CHECK_FAIL_HOLD_AFTER_PRINT=<file> waits there until <file> exists (30 s at most: a signal lands between print and
 save); CHECK_FAIL_HOLD_IN_SAVE=<file> waits the same way inside save(), the temp file written and not yet renamed;
+CHECK_FAIL_HOLD_BEFORE_DIE=<file> waits after the save, before a pending signal ends the process;
 CHECK_FAIL_FAULT_LOCK=1 makes the lock call fail.
 """
 import datetime, errno, fcntl, hashlib, json, os, re, signal, socket, sys, time
@@ -286,6 +287,7 @@ def handle(path, lockf, line):
         if locked:
             fcntl.flock(lockf, fcntl.LOCK_UN)
         _busy = False
+        _hold('CHECK_FAIL_HOLD_BEFORE_DIE')     # test seam: the shutdown window
         if _deferred is not None:
             _die(_deferred)
 
