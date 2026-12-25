@@ -41,8 +41,9 @@
 #   it, and the object says so (reason "signal:TERM" and so on; ok false). Without --json no trap is set: nothing changes.
 #   Invalid UTF-8 in a name or a title cannot be kept in a JSON string: jq normalises it to U+FFFD.
 #   A signal: verdict "unknown" (the checks were not all judged).
-#   A signal while the object is being built is recorded, never an exit inside the EXIT trap: the object is built again
-#   with it, printed, and the script exits 128+n. A closed stdout or SIGPIPE: no object can be delivered (no object
+#   A signal while the object is being built is recorded (the first one wins), never an exit inside the EXIT trap: the
+#   object is built again with it, printed, and the script exits 128+n. From the last look at that record to the exit,
+#   TERM/HUP/INT are ignored (the publication boundary): one arriving then changes nothing. A closed stdout or SIGPIPE: no object can be delivered (no object
 #   means unknown, as after SIGKILL).
 #
 # IGNORED CHECKS: external review apps that may never reach a conclusion are not
@@ -85,10 +86,14 @@ gate_obj() {   # the object for exit status $1, on stdout
 }
 gate_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3)
   local rc=$1 obj
-  # TERM/HUP/INT while the object is built are only recorded (xreview r3): an exit here would print nothing. With one
-  # recorded (and none before), the object is built again with it and the script exits 128+n; else its own status.
-  SIG2=""; trap 'SIG2=TERM' TERM; trap 'SIG2=HUP' HUP; trap 'SIG2=INT' INT
+  # TERM/HUP/INT while the object is built are only recorded, the first one wins (xreview r3, r4): an exit here would
+  # print nothing. Then the publication boundary: all three are IGNORED from before the last look at the record until
+  # the exit (children inherit that, so a signal to the whole group cannot kill the rebuild's jq either). A signal
+  # recorded before the boundary (and none before the emitter) rebuilds the object with it and exits 128+n; one after
+  # it is ignored by design: the object then printed is the one the run's state gave at the boundary.
+  SIG2=""; trap '[ -n "$SIG2" ] || SIG2=TERM' TERM; trap '[ -n "$SIG2" ] || SIG2=HUP' HUP; trap '[ -n "$SIG2" ] || SIG2=INT' INT
   obj=$(gate_obj "$rc")
+  trap '' TERM HUP INT
   if [ -n "$SIG2" ] && [ -z "$SIG" ]; then SIG=$SIG2; case "$SIG2" in TERM) rc=143 ;; HUP) rc=129 ;; *) rc=130 ;; esac; obj=$(gate_obj "$rc"); fi
   printf '%s\n' "$obj" >&3
   exit "$rc"

@@ -69,11 +69,14 @@
 #   "merged": true once GitHub's answer said merged, null when that is unknown, false otherwise. A signal while the
 #   merge call is out (from just before the PUT until its answer is judged): outcome "unknown", merged null, reason
 #   "interrupted_during_merge" (it may or may not have merged: read the PR). A signal during the gate: gate "unknown".
-#   A signal after GitHub answered merged: outcome "merged", ok false, the signal's reason. "merged" is false only on
-#   GitHub's own answer (a 200 saying merged false, or a refusal with its HTTP 4xx status); a merge call killed or
-#   failed with no answer gives outcome "unknown", merged null, reason "merge_result_unknown" (exit 3 as before).
-#   A signal while the object is being built is recorded, never an exit inside the EXIT trap: the object is built again
-#   with it, printed, and the script exits 128+n. A closed stdout or SIGPIPE: no object can be delivered (no object
+#   A signal after GitHub answered merged: outcome "merged", ok false, the signal's reason. With --json the merge call
+#   adds -i (the status line), and its answer is judged by type: merged true = HTTP 200 and the boolean true; merged
+#   false = HTTP 200 and the boolean false, or a 405, 409 or 422 refusal; anything else (a 202, a 5xx, no answer, a
+#   merged that is missing or a string) gives outcome "unknown", merged null, reason "merge_result_unknown", ok false.
+#   The exit code and the human lines stay main's (a 202 or a string "true" still exits 0 as main does).
+#   A signal while the object is being built is recorded (the first one wins), never an exit inside the EXIT trap: the
+#   object is built again with it, printed, and the script exits 128+n. From the last look at that record to the exit,
+#   TERM/HUP/INT are ignored (the publication boundary): one arriving then changes nothing. A closed stdout or SIGPIPE: no object can be delivered (no object
 #   means unknown, as after SIGKILL).
 #
 # EXIT CODES
@@ -119,7 +122,7 @@ merge_obj() {   # the object for exit status $1, on stdout
           --arg st "$st" --arg g "$GSTATE" --arg grc "$grc" --arg nb "$newsha" --arg del "$DELETED" --arg m "$MERGED" '
         def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then tonumber else null end;
         def untsv: gsub("\\\\(?<c>[tnr\\\\])"; {"t": "\t", "n": "\n", "r": "\r", "\\": "\\"}[.c]);
-        {tool: "pr-merge", ok: ($rc == 0), outcome: $o, reason: ($r | s), exit_code: $rc, repo: ($repo | s), pr: ($pr | n),
+        {tool: "pr-merge", ok: ($rc == 0 and $o != "unknown"), outcome: $o, reason: ($r | s), exit_code: $rc, repo: ($repo | s), pr: ($pr | n),
          title: ($title | untsv | s), sha: ($sha | s), base: ($base | untsv | s), branch: ($branch | untsv | s), method: $method, dry_run: ($dry == 1),
          stamp: ($st | s), gate: ($g | s), gate_exit: ($grc | n), new_base_sha: ($nb | s),
          branch_deleted: (if $del == "" then null else $del == "true" end),
@@ -129,10 +132,14 @@ merge_obj() {   # the object for exit status $1, on stdout
 }
 merge_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3)
   local rc=$1 obj
-  # TERM/HUP/INT while the object is built are only recorded (xreview r3): an exit here would print nothing. With one
-  # recorded (and none before), the object is built again with it and the script exits 128+n; else its own status.
-  SIG2=""; trap 'SIG2=TERM' TERM; trap 'SIG2=HUP' HUP; trap 'SIG2=INT' INT
+  # TERM/HUP/INT while the object is built are only recorded, the first one wins (xreview r3, r4): an exit here would
+  # print nothing. Then the publication boundary: all three are IGNORED from before the last look at the record until
+  # the exit (children inherit that, so a signal to the whole group cannot kill the rebuild's jq either). A signal
+  # recorded before the boundary (and none before the emitter) rebuilds the object with it and exits 128+n; one after
+  # it is ignored by design: the object then printed is the one the run's state gave at the boundary.
+  SIG2=""; trap '[ -n "$SIG2" ] || SIG2=TERM' TERM; trap '[ -n "$SIG2" ] || SIG2=HUP' HUP; trap '[ -n "$SIG2" ] || SIG2=INT' INT
   obj=$(merge_obj "$rc")
+  trap '' TERM HUP INT
   if [ -n "$SIG2" ] && [ -z "$SIG" ]; then SIG=$SIG2; case "$SIG2" in TERM) rc=143 ;; HUP) rc=129 ;; *) rc=130 ;; esac; obj=$(merge_obj "$rc"); fi
   printf '%s\n' "$obj" >&3
   exit "$rc"
@@ -335,23 +342,48 @@ fi
 # stderr apart from stdout, so a warning on stderr cannot stand in front of the answer
 merr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { R=merge_rejected; echo "NOT MERGED: cannot make a temp file for the merge answer" >&2; exit 3; }
 INFLIGHT=merge   # from here until the answer is judged, a signal leaves the merge unknown (--json)
-mout=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
-  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>"$merr_f")
-mrc=$?
+mstat=""; mtyped=""
+if [ "$JSON" = 1 ]; then
+  # --json: the status line and the raw body as well (gh api -i), so the answer is judged by its HTTP status and its
+  # typed merged field (xreview r4 on #519), never by a TSV field or a substring of stderr. The decision, the exit and
+  # the human lines are main's: mout is the same TSV (the raw body on a refusal, as gh prints it), mrc gh's exit.
+  mraw=$("$GH" api -i -X PUT "repos/$repo/pulls/$pr/merge" \
+    -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" 2>"$merr_f")
+  mrc=$?
+  mraw=${mraw//$'\r'/}
+  [[ "${mraw%%$'\n'*}" =~ ^HTTP/[0-9.]+\ ([0-9][0-9][0-9])(\ |$) ]] && mstat=${BASH_REMATCH[1]}
+  mbody=$(printf '%s\n' "$mraw" | awk 'b { print } !b && $0 == "" { b = 1 }')
+  mtyped=$(printf '%s' "$mbody" | jq -r 'if (.merged | type) == "boolean" then (.merged | tostring) else "other" end' 2>/dev/null) || mtyped=other
+  if [ "$mrc" -eq 0 ]; then mout=$(printf '%s' "$mbody" | jq -r '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>/dev/null) || mout=""
+  else mout=$mbody; fi
+else
+  mout=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
+    -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>"$merr_f")
+  mrc=$?
+fi
+# the answer's class (--json): merged = HTTP 200 and the boolean true; refused = HTTP 200 and the boolean false, or one
+# of GitHub's refusals for this call (405 not mergeable, 409 the head moved, 422 invalid); anything else (202, 5xx, no
+# status, merged missing or not a boolean) is unknown: it may have merged
+mclass() {
+  if [ "$mstat" = 200 ] && [ "$mtyped" = true ]; then echo merged
+  elif { [ "$mstat" = 200 ] && [ "$mtyped" = false ]; } || [[ "$mstat" =~ ^(405|409|422)$ ]]; then echo refused
+  else echo unknown; fi
+}
 merr=$(cat "$merr_f" 2>/dev/null); rm -f "$merr_f"
 mline=${mout%%$'\n'*}
 if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
-  # only GitHub's own answer means "not merged": a 200 that says merged false, or a refusal with its HTTP 4xx status. A
-  # call killed or failed with no answer may have merged on the server: unknown (--json; exit 3 all the same)
-  if { [ "$mrc" -eq 0 ] && [ "${mline%%$'\t'*}" = false ]; } || grep -qE '\(HTTP 4[0-9][0-9]\)' <<< "$merr"; then R=merge_rejected
-  else R=merge_result_unknown; MERGED=""; fi
+  # only GitHub's own typed answer means "not merged" (mclass); a call killed or failed with no answer, or any other
+  # answer, may have merged on the server: unknown (--json; exit 3 all the same)
+  if [ "$(mclass)" = refused ]; then R=merge_rejected; else R=merge_result_unknown; MERGED=""; fi
   INFLIGHT=""
   echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2
   said=$(printf '%s\n%s\n' "$mout" "$merr" | tr '\t' ' ' | grep -v '^[[:space:]]*$' | head -n 6 | cut -c1-300)
   printf '%s\n' "${said:-(nothing)}" | sed 's/^/  /' >&2
   exit 3
 fi
-MERGED=true; INFLIGHT=""
+# main's decision stands (exit 0, the MERGED line); --json says merged only on HTTP 200 and the boolean true
+if [ "$JSON" = 1 ] && [ "$(mclass)" != merged ]; then R=merge_result_unknown; MERGED=""; else MERGED=true; fi
+INFLIGHT=""
 msha=${mline##*$'\t'}   # the merge commit GitHub created: its own answer (a merged:true reply without one posts nothing)
 
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
