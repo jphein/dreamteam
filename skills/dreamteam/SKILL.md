@@ -624,6 +624,17 @@ These belong in every agent prompt and have prevented the failure mode when foll
 2. **`git worktree list` verification** before any edit on every turn.
 3. **No `git branch -m`, no `git checkout` of another branch, no `git worktree` commands** — only the orchestrator runs those.
 4. **STOP-and-escalate on unexpected branch state** — branches "disappearing" or HEAD shifting unexpectedly means a sibling is colliding; do not try to fix locally.
+5. **A clone goes to a path that does not exist yet** — every lane shares `~/srv/wt`, so a name one lane expects is
+   often another's. Name it for the job (`<repo>-<row8>`, `gate-<job>-<sha7>`) and check first: `[ -e "$p" ] && exit 1`;
+   never `rm -rf <path> && git clone` (a gate did that on 2026-12-02 and deleted another lane's worktree of the same
+   name; TOOLING-FRICTION 2026-12-02 10:13).
+6. **Look at a tree before deleting it** — `ls` it and `git -C <path> status`;
+   a `.git` that is a file is someone's worktree, so stop. Remove only the exact paths you created this task; a dir you `cd` into is not yours. A post-merge
+   align switched a lane's clone under a subagent's uncommitted work (2026-12-05 09:47): align only your own clone, and
+   give a subagent its own `git worktree add`, never your clone.
+
+Mechanism: none yet (2026-12-25; candidate: a PreToolUse refusal of `rm -rf` under `~/srv/wt` when the target's `.git`
+is a worktree gitdir file).
 
 > **Now backed by a hook (issue #5):** `worktree-guard.sh` (PreToolUse `Edit|Write`) fires
 > *inside* each teammate session and — **only** for a `.claude/worktrees/…` cwd — `exit 2`-blocks
