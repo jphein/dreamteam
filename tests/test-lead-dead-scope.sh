@@ -128,8 +128,9 @@ reset; held active 7777; wd >/dev/null; out=$(wd)
   && ok "a pid with no /proc entry (owner unknown): not moved, not stopped, named, no shell error" || bad "unknown owner: $out"
 
 reset; held active 4242 6161; wd >/dev/null; out=$(wd)
-[ "$(calls)" = 0 ] && ! stopped && grep -q 'a Claude runs in' <<<"$out" && grep -q '6161(claude' <<<"$out" \
-  && ok "a Claude in the scope (the lead on an id the record does not name yet): nothing moved, nothing stopped, named" || bad "claude in scope: $out"
+[ "$(calls)" = 0 ] && ! stopped && [ ! -e "$T/killed.log" ] && ! grep -q 'relaunches already' <<<"$out" \
+  && grep -q '^CHECK lead-liveness fail · .*a Claude runs in .*6161(claude, uid [0-9]*).*nothing killed, nothing relaunched' <<<"$out" \
+  && ok "a Claude in the scope (the lead on an id the record does not name yet): a fail line naming it, nothing moved, stopped, killed or relaunched" || bad "claude in scope: $out"
 
 # ── a scope that is loaded but not active is held too ───────────────────────────────────────────────────────────
 reset; held failed 4242
