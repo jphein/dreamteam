@@ -1242,6 +1242,9 @@ touch "$T/rel21j"; wait $BG $B2 2>/dev/null; BG=""
 # 22. --priority WHY: the NEXT slot after the current job (never a preemption), one slot at a time, logged with who
 # and why; the lead's own runs (HEAVY_RUN_LEADS, else config.json .flow.leads) give any reason, a lane's must quote the
 # lead's word with its time (lead HH:MM: "..."). A convention with a log, not an authorization boundary.
+# no gate host in sections 22-25: main refuses a perturb-named command on one (its default list names real hosts), and
+# these sections run such names, so the result must not depend on which host runs the suite
+export HEAVY_RUN_HOSTS="no-gate-here"
 export HEAVY_RUN_LEADS="lead-x"
 PL="$T/lock.priority.log"; rm -f -- "$PL"
 # 22a. order: a holder, then a normal waiter, then a priority waiter: the priority one runs second, the normal one third
@@ -1585,6 +1588,7 @@ touch "$T/go25-1"; waitfor "[ -s '$T/ord25' ]" || bad "25a: nothing took the fre
 touch "$T/go25-2"; wait $B1 $BG $Wb $Wn $Wp; BG=""
 [ "$(tr '\n' ' ' < "$T/ord25")" = "priority normal bulk " ] && ok "25a: then normal, then bulk" || bad "25a order run: [$(tr '\n' ' ' < "$T/ord25")]"
 unset HEAVY_RUN_LEADS
+unset HEAVY_RUN_HOSTS
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
