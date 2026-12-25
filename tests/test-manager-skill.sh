@@ -109,6 +109,13 @@ present 'a `.git` that is a file is someone'"'"'s worktree'        "clones: a wo
 present 'align only your own clone'                                "clones: align only your own clone"
 present 'Mechanism: none yet \(2026-12-25; candidate: a PreToolUse refusal of `rm -rf`' "clones: the rule names its mechanism state"
 
+# ── Message delivery between tool rounds (TOOLING-FRICTION 2026-11-13 13:2x and 2026-12-04 10:5x) ──────────────────
+present '^### Messages land between tool rounds'                  "delivery: the section exists"
+present 'conditions go in the spawn prompt'                        "delivery: conditions are sent before spawning, not after"
+present 'long wait runs in the background'                         "delivery: a teammate's long wait is backgrounded so its mailbox drains"
+present 'never blocks more than about 60 s in one foreground call' "delivery: the lead's foreground cap (JP's mid-turn lines)"
+present 'Mechanism: none yet \(2026-12-25'                         "delivery: the rule names its mechanism state"
+
 echo ""
 echo "test-manager-skill: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

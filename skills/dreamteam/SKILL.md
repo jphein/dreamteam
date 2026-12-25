@@ -464,6 +464,23 @@ who's alive, the other says what each was doing.
    if the orchestrator wrote the post-completion save (see § MemPalace Integration §
    post-completion save) — that index-card entry is what makes the team findable.
 
+### Messages land between tool rounds
+
+A message reaches an agent only between its tool calls: a teammate in a long call (a build, a mutation sweep, a deploy
+watch) reads it at its next tool round, and JP's mid-turn line reaches the lead only with the lead's next tool result.
+Measured twice: deploy conditions reached a fixer 30 min late, after both merges (TOOLING-FRICTION 2026-11-13 13:2x),
+and JP's "where is this form?" reached the lead 37 min late, after the work it would have stopped (2026-12-04 10:5x).
+So:
+- **The conditions go in the spawn prompt**, never in a message after the spawn: the order, the cleanup, the deploy
+  conditions, the scratch rules.
+- **A teammate's long wait runs in the background** (`run_in_background`, or a Monitor on its output) and the teammate
+  returns to its loop, so its mailbox drains between steps.
+- **The lead never blocks more than about 60 s in one foreground call**: a longer run goes to the background, and the
+  lead reads its queue (plan-chat, raven, teammates) at each wake.
+
+Mechanism: none yet (2026-12-25; candidate: a hook that stamps "delivered at" beside "sent at" so the lag shows in the
+transcript).
+
 ### Pane visibility — check before escalating
 
 **Before concluding an agent is stuck or ignoring SendMessage, read its pane.** A
