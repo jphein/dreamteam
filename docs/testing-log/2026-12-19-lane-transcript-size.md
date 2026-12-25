@@ -92,3 +92,8 @@ The section's command block passes `bash -n`.
 - `rotation_retire` reads each judged pane's pid and start time again before killing it, the kill is guarded by the tmux
   server, and a session that still has panes afterwards is an incomplete retirement (rc 1) for every caller.
 - Step 9's block is now run by the suite, with `systemctl` stubbed.
+
+## After review round 5
+
+- The kill's server-side condition also needs the window to be in no other session (`window_linked` 0), so a link made
+  after the reads refuses. The start-time parser has its own test with spaces and parentheses in the command name.

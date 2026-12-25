@@ -354,7 +354,8 @@ a judged pane changed, and says `incomplete retirement` when the session still h
 is reported retired, the temporary record is kept and the watchdog's off switch stays on. Look at every pane
 (`tmux list-panes -s -t =lead-next`), end them by hand once seen, then `bash scripts/lane-registry.sh forget
 lead-next` and `rm -f -- "$STATE/lead-rotation.ack" "$STATE/lead-watchdog.off"`. A process replaced inside a pane,
-with no respawn, in the milliseconds between its last check and the kill is not caught.
+with no respawn, between its last check and the kill (typically milliseconds, potentially longer under contention) is
+not caught. A respawn, or a window another session links in, is refused by tmux itself in the kill.
 
 ## What this procedure does not have yet
 

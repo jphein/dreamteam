@@ -76,9 +76,10 @@ _rotation_judged() { local w; w=$(pane_claude "$1") || return 1; echo "$w $(_rot
 # looked at first. A live pane other than :0.0, a pane another session also holds, or a :0.0 that does not run the
 # expected id (an empty one expects no Claude) refuses and kills nothing. For each judged pane the pid and start time
 # are recorded (and the judged Claude's), and read again before the first kill and before each one: any change,
-# a dead pane come back included, refuses. The kill itself is guarded by the tmux server (pid and dead unchanged in the
-# same command), so a respawn cannot slip in. What remains: a process replaced INSIDE a pane, with no respawn, between
-# the last read and the kill (two tmux calls, milliseconds).
+# a dead pane come back included, refuses. The kill itself is guarded by the tmux server: in the same command the pane
+# must still be of this session, with the same pid and dead state, in a window no other session holds. So a respawn or
+# a late link cannot slip in. What cannot be closed: a process replaced INSIDE a pane, with no respawn, between the
+# last read and the kill (two tmux calls: typically milliseconds, potentially longer under contention).
 # rc 0: retired (the session is gone), or there was no such session. rc 1: refused, or "incomplete retirement": the
 # session still has panes. A caller forgets, removes and reports nothing on rc 1.
 rotation_retire() {
@@ -112,7 +113,7 @@ rotation_retire() {
   for i in "${!ids[@]}"; do
     _rotation_unchanged "$i" || { echo "rotation_retire: incomplete retirement: pane ${ids[$i]} of $s changed since it was judged" >&2; return 1; }
     read -r _ _ id pid dead <<<"${seen[$i]%|*}"
-    rotation_tmux if-shell -F -t "$id" "#{&&:#{==:#{session_name},$s},#{&&:#{==:#{pane_pid},$pid},#{==:#{pane_dead},$dead}}}" "kill-pane -t $id" \
+    rotation_tmux if-shell -F -t "$id" "#{&&:#{==:#{session_name},$s},#{&&:#{==:#{pane_pid},$pid},#{&&:#{==:#{pane_dead},$dead},#{==:#{window_linked},0}}}}" "kill-pane -t $id" \
       || { echo "rotation_retire: incomplete retirement: pane $id of $s could not be killed" >&2; return 1; }
   done
   if listing=$(rotation_tmux list-panes -a -F "$_ROTATION_PANES" 2>&1); then

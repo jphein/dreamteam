@@ -192,8 +192,9 @@ process with no readable session: look at it (`tmux capture-pane -p -t "$LANE-ne
 (`tmux list-panes -s -t "=$LANE-next"`). It also refuses when a judged pane changed, and says `incomplete
 retirement` when the session still has panes afterwards. Either way nothing is reported retired and the temporary
 record is kept: look at the panes, end them by hand once seen, then `bash scripts/lane-registry.sh forget
-"$LANE-next"` and `rm -f -- "$ACK"`. A process replaced inside a pane, with no respawn, in the milliseconds between
-its last check and the kill is not caught.
+"$LANE-next"` and `rm -f -- "$ACK"`. A process replaced inside a pane, with no respawn, between its last check and the
+kill (typically milliseconds, potentially longer under contention) is not caught. A respawn, or a window another
+session links in, is refused by tmux itself in the kill.
 
 ## What this procedure does not have yet
 
