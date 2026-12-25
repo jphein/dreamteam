@@ -10,7 +10,8 @@
 # One flock on one path per host (HEAVY_RUN_LOCK, default ~/.cache/heavy-job.lock). Free: CMD runs at once. Held:
 # it says who holds it (lane, host, pid, start time, working dir, command), waits up to SECS (default 2700 = 45 min;
 # 0 = do not wait), and says again whenever the holder changes. Not acquired in time: exit 75, CMD never ran.
-# Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
+# A --small job stopped at its 900 s cap: exit 76 (see LONG CLASS AND THE 15-MIN RULE); the hold cap of a heavy job
+# leaves timeout's own 124 (137). Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
 # (LOCK.queue/, below): a run never takes the lock while an earlier live run is still waiting for it. A heavy-run
 # older than the queue still shares the lock (one job at a time holds) but does not wait its turn.
 #
@@ -117,10 +118,14 @@
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
 #   ~/.cache/heavy-long.lock), so a long job never takes the small slot and a small job never waits on it. --small and
-#   --long together are 22. A small job past HEAVY_RUN_SMALL_WARN seconds (default 900; 0 = no warn) is warned once in
-#   its own log, and its holder line carries `long-after=HH:MM`, so every waiting line says when it passes the mark. It
-#   is a warn, never a stop: the job runs on. The wrapper itself keeps the mark (one sleep it waits on beside the job;
-#   bash 5.1+ for wait -n -p, else the job runs with no mark, said).
+#   --long together are 22.
+#   THE CAP (Flow d573fa5a, 2026-12-25: long --small runs held the one slot until queued jobs ran out of --wait): a
+#   small job is stopped 900 s after it STARTS (the queue wait does not count), by the same `timeout -k 30` inside the
+#   run that bounds a heavy hold, attached or detached, never from outside. Exit 76 and one line: resubmit without
+#   --small. HEAVY_RUN_SMALL_CAP may only lower it (the tests); no variable lifts or raises it.
+#   THE MARK: the holder line carries `long-after=HH:MM` (HEAVY_RUN_SMALL_WARN seconds, default 900; 0 = no mark), so
+#   every waiting line says when it passes; a mark under 900 s is also warned once in the job's own log. The wrapper
+#   keeps the mark (one sleep it waits on beside the job; bash 5.1+ for wait -n -p, else no mark, said).
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -1021,8 +1026,8 @@ HOLDER="$(slotlock "$SLOT").holder"
 HOLDMAX=0
 if [ "$CLASS" = heavy ]; then HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=3600; HOLDMAX=$((10#$HOLDMAX)); fi
 capw=""; [ "$HOLDMAX" = 0 ] || capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"
-SWARN=0   # the 15-min rule for the small slot (see the header): a warn, never a stop
-if [ "$CLASS" = small ]; then SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
+SWARN=0; SCAP=0   # the 15-min rule for the small slot (see the header): the mark, and the cap
+if [ "$CLASS" = small ]; then SCAP=${HEAVY_RUN_SMALL_CAP:-900}; { [[ "$SCAP" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$SCAP" -le 900 ]; } || SCAP=900; SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
 if [ "$SWARN" != 0 ] && ! { [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSINFO[0]}" = 5 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; }; then
   echo "heavy-run: bash $(clean "$BASH_VERSION" 32) has no wait -n -p (5.1+): no 15-min warn for this job" >&2; SWARN=0
 fi
@@ -1049,6 +1054,7 @@ if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
+[ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
   env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- {clk}>&- <&0 &
@@ -1068,7 +1074,7 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
   if [ -n "$spid" ]; then wait -n -p dp "$jp" "$spid"; w=$?; else wait "$jp"; w=$?; fi
   if [ -n "$spid" ] && [ "${dp:-}" = "$spid" ]; then   # a signal leaves dp unset (bash), so ${dp:-}
     spid=""
-    echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
+    [ "$SWARN" -ge "$SCAP" ] || echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
     continue
   fi
   # 127 from a wait AFTER the job was reaped (a signal ended the wait that collected it) is wait's own "no such job":
@@ -1082,6 +1088,9 @@ done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
+fi
+if [ "$SCAP" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$SCAP" ]; then
+  echo "heavy-run: stopped at the --small cap (${SCAP}s; the 15-min rule): resubmit without --small (--long on this host, or as a heavy job)" >&2; r=76
 fi
 if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
   for a in "${ARTS[@]}"; do
