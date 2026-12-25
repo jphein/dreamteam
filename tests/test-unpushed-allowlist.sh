@@ -423,6 +423,11 @@ for badsel in "1 2junk" "0" "01" "3" "-1" "1,2" "+1"; do
   ( export PERTURB_ONLY="$badsel"; runner ); rc=$?
   [ "$rc" = 2 ] && grep -q "refused, nothing was run" "$T/rn.out" && ! grep -q "baseline green" "$T/rn.out" && ok || bad "runner control: PERTURB_ONLY='$badsel' was not refused before any suite ran (rc $rc): $(tail -2 "$T/rn.out")"
 done
+# a glob is text, not file names: from a directory holding only files named 1 and 2, '*' must be refused, with no suite invoked
+mkdir -p "$T/numcwd" && : > "$T/numcwd/1" && : > "$T/numcwd/2"; printf '#!/bin/sh\necho ran >> "%s/suite.ran"\nexit 0\n' "$T" > "$RT/tests/test-unpushed-commits.sh"; rm -f "${T:?}/suite.ran"
+( export PERTURB_ONLY='*'; cd "$T/numcwd" && TMPDIR="$T" timeout 60 bash "$RT/tests/perturb-unpushed-allowlist.sh" > "$T/rn.out" 2>&1 ); rc=$?
+[ "$rc" = 2 ] && grep -q "refused, nothing was run" "$T/rn.out" && [ ! -e "$T/suite.ran" ] && ok || bad "runner control: PERTURB_ONLY='*' in a numeric-only cwd was not refused with no suite run (rc $rc, suite ran: $([ -e "$T/suite.ran" ] && echo yes || echo no)): $(tail -2 "$T/rn.out")"
+printf '#!/bin/sh\nexit 0\n' > "$RT/tests/test-unpushed-commits.sh"
 ( export PERTURB_ONLY="1 2" STUB_BASE_RC=1; runner ); rc=$?
 [ "$rc" = 1 ] && grep -q "BASELINE NOT GREEN" "$T/rn.out" && ! grep -q "^red " "$T/rn.out" && ok || bad "runner control: a red baseline did not abort (rc $rc): $(tail -2 "$T/rn.out")"
 rm -rf "${RT:?}"

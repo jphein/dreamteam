@@ -21,12 +21,15 @@ suites() {  # suites <script-root> <outprefix>  -> sets sa sb sc
 # checked BEFORE any suite runs; then the ids are de-duplicated exactly. "76junk", "0", "077" or an id past the last mutant is refused.
 if [ -n "${PERTURB_ONLY:-}" ]; then
   total=$(grep -c '^mut ' "${BASH_SOURCE[0]}")
-  for tok in $PERTURB_ONLY; do
+  set -f   # no globbing: a token like '*' is judged as the text it is, never expanded to file names in the cwd
+  read -ra _ids <<< "$PERTURB_ONLY"
+  for tok in "${_ids[@]}"; do
     case "$tok" in ''|*[!0-9]*|0*) echo "PERTURB_ONLY: '$tok' is not a canonical positive mutant number: refused, nothing was run"; exit 2 ;; esac
     [ "$tok" -le "$total" ] || { echo "PERTURB_ONLY: $tok is past the last mutant ($total): refused, nothing was run"; exit 2; }
   done
-  PERTURB_ONLY=$(printf '%s\n' $PERTURB_ONLY | sort -un | tr '\n' ' '); PERTURB_ONLY=${PERTURB_ONLY% }
-  [ -n "$PERTURB_ONLY" ] || { echo "PERTURB_ONLY holds no mutant number: refused, nothing was run"; exit 2; }
+  [ "${#_ids[@]}" -gt 0 ] || { echo "PERTURB_ONLY holds no mutant number: refused, nothing was run"; exit 2; }
+  PERTURB_ONLY=$(printf '%s\n' "${_ids[@]}" | sort -un | tr '\n' ' '); PERTURB_ONLY=${PERTURB_ONLY% }
+  set +f
 fi
 # A SELECTED run (PERTURB_ONLY set) is an acceptance check only if the unmutated suites are green first: mut() calls any
 # non-zero suite a kill, so a red baseline would make every mutant look red. Whole-run mode keeps its old behaviour.

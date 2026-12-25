@@ -199,3 +199,14 @@ the 2026-12-17 file and have shifted since.)
 - **Remaining pipe-to-grep checks.** The last `printf '%s' "$out" | grep -q "tab or newline"` and the `status | grep -q "refused"`
   in the control-character loop are here-strings now; the only pipes into grep left in the file are `grep -c` counts (no early exit).
 - Suite: 111 before, 122 passed, 0 failed after. Still not run: the 12-mutant acceptance subset, the bundle and commits suites.
+
+## Review round 5 (xreview on 5a50075: MERGE-AFTER-FIXES, one item)
+
+- **Glob expansion before validation.** `for tok in $PERTURB_ONLY` and the unquoted `sort -un` pipe expanded a token such as `*` to
+  the file names in the current directory, so `PERTURB_ONLY='*'` run from a directory holding only a file named `1` passed as id 1.
+  The runner now turns globbing off (`set -f`), splits the value into an array with `read -ra`, validates the quoted elements and
+  de-duplicates those.
+- **Control** (`tests/test-unpushed-allowlist.sh`, the runner-control section): `PERTURB_ONLY='*'` from a directory holding files `1`
+  and `2`, with a stub suite that writes a marker if invoked; must exit 2, say "refused, nothing was run" and leave no marker.
+  Against the 5a50075 runner it is red (exit 0, the suite ran): 122 passed, 1 failed. Now 123 passed, 0 failed.
+- Still not run: the 12-mutant acceptance subset, the bundle and commits suites.
