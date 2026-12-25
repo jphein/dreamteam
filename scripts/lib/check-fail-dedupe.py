@@ -19,7 +19,8 @@ Otherwise: fail -> printed unless the record is the identical fail; ok/warn -> r
 Delivery before commit: the line (with its "[check-fail] " prefix, flushed) is written BEFORE the state is saved; if
 the write fails (closed pipe) the process exits 1 without saving. A TERM or HUP between the lock and the save waits for
 the save, then ends the process by that signal (watch-once TERMs the follower right after its first line); only a hard
-kill (KILL) between print and save can re-announce that one fail, and the temp file it leaves is swept at the next start. While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
+kill (KILL) between print and save can re-announce that one fail. Its temp file (<state>.tmp.<host>.<pid>) is swept by a
+later start on the same host once it is 10 min old and its pid is gone (sweep_tmp; another host's file is never touched). While the state cannot be WRITTEN, a fail is still printed once per process lifetime per
 name+digest (an in-memory SET of digests per name, and the latest unsaved state per name overriding the loaded record, cleared by an ok/warn; consulted only then, so with a working state
 the decision is always from the freshly loaded record, never from this process's history), with one stderr line per failure kind, so an unwritable state dir does not re-announce
 every check. All of load, decide, print, save run under an flock on STATE_FILE.lock. At most MAXNAMES names are kept: a
@@ -49,7 +50,7 @@ CHECK_FAIL_HOLD_AFTER_PRINT=<file> waits there until <file> exists (30 s at most
 save); CHECK_FAIL_HOLD_IN_SAVE=<file> waits the same way inside save(), the temp file written and not yet renamed;
 CHECK_FAIL_FAULT_LOCK=1 makes the lock call fail.
 """
-import datetime, errno, fcntl, hashlib, json, os, re, signal, sys, time
+import datetime, errno, fcntl, hashlib, json, os, re, signal, socket, sys, time
 
 MAXLINE = 4096
 MAXNAMES = 2000
@@ -113,23 +114,40 @@ def _die(signum):
 def _on_signal(signum, frame):
     global _deferred
     if _busy:
-        _deferred = signum
+        if _deferred is None:       # the first signal decides how the process ends (TERM then HUP ends by TERM)
+            _deferred = signum
         return
     _die(signum)
 
 
+HOST = re.sub(r'[^A-Za-z0-9-]', '_', socket.gethostname().split('.')[0]) or 'host'   # in each temp file's name
+SWEEP_MIN_AGE = 600   # seconds: a save takes milliseconds, so a temp file this old has no writer left
+
+
 def sweep_tmp(path):
-    """Remove STATE_FILE.tmp.<pid> files whose writer is gone (a SIGKILL mid-save leaves one). A pid that answers (alive,
-    or reused by another process) keeps its file; any other name is left alone."""
+    """Remove temp files a killed save left: STATE_FILE.tmp.<this host>.<pid>, and the old STATE_FILE.tmp.<pid> form,
+    when the pid does not exist here AND the file is older than SWEEP_MIN_AGE (CHECK_FAIL_SWEEP_MIN_AGE in test mode).
+    Another host's file is never touched (its pid means nothing here: a shared or NFS state dir), nor a file younger
+    than the floor, nor one whose pid answers (alive, or reused), nor any other name."""
     d = os.path.dirname(os.path.abspath(path))
-    pat = re.compile(re.escape(os.path.basename(path)) + r'\.tmp\.([0-9]+)$')
+    pat = re.compile(re.escape(os.path.basename(path)) + r'\.tmp\.(?:' + re.escape(HOST) + r'\.)?([0-9]+)$')
+    floor = SWEEP_MIN_AGE
+    if os.environ.get('CHECK_FAIL_TEST_MODE') == '1' and os.environ.get('CHECK_FAIL_SWEEP_MIN_AGE'):
+        floor = float(os.environ['CHECK_FAIL_SWEEP_MIN_AGE'])
     try:
         names = os.listdir(d)
     except OSError:
         return
+    now = time.time()
     for n in names:
         m = pat.match(n)
         if not m or int(m.group(1)) == os.getpid():
+            continue
+        f = os.path.join(d, n)
+        try:
+            if now - os.lstat(f).st_mtime < floor:
+                continue
+        except OSError:
             continue
         try:
             os.kill(int(m.group(1)), 0)
@@ -139,7 +157,7 @@ def sweep_tmp(path):
         except (OSError, OverflowError):
             continue
         try:
-            os.unlink(os.path.join(d, n))
+            os.unlink(f)
         except OSError:
             pass
 
@@ -156,7 +174,7 @@ def _hold(var):
 
 def save(path, state):
     global _unwritable
-    tmp = '%s.tmp.%d' % (path, os.getpid())
+    tmp = '%s.tmp.%s.%d' % (path, HOST, os.getpid())
     try:
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(state, f)
