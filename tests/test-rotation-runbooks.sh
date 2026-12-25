@@ -115,7 +115,7 @@ retire lane-x-next "$NEW"; chk "rotation_retire: the expected session alone is r
 retire lane-x-next "$NEW"; chk "rotation_retire: a session already gone is fine" "$?" 0
 # a pane opened between the judgement and the kill keeps the session
 fresh; start lane-x "$OLD"; start lane-x-next "$NEW"
-bash -c ". '$LIB'; rotation_tmux() { case \$1 in kill-*) tmux new-window -d -t lane-x-next: 'exec sleep 600' ;; esac; tmux \"\$@\"; }; rotation_retire lane-x-next $NEW" >"$T/out" 2>&1
+bash -c ". '$LIB'; rotation_tmux() { case \$1 in if-shell | kill-*) tmux new-window -d -t lane-x-next: 'exec sleep 600' ;; esac; tmux \"\$@\"; }; rotation_retire lane-x-next $NEW" >"$T/out" 2>&1
 chk "a pane opened during retirement survives it" "$(panes lane-x-next)" "1.0 "
 for how in missing dead; do
   fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; second lane-x-next
@@ -174,6 +174,23 @@ chk "the judged Claude replaced, same session id: refused" "$?/$(panes lane-x-ne
 fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; f="$T/sessions/$(pane_of "=lane-x-next:0.0").json"
 hooked lane-x-next "$NEW" "sed -i 's/$NEW/$OLD/' '$f'"
 chk "the judged process runs another session by the kill: refused" "$?/$(panes lane-x-next)" "1/0.0 "
+# the judged Claude is a child of the pane and its pid is taken by another process (same sessions file): only the
+# start time tells. Simulated: the start time of that one pid answers differently after the judged read.
+childclaude() {   # childclaude <tmux session> <session id>: the sleeper that "is" Claude is a child of the pane
+  tmux new-session -d -s "$1" 'sleep 600 & exec sleep 601' || return 1
+  sleep 0.3; kid=$(pgrep -P "$(pane_of "=$1:0.0")")
+  printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"1"}' "$kid" "$2" "$T/work" > "$T/sessions/$kid.json"
+}
+reused() {   # reused <pid whose start time changes after its first read; empty for none>
+  : > "$T/reads"
+  bash -c ". '$LIB'; eval \"real\$(declare -f _rotation_start)\"
+    _rotation_start() { if [ \"\$1\" = '$1' ]; then echo >> '$T/reads'; [ \"\$(wc -l < '$T/reads')\" -le 1 ] || { echo 999999999; return; }; fi; real_rotation_start \"\$1\"; }
+    rotation_retire lane-x-next $NEW" >"$T/out" 2>&1
+}
+fresh; start lane-x "$OLD"; childclaude lane-x-next "$NEW"
+chk "control: a Claude that is a child of the pane is judged" "$(sid_at "=lane-x-next:0.0")" "$NEW"
+reused "$kid"; chk "the judged Claude's pid taken by another process: refused" "$?/$(panes lane-x-next)" "1/0.0 "
+reused ""; chk "control: nothing reused: retired" "$?/$(panes lane-x-next)" "0/"
 # after the last recheck: the server's own guard on the kill
 fresh; start lane-x "$OLD"; start lane-x-next "$NEW"; before=$(pane_of "=lane-x-next:0.0")
 RESPAWN=lane-x-next:0.0 retire lane-x-next "$NEW"; rc=$?

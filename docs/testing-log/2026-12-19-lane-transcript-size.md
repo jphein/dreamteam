@@ -86,3 +86,9 @@ The section's command block passes `bash -n`.
   An access ACL on the project dir is refused.
 - No whole tmux session is killed: `rotation_retire` judges every pane and kills the judged ones by id.
 - A first probe needs a nonempty new id.
+
+## After review round 4
+
+- `rotation_retire` reads each judged pane's pid and start time again before killing it, the kill is guarded by the tmux
+  server, and a session that still has panes afterwards is an incomplete retirement (rc 1) for every caller.
+- Step 9's block is now run by the suite, with `systemctl` stubbed.

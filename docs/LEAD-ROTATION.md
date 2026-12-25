@@ -296,7 +296,8 @@ if [ "$ok" = 1 ] && rotation_retire lead-next "$OSID"; then
 fi
 ```
 
-If either REFUSED line prints, stop: the switch stays on. Roll back (below).
+If either REFUSED line prints, stop: the switch stays on. Roll back (below). If `rotation_retire` refuses or says
+`incomplete retirement`, the switch stays on too: see "A retirement that is refused or incomplete".
 
 Expected output:
 - the two unit lines and the new lead's cgroup. Expected: `lane-lead-next.scope`, or a `tmux-spawn-….scope` if the
@@ -347,6 +348,13 @@ retired. Expected: its line naming the old session, then `record <the old 8>`. T
 step 5 stopped them. The old transcript is untouched throughout. On `REFUSED`, leave both sessions running, keep the
 switch on and file it. A temporary pane that "could not be judged" holds a live process with no readable session:
 look at it (`tmux capture-pane -p -t lead-next:0.0`) before anyone ends it.
+
+**A retirement that is refused or incomplete.** `rotation_retire` refuses when `lead-next` holds another live pane or
+a judged pane changed, and says `incomplete retirement` when the session still has panes afterwards. Either way nothing
+is reported retired, the temporary record is kept and the watchdog's off switch stays on. Look at every pane
+(`tmux list-panes -s -t =lead-next`), end them by hand once seen, then `bash scripts/lane-registry.sh forget
+lead-next` and `rm -f -- "$STATE/lead-rotation.ack" "$STATE/lead-watchdog.off"`. A process replaced inside a pane,
+with no respawn, in the milliseconds between its last check and the kill is not caught.
 
 ## What this procedure does not have yet
 

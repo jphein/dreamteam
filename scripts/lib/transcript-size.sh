@@ -26,7 +26,8 @@
 # looks like this user's private group (umask 002 makes 0775 dirs); see lib/transcript_open.py.
 # THREAT MODEL: a single-user lane host. A size measurement guarding against our own tools' mistakes, NOT a security
 # boundary against a hostile local user. Limits: ACLs are refused, not read; the private-group test (NSS) is a
-# heuristic, not proof; the projects dir and everything above it are not judged.
+# heuristic, not proof; the projects dir and everything above it are not judged. A filesystem that answers ENOTSUP to
+# the xattr question counts as having no ACL, by design; a permission or I/O error there refuses.
 #
 # Callers: scripts/lead-transcript-size-check.sh (the lead, by the lead record), scripts/lane-transcript-size-check.sh
 # (every registered lane, by its registry record). Each words the reasons itself.

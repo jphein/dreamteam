@@ -189,7 +189,11 @@ picks its work back up and reads the mail from the mailbox line. The old transcr
 `REFUSED`, leave both sessions running and ask the lead. A temporary pane that "could not be judged" holds a live
 process with no readable session: look at it (`tmux capture-pane -p -t "$LANE-next:0.0"`) before anyone ends it.
 `rotation_retire` refuses when the temporary session holds any other live pane: look at every pane of it first
-(`tmux list-panes -s -t "=$LANE-next"`).
+(`tmux list-panes -s -t "=$LANE-next"`). It also refuses when a judged pane changed, and says `incomplete
+retirement` when the session still has panes afterwards. Either way nothing is reported retired and the temporary
+record is kept: look at the panes, end them by hand once seen, then `bash scripts/lane-registry.sh forget
+"$LANE-next"` and `rm -f -- "$ACK"`. A process replaced inside a pane, with no respawn, in the milliseconds between
+its last check and the kill is not caught.
 
 ## What this procedure does not have yet
 

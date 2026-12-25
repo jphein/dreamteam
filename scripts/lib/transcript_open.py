@@ -30,6 +30,7 @@ def private_group(gid):
 
 
 def has_access_acl(fd):
+    """By design, a filesystem with no extended attributes (ENOTSUP) counts as no ACL; any other error refuses."""
     try:
         return "system.posix_acl_access" in os.listxattr(fd)
     except OSError as e:
