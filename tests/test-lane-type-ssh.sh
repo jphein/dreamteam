@@ -54,6 +54,10 @@ case "$(cat "$S/remote_mode")" in
   emptypane) echo "lane-type: $1 (%): submitted: x"; exit 0 ;;
   spacepane) echo "lane-type: $1 (%7 ): submitted: x"; exit 0 ;;
   midjunk)   echo "lane-type: $1 junk (%7): submitted: x"; exit 0 ;;
+  nulpane)   printf 'lane-type: %s (%%7\0): submitted: x\n' "$1"; exit 0 ;;
+  nulsess)   printf 'lane-type: %s\0 (%%7): submitted: x\n' "$1"; exit 0 ;;
+  nultext)   printf 'lane-type: %s (%%7): submitted: x\0y\n' "$1"; exit 0 ;;
+  unclosed)  echo "lane-type: $1 (%7: submitted: x"; exit 0 ;;
   dotname)   echo "lane-type: lane-a (%7): submitted: x"; exit 0 ;;
   exited)    echo "lane-type: $2 (%7): exited: session abcd1234 ended (pid 1)"; exit 0 ;;
   notsub)    echo "lane-type: $1 (%7): NOT submitted: the text is still in the input box after two Enters; box: x" >&2; exit 3 ;;
@@ -125,7 +129,7 @@ run ok prefix --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && ok "a session name that only ends with ours is not ours: exit 3" || bad "prefix: rc=$RC"
 run ok nopane --host HOST1 lane-a "hello"
 [ "$RC" = 3 ] && ok "a verdict with no pane id is not a verdict: exit 3" || bad "nopane: rc=$RC"
-for m in trail7 nested emptypane spacepane midjunk; do
+for m in trail7 nested emptypane spacepane midjunk unclosed nulpane nulsess nultext; do
   run ok $m --host HOST1 lane-a "hello"
   [ "$RC" = 3 ] && ok "$m: a malformed verdict line with exit 0 is not a verdict: exit 3" || bad "$m: rc=$RC out=$OUT"
 done

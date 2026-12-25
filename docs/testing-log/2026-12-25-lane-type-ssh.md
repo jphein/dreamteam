@@ -1,6 +1,6 @@
 # lane-type.sh --host HOST (friction row 85a9828)
 
-Suite: `tests/test-lane-type-ssh.sh` (71 checks); mutants: `tests/perturb-lane-type-ssh.sh` (S1-S28, S7 split per knob a-f, plus a do-nothing stand-in; all RED).
+Suite: `tests/test-lane-type-ssh.sh` (75 checks); mutants: `tests/perturb-lane-type-ssh.sh` (S1-S29, S7 split per knob a-f, plus a do-nothing stand-in; all RED).
 Source: friction row 85a9828 (a lead fed a lane on another host its orders with raw `ssh HOST tmux send-keys`; two orders sat typed-not-sent
 for about 50 min), assigned by Sen via realmwatch 2026-12-25.
 
