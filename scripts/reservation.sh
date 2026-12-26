@@ -32,8 +32,15 @@
 # (<dir>/../late-starts.log), writes a STARTED record for the late lane (<file>-late, same MB, session, type and id,
 # bound to the agent), and only then deletes the tombstone (xreview r2 #529 #1: the late lane counts while it runs);
 # tombstones older than a day are pruned, but `start` reads its token's tombstones BEFORE any scan or prune, so a
-# start that is more than a day late is still a late start. Started: counts until the lane's SubagentStop releases
-# it (`stop`), NEVER by time: SubagentStart is not proof the RSS is there yet.
+# start that is more than a day late is still a late start. Started: the record stays until the lane's SubagentStop
+# releases it (`stop`), NEVER by time. PLANNED -> TRACKED (TOOLING-FRICTION 2026-12-25 20:06, the lead's ruling): an
+# unstarted record is PLANNED, its MB and one agent in `outstanding`; a started record is TRACKED, 0 MB, because its
+# agent's memory is already out of free -m (an in-process subagent runs inside its session's process; a teammate
+# process fires no SubagentStart, so its record never starts and expires as planned), and one agent while its
+# session is alive (in-process agents are not in pgrep), nothing once the session is dead. ALIVE: a live claude
+# process names the session (--resume, -r, --session-id or --parent-session-id, either `--x id` or `--x=id`). A
+# session no live process names counts as dead: at worst that undercounts the agent cap for a session started
+# without its id in argv, never the MB. `session` (the per-session cap) still counts every started record.
 #
 # READS AND WRITES. Every verb first ENUMERATES the directory into an array with the enumeration's own status (an
 # entry that cannot be stat'ed, a symlink or a stray .tmp fails the verb with exit 1 before anything else), then
@@ -44,11 +51,13 @@
 # nothing fails open. A reservations path that does not exist (ENOENT) is "0 0" / RESV,OK,0; one that cannot be
 # reached for any other reason (EACCES on a parent, EIO, a file in its place) is exit 1 / RESV,ERR.
 # Seams: DREAMTEAM_RESERVATIONS (default ~/.local/state/dreamteam/reservations, local disk), DREAMTEAM_HOST_LOCK,
-# DREAMTEAM_HOST_LOCK_WAIT.
+# DREAMTEAM_HOST_LOCK_WAIT, DREAMTEAM_LIVE_SESSIONS (a file of live session ids, one per line, read instead of the
+# process table).
 #
 #   reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] [--locked]   write one (default 90 s), print its path
-#   reservation.sh outstanding [--locked]      "<mb-sum> <count>" of the counting ones (exit 1 on any error)
-#   reservation.sh live [--locked]             the MB sum of the counting ones (exit 1 on any error)
+#   reservation.sh outstanding [--locked]      "<mb-sum> <count>": planned MB (unstarted), agents (unstarted + started
+#                                              of a live session) (exit 1 on any error)
+#   reservation.sh live [--locked]             the planned MB sum (exit 1 on any error)
 #   reservation.sh session <session> [--locked]   "<started> <unstarted>": that session's counting records, READ-ONLY
 #                                              (no prune); the token sanitised as add writes it (exit 1 on any error)
 #   reservation.sh start <session> <type> [--agent AID]   tombstones first: a late start is logged, written as a
@@ -187,6 +196,25 @@ late_start() {
   done
   return 0
 }
+# live_sessions: LIVE_SES = the session ids live claude processes name (or DREAMTEAM_LIVE_SESSIONS), one per line;
+# session_alive <session>: 0 when that id is among them. Read once per verb, only by outstanding/live.
+LIVE_SES=""
+live_sessions() {
+  local p a prev
+  LIVE_SES=""
+  if [ -n "${DREAMTEAM_LIVE_SESSIONS:-}" ]; then LIVE_SES=$(cat -- "$DREAMTEAM_LIVE_SESSIONS" 2>/dev/null); return 0; fi
+  for p in $(pgrep -f 'claude/versions' 2>/dev/null); do
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    prev=""
+    while IFS= read -r -d '' a; do
+      case "$prev" in --resume|-r|--session-id|--parent-session-id) LIVE_SES+="$a"$'\n' ;; esac
+      case "$a" in --resume=*|--session-id=*|--parent-session-id=*) LIVE_SES+="${a#*=}"$'\n' ;; esac
+      prev="$a"
+    done < "/proc/$p/cmdline" 2>/dev/null
+  done
+  return 0
+}
+session_alive() { [ -n "$LIVE_SES" ] && printf '%s\n' "$LIVE_SES" | grep -qxF -- "$1"; }
 # the seen-set of released ids: seen_has <id> (0 = seen within SEEN_TTL), seen_add <id> (atomic rewrite, pruned)
 seen_has() {
   local i t; [ -f "$SEEN" ] || return 1
@@ -213,8 +241,13 @@ case "${1:-}" in
     fi
     f="$DIR/$$-$now-$RANDOM"; write_atomic "$f" "$((10#$mb)) $((now + 10#$ttl)) $ses $typ 0 $id -" || exit 2; echo "$f" ;;
   outstanding|live)
-    take_lock; sum=0; n=0
-    acc() { [ "$6" = counting ] || return 0; sum=$((sum + 10#$2)); n=$((n + 1)); [ "$sum" -le "$MAX_MB" ]; }
+    take_lock; sum=0; n=0; live_sessions
+    # planned (unstarted): its MB and one agent; tracked (started): 0 MB, one agent while its session lives
+    acc() {
+      [ "$6" = counting ] || return 0
+      if [ "$5" = 0 ]; then sum=$((sum + 10#$2)); n=$((n + 1)); elif session_alive "$3"; then n=$((n + 1)); fi
+      [ "$sum" -le "$MAX_MB" ]
+    }
     dir_ok; st=$?
     if [ "$st" = 0 ]; then validate_all; scan acc; prune
     elif [ "$st" = 1 ]; then exit 1; fi
