@@ -78,7 +78,8 @@
 # lh.site-a.example. and LH.Site-A.Example all name it; lh.site-b.example does not), is run here, without ssh; any other
 # host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
-# A set HEAVY_RUN_MAX_HOLD goes to the host with the job (the hold is enforced there); no other HEAVY_RUN_* does.
+# A set HEAVY_RUN_MAX_HOLD goes to the host with the job (the hold is enforced there), and so do a set HEAVY_RUN_SLOTS
+# and HEAVY_RUN_HOST_SLOTS (the slots are counted there; 12-26); no other HEAVY_RUN_* does.
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
@@ -679,6 +680,10 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # the hold cap is enforced where the job runs, and ssh carries no environment: a set one is written into the command
   # (Flow 22592918; an unset one stays the far host's own default)
   [ -z "${HEAVY_RUN_MAX_HOLD-}" ] || run="$run && export HEAVY_RUN_MAX_HOLD=$(q "$HEAVY_RUN_MAX_HOLD")"
+  # the slots are counted where the job runs too (12-26: resubmits ran under the far default of 2): a set count or table
+  # goes the same way, and the far side checks the count it takes against 1-8 (22, CMD not run), as for its own settings
+  [ -z "${HEAVY_RUN_SLOTS-}" ] || run="$run && export HEAVY_RUN_SLOTS=$(q "$HEAVY_RUN_SLOTS")"
+  [ -z "${HEAVY_RUN_HOST_SLOTS-}" ] || run="$run && export HEAVY_RUN_HOST_SLOTS=$(q "$HEAVY_RUN_HOST_SLOTS")"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
   run="$run --"
