@@ -32,8 +32,9 @@ o=$(bash "$S" --every 0.1 --timeout 10 lane-a --attach "$T/step1.log"); rc=$?
 o=$(bash "$S" --every 0.1 --timeout 10 lane-a -- bash -c 'exit 7'); rc=$?
 [ "$rc" = 1 ] && grep -q "^DONE 7 $T/logs/lane-a-" <<<"$o" && ok "a step ending 7 exits 1, says DONE 7" || bad "exit $rc: $o"
 
-# 3. mail wins over a step that already ended
-o=$(bash "$S" --every 0.1 --timeout 10 --seen 2 lane-a -- true); rc=$?
+# 3. mail wins over a step that already ended. The step takes 0.3 s (Flow 74ef276b): with mail already unread, the
+# first pass reports the step as it stands, so a check that wants DONE here relied on `true` ending first (red under load)
+o=$(bash "$S" --every 0.1 --timeout 10 --seen 2 lane-a -- bash -c 'sleep 0.3'); rc=$?
 [ "$rc" = 3 ] && grep -qx 'MAIL 3: 2026-12-09T10:14:46 from=sen: take (b)' <<<"$o" && grep -q '^DONE 0 ' <<<"$o" \
   && ok "--seen 2: unread mail wins, the DONE line follows" || bad "exit $rc: $o"
 
