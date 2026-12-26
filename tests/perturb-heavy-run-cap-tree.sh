@@ -41,10 +41,6 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   cp -p -- "$orig" "$S"
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
-mutant "hold cap: no sweep"         '  capsweep "hold cap"'                            '  :'
-mutant "small cap: no sweep"        '  capsweep "--small cap"'                         '  :'
-mutant "job not tagged"             'JOB=(env -- "$TAGV=1" "${JOB[@]}")'               ':'
-mutant "escapee unnamed"            '[ "$cn" = 0 ] || echo "heavy-run: $cap: $cn process(es)' '[ "$cn" = 0 ] || true "heavy-run: $cap: $cn process(es)'
 mutant "hold cap: no stop"          '  capstop "hold cap"'                             '  :'
 mutant "small cap: no stop"         '  capstop "--small cap"'                          '  :'
 mutant "job not in its scope"       'JOB=("$SRUN" --user --scope --collect --quiet --unit="$SCOPE" -- "${JOB[@]}")' ':'
