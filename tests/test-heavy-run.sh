@@ -32,6 +32,8 @@
 # The job record: one line per job (end, host, who, class, queue at entry, holder at entry, wait, run, exit, cmd) in
 # HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log), a give-up (75) too, once for a capped run, nothing for
 # --probe; control characters cleaned; a symlinked or unwritable log is said and never changes the status.
+# --bulk (23): below normal, by ticket name; auto-class from perturb-*/*mutant*/mut-* CMD words; --normal overrides;
+# --bulk with --priority is 22; an older normal-only copy (tests/fixtures/heavy-run-normal-only.sh) stays in order.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -1239,40 +1241,391 @@ touch "$T/rel21j"; wait $BG $B2 2>/dev/null; BG=""
 [ $rc -eq 75 ] && [[ "$(jl jr-s3)" =~ \ holder=jr-s2\ .*\ exit=75\ cmd=true$ ]] \
   && ok "record: on a 2-slot host a holder in slot 2 is named" || bad "record 2-slot holder: rc $rc [$(jl jr-s3)]"
 
-# 22. the perturb bar's look at a job script (Flow 6c4676a8, 80c91003).
-# 22a-b (6c4676a8): the script is read whole. A long script whose FIRST line runs a perturb was let through: under
+# 22. --priority WHY: the NEXT slot after the current job (never a preemption), one slot at a time, logged with who
+# and why; the lead's own runs (HEAVY_RUN_LEADS, else config.json .flow.leads) give any reason, a lane's must quote the
+# lead's word with its time (lead HH:MM: "..."). A convention with a log, not an authorization boundary.
+# no gate host in sections 22-25: main refuses a perturb-named command on one (its default list names real hosts), and
+# these sections run such names, so the result must not depend on which host runs the suite
+export HEAVY_RUN_HOSTS="no-gate-here"
+export HEAVY_RUN_LEADS="lead-x"
+PL="$T/lock.priority.log"; rm -f -- "$PL"
+# 22a. order: a holder, then a normal waiter, then a priority waiter: the priority one runs second, the normal one third
+bash "$S" --wait 30 --who holder18 -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]" || bad "22a: holder never appeared"
+bash "$S" --wait 30 --who lane-n -- bash -c "echo normal >> '$T/ord22'" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]" || bad "22a: the normal waiter never queued"
+bash "$S" --wait 30 --who lead-x --priority "a gate for a fixed head outranks a rerun" -- bash -c "echo priority >> '$T/ord22'; cat '$H' > '$T/h22'" 2>/dev/null & W2=$!
+wait $W1 $W2 $BG; BG=""
+[ "$(tr '\n' ' ' < "$T/ord22")" = "priority normal " ] && ok "22a: the priority run takes the next slot, ahead of an earlier waiter" \
+  || bad "22a: order [$(tr '\n' ' ' < "$T/ord22" 2>/dev/null)]"
+grep -q '^who=lead-x .* priority=a gate for a fixed head outranks a rerun$' "$T/h22" && ok "22a: the holder line carries the priority reason" \
+  || bad "22a holder: $(cat "$T/h22" 2>/dev/null)"
+[ "$(grep -c . "$PL" 2>/dev/null)" = 1 ] && grep -q ' who=lead-x .*why=a gate for a fixed head outranks a rerun .*cmd=bash -c ' "$PL" \
+  && ok "22a: one line in the priority log, with who, why and the command" || bad "22a log: [$(cat "$PL" 2>/dev/null)]"
+# 22b. a lane without the lead's quoted word: 22, nothing run, nothing logged, no ticket left
+bash "$S" --wait 5 --who lane-b --priority "I am in a hurry" -- touch "$T/ran22b" 2> "$T/e22b"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran22b" ] && [ "$(grep -c . "$PL")" = 1 ] && [ "$(qcount)" -eq 0 ] \
+  && grep -q "quote the lead's word" "$T/e22b" && ok "22b: a lane's priority without the lead's word: 22, not run, not logged" \
+  || bad "22b: rc $rc, log $(grep -c . "$PL"), q $(qcount), $(cat "$T/e22b")"
+# 22c. a lane WITH the lead's quoted word and time runs, and is logged
+bash "$S" --wait 5 --who lane-c --priority 'lead 08:4x: "a gate that merges a fixed head outranks a rerun"' -- touch "$T/ran22c" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran22c" ] && grep -q ' who=lane-c .*why=lead 08:4x: "a gate' "$PL" && ok "22c: a lane quoting the lead runs, logged" \
+  || bad "22c: rc $rc, log [$(tail -n 1 "$PL")]"
+# 22d. one slot: while a live priority run waits, a second --priority is 75 at once, names the first, CMD not run
+bash "$S" --wait 30 --who holder18d -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 --who lead-x --priority "first" -- true 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 30 --who lead-x --priority "second" -- touch "$T/ran22d" 2> "$T/e22d"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran22d" ] && grep -q 'the priority slot is taken: who=lead-x why=first' "$T/e22d" \
+  && ok "22d: one priority slot: a second is 75, names the first, not run" || bad "22d: rc $rc $(cat "$T/e22d")"
+wait $W1 $BG; BG=""
+# 22e. usage: an empty reason, a missing reason, a reason with a control character
+bash "$S" --who lead-x --priority "" -- touch "$T/ran22e" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran22e" ] && ok "22e: an empty reason: 22" || bad "22e empty: rc $rc"
+bash "$S" --priority >/dev/null 2>&1; rc=$?
+[ $rc -eq 22 ] && ok "22e: --priority without a reason: 22" || bad "22e missing: rc $rc"
+bash "$S" --who lead-x --priority "$(printf 'a\nb')" -- touch "$T/ran22e" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran22e" ] && ok "22e: a reason with a control character: 22" || bad "22e ctl: rc $rc"
+# 22f. the lead list from config.json .flow.leads when HEAVY_RUN_LEADS is unset (a positive control: an unlisted name is refused)
+unset HEAVY_RUN_LEADS
+first=$(jq -r '.flow.leads[0] // empty' "$R/config.json" 2>/dev/null)
+if [ -n "$first" ]; then
+  bash "$S" --wait 5 --who "$first" --priority "config lead" -- true 2>/dev/null; rc=$?
+  bash "$S" --wait 5 --who "not-$first" --priority "config lead" -- true 2>/dev/null; rc2=$?
+  [ $rc -eq 0 ] && [ $rc2 -eq 22 ] && ok "22f: leads from config.json .flow.leads (an unlisted name is refused)" || bad "22f: listed $rc, unlisted $rc2"
+else bad "22f: config.json has no .flow.leads"; fi
+export HEAVY_RUN_LEADS="lead-x"
+# 22g. a priority ticket's name still matches an older copy's ticket pattern and sorts before a normal ticket made later
+# or earlier, so an older heavy-run waiting in the queue yields to it as well
+bash "$S" --wait 30 --who holder18g -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 --who lane-g -- true 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 30 --who lead-x --priority "g" -- true 2>/dev/null & W2=$!
+waitfor "[ \$(qcount) -ge 2 ]"
+names=$(ls "$L.queue" | sort)
+p=$(head -n 1 <<<"$names"); n=$(tail -n 1 <<<"$names")
+[[ "$p" =~ ^[0-9]{20}\.[0-9]{1,9}\.[0-9]{1,20}$ ]] && [[ "$p" == 00* ]] && [[ "$n" != 00* ]] \
+  && ok "22g: the priority ticket fits the old pattern and sorts first" || bad "22g: [$names]"
+wait $W1 $W2 $BG; BG=""
+# 22h. --host passes the priority through: the remote holder line carries it
+SB2="$T/stub2"; mkdir -p "$SB2" "$T/hosts2"
+printf '#!/usr/bin/env bash\nwhile [ "${1:-}" = -o ]; do shift 2; done\nh=$1; shift\nmkdir -p "%s/$h"\nexec env -u HEAVY_RUN_LOCK HOME="%s/$h" bash -c "$*"\n' "$T/hosts2" "$T/hosts2" > "$SB2/ssh"
+chmod +x "$SB2/ssh"
+HEAVY_RUN_SSH="$SB2/ssh" bash "$S" --host hz --who lead-x --priority "remote reason" -- bash -c 'cat "$HOME/.cache/heavy-job.lock.holder" > "$0"' "$T/w22h" 2>/dev/null
+grep -q '^who=lead-x .* priority=remote reason$' "$T/w22h" && ok "22h: --host passes --priority to the host" || bad "22h: $(cat "$T/w22h" 2>/dev/null)"
+unset HEAVY_RUN_LEADS
+
+# 23. --bulk: a class below normal for mutation and perturbation loops and long reruns, so a gate never queues behind
+# them. A bulk ticket is "1" and 19 digits (the arrival in tenths of a microsecond): the old 20-digit pattern, sorting
+# after every normal ("0...") and priority ("00...") ticket, among bulk tickets by arrival. Auto-class: a CMD word whose
+# basename matches perturb-*, *mutant* or mut-* (any case) makes the run bulk unless --normal; --bulk with --priority
+# is 22. A running job is never preempted; bulk waits while normal tickets keep arriving (a known limit).
+export HEAVY_RUN_LEADS="lead-x"
+ord() { tr '\n' ' ' < "$1" 2>/dev/null; }
+# 23a. a holder, then two bulk waiters, then a normal one: the normal one runs next, the bulk ones after, in arrival order
+rm -f "$T/ord23a"
+bash "$S" --wait 30 --who holder19 -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]" || bad "23a: holder never appeared"
+bash "$S" --wait 40 --who lane-b1 --bulk -- bash -c "echo b1 >> '$T/ord23a'" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]" || bad "23a: b1 never queued"
+bash "$S" --wait 40 --who lane-b2 --bulk -- bash -c "echo b2 >> '$T/ord23a'" 2>/dev/null & W2=$!
+waitfor "[ \$(qcount) -ge 2 ]" || bad "23a: b2 never queued"
+bash "$S" --wait 40 --who lane-n -- bash -c "echo n >> '$T/ord23a'" 2>/dev/null & W3=$!
+wait $W1 $W2 $W3 $BG; BG=""
+[ "$(ord "$T/ord23a")" = "n b1 b2 " ] && ok "23a: a normal run queued after two bulk runs goes first; bulk runs keep arrival order" \
+  || bad "23a: order [$(ord "$T/ord23a")]"
+# 23b. a bulk run waits behind an earlier normal one
+rm -f "$T/ord23b"
+bash "$S" --wait 30 --who holder19 -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 --who lane-n -- bash -c "echo n >> '$T/ord23b'" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 30 --who lane-b --bulk -- bash -c "echo b >> '$T/ord23b'" 2>/dev/null & W2=$!
+wait $W1 $W2 $BG; BG=""
+[ "$(ord "$T/ord23b")" = "n b " ] && ok "23b: a bulk run waits behind an earlier normal one" || bad "23b: order [$(ord "$T/ord23b")]"
+# 23c. priority beats normal beats bulk, whatever the arrival order (bulk first, normal next, priority last)
+rm -f "$T/ord23c"
+bash "$S" --wait 30 --who holder19 -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 40 --who lane-b --bulk -- bash -c "echo b >> '$T/ord23c'" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 40 --who lane-n -- bash -c "echo n >> '$T/ord23c'" 2>/dev/null & W2=$!
+waitfor "[ \$(qcount) -ge 2 ]"
+bash "$S" --wait 40 --who lead-x --priority "c" -- bash -c "echo p >> '$T/ord23c'" 2>/dev/null & W3=$!
+wait $W1 $W2 $W3 $BG; BG=""
+[ "$(ord "$T/ord23c")" = "p n b " ] && ok "23c: priority, then normal, then bulk" || bad "23c: order [$(ord "$T/ord23c")]"
+# 23d. auto-class from the CMD words' basenames (any case); a plain script stays normal
+mkdir -p "$T/auto"
+for f in perturb-x.sh run-mutants.sh mut-job.sh MUT-Upper.sh run.sh; do
+  printf '#!/usr/bin/env bash\ncat "$HEAVY_RUN_LOCK.holder" > "$1"\n' > "$T/auto/$f"
+done
+for f in perturb-x.sh run-mutants.sh mut-job.sh MUT-Upper.sh; do
+  rm -f "$T/h23d"; bash "$S" --wait 10 --who lane-a -- bash "$T/auto/$f" "$T/h23d" 2>/dev/null
+  grep -q ' order=bulk(auto)$' "$T/h23d" && ok "23d: $f is bulk by itself" || bad "23d $f: [$(cat "$T/h23d" 2>/dev/null)]"
+done
+rm -f "$T/h23d"; bash "$S" --wait 10 --who lane-a -- bash "$T/auto/run.sh" "$T/h23d" 2>/dev/null
+[ -s "$T/h23d" ] && ! grep -q ' order=' "$T/h23d" && ok "23d: run.sh stays normal" || bad "23d run.sh: [$(cat "$T/h23d" 2>/dev/null)]"
+# ... and an auto-bulk run really queues as bulk: behind a normal run that arrives after it
+rm -f "$T/ord23d"
+printf '#!/usr/bin/env bash\necho auto >> "$1"\n' > "$T/auto/perturb-y.sh"
+bash "$S" --wait 30 --who holder19 -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 --who lane-a -- bash "$T/auto/perturb-y.sh" "$T/ord23d" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 30 --who lane-n -- bash -c "echo n >> '$T/ord23d'" 2>/dev/null & W2=$!
+wait $W1 $W2 $BG; BG=""
+[ "$(ord "$T/ord23d")" = "n auto " ] && ok "23d: an auto-bulk run waits behind a later normal one" || bad "23d order: [$(ord "$T/ord23d")]"
+# 23e. --normal overrides the auto-class (holder line and queue order)
+rm -f "$T/h23e"; bash "$S" --wait 10 --who lane-a --normal -- bash "$T/auto/perturb-x.sh" "$T/h23e" 2>/dev/null
+[ -s "$T/h23e" ] && ! grep -q ' order=' "$T/h23e" && ok "23e: --normal: a perturb-* run is not bulk" || bad "23e: [$(cat "$T/h23e" 2>/dev/null)]"
+rm -f "$T/ord23e"
+bash "$S" --wait 30 --who holder19 -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 --who lane-a --normal -- bash "$T/auto/perturb-y.sh" "$T/ord23e" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 30 --who lane-n -- bash -c "echo n >> '$T/ord23e'" 2>/dev/null & W2=$!
+wait $W1 $W2 $BG; BG=""
+[ "$(ord "$T/ord23e")" = "auto n " ] && ok "23e: --normal keeps its arrival place" || bad "23e order: [$(ord "$T/ord23e")]"
+# 23f. usage: --bulk with --priority, --bulk with --normal, --bulk with --probe: 22, nothing run, no ticket
+bash "$S" --wait 5 --who lead-x --bulk --priority "x" -- touch "$T/ran23f" 2> "$T/e23f"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran23f" ] && [ "$(qcount)" -eq 0 ] && ok "23f: --bulk with --priority: 22, not run" || bad "23f: rc $rc $(cat "$T/e23f")"
+bash "$S" --wait 5 --who lead-x --priority "x" --bulk -- touch "$T/ran23f" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran23f" ] && ok "23f: --priority then --bulk: 22" || bad "23f order: rc $rc"
+bash "$S" --wait 5 --bulk --normal -- touch "$T/ran23f" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran23f" ] && ok "23f: --bulk with --normal: 22" || bad "23f normal: rc $rc"
+bash "$S" --probe --bulk >/dev/null 2>&1; rc=$?
+[ $rc -eq 22 ] && ok "23f: --probe with --bulk: 22" || bad "23f probe: rc $rc"
+# 23g. compatibility with an older copy (normal-only: main's heavy-run before --priority, tests/fixtures): it waits
+# while a bulk run holds the lock, and a bulk ticket that arrives after it never gets ahead of it
+OLD="$R/tests/fixtures/heavy-run-normal-only.sh"
+rm -f "$T/ord23g"
+bash "$S" --wait 30 --who lane-b --bulk -- bash -c "echo bulk-start >> '$T/ord23g'; sleep 2; echo bulk-end >> '$T/ord23g'" 2>/dev/null & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$OLD" --wait 30 --who lane-old -- bash -c "echo old >> '$T/ord23g'" 2>/dev/null & W1=$!
+wait $W1 $BG; BG=""
+[ "$(ord "$T/ord23g")" = "bulk-start bulk-end old " ] && ok "23g: an older copy waits while a bulk run holds the lock" || bad "23g hold: [$(ord "$T/ord23g")]"
+rm -f "$T/ord23g"
+bash "$S" --wait 30 --who holder19 -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$OLD" --wait 40 --who lane-old -- bash -c "echo old >> '$T/ord23g'" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$S" --wait 40 --who lane-b --bulk -- bash -c "echo bulk >> '$T/ord23g'" 2>/dev/null & W2=$!
+waitfor "[ \$(qcount) -ge 2 ]"
+names=$(ls "$Q" | sort); bt=$(tail -n 1 <<<"$names")
+[[ "$bt" =~ ^1[0-9]{19}\.[0-9]{1,9}\.[0-9]{1,20}$ ]] && ok "23g: a bulk ticket fits the old 20-digit pattern and sorts last" || bad "23g ticket: [$names]"
+wait $W1 $W2 $BG; BG=""
+[ "$(ord "$T/ord23g")" = "old bulk " ] && ok "23g: an older copy is not starved by a bulk run waiting behind it" || bad "23g order: [$(ord "$T/ord23g")]"
+# ... and an older copy that arrives AFTER a bulk waiter still goes first (its "0..." ticket sorts before "1...")
+rm -f "$T/ord23g"
+bash "$S" --wait 30 --who holder19 -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 40 --who lane-b --bulk -- bash -c "echo bulk >> '$T/ord23g'" 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+bash "$OLD" --wait 40 --who lane-old -- bash -c "echo old >> '$T/ord23g'" 2>/dev/null & W2=$!
+wait $W1 $W2 $BG; BG=""
+[ "$(ord "$T/ord23g")" = "old bulk " ] && ok "23g: an older copy arriving after a bulk waiter goes first" || bad "23g late old: [$(ord "$T/ord23g")]"
+# 23h. the holder line, the ticket and the waiting line say class=bulk; --host passes --bulk on
+bash "$S" --wait 10 --who lane-b --bulk -- bash -c "cat '$H' > '$T/h23h'" 2>/dev/null
+grep -q '^who=lane-b host=.* cmd=bash -c cat .* order=bulk$' "$T/h23h" && ok "23h: the holder line shows order=bulk" || bad "23h holder: [$(cat "$T/h23h" 2>/dev/null)]"
+bash "$S" --wait 30 --who holder19 -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ]"
+bash "$S" --wait 30 --who lane-b --bulk -- true 2> "$T/e23h" & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+tk=$(ls "$Q" | head -n 1); grep -q '^who=lane-b class=heavy since=' "$Q/$tk" 2>/dev/null && ok "23h: the bulk ticket names who and class" || bad "23h ticket: [$tk: $(cat "$Q/$tk" 2>/dev/null)]"
+wait $W1 $BG; BG=""
+grep -q 'waiting up to 30s (one heavy job per host, order=bulk)' "$T/e23h" && ok "23h: the waiting line says order=bulk" || bad "23h wait: $(cat "$T/e23h")"
+HEAVY_RUN_SSH="$SB2/ssh" bash "$S" --host hz --who lane-b --bulk -- bash -c 'cat "$HOME/.cache/heavy-job.lock.holder" > "$0"' "$T/w23h" 2>/dev/null
+grep -q '^who=lane-b .* order=bulk$' "$T/w23h" && ok "23h: --host passes --bulk to the host" || bad "23h host: $(cat "$T/w23h" 2>/dev/null)"
+printf '#!/usr/bin/env bash\ncat "$HOME/.cache/heavy-job.lock.holder" > "$1"\n' > "$T/auto/perturb-r.sh"
+printf '#!/usr/bin/env bash\ncat "$HEAVY_RUN_LOCK.holder"\n' > "$T/auto/perturb-r2.sh"
+HEAVY_RUN_SSH="$SB2/ssh" bash "$S" --host hz --who lane-b --normal -- bash "$T/auto/perturb-r.sh" "$T/w23n" 2>/dev/null
+[ -s "$T/w23n" ] && ! grep -q ' order=' "$T/w23n" && ok "23h: --host passes --normal to the host" || bad "23h host normal: $(cat "$T/w23n" 2>/dev/null)"
+# 23i. --detach carries the class and the priority to its unit: the unit's holder line says so
+mkdir -p "$T/d23"
+CLAUDECODE=1 bash "$S" --detach "$T/d23/b.log" --who lane-b --bulk --wait 20 -- bash -c 'cat "$HEAVY_RUN_LOCK.holder"' 2>/dev/null
+waitfor "grep -q '^heavy-run: exit' '$T/d23/b.log' 2>/dev/null" || sleep 5
+grep -q '^who=lane-b .* order=bulk$' "$T/d23/b.log" && ok "23i: --detach --bulk: the unit's run is bulk" || bad "23i bulk: $(cat "$T/d23/b.log")"
+CLAUDECODE=1 bash "$S" --detach "$T/d23/n.log" --who lane-b --normal --wait 20 -- bash "$T/auto/perturb-r2.sh" 2>/dev/null
+waitfor "grep -q '^heavy-run: exit' '$T/d23/n.log' 2>/dev/null" || sleep 5
+grep -q '^who=lane-b ' "$T/d23/n.log" && ! grep -q ' order=' "$T/d23/n.log" && ok "23i: --detach --normal: a perturb-* run stays normal" || bad "23i normal: $(cat "$T/d23/n.log")"
+CLAUDECODE=1 bash "$S" --detach "$T/d23/p.log" --who lead-x --priority "detached gate" --wait 20 -- bash -c 'cat "$HEAVY_RUN_LOCK.holder"' 2>/dev/null
+waitfor "grep -q '^heavy-run: exit' '$T/d23/p.log' 2>/dev/null" || sleep 5
+grep -q '^who=lead-x .* priority=detached gate$' "$T/d23/p.log" && ok "23i: --detach --priority: the unit's run holds the priority" || bad "23i priority: $(cat "$T/d23/p.log")"
+# 23j. the session cap's re-run keeps the class: an attached --bulk run inside a session is still bulk
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 bash "$S" --who lane-b --bulk --wait 10 -- bash -c "cat '$H' > '$T/h23j'" 2>/dev/null
+grep -q '^who=lane-b .* order=bulk$' "$T/h23j" && ok "23j: capped inside a session, --bulk stays bulk" || bad "23j: $(cat "$T/h23j" 2>/dev/null)"
+# 23k. every class's ticket names the waiter's pid and that pid's start time, as a normal one does (13): a ticket without
+# it reads as a reused pid, and the next reader removes it as stale, so the waiter loses its place
+bash "$S" --wait 20 --who holder19k -- sleep 3 & BG=$!
+waitfor "[ -s '$H' ]"
+HEAVY_RUN_LEADS=lead-k bash "$S" --wait 30 --who lead-k --priority "23k check" -- true 2>/dev/null & WP=$!
+bash "$S" --wait 30 --who lane-k --bulk -- true 2>/dev/null & WB=$!
+waitfor "[ \$(qcount) -ge 2 ]"
+names=$(ls "$Q" | sort)
+grep -qxE '00[0-9]{18}\.'"$WP"'\.'"$(pst $WP)" <<<"$names" && ok "23k: a priority ticket = 00ns.pid.start time of the waiter" || bad "23k priority ticket: [$names] (pid $WP)"
+grep -qxE '1[0-9]{19}\.'"$WB"'\.'"$(pst $WB)" <<<"$names" && ok "23k: a bulk ticket = 1ns.pid.start time of the waiter" || bad "23k bulk ticket: [$names] (pid $WB)"
+wait $WP $WB $BG; BG=""
+unset HEAVY_RUN_LEADS
+
+# 24. xreview r1 (#526). Barriers, not timing: a holder that runs until a file appears; a waiter seen blocked in flock(1)
+# as its child process; a stub date (first on PATH) that can stop a run right after it reads the clock, and can read any
+# clock. HEAVY_RUN_POLL is the production 60 s where a blocked flock wait matters.
+export HEAVY_RUN_LEADS="lead-x"
+mkdir -p "$T/dstub"
+cat > "$T/dstub/date" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = +%s%N ] && [ -n "\${STUB_NS:-}" ]; then
+  if [ -n "\${STUB_DATE_HOLD:-}" ]; then : > "\$STUB_DATE_HOLD.in"; while [ ! -e "\$STUB_DATE_HOLD" ]; do sleep 0.05; done; fi
+  echo "\$STUB_NS"; exit 0
+fi
+if [ "\${1:-}" = +%s ] && [ -n "\${STUB_S:-}" ]; then echo "\$STUB_S"; exit 0; fi
+exec $(command -v date) "\$@"
+EOF
+chmod +x "$T/dstub/date"
+hold() { bash "$S" --wait 30 --who "$1" -- bash -c "while [ ! -e '$T/go-$1' ]; do sleep 0.05; done" 2>/dev/null & BG=$!; waitfor "[ -s '$H' ]" || bad "$1: the holder never appeared"; }
+release() { touch "$T/go-$1"; wait $BG 2>/dev/null; BG=""; }
+inflock() { pgrep -P "$1" -x flock >/dev/null; }
+pcount() { local f c=0; for f in "$Q"/00*; do [ -e "$f" ] && c=$((c + 1)); done; echo $c; }
+rm -f -- "$H" "$Q"/* 2>/dev/null
+# 24a (F1). a normal waiter already blocked in flock(1) when a priority ticket appears: when the holder ends and the waiter
+# wins the flock, it looks at the queue again, gives the lock back, and runs only once the run ahead is gone
+hold h20a
+HEAVY_RUN_POLL=60 bash "$S" --wait 60 --who lane-w -- bash -c "echo normal >> '$T/ord24a'" 2> "$T/e24a" & W1=$!
+waitfor "grep -q 'waiting up to' '$T/e24a' && inflock $W1" || bad "24a: the waiter never blocked in flock"
+sleep 30 & SP=$!; waitfor "[ -r /proc/$SP/stat ]"
+: > "$Q/00000000000000000001.$SP.$(pst $SP)"   # a live priority run, queued while the waiter sits in flock
+release h20a
+sleep 1.5   # a waiter that does not look again holds and runs at once (the flock wakes it)
+[ ! -e "$T/ord24a" ] && ok "24a: a waiter that wins the flock while a priority run is queued gives it back, CMD not run" \
+  || bad "24a: the displaced waiter ran: [$(cat "$T/ord24a")]"
+kill $SP 2>/dev/null; wait $SP 2>/dev/null
+wait $W1; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/ord24a" 2>/dev/null)" = normal ] && ok "24a: it runs once the run ahead is gone (0)" || bad "24a after: rc $rc $(cat "$T/e24a")"
+# 24b (F2). two priority runs, one stopped between reading the clock and writing its ticket: exactly one gets the slot
+hold h20b
+PATH="$T/dstub:$PATH" STUB_NS=1000000000000000000 STUB_DATE_HOLD="$T/hold24b" bash "$S" --wait 30 --who lead-x --priority A \
+  -- bash -c "echo A >> '$T/ord24b'" 2> "$T/e24bA" & WA=$!
+waitfor "[ -e '$T/hold24b.in' ]" || bad "24b: A never read the clock"
+bash "$S" --wait 30 --who lead-x --priority B -- bash -c "echo B >> '$T/ord24b'" 2> "$T/e24bB" & WB=$!
+waitfor "inflock $WB" || bad "24b: B never reached a flock"
+touch "$T/hold24b"
+waitfor "! kill -0 $WA 2>/dev/null || ! kill -0 $WB 2>/dev/null"
+release h20b
+wait $WA; rcA=$?; wait $WB; rcB=$?
+[ "$(grep -c . "$T/ord24b" 2>/dev/null)" = 1 ] && { [ $rcA -eq 75 ] || [ $rcB -eq 75 ]; } && cat "$T/e24bA" "$T/e24bB" | grep -q 'the priority slot is taken' \
+  && ok "24b: a run stopped after reading the clock: still one priority slot (the other 75)" || bad "24b: ran [$(tr '\n' ' ' < "$T/ord24b" 2>/dev/null)] rc A $rcA B $rcB"
+# 20b2. the clock stepped back: a second priority run whose ticket sorts first is still refused while the first waits
+hold h20b2
+bash "$S" --wait 30 --who lead-x --priority first -- true 2>/dev/null & W1=$!
+waitfor "[ \$(qcount) -ge 1 ]"
+PATH="$T/dstub:$PATH" STUB_NS=1000000000000000000 bash "$S" --wait 0 --who lead-x --priority second -- touch "$T/ran24b2" 2> "$T/e24b2"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran24b2" ] && grep -q 'the priority slot is taken: who=lead-x why=first' "$T/e24b2" \
+  && ok "20b2: an earlier-sorting second priority run is refused (75), names the first" || bad "20b2: rc $rc $(cat "$T/e24b2")"
+release h20b2; wait $W1
+# 20b3. the reservation is serialized: while the slot mutex is held, a priority run writes no ticket
+hold h20b3
+flock "$L.slot" bash -c "while [ ! -e '$T/go24b3' ]; do sleep 0.05; done" & SM=$!
+waitfor "! flock -n '$L.slot' true" || bad "20b3: the test never held the slot mutex"
+bash "$S" --wait 30 --who lead-x --priority m -- true 2>/dev/null & WM=$!
+waitfor "inflock $WM" || bad "20b3: the priority run never reached a flock"
+[ "$(pcount)" = 0 ] && ok "20b3: a priority run writes its ticket only under the slot mutex" || bad "20b3: ticket written: [$(ls "$Q")]"
+touch "$T/go24b3"; wait $SM
+waitfor "[ \$(pcount) -ge 1 ]" || bad "20b3: no ticket after the mutex freed"
+release h20b3; wait $WM; rc=$?
+[ $rc -eq 0 ] && ok "20b3: it runs once the mutex frees (0)" || bad "20b3: rc $rc"
+# 24c (F6). the priority log cannot be written: the run is refused (74), CMD not run, the lock free after
+rm -rf -- "$PL"; : > "$PL"; chmod 444 "$PL"
+bash "$S" --wait 5 --who lead-x --priority c -- touch "$T/ran24c" 2> "$T/e24c"; rc=$?
+[ $rc -eq 74 ] && [ ! -e "$T/ran24c" ] && grep -q 'priority log .* could not be written' "$T/e24c" \
+  && ok "24c: an unwritable priority log: 74, CMD not run" || bad "24c: rc $rc $(cat "$T/e24c")"
+chmod 644 "$PL"; rm -f -- "$PL"; mkdir "$PL"
+bash "$S" --wait 5 --who lead-x --priority c -- touch "$T/ran24c" 2> "$T/e24c2"; rc=$?
+[ $rc -eq 74 ] && [ ! -e "$T/ran24c" ] && grep -q 'priority log .* is not a regular file' "$T/e24c2" \
+  && ok "24c: a priority log that is a directory: 74, CMD not run" || bad "24c dir: rc $rc $(cat "$T/e24c2")"
+rmdir "$PL"
+bash "$S" --wait 0 -- true 2>/dev/null; [ $? -eq 0 ] && [ ! -e "$H" ] && ok "24c: the lock is free after a refusal" || bad "24c: lock held after the refusal"
+# 24d (F5). HEAVY_RUN_LEADS is a list of names, never a glob: '*' does not make a name that is a file here a lead
+: > "$T/cwd/glob-who"
+HEAVY_RUN_LEADS='*' bash "$S" --wait 5 --who glob-who --priority "any reason" -- touch "$T/ran24d" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran24d" ] && ok "24d: HEAVY_RUN_LEADS='*' is no glob (22)" || bad "24d: rc $rc"
+HEAVY_RUN_LEADS='lead-y glob-who' bash "$S" --wait 5 --who glob-who --priority "any reason" -- touch "$T/ran24d" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/ran24d" ] && ok "24d: a name listed among others is a lead (control, 0)" || bad "24d control: rc $rc"
+rm -f -- "$T/cwd/glob-who" "$T/ran24d"
+# 24e (F3). ticket names past 2^63 ns (the year 2262) are still exact; a clock outside 19 digits is refused (22)
+hold h20e
+declare -A W20
+for c in normal priority bulk; do
+  case $c in normal) a=() ;; priority) a=(--priority e) ;; bulk) a=(--bulk) ;; esac
+  PATH="$T/dstub:$PATH" STUB_NS=9223372036854775808 bash "$S" --wait 30 --who lead-x "${a[@]}" -- true 2>/dev/null & W20[$c]=$!
+done
+waitfor "[ \$(qcount) -ge 3 ]" || bad "24e: the three never queued [$(ls "$Q")]"
+names=$(ls "$Q")
+grep -qx "09223372036854775808\.${W20[normal]}\.$(pst ${W20[normal]})" <<<"$names" && grep -qx "00922337203685477580\.${W20[priority]}\.$(pst ${W20[priority]})" <<<"$names" \
+  && grep -qx "10922337203685477580\.${W20[bulk]}\.$(pst ${W20[bulk]})" <<<"$names" && ok "24e: past 2^63 ns each class's ticket is exact" || bad "24e: [$(tr '\n' ' ' <<<"$names")]"
+release h20e; wait ${W20[normal]} ${W20[priority]} ${W20[bulk]}
+PATH="$T/dstub:$PATH" STUB_NS=junk STUB_S=999999999 bash "$S" --wait 5 -- touch "$T/ran24e" 2> "$T/e24e"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ran24e" ] && grep -q "outside the tickets' range" "$T/e24e" && ok "24e: a clock before 2001-09-09 is refused (22)" || bad "24e range: rc $rc $(cat "$T/e24e")"
+unset HEAVY_RUN_LEADS
+
+# 25. priority and bulk on main's gate slots and --queue (the merge with main)
+export HEAVY_RUN_LEADS="lead-x"
+rm -f -- "$T/s25" "$T/s25".* "$T/ord25" "$T"/go25-*; rm -rf -- "$T/s25.queue"
+s25() { HEAVY_RUN_SLOTS=2 HEAVY_RUN_LOCK="$T/s25" HEAVY_RUN_QPOLL=1 bash "$S" --wait 30 "$@"; }
+n25() { local f c=0; for f in "$T/s25.queue"/*; do [ -e "$f" ] && c=$((c + 1)); done; echo $c; }
+s25 --who h1 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done' "$T/go25-1" 2>/dev/null & B1=$!
+waitfor "[ -s '$T/s25.holder' ]" || bad "25a: slot 1 never held"
+s25 --who h2 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done' "$T/go25-2" 2>/dev/null & BG=$!
+waitfor "[ -s '$T/s25.2.holder' ]" || bad "25a: slot 2 never held"
+s25 --who w-bulk --bulk -- bash -c "echo bulk >> '$T/ord25'" 2>/dev/null & Wb=$!; waitfor "[ \$(n25) -ge 1 ]" || bad "25a: bulk never queued"
+s25 --who w-norm -- bash -c "echo normal >> '$T/ord25'; sleep 1" 2>/dev/null & Wn=$!; waitfor "[ \$(n25) -ge 2 ]" || bad "25a: normal never queued"
+s25 --who lead-x --priority gate -- bash -c "echo priority >> '$T/ord25'; sleep 1" 2>/dev/null & Wp=$!; waitfor "[ \$(n25) -ge 3 ]" || bad "25a: priority never queued"
+q=$(s25 --queue --json 2>/dev/null)
+[ "$(jq -r '[.queue[].who] | join(" ")' <<<"$q")" = "lead-x w-norm w-bulk" ] && ok "25a: --queue lists priority, normal, bulk in that order" || bad "25a order: $q"
+[ "$(jq -r --arg y "$(date +%Y-%m-%d)" --arg z "$(date -d '-2 minutes' +%Y-%m-%d)" '[.queue[].since[0:10] | select(. == $y or . == $z)] | length' <<<"$q")" = 3 ] \
+  && ok "25a: --queue reads a priority and a bulk ticket's arrival time" || bad "25a since: $q"
+touch "$T/go25-1"; waitfor "[ -s '$T/ord25' ]" || bad "25a: nothing took the freed slot"
+[ "$(head -n 1 "$T/ord25" 2>/dev/null)" = priority ] && ok "25a: the first free slot of two goes to the priority run" || bad "25a first: [$(tr '\n' ' ' < "$T/ord25")]"
+touch "$T/go25-2"; wait $B1 $BG $Wb $Wn $Wp; BG=""
+[ "$(tr '\n' ' ' < "$T/ord25")" = "priority normal bulk " ] && ok "25a: then normal, then bulk" || bad "25a order run: [$(tr '\n' ' ' < "$T/ord25")]"
+unset HEAVY_RUN_LEADS
+unset HEAVY_RUN_HOSTS
+
+# 26. the perturb bar's look at a job script (Flow 6c4676a8, 80c91003).
+# 26a-b (6c4676a8): the script is read whole. A long script whose FIRST line runs a perturb was let through: under
 # pipefail the reader's early exit on a match (grep -q) left the comment filter to die of SIGPIPE (141), and the
 # pipeline's status read as "no match". A long benign script still runs (control).
 rm -f t18h/ran-p t18h/ran-m t18h/ran-d
 { echo 'bash t18h/perturb-y.sh'; for _ in $(seq 1 4000); do echo ': benign line padding the script well past one pipe buffer of text, 64 KiB and more'; done; } > t18h/big-m.sh
 { echo 'touch t18h/ran-d'; for _ in $(seq 1 4000); do echo ': benign line padding the script well past one pipe buffer of text, 64 KiB and more'; done; } > t18h/big-ok.sh
-dflt serialhub bash "$S" --wait 5 -- bash t18h/big-m.sh 2> "$T/e22a"; rc=$?
-[ $rc -eq 22 ] && nojob && grep -q 'never runs on a gate host' "$T/e22a" \
-  && ok "22a: a long job script whose first line runs a perturb is barred (22)" || bad "22a long perturb script: rc $rc $(head -c 300 "$T/e22a")"
+dflt serialhub bash "$S" --wait 5 -- bash t18h/big-m.sh 2> "$T/e26a"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'never runs on a gate host' "$T/e26a" \
+  && ok "26a: a long job script whose first line runs a perturb is barred (22)" || bad "26a long perturb script: rc $rc $(head -c 300 "$T/e26a")"
 rm -f t18h/ran-d
 dflt serialhub bash "$S" --wait 5 -- bash t18h/big-ok.sh 2>/dev/null; rc=$?
-[ $rc -eq 0 ] && [ -e t18h/ran-d ] && ok "22b: a long benign job script runs (control)" || bad "22b long benign script: rc $rc"
-# 22c-h (80c91003): only the script in execution position is read (CMD's program, or the first operand of an
+[ $rc -eq 0 ] && [ -e t18h/ran-d ] && ok "26b: a long benign job script runs (control)" || bad "26b long benign script: rc $rc"
+# 26c-h (80c91003): only the script in execution position is read (CMD's program, or the first operand of an
 # interpreter, after wrappers such as env, timeout, nice); an operand the script reads as data is not. A data file that
 # names mutant records, handed to a benign job, runs (c). Still barred: a wrapped job script (d: timeout; e: env with
 # -u and VAR=val), a job script run as the program itself (f), a python job (g), a script after interpreter options (h).
 printf 'touch t18h/ran-d\n' > t18h/job-d.sh
 printf 'mutant records read by the job: none of them run here\n' > t18h/notes.txt
 rm -f t18h/ran-d
-dflt serialhub bash "$S" --wait 5 -- bash t18h/job-d.sh t18h/notes.txt 2> "$T/e22c"; rc=$?
-[ $rc -eq 0 ] && [ -e t18h/ran-d ] && ok "22c: a benign job given a data file that names mutants runs" || bad "22c data file: rc $rc $(head -c 300 "$T/e22c")"
+dflt serialhub bash "$S" --wait 5 -- bash t18h/job-d.sh t18h/notes.txt 2> "$T/e26c"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-d ] && ok "26c: a benign job given a data file that names mutants runs" || bad "26c data file: rc $rc $(head -c 300 "$T/e26c")"
 dflt serialhub bash "$S" --wait 5 -- timeout -k 5 30 bash t18h/job-m.sh 2>/dev/null; rc=$?
-[ $rc -eq 22 ] && nojob && ok "22d: a job script under timeout that runs a perturb is barred (22)" || bad "22d timeout wrapper: rc $rc"
+[ $rc -eq 22 ] && nojob && ok "26d: a job script under timeout that runs a perturb is barred (22)" || bad "26d timeout wrapper: rc $rc"
 dflt serialhub bash "$S" --wait 5 -- env -u XX FOO=1 bash t18h/job-m.sh 2>/dev/null; rc=$?
-[ $rc -eq 22 ] && nojob && ok "22e: a job script under env -u X VAR=val that runs a perturb is barred (22)" || bad "22e env wrapper: rc $rc"
+[ $rc -eq 22 ] && nojob && ok "26e: a job script under env -u X VAR=val that runs a perturb is barred (22)" || bad "26e env wrapper: rc $rc"
 cp t18h/job-m.sh t18h/job-mx.sh; chmod +x t18h/job-mx.sh
 dflt serialhub bash "$S" --wait 5 -- t18h/job-mx.sh 2>/dev/null; rc=$?
-[ $rc -eq 22 ] && nojob && ok "22f: a job script run as the program that runs a perturb is barred (22)" || bad "22f program script: rc $rc"
+[ $rc -eq 22 ] && nojob && ok "26f: a job script run as the program that runs a perturb is barred (22)" || bad "26f program script: rc $rc"
 printf 'import subprocess\nsubprocess.run(["bash", "t18h/mutant-z.sh"])\n' > t18h/job-p.py
 dflt serialhub bash "$S" --wait 5 -- python3 -u t18h/job-p.py 2>/dev/null; rc=$?
-[ $rc -eq 22 ] && nojob && ok "22g: a python job (after -u) that runs a mutant is barred (22)" || bad "22g python job: rc $rc"
+[ $rc -eq 22 ] && nojob && ok "26g: a python job (after -u) that runs a mutant is barred (22)" || bad "26g python job: rc $rc"
 dflt serialhub bash "$S" --wait 5 -- bash -e t18h/job-m.sh t18h/notes.txt 2>/dev/null; rc=$?
-[ $rc -eq 22 ] && nojob && ok "22h: bash -e JOB DATA: the job script is still read and barred (22)" || bad "22h bash -e: rc $rc"
+[ $rc -eq 22 ] && nojob && ok "26h: bash -e JOB DATA: the job script is still read and barred (22)" || bad "26h bash -e: rc $rc"
 rm -f t18h/ran-p t18h/ran-m t18h/ran-d
 
 echo "heavy-run: $pass passed, $fail failed"
