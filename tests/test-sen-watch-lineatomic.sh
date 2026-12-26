@@ -9,16 +9,23 @@
 # quiet watch can be told from a dead one. What is pinned:
 #   • two concurrent writers of 6000-byte lines and of short lines, through lineout, give every line whole: its own
 #     prefix, intact, and either its full text or the "[cut]" mark; none is merged with another; the count is exact;
-#   • the same race through the OLD writer (sed -u) loses lines: the control that proves the race is real here;
+#   • the same race through the OLD writer (sed -u) loses lines: the control that proves the race is real here. The
+#     race needs both writers running at once, and on a busy host they can run one after the other (a full run.sh:
+#     whole=6000 bad=0, green alone every time). So the control reads the load FIRST (1-minute loadavg / CPUs): at
+#     0.5 or more per CPU a lossless old writer is "not measured (load N)" and no failure; below that it is still a
+#     FAIL, since a blind instrument at rest is a real red. The checks on lineout fail on any lost line, at any load;
 #   • no writer in sen-watch.sh is a bare `sed -u 's/^/[x] /'` any more;
 #   • lanes_emit's block (up to 8 KiB) leaves as lines of at most 4096 bytes;
 #   • heartbeat_once writes "<epoch> <pid>" whole, replaces the file, leaves no temp file, and the loop is armed.
 # ISOLATION: lineout, lanes_emit and heartbeat_once are cut out of the script; the REAL functions run. No network.
 #
+# Seams (tests/test-sen-watch-lineatomic-control.sh): LINEATOMIC_W (the script under test), LINEATOMIC_LOADAVG (a file
+# read in place of /proc/loadavg), LINEATOMIC_NPROC, LINEATOMIC_ONLY=race (stop after the race section).
+#
 # Run standalone:  bash tests/test-sen-watch-lineatomic.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-W="$ROOT/scripts/sen-watch.sh"
+W="${LINEATOMIC_W:-$ROOT/scripts/sen-watch.sh}"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # run_pids ARGS: this run's processes (LINEATOMIC_RUN=$TMP in their environment) whose command line is exactly ARGS.
 # Never a host-wide pattern: a pkill of "sleep 33" would end any process of that name (fix/watch-orphans, 12-17).
@@ -67,8 +74,18 @@ out=$(race lo_pfx 20 20000 | classify)
 [ "$out" = "whole=40000 bad=0" ] && pass "two writers of short lines through lineout: all 40000 lines whole" || fail "short lines: $out"
 out=$(race lo_pfx 6000 100 | grep -c 'x\[cut\]$')
 [ "$out" = 200 ] && pass "a 6000-byte line is cut and says so ([cut]) every time" || fail "cut marks: $out"
+# the control's load, read BEFORE its race; unreadable reads as at rest, so the control can still fail (never a free pass)
+load1=""; read -r load1 _ < "${LINEATOMIC_LOADAVG:-/proc/loadavg}" 2>/dev/null || load1=""
+ncpu=${LINEATOMIC_NPROC:-$(nproc 2>/dev/null || echo 0)}
+busy=$(awk -v l="$load1" -v n="$ncpu" 'BEGIN { print (l ~ /^[0-9]+(\.[0-9]+)?$/ && n ~ /^[0-9]+$/ && n > 0 && l / n >= 0.5) ? 1 : 0 }')
+ld="load ${load1:-unread} on $ncpu CPUs"
 out=$(race sed_pfx 6000 3000 | classify)
-case "$out" in "whole=6000 bad=0") fail "CONTROL: the old sed -u writer lost nothing here, so this test would not see the race ($out)";; *) pass "CONTROL: the old sed -u writer loses lines in the same race ($out)";; esac
+case "$out:$busy" in
+  "whole=6000 bad=0:1") echo "NOTE: CONTROL: not measured ($ld, 0.5 or more per CPU): the old sed -u writer lost nothing ($out), so the race did not occur here; not a failure" ;;
+  "whole=6000 bad=0:0") fail "CONTROL: the old sed -u writer lost nothing here, so this test would not see the race ($out; $ld, below 0.5 per CPU)" ;;
+  *) pass "CONTROL: the old sed -u writer loses lines in the same race ($out; $ld)" ;;
+esac
+[ "${LINEATOMIC_ONLY:-}" = race ] && finish
 
 # --- the script no longer has a bare sed -u prefix writer ----------------------------------------------------
 n=$(grep -c "sed -u 's/^/\[" "$W" || true)
