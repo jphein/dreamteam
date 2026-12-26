@@ -377,6 +377,15 @@ screen_empty
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
 t "r2 #2: an empty box and no dialog: the one Enter goes" test "$(count tmux.argv send-keys)" = 1
 t "r2 #2: ... read through capture-pane with colour kept (-e)" grep -q -- 'capture-pane -p -e' "$CALLS/tmux.argv"
+# ── r2 #1: the lead's log has been "- YYYY-MM-DD HH:MM ..." since 12-25 ────────────────────────────────────────
+rm -rf "$T/state"; reset_calls; rm -f "$HB" "$LOG"
+TURN=$(( ${TURN:-0} + 1 )); printf '%s turn %s\n' "$(( NOON - 120 * 60 ))" "$TURN" > "$HB"; touch -d "@$(( NOON - 120 * 60 ))" "$HB"
+printf -- '- %s sen: dashed entry\n' "$(date -d "@$(( NOON - 300 * 60 ))" '+%Y-%m-%d %H:%M')" > "$LOG"
+printf -- '- %s sen: the latest dashed entry\n  continuation\n' "$(date -d "@$(( NOON - 2 * 60 ))" '+%Y-%m-%d %H:%M')" >> "$LOG"
+run "$NOON"
+t "r2 #1: a dashed stamp 2 min old keeps the lead live" has "CHECK lead-output ok"
+t "r2 #1: ... and nothing is sent" no_alerts
+t "r2 #1: the line names the stamp" has "log 2 min old"
 # ── the unit pair ───────────────────────────────────────────────────────────────
 S="$ROOT/systemd/dreamteam-lead-liveness-check.service"; U="$ROOT/systemd/dreamteam-lead-liveness-check.timer"
 t "service: oneshot" grep -qx 'Type=oneshot' "$S"
