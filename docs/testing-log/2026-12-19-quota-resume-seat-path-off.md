@@ -1,4 +1,4 @@
-# 2026-12-19: quota-resume seat path off by default, composer-positive typing (dreamteam #514)
+# 2026-12-19: quota-resume seat path, composer-positive typing, on by default since 2026-12-26 (dreamteam #514)
 
 Suite: `tests/test-quota-resume.sh`. Order: TOOLING-FRICTION 2026-12-18 19:14 (a faint box got a bare Enter), Sen 12-19 09:4x (#514 DO-NOT-MERGE twice, the seat path shipped off), Sen 12-26 01:4x (#514 Oracle r1 medium 1: off, no seat-walled lane resumed, so the path is on by default).
 
@@ -9,4 +9,4 @@ Pins:
 
 Mutants (all must go red): the faint box back to Enter; a typed box typed into; the retry back to 10 min; the URL setting ignored; the seat check skipped; each composer check dropped; the switch read as `.strip() != "0"`; the default turned back off; the off wording shortened.
 
-Not covered: the window from a capture to its send-keys (tmux cannot check and type in one step); a pane with both a seat footer and a pool block goes by the inherited pool path; live typing into a real pane (by hand, not under run.sh).
+Not covered: the window from a capture to its send-keys (tmux cannot check and type in one step); a refused gap check or Enter leaves `continue` in the box, and later runs see a typed box and send no key (main pressed Enter on the next run; Flow 0f601dbe); a pane with both a seat footer and a pool block goes by the inherited pool path; live typing into a real pane (by hand, not under run.sh).
