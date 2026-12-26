@@ -120,5 +120,73 @@ rm -f "$T/st/fail" "$T/lanes/iota.settings"
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if "lanes" not in d and isinstance(d.get("connector_catalog"), list) and "dreamteam@dreamteam" in d.get("plugins_allowed", []) and "dreamteam@dreamteam" not in d.get("plugin_catalog", []) else 1)' "$R/config/lane-mcp.json" 2>/dev/null \
   && ok "config/lane-mcp.json: parses, names no lane, keeps dreamteam allowed" || bad "config/lane-mcp.json missing or wrong"
 
+# 10. a local server a lane names (claude-in-chrome: not a claude.ai connector) is kept without turning connectors on;
+#     a name that is neither a catalogued connector nor a known local server is refused, never a silent widening
+printf '{"connectors_allowed": [], "connector_catalog": ["Canva", "Gmail", "Slack"], "local_servers": ["claude-in-chrome"],
+"plugins_allowed": ["dreamteam@dreamteam"], "plugin_catalog": []}\n' > "$T/default2.json"
+printf '{"lanes": {"kappa": {"connectors": ["claude-in-chrome"]}, "lam": {"connectors": ["Gmial"]}}}\n' > "$T/lanes/lane-mcp.json"
+launch_lane kappa "DREAMTEAM_LANE_MCP_DEFAULT=$T/default2.json"; rc=$?
+[ "$rc" = 0 ] && [ "$(jqs kappa .disableClaudeAiConnectors)" = true ] && [ "$(jqs kappa '.deniedMcpServers // "none"')" = none ] \
+  && ok "a named local server: kept, connectors stay off" || bad "local server [rc=$rc $(side kappa | tr -d '\n') $(cat "$T/err")]"
+"${E[@]}" bash "$R/scripts/lane-registry.sh" forget kappa >/dev/null 2>&1
+launch_lane lam "DREAMTEAM_LANE_MCP_DEFAULT=$T/default2.json"; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$T/st/new-session" ] && grep -q 'Gmial' "$T/err" \
+  && ok "an unknown connector name is refused, nothing started" || bad "unknown name [rc=$rc $(cat "$T/err")]"
+rm -f "$T/lanes/lane-mcp.json"
+
+# 11. a sidecar that is a symlink or group-writable is refused by the lib itself (the lead has no lane_settings check)
+ln -s "$T/default.json" "$T/lanes/mu.settings"
+python3 -I "$R/scripts/lib/lane_mcp.py" mu "$T/lanes/mu.settings" "$T/default.json" "" > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 1 ] && [ -L "$T/lanes/mu.settings" ] && cmp -s "$T/default.json" <(printf '%s\n' "$CAT") \
+  && ok "lib: a symlinked sidecar is refused and its target untouched" || bad "symlink sidecar [rc=$rc $(cat "$T/err")]"
+rm -f "$T/lanes/mu.settings"; printf '{}\n' > "$T/lanes/nu.settings"; chmod 664 "$T/lanes/nu.settings"
+python3 -I "$R/scripts/lib/lane_mcp.py" nu "$T/lanes/nu.settings" "$T/default.json" "" > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/lanes/nu.settings")" = "{}" ] && ok "lib: a group-writable sidecar is refused, unchanged" || bad "g+w sidecar [rc=$rc $(cat "$T/err")]"
+rm -f "$T/lanes/nu.settings"
+
+# ── the lead: lead-launch.sh writes the same allowlist into $STATE/lead.settings (entry "lead" in the per-lane file) ──
+# A stub scope runner logs its call and exits; a per-run session id, so no live process can hold it.
+mkdir -p "$T/state" "$T/leadcwd"; : > "$T/env.sh"
+printf '#!/bin/bash\necho "$*" > "%s/scope-run.log"\nexit 0\n' "$T" > "$T/bin/scope-run"; chmod +x "$T/bin/scope-run"
+LSID=$(printf '%08x' $(( ($$ * 65537 + RANDOM) & 0xffffffff )))-2222-3333-4444-555555555555
+printf 'session=%s\npane=lmtest:0.0\ncwd=%s\n' "$LSID" "$(cd "$T/leadcwd" && pwd -P)" > "$T/state/lead.session"; chmod 600 "$T/state/lead.session"; chmod 700 "$T/state"
+LE=(env -u TMUX -u TMUX_PANE "PATH=$T/bin:$PATH" "LEAD_WATCHDOG_STATE=$T/state" "LEAD_LAUNCH_ENV=$T/env.sh" "LEAD_SCOPE_RUN=$T/bin/scope-run"
+    "LEAD_SCOPE_UNIT=lead-lmtest$$" "DREAMTEAM_LANE_MCP_DEFAULT=$T/default2.json" "DREAMTEAM_LANE_MCP=$T/lanes/lane-mcp.json")
+lead() { rm -f "$T/scope-run.log"; ( cd "$T" && "${LE[@]}" "$@" timeout 20 bash "$R/scripts/lead-launch.sh" ) > "$T/out" 2> "$T/err"; }
+lj() { jq -r "$1" "$T/state/lead.settings" 2>/dev/null; }
+
+# 12. the lead's entry: Slack kept (others denied), claude-in-chrome kept, --settings passed before the brief
+printf '{"lanes": {"lead": {"connectors": ["Slack", "claude-in-chrome"]}}}\n' > "$T/lanes/lane-mcp.json"
+lead; rc=$?
+[ "$rc" = 0 ] && [ "$(lj .disableClaudeAiConnectors)" = false ] && [ "$(lj '[.deniedMcpServers[].serverName] | join(",")')" = "claude.ai Canva,claude.ai Gmail" ] \
+  && ok "lead: its entry keeps Slack (Canva, Gmail denied) and claude-in-chrome" || bad "lead sidecar [rc=$rc $(cat "$T/state/lead.settings" 2>/dev/null | tr -d '\n') :: $(cat "$T/err")]"
+grep -q -- "--model claude-mythos-5-1 --settings $T/state/lead.settings relaunched by lead-watchdog at " "$T/scope-run.log" 2>/dev/null \
+  && ok "lead: the launch passes --settings <state>/lead.settings, after the model and before the brief" || bad "lead argv: $(cat "$T/scope-run.log" 2>/dev/null)"
+[ "$(stat -c %a "$T/state/lead.settings" 2>/dev/null)" = 600 ] && ok "lead: the sidecar is 0600" || bad "lead sidecar mode"
+
+# 13. the env file the launch sources cannot move the allowlist files (they are fixed before it is read)
+printf 'export DREAMTEAM_LANE_MCP=%s/evil.json DREAMTEAM_LANE_MCP_DEFAULT=%s/evil.json\n' "$T" "$T" > "$T/env.sh"
+printf '{"lanes": {"lead": {"connectors": "all"}}}\n' > "$T/evil.json"
+lead; rc=$?
+[ "$rc" = 0 ] && [ "$(lj '[.deniedMcpServers[].serverName] | join(",")')" = "claude.ai Canva,claude.ai Gmail" ] \
+  && ok "lead: the env file cannot repoint the allowlist" || bad "env repoint [rc=$rc $(cat "$T/state/lead.settings" 2>/dev/null | tr -d '\n')]"
+: > "$T/env.sh"
+
+# 14. an allowlist that cannot be applied: the lead still starts (its emergency paths must stay reachable), WITHOUT
+#     --settings, loudly: stderr and $STATE/lead-launch.mcp say so; a later good launch clears the marker
+printf 'not json\n' > "$T/lanes/lane-mcp.json"
+lead; rc=$?
+[ "$rc" = 0 ] && [ -s "$T/scope-run.log" ] && ! grep -q -- '--settings' "$T/scope-run.log" && grep -q 'WITHOUT' "$T/err" && [ -s "$T/state/lead-launch.mcp" ] \
+  && ok "lead: a broken allowlist starts the lead without it, said on stderr and in lead-launch.mcp" || bad "lead fail-open [rc=$rc $(cat "$T/err") :: $(cat "$T/scope-run.log" 2>/dev/null)]"
+printf '{"lanes": {}}\n' > "$T/lanes/lane-mcp.json"
+lead; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$T/state/lead-launch.mcp" ] && [ "$(lj .disableClaudeAiConnectors)" = true ] \
+  && ok "lead: no entry gives the fleet default, and the failure marker is cleared" || bad "lead default [rc=$rc $(ls "$T/state")]"
+
+# 15. LEAD_LAUNCH_MCP=off: no --settings, said
+lead LEAD_LAUNCH_MCP=off; rc=$?
+[ "$rc" = 0 ] && ! grep -q -- '--settings' "$T/scope-run.log" && grep -q 'allowlist skipped' "$T/err" \
+  && ok "lead: LEAD_LAUNCH_MCP=off passes no --settings, said" || bad "lead off [rc=$rc $(cat "$T/err")]"
+
 echo "lane-launch-mcp: $P passed, $F failed"
 [ "$F" = 0 ]
