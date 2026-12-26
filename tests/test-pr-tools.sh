@@ -82,7 +82,8 @@ GHEOF
 chmod +x "$TMP/gh"
 export STUB_FIX="$FIX" STUB_LOG="$TMP/calls.log"
 : > "$TMP/calls.log"
-GHENV=(DREAMTEAM_GH="$TMP/gh" STUB_FIX="$FIX" STUB_LOG="$TMP/calls.log")
+GHENV=(DREAMTEAM_GH="$TMP/gh" STUB_FIX="$FIX" STUB_LOG="$TMP/calls.log"   # and the write pacer's bucket (Flow 8ec7b781)
+       GH_PACED_STATE="$TMP/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT=5 GH_PACED_WHO=test)
 
 fixture() { cat > "$FIX/$1.json"; }
 checks() { # checks <sha> <name@conclusion@status> …
