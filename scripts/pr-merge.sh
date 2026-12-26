@@ -36,7 +36,7 @@
 #   history must show its branches (teamclaude's upstream-sync merges). Anything else, rebase included, is a usage
 #   error before any API call. The method is named in the DRY RUN and MERGED lines, which callers quote on the PR.
 #
-# --merged-by FILE (Sen 2026-12-25): after a merge, post FILE as a PR comment, only when the PR itself reads
+# --merged-by FILE (lead 2026-12-25): after a merge, post FILE as a PR comment, only when the PR itself reads
 #   .merged true (never merge_commit_sha, which open PRs carry too). --delete-branch asks the same, and also needs
 #   the branch still at the gated head (--gated-sha, else the head merged); otherwise the branch is kept.
 #

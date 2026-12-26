@@ -414,7 +414,7 @@ if [ "$RC" -eq 3 ] && grep -q 'HTTP status: 405' "$TMP/err" && grep -q 'response
 else fail "405 — exit $RC; err: $(cat "$TMP/err")"; fi
 rm -f "$FIX/PUT_repos_o_r_pulls_21_merge.http"
 
-# ── --merged-by and the guarded --delete-branch (Sen 12-25 20:29): the lead's own post-merge steps, in code ──
+# ── --merged-by and the guarded --delete-branch (lead 12-25 20:29): the lead's own post-merge steps, in code ──
 MB="$TMP/merged-by.txt"; echo "merged by the lead: gate and review green" > "$MB"
 SHA40=$(printf 'b%.0s' $(seq 40))
 # an OPEN, unmerged PR that GitHub refuses: it carries a merge_commit_sha all the same
