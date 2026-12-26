@@ -8,7 +8,8 @@
 #   friction-row.sh --row-file <file>                                  rows already written (each a whole table row)
 #   friction-row.sh --dry-run …                                        print what would be appended; send nothing
 #   friction-row.sh --shipped <row> <fix>                              mark one row shipped: "; fixed: <fix> <date>"
-#   friction-row.sh --dated <row> <YYYY-MM-DD> <owner>                 give one row a due date: "; due: <date> <owner>"
+#   friction-row.sh --dated <row> <YYYY-MM-DD> <owner> [--reason '<why>'] give one row a due date: "; due: <date> <owner>"
+#                                                                      (with --reason: "; due: <date> <owner> (<why>)")
 #   friction-row.sh --closed <row> '<reason>'                          close one row: "; closed: <reason> <today>"
 #   friction-row.sh --count [--since YYYY-MM-DD]                       print shipped= since= marked= rows= dated= closed=
 #   friction-row.sh --count --by-lane [--out <file>]                   open rows per lane as JSON (the plan's burn-down)
@@ -52,7 +53,9 @@
 # --dated (2026-12-18): same row lookup, read, check, PUT and retry as --shipped. <date> is a real calendar day
 #   (YYYY-MM-DD), <owner> a lane name (a letter, then letters, digits, '.', '_', '-'; 40 at most). A row holds ONE due
 #   mark: dating it again REPLACES the mark where it stands (the same date and owner again is 4); a fixed mark before or
-#   after it is kept. A closed row is not dated (22).
+#   after it is kept. A closed row is not dated (22). --reason '<why>' (2026-12-25, only with --dated) writes the mark as
+#   "due: <date> <owner> (<why>)", so a re-date carries its reason on the row: the --closed reason checks, and '(' or ')'
+#   refused too (the parentheses end the reason); the same date, owner and reason again is 4, anything else replaces.
 # --closed: the fix cell gains "; closed: <reason> <today>". The reason is trimmed and refused (22) when empty, over 200
 #   characters, or holding '|', ';' (it would end the mark and could forge another), a line break, a private address
 #   or an e-mail address. A row closed already is 4.
@@ -143,11 +146,11 @@ set -uo pipefail
 REPO="${DREAMTEAM_FRICTION_REPO:-jphein/dreamteam}"; FPATH="${DREAMTEAM_FRICTION_PATH:-docs/TOOLING-FRICTION.md}"
 BRANCH="${DREAMTEAM_FRICTION_BRANCH:-main}"
 die() { echo "friction-row: $2" >&2; exit "$1"; }
-usage() { sed -n '3,15p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
+usage() { sed -n '3,16p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
 
 DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""; DDATE=""; DOWNER=""; CREASON=""; MTEXT=""; BYLANE=0; OUT=""
 LANESF=""; LANE_RE='^[a-z0-9][a-z0-9-]{0,39}$'
-CMDN=0; CMDSRC=""; CMDARG=""; CMDLOST=""
+CMDN=0; CMDSRC=""; CMDARG=""; CMDLOST=""; DREASON=""; DRSET=0
 while [ "$#" -gt 0 ]; do case "$1" in
   --dry-run) DRY=1; shift ;;
   --cmd) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=text; CMDARG=$2; shift 2 ;;
@@ -156,6 +159,7 @@ while [ "$#" -gt 0 ]; do case "$1" in
   --shipped) [ "$#" -ge 3 ] || usage; MODE=shipped; SROW=$2; SFIX=$3; shift 3 ;;
   --dated) [ "$#" -ge 4 ] || usage; MODE=dated; SROW=$2; DDATE=$3; DOWNER=$4; shift 4 ;;
   --closed) [ "$#" -ge 3 ] || usage; MODE=closed; SROW=$2; CREASON=$3; shift 3 ;;
+  --reason) [ "$#" -ge 2 ] || usage; DREASON=$2; DRSET=1; shift 2 ;;
   --count) MODE=count; shift ;;
   --by-lane) BYLANE=1; shift ;;
   --out) [ "$#" -ge 2 ] || usage; OUT=$2; shift 2 ;;
@@ -170,9 +174,10 @@ while [ "$#" -gt 0 ]; do case "$1" in
 esac; done
 
 MARK='fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}'
-DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*(; | \|$)'      # the due mark, as --dated writes it
+DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(; | \|$)'      # the due mark, as --dated writes it
 CLOSED='; closed: [^;|]+ [0-9]{4}-[0-9]{2}-[0-9]{2}(; | \|$)'                    # the closed mark, as --closed writes it
 [ -z "$SINCE" ] || [ "$MODE" = count ] || usage
+[ "$DRSET" -eq 0 ] || [ "$MODE" = dated ] || { echo "friction-row: --reason goes only with --dated" >&2; usage; }
 [ "$BYLANE" = 0 ] || [ "$MODE" = count ] || usage
 [ -z "$OUT" ] || [ "$BYLANE" = 1 ] || usage
 [ "$BYLANE" = 0 ] || [ -z "$SINCE" ] || usage
@@ -216,6 +221,18 @@ case "$MODE" in
       [[ "$DOWNER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,39}$ ]] \
         || die 22 "the owner is a lane name: a letter, then letters, digits, '.', '_' or '-', 40 at most"
       MTEXT="due: $DDATE $DOWNER"
+      if [ "$DRSET" -eq 1 ]; then
+        case "$DREASON" in
+          *$'\n'*|*$'\r'*) die 22 "the --reason holds a line break: one row is one line" ;;
+          *'|'*) die 22 "the --reason holds a '|' (it would split the cell)" ;;
+          *';'*) die 22 "the --reason holds a ';' (it would end the mark and could forge another)" ;;
+          *'('*|*')'*) die 22 "the --reason holds a '(' or ')' (the parentheses end the reason)" ;;
+        esac
+        DREASON="${DREASON#"${DREASON%%[![:space:]]*}"}"; DREASON="${DREASON%"${DREASON##*[![:space:]]}"}"
+        [ -n "$DREASON" ] || die 22 "an empty reason: say why the row is re-dated"
+        [ "${#DREASON}" -le 200 ] || die 22 "the --reason is over 200 characters: say it shorter"
+        MTEXT="$MTEXT ($DREASON)"
+      fi
     elif [ "$MODE" = closed ]; then
       case "$CREASON" in
         *$'\n'*|*$'\r'*) die 22 "the reason holds a line break: one row is one line" ;;
@@ -268,8 +285,8 @@ function lname(x) { x = tolower(x); gsub(/[._]/, "-", x)
   return (x ~ /^[a-z0-9][a-z0-9-]*$/ && length(x) <= 40) ? x : "" }
 function due_owner(fix,   rest, o, i, w) { o = ""; rest = fix                 # the last "; due: <date> <owner>" mark
   while ((i = index(rest, "; due: ")) > 0) { rest = substr(rest, i + 7)
-    if (rest ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*(;|$)/) {
-      w = substr(rest, 12); sub(/;.*/, "", w); if (lname(w) != "") o = lname(w) } }
+    if (rest ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(;|$)/) {
+      w = substr(rest, 12); sub(/[ ;].*/, "", w); if (lname(w) != "") o = lname(w) } }
   return o }
 function is_open(fix) { return tolower(fix) !~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/ }
 function ledger_hdr(t) { return t ~ /^\| *Date *\| *Tool *\| *What happened *\|( *Lane *\|)? *Fix *\|$/ }
@@ -698,12 +715,12 @@ while :; do
     new="$pre $fixc; fixed: $SFIX $SDATE |" ;;
     dated)
       printf '%s\n' "$old" | grep -qE "$CLOSED" && die 22 "that row is closed: a closed row is not dated"
-      printf '%s\n' "$old" | grep -qE "; due: $DDATE ${DOWNER//./\\.}(; | \\|\$)" && die 4 "already due $DDATE $DOWNER on that row"
+      case "$old" in *"; $MTEXT; "*|*"; $MTEXT |"*) die 4 "already $MTEXT on that row" ;; esac
       # the fix cell's parts ("; "-separated): the first due mark becomes the new one where it stands, any further one
       # goes, every other part stays as it is; no due mark yet: the new one goes last
       fix=$(printf '%s\n' "$fixc" | M="$MTEXT" awk 'BEGIN { FS = "; " } { n = 0; put = 0; if (NF == 0) a[++n] = ""
         for (i = 1; i <= NF; i++) { s = $i
-          if (i > 1 && s ~ /^due: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*$/) { if (put) continue; s = ENVIRON["M"]; put = 1 }
+          if (i > 1 && s ~ /^due: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?$/) { if (put) continue; s = ENVIRON["M"]; put = 1 }
           a[++n] = s }
         if (!put) a[++n] = ENVIRON["M"]
         o = a[1]; for (i = 2; i <= n; i++) o = o "; " a[i]; print o }') || die 3 "scratch copy failed"
