@@ -395,7 +395,7 @@ echo junk > "$HD/.j.jsonl.Lo0w5p"; touch -d '20 minutes ago' "$HD/.j.jsonl.Lo0w5
 out=$(TRANSCRIPTS_MIN_FREE_GB=999999 bash "$TP"); [ ! -e "$HD/.j.jsonl.Lo0w5p" ] && ok "the sweep runs BEFORE the free-space check (it is what frees the space)" || bad "sweep after the space check"
 # remote destination: the same three steps go through ssh
 printf 'far:/data/t\n' > "$ST/transcripts-push.dest"; : > "$TMP/ssh.log"
-printf '#!/bin/sh\necho "$*" >> "%s/ssh.log"\ncase "$*" in *df*) echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "x 100 1 %s 1%% /data" ;; esac\nexit 0\n' "$TMP" 4194304 > "$TMP/bin/fakessh2"; chmod +x "$TMP/bin/fakessh2"
+printf '#!/bin/sh\necho "$*" >> "%s/ssh.log"\ncase "$*" in *" df -Pk "*) echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "x 100 1 %s 1%% /data" ;; esac\nexit 0\n' "$TMP" 4194304 > "$TMP/bin/fakessh2"; chmod +x "$TMP/bin/fakessh2"
 find "$SRC" -name '*.jsonl' -exec touch -d '3 hours ago' {} +
 out=$(TRANSCRIPTS_SSH="$TMP/bin/fakessh2" TRANSCRIPTS_MIN_FREE_GB=15 bash "$TP")
 grep -qF -- '-- far find /data/t -type f -name .\*.jsonl.\?\?\?\?\?\? -mmin +10 -delete' "$TMP/ssh.log" && ok "remote: the sweep runs there, with the same pattern" || bad "remote sweep: $(cat "$TMP/ssh.log")"
@@ -421,10 +421,26 @@ out=$(TRANSCRIPTS_SSH="$R/bin/shssh" TRANSCRIPTS_MIN_FREE_GB=0 bash "$TP")
 [ ! -e "$R/remote/t/.s.jsonl.Ab12Cd" ] && [ -e "$R/login/.zz.jsonl.AAAAAA" ] && ok "remote, through a real shell: the sweep's pattern is not expanded by the remote shell (the stale temp is swept, the look-alike in the login directory is not what find was given)" || bad "remote quoting: stale temp $(ls -A "$R/remote/t" | tr '\n' ' ') login $(ls -A "$R/login" | tr '\n' ' ')"
 [ "$(cat "$R/remote/t/projH/r2a.jsonl" 2>/dev/null)" = r2a ] && case "$out" in "CHECK transcripts-push ok · 1 transcripts changed since the cut, all at far:$R/remote/t (1 copied this pass); swept 1 stale rsync temp file(s) · "*) true ;; *) false ;; esac && ok "…and the transfer itself goes through that shell: 1 copied, counted from rsync" || bad "remote transfer: '$out'"
 # b. bounded commands at the destination
-printf '#!/bin/sh\necho "$*" >> "%s/ssh.log"\ncase "$*" in *df*) exec sleep 20 ;; esac\nexit 0\n' "$TMP" > "$R/bin/slowssh"; chmod +x "$R/bin/slowssh"
+printf '#!/bin/sh\necho "$*" >> "%s/ssh.log"\ncase "$*" in *" df -Pk "*) exec sleep 20 ;; esac\nexit 0\n' "$TMP" > "$R/bin/slowssh"; chmod +x "$R/bin/slowssh"
 printf 'far:/data/t\n' > "$ST/transcripts-push.dest"; t0=$(date +%s)
 out=$(TRANSCRIPTS_SSH="$R/bin/slowssh" TRANSCRIPTS_DEST_TIMEOUT=1 bash "$TP"); el=$(( $(date +%s) - t0 ))
 [ "$el" -le 12 ] && case "$out" in "CHECK transcripts-push warn · free space at far:/data/t unknown (no answer in 1 s): nothing sent this pass"*) true ;; *) false ;; esac && ok "remote: a df that never answers is cut off after TRANSCRIPTS_DEST_TIMEOUT: warn, nothing sent" || bad "remote df hang: ${el}s '$out'"
+#    The stand-in must answer to the df COMMAND only, never to "df" anywhere in its arguments: the mux's control path
+#    holds 24 hex of a hash of the runtime dir (random here), and about one run in 12 that hex held "df", so the
+#    stand-in also slept on the master's open (20 s) and on its -O check and -O exit (cut off at 10 s each): ~41 s, red
+#    (12-21 and 12-22, alone and in full runs). Pinned with a runtime dir chosen so that hash holds "df".
+xb=""; for i in $(seq 1 400); do case "$(printf '%s' "$TMP/xrd$i/dreamteam-transcripts-push-mux" | sha256sum | cut -c1-24)" in *df*) xb="$TMP/xrd$i"; break ;; esac; done
+: > "$TMP/ssh.log"; t0=$(date +%s)
+out=$(XDG_RUNTIME_DIR="$xb" TRANSCRIPTS_SSH="$R/bin/slowssh" TRANSCRIPTS_DEST_TIMEOUT=1 bash "$TP"); el=$(( $(date +%s) - t0 ))
+#    The pin needs a master to open. ssh-mux refuses a base with a group- or other-writable dir above it, which
+#    run.sh's padded TMPDIR had on 12-23 (#554, mkdir -p under umask 002): then no ControlPath exists to test, the
+#    bound and the line are still checked, and a SKIP line says the control path was not.
+if [ -n "$xb" ] && ! grep -q 'ControlMaster=yes' "$TMP/ssh.log"; then
+  echo "SKIP: the control path holding \"df\" was not tested: no master opened (a dir above '$xb' is not trusted by ssh-mux)"
+  [ "$el" -le 12 ] && case "$out" in "CHECK transcripts-push warn · free space at far:/data/t unknown (no answer in 1 s): nothing sent this pass"*) true ;; *) false ;; esac && ok "…with no master: the remote df bound and line hold" || bad "remote df hang, no master: ${el}s, '$out'"
+else
+[ -n "$xb" ] && grep -q 'ControlPath=[^ ]*df' "$TMP/ssh.log" && [ "$el" -le 12 ] && case "$out" in "CHECK transcripts-push warn · free space at far:/data/t unknown (no answer in 1 s): nothing sent this pass"*) true ;; *) false ;; esac && ok "…also when the mux's control path holds \"df\" (the stand-in sleeps on the df command alone)" || bad "remote df hang, \"df\" in the control path: ${el}s, base '$xb', '$out'"
+fi
 printf '%s\n' "$DEST" > "$ST/transcripts-push.dest"
 mkdir -p "$R/slowdf"; printf '#!/bin/sh\nexec sleep 20\n' > "$R/slowdf/df"; chmod +x "$R/slowdf/df"; echo x > "$H/r2b.jsonl"; t0=$(date +%s)
 out=$(PATH="$R/slowdf:$PATH" TRANSCRIPTS_DEST_TIMEOUT=1 bash "$TP"); el=$(( $(date +%s) - t0 ))
@@ -472,10 +488,23 @@ psz=$(stat -c %s "$PART" 2>/dev/null || echo 0)
 #    the retry REUSES the partial: rsync's own statistics. "Literal data" is what had to be sent, "Matched data"
 #    what was taken from the partial. ("Total transferred file size" is the size of the transferred FILE whatever
 #    was reused, so it cannot show this; measured on rsync 3.2.7.)
+#    rsync matches WHOLE blocks of the basis (here the partial): its block is the square root of the partial's size
+#    with the low 3 bits cleared, at least 700 (generator.c sum_sizes_sqroot, protocol 30+). A partial cut by a signal
+#    is rarely a whole number of blocks, so its tail (less than one block) is sent again: "reused" means every whole
+#    block was matched, never "matched >= the partial's size" (that failed alone on a loaded host on 12-22: 786432
+#    held, block 880, 785840 = 893 whole blocks matched, the 592-byte tail resent).
+reused() {  # reused <partial bytes> <matched bytes>
+  local p=$1 m=$2 b
+  [ "${p:-0}" -gt 0 ] && [ -n "$m" ] || return 1
+  b=$(python3 -I -c 'import math, sys; print(max(math.isqrt(int(sys.argv[1])) & ~7, 700))' "$p") || return 1
+  [ "$m" -ge $(( p - p % b )) ]
+}
+reused 786432 785840 && ok "reuse rule: a 786432-byte partial (rsync block 880) with 785840 matched (893 whole blocks, the 592-byte tail resent) counts as reused" || bad "reuse rule: every whole block matched is not accepted"
+! reused 786432 0 && ! reused 786432 784960 && ! reused 0 0 && ok "…and nothing matched, one whole block unmatched (784960), or no partial at all does not" || bad "reuse rule accepts a retry that did not reuse the partial"
 printf '#!/usr/bin/env bash\nset -o pipefail\n"%s" --stats "$@" | tee "%s/rsync.stats"\n' "$REALRSYNC" "$TMP" > "$R/stats/rsync"; chmod +x "$R/stats/rsync"
 out=$(PATH="$R/stats:$PATH" TRANSCRIPTS_MAX_MB=50 bash "$TP")
 lit=$(sed -n 's/^Literal data: \([0-9,]*\) bytes.*/\1/p' "$TMP/rsync.stats" | tr -d ,); mat=$(sed -n 's/^Matched data: \([0-9,]*\) bytes.*/\1/p' "$TMP/rsync.stats" | tr -d ,)
-[ "$psz" -gt 0 ] && [ -n "$lit" ] && [ -n "$mat" ] && [ "$lit" -lt "$SLOWSZ" ] && [ "$mat" -ge "$psz" ] && ok "the retry REUSES the partial: literal data sent $lit of $SLOWSZ bytes, $mat matched (the partial held $psz)" || bad "no reuse: literal=${lit:-?} matched=${mat:-?} size=$SLOWSZ partial=$psz"
+[ "$psz" -gt 0 ] && [ -n "$lit" ] && [ -n "$mat" ] && [ "$lit" -lt "$SLOWSZ" ] && reused "$psz" "$mat" && ok "the retry REUSES the partial: literal data sent $lit of $SLOWSZ bytes, $mat matched (the partial held $psz)" || bad "no reuse: literal=${lit:-?} matched=${mat:-?} size=$SLOWSZ partial=$psz"
 cmp -s "$H/slow.jsonl" "$HD/slow.jsonl" && [ ! -e "$PART" ] && [ -z "$(find "$HD" -maxdepth 1 -name '.slow.jsonl.*')" ] && case "$out" in "CHECK transcripts-push ok · 3 transcripts changed since the cut, all at $DEST (1 copied this pass) · "*) true ;; *) false ;; esac \
   && ok "…and ends with the transcript whole and identical, the partial used up and gone, 1 copied" || bad "retry: '$out' $(ls -A "$HD" | tr '\n' ' ')"
 # i. rsync's exit decides: a pass whose rsync fails AFTER finishing a file says FAILED, and never "copied this pass"
@@ -522,7 +551,7 @@ case "$out" in "CHECK transcripts-push fail · FAILED: rsync exit 20 to far:$R/r
 flock -w 20 "$ST/transcripts-push.lock" true 2>/dev/null; rpsz=$(stat -c %s "$RPART" 2>/dev/null || echo 0)
 out=$(PATH="$R/stats:$PATH" TRANSCRIPTS_SSH="$R/bin/shssh" TRANSCRIPTS_MIN_FREE_GB=0 TRANSCRIPTS_MAX_MB=50 bash "$TP")
 lit=$(sed -n 's/^Literal data: \([0-9,]*\) bytes.*/\1/p' "$TMP/rsync.stats" | tr -d ,); mat=$(sed -n 's/^Matched data: \([0-9,]*\) bytes.*/\1/p' "$TMP/rsync.stats" | tr -d ,)
-[ "$rpsz" -gt 0 ] && [ -n "$lit" ] && [ "$lit" -lt "$RSZ" ] && [ "${mat:-0}" -ge "$rpsz" ] && cmp -s "$H/rslow.jsonl" "$R/remote/t/projH/rslow.jsonl" && [ ! -e "$RPART" ] && ok "…and the retry over ssh reuses it: literal $lit of $RSZ bytes, $mat matched; the transcript whole, the partial gone" || bad "ssh retry: literal=${lit:-?} matched=${mat:-?} size=$RSZ partial=$rpsz '$out'"
+[ "$rpsz" -gt 0 ] && [ -n "$lit" ] && [ "$lit" -lt "$RSZ" ] && reused "$rpsz" "${mat:-0}" && cmp -s "$H/rslow.jsonl" "$R/remote/t/projH/rslow.jsonl" && [ ! -e "$RPART" ] && ok "…and the retry over ssh reuses it: literal $lit of $RSZ bytes, $mat matched; the transcript whole, the partial gone" || bad "ssh retry: literal=${lit:-?} matched=${mat:-?} size=$RSZ partial=$rpsz '$out'"
 rm -f "$H/rslow.jsonl"; bash "$TP" --set-dest "$DEST" >/dev/null 2>&1
 # k3. the pass budget
 mkdir -p "$R/slowr" "$R/count"; rm -f "$TMP/rsync.calls"

@@ -8,6 +8,14 @@
 #                                                      say `set` when you mean to move it
 #   owner-map.sh set [--merge] <key> <lane> [note]     add the key, or change its line where it stands; moving a key
 #                                                      to another lane needs a note (who ruled it)
+#   owner-map.sh check                                 print the map's lines whose lane is not a known lane (exit 1
+#                                                      when there is one): a retired lane holding an owner
+#
+# A lane must be KNOWN to be written (add, set) (Sen 2026-12-22 14:3x: palace-nemotron, retired on 12-15, still
+# held five keys a week later). Known = this host's lane registry, the agents catalog's active ids and names, and
+# `.ownerMap.knownLanes` in this host's config overlay (lanes registered on another host): scripts/lib/known_lanes.py.
+# No name readable from any of them is a refusal, never a pass. $DREAMTEAM_OWNER_MAP_LANES (a file, one name per
+# line) replaces the three for the tests.
 #
 # The map (`~/.config/dreamteam/repo-owners.tsv`, or $DREAMTEAM_REPO_OWNERS) is `key<TAB>lane[<TAB>note]` per line; the
 # key is a directory name or `owner/repo`. CHECK unpushed-commits and CHECK interface-issues route by it.
@@ -31,10 +39,20 @@
 #     directory by relative names, and the lock, the map and the backup are each checked AFTER they are opened.
 # Refused: a map that is a symlink or not a plain file, a key or lane that is not plain (below), a tab or newline in
 # the note, a note without its date. Exit: 0 done or unchanged · 1 not in the map (get) or a failure · 3 the key has
-# another lane (add) · 4 the key has more than one line (no --merge) · 22 bad arguments · 75 the lock is held.
+# another lane (add) · 4 the key has more than one line (no --merge) · 6 the lane is not a known lane (add, set), or no
+# lane name could be read · check: 1 a line names an unknown lane · 22 bad arguments · 75 the lock is held.
 set -uo pipefail
 MAP="${DREAMTEAM_REPO_OWNERS:-$HOME/.config/dreamteam/repo-owners.tsv}"
-usage() { echo "usage: owner-map.sh get <key> | list | add [--merge] <key> <lane> [note] | set [--merge] <key> <lane> [note]   (a note starts with its date: YYYY-MM-DD …)" >&2; exit 22; }
+ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+known_lanes() {   # one known lane name per line; rc 1 when none could be read
+  if [ -n "${DREAMTEAM_OWNER_MAP_LANES:-}" ]; then
+    local l; [ -r "$DREAMTEAM_OWNER_MAP_LANES" ] || return 1
+    while IFS= read -r l || [ -n "$l" ]; do [[ "$l" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] && printf '%s\n' "$l"; done < "$DREAMTEAM_OWNER_MAP_LANES"
+    return 0
+  fi
+  python3 -I "$ROOT/scripts/lib/known_lanes.py" "$ROOT" 2>/dev/null
+}
+usage() { echo "usage: owner-map.sh get <key> | list | check | add [--merge] <key> <lane> [note] | set [--merge] <key> <lane> [note]   (a note starts with its date: YYYY-MM-DD …)" >&2; exit 22; }
 fail() { echo "owner-map: $1" >&2; exit "${2:-1}"; }
 
 verb="${1:-}"; [ -n "$verb" ] || usage
@@ -42,7 +60,7 @@ shift
 MERGE=0
 case "$verb" in add|set) if [ "${1:-}" = --merge ]; then MERGE=1; shift; fi ;; esac
 case "$verb" in
-  list) [ "$#" -eq 0 ] || usage ;;
+  list|check) [ "$#" -eq 0 ] || usage ;;
   get)  [ "$#" -eq 1 ] || usage ;;
   add|set) [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage ;;
   *) usage ;;
@@ -126,7 +144,7 @@ pause() {
 
 key="${1:-}"; lane="${2:-}"; note="${3:-}"
 has_control() { local LC_ALL=C; [[ "$1" == *[[:cntrl:]]* ]]; }      # bytes, whatever the caller's locale
-if [ "$verb" != list ]; then
+if [ "$verb" != list ] && [ "$verb" != check ]; then
   [[ "$key" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]] || fail "the key must be a directory name or owner/repo ([A-Za-z0-9._-])" 22
   case "/$key/" in */./*|*/../*) fail "the key must not be . or .." 22 ;; esac
 fi
@@ -159,8 +177,18 @@ open_map() {    # fd 8 on the map, proven to be the plain file of that name
   fail "the map is a symlink or not a plain file (it changed while being opened): refused"
 }
 
+if [ "$verb" = add ] || [ "$verb" = set ] || [ "$verb" = check ]; then
+  KNOWN=$(known_lanes) && [ -n "$KNOWN" ] || fail "no lane name could be read (this host's lane registry, the agents catalog, .ownerMap.knownLanes): refused" 6
+fi
+if [ "$verb" = add ] || [ "$verb" = set ]; then
+  case $'\n'"$KNOWN"$'\n' in *$'\n'"$lane"$'\n'*) ;; *) fail "$lane is not a known lane (not registered on this host, not active in the agents catalog, not in .ownerMap.knownLanes): a retired lane cannot hold an owner" 6 ;; esac
+fi
+
 case "$verb" in
   list) enter_dir 0; open_map; cat <&8 || fail "the map could not be read"; exit 0 ;;
+  check) enter_dir 0; open_map
+         KNOWN="$KNOWN" awk -F '\t' 'BEGIN { n = split(ENVIRON["KNOWN"], k, "\n"); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
+           NF >= 2 && !($2 in ok) { print $1 "\t" $2; bad = 1 } END { exit bad ? 1 : 0 }' <&8; exit $? ;;
   get)  enter_dir 0; open_map; lookup "$key"; exit $? ;;
 esac
 
