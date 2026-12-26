@@ -298,11 +298,44 @@ hmuted_summary() {
   local n out=""; for n in "${!HMUTED_CT[@]}"; do out="$out $n x${HMUTED_CT[$n]}"; done
   echo "watch-once: muted $hmuted_total host-down line(s) (${out# }); see $hmute_file" >&2
 }
+# HELPER NOTES (friction row 75cbdaa, 12-25 10:28-11:05): sen-watch's stderr is part of this stream, so a helper's own
+# diagnostic arrives as a line. The check-fail follower's "check-fail-dedupe: ... left in place" note is printed at every
+# follower start; past the dedupe window it came back as a new line and ended five watches with an "event" that was only
+# that note. A line that STARTS with one of HELPER_NOTE_PREFIXES is a helper saying it carries on DEGRADED, not an event:
+# printed on STDERR with " (note)", never recorded as seen, counted in the exit summary. A line that quotes one (any
+# text before it) is an event. The list is every stderr diagnostic that reaches this stream raw (unprefixed) and means
+# "still running"; a helper that STOPS (the follower losing its lock, die-with-parent failing to start a command,
+# agent-mail refusing a mailbox, a traceback) is not on it and still ends the watch. One entry per message kind:
+HELPER_NOTE_PREFIXES=(
+  'check-fail-dedupe: '                                        # lib/check-fail-dedupe.py: leftover temp files, state unreadable/corrupt/unwritable, no lock, a future-dated line: it keeps deduping
+  'check-fail: state dir cannot hold the follower lock; '      # lib/check-fail-follow.sh warn1 lock: runs without the lock
+  'check-fail: flock failed (status '                          # lib/check-fail-follow.sh warn1 flock: runs without the lock
+  'check-fail: no fifo can be created; '                       # lib/check-fail-follow.sh warn1 fifo: follows through a plain pipe
+)
+declare -A NOTE_CT=()
+note_total=0
+helper_note() {   # 0 (and counted, printed to stderr) when the line is a helper's own diagnostic
+  local p
+  for p in "${HELPER_NOTE_PREFIXES[@]}"; do
+    if [[ $1 == "$p"* ]]; then
+      printf '%s (note)\n' "$1" >&2
+      NOTE_CT["${p%%:*}"]=$(( ${NOTE_CT[${p%%:*}]:-0} + 1 )); note_total=$((note_total + 1))
+      return 0
+    fi
+  done
+  return 1
+}
+note_summary() {
+  [ "$note_total" -gt 0 ] || return 0
+  local n out=""; for n in "${!NOTE_CT[@]}"; do out="$out $n x${NOTE_CT[$n]}"; done
+  echo "watch-once: $note_total helper note line(s) (${out# }) went to stderr; none ended the watch" >&2
+}
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   muted_line "$line" && continue
   host_muted_line "$line" && continue
+  helper_note "$line" && continue
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
@@ -357,6 +390,7 @@ fi
 host_mute_end
 muted_summary
 hmuted_summary
+note_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1
