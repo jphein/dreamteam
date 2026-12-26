@@ -223,6 +223,26 @@ else
   fi
 fi
 
+# GitHub computes mergeability after main moves; until it has, the merge call is refused (dt#693 right after dt#689,
+# 2026-12-25 20:27: refused, merged a minute later). So before the call: wait, a bounded time, while .mergeable is null
+# or .mergeable_state is unknown, then refuse with the state named. An answer with no mergeability keys is left to the
+# merge call, which is still the verdict.
+pr_state() { # one line: "mergeable=<v> mergeable_state=<v>", or "absent" / "unreadable"
+  "$GH" api "repos/$repo/pulls/$pr" --jq 'if has("mergeable") then "mergeable=\(.mergeable) mergeable_state=\(.mergeable_state // "unknown")" else "absent" end' 2>/dev/null || echo unreadable
+}
+if [ "$DRY" -eq 0 ]; then
+  polls=${PR_MERGE_POLLS:-11}; poll_s=${PR_MERGE_POLL_S:-3}   # 11 reads 3 s apart: 30 s of waiting
+  case "$polls" in ''|*[!0-9]*|0*) polls=11 ;; esac
+  case "$poll_s" in ''|*[!0-9]*) poll_s=3 ;; esac
+  n=1; state=$(pr_state)
+  while case "$state" in unreadable|"mergeable=null "*|*"mergeable_state=unknown") true ;; *) false ;; esac; do
+    [ "$n" -lt "$polls" ] || { echo "NOT MERGED: GitHub has still not computed whether $repo#$pr can merge after $n reads ($state): nothing was merged or deleted; run again shortly" >&2; exit 3; }
+    [ "$n" -gt 1 ] || echo "pr-merge: GitHub is still computing mergeability of $repo#$pr ($state): waiting" >&2
+    sleep "$poll_s"; n=$((n+1)); state=$(pr_state)
+  done
+  case "$state" in "mergeable=false "*) echo "NOT MERGED: GitHub says $repo#$pr cannot merge ($state)" >&2; exit 3 ;; esac
+fi
+
 # r1 #3: the stamp again, just before the merge call (or the dry run's answer): a comment deleted or edited during the
 # gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
 stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
@@ -254,8 +274,12 @@ merr=$(cat "$merr_f" 2>/dev/null); rm -f "$merr_f"
 mline=${mout%%$'\n'*}
 if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
   echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2
-  said=$(printf '%s\n%s\n' "$mout" "$merr" | tr '\t' ' ' | grep -v '^[[:space:]]*$' | head -n 6 | cut -c1-300)
-  printf '%s\n' "${said:-(nothing)}" | sed 's/^/  /' >&2
+  # gh names the status only on stderr ("gh: <message> (HTTP <code>)"); a refusal with both streams empty still says so
+  code=$(printf '%s\n' "$merr" | sed -n 's/.*(HTTP \([0-9][0-9][0-9]\)).*/\1/p' | head -n 1)
+  one() { printf '%s' "$1" | tr '\t\n\r' '   ' | cut -c1-600; }
+  body=$(one "$mout"); [ -n "${body// /}" ] || body="(empty)"
+  said=$(one "$merr"); [ -n "${said// /}" ] || said="(empty)"
+  printf '  HTTP status: %s\n  response body: %s\n  gh stderr: %s\n  the PR now: %s\n' "${code:-none reported}" "$body" "$said" "$(pr_state)" >&2
   exit 3
 fi
 msha=${mline##*$'\t'}   # the merge commit GitHub created: its own answer (a merged:true reply without one posts nothing)
