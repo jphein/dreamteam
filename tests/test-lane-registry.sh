@@ -907,6 +907,26 @@ printf '0::/app.slice/lane-up.scope/sub\n1:name=x:/lane-up.scope\n' > "$T/proc/4
 [ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · every 10 min, owner Sen" ] && ok "check: only the last component of the v2 line counts (a child cgroup or a v1 line does not)" || bad "v2 last component: $L"
 rm -f "$T/proc/4301/cgroup"
 
+# 7c. progress, not only presence (friction 2026-12-14 07:40: a lane sat 17 h on an unanswered tool call, counted running)
+tsf() { for f in $(find "$T/projects" -name "$SID1.jsonl"); do : > "$f"; printf '%s\n' "$@" >> "$f"; done; }
+ago() { date -u -d "$1 ago" +%Y-%m-%dT%H:%M:%S.000Z; }
+tool() { printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"tool_use","name":"Poll"}]}}' "$(ago "$1")"; }
+said() { printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"text","text":"done"}]}}' "$(ago "$1")"; }
+usr()  { printf '{"type":"user","timestamp":"%s","message":{"content":"%s"}}' "$(ago "$1")" "$2"; }
+line() { reg check; cat "$T/checks/lane-liveness-hosta.line"; }
+fresh; reg record up --cwd "$T/work/a" --sid "$SID1"; running up
+[ -n "$(find "$T/projects" -name "$SID1.jsonl")" ] || { mkdir -p "$T/projects/-w"; : > "$T/projects/-w/$SID1.jsonl"; }
+tsf "$(tool '5 hours')"; L=$(line)
+case "$L" in "CHECK lane-liveness-hosta fail · 1 of 1 registered lanes running, 0 of 1 lanes scoped, no progress: up (turn open since "*) ok "progress: a tool call unanswered for 5 h fails the check" ;; *) bad "progress stalled: $L" ;; esac
+tsf "$(usr '5 hours' 'do the thing')" '{"type":"system","timestamp":"2000-01-01T00:00:00.000Z"}'; L=$(line)
+case "$L" in *"fail"*"no progress: up "*) ok "progress: a prompt unanswered for 5 h fails (non-message entries skipped)" ;; *) bad "progress prompt: $L" ;; esac
+for c in "tool:$(tool '10 minutes')" "idle:$(said '5 hours')" "interrupted:$(usr '5 hours' '[Request interrupted by user]')" "local:$(usr '5 hours' '<local-command-stdout>ok</local-command-stdout>')"; do
+  tsf "${c#*:}"; L=$(line); case "$L" in "CHECK lane-liveness-hosta ok · "*) ok "progress: ${c%%:*}: not stalled" ;; *) bad "progress ${c%%:*}: $L" ;; esac
+done
+tsf "$(tool '5 hours')" "$(said '4 hours')"; L=$(line); case "$L" in *" ok · "*) ok "progress: the last message decides, an older open call does not" ;; *) bad "progress last: $L" ;; esac
+tsf "$(tool '5 hours')"; E+=("LANE_STALL_HOURS=10"); L=$(line); unset 'E[-1]'; case "$L" in *" ok · "*) ok "progress: LANE_STALL_HOURS raises the bound" ;; *) bad "progress bound: $L" ;; esac
+tsf 'not json'; L=$(line); case "$L" in *" ok · "*) ok "progress: an unreadable transcript is not a stall" ;; *) bad "progress junk: $L" ;; esac
+
 # 8. wiring: the hook entry, the units, the docs
 python3 -I -c 'import json, sys
 h = json.load(open(sys.argv[1]))["hooks"]["SessionStart"]
