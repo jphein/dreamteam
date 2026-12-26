@@ -67,6 +67,8 @@ chmod +x "$T/bin/gh" "$T/bin/xreview" "$T/bin/tmux"
 chmod +x "$T/bin/agent-mail"
 export PATH="$T/bin:$PATH" FAKE_GH="$T/gh" GH="$T/bin/gh" XREVIEW="$T/bin/xreview" LEAD_WATCHDOG_STATE="$T/state"
 export LEAD_STAMP_KEY="$T/key/id_ed25519" TMUX_PANE=%11 FAKE_PANE=spire:0.0 AGENT_MAIL="$T/bin/agent-mail"
+# the write pacer (scripts/gh-paced.sh, Flow 8ec7b781) keeps its bucket here, never the host's own
+export GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT=5 GH_PACED_WHO=test
 printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"
 
 # comments.json from (id, association, body) triples
@@ -508,5 +510,25 @@ done
 reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"; touch "$T/gh/readlist"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md")
 ok "r2#2: a ruling read-back that answers a JSON list is exit 4, not a crash (rc $rc)" '[ "$rc" = 4 ] && ! grep -q Traceback "$T/err"'
+
+# ---- Flow 8ec7b781: the stamp's POST goes through scripts/gh-paced.sh beside the signer (the host-wide write bucket); its
+# reads go to gh directly. A write reaches gh only through the bucket: when it cannot be taken, or there is no pacer beside
+# the signer, nothing is posted and nobody is mailed.
+paced() { [ -f "$T/paced/log" ] && wc -l < "$T/paced/log" || echo 0; }
+reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7 --mail lane@hostb)
+ok "8ec7b781: a stamp's POST is taken from the bucket: posted, one pacer line, an api POST (rc $rc)" \
+  '[ "$rc" = 0 ] && [ -f "$T/gh/posted.md" ] && [ "$(paced)" = 1 ] && grep -q "$(printf "\tapi POST\t")" "$T/paced/log"'
+reset; printf x > "$T/notadir"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(GH_PACED_STATE="$T/notadir/paced" run_ls o/r#7 --mail lane@hostb)
+ok "8ec7b781: the bucket not taken: exit 5, nothing posted, nobody mailed, the pacer named (rc $rc)" \
+  '[ "$rc" = 5 ] && [ ! -f "$T/gh/posted.md" ] && [ "$(mails)" = 0 ] && grep -qi pacer "$T/err"'
+reset; mkdir -p "$T/solo"; cp -- "$LS" "$T/solo/lead-stamp"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(LS="$T/solo/lead-stamp" run_ls o/r#7 --mail lane@hostb)
+ok "8ec7b781: no gh-paced.sh beside the signer: exit 5, nothing posted, said by name (rc $rc)" \
+  '[ "$rc" = 5 ] && [ ! -f "$T/gh/posted.md" ] && grep -q gh-paced.sh "$T/err"'
+reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7 --dry-run --mail lane@hostb)
+ok "8ec7b781: a dry run posts nothing and takes nothing from the bucket (rc $rc)" '[ ! -f "$T/gh/posted.md" ] && [ "$(paced)" = 0 ]'
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
