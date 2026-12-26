@@ -10,7 +10,8 @@
 # One flock on one path per host (HEAVY_RUN_LOCK, default ~/.cache/heavy-job.lock). Free: CMD runs at once. Held:
 # it says who holds it (lane, host, pid, start time, working dir, command), waits up to SECS (default 2700 = 45 min;
 # 0 = do not wait), and says again whenever the holder changes. Not acquired in time: exit 75, CMD never ran.
-# Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
+# A --small job stopped at its 900 s cap: exit 76 (see LONG CLASS AND THE 15-MIN RULE); the hold cap of a heavy job
+# leaves timeout's own 124 (137). Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
 # (LOCK.queue/, below): a run never takes the lock while an earlier live run is still waiting for it. A heavy-run
 # older than the queue still shares the lock (one job at a time holds) but does not wait its turn.
 #
@@ -71,6 +72,7 @@
 # lh.site-a.example. and LH.Site-A.Example all name it; lh.site-b.example does not), is run here, without ssh; any other
 # host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
+# A set HEAVY_RUN_MAX_HOLD goes to the host with the job (the hold is enforced there); no other HEAVY_RUN_* does.
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
@@ -96,8 +98,10 @@
 #   1-8, else 22. The queue stays one line: the run with K live tickets ahead takes a free slot only while more than K
 #   are free, so arrival order holds. The taken slot's lock is moved to fd 9, which the job never gets. A small job has
 #   one slot always.
-# - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (default 3600; 0 = no cap; a small job has
-#   no cap). At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
+# - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (0 = no cap; this cap is
+#   for heavy jobs only). Unset, it is 3600, or 7200 for a FULL RUN (Flow 767715af: two green full runs were killed at 3600): a CMD
+#   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
+#   tests/run.sh. A set value is kept, above or below. By name only: `cd tests && bash run.sh` is not seen. At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
 #   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
@@ -113,10 +117,14 @@
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
 #   ~/.cache/heavy-long.lock), so a long job never takes the small slot and a small job never waits on it. --small and
-#   --long together are 22. A small job past HEAVY_RUN_SMALL_WARN seconds (default 900; 0 = no warn) is warned once in
-#   its own log, and its holder line carries `long-after=HH:MM`, so every waiting line says when it passes the mark. It
-#   is a warn, never a stop: the job runs on. The wrapper itself keeps the mark (one sleep it waits on beside the job;
-#   bash 5.1+ for wait -n -p, else the job runs with no mark, said).
+#   --long together are 22.
+#   THE CAP (Flow d573fa5a, 2026-12-25: long --small runs held the one slot until queued jobs ran out of --wait): a
+#   small job is stopped 900 s after it STARTS (the queue wait does not count), by the same `timeout -k 30` inside the
+#   run that bounds a heavy hold, attached or detached, never from outside. Exit 76 and one line: resubmit without
+#   --small. HEAVY_RUN_SMALL_CAP may only lower it (the tests); no variable lifts or raises it.
+#   THE MARK: the holder line carries `long-after=HH:MM` (HEAVY_RUN_SMALL_WARN seconds, default 900; 0 = no mark), so
+#   every waiting line says when it passes; a mark under 900 s is also warned once in the job's own log. The wrapper
+#   keeps the mark (one sleep it waits on beside the job; bash 5.1+ for wait -n -p, else no mark, said).
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -442,12 +450,9 @@ if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-
     [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
   done
 fi
-perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
-  local a i=0 n=$# w script= hits
+jobscript() {   # the readable script CMD runs, printed; 1 when there is none
+  local i=0 n=$# w script=
   local -a v=("$@")
-  for a in "$@"; do
-    [[ "${a##*/}" =~ [Pp][Ee][Rr][Tt][Uu][Rr][Bb]|[Mm][Uu][Tt][Aa][Nn][Tt] ]] && return 0
-  done
   # the script in execution position (Flow 80c91003): past wrappers (env, timeout, nice …) with their options and
   # values and any VAR=val, CMD's program, or an interpreter's first operand after its options; an operand the script
   # reads as data is never read here
@@ -485,9 +490,25 @@ perturbish() {   # a CMD word whose last path part names perturb/mutant, or the 
     *) script=$w ;;
   esac
   [ -n "$script" ] && [ -f "$script" ] && [ -r "$script" ] || return 1
+  printf '%s\n' "$script"
+}
+perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
+  local a script hits
+  for a in "$@"; do
+    [[ "${a##*/}" =~ [Pp][Ee][Rr][Tt][Uu][Rr][Bb]|[Mm][Uu][Tt][Aa][Nn][Tt] ]] && return 0
+  done
+  script=$(jobscript "$@") || return 1
   # the whole file is read (Flow 6c4676a8): grep -c reads all its input, so the comment filter never dies of SIGPIPE
   # (141 under pipefail, which an early grep -q exit made read as "no match")
   hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -ciE 'perturb|mutant')
+  [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
+}
+FULLRE='(^|[^A-Za-z0-9_.-])tests/run\.sh($|[^A-Za-z0-9_.-])'
+fullrun() {   # a CMD word, or a line of the job script CMD runs that is not a comment, names tests/run.sh (see HOLD CAP)
+  local a script hits
+  for a in "$@"; do [[ $a =~ $FULLRE ]] && return 0; done
+  script=$(jobscript "$@") || return 1
+  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -cE -- "$FULLRE")
   [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
 }
 if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the header)
@@ -623,6 +644,9 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
+  # the hold cap is enforced where the job runs, and ssh carries no environment: a set one is written into the command
+  # (Flow 22592918; an unset one stays the far host's own default)
+  [ -z "${HEAVY_RUN_MAX_HOLD-}" ] || run="$run && export HEAVY_RUN_MAX_HOLD=$(q "$HEAVY_RUN_MAX_HOLD")"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
   run="$run --"
@@ -998,10 +1022,13 @@ t_run=$SECONDS; w_in=$((t_run - t_in))
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
 HOLDMAX=0
-if [ "$CLASS" = heavy ]; then HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=3600; HOLDMAX=$((10#$HOLDMAX)); fi
+if [ "$CLASS" = heavy ]; then
+  HOLDDEF=3600; ! fullrun "$@" || HOLDDEF=7200
+  HOLDMAX=${HEAVY_RUN_MAX_HOLD:-$HOLDDEF}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=$HOLDDEF; HOLDMAX=$((10#$HOLDMAX))
+fi
 capw=""; [ "$HOLDMAX" = 0 ] || capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"
-SWARN=0   # the 15-min rule for the small slot (see the header): a warn, never a stop
-if [ "$CLASS" = small ]; then SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
+SWARN=0; SCAP=0   # the 15-min rule for the small slot (see the header): the mark, and the cap
+if [ "$CLASS" = small ]; then SCAP=${HEAVY_RUN_SMALL_CAP:-900}; { [[ "$SCAP" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$SCAP" -le 900 ]; } || SCAP=900; SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
 if [ "$SWARN" != 0 ] && ! { [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSINFO[0]}" = 5 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; }; then
   echo "heavy-run: bash $(clean "$BASH_VERSION" 32) has no wait -n -p (5.1+): no 15-min warn for this job" >&2; SWARN=0
 fi
@@ -1028,6 +1055,7 @@ if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
+[ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
   env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &
@@ -1047,7 +1075,7 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
   if [ -n "$spid" ]; then wait -n -p dp "$jp" "$spid"; w=$?; else wait "$jp"; w=$?; fi
   if [ -n "$spid" ] && [ "${dp:-}" = "$spid" ]; then   # a signal leaves dp unset (bash), so ${dp:-}
     spid=""
-    echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
+    [ "$SWARN" -ge "$SCAP" ] || echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
     continue
   fi
   # 127 from a wait AFTER the job was reaped (a signal ended the wait that collected it) is wait's own "no such job":
@@ -1061,6 +1089,9 @@ done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
+fi
+if [ "$SCAP" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$SCAP" ]; then
+  echo "heavy-run: stopped at the --small cap (${SCAP}s; the 15-min rule): resubmit without --small (--long on this host, or as a heavy job)" >&2; r=76
 fi
 if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
   for a in "${ARTS[@]}"; do

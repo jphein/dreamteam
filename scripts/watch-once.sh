@@ -17,6 +17,7 @@
 # Exit: 0 an event line was printed · 1 the watch ended with no event line · 3 a watch of this mode is already running
 #       · 4 the check-fail lock is held · 22 usage.
 # Env: SEN_WATCH_STATE (the state dir sen-watch and its follower use, default ~/.local/state/sen-watch).
+# HOST MUTES (friction row e92c82e, xreview #678 r1): SEN_WATCH_MUTED_HOSTS and $SEN_WATCH_STATE/watch-once-host-muted: a dated per-host mute for the squire "ssh <host> failed" line, dropped by a conservative invalidation (another squire line, or silence past the gap; see the block below).
 # MUTED CHECKS (Sen 12-24 06:4x): SEN_WATCH_MUTED (names) and scripts/watch-once.muted (SEN_WATCH_MUTED_FILE): a ruled, known [check-fail] CHECK <name> no longer ends the watch; it prints on stderr with "(muted)" and the exit summary counts it.
 # REPEATS (Sen 12-18 21:1x; every source since Sen 12-19 00:4x): an identical line printed within
 # WATCH_ONCE_DEDUPE_SECS (default 600) is skipped, whatever its source ([sweep] too: on 12-19 one sweep line about
@@ -25,6 +26,9 @@
 # saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
 # 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
 # When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
+# AGENTS PANES (Sen 12-25 20:40): sen-sweep's "[sweep] pane <lane>/agents %N: ctx N% (not the lane's own pane %M: no
+# /compact here)" is information, not an event: it goes once per pane+value to $SEN_WATCH_STATE/watch-once-agents.log
+# and never ends the watch. The lane's own pane line (and any other shape) is unchanged.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-sen}"
@@ -126,10 +130,242 @@ muted_summary() {
   local n out=""; for n in "${!MUTED_CT[@]}"; do out="$out $n x${MUTED_CT[$n]}"; done
   echo "watch-once: muted $muted_total check-fail line(s) (${out# }); see scripts/watch-once.muted" >&2
 }
+# HOST MUTES (friction row e92c82e, Sen 12-25 04:10; xreview #678 r1): while a host sleeps, the squire loop of sen-watch
+# prints "[squire] squire-watch: ssh <host> failed HH:MM" every ~90 s; the time makes each line new, so the dedupe never
+# holds it and the watch ended on a known state every time. A DATED mute per host: "<host> <YYYY-MM-DD>" records ('#'
+# comments; a trailing comment after the date is allowed) in SEN_WATCH_MUTED_HOSTS_FILE (default
+# $SEN_WATCH_STATE/watch-once-host-muted: a STATE file, since this script rewrites it) and "<host>:<YYYY-MM-DD>" words or
+# commas in SEN_WATCH_MUTED_HOSTS. A date is a real calendar date with an exact round trip (`date -d D +%F` gives D back:
+# no month 13, no 02-29 outside a leap year); anything else is not a mute record and mutes nothing. Per host the latest
+# date given wins, and the mute holds through the end of that date: the date is checked at load AND at every down line,
+# so a watch running past midnight lets the line through ("expired"). Only that whole line, for that exact host, is
+# muted: printed on stderr with " (muted)" and counted in the exit summary. Sen mode only (the other mode has no squire
+# loop). The clock (seconds and the day) is `${WATCH_ONCE_DATE:-date}` (a test seam).
+# CONSERVATIVE INVALIDATION, NOT PROOF THE HOST ANSWERED: (a) any other "[squire] " line drops every host mute: a squire ssh
+# worked, which is evidence about the squire host only, so other muted hosts lose their mutes too (the squire loop reaches
+# one host); that line is still the event. (b) more than WATCH_ONCE_HOST_GAP_SECS (default 300, over three ~90 s loop turns)
+# of THIS run without a down line from a muted host, counted from the run's start or its last down line, drops that
+# host's mute at its next down line (which then alerts) or at the end of the run. Silence can also be a stalled or dead
+# squire loop: either way the mute is dropped, so the error is an extra alert, never a hidden one.
+# Dropping a mute removes the dropped hosts' UNDERSTOOD records from the file (the same parser as the loader); comments,
+# other hosts and anything not understood are kept byte for byte: an unterminated last line stays unterminated if it is
+# kept, and when it is the record removed, every kept line keeps its newline. A file holding a NUL byte is out of
+# contract: it is not read (it mutes nothing) and never rewritten. THE REWRITE, step by step, each failure named on
+# stderr by its step, with the file kept exactly as it was and the temp file removed (an unchecked `rm -f`: "no temp
+# file left" holds when that removal succeeds): refused when the file or its directory is
+# a symlink (read, never rewritten); flock on the directory, waiting up to WATCH_ONCE_HOST_LOCK_SECS (default 5); the
+# symlink check AGAIN under the lock (a link swapped in while it waited); the file re-read whole (gone, not a regular
+# file, unreadable or holding a NUL: no rewrite); an exclusive mktemp file in the same directory, given the file's mode,
+# written, and renamed over the file. WATCH_ONCE_HOST_FAULT=read|chmod|write|mv makes that step fail (a test seam).
+# TRUSTED BOUNDARY: the state dir's ancestors belong to this user and are trusted; the dir itself and the file are
+# checked, before and after the lock. Bash has no directory-relative operations, so a same-user process that swaps a path
+# between the second check and the rename is outside what this guards. ONLY WRITERS THAT TAKE THE DIRECTORY LOCK are
+# safe: a plain `echo >>` that lands after the re-read can be lost at the rename. The supported way to add or renew a mute:
+#   flock "$SEN_WATCH_STATE" sh -c 'printf "%s %s\n" hostA 2026-12-26 >> "$SEN_WATCH_STATE/watch-once-host-muted"'
+# No fsync: the rename is atomic (a reader sees the old file or the new one) but not durable across a crash, which can
+# leave the old file; a mute file is cheap to write again. The mute is gone for this run whatever the rewrite does (when
+# in doubt, PRINT). An env mute is the caller's and comes back with the next run.
+declare -A HMUTED=() HDOWN=() HMUTED_CT=()
+hmuted_total=0
+HOST_GAP="${WATCH_ONCE_HOST_GAP_SECS:-300}"
+case "$HOST_GAP" in ''|*[!0-9]*) HOST_GAP=300 ;; esac
+HOST_LOCK_SECS="${WATCH_ONCE_HOST_LOCK_SECS:-5}"
+case "$HOST_LOCK_SECS" in ''|*[!0-9]*) HOST_LOCK_SECS=5 ;; esac
+WO_DATE="${WATCH_ONCE_DATE:-date}"
+wo_clock() { read -r CLK_S CLK_D < <("$WO_DATE" '+%s %F' 2>/dev/null); }   # sets CLK_S (epoch) and CLK_D (YYYY-MM-DD)
+wo_clock; RUN_START=$CLK_S; TODAY=$CLK_D
+HOST_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+HOST_DOWN_RE='^\[squire\] squire-watch: ssh ([A-Za-z0-9][A-Za-z0-9._-]*) failed( [0-9]{2}:[0-9]{2})?$'
+hm_valid() {   # hm_valid HOST DATE: a well-formed host and a real calendar date, written exactly as date writes it
+  [[ $1 =~ $HOST_RE && $2 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  [ "$(date -d "$2" +%F 2>/dev/null)" = "$2" ]
+}
+hm_parse() {   # hm_parse LINE: 0 and PH, PD set when the line is an understood mute record
+  local a b c
+  read -r a b c <<< "$1"
+  [[ -n $a && $a != \#* && ( -z $c || $c == \#* ) ]] || return 1
+  hm_valid "$a" "$b" || return 1
+  PH=$a; PD=$b
+}
+hmute_add() {   # hmute_add HOST DATE (already valid): the latest date per host wins; a date before today mutes nothing
+  [[ -n ${HMUTED[$1]:-} && ! ${HMUTED[$1]} < $2 ]] && return 0
+  [[ $2 < $TODAY ]] || HMUTED["$1"]=$2
+}
+hmute_file="${SEN_WATCH_MUTED_HOSTS_FILE:-${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-host-muted}"
+hm_no_nul() { tr -d '\000' < "$hmute_file" 2>/dev/null | cmp -s -- - "$hmute_file"; }   # 0: read whole, no NUL byte
+if [ "$mode" = sen ] && [ -n "$TODAY" ]; then
+  hm_env=${SEN_WATCH_MUTED_HOSTS:-}; hm_env=${hm_env//,/ }
+  set -f; for hw in $hm_env; do [[ $hw == *:* ]] && hm_valid "${hw%%:*}" "${hw#*:}" && hmute_add "${hw%%:*}" "${hw#*:}"; done; set +f
+  if [ -r "$hmute_file" ] && [ -f "$hmute_file" ]; then
+    if hm_no_nul; then
+      while IFS= read -r hl || [ -n "$hl" ]; do hm_parse "$hl" && hmute_add "$PH" "$PD"; done < "$hmute_file" 2>/dev/null
+    else
+      echo "watch-once: $hmute_file holds a NUL byte (out of contract): not read, it mutes nothing" >&2
+    fi
+  fi
+fi
+HOST_FAULT="${WATCH_ONCE_HOST_FAULT:-}"
+hm_keep_lines() {   # HM_KEEP = the file's lines minus the understood records of the hosts in $1 (" a b "); HM_TAIL_NL =
+  local data l lines=()   # 1 when the file ended in a newline. Nonzero when it cannot be read whole as a NUL-free file.
+  HM_KEEP=(); HM_TAIL_NL=1
+  [ -f "$hmute_file" ] && [ ! -L "$hmute_file" ] || return 1
+  hm_no_nul || return 1
+  data=$(cat -- "$hmute_file" && printf x) || return 1
+  data=${data%x}
+  [ -n "$data" ] || return 0
+  if [[ $data == *$'\n' ]]; then data=${data%$'\n'}; else HM_TAIL_NL=0; fi
+  mapfile -t lines <<< "$data"
+  local i n=${#lines[@]}
+  for ((i = 0; i < n; i++)); do
+    l=${lines[i]}
+    if hm_parse "$l" && [[ $1 == *" $PH "* ]]; then
+      [ "$i" -eq $((n - 1)) ] && HM_TAIL_NL=1   # the unterminated last line itself goes: every kept line had its newline
+      continue
+    fi
+    HM_KEEP+=("$l")
+  done
+}
+hm_link_refused() {   # hm_link_refused DIR DROP: 0 (and said) when the file or its directory is a symlink
+  [ -L "$hmute_file" ] || [ -L "$1" ] || return 1
+  echo "watch-once: $hmute_file or its directory is a symlink: read, never rewritten; remove the record(s) for$2 by hand" >&2
+}
+hm_fail() {   # hm_fail WHAT DROP
+  echo "watch-once: $1; $hmute_file not rewritten (kept as it was); remove the record(s) for$2 by hand" >&2
+}
+hm_rewrite() {   # hm_rewrite DIR DROP, under the directory lock
+  local tmp l out=
+  hm_link_refused "$1" "$2" && return 0   # again under the lock: a link swapped in while it waited
+  if ! hm_keep_lines "$2" || [ "$HOST_FAULT" = read ]; then
+    hm_fail "cannot read it whole (gone, not a regular file, unreadable, or holding a NUL byte)" "$2"; return 0
+  fi
+  for l in "${HM_KEEP[@]}"; do out+="$l"$'\n'; done
+  [ "$HM_TAIL_NL" = 1 ] || out=${out%$'\n'}   # an unterminated last line stays unterminated
+  tmp=$(mktemp -- "$hmute_file.XXXXXX" 2>/dev/null) || { hm_fail "cannot create a temp file beside it" "$2"; return 0; }
+  if ! chmod --reference="$hmute_file" -- "$tmp" 2>/dev/null || [ "$HOST_FAULT" = chmod ]; then
+    rm -f -- "$tmp"; hm_fail "cannot give the temp file its mode" "$2"; return 0
+  fi
+  if ! { [ "$HOST_FAULT" != write ] && printf '%s' "$out" > "$tmp"; } 2>/dev/null; then
+    rm -f -- "$tmp"; hm_fail "cannot write the temp file" "$2"; return 0
+  fi
+  if ! { [ "$HOST_FAULT" != mv ] && mv -f -T -- "$tmp" "$hmute_file"; } 2>/dev/null; then
+    rm -f -- "$tmp"; hm_fail "cannot rename the temp file over it" "$2"; return 0
+  fi
+}
+host_clear() {   # host_clear REASON HOST...: drop these hosts' mutes, then their records in the file
+  local why=$1 h drop=" " dir lk=; shift
+  for h in "$@"; do
+    unset 'HMUTED[$h]'; drop="$drop$h "
+    echo "watch-once: host mute for $h dropped ($why; a conservative invalidation, not proof that it answered)" >&2
+  done
+  [ -e "$hmute_file" ] || [ -L "$hmute_file" ] || return 0
+  dir=$(dirname -- "$hmute_file")
+  hm_link_refused "$dir" "$drop" && return 0
+  if ! { exec {lk}<"$dir"; } 2>/dev/null || ! flock -w "$HOST_LOCK_SECS" "$lk"; then
+    [ -n "$lk" ] && exec {lk}<&-
+    hm_fail "cannot lock $dir within ${HOST_LOCK_SECS}s" "$drop"
+    return 0
+  fi
+  hm_rewrite "$dir" "$drop"
+  exec {lk}<&-
+}
+host_muted_line() {   # 0 (and counted, printed to stderr) when the line is a held host-down line
+  [ "${#HMUTED[@]}" -gt 0 ] || return 1
+  local h
+  if [[ $1 =~ $HOST_DOWN_RE ]]; then
+    h=${BASH_REMATCH[1]}
+    [ -n "${HMUTED[$h]:-}" ] || return 1
+    wo_clock
+    if [[ -z $CLK_D || ${HMUTED[$h]} < $CLK_D ]]; then
+      echo "watch-once: host mute for $h expired (it held through ${HMUTED[$h]})" >&2
+      unset 'HMUTED[$h]'; return 1
+    fi
+    if [ $((CLK_S - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ]; then
+      host_clear "no down line for over ${HOST_GAP}s of this watch" "$h"; return 1
+    fi
+    HDOWN["$h"]=$CLK_S
+    HMUTED_CT["$h"]=$(( ${HMUTED_CT[$h]:-0} + 1 )); hmuted_total=$((hmuted_total + 1))
+    printf '%s (muted)\n' "$1" >&2
+    return 0
+  fi
+  [[ $1 == "[squire] "* ]] && host_clear "another squire line came through" "${!HMUTED[@]}"
+  return 1
+}
+host_mute_end() {   # at the end of a run: a muted host silent for longer than the gap loses its mute (none load outside sen)
+  [ "${#HMUTED[@]}" -gt 0 ] || return 0
+  local h gone=(); wo_clock
+  for h in "${!HMUTED[@]}"; do [ $((CLK_S - ${HDOWN[$h]:-$RUN_START})) -gt "$HOST_GAP" ] && gone+=("$h"); done
+  [ "${#gone[@]}" -eq 0 ] || host_clear "no down line for over ${HOST_GAP}s of this watch" "${gone[@]}"
+}
+hmuted_summary() {
+  [ "$hmuted_total" -gt 0 ] || return 0
+  local n out=""; for n in "${!HMUTED_CT[@]}"; do out="$out $n x${HMUTED_CT[$n]}"; done
+  echo "watch-once: muted $hmuted_total host-down line(s) (${out# }); see $hmute_file" >&2
+}
+# HELPER NOTES (friction row 75cbdaa, 12-25 10:28-11:05): sen-watch's stderr is part of this stream, so a helper's own
+# diagnostic arrives as a line. The check-fail follower's "check-fail-dedupe: ... left in place" note is printed at every
+# follower start; past the dedupe window it came back as a new line and ended five watches with an "event" that was only
+# that note. A line that STARTS with one of HELPER_NOTE_PREFIXES is a helper saying it carries on DEGRADED, not an event:
+# printed on STDERR with " (note)", never recorded as seen, counted in the exit summary. A line that quotes one (any
+# text before it) is an event. The list is every stderr diagnostic that reaches this stream raw (unprefixed) and means
+# "still running"; a helper that STOPS (the follower losing its lock, die-with-parent failing to start a command,
+# agent-mail refusing a mailbox, a traceback) is not on it and still ends the watch. One entry per message kind:
+HELPER_NOTE_PREFIXES=(
+  'check-fail-dedupe: '                                        # lib/check-fail-dedupe.py: leftover temp files, state unreadable/corrupt/unwritable, no lock, a future-dated line: it keeps deduping
+  'check-fail: state dir cannot hold the follower lock; '      # lib/check-fail-follow.sh warn1 lock: runs without the lock
+  'check-fail: flock failed (status '                          # lib/check-fail-follow.sh warn1 flock: runs without the lock
+  'check-fail: no fifo can be created; '                       # lib/check-fail-follow.sh warn1 fifo: follows through a plain pipe
+)
+declare -A NOTE_CT=()
+note_total=0
+helper_note() {   # 0 (and counted, printed to stderr) when the line is a helper's own diagnostic
+  local p
+  for p in "${HELPER_NOTE_PREFIXES[@]}"; do
+    if [[ $1 == "$p"* ]]; then
+      printf '%s (note)\n' "$1" >&2
+      NOTE_CT["${p%%:*}"]=$(( ${NOTE_CT[${p%%:*}]:-0} + 1 )); note_total=$((note_total + 1))
+      return 0
+    fi
+  done
+  return 1
+}
+note_summary() {
+  [ "$note_total" -gt 0 ] || return 0
+  local n out=""; for n in "${!NOTE_CT[@]}"; do out="$out $n x${NOTE_CT[$n]}"; done
+  echo "watch-once: $note_total helper note line(s) (${out# }) went to stderr; none ended the watch" >&2
+}
+# AGENTS PANES: a subagent pane's context reading (the sweep's note for a lane's /agents pane) came to the lead as THE
+# event, the same pane and value 8 times in 40 min on 12-25, each a no-op plus a relaunch (Sen 20:40). Matched WHOLE,
+# from the start of the line, in the exact shape sen-sweep.sh writes; a line that quotes it or another agents-pane
+# outcome is still an event. Its key is "<lane>/agents %N N%"; the log line is "epoch TAB key TAB line", written only
+# for a key not already in the log, so a pane at the same value is logged once, across runs. An unwritable log is said
+# once per run on stderr; the reading still does not end the watch (it was never an action for the lead).
+AGENTS_RE='^\[sweep\] pane ([^ :]+/agents %[0-9]+): ctx ([0-9]+)% \(not the lane.s own pane %[0-9]+: no /compact here\)$'
+AGENTS_LOG="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-agents.log"
+agents_total=0; agents_new=0; agents_warned=0
+agents_pane_line() {   # 0 when the line is a subagent pane's ctx reading (logged once per pane+value)
+  [[ $1 =~ $AGENTS_RE ]] || return 1
+  local key="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}%"
+  agents_total=$((agents_total + 1))
+  grep -qsF -- "	$key	" "$AGENTS_LOG" && return 0
+  if printf '%s\t%s\t%s\n' "$(date +%s)" "$key" "$1" >> "$AGENTS_LOG" 2>/dev/null; then
+    agents_new=$((agents_new + 1))
+  elif [ "$agents_warned" = 0 ]; then
+    agents_warned=1
+    echo "watch-once: cannot write $AGENTS_LOG; the agents-pane reading is still not an event: $1" >&2
+  fi
+  return 0
+}
+agents_summary() {
+  [ "$agents_total" -gt 0 ] || return 0
+  echo "watch-once: $agents_total agents-pane reading(s) ($agents_new new) went to $AGENTS_LOG; none ended the watch" >&2
+}
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   muted_line "$line" && continue
+  host_muted_line "$line" && continue
+  helper_note "$line" && continue
+  agents_pane_line "$line" && continue
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
@@ -152,8 +388,6 @@ while IFS= read -r line <&3; do
     *"from=agent@familiar: [raven "*"] status.realm.watch RECOVERY: "*) continue ;;  # status-page recovery notices (the failures still come through); 12-15 18:4x
     *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
     *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
-    *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
-    *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when dt#493 (judge the line by realmwatch's known-red script) merges
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
   esac
   # a backlog-worker row's order or due nudge (~40 a night; the order nudge carries the same note, Flow a6476dcb); the
@@ -181,7 +415,11 @@ if running "$wpid"; then   # only while the wrapper itself runs (its pid is its 
   # shellcheck disable=SC2086
   kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null
 fi
+host_mute_end
 muted_summary
+hmuted_summary
+note_summary
+agents_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1
