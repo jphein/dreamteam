@@ -165,6 +165,24 @@ arrived injected with no dialog. So with both sessions in one mode nothing promp
 mode mismatch named above, which the test did not repeat. (3) The lane style now says the lead and the lanes are
 started in one permission mode, and a lane in another mode says so to the lead once by raven.
 
+## 8. A teammate never prints a live command line (2026-12-25)
+
+**Rule (lead, 2026-12-25 20:41):** a teammate never prints its own `/proc/self/cmdline`, or the lead's or any other
+Claude process's argv. That includes `ps -o args`, `pgrep -a` and a tmux pane's `#{pane_start_command}`, which
+holds the same argv. A probe that needs to know what a flag does reads the option table from the binary (`--help`,
+the bundled source). It never reads a live process's command line.
+
+**Why.** A teammate's token rides in its argv, beside its agent id, so a printed command line puts that token into
+the transcript, the memory palace and every log that keeps tool output. A names-only read is allowed: flag NAMES
+without their values, env variable names without values. It is the shape used when a teammate's environment was
+compared with its lead's on 2026-12-25, but it is a projection the reader has to write correctly every time, not
+a guarantee.
+
+**Mechanism.** None yet (2026-12-25). Hooks read `/proc/<pid>/cmdline` to identify processes, but none stops a
+command from printing one. Candidate: a PreToolUse guard that blocks a Bash command which reads
+`/proc/*/cmdline`, `ps … args`, `pgrep -a` or `pane_start_command` for a Claude process, unless the output goes
+through a names-only projection. Tracked as the TOOLING-FRICTION row of 2026-12-25 20:42, due 2026-12-31.
+
 ## Sources
 
 1. Andrew S. Grove, *High Output Management*, Random House, 1983 (leverage, task-relevant maturity, indicators, one-on-ones).
