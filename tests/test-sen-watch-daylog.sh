@@ -19,6 +19,7 @@ pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 finish() { echo "---"; echo "sen-watch-daylog: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exit; }
 
+# shellcheck source=/dev/null
 source <(sed -n '/^lineout() {/,/^}/p' "$W")
 declare -F lineout >/dev/null && pass "lineout is defined in sen-watch.sh" || { fail "lineout is missing"; finish; }
 day() { date +%F; }
@@ -44,6 +45,7 @@ D3="$TMP/log3"; mkdir -p "$D3"
 out=$(cd "$D3" && printf 'q\n' | env -u LINEOUT_LOG_DIR bash -c "$(declare -f lineout); lineout '[z] '"); rc=$?
 [ "$rc" = 0 ] && [ "$out" = "[z] q" ] && [ -z "$(ls -A "$D3")" ] && pass "LINEOUT_LOG_DIR unset: no file anywhere, stdout unchanged" \
   || fail "unset: rc=$rc out=$out files=$(ls -A "$D3")"
+# shellcheck disable=SC1007  # an EMPTY LINEOUT_LOG_DIR for this one command is the case under test
 out=$(cd "$D3" && printf 'q\n' | LINEOUT_LOG_DIR= lineout '[z] '); rc=$?
 [ "$rc" = 0 ] && [ "$out" = "[z] q" ] && [ -z "$(ls -A "$D3")" ] && pass "LINEOUT_LOG_DIR empty: no file, stdout unchanged" \
   || fail "empty: rc=$rc out=$out files=$(ls -A "$D3")"
@@ -73,6 +75,7 @@ line=$(grep -m1 '^export LINEOUT_LOG_DIR=' "$W")
 if [ -z "$line" ]; then fail "sen-watch.sh has no 'export LINEOUT_LOG_DIR=' line"; else
   def=$(cd "$ROOT/scripts" && env -u SEN_WATCH_LOG_DIR bash -c "$line; printf '%s' \"\$LINEOUT_LOG_DIR\"" 2>&1)
   case "$def" in */scratch/lead/sen-watch) pass "default day-log dir is <repo>/scratch/lead/sen-watch" ;; *) fail "default: '$def'" ;; esac
+  # shellcheck disable=SC1007  # an EMPTY SEN_WATCH_LOG_DIR is the case under test
   off=$(cd "$ROOT/scripts" && SEN_WATCH_LOG_DIR= bash -c "$line; printf '[%s]' \"\$LINEOUT_LOG_DIR\"" 2>&1)
   [ "$off" = "[]" ] && pass "SEN_WATCH_LOG_DIR= (empty) turns the day log off" || fail "empty override: $off"
   own=$(cd "$ROOT/scripts" && SEN_WATCH_LOG_DIR=/x/y bash -c "$line; printf '%s' \"\$LINEOUT_LOG_DIR\"" 2>&1)

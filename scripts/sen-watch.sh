@@ -9,35 +9,57 @@ command -v python3 >/dev/null 2>&1 || { echo "[watch] python3 is missing: sen-wa
 # and the line as two writes can be cut between them. lineout PREFIX is the one writer: it puts PREFIX before each input
 # line, cuts a line to LINEOUT_MAX bytes (default 4000, "[cut]" says so) and flushes each line as ONE write. C locale:
 # lengths are bytes. Every sen-watch writer ends in it; test-sen-watch-lineatomic.sh pins that and races two writers.
+# DAY LOG (friction row 2026-11-24, lead Monitors: the watch's events reached the lead only as notifications, so a lead
+# resuming after compaction could not re-read them): each line lineout DELIVERED is also appended, as "HH:MM:SS <line>",
+# to $LINEOUT_LOG_DIR/sen-watch-YYYY-MM-DD.log (named per line, so it rolls at midnight; one O_APPEND write per line).
+# Unset or empty: no log. A log that cannot be written never costs a delivery; a line not delivered is not logged.
+# test-sen-watch-daylog.sh pins it.
 lineout() {
   # Python, not awk: os.write(1, <whole line>) is ONE write(2) by construction (awk's print+fflush is not specified to be).
   # Prefix in $LINEOUT_P; the cap LINEOUT_MAX is clamped to 5..4095 so a line and its newline are at most PIPE_BUF (4096,
   # Linux; POSIX's floor is 512) whatever the environment says; a cut keeps a valid UTF-8 end (an incomplete trailing
   # sequence is dropped before "[cut]"); a last line without a newline gets one; a closed output pipe ends the writer with exit 1 (delivery lost: a caller that records the line as seen must not).
-  LINEOUT_P="$1" python3 -I -c 'import os, select, sys
+  LINEOUT_P="$1" python3 -I -c 'import os, select, sys, time
 p = os.environ.get("LINEOUT_P", "").encode()
 try:
     mx = int(os.environ.get("LINEOUT_MAX", "4000"))
 except ValueError:
     mx = 4000
 mx = max(5, min(mx, 4095))
+ld = os.environ.get("LINEOUT_LOG_DIR", "")
+def keep(line):
+    if not ld:
+        return
+    try:
+        fd = os.open(os.path.join(ld, time.strftime("sen-watch-%Y-%m-%d.log")), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, time.strftime("%H:%M:%S ").encode() + line)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 try:
     for raw in sys.stdin.buffer:
         s = p + (raw[:-1] if raw.endswith(b"\n") else raw)
         if len(s) > mx:
             s = s[:mx - 5].decode("utf-8", "ignore").encode() + b"[cut]"
         s += b"\n"
+        line = s
         while s:
             try:
                 s = s[os.write(1, s):]
             except BlockingIOError:
                 select.select([], [1], [])
+        keep(line)
 except BrokenPipeError:
     sys.exit(1)
 except KeyboardInterrupt:
     sys.exit(130)'
 }
 export -f lineout
+# The day log's dir: SEN_WATCH_LOG_DIR, by default this repo's scratch/lead/sen-watch (gitignored); empty turns it off.
+export LINEOUT_LOG_DIR="${SEN_WATCH_LOG_DIR-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scratch/lead/sen-watch}"
+[ -z "$LINEOUT_LOG_DIR" ] || mkdir -p "$LINEOUT_LOG_DIR" 2>/dev/null || true
 # emit_seen <seen file> <key> <line>: print <line> through lineout and, only if that print succeeded, append <key> to the
 # seen file; TERM, HUP and INT are IGNORED across the pair (Sen 12-17 13:5x: the watch exited twice on one [sent] mail).
 # watch-once.sh ends the watch on its FIRST line: the TERM came between this loop's print and its append, so the mark was
