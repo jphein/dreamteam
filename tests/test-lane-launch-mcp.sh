@@ -68,6 +68,8 @@ launch_lane beta; rc=$?
 
 # 3. a lane's entry that names connectors: connectors on, every OTHER catalogued connector denied by its server name
 printf '{"lanes": {"gamma": {"connectors": ["Gmail", "Google Calendar"], "plugins": ["claude-for-nonprofits@synced"]}}}\n' > "$T/lanes/lane-mcp.json"
+# an earlier default launch turned that plugin off in the sidecar: naming it now must clear the false entry
+printf '{"enabledPlugins": {"claude-for-nonprofits@synced": false}}\n' > "$T/lanes/gamma.settings"; chmod 600 "$T/lanes/gamma.settings"
 launch_lane gamma; rc=$?
 den=$(jqs gamma '[.deniedMcpServers[].serverName] | join(",")')
 [ "$rc" = 0 ] && [ "$(jqs gamma .disableClaudeAiConnectors)" = false ] && [ "$den" = "claude.ai Canva,claude.ai Notion" ] \
