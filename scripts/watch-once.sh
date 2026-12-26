@@ -29,6 +29,8 @@
 # AGENTS PANES (Sen 12-25 20:40): sen-sweep's "[sweep] pane <lane>/agents %N: ctx N% (not the lane's own pane %M: no
 # /compact here)" is information, not an event: it goes once per pane+value to $SEN_WATCH_STATE/watch-once-agents.log
 # and never ends the watch. The lane's own pane line (and any other shape) is unchanged.
+# EMPTY PLAN-CHAT LINES: "[plan-chat]" with nothing but blanks after it (seen as "[plan-chat] " in a plan-chat system
+# batch, ending the watch twice in minutes) carries nothing to act on: counted, said in the exit summary, never the event.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-sen}"
@@ -359,9 +361,24 @@ agents_summary() {
   [ "$agents_total" -gt 0 ] || return 0
   echo "watch-once: $agents_total agents-pane reading(s) ($agents_new new) went to $AGENTS_LOG; none ended the watch" >&2
 }
+# EMPTY PLAN-CHAT LINES: the tag alone, or the tag and blanks ("[plan-chat] " ended the watch twice during a plan-chat
+# system batch). Matched whole from the start of the line, so any plan-chat line with text, or a line with text before
+# the tag, is still the event. Counted and said in the exit summary on stderr.
+EMPTY_PC_RE='^\[plan-chat\][[:space:]]*$'
+empty_pc_total=0
+empty_plan_chat_line() {   # 0 when the line is a plan-chat line with no text
+  [[ $1 =~ $EMPTY_PC_RE ]] || return 1
+  empty_pc_total=$((empty_pc_total + 1))
+  return 0
+}
+empty_pc_summary() {
+  [ "$empty_pc_total" -gt 0 ] || return 0
+  echo "watch-once: $empty_pc_total empty plan-chat line(s) skipped; none ended the watch" >&2
+}
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
+  empty_plan_chat_line "$line" && continue
   muted_line "$line" && continue
   host_muted_line "$line" && continue
   helper_note "$line" && continue
@@ -420,6 +437,7 @@ muted_summary
 hmuted_summary
 note_summary
 agents_summary
+empty_pc_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1
