@@ -383,7 +383,7 @@ if [ -x "$HOOK" ]; then
 else fail "no pre-push hook in the PR-only clone"; fi
 reset; mkqueue techempower-org/starcharts:2
 FAKE_GH_starcharts="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g >/dev/null
-! grep -q '^PATH1=.*/bin-starcharts' "$TMP/claude.log" && [ ! -e "$(ls -d "$TMP"/wt/*/starcharts 2>/dev/null | head -n1)/.git/hooks/pre-push" ] \
+! grep -q '^PATH1=.*/bin-starcharts' "$TMP/claude.log" && [ ! -e "$(ls -d "$TMP"/wt/*/starcharts 2>/dev/null | sed -n 1p)/.git/hooks/pre-push" ] \
   && pass "merge repo gets no PR-only shim or hook (control: the guardrails are per-repo)" || fail "merge repo was shimmed"
 # #5 spawned teammates pinned to the nightly scope; scope delegates
 reset; mkqueue jphein/realmwatch:2
@@ -627,6 +627,11 @@ jq -e '[.runs[] | select(.repo=="jphein/realmwatch")][0] | .prs_opened == [12] a
   && pass "PR-only: prs_opened is the shim's verified ledger (#12); a reviewed PR (#42) is not counted as opened" || fail "prs_opened: $(jq -c '.runs' "$TMP/state/overnight-guard.json" 2>/dev/null)"
 jq -e '[.runs[] | select(.repo=="techempower-org/starcharts")][0].prs_opened == []' "$TMP/state/overnight-guard.json" >/dev/null 2>&1 \
   && pass "merge repo: no 'opened' list from the coordinator → no PRs counted as opened (fixed/reviewed are not creation evidence)" || fail "merge-repo prs_opened: $(jq -c '.runs' "$TMP/state/overnight-guard.json")"
+# plan FRICTION 184: the night's per-repo lines reach the plan's sweep-results.json, the contract keys only
+jq -e '(.runs|length)==3 and ([.runs[].status]|sort)==["finished","finished","skipped"]
+       and all(.runs[]; (keys - ["merged","prs_opened","prs_reviewed","reason","rc","repo","started_at","finished_at","status"]) == [])
+       and ([.runs[]|select(.repo=="jphein/realmwatch")][0] | .prs_opened == [12] and .prs_reviewed == [42])' "$TMP/plan-data/sweep-results.json" >/dev/null 2>&1 \
+  && pass "plan sweep-results.json carries the night's .runs, one line per repo, contract keys only (plan FRICTION 184)" || fail "plan runs: $(jq -c '.runs' "$TMP/plan-data/sweep-results.json" 2>/dev/null)"
 reset; mkqueue jphein/realmwatch:2
 FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g >/dev/null
 b=$(brief); echo "$b" | grep -q 'realmwatch finished (PRs 1, merged 0)' && pass "the 07:03 briefing lists each repo's outcome" || fail "briefing per-repo: $b"
@@ -1087,12 +1092,57 @@ chmod +x "$TMP/prbin/gh"
     "$REALGIT" clone -q "$TMP/forge/t/r.git" "$TMP/wt/$c"; "$REALGIT" -C "$TMP/wt/$c" config remote.origin.url https://github.com/t/r.git
   done
   "$REALGIT" -C "$TMP/wt/2001-01-01/stays" commit -q --allow-empty -m local ) >/dev/null 2>&1
-printf '#!/bin/sh\nPATH="%s:%s:$PATH" DREAMTEAM_PRUNE_QUIET_HOURS=0 exec python3 -I "%s/scripts/lib/prune_nights.py" "$@"\n' "$TMP/prbin" "$(dirname "$REALGIT")" "$ROOT" > "$BIN/prune-real"; chmod +x "$BIN/prune-real"
+# the free share of the quarantine's disk is the tool's own seam (DREAMTEAM_PRUNE_FREE_PCT, read in place of statvfs): the
+# real-tool cases run with ample room (50) whatever the host's disk; the control sets PRUNE_REAL_FREE low
+printf '#!/bin/sh\nPATH="%s:%s:$PATH" DREAMTEAM_PRUNE_QUIET_HOURS=0 DREAMTEAM_PRUNE_FREE_PCT="${PRUNE_REAL_FREE:-50}" exec python3 -I "%s/scripts/lib/prune_nights.py" "$@"\n' "$TMP/prbin" "$(dirname "$REALGIT")" "$ROOT" > "$BIN/prune-real"; chmod +x "$BIN/prune-real"
 DREAMTEAM_PRUNE_QUARANTINE="$QD" PCMD="$BIN/prune-real" prun
 QN="2001-01-01__gone__q$(pj .night | tr -d -)"
 { [ ! -e "$TMP/wt/2001-01-01/gone" ] && [ -d "$QD/$QN/.git" ] && [ -d "$TMP/wt/2001-01-01/stays/.git" ] && [ -d "$TMP/wt/2001-01-03/prev/.git" ]; } \
   && pass "prune (real tool via the nightly): the clean old clone is in the quarantine, whole; the unpushed one and the previous night stay" || fail "prune real: wt=$(ls "$TMP/wt/2001-01-01" 2>&1 | tr '\n' ' ') q=$(ls "$QD" 2>&1 | tr '\n' ' ') $(gj -c .prune)"
 [[ "$(cl)" == *"; old clones: moved 1 to quarantine, kept 1 (first: 2001-01-01/stays: 1 commit(s) its remote-tracking branches do not hold), expired 0"* ]] && pass "prune (real tool): the line names what moved, the kept clone and why" || fail "prune real line: '$(cl)'"
+# ── #250 (reopened 12-16): a night that does NOT start prunes too. Held nights (the quota guard, no work) left the
+# old clones where they were until a night got past the guard. The wiring (stub) for a no-work night, a duplicate start
+# that never prunes, a held result that cannot be recorded; then the REAL tool on a held night.
+fresh; mkqueue jphein/realmwatch:0; mkdir -p "$TMP/wt/2001-01-01"
+DREAMTEAM_PRUNE_QUARANTINE="$QD" PRUNE_OUT="$PO" DREAMTEAM_PRUNE_CMD="$BIN/prune-stub" PRUNE_LOG="$TMP/prune.log" run_g >/dev/null
+NIGHTH=$(date -d '12 hours ago' +%F)
+[ "$(gj .decision)" = no-work ] && [ "$(grep -c -- "^--quarantine $QD --keep-days 14 --min-free-pct 10 $TMP/wt $NIGHTH\$" "$TMP/prune.log")" = 1 ] \
+  && pass "held prune: a no-work night calls the tool once with the quarantine, wt_base and tonight" || fail "held prune no-work call: $(gj .decision) $(cat "$TMP/prune.log")"
+grep -qx marker-present "$TMP/prune.log" && [ ! -e "$TMP/state/overnight-runs/held-night/prune-unrecorded" ] \
+  && pass "held prune: the started-marker exists while the tool runs and is removed once the result is recorded" || fail "held prune marker: $(cat "$TMP/prune.log"); $(ls "$TMP/state/overnight-runs" 2>&1)"
+[ "$(gj '.prune | "\(.moved) \(.kept)"')" = "2 2" ] && [[ "$(cl)" == "CHECK nightly-guarded ok · "*"nothing queued"*"; old clones: moved 2 to quarantine, kept 2 (first: 2026-11-10/realmwatch"* ]] \
+  && pass "held prune: the result is in the no-work record and in its CHECK line" || fail "held prune no-work line: '$(cl)' $(gj -c .prune)"
+# a duplicate start (the night already started) never prunes
+fresh; mkqueue jphein/realmwatch:0; mkdir -p "$TMP/wt/2001-01-01"; echo "$NIGHTH nightly-x" > "$TMP/state/overnight-night"
+DREAMTEAM_PRUNE_QUARANTINE="$QD" DREAMTEAM_PRUNE_CMD="$BIN/prune-stub" PRUNE_LOG="$TMP/prune.log" run_g >/dev/null
+[ ! -s "$TMP/prune.log" ] && pass "held prune: a duplicate start does not prune" || fail "held prune dup: $(cat "$TMP/prune.log")"
+# a held (no-start) result that cannot be recorded: the held-night marker stays, and the line says so
+fresh; mkdir -p "$TMP/wt/2001-01-01"
+FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW7" DREAMTEAM_PRUNE_QUARANTINE="$QD" DREAMTEAM_PRUNE_CMD="$BIN/prune-steal" run_g >/dev/null
+[ "$(gj .decision)" = no-start ] && [ -s "$TMP/state/overnight-runs/held-night/prune-unrecorded" ] && [[ "$(cl)" == "CHECK nightly-guarded warn · "*"held"*"; old clones: a prune started and its result is not in the record"* ]] \
+  && pass "held prune: an unrecorded result on a held night leaves its marker → warn, said in the line" || fail "held prune unrecorded: $(gj .decision) '$(cl)'"
+# the REAL tool on a night held by the quota guard: a clean clone from 15 nights ago is moved; last night's stays
+fresh; rm -rf "$QD"; OLDN=$(date -d "$NIGHTH -15 days" +%F); PREVN=$(date -d "$NIGHTH -1 day" +%F)
+( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  for c in "$OLDN/held-old" "$PREVN/held-prev"; do
+    mkdir -p "$TMP/wt/${c%/*}"; "$REALGIT" clone -q "$TMP/forge/t/r.git" "$TMP/wt/$c"; "$REALGIT" -C "$TMP/wt/$c" config remote.origin.url https://github.com/t/r.git
+  done ) >/dev/null 2>&1
+FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW7" DREAMTEAM_PRUNE_QUARANTINE="$QD" DREAMTEAM_PRUNE_CMD="$BIN/prune-real" run_g >/dev/null
+QH="${OLDN}__held-old__q$(tr -d - <<<"$NIGHTH")"
+{ [ "$(gj .decision)" = no-start ] && [ ! -e "$TMP/wt/$OLDN/held-old" ] && [ -d "$QD/$QH/.git" ] && [ -d "$TMP/wt/$PREVN/held-prev/.git" ]; } \
+  && pass "held prune (real tool): a night held by the quota guard still moves the clean 15-night-old clone, whole; last night's stays" \
+  || fail "held prune real: $(gj .decision) wt=$(ls "$TMP/wt/$OLDN" 2>&1 | tr '\n' ' ') q=$(ls "$QD" 2>&1 | tr '\n' ' ') $(gj -c .prune)"
+[[ "$(cl)" == *"held"*"; old clones: moved 1 to quarantine, kept 0, expired 0"* ]] && pass "held prune (real tool): the held night's line says what moved" || fail "held prune real line: '$(cl)'"
+# control at a LOW share: the same real tool and a clean old clone, but the quarantine's disk reads 5% free (floor 10%):
+# nothing is moved, the clone stays, and the line says so
+fresh; rm -rf "$QD"; OLDL=$(date -d "$NIGHTH -16 days" +%F)
+( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  mkdir -p "$TMP/wt/$OLDL"; "$REALGIT" clone -q "$TMP/forge/t/r.git" "$TMP/wt/$OLDL/held-low"; "$REALGIT" -C "$TMP/wt/$OLDL/held-low" config remote.origin.url https://github.com/t/r.git ) >/dev/null 2>&1
+PRUNE_REAL_FREE=5 FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW7" DREAMTEAM_PRUNE_QUARANTINE="$QD" DREAMTEAM_PRUNE_CMD="$BIN/prune-real" run_g >/dev/null
+{ [ -d "$TMP/wt/$OLDL/held-low/.git" ] && [ -z "$(ls -A "$QD" 2>/dev/null)" ] && [ "$(gj '.prune.refused')" = true ] && [ "$(gj '.prune.free_pct')" = 5 ]; } \
+  && pass "prune (real tool, low share): a quarantine disk at 5% free moves nothing; the clean old clone stays" \
+  || fail "prune real low share: wt=$(ls "$TMP/wt/$OLDL" 2>&1 | tr '\n' ' ') q=$(ls -A "$QD" 2>&1 | tr '\n' ' ') $(gj -c .prune)"
+[[ "$(cl)" == *"old clones NOT all moved: a quarantine disk has 5% free (floor 10%)"* ]] && pass "prune (real tool, low share): the line names the share and the floor" || fail "prune real low line: '$(cl)'"
 [ ! -s "$TMP/launch-attempts.txt" ] && pass "no test attempted a real scope/tmux launch" || fail "a test reached the launch: $(head -3 "$TMP/launch-attempts.txt")"
 echo "─────────────────────────────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

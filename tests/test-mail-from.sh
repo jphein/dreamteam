@@ -33,14 +33,23 @@ run; chk "ok: rc 0" "$RC" 0
 has "ok: line" "$OUT" "CHECK mail-from ok · no mail from=agent in the last 24 h (2 mailboxes read) · daily, owner Sen"
 chk "ok: the published file holds the line" "$(cat "$T/checks/mail-from.line")" "$OUT"
 
-# 2 warn: agent and agent@host inside the window; the line counts and names the mailboxes, biggest first
+# 2 warn: agent and agent@host inside the window; the line counts by the mailbox each mail LANDED in (the recipient, not
+# the sender: Sen 12-19 08:2x read "sen 4" as four of the lead's own sends), biggest first, and names each mailbox's
+# newest such mail by its time and raven id so it can be found with one grep
+lid() { printf '%s from=%s: [raven %s] %s\n' "$(iso "$1")" "$2" "$3" "$4"; }   # lid <epoch> <sender> <raven id> <text>
+hm() { date -d "@$1" +'%m-%d %H:%M'; }
 fresh
-{ line $((NOW-60)) agent@familiar a; line $((NOW-120)) agent@familiar b; line $((NOW-180)) agent c; line $((NOW-200)) money@familiar d; } > "$M/sen.md"
-line $((NOW-70000)) agent@serialhub e > "$M/plan-chat.md"
+{ lid $((NOW-120)) agent@familiar 01OLDERB b; lid $((NOW-60)) agent@familiar 01NEWEST a; lid $((NOW-180)) agent 01OLDERC c; lid $((NOW-30)) money@familiar 01MONEY d; } > "$M/sen.md"
+lid $((NOW-70000)) agent@serialhub 01PLANCH e > "$M/plan-chat.md"
 run; chk "warn: rc 0 (a line was published)" "$RC" 0
-has "warn: status and total" "$OUT" "CHECK mail-from warn · 4 mails in the last 24 h came from=agent (sen 3, plan-chat 1)"
+has "warn: status and total, by the mailbox the mails landed in" "$OUT" "CHECK mail-from warn · 4 mails in the last 24 h came from=agent (landed in sen 3, newest $(hm $((NOW-60))) raven 01NEWEST; plan-chat 1, newest $(hm $((NOW-70000))) raven 01PLANCH)"
+hasnt "warn: a named sender is never the newest bare-agent mail" "$OUT" "01MONEY"
 has "warn: says what to do" "$OUT" "lane-launch.sh"
 has "warn: says a lane sends from its OWN host (the ssh-through case, found 12-09 13:0x)" "$OUT" "send from the lane's OWN host"
+has "warn: names the service-unit case (status-relay, 12-18)" "$OUT" "a service unit sets AGENT_MAIL_FROM to its registered raven name"
+# 2b a bare-agent mail with no raven id (an ssh or local append) is still named by its time
+fresh; printf '%s from=agent@familiar: [ssh] fallback\n' "$(iso $((NOW-60)))" > "$M/sen.md"
+run; has "warn: no raven id, the time alone" "$OUT" "(landed in sen 1, newest $(hm $((NOW-60))))"
 
 # 3 only the bare sender counts
 fresh

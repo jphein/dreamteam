@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: open TOOLING-FRICTION rows per lane, hourly at :17 (the plan reads it before its 23:50 count)
+[Timer]
+OnCalendar=*-*-* *:17:00
+Persistent=true
+[Install]
+WantedBy=timers.target

@@ -44,13 +44,13 @@ check_line() {   # check_line <name> <status> <fact> <next>
   line="CHECK ${name} ${st} · ${fact} · ${nxt}"
   if ! [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]]; then
     echo "check-line: refusing name '${name//[^[:print:]]/?}' (not [a-z0-9][a-z0-9-]{0,63}); not published" >&2
-    echo "$line"; return 1
+    printf '%s\n' "$line"; return 1   # printf, never echo: xpg_echo would decode a fact's \x escapes (dreamteam#640)
   fi
   dir="${DREAMTEAM_CHECKS_DIR:-$HOME/.local/state/checks}"
   if [ "${CHECK_LINE_JSON:-0}" = 1 ] && ! _check_sidecar "$dir" "$name" "$st" "$fact" "$nxt" "$line"; then
     fact="$fact, json sidecar not written"; line="CHECK ${name} ${st} · ${fact} · ${nxt}"
   fi
-  echo "$line"
+  printf '%s\n' "$line"   # never echo: under xpg_echo it decodes \x1b, \x0a back into raw characters (dreamteam#640)
   mkdir -p "$dir" 2>/dev/null && [ -d "$dir" ] || { echo "check-line: no checks dir $dir" >&2; return 1; }
   tmp=$(mktemp "$dir/.$name.line.XXXXXX" 2>/dev/null) || { echo "check-line: cannot create a temp file in $dir" >&2; return 1; }
   if printf '%s\n' "$line" > "$tmp" && mv -T -f "$tmp" "$dir/$name.line" 2>/dev/null; then return 0; fi

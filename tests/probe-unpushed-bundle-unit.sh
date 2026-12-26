@@ -22,7 +22,7 @@ while IFS= read -r l; do
 done < <(sed -n '/^\[Service\]/,$p' "$U" | tail -n +2)
 [ "${#props[@]}" -gt 0 ] || bad "no directives read from the unit"
 env_=(-E "DREAMTEAM_UNPUSHED_ROOTS=$W/Projects" -E "DREAMTEAM_UNPUSHED_LOCAL_ONLY=$W/cfg/lo.tsv" -E "DREAMTEAM_BUNDLE_DIR=$W/bundles" -E "XDG_STATE_HOME=$W/state" -E GIT_CONFIG_GLOBAL=/dev/null)
-inside=$(systemd-run --user --wait --pipe --collect -q "${props[@]}" bash -c 'grep -E "NoNewPrivs|Seccomp:" /proc/self/status; (exec 3<>/dev/tcp/127.0.0.1/22) 2>&1 | head -n 1' 2>&1)
+inside=$(systemd-run --user --wait --pipe --collect -q "${props[@]}" bash -c 'grep -E "NoNewPrivs|Seccomp:" /proc/self/status; (exec 3<>/dev/tcp/127.0.0.1/22) 2>&1 | sed -n 1p' 2>&1)
 printf '%s\n' "$inside" | grep -q 'NoNewPrivs:[[:space:]]*1' && ok=1 || bad "NoNewPrivileges not in force: $inside"
 printf '%s\n' "$inside" | grep -q 'Seccomp:[[:space:]]*2' || bad "no seccomp filter in force: $inside"
 printf '%s\n' "$inside" | grep -q 'Address family not supported' || bad "an AF_INET socket was possible: $inside"
