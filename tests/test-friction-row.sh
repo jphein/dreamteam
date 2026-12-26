@@ -328,6 +328,24 @@ dbase; run --count --since 2026-12-02; [ "$(cat "$T/out")" = "shipped=1 since=20
 dbase; run --count; grep -qE '^shipped=[0-9]+ since=[^ ]+ marked=[0-9]+ rows=[0-9]+ dated=[0-9]+ closed=[0-9]+$' "$T/out" && ok "the old fields keep their order; the new ones come last" || bad "count order: out=[$(cat "$T/out")]"
 sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --closed "other tool" 'gone'; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=3 dated=1 closed=1" ] && ok "rows marked by --dated and --closed are counted by --count" || bad "dated closed then count: out=[$(cat "$T/out")]"
 
+# 16b. --reopen: '; reopened: <reason> <today>' after a closed mark; the row is open again
+sbase; run --closed "it blocked a read" 'by design'; run --reopen "it blocked a read" '  ruled back in  '; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; closed: by design 2026-12-01; reopened: ruled back in 2026-12-01 |' ] && ok "--reopen: the fix cell gains 'reopened: <reason> <today>', the closed mark kept" || bad "reopen: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+[ "$(cat "$T/fx/message")" = "docs(friction): reopened one row from example-lane" ] && ok "…the message names the lane" || bad "reopen msg: [$(cat "$T/fx/message")]"
+run --count; grep -q ' closed=0$' "$T/out" && ok "a reopened row is not counted closed" || bad "reopen count: [$(cat "$T/out")]"
+run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?; [ "$rc" = 0 ] && grep -q 'reopened: ruled back in 2026-12-01; due: 2026-12-20 lane-a |' "$T/fx/file" && ok "a reopened row can be dated" || bad "date reopened: rc=$rc err=[$(cat "$T/err")]"
+run --closed "it blocked a read" 'done after all'; rc=$?; run --count; [ "$rc" = 0 ] && grep -q ' closed=1$' "$T/out" && ok "a reopened row can be closed again, and counts closed" || bad "reclose: rc=$rc count=[$(cat "$T/out")] err=[$(cat "$T/err")]"
+run --dated "it blocked a read" 2026-12-21 lane-a; rc=$?; [ "$rc" = 22 ] && ok "…and is then not dated (22)" || bad "date reclosed: rc=$rc"
+sbase; run --reopen "it blocked a read" 'why'; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "--reopen on a row never closed: 22, nothing sent" || bad "reopen open: rc=$rc puts=$(puts)"
+sbase; run --closed "it blocked a read" 'done'; run --reopen "it blocked a read" 'why'; run --reopen "it blocked a read" 'again'; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 2 ] && ok "a row already reopened: 4" || bad "double reopen: rc=$rc puts=$(puts)"
+for rs in '' 'a;b' 'a|b' 'it only answered on 10.0.6.107'; do
+  sbase; run --closed "it blocked a read" 'done'; run --reopen "it blocked a read" "$rs"; rc=$?
+  [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && ok "--reopen refuses the reason [$rs]" || bad "reopen reason [$rs]: rc=$rc puts=$(puts)"
+done
+bbase; printf '%s\n' '| 2026-11-18 | t9 | zed | open; closed: by design 2026-12-01; reopened: not closed after all 2026-12-02; due: 2026-12-21 lane-b |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run --count --by-lane; grep -q '"lane-b"' "$T/out" && ok "--by-lane counts a reopened row as open (its reason's words do not close it)" || bad "bylane reopened: [$(head -c 300 "$T/out")] err=[$(cat "$T/err")]"
+
 # 17. every write goes through the host's write pacer (scripts/gh-paced.sh); reads do not
 rm -rf "$T/paced"; base; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(paced)" = 1 ] && grep -q 'api PUT' "$T/paced/log" && ok "a new row's PUT went through the pacer (one line in its log)" || bad "paced row: rc=$rc paced=$(paced) err=[$(cat "$T/err")]"
