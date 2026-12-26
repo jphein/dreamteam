@@ -32,8 +32,27 @@
 # (<dir>/../late-starts.log), writes a STARTED record for the late lane (<file>-late, same MB, session, type and id,
 # bound to the agent), and only then deletes the tombstone (xreview r2 #529 #1: the late lane counts while it runs);
 # tombstones older than a day are pruned, but `start` reads its token's tombstones BEFORE any scan or prune, so a
-# start that is more than a day late is still a late start. Started: counts until the lane's SubagentStop releases
-# it (`stop`), NEVER by time: SubagentStart is not proof the RSS is there yet.
+# start that is more than a day late is still a late start. Started: the record stays until the lane's SubagentStop
+# releases it (`stop`), NEVER by time. PLANNED -> TRACKED (TOOLING-FRICTION 2026-12-25 20:06, the lead's ruling): an
+# unstarted record is PLANNED, its MB and one agent in `outstanding`; a started record is TRACKED, 0 MB, because its
+# agent's memory is already out of free -m (an in-process subagent runs inside its session's process; a teammate
+# process fires no SubagentStart, so its record never starts and expires as planned), and one agent while its
+# session is alive (in-process agents are not in pgrep), nothing once the session is DEAD. DEAD (the lead's rule,
+# 2026-12-25 20:24; undercounting is the dangerous error for a memory gate): no record of the session names a live
+# claude process AND no process holds the session's recorded transcript (<dir>/<session>.jsonl, the dir the gate
+# recorded at spawn) open. In practice the fd half never fires for a live Claude process: none holds its transcript
+# open (none of 18 read on a lane host, 2026-12-25), so "dead needs both" is the pid half alone, and only a process that
+# does hold the file (the test's sleep < file) exercises the other half; it stays because undercounting is the
+# dangerous error. Anything unknown counts: a record named the old way, or a session whose transcript dir
+# was never recorded. NAMES: `add` names a record c<pid>.<starttime>-<epoch>-<rand> after the spawning session's own
+# claude process (starttime = field 22 of /proc/<pid>/stat: a bare pid can be recycled, so liveness compares pid AND
+# starttime; a pid now running a different process reads dead). That process is the nearest ancestor of
+# this script that IS Claude by its /proc/<pid>/exe (is_claude, as lane-registry.sh's cc_pid: a binary named claude,
+# <...>/claude/versions/<N.N.N>, or node running the npm package's cli.js; never a substring of an ancestor's argv: a
+# session started as `claude` has none, and a non-Claude process can carry one; #721 r1 finding 2); when none is found the name stays
+# <own pid>-<epoch>-<rand> as before (unknown: counts). MIGRATION: records written before this change carry the old
+# <own pid>-… name and read as unknown, so they count until their agents' stops release them. A fresh lane has no session id in any argv; its pid is
+# what names it. `session` (the per-session cap) still counts every started record.
 #
 # READS AND WRITES. Every verb first ENUMERATES the directory into an array with the enumeration's own status (an
 # entry that cannot be stat'ed, a symlink or a stray .tmp fails the verb with exit 1 before anything else), then
@@ -44,11 +63,13 @@
 # nothing fails open. A reservations path that does not exist (ENOENT) is "0 0" / RESV,OK,0; one that cannot be
 # reached for any other reason (EACCES on a parent, EIO, a file in its place) is exit 1 / RESV,ERR.
 # Seams: DREAMTEAM_RESERVATIONS (default ~/.local/state/dreamteam/reservations, local disk), DREAMTEAM_HOST_LOCK,
-# DREAMTEAM_HOST_LOCK_WAIT.
+# DREAMTEAM_HOST_LOCK_WAIT, DREAMTEAM_SESSION_PID (what `add` names a record after, instead of the ancestor walk:
+# <pid> (its starttime read from /proc) or <pid>.<starttime>; - = none found).
 #
 #   reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] [--locked]   write one (default 90 s), print its path
-#   reservation.sh outstanding [--locked]      "<mb-sum> <count>" of the counting ones (exit 1 on any error)
-#   reservation.sh live [--locked]             the MB sum of the counting ones (exit 1 on any error)
+#   reservation.sh outstanding [--locked]      "<mb-sum> <count>": planned MB (unstarted), agents (unstarted + started
+#                                              of a live session) (exit 1 on any error)
+#   reservation.sh live [--locked]             the planned MB sum (exit 1 on any error)
 #   reservation.sh session <session> [--locked]   "<started> <unstarted>": that session's counting records, READ-ONLY
 #                                              (no prune); the token sanitised as add writes it (exit 1 on any error)
 #   reservation.sh start <session> <type> [--agent AID]   tombstones first: a late start is logged, written as a
@@ -77,7 +98,8 @@ done
 set -- "${args[@]}"
 # --- record rule begin
 # THE ONE RECORD RULE, read by this script and carried verbatim into the GPU probe (scripts/lib/gpu_fleet.py reads this
-# block out of this file; tests/test-gpu.sh checks the probe's copy is byte-identical). Pure field checks, no I/O.
+# block out of this file; tests/test-gpu.sh checks the probe's copy is byte-identical). Field checks, and one_line:
+# the one read of a record file's shape, so the probe and the helper refuse the same files (#721 r1 finding 5).
 MAX_MB=1000000
 # a bounded decimal: digits only, at most 12, no leading zero (octal to the shell); every arithmetic site says 10#
 valid() { case "${1:-}" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac; [ "${#1}" -le 12 ]; }
@@ -90,6 +112,9 @@ record_ok() {
   valid "$1" && valid "$2" && valid_tok "$3" && valid_tok "$4" && valid "$5" && valid_id "${6:--}" \
     && { [ "${7:--}" = - ] || valid_tok "$7"; } && [ -z "${8:-}" ] && [ "$((10#$1))" -le "$MAX_MB" ]
 }
+# one_line <file>: 0 when the file holds exactly ONE newline-terminated line and nothing after it (xreview r1 #529 F6:
+# a second line, even a valid record, or trailing garbage is not a record; a plain read sees only the first line)
+one_line() { local -a l; mapfile -n 2 l < "$1" 2>/dev/null || return 1; [ "${#l[@]}" -eq 1 ] && [[ "${l[0]}" == *$'\n' ]]; }
 # --- record rule end
 # the token fields as written and as matched: [A-Za-z0-9._:-] only, at most 128, other bytes become _, empty becomes -
 san() { local s; s=$(printf '%s' "${1:-}" | tr -c 'A-Za-z0-9._:-' '_' | cut -c1-128); printf '%s' "${s:--}"; }
@@ -127,12 +152,9 @@ enumerate() {
 # the record rule; else return 1 with the reason. The ONLY way a number leaves a file.
 parse() {
   local extra
-  local -a lines
   [ -f "$1" ] && [ -r "$1" ] || { echo "reservation: $1 is not a readable file" >&2; return 1; }
-  # exactly ONE record: one newline-terminated line and nothing after it (xreview r1 #529 F6: a second line, even a valid
-  # record, or trailing garbage was ignored by the read below, so a malformed file could count as another session's)
-  mapfile -n 2 lines < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
-  [ "${#lines[@]}" -eq 1 ] && [[ "${lines[0]}" == *$'\n' ]] || { echo "reservation: malformed $1 (not exactly one record line)" >&2; return 1; }
+  # exactly ONE record (one_line, the rule block's: the probe reads a record through the same function)
+  one_line "$1" || { echo "reservation: malformed $1 (not exactly one record line)" >&2; return 1; }
   read -r fmb fexp fses ftyp fst fid fag extra < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
   fid="${fid:--}"; fag="${fag:--}"
   record_ok "${fmb:-}" "${fexp:-}" "${fses:-}" "${ftyp:-}" "${fst:-}" "$fid" "$fag" "${extra:-}" || { echo "reservation: malformed $1" >&2; return 1; }
@@ -187,6 +209,59 @@ late_start() {
   done
   return 0
 }
+# proc_start <pid>: field 22 of /proc/<pid>/stat (the process's start time in clock ticks since boot), read after the
+# last ')' so a comm with spaces or parentheses cannot shift it; nothing when the pid is gone
+proc_start() {
+  local x; local -a f
+  case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+  { x=$(< "/proc/$1/stat"); } 2>/dev/null || return 1
+  x=${x##*) }; read -r -a f <<< "$x"     # f[0] is field 3, so field 22 is f[19]
+  case "${f[19]:-}" in ''|*[!0-9]*) return 1 ;; esac; printf '%s' "${f[19]}"
+}
+# is_claude <pid>: that process IS Claude Code, known by what /proc/<pid>/exe points at (the rule of lane-registry.sh's
+# cc_pid): a binary named claude, or <...>/claude/versions/<N.N.N> (" (deleted)" after an upgrade), or node running
+# @anthropic-ai/claude-code/cli.js; an exe that cannot be read is not Claude here (the record then reads unknown: counts)
+is_claude() {
+  local x a
+  case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+  x=$(readlink -- "/proc/$1/exe" 2>/dev/null) || return 1
+  x=${x% (deleted)}
+  if [[ "$x" =~ ^/.*/claude$ ]] || [[ "$x" =~ ^/.*/claude/versions/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then return 0; fi
+  [[ "$x" =~ ^/.*/node[0-9.]*$ ]] && [ -r "/proc/$1/cmdline" ] || return 1
+  while IFS= read -r -d '' a; do [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && return 0; done < "/proc/$1/cmdline"
+  return 1
+}
+# session_pid: <pid>.<starttime> that `add` names a record after: DREAMTEAM_SESSION_PID if set (<pid>, its starttime
+# read now, or <pid>.<starttime>; - or empty = none), else the nearest ancestor of this script that is_claude (at most
+# 16 hops), else nothing
+session_pid() {
+  local p hops=0 st
+  if [ -n "${DREAMTEAM_SESSION_PID+x}" ]; then
+    case "$DREAMTEAM_SESSION_PID" in
+      *[!0-9.]*|''|-|.*|*.|*.*.*) return 0 ;;
+      *.*) printf '%s' "$DREAMTEAM_SESSION_PID"; return 0 ;;
+      *) st=$(proc_start "$DREAMTEAM_SESSION_PID") && printf '%s.%s' "$DREAMTEAM_SESSION_PID" "$st"; return 0 ;;
+    esac
+  fi
+  p=$PPID
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$hops" -lt 16 ]; do
+    if is_claude "$p"; then st=$(proc_start "$p") && printf '%s.%s' "$p" "$st"; return 0; fi
+    p=$(awk '/^PPid:/{print $2}' "/proc/$p/status" 2>/dev/null); hops=$((hops + 1))
+  done
+  return 0
+}
+# claude_alive <pid> <starttime>: the process the record names is still running: that pid exists with that starttime
+# (a recycled pid, now a different process, has another starttime and reads dead)
+claude_alive() { local st; case "${2:-}" in ''|*[!0-9]*) return 1 ;; esac; st=$(proc_start "${1:-}") && [ "$st" = "$2" ]; }
+# transcript_unheld <session>: 0 only when the session's transcript dir was recorded AND no process holds
+# <dir>/<session>.jsonl open (every /proc/<pid>/fd read in one listing); 1 = held, or not known
+transcript_unheld() {
+  local root="" t
+  [ -f "$SESSIONS/$1" ] && [ ! -L "$SESSIONS/$1" ] && read -r root < "$SESSIONS/$1"
+  [ -n "$root" ] || return 1
+  t="$root/$1.jsonl"
+  ! ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v p=" -> $t" 'length($0) >= length(p) && substr($0, length($0) - length(p) + 1) == p { f = 1 } END { exit !f }'
+}
 # the seen-set of released ids: seen_has <id> (0 = seen within SEEN_TTL), seen_add <id> (atomic rewrite, pruned)
 seen_has() {
   local i t; [ -f "$SEEN" ] || return 1
@@ -211,13 +286,32 @@ case "${1:-}" in
       seen_has "$id" && { echo "reservation: id $id was released before (seen-set)" >&2; exit 2; }
       for f in "${ENT[@]}"; do parse "$f" || exit 1; [ "$fid" = "$id" ] && { echo "reservation: id $id is already on the ledger" >&2; exit 2; }; done
     fi
-    f="$DIR/$$-$now-$RANDOM"; write_atomic "$f" "$((10#$mb)) $((now + 10#$ttl)) $ses $typ 0 $id -" || exit 2; echo "$f" ;;
+    sp=$(session_pid); if [ -n "$sp" ]; then f="$DIR/c$sp-$now-$RANDOM"; else f="$DIR/$$-$now-$RANDOM"; fi; write_atomic "$f" "$((10#$mb)) $((now + 10#$ttl)) $ses $typ 0 $id -" || exit 2; echo "$f" ;;
   outstanding|live)
-    take_lock; sum=0; n=0
-    acc() { [ "$6" = counting ] || return 0; sum=$((sum + 10#$2)); n=$((n + 1)); [ "$sum" -le "$MAX_MB" ]; }
+    take_lock; sum=0; n=0; declare -A SALIVE=() SOLD=(); STARTED=()
+    # planned (unstarted): its MB and one agent; tracked (started): 0 MB, one agent unless its session is dead.
+    # Per session: a record naming a live claude pid makes it alive; an old-style name makes it unknown.
+    acc() {
+      local b sp
+      [ "$6" = counting ] || return 0
+      b=${1##*/}
+      case "$b" in
+        c[0-9]*.[0-9]*-*) sp=${b#c}; sp=${sp%%-*}; claude_alive "${sp%%.*}" "${sp#*.}" && SALIVE[$3]=1 ;;
+        *) SOLD[$3]=1 ;;                 # an old-style name: unknown, counts
+      esac
+      if [ "$5" = 0 ]; then sum=$((sum + 10#$2)); n=$((n + 1)); else STARTED+=("$3"); fi
+      [ "$sum" -le "$MAX_MB" ]
+    }
     dir_ok; st=$?
     if [ "$st" = 0 ]; then validate_all; scan acc; prune
     elif [ "$st" = 1 ]; then exit 1; fi
+    declare -A SDEAD=()
+    for ses in "${STARTED[@]}"; do
+      if [ -z "${SDEAD[$ses]+x}" ]; then
+        if [ -z "${SALIVE[$ses]:-}" ] && [ -z "${SOLD[$ses]:-}" ] && transcript_unheld "$ses"; then SDEAD[$ses]=1; else SDEAD[$ses]=0; fi
+      fi
+      [ "${SDEAD[$ses]}" = 1 ] || n=$((n + 1))
+    done
     if [ "$1" = live ]; then echo "$sum"; else echo "$sum $n"; fi ;;
   session)   # READ-ONLY: "<started> <unstarted>" counting records of ONE session (mem-gate's per-session cap)
     [ "$#" -eq 2 ] || { echo "reservation: session <session> [--locked]" >&2; exit 2; }

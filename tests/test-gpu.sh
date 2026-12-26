@@ -128,8 +128,8 @@ seq=$(tr '\n' ' ' < "$PROBES/gpu1.seq" 2>/dev/null)
 case "$seq" in "LOCK PROBE UNLOCK recorded=1 admits=0 ") pass "a dry run takes the lock and probes, records nothing new (still the one claim)" ;; *) fail "dry-run lock sequence: [$seq]" ;; esac
 # reservations (xreview #256 r2): mem-gate's lock is released when the gate exits, BEFORE the caller starts the lane,
 # so the gate reserves the lane's budget while it holds the lock; the sampler counts unexpired reservations beside
-# the live RSS until the lane's SessionStart consumes one or it expires (90 s). The stub serves RESV from the real
-# helper over $RESV_DIR.
+# the live RSS until the lane's SubagentStart marks it started (then it is tracked, 0 MB: the lane's RSS is in LANE) or it
+# expires (90 s). The stub serves RESV from the real helper over $RESV_DIR.
 export ROOT RESV_DIR="$TMP/resv"; R="$ROOT/scripts/reservation.sh"
 fresh; probe_fixture gpu1 1 0 10240; rm -rf "$RESV_DIR"; DREAMTEAM_RESERVATIONS="$RESV_DIR" bash "$R" add 1000 90 s-a morpheus >/dev/null
 check "$(claim gpu1:0 --lane drift-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 0 "reservation 1000 MB: one 46-band run still fits"
@@ -146,8 +146,11 @@ check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 4322 --peak-vram
 r=$(DREAMTEAM_RESERVATIONS="$RESV_DIR" DREAMTEAM_HOST_LOCK="$TMP/host.lock" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$R" start s-a morpheus >/dev/null 2>&1; echo $?)
 [ "$r" -eq 0 ] && pass "the lane's SubagentStart marks its token started (r3 item 3)" || fail "start returned $r"
 sed -i 's/^LANE,.*/LANE,OK,1024000/' "$PROBES/gpu1.probe"
-check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 75 "the lane is live now: refused on its RSS plus the still-counting reservation (r3 item 2: no undercount window)"
-check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 2878 --peak-vram 3000)" 75 "until SubagentStop releases the reservation a 2.81 GiB run is refused too (4322 + 2878 + 1536 = 8736 > 10444 - 2000): a started reservation counts until its lane's SubagentStop releases it, never by time"
+check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 75 "the lane is live now: the 46-band pair is refused on its live RSS (2 x 4322 + 1536 = 10180 > 10444 - 1000)"
+# PLANNED -> TRACKED (scripts/reservation.sh LIFECYCLE, the 2026-12-25 20:06 ruling): a started reservation is TRACKED,
+# 0 MB, because the lane's memory is already in the LANE line; counting its planned MB as well counted the lane twice.
+# The record still stays until SubagentStop (never removed by time); only its MB no longer adds to the footprint.
+check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 2878 --peak-vram 3000)" 0 "a started reservation is tracked, 0 MB: the 2.81 GiB run fits on the live RSS alone (4322 + 2878 + 1536 = 8736 <= 10444 - 1000)"
 r=$(DREAMTEAM_RESERVATIONS="$RESV_DIR" DREAMTEAM_HOST_LOCK="$TMP/host.lock" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$R" stop s-a morpheus >/dev/null 2>&1; echo $?)
 [ "$r" -eq 0 ] && pass "the lane's SubagentStop releases its started reservation (r4 item 2: by stop, never by time)" || fail "stop returned $r"
 check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 2878 --peak-vram 3000)" 0 "once released only the live RSS counts: the 2.81 GiB run fits (8736 <= 9444)"
@@ -211,7 +214,8 @@ both "300 $((nowr + 60)) s-a morpheus x" ERR "a non-numeric started field"
 both "99999999 $((nowr + 60)) s-a morpheus 0" ERR "an MB past the bound"
 both "garbage" ERR "garbage"
 both "700 $((nowr + 60)) s-a morpheus 0" 700 "a valid unstarted record"
-both "300 $((nowr - 5)) s-a morpheus $((nowr - 10))" 300 "a started record past its expiry (counts until SubagentStop)"
+both "300 $((nowr - 5)) s-a morpheus $((nowr - 10))" 0 "a started record past its expiry (tracked: 0 MB in both, kept until SubagentStop)"
+both "300 $((nowr + 60)) s-a morpheus $((nowr - 10))" 0 "a started record before its expiry (tracked: 0 MB in both, its RSS is in LANE)"
 both "300 $((nowr - 5)) s-a morpheus 0" 0 "an expired unstarted record (counts nothing in both)"
 # PR B item B3: a reservations directory behind an unreadable parent is EACCES, not ENOENT: RESV,ERR, never a zero
 mkdir -p "$h/noaccess/resv"; chmod 000 "$h/noaccess"
@@ -247,15 +251,28 @@ pblk=$(python3 "$LIB" probe-script gpu1 | sed -n '/^# --- record rule begin/,/^#
 rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -\n' "$((nowr + 60))" > "$rl/1-1-1"; chmod 000 "$rl/1-1-1"
 p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,'); chmod 600 "$rl/1-1-1"
 check "$p" "RESV,ERR" "sampler: an unreadable record is RESV,ERR, never skipped (#289 r1 (4))"
-printf '300 %s s-a morpheus %s\n' "$((nowe - 5))" "$((nowe - 10))" > "$rd/16-7"       # started, past its expiry: still counted
+# #721 r1 finding 5: the probe reads a record as the helper does: exactly one newline-terminated line. A valid first
+# line with a second line after it (the helper: "not exactly one record line") is RESV,ERR, never counted.
+rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -\n300 %s s-a morpheus 0 - -\n' "$((nowr + 600))" "$((nowr + 600))" > "$rl/1-1-2"
+p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
+check "$p" "RESV,ERR" "sampler (#721 r1 5): a record with a second line is RESV,ERR, as the helper refuses it"
+check "$(DREAMTEAM_RESERVATIONS="$rl" bash "$R" live 2>/dev/null; echo "rc=$?")" "rc=1" "…and the helper refuses the same record (exit 1)"
+rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -' "$((nowr + 600))" > "$rl/1-1-3"
+p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
+check "$p" "RESV,ERR" "sampler (#721 r1 5): a record with no final newline is RESV,ERR, as the helper refuses it"
+rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -\n' "$((nowr + 600))" > "$rl/1-1-4"
+p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
+check "$p" "RESV,OK,300" "sampler (#721 r1 5): the same record as one line counts (control)"
+printf '300 %s s-a morpheus %s\n' "$((nowe - 5))" "$((nowe - 10))" > "$rd/16-7"       # started, past its expiry: tracked, 0 MB
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
-check "$resv" "RESV,OK,1300" "sampler: a STARTED reservation past its expiry still counts (1000 + 300): released by SubagentStop, not by time (r4 item 2)"
+check "$resv" "RESV,OK,1000" "sampler: a STARTED reservation is tracked, 0 MB (its lane's RSS is in LANE): only the unstarted ones count (700 + 300); the file stays until SubagentStop"
+[ -f "$rd/16-7" ] && pass "sampler: the started record past its expiry is still there (released by SubagentStop, never by time)" || fail "the started record was removed by the probe"
 # the same read 120 s later, as a loaded host reaches this line (a sharded gate, 2026-12-24: RESV,OK,300): a date stub
 # on PATH answers +%s with nowe + 120 (its own control first); the unstarted reservations above must still count
 mkdir -p "$TMP/clock120"; printf '#!/bin/sh\n[ "$1" = +%%s ] && { echo %s; exit 0; }\nexec %s "$@"\n' "$((nowe + 120))" "$(command -v date)" > "$TMP/clock120/date"; chmod +x "$TMP/clock120/date"
 check "$(PATH="$TMP/clock120:$PATH" date +%s)" "$((nowe + 120))" "control: the clock stub answers nowe + 120"
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/clock120:$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
-check "$resv" "RESV,OK,1300" "sampler, read 120 s later (a loaded host): the unstarted reservations still count (1000 + 300)"
+check "$resv" "RESV,OK,1000" "sampler, read 120 s later (a loaded host): the unstarted reservations still count (700 + 300), the started one 0 MB"
 rm -f "$rd/16-7"
 fresh; probe_fixture gpu1 1 0 10240; sed -i 's/^RESV,.*/RESV,ERR/' "$PROBES/gpu1.probe"; unset RESV_DIR
 check "$(claim gpu1:0 --lane drift-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 75 "RESV,ERR (the reservations could not be read on the host): REFUSED"
@@ -296,8 +313,36 @@ cat > "$TMP/psstub/ps" <<'EOF'
 printf '%s\n' "1 0 1000 systemd" "100 1 500000 claude" "101 100 200000 bash" "102 101 300000 go" "200 1 400000 python3" "300 1 100000 claude"
 EOF
 chmod +x "$TMP/psstub/ps"
-lane=$(python3 "$LIB" probe-script gpu1 | PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^LANE,')
+mkdir -p "$TMP/noproc"   # an empty /proc: no exe can be read, so comm alone decides (never the test host's own /proc)
+lane=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_LANE_PROC_ROOT="$TMP/noproc" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^LANE,')
 check "$lane" "LANE,OK,1100000" "sampler: two claude sessions + a child + a grandchild = 1100000 kB; the unrelated python3 is not counted"
+# #721 r1 finding 1: a teammate is started by its versioned path, so its comm is the version (2.1.358), and no ancestor
+# is named claude. A process is Claude when /proc/<pid>/exe points at a binary named claude or <...>/claude/versions/
+# <N.N.N> (" (deleted)" after an upgrade included), or at node running @anthropic-ai/claude-code/cli.js, as
+# lane-registry.sh's cc_pid reads it; or when its comm is claude (an npm install's node titles itself claude: kept, as
+# before); or, only where exe cannot be read (another user's process), when its comm is a version (N.N.N).
+mkdir -p "$TMP/psver"
+cat > "$TMP/psver/ps" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "1 0 1000 systemd" "100 1 500000 claude" "400 1 250000 2.1.358" "401 400 50000 node" "500 1 70000 worker" \
+  "501 1 90000 2.1.300" "600 1 30000 9.9.9" "601 1 20000 claude" "602 1 15000 node" "603 1 5000 node" "700 1 400000 python3"
+EOF
+chmod +x "$TMP/psver/ps"
+pv="$TMP/procver"; mkdir -p "$pv/400" "$pv/500" "$pv/501" "$pv/600" "$pv/601" "$pv/602" "$pv/603"
+ln -s /opt/fx/claude/versions/2.1.358 "$pv/400/exe"                       # a teammate: exe in a versions dir
+ln -s "/opt/fx/claude/versions/2.1.300 (deleted)" "$pv/500/exe"           # comm is not a version: exe decides (an upgrade deleted its binary)
+ln -s /opt/fx/bin/claude "$pv/501/exe"                                    # a binary named claude
+ln -s /usr/bin/python3.12 "$pv/600/exe"                                   # a version-shaped comm whose exe is readable and NOT claude: not counted
+ln -s /usr/bin/node22 "$pv/601/exe"                                       # comm claude on node (an npm install's title): counted, as before
+ln -s /usr/bin/node22 "$pv/602/exe"; printf 'node\0/opt/fx/lib/node_modules/@anthropic-ai/claude-code/cli.js\0--resume\0' > "$pv/602/cmdline"   # node running cli.js
+ln -s /usr/bin/node "$pv/603/exe"; printf 'node\0/srv/app/server.js\0' > "$pv/603/cmdline"                                                 # node running something else
+lane=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_LANE_PROC_ROOT="$pv" PATH="$TMP/psver:$PATH" bash 2>/dev/null | grep '^LANE,')
+check "$lane" "LANE,OK,995000" "sampler (#721 r1 1): comm claude 500000 + the teammate 2.1.358 (exe in versions) 250000 + its child 50000 + a deleted versions binary 70000 + a binary named claude 90000 + comm claude on node 20000 + node running cli.js 15000; not a 9.9.9 that is python, not other node"
+lane=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_LANE_PROC_ROOT="$TMP/noproc" PATH="$TMP/psver:$PATH" bash 2>/dev/null | grep '^LANE,')
+check "$lane" "LANE,OK,940000" "sampler (#721 r1 1): with no exe readable, a version-shaped comm is Claude too: 500000 + 250000 + 50000 + 90000 + 30000 + 20000 (comm worker and node are not)"
+rd721="$TMP/resv721"; mkdir -p "$rd721"; printf '300 %s s-t morpheus %s\n' "$(( $(date +%s) + 3600 ))" "$(( $(date +%s) - 10 ))" > "$rd721/c400.1-1-1"
+out=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rd721" DREAMTEAM_LANE_PROC_ROOT="$pv" PATH="$TMP/psver:$PATH" bash 2>/dev/null | grep -E '^(RESV|LANE),' | tr '\n' ' ')
+check "$out" "RESV,OK,0 LANE,OK,995000 " "sampler (#721 r1 1): a teammate's started subagent is 0 MB in RESV and its teammate's RSS is in LANE (the version-named process, 250000 + 50000)"
 lane=$(python3 "$LIB" probe-script gpu1 | PS_FAILS="$TMP/psstub/ps" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^LANE,')
 check "$lane" "LANE,ERR" "sampler: a failing ps is LANE,ERR, never LANE,OK,0"
 probe_fixture gpu1 1 0 10240; probe_fixture gpu0 0 0 4096                            # plain fixtures for the sections below (gpu0 runs lanes too: awake, idle)
