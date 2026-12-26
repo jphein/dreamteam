@@ -139,5 +139,37 @@ HR_SELF="$S" HEAVY_RUN_MAX_HOLD=3 HEAVY_RUN_CAP_GRACE=2 bash "$S" --wait 10 -- b
 in=$(rec "$T/in-l")
 [ $rc -eq 124 ] && [ -n "$in" ] && waitfor "gone '$in'" && ok "l: a SIGKILLed nested run's escapee is ended by the outer cap" || bad "l: rc $rc, nested escapee [$in] runs on: $(cat "$T/e-l")"
 
+# ---- review round 1 (DO-NOT-MERGE) ----
+# m. (finding 1, blocker) the job's argv reaches it as given in a real scope: systemd 258+ rewrites a scope's command
+# line ($$ -> $, ${x} from the caller's environment) unless heavy-run passes --expand-environment=no
+rm -f "$T/out-m"
+HEAVY_RUN_MAX_HOLD=60 bash "$S" --wait 10 -- bash -c 'x=1; echo "[${x}] $$" > "$1"' x "$T/out-m" 2> "$T/e-m"; rc=$?
+[ $rc -eq 0 ] && grep -qE '^\[1\] [0-9]+$' "$T/out-m" 2>/dev/null && ok "m: a real scope runs the job's argv as given ([1] <pid>)" || bad "m: rc $rc wrote [$(cat "$T/out-m" 2>/dev/null)] $(cat "$T/e-m")"
+
+# k3. (finding 4) a TERM-ignoring escapee: TERM to the run ends it too, by KILL after the grace
+rm -f "$T/in-k3"
+HEAVY_RUN_MAX_HOLD=60 HEAVY_RUN_CAP_GRACE=2 bash "$S" --wait 10 -- bash -c 'setsid bash -c "trap \"\" TERM; echo \$\$ > \"\$0\"; while :; do sleep 1; done" "$1" < /dev/null > /dev/null 2>&1 & sleep 30' x "$T/in-k3" 2> "$T/e-k3" & hr=$!
+waitfor "[ -s '$T/in-k3' ]"; in=$(rec "$T/in-k3"); sleep 0.3
+kill -TERM "$hr" 2>/dev/null; wait "$hr"; rc=$?
+[ -n "$in" ] && waitfor "gone '$in'" && grep -q 'signal: KILL to ' "$T/e-k3" && ok "k3: TERM to the run: a TERM-ignoring escapee gets KILL after the grace, said (rc $rc)" \
+  || bad "k3: escapee [$in] alive=$(kill -0 "$in" 2>/dev/null && echo yes) $(cat "$T/e-k3")"
+
+# n. (finding 3) the job's scope stays with its caller: run in a unit of this user manager (as this probe is, inside its
+# throwaway unit), the scope is bound to that unit and sits in its slice; run from elsewhere, it is bound to nothing
+selfcg=$(sed -n 's|^0::||p' /proc/self/cgroup); selfu=${selfcg##*/}
+mine=no; [ "$(systemctl --user show -p ControlGroup --value -- "$selfu" 2>/dev/null)" = "$selfcg" ] && mine=yes
+rm -f "$T/cg-n"
+HEAVY_RUN_MAX_HOLD=60 bash "$S" --wait 10 -- bash -c 'sed -n "s|^0::||p" /proc/self/cgroup > "$1.tmp" && mv "$1.tmp" "$1"; sleep 3' x "$T/cg-n" 2> "$T/e-n" & hr=$!
+waitfor "[ -s '$T/cg-n' ]"; jcg=$(cat "$T/cg-n" 2>/dev/null); ju=${jcg##*/}
+bt=$(systemctl --user show -p BindsTo --value -- "$ju" 2>/dev/null); sl=$(systemctl --user show -p Slice --value -- "$ju" 2>/dev/null)
+myslice=$(systemctl --user show -p Slice --value -- "$selfu" 2>/dev/null)
+wait "$hr"
+if [ "$mine" = yes ]; then
+  [ "$bt" = "$selfu" ] && [ -n "$sl" ] && [ "$sl" = "$myslice" ] && ok "n: the job's scope ($ju) is bound to the caller's unit ($selfu) and in its slice ($sl)" \
+    || bad "n: scope [$ju] BindsTo [$bt] Slice [$sl], caller [$selfu] in [$myslice]"
+else
+  [ -n "$ju" ] && [ -z "$bt" ] && ok "n: a caller outside this manager's units ($selfu): the job's scope ($ju) is bound to nothing" || bad "n: scope [$ju] BindsTo [$bt]"
+fi
+
 echo "heavy-run cap tree (real scopes): $pass passed, $fail failed"
 [ $fail -eq 0 ]

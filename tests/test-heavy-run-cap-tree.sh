@@ -34,7 +34,7 @@ printf '#!/bin/sh\nexit 1\n' > "$T/bin/noscope"; chmod +x "$T/bin/noscope"   # a
 # (heavy-run-job-<who>-...scope) and the job after `--`, and the job runs; an uncapped run makes no scope
 rm -f "$C"
 HEAVY_RUN_MAX_HOLD=30 bash "$S" --who t-s --wait 10 -- touch "$T/ran-s" 2> "$T/e-s"; rc=$?
-[ $rc -eq 0 ] && [ -e "$T/ran-s" ] && grep -qE '^scope --user --scope --collect --quiet (--property=[^ ]+ )*--unit=heavy-run-job-t-s-[0-9]+-[0-9]+\.scope -- .*touch '"$T/ran-s"'$' "$C" \
+[ $rc -eq 0 ] && [ -e "$T/ran-s" ] && grep -qE '^scope --user --scope --collect --quiet (--[a-z-]+(=[^ ]+)? )*--unit=heavy-run-job-t-s-[0-9]+-[0-9]+\.scope -- .*touch '"$T/ran-s"'$' "$C" \
   && ok "s: a capped run asks for its own user scope (heavy-run-job-<who>-...) and the job runs in it (0)" || bad "s: rc $rc calls: $(cat "$C" 2>/dev/null) $(cat "$T/e-s")"
 grep -q '^scope .* -- true$' "$C" && ok "s: the scope probe (-- true) runs first" || bad "s: no probe call: $(cat "$C" 2>/dev/null)"
 rm -f "$C"
@@ -100,6 +100,93 @@ HEAVY_RUN_IN_UNIT=heavy-run-forged.service HEAVY_RUN_SCOPE_RUN="$T/bin/noscope" 
 [ $rc -eq 75 ] && [ ! -e "$T/ran-i" ] && ok "i: a forged in-unit marker outside that unit still needs a scope (75)" || bad "i: rc $rc $(cat "$T/e-i")"
 HEAVY_RUN_IN_UNIT=heavy-run-forged.service HEAVY_RUN_MAX_HOLD=0 bash "$S" --wait 10 -- bash -c 'env > "$1"' x "$T/env-i" 2>/dev/null
 [ -s "$T/env-i" ] && ! grep -q '^HEAVY_RUN_IN_UNIT=' "$T/env-i" && ok "i: the marker never reaches the job's environment" || bad "i: marker in the job's env"
+
+# ---- review round 1 (DO-NOT-MERGE) ----
+# fakectl2: a systemctl that answers `show … -- UNIT` from $FCD/UNIT when that file exists (KEY=VALUE lines), names
+# the cgroup /fake for any other --value query, and records every call; FAILSHOW=1: every show fails (exit 1)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$0.calls"\n[ "$2" = show ] || exit 0\n[ -z "$FAILSHOW" ] || exit 1\neval "u=\\${$#}"\nif [ -n "$FCD" ] && [ -f "$FCD/$u" ]; then cat "$FCD/$u"; exit 0; fi\ncase "$*" in *--value*) echo /fake ;; esac\nexit 0\n' > "$T/bin/fakectl2"
+chmod +x "$T/bin/fakectl2"
+fc() { rm -f "$T/bin/fakectl2.calls"; }
+
+# x. (finding 1, blocker) the job's argv reaches it as given: systemd 258+ rewrites a scope's command line ($$, ${x},
+# $VAR) unless --expand-environment=no; the stand-in does the same, so a launch without the flag goes red here
+rm -f "$C" "$T/out-x"
+HEAVY_RUN_MAX_HOLD=30 bash "$S" --who t-x --wait 10 -- bash -c 'x=1; echo "[${x}] $$" > "$1"' x "$T/out-x" 2> "$T/e-x"; rc=$?
+[ $rc -eq 0 ] && grep -qE '^\[1\] [0-9]+$' "$T/out-x" 2>/dev/null && ok "x: the job's argv is not rewritten (\${x} and \$\$ as given)" || bad "x: rc $rc out [$(cat "$T/out-x" 2>/dev/null)] $(cat "$T/e-x")"
+[ "$(grep -c '^scope .*--expand-environment=no.* -- ' "$C")" = 2 ] && ok "x: the probe and the launch both pass --expand-environment=no" || bad "x: calls: $(cat "$C")"
+
+# d2. (finding 2) a scope whose list cannot be read is still stopped: TERM, then KILL after the grace, and said
+fc; FAILSHOW=1 HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- sleep 30 2> "$T/e-d2"; rc=$?
+grep -q 'kill --signal=TERM -- heavy-run-job-' "$T/bin/fakectl2.calls" 2>/dev/null && grep -q 'kill --signal=KILL -- heavy-run-job-' "$T/bin/fakectl2.calls" \
+  && grep -q 'hold cap: cannot read what is left in its scope' "$T/e-d2" \
+  && ok "d2: an unreadable scope list still gets TERM then KILL, and the run says it could not read it" || bad "d2: rc $rc calls [$(tr '\n' ';' < "$T/bin/fakectl2.calls" 2>/dev/null)] $(cat "$T/e-d2")"
+# d3. (finding 2) a process the job moved into a child cgroup of its scope is seen and named
+mkdir -p "$T/cg3/fake/sub"; : > "$T/cg3/fake/cgroup.procs"; echo 4194998 > "$T/cg3/fake/sub/cgroup.procs"
+fc; HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_CGROUP_ROOT="$T/cg3" HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- sleep 30 2> "$T/e-d3"; rc=$?
+grep -q 'hold cap: .*outlived.*pid=4194998' "$T/e-d3" && ok "d3: a process in a child cgroup of the scope is named" || bad "d3: rc $rc $(cat "$T/e-d3")"
+# dn. (low) a name is the process's command name, never its arguments (they may hold anything)
+bash -c 'sleep 300' x sk-FAKE-secret-arg & sp=$!; PIDS+=("$sp"); mkdir -p "$T/cgn/fake"; echo "$sp" > "$T/cgn/fake/cgroup.procs"
+fc; HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_CGROUP_ROOT="$T/cgn" HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- sleep 30 2> "$T/e-dn"
+kill -KILL "$sp" 2>/dev/null
+grep -q "outlived.*pid=$sp bash" "$T/e-dn" && ! grep -q 'sk-FAKE' "$T/e-dn" && ok "dn: named by command name (bash), its arguments never printed" || bad "dn: $(cat "$T/e-dn")"
+
+# ds. a small job at its cap: the same stop, said as the small cap (two mutants were caught only by the probe)
+fc; HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_CGROUP_ROOT="$T/cg" HEAVY_RUN_SMALL_CAP=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --small --wait 10 -- sleep 30 2> "$T/e-ds"; rc=$?
+[ $rc -eq 76 ] && grep -q -- '--small cap: KILL to 1 still running' "$T/e-ds" && grep -q -- '--small cap: still running after KILL, outside any slot: pid=4194999' "$T/e-ds" \
+  && grep -q 'kill --signal=KILL -- heavy-run-job-' "$T/bin/fakectl2.calls" && ok "ds: a small job at its cap: TERM, KILL, named as the small cap (76)" || bad "ds: rc $rc $(cat "$T/e-ds")"
+# dk. the KILL is said (a mutant was caught only by the probe)
+grep -q 'hold cap: KILL to 1 still running 1s after TERM' "$T/e-d" && ok "dk: the KILL is said, with its count and grace" || bad "dk: $(cat "$T/e-d")"
+# e2. a capped job that ends under its cap, with a process left in its scope: nothing is stopped
+fc; HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_CGROUP_ROOT="$T/cg" HEAVY_RUN_MAX_HOLD=30 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- true 2> "$T/e-e2"; rc=$?
+[ $rc -eq 0 ] && ! grep -q 'kill --signal' "$T/bin/fakectl2.calls" 2>/dev/null && ! grep -q 'cap:' "$T/e-e2" \
+  && ok "e2: a job that ended under its cap: its scope is not signalled" || bad "e2: rc $rc calls [$(tr '\n' ';' < "$T/bin/fakectl2.calls" 2>/dev/null)]"
+
+# k2. (finding 4) a run sent TERM ends its scope as a cap does: TERM, KILL after the grace, what is left named
+fc; HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_CGROUP_ROOT="$T/cg" HEAVY_RUN_MAX_HOLD=60 HEAVY_RUN_CAP_GRACE=1 bash "$S" --who t-k2 --wait 10 -- sleep 30 2> "$T/e-k2" & hr=$!
+waitfor "grep -q 'show -p ControlGroup --value -- heavy-run-job-t-k2' '$T/bin/fakectl2.calls' 2>/dev/null || grep -q -- '--unit=heavy-run-job-t-k2' '$C' 2>/dev/null"; sleep 0.5
+kill -TERM "$hr" 2>/dev/null; wait "$hr"
+grep -q 'kill --signal=KILL -- heavy-run-job-t-k2-' "$T/bin/fakectl2.calls" 2>/dev/null && grep -q 'signal: KILL to 1 still running' "$T/e-k2" \
+  && ok "k2: TERM to the run: its scope gets TERM, then KILL after the grace, and what is left is named" || bad "k2: calls [$(tr '\n' ';' < "$T/bin/fakectl2.calls" 2>/dev/null)] $(cat "$T/e-k2")"
+
+# r. (finding 3) the job's scope stays with its caller: when the caller runs in a unit of this user manager (its
+# cgroup is that unit's), the scope is bound to it (BindsTo, After), joins its slice (--slice-inherit), and carries its
+# memory caps; a caller in a unit that is not this manager's (another cgroup) gets none of that
+mkdir -p "$T/fcd"; selfcg=/user.slice/user-1000.slice/user@1000.service/app.slice/lane-x.scope
+echo "0::$selfcg" > "$T/selfcg"
+printf 'ControlGroup=%s\nMemoryHigh=21474836480\nMemoryMax=infinity\n' "$selfcg" > "$T/fcd/lane-x.scope"
+rm -f "$C"; fc; FCD="$T/fcd" HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_SELF_CGROUP="$T/selfcg" HEAVY_RUN_MAX_HOLD=30 bash "$S" --who t-r --wait 10 -- true 2> "$T/e-r"; rc=$?
+l=$(grep -- '--unit=heavy-run-job-t-r-' "$C")
+[ $rc -eq 0 ] && [[ "$l" == *" --slice-inherit "* ]] && [[ "$l" == *" --property=BindsTo=lane-x.scope "* ]] && [[ "$l" == *" --property=After=lane-x.scope "* ]] \
+  && [[ "$l" == *" --property=MemoryHigh=21474836480 "* ]] && [[ "$l" != *MemoryMax* ]] \
+  && ok "r: the caller's own unit: bound, its slice, its finite memory caps (MemoryHigh; MemoryMax infinity left out)" || bad "r: rc $rc launch [$l] $(cat "$T/e-r")"
+printf 'ControlGroup=/some/other.scope\nMemoryHigh=1\nMemoryMax=2\n' > "$T/fcd/lane-x.scope"
+rm -f "$C"; FCD="$T/fcd" HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_SELF_CGROUP="$T/selfcg" HEAVY_RUN_MAX_HOLD=30 bash "$S" --who t-r2 --wait 10 -- true 2> "$T/e-r2"; rc=$?
+l=$(grep -- '--unit=heavy-run-job-t-r2-' "$C")
+[ $rc -eq 0 ] && [ -n "$l" ] && [[ "$l" != *BindsTo* ]] && [[ "$l" != *slice-inherit* ]] && [[ "$l" != *Memory* ]] \
+  && ok "r: a unit name this manager holds for another cgroup: no bind, no slice, no caps" || bad "r2: rc $rc launch [$l]"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/heavy-run-job-outer-1-2.scope" > "$T/selfcg"
+printf 'ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/heavy-run-job-outer-1-2.scope\nMemoryHigh=infinity\nMemoryMax=infinity\n' > "$T/fcd/heavy-run-job-outer-1-2.scope"
+rm -f "$C"; FCD="$T/fcd" HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_SELF_CGROUP="$T/selfcg" HEAVY_RUN_MAX_HOLD=30 bash "$S" --who t-r3 --wait 10 -- true 2> /dev/null
+grep -- '--unit=heavy-run-job-t-r3-' "$C" | grep -q -- '--property=BindsTo=heavy-run-job-outer-1-2.scope' \
+  && ok "r: a run nested in another run's job scope is bound to it" || bad "r3: $(cat "$C")"
+
+# b. (finding 5) a caller with no XDG_RUNTIME_DIR (cron, a system unit, env -i) still reaches its user manager when
+# /run/user/<uid> exists (HEAVY_RUN_RUNTIME_ROOT is the seam), and the job does not get the variable from it
+mkdir -p -m 700 "$T/run/$(id -u)"; rm -f "$T/scope-stub/xrd"
+env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS HEAVY_RUN_RUNTIME_ROOT="$T/run" HEAVY_RUN_MAX_HOLD=30 \
+  bash "$S" --wait 10 -- bash -c 'printf %s "${XDG_RUNTIME_DIR-unset}" > "$1"' x "$T/xrd-job" 2> "$T/e-b"; rc=$?
+[ $rc -eq 0 ] && [ "$(sort -u "$T/scope-stub/xrd" 2>/dev/null)" = "$T/run/$(id -u)" ] && [ "$(cat "$T/xrd-job" 2>/dev/null)" = unset ] \
+  && ok "b: no XDG_RUNTIME_DIR: the scope program gets /run/user/<uid>, the job does not" || bad "b: rc $rc xrd [$(tr '\n' ' ' < "$T/scope-stub/xrd" 2>/dev/null)] job [$(cat "$T/xrd-job" 2>/dev/null)] $(cat "$T/e-b")"
+# h2. (finding 5) the refusal names the probe's own error
+printf '#!/bin/sh\necho "Failed to connect to user scope bus via local transport: No medium found" >&2\nexit 1\n' > "$T/bin/noscope2"; chmod +x "$T/bin/noscope2"
+HEAVY_RUN_SCOPE_RUN="$T/bin/noscope2" HEAVY_RUN_MAX_HOLD=5 bash "$S" --wait 10 -- true 2> "$T/e-h2"; rc=$?
+[ $rc -eq 75 ] && grep -q 'none can be made here.*Failed to connect to user scope bus' "$T/e-h2" && ok "h2: the refusal (75) says why: the probe's own error" || bad "h2: rc $rc $(cat "$T/e-h2")"
+
+# dm. --detach marks its unit for the run inside it (a mutant was caught only by the probe): the unit program is a stub
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$0.args"\nexit 0\n' > "$T/bin/fakesrun"; chmod +x "$T/bin/fakesrun"
+HEAVY_RUN_SYSTEMD_RUN="$T/bin/fakesrun" bash "$S" --who t-dm --wait 10 --detach "$T/dm.log" -- true 2> /dev/null
+grep -qE -- '-E HEAVY_RUN_IN_UNIT=heavy-run-t-dm-[0-9]+-[0-9]+\.service ' "$T/bin/fakesrun.args" 2>/dev/null \
+  && ok "dm: --detach passes its unit's name as the in-unit marker" || bad "dm: args [$(cat "$T/bin/fakesrun.args" 2>/dev/null)]"
 
 echo "heavy-run cap tree (stubs): $pass passed, $fail failed"
 [ $fail -eq 0 ]
