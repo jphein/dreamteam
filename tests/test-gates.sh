@@ -250,11 +250,34 @@ o=$(one s-n "$DP.1")
 kill "$PF" 2>/dev/null; wait "$PF" 2>/dev/null
 o=$(rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-p "$PF.$PFS" transcript; RQ outstanding 2>&1)   # the lane by its pid and starttime, read while it lived
 [ "$o" = "0 0" ] && pass "dead-session rule: once the lane's claude process is gone (and nothing holds its transcript), its record counts nothing" || fail "pid half after exit: [$o] (want 0 0)"
-# the name: a reservation added from inside a claude/versions process is named after that process (c<pid>-…)
-printf '#!/bin/sh\n# a claude process that spawns: records its pid, then runs the reservation add as its child\necho $$ > "$1"; cat /proc/$$/stat > "$1.stat"; shift; env PATH=/usr/bin:/bin "$@"\n' > "$TMP/pt/claude/versions/spawn"; chmod +x "$TMP/pt/claude/versions/spawn"
-rm -rf "$RESV"; nm=$(env -u DREAMTEAM_SESSION_PID "$TMP/pt/claude/versions/spawn" "$TMP/spawn.pid" env DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" bash "$RS" add 300 90 s-q morpheus 2>&1)
-sst=$(x=$(cat "$TMP/spawn.pid.stat" 2>/dev/null); x=${x##*) }; set -- $x; printf '%s' "${20}")
-case "$(basename -- "$nm")" in "c$(cat "$TMP/spawn.pid" 2>/dev/null).$sst-"*) [ -n "$sst" ] && pass "a reservation added under a claude process is named after it and its starttime (c<pid>.<starttime>-…)" || fail "record name: no starttime read" ;; *) fail "record name: [$(basename -- "$nm")] (want c$(cat "$TMP/spawn.pid" 2>/dev/null).$sst-…)" ;; esac
+# the name (#721 r1 finding 2): a reservation is named after the nearest ancestor that IS Claude, known by what
+# /proc/<pid>/exe points at, as lane-registry.sh's cc_pid reads it: a binary named claude, <...>/claude/versions/<N.N.N>,
+# or node running @anthropic-ai/claude-code/cli.js. Never by a 'claude/versions' substring in an ancestor's cmdline: a
+# session started as `claude` has none, and a non-Claude process can carry one. Each launcher below is a copy of bash at
+# the path under test, so its exe is that path; it records its pid and starttime, then runs the add as its child.
+lch() { mkdir -p "$(dirname -- "$1")" && cp -- "$(command -v bash)" "$1" && chmod 755 "$1"; }
+lch "$TMP/px/bin/claude"; lch "$TMP/px/claude/versions/2.1.998"; lch "$TMP/px/bin/node22"; lch "$TMP/px/bin/helper"
+# named <launcher> <argv0>: sets N (the name of a record added under that launcher; env -u: no seam), LPID and LST
+named() {
+  rm -rf "$RESV" "$TMP/l.pid" "$TMP/l.pid.stat"
+  nm=$(env -u DREAMTEAM_SESSION_PID "$1" -c 'echo $$ > "$1"; cat /proc/$$/stat > "$1.stat"; env PATH=/usr/bin:/bin DREAMTEAM_RESERVATIONS="$2" DREAMTEAM_HOST_LOCK="$3" bash "$4" add 300 90 s-q morpheus 2>&1; true' \
+    "$2" "$TMP/l.pid" "$RESV" "$HLOCK" "$RS")
+  LPID=$(cat "$TMP/l.pid" 2>/dev/null); LST=$(x=$(cat "$TMP/l.pid.stat" 2>/dev/null); x=${x##*) }; set -- $x; printf '%s' "${20}")
+  N=$(basename -- "$nm")
+}
+for lc in "bin/claude claude a binary named claude, started as \`claude\` (no claude/versions anywhere in its argv)" \
+          "claude/versions/2.1.998 2.1.998 the native install's versions binary" \
+          "bin/node22 /opt/fx/lib/node_modules/@anthropic-ai/claude-code/cli.js node running the npm package's cli.js"; do
+  set -- $lc; lp=$1; a0=$2; shift 2
+  named "$TMP/px/$lp" "$a0"; n=$N
+  case "$n" in "c$LPID.$LST-"*) [ -n "$LPID" ] && [ -n "$LST" ] && pass "session by exe (#721 r1 2): a record added under $* is named after it (c<pid>.<starttime>-…)" || fail "session by exe, $lp: no pid or starttime read" ;;
+    *) fail "session by exe (#721 r1 2), $*: [$n] (want c$LPID.$LST-…)" ;; esac
+done
+# a non-Claude ancestor whose argv carries the substring is NOT the session (its exe is not Claude): the record is not
+# named after it (it reads unknown, or names a real Claude further up, if the suite runs under one)
+named "$TMP/px/bin/helper" /opt/fx/claude/versions/2.1.0; n=$N
+case "$n" in "c$LPID."*) fail "session by exe (#721 r1 2): a non-Claude ancestor with claude/versions in its argv named the record [$n]" ;;
+  *) [ -n "$LPID" ] && [ -n "$n" ] && pass "session by exe (#721 r1 2): a non-Claude ancestor with claude/versions in its argv does not name the record ($n)" || fail "helper case did not run: pid [$LPID] name [$n]" ;; esac
 # the gate: a tracked record of a live session does not take the last headroom twice; a dead session's started record
 # adds no agent to the cap; a live session's still does
 "$TMP/pt/claude/versions/fake" & PF=$!
