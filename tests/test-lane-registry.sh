@@ -571,6 +571,7 @@ assert ".." in tp.refusal("/home/me/../x", 1000) and "absolute" in tp.refusal("r
 import errno
 for where in ("/", "/home", "/home/me", "/home/me/reg"):
     assert "%s carries an extended ACL" % where in r({}, acl=lambda p, w=where: p == w), where
+assert "/home carries an extended ACL" in r({"/home": S(D | 0o1777, 0)}, acl=lambda p: p == "/home")   # sticky too
 def xattr(answer):
     def f(path, name, follow_symlinks=True):
         assert name == "system.posix_acl_access" and follow_symlinks is False
@@ -616,6 +617,7 @@ assert w(blob(*home)[:-1]) is True and w(blob(*home) + b"\0") is True           
 assert w(b"") is True and w(struct.pack("<I", 2)) is True                         # empty; a header only
 assert w(blob((UO, 7, NOID), (GO, 5, NOID))) is True                              # no entry for everyone
 assert w(blob((UO, 7, NOID), (U, 1, 64055), (GO, 5, NOID), (O, 0, NOID))) is True  # a named entry with no mask
+assert w(blob((UO, 7, NOID), (G, 1, 120), (GO, 5, NOID), (O, 0, NOID))) is True     # a named group with no mask
 assert w(blob((UO, 7, NOID), (UO, 7, NOID), (GO, 5, NOID), (O, 0, NOID))) is True  # a base entry twice
 assert w(blob((UO, 7, NOID), (U, 1, 64055), (GO, 5, NOID), (M, 5, NOID), (M, 5, NOID), (O, 0, NOID))) is True  # two masks
 assert w(errno.ENODATA) is False and w(errno.ENOTSUP) is False                    # no ACL

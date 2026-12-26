@@ -24,6 +24,8 @@ Other-writable without sticky is never accepted.
     and groups, the owning group, the mask and everyone. A home a VM must traverse (user:libvirt-qemu:--x, mask r-x)
     passes. An ACL that cannot be read, or is not exactly version 2 with whole 8-byte entries of known tags and rwx
     bits, each base entry (user::, group::, other::) once and a mask whenever a named entry is there, is refused.
+    Note: on a 775 home (the private-group case above), setfacl gives a named entry a mask of rwx, and the mask's w
+    refuses the chain; run `chmod g-w` on that directory first (the private-group exception does not reach an ACL).
 The getent answer is read with a cap: at most 4 KiB from the pipe and at most 3 s; on more, or later, the child's
 whole process group is killed and reaped and the group is not private.
 """
