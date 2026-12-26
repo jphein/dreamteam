@@ -25,13 +25,13 @@ strays() {
 runtest() {   # 0 green, 1 red, 124 killed at the bound
   local rc
   mkdir -p -- "$PT/x"
-  TMPDIR="$PT/x" timeout -k 5 "$TMO" bash -c 'bash "$1" || exit 1; out=$(bash "$2"); r=$?; case $out in *"SKIP: "*) exit 9 ;; esac; exit $r' x "$T" "$P" > /dev/null 2>&1; rc=$?
+  TMPDIR="$PT/x" timeout -k 5 "$TMO" bash -c 'bash "$1" || exit 1; out=$(bash "$2"); r=$?; printf "%s\n" "$out"; case $out in *"SKIP: "*) exit 9 ;; esac; exit $r' x "$T" "$P" > "$PT/last.log" 2>&1; rc=$?
   strays
   rm -rf -- "$PT/x"
   case $rc in 0) return 0 ;; 124|137) return 124 ;; *) return 1 ;; esac
 }
 t0=$SECONDS; runtest; rc=$?
-[ $rc -eq 0 ] || { echo "CONTROL: the unmutated test is not green (rc $rc) within ${TMO}s"; exit 1; }
+[ $rc -eq 0 ] || { echo "CONTROL: the unmutated test is not green (rc $rc) within ${TMO}s:"; grep -E '^(FAIL|SKIP)' "$PT/last.log" | cut -c1-200; exit 1; }
 echo "control: unmutated test green in $((SECONDS - t0))s (bound ${TMO}s)"
 problems=0; n=0
 mutant() {   # name, old text, new text (each must occur exactly once)
