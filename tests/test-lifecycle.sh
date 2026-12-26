@@ -264,7 +264,7 @@ SNAP="$TMP/state/HANDOFF-auto.md"
 [ -f "$SNAP" ] && ok "PreCompact wrote HANDOFF-auto.md" || bad "HANDOFF-auto.md missing"
 grep -q "trigger: auto" "$SNAP" && ok "snapshot records trigger" || bad "snapshot trigger"
 grep -q "team-lead" "$SNAP" && ok "snapshot contains roster" || bad "snapshot roster"
-grep -q "^branch: " "$SNAP" && ok "snapshot contains git branch" || bad "snapshot git branch"
+grep -q "^## Git$" "$SNAP" && ok "snapshot has its Git section (its content is checked against a fixture repo below)" || bad "snapshot Git section missing"
 grep -q "Post-compaction first actions" "$SNAP" && ok "snapshot has recovery checklist" || bad "snapshot checklist"
 
 # compact-guard: PostCompact re-arms with roster + snapshot pointer
