@@ -784,9 +784,15 @@ cw() { CALLWATCH_DEVS="$C/video9" CALLWATCH_PAUSE="$C/pause" CALLWATCH_STATE="$C
 # the stand-in OBS: ONE process whose comm is "obs" holding the device (prctl PR_SET_NAME). A copy of
 # sleep named obs does not work here: sleep is a multi-call coreutils binary, and `obs` exits at once
 # with "unknown program" -- which made this negative control vacuous until it was perturbed (2026-09-29).
+# obs_wait PID: 0 once PID's comm is obs (the stand-in names itself only after python has started)
+obs_wait() { for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(cat /proc/$1/comm 2>/dev/null)" = obs ] && break; sleep 0.1; done; [ "$(cat /proc/$1/comm 2>/dev/null)" = obs ]; }
+# a start under load (friction 2026-12-15 15:55: dreamteam #433's full run failed "stand-in OBS did not start" once, beside the other
+# suites; alone it passed twice): a stand-in that takes 1.5 s to name itself is still waited for
+python3 -c 'import ctypes, time; time.sleep(1.5); ctypes.CDLL(None).prctl(15, b"obs", 0, 0, 0); time.sleep(30)' & SLOWP=$!
+obs_wait "$SLOWP" && pass "callwatch fixture: a stand-in OBS that takes 1.5 s to start is waited for (a start under load)" || fail "slow stand-in OBS not waited for"
+kill "$SLOWP" 2>/dev/null; wait "$SLOWP" 2>/dev/null
 python3 -c 'import ctypes, sys, time; ctypes.CDLL(None).prctl(15, b"obs", 0, 0, 0); f = open(sys.argv[1]); time.sleep(60)' "$C/video9" & OBSP=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(cat /proc/$OBSP/comm 2>/dev/null)" = obs ] && break; sleep 0.1; done
-[ "$(cat /proc/$OBSP/comm 2>/dev/null)" = obs ] && pass "callwatch fixture: the stand-in OBS runs, holding the device, comm obs" || fail "stand-in OBS did not start"
+obs_wait "$OBSP" && pass "callwatch fixture: the stand-in OBS runs, holding the device, comm obs" || fail "stand-in OBS did not start"
 cw; [ ! -e "$C/pause" ] && pass "callwatch: OBS alone holding the camera is NOT a call (no pause)" || fail "callwatch paused on OBS alone"
 sleep 60 3<"$C/video9" & CALLP=$!; sleep 0.3
 cw; head -c 9 "$C/pause" 2>/dev/null | grep -qx callwatch && pass "callwatch: a second, non-OBS reader is a call: the pause file appears (ours)" || fail "no pause on a call"
