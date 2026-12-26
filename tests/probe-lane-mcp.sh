@@ -28,7 +28,7 @@ chmod +x "$T/bin/tmux"
 env -u TMUX -u TMUX_PANE "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_CHECK_HOST=probehost" \
   "DREAMTEAM_CLAUDE_PROJECTS=$T/projects" "LANE_RELAUNCH_SCOPE=off" "DREAMTEAM_LANE_MCP=$T/lanes/lane-mcp.json" \
   bash "$R/scripts/lane-launch.sh" probe-lane --cwd "$T/work" > "$T/out" 2> "$T/err" || { echo "probe: lane-launch failed: $(cat "$T/err")"; exit 2; }
-s=$(grep -o -- '--settings "[^"]*"' "$T/st/new-session" | head -n 1 | sed 's/^--settings "//; s/"$//')
+s=$(grep -o -- '--settings "[^"]*"' "$T/st/new-session" | sed -n 1p | sed 's/^--settings "//; s/"$//')
 init() {  # init <outfile> [claude args...]: the init event of a real claude -p run from an empty cwd
   local o=$1; shift
   (cd "$T/cwd" && timeout -k 5 120 claude -p "ok" --output-format stream-json --verbose --max-turns 1 "$@" 2>/dev/null \
