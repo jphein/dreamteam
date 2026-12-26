@@ -517,8 +517,10 @@ def unfinished_anywhere(text):
                 or STRONG_UNFINISHED.search(text) or NOT_DONE_WORDS.search(text))
 
 
-# the two terminal marks as friction-row.sh writes them: --closed (a reason) and --shipped (a sha or owner/repo@sha)
-FINAL_MARK = re.compile(r"(?:closed: .+|fixed: (?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40}) \d{4}-\d{2}-\d{2}\s*")
+# the two terminal marks as friction-row.sh reads them. --shipped: its MARK, unanchored at the end ("... (#310)" is a
+# mark). --closed: a reason and a date that end the part.
+FIXED_MARK = re.compile(r"fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}")
+CLOSED_MARK = re.compile(r"closed: .+ \d{4}-\d{2}-\d{2}\s*")
 
 
 def final_mark(fix):
@@ -526,7 +528,7 @@ def final_mark(fix):
     the ruling: what the cell said before it, and the words of a closed reason, do not reopen the row."""
     final = False
     for part in fix.split("; ")[1:]:
-        if FINAL_MARK.fullmatch(part):
+        if FIXED_MARK.match(part) or CLOSED_MARK.fullmatch(part):
             final = True
         elif part.startswith("reopened: "):
             final = False
