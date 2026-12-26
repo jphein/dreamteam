@@ -59,6 +59,8 @@
 # user can write a record and can resume any of the user's sessions without it. The checks here keep a stale,
 # damaged or foreign-host record from being acted on; they do not protect one lane of this user from another.
 # Exit: 0 ok · 1 not there / not alive / a failed write · 22 bad arguments. The hook form always exits 0.
+# `list` exits 1 after listing every record it accepts when it refused some, naming each on stderr (callers that judge
+# the listing take that, and only that, as a partial answer).
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DIR="${DREAMTEAM_LANE_REGISTRY:-$HOME/.claude/state/dreamteam/lanes}"
