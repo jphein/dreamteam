@@ -128,8 +128,8 @@ seq=$(tr '\n' ' ' < "$PROBES/gpu1.seq" 2>/dev/null)
 case "$seq" in "LOCK PROBE UNLOCK recorded=1 admits=0 ") pass "a dry run takes the lock and probes, records nothing new (still the one claim)" ;; *) fail "dry-run lock sequence: [$seq]" ;; esac
 # reservations (xreview #256 r2): mem-gate's lock is released when the gate exits, BEFORE the caller starts the lane,
 # so the gate reserves the lane's budget while it holds the lock; the sampler counts unexpired reservations beside
-# the live RSS until the lane's SessionStart consumes one or it expires (90 s). The stub serves RESV from the real
-# helper over $RESV_DIR.
+# the live RSS until the lane's SubagentStart marks it started (then it is tracked, 0 MB: the lane's RSS is in LANE) or it
+# expires (90 s). The stub serves RESV from the real helper over $RESV_DIR.
 export ROOT RESV_DIR="$TMP/resv"; R="$ROOT/scripts/reservation.sh"
 fresh; probe_fixture gpu1 1 0 10240; rm -rf "$RESV_DIR"; DREAMTEAM_RESERVATIONS="$RESV_DIR" bash "$R" add 1000 90 s-a morpheus >/dev/null
 check "$(claim gpu1:0 --lane drift-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 0 "reservation 1000 MB: one 46-band run still fits"
@@ -146,8 +146,11 @@ check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 4322 --peak-vram
 r=$(DREAMTEAM_RESERVATIONS="$RESV_DIR" DREAMTEAM_HOST_LOCK="$TMP/host.lock" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$R" start s-a morpheus >/dev/null 2>&1; echo $?)
 [ "$r" -eq 0 ] && pass "the lane's SubagentStart marks its token started (r3 item 3)" || fail "start returned $r"
 sed -i 's/^LANE,.*/LANE,OK,1024000/' "$PROBES/gpu1.probe"
-check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 75 "the lane is live now: refused on its RSS plus the still-counting reservation (r3 item 2: no undercount window)"
-check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 2878 --peak-vram 3000)" 75 "until SubagentStop releases the reservation a 2.81 GiB run is refused too (4322 + 2878 + 1536 = 8736 > 10444 - 2000): a started reservation counts until its lane's SubagentStop releases it, never by time"
+check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 75 "the lane is live now: the 46-band pair is refused on its live RSS (2 x 4322 + 1536 = 10180 > 10444 - 1000)"
+# PLANNED -> TRACKED (scripts/reservation.sh LIFECYCLE, the 2026-12-25 20:06 ruling): a started reservation is TRACKED,
+# 0 MB, because the lane's memory is already in the LANE line; counting its planned MB as well counted the lane twice.
+# The record still stays until SubagentStop (never removed by time); only its MB no longer adds to the footprint.
+check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 2878 --peak-vram 3000)" 0 "a started reservation is tracked, 0 MB: the 2.81 GiB run fits on the live RSS alone (4322 + 2878 + 1536 = 8736 <= 10444 - 1000)"
 r=$(DREAMTEAM_RESERVATIONS="$RESV_DIR" DREAMTEAM_HOST_LOCK="$TMP/host.lock" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$R" stop s-a morpheus >/dev/null 2>&1; echo $?)
 [ "$r" -eq 0 ] && pass "the lane's SubagentStop releases its started reservation (r4 item 2: by stop, never by time)" || fail "stop returned $r"
 check "$(claim gpu1:1 --lane reverie-gems --until 2h --peak-ram 2878 --peak-vram 3000)" 0 "once released only the live RSS counts: the 2.81 GiB run fits (8736 <= 9444)"
@@ -211,7 +214,8 @@ both "300 $((nowr + 60)) s-a morpheus x" ERR "a non-numeric started field"
 both "99999999 $((nowr + 60)) s-a morpheus 0" ERR "an MB past the bound"
 both "garbage" ERR "garbage"
 both "700 $((nowr + 60)) s-a morpheus 0" 700 "a valid unstarted record"
-both "300 $((nowr - 5)) s-a morpheus $((nowr - 10))" 300 "a started record past its expiry (counts until SubagentStop)"
+both "300 $((nowr - 5)) s-a morpheus $((nowr - 10))" 0 "a started record past its expiry (tracked: 0 MB in both, kept until SubagentStop)"
+both "300 $((nowr + 60)) s-a morpheus $((nowr - 10))" 0 "a started record before its expiry (tracked: 0 MB in both, its RSS is in LANE)"
 both "300 $((nowr - 5)) s-a morpheus 0" 0 "an expired unstarted record (counts nothing in both)"
 # PR B item B3: a reservations directory behind an unreadable parent is EACCES, not ENOENT: RESV,ERR, never a zero
 mkdir -p "$h/noaccess/resv"; chmod 000 "$h/noaccess"
@@ -247,15 +251,16 @@ pblk=$(python3 "$LIB" probe-script gpu1 | sed -n '/^# --- record rule begin/,/^#
 rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -\n' "$((nowr + 60))" > "$rl/1-1-1"; chmod 000 "$rl/1-1-1"
 p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,'); chmod 600 "$rl/1-1-1"
 check "$p" "RESV,ERR" "sampler: an unreadable record is RESV,ERR, never skipped (#289 r1 (4))"
-printf '300 %s s-a morpheus %s\n' "$((nowe - 5))" "$((nowe - 10))" > "$rd/16-7"       # started, past its expiry: still counted
+printf '300 %s s-a morpheus %s\n' "$((nowe - 5))" "$((nowe - 10))" > "$rd/16-7"       # started, past its expiry: tracked, 0 MB
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
-check "$resv" "RESV,OK,1300" "sampler: a STARTED reservation past its expiry still counts (1000 + 300): released by SubagentStop, not by time (r4 item 2)"
+check "$resv" "RESV,OK,1000" "sampler: a STARTED reservation is tracked, 0 MB (its lane's RSS is in LANE): only the unstarted ones count (700 + 300); the file stays until SubagentStop"
+[ -f "$rd/16-7" ] && pass "sampler: the started record past its expiry is still there (released by SubagentStop, never by time)" || fail "the started record was removed by the probe"
 # the same read 120 s later, as a loaded host reaches this line (a sharded gate, 2026-12-24: RESV,OK,300): a date stub
 # on PATH answers +%s with nowe + 120 (its own control first); the unstarted reservations above must still count
 mkdir -p "$TMP/clock120"; printf '#!/bin/sh\n[ "$1" = +%%s ] && { echo %s; exit 0; }\nexec %s "$@"\n' "$((nowe + 120))" "$(command -v date)" > "$TMP/clock120/date"; chmod +x "$TMP/clock120/date"
 check "$(PATH="$TMP/clock120:$PATH" date +%s)" "$((nowe + 120))" "control: the clock stub answers nowe + 120"
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/clock120:$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
-check "$resv" "RESV,OK,1300" "sampler, read 120 s later (a loaded host): the unstarted reservations still count (1000 + 300)"
+check "$resv" "RESV,OK,1000" "sampler, read 120 s later (a loaded host): the unstarted reservations still count (700 + 300), the started one 0 MB"
 rm -f "$rd/16-7"
 fresh; probe_fixture gpu1 1 0 10240; sed -i 's/^RESV,.*/RESV,ERR/' "$PROBES/gpu1.probe"; unset RESV_DIR
 check "$(claim gpu1:0 --lane drift-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 75 "RESV,ERR (the reservations could not be read on the host): REFUSED"
