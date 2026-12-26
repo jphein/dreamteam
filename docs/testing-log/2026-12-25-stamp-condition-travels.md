@@ -58,6 +58,9 @@ and nothing carried it to the merge.
   signature is not required: it can only be rebuilt for a ruling that cites a canonical verdict comment, so
   requiring it would drop the condition of any other ruling.
 
+- The no-CI hint suggested `--gated-sha` alone, which a sensitive PR refuses. It now names the suite flags. Red: 1
+  failed.
+
 ## Not covered
 
 - `scripts/cascade.sh` merges with `--gated-sha` after the CI gate, and passes no suite flags. A sensitive PR in a

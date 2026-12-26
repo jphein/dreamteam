@@ -229,7 +229,7 @@ else
   if [ "$grc" -ne 0 ]; then
     echo "NOT MERGED: gate refused $repo#$pr" >&2
     # exit 4 = no check runs (a repo without CI, e.g. Actions out): the way through is a local gate, then --gated-sha at this head
-    [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha $repo $pr" >&2
+    [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha $repo $pr (a sensitive PR also needs --gate-rc 0 --suite \"<the full suite command>\")" >&2
     exit 1
   fi
 fi

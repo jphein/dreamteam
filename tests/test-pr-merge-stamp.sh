@@ -132,6 +132,7 @@ printf '#!/bin/sh\nexit 4\n' > "$t/gate4"; chmod +x "$t/gate4"
 printf 'src/app.py\n' > "$t/files"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"   # stamped: the gate is what is tested
 DREAMTEAM_PR_GATE="$t/gate4" run
 [ "$rc" = 1 ] && ! merged && grep -q -- "--gated-sha $HEAD" <<<"$out" && ok "NO CHECKS refusal names --gated-sha and the head" || bad "gated-sha hint [$rc $out]"
+grep -q -- "--gate-rc 0 --suite" <<<"$out" && ok "... and the suite flags a sensitive PR needs" || bad "suite hint [$out]"
 printf '#!/bin/sh\nexit 1\n' > "$t/gate1"; chmod +x "$t/gate1"
 DREAMTEAM_PR_GATE="$t/gate1" run
 [ "$rc" = 1 ] && ! grep -q -- "--gated-sha" <<<"$out" && ok "a red gate (exit 1) gets no gated-sha hint" || bad "red gate hint [$rc $out]"
