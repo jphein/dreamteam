@@ -6,7 +6,9 @@
 # load1 and the core count of each candidate (a stub ssh answers canned values per host): a host over 2x its cores is
 # skipped, the least loaded per core of the rest is picked, the first given on a tie, and every host's load and the pick
 # are said on stderr; every host over is 75 with nothing submitted; an unreachable host is skipped and named; --host
-# NAME reads no load and runs where it is told; a bad --hosts entry is 22.
+# NAME reads no load and runs where it is told; a bad --hosts entry is 22. With --host, a set HEAVY_RUN_SLOTS and
+# HEAVY_RUN_HOST_SLOTS travel in the remote command (ssh carries no environment) and the far side counts its slots
+# from them; a bad forwarded value is 22 there.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -51,7 +53,8 @@ echo "$h $*" >> "$STUB_LOG"
 case " ${STUB_DOWN:-} " in *" $h "*) exit 255 ;; esac
 case "$*" in *loadavg*) v="STUB_LOAD_${h//-/_}"; [ -n "${!v:-}" ] || exit 1; printf '%s\n' "${!v}"; exit 0 ;; esac
 mkdir -p "$STUB_HOSTS/$h"
-exec env -u HEAVY_RUN_LOCK -u CLAUDECODE HOME="$STUB_HOSTS/$h" bash -c "$*"
+# ssh carries no environment: the far side never inherits this side's slot or hold settings
+exec env -u HEAVY_RUN_LOCK -u CLAUDECODE -u HEAVY_RUN_SLOTS -u HEAVY_RUN_HOST_SLOTS -u HEAVY_RUN_MAX_HOLD HOME="$STUB_HOSTS/$h" bash -c "$*"
 EOF
 chmod +x "$T/stub/ssh"
 export HEAVY_RUN_SSH="$T/stub/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog"
@@ -93,6 +96,25 @@ STUB_LOAD_gpu0="6.00 4" STUB_LOAD_gpu1="8.00 16" pick f --hosts gpu0,gpu1
 STUB_LOAD_gpu0="40.00 8" pick g --host gpu0
 [ "$(ran_on g)" = "$T/hosts/gpu0" ] && ! grep -q loadavg "$STUB_LOG" && ok "--host NAME: no load read, runs there even when loaded" \
   || bad "--host NAME: on $(ran_on g), log $(tr '\n' ';' < "$STUB_LOG")"
+
+# 3. --host forwards the slot settings (12-26: resubmits to gpu1 ran under its default 2, their environ had no
+#    HEAVY_RUN_HOST_SLOTS). The stub drops them as ssh does; the job reads its own holder line on the far side.
+ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
+held='cat "$HOME/.cache/heavy-job.lock.holder" > "$0"'
+fwd() {   # $1 tag, then env assignments -> the far job's slot=1/N, and the remote command in $STUB_LOG
+  local tag=$1; shift; rm -f -- "$T/f$tag"; : > "$STUB_LOG"
+  env "$@" bash "$S" --host gpu1 --wait 20 -- bash -c "$held" "$T/f$tag" 2> "$T/fe$tag"; echo $? > "$T/frc$tag"
+  sed -n 's/.* slot=1\/\([0-9]*\) .*/\1/p' "$T/f$tag" 2>/dev/null
+}
+[ "$(fwd s HEAVY_RUN_SLOTS=3)" = 3 ] && grep -q 'HEAVY_RUN_SLOTS=3' "$STUB_LOG" \
+  && ok "--host: HEAVY_RUN_SLOTS=3 is in the remote command and the far job counts 3 slots" || bad "--host SLOTS: $(cat "$T/fs" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
+[ "$(fwd h HEAVY_RUN_HOST_SLOTS="other=2 $ME=4")" = 4 ] && grep -q "HEAVY_RUN_HOST_SLOTS=.*$ME=4" "$STUB_LOG" \
+  && ok "--host: HEAVY_RUN_HOST_SLOTS is in the remote command and the far side reads its own entry (4)" || bad "--host HOST_SLOTS: $(cat "$T/fh" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
+case $ME in gpu0|gpu1) own=4 ;; serialhub) own=2 ;; *) own=1 ;; esac   # the far side here is this host: its own default
+[ "$(fwd n)" = "$own" ] && ! grep -q 'HEAVY_RUN_SLOTS\|HEAVY_RUN_HOST_SLOTS' "$STUB_LOG" \
+  && ok "--host: none set, none sent; the far side keeps its own default" || bad "--host unset: $(cat "$T/fn" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
+fwd b HEAVY_RUN_SLOTS=9 > /dev/null
+[ "$(cat "$T/frcb")" = 22 ] && [ ! -s "$T/fb" ] && ok "--host: a forwarded HEAVY_RUN_SLOTS=9 is 22 on the far side, CMD not run" || bad "--host SLOTS=9: rc $(cat "$T/frcb")"
 
 for hs in "gpu0;-x" "gpu0,a_b"; do
   bash "$S" --hosts "$hs" --wait 5 -- touch "$T/ranh" 2>/dev/null; rc=$?
