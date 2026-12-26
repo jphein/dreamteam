@@ -57,7 +57,7 @@ mutant "trap stops no scope"         '; [ -z "$SCOPE" ] || "$SCTL" --user kill -
 mutant "nested scope not bound"     'heavy-run-job-*.scope|heavy-run-*.service) BIND=('   'no-such-outer-unit) BIND=('
 mutant "hold cap: no stop"          '  capstop "hold cap"'                             '  :'
 mutant "small cap: no stop"         '  capstop "--small cap"'                          '  :'
-mutant "job not in its scope"       'JOB=("$SRUN" --user --scope --collect --quiet --unit="$SCOPE" -- "${JOB[@]}")' ':'
+mutant "job not in its scope"       'JOB=("$SRUN" --user --scope --collect --quiet "${BIND[@]}" --unit="$SCOPE" -- "${JOB[@]}")' ':'
 mutant "no scope: runs anyway"      'jobrec 75 "$w_in" 0 "${CMD_IN[@]}"; exit 75'     ':'
 mutant "escapee unnamed"            'echo "heavy-run: $cap: $cn process(es)'          'true "heavy-run: $cap: $cn process(es)'
 mutant "no KILL"                    '--signal=KILL'                                    '--signal=TERM'
