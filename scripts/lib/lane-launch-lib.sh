@@ -207,7 +207,17 @@ launch() {
   # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
   # 2273 of sen.md's mails read from=agent, and a lane's reply could not be told from any other's). The lane name is the
   # tmux session name and already matches RX_NAME (letters, digits . _ -), so it is safe inside the single quotes.
-  local cmd="bash -lc '. $ENVF; export AGENT_MAIL_FROM=$1; claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
+  # Only for a name raven does not refuse (friction 207c3ea): raven rejects a sender that is no raven agent, so a worker
+  # lane (<lane>-w1) given its own name could not send at all. `raven where` reads the local registry (no network);
+  # its exit 22 ("not a raven agent") drops the export, while no raven (LANE_RAVEN, default raven, not found) or any
+  # other failure keeps it, so a lane never falls back to from=agent on a transient error.
+  local mf="export AGENT_MAIL_FROM=$1; " r=${LANE_RAVEN:-raven} wrc=0
+  if command -v "$r" >/dev/null 2>&1; then timeout 10 "$r" where "$1" >/dev/null 2>&1 9>&- || wrc=$?; fi
+  if [ "$wrc" = 22 ]; then
+    mf=""
+    echo "lane-launch-lib: lane $1 is no raven agent: AGENT_MAIL_FROM left unset (send with raven --as <a registered agent>)" >&2
+  fi
+  local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
