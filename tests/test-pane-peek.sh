@@ -25,7 +25,7 @@ bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 bash -n "$PEEK" && ok "bash -n pane-peek.sh" || bad "bash -n"
 
 # ── observer-only law: no pane-MUTATING tmux verb in the code (comments stripped) ──
-if grep -vE '^[[:space:]]*#' "$PEEK" | grep -qE 'send-keys|kill-pane|kill-session|kill-server|respawn-pane|paste-buffer'; then
+if grep -qE 'send-keys|kill-pane|kill-session|kill-server|respawn-pane|paste-buffer' <<<"$(grep -vE '^[[:space:]]*#' "$PEEK")"; then
   bad "pane-peek.sh contains a pane-mutating tmux verb — forbidden by #22 (observer-only)"
 else
   ok "no pane-mutating tmux verb exists in pane-peek.sh (observer-only)"
@@ -102,30 +102,30 @@ run() { DREAMTEAM_TMUX_DIR="$TMP/tmux" DREAMTEAM_PROC="$TMP/proc" \
 # ── pid-join: DESCENDANT case (agent pid is a child of the pane_pid) ─────────
 out="$(run luna-x)"; rc=$?
 [ "$rc" = 0 ] && ok "luna-x exit 0" || bad "luna-x exit=$rc"
-echo "$out" | grep -q 'default@dream:2.1' && ok "luna-x pane via PPid descendant walk (201→200)" || bad "luna-x pane: $out"
-echo "$out" | grep -q 'via pid' && ok "luna-x resolved_via pid" || bad "luna-x via"
-echo "$out" | grep -q 'LUNA_TAIL' && ok "luna-x tail captured from the right pane" || bad "luna-x tail"
+grep -q 'default@dream:2.1' <<<"$out" && ok "luna-x pane via PPid descendant walk (201→200)" || bad "luna-x pane: $out"
+grep -q 'via pid' <<<"$out" && ok "luna-x resolved_via pid" || bad "luna-x via"
+grep -q 'LUNA_TAIL' <<<"$out" && ok "luna-x tail captured from the right pane" || bad "luna-x tail"
 
 # ── pid-join: EXACT case (agent pid IS the pane_pid) ─────────────────────────
 out="$(run echo-x)"
-echo "$out" | grep -q 'default@dream:2.2' && ok "echo-x pane via exact pid==pane_pid" || bad "echo-x pane: $out"
-echo "$out" | grep -q 'ECHO_TAIL' && ok "echo-x tail from right pane" || bad "echo-x tail"
+grep -q 'default@dream:2.2' <<<"$out" && ok "echo-x pane via exact pid==pane_pid" || bad "echo-x pane: $out"
+grep -q 'ECHO_TAIL' <<<"$out" && ok "echo-x tail from right pane" || bad "echo-x tail"
 
 # ── CLOSEST pane_pid wins (205 before its ancestor 200) — shadow guard ───────
 out="$(run nest-x)"
-echo "$out" | grep -q 'default@dream:2.5' && ok "nest-x resolves to CLOSEST pane 2.5 (not ancestor 2.1)" || bad "nest-x pane: $out"
-echo "$out" | grep -q 'NEST_TAIL' && ok "nest-x tail from closest pane" || bad "nest-x tail"
+grep -q 'default@dream:2.5' <<<"$out" && ok "nest-x resolves to CLOSEST pane 2.5 (not ancestor 2.1)" || bad "nest-x pane: $out"
+grep -q 'NEST_TAIL' <<<"$out" && ok "nest-x tail from closest pane" || bad "nest-x tail"
 
 # ── multi-socket sweep (agent lives on the 'dreamteam' server, not 'default') ─
 out="$(run morph-x)"; rc=$?
-[ "$rc" = 0 ] && echo "$out" | grep -q 'dreamteam@work:1.1' && ok "morph-x found on 2nd socket (poke.sh's gap closed)" || bad "morph-x: $out"
-echo "$out" | grep -q 'MORPH_TAIL' && ok "morph-x tail from 2nd-socket pane" || bad "morph-x tail"
+[ "$rc" = 0 ] && grep -q 'dreamteam@work:1.1' <<<"$out" && ok "morph-x found on 2nd socket (poke.sh's gap closed)" || bad "morph-x: $out"
+grep -q 'MORPH_TAIL' <<<"$out" && ok "morph-x tail from 2nd-socket pane" || bad "morph-x tail"
 
 # ── @handle FALLBACK (null pid → footer scan finds the box-dash @lead-x) ─────
 out="$(run lead-x)"; rc=$?
 [ "$rc" = 0 ] && ok "lead-x (null pid) exit 0 via fallback" || bad "lead-x exit=$rc"
-echo "$out" | grep -q 'default@dream:2.3' && ok "lead-x pane via @handle footer scan" || bad "lead-x pane: $out"
-echo "$out" | grep -q 'via handle' && ok "lead-x resolved_via handle" || bad "lead-x via"
+grep -q 'default@dream:2.3' <<<"$out" && ok "lead-x pane via @handle footer scan" || bad "lead-x pane: $out"
+grep -q 'via handle' <<<"$out" && ok "lead-x resolved_via handle" || bad "lead-x via"
 
 # ── box-dash GUARD: a bare '@guard-x' (no box-dash) must NOT match ───────────
 out="$(run --json guard-x)"; rc=$?
@@ -135,15 +135,15 @@ echo "$out" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["f
 
 # ── the three no-pane reasons, each exit 3 ───────────────────────────────────
 out="$(run ghost-x 2>&1)"; rc=$?
-[ "$rc" = 3 ] && echo "$out" | grep -qi 'dead' && ok "ghost-x → 'dead' reason, exit 3" || bad "ghost-x: rc=$rc $out"
+[ "$rc" = 3 ] && grep -qi 'dead' <<<"$out" && ok "ghost-x → 'dead' reason, exit 3" || bad "ghost-x: rc=$rc $out"
 out="$(run lost-x 2>&1)"; rc=$?
-[ "$rc" = 3 ] && echo "$out" | grep -qi 'no tmux pane' && ok "lost-x → alive-but-no-pane, exit 3" || bad "lost-x: rc=$rc $out"
+[ "$rc" = 3 ] && grep -qi 'no tmux pane' <<<"$out" && ok "lost-x → alive-but-no-pane, exit 3" || bad "lost-x: rc=$rc $out"
 out="$(run no-such 2>&1)"; rc=$?
-[ "$rc" = 3 ] && echo "$out" | grep -qi 'not a current teammate' && ok "unknown → 'not a teammate', exit 3" || bad "unknown: rc=$rc $out"
+[ "$rc" = 3 ] && grep -qi 'not a current teammate' <<<"$out" && ok "unknown → 'not a teammate', exit 3" || bad "unknown: rc=$rc $out"
 
 # ── usage + ergonomics ───────────────────────────────────────────────────────
 run --lines 5 >/dev/null 2>&1; [ $? = 22 ] && ok "no agent → usage exit 22" || bad "usage exit"
-out="$(run @luna-x)"; echo "$out" | grep -q 'default@dream:2.1' && ok "leading '@' stripped (@luna-x == luna-x)" || bad "@-strip: $out"
+out="$(run @luna-x)"; grep -q 'default@dream:2.1' <<<"$out" && ok "leading '@' stripped (@luna-x == luna-x)" || bad "@-strip: $out"
 
 # ── JSON contract (the guildmaster 'gm peek' consumer) ───────────────────────
 J="$(run --json luna-x)"
@@ -171,11 +171,11 @@ echo "$J" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (
 : > "$TMP/flags"
 out="$(PEEK_TEST_FLAGS="$TMP/flags" run nest-x)"
 grep -qx -- '-e' "$TMP/flags" && ok "the pane is captured WITH escape codes (-e)" || bad "pane-peek captured without -e"
-echo "$out" | grep -qx '❯' && ok "the input box is shown empty, as it is" || bad "input box line: $(echo "$out" | grep '❯')"
-echo "$out" | grep -v 'FAINT suggestion' | grep -q 'go on when the mutants' && bad "the faint suggestion is shown as if it were in the box" || ok "the suggestion is not shown as typed text"
-echo "$out" | grep -q 'FAINT suggestion, typed by nobody: Sen 17:00: go on when the mutants are in' && ok "the suggestion is reported apart, named as typed by nobody" || bad "no ghost line: $out"
-echo "$out" | grep -q 'NEST_TAIL migrating schema' && ok "the rest of the pane is unchanged" || bad "tail lost"
-printf '%s' "$out" | grep -q $'\033' && bad "escape codes leaked into the output" || ok "no escape codes in the output"
+grep -qx '❯' <<<"$out" && ok "the input box is shown empty, as it is" || bad "input box line: $(grep '❯' <<<"$out")"
+grep -q 'go on when the mutants' <<<"$(grep -v 'FAINT suggestion' <<<"$out")" && bad "the faint suggestion is shown as if it were in the box" || ok "the suggestion is not shown as typed text"
+grep -q 'FAINT suggestion, typed by nobody: Sen 17:00: go on when the mutants are in' <<<"$out" && ok "the suggestion is reported apart, named as typed by nobody" || bad "no ghost line: $out"
+grep -q 'NEST_TAIL migrating schema' <<<"$out" && ok "the rest of the pane is unchanged" || bad "tail lost"
+grep -q $'\033' <<<"$out" && bad "escape codes leaked into the output" || ok "no escape codes in the output"
 J="$(run --json nest-x)"
 echo "$J" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d["ghost"]=="Sen 17:00: go on when the mutants are in" and "❯" in d["lines"] and not any("mutants" in l for l in d["lines"])) else 1)' \
   && ok "json: .ghost carries the suggestion, .lines has the empty input box" || bad "json ghost: $J"
@@ -185,7 +185,7 @@ echo "$J" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d
 # without the helper nothing is HIDDEN and no escape code is shown (a root that lacks lib/pane_plain.py)
 NOH="$TMP/nohelper"; mkdir -p "$NOH"; cp -r "$ROOT/scripts" "$NOH/scripts"; rm -f "$NOH/scripts/lib/pane_plain.py"
 out="$(DREAMTEAM_TMUX_DIR="$TMP/tmux" DREAMTEAM_PROC="$TMP/proc" DREAMTEAM_ROSTER="$TMP/bin/roster-stub.sh" CLAUDE_PLUGIN_ROOT="$NOH" PATH="$TMP/bin:$PATH" bash "$NOH/scripts/pane-peek.sh" nest-x 2>/dev/null)"
-echo "$out" | grep -q 'go on when the mutants are in' && ! printf '%s' "$out" | grep -q $'\033' && ok "no helper: the text is shown with codes stripped (more, never less)" || bad "no-helper fallback: $(printf '%s' "$out" | od -c | head -n 3)"
+grep -q 'go on when the mutants are in' <<<"$out" && ! grep -q $'\033' <<<"$out" && ok "no helper: the text is shown with codes stripped (more, never less)" || bad "no-helper fallback: $(od -c <<<"$out" | sed -n '1,3p')"
 
 echo "───────────────────────────────"
 echo "pane-peek: $PASS passed, $FAIL failed"
