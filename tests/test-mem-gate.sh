@@ -268,14 +268,18 @@ for w in "$n400" 1000000000 0001000000000.5; do
   rm -rf "$TMP/resv"; DREAMTEAM_HOST_LOCK_WAIT=$w FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 gate
   [ "$GRC" -eq 2 ] && grep -q 'DREAMTEAM_HOST_LOCK_WAIT has an integer part of' "$TMP/err" && pass "a lock wait with a ${#w}-char value over 9 integer digits blocks and names the seam" || fail "wait of ${#w} chars: rc=$GRC $(head -1 "$TMP/err" | cut -c1-120)"
 done
-# the cut wait: a lock that frees at 4.5 s, with room for the spawn, is a lock block now (old: the 5 s wait took the
-# lock and admitted). The wait ends about 1 s before the hook limit, so the lock comes free too late
-rm -rf "$TMP/resv"; hold_lock 4.5; FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
-[ "$GRC" -eq 2 ] && grep -q 'host lock .* not taken within' "$TMP/err" && pass "lock freed at 4.5 s, room for the spawn: a lock block in ${MS} ms (old: admitted)" || fail "lock at 4.5 s: rc=$GRC ${MS} ms $(head -1 "$TMP/err")"
-# the same case when the gate starts 0.7 s late against the holder (TOOLING-FRICTION 'lock at 4.5 s case': a loaded gate
-# host ran it red, rc=0 in 4521 ms). The case must not depend on when the gate starts
-rm -rf "$TMP/resv"; hold_lock 4.5; TGATE_LATE=0.7 FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
-[ "$GRC" -eq 2 ] && grep -q 'host lock .* not taken within' "$TMP/err" && pass "a gate started 0.7 s late: still a lock block (${MS} ms)" || fail "lock at 4.5 s, gate 0.7 s late: rc=$GRC ${MS} ms $(head -1 "$TMP/err")"
+# the cut wait: the lock wait ends POST_LOCK_MS (1 s) before the hook limit, on the gate's own clock, so a lock that frees
+# at 4.5 s of the gate's time, with room for the spawn, is a lock block now (old: the 5 s wait took it and admitted).
+# Pinned on the wait the block names, with the lock held past the hook limit, so no release time races the gate's start
+# (TOOLING-FRICTION 'lock at 4.5 s case': freeing the lock at 4.5 s of the HOLDER's clock ran red on a loaded host,
+# rc=0 in 4521 ms, because a gate that starts over 0.5 s late is rightly admitted). Run on time and 0.7 s late.
+for late in 0 0.7; do
+  rm -rf "$TMP/resv"; hold_lock 7; TGATE_LATE=$late FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
+  cw=$(sed -nE 's/.*host lock .* not taken within ([0-9]+)\.([0-9]{3})s.*/\1\2/p' "$TMP/err" | head -n 1)
+  [ "$GRC" -eq 2 ] && [ -n "$cw" ] && [ "$((10#$cw))" -le 4000 ] && [ "$((10#$cw))" -ge 3000 ] \
+    && pass "the lock wait is cut to ${cw} ms (<= 4000: a lock freed at 4.5 s is a block; old: 5000, admitted), gate ${late} s late" \
+    || fail "cut wait, gate ${late} s late: rc=$GRC wait='${cw:-}' ms $(head -1 "$TMP/err")"
+done
 rm -rf "$TMP/resv"
 echo "── the agent count from count_agents is validated before any arithmetic (fail closed) ──"
 # 19) a count_agents stub (lib.sh in its own plugin root) answers FAKE_COUNT_AGENTS verbatim and exits FAKE_COUNT_RC.
