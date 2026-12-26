@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE"
+# every printed line is also kept, dated, here (friction L271); SEN_WATCH_LOG_DIR= (empty) turns it off, a lead may point it at its scratch/
+export SEN_WATCH_LOG_DIR="${SEN_WATCH_LOG_DIR-$STATE/log}"
 # One combined watch: plan-chat (JP), Squire's dispatch/pane, agent-mail inbox. Lines prefixed by source.
 seen=$STATE/squire-seen.txt; touch "$seen"
 command -v python3 >/dev/null 2>&1 || { echo "[watch] python3 is missing: sen-watch cannot write its lines; not started"; exit 1; }
@@ -21,12 +23,30 @@ try:
 except ValueError:
     mx = 4000
 mx = max(5, min(mx, 4095))
+# LOG (friction L271): each line sent is also appended, with the time, to $SEN_WATCH_LOG_DIR/sen-watch-<date>.log (dir 0700, file
+# 0600), so a lead resuming after a compaction can re-read what the watch said. Empty or unset: no log. A log that cannot be
+# written is dropped silently for the rest of this writer: it never costs a line on stdout.
+import time
+logd = os.environ.get("SEN_WATCH_LOG_DIR", "")
+logfd = None
+def keep(line):
+    global logfd, logd
+    if not logd:
+        return
+    try:
+        if logfd is None:
+            os.makedirs(logd, mode=0o700, exist_ok=True)
+            logfd = os.open(os.path.join(logd, "sen-watch-" + time.strftime("%Y-%m-%d") + ".log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        os.write(logfd, time.strftime("%H:%M:%S ").encode() + line)
+    except OSError:
+        logd = ""
 try:
     for raw in sys.stdin.buffer:
         s = p + (raw[:-1] if raw.endswith(b"\n") else raw)
         if len(s) > mx:
             s = s[:mx - 5].decode("utf-8", "ignore").encode() + b"[cut]"
         s += b"\n"
+        keep(s)
         while s:
             try:
                 s = s[os.write(1, s):]
