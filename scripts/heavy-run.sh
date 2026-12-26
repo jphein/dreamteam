@@ -101,7 +101,20 @@
 #   for heavy jobs only). Unset, it is 3600, or 7200 for a FULL RUN (Flow 767715af: two green full runs were killed at 3600): a CMD
 #   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
 #   tests/run.sh. A set value is kept, above or below. By name only: `cd tests && bash run.sh` is not seen. At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
-#   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
+#   says so and its status is timeout's (124, or 137). THE JOB'S SCOPE (both caps; friction 2026-12-25 21:17; the rule
+#   is Sen's 21:45: exact membership, never a process group, session or pattern): timeout reaches only the job's own
+#   process group, so a descendant in a group of its own (a nested timeout, setsid), or one orphaned to the user
+#   manager, outlived the stop and ran on outside any slot. So a capped job runs in a systemd scope of its own
+#   (systemd-run --user --scope; HEAVY_RUN_SCOPE_RUN is the program), and at a cap, while the slot is still held,
+#   every process still in that scope (its cgroup, read through HEAVY_RUN_SYSTEMCTL and HEAVY_RUN_CGROUP_ROOT) is named
+#   (pid and command) and sent TERM, KILL after HEAVY_RUN_CAP_GRACE seconds (default 30, as timeout's -k 30), and one
+#   still there after that is named as running outside any slot. A run that is sent TERM, INT or HUP passes TERM to the
+#   scope too. Only a cap stops it: a job that ends by itself leaves what it leaves (its scope ends with its last
+#   process). Where no scope can be made, a capped run REFUSES: 75, CMD not run, no fallback. A run inside its own
+#   --detach unit makes no scope: the unit's cgroup already holds the job, and ends whole when the run exits. A
+#   nested heavy-run in the job makes its own scope; the outer cap reaches it through that run's TERM. Credit: #655
+#   (Flow 221f413b) drafted the first sweep, by an environment tag; the scope replaces the tag under Sen's rule.
+#   The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
@@ -119,8 +132,8 @@
 #   --long together are 22.
 #   THE CAP (Flow d573fa5a, 2026-12-25: long --small runs held the one slot until queued jobs ran out of --wait): a
 #   small job is stopped 900 s after it STARTS (the queue wait does not count), by the same `timeout -k 30` inside the
-#   run that bounds a heavy hold, attached or detached, never from outside. Exit 76 and one line: resubmit without
-#   --small. HEAVY_RUN_SMALL_CAP may only lower it (the tests); no variable lifts or raises it.
+#   run that bounds a heavy hold, attached or detached, never from outside, in the job's own scope as for the hold
+#   cap (THE JOB'S SCOPE). Exit 76 and one line: resubmit without --small. HEAVY_RUN_SMALL_CAP may only lower it (the tests); no variable lifts or raises it.
 #   THE MARK: the holder line carries `long-after=HH:MM` (HEAVY_RUN_SMALL_WARN seconds, default 900; 0 = no mark), so
 #   every waiting line says when it passes; a mark under 900 s is also warned once in the job's own log. The wrapper
 #   keeps the mark (one sleep it waits on beside the job; bash 5.1+ for wait -n -p, else no mark, said).
@@ -230,6 +243,7 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
   done
 }
 
+INUNIT=${HEAVY_RUN_IN_UNIT:-}; unset HEAVY_RUN_IN_UNIT   # set only by --detach for its own unit (THE JOB'S SCOPE); never passed on
 ARGV0=("$@")   # as given: a --summary run runs this script again with these, less each --summary LOG the parser took
 WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
@@ -590,7 +604,7 @@ if [ -n "$DETACH" ]; then
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
   again
   unit="heavy-run-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$(date +%s)-$$"
-  envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
+  envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done; envs+=(-E "HEAVY_RUN_IN_UNIT=$unit.service")
   "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
     -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
     bash -c 'echo "heavy-run: unit $1, class $2, started $(date +%Y-%m-%dT%H:%M:%S%z)"; shift 2; bash "$@"; echo "heavy-run: exit $? at $(date +%Y-%m-%dT%H:%M:%S%z)"' \
@@ -1049,9 +1063,55 @@ CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice 
 JOB=("$@"); LTR="$(dirname -- "$(readlink -f -- "$0")")/lane-tmp-run.sh"
 if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
-# The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
+# The caps: timeout runs the job in its own process group and ends that group at the cap; the job's own scope holds the
+# rest of its tree, and capstop ends what is left in it (THE JOB'S SCOPE in the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
 [ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
+SCOPE=""; SRUN=${HEAVY_RUN_SCOPE_RUN:-systemd-run}; SCTL=${HEAVY_RUN_SYSTEMCTL:-systemctl}; CGR=${HEAVY_RUN_CGROUP_ROOT:-/sys/fs/cgroup}
+GRACE=${HEAVY_RUN_CAP_GRACE:-30}; [[ "$GRACE" =~ ^[0-9]{1,4}$ ]] || GRACE=30; GRACE=$((10#$GRACE))
+if [ "$HOLDMAX" != 0 ] || [ "$SCAP" != 0 ]; then
+  if [ -n "$INUNIT" ] && [[ "$(cat /proc/self/cgroup 2>/dev/null)" == */"$INUNIT" ]]; then
+    :   # inside its own --detach unit: that cgroup holds the job already
+  elif "$SRUN" --user --scope --collect --quiet -- true > /dev/null 2>&1; then
+    SCOPE="heavy-run-job-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$ns-$$.scope"
+    JOB=("$SRUN" --user --scope --collect --quiet --unit="$SCOPE" -- "${JOB[@]}")
+  else
+    echo "heavy-run: a capped job runs in a systemd scope of its own, and none can be made here ($(clean "$SRUN" 80) --user --scope failed): CMD not run (no fallback); a --long job or HEAVY_RUN_MAX_HOLD=0 has no cap" >&2
+    jobrec 75 "$w_in" 0 "${CMD_IN[@]}"; exit 75
+  fi
+fi
+cgprocs() {   # the pids in the job's scope now (its cgroup's own list; an ended scope has none)
+  local cg; cg=$("$SCTL" --user show -p ControlGroup --value -- "$SCOPE" 2>/dev/null) && [ -n "$cg" ] && cat -- "$CGR$cg/cgroup.procs" 2>/dev/null
+}
+capnames() {   # PID...: sets cn (how many) and cs ("pid=P cmd, ...", at most 10 named)
+  local p c
+  cn=0; cs=""
+  for p in "$@"; do
+    c=$({ tr '\0' ' ' < "/proc/$p/cmdline"; } 2>/dev/null); c=${c% }
+    cn=$((cn + 1)); [ "$cn" -le 10 ] && cs+="${cs:+, }pid=$p $(clean "${c:-?}" 120)"
+  done
+  [ "$cn" -le 10 ] || cs+=", and $((cn - 10)) more"
+}
+capwait() {   # TENTHS: look again every 0.1 s until the scope is empty or TENTHS pass; left: the pids still in it
+  local i
+  for ((i = 0; ; i++)); do mapfile -t left < <(cgprocs); [ "${#left[@]}" -gt 0 ] && [ "$i" -lt "$1" ] || return 0; sleep 0.1; done
+}
+capstop() {   # CAP: at that cap, while the slot is still ours: name what is left in the scope, TERM, KILL after GRACE
+  local cap=$1 left=() cn cs
+  [ -n "$SCOPE" ] || return 0
+  capwait 10   # what timeout's TERM already reached may take a moment to go: only what stays is named
+  [ "${#left[@]}" -gt 0 ] || return 0
+  capnames "${left[@]}"
+  echo "heavy-run: $cap: $cn process(es) of the job outlived its stop (left in its scope $SCOPE): $cs; sent TERM" >&2
+  "$SCTL" --user kill --signal=TERM -- "$SCOPE" 2>/dev/null; capwait $((GRACE * 10))
+  [ "${#left[@]}" -gt 0 ] || return 0
+  capnames "${left[@]}"
+  echo "heavy-run: $cap: KILL to $cn still running ${GRACE}s after TERM: $cs" >&2
+  "$SCTL" --user kill --signal=KILL -- "$SCOPE" 2>/dev/null; capwait 10
+  [ "${#left[@]}" -gt 0 ] || return 0
+  capnames "${left[@]}"
+  echo "heavy-run: $cap: still running after KILL, outside any slot: $cs" >&2
+}
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
   env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &
@@ -1064,7 +1124,7 @@ jp=$!; stop=0; r=0; spid=""; reaped=0
 # warn is said only here, while the job is still unreaped (so it ran past the mark), never by a process of its own.
 # The sleep is ended and reaped on every way out but SIGKILL of this wrapper (then it ends at the mark, holding no lock).
 # The trap is set before the sleep starts: a signal between the two would otherwise end this wrapper and orphan it.
-trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null' TERM INT HUP
+trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null; [ -z "$SCOPE" ] || "$SCTL" --user kill --signal=TERM -- "$SCOPE" 2>/dev/null' TERM INT HUP
 [ "$SWARN" = 0 ] || { sleep "$SWARN" 9>&- </dev/null & spid=$!; }
 while :; do   # a passed-on signal ends a wait early: wait again for the job's own status
   dp=""
@@ -1085,9 +1145,11 @@ done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
+  capstop "hold cap"
 fi
 if [ "$SCAP" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$SCAP" ]; then
   echo "heavy-run: stopped at the --small cap (${SCAP}s; the 15-min rule): resubmit without --small (--long on this host, or as a heavy job)" >&2; r=76
+  capstop "--small cap"
 fi
 if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
   for a in "${ARTS[@]}"; do
