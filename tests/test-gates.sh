@@ -188,8 +188,8 @@ fi
 #     host lock. start marks the oldest unexpired, unstarted reservation of that session and type (the lane's own);
 #     another session's or type's cannot be taken (exit 3, nothing changed); the lock held → exit 4, nothing changed;
 #     an expired match is pruned, logged as a late start and exit 5 (item 4: a SubagentStart hook cannot cancel a
-#     start, so the late start is on record). A started reservation counts until SubagentStop releases it (never by time), so the
-#     live sampler never undercounts the handoff (item 2).
+#     start, so the late start is on record). A started reservation stays until SubagentStop releases it (never by time); it is
+#     TRACKED, 0 MB (planned -> tracked, the 2026-12-25 20:06 ruling), since its lane's memory is already out of free -m.
 RS="$ROOT/scripts/reservation.sh"; rm -rf "$RESV"
 tok=$(DREAMTEAM_RESERVATIONS="$RESV" bash "$RS" add 400 90 s-a morpheus)
 r=$(DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" start s-b morpheus >/dev/null 2>&1; echo $?)
