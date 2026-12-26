@@ -670,6 +670,25 @@ cp "$SUGFX" "$T/seatpane"; sstart; echo typed > "$T/gap-mode"; echo 4 > "$T/seco
 t "the 12-18 pane: continue typed over the suggestion, then Enter, resumed (it got a bare Enter and bounced)" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume" "$1" && grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 sstart; sreal   # gap-mode unset: the gap capture still shows the suggestion, not our text
 t "…a suggestion still in the box at the gap capture is not our text: no Enter, said" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -q "send-keys -t %7 Enter" "$1" && grep -q "changed during the gap: text left in the box, no Enter" <<<"$2"' _ "$T/tmux.log" "$(L)"
+# Flow 0f601dbe (Oracle r2 dt 514 8090327158 low 2): a run whose gap check or Enter failed leaves OUR text in the box,
+# typed. Every later run read that as somebody's draft and sent nothing, so the pane waited for a hand. Our own text, in
+# its exact form (the stamp included), is recognised: the pane is looked at again, then Enter alone, and the line says so.
+OURS='continue (auto-resume: per-seat usage wall, a seat serves again) [07:12:03]'
+sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/$OURS/" "$SEATFX" > "$T/seatpane"
+t "our left text reads as typed, the notice in the footer" bash -c '[ "$(python3 -I "$1" --state < "$2")" = typed ] && grep -q "Usage limit reached" "$2"' _ "$ROOT/scripts/lib/pane_plain.py" "$T/seatpane"
+sstart; working_pane "$T/seatpane.second"; sreal
+t "our own text left in the box: Enter alone (no text typed again), and the line says so" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: our continue was left in its box, Enter pressed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+t "…the pane looked at again before Enter, and once more for the read-back" bash -c '[ "$(grep -c "capture-pane -e -p -t %7" "$1")" = 3 ]' _ "$T/tmux.log"
+for near in 'continue (auto-resume: per-seat usage wall, a seat serves again)' 'continue (auto-resume: per-seat usage wall, a seat serves again) [07:12:03] and more' 'please continue (auto-resume: per-seat usage wall, a seat serves again) [07:12:03]'; do
+  sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/$near/" "$SEATFX" > "$T/seatpane"
+  sstart; working_pane "$T/seatpane.second"; sreal
+  t "a typed box NEAR our text is somebody's ($near): no key at all" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: typed text in its box: not typed into)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+done
+sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/$OURS/" "$SEATFX" > "$T/seatpane"
+sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/$OURS but edited/" "$SEATFX" > "$T/prekey.pane"
+sstart; echo "$T/prekey.pane" > "$T/prekey-file"; working_pane "$T/seatpane.second"; sreal
+t "our text edited by someone between the first look and Enter: no key, changed while being looked at" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: changed while being looked at" <<<"$2"' _ "$T/tmux.log" "$(L)"
+cp "$SEATFX" "$T/seatpane"
 # a line really TYPED in the box (not faint) gets NO key (#514 round 4): the Enter-only path was removed, Enter would choose for the agent
 sed 's/\x1b\[2m\(open the friction docs PR now\)\x1b\[0m/\1/' "$SUGFX" > "$T/seatpane"
 t "the typed variant reads as typed" bash -c '[ "$(python3 -I "$1" --state < "$2")" = typed ]' _ "$ROOT/scripts/lib/pane_plain.py" "$T/seatpane"
