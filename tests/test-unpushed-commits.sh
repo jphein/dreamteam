@@ -737,6 +737,11 @@ case "$(line)" in "CHECK unpushed-commits fail"*"allowlist could not be applied"
 [ "$(grep -c lo377 "$T/mail.log")" = "$m0" ] && ok || bad "F10: an excused finding was mailed after the filter failed: $(grep lo377 "$T/mail.log")"
 run; case "$(line)" in *"fail"*) bad "F10 control: with a working awk the run still fails: $(line)" ;; *) ok ;; esac
 has no-remote "$P/lo377" && bad "F10 control: the excused finding is in the list" || ok
+# F10: a filter that exits 0 yet leaves the excused rows in the list: the list no longer matches its counts, so the line fails
+printf '%s\n' '#!/bin/sh' 'case "$*" in *"drop["*) for a; do :; done; cat "$a"; exit 0 ;; esac' "exec \"$REALAWK\" \"\$@\"" > "$T/awkbin/awk"; chmod +x "$T/awkbin/awk"
+m0=$(grep -c lo377 "$T/mail.log"); PATH="$T/awkbin:$PATH" run; rc=$?
+case "$(line)" in "CHECK unpushed-commits fail"*"do not match their own counts"*) ok ;; *) bad "F10: a filter that left the excused rows still published lowered counts (rc $rc): $(line)" ;; esac
+[ "$(grep -c lo377 "$T/mail.log")" = "$m0" ] && ok || bad "F10: an excused finding was mailed when the list did not match its counts"
 # (b): the list's temp file is removed when its rename fails (it is in the EXIT trap): a fail line, no temp left
 printf '%s\n' '#!/bin/sh' 'for a; do last=$a; done' 'case "$last" in */unpushed-commits.list) exit 1 ;; esac' "exec \"$REALMV\" \"\$@\"" > "$T/mvbin/mv"; chmod +x "$T/mvbin/mv"
 PATH="$T/mvbin:$PATH" run; rc=$?

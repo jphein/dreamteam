@@ -233,6 +233,7 @@ mut "F8: a non-canonical listed path is accepted" $LIB 'if canonical and real !=
 mut "F8: add requires the canonical spelling too" $LIB 'set(), canonical=False)' 'set())'
 mut "(a): bundles_of anchored with \$" $LIB '-(\d{8})\.bundle\Z")' '-(\d{8})\.bundle$")'
 mut "F10: a failed filter is not a fail line" $CHK 'check_line "$NAME" fail "the allowlist could not be applied' 'true "the allowlist could not be applied'
+mut "F10: the list not checked against its counts" $CHK 'if [ "$(wc -l < "$newlist")" != $(( ahead + noremote + errors )) ]; then' 'if false; then'
 mut "F11: a bundle dir inside a root is accepted" $BUN 'if [ "$rr" = / ] || [ "$cdest" = "$rr" ] || [[ "$cdest" == "${rr%/}"/* ]]; then' 'if false; then'
 mut "F11: the bundle dir judged as spelled" $BUN 'cdest=$(canon_p "$DEST")' 'cdest=$DEST'
 mut "no-bundle: bundled anyway" $BUN 'if [ "$kind" = no-bundle ]; then logline' 'if false; then logline'

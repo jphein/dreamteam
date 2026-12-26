@@ -304,18 +304,18 @@ printf '# owner note \377\n%s\tr\377\t2026-13-45\top\n%s/bad\377name\tr\t2026-12
 out=$(status); grep -qx $'LISTED\t2' <<< "$out" && [ "$(printf '%s\n' "$out" | grep -c refused)" = 3 ] && ok || bad "the reader's view of the \\xff fixture: $out"
 helper remove "$P/r1" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && cmp -s "$LO" "$T/ff.expect" && [ -z "$(tmps)" ] && ok || bad "remove among \\xff rows: rc $rc, bytes: $(od -c "$LO" | head -4), temps: $(tmps)"
-# (2) an alias/canonical duplicate pair: two spellings, one resolved path. The alias (first) is the accepted record; either
-# spelling removes it and the refused canonical duplicate stays byte for byte
+# (2) an alias/canonical pair: two spellings, one resolved path. Since issue 377 F8 the alias (first) is refused as not canonical,
+# so the canonical line is the accepted record; either spelling removes it and the refused alias line stays byte for byte
 ln -s "$P/r1" "$P/alias"
-printf '%s\tfirst\t2026-12-10\top\n%s\tsecond\t2026-12-10\top\n' "$P/alias" "$R1" > "$T/al.orig"; printf '%s\tsecond\t2026-12-10\top\n' "$R1" > "$T/al.expect"
+printf '%s\tfirst\t2026-12-10\top\n%s\tsecond\t2026-12-10\top\n' "$P/alias" "$R1" > "$T/al.orig"; printf '%s\tfirst\t2026-12-10\top\n' "$P/alias" > "$T/al.expect"
 cp "$T/al.orig" "$LO"; out=$(status)
-grep -qx $'LISTED\t1' <<< "$out" && grep -q "line 2 refused: duplicate path" <<< "$out" && ok || bad "status on an alias/canonical pair: $out"
+grep -qx $'LISTED\t1' <<< "$out" && grep -q "line 1 refused: path is not canonical" <<< "$out" && ! grep -q "line 2 refused" <<< "$out" && ok || bad "status on an alias/canonical pair: $out"
 for spelling in "$P/r1" "$P/alias"; do
   cp "$T/al.orig" "$LO"; helper remove "$spelling" >/dev/null 2>&1; rc=$?
   [ "$rc" = 0 ] && cmp -s "$LO" "$T/al.expect" && [ -z "$(tmps)" ] && ok || bad "remove $spelling of an alias/canonical pair: rc $rc, left: $(cat "$LO"), temps: $(tmps)"
 done
 # (3) ONE reading: the alias resolves to r1 at the first resolution and to r2 at any later one. remove judges and deletes from
-# the same reading, so the alias record (accepted) goes and the canonical duplicate (refused by that reading) stays
+# the same reading, so the canonical record (accepted) goes and the alias (refused by that reading as not canonical) stays
 cp "$T/al.orig" "$LO"; rm -f "${T:?}/flip.count"
 DRV_REALPATH_FLIP="$P/alias"$'\t'"$R2" DRV_REALPATH_COUNT="$T/flip.count" env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && cmp -s "$LO" "$T/al.expect" && [ -z "$(tmps)" ] && ok || bad "remove deleted a record its first reading refused: rc $rc, left: $(cat "$LO")"
