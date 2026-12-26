@@ -13,6 +13,7 @@ R=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/plmcp.XXXXXX") || exit 2
 trap 'rm -rf -- "${T:?}"' EXIT
 mkdir -p "$T/bin" "$T/work" "$T/st" "$T/cwd"; mkdir -m 700 "$T/lanes"
+printf '{"lanes": {}}\n' > "$T/lanes/lane-mcp.json"   # a host file with no entry for the probe lane: the fleet default (no file = the full set)
 cat > "$T/bin/tmux" <<'EOS'
 #!/usr/bin/env bash
 [ "$1" = -L ] && shift 2

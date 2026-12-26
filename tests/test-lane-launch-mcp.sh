@@ -35,6 +35,7 @@ E=(env -u TMUX -u TMUX_PANE "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LAN
    "DREAMTEAM_CLAUDE_PROJECTS=$T/projects" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
    "DREAMTEAM_LANE_MCP_DEFAULT=$T/default.json" "DREAMTEAM_LANE_MCP=$T/lanes/lane-mcp.json")
 mkdir -m 700 "$T/lanes"
+printf '{"lanes": {}}\n' > "$T/lanes/lane-mcp.json"   # a host file with no entry: the lane gets the fleet default
 launch_lane() {  # launch_lane <name> [env...]: a fresh launch of <name>; output in $T/out, $T/err
   local n=$1; shift
   rm -f "$T/st/new-session"; printf '%s' "$n" > "$T/st/name"
@@ -91,7 +92,7 @@ printf 'not json\n' > "$T/lanes/lane-mcp.json"
 launch_lane eps; rc=$?
 [ "$rc" = 1 ] && [ ! -e "$T/st/new-session" ] && [ ! -e "$T/lanes/eps.lane" ] && grep -q 'lane-mcp' "$T/err" \
   && ok "a broken per-lane file: refused, nothing started or registered" || bad "broken per-lane file [rc=$rc $(cat "$T/err")]"
-rm -f "$T/lanes/lane-mcp.json"
+printf '{"lanes": {}}\n' > "$T/lanes/lane-mcp.json"   # a host file with no entry: the lane gets the fleet default
 
 # 6. a default that would turn dreamteam itself off (its hooks are the lane's guards): refused
 printf '{"connectors_allowed": [], "connector_catalog": [], "plugins_allowed": [], "plugin_catalog": ["dreamteam@dreamteam"]}\n' > "$T/bad.json"
@@ -132,7 +133,7 @@ launch_lane kappa "DREAMTEAM_LANE_MCP_DEFAULT=$T/default2.json"; rc=$?
 launch_lane lam "DREAMTEAM_LANE_MCP_DEFAULT=$T/default2.json"; rc=$?
 [ "$rc" = 1 ] && [ ! -e "$T/st/new-session" ] && grep -q 'Gmial' "$T/err" \
   && ok "an unknown connector name is refused, nothing started" || bad "unknown name [rc=$rc $(cat "$T/err")]"
-rm -f "$T/lanes/lane-mcp.json"
+printf '{"lanes": {}}\n' > "$T/lanes/lane-mcp.json"   # a host file with no entry: the lane gets the fleet default
 
 # 11. a sidecar that is a symlink or group-writable is refused by the lib itself (the lead has no lane_settings check)
 chmod 600 "$T/default.json"   # a target the checks would accept on its own: only the link itself may be refused
@@ -190,6 +191,24 @@ lead; rc=$?
 lead LEAD_LAUNCH_MCP=off; rc=$?
 [ "$rc" = 0 ] && ! grep -q -- '--settings' "$T/scope-run.log" && grep -q 'allowlist skipped' "$T/err" \
   && ok "lead: LEAD_LAUNCH_MCP=off passes no --settings, said" || bad "lead off [rc=$rc $(cat "$T/err")]"
+
+# 16. a host with NO lane-mcp file (Sen 2026-12-25 20:24): the lane gets the full set and a log line, never a refusal;
+#     the allowlist keys an earlier launch wrote are taken out of the sidecar, every other key stays
+rm -f "$T/lanes/lane-mcp.json"
+printf '{"env": {"A": "1"}, "disableClaudeAiConnectors": true, "deniedMcpServers": [{"serverName": "claude.ai Gmail"}], "enabledPlugins": {"claude-for-nonprofits@synced": false, "other@x": false}}\n' > "$T/lanes/xi.settings"; chmod 600 "$T/lanes/xi.settings"
+launch_lane xi; rc=$?
+[ "$rc" = 0 ] && [ "$(jqs xi '.disableClaudeAiConnectors // "unset"')" = unset ] && [ "$(jqs xi '.deniedMcpServers // "none"')" = none ] \
+  && [ "$(jqs xi '.enabledPlugins | has("claude-for-nonprofits@synced")')" = false ] && [ "$(jqs xi '.enabledPlugins["other@x"]')" = false ] \
+  && [ "$(jqs xi .env.A)" = 1 ] && grep -q 'no lane-mcp file' "$T/err" && [ -s "$T/st/new-session" ] \
+  && ok "no host file: the lane starts with the full set (old allowlist keys out, others kept), said on stderr" \
+  || bad "no host file, lane [rc=$rc $(side xi | tr -d '\n') :: $(cat "$T/err")]"
+"${E[@]}" bash "$R/scripts/lane-registry.sh" forget xi >/dev/null 2>&1
+
+# 17. the same for the lead: full set, said, --settings still passed (the sidecar holds no allowlist key), no failure marker
+lead; rc=$?
+[ "$rc" = 0 ] && [ "$(lj '.disableClaudeAiConnectors // "unset"')" = unset ] && [ "$(lj '.deniedMcpServers // "none"')" = none ] \
+  && grep -q 'no lane-mcp file' "$T/err" && [ ! -e "$T/state/lead-launch.mcp" ] && grep -q -- '--settings' "$T/scope-run.log" \
+  && ok "no host file: the lead starts with the full set, said" || bad "no host file, lead [rc=$rc $(cat "$T/state/lead.settings" 2>/dev/null | tr -d '\n') :: $(cat "$T/err")]"
 
 echo "lane-launch-mcp: $P passed, $F failed"
 [ "$F" = 0 ]
