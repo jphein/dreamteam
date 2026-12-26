@@ -46,6 +46,10 @@ M = {
  "M25 dry run's head read first":       (G, [('  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\n', ''), ('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', '  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\nstamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n')]),
  "M26 a fragment anywhere in the head": (G, 'case "$headsha" in "$sha"*) stamped=1', 'case "$headsha" in *"$sha"*) stamped=1'),
  "M27 any other line skipped":          (G, 'c*) b64=${line#c} ;; *) return 1 ;; esac', 'c*) b64=${line#c} ;; *) continue ;; esac'),
+ # Flow 343a0ea8 (2026-12-25): on a sensitive PR, --gated-sha needs --gate-rc 0 --suite (the full-suite line)
+ "M28 sensitive --gated-sha alone merges": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if false; then'),
+ "M29 every --gated-sha needs the suite":  (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ "$HAS_SUITE" != 1 ]; then'),
+ "M30 the suite flag not required":        (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && false; then'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

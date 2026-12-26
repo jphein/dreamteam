@@ -27,6 +27,9 @@
 #   refused it with a 422, and the job that printed the refusal exited 0).
 #   It skips the CI gate, never the stamp: the head must also carry Sen's stamp (below), or nothing merges (Flow
 #   696adf23, dt#635 12:40: a --gated-sha merge went through with no stamp, "gate skipped: caller already cleared").
+#   On a PR that touches a sensitive path (SENSITIVE_RE below) --gated-sha also needs --gate-rc 0 --suite <cmd>, the
+#   full-suite line; alone it is exit 2, after the file list is read, naming the allowed form (Flow 343a0ea8, 2026-12-25:
+#   a guard PR merged on --gated-sha before the full-suite line its stamp's condition named).
 #
 # The merge counts only when the API says so: a non-zero exit of the merge call, or an answer without merged:true,
 #   exits 3 and prints what GitHub said (same row). The head sha read from the API is that call's sha guard, so it
@@ -57,7 +60,7 @@
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
-#   2  usage error
+#   2  usage error (also --gated-sha without --gate-rc 0 --suite on a sensitive PR, once its file list is read)
 #   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
 set -uo pipefail
@@ -177,6 +180,14 @@ else
   [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
+# Flow 343a0ea8 (a guard PR, 2026-12-25 03:24): the stamp's condition was the full suite's line at the head, and the
+# merge went first on --gated-sha alone. On a sensitive PR the gated shortcut needs that line: --gate-rc 0 --suite.
+if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then
+  echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths, so --gated-sha alone is not enough:" >&2
+  printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
+  echo "  run the full suite at the head first, then: $0 --gated-sha $headsha --gate-rc 0 --suite \"<the full suite command>\" [--ran-on HOST] $repo $pr" >&2
+  exit 2
+fi
 # stamp_at_head: stamped=1 when an OWNER or MEMBER comment's whole body is a stamp at the head; returns 1 when the
 # comments cannot be read (gh's exit: a failing page, or a page its --jq refuses), and nothing in them is believed.
 # In [[ =~ ]] the ^ and $ anchor the whole body (no REG_NEWLINE), and $( ) has already dropped trailing newlines.

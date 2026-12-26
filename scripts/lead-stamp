@@ -53,8 +53,11 @@ A STAMP MAILS ITS LANE (Flow 3b1fbcd2, Sen 2026-12-23 06:4x): on 12-23 two stamp
 unseen, because a stamp was a PR comment only and nothing told the lane that gates the PR; the lane's raven wake works,
 but there was no mail to wake on. So both stamp modes take --mail <lane@host> (required: a stamp with no mail sent is a
 failed stamp) and, once the posted comment's read-back verifies, send that lane one raven mail through agent-mail:
-"stamped <owner/repo>#N at <sha40>: merge --gated-sha". A mail that fails is exit 6: the stamp is on the PR, the lane
-was not told, mail it by hand. A read-back that fails (exit 4) sends no mail: that stamp is not to be merged on.
+"stamped <owner/repo>#N at <sha40>: merge --gated-sha", followed by the newest trusted ruling's condition when the PR
+has a ruling: ' · condition (ruling <id>): "<the sentence that starts at the word merge in its body>"', or ' · ruling
+<id>: no condition line' (Flow 343a0ea8, 2026-12-25: the condition stayed on the PR and the merge went first; the
+comments are read before the post, so an unreadable list posts nothing). A mail that fails is exit 6: the stamp is on
+the PR, the lane was not told, mail it by hand. A read-back that fails (exit 4) sends no mail: that stamp is not to be merged on.
 --dry-run prints the comment and the mail and sends neither. A ruling mails nobody: the stamp that follows it does.
 
 THE RACE, stated (xreview dt#430 r1 #2): the second read and the post are two API calls; a round posted between them is
@@ -388,13 +391,44 @@ def checked_after_post(what: str, cid, verify) -> int:
     return 4
 
 
-def mail_line(target: str, sha: str) -> str:
-    return f"stamped {target} at {sha}: merge --gated-sha"
+def mail_line(target: str, sha: str, cond: str = "") -> str:
+    return f"stamped {target} at {sha}: merge --gated-sha{cond}"
 
 
-def mail_lane(lane: str, target: str, sha: str, dry: bool) -> int:
+# THE CONDITION TRAVELS (Flow 343a0ea8, 2026-12-25): a ruling's condition ("merge via pr-merge.sh after the full suite's
+# line at <sha>") stayed on the PR while the mail said "merge --gated-sha", and the merge went first. The condition is
+# the sentence that starts at the word "merge" in the newest trusted ruling's body (its first line, the "Lead ruling
+# (Sen" header with its MERGE verdict, is not searched; "mergeable", "pr-merge.sh" and "DO-NOT-MERGE" are not the word).
+MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?=\s)")   # never "MERGE": that is a verdict ("r2 MERGE (rounds 2)")
+SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+COND_MAX = 400
+
+
+def ruling_condition(cs: list[dict]) -> str:
+    """The mail's condition suffix: '' with no trusted ruling on the PR, else the newest ruling's id and its sentence."""
+    for c in reversed(cs):
+        if str(c.get("author_association") or "").upper() not in TRUSTED:
+            continue
+        lines = str(c.get("body") or "").replace("\r", "").split("\n")
+        if not _plain(lines[0]).startswith("Lead ruling (Sen"):
+            continue
+        cid = c.get("id")
+        body = " ".join(_plain(x) for x in lines[1:] if not x.startswith("lead-ruling: v1 "))
+        body = " ".join(body.split())
+        m = MERGE_WORD.search(body)
+        if not m:
+            return f" · ruling {cid}: no condition line"
+        end = SENTENCE_END.search(body, m.start())
+        sent = body[m.start():end.end() if end else len(body)]
+        if len(sent) > COND_MAX:
+            sent = sent[:COND_MAX - 1] + "…"
+        return f' · condition (ruling {cid}): "{sent}"'
+    return ""
+
+
+def mail_lane(lane: str, target: str, sha: str, dry: bool, cond: str = "") -> int:
     """Send the gate lane its one stamp mail; 0 sent (or dry), 6 not sent (the stamp is on the PR either way)."""
-    text = mail_line(target, sha)
+    text = mail_line(target, sha, cond)
     if dry:
         print(f"mail {lane}: {text}")
         return 0
@@ -433,11 +467,12 @@ def do_sen_stamp(target: str, lane: str, dry: bool) -> int:
     # is not seen here; pr-merge.sh --gated-sha checks the head against the stamp at merge time (xreview #623 r1 #4).
     first = head()
     body = f"sen-stamp: {first}"
+    cond = ruling_condition(comments(owner, repo, n))   # read before the post: an unreadable list posts nothing
     if not dry and head() != first:
         raise Refused("the head moved while stamping: nothing posted, run again")
     if dry:
         post(owner, repo, n, body, dry)
-        return mail_lane(lane, target, first, dry)
+        return mail_lane(lane, target, first, dry, cond)
     cid = posted_id(post(owner, repo, n, body, dry))
     if cid is None:
         return no_id("sen-stamp", target)
@@ -448,7 +483,7 @@ def do_sen_stamp(target: str, lane: str, dry: bool) -> int:
     if checked_after_post("sen-stamp", cid, verify):
         return 4
     print(f"lead-stamp: sen-stamp posted on {target} at {first[:12]}: comment {cid}")
-    return mail_lane(lane, target, first, dry)
+    return mail_lane(lane, target, first, dry, cond)
 
 
 def do_stamp(target: str, dry: bool, lane: str) -> int:
@@ -473,9 +508,10 @@ def do_stamp(target: str, dry: bool, lane: str) -> int:
             f"(The lead's signed stamp, from round {k}'s record, comment {cid}; posted by dreamteam scripts/lead-stamp.)")
     if not dry and snapshot() != first:   # r1 #2: head, count and last round read again just before the post
         raise Refused("the head, the round count or the last round changed while signing: nothing posted, run again")
+    cond = ruling_condition(comments(owner, repo, n))   # read before the post: an unreadable list posts nothing
     if dry:
         post(owner, repo, n, body, dry)
-        return mail_lane(lane, target, head, dry)
+        return mail_lane(lane, target, head, dry, cond)
     cid = posted_id(post(owner, repo, n, body, dry))
     if cid is None:
         return no_id("stamp", target)
@@ -486,7 +522,7 @@ def do_stamp(target: str, dry: bool, lane: str) -> int:
     if checked_after_post("comment", cid, verify):
         return 4
     print(f"lead-stamp: stamp posted on {target} at {head[:12]}, rounds {k}, model {model}: comment {cid}")
-    return mail_lane(lane, target, head, dry)
+    return mail_lane(lane, target, head, dry, cond)
 
 
 def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
