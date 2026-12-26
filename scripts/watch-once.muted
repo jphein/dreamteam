@@ -7,3 +7,4 @@ rum-tag
 vault-locked
 docuseal-cve
 starred-cards   # ruled known 12-24 01:5x: hourly since 01:34
+raven-broker-auth   # ruled known 12-26 08:2x (Sen) until Mon 12-28 18:00: the broker runs P2 35c8f485, ubox0 main holds hop 8 5a74dadb (PR 334), applied in the AT-CONSOLE v0.5.10 window (row 86c113f6); remove after hop 8
