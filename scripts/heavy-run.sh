@@ -101,16 +101,7 @@
 #   for heavy jobs only). Unset, it is 3600, or 7200 for a FULL RUN (Flow 767715af: two green full runs were killed at 3600): a CMD
 #   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
 #   tests/run.sh. A set value is kept, above or below. By name only: `cd tests && bash run.sh` is not seen. At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
-#   says so and its status is timeout's (124, or 137). THE TREE SWEEP (both caps; friction 2026-12-25 21:17, design
-#   from #655, Flow 221f413b): timeout reaches only the job's own process group, so a descendant in a group of its own
-#   (a nested timeout or setsid) outlived the stop and ran on outside any slot. Every process the job starts carries a
-#   tag in its environment, unique to the run; at a cap, while the slot is still held, each tagged process still running
-#   is named (pid and command) and sent TERM, then KILL after HEAVY_RUN_CAP_GRACE seconds (default 30, as timeout's
-#   -k 30), and one still running after that is named as running outside any slot. A pid is signalled only while its
-#   start time matches the one it was found with (no reused pid is hit). Not found: a process that drops the tag (env
-#   -i, a fresh environment at exec) or whose environment this user cannot read. Only a cap sweeps: a job that ends by
-#   itself leaves what it leaves. A --detach run's unit also ends its whole cgroup when the run exits. HEAVY_RUN_PROC
-#   (default /proc) is the process table read, a seam for the suite. The holder line says the slot and when the hold ends
+#   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
@@ -128,8 +119,8 @@
 #   --long together are 22.
 #   THE CAP (Flow d573fa5a, 2026-12-25: long --small runs held the one slot until queued jobs ran out of --wait): a
 #   small job is stopped 900 s after it STARTS (the queue wait does not count), by the same `timeout -k 30` inside the
-#   run that bounds a heavy hold, attached or detached, never from outside, with the same TREE SWEEP (HOLD CAP). Exit 76
-#   and one line: resubmit without --small. HEAVY_RUN_SMALL_CAP may only lower it (the tests); no variable lifts or raises it.
+#   run that bounds a heavy hold, attached or detached, never from outside. Exit 76 and one line: resubmit without
+#   --small. HEAVY_RUN_SMALL_CAP may only lower it (the tests); no variable lifts or raises it.
 #   THE MARK: the holder line carries `long-after=HH:MM` (HEAVY_RUN_SMALL_WARN seconds, default 900; 0 = no mark), so
 #   every waiting line says when it passes; a mark under 900 s is also warned once in the job's own log. The wrapper
 #   keeps the mark (one sleep it waits on beside the job; bash 5.1+ for wait -n -p, else no mark, said).
@@ -1058,57 +1049,7 @@ CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice 
 JOB=("$@"); LTR="$(dirname -- "$(readlink -f -- "$0")")/lane-tmp-run.sh"
 if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
-# The caps: timeout runs the job in its own process group and ends that group at the cap; capsweep ends the rest of
-# its tree, found by this run's tag (THE TREE SWEEP in the header). The tag's name is the run's own, so a nested
-# heavy-run keeps the outer tag; it is not HEAVY_RUN_*, so a --detach unit started from the job does not carry it.
-TAGV="HRJOB_${ns//[!0-9]/}_$$"; JOB=(env -- "$TAGV=1" "${JOB[@]}")
-PROC=${HEAVY_RUN_PROC:-/proc}
-GRACE=${HEAVY_RUN_CAP_GRACE:-30}; [[ "$GRACE" =~ ^[0-9]{1,4}$ ]] || GRACE=30; GRACE=$((10#$GRACE))
-capscan() {   # PID:START of every process whose environment holds the tag, this run itself never
-  local f p s fl rest
-  mapfile -t fl < <(grep -lzxF -- "$TAGV=1" "$PROC"/[0-9]*/environ 2>/dev/null)
-  for f in "${fl[@]}"; do
-    p=${f%/environ}; p=${p##*/}; [[ "$p" =~ ^[0-9]{1,9}$ ]] && [ "$p" != $$ ] || continue
-    s=$(cat "$PROC/$p/stat" 2>/dev/null) || continue
-    rest=${s##*) }; read -r -a s <<<"$rest"; [[ "${s[19]:-}" =~ ^[0-9]+$ ]] || continue
-    printf '%s:%s\n' "$p" "${s[19]}"
-  done
-}
-capnames() {   # sets cn (how many) and cs ("pid=P cmd, ...", at most 10 named) for the PID:START entries still there
-  local e p c
-  cn=0; cs=""
-  for e in "$@"; do
-    p=${e%%:*}; c=$({ tr '\0' ' ' < "$PROC/$p/cmdline"; } 2>/dev/null) || continue
-    cn=$((cn + 1)); [ "$cn" -le 10 ] && cs+="${cs:+, }pid=$p $(clean "${c% }" 120)"
-  done
-  [ "$cn" -le 10 ] || cs+=", and $((cn - 10)) more"
-}
-capsig() {   # SIG PID:START...: signal each entry whose pid still has the start time it was found with
-  local sig=$1 e p s rest; shift
-  for e in "$@"; do
-    p=${e%%:*}; s=$(cat "$PROC/$p/stat" 2>/dev/null) || continue
-    rest=${s##*) }; read -r -a s <<<"$rest"; [ "${s[19]:-}" = "${e#*:}" ] && kill "-$sig" "$p" 2>/dev/null
-  done
-}
-capwait() {   # TENTHS: look again every 0.1 s until no tagged process runs or TENTHS pass; left: the ones still running
-  local i
-  for ((i = 0; ; i++)); do mapfile -t left < <(capscan); [ "${#left[@]}" -gt 0 ] && [ "$i" -lt "$1" ] || return 0; sleep 0.1; done
-}
-capsweep() {   # CAP: at that cap, name, TERM, KILL after GRACE, and name any survivor (the slot is still ours throughout)
-  local cap=$1 left=() cn cs
-  capwait 10   # a process timeout's TERM already reached may take a moment to go: only what stays is named
-  [ "${#left[@]}" -gt 0 ] || return 0
-  capnames "${left[@]}"
-  [ "$cn" = 0 ] || echo "heavy-run: $cap: $cn process(es) of the job outlived its stop (a process group of their own, or TERM ignored): $cs; sent TERM" >&2
-  capsig TERM "${left[@]}"; capwait $((GRACE * 10))
-  [ "${#left[@]}" -gt 0 ] || return 0
-  capnames "${left[@]}"
-  [ "$cn" = 0 ] || echo "heavy-run: $cap: KILL to $cn still running ${GRACE}s after TERM: $cs" >&2
-  capsig KILL "${left[@]}"; capwait 10
-  [ "${#left[@]}" -gt 0 ] || return 0
-  capnames "${left[@]}"
-  [ "$cn" = 0 ] || echo "heavy-run: $cap: still running after KILL, outside any slot: $cs" >&2
-}
+# The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
 [ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
 held_at=$SECONDS
@@ -1144,11 +1085,9 @@ done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
-  capsweep "hold cap"
 fi
 if [ "$SCAP" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$SCAP" ]; then
   echo "heavy-run: stopped at the --small cap (${SCAP}s; the 15-min rule): resubmit without --small (--long on this host, or as a heavy job)" >&2; r=76
-  capsweep "--small cap"
 fi
 if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
   for a in "${ARTS[@]}"; do
