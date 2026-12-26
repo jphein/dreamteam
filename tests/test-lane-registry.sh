@@ -380,7 +380,8 @@ lane b1: would relaunch (resume aaaaaaaa in $T/work/b)" ] && [ "$(calls '^new-se
 mkdir -p "$T/work/b/scratch"; printf 'none\n' > "$T/work/b/scratch/rearm-crons-$(date +%F).md"
 rel --only b1; [ "$(cat "$T/out")" = "lane b1: relaunched (resume aaaaaaaa), brief submitted" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only starts that one lane" || bad "--only: $(cat "$T/out")"
 #    an --only that names no lane of this host fails and says so (xreview r3 on PR 587): a typo, and another host's lane
-rel --dry-run --as-if-down --only nosuch; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane-relaunch: no lane named nosuch is registered for hosta: nothing done" ] && ok "--only with an unknown name: 1, one line names it" || bad "--only unknown: rc=$rc [$(cat "$T/out")]"
+rel --dry-run --as-if-down --only nosuch; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane nosuch: lane has no registry record
+lane-relaunch: no lane named nosuch is registered for hosta: nothing done" ] && ok "--only with an unknown name: 1, the reason (Flow f6601a3e), then one line names it" || bad "--only unknown: rc=$rc [$(cat "$T/out")]"
 reg record far --cwd "$T/work/a" --sid "$SID3"; sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/far.lane"
 rel --only far; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane-relaunch: no lane named far is registered for hosta: nothing done" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only with another host's lane: 1, nothing started" || bad "--only foreign: rc=$rc [$(cat "$T/out")]"
 ( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel; echo $? > "$T/rc" ); [ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 1 ] && ok "a second run while one holds the lock: 75, nothing started" || bad "lock: $(cat "$T/rc")"

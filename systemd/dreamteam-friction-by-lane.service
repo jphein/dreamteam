@@ -1,0 +1,10 @@
+[Unit]
+Description=dreamteam: open TOOLING-FRICTION rows per lane, for the plan's burn-down (friction-row.sh --count --by-lane)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/friction-row.sh --count --by-lane --out %h/.local/state/dreamteam/tooling-by-lane.json
+# two GitHub reads (the ledger's blob sha and its content), no write
+IOSchedulingClass=idle
+Nice=15
+TimeoutStartSec=5min

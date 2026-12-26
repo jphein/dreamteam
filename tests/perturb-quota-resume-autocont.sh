@@ -12,7 +12,7 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-qr-autocont.XXXXXX") || exit 2
 trap 'rm -rf -- "${T:?}"' EXIT
 red=0; notred=0; na=0; P=scripts/quota_resume.py
-copy() { rm -rf -- "${T:?}/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$T/root/" || exit 2; }
+copy() { rm -rf -- "${T:?}/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$R/systemd" "$T/root/" || exit 2; }   # the suite reads the unit files too
 suites() { bash "$T/root/tests/test-quota-resume.sh" >/dev/null 2>&1; }
 m() {   # m <label> <old> <new>      (ONLY=<regex> runs just the labels that match)
   [ -z "${ONLY:-}" ] || [[ "$1" =~ $ONLY ]] || return 0
@@ -39,6 +39,7 @@ m "Escape is not a try (no debounce)"         '        state[key] = now
 m "the resume still up after Escape is typed into" 'elif post["continuing"]:' 'elif False:'
 m "a working pane after Escape is typed into" 'if (post is None or post["working"]) and any(' 'if False and any('
 m "a box not empty after Escape is typed into" 'elif pane_state(post_raw)[3] not in ("empty", "ghost"):' 'elif False:'
+m "a box not the composer after Escape is typed into" 'elif not_a_composer(post_raw):' 'elif False:'
 m "taken over with no seat serving"           '    if not serves:
         log(f"hold {pid}: seat wall, {held}; no key sent")' '    if not serves and not cont:
         log(f"hold {pid}: seat wall, {held}; no key sent")'
