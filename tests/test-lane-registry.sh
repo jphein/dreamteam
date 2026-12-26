@@ -344,7 +344,10 @@ g5; reg record guest --sid ""; reg alive guest; [ "$?" = 1 ] && ok "alive: a rec
 g5; sess 7600 "$SID5" 424242 434343; reg alive guest; [ "$?" = 1 ] && ok "alive: a sessions file whose procStart is not the process's own start time (left by another process) is not believed" || bad "alive believed a stale sessions file"
 g5; rm -f "$T/sess/7600.json"; reg alive guest; [ "$?" = 1 ] && ok "alive: an interactive Claude with no sessions file proves no session" || bad "alive without a sessions file"
 g5; printf '{"pid":7600,"sessionId":"%s","cwd":"/w","kind":"interactive","procStart":"424242"}\nx\n' "$SID5" > "$T/sess/7600.json"; reg alive guest; [ "$?" = 1 ] && ok "alive: a sessions file that is not exactly one JSON document is not believed" || bad "alive believed a damaged sessions file"
-g5; ln -sfn "$T/sess/7600.json" "$T/sess/7700.json"; printf '7700 7100 2.1.345\n' > "$T/st/ps"; exe 7700 "$CC" 2.1.345; reg alive guest; [ "$?" = 1 ] && ok "alive: a sessions file that is another pid's (a symlink, or naming another pid) is not believed" || bad "alive believed another pid's sessions file"
+g5; sess 7700 "$SID5"; printf '7700 7100 2.1.345\n' > "$T/st/ps"; exe 7700 "$CC" 2.1.345; reg alive guest; c=$?
+mv "$T/sess/7700.json" "$T/s7700.json"; ln -s "$T/s7700.json" "$T/sess/7700.json"; reg alive guest; l=$?; rm -f "$T/sess/7700.json" "$T/s7700.json"
+cp "$T/sess/7600.json" "$T/sess/7700.json"; reg alive guest; o=$?
+[ "$c$l$o" = 011 ] && ok "alive: a sessions file that is a symlink, or names another pid, is not believed (control: the same file in place, 0)" || bad "another pid's sessions file: control=$c symlink=$l otherpid=$o"
 g5; printf '7600 7100 bash\n' > "$T/st/ps"; exe 7600 /usr/bin/bash; reg alive guest; [ "$?" = 1 ] && ok "alive: a shell in the pane, even with a sessions file naming the lane's session, is not the lane" || bad "alive took a shell"
 g5; exe 7600 "$CC" 2.1.345 -p probe; reg alive guest; [ "$?" = 1 ] && ok "alive: a headless claude -p is not the lane, even with a sessions file naming the lane's session" || bad "alive took a headless run"
 #    the recorded position no longer matters: tmux renumbers panes, and answers a missing one with another (measured)
