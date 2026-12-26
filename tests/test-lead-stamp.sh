@@ -511,9 +511,9 @@ ok "r2#2: a ruling read-back that answers a JSON list is exit 4, not a crash (rc
 
 # THE CONDITION TRAVELS WITH THE STAMP (Flow 343a0ea8, 2026-12-25): a guard PR's ruling said "merge via pr-merge.sh after
 # the full suite's line at <sha>", the stamp mail said only "merge --gated-sha", and the merge went first. The mail now
-# quotes the newest trusted ruling's condition: the sentence that starts at the word "merge" in the ruling's body.
-RUL=$(printf '**Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n\nGuard class (a hook log). Evidence: xreview r2 MERGE (rounds 2); suites pass; gitleaks 0. Guard class keeps the full suite at head: merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (gpu1 queue, or the first host free). The lead aligns after. Stamp.')
-COND='merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (gpu1 queue, or the first host free).'
+# quotes the newest trusted ruling's condition: the whole sentence that holds the word "merge" in the ruling's body.
+RUL=$(printf '**Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n\nGuard class (a hook log). Evidence: xreview r2 MERGE (rounds 2); suites pass; gitleaks 0. Guard class keeps the full suite at head: merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (the queue, or the first host free). The lead aligns after. Stamp.')
+COND='Guard class keeps the full suite at head: merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (the queue, or the first host free).'
 WANTC=$(printf 'send\tlane@hostb\tstamped o/r#7 at %s: merge --gated-sha · condition (ruling 7300000009): "%s"' "$HEAD" "$COND")
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL"
 rc=$(run_ls o/r#7 --mail lane@hostb)
@@ -531,7 +531,7 @@ ok "a failed mail's by-hand line carries the condition (rc $rc)" '[ "$rc" = 6 ] 
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000008 OWNER "$RUL" 7300000009 OWNER "$(printf '**Lead ruling (Sen 04:10) — MERGE at c0ffee11.**\n\nRe-ruled: merge on the CI gate alone. Stamp.')"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "the newest ruling's condition is the one quoted (rc $rc)" \
-  '[ "$rc" = 0 ] && grep -qF "condition (ruling 7300000009): \"merge on the CI gate alone.\"" "$T/gh/mail.log"'
+  '[ "$rc" = 0 ] && grep -qF "condition (ruling 7300000009): \"Re-ruled: merge on the CI gate alone.\"" "$T/gh/mail.log"'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 NONE "$RUL"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a ruling by an untrusted author is not quoted: the plain mail (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
@@ -539,6 +539,22 @@ reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 730000
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a ruling with no merge sentence says so in the mail (mergeable and pr-merge.sh are not the word) (rc $rc)" \
   '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: no condition line" ]'
+
+# the WHOLE sentence that holds the word travels: a quote that starts at "merge" turns "Do not merge before X" around
+quoted() {   # quoted <the ruling's body> <the sentence the mail must quote>
+  reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:05) — MERGE at c0ffee11.**\n\n%s' "$1")"
+  rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb); SAID=$2
+  ok "THE RED: the mail quotes: $SAID (rc $rc)" \
+    '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · condition (ruling 7300000009): \"$SAID\"" ]'
+}
+quoted 'Docs class. Do not merge before the suite line is posted. Stamp.' 'Do not merge before the suite line is posted.'
+quoted 'Docs class. After the suite line is posted, merge via pr-merge.sh. Stamp.' 'After the suite line is posted, merge via pr-merge.sh.'
+quoted 'Docs class. Run the suite at head, then merge. Stamp.' 'Run the suite at head, then merge.'
+quoted 'Two things to do before you merge; both are in the row. Stamp.' 'Two things to do before you merge; both are in the row.'
+LONG="Once $(printf 'the host is free and the queue is empty, %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22)merge only after the suite line."
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:06) — MERGE at c0ffee11.**\n\n%s' "$LONG")"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a sentence too long for the mail says it was cut (rc $rc)" '[ "$rc" = 0 ] && grep -qF "…\" (cut: read the ruling before merging)" "$T/gh/mail.log"'
 
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

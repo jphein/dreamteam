@@ -397,9 +397,10 @@ def mail_line(target: str, sha: str, cond: str = "") -> str:
 
 # THE CONDITION TRAVELS (Flow 343a0ea8, 2026-12-25): a ruling's condition ("merge via pr-merge.sh after the full suite's
 # line at <sha>") stayed on the PR while the mail said "merge --gated-sha", and the merge went first. The condition is
-# the sentence that starts at the word "merge" in the newest trusted ruling's body (its first line, the "Lead ruling
+# the whole sentence that holds the word "merge" in the newest trusted ruling's body (its first line, the "Lead ruling
 # (Sen" header with its MERGE verdict, is not searched; "mergeable", "pr-merge.sh" and "DO-NOT-MERGE" are not the word).
-MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?=\s)")   # never "MERGE": that is a verdict ("r2 MERGE (rounds 2)")
+# Whole: a quote that starts at the word turns "Do not merge before X" around and loses "After X, merge".
+MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?![\w/-]|\.\w)")   # never "MERGE": that is a verdict ("r2 MERGE (rounds 2)")
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 COND_MAX = 400
 
@@ -419,10 +420,12 @@ def ruling_condition(cs: list[dict]) -> str:
         if not m:
             return f" · ruling {cid}: no condition line"
         end = SENTENCE_END.search(body, m.start())
-        sent = body[m.start():end.end() if end else len(body)]
+        start = max((e.end() for e in SENTENCE_END.finditer(body, 0, m.start())), default=0)
+        sent = body[start:end.end() if end else len(body)].strip()
+        cut = ""
         if len(sent) > COND_MAX:
-            sent = sent[:COND_MAX - 1] + "…"
-        return f' · condition (ruling {cid}): "{sent}"'
+            sent, cut = sent[:COND_MAX - 1] + "…", " (cut: read the ruling before merging)"
+        return f' · condition (ruling {cid}): "{sent}"{cut}'
     return ""
 
 

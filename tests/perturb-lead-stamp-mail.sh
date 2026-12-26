@@ -88,7 +88,10 @@ mutate2 "r2#1: an infinite timeout reaches the mail call uncaught (exit 1, not 6
 mutate "r2#1: a timeout of over an hour is taken" '0 < secs <= 3600):' '0 < secs):'
 # Flow 343a0ea8 (2026-12-25): the ruling's condition travels in the mail
 mutate "the mail drops the ruling's condition" '    return f"stamped {target} at {sha}: merge --gated-sha{cond}"' '    return f"stamped {target} at {sha}: merge --gated-sha"'
-mutate "the merge word is read case-blind (a MERGE verdict is quoted)" 'MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?=\s)")' 'MERGE_WORD = re.compile(r"(?<![\w./-])merge(?=\s)", re.I)'
+mutate "the merge word is read case-blind (a MERGE verdict is quoted)" 'MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?![\w/-]|\.\w)")' 'MERGE_WORD = re.compile(r"(?<![\w./-])merge(?![\w/-]|\.\w)", re.I)'
+mutate "the quote starts at the merge word, not at its sentence" '        sent = body[start:' '        sent = body[m.start():'
+mutate "the merge word must be followed by a space" 'MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?![\w/-]|\.\w)")' 'MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?=\s)")'
+mutate "a cut sentence is not said to be cut" ' " (cut: read the ruling before merging)"' ' ""'
 mutate "the oldest ruling is quoted, not the newest" '    for c in reversed(cs):' '    for c in cs:'
 mutate "an untrusted ruling is quoted" '        if str(c.get("author_association") or "").upper() not in TRUSTED:
             continue

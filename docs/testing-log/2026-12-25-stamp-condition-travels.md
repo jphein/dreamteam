@@ -20,8 +20,8 @@ and nothing carried it to the merge.
   - An ordinary PR with `--gated-sha` alone, and any PR through the CI gate (no `--gated-sha`), are unchanged.
 - `scripts/lead-stamp`: both stamp modes read the PR's comments before posting. The mail appends the newest trusted
   ruling's condition.
-  - The condition is the sentence that starts at the word `merge` in the ruling's body. The header line, with its
-    verdict, is not searched.
+  - The condition is the whole sentence that holds the word `merge` in the ruling's body (the first such sentence).
+    The header line, with its verdict, is not searched. A sentence over 400 characters is cut, and the mail says so.
   - The word is `merge` or `Merge`, never `MERGE`: that is a verdict ("r2 MERGE (rounds 2)"). `mergeable`,
     `pr-merge.sh` and `DO-NOT-MERGE` are not the word.
   - The mail reads `stamped o/r#N at <sha40>: merge --gated-sha · condition (ruling <id>): "<sentence>"`.
@@ -46,6 +46,12 @@ and nothing carried it to the merge.
   - the sensitive check dropped: 2 failed
   - the condition left out of the mail: 6 failed
   - the word matched case-blind again: 4 failed
+
+## Review round 1
+
+- The first version quoted from the word on, so "Do not merge before X" was mailed as "merge before X", "After X,
+  merge" lost X, and "then merge." read as no condition. Red: 10 failed (new cases and the old ones that expected
+  the shorter quote), 235 passed.
 
 ## Not covered
 
