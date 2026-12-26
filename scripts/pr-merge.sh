@@ -234,7 +234,7 @@ if [ "$DRY" -eq 1 ]; then
   [ "$head3" = "$headsha" ] \
     || { echo "NOT MERGED (dry run): the head of $repo#$pr moved from ${headsha:0:8} to ${head3:0:8} during the run (or could not be read again): nothing checked holds for it" >&2; exit 3; }
   echo "DRY RUN: would merge ($LABEL) $repo#$pr \"$title\" at head $headsha into $base (head branch: $branch)"
-  [ "$DELETE" -eq 1 ] && echo "DRY RUN: would then delete branch $branch"
+  [ "$DELETE" -eq 1 ] && echo "DRY RUN: would move the open PRs based on $branch to $base, then delete branch $branch"
   if [ "$HAS_RC" = 1 ]; then
     if [ "$LOCAL_OK" = 1 ]; then echo "DRY RUN: would post local-gate success ($SUITE rc $GATE_RC${RAN_ON:+ on $RAN_ON}) on the merge commit"
     else echo "DRY RUN: would post no local-gate (the head moved since the local gate)"; fi
@@ -291,7 +291,26 @@ if [ "$HAS_RC" = 1 ]; then
   fi
 fi
 
+# Stacked PRs (2026-12-24, mempalace#804): deleting a branch CLOSES every open PR based on it, and a closed PR whose
+# head is then force-pushed (the rebase it needs anyway) can never be reopened. So each open PR based on the merged
+# branch moves to $base first; a list that cannot be read, an entry that is not a PR number, or a move whose answer does
+# not name $base keeps the branch (the merge stands: exit 0) and says why.
+keep=""
 if [ "$DELETE" -eq 1 ]; then
+  if stacked=$("$GH" api --paginate "repos/$repo/pulls?state=open&base=$branch&per_page=100" --jq '.[].number' 2>/dev/null); then
+    for n in $stacked; do
+      [[ "$n" =~ ^[0-9]+$ ]] || { keep="the list of open PRs based on it answered '${n:0:40}', not a PR number"; break; }
+      nb=$("$GH" api -X PATCH "repos/$repo/pulls/$n" -f "base=$base" --jq '.base.ref' 2>/dev/null)
+      if [ "$nb" = "$base" ]; then echo "moved #$n from $branch to $base (it was stacked on the merged branch)"
+      else keep="#$n, based on it, could not be moved to $base (deleting the branch would close it)"; break; fi
+    done
+  else
+    keep="cannot list the open PRs based on it (deleting it would close any of them)"
+  fi
+fi
+if [ -n "$keep" ]; then
+  echo "KEPT branch $branch: $keep" >&2
+elif [ "$DELETE" -eq 1 ]; then
   if "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
     echo "deleted branch $branch"
   else
