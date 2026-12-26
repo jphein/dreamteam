@@ -247,14 +247,25 @@ case "${1:-}" in
     [ "$GOT_ID" = 1 ] && seen_has "$id" && { echo "reservation: id $id was released before: a replayed stop is refused" >&2; exit 2; }
     dir_ok; case $? in 1) exit 1 ;; 2) echo "reservation: no reservations directory" >&2; exit 3 ;; esac
     validate_all
-    target=""; byclass=""
+    target=""; byclass=""; byagent=()
+    # --agent takes EVERY started record bound to that agent: each SubagentStart of a resumed agent binds another, and
+    # an agent that ended holds none of them (TOOLING-FRICTION 2026-12-25 20:06: agents holding 2 and 3)
     pick() {
       if [ "$GOT_ID" = 1 ]; then [ "$7" = "$id" ] && target="$1"
-      elif [ "$GOT_AGENT" = 1 ]; then [ "$8" = "$ag" ] && [ "$5" != 0 ] && target="$1"
+      elif [ "$GOT_AGENT" = 1 ]; then [ "$8" = "$ag" ] && [ "$5" != 0 ] && byagent+=("$1")
       elif [ "$3" = "$ses" ] && [ "$4" = "$typ" ] && [ "$5" != 0 ]; then if [ -z "$byclass" ] || [ "$1" -ot "$byclass" ]; then byclass="$1"; fi; fi
       return 0
     }
     scan pick
+    if [ "${#byagent[@]}" -gt 0 ]; then
+      for target in "${byagent[@]}"; do
+        parse "$target" || exit 1
+        [ "$fid" != - ] && seen_add "$fid"   # each id remembered BEFORE its rm, as below
+        rm -f -- "$target" || { echo "reservation: cannot release $target" >&2; exit 1; }
+        echo "$target"
+      done
+      exit 0
+    fi
     [ -n "$target" ] || target="$byclass"
     if [ -n "$target" ]; then
       parse "$target" || exit 1
