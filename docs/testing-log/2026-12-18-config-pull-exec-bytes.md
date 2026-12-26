@@ -22,3 +22,16 @@ same file, so the comparison cannot see a later write); the cost of reading ever
 - **Findings 2 and 3, written down in the docstring, not changed:** the reads are not one snapshot; a write into the same inode
   before `fchmod`; a rename over the name after the read (the old inode is chmodded and True returned); a hard link elsewhere.
   All are older than issue 267.
+
+**Review round 2 (2026-12-21), fixed 2026-12-25:**
+- **Finding 4, the mode is read again:** after the verification read, `ensure_exec` calls fstat on the same descriptor
+  again. A size other than the judged one is refused there; the exec bit is decided from that mode. An exec bit lost during
+  the read is set again, and a file that grew after the read is refused. The docstring says the window is now longer than on
+  main, and what the second fstat narrows.
+- **Findings 1 and 5, coverage:** `exec-grow-match` adds the judged bytes plus one byte, which fstat sees at the judged size;
+  only the size + 1 read refuses it. A descriptor-level unit adds a matching 2.5 MiB file read in 7001-byte pieces (passes),
+  a truncation mid-read (refused) and an InterruptedError escaping pread (refused, never raised).
+- **Finding 3, wording:** "equivalent for the bytes read and the verdict, apart from one extra zero-length pread".
+- **Checks:** test-sync-phase2 192 (+4).
+- **Red:** fa958c0 (exec-lose) and the exec-append commit, together 2 red on the pre-fix lib.
+- **Mutants:** one per finding, each on a copy; see the PR comment.

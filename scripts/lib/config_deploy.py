@@ -130,11 +130,15 @@ class Deployer:
         descriptor matched the blob <blob> of <size> bytes: the leaf can be replaced by another regular file after its
         bytes were judged (#267), and that file is neither made executable nor passed as current; False counts it as a
         local edit. The read is bounded: a size other than <size> is refused before reading, and at most <size> + 1
-        bytes are read, hashed as they come (xreview 507 r1 #1).
-        What this does NOT guarantee (all older than #267, xreview 507 r1 #2, #3): the bytes are read in several
+        bytes are read, hashed as they come (xreview 507 r1 #1). The mode is read again through the descriptor after
+        the read, so an exec bit lost while the bytes were being read is set again (xreview 507 r2 #4).
+        What this does NOT guarantee (all older than #267, xreview 507 r1 #2, #3; r2 #4): the bytes are read in several
         preads, not as one snapshot, and a write into the SAME inode after the last read and before fchmod is made
         executable with it; a rename over the name after the read leaves the old, pinned inode chmodded and the new
-        file at the name untouched, and True is still returned; a hard link to the inode elsewhere changes mode too."""
+        file at the name untouched, and True is still returned; a hard link to the inode elsewhere changes mode too.
+        The verification read makes the window between the first fstat and the fchmod longer than it was on main
+        (it is a read of the whole file); the second fstat narrows the mode part of it to fstat -> fchmod, not the
+        same-inode write above."""
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
         except OSError:
@@ -151,6 +155,9 @@ class Deployer:
                 h.update(b)
                 off += len(b)
             if off != size or h.hexdigest() != blob:   # grew past <size> (off > size), shrank, or other bytes
+                return False
+            st = os.fstat(fd)                        # the mode NOW, not the one before the read (xreview 507 r2 #4):
+            if not stat.S_ISREG(st.st_mode) or st.st_size != size:   # an exec bit lost during the read is set again
                 return False
             if not st.st_mode & 0o100:
                 os.fchmod(fd, (st.st_mode | 0o111) & 0o777)
