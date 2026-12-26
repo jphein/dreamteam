@@ -9,6 +9,8 @@
 set -uo pipefail
 # friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
+# python3 -I (it implies -E) reads neither. A runner that mutates a module such a python imports passes -X pycache_prefix=/dev/null/pyc
+# to it, or removes __pycache__ before each mutant; -B alone still reads a stale cache (tests/test-perturb-bytecode.sh).
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # A suite's tests hold at any TMPDIR path length (2026-12-22: three teamclaude tests overflowed a fixed bound by the temp
 # path's length under heavy-run's private TMPDIR and passed everywhere else). Each suite's TMPDIR is padded to at least

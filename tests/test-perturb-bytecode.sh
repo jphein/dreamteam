@@ -9,6 +9,8 @@
 #   • every tests/perturb-*.sh that names a .py file exports both (or runs python with -B);
 #   • THE LIVE CHECK: a .py mutated twice within one second, same size, runs the SECOND body with the rule set, and
 #     (CONTROL) runs the FIRST body without it once a cache exists, so the check can see the problem it guards.
+#   • python3 -I reads neither variable (row 736): the same live check shows that, and what does work for it.
+#     Runners are NOT scanned for it: the exports above do not cover a -I import.
 #
 # Run standalone:  bash tests/test-perturb-bytecode.sh
 set -uo pipefail
