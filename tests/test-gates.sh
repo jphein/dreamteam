@@ -271,6 +271,20 @@ r=$(RB stop s-a morpheus --id bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb >/dev/null 2>&1; 
 [ "$r" -eq 0 ] && [ ! -e "$b" ] && [ -e "$a" ] && pass "B1: stop --id releases exactly that reservation, the other of the class stays" || fail "stop --id: rc=$r A=$([ -e "$a" ] && echo y || echo n) B=$([ -e "$b" ] && echo y || echo n)"
 r=$(RB stop s-a morpheus --agent ag-1 >/dev/null 2>&1; echo $?)
 [ "$r" -eq 0 ] && [ ! -e "$a" ] && pass "B1: stop --agent releases the reservation start bound to that agent_id" || fail "stop --agent: rc=$r A=$([ -e "$a" ] && echo y || echo n)"
+# TOOLING-FRICTION 2026-12-25 20:06 (mem-gate budget 0): an agent resumed twice holds three records (each resume's
+# SubagentStart binds another; a lane host had agents with 2 and 3). Its end releases every one of them; another
+# agent's record stays.
+fresh_resv; a=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111a); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+b=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111b); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+c=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111c); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+o=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111d); RB start s-a morpheus --agent ag-o >/dev/null 2>&1
+r=$(RB stop s-a morpheus --agent ag-r >/dev/null 2>&1; echo $?)
+if [ "$r" -eq 0 ] && [ ! -e "$a" ] && [ ! -e "$b" ] && [ ! -e "$c" ] && [ -e "$o" ] \
+   && grep -q '^1111111111111111111111111111111a ' "$(dirname "$RESV")/released-ids" && grep -q '^1111111111111111111111111111111c ' "$(dirname "$RESV")/released-ids"; then
+  pass "stop --agent releases every record bound to that agent (a resumed agent's three), each id into the seen-set; another agent's stays"
+else
+  fail "stop --agent, resumed agent: rc=$r a=$([ -e "$a" ] && echo y || echo n) b=$([ -e "$b" ] && echo y || echo n) c=$([ -e "$c" ] && echo y || echo n) other=$([ -e "$o" ] && echo y || echo n)"
+fi
 # (the transcript read itself is pinned in 2i: the session's own path is read, a symlink and an outside path are not)
 fresh_resv; mkdir -p "$RESV"; printf '300 %s s-a morpheus 0 - -\n' "$(( $(date +%s) - 200000 ))" > "$RESV/5-5-5.expired"; touch -d '2 days ago' "$RESV/5-5-5.expired"
 r=$(RB start s-a morpheus >/dev/null 2>&1; echo $?)
