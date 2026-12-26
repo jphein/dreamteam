@@ -17,6 +17,7 @@ cat > "$T/go" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$PWD $*" >> "$FAKE_CALLS"
 [ -n "${FAKE_GO_FAIL:-}" ] && { echo "fake go: build failed" >&2; exit 1; }
+[ -n "${FAKE_GO_SLEEP:-}" ] && sleep "$FAKE_GO_SLEEP"
 [ "$1" = build ] || exit 2
 out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && { out=$2; shift; }; shift; done
 [ -n "$out" ] || exit 2
@@ -101,7 +102,7 @@ run; rc=$?; exec 8>&-
 chk "lock held: exit 75, no build, no line" '[ $rc = 75 ] && [ "$(builds)" = 0 ] && [ ! -e "$T/checks/lexicon-fresh-testhost.line" ]'
 
 # 12 config-pull runs it after its own line, with a time cap, its exit never config-pull's
-chk "config-pull.sh calls lexicon-fresh.sh under timeout and keeps its own rc" 'grep -Fq "timeout 150 bash \"\$ROOT/scripts/lexicon-fresh.sh\" >/dev/null 2>&1 9>&- || true" "$R/scripts/config-pull.sh" && grep -Fxq "exit \"\$rc\"" "$R/scripts/config-pull.sh"'
+chk "config-pull.sh calls lexicon-fresh.sh after clearing its stop trap, under timeout, and keeps its own rc" 'grep -Fxq "trap - TERM INT HUP" "$R/scripts/config-pull.sh" && grep -Fq "timeout \"\$left\" bash \"\$ROOT/scripts/lexicon-fresh.sh\" >/dev/null 2>&1 9>&- || true" "$R/scripts/config-pull.sh" && grep -Fxq "exit \"\$rc\"" "$R/scripts/config-pull.sh"'
 
 # 13 a desktop marked no-heavy-work builds nothing: warn, go never called; a current binary there is still ok
 fresh; mkdir -p "$T/cfg/dreamteam"; touch "$T/cfg/dreamteam/no-heavy-work"; XDG_CONFIG_HOME=$T/cfg run; rc=$?
@@ -110,6 +111,20 @@ fresh; run; : > "$T/calls"; XDG_CONFIG_HOME=$T/cfg run
 chk "no-heavy-work marker, current binary: ok current, no build" '[ "$(builds)" = 0 ] && line | grep -q "ok · current at"'
 fresh; LEXICON_FRESH_NO_BUILD=1 run
 chk "LEXICON_FRESH_NO_BUILD=1 builds nothing either" '[ "$(builds)" = 0 ] && line | grep -q "warn · no binary; this host builds nothing"'
+
+# 14 a build the catalog refused is not retried every pass; it is once the catalog moves
+fresh; run; printf 'package main\nfunc main() { _ = 9 }\n' > "$T/src/go/cmd/lexicon/main.go"; : > "$T/calls"
+NEW_SCHEMA_RC_FOR_BUILD=1 run; NEW_SCHEMA_RC_FOR_BUILD=1 run
+chk "refused build: built once, the second pass says refused before, no rebuild" '[ "$(builds)" = 1 ] && line | grep -q "fail · source changed; the build of [0-9a-f]* was refused against this catalog before"'
+printf 'schema: 6\n# moved\n' > "$T/src/catalog/projects.yaml"; : > "$T/calls"; run
+chk "the catalog moved: built again and installed" '[ "$(builds)" = 1 ] && line | grep -q "ok · rebuilt (source changed)"'
+
+# 15 a pass killed mid-build leaves no temp file; one left by a harder kill is removed by the next pass
+fresh; run; printf 'package main\nfunc main() { _ = 10 }\n' > "$T/src/go/cmd/lexicon/main.go"
+FAKE_GO_SLEEP=5 run & p=$!; sleep 1; pkill -TERM -P "$p" -f lexicon-fresh.sh; wait "$p" 2>/dev/null
+chk "TERM mid-build: no lexicon.new.* left" '[ "$(find "$T/bin" -name "lexicon.new.*" | wc -l)" = 0 ]'
+: > "$T/bin/lexicon.new.AbC123"; run
+chk "a stale lexicon.new.* from a harder kill is removed by the next pass" '[ ! -e "$T/bin/lexicon.new.AbC123" ] && line | grep -q "ok · rebuilt"'
 
 echo "$pass ok, $fail fail"
 [ "$fail" = 0 ]

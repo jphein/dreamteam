@@ -104,7 +104,11 @@ else
   check_line "$CHECK" ok "$br at $sha, $updated files updated, all $total current" "$OWNER"
 fi; }
 rc=$?
-# The lexicon CLI rides this timer (Flow 65d4a886): its own CHECK line, a time cap inside the unit's 5 min, and never
-# this job's exit. It runs only after a pass that got this far (a say_fail above has already exited).
-timeout 150 bash "$ROOT/scripts/lexicon-fresh.sh" >/dev/null 2>&1 9>&- || true
+# The lexicon CLI rides this timer (Flow 65d4a886): its own CHECK line, never this job's line or exit. It runs only
+# after a pass that got this far (a say_fail above has already exited). This job's line is out, so the stop trap is
+# cleared first: a TERM from here on (the unit's 5 min cap, a shutdown) must not rewrite it to fail. The call gets what
+# is left of the 5 min, less a 30 s margin, at most 150 s, and is skipped under 30 s.
+trap - TERM INT HUP
+left=$((270 - SECONDS)); [ "$left" -le 150 ] || left=150
+if [ "$left" -ge 30 ]; then timeout "$left" bash "$ROOT/scripts/lexicon-fresh.sh" >/dev/null 2>&1 9>&- || true; fi
 exit "$rc"

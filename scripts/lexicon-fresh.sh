@@ -18,7 +18,9 @@
 # nothing is built there, and a stale or missing binary is a warn line (heavy work runs on the lane hosts).
 # Environment: LEXICON_FRESH_NO_BUILD, XDG_CONFIG_HOME, LEXICON_SRC (default ~/Projects/lexicon.realm.watch), LEXICON_BIN (default ~/.local/bin/lexicon),
 #   LEXICON_GO (a go binary; when set it is the only one tried), XDG_STATE_HOME. Nothing here reads a secret.
-# State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/lexicon-fresh/{built-from,build.log,lock}
+# State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/lexicon-fresh/{built-from,refused,build.log,lock}. A build whose
+# schema the catalog refused is not retried until the source or the catalog moves (refused = fingerprint + catalog).
+# A pass killed mid-build removes its temp file (trap), and the next pass removes any left by a harder kill.
 # Exit: 0 line published (any status) · 1 line not published · 75 another run holds the lock.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -62,17 +64,23 @@ if [ -n "$why" ]; then
   fi
   [ -n "${GO:-}" ] && [ -x "$GO" ] || say fail "$why; no go toolchain to build with"
   mkdir -p -- "$(dirname "$BIN")" || say fail "$why; cannot make $(short "$(dirname "$BIN")")"
+  rm -f -- "$BIN".new.??????   # a pass killed mid-build left its temp file (we hold the lock: none is live)
+  key="$fp $(sha256sum < "$SRC/$CAT" | cut -c1-12)"
+  if [ "$(cat "$ST/refused" 2>/dev/null)" = "$key" ]; then
+    say fail "$why; the build of $fp was refused against this catalog before, the old binary kept (no rebuild until the source or the catalog moves)"
+  fi
   new=$(mktemp "$BIN.new.XXXXXX") || say fail "$why; cannot create a temp file beside $(short "$BIN")"
+  trap 'rm -f -- "$new"' EXIT; trap 'rm -f -- "$new"; exit 143' TERM INT HUP
   if ! (cd "$SRC/go" && GOFLAGS=-mod=readonly "$GO" build -trimpath -o "$new" ./cmd/lexicon) > "$ST/build.log" 2>&1; then
     rm -f -- "$new"; say fail "$why; go build failed (log $(short "$ST")/build.log), the old binary kept"
   fi
   chmod 0755 "$new"
   if ! schema_ok "$new"; then
-    rm -f -- "$new"; say fail "$why; the new build does not match the catalog schema, the old binary kept"
+    rm -f -- "$new"; printf '%s\n' "$key" > "$ST/refused"; say fail "$why; the new build does not match the catalog schema, the old binary kept"
   fi
   if [ -e "$BIN" ]; then cp -p -- "$BIN" "$BIN.prev" || { rm -f -- "$new"; say fail "$why; cannot keep the old binary as .prev"; }; fi
   mv -f -- "$new" "$BIN" || { rm -f -- "$new"; say fail "$why; cannot install the new binary"; }
-  printf '%s\n' "$fp" > "$ST/built-from"
+  printf '%s\n' "$fp" > "$ST/built-from"; rm -f -- "$ST/refused"
   state="rebuilt ($why)"
 fi
 
