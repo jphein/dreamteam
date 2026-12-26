@@ -12,7 +12,10 @@
 #   • a log dir that cannot be written never costs a delivery (rc 0, stdout complete);
 #   • unset SEN_WATCH_EVENTLOG_DIR: no log, delivery unchanged;
 #   • sen-watch.sh exports SEN_WATCH_EVENTLOG_DIR (default $STATE/events) and prunes only its own <date>.log files past
-#     SEN_WATCH_EVENTLOG_DAYS (default 14).
+#     SEN_WATCH_EVENTLOG_DAYS (default 14): never a directory, never below the top level, the window honoured;
+#   • one write per log line, COUNTED (os.open/os.write wrapped), not inferred from a race;
+#   • the dispatch watch's DOWN line, every one-line background loop that prints, and the python3-missing line all
+#     reach the log (r1 B1: a bare printf reached stdout only).
 # ISOLATION: lineout is cut out of the script; the REAL function runs. No network.
 #
 # Run standalone:  bash tests/test-sen-watch-eventlog.sh
@@ -90,6 +93,83 @@ if [ -n "$src" ]; then
   grep -q '^eventlog_prune$\|^eventlog_prune ' "$W" && pass "sen-watch.sh calls eventlog_prune at start" || fail "eventlog_prune is never called"
 else
   fail "sen-watch.sh has no eventlog_prune function"
+fi
+
+# 7. ONE write per log line, counted (r1 B2: case 2 sees a split write only when two writers happen to interleave, so a
+# two-write log survived it in 7 of 20 runs). python3 is shadowed by a function that runs lineout's own program with
+# os.open and os.write wrapped: every open of a .log file and every write to it is recorded, in order, so a split write
+# is seen on every run, not only on a lost race.
+EV="$TMP/ev7"; mkdir -p "$EV"; CNT="$TMP/writes7"
+WRAP='import os, sys
+src, cnt = sys.argv[1], os.environ["LINEOUT_COUNT"]
+real_open, real_write, real_close = os.open, os.write, os.close
+logs = set()
+def rec(s):
+    fd = real_open(cnt, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        real_write(fd, s.encode())
+    finally:
+        real_close(fd)
+def o(path, flags, *a, **k):
+    fd = real_open(path, flags, *a, **k)
+    if str(path).endswith(".log"):
+        logs.add(fd); rec("O ")
+    return fd
+def w(fd, b):
+    n = real_write(fd, b)
+    if fd in logs:
+        rec("W %d " % n)
+    return n
+def c(fd):
+    logs.discard(fd); real_close(fd)
+os.open, os.write, os.close = o, w, c
+sys.argv = ["-c"]
+exec(compile(src, "<lineout>", "exec"), {"__name__": "__main__"})'
+python3() { if [ "${1:-}" = -I ] && [ "${2:-}" = -c ] && [ -n "${LINEOUT_COUNT:-}" ]; then command python3 -I -c "$WRAP" "$3"; else command python3 "$@"; fi; }
+out=$(printf 'one\ntwo\nthree\n' | LINEOUT_COUNT="$CNT" SEN_WATCH_EVENTLOG_DIR="$EV" lineout '[w] ')
+unset -f python3
+want=$( [ -f "$EV/$(day).log" ] && awk '{ printf "O W %d ", length($0) + 1 }' "$EV/$(day).log" )
+got=$(cat "$CNT" 2>/dev/null)
+[ "$out" = $'[w] one\n[w] two\n[w] three' ] && [ -n "$want" ] && [ "$got" = "$want" ] \
+  && pass "one write per log line, counted: $got" || fail "log writes: got '$got', want '$want' (stdout: $out)"
+
+# 8. r1 B1: the dispatch watch's DOWN line reaches the log, not only stdout. Its loop runs ONCE, as written in the
+# script, with ps finding nothing, the hour inside its window and sleep ending the loop.
+dl=$(grep -E '^\( lastwarn=""; while true; do ' "$W")
+EV="$TMP/ev8"; mkdir -p "$EV"
+if [ -n "$dl" ]; then
+  out=$( ps() { :; }; date() { if [ "${1:-}" = +%H ]; then echo 12; else command date "$@"; fi; }; sleep() { exit 0; }
+         export SEN_WATCH_EVENTLOG_DIR="$EV"; eval "${dl%&}" )
+  logged=$( [ -f "$EV/$(day).log" ] && grep -cE '^[0-9:]{8} \[dispatch\] DOWN: ' "$EV/$(day).log" || echo 0 )
+  [ "$(grep -c '^\[dispatch\] DOWN: ' <<<"$out")" = 1 ] && [ "$logged" = 1 ] && pass "dispatch DOWN: delivered once and logged once" \
+    || fail "dispatch DOWN: stdout '$out', logged $logged"
+else
+  fail "the dispatch watch loop is not found in sen-watch.sh"
+fi
+
+# 9. every one-line background loop that prints sends it through lineout (directly or via emit_seen): a bare printf in one
+# reaches stdout and never the log (r1 B1)
+bare=$(grep -nE '^\(.*\) &$' "$W" | grep -E '\b(printf|echo)\b' | grep -vE 'lineout|emit_seen' | cut -d: -f1 | tr '\n' ' ')
+[ -z "$bare" ] && pass "no background loop prints outside lineout" || fail "background loops printing outside lineout, lines: $bare"
+
+# 10. the one line printed before lineout can run (python3 missing) is logged too
+SB="$TMP/nopy"; mkdir -p "$SB"; for c in mkdir touch date; do ln -s "$(command -v "$c")" "$SB/$c"; done
+out=$(env -i HOME="$TMP" PATH="$SB" SEN_WATCH_STATE="$TMP/st10" "$BASH" "$W" 2>/dev/null); rc=$?
+logged=$( [ -f "$TMP/st10/events/$(day).log" ] && grep -cE '^[0-9:]{8} \[watch\] python3 is missing' "$TMP/st10/events/$(day).log" || echo 0 )
+[ "$rc" = 1 ] && [ "${out#\[watch\] python3 is missing}" != "$out" ] && [ "$logged" = 1 ] && pass "python3 missing: said, exit 1, and logged" \
+  || fail "python3 missing: rc=$rc out='$out' logged=$logged"
+
+# 11. the prune's three guards (r1 rows: each mutant survived): a directory with a log's name, a log in a subdirectory,
+# and the day window itself
+if [ -n "$src" ]; then
+  P="$TMP/prune2"; mkdir -p "$P/2026-01-04.log" "$P/sub"; : > "$P/sub/2026-01-05.log"
+  touch -d '40 days ago' "$P/2026-01-04.log" "$P/sub/2026-01-05.log"
+  SEN_WATCH_EVENTLOG_DIR="$P" SEN_WATCH_EVENTLOG_DAYS=14 eventlog_prune
+  [ -d "$P/2026-01-04.log" ] && pass "prune keeps a directory named like a log" || fail "prune removed a directory"
+  [ -f "$P/sub/2026-01-05.log" ] && pass "prune does not descend into a subdirectory" || fail "prune removed a log in a subdirectory"
+  P="$TMP/prune3"; mkdir -p "$P"; : > "$P/2026-01-06.log"; touch -d '40 days ago' "$P/2026-01-06.log"
+  SEN_WATCH_EVENTLOG_DIR="$P" SEN_WATCH_EVENTLOG_DAYS=60 eventlog_prune
+  [ -f "$P/2026-01-06.log" ] && pass "SEN_WATCH_EVENTLOG_DAYS=60 keeps a 40-day-old log" || fail "the day window is ignored"
 fi
 
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
