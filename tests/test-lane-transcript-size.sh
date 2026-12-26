@@ -84,7 +84,9 @@ lanes "lane-a:$SA:$WA"
 # an access ACL on the project dir is refused without being read; a default ACL alone grants nothing on the dir
 lanes "lane-a:$SA:$WA" "lane-b:$SB:$WB"; sparse "$TA" 120000000; sparse "$TB" 80000000
 D="$PJ/$(key "$WB")"; mode=$(stat -c %a "$D")
-if setfacl -m u:nobody:rwx "$D" 2>/dev/null; then
+if ! command -v setfacl >/dev/null 2>&1; then
+  echo "SKIP: no setfacl on this host (the acl package): the access-ACL and default-ACL cases did not run"
+elif setfacl -m u:nobody:rwx "$D" 2>/dev/null; then
   run; has "a project dir with an access ACL: fail" "$OUT" "lane-b (session bbbbbbbb: its project dir is not this user's alone to write)"
   setfacl -b "$D"; chmod "$mode" "$D"
   setfacl -d -m u:nobody:rwx "$D"; run; has "a default ACL alone is fine" "$OUT" "lane-transcript-size-host-a ok"
