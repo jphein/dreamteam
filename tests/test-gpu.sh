@@ -251,6 +251,18 @@ pblk=$(python3 "$LIB" probe-script gpu1 | sed -n '/^# --- record rule begin/,/^#
 rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -\n' "$((nowr + 60))" > "$rl/1-1-1"; chmod 000 "$rl/1-1-1"
 p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,'); chmod 600 "$rl/1-1-1"
 check "$p" "RESV,ERR" "sampler: an unreadable record is RESV,ERR, never skipped (#289 r1 (4))"
+# #721 r1 finding 5: the probe reads a record as the helper does: exactly one newline-terminated line. A valid first
+# line with a second line after it (the helper: "not exactly one record line") is RESV,ERR, never counted.
+rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -\n300 %s s-a morpheus 0 - -\n' "$((nowr + 600))" "$((nowr + 600))" > "$rl/1-1-2"
+p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
+check "$p" "RESV,ERR" "sampler (#721 r1 5): a record with a second line is RESV,ERR, as the helper refuses it"
+check "$(DREAMTEAM_RESERVATIONS="$rl" bash "$R" live 2>/dev/null; echo "rc=$?")" "rc=1" "…and the helper refuses the same record (exit 1)"
+rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -' "$((nowr + 600))" > "$rl/1-1-3"
+p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
+check "$p" "RESV,ERR" "sampler (#721 r1 5): a record with no final newline is RESV,ERR, as the helper refuses it"
+rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -\n' "$((nowr + 600))" > "$rl/1-1-4"
+p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
+check "$p" "RESV,OK,300" "sampler (#721 r1 5): the same record as one line counts (control)"
 printf '300 %s s-a morpheus %s\n' "$((nowe - 5))" "$((nowe - 10))" > "$rd/16-7"       # started, past its expiry: tracked, 0 MB
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
 check "$resv" "RESV,OK,1000" "sampler: a STARTED reservation is tracked, 0 MB (its lane's RSS is in LANE): only the unstarted ones count (700 + 300); the file stays until SubagentStop"
@@ -301,8 +313,36 @@ cat > "$TMP/psstub/ps" <<'EOF'
 printf '%s\n' "1 0 1000 systemd" "100 1 500000 claude" "101 100 200000 bash" "102 101 300000 go" "200 1 400000 python3" "300 1 100000 claude"
 EOF
 chmod +x "$TMP/psstub/ps"
-lane=$(python3 "$LIB" probe-script gpu1 | PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^LANE,')
+mkdir -p "$TMP/noproc"   # an empty /proc: no exe can be read, so comm alone decides (never the test host's own /proc)
+lane=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_LANE_PROC_ROOT="$TMP/noproc" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^LANE,')
 check "$lane" "LANE,OK,1100000" "sampler: two claude sessions + a child + a grandchild = 1100000 kB; the unrelated python3 is not counted"
+# #721 r1 finding 1: a teammate is started by its versioned path, so its comm is the version (2.1.358), and no ancestor
+# is named claude. A process is Claude when /proc/<pid>/exe points at a binary named claude or <...>/claude/versions/
+# <N.N.N> (" (deleted)" after an upgrade included), or at node running @anthropic-ai/claude-code/cli.js, as
+# lane-registry.sh's cc_pid reads it; or when its comm is claude (an npm install's node titles itself claude: kept, as
+# before); or, only where exe cannot be read (another user's process), when its comm is a version (N.N.N).
+mkdir -p "$TMP/psver"
+cat > "$TMP/psver/ps" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "1 0 1000 systemd" "100 1 500000 claude" "400 1 250000 2.1.358" "401 400 50000 node" "500 1 70000 worker" \
+  "501 1 90000 2.1.300" "600 1 30000 9.9.9" "601 1 20000 claude" "602 1 15000 node" "603 1 5000 node" "700 1 400000 python3"
+EOF
+chmod +x "$TMP/psver/ps"
+pv="$TMP/procver"; mkdir -p "$pv/400" "$pv/500" "$pv/501" "$pv/600" "$pv/601" "$pv/602" "$pv/603"
+ln -s /opt/fx/claude/versions/2.1.358 "$pv/400/exe"                       # a teammate: exe in a versions dir
+ln -s "/opt/fx/claude/versions/2.1.300 (deleted)" "$pv/500/exe"           # comm is not a version: exe decides (an upgrade deleted its binary)
+ln -s /opt/fx/bin/claude "$pv/501/exe"                                    # a binary named claude
+ln -s /usr/bin/python3.12 "$pv/600/exe"                                   # a version-shaped comm whose exe is readable and NOT claude: not counted
+ln -s /usr/bin/node22 "$pv/601/exe"                                       # comm claude on node (an npm install's title): counted, as before
+ln -s /usr/bin/node22 "$pv/602/exe"; printf 'node\0/opt/fx/lib/node_modules/@anthropic-ai/claude-code/cli.js\0--resume\0' > "$pv/602/cmdline"   # node running cli.js
+ln -s /usr/bin/node "$pv/603/exe"; printf 'node\0/srv/app/server.js\0' > "$pv/603/cmdline"                                                 # node running something else
+lane=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_LANE_PROC_ROOT="$pv" PATH="$TMP/psver:$PATH" bash 2>/dev/null | grep '^LANE,')
+check "$lane" "LANE,OK,995000" "sampler (#721 r1 1): comm claude 500000 + the teammate 2.1.358 (exe in versions) 250000 + its child 50000 + a deleted versions binary 70000 + a binary named claude 90000 + comm claude on node 20000 + node running cli.js 15000; not a 9.9.9 that is python, not other node"
+lane=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_LANE_PROC_ROOT="$TMP/noproc" PATH="$TMP/psver:$PATH" bash 2>/dev/null | grep '^LANE,')
+check "$lane" "LANE,OK,940000" "sampler (#721 r1 1): with no exe readable, a version-shaped comm is Claude too: 500000 + 250000 + 50000 + 90000 + 30000 + 20000 (comm worker and node are not)"
+rd721="$TMP/resv721"; mkdir -p "$rd721"; printf '300 %s s-t morpheus %s\n' "$(( $(date +%s) + 3600 ))" "$(( $(date +%s) - 10 ))" > "$rd721/c400.1-1-1"
+out=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rd721" DREAMTEAM_LANE_PROC_ROOT="$pv" PATH="$TMP/psver:$PATH" bash 2>/dev/null | grep -E '^(RESV|LANE),' | tr '\n' ' ')
+check "$out" "RESV,OK,0 LANE,OK,995000 " "sampler (#721 r1 1): a teammate's started subagent is 0 MB in RESV and its teammate's RSS is in LANE (the version-named process, 250000 + 50000)"
 lane=$(python3 "$LIB" probe-script gpu1 | PS_FAILS="$TMP/psstub/ps" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^LANE,')
 check "$lane" "LANE,ERR" "sampler: a failing ps is LANE,ERR, never LANE,OK,0"
 probe_fixture gpu1 1 0 10240; probe_fixture gpu0 0 0 4096                            # plain fixtures for the sections below (gpu0 runs lanes too: awake, idle)
