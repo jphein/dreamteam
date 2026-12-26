@@ -9,12 +9,22 @@ R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"; T="$R/tests/
 orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/hctree-orig.XXXXXX") || exit 1
 cp -p -- "$S" "$orig"; h0=$(sha256sum < "$S")
 PT=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/hctree-runs.XXXXXX") || exit 1
-trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
+trap 'strays; cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 TMO=${MUTANT_TIMEOUT:-120}
+# A mutant can leave the suite's job running in its scope (no KILL, an unbound nested scope), and a run killed at the
+# bound never reaches the suite's own EXIT trap: stop every heavy-run job scope whose command names this run's dir.
+strays() {
+  local u
+  for u in $(systemctl --user list-units 'heavy-run-job-*' --all --no-legend --plain 2>/dev/null | awk '{print $1}'); do
+    [[ "$(systemctl --user show -p Description --value -- "$u" 2>/dev/null)" == *"$PT/"* ]] || continue
+    systemctl --user kill --signal=KILL -- "$u" 2>/dev/null && echo "stray scope stopped: $u" >&2
+  done
+}
 runtest() {   # 0 green, 1 red, 124 killed at the bound
   local rc
   mkdir -p -- "$PT/x"
   TMPDIR="$PT/x" timeout -k 5 "$TMO" bash "$T" > /dev/null 2>&1; rc=$?
+  strays
   rm -rf -- "$PT/x"
   case $rc in 0) return 0 ;; 124|137) return 124 ;; *) return 1 ;; esac
 }
