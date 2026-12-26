@@ -105,14 +105,21 @@
 #   is the fleet's of 12-25 21:45: exact membership, never a process group, session or pattern): timeout reaches only the job's own
 #   process group, so a descendant in a group of its own (a nested timeout, setsid), or one orphaned to the user
 #   manager, outlived the stop and ran on outside any slot. So a capped job runs in a systemd scope of its own
-#   (systemd-run --user --scope; HEAVY_RUN_SCOPE_RUN is the program), and at a cap, while the slot is still held,
-#   every process still in that scope (its cgroup, read through HEAVY_RUN_SYSTEMCTL and HEAVY_RUN_CGROUP_ROOT) is named
-#   (pid and command) and sent TERM, KILL after HEAVY_RUN_CAP_GRACE seconds (default 30, as timeout's -k 30), and one
-#   still there after that is named as running outside any slot. A run that is sent TERM, INT or HUP passes TERM to the
-#   scope too. Only a cap stops it: a job that ends by itself leaves what it leaves (its scope ends with its last
-#   process). Where no scope can be made, a capped run REFUSES: 75, CMD not run, no fallback. A run inside its own
-#   --detach unit makes no scope: the unit's cgroup already holds the job, and ends whole when the run exits. A
-#   nested heavy-run in the job makes its own scope; the outer cap reaches it through that run's TERM. Credit: #655
+#   (systemd-run --user --scope --expand-environment=no: the job runs the argv it was given, which systemd 258+ would
+#   otherwise expand; HEAVY_RUN_SCOPE_RUN is the program). The scope stays with its caller: when the caller runs in a
+#   unit of this user manager, the scope is bound to that unit (BindsTo, After), joins its slice, and carries its finite
+#   MemoryHigh and MemoryMax (a budget of the job's own: a sibling scope cannot share the caller's). At a cap, while
+#   the slot is still held, the scope is sent TERM, then KILL after HEAVY_RUN_CAP_GRACE seconds (default 30, as
+#   timeout's -k 30). The signals go to the unit whether or not its process list can be read; the list (its cgroup and
+#   every cgroup below it, read through HEAVY_RUN_SYSTEMCTL and HEAVY_RUN_CGROUP_ROOT) only names what is left, by
+#   pid and command name (never its arguments), and an unreadable list is said. One still there after KILL is named as
+#   running outside any slot. A run that is sent TERM, INT or HUP ends its scope the same way. Only a cap or a signal
+#   stops it: a job that ends by itself leaves what it leaves (its scope ends with its last process). Where no scope
+#   can be made, a capped run REFUSES: 75, CMD not run, no fallback, and the probe's own error is said. A caller with no
+#   XDG_RUNTIME_DIR uses /run/user/<uid> when that directory is its own, for the scope program and systemctl only. A run
+#   inside its own --detach unit makes no scope: the unit's cgroup already holds the job, and ends whole when the run
+#   exits. A nested heavy-run in the job makes its own scope, bound to the outer job's scope. What leaves a scope is
+#   outside the claim: a job's own systemd-run or systemctl --user start, D-Bus activation, at or cron. Credit: #655
 #   (Flow 221f413b) drafted the first sweep, by an environment tag; the scope replaces the tag under the exact-membership rule.
 #   The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
@@ -1069,52 +1076,114 @@ else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; f
 [ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
 SCOPE=""; SRUN=${HEAVY_RUN_SCOPE_RUN:-systemd-run}; SCTL=${HEAVY_RUN_SYSTEMCTL:-systemctl}; CGR=${HEAVY_RUN_CGROUP_ROOT:-/sys/fs/cgroup}
 GRACE=${HEAVY_RUN_CAP_GRACE:-30}; [[ "$GRACE" =~ ^[0-9]{1,4}$ ]] || GRACE=30; GRACE=$((10#$GRACE))
+# A caller with no XDG_RUNTIME_DIR (cron, a system unit, env -i) reaches its user manager through /run/user/<uid> when
+# that directory is its own (HEAVY_RUN_RUNTIME_ROOT is the tests' seam). Only the scope program and systemctl get it:
+# the job runs with the environment it was given.
+UENV=(); UNSET=()
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  xrd="${HEAVY_RUN_RUNTIME_ROOT:-/run/user}/$(id -u)"
+  if [ -d "$xrd" ] && [ -O "$xrd" ]; then UENV=(env "XDG_RUNTIME_DIR=$xrd"); UNSET=(env -u XDG_RUNTIME_DIR); fi
+fi
+uctl() { "${UENV[@]}" "$SCTL" "$@"; }
 if [ "$HOLDMAX" != 0 ] || [ "$SCAP" != 0 ]; then
   if [ -n "$INUNIT" ] && [[ "$(cat /proc/self/cgroup 2>/dev/null)" == */"$INUNIT" ]]; then
     :   # inside its own --detach unit: that cgroup holds the job already
-  elif "$SRUN" --user --scope --collect --quiet -- true > /dev/null 2>&1; then
-    SCOPE="heavy-run-job-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$ns-$$.scope"
-    # A run nested in another run's job: its scope is a sibling unit, not a child, so the outer stop would miss it.
-    # Bind it to the outer run's scope or unit (the last part of this process's cgroup): when that one stops, so does this.
-    OUTER=$(sed -n 's|^0::.*/||p' /proc/self/cgroup 2>/dev/null); BIND=()
-    case $OUTER in heavy-run-job-*.scope|heavy-run-*.service) BIND=(--property="BindsTo=$OUTER" --property="After=$OUTER") ;; esac
-    JOB=("$SRUN" --user --scope --collect --quiet "${BIND[@]}" --unit="$SCOPE" -- "${JOB[@]}")
   else
-    echo "heavy-run: a capped job runs in a systemd scope of its own, and none can be made here ($(clean "$SRUN" 80) --user --scope failed): CMD not run (no fallback); a --long job or HEAVY_RUN_MAX_HOLD=0 has no cap" >&2
-    jobrec 75 "$w_in" 0 "${CMD_IN[@]}"; exit 75
+    # The scope stays with its caller. A caller in a unit of this user manager (that unit's cgroup is this process's
+    # own) binds the scope to it: stopping the caller stops the job, as when the job was born in it. The scope also
+    # joins the caller's slice and carries the caller's finite MemoryHigh and MemoryMax. That is a budget of the job's
+    # own: a sibling scope cannot share its caller's. A nested run's outer job scope or unit is such a caller.
+    # HEAVY_RUN_SELF_CGROUP is the tests' seam for this process's cgroup file.
+    selfcg=$(sed -n 's|^0::||p' "${HEAVY_RUN_SELF_CGROUP:-/proc/self/cgroup}" 2>/dev/null); OUTER=${selfcg##*/}; SPROPS=()
+    case $OUTER in
+      *.scope|*.service)
+        ucg=""; umh=""; umm=""
+        while IFS='=' read -r k v; do
+          case $k in ControlGroup) ucg=$v ;; MemoryHigh) umh=$v ;; MemoryMax) umm=$v ;; esac
+        done < <(uctl --user show -p ControlGroup -p MemoryHigh -p MemoryMax -- "$OUTER" 2>/dev/null)
+        if [ -n "$ucg" ] && [ "$ucg" = "$selfcg" ]; then
+          SPROPS=(--slice-inherit --property="BindsTo=$OUTER" --property="After=$OUTER")
+          [[ "$umh" =~ ^[0-9]+$ ]] && SPROPS+=(--property="MemoryHigh=$umh")
+          [[ "$umm" =~ ^[0-9]+$ ]] && SPROPS+=(--property="MemoryMax=$umm")
+        fi ;;
+    esac
+    # --expand-environment=no: since systemd 258 a scope's command line is expanded ($$, ${x}, $VAR) unless this is
+    # given, so the job would not run the argv it was given (systemd 254+ has the option; older: the probe fails, 75).
+    # The probe asks for exactly what the launch will, so a launch the probe passed does not fail on an option.
+    SBASE=("${UENV[@]}" "$SRUN" --user --scope --collect --quiet --expand-environment=no "${SPROPS[@]}")
+    if perr=$("${SBASE[@]}" -- true 2>&1 > /dev/null); then
+      SCOPE="heavy-run-job-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$ns-$$.scope"
+      JOB=("${SBASE[@]}" --unit="$SCOPE" -- "${UNSET[@]}" "${JOB[@]}")
+    else
+      echo "heavy-run: a capped job runs in a systemd scope of its own, and none can be made here ($(clean "$SRUN" 80) --user --scope failed: $(clean "$(printf '%s' "$perr" | head -n 3 | tr '\n' ' ')" 240)): CMD not run (no fallback); a --long job or HEAVY_RUN_MAX_HOLD=0 has no cap" >&2
+      jobrec 75 "$w_in" 0 "${CMD_IN[@]}"; exit 75
+    fi
   fi
 fi
-cgprocs() {   # the pids in the job's scope now (its cgroup's own list; an ended scope has none)
-  local cg; cg=$("$SCTL" --user show -p ControlGroup --value -- "$SCOPE" 2>/dev/null) && [ -n "$cg" ] && cat -- "$CGR$cg/cgroup.procs" 2>/dev/null
+cgprocs() {   # the pids in the job's scope and every cgroup below it. 0: read (none: the scope is empty or has ended);
+              # 1: unreadable (systemctl failed, or the scope is up and its cgroup is not where it should be)
+  local cg d st
+  cg=$(uctl --user show -p ControlGroup --value -- "$SCOPE" 2>/dev/null) || return 1
+  [ -n "$cg" ] || return 0
+  for d in "$CGR$cg" "$CGR/unified$cg"; do
+    if [ -d "$d" ]; then find "$d" -name cgroup.procs -exec cat -- {} + 2>/dev/null; return 0; fi
+  done
+  st=$(uctl --user show -p ActiveState --value -- "$SCOPE" 2>/dev/null) || return 1
+  case $st in active|activating|deactivating|reloading) return 1 ;; esac
+  return 0
 }
-capnames() {   # PID...: sets cn (how many) and cs ("pid=P cmd, ...", at most 10 named)
+capnames() {   # PID...: sets cn (how many) and cs ("pid=P name, ...", at most 10 named): the command NAME only, never
+               # its arguments (they may hold anything, and this goes to the job log)
   local p c
   cn=0; cs=""
   for p in "$@"; do
-    c=$({ tr '\0' ' ' < "/proc/$p/cmdline"; } 2>/dev/null); c=${c% }
-    cn=$((cn + 1)); [ "$cn" -le 10 ] && cs+="${cs:+, }pid=$p $(clean "${c:-?}" 120)"
+    c=$(cat "/proc/$p/comm" 2>/dev/null)
+    cn=$((cn + 1)); [ "$cn" -le 10 ] && cs+="${cs:+, }pid=$p $(clean "${c:-?}" 32)"
   done
   [ "$cn" -le 10 ] || cs+=", and $((cn - 10)) more"
 }
-capwait() {   # TENTHS: look again every 0.1 s until the scope is empty or TENTHS pass; left: the pids still in it
-  local i
-  for ((i = 0; ; i++)); do mapfile -t left < <(cgprocs); [ "${#left[@]}" -gt 0 ] && [ "$i" -lt "$1" ] || return 0; sleep 0.1; done
+capclock() { if [ -n "${EPOCHREALTIME:-}" ]; then ck=${EPOCHREALTIME/[.,]/}; ck=$((10#$ck / 1000)); else ck=$((SECONDS * 1000)); fi; }   # ck: now, ms
+capwait() {   # SECS: look every 0.1 s, by the clock, until the scope is empty or SECS have passed. Sets left (the pids
+              # still in it) and unread (1: the list could not be read; emptiness is then unknown, so all SECS are waited)
+  local t0 out ck
+  capclock; t0=$ck
+  while :; do
+    unread=0; out=$(cgprocs) || unread=1
+    left=(); [ -z "$out" ] || mapfile -t left <<< "$out"
+    [ "$unread" = 0 ] && [ "${#left[@]}" = 0 ] && return 0
+    capclock; [ $((ck - t0)) -lt $(($1 * 1000)) ] || return 0
+    sleep 0.1
+  done
 }
-capstop() {   # CAP: at that cap, while the slot is still ours: name what is left in the scope, TERM, KILL after GRACE
-  local cap=$1 left=() cn cs
+capstop() {   # CAP: while the slot is still ours, end what is left in the job's scope: TERM, then KILL after GRACE. The
+              # signals go to the unit whether or not its list can be read (a kill of an ended unit is harmless); the
+              # list only names what is left, and an unreadable one is said
+  local cap=$1 left=() unread=0 cn cs
   [ -n "$SCOPE" ] || return 0
-  capwait 10   # what timeout's TERM already reached may take a moment to go: only what stays is named
-  [ "${#left[@]}" -gt 0 ] || return 0
-  capnames "${left[@]}"
-  echo "heavy-run: $cap: $cn process(es) of the job outlived its stop (left in its scope $SCOPE): $cs; sent TERM" >&2
-  "$SCTL" --user kill --signal=TERM -- "$SCOPE" 2>/dev/null; capwait $((GRACE * 10))
-  [ "${#left[@]}" -gt 0 ] || return 0
-  capnames "${left[@]}"
-  echo "heavy-run: $cap: KILL to $cn still running ${GRACE}s after TERM: $cs" >&2
-  "$SCTL" --user kill --signal=KILL -- "$SCOPE" 2>/dev/null; capwait 10
-  [ "${#left[@]}" -gt 0 ] || return 0
-  capnames "${left[@]}"
-  echo "heavy-run: $cap: still running after KILL, outside any slot: $cs" >&2
+  capwait 1   # what timeout's TERM already reached may take a moment to go: only what stays is named
+  [ "$unread" = 1 ] || [ "${#left[@]}" -gt 0 ] || return 0
+  if [ "$unread" = 1 ]; then
+    echo "heavy-run: $cap: cannot read what is left in its scope $SCOPE ($(clean "$SCTL" 80) show, or the scope's cgroup, failed); sent TERM anyway" >&2
+  else
+    capnames "${left[@]}"
+    echo "heavy-run: $cap: $cn process(es) of the job outlived its stop (left in its scope $SCOPE): $cs; sent TERM" >&2
+  fi
+  uctl --user kill --signal=TERM -- "$SCOPE" 2>/dev/null; capwait "$GRACE"
+  [ "$unread" = 1 ] || [ "${#left[@]}" -gt 0 ] || return 0
+  if [ "$unread" = 1 ]; then
+    echo "heavy-run: $cap: KILL ${GRACE}s after TERM (what is left still cannot be read)" >&2
+  else
+    capnames "${left[@]}"
+    echo "heavy-run: $cap: KILL to $cn still running ${GRACE}s after TERM: $cs" >&2
+  fi
+  uctl --user kill --signal=KILL -- "$SCOPE" 2>/dev/null; capwait 1
+  [ "$unread" = 1 ] || [ "${#left[@]}" -gt 0 ] || return 0
+  if [ "$unread" = 1 ]; then
+    echo "heavy-run: $cap: cannot tell whether anything outlived KILL (its scope cannot be read)" >&2
+  else
+    capnames "${left[@]}"
+    echo "heavy-run: $cap: still running after KILL, outside any slot: $cs" >&2
+  fi
 }
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
@@ -1123,12 +1192,12 @@ else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- <&0 &
 fi
-jp=$!; stop=0; r=0; spid=""; reaped=0
+jp=$!; stop=0; sigd=0; r=0; spid=""; reaped=0
 # The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the
 # warn is said only here, while the job is still unreaped (so it ran past the mark), never by a process of its own.
 # The sleep is ended and reaped on every way out but SIGKILL of this wrapper (then it ends at the mark, holding no lock).
 # The trap is set before the sleep starts: a signal between the two would otherwise end this wrapper and orphan it.
-trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null; [ -z "$SCOPE" ] || "$SCTL" --user kill --signal=TERM -- "$SCOPE" 2>/dev/null' TERM INT HUP
+trap 'stop=1; sigd=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null; [ -z "$SCOPE" ] || uctl --user kill --signal=TERM -- "$SCOPE" 2>/dev/null' TERM INT HUP
 [ "$SWARN" = 0 ] || { sleep "$SWARN" 9>&- </dev/null & spid=$!; }
 while :; do   # a passed-on signal ends a wait early: wait again for the job's own status
   dp=""
@@ -1147,6 +1216,9 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
   stop=0
 done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
+# A run sent TERM, INT or HUP ends its scope as a cap does (TERM, KILL after the grace, what is left named), while
+# the slot is still ours: a TERM-ignoring process in a group of its own would otherwise outlive the run.
+[ "$sigd" = 0 ] || capstop "signal"
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
   capstop "hold cap"

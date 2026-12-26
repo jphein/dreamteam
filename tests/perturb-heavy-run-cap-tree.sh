@@ -53,15 +53,15 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   cp -p -- "$orig" "$S"
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
-mutant "trap stops no scope"         '; [ -z "$SCOPE" ] || "$SCTL" --user kill --signal=TERM -- "$SCOPE" 2>/dev/null'"'"' TERM INT HUP'   "' TERM INT HUP"
-mutant "nested scope not bound"     'heavy-run-job-*.scope|heavy-run-*.service) BIND=('   'no-such-outer-unit) BIND=('
+mutant "trap stops no scope"         '; [ -z "$SCOPE" ] || uctl --user kill --signal=TERM -- "$SCOPE" 2>/dev/null'"'"' TERM INT HUP'   "' TERM INT HUP"
+mutant "nested scope not bound"     'if [ -n "$ucg" ] && [ "$ucg" = "$selfcg" ]; then'   'if false; then'
 mutant "hold cap: no stop"          '  capstop "hold cap"'                             '  :'
 mutant "small cap: no stop"         '  capstop "--small cap"'                          '  :'
-mutant "job not in its scope"       'JOB=("$SRUN" --user --scope --collect --quiet "${BIND[@]}" --unit="$SCOPE" -- "${JOB[@]}")' ':'
+mutant "job not in its scope"       'JOB=("${SBASE[@]}" --unit="$SCOPE" -- "${UNSET[@]}" "${JOB[@]}")' ':'
 mutant "no scope: runs anyway"      'jobrec 75 "$w_in" 0 "${CMD_IN[@]}"; exit 75'     ':'
 mutant "escapee unnamed"            'echo "heavy-run: $cap: $cn process(es)'          'true "heavy-run: $cap: $cn process(es)'
 mutant "no KILL"                    '--signal=KILL'                                    '--signal=TERM'
-mutant "KILL unsaid"                'echo "heavy-run: $cap: KILL'                      'true "heavy-run: $cap: KILL'
+mutant "KILL unsaid"                'echo "heavy-run: $cap: KILL to'                   'true "heavy-run: $cap: KILL to'
 mutant "survivor unsaid"            'echo "heavy-run: $cap: still running'             'true "heavy-run: $cap: still running'
 mutant "grace ignored"              'GRACE=${HEAVY_RUN_CAP_GRACE:-30}'                 'GRACE=${HEAVY_RUN_CAP_GRACE_X:-30}'
 mutant "grace default not 30"       'GRACE=${HEAVY_RUN_CAP_GRACE:-30}'                 'GRACE=${HEAVY_RUN_CAP_GRACE:-300}'
@@ -70,5 +70,18 @@ mutant "small cap named as hold"    'capstop "--small cap"'                     
 mutant "in-unit marker passed on"   'unset HEAVY_RUN_IN_UNIT'                          ':'
 mutant "in-unit marker trusted"     '[[ "$(cat /proc/self/cgroup 2>/dev/null)" == */"$INUNIT" ]]' 'true'
 mutant "detach sets no marker"      '; envs+=(-E "HEAVY_RUN_IN_UNIT=$unit.service")'  ''
+# review round 1
+mutant "argv expanded by the scope"  ' --expand-environment=no "${SPROPS[@]}")'      ' "${SPROPS[@]}")'
+mutant "unreadable list: nothing sent" 'out=$(cgprocs) || unread=1'                  'out=$(cgprocs) || true'
+mutant "child cgroups not read"     'find "$d" -name cgroup.procs -exec cat -- {} + 2>/dev/null'   'cat -- "$d/cgroup.procs" 2>/dev/null'
+mutant "arguments named"            'c=$(cat "/proc/$p/comm" 2>/dev/null)'             'c=$({ tr '"'"'\0'"'"' '"'"' '"'"' < "/proc/$p/cmdline"; } 2>/dev/null)'
+mutant "signal: no KILL after TERM" '[ "$sigd" = 0 ] || capstop "signal"'             ':'
+mutant "any caller unit binds"      'if [ -n "$ucg" ] && [ "$ucg" = "$selfcg" ]; then'   'if :; then'
+mutant "no slice inherit"           'SPROPS=(--slice-inherit --property='              'SPROPS=(--property='
+mutant "no memory cap carried"      '[[ "$umh" =~ ^[0-9]+$ ]] && SPROPS+=(--property="MemoryHigh=$umh")'   ':'
+mutant "infinity carried as a cap"  '[[ "$umm" =~ ^[0-9]+$ ]] && SPROPS+=(--property="MemoryMax=$umm")'   '[ -n "$umm" ] && SPROPS+=(--property="MemoryMax=$umm")'
+mutant "no runtime dir default"     'if [ -d "$xrd" ] && [ -O "$xrd" ]; then UENV='   'if false; then UENV='
+mutant "the job gets the runtime dir" '-- "${UNSET[@]}" "${JOB[@]}")'                 '-- "${JOB[@]}")'
+mutant "refusal gives no cause"     'failed: $(clean "$(printf '"'"'%s'"'"' "$perr" | head -n 3 | tr '"'"'\n'"'"' '"'"' '"'"')" 240))'   'failed)'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
