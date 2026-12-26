@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # heavy-run.sh: a cap ends the job's whole tree through the job's own systemd scope (THE JOB'S SCOPE in its header;
-# friction 2026-12-25 21:17; the rule is Sen's: exact membership, never a process group, session or pattern). Both caps
+# friction 2026-12-25 21:17; the rule: exact membership, never a process group, session or pattern). Both caps
 # run the job under `timeout -k 30 N`, which signals only its own process group: a child that took a group of its own
 # (a nested timeout, setsid) or was orphaned to the user manager outlived the stop. A capped job now runs in a scope of
 # its own; at either cap (the hold cap of a heavy job, the 900 s cap of a --small job) every process left in that scope
