@@ -15,8 +15,8 @@
 #   lane-registry.sh list [--all]    this host's records, one tab-separated line each (name, parked, sid, cwd, model)
 #   lane-registry.sh get <name>      one record as it is stored
 #   lane-registry.sh forget <name>   remove a record (and its settings sidecar <name>.settings, lane-launch-lib.sh)
-#   lane-registry.sh alive <name>    exit 0 only when that lane's tmux session exists AND a Claude process runs in
-#                                    one of its panes; 1 otherwise. THE instrument for "is this lane there": a
+#   lane-registry.sh alive <name>    exit 0 only when the lane's recorded pane= holds an interactive Claude, or its
+#                                    tmux session exists AND a Claude process runs in one of its panes; 1 otherwise. THE instrument for "is this lane there": a
 #                                    mailbox, a socket or a session name alone never answers it
 #   lane-registry.sh trust           exit 0 only when the registry dir and every directory above it can be believed
 #   lane-registry.sh check           CHECK lane-liveness[-<host>]: every registered, unparked lane of this host is
@@ -236,9 +236,13 @@ scoped() {
   done < "$root/$UNDER_PID/cgroup"
   return 1
 }
-# alive <name>: the tmux session of that exact name exists and a Claude process runs under one of its panes
+# alive <name>: the lane's recorded pane (when read_record read this lane) holds an interactive Claude, or the tmux
+# session of that exact name exists and a Claude process runs under one of its panes
 alive() {
   local pids
+  # (friction row 2026-12-08 09:04) a lane that lives in ANOTHER lane's tmux session has no session of its own name:
+  # its record's pane= (read_record, for this lane only) answers first, and only an interactive Claude counts there
+  if [ "${R_name:-}" = "$1" ] && [ -n "${R_pane:-}" ] && pane_live "$R_pane"; then return 0; fi
   tm has-session -t "=$1" 2>/dev/null || return 1
   pids=$(tm list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ') || return 1
   [ -n "${pids// /}" ] || return 1
@@ -416,6 +420,7 @@ except Exception:
     trust_dir --create ;;
   alive)
     [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
+    read_record "$1" 2>/dev/null || { R_name=""; R_pane=""; }   # no record, or a refused one: the session name alone
     alive "$1" ;;
   check)
     [ "$#" -eq 0 ] || usage
