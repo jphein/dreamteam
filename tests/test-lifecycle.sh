@@ -6,6 +6,12 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
+# The HANDOFF rotation compact-guard.sh launches on PreCompact: a fixture host (its overlay never exists, so the shipped
+# config's empty lane list applies), a temp lane registry and a temp log; never this host's overlay or real state
+# (tests/test-compact-guard-hermetic.sh runs this suite standalone on a lane host's shape to prove it).
+export DREAMTEAM_HOST=dreamteam-test DREAMTEAM_LANE_REGISTRY="$TMP/lane-registry" DREAMTEAM_HANDOFF_ROTATE_LOG="$TMP/handoff-rotation.log"
+# and no seam inherited from the caller reaches it (xreview #556 r1 item 7): a config, a registry log, the tests-only pauses and trace
+export DREAMTEAM_LANE_REGISTRY_LOG="$TMP/lane-registry.log"; unset DREAMTEAM_CONFIG DREAMTEAM_HANDOFF_ROTATE_PAUSE DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT DREAMTEAM_HANDOFF_ROTATE_TRACE
 
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
@@ -258,12 +264,24 @@ SNAP="$TMP/state/HANDOFF-auto.md"
 [ -f "$SNAP" ] && ok "PreCompact wrote HANDOFF-auto.md" || bad "HANDOFF-auto.md missing"
 grep -q "trigger: auto" "$SNAP" && ok "snapshot records trigger" || bad "snapshot trigger"
 grep -q "team-lead" "$SNAP" && ok "snapshot contains roster" || bad "snapshot roster"
-grep -q "^branch: " "$SNAP" && ok "snapshot contains git branch" || bad "snapshot git branch"
+grep -q "^## Git$" "$SNAP" && ok "snapshot has its Git section (its content is checked against a fixture repo below)" || bad "snapshot Git section missing"
 grep -q "Post-compaction first actions" "$SNAP" && ok "snapshot has recovery checklist" || bad "snapshot checklist"
 
 # compact-guard: PostCompact re-arms with roster + snapshot pointer
 OUT=$(echo '{"hook_event_name":"PostCompact"}' | run_cg)
 case "$OUT" in *COMPACTED*"team-lead(lead)"*HANDOFF-auto.md*) ok "PostCompact re-injects roster + snapshot path";; *) bad "PostCompact re-arm ($OUT)";; esac
+
+# compact-guard's Git section, hermetic (Flow fcb2df4f): the checkout this suite runs from may be a git-archive copy
+# (every gate's shape: not a repo) or sit on any branch, so the branch is read from a fixture repo the test owns, by
+# its exact name; "^branch: " alone would also pass an EMPTY branch (a detached HEAD writes "branch: " and nothing).
+snap_git() {  # <cwd>: PreCompact there; prints the Git section's first line ("branch: <x>" or "(not a git repo)")
+  echo '{"hook_event_name":"PreCompact","trigger":"auto","cwd":"'"$1"'"}' | run_cg > /dev/null 2>&1
+  awk '/^## Git$/ {getline; print; exit}' "$TMP/state/HANDOFF-auto.md"
+}
+mkdir -p "$TMP/gitfix/norepo"; GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b lifecycle-fixture "$TMP/gitfix/repo"
+[ "$(snap_git "$TMP/gitfix/repo")" = "branch: lifecycle-fixture" ] && ok "snapshot names the cwd repo's branch exactly (fixture repo on lifecycle-fixture)" || bad "snapshot branch of the fixture repo: [$(snap_git "$TMP/gitfix/repo")]"
+g=$(snap_git "$TMP/gitfix/norepo"); [ "$g" = "(not a git repo)" ] && ! grep -q "^branch:" "$TMP/state/HANDOFF-auto.md" \
+  && ok "a cwd that is not a repo: the snapshot says (not a git repo) and writes no branch line" || bad "snapshot for a non-repo cwd: [$g]"
 
 # subagent-statusline: rich, partial (single field), empty
 OUT=$(echo '{"name":"lucid","status":"active","model":{"display_name":"Opus 4.8"}}' | bash "$ROOT/scripts/subagent-statusline.sh")

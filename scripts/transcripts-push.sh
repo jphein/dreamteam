@@ -63,9 +63,12 @@
 #   append-only file, but a transcript that is rewritten (a compaction) fails its check and is sent whole;
 #   --inplace leaves a half-written transcript under its real name when a pass stops, and rsync refuses it
 #   beside --partial-dir. A partial is at most one per transcript and at most TRANSCRIPTS_MAX_MB.
-# Environment: TRANSCRIPTS_SRC (default ~/.claude/projects), TRANSCRIPTS_MOUNT, TRANSCRIPTS_MAX_MB (300),
-#   TRANSCRIPTS_MIN_FREE_GB (15), TRANSCRIPTS_DEST_TIMEOUT (60), TRANSCRIPTS_QUIET_S (120), TRANSCRIPTS_PASS_BUDGET_S (360), TRANSCRIPTS_BATCH_MB (32), TRANSCRIPTS_PARTIAL_DIR (a remote destination only). Test seams: TRANSCRIPTS_MOUNTPOINT_CMD,
-#   TRANSCRIPTS_SSH. State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/transcripts-push.{dest,cut,lock}.
+#   That holds for the SHARE. For a destination read in place on an NVMe (familiar's ~/.claude/projects), the
+#   whole-file rewrite is the cost: TRANSCRIPTS_APPEND=1 switches to --append (see APPEND MODE below).
+# Environment: TRANSCRIPTS_SRC (default ~/.claude/projects), TRANSCRIPTS_MOUNT, TRANSCRIPTS_APPEND (0; 1 = append mode),
+#   TRANSCRIPTS_VERIFY_H (24; append mode: hours between verify cycles, 0 = never), TRANSCRIPTS_VERIFY_CHUNK_MB (2048), TRANSCRIPTS_VERIFY_CHUNK_S (1200), TRANSCRIPTS_MAX_MB (300; append mode 999999),
+#   TRANSCRIPTS_MIN_FREE_GB (15), TRANSCRIPTS_DEST_TIMEOUT (60), TRANSCRIPTS_QUIET_S (120; append mode 0), TRANSCRIPTS_PASS_BUDGET_S (360), TRANSCRIPTS_BATCH_MB (32), TRANSCRIPTS_PARTIAL_DIR (a remote destination only), TRANSCRIPTS_ORIGIN (syncthing; off = send other hosts' too). Test seams: TRANSCRIPTS_MOUNTPOINT_CMD,
+#   TRANSCRIPTS_SSH, TRANSCRIPTS_CLOCK_CMD, TRANSCRIPTS_ST_CONFIG, TRANSCRIPTS_ST_API (scripts/lib/st_origin.py). State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/transcripts-push.{dest,cut,lock}.
 # Exit: 0 line published (any status) / init done · 1 line not published · 22 bad arguments · 75 lock held.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -85,7 +88,25 @@ umask 077
 # (TimeoutStartSec=45min = 2700 s, +60 s), so the master of a killed run still ends by itself; a leftover run dir is
 # reclaimed only after the master's sleep is long gone (50 min > 2760 s).
 MUX_SLEEP_S=2760; MUX_STALE_MIN=50; MUX_NS=dreamteam-transcripts-push-mux
-MUX=(); MUXE=""; MUXSPENT=0
+MUX=(); MUXE=""; MUXSPENT=0; CLOCKBAD=0
+# the pass clock in whole seconds: $SECONDS, or what TRANSCRIPTS_CLOCK_CMD prints (a test seam: the suite drives the
+# budget decision without wall time, which flaked under gate load, Flow fcc171b1)
+# A clock that does not ANSWER fails CLOSED (xreview PR 621 r1-r2): a clock command that exits non-zero, outlives
+# TRANSCRIPTS_CLOCK_SECS (5), leaves a child holding its output past that bound, or prints anything but a whole
+# number makes pass_now print nothing and return 1; one such reading at the setup latches the budget as spent
+# (CLOCKBAD) for the whole pass, and one in the batch loop ends it (the first batch always runs).
+# A clock that answers WRONGLY is not caught: a seam printing a constant, or running backwards, overrides the
+# budget. It is a test seam only; production never sets TRANSCRIPTS_CLOCK_CMD (unset or empty = $SECONDS).
+pass_now() {
+  local v cs
+  if [ -z "${TRANSCRIPTS_CLOCK_CMD:-}" ]; then printf '%s\n' "$SECONDS"; return 0; fi
+  cs="${TRANSCRIPTS_CLOCK_SECS:-5}"; [[ "$cs" =~ ^[1-9][0-9]{0,2}$ ]] || cs=5
+  # the output is read through a bounded cat: a child of the clock that keeps the pipe open is not waited for; the
+  # clock gets no lock fd (9), so a child it leaves behind never holds the run's lock against the next pass
+  v=$(timeout -k 1 "$cs" "$TRANSCRIPTS_CLOCK_CMD" </dev/null 2>/dev/null 9>&- | timeout -k 1 "$cs" cat) || return 1
+  [[ "$v" =~ ^[0-9]{1,12}$ ]] || return 1
+  printf '%s\n' "$((10#$v))"
+}
 # rssh <secs> <host> <remote command words…>: ONE ssh call, bounded. A call that rides the master is bounded first by
 # MUX_CLIENT_SECS (30, never above <secs>): ConnectTimeout does not cover the mux protocol, so a master that answered
 # -O check and then wedges would hold a client forever. On a timeout or an ssh failure (124, 137, 255) the call is
@@ -196,18 +217,90 @@ case "$DEST" in
     rhost="${DEST%%:*}"; rpath="${DEST#*:}"
     BOX="$rhost"; trap 'mux_close' EXIT
     # the time the master takes to open (or to fail) is NOT part of the pass budget: MUXSPENT is taken off the clock
-    mx0=$SECONDS
+    mx0=$(pass_now) || mx0=""
     mux_open "${XDG_RUNTIME_DIR:-$HOME/.cache}" || echo "transcripts-push: no shared ssh master this run; each ssh call logs in on its own" >&2
-    MUXSPENT=$(( SECONDS - mx0 ))
+    mx1=$(pass_now) || mx1=""
+    # a failed clock reading takes nothing off and latches the budget as spent for the pass (xreview PR 621 r2 #2):
+    # a clock that fails here and then recovers does not reopen it
+    if [ -n "$mx0" ] && [ -n "$mx1" ]; then MUXSPENT=$(( mx1 - mx0 )); else MUXSPENT=0; CLOCKBAD=1; fi
     rssh 60 "$rhost" test -d "$rpath" -a -w "$rpath" >/dev/null 2>&1 \
       || { check_line "$CHECK" fail "destination $DEST unreachable or not a writable directory" "$OWNER"; exit $?; }
     ;;
 esac
 
-MAXMB="${TRANSCRIPTS_MAX_MB:-300}"; MINGB="${TRANSCRIPTS_MIN_FREE_GB:-15}"
+# APPEND MODE (TRANSCRIPTS_APPEND=1; NVMe endurance, Sen 2026-12-16 07:48): for a destination that is a host's live
+# ~/.claude/projects (familiar's, read in place by the palace miner) instead of the share. An append pass runs rsync
+# --append: a transcript that grew gets ONLY its new tail written, at its end, where the default mode (like Syncthing)
+# writes a whole new copy of the file and renames it over the old one on every update (measured on familiar
+# 2026-12-16: one 435 MB transcript rewritten 7 times in 10 min, 3.05 GB). What changes with it, and why:
+#   - no --partial-dir and no --no-whole-file (rsync refuses --partial-dir beside --inplace, which --append implies);
+#     the partial directory is not created by an append pass. A pass that stops mid-file leaves the file at its real
+#     name, shorter than the source and possibly ending inside a record; the next pass appends the rest. A reader of
+#     a live transcript already meets a last record still being written (the host's own sessions write in place too).
+#   - --append, NOT --append-verify (xreview #474 r2): an append pass only ever adds bytes at the end of a file; it
+#     never rewrites a byte a reader may already have read. --append-verify, on a failed whole-file check, resends the
+#     file IN PLACE under a reader (and a resend stopped halfway leaves a copy that is no prefix of its source); it
+#     also reads both whole files every time a file grows. So an append pass trusts what is there, and the verify
+#     pass below is the ONE repair, and it repairs by rename.
+#   - an append pass skips a file at the destination that is the SAME SIZE OR LONGER (rsync's --append rule) and does
+#     not check that the bytes already there are the source's. Claude Code appends to a transcript, compactions
+#     included (measured 2026-12-16: a transcript past 40 compactions still begins with its first day's records), but
+#     a rewrite, a cut, or a copy written by something else would stay wrong until:
+#   - THE VERIFY CYCLE (xreview #474 r1-r3): every TRANSCRIPTS_VERIFY_H hours (24; 0 = never) a cycle checks every
+#     transcript of the list against its destination copy with --checksum, the default mode's copy: a copy whose whole
+#     content differs (same size, longer, shorter or a wrong start) is replaced by a complete new copy, renamed over
+#     the old one, so a reader sees the old file or the new one, never a mix. It reads files on both ends (reads, not
+#     writes) and writes only the ones that differ. It needs the partial directory (on a host's live ~/.claude, point
+#     TRANSCRIPTS_PARTIAL_DIR outside the synced tree, on the same filesystem). A cycle never stops the appends: each
+#     pass first appends as always, then checks ONE CHUNK, the next files by name (C order) after a saved cursor
+#     (transcripts-push.verify-cursor) up to TRANSCRIPTS_VERIFY_CHUNK_MB (2048; at least one file), in one rsync. A
+#     chunk that rsync finished (exit 0, or 24: a file that vanished at the source has nothing left to check) moves
+#     the cursor past it. A chunk is bounded by TRANSCRIPTS_VERIFY_CHUNK_S (1200 s, inside the unit's 45 min), and it
+#     gets AT MOST TWO TRIES a cycle (xreview r4): the first failure (an rsync error or the time bound) keeps the
+#     cursor and the next pass checks it again (transcripts-push.verify-retry names it); a second failure of the chunk
+#     that starts at that name moves the cursor past it, and the line names it as not checked this cycle. So a cycle
+#     always ends: no file, slow or failing, holds it. A chunk runs after the appends WHATEVER they returned, unless
+#     the destination was out of reach (rsync 10, 12, 30, 35, 255: said in the line); its partial directory is made
+#     there, after the appends, so a failure of it never keeps them from running. The chunk list is built whole and
+#     counted before use: a sort or a write that failed makes no progress (said). A name that appears at or before the
+#     cursor during a cycle waits for the next cycle: a cycle is not a snapshot. When no file is left after the cursor
+#     the cycle is complete: its time goes to transcripts-push.verified and the cursor is removed. A file over the cap
+#     or held back as still being written is not in the list (it is named in the line) and does not hold the cycle
+#     up. A cursor or stamp that cannot be written, or a cursor that cannot be removed, is said in the line (warn).
+#     None of the three state files is ever followed as a symlink:
+#     a state path that is not a plain file reads as absent and is replaced by a rename. The interval is nominal, not
+#     a bound on how long a wrong copy can stay: a cycle takes as many passes as it has chunks.
+#   - the 300 MB cap is lifted (default 999999 MB): the cap kept a large transcript from being copied whole every
+#     ten minutes; appending its tail costs what the tail costs. TRANSCRIPTS_MAX_MB still sets a cap when given.
+#   - the quiet period defaults to 0 s: a session that writes more often than every 120 s would otherwise never be
+#     sent while it runs, and a cut record is completed by the next pass. TRANSCRIPTS_QUIET_S still applies when given.
+#   TRANSCRIPTS_VERIFY_H is a whole number without a leading zero (bash arithmetic reads 010 as octal 8).
+# Any value other than 0, 1 or unset (empty included) is a fail line, never a guess.
+APPEND="${TRANSCRIPTS_APPEND-0}"
+case "$APPEND" in 0|1) ;; *) check_line "$CHECK" fail "TRANSCRIPTS_APPEND must be 0 or 1 (got '$APPEND')" "$OWNER"; exit $? ;; esac
+ORIGIN="${TRANSCRIPTS_ORIGIN-syncthing}"
+case "$ORIGIN" in syncthing|off) ;; *) check_line "$CHECK" fail "TRANSCRIPTS_ORIGIN must be syncthing or off (got '$ORIGIN')" "$OWNER"; exit $? ;; esac
+# the origin phase's budget, checked as text before any arithmetic (xreview r3 on 498): bash arithmetic on a raw value
+# evaluates names and subscripts, and an expansion error there skipped the whole filter block (every transcript sent)
+OBUDGET="${TRANSCRIPTS_ORIGIN_BUDGET_S:-300}"
+if ! [[ "$OBUDGET" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$OBUDGET" -gt 86400 ]; then
+  check_line "$CHECK" fail "TRANSCRIPTS_ORIGIN_BUDGET_S must be whole seconds from 1 to 86400" "$OWNER"; exit $?
+fi
+DEFMAX=300; DEFQUIET=120; [ "$APPEND" = 1 ] && { DEFMAX=999999; DEFQUIET=0; }
+VERIFYH="${TRANSCRIPTS_VERIFY_H-24}"; VCHUNK="${TRANSCRIPTS_VERIFY_CHUNK_MB-2048}"; VCHUNKS="${TRANSCRIPTS_VERIFY_CHUNK_S-1200}"; VERIFY=0
+VSTAMP="$STATE/transcripts-push.verified"; VCUR="$STATE/transcripts-push.verify-cursor"; VRETRY="$STATE/transcripts-push.verify-retry"
+[[ "$VERIFYH" =~ ^(0|[1-9][0-9]{0,3})$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_VERIFY_H must be a whole number of hours, 0-9999, no leading zero (got '$VERIFYH')" "$OWNER"; exit $?; }
+[[ "$VCHUNK" =~ ^(0|[1-9][0-9]{0,5})$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_VERIFY_CHUNK_MB must be a whole number of MB, 0-999999, no leading zero (got '$VCHUNK')" "$OWNER"; exit $?; }
+[[ "$VCHUNKS" =~ ^[1-9][0-9]{0,3}$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_VERIFY_CHUNK_S must be a whole number of seconds, 1-9999, no leading zero (got '$VCHUNKS')" "$OWNER"; exit $?; }
+plainstate() { [ -f "$1" ] && [ ! -L "$1" ]; }   # a state file that is really one (a symlink, even to a file, is not)
+if [ "$APPEND" = 1 ] && [ "$VERIFYH" -gt 0 ]; then
+  # a chunk is due while a cycle is under way (a cursor), when there is no stamp, or when the stamp is older than VERIFYH
+  if plainstate "$VCUR" || ! plainstate "$VSTAMP" || [ -n "$(find "$VSTAMP" -maxdepth 0 -mmin +$(( VERIFYH * 60 )) 2>/dev/null)" ]; then VERIFY=1; fi
+fi
+MAXMB="${TRANSCRIPTS_MAX_MB:-$DEFMAX}"; MINGB="${TRANSCRIPTS_MIN_FREE_GB:-15}"
 [[ "$MAXMB" =~ ^[0-9]{1,6}$ ]] && [ "$MAXMB" -ge 1 ] || { check_line "$CHECK" fail "TRANSCRIPTS_MAX_MB must be a whole number of MB, 1-999999 (got '$MAXMB')" "$OWNER"; exit $?; }
 [[ "$MINGB" =~ ^[0-9]{1,6}$ ]] || { check_line "$CHECK" fail "TRANSCRIPTS_MIN_FREE_GB must be a whole number of GB (got '$MINGB')" "$OWNER"; exit $?; }
-QUIET="${TRANSCRIPTS_QUIET_S:-120}"
+QUIET="${TRANSCRIPTS_QUIET_S:-$DEFQUIET}"
 [[ "$QUIET" =~ ^[0-9]{1,5}$ ]] && [ "$QUIET" -le 86400 ] || { check_line "$CHECK" fail "TRANSCRIPTS_QUIET_S must be a whole number of seconds, 0-86400 (got '$QUIET')" "$OWNER"; exit $?; }
 BUDGET="${TRANSCRIPTS_PASS_BUDGET_S:-360}"; BATCHMB="${TRANSCRIPTS_BATCH_MB:-32}"
 [[ "$BUDGET" =~ ^[0-9]{1,5}$ ]] && [ "$BUDGET" -ge 1 ] || { check_line "$CHECK" fail "TRANSCRIPTS_PASS_BUDGET_S must be a whole number of seconds, 1-99999 (got '$BUDGET')" "$OWNER"; exit $?; }
@@ -246,7 +339,12 @@ case "$DEST" in
       fi ;;
 esac
 case "$PDIR/" in "$DPATH"/*) check_line "$CHECK" fail "the partial directory would be inside the destination" "$OWNER"; exit $? ;; esac
-at_dest mkdir -p -- "$PDIR" >/dev/null 2>&1 || { check_line "$CHECK" fail "cannot create the partial directory for $DEST" "$OWNER"; exit $?; }
+# the copy's own flags: the default mode keeps a stopped copy in the partial directory; an append pass needs none
+# (a verify chunk, which does, has its own rsync below)
+if [ "$APPEND" = 1 ]; then CPFLAGS=(--append); else CPFLAGS=(--partial-dir="$PDIR" --no-whole-file); fi
+if [ "$APPEND" = 0 ]; then   # a verify chunk makes its own, after the appends (it must never keep them from running)
+  at_dest mkdir -p -- "$PDIR" >/dev/null 2>&1 || { check_line "$CHECK" fail "cannot create the partial directory for $DEST" "$OWNER"; exit $?; }
+fi
 # 1. the sweep: before the free-space check, because it is what frees the space. find does not follow symlinks;
 #    -type f keeps directories and symlinks of that name; the name pattern is rsync's temp name for a transcript.
 #    A sweep that did not finish is said in the line and makes it a warn.
@@ -281,15 +379,56 @@ trap 'rm -f -- "$list" "$big" "$rout" "$act"; mux_close' EXIT
 KMAX=$(( MAXMB * 1024 )); QT=(); [ "$QUIET" -eq 0 ] || QT=(! -newermt "$QUIET seconds ago")
 if ! ( cd "$SRC" && find . -type f -name '*.jsonl' -newer "$CUT" "${QT[@]}" ! -size +"${KMAX}"k -printf '%s %P\0' ) > "$list" 2>/dev/null \
    || ! ( cd "$SRC" && find . -type f -name '*.jsonl' -newer "$CUT" "${QT[@]}" -size +"${KMAX}"k -printf '%s %P\0' ) > "$big" 2>/dev/null \
-   || ! ( cd "$SRC" && { [ "$QUIET" -eq 0 ] || find . -type f -name '*.jsonl' -newer "$CUT" -newermt "$QUIET seconds ago" -printf '%P\0'; } ) > "$act" 2>/dev/null; then
+   || ! ( cd "$SRC" && { [ "$QUIET" -eq 0 ] || find . -type f -name '*.jsonl' -newer "$CUT" -newermt "$QUIET seconds ago" -printf '0 %P\0'; } ) > "$act" 2>/dev/null; then
   check_line "$CHECK" fail "the walk of the source was incomplete" "$OWNER"; exit $?
+fi
+# 4. THIS HOST'S OWN TRANSCRIPTS ONLY (Flow row fa1cd859, Sen 2026-12-18 13:4x). ~/.claude syncs between the hosts, so
+#    the source also holds every other host's transcripts; each host used to send those copies too (the share held
+#    every transcript once per host, 1.04 GB a day of copies). scripts/lib/st_origin.py keeps a file only when
+#    Syncthing's global record says this device last modified it AND every version counter is this device's: the
+#    rule of claude-config#302 (stignore-live, origin_is_me), so the two tools agree on what "own session" means.
+#    Unknown is not sent: a file Syncthing has not scanned yet (asked again next pass), a failed lookup, no version
+#    vector or of the wrong shape; a session resumed on another host (a mixed vector) is nobody's. The API unusable
+#    (status down, EVERY file lookup failing, or the phase past its deadline): nothing sent, a warn. Some lookups
+#    failing (403, 5xx, timeout; not a 404): those files are not sent and the pass is a warn that counts them.
+#    The phase has one deadline for its three calls: TRANSCRIPTS_ORIGIN_BUDGET_S (default 300) from here.
+#    No Syncthing on the host, or a source in no Syncthing folder: nothing can have been received, all are kept
+#    (the first adds nothing to the line, so a host without Syncthing reads as before; the second is said).
+#    TRANSCRIPTS_ORIGIN=off turns the filter off (said in the line).
+ORG=""; OWARN=""
+if [ "$ORIGIN" = off ]; then
+  ORG="; origin filter off (TRANSCRIPTS_ORIGIN=off): every transcript here was sent, other hosts' included"
+else
+  osum="$(mktemp "$STATE/.transcripts-push.osum.XXXXXX")" && ofil="$(mktemp "$STATE/.transcripts-push.ofil.XXXXXX")" \
+    || { rm -f -- "${osum:-}"; check_line "$CHECK" fail "cannot create a temp file" "$OWNER"; exit $?; }
+  trap 'rm -f -- "$list" "$big" "$rout" "$act" "$osum" "$ofil"; mux_close' EXIT
+  ofor=0; ounk=0; ofl=0; omode=""
+  odl=$(( $(date +%s) + OBUDGET ))
+  for ol in "$list" "$big" "$act"; do
+    if ! TRANSCRIPTS_ORIGIN_DEADLINE="$odl" python3 -I "$ROOT/scripts/lib/st_origin.py" --src "$SRC" --summary "$osum" \
+         < "$ol" > "$ofil" 2>/dev/null \
+       || ! read -r omode okept of ou ofa owhy < "$osum" || ! cat -- "$ofil" > "$ol"; then
+      check_line "$CHECK" fail "the origin filter (scripts/lib/st_origin.py) did not finish: nothing sent this pass" "$OWNER"; exit $?
+    fi
+    of=${of#foreign=}; ou=${ou#unknown=}; ofa=${ofa#failed=}; omode=${omode#mode=}
+    [[ "$of" =~ ^[0-9]+$ && "$ou" =~ ^[0-9]+$ && "$ofa" =~ ^[0-9]+$ ]] || { check_line "$CHECK" fail "the origin filter gave an unreadable summary: nothing sent this pass" "$OWNER"; exit $?; }
+    ofor=$((ofor + of)); ounk=$((ounk + ou)); ofl=$((ofl + ofa))
+    if [ "$omode" = error ]; then
+      check_line "$CHECK" warn "the Syncthing API could not tell this host's transcripts from received ones (${owhy#why=}): nothing sent this pass (unknown = not sent)$SW$SWBAD" "$OWNER"; exit $?
+    fi
+  done
+  case "$omode" in
+    nofolder) ORG="; $SRC is in no Syncthing folder: every transcript here is its own" ;;
+  esac
+  [ $((ofor + ounk)) -eq 0 ] || ORG="$ORG; not sent by the origin rule: $ofor from other hosts, $ounk not known to Syncthing yet"
+  [ "$ofl" -eq 0 ] || { OWARN=1; ORG="$ORG; $ofl Syncthing lookups failed (403/5xx/timeout): those files not sent"; }
 fi
 # a name as one safe word: plain when it is plain, shell-quoted (one line, nothing lost) when it is not
 enc() { case "$1" in *[!A-Za-z0-9._/-]*) printf '%q' "$1" ;; *) printf '%s' "$1" ;; esac; }
 mb() { echo $(( ($1 + 524288) / 1048576 )); }
 nover=0; NAMES=""; nlate=0; LNAMES=""; nact=0; ANAMES=""
 while IFS= read -r -d '' rec; do nover=$((nover + 1)); NAMES="$NAMES${NAMES:+, }$(enc "${rec#* }") ($(mb "${rec%% *}") MB)"; done < <(sort -z -rn "$big")
-while IFS= read -r -d '' rec; do nact=$((nact + 1)); ANAMES="$ANAMES${ANAMES:+, }$(enc "$rec")"; done < <(sort -z "$act")
+while IFS= read -r -d '' rec; do nact=$((nact + 1)); ANAMES="$ANAMES${ANAMES:+, }$(enc "${rec#* }")"; done < <(sort -z "$act")
 n=$(tr -cd '\0' < "$list" | wc -c) && [[ "$n" =~ ^[0-9]+$ ]] || { check_line "$CHECK" fail "cannot count the list" "$OWNER"; exit $?; }
 
 # 4. the copy.
@@ -311,7 +450,10 @@ rc=0; sent=0; left=0; vanished=0; batch="$act"; declare -A given=()
 mapfile -d '' -t RECS < <(sort -z -n "$list")
 i=0; started=0
 while [ "$i" -lt "${#RECS[@]}" ]; do
-  if [ "$started" -gt 0 ] && [ $(( SECONDS - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
+  if [ "$started" -gt 0 ]; then
+    now=$(pass_now) || now=""   # no reading = the budget is spent (fail closed)
+    if [ "$CLOCKBAD" = 1 ] || [ -z "$now" ] || [ $(( now - MUXSPENT )) -ge "$BUDGET" ]; then left=$(( ${#RECS[@]} - i )); break; fi
+  fi
   : > "$batch"; bsz=0
   while [ "$i" -lt "${#RECS[@]}" ]; do
     rec=${RECS[$i]}; i=$((i + 1)); printf '%s\0' "${rec#* }" >> "$batch"; given["${rec#* }"]=1; bsz=$(( bsz + ${rec%% *} ))
@@ -319,7 +461,7 @@ while [ "$i" -lt "${#RECS[@]}" ]; do
   done
   prev=""   # the finished-transfer lines of a failed first attempt: they count, the retry only finishes the rest
   for attempt in 1 2; do
-    rsync -a --no-owner --no-group --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
+    rsync -a --no-owner --no-group "${CPFLAGS[@]}" --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$batch" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; brc=$?
     # a batch that rode a wedged master ends by rsync's own I/O timeout (30, 35) or an ssh failure (255): once more
     # without the mux, which is dropped for the rest of the pass (this loop runs in the main shell)
     if [ "$attempt" = 1 ] && [ -n "$MUXE" ] && { [ "$brc" = 30 ] || [ "$brc" = 35 ] || [ "$brc" = 255 ]; }; then
@@ -348,8 +490,88 @@ LEFT=""; [ "$left" -eq 0 ] || LEFT="; $left not started, left for the next pass 
 BIG=""; [ "$nover" -eq 0 ] || BIG="; $nover over $MAXMB MB not copied (token item): $NAMES"
 [ "$nlate" -eq 0 ] || BIG="$BIG; $nlate grew past $MAXMB MB during the pass, not copied in full: $LNAMES"
 ACT=""; [ "$nact" -eq 0 ] || ACT="; $nact still being written, left for the next pass: $ANAMES"
+# THE VERIFY CYCLE (see APPEND MODE): after the appends, one chunk, only when the appends did not fail
+VLINE=""; VWARN=""
+publish_state() {   # publish_state <path> <content>: a new file renamed over <path> (never follows what is there)
+  local t; t=$(mktemp "$STATE/.transcripts-push.vstate.XXXXXX") && printf '%s' "$2" > "$t" && mv -fT -- "$t" "$1" 2>/dev/null && return 0
+  rm -f -- "${t:-}"; return 1
+}
+clear_retry() {   # the retry marker names one chunk; it goes when that chunk is done with, and one that stays is said
+  rm -f -- "$VRETRY" 2>/dev/null
+  if [ -e "$VRETRY" ] || [ -L "$VRETRY" ]; then VWARN="$VWARN; verify: the retry marker could not be removed ($VRETRY)"; fi
+}
+verify_chunk() {
+  local LC_ALL=C cur="" rec p sz vb=0 taken=0 rest=0 full=0 firstp="" lastp="" vrc vsent chunkf sorted nrec=0 wbad=0 retry=""
+  if plainstate "$VCUR"; then IFS= read -r -d '' cur < "$VCUR" || true; fi   # the whole file is the path (no NUL in it)
+  if plainstate "$VRETRY"; then IFS= read -r -d '' retry < "$VRETRY" || true; fi
+  at_dest mkdir -p -- "$PDIR" >/dev/null 2>&1 || { VWARN="; verify: cannot create the partial directory for $DEST, chunk not checked"; return; }
+  chunkf=$(mktemp "$STATE/.transcripts-push.vchunk.XXXXXX") && sorted=$(mktemp "$STATE/.transcripts-push.vsorted.XXXXXX") \
+    || { rm -f -- "${chunkf:-}"; VWARN="; verify: cannot create a temp file, chunk not checked"; return; }
+  # the sorted list is made whole first and counted against the list: a sort that failed or came back short is not a
+  # list to make progress on (it could read as "nothing left": a cycle complete with nothing checked)
+  if ! LC_ALL=C sort -z -t " " -k2 "$list" > "$sorted" 2>/dev/null || [ "$(tr -cd '\0' < "$sorted" | wc -c)" != "$n" ]; then
+    rm -f -- "$chunkf" "$sorted"; VWARN="; verify: the chunk list could not be built, no progress this pass"; return
+  fi
+  while IFS= read -r -d '' rec; do
+    p=${rec#* }; sz=${rec%% *}
+    if [ -n "$cur" ] && ! [[ "$p" > "$cur" ]]; then continue; fi
+    if [ "$full" = 1 ] || { [ "$taken" -gt 0 ] && [ $(( vb + sz )) -gt $(( VCHUNK * 1048576 )) ]; }; then full=1; rest=$((rest + 1)); continue; fi
+    printf '%s\0' "$p" >> "$chunkf" || wbad=1
+    vb=$(( vb + sz )); taken=$((taken + 1)); lastp=$p; [ -n "$firstp" ] || firstp=$p
+  done < "$sorted"
+  rm -f -- "$sorted"
+  if [ "$wbad" = 1 ] || [ "$(tr -cd '\0' < "$chunkf" | wc -c)" != "$taken" ]; then
+    rm -f -- "$chunkf"; VWARN="; verify: the chunk's file list could not be written, no progress this pass"; return
+  fi
+  if [ "$taken" -gt 0 ]; then
+    # bounded (TRANSCRIPTS_VERIFY_CHUNK_S, 1200): a chunk never runs into the unit's own limit
+    timeout -k 10 "$VCHUNKS" rsync -a --no-owner --no-group --checksum --partial-dir="$PDIR" --no-whole-file --max-size="${MAXMB}M" --timeout="$RSYNCTO" --out-format='%i %b %n' --from0 --files-from="$chunkf" -e "$SSH -o BatchMode=yes -o ConnectTimeout=15$MUXE" -- "$SRC/" "$DEST/" > "$rout" 2>/dev/null; vrc=$?
+    rm -f -- "$chunkf"
+    vsent=$(grep -cE '^[<>]f[^ ]{9} [0-9]+ ' "$rout")
+    case "$vrc" in
+      0|24) clear_retry; VLINE="; verify: $taken checked this pass ($vsent replaced)" ;;
+      *)  # AT MOST TWO TRIES a cycle: the first failure keeps the cursor (checked again next pass); a second failure of the
+          # chunk that starts at the same name moves on past it, naming it as not checked this cycle. A first failure
+          # whose marker cannot be written counts as the second (xreview r5): a retry that is never recorded would
+          # otherwise be retried on every pass, the cycle never ending
+          if [ "$retry" != "$firstp" ]; then
+            if publish_state "$VRETRY" "$firstp"; then
+              VWARN="; verify: rsync exit $vrc on a chunk of $taken file(s), checked again next pass"; return
+            fi
+            VWARN="; verify: the retry marker could not be written ($VRETRY), so the chunk is not tried again"
+            clear_retry
+            VWARN="$VWARN; verify: a chunk of $taken file(s) from $(enc "$firstp") failed (rsync exit $vrc), not checked this cycle"
+          else
+            clear_retry
+            VWARN="$VWARN; verify: a chunk of $taken file(s) from $(enc "$firstp") failed twice (rsync exit $vrc), not checked this cycle"
+          fi ;;
+    esac
+  else
+    rm -f -- "$chunkf"
+  fi
+  if [ "$rest" -gt 0 ]; then
+    if [ -n "$VLINE" ]; then VLINE="$VLINE, $rest left for later passes"; else VLINE="; verify: $rest left for later passes"; fi
+    publish_state "$VCUR" "$lastp" || VWARN="$VWARN; verify: the cursor could not be written ($VCUR): this chunk is checked again"
+  else
+    if [ -n "$VLINE" ]; then VLINE="$VLINE, cycle complete"; else VLINE="; verify: cycle complete"; fi
+    rm -f -- "$VCUR" 2>/dev/null
+    if [ -e "$VCUR" ] || [ -L "$VCUR" ]; then VWARN="$VWARN; verify: the cursor could not be removed ($VCUR): the next pass checks again"; fi
+    # a marker left from this cycle (its chunk gone from the list, say) must not cut the next cycle's first try (xreview r5)
+    [ ! -e "$VRETRY" ] && [ ! -L "$VRETRY" ] || clear_retry
+    publish_state "$VSTAMP" "" || VWARN="$VWARN; verify: the cycle is complete but its stamp could not be written ($VSTAMP): the next pass starts a new cycle"
+  fi
+}
+# a chunk runs after the appends whatever they returned, unless the destination itself was out of reach (then it is
+# said): one file the appends could not send (rsync 23) must not keep every other copy from its check
+if [ "$VERIFY" = 1 ]; then
+  case "$rc" in
+    10|12|30|35|255) VWARN="; verify: no chunk this pass (the destination was out of reach: rsync exit $rc)" ;;
+    *) verify_chunk ;;
+  esac
+fi
+ACT="$ACT$VLINE$VWARN$ORG"
 case "$rc" in
-  0)  if [ "$nover" -gt 0 ] || [ "$nlate" -gt 0 ] || [ "$left" -gt 0 ] || [ -n "$SWBAD" ]; then check_line "$CHECK" warn "$n transcripts changed since the cut, $sent copied this pass to $DEST$LEFT$BIG$ACT$SW$SWBAD" "$OWNER"
+  0)  if [ "$nover" -gt 0 ] || [ "$nlate" -gt 0 ] || [ "$left" -gt 0 ] || [ -n "$SWBAD" ] || [ -n "$VWARN" ] || [ -n "$OWARN" ]; then check_line "$CHECK" warn "$n transcripts changed since the cut, $sent copied this pass to $DEST$LEFT$BIG$ACT$SW$SWBAD" "$OWNER"
       else check_line "$CHECK" ok "$n transcripts changed since the cut, all at $DEST ($sent copied this pass)$ACT$SW" "$OWNER"; fi ;;
   24) check_line "$CHECK" warn "$n listed for $DEST, some vanished mid-pass (next pass retries)$LEFT$BIG$ACT$SW$SWBAD" "$OWNER" ;;   # a session file rotated away while it was read
   *)  check_line "$CHECK" fail "FAILED: rsync exit $rc to $DEST: $sent transfers finished before it, not counted as copied ($n listed)$BIG$ACT$SW$SWBAD" "$OWNER" ;;

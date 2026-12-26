@@ -185,7 +185,7 @@ def inspect_git(repo, want_size):
         if len(e) < 4:
             continue
         xy, rel = e[:2], e[3:]
-        if xy[0] in "RC":          # a rename/copy entry is followed by its source path
+        if xy[0] in "RC" or xy[1] in "RC":   # a rename/copy, staged OR in the worktree (#246), is followed by its source path
             i += 1
         if xy == "??":
             untracked += 1

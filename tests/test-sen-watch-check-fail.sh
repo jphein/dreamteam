@@ -8,7 +8,23 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 D="$ROOT/scripts/lib/check-fail-dedupe.py"; F="$ROOT/scripts/lib/check-fail-follow.sh"; W="$ROOT/scripts/sen-watch.sh"
-TMP="$(mktemp -d)" || exit 1; trap 'rm -rf "${TMP:?}"' EXIT
+TMP="$(mktemp -d)" || exit 1
+# own_pids / own_groups: this run's processes are the ones whose SEN_WATCH_STATE is under $TMP (fix/watch-orphans, 12-17:
+# a sweep keyed on "check-fail-follow" in a command line alone TERMed the LIVE watch's follower group and any shell whose
+# command text named the file). Never a group of this test itself.
+own_pids() { python3 -I - "$1" <<'PY'
+import os, sys
+pre = ("SEN_WATCH_STATE=" + sys.argv[1]).encode()
+for d in os.listdir("/proc"):
+    if not d.isdigit() or int(d) == os.getppid(): continue
+    try:
+        env = open("/proc/%s/environ" % d, "rb").read().split(b"\0")
+    except OSError: continue
+    if any(e == pre or e.startswith(pre + b"/") for e in env): print(d)
+PY
+}
+own_groups() { local me p g; me=$(ps -o pgid= -p $$ | tr -d ' '); for p in $(own_pids "$1"); do g=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' '); [ -n "$g" ] && [ "$g" != "$me" ] && echo "$g"; done | sort -u; }
+trap 'for p in $(own_pids "$TMP"); do kill -KILL "$p" 2>/dev/null; done; rm -rf "${TMP:?}"' EXIT
 PASS=0; FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
@@ -217,7 +233,12 @@ for _ in $(seq 1 70); do [ "$(wc -l < "$TMP/cnt3")" -ge 2 ] && break; sleep 0.1;
 [ "$(wc -l < "$TMP/cnt3")" -ge 2 ] && pass "(r3 #3) the source restarted after the deduper exited ($(wc -l < "$TMP/cnt3") runs)" || fail "(r3 #3) the follower hung on a source that idles after a failed print"
 p1=$(head -1 "$TMP/pids3" 2>/dev/null || echo 0)
 kill -0 "$p1" 2>/dev/null && fail "(r3 #3) the first source is still alive after the restart" || pass "(r3 #3) the first source was ended"
-for g in $(ps -eo pgid=,args= | awk -v p="$TMP/st9" 'index($0, "check-fail-follow") && !/awk/ {print $1}' | sort -u); do kill -TERM -- "-$g" 2>/dev/null; done
+# a decoy outside this run (its own session, "check-fail-follow" in its command line, like a live follower) must survive
+setsid bash -c 'echo $$ > "$0"; exec -a check-fail-follow-decoy sleep 300' "$TMP/decoy.pid" < /dev/null > /dev/null 2>&1 &
+for _ in $(seq 1 30); do [ -s "$TMP/decoy.pid" ] && break; sleep 0.1; done; decoy=$(cat "$TMP/decoy.pid" 2>/dev/null || echo 0)
+for g in $(own_groups "$TMP/st9"); do kill -TERM -- "-$g" 2>/dev/null; done
+sleep 0.3; kill -0 "$decoy" 2>/dev/null && pass "(watch-orphans) the r3 #3 sweep ends only this run's followers: a follower-named decoy outside it survives" || fail "(watch-orphans) the r3 #3 sweep killed a process outside this run (a live follower would die the same way)"
+kill -KILL "$decoy" 2>/dev/null
 kill "$f3" 2>/dev/null; wait "$f3" 2>/dev/null
 # r3 #6: kill -9 of the shell during the backoff: the sleeping child does not hold the lock
 mkdir "$TMP/st10"
@@ -226,7 +247,8 @@ f4=$!; sleep 1.2
 kill -9 "$f4"; wait "$f4" 2>/dev/null
 e4=$(SEN_WATCH_STATE="$TMP/st10" SEN_WATCH_CHECK_SRC="true" CHECK_FAIL_ONCE=1 timeout 5 bash "$F" 2>&1 >/dev/null); rc4=$?
 [ "$rc4" = 0 ] && [ -z "$e4" ] && pass "(r3 #6) a replacement follower acquires the lock at once after kill -9 during the backoff" || fail "(r3 #6) replacement: rc $rc4 $e4"
-for g in $(ps -eo pgid=,args= | awk 'index($0, "sleep 30") && !/awk/ {print $1}' | sort -u); do :; done
+# end the backoff sleep the kill -9 orphaned: only this run's (its SEN_WATCH_STATE), never a host-wide "sleep 30"
+for p in $(own_pids "$TMP/st10"); do kill -KILL "$p" 2>/dev/null; done
 # r4 #2: the source blocked on the fifo open (no reader yet) must not hold the lock: kill -9 the follower then
 mkdir "$TMP/st11"
 CHECK_FAIL_HOLD_READER=20 SEN_WATCH_STATE="$TMP/st11" SEN_WATCH_CHECK_SRC="echo \$\$ > $TMP/blk; sleep 1" bash "$F" > /dev/null 2>&1 &
@@ -245,8 +267,9 @@ eq "(r4 #3) the live fifo exists while the follower runs" "$(ls "$TMP/st12" | gr
 kill -TERM "$f6"; wait "$f6" 2>/dev/null; sleep 0.3
 eq "(r4 #3) after TERM no fifo is left behind" "$(ls "$TMP/st12" | grep -c 'check-fail.fifo')" "0"
 
-# end what the blocked source left behind: orphans (ppid 1) of THIS copy's follower script and the hold sleep
-for p in $(ps -eo pid=,ppid=,args= | awk -v s="$ROOT/scripts/lib/check-fail-follow.sh" '$2 == 1 && (index($0, s) || $3 " " $4 == "sleep 20") && !/awk/ {print $1}'); do kill -KILL "$p" 2>/dev/null; done
+# end what the blocked source left behind (its follower and the hold sleep): only this run's, by SEN_WATCH_STATE;
+# the old sweep matched any orphaned "sleep 20" on the host and every orphan of the follower script's path
+for p in $(own_pids "$TMP/st11"); do kill -KILL "$p" 2>/dev/null; done
 # (2) SIGTERM to a parent running the sen-watch.sh block: no follower of its group remains
 sed -n '/^# CF-BEGIN/,/^# CF-END/p' "$W" > "$TMP/cfblock.sh"
 { echo '#!/usr/bin/env bash'; cat "$TMP/cfblock.sh"; echo 'wait'; } > "$TMP/parent.sh"
@@ -347,6 +370,161 @@ eq "(r8 #3) and left no fifo behind" "$(ls "$TMP/st16" | grep -c 'check-fail.fif
 grep -q 'check-fail-follow.sh' "$W" && pass "sen-watch.sh starts check-fail-follow.sh" || fail "sen-watch.sh does not reference check-fail-follow.sh"
 grep -q 'kill -TERM -- "-\$CF_PID"' "$W" && grep -q 'kill -TERM "\$CF_PID"' "$W" && grep -q "^trap .*EXIT" "$W" && pass "sen-watch.sh has an EXIT trap killing the follower's group" || fail "no EXIT trap for the follower"
 grep -q 'unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT' "$W" && pass "(7) sen-watch.sh unsets the follower's seams unless in test mode" || fail "(7) sen-watch.sh does not unset the seams"
+# (8) a TERM between the print and the save (friction row 2026-12-18 21:16: watch-once TERMs the follower right after
+# its first line; the save was lost, so the next watch re-announced the fail, and each kill left a state tmp file).
+# The window is held open by a file, not a delay: CHECK_FAIL_HOLD_AFTER_PRINT=<file> waits (30 s at most) until the
+# file exists. The TERM is sent while the deduper is held there, then the file is made: deterministic on any load.
+hold_wait() { for _ in $(seq 1 200); do [ -s "$1" ] && return 0; sleep 0.05; done; return 1; }
+# each hold seam writes <file>.entered when it starts waiting: a test waits for that ack, and FAILS on a timeout
+entered() { for _ in $(seq 1 200); do [ -e "$1.entered" ] && return 0; sleep 0.05; done; fail "$2: the hold was never entered ($1.entered)"; return 1; }
+# a section whose hold was never entered stops there: the held process is killed and reaped, its later asserts skipped
+abandon() { local pid="$1"; shift; kill -KILL "$pid" 2>/dev/null; for f in "$@"; do : > "$f"; done; wait "$pid" 2>/dev/null; }
+reset; rm -f "$TMP/go8"; L 1 $N fail down > "$TMP/in8"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
+eq "(8) the line was printed before the TERM" "$(cat "$TMP/o8")" "$(P $N fail down)"
+[ -s "$S" ] && grep -q "$N" "$S" && pass "(8) a TERM between print and save: the state is saved first" || fail "(8) the TERM lost the save (state: $(head -c 100 "$S" 2>/dev/null))"
+eq "(8) no temp file left behind after the TERM" "$(ls -a "$TMP" | grep -c 'state.json.tmp')" "0"
+eq "(8) the deduper still ends by the TERM (143)" "$rc8" "143"
+eq "(8) so the next run does not re-announce it" "$(L 1 $N fail down | feed)" ""
+# (8b) TERM, then HUP, both inside the window: the FIRST signal decides how it ends (143, not 129)
+reset; rm -f "$TMP/go8"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+hold_wait "$TMP/o8"; kill -TERM "$bp" 2>/dev/null; sleep 0.2; kill -HUP "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
+eq "(8b) TERM then HUP: ends by the first, TERM (143)" "$rc8" "143"
+[ -s "$S" ] && grep -q "$N" "$S" && pass "(8b) and the state is saved" || fail "(8b) TERM then HUP lost the save"
+# (8c) a TERM while held INSIDE the save (temp written, not yet renamed): the save completes, then 143
+reset; rm -f "$TMP/go8" "$TMP/go8.entered"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go8" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+if entered "$TMP/go8" "(8c)"; then
+  kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; wait "$bp"; rc8=$?
+  eq "(8c) a TERM inside the save: still ends by it (143)" "$rc8" "143"
+  [ -s "$S" ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(8c) and the save completed (renamed, no temp left)" || fail "(8c) a TERM inside the save lost it"
+else abandon "$bp" "$TMP/go8"; fi
+# (8d) the shutdown window: the save is done and a TERM is pending; a HUP that lands before the process ends must not
+# replace it (CHECK_FAIL_HOLD_BEFORE_DIE=<file> holds right there)
+# The HUP is sent only after the seam's ack (<file>.entered): saved state alone proves the rename, not that _busy is over.
+reset; rm -f "$TMP/go8" "$TMP/go8d" "$TMP/go8.entered" "$TMP/go8d.entered"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_AFTER_PRINT="$TMP/go8" CHECK_FAIL_HOLD_BEFORE_DIE="$TMP/go8d" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o8" 2>"$TMP/e8" & bp=$!
+if entered "$TMP/go8" "(8d) after print" && { kill -TERM "$bp" 2>/dev/null; sleep 0.2; : > "$TMP/go8"; entered "$TMP/go8d" "(8d) shutdown window"; }; then
+  kill -HUP "$bp" 2>/dev/null; sleep 0.3; : > "$TMP/go8d"; wait "$bp"; rc8=$?
+  eq "(8d) a HUP in the shutdown window does not replace the pending TERM (143, not 129)" "$rc8" "143"
+else abandon "$bp" "$TMP/go8" "$TMP/go8d"; fi
+# (9) the sweep at start removes THIS host's temp files whose writer is gone and that are older than the age floor
+# (10 min; CHECK_FAIL_SWEEP_MIN_AGE in test mode), under the state lock. Kept: old-format <state>.tmp.<pid> files, another
+# host's file (its pid means nothing here: a shared or NFS state dir), a file younger than the floor, a live pid's file,
+# a name that is not a temp file of ours.
+H=$(python3 -I "$D" --host-id </dev/null 2>/dev/null)
+reset; sh -c 'exit 0' & dp=$!; wait "$dp"
+for f in "$S.tmp.$H.$dp" "$S.tmp.$dp" "$S.tmp.other-host.$dp" "$S.tmp.$H.$$" "$S.tmp.abc"; do : > "$f"; touch -d '-20 minutes' "$f"; done
+: > "$S.tmp.$H.1$dp"; sh -c 'exit 0' & dq=$!; wait "$dq"; mv "$S.tmp.$H.1$dp" "$S.tmp.$H.$dq"   # young (now), writer gone
+L 1 $N ok fine | feed >/dev/null
+[ -n "$H" ] && [ ! -e "$S.tmp.$H.$dp" ] && pass "(9) this host's old temp file of a gone writer is swept" || fail "(9) this host's old dead-writer temp file stayed (host id [$H])"
+[ -e "$S.tmp.$dp" ] && pass "(9) an old-format temp file (no host in its name) is never swept: a live writer elsewhere cannot be ruled out" || fail "(9) the old-format temp file was removed"
+grep -q '1 old-format temp file' "$TMP/err" && pass "(9) and one stderr line counts the old-format files" || fail "(9) no line counting the old-format files (err: $(head -c 200 "$TMP/err"))"
+[ -e "$S.tmp.other-host.$dp" ] && pass "(9) another host's temp file is kept (a pid probed here says nothing about it)" || fail "(9) another host's temp file was removed"
+[ -e "$S.tmp.$H.$dq" ] && pass "(9) a temp file younger than the age floor is kept" || fail "(9) a young temp file was removed"
+[ -e "$S.tmp.$H.$$" ] && [ -e "$S.tmp.abc" ] && pass "(9) a live pid's temp file and a non-pid name are kept" || fail "(9) a live pid's or a non-pid temp file was removed"
+# (9c) the host id in a temp file's name: an app-specific 64-bit hash of /etc/machine-id, else of the FULL host name;
+# these distinct values differ (a 64-bit id can collide, so this is not a uniqueness proof). Seams, test mode:
+# CHECK_FAIL_MACHINE_ID_FILE, CHECK_FAIL_HOSTNAME
+hid() { env CHECK_FAIL_TEST_MODE=1 "$@" timeout 10 python3 -I "$D" --host-id </dev/null 2>/dev/null; }
+printf 'aaaa1111\n' > "$TMP/mid1"; printf 'aaaa2222\n' > "$TMP/mid2"
+i1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/mid1"); i2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/mid2")
+[[ "$i1" =~ ^[0-9a-f]{16}$ ]] && [ "$i1" != "$i2" ] && pass "(9c) two machine ids give two host ids (16 hex)" || fail "(9c) machine ids: [$i1] [$i2]"
+g1=$(printf 'machine-id:aaaa1111' | sha256sum | cut -c1-16); g2=$(printf 'aaaa1111' | sha256sum | cut -c1-16)
+[ -n "$i1" ] && [ "$i1" != "$g1" ] && [ "$i1" != "$g2" ] && pass "(9c) the id is app-specific: not a plain SHA-256 of the machine id" || fail "(9c) the id is a generic hash of the machine id ([$i1])"
+j1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=worker.example-a); j2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=worker.example-b)
+[[ "$j1" =~ ^[0-9a-f]{16}$ ]] && [ "$j1" != "$j2" ] && pass "(9c) no machine id: the full host name decides (worker.example-a and -b differ)" || fail "(9c) host names: [$j1] [$j2]"
+k1=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=a_b); k2=$(hid CHECK_FAIL_MACHINE_ID_FILE="$TMP/none" CHECK_FAIL_HOSTNAME=a-b)
+[ -n "$k1" ] && [ "$k1" != "$k2" ] && pass "(9c) names that one sanitizer would fold together (a_b, a-b) give two ids" || fail "(9c) a_b/a-b: [$k1] [$k2]"
+# (9b) a REAL concurrent writer: A holds inside its save (its temp file written, not yet renamed; CHECK_FAIL_HOLD_IN_SAVE),
+# B starts with the age floor at 0 and sweeps; A's file must survive and A must finish its save
+reset; rm -f "$TMP/go9" "$TMP/go9.entered"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go9" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o9" 2>"$TMP/e9" & pa=$!
+if entered "$TMP/go9" "(9b)"; then
+  held=$(ls "$S".tmp.* 2>/dev/null | head -n 1)
+  : | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_SWEEP_MIN_AGE=0 python3 -I "$D" "$S" 2>/dev/null
+  [ -n "$held" ] && [ -e "$held" ] && pass "(9b) a live writer's temp file, mid-save, survives another deduper's sweep" || fail "(9b) the live writer's temp file was swept (held=[$held])"
+  : > "$TMP/go9"; wait "$pa"; rca=$?
+  [ "$rca" = 0 ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* 2>/dev/null)" ] && pass "(9b) and that writer then finishes its save" || fail "(9b) the held writer did not finish (rc=$rca)"
+else abandon "$pa" "$TMP/go9"; fi
+# (9d) the sweep runs only under the state lock (the one every LOCKED save holds): while another process holds it, a dead
+# writer's old temp file is left alone (a pid reused by a new writer could be mid-save with that very name); once the
+# lock is free, the next start sweeps it
+reset; sh -c 'exit 0' & dp=$!; wait "$dp"; : > "$S.tmp.$H.$dp"; touch -d '-20 minutes' "$S.tmp.$H.$dp"; : >> "$S.lock"
+flock "$S.lock" sh -c ': | CHECK_FAIL_TEST_MODE=1 python3 -I "$1" "$2" 2>/dev/null' _ "$D" "$S"
+[ -e "$S.tmp.$H.$dp" ] && pass "(9d) while the state lock is held elsewhere, the sweep does not run" || fail "(9d) the sweep ran without the state lock"
+: | CHECK_FAIL_TEST_MODE=1 python3 -I "$D" "$S" 2>/dev/null
+[ ! -e "$S.tmp.$H.$dp" ] && pass "(9d) with the lock free, the next start sweeps it" || fail "(9d) the dead writer's file stayed with the lock free"
+# (9e) an UNLOCKED writer (its lock call fails: CHECK_FAIL_FAULT_LOCK=1) does not hold the lock the sweep relies on, so
+# its temp file is named outside every sweep pattern (<state>.nolock.<host id>.<pid>.<random>): held mid-save, it is
+# not sweep-eligible even if its pid were reused, survives a locked sweeper (age floor 0), and then finishes its save
+reset; rm -f "$TMP/go9" "$TMP/go9.entered"
+CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_FAULT_LOCK=1 CHECK_FAIL_HOLD_IN_SAVE="$TMP/go9" python3 -I "$D" "$S" < "$TMP/in8" > "$TMP/o9" 2>"$TMP/e9" & pa=$!
+if entered "$TMP/go9" "(9e)"; then
+  held=$(ls "$S".tmp.* "$S".nolock.* 2>/dev/null | head -n 1)
+  case "$held" in
+    "$S.nolock.$H.$pa."?*) pass "(9e) an unlocked writer's temp file is <state>.nolock.<host id>.<pid>.<random>: outside the sweep's patterns" ;;
+    *) fail "(9e) an unlocked writer's temp file is sweep-eligible or misnamed ([$held])" ;;
+  esac
+  : | CHECK_FAIL_TEST_MODE=1 CHECK_FAIL_SWEEP_MIN_AGE=0 python3 -I "$D" "$S" 2>/dev/null
+  [ -n "$held" ] && [ -e "$held" ] && pass "(9e) it survives a locked sweeper" || fail "(9e) the unlocked writer's temp file was swept (held=[$held])"
+  : > "$TMP/go9"; wait "$pa"; rca=$?
+  [ "$rca" = 0 ] && grep -q "$N" "$S" && [ -z "$(ls "$S".tmp.* "$S".nolock.* 2>/dev/null)" ] && pass "(9e) and finishes its save, no temp file left" || fail "(9e) the unlocked writer did not finish (rc=$rca)"
+else abandon "$pa" "$TMP/go9"; fi
+# (9f) an unlocked save creates its temp file exclusively and never through a symlink: a regular file, or a symlink,
+# already at the very name it would pick is left untouched, and the save still succeeds under another name. The name
+# is pinned (os.urandom and tempfile's candidate names patched) so the collision is deterministic; tries=2 proves the
+# colliding name was really tried first and refused (a Python whose mkstemp ignored the patch would not test this).
+mkdir -p "$TMP/x9f"
+out9f=$(python3 -I - "$D" "$TMP/x9f" <<'PY9F'
+import importlib.util, json, os, sys, tempfile
+D, T = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location('cfd', D); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+os.urandom = lambda n: b'\0' * n
+tries = []
+def names():
+    for n in ('00000000', 'fresh123', 'fresh456'):
+        tries.append(n)
+        yield n
+tempfile._get_candidate_names = names     # private: tries=2 below proves mkstemp used it (else the collision is not tested)
+def read(f):
+    try:
+        return open(f).read()
+    except OSError:
+        return None
+for kind in ('file', 'link'):
+    st = os.path.join(T, 'st-%s.json' % kind)
+    name = '%s.nolock.%s.%d.00000000' % (st, m.HOST, os.getpid())
+    victim = os.path.join(T, 'victim-%s' % kind)
+    open(victim, 'w').write('victim')
+    if kind == 'file':
+        open(name, 'w').write('orphan')
+    else:
+        os.symlink(victim, name)
+    del tries[:]
+    ok = m.save(st, {'a': [1, 'd', 'x']}, locked=False)
+    if kind == 'file':
+        intact = read(name) == 'orphan'
+    else:
+        intact = os.path.islink(name) and os.readlink(name) == victim and read(victim) == 'victim'
+    saved = ok and read(st) is not None and json.loads(read(st)) == {'a': [1, 'd', 'x']}
+    left = [n for n in os.listdir(T) if n.startswith(os.path.basename(st) + '.nolock.') and n != os.path.basename(name)]
+    print(kind, 'intact' if intact else 'CLOBBERED', 'saved' if saved else 'NOTSAVED', 'left=%d' % len(left), 'tries=%d' % len(tries))
+PY9F
+)
+eq "(9f) a regular file already at the unlocked save's name: untouched, and the save succeeds elsewhere" "$(echo "$out9f" | grep '^file')" "file intact saved left=0 tries=2"
+eq "(9f) a symlink already at that name: not followed (its target untouched), the save succeeds elsewhere" "$(echo "$out9f" | grep '^link')" "link intact saved left=0 tries=2"
+rm -rf "$TMP/x9f"
+# (9g) leftover .nolock. files (a hard kill mid-save in unlocked mode) are counted in the same stderr line as the
+# old-format files, and never removed
+reset; sh -c 'exit 0' & dp=$!; wait "$dp"
+: > "$S.nolock.$H.$dp.abc123"; : > "$S.tmp.$dp"; touch -d '-20 minutes' "$S.nolock.$H.$dp.abc123" "$S.tmp.$dp"
+L 1 $N ok fine | feed >/dev/null
+grep '1 old-format temp file' "$TMP/err" | grep -q '1 unlocked-save temp file' && pass "(9g) one stderr line counts the old-format and the .nolock. files" || fail "(9g) no line counting the .nolock. files (err: $(head -c 300 "$TMP/err"))"
+[ -e "$S.nolock.$H.$dp.abc123" ] && [ -e "$S.tmp.$dp" ] && pass "(9g) and neither is removed" || fail "(9g) a counted leftover was removed"
+reset
 grep -q 'check-fail-dedupe.py' "$F" && pass "the follower calls the dedupe script" || fail "follower does not call the dedupe script"
 grep -q '9>&-' "$F" && pass "(3) the follower's children are started with fd 9 closed" || fail "(3) children keep the lock fd"
 grep -qE '\bsed\b' "$F" && fail "(4) a sed stage follows the deduper" || pass "(4) no stage after the deduper"
