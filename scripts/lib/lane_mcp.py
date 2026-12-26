@@ -23,6 +23,9 @@ the default's local_servers (claude-in-chrome: a local MCP server, not a claude.
 touches it, proved the same way) is kept as it is and does not turn connectors on. Any other name that is not in
 connector_catalog is refused: a lane gains a connector only by a line naming it, never by a typo or a guess.
 The lead's entry is "lead" (scripts/lead-launch.sh).
+A host with NO per-lane file (the path is missing, or given as "") gets the FULL set, never a refusal (Sen 2026-12-25
+20:24): the allowlist keys an earlier launch wrote (disableClaudeAiConnectors, deniedMcpServers, a catalogued plugin's
+false) are taken out of the sidecar, every other key stays, and the summary line says "no lane-mcp file".
 Refused (exit 1, one line on stderr, the sidecar untouched): a file that is not the JSON this expects, a
 default whose plugin_catalog holds dreamteam@... (its hooks are the lane's guards) or whose plugins_allowed lacks
 it, an existing sidecar that is not a JSON object, or one that is a symlink, not a regular file, not this user's,
@@ -70,7 +73,8 @@ def main(argv):
     if any(p.split("@")[0] == "dreamteam" for p in p_catalog) or not any(p.split("@")[0] == "dreamteam" for p in p_allowed):
         die("the default would turn the dreamteam plugin off (its hooks are the lane's guards): refused")
     entry = {}
-    if lpath and os.path.exists(lpath):
+    full = not lpath or not os.path.lexists(lpath)
+    if not full:
         loc = load(lpath, "the per-lane lane-mcp file")
         lanes = loc.get("lanes", {})
         if not isinstance(lanes, dict):
@@ -79,7 +83,9 @@ def main(argv):
         if not isinstance(entry, dict):
             die("the per-lane lane-mcp file: the entry for %s must be an object" % lane)
     conns = entry.get("connectors", [])
-    if conns != "all":
+    if full:
+        conns = "full"
+    elif conns != "all":
         conns = [c for c in c_allowed + strs(conns, "connectors of " + lane) if c not in local]
         unknown = [c for c in conns if c not in c_catalog]
         if unknown:
@@ -93,7 +99,11 @@ def main(argv):
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
             die("the sidecar %s is a symlink, not a regular file, not this user's, or writable by others: refused" % sidecar)
         s = load(sidecar, "the sidecar")
-    if conns == "all":
+    if conns == "full":
+        s.pop("disableClaudeAiConnectors", None)
+        s.pop("deniedMcpServers", None)
+        csay = "no lane-mcp file on this host (%s): the full set" % (lpath or "none given")
+    elif conns == "all":
         s["disableClaudeAiConnectors"] = False
         s.pop("deniedMcpServers", None)
         csay = "claude.ai connectors all on"
@@ -110,7 +120,7 @@ def main(argv):
         die("the sidecar's enabledPlugins is not an object")
     off = []
     for p in p_catalog:
-        if p in plugs:
+        if full or p in plugs:
             if ep.get(p) is False:
                 del ep[p]
         else:

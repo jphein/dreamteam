@@ -116,7 +116,8 @@ launch() {
     #     running lead. BEFORE the env file is sourced, so nothing in it reaches this step. Unlike a lane (lane-launch.sh
     #     starts nothing), an allowlist that cannot be applied does NOT stop the lead: its emergency paths must stay
     #     reachable, so it starts WITHOUT --settings (every connector), said on stderr and in $STATE/lead-launch.mcp,
-    #     which the next good launch removes. LEAD_LAUNCH_MCP=off passes no --settings, said.
+    #     which the next good launch removes. LEAD_LAUNCH_MCP=off passes no --settings, said. A host with no per-lane
+    #     file gives the full set, said, the sidecar still passed (it then holds no allowlist key).
     SETTINGS=()
     if [ "$LEAD_MCP_MODE" = off ]; then
         echo "lead-launch: MCP allowlist skipped (LEAD_LAUNCH_MCP=off): no --settings" >&2

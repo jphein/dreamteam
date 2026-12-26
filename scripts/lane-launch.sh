@@ -33,7 +33,8 @@
 # catalogued plugins it does not allow off; the lane's own entry in the host-local $DIR/lane-mcp.json (or
 # DREAMTEAM_LANE_MCP) may name connectors, plugins, or "connectors": "all". The sidecar's other keys are kept. A
 # per-lane file or default that cannot be used, or a sidecar the lib refuses, starts nothing. LANE_LAUNCH_MCP=off
-# leaves the sidecar as it is (said on stderr). It applies at launch only, never to a running session.
+# leaves the sidecar as it is (said on stderr). It applies at launch only, never to a running session. A host with NO
+# per-lane file gets the full set and a line saying so, never a refusal (the lib takes its own keys out of the sidecar).
 # Not an authorization boundary: this user can start or resume any of its sessions without this script.
 # Outside the claim: another process of the same user that acts on the tmux server meanwhile (kills the session,
 # renames it, types into the pane). The pane id pins WHERE this script types; it cannot stop the same user's other
