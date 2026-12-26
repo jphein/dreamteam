@@ -401,5 +401,11 @@ check "shipped mark: a cell beginning 'open' with a --shipped mark is closed (th
 reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: the parser 2026-12-25 |' '| 2026-12-15 | b | x | open; fixed: abc1234 |' '| 2026-12-15 | c | x | open; not fixed: abc1234 2026-12-25 |' '| 2026-12-15 | d | x | open; fixed: abc1234 2026-12-20; reopened: it came back 2026-12-26 |' >> "$TMP/def/TF.md"; run
 check "shipped mark: no sha, no date, other words or a later reopened mark stays open (1 base + 4)" '[ "$(src tooling_friction "s[\"count\"]")" = 5 ]'
 
+# 24. friction-row.sh counts a fixed mark with text after its date (rows carry "(#310)"); open-work uses the same pattern
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: example-org/example-repo@7b77d58aa 2026-12-25 (#310) |' '| 2026-12-15 | b | x | open; fixed: abc1234 2026-12-25 (#460); due: 2026-12-27 lane-a |' >> "$TMP/def/TF.md"; run
+check "shipped mark: text after the date still closes (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+MARK_SH=$(sed -n "s/^MARK='\(.*\)'$/\1/p" "$ROOT/scripts/friction-row.sh")
+check "the fixed pattern is friction-row.sh's MARK, character for character" '[ -n "$MARK_SH" ] && grep -qF -- "r\"$MARK_SH\"" "$ROOT/scripts/lib/open_work.py"'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
