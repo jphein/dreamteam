@@ -271,6 +271,18 @@ grep -q "Post-compaction first actions" "$SNAP" && ok "snapshot has recovery che
 OUT=$(echo '{"hook_event_name":"PostCompact"}' | run_cg)
 case "$OUT" in *COMPACTED*"team-lead(lead)"*HANDOFF-auto.md*) ok "PostCompact re-injects roster + snapshot path";; *) bad "PostCompact re-arm ($OUT)";; esac
 
+# compact-guard's Git section, hermetic (Flow fcb2df4f): the checkout this suite runs from may be a git-archive copy
+# (every gate's shape: not a repo) or sit on any branch, so the branch is read from a fixture repo the test owns, by
+# its exact name; "^branch: " alone would also pass an EMPTY branch (a detached HEAD writes "branch: " and nothing).
+snap_git() {  # <cwd>: PreCompact there; prints the Git section's first line ("branch: <x>" or "(not a git repo)")
+  echo '{"hook_event_name":"PreCompact","trigger":"auto","cwd":"'"$1"'"}' | run_cg > /dev/null 2>&1
+  awk '/^## Git$/ {getline; print; exit}' "$TMP/state/HANDOFF-auto.md"
+}
+mkdir -p "$TMP/gitfix/norepo"; GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b lifecycle-fixture "$TMP/gitfix/repo"
+[ "$(snap_git "$TMP/gitfix/repo")" = "branch: lifecycle-fixture" ] && ok "snapshot names the cwd repo's branch exactly (fixture repo on lifecycle-fixture)" || bad "snapshot branch of the fixture repo: [$(snap_git "$TMP/gitfix/repo")]"
+g=$(snap_git "$TMP/gitfix/norepo"); [ "$g" = "(not a git repo)" ] && ! grep -q "^branch:" "$TMP/state/HANDOFF-auto.md" \
+  && ok "a cwd that is not a repo: the snapshot says (not a git repo) and writes no branch line" || bad "snapshot for a non-repo cwd: [$g]"
+
 # subagent-statusline: rich, partial (single field), empty
 OUT=$(echo '{"name":"lucid","status":"active","model":{"display_name":"Opus 4.8"}}' | bash "$ROOT/scripts/subagent-statusline.sh")
 case "$OUT" in "🕯 lucid · active · Opus 4.8") ok "subagent line: full payload";; *) bad "subagent full ($OUT)";; esac
