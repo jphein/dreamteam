@@ -27,6 +27,7 @@ unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE
 export HEAVY_RUN_MEM_FLOOR_MB=0   # section 9 sets the floor; elsewhere the host's memory never decides
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
 export HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host unless a case says so
+. "$R/tests/lib/heavy-run-scope-stub.sh" && hr_scope_stub "$T" || { echo "FAIL: scope stub"; exit 1; }   # no real user manager under run.sh (Flow 4fc22976)
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
 L="$T/lock"
 waitfor() { local _i; for _i in $(seq 1 200); do eval "$1" && return 0; sleep 0.05; done; return 1; }
@@ -159,8 +160,9 @@ HEAVY_RUN_SMALL_CAP=2 capped --wait 10 -- sleep 3; rc=$?
 # 7. TERM to the wrapper reaches the job's whole process group
 bash "$S" --wait 10 -- bash -c "sleep 30 & echo \$! > '$T/c7'; sleep 30" & wp=$!
 waitfor "[ -s '$T/c7' ]"
-kill -TERM "$wp"; wait "$wp" 2>/dev/null
-c=$(cat "$T/c7"); waitfor "! kill -0 $c 2>/dev/null" && ok "TERM to the wrapper ends the job's tree" || bad "TERM: child $c still runs"
+t7=$SECONDS; kill -TERM "$wp"; wait "$wp" 2>/dev/null; e7=$((SECONDS - t7))
+# the job sleeps 30 s: a run that outlives TERM by that long waited for the job to end by itself (nothing passed on)
+c=$(cat "$T/c7"); waitfor "! kill -0 $c 2>/dev/null" && [ "$e7" -lt 15 ] && ok "TERM to the wrapper ends the job's tree (${e7}s)" || bad "TERM: child $c ran on, or the run took ${e7}s after TERM"
 bash "$S" --wait 0 -- true && ok "TERM: the lock is free after" || bad "TERM: lock held"
 
 # 8. the perturb bar

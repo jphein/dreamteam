@@ -13,6 +13,7 @@ mkdir -p "$T/cwd/tests" "$T/cwd/mytests" "$T/home/.cache" "$T/shim" && cd -- "$T
 export HOME="$T/home" HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO
 export HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json HEAVY_RUN_HOSTS="gate-a"
+. "$R/tests/lib/heavy-run-scope-stub.sh" && hr_scope_stub "$T" || { echo "FAIL: scope stub"; exit 1; }   # no real user manager under run.sh (Flow 4fc22976)
 RT=$(command -v timeout)
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/timeout.log"\nexec %s "$@"\n' "$T" "$RT" > "$T/shim/timeout"
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/shim/df"

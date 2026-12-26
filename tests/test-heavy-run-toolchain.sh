@@ -23,6 +23,7 @@ printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfs
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_TOOLPATH
 export HEAVY_RUN_SLOTS=1 HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG="$T/no-config.json"
 export HEAVY_RUN_HOSTS="gate-a gate-b" HEAVY_RUN_LANE_HOSTS=""
+. "$R/tests/lib/heavy-run-scope-stub.sh" && hr_scope_stub "$T" || { echo "FAIL: scope stub"; exit 1; }   # no real user manager under run.sh (Flow 4fc22976)
 # The caller's PATH: the system dirs only, the way a non-interactive ssh shell or a user unit gets it, with every dir
 # that holds a cargo or go on this host left out (the suite runs on hosts that have them, wherever they are)
 base="$T/dfshim"; IFS=: read -r -a sys <<< "/usr/local/bin:/usr/bin:/bin"
@@ -76,7 +77,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$out" ] && [ -n "$wd" ] || exit 9
-( cd "$wd" && env -i HOME="$HOME" "${envs[@]}" "$@" >> "$out" 2>&1 < /dev/null )
+( cd "$wd" && env -i HOME="$HOME" HEAVY_RUN_SCOPE_RUN="$HEAVY_RUN_SCOPE_RUN" HEAVY_RUN_SYSTEMCTL="$HEAVY_RUN_SYSTEMCTL" "${envs[@]}" "$@" >> "$out" 2>&1 < /dev/null )   # the unit's run makes its scope through the stub (no real user manager under run.sh)
 exit 0
 EOF
 chmod +x "$T/sb/systemd-run"
