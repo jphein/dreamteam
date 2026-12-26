@@ -221,7 +221,7 @@ cc_pid() {
 # process's own start time (field 22 of /proc/<pid>/stat): a file left by a dead process whose pid was reused is not
 # believed. Anything else: 1, SID_OF empty.
 sid_of() {
-  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" f="$SESSIONS/$1.json" size row pid sid cwd pst st
+  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" f="$SESSIONS/$1.json" size row sid cwd pst st
   local -a fld=()
   SID_OF=""
   [ -f "$f" ] && [ ! -L "$f" ] || return 1
@@ -231,8 +231,8 @@ sid_of() {
   if ! { [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -le 65536 ]; }; then exec 4<&-; return 1; fi
   row=$(timeout --kill-after=1 2 head -c 65537 < /dev/fd/4 2>/dev/null | timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/session_meta.py" "$1" 2>/dev/null)
   exec 4<&-
-  read -r pid sid cwd pst <<< "$row"
-  [ "$pid" = "$1" ] && [[ "$sid" =~ $RX_SID ]] && [[ "$pst" =~ ^[0-9]+$ ]] || return 1
+  read -r _ sid cwd pst <<< "$row"          # session_meta.py printed nothing unless the file names THIS pid
+  [[ "$sid" =~ $RX_SID ]] && [[ "$pst" =~ ^[0-9]+$ ]] || return 1
   st=$(cat -- "$root/$1/stat" 2>/dev/null) || return 1
   read -r -a fld <<< "${st##*) }"          # the fields after the comm's closing parenthesis: state is 3, starttime 22
   [ "${fld[19]:-}" = "$pst" ] || return 1

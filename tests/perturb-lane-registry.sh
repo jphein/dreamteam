@@ -109,7 +109,6 @@ m "alive: procStart is not compared"             $G '  [ "${fld[19]:-}" = "$pst"
 m "alive: a symlinked sessions file is read"     $G '  SID_OF=""
   [ -f "$f" ] && [ ! -L "$f" ] || return 1' '  SID_OF=""
   [ -f "$f" ] || return 1'
-m "alive: the pid in the sessions file is not compared" $G '  [ "$pid" = "$1" ] && [[ "$sid" =~ $RX_SID ]]' '  [[ "$sid" =~ $RX_SID ]]'
 m "alive: a sessions file is read line by line"  $G 'timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/session_meta.py" "$1" 2>/dev/null)' 'timeout --kill-after=1 3 python3 -I -c "import json,sys; d=json.loads(sys.stdin.readline()); print(d[\"pid\"],d[\"sessionId\"],d[\"cwd\"],d[\"procStart\"])" 2>/dev/null)'
 m "alive: a headless run counts by its sessions file" $G '    under "$pids" interactive "$R_sid" && return 0' '    under "$pids" "" "$R_sid" && return 0'
 m "alive: another host's record is answered"     $G ' && [ "$R_host" = "$HOST" ]; then     # another host' '; then     # another host'
