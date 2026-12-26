@@ -605,6 +605,11 @@ def keys(pid, *args):
         return False
 
 
+# our own seat text, exactly as step 3 of seat_wall types it (the stamp included): found typed in a box, it is the text
+# an earlier run left when its gap check or Enter failed, not somebody's draft (Flow 0f601dbe)
+OUR_LEFT = re.compile(r"continue \(auto-resume: per-seat usage wall, a seat serves again\) \[\d\d:\d\d:\d\d\]")
+
+
 def seat_wall(pid, cmd, name, raw, v):
     """The per-seat wall on one pane (row efbe60b2): the footer's notice with no working marker. Decides, types only into an
     empty or faint box (the text, a gap, Enter; a typed box gets no key), reads the pane back and names the outcome in the line."""
@@ -626,7 +631,10 @@ def seat_wall(pid, cmd, name, raw, v):
     # (Claude Code draws a menu's cursor as ❯ too, and Enter on it would choose for the agent). A tool that types
     # into agents' panes never answers a prompt for them (Sen 2026-12-18 20:1x on dreamteam #514), so a typed box
     # gets no key, as on every other path of this script.
-    if st == "typed":
+    # The one typed text that is not somebody's: our own, left by a run whose gap check or Enter failed (Flow 0f601dbe).
+    # It gets the same looks as an empty box, then Enter alone; nothing is typed over it.
+    left = pane_state(raw)[1] if st == "typed" and OUR_LEFT.fullmatch(pane_state(raw)[1]) else None
+    if st == "typed" and not left:
         walled.append((name, why + "typed text in its box: not typed into"))
         return
     # an EMPTY or faint box gets keys only when it is positively the composer (#514 round 1): a lone ❯ line framed by
@@ -675,7 +683,12 @@ def seat_wall(pid, cmd, name, raw, v):
     did = "continue typed"
     failed = None
     message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
-    if not keys(pid, "-l", message):
+    if left:
+        # our text is already in the box, unchanged since the first look (step 2 compared it): Enter alone
+        did = "our continue was left in its box, Enter pressed"
+        if not keys(pid, "Enter"):
+            failed = "Enter was refused: our text still sits in the box"
+    elif not keys(pid, "-l", message):
         failed = "the text was refused: nothing sent"
     else:
         time.sleep(SEAT_KEY_GAP)
@@ -708,7 +721,16 @@ def seat_wall(pid, cmd, name, raw, v):
         walled.append((name, why + did + f", Claude Code resumes it at {after['continuing']}"))
         log(f"resumed by itself {pid} ({cmd}): seat wall, {did}, Claude Code continues at {after['continuing']}")
         return
-    gone = after is None or after["working"] or not after["seat"] or pane_state(after_raw)[3] != st or pane_state(after_raw)[1:3] != pane_state(raw)[1:3]
+    if left:
+        # Enter alone (Oracle r1 on PR 736, medium): the first look held our typed text, so a box that changed says
+        # nothing. Still walled is the notice up, nobody working, and the box empty, faint, or still holding our text.
+        still = after is not None and not after["working"] and after["seat"]
+        if still:
+            a = pane_state(after_raw)
+            still = a[3] in ("empty", "ghost") or (a[3] == "typed" and a[1] == left)
+        gone = not still
+    else:
+        gone = after is None or after["working"] or not after["seat"] or pane_state(after_raw)[3] != st or pane_state(after_raw)[1:3] != pane_state(raw)[1:3]
     if gone:
         walled.append((name, why + did + ", resumed"))
         log(f"resumed {pid} ({cmd}) from a seat wall: {did}")
