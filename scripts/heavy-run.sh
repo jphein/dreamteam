@@ -11,16 +11,26 @@
 # it says who holds it (lane, host, pid, start time, working dir, command), waits up to SECS (default 2700 = 45 min;
 # 0 = do not wait), and says again whenever the holder changes. Not acquired in time: exit 75, CMD never ran.
 # A --small job stopped at its 900 s cap: exit 76 (see LONG CLASS AND THE 15-MIN RULE); the hold cap of a heavy job
-# leaves timeout's own 124 (137). Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
+# leaves timeout's own 124 (137). A job that exits 0 but whose tree vanished: exit 66 (see THE JOB'S TREES).
+# Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
 # (LOCK.queue/, below): a run never takes the lock while an earlier live run is still waiting for it. A heavy-run
 # older than the queue still shares the lock (one job at a time holds) but does not wait its turn.
+#
+# THE JOB'S TREES (Flow 679c9075: a caller's cleanup removed the clone mid-run and the job still ended 0). Watched:
+# heavy-run's own working directory, and every CMD word that is an absolute directory when heavy-run starts (the tree
+# is often an argument the job cds into). At the job's end, a watched directory that is gone (the working directory:
+# removed, or replaced by another at the same path) is "tree vanished: PATH" on stderr, in the job log and as a second
+# line of LOCK.last, and a job that exited 0 exits 66 instead; a non-zero exit passes through. A job that removes a
+# directory it was handed (its own scratch) therefore ends 66, by choice: a false red beats a false green. Such a
+# caller passes that directory relative, or does not pass it. Not seen: a relative word, a word like --x=/path, and a
+# tree emptied but not removed.
 #
 # Only this wrapper holds the lock; CMD runs with fd 9 closed. A job that leaves a process behind (a test suite's
 # stray `sleep infinity`, measured on serialhub 2026-12-15: it held the host for 45+ min after its suite ended) can
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH, or behind a mise shim with no version set (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
+# Exit: CMD's status · 66 the job exited 0 but its tree vanished · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH, or behind a mise shim with no version set (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
@@ -914,6 +924,12 @@ QPOLL=${HEAVY_RUN_QPOLL:-2}
 [[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
 JOBLOG=${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}
 t_in=$SECONDS; q_in=""; h_in=-   # the entry: the clock, the live runs ahead, the live holder (its who=, else -)
+# the job's trees, read before the queue wait (see THE JOB'S TREES)
+TREES=(); TREE_CWD=""; GONE=""
+[ ! . -ef "$PWD" ] || TREE_CWD=$PWD
+for w in "$@"; do
+  case $w in /*) [ ! -d "$w" ] || TREES+=("$w") ;; esac
+done
 holder_who() {   # the who= of the first slot holder whose pid still runs, else -; for the record only, never a decision
   local k h p w
   for ((k = 1; k <= SLOTS; k++)); do
@@ -925,7 +941,7 @@ holder_who() {   # the who= of the first slot holder whose pid still runs, else 
 }
 jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never changes the exit status
   local ln d e=$1 w=$2 r=$3; shift 3; d=$(dirname -- "$JOBLOG")
-  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
+  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e${GONE:+ tree vanished: $(clean "$GONE" 200)} cmd=$(clean "$*" 120)"
   if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ] && [ ! -f "$JOBLOG" ]; }; then
     echo "heavy-run: $(clean "$JOBLOG" 160) is not a regular file; job not recorded" >&2; return 0; fi
   { mkdir -p -- "$d" && printf '%s\n' "$ln" >> "$JOBLOG"; } 2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2
@@ -1071,6 +1087,14 @@ fi
 if [ "$SCAP" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$SCAP" ]; then
   echo "heavy-run: stopped at the --small cap (${SCAP}s; the 15-min rule): resubmit without --small (--long on this host, or as a heavy job)" >&2; r=76
 fi
+[ -z "$TREE_CWD" ] || [ . -ef "$TREE_CWD" ] || GONE=$TREE_CWD
+for d in "${TREES[@]}"; do
+  [ -n "$GONE" ] || [ -d "$d" ] || GONE=$d
+done
+if [ -n "$GONE" ]; then
+  echo "heavy-run: tree vanished: $(clean "$GONE" 300) (removed under the job; a job that exited 0 ends 66)" >&2
+  [ "$r" != 0 ] || r=66
+fi
 if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
   for a in "${ARTS[@]}"; do
     if [ ! -e "$a" ]; then echo "heavy-run: artifact missing: $(clean "$a" 300)" >&2; r=65
@@ -1078,7 +1102,8 @@ if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built not
   done
 fi
 # the class's last finished run, for --queue (dc09d9ff): who, class, exit and end, written whole then renamed
-{ printf 'who=%s class=%s exit=%s end=%s\n' "$(clean "$WHO" 64)" "$CLASS" "$r" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$LOCK.last.$$" \
+{ { printf 'who=%s class=%s exit=%s end=%s\n' "$(clean "$WHO" 64)" "$CLASS" "$r" "$(date +%Y-%m-%dT%H:%M:%S%z)"
+    [ -z "$GONE" ] || printf 'tree vanished: %s\n' "$(clean "$GONE" 200)"; } > "$LOCK.last.$$" \
     && mv -f -- "$LOCK.last.$$" "$LOCK.last"; } 2>/dev/null || rm -f -- "$LOCK.last.$$"
 jobrec "$r" "$w_in" $((SECONDS - t_run)) "${CMD_IN[@]}"
 exit "$r"
