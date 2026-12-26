@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""lane_mcp.py: write a lane's MCP and plugin allowlist into its settings sidecar (Flow 47114ed6).
+
+    lane_mcp.py <lane> <sidecar> <default.json> <per-lane.json, or "" for none>
+
+Called by scripts/lane-launch.sh before the launch; launch() passes the sidecar to claude as --settings, and the
+boot relaunch reuses it, so a running session is never edited.
+
+What it writes (proved on Claude Code 2.1.358 with a throwaway `claude -p --settings ... --output-format
+stream-json --verbose` start, reading the init event's tools and mcp_servers):
+  disableClaudeAiConnectors  true when the lane keeps no claude.ai connector (340 -> 54 tools in that start)
+  deniedMcpServers           when the lane names connectors, connectors stay on and every OTHER catalogued one is
+                             denied by its server name "claude.ai <Name>" (a deny by the tool-prefix form
+                             claude_ai_<Name> did nothing in the same test; allowedMcpServers from --settings
+                             refused every server, whatever names it held, so it is not used)
+  enabledPlugins             false for each catalogued plugin that is not allowed (54 -> 29 tools, 43 -> 1 server)
+Every other key of an existing sidecar is kept. A catalogued plugin the lane allows loses any false entry. A
+connector added to the account later and missing from the catalog is still off for every lane that names no
+connector (disableClaudeAiConnectors), but is not denied for a lane that names some: keep the catalog current.
+
+A per-lane entry: {"lanes": {"<lane>": {"connectors": ["Gmail", ...] | "all", "plugins": ["x@y", ...]}}}.
+Refused (exit 1, one line on stderr, the sidecar untouched): a file that is not the JSON this expects, a
+default whose plugin_catalog holds dreamteam@... (its hooks are the lane's guards) or whose plugins_allowed lacks
+it, an existing sidecar that is not a JSON object. Exit 0 prints one summary line on stdout.
+"""
+import json
+import os
+import sys
+import tempfile
+
+
+def die(msg):
+    print("lane_mcp: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def strs(v, what):
+    if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
+        die("%s must be a list of names" % what)
+    return v
+
+
+def load(path, what):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError) as e:
+        die("%s %s could not be read as JSON (%s)" % (what, path, e.__class__.__name__))
+    if not isinstance(d, dict):
+        die("%s %s is not a JSON object" % (what, path))
+    return d
+
+
+def main(argv):
+    if len(argv) != 4:
+        die("usage: lane_mcp.py <lane> <sidecar> <default.json> <per-lane.json or ''>")
+    lane, sidecar, dpath, lpath = argv
+    d = load(dpath, "the default")
+    c_allowed = strs(d.get("connectors_allowed", []), "connectors_allowed")
+    c_catalog = strs(d.get("connector_catalog", []), "connector_catalog")
+    p_allowed = strs(d.get("plugins_allowed", []), "plugins_allowed")
+    p_catalog = strs(d.get("plugin_catalog", []), "plugin_catalog")
+    if any(p.split("@")[0] == "dreamteam" for p in p_catalog) or not any(p.split("@")[0] == "dreamteam" for p in p_allowed):
+        die("the default would turn the dreamteam plugin off (its hooks are the lane's guards): refused")
+    entry = {}
+    if lpath and os.path.exists(lpath):
+        loc = load(lpath, "the per-lane lane-mcp file")
+        lanes = loc.get("lanes", {})
+        if not isinstance(lanes, dict):
+            die("the per-lane lane-mcp file: lanes must be an object")
+        entry = lanes.get(lane, {})
+        if not isinstance(entry, dict):
+            die("the per-lane lane-mcp file: the entry for %s must be an object" % lane)
+    conns = entry.get("connectors", [])
+    if conns != "all":
+        conns = c_allowed + strs(conns, "connectors of " + lane)
+    plugs = set(p_allowed) | set(strs(entry.get("plugins", []), "plugins of " + lane))
+
+    s = {}
+    if os.path.lexists(sidecar):
+        s = load(sidecar, "the sidecar")
+    if conns == "all":
+        s["disableClaudeAiConnectors"] = False
+        s.pop("deniedMcpServers", None)
+        csay = "claude.ai connectors all on"
+    elif not conns:
+        s["disableClaudeAiConnectors"] = True
+        s.pop("deniedMcpServers", None)
+        csay = "claude.ai connectors off"
+    else:
+        s["disableClaudeAiConnectors"] = False
+        s["deniedMcpServers"] = [{"serverName": "claude.ai " + c} for c in c_catalog if c not in conns]
+        csay = "claude.ai connectors kept: %s (%d others denied)" % (", ".join(conns), len(s["deniedMcpServers"]))
+    ep = s.get("enabledPlugins", {})
+    if not isinstance(ep, dict):
+        die("the sidecar's enabledPlugins is not an object")
+    off = []
+    for p in p_catalog:
+        if p in plugs:
+            if ep.get(p) is False:
+                del ep[p]
+        else:
+            ep[p] = False
+            off.append(p)
+    s["enabledPlugins"] = ep
+
+    dirn = os.path.dirname(os.path.abspath(sidecar))
+    fd, tmp = tempfile.mkstemp(prefix=".settings.", dir=dirn)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(s, indent=2) + "\n")
+        os.replace(tmp, sidecar)
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        die("the sidecar %s could not be written (%s)" % (sidecar, e.__class__.__name__))
+    print("MCP allowlist: %s; plugins off: %s" % (csay, ", ".join(off) or "none"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

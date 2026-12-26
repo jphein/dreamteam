@@ -27,6 +27,13 @@
 # --cwd (see resumable in the lib) · a registry dir that is not trusted.
 # It takes the relaunch's lock (waiting up to 30 s), so a boot relaunch and a launch by the lead never race for
 # one name.
+# MCP and plugin allowlist (Flow 47114ed6): before the launch, scripts/lib/lane_mcp.py writes the lane's allowlist into
+# its settings sidecar ($DIR/<name>.settings, which launch() passes as --settings and the boot relaunch reuses): the
+# fleet default (config/lane-mcp.json, or DREAMTEAM_LANE_MCP_DEFAULT) turns the claude.ai connectors and the
+# catalogued plugins it does not allow off; the lane's own entry in the host-local $DIR/lane-mcp.json (or
+# DREAMTEAM_LANE_MCP) may name connectors, plugins, or "connectors": "all". The sidecar's other keys are kept. A
+# per-lane file or default that cannot be used, or a sidecar the lib refuses, starts nothing. LANE_LAUNCH_MCP=off
+# leaves the sidecar as it is (said on stderr). It applies at launch only, never to a running session.
 # Not an authorization boundary: this user can start or resume any of its sessions without this script.
 # Outside the claim: another process of the same user that acts on the tmux server meanwhile (kills the session,
 # renames it, types into the pane). The pane id pins WHERE this script types; it cannot stop the same user's other
@@ -43,6 +50,7 @@ PANE_PLAIN="${DREAMTEAM_PANE_PLAIN:-$ROOT/scripts/lib/pane_plain.py}"
 READY_S="${LANE_RELAUNCH_READY_S:-90}"; PAUSE_S="${LANE_RELAUNCH_PAUSE_S:-2}"; STEP_S="${LANE_RELAUNCH_STEP_S:-1}"
 LOCK_WAIT_S="${LANE_LAUNCH_LOCK_WAIT_S:-30}"
 LEAD="${DREAMTEAM_LEAD_SESSION:-spire}"
+MCP_DEFAULT="${DREAMTEAM_LANE_MCP_DEFAULT:-$ROOT/config/lane-mcp.json}"; MCP_LOCAL="${DREAMTEAM_LANE_MCP:-$DIR/lane-mcp.json}"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 fail() { echo "lane-launch: $1" >&2; exit "${2:-1}"; }
 . "$ROOT/scripts/lib/lane-launch-lib.sh" || fail "no lane-launch-lib.sh beside this script"
@@ -93,10 +101,27 @@ fi
 had=0; prev=""
 if [ -e "$DIR/$name.lane" ]; then had=1; prev=$(cat -- "$DIR/$name.lane") || fail "the record of $name could not be read: nothing started"; fi
 bash "$REG" record "$name" --cwd "$cwd" --sid "" --pane "" --model "$model" --parked no >/dev/null || fail "$name could not be registered: nothing started"
-undo() {    # the launch did not happen: the registry is put back as it was
+undo() {    # the launch did not happen: the registry, and the sidecar the allowlist wrote, are put back as they were
   if [ "$had" = 1 ]; then ( umask 077; t=$(mktemp "$DIR/.lane.XXXXXX") && printf '%s\n' "$prev" > "$t" && mv -T -f -- "$t" "$DIR/$name.lane" ) 2>/dev/null
   else bash "$REG" forget "$name" >/dev/null 2>&1; fi
+  # after the registry: forget removes <name>.settings too, so an older sidecar is written back only once that has run
+  if [ "${side_saved:-0}" = 1 ]; then
+    if [ "$side_had" = 1 ]; then ( umask 077; t=$(mktemp "$DIR/.settings.XXXXXX") && printf '%s' "$side_prev" > "$t" && mv -T -f -- "$t" "$DIR/$name.settings" ) 2>/dev/null
+    else rm -f -- "$DIR/$name.settings"; fi
+  fi
 }
+# the allowlist goes into the sidecar BEFORE the launch reads it (a refused sidecar or allowlist starts nothing)
+if [ "${LANE_LAUNCH_MCP:-on}" = off ]; then
+  echo "lane-launch: $name: MCP allowlist skipped (LANE_LAUNCH_MCP=off): its settings sidecar is left as it is" >&2
+else
+  lane_settings "$name" >/dev/null || { undo; fail "the settings file $DIR/$name.settings is refused: nothing started"; }
+  side_had=0; side_prev=""
+  if [ -e "$DIR/$name.settings" ]; then side_had=1; side_prev=$(cat -- "$DIR/$name.settings"; printf x) || { undo; fail "the settings file of $name could not be read: nothing started"; }; side_prev=${side_prev%x}; fi
+  side_saved=1
+  say=$(python3 -I "$ROOT/scripts/lib/lane_mcp.py" "$name" "$DIR/$name.settings" "$MCP_DEFAULT" "$MCP_LOCAL" 2>&1) \
+    || { undo; fail "the MCP allowlist could not be applied (${say#lane_mcp: }): nothing started"; }
+  echo "lane-launch: $name: $say" >&2
+fi
 pane=$(launch "$name" "$cwd" "$sid" "$model"); lrc=$?
 [ "$lrc" != 3 ] || { undo; fail "the settings file $DIR/$name.settings is refused: nothing started"; }
 [ "$lrc" = 0 ] || { undo; fail "tmux could not start the session $name: nothing recorded"; }

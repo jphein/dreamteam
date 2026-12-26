@@ -103,7 +103,18 @@ launch_lane eta LANE_LAUNCH_MCP=off; rc=$?
   && ok "LANE_LAUNCH_MCP=off: no sidecar written, said" || bad "off [rc=$rc $(cat "$T/err")]"
 "${E[@]}" bash "$R/scripts/lane-registry.sh" forget eta >/dev/null 2>&1
 
-# 8. the shipped default parses and names no lane (lanes live only in the host-local file)
+# 8. tmux cannot start the lane: the sidecar is put back exactly (removed when the allowlist made it, old bytes when not)
+: > "$T/st/fail"
+launch_lane theta; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$T/lanes/theta.settings" ] && [ ! -e "$T/lanes/theta.lane" ] \
+  && ok "a launch tmux refuses leaves no sidecar the allowlist made" || bad "undo, new sidecar [rc=$rc $(ls -A "$T/lanes")]"
+printf '{"env": {"A": "1"}}' > "$T/lanes/iota.settings"; chmod 600 "$T/lanes/iota.settings"; before=$(od -c "$T/lanes/iota.settings")
+launch_lane iota; rc=$?
+[ "$rc" = 1 ] && [ "$(od -c "$T/lanes/iota.settings")" = "$before" ] && [ "$(stat -c %a "$T/lanes/iota.settings")" = 600 ] \
+  && ok "a launch tmux refuses puts an existing sidecar back byte for byte, 0600" || bad "undo, old sidecar [rc=$rc $(cat "$T/lanes/iota.settings")]"
+rm -f "$T/st/fail" "$T/lanes/iota.settings"
+
+# 9. the shipped default parses and names no lane (lanes live only in the host-local file)
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if "lanes" not in d and isinstance(d.get("connector_catalog"), list) and "dreamteam@dreamteam" in d.get("plugins_allowed", []) and "dreamteam@dreamteam" not in d.get("plugin_catalog", []) else 1)' "$R/config/lane-mcp.json" 2>/dev/null \
   && ok "config/lane-mcp.json: parses, names no lane, keeps dreamteam allowed" || bad "config/lane-mcp.json missing or wrong"
 

@@ -1,0 +1,19 @@
+{
+  "about": "Fleet default MCP and plugin allowlist for lanes started by scripts/lane-launch.sh (Flow 47114ed6). No lane names here: a lane's own entry lives in the host-local lane-mcp.json beside the lane registry. connectors_allowed: claude.ai connectors every lane keeps (none: they are turned off with disableClaudeAiConnectors). connector_catalog: the claude.ai connector names that are denied one by one when a lane names some connectors and so needs connectors on. plugins_allowed: plugins every lane keeps (dreamteam must stay: its hooks are the lane's guards). plugin_catalog: plugins turned off for a lane unless allowed here or by the lane's entry.",
+  "connectors_allowed": [],
+  "connector_catalog": [
+    "AWS Marketplace", "Amazon Selling Partner", "Asana", "Atlassian", "Box", "Candid", "Canva", "Celigo",
+    "Claude Academy", "Claude Data", "Claude Docs", "Claude Fleets", "Cloudflare Developer Platform", "Figma",
+    "Gmail", "Google Calendar", "Google Docs", "Google Drive", "Google Sheets", "Google Slides", "HubSpot",
+    "Instacart", "Intercom", "Linear", "Meetings", "Notion", "Slack", "Surplus", "Taskrabbit Booking Assistance",
+    "Unsplash", "Yelp", "monday.com"
+  ],
+  "plugins_allowed": [
+    "dreamteam@dreamteam", "mempalace@mempalace", "superpowers@claude-plugins-official",
+    "hookify@claude-plugins-official", "claude-security@claude-plugins-official",
+    "frontend-design@claude-plugins-official"
+  ],
+  "plugin_catalog": [
+    "claude-for-nonprofits@synced", "small-business@synced", "productivity@synced"
+  ]
+}
