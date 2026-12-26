@@ -183,6 +183,26 @@ command from printing one. Candidate: a PreToolUse guard that blocks a Bash comm
 `/proc/*/cmdline`, `ps … args`, `pgrep -a` or `pane_start_command` for a Claude process, unless the output goes
 through a names-only projection. Tracked as the TOOLING-FRICTION row of 2026-12-25 20:42, due 2026-12-31.
 
+## 9. A stamp ask carries its own scan line (2026-12-25)
+
+**Rule (lead, 2026-12-25 20:43):** an ask for the lead's merge stamp names the PR and its head sha, the gate line,
+the red step, the mutant count (applied, red, survived) and the review state, and it always carries this line:
+
+```
+gitleaks: <BASE>..<HEAD> <N> commits, <FINDINGS>, rc <N>
+```
+
+The first time gitleaks runs on a host, the line also names its positive control: a planted fake key that the same
+command reports.
+
+**Why.** Four asks on 2026-12-25 came without the scan line, and each cost a round trip before it could be stamped.
+A scan count with no range, no rc and no proof that the scanner can see is not evidence (practice 8, indicators
+that can see).
+
+**Mechanism.** None yet (2026-12-25). The shape is written here and in the dreamteam skill ("Merging a wave"). The
+candidate is for `scripts/lead-stamp` to refuse an ask whose PR has no gitleaks comment at its head sha. It is
+tracked as the TOOLING-FRICTION row of 2026-12-25 20:45, due 2026-12-31.
+
 ## Sources
 
 1. Andrew S. Grove, *High Output Management*, Random House, 1983 (leverage, task-relevant maturity, indicators, one-on-ones).
