@@ -41,9 +41,12 @@
 # 2026-12-25 20:24; undercounting is the dangerous error for a memory gate): no record of the session names a live
 # claude process AND no process holds the session's recorded transcript (<dir>/<session>.jsonl, the dir the gate
 # recorded at spawn) open. Anything unknown counts: a record named the old way, or a session whose transcript dir
-# was never recorded. NAMES: `add` names a record c<pid>-<epoch>-<rand> after the spawning session's own claude
+# was never recorded. NAMES: `add` names a record c<pid>.<starttime>-<epoch>-<rand> after the spawning session's own
+# claude process (starttime = field 22 of /proc/<pid>/stat: a bare pid can be recycled, so liveness compares pid AND
+# starttime; a pid now running a different process reads dead). That process is
 # process, the nearest claude/versions ancestor of this script (the gate runs as that process's hook), else
-# <own pid>-<epoch>-<rand> as before (unknown: counts). A fresh lane has no session id in any argv; its pid is
+# <own pid>-<epoch>-<rand> as before (unknown: counts). MIGRATION: records written before this change carry the old
+# <own pid>-… name and read as unknown, so they count until their agents' stops release them. A fresh lane has no session id in any argv; its pid is
 # what names it. `session` (the per-session cap) still counts every started record.
 #
 # READS AND WRITES. Every verb first ENUMERATES the directory into an array with the enumeration's own status (an
@@ -55,8 +58,8 @@
 # nothing fails open. A reservations path that does not exist (ENOENT) is "0 0" / RESV,OK,0; one that cannot be
 # reached for any other reason (EACCES on a parent, EIO, a file in its place) is exit 1 / RESV,ERR.
 # Seams: DREAMTEAM_RESERVATIONS (default ~/.local/state/dreamteam/reservations, local disk), DREAMTEAM_HOST_LOCK,
-# DREAMTEAM_HOST_LOCK_WAIT, DREAMTEAM_SESSION_PID (the pid `add` names a record after, instead of the ancestor walk;
-# - = none found).
+# DREAMTEAM_HOST_LOCK_WAIT, DREAMTEAM_SESSION_PID (what `add` names a record after, instead of the ancestor walk:
+# <pid> (its starttime read from /proc) or <pid>.<starttime>; - = none found).
 #
 #   reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] [--locked]   write one (default 90 s), print its path
 #   reservation.sh outstanding [--locked]      "<mb-sum> <count>": planned MB (unstarted), agents (unstarted + started
@@ -200,22 +203,37 @@ late_start() {
   done
   return 0
 }
-# session_pid: the pid `add` names a record after: DREAMTEAM_SESSION_PID if set (- or empty = none), else the
-# nearest claude/versions ancestor of this script (at most 16 hops), else nothing
+# proc_start <pid>: field 22 of /proc/<pid>/stat (the process's start time in clock ticks since boot), read after the
+# last ')' so a comm with spaces or parentheses cannot shift it; nothing when the pid is gone
+proc_start() {
+  local x; local -a f
+  case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+  { x=$(< "/proc/$1/stat"); } 2>/dev/null || return 1
+  x=${x##*) }; read -r -a f <<< "$x"     # f[0] is field 3, so field 22 is f[19]
+  case "${f[19]:-}" in ''|*[!0-9]*) return 1 ;; esac; printf '%s' "${f[19]}"
+}
+# session_pid: <pid>.<starttime> that `add` names a record after: DREAMTEAM_SESSION_PID if set (<pid>, its starttime
+# read now, or <pid>.<starttime>; - or empty = none), else the nearest claude/versions ancestor of this script (at most
+# 16 hops), else nothing
 session_pid() {
-  local p hops=0
+  local p hops=0 st
   if [ -n "${DREAMTEAM_SESSION_PID+x}" ]; then
-    case "$DREAMTEAM_SESSION_PID" in ''|-|*[!0-9]*) return 0 ;; esac; printf '%s' "$DREAMTEAM_SESSION_PID"; return 0
+    case "$DREAMTEAM_SESSION_PID" in
+      *[!0-9.]*|''|-|.*|*.|*.*.*) return 0 ;;
+      *.*) printf '%s' "$DREAMTEAM_SESSION_PID"; return 0 ;;
+      *) st=$(proc_start "$DREAMTEAM_SESSION_PID") && printf '%s.%s' "$DREAMTEAM_SESSION_PID" "$st"; return 0 ;;
+    esac
   fi
   p=$PPID
   while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$hops" -lt 16 ]; do
-    grep -qa 'claude/versions' "/proc/$p/cmdline" 2>/dev/null && { printf '%s' "$p"; return 0; }
+    if grep -qa 'claude/versions' "/proc/$p/cmdline" 2>/dev/null; then st=$(proc_start "$p") && printf '%s.%s' "$p" "$st"; return 0; fi
     p=$(awk '/^PPid:/{print $2}' "/proc/$p/status" 2>/dev/null); hops=$((hops + 1))
   done
   return 0
 }
-# claude_alive <pid>: that pid is a live claude/versions process (a reused pid running something else is not)
-claude_alive() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; grep -qa 'claude/versions' "/proc/$1/cmdline" 2>/dev/null; }
+# claude_alive <pid> <starttime>: the process the record names is still running: that pid exists with that starttime
+# (a recycled pid, now a different process, has another starttime and reads dead)
+claude_alive() { local st; case "${2:-}" in ''|*[!0-9]*) return 1 ;; esac; st=$(proc_start "${1:-}") && [ "$st" = "$2" ]; }
 # transcript_unheld <session>: 0 only when the session's transcript dir was recorded AND no process holds
 # <dir>/<session>.jsonl open (every /proc/<pid>/fd read in one listing); 1 = held, or not known
 transcript_unheld() {
@@ -258,7 +276,10 @@ case "${1:-}" in
       local b sp
       [ "$6" = counting ] || return 0
       b=${1##*/}
-      case "$b" in c[0-9]*-*) sp=${b#c}; sp=${sp%%-*}; claude_alive "$sp" && SALIVE[$3]=1 ;; *) SOLD[$3]=1 ;; esac
+      case "$b" in
+        c[0-9]*.[0-9]*-*) sp=${b#c}; sp=${sp%%-*}; claude_alive "${sp%%.*}" "${sp#*.}" && SALIVE[$3]=1 ;;
+        *) SOLD[$3]=1 ;;                 # an old-style name: unknown, counts
+      esac
       if [ "$5" = 0 ]; then sum=$((sum + 10#$2)); n=$((n + 1)); else STARTED+=("$3"); fi
       [ "$sum" -le "$MAX_MB" ]
     }
