@@ -715,6 +715,19 @@ mark leaves the new head unmarked, as it should. The first real marks: ubox0 PRs
 192 to 196, 2026-11-28 (ids 60117161628, 60119807523, 60120982592, 60121426784,
 60121555890). `tests/test-local-gate-status.sh` is its gate (a recording gh stub).
 
+**Asking for the stamp** (docs/MANAGEMENT.md section 9). An ask for the lead's merge stamp names the PR and its
+head sha, the gate line, the red step, the mutant count (applied, red, survived) and the review state. It always
+carries the scan line:
+
+```
+gitleaks: <BASE>..<HEAD> <N> commits, <FINDINGS>, rc <N>
+```
+
+The first time gitleaks runs on a host, the line also names its positive control: a planted fake key the same command
+reports. An ask without the line goes back unstamped, which costs a round trip; four did on 2026-12-25. Mechanism:
+none yet (2026-12-25). The candidate is `scripts/lead-stamp` refusing a PR with no gitleaks comment at its head
+(friction row 2026-12-25 20:45, due 12-31).
+
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs
 manifest) resolves only while the branch ref survives. Deleting it is what

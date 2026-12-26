@@ -335,6 +335,20 @@ r=$(RB stop s-a morpheus --id bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb >/dev/null 2>&1; 
 [ "$r" -eq 0 ] && [ ! -e "$b" ] && [ -e "$a" ] && pass "B1: stop --id releases exactly that reservation, the other of the class stays" || fail "stop --id: rc=$r A=$([ -e "$a" ] && echo y || echo n) B=$([ -e "$b" ] && echo y || echo n)"
 r=$(RB stop s-a morpheus --agent ag-1 >/dev/null 2>&1; echo $?)
 [ "$r" -eq 0 ] && [ ! -e "$a" ] && pass "B1: stop --agent releases the reservation start bound to that agent_id" || fail "stop --agent: rc=$r A=$([ -e "$a" ] && echo y || echo n)"
+# TOOLING-FRICTION 2026-12-25 20:06 (mem-gate budget 0): an agent resumed twice holds three records (each resume's
+# SubagentStart binds another; a lane host had agents with 2 and 3). Its end releases every one of them; another
+# agent's record stays.
+fresh_resv; a=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111a); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+b=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111b); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+c=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111c); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+o=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111d); RB start s-a morpheus --agent ag-o >/dev/null 2>&1
+r=$(RB stop s-a morpheus --agent ag-r >/dev/null 2>&1; echo $?)
+if [ "$r" -eq 0 ] && [ ! -e "$a" ] && [ ! -e "$b" ] && [ ! -e "$c" ] && [ -e "$o" ] \
+   && grep -q '^1111111111111111111111111111111a ' "$(dirname "$RESV")/released-ids" && grep -q '^1111111111111111111111111111111c ' "$(dirname "$RESV")/released-ids"; then
+  pass "stop --agent releases every record bound to that agent (a resumed agent's three), each id into the seen-set; another agent's stays"
+else
+  fail "stop --agent, resumed agent: rc=$r a=$([ -e "$a" ] && echo y || echo n) b=$([ -e "$b" ] && echo y || echo n) c=$([ -e "$c" ] && echo y || echo n) other=$([ -e "$o" ] && echo y || echo n)"
+fi
 # (the transcript read itself is pinned in 2i: the session's own path is read, a symlink and an outside path are not)
 fresh_resv; mkdir -p "$RESV"; printf '300 %s s-a morpheus 0 - -\n' "$(( $(date +%s) - 200000 ))" > "$RESV/5-5-5.expired"; touch -d '2 days ago' "$RESV/5-5-5.expired"
 r=$(RB start s-a morpheus >/dev/null 2>&1; echo $?)
@@ -383,6 +397,24 @@ printf '{"type":"user","message":{"content":"[dreamteam reservation 0123456789ab
 fresh_resv; a=$(RB add 300 90 s-a morpheus --id 0123456789abcdef0123456789abcdef); RB start s-a morpheus --agent ag-9 >/dev/null 2>&1
 hook_in "$tr_ok" | RB stop-hook >/dev/null 2>&1
 [ ! -e "$a" ] && pass "r1 (2): a marker whose id is not exactly 32 hex is not an id: release by agent_id (a, bound to ag-9)" || fail "bad marker: a still there"
+# TOOLING-FRICTION 2026-12-25 20:06 (mem-gate budget 0): a RESUMED agent. Spawned under id A, stopped (A released,
+# in the seen-set), resumed: SubagentStart binds a new reservation B to the same agent_id. Its next SubagentStop reads
+# A again from the transcript's first message; stop --id A is refused as a replay. B, bound to the ended agent, must
+# still be released (by agent_id); C, bound to another agent, stays.
+tr_res="$sdir/s-a/subagents/agent-ag-9.jsonl"
+printf '{"type":"user","message":{"content":"[dreamteam reservation 0123456789abcdef0123456789abcdef]\\nx"}}\n' > "$tr_res"
+fresh_resv; RB record-session s-a "$sdir" >/dev/null 2>&1
+a=$(RB add 300 90 s-a morpheus --id 0123456789abcdef0123456789abcdef); RB start s-a morpheus --agent ag-9 >/dev/null 2>&1
+hook_in "$tr_res" | RB stop-hook >/dev/null 2>&1
+b=$(RB add 300 90 s-a morpheus --id bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb); RB start s-a morpheus --agent ag-9 >/dev/null 2>&1
+c=$(RB add 300 90 s-a morpheus --id cccccccccccccccccccccccccccccccc); RB start s-a morpheus --agent ag-8 >/dev/null 2>&1
+bound=$(awk '{print $7}' "$b" 2>/dev/null)
+hook_in "$tr_res" | RB stop-hook >/dev/null 2>&1
+if [ ! -e "$a" ] && [ "$bound" = ag-9 ] && [ ! -e "$b" ] && [ -e "$c" ]; then
+  pass "resumed agent: its first stop releases the spawn's id; the reservation its resume bound is released at its next stop (the replayed id is refused, agent_id releases it); another agent's stays"
+else
+  fail "resumed agent: a=$([ -e "$a" ] && echo y || echo n) b-bound=[$bound] b=$([ -e "$b" ] && echo still-counting || echo released) c=$([ -e "$c" ] && echo y || echo n)"
+fi
 # (3) validation before every scan or prune, in every verb
 fresh_resv; mkdir -p "$RESV"; echo garbage > "$RESV/1-1-1.expired"; printf '300 %s s-a morpheus 0 - -\n' "$(( $(date +%s) + 60 ))" > "$RESV/1-1-2"
 r=$(RB live >/dev/null 2>&1; echo $?); [ "$r" -eq 1 ] && pass "r1 (3): a malformed tombstone is an error for live (exit 1): one validation pass before any scan" || fail "live with a malformed tombstone: rc=$r"

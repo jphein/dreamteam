@@ -322,14 +322,25 @@ case "${1:-}" in
     [ "$GOT_ID" = 1 ] && seen_has "$id" && { echo "reservation: id $id was released before: a replayed stop is refused" >&2; exit 2; }
     dir_ok; case $? in 1) exit 1 ;; 2) echo "reservation: no reservations directory" >&2; exit 3 ;; esac
     validate_all
-    target=""; byclass=""
+    target=""; byclass=""; byagent=()
+    # --agent takes EVERY started record bound to that agent: each SubagentStart of a resumed agent binds another, and
+    # an agent that ended holds none of them (TOOLING-FRICTION 2026-12-25 20:06: agents holding 2 and 3)
     pick() {
       if [ "$GOT_ID" = 1 ]; then [ "$7" = "$id" ] && target="$1"
-      elif [ "$GOT_AGENT" = 1 ]; then [ "$8" = "$ag" ] && [ "$5" != 0 ] && target="$1"
+      elif [ "$GOT_AGENT" = 1 ]; then [ "$8" = "$ag" ] && [ "$5" != 0 ] && byagent+=("$1")
       elif [ "$3" = "$ses" ] && [ "$4" = "$typ" ] && [ "$5" != 0 ]; then if [ -z "$byclass" ] || [ "$1" -ot "$byclass" ]; then byclass="$1"; fi; fi
       return 0
     }
     scan pick
+    if [ "${#byagent[@]}" -gt 0 ]; then
+      for target in "${byagent[@]}"; do
+        parse "$target" || exit 1
+        [ "$fid" != - ] && seen_add "$fid"   # each id remembered BEFORE its rm, as below
+        rm -f -- "$target" || { echo "reservation: cannot release $target" >&2; exit 1; }
+        echo "$target"
+      done
+      exit 0
+    fi
     [ -n "$target" ] || target="$byclass"
     if [ -n "$target" ]; then
       parse "$target" || exit 1
@@ -416,6 +427,13 @@ PY
       [ -n "$aid" ] && sel=(--agent "$aid")
     fi
     bash "$0" "$verb" "$ses" "$typ" "${sel[@]}" >/dev/null 2>>"$log"; rc=$?
+    # a RESUMED agent: its transcript's first message carries the id of its first spawn, released at its first stop,
+    # while its resume bound another reservation to the same agent_id. The id stop is refused (2, a replay) or finds
+    # nothing (3): the reservation bound to the agent that ended is released by agent_id, never left counting.
+    if [ "$verb" = stop ] && [ "${sel[0]:-}" = --id ] && { [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; } && [ -n "$aid" ]; then
+      printf '%s stop-hook id stop rc %s for %s %s agent %s: releasing by agent_id\n' "$(date -Is)" "$rc" "$ses" "$typ" "$aid" >> "$log" || echo "reservation: cannot append to $log" >&2
+      bash "$0" stop "$ses" "$typ" --agent "$aid" >/dev/null 2>>"$log"; rc=$?
+    fi
     [ "$rc" -eq 0 ] || printf '%s %s-hook rc %s for %s %s agent %s\n' "$(date -Is)" "$verb" "$rc" "$ses" "$typ" "${aid:--}" >> "$log" || echo "reservation: cannot append to $log" >&2
     exit 0 ;;
   *) echo "usage: reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] | outstanding | live | session <session> | start <session> <type> [--agent A] | stop <session> <type> [--id ID|--agent A] | record-session <session> <dir> | start-hook | stop-hook  [--locked]" >&2; exit 2 ;;
