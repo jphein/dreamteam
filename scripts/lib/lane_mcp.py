@@ -13,7 +13,10 @@ stream-json --verbose` start, reading the init event's tools and mcp_servers):
                              denied by its server name "claude.ai <Name>" (a deny by the tool-prefix form
                              claude_ai_<Name> did nothing in the same test; allowedMcpServers from --settings
                              refused every server, whatever names it held, so it is not used)
-  enabledPlugins             false for each catalogued plugin that is not allowed (54 -> 29 tools, 43 -> 1 server)
+  enabledPlugins             false for each catalogued plugin that is not allowed (54 -> 29 tools, 43 -> 1 server),
+                             and true for every plugin in the default's plugins_allowed, in every mode (a host with no
+                             per-lane file too): a stale false an earlier writer left never keeps a required plugin
+                             (dreamteam, whose hooks are the lane's guards) off
 Every other key of an existing sidecar is kept. A catalogued plugin the lane allows loses any false entry. A
 connector added to the account later and missing from the catalog is still off for every lane that names no
 connector (disableClaudeAiConnectors), but is not denied for a lane that names some: keep the catalog current.
@@ -126,6 +129,8 @@ def main(argv):
         else:
             ep[p] = False
             off.append(p)
+    for p in p_allowed:   # required plugins (dreamteam's hooks are the lane's guards) are forced on, whatever was there
+        ep[p] = True
     s["enabledPlugins"] = ep
 
     dirn = os.path.dirname(os.path.abspath(sidecar))
