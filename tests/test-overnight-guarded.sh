@@ -936,7 +936,7 @@ for _ in $(seq 200); do kill -0 "$SUB" 2>/dev/null || break; sleep 0.1; done; ki
 OLD=$(date -Iseconds -d '-10 minutes'); FRESH=$(date -Iseconds -d '-30 seconds')
 FAKE_SESSION=gone rec started "$OLD" "guard passed" '[{"repo":"a/x","status":"started"}]' "$(( NOWE + 3*3600 ))"
 [[ "$(cl)" == "CHECK nightly-guarded fail · "*"runner gone before its "*"cap (no live runner pane in tmux session nightly-t)"* ]] && pass "watch: runner session gone before the cap → FAIL now" || fail "watch gone: '$(cl)'"
-grep -qF -- "-L dreamteam-nightly list-panes -t =nightly-t -F #{pane_dead}" "$TMP/probe.txt" && pass "watch: the probe asks the night's own tmux server for exactly this run's pane state" || fail "probe argv: $(cat "$TMP/probe.txt")"
+grep -qF -- "-L dreamteam-nightly list-panes -t =nightly-t: -F #{pane_dead}" "$TMP/probe.txt" && pass "watch: the probe asks the night's own tmux server for exactly this run's pane state (=<rid>: exact)" || fail "probe argv: $(cat "$TMP/probe.txt")"
 FAKE_SESSION=deadpane rec started "$OLD" "guard passed" '[{"repo":"a/x","status":"started"}]' "$(( NOWE + 3*3600 ))"
 [[ "$(cl)" == "CHECK nightly-guarded fail · "*"no live runner pane"* ]] && pass "watch: the session is there but its pane is dead (remain-on-exit) → FAIL" || fail "watch deadpane: '$(cl)'"
 FAKE_SESSION=denied rec started "$OLD" "guard passed" '[{"repo":"a/x","status":"started"}]' "$(( NOWE + 3*3600 ))"
