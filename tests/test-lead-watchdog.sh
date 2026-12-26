@@ -98,6 +98,8 @@ fresh() {  # a server with one session `lwtest`, one pane at a bash prompt; $1 =
     rm -f "$T/state/lead.session"
 }
 resumed() { grep -q -- "--resume $SID --permission-mode bypassPermissions" "$T/claude.args" 2>/dev/null; }
+# started: wait (up to 10 s) for claude.starts, the stub's LAST write, so every claude.* file is complete (Flow dbac72ef)
+started() { local _i; for _i in $(seq 1 33); do [ -s "$T/claude.starts" ] && return 0; sleep 0.3; done; return 1; }
 typed_nothing() { [ ! -e "$T/claude.args" ] && [ ! -s "$T/state/lead-watchdog.relaunches" ]; }
 panes() { tmux -L $LW list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null | sort | tr '\n' ' '; }
 
@@ -335,7 +337,7 @@ out=$( cd "$T" && timeout 10 bash "$LA" '/x; touch /nope' 2>&1 ); rc=$?
 [ "$rc" = 3 ] && [ ! -e "$T/claude.args" ] && ok "launcher alone, given something that is not a plain path: exit 3, nothing started" || bad "launcher bad arg: rc=$rc $out"
 out=$( cd "$T" && timeout 10 bash "$LA" "$T/state" extra 2>&1 ); rc=$?
 [ "$rc" = 3 ] && [ ! -e "$T/claude.args" ] && ok "launcher alone, with two arguments: exit 3" || bad "launcher two args: rc=$rc"
-reap_stubs; reset; sess_file; ( cd "$T" && setsid bash "$LA" "$T/state" > /dev/null 2>&1 < /dev/null & ); for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.args" ] && break; sleep 0.3; done
+reap_stubs; reset; sess_file; ( cd "$T" && setsid bash "$LA" "$T/state" > /dev/null 2>&1 < /dev/null & ); started
 resumed && ok "launcher alone, given ITS OWN state directory: it starts the lead" || bad "launcher own state: $(cat "$T/claude.args" 2>&1)"
 [ "$(cat "$T/claude.mailfrom" 2>/dev/null)" = sen ] && ok "launcher alone, AGENT_MAIL_FROM unset where it ran: the lead's claude carries AGENT_MAIL_FROM=sen" || bad "launcher alone, mail sender: $(cat "$T/claude.mailfrom" 2>&1)"
 reap_stubs; reset; sess_file; cp "$T/env.sh" "$T/env.sh.keep"; echo 'export AGENT_MAIL_FROM=agent' > "$T/env.sh"
@@ -420,7 +422,7 @@ grep -q "lead-launch: LEAD_MODEL from $T/env-badmodel.sh is not in a plain form;
   && ok "a LEAD_MODEL not in a plain form says so on stderr, once, and the default is used" || bad "bad-model stderr: $out / $(cat "$T/claude.args" 2>&1)"
 reset; sess_file; out=$(LEAD_LAUNCH_ENV="$T/no-such-env.sh" la); rc=$?
 [ "$rc" = 6 ] && grep -q 'refused: the launch-env file is not readable' <<<"$out" && [ ! -e "$T/claude.args" ] && ok "launcher: no launch-env file → exit 6, nothing started" || bad "launcher env: rc=$rc $out"
-reset; sess_file; printf 'export FROM_ENV=1\nfalse\n' > "$T/env-false.sh"; ( cd "$T" && LEAD_LAUNCH_ENV="$T/env-false.sh" setsid bash "$LA" > /dev/null 2>&1 < /dev/null & ); for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.args" ] && break; sleep 0.2; done
+reset; sess_file; printf 'export FROM_ENV=1\nfalse\n' > "$T/env-false.sh"; ( cd "$T" && LEAD_LAUNCH_ENV="$T/env-false.sh" setsid bash "$LA" > /dev/null 2>&1 < /dev/null & ); started
 resumed && [ "$(cat "$T/claude.cwd")" = "$CWDR" ] && ok "launcher: a good record → the lead starts in the recorded directory (an env file whose last command is false is still an env file)" || bad "launcher success: $(cat "$T/claude.args" 2>&1)"
 out=$(la); rc=$?; [ "$rc" = 4 ] && [ "$(holders)" = 1 ] && ok "launcher: run a second time while that lead lives → refused, still one" || bad "second launch: rc=$rc holders=$(holders)"
 reap_stubs
