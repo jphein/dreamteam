@@ -40,11 +40,16 @@
 # session is alive (in-process agents are not in pgrep), nothing once the session is DEAD. DEAD (the lead's rule,
 # 2026-12-25 20:24; undercounting is the dangerous error for a memory gate): no record of the session names a live
 # claude process AND no process holds the session's recorded transcript (<dir>/<session>.jsonl, the dir the gate
-# recorded at spawn) open. Anything unknown counts: a record named the old way, or a session whose transcript dir
+# recorded at spawn) open. In practice the fd half never fires for a live Claude process: none holds its transcript
+# open (none of 18 read on a lane host, 2026-12-25), so "dead needs both" is the pid half alone, and only a process that
+# does hold the file (the test's sleep < file) exercises the other half; it stays because undercounting is the
+# dangerous error. Anything unknown counts: a record named the old way, or a session whose transcript dir
 # was never recorded. NAMES: `add` names a record c<pid>.<starttime>-<epoch>-<rand> after the spawning session's own
 # claude process (starttime = field 22 of /proc/<pid>/stat: a bare pid can be recycled, so liveness compares pid AND
-# starttime; a pid now running a different process reads dead). That process is the nearest claude/versions
-# ancestor of this script (the gate runs as that process's hook); when none is found the name stays
+# starttime; a pid now running a different process reads dead). That process is the nearest ancestor of
+# this script that IS Claude by its /proc/<pid>/exe (is_claude, as lane-registry.sh's cc_pid: a binary named claude,
+# <...>/claude/versions/<N.N.N>, or node running the npm package's cli.js; never a substring of an ancestor's argv: a
+# session started as `claude` has none, and a non-Claude process can carry one; #721 r1 finding 2); when none is found the name stays
 # <own pid>-<epoch>-<rand> as before (unknown: counts). MIGRATION: records written before this change carry the old
 # <own pid>-… name and read as unknown, so they count until their agents' stops release them. A fresh lane has no session id in any argv; its pid is
 # what names it. `session` (the per-session cap) still counts every started record.
@@ -93,7 +98,8 @@ done
 set -- "${args[@]}"
 # --- record rule begin
 # THE ONE RECORD RULE, read by this script and carried verbatim into the GPU probe (scripts/lib/gpu_fleet.py reads this
-# block out of this file; tests/test-gpu.sh checks the probe's copy is byte-identical). Pure field checks, no I/O.
+# block out of this file; tests/test-gpu.sh checks the probe's copy is byte-identical). Field checks, and one_line:
+# the one read of a record file's shape, so the probe and the helper refuse the same files (#721 r1 finding 5).
 MAX_MB=1000000
 # a bounded decimal: digits only, at most 12, no leading zero (octal to the shell); every arithmetic site says 10#
 valid() { case "${1:-}" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac; [ "${#1}" -le 12 ]; }
@@ -106,6 +112,9 @@ record_ok() {
   valid "$1" && valid "$2" && valid_tok "$3" && valid_tok "$4" && valid "$5" && valid_id "${6:--}" \
     && { [ "${7:--}" = - ] || valid_tok "$7"; } && [ -z "${8:-}" ] && [ "$((10#$1))" -le "$MAX_MB" ]
 }
+# one_line <file>: 0 when the file holds exactly ONE newline-terminated line and nothing after it (xreview r1 #529 F6:
+# a second line, even a valid record, or trailing garbage is not a record; a plain read sees only the first line)
+one_line() { local -a l; mapfile -n 2 l < "$1" 2>/dev/null || return 1; [ "${#l[@]}" -eq 1 ] && [[ "${l[0]}" == *$'\n' ]]; }
 # --- record rule end
 # the token fields as written and as matched: [A-Za-z0-9._:-] only, at most 128, other bytes become _, empty becomes -
 san() { local s; s=$(printf '%s' "${1:-}" | tr -c 'A-Za-z0-9._:-' '_' | cut -c1-128); printf '%s' "${s:--}"; }
@@ -143,12 +152,9 @@ enumerate() {
 # the record rule; else return 1 with the reason. The ONLY way a number leaves a file.
 parse() {
   local extra
-  local -a lines
   [ -f "$1" ] && [ -r "$1" ] || { echo "reservation: $1 is not a readable file" >&2; return 1; }
-  # exactly ONE record: one newline-terminated line and nothing after it (xreview r1 #529 F6: a second line, even a valid
-  # record, or trailing garbage was ignored by the read below, so a malformed file could count as another session's)
-  mapfile -n 2 lines < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
-  [ "${#lines[@]}" -eq 1 ] && [[ "${lines[0]}" == *$'\n' ]] || { echo "reservation: malformed $1 (not exactly one record line)" >&2; return 1; }
+  # exactly ONE record (one_line, the rule block's: the probe reads a record through the same function)
+  one_line "$1" || { echo "reservation: malformed $1 (not exactly one record line)" >&2; return 1; }
   read -r fmb fexp fses ftyp fst fid fag extra < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
   fid="${fid:--}"; fag="${fag:--}"
   record_ok "${fmb:-}" "${fexp:-}" "${fses:-}" "${ftyp:-}" "${fst:-}" "$fid" "$fag" "${extra:-}" || { echo "reservation: malformed $1" >&2; return 1; }
@@ -212,8 +218,21 @@ proc_start() {
   x=${x##*) }; read -r -a f <<< "$x"     # f[0] is field 3, so field 22 is f[19]
   case "${f[19]:-}" in ''|*[!0-9]*) return 1 ;; esac; printf '%s' "${f[19]}"
 }
+# is_claude <pid>: that process IS Claude Code, known by what /proc/<pid>/exe points at (the rule of lane-registry.sh's
+# cc_pid): a binary named claude, or <...>/claude/versions/<N.N.N> (" (deleted)" after an upgrade), or node running
+# @anthropic-ai/claude-code/cli.js; an exe that cannot be read is not Claude here (the record then reads unknown: counts)
+is_claude() {
+  local x a
+  case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+  x=$(readlink -- "/proc/$1/exe" 2>/dev/null) || return 1
+  x=${x% (deleted)}
+  if [[ "$x" =~ ^/.*/claude$ ]] || [[ "$x" =~ ^/.*/claude/versions/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then return 0; fi
+  [[ "$x" =~ ^/.*/node[0-9.]*$ ]] && [ -r "/proc/$1/cmdline" ] || return 1
+  while IFS= read -r -d '' a; do [[ "$a" =~ /@anthropic-ai/claude-code/cli\.m?js$ ]] && return 0; done < "/proc/$1/cmdline"
+  return 1
+}
 # session_pid: <pid>.<starttime> that `add` names a record after: DREAMTEAM_SESSION_PID if set (<pid>, its starttime
-# read now, or <pid>.<starttime>; - or empty = none), else the nearest claude/versions ancestor of this script (at most
+# read now, or <pid>.<starttime>; - or empty = none), else the nearest ancestor of this script that is_claude (at most
 # 16 hops), else nothing
 session_pid() {
   local p hops=0 st
@@ -226,7 +245,7 @@ session_pid() {
   fi
   p=$PPID
   while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$hops" -lt 16 ]; do
-    if grep -qa 'claude/versions' "/proc/$p/cmdline" 2>/dev/null; then st=$(proc_start "$p") && printf '%s.%s' "$p" "$st"; return 0; fi
+    if is_claude "$p"; then st=$(proc_start "$p") && printf '%s.%s' "$p" "$st"; return 0; fi
     p=$(awk '/^PPid:/{print $2}' "/proc/$p/status" 2>/dev/null); hops=$((hops + 1))
   done
   return 0
