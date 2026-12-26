@@ -10,7 +10,7 @@
 #      whatever re-stamped the file since, so a timer cannot keep it fresh (xreview PR 497 r1 #1, ruled by the lead:
 #      the sen-watch heartbeat is a timer's, rewritten every minute while its watch lives, stuck lead or not; it is
 #      not read). A heartbeat that is not a regular file, or holds no turn count, is no evidence, with its reason.
-#   2. the time of the LAST line of the lead's log that starts "YYYY-MM-DD HH:MM"
+#   2. the time of the LAST line of the lead's log that starts "YYYY-MM-DD HH:MM" or "- YYYY-MM-DD HH:MM"
 #                                                          (LEAD_OUTPUT_LOG, else .leadOutput.logPath in this host's
 #                                                          overlay, else ~/.local/state/dreamteam/lead-liveness.log)
 # The lead is live when EITHER is under 45 min old (LEAD_OUTPUT_MAX_MIN). An output that is missing, unreadable, or
@@ -39,7 +39,8 @@
 #   - ONE Enter typed into the lead's pane: the pane named in lead.session (lib/lead-record.sh), found on a tmux
 #     socket by lib/pane-resolve.sh; exactly one match or nothing is typed. It runs FIRST, and the speech, the DM
 #     and the card say what it did: "One Enter was sent to its pane" only when tmux took it, otherwise
-#     "No Enter was sent (<reason>)".
+#     "No Enter was sent (<reason>)". The pane is read first (pane_plain.py --state): only an EMPTY input box with no dialog
+#     on screen gets the Enter; a dialog, a draft, a queued message or no box gets none (r2 #2).
 # Never a kill, never a restart, never a second Enter in the same stall. Channels per skills/dreamteam/SKILL.md
 # "REACHING JP".
 #
@@ -134,7 +135,9 @@ fi
 if [ ! -e "$LOG" ]; then WHY_LOG="no log file"
 elif [ ! -r "$LOG" ] || [ ! -f "$LOG" ]; then WHY_LOG="log unreadable"
 else
-    stamp=$(tac -- "$LOG" 2>/dev/null | grep -m1 -oE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}')
+    # r2 #1: the lead's log has been "- YYYY-MM-DD HH:MM ..." since 2026-12-25 10:28: the "- " is optional
+    stamp=$(tac -- "$LOG" 2>/dev/null | grep -m1 -oE '^(- )?[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}')
+    stamp=${stamp#- }
     if [ -z "$stamp" ]; then WHY_LOG="log has no stamped line"
     elif ! t=$(date -d "$stamp" +%s 2>/dev/null); then WHY_LOG="log's last stamp is not a time"
     elif [ "$t" -gt $(( NOW + SKEW )) ]; then WHY_LOG="log's last stamp is in the future (no evidence)"
