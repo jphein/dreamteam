@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# One mutant per rule of heavy-run.sh's JOB'S SCOPE (both caps); tests/test-heavy-run-cap-tree.sh must go red for each.
+# One mutant per rule of heavy-run.sh's JOB'S SCOPE (both caps); tests/test-heavy-run-cap-tree.sh (stubs) followed by
+# tests/probe-heavy-run-cap-tree.sh (real scopes) must go red for each. A probe that SKIPs (no user scope) counts as red
+# for the control, so the runner stops there rather than calling every mutant red.
 # Inside a throwaway unit only (the suite makes real scopes and units), never under run.sh; on a copy of the tree (the script is edited in place, restored after each mutant).
 # Each test run is bounded by MUTANT_TIMEOUT (default 120 s); a hang there counts as RED (killed). Each mutant must
 # apply exactly once (else it tests nothing and the runner fails); the script's sha256 is checked after every mutant.
 # ONLY=<regex> runs a few.
 set -uo pipefail
-R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"; T="$R/tests/test-heavy-run-cap-tree.sh"
+R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"; T="$R/tests/test-heavy-run-cap-tree.sh"; P="$R/tests/probe-heavy-run-cap-tree.sh"
 orig=$(mktemp "${XDG_RUNTIME_DIR:-$HOME/.cache}/hctree-orig.XXXXXX") || exit 1
 cp -p -- "$S" "$orig"; h0=$(sha256sum < "$S")
 PT=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/hctree-runs.XXXXXX") || exit 1
@@ -23,7 +25,7 @@ strays() {
 runtest() {   # 0 green, 1 red, 124 killed at the bound
   local rc
   mkdir -p -- "$PT/x"
-  TMPDIR="$PT/x" timeout -k 5 "$TMO" bash "$T" > /dev/null 2>&1; rc=$?
+  TMPDIR="$PT/x" timeout -k 5 "$TMO" bash -c 'bash "$1" || exit 1; out=$(bash "$2"); r=$?; case $out in *"SKIP: "*) exit 9 ;; esac; exit $r' x "$T" "$P" > /dev/null 2>&1; rc=$?
   strays
   rm -rf -- "$PT/x"
   case $rc in 0) return 0 ;; 124|137) return 124 ;; *) return 1 ;; esac

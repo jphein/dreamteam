@@ -55,6 +55,7 @@ unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it whe
 unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD; export HEAVY_RUN_SLOTS=1
 export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run-capacity.sh's; here the host's memory never decides
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
+. "$R/tests/lib/heavy-run-scope-stub.sh" && hr_scope_stub "$T" || { echo "FAIL: scope stub"; exit 1; }   # no real user manager under run.sh (Flow 4fc22976)
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 
 # 1. free lock: CMD runs, its status comes back
@@ -436,7 +437,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$out" ] && [ -n "$wd" ] || exit 9
-( cd "$wd" && setsid env -i HOME="$HOME" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} ${DBUS_SESSION_BUS_ADDRESS:+"DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"} "${envs[@]}" "$@" >> "$out" 2>&1 < /dev/null & )   # a user unit has HOME and its runtime dir (its run makes a scope)
+( cd "$wd" && setsid env -i HOME="$HOME" HEAVY_RUN_SCOPE_RUN="$HEAVY_RUN_SCOPE_RUN" HEAVY_RUN_SYSTEMCTL="$HEAVY_RUN_SYSTEMCTL" "${envs[@]}" "$@" >> "$out" 2>&1 < /dev/null & )   # the unit's run makes its scope through the stub (no real user manager under run.sh)
 exit 0
 EOF
 chmod +x "$SB/systemd-run"
