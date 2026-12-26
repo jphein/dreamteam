@@ -359,7 +359,6 @@ while IFS= read -r line <&3; do
     *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
     *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
     *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
-    *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when realmwatch names the hosts instead of "…" (TOOLING-FRICTION 2026-12-17 18:09 row, owner realmwatch; dt#493 closed 12-25, its judge is gone)
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
   esac
   # a backlog-worker row's order or due nudge (~40 a night; the order nudge carries the same note, Flow a6476dcb); the
