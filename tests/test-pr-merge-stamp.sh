@@ -27,11 +27,13 @@ case "$*" in
     # page with the real jq (xreview dt#637 r1 #4), page by page under --paginate (gh applies --jq per page and prints
     # each page's answer as it goes; a page that fails exits 1 after the earlier pages were printed). Without
     # $T/cpage.1.json the plain fixture $T/comments is one page: comments split on a line of ----, all by ${ASSOC-OWNER}.
-    # COMMENTS_FROM=N serves $T/later/ from the Nth read on; COMMENTS_FAIL_FROM=N fails the Nth read and later ones.
+    # COMMENTS_FROM=N serves $T/later/ from the Nth read on; COMMENTS_FAIL_FROM=N fails the Nth read and later ones;
+    # COMMENTS_FAIL_AT=N fails the Nth read only (a one-off read failure, friction 2026-12-16 00:33).
     n=$(( $(cat "$T/creads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/creads"
     [ -n "${MOVE_HEAD_AT-}" ] && [ "$n" -ge "$MOVE_HEAD_AT" ] && touch "$T/head-moved"   # this read moves the head (r2 #5)
     [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
     [ -n "${COMMENTS_FAIL_FROM-}" ] && [ "$n" -ge "$COMMENTS_FAIL_FROM" ] && exit 1
+    [ -n "${COMMENTS_FAIL_AT-}" ] && [ "$n" = "$COMMENTS_FAIL_AT" ] && exit 1
     d="$T"; [ -n "${COMMENTS_FROM-}" ] && [ "$n" -ge "$COMMENTS_FROM" ] && d="$T/later"
     q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
     [ -n "$q" ] || { echo "fake: the comments are read without a --jq filter" >&2; exit 1; }
@@ -298,6 +300,20 @@ MOVE_HEAD_AT=2 run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" 
 grep -q 'REST reads and the merge are not atomic' "$M" && ok "r1 #3: the header states the limit" || bad "r1 #3 header"
 grep -q 'A new push moves the head and voids the stamp\.' "$M" && bad "r1 #6: the push claim is still unqualified" || ok "r1 #6: the push claim is qualified"
 rm -rf "$t/later"
+
+# friction 2026-12-16 00:33 (claude-config#288): one comment read failed and the same read answered seconds later. A read
+# that fails is read ONCE more before the gate fails closed; a read that keeps failing still exits 3, after two reads.
+export PR_MERGE_READ_RETRY_S=0
+printf 'scripts/vault-x.sh\n' > "$t/files"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"
+COMMENTS_FAIL_AT=1 run; [ "$rc" = 0 ] && merged && grep -q "read again" <<<"$out" \
+  && ok "retry: one failed FIRST comment read is read again, and the stamped PR merges (saying so)" || bad "retry first [$rc $out]"
+COMMENTS_FAIL_AT=2 run; [ "$rc" = 0 ] && merged && grep -q "read again" <<<"$out" \
+  && ok "retry: one failed read just BEFORE the merge is read again, and it merges" || bad "retry second [$rc $out]"
+COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 2 ] \
+  && ok "retry: a read that keeps failing is read twice, then fails closed (exit 3)" || bad "retry bounded [$rc reads=$(cat "$t/creads" 2>/dev/null) $out]"
+COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 3 ] \
+  && ok "retry: a pre-merge read that keeps failing: one retry, exit 3, no merge" || bad "retry bounded 2nd [$rc reads=$(cat "$t/creads" 2>/dev/null) $out]"
+unset PR_MERGE_READ_RETRY_S
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
