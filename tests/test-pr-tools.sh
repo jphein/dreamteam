@@ -375,6 +375,16 @@ waitrun "$MERGE" o/r 21
 if [ "$RC" -eq 0 ] && grep -q 'PUT repos/o/r/pulls/21/merge' "$TMP/calls.log" && grep -q 'still computing' "$TMP/err"; then
   pass "mergeable null/unknown is waited out, then merged"
 else fail "null then clean — exit $RC; err: $(cat "$TMP/err")"; fi
+# each half of "still computing" on its own
+for half in "null clean" "true unknown"; do
+  read -r hm hs <<< "$half"
+  rm -f "$FIX/merged_repos_o_r_pulls_21"; mstate "$F21" "$hm" "$hs"; cp "$F21" "$F21.next"; mstate "$F21.next" true clean
+  : > "$TMP/calls.log"
+  waitrun "$MERGE" o/r 21
+  if [ "$RC" -eq 0 ] && grep -q 'still computing' "$TMP/err"; then pass "mergeable=$hm mergeable_state=$hs alone is waited out"
+  else fail "half state $half — exit $RC; err: $(cat "$TMP/err")"; fi
+done
+rm -f "$FIX/merged_repos_o_r_pulls_21"
 rm -f "$F21.next"; mstate "$F21" null unknown
 : > "$TMP/calls.log"
 waitrun "$MERGE" --delete-branch o/r 21
