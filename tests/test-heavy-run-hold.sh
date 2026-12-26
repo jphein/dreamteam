@@ -11,8 +11,9 @@ T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-hold.XXXXXX") || { ec
 trap 'rm -rf -- "$T"' EXIT
 mkdir -p "$T/cwd/tests" "$T/cwd/mytests" "$T/home/.cache" "$T/shim" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HOME="$T/home" HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
-unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO
+unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO HEAVY_RUN_ADMIT_SETTLE HEAVY_RUN_ADMIT_POLL
 export HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json HEAVY_RUN_HOSTS="gate-a"
+export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide (#681)
 RT=$(command -v timeout)
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/timeout.log"\nexec %s "$@"\n' "$T" "$RT" > "$T/shim/timeout"
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/shim/df"
@@ -45,8 +46,17 @@ HEAVY_RUN_MAX_HOLD=100 holds 100 "a set hold wins over a full run" bash tests/ru
 HEAVY_RUN_MAX_HOLD=9000 holds 9000 "a set hold above 7200 is kept" bash "$T/job.sh"
 HEAVY_RUN_MAX_HOLD=3600 holds 3600 "a set 3600 is kept for a full run" bash tests/run.sh
 HEAVY_RUN_MAX_HOLD=0 holds none "a set 0 lifts the cap" bash tests/run.sh
-HEAVY_RUN_MAX_HOLD=x holds 7200 "an unreadable value falls to the full default" bash tests/run.sh
-HEAVY_RUN_MAX_HOLD=x holds 3600 "an unreadable value falls to the plain default" true
+# #681: a HEAVY_RUN_MAX_HOLD that is not whole seconds is refused (22, said, CMD not run), like every other knob;
+# before #681 it fell back to a default unsaid
+refused() {
+  local what=$1 rc; shift
+  : > "$T/timeout.log"
+  bash "$S" --wait 10 -- "$@" > /dev/null 2> "$T/err"; rc=$?
+  [ "$rc" = 22 ] && grep -q 'HEAVY_RUN_MAX_HOLD must be whole seconds' "$T/err" && [ ! -s "$T/timeout.log" ] \
+    && ok "$what: refused (22)" || bad "$what: want rc 22 and no run, got rc $rc $(cut -c1-200 "$T/err")"
+}
+HEAVY_RUN_MAX_HOLD=x refused "an unreadable value for a full run" bash tests/run.sh
+HEAVY_RUN_MAX_HOLD=x refused "an unreadable value for a plain job" true
 HEAVY_RUN_MAX_HOLD='' holds 7200 "an empty value is unset" bash tests/run.sh
 
 : > "$T/timeout.log"
