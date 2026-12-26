@@ -43,6 +43,8 @@ Registered as `dreamteam@dreamteam` in `~/.claude/settings.json` `extraKnownMark
 Run everything with `bash tests/run.sh` (each `tests/test-*.sh` is standalone and self-isolating: PATH-stubbed
 `free`/`ps`/`pgrep`/`tmux`/`gh`, fixture configs and temp state through the scripts' `DREAMTEAM_*` seams, so no
 production script or file is touched). It exits non-zero on any failure; its last line is `ALL SUITES PASS (n/n)`.
+`RUN_SHARD=k/n` runs only slice k of n (suite i in C-locale order goes to slice i mod n + 1; a bad value or an empty slice runs
+nothing), for a run that would outrun heavy-run's hold cap; the n slices of one n together are the full suite.
 
 - **One suite per script or lib**, named `tests/test-<thing>.sh`. A new script ships with its suite in the same PR.
 - **Red first.** Every new rule has a negative control (the same input that must be allowed) and a perturbation that

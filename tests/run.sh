@@ -5,7 +5,8 @@
 # and self-isolating (PATH-stubbed free/ps/pgrep, fixture team configs, temp
 # state via the scripts' DREAMTEAM_* env seams — no production script is touched).
 #
-# Usage: bash tests/run.sh        # exit 0 iff every suite is green
+# Usage: bash tests/run.sh                    # exit 0 iff every suite is green
+#        RUN_SHARD=2/3 bash tests/run.sh      # only the 2nd of 3 slices of the suites (see below)
 set -uo pipefail
 # friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
@@ -15,6 +16,34 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 # RUN_TMPDIR_MIN characters (default 96, about what a heavy-run job already gives), so such a test fails on every host.
 RUN_TMPDIR_MIN="${RUN_TMPDIR_MIN:-96}"
 case "$RUN_TMPDIR_MIN" in ''|*[!0-9]*) echo "run.sh: RUN_TMPDIR_MIN must be a whole number, got '$RUN_TMPDIR_MIN'; no suite run"; exit 1 ;; esac
+
+# RUN_SHARD=k/n runs only the k-th of n slices of the suites (Flow row 8ee669b9: the full suite can outrun heavy-run's
+# hold cap). The suites are listed in C-locale order whatever the caller's locale, and suite i (from 0) is in slice
+# i mod n + 1, so the n slices of one n cover every suite exactly once, even when they start on different hosts, and
+# no slice is more than one suite bigger than another. Unset or empty runs everything. A value that is not k/n with
+# 1 <= k <= n (whole numbers, no sign, no leading zero, no spaces), or a slice that selects no suite, runs nothing.
+RUN_SHARD="${RUN_SHARD:-}"; shard_k=1; shard_n=1
+if [ -n "$RUN_SHARD" ]; then
+  if [[ "$RUN_SHARD" =~ ^([1-9][0-9]{0,5})/([1-9][0-9]{0,5})$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ]; then
+    shard_k=${BASH_REMATCH[1]}; shard_n=${BASH_REMATCH[2]}
+  else
+    echo "run.sh: RUN_SHARD must be k/n with 1 <= k <= n (e.g. 2/3), got '$RUN_SHARD'; no suite run"; exit 1
+  fi
+fi
+mapfile -d '' -t all_suites < <(cd "$DIR" && for f in test-*.sh; do [ -f "$f" ] && printf '%s\0' "$f"; done | LC_ALL=C sort -z)
+suites=(); i=0
+for f in "${all_suites[@]}"; do
+  [ $(( i % shard_n + 1 )) -eq "$shard_k" ] && suites+=("$f")
+  i=$((i + 1))
+done
+shard_note=""
+if [ -n "$RUN_SHARD" ]; then
+  shard_note="run.sh: RUN_SHARD=$RUN_SHARD: ${#suites[@]} of ${#all_suites[@]} suites"
+  if [ "${#suites[@]}" -eq 0 ] && [ "${#all_suites[@]}" -gt 0 ]; then
+    echo "run.sh: RUN_SHARD=$RUN_SHARD selects none of the ${#all_suites[@]} suites; no suite run"; exit 1
+  fi
+  echo "$shard_note"
+fi
 
 # No suite may touch REAL state (2026-11-17: a mutated run.sh kept an inherited checks dir and its cleanup rm -rf'd
 # familiar's real ~/.local/state/checks). So every suite runs with a PRIVATE HOME and a private checks dir, both under
@@ -74,7 +103,7 @@ EOF
 fi
 
 fail=0; ran=0; failed_suites=""
-for t in "$DIR"/test-*.sh; do
+for t in "${suites[@]/#/$DIR/}"; do
   [ -f "$t" ] || continue
   ran=$((ran + 1))
   name="$(basename "$t")"
@@ -108,6 +137,7 @@ for t in "$DIR"/test-*.sh; do
 done
 
 echo "═══════════════════════════════════════════════"
+[ -n "$shard_note" ] && echo "$shard_note"
 if [ "$ran" -eq 0 ]; then
   echo "no test suites found in $DIR"; exit 1
 fi
