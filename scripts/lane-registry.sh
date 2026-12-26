@@ -427,20 +427,28 @@ except Exception:
     [ "$#" -eq 0 ] || usage
     . "$ROOT/scripts/lib/check-line.sh"
     NAME=$(check_name lane-liveness)
-    total=0; up=0; parked=0; down=""; bad=0; inscope=0
+    total=0; up=0; parked=0; down=""; bad=0; inscope=0; stalled=""
     while IFS= read -r n; do
       [ -n "$n" ] || continue
       if ! read_record "$n" 2>/dev/null; then bad=$((bad + 1)); continue; fi
       [ "$R_host" = "$HOST" ] || continue
       if is_parked "$n"; then parked=$((parked + 1)); continue; fi
       total=$((total + 1))
-      if alive "$n"; then up=$((up + 1)); ! scoped "$n" || inscope=$((inscope + 1)); else down="$down${down:+, }$n"; fi
+      if alive "$n"; then
+        up=$((up + 1)); ! scoped "$n" || inscope=$((inscope + 1))
+        # a running lane can still be stuck: its one transcript says whether a turn is open and for how long
+        t=""; [ -z "$R_sid" ] || for f in "$PROJECTS"/*/"$R_sid".jsonl; do [ ! -f "$f" ] || [ -L "$f" ] || t=$f; done
+        since=""; [ -z "$t" ] || since=$(timeout --kill-after=1 10 python3 -I "$ROOT/scripts/lib/turn_held.py" "$t" "${LANE_STALL_HOURS:-3}" 2>/dev/null)
+        [ -z "$since" ] || stalled="$stalled${stalled:+, }$n (turn open $since)"
+      else down="$down${down:+, }$n"; fi
     done < <(names)
     fact="$up of $total registered lanes running"; [ "$parked" = 0 ] || fact="$fact, $parked parked"
     # scope drift, a count only: it never changes the status (lanes take their scope at a natural relaunch, Sen 12-14)
     fact="$fact, $inscope of $up lanes scoped"
     refused=""; [ "$bad" = 0 ] || refused=", $bad records refused"
-    if [ -n "$down" ]; then check_line "$NAME" fail "$fact, not running: $down$refused" "run scripts/lane-relaunch.sh, owner Sen"
+    [ -z "$stalled" ] || stalled=", no progress: $stalled"
+    if [ -n "$down" ]; then check_line "$NAME" fail "$fact, not running: $down$stalled$refused" "run scripts/lane-relaunch.sh, owner Sen"
+    elif [ -n "$stalled" ]; then check_line "$NAME" fail "$fact$stalled$refused" "look at the pane, a relaunch does not touch a running lane, owner Sen"
     elif [ "$bad" -gt 0 ]; then check_line "$NAME" warn "$fact, $bad records refused" "look at the records in the lane registry, owner Sen"
     else check_line "$NAME" ok "$fact" "every 10 min, owner Sen"; fi ;;
   *) usage ;;
