@@ -49,9 +49,12 @@ PY
 LW="lwtest-$$"
 trap 'tmux -L $LW kill-server 2>/dev/null; reap_stubs; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/state" "$T/checks" "$T/leadcwd"
+# The stub writes claude.args FIRST and claude.starts LAST, with a fixed 0.3 s gap after claude.args (Flow dbac72ef): a
+# check that waits on claude.args and then reads any other claude.* file fails every run, not only on a loaded host.
+# Wait on claude.starts (started) before reading the others; the 12-25 head-3 red read claude.mailfrom too early.
 cat > "$T/bin/claude" <<'EOF'
 #!/bin/bash
-echo "stub claude $*" > "${STUB_OUT:?}/claude.args"; echo "$#" > "$STUB_OUT/claude.argc"; printf '%s' "${!#}" > "$STUB_OUT/claude.last"; pwd -P > "$STUB_OUT/claude.cwd"; printf '%s' "${AGENT_MAIL_FROM-<unset>}" > "$STUB_OUT/claude.mailfrom"; ls -l /proc/$$/fd > "$STUB_OUT/claude.fds" 2>&1; echo $$ > "$STUB_OUT/claude.pid"; echo x >> "$STUB_OUT/claude.starts"
+echo "stub claude $*" > "${STUB_OUT:?}/claude.args"; sleep 0.3; echo "$#" > "$STUB_OUT/claude.argc"; printf '%s' "${!#}" > "$STUB_OUT/claude.last"; pwd -P > "$STUB_OUT/claude.cwd"; printf '%s' "${AGENT_MAIL_FROM-<unset>}" > "$STUB_OUT/claude.mailfrom"; ls -l /proc/$$/fd > "$STUB_OUT/claude.fds" 2>&1; echo $$ > "$STUB_OUT/claude.pid"; echo x >> "$STUB_OUT/claude.starts"
 got=""; IFS= read -r -t 3 got; printf '%s' "$got" > "$STUB_OUT/claude.stdin"; sleep 40
 EOF
 chmod +x "$T/bin/claude"
