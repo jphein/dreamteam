@@ -721,7 +721,16 @@ def seat_wall(pid, cmd, name, raw, v):
         walled.append((name, why + did + f", Claude Code resumes it at {after['continuing']}"))
         log(f"resumed by itself {pid} ({cmd}): seat wall, {did}, Claude Code continues at {after['continuing']}")
         return
-    gone = after is None or after["working"] or not after["seat"] or pane_state(after_raw)[3] != st or pane_state(after_raw)[1:3] != pane_state(raw)[1:3]
+    if left:
+        # Enter alone (Oracle r1 on PR 736, medium): the first look held our typed text, so a box that changed says
+        # nothing. Still walled is the notice up, nobody working, and the box empty, faint, or still holding our text.
+        still = after is not None and not after["working"] and after["seat"]
+        if still:
+            a = pane_state(after_raw)
+            still = a[3] in ("empty", "ghost") or (a[3] == "typed" and a[1] == left)
+        gone = not still
+    else:
+        gone = after is None or after["working"] or not after["seat"] or pane_state(after_raw)[3] != st or pane_state(after_raw)[1:3] != pane_state(raw)[1:3]
     if gone:
         walled.append((name, why + did + ", resumed"))
         log(f"resumed {pid} ({cmd}) from a seat wall: {did}")
