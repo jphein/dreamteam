@@ -16,7 +16,7 @@ ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:-$HOME/.cache}}/test-heavy-captree.XXXXXX")   # TMPDIR first: systemd-run --user needs the real XDG_RUNTIME_DIR || { echo "FAIL: mktemp"; exit 1; }
 PIDS=()   # every pid a case recorded (all started by this suite): a red run leaves no stray
-trap 'for p in "${PIDS[@]}"; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done; rm -rf -- "$T"' EXIT
+trap 'for p in "${PIDS[@]}" $(cat "$T/pids" 2>/dev/null); do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done; rm -rf -- "$T"' EXIT
 mkdir -p "$T/cwd" "$T/home/.cache" "$T/bin" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HOME="$T/home" HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_LONG_LOCK="$T/long" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
 unset LANE LANE_TMP_BASE AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD \
@@ -26,7 +26,7 @@ export LANE_TMP_ALLOW_TMPFS=1 HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_MIN_FREE_GB=0 H
   HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_SMALL_WARN=0 HEAVY_RUN_JOBLOG="$T/jobs.log"
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 gone() { [ -n "$1" ] && ! kill -0 "$1" 2>/dev/null; }
-rec() { local p; p=$(cat "$1" 2>/dev/null); PIDS+=("$p"); printf '%s' "$p"; }
+rec() { local p; p=$(cat "$1" 2>/dev/null); [ -z "$p" ] || echo "$p" >> "$T/pids"; printf '%s' "$p"; }   # a file: rec runs in $( )
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/noscope"; chmod +x "$T/bin/noscope"   # a systemd-run that can make no scope
 # the control: this host can make a user scope at all (else every case below says nothing)
 systemd-run --user --scope --collect --quiet -- true 2>/dev/null || { echo "FAIL: CONTROL: no user scope can be made here (systemd-run --user --scope): no conclusion"; exit 3; }
