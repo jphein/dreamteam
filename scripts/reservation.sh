@@ -43,8 +43,8 @@
 # recorded at spawn) open. Anything unknown counts: a record named the old way, or a session whose transcript dir
 # was never recorded. NAMES: `add` names a record c<pid>.<starttime>-<epoch>-<rand> after the spawning session's own
 # claude process (starttime = field 22 of /proc/<pid>/stat: a bare pid can be recycled, so liveness compares pid AND
-# starttime; a pid now running a different process reads dead). That process is
-# process, the nearest claude/versions ancestor of this script (the gate runs as that process's hook), else
+# starttime; a pid now running a different process reads dead). That process is the nearest claude/versions
+# ancestor of this script (the gate runs as that process's hook); when none is found the name stays
 # <own pid>-<epoch>-<rand> as before (unknown: counts). MIGRATION: records written before this change carry the old
 # <own pid>-… name and read as unknown, so they count until their agents' stops release them. A fresh lane has no session id in any argv; its pid is
 # what names it. `session` (the per-session cap) still counts every started record.
