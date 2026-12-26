@@ -782,8 +782,8 @@ scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--mode
   retire: `lane-registry.sh forget <name>`. A lane you pause: `record <name> --parked yes`, or the parked-lanes file.
 - **A lane's named teammates start "Not logged in"** while the pool is fine: its tmux session env lacks the
   placeholder key (the session predates the launch helper or the host's allowlist). `scripts/lane-relaunch.sh
-  --session-keys [--dry-run] [--only <name>]` puts it into every running lane's session env and reads back presence
-  (never the value). It starts and types nothing. Only teammates spawned after it see the key.
+  --session-keys [--dry-run] [--only <name>]` puts it into every running lane's session env, reads it back and
+  compares it with the value just set (never printing it); `NOT set: <reason>` exits 1. It starts and types nothing. Only teammates spawned after it see the key.
 - **Relaunching one lane by hand** (`scripts/lane-relaunch.sh --only <name>`, e.g. to drop a lost `--settings` file;
   Flow 7fbc9806, money 2026-12-10). Its CronCreate jobs live only in its session and end with it, so:
   1. Ask the lane to write its CronList (each job's schedule, recurring or one-shot, and the exact prompt) to

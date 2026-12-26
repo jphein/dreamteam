@@ -14,10 +14,12 @@
 # value). Why: a pane teammate inherits the session env, and launch() writes the key only at new-session time, so a
 # lane whose session was made before lane_session_key existed (dreamteam #545), or before the host's allowlist did,
 # has none, and its named teammates start "Not logged in" while the pool is fine; nothing put it into a live session.
-# After the write the session env is read back for presence only (the output goes to grep -q): `session key set`, or
-# `session key NOT set (the note above says why)` and exit 1. It starts, types into and ends nothing; a session
-# without Claude in it is left alone, a parked lane, a lane that is down and another host's lane get nothing. Panes that
-# already exist keep their own env: only panes made after it see the key. With --dry-run: one `would set` line per
+# After the write the helper reads the session env back and compares it, in memory, with the value it just set (round
+# 2: a value already there never counts): `session key set`, or `session key NOT set: <the reason>` and exit 1 (no key
+# in the env file, an unlisted or multi-line value, a failed write, or a read-back that differs). The value is never
+# printed or logged, never leaves the helper's locals, and is never traced (the helper turns xtrace off). It starts,
+# types into and ends nothing; a session without Claude in it is left alone, a parked lane, a lane that is down and
+# another host's lane get nothing. Panes that already exist keep their own env: only panes made after it see the key. With --dry-run: one `would set` line per
 # running lane, nothing written. --as-if-down does not go with it (exit 22).
 #
 # --as-if-down (only with --dry-run; Flow 86d17e27, 2026-12-22): the proof a reboot needs while every lane is up. A
@@ -180,17 +182,29 @@ while IFS= read -r name; do
   cwd=$(val cwd); sid=$(val sid); model=$(val model)
   now=$(now_of "$name")
   if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then
-    if [ -n "$ONLY" ]; then say "lane $name: not started: lane is parked$now"; else say "lane $name: parked$now"; fi   # Flow f6601a3e
+    if [ "$KEYS" = 1 ]; then say "lane $name: parked: nothing set"
+    elif [ -n "$ONLY" ]; then say "lane $name: not started: lane is parked$now"; else say "lane $name: parked$now"; fi   # Flow f6601a3e
     continue
   fi
   if [ "$KEYS" = 1 ]; then
     if bash "$REG" alive "$name"; then
       if [ "$DRY" = 1 ]; then say "lane $name: would set the session key"; continue; fi
-      lane_session_key "$name" 9>&- || :
-      # presence only: the line goes to grep -q, never to the screen or the log
-      if timeout --kill-after=1 10 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} show-environment -t "=$name" ANTHROPIC_API_KEY 2>/dev/null 9>&- \
-           | grep -q "^ANTHROPIC_API_KEY=."; then say "lane $name: session key set"
-      else say "lane $name: session key NOT set (the note above says why)"; rc=1; fi
+      # set only when the helper wrote it in THIS run and read the same value back (r2 finding 1): its status and its
+      # result both; the comparison is the helper's, in memory, so the value never reaches this script
+      LANE_SESSION_KEY_RESULT=""
+      if LANE_SESSION_KEY_READBACK=1 lane_session_key "$name" 9>&- && [ "$LANE_SESSION_KEY_RESULT" = verified ]; then
+        say "lane $name: session key set"
+      else
+        case "$LANE_SESSION_KEY_RESULT" in
+          none)      why="the env file sets no ANTHROPIC_API_KEY" ;;
+          multiline) why="the env file's value spans more than one line" ;;
+          unlisted)  why="the env file's value is not a listed placeholder" ;;
+          set-failed) why="the session env could not be written" ;;
+          readback-failed) why="the session env does not hold the value just set" ;;
+          *)         why="the helper gave no result" ;;
+        esac
+        say "lane $name: session key NOT set: $why"; rc=1
+      fi
     elif tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"
     else say "lane $name: not running: nothing to set"; fi
     continue

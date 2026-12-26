@@ -199,7 +199,8 @@ fresh; rel --session-keys --only napper; rc=$?
 #     helper, or a clean grep proves nothing.
 fresh; "${E[@]}" timeout --kill-after=5 60 bash -x "$REL" --session-keys --only up1 > "$T/out" 2> "$T/err"; rc=$?
 if ! grep -q 'lane_session_key' "$T/err"; then bad "xtrace (bash -x): no trace reached the helper (instrument blind)"
-elif [ "$rc" = 0 ] && keyed up1 && ! grep -qF -- "$PH" "$T/err"; then ok "bash -x: the trace reaches the helper and never holds the value"
+elif ! grep -qF "say 'lane up1: session key set'" "$T/err"; then bad "bash -x: the trace stops after the helper (xtrace not restored)"
+elif [ "$rc" = 0 ] && keyed up1 && ! grep -qF -- "$PH" "$T/err"; then ok "bash -x: the trace reaches the helper, resumes after it, and never holds the value"
 else bad "bash -x: rc=$rc value in trace: $(grep -cF -- "$PH" "$T/err") line(s)"; fi
 fresh; printf 'export ANTHROPIC_API_KEY=%s\n' "$REALISH" > "$T/env.sh"
 "${E[@]}" timeout --kill-after=5 60 bash -x "$REL" --session-keys --only up1 > "$T/out" 2> "$T/err"; rc=$?
