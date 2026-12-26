@@ -303,6 +303,19 @@ exe 4301 /usr/bin/node node /srv/app/server.js; reg alive money; [ "$?" = 1 ] &&
 exe 4301 /opt/claude/versions/2.1; reg alive money; [ "$?" = 1 ] && ok "alive: a versions/ path that is not N.N.N does not count" || bad "alive took a two-part version"
 printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; rm -f "$T/proc/4301/exe"; reg alive money; [ "$?" = 1 ] && ok "alive: an exe that cannot be read is not a Claude (no guess from the name)" || bad "alive guessed without an exe"
 
+# 5b. friction row 2026-12-08 09:04 (lane-registry): a lane that lives in ANOTHER lane's tmux session (a pane such as
+# techempower:1.1) has no session of its own name; alive honours the recorded pane= first, then the session name.
+fresh; reg record luna --cwd "$T/work/a" --sid "$SID5" --pane techempower:1.1; mkdir -p "$T/st/panepid"
+echo 7100 > "$T/st/panepid/techempower:1.1"; printf '7600 7100 2.1.345\n' > "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x; : > "$T/st/log"
+reg alive luna; [ "$?" = 0 ] && ok "alive: a lane with no tmux session of its own name is alive by its recorded pane (techempower:1.1)" || bad "alive missed the lane in its recorded pane: $(cat "$T/err")"
+grep -q "display -p -t =techempower:1.1 #{pane_pid}" "$T/st/log" && ok "…the recorded pane is asked by its exact target (=techempower:1.1)" || bad "recorded pane target: $(grep display "$T/st/log" | tr '\n' ' ')"
+printf '7600 7100 bash\n' > "$T/st/ps"; exe 7600 /usr/bin/bash; reg alive luna; [ "$?" = 1 ] && ok "alive: the recorded pane holding only a shell is not alive" || bad "alive took a shell in the recorded pane"
+printf '7600 7100 2.1.345\n' > "$T/st/ps"; exe 7600 "$CC" 2.1.345 -p probe; reg alive luna; [ "$?" = 1 ] && ok "alive: a headless claude -p in the recorded pane is not the lane" || bad "alive took a headless run in the recorded pane"
+rm -f "$T/st/panepid/techempower:1.1"; printf '7600 7100 2.1.345\n' > "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x
+reg alive luna; [ "$?" = 1 ] && ok "alive: a recorded pane that no longer exists is not alive" || bad "alive on a gone pane"
+echo 7100 > "$T/st/panepid/techempower:1.1"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line" 2>&1)
+case "$L" in "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, "*) ok "check: the lane in its recorded pane counts as running" ;; *) bad "check with a lane in another session's pane: $L" ;; esac
+
 # 6a. the lane's own scope (Flow cfcc5233, Sen 2026-12-11 20:40; xreview #389 r1 item 1): with LANE_RELAUNCH_SCOPE
 # on, launch() starts the pane's command as it is (no scope of its own) and then asks lane-slice.sh, the ONE creator
 # of lane-<name>.scope, to name that one session; a naming that fails never changes the launch's result
