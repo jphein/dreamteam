@@ -234,7 +234,7 @@ bash "$TP" >/dev/null 2>&1; L=$(chk); rm -f "$STUB/statusredirect"
 
 # 8. parity with claude-config#302 origin_is_me (the same table both tools must agree on)
 par=$(python3 - "$ROOT/scripts/lib" <<'PY'
-import sys; sys.path.insert(0, sys.argv[1]); from st_origin import origin_is_me as f
+import sys; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from st_origin import origin_is_me as f
 me = "AAAAAAA"; cases = [
   ({"global": {"modifiedBy": me, "version": [me + ":1"]}}, True),
   ({"global": {"modifiedBy": "BBBBBBB", "version": ["BBBBBBB:1"]}}, False),
@@ -247,7 +247,7 @@ PY
 )
 [ "$par" = "7 7" ] && ok "origin_is_me agrees with the claude-config#302 table (7/7)" || bad "parity: $par"
 wf=$(python3 -I - "$ROOT/scripts/lib" <<'PY'
-import sys; sys.path.insert(0, sys.argv[1]); from st_origin import well_formed as f
+import sys; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from st_origin import well_formed as f
 A, B = "AAAAAAA", "BBBBBB7"
 g = lambda m, v: {"global": {"modifiedBy": m, "version": v}}
 cases = [(g(A, [A + ":1"]), True), (g(A, [A + ":1765432109876543210", B + ":3"]), True),

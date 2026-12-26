@@ -83,7 +83,7 @@ cat > "$TMP/drv.py" <<'PY'
 import os, sys
 lib, what, arg = sys.argv[1:4]
 rest = sys.argv[sys.argv.index("--") + 1:]
-sys.path.insert(0, lib)
+import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, lib)
 import config_deploy as cd
 live = rest[2]
 real_rename, real_link = os.rename, os.link

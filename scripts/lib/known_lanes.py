@@ -23,7 +23,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 
 
 def main(root):
-    sys.path.insert(0, os.path.join(root, "scripts", "lib"))
+    import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, os.path.join(root, "scripts", "lib"))
     names, read = set(), 0
     try:
         out = subprocess.run(["bash", os.path.join(root, "scripts", "lane-registry.sh"), "list"], stdout=subprocess.PIPE,

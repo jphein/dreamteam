@@ -174,7 +174,7 @@ IQT=4 IQB=24 OUTER=40 run
   && pass "gh cannot spend the systemctl reserve: 5 hung repos, guarded timer still read (mode guarded)" || fail "reserve: rc=$RC mode=$(sj .next_sweep.mode) failed=$(sj '.failed_repos|length')"
 reset; disc jphein/a > "$FAKE/discovery"; export FAKE_GUARDED=2
 run; n=$(wc -l < "$FAKE/systemctl.log")
-k=$(cd "$TMP" && python3 -I -c "import importlib.util as u; s=u.spec_from_file_location('iq','$R/scripts/issues-queue.py'); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.SYS_CALLS)")
+k=$(cd "$TMP" && python3 -I -c "import importlib.util as u; import sys as _nobc; _nobc.dont_write_bytecode = True; s=u.spec_from_file_location('iq','$R/scripts/issues-queue.py'); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.SYS_CALLS)")
 [ "$RC" = 0 ] && [ "$n" = 4 ] && [ "$k" -ge "$n" ] && pass "guarded timer active, elapse unreadable: $n systemctl calls, reserve sized for $k" || fail "systemctl calls: rc=$RC calls=$n reserve-for=$k"
 reset; disc jphein/a > "$FAKE/discovery"; export FAKE_SYSTEMCTL=hang
 S0=$(date +%s); IQT=1 run; S1=$(date +%s)
@@ -230,7 +230,7 @@ pyline(){ (cd "$TMP" && DREAMTEAM_CHECKS_DIR="$TMP/pyc" DREAMTEAM_CHECK_HOST="${
 rm -rf "$TMP/pyc"
 out=$(pyline familiar <<'PY'
 import importlib.util as u, sys
-s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
 print(m.check_line("ok", "a · b\r\nc"))
 PY
 )
@@ -238,7 +238,7 @@ PY
   && pass "py check_line: ' · ' → ', ' and CR/LF → one space, one fact segment, published" || fail "py sanitize: [$(cat "$TMP/pyc/issues-queue.line" 2>/dev/null)] out=[$out]"
 rm -rf "$TMP/pyc"; out=$(pyline familiar <<'PY'
 import importlib.util as u, sys
-s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
 for f in ("a · · b", "a ·", "· a"):
     m.check_line("ok", f)
     print(open(m.pathlib.Path(m.os.environ["DREAMTEAM_CHECKS_DIR"]) / "issues-queue.line").read().strip())
@@ -251,14 +251,14 @@ got=$(grep '^CHECK' <<<"$out" | awk 'NR%2==0' | sed -E 's/ [0-9]{2}:50, owner Se
 [ "$got" = "$want" ] && pass "py check_line: 'a · · b', 'a ·', '· a' each stay ONE fact segment" || fail "py edges: [$got]"
 rm -rf "$TMP/pyc"; out=$(pyline familiar <<'PY'
 import importlib.util as u, sys
-s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
 m.check_line("maybe", "x")
 PY
 )
 [[ "$(cat "$TMP/pyc/issues-queue.line" 2>/dev/null)" == "CHECK issues-queue fail · unknown status 'maybe': x · "* ]] && pass "py check_line: unknown status → fail" || fail "py status: $(cat "$TMP/pyc/issues-queue.line" 2>/dev/null)"
 rm -rf "$TMP/pyc"; out=$(pyline familiar <<'PY'
 import importlib.util as u, sys
-s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
 for bad in ("../x", "Upper", "a_b", "-lead"):
     m.check_name = lambda base, b=bad: b
     m.check_line("ok", "x")
@@ -268,7 +268,7 @@ PY
   && pass "py check_line: names the Watch would not read are never published (4 cases)" || fail "py names: $(ls -A "$TMP/pyc" 2>/dev/null) $out"
 rm -rf "$TMP/pyc"; pyline KATANA.lan >/dev/null <<'PY'
 import importlib.util as u, sys
-s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; s = u.spec_from_file_location("iq", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
 m.check_line("ok", "x")
 PY
 [ -f "$TMP/pyc/issues-queue-katanalan.line" ] && pass "py check_name: host lower-cased, [a-z0-9-] only" || fail "py host: $(ls "$TMP/pyc")"
@@ -293,7 +293,7 @@ wait
 mkdir -p "$TMP/wb"; echo OLD > "$TMP/wb/q.json"; chmod 644 "$TMP/wb/q.json"
 cat > "$TMP/wb.py" <<'WB'
 import importlib.util, os, pathlib, sys
-sp = importlib.util.spec_from_file_location("iq", sys.argv[1]); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; sp = importlib.util.spec_from_file_location("iq", sys.argv[1]); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
 dest = pathlib.Path(sys.argv[2]); seen = []; real = os.replace
 def spy(src, dst):
     assert pathlib.Path(dst) == dest, dst

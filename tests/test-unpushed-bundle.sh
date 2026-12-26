@@ -322,7 +322,7 @@ rm -f "${T:?}/bin/ln"
 # (F4) the list editor never writes through a predictable temp name: a symlink planted there is left alone, and a failed edit leaves no temp
 printf '%s\n' 'import importlib.util, os, sys' 'os.getpid = lambda: 4242' \
   'if os.environ.get("DRV_FAIL_REPLACE"):' '    def _boom(*a, **k): raise OSError("boom")' '    os.replace = _boom' \
-  's = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
+  'import sys as _nobc; _nobc.dont_write_bytecode = True; s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
   'sys.exit(m.main(["x"] + sys.argv[2:]))' > "$T/drv.py"
 rm -f "${LO:?}"; mkdir -p "$T/cfg"; printf 'precious\n' > "$T/plant.target"; ln -s "$T/plant.target" "$T/cfg/.unpushed-local-only.4242.tmp"
 env_ python3 -I "$T/drv.py" "$PYLIB" add "$P/ddd" "by decision" jp >/dev/null 2>&1; rc=$?
@@ -505,7 +505,7 @@ for mode in 755 777; do
   [ "$rc" = 0 ] && [ "$(stat -c %a "$BD/invalid")" = 700 ] && [ "$(find "$BD/invalid" -type f | wc -l)" = 3 ] && [ "$(find "$BD" -maxdepth 1 -type f -name "$S8-*.bundle" -size 0 | wc -l)" = 3 ] && ok || bad "an existing invalid/ of mode $mode was not made 0700 before the move (rc $rc, mode $(stat -c %a "$BD/invalid")): $(ls "$BD" "$BD/invalid" | tr '\n' ' ')"
 done
 # --- round 4 on PR 379 (xreview round 4: Sen's fix A carried through: an unmeasured PAYLOAD is no verdict either)
-printf '%s\n' 'import importlib.util, os, sys, errno' 's = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
+printf '%s\n' 'import importlib.util, os, sys, errno' 'import sys as _nobc; _nobc.dont_write_bytecode = True; s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
   'if os.environ.get("DRV_READ_EIO"):' '    def _fd(*a, **k): raise OSError(errno.EIO, "injected read error")' '    m.os.fdopen = _fd' 'if os.environ.get("DRV_CRASH"):' '    def _boom(*a, **k): raise RuntimeError("injected crash")' '    m.bundle_state = _boom' 'sys.exit(m.main(["x"] + sys.argv[2:]))' > "$T/drv9.py"
 rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ret9"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret9")" > "$LO"
 S9=$(st "$P/ret9"); bundle; cur=$(basename "$(bf "$P/ret9" "$(day)")"); cp "$BD/$cur" "$T/ret9.good"; rm -f "${BD:?}/${cur:?}"

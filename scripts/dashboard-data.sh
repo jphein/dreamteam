@@ -80,7 +80,7 @@ def run(cmd, cwd=None, timeout=15):
 # ── config (same keys/defaults as mem-budget.sh) ───────────────────────────
 # the config with this host's overlay: the ONE parser every reader uses (scripts/lib/config_merge.py; xreview #230 r7)
 import sys as _sys
-_sys.path.insert(0, os.path.join(os.environ["DT_ROOT"], "scripts", "lib"))
+import sys as _nobc; _nobc.dont_write_bytecode = True; _sys.path.insert(0, os.path.join(os.environ["DT_ROOT"], "scripts", "lib"))
 import config_merge as _cm
 _full_cfg, CONFIG_ERROR = _cm.load(CFG)
 cfg       = _full_cfg.get("memory", {})

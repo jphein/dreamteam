@@ -666,7 +666,7 @@ S
 chmod +x "$TMP/sysd/systemctl"
 ns(){ PATH="$TMP/sysd:$PATH" FAKE_GUARDED="$1" python3 -c "
 import importlib.util, datetime, sys
-sp = importlib.util.spec_from_file_location('iq', '$ROOT/scripts/issues-queue.py'); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; sp = importlib.util.spec_from_file_location('iq', '$ROOT/scripts/issues-queue.py'); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
 mode, at = m.next_sweep(datetime.datetime.now().astimezone()); print(mode, at.strftime('%H:%M'))"; }
 [ "$(ns 1)" = "guarded 23:30" ] && pass "guarded timer active → next_sweep mode guarded at its elapse" || fail "next_sweep guarded: $(ns 1)"
 [ "$(ns 0 | cut -d' ' -f1)" = "pilot" ] && pass "guarded timer inactive → pilot (unchanged fallback)" || fail "next_sweep fallback: $(ns 0)"

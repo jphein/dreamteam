@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # host's /tmp per run. The case's mktemp, in the environment the oracle gives it, must land under the sandbox root.
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$ROOT/tests/oracle-stamp-guard.py" <<'PY'
 import importlib.util, os, shutil, subprocess, sys, tempfile
-spec = importlib.util.spec_from_file_location("oracle", sys.argv[1]); o = importlib.util.module_from_spec(spec)
+import sys as _nobc; _nobc.dont_write_bytecode = True; spec = importlib.util.spec_from_file_location("oracle", sys.argv[1]); o = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(o)
 base = tempfile.mkdtemp(prefix="sg-oracle-tmpcheck-")
 try:

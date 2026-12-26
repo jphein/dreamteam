@@ -91,7 +91,7 @@ grep -qx $'LISTED\t1' <<< "$out" && ok || bad "only the one good line should be 
 # the editor never writes through a predictable temp name: a symlink planted there is left alone, and a failed edit leaves no temp
 printf '%s\n' 'import importlib.util, os, sys' 'os.getpid = lambda: 4242' \
   'if os.environ.get("DRV_FAIL_REPLACE"):' '    def _boom(*a, **k): raise OSError("boom")' '    os.replace = _boom' \
-  's = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
+  'import sys as _nobc; _nobc.dont_write_bytecode = True; s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)' \
   '_REAL_REPLACE = os.replace' \
   'def _swap(): _REAL_REPLACE(os.environ["DRV_SWAP_NEW"], m.LIST)   # put the prepared file or symlink in the list'"'"'s place' \
   'if os.environ.get("DRV_SWAP_AFTER_LOCK"):' '    _fl = m.fcntl.flock' \
@@ -226,7 +226,7 @@ rm -f "${LO:?}"
 # DRV_MKSTEMP_FAIL, DRV_FILESYNC_FAIL and DRV_REPLACE_FAIL make temp creation, the temp file's fsync and the rename raise.
 cat > "$T/drv2.py" <<'PY'
 import errno, importlib.util, os, stat, sys
-s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 E = os.environ.get
 def trace(t):
     if E("DRV_TRACE"):
@@ -383,7 +383,7 @@ cp "$T/r2.orig" "$LO"
 [ "$rc" = 22 ] && cmp -s "$LO" "$T/r2.orig" && [ -z "$(tmps)" ] && ! grep -q Traceback "$T/rt.err" && ok || bad "remove with an unresolvable root: rc $rc, err: $(head -c 200 "$T/rt.err")"
 cat > "$T/fdleak.py" <<'PY'
 import errno, importlib.util, os, sys
-s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; s = importlib.util.spec_from_file_location("ual", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 def nfd(): return len(os.listdir("/proc/self/fd"))
 _flock = m.fcntl.flock
 def fl(fd, op): raise OSError(getattr(errno, sys.argv[2]), "injected")

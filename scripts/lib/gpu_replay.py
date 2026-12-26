@@ -221,7 +221,7 @@ def main(argv=None) -> int:
     if not a.claims:
         tmp = tempfile.mkdtemp(prefix="replay-guard-", dir=os.environ.get("TMPDIR_REPLAY") or None)
         os.environ["DREAMTEAM_GPU_STATE"] = tmp      # empty ledger: the pre-seed state; nothing live is read
-    sys.path.insert(0, os.path.join(a.plugin, "scripts", "lib"))
+    import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, os.path.join(a.plugin, "scripts", "lib"))
     for mod in ("gpu_fleet", "gpu_detect"):          # the plugin under test, not whichever copy is loaded
         sys.modules.pop(mod, None)
     import gpu_fleet as g
