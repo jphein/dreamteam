@@ -24,9 +24,10 @@ M = {
  "M06 API head not checked":            (G, '[[ "$headsha" =~ ^[0-9a-f]{40}$ ]] ||', 'true ||'),
  "M07 merge exit code ignored":         (G, 'if [ "$mrc" -ne 0 ] || [ "${mline%%$\'\\t\'*}" != true ]; then', 'if [ "${mline%%$\'\\t\'*}" != true ]; then'),
  "M08 merged:true not required":        (G, 'if [ "$mrc" -ne 0 ] || [ "${mline%%$\'\\t\'*}" != true ]; then', 'if [ "$mrc" -ne 0 ]; then'),
- "M09 GitHub's words not shown":        (G, "  printf '%s\\n' \"${said:-(nothing)}\" | sed 's/^/  /' >&2\n", ""),
- "M10 stderr of the call dropped":      (G, "said=$(printf '%s\\n%s\\n' \"$mout\" \"$merr\"", "said=$(printf '%s\\n%s\\n' \"$mout\" \"\""),
- "M11 refusal exits 0 (the row)":       (G, '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 3\n', '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 0\n'),
+ # refusal printing as rewritten (HTTP status / response body / gh stderr / the PR now); dt#740 r1 Q4
+ "M09 GitHub's words not shown":        (G, "  printf '  HTTP status: %s\\n  response body: %s\\n  gh stderr: %s\\n  the PR now: %s\\n' \"${code:-none reported}\" \"$body\" \"$said\" \"$(pr_state)\" >&2\n", "  printf '  HTTP status: %s\\n  the PR now: %s\\n' \"${code:-none reported}\" \"$(pr_state)\" >&2\n"),
+ "M10 stderr of the call dropped":      (G, 'said=$(one "$merr")', 'said=$(one "")'),
+ "M11 refusal exits 0 (the row)":       (G, '"$said" "$(pr_state)" >&2\n  exit 3\n', '"$said" "$(pr_state)" >&2\n  exit 0\n'),
  # Flow 696adf23: every merge needs Sen's stamp at the head, --gated-sha included
  "M12 stamp only for a sensitive PR":   (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -n "$hits" ]; then'),
  "M13 --gated-sha skips the stamp":     (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -z "$GATED_SHA" ]; then'),
