@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dreamteam tests — watch-once.sh repeats (Sen 12-18 21:1x; any source since 12-19 00:4x): an identical line is printed
-# once per WATCH_ONCE_DEDUPE_SECS window, except [plan-chat] lines, and the known ocloud2 fleetwatch-run red is skipped.
+# once per WATCH_ONCE_DEDUPE_SECS window, except [plan-chat] lines. The known ocloud2 fleetwatch-run red is held by the
+# fleetwatch-run name mute (scripts/watch-once.muted), not by a filter rule (TOOLING-FRICTION L693).
 # Hermetic: scripts/watch-once.sh runs WHOLE from a copy of the tree under test, with sen-watch.sh replaced by a stub
 # that prints the lines of $STUB_LINES and then sleeps a little; a private SEN_WATCH_STATE per case. No journal, no
 # network; the live watch, its state and its lock are never touched.
@@ -102,11 +103,20 @@ echo "$(( $(date +%s) + 3600 )) $h" > "$S10/watch-once-seen"
 run "$S10" "$CF"
 [ "$(out)" = "$CF" ] && ok "10: a future-stamped record does not silence a line" || bad "10: a future-stamped record does not silence a line" "$(out)"
 
-# 11. the known ocloud2 fleetwatch-run red (host list cut to "…") is skipped
+# 11. no filter rule hides a fleetwatch-run line whose host list is cut to "…" any more (TOOLING-FRICTION L693:
+#     realmwatch #843, master 9104d7a3, names every host not read first, so a "…" there would hide hosts nobody ruled);
+#     with no mute list the old line is printed
 S11="$T/s11"; mkdir -p "$S11"
 OC='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 6 of 22 steps failed (agent_creds, aptsources, cve_exposure, hostchecks, unitpath …): outside-facing hosts not read: … at 12-18 21:08 · realmwatch: journalctl --user -u realm-fleetwatch'
 run "$S11" "$OC" "$MARK"
-[ "$(out)" = "$MARK" ] && ok "11: the ocloud2 fleetwatch-run variant is skipped" || bad "11: the ocloud2 fleetwatch-run variant is skipped" "$(out)"
+[ "$(out)" = "$OC" ] && ok "11: a fleetwatch-run line cut to \"…\" is no longer skipped by a filter rule" || bad "11: a fleetwatch-run line cut to \"…\" is no longer skipped by a filter rule" "$(out)"
+# 11b. control: the ocloud2 red as realmwatch now prints it is held by the committed name mute (stderr, "(muted)"),
+#      so the watch goes on to the next line
+S11b="$T/s11b"; mkdir -p "$S11b"
+OCN='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); not read: ocloud2 (…timed out); 4 of 22 steps fai… · realmwatch'
+printf '%s\n' "$OCN" "$MARK" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$S11b" SEN_WATCH_MUTED_FILE="$ROOT/scripts/watch-once.muted" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+[ "$(out)" = "$MARK" ] && grep -qF "$OCN (muted)" "$T/err" && ok "11b: the named ocloud2 line is held by the fleetwatch-run mute" || bad "11b: the named ocloud2 line is held by the fleetwatch-run mute" "$(out) / $(cat "$T/err")"
 
 # 12. the existing jphein skip still holds, and another fleetwatch-run fail still comes through
 JP='[check-fail] CHECK fleetwatch-run fail · 1 of 22 steps failed (hostchecks): hosts not read: jphein at 12-18 07:23 · realmwatch'
