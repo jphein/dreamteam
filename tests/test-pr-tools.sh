@@ -566,6 +566,45 @@ run "$CASCADE" o/r
 if [ "$RC" -eq 2 ]; then pass "exit 2 on a usage error"
 else fail "usage error should be exit 2 — got $RC"; fi
 
+echo "── --json: one JSON object per run (issue 199, Flow 2194b16b) ──────────"
+# Every interface verb takes --json as its FIRST argument and prints one object on stdout: the schema, the verb, its
+# arguments, its exit code and that code as a word, whether it was a dry run, and its stdout and stderr lines. The exit
+# status stays the verb's own.
+jsonok() { # jsonok <desc> <expected rc> <jq -e filter>: stdout is exactly one JSON object that passes the filter, rc matches
+  local n; n=$(printf '%s' "$OUT" | jq -s 'length' 2>/dev/null)
+  if [ "$RC" -eq "$2" ] && [ "$n" = 1 ] && printf '%s' "$OUT" | jq -e --argjson rc "$RC" \
+       '.schema == "dreamteam.verb/v1" and .exit == $rc and (.ok == ($rc == 0)) and (.stdout|type) == "array" and (.stderr|type) == "array"' >/dev/null \
+     && printf '%s' "$OUT" | jq -e "$3" >/dev/null; then pass "$1"
+  else fail "$1 — exit $RC, objects ${n:-0}: $(printf '%s' "$OUT" | head -c 400) err=[$(head -c 200 "$TMP/err")]"; fi
+}
+pull 91 9191919100000000000000000000000000000000 false open false feat/j1 main
+checks 9191919100000000000000000000000000000000 "test-linux@success@completed"
+pull 92 9292929200000000000000000000000000000000 false open false feat/j2 main
+checks 9292929200000000000000000000000000000000 "test-linux@@in_progress"
+run "$GATE" --json o/r 91
+jsonok "pr-gate --json, green: exit 0, result green, the GATE OK line in .stdout, args without --json" 0 \
+  '.verb == "pr-gate" and .result == "green" and .args == ["o/r","91"] and .dry_run == false and any(.stdout[]; test("GATE OK"))'
+run "$GATE" --json o/r 92
+jsonok "pr-gate --json, a running check: exit 1, result not_green" 1 '.verb == "pr-gate" and .result == "not_green"'
+run "$GATE" --json o/r
+jsonok "pr-gate --json, a usage error: exit 2, result usage, still one object" 2 '.result == "usage" and (.stderr|length) > 0'
+: > "$TMP/calls.log"; run "$MERGE" --json --dry-run o/r 91
+jsonok "pr-merge --json --dry-run: exit 0, result would_merge, dry_run true" 0 '.verb == "pr-merge" and .result == "would_merge" and .dry_run == true'
+if grep -qE '^(PUT|POST|DELETE) ' "$TMP/calls.log"; then fail "pr-merge --json --dry-run wrote: $(cat "$TMP/calls.log")"
+else pass "pr-merge --json --dry-run sends no write"; fi
+run "$MERGE" --json --dry-run o/r 92
+jsonok "pr-merge --json, the gate says no: exit 1, result gate_refused" 1 '.result == "gate_refused"'
+run "$CASCADE" --json --dry-run o/r 91
+jsonok "cascade --json --dry-run: one object, verb cascade, dry_run true, exit and result agree" "$RC" \
+  '.verb == "cascade" and .dry_run == true and ((.exit == 0 and .result == "merged_all") or (.exit != 0 and .result != "merged_all"))'
+run "$CASCADE" --json o/r
+jsonok "cascade --json, a usage error: exit 2, result usage" 2 '.verb == "cascade" and .result == "usage"'
+run "$GATE" --json --json o/r 91
+jsonok "--json twice: the second reaches the verb as an argument (usage), never a second wrapper" 2 '.result == "usage" and .args == ["--json","o/r","91"]'
+run "$GATE" o/r 91
+if [ "$RC" -eq 0 ] && ! printf '%s' "$OUT" | jq -e . >/dev/null 2>&1; then pass "without --json the verb prints its text as before"
+else fail "plain pr-gate changed — exit $RC: $OUT"; fi
+
 echo "─────────────────────────────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
 [ "$FAIL" -eq 0 ] || exit 1
