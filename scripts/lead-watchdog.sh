@@ -19,6 +19,13 @@
 #   ANY process on the host carries the lead's id in its command
 #     line (any name, owner, argument form), or the lead's named
 #     scope is active, or a launch is in progress                 → warn, nothing made, nothing typed
+#   the lead's named scope is HELD (active, or loaded: systemd-run would refuse the name) and nothing else says a lead
+#     is there, for 2 passes in a row (at most 10 min apart)      → a DEAD scope (Flow d3ab3264, 2026-12-25: a root
+#     gpg-agent the lead had started kept the lead's scope loaded after the lead was gone, and every tick said "scope
+#     is active"). Pass 1 warns and names what the scope holds. Pass 2 moves each process to a transient scope of its
+#     own and stops the scope only once its cgroup.procs reads empty (lib/lead-scope.sh: every step logged in
+#     <state>/lead-scope.log), then goes on to the relaunch. NOTHING IS KILLED: a process that cannot be moved is
+#     named in a fail line and the scope is left as it is.
 #   otherwise the lead is gone. The place is restored as recorded (the session, the window at its recorded index,
 #     the working directory), a pane that is dead or not at a shell prompt is respawned, and ONE line is typed:
 #         bash <this repo>/scripts/lead-launch.sh <the state directory this run locked>
@@ -77,6 +84,7 @@ LAUNCHER="$here/lead-launch.sh"
 LAUNCH_ENV="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 MAIL="${LEAD_WATCHDOG_MAIL:-agent-mail}"    # `agent-mail send sen "<text>"`; set to "true" in tests
 MAX_PER_HOUR=3
+PASSES="$STATE/lead-deadscope.passes"      # "<unit> <pass> <epoch>": a held scope with no lead in it, seen this many ticks
 [ "$DRY" = 1 ] || mkdir -p "$STATE" "$CHECKS"
 
 line() {  # <status> <detail>: the one fixed-shape line (a dry run prints what it would be and writes no file)
@@ -89,6 +97,8 @@ tell() {
 }
 # shellcheck source=lib/lead-record.sh
 . "$here/lib/lead-record.sh" || { line fail "cannot read $here/lib/lead-record.sh: nothing done"; exit 0; }
+# shellcheck source=lib/lead-scope.sh
+. "$here/lib/lead-scope.sh" || { line fail "cannot read $here/lib/lead-scope.sh: nothing done"; exit 0; }
 
 if [ "$DRY" = 1 ]; then
     dry "lead-watchdog dry run on $(hostname 2>/dev/null) at $(date '+%Y-%m-%d %H:%M:%S %Z')$([ "$ASIF" = 1 ] && echo ', as if the lead were down'): state $STATE; nothing is made, typed, written or mailed"
@@ -160,7 +170,7 @@ hook() { [ "$DRY" = 1 ] && return 0   # a dry run never runs the test seam: it c
     [[ "${LEAD_WATCHDOG_TEST_HOOK:-}" =~ $LR_PLAIN ]] && "$LEAD_WATCHDOG_TEST_HOOK" "$1" >/dev/null 2>&1; return 0; }
 # THE GATE: is a lead alive, anywhere, in any form? Run inside the lock right before every step that creates,
 # respawns or types.
-alive=""
+alive=""; alive_scope=0
 gate() {   # gate [label]: the label only names the gate in a dry run's lines
     hook gate
     local p
@@ -169,19 +179,59 @@ gate() {   # gate [label]: the label only names the gate in a dry run's lines
         if pane_exists && p=$(pane_child) && [ -n "$p" ]; then seen="pane $PANE has a running child (pid $p); "; fi
         if pane_exists && p=$(pane_claude) && [ -n "$p" ]; then seen="${seen}pane $PANE runs a Claude as its own process (pid $p); "; fi
         if p=$(lead_id_holders "$SID"); then seen="${seen}the lead's id ${SID:0:8} is in the command line of $(echo $p); "; fi
-        if scope_active; then seen="${seen}the lead's scope $UNIT.scope is active; "; fi
+        if lead_scope_held "$UNIT"; then seen="${seen}the lead's scope $UNIT.scope is held (load ${LS_LOAD:-?}, active ${LS_ACTIVE:-?}); "; fi
         if [ -n "$seen" ]; then dry "gate${1:+ $1}: alive now, set aside as if down: ${seen%; }"
         else dry "gate${1:+ $1}: no lead alive (pane child, id holders, scope)"; fi
         return 0
     fi
+    alive_scope=0
     if pane_exists && p=$(pane_child) && [ -n "$p" ]; then alive="pane $PANE has a running child (pid $p)"; return 1; fi
     if pane_exists && p=$(pane_claude) && [ -n "$p" ]; then alive="pane $PANE runs a Claude as its own process (pid $p)"; return 1; fi
     if p=$(lead_id_holders "$SID"); then alive="the lead's id ${SID:0:8} is in the command line of $(echo $p), outside $PANE"; return 1; fi
-    if scope_active; then alive="the lead's scope $UNIT.scope is active"; return 1; fi
+    # the scope ALONE: active, or loaded and not active (systemd-run refuses a name that is loaded). alive_scope=1 says
+    # that nothing but the scope stood in the way, which is what dead_scope (below) acts on.
+    if lead_scope_held "$UNIT"; then
+        if [ "$LS_ACTIVE" = active ]; then alive="the lead's scope $UNIT.scope is active"
+        else alive="the lead's scope $UNIT.scope is loaded (${LS_ACTIVE:-unknown})"; fi
+        alive_scope=1; return 1
+    fi
     [ "$DRY" = 1 ] && dry "gate${1:+ $1}: no lead alive (pane child, id holders, scope)"
     return 0
 }
 stop_alive() { line warn "$alive: nothing made, nothing typed${1:+ ($1)}"; tell "$alive; not relaunching"; exit 0; }
+
+# DEAD SCOPE (Flow d3ab3264): the gate found the lead's scope held and NOTHING else of the lead: no child or Claude in
+# its pane, no process with its id. Pass 1 says so and names what the scope holds. Pass 2 (the next tick, at most
+# 10 min later) moves every process out (lib/lead-scope.sh), stops the emptied scope and returns, so the tick goes on
+# to the relaunch. A move or a stop that cannot be made: fail, the cause by name, nothing killed, nothing relaunched;
+# the pass record stays, so the next tick tries again. A dry run counts the passes it reads and writes, moves, stops nothing.
+dead_scope() {
+    local n=1 u pn pt t holds
+    t=$(date +%s)
+    lead_scope_state "$UNIT"; holds=$(lead_scope_list)
+    if [ -f "$PASSES" ] && { read -r u pn pt < "$PASSES"; } 2>/dev/null && [ "$u" = "$UNIT" ] && [[ "$pn" =~ ^[0-9]{1,6}$ ]] && [[ "$pt" =~ ^[0-9]{1,12}$ ]] \
+       && [ $((t - pt)) -ge 0 ] && [ $((t - pt)) -le 600 ]; then n=$((pn + 1)); fi
+    if [ "$n" -lt 2 ]; then
+        [ "$DRY" = 1 ] || printf '%s %s %s\n' "$UNIT" "$n" "$t" > "$PASSES"
+        line warn "$alive: nothing made, nothing typed (no lead in it: dead-scope pass 1 of 2; it holds $holds)"
+        tell "$alive with no lead in it (dead-scope pass 1 of 2); it holds $holds; not relaunching yet"
+        exit 0
+    fi
+    if [ "$DRY" = 1 ]; then
+        dry "dead scope, pass $n of 2: would move $holds out of $UNIT.scope (each to a transient scope of its own: busctl --user for this user's, sudo -n busctl on the system manager for another owner), stop the scope once its cgroup.procs reads empty, then go on to the relaunch"
+        dry "verdict: would clear the dead scope $UNIT.scope; nothing was moved, stopped or typed"
+        exit 0
+    fi
+    printf '%s %s %s\n' "$UNIT" "$n" "$t" > "$PASSES"
+    if ! lead_scope_clear "$UNIT" "$STATE"; then
+        line fail "$alive with no lead in it for $n passes: $LS_ERR; nothing killed, nothing relaunched"
+        tell "dead lead scope $UNIT.scope: $LS_ERR; nothing killed, nothing relaunched (log $STATE/lead-scope.log)"
+        exit 0
+    fi
+    rm -f "$PASSES"
+    tell "dead lead scope $UNIT.scope cleared: $LS_DONE; relaunching"
+    return 0
+}
 
 # RECONCILE (Flow row 0adf5ec4, 2026-12-08): the record is written by a hook at a session's start, and a hook can miss or
 # be fooled (the record said spire:1.1 for three days while the lead ran in spire:0.0, so the watchdog guarded a worker's
@@ -343,10 +393,10 @@ act() {
     if [ "$ASIF" = 1 ] && [ "$DRY" = 1 ]; then
         dry "step 1: as if down, the recorded pane is taken as gone (session $SESSION, pane $PANE)"
     elif tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_child) && [ -n "$c" ]; then
-        line ok "pane $PANE has a running child (pid $c)"; exit 0
+        [ "$DRY" = 1 ] || rm -f "$PASSES"; line ok "pane $PANE has a running child (pid $c)"; exit 0
     elif tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_claude) && [ -n "$c" ]; then
         # an elif, so a dry run as if down (above) never ends here as ok: the pane is taken as gone
-        line ok "pane $PANE runs a Claude as its own process (pid $c)"; exit 0
+        [ "$DRY" = 1 ] || rm -f "$PASSES"; line ok "pane $PANE runs a Claude as its own process (pid $c)"; exit 0
     fi
 
     # 2. The lead is not in its pane. What a relaunch needs must all be there BEFORE anything is made: the
@@ -366,7 +416,11 @@ act() {
     [ "$DRY" = 1 ] && dry "needs: launcher $LAUNCHER present; state $STATE_REAL plain; launch env $LAUNCH_ENV plain; scope runner ${LR_RUN[*]}"
 
     # 3. Is the lead alive somewhere else? Asked BEFORE anything is made.
-    gate "before anything is made" || stop_alive
+    if ! gate "before anything is made"; then
+        [ "$alive_scope" = 1 ] || { [ "$DRY" = 1 ] || rm -f "$PASSES"; stop_alive; }
+        dead_scope                                    # returns only when the scope was cleared
+        gate "after the dead scope was cleared" || stop_alive "the dead scope was cleared"
+    fi
 
     # Someone typing in the session? (a human may be at the keys)
     now=$(date +%s)

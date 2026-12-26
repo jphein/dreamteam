@@ -402,6 +402,8 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   { [ "$rc" != 0 ] || printf '%s\n' "$out" | grep -q 'unpushed-commits'; } && ok || bad "verify accepted a broken timer (control)"
 fi
 grep -q '^| unpushed-commits |' "$ROOT/docs/CHECKS.md" && ok || bad "docs/CHECKS.md has no row"
+# its mail names a sender (CHECK mail-from, Flow 9eed9062): unset, agent-mail sends as the bare host sender `agent`
+grep -qx 'Environment=AGENT_MAIL_FROM=realmwatch' "$ROOT/systemd/dreamteam-unpushed-commits.service" && ok || bad "the unit sends without AGENT_MAIL_FROM"
 # 7. what the CHECK believes about a bundle (xreview round 1 on PR 379; Sen 23:29 ruling B)
 cut_after_header() {   # cut_after_header <bundle> <out>: cut a few bytes into the PACK payload (`git bundle verify` and `list-heads` still accept that)
   local off; off=$(grep -a -b -m1 -o '^PACK' "$1" | sed -n 1p | cut -d: -f1); head -c $((off + 16)) "$1" > "$2"
