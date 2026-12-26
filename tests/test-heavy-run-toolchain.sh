@@ -76,7 +76,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$out" ] && [ -n "$wd" ] || exit 9
-( cd "$wd" && env -i HOME="$HOME" "${envs[@]}" "$@" >> "$out" 2>&1 < /dev/null )
+( cd "$wd" && env -i HOME="$HOME" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} ${DBUS_SESSION_BUS_ADDRESS:+"DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"} "${envs[@]}" "$@" >> "$out" 2>&1 < /dev/null )   # a user unit has its runtime dir (its run makes a scope)
 exit 0
 EOF
 chmod +x "$T/sb/systemd-run"
