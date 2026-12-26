@@ -464,6 +464,23 @@ who's alive, the other says what each was doing.
    if the orchestrator wrote the post-completion save (see § MemPalace Integration §
    post-completion save) — that index-card entry is what makes the team findable.
 
+### Messages land between tool rounds
+
+A message reaches an agent only between its tool calls: a teammate in a long call (a build, a mutation sweep, a deploy
+watch) reads it at its next tool round, and JP's mid-turn line reaches the lead only with the lead's next tool result.
+Measured twice: deploy conditions reached a fixer 30 min late, after both merges (TOOLING-FRICTION 2026-11-13 13:2x),
+and JP's "where is this form?" reached the lead 37 min late, after the work it would have stopped (2026-12-04 10:5x).
+So:
+- **The conditions go in the spawn prompt**, never in a message after the spawn: the order, the cleanup, the deploy
+  conditions, the scratch rules.
+- **A teammate's long wait runs in the background** (`run_in_background`, or a Monitor on its output) and the teammate
+  returns to its loop, so its mailbox drains between steps.
+- **The lead never blocks more than about 60 s in one foreground call**: a longer run goes to the background, and the
+  lead reads its queue (plan-chat, raven, teammates) at each wake.
+
+Mechanism: none yet (2026-12-25; candidate: a hook that stamps "delivered at" beside "sent at" so the lag shows in the
+transcript).
+
 ### Pane visibility — check before escalating
 
 **Before concluding an agent is stuck or ignoring SendMessage, read its pane.** A
@@ -624,6 +641,17 @@ These belong in every agent prompt and have prevented the failure mode when foll
 2. **`git worktree list` verification** before any edit on every turn.
 3. **No `git branch -m`, no `git checkout` of another branch, no `git worktree` commands** — only the orchestrator runs those.
 4. **STOP-and-escalate on unexpected branch state** — branches "disappearing" or HEAD shifting unexpectedly means a sibling is colliding; do not try to fix locally.
+5. **A clone goes to a path that does not exist yet** — every lane shares `~/srv/wt`, so a name one lane expects is
+   often another's. Name it for the job (`<repo>-<row8>`, `gate-<job>-<sha7>`) and check first: `[ -e "$p" ] && exit 1`;
+   never `rm -rf <path> && git clone` (a gate did that on 2026-12-02 and deleted another lane's worktree of the same
+   name; TOOLING-FRICTION 2026-12-02 10:13).
+6. **Look at a tree before deleting it** — `ls` it and `git -C <path> status`;
+   a `.git` that is a file is someone's worktree, so stop. Remove only the exact paths you created this task; a dir you `cd` into is not yours. A post-merge
+   align switched a lane's clone under a subagent's uncommitted work (2026-12-05 09:47): align only your own clone, and
+   give a subagent its own `git worktree add`, never your clone.
+
+Mechanism: none yet (2026-12-25; candidate: a PreToolUse refusal of `rm -rf` under `~/srv/wt` when the target's `.git`
+is a worktree gitdir file).
 
 > **Now backed by a hook (issue #5):** `worktree-guard.sh` (PreToolUse `Edit|Write`) fires
 > *inside* each teammate session and — **only** for a `.claude/worktrees/…` cwd — `exit 2`-blocks
@@ -686,6 +714,19 @@ merged-by comment cites the status id. A status is per sha, so a push after the
 mark leaves the new head unmarked, as it should. The first real marks: ubox0 PRs
 192 to 196, 2026-11-28 (ids 60117161628, 60119807523, 60120982592, 60121426784,
 60121555890). `tests/test-local-gate-status.sh` is its gate (a recording gh stub).
+
+**Asking for the stamp** (docs/MANAGEMENT.md section 9). An ask for the lead's merge stamp names the PR and its
+head sha, the gate line, the red step, the mutant count (applied, red, survived) and the review state. It always
+carries the scan line:
+
+```
+gitleaks: <BASE>..<HEAD> <N> commits, <FINDINGS>, rc <N>
+```
+
+The first time gitleaks runs on a host, the line also names its positive control: a planted fake key the same command
+reports. An ask without the line goes back unstamped, which costs a round trip; four did on 2026-12-25. Mechanism:
+none yet (2026-12-25). The candidate is `scripts/lead-stamp` refusing a PR with no gitleaks comment at its head
+(friction row 2026-12-25 20:45, due 12-31).
 
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs
