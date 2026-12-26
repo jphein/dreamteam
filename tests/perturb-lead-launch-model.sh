@@ -58,5 +58,6 @@ mutant "M8 settings.json read, its value dropped" $L 'MODEL="${LEAD_MODEL:-}"' '
 mutant "M9 no stderr line for a value not in a plain form" $L $'        echo "lead-launch: LEAD_MODEL from $ENVF is not in a plain form; using $LEAD_MODEL_DEFAULT" >&2\n' ''
 mutant "M10 the default is not readonly (the env file can move it)" $L 'readonly LEAD_MODEL_DEFAULT=claude-mythos-5-1' 'LEAD_MODEL_DEFAULT=claude-mythos-5-1'
 mutant "M11 the plain form one character longer" $L '^[a-z0-9][a-z0-9.-]{0,63}$' '^[a-z0-9][a-z0-9.-]{0,64}$'
+mutant "M12 --fresh resumes the recorded id instead of a new one (Flow row d3158a29)" $L 'claude --session-id "$NEWSID" --permission' 'claude --resume "$LR_SID" --permission'
 [ "$bad" = 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 exit "$bad"

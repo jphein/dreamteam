@@ -14,6 +14,7 @@
 #                                    ~/.claude/state/dreamteam/lane-registry.log)
 #   lane-registry.sh list [--all]    this host's records, one tab-separated line each (name, parked, sid, cwd, model)
 #   lane-registry.sh get <name>      one record as it is stored
+#   lane-registry.sh parked <name>   exit 0 when that lane is parked (its record, or the parked-lanes file), record or not
 #   lane-registry.sh forget <name>   remove a record (and its settings sidecar <name>.settings, lane-launch-lib.sh)
 #   lane-registry.sh alive <name>    exit 0 only when that lane's tmux session exists AND a Claude process runs in
 #                                    one of its panes; 1 otherwise. THE instrument for "is this lane there": a
@@ -79,7 +80,7 @@ RX_SID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 RX_MODEL='^[A-Za-z0-9][][A-Za-z0-9_.:-]{0,62}$'
 RX_TIME='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:?[0-9]{2}$'
 
-usage() { sed -n '8,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
+usage() { sed -n '8,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
 fail() { echo "lane-registry: $1" >&2; exit "${2:-1}"; }
 case "$HOST" in *[!a-z0-9.-]*|"") fail "the host name '$HOST' is not plain" 22 ;; esac
 
@@ -409,6 +410,11 @@ except Exception:
     [ -e "$DIR/$1.lane" ] || [ -L "$DIR/$1.lane" ] || fail "no record for $1"
     read_record "$1" || exit 1
     cat -- "$DIR/$1.lane" ;;
+  parked)          # for lane-relaunch.sh --only (Flow f6601a3e): a lane the parked-lanes file names is parked with no record too
+    [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
+    R_parked=""
+    if [ -e "$DIR/$1.lane" ] || [ -L "$DIR/$1.lane" ]; then read_record "$1" || exit 2; fi
+    is_parked "$1" ;;
   forget)
     [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
     [ -e "$DIR/$1.lane" ] || [ -L "$DIR/$1.lane" ] || fail "no record for $1"
