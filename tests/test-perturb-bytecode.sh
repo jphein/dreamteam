@@ -38,7 +38,7 @@ grep -q '^unset PYTHONDONTWRITEBYTECODE$' "$ROOT/tests/run.sh" && ! grep -qE '^e
 
 # the static rule (row 736): every tree-module load sets sys.dont_write_bytecode first. The pattern below is split with a
 # [x] class so this file's own text never matches it.
-python3 -I - "$ROOT" > "$TMP/static.out" <<'PY'
+IFS= read -r -d '' SCAN <<'PY' || true
 import os, re, sys
 root = sys.argv[1]
 LOAD = re.compile(r"sys\.path\.(insert|append|extend)\(|sys\.path\[[^\]]*\]\s*[+]?=|sys\.path\s*[+]?=|spec_from_file_locatio[n]\(|SourceFileLoade[r]\(")
@@ -63,6 +63,20 @@ for top in ("scripts", "tests", "hooks", "bin", "lib"):
                     print("MISS %s:%d" % (os.path.relpath(p, root), i + 1))
 print("LOADS %d MISSING %d" % (n, bad))
 PY
+# the scanner can see: one fixture line per load form and per top dir, none with the flag, must ALL be missing; a line
+# with the flag 3 lines above, and one with it earlier on the same line, must not be
+mkdir -p "$TMP/fx/scripts/lib" "$TMP/fx/tests" "$TMP/fx/hooks" "$TMP/fx/bin" "$TMP/fx/lib"
+SP="sys.pa""th"                       # split so this file's own text is never a load the scan reports
+{ echo "$SP"'.insert(0, "x")'; echo "$SP"'.append("x")'; echo "$SP"'.extend(["x"])'; } > "$TMP/fx/scripts/lib/a.py"
+{ echo "$SP"'[:0] = ["x"]'; echo "$SP"' += ["x"]'; } > "$TMP/fx/tests/b.sh"
+echo 's = importlib.util.spec_from_file_''location("m", p)' > "$TMP/fx/hooks/c.py"
+echo 'l = importlib.machinery.SourceFile''Loader("m", p)' > "$TMP/fx/bin/d"
+echo "$SP"' = ["x"]' > "$TMP/fx/lib/e.py"
+{ echo 'import sys; sys.dont_write_bytecode = True'; echo '#'; echo '#'; echo "$SP"'.insert(0, "ok")'; echo 'import sys as _nobc; _nobc.dont_write_bytecode = True; '"$SP"'.insert(0, "ok")'; } > "$TMP/fx/scripts/f.py"
+python3 -I -c "$SCAN" "$TMP/fx" > "$TMP/fx.out"
+grep -q '^LOADS 10 MISSING 8$' "$TMP/fx.out" && pass "the static scan sees every load form in every top dir (8 of 8 fixtures missing, the 2 flagged ones not)" \
+  || fail "the static scan misread its fixtures: $(tail -1 "$TMP/fx.out") (want LOADS 10 MISSING 8)"
+python3 -I -c "$SCAN" "$ROOT" > "$TMP/static.out"
 loads=$(sed -n 's/^LOADS \([0-9]*\) MISSING \([0-9]*\)$/\1/p' "$TMP/static.out"); miss=$(sed -n 's/^LOADS \([0-9]*\) MISSING \([0-9]*\)$/\2/p' "$TMP/static.out")
 [ "${loads:-0}" -gt 0 ] && pass "(the static scan sees tree-module loads: ${loads})" || fail "the static scan found no tree-module load at all: it cannot see"
 [ "${miss:-x}" = 0 ] && pass "every tree-module load sets sys.dont_write_bytecode first (${loads} loads)" || fail "${miss:-?} tree-module loads without sys.dont_write_bytecode first: $(grep '^MISS' "$TMP/static.out" | head -5 | tr '\n' ' ')"
