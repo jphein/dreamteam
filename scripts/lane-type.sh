@@ -85,6 +85,9 @@ log_use() {
   return 0
 }
 trap log_use EXIT
+# a run ended by a signal exits 128 + its number, and the EXIT trap logs that code: without these, bash runs the EXIT
+# trap with $? = 0 and a killed run reads as submitted (Oracle dreamteam#745 r1 L1: TERM gave exit 143, logged 0)
+for s in HUP INT TERM; do trap "exit $((128 + $(kill -l "$s")))" "$s"; done
 # --host: the same line, typed on HOST by HOST's own copy of this script
 # sq: one word, POSIX single-quoted (every byte but ' is literal inside '...'; a ' becomes '\''), so ANY POSIX login shell on HOST, and the
 # `bash -c` it starts, read it back as the same bytes (printf %q is bash-only syntax: $'...' for control or, in the C locale, non-ASCII bytes)
