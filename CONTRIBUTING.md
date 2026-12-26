@@ -5,6 +5,7 @@
 - Run `bash tests/run.sh`. Every suite must pass.
 - New behaviour gets a test in `tests/`. Each suite is standalone and self-isolating, so copy the shape of a neighbour.
 - A bug fix comes with a regression test **you saw fail** on the unfixed code. Put that red output in the PR body.
+- This repo is public. Opt your clone into its push hook once: `git config core.hooksPath .githooks`. Every push then runs the personal-data shape pass (`pd-prepush` from the owner's config tree) over what is being pushed, and a host without that pass cannot push.
 - `timeout` in `hooks/hooks.json` is in **seconds**. The dream-name roster is derived from lexicon. Both are covered in `CLAUDE.md` "Key constraints".
 
 ## The PR report — Definition of done
