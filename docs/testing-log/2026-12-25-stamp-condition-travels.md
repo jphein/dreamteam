@@ -1,7 +1,7 @@
 # pr-merge.sh and lead-stamp: a stamp's condition travels with it (2026-12-25)
 
 **Suites:** `tests/test-pr-merge-stamp.sh` (`scripts/pr-merge.sh`), `tests/test-lead-stamp.sh` (`scripts/lead-stamp`).
-**Mutants:** `tests/perturb-pr-merge.sh` (M28-M30), `tests/perturb-lead-stamp-mail.sh` (four new). Order: Flow row
+**Mutants:** `tests/perturb-pr-merge.sh` (M28-M30), `tests/perturb-lead-stamp-mail.sh` (eight new). Order: Flow row
 343a0ea8 (the lead, 2026-12-25).
 
 ## What happened
@@ -37,7 +37,8 @@ and nothing carried it to the merge.
   The controls passed: the suite flags given, the CI path, an ordinary PR.
 - lead-stamp, against main's script: 234 passed, 6 failed. The mail had no condition.
   - The control passed: an untrusted author's ruling is not quoted.
-- At the head: pr-merge-stamp all ok, pr-merge-local-gate all ok, pr-tools 85/85, lead-stamp 240/0.
+- After review round 1: pr-merge-stamp all ok, pr-merge-local-gate all ok, pr-tools 85/85, lead-stamp 247/0; mutants
+  25/25 red (lead-stamp) and 30/30 red (pr-merge). The whole sentence of #483's real ruling is quoted.
 - A positive control on real comments, read-only: the reader was run over the comments of claude-config#483 and three
   rulings on this repo's PRs.
   - The first version matched case-blind, and on #483 it quoted the verdict "MERGE (rounds 2)." instead of the
