@@ -577,12 +577,12 @@ def xattr(answer):
         if isinstance(answer, int): raise OSError(answer, "x")
         return answer
     return f
-assert tp.has_acl("/d", getxattr=xattr(b"\x02\x00\x00\x00")) is True          # the attribute is there
-assert tp.has_acl("/d", getxattr=xattr(b"")) is True                          # there, even when empty
-assert tp.has_acl("/d", getxattr=xattr(errno.ENODATA)) is False               # no such attribute: no ACL
-assert tp.has_acl("/d", getxattr=xattr(errno.ENOTSUP)) is False               # a filesystem without ACLs
-assert tp.has_acl("/d", getxattr=xattr(errno.EACCES)) is True                 # cannot be told: refused
-assert tp.has_acl("/d", getxattr=xattr(errno.EIO)) is True
+assert tp.acl_grants_write("/d", getxattr=xattr(b"\x02\x00\x00\x00")) is True # there with no entries: malformed
+assert tp.acl_grants_write("/d", getxattr=xattr(b"")) is True                          # there, even when empty
+assert tp.acl_grants_write("/d", getxattr=xattr(errno.ENODATA)) is False               # no such attribute: no ACL
+assert tp.acl_grants_write("/d", getxattr=xattr(errno.ENOTSUP)) is False               # a filesystem without ACLs
+assert tp.acl_grants_write("/d", getxattr=xattr(errno.EACCES)) is True                 # cannot be told: refused
+assert tp.acl_grants_write("/d", getxattr=xattr(errno.EIO)) is True
 PY
 #    an extended ACL that lets nobody but the owner write is accepted (a home a VM must traverse: user:libvirt-qemu:--x);
 #    any entry but the owner's with w, a malformed or an unreadable ACL is refused. The reader is a stand-in.
@@ -617,8 +617,10 @@ assert w(b"") is True and w(struct.pack("<I", 2)) is True                       
 assert w(blob((UO, 7, NOID), (GO, 5, NOID))) is True                              # no entry for everyone
 assert w(blob((UO, 7, NOID), (U, 1, 64055), (GO, 5, NOID), (O, 0, NOID))) is True  # a named entry with no mask
 assert w(blob((UO, 7, NOID), (UO, 7, NOID), (GO, 5, NOID), (O, 0, NOID))) is True  # a base entry twice
+assert w(blob((UO, 7, NOID), (U, 1, 64055), (GO, 5, NOID), (M, 5, NOID), (M, 5, NOID), (O, 0, NOID))) is True  # two masks
 assert w(errno.ENODATA) is False and w(errno.ENOTSUP) is False                    # no ACL
 assert w(errno.EACCES) is True and w(errno.EIO) is True                           # cannot be told: refused
+assert w(None) is True                                                            # an answer that cannot be parsed at all
 assert tp.refusal("/home/me", 1000, lstat=lambda p: type("S", (), {"st_mode": 0o40755, "st_uid": 1000, "st_gid": 1000})(),
                   acl=lambda p: tp.acl_grants_write(p, getxattr=xattr(blob(*home)))) is None
 PY
