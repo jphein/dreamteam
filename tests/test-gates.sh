@@ -208,46 +208,58 @@ r=$(DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" DREAMTEAM_HOST_L
 printf '400 %s s-a morpheus 0\n' "$(( $(date +%s) - 1 ))" > "$RESV/9-9-9"
 r=$(DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" start s-a morpheus >/dev/null 2>&1; echo $?)
 [ "$r" -eq 5 ] && [ ! -e "$RESV/9-9-9" ] && grep -q "s-a morpheus" "$RESV/../late-starts.log" 2>/dev/null && pass "start on an expired token: pruned, logged as a late start, exit 5 (item 4)" || fail "late start: rc=$r exists=$([ -e "$RESV/9-9-9" ] && echo y || echo n) log=[$(cat "$RESV/../late-starts.log" 2>/dev/null)]"
-# TOOLING-FRICTION 2026-12-25 20:06 (mem-gate budget 0; Sen 20:1x): planned -> tracked. An UNSTARTED reservation is
-# planned (its MB and 1 agent); a STARTED one is tracked: 0 MB (its agent's memory is already out of free -m) and 1
-# agent only while its session is alive (a live claude process names it; seam DREAMTEAM_LIVE_SESSIONS). A started
-# record of a dead session counts nothing; the record itself stays until its SubagentStop (never by time).
-LS="$TMP/live-sessions"; printf 's-a\ns-u\n' > "$LS"
-RT() { DREAMTEAM_LIVE_SESSIONS="$LS" DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" "$@"; }
-rm -rf "$RESV"
-tu=$(RT add 400 90 s-u morpheus)
-ta=$(RT add 300 90 s-a morpheus); RT start s-a morpheus --agent ag-t >/dev/null 2>&1
-td=$(RT add 500 90 s-d morpheus); RT start s-d morpheus --agent ag-d >/dev/null 2>&1
-out=$(RT outstanding 2>&1); mb=$(RT live 2>&1)
-[ "$out" = "400 2" ] && [ "$mb" = 400 ] && [ -e "$ta" ] && [ -e "$td" ] \
-  && pass "tracked: outstanding is 400 MB over 2 agents (the unstarted 400 planned; the started 300 of a live session 0 MB, 1 agent; the started 500 of a dead session nothing), records kept" \
-  || fail "tracked: outstanding [$out] (want 400 2), live [$mb] (want 400), files=[$(ls "$RESV" | tr '\n' ' ')]"
-# the gate: with the real config (headroom 400 at avail 10400, perAgent 300) a STARTED 300 MB reservation of a live
-# session no longer blocks (it is tracked: its memory is in the 10400), and a dead session's started record adds no
-# agent to the cap (35 live + 0 = 35 < 36)
-rm -rf "$RESV"; RT add 300 90 s-a morpheus >/dev/null; RT start s-a morpheus --agent ag-t >/dev/null 2>&1
-FAKE_AVAIL=10400 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=1 DREAMTEAM_LIVE_SESSIONS="$LS" DREAMTEAM_RESERVATIONS="$RESV" \
+# TOOLING-FRICTION 2026-12-25 20:06 (mem-gate budget 0). Planned -> tracked: an UNSTARTED reservation is planned (its
+# MB and 1 agent); a STARTED one is tracked at 0 MB (its agent's memory is already out of free -m) and counts 1 agent
+# unless its session is DEAD. Dead (the lead's rule, 2026-12-25 20:24): no record of the session names a live claude
+# process AND no process holds the session's recorded transcript (<dir>/<session>.jsonl) open. Anything unknown
+# counts: a record named the old way (no session pid), or a session whose transcript was never recorded. Records are
+# named c<pid>-<epoch>-<rand> after the spawning session's own claude process (the gate's nearest claude/versions
+# ancestor; seam DREAMTEAM_SESSION_PID, "-" = none). A fresh lane has no session id in any argv: its pid still counts.
+mkdir -p "$TMP/pt/claude/versions" "$TMP/sdir"
+printf '#!/bin/sh\n# keeps its own argv (an exec would replace it); its sleep goes with it\nsleep 60 & c=$!; trap "kill $c; exit 0" TERM; wait $c\n' > "$TMP/pt/claude/versions/fake"; chmod +x "$TMP/pt/claude/versions/fake"
+"$TMP/pt/claude/versions/fake" & PF=$!                       # a fresh lane's claude process: no session id in argv
+sh -c 'exit 0' & DP=$!; wait "$DP"                           # a pid that is gone
+RQ() { env PATH=/usr/bin:/bin DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" "$@"; }
+# mk <session> <pid|-> [transcript]: one started 300 MB record of <session> named after <pid>; with "transcript" the
+# session's transcript dir is recorded (as the gate does at spawn) and <session>.jsonl exists
+mk() { DREAMTEAM_SESSION_PID="$2" RQ add 300 90 "$1" morpheus >/dev/null; RQ start "$1" morpheus --agent "ag-$1" >/dev/null 2>&1
+       if [ "${3:-}" = transcript ]; then : > "$TMP/sdir/$1.jsonl"; RQ record-session "$1" "$TMP/sdir" >/dev/null 2>&1; fi; }
+one() { rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk "$@"; RQ outstanding 2>&1; }
+o=$(one s-p "$PF" transcript)
+[ "$o" = "0 1" ] && pass "dead-session rule, pid half: a fresh lane (no session id in argv) whose record names its live claude process counts 1 agent at 0 MB, its transcript held by nobody" || fail "pid half: [$o] (want 0 1)"
+: > "$TMP/sdir/s-h.jsonl"; sleep 60 < "$TMP/sdir/s-h.jsonl" & PH=$!; sleep 0.3
+o=$(one s-h "$DP" transcript)
+[ "$o" = "0 1" ] && pass "dead-session rule, fd half: a session whose transcript a live process holds open counts, though its record's pid is gone" || fail "fd half: [$o] (want 0 1)"
+kill "$PH" 2>/dev/null; wait "$PH" 2>/dev/null
+o=$(one s-x "$DP" transcript)
+[ "$o" = "0 0" ] && pass "dead-session rule: both halves negative (its record's claude pid gone, its transcript held by nobody): dead, counts nothing" || fail "both negative: [$o] (want 0 0)"
+o=$(one s-u - transcript)
+[ "$o" = "0 1" ] && pass "unknown counts: a record named the old way (no session pid) counts though its transcript is held by nobody" || fail "unknown, old name: [$o] (want 0 1)"
+o=$(one s-n "$DP")
+[ "$o" = "0 1" ] && pass "unknown counts: a session whose transcript was never recorded counts though its record's pid is gone" || fail "unknown, no transcript: [$o] (want 0 1)"
+kill "$PF" 2>/dev/null; wait "$PF" 2>/dev/null
+o=$(rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-p "$PF" transcript; RQ outstanding 2>&1)
+[ "$o" = "0 0" ] && pass "dead-session rule: once the lane's claude process is gone (and nothing holds its transcript), its record counts nothing" || fail "pid half after exit: [$o] (want 0 0)"
+# the name: a reservation added from inside a claude/versions process is named after that process (c<pid>-…)
+printf '#!/bin/sh\n# a claude process that spawns: records its pid, then runs the reservation add as its child\necho $$ > "$1"; shift; env PATH=/usr/bin:/bin "$@"\n' > "$TMP/pt/claude/versions/spawn"; chmod +x "$TMP/pt/claude/versions/spawn"
+rm -rf "$RESV"; nm=$(env -u DREAMTEAM_SESSION_PID "$TMP/pt/claude/versions/spawn" "$TMP/spawn.pid" env DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" bash "$RS" add 300 90 s-q morpheus 2>&1)
+case "$(basename -- "$nm")" in "c$(cat "$TMP/spawn.pid" 2>/dev/null)-"*) pass "a reservation added under a claude process is named after it (c<pid>-…)" ;; *) fail "record name: [$(basename -- "$nm")] (want c$(cat "$TMP/spawn.pid" 2>/dev/null)-…)" ;; esac
+# the gate: a tracked record of a live session does not take the last headroom twice; a dead session's started record
+# adds no agent to the cap; a live session's still does
+"$TMP/pt/claude/versions/fake" & PF=$!
+rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-a "$PF" transcript
+FAKE_AVAIL=10400 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=1 DREAMTEAM_RESERVATIONS="$RESV" \
   run_gate "$MEM_GATE" '{"session_id":"s-b","tool_name":"Agent","tool_input":{"prompt":"x","subagent_type":"morpheus"}}'
 [ "$GRC" -eq 0 ] && pass "tracked: a started 300 MB reservation does not take the last 300 MB of headroom twice (gate admits)" || fail "tracked, gate: rc=$GRC $(head -1 "$TMP/err")"
-rm -rf "$RESV"; RT add 300 90 s-d morpheus >/dev/null; RT start s-d morpheus --agent ag-d >/dev/null 2>&1
-FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=35 DREAMTEAM_LIVE_SESSIONS="$LS" DREAMTEAM_RESERVATIONS="$RESV" \
-  run_gate "$MEM_GATE" '{"session_id":"s-b","tool_name":"Agent","tool_input":{"prompt":"x","subagent_type":"morpheus"}}'
-[ "$GRC" -eq 0 ] && pass "dead session: its started record adds no agent to the cap (35 live + 0 = 35 < 36, gate admits)" || fail "dead session, cap: rc=$GRC $(head -1 "$TMP/err")"
-rm -rf "$RESV"; RT add 300 90 s-a morpheus >/dev/null; RT start s-a morpheus --agent ag-t >/dev/null 2>&1
-FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=35 DREAMTEAM_LIVE_SESSIONS="$LS" DREAMTEAM_RESERVATIONS="$RESV" \
+rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-a "$PF" transcript
+FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=35 DREAMTEAM_RESERVATIONS="$RESV" \
   run_gate "$MEM_GATE" '{"session_id":"s-b","tool_name":"Agent","tool_input":{"prompt":"x","subagent_type":"morpheus"}}'
 [ "$GRC" -eq 2 ] && grep -qi 'cap' "$TMP/err" && pass "live session: its started (in-process) agent still counts toward the cap (35 + 1 = 36, BLOCK)" || fail "live session, cap: rc=$GRC $(head -1 "$TMP/err")"
-# the reader itself (no seam, the real pgrep and /proc): a process whose argv holds claude/versions and names the
-# session (`--resume s-z1`, `--session-id=s-z2`) makes it alive; once that process is gone the session is dead
-mkdir -p "$TMP/pt/claude/versions"; printf '#!/bin/sh\n# keeps its own argv (an exec would replace it); its sleep goes with it\nsleep 30 & c=$!; trap "kill $c; exit 0" TERM; wait $c\n' > "$TMP/pt/claude/versions/fake"; chmod +x "$TMP/pt/claude/versions/fake"
-RP() { env PATH=/usr/bin:/bin DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" "$@"; }
-rm -rf "$RESV"; RP add 300 90 s-z1 morpheus >/dev/null; RP start s-z1 morpheus --agent ag-z1 >/dev/null 2>&1
-RP add 300 90 s-z2 morpheus >/dev/null; RP start s-z2 morpheus --agent ag-z2 >/dev/null 2>&1
-/bin/sh -c 'exec "$0" --resume s-z1' "$TMP/pt/claude/versions/fake" & PZ1=$!
-/bin/sh -c 'exec "$0" --session-id=s-z2' "$TMP/pt/claude/versions/fake" & PZ2=$!
-sleep 0.5; o1=$(RP outstanding); kill "$PZ1" "$PZ2" 2>/dev/null; wait "$PZ1" "$PZ2" 2>/dev/null; o0=$(RP outstanding)
-[ "$o1" = "0 2" ] && [ "$o0" = "0 0" ] && pass "alive from the process table: --resume <id> and --session-id=<id> on a claude/versions process keep their sessions' started agents counted (0 2); gone, nothing (0 0)" \
-  || fail "process-table reader: with the processes [$o1] (want 0 2), without [$o0] (want 0 0)"
+rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-d "$DP" transcript
+FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=35 DREAMTEAM_RESERVATIONS="$RESV" \
+  run_gate "$MEM_GATE" '{"session_id":"s-b","tool_name":"Agent","tool_input":{"prompt":"x","subagent_type":"morpheus"}}'
+[ "$GRC" -eq 0 ] && pass "dead session: its started record adds no agent to the cap (35 live + 0 = 35 < 36, gate admits)" || fail "dead session, cap: rc=$GRC $(head -1 "$TMP/err")"
+kill "$PF" 2>/dev/null; wait "$PF" 2>/dev/null; rm -rf "$(dirname "$RESV")/sessions"
 rm -rf "$RESV"; mkdir -p "$RESV"   # the cases below write into it
 # #280 r1 (and #256 r5 item 4b): the tombstone is deleted only AFTER its late-start line appended; an append that
 # cannot succeed (the log path is a directory) keeps the tombstone and is exit 1, not 5
@@ -522,14 +534,13 @@ chmod 700 "$RESV"
 [ "$GRC" -eq 2 ] && grep -qi 'reservation' "$TMP/err" && pass "r4 item 1: the gate BLOCKS when the reservations cannot be read" || fail "gate on unreadable reservations: rc=$GRC $(head -1 "$TMP/err")"
 fresh_resv; R4 add 300 90 s-a morpheus >/dev/null; f=$(ls "$RESV"/* | head -1)
 R4 start s-a morpheus >/dev/null 2>&1; sed -i "s/^300 [0-9]*/300 $(( $(date +%s) - 1 ))/" "$f"
-printf 's-a\n' > "$TMP/live-s-a"
-o=$(DREAMTEAM_LIVE_SESSIONS="$TMP/live-s-a" R4 outstanding)
+o=$(R4 outstanding)
 [ "$o" = "0 1" ] && [ -e "$f" ] && pass "r4 item 2: a STARTED reservation past its expiry still counts as an agent of its live session (tracked: 0 MB), kept until stop, not by time" || fail "started past expiry: outstanding=[$o] (want 0 1) exists=$([ -e "$f" ] && echo y || echo n)"
 r=$(R4 stop s-a morpheus >/dev/null 2>&1; echo $?); [ "$r" -eq 0 ] && [ "$(R4 live)" = 0 ] && pass "r4 item 2: SubagentStop releases the started reservation (stop <session> <type>)" || fail "stop: rc=$r live=$(R4 live)"
 r=$(R4 stop s-a morpheus >/dev/null 2>&1; echo $?); [ "$r" -eq 3 ] && pass "r4 item 2: a second stop finds nothing (exit 3)" || fail "second stop: rc=$r"
 fresh_resv; R4 add 300 90 s-a morpheus >/dev/null; R4 add 300 90 s-a morpheus >/dev/null
 r1=$(R4 start s-a morpheus >/dev/null 2>&1; echo $?); r2=$(R4 start s-a morpheus >/dev/null 2>&1; echo $?); r3=$(R4 start s-a morpheus >/dev/null 2>&1; echo $?)
-o=$(DREAMTEAM_LIVE_SESSIONS="$TMP/live-s-a" R4 outstanding)
+o=$(R4 outstanding)
 [ "$r1$r2$r3" = "003" ] && [ "$o" = "0 2" ] && pass "r4 item 3: two parallel same-type spawns: two starts mark two reservations, a third is exit 3; both still count as agents (tracked: 0 MB)" || fail "same-type pair: rc=$r1,$r2,$r3 outstanding=[$o] (want 0 2) live=$(R4 live)"
 fresh_resv; R4 add 300 90 s-a morpheus >/dev/null; f=$(ls "$RESV"/* | head -1); sed -i "s/^300 [0-9]*/300 $(( $(date +%s) - 1 ))/" "$f"
 [ "$(R4 live)" = 0 ] && [ ! -e "$f" ] && [ -e "$f.expired" ] && pass "r4 item 4: live prunes an expired UNSTARTED reservation to a tombstone (<file>.expired), not to nothing" || fail "tombstone: live=$(R4 live) file=$([ -e "$f" ] && echo y || echo n) tomb=$([ -e "$f.expired" ] && echo y || echo n)"
