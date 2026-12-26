@@ -67,8 +67,24 @@ out=$(race lo_pfx 20 20000 | classify)
 [ "$out" = "whole=40000 bad=0" ] && pass "two writers of short lines through lineout: all 40000 lines whole" || fail "short lines: $out"
 out=$(race lo_pfx 6000 100 | grep -c 'x\[cut\]$')
 [ "$out" = 200 ] && pass "a 6000-byte line is cut and says so ([cut]) every time" || fail "cut marks: $out"
-out=$(race sed_pfx 6000 3000 | classify)
-case "$out" in "whole=6000 bad=0") fail "CONTROL: the old sed -u writer lost nothing here, so this test would not see the race ($out)";; *) pass "CONTROL: the old sed -u writer loses lines in the same race ($out)";; esac
+# the CONTROL proves the race is real here: the old sed -u writer must lose lines. The race is load-dependent: once in a
+# full run under load (friction row 2026-12-18 17:06) one run lost nothing, and the control read red with no defect.
+# control_race WRITER...: one race per writer, in order, until one loses a line; prints "lost after N: <counts>" or
+# "no loss in N: <counts>". The writers are a seam so the attempts themselves can be pinned (quiet attempts first).
+control_race() {
+  local n=0 o all="" w
+  for w in "$@"; do
+    n=$((n + 1)); o=$(race "$w" 6000 3000 | classify); all="$all${all:+, }$o"
+    [ "$o" = "whole=6000 bad=0" ] || { echo "lost after $n: $all"; return 0; }
+  done
+  echo "no loss in $n: $all"; return 1
+}
+out=$(control_race sed_pfx sed_pfx sed_pfx sed_pfx sed_pfx)
+case "$out" in "lost after"*) pass "CONTROL: the old sed -u writer loses lines in the same race ($out)";; *) fail "CONTROL: the old sed -u writer lost nothing in 5 races, so this test would not see the race ($out)";; esac
+out=$(control_race lo_pfx sed_pfx sed_pfx)
+case "$out" in "lost after 2: whole=6000 bad=0, "*|"lost after 3: whole=6000 bad=0, "*) pass "a race that loses nothing is tried again: one quiet attempt does not make the control red ($out)";; *) fail "one quiet attempt decided the control ($out)";; esac
+out=$(control_race lo_pfx lo_pfx)
+case "$out" in "no loss in 2: whole=6000 bad=0, whole=6000 bad=0") pass "races that never lose a line still make the control red (no loss in 2)";; *) fail "the control passed with no loss ($out)";; esac
 
 # --- the script no longer has a bare sed -u prefix writer ----------------------------------------------------
 n=$(grep -c "sed -u 's/^/\[" "$W" || true)
