@@ -364,7 +364,7 @@ tree() {   # tree <pid>...: the pids and all their descendants, sorted
   done
   printf '%s\n' "${out[@]}" | sort -n
 }
-session_pids() { tree $(tm list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null); }
+session_pids() { tree $(tm list-panes -s -t "=$1:" -F '#{pane_pid}' 2>/dev/null); }
 
 if [ "$MODE" = status ]; then
   echo "slice $SLICE.slice: CPUWeight=$(uc show "$SLICE.slice" -p CPUWeight --value 2>/dev/null) IOWeight=$(uc show "$SLICE.slice" -p IOWeight --value 2>/dev/null) MemoryHigh=$(uc show "$SLICE.slice" -p MemoryHigh --value 2>/dev/null); per lane: MemoryHigh=${PLHIGH:-not set} MemorySwapMax=${PLSWAP:-not set}"

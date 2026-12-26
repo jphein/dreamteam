@@ -126,7 +126,7 @@ budget_left() {
     touch "$HIST"; awk -v t="$((t - 3600))" '$1 >= t' "$HIST" > "$HIST.tmp" && mv "$HIST.tmp" "$HIST"
     [ "$(wc -l < "$HIST")" -lt "$MAX_PER_HOUR" ]
 }
-panes_of() { tm list-panes -s -t "=$SESSION" -F '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null; }
+panes_of() { tm list-panes -s -t "=$SESSION:" -F '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null; }
 # The pane is looked up by EXACT name in the session's own list: `tmux display -t s:0.0` resolves a missing window
 # loosely and answers for another pane.
 pane_exists() { panes_of | grep -qxF "$PANE"; }
@@ -290,7 +290,7 @@ live_lead() {   # → 0 with LV_SID and LV_CWD set; else 1
     [[ "$LEAD_HOME_PANE" =~ ^[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]] || return 1
     command -v python3 >/dev/null 2>&1 || return 1
     local ses=${LEAD_HOME_PANE%%:*} pp frontier next d p k seen
-    pp=$(tm list-panes -s -t "=$ses" -F '#{session_name}:#{window_index}.#{pane_index} #{pane_pid}' 2>/dev/null \
+    pp=$(tm list-panes -s -t "=$ses:" -F '#{session_name}:#{window_index}.#{pane_index} #{pane_pid}' 2>/dev/null \
          | while read -r nm pid; do [ "$nm" = "$LEAD_HOME_PANE" ] && { echo "$pid"; break; }; done)
     [[ "$pp" =~ ^[0-9]+$ ]] || return 1
     frontier=$pp
