@@ -67,6 +67,7 @@ LEAD="${DREAMTEAM_LEAD_SESSION:-spire}"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 TRUST="$ROOT/scripts/lib/trusted_path.py"; MYUID=$(id -u)
 PROJECTS="${DREAMTEAM_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
+SESSIONS="${DREAMTEAM_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"
 HOOKLOG="${DREAMTEAM_LANE_REGISTRY_LOG:-$HOME/.claude/state/dreamteam/lane-registry.log}"
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 
@@ -210,8 +211,33 @@ cc_pid() {
   while IFS= read -r -d '' a; do case "$a" in --) return 0 ;; -p|--print) return 1 ;; esac; done < "$root/$1/cmdline"
   return 0
 }
-# under <root pids> [interactive]: some Claude Code process (cc_pid) is one of these pids or descends from one;
-# the one found is left in UNDER_PID (empty when none)
+# sid_of <pid>: SID_OF is the session id that process's own sessions file names (<sessions>/<pid>.json, which Claude
+# Code 2.1.x writes for every interactive session), read as lead-watchdog's session_meta() reads it: a plain file, not
+# a symlink, opened ONCE; the open descriptor a regular file of this user's, at most 64 KiB; the bytes unchanged to
+# lib/session_meta.py (one strict JSON document, kind "interactive", its pid this pid). Its procStart must equal the
+# process's own start time (field 22 of /proc/<pid>/stat): a file left by a dead process whose pid was reused is not
+# believed. Anything else: 1, SID_OF empty.
+sid_of() {
+  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" f="$SESSIONS/$1.json" size row pid sid cwd pst st
+  local -a fld=()
+  SID_OF=""
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  exec 4< "$f" 2>/dev/null || return 1
+  if [ ! -f /dev/fd/4 ] || [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$MYUID" ]; then exec 4<&-; return 1; fi
+  size=$(stat -L -c %s /dev/fd/4 2>/dev/null)
+  if ! { [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -le 65536 ]; }; then exec 4<&-; return 1; fi
+  row=$(timeout --kill-after=1 2 head -c 65537 < /dev/fd/4 2>/dev/null | timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/session_meta.py" "$1" 2>/dev/null)
+  exec 4<&-
+  read -r pid sid cwd pst <<< "$row"
+  [ "$pid" = "$1" ] && [[ "$sid" =~ $RX_SID ]] && [[ "$pst" =~ ^[0-9]+$ ]] || return 1
+  st=$(cat -- "$root/$1/stat" 2>/dev/null) || return 1
+  read -r -a fld <<< "${st##*) }"          # the fields after the comm's closing parenthesis: state is 3, starttime 22
+  [ "${fld[19]:-}" = "$pst" ] || return 1
+  SID_OF=$sid
+}
+# under <root pids> [interactive [<sid>]]: some Claude Code process (cc_pid) is one of these pids or descends from one;
+# with a third argument it must also be running THAT session (sid_of; an empty one is never matched). The one found
+# is left in UNDER_PID (empty when none)
 under() {
   local p
   UNDER_PID=""
@@ -220,7 +246,9 @@ under() {
       { pid[NR] = $1; par[$1] = $2 }
       END { for (i = 1; i <= NR; i++) { c = pid[i]
               for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c in root) { print pid[i]; break } c = par[c] } } }'); do
-    cc_pid "$p" "${2:-}" && { UNDER_PID=$p; return 0; }
+    cc_pid "$p" "${2:-}" || continue
+    [ "$#" -lt 3 ] || { sid_of "$p" && [ "$SID_OF" = "$3" ]; } || continue
+    UNDER_PID=$p; return 0
   done
   return 1
 }
@@ -237,13 +265,19 @@ scoped() {
   done < "$root/$UNDER_PID/cgroup"
   return 1
 }
-# alive <name>: the lane's recorded pane (when read_record read this lane) holds an interactive Claude, or the tmux
-# session of that exact name exists and a Claude process runs under one of its panes
+# alive <name>: the session its record names (sid=) is the one an interactive Claude runs in some pane of this tmux
+# server, or the tmux session of that exact name exists and a Claude process runs under one of its panes
 alive() {
   local pids
-  # (friction row 2026-12-08 09:04) a lane that lives in ANOTHER lane's tmux session has no session of its own name:
-  # its record's pane= (read_record, for this lane only) answers first, and only an interactive Claude counts there
-  if [ "${R_name:-}" = "$1" ] && [ -n "${R_pane:-}" ] && pane_live "$R_pane"; then return 0; fi
+  # (friction row 2026-12-08 09:04) a lane that lives in ANOTHER lane's tmux session has no session of its own name.
+  # It is found by IDENTITY (round 1 on PR 695), never by its recorded pane=: that is a position, and another Claude
+  # can sit there once the lane is gone (indexes shift when a sibling pane closes; tmux 3.6 even answers a missing
+  # window or pane index with another pane, measured 2026-12-26). So every pane of the server is searched for an
+  # interactive Claude whose own sessions file names the record's sid= (sid_of). No sid, no answer here.
+  if read_record "$1" 2>/dev/null; then
+    pids=$(tm list-panes -a -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ')
+    under "$pids" interactive "$R_sid" && return 0
+  fi
   tm has-session -t "=$1" 2>/dev/null || return 1
   pids=$(tm list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ') || return 1
   [ -n "${pids// /}" ] || return 1
@@ -302,12 +336,14 @@ session_kind() {
   echo interactive
 }
 # pane_live <session:window.pane>: that pane exists (the session by its EXACT name) and an interactive Claude Code
-# runs under it
+# runs under it. tmux 3.6 answers a target whose window or pane index is missing with ANOTHER pane of the session, rc 0,
+# and a missing session with empty fields (measured 2026-12-26 on a private server): so the pane tmux names must be
+# the one asked for, with a pid.
 pane_live() {
-  local pp
-  pp=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "=$1" '#{pane_pid}' 2>/dev/null) || return 1
-  [[ "$pp" =~ ^[0-9]+$ ]] || return 1
-  under "$pp" interactive
+  local out
+  out=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "=$1" '#{session_name}:#{window_index}.#{pane_index} #{pane_pid}' 2>/dev/null) || return 1
+  [[ "$out" =~ ^([^\ ]+)\ ([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" = "$1" ] || return 1
+  under "${BASH_REMATCH[2]}" interactive
 }
 listed() {         # listed <name>: the host's config names it in .laneRegistry.lanes
   local py="$ROOT/scripts/lib/config_merge.py"
@@ -426,7 +462,6 @@ except Exception:
     trust_dir --create ;;
   alive)
     [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
-    read_record "$1" 2>/dev/null || { R_name=""; R_pane=""; }   # no record, or a refused one: the session name alone
     alive "$1" ;;
   check)
     [ "$#" -eq 0 ] || usage
