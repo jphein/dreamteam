@@ -60,7 +60,7 @@
 #                             readable config.
 #
 # CONFIG (config.json `.lanes`, per-host overlay config.<host>.json; this repo is public, so session names live
-# in the overlay): enabled (false) · exclude (REQUIRED when enabled, may be []) · lead ([]) ·
+# in the overlay): enabled (false) · exclude (REQUIRED when enabled, may be []) · lead (REQUIRED when enabled: at least one name) ·
 # cpuWeight 50 · ioWeight 25 · memoryHigh "" · memorySwapMax "" (the aggregate; empty = not set) ·
 # perLane {memoryHigh "", memorySwapMax ""} · units [].
 #
@@ -292,6 +292,13 @@ if [ "$MODE" != name ]; then
 [ "$(get '.lanes | has("exclude")')" = true ] && [ "$(get '.lanes.exclude | type')" = array ] \
   || { echo "lane-slice: .lanes.exclude is required when enabled (a list, may be empty): name the sessions that are not lanes" >&2; exit 2; }
 [ "$(get '.lanes.lead // [] | type')" = array ] || { echo "lane-slice: .lanes.lead must be a list of tmux session names" >&2; exit 2; }
+# Enabled means the lead is named: with no .lanes.lead the lead's own session is a lane like any other, moved into
+# lanes.slice under the lanes' budget (Flow 178508db). At least one name with a non-space character (names are matched
+# exactly, never trimmed); exclude alone does not do it. Whether a named session is RUNNING is not checked here: the
+# lead may be down at install time. A wrong name leaves the real lead eligible, so after enabling read `status`:
+# the lead's session must say "not a lane".
+[ "$(get '[.lanes.lead // [] | .[] | strings | select(test("\\S"))] | length')" -gt 0 ] 2>/dev/null \
+  || { echo "lane-slice: .lanes.lead is required when enabled: name the lead's tmux session(s), which are never lanes" >&2; exit 2; }
 mapfile -t EXCLUDE < <(get '(.lanes.exclude + (.lanes.lead // [])) | .[] | strings')
 CPUW=$(get '.lanes.cpuWeight // 50'); IOW=$(get '.lanes.ioWeight // 25')
 MHIGH=$(get '.lanes.memoryHigh // ""'); MSWAP=$(get '.lanes.memorySwapMax // ""')

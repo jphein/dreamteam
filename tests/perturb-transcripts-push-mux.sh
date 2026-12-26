@@ -39,8 +39,23 @@ mut "local destination opens a master"    tp  's/^  \/\*)$/  \/*) BOX=x; mux_ope
 mut "mux client without an outer timeout"   tp  's/out=\$(timeout -k 2 "\$mc" "\$SSH"/out=$("$SSH"/'
 mut "no retry without the mux"              tp  's/^    case "\$rc" in 124|137|255)/    case "$rc" in 99)/'
 mut "rsync batch not retried"               tp  's/\[ "\$attempt" = 1 \] \&\& /[ "$attempt" = 9 ] \&\& /'
-mut "budget on the raw clock"               tp  's/\[ \$(( SECONDS - MUXSPENT )) -ge "\$BUDGET" \]/[ "$SECONDS" -ge "$BUDGET" ]/'
-mut "setup time not taken off the clock"    tp  's/^    MUXSPENT=\$(( SECONDS - mx0 ))/    MUXSPENT=0/'
+mut "budget on the raw clock"               tp  's/ \] || \[ \$(( now - MUXSPENT )) -ge "\$BUDGET" \]/ ] || [ "$now" -ge "$BUDGET" ]/'
+mut "setup time not taken off the clock"    tp  's/then MUXSPENT=\$(( mx1 - mx0 )); else/then MUXSPENT=0; else/'
+# xreview r1 of PR 621: a nonzero clock origin (finding 4) and the seam failing closed (findings 1-2)
+mut "setup start not subtracted"            tp  's/then MUXSPENT=\$(( mx1 - mx0 )); else/then MUXSPENT=$(( mx1 )); else/'
+mut "a failed reading leaves the budget open" tp 's/ || \[ -z "\$now" \] || / || /'
+mut "a failed clock exit ignored"           tp  's/ | timeout -k 1 "\$cs" cat) || return 1$/ | timeout -k 1 "$cs" cat)/'
+# xreview r2 of PR 621: a clock child holding the output pipe (finding 1), a failed setup reading latched (finding 2)
+mut "clock output read without a bound"    tp  's/ | timeout -k 1 "\$cs" cat) || return 1$/) || return 1/'
+mut "the clock inherits the lock fd"       tp  's/ 2>\/dev\/null 9>&- | / 2>\/dev\/null | /'
+mut "a failed setup reading not latched"   tp  's/ else MUXSPENT=0; CLOCKBAD=1; fi$/ else MUXSPENT=0; fi/'
+mut "the latch not consulted"              tp  's/    if \[ "\$CLOCKBAD" = 1 \] || /    if /'
+mut "no whole-number check"                 tp  's/^  \[\[ "\$v" =~ \^\[0-9\]{1,12}\$ \]\] || return 1$/  :/'
+mut "no clock timeout"                      tp  's/v=\$(timeout -k 1 "\$cs" "\$TRANSCRIPTS_CLOCK_CMD"/v=$("$TRANSCRIPTS_CLOCK_CMD"/'
+mut "pass clock ignores its seam"           tp  's/^  if \[ -z "\${TRANSCRIPTS_CLOCK_CMD:-}" \]; then printf/  if true; then printf/'
+mut "seam clock always used"                tp  's/then printf .%s\\n. "\$SECONDS"; return 0; fi$/then echo 0; return 0; fi/'
+# xreview r3 of PR 621 #5 (Flow 29e1b87e): an exported empty seam is unset, not a command
+mut "an empty seam taken as set"        tp  's/^  if \[ -z "\${TRANSCRIPTS_CLOCK_CMD:-}" \]; then printf/  if [ -z "${TRANSCRIPTS_CLOCK_CMD+x}" ]; then printf/'
 mut "others-writable ancestor accepted"     lib 's/8#022 )) -ne 0/8#000 )) -ne 0/'
 mut "sticky ancestor of any owner accepted" lib 's/ \&\& \[ "\$o" = 0 \]; } || return 1/; } || return 1/'
 mut "symlinked base component accepted"     lib 's/^  \[ "\$(realpath -e -- "\$p" 2>\/dev\/null)" = "\$p" \] || return 1/  true/; s/ || \[ "\$rd" != "\$ns\/\${MUX_DIR##\*\/}" \]//; s/ || ! mux_trusted "\$base"//; s/stat -c .%u %a. -- "\$d"/stat -L -c "%u %a" -- "$d"/'   # the other layers overlap (a symlink is mode 777 to lstat): off as well

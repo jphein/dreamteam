@@ -11,7 +11,10 @@ AND every counter of the version vector is this device's. A transcript another d
 (a session resumed on another host) is not this host's. Anything unknown is NOT sent: a file Syncthing has no record
 of yet (404: not scanned; the next pass asks again), a lookup that fails, an answer without a version vector.
 
-  st_origin.py --src <dir> --summary <file>   < records > kept-records
+  st_origin.py [--last-writer] --src <dir> --summary <file>   < records > kept-records
+
+--last-writer (transcript-archive.sh only) keeps a file whose last modifier is this device, whatever other counters
+its version vector holds (a session once resumed elsewhere). transcripts-push keeps the strict rule below.
 
 Records are NUL-ended `<size> <path below src>` (find -printf '%s %P\\0'); the kept ones are written unchanged. The
 summary file gets one line: `mode=<m> kept=K foreign=F unknown=U failed=X[ why=<word>]`, where mode is
@@ -53,6 +56,14 @@ def origin_is_me(d, me):
     g = d.get("global") or {}
     ver = g.get("version") or []
     return g.get("modifiedBy", "") == me and bool(ver) and all(str(v).split(":", 1)[0] == me for v in ver)
+
+
+def last_writer_is_me(d, me):
+    """--last-writer (transcript-archive.sh): the last modifier is me, whatever other counters the vector holds. A
+    session once resumed on another host keeps that host's counter for ever; for MOVING a finished file what matters
+    is that nobody wrote it after this host (any later write anywhere would name that device as modifiedBy)."""
+    g = d.get("global") or {}
+    return g.get("modifiedBy", "") == me and bool(g.get("version") or [])
 
 
 def well_formed(d):
@@ -153,9 +164,12 @@ def folder_of(root, src):
 
 def main(argv):
     src = summ = None
+    last_writer = False
     it = iter(argv)
     for a in it:
-        if a == "--src":
+        if a == "--last-writer":
+            last_writer = True
+        elif a == "--src":
             src = next(it, None)
         elif a == "--summary":
             summ = next(it, None)
@@ -163,7 +177,7 @@ def main(argv):
             src = None
             break
     if not src or not summ:
-        print("usage: st_origin.py --src <dir> --summary <file> < records", file=sys.stderr)
+        print("usage: st_origin.py [--last-writer] --src <dir> --summary <file> < records", file=sys.stderr)
         return 64
     src = os.path.realpath(src)
     recs = [r for r in sys.stdin.buffer.read().split(b"\0") if r]
@@ -227,7 +241,7 @@ def main(argv):
                         continue
                     if not well_formed(d):
                         unknown += 1
-                    elif origin_is_me(d, me):
+                    elif (last_writer_is_me(d, me) if last_writer else origin_is_me(d, me)):
                         kept.append(r)
                     else:
                         foreign += 1

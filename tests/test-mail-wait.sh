@@ -32,8 +32,12 @@ o=$(bash "$S" --every 0.1 --timeout 10 lane-a --attach "$T/step1.log"); rc=$?
 o=$(bash "$S" --every 0.1 --timeout 10 lane-a -- bash -c 'exit 7'); rc=$?
 [ "$rc" = 1 ] && grep -q "^DONE 7 $T/logs/lane-a-" <<<"$o" && ok "a step ending 7 exits 1, says DONE 7" || bad "exit $rc: $o"
 
-# 3. mail wins over a step that already ended
-o=$(bash "$S" --every 0.1 --timeout 10 --seen 2 lane-a -- true); rc=$?
+# 3. mail wins over a step that already ended. The step is run to its end first (--seen 3: no unread mail), then
+# attached with --seen 2, so it has ended before any pass (Flow 74ef276b: with mail unread from the start, the first
+# pass reports the step as it stands, and `true` was not always done yet under load)
+o=$(bash "$S" --every 0.1 --timeout 10 --seen 3 --out "$T/step3.log" lane-a -- bash -c 'sleep 0.3'); rc=$?
+[ "$rc" = 0 ] && grep -qx "DONE 0 $T/step3.log" <<<"$o" && ok "--seen 3 (no unread mail): the step ends, DONE 0" || bad "step3 run: exit $rc: $o"
+o=$(bash "$S" --every 0.1 --timeout 10 --seen 2 lane-a --attach "$T/step3.log"); rc=$?
 [ "$rc" = 3 ] && grep -qx 'MAIL 3: 2026-12-09T10:14:46 from=sen: take (b)' <<<"$o" && grep -q '^DONE 0 ' <<<"$o" \
   && ok "--seen 2: unread mail wins, the DONE line follows" || bad "exit $rc: $o"
 

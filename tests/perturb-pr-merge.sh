@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Mutation run for the sha guard and the merge verdict of scripts/pr-merge.sh (friction row 2026-11-10 22:5x) against
+# Mutation run for the sha guard, the merge verdict (friction row 2026-11-10 22:5x), the stamp on every merge (Flow 696adf23) and
+# where a stamp line may stand, its second read and the dry run's head (xreview dt#637 r1) of scripts/pr-merge.sh against
 # tests/test-pr-tools.sh and tests/test-pr-merge-stamp.sh. By hand, not under run.sh. Each mutant is applied to a COPY of
 # the three PR scripts and the two suites in a temp tree, never the real files. An unmutated BASELINE runs first and
 # must pass both suites. A mutant is RED only when a suite exits 1 with at least one FAIL line; NOT APPLIED (its text is
@@ -26,15 +27,37 @@ M = {
  "M09 GitHub's words not shown":        (G, "  printf '%s\\n' \"${said:-(nothing)}\" | sed 's/^/  /' >&2\n", ""),
  "M10 stderr of the call dropped":      (G, "said=$(printf '%s\\n%s\\n' \"$mout\" \"$merr\"", "said=$(printf '%s\\n%s\\n' \"$mout\" \"\""),
  "M11 refusal exits 0 (the row)":       (G, '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 3\n', '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 0\n'),
+ # Flow 696adf23: every merge needs Sen's stamp at the head, --gated-sha included
+ "M12 stamp only for a sensitive PR":   (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -n "$hits" ]; then'),
+ "M13 --gated-sha skips the stamp":     (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -z "$GATED_SHA" ]; then'),
+ "M14 a collaborator's line counts":    (G, 'IN("OWNER","MEMBER"))', 'IN("OWNER","MEMBER","COLLABORATOR"))'),
+ "M15 unreadable comments read as none": (G, '  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }', '  || true'),
+ # xreview dt#637 r1: where a stamp line may stand, the second read, the dry run's head, the pages
+ "M16 an indented stamp counts again":  (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^[[:space:]]*sen-stamp:"),
+ "M17 dry run's head re-read dropped":  (G, '  [ "$head3" = "$headsha" ] \\\n', '  true \\\n'),
+ "M18 pre-merge re-read dropped":       (G, 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''),
+ "M19 comments not paginated":          (G, '"$GH" api --paginate "repos/$repo/issues/$pr/comments"', '"$GH" api "repos/$repo/issues/$pr/comments"'),
+ # xreview dt#637 r2 (r1's awk mutants M20-M23 went with the awk: closer indent, HTML comments, lone CR, lazy quote)
+ "M20 text after the stamp counts":     (G, "{7,40})[[:space:]]*$'", "{7,40})([[:space:]]|$)'"),
+ "M21 text before the stamp counts":    (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^(.*[[:space:]])?sen-stamp:"),
+ "M22 the answer's shape not checked":  (G, '\'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end\'', '\'"page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64))\''),
+ "M23 a NUL in a body dropped":         (G, " | tr '\\0' '?')", ")"),
+ "M24 second read before the gate":     (G, [('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''), ('# Gate unless the caller already cleared THIS head.', 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n# Gate unless the caller already cleared THIS head.')]),
+ "M25 dry run's head read first":       (G, [('  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\n', ''), ('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', '  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\nstamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n')]),
+ "M26 a fragment anywhere in the head": (G, 'case "$headsha" in "$sha"*) stamped=1', 'case "$headsha" in *"$sha"*) stamped=1'),
+ "M27 any other line skipped":          (G, 'c*) b64=${line#c} ;; *) return 1 ;; esac', 'c*) b64=${line#c} ;; *) continue ;; esac'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
 root, name = pathlib.Path(sys.argv[1]), sys.argv[2]
-f, a, b = M[name]
+f, *rest = M[name]
+pairs = rest[0] if len(rest) == 1 else [tuple(rest)]   # one (from, to) or a list of them, applied in order
 p = root / f; s = p.read_text()
-if s.count(a) != 1:
-    print(f"found {s.count(a)} times in {f}"); sys.exit(1)
-p.write_text(s.replace(a, b))
+for a, b in pairs:
+    if s.count(a) != 1:
+        print(f"found {s.count(a)} times in {f}"); sys.exit(1)
+    s = s.replace(a, b)
+p.write_text(s)
 PY
 
 mk() {
@@ -59,6 +82,7 @@ mk; suite
 if [ "$RC" -ne 0 ]; then echo "BASELINE: FAILED (rc $RC); no mutant can be judged"; printf '%s\n' "$OUT" | grep -E 'FAIL' | head; exit 2; fi
 echo "BASELINE: $(printf '%s\n' "$OUT" | grep -E '^SUMMARY|pr-merge-stamp:' | tr '\n' ' ')"
 red=0 problems=0 n=0
+names="$(python3 -B "$WORK/apply.py" --list)" && [ -n "$names" ] || { echo "MUTANT LIST: unreadable or empty; nothing was judged"; exit 2; }
 while IFS= read -r name; do
   n=$((n+1)); mk
   why="$(python3 -B "$WORK/apply.py" "$WORK/t" "$name")"; arc=$?
@@ -68,6 +92,6 @@ while IFS= read -r name; do
     red=$((red+1)); echo "$name: RED ($(grep -c 'FAIL' <<<"$OUT") failing; first: $(grep -m1 'FAIL' <<<"$OUT" | cut -c1-110))"
   elif [ "$RC" -eq 0 ]; then echo "$name: SURVIVED"; problems=$((problems+1))
   else echo "$name: BROKEN (rc $RC)"; problems=$((problems+1)); fi
-done < <(python3 -B "$WORK/apply.py" --list)
+done <<< "$names"
 echo "$n mutants, $red RED, problems=$problems"
 [ "$problems" -eq 0 ]

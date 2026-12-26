@@ -1,0 +1,10 @@
+[Unit]
+Description=dreamteam: CHECK handoff-size (is every listed lane HANDOFF small enough to read whole after a compaction?)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/handoff-size-check.sh
+# Reads only the HANDOFF files the host's overlay lists, each once: idle I/O class anyway, never a tree walk.
+IOSchedulingClass=idle
+Nice=15
+TimeoutStartSec=2min

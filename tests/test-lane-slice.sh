@@ -106,16 +106,35 @@ cfg '{"lanes":{"enabled":false,"exclude":["lead"]}}'; : > "$LOG"; run_ls attach;
 ok "not enabled: attach does nothing, exit 0" '[ "$rc" -eq 0 ] && [ ! -s "$LOG" ]'
 cfg '{}'; : > "$LOG"; run_ls install; rc=$?
 ok "no .lanes at all: install writes nothing, exit 0" '[ "$rc" -eq 0 ] && [ ! -e "$U/lanes.slice" ]'
-cfg '{"lanes":{"enabled":true}}'; : > "$LOG"; run_ls attach; rc=$?
+cfg '{"lanes":{"enabled":true,"lead":["boss"]}}'; : > "$LOG"; run_ls attach; rc=$?
 ok "enabled without .lanes.exclude: REFUSED (exit 2), nothing moved" '[ "$rc" -eq 2 ] && [ ! -s "$LOG" ]'
-cfg '{"lanes":{"enabled":true,"exclude":"lead"}}'; run_ls attach
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":"lead"}}'; run_ls attach
 ok "exclude that is not a list is refused" '[ "$?" -eq 2 ]'
+# enabling needs the lead NAMED: with no .lanes.lead the lead's session is attached as a lane (its processes moved
+# into lanes.slice under the lanes' budget). The lead's name in .lanes.exclude alone is not enough: exclude is for
+# sessions that are not lanes, lead is the one this tool must also move OUT if found inside.
+# "Nothing written" = no unit dir, no drop-in, no state record, and no command run (the lock file is not counted:
+# it is taken before the config is read, xreview #583 r1).
+fresh() { : > "$LOG"; rm -rf "$U" "$T/state"; }
+untouched() { [ ! -s "$LOG" ] && [ ! -e "$U" ] && [ ! -e "$T/state" ]; }
+cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; fresh; run_ls attach; rc=$?
+ok "enabled with no .lanes.lead: attach REFUSED (exit 2), nothing moved or written, and the message names .lanes.lead" '[ "$rc" -eq 2 ] && untouched && grep -qF ".lanes.lead" "$T/err"'
+cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":[]}}'; fresh; run_ls install; rc=$?
+ok "enabled with an empty .lanes.lead: install REFUSED (exit 2), nothing written" '[ "$rc" -eq 2 ] && untouched'
+cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":[""]}}'; fresh; run_ls attach; rc=$?
+ok "enabled with only an empty name in .lanes.lead: REFUSED (exit 2), nothing moved or written" '[ "$rc" -eq 2 ] && untouched'
+cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":["   ","\t"]}}'; fresh; run_ls attach; rc=$?
+ok "enabled with only whitespace names in .lanes.lead: REFUSED (exit 2), nothing moved or written" '[ "$rc" -eq 2 ] && untouched'
+cfg '{"lanes":{"enabled":true,"exclude":["lead"],"lead":[1,null,{}]}}'; fresh; run_ls install; rc=$?
+ok "enabled with only non-string entries in .lanes.lead: install REFUSED (exit 2), nothing written" '[ "$rc" -eq 2 ] && untouched'
+cfg '{"lanes":{"enabled":false,"exclude":["lead"]}}'; : > "$LOG"; run_ls attach; rc=$?
+ok "not enabled and no .lanes.lead: still exit 0, nothing done (the rule is for enabling)" '[ "$rc" -eq 0 ] && [ ! -s "$LOG" ]'
 for bad in '"cpuWeight":0' '"ioWeight":20000' '"memoryHigh":"lots"' '"memorySwapMax":"8G; rm"' '"units":["../x.service"]' '"units":["gate"]'; do
-  cfg '{"lanes":{"enabled":true,"exclude":[],'"$bad"'}}'; rm -rf "$U"; run_ls install; rc=$?
+  cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":[],'"$bad"'}}'; rm -rf "$U"; run_ls install; rc=$?
   if [ "$rc" -eq 2 ] && [ ! -e "$U/lanes.slice" ]; then pass "bad value refused, nothing written: $bad"; else fail "bad value '$bad': rc $rc"; fi
 done
 
-cfg '{"lanes":{"enabled":true,"exclude":["lead"],"cpuWeight":40,"ioWeight":20,"memoryHigh":"12G","memorySwapMax":"4G","units":["plan-gate.service"]}}'
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"],"cpuWeight":40,"ioWeight":20,"memoryHigh":"12G","memorySwapMax":"4G","units":["plan-gate.service"]}}'
 rm -rf "$U"; : > "$LOG"; run_ls install; rc=$?
 ok "install: exit 0 and the user manager is reloaded" '[ "$rc" -eq 0 ] && grep -qxF "systemctl --user daemon-reload" "$LOG"'
 ok "install: the slice carries the four settings" 'grep -qx "CPUWeight=40" "$U/lanes.slice" && grep -qx "IOWeight=20" "$U/lanes.slice" && grep -qx "MemoryHigh=12G" "$U/lanes.slice" && grep -qx "MemorySwapMax=4G" "$U/lanes.slice" && grep -qx "\[Slice\]" "$U/lanes.slice"'
@@ -126,17 +145,17 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   printf '[Slice]\nCPUWeight=banana\n' > "$T/verify/broken.slice"
   if systemd-analyze --user verify "$T/verify/broken.slice" 2>&1 | grep -qi 'cpuweight\|invalid\|failed'; then pass "…and rejects a broken one (the verify is not vacuous)"; else fail "systemd-analyze accepted a broken slice"; fi
 fi
-cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; rm -rf "$U"; run_ls install
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"]}}'; rm -rf "$U"; run_ls install
 ok "install: empty memory settings are left out; weights default to 50 and 25" '! grep -q "Memory" "$U/lanes.slice" && grep -qx "CPUWeight=50" "$U/lanes.slice" && grep -qx "IOWeight=25" "$U/lanes.slice"'
 echo "someone else's unit" > "$U/lanes.slice"; run_ls install; rc=$?
 ok "install refuses to replace a slice file that is not ours" '[ "$rc" -eq 1 ] && grep -qx "someone else.s unit" "$U/lanes.slice"'
 run_ls uninstall; rc=$?
 ok "uninstall leaves a file that is not ours" '[ "$rc" -eq 1 ] && [ -e "$U/lanes.slice" ]'
 rm -f "$U/lanes.slice"
-cfg '{"lanes":{"enabled":true,"exclude":["lead"],"units":["plan-gate.service"]}}'; run_ls install; run_ls uninstall; rc=$?
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"],"units":["plan-gate.service"]}}'; run_ls install; run_ls uninstall; rc=$?
 ok "uninstall removes the slice and the drop-in it wrote" '[ "$rc" -eq 0 ] && [ ! -e "$U/lanes.slice" ] && [ ! -e "$U/plan-gate.service.d/20-lanes-slice.conf" ]'
 
-cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; : > "$LOG"; rm -f "$T/scope-up"; run_ls attach; rc=$?
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"]}}'; : > "$LOG"; rm -f "$T/scope-up"; run_ls attach; rc=$?
 ok "attach: exit 0" '[ "$rc" -eq 0 ]'
 ok "attach: alpha's panes AND their descendants go in one call (4 pids: 100 101 102 110)" 'grep -q "AttachProcessesToUnit ssau $UA / 4 100 101 102 110$" "$LOG"'
 ok "attach: the scope is created inside lanes.slice, delegated" 'grep -q "systemd-run --user --quiet --scope --collect --unit=${UA%.scope} --slice=lanes.slice -p Delegate=yes" "$LOG"'
@@ -170,7 +189,7 @@ ok "status: a lead session found inside the slice is said so" 'grep -qx "session
 run_ls attach; rc=$?
 ok "attach: a .lanes.lead session's processes inside the slice are moved OUT, into a scope outside it" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $OL / 2 900 901$" "$LOG" && grep -q "systemd-run --user --quiet --scope --collect --unit=${OL%.scope} -p Delegate=yes" "$LOG" && ! grep -q -- "--unit=${OL%.scope} --slice" "$LOG"'
 ok "…and it is never placed in a lane scope" '! grep -q "$UL / " "$LOG"'
-cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; : > "$LOG"; run_ls attach
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"]}}'; : > "$LOG"; run_ls attach
 ok "the same for a session named only in .lanes.exclude" 'grep -q "AttachProcessesToUnit ssau $OL / 2 900 901$" "$LOG"'
 touch "$T/busctl-fails"; run_ls attach; rc=$?; rm -f "$T/busctl-fails"
 ok "a move OUT that fails is exit 1 and names the session" '[ "$rc" -eq 1 ] && grep -q "session lead is not a lane but its processes could not be moved out" "$T/err"'
@@ -179,17 +198,17 @@ ok "a lead that is outside the slice is left exactly where it is" '! grep -q "ou
 ok "lane-slice marks and protects nothing (that is the watchdog's scope and the root helper)" '! grep -q "oomd_avoid\|setxattr\|oom_score" "$LS"'
 
 # each lane's OWN budget, on its own scope, also for a lane that is already placed
-cfg '{"lanes":{"enabled":true,"exclude":["lead"],"perLane":{"memoryHigh":"5G","memorySwapMax":"1G"}}}'; : > "$LOG"; touch "$T/scope-up"; own "$UB" "$UG"; run_ls attach
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"],"perLane":{"memoryHigh":"5G","memorySwapMax":"1G"}}}'; : > "$LOG"; touch "$T/scope-up"; own "$UB" "$UG"; run_ls attach
 ok "per-lane budget: set on the lane's own scope" 'grep -qxF "systemctl --user set-property --runtime $UA MemoryHigh=5G MemorySwapMax=1G" "$LOG"'
 ok "…and on a lane that was placed earlier (a changed config reaches a running lane)" 'grep -qxF "systemctl --user set-property --runtime $UB MemoryHigh=5G MemorySwapMax=1G" "$LOG"'
-cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; : > "$LOG"; run_ls attach
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"]}}'; : > "$LOG"; run_ls attach
 ok "no perLane: no budget is set" '! grep -q "set-property --runtime lane-" "$LOG"'
-cfg '{"lanes":{"enabled":true,"exclude":["lead"],"perLane":{"memoryHigh":"5G; rm"}}}'; run_ls attach
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"],"perLane":{"memoryHigh":"5G; rm"}}}'; run_ls attach
 ok "a bad per-lane value is refused" '[ "$?" -eq 2 ]'
 rm -f "$T/scope-up"
 
 # a fleet scope holding a lane's processes is not moved; it gets the lanes' weights
-cfg '{"lanes":{"enabled":true,"exclude":["lead"],"cpuWeight":40,"ioWeight":20}}'; : > "$LOG"; run_ls attach
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"],"cpuWeight":40,"ioWeight":20}}'; : > "$LOG"; run_ls attach
 ok "a dreamteam-*.scope with a lane's processes gets the slice's CPUWeight and IOWeight" 'grep -qxF "systemctl --user set-property --runtime dreamteam-proj.scope CPUWeight=40 IOWeight=20" "$LOG"'
 # ── xreview #288 r1 / Sen 09:46: what is NEVER moved or weighted, and the name that reaches systemctl ──────────
 raw() { mkdir -p "$P/$1"; echo "0::$2" > "$P/$1/cgroup"; pst "$1"; }      # a cgroup path given whole
@@ -236,8 +255,8 @@ hooked() { jq -e --arg c 'bash "${CLAUDE_PLUGIN_ROOT}/scripts/lane-slice.sh" att
 ok "hooks.json runs it at SessionStart in the plain bash form, under a timeout in seconds" 'hooked'
 
 # install reconciles: a unit dropped from the list loses the drop-in this tool wrote
-cfg '{"lanes":{"enabled":true,"exclude":[],"units":["a-gate.service","b-gate.service"]}}'; rm -rf "$U"; run_ls install
-cfg '{"lanes":{"enabled":true,"exclude":[],"units":["a-gate.service"]}}'; mkdir -p "$U/c-gate.service.d"; echo "[Service]" > "$U/c-gate.service.d/20-lanes-slice.conf"; run_ls install; rc=$?
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":[],"units":["a-gate.service","b-gate.service"]}}'; rm -rf "$U"; run_ls install
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":[],"units":["a-gate.service"]}}'; mkdir -p "$U/c-gate.service.d"; echo "[Service]" > "$U/c-gate.service.d/20-lanes-slice.conf"; run_ls install; rc=$?
 ok "install again with a shorter list: the dropped unit's drop-in is removed, the kept one stays" '[ ! -e "$U/b-gate.service.d/20-lanes-slice.conf" ] && [ -e "$U/a-gate.service.d/20-lanes-slice.conf" ]'
 ok "…a drop-in of that name that is not ours is left, and said (exit 1)" '[ "$rc" -eq 1 ] && [ -e "$U/c-gate.service.d/20-lanes-slice.conf" ]'
 rm -rf "$U/c-gate.service.d"
@@ -273,7 +292,7 @@ echo "── ownership is a record, never a name (xreview #288 r2; lead 17:02 Tu
 fresh() { rm -rf "$ST" "$T/inv" "$T/cgof" "$T/desc" "$T/desc-foreign" "$T/sessions" "$T/lane-units" "$T/fleet-units" "$T/controlgroup" "$T/up" "$T/setfail" "$T/swap"; rm -f "$T/scope-up"; restore; mkdir -p "$T/inv" "$T/cgof" "$T/up"; touch "$T/strict"; : > "$LOG"; }
 up() { local u; for u in "$@"; do touch "$T/up/$u"; done; }
 FC="/user.slice/user-1000.slice/user@1000.service/app.slice"
-cfg '{"lanes":{"enabled":true,"exclude":["lead"],"cpuWeight":40,"ioWeight":20,"perLane":{"memoryHigh":"5G"}}}'
+cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"],"cpuWeight":40,"ioWeight":20,"perLane":{"memoryHigh":"5G"}}}'
 # (1) the rollback and the fleet scopes
 fresh; run_ls attach
 ok "attach records the fleet scope it weights: the InvocationID of that start, written before the weights" '[ "$(cat "$ST/weight.dreamteam-proj.scope")" = "$INV0" ] && grep -qxF "systemctl --user set-property --runtime dreamteam-proj.scope CPUWeight=40 IOWeight=20" "$LOG"'
@@ -436,7 +455,7 @@ name_fixture() {
   pcg 301 "app.slice/dreamteam-proj.scope"
   mkdir -p "$P/200"; echo "0::/user.slice/user-1001.slice/user@1001.service/$TS" > "$P/200/cgroup"   # another user's tree
 }
-name_fixture; cfg '{"lanes":{"enabled":true,"exclude":["lead"]}}'; run_ls name; rc=$?
+name_fixture; cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["lead"]}}'; run_ls name; rc=$?
 ok "name where lanes ARE enabled: does nothing (attach does it), exit 0" '[ "$rc" -eq 0 ] && ! grep -qE "AttachProcessesToUnit|systemd-run|set-property" "$LOG" && grep -q "attach places and names them" "$T/out"'
 name_fixture; cfg '{"lanes":{"enabled":false}}'; run_ls name; rc=$?
 ok "name: exit 0" '[ "$rc" -eq 0 ]'
@@ -487,18 +506,18 @@ ok "name: an unchanged start time (a comm holding a close paren) keeps the candi
 fresh; rm -f "$T/strict"; restore
 
 echo "── attach: a scope in the wrong slice, linked windows, the recheck at the move (xreview #389 r2) ─────"
-fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"exclude":[]}}'
+fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":[]}}'
 up "$UA"; own "$UA"; mkdir -p "$T/cgof"; echo "/user.slice/user-1000.slice/user@1000.service/app.slice/$UA" > "$T/cgof/$UA"; run_ls attach; rc=$?
 ok "attach: a lane scope of OURS that \`name\` made in app.slice is NOT reused as if in lanes.slice: refused, exit 1, nothing moved, said" '[ "$rc" -eq 1 ] && ! grep -q "AttachProcessesToUnit ssau $UA" "$LOG" && grep -q "$UA is ours but sits at .*app.slice/$UA., not in lanes.slice" "$T/err"'
 for order in "ex alpha" "alpha ex"; do
-  fresh; touch "$T/strict"; printf '%s\n' $order > "$T/sessions"; cfg '{"lanes":{"enabled":true,"exclude":["ex"]}}'; run_ls attach
+  fresh; touch "$T/strict"; printf '%s\n' $order > "$T/sessions"; cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["ex"]}}'; run_ls attach
   ok "attach, linked window ($order): a pane an EXCLUDED session also lists (100 and its tree) is never moved INTO the lane; 110 is" 'grep -q "AttachProcessesToUnit ssau $UA / 1 110$" "$LOG" && ! grep "AttachProcessesToUnit ssau $UA" "$LOG" | grep -qE " (100|101|102)( |$)" && grep -q "session alpha: 3 process(es) also listed under an excluded session" "$T/out"'
-  fresh; touch "$T/strict"; printf '%s\n' $order > "$T/sessions"; pcg 100 "lanes.slice/$UA"; pcg 101 "lanes.slice/$UA"; cfg '{"lanes":{"enabled":true,"exclude":["ex"]}}'; run_ls attach
+  fresh; touch "$T/strict"; printf '%s\n' $order > "$T/sessions"; pcg 100 "lanes.slice/$UA"; pcg 101 "lanes.slice/$UA"; cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":["ex"]}}'; run_ls attach
   ok "attach, linked window ($order): those already INSIDE the slice are moved OUT by the excluded session's turn" 'grep -q "AttachProcessesToUnit ssau out-ex.scope / 2 100 101$" "$LOG" && ! grep "AttachProcessesToUnit ssau $UA" "$LOG" | grep -qE " (100|101)( |$)"'
 done
-fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"exclude":[]}}'; touch "$T/migrate-110"; run_ls attach; rc=$?; rm -f "$T/migrate-110"
+fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":[]}}'; touch "$T/migrate-110"; run_ls attach; rc=$?; rm -f "$T/migrate-110"
 ok "attach: a candidate placed elsewhere while the scope starts (110) is dropped at the move; the rest go" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $UA / 3 100 101 102$" "$LOG" && grep -q "session alpha: 1 process(es) changed before the move" "$T/out"'
-fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"exclude":[]}}'; touch "$T/reuse-110"; run_ls attach; rc=$?; rm -f "$T/reuse-110"
+fresh; touch "$T/strict"; printf 'alpha\n' > "$T/sessions"; cfg '{"lanes":{"enabled":true,"lead":["boss"],"exclude":[]}}'; touch "$T/reuse-110"; run_ls attach; rc=$?; rm -f "$T/reuse-110"
 ok "attach: a candidate whose pid was REUSED while the scope starts (110) is dropped at the move" '[ "$rc" -eq 0 ] && grep -q "AttachProcessesToUnit ssau $UA / 3 100 101 102$" "$LOG"'
 fresh; rm -f "$T/strict"; restore
 

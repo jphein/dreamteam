@@ -194,7 +194,7 @@ bash "$TP" >/dev/null 2>&1; L=$(chk)
 rm -f "$CFG"; bash "$TP" >/dev/null 2>&1; L=$(chk)
 [ "$(sent)" = "projA/emptyver.jsonl projA/err.jsonl projA/foreign.jsonl projA/malformed.jsonl projA/own.jsonl projA/resumed.jsonl projA/unscanned.jsonl " ] \
   && ok "no Syncthing config: every transcript is sent" || bad "nosync sent: [$(sent)]"
-! grep -q 'origin' <<<"$L" && ok "the nosync line is the line from before the filter (nothing can have been received)" || bad "nosync line: [$L]"
+! grep -q 'origin' <<<"${L//"$TMP"/}" && ok "the nosync line is the line from before the filter (nothing can have been received)" || bad "nosync line: [$L]"
 
 # 6. src outside every Syncthing folder: everything is sent, said
 rm -rf "$DEST"; mkdir -p "$DEST"; cfg "$CFG" "$PORT" "$TMP/elsewhere"

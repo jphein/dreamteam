@@ -25,10 +25,14 @@ person still reads in the morning). Names that are not a date, impossible dates 
 earlier than tonight, symlinks and plain files are not nights: left alone and listed under "ignored".
 
 Which clones. Inside a prunable night EVERY entry is judged the same way, whatever its name (a `.pruning-…` name
-left by an interrupted run earns nothing). It is selected (moved to quarantine) only when ALL of this holds:
+left by an interrupted run earns nothing; its set-aside record, a PLAIN FILE `<that name>.home`, is not an entry,
+while a directory or anything else with a record-shaped name is judged like any other entry; a record whose directory
+is gone, left by a run that died between writing it and the rename aside, is removed and listed under
+"records_removed"). It is selected (moved to quarantine) only when ALL of this holds:
   1. It is a real directory (a symlink is never followed and never removed) with a plain `.git` directory whose
      storage is its own: `objects` and `refs` are real directories, `HEAD` and `config` are plain files, and there
-     is no `commondir`, `objects/info/alternates`, `worktrees` or `modules`.
+     is no `commondir`, `objects/info/alternates` or `modules`. Linked worktrees (`.git/worktrees`) are allowed
+     only as rule 5b says.
   2. Its config is one this tool can trust WITHOUT running anything from it. An agent worked in these clones, so
      the local config is read as data first (`git config --local --no-includes --list`) and every key must be on a
      short list: the keys a fresh clone has, branch tracking, user.name/email. Anything else (a filter, an ssh
@@ -42,6 +46,25 @@ left by an interrupted run earns nothing). It is selected (moved to quarantine) 
   5. Its index holds no submodule (gitlink): a populated submodule has its own config, which nothing here has
      read, and `status` would recurse into it. HEAD is on a branch; `git status --untracked-files=all` prints nothing; no index entry is marked
      assume-unchanged or skip-worktree (status cannot see changes to those); there is no stash.
+  5b. Every linked worktree (an entry of `.git/worktrees`, #250 B) lives INSIDE the clone, so the one rename moves
+     it with the clone: its `gitdir` link names `<clone>/<rel>/.git` (the clone's path in its night, the one the
+     link was written against: its own name, or for a directory this tool set aside, the name its set-aside
+     record `<.pruning-name>.home` holds; a set-aside directory with no record is judged by its own name, so
+     links written against an earlier name keep it), `<rel>` has no `..` and no symlink on the way, and that
+     `.git` file names the entry back. The entry's `commondir` is exactly `../..` (the held clone's own `.git`),
+     read as data BEFORE any git call names the entry: git started on an entry whose commondir names another
+     repository would read that repository's config, and could run a filter defined there. It is not locked (no
+     `locked` file: `git worktree lock`), its directory exists, and it passes rule 5 on its own (no gitlink,
+     `status` prints nothing, no hidden index entry) AND has no ignored file (`status --ignored`): an agent's
+     worktree is not a fresh clone, and an ignored file or nested repository there may be the only copy of its
+     work. Git is pointed at the entry relative to the held clone (`--git-dir=.git/worktrees/<id>`) and at the
+     work tree through the descriptor the no-follow walk opened (`--work-tree=/proc/<pid>/fd/<n>`), so it reads
+     the directory that was verified; the walk is done again after the check, and a path that no longer leads to
+     that directory keeps the clone. Its HEAD is on a branch, or detached on a commit
+     a remote-tracking branch holds. A worktree outside the clone, locked, gone, dirty or detached on a commit no
+     remote branch holds keeps the clone. Rules 6 and 7 then cover every worktree's HEAD and reflog too (`rev-list
+     --all --reflog` reads every worktree by default). Restoring a clone with worktrees from the quarantine: rename
+     it back to its path in the night (the links name that path), or run `git worktree repair` where it lands.
   6. Every commit reachable from any ref or reflog is reachable from its remote-tracking branches (`rev-list
      --all --reflog --not --remotes` is empty), AND every COMMIT and TAG OBJECT in the object store, referenced or
      not (a commit left dangling by a reset and an expired reflog is still in the store), is reachable from the
@@ -58,7 +81,20 @@ left by an interrupted run earns nothing). It is selected (moved to quarantine) 
   are in no commit, `status` does not show them, and nothing short of keeping every clone would preserve them.
 What this keeps on purpose: a clone whose fix branch was squash-merged and deleted on the remote (its commits are
 not on the remote any more); a clone whose history was amended or rebased (the reflog holds the old commits).
-Ignored files (build output) are not looked at: these are the nightly's own fresh clones.
+Ignored files (build output) in the clone's own tree are not looked at: these are the nightly's own fresh clones.
+In a linked worktree any ignored file keeps the clone (5b).
+A limit of rule 5b, stated plainly: it judges the worktrees as they are during the second judgment. Between that
+judgment and the rename into the quarantine nothing is locked (nothing in the fleet locks a clone or its worktrees),
+so a file a short-lived writer creates in an internal worktree there, or a `git worktree add` that links a new
+worktree OUTSIDE the clone there, is not seen: the clone is moved with that file in it (whole, in the quarantine,
+for --keep-days), or with that outside worktree's links broken until `git worktree repair`. Another judgment would
+only move the window; closing it needs a lock that worktree creators and writers take.
+The trust boundary of rule 5b: the night tree is written only by this user's own processes (the nightly, its agents,
+this tool). A same-user process that swaps a worktree directory while git reads it (git canonicalizes the
+`/proc/<pid>/fd/<n>` work tree to a path, so a swap DURING the second judgment and a swap back before the re-walk is
+not seen), or that writes a set-aside record naming another clone, is not defended against: that process can delete
+the clone outright, so a defence here would buy nothing. The record and descriptor checks guard against the
+ordinary accidents (an interrupted run, a moved or replaced directory, a stale link), not against such a writer.
 
 How a selected clone is moved.
   - Every directory is opened O_NOFOLLOW ONCE and held: the base, each night, each clone, each quarantine. What a
@@ -68,7 +104,9 @@ How a selected clone is moved.
     must still be what was recorded AND still be reachable at their configured path; after it they are compared
     again. A path that is moved or replaced during an operation therefore cannot redirect a write: the operation
     acts on the directories that were opened, and a directory that is no longer where it was is refused.
-  - After the first judgment the clone is RENAMED inside its night to `.pruning-<name>-<random>`. The renamed
+  - After the first judgment the clone is RENAMED inside its night to `.pruning-<name>-<random>`, after its
+    set-aside record `.pruning-<name>-<random>.home` (its name, created new, never replacing anything) is written
+    beside it; the record goes when the directory is renamed back or moved into the quarantine. The renamed
     directory must be the inode that was judged; the process table is scanned for a working directory, an open
     file or a mapped file inside it; it is JUDGED AGAIN in full; scanned once more; and the name is re-checked
     without following symlinks (still that directory, still inside the night that was opened).
@@ -143,6 +181,7 @@ REMOTE_URL = re.compile(r"^https://github\.com/([A-Za-z0-9][A-Za-z0-9._-]{0,99})
 FETCH_DEFAULT = "+refs/heads/*:refs/remotes/origin/*"
 SHA = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 QNAME = re.compile(r"^(\d{4}-\d{2}-\d{2})__(.+)__q(\d{4})(\d{2})(\d{2})(?:-\d+)?$")
+RECORD = re.compile(r"^\.pruning-.+-[0-9a-f]{12}\.home$")       # a set-aside record (rule 5b), never an entry
 
 
 def number(name, default, lo, hi):
@@ -298,12 +337,240 @@ def users_of(real, skip_pid):
 
 def newest_change(clone_fd):
     newest = os.fstat(clone_fd).st_mtime
-    for rel in (".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/config", ".git/refs", ".git/refs/heads"):
+    rels = [".git", ".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/config", ".git/refs", ".git/refs/heads"]
+    for i in worktree_ids(clone_fd):                   # a linked worktree's own state (#250 B)
+        rels += [f".git/worktrees/{i}", f".git/worktrees/{i}/HEAD", f".git/worktrees/{i}/index",
+                 f".git/worktrees/{i}/logs/HEAD"]
+    for rel in rels:
         try:
             newest = max(newest, os.stat(rel, dir_fd=clone_fd, follow_symlinks=False).st_mtime)
         except FileNotFoundError:
             continue
     return newest
+
+
+def worktree_ids(clone_fd):
+    """The entry names under .git/worktrees ([] when there is none), read through a no-follow descriptor."""
+    try:
+        fd = os.open(".git/worktrees", NOFOLLOW_DIR, dir_fd=clone_fd)
+    except FileNotFoundError:
+        return []
+    try:
+        return sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
+
+
+def read_small(rel, dir_fd):
+    """The text of a small REGULAR file, opened without following a symlink, or None."""
+    try:
+        fd = os.open(rel, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, 4097).decode("utf-8", "surrogateescape")
+    finally:
+        os.close(fd)
+
+
+def set_aside_record(night_fd, rec):
+    """The name a set-aside directory had in its night, from its record `rec` (written by this tool when it set the
+    directory aside): None when there is no record, False when there is one this tool cannot read as one plain
+    name, else that name. The record names where the worktree links point; it is never trusted to name anything
+    outside the held clone (every worktree is still walked from the clone's own descriptor)."""
+    try:
+        os.stat(rec, dir_fd=night_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+    text = read_small(rec, night_fd)
+    if text is None or not text.endswith("\n"):
+        return False
+    name = text[:-1]
+    if not name or len(name) > 255 or name in (".", "..") or "/" in name or "\n" in name or "\0" in name:
+        return False
+    return name
+
+
+def write_record(night_fd, rec, name):
+    """Create the set-aside record `rec` holding `name`, new (never replacing, never through a link)."""
+    fd = os.open(rec, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=night_fd)
+    try:
+        os.write(fd, (name + "\n").encode("utf-8", "surrogateescape"))
+    finally:
+        os.close(fd)
+
+
+def drop_record(night_fd, rec):
+    """Remove the set-aside record `rec` when it is a plain file; anything else there is left alone."""
+    try:
+        if stat.S_ISREG(os.stat(rec, dir_fd=night_fd, follow_symlinks=False).st_mode):
+            os.unlink(rec, dir_fd=night_fd)
+    except OSError:
+        pass
+
+
+def record_kind(night_fd, name):
+    """For a record-shaped `name`: "record" when it is a plain file (only that is a set-aside record), "gone" when
+    nothing has that name any more (its directory was moved or put back earlier this run, and the record went with
+    it), else "entry": a directory, a symlink or anything else with that name is judged like any other entry
+    (review round 2, #4)."""
+    try:
+        st = os.stat(name, dir_fd=night_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return "gone"
+    except OSError:
+        return "entry"                                 # judged, so it is kept as "it could not be looked at"
+    return "record" if stat.S_ISREG(st.st_mode) else "entry"
+
+
+def orphan_record(night_fd, night, rec, dry, res):
+    """A set-aside record whose directory (`rec` without `.home`) is gone: a run died between writing it and the
+    rename aside, or the directory left by hand. It is removed (not in a dry run) and listed, so it neither holds
+    an emptied night nor waits for a later directory of that name (review round 2, #3). A record whose directory
+    is there, or cannot be looked at, stays."""
+    try:
+        os.stat(rec[:-len(".home")], dir_fd=night_fd, follow_symlinks=False)
+        return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    if not dry:
+        drop_record(night_fd, rec)
+    res["records_removed"].append(f"{night}/{rec}")
+
+
+def open_below(clone_fd, rel):
+    """The directory at <rel> under the held clone, every component opened without following a link:
+    (descriptor, None), or (None, why not)."""
+    cur = os.dup(clone_fd)
+    try:
+        for comp in rel.split("/"):
+            try:
+                nxt = os.open(comp, NOFOLLOW_DIR, dir_fd=cur)
+            except FileNotFoundError:
+                return None, "a worktree whose directory is gone"
+            except OSError:
+                return None, "a worktree reached through a symlink or a non-directory"
+            os.close(cur)
+            cur = nxt
+        fd, cur = cur, None
+        return fd, None
+    finally:
+        if cur is not None:
+            os.close(cur)
+
+
+def tree_clean(path, *pre, ignored=False):
+    """Rule 5's tree checks for one work tree, None or why not. `pre`: git options naming a linked worktree.
+    `ignored`: an ignored file counts too (a linked worktree, rule 5b)."""
+    # BEFORE status: the index, read without touching the work tree. A gitlink (mode 160000) is a submodule; a
+    # populated one has its OWN .git and config, which this tool has not read, and `status` would recurse into it
+    # and could run a filter defined there. So a clone with any gitlink is not selected, and status never sees one.
+    rc, out = git(path, *pre, "ls-files", "-s", "-z")
+    if rc != 0:
+        return "git could not list the index"
+    for entry in out.split("\0"):
+        if entry.startswith("160000 "):
+            return "a submodule (gitlink) in its index"
+    rc, out = git(path, *pre, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none",
+                  *(["--ignored=matching"] if ignored else []))
+    if rc != 0:
+        return "git status did not finish"
+    entries = [e for e in out.split("\0") if e]
+    if any(not e.startswith("!! ") for e in entries):
+        return "uncommitted or untracked files"
+    if entries:
+        return "ignored files (in a worktree they may be the only copy of its work)"
+    rc, out = git(path, *pre, "ls-files", "-v", "-z")
+    if rc != 0:
+        return "git could not list the index"
+    for entry in out.split("\0"):
+        if entry and (entry[0].islower() or entry[0] == "S"):
+            return "index entries hidden from status (assume-unchanged or skip-worktree)"
+    return None
+
+
+def worktrees(path, clone_fd, home):
+    """Rule 5b: None when every linked worktree may move with the clone, else why the clone stays. `home`: the path
+    the worktree links were written against (the clone's name in its night, or its set-aside record's)."""
+    try:
+        ids = worktree_ids(clone_fd)
+    except OSError:
+        return "its .git/worktrees could not be read"
+    for i in ids:
+        ent = f".git/worktrees/{i}"
+        try:
+            m = os.stat(ent, dir_fd=clone_fd, follow_symlinks=False).st_mode
+        except OSError:
+            return "a worktree entry could not be read"
+        if not stat.S_ISDIR(m):
+            return "a worktree entry that is not a directory"
+        try:
+            os.stat(f"{ent}/locked", dir_fd=clone_fd, follow_symlinks=False)
+            return "a locked worktree (git worktree lock)"
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return "a worktree entry could not be read"
+        # BEFORE any git call names this entry: its common directory must be the held clone's own .git
+        common = read_small(f"{ent}/commondir", clone_fd)
+        if common is None or common.rstrip("\n") != "../..":
+            return "a worktree entry whose commondir is not this clone's .git"
+        link = read_small(f"{ent}/gitdir", clone_fd)
+        link = link[:-1] if link and link.endswith("\n") else link
+        if not link or "\n" in link or not link.endswith("/.git"):
+            return "a worktree link this tool cannot read"
+        if not link.startswith(home + "/"):
+            return "a worktree outside the clone"
+        rel = link[len(home) + 1:-len("/.git")]
+        if not rel or os.path.normpath(rel) != rel or rel.startswith("/") or ".." in rel.split("/"):
+            return "a worktree outside the clone"
+        # every component of <rel>, from the clone down, a real directory (never a symlink); the directory reached
+        # is HELD, and git reads it through that descriptor
+        wt_fd, why = open_below(clone_fd, rel)
+        if why:
+            return why
+        try:
+            why = worktree_clean(path, clone_fd, home, i, ent, rel, wt_fd)
+        finally:
+            os.close(wt_fd)
+        if why:
+            return why
+    return None
+
+
+def worktree_clean(path, clone_fd, home, i, ent, rel, wt_fd):
+    """Rule 5b for one worktree whose directory `wt_fd` holds: None when it may move with the clone, else why not."""
+    back = read_small(".git", wt_fd)
+    if back is None or back.rstrip("\n") != f"gitdir: {home}/.git/worktrees/{i}":
+        return "a worktree whose .git does not name this clone"
+    head = (read_small(f"{ent}/HEAD", clone_fd) or "").rstrip("\n")
+    if not head.startswith("ref: refs/heads/"):
+        if not SHA.match(head):
+            return "a worktree HEAD this tool cannot read"
+        rc, out = git(path, "rev-list", "--count", head, "--not", "--remotes")
+        if rc != 0 or not out.strip().isdigit():
+            return "git could not compare a worktree's HEAD with the remote"
+        if int(out.strip()) != 0:
+            return "a worktree detached on a commit no remote branch holds"
+    why = tree_clean(path, f"--git-dir={ent}", f"--work-tree=/proc/{os.getpid()}/fd/{wt_fd}", ignored=True)
+    if why:
+        return f"a worktree ({rel[:80]}): {why}" if re.match(r"^[A-Za-z0-9._/-]+$", rel[:80]) else f"a worktree: {why}"
+    # the path walked again: it must still lead, without a link, to the directory that was read
+    again, why = open_below(clone_fd, rel)
+    if why:
+        return "a worktree that was moved or replaced while it was judged"
+    try:
+        if not os.path.samestat(os.fstat(again), os.fstat(wt_fd)):
+            return "a worktree that was moved or replaced while it was judged"
+    finally:
+        os.close(again)
+    return None
 
 
 def layout(clone_fd):
@@ -326,9 +593,12 @@ def layout(clone_fd):
         m = kind(rel)
         if m is None or not stat.S_ISREG(m):
             return f"its {rel} is not a plain file"
-    for rel in (".git/commondir", ".git/objects/info/alternates", ".git/worktrees", ".git/modules"):
+    for rel in (".git/commondir", ".git/objects/info/alternates", ".git/modules"):
         if kind(rel) is not None:
             return f"its storage is not its own ({rel} exists)"
+    m = kind(".git/worktrees")
+    if m is not None and not stat.S_ISDIR(m):
+        return "its .git/worktrees is not a plain directory"
     # files that change what "parent" means: a graft can hang a local-only commit under a genuine remote tip
     for rel in (".git/info/grafts", ".git/shallow", ".git/refs/replace"):
         if kind(rel) is not None:
@@ -336,8 +606,9 @@ def layout(clone_fd):
     return None
 
 
-def judge(path, clone_fd, now, dry):
-    """None when the clone may go, else the reason it stays. `path` is the real path of the directory behind clone_fd."""
+def judge(path, clone_fd, now, dry, home=None):
+    """None when the clone may go, else the reason it stays. `path` is the real path of the directory behind clone_fd;
+    `home` the path its worktree links were written against (rule 5b; default `path`)."""
     try:
         why = layout(clone_fd)
     except OSError:
@@ -396,26 +667,12 @@ def judge(path, clone_fd, now, dry):
         return "a detached HEAD"
     if rc != 0:
         return "git could not say what HEAD is"
-    # BEFORE status: the index, read without touching the work tree. A gitlink (mode 160000) is a submodule; a
-    # populated one has its OWN .git and config, which this tool has not read, and `status` would recurse into it
-    # and could run a filter defined there. So a clone with any gitlink is not selected, and status never sees one.
-    rc, out = git(path, "ls-files", "-s", "-z")
-    if rc != 0:
-        return "git could not list the index"
-    for entry in out.split("\0"):
-        if entry.startswith("160000 "):
-            return "a submodule (gitlink) in its index"
-    rc, out = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
-    if rc != 0:
-        return "git status did not finish"
-    if out:
-        return "uncommitted or untracked files"
-    rc, out = git(path, "ls-files", "-v", "-z")
-    if rc != 0:
-        return "git could not list the index"
-    for entry in out.split("\0"):
-        if entry and (entry[0].islower() or entry[0] == "S"):
-            return "index entries hidden from status (assume-unchanged or skip-worktree)"
+    why = tree_clean(path)
+    if why:
+        return why
+    why = worktrees(path, clone_fd, home or path)      # rule 5b (#250 B)
+    if why:
+        return why
     rc, _ = git(path, "rev-parse", "--verify", "-q", "refs/stash")
     if rc == 0:
         return "a stash"
@@ -721,6 +978,7 @@ def put_back(night_fd, night_path, tomb, name):
         return f"; it stays as {tomb}: its night was moved or replaced during the run"
     try:
         rename_new(night_fd, tomb, night_fd, name)         # never replaces whatever took the name meanwhile
+        drop_record(night_fd, f"{tomb}.home")              # back under its name: the set-aside record goes
         return ""
     except OSError as e:
         if e.errno in (errno.EEXIST, errno.ENOTEMPTY):
@@ -759,9 +1017,18 @@ def consider(night_fd, night_path, night, name, now, dry, res, qs):
                 raise OSError("moved")
         except OSError:
             return keep("its path does not lead to it")
+        # the name its worktree links were written against: its own, or for a directory set aside by an earlier run,
+        # the one its record holds (rule 5b). A record this tool cannot read keeps it.
+        home = path
+        if name.startswith(".pruning-"):
+            was = set_aside_record(night_fd, f"{name}.home")
+            if was is False:
+                return keep("its set-aside record could not be read")
+            if was is not None:
+                home = os.path.join(night_path, was)
         HELD[path] = clone_fd
         try:
-            why = judge(path, clone_fd, now, dry)
+            why = judge(path, clone_fd, now, dry, home)
         finally:
             HELD.pop(path, None)
         if why is not None:
@@ -777,8 +1044,13 @@ def consider(night_fd, night_path, night, name, now, dry, res, qs):
             if not night_intact(night_fd, night_path):
                 return keep("its night was moved or replaced during the run (nothing was renamed)")
             try:
+                write_record(night_fd, f"{tomb}.home", name)
+            except OSError:
+                return keep("its set-aside could not be recorded (nothing was renamed)")
+            try:
                 rename_new(night_fd, name, night_fd, tomb)
             except OSError:
+                drop_record(night_fd, f"{tomb}.home")
                 return keep("it could not be set aside")
             if not night_intact(night_fd, night_path):
                 # the night left the base between the check and the rename: say exactly where things are
@@ -797,7 +1069,7 @@ def consider(night_fd, night_path, night, name, now, dry, res, qs):
             # set aside: scan, judge again in full, scan again; any "no" puts it back
             HELD[tomb_path] = tomb_fd
             try:
-                why = (users_of(tomb_path, os.getpid()) or judge(tomb_path, tomb_fd, now, dry)
+                why = (users_of(tomb_path, os.getpid()) or judge(tomb_path, tomb_fd, now, dry, home)
                        or users_of(tomb_path, os.getpid()))
             finally:
                 HELD.pop(tomb_path, None)
@@ -821,6 +1093,7 @@ def consider(night_fd, night_path, night, name, now, dry, res, qs):
             if why is not None:
                 return keep(why + put_back(night_fd, night_path, tomb, name))
             res["moved"].append(label)
+            drop_record(night_fd, f"{tomb}.home")         # in the quarantine now: its set-aside record goes
             # after the rename: the two directories it ran between must still be the ones held. It cannot be undone
             # here, so it is SAID: this quarantine takes nothing more, and the line reports it.
             if not (night_intact(night_fd, night_path) and q_intact(q)):
@@ -905,7 +1178,7 @@ def main(argv):
                    "report": {"dir": qnorm, "free_pct": None, "min_free_pct": min_free, "keep_days": keep_days, "refused": False}})
 
     res = {"tonight": tonight, "protected": [tonight], "moved": [], "expired": [], "kept": [], "ignored": [], "dry_run": dry,
-           "no_quarantine": [], "quarantine": [q["report"] for q in qs]}
+           "no_quarantine": [], "records_removed": [], "quarantine": [q["report"] for q in qs]}
     for q in qs:
         res["expired"] += expire(q, tonight, keep_days, dry)   # first: it frees the space the floor is about
         pct = free_pct(q)
@@ -937,6 +1210,11 @@ def main(argv):
             continue
         try:
             for name in sorted(os.listdir(night_fd)):
+                kind = record_kind(night_fd, name) if RECORD.match(name) else "entry"
+                if kind == "record":
+                    orphan_record(night_fd, night, name, dry, res)   # a set-aside record: never an entry
+                if kind != "entry":
+                    continue                           # a record, or one dropped earlier this run with its directory
                 consider(night_fd, os.path.join(base_real, night), night, name, now, dry, res, qs)
             if not dry:
                 try:
