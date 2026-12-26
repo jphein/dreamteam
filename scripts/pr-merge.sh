@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# --json first: one JSON object for this run (issue 199; scripts/verb-json.sh, docs/verb-json.md)
+[ "${1-}" = --json ] && [ -z "${DREAMTEAM_VERB_JSON-}" ] && { shift; exec bash "$(cd "$(dirname "$0")" && pwd)/verb-json.sh" pr-merge "$0" "$@"; }
 # dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
 #
 # Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.

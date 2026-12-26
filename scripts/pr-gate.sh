@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# --json first: one JSON object for this run (issue 199; scripts/verb-json.sh, docs/verb-json.md)
+[ "${1-}" = --json ] && [ -z "${DREAMTEAM_VERB_JSON-}" ] && { shift; exec bash "$(cd "$(dirname "$0")" && pwd)/verb-json.sh" pr-gate "$0" "$@"; }
 # dreamteam — pr-gate.sh <owner/repo> <pr>
 #
 # "Is this PR actually green?" — the one question a merge must not get wrong.

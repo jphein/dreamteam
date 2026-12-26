@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# --json first: one JSON object for this run (issue 199; scripts/verb-json.sh, docs/verb-json.md)
+[ "${1-}" = --json ] && [ -z "${DREAMTEAM_VERB_JSON-}" ] && { shift; exec bash "$(cd "$(dirname "$0")" && pwd)/verb-json.sh" cascade "$0" "$@"; }
 # dreamteam — cascade.sh [opts] <owner/repo> <pr>[:<lane>] [<pr>[:<lane>] …]
 #
 # Merge a queue of PRs in dependency order, one at a time, rebasing JUST IN TIME.
