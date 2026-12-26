@@ -123,9 +123,11 @@ with no dialog, queue or working marker, checked again before the text and again
 that box must also be POSITIVELY the composer: the frame's two rules enclose exactly one line, the ❯ line, and it is
 not shaped like a menu option (not_a_composer), on every one of those captures. The window from the last capture to
 its key remains (tmux cannot check and type in one step): see the residual-window note in seat_wall.
-2026-12-19 09:4x (Sen; #514 DO-NOT-MERGE in rounds 1 and 2, both on this path): THE SEAT PATH IS OFF. Unless
-QUOTA_RESUME_SEAT_TYPE is exactly 1 a seat wall is seen and named in the line and nothing is typed; the unit sets
-nothing. It comes back through its own Flow row, a composer-positive test first.
+2026-12-19 09:4x (Sen; #514 DO-NOT-MERGE in rounds 1 and 2, both on this path): the seat path was shipped off.
+2026-12-26 01:4x (Sen; #514 Oracle r1, medium 1): off, a seat-walled lane never resumed, a regression on the path
+main types into today, so THE SEAT PATH IS ON BY DEFAULT. Only QUOTA_RESUME_SEAT_TYPE exactly 0 turns it off (a seat
+wall is then seen and named in the line and nothing is typed); the unit sets nothing. Flow row 74628087 is the row
+for turning it off.
 Scope of that claim (#514 round 3): it covers the seat path, seat_wall(), and no more. A pane that shows both the seat
 footer and a pool-error or failover block is dispatched by the pool path (it needs kind is None) and keys as before; that is
 inherited, not new. QUOTA_RESUME_QUOTA_URL also steers the pool path's routing read (proxy_serves), and the dry-run summary
@@ -217,10 +219,9 @@ SEAT_RETRY = 1800
 QUOTA_URL = os.environ.get("QUOTA_RESUME_QUOTA_URL") or "http://127.0.0.1:3456/teamclaude/quota"
 SEAT_KEY_GAP = float(os.environ.get("QUOTA_RESUME_KEY_GAP") or 2)
 SEAT_READBACK = float(os.environ.get("QUOTA_RESUME_READBACK") or 5)
-# THE SEAT PATH IS OFF unless QUOTA_RESUME_SEAT_TYPE is exactly 1 (Sen 2026-12-19 09:4x: dreamteam 514 was
-# DO-NOT-MERGE twice on it). Off, a seat wall is seen and named in the line and nothing is typed; the unit sets
-# nothing. Its own Flow row brings it back, a composer-positive test first.
-SEAT_TYPE = os.environ.get("QUOTA_RESUME_SEAT_TYPE") == "1"
+# THE SEAT PATH IS ON unless QUOTA_RESUME_SEAT_TYPE is exactly 0 (Sen 2026-12-26 01:4x: off, a seat-walled lane
+# never resumed). Off, a seat wall is seen and named in the line and nothing is typed; the unit sets nothing.
+SEAT_TYPE = os.environ.get("QUOTA_RESUME_SEAT_TYPE") != "0"
 
 TMUX_SOCKET = os.environ.get("QUOTA_RESUME_TMUX_SOCKET") or f"/tmp/tmux-{os.getuid()}/default"
 TMUX = ["tmux", "-S", TMUX_SOCKET]        # the ONE way tmux is called here: always this socket, never a guess
@@ -642,8 +643,8 @@ def seat_wall(pid, cmd, name, raw, v):
     if DRY:
         print(f"match {pid} ({cmd}): seat wall, box={st}, serves={proxy_serves(pid)[0]} model={pane_family(pid)}")
         return
-    if not SEAT_TYPE:   # off (above): seen and named, never typed into; the wall waits for its reset
-        walled.append((name, why + "the seat path is off (QUOTA_RESUME_SEAT_TYPE is not 1): not typed into"))
+    if not SEAT_TYPE:   # off (above, QUOTA_RESUME_SEAT_TYPE=0): seen and named, never typed into
+        walled.append((name, why + "the seat path is off (QUOTA_RESUME_SEAT_TYPE is 0): not typed into"))
         return
     # 1. a seat first (for the pane's model): with none, the pane is not touched at all
     serves, held = proxy_serves(pid)

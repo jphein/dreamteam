@@ -564,22 +564,25 @@ cp "$SEATFX" "$T/seatpane"
 # a pane that resumed: the read-back shows it working (the footer's spinner), the box empty
 working_pane() { printf '%s\n' '● Working on it' '' '────────' '❯ ' '────────' '✢ Wibbling… (3m 49s · ↓ 17.0k tokens)' > "$1"; }
 
-# THE SEAT PATH IS OFF (Sen 2026-12-19 09:4x: dreamteam 514 was DO-NOT-MERGE twice on it, so it stays off; its own
-# Flow row brings it back with a composer-positive test first). Unset or anything but 1, QUOTA_RESUME_SEAT_TYPE
-# leaves a seat-walled pane untouched, says so in the line, and the unit sets nothing.
+# THE SEAT PATH IS ON BY DEFAULT (Sen 2026-12-26 01:4x: off, a seat-walled lane never resumed, a regression on the
+# path main types into today; Flow row 74628087 is the row for turning it off). Only QUOTA_RESUME_SEAT_TYPE exactly 0
+# turns it off; the unit sets nothing, so the live default is on.
+off_line='fx-seat (seat wall: the seat path is off (QUOTA_RESUME_SEAT_TYPE is 0): not typed into)'
 sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; ( unset QUOTA_RESUME_SEAT_TYPE; sreal )
-t "seat path off by default: a seat serving, the placeholder box, and no key at all" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
-t "…the line names the wall and that the seat path is off, whole (#514 round 3 item 3)" grep -qF 'fx-seat (seat wall: the seat path is off (QUOTA_RESUME_SEAT_TYPE is not 1): not typed into)' <<<"$(L)"
-# the flag is EXACTLY 1: each of these six leaves the pane untouched with the full off reason (round 3 item 3: a
-# .strip() or a startswith would turn " 1" or "1\n" on and pass an unset/yes-only test)
-printf -v NL1 '1\n'
-for v in "" 0 yes " 1" "$NL1" "1 "; do
-  sstart; ( QUOTA_RESUME_SEAT_TYPE="$v"; export QUOTA_RESUME_SEAT_TYPE; sreal )
-  t "seat path off for the value [$(printf %q "$v")]: no key" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
-  t "…and the full off reason is in the line [$(printf %q "$v")]" grep -qF 'fx-seat (seat wall: the seat path is off (QUOTA_RESUME_SEAT_TYPE is not 1): not typed into)' <<<"$(L)"
+t "seat path on by default: a seat serving, the placeholder box, continue typed and Enter (Sen 12-26 01:4x)" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume: per-seat usage wall" "$1"' _ "$T/tmux.log"
+t "…and the line says resumed, with no off reason" bash -c 'grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$1" && ! grep -q "seat path is off" <<<"$1"' _ "$(L)"
+# the off switch is EXACTLY 0: each of these values leaves the path on (a .strip() or a startswith would turn " 0"
+# or "0\n" off, and an unset/0-only test would pass it)
+printf -v NL0 '0\n'
+for v in "" 1 yes off " 0" "$NL0" "0 "; do
+  sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; ( QUOTA_RESUME_SEAT_TYPE="$v"; export QUOTA_RESUME_SEAT_TYPE; sreal )
+  t "seat path on for the value [$(printf %q "$v")]: continue and Enter" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ]' _ "$T/tmux.log"
 done
-t "the unit does not turn the seat path on" bash -c '! grep -q QUOTA_RESUME_SEAT_TYPE "$1"/quota-resume.service "$1"/quota-resume.timer' _ "$ROOT/systemd"
-export QUOTA_RESUME_SEAT_TYPE=1   # the cases below test the path itself, ON
+sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; ( QUOTA_RESUME_SEAT_TYPE=0; export QUOTA_RESUME_SEAT_TYPE; sreal )
+t "QUOTA_RESUME_SEAT_TYPE=0 turns the seat path off: a seat serving, the placeholder box, and no key at all" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
+t "…the line names the wall and that the seat path is off, whole" grep -qF "$off_line" <<<"$(L)"
+t "the unit does not set the switch (the live default is on)" bash -c '! grep -q QUOTA_RESUME_SEAT_TYPE "$1"/quota-resume.service "$1"/quota-resume.timer' _ "$ROOT/systemd"
+unset QUOTA_RESUME_SEAT_TYPE   # the cases below test the path itself, at its default (on)
 
 sstart; cp "$SEATFX" "$T/pane"
 out=$(PATH="$T/bin:$PATH" QUOTA_RESUME_QUOTA_FILE="$T/q.json" python3 -I "$QR" --dry-run --fixture "$T/pane" 2>&1)
