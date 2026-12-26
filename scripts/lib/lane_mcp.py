@@ -18,13 +18,19 @@ Every other key of an existing sidecar is kept. A catalogued plugin the lane all
 connector added to the account later and missing from the catalog is still off for every lane that names no
 connector (disableClaudeAiConnectors), but is not denied for a lane that names some: keep the catalog current.
 
-A per-lane entry: {"lanes": {"<lane>": {"connectors": ["Gmail", ...] | "all", "plugins": ["x@y", ...]}}}.
+A per-lane entry: {"lanes": {"<lane>": {"connectors": ["Gmail", ...] | "all", "plugins": ["x@y", ...]}}}. A name in
+the default's local_servers (claude-in-chrome: a local MCP server, not a claude.ai connector; neither setting above
+touches it, proved the same way) is kept as it is and does not turn connectors on. Any other name that is not in
+connector_catalog is refused: a lane gains a connector only by a line naming it, never by a typo or a guess.
+The lead's entry is "lead" (scripts/lead-launch.sh).
 Refused (exit 1, one line on stderr, the sidecar untouched): a file that is not the JSON this expects, a
 default whose plugin_catalog holds dreamteam@... (its hooks are the lane's guards) or whose plugins_allowed lacks
-it, an existing sidecar that is not a JSON object. Exit 0 prints one summary line on stdout.
+it, an existing sidecar that is not a JSON object, or one that is a symlink, not a regular file, not this user's,
+or writable by group or others. Exit 0 prints one summary line on stdout.
 """
 import json
 import os
+import stat
 import sys
 import tempfile
 
@@ -58,6 +64,7 @@ def main(argv):
     d = load(dpath, "the default")
     c_allowed = strs(d.get("connectors_allowed", []), "connectors_allowed")
     c_catalog = strs(d.get("connector_catalog", []), "connector_catalog")
+    local = strs(d.get("local_servers", []), "local_servers")
     p_allowed = strs(d.get("plugins_allowed", []), "plugins_allowed")
     p_catalog = strs(d.get("plugin_catalog", []), "plugin_catalog")
     if any(p.split("@")[0] == "dreamteam" for p in p_catalog) or not any(p.split("@")[0] == "dreamteam" for p in p_allowed):
@@ -73,11 +80,18 @@ def main(argv):
             die("the per-lane lane-mcp file: the entry for %s must be an object" % lane)
     conns = entry.get("connectors", [])
     if conns != "all":
-        conns = c_allowed + strs(conns, "connectors of " + lane)
+        conns = [c for c in c_allowed + strs(conns, "connectors of " + lane) if c not in local]
+        unknown = [c for c in conns if c not in c_catalog]
+        if unknown:
+            die("connectors of %s: %s is not in connector_catalog (add it there, or fix the name): refused"
+                % (lane, ", ".join(unknown)))
     plugs = set(p_allowed) | set(strs(entry.get("plugins", []), "plugins of " + lane))
 
     s = {}
     if os.path.lexists(sidecar):
+        st = os.lstat(sidecar)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            die("the sidecar %s is a symlink, not a regular file, not this user's, or writable by others: refused" % sidecar)
         s = load(sidecar, "the sidecar")
     if conns == "all":
         s["disableClaudeAiConnectors"] = False

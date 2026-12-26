@@ -72,7 +72,8 @@ printf '#!/bin/bash\nsleep 40\n' > "$T/bin/claude-wrap"; chmod +x "$T/bin/claude
 CWDR=$(cd "$T/leadcwd" && pwd -P)
 export STUB_OUT="$T" PATH="$T/bin:$PATH" LEAD_WATCHDOG_STATE="$T/state" CHECKS_DIR="$T/checks" \
        LEAD_LAUNCH_ENV="$T/env.sh" LEAD_WATCHDOG_MAIL="$T/bin/true-mail" LEAD_TMUX_SOCKET=$LW LEAD_WATCHDOG_WAIT=5 \
-       LEAD_SHELL_CMD="bash --norc --noprofile" LEAD_SCOPE_RUN="$T/bin/scope-run" LEAD_SCOPE_UNIT="lead-lwtest$$"
+       LEAD_SHELL_CMD="bash --norc --noprofile" LEAD_SCOPE_RUN="$T/bin/scope-run" LEAD_SCOPE_UNIT="lead-lwtest$$" \
+       LEAD_LAUNCH_MCP=off   # the lead's MCP allowlist (--settings) has its own cases in tests/test-lane-launch-mcp.sh
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "ok   $1"; }
 bad() { fail=$((fail+1)); echo "FAIL $1"; }
@@ -559,8 +560,13 @@ def_id=$(sed -n 's/^readonly LEAD_MODEL_DEFAULT=\([a-z0-9.-]*\)$/\1/p' "$here/sc
 [ -n "$pol_id" ] && [ "$pol_id" = "$def_id" ] && [ "$pol_id" = claude-mythos-5-1 ] \
   && ok "the launcher's default ($def_id) is MODEL-POLICY's Sen row ($pol_id)" || bad "default vs MODEL-POLICY: launcher '$def_id', policy '$pol_id'"
 # settings.json is never read: no line of the launcher outside a comment names it (a read whose result is dropped too)
-! grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -qiE 'settings|LEAD_LAUNCH_SETTINGS' \
-  && ok "the launcher reads no settings file (no code line names one)" || bad "the launcher names a settings file: $(grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -niE 'settings' | head -3)"
+! grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -qiE 'settings\.json|LEAD_LAUNCH_SETTINGS' \
+  && ok "the launcher reads no settings.json (no code line names one)" || bad "the launcher names settings.json: $(grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -niE 'settings\.json' | head -3)"
+# the one settings file it names is the MCP allowlist sidecar lead.settings (4f; tests/test-lane-launch-mcp.sh), written
+# by lib/lane_mcp.py with no model key: --model on the command line still decides the model (4c)
+files=$(grep -v '^[[:space:]]*#' "$here/scripts/lead-launch.sh" | grep -oE '[A-Za-z0-9_.-]+\.settings\b' | sort -u | tr '\n' ' ')
+[ "$files" = "lead.settings " ] && ! grep -q '"model"' "$here/scripts/lib/lane_mcp.py" \
+  && ok "the only settings file the launcher names is lead.settings, and the lib writes no model key" || bad "settings files named: [$files]"
 # 10d. the resume brief (row 0f36e0d9): ONE argv, last, built by the launcher from the clock only
 [ "$(cat "$T/claude.argc" 2>/dev/null)" = 7 ] && case "$(cat "$T/claude.last" 2>/dev/null)" in "relaunched by lead-watchdog at "[0-9][0-9][0-9][0-9]-*"re-arm your watches"*"scratch/lead/watch-once.sh"*"then read the tail of your session and the mail since") true ;; *) false ;; esac \
   && ok "the relaunch ends in ONE brief argument (argc 7: --resume id, --permission-mode, --model id, brief): the date, the watches to re-arm, the tail to read" || bad "brief: argc=$(cat "$T/claude.argc" 2>&1) last=$(cat "$T/claude.last" 2>&1)"
