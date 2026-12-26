@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # dreamteam — CHECK <host>-io: can an interactive process still use this host's disk? (docs/CHECKS.md)
 #
-#   host-io-check.sh        run the probe, read the pressure, publish the line
+#   host-io-check.sh          run the probe, read the pressure, publish the line
+#   host-io-check.sh --json   the same, and ALSO the JSON sidecar <name>.json beside the line (dreamteam#199; schema 1,
+#                             docs/CHECKS.md "The JSON sidecar"): items are [metric, value] rows, fsync_p99_ms,
+#                             fsync_max_ms, read_p99_ms, io_full_avg60_pct, probe_dir; [] on a failed run. Only the
+#                             argument turns it on: an inherited CHECK_LINE_JSON or CHECK_LINE_ITEMS is ignored.
 #
 # Two instruments, because each one alone misleads (Flow row 7e039111):
 #   victim   scripts/lib/io_probe.py: small direct reads and synced appends for a few seconds, as a session at a
@@ -26,7 +30,12 @@ set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/lib/check-line.sh"
-[ "$#" -eq 0 ] || { echo "usage: host-io-check.sh" >&2; exit 22; }
+CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS   # set by the argument only, never inherited
+case "$#:${1:-}" in
+  0:) ;;
+  1:--json) CHECK_LINE_JSON=1 ;;
+  *) echo "usage: host-io-check.sh [--json]" >&2; exit 22 ;;
+esac
 
 h="${DREAMTEAM_CHECK_HOST:-$(hostname 2>/dev/null)}"; h=${h,,}; h=${h//[^a-z0-9-]/}; h=${h:-unknown-host}
 NAME="$h-io"
@@ -41,7 +50,8 @@ psi=$(awk '$1 == "full" { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub("a
 [[ "$psi" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { check_line "$NAME" fail "pressure unreadable ($PSI_FILE)" "$OWNER"; exit $?; }
 
 err=$(mktemp) || { check_line "$NAME" fail "no temp file" "$OWNER"; exit $?; }
-trap 'rm -f "$err"' EXIT
+items=""
+trap 'rm -f -- "${err:?}"; [ -z "$items" ] || rm -f -- "${items:?}"' EXIT
 if ! out=$(python3 -I "$ROOT/scripts/lib/io_probe.py" "$DIR" "$SECS" 2>"$err"); then
   check_line "$NAME" fail "the probe could not run: $(head -c 160 "$err" | tr '\n' ' ')" "$OWNER"; exit $?
 fi
@@ -53,4 +63,10 @@ st=ok
 awk -v a="$fp99" -v b="$FW" 'BEGIN { exit !(a > b) }' && st=warn
 awk -v a="$psi" -v b="$PW" 'BEGIN { exit !(a > b) }' && st=warn
 fact=$(printf 'fsync p99 %.0f ms (max %.0f), read p99 %.0f ms, io pressure full avg60 %.0f%%, on %s' "$fp99" "$fmax" "$rp99" "$psi" "$DIR")
+# shellcheck disable=SC2034  # CHECK_LINE_ITEMS is read by check_line (scripts/lib/check-line.sh)
+if [ "$CHECK_LINE_JSON" = 1 ]; then   # this run's numbers, as the sidecar's items; no file, no items (the line still goes out)
+  items=$(mktemp "${TMPDIR:-/tmp}/host-io-items.XXXXXX") \
+    && printf 'fsync_p99_ms\t%s\nfsync_max_ms\t%s\nread_p99_ms\t%s\nio_full_avg60_pct\t%s\nprobe_dir\t%s\n' "$fp99" "$fmax" "$rp99" "$psi" "${DIR//[$'\t\n']/ }" > "$items" \
+    && CHECK_LINE_ITEMS=$items
+fi
 check_line "$NAME" "$st" "$fact" "$OWNER"

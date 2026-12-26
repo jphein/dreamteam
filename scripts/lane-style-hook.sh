@@ -120,8 +120,9 @@ if [ -e "$LEADREC" ] || [ -L "$LEADREC" ]; then
   if [ -L "$LEADREC" ] || [ ! -f "$LEADREC" ] || [ ! -r "$LEADREC" ]; then
     echo "lane-style: $LEADREC is a symlink, not a plain file, or unreadable, so who the lead is cannot be trusted: no style given" >&2; exit 0
   fi
-  lsid=$(grep -c '^session=' "$LEADREC" 2>/dev/null):$(sed -n 's/^session=//p' "$LEADREC" 2>/dev/null | head -1)
-  lpane=$(grep -c '^pane=' "$LEADREC" 2>/dev/null):$(sed -n 's/^pane=//p' "$LEADREC" 2>/dev/null | head -1)
+  # sed quits at the first line itself (q): no head to close the pipe under pipefail
+  lsid=$(grep -c '^session=' "$LEADREC" 2>/dev/null):$(sed -n '/^session=/{s/^session=//p;q}' "$LEADREC" 2>/dev/null)
+  lpane=$(grep -c '^pane=' "$LEADREC" 2>/dev/null):$(sed -n '/^pane=/{s/^pane=//p;q}' "$LEADREC" 2>/dev/null)
   if ! [[ "$lsid" =~ ^1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || ! [[ "$lpane" =~ ^1:[A-Za-z0-9_.-]+:[0-9]+\.[0-9]+$ ]]; then
     echo "lane-style: $LEADREC does not hold exactly one valid session= and one valid pane= line, so who the lead is cannot be trusted: no style given" >&2; exit 0
   fi
