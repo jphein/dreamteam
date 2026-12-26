@@ -102,7 +102,7 @@
 #   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
 #   tests/run.sh. A set value is kept, above or below. By name only: `cd tests && bash run.sh` is not seen. At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
 #   says so and its status is timeout's (124, or 137). THE JOB'S SCOPE (both caps; friction 2026-12-25 21:17; the rule
-#   is Sen's 21:45: exact membership, never a process group, session or pattern): timeout reaches only the job's own
+#   is the fleet's of 12-25 21:45: exact membership, never a process group, session or pattern): timeout reaches only the job's own
 #   process group, so a descendant in a group of its own (a nested timeout, setsid), or one orphaned to the user
 #   manager, outlived the stop and ran on outside any slot. So a capped job runs in a systemd scope of its own
 #   (systemd-run --user --scope; HEAVY_RUN_SCOPE_RUN is the program), and at a cap, while the slot is still held,
@@ -113,7 +113,7 @@
 #   process). Where no scope can be made, a capped run REFUSES: 75, CMD not run, no fallback. A run inside its own
 #   --detach unit makes no scope: the unit's cgroup already holds the job, and ends whole when the run exits. A
 #   nested heavy-run in the job makes its own scope; the outer cap reaches it through that run's TERM. Credit: #655
-#   (Flow 221f413b) drafted the first sweep, by an environment tag; the scope replaces the tag under Sen's rule.
+#   (Flow 221f413b) drafted the first sweep, by an environment tag; the scope replaces the tag under the exact-membership rule.
 #   The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
