@@ -112,7 +112,7 @@ run c6 "$TMP/probe6" --host lanehost
 # 7. the probe fails (host down): exit 3, no window
 run c7 "$TMP/probe1" --host lanehost
 L7=$L; : > "$L7/term.log"
-FAKE_LOG="$L7" FAKE_PROBE= FAKE_SSH_RC=255 LANE_VIEWS_SSH="$TMP/ssh" LANE_VIEWS_TERMINAL="$TMP/term" \
+FAKE_LOG="$L7" FAKE_PROBE='' FAKE_SSH_RC=255 LANE_VIEWS_SSH="$TMP/ssh" LANE_VIEWS_TERMINAL="$TMP/term" \
   LANE_VIEWS_SETSID="$TMP/setsid" LANE_VIEWS_STATE="$L7/state" bash "$LV" --host lanehost > "$TMP/o7" 2>&1; r7=$?
 [ "$r7" = 3 ] && [ ! -s "$L7/term.log" ] && pass "an unreachable host: exit 3, no window" || fail "c7: rc=$r7 out=$(cat "$TMP/o7")"
 # the probe itself also uses ControlMaster=no and BatchMode
