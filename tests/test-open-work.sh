@@ -389,5 +389,11 @@ check "deferrals: a bullet without a Flow id gets a stable id" '[ "$(src deferra
 printf '# Deferrals\nnothing in either shape here\n' > "$TMP/def/roll/DEFERRALS-2026-12-15.md"; run
 check "deferrals: neither a table nor bullets is still an error" '[ "$(src deferrals "s[\"status\"]")" = error ]'
 
+# 22. the mark friction-row.sh --closed writes: '; closed: <reason> <date>' after whatever the cell already said
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open [STILL OPEN verified 2026-12-15]: add the guard; due: 2026-12-27 lane-a; closed: status quo, still open elsewhere 2026-12-25 |' '| 2026-12-15 | b | x | open; closed: duplicate of the newer row 2026-12-25 |' >> "$TMP/def/TF.md"; run
+check "closed mark: a cell beginning 'open' with a --closed mark is closed, its old words and the reason's notwithstanding (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; closed: soon |' '| 2026-12-15 | b | x | open: the gate closed 2026-12-25 |' '| 2026-12-15 | c | x | open; closed: by design 2026-12-01; reopened: ruled back in 2026-12-02 |' >> "$TMP/def/TF.md"; run
+check "closed mark: no date, no mark shape, or a later reopened mark stays open (1 base + 3)" '[ "$(src tooling_friction "s[\"count\"]")" = 4 ]'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
