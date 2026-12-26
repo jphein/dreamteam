@@ -60,7 +60,9 @@ both() {   # $1 = env assignment list; prints "together" when two jobs overlappe
 [ "$(both HEAVY_RUN_HOST_SLOTS="$ME=2")" = together ] && ok "this host's entry in HEAVY_RUN_HOST_SLOTS: 2 slots" || bad "host table not read"
 [ "$(both HEAVY_RUN_HOST_SLOTS="other-host=2")" = apart ] && ok "a host not in the table: 1 slot" || bad "a host not in the table ran two"
 [ "$(both HEAVY_RUN_HOST_SLOTS="$ME=2" HEAVY_RUN_SLOTS=1)" = apart ] && ok "HEAVY_RUN_SLOTS overrides the table" || bad "HEAVY_RUN_SLOTS ignored"
-gdef=$(sed -n 's/.*HEAVY_RUN_HOST_SLOTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)
+# the table's default is the one HEAVY_RUN_HOST_SLOTS expansion whose default names a host (has an =); an empty-default
+# test of the variable (the --host forwarding's `${HEAVY_RUN_HOST_SLOTS-}`) is not it, and two defaults fail here
+gdef=$(sed -n 's/.*HEAVY_RUN_HOST_SLOTS-\([^}]*=[^}]*\)}.*/\1/p' "$S")
 [ "$gdef" = "serialhub=2 gpu0=4 gpu1=4" ] && ok "default table: serialhub=2 gpu0=4 gpu1=4" || bad "default table: $gdef"
 for v in 0 9 x 2a; do
   HEAVY_RUN_SLOTS=$v bash "$S" --wait 5 -- touch "$T/ran2" 2>/dev/null; rc=$?
