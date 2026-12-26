@@ -26,6 +26,9 @@
 # saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
 # 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
 # When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
+# AGENTS PANES (Sen 12-25 20:40): sen-sweep's "[sweep] pane <lane>/agents %N: ctx N% (not the lane's own pane %M: no
+# /compact here)" is information, not an event: it goes once per pane+value to $SEN_WATCH_STATE/watch-once-agents.log
+# and never ends the watch. The lane's own pane line (and any other shape) is unchanged.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-sen}"
@@ -330,12 +333,39 @@ note_summary() {
   local n out=""; for n in "${!NOTE_CT[@]}"; do out="$out $n x${NOTE_CT[$n]}"; done
   echo "watch-once: $note_total helper note line(s) (${out# }) went to stderr; none ended the watch" >&2
 }
+# AGENTS PANES: a subagent pane's context reading (the sweep's note for a lane's /agents pane) came to the lead as THE
+# event, the same pane and value 8 times in 40 min on 12-25, each a no-op plus a relaunch (Sen 20:40). Matched WHOLE,
+# from the start of the line, in the exact shape sen-sweep.sh writes; a line that quotes it or another agents-pane
+# outcome is still an event. Its key is "<lane>/agents %N N%"; the log line is "epoch TAB key TAB line", written only
+# for a key not already in the log, so a pane at the same value is logged once, across runs. An unwritable log is said
+# once per run on stderr; the reading still does not end the watch (it was never an action for the lead).
+AGENTS_RE='^\[sweep\] pane ([^ :]+/agents %[0-9]+): ctx ([0-9]+)% \(not the lane.s own pane %[0-9]+: no /compact here\)$'
+AGENTS_LOG="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-agents.log"
+agents_total=0; agents_new=0; agents_warned=0
+agents_pane_line() {   # 0 when the line is a subagent pane's ctx reading (logged once per pane+value)
+  [[ $1 =~ $AGENTS_RE ]] || return 1
+  local key="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}%"
+  agents_total=$((agents_total + 1))
+  grep -qsF -- "	$key	" "$AGENTS_LOG" && return 0
+  if printf '%s\t%s\t%s\n' "$(date +%s)" "$key" "$1" >> "$AGENTS_LOG" 2>/dev/null; then
+    agents_new=$((agents_new + 1))
+  elif [ "$agents_warned" = 0 ]; then
+    agents_warned=1
+    echo "watch-once: cannot write $AGENTS_LOG; the agents-pane reading is still not an event: $1" >&2
+  fi
+  return 0
+}
+agents_summary() {
+  [ "$agents_total" -gt 0 ] || return 0
+  echo "watch-once: $agents_total agents-pane reading(s) ($agents_new new) went to $AGENTS_LOG; none ended the watch" >&2
+}
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   muted_line "$line" && continue
   host_muted_line "$line" && continue
   helper_note "$line" && continue
+  agents_pane_line "$line" && continue
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
@@ -389,6 +419,7 @@ host_mute_end
 muted_summary
 hmuted_summary
 note_summary
+agents_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1
