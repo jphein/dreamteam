@@ -151,6 +151,16 @@ if what in ("exec-big", "exec-grow", "exec-grow-match"):    # count every byte r
     os.pread, os.fstat = pread, fstat
     import atexit
     atexit.register(lambda: open(arg, "w").write("%d\n" % state.get("read", 0)))
+if what == "exec-append":                # a.sh is current, not executable: a byte is appended right after the
+    real_pread3, real_fstat3 = os.pread, os.fstat                        # verification read hit EOF, before the mode is set
+    ino3 = os.stat(os.path.join(live, "hooks", "a.sh")).st_ino
+    def pread(fd, n, off):
+        b = real_pread3(fd, n, off)
+        if not state["done"] and not b and real_fstat3(fd).st_ino == ino3:
+            state["done"] = True
+            with open(os.path.join(live, "hooks", "a.sh"), "ab") as f: f.write(b"X")
+        return b
+    os.pread = pread
 if what == "exec-lose":                  # xreview 507 r2 #4: a.sh is current AND executable; during ensure_exec's
     real_pread2, real_fstat2 = os.pread, os.fstat                        # verification read it loses its exec bit
     ino = os.stat(os.path.join(live, "hooks", "a.sh")).st_ino
@@ -252,6 +262,14 @@ out=$(core exec-lose x)
   && ok "507 r2 #4: an executable file that loses its exec bit during the verification read is executable afterwards, not counted" \
   || bad "507 r2 #4 exec-lose: mode $(stat -c %a "$C/hooks/a.sh") edits $(edits_of "$out") (baseline $e0) / $out"
 bash "$CP" >/dev/null
+# the second fstat also refuses a file whose size changed after the verification read (a write into the same inode
+# between the read and the mode change, landing as growth): not made executable, keeps its bytes, counted
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"; asz=$(stat -c %s "$C/hooks/a.sh")
+out=$(core exec-append x)
+[ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(stat -c %s "$C/hooks/a.sh")" = $((asz + 1)) ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] \
+  && ok "507 r2 #4: a file that grows after the verification read, before the mode change, is NOT made executable and is counted ($e0 + 1)" \
+  || bad "507 r2 #4 exec-append: mode $(stat -c %a "$C/hooks/a.sh") size $(stat -c %s "$C/hooks/a.sh") (was $asz) edits $(edits_of "$out") (baseline $e0) / $out"
+git -C "$TMP/w" show HEAD:hooks/a.sh > "$C/hooks/a.sh"; bash "$CP" >/dev/null
 # xreview 507 r2 #5: ensure_exec on its own descriptor, a matching file over 1 MiB: positive short reads still pass it;
 # a truncation mid-read and an InterruptedError that escapes pread both refuse it (False, mode unchanged)
 cat > "$TMP/unit.py" <<'PY'
