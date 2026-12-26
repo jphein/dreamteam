@@ -358,7 +358,6 @@ while IFS= read -r line <&3; do
     *"from=agent@familiar: [raven "*"] status.realm.watch RECOVERY: "*) continue ;;  # status-page recovery notices (the failures still come through); 12-15 18:4x
     *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
     *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
-    *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
   esac
   # a backlog-worker row's order or due nudge (~40 a night; the order nudge carries the same note, Flow a6476dcb); the
