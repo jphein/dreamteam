@@ -86,7 +86,7 @@ sha=$(r rev-parse --short "$head") || say_fail "cannot read the head"
 # The pass itself is scripts/lib/config_deploy.py: it pins each directory by descriptor and does every stat, read,
 # link and rename relative to it, which a shell cannot do. Its one RESULT line is the evidence; without it, fail.
 bdir="$ST/backup/$(date +%Y%m%d-%H%M%S)-$$"
-out=$(python3 -I "$ROOT/scripts/lib/config_deploy.py" "$REPO" "$head" "$DIR" "$bdir" "$SKIP" 9>&- 2>/dev/null) \
+out=$(python3 -I "$ROOT/scripts/lib/config_deploy.py" "$REPO" "$head" "$DIR" "$bdir" "$SKIP" 9>&-) \
   || say_fail "the deploy pass could not measure (git or the live directory unreadable)"
 [[ "$(tail -1 <<< "$out")" =~ ^RESULT\ total=([0-9]+)\ updated=([0-9]+)\ edits=([0-9]+)\ skipped=([0-9]+)\ displaced=([0-9]+)$ ]] \
   || say_fail "the deploy pass gave no result line"
