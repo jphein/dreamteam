@@ -94,7 +94,7 @@ total="${BASH_REMATCH[1]}"; updated="${BASH_REMATCH[2]}"; edits="${BASH_REMATCH[
 rmdir -- "$bdir" 2>/dev/null || true          # empty when nothing was replaced
 
 [ "$total" -gt 0 ] || say_fail "the head tracks no file outside $SKIP"
-if [ "$displaced" -gt 0 ]; then
+{ if [ "$displaced" -gt 0 ]; then
   # an edit was written into a file while it was being replaced: its bytes are in the backup dir, not in the live file
   check_line "$CHECK" fail "$displaced edits displaced during the update: their bytes are kept in ${bdir/#$HOME/\~}" "$OWNER"
 elif [ "$edits" -gt 0 ] || [ "$skipped" -gt 0 ]; then
@@ -102,4 +102,13 @@ elif [ "$edits" -gt 0 ] || [ "$skipped" -gt 0 ]; then
   check_line "$CHECK" warn "$br at $sha, $updated files updated, $note" "$OWNER"
 else
   check_line "$CHECK" ok "$br at $sha, $updated files updated, all $total current" "$OWNER"
-fi
+fi; }
+rc=$?
+# The lexicon CLI rides this timer (Flow 65d4a886): its own CHECK line, never this job's line or exit. It runs only
+# after a pass that got this far (a say_fail above has already exited). This job's line is out, so the stop trap is
+# cleared first: a TERM from here on (the unit's 5 min cap, a shutdown) must not rewrite it to fail. The call gets what
+# is left of the 5 min, less a 30 s margin, at most 150 s, and is skipped under 30 s.
+trap - TERM INT HUP
+left=$((270 - SECONDS)); [ "$left" -le 150 ] || left=150
+if [ "$left" -ge 30 ]; then timeout "$left" bash "$ROOT/scripts/lexicon-fresh.sh" >/dev/null 2>&1 9>&- || true; fi
+exit "$rc"
