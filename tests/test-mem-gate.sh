@@ -272,6 +272,22 @@ done
 rm -rf "$TMP/resv"; hold_lock 4.5; FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
 [ "$GRC" -eq 2 ] && grep -q 'host lock .* not taken within' "$TMP/err" && pass "lock freed at 4.5 s, room for the spawn: a lock block in ${MS} ms (old: admitted)" || fail "lock at 4.5 s: rc=$GRC ${MS} ms $(head -1 "$TMP/err")"
 rm -rf "$TMP/resv"
+
+echo "── the admit path's CLI count spends from the same budget (TOOLING-FRICTION 2026-12-24 12:28) ──"
+# Three spawns in a row timed out on a loaded host: the count's CLI half (count_agents: \`claude agents --json\`) had
+# its own 4 s on top of whatever the gate had already spent, so a slow start plus a slow CLI ran past the hook's 5 s
+# and the spawn was dropped. lib.sh present, the CLI hangs, room for the spawn. Case 16 is the control: with time
+# left the CLI count is still taken.
+# 2 s spent before the lock: the CLI gets what is left, and the admit lands under the hook limit
+rm -rf "$TMP/resv"; : > "$TMP/claude.log"
+CLAUDE_PLUGIN_ROOT="$TMP/libroot" FAKE_CLAUDE_LOG="$TMP/claude.log" FAKE_SYSTEMCTL_SLEEP=2 FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate
+[ "$GRC" -eq 0 ] && [ "$MS" -lt "$glim" ] && pass "2 s before the lock, a hanging CLI: admitted in ${MS} ms, under the ${glim} ms hook limit" || fail "slow start + hanging CLI: rc=$GRC ${MS} ms (limit ${glim}) $(head -1 "$TMP/err")"
+[ -s "$TMP/claude.log" ] && pass "control: with 3 s left the CLI is still asked" || fail "with 3 s left the CLI was never asked"
+# 3.6 s spent before the lock: too little left for the CLI, so it is not asked and the process count decides
+rm -rf "$TMP/resv"; : > "$TMP/claude.log"
+CLAUDE_PLUGIN_ROOT="$TMP/libroot" FAKE_CLAUDE_LOG="$TMP/claude.log" FAKE_SYSTEMCTL_SLEEP=3.6 FAKE_AVAIL=60000 FAKE_PGREP_COUNT=0 tgate
+[ "$GRC" -eq 0 ] && [ "$MS" -lt "$glim" ] && [ ! -s "$TMP/claude.log" ] && pass "3.6 s before the lock: the CLI is skipped, admitted on the process count in ${MS} ms" || fail "3.6 s + CLI: rc=$GRC ${MS} ms, CLI calls=$(wc -l < "$TMP/claude.log") $(head -1 "$TMP/err")"
+rm -rf "$TMP/resv"
 echo "── the agent count from count_agents is validated before any arithmetic (fail closed) ──"
 # 19) a count_agents stub (lib.sh in its own plugin root) answers FAKE_COUNT_AGENTS verbatim and exits FAKE_COUNT_RC.
 #     A plain decimal in 0..100000 is read as decimal (08 is 8, 010 is 10 - not octal). Anything else is a block that
