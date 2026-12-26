@@ -135,6 +135,7 @@ launch_lane lam "DREAMTEAM_LANE_MCP_DEFAULT=$T/default2.json"; rc=$?
 rm -f "$T/lanes/lane-mcp.json"
 
 # 11. a sidecar that is a symlink or group-writable is refused by the lib itself (the lead has no lane_settings check)
+chmod 600 "$T/default.json"   # a target the checks would accept on its own: only the link itself may be refused
 ln -s "$T/default.json" "$T/lanes/mu.settings"
 python3 -I "$R/scripts/lib/lane_mcp.py" mu "$T/lanes/mu.settings" "$T/default.json" "" > "$T/out" 2> "$T/err"; rc=$?
 [ "$rc" = 1 ] && [ -L "$T/lanes/mu.settings" ] && cmp -s "$T/default.json" <(printf '%s\n' "$CAT") \
@@ -165,10 +166,12 @@ grep -q -- "--model claude-mythos-5-1 --settings $T/state/lead.settings relaunch
 [ "$(stat -c %a "$T/state/lead.settings" 2>/dev/null)" = 600 ] && ok "lead: the sidecar is 0600" || bad "lead sidecar mode"
 
 # 13. the env file the launch sources cannot move the allowlist files (they are fixed before it is read)
-printf 'export DREAMTEAM_LANE_MCP=%s/evil.json DREAMTEAM_LANE_MCP_DEFAULT=%s/evil.json\n' "$T" "$T" > "$T/env.sh"
+printf 'export DREAMTEAM_LANE_MCP=%s/evil.json\n' "$T" > "$T/env.sh"
 printf '{"lanes": {"lead": {"connectors": "all"}}}\n' > "$T/evil.json"
+rm -f "$T/state/lead.settings"   # the case must write it again, not pass on the last case's file
 lead; rc=$?
-[ "$rc" = 0 ] && [ "$(lj '[.deniedMcpServers[].serverName] | join(",")')" = "claude.ai Canva,claude.ai Gmail" ] \
+[ "$rc" = 0 ] && grep -q -- '--settings' "$T/scope-run.log" && [ ! -e "$T/state/lead-launch.mcp" ] \
+  && [ "$(lj '[.deniedMcpServers[].serverName] | join(",")')" = "claude.ai Canva,claude.ai Gmail" ] \
   && ok "lead: the env file cannot repoint the allowlist" || bad "env repoint [rc=$rc $(cat "$T/state/lead.settings" 2>/dev/null | tr -d '\n')]"
 : > "$T/env.sh"
 
