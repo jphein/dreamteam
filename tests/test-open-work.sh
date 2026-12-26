@@ -389,5 +389,23 @@ check "deferrals: a bullet without a Flow id gets a stable id" '[ "$(src deferra
 printf '# Deferrals\nnothing in either shape here\n' > "$TMP/def/roll/DEFERRALS-2026-12-15.md"; run
 check "deferrals: neither a table nor bullets is still an error" '[ "$(src deferrals "s[\"status\"]")" = error ]'
 
+# 22. the mark friction-row.sh --closed writes: '; closed: <reason> <date>' after whatever the cell already said
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open [STILL OPEN verified 2026-12-15]: add the guard; due: 2026-12-27 lane-a; closed: status quo, still open elsewhere 2026-12-25 |' '| 2026-12-15 | b | x | open; closed: duplicate of the newer row 2026-12-25 |' >> "$TMP/def/TF.md"; run
+check "closed mark: a cell beginning 'open' with a --closed mark is closed, its old words and the reason's notwithstanding (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; closed: soon |' '| 2026-12-15 | b | x | open; the gate closed 2026-12-25 |' '| 2026-12-15 | c | x | open; closed: by design 2026-12-01; reopened: ruled back in 2026-12-02 |' >> "$TMP/def/TF.md"; run
+check "closed mark: no date, no mark shape, or a later reopened mark stays open (1 base + 3)" '[ "$(src tooling_friction "s[\"count\"]")" = 4 ]'
+
+# 23. the mark friction-row.sh --shipped writes: '; fixed: <sha or owner/repo@sha> <date>'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open [STILL OPEN verified 2026-12-15]: add it; due: 2026-12-27 lane-a; fixed: abc1234 2026-12-25 |' '| 2026-12-15 | b | x | open; fixed: example-org/example-repo@7b77d58aa 2026-12-25 |' '| 2026-12-15 | c | x | open; fixed: abc1234 2026-12-20; due: 2026-12-27 lane-a |' >> "$TMP/def/TF.md"; run
+check "shipped mark: a cell beginning 'open' with a --shipped mark is closed (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: the parser 2026-12-25 |' '| 2026-12-15 | b | x | open; fixed: abc1234 |' '| 2026-12-15 | c | x | open; not fixed: abc1234 2026-12-25 |' '| 2026-12-15 | d | x | open; fixed: abc1234 2026-12-20; reopened: it came back 2026-12-26 |' >> "$TMP/def/TF.md"; run
+check "shipped mark: no sha, no date, other words or a later reopened mark stays open (1 base + 4)" '[ "$(src tooling_friction "s[\"count\"]")" = 5 ]'
+
+# 24. friction-row.sh counts a fixed mark with text after its date (rows carry "(#310)"); open-work uses the same pattern
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: example-org/example-repo@7b77d58aa 2026-12-25 (#310) |' '| 2026-12-15 | b | x | open; fixed: abc1234 2026-12-25 (#460); due: 2026-12-27 lane-a |' >> "$TMP/def/TF.md"; run
+check "shipped mark: text after the date still closes (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+MARK_SH=$(sed -n "s/^MARK='\(.*\)'$/\1/p" "$ROOT/scripts/friction-row.sh")
+check "the fixed pattern is friction-row.sh's MARK, character for character" '[ -n "$MARK_SH" ] && grep -qF -- "r\"$MARK_SH\"" "$ROOT/scripts/lib/open_work.py"'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

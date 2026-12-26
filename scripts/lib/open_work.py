@@ -517,10 +517,31 @@ def unfinished_anywhere(text):
                 or STRONG_UNFINISHED.search(text) or NOT_DONE_WORDS.search(text))
 
 
+# the two terminal marks as friction-row.sh reads them. --shipped: its MARK, unanchored at the end ("... (#310)" is a
+# mark). --closed: a reason and a date that end the part.
+FIXED_MARK = re.compile(r"fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}")
+CLOSED_MARK = re.compile(r"closed: .+ \d{4}-\d{2}-\d{2}\s*")
+
+
+def final_mark(fix):
+    """True when the cell carries a closed or fixed mark with no reopened mark after it (the last one wins). The mark is
+    the ruling: what the cell said before it, and the words of a closed reason, do not reopen the row."""
+    final = False
+    for part in fix.split("; ")[1:]:
+        if FIXED_MARK.match(part) or CLOSED_MARK.fullmatch(part):
+            final = True
+        elif part.startswith("reopened: "):
+            final = False
+    return final
+
+
 def tf_open(fix):
     """TOOLING-FRICTION: OPEN unless the Fix cell begins with an explicit terminal marker (closed, fixed, done, merged,
     shipped, resolved, declined, moot, a commit sha or a PR link) AND names no unfinished work anywhere. An empty cell,
-    "Open...", or anything unrecognised is open. (257 of 562 rows start with "Open", the number STRATEGY.md counted.)"""
+    "Open...", or anything unrecognised is open. (257 of 562 rows start with "Open", the number STRATEGY.md counted.)
+    A --closed or --shipped mark closes the row whatever the cell begins with."""
+    if final_mark(fix):
+        return False
     if not fix.strip() or re.match(r"^\W*open\b", fix, re.I):
         return True
     if not EXPLICIT_TERMINAL.match(fix):
