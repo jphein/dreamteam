@@ -127,13 +127,15 @@ done
 # l. a nested heavy-run in a capped job, SIGKILLed (its own trap never runs): the outer cap still ends what its job
 # started, the nested run's scope included
 cat > "$T/job-l.sh" <<'EOF'
-HEAVY_RUN_LOCK="$1/lock-inner" HEAVY_RUN_MAX_HOLD=60 bash "$2" --wait 10 -- bash -c 'setsid sleep 304 < /dev/null > /dev/null 2>&1 & echo $! > "$1"; sleep 60' x "$1/in-l" &
+HEAVY_RUN_LOCK="$1/lock-inner" HEAVY_RUN_MAX_HOLD=60 bash "$HR_SELF" --wait 10 -- bash -c 'setsid sleep 304 < /dev/null > /dev/null 2>&1 & echo $! > "$1"; sleep 60' x "$1/in-l" &
 echo $! > "$1/hr-l"
 for i in $(seq 1 100); do [ -s "$1/in-l" ] && break; sleep 0.05; done; sleep 0.3
 kill -KILL "$(cat "$1/hr-l")"
 sleep 30
 EOF
-HEAVY_RUN_MAX_HOLD=3 HEAVY_RUN_CAP_GRACE=2 bash "$S" --wait 10 -- bash "$T/job-l.sh" "$T" "$S" 2> "$T/e-l"; rc=$?
+# heavy-run.sh reaches the job through the environment, not as an argument: heavy-run reads every file a job names
+# for the toolchain preflight, and its own text names cargo (a host with no cargo refused the case, 69)
+HR_SELF="$S" HEAVY_RUN_MAX_HOLD=3 HEAVY_RUN_CAP_GRACE=2 bash "$S" --wait 10 -- bash "$T/job-l.sh" "$T" 2> "$T/e-l"; rc=$?
 in=$(rec "$T/in-l")
 [ $rc -eq 124 ] && [ -n "$in" ] && waitfor "gone '$in'" && ok "l: a SIGKILLed nested run's escapee is ended by the outer cap" || bad "l: rc $rc, nested escapee [$in] runs on: $(cat "$T/e-l")"
 
