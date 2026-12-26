@@ -14,7 +14,7 @@
 # The last line is "lane-relaunch-session-keys: N passed, M failed"; exit 1 on any FAIL.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REG="$ROOT/scripts/lane-registry.sh"; REL="$ROOT/scripts/lane-relaunch.sh"
+REG="$ROOT/scripts/lane-registry.sh"; REL="${LANE_RELAUNCH_SH:-$ROOT/scripts/lane-relaunch.sh}"   # LANE_RELAUNCH_SH: the perturb runner's copy
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/lrsk.XXXXXX") || exit 2
 trap 'rm -rf -- "${T:?}"' EXIT
 umask 077
@@ -89,6 +89,7 @@ if [ "$rc" = 0 ] && keyed up1 && keyed up2 && [ "$(setenvs)" = 2 ] && ! keyed na
   ok "running lanes get the key once each; parked, shell-only and down lanes get nothing; nothing started; no value shown"
 else bad "backfill: rc=$rc setenvs=$(setenvs) out [$(tr '\n' ';' < "$T/out")] err [$(cat "$T/err")]"; fi
 grep -q 'session key set' "$T/relaunch.log" 2>/dev/null && ok "the run log records it" || bad "run log: [$(cat "$T/relaunch.log" 2>/dev/null)]"
+[ -z "$(ls -A "$T/checks")" ] && ok "a key run leaves the lane-liveness CHECK line to the boot path" || bad "checks dir: [$(ls -A "$T/checks")]"
 
 # 2. run again: idempotent, same lines, still one value per session
 rel --session-keys; rc=$?
@@ -122,6 +123,13 @@ mkdir -p "$T/bin2"; mv "$T/bin2-tmux" "$T/bin2/tmux"; chmod +x "$T/bin2/tmux"
 "${E[@]}" "PATH=$T/bin2:$T/bin:$PATH" timeout --kill-after=5 60 bash "$REL" --session-keys > "$T/out" 2> "$T/err"; rc=$?
 [ "$rc" = 1 ] && grep -qx 'lane up1: session key NOT set (the note above says why)' "$T/out" \
   && ok "a set that left nothing reads back as NOT set" || bad "read-back: rc=$rc out [$(tr '\n' ';' < "$T/out")]"
+rm -rf "$T/bin2"
+# 7b. a set that leaves an EMPTY value is NOT set either
+fresh; mkdir -p "$T/bin2"
+printf '#!/usr/bin/env bash\ncase "$1" in set-environment) (IFS="|"; echo "$*") >> "$TMUX_STUB/log"; n=; for a in "$@"; do case "$a" in =*) n=${a#=};; esac; done; echo ANTHROPIC_API_KEY= > "$TMUX_STUB/env/$n";; *) exec %q "$@";; esac\n' "$T/bin/tmux" > "$T/bin2/tmux"; chmod +x "$T/bin2/tmux"
+"${E[@]}" "PATH=$T/bin2:$T/bin:$PATH" timeout --kill-after=5 60 bash "$REL" --session-keys > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 1 ] && grep -qx 'lane up1: session key NOT set (the note above says why)' "$T/out" \
+  && ok "a set that left an empty value reads back as NOT set" || bad "empty read-back: rc=$rc out [$(tr '\n' ';' < "$T/out")]"
 rm -rf "$T/bin2"
 
 # 8. --as-if-down does not go with it; the boot path never writes a session env
