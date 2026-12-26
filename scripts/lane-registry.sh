@@ -16,9 +16,9 @@
 #   lane-registry.sh get <name>      one record as it is stored
 #   lane-registry.sh parked <name>   exit 0 when that lane is parked (its record, or the parked-lanes file), record or not
 #   lane-registry.sh forget <name>   remove a record (and its settings sidecar <name>.settings, lane-launch-lib.sh)
-#   lane-registry.sh alive <name>    exit 0 only when the lane's recorded pane= holds an interactive Claude, or its
-#                                    tmux session exists AND a Claude process runs in one of its panes; 1 otherwise. THE instrument for "is this lane there": a
-#                                    mailbox, a socket or a session name alone never answers it
+#   lane-registry.sh alive <name>    exit 0 only when an interactive Claude in some pane of this tmux server runs the session the
+#                                    record names (sid=, by that Claude's own sessions file), or its tmux session exists AND a Claude process runs in one of its panes; 1 otherwise. THE instrument for "is this lane there": a
+#                                    mailbox, a socket, a pane position or a session name alone never answers it
 #   lane-registry.sh trust           exit 0 only when the registry dir and every directory above it can be believed
 #   lane-registry.sh check           CHECK lane-liveness[-<host>]: every registered, unparked lane of this host is
 #                                    alive, else fail naming the ones that are not (docs/CHECKS.md)
@@ -53,7 +53,8 @@
 # the two stated exceptions there). Whoever could rename one component could hand us another registry.
 #
 # What `alive` is NOT: an authorization. It is an instrument for "is a Claude process there": a process can give
-# itself the name `claude`, and a process fact says nothing about which session it is or whether it answers.
+# itself the name `claude`, and write any sessions file of this user's (the session id alive matches comes from one),
+# and a process fact says nothing about whether it answers.
 # Nothing may be allowed because `alive` said yes. What the relaunch may resume is decided by the record's
 # directory (lane-relaunch.sh: the session's transcript must live under THAT directory's project dir), never by
 # this verb. The registry is a convenience for ONE user id, never an authorization boundary: every process of this
