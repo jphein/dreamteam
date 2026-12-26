@@ -52,9 +52,10 @@ mkdir -p "$T/bin" "$T/state" "$T/checks" "$T/leadcwd"
 # The stub writes claude.args FIRST and its other files after it. A test may read a later file only once the stub
 # has written it: $T/stub.gap (seconds, test-only) holds the stub between claude.args and the rest, so a case that
 # waits on claude.args (or on the watchdog's "relaunched" line) and then reads a later file fails every time.
+# claude.done is the stub's last write before it reads its input: stub_done waits for it (all but claude.stdin).
 cat > "$T/bin/claude" <<'EOF'
 #!/bin/bash
-echo "stub claude $*" > "${STUB_OUT:?}/claude.args"; if [ -s "$STUB_OUT/stub.gap" ]; then sleep "$(cat "$STUB_OUT/stub.gap")"; fi; echo "$#" > "$STUB_OUT/claude.argc"; printf '%s' "${!#}" > "$STUB_OUT/claude.last"; pwd -P > "$STUB_OUT/claude.cwd"; printf '%s' "${AGENT_MAIL_FROM-<unset>}" > "$STUB_OUT/claude.mailfrom"; ls -l /proc/$$/fd > "$STUB_OUT/claude.fds" 2>&1; echo $$ > "$STUB_OUT/claude.pid"; echo x >> "$STUB_OUT/claude.starts"
+echo "stub claude $*" > "${STUB_OUT:?}/claude.args"; if [ -s "$STUB_OUT/stub.gap" ]; then sleep "$(cat "$STUB_OUT/stub.gap")"; fi; echo "$#" > "$STUB_OUT/claude.argc"; printf '%s' "${!#}" > "$STUB_OUT/claude.last"; pwd -P > "$STUB_OUT/claude.cwd"; printf '%s' "${AGENT_MAIL_FROM-<unset>}" > "$STUB_OUT/claude.mailfrom"; ls -l /proc/$$/fd > "$STUB_OUT/claude.fds" 2>&1; echo $$ > "$STUB_OUT/claude.pid"; echo x >> "$STUB_OUT/claude.starts"; : > "$STUB_OUT/claude.done"
 got=""; IFS= read -r -t 3 got; printf '%s' "$got" > "$STUB_OUT/claude.stdin"; sleep 40
 EOF
 chmod +x "$T/bin/claude"
@@ -79,11 +80,13 @@ export STUB_OUT="$T" PATH="$T/bin:$PATH" LEAD_WATCHDOG_STATE="$T/state" CHECKS_D
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "ok   $1"; }
 bad() { fail=$((fail+1)); echo "FAIL $1"; }
-run() { bash "$WD" 2>&1; }
+stub_done() { local i; for i in $(seq 1 60); do [ -e "$T/claude.done" ] && return 0; sleep 0.2; done; return 1; }
+# the watchdog's "relaunched" means the pane's child carries the id: the stub may not have written its files yet
+run() { local o rc; o=$(bash "$WD" 2>&1); rc=$?; case "$o" in *"ok · relaunched "*) stub_done ;; esac; printf '%s\n' "$o"; return "$rc"; }
 S8=$(printf "%08x" $(( ($$ * 65537 + RANDOM * 32768 + RANDOM) & 0xffffffff )))   # ROW: the id is UNIQUE PER RUN: the watchdog refuses to start a lead while ANY process on the host carries it in its command line, so a second suite at once (every stub carried the same fixed id) collided through the process table
 SID=${S8}-2222-3333-4444-555555555555
 OTHER=99999999-8888-7777-6666-555555555555
-reset() { reap_stubs; rm -f "$T/claude.args" "$T/claude.cwd" "$T/claude.pid" "$T/state/lead-watchdog.relaunches" "$T/state/lead-watchdog.off" "$T/scope-run.log" "$T/scope-fail.log" "$T/hook.count" "$T/hook.at" "$T/hook.send" "$T/hook.send-pane" "$T/hook.respawn" "$T/hook.pause" "$T/elsewhere.out" "$T/claude.fds" "$T/claude.stdin" "$T/claude.starts" "$T/claude.mailfrom" "$T/state/lead-launch.last"; }
+reset() { reap_stubs; rm -f "$T/claude.args" "$T/claude.cwd" "$T/claude.pid" "$T/state/lead-watchdog.relaunches" "$T/state/lead-watchdog.off" "$T/scope-run.log" "$T/scope-fail.log" "$T/hook.count" "$T/hook.at" "$T/hook.send" "$T/hook.send-pane" "$T/hook.respawn" "$T/hook.pause" "$T/elsewhere.out" "$T/claude.fds" "$T/claude.stdin" "$T/claude.starts" "$T/claude.mailfrom" "$T/claude.done" "$T/state/lead-launch.last"; }
 sess_file() { printf 'session=%s\npane=%s\ncwd=%s\n' "$SID" "${1:-lwtest:0.0}" "${2:-$CWDR}" > "$T/state/lead.session"; }
 fresh() {  # a server with one session `lwtest`, one pane at a bash prompt; $1 = text to print first
     tmux -L $LW kill-server 2>/dev/null; reset
@@ -306,7 +309,7 @@ grep -q sent "$T/hook.count" && tmux -L $LW capture-pane -p -t lwtest:0.0 | grep
 #     do nothing; A then relaunches. Exactly one launch, one history line, one lock holder at a time.
 reap_stubs; fresh ""; sess_file; touch "$T/hook.pause"; sleep 1.0
 ( LEAD_WATCHDOG_TEST_HOOK="$T/bin/hook" bash "$WD" > "$T/A.out" 2>&1 ) & wa=$!
-sleep 1.5; outB=$(run); wait "$wa"; sleep 0.5
+sleep 1.5; outB=$(run); wait "$wa"; stub_done; sleep 0.5
 grep -q '^CHECK lead-liveness warn · the lead lock is held (a launch of the lead, or another lead-watchdog run): nothing done this tick' <<<"$outB" \
   && ok "TWO WATCHDOGS: while run A is inside its locked section, run B finds the lock held and does NOTHING" || bad "second watchdog: $outB"
 grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:0.0' "$T/A.out" && [ "$(wc -l < "$T/claude.starts")" = 1 ] && [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && [ "$(holders)" = 1 ] \
@@ -314,7 +317,7 @@ grep -q '^CHECK lead-liveness ok · relaunched '"$S8"' in lwtest:0.0' "$T/A.out"
 # (ii) both started in the same instant, no hook, three times over: whichever wins, one launch
 for round in 1 2 3; do
   reap_stubs; fresh ""; sess_file; sleep 1.0
-  ( bash "$WD" > "$T/A.out" 2>&1 ) & wa=$!; ( bash "$WD" > "$T/B.out" 2>&1 ) & wb=$!; wait "$wa" "$wb"; sleep 0.5
+  ( bash "$WD" > "$T/A.out" 2>&1 ) & wa=$!; ( bash "$WD" > "$T/B.out" 2>&1 ) & wb=$!; wait "$wa" "$wb"; stub_done; sleep 0.5
   if [ "$(wc -l < "$T/claude.starts" 2>/dev/null)" = 1 ] && [ "$(wc -l < "$T/state/lead-watchdog.relaunches")" = 1 ] && [ "$(holders)" = 1 ] && [ "$(cat "$T/A.out" "$T/B.out" | grep -c ' ok · relaunched ')" = 1 ]; then
     ok "TWO WATCHDOGS started together (round $round): one relaunch, one history line, one lead; the other run: $(cat "$T/A.out" "$T/B.out" | grep -v ' ok · relaunched ' | sed 's/^CHECK lead-liveness //' | cut -c1-60)"
   else bad "simultaneous watchdogs round $round: starts=$(cat "$T/claude.starts" 2>/dev/null | wc -l) A=$(cat "$T/A.out") B=$(cat "$T/B.out")"; fi
@@ -338,7 +341,7 @@ out=$( cd "$T" && timeout 10 bash "$LA" '/x; touch /nope' 2>&1 ); rc=$?
 out=$( cd "$T" && timeout 10 bash "$LA" "$T/state" extra 2>&1 ); rc=$?
 [ "$rc" = 3 ] && [ ! -e "$T/claude.args" ] && ok "launcher alone, with two arguments: exit 3" || bad "launcher two args: rc=$rc"
 reap_stubs; reset; sess_file; echo 3 > "$T/stub.gap"
-( cd "$T" && setsid bash "$LA" "$T/state" > /dev/null 2>&1 < /dev/null & ); for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.args" ] && break; sleep 0.3; done
+( cd "$T" && setsid bash "$LA" "$T/state" > /dev/null 2>&1 < /dev/null & ); stub_done
 resumed && ok "launcher alone, given ITS OWN state directory: it starts the lead" || bad "launcher own state: $(cat "$T/claude.args" 2>&1)"
 [ "$(cat "$T/claude.mailfrom" 2>/dev/null)" = sen ] && ok "launcher alone, AGENT_MAIL_FROM unset where it ran: the lead's claude carries AGENT_MAIL_FROM=sen" || bad "launcher alone, mail sender: $(cat "$T/claude.mailfrom" 2>&1)"
 rm -f "$T/stub.gap"
@@ -408,7 +411,7 @@ wait "$lh" 2>/dev/null
 reap_stubs; reset; sess_file; ( exec 7>"$T/state/lead.lock"; flock 7; sleep 3 ) & lh=$!; sleep 0.4
 ( cd "$T" && LEAD_LAUNCH_LOCK_WAIT=20 setsid bash "$LA" > /dev/null 2>&1 < /dev/null & ); sleep 1.5
 [ ! -e "$T/claude.args" ] && ok "launcher: while the lock is held (the watchdog between a gate and its act) it has started NOTHING" || bad "launcher did not wait for the lock"
-wait "$lh" 2>/dev/null; for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do [ -s "$T/claude.args" ] && break; sleep 0.3; done
+wait "$lh" 2>/dev/null; stub_done
 resumed && ok "…and once the lock is free it starts the lead" || bad "launcher after the lock: $(cat "$T/claude.args" 2>&1)"
 reap_stubs; reset; sess_file
 ( exec 7>"$T/state/lead.lock"; flock 7; sleep 3 ) & lh=$!; sleep 0.4; rm -f "$T/fd.seen" "$T/fd.leak"; out=$(LEAD_LAUNCH_LOCK_WAIT=1 PATH="$T/fdbin:$PATH" la); rc=$?; wait "$lh" 2>/dev/null
@@ -424,7 +427,7 @@ grep -q "lead-launch: LEAD_MODEL from $T/env-badmodel.sh is not in a plain form;
   && ok "a LEAD_MODEL not in a plain form says so on stderr, once, and the default is used" || bad "bad-model stderr: $out / $(cat "$T/claude.args" 2>&1)"
 reset; sess_file; out=$(LEAD_LAUNCH_ENV="$T/no-such-env.sh" la); rc=$?
 [ "$rc" = 6 ] && grep -q 'refused: the launch-env file is not readable' <<<"$out" && [ ! -e "$T/claude.args" ] && ok "launcher: no launch-env file → exit 6, nothing started" || bad "launcher env: rc=$rc $out"
-reset; sess_file; echo 3 > "$T/stub.gap"; printf 'export FROM_ENV=1\nfalse\n' > "$T/env-false.sh"; ( cd "$T" && LEAD_LAUNCH_ENV="$T/env-false.sh" setsid bash "$LA" > /dev/null 2>&1 < /dev/null & ); for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/claude.args" ] && break; sleep 0.2; done
+reset; sess_file; echo 3 > "$T/stub.gap"; printf 'export FROM_ENV=1\nfalse\n' > "$T/env-false.sh"; ( cd "$T" && LEAD_LAUNCH_ENV="$T/env-false.sh" setsid bash "$LA" > /dev/null 2>&1 < /dev/null & ); stub_done
 resumed && [ "$(cat "$T/claude.cwd")" = "$CWDR" ] && ok "launcher: a good record → the lead starts in the recorded directory (an env file whose last command is false is still an env file)" || bad "launcher success: $(cat "$T/claude.args" 2>&1)"
 rm -f "$T/stub.gap"
 out=$(la); rc=$?; [ "$rc" = 4 ] && [ "$(holders)" = 1 ] && ok "launcher: run a second time while that lead lives → refused, still one" || bad "second launch: rc=$rc holders=$(holders)"
