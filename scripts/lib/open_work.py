@@ -517,27 +517,28 @@ def unfinished_anywhere(text):
                 or STRONG_UNFINISHED.search(text) or NOT_DONE_WORDS.search(text))
 
 
-CLOSED_MARK = re.compile(r"closed: .+ \d{4}-\d{2}-\d{2}\s*")
+# the two terminal marks as friction-row.sh writes them: --closed (a reason) and --shipped (a sha or owner/repo@sha)
+FINAL_MARK = re.compile(r"(?:closed: .+|fixed: (?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40}) \d{4}-\d{2}-\d{2}\s*")
 
 
-def closed_mark(fix):
-    """True when the cell carries friction-row.sh's --closed mark ('; closed: <reason> <date>') with no reopened mark
-    after it. The mark is the ruling: what the cell said before it, and the words of its reason, do not reopen the row."""
-    closed = False
+def final_mark(fix):
+    """True when the cell carries a closed or fixed mark with no reopened mark after it (the last one wins). The mark is
+    the ruling: what the cell said before it, and the words of a closed reason, do not reopen the row."""
+    final = False
     for part in fix.split("; ")[1:]:
-        if CLOSED_MARK.fullmatch(part):
-            closed = True
+        if FINAL_MARK.fullmatch(part):
+            final = True
         elif part.startswith("reopened: "):
-            closed = False
-    return closed
+            final = False
+    return final
 
 
 def tf_open(fix):
     """TOOLING-FRICTION: OPEN unless the Fix cell begins with an explicit terminal marker (closed, fixed, done, merged,
     shipped, resolved, declined, moot, a commit sha or a PR link) AND names no unfinished work anywhere. An empty cell,
     "Open...", or anything unrecognised is open. (257 of 562 rows start with "Open", the number STRATEGY.md counted.)
-    A --closed mark closes the row whatever the cell begins with."""
-    if closed_mark(fix):
+    A --closed or --shipped mark closes the row whatever the cell begins with."""
+    if final_mark(fix):
         return False
     if not fix.strip() or re.match(r"^\W*open\b", fix, re.I):
         return True
