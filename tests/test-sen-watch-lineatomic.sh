@@ -9,7 +9,8 @@
 # quiet watch can be told from a dead one. What is pinned:
 #   • two concurrent writers of 6000-byte lines and of short lines, through lineout, give every line whole: its own
 #     prefix, intact, and either its full text or the "[cut]" mark; none is merged with another; the count is exact;
-#   • the same race through the OLD writer (sed -u) loses lines: the control that proves the race is real here;
+#   • the OLD writer's two halves of one line (prefix, text), split by a pause with a second writer between, lose lines
+#     every run: the control that proves the race is real here (an ordered handshake, not a timing bet);
 #   • no writer in sen-watch.sh is a bare `sed -u 's/^/[x] /'` any more;
 #   • lanes_emit's block (up to 8 KiB) leaves as lines of at most 4096 bytes;
 #   • heartbeat_once writes "<epoch> <pid>" whole, replaces the file, leaves no temp file, and the loop is armed.
@@ -50,7 +51,6 @@ writer() {  # writer <tag> <width> <count>: lines "<tag> xxxx... END"
 t, w, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 for i in range(n): print(t + " " + "x" * w + " END")' "$1" "$2" "$3"
 }
-sed_pfx() { sed -u 's/^/[p] /'; }
 lo_pfx() { lineout '[p] '; }
 race() {  # race <prefixer function> <width> <count>: both writers through the prefixer into ONE pipe; sorted line classes
   { ( writer A "$2" "$3" | "$1" ) & ( writer B "$2" "$3" | "$1" ) & wait; } 2>/dev/null | cat
@@ -67,8 +67,26 @@ out=$(race lo_pfx 20 20000 | classify)
 [ "$out" = "whole=40000 bad=0" ] && pass "two writers of short lines through lineout: all 40000 lines whole" || fail "short lines: $out"
 out=$(race lo_pfx 6000 100 | grep -c 'x\[cut\]$')
 [ "$out" = 200 ] && pass "a 6000-byte line is cut and says so ([cut]) every time" || fail "cut marks: $out"
-out=$(race sed_pfx 6000 3000 | classify)
-case "$out" in "whole=6000 bad=0") fail "CONTROL: the old sed -u writer lost nothing here, so this test would not see the race ($out)";; *) pass "CONTROL: the old sed -u writer loses lines in the same race ($out)";; esac
+# CONTROL, deterministic: the old writer (sed -u 's/^/[p] /') puts a line out in TWO writes, the prefix and then the text.
+# Here those two halves of writer A's line are split by a pause, and writer B's whole line goes out between them
+# (handshake files order the three steps, so no timing is left to chance). Every run must lose both lines: A's
+# prefix runs into B's line ("[p] [p] B ... END") and A's text arrives with no prefix ("A ... END").
+split_race() {  # split_race <dir>: A's prefix, B's whole line, A's text; ONE pipe; stdout is what the reader sees
+  local d="$1" i
+  rm -f "$d/a1" "$d/b1"
+  {
+    ( printf '[p] '; : > "$d/a1"; for i in $(seq 1 500); do [ -e "$d/b1" ] && break; sleep 0.01; done; printf 'A xxxx END\n' ) &
+    ( for i in $(seq 1 500); do [ -e "$d/a1" ] && break; sleep 0.01; done; printf '[p] B xxxx END\n'; : > "$d/b1" ) &
+    wait
+  } 2>/dev/null | cat
+}
+mkdir "$TMP/split"
+ctl=""
+for run in 1 2 3 4 5; do
+  out=$(split_race "$TMP/split" | classify)
+  [ "$out" = "whole=0 bad=2" ] || ctl="$ctl run$run:$out"
+done
+[ -z "$ctl" ] && pass "CONTROL: the old writer's split line, with a second writer between its halves, loses both lines in all 5 runs" || fail "CONTROL: the split-line race did not lose the lines every run ($ctl)"
 
 # --- the script no longer has a bare sed -u prefix writer ----------------------------------------------------
 n=$(grep -c "sed -u 's/^/\[" "$W" || true)
