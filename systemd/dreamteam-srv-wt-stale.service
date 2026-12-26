@@ -8,3 +8,10 @@ ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/srv-wt-stale-check.sh
 Nice=15
 IOSchedulingClass=idle
 TimeoutStartSec=90min
+# Bounded (Flow row e00d5dbf): the first live run peaked at 2.4 G for the unit. The measurer's own memory is small (the
+# process table and the lists; `du -skx` held 10 MB over 600k hard-linked files), so that peak is page cache and the
+# dentry/inode slab that walking big trees charges to the unit's cgroup: reclaimable. MemoryHigh makes the kernel
+# reclaim it at 1 G instead of growing; MemoryMax is the ceiling for anything that is not (a kill is a du failure, so a
+# fail line, never a quiet ok).
+MemoryHigh=1G
+MemoryMax=3G
