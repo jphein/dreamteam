@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
     api)        seen_api=1; shift ;;
     -X)         method="$2"; shift 2 ;;
     --jq)       jqf="$2"; shift 2 ;;
-    -f|-F)      case "${2:-}" in merge_method=*) extra=" $2" ;; esac; shift 2 ;;
+    -f|-F)      case "${2:-}" in merge_method=*|body=@*) extra=" $2" ;; esac; shift 2 ;;
     --paginate|--silent) shift ;;
     -*)         shift ;;
     *)          [ -z "$path" ] && path="$1"; shift ;;
@@ -69,7 +69,10 @@ fi
 f="$FIX/${method}_${key}.json"
 [ -f "$f" ] || f="$FIX/GET_${key}.json"
 [ -f "$f" ] || { echo "stub: no fixture for $method $path" >&2; exit 1; }
+if [ "$jqf" = .merged ] && [ -f "$FIX/merged_$key" ]; then cat "$FIX/merged_$key"; exit 0; fi
 jq -r "$jqf" < "$f"; jrc=$?
+case "$method $path" in "PUT "*/merge) [ "$jrc" = 0 ] && jq -e '.merged == true' < "$f" >/dev/null 2>&1 && [ ! -f "$FIX/${method}_${key}.exit" ] \
+  && { k=${key%_merge}; [ -f "$FIX/merged_$k" ] || echo true > "$FIX/merged_$k"; } ;; esac
 # <fixture>.next takes the fixture's place after one read of .mergeable: GitHub finishing its computation
 case "$jqf" in *mergeable*) [ -f "$f.next" ] && mv "$f.next" "$f" ;; esac
 # <METHOD>_<key>.exit = the exit code after the answer (a wrapper that says merged but exits non-zero)
@@ -107,6 +110,7 @@ JSON
   # pr-merge.sh's Sen-stamp gate (#457) reads the PR's file list by head sha: one ordinary file, no sensitive path, so
   # this suite keeps testing the CI gate and the merge path; the stamp gate has its own suite (test-pr-merge-stamp.sh)
   fixture "GET_repos_o_r_compare_$7...$2" <<< '{"files":[{"filename":"README.md"}]}'
+  fixture "GET_repos_o_r_git_ref_heads_$(printf %s "$6" | tr / _)" <<< "{\"object\":{\"sha\":\"$2\"}}"
   # and Sen's stamp at that head: every merge through pr-merge.sh needs one (Flow 696adf23)
   fixture "GET_repos_o_r_issues_$1_comments" <<< "[{\"author_association\":\"OWNER\",\"body\":\"sen-stamp: $2\"}]"
 }
@@ -399,6 +403,45 @@ if [ "$RC" -eq 3 ] && grep -q 'HTTP status: 405' "$TMP/err" && grep -q 'response
   pass "a refused merge prints the HTTP status and the response body"
 else fail "405 — exit $RC; err: $(cat "$TMP/err")"; fi
 rm -f "$FIX/PUT_repos_o_r_pulls_21_merge.http"
+
+# ── --merged-by and the guarded --delete-branch (Sen 12-25 20:29): the lead's own post-merge steps, in code ──
+MB="$TMP/merged-by.txt"; echo "merged by the lead: gate and review green" > "$MB"
+SHA40=$(printf 'b%.0s' $(seq 40))
+# an OPEN, unmerged PR that GitHub refuses: it carries a merge_commit_sha all the same
+pull 22 "$SHA40" false open false feat/refused main
+jq '. + {merge_commit_sha:"cccc"}' "$FIX/GET_repos_o_r_pulls_22.json" > "$TMP/j" && mv "$TMP/j" "$FIX/GET_repos_o_r_pulls_22.json"
+printf '405\n{"message":"Pull Request is not mergeable","status":"405"}\n' > "$FIX/PUT_repos_o_r_pulls_22_merge.http"
+: > "$TMP/calls.log"
+run "$MERGE" --gated-sha "$SHA40" --merged-by "$MB" --delete-branch o/r 22
+if [ "$RC" -eq 3 ] && ! grep -qE '^(POST|DELETE) ' "$TMP/calls.log" && grep -q 'not mergeable' "$TMP/err"; then
+  pass "control: a refused merge (merge_commit_sha present) posts no comment, deletes nothing, prints the reason"
+else fail "refused with --merged-by — exit $RC; calls: $(cat "$TMP/calls.log"); err: $(cat "$TMP/err")"; fi
+pull 23 "$SHA40" false open false feat/happy main
+printf '{"merged":true,"sha":"9999abcd0000"}\n' > "$FIX/PUT_repos_o_r_pulls_23_merge.json"
+: > "$TMP/calls.log"
+run "$MERGE" --gated-sha "$SHA40" --merged-by "$MB" --delete-branch o/r 23
+if [ "$RC" -eq 0 ] && [ "$(grep -c "^POST repos/o/r/issues/23/comments body=@$MB\$" "$TMP/calls.log")" = 1 ] \
+   && grep -q '^DELETE repos/o/r/git/refs/heads/feat/happy' "$TMP/calls.log"; then
+  pass "a confirmed merge posts the --merged-by file once and deletes the branch at the gated sha"
+else fail "happy --merged-by — exit $RC; calls: $(cat "$TMP/calls.log"); err: $(cat "$TMP/err")"; fi
+# the merge call says merged, the PR does not: nothing is claimed and nothing is deleted
+echo false > "$FIX/merged_repos_o_r_pulls_23"
+: > "$TMP/calls.log"
+run "$MERGE" --gated-sha "$SHA40" --merged-by "$MB" --delete-branch o/r 23
+if ! grep -qE '^(POST|DELETE) ' "$TMP/calls.log" && grep -q 'MERGED-BY NOT POSTED' "$TMP/err"; then
+  pass ".merged not true: no comment, no delete"
+else fail ".merged false — exit $RC; calls: $(cat "$TMP/calls.log"); err: $(cat "$TMP/err")"; fi
+rm -f "$FIX/merged_repos_o_r_pulls_23"
+fixture GET_repos_o_r_git_ref_heads_feat_happy <<< '{"object":{"sha":"dddd"}}'
+: > "$TMP/calls.log"
+run "$MERGE" --gated-sha "$SHA40" --delete-branch o/r 23
+if [ "$RC" -eq 0 ] && ! grep -q '^DELETE ' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'kept branch feat/happy'; then
+  pass "a branch that moved past the merged head is kept"
+else fail "moved branch — exit $RC; calls: $(cat "$TMP/calls.log"); out: $OUT"; fi
+: > "$TMP/calls.log"
+run "$MERGE" --merged-by "$TMP/nope" o/r 23
+if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then pass "a missing --merged-by file refuses before any API call"
+else fail "missing --merged-by file — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
 
 : > "$TMP/calls.log"
 run "$CASCADE" --dry-run o/r 1
