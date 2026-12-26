@@ -46,6 +46,7 @@ export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1
 # every job runs through scripts/lane-tmp-run.sh (a private TMPDIR, ~/.cache/hr/<id>): HOME is this test's own,
 # so no run directory is made in a real home, and df is a shim saying ext4, since $T may sit on a tmpfs
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
+printf '0.10 0.10 0.10 1/100 1\n' > "$T/loadavg"; export HEAVY_RUN_LOAD_FILE="$T/loadavg"   # --host auto's load pick reads this, not the host's real load (test-heavy-run-host-pick.sh tests the pick)
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS
 L="$T/lock"; H="$T/lock.holder"

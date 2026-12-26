@@ -16,6 +16,7 @@ trap 'rm -rf -- "$T"' EXIT
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
+printf '0.10 0.10 0.10 1/100 1\n' > "$T/loadavg"; export HEAVY_RUN_LOAD_FILE="$T/loadavg"   # --host auto's load pick reads this, not the host's real load (test-heavy-run-host-pick.sh tests the pick)
 # lane-tmp-run.sh asks df for the fstype: that shim stays; the preflight has its own seam (HEAVY_RUN_DF)
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MIN_FREE_GB
