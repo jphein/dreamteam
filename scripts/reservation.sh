@@ -37,10 +37,14 @@
 # unstarted record is PLANNED, its MB and one agent in `outstanding`; a started record is TRACKED, 0 MB, because its
 # agent's memory is already out of free -m (an in-process subagent runs inside its session's process; a teammate
 # process fires no SubagentStart, so its record never starts and expires as planned), and one agent while its
-# session is alive (in-process agents are not in pgrep), nothing once the session is dead. ALIVE: a live claude
-# process names the session (--resume, -r, --session-id or --parent-session-id, either `--x id` or `--x=id`). A
-# session no live process names counts as dead: at worst that undercounts the agent cap for a session started
-# without its id in argv, never the MB. `session` (the per-session cap) still counts every started record.
+# session is alive (in-process agents are not in pgrep), nothing once the session is DEAD. DEAD (the lead's rule,
+# 2026-12-25 20:24; undercounting is the dangerous error for a memory gate): no record of the session names a live
+# claude process AND no process holds the session's recorded transcript (<dir>/<session>.jsonl, the dir the gate
+# recorded at spawn) open. Anything unknown counts: a record named the old way, or a session whose transcript dir
+# was never recorded. NAMES: `add` names a record c<pid>-<epoch>-<rand> after the spawning session's own claude
+# process, the nearest claude/versions ancestor of this script (the gate runs as that process's hook), else
+# <own pid>-<epoch>-<rand> as before (unknown: counts). A fresh lane has no session id in any argv; its pid is
+# what names it. `session` (the per-session cap) still counts every started record.
 #
 # READS AND WRITES. Every verb first ENUMERATES the directory into an array with the enumeration's own status (an
 # entry that cannot be stat'ed, a symlink or a stray .tmp fails the verb with exit 1 before anything else), then
@@ -51,8 +55,8 @@
 # nothing fails open. A reservations path that does not exist (ENOENT) is "0 0" / RESV,OK,0; one that cannot be
 # reached for any other reason (EACCES on a parent, EIO, a file in its place) is exit 1 / RESV,ERR.
 # Seams: DREAMTEAM_RESERVATIONS (default ~/.local/state/dreamteam/reservations, local disk), DREAMTEAM_HOST_LOCK,
-# DREAMTEAM_HOST_LOCK_WAIT, DREAMTEAM_LIVE_SESSIONS (a file of live session ids, one per line, read instead of the
-# process table).
+# DREAMTEAM_HOST_LOCK_WAIT, DREAMTEAM_SESSION_PID (the pid `add` names a record after, instead of the ancestor walk;
+# - = none found).
 #
 #   reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] [--locked]   write one (default 90 s), print its path
 #   reservation.sh outstanding [--locked]      "<mb-sum> <count>": planned MB (unstarted), agents (unstarted + started
@@ -196,25 +200,31 @@ late_start() {
   done
   return 0
 }
-# live_sessions: LIVE_SES = the session ids live claude processes name (or DREAMTEAM_LIVE_SESSIONS), one per line;
-# session_alive <session>: 0 when that id is among them. Read once per verb, only by outstanding/live.
-LIVE_SES=""
-live_sessions() {
-  local p a prev
-  LIVE_SES=""
-  if [ -n "${DREAMTEAM_LIVE_SESSIONS:-}" ]; then LIVE_SES=$(cat -- "$DREAMTEAM_LIVE_SESSIONS" 2>/dev/null); return 0; fi
-  for p in $(pgrep -f 'claude/versions' 2>/dev/null); do
-    case "$p" in ''|*[!0-9]*) continue ;; esac
-    prev=""
-    while IFS= read -r -d '' a; do
-      case "$prev" in --resume|-r|--session-id|--parent-session-id) LIVE_SES+="$a"$'\n' ;; esac
-      case "$a" in --resume=*|--session-id=*|--parent-session-id=*) LIVE_SES+="${a#*=}"$'\n' ;; esac
-      prev="$a"
-    done < "/proc/$p/cmdline" 2>/dev/null
+# session_pid: the pid `add` names a record after: DREAMTEAM_SESSION_PID if set (- or empty = none), else the
+# nearest claude/versions ancestor of this script (at most 16 hops), else nothing
+session_pid() {
+  local p hops=0
+  if [ -n "${DREAMTEAM_SESSION_PID+x}" ]; then
+    case "$DREAMTEAM_SESSION_PID" in ''|-|*[!0-9]*) return 0 ;; esac; printf '%s' "$DREAMTEAM_SESSION_PID"; return 0
+  fi
+  p=$PPID
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$hops" -lt 16 ]; do
+    grep -qa 'claude/versions' "/proc/$p/cmdline" 2>/dev/null && { printf '%s' "$p"; return 0; }
+    p=$(awk '/^PPid:/{print $2}' "/proc/$p/status" 2>/dev/null); hops=$((hops + 1))
   done
   return 0
 }
-session_alive() { [ -n "$LIVE_SES" ] && printf '%s\n' "$LIVE_SES" | grep -qxF -- "$1"; }
+# claude_alive <pid>: that pid is a live claude/versions process (a reused pid running something else is not)
+claude_alive() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; grep -qa 'claude/versions' "/proc/$1/cmdline" 2>/dev/null; }
+# transcript_unheld <session>: 0 only when the session's transcript dir was recorded AND no process holds
+# <dir>/<session>.jsonl open (every /proc/<pid>/fd read in one listing); 1 = held, or not known
+transcript_unheld() {
+  local root="" t
+  [ -f "$SESSIONS/$1" ] && [ ! -L "$SESSIONS/$1" ] && read -r root < "$SESSIONS/$1"
+  [ -n "$root" ] || return 1
+  t="$root/$1.jsonl"
+  ! ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v p=" -> $t" 'length($0) >= length(p) && substr($0, length($0) - length(p) + 1) == p { f = 1 } END { exit !f }'
+}
 # the seen-set of released ids: seen_has <id> (0 = seen within SEEN_TTL), seen_add <id> (atomic rewrite, pruned)
 seen_has() {
   local i t; [ -f "$SEEN" ] || return 1
@@ -239,18 +249,29 @@ case "${1:-}" in
       seen_has "$id" && { echo "reservation: id $id was released before (seen-set)" >&2; exit 2; }
       for f in "${ENT[@]}"; do parse "$f" || exit 1; [ "$fid" = "$id" ] && { echo "reservation: id $id is already on the ledger" >&2; exit 2; }; done
     fi
-    f="$DIR/$$-$now-$RANDOM"; write_atomic "$f" "$((10#$mb)) $((now + 10#$ttl)) $ses $typ 0 $id -" || exit 2; echo "$f" ;;
+    sp=$(session_pid); if [ -n "$sp" ]; then f="$DIR/c$sp-$now-$RANDOM"; else f="$DIR/$$-$now-$RANDOM"; fi; write_atomic "$f" "$((10#$mb)) $((now + 10#$ttl)) $ses $typ 0 $id -" || exit 2; echo "$f" ;;
   outstanding|live)
-    take_lock; sum=0; n=0; live_sessions
-    # planned (unstarted): its MB and one agent; tracked (started): 0 MB, one agent while its session lives
+    take_lock; sum=0; n=0; declare -A SALIVE=() SOLD=(); STARTED=()
+    # planned (unstarted): its MB and one agent; tracked (started): 0 MB, one agent unless its session is dead.
+    # Per session: a record naming a live claude pid makes it alive; an old-style name makes it unknown.
     acc() {
+      local b sp
       [ "$6" = counting ] || return 0
-      if [ "$5" = 0 ]; then sum=$((sum + 10#$2)); n=$((n + 1)); elif session_alive "$3"; then n=$((n + 1)); fi
+      b=${1##*/}
+      case "$b" in c[0-9]*-*) sp=${b#c}; sp=${sp%%-*}; claude_alive "$sp" && SALIVE[$3]=1 ;; *) SOLD[$3]=1 ;; esac
+      if [ "$5" = 0 ]; then sum=$((sum + 10#$2)); n=$((n + 1)); else STARTED+=("$3"); fi
       [ "$sum" -le "$MAX_MB" ]
     }
     dir_ok; st=$?
     if [ "$st" = 0 ]; then validate_all; scan acc; prune
     elif [ "$st" = 1 ]; then exit 1; fi
+    declare -A SDEAD=()
+    for ses in "${STARTED[@]}"; do
+      if [ -z "${SDEAD[$ses]+x}" ]; then
+        if [ -z "${SALIVE[$ses]:-}" ] && [ -z "${SOLD[$ses]:-}" ] && transcript_unheld "$ses"; then SDEAD[$ses]=1; else SDEAD[$ses]=0; fi
+      fi
+      [ "${SDEAD[$ses]}" = 1 ] || n=$((n + 1))
+    done
     if [ "$1" = live ]; then echo "$sum"; else echo "$sum $n"; fi ;;
   session)   # READ-ONLY: "<started> <unstarted>" counting records of ONE session (mem-gate's per-session cap)
     [ "$#" -eq 2 ] || { echo "reservation: session <session> [--locked]" >&2; exit 2; }
