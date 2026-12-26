@@ -28,7 +28,7 @@ case "$*" in
   *"/commits/$HEAD"*".commit.tree.sha"*) echo "${TREE_H-$TREE}" ;;
   *"--jq .changed_files"*) echo 1 ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
-  *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
+  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # the row the script's own jq asks for
   *"/commits/main"*) echo 8888888888888888888888888888888888888888 ;;   # NOT the merge answer: a concurrent merge moved the branch
 esac
 FAKE
