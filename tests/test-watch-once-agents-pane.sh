@@ -28,7 +28,9 @@ EOF
 run() {   # run <state dir> <lines...>: one watch-once run; stdout $T/out, stderr $T/err, rc $T/rc
   local st=$1; shift
   printf '%s\n' "$@" > "$T/lines"
-  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" SEN_WATCH_MUTED_FILE=/dev/null timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+  # WATCH_ONCE_DEDUPE_SECS=0: the general dedupe is off, so the same mail line can be the event of each run and the
+  # agents log must dedupe by itself
+  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" SEN_WATCH_MUTED_FILE=/dev/null WATCH_ONCE_DEDUPE_SECS=0 timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
   echo $? > "$T/rc"
 }
 out() { cat "$T/out"; }
