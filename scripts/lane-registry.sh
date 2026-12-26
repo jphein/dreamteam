@@ -274,7 +274,7 @@ alive() {
   # can sit there once the lane is gone (indexes shift when a sibling pane closes; tmux 3.6 even answers a missing
   # window or pane index with another pane, measured 2026-12-26). So every pane of the server is searched for an
   # interactive Claude whose own sessions file names the record's sid= (sid_of). No sid, no answer here.
-  if read_record "$1" 2>/dev/null; then
+  if read_record "$1" 2>/dev/null && [ "$R_host" = "$HOST" ]; then     # another host's record is never answered here
     pids=$(tm list-panes -a -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ')
     under "$pids" interactive "$R_sid" && return 0
   fi
