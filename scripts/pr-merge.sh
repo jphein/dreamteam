@@ -60,14 +60,15 @@
 #   2  usage error
 #   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
+#   22 not merged — the PR's base is not the repo's default branch and --allow-base does not name it (below)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
 
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""
+usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] [--allow-base REF] <owner/repo> <pr>" >&2; exit 2; }
+DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""; ALLOW_BASE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)       DRY=1; shift ;;
@@ -93,6 +94,8 @@ while [ $# -gt 0 ]; do
                      case "$SUITE" in *$'\n'*|*$'\r'*) usage ;; esac ;;
     --ran-on)        [ $# -ge 2 ] && [ "$HAS_RAN" = 0 ] || usage; RAN_ON="$2"; HAS_RAN=1; shift 2
                      [[ "$RAN_ON" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || usage ;;
+    --allow-base)    [ $# -ge 2 ] && [ -z "$ALLOW_BASE" ] || usage; ALLOW_BASE="$2"; shift 2   # once; never the next flag
+                     [[ "$ALLOW_BASE" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$ ]] || usage ;;
     -h|--help)       usage ;;
     --) shift; break ;;
     -*) usage ;;
@@ -116,11 +119,21 @@ case "/$repo/" in */./*|*/../*) usage ;; esac
 # a positive decimal PR number, no leading zero (r3: 0 and 000 reached the API)
 case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
 
-meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha] | @tsv' 2>/dev/null) \
+meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha, (.base.repo.default_branch // "")] | @tsv' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
-IFS=$'\t' read -r title number branch base headsha <<< "$meta"
+IFS=$'\t' read -r title number branch base headsha default <<< "$meta"
 # the head is the merge call's sha guard: a short or odd one would be refused by GitHub, or worse, read as a prefix
 [[ "$headsha" =~ ^[0-9a-f]{40}$ ]] || { echo "NOT MERGED: the head sha of $repo#$pr is not 40 hex ('${headsha:0:48}'): cannot pin the merge to it" >&2; exit 3; }
+
+# BASE BRANCH (friction L851, Flow 83089b1a: stacked PRs were squashed into a side branch and looked merged). A PR merges
+# only into the repo's default branch, read from the same PR answer (.base.repo.default_branch). A PR into another base is
+# refused with exit 22, before anything else is read, unless --allow-base REF names exactly that base (once; a whole
+# branch name, never a prefix). A default branch that cannot be read refuses too (exit 3, fail closed), --allow-base or not.
+[[ "$default" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$ ]] || { echo "NOT MERGED: cannot read the default branch of $repo (got '${default:0:48}'): the base check fails closed" >&2; exit 3; }
+if [ "$base" != "$default" ] && [ "$base" != "$ALLOW_BASE" ]; then
+  echo "NOT MERGED: $repo#$pr targets '$base', not the default branch '$default'; a stacked PR squashed into a side branch is not on $default. If '$base' is meant: --allow-base $base" >&2
+  exit 22
+fi
 
 # SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
 # merged on a lane's own gate; friction row 0caf645; Flow 696adf23, Sen 2026-12-23 12:4x: EVERY merge, not only a
@@ -161,6 +174,10 @@ nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) 
   || { echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
+# why gh refused, for the refusal line: its first stderr line, control characters turned to spaces, at most 200 chars (friction
+# L844, Flow c55f3ece: a rate limit, a 404 and a bad token all read "cannot read the file list"). Still fail closed.
+lerr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the file list read (fails closed)" >&2; exit 3; }
+lerr() { local w; w=$(head -n 1 "$lerr_f" 2>/dev/null | tr -c '[:print:]' ' ' | cut -c1-200 | sed 's/ *$//'); rm -f "$lerr_f"; [ -n "${w// /}" ] && printf ': %s' "$w"; return 0; }
 if [ "$nchanged" -le 300 ]; then
   # ONE request, validated and read by one jq program (xreview #585 r1+r2). The compare endpoint lists the whole
   # diff (at most 300 files) on its first page; --paginate pages the COMMITS, and a later page carries no .files
@@ -168,14 +185,15 @@ if [ "$nchanged" -le 300 ]; then
   # not paginated. The answer must be a file array of exactly the PR's changed_files, each entry an object with a
   # non-empty string filename (and previous_filename, when present, a non-empty string); any other shape is a jq
   # error and refuses. A probe and a second read would be two answers: the one validated must be the one used.
-  files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)" >&2; exit 3; }
+  files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>"$lerr_f") \
+    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)$(lerr)" >&2; exit 3; }
 else
-  files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+  files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>"$lerr_f") \
+    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)$(lerr)" >&2; exit 3; }
   head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
   [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
+rm -f "$lerr_f"; unset -f lerr
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 # stamp_at_head: stamped=1 when an OWNER or MEMBER comment's whole body is a stamp at the head; returns 1 when the
 # comments cannot be read (gh's exit: a failing page, or a page its --jq refuses), and nothing in them is believed.
