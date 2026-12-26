@@ -210,5 +210,33 @@ lead; rc=$?
   && grep -q 'no lane-mcp file' "$T/err" && [ ! -e "$T/state/lead-launch.mcp" ] && grep -q -- '--settings' "$T/scope-run.log" \
   && ok "no host file: the lead starts with the full set, said" || bad "no host file, lead [rc=$rc $(cat "$T/state/lead.settings" 2>/dev/null | tr -d '\n') :: $(cat "$T/err")]"
 
+# 18. the plugins the default requires (plugins_allowed: dreamteam, whose hooks are the lane's guards) are forced ON,
+#     whatever an existing sidecar says: a stale false never leaves the guard plugin off. With no host file too.
+guard_on() {   # guard_on <sidecar file>: every required plugin is true there
+  [ "$(jq -r '.enabledPlugins["dreamteam@dreamteam"]' "$1" 2>/dev/null)" = true ] \
+    && [ "$(jq -r '.enabledPlugins["mempalace@mempalace"]' "$1" 2>/dev/null)" = true ]
+}
+STALE='{"env": {"A": "1"}, "enabledPlugins": {"dreamteam@dreamteam": false, "mempalace@mempalace": false, "other@x": false}}'
+printf '%s\n' "$STALE" > "$T/lanes/omicron.settings"; chmod 600 "$T/lanes/omicron.settings"
+launch_lane omicron; rc=$?
+[ "$rc" = 0 ] && guard_on "$T/lanes/omicron.settings" && [ "$(jqs omicron '.enabledPlugins["other@x"]')" = false ] && [ "$(jqs omicron .env.A)" = 1 ] \
+  && ok "no host file: a stale false on a required plugin (the guard plugin) is forced on; other keys kept" \
+  || bad "no host file, stale guard false [rc=$rc $(side omicron | tr -d '\n') :: $(cat "$T/err")]"
+"${E[@]}" bash "$R/scripts/lane-registry.sh" forget omicron >/dev/null 2>&1
+printf '{"lanes": {"pi": {"plugins": ["small-business@synced"]}}}\n' > "$T/lanes/lane-mcp.json"
+for n in rho pi; do
+  printf '%s\n' "$STALE" > "$T/lanes/$n.settings"; chmod 600 "$T/lanes/$n.settings"
+  launch_lane "$n"; rc=$?
+  [ "$rc" = 0 ] && guard_on "$T/lanes/$n.settings" && [ "$(jqs "$n" .disableClaudeAiConnectors)" = true ] \
+    && ok "$n: a stale false on a required plugin is forced on (the default$([ "$n" = pi ] && echo ', and a lane entry naming plugins'))" \
+    || bad "$n: stale guard false [rc=$rc $(side "$n" | tr -d '\n') :: $(cat "$T/err")]"
+  "${E[@]}" bash "$R/scripts/lane-registry.sh" forget "$n" >/dev/null 2>&1
+done
+printf '{"lanes": {}}\n' > "$T/lanes/lane-mcp.json"
+printf '%s\n' "$STALE" > "$T/state/lead.settings"; chmod 600 "$T/state/lead.settings"
+lead; rc=$?
+[ "$rc" = 0 ] && [ "$(lj '.enabledPlugins["dreamteam@dreamteam"]')" = true ] && [ "$(lj '.enabledPlugins["mempalace@mempalace"]')" = false ] && grep -q -- '--settings' "$T/scope-run.log" \
+  && ok "lead: a stale false on a required plugin is forced on (its default requires dreamteam only: mempalace keeps its false)" || bad "lead stale guard false [rc=$rc $(cat "$T/state/lead.settings" 2>/dev/null | tr -d '\n') :: $(cat "$T/err")]"
+
 echo "lane-launch-mcp: $P passed, $F failed"
 [ "$F" = 0 ]
