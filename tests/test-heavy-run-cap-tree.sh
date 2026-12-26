@@ -158,5 +158,27 @@ in=$(rec "$T/in-j")
 [ $rc -eq 0 ] && grep -q '^heavy-run: exit 76 ' "$LOGJ" && ok "j: a --detach --small run with no scope program is capped in its unit (76)" || bad "j: rc $rc $(cat "$T/e-j" "$LOGJ" 2>/dev/null)"
 [ -n "$in" ] && waitfor "gone '$in'" && ok "j: its setsid child ends with the unit" || bad "j: setsid child [$in] runs on after the unit"
 
+# k. a run that is sent TERM or HUP passes it to the job's scope: an escapee in its own group is ended too
+for sig in TERM HUP; do
+  rm -f "$T/in-k"
+  HEAVY_RUN_MAX_HOLD=60 bash "$S" --wait 10 -- bash -c 'setsid sleep 303 < /dev/null > /dev/null 2>&1 & echo $! > "$1"; sleep 30' x "$T/in-k" 2> "$T/e-k-$sig" & hr=$!
+  waitfor "[ -s '$T/in-k' ]"; in=$(rec "$T/in-k"); sleep 0.3
+  kill -"$sig" "$hr" 2>/dev/null; wait "$hr"; rc=$?
+  [ -n "$in" ] && waitfor "gone '$in'" && ok "k: $sig to the run ends its scope (the escapee too; rc $rc)" || bad "k $sig: escapee [$in] runs on (rc $rc) $(cat "$T/e-k-$sig")"
+done
+
+# l. a nested heavy-run in a capped job, SIGKILLed (its own trap never runs): the outer cap still ends what its job
+# started, the nested run's scope included
+cat > "$T/job-l.sh" <<'EOF'
+HEAVY_RUN_LOCK="$1/lock-inner" HEAVY_RUN_MAX_HOLD=60 bash "$2" --wait 10 -- bash -c 'setsid sleep 304 < /dev/null > /dev/null 2>&1 & echo $! > "$1"; sleep 60' x "$1/in-l" &
+echo $! > "$1/hr-l"
+for i in $(seq 1 100); do [ -s "$1/in-l" ] && break; sleep 0.05; done; sleep 0.3
+kill -KILL "$(cat "$1/hr-l")"
+sleep 30
+EOF
+HEAVY_RUN_MAX_HOLD=3 HEAVY_RUN_CAP_GRACE=2 bash "$S" --wait 10 -- bash "$T/job-l.sh" "$T" "$S" 2> "$T/e-l"; rc=$?
+in=$(rec "$T/in-l")
+[ $rc -eq 124 ] && [ -n "$in" ] && waitfor "gone '$in'" && ok "l: a SIGKILLed nested run's escapee is ended by the outer cap" || bad "l: rc $rc, nested escapee [$in] runs on: $(cat "$T/e-l")"
+
 echo "heavy-run cap tree: $pass passed, $fail failed"
 [ $fail -eq 0 ]
