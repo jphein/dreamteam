@@ -80,7 +80,7 @@ m "count: since without count"      '[ -z "$SINCE" ] || [ "$MODE" = count ] || u
 m "dated: a second due mark, not replaced" 'if (i > 1 && s ~ /^due:' 'if (0 && s ~ /^due:'
 m "dated: any date shape"           '&& [ "$(TZ=UTC date -d "$DDATE" +%Y-%m-%d 2>/dev/null)" = "$DDATE" ]' '&& true'
 m "dated: any owner"                '[[ "$DOWNER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,39}$ ]]' 'true'
-m "dated: the same mark twice"      '&& die 4 "already due' '&& true "already due'
+m "dated: the same mark twice"      'case "$old" in *"; $MTEXT; "*|*"; $MTEXT |"*) die 4' 'case "$old" in *"; NEVER; "*|*"; NEVER |"*) die 4'
 m "dated: a closed row dated"       '&& die 22 "that row is closed' '&& true "that row is closed'
 m "closed: closed twice"            '&& die 4 "already closed' '&& true "already closed'
 m "closed: a ; in the reason"       "*';'*) die 22 \"the reason holds a ';'" "*';'*) : \"the reason holds a ';'"   # not the --cmd-lost one
@@ -89,7 +89,17 @@ m "closed: the mark skips the public check" 'then printf '"'"'%s\n'"'"' "$MTEXT"
 m "closed: an empty reason"         '[ -n "$CREASON" ] || die 22' 'true || die 22'
 m "closed: no date in the mark"     'MTEXT="closed: $CREASON $SDATE"' 'MTEXT="closed: $CREASON"'
 m "count: dated not counted"        'grep -qE "$DUE" && dated=' 'false && dated='
-m "count: any 'due' text is a mark" "DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*(; | \\|\$)'" "DUE='due'"
+m "count: any 'due' text is a mark" "DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*( \\([^;|()]+\\))?(; | \\|\$)'" "DUE='due'"
+# --dated --reason (2026-12-25)
+m "reason: not written"             'MTEXT="$MTEXT ($DREASON)"' ':'
+m "reason: not trimmed"             'DREASON="${DREASON#"${DREASON%%[![:space:]]*}"}"; DREASON="${DREASON%"${DREASON##*[![:space:]]}"}"' ':'
+m "reason: a paren taken"           "*'('*|*')'*) die 22 \"the --reason holds" "*'@@'*) die 22 \"the --reason holds"
+m "reason: a ; taken"               "*';'*) die 22 \"the --reason holds a ';'" "*';'*) : \"the --reason holds a ';'"
+m "reason: no length cap"           '[ "${#DREASON}" -le 200 ]' '[ "${#DREASON}" -le 2000 ]'
+m "reason: without --dated"         '[ "$DRSET" -eq 0 ] || [ "$MODE" = dated ] ||' 'true ||'
+m "reason: count misses the mark"   "[A-Za-z][A-Za-z0-9._-]*( \\([^;|()]+\\))?(; | \\|\$)'" "[A-Za-z][A-Za-z0-9._-]*(; | \\|\$)'"
+m "reason: the owner unread"        '[A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(;|$)/) {' '[A-Za-z][A-Za-z0-9._-]*(;|$)/) {'
+m "reason: a reasoned mark kept on a re-date" '[A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?$/) { if (put) continue' '[A-Za-z][A-Za-z0-9._-]*$/) { if (put) continue'
 m "count: closed not counted"       'grep -qE "$CLOSED" && closed=' 'false && closed='
 m "count: the new fields first"     'echo "shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows dated=$dated closed=$closed"' 'echo "dated=$dated closed=$closed shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows"'
 m "by commit: a marked row is lost" '$0 == a || index($0, p) == 1' '$0 == a'
