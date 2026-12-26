@@ -70,6 +70,8 @@ f="$FIX/${method}_${key}.json"
 [ -f "$f" ] || f="$FIX/GET_${key}.json"
 [ -f "$f" ] || { echo "stub: no fixture for $method $path" >&2; exit 1; }
 jq -r "$jqf" < "$f"; jrc=$?
+# <fixture>.next takes the fixture's place after one read of .mergeable: GitHub finishing its computation
+case "$jqf" in *mergeable*) [ -f "$f.next" ] && mv "$f.next" "$f" ;; esac
 # <METHOD>_<key>.exit = the exit code after the answer (a wrapper that says merged but exits non-zero)
 x="$FIX/${method}_${key}.exit"; if [ -f "$x" ]; then exit "$(cat "$x")"; fi
 exit "$jrc"
@@ -353,6 +355,50 @@ echo "── cascade.sh (just-in-time rebase order) ─────────�
 
 fixture GET_repos_o_r_compare_main...feat_x <<< '{"behind_by":0}'
 fixture GET_repos_o_r_commits_HEAD <<< '{"sha":"9999abcd0000"}'
+
+# ── GitHub still computing mergeability (dt#693, 12-25 20:27: main had just moved, the merge call was refused) ──
+pull 21 "$H1" false open false feat/compute main
+checks "$H1" "test-linux@success@completed"
+printf '{"merged":true,"sha":"9999abcd0000"}\n' > "$FIX/PUT_repos_o_r_pulls_21_merge.json"
+mstate() { # mstate <file> <mergeable> <mergeable_state>
+  jq --argjson m "$2" --arg s "$3" '. + {mergeable:$m, mergeable_state:$s}' "$FIX/GET_repos_o_r_pulls_21.json" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+waitrun() { RC=0; OUT=$(env "${GHENV[@]}" PR_MERGE_POLLS=3 PR_MERGE_POLL_S=0 bash "$@" 2>"$TMP/err") || RC=$?; }
+F21="$FIX/GET_repos_o_r_pulls_21.json"
+mstate "$F21.next" true clean; mstate "$F21" null unknown
+: > "$TMP/calls.log"
+waitrun "$MERGE" o/r 21
+if [ "$RC" -eq 0 ] && grep -q 'PUT repos/o/r/pulls/21/merge' "$TMP/calls.log" && grep -q 'still computing' "$TMP/err"; then
+  pass "mergeable null/unknown is waited out, then merged"
+else fail "null then clean — exit $RC; err: $(cat "$TMP/err")"; fi
+rm -f "$F21.next"; mstate "$F21" null unknown
+: > "$TMP/calls.log"
+waitrun "$MERGE" --delete-branch o/r 21
+if [ "$RC" -eq 3 ] && ! grep -qE '^(PUT|DELETE) ' "$TMP/calls.log" && grep -q 'mergeable_state=unknown' "$TMP/err"; then
+  pass "a state still unknown after the bounded wait refuses, names it, merges and deletes nothing"
+else fail "stays unknown — exit $RC; calls: $(cat "$TMP/calls.log"); err: $(cat "$TMP/err")"; fi
+mstate "$F21" false dirty
+: > "$TMP/calls.log"
+waitrun "$MERGE" o/r 21
+if [ "$RC" -eq 3 ] && ! grep -q '^PUT ' "$TMP/calls.log" && grep -q 'mergeable_state=dirty' "$TMP/err"; then
+  pass "mergeable:false refuses before the merge call and names the state"
+else fail "dirty — exit $RC; calls: $(cat "$TMP/calls.log"); err: $(cat "$TMP/err")"; fi
+# a refusal with nothing on either stream still says what is known: no body, no HTTP status, the PR's state now
+mstate "$F21" true blocked
+: > "$FIX/PUT_repos_o_r_pulls_21_merge.json"; echo 1 > "$FIX/PUT_repos_o_r_pulls_21_merge.exit"
+: > "$TMP/calls.log"
+waitrun "$MERGE" --delete-branch o/r 21
+if [ "$RC" -eq 3 ] && grep -q 'HTTP status: none reported' "$TMP/err" && grep -q 'response body: (empty)' "$TMP/err" \
+   && grep -q 'mergeable_state=blocked' "$TMP/err" && ! grep -q '^DELETE ' "$TMP/calls.log"; then
+  pass "an empty refusal reports status, body and the PR's state, and touches no branch"
+else fail "empty refusal — exit $RC; calls: $(cat "$TMP/calls.log"); err: $(cat "$TMP/err")"; fi
+rm -f "$FIX/PUT_repos_o_r_pulls_21_merge.exit"
+printf '405\n{"message":"Base branch was modified. Review and try the merge again.","status":"405"}\n' > "$FIX/PUT_repos_o_r_pulls_21_merge.http"
+waitrun "$MERGE" o/r 21
+if [ "$RC" -eq 3 ] && grep -q 'HTTP status: 405' "$TMP/err" && grep -q 'response body: .*Base branch was modified' "$TMP/err"; then
+  pass "a refused merge prints the HTTP status and the response body"
+else fail "405 — exit $RC; err: $(cat "$TMP/err")"; fi
+rm -f "$FIX/PUT_repos_o_r_pulls_21_merge.http"
 
 : > "$TMP/calls.log"
 run "$CASCADE" --dry-run o/r 1
