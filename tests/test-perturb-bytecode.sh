@@ -46,4 +46,18 @@ out3=$(run PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc)
 [ "$out3" = CCCC ] && pass "with the rule, even a stale cache on disk (same size and mtime) is ignored (CCCC)" || fail "stale cache on disk won: $out3"
 [ ! -e "$TMP/m/__pycache__/mod.cpython-"*.pyc ] 2>/dev/null; ls "$TMP/m/__pycache__" 2>/dev/null | grep -q 'mod' && pass "(the stale cache file really was there)" || fail "no stale cache file was ever written: the stale case was not set up"
 
+# --- python3 -I (row 736): -I implies -E, so neither variable reaches it ---------------------------------------
+irun() { ( cd "$TMP/m" && env PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc python3 "$@" -c 'import sys; sys.path.insert(0, "."); import mod; print(mod.f())' ); }
+same() { printf 'def f():\n    return "%s"\n' "$1" > "$TMP/m/mod.py"; touch -d '2026-01-01 00:00:00' "$TMP/m/mod.py"; }
+stale() { rm -rf "$TMP/m/__pycache__"; same AAAA; irun -I >/dev/null; same DDDD; }   # an AAAA cache, then the mutant
+stale; got=$(irun -I)
+[ "$got" = AAAA ] && pass "CONTROL: python3 -I ignores the exported rule and runs the OLD bytecode" || fail "-I with the rule exported got $got, wanted the stale AAAA: the gap this section states is gone, restate it"
+stale; got=$(irun -I -B)
+[ "$got" = AAAA ] && pass "CONTROL: -I -B still READS a stale cache (it only stops writing one)" || fail "-I -B got $got, wanted the stale AAAA"
+stale; got=$(irun -I -X pycache_prefix=/dev/null/pyc)
+[ "$got" = DDDD ] && pass "-I -X pycache_prefix=/dev/null/pyc runs the mutant's own source" || fail "-I -X pycache_prefix got $got"
+stale; rm -rf "$TMP/m/__pycache__"; got=$(irun -I)
+[ "$got" = DDDD ] && pass "-I after removing __pycache__ runs the mutant's own source" || fail "-I after the purge got $got"
+grep -q '^# python3 -I .*-X pycache_prefix=/dev/null/pyc' "$ROOT/tests/run.sh" && pass "run.sh says what a python3 -I caller must do" || fail "run.sh does not say what a python3 -I caller must do: its export reaches no -I python"
+
 echo "---"; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
