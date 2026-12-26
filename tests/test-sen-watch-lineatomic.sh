@@ -73,7 +73,7 @@ out=$(race lo_pfx 6000 100 | grep -c 'x\[cut\]$')
 # "no loss in N: <counts>". The writers are a seam so the attempts themselves can be pinned (quiet attempts first).
 control_race() {
   local n=0 o all="" w
-  for w in "$1"; do
+  for w in "$@"; do
     n=$((n + 1)); o=$(race "$w" 6000 3000 | classify); all="$all${all:+, }$o"
     [ "$o" = "whole=6000 bad=0" ] || { echo "lost after $n: $all"; return 0; }
   done
