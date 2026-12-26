@@ -59,6 +59,11 @@ run "$S" "$A1" "$MARK"
 run "$S" "$A1b" "$A2" "$A2" "$MARK"
 [ "$(logn "$S")" = 3 ] && [ "$(out)" = "$MARK" ] && ok "3: a new value or a new pane is a new log line (3 in all)" || bad "3: new value/pane" "log=$(logn "$S") $(cat "$S/watch-once-agents.log" 2>&1)"
 
+# 3b. the same lane's OTHER agents pane at the same value is its own key (ha/agents %44 and %64 both fired on 12-25)
+A3="[sweep] pane ha/agents %64: ctx 62% (not the lane's own pane %0: no /compact here)"
+run "$S" "$A3" "$MARK"
+[ "$(logn "$S")" = 4 ] && grep -qF "ha/agents %64 62%" "$S/watch-once-agents.log" && ok "3b: another pane id of the same lane at the same value: a new log line" || bad "3b: pane id in the key" "log=$(logn "$S")"
+
 # 4. nothing but agents-pane readings: the watch ends with no event (exit 1); the exit summary names them
 S4="$T/s4"; mkdir -p "$S4"
 run "$S4" "$A1" "$A2"
@@ -81,6 +86,12 @@ O="[sweep] pane ha/agents %44: ctx 90% → /compact sent (item 3)"
 S7="$T/s7"; mkdir -p "$S7"
 run "$S7" "$O" "$MARK"
 [ "$(out)" = "$O" ] && ok "7: an agents-pane line of another shape is an event" || bad "7: other shape" "$(out)"
+
+# 7b. the note's shape without "/agents" (a lane's own pane said that way) is not this skip's: an event
+N="[sweep] pane ha: ctx 62% (not the lane's own pane %0: no /compact here)"
+S7b="$T/s7b"; mkdir -p "$S7b"
+run "$S7b" "$N" "$MARK"
+[ "$(out)" = "$N" ] && [ "$(logn "$S7b")" = 0 ] && ok "7b: the same note without /agents is an event" || bad "7b: no /agents" "$(out)"
 
 # 8. the log cannot be written: the reading still does not end the watch; one stderr note says so
 S8="$T/s8"; mkdir -p "$S8"; chmod 500 "$S8"
