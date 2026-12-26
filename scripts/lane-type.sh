@@ -7,6 +7,7 @@
 #   lane-type.sh <session> <text…>      type the text, submit it, verify
 #   lane-type.sh --compact <session>     type /compact, submit it, verify that compaction started
 #   lane-type.sh --host HOST <any form above>   the same, on HOST over ssh (see "--host" below)
+#   lane-type.sh --reason TEXT <any form above>  name why this line is typed by hand (the use log, below)
 #   lane-type.sh --exit <session>        end the pane's Claude, answer the background-work dialog with 1, and prove
 #                                        no process still carries its session (see "--exit" below)
 #
@@ -43,6 +44,12 @@
 # POSIX single quotes and `bash -c` are used; tested with bash and dash) and HOST must have bash and its own copy of this script. A remote usage error (22) stays 22.
 # Env: LANE_TYPE_PAUSE (1), LANE_TYPE_WAIT (8), LANE_TYPE_STEP (0.5), LANE_TYPE_COMPACT_WAIT (25): seconds; DREAMTEAM_TMUX_SOCKET (tmux -L);
 #   CLAUDE_PLUGIN_ROOT (where scripts/lib/pane_plain.py is).
+# The use log (Sen 2026-12-26 11:1x, Flow a842ef11): every run past argument checking appends ONE line to
+# LANE_TYPE_LOG (default ~/.local/state/dreamteam/lane-type.log, 0600): time, host (HOST for --host), session, op (type,
+# compact or exit), exit code and reason (--reason TEXT or LANE_TYPE_REASON; "-" when none), tab-separated, a tab or
+# other control character in the reason made a space. It is the before-and-after count of lines typed by hand instead
+# of a raven delivery. A --host run is logged once, by the caller: the remote copy runs with LANE_TYPE_NESTED=1 and
+# logs nothing. A log that cannot be written never changes the run's outcome or exit code; LANE_TYPE_LOG= (empty) is off.
 # Exit: 0 submitted and seen · 3 not submitted, unconfirmed, or a tmux step failed · 22 usage.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -51,7 +58,9 @@ PAUSE="${LANE_TYPE_PAUSE:-1}"; WAIT="${LANE_TYPE_WAIT:-8}"; STEP="${LANE_TYPE_ST
 num='^[0-9]+([.][0-9]+)?$'
 for v in "$PAUSE" "$WAIT" "$STEP" "$CWAIT"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_PAUSE/WAIT/STEP/COMPACT_WAIT must be seconds (got '$v')" >&2; exit 22; }; done
 
-usage() { echo "usage: lane-type.sh [--host HOST] <session> <text…> | lane-type.sh --compact <session> | lane-type.sh --exit <session>" >&2; exit 22; }
+usage() { echo "usage: lane-type.sh [--reason TEXT] [--host HOST] <session> <text…> | lane-type.sh --compact <session> | lane-type.sh --exit <session>" >&2; exit 22; }
+REASON="${LANE_TYPE_REASON:-}"
+if [ "${1:-}" = --reason ]; then [ "$#" -ge 3 ] || usage; REASON=$2; shift 2; fi
 REMOTE=""
 if [ "${1:-}" = --host ]; then
   [ "$#" -ge 2 ] || usage; REMOTE=$2; shift 2
@@ -64,6 +73,18 @@ else [ "$#" -ge 2 ] || usage; sess=$1; shift; text="$*"; fi
 [[ "$sess" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || { echo "lane-type: '$sess' is not a plain tmux session name" >&2; exit 22; }
 [ -n "$text" ] || usage
 case "$text" in *[[:cntrl:]]*) echo "lane-type: the text holds a control character (a newline, tab, ESC or CR): one line only, nothing typed" >&2; exit 22;; esac
+# the use log (header): one line at exit, whatever the outcome; every step may fail without touching the exit code
+LOG="${LANE_TYPE_LOG-$HOME/.local/state/dreamteam/lane-type.log}"
+log_use() {
+  local rc=$? op=type host why
+  { [ "${LANE_TYPE_NESTED:-}" = 1 ] || [ -z "$LOG" ]; } && return 0
+  [ "$compact" = 1 ] && op=compact; [ "$exitmode" = 1 ] && op=exit
+  host=${REMOTE:-$(hostname -s 2>/dev/null || echo '?')}
+  why=${REASON//[[:cntrl:]]/ }; why=${why:0:300}; [ -n "$why" ] || why=-
+  ( umask 077; mkdir -p -- "${LOG%/*}" && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$host" "$sess" "$op" "$rc" "$why" >> "$LOG" ) 2>/dev/null
+  return 0
+}
+trap log_use EXIT
 # --host: the same line, typed on HOST by HOST's own copy of this script
 # sq: one word, POSIX single-quoted (every byte but ' is literal inside '...'; a ' becomes '\''), so ANY POSIX login shell on HOST, and the
 # `bash -c` it starts, read it back as the same bytes (printf %q is bash-only syntax: $'...' for control or, in the C locale, non-ASCII bytes)
@@ -97,7 +118,7 @@ do_remote() {
     [[ "${!n}" =~ $num ]] || { echo "lane-type: $n must be seconds (got '${!n}')" >&2; exit 22; }
     inner+="$n=$(sq "${!n}") "
   done
-  inner+='exec bash "$HOME/Projects/dreamteam/scripts/lane-type.sh"'
+  inner+='LANE_TYPE_NESTED=1 exec bash "$HOME/Projects/dreamteam/scripts/lane-type.sh"'
   if [ "$compact" = 1 ]; then args=(--compact "$sess"); elif [ "$exitmode" = 1 ]; then args=(--exit "$sess"); else args=("$sess" "$text"); fi
   for v in "${args[@]}"; do inner+=" $(sq "$v")"; done
   out=$(mktemp) && err=$(mktemp) || { echo "lane-type: $sess@$REMOTE: no temp file: nothing sent" >&2; exit 3; }

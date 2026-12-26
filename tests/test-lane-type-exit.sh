@@ -28,6 +28,7 @@ for n in os.listdir("/proc"):
 PY
 }
 trap 'tmux -L $SK kill-server 2>/dev/null; reap; rm -rf "$T"' EXIT
+export LANE_TYPE_LOG="$T/lane-type.log"   # never the real use log (row a842ef11)
 cp "$ROOT/tests/fixtures/exit-dialog-pane.txt" "$T/dialog.txt"; printf "%s" "$SID" > "$T/sid"; mkfifo "$T/fifo"
 sed 's/1\. Exit and stop tasks/1. Move to background and exit/' "$T/dialog.txt" > "$T/dialog-unknown.txt"
 cat > "$T/bin/claude" <<'EOF'
