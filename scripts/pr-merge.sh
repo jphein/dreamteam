@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — pr-merge.sh [--json] [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
+# dreamteam — pr-merge.sh [--json] [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
 #
 # Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.
 # REST, not GraphQL, for the reason in pr-gate.sh's header.
@@ -35,6 +35,12 @@
 # --method squash|merge (default squash; friction row 2026-12-15 21:56): `merge` keeps a merge commit, for a repo whose
 #   history must show its branches (teamclaude's upstream-sync merges). Anything else, rebase included, is a usage
 #   error before any API call. The method is named in the DRY RUN and MERGED lines, which callers quote on the PR.
+#
+# --merged-by FILE (lead 2026-12-25): after a merge, post FILE as a PR comment, only when the PR itself reads
+#   .merged true (never merge_commit_sha, which open PRs carry too). --delete-branch asks the same, and also needs
+#   the branch still at the gated head (--gated-sha, else the head merged); otherwise the branch is kept.
+#
+# Before the merge call it waits, at most 30 s, while GitHub is still computing whether the PR can merge.
 #
 # --gate-rc N --suite "<cmd>" [--ran-on HOST] (Sen 2026-12-18 13:2x, Flow c417a47f): the caller's LOCAL gate at
 #   --gated-sha passed (N must be 0) by running <cmd>, on HOST if it ran elsewhere (serialhub under heavy-run). After the
@@ -92,12 +98,12 @@ GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
 
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0
+usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
+DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""
 JSON=0; R=""; GSTATE=""; grc=""; DELETED=""; newsha=""; SIG=""; INFLIGHT=""; MERGED=false
 skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is reported in JSON too
   if [ "$skip" = 1 ]; then skip=0; continue; fi
-  case "$a" in --) break ;; --gated-sha|--method|--gate-rc|--suite|--ran-on) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
+  case "$a" in --) break ;; --gated-sha|--method|--gate-rc|--suite|--ran-on|--merged-by) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
 done
 # shellcheck disable=SC2329  # invoked by the EXIT trap set below, under --json
 # every key of the object, all null but the outcome, the reason and the exit code: when jq is missing (reason no_jq,
@@ -156,6 +162,9 @@ while [ $# -gt 0 ]; do
     --json)          shift ;;
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
+    --merged-by)     [ $# -ge 2 ] && [ -z "$MERGED_BY" ] || usage; MERGED_BY="$2"; shift 2
+                     [ -f "$MERGED_BY" ] && [ -r "$MERGED_BY" ] && [ -s "$MERGED_BY" ] \
+                       || { echo "pr-merge.sh: --merged-by needs a readable, non-empty file (got '$MERGED_BY')" >&2; usage; } ;;
     --gated-sha)     [ $# -ge 2 ] || usage; GATED_SHA="$2"; shift 2
                      # a sha, never the next flag: `--gated-sha --dry-run` must not eat --dry-run (xreview #471 r1)
                      # (any other value that is not the head just re-gates, below)
@@ -317,6 +326,26 @@ else
   fi
 fi
 
+# GitHub computes mergeability after main moves; until it has, the merge call is refused (dt#693 right after dt#689,
+# 2026-12-25 20:27: refused, merged a minute later). So before the call: wait, a bounded time, while .mergeable is null
+# or .mergeable_state is unknown, then refuse with the state named. An answer with no mergeability keys is left to the
+# merge call, which is still the verdict.
+pr_state() { # one line: "mergeable=<v> mergeable_state=<v>", or "absent" / "unreadable"
+  "$GH" api "repos/$repo/pulls/$pr" --jq 'if has("mergeable") then "mergeable=\(.mergeable) mergeable_state=\(.mergeable_state // "unknown")" else "absent" end' 2>/dev/null || echo unreadable
+}
+if [ "$DRY" -eq 0 ]; then
+  polls=${PR_MERGE_POLLS:-11}; poll_s=${PR_MERGE_POLL_S:-3}   # 11 reads 3 s apart: 30 s of waiting
+  case "$polls" in ''|*[!0-9]*|0*) polls=11 ;; esac
+  case "$poll_s" in ''|*[!0-9]*) poll_s=3 ;; esac
+  n=1; state=$(pr_state)
+  while case "$state" in unreadable|"mergeable=null "*|*"mergeable_state=unknown") true ;; *) false ;; esac; do
+    [ "$n" -lt "$polls" ] || { echo "NOT MERGED: GitHub has still not computed whether $repo#$pr can merge after $n reads ($state): nothing was merged or deleted; run again shortly" >&2; exit 3; }
+    [ "$n" -gt 1 ] || echo "pr-merge: GitHub is still computing mergeability of $repo#$pr ($state): waiting" >&2
+    sleep "$poll_s"; n=$((n+1)); state=$(pr_state)
+  done
+  case "$state" in "mergeable=false "*) echo "NOT MERGED: GitHub says $repo#$pr cannot merge ($state)" >&2; exit 3 ;; esac
+fi
+
 # r1 #3: the stamp again, just before the merge call (or the dry run's answer): a comment deleted or edited during the
 # gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
 stamp_at_head || { R=comments_unreadable; echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
@@ -377,8 +406,12 @@ if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
   if [ "$(mclass)" = refused ]; then R=merge_rejected; else R=merge_result_unknown; MERGED=""; fi
   INFLIGHT=""
   echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2
-  said=$(printf '%s\n%s\n' "$mout" "$merr" | tr '\t' ' ' | grep -v '^[[:space:]]*$' | head -n 6 | cut -c1-300)
-  printf '%s\n' "${said:-(nothing)}" | sed 's/^/  /' >&2
+  # gh names the status only on stderr ("gh: <message> (HTTP <code>)"); a refusal with both streams empty still says so
+  code=$(printf '%s\n' "$merr" | sed -n 's/.*(HTTP \([0-9][0-9][0-9]\)).*/\1/p' | head -n 1)
+  one() { printf '%s' "$1" | tr '\t\n\r' '   ' | cut -c1-600; }
+  body=$(one "$mout"); [ -n "${body// /}" ] || body="(empty)"
+  said=$(one "$merr"); [ -n "${said// /}" ] || said="(empty)"
+  printf '  HTTP status: %s\n  response body: %s\n  gh stderr: %s\n  the PR now: %s\n' "${code:-none reported}" "$body" "$said" "$(pr_state)" >&2
   exit 3
 fi
 # main's decision stands (exit 0, the MERGED line); --json says merged only on HTTP 200 and the boolean true
@@ -417,8 +450,28 @@ if [ "$HAS_RC" = 1 ]; then
   fi
 fi
 
+# Both of these claim the PR is merged, so both ask the PR itself, and only .merged: an open PR carries a
+# merge_commit_sha too.
+confirmed=""
+if [ -n "$MERGED_BY" ] || [ "$DELETE" -eq 1 ]; then
+  confirmed=$("$GH" api "repos/$repo/pulls/$pr" --jq '.merged' 2>/dev/null) || confirmed=""
+fi
+if [ -n "$MERGED_BY" ]; then
+  if [ "$confirmed" != true ]; then
+    echo "MERGED-BY NOT POSTED: $repo#$pr does not read merged (.merged='${confirmed:-unreadable}'); check the PR" >&2
+  elif "$GH" api -X POST "repos/$repo/issues/$pr/comments" -F "body=@$MERGED_BY" >/dev/null 2>&1; then
+    echo "posted $MERGED_BY on $repo#$pr"
+  else
+    echo "MERGED-BY NOT POSTED: the comment on $repo#$pr failed; post $MERGED_BY by hand" >&2
+  fi
+fi
+
 if [ "$DELETE" -eq 1 ]; then
-  if "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
+  # the branch goes only when the PR reads merged and the branch still is the commit that was gated
+  ref=$("$GH" api "repos/$repo/git/ref/heads/$branch" --jq '.object.sha' 2>/dev/null) || ref=""
+  if [ "$confirmed" != true ] || [ "$ref" != "${GATED_SHA:-$headsha}" ]; then
+    echo "kept branch $branch — .merged='${confirmed:-unreadable}', branch at '${ref:0:8}', expected ${GATED_SHA:-$headsha}"; DELETED=false
+  elif "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
     echo "deleted branch $branch"; DELETED=true
   else
     echo "could not delete branch $branch (already gone, or protected)"; DELETED=false

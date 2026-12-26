@@ -46,6 +46,9 @@ M = {
  "M28 a long wait saturates again":     (G, '[ "${#wip}" -le 9 ] || invalid "DREAMTEAM_HOST_LOCK_WAIT has', '[ "${#wip}" -le 9 ] || wip=999999999 || invalid "DREAMTEAM_HOST_LOCK_WAIT has'),
  "M29 leading zeros not dropped":       (G, 'wip=${wip#"${wip%%[!0]*}"}', ':'),
  "M30 the fraction not read":           (G, '+ 10#${frac:0:3} ))', ' ))'),
+ "M31 the integer cap one digit wide":  (G, '[ "${#wip}" -le 9 ] || invalid', '[ "${#wip}" -le 10 ] || invalid'),
+ "M32 the fraction not padded":         (G, 'frac="${BASH_REMATCH[3]}000"', 'frac="${BASH_REMATCH[3]}"'),
+ "M33 the fraction cut from digit two":  (G, '+ 10#${frac:0:3} ))', '+ 10#${frac:1:3} ))'),
  "M34 one-pass ints: no number check": ('scripts/lib/config.sh', 'if ($x | type) == "number" and $x == ($x | floor) and $x >= 0 and $x <= 10000000', 'if true'),
  "M35 one-pass: the last reason wins": ('scripts/lib/config.sh', '| ([ $r[] | select(has("e")) ] | first) as $bad', '| ([ $r[] | select(has("e")) ] | last) as $bad'),
  "M36 one-pass: pos 0 passes": ('scripts/lib/config.sh', 'then (if $t == "pos" and $x < 1 then', 'then (if false then'),
@@ -80,6 +83,7 @@ if [ "$RC" -ne 0 ]; then echo "BASELINE: FAILED (rc $RC); no mutant can be judge
 echo "BASELINE: $(printf '%s\n' "$OUT" | tail -n 1)"
 red=0 problems=0 n=0
 while IFS= read -r name; do
+  [[ -n "${PERTURB_ONLY:-}" && ! "$name" =~ $PERTURB_ONLY ]] && continue   # PERTURB_ONLY: an ERE on the mutant name, to run a few
   n=$((n+1)); mk
   why="$(python3 -B "$WORK/apply.py" "$WORK/t" "$name")"; arc=$?
   if [ "$arc" -ne 0 ]; then echo "$name: NOT APPLIED ($why)"; problems=$((problems+1)); continue; fi

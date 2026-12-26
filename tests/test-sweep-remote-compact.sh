@@ -109,7 +109,8 @@ printf '#!/usr/bin/env python3\nimport os, sys\nif "--state" in sys.argv: print(
 cp "$ROOT/scripts/lib/pane_plain.py" "$TMP/p502.py.real"
 reset; printf 'e\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %6 > "$F/panes.e"; echobox > "$F/cap.6"; SRC_PLAIN="$TMP/p502.py" run
 [ "$(nlog)" = 0 ] && grep -qxF 'pane e@serialhub: ctx 50% → /compact held (no input box)' <<< "$OUT" && ok "control: the same frame under PR 502's reading (state none, --typed empty): held (no input box), not poked" || bad "echo frame (502 reading): nlog $(nlog), $OUT"
-# 12. xreview 501 r1 #1: two OVERLAPPING passes send ONE /compact. A `touch` stub on PATH is a two-party barrier at the
+# 12. xreview 501 r1 #1: two OVERLAPPING passes send ONE /compact. (The held-line check reads both files with grep itself: a
+#     `cat o1 o2 | grep -q` under pipefail is a false red whenever grep matches in o1 and exits before cat writes o2.) A `touch` stub on PATH is a two-party barrier at the
 #     attempt marker (tried-<lane>), which a pass writes only after it judged both markers absent: it waits there
 #     until the other pass has reached it too, or has exited (a pass held by the lock never does), so both have judged
 #     before either writes, however slowly either starts (60 s cap): only a per-lane lock taken before the judgement
@@ -121,7 +122,7 @@ reset; printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/pane
 { PATH="$TMP/bar:$PATH" bash "$SC" > "$TMP/o2" 2>&1; touch "$F/done.2"; } & p2=$!
 wait "$p1" "$p2"
 [ "$(nlog)" = 1 ] && ok "two overlapping passes: ONE /compact" || bad "overlapping passes sent $(nlog): $(cat "$TMP/o1" "$TMP/o2")"
-cat "$TMP/o1" "$TMP/o2" | grep -qE 'pane a@serialhub: ctx 50% → /compact held \((another pass holds this lane|tried [0-9]+ min ago)\)' && ok "…and the other pass says it held" || bad "no held line: $(cat "$TMP/o1" "$TMP/o2")"
+grep -qhE 'pane a@serialhub: ctx 50% → /compact held \((another pass holds this lane|tried [0-9]+ min ago)\)' "$TMP/o1" "$TMP/o2" && ok "…and the other pass says it held" || bad "no held line: $(cat "$TMP/o1" "$TMP/o2")"
 # 13. xreview 501 r1 #2: the spinner above the reader's window: --busy reads unknown, the sweep holds and says so
 reset; printf 'u\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %8 > "$F/panes.u"
 printf '✻ Thinking… (12s)\noutput 1\noutput 2\noutput 3\noutput 4\noutput 5\noutput 6\noutput 7\noutput 8\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx 50%% (500k/1M)\n' > "$F/cap.8"; run

@@ -3,8 +3,8 @@
 #
 # Every lesson check runs against the Fleet lessons SECTION only (from its
 # heading to the next level-two heading), so a phrase that also appears in the
-# spawn template cannot keep a deleted lesson green. Also asserts: all 23
-# numbered lessons (15-19 added 2026-11-24, 20 on 2026-12-01, 21 on 2026-12-09, 22 and 23 on 2026-12-21), placement between REACHING JP and Org map, all four report
+# spawn template cannot keep a deleted lesson green. Also asserts: all 24
+# numbered lessons (15-19 added 2026-11-24, 20 on 2026-12-01, 21 on 2026-12-09, 22 and 23 on 2026-12-21, 24 on 2026-12-24), placement between REACHING JP and Org map, all four report
 # fields in the spawn template, the Oracle's coverage-before-verdict order, and
 # the README/CONTRIBUTING pointers.
 #
@@ -67,9 +67,12 @@ LESSONS=(
   'L22 a star in sudoers matches spaces|matches any text, spaces included'
   'L23 a numeric setting is checked as text before the arithmetic|validated as text before the arithmetic that gates a filter'
   'L23 an expansion error skips the whole block|abandons the whole compound command'
+  'L24 a SELECT on a config or secret table prints no value|A SELECT on a config or secret table never prints a value'
+  'L24 truncation is not redaction|is not redaction'
+  'L24 the mechanism line is dated|*Mechanism:* none yet (2026-12-24)'
 )
 
-# lessons_ok FILE [quiet] — 0 iff the section holds every phrase and lessons 1..22
+# lessons_ok FILE [quiet] — 0 iff the section holds every phrase and lessons 1..24
 lessons_ok() {
   local f="$1" quiet="${2:-}" sec entry label phrase n miss=0
   sec="$(section "$f")"
@@ -80,11 +83,11 @@ lessons_ok() {
     if grep -qF -- "$phrase" <<<"$sec"; then [ -n "$quiet" ] || ok "$label"
     else miss=$((miss+1)); [ -n "$quiet" ] || bad "$label (missing from the section: '$phrase')"; fi
   done
-  for n in $(seq 1 23); do
+  for n in $(seq 1 24); do
     if grep -qE "^${n}\. \*\*" <<<"$sec"; then :; else
       miss=$((miss+1)); [ -n "$quiet" ] || bad "numbered lesson $n missing from the section"; fi
   done
-  [ -n "$quiet" ] || { [ "$miss" -eq 0 ] && ok "numbered lessons 1-23 all in the section"; }
+  [ -n "$quiet" ] || { [ "$miss" -eq 0 ] && ok "numbered lessons 1-24 all in the section"; }
   [ "$miss" -eq 0 ]
 }
 
@@ -161,6 +164,8 @@ f=$(mutate l18 "$SKILL" '/^18\. \*\*A review has a last round/,/not a reason for
 f=$(mutate l16 "$SKILL" '/treat as unavailable/d'); expect_red "lesson 16 loses the failover mark" lessons_ok "$f"
 # Move a lesson phrase out of the section (into the file's tail) — whole-file grep would stay green.
 f=$(mutate mv9 "$SKILL" '/quota-resume.timer/d;$a quota-resume.timer'); expect_red "lesson 9 moved outside the section" lessons_ok "$f"
+# Delete lesson 24 WHOLE (the no-value SELECT rule, its Why and its mechanism line): it must be missed.
+f=$(mutate l24 "$SKILL" '/^24\. \*\*A SELECT on a config or secret table/,/planted-SELECT positive control/d'); expect_red "delete lesson 24" lessons_ok "$f"
 # Drop "Evidence:" from the spawn template only.
 f=$(mutate tmplev "$SKILL" '/^### Spawn template/,/^### Anti-collision/s/Evidence:/Proof:/'); expect_red "template without Evidence:" template_ok "$f"
 # Oracle: verdict before coverage.

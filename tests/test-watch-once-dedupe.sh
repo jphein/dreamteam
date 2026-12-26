@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dreamteam tests — watch-once.sh repeats (Sen 12-18 21:1x; any source since 12-19 00:4x): an identical line is printed
-# once per WATCH_ONCE_DEDUPE_SECS window, except [plan-chat] lines, and the known ocloud2 fleetwatch-run red is skipped.
+# once per WATCH_ONCE_DEDUPE_SECS window, except [plan-chat] lines. The known ocloud2 fleetwatch-run red is held by the
+# fleetwatch-run name mute (scripts/watch-once.muted), not by a filter rule (TOOLING-FRICTION L693).
 # Hermetic: scripts/watch-once.sh runs WHOLE from a copy of the tree under test, with sen-watch.sh replaced by a stub
 # that prints the lines of $STUB_LINES and then sleeps a little; a private SEN_WATCH_STATE per case. No journal, no
 # network; the live watch, its state and its lock are never touched.
@@ -102,17 +103,29 @@ echo "$(( $(date +%s) + 3600 )) $h" > "$S10/watch-once-seen"
 run "$S10" "$CF"
 [ "$(out)" = "$CF" ] && ok "10: a future-stamped record does not silence a line" || bad "10: a future-stamped record does not silence a line" "$(out)"
 
-# 11. the known ocloud2 fleetwatch-run red (host list cut to "…") is skipped
+# 11. no filter rule hides a fleetwatch-run line whose host list is cut to "…" any more (TOOLING-FRICTION L693:
+#     realmwatch #843, master 9104d7a3, names every host not read first, so a "…" there would hide hosts nobody ruled);
+#     with no mute list the old line is printed
 S11="$T/s11"; mkdir -p "$S11"
 OC='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 6 of 22 steps failed (agent_creds, aptsources, cve_exposure, hostchecks, unitpath …): outside-facing hosts not read: … at 12-18 21:08 · realmwatch: journalctl --user -u realm-fleetwatch'
 run "$S11" "$OC" "$MARK"
-[ "$(out)" = "$MARK" ] && ok "11: the ocloud2 fleetwatch-run variant is skipped" || bad "11: the ocloud2 fleetwatch-run variant is skipped" "$(out)"
+[ "$(out)" = "$OC" ] && ok "11: a fleetwatch-run line cut to \"…\" is no longer skipped by a filter rule" || bad "11: a fleetwatch-run line cut to \"…\" is no longer skipped by a filter rule" "$(out)"
+# 11b. control: the ocloud2 red as realmwatch now prints it is held by the committed name mute (stderr, "(muted)"),
+#      so the watch goes on to the next line
+S11b="$T/s11b"; mkdir -p "$S11b"
+OCN='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); not read: ocloud2 (…timed out); 4 of 22 steps fai… · realmwatch'
+printf '%s\n' "$OCN" "$MARK" > "$T/lines"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$S11b" SEN_WATCH_MUTED_FILE="$ROOT/scripts/watch-once.muted" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+[ "$(out)" = "$MARK" ] && grep -qF "$OCN (muted)" "$T/err" && ok "11b: the named ocloud2 line is held by the fleetwatch-run mute" || bad "11b: the named ocloud2 line is held by the fleetwatch-run mute" "$(out) / $(cat "$T/err")"
 
-# 12. the existing jphein skip still holds, and another fleetwatch-run fail still comes through
+# 12. no filter rule names a fleetwatch-run host any more: the jphein rule's cause is fixed (realmwatch Flow 868ff6ed,
+#     done 12-15: a 90 s timeout and one retry), and its pattern no longer matched realmwatch's line since #843. A jphein
+#     not-read is a new red, so with no mute list it is printed, first of the two
+S12="$T/s12"; mkdir -p "$S12"
 JP='[check-fail] CHECK fleetwatch-run fail · 1 of 22 steps failed (hostchecks): hosts not read: jphein at 12-18 07:23 · realmwatch'
 OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of 22 steps failed (aptsources) · realmwatch'
-run "$S11" "$JP" "$OTHER"
-[ "$(out)" = "$OTHER" ] && ok "12: the jphein skip holds; another fleetwatch-run fail is printed" || bad "12: the jphein skip holds; another fleetwatch-run fail is printed" "$(out)"
+run "$S12" "$JP" "$OTHER"
+[ "$(out)" = "$JP" ] && ok "12: a jphein fleetwatch-run line is no longer skipped by a filter rule" || bad "12: a jphein fleetwatch-run line is no longer skipped by a filter rule" "$(out)"
 
 # 13. a plan-chat due nudge for a backlog-worker row is skipped (Flow 2089b2bb: ~40 a night, each the same "stays with
 #     you" note; the worker's queue is its own instrument). Controls: the same nudge for a lane that has no mailbox is
@@ -296,6 +309,24 @@ STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM11" SEN_WATCH_MUTED_FILE="$T/muted.n" 
 SM12="$T/sm12"; mkdir -p "$SM12"
 run_m "$SM12" "rum-tag,starred-cards" "$SC" "$CF"
 [ "$(out)" = "$CF" ] && ok "41: a comma list in the env mutes each name" || bad "41: a comma list in the env mutes each name" "$(out)"
+
+# 42-45. the ORDER nudge too (Flow a6476dcb): plan-chat sends a backlog-worker row's order with the same "stays with
+#     you" note ("so this order nudge"), 171 of the 210 such lines in a week; 13 matched only "due nudge". Controls: a lane
+#     with no mailbox still prints its order nudge; a nudge kind other than order or due prints; a lane's order nudge that
+#     QUOTES the backlog-worker one prints.
+S42="$T/s42"; mkdir -p "$S42"
+BWO="${BW/so this due nudge/so this order nudge}"
+LNO="${LN/so this due nudge/so this order nudge}"
+BWX="${BW/so this due nudge/so this other nudge}"
+LQO='2026-12-23T02:21:29-0800 from=plan-chat@host: [raven 01AAAAAAAAAAAAAAAAAAAAAAAF task] flow 4f1a8c5c: no raven mailbox for lucid, so this order nudge stays with you: quoted: no raven mailbox for backlog-worker, so this order nudge stays with you: fixture'
+run "$S42" "$BWO" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "42: a backlog-worker order nudge is skipped" || bad "42: a backlog-worker order nudge is skipped" "$(out)"
+run "$S42" "$BWO" "$LNO"
+[ "$(out)" = "$LNO" ] && ok "43: the order nudge for a lane with no mailbox is printed (control)" || bad "43: the order nudge for a lane with no mailbox is printed (control)" "$(out)"
+run "$S42" "$BWX"
+[ "$(out)" = "$BWX" ] && ok "44: a backlog-worker nudge of another kind is printed (control)" || bad "44: a backlog-worker nudge of another kind is printed (control)" "$(out)"
+run "$S42" "$LQO" "$MARK"
+[ "$(out)" = "$LQO" ] && ok "45: a lane's order nudge quoting the backlog-worker one is printed (control)" || bad "45: a lane's order nudge quoting the backlog-worker one is printed (control)" "$(out)"
 
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

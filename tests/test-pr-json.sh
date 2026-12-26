@@ -4,7 +4,7 @@
 #
 #   1. --json: one object on stdout at exit, the human lines on stderr, the exit code unchanged, exit 5 (and no API
 #      call) when jq does not work.
-#   2. Without --json: main's copy of the three scripts (git show $PR_JSON_BASE, default aeb6caf, the main this
+#   2. Without --json: main's copy of the three scripts (git show $PR_JSON_BASE, default bd47999, the main this
 #      branch last merged) and this tree's copy run through the same scenarios; stdout, stderr, the exit code and every
 #      API call must be byte-identical (PR_JSON_GIT names another checkout to read it from). Without that commit in reach (a tree with no git history) this part is SKIPPED
 #      and says so; it never passes silently.
@@ -47,6 +47,11 @@ f="$FIX/${method}_${key}.json"
 cnt="$FIX/.n_${method}_${key}"; n=$(( $(cat "$cnt" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$cnt"
 if [ -f "$f.after" ] && [ "$n" -gt "$(cat "$f.after_n")" ]; then f="$f.after"; fi
 [ -f "$f" ] || { echo "stub: no fixture for $method $path" >&2; exit 1; }
+# the server's merge state (main's test-pr-tools.sh stub): a PUT answering the boolean merged:true below HTTP 400 marks
+# the PR merged; a later .merged read (pr-merge's check before --merged-by and --delete-branch) answers it
+if [ "$jqf" = .merged ] && [ -f "$FIX/merged_$key" ]; then cat "$FIX/merged_$key"; exit 0; fi
+if [ "$method" = PUT ] && [ ! -f "$f.http" ] && [ "$(cat "$f.status" 2>/dev/null || echo 200)" -lt 400 ] && jq -e '.merged == true' < "$f" >/dev/null 2>&1; then
+  k=${key%_merge}; [ -f "$FIX/merged_$k" ] || echo true > "$FIX/merged_$k"; fi
 # the signal tests: the call named by STUB_BLOCK says it was reached, then waits on a fifo until the test releases it
 if [ -n "${STUB_BLOCK:-}" ] && [ "$STUB_BLOCK" = "${method}_${key}" ]; then echo $$ > "$STUB_FIFO.reached"; read -r _ < "$STUB_FIFO"; fi
 if [ "$method" = PUT ] && [ -n "${STUB_PUT_DIE:-}" ]; then : > "$FIX/server_merged"; kill -KILL $$; fi
@@ -87,6 +92,7 @@ JSON
 
 # the fixtures every section shares
 pull 1 aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 false open false feat/x main
+fixture GET_repos_o_r_git_ref_heads_feat_x <<< '{"object":{"sha":"aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"}}'   # --delete-branch: the branch is the gated head
 checks aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 "test-linux@success@completed" "lint@success@completed" "CodeRabbit@@queued" "DeepSource: Analysis@@queued"
 pull 2 bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222 false open false feat/y main
 checks bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222 "test-linux@failure@completed" "test-macos@@in_progress" "lint@success@completed"
@@ -175,7 +181,7 @@ chmod +x "$TMP/badrowjq/jq"
 
 RC=0; OUT=""; JENV=()
 # a child override (DREAMTEAM_PR_GATE, DREAMTEAM_PR_MERGE) from the caller's shell must not replace the scripts under test
-jrun() { : > "$LOG"; rm -f "$FIX"/.n_*; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" ${JENV[@]+"${JENV[@]}"} bash "$@" 2>"$TMP/err") || RC=$?; }
+jrun() { : > "$LOG"; rm -f "$FIX"/.n_* "$FIX"/merged_*; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" ${JENV[@]+"${JENV[@]}"} bash "$@" 2>"$TMP/err") || RC=$?; }
 xrun() { local d=$1; shift; : > "$LOG"; rm -f "$FIX"/.n_*; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" PATH="$d:$PATH" bash "$@" 2>"$TMP/err") || RC=$?; }
 jq_ok() { printf '%s' "$OUT" | "$REALJQ" -e "$1" >/dev/null 2>&1; }
 one() { [ -n "$OUT" ] && [ "$(printf '%s\n' "$OUT" | wc -l)" = 1 ] && printf '%s' "$OUT" | jq -e . >/dev/null 2>&1; }
@@ -471,7 +477,7 @@ jok "a 200 with the boolean true: merged true, outcome merged, ok true, exit 0" 
 
 echo "── without --json: byte-identical to main's scripts ──────────────"
 GITDIR="${PR_JSON_GIT:-$ROOT}"   # where main's copy is read from (a test run on a copy of the tree points it at a checkout)
-BASE="${PR_JSON_BASE:-aeb6caff2ff937c0143d8594a5d6916b13a249a0}"; M="$TMP/main/scripts"; B="$TMP/branch/scripts"; mkdir -p "$M" "$B"
+BASE="${PR_JSON_BASE:-bd47999cc2b5194df4a5290cd93fc16043acd63d}"; M="$TMP/main/scripts"; B="$TMP/branch/scripts"; mkdir -p "$M" "$B"
 if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
   xok=1
   for s in pr-gate pr-merge cascade; do
@@ -485,7 +491,7 @@ if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
     # the same everything; the exit code and the number of API calls are pinned too (both copies agreeing is not enough)
     local l=$1 wrc=$2 wn=$3 s=$4 d; shift 4
     for d in main branch; do
-      : > "$LOG"; rm -f "$FIX"/.n_*; local rc=0
+      : > "$LOG"; rm -f "$FIX"/.n_* "$FIX"/merged_*; local rc=0
       env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" bash "$TMP/$d/scripts/$s.sh" "$@" > "$TMP/$d.out" 2> "$TMP/$d.err" || rc=$?
       echo "$rc" > "$TMP/$d.rc"; cp "$LOG" "$TMP/$d.calls"
       sed -i "s|$TMP/$d/scripts|DIR|g" "$TMP/$d.out" "$TMP/$d.err"
@@ -493,7 +499,7 @@ if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
     if cmp -s "$TMP/main.out" "$TMP/branch.out" && cmp -s "$TMP/main.err" "$TMP/branch.err" && cmp -s "$TMP/main.rc" "$TMP/branch.rc" && cmp -s "$TMP/main.calls" "$TMP/branch.calls" \
        && [ "$(cat "$TMP/main.rc")" = "$wrc" ] && [ "$(wc -l < "$TMP/main.calls")" = "$wn" ]; then
       pass "same as main: $l (rc $(cat "$TMP/main.rc"), $(wc -l < "$TMP/main.calls") calls)"
-    else fail "differs from main: $l — $(diff "$TMP/main.out" "$TMP/branch.out" | head -5) $(diff "$TMP/main.err" "$TMP/branch.err" | head -5) rc $(cat "$TMP/main.rc")/$(cat "$TMP/branch.rc") (want $wrc), calls $(wc -l < "$TMP/main.calls") (want $wn)"; fi
+    else fail "differs from main: $l — $(diff "$TMP/main.out" "$TMP/branch.out" | head -5) $(diff "$TMP/main.err" "$TMP/branch.err" | head -5) rc $(cat "$TMP/main.rc")/$(cat "$TMP/branch.rc") (want $wrc), calls $(wc -l < "$TMP/main.calls") (want $wn) $(diff "$TMP/main.calls" "$TMP/branch.calls" | head -5 | tr '\n' ' ') [main's calls: $(cut -d'|' -f1 "$TMP/main.calls" | tr '\n' ';')]"; fi
   }
   noput() { ! grep -q '^PUT' "$TMP/main.calls" && ! grep -q '^PUT' "$TMP/branch.calls" && pass "$1: no PUT from either copy" || fail "$1: a PUT"; }
   same "gate green"                0 2 pr-gate o/r 1
@@ -503,33 +509,33 @@ if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
   same "gate unreadable"           3 1 pr-gate o/r 999
   same "gate usage"                2 0 pr-gate o/r
   same "merge dry run"             0 8 pr-merge --dry-run o/r 1
-  same "merge"                     0 9 pr-merge o/r 1
-  same "merge --delete-branch"     0 10 pr-merge --delete-branch o/r 1
-  same "merge --method merge"      0 9 pr-merge --method merge o/r 1
-  same "merge --gated-sha head"    0 7 pr-merge --gated-sha aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1
-  same "merge --gated-sha moved"   0 9 pr-merge --gated-sha 1234567000000000000000000000000000000000 o/r 1
+  same "merge"                     0 10 pr-merge o/r 1
+  same "merge --delete-branch"     0 13 pr-merge --delete-branch o/r 1
+  same "merge --method merge"      0 10 pr-merge --method merge o/r 1
+  same "merge --gated-sha head"    0 8 pr-merge --gated-sha aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1
+  same "merge --gated-sha moved"   0 10 pr-merge --gated-sha 1234567000000000000000000000000000000000 o/r 1
   same "merge red gate"            1 6 pr-merge o/r 2
-  same "merge, a 200 with the string true"  0 9 pr-merge o/r 30
-  same "merge, a 202"                       0 9 pr-merge o/r 31
-  same "merge, a 500 saying (HTTP 405)"     3 8 pr-merge o/r 32
-  same "merge, a 200 with the string false" 3 8 pr-merge o/r 33
-  same "merge, a 409"                       3 8 pr-merge o/r 34
+  same "merge, a 200 with the string true"  0 10 pr-merge o/r 30
+  same "merge, a 202"                       0 10 pr-merge o/r 31
+  same "merge, a 500 saying (HTTP 405)"     3 10 pr-merge o/r 32
+  same "merge, a 200 with the string false" 3 10 pr-merge o/r 33
+  same "merge, a 409"                       3 10 pr-merge o/r 34
   same "merge no CI"               1 6 pr-merge o/r 6
   same "merge sensitive, no stamp" 4 4 pr-merge o/r 7
-  same "merge rejected"            3 8 pr-merge o/r 8
+  same "merge rejected"            3 10 pr-merge o/r 8
   same "merge unreadable"          3 1 pr-merge o/r 999
   same "merge usage (rebase)"      2 0 pr-merge --method rebase o/r 1
   same "merge usage (no operands)" 2 0 pr-merge --dry-run
   same "cascade dry run"           0 6 cascade --dry-run o/r 10 1:lane-a
-  same "cascade merge"             0 12 cascade o/r 1
-  same "cascade behind"            1 14 cascade o/r 1 11:lane-b
+  same "cascade merge"             0 13 cascade o/r 1
+  same "cascade behind"            1 15 cascade o/r 1 11:lane-b
   same "cascade red"               3 4 cascade o/r 2
   same "cascade no CI"             3 4 cascade o/r 6
-  same "cascade --allow-no-ci"     0 12 cascade --allow-no-ci "reviewed by a person" o/r 6
+  same "cascade --allow-no-ci"     0 13 cascade --allow-no-ci "reviewed by a person" o/r 6
   same "cascade unreadable"        3 1 cascade o/r 999
   same "cascade bad spec"          2 0 cascade o/r x1
   same "cascade usage"             2 0 cascade o/r
-  same "merge stamp gone"          4 7 pr-merge o/r 23;  noput "stamp gone, no --json"
+  same "merge stamp gone"          4 8 pr-merge o/r 23;  noput "stamp gone, no --json"
   same "merge comments unreadable" 3 4 pr-merge o/r 24;  noput "comments unreadable, no --json"
   same "merge file list unreadable" 3 3 pr-merge o/r 25; noput "file list unreadable, no --json"
   same "merge dry run, head moved" 3 6 pr-merge --dry-run --gated-sha $S26 o/r 26

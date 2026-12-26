@@ -73,20 +73,20 @@ not_copied() {   # not_copied <label> [text the note must hold]: no set-environm
     ok "$1: not copied, one note, no value shown"
   else bad "$1: rc=$RC out=[$OUT] after=$([ -e "$T/after" ] && echo y || echo n) calls [$(tr '\n' ' ' < "$T/log")] err [$(cat "$T/err")]"; fi
 }
-copied() {   # copied <label>: exactly one set-environment of the placeholder on =alpha, nothing on stderr
+copied() {   # copied <label>: exactly one set-environment of the placeholder on =alpha:, nothing on stderr
   if [ "$RC" = 0 ] && [ "$OUT" = "%41" ] && [ -e "$T/after" ] && [ "$(setenv_lines)" = 1 ] \
-     && grep -qx "set-environment|-t|=alpha|ANTHROPIC_API_KEY|$PH" "$T/log" && [ ! -s "$T/err" ]; then
+     && grep -qx "set-environment|-t|=alpha:|ANTHROPIC_API_KEY|$PH" "$T/log" && [ ! -s "$T/err" ]; then
     ok "$1: copied as is"
   else bad "$1: rc=$RC out=[$OUT] calls [$(tr '\n' ' ' < "$T/log")] err [$(cat "$T/err")]"; fi
 }
 
-# 1 a listed placeholder: set-environment on the exact session (-t =alpha), the variable named, the value passed as is
+# 1 a listed placeholder: set-environment on the exact session (-t =alpha:, the colon: a dotted name is never read as session.pane), the variable named, the value passed as is
 envfile "export ANTHROPIC_API_KEY=$PH"
 go
 [ "$RC" = 0 ] && ok "placeholder: launch rc 0" || bad "placeholder: rc=$RC err=$(cat "$T/err")"
 [ "$OUT" = "%41" ] && ok "placeholder: stdout is the pane id and nothing else" || bad "placeholder: stdout [$OUT]"
-[ "$(setenv_lines)" = 1 ] && grep -qx "set-environment|-t|=alpha|ANTHROPIC_API_KEY|$PH" "$T/log" \
-  && ok "placeholder: set-environment -t =alpha ANTHROPIC_API_KEY <the value>" || bad "placeholder: calls [$(cat "$T/log")]"
+[ "$(setenv_lines)" = 1 ] && grep -qx "set-environment|-t|=alpha:|ANTHROPIC_API_KEY|$PH" "$T/log" \
+  && ok "placeholder: set-environment -t =alpha: ANTHROPIC_API_KEY <the value>" || bad "placeholder: calls [$(cat "$T/log")]"
 [ "$(sed -n 1p "$T/log" | cut -d'|' -f1)" = new-session ] && [ "$(sed -n 2p "$T/log" | cut -d'|' -f1)" = set-environment ] \
   && ok "placeholder: set-environment comes AFTER new-session" || bad "order: [$(cat "$T/log")]"
 [ ! -s "$T/err" ] && ok "placeholder: nothing on stderr" || bad "placeholder: stderr [$(cat "$T/err")]"
@@ -259,7 +259,7 @@ touch "$T/new.fail"; go; rm -f "$T/new.fail"
 # 6 whatever the env file prints reaches neither the value nor launch's stdout
 envfile "echo chatter-from-the-env-file; echo more >&2; export ANTHROPIC_API_KEY=$PH"
 go
-[ "$OUT" = "%41" ] && grep -qx "set-environment|-t|=alpha|ANTHROPIC_API_KEY|$PH" "$T/log" && ! grep -q chatter "$T/err" \
+[ "$OUT" = "%41" ] && grep -qx "set-environment|-t|=alpha:|ANTHROPIC_API_KEY|$PH" "$T/log" && ! grep -q chatter "$T/err" \
   && ok "an env file that prints: the value is exact, stdout is the pane id" || bad "chatty env: out=[$OUT] calls [$(cat "$T/log")] err [$(cat "$T/err")]"
 
 # 7 the read failed (finding 2): a source that returns nonzero, a child that exits nonzero after printing, a read that
@@ -339,6 +339,20 @@ if command -v tmux >/dev/null 2>&1; then
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/pane2.out" ] && break; sleep 0.5; done
   [ "$(cat "$T/pane2.out" 2>/dev/null)" = unset ] && ok "real tmux: a pane of alphabet does not get it" \
     || bad "real tmux: alphabet pane got [$(head -c 40 "$T/pane2.out" 2>/dev/null)]"
+  # (relaunch r2) a dotted lane name: tmux reads '=beta.0' as session beta, pane 0, and set-environment there writes into
+  # beta with exit 0; '=beta.0:' names only a session called exactly that, and tmux never names one with a dot
+  rkn() { env -u TMUX -u ANTHROPIC_API_KEY TMUX_TMPDIR="$TX" DREAMTEAM_TMUX_SOCKET="$RS" LANE_PLACEHOLDER_LIST="$T/ph.sha256" \
+            timeout --kill-after=5 30 bash -c 'set -eu; ENVF=$1; . "$2"; LANE_SESSION_KEY_READBACK=${4:-} lane_session_key "$3" || r=$?; echo "${LANE_SESSION_KEY_RESULT-}"; exit "${r:-0}"' \
+            _ "$T/env.sh" "$LIB" "$@" 2>"$T/err"; }
+  rtm new-session -d -s beta 'sleep 120'
+  out=$(rkn beta.0); r=$?
+  [ "$r" = 1 ] && ! rtm show-environment -t =beta: ANTHROPIC_API_KEY >/dev/null 2>&1 \
+    && ok "real tmux: the lane name beta.0 never writes into the session beta (rc 1, $out)" \
+    || bad "real tmux: dotted: rc=$r result [$out] beta holds it: $(rtm show-environment -t =beta: 2>&1 | grep -c ANTHROPIC)"
+  # (relaunch r2) the read-back on a real server: the exact form show-environment prints matches the value just set
+  out=$(rkn alpha 1); r=$?
+  [ "$r" = 0 ] && [ "$out" = verified ] && ok "real tmux: the read-back of =alpha: verifies the value just set" \
+    || bad "real tmux: read-back: rc=$r result [$out] err [$(cat "$T/err")]"
   rtm kill-server >/dev/null 2>&1
 else
   echo "SKIP: no tmux on this host: the real-server section did not run"

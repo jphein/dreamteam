@@ -10,7 +10,23 @@ dir need not be a git clone at all). This lists such directories PER OWNER and n
 anything under the base. It only reads. Its own files (the list, the stderr file) and the wrapper's checks dir are
 each refused when their dir resolves to the base or below it: at the start, and again by each writer right before it
 writes (the wrapper checks the checks dir before the measurer and again before publishing). A link swapped in between
-such a check and the write it guards is the residual race, as for the list itself (xreview #640 r2-r5).
+such a check and the write it guards is the residual race, as for the list itself (xreview #640 r2-r5). The same
+checks refuse the base reached through ANOTHER MOUNT of it (a bind of <base>/sub onto an alias, which realpath cannot
+fold): the mount table (/proc/self/mountinfo) gives the mount each dir is reached through, by the mount tree (from the
+root mount, at each leading part of the path, the mount whose parent is the current one, followed while one is
+stacked on it: a mount hidden under a bind laid over its parent is never chosen); a destination dir on the base's
+device whose place there (the mount's root joined with the path under its mount point) is at or under the base's
+place there is refused (#648 r1). A dir on an overlay mount is never written, and a base on one refuses every write
+(#648 r2): an overlay's writes land in upper and work dirs the kernel holds as mount objects, which the paths in its
+options cannot be tied to. A dir on a loop device, or a device stacked on one, is never written (its backing file may be under the base). The
+base is never stat'ed for this check (a base whose parent
+cannot be searched is checked by its resolved path like any other). A table that cannot be read, is empty, over
+4 MiB or cut short, or holds one line that is not exactly the kernel's shape refuses every write (fail closed). A
+mount made between that read and the write is the same residual race. Not seen (the stated limit): a filesystem that
+stores its files in another path by a daemon or a network export (FUSE such as bindfs or mergerfs, NFS or SMB of this
+host). The wrapper asks the same question through
+`srv_wt_stale.py --mount-check <base> <dir>` (exit 0 and silent: not an alias; anything else is refused). Proof on a
+host without unprivileged mount namespaces: tests/probe-srv-wt-stale-bind.sh, by hand, under sudo (#642 post-merge r1).
 
 A directory directly under the base is LISTED when all of this holds:
   1. it is a real directory (not a symlink) and its name does not start with "." (a trash or quarantine dir);
@@ -24,7 +40,8 @@ A directory directly under the base is LISTED when all of this holds:
   4. no process of THIS user has its working directory, its root or an open file's PATH at or below it (read from
      <proc>/*/cwd, root and fd link targets, the whole table each time; a process whose leader exited is read through
      <proc>/<pid>/task/*). A running heavy-run job is such a process: its cwd is in the tree. NOT seen: a process of
-     another user or a non-dumpable one (its entries are root's and are skipped), a process in another mount
+     another user, a non-dumpable one (its entries are root's) or one holding a capability this process lacks
+     (the kernel refuses its cwd to this user; each is skipped), a process in another mount
      namespace or one that reached the dir through a bind mount (its paths name another spelling), a file of the dir
      held open through a hard link outside it (the fd names the other link; matching every open file by inode is not
      done), a kernel reference with no path in the fd table (a UNIX socket bound in the dir reads socket:[n], an
@@ -64,7 +81,9 @@ Settings (each also a test seam): DREAMTEAM_SRVWT_BASE (~/srv/wt), DREAMTEAM_SRV
 DREAMTEAM_SRVWT_LANES (a file holding `lane-registry.sh list` output; default: run it), DREAMTEAM_SRVWT_OWNERS (a file
 holding `owner-map.sh list` output; default: run it), DREAMTEAM_SRVWT_PROC (/proc), DREAMTEAM_SRVWT_NOW (epoch
 seconds), DREAMTEAM_SRVWT_OUT, DREAMTEAM_SRVWT_ERR, DREAMTEAM_SRVWT_LIST_SECS (1 to 600, default 60: how long a
-reader may take)."""
+reader may take). DREAMTEAM_SRVWT_MOUNTINFO (/proc/self/mountinfo) and DREAMTEAM_SRVWT_SYSBLOCK (/sys/dev/block) are
+test seams: the fail-closed refusals and the overlay and loop cases; a real bind is the probe's."""
+import errno
 import os
 import re
 import signal
@@ -103,6 +122,222 @@ RAW_BASE = []  # the base as given: resolved again at each write, so a base move
 BASE_ID = []   # the base dir's (device, inode) once stat'ed: that dir is never written in, wherever it has moved (r6)
 
 
+MOUNTINFO_CAP = 4 * 1024 * 1024   # a mount table past this is not read: refused, like one that cannot be read
+UNDER = "its dir is now under the base"
+MOUNTED = "its dir is the base through another mount of it"
+ON_OVERLAY = "its dir is on an overlay mount, whose writes land in dirs the mount table cannot tie to the base"
+BASE_OVERLAY = "the base is on an overlay mount, whose backing dirs the mount table cannot tie to its dir"
+ON_LOOP = "its dir is on a loop device, whose backing file the mount table does not show"
+ON_VIRTUAL = ("its dir is on a device that is not a disk on a PCI bus (a loop, nbd, ublk, zram or SCSI-target device,"
+              " or one stacked on such, may store its writes in a file the mount table does not show)")
+ON_SHARED = ("its dir is on a device that shares storage with the base's device (two device-mapper or md views of one"
+             " disk), so its place there cannot be compared with the base's")
+ON_EXT_JOURNAL = "its dir is on an ext2/3/4 mount with an external journal, which the check does not follow"
+ON_TMPFS_SWAP = ("its dir is on a tmpfs mounted without noswap, whose pages can be swapped to a swap file the check does"
+                 " not follow")
+PCI_ROOT = re.compile(r"pci[0-9a-f]{4}:[0-9a-f]{2}")   # a PCI root bus in /sys/devices: every physical disk hangs off one
+LOOP_MAJOR = "7"   # the block major of every loop device (Linux's LOOP_MAJOR)
+EXT_FS = ("ext2", "ext3", "ext4")
+BLOCK_FS = EXT_FS + ("xfs",)   # one block device in the table holds all of it (xfs: no logdev/rtdev)
+FS_OK = BLOCK_FS + ("tmpfs",)   # #648 r3: the only types written, and the only types a base may be on
+ON_OTHER_FS = ("its dir is on a filesystem type the check cannot tie to one block device (it writes only on ext2, "
+               "ext3, ext4, xfs and tmpfs)")
+BASE_OTHER_FS = ("the base is on a filesystem type the check cannot tie to one block device (it writes only beside a "
+                 "base on ext2, ext3, ext4, xfs or tmpfs)")
+ON_XFS_DEV = "its dir is on an xfs mount with a separate log or realtime device, which the check does not follow"
+NO_DEV = "the devices under its dir could not be read, so its dir could not be checked against the base"
+NO_TABLE = "the mount table could not be read, so its dir could not be checked against the base"
+
+
+def unesc(s):
+    """A mount table field as the kernel escaped it (\040 space, \011 tab, \012 newline, \134 backslash, \054 comma)."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+def mount_table():
+    """One row per line of the mount table, in its order: (id, parent id, device, root on its device, mount point,
+    fs type, super options, source); None when it cannot be read, is empty or too big, or ANY line is not exactly the kernel's
+    shape (fail closed, #642 post-merge r1; #648 r1 point 4): numeric ids, major:minor, a mount point that is a path,
+    options, any number of optional fields, the "-" separator, then exactly fs type, source and super options. The root
+    is not always a path (an nsfs mount's is "net:[4026531840]"). A " - " inside a path is escaped (\040-\040), so the
+    first "-" field from the seventh on is the separator. DREAMTEAM_SRVWT_MOUNTINFO is a test seam (fail-closed
+    refusals, overlay and loop cases); a real bind is the live probe's."""
+    try:
+        with open(os.environ.get("DREAMTEAM_SRVWT_MOUNTINFO") or "/proc/self/mountinfo", "rb") as fh:
+            data = fh.read(MOUNTINFO_CAP + 1)
+    except OSError:
+        return None
+    if not data or len(data) > MOUNTINFO_CAP or not data.endswith(b"\n"):
+        return None
+    rows = []
+    for line in os.fsdecode(data).split("\n")[:-1]:
+        f = line.split(" ")
+        try:
+            sep = f.index("-", 6)
+        except ValueError:
+            return None
+        if (len(f) != sep + 4 or not f[0].isdigit() or not f[1].isdigit() or not re.fullmatch(r"\d+:\d+", f[2])
+                or not f[3] or f[4][:1] != "/" or not f[5] or not f[sep + 1]):
+            return None
+        rows.append((f[0], f[1], f[2], unesc(f[3]), unesc(f[4]), f[sep + 1], f[sep + 3], unesc(f[sep + 2])))
+    return rows
+
+
+def walk_dev(path, nodes, bottoms, depth=0):
+    """Walk the sysfs block device at `path` down its stack: each device met (its resolved sysfs dir) goes into
+    `nodes`, each device at the bottom (no slaves) into `bottoms`. A partition is a node, and its storage is its parent
+    device's: the parent's slaves are walked, and the parent is a bottom when it has none, never a node (two partitions
+    of one disk share no node). False when a level is missing or cannot be read (unknown, refused), or past depth 16."""
+    if depth > 16 or not os.path.lexists(path):
+        return False
+    rp = os.path.realpath(path)
+    nodes.add(rp)
+    if os.path.lexists(os.path.join(rp, "partition")):
+        rp = os.path.dirname(rp)
+    try:
+        names = sorted(os.listdir(os.path.join(rp, "slaves")))
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        return False
+    if not names:
+        bottoms.add(rp)
+        return True
+    return all(walk_dev(os.path.join(rp, "slaves", n), nodes, bottoms, depth + 1) for n in names)
+
+
+def block_nodes(m, dest):
+    """For a mount of a block filesystem (BLOCK_FS): (why it must not be written, or "", the sysfs nodes of its
+    storage). Every filesystem type else: ("", None), nothing to walk. Its device is walked in sysfs (walk_dev); a
+    device that is anonymous (major 0), unknown to sysfs or not readable at some level is NO_DEV (unknown is never
+    safe). For the DESTINATION (`dest`), a loop (block major 7) is ON_LOOP, and every bottom of its stack must be a disk
+    on a PCI bus (#648 r4): a loop, nbd, ublk or zram device, a same-host SCSI target (tcm_loop, iSCSI) and any other
+    virtual device can store its writes in a FILE, which may sit under the base and which the table does not show.
+    DREAMTEAM_SRVWT_SYSBLOCK (/sys/dev/block; the devices are read in its ../../devices) is a test seam."""
+    if m[5] not in BLOCK_FS:
+        return "", None
+    major = m[2].split(":")[0]
+    if dest and major == LOOP_MAJOR:
+        return ON_LOOP, None
+    if major == "0":
+        return NO_DEV, None
+    sb = os.environ.get("DREAMTEAM_SRVWT_SYSBLOCK") or "/sys/dev/block"
+    nodes, bottoms = set(), set()
+    if not walk_dev(os.path.join(sb, m[2]), nodes, bottoms):
+        return NO_DEV, None
+    if dest:
+        devroot = os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(sb)), "devices"))
+        for b in bottoms:
+            rel = os.path.relpath(b, devroot).split(os.sep)
+            if not PCI_ROOT.fullmatch(rel[0]):
+                return ON_VIRTUAL, None
+    return "", nodes
+
+
+def shares(a, b):
+    """True when two sets of sysfs nodes (block_nodes) share storage: a node in both, or a partition in one whose whole
+    disk is in the other."""
+    return bool(a & b) or any(os.path.dirname(x) in b for x in a) or any(os.path.dirname(x) in a for x in b)
+
+
+def mount_of(path, table):
+    """The mount `path` (resolved) is reached through, by the mount TREE (#648 r1 point 1: the longest mount point
+    alone picked a mount hidden under a bind laid over its parent). From the namespace's root mount (mount point "/",
+    its parent not in the table), at each leading part of the path ("/", "/a", "/a/b" …) a mount whose PARENT is the
+    current one and whose mount point is that part replaces it, again and again while one is stacked on it (the later
+    line when two qualify). A mount whose parent is not on the visible chain is hidden and never chosen. None when no
+    root mount is found or the parents loop: the caller refuses."""
+    ids = {r[0] for r in table}
+    cur = None
+    for r in table:
+        if r[4] == "/" and (r[1] not in ids or r[1] == r[0]):
+            cur = r
+    if cur is None:
+        return None
+    parts = [p for p in path.split("/") if p]
+    seen = {cur[0]}
+    for i in range(len(parts) + 1):
+        point = "/" + "/".join(parts[:i])
+        while True:
+            nxt = None
+            for r in table:
+                if r[1] == cur[0] and r[4] == point and r[0] != cur[0]:
+                    nxt = r
+            if nxt is None:
+                break
+            if nxt[0] in seen:
+                return None
+            seen.add(nxt[0])
+            cur = nxt
+    return cur
+
+
+def on_device(path, m):
+    """Where `path` is on its device: the mount's root joined with the path under the mount point."""
+    rel = "" if path == m[4] else path[len(m[4]):].lstrip("/")
+    return os.path.normpath(os.path.join(m[3], rel)) if rel else m[3]
+
+
+def mount_alias(d, table=None):
+    """Why the dir `d` (resolved) must not be written ("" when it may be): it is the base, or under it, reached
+    through ANOTHER mount of the base's device (a bind of <base>/sub onto an alias: realpath and the identity walk of
+    d's ancestors both miss it, #642 post-merge r1). An overlay is never written through, and a base on an overlay
+    refuses every write (#648 r2): an overlay's writes land in its upper AND work dirs, which the kernel holds as the
+    mount objects it was given, so the paths in its options can name other storage (a mount laid over the upper dir
+    after it was mounted) and cannot prove where a write lands; and a base on an overlay is backed by dirs that a
+    destination off the overlay reaches directly. A dir on a loop device, or on a device stacked on one, is never written
+    either (block_nodes()): its writes are stored in a backing FILE, which may sit under the base and which the table
+    does not show; a device whose sysfs levels cannot be read is refused. Only filesystems whose storage the table ties
+    to ONE block device are written, and only beside a base on one (FS_OK, #648 r3): btrfs (a subvolume of the base's
+    filesystem mounted elsewhere has its own anonymous device; several devices), FUSE (bindfs, fuse-overlayfs), NFS or
+    SMB of this host, and every other type are refused, as is xfs with a separate log or realtime device. #648 r4: an
+    ext2/3/4 with an external journal (journal_dev=, journal_path=) is refused like xfs logdev; a tmpfs is written only
+    when mounted noswap (its pages could be swapped to a swap file under the base); a block device is written only
+    when every device at the bottom of its stack is a disk on a PCI bus (block_nodes); and a destination on ANOTHER
+    device than the base's is refused when the two stacks share storage (two device-mapper views of one partition map
+    the same sectors under two device numbers). The mount table that cannot be read refuses, and so does a base that
+    cannot be stat'ed: the check never depends on stat'ing the base (r1 point 2: an unsearchable parent made the guard
+    pass), only on its resolved path and the table. Not refused: two partitions of one disk whose ranges overlap (a
+    corrupt partition table); a disk on a PCI bus that is itself a file (an emulated disk inside a VM: the VM's host is
+    outside the check)."""
+    if not BASE:
+        return ""
+    if table is None:
+        table = mount_table()
+        if table is None:
+            return NO_TABLE
+    mb, md = mount_of(BASE[0], table), mount_of(d, table)
+    if mb is None or md is None:
+        return NO_TABLE
+    if mb[5] == "overlay":
+        return BASE_OVERLAY
+    if md[5] == "overlay":
+        return ON_OVERLAY
+    if mb[5] not in FS_OK:
+        return BASE_OTHER_FS
+    if md[5] not in FS_OK:
+        return ON_OTHER_FS
+    keys = [o.split("=", 1)[0] for o in md[6].split(",")]
+    if md[5] == "xfs" and any(k in ("logdev", "rtdev") for k in keys):
+        return ON_XFS_DEV
+    if md[5] in EXT_FS and any(k in ("journal_dev", "journal_path") for k in keys):
+        return ON_EXT_JOURNAL
+    if md[5] == "tmpfs" and "noswap" not in keys:
+        return ON_TMPFS_SWAP
+    why, nd = block_nodes(md, True)
+    if why:
+        return why
+    if md[2] == mb[2]:
+        return MOUNTED if under(on_device(d, md), on_device(BASE[0], mb)) else ""
+    if nd is not None:
+        why, nb = block_nodes(mb, False)
+        if why:
+            return why
+        if nb is not None and shares(nd, nb):
+            return ON_SHARED
+    return ""
+
+
 def under_base(path):
     """Why the dir `path` is written in must not be written ("" when it may be): it resolves to the base or below it;
     the base as given no longer resolves where it did (moved during the run); or the dir or one of its ancestors is
@@ -112,7 +347,10 @@ def under_base(path):
     # the base while the kernel, following the link first, wrote in it (xreview #641 r2)
     d = os.path.realpath(os.path.dirname(path) or ".")
     if any(under(d, b) for b in BASE):
-        return "its dir is now under the base"
+        return UNDER
+    why = mount_alias(d)
+    if why:
+        return why
     for r in RAW_BASE:
         if os.path.realpath(r) not in BASE:
             return "the base moved during the run"
@@ -121,7 +359,7 @@ def under_base(path):
         try:
             st = os.stat(p)
             if (st.st_dev, st.st_ino) in BASE_ID:
-                return "its dir is now under the base"
+                return UNDER
         except FileNotFoundError:
             pass
         except OSError:
@@ -308,13 +546,46 @@ def views(proc, pid):
     return [base] + [f"{base}/task/{t}" for t in tids]
 
 
+def cap_set(status_path, key):
+    """A capability set ("CapPrm", "CapEff" …) from a status file, None when it cannot be read or has no such line."""
+    try:
+        with open(status_path, encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith(key + ":"):
+                    return int(line.split()[1], 16)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def refused_by_design(view, me, err):
+    """True when the kernel refuses this view's cwd to this user by design, the stated limit (12-24, the first live run
+    of the installed unit: sshd, gpg-agent, ssh-agent and the systemd user manager made every run "incomplete"). Only
+    an access refusal (EACCES, EPERM) qualifies (#648 r1 point 7: an I/O error is unknown), and only when the process is
+    non-dumpable (its dir is this user's, but its cwd entry is root's) or holds a permitted capability this process
+    does not hold EFFECTIVELY: /proc/<pid>/cwd is checked with PTRACE_MODE_READ_FSCREDS, which compares the target's
+    permitted set with the caller's effective one (r1 point 6). Anything else refused stays unknown. The same rule is
+    asked of a refused root, fd dir or fd entry (12-24 08:26 live run: a cwd read, then the fds refused, a process that
+    turned non-dumpable or exec'd a setuid program between the reads): the kernel guards them as it guards the cwd."""
+    if err.errno not in (errno.EACCES, errno.EPERM):
+        return False
+    try:
+        if os.lstat(f"{view}/cwd").st_uid != me:
+            return True
+    except OSError:
+        return False
+    theirs, mine = cap_set(f"{view}/status", "CapPrm"), cap_set("/proc/self/status", "CapEff")
+    return theirs is not None and mine is not None and theirs & ~mine != 0
+
+
 def users(proc, real):
     """(pid of a process of this user with its cwd or an open file at or below `real`, else None; how many of this
     user's processes could not be inspected). Every process, every view, its cwd and every fd are read, even after a
     holder is found: an unknown anywhere still counts (xreview #631 r2, r3). `real` None reads the table for unknowns
     only. A process that ended since the listing is skipped. A process whose <proc>/<pid> is not this user's (another
-    user's, or a non-dumpable one, whose entries are root's) is skipped by design: it cannot be read (the stated
-    limit). Any other error on one of this user's processes is unknown, never "not in use"; the caller fails the run
+    user's), and one whose cwd the kernel refuses by design (refused_by_design: non-dumpable, or holding a capability
+    this process lacks), is skipped: it cannot be read (the stated limit); so is a view whose root, fd dir or an fd
+    is refused that way after its cwd was read. Any other error on one of this user's processes is unknown, never "not in use"; the caller fails the run
     (xreview #631 r1). An unreadable process table raises."""
     me, unknown, found = os.getuid(), 0, None
 
@@ -338,7 +609,9 @@ def users(proc, real):
                 cwd = os.readlink(f"{v}/cwd")
             except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
                 continue
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # this view only: another thread of the process may still be read (#648 r1 point 5)
                 unknown += 1
                 break
             if hit(cwd):
@@ -347,7 +620,9 @@ def users(proc, real):
                 root = os.readlink(f"{v}/root")
             except GONE:   # the view ended (its fds go with it below), or a fixture with no root: no hit
                 root = None
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the cwd read, then the view turned unreadable by design (non-dumpable, a setuid exec)
                 unknown += 1
                 break
             if root is not None and hit(root):
@@ -356,7 +631,9 @@ def users(proc, real):
                 fds = os.listdir(f"{v}/fd")
             except GONE:
                 continue
-            except OSError:
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
                 unknown += 1
                 break
             bad = False
@@ -365,7 +642,9 @@ def users(proc, real):
                     target = os.readlink(f"{v}/fd/{fd}")
                 except GONE:
                     continue
-                except OSError:
+                except OSError as e:
+                    if refused_by_design(v, me, e):
+                        break   # this view only, as above
                     unknown += 1
                     bad = True
                     break
@@ -540,8 +819,11 @@ def main():
     # to check, before this runs at all (r4): a fail line published there would be a write under the base too.
     BASE[:], RAW_BASE[:], BASE_ID[:] = [base], [raw_base], []
     for what, p in (("list file", out_path), ("stderr file", err_path)):
-        if under_base(p):
+        why = under_base(p)
+        if why == UNDER:
             return "fail", f"the {what} {field(p)} is under {fbase}: the check never writes there"
+        if why:
+            return "fail", f"the {what} {field(p)}: {why}: the check never writes there"
     # the base as given, walked by the kernel FIRST: realpath folds "file/.." and "<dir it cannot search>/.." by text,
     # so a spelling the kernel refuses would read as the dir it folds to, or as an absent base (xreview #631 r4, r5).
     # Only absence of both is ok; a stat refused (EACCES, ELOOP, ENOTDIR …) is unknown (xreview #602 r1).
@@ -732,6 +1014,19 @@ def main():
                     f"uncommitted, unpushed or untracked work before removing it")
 
 
+def mount_check(base, d):
+    """The wrapper's checks-dir guard: exit 0 and print nothing when `d` (resolved) is not the base through another
+    mount, else exit 1 and print why (an unreadable table too); any other failure is a non-zero exit, refused."""
+    BASE[:] = [os.path.realpath(base)]
+    why = mount_alias(os.path.realpath(d))
+    if why:
+        print(why)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--mount-check"] and len(sys.argv) == 4:
+        sys.exit(mount_check(sys.argv[2], sys.argv[3]))
     st, fact = main()
     print(f"{st}\t{fact}")

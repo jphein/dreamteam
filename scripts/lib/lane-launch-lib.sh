@@ -111,12 +111,21 @@ lane_settings() {
 #  - a startup race: the lane's first pane starts before this write, so a teammate split before it finishes misses it;
 #  - tmux without the exact =name target (older than the documented syntax) fails the write: one note, nothing set;
 #    existing panes are never updated, and a pane's own env or a later session-env change can supersede the value;
-#  - a caller with set -x traces the read value and the set-environment argv (a listed placeholder only: an unlisted
-#    value is traced in the v= assignment, before it is refused);
+#  - the set-environment argv holds the listed placeholder while it runs (visible in ps), as at launch;
 #  - the env file is sourced a second time here (the pane sources it too): a file that is not idempotent can give a
 #    different value or repeat side effects; it is trusted shell, not sandboxed (it can redefine printf, set traps, or
 #    leave descendants that hold the capture pipe past the time box).
-# 0 set, or nothing to set · 1 set-environment failed or timed out (one stderr note). launch() never takes its status.
+# The target is '=<name>:' (relaunch r2, probed on tmux 3.6): without the colon tmux reads '=a.1' as session a, pane 1,
+# and set-environment there writes into session a with exit 0; with it, only a session of exactly that name matches
+# (tmux never names one with a dot, so a dotted lane name gets the note and nothing is set).
+# xtrace is off inside the helper (relaunch r2, finding 2) and restored after: a caller's set -x, or an exported
+# xtrace, never traces the value, listed or not; the env file's child shell and every command it starts run after it.
+# LANE_SESSION_KEY_RESULT (for a caller that must tell why; launch() ignores it): none (the env file sets no key, or
+# could not be read) · multiline · unlisted · set-failed · set · verified · readback-failed. With
+# LANE_SESSION_KEY_READBACK=1 the session env is read back after the set and compared, in memory, with the value just
+# set: verified on an exact match, else readback-failed, one note and status 1. The value never leaves the helper.
+# 0 set, or nothing to set · 1 set-environment failed or timed out, or the read-back did not match (one stderr note).
+# launch() never takes its status.
 lane_placeholder_listed() {   # lane_placeholder_listed <value> <secs>: 0 when its sha256 is on the host's allowlist
   local f="${LANE_PLACEHOLDER_LIST:-${XDG_CONFIG_HOME:-$HOME/.config}/dreamteam/placeholder-keys.sha256}"
   printf '%s' "$1" | timeout --kill-after=1 "$2" python3 -I -c 'import hashlib, os, stat, sys
@@ -147,7 +156,15 @@ for line in b.split(b"\n"):
 sys.exit(1)' "$f" 2>/dev/null
 }
 lane_session_key() {
-  local v rs="${LANE_ENV_READ_SECS:-10}" ts="${LANE_TMUX_SECS:-10}"
+  local _lsk_x=0 _lsk_r=0
+  case $- in *x*) _lsk_x=1; { set +x; } 2>/dev/null ;; esac
+  _lane_session_key "$@" || _lsk_r=$?
+  [ "$_lsk_x" = 0 ] || set -x
+  return "$_lsk_r"
+}
+_lane_session_key() {   # the body; only lane_session_key calls it, with xtrace off
+  local v got rs="${LANE_ENV_READ_SECS:-10}" ts="${LANE_TMUX_SECS:-10}"
+  LANE_SESSION_KEY_RESULT=none
   [[ "$rs" =~ ^[1-9][0-9]{0,3}$ ]] || rs=10
   [[ "$ts" =~ ^[1-9][0-9]{0,3}$ ]] || ts=10
   v=$(env -u ANTHROPIC_API_KEY timeout --kill-after=1 "$rs" \
@@ -156,16 +173,28 @@ lane_session_key() {
   [ -n "$v" ] || return 0
   case "$v" in
     *$'\n'*|*$'\r'*)
+      LANE_SESSION_KEY_RESULT=multiline
       echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file spans more than one line; not copied into the tmux session env" >&2
       return 0 ;;
   esac
   if ! lane_placeholder_listed "$v" "$rs"; then
+    LANE_SESSION_KEY_RESULT=unlisted
     echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY in the env file is not a listed placeholder; not copied into the tmux session env" >&2
     return 0
   fi
-  timeout --kill-after=1 "$ts" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} \
-    set-environment -t "=$1" ANTHROPIC_API_KEY "$v" 2>/dev/null && return 0
-  echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set in its tmux session env; a pane teammate there may start not logged in" >&2
+  if ! timeout --kill-after=1 "$ts" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} \
+         set-environment -t "=$1:" ANTHROPIC_API_KEY "$v" 2>/dev/null; then
+    LANE_SESSION_KEY_RESULT=set-failed
+    echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY could not be set in its tmux session env; a pane teammate there may start not logged in" >&2
+    return 1
+  fi
+  LANE_SESSION_KEY_RESULT=set
+  [ "${LANE_SESSION_KEY_READBACK:-}" = 1 ] || return 0
+  got=$(timeout --kill-after=1 "$ts" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} \
+          show-environment -t "=$1:" ANTHROPIC_API_KEY 2>/dev/null) || got=""
+  if [ "$got" = "ANTHROPIC_API_KEY=$v" ]; then LANE_SESSION_KEY_RESULT=verified; return 0; fi
+  LANE_SESSION_KEY_RESULT=readback-failed
+  echo "lane-launch-lib: lane $1: ANTHROPIC_API_KEY read back from its tmux session env is not the value just set" >&2
   return 1
 }
 
