@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# lane-tools-wrapper: gh, gmail-fetch and plan-chat on a lane host, run on the lead host through one restricted ssh key
+# (docs/LANE-TOOLS.md). Installed as symlinks ~/.local/bin/{gh,gmail-fetch,plan-chat} -> this file; the tool is the name
+# it was called by. The lead host's forced command (scripts/lane-tools-gate) alone decides what runs: this side only
+# encodes. It refuses locally only what it cannot send (an unknown tool name, no client.conf, no who variable); every
+# argument rule, file-argument forms included, lives in the gate, so the two sides cannot drift.
+#
+# Wire format: `v1 <b64> …`, one item per argv word, urlsafe base64 of its bytes (the gate's docstring). No word is ever
+# put through a shell on either side. `--as WHO` always leads: the first of ASK_WHO, GH_PACED_WHO, GMAIL_FETCH_WHO that
+# is set (the lane's name; the gate refuses a call without it, so this side refuses first, with the reason). stdin,
+# stdout, stderr and the exit status are the remote tool's (ssh passes them through).
+#
+# ~/.config/lane-tools/client.conf:  HOST=<ssh destination of the lead host>   KEY=<private key made for this only>
+# Exit: the tool's status · 126 refused here (one line on stderr) · 255 ssh itself failed.
+set -u
+tool=$(basename -- "$0")
+me="lane-tools($tool)"
+refuse() { echo "$me: refused: $1" >&2; exit 126; }
+case "$tool" in gh|gmail-fetch|plan-chat) ;; *) refuse "not a lane tool name (call this as gh, gmail-fetch or plan-chat)" ;; esac
+
+conf="$HOME/.config/lane-tools/client.conf"
+HOST="" KEY=""
+[ -r "$conf" ] || refuse "no $conf (HOST= and KEY= lines)"
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    HOST=*) HOST=${line#HOST=} ;;
+    KEY=*)  KEY=${line#KEY=} ;;
+  esac
+done < "$conf"
+[ -n "$HOST" ] && [ -n "$KEY" ] || refuse "$conf needs HOST= and KEY="
+case "$HOST" in -*) refuse "HOST must not start with -" ;; esac
+
+enc() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_'; }
+who=""
+for w in "${ASK_WHO:-}" "${GH_PACED_WHO:-}" "${GMAIL_FETCH_WHO:-}"; do [ -n "$w" ] && { who=$w; break; }; done
+[ -n "$who" ] || refuse "set ASK_WHO (or GH_PACED_WHO / GMAIL_FETCH_WHO) to this lane's name: every call names its caller"
+wire="v1 $(enc --as) $(enc "$who")"
+wire="$wire $(enc "$tool")"
+for a in "$@"; do wire="$wire $(enc "$a")"; done
+exec ssh -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -- "$HOST" "$wire"
