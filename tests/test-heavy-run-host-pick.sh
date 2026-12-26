@@ -44,7 +44,10 @@ done
 
 # 2. the load pick. The stub ssh plays the hosts: a call whose command reads the load answers STUB_LOAD_<host> ("load1
 #    cores"); a host in STUB_DOWN answers 255; any other call runs locally with that host's own HOME (so its own lock).
-#    Every call is logged with its host, so a case can tell load reads from submissions.
+#    Every call is logged with its host, so a case can tell load reads from submissions. The hosts are made up (ga gb
+#    gs) and this host's name is the stub's "tb" from here on, so no candidate is ever this host, whichever host runs
+#    the suite (r1 B2: on a gate host its own name read the real load and ran the job there).
+printf 'tb\n' > "$T/name"; export PATH="$T/hn:$PATH"
 cat > "$T/stub/ssh" <<'EOF'
 #!/usr/bin/env bash
 while [ $# -gt 0 ]; do case $1 in -o) shift 2 ;; -n|-T) shift ;; *) break ;; esac; done
@@ -66,57 +69,62 @@ pick() {   # $1 output tag, then heavy-run's own arguments; CMD writes the HOME 
 ran_on() { cat "$T/w$1" 2>/dev/null; }
 submits() { grep -vc 'loadavg' "$STUB_LOG"; }
 
-export STUB_LOAD_serialhub="40.00 8" STUB_LOAD_gpu0="9.00 8" STUB_LOAD_gpu1="1.00 8"
-pick a --hosts serialhub,gpu0,gpu1
-[ "$(cat "$T/rca")" = 0 ] && [ "$(ran_on a)" = "$T/hosts/gpu1" ] && ok "--hosts: serialhub 40/8 over, gpu0 9/8, gpu1 1/8: gpu1" \
+export STUB_LOAD_gs="40.00 8" STUB_LOAD_ga="9.00 8" STUB_LOAD_gb="1.00 8"
+pick a --hosts gs,ga,gb
+[ "$(cat "$T/rca")" = 0 ] && [ "$(ran_on a)" = "$T/hosts/gb" ] && ok "--hosts: gs 40/8 over, ga 9/8, gb 1/8: gb" \
   || bad "pick a: rc $(cat "$T/rca") on $(ran_on a): $(tr '\n' ' ' < "$T/ea")"
-grep -q 'serialhub 40.00/8 over 2x cores' "$T/ea" && grep -q 'gpu0 9.00/8' "$T/ea" && grep -q 'gpu1 1.00/8' "$T/ea" \
-  && grep -q '^heavy-run: on gpu1 ' "$T/ea" && ok "each host's load1/cores and the pick are said" || bad "pick a said: $(tr '\n' ' ' < "$T/ea")"
-HEAVY_RUN_HOSTS="serialhub gpu0 gpu1" pick b --host auto
-[ "$(ran_on b)" = "$T/hosts/gpu1" ] && ok "--host auto reads HEAVY_RUN_HOSTS the same way: gpu1" || bad "pick b on $(ran_on b): $(tr '\n' ' ' < "$T/eb")"
+grep -q 'gs 40.00/8 over 2x cores' "$T/ea" && grep -q 'ga 9.00/8' "$T/ea" && grep -q 'gb 1.00/8' "$T/ea" \
+  && grep -q '^heavy-run: on gb ' "$T/ea" && ok "each host's load1/cores and the pick are said" || bad "pick a said: $(tr '\n' ' ' < "$T/ea")"
+HEAVY_RUN_HOSTS="gs ga gb" pick b --host auto
+[ "$(ran_on b)" = "$T/hosts/gb" ] && ok "--host auto reads HEAVY_RUN_HOSTS the same way: gb" || bad "pick b on $(ran_on b): $(tr '\n' ' ' < "$T/eb")"
 
-STUB_LOAD_gpu0="17.00 8" STUB_LOAD_gpu1="20.00 8" pick c --hosts serialhub,gpu0,gpu1
+STUB_LOAD_ga="17.00 8" STUB_LOAD_gb="20.00 8" pick c --hosts gs,ga,gb
 [ "$(cat "$T/rcc")" = 75 ] && [ ! -e "$T/wc" ] && [ "$(submits)" = 0 ] && ok "every host over 2x its cores: 75, nothing submitted" \
   || bad "all over: rc $(cat "$T/rcc"), ran $(ran_on c), $(submits) submission(s)"
-grep -q 'no host can run it (.*serialhub over 2x cores (40.00/8).*gpu1 over 2x cores (20.00/8)); CMD not run' "$T/ec" \
+grep -q 'no host can run it (.*gs over 2x cores (40.00/8).*gb over 2x cores (20.00/8)); CMD not run' "$T/ec" \
   && ok "all over: each host said" || bad "all over said: $(tr '\n' ' ' < "$T/ec")"
 
-STUB_DOWN=gpu1 pick d --hosts serialhub,gpu1,gpu0
-[ "$(ran_on d)" = "$T/hosts/gpu0" ] && grep -q 'gpu1 unreachable' "$T/ed" && ok "an unreachable host is skipped and named (gpu0 picked)" \
+STUB_DOWN=gb pick d --hosts gs,gb,ga
+[ "$(ran_on d)" = "$T/hosts/ga" ] && grep -q 'gb unreachable' "$T/ed" && ok "an unreachable host is skipped and named (ga picked)" \
   || bad "unreachable: on $(ran_on d): $(tr '\n' ' ' < "$T/ed")"
 
-STUB_LOAD_gpu0="1.00 8" STUB_LOAD_gpu1="1.00 8" pick e --hosts gpu1,gpu0
-[ "$(ran_on e)" = "$T/hosts/gpu1" ] && ok "a tie: the first given (gpu1 of gpu1,gpu0)" || bad "tie gpu1,gpu0 on $(ran_on e)"
-STUB_LOAD_gpu0="1.00 8" STUB_LOAD_gpu1="1.00 8" pick e --hosts gpu0,gpu1
-[ "$(ran_on e)" = "$T/hosts/gpu0" ] && ok "a tie: the first given (gpu0 of gpu0,gpu1)" || bad "tie gpu0,gpu1 on $(ran_on e)"
+STUB_LOAD_ga="1.00 8" STUB_LOAD_gb="1.00 8" pick e --hosts gb,ga
+[ "$(ran_on e)" = "$T/hosts/gb" ] && ok "a tie: the first given (gb of gb,ga)" || bad "tie gb,ga on $(ran_on e)"
+STUB_LOAD_ga="1.00 8" STUB_LOAD_gb="1.00 8" pick e --hosts ga,gb
+[ "$(ran_on e)" = "$T/hosts/ga" ] && ok "a tie: the first given (ga of ga,gb)" || bad "tie ga,gb on $(ran_on e)"
 
-STUB_LOAD_gpu0="6.00 4" STUB_LOAD_gpu1="8.00 16" pick f --hosts gpu0,gpu1
-[ "$(ran_on f)" = "$T/hosts/gpu1" ] && ok "least loaded per core: gpu1 8/16 before gpu0 6/4" || bad "per core on $(ran_on f)"
+STUB_LOAD_ga="6.00 4" STUB_LOAD_gb="8.00 16" pick f --hosts ga,gb
+[ "$(ran_on f)" = "$T/hosts/gb" ] && ok "least loaded per core: gb 8/16 before ga 6/4" || bad "per core on $(ran_on f)"
 
-STUB_LOAD_gpu0="40.00 8" pick g --host gpu0
-[ "$(ran_on g)" = "$T/hosts/gpu0" ] && ! grep -q loadavg "$STUB_LOG" && ok "--host NAME: no load read, runs there even when loaded" \
+STUB_LOAD_ga="16.00 8" pick x --hosts ga
+[ "$(cat "$T/rcx")" = 0 ] && [ "$(ran_on x)" = "$T/hosts/ga" ] && ok "exactly 2x its cores (16.00/8) is not over: runs" || bad "2x: rc $(cat "$T/rcx") $(tr '\n' ' ' < "$T/ex")"
+STUB_LOAD_ga="16.01 8" pick y --hosts ga
+[ "$(cat "$T/rcy")" = 75 ] && [ ! -e "$T/wy" ] && ok "just over 2x (16.01/8): 75, CMD not run" || bad "over 2x: rc $(cat "$T/rcy")"
+
+STUB_LOAD_ga="40.00 8" pick g --host ga
+[ "$(ran_on g)" = "$T/hosts/ga" ] && ! grep -q loadavg "$STUB_LOG" && ok "--host NAME: no load read, runs there even when loaded" \
   || bad "--host NAME: on $(ran_on g), log $(tr '\n' ';' < "$STUB_LOG")"
 
 # 3. --host forwards the slot settings (12-26: resubmits to gpu1 ran under its default 2, their environ had no
 #    HEAVY_RUN_HOST_SLOTS). The stub drops them as ssh does; the job reads its own holder line on the far side.
-ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
+ME=tb   # the stub hostname, on both sides of the stub ssh
 held='cat "$HOME/.cache/heavy-job.lock.holder" > "$0"'
 fwd() {   # $1 tag, then env assignments -> the far job's slot=1/N, and the remote command in $STUB_LOG
   local tag=$1; shift; rm -f -- "$T/f$tag"; : > "$STUB_LOG"
-  env "$@" bash "$S" --host gpu1 --wait 20 -- bash -c "$held" "$T/f$tag" 2> "$T/fe$tag"; echo $? > "$T/frc$tag"
+  env "$@" bash "$S" --host gb --wait 20 -- bash -c "$held" "$T/f$tag" 2> "$T/fe$tag"; echo $? > "$T/frc$tag"
   sed -n 's/.* slot=1\/\([0-9]*\) .*/\1/p' "$T/f$tag" 2>/dev/null
 }
 [ "$(fwd s HEAVY_RUN_SLOTS=3)" = 3 ] && grep -q 'HEAVY_RUN_SLOTS=3' "$STUB_LOG" \
   && ok "--host: HEAVY_RUN_SLOTS=3 is in the remote command and the far job counts 3 slots" || bad "--host SLOTS: $(cat "$T/fs" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
 [ "$(fwd h HEAVY_RUN_HOST_SLOTS="other=2 $ME=4")" = 4 ] && grep -q "HEAVY_RUN_HOST_SLOTS=.*$ME=4" "$STUB_LOG" \
   && ok "--host: HEAVY_RUN_HOST_SLOTS is in the remote command and the far side reads its own entry (4)" || bad "--host HOST_SLOTS: $(cat "$T/fh" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
-case $ME in gpu0|gpu1) own=4 ;; serialhub) own=2 ;; *) own=1 ;; esac   # the far side here is this host: its own default
+own=1   # tb is in no table: the far side's own default
 [ "$(fwd n)" = "$own" ] && ! grep -q 'HEAVY_RUN_SLOTS\|HEAVY_RUN_HOST_SLOTS' "$STUB_LOG" \
   && ok "--host: none set, none sent; the far side keeps its own default" || bad "--host unset: $(cat "$T/fn" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
 fwd b HEAVY_RUN_SLOTS=9 > /dev/null
 [ "$(cat "$T/frcb")" = 22 ] && [ ! -s "$T/fb" ] && ok "--host: a forwarded HEAVY_RUN_SLOTS=9 is 22 on the far side, CMD not run" || bad "--host SLOTS=9: rc $(cat "$T/frcb")"
 
-for hs in "gpu0;-x" "gpu0,a_b"; do
+for hs in "ga;-x" "ga,a_b"; do
   bash "$S" --hosts "$hs" --wait 5 -- touch "$T/ranh" 2>/dev/null; rc=$?
   [ $rc -eq 22 ] && [ ! -e "$T/ranh" ] && ok "--hosts '$hs': 22, CMD not run" || bad "--hosts '$hs': rc $rc"
 done
