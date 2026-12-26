@@ -35,9 +35,10 @@
 # The lock's descriptor is closed for everything this script starts (the body runs as `launch 8>&-`), so the lock
 # ends at the exec and nothing else ever holds it.
 #
-# A refusal prints one line on stderr and writes it to lead-launch.last (for the watchdog's line). Exit: 3 no
-# valid record · 4 a lead is already there · 5 no scope runner · 6 the directory or the env file · 75 another
-# launch holds the lock · 126 the exec did not happen.
+# A refusal prints one line on stderr, writes it to lead-launch.last (for the watchdog's line) and appends it to
+# lead-launch.log. Exit: 3 no valid record · 4 a lead is already there · 5 no scope runner · 6 the directory or the
+# env file · 7 the scope name is still loaded with no lead running in it · 75 another launch holds the lock ·
+# 126 the exec did not happen.
 # THE ENV FILE IS TRUSTED CODE (xreview #480 r1): it is sourced in this shell (it exists to export the lead's environment),
 # so whatever it does to the launcher's own state (a function named exec, readonly or unset launcher variables, traps)
 # is outside every guarantee here, the scope and the model alike. It is the same-uid file every Claude here sources;
@@ -50,6 +51,8 @@ shopt -s execfail                       # a failed exec comes back here and is r
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 # shellcheck source=lib/lead-record.sh
 . "$here/lib/lead-record.sh" || exit 2
+# shellcheck source=lib/lead-scope.sh
+. "$here/lib/lead-scope.sh" || exit 2
 STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
 ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 # The lead's model when the env file names none: docs/MODEL-POLICY.md, the Sen row (JP 12-06); tests/test-lead-watchdog.sh
@@ -57,9 +60,11 @@ ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 readonly LEAD_MODEL_DEFAULT=claude-mythos-5-1
 # The lead's agent-mail sender name (4e below). READONLY before the env file is sourced, like the model fallback.
 readonly LEAD_MAIL_FROM=sen
-refuse() {  # <exit code> <reason>
+refuse() {  # <exit code> <reason>: stderr, lead-launch.last (the watchdog's line; it clears it before typing) and
+    # lead-launch.log (kept: every refusal, so one the watchdog cleared or a person's terminal lost is still on record)
     echo "lead-launch: refused: $2" >&2
     printf '%s %s\n' "$(date +%s)" "$2" > "$STATE/lead-launch.last" 2>/dev/null
+    printf '%s exit %s%s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$([ "${FRESH:-0}" = 1 ] && echo ' (--fresh)')" "$2" >> "$STATE/lead-launch.log" 2>/dev/null
     exit "$1"
 }
 FRESH=0
@@ -82,14 +87,22 @@ exec 8>"$STATE/lead.lock" || refuse 75 "cannot open the lead lock"
 flock -w "$LOCKWAIT" 8 || { exec 8>&-; refuse 75 "the lead lock is still held after $LOCKWAIT s (the watchdog or another launch)"; }      # closed first: no child of the refusal holds it
 
 launch() {
-    local holders
+    local holders holds
     # tests only (a plain path): runs after the lock is taken, before the look
     [[ "${LEAD_LAUNCH_TEST_HOOK:-}" =~ $LR_PLAIN ]] && "$LEAD_LAUNCH_TEST_HOOK" >/dev/null 2>&1
     if holders=$(lead_id_holders "$LR_SID"); then
         refuse 4 "a lead is already there: the session id is in the command line of $(echo $holders)"
     fi
-    if [ -z "${LEAD_SCOPE_RUN+x}" ] && systemctl --user is-active --quiet "$LR_UNIT.scope" 2>/dev/null; then
-        refuse 4 "a lead is already there: its scope $LR_UNIT.scope is active"
+    # the scope name must be FREE: active, or loaded and not active (a failed scope, or a dead one a foreign process
+    # keeps), makes systemd-run fail with "already loaded" after the exec, where nothing can be logged any more
+    # (Flow d3ab3264, 2026-12-25: --fresh failed that way with no line anywhere). So it is asked here, and the refusal
+    # names the scope's state and what it holds.
+    if [ -z "${LEAD_SCOPE_RUN+x}" ] && lead_scope_held "$LR_UNIT"; then
+        holds=$(lead_scope_list)
+        if [ "$LS_ACTIVE" = active ]; then
+            refuse 4 "a lead is already there: its scope $LR_UNIT.scope is active; it holds $holds"
+        fi
+        refuse 7 "the lead's scope $LR_UNIT.scope is still loaded (${LS_ACTIVE:-unknown}) and holds $holds: systemd-run cannot make a scope of that name (lead-watchdog moves what it holds out after 2 passes, or move it by hand)"
     fi
     lead_runner || refuse 5 "$LR_ERR: the lead is never started outside its named scope"
     cd "$LR_CWD" || refuse 6 "cannot enter the recorded directory"

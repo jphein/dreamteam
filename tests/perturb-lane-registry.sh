@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # By hand, not under run.sh: one mutation per rule of scripts/lane-registry.sh and scripts/lane-relaunch.sh, applied
-# to a COPY of the tree in a scratch root; each must turn tests/test-lane-registry.sh red. A mutation whose text is
+# to a COPY of the tree in a scratch root; each must turn tests/test-lane-registry.sh (or, since Flow f6601a3e,
+# tests/test-lane-relaunch-parked-unregistered.sh) red. A mutation whose text is
 # not found prints NOT APPLIED and fails the harness.
 set -uo pipefail
 # friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
@@ -10,6 +11,9 @@ T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lanes.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
 red=0; notred=0; na=0
 copy() { rm -rf "$T/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$R/systemd" "$R/docs" "$R/hooks" "$R/skills" "$R/config.json" "$T/root/" || exit 2; }
+# the suites a mutation must turn red: the registry suite, and the --only reasons (Flow f6601a3e)
+suites() { timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1 &&
+           timeout 120 bash "$T/root/tests/test-lane-relaunch-parked-unregistered.sh" >/dev/null 2>&1; }
 m() {   # m <label> <file under the root> <old> <new>      (ONLY=<regex> runs just the labels that match)
   [ -z "${ONLY:-}" ] || [[ "$1" =~ $ONLY ]] || return 0
   copy
@@ -20,10 +24,10 @@ if t.count(o) != 1: sys.exit(3)
 open(p, "w", encoding="utf-8").write(t.replace(o, os.environ["NEW"]))
 P
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
-  if timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
+  if suites; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
 }
-copy; timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1 || { echo "control: the suite is RED on the unmutated copy"; exit 2; }
-echo "control: the suite is green on the unmutated copy"
+copy; suites || { echo "control: the suites are RED on the unmutated copy"; exit 2; }
+echo "control: the suites are green on the unmutated copy"
 G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py; P=scripts/lib/runlog_append.py
 # the registry
 m "the exe is never read (any pid is a Claude)"  $G '  x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1' '  x=/a/claude'
@@ -101,7 +105,7 @@ m "check: parked lanes count as down"            $G '      if is_parked "$n"; th
 m "check: a lane that is down is still ok"       $G '    if [ -n "$down" ]; then check_line "$NAME" fail' '    if false; then check_line "$NAME" fail'
 m "check: refused records are not said"          $G '    elif [ "$bad" -gt 0 ]; then check_line "$NAME" warn' '    elif false; then check_line "$NAME" warn'
 # the relaunch
-m "relaunch: a parked lane is started"           $L '= yes ]; then say "lane $name: parked$now"; continue; fi' '= never ]; then say "lane $name: parked$now"; continue; fi'
+m "relaunch: a parked lane is started"           $L '" = yes ]; then' '" = never ]; then'
 m "relaunch: a running lane is started again"    $L '    if bash "$REG" alive "$name"; then say "lane $name: already running"; continue; fi' ':'
 m "relaunch: a session without Claude is typed into" $L '    if tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi' ':'
 m "relaunch: another host's lane is started" $L '  [ "$(val host)" = "$HOST" ] || continue' ':'
@@ -235,6 +239,11 @@ m "run log: .prev not checked before rotation"    $P '            if prev is not
 m "run log: no lock around rotate and append"     $P '                fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)' '                pass'
 m "run log: appended in the relaunch shell"       $L '  timeout -k 1 3 python3 -I "$ROOT/scripts/lib/runlog_append.py" "$RUNLOG" "$(date '"'"'+%F %T%z'"'"') ${HOST:-?} $MODE $1" </dev/null >/dev/null 2>&1 || true; }' '  echo "$(date) ${HOST:-?} $MODE $1" >> "$RUNLOG" 2>/dev/null || true; }'
 m "as-if-down: a parked line without the now note" $L 'say "lane $name: parked$now"' 'say "lane $name: parked"'
+# Flow f6601a3e: --only says why a lane is not started (tests/test-lane-relaunch-parked-unregistered.sh)
+m "only: a parked record gives no reason"        $L 'say "lane $name: not started: lane is parked$now"' 'say "lane $name: parked$now"'
+m "only: the parked-lanes file is not asked"     $L 'if bash "$REG" parked "$ONLY" 2>/dev/null; then' 'if false; then'
+m "only: no-record reason unsaid"                $L '    say "lane $ONLY: lane has no registry record"' '    :'
+m "registry: parked ignores the parked file"     scripts/lane-registry.sh '    is_parked "$1" ;;' '    [ "${R_parked:-no}" = yes ] ;;'
 m "as-if-down: the --only no-dump line without it" $L 'none: write none)$now"' 'none: write none)"'
 m "as-if-down: a refused record without the note" $L 'says why)$(now_of "$name")"' 'says why)"'
 m "run log: a short write is not taken back"      $P 'os.ftruncate(fd, before)' 'pass'
