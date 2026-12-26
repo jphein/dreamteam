@@ -40,6 +40,8 @@ FAKE
 chmod +x "$t/gh" "$t/lgs"; printf '#!/bin/sh\necho gate >> "$T/gate-calls"\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
 printf 'src/app.py\n' > "$t/files"
 export T="$t" HEAD MERGE40 TREE DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
+# the write pacer (scripts/gh-paced.sh, Flow 8ec7b781) keeps its bucket in the temp dir, never the host's own
+export GH_PACED_STATE="$t/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT=5 GH_PACED_WHO=test
 run(){ : > "$t/calls"; rm -f "$t/lgs-args" "$t/lgs-calls" "$t/gate-calls"; out=$(bash "$M" "$@" 2>&1); rc=$?; }
 gated(){ [ -s "$t/gate-calls" ]; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }

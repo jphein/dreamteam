@@ -8,6 +8,8 @@ M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prm.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
+# the write pacer (scripts/gh-paced.sh, Flow 8ec7b781) keeps its bucket in the temp dir, never the host's own
+export GH_PACED_STATE="$t/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT=5 GH_PACED_WHO=test
 HEAD=abc1234def5678abc1234def5678abc1234def56
 cat > "$t/gh" <<'FAKE'
 #!/usr/bin/env bash

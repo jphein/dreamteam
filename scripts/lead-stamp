@@ -194,9 +194,26 @@ def check_key(k: str) -> None:
         raise Refused(f"the key {k} is not a plain 0600 file of ours: not used")
 
 
-def gh(*args: str, body_file: str | None = None):
-    cmd = [os.environ.get("GH", "gh"), "api", *args] + (["-F", f"body=@{body_file}"] if body_file else [])
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+# Every GitHub write here (the stamp's or ruling's comment POST) goes through scripts/gh-paced.sh beside this script (its
+# real path), the host-wide write bucket (Flow 8ec7b781; friction 2026-12-18 18:12: four lanes' write bursts tripped the
+# account's secondary rate limit). The pacer runs $GH for the write; reads go to $GH directly. No pacer beside the
+# script: a tool failure (exit 5) before anything is sent; the pacer's exit 75 means its bucket was not taken and nothing
+# was sent. A write may wait for its token, so it gets a longer timeout than a read.
+PACER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "gh-paced.sh")
+
+
+def gh(*args: str, body_file: str | None = None, write: bool = False):
+    tool = os.environ.get("GH", "gh")
+    tail = ["api", *args] + (["-F", f"body=@{body_file}"] if body_file else [])
+    env = None
+    if write:
+        if not (os.path.isfile(PACER) and os.access(PACER, os.X_OK)):
+            raise ToolFailed(f"no executable gh-paced.sh beside lead-stamp ({PACER}): every GitHub write here is paced; nothing sent")
+        env = {**os.environ, "GH_PACED_GH": tool}
+        tool = PACER
+    p = subprocess.run([tool, *tail], capture_output=True, text=True, timeout=1200 if write else 60, env=env)
+    if write and p.returncode == 75:
+        raise ToolFailed(f"the write pacer (gh-paced.sh) did not take its token: nothing sent, run it again ({p.stderr.strip()[:160]})")
     if p.returncode != 0:
         raise ToolFailed(f"gh api {args[-1][:60]}: rc {p.returncode}: {(p.stderr or p.stdout).strip()[:160]}")
     try:
@@ -323,7 +340,7 @@ def post(owner: str, repo: str, n: int, body: str, dry: bool) -> dict | None:
         f = os.path.join(d, "body.md")
         with open(f, "w") as fh:
             fh.write(body)
-        return gh("-X", "POST", f"repos/{owner}/{repo}/issues/{n}/comments", body_file=f)
+        return gh("-X", "POST", f"repos/{owner}/{repo}/issues/{n}/comments", body_file=f, write=True)
 
 
 def read_back(owner: str, repo: str, cid) -> str:

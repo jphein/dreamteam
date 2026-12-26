@@ -271,16 +271,29 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
+# Every GitHub write from here on (the merge, the --merged-by comment, the branch delete) goes through scripts/gh-paced.sh
+# beside this script, the host-wide write bucket (Flow 8ec7b781; friction 2026-12-18 18:12: four lanes' write bursts
+# tripped the account's secondary rate limit). The pacer runs this script's gh ($GH, the DREAMTEAM_GH seam) for the write;
+# reads go to gh directly. No pacer beside the script: NOT MERGED, exit 3, nothing sent. The pacer's exit 75 means its
+# bucket was not taken and nothing was sent.
+GHP="$(cd "$(dirname "$0")" && pwd)/gh-paced.sh"
+[ -x "$GHP" ] || { echo "NOT MERGED: no executable gh-paced.sh beside pr-merge.sh (every GitHub write here is paced): nothing sent" >&2; exit 3; }
+ghw() { GH_PACED_GH="$GH" "$GHP" "$@"; }
+
 # The verdict is the call's exit code AND merged:true in its answer: a wrapper that swallows the status must not
 # turn a refusal into a MERGED line. On a refusal gh prints the raw body on stdout and "gh: <message> (HTTP <code>)" on
 # stderr; both are kept and shown (friction row 2026-11-10 22:5x: the refusal was printed, the exit was 0).
 # stderr apart from stdout, so a warning on stderr cannot stand in front of the answer
 merr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the merge answer" >&2; exit 3; }
-mout=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
+mout=$(ghw api -X PUT "repos/$repo/pulls/$pr/merge" \
   -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>"$merr_f")
 mrc=$?
 merr=$(cat "$merr_f" 2>/dev/null); rm -f "$merr_f"
 mline=${mout%%$'\n'*}
+if [ "$mrc" -eq 75 ] && [ -z "$mout" ]; then
+  echo "NOT MERGED: the write pacer (gh-paced.sh) did not take its token for $repo#$pr: nothing sent, run it again. It said: $(printf '%s' "$merr" | tr '\n' ' ' | cut -c1-300)" >&2
+  exit 3
+fi
 if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
   echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2
   # gh names the status only on stderr ("gh: <message> (HTTP <code>)"); a refusal with both streams empty still says so
@@ -333,7 +346,7 @@ fi
 if [ -n "$MERGED_BY" ]; then
   if [ "$confirmed" != true ]; then
     echo "MERGED-BY NOT POSTED: $repo#$pr does not read merged (.merged='${confirmed:-unreadable}'); check the PR" >&2
-  elif "$GH" api -X POST "repos/$repo/issues/$pr/comments" -F "body=@$MERGED_BY" >/dev/null 2>&1; then
+  elif ghw api -X POST "repos/$repo/issues/$pr/comments" -F "body=@$MERGED_BY" >/dev/null 2>&1; then
     echo "posted $MERGED_BY on $repo#$pr"
   else
     echo "MERGED-BY NOT POSTED: the comment on $repo#$pr failed; post $MERGED_BY by hand" >&2
@@ -345,7 +358,7 @@ if [ "$DELETE" -eq 1 ]; then
   ref=$("$GH" api "repos/$repo/git/ref/heads/$branch" --jq '.object.sha' 2>/dev/null) || ref=""
   if [ "$confirmed" != true ] || [ "$ref" != "${GATED_SHA:-$headsha}" ]; then
     echo "kept branch $branch — .merged='${confirmed:-unreadable}', branch at '${ref:0:8}', expected ${GATED_SHA:-$headsha}"
-  elif "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
+  elif ghw api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
     echo "deleted branch $branch"
   else
     echo "could not delete branch $branch (already gone, or protected)"
