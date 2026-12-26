@@ -679,6 +679,15 @@ t "our left text reads as typed, the notice in the footer" bash -c '[ "$(python3
 sstart; working_pane "$T/seatpane.second"; sreal
 t "our own text left in the box: Enter alone (no text typed again), and the line says so" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: our continue was left in its box, Enter pressed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 t "…the pane looked at again before Enter, and once more for the read-back" bash -c '[ "$(grep -c "capture-pane -e -p -t %7" "$1")" = 3 ]' _ "$T/tmux.log"
+# Oracle r1 on PR 736 (medium): Enter took our text, the box is EMPTY at the read-back and the notice is still up: a
+# bounce, not "resumed" (the first look held our typed text, so a plain "the box changed" read called it resumed)
+sed 's/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m//' "$SEATFX" > "$T/seatpane.emptied"
+sstart; cp "$T/seatpane.emptied" "$T/seatpane.second"; sreal
+t "our left text, Enter taken but the notice still up over an empty box: bounced, not resumed" bash -c 'grep -q "fx-seat (seat wall: our continue was left in its box, Enter pressed, bounced: the notice is still up, next try in 30 min)" <<<"$1" && [ "$(grep -c "^tmux send-keys" "$2")" = 1 ]' _ "$(L)" "$T/tmux.log"
+: > "$T/tmux.log"; rm -f "$T/cap.count"; sreal
+t "…once per 30 min on this path too: the next run sends no key and says when it tries again" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: tried 0 min ago, next try in 30 min)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+sstart; sreal   # no second pane file: our text is still in the box after Enter, the notice up
+t "our left text still in the box after Enter, the notice up: bounced" bash -c 'grep -q "fx-seat (seat wall: our continue was left in its box, Enter pressed, bounced: the notice is still up" <<<"$1"' _ "$(L)"
 for near in 'continue (auto-resume: per-seat usage wall, a seat serves again)' 'continue (auto-resume: per-seat usage wall, a seat serves again) [07:12:03] and more' 'please continue (auto-resume: per-seat usage wall, a seat serves again) [07:12:03]'; do
   sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/$near/" "$SEATFX" > "$T/seatpane"
   sstart; working_pane "$T/seatpane.second"; sreal
