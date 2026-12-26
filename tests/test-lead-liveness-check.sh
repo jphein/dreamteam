@@ -42,12 +42,16 @@ cat > "$STUBS/tmux" <<'EOF'
 printf '%s\n' "$*" >> "$CALLS/tmux.argv"
 case "$*" in
   *list-panes*) cat "$TMUX_PANES_FILE" 2>/dev/null ;;   # "<session:win.pane> <pid>" per line, per socket file
+  *capture-pane*) cat "$PANE_SCREEN" 2>/dev/null ;;     # what the pane shows (capture-pane -p -e shaped text)
   *) : ;;
 esac
 EOF
 chmod +x "$STUBS/curl" "$STUBS/ask" "$STUBS/tmux"
 : > "$T/tmux/default"                                   # one socket (a plain file is enough for the sweep)
 printf 'spire:0.0 4242\nlanes:1.0 4343\n' > "$T/panes"
+export PANE_SCREEN="$T/screen"
+screen_empty() { printf '  ...transcript...\n──── @lead ──\n❯\n────\n  Fable 5.2\n' > "$PANE_SCREEN"; }
+screen_empty
 
 UUID=0a1b2c3d-1111-2222-3333-444455556666
 printf 'session=%s\npane=spire:0.0\ncwd=%s\n' "$UUID" "$T" > "$T/lead.session"; chmod 600 "$T/lead.session"
@@ -353,6 +357,26 @@ t "r1 #7: a directory as the heartbeat: fail" has "CHECK lead-output fail"
 t "r1 #7: its reason is named" has "heartbeat is not a regular file"
 rmdir "$HB"
 
+# ── r2 #2: the Enter is gated on what the pane shows (pane_plain.py --state), never blind ─────────────────────
+for kind in dialog draft queued dialogbelow nobox; do
+  case $kind in
+    dialog)      printf ' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Enter to confirm · Esc to cancel\n' > "$PANE_SCREEN" ;;
+    draft)       printf '──── @lead ──\n❯ a half-written answer for JP\n────\n' > "$PANE_SCREEN" ;;
+    queued)      printf '──── @lead ──\n❯ queued words\n────\n  Press up to edit queued messages\n' > "$PANE_SCREEN" ;;
+    dialogbelow) printf '──── @lead ──\n❯\n────\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Enter to confirm · Esc to cancel\n' > "$PANE_SCREEN" ;;
+    nobox)       : > "$PANE_SCREEN" ;;
+  esac
+  rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
+  t "r2 #2 $kind: no Enter is sent" test "$(count tmux.argv send-keys)" = 0
+  t "r2 #2 $kind: the pane was read first" test "$(count tmux.argv capture-pane)" -ge 1
+  t "r2 #2 $kind: the line says no Enter was sent" has "no Enter ("
+  t "r2 #2 $kind: the three channels still go" bash -c "test \"$(count curl.argv 127.0.0.1:9/speak)\" = 1 && test \"$(count ask.argv '^add ')\" = 1"
+  t "r2 #2 $kind: the words say no Enter was sent" grep -q 'No Enter was sent' "$CALLS/curl.stdin"
+done
+screen_empty
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
+t "r2 #2: an empty box and no dialog: the one Enter goes" test "$(count tmux.argv send-keys)" = 1
+t "r2 #2: ... read through capture-pane with colour kept (-e)" grep -q -- 'capture-pane -p -e' "$CALLS/tmux.argv"
 # ── the unit pair ───────────────────────────────────────────────────────────────
 S="$ROOT/systemd/dreamteam-lead-liveness-check.service"; U="$ROOT/systemd/dreamteam-lead-liveness-check.timer"
 t "service: oneshot" grep -qx 'Type=oneshot' "$S"
