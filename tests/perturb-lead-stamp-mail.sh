@@ -93,7 +93,8 @@ mutate "the quote starts at the merge word, not at its sentence" '        sent =
 mutate "the merge word must be followed by a space" 'MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?![\w/-]|\.\w)")' 'MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?=\s)")'
 mutate "a cut sentence is not said to be cut" ' " (cut: read the ruling before merging)"' ' ""'
 mutate "the oldest ruling is quoted, not the newest" '    for c in reversed(cs):' '    for c in cs:'
-mutate "an untrusted ruling is quoted" '        if str(c.get("author_association") or "").upper() not in TRUSTED:
+mutate "a collaborator's ruling is quoted" 'RULERS = {"OWNER", "MEMBER"}' 'RULERS = {"OWNER", "MEMBER", "COLLABORATOR"}'
+mutate "an untrusted ruling is quoted" '        if str(c.get("author_association") or "").upper() not in RULERS:
             continue
         lines = str(c.get("body")' '        lines = str(c.get("body")'
 echo "---"

@@ -556,5 +556,13 @@ reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 730000
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a sentence too long for the mail says it was cut (rc $rc)" '[ "$rc" = 0 ] && grep -qF "…\" (cut: read the ruling before merging)" "$T/gh/mail.log"'
 
+# the condition is read from the same authors the merge gate takes a stamp from: OWNER and MEMBER, not COLLABORATOR
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL" 7300000010 COLLABORATOR "$(printf '**Lead ruling (Sen 00:07) — MERGE at c0ffee11.**\n\nmerge at once.')"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "THE RED: a collaborator's later ruling does not replace the owner's condition (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 MEMBER "$RUL"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a member's ruling is quoted (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

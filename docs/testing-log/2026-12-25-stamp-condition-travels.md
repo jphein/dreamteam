@@ -26,7 +26,8 @@ and nothing carried it to the merge.
     `pr-merge.sh` and `DO-NOT-MERGE` are not the word.
   - The mail reads `stamped o/r#N at <sha40>: merge --gated-sha · condition (ruling <id>): "<sentence>"`.
   - A ruling with no such sentence gives ` · ruling <id>: no condition line`.
-  - With no trusted ruling, the mail is exactly as before.
+  - A ruling counts only from an OWNER or MEMBER, the authors `pr-merge.sh` takes a stamp from.
+  - With no such ruling, the mail is exactly as before.
   - The by-hand line of a failed mail (exit 6) and the dry run carry the same text.
   - An unreadable comment list refuses before anything is posted.
 
@@ -52,6 +53,10 @@ and nothing carried it to the merge.
 - The first version quoted from the word on, so "Do not merge before X" was mailed as "merge before X", "After X,
   merge" lost X, and "then merge." read as no condition. Red: 10 failed (new cases and the old ones that expected
   the shorter quote), 235 passed.
+
+- A COLLABORATOR's later ruling replaced the owner's condition. Red: 1 failed. The ruling's `lead-ruling: v1`
+  signature is not required: it can only be rebuilt for a ruling that cites a canonical verdict comment, so
+  requiring it would drop the condition of any other ruling.
 
 ## Not covered
 

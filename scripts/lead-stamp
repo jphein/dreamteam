@@ -403,12 +403,13 @@ def mail_line(target: str, sha: str, cond: str = "") -> str:
 MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?![\w/-]|\.\w)")   # never "MERGE": that is a verdict ("r2 MERGE (rounds 2)")
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 COND_MAX = 400
+RULERS = {"OWNER", "MEMBER"}   # the authors pr-merge.sh takes a stamp from: a COLLABORATOR's comment sets no condition
 
 
 def ruling_condition(cs: list[dict]) -> str:
-    """The mail's condition suffix: '' with no trusted ruling on the PR, else the newest ruling's id and its sentence."""
+    """The mail's condition suffix: '' with no ruling by one of RULERS on the PR, else the newest ruling's id and its sentence."""
     for c in reversed(cs):
-        if str(c.get("author_association") or "").upper() not in TRUSTED:
+        if str(c.get("author_association") or "").upper() not in RULERS:
             continue
         lines = str(c.get("body") or "").replace("\r", "").split("\n")
         if not _plain(lines[0]).startswith("Lead ruling (Sen"):
