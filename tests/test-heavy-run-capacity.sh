@@ -160,8 +160,9 @@ HEAVY_RUN_SMALL_CAP=2 capped --wait 10 -- sleep 3; rc=$?
 # 7. TERM to the wrapper reaches the job's whole process group
 bash "$S" --wait 10 -- bash -c "sleep 30 & echo \$! > '$T/c7'; sleep 30" & wp=$!
 waitfor "[ -s '$T/c7' ]"
-kill -TERM "$wp"; wait "$wp" 2>/dev/null
-c=$(cat "$T/c7"); waitfor "! kill -0 $c 2>/dev/null" && ok "TERM to the wrapper ends the job's tree" || bad "TERM: child $c still runs"
+t7=$SECONDS; kill -TERM "$wp"; wait "$wp" 2>/dev/null; e7=$((SECONDS - t7))
+# the job sleeps 30 s: a run that outlives TERM by that long waited for the job to end by itself (nothing passed on)
+c=$(cat "$T/c7"); waitfor "! kill -0 $c 2>/dev/null" && [ "$e7" -lt 15 ] && ok "TERM to the wrapper ends the job's tree (${e7}s)" || bad "TERM: child $c ran on, or the run took ${e7}s after TERM"
 bash "$S" --wait 0 -- true && ok "TERM: the lock is free after" || bad "TERM: lock held"
 
 # 8. the perturb bar
