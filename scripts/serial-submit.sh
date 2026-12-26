@@ -144,7 +144,7 @@ cd "$D" 2>/dev/null || { echo "REFUSED: no job dir $D"; exit 5; }
 [ -f job.sh ] || { echo "REFUSED: no job.sh in $D"; exit 5; }
 mkdir serial-submitted.lock 2>/dev/null || { echo "REFUSED: already submitted: $(cat serial-submitted 2>/dev/null)"; exit 5; }
 o=$(env -u CLAUDECODE HEAVY_RUN_MAX_HOLD="$HOLD" bash "$HR" --who "$LANE" --wait "$WAIT" --detach "$D/run.log" -- bash "$D/job.sh" 2>&1)
-u=$(grep -oE "heavy-run-$LANE-[0-9]+-[0-9]+" <<<"$o" | head -1)
+u=$(grep -oE "heavy-run-$LANE-[0-9]+-[0-9]+" <<<"$o" | sed -n 1p)
 [ -n "$u" ] || { echo "heavy-run named no unit: $(tail -1 <<<"$o")"; exit 2; }
 e=$(systemctl --user show "$u.service" -p Environment --value | grep -oE "HEAVY_RUN_MAX_HOLD=[0-9]+")
 echo "$u at $(date +%T) ${e:-HEAVY_RUN_MAX_HOLD NOT in Environment}" | tee serial-submitted'
