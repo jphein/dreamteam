@@ -125,10 +125,13 @@ mkdir -p "$T/cg3/fake/sub"; : > "$T/cg3/fake/cgroup.procs"; echo 4194998 > "$T/c
 fc; HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_CGROUP_ROOT="$T/cg3" HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- sleep 30 2> "$T/e-d3"; rc=$?
 grep -q 'hold cap: .*outlived.*pid=4194998' "$T/e-d3" && ok "d3: a process in a child cgroup of the scope is named" || bad "d3: rc $rc $(cat "$T/e-d3")"
 # dn. (low) a name is the process's command name, never its arguments (they may hold anything)
-bash -c 'sleep 300' x sk-FAKE-secret-arg & sp=$!; PIDS+=("$sp"); mkdir -p "$T/cgn/fake"; echo "$sp" > "$T/cgn/fake/cgroup.procs"
+bash -c 'sleep 300; :' x sk-FAKE-secret-arg & sp=$!; PIDS+=("$sp"); mkdir -p "$T/cgn/fake"; echo "$sp" > "$T/cgn/fake/cgroup.procs"
+waitfor "tr '\0' ' ' < /proc/$sp/cmdline 2>/dev/null | grep -q sk-FAKE"   # the control: the argument IS in its command line
 fc; HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_CGROUP_ROOT="$T/cgn" HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- sleep 30 2> "$T/e-dn"
-kill -KILL "$sp" 2>/dev/null
-grep -q "outlived.*pid=$sp bash" "$T/e-dn" && ! grep -q 'sk-FAKE' "$T/e-dn" && ok "dn: named by command name (bash), its arguments never printed" || bad "dn: $(cat "$T/e-dn")"
+argseen=$(tr '\0' ' ' < "/proc/$sp/cmdline" 2>/dev/null | grep -c sk-FAKE); kill -KILL "$sp" 2>/dev/null
+if [ "$argseen" != 1 ]; then bad "dn: control: the argument is not in the process's command line (instrument blind)"
+elif grep -q "outlived.*pid=$sp bash" "$T/e-dn" && ! grep -q 'sk-FAKE' "$T/e-dn"; then ok "dn: named by command name (bash), its arguments never printed"
+else bad "dn: $(cat "$T/e-dn")"; fi
 
 # ds. a small job at its cap: the same stop, said as the small cap (two mutants were caught only by the probe)
 fc; HEAVY_RUN_SYSTEMCTL="$T/bin/fakectl2" HEAVY_RUN_CGROUP_ROOT="$T/cg" HEAVY_RUN_SMALL_CAP=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --small --wait 10 -- sleep 30 2> "$T/e-ds"; rc=$?

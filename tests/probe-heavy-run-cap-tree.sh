@@ -44,7 +44,7 @@ to=$(rec "$T/to-a"); in=$(rec "$T/in-a")
 [ $rc -eq 124 ] && ok "a: a capped heavy job with a nested timeout: 124" || bad "a: rc $rc $(cat "$T/e-a")"
 [ -n "$to" ] && [ -n "$in" ] && waitfor "gone '$to' && gone '$in'" && ok "a: the nested timeout and its child ended at the hold cap" \
   || bad "a: still running after the cap: timeout [$to] $(kill -0 "$to" 2>/dev/null && echo alive) child [$in] $(kill -0 "$in" 2>/dev/null && echo alive)"
-grep -q "hold cap: .*outlived.*scope heavy-run-job-.*pid=$to timeout 300 " "$T/e-a" && ok "a: the escaped timeout is named (pid and command)" || bad "a: escapee not named: $(cat "$T/e-a")"
+grep -q "hold cap: .*outlived.*scope heavy-run-job-.*pid=$to timeout" "$T/e-a" && ! grep -q "pid=$to timeout 300" "$T/e-a" && ok "a: the escaped timeout is named (pid and command name, not its arguments)" || bad "a: escapee not named: $(cat "$T/e-a")"
 [ $el -le 12 ] && ok "a: ended in ${el}s" || bad "a: took ${el}s"
 
 # b. the --small cap (the friction row's path): a setsid child ends at the cap too; 76 as before, said as the small cap's
@@ -58,7 +58,7 @@ HEAVY_RUN_SMALL_CAP=2 HEAVY_RUN_CAP_GRACE=2 bash "$S" --small --wait 10 -- bash 
 in=$(rec "$T/in-b")
 [ $rc -eq 76 ] && grep -q 'stopped at the --small cap' "$T/e-b" && ok "b: a capped --small job: 76, said as before" || bad "b: rc $rc $(cat "$T/e-b")"
 [ -n "$in" ] && waitfor "gone '$in'" && ok "b: its setsid child ended at the small cap" || bad "b: setsid child [$in] still runs after the small cap"
-grep -q -- "--small cap: .*outlived.*pid=$in sleep 300" "$T/e-b" && ok "b: the escapee is named under the small cap's name" || bad "b: escapee not named: $(cat "$T/e-b")"
+grep -q -- "--small cap: .*outlived.*pid=$in sleep\b" "$T/e-b" && ok "b: the escapee is named under the small cap's name" || bad "b: escapee not named: $(cat "$T/e-b")"
 [ $el -le 12 ] && ok "b: ended in ${el}s" || bad "b: took ${el}s"
 
 # c. an escapee that ignores TERM gets KILL after HEAVY_RUN_CAP_GRACE, and the KILL is said; no survivor claimed
