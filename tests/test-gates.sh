@@ -213,12 +213,15 @@ r=$(DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" DREAMTEAM_HOST_L
 # unless its session is DEAD. Dead (the lead's rule, 2026-12-25 20:24): no record of the session names a live claude
 # process AND no process holds the session's recorded transcript (<dir>/<session>.jsonl) open. Anything unknown
 # counts: a record named the old way (no session pid), or a session whose transcript was never recorded. Records are
-# named c<pid>-<epoch>-<rand> after the spawning session's own claude process (the gate's nearest claude/versions
-# ancestor; seam DREAMTEAM_SESSION_PID, "-" = none). A fresh lane has no session id in any argv: its pid still counts.
+# named c<pid>.<starttime>-<epoch>-<rand> after the spawning session's own claude process (the gate's nearest
+# claude/versions ancestor; starttime = field 22 of /proc/<pid>/stat, since a bare pid can be recycled; seam
+# DREAMTEAM_SESSION_PID = <pid> or <pid>.<starttime>, "-" = none). A fresh lane has no session id in any argv: its
+# pid still counts.
 mkdir -p "$TMP/pt/claude/versions" "$TMP/sdir"
 printf '#!/bin/sh\n# keeps its own argv (an exec would replace it); its sleep goes with it\nsleep 60 & c=$!; trap "kill $c; exit 0" TERM; wait $c\n' > "$TMP/pt/claude/versions/fake"; chmod +x "$TMP/pt/claude/versions/fake"
 "$TMP/pt/claude/versions/fake" & PF=$!                       # a fresh lane's claude process: no session id in argv
 sh -c 'exit 0' & DP=$!; wait "$DP"                           # a pid that is gone
+st_of() { local x; x=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; x=${x##*) }; set -- $x; printf '%s' "${20}"; }   # field 22
 RQ() { env PATH=/usr/bin:/bin DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" "$@"; }
 # mk <session> <pid|-> [transcript]: one started 300 MB record of <session> named after <pid>; with "transcript" the
 # session's transcript dir is recorded (as the gate does at spawn) and <session>.jsonl exists
@@ -228,22 +231,30 @@ one() { rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk "$@"; RQ outstanding 2>
 o=$(one s-p "$PF" transcript)
 [ "$o" = "0 1" ] && pass "dead-session rule, pid half: a fresh lane (no session id in argv) whose record names its live claude process counts 1 agent at 0 MB, its transcript held by nobody" || fail "pid half: [$o] (want 0 1)"
 : > "$TMP/sdir/s-h.jsonl"; sleep 60 < "$TMP/sdir/s-h.jsonl" & PH=$!; sleep 0.3
-o=$(one s-h "$DP" transcript)
+o=$(one s-h "$DP.1" transcript)
 [ "$o" = "0 1" ] && pass "dead-session rule, fd half: a session whose transcript a live process holds open counts, though its record's pid is gone" || fail "fd half: [$o] (want 0 1)"
 kill "$PH" 2>/dev/null; wait "$PH" 2>/dev/null
-o=$(one s-x "$DP" transcript)
+o=$(one s-x "$DP.1" transcript)
 [ "$o" = "0 0" ] && pass "dead-session rule: both halves negative (its record's claude pid gone, its transcript held by nobody): dead, counts nothing" || fail "both negative: [$o] (want 0 0)"
+# a bare pid can be recycled: a record whose pid now belongs to a different process (same pid, another starttime)
+# reads dead; the same pid with its own starttime reads alive
+PFS=$(st_of "$PF")
+o=$(one s-r "$PF.$(( PFS + 1 ))" transcript)
+[ -n "$PFS" ] && [ "$o" = "0 0" ] && pass "recycled pid: a record naming a live pid with another starttime (a different process now) reads dead" || fail "recycled pid: [$o] (want 0 0) starttime=[$PFS]"
+o=$(one s-r "$PF.$PFS" transcript)
+[ "$o" = "0 1" ] && pass "recycled pid: the same pid with its own starttime reads alive" || fail "own starttime: [$o] (want 0 1)"
 o=$(one s-u - transcript)
 [ "$o" = "0 1" ] && pass "unknown counts: a record named the old way (no session pid) counts though its transcript is held by nobody" || fail "unknown, old name: [$o] (want 0 1)"
-o=$(one s-n "$DP")
+o=$(one s-n "$DP.1")
 [ "$o" = "0 1" ] && pass "unknown counts: a session whose transcript was never recorded counts though its record's pid is gone" || fail "unknown, no transcript: [$o] (want 0 1)"
 kill "$PF" 2>/dev/null; wait "$PF" 2>/dev/null
-o=$(rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-p "$PF" transcript; RQ outstanding 2>&1)
+o=$(rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-p "$PF.$PFS" transcript; RQ outstanding 2>&1)   # the lane by its pid and starttime, read while it lived
 [ "$o" = "0 0" ] && pass "dead-session rule: once the lane's claude process is gone (and nothing holds its transcript), its record counts nothing" || fail "pid half after exit: [$o] (want 0 0)"
 # the name: a reservation added from inside a claude/versions process is named after that process (c<pid>-…)
-printf '#!/bin/sh\n# a claude process that spawns: records its pid, then runs the reservation add as its child\necho $$ > "$1"; shift; env PATH=/usr/bin:/bin "$@"\n' > "$TMP/pt/claude/versions/spawn"; chmod +x "$TMP/pt/claude/versions/spawn"
+printf '#!/bin/sh\n# a claude process that spawns: records its pid, then runs the reservation add as its child\necho $$ > "$1"; cat /proc/$$/stat > "$1.stat"; shift; env PATH=/usr/bin:/bin "$@"\n' > "$TMP/pt/claude/versions/spawn"; chmod +x "$TMP/pt/claude/versions/spawn"
 rm -rf "$RESV"; nm=$(env -u DREAMTEAM_SESSION_PID "$TMP/pt/claude/versions/spawn" "$TMP/spawn.pid" env DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HLOCK" bash "$RS" add 300 90 s-q morpheus 2>&1)
-case "$(basename -- "$nm")" in "c$(cat "$TMP/spawn.pid" 2>/dev/null)-"*) pass "a reservation added under a claude process is named after it (c<pid>-…)" ;; *) fail "record name: [$(basename -- "$nm")] (want c$(cat "$TMP/spawn.pid" 2>/dev/null)-…)" ;; esac
+sst=$(x=$(cat "$TMP/spawn.pid.stat" 2>/dev/null); x=${x##*) }; set -- $x; printf '%s' "${20}")
+case "$(basename -- "$nm")" in "c$(cat "$TMP/spawn.pid" 2>/dev/null).$sst-"*) [ -n "$sst" ] && pass "a reservation added under a claude process is named after it and its starttime (c<pid>.<starttime>-…)" || fail "record name: no starttime read" ;; *) fail "record name: [$(basename -- "$nm")] (want c$(cat "$TMP/spawn.pid" 2>/dev/null).$sst-…)" ;; esac
 # the gate: a tracked record of a live session does not take the last headroom twice; a dead session's started record
 # adds no agent to the cap; a live session's still does
 "$TMP/pt/claude/versions/fake" & PF=$!
@@ -255,7 +266,7 @@ rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-a "$PF" transcript
 FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=35 DREAMTEAM_RESERVATIONS="$RESV" \
   run_gate "$MEM_GATE" '{"session_id":"s-b","tool_name":"Agent","tool_input":{"prompt":"x","subagent_type":"morpheus"}}'
 [ "$GRC" -eq 2 ] && grep -qi 'cap' "$TMP/err" && pass "live session: its started (in-process) agent still counts toward the cap (35 + 1 = 36, BLOCK)" || fail "live session, cap: rc=$GRC $(head -1 "$TMP/err")"
-rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-d "$DP" transcript
+rm -rf "$RESV" "$(dirname "$RESV")/sessions"; mk s-d "$DP.1" transcript
 FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=35 DREAMTEAM_RESERVATIONS="$RESV" \
   run_gate "$MEM_GATE" '{"session_id":"s-b","tool_name":"Agent","tool_input":{"prompt":"x","subagent_type":"morpheus"}}'
 [ "$GRC" -eq 0 ] && pass "dead session: its started record adds no agent to the cap (35 live + 0 = 35 < 36, gate admits)" || fail "dead session, cap: rc=$GRC $(head -1 "$TMP/err")"
