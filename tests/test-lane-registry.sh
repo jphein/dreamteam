@@ -30,7 +30,8 @@ box() { local a s; for a in "$@"; do case "$a" in
           %[0-9]*) cat "$ST/pane/$a" 2>/dev/null; return;; esac; done; }
 case "$1" in
   has-session) [ -e "$ST/sess/$(tgt "$@")" ] ;;
-  list-panes)  n=$(tgt "$@"); [ -e "$ST/sess/$n" ] && cat "$ST/sess/$n" ;;
+  list-panes)  case " $* " in *" -a "*) cat "$ST"/sess/* "$ST"/panepid/* 2>/dev/null; exit 0 ;; esac    # -a: every pane of the server
+               n=$(tgt "$@"); [ -e "$ST/sess/$n" ] && cat "$ST/sess/$n" ;;
   new-session) [ ! -e "$ST/new.fail" ] || exit 1
                all=" $* "
                while [ "$#" -gt 0 ]; do [ "$1" = -s ] && { n=$2; break; }; shift; done
@@ -57,7 +58,15 @@ case "$1" in
                               else printf '%s\n' "$(cat "$ST/typed/$n")" >> "$ST/submitted.$n"; : > "$ST/typed/$n"; fi ;;
                esac ;;
   display)     case " $* " in
-                 *pane_pid*) for a in "$@"; do case "$a" in =*) cat "$ST/panepid/${a#=}" 2>/dev/null; exit $?;; esac; done; exit 1 ;;   # the pid of ONE named pane (=session:w.p), or no such pane
+                 *pane_pid*) # ONE named pane (=session:w.p, a file in $ST/panepid holding its pid), its format filled in. As tmux 3.6
+                             # does (measured 2026-12-26 on a private server): a missing window or pane index is answered, rc 0, with
+                             # ANOTHER pane of that session (here its first listed one); a missing session with empty fields, rc 0
+                             t=""; for a in "$@"; do case "$a" in =*) t=${a#=};; esac; done; [ -n "$t" ] || exit 1
+                             s=${t%%:*}; f="$ST/panepid/$t"
+                             [ -e "$f" ] || f=$(ls -d "$ST/panepid/$s":* 2>/dev/null | LC_ALL=C sort | head -n 1)
+                             if [ -n "$f" ] && [ -e "$f" ]; then ad=${f##*/}; pp=$(cat "$f"); elif [ -e "$ST/sess/$s" ]; then ad="$s:0.0"; pp=$(head -n 1 "$ST/sess/$s"); else ad=":."; pp=""; fi
+                             w=${ad#*:}; o=${*: -1}; o=${o//'#{session_name}'/${ad%%:*}}; o=${o//'#{window_index}'/${w%%.*}}; o=${o//'#{pane_index}'/${ad##*.}}; o=${o//'#{pane_pid}'/$pp}
+                             printf '%s\n' "$o" ;;
                  *) [ -s "$ST/display" ] && cat "$ST/display" ;;
                esac ;;
   *) exit 1 ;;
@@ -74,7 +83,7 @@ chmod +x "$T/bin/tmux" "$T/bin/ps"
 
 proj() { printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g'; }   # Claude Code's project dir name for a directory
 fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SID4 was made somewhere else
-  rm -rf "$T/st" "$T/lanes" "$T/projects" "$T/checks" "$T/parked" "$T/cfg.json"; mkdir -p "$T/st/sess" "$T/projects/-elsewhere" "$T/checks" "$T/work/a" "$T/work/b"
+  rm -rf "$T/st" "$T/lanes" "$T/projects" "$T/checks" "$T/parked" "$T/cfg.json" "$T/sess"; mkdir -p "$T/st/sess" "$T/projects/-elsewhere" "$T/checks" "$T/work/a" "$T/work/b"
   : > "$T/st/log"; : > "$T/st/ps"; : > "$T/parked"
   for d in a b; do mkdir -p "$T/projects/$(proj "$T/work/$d")"; trx "$T/work/$d" > "$T/projects/$(proj "$T/work/$d")/$SID1.jsonl"; trx "$T/work/$d" > "$T/projects/$(proj "$T/work/$d")/$SID2.jsonl"; done
   trx /elsewhere > "$T/projects/-elsewhere/$SID4.jsonl"
@@ -83,7 +92,7 @@ fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SI
 trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
 E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER -u CLAUDE_CODE_ENTRYPOINT -u DREAMTEAM_LANE_HOOK_SELF -u DREAMTEAM_LANE_PROC_ROOT "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "DREAMTEAM_LANE_PROC_ROOT=$T/proc" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
-   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log")
+   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_CLAUDE_SESSIONS=$T/sess" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log")
 mkdir -p "$T/rlog"
 reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
 rel() { "${E[@]}" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
@@ -93,6 +102,11 @@ calls() { cut -f2- "$T/st/log" | grep -c -- "$1" || true; }
 exe() {   # exe <pid> <what /proc/<pid>/exe points at> [argv...]: the fake /proc entry the Claude identity is read from
   local p=$1 t=$2; shift 2; mkdir -p "$T/proc/$p"; ln -sfn -- "$t" "$T/proc/$p/exe"; [ "$#" = 0 ] || printf '%s\0' "$@" > "$T/proc/$p/cmdline"; }
 CC=/home/u/.local/share/claude/versions/2.1.345                   # how Claude Code 2.1.334+ runs: comm is the version
+sess() {  # sess <pid> <sid> [procStart in the file] [start time in /proc]: Claude Code's own sessions file for that pid (as
+          # 2.1.x writes ~/.claude/sessions/<pid>.json) and the process's start time, field 22 of the fake /proc/<pid>/stat
+  mkdir -p "$T/sess" "$T/proc/$1"
+  printf '%s (2.1.345) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$1" "${4:-424242}" > "$T/proc/$1/stat"
+  printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","entrypoint":"cli","procStart":"%s"}\n' "$1" "$2" "$T/work/a" "${3:-424242}" > "$T/sess/$1.json"; }
 running() { mkdir -p "$T/st/ready"; echo 4242 > "$T/st/sess/$1"; printf '4300 4242 bash\n4301 4300 2.1.345\n' >> "$T/st/ps"; exe 4301 "$CC" 2.1.345 --resume x; : > "$T/st/ready/$1"; }
 
 bash -n "$REG" && bash -n "$REL" && bash -n "$LAU" && bash -n "$ROOT/scripts/lib/lane-launch-lib.sh" && ok "bash -n the three scripts and the lib" || bad "bash -n"
@@ -241,7 +255,7 @@ mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 71
 hook money:1.1 "$(JH)"
 one " hook money: session 66666666 runs in money:1.1, and the recorded pane money:0.0 still holds the lane's interactive session: the record is left as it was$" \
   && ok "an interactive session in ANOTHER pane of the lane's tmux session, while the recorded pane still holds the lane: nothing written, one log line naming both panes" || bad "other pane: $(cat "$T/hook.log") / $(cat "$T/lanes/money.lane")"
-grep -q "display -p -t =money:0.0 #{pane_pid}" "$T/st/log" && ok "the recorded pane is asked of the session by its EXACT name (=money:0.0)" || bad "pane_live target: $(grep display "$T/st/log" | tail -2)"
+grep -q "display -p -t =money:0.0 .*#{pane_pid}" "$T/st/log" && ok "the recorded pane is asked of the session by its EXACT name (=money:0.0)" || bad "pane_live target: $(grep display "$T/st/log" | tail -2)"
 exe 7600 "$CC" 2.1.345 --resume x -- -p; : > "$T/hook.log"; hook money:1.1 "$(JH)"
 one " hook money: session 66666666 runs in money:1.1, and the recorded pane money:0.0 still holds the lane's interactive session: the record is left as it was$" \
   && ok "an interactive session whose prompt after -- is the word -p still holds its pane (options end at --)" || bad "-- then -p: $(cat "$T/hook.log")"
@@ -250,6 +264,11 @@ grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the r
 fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; : > "$T/hook.log"
 hook money:1.1 "$(JH)"; reg get money
 grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane is gone: the new pane and session are taken" || bad "moved (pane gone): $(cat "$T/out") $(cat "$T/hook.log")"
+#    tmux 3.6 answers a target whose window or pane index is missing with ANOTHER pane of that session, rc 0 (measured
+#    2026-12-26 on a private server): the pane it names must be the recorded one, or the recorded pane is gone
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:1.0"; printf '7600 7100 2.1.345\n' >> "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x; : > "$T/hook.log"
+hook money:1.1 "$(JH)"; reg get money
+grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane is gone and tmux answers with another pane of the session holding a Claude: the new pane and session are taken" || bad "moved (tmux answered another pane): $(cat "$T/out") $(cat "$T/hook.log")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 7100 2.1.345\n' >> "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x; : > "$T/hook.log"
 hook money:0.0 "$(JH)"; reg get money
 grep -qx "sid=$SID6" "$T/out" && [ ! -s "$T/hook.log" ] && ok "the lane's own pane, its interactive session restarted or resumed there: refreshed as before" || bad "own pane: $(cat "$T/out") $(cat "$T/hook.log")"
@@ -304,17 +323,48 @@ exe 4301 /opt/claude/versions/2.1; reg alive money; [ "$?" = 1 ] && ok "alive: a
 printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; rm -f "$T/proc/4301/exe"; reg alive money; [ "$?" = 1 ] && ok "alive: an exe that cannot be read is not a Claude (no guess from the name)" || bad "alive guessed without an exe"
 
 # 5b. friction row 2026-12-08 09:04 (lane-registry): a lane that lives in ANOTHER lane's tmux session (a pane such as
-# other:1.1) has no session of its own name; alive honours the recorded pane= first, then the session name.
-fresh; reg record guest --cwd "$T/work/a" --sid "$SID5" --pane other:1.1; mkdir -p "$T/st/panepid"
-echo 7100 > "$T/st/panepid/other:1.1"; printf '7600 7100 2.1.345\n' > "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x; : > "$T/st/log"
-reg alive guest; [ "$?" = 0 ] && ok "alive: a lane with no tmux session of its own name is alive by its recorded pane (other:1.1)" || bad "alive missed the lane in its recorded pane: $(cat "$T/err")"
-grep -q "display -p -t =other:1.1 #{pane_pid}" "$T/st/log" && ok "…the recorded pane is asked by its exact target (=other:1.1)" || bad "recorded pane target: $(grep display "$T/st/log" | tr '\n' ' ')"
-printf '7600 7100 bash\n' > "$T/st/ps"; exe 7600 /usr/bin/bash; reg alive guest; [ "$?" = 1 ] && ok "alive: the recorded pane holding only a shell is not alive" || bad "alive took a shell in the recorded pane"
-printf '7600 7100 2.1.345\n' > "$T/st/ps"; exe 7600 "$CC" 2.1.345 -p probe; reg alive guest; [ "$?" = 1 ] && ok "alive: a headless claude -p in the recorded pane is not the lane" || bad "alive took a headless run in the recorded pane"
-rm -f "$T/st/panepid/other:1.1"; printf '7600 7100 2.1.345\n' > "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x
-reg alive guest; [ "$?" = 1 ] && ok "alive: a recorded pane that no longer exists is not alive" || bad "alive on a gone pane"
-echo 7100 > "$T/st/panepid/other:1.1"; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line" 2>&1)
-case "$L" in "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, "*) ok "check: the lane in its recorded pane counts as running" ;; *) bad "check with a lane in another session's pane: $L" ;; esac
+# other:1.1) has no session of its own name. alive finds it by IDENTITY, never by a position (round 1 on PR 695): the
+# session its record names (sid=) must be the one an interactive Claude Code runs in some pane of this tmux server, as
+# that Claude's own sessions file says, with a procStart equal to the process's start time. Fixtures: the pane
+# other:1.1 is pid 7100; the Claude under it is 7600.
+g5() { fresh; reg record guest --cwd "$T/work/a" --sid "$SID5" --pane other:1.1; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/other:1.1"
+       printf '7600 7100 2.1.345\n' > "$T/st/ps"; exe 7600 "$CC" 2.1.345; sess 7600 "${1:-$SID5}"; : > "$T/st/log"; }
+g5; reg alive guest; [ "$?" = 0 ] && ok "alive: a lane with no tmux session of its own name is alive where an interactive Claude runs ITS session (sid=)" || bad "alive missed the lane by its session id: $(cat "$T/err")"
+grep -q "list-panes -a " "$T/st/log" && ! grep -q "display" "$T/st/log" && ok "…found among every pane of the server, never by asking tmux for the recorded position" || bad "how alive asked tmux: $(cut -f2- "$T/st/log" | tr '\n' ' ')"
+reg check; L=$(cat "$T/checks/lane-liveness-hosta.line" 2>&1)
+case "$L" in "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, "*) ok "check: the lane running its session in another session's pane counts as running" ;; *) bad "check with a lane in another session's pane: $L" ;; esac
+#    finding 1: ANOTHER session's Claude at the recorded position is not this lane
+g5 "$SID6"; reg alive guest; [ "$?" = 1 ] && ok "alive: an interactive Claude of ANOTHER session at the recorded pane is not the lane" || bad "alive took another session's Claude at the recorded pane"
+reg check; L=$(cat "$T/checks/lane-liveness-hosta.line" 2>&1)
+case "$L" in "CHECK lane-liveness-hosta fail · 0 of 1 registered lanes running, "*"not running: guest"*) ok "check: the dead lane whose position another session holds fails, named" ;; *) bad "check hid a dead lane behind another session's Claude: $L" ;; esac
+rel; grep -q "^lane guest: relaunched" "$T/out" && ! grep -q "already running" "$T/out" && ok "relaunch: the dead lane whose position another session holds is relaunched, not skipped as running" || bad "relaunch skipped the dead lane: $(cat "$T/out")"
+g5; reg record guest2 --cwd "$T/work/b" --sid "$SID6" --pane other:1.1; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line" 2>&1)
+case "$L" in "CHECK lane-liveness-hosta fail · 1 of 2 registered lanes running, "*"not running: guest2"*) ok "check: two records on one pane with ONE Claude count one lane running, the other named" ;; *) bad "two records, one Claude: $L" ;; esac
+g5; reg record guest --sid ""; reg alive guest; [ "$?" = 1 ] && ok "alive: a record with no session id is never alive by a pane (no identity, no answer)" || bad "alive took a record without sid"
+g5; sess 7600 "$SID5" 424242 434343; reg alive guest; [ "$?" = 1 ] && ok "alive: a sessions file whose procStart is not the process's own start time (left by another process) is not believed" || bad "alive believed a stale sessions file"
+g5; rm -f "$T/sess/7600.json"; reg alive guest; [ "$?" = 1 ] && ok "alive: an interactive Claude with no sessions file proves no session" || bad "alive without a sessions file"
+g5; printf '{"pid":7600,"sessionId":"%s","cwd":"/w","kind":"interactive","procStart":"424242"}\nx\n' "$SID5" > "$T/sess/7600.json"; reg alive guest; [ "$?" = 1 ] && ok "alive: a sessions file that is not exactly one JSON document is not believed" || bad "alive believed a damaged sessions file"
+g5; ln -sfn "$T/sess/7600.json" "$T/sess/7700.json"; printf '7700 7100 2.1.345\n' > "$T/st/ps"; exe 7700 "$CC" 2.1.345; reg alive guest; [ "$?" = 1 ] && ok "alive: a sessions file that is another pid's (a symlink, or naming another pid) is not believed" || bad "alive believed another pid's sessions file"
+g5; printf '7600 7100 bash\n' > "$T/st/ps"; exe 7600 /usr/bin/bash; reg alive guest; [ "$?" = 1 ] && ok "alive: a shell in the pane, even with a sessions file naming the lane's session, is not the lane" || bad "alive took a shell"
+g5; exe 7600 "$CC" 2.1.345 -p probe; reg alive guest; [ "$?" = 1 ] && ok "alive: a headless claude -p is not the lane, even with a sessions file naming the lane's session" || bad "alive took a headless run"
+#    the recorded position no longer matters: tmux renumbers panes, and answers a missing one with another (measured)
+g5; mv "$T/st/panepid/other:1.1" "$T/st/panepid/other:1.0"; reg alive guest; [ "$?" = 0 ] && ok "alive: the lane's Claude, its pane index shifted (other:1.0 now), is still alive" || bad "alive lost the lane after an index shift"
+g5; mv "$T/st/panepid/other:1.1" "$T/st/panepid/third:0.0"; reg alive guest; [ "$?" = 0 ] && ok "alive: the lane's session running in a pane of ANOTHER tmux session is alive (relaunch must not resume it twice)" || bad "alive lost the lane in another session"
+g5 "$SID6"; mv "$T/st/panepid/other:1.1" "$T/st/panepid/other:1.0"; reg alive guest; [ "$?" = 1 ] && ok "alive: the recorded pane gone and tmux answering another pane of that session with another session's Claude: not alive" || bad "alive took the pane tmux answered instead"
+g5; rm -f "$T/st/panepid/other:1.1"; reg alive guest; [ "$?" = 1 ] && ok "alive: the lane's process under no pane of the server (its pane gone) is not alive" || bad "alive on a gone pane"
+#    finding 2: a record of another host is never answered by this host's panes
+g5; printf 'name=guest\nhost=hostb\npane=other:1.1\ncwd=%s\nsid=%s\nmodel=\nparked=no\n' "$T/work/a" "$SID5" > "$T/lanes/guest.lane"
+reg alive guest; [ "$?" = 1 ] && ok "alive: a record of ANOTHER host is not answered by a Claude here" || bad "alive answered a foreign-host record"
+#    finding 3: the registry dir is trusted or nothing is read, alive included
+g5; chmod 0777 "$T/lanes"; reg get guest; gr=$?; reg alive guest; ar=$?; "${E[@]}" LR_TRUSTED=1 bash "$REG" alive guest >/dev/null 2>&1; er=$?; chmod 0700 "$T/lanes"
+[ "$gr$ar$er" = 111 ] && ok "alive: a registry dir others can write is not read (get refuses it too; LR_TRUSTED from the environment changes nothing)" || bad "untrusted dir: get=$gr alive=$ar env=$er"
+g5; mv "$T/lanes" "$T/lanes.real"; ln -s "$T/lanes.real" "$T/lanes"; reg alive guest; ar=$?; rm -f "$T/lanes"; mv "$T/lanes.real" "$T/lanes"
+[ "$ar" = 1 ] && ok "alive: a registry dir that is a symlink is not read" || bad "symlinked dir: alive=$ar"
+#    finding 4: a record refused AFTER its pane and sid were read never answers
+g5; printf 'extra=1\n' >> "$T/lanes/guest.lane"; reg alive guest; [ "$?" = 1 ] && ok "alive: a record refused after its pane= and sid= were parsed (an unknown key at its end) never answers" || bad "alive used a refused record"
+g5; sed -i '/^parked=/d' "$T/lanes/guest.lane"; reg alive guest; [ "$?" = 1 ] && ok "alive: a record refused at its last check (no parked=) never answers" || bad "alive used a record without parked"
+#    a lane in its own session: the session-name path answers as before, record or not
+g5 "$SID6"; running guest; reg alive guest; [ "$?" = 0 ] && ok "alive: a lane in its own tmux session is alive by the session name, as before" || bad "own session lost"
 
 # 6a. the lane's own scope (Flow cfcc5233, Sen 2026-12-11 20:40; xreview #389 r1 item 1): with LANE_RELAUNCH_SCOPE
 # on, launch() starts the pane's command as it is (no scope of its own) and then asks lane-slice.sh, the ONE creator
