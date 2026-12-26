@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
+# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
 #
 # Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.
 # REST, not GraphQL, for the reason in pr-gate.sh's header.
@@ -36,6 +36,12 @@
 #   history must show its branches (teamclaude's upstream-sync merges). Anything else, rebase included, is a usage
 #   error before any API call. The method is named in the DRY RUN and MERGED lines, which callers quote on the PR.
 #
+# --merged-by FILE (Sen 2026-12-25): after a merge, post FILE as a PR comment, only when the PR itself reads
+#   .merged true (never merge_commit_sha, which open PRs carry too). --delete-branch asks the same, and also needs
+#   the branch still at the gated head (--gated-sha, else the head merged); otherwise the branch is kept.
+#
+# Before the merge call it waits, at most 30 s, while GitHub is still computing whether the PR can merge.
+#
 # --gate-rc N --suite "<cmd>" [--ran-on HOST] (Sen 2026-12-18 13:2x, Flow c417a47f): the caller's LOCAL gate at
 #   --gated-sha passed (N must be 0) by running <cmd>, on HOST if it ran elsewhere (serialhub under heavy-run). After the
 #   merge, the commit the merge API returns gets a "local-gate" commit status through local-gate-status.sh, so a repo
@@ -60,12 +66,15 @@ GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
 
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0
+usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
+DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
+    --merged-by)     [ $# -ge 2 ] && [ -z "$MERGED_BY" ] || usage; MERGED_BY="$2"; shift 2
+                     [ -f "$MERGED_BY" ] && [ -r "$MERGED_BY" ] && [ -s "$MERGED_BY" ] \
+                       || { echo "pr-merge.sh: --merged-by needs a readable, non-empty file (got '$MERGED_BY')" >&2; usage; } ;;
     --gated-sha)     [ $# -ge 2 ] || usage; GATED_SHA="$2"; shift 2
                      # a sha, never the next flag: `--gated-sha --dry-run` must not eat --dry-run (xreview #471 r1)
                      # (any other value that is not the head just re-gates, below)
@@ -315,8 +324,28 @@ if [ "$HAS_RC" = 1 ]; then
   fi
 fi
 
+# Both of these claim the PR is merged, so both ask the PR itself, and only .merged: an open PR carries a
+# merge_commit_sha too.
+confirmed=""
+if [ -n "$MERGED_BY" ] || [ "$DELETE" -eq 1 ]; then
+  confirmed=$("$GH" api "repos/$repo/pulls/$pr" --jq '.merged' 2>/dev/null) || confirmed=""
+fi
+if [ -n "$MERGED_BY" ]; then
+  if [ "$confirmed" != true ]; then
+    echo "MERGED-BY NOT POSTED: $repo#$pr does not read merged (.merged='${confirmed:-unreadable}'); check the PR" >&2
+  elif "$GH" api -X POST "repos/$repo/issues/$pr/comments" -F "body=@$MERGED_BY" >/dev/null 2>&1; then
+    echo "posted $MERGED_BY on $repo#$pr"
+  else
+    echo "MERGED-BY NOT POSTED: the comment on $repo#$pr failed; post $MERGED_BY by hand" >&2
+  fi
+fi
+
 if [ "$DELETE" -eq 1 ]; then
-  if "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
+  # the branch goes only when the PR reads merged and the branch still is the commit that was gated
+  ref=$("$GH" api "repos/$repo/git/ref/heads/$branch" --jq '.object.sha' 2>/dev/null) || ref=""
+  if [ "$confirmed" != true ] || [ "$ref" != "${GATED_SHA:-$headsha}" ]; then
+    echo "kept branch $branch — .merged='${confirmed:-unreadable}', branch at '${ref:0:8}', expected ${GATED_SHA:-$headsha}"
+  elif "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
     echo "deleted branch $branch"
   else
     echo "could not delete branch $branch (already gone, or protected)"
