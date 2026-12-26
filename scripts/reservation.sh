@@ -341,6 +341,13 @@ PY
       [ -n "$aid" ] && sel=(--agent "$aid")
     fi
     bash "$0" "$verb" "$ses" "$typ" "${sel[@]}" >/dev/null 2>>"$log"; rc=$?
+    # a RESUMED agent: its transcript's first message carries the id of its first spawn, released at its first stop,
+    # while its resume bound another reservation to the same agent_id. The id stop is refused (2, a replay) or finds
+    # nothing (3): the reservation bound to the agent that ended is released by agent_id, never left counting.
+    if [ "$verb" = stop ] && [ "${sel[0]:-}" = --id ] && { [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; } && [ -n "$aid" ]; then
+      printf '%s stop-hook id stop rc %s for %s %s agent %s: releasing by agent_id\n' "$(date -Is)" "$rc" "$ses" "$typ" "$aid" >> "$log" || echo "reservation: cannot append to $log" >&2
+      bash "$0" stop "$ses" "$typ" --agent "$aid" >/dev/null 2>>"$log"; rc=$?
+    fi
     [ "$rc" -eq 0 ] || printf '%s %s-hook rc %s for %s %s agent %s\n' "$(date -Is)" "$verb" "$rc" "$ses" "$typ" "${aid:--}" >> "$log" || echo "reservation: cannot append to $log" >&2
     exit 0 ;;
   *) echo "usage: reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] | outstanding | live | session <session> | start <session> <type> [--agent A] | stop <session> <type> [--id ID|--agent A] | record-session <session> <dir> | start-hook | stop-hook  [--locked]" >&2; exit 2 ;;
