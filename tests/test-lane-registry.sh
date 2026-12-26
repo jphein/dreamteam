@@ -83,7 +83,8 @@ fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SI
 trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
 E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER -u CLAUDE_CODE_ENTRYPOINT -u DREAMTEAM_LANE_HOOK_SELF -u DREAMTEAM_LANE_PROC_ROOT "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "DREAMTEAM_LANE_PROC_ROOT=$T/proc" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
-   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log")
+   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log"
+   "LANE_LAUNCH_MCP=off")   # the MCP allowlist (a --settings sidecar) has its own suite, tests/test-lane-launch-mcp.sh
 mkdir -p "$T/rlog"
 reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
 rel() { "${E[@]}" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }

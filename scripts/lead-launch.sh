@@ -60,6 +60,10 @@ ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 readonly LEAD_MODEL_DEFAULT=claude-mythos-5-1
 # The lead's agent-mail sender name (4e below). READONLY before the env file is sourced, like the model fallback.
 readonly LEAD_MAIL_FROM=sen
+# The MCP/plugin allowlist (4f below, Flow 47114ed6): the same files lane-launch.sh reads; the lead's entry is "lead".
+readonly LEAD_MCP_DEFAULT="${DREAMTEAM_LANE_MCP_DEFAULT:-$here/../config/lane-mcp.json}"
+readonly LEAD_MCP_LOCAL="${DREAMTEAM_LANE_MCP:-${DREAMTEAM_LANE_REGISTRY:-$HOME/.claude/state/dreamteam/lanes}/lane-mcp.json}"
+readonly LEAD_MCP_MODE="${LEAD_LAUNCH_MCP:-on}"
 refuse() {  # <exit code> <reason>: stderr, lead-launch.last (the watchdog's line; it clears it before typing) and
     # lead-launch.log (kept: every refusal, so one the watchdog cleared or a person's terminal lost is still on record)
     echo "lead-launch: refused: $2" >&2
@@ -107,6 +111,23 @@ launch() {
     lead_runner || refuse 5 "$LR_ERR: the lead is never started outside its named scope"
     cd "$LR_CWD" || refuse 6 "cannot enter the recorded directory"
     [ -f "$ENVF" ] && [ -r "$ENVF" ] || refuse 6 "the launch-env file is not readable"
+    # 4f. the MCP/plugin allowlist (Flow 47114ed6): lib/lane_mcp.py writes $STATE/lead.settings from the fleet default and
+    #     the entry "lead" of the host-local lane-mcp.json, passed as --settings; it applies at this launch, never to a
+    #     running lead. BEFORE the env file is sourced, so nothing in it reaches this step. Unlike a lane (lane-launch.sh
+    #     starts nothing), an allowlist that cannot be applied does NOT stop the lead: its emergency paths must stay
+    #     reachable, so it starts WITHOUT --settings (every connector), said on stderr and in $STATE/lead-launch.mcp,
+    #     which the next good launch removes. LEAD_LAUNCH_MCP=off passes no --settings, said. A host with no per-lane
+    #     file gives the full set, said, the sidecar still passed (it then holds no allowlist key).
+    SETTINGS=()
+    if [ "$LEAD_MCP_MODE" = off ]; then
+        echo "lead-launch: MCP allowlist skipped (LEAD_LAUNCH_MCP=off): no --settings" >&2
+    elif mcp_say=$(python3 -I "$here/lib/lane_mcp.py" lead "$STATE/lead.settings" "$LEAD_MCP_DEFAULT" "$LEAD_MCP_LOCAL" 2>&1); then
+        rm -f "$STATE/lead-launch.mcp"; SETTINGS=(--settings "$STATE/lead.settings")
+        echo "lead-launch: $mcp_say" >&2
+    else
+        echo "lead-launch: the MCP allowlist could not be applied (${mcp_say#lane_mcp: }): the lead starts WITHOUT it (every connector); fix it before the next launch" >&2
+        printf '%s %s\n' "$(date +%s)" "${mcp_say#lane_mcp: }" > "$STATE/lead-launch.mcp" 2>/dev/null
+    fi
     unset LEAD_MODEL            # 4c: only the env file may name the lead's model, never what the pane inherited
     set +u
     # shellcheck disable=SC1090
@@ -148,10 +169,10 @@ launch() {
         read -r NEWSID < /proc/sys/kernel/random/uuid || refuse 126 "cannot draw a new session id"
         [[ "$NEWSID" =~ ^$LR_UUID$ ]] || refuse 126 "the new session id is not in the expected form"
         BRIEF="started fresh by lead-launch at $(date '+%Y-%m-%d %H:%M %Z'): read your HANDOFF first (scratch/lead/HANDOFF.md), then $WATCHES and read the mail since"
-        exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --session-id "$NEWSID" --permission-mode bypassPermissions --model "$MODEL" "$BRIEF"
+        exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --session-id "$NEWSID" --permission-mode bypassPermissions --model "$MODEL" "${SETTINGS[@]}" "$BRIEF"
         refuse 126 "the scope runner could not be started"
     fi
-    exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions --model "$MODEL" "$BRIEF"
+    exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions --model "$MODEL" "${SETTINGS[@]}" "$BRIEF"
     refuse 126 "the scope runner could not be started"
 }
 launch 8>&-
