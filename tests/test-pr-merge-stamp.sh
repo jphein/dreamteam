@@ -27,11 +27,13 @@ case "$*" in
     # page with the real jq (xreview dt#637 r1 #4), page by page under --paginate (gh applies --jq per page and prints
     # each page's answer as it goes; a page that fails exits 1 after the earlier pages were printed). Without
     # $T/cpage.1.json the plain fixture $T/comments is one page: comments split on a line of ----, all by ${ASSOC-OWNER}.
-    # COMMENTS_FROM=N serves $T/later/ from the Nth read on; COMMENTS_FAIL_FROM=N fails the Nth read and later ones.
+    # COMMENTS_FROM=N serves $T/later/ from the Nth read on; COMMENTS_FAIL_FROM=N fails the Nth read and later ones;
+    # COMMENTS_FAIL_AT=N fails the Nth read only (a one-off API error).
     n=$(( $(cat "$T/creads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/creads"
     [ -n "${MOVE_HEAD_AT-}" ] && [ "$n" -ge "$MOVE_HEAD_AT" ] && touch "$T/head-moved"   # this read moves the head (r2 #5)
     [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
     [ -n "${COMMENTS_FAIL_FROM-}" ] && [ "$n" -ge "$COMMENTS_FAIL_FROM" ] && exit 1
+    [ -n "${COMMENTS_FAIL_AT-}" ] && [ "$n" = "$COMMENTS_FAIL_AT" ] && exit 1
     d="$T"; [ -n "${COMMENTS_FROM-}" ] && [ "$n" -ge "$COMMENTS_FROM" ] && d="$T/later"
     q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
     [ -n "$q" ] || { echo "fake: the comments are read without a --jq filter" >&2; exit 1; }
@@ -57,7 +59,7 @@ case "$*" in
 esac
 FAKE
 chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
-export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
+export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_PR_READ_RETRY_S=0
 run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
@@ -286,6 +288,11 @@ printf 'sen-stamp: abc1234\n' > "$t/comments"
 COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && ok "r1 #3: comments unreadable at the second read: exit 3, no merge" || bad "r1 #3 fail [$rc $out]"
 run; [ "$rc" = 0 ] && merged && [ "$(grep -c '/issues/7/comments' "$t/calls")" = 2 ] \
   && ok "r1 #3: a merge reads the comments twice, the second after the gate" || bad "r1 #3 twice [$rc $(grep -c '/issues/7/comments' "$t/calls")]"
+# friction 2026-12-16 00:33 (claude-config#288): one comments read failed and the same read answered seconds later; a one-off
+# failure is read once more before the gate fails closed, at either read; a read that keeps failing is tried twice, never more
+COMMENTS_FAIL_AT=1 run; [ "$rc" = 0 ] && merged && grep -q "read again" <<<"$out" && ok "a one-off failure of the first comments read is read again and merges" || bad "retry first [$rc $out]"
+COMMENTS_FAIL_AT=2 run; [ "$rc" = 0 ] && merged && ok "a one-off failure of the read before the merge is read again and merges" || bad "retry second [$rc $out]"
+COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 2 ] && ok "a read that keeps failing is tried twice, then exit 3, no merge" || bad "retry bounded [$rc reads $(cat "$t/creads" 2>/dev/null)]"
 # r2 #5: a gate that deletes the stamp (as a comment deleted during a long CI gate would): the second read must see it
 printf '#!/bin/sh\n: > "$T/comments"\nexit 0\n' > "$t/gate-del"; chmod +x "$t/gate-del"
 printf 'sen-stamp: abc1234\n' > "$t/comments"; nopages
