@@ -301,7 +301,7 @@ grep -q 'REST reads and the merge are not atomic' "$M" && ok "r1 #3: the header 
 grep -q 'A new push moves the head and voids the stamp\.' "$M" && bad "r1 #6: the push claim is still unqualified" || ok "r1 #6: the push claim is qualified"
 rm -rf "$t/later"
 
-# friction 2026-12-16 00:33 (claude-config#288): one comment read failed and the same read answered seconds later. A read
+# friction 2026-12-16 00:33: one comment read failed and the same read answered seconds later. A read
 # that fails is read ONCE more before the gate fails closed; a read that keeps failing still exits 3, after two reads.
 export PR_MERGE_READ_RETRY_S=0
 printf 'scripts/vault-x.sh\n' > "$t/files"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"
@@ -313,6 +313,8 @@ COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 2 ] \
   && ok "retry: a read that keeps failing is read twice, then fails closed (exit 3)" || bad "retry bounded [$rc reads=$(cat "$t/creads" 2>/dev/null) $out]"
 COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 3 ] \
   && ok "retry: a pre-merge read that keeps failing: one retry, exit 3, no merge" || bad "retry bounded 2nd [$rc reads=$(cat "$t/creads" 2>/dev/null) $out]"
+PR_MERGE_READ_RETRY_S=99999 COMMENTS_FAIL_AT=1 run; [ "$rc" = 0 ] && merged && grep -q "read again in 3s" <<<"$out" \
+  && ok "retry: a pause that is not 0-30 whole seconds is the 3 s default, never a long stall" || bad "retry clamp [$rc $out]"
 unset PR_MERGE_READ_RETRY_S
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"

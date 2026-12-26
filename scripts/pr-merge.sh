@@ -187,7 +187,19 @@ stamp_at_head() {
   done <<< "$cm"
   return 0
 }
-stamp_at_head \
+# stamp_read: stamp_at_head, read ONCE more after a failed read (friction 2026-12-16 00:33: one read of a PR's
+# comments failed and the same read answered seconds later). Still fail-closed: a second failure is the caller's exit 3,
+# and nothing from the failed read is believed (stamp_at_head starts each read at stamped=0).
+# PR_MERGE_READ_RETRY_S: the pause before the retry, 0-30 whole seconds (default 3, also for any other value; the tests set 0).
+stamp_read() {
+  local w=${PR_MERGE_READ_RETRY_S:-3}
+  [[ $w =~ ^[0-9]{1,2}$ ]] && [ "$w" -le 30 ] || w=3   # a value that is not 0-30 whole seconds is the default, never a long stall
+  stamp_at_head && return 0
+  echo "stamp gate: the comments of $repo#$pr could not be read; read again in ${w}s" >&2
+  sleep "$w"
+  stamp_at_head
+}
+stamp_read \
   || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 if [ "$stamped" != 1 ]; then
   if [ -n "$hits" ]; then
@@ -225,7 +237,7 @@ fi
 
 # r1 #3: the stamp again, just before the merge call (or the dry run's answer): a comment deleted or edited during the
 # gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
-stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
+stamp_read || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
 [ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }
 
 if [ "$DRY" -eq 1 ]; then
