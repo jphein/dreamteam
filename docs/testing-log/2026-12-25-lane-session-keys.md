@@ -47,3 +47,13 @@ On a no-login lane host, named pane teammates spawned by two lanes started with 
 ## Not verified
 - Not run against a live tmux server: the suite uses stubs. The real tmux `show-environment -t =name VAR` form is inferred from tmux's documented target syntax and from the helper's own `set-environment -t =name`.
 - Panes that already exist keep their env: only teammates spawned after a run see the key.
+
+## Round 2 (review round 1: DO-NOT-MERGE)
+- **Blocker fixed:** the key run discarded the helper's status, and its presence read-back accepted any value already in the session. So a stale or unlisted value, a failed set, or an env file with no key read "session key set", exit 0. Now `lane_session_key` records why (`LANE_SESSION_KEY_RESULT`). With `LANE_SESSION_KEY_READBACK=1` it reads the session env back and compares it, in memory, with the value it just set. The key run says `set` only for its status 0 and `verified`; anything else is `session key NOT set: <the reason>` and exit 1.
+- **xtrace:** off inside the helper, restored after it; `bash -x` and an exported xtrace to `BASH_XTRACEFD` (children included) never carry the value. Each test has a positive control: the trace reaches the helper and resumes after it.
+- **Exact target `=<name>:`:** probed on tmux 3.6 with a private socket and fake values. Without the colon, `=a.1` is session a, pane 1, and `set-environment` there wrote into session a with exit 0. tmux never names a session with a dot (it makes `a_1`). The write and the read-back now use `=<name>:`; `launch()` shares the helper.
+- **Wording:** a parked lane in a key run says `parked: nothing set`, with `--only` too.
+- **Red** `3ad67361` (the new cases on the round-1 code): `test-lane-relaunch-session-keys.sh` 9 passed, 15 failed; `test-lane-session-key.sh` 10 FAIL, two of them on a real tmux server (`=beta.0` wrote into beta; no read-back result).
+- **At the fix:** 24/0 and 74/0, the real-tmux section included (it verifies the read-back against real `show-environment` output).
+- **Mutants:** `perturb-lane-relaunch-session-keys.sh` 23/23 red. It now mutates the lib too, and kills the three round-1 survivors: the global env read, the socket dropped from the read-back, the other-host filter. `perturb-lane-session-key.sh` 37/37 red, re-anchored, plus the colon and the read-back. 0 not applied.
+- **Not changed here:** `lane-registry.sh` `alive()` still passes `=<name>` without the colon (pre-existing; friction row filed). A key run fails safe on it: the exact write fails and the lane reads NOT set.
