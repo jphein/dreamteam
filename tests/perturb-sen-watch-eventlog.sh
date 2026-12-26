@@ -18,6 +18,11 @@ M6 world-readable log	os.O_CLOEXEC, 0o600)	os.O_CLOEXEC, 0o644)
 M7 no default dir	export SEN_WATCH_EVENTLOG_DIR="${SEN_WATCH_EVENTLOG_DIR:-$STATE/events}"	export SEN_WATCH_EVENTLOG_DIR="${SEN_WATCH_EVENTLOG_DIR:-}"
 M8 prune everything old	-name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log' \\	\\
 M9 prune never called	\neventlog_prune\n# emit_seen	\n# emit_seen
+M10 dispatch DOWN printed bare	wz-dispatch)\\n' | lineout ''; fi	wz-dispatch)\\n'; fi
+M11 python3-missing line not logged	"$m" >> "$d/$(date +%Y-%m-%d).log"	"$m" > /dev/null
+M12 prune takes directories	-maxdepth 1 -type f 	-maxdepth 1 
+M13 prune descends	-maxdepth 1 -type f	-type f
+M14 prune window ignored	-mtime +"${SEN_WATCH_EVENTLOG_DAYS:-14}"	-mtime +14
 EOF
 )
 total=0; killed=0
