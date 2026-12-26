@@ -124,7 +124,7 @@ HEAVY_RUN_MAX_HOLD=0 bash "$S" --wait 10 -- bash -c 'sleep 2; exit 3'; rc=$?
 [ $rc -eq 3 ] && ok "HEAVY_RUN_MAX_HOLD=0: no cap, CMD's status" || bad "no cap: rc $rc"
 HEAVY_RUN_MAX_HOLD=1 bash "$S" --wait 10 --who q6 -- bash -c "cat '$L.holder' > '$T/h6'; exit 5"; rc=$?
 [ $rc -eq 5 ] && ok "a short job under the cap keeps its status" || bad "short under cap: rc $rc"
-gcap=$(sed -n 's/.*HEAVY_RUN_MAX_HOLD:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
+gcap=$(sed -n 's/^ *HOLDDEF=\([0-9]*\);.*/\1/p' "$S" | head -n 1)
 [ "$gcap" = 3600 ] && ok "default hold cap 3600 s" || bad "default cap: $gcap"
 HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_MAX_HOLD=1 bash "$S" --small --wait 10 -- bash -c "cat '$T/small.holder' > '$T/h6s'; sleep 2; exit 6" 2>/dev/null; rc=$?
 [ $rc -eq 6 ] && ok "a small job has no hold cap" || bad "small capped: rc $rc"

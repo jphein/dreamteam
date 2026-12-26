@@ -641,6 +641,17 @@ These belong in every agent prompt and have prevented the failure mode when foll
 2. **`git worktree list` verification** before any edit on every turn.
 3. **No `git branch -m`, no `git checkout` of another branch, no `git worktree` commands** — only the orchestrator runs those.
 4. **STOP-and-escalate on unexpected branch state** — branches "disappearing" or HEAD shifting unexpectedly means a sibling is colliding; do not try to fix locally.
+5. **A clone goes to a path that does not exist yet** — every lane shares `~/srv/wt`, so a name one lane expects is
+   often another's. Name it for the job (`<repo>-<row8>`, `gate-<job>-<sha7>`) and check first: `[ -e "$p" ] && exit 1`;
+   never `rm -rf <path> && git clone` (a gate did that on 2026-12-02 and deleted another lane's worktree of the same
+   name; TOOLING-FRICTION 2026-12-02 10:13).
+6. **Look at a tree before deleting it** — `ls` it and `git -C <path> status`;
+   a `.git` that is a file is someone's worktree, so stop. Remove only the exact paths you created this task; a dir you `cd` into is not yours. A post-merge
+   align switched a lane's clone under a subagent's uncommitted work (2026-12-05 09:47): align only your own clone, and
+   give a subagent its own `git worktree add`, never your clone.
+
+Mechanism: none yet (2026-12-25; candidate: a PreToolUse refusal of `rm -rf` under `~/srv/wt` when the target's `.git`
+is a worktree gitdir file).
 
 > **Now backed by a hook (issue #5):** `worktree-guard.sh` (PreToolUse `Edit|Write`) fires
 > *inside* each teammate session and — **only** for a `.claude/worktrees/…` cwd — `exit 2`-blocks
@@ -703,6 +714,19 @@ merged-by comment cites the status id. A status is per sha, so a push after the
 mark leaves the new head unmarked, as it should. The first real marks: ubox0 PRs
 192 to 196, 2026-11-28 (ids 60117161628, 60119807523, 60120982592, 60121426784,
 60121555890). `tests/test-local-gate-status.sh` is its gate (a recording gh stub).
+
+**Asking for the stamp** (docs/MANAGEMENT.md section 9). An ask for the lead's merge stamp names the PR and its
+head sha, the gate line, the red step, the mutant count (applied, red, survived) and the review state. It always
+carries the scan line:
+
+```
+gitleaks: <BASE>..<HEAD> <N> commits, <FINDINGS>, rc <N>
+```
+
+The first time gitleaks runs on a host, the line also names its positive control: a planted fake key the same command
+reports. An ask without the line goes back unstamped, which costs a round trip; four did on 2026-12-25. Mechanism:
+none yet (2026-12-25). The candidate is `scripts/lead-stamp` refusing a PR with no gitleaks comment at its head
+(friction row 2026-12-25 20:45, due 12-31).
 
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs

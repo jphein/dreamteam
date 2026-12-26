@@ -163,7 +163,10 @@ while IFS= read -r name; do
   n=$((n + 1))
   cwd=$(val cwd); sid=$(val sid); model=$(val model)
   now=$(now_of "$name")
-  if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then say "lane $name: parked$now"; continue; fi
+  if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then
+    if [ -n "$ONLY" ]; then say "lane $name: not started: lane is parked$now"; else say "lane $name: parked$now"; fi   # Flow f6601a3e
+    continue
+  fi
   if [ "$DOWN" = 0 ]; then
     if bash "$REG" alive "$name"; then say "lane $name: already running"; continue; fi
     if tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi
@@ -197,8 +200,15 @@ while IFS= read -r name; do
     *) say "lane $name: relaunched (resume ${sid%%-*}), brief NOT submitted: the line is still in the input box"; rc=1 ;;
   esac
 done < <(for f in "$DIR"/*.lane; do [ -e "$f" ] || [ -L "$f" ] || continue; b=${f##*/}; printf '%s\n' "${b%.lane}"; done | LC_ALL=C sort)
-# an explicit --only that matches no lane of this host is a failure, never "no lane is registered" (xreview r3 on PR 587)
-if [ "$n" -eq 0 ] && [ -n "$ONLY" ]; then say "lane-relaunch: no lane named $ONLY is registered for $HOST: nothing done"; rc=1
+# an explicit --only that matches no lane of this host is a failure, never "no lane is registered" (xreview r3 on PR 587).
+# Flow f6601a3e: before that line, one line per reason that holds for a lane with no record here at all (a record for
+# another host is a record: it keeps the one line): the parked-lanes file names it, and it has no registry record.
+if [ "$n" -eq 0 ] && [ -n "$ONLY" ]; then
+  if [ ! -e "$DIR/$ONLY.lane" ] && [ ! -L "$DIR/$ONLY.lane" ]; then
+    if bash "$REG" parked "$ONLY" 2>/dev/null; then say "lane $ONLY: lane is parked"; fi
+    say "lane $ONLY: lane has no registry record"
+  fi
+  say "lane-relaunch: no lane named $ONLY is registered for $HOST: nothing done"; rc=1
 elif [ "$n" -eq 0 ]; then say "lane-relaunch: no lane is registered for $HOST"; fi
 [ "$DRY" = 1 ] || bash "$REG" check >/dev/null 2>&1 || true
 logline "run end (exit $rc, $n lane(s) of this host)"
