@@ -101,6 +101,14 @@ present 'FOR-AGENTS\.md. rule 29'                   "REACHING JP: points at FOR-
 present "Push now\*=push-2m"                        "REACHING JP: names the Push now choice (push-<N>m)"
 present 'why-jp hardware-key'                       "REACHING JP: names --why-jp hardware-key"
 
+# ── Shared clone paths (TOOLING-FRICTION 2026-12-02 10:13 and 2026-12-05 09:47) ────────────────────────────────────
+present '\*\*A clone goes to a path that does not exist yet\*\*'  "clones: a fresh path, checked before the clone"
+present 'never `rm -rf <path> && git clone`'                       "clones: no delete-then-clone onto a shared name"
+present '\*\*Look at a tree before deleting it\*\*'                "clones: look before deleting"
+present 'a `.git` that is a file is someone'"'"'s worktree'        "clones: a worktree gitdir file is a stop sign"
+present 'align only your own clone'                                "clones: align only your own clone"
+present 'Mechanism: none yet \(2026-12-25; candidate: a PreToolUse refusal of `rm -rf`' "clones: the rule names its mechanism state"
+
 # ── Message delivery between tool rounds (TOOLING-FRICTION 2026-11-13 13:2x and 2026-12-04 10:5x) ──────────────────
 present '^### Messages land between tool rounds'                  "delivery: the section exists"
 present 'conditions go in the spawn prompt'                        "delivery: conditions are sent before spawning, not after"
