@@ -105,14 +105,17 @@ def link(src, dst, **kw):
         raise OSError(18, "Invalid cross-device link")     # the backup dir is on another filesystem
     return real_link(src, dst, **kw)
 os.rename, os.link = rename, link
-if what == "exec-swap":                  # after the bytes were read as current, the leaf becomes a symlink
+if what in ("exec-swap", "exec-swap-file"):   # after the bytes were read as current, the leaf becomes a symlink (or another regular file)
     real_read = cd.Deployer.read_at
     def read_at(dfd, name):
         data = real_read(dfd, name)
         if name == "a.sh" and not state["done"] and isinstance(data, bytes):
             state["done"] = True
             os.rename(os.path.join(live, "hooks", "a.sh"), os.path.join(live, "hooks", "a.sh.aside"))
-            os.symlink(arg, os.path.join(live, "hooks", "a.sh"))
+            if what == "exec-swap":
+                os.symlink(arg, os.path.join(live, "hooks", "a.sh"))
+            else:                          # a regular file with other bytes: its mode must not be made executable
+                with open(os.path.join(live, "hooks", "a.sh"), "w") as f: f.write(arg + "\n")
         return data
     cd.Deployer.read_at = staticmethod(read_at)
 sys.exit(cd.main(rest))
@@ -147,8 +150,16 @@ rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.real" "$C/hooks/a.sh"; chmod 644 "$C/ho
 # the RACE: the file is read as current but not executable, then the leaf is swapped for a symlink before the mode is set
 chmod 644 "$C/hooks/a.sh"; echo t > "$TMP/chmod-race.txt"; chmod 600 "$TMP/chmod-race.txt"
 HEADSHA=$(git --git-dir="$stdir/repo.git" rev-parse refs/remotes/origin/main)
-out=$(core exec-swap "$TMP/chmod-race.txt")
-[ "$(stat -c %a "$TMP/chmod-race.txt")" = 600 ] && grep -qE "edits=[1-9]" <<< "$out" && ok "a leaf swapped for a symlink between the read and the mode change: the target's mode is untouched and it is counted" || bad "exec race: mode $(stat -c %a "$TMP/chmod-race.txt") / $out"
+rm -f "$C/hooks/c.sh"; out=$(core exec-swap "$TMP/chmod-race.txt")
+[ "$(stat -c %a "$TMP/chmod-race.txt")" = 600 ] && grep -q " edits=1 " <<< "$out" && ok "a leaf swapped for a symlink between the read and the mode change: the target's mode is untouched and it is counted" || bad "exec race: mode $(stat -c %a "$TMP/chmod-race.txt") / $out"
+rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+# the same race with a REGULAR file (friction #267.1): the bytes after the read are not the repo's, so the replacement is
+# neither made executable nor left uncounted. The earlier `appear` case left hooks/c.sh as a local edit: reset it, so the
+# count asserted is this race's alone (friction #267.2: edits=[1-9] was already true from c.sh)
+rm -f "$C/hooks/c.sh"; chmod 644 "$C/hooks/a.sh"
+out=$(core exec-swap-file "someone else's bytes")
+[ ! -x "$C/hooks/a.sh" ] && [ "$(cat "$C/hooks/a.sh")" = "someone else's bytes" ] && grep -q " edits=1 " <<< "$out" \
+  && ok "a leaf replaced by another regular file between the read and the mode change: not made executable, bytes kept, counted exactly once" || bad "regular-file race: mode $(stat -c %a "$C/hooks/a.sh") / $out"
 rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
 # tracked entries the job does not handle are never hidden behind an ok
 ln -s a.sh "$TMP/w/hooks/link.sh"; q -C "$TMP/w" add hooks/link.sh; q -C "$TMP/w" commit -m symlink; q -C "$TMP/w" push origin main
