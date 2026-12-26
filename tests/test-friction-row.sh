@@ -875,4 +875,27 @@ printf '#!/bin/sh\ncase "$1" in -d) exec %s "$@" ;; esac\necho 2026-12-01T10:00:
 bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
 [ "$rc" = 3 ] && ok "r6.3 the full shape and one byte more: 3" || bad "r6.3 suffix: rc=$rc"
 
+# 16. --dated --reason: a re-date carries its reason on the row, '; due: <date> <owner> (<reason>)' (friction row 2026-12-25 09:48)
+RDONE='| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-31 lane-a (waits on a host that sleeps) |'
+sbase; run --dated "it blocked a read" 2026-12-31 lane-a --reason 'waits on a host that sleeps'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$RDONE" ] && [ "$(puts)" = 1 ] && ok "--dated --reason: the due mark carries '(<reason>)'" || bad "dated reason: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+sbase; run --reason 'trimmed reason  ' --dated "it blocked a read" 2026-12-31 lane-a; rc=$?
+[ "$rc" = 0 ] && grep -qF 'open; due: 2026-12-31 lane-a (trimmed reason) |' "$T/fx/file" && ok "--reason before --dated works too, and is trimmed" || bad "reason first: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-31 lane-b --reason 'moved: the fix waits on review'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-31 lane-b (moved: the fix waits on review) |' ] && ok "a re-date with a reason REPLACES the plain mark (one due mark)" || bad "redate reason: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'first'; run --dated "it blocked a read" 2027-01-04 lane-a --reason 'second'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2027-01-04 lane-a (second) |' ] && ok "a reasoned mark re-dated with a new reason: replaced, the old reason gone" || bad "redate reasoned: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'why'; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'why'; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 1 ] && [ "$(grep -c 'due: 2026-12-20 lane-a (why)' "$T/fx/file")" = 1 ] && ok "the same date, owner and reason twice: refused (4)" || bad "double reason: rc=$rc puts=$(puts)"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'why'; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-20 lane-a (why); fixed: abc1234 2026-12-01 |' ] && ok "a reasoned due mark, then shipped: both kept" || bad "reason then ship: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'why'; run --closed "other tool" 'gone'; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=3 dated=1 closed=1" ] && ok "--count counts a reasoned due mark as dated" || bad "count reason: out=[$(cat "$T/out")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-x --reason 'a reason'; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c .lanes "$T/out" 2>/dev/null)" = '{"fleet":1,"lane-x":1}' ] && ok "--by-lane reads the owner of a reasoned due mark" || bad "by-lane reason: rc=$rc out=[$(cat "$T/out")]"
+for rs in '' '   ' 'a | b' $'two\nlines' 'x; fixed: abc1234 2026-12-01' 'has (paren' 'has) paren' "$(printf 'r%.0s' $(seq 201))" 'on 10.1.2.3' 'mail a@b.example'; do
+  sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason "$rs"; rc=$?
+  [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] || { bad "dated reason [${rs:0:30}]: rc=$rc err=[$(cat "$T/err")]"; continue; }
+done; ok "a --reason that is empty, blank, holds '|', a line break, a ';', a '(' or ')', is over 200 characters, or holds a private address or an e-mail: 22, no call"
+sbase; run --closed "it blocked a read" 'x' --reason 'y'; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--reason without --dated: 22, no call" || bad "reason closed: rc=$rc"
+
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
