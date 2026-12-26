@@ -46,6 +46,7 @@ export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1
 # every job runs through scripts/lane-tmp-run.sh (a private TMPDIR, ~/.cache/hr/<id>): HOME is this test's own,
 # so no run directory is made in a real home, and df is a shim saying ext4, since $T may sit on a tmpfs
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
+printf '0.10 0.10 0.10 1/100 1\n' > "$T/loadavg"; export HEAVY_RUN_LOAD_FILE="$T/loadavg"   # --host auto's load pick reads this, not the host's real load (test-heavy-run-host-pick.sh tests the pick)
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS
 L="$T/lock"; H="$T/lock.holder"
@@ -271,13 +272,16 @@ bash "$S" --probe -- touch "$T/ran14" 2>/dev/null; rc=$?
 PROBE=1 bash "$S" --wait 20 -- touch "$T/ran14b" 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && [ -e "$T/ran14b" ] && ok "PROBE in the environment is ignored" || bad "env PROBE: rc $rc"
 # 15. --host: the job runs on a lane host. A stub ssh plays the hosts: each host is a HOME under $T/hosts (so each has
-# its own default lock), a host named in STUB_DOWN answers 255, and every call is logged by host.
+# its own default lock), a host named in STUB_DOWN answers 255, and every call is logged by host. A --host auto load read
+# (the command reads the load file) is logged to STUB_LOG.load instead and answered by the host as any call is, so STUB_LOG
+# holds only the probes and submissions these routing cases pin (r1 B1: the load step's reads broke "no ssh" and "ssh
+# only to the chosen host"; the load pick itself is pinned in test-heavy-run-host-pick.sh).
 SB="$T/stub"; mkdir -p "$SB" "$T/hosts" "$T/d15"
 cat > "$SB/ssh" <<'EOF'
 #!/usr/bin/env bash
 while [ "${1:-}" = -o ]; do shift 2; done
 h=$1; shift
-echo "$h" >> "$STUB_LOG"
+case "$*" in *loadavg*) echo "$h" >> "$STUB_LOG.load" ;; *) echo "$h" >> "$STUB_LOG" ;; esac
 case " ${STUB_DOWN:-} " in *" $h "*) exit 255 ;; esac
 mkdir -p "$STUB_HOSTS/$h"
 exec env -u HEAVY_RUN_LOCK -u CLAUDECODE HOME="$STUB_HOSTS/$h" bash -c "$*"   # ssh carries no CLAUDECODE

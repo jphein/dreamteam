@@ -61,7 +61,7 @@ both() {   # $1 = env assignment list; prints "together" when two jobs overlappe
 [ "$(both HEAVY_RUN_HOST_SLOTS="other-host=2")" = apart ] && ok "a host not in the table: 1 slot" || bad "a host not in the table ran two"
 [ "$(both HEAVY_RUN_HOST_SLOTS="$ME=2" HEAVY_RUN_SLOTS=1)" = apart ] && ok "HEAVY_RUN_SLOTS overrides the table" || bad "HEAVY_RUN_SLOTS ignored"
 gdef=$(sed -n 's/.*HEAVY_RUN_HOST_SLOTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)
-[ "$gdef" = "serialhub=2 gpu0=2 gpu1=2" ] && ok "default table: serialhub=2 gpu0=2 gpu1=2" || bad "default table: $gdef"
+[ "$gdef" = "serialhub=2 gpu0=4 gpu1=4" ] && ok "default table: serialhub=2 gpu0=4 gpu1=4" || bad "default table: $gdef"
 for v in 0 9 x 2a; do
   HEAVY_RUN_SLOTS=$v bash "$S" --wait 5 -- touch "$T/ran2" 2>/dev/null; rc=$?
   [ $rc -eq 22 ] && [ ! -e "$T/ran2" ] && ok "slots '$v': 22, CMD not run" || bad "slots '$v': rc $rc"
