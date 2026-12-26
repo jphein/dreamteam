@@ -58,6 +58,9 @@ M = {
  "M40 one input pass: a bad read stands aside": (G, '[ "$INSTATUS" = one ] && [ "$INEND" = END ] || {', '{ [ "$INSTATUS" = one ] || exit 0; } || {'),
  "M41 one input pass: no END check": (G, '[ "$INSTATUS" = one ] && [ "$INEND" = END ] || {', '[ "$INSTATUS" = one ] || {'),
  "M42 cfg-many: a default over 10^7 passes": ('scripts/lib/config.sh', '[ "$((10#${line##*:}))" -le 10000000 ] ||', 'true ||'),
+ "M43 the CLI count not cut to the hook": (G, 'NAGENTS=$(count_agents "$CLI_WAIT")', 'NAGENTS=$(count_agents)'),
+ "M44 the CLI asked with no time left": ('scripts/lib.sh', '[ "$wait" = 0 ] || cli=$(timeout', 'cli=$(timeout'),
+ "M45 no reserve after the count":     (G, 'POST_COUNT_MS=1000; CLI_MIN_MS=500', 'POST_COUNT_MS=0; CLI_MIN_MS=500'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
