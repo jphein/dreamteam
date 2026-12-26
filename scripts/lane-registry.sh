@@ -46,8 +46,9 @@
 # name that is not the file's, the lead's name, a file that is not this user's or that others can write) is REFUSED
 # by every reader, named on stderr, and never acted on.
 #
-# The registry dir is trusted or nothing is read (scripts/lib/trusted_path.py, every verb but `alive`, and the
-# relaunch through the verb `trust`): the dir and EVERY directory above it must be a real directory (a symlink
+# The registry dir is trusted or nothing is read (scripts/lib/trusted_path.py, every verb, and the relaunch through
+# the verb `trust`; `alive` with a dir it cannot believe reads no record and answers by the session name alone):
+# the dir and EVERY directory above it must be a real directory (a symlink
 # anywhere refuses), this user's or root's, and writable by nobody else (sticky and the user's private group are
 # the two stated exceptions there). Whoever could rename one component could hand us another registry.
 #
@@ -66,6 +67,7 @@ PARKED_FILE="${DREAMTEAM_PARKED_LANES:-$HOME/.claude/scripts/parked-lanes.txt}"
 LEAD="${DREAMTEAM_LEAD_SESSION:-spire}"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 TRUST="$ROOT/scripts/lib/trusted_path.py"; MYUID=$(id -u)
+LR_TRUSTED=0                     # set to 1 below only when trust_dir passed in THIS run (never taken from the environment)
 PROJECTS="${DREAMTEAM_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
 SESSIONS="${DREAMTEAM_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"
 HOOKLOG="${DREAMTEAM_LANE_REGISTRY_LOG:-$HOME/.claude/state/dreamteam/lane-registry.log}"
@@ -274,7 +276,7 @@ alive() {
   # can sit there once the lane is gone (indexes shift when a sibling pane closes; tmux 3.6 even answers a missing
   # window or pane index with another pane, measured 2026-12-26). So every pane of the server is searched for an
   # interactive Claude whose own sessions file names the record's sid= (sid_of). No sid, no answer here.
-  if read_record "$1" 2>/dev/null && [ "$R_host" = "$HOST" ]; then     # another host's record is never answered here
+  if [ "$LR_TRUSTED" = 1 ] && read_record "$1" 2>/dev/null && [ "$R_host" = "$HOST" ]; then     # another host's record is never answered here
     pids=$(tm list-panes -a -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ')
     under "$pids" interactive "$R_sid" && return 0
   fi
@@ -358,9 +360,10 @@ sys.exit(0 if isinstance(l, list) and os.environ["NAME"] in l else 1)' 2>/dev/nu
 
 verb="${1:-}"; [ -n "$verb" ] || usage; shift
 case "$verb" in
-  alive|trust) ;;
-  record) [ "${1:-}" = --hook ] || trust_dir || exit 1 ;;      # the hook checks for itself: it is silent and always 0
-  *) trust_dir || exit 1 ;;
+  alive) ! trust_dir 2>/dev/null || LR_TRUSTED=1 ;;             # an untrusted dir: no record is read, the session name alone answers
+  trust) ;;
+  record) [ "${1:-}" = --hook ] || { trust_dir || exit 1; LR_TRUSTED=1; } ;;      # the hook checks for itself: it is silent and always 0
+  *) trust_dir || exit 1; LR_TRUSTED=1 ;;
 esac
 case "$verb" in
   record)
