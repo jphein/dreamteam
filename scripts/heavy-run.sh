@@ -1074,7 +1074,11 @@ if [ "$HOLDMAX" != 0 ] || [ "$SCAP" != 0 ]; then
     :   # inside its own --detach unit: that cgroup holds the job already
   elif "$SRUN" --user --scope --collect --quiet -- true > /dev/null 2>&1; then
     SCOPE="heavy-run-job-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$ns-$$.scope"
-    JOB=("$SRUN" --user --scope --collect --quiet --unit="$SCOPE" -- "${JOB[@]}")
+    # A run nested in another run's job: its scope is a sibling unit, not a child, so the outer stop would miss it.
+    # Bind it to the outer run's scope or unit (the last part of this process's cgroup): when that one stops, so does this.
+    OUTER=$(sed -n 's|^0::.*/||p' /proc/self/cgroup 2>/dev/null); BIND=()
+    case $OUTER in heavy-run-job-*.scope|heavy-run-*.service) BIND=(--property="BindsTo=$OUTER" --property="After=$OUTER") ;; esac
+    JOB=("$SRUN" --user --scope --collect --quiet "${BIND[@]}" --unit="$SCOPE" -- "${JOB[@]}")
   else
     echo "heavy-run: a capped job runs in a systemd scope of its own, and none can be made here ($(clean "$SRUN" 80) --user --scope failed): CMD not run (no fallback); a --long job or HEAVY_RUN_MAX_HOLD=0 has no cap" >&2
     jobrec 75 "$w_in" 0 "${CMD_IN[@]}"; exit 75

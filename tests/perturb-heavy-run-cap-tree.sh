@@ -41,6 +41,8 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   cp -p -- "$orig" "$S"
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
+mutant "trap stops no scope"         '; [ -z "$SCOPE" ] || "$SCTL" --user kill --signal=TERM -- "$SCOPE" 2>/dev/null'"'"' TERM INT HUP'   "' TERM INT HUP"
+mutant "nested scope not bound"     'heavy-run-job-*.scope|heavy-run-*.service) BIND=('   'no-such-outer-unit) BIND=('
 mutant "hold cap: no stop"          '  capstop "hold cap"'                             '  :'
 mutant "small cap: no stop"         '  capstop "--small cap"'                          '  :'
 mutant "job not in its scope"       'JOB=("$SRUN" --user --scope --collect --quiet --unit="$SCOPE" -- "${JOB[@]}")' ':'
