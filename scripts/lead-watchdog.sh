@@ -15,7 +15,8 @@
 # used as an id.
 #
 # WHAT IT DOES, every tick, under ONE lock held from the first look to the last key:
-#   the recorded pane has a running child                         → ok
+#   the recorded pane has a running child                         → ok (a WARN, nothing typed, when its transcript has
+#                                                                     had no new line for 45 min in 06-22: TURN AGE below)
 #   ANY process on the host carries the lead's id in its command
 #     line (any name, owner, argument form), or the lead's named
 #     scope is active, or a launch is in progress                 → warn, nothing made, nothing typed
@@ -365,6 +366,42 @@ dry_plan() {
 }
 
 typed=0
+# TURN AGE (TOOLING-FRICTION 2026-12-18 13:21): the lead took no turn for 18 h while its process stayed alive (crons
+# queued, followers ended) and this script said ok, because the process table is its instrument. So an alive pane is
+# also measured by its OUTPUT: the age of the lead's transcript ($HOME/.claude/projects/<the recorded cwd, every
+# character that is not a letter or digit as "-">/<the recorded session id>.jsonl, where Claude Code writes it). No new
+# line for LEAD_STALL_MIN minutes (default 45) inside LEAD_STALL_WINDOW (local hours, default 06-22) is a WARN and ONE
+# mail per stall (the stalled mtime is kept in $STATE/lead-stall.told; a fresh line forgets it). Nothing is typed and
+# nothing is relaunched: a live process is never disturbed from here. No transcript, a symlink, or outside the window:
+# ok, as before (it fails toward the old verdict).
+STALL_MIN=${LEAD_STALL_MIN:-45}; [[ "$STALL_MIN" =~ ^[0-9]{1,4}$ ]] || STALL_MIN=45
+STALL_WIN=${LEAD_STALL_WINDOW:-06-22}; [[ "$STALL_WIN" =~ ^[0-9]{2}-[0-9]{2}$ ]] || STALL_WIN=06-22
+STALLS="$STATE/lead-stall.told"
+stall_note() {  # prints "<minutes> <mtime>" when the alive lead's transcript is stale inside the window, else nothing
+    local tr m now h lo hi age
+    tr="$HOME/.claude/projects/${CWD//[^A-Za-z0-9]/-}/$SID.jsonl"
+    [ -f "$tr" ] && [ ! -L "$tr" ] || return 0
+    m=$(stat -c %Y -- "$tr" 2>/dev/null) && [[ "$m" =~ ^[0-9]+$ ]] || return 0
+    now=$(date +%s); h=$((10#$(date +%H))); lo=$((10#${STALL_WIN%-*})); hi=$((10#${STALL_WIN#*-}))
+    [ "$h" -ge "$lo" ] && [ "$h" -lt "$hi" ] || return 0
+    age=$(( (now - m) / 60 ))
+    if [ "$age" -lt "$STALL_MIN" ]; then [ "$DRY" = 1 ] || rm -f "$STALLS"; return 0; fi
+    printf '%s %s' "$age" "$m"
+}
+alive_ok() {  # <what makes it alive>: the ok line, or the turn-age warn (and its one mail); always ends the tick
+    local s age m since
+    s=$(stall_note)
+    [ -n "$s" ] || { line ok "$1"; exit 0; }
+    age=${s% *}; m=${s#* }; since=$(date -d "@$m" +%H:%M 2>/dev/null)
+    line warn "$1, but the lead's transcript has had no new line for $age min (since $since): alive but taking no turns; nothing typed"
+    if [ "$DRY" = 1 ]; then tell "lead ${SID:0:8} alive in $PANE but no turn for $age min (transcript since $since); look at the pane"
+    elif [ "$(cat "$STALLS" 2>/dev/null)" != "$m" ]; then
+        tell "lead ${SID:0:8} alive in $PANE but no turn for $age min (transcript since $since); look at the pane"
+        printf '%s\n' "$m" > "$STALLS"
+    fi
+    exit 0
+}
+
 act() {
     DRY_SID=""; DRY_PANE=""; DRY_CWD=""
     reconcile
@@ -393,10 +430,10 @@ act() {
     if [ "$ASIF" = 1 ] && [ "$DRY" = 1 ]; then
         dry "step 1: as if down, the recorded pane is taken as gone (session $SESSION, pane $PANE)"
     elif tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_child) && [ -n "$c" ]; then
-        [ "$DRY" = 1 ] || rm -f "$PASSES"; line ok "pane $PANE has a running child (pid $c)"; exit 0
+        [ "$DRY" = 1 ] || rm -f "$PASSES"; alive_ok "pane $PANE has a running child (pid $c)"
     elif tm has-session -t "=$SESSION" 2>/dev/null && pane_exists && c=$(pane_claude) && [ -n "$c" ]; then
         # an elif, so a dry run as if down (above) never ends here as ok: the pane is taken as gone
-        [ "$DRY" = 1 ] || rm -f "$PASSES"; line ok "pane $PANE runs a Claude as its own process (pid $c)"; exit 0
+        [ "$DRY" = 1 ] || rm -f "$PASSES"; alive_ok "pane $PANE runs a Claude as its own process (pid $c)"
     fi
 
     # 2. The lead is not in its pane. What a relaunch needs must all be there BEFORE anything is made: the
