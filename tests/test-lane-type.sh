@@ -41,6 +41,7 @@ case "$sub" in
   capture-pane)
     echo "CAPTURE $t" >> "$S/keys.log"
     [ "$fk" = capture ] && exit 1
+    [ "$fk" = hang ] && { ps -o pgid= -p $$ | tr -d ' ' > "$S/hung.tmp"; mv "$S/hung.tmp" "$S/hung"; exec /bin/sleep 20; }   # a stuck run: killed by the test
     n=$(cat "$S/enters" 2>/dev/null || echo 0); thr=$(cat "$S/threshold"); txt=$(cat "$S/text")
     box=""; [ -s "$S/box" ] && box=$txt
     [ "$mode" = lagclear ] && [ "$n" = 0 ] && box=$txt          # C-u not yet drawn: the old line still shows in the box
@@ -192,6 +193,29 @@ scenario sent 1; LANE_TYPE_LOG=/proc/no/such/dir/lane-type.log run lane1 "$TEXT"
 [ "$(rc)" = 0 ] && ok "an unwritable use log never changes the outcome (still 0)" || bad "unwritable log: rc $(rc)"
 scenario sent 99; LANE_TYPE_LOG=/proc/no/such/dir/lane-type.log run lane1 "$TEXT"
 [ "$(rc)" = 3 ] && ok "an unwritable use log never changes the outcome (still 3)" || bad "unwritable log on a stuck run: rc $(rc)"
+
+# Oracle dreamteam#745 r1 L1: a run killed by a signal logs the exit code it ends with (128 + the signal), never 0
+: > "$LOGF"; scenario sent 1 "$TEXT" hang
+( LT_STATE="$S" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" LANE_TYPE_WAIT=1 LANE_TYPE_STEP=0.5 setsid -w bash "$LT" lane1 "$TEXT" > "$TMP/out" 2> "$TMP/err"; echo $? > "$TMP/rc" ) &
+lt_bg=$!
+for _ in $(seq 1 100); do [ -s "$S/hung" ] && break; /bin/sleep 0.1; done
+if [ -s "$S/hung" ]; then
+  kill -TERM -- "-$(cat "$S/hung")" 2>/dev/null; wait "$lt_bg"
+  [ "$(rc)" = 143 ] && [ "$(wc -l < "$LOGF")" = 1 ] && [ "$(cut -f5 "$LOGF")" = 143 ] \
+    && ok "a run killed by TERM exits 143 and logs 143 (L1)" || bad "killed run: rc $(rc), log: $(cat "$LOGF")"
+else
+  kill "$lt_bg" 2>/dev/null; wait "$lt_bg"; bad "killed run: the stub never hung"
+fi
+# Oracle dreamteam#745 r1 L2: the reason is cut at 300 characters (D6)
+: > "$LOGF"; scenario sent 1; run --reason "$(printf 'r%.0s' $(seq 1 400))" lane1 "$TEXT"
+[ "$(cut -f6 "$LOGF" | tr -d '\n' | wc -c)" = 300 ] && ok "the reason is cut at 300 characters (D6)" || bad "reason cut: $(cut -f6 "$LOGF" | tr -d '\n' | wc -c)"
+# a usage error (22) before the run starts logs nothing (D11)
+: > "$LOGF"; scenario sent 1; run lane1
+[ "$(rc)" = 22 ] && [ ! -s "$LOGF" ] && ok "a usage error (22) logs nothing (D11)" || bad "usage error logged: rc $(rc): $(cat "$LOGF")"
+# LANE_TYPE_LOG= (empty) turns the log off: nothing at the default path either (D4)
+mkdir -p "$TMP/home"; : > "$LOGF"; scenario sent 1; HOME="$TMP/home" LANE_TYPE_LOG= run lane1 "$TEXT"
+[ "$(rc)" = 0 ] && [ ! -s "$LOGF" ] && [ ! -e "$TMP/home/.local/state/dreamteam/lane-type.log" ] && ok "LANE_TYPE_LOG= (empty) logs nothing (D4)" \
+  || bad "empty LANE_TYPE_LOG logged: rc $(rc): $(ls -la "$TMP/home/.local/state/dreamteam" 2>&1)"
 
 echo "lane-type: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
