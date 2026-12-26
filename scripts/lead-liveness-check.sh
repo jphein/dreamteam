@@ -211,6 +211,15 @@ enter_lead() {
         [ "$addr" = "$LR_PANE" ] && { hits=$((hits + 1)); hsock=$sock; haddr=$addr; }
     done
     [ "$hits" = 1 ] || { echo "no Enter ($hits panes named $LR_PANE)"; return; }
+    # The Enter answers nothing it has not seen (r2 #2): an unattended Enter would pick a dialog's highlighted default or
+    # send JP's unsent draft, and a lead waiting on a question for JP is exactly the lead that has gone quiet. So the pane
+    # is read first, colour kept, and the Enter goes only to an EMPTY input box with no dialog on screen.
+    local cap kind pp="$here/lib/pane_plain.py"
+    [ -r "$pp" ] || { echo "no Enter (cannot read lib/pane_plain.py)"; return; }
+    cap=$(tmux -S "$hsock" capture-pane -p -e -t "$haddr" 2>/dev/null) || { echo "no Enter (could not read the pane $haddr)"; return; }
+    kind=$(printf '%s\n' "$cap" | python3 -I "$pp" --state 2>/dev/null) || kind=none
+    [ "$kind" = empty ] || { echo "no Enter (the pane shows state ${kind:-none}: a dialog, a draft or a running turn)"; return; }
+    if printf '%s\n' "$cap" | tail -n 20 | grep -qiE 'enter to confirm|esc to cancel'; then echo "no Enter (a dialog is on the pane's screen)"; return; fi
     if tmux -S "$hsock" send-keys -t "$haddr" Enter >/dev/null 2>&1; then echo "one Enter to $haddr"; else echo "Enter to $haddr not sent"; fi
 }
 # ONE Enter per stall: its guard is written before it is tried, and a later tick reads the result from it.
