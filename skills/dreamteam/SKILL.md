@@ -464,6 +464,23 @@ who's alive, the other says what each was doing.
    if the orchestrator wrote the post-completion save (see § MemPalace Integration §
    post-completion save) — that index-card entry is what makes the team findable.
 
+### Messages land between tool rounds
+
+A message reaches an agent only between its tool calls: a teammate in a long call (a build, a mutation sweep, a deploy
+watch) reads it at its next tool round, and JP's mid-turn line reaches the lead only with the lead's next tool result.
+Measured twice: deploy conditions reached a fixer 30 min late, after both merges (TOOLING-FRICTION 2026-11-13 13:2x),
+and JP's "where is this form?" reached the lead 37 min late, after the work it would have stopped (2026-12-04 10:5x).
+So:
+- **The conditions go in the spawn prompt**, never in a message after the spawn: the order, the cleanup, the deploy
+  conditions, the scratch rules.
+- **A teammate's long wait runs in the background** (`run_in_background`, or a Monitor on its output) and the teammate
+  returns to its loop, so its mailbox drains between steps.
+- **The lead never blocks more than about 60 s in one foreground call**: a longer run goes to the background, and the
+  lead reads its queue (plan-chat, raven, teammates) at each wake.
+
+Mechanism: none yet (2026-12-25; candidate: a hook that stamps "delivered at" beside "sent at" so the lag shows in the
+transcript).
+
 ### Pane visibility — check before escalating
 
 **Before concluding an agent is stuck or ignoring SendMessage, read its pane.** A
@@ -624,6 +641,17 @@ These belong in every agent prompt and have prevented the failure mode when foll
 2. **`git worktree list` verification** before any edit on every turn.
 3. **No `git branch -m`, no `git checkout` of another branch, no `git worktree` commands** — only the orchestrator runs those.
 4. **STOP-and-escalate on unexpected branch state** — branches "disappearing" or HEAD shifting unexpectedly means a sibling is colliding; do not try to fix locally.
+5. **A clone goes to a path that does not exist yet** — every lane shares `~/srv/wt`, so a name one lane expects is
+   often another's. Name it for the job (`<repo>-<row8>`, `gate-<job>-<sha7>`) and check first: `[ -e "$p" ] && exit 1`;
+   never `rm -rf <path> && git clone` (a gate did that on 2026-12-02 and deleted another lane's worktree of the same
+   name; TOOLING-FRICTION 2026-12-02 10:13).
+6. **Look at a tree before deleting it** — `ls` it and `git -C <path> status`;
+   a `.git` that is a file is someone's worktree, so stop. Remove only the exact paths you created this task; a dir you `cd` into is not yours. A post-merge
+   align switched a lane's clone under a subagent's uncommitted work (2026-12-05 09:47): align only your own clone, and
+   give a subagent its own `git worktree add`, never your clone.
+
+Mechanism: none yet (2026-12-25; candidate: a PreToolUse refusal of `rm -rf` under `~/srv/wt` when the target's `.git`
+is a worktree gitdir file).
 
 > **Now backed by a hook (issue #5):** `worktree-guard.sh` (PreToolUse `Edit|Write`) fires
 > *inside* each teammate session and — **only** for a `.claude/worktrees/…` cwd — `exit 2`-blocks
@@ -955,7 +983,7 @@ These come from upstream garrytan/gstack (`/qa`, `/review`, `/test-audit`, `/cso
     And it stops TRYING at two points: three failed fixes for one failure (lesson 14), and a final review round (lesson 18).
     *Why:* an idle lane went quiet twice on 2026-11-17 without saying what had happened to an approved task, and on 11-21 five lanes on serialhub sat on a quota notice for 3.5 h after the pool could serve again, because nothing there resumed them and no line said they were waiting.
 
-20. **A friction row goes to main with one command, never only into the synced copy.** `scripts/friction-row.sh "<tool>" "<what happened>" "<fix, or open>"` appends the row to `docs/TOOLING-FRICTION.md` on main through GitHub's contents API: it reads the file, checks it against its blob sha, refuses a row that is already there, and reads again when another lane's row landed first.
+20. **A friction row goes to main with one command, never only into the synced copy.** `scripts/friction-row.sh "<tool>" "<what happened>" "<fix, or open>"` appends the row to `docs/TOOLING-FRICTION.md` on main through GitHub's contents API: it reads the file, checks it against its blob sha, refuses a row that is already there, and reads again when another lane's row landed first. A row whose tool names a guard or hook must keep the exact command it blocked: `--cmd '<command>'`, `--cmd-file <file|->` for a heredoc or several lines, or `--cmd-lost '<reason>'` when it is truly gone (the gap is written on the row). The command is redacted, put on one line and scanned by gitleaks before anything is sent; without it a guard row cannot be reproduced.
     - Never append to the copy in a Syncthing'd tree and stop there. That edit is uncommitted on every host, and the align script refuses on each of them until someone merges it by hand.
     - The repository is public: the command refuses a row holding a private network address or an e-mail address. Name the host and the lane instead.
     - After it, a synced tree is one docs commit behind main, like after any merge: the align script brings it up.
@@ -964,6 +992,15 @@ These come from upstream garrytan/gstack (`/qa`, `/review`, `/test-audit`, `/cso
 
 21. **A lane in a long turn waits with `scripts/mail-wait.sh`, never a bare sleep or a long foreground command.** raven-bridge pokes idle panes only: while a turn runs, the lead's mail waits. `mail-wait.sh <lane> -- <cmd…>` runs the step in its own session and returns the moment `agent-mail/<lane>.md` grows (exit 3, one `MAIL <n>: <text>` per line; 0/1 the step ended; 4 timeout); read the mail, then `--attach <log>` to wait again.
     *Why:* on 2026-12-09 plan-62 sat in one turn across two 9-minute gates; the lead's orders reached it 33 and 10 minutes late (raven-bridge journal: "not poked: the session is busy"), and a change shipped against an order that had already changed.
+
+22. **A sudoers rule is reviewed as the widest command it admits.** Read each rule as the worst command it lets through, never as the one you meant. In a sudoers argument list `*` matches any text, spaces included, so `systemd-run --scope *` also admits `systemd-run --scope /bin/sh`: root for whoever holds the rule. Before documenting or installing a rule, write down the widest command it matches; when that is a shell, the rule is a root grant and needs the review a root grant gets.
+    *Why:* on 2026-12-21 a fix for a capped nightly backup documented exactly that rule as a narrow grant. The second cross-model round named it a root grant before anyone installed it; the rule left the code and the README, and the wrapper uses the account's existing sudo instead.
+
+23. **A numeric setting is validated as text before the arithmetic that gates a filter.** In bash, `$(( ... ))` on a raw value evaluates names and subscripts, and an expansion error there abandons the whole compound command it sits in, not just that line. The `if` block that runs the filter is skipped, and the script carries on after it as if the filter had passed. Check the value against a whole-number pattern and a range first. Anything else is a fail line that names the setting, and nothing is sent.
+    *Why:* on 2026-12-21, tests written for a review note on the transcripts push showed that `TRANSCRIPTS_ORIGIN_BUDGET_S=1.5` skipped the origin filter: every transcript was sent, other hosts' included, under an ok line. The value is now checked first (#577).
+24. **A SELECT on a config or secret table never prints a value.** This covers config and settings tables (`system_metadata`, `system_config`, `settings`, an app's `*config*` row) and any column whose name holds `secret`, `token`, `key`, `password` or `hash`. From these, a lane selects only the shape: column names, `jsonb_object_keys(value)`, `length(value::text)`, a count, or a sha256 prefix (`left(encode(sha256(value::text::bytea),'hex'),12)`). It never selects `value::text`, `value->>'…'` on an unknown key, or `select *`. Reading one known non-secret key is fine (`value->'map'`). Truncating with `cut -c1-200` is not redaction: it prints the start of the value, which is where a secret sits. A value that did print is reported to the lead at once as a fragment, and the secret's owner decides on rotation; the lane does not touch the secret itself.
+    *Why:* on 2026-12-24 at 16:07, a lane checking Immich before its v4 upgrade ran `select key, value::text from system_metadata` (cut at 200 characters). That printed the first ~20 characters of Immich's OIDC client secret into the transcript, which syncs to every host and is mined into the palace. Sen ordered its rotation the same day (TOOLING-FRICTION row 686f16a, realmwatch Flow 754bc9ef).
+    *Mechanism:* none yet (2026-12-24). Candidate: a PreToolUse Bash guard on `psql` and `docker exec … psql` (with `-c`, `-Atc` or stdin SQL) that blocks a SELECT list naming `value`, `*`, or a `*secret*`/`*token*`/`*key*`/`*password*` column unless the column is wrapped in `length()`, `md5()`/`sha256()`, `jsonb_object_keys()` or `count()`. It should say the allowed form when it blocks, and needs a planted-SELECT positive control.
 
 ## Org map — department, owner, escalation (optional)
 

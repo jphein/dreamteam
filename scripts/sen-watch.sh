@@ -65,7 +65,9 @@ HB_PID=$!
 # The timer loops below are this shell's own subshells: under watch-once.sh (the lead's way) its wrapper sweeps them.
 DWP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/die-with-parent.py"
 DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "\"\$0\" watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] '" "$HOME/.local/bin/plan-chat" &
+PC_PID=$!
 DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "agent-mail watch sen | lineout '[agent-mail] '" &
+AM_PID=$!
 ( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then emit_seen "$seen" "$l" "[squire] $l"; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
 ( sentseen="$STATE/sen-watch.sent-seen"; touch "$sentseen"; while true; do ~/.local/bin/gmail-fetch search 'in:sent newer_than:1d' 2>/dev/null | python3 -c "
@@ -182,16 +184,23 @@ fi
 CF_PID=$!
 # CF_PID is the wrapper (its TERM ends the follower's session); -$CF_PID is kept for a follower that leads its own
 # group. The PID itself is signalled too; then wait (bounded, 2 s) for it to go, so the lock is free when this returns.
+# Everything is TOLD FIRST, then the follower is waited for (Flow 8876a395): waiting on the follower before telling the
+# others added every slow step (a follower in its 1 s grace, a fork of ps on a loaded host) to plan-chat's and
+# agent-mail's lifetime, which put them past 2 s and the run past 10 s on a gate host. Leading its own process group
+# (under watch-once.sh's wrapper, which made it a session leader), this shell TERMs the whole group, the timer loops
+# included, with TERM ignored for itself: a TERM from the kernel when that wrapper itself was SIGKILLed
+# (PR_SET_PDEATHSIG) then still leaves nothing. Never in a direct run: the group there is the caller's; the two
+# watches' wrappers are told by pid in both.
 cf_cleanup() {
   [ -z "${HB_PID:-}" ] || { kill "$HB_PID" 2>/dev/null; HB_PID=; }
+  [ -z "${PC_PID:-}" ] || { kill -TERM "$PC_PID" 2>/dev/null; PC_PID=; }
+  [ -z "${AM_PID:-}" ] || { kill -TERM "$AM_PID" 2>/dev/null; AM_PID=; }
+  if [ "$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')" = "$$" ]; then trap '' TERM; kill -TERM -- "-$$" 2>/dev/null; fi
   [ -n "${CF_PID:-}" ] || return 0
   kill -TERM -- "-$CF_PID" 2>/dev/null; kill -TERM "$CF_PID" 2>/dev/null
+  # then wait (bounded, 2 s) for the follower, so the lock is free when this returns
   local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$CF_PID" 2>/dev/null); case "$st" in ""|Z*) break;; esac; sleep 0.1; done
   CF_PID=
-  # Leading its own process group (under watch-once.sh's wrapper, which made it a session leader), this shell ends the
-  # whole group last, the timer loops included: a TERM from the kernel when that wrapper itself was SIGKILLed
-  # (PR_SET_PDEATHSIG) then still leaves nothing. Never in a direct run: the group there is the caller's.
-  if [ "$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')" = "$$" ]; then trap '' TERM; kill -TERM -- "-$$" 2>/dev/null; fi
 }
 trap cf_cleanup EXIT
 trap 'exit 143' TERM
