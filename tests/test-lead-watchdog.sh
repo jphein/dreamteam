@@ -681,11 +681,19 @@ grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 runs a Claude as its own pro
 kill "$PP" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null; rm -rf "$T/bin-nochild" "$T/nochild.fifo"
 #      Positive control, today's rule kept: a pane whose own process is a plain SHELL with no child is no lead. The
 #      launcher is typed into it.
+#      Meanwhile a second copy of this suite runs on the host (two gates at once): its stub Claude carries ITS run's lead
+#      id. The other run's id is this file's own LIVE line, read in a new shell; a process holds it in its command line.
+#      Only a fixed id would make it ours, and the watchdog would then see the lead alive outside the pane.
+OTHER_LIVE=$(bash -c "$(grep -m1 '^LIVE=' "$0")"'; echo "$LIVE"')
+bash -c 'sleep 120; :' "$OTHER_LIVE" & OTHER_RUN=$!   # two commands: bash stays, its command line keeps the id
+for _i in $(seq 1 20); do grep -qaF -e "$OTHER_LIVE" "/proc/$OTHER_RUN/cmdline" 2>/dev/null && break; sleep 0.1; done
+grep -qaF -e "$OTHER_LIVE" "/proc/$OTHER_RUN/cmdline" 2>/dev/null && ok "control: another run's lead id is held on the host" || bad "control: no process holds the other run's id '$OTHER_LIVE'"
 fresh ""; reset; SID=$LIVE sess_file lwtest:0.0 "$CWDR"; rm -rf "$T/sessions"
 PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')
 { [ "$(cat "/proc/$PP/comm" 2>/dev/null)" = bash ] && [ -z "$(pgrep -P "$PP")" ]; } && ok "control: the pane's own process is a shell with no child" || bad "control: comm $(cat "/proc/$PP/comm" 2>&1), children '$(pgrep -P "$PP" | tr '\n' ' ')'"
 out=$(wd)
-{ [ -e "$T/claude.starts" ] && grep -q '^CHECK lead-liveness ok · relaunched ' <<<"$out"; } && ok "a shell with no child in the lead's pane is still no lead: the launcher is typed and the lead relaunched" || bad "shell pane not relaunched: $out"
+{ [ -e "$T/claude.starts" ] && grep -q '^CHECK lead-liveness ok · relaunched ' <<<"$out"; } && ok "a shell with no child in the lead's pane is still no lead: the launcher is typed and the lead relaunched (another run's lead id held on the host meanwhile)" || bad "shell pane not relaunched: $out"
+kill "$OTHER_RUN" 2>/dev/null; wait "$OTHER_RUN" 2>/dev/null
 #      A childless Claude that is the pane's process but names ANOTHER session than the record: the reconcile path as it
 #      is today (the record is rewritten to the live session and Sen is told once), and the tick then sees that Claude.
 tmux -L $LW kill-server 2>/dev/null; reset; sleep 0.5
