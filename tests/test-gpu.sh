@@ -907,6 +907,12 @@ check "$r" 0 "control: a --vulkan claim on a compute-blocked card that HAS Vulka
 claim gpu1:1 --lane drift-gems --until 2h --peak-ram 2878 --peak-vram 3000 >/dev/null
 out=$(G drift-gems@jp run --card gpu1:1 --name g1-live --dry-run -- bash tools/run_exp.sh 2>&1)
 case "$out" in *remote_run.sh*"--gpu 0 "*) pass "the surviving gpu1 card (04:00.0) launches as CUDA index 0" ;; *) fail "gpu1:1 index: $out" ;; esac
+# a claim made while the card was healthy (the pair fixture), run after fleet.json marks it dead (the real fleet)
+DREAMTEAM_GPU_FLEET="$TMP/fleet-pair.json" G "$ORCH" claim gpu1:0 --lane reverie-gems --until 2h --peak-ram 2000 --peak-vram 2000 >/dev/null 2>&1
+out=$(G reverie-gems@jp run --card gpu1:0 --vulkan --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 75:*"no Vulkan"*) pass "an older claim on the dead card cannot run Vulkan either (run's own check)" ;; *) fail "run vulkan on dead: rc=$r $out" ;; esac
+out=$(G reverie-gems@jp run --card gpu1:0 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 75:*"cannot run compute"*) pass "an older claim on the dead card cannot run compute (control: the existing check)" ;; *) fail "run compute on dead: rc=$r $out" ;; esac
 # inventory --check matches each card to nvidia-smi by its PCI address, so a renumbered or vanished card is caught
 gpu_probe() {  # gpu_probe <host> <line>...: the probe output with exactly these GPU lines
   local h=$1; shift; { printf '%s\n' "$@"; echo "MEM,9000000,0,0"; echo "LANE,OK,0"; echo "RESV,OK,0"; echo "DISK,/,50"; echo "PAUSE,0"; } > "$PROBES/$h.probe"
