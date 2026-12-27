@@ -125,7 +125,7 @@ reset
 export HEAVY_RUN_SLOTS=4
 HEAVY_RUN_MEM_FLOOR_MB=9999999 bg bash "$S" --wait 60 --who other --small -- bash -c "$(job 5)" 2> "$T/err.5"
 waitfor "grep -q 'waiting for memory' '$T/err.5' 2>/dev/null" || bad "the other lane's small job never waited for memory: $(tr '\n' '|' < "$T/err.5")"
-J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" \
+J 1; waitfor "[ -e '$T/st.1' ]"; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" \
   && ok "another lane's ticket waiting for memory does not lower lane1's cap: lane1 runs two" || bad "a memory-waiting ticket of another lane held lane1 at one"
 [ ! -e "$T/st.5" ] && ok "...and that ticket is still waiting for memory (a real waiter, not a finished one)" || bad "the memory waiter ran"
 reset
@@ -133,7 +133,7 @@ reset
 # 14. a stale ticket (its pid gone) of another lane is no waiter: lane1 runs two beside it
 mkdir -p "$T/lock.queue"; sp=$(sh -c 'echo $$')   # the pid of a process that has exited (never a kill of a fresh child: it would run this EXIT trap)
 printf 'who=other class=heavy since=2026-12-26T00:00:00-0800\n' > "$T/lock.queue/99999999999999999999.$sp.1"
-J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" && ok "a stale ticket of another lane (pid gone) does not lower lane1's cap" || bad "a stale ticket held lane1 at one"
+J 1; waitfor "[ -e '$T/st.1' ]"; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" && ok "a stale ticket of another lane (pid gone) does not lower lane1's cap" || bad "a stale ticket held lane1 at one"
 reset; rm -f "$T/lock.queue/99999999999999999999.$sp.1"
 
 # 12. with nobody else waiting the cap stays 2 (case 1), and HEAVY_RUN_LANE_CAP=0 stays off even while another lane waits
