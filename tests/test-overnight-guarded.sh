@@ -670,6 +670,11 @@ sp = importlib.util.spec_from_file_location('iq', '$ROOT/scripts/issues-queue.py
 mode, at = m.next_sweep(datetime.datetime.now().astimezone()); print(mode, at.strftime('%H:%M'))"; }
 [ "$(ns 1)" = "guarded 23:30" ] && pass "guarded timer active → next_sweep mode guarded at its elapse" || fail "next_sweep guarded: $(ns 1)"
 [ "$(ns 0 | cut -d' ' -f1)" = "pilot" ] && pass "guarded timer inactive → pilot (unchanged fallback)" || fail "next_sweep fallback: $(ns 0)"
+# The host's zone must not matter (Flow 4e34f033: this case was red on a UTC gate host). systemctl prints the
+# elapse in the caller's zone; the fake has to as well, so each zone below reads 23:30 local.
+for z in UTC Asia/Tokyo America/Los_Angeles; do
+  [ "$(TZ=$z ns 1)" = "guarded 23:30" ] && pass "next_sweep guarded under TZ=$z" || fail "next_sweep guarded under TZ=$z: $(TZ=$z ns 1)"
+done
 
 # hermetic: no test reached the (stubbed) real systemd-run / tmux launch
 echo "── the CHECK line (nightly-guarded; one derivation from the guard record) ──"

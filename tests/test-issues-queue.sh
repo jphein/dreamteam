@@ -172,6 +172,13 @@ for r in a b c d e; do touch "$FAKE/jphein__$r.hang"; done
 IQT=4 IQB=24 OUTER=40 run
 [ "$RC" = 1 ] && [ "$(sj .next_sweep.mode)" = guarded ] && [ "$(sj '.failed_repos|length')" = 5 ] \
   && pass "gh cannot spend the systemctl reserve: 5 hung repos, guarded timer still read (mode guarded)" || fail "reserve: rc=$RC mode=$(sj .next_sweep.mode) failed=$(sj '.failed_repos|length')"
+# The host's zone must not matter (Flow 4e34f033: the reserve case was red on a UTC gate host). systemctl prints
+# the elapse in the caller's zone; the fake has to as well.
+for z in UTC Asia/Tokyo America/Los_Angeles; do
+  reset; disc jphein/a > "$FAKE/discovery"; export FAKE_GUARDED=1
+  TZ=$z run
+  [ "$RC" = 0 ] && [ "$(sj .next_sweep.mode)" = guarded ] && pass "guarded timer read under TZ=$z (mode guarded)" || fail "guarded under TZ=$z: rc=$RC mode=$(sj .next_sweep.mode)"
+done
 reset; disc jphein/a > "$FAKE/discovery"; export FAKE_GUARDED=2
 run; n=$(wc -l < "$FAKE/systemctl.log")
 k=$(cd "$TMP" && python3 -I -c "import importlib.util as u; s=u.spec_from_file_location('iq','$R/scripts/issues-queue.py'); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.SYS_CALLS)")
