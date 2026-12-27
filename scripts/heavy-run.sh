@@ -142,6 +142,9 @@
 #   . any path the job builds: "$(dirname "$PWD")/x" or ${PWD%/*}/x pass, since the look is by literal name (a literal
 #     .. is refused) (768 r1 row 4);
 #   . this user's other processes and systemd --user units; the network;
+#   . XDG_RUNTIME_DIR, unchanged (the user bus, other jobs' sockets, and test dirs made under it), and any other path
+#     variable the caller set (CARGO_HOME, GH_CONFIG_DIR, DOCKER_CONFIG, AWS_CONFIG_FILE, ...): only HEAVY_RUN_* is
+#     removed (768 r1 row 5);
 #   . absolute paths that the code under test writes itself (/tmp, /dev/shm), since the look is by name and one level
 #     deep; and the shared tools through a path the code builds (`command -v` of a tool, an explicit `mise install`,
 #     which still writes mise's real installs).
