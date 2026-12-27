@@ -154,7 +154,9 @@
 #     removed (768 r1 row 5);
 #   . absolute paths that the code under test writes itself (/tmp, /dev/shm), since the look is by name and one level
 #     deep; and the shared tools through a path the code builds (`command -v` of a tool, an explicit `mise install`,
-#     which still writes mise's real installs).
+#     which still writes mise's real installs);
+#   . an absolute path behind an expansion ($NOPE/abs, $(true)/abs), and `cd /` followed by a relative path: both still
+#     write outside the ticket (768 r3 Oracle row 1).
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
@@ -732,9 +734,9 @@ mtree_paths() {   # $1 the job's text (its CMD words and its script's lines that
   # words the shell takes apart at run time: the look by name below never sees the path they make ({/abs,}, \/abs,
   # ${EMPTY}/abs, -o/abs), so each is refused outright rather than chased one boundary character at a time (768 r2 row 2).
   # Not expansions, so they pass: a lone { or } (a group, a function body) and a backslash that ends a line.
-  if grep -qE '\\.' <<<"$t"; then
+  if grep -oE '[^[:space:];&|()<>]*\\[^[:space:];&|()<>]+' <<<"$t" | grep -q /; then
     echo "heavy-run: --mutant-tree: the job has a backslash that does not end a line: the shell removes it at run time, so a path behind it is never checked" >&2; return 1; fi
-  if grep -oE '[^[:space:];&|()<>]*[{}][^[:space:];&|()<>]*' <<<"$t" | grep -qvxE '[{}]'; then
+  if grep -oE '[^[:space:];&|()<>]*[{}][^[:space:];&|()<>]*' <<<"$t" | grep -vxE '[{}]' | grep -q /; then
     echo "heavy-run: --mutant-tree: the job has a word with a brace ({ or }) in it: a brace or \${...} expansion builds a path at run time that is never checked (a lone { or } passes)" >&2; return 1; fi
   if grep -qE '(^|[[:space:]"'"'"'=(<>|;&`])-+[A-Za-z0-9_-]*=?/[^[:space:]"'"'"';|&()<>`]' <<<"$t"; then
     echo "heavy-run: --mutant-tree: the job has an option word with a path glued to it (-o/..., --x=/...): give the path as a word of its own" >&2; return 1; fi
