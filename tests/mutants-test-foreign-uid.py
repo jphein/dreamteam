@@ -54,7 +54,8 @@ M = [
     ("P15-no-recheck", "chown-test.py", "if os.fstat(f).st_nlink != 1:", "if False:"),
     ("P16-undo-keeps-mode", "chown-test.py", "            os.fchmod(f, orig)\n", "            pass\n"),
     # r1 row 1: the file's directory is the caller's own and private
-    ("P11-dir-any-owner", "chown-test.py", "if dst.st_uid != caller or dst.st_mode & 0o022:", "if dst.st_mode & 0o022:"),
+    # (P11, the directory's owner, is gone since r3: the runtime dir is the caller's own 0700 dir, so a directory of
+    # another uid's inside it, the only case that check alone refuses, can be made only by root; the check stays)
     ("P12-dir-others-write", "chown-test.py", "if dst.st_uid != caller or dst.st_mode & 0o022:", "if dst.st_uid != caller:"),
     ("P13-dir-group-write", "chown-test.py", "dst.st_mode & 0o022:", "dst.st_mode & 0o002:"),
     ("J1-post-host-from-argv", "post.cjs", "host: '127.0.0.1'", "host: process.argv[3] || '127.0.0.1'"),

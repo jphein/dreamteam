@@ -91,7 +91,7 @@ refused "chown-test nobody with --mode" "chown-test is 'nobody PATH' or 'root PA
 refused "chown-test root without --mode" "chown-test root takes --mode 644 or 600" chown-test root "$T/d/f"
 # r2 item 1: no mode with group or other write. With fs.protected_hardlinks=1 a user links only a file they own or can read
 # AND write, so a root-owned 644 or 600 file can be linked by no one else once the tool is done; a 666 one by anyone
-refused "chown-test root --mode 666 (others could link the root-owned file)" "no group or other write" chown-test root "$T/d/f" --mode 666
+refused "chown-test root --mode 666 (others could link the root-owned file)" "chown-test root takes --mode 644 or 600" chown-test root "$T/d/f" --mode 666
 refused "chown-test root --mode 664" "no group or other write" chown-test root "$T/d/f" --mode 664
 refused "chown-test root --mode 0644 (a leading zero)" "no group or other write" chown-test root "$T/d/f" --mode 0644
 refused "chown-test root --mode 4666" "no group or other write" chown-test root "$T/d/f" --mode 4666
@@ -260,7 +260,7 @@ for v in hl0 hl-none hl1; do
   if [ "$v" = hl1 ]; then
     [ "$rc" = 1 ] && grep -q 'chown-test failed: Operation not permitted' <<<"$out" && ok "chown-test.py itself: protected_hardlinks reading 1 passes (it reaches fchown)" || bad "chown-test.py with 1: rc=$rc $out"
   else
-    [ "$rc" = 2 ] && grep -q 'fs.protected_hardlinks is not 1' <<<"$out" && [ "$(stat -c %u "$T/d/f")" = "$ME" ] \
+    [ "$rc" = 2 ] && grep -q "chown-test.py: $T/$v reads .*, not 1" <<<"$out" && [ "$(stat -c %u "$T/d/f")" = "$ME" ] \
       && ok "chown-test.py itself refuses when fs.protected_hardlinks reads $( [ $v = hl0 ] && echo 0 || echo nothing)" || bad "chown-test.py protected_hardlinks $v: rc=$rc $out"
   fi
 done

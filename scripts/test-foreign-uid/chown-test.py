@@ -32,7 +32,7 @@ def main(argv):
         no("chown-test: bad caller uid")
     caller = int(caller)
     if (target, mode) not in (("65534", "-"), ("0", "644"), ("0", "600")):
-        no("chown-test: the target is nobody, or root with mode 644 or 600 (no group or other write)")
+        no("chown-test.py: the target is nobody, or root with mode 644 or 600 (no group or other write)")
     target = int(target)
     if not runtime.startswith("/") or not hardlinks.startswith("/") or "\0" in runtime + hardlinks + path:
         no("chown-test: bad RUNTIME, HARDLINKS or PATH")
@@ -43,7 +43,7 @@ def main(argv):
     except OSError:
         hl = ""
     if hl != "1":
-        no("fs.protected_hardlinks is not 1 here: the guarantee that no one else can link the given-away file rests on it")
+        no(f"chown-test.py: {hardlinks} reads {hl or 'nothing'}, not 1: no one else can link the given-away file only under it")
     if not path.startswith("/"):
         no("PATH must be absolute")
     parts = path.split("/")[1:]
