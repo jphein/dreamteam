@@ -71,6 +71,20 @@ is "at most 8 lines" "$(q 'max(len(l["lines"]) for l in d["lanes"]) <= 8')" "Tru
 is "busy" "$(q 'd["lanes"][0]["state"]')" "busy"
 is "idle" "$(q 'd["lanes"][1]["state"]')" "idle"
 is "walled (a wall phrase in the last 3 lines, not busy)" "$(q 'd["lanes"][2]["state"]')" "walled"
+# e059705e (JP 12-26 "why unread?"): with an agent team the last lines are the teammate list, so a wall under the frame
+# was never in the last 3: classify must read the wall under the frame (its phrases only: the status line's numbers
+# can hold "429"). And the captured idle pane (tests/fixtures/idle-after-turn-pane.txt) classifies idle, not unknown.
+cls() { python3 -I -c 'import sys; sys.path[:0] = [sys.argv[1] + "/scripts/hearth", sys.argv[1] + "/scripts/lib"]
+import hearth_collect as h, pane_plain as pp
+cap = sys.stdin.read(); print(h.classify(cap, pp.process(cap)[0]))' "$ROOT"; }
+TEAMWALL="$(printf '%s\n' "  work done" "────────────" "❯ " "────────────" "  ⚠ Usage limit reached · limit resets 8:30pm" \
+  "    Continuing automatically at 8:30pm · esc to cancel" "  Opus 5.5 · effort:high · ctx 75% (299k/1M) · 8429MiB free" \
+  "  ⏵⏵ bypass permissions on · 55 background tasks · ← 6 agents · ↓ to manage" "  ● main" "  ◯ lane-x  Fix a thing" \
+  "  ◯ lane-y  Fix another" "  ◯ lane-z  And one more")"
+is "e059705e: a wall under the frame, above the teammate list, is walled" "$(printf '%s' "$TEAMWALL" | cls)" "walled"
+is "e059705e control: the same footer without the wall lines is idle (and 8429MiB is no 429 wall)" \
+  "$(printf '%s' "$TEAMWALL" | grep -v -e 'Usage limit' -e 'Continuing automatically' | cls)" "idle"
+is "e059705e: the captured idle pane classifies idle" "$(cls < "$ROOT/tests/fixtures/idle-after-turn-pane.txt")" "idle"
 is "dialog" "$(q 'd["lanes"][3]["state"]')" "dialog"
 is "model from the status line" "$(q 'd["lanes"][1]["model"]')" "claude-opus-5-5"
 is "ctx_pct from the status line" "$(q 'd["lanes"][1]["ctx_pct"]')" "42"
