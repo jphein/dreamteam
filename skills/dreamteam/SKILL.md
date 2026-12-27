@@ -731,7 +731,9 @@ none yet (2026-12-25). The candidate is `scripts/lead-stamp` refusing a PR with 
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs
 manifest) resolves only while the branch ref survives. Deleting it is what
-finally breaks the check, long after the merge that caused it.
+finally breaks the check, long after the merge that caused it. Open PRs based on
+that branch are retargeted to the merged PR's base first (GitHub closes them
+otherwise); if one cannot be, the branch is kept and pr-merge.sh exits 5.
 
 #### Working GitHub during a wave — rules, each measured 2026-09-11
 
@@ -739,6 +741,11 @@ finally breaks the check, long after the merge that caused it.
   edit` are GraphQL and are variously rate-limited or broken outright by the
   projects-classic deprecation. Read issues with `gh api repos/O/R/issues/N`;
   edit a body with `gh api -X PATCH repos/O/R/pulls/N -F body=@file`.
+  **Two named exceptions, and nothing else goes through GraphQL** (Sen, Sat
+  2026-12-26 20:20): the mutation that marks a draft ready for review, and ONE
+  read-only `reviewThreads { isResolved }` query, run before a gate line on a repo
+  that requires every conversation resolved, because REST has no resolution
+  field. Mechanism: none yet (2026-12-26).
 - **`gh api rate_limit` cannot warn you.** It reports only the REST budget and
   read 5000 remaining throughout an outage in which every `gh pr …` call failed:
   GraphQL *secondary* limits are invisible to it.
@@ -882,7 +889,7 @@ the real ones get ignored.** ⭐ **The test is JP's own wording: does this REALL
 
 🟢 **Since 2026-09-28 the answer is almost always NO** (JP: "I never want to be the bottleneck again … across all projects"; `~/.claude/CLAUDE.md` "JP is never the bottleneck"):
 - Lanes validate, test and **merge their own PRs**: CI green, the project gate, a red perturbation, a secret scan, and an Oracle verdict for license, signing, secrets or CI code.
-- **Checkpoint before the perturbation** (luna 2026-11-11 09:1x: a `git checkout` "restore" after a red run wiped an uncommitted parser, so that red proved nothing): commit or `git stash` your work first, make the perturbation, see red, then restore with `git revert`/`git stash pop`; never `git checkout -- <file>` on uncommitted work.
+- **Checkpoint before the perturbation** (luna 2026-11-11 09:1x: a `git checkout` "restore" after a red run wiped an uncommitted parser, so that red proved nothing): commit or `git stash` your work first, make the perturbation, see red, then restore with `git revert`/`git stash pop`; never `git checkout -- <file>` on uncommitted work. Mechanism: `scripts/perturb.sh <worktree> <file> <sed> -- <test>` refuses a dirty tree and runs the test clean and mutated in a throwaway worktree of the starting commit, so the real file is never written.
 - **Sonnet tier: Opus decides and reviews, Sonnet executes bounded work behind a gate** (JP 2026-11-12 03:5x "yes as you suggest"): an Agent prompt that begins `TIER: sonnet` passes the model guard only with `CLASS:` (review | watcher now; implementation after one week of rework evidence and JP's word), `SPEC: <path>`, `TEST: <command>`, `REVIEWER: <Opus lane or Oracle>` lines and a name starting `sonnet-`; classes in `~/.claude/scripts/sonnet-classes.txt`. Review fan-out = one `sonnet-review-<lens>` per lens, one Opus verifier adjudicates. Still Opus only: the lead, anything in JP's name or to outside people, decisions, security/infra/money changes, first irreversible runs, voice with JP. Haiku only for `MECHANICAL-JOB:` rows in `~/.claude/scripts/mechanical-jobs.txt`.
 - **One report, short; end the turn with one line** (JP 2026-11-12 03:4x, token plan item 4: every teammate report reached the lead twice, as a SendMessage and again as the idle-notification result; Oracle reports ran 1,500 words): send the report ONCE by SendMessage, at most 15 lines in the four-part shape (Changed / Checked / Evidence / Not verified), then end your turn with a single line ("Sent Sen the report."), never the report again. No duplicate "idle" prose, no insight boxes in reports.
 - **Oracle only where the step is irreversible or touches deployed infrastructure** (token plan item 4): a docs-only PR, a rebase with an identical tree, or a scripts-only change merges on CI + the project gate + a red perturbation + the secret scan; the lead spawns or re-uses the Oracle only for deletions, infra, security code and the first run of anything that destroys data.

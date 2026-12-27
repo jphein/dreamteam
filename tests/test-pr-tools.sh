@@ -38,7 +38,7 @@ FIX="$TMP/fix"; mkdir -p "$FIX"
 # ── the gh stub ──────────────────────────────────────────────────────────────
 # Serves $FIX/<path with / and ?… flattened>.json through the caller's own --jq
 # filter. A missing fixture exits 1, which is how the scripts see "unreadable".
-# Mutating calls (-X PUT/DELETE) append to $TMP/calls.log so we can assert what
+# Every call (-X PUT/PATCH/DELETE included) appends to $TMP/calls.log so we can assert what
 # the tools DID, not just what they printed.
 cat > "$TMP/gh" <<'GHEOF'
 #!/usr/bin/env bash
@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
     api)        seen_api=1; shift ;;
     -X)         method="$2"; shift 2 ;;
     --jq)       jqf="$2"; shift 2 ;;
-    -f|-F)      case "${2:-}" in merge_method=*|body=@*) extra=" $2" ;; esac; shift 2 ;;
+    -f|-F)      case "${2:-}" in merge_method=*|body=@*|state=*|base=*) extra+=" $2" ;; esac; shift 2 ;;
     --paginate|--silent) shift ;;
     -*)         shift ;;
     *)          [ -z "$path" ] && path="$1"; shift ;;
@@ -208,6 +208,7 @@ echo "── pr-merge.sh ──────────────────�
 fixture GET_repos_o_r_commits_main <<< '{"sha":"9999abcd0000"}'
 fixture PUT_repos_o_r_pulls_1_merge <<< '{"merged":true,"sha":"9999abcd0000"}'
 fixture DELETE_repos_o_r_git_refs_heads_feat_x <<< '{}'
+fixture GET_repos_o_r_pulls <<< '[]'   # the open PRs based on a branch about to be deleted: none, unless a case says so
 
 : > "$TMP/calls.log"
 run "$MERGE" --dry-run o/r 1
@@ -452,6 +453,86 @@ else fail "moved branch — exit $RC; calls: $(cat "$TMP/calls.log"); out: $OUT"
 run "$MERGE" --merged-by "$TMP/nope" o/r 23
 if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then pass "a missing --merged-by file refuses before any API call"
 else fail "missing --merged-by file — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+
+# ── --delete-branch and the PRs stacked on that branch (friction row 2026-12-26 22:27, esp32c6-watch #137/#139): GitHub
+#    CLOSES an open PR whose base ref is deleted through the API, so each one moves to the merged PR's base first.
+SHA41=$(printf 'c%.0s' $(seq 40))
+pull 30 "$SHA41" false open false feat/stack main
+checks "$SHA41" "test-linux@success@completed"
+fixture PUT_repos_o_r_pulls_30_merge <<< '{"merged":true,"sha":"9999abcd0000"}'
+fixture DELETE_repos_o_r_git_refs_heads_feat_stack <<< '{}'
+fixture GET_repos_o_r_compare_main...feat_stack <<< '{"behind_by":0}'
+moved() { fixture "PATCH_repos_o_r_pulls_$1" <<< "{\"number\":$1,\"base\":{\"ref\":\"$2\"}}"; }
+stacked() { # two PRs on feat/stack, and one on another branch that must be left alone whatever the list holds
+  fixture GET_repos_o_r_pulls <<< '[{"number":31,"base":{"ref":"feat/stack"}},{"number":32,"base":{"ref":"feat/stack"}},{"number":33,"base":{"ref":"feat/other"}}]'
+  moved 31 main; moved 32 main; moved 33 main
+  rm -f "$FIX"/PATCH_*.http "$FIX/GET_repos_o_r_pulls.http" "$FIX/merged_repos_o_r_pulls_30"
+}
+stackrun() { : > "$TMP/calls.log"; run "$MERGE" --delete-branch "$@" o/r 30; }
+line_of() { grep -n "$1" "$TMP/calls.log" | cut -d: -f1 | tail -n 1; }
+why() { echo "exit $RC; calls: $(grep -vE '^GET .*(comments|compare)' "$TMP/calls.log" | tr '\n' ';'); out: $OUT; err: $(cat "$TMP/err")"; }
+DEL='^DELETE repos/o/r/git/refs/heads/feat/stack$'
+stacked; stackrun
+p1=$(line_of '^PATCH repos/o/r/pulls/31 base=main$'); p2=$(line_of '^PATCH repos/o/r/pulls/32 base=main$'); d=$(line_of "$DEL")
+if [ "$RC" -eq 0 ] && [ -n "$p1" ] && [ -n "$p2" ] && [ -n "$d" ] && [ "$p1" -lt "$d" ] && [ "$p2" -lt "$d" ]; then
+  pass "stacked PRs: each is PATCHed to the merged PR's base before the branch is deleted"
+else fail "stacked PRs not retargeted before the delete — $(why)"; fi
+if grep -q '^GET repos/o/r/pulls state=open base=feat/stack$' "$TMP/calls.log" && ! grep -q 'pulls/33' "$TMP/calls.log"; then
+  pass "stacked PRs: the list asks for the open PRs on that branch, and a PR on another base is left alone"
+else fail "stacked list — $(why)"; fi
+if printf '%s' "$OUT" | grep -q 'retargeted o/r#31 .*feat/stack.*main'; then pass "stacked PRs: the output names each PR moved"
+else fail "stacked PRs not named — $(why)"; fi
+# the merged PR's own base, not a literal main
+pull 30 "$SHA41" false open false feat/stack release; stacked; moved 31 release; moved 32 release
+fixture GET_repos_o_r_commits_release <<< '{"sha":"9999abcd0000"}'
+stackrun --allow-base release   # not the default branch, so it must be named (exit 22 without)
+if [ "$RC" -eq 0 ] && grep -q '^PATCH repos/o/r/pulls/31 base=release$' "$TMP/calls.log" && grep -q "$DEL" "$TMP/calls.log"; then
+  pass "stacked PRs: the new base is the merged PR's base (release), not always main"
+else fail "stacked on a release merge — $(why)"; fi
+pull 30 "$SHA41" false open false feat/stack main
+# control: nothing stacked, no PATCH, and the branch still goes
+stacked; fixture GET_repos_o_r_pulls <<< '[]'; stackrun
+if [ "$RC" -eq 0 ] && ! grep -q '^PATCH' "$TMP/calls.log" && grep -q "$DEL" "$TMP/calls.log"; then
+  pass "control: no stacked PR means no PATCH, and the branch is deleted"
+else fail "no stacked PR — $(why)"; fi
+# control: a merge that keeps its branch moves nobody
+stacked; : > "$TMP/calls.log"; run "$MERGE" o/r 30
+if [ "$RC" -eq 0 ] && ! grep -qE '^(PATCH|DELETE)' "$TMP/calls.log"; then pass "control: without --delete-branch no PR is retargeted"
+else fail "kept branch, stacked PRs touched — $(why)"; fi
+stacked; fixture GET_repos_o_r_git_ref_heads_feat_stack <<< '{"object":{"sha":"dddd"}}'; stackrun
+if [ "$RC" -eq 0 ] && ! grep -qE '^(PATCH|DELETE)' "$TMP/calls.log"; then pass "control: a branch kept because it moved leaves its stacked PRs alone"
+else fail "moved branch, stacked PRs touched — $(why)"; fi
+fixture GET_repos_o_r_git_ref_heads_feat_stack <<< "{\"object\":{\"sha\":\"$SHA41\"}}"
+# what cannot be retargeted keeps the branch: merged, the PR named, exit 5
+kept() { [ "$RC" -eq 5 ] && printf '%s' "$OUT" | grep -q '^MERGED o/r#30' && ! grep -q '^DELETE' "$TMP/calls.log"; }
+stacked; printf '422\n{"message":"Validation Failed","status":"422"}\n' > "$FIX/PATCH_repos_o_r_pulls_31.http"; stackrun
+if kept && grep -q 'BRANCH NOT DELETED' "$TMP/err" && grep -q '#31' "$TMP/err" && ! grep -q '#32' "$TMP/err"; then
+  pass "a failed PATCH: merged, the branch kept, the PR named, exit 5"
+else fail "failed PATCH — $(why)"; fi
+stacked; moved 32 feat/stack; stackrun
+if kept && grep -q '#32' "$TMP/err"; then pass "a PATCH answered with the old base is a failed PATCH"
+else fail "PATCH that moved nothing — $(why)"; fi
+for bad in http object empty; do
+  stacked
+  case "$bad" in
+    http)   printf '502\n{"message":"Bad Gateway"}\n' > "$FIX/GET_repos_o_r_pulls.http" ;;
+    object) fixture GET_repos_o_r_pulls <<< '{"message":"odd"}' ;;
+    empty)  : > "$FIX/GET_repos_o_r_pulls.json" ;;
+  esac
+  stackrun
+  if kept && grep -q 'BRANCH NOT DELETED' "$TMP/err"; then pass "an unreadable list of stacked PRs ($bad) keeps the branch, exit 5"
+  else fail "unreadable list ($bad) — $(why)"; fi
+done
+# the cascade passes the flag through: it stops, and does not call a PR that merged a failed merge
+stacked; printf '422\n{"message":"Validation Failed"}\n' > "$FIX/PATCH_repos_o_r_pulls_31.http"
+: > "$TMP/calls.log"; run "$CASCADE" --delete-branch o/r 30
+if [ "$RC" -eq 3 ] && ! grep -q '^DELETE' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'CASCADE STOPPED: o/r#30 merged, but' && ! printf '%s' "$OUT" | grep -q 'merge of o/r#30 failed'; then
+  pass "cascade stops on a PR that merged with its branch kept, and says it merged"
+else fail "cascade on exit 5 — $(why)"; fi
+stacked; run "$MERGE" --dry-run --delete-branch o/r 30
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'would then .*retarget.*feat/stack'; then pass "--dry-run --delete-branch says stacked PRs would be retargeted"
+else fail "dry run — $(why)"; fi
+fixture GET_repos_o_r_pulls <<< '[]'
 
 : > "$TMP/calls.log"
 run "$CASCADE" --dry-run o/r 1

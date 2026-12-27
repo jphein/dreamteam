@@ -24,9 +24,9 @@ M = {
  "M06 API head not checked":            (G, '[[ "$headsha" =~ ^[0-9a-f]{40}$ ]] ||', 'true ||'),
  "M07 merge exit code ignored":         (G, 'if [ "$mrc" -ne 0 ] || [ "${mline%%$\'\\t\'*}" != true ]; then', 'if [ "${mline%%$\'\\t\'*}" != true ]; then'),
  "M08 merged:true not required":        (G, 'if [ "$mrc" -ne 0 ] || [ "${mline%%$\'\\t\'*}" != true ]; then', 'if [ "$mrc" -ne 0 ]; then'),
- "M09 GitHub's words not shown":        (G, "  printf '%s\\n' \"${said:-(nothing)}\" | sed 's/^/  /' >&2\n", ""),
- "M10 stderr of the call dropped":      (G, "said=$(printf '%s\\n%s\\n' \"$mout\" \"$merr\"", "said=$(printf '%s\\n%s\\n' \"$mout\" \"\""),
- "M11 refusal exits 0 (the row)":       (G, '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 3\n', '  printf \'%s\\n\' "${said:-(nothing)}" | sed \'s/^/  /\' >&2\n  exit 0\n'),
+ "M09 GitHub's words not shown":        (G, '"${code:-none reported}" "$body" "$said" "$(pr_state)" >&2\n', '"${code:-none reported}" "" "" "$(pr_state)" >&2\n'),
+ "M10 stderr of the call dropped":      (G, 'merr=$(cat "$merr_f" 2>/dev/null); rm', 'merr=""; rm'),
+ "M11 refusal exits 0 (the row)":       (G, '"$said" "$(pr_state)" >&2\n  exit 3\n', '"$said" "$(pr_state)" >&2\n  exit 0\n'),
  # Flow 696adf23: every merge needs Sen's stamp at the head, --gated-sha included
  "M12 stamp only for a sensitive PR":   (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -n "$hits" ]; then'),
  "M13 --gated-sha skips the stamp":     (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -z "$GATED_SHA" ]; then'),
@@ -46,6 +46,22 @@ M = {
  "M25 dry run's head read first":       (G, [('  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\n', ''), ('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', '  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\nstamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n')]),
  "M26 a fragment anywhere in the head": (G, 'case "$headsha" in "$sha"*) stamped=1', 'case "$headsha" in *"$sha"*) stamped=1'),
  "M27 any other line skipped":          (G, 'c*) b64=${line#c} ;; *) return 1 ;; esac', 'c*) b64=${line#c} ;; *) continue ;; esac'),
+ # friction row 2026-12-26 22:27: the PRs stacked on a branch --delete-branch removes
+ "M28 stacked PRs not retargeted":      (G, '  elif ! retarget_stacked; then\n', '  elif false; then\n'),
+ "M29 PATCH skipped, move claimed":     (G, 'now=$("$GH" api -X PATCH "repos/$repo/pulls/$n" -f "base=$base" --jq \'.base.ref\' 2>/dev/null) || now=""', 'now=$base'),
+ "M30 a failed PATCH still deletes":    (G, 'would close it" >&2; bad=1; fi', 'would close it" >&2; fi'),
+ "M31 PATCH answer not checked":        (G, 'if [ "$now" = "$base" ]; then echo "retargeted', 'if [ -n "$now" ]; then echo "retargeted'),
+ "M32 a PR on another base moved too":  (G, '    [ "$b" = "$branch" ] || continue\n', '    [ -n "$b" ] || continue\n'),
+ "M33 list not filtered by the branch": (G, ' -f "base=$branch" -f per_page', ' -f per_page'),
+ "M34 empty list answer accepted":      (G, '    && [ -n "$list" ] \\\n', ''),
+ "M35 list answer's shape unchecked":   (G, 'then "page", (.[] | [.number, .base.ref] | @tsv) else error("unexpected pulls answer") end', 'then "page", (.[] | [.number, .base.ref] | @tsv) else "page" end'),
+ "M36 kept branch exits 0":             (G, '    XRC=5\n', ''),
+ "M37 retargeted to a literal main":    (G, '-f "base=$base" --jq \'.base.ref\'', '-f "base=main" --jq \'.base.ref\''),
+ "M38 cascade calls it a failed merge": ("scripts/cascade.sh", 'if [ "$mrc" -eq 5 ]; then', 'if false; then'),
+ # Flow 343a0ea8 (2026-12-25): on a sensitive PR, --gated-sha needs --gate-rc 0 --suite (the full-suite line)
+ "M39 sensitive --gated-sha alone merges": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if false; then'),
+ "M40 every --gated-sha needs the suite":  (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ "$HAS_SUITE" != 1 ]; then'),
+ "M41 the suite flag not required":        (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && false; then'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

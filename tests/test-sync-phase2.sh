@@ -187,6 +187,14 @@ case "$out" in "CHECK config-pull fail · 1 edits displaced during the update: t
 printf 'print("nothing useful")\n' > "$TMP/fakeroot/scripts/lib/config_deploy.py"
 out=$(CLAUDE_PLUGIN_ROOT="$TMP/fakeroot" bash "$TMP/fakeroot/scripts/config-pull.sh")
 case "$out" in "CHECK config-pull fail · the deploy pass gave no result line · "*) ok "no RESULT line from the core: fail, never a count" ;; *) bad "missing RESULT: '$out'" ;; esac
+# lexicon-fresh runs after the line went out (Flow 65d4a886): a TERM that reaches config-pull while it runs (the unit's
+# 5 min cap, a shutdown) must not rewrite that line to fail (review r1 on #742: the stop trap was still armed)
+printf 'print("RESULT total=4 updated=0 edits=0 skipped=0 displaced=0")\n' > "$TMP/fakeroot/scripts/lib/config_deploy.py"
+printf '#!/usr/bin/env bash\ncp=$(ps -o ppid= -p "$PPID" | tr -d " "); kill -TERM "$cp"; sleep 3\n' > "$TMP/fakeroot/scripts/lexicon-fresh.sh"
+CLAUDE_PLUGIN_ROOT="$TMP/fakeroot" bash "$TMP/fakeroot/scripts/config-pull.sh" >/dev/null 2>&1
+case "$(cat "$DREAMTEAM_CHECKS_DIR/config-pull.line")" in "CHECK config-pull ok · "*) ok "a TERM during lexicon-fresh leaves config-pull's ok line as it was" ;; *) bad "TERM during lexicon-fresh: '$(cat "$DREAMTEAM_CHECKS_DIR/config-pull.line")'" ;; esac
+grep -q 'left=$((270 - SECONDS))' "$CP" && grep -q 'timeout "$left" bash "$ROOT/scripts/lexicon-fresh.sh"' "$CP" && ok "lexicon-fresh is capped at what is left of the unit's 5 min (270 s less config-pull's own time)" || bad "no budget cap on lexicon-fresh"
+rm -f "$TMP/fakeroot/scripts/lexicon-fresh.sh"
 
 # a long history: the matching old version is found although it is far from the end of git's output
 for i in $(seq 1 60); do echo "rev $i" > "$TMP/w/hooks/long.sh"; q -C "$TMP/w" add hooks/long.sh; q -C "$TMP/w" commit -m "long $i"; done; q -C "$TMP/w" push origin main
