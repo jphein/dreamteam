@@ -397,6 +397,20 @@ j=$(sigbits "$T/ign16d")
 [ $rc -eq 0 ] && grep -q 'lane-tmp-run\.sh' "$T/ign16d" && [ "$j" = 0 ] \
   && ok "inherited HUP+INT ignores are reset in the lane-tmp-run wrapper too" \
   || bad "16d: rc $rc, wrapper bits $j, out [$(tr '\n' ' ' < "$T/ign16d")] stderr [$(cat "$T/e16d")]"
+# 16f. SIGPIPE too (friction 2026-12-27 06:03): a systemd user unit, so every --detach job, starts with SIGPIPE ignored
+# (IgnoreSIGPIPE= defaults to yes), and a Claude Code session's shell hands it on ignored as well; a suite that tests
+# SIGPIPE was then red only through heavy-run. Control first, as in 16; uncapped, capped and --small.
+pipebit() { local v; v=$(sed -n 's/^SigIgn:[[:space:]]*//p' "$1"); [ -n "$v" ] || { echo x; return; }; echo $(( (0x$v >> 12) & 1 )); }
+bash -c 'trap "" PIPE; exec grep ^SigIgn: /proc/self/status' > "$T/ign-ctl-pipe"
+c=$(pipebit "$T/ign-ctl-pipe")
+for how in "0" "60" "0 --small"; do
+  read -r hold cls <<< "$how"
+  HEAVY_RUN_MAX_HOLD=$hold bash -c "trap '' PIPE; exec bash '$S' --wait 20 $cls -- grep ^SigIgn: /proc/self/status" > "$T/ign16f" 2> "$T/e16f"; rc=$?
+  j=$(pipebit "$T/ign16f")
+  [ "$c" = 1 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] \
+    && ok "an inherited SIGPIPE ignore is reset to default in the job (hold $hold${cls:+, $cls}; control saw it set)" \
+    || bad "16f ($how): control bit $c, rc $rc, job bit $j, stderr [$(cat "$T/e16f")]"
+done
 # 16b. the reset keeps the job's own status and its arguments exactly (a dash-led one among them)
 HEAVY_RUN_MAX_HOLD=0 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- bash -c 'printf \"%s|\" \"\$@\"; exit 9' x -i 'a b'" > "$T/o16b" 2>&1; rc=$?
 [ $rc -eq 9 ] && [ "$(cat "$T/o16b")" = "-i|a b|" ] && ok "after the reset: CMD's status (9) and its arguments arrive exactly" \
@@ -486,6 +500,12 @@ grep -qx "cc=none np=none lock=$T/lock" "$T/d17/job.log" && ok "the unit gets PA
   || bad "17f env: $(cat "$T/d17/job.log")"
 grep -qx -- '--user' "$STUB_SDR_LOG" && grep -qx -- '--collect' "$STUB_SDR_LOG" && grep -qx -- '--attached' "$STUB_SDR_LOG" \
   && ok "a collected user unit, its inner run --attached" || bad "17f args: $(tr '\n' ' ' < "$STUB_SDR_LOG")"
+# 17f2. a unit that starts with SIGPIPE ignored, as systemd's do: the detached job still has it at default (see 16f)
+bash -c "trap '' PIPE; exec bash '$S' --detach '$T/d17/pipe.log' --who pipe --wait 20 -- grep ^SigIgn: /proc/self/status" 2> "$T/e17f2"; rc=$?
+waitfor "grep -q '^heavy-run: exit' '$T/d17/pipe.log' 2>/dev/null" || sleep 5
+j=$(pipebit "$T/d17/pipe.log")
+[ $rc -eq 0 ] && [ "$j" = 0 ] && ok "--detach: a unit's SIGPIPE ignore is reset to default in the job" \
+  || bad "17f2: rc $rc, job bit $j, log [$(cat "$T/d17/pipe.log")] $(cat "$T/e17f2")"
 # 17g. --detach refusals: a relative log, a log with no directory, with --attached, with --probe (22); CMD never runs
 for args in "--detach rel.log" "--detach $T/nodir/x.log" "--detach $T/d17/y.log --attached"; do
   bash "$S" $args --wait 20 -- touch "$T/ran17g" 2>/dev/null; rc=$?
