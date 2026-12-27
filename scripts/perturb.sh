@@ -38,6 +38,7 @@ refuse() { echo "perturb: REFUSED: $1" >&2; exit 22; }
 [ $# -ge 5 ] && [ "$4" = -- ] || refuse "usage: perturb.sh <worktree> <file> <sed script> -- <test command> [args]"
 W=$1 F=$2 SED=$3; shift 4
 RAW=$W
+RAWL=$(cd -- "$W" 2>/dev/null && pwd -L)   # the spelling as the caller's shell sees it, symlinks kept (r4 row 2)
 
 # a caller's GIT_DIR or GIT_INDEX_FILE would point every check below at another repo
 unset $(git rev-parse --local-env-vars)
@@ -55,7 +56,7 @@ names_tree() {   # $1 = an argument, $2 = a spelling of the worktree; true when 
   return 1
 }
 R2=${RAW%/}; [ -n "$R2" ] || R2=$W
-[[ $R2 == /* ]] || R2=$W   # a relative spelling ("." or a repo-named dir) is no path to the real tree (r3 row 1)
+[[ $R2 == /* ]] || R2=${RAWL:-$W}   # a relative spelling ("." or a repo-named dir) is no path: use its logical one (r3 row 1, r4 row 2)
 for a in "$@"; do
   for sp in "$W" "$R2"; do
     names_tree "$a" "$sp" && refuse "a test argument names the worktree by its absolute path ($sp): it would test the unmutated real tree. Give paths relative to the worktree top: $a"
@@ -114,8 +115,13 @@ done < <(git ls-files -z --others --ignored --exclude-standard --directory)
 # an editable install (a .pth or an __editable__ finder) in a linked path imports the REAL, unmutated tree (r3 row 2)
 editable=""
 if [ ${#linked[@]} -gt 0 ]; then
-  editable=$(for g in "${linked[@]}"; do find -H "$W/$g" -maxdepth 6 -type f \( -name '*.pth' -o -name '__editable__*' \) -print0 2>/dev/null; done |
-    xargs -0 -r grep -lF -e "$W" -- 2>/dev/null | head -n 6)
+  while IFS= read -r -d '' f; do   # every absolute path in it, resolved: the real tree itself or below it, not a sibling (r4 row 3)
+    while IFS= read -r q; do
+      r=$(realpath -m -- "$q" 2>/dev/null) || continue
+      if [[ $r == "$W" || $r == "$W"/* ]]; then editable+=$f$'\n'; break; fi
+    done < <(grep -oE "/[^'\"[:space:],:]+" -- "$f" 2>/dev/null)
+  done < <(for g in "${linked[@]}"; do find -H "$W/$g" -maxdepth 6 -type f \( -name '*.pth' -o -name '__editable__*' \) -print0 2>/dev/null; done)
+  editable=$(head -n 6 <<<"${editable%$'\n'}")
   [ -z "$editable" ] || echo "perturb: NOTE: an editable install in a linked ignored path points at the REAL tree; a test that imports through it runs the unmutated code:
 $editable" >&2
 fi

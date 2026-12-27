@@ -49,7 +49,7 @@ m 'timeout is a red'                '124 | 126 | 127) ;;' '126 | 127) ;;'
 m 'not executable is a red'         '124 | 126 | 127) ;;' '124 | 127) ;;'
 m 'not found is a red'              '124 | 126 | 127) ;;' '124 | 126) ;;'
 m 'killed is a red'                 '[ "$rc" -gt 128 ] ||' 'false ||'
-m 'green reported as red'           'catches this mutation"; exit 1' 'catches this mutation"; exit 0'
+m 'green reported as red'           'the editable-install NOTE)}"; exit 1' 'the editable-install NOTE)}"; exit 0'
 m 'output not shown'                'run "$@"; rc=$?
 tail -n 15 "$T/out"' 'run "$@"; rc=$?'
 m 'symlink accepted'                '[ -f "$F" ] && [ ! -L "$F" ]' '[ -f "$F" ]'
@@ -72,7 +72,7 @@ run "$@"; rc=$?' 'run "$@"; rc=$?
 : > "$T/mark"'
 # Oracle #771 r3: a relative worktree spelling, writes through a symlinked ignored path, the count of the rest, an
 # editable install naming the real tree, EPERM and a non-number in the pid file, an orphaned test
-m 'relative spelling refused'       '[[ $R2 == /* ]] || R2=$W' ':'
+m 'relative spelling refused'       '[[ $R2 == /* ]] || R2=${RAWL:-$W}' ':'
 m 'EPERM counts as gone'            'kill -0 "$1" 2>/dev/null || [ -d "/proc/$1" ]' 'kill -0 "$1" 2>/dev/null'
 m 'non-number pid counts as gone'   '[[ $1 =~ ^[0-9]+$ ]] || return 0' '[[ $1 =~ ^[0-9]+$ ]] || return 1'
 m 'orphaned test not looked at'     'alive "$k" && continue; fi' ':; fi'
@@ -81,7 +81,13 @@ m 'symlinked ignored path missed'   'find -H "$W/$g" -newer' 'find "$W/$g" -newe
 m 'the rest not counted'            '[ "$nw" -le 6 ] ||' 'true ||'
 m 'editable install not named'      '[ -z "$editable" ] || echo' 'true || echo'
 m 'editable green not flagged'      '${editable:+ (this green may be false: see the editable-install NOTE)}' ''
-m 'any .pth counts as editable'     'xargs -0 -r grep -lF -e "$W" --' 'xargs -0 -r grep -lF -e / --'
+m 'any .pth counts as editable'     'if [[ $r == "$W" || $r == "$W"/* ]]; then' 'if true; then'
+# Oracle #771 r4: the logical spelling of a relative worktree, finder files, the venv depth, symlink and sibling spellings
+m 'relative spelling made physical' 'R2=${RAWL:-$W}' 'R2=$W'
+m 'finder files not looked at'      " -o -name '__editable__*'" ''
+m 'venv .pth too deep to see'       '-maxdepth 6' '-maxdepth 3'
+m 'symlink spelling not resolved'   'r=$(realpath -m -- "$q" 2>/dev/null) || continue' 'r=$q'
+m 'prefix sibling counts as tree'   '[[ $r == "$W" || $r == "$W"/* ]]' '[[ $r == "$W"* ]]'
 wait
 cat "$T"/*/verdict | sort
 red=$(cat "$T"/*/verdict | grep -c '^red: ')
