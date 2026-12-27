@@ -16,6 +16,8 @@ T=$(mktemp -d -p "${TMPDIR:-/tmp}" hearth.XXXXXX) || { echo "FAIL: no temp dir";
 trap 'rm -rf -- "$T"' EXIT
 REALHOME=${DREAMTEAM_REAL_HOME:-$HOME}
 GL="$REALHOME/.local/bin/mise exec gitleaks@8.30.1 -- gitleaks"
+# a loaded host's gitleaks start (4.2 s a call at load 22, up to 7.7 s at load 45): 5 s, then the real one
+GL_SLOW="$T/bin/gitleaks-slow"
 E=$'\033'
 TOKEN="ghp_""aB3dEfGh1JkLmN0pQrStUvWxYz0123456789"     # a fake token in gitleaks' github-pat shape
 
@@ -46,6 +48,7 @@ echo "\$*" >> "$T/raven.calls"
 [ -e "$T/flights.ans" ] && { cat "$T/flights.ans"; exit "\$(cat "$T/flights.rc" 2>/dev/null || echo 0)"; }
 echo '{"code":22,"error":"unknown command \"flights\" (raven help)","ok":false}'; echo 'raven: unknown command "flights" (raven help)' >&2; exit 22
 EOF
+printf '#!/bin/bash\nsleep 5\nexec %s "$@"\n' "$GL" > "$T/bin/gitleaks-slow"
 chmod +x "$T/bin/"*
 export HEARTH_TMUX="$T/bin/tmux" HEARTH_SYSTEMCTL="$T/bin/systemctl" HEARTH_MAILDIR="$T/mail" \
        HEARTH_CACHE="$T/cache" HEARTH_PROC="$T/proc" HEARTH_GITLEAKS="$GL" HEARTH_RAVEN="$T/bin/raven"
@@ -167,7 +170,7 @@ echo '{"ok": true, "subjects": {"raven.inbox.sen.from.lane-a": 4}}'
 EOF
 chmod +x "$T/bin/edges"
 printf 'spire\t0\t0\t%%1\tclaude\n' > "$T/panes.list"; printf '' > "$T/units.list"
-HEARTH_HOSTS=familiar,serialhub HEARTH_SSH=false HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+HEARTH_GITLEAKS="$GL_SLOW" HEARTH_HOSTS=familiar,serialhub HEARTH_SSH=false HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
   python3 -I "$H/hearth_feed.py" --once --out "$T/state/fleet.json" || bad "feed --once exits 0"
 F="$T/state/fleet.json"
 is "fleet.json mode 0640" "$(stat -c %a "$F" 2>/dev/null)" "640"
@@ -250,7 +253,7 @@ is "flights: an int unreadable keeps the doc and the messages" "$(q '(len(d["lan
 python3 -I -c 'print("[" * 200000 + "]" * 200000)' > "$T/fl.deep"; fl "$T/fl.deep"; OUT=$(collect) || bad "collect (deep answer) exits 0"
 is "flights: an answer past the parser's depth is an error, the doc stays" "$(q '(len(d["lanes"]) > 0, d.get("messages"), d.get("messages_error"))')" "(True, [], 'flights: RecursionError')"
 # (787 r1 M2) a hung raven costs at most 1 s and says so: never the familiar doc's 4 s bound
-fl "$T/fl.good"; echo 5 > "$T/flights.sleep"; t0=$SECONDS; OUT=$(collect) || bad "collect (hung raven) exits 0"; rm -f "$T/flights.sleep"
+fl "$T/fl.good"; echo 5 > "$T/flights.sleep"; t0=$SECONDS; OUT=$(HEARTH_GITLEAKS="$GL_SLOW" collect) || bad "collect (hung raven) exits 0"; rm -f "$T/flights.sleep"
 is "flights: a hung raven is an empty list and TimeoutExpired" "$(q '(d.get("messages"), d.get("messages_error"))')" "([], 'flights: TimeoutExpired')"
 is "flights: a hung raven costs under 3 s of the collector" "$([ $((SECONDS - t0)) -lt 3 ] && echo yes || echo "no ($((SECONDS - t0)) s)")" "yes"
 # (787 r1 L1) the shapes are whole and ASCII: a trailing newline or a non-ASCII digit is not a raven in flight
