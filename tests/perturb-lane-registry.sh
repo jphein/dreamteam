@@ -258,13 +258,15 @@ m "as-if-down: an unknown --only is no lane at all" $L 'if [ "$n" -eq 0 ] && [ -
 m "the boot unit is not wanted at boot"          systemd/dreamteam-lane-relaunch.service 'WantedBy=default.target' 'WantedBy=timers.target'
 # a tab in a cwd would split a `list` line, which srv-wt-stale reads as six tab-separated fields (xreview #602 r6)
 m "a tab is a cwd character"                     $G "RX_CWD='^/[A-Za-z0-9_./ +@-]*\$'" "RX_CWD='^/[A-Za-z0-9_./ "$'\t'"+@-]*\$'"
-# friction 207c3ea: AGENT_MAIL_FROM only for a name raven does not refuse (ONLY='^mail-from' runs these)
-m "mail-from: an unknown name is still exported"  $LB '  if [ "$wrc" = 22 ]; then
-    mf=""' '  if false; then
-    mf=""'
-m "mail-from: raven is never asked"               $LB '  if command -v "$r" >/dev/null 2>&1; then timeout 10 "$r" where "$1" >/dev/null 2>&1 9>&- || wrc=$?; fi' '  :'
-m "mail-from: any raven failure drops the name"   $LB '  if [ "$wrc" = 22 ]; then' '  if [ "$wrc" != 0 ]; then'
-m "mail-from: no raven on the host drops the name" $LB ' r=${LANE_RAVEN:-raven} wrc=0' ' r=${LANE_RAVEN:-raven} wrc=22'
+# friction 207c3ea: AGENT_MAIL_FROM only for a name raven does not refuse (ONLY='^mail-from' runs these); #758 r1: only
+# raven where --json's own "<name> is not a raven agent" answer drops it, never a bare exit 22
+m "mail-from: an unknown name is still exported"  $LB '    mf=""' '    :'
+m "mail-from: raven is never asked"               $LB '  if command -v "$r" >/dev/null 2>&1; then wout=$(timeout -k 2 10 "$r" where --json "$1" 2>/dev/null 9>&-) || wrc=$?; fi' '  :'
+m "mail-from: raven is asked without --json"      $LB 'where --json "$1" 2>/dev/null' 'where "$1" 2>/dev/null'
+m "mail-from: any exit 22 drops the name"         $LB '  if [ "$wrc" = 22 ] && [[ $wout' '  if [ "$wrc" = 22 ] || [[ $wout'
+m "mail-from: an envelope naming any agent drops" $LB '"\"error\":\"$1 is not a raven agent\""' '"\"error\":\""*" is not a raven agent\""'
 m "mail-from: the drop is not said"               $LB '    echo "lane-launch-lib: lane $1 is no raven agent: AGENT_MAIL_FROM left unset (send with raven --as <a registered agent>)" >&2' '    :'
+m "mail-from: a kept exit 22 is not said"         $LB '    echo "lane-launch-lib: raven where $1 failed (exit 22:' '    : "lane-launch-lib: raven where $1 failed (exit 22:'
+m "mail-from: a kept exit 22 hides raven's cause" $LB '$(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)' '?'
 m "mail-from: the name is never exported"         $LB "local cmd=\"bash -lc '. \$ENVF; \${mf}claude" "local cmd=\"bash -lc '. \$ENVF; claude"
 echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

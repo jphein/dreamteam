@@ -208,14 +208,19 @@ launch() {
   # 2273 of sen.md's mails read from=agent, and a lane's reply could not be told from any other's). The lane name is the
   # tmux session name and already matches RX_NAME (letters, digits . _ -), so it is safe inside the single quotes.
   # Only for a name raven does not refuse (friction 207c3ea): raven rejects a sender that is no raven agent, so a worker
-  # lane (<lane>-w1) given its own name could not send at all. `raven where` reads the local registry (no network);
-  # its exit 22 ("not a raven agent") drops the export, while no raven (LANE_RAVEN, default raven, not found) or any
-  # other failure keeps it, so a lane never falls back to from=agent on a transient error.
-  local mf="export AGENT_MAIL_FROM=$1; " r=${LANE_RAVEN:-raven} wrc=0
-  if command -v "$r" >/dev/null 2>&1; then timeout 10 "$r" where "$1" >/dev/null 2>&1 9>&- || wrc=$?; fi
-  if [ "$wrc" = 22 ]; then
+  # lane (<lane>-w1) given its own name could not send at all. `raven where --json` reads the local registry (no
+  # network). Only its own answer for THIS name drops the export: exit 22 with the envelope
+  # {"code":22,"error":"<name> is not a raven agent","ok":false} on stdout. raven exits 22 too when its config.yaml or
+  # registry fails to load (#758 r1: a config key a newer raven wrote, read by an older binary's strict decoder), with
+  # nothing on stdout: that 22, any other 22, no raven (LANE_RAVEN, default raven, not found) and any other failure keep
+  # the name, so a registered lane never falls back to from=agent; a kept 22 says raven's first stderr line.
+  local mf="export AGENT_MAIL_FROM=$1; " r=${LANE_RAVEN:-raven} wrc=0 wout=""
+  if command -v "$r" >/dev/null 2>&1; then wout=$(timeout -k 2 10 "$r" where --json "$1" 2>/dev/null 9>&-) || wrc=$?; fi
+  if [ "$wrc" = 22 ] && [[ $wout == "{"*"\"error\":\"$1 is not a raven agent\""*"}" ]]; then
     mf=""
     echo "lane-launch-lib: lane $1 is no raven agent: AGENT_MAIL_FROM left unset (send with raven --as <a registered agent>)" >&2
+  elif [ "$wrc" = 22 ]; then
+    echo "lane-launch-lib: raven where $1 failed (exit 22: $(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)): AGENT_MAIL_FROM=$1 kept" >&2
   fi
   local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
   local -a run=()

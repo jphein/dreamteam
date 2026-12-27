@@ -5,32 +5,58 @@ launch): every lane started or relaunched through lane-launch got `AGENT_MAIL_FR
 sender that is not a raven agent, so a worker lane whose name is not registered (`<lane>-w1`) unset the variable on every
 send, and the lane registry put it back at each relaunch.
 
-**Change:** `launch()` asks `raven where <name>` first. That reads the local registry and needs no network.
-- Exit 22 ("not a raven agent"): the export is left out, and one stderr line says so and names `raven --as`.
-- No raven (`LANE_RAVEN`, default `raven`, not found), or any other exit: the export stays. A transient error never sends
-  a lane back to from=agent (Flow e57241c9).
+**Change:** `launch()` asks `raven where --json <name>` first, under `timeout -k 2 10`. That reads the local registry and
+needs no network.
+- Exit 22 with raven's own envelope for this name, `{"code":22,"error":"<name> is not a raven agent","ok":false}`: the
+  export is left out, and one stderr line says so and names `raven --as`.
+- Any other result keeps the export:
+  - any other exit 22;
+  - no raven (`LANE_RAVEN`, default `raven`, not found);
+  - any other exit.
 
-**Suite:** `tests/test-lane-registry.sh`, 204 checks (5 new). A raven stub joins the tmux stub: `where` answers 0 for a
-name in `raven.known` and 22 otherwise, `raven.rc` forces another exit, and every call is logged. The red commit failed
-4 rows:
-- an unknown name is still exported, at launch and at relaunch;
-- raven is never asked;
-- nothing is said.
+  A registered lane never goes back to from=agent (Flow e57241c9). A kept exit 22 prints one stderr line naming raven's
+  first stderr line.
 
-Controls that pass on both commits:
-- raven exiting 3 keeps the name;
-- no raven on the host keeps the name.
+**Round 2 (PR #758 r1, DO-NOT-MERGE, comment 8106969367):** raven exits 22 before its CLI answers when its config.yaml or
+its registry fails to load, with nothing on stdout. A strict decoder rejects a key written by a newer raven, and hosts run
+raven builds from different days. The first version read any 22 as "not a raven agent", so under that skew a registered
+lane lost its name, and its replies went to the host mailbox.
 
-The control on the fix commit: a known name is exported, raven is asked, and stderr stays quiet. The existing launch pins
-(money, fresh1) are names the stub knows, so their documented command is unchanged word for word.
+**Suite:** `tests/test-lane-registry.sh`, 209 checks (10 new across both rounds).
+- **The stub:** a raven stub joins the tmux stub.
+  - `where [--json]` answers 0 for a name in `raven.known`, and 22 with the envelope otherwise.
+  - `raven.rc` forces another exit, `raven.out` sets its stdout (empty when absent), and `raven.err` sets its stderr.
+  - Every call is logged.
+- **Round 1 red:** 4 rows failed:
+  - an unknown name is still exported, at launch and at relaunch;
+  - raven is never asked;
+  - nothing is said.
+- **Round 2 red:** 7 rows failed on the first fix. Each of these keeps the name:
+  - an exit 22 with empty stdout and a config error on stderr, which must also be said;
+  - an exit 22 with another `--json` error;
+  - an exit 22 with the words but no envelope;
+  - an envelope naming another agent.
 
-**Mutants:** `tests/perturb-lane-registry.sh`, 6 new (`ONLY='^mail-from'`):
+  The other three rows: the lib must ask `--json`, for an unknown name and for a known one.
+- **Controls:**
+  - raven exiting 3 keeps the name;
+  - no raven on the host keeps the name;
+  - a known name is exported, raven is asked, and stderr stays quiet.
+
+The existing launch pins (money, fresh1) are names the stub knows, so their documented command is unchanged word for word.
+
+**Mutants:** `tests/perturb-lane-registry.sh`, 9 (`ONLY='^mail-from'`):
 - the unknown name still exported;
 - raven never asked;
-- any failure drops the name;
-- no raven drops the name;
+- raven asked without `--json`;
+- any exit 22 drops the name (the first version);
+- an envelope naming any agent drops it;
 - the drop not said;
+- a kept 22 not said;
+- a kept 22 hides raven's cause;
 - the name never exported.
 
-**Not covered:** a real raven registry (the stub stands in for it), and `lead-launch.sh`, whose lead name has its own
-setting (`LEAD_MAIL_FROM`).
+**Not covered:**
+- a real raven registry or config (the stub stands in for it; the review measured the real binary);
+- the `-k 2` of the timeout (no row hangs a stub);
+- `lead-launch.sh`, whose lead name has its own setting (`LEAD_MAIL_FROM`).
