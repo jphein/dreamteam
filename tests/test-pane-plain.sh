@@ -284,6 +284,14 @@ is "e059705e: the mode line quoted above the frame is not the footer" \
 WALLFOOT="  ⚠ Usage limit reached · limit resets 8:30pm"$'\n'"    Continuing automatically at 8:30pm · esc to cancel"
 is "e059705e: a walled pane (its wall says esc to cancel) is no idle, even with a quiet mode line (sweep-remote-compact)" \
   "$(busyw "$NINE"$'\n'"$WALLFOOT"$'\n'"$MODE_IDLE")" "unknown"
+# oracle dt766 r1 #1: the wall above held out only because its text says "esc to cancel". A wall that does not (the
+# current form without its continue line, or the older one) must hold the pane out too, or sweep-remote-compact pokes it.
+is "dt766 r1: a wall without 'esc to' under the frame is no idle either" \
+  "$(busyw "$NINE"$'\n'"  ⚠ Usage limit reached · limit resets 8:30pm"$'\n'"$MODE_IDLE")" "unknown"
+is "dt766 r1: the older wall form without 'esc to' is no idle either" \
+  "$(busyw "$NINE"$'\n'"  Claude usage limit reached. Your limit will reset at 8pm"$'\n'"$MODE_IDLE")" "unknown"
+is "dt766 r1: 'Continuing automatically' alone holds it out" \
+  "$(busyw "$NINE"$'\n'"    Continuing automatically at 8:30pm"$'\n'"$MODE_IDLE")" "unknown"
 is "e059705e: the default footer ('? for shortcuts') is not read as idle (unmeasured)" "$(busyw "$NINE"$'\n'"  ? for shortcuts")" "unknown"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]
