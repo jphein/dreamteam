@@ -13,7 +13,8 @@
 # Run standalone:  bash tests/test-perturb-bytecode.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# never bare /tmp (on a small host it is a few hundred MB of RAM): the runtime dir, else the user's cache
+TMP="$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-bytecode.XXXXXX")" || exit 2; trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }

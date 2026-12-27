@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# scripts/hearth/: the hearth/1 feed (Flow 0e097724; contract ~/.local/state/hearth/CONTRACT.md on familiar).
+# hearth_collect.py reads one host (tmux panes, mailboxes, heavy-run units) and redacts BEFORE anything leaves it;
+# hearth_feed.py joins the hosts, the plan's Flow rows and the broker's per-subject counts into fleet.json.
+# Hermetic: stub tmux and systemctl, fixture panes/mailboxes/holder files/proc, a fixture registry and Flow list.
+# The redaction cases run the REAL gitleaks 8.30.1 (its rules are the contract's); a missing gitleaks is a FAIL with
+# its reason, never a skip.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+H="$ROOT/scripts/hearth"
+pass=0; fail=0
+ok() { pass=$((pass+1)); }
+bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
+is() { [ "$2" = "$3" ] && ok || bad "$1: got '$2', want '$3'"; }
+T=$(mktemp -d -p "${TMPDIR:-/tmp}" hearth.XXXXXX) || { echo "FAIL: no temp dir"; exit 1; }
+trap 'rm -rf -- "$T"' EXIT
+REALHOME=${DREAMTEAM_REAL_HOME:-$HOME}
+GL="$REALHOME/.local/bin/mise exec gitleaks@8.30.1 -- gitleaks"
+E=$'\033'
+TOKEN="ghp_""aB3dEfGh1JkLmN0pQrStUvWxYz0123456789"     # a fake token in gitleaks' github-pat shape
+
+mkdir -p "$T/bin" "$T/panes" "$T/mail" "$T/cache" "$T/proc/4242" "$T/proc/5151"
+# stub tmux: list-panes prints $T/panes.list; capture-pane -t %N prints $T/panes/N
+cat > "$T/bin/tmux" <<EOF
+#!/bin/bash
+case "\$1" in
+  list-panes) cat "$T/panes.list" ;;
+  capture-pane) p="\${@: -1}"; cat "$T/panes/\${p#%}" 2>/dev/null || exit 1 ;;
+  *) exit 2 ;;
+esac
+EOF
+# stub systemctl: list-units prints $T/units.list; show prints $T/show.<unit>
+cat > "$T/bin/systemctl" <<EOF
+#!/bin/bash
+[ "\$2" = list-units ] && { cat "$T/units.list"; exit 0; }
+[ "\$2" = show ] && { cat "$T/show.\$3"; exit 0; }
+exit 2
+EOF
+chmod +x "$T/bin/"*
+export HEARTH_TMUX="$T/bin/tmux" HEARTH_SYSTEMCTL="$T/bin/systemctl" HEARTH_MAILDIR="$T/mail" \
+       HEARTH_CACHE="$T/cache" HEARTH_PROC="$T/proc" HEARTH_GITLEAKS="$GL"
+
+frame() { printf '%s\n%s\n%s\n%s\n' "────────────" "❯ $1" "────────────" "  Opus 5.5 · effort:high · ctx 42% (84k/200k)"; }
+printf 'lane-a\t0\t0\t%%1\tclaude\nlane-a\t0\t1\t%%2\tbash\nlane-b\t0\t0\t%%3\t2.1.355\nshell\t0\t0\t%%4\tbash\nplan-62\t1\t0\t%%5\tclaude\nlane-c\t0\t0\t%%6\tclaude\n' > "$T/panes.list"
+{ echo "  ran: export GH_TOKEN=$TOKEN"; echo "  done"; frame ""; echo "  ⏵⏵ bypass permissions on · esc to interrupt"; } > "$T/panes/1"
+{ echo "  all quiet"; frame ""; } > "$T/panes/3"
+{ echo "  Do you want to proceed?"; echo " ❯ 1. Yes"; echo "   2. No"; } > "$T/panes/5"
+{ echo "  work"; frame ""; echo "  You've hit your usage limit · resets 3pm"; } > "$T/panes/6"
+printf '%s\n' "2026-12-22T13:09:13-0800 from=sen@familiar: [raven 01ABC] Sen 13:1x: token $TOKEN rotated" > "$T/mail/lane-a.md"
+printf '%s\n' "2026-12-22T12:00:00-0800 from=ha@familiar: [raven 01DEF] MAILBODY-7f3e plain line" > "$T/mail/plan-chat.md"
+
+collect() { python3 -I "$H/hearth_collect.py" --host testhost --map plan-62=plan-chat:plan-chat "$@"; }
+printf '' > "$T/units.list"
+OUT=$(collect) || bad "collect exits 0"
+q() { printf '%s' "$OUT" | python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
+
+# --- redaction (red first: the token must not leave the host)
+case "$OUT" in *"$TOKEN"*) bad "a gitleaks-shaped token left the host in the collector's output" ;; *) ok ;; esac
+is "the pane line keeps its words around [redacted]" "$(q '[l for l in d["lanes"][0]["lines"] if "GH_TOKEN" in l][0]')" "  ran: export GH_TOKEN=[redacted]"
+# Sen 12-26 18:3x: "sender and time only, no raven text on a page without a login; redaction is not a login."
+case "$OUT" in *MAILBODY-7f3e*) bad "a mail body's words left the host in the collector's output" ;; *) ok ;; esac
+is "raven_last is the sender and the time, no words" "$(q '[sorted(l["raven_last"]) for l in d["lanes"] if l["raven_last"]]')" "[['at', 'from'], ['at', 'from']]"
+is "redactions counts the pane's substitution on lane-a (mail is not read)" "$(q 'd["lanes"][0]["redactions"]')" "1"
+is "no redaction error with a working pass" "$(q 'd["errors"]')" "[]"
+# --- lanes: one per Claude Code session, its first pane; bash-only sessions skipped; --map names
+is "lane names (map applied, bash session skipped)" "$(q '[l["name"] for l in d["lanes"]]')" "['lane-a', 'lane-b', 'lane-c', 'plan-chat']"
+is "first claude pane of the session" "$(q 'd["lanes"][0]["pane"]')" "%1"
+is "a version-named pane counts as Claude Code" "$(q 'd["lanes"][1]["pane"]')" "%3"
+is "the mailbox comes from the map" "$(q 'd["lanes"][3]["raven_last"]["from"]')" "ha@familiar"
+is "raven_last.at is RFC 3339 with a colon offset" "$(q 'd["lanes"][0]["raven_last"]["at"]')" "2026-12-22T13:09:13-08:00"
+is "at most 8 lines" "$(q 'max(len(l["lines"]) for l in d["lanes"]) <= 8')" "True"
+# --- state classes (lane-survey.sh) and the status line
+is "busy" "$(q 'd["lanes"][0]["state"]')" "busy"
+is "idle" "$(q 'd["lanes"][1]["state"]')" "idle"
+is "walled (a wall phrase in the last 3 lines, not busy)" "$(q 'd["lanes"][2]["state"]')" "walled"
+# e059705e (JP 12-26 "why unread?"): with an agent team the last lines are the teammate list, so a wall under the frame
+# was never in the last 3: classify must read the wall under the frame (its phrases only: the status line's numbers
+# can hold "429"). And the captured idle pane (tests/fixtures/idle-after-turn-pane.txt) classifies idle, not unknown.
+cls() { python3 -I -c 'import sys; sys.path[:0] = [sys.argv[1] + "/scripts/hearth", sys.argv[1] + "/scripts/lib"]
+import hearth_collect as h, pane_plain as pp
+cap = sys.stdin.read(); print(h.classify(cap, pp.process(cap)[0]))' "$ROOT"; }
+TEAMWALL="$(printf '%s\n' "  work done" "────────────" "❯ " "────────────" "  ⚠ Usage limit reached · limit resets 8:30pm" \
+  "    Continuing automatically at 8:30pm · esc to cancel" "  Opus 5.5 · effort:high · ctx 75% (299k/1M) · 8429MiB free" \
+  "  ⏵⏵ bypass permissions on · 55 background tasks · ← 6 agents · ↓ to manage" "  ● main" "  ◯ lane-x  Fix a thing" \
+  "  ◯ lane-y  Fix another" "  ◯ lane-z  And one more")"
+is "e059705e: a wall under the frame, above the teammate list, is walled" "$(printf '%s' "$TEAMWALL" | cls)" "walled"
+is "e059705e control: the same footer without the wall lines is idle (and 8429MiB is no 429 wall)" \
+  "$(printf '%s' "$TEAMWALL" | grep -v -e 'Usage limit' -e 'Continuing automatically' | cls)" "idle"
+is "e059705e: the captured idle pane classifies idle" "$(cls < "$ROOT/tests/fixtures/idle-after-turn-pane.txt")" "idle"
+is "dialog" "$(q 'd["lanes"][3]["state"]')" "dialog"
+is "model from the status line" "$(q 'd["lanes"][1]["model"]')" "claude-opus-5-5"
+is "ctx_pct from the status line" "$(q 'd["lanes"][1]["ctx_pct"]')" "42"
+is "no status line: nulls, not guesses" "$(q '(d["lanes"][3]["model"], d["lanes"][3]["ctx_pct"])')" "(None, None)"
+
+# --- a redaction pass that cannot run drops every line and says so
+OUT=$(HEARTH_GITLEAKS=false collect)
+case "$OUT" in *"$TOKEN"*) bad "a failed pass let the token through" ;; *) ok ;; esac
+is "failed pass: no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+is "failed pass: still no raven words" "$(q '[sorted(l["raven_last"] or []) for l in d["lanes"]]')" "[['at', 'from'], [], [], ['at', 'from']]"
+is "failed pass: named in errors" "$(q 'd["errors"][0].startswith("redaction pass failed")')" "True"
+OUT=$(HEARTH_GITLEAKS="echo not-json" collect)
+is "an unreadable report drops the lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+
+# --- gate: unit names, class from ExecStart, holding = the holder's pid is in that unit's cgroup
+U1=heavy-run-lane-a-1797973459-1187009.service; U2=heavy-run-lane-a-1797973500-1190000.service
+printf '%s loaded active running x\n%s loaded active running x\nnot-a-unit loaded active running\n' "$U1" "$U2" > "$T/units.list"
+printf 'ActiveEnterTimestamp=Tue 2026-12-22 13:04:19 PST\nExecStart={ path=/usr/bin/bash ; argv[]=/usr/bin/bash -c x heavy-run %s small /x/heavy-run.sh }\nControlGroup=/user.slice/app.slice/%s\n' "$U1" "$U1" > "$T/show.$U1"
+printf 'ActiveEnterTimestamp=Tue 2026-12-22 13:05:00 PST\nExecStart={ argv[]=/usr/bin/bash -c x heavy-run %s heavy /x/heavy-run.sh }\nControlGroup=/user.slice/app.slice/%s\n' "$U2" "$U2" > "$T/show.$U2"
+echo "who=lane-a host=h class=heavy pid=4242 start=x slot=1/1" > "$T/cache/heavy-job.lock.holder"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/$U2" > "$T/proc/4242/cgroup"
+echo "who=lane-a host=h class=small pid=5151 start=x slot=1/1" > "$T/cache/heavy-small.lock.holder"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/some-other.service" > "$T/proc/5151/cgroup"
+OUT=$(collect --no-lanes)
+is "two heavy-run units, junk skipped" "$(q 'len(d["gate"])')" "2"
+is "--no-lanes reads no pane" "$(q 'd["lanes"]')" "[]"
+is "class small from ExecStart" "$(q 'd["gate"][0]["class"]')" "small"
+is "a holder whose pid is elsewhere does not hold" "$(q 'd["gate"][0]["holding"]')" "False"
+is "the holder pid inside the unit's cgroup holds" "$(q 'd["gate"][1]["holding"]')" "True"
+is "lane from the unit name" "$(q 'd["gate"][1]["lane"]')" "lane-a"
+is "since is RFC 3339" "$(q 'd["gate"][0]["since"][:19]')" "2026-12-22T13:04:19"
+
+# --- builder pieces
+cat > "$T/agents.yaml" <<'EOF'
+agents:
+  sen:        {host: familiar, teams: [fleet]}
+  plan-chat:  {host: familiar, teams: [fleet], aliases: [plan-62]}
+  lane-a:     {host: serialhub, teams: [fleet]}
+  lane-b:     {host: serialhub}
+EOF
+export HEARTH_REGISTRY="$T/agents.yaml"
+py() { python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print($1)"; }
+is "registry: alias resolves to the id" "$(py 'F.registry()[1]["plan-62"]')" "plan-chat"
+is "registry: spire is sen" "$(py 'F.registry()[1]["spire"]')" "sen"
+INFO='F.registry()[0]'
+is "first sample makes no edge" "$(py "F.edge_deltas({'raven.inbox.sen.from.lane-a': 5}, {'raven.inbox.sen.from.lane-a': 5}, $INFO)")" "([], [])"
+is "an inbox rise is an edge and a host edge" "$(py "F.edge_deltas({'raven.inbox.sen.from.lane-a': 5}, {'raven.inbox.sen.from.lane-a': 7}, $INFO)")" \
+   "([{'from': 'lane-a', 'to': 'sen', 'count': 2}], [{'from': 'serialhub', 'to': 'familiar', 'count': 2}])"
+is "a fall (expiry) is no edge" "$(py "F.edge_deltas({'raven.inbox.sen.from.lane-a': 9}, {'raven.inbox.sen.from.lane-a': 7}, $INFO)")" "([], [])"
+is "a new subject is no edge on its first sight" "$(py "F.edge_deltas({}, {'raven.inbox.sen.from.lane-a': 3}, $INFO)")" "([], [])"
+is "a team send: once on team:, once per member host" "$(py "F.edge_deltas({'raven.team.fleet.from.sen': 1}, {'raven.team.fleet.from.sen': 2}, $INFO)")" \
+   "([{'from': 'sen', 'to': 'team:fleet', 'count': 1}], [{'from': 'familiar', 'to': 'familiar', 'count': 1}, {'from': 'familiar', 'to': 'serialhub', 'count': 1}])"
+ROWS='[{"id":"a1","lane":"sen","what":"old","state":"ordered","updated_at":9},{"id":"b2","lane":"sen","what":"w","state":"blocked","state_at":1797973895,"updated_at":5,"last_checkpoint_at":1797973800,"last_line":"x"},{"id":"c3","lane":"sen","what":"done","state":"done","updated_at":99}]'
+is "flow: blocked outranks ordered, done is not current" "$(py "F.flow_for($ROWS, 'sen')['row']")" "b2"
+is "flow: blocked_since from state_at" "$(py "F.flow_for($ROWS, 'sen')['blocked_since'] is not None")" "True"
+is "flow: blocked_since null when not blocked" "$(py "F.flow_for([{'id':'a','lane':'x','state':'in-progress','state_at':5}], 'x')['blocked_since']")" "None"
+is "flow: none open is null" "$(py "F.flow_for($ROWS, 'nobody')")" "None"
+G='[{"host":"serialhub","unit":"u1","since":"2026-12-22T13:00:00-08:00","class":"small","holding":False},{"host":"gpu0","unit":"u2","since":"2026-12-22T13:05:00-08:00","class":"heavy","holding":True}]'
+is "gate: the holding unit beats an older queued one" "$(py "F.pick_gate($G)['unit']")" "u2"
+is "gate: queued counts the others" "$(py "F.pick_gate($G)['queued']")" "1"
+is "gate: none is null" "$(py "F.pick_gate([])")" "None"
+
+# --- a whole tick: familiar local, an unreachable serialhub, edges and flow from fixtures; fleet.json 0640
+printf '{"rows": %s}' "$ROWS" > "$T/flow.json"
+cat > "$T/bin/edges" <<'EOF'
+#!/bin/bash
+echo '{"ok": true, "subjects": {"raven.inbox.sen.from.lane-a": 4}}'
+EOF
+chmod +x "$T/bin/edges"
+printf 'spire\t0\t0\t%%1\tclaude\n' > "$T/panes.list"; printf '' > "$T/units.list"
+HEARTH_HOSTS=familiar,serialhub HEARTH_SSH=false HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/fleet.json" || bad "feed --once exits 0"
+F="$T/state/fleet.json"
+is "fleet.json mode 0640" "$(stat -c %a "$F" 2>/dev/null)" "640"
+is "state dir mode 0750" "$(stat -c %a "$T/state" 2>/dev/null)" "750"
+is "no temp file left" "$(ls -A "$T/state" | grep -c '^\.fleet\.')" "0"
+fq() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[2])); print(eval(sys.argv[1]))" "$1" "$F"; }
+is "schema" "$(fq 'd["schema"]')" "hearth/1"
+is "unreachable host says so" "$(fq '[(h["name"], h["reachable"]) for h in d["hosts"]]')" "[('familiar', True), ('serialhub', False)]"
+is "spire's lane is sen with its flow row" "$(fq '(d["lanes"][0]["name"], d["lanes"][0]["flow"]["row"])')" "('sen', 'b2')"
+is "first tick: no edges" "$(fq 'd["edges"]')" "[]"
+case "$(cat "$F")" in *"$TOKEN"*) bad "the token reached fleet.json" ;; *) ok ;; esac
+# an older collector (a host not yet updated) still sends raven text: the feed serves the sender and the time only
+cat > "$T/bin/oldcollect" <<'EOF3'
+#!/bin/bash
+echo '{"host": "familiar", "sampled_at": "2026-12-26T18:40:00-08:00", "gate": [], "errors": [], "redactions": 0, "lanes": [{"name": "sen", "host": "familiar", "pane": "%1", "state": "idle", "lines": [], "redactions": 0, "raven_last": {"at": "2026-12-26T18:39:00-08:00", "from": "ha@familiar", "text": "[raven 01X] MAILBODY-7f3e", "subject": "MAILBODY-7f3e"}, "error": null}]}'
+EOF3
+chmod +x "$T/bin/oldcollect"
+HEARTH_HOSTS=familiar HEARTH_COLLECT="$T/bin/oldcollect" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/old.json" || bad "feed --once (old collector) exits 0"
+case "$(cat "$T/state/old.json")" in *MAILBODY-7f3e*) bad "an older collector's mail words reached fleet.json" ;; *) ok ;; esac
+is "an older collector's raven is the sender and the time" \
+  "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["lanes"][0]["raven_last"])' "$T/state/old.json")" \
+  "{'at': '2026-12-26T18:39:00-08:00', 'from': 'ha@familiar'}"
+# a host read once and then unreachable: its lanes stay, unknown, no lines
+cat > "$T/bin/ssh" <<EOF2
+#!/bin/bash
+[ -e "$T/down" ] && exit 255
+shift 4; host=\$1; shift; HEARTH_TMUX="$T/bin/tmux" HEARTH_SYSTEMCTL="$T/bin/systemctl" HEARTH_MAILDIR="$T/mail" HEARTH_CACHE="$T/cache" HEARTH_PROC="$T/proc" bash -c "\$*"
+EOF2
+chmod +x "$T/bin/ssh"
+R=$(HEARTH_HOSTS=serialhub HEARTH_SSH="$T/bin/ssh -o BatchMode=yes -o ConnectTimeout=4" HEARTH_REMOTE_COLLECT="$H/hearth_collect.py" \
+    HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" python3 -I -c "
+import sys, os; sys.path.insert(0, '$H'); import hearth_feed as F
+f = F.Feed(); a = f.tick(); open('$T/down', 'w').close(); b = f.tick()
+print([(l['name'], l['state'], len(l['lines'])) for l in a['lanes']], [(l['name'], l['state'], l['lines'], l['pane'], l['error'][:16]) for l in b['lanes']], b['hosts'][0]['reachable'])")
+is "an unreachable host keeps its last lanes as unknown" "$R" "[('sen', 'busy', 7)] [('sen', 'unknown', [], '%1', 'host unreachable')] False"
+
+# the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else
+U="$ROOT/systemd/hearth-feed.service"
+is "the unit has one ExecStart" "$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=' "$U")" "1"
+EX=$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$U" | cut -d= -f2-)
+is "the unit runs python3 -I on the feed" "$EX" "/usr/bin/python3 -I %h/Projects/dreamteam/scripts/hearth/hearth_feed.py"
+is "the script the unit names exists in this repo" "$([ -f "$ROOT/scripts/hearth/hearth_feed.py" ] && echo yes)" "yes"
+
+echo "test-hearth-feed: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

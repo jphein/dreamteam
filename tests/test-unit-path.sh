@@ -57,7 +57,7 @@ before() {  # before <path> <first> <second>: both present, <first> earlier
 USR_DIRS='%h/.local/bin %h/.npm-global/bin'
 SYS_DIRS='/usr/local/bin /usr/bin /bin'
 
-for u in dreamteam-lane-liveness dreamteam-lead-watchdog dreamteam-nightly-guarded dreamteam-nightly-watch dreamteam-plugin-cache; do
+for u in dreamteam-lane-liveness dreamteam-lead-watchdog dreamteam-nightly-guarded dreamteam-nightly-watch dreamteam-plugin-cache dreamteam-model-default; do
   f="$ROOT/systemd/$u.service"
   t "$u.service exists" test -s "$f"
   t "$u has exactly one Environment=PATH= line holding one assignment" single_plain_path "$f"
@@ -71,8 +71,8 @@ for u in dreamteam-lane-liveness dreamteam-lead-watchdog dreamteam-nightly-guard
   t "$u: ~/.npm-global/bin is the last component" last_elem_is "$p" '%h/.npm-global/bin'
 done
 
-# the units that had NO PATH (and plugin-cache, written the same way): every system dir before both user dirs
-for u in dreamteam-lane-liveness dreamteam-lead-watchdog dreamteam-plugin-cache; do
+# the units that had NO PATH (and plugin-cache and model-default, written the same way): every system dir before both user dirs
+for u in dreamteam-lane-liveness dreamteam-lead-watchdog dreamteam-plugin-cache dreamteam-model-default; do
   p=$(unit_path "$ROOT/systemd/$u.service")
   for s in $SYS_DIRS; do
     for d in $USR_DIRS; do
