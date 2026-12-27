@@ -30,7 +30,7 @@ is_oracle=0
 case "$AT" in
   oracle|dreamteam:oracle) is_oracle=1 ;;
   *)
-    . "$ROOT/scripts/lib/agent-id.sh" 2>/dev/null || exit 0
+    . "$ROOT/scripts/lib/agent-id.sh" 2>/dev/null   # missing: no dt_agent_id, AID stays empty, so no Oracle (exit 0 below)
     AID="$(dt_agent_id 2>/dev/null || true)"
     case "${AID%%@*}" in oracle|oracle-*) is_oracle=1 ;; esac ;;
 esac
