@@ -170,6 +170,33 @@ m0=$(stat -c %a "$T/d/f"); reset; out=$(SUDO_UID=$ME "$TOOL" chown-test root "$T
 [ "$rc" = 1 ] && grep -q 'chown-test failed: Operation not permitted' <<<"$out" && [ "$(stat -c %a "$T/d/f")" = "$m0" ] \
   && ok "chown-test root --mode $md: reaches fchown, and the mode is not changed when the chown fails" || bad "chown-test root --mode $md: rc=$rc $out mode $(stat -c %a "$T/d/f")"
 done
+# --- r2 item 2: one name after the change too. A stand-in copy of chown-test.py replaces only its CHANGE block (the fchown
+# and fchmod, which need root) with a chown to the caller, which needs none; the race variant first makes a second name
+# for the file inside the window, as a caller could between the check and the chown
+standin() {   # standin DIR RACE(0|1): DIR/ holds a lib copy whose chown-test.py has the stand-in CHANGE block
+  mkdir -p "$1"; chmod 755 "$1"; cp "$T/lib/"* "$1/"
+  { [ "$2" = 0 ] || printf '        os.link(f"/proc/self/fd/{f}", "%s/d/race", follow_symlinks=True)\n' "$T"
+    printf '        os.fchown(f, caller, -1)\n        if mode != "-":\n            os.fchmod(f, int(mode, 8))\n'; } > "$1/block"
+  awk -v blk="$1/block" '/^ *# CHANGE/ { print; while ((getline l < blk) > 0) print l; skip = 1; next }
+    /^ *# END CHANGE/ { skip = 0 } !skip' "$T/lib/chown-test.py" > "$1/chown-test.py"
+  rm -f "$1/block"; chmod 644 "$1/"*
+}
+standin "$T/libr" 1; standin "$T/libc" 0
+for v in r c; do sed -e "s|^LIB=.*|LIB=$T/lib$v|" "$TOOL" > "$T/tool-$v"; chmod 755 "$T/tool-$v"; done
+strip() { awk '/^ *# CHANGE/ { skip = 1; next } /^ *# END CHANGE/ { skip = 0; next } !skip' "$1"; }
+[ "$(grep -c '^ *# CHANGE' "$T/lib/chown-test.py")" = 1 ] && [ "$(strip "$T/lib/chown-test.py")" = "$(strip "$T/libr/chown-test.py")" ] \
+  && ! cmp -s "$T/lib/chown-test.py" "$T/libr/chown-test.py" \
+  && ok "the stand-in chown-test.py differs from the real one inside its CHANGE block only" || bad "the stand-in differs outside the CHANGE block, or there is none"
+: > "$T/d/r"; chmod 644 "$T/d/r"; rm -f "$T/d/race"
+reset; out=$(SUDO_UID=$ME "$T/tool-r" chown-test root "$T/d/r" --mode 600 2>&1); rc=$?
+[ "$rc" = 3 ] && grep -q 'second link appeared during the change' <<<"$out" && [ "$(stat -c '%u %a' "$T/d/r")" = "$ME 644" ] && [ -e "$T/d/race" ] \
+  && ok "a link made between the check and the chown is caught: refused (3), the file given back with its mode" \
+  || bad "the race: rc=$rc $out; now $(stat -c '%u %a %h' "$T/d/r")"
+rm -f "$T/d/race" "$T/d/r"; : > "$T/d/r"; chmod 644 "$T/d/r"
+reset; out=$(SUDO_UID=$ME "$T/tool-c" chown-test root "$T/d/r" --mode 600 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$out" = 0 ] && [ "$(stat -c '%a %h' "$T/d/r")" = "600 1" ] \
+  && ok "with one name after the change the stand-in completes (mode 600, one link)" || bad "the clean stand-in: rc=$rc $out; now $(stat -c '%u %a %h' "$T/d/r")"
+rm -f "$T/d/r"
 # --- probe
 reset; out=$("$TOOL" probe nobody 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$out" = "$ME" ] && [ "$(cat "$T/setpriv.log")" = "--reuid=65534 --regid=65534 --clear-groups --no-new-privs -- /usr/bin/id -u" ] \
