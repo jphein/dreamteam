@@ -141,7 +141,7 @@ for spec in 2/5 3/5; do
   dl="$T/det-${spec%/*}.log"; : > "$dl"
   HEAVY_RUN_SYSTEMD_RUN="$T/sdrun-run" hr --small --shard "$spec" --detach "$dl" -- bash "$job" 2>"$T/err"; rc=$?
   if [ $rc = 0 ] && head -n 1 "$dl" | grep -q "^heavy-run: unit heavy-run-t-shard-[0-9]*-[0-9]*\.service, class small, shard $spec, started 20" \
-     && [ "$(tail -n 2 "$dl" | head -n 1)" = "heavy-run: shard $spec exit $rc_want" ] && tail -n 1 "$dl" | grep -q "^heavy-run: exit $rc_want at 20" \
+     && [ "$(tail -n 2 "$dl" | sed -n 1p)" = "heavy-run: shard $spec exit $rc_want" ] && tail -n 1 "$dl" | grep -q "^heavy-run: exit $rc_want at 20" \
      && grep -q "class small shard=$spec;" "$T/err"; then
     ok "a detached shard $spec names itself on its start line, a shard exit line ($rc_want) and the detach line; the last line is still the exit"
   else
