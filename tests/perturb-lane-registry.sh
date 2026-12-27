@@ -9,11 +9,21 @@ export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lanes.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
-red=0; notred=0; na=0
+red=0; notred=0; na=0; to=0
 copy() { rm -rf "$T/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$R/systemd" "$R/docs" "$R/hooks" "$R/skills" "$R/config.json" "$T/root/" || exit 2; }
-# the suites a mutation must turn red: the registry suite, and the --only reasons (Flow f6601a3e)
-suites() { timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1 &&
-           timeout 120 bash "$T/root/tests/test-lane-relaunch-parked-unregistered.sh" >/dev/null 2>&1; }
+# the suites a mutation must turn red: the registry suite, and the --only reasons (Flow f6601a3e). PR 758 r2 row: each
+# suite's timeout is three times the control's own time for it, never under its floor (300 s and 120 s, or
+# PERTURB_SUITE_MIN_S for both), since at load ~60 the registry suite alone took 407 s. A suite that times out is no
+# verdict: st=2 (TIMED OUT), counted apart, and the harness fails. st: 0 green, 1 red, 2 timed out.
+T1=${PERTURB_CONTROL_MAX_S:-3600}; T2=$T1
+one() { timeout -k 5 "$1" bash "$T/root/tests/$2" >/dev/null 2>&1; }
+suites() {
+  local rc
+  one "$T1" test-lane-registry.sh; rc=$?
+  case $rc in 0) ;; 124|137) st=2; return ;; *) st=1; return ;; esac
+  one "$T2" test-lane-relaunch-parked-unregistered.sh; rc=$?
+  case $rc in 0) st=0 ;; 124|137) st=2 ;; *) st=1 ;; esac
+}
 m() {   # m <label> <file under the root> <old> <new>      (ONLY=<regex> runs just the labels that match)
   [ -z "${ONLY:-}" ] || [[ "$1" =~ $ONLY ]] || return 0
   copy
@@ -24,10 +34,20 @@ if t.count(o) != 1: sys.exit(3)
 open(p, "w", encoding="utf-8").write(t.replace(o, os.environ["NEW"]))
 P
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
-  if suites; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
+  suites
+  case $st in
+    0) echo "$1: STILL GREEN"; notred=$((notred+1)) ;;
+    2) echo "$1: TIMED OUT (no verdict; the limits are ${T1} s and ${T2} s)"; to=$((to+1)) ;;
+    *) echo "$1: red"; red=$((red+1)) ;;
+  esac
 }
-copy; suites || { echo "control: the suites are RED on the unmutated copy"; exit 2; }
-echo "control: the suites are green on the unmutated copy"
+copy
+s0=$SECONDS; one "$T1" test-lane-registry.sh; c1=$?; d1=$((SECONDS - s0))
+s0=$SECONDS; one "$T2" test-lane-relaunch-parked-unregistered.sh; c2=$?; d2=$((SECONDS - s0))
+[ "$c1" -eq 0 ] && [ "$c2" -eq 0 ] || { echo "control: the suites are RED on the unmutated copy (rc $c1 and $c2)"; exit 2; }
+T1=$((3 * d1)); [ "$T1" -ge "${PERTURB_SUITE_MIN_S:-300}" ] || T1=${PERTURB_SUITE_MIN_S:-300}
+T2=$((3 * d2)); [ "$T2" -ge "${PERTURB_SUITE_MIN_S:-120}" ] || T2=${PERTURB_SUITE_MIN_S:-120}
+echo "control: the suites are green on the unmutated copy (${d1} s and ${d2} s; each mutant gets ${T1} s and ${T2} s)"
 G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py; P=scripts/lib/runlog_append.py
 # the registry
 m "the exe is never read (any pid is a Claude)"  $G '  x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1' '  x=/a/claude'
@@ -270,4 +290,4 @@ m "mail-from: a kept exit 22 is not said"         $LB '    echo "lane-launch-lib
 m "mail-from: exit 78 (a config failure) unsaid"  $LB ' || [ "$wrc" = 78 ]; then' ' || false; then'
 m "mail-from: a kept exit 22 hides raven's cause" $LB '$(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)' '?'
 m "mail-from: the name is never exported"         $LB "local cmd=\"bash -lc '. \$ENVF; \${mf}claude" "local cmd=\"bash -lc '. \$ENVF; claude"
-echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
+echo "perturb-lane-registry: $red red, $notred still green, $to timed out, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ] && [ "$to" -eq 0 ]

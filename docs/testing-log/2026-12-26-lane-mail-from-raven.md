@@ -62,3 +62,16 @@ The existing launch pins (money, fresh1) are names the stub knows, so their docu
 - a real raven registry or config (the stub stands in for it; the review measured the real binary);
 - the `-k 2` of the timeout (no row hangs a stub);
 - `lead-launch.sh`, whose lead name has its own setting (`LEAD_MAIL_FROM`).
+
+## The per-suite timeout (r2 row, comment 8116074144; morpheus-raven)
+
+The harness gave each suite a fixed 300 s (and 120 s), and at gpu1 load near 60 the registry suite alone took 407 s, so
+a mutant could read red by a timeout. Now each suite's limit is three times the control's own time for it, never under
+the old floors (`PERTURB_SUITE_MIN_S` overrides both), and the control line prints both times and both limits. A suite
+that times out (124, or 137 after the kill) is `TIMED OUT (no verdict)`, counted apart on the final line, and fails the
+harness.
+
+**Test:** `tests/test-perturb-lane-timeout.sh` runs the real harness on a stand-in tree whose registry suite takes 2 s,
+then hangs (`exec sleep`) for one mutant and fails after the same 2 s for another: the hang is TIMED OUT in about 6 s,
+the slow failure is red, the final line reads "1 red, 0 still green, 1 timed out, 0 not applied", the harness exits 1.
+Red before the fix (4 passed, 3 failed), green after (7 passed).
