@@ -763,5 +763,20 @@ kept_as $W/wtvlibnote "a cache directory holding"
 [ -f "$(cw wtnmhand)/.claude/worktrees/wf_nh/node_modules/mylib/index.js" ] && ok || bad "#762 r2: a kept clone lost its file"
 goes $W/wtnmok
 
+# ── #762 r4 rows: the second level's own names, pinned ─────────────────────────────────────────────────────────────
+W=2026-10-12; cw() { echo "$B/$W/$1"; }
+#   row 2: a hand-made DIRECTORY in .venv/lib (not an interpreter's) and a hand-made dot dir in node_modules (not .bin,
+#   .pnpm or .cache) may each be the only copy of somebody's work: the clone stays
+mkwt wtvlibdir -b fix/vd .claude/worktrees/wf_vd; wtcommit wtvlibdir .claude/worktrees/wf_vd fix/vd .gitignore "$IGN2"
+d="$(cw wtvlibdir)/.claude/worktrees/wf_vd"; mkvenv "$d"; mkdir -p "$d/.venv/lib/mywork"; echo "my only notes" > "$d/.venv/lib/mywork/x"
+mkwt wtnmdot -b fix/nd .claude/worktrees/wf_nd; wtcommit wtnmdot .claude/worktrees/wf_nd fix/nd .gitignore "$IGN2"
+d="$(cw wtnmdot)/.claude/worktrees/wf_nd"; mkdir -p "$d/node_modules/.hand"; echo "my only edit" > "$d/node_modules/.hand/x"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r4 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtvlibdir "a cache directory holding"
+kept_as $W/wtnmdot "a cache directory holding"
+[ -f "$(cw wtvlibdir)/.claude/worktrees/wf_vd/.venv/lib/mywork/x" ] && [ -f "$(cw wtnmdot)/.claude/worktrees/wf_nd/node_modules/.hand/x" ] \
+  && ok || bad "#762 r4: a kept clone lost its file"
+
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]
