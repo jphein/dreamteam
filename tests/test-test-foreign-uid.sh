@@ -24,8 +24,8 @@ for b in "${XDG_RUNTIME_DIR:-}" "/run/user/$ME"; do [ -n "$b" ] && [ -d "$b" ] &
 [ -n "$base" ] || { echo "FAIL: no /run/user/$ME here: the trust check needs a base whose parents only root owns"; exit 1; }
 T=$(mktemp -d "$base/test-foreign-uid.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 T=$(cd "$T" && pwd -P)
-SRV=""; HOLD=""; VT=""; TT=""; TL=""; TL2=""; TH=""; VD=""; TD=""
-cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; [ -z "$TT" ] || rm -f -- "$TT"; for x in "$TL" "$TL2" "$TH"; do [ -z "$x" ] || rm -f -- "$x"; done; for x in "$VD" "$TD"; do [ -z "$x" ] || rm -rf -- "$x"; done; rm -rf -- "$T"; }
+SRV=""; HOLD=""; VT=""; TT=""; TL=""; TL2=""; TH=""; VD=""; TD=""; CD=""; VB=""
+cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; [ -z "$TT" ] || rm -f -- "$TT"; for x in "$TL" "$TL2" "$TH"; do [ -z "$x" ] || rm -f -- "$x"; done; for x in "$VD" "$TD" "$CD" "$VB"; do [ -z "$x" ] || rm -rf -- "$x"; done; rm -rf -- "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/lib" "$T/bin" "$T/d"
 chmod 700 "$T/d"   # the file's directory is the caller's own and no one else writes it (a umask of 002 would leave it 775)

@@ -91,11 +91,10 @@ def main(argv):
             shared = False
         if shared:
             no(f"PATH is on the filesystem of {d}: a name made for the file there would be in a directory anyone can write")
-    # the file's directory is the caller's own and no one else can write it: a file given to root or nobody directly in
-    # /tmp or /var/tmp (root's sticky dirs) would pass fs.protected_regular for that owner's O_CREAT open of the name
+    # the file's directory is the caller's own and no one else can write it (r1 row 1): no one else plants or swaps a name
+    # in it between the walk and the change
     if dst.st_uid != caller or dst.st_mode & 0o022:
-        no("PATH's directory is not the caller's own, or others can write it: the file must sit in a private directory "
-           "(never directly in /tmp or /var/tmp, where anyone can plant a name)")
+        no("PATH's directory is not the caller's own, or others can write it: the file must sit in a private directory")
     # no group or other write once given away: with fs.protected_hardlinks=1 a user links only a file they own or can
     # read and write, so no one else can link a file given to nobody (its mode kept) or to root (mode 644 or 600). For root
     # too: between the fchown and the fchmod the original mode is a root-owned file's (r3)
