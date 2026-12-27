@@ -123,5 +123,17 @@ installed "$H/other-root/clone-f" && [ ! -e "$H/work/clone-g/.git/hooks/pre-comm
 mkdir -p "$T/plain"; go "$T/plain"
 [ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "a plain start dir: rc 0" || bad "plain start [rc=$RC]"
 
+# 9 every other suite, perturb or probe that can reach launch() (it names lane-launch-lib.sh, lane-launch.sh or
+#   lane-relaunch.sh) runs with LANE_LEXICON_ROOTS exported EMPTY, so the hook looks at no root of the real HOME: run
+#   outside tests/run.sh (whose HOME is private) such a suite linked pre-commit hooks into the host's real lexicon clones
+#   (main's test-lane-session-key.sh, 2026-12-27)
+miss=""
+for f in "$ROOT"/tests/*.sh; do
+  [ "$f" = "$ROOT/tests/test-lane-lexicon-hook.sh" ] && continue
+  grep -qE 'lane-launch-lib\.sh|lane-launch\.sh|lane-relaunch\.sh' "$f" || continue
+  grep -qx 'export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)' "$f" || miss="$miss ${f##*/}"
+done
+[ -z "$miss" ] && ok "every suite that can reach launch() exports LANE_LEXICON_ROOTS empty" || bad "suites that can reach launch() without LANE_LEXICON_ROOTS emptied:$miss"
+
 echo "test-lane-lexicon-hook: $pass passed, $fail failed"
 [ "$fail" = 0 ]
