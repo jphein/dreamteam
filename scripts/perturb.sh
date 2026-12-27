@@ -27,8 +27,10 @@
 # .env, built files) are LINKED in from the real tree, so a test that writes one writes the real copy: what the mutated
 # run wrote there is listed in a NOTE and is not undone (Oracle #771 r2 row 1). Untracked files that are not ignored are
 # not there. A test argument naming <worktree> by its absolute path is refused: it would test the unmutated real tree and
-# report a false STILL GREEN (r2 row 3); give paths relative to the worktree top. A KILLed run leaves its scratch dir
-# under ${XDG_CACHE_HOME:-~/.cache}; the next run in the same repo removes it once its owner pid is gone (r2 row 2).
+# report a false STILL GREEN (r2 row 3); give paths relative to the worktree top. The same false green comes through an
+# EDITABLE INSTALL in a linked venv (a .pth or __editable__ finder naming the real tree, as uv sync and pip install -e
+# write): a NOTE names it and a STILL GREEN says it may be false (r3 row 2). A KILLed run leaves its scratch dir under
+# ${XDG_CACHE_HOME:-~/.cache}; the next run in the same repo removes it once its owner pid and its test are gone (r2 row 2).
 # Tests: tests/test-perturb.sh.
 set +e -uo pipefail   # +e: an errexit inherited through SHELLOPTS would turn a red into rc 1 (Oracle #771 row 4)
 refuse() { echo "perturb: REFUSED: $1" >&2; exit 22; }
@@ -53,6 +55,7 @@ names_tree() {   # $1 = an argument, $2 = a spelling of the worktree; true when 
   return 1
 }
 R2=${RAW%/}; [ -n "$R2" ] || R2=$W
+[[ $R2 == /* ]] || R2=$W   # a relative spelling ("." or a repo-named dir) is no path to the real tree (r3 row 1)
 for a in "$@"; do
   for sp in "$W" "$R2"; do
     names_tree "$a" "$sp" && refuse "a test argument names the worktree by its absolute path ($sp): it would test the unmutated real tree. Give paths relative to the worktree top: $a"
@@ -76,10 +79,14 @@ C=${XDG_CACHE_HOME:-$HOME/.cache}; mkdir -p -- "$C" || exit 2
 # earlier runs of THIS repo that were KILLed: their worktree (holding the mutation) stays registered and on disk, which
 # prune never removes. A dir is taken only when its owner pid is gone and its wt is a registered worktree of this repo.
 wl=$(git worktree list --porcelain 2>/dev/null)
+alive() {   # a pid file that is not a number, or a pid this uid may not signal (EPERM), counts as alive (r3 row 4)
+  [[ $1 =~ ^[0-9]+$ ]] || return 0
+  kill -0 "$1" 2>/dev/null || [ -d "/proc/$1" ]
+}
 for d in "$C"/perturb.??????; do
   [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/pid" ] || continue
-  o=$(cat -- "$d/pid" 2>/dev/null); [[ $o =~ ^[0-9]+$ ]] || continue
-  kill -0 "$o" 2>/dev/null && continue
+  o=$(cat -- "$d/pid" 2>/dev/null); alive "$o" && continue
+  if [ -e "$d/child" ]; then k=$(cat -- "$d/child" 2>/dev/null); alive "$k" && continue; fi   # its test lives on
   dr=$(cd -- "$d" 2>/dev/null && pwd -P) || continue
   grep -qxF -e "worktree $d/wt" -e "worktree $dr/wt" <<<"$wl" || continue
   git worktree remove --force -- "$d/wt" >/dev/null 2>&1 && rm -rf -- "$d"
@@ -104,6 +111,14 @@ while IFS= read -r -d '' g; do   # ignored inputs (a venv, an .env): linked from
   g=${g%/}; [ -e "$WT/$g" ] || [ -L "$WT/$g" ] && continue
   mkdir -p -- "$WT/$(dirname -- "$g")" && ln -s -- "$W/$g" "$WT/$g" && linked+=("$g")
 done < <(git ls-files -z --others --ignored --exclude-standard --directory)
+# an editable install (a .pth or an __editable__ finder) in a linked path imports the REAL, unmutated tree (r3 row 2)
+editable=""
+if [ ${#linked[@]} -gt 0 ]; then
+  editable=$(for g in "${linked[@]}"; do find -H "$W/$g" -maxdepth 6 -type f \( -name '*.pth' -o -name '__editable__*' \) -print0 2>/dev/null; done |
+    xargs -0 -r grep -lF -e "$W" -- 2>/dev/null | head -n 6)
+  [ -z "$editable" ] || echo "perturb: NOTE: an editable install in a linked ignored path points at the REAL tree; a test that imports through it runs the unmutated code:
+$editable" >&2
+fi
 wtdirt() {   # what the test changed in the throwaway worktree, $F excepted after the mutation ($1 = 1)
   local s; s=$(git -C "$WT" --no-optional-locks status --porcelain --untracked-files=no -- . ${1:+":(exclude,literal)$F"}) || { echo "git status failed"; return; }
   [ -z "$s" ] || { echo "$s"; return; }
@@ -113,7 +128,7 @@ wtdirt() {   # what the test changed in the throwaway worktree, $F excepted afte
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 run() {   # output to a file: a reader that leaves early must not kill the test and pass for a red
   local rc
-  set -m; ( cd -- "$WT" && exec "$@" ) < /dev/null > "$T/out" 2>&1 & child=$!; set +m   # its own process group: a signal here ends all of it
+  set -m; ( cd -- "$WT" && exec "$@" ) < /dev/null > "$T/out" 2>&1 & child=$!; set +m; echo "$child" > "$T/child"   # its own process group: a signal here ends all of it
   wait "$child"; rc=$?; child=""
   return "$rc"
 }
@@ -132,9 +147,10 @@ run "$@"; rc=$?
 tail -n 15 "$T/out"
 # the linked ignored paths are the REAL tree's: name what the mutated run wrote there (it is not undone)
 if [ ${#linked[@]} -gt 0 ]; then
-  wrote=$(for g in "${linked[@]}"; do find "$W/$g" -newer "$T/mark" -print 2>/dev/null; done | head -n 6)
+  wrote=$(for g in "${linked[@]}"; do find -H "$W/$g" -newer "$T/mark" -print 2>/dev/null; done)   # -H: a symlinked .venv too
+  nw=$(grep -c "" <<<"$wrote")
   [ -z "$wrote" ] || echo "perturb: NOTE: the mutated run wrote ignored path(s) in the REAL tree through the links, not undone:
-$wrote" >&2
+$(head -n 6 <<<"$wrote")$([ "$nw" -le 6 ] || printf '\n… and %s more' "$((nw - 6))")" >&2
 fi
 d=$(dirt); [ "$(git rev-parse HEAD)" = "$BASE" ] || d="HEAD moved from ${BASE:0:12} during the test${d:+
 $d}"
@@ -143,7 +159,7 @@ w=$(wtdirt 1); d=$d${w:+${d:+
 [ -z "$d" ] || { echo "perturb: no tracked file in $W was written by perturb, but the test changed a tree:
 $d" >&2; exit 5; }
 case "$rc" in
-  0) echo "perturb: STILL GREEN: no check catches this mutation"; exit 1 ;;
+  0) echo "perturb: STILL GREEN: no check catches this mutation${editable:+ (this green may be false: see the editable-install NOTE)}"; exit 1 ;;
   124 | 126 | 127) ;;
   *) [ "$rc" -gt 128 ] || { echo "perturb: RED (rc $rc); no tracked file in $W was written"; exit 0; } ;;
 esac

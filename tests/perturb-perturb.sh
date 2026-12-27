@@ -64,12 +64,24 @@ m 'only the resolved spelling'      'for sp in "$W" "$R2"; do' 'for sp in "$W"; 
 m 'path end only at the end'        '[[ -z $c || ! $c =~ [A-Za-z0-9._-] ]] && return 0' '[[ -z $c ]] && return 0'
 m 'sibling prefix refused'          '[[ -z $c || ! $c =~ [A-Za-z0-9._-] ]] && return 0' 'return 0'
 m 'killed leftover kept'            'git worktree remove --force -- "$d/wt" >/dev/null 2>&1 && rm -rf -- "$d"' ':'
-m 'live run scratch taken'          'kill -0 "$o" 2>/dev/null && continue' ':'
+m 'live run scratch taken'          'alive "$o" && continue' ':'
 m 'owner pid not written'           'echo "$$" > "$T/pid" ||' 'true ||'
 m 'linked writes not named'         '-newer "$T/mark" -print' '-newer "$T/mark" -false'
 m 'mark after the mutated run'      ': > "$T/mark"
 run "$@"; rc=$?' 'run "$@"; rc=$?
 : > "$T/mark"'
+# Oracle #771 r3: a relative worktree spelling, writes through a symlinked ignored path, the count of the rest, an
+# editable install naming the real tree, EPERM and a non-number in the pid file, an orphaned test
+m 'relative spelling refused'       '[[ $R2 == /* ]] || R2=$W' ':'
+m 'EPERM counts as gone'            'kill -0 "$1" 2>/dev/null || [ -d "/proc/$1" ]' 'kill -0 "$1" 2>/dev/null'
+m 'non-number pid counts as gone'   '[[ $1 =~ ^[0-9]+$ ]] || return 0' '[[ $1 =~ ^[0-9]+$ ]] || return 1'
+m 'orphaned test not looked at'     'alive "$k" && continue; fi' ':; fi'
+m 'test pid not written'            'echo "$child" > "$T/child"' ':'
+m 'symlinked ignored path missed'   'find -H "$W/$g" -newer' 'find "$W/$g" -newer'
+m 'the rest not counted'            '[ "$nw" -le 6 ] ||' 'true ||'
+m 'editable install not named'      '[ -z "$editable" ] || echo' 'true || echo'
+m 'editable green not flagged'      '${editable:+ (this green may be false: see the editable-install NOTE)}' ''
+m 'any .pth counts as editable'     'xargs -0 -r grep -lF -e "$W" --' 'xargs -0 -r grep -lF -e / --'
 wait
 cat "$T"/*/verdict | sort
 red=$(cat "$T"/*/verdict | grep -c '^red: ')
