@@ -342,6 +342,8 @@ def check_claim(fleet: dict, claims: dict, new: dict, windows: dict, vulkan: boo
     if not c.get("compute_ok", True) and not vulkan:
         raise Refused(f"{new['card']} ({c['model']}) cannot run compute: {c.get('blocked_by', 'compute_ok is false')}."
                       f" Pass --vulkan for a Vulkan-only job.")
+    if vulkan and c.get("caps", {}).get("vulkan") is False:   # a dead card has neither (Flow eb9d9f0e)
+        raise Refused(f"{new['card']} ({c['model']}) has no Vulkan: {c.get('blocked_by', 'caps.vulkan is false')}.")
     if new.get("estimate") and not new.get("solo"):
         raise Refused("an estimated peak needs --solo: an unmeasured job runs alone on its host until measured "
                       "(FAMILIAR-RULES rule 7: '46 bands: unmeasured; run it solo first')", USAGE)
@@ -667,6 +669,12 @@ def cmd_probe_script(a, fleet, cfg) -> int:
     return 0
 
 
+def short_pci(bus: str) -> str:
+    """nvidia-smi's '00000000:04:00.0' as fleet.json writes it: '04:00.0' (domain dropped, lower case)."""
+    b = (bus or "").strip().lower()
+    return b.split(":", 1)[1] if b.count(":") == 2 else b
+
+
 def probe(fleet: dict, host: str) -> dict:
     script = probe_script(fleet, host)
     try:
@@ -677,10 +685,12 @@ def probe(fleet: dict, host: str) -> dict:
         return {"host": host, "reachable": False}
     out = {"host": host, "reachable": True, "gpus": {}, "apps": [], "disk": {}, "pause": False}
     bus_to_idx = {}
+    out["pci_to_idx"] = {}    # "04:00.0" -> the CUDA index nvidia-smi gives that card now (Flow eb9d9f0e)
     for line in r.stdout.splitlines():
         parts = [p.strip() for p in line.split(",")]
         if parts[0] == "GPU" and len(parts) >= 6:
             bus_to_idx[parts[2].lower()] = int(parts[1])
+            out["pci_to_idx"][short_pci(parts[2])] = int(parts[1])
             out["gpus"][int(parts[1])] = {"used_mib": int(parts[3]), "total_mib": int(parts[4]), "util": parts[5]}
         elif parts[0] == "APP" and len(parts) >= 5:
             out["apps"].append({"bus": parts[1].lower(), "pid": parts[2], "used_mib": parts[3], "name": parts[4]})
@@ -917,7 +927,18 @@ def cmd_inventory(a, fleet, cfg) -> int:
         for cid, c in fleet["cards"].items():
             if c["host"] != a.check or not c.get("caps", {}).get("cuda"):
                 continue
-            live = p["gpus"].get(c["index"])
+            idx = c["index"]
+            if c.get("pci"):      # match by PCI address: CUDA renumbers when a card leaves the bus (Flow eb9d9f0e)
+                pci = c["pci"].lower()
+                idx = p.get("pci_to_idx", {}).get(pci)
+                if idx is None:
+                    drift += 1
+                    print(f"ABSENT {cid}: nvidia-smi lists no GPU at {pci} (off the bus? mark it in fleet.json)")
+                    continue
+                if idx != c["index"]:
+                    drift += 1
+                    print(f"INDEX DRIFT {cid}: fleet.json says index {c['index']}, nvidia-smi has {pci} at index {idx}")
+            live = p["gpus"].get(idx)
             if not live or live["total_mib"] != c["vram_mib"]:
                 drift += 1
                 print(f"DRIFT {cid}: fleet.json says {c['vram_mib']} MiB, measured {live and live['total_mib']}")
@@ -1017,6 +1038,8 @@ def cmd_run(a, fleet, cfg) -> int:
         claim = _authorize_run(a, fleet, cfg, L, t)
         if not fleet["cards"][a.card].get("compute_ok", True) and not a.vulkan:
             raise Refused(f"{a.card} cannot run compute: {fleet['cards'][a.card].get('blocked_by')}")
+        if a.vulkan and fleet["cards"][a.card].get("caps", {}).get("vulkan") is False:   # Flow eb9d9f0e
+            raise Refused(f"{a.card} has no Vulkan: {fleet['cards'][a.card].get('blocked_by', 'caps.vulkan is false')}")
         peak, grows, cap = _peaks_for_run(a, claim, fleet)
         _recheck_peak(a, fleet, L, t, claim, peak, grows)
     vram_line = live_vram_check(fleet, a.card, claim.get("peak_vram_mib", 0))
