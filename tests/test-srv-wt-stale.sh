@@ -18,6 +18,27 @@ trap 'rm -rf "${T:?}"' EXIT
 # ~/srv/wt) is then under $T, so a case or a mutant that drops a seam can never write the real ones
 export HOME="$T/home"; mkdir -p "$HOME" || exit 1
 pass=0; fail=0
+# The suite's fixtures live in its TMPDIR, so the host's TMPDIR filesystem must not decide the result (CHECK
+# dreamteam-audit 12-27 04:10: on familiar the audit's TMPDIR is under /tmp, a tmpfs mounted without noswap, which the
+# check rightly refuses to write on, and 241 cases failed there that pass with TMPDIR on ext4). When the mount holding
+# $T is such a tmpfs, every case that does not bring its own table reads a copy of the live table in which that one
+# mount is marked noswap (the DREAMTEAM_SRVWT_MOUNTINFO seam); the refusal itself keeps its own fixture case below.
+# pin_mi <table> <dir> <out>: <table> with the mount holding <dir> (the longest mount point at a path boundary; the
+# last such line, as the kernel shows it, when several share it) marked noswap if it is a tmpfs without it. rc 0 when
+# a line was marked, 1 when none needed it (<out> is then the table unchanged).
+pin_mi() {
+  awk -v d="$2" '
+    function unesc(s) { gsub(/\\040/, " ", s); gsub(/\\011/, "\t", s); gsub(/\\012/, "\n", s); gsub(/\\134/, "\\", s); return s }
+    NR == FNR { mp = unesc($5); if ((mp == "/" || d == mp || index(d, mp "/") == 1) && length(mp) >= length(best)) { best = mp; bl = FNR }; next }
+    FNR == bl { for (i = 7; i <= NF && $i != "-"; i++); if ($(i + 1) == "tmpfs" && ("," $NF ",") !~ /,noswap,/) { $NF = $NF ",noswap"; hit = 1 } }
+    { print }
+    END { exit hit ? 0 : 1 }' "$1" "$1" > "$3"
+}
+TMPFS_PIN=""
+if pin_mi /proc/self/mountinfo "$(realpath -- "$T")" "$T/mi-live"; then
+  export DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-live"; TMPFS_PIN=1
+  echo "NOTE: this suite's dir ($T) is on a tmpfs without noswap: cases without a table of their own read the live table with that mount marked noswap"
+fi
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
 chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"; fi; }
@@ -1089,6 +1110,23 @@ r4 jdevmnt; has "the measurer: ext4 with an external journal (journal_dev) is re
 r4 jpathmnt; has "the measurer: ext4 with an external journal (journal_path) is refused (r4)" "$OUT" "fail	the list file $T/jpathmnt/list.tsv: its dir is on an ext2/3/4 mount with an external journal"
 r4 extok; hasnt "the measurer: ext4 on a PCI disk's partition, no journal device: it measures (control)" "$OUT" "fail	the list file"
 r4 tmpswap; has "the measurer: a tmpfs without noswap is refused (r4)" "$OUT" "fail	the list file $T/tmpswap/list.tsv: its dir is on a tmpfs mounted without noswap"
+# the suite's own pin (top of this file, 12-27): pin_mi marks only the mount holding the dir, only a tmpfs without
+# noswap, by the longest mount point at a path boundary, the last line of an overmount; on every host from fixtures
+pm() { printf '%s %s 0:99%s / %s rw - %s\n' "$((gid + 900090 + $1))" "$gid" "$1" "$2" "$3"; }
+{ printf '%s\n' "$goodS"; pm 1 "$T/tmpswap" 'tmpfs tmpfs rw,size=1024k'; pm 2 "$T/tmpswap/inner" 'ext4 /dev/sdq2 rw'; } > "$T/mi-pin"
+pin_mi "$T/mi-pin" "$T/tmpswap/x" "$T/mi-pin.out"; chk "pin_mi: a dir on a tmpfs without noswap: marked (rc 0)" "$?" 0
+chk "pin_mi: exactly that one line changes, by ,noswap" "$(diff "$T/mi-pin" "$T/mi-pin.out" | grep -c '^>')$(diff "$T/mi-pin" "$T/mi-pin.out" | grep -c '^> .* rw - tmpfs tmpfs rw,size=1024k,noswap$')" 11
+py DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-pin.out" DREAMTEAM_SRVWT_SYSBLOCK="$SB" DREAMTEAM_SRVWT_OUT="$T/tmpswap/list.tsv"
+hasnt "pin_mi: with the pinned table the measurer writes on that tmpfs (it was refused just above)" "$OUT" "fail	the list file"
+pin_mi "$T/mi-pin" "$T/tmpswap/inner/x" "$T/mi-pin.out"; chk "pin_mi: a dir under a longer mount point (ext4) inside it: nothing marked (rc 1)" "$?" 1
+cmp -s "$T/mi-pin" "$T/mi-pin.out" && ok "pin_mi: rc 1 leaves the table as it was" || bad "pin_mi: rc 1 changed the table"
+pin_mi "$T/mi-pin" "${T}/tmpswapx/y" "$T/mi-pin.out"; chk "pin_mi: a mount point is matched at a path boundary only (tmpswapx is not under tmpswap)" "$?" 1
+{ printf '%s\n' "$goodS"; pm 3 "$T/tmpswap" 'tmpfs tmpfs rw,size=1024k,noswap'; } > "$T/mi-pin2"
+pin_mi "$T/mi-pin2" "$T/tmpswap/x" "$T/mi-pin.out"; chk "pin_mi: a tmpfs already noswap is left alone (rc 1)" "$?" 1
+{ printf '%s\n' "$goodS"; pm 4 "$T/tmpswap" 'tmpfs tmpfs rw,size=1024k'; pm 5 "$T/tmpswap" 'ext4 /dev/sdq2 rw'; } > "$T/mi-pin3"
+pin_mi "$T/mi-pin3" "$T/tmpswap/x" "$T/mi-pin.out"; chk "pin_mi: an overmount: the last line is the visible mount (ext4 over the tmpfs: rc 1)" "$?" 1
+{ printf '%s\n' "$goodS"; pm 5 "$T/tmpswap" 'ext4 /dev/sdq2 rw'; pm 4 "$T/tmpswap" 'tmpfs tmpfs rw,size=1024k'; } > "$T/mi-pin4"
+pin_mi "$T/mi-pin4" "$T/tmpswap/x" "$T/mi-pin.out"; chk "pin_mi: a tmpfs mounted over ext4 is marked, the ext4 line untouched" "$?$(diff "$T/mi-pin4" "$T/mi-pin.out" | grep -c '^>')" 01
 # #648 r4 point 5: two devices can map the same sectors (two dm-linear views of one partition, or one of a whole disk
 # and a partition of it), so a destination on ANOTHER device than the base's is refused when the two share any storage
 # node. The base is on dm-20 over sdw1. dm-21 over sdw1: refused; sdw (the whole disk under sdw1): refused; dm-23 over
@@ -1153,7 +1191,11 @@ chk "the wrapper: one line on stderr" "$(grep -c '' <<< "$OUT")" 1
 run DREAMTEAM_SRVWT_MOUNTINFO="$T/mi-short"; chk "the wrapper: an unparsable mount table publishes nothing (rc 1)" "$RC" 1
 #     the real bind mount, in a mount namespace of the test's own (it dies with the command)
 nsreason=
-if ! unshare -Urm true 2>/dev/null; then
+if [ -n "$TMPFS_PIN" ]; then
+  # the namespace's own live table (with the bind) is the point of these cases, and there the suite's dir is still a
+  # tmpfs without noswap, which the check refuses before it looks at the bind: they need a TMPDIR off such a tmpfs
+  nsreason="this suite's dir is on a tmpfs without noswap, where the namespace's live table refuses every write"
+elif ! unshare -Urm true 2>/dev/null; then
   if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
     nsreason="apparmor_restrict_unprivileged_userns=1"
   else
