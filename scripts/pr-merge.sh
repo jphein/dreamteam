@@ -199,6 +199,10 @@ fi
 # #28). Then the head must not have moved, changed_files is read again and the same validated read runs once more; any
 # failure there refuses as before. The count probe only decides whether to refresh: the list judged is still the one
 # the validating read returned. A dry run writes nothing: it refuses and names the refresh command.
+# The PATCH is a write made BEFORE the stamp check below (Oracle N2, dreamteam#810): an unstamped stale PR is refreshed
+# and then refused. It is a pull_request "edited" event: it can start workflows on edited, notify, or dismiss approvals
+# where a repo dismisses on edit; the stamp gate reads no reviews, so it is not weakened. The base is read again just
+# before it and a PR retargeted since the first read is refused, never PATCHed back (Oracle N1).
 read_nchanged
 if ! read_files; then
   cmp_n=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq '.files | if type == "array" then length else error("no file array") end' 2>/dev/null) || cmp_n=""
@@ -209,6 +213,9 @@ if ! read_files; then
   if [ "$DRY" -eq 1 ]; then
     echo "NOT MERGED: $repo#$pr says $nchanged changed files, the compare of ${headsha:0:8} lists $cmp_n: GitHub's count looks stale (a stacked PR whose base merged). A real run refreshes it once; by hand: $refresh" >&2; exit 3
   fi
+  # Oracle N1 (dreamteam#810): $base was read at the top; a PR retargeted since then must not be PATCHed back to it.
+  base2=$("$GH" api "repos/$repo/pulls/$pr" --jq .base.ref 2>/dev/null) || base2=""
+  [ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted ($base -> ${base2:-unreadable}) since it was read; not refreshing it back (fails closed)" >&2; exit 3; }
   echo "file count: $repo#$pr says $nchanged changed files, the compare of ${headsha:0:8} lists $cmp_n; refreshing the PR (PATCH base=$base, the base it has) and reading again"
   now=$("$GH" api -X PATCH "repos/$repo/pulls/$pr" -f "base=$base" --jq '.base.ref' 2>/dev/null) || now=""
   [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh $repo#$pr ($refresh); the stamp gate fails closed" >&2; exit 3; }

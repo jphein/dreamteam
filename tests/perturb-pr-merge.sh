@@ -68,6 +68,8 @@ M = {
  "M44 a dry run refreshes too":            (G, 'if [ "$DRY" -eq 1 ]; then\n    echo "NOT MERGED: $repo#$pr says', 'if false; then\n    echo "NOT MERGED: $repo#$pr says'),
  "M45 any failed read refreshes":          (G, 'if ! [[ "$cmp_n" =~ ^[0-9]+$ ]] || [ "$cmp_n" = "$nchanged" ]; then', 'if false; then'),
  "M46 no validated read after refresh":    (G, '  read_files || { echo "NOT MERGED: still not', '  true || { echo "NOT MERGED: still not'),
+ # dreamteam#810 Oracle N1: the base is read again before the refresh; a retargeted PR is refused, never PATCHed back
+ "M47 base not re-read before refresh":    (G, '[ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted', 'true || { echo "NOT MERGED: $repo#$pr was retargeted'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

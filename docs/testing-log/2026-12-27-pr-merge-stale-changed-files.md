@@ -22,6 +22,12 @@ NOT APPLIED: M37's anchor (`-f "base=$base" --jq '.base.ref'`) now also matches 
 retarget loop's `pulls/$n"` and was rerun alone: RED. `PERTURB_ONLY=<ERE>` reruns only the mutants whose name matches (no match:
 exit 2, nothing judged).
 
+**Oracle nits (nebula, comment 8132149918):** N1, a PR retargeted between the first read and the refresh was PATCHed back to
+the old base: red row stale-retargeted (04407149: rc 0, merged), fixed by reading `.base.ref` again just before the PATCH and
+refusing (exit 3) when it changed; mutant M47 drops that check: RED. N2 (the PATCH is an "edited" event and a write made
+before the stamp check) is said in the script's comment. Rerun: stamp all ok, local-gate all ok, pr-tools 111/111,
+testing-log 7; `PERTURB_ONLY='^M(37|4[2-7]) '` 7 mutants, 7 RED.
+
 **Not covered:** no live PATCH was made by this PR. That a same-base PATCH makes GitHub count again rests on the manual fix of
 car-coop#28 (friction line 1288); if GitHub counts asynchronously, one re-read can still be stale, and the refusal then says
 "after a refresh". A stale count over 300 goes to the PR files endpoint, which this does not refresh.
