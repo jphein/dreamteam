@@ -205,7 +205,8 @@
 #   ends in 700. (2) When the job's working directory holds a go.mod and a go is on the job's PATH plus the toolchain
 #   dirs, `go mod download` with GOPROXY=off GOFLAGS=-mod=mod succeeds there (120 s); no go there is not asked (the
 #   compiler preflight refuses a job that runs go). Either missing: 69 with one line naming the host and the piece (the
-#   path and its mode, or the first module path go could not find); CMD never runs, no ticket is written. A run sent
+#   path and its mode, or the first module path go could not find); a ~/srv/tmp miss also names the fix as a command
+#   with the real path ("fix: chmod 700 /home/u/srv/tmp", "fix: mkdir -p -m 700 ..."); CMD never runs, no ticket. A run sent
 #   to another host (--host) is checked there, by that host's own heavy-run.
 #
 # --expect-artifact PATH (repeatable; opt-in, the hook a build gate adopts: its job passes the binary it built). PATH is
@@ -741,15 +742,16 @@ fi
 if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ]; then
   st=${HEAVY_RUN_SRV_TMP-$HOME/srv/tmp}
   if [ -n "$st" ]; then
-    if [ ! -e "$st" ]; then why="$(clean "$st" 160) does not exist"
-    elif [ ! -d "$st" ]; then why="$(clean "$st" 160) is not a directory"
+    sp=$(clean "$st" 160)   # the resolved path, cleaned, in the reason and in the fix command
+    if [ ! -e "$st" ]; then why="$sp does not exist"; fix="mkdir -p -m 700 $sp"
+    elif [ ! -d "$st" ]; then why="$sp is not a directory"; fix="mv $sp $sp.old && mkdir -m 700 $sp"
     else
       sm=$(stat -L -c '%a %u' -- "$st" 2>/dev/null); so=${sm#* }; sm=${sm%% *}; why=""
-      if [ "${sm: -3}" != 700 ]; then why="$(clean "$st" 160) is mode $(printf '%04o' "$((8#${sm:-0}))"), not 0700"
-      elif [ "$so" != "$(id -u)" ]; then why="$(clean "$st" 160) is owned by uid $so, not this user ($(id -u))"; fi
+      if [ "${sm: -3}" != 700 ]; then why="$sp is mode $(printf '%04o' "$((8#${sm:-0}))"), not 0700"; fix="chmod 700 $sp"
+      elif [ "$so" != "$(id -u)" ]; then why="$sp is owned by uid $so, not this user ($(id -u))"; fix="sudo chown $(id -un) $sp"; fi
     fi
     if [ -n "$why" ]; then
-      echo "heavy-run: not started: host setup on ${MYID:-this host}: $why (HEAVY_RUN_SRV_TMP; mkdir -m 700, or chmod 700); CMD not run" >&2; exit 69
+      echo "heavy-run: not started: host setup on ${MYID:-this host}: $why; fix: $fix (HEAVY_RUN_SRV_TMP names the path); CMD not run" >&2; exit 69
     fi
   fi
   # the job's go.mod resolves from this host's module cache alone (GOPROXY=off), with the go the job would find

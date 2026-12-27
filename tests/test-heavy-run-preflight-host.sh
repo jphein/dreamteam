@@ -67,6 +67,8 @@ runit
 if [ "$RC" = 69 ] && [ ! -e "$T/ran" ] && grep -q "$ME" <<<"$OUT" && grep -q "$HOME/srv/tmp" <<<"$OUT" && grep -q 'CMD not run' <<<"$OUT" && noticket; then
   ok "no ~/srv/tmp: 69, the host and the path named, CMD not run, no ticket"
 else bad "no ~/srv/tmp (rc $RC, ran=$([ -e "$T/ran" ] && echo yes || echo no); $OUT)"; fi
+grep -qF "fix: mkdir -p -m 700 $HOME/srv/tmp" <<<"$OUT" && ok "no ~/srv/tmp: the line names the fix, mkdir -p -m 700 with the real path" \
+  || bad "no ~/srv/tmp: fix command ($OUT)"
 
 # 2. ~/srv/tmp at 0755: 69, the line names the path and its mode
 srvtmp 755
@@ -74,6 +76,8 @@ runit
 if [ "$RC" = 69 ] && [ ! -e "$T/ran" ] && grep -q "$HOME/srv/tmp" <<<"$OUT" && grep -q '0755' <<<"$OUT" && grep -q '0700' <<<"$OUT" && noticket; then
   ok "~/srv/tmp at 0755: 69, the path, its mode and the wanted 0700 named"
 else bad "~/srv/tmp at 0755 (rc $RC, ran=$([ -e "$T/ran" ] && echo yes || echo no); $OUT)"; fi
+grep -qF "fix: chmod 700 $HOME/srv/tmp" <<<"$OUT" && ok "~/srv/tmp at 0755: the line names the fix, chmod 700 with the real path" \
+  || bad "~/srv/tmp at 0755: fix command ($OUT)"
 srvtmp 775
 runit
 [ "$RC" = 69 ] && [ ! -e "$T/ran" ] && grep -q '0775' <<<"$OUT" && ok "~/srv/tmp at 0775 (group-writable): 69" || bad "~/srv/tmp at 0775 (rc $RC; $OUT)"

@@ -28,6 +28,11 @@ HEAVY_RUN_SRV_TMP empty; --probe unaffected.
 Red first at 7c8cf0ab (the suite against the unmodified script): 10 failed, each rc 0 with CMD run (the happy-path row fails because go
 was never asked). Green at the fix: 15 passed.
 
+Follow-up (Sen 15:24): a ~/srv/tmp miss names its fix as a command with the resolved, cleaned path (`fix: mkdir -p -m 700 PATH`
+when missing, `fix: chmod 700 PATH` for the mode, `mv` then `mkdir` for a file, `sudo chown` for another owner). Two rows assert the
+mkdir and chmod commands carry the real path: red against df8b9125 (17 rows, 2 failed), green after (17 passed). `-p` because ~/srv
+itself may be missing.
+
 Live probe by hand on serialhub (go 1.26.12, a `git archive` copy of a raven go.mod and go.sum): the same `go mod download` with the real
 cache is rc 0 and leaves go.mod and go.sum byte-identical; with an empty GOMODCACHE it is rc 1, "go: github.com/antithesishq/
 antithesis-sdk-go@v0.9.0-default-no-op: module lookup disabled by GOPROXY=off", and the module pattern picks that path.
