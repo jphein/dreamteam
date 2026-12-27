@@ -54,5 +54,8 @@ passes 'a command spelling the agent_type key is not the payload field' 'lucid-x
 passes 'the description names an assignment' "$O" 'cat hooks/a.sh' '' 'Read how SYNCED_TREE_OK=1 is honoured'
 passes 'the description says local and the name' "$O" 'git diff HEAD~1 -- hooks/' '' 'Check local SYNCED_TREE_OK handling'
 blocks 'the command still counts when a description is there' "$O" 'SYNCED_TREE_OK=1 git status' '' 'status'
+# a payload jq cannot read is judged whole, so it blocks rather than passes (mutant M10 of 12-27: CMD="" there survived)
+rc=0; printf '%s' 'not json: SYNCED_TREE_OK=1 bash probe.sh' | DREAMTEAM_AGENT_ID="$O" bash "$G" >/dev/null 2>&1 || rc=$?
+n=$((n+1)); if [ "$rc" = 2 ]; then echo "  ok: blocks (an unreadable payload is judged whole)"; else echo "  FAIL: should block (an unreadable payload is judged whole): rc $rc"; f=1; fi
 echo "oracle-override-guard: $n checks"
 [ "$f" = 0 ] && echo PASS || { echo FAILED; exit 1; }
