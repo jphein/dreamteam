@@ -16,7 +16,13 @@
 #                                      <why>; the new build does not match the catalog schema … | … validate rc N: <last line>
 # A desktop that does no heavy work marks itself with ~/.config/dreamteam/no-heavy-work (or LEXICON_FRESH_NO_BUILD=1):
 # nothing is built there, and a stale or missing binary is a warn line (heavy work runs on the lane hosts).
-# Environment: LEXICON_FRESH_NO_BUILD, XDG_CONFIG_HOME, LEXICON_SRC (default ~/Projects/lexicon.realm.watch), LEXICON_BIN (default ~/.local/bin/lexicon),
+# Source: LEXICON_SRC, else the synced ~/Projects/lexicon.realm.watch, else a plain git clone at ~/srv/wt/lexicon.realm.watch
+# (a lane host whose ~/Projects carries no lexicon, 12-27). Only that clone is pulled here,
+# fast-forward only, under the lock; a synced tree is never touched by git. A pull that fails builds from what the
+# clone holds and turns an ok line into warn (… validate ok; the clone's pull failed (rc N), built from what it holds).
+# Go: LEXICON_GO, else go on PATH, else mise (on PATH, then ~/.local/bin/mise: the user timer's PATH has no ~/.local/bin,
+# two lane hosts 12-27), else /usr/local/go/bin/go or /snap/bin/go.
+# Environment: LEXICON_FRESH_NO_BUILD, XDG_CONFIG_HOME, LEXICON_SRC, LEXICON_BIN (default ~/.local/bin/lexicon),
 #   LEXICON_GO (a go binary; when set it is the only one tried), XDG_STATE_HOME. Nothing here reads a secret.
 # State: ${XDG_STATE_HOME:-~/.local/state}/dreamteam/lexicon-fresh/{built-from,refused,build.log,lock}. A build whose
 # schema the catalog refused is not retried until the source or the catalog moves (refused = fingerprint + catalog).
@@ -26,7 +32,12 @@ set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/lib/check-line.sh"
-SRC="${LEXICON_SRC:-$HOME/Projects/lexicon.realm.watch}"
+CLONE="$HOME/srv/wt/lexicon.realm.watch"; pull=""
+if [ -n "${LEXICON_SRC:-}" ]; then SRC=$LEXICON_SRC
+elif [ -f "$HOME/Projects/lexicon.realm.watch/go/go.mod" ]; then SRC="$HOME/Projects/lexicon.realm.watch"
+elif [ -d "$CLONE/.git" ] && [ ! -L "$CLONE" ]; then SRC=$CLONE; pull=1
+else SRC="$HOME/Projects/lexicon.realm.watch"
+fi
 BIN="${LEXICON_BIN:-$HOME/.local/bin/lexicon}"
 ST="${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam/lexicon-fresh"
 CHECK="$(check_name lexicon-fresh)"
@@ -38,6 +49,12 @@ short() { printf '%s' "${1/#$HOME/\~}"; }
 mkdir -p -- "$ST" 2>/dev/null && [ -d "$ST" ] && [ ! -L "$ST" ] || say fail "no state dir $(short "$ST")"
 exec 9>> "$ST/lock" || say fail "cannot open the lock"
 flock -n 9 || { echo "lexicon-fresh: another run holds the lock; nothing done" >&2; exit 75; }
+
+pullnote=""
+if [ -n "$pull" ]; then
+  GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$SRC" pull -q --ff-only >/dev/null 2>&1 9>&- \
+    || pullnote="; the clone's pull failed (rc $?), built from what it holds"
+fi
 
 [ -f "$SRC/go/go.mod" ] || say fail "no lexicon source at $(short "$SRC")/go"
 [ -f "$SRC/$CAT" ] || say fail "no catalog at $(short "$SRC")/$CAT"
@@ -59,7 +76,8 @@ if [ -n "$why" ] && [ "$nobuild" = 1 ]; then   # a desktop: heavy work (builds i
 fi
 if [ -n "$why" ]; then
   if [ -n "${LEXICON_GO:-}" ]; then GO=$LEXICON_GO
-  else GO=$(command -v go 2>/dev/null || { command -v mise >/dev/null 2>&1 && mise which go 2>/dev/null; } || true)
+  else GO=$(command -v go 2>/dev/null || { command -v mise >/dev/null 2>&1 && mise which go 2>/dev/null; } \
+      || { [ -x "$HOME/.local/bin/mise" ] && "$HOME/.local/bin/mise" which go 2>/dev/null; } || true)
     [ -n "$GO" ] || for c in /usr/local/go/bin/go /snap/bin/go; do [ -x "$c" ] && { GO=$c; break; }; done
   fi
   [ -n "${GO:-}" ] && [ -x "$GO" ] || say fail "$why; no go toolchain to build with"
@@ -85,5 +103,6 @@ if [ -n "$why" ]; then
 fi
 
 v=$(cd "$SRC" && "$BIN" validate 2>&1); rc=$?
+if [ "$rc" = 0 ] && [ -n "$pullnote" ]; then say warn "$state at $fp, schema ok, validate ok$pullnote"; fi
 if [ "$rc" = 0 ]; then say ok "$state at $fp, schema ok, validate ok"; fi
 say fail "$state at $fp; validate rc $rc: $(printf '%s\n' "$v" | tail -n 1 | tr -cd '[:print:]' | cut -c1-140)"
