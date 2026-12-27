@@ -24,8 +24,8 @@ for b in "${XDG_RUNTIME_DIR:-}" "/run/user/$ME"; do [ -n "$b" ] && [ -d "$b" ] &
 [ -n "$base" ] || { echo "FAIL: no /run/user/$ME here: the trust check needs a base whose parents only root owns"; exit 1; }
 T=$(mktemp -d "$base/test-foreign-uid.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 T=$(cd "$T" && pwd -P)
-SRV=""; HOLD=""; VT=""; TT=""
-cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; [ -z "$TT" ] || rm -f -- "$TT"; rm -rf -- "$T"; }
+SRV=""; HOLD=""; VT=""; TT=""; TL=""; TL2=""; TH=""
+cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; [ -z "$TT" ] || rm -f -- "$TT"; for x in "$TL" "$TL2" "$TH"; do [ -z "$x" ] || rm -f -- "$x"; done; rm -rf -- "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/lib" "$T/bin" "$T/d"
 chmod 755 "$T/lib" "$T/bin"
@@ -122,9 +122,22 @@ refused "PATH with a NUL-free newline trick" "PATH is not under|empty, . or .. p
 CALLER=65534 refused "PATH under another uid's /run/user" "PATH is not under" chown-test nobody "$T/d/f"
 # a file this user owns in /var/tmp that another caller names
 VT=$(mktemp /var/tmp/test-foreign-uid.XXXXXX)
-# /tmp too: tests/run.sh puts each suite's TMPDIR under its own mktemp -d, which is /tmp when no TMPDIR is set
-TT=$(mktemp /tmp/test-foreign-uid.XXXXXX)
+# /tmp too: tests/run.sh puts each suite's TMPDIR under its own mktemp -d, which is /tmp when no TMPDIR is set (TT, made above)
 CALLER=65534 refused "PATH: a file that is not the caller's" "not the caller's own file" chown-test nobody "$VT"
+# /tmp is sticky and world-writable: another user can plant a name there. The walk never follows a link, the file must be
+# SUDO_UID's own, and it must have one link, so a planted name reaches nothing that is not already the caller's.
+TT=$(mktemp /tmp/test-foreign-uid.XXXXXX)
+TL=$(mktemp -u /tmp/test-foreign-uid-link.XXXXXX); ln -s /etc/passwd "$TL"
+refused "/tmp: a planted link to another user's file (/etc/passwd)" "without following a link" chown-test nobody "$TL"
+TL2=$(mktemp -u /tmp/test-foreign-uid-link.XXXXXX); ln -s "$TT" "$TL2"
+refused "/tmp: a link to the caller's own file" "without following a link" chown-test nobody "$TL2"
+TH=$(mktemp -u /tmp/test-foreign-uid-hard.XXXXXX); ln "$TT" "$TH"
+refused "/tmp: a hard link (two names for one file)" "more than one link" chown-test nobody "$TH"
+rm -f -- "$TH"; TH=""
+CALLER=65534 refused "/tmp: a file that is not SUDO_UID's" "not the caller's own file" chown-test nobody "$TT"
+other=""; for c in /tmp/* /tmp/.[!.]*; do [ -f "$c" ] && [ ! -L "$c" ] && [ "$(stat -c %u -- "$c" 2>/dev/null)" != "$ME" ] && { other=$c; break; }; done
+if [ -n "$other" ]; then refused "/tmp: another user's real file ($(stat -c %U -- "$other"))" "not the caller's own file|without following a link|Permission denied" chown-test nobody "$other"
+else echo "note: no regular file of another user in /tmp here; the SUDO_UID row above stands in for it"; fi
 # --- chown-test reaches fchown for a PATH it may change (a non-root caller then gets EPERM; nothing else runs)
 for p in "$T/d/f" "$VT" "$TT"; do
   reset; out=$(SUDO_UID=$ME "$TOOL" chown-test nobody "$p" 2>&1); rc=$?
