@@ -157,6 +157,9 @@ lexrepo "$H/Projects/lexmain"; g -C "$H/Projects/lexmain" worktree add -q -b lan
 go "$T/srv/wt/lex-lane"
 [ "$RC" = 0 ] && [ ! -e "$H/Projects/lexmain/.git/hooks/pre-commit" ] && [ ! -L "$H/Projects/lexmain/.git/hooks/pre-commit" ] && ok "started in a worktree: no link in its main clone" || bad "worktree start linked the main clone [rc=$RC $(ls -l "$H/Projects/lexmain/.git/hooks/pre-commit" 2>&1)]"
 grep -q "worktree.*srv/wt/lex-lane.*left out" "$T/err" && ok "... and reported" || bad "worktree start not reported [$(cat "$T/err")]"
+lexrepo "$T/sib/lane-main"; g -C "$T/sib/lane-main" worktree add -q -b sib "$T/sib/lane"   # the main clone's path starts with the start dir's name
+go "$T/sib/lane"
+[ ! -e "$T/sib/lane-main/.git/hooks/pre-commit" ] && [ ! -L "$T/sib/lane-main/.git/hooks/pre-commit" ] && ok "a main clone whose path only shares the start dir's prefix is not under it: no link" || bad "sibling main clone linked [$(cat "$T/err")]"
 mkdir -p "$T/nest/r"; lexrepo "$T/nest/m"; g -C "$T/nest/m" worktree add -q -b nested "$T/nest/r/wt"
 ROOTS="$T/nest/r" go "$T/nest"
 installed "$T/nest/m" && ok "a worktree whose main clone is under the start dir: installed there" || bad "nested main clone [$(cat "$T/err")]"

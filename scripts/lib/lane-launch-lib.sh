@@ -265,23 +265,31 @@ brief() {
 
 # lane_lexicon_hooks <start dir>: install lexicon's own `lexicon validate` pre-commit hook in the lane's own lexicon
 # clone (Flow 6ea8e0bf, Sen 2026-12-19; scoped to the lane's own clone, Sen 2026-12-27). The candidate is the start dir,
-# and nothing else unless the launcher is given roots: only when LANE_LEXICON_ROOTS is set and not empty (a
-# space-separated list) are the git work trees one or two levels under each listed root candidates too. There is no
-# default root: a launch never reaches clones in HOME it was not pointed at. Each candidate is taken at its work-tree
-# top, which must hold hooks/lexicon-validate-precommit.sh and catalog/projects.yaml.
+# and nothing else unless the launcher is given roots: only when LANE_LEXICON_ROOTS is set and not empty are the git
+# work trees one or two levels under each listed root candidates too. The list is split on blanks into literal paths:
+# a glob character is not expanded, ~ is not expanded, and a path holding a space cannot be named. There is no default
+# root: a launch never reaches clones in HOME it was not pointed at. Each candidate is taken at its work-tree top,
+# which must hold hooks/lexicon-validate-precommit.sh and catalog/projects.yaml.
 # The install is lexicon's hooks/README.md "Install: git pre-commit": <git dir>/hooks/pre-commit ->
 # ../../hooks/lexicon-validate-precommit.sh. A worktree shares its main clone's COMMON git dir (git runs hooks from
-# there), so the link goes there, and only when that dir is <a checkout>/.git with the script beside it (a bare or
+# there, for the main clone and every worktree of it), so the link goes there, but only when the main clone's work
+# tree is the start dir, under it, or under a listed root: a worktree whose main clone lies anywhere else is left out
+# and reported, since that link would land in another clone (Oracle row 1 on #547, 2026-12-27; a per-worktree
+# core.hooksPath is no way round it: it needs extensions.worktreeConfig in the SHARED config). The link also needs
+# that dir to be <a checkout>/.git with the script beside it (a bare or
 # separate git dir: left out, reported). Never overwritten: an existing pre-commit (anything but that exact link) is
 # kept and reported; a set core.hooksPath (local or global) means git never reads .git/hooks: nothing written,
 # reported. Idempotent: the link already there is silent. Notes go to fd 3 (launch points it at its stderr); nothing
 # reaches stdout. Always 0: launch() never takes its status (none of its callers sets errexit).
 _llh_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"; }
 lane_lexicon_hooks() {
-  local want=../../hooks/lexicon-validate-precommit.sh d top common hk hp r f seen=" "
-  local roots=${LANE_LEXICON_ROOTS-}   # no default root: unset or empty is the start dir alone
-  local -a cands=("$1")
-  for r in $roots; do   # split on blanks
+  local want=../../hooks/lexicon-validate-precommit.sh d top common gd wt in hk hp r f s seen=" "
+  local -a cands=("$1") roots=() scopes=()
+  # no default root: unset or empty is the start dir alone. read splits on blanks and never expands a glob or ~
+  read -ra roots <<< "${LANE_LEXICON_ROOTS-}"
+  s=$(cd -- "$1" 2>/dev/null && pwd -P) && scopes+=("$s")
+  for r in "${roots[@]}"; do
+    s=$(cd -- "$r" 2>/dev/null && pwd -P) && scopes+=("$s")
     for f in "$r"/*/hooks/lexicon-validate-precommit.sh "$r"/*/*/hooks/lexicon-validate-precommit.sh; do
       [ -f "$f" ] && cands+=("${f%/hooks/lexicon-validate-precommit.sh}")
     done
@@ -293,6 +301,15 @@ lane_lexicon_hooks() {
     common=$(_llh_git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
     case "$seen" in *" $common "*) continue ;; esac
     seen="$seen$common "
+    gd=$(_llh_git -C "$top" rev-parse --path-format=absolute --git-dir 2>/dev/null) || continue
+    if [ "$gd" != "$common" ]; then   # a linked worktree: its hooks are the main clone's
+      wt=$(cd -- "${common%/.git}" 2>/dev/null && pwd -P) || wt=""; in=""
+      [ -n "$wt" ] && for s in "${scopes[@]}"; do case "$wt/" in "$s/"*) in=1; break ;; esac; done
+      if [ -z "$in" ]; then
+        echo "lane-launch-lib: the worktree $top has its main clone's git dir ($common) outside the start dir and every root; a link there would reach another clone, so the lexicon validate hook was left out" >&3
+        continue
+      fi
+    fi
     hp=$(_llh_git -C "$top" config --get core.hooksPath 2>/dev/null)
     if [ -n "$hp" ]; then
       echo "lane-launch-lib: core.hooksPath is set in $top ($hp): git reads no .git/hooks there; the lexicon validate hook was left out" >&3

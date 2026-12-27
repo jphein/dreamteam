@@ -63,3 +63,12 @@ given a root.
 - `lane_lexicon_hooks` has no default root: unset or empty, the candidate is the start dir alone. Section 10 pins it:
   roots unset, clones under the test HOME's `work/` and `Projects/` get no link and no note, and the lane's own clone
   gets the hook (red first: 4 failed on the default roots). Sections 1-5 pass their roots explicitly.
+- Oracle rows on the scoped installer (2026-12-27; red first: 6 failed on the scoped head):
+  - a lane started in a git worktree whose main clone lies outside the start dir linked the hook into the main clone's
+    common hooks dir. Now a worktree links only when its main clone's work tree is the start dir, under it, or under a
+    listed root; otherwise it is left out with a note (section 11, and section 1's second worktree). No per-worktree
+    `core.hooksPath`: it needs `extensions.worktreeConfig` in the shared config, another write into the main clone;
+  - `LANE_LEXICON_ROOTS` was split by an unquoted loop, so a root glob-expanded. It is now read with `read -ra` into
+    literal paths: no glob or `~` expansion, and a path holding a space cannot be named (section 12, and the header);
+  - mutants, all caught: the worktree check dropped (5 failed), the unquoted loop back (1), roots not a scope (3), the
+    start dir not a scope (1), the scope prefix without its trailing slash (1: a sibling `lane-main` beside `lane`).
