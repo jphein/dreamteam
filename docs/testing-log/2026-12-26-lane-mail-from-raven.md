@@ -15,14 +15,14 @@ needs no network.
   - any other exit.
 
   A registered lane never goes back to from=agent (Flow e57241c9). A kept exit 22 prints one stderr line naming raven's
-  first stderr line.
+  first stderr line. So does exit 78, which raven is giving a config or registry that fails to load.
 
 **Round 2 (PR #758 r1, DO-NOT-MERGE, comment 8106969367):** raven exits 22 before its CLI answers when its config.yaml or
 its registry fails to load, with nothing on stdout. A strict decoder rejects a key written by a newer raven, and hosts run
 raven builds from different days. The first version read any 22 as "not a raven agent", so under that skew a registered
 lane lost its name, and its replies went to the host mailbox.
 
-**Suite:** `tests/test-lane-registry.sh`, 209 checks (10 new across both rounds).
+**Suite:** `tests/test-lane-registry.sh`, 210 checks (11 new across both rounds).
 - **The stub:** a raven stub joins the tmux stub.
   - `where [--json]` answers 0 for a name in `raven.known`, and 22 with the envelope otherwise.
   - `raven.rc` forces another exit, `raven.out` sets its stdout (empty when absent), and `raven.err` sets its stderr.
@@ -37,7 +37,8 @@ lane lost its name, and its replies went to the host mailbox.
   - an exit 22 with the words but no envelope;
   - an envelope naming another agent.
 
-  The other three rows: the lib must ask `--json`, for an unknown name and for a known one.
+  The other three rows: the lib must ask `--json`, for an unknown name and for a known one. Then, after main was merged,
+  one more row: exit 78 with a JSON config error keeps the name and says raven's cause (1 red against db0dd281).
 - **Controls:**
   - raven exiting 3 keeps the name;
   - no raven on the host keeps the name;
@@ -45,7 +46,7 @@ lane lost its name, and its replies went to the host mailbox.
 
 The existing launch pins (money, fresh1) are names the stub knows, so their documented command is unchanged word for word.
 
-**Mutants:** `tests/perturb-lane-registry.sh`, 9 (`ONLY='^mail-from'`):
+**Mutants:** `tests/perturb-lane-registry.sh`, 10 (`ONLY='^mail-from'`):
 - the unknown name still exported;
 - raven never asked;
 - raven asked without `--json`;
@@ -54,6 +55,7 @@ The existing launch pins (money, fresh1) are names the stub knows, so their docu
 - the drop not said;
 - a kept 22 not said;
 - a kept 22 hides raven's cause;
+- exit 78 not said;
 - the name never exported.
 
 **Not covered:**
