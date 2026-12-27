@@ -31,7 +31,7 @@ mut() {   # name, python-free literal swap: from, to
   else echo "SURVIVED $name"; problems=$((problems + 1)); fi
 }
 
-mut M1-missing-pass-allows   'exit 1'                          'exit 0'
+mut M1-missing-pass-allows   $'is not installed on this host; refusing the push" >&2\n  exit 1' $'is not installed on this host; refusing the push" >&2\n  exit 0'
 mut M2-never-calls-pass      'exec "$P" "$@"'                  'exit 0'
 mut M3-drops-args            'exec "$P" "$@"'                  'exec "$P"'
 mut M4-pass-rc-ignored       'exec "$P" "$@"'                  '"$P" "$@"; exit 0'

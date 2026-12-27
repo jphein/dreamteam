@@ -1,6 +1,6 @@
 # .githooks/pre-push: the personal-data pass on the public push path
 
-**Suite:** `tests/test-pre-push-hook.sh` (11 checks). **Mutants:** `tests/perturb-pre-push-hook.sh` (8, by hand).
+**Suite:** `tests/test-pre-push-hook.sh` (14 checks). **Mutants:** `tests/perturb-pre-push-hook.sh` (11, by hand).
 **Order:** the public-repo personal-data pass (DEFERRALS 11-16 row 50), step 2: the scanner merged in the owner's config
 tree is not a mechanism until a push runs it (the lead, 2026-12-20 12:02). Owner: maintainers.
 
@@ -27,6 +27,13 @@ M5 the default path is not under HOME; M6 the `PD_PREPUSH` seam is ignored; M7 a
 run; M8 the ref lines on stdin are dropped. The first run left M7 alive: a non-executable pass also stops the push when
 `exec` fails (rc 126, "Permission denied"), so a check on rc and tip alone cannot tell the two apart. The non-executable
 case now also requires the hook's own refusal message and no exec error.
+
+Round 2 (review nits): the hook's comment and CONTRIBUTING.md now say it guards against accidents, not against the person
+pushing (`PD_PREPUSH=/bin/true` and `--no-verify` go round it; the override stays for the tests). New rows: an empty
+`PD_PREPUSH` refuses in its own words (it no longer falls to the default path); `HOME` unset refuses in its own words; a
+DELETE line on stdin reaches the pass byte for byte. New mutants: M9 an empty seam falls through, M10 HOME unset is not
+refused, M11 a delete line is dropped from stdin (killed only by the delete row). M1 now targets the missing-pass refusal
+itself, not the first `exit 1` in the file. Part B stays a hard fail where the pass is absent: a skip would hide a missing pass.
 
 Not covered: the opt-in itself (`git config core.hooksPath .githooks` is per clone and per host; nothing here checks that
 a clone has it set); the pass's own detectors (its suite lives with it); GitHub visibility
