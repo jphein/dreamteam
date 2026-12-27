@@ -128,6 +128,9 @@
 #     job may write: naming them is refused (768 r1: a write through ~/.local/bin/<tool> was admitted and landed).
 #     No /proc path at all: /proc/self/root is / and /proc/self/cwd the job's directory, so a /proc name says nothing
 #     about where a write lands (768 r1); likewise /dev/fd/N/x, a path under a directory descriptor.
+#     No word the shell takes apart at run time: a backslash (unless it ends a line), a word with { or } in it (brace
+#     and ${...} expansions; a lone { or } passes), an option with a path glued to it (-o/x, --out=/x). The look is by
+#     name, and those make a path the look never sees (768 r2 row 2).
 #   . One ticket per tree: a claim file made with O_EXCL. A second ticket naming a held tree is refused as not empty.
 #   The job then runs in the ticket dir with HEAVY_RUN_MUTANT_TREE=DIR (absolute). HOME, XDG_CONFIG/CACHE/DATA/STATE_HOME,
 #   GIT_CONFIG_GLOBAL, mise's config (a copy of the real global one), state and cache, and TMPDIR (lane-tmp-run's
@@ -715,6 +718,15 @@ mtree_paths() {   # $1 the job's text (its CMD words and its script's lines that
     echo "heavy-run: --mutant-tree: the job names a parent directory (..): a ticket's job names nothing outside its ticket dir" >&2; return 1; fi
   if grep -qE '(^|[[:space:]"'"'"'=(<>|;&`:])~' <<<"$t"; then
     echo "heavy-run: --mutant-tree: the job names a home directory (~): a ticket's job names nothing outside its ticket dir" >&2; return 1; fi
+  # words the shell takes apart at run time: the look by name below never sees the path they make ({/abs,}, \/abs,
+  # ${EMPTY}/abs, -o/abs), so each is refused outright rather than chased one boundary character at a time (768 r2 row 2).
+  # Not expansions, so they pass: a lone { or } (a group, a function body) and a backslash that ends a line.
+  if grep -qE '\\.' <<<"$t"; then
+    echo "heavy-run: --mutant-tree: the job has a backslash that does not end a line: the shell removes it at run time, so a path behind it is never checked" >&2; return 1; fi
+  if grep -oE '[^[:space:];&|()<>]*[{}][^[:space:];&|()<>]*' <<<"$t" | grep -qvxE '[{}]'; then
+    echo "heavy-run: --mutant-tree: the job has a word with a brace ({ or }) in it: a brace or \${...} expansion builds a path at run time that is never checked (a lone { or } passes)" >&2; return 1; fi
+  if grep -qE '(^|[[:space:]"'"'"'=(<>|;&`])-+[A-Za-z0-9_-]*=?/[^[:space:]"'"'"';|&()<>`]' <<<"$t"; then
+    echo "heavy-run: --mutant-tree: the job has an option word with a path glued to it (-o/..., --x=/...): give the path as a word of its own" >&2; return 1; fi
   while IFS= read -r tok; do
     p=${tok:1}; case $tok in /*) p=$tok ;; esac
     [ -n "$p" ] && [ "$p" != / ] && [ "$p" != // ] || continue

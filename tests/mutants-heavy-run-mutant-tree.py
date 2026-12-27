@@ -38,6 +38,10 @@ M = [
     ("T29-cleanup-follows-link", '[ -n "$MT" ] && [ -d "$MT" ] && [ ! -L "$MT" ] || return 0', '[ -n "$MT" ] || return 0'),
     # 768 r2 row 1: mise looks for config no higher than the ticket dir
     ("T30-mise-ceiling-dropped", '"MISE_CEILING_PATHS=$TK" ', ''),
+    # 768 r2 row 2: words the shell takes apart are refused outright
+    ("T31-backslash-allowed", "if grep -qE '\\\\.' <<<\"$t\"; then", 'if false; then'),
+    ("T32-brace-allowed", "| grep -qvxE '[{}]'; then", '| grep -qvxE ".*"; then'),
+    ("T33-glued-option-allowed", "-+[A-Za-z0-9_-]*=?/[^[:space:]", "-+[A-Za-z0-9_-]*=?/[^[:print:][:space:]"),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":
