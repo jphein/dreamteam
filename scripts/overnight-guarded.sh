@@ -49,7 +49,29 @@
 #   DREAMTEAM_INLINE=1 (run the runner in-process, no scope/tmux), DREAMTEAM_PREV_LIVE (0/1),
 #   DRY_RUN=1 (print the launch, start nothing), DREAMTEAM_WATCH_SEC (watchdog period). curl/gh/git/tmux are called by bare name (PATH stubs).
 # Always exits 0 on a decision (a timer target records, it does not fail the unit); exit 2 = usage.
+# --json first (issue 199): the guard runs exactly as without it, its human lines go to stderr, and ONE object for this
+#   call's decision goes to stdout at exit: {tool, ok, exit_code, decision (started | dry-run | no-start | no-work |
+#   duplicate | locked | usage | none), reason, issues, repos, run_id, quota_remaining, record_written}. Guard mode only.
 set -uo pipefail
+# --json (issue 199; the header): this call's decision as one object, written by the EXIT trap from what record(), dup() or
+# the lock check last set. FIVE/WEEK are the quota the guard read (empty until then).
+OG_JSON=0; if [ "${1:-}" = --json ]; then OG_JSON=1; shift; fi
+OG_DEC=""; OG_REASON=""; OG_ISSUES=null; OG_REPOS='[]'; OG_RID=""; OG_WRITTEN=false
+og_json() { # og_json <exit status>: the object on the saved stdout (fd 3); a fixed one when jq cannot build it
+  local rc=$1
+  jq -nc --argjson rc "$rc" --arg d "${OG_DEC:-none}" --arg r "${OG_REASON:-exited before a decision}" \
+     --argjson n "${OG_ISSUES:-null}" --argjson repos "${OG_REPOS:-[]}" --arg rid "$OG_RID" --arg f "${FIVE:-}" \
+     --arg w "${WEEK:-}" --argjson wr "$OG_WRITTEN" \
+     '{tool: "overnight-guarded", ok: ($rc == 0), exit_code: $rc, decision: $d, reason: $r, issues: $n, repos: $repos,
+       run_id: (if $rid == "" then null else $rid end),
+       quota_remaining: {five_hour: ($f | tonumber? // null), seven_day: ($w | tonumber? // null)}, record_written: $wr}' >&3 2>/dev/null \
+    || printf '{"tool":"overnight-guarded","ok":false,"exit_code":%d,"decision":"error","reason":"json_build_failed"}\n' "$rc" >&3
+}
+if [ "$OG_JSON" = 1 ]; then
+  exec 3>&1 1>&2; trap 'og_json $?' EXIT
+  [ -z "${1:-}" ] || { OG_DEC=usage; OG_REASON="--json is for the guard run only (not with --runner, --check-line or --watch)"
+    echo "usage: overnight-guarded.sh [--json] | --runner RUN_DIR | --check-line | --watch" >&2; exit 2; }
+fi
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$SELF")/.." && pwd)}"
 STATE="${DREAMTEAM_STATE:-$ROOT/state}"
@@ -752,7 +774,7 @@ if [ "${1:-}" = "--runner" ]; then
   join_night_scope "$2" || export RUNNER_PRESTOP="the runner could not join the night's scope (#225): nothing ran outside its caps"
   run_runner "$2"; exit 0
 fi
-[ -z "${1:-}" ] || { echo "usage: overnight-guarded.sh [--runner RUN_DIR | --check-line | --watch]" >&2; exit 2; }
+[ -z "${1:-}" ] || { echo "usage: overnight-guarded.sh [--json | --runner RUN_DIR | --check-line | --watch]" >&2; exit 2; }
 
 # ════════════════════════════════ GUARD ════════════════════════════════
 NOW_ISO=$(date -Iseconds)
@@ -773,13 +795,14 @@ pending_note() {
 }
 record() { # decision reason repos_json issues_n run_id
   local tmp
+  OG_DEC=$1; OG_REASON=$2; OG_REPOS=$3; OG_ISSUES=$4; OG_RID=$5; OG_WRITTEN=false   # --json: this call's decision
   # an exclusively created temp file beside the record (a planted symlink at a predictable name is never followed)
   tmp=$(mktemp "$STATE/.overnight-guard.json.XXXXXX" 2>/dev/null) || tmp=""
   [ -n "$tmp" ] && jq -n --arg at "$NOW_ISO" --arg f "$FIVE" --arg w "$WEEK" --arg d "$1" --arg r "$2" \
      --argjson repos "$3" --argjson n "$4" --arg rid "$5" \
      '{at:$at, quota_remaining:{five_hour:($f|tonumber? // null), seven_day:($w|tonumber? // null)},
        decision:$d, reason:$r, issues:$n, repos:$repos, run_id:(if $rid=="" then null else $rid end)}' \
-     > "$tmp" 2>/dev/null && mv -T -f "$tmp" "$GUARD" 2>/dev/null && { [ -n "$5" ] || pending_note "$1" "$2" "$4" || true; guard_line; return 0; }
+     > "$tmp" 2>/dev/null && mv -T -f "$tmp" "$GUARD" 2>/dev/null && { OG_WRITTEN=true; [ -n "$5" ] || pending_note "$1" "$2" "$4" || true; guard_line; return 0; }
   [ -n "$tmp" ] && rm -f -- "$tmp"
   log "could not write the guard record $GUARD (decision $1)"
   if nightly_lock; then publish_nightly fail "could not write the guard record for decision $1 ($GUARD)"; nightly_unlock
@@ -789,11 +812,12 @@ record() { # decision reason repos_json issues_n run_id
 rm -f "$STATE/.quota-seq-idx"
 # one guard at a time (two hand starts, or a hand start racing the timer)
 exec 9>"$STATE/overnight-guarded.lock"
-if ! flock -n 9; then log "another overnight-guarded holds $STATE/overnight-guarded.lock — exiting"; exit 0; fi
+if ! flock -n 9; then OG_DEC=locked; OG_REASON="another overnight-guarded holds the lock"
+  log "another overnight-guarded holds $STATE/overnight-guarded.lock — exiting"; exit 0; fi
 # A duplicate attempt only logs, and is checked FIRST: the guard record and sweep-results.json belong to
 # the run that started (xreview r2/r3: a 00:20 restart must not overwrite the 23:30 run's report with a
 # held-night or no-work record, whatever the quota or queue says by then).
-dup() { log "duplicate start refused: $1 (the night's record is left as it is)"; exit 0; }
+dup() { OG_DEC=duplicate; OG_REASON="duplicate start refused: $1"; log "duplicate start refused: $1 (the night's record is left as it is)"; exit 0; }
 prev_live() {
   if [ -n "${DREAMTEAM_PREV_LIVE:-}" ]; then [ "$DREAMTEAM_PREV_LIVE" = "1" ]; return; fi
   [ "${DREAMTEAM_TEST:-0}" = "1" ] && return 1

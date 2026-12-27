@@ -1155,8 +1155,9 @@ OUT=$(FAKE_QUOTA="$Q_OK" run_g --json 2>"$TMP/err"); rc=$?
 reset; mkqueue jphein/realmwatch:2
 OUT=$(FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DRY_RUN=1 run_g --json 2>"$TMP/err"); rc=$?
 { [ "$rc" -eq 0 ] && one "$OUT" && ogj "$OUT" '.decision == "dry-run" and .issues == 2 and .repos == ["jphein/realmwatch"]
-    and (.run_id | test("^nightly-")) and .quota_remaining.five_hour == 0.95 and .record_written == true' \
-  && grep -q 'DRY_RUN: would start' "$TMP/err" && ! printf '%s' "$OUT" | grep -q DRY_RUN; } \
+    and (.run_id | test("^nightly-")) and .quota_remaining == {five_hour: 0.92, seven_day: 0.61} and .record_written == true' \
+  && [ "$(printf '%s' "$OUT" | jq -c .quota_remaining)" = "$(jq -c .quota_remaining "$TMP/state/overnight-guard.json" 2>/dev/null)" ] \
+  && grep -q 'DRY_RUN: would start' "$TMP/err" && ! printf '%s' "$OUT" | grep -q 'DRY_RUN: would start'; } \
   && pass "--json dry-run: the object on stdout (run id, repos, quota), the DRY_RUN lines on stderr" || fail "--json dry-run: rc $rc $OUT"
 reset; mkqueue jphein/starcharts:2
 OUT=$(FAKE_GH_starcharts="$I2" FAKE_QUOTA='<html>502</html>' run_g --json 2>/dev/null); rc=$?

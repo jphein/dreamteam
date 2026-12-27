@@ -46,7 +46,8 @@ echo "$out]"
 S
 chmod +x "$BIN"/*
 
-mb(){ env -u DREAMTEAM_SCOPE_NAME DREAMTEAM_CONFIG="$TMP/config.json" CLAUDE_PLUGIN_ROOT="$ROOT" PATH="$BIN:/usr/bin:/bin" bash "$MB" "$@"; }
+# the team scope's name is pinned: unset, lib.sh derives it from the checkout's directory
+mb(){ env DREAMTEAM_SCOPE_NAME=dreamteam-agents DREAMTEAM_CONFIG="$TMP/config.json" CLAUDE_PLUGIN_ROOT="$ROOT" PATH="$BIN:/usr/bin:/bin" bash "$MB" "$@"; }
 
 echo "── mem-budget.sh --json ─────────────────────────────────────────"
 # 40000 avail, 2 lanes (balloon 8000 x 2), 3 agents: budget (40000-6000-16000)/400 = 45, count room 30-3 = 27 → room 27
