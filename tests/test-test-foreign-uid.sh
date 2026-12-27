@@ -201,6 +201,28 @@ reset; out=$(SUDO_UID=$ME "$T/tool-c" chown-test root "$T/d/r" --mode 600 2>&1);
 [ "$rc" = 0 ] && [ "$out" = 0 ] && [ "$(stat -c '%a %h' "$T/d/r")" = "600 1" ] \
   && ok "with one name after the change the stand-in completes (mode 600, one link)" || bad "the clean stand-in: rc=$rc $out; now $(stat -c '%u %a %h' "$T/d/r")"
 rm -f "$T/d/r"
+# --- r3 (self-check attack 3): a signal between the change and the undo must not skip the undo. sudo passes on the
+# signals the caller sends it, and a tty sends its own; the stand-in sends itself SIGTERM right after its change (as a
+# relayed one could land), having first made a second name inside the window: the undo must still run, and the refusal
+standin_blk() {   # standin_blk DIR: DIR/ holds a lib copy whose CHANGE block is the text on stdin
+  mkdir -p "$1"; chmod 755 "$1"; cp "$T/lib/"* "$1/"; cat > "$1/block"
+  awk -v blk="$1/block" '/^ *# CHANGE/ { print; while ((getline l < blk) > 0) print l; skip = 1; next }
+    /^ *# END CHANGE/ { skip = 0 } !skip' "$T/lib/chown-test.py" > "$1/chown-test.py"
+  rm -f "$1/block"; chmod 644 "$1/"*; sed -e "s|^LIB=.*|LIB=$1|" "$TOOL" > "$1.tool"; chmod 755 "$1.tool"
+}
+standin_blk "$T/libk" <<EOF
+        os.link(f"/proc/self/fd/{f}", "$T/d/race", follow_symlinks=True)
+        os.fchown(f, caller, -1)
+        if mode != "-":
+            os.fchmod(f, int(mode, 8))
+        os.kill(os.getpid(), 15)
+EOF
+: > "$T/d/r"; chmod 644 "$T/d/r"; rm -f "$T/d/race"
+reset; out=$(SUDO_UID=$ME "$T/libk.tool" chown-test root "$T/d/r" --mode 600 2>&1); rc=$?
+[ "$rc" = 3 ] && grep -q 'second link appeared during the change' <<<"$out" && [ "$(stat -c '%u %a' "$T/d/r")" = "$ME 644" ] \
+  && ok "a SIGTERM between the change and the undo does not skip the undo: refused (3), the file given back with its mode" \
+  || bad "a signal in the window: rc=$rc $out; now $(stat -c '%u %a %h' "$T/d/r")"
+rm -f "$T/d/race" "$T/d/r"
 # --- r2 item 3: the guarantee (no one else can link a given-away file) rests on fs.protected_hardlinks=1; read at start
 grep -qx 'HARDLINKS=/proc/sys/fs/protected_hardlinks' "$TOOL_SRC" && ok "the tool reads fs.protected_hardlinks from /proc/sys/fs/protected_hardlinks" || bad "no HARDLINKS constant naming /proc/sys/fs/protected_hardlinks"
 printf '0\n' > "$T/hl0"; sed -e "s|^HARDLINKS=.*|HARDLINKS=$T/hl0|" "$TOOL" > "$T/tool-hl0"; chmod 755 "$T/tool-hl0"
