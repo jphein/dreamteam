@@ -79,7 +79,7 @@ mutant "$S" "wait 0 waits"              '[ "$WAIT" -gt 0 ] || { echo "heavy-run:
 mutant "$S" "no deadline after a wait"  'before_dl || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the' 'true || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the' 'expiry line: '
 mutant "$S" "expiry not 75"             'admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' 'admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 0; }' 'expiry: rc'
 mutant "$S" "admission lock not taken"  'if ! flock -n "$AFD"; then   # another start' 'if false; then   # another start' 'settle-slow-launch: the second job started'
-mutant "$S" "job keeps the lock"          'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &' 'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &' 'job got the admission lock'
+mutant "$S" "job keeps the lock"          'env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &' 'env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&- <&0 &' 'job got the admission lock'
 mutant "$S" "admission lock on fd 8"    '  exec {AFD}>>"$ALOCK" ||' '  AFD=8; exec 8>>"$ALOCK" ||' 'caller fd 8 lost'
 mutant "$S" "heavy class only"          'if [ "$ADMIT" = 1 ]; then
   tok=' 'if [ "$ADMIT" = 1 ] && [ "$CLASS" = heavy ]; then

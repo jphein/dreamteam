@@ -1481,8 +1481,10 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
 # detached (nohup … &, or setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
 # inherits (trap - does nothing there), and a suite that tests its own signal handling then fails for the launch, not
-# the code (#488, #490). env --default-signal resets both in the job (GNU coreutils 9.0+, uutils); an env without it
-# is said, and the job runs with what it inherited. "--" keeps a dash-led CMD the job's, never env's option.
+# the code (#488, #490). env --default-signal resets them in the job (GNU coreutils 9.0+, uutils); an env without it
+# is said, and the job runs with what it inherited. SIGPIPE too (friction 2026-12-27 06:03): a systemd user unit starts with it
+# ignored (every --detach job), and so does a Claude Code session's shell, so a suite that tests SIGPIPE was red only here.
+# "--" keeps a dash-led CMD the job's, never env's option.
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
 CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice and nice)
@@ -1501,8 +1503,8 @@ else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; f
 # settle record is written again, so the window runs from the job's own first process, however slow the launch was
 # (see THE SETTLE RECORD in the header), and only then does the lock leave this wrapper.
 held_at=$SECONDS
-if env --default-signal=HUP,INT true 2>/dev/null; then
-  env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &
+if env --default-signal=HUP,INT,PIPE true 2>/dev/null; then
+  env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &
 else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- {AFD}>&- <&0 &

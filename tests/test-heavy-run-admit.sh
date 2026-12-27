@@ -62,7 +62,7 @@ printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/sb/df"   # lane-tmp-run asks
 # env: STUB_SLOW_LAUNCH makes heavy-run's signal probe (before the job's launch) take that long, and says it started
 cat > "$T/sb/env" <<'EOF'
 #!/usr/bin/env bash
-if [ -n "${STUB_SLOW_LAUNCH:-}" ] && [ "$*" = "--default-signal=HUP,INT true" ]; then : > "$STUB_DIR/probing"; "$REAL_SLEEP" "$STUB_SLOW_LAUNCH"; fi
+if [ -n "${STUB_SLOW_LAUNCH:-}" ] && [ "$*" = "--default-signal=HUP,INT,PIPE true" ]; then : > "$STUB_DIR/probing"; "$REAL_SLEEP" "$STUB_SLOW_LAUNCH"; fi
 exec "$REAL_ENV" "$@"
 EOF
 chmod +x "$T/sb/systemctl" "$T/sb/sleep" "$T/sb/df" "$T/sb/env"
