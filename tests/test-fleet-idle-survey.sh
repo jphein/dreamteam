@@ -14,6 +14,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SV="$HERE/scripts/fleet-idle-survey.sh"
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-fis.XXXXXX") || exit 1
 trap 'rm -rf "${T:?}"' EXIT
+# a private HOME with no ~/Projects, as tests/run.sh gives every suite: a local read must use the pane_plain.py of the
+# tree the survey runs from, never the host's synced copy (gpu1 full run at ea625e86 read no typed text: 23/7)
+mkdir -p "$T/home"; export HOME="$T/home"; unset FLEET_SURVEY_PANE_PLAIN
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }
