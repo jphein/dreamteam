@@ -176,7 +176,15 @@ def flight_at(m):
 def merge_messages(got, hosts):
     """Each host's ravens in flight -> (fleet.json "messages", messages_error or None): one per (id, to), whichever host
     saw it (a host lists only its own agents' mail, so a repeat is the same delivery), oldest first; every item
-    re-shaped to {id, at, from, to} here too, so an older or odd collector cannot put another key on the page."""
+    re-shaped to {id, at, from, to} here too, so an older or odd collector cannot put another key on the page. The
+    host half of from and to stays only for a host in the feed's list; any other is the bare agent name, and the
+    message still counts (787 L2, Sen 03:3x)."""
+    known = set(hosts)
+
+    def who(w):
+        name, _, host = w.partition("@")
+        return w if host in known else name
+
     seen, msgs, errs = set(), [], []
     for h in hosts:
         data = got[h][0]
@@ -187,7 +195,7 @@ def merge_messages(got, hosts):
             f = flight(m)
             if f and (f["id"], f["to"]) not in seen:
                 seen.add((f["id"], f["to"]))
-                msgs.append(f)
+                msgs.append(dict(f, **{"from": who(f["from"]), "to": who(f["to"])}))
         e = data.get("messages_error")
         if e:
             # only the collector's own vocabulary reaches the page; any other text is one fixed line (787 r1 Info)
