@@ -198,7 +198,7 @@ bash "$S" --wait 0 -- true 2>/dev/null; rc=$?
 kill $SP 2>/dev/null; wait $SP 2>/dev/null; BG=""
 # a waiter's own ticket names its pid and that pid's start time, and is gone once it holds
 bash "$S" --wait 20 --who holder13 -- sleep 2 & BG=$!
-waitfor "[ -s '$H' ]"
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]"   # and out of the queue: the holder file is written before the holder's own ticket goes, and a count must not take that ticket for the waiter's
 bash "$S" --wait 30 -- true 2>/dev/null & WP=$!
 waitfor "[ \"\$(qcount)\" -ge 1 ]"
 tn=$(cd "$Q" && echo *)
@@ -210,7 +210,7 @@ bash "$S" --wait 20 -- bash -c "ls -A '$Q' > '$T/q13own'"
 [ -e "$T/q13own" ] && [ ! -s "$T/q13own" ] && ok "a holding run has left the queue" || bad "holder still queued: $(cat "$T/q13own")"
 # Sen 2026-12-15: a waiter SIGKILLed in line must never block the one behind it
 bash "$S" --wait 20 --who holder13b -- sleep 2 & BG=$!
-waitfor "[ -s '$H' ]"
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]"
 bash "$S" --wait 30 -- touch "$T/ranA" 2>/dev/null & A=$!
 waitfor "[ \"\$(qcount)\" -ge 1 ]"
 bash "$S" --wait 30 -- bash -c "date +%s > '$T/ranB'" 2>/dev/null & B=$!
@@ -223,7 +223,7 @@ t0=$SECONDS; wait $B; rc=$?; el=$((SECONDS - t0)); wait $BG; BG=""
 # arrival order is run order: four waiters, staggered, behind one holder
 : > "$T/log13"
 bash "$S" --wait 20 --who holder13c -- sleep 2 & BG=$!
-waitfor "[ -s '$H' ]"
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]"
 pids=""
 for i in 1 2 3 4; do
   bash "$S" --wait 60 -- bash -c 'echo "$1" >> "$0"; sleep 0.3' "$T/log13" "$i" 2>/dev/null & pids="$pids $!"
@@ -1050,7 +1050,7 @@ j=$(bash "$S" --queue --json 2>&1); rc=$?
 printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["free"] is True and d["holder"] is None and d["queue"] == [] and d["class"] == "heavy" and d["host"], d' 2>/dev/null \
   && [ $rc -eq 0 ] && ok "queue --json: a free host" || bad "20 json free: rc $rc $j"
 bash "$S" --wait 30 --who q-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20" & BG=$!
-waitfor "[ -s '$H' ]" || bad "20: holder never appeared"
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20: holder never appeared"
 bash "$S" --wait 30 --who q-first -- true 2>/dev/null & W1=$!
 waitfor "[ \$(qcount) -ge 1 ]" || bad "20: first waiter never queued"
 bash "$S" --wait 30 --who q-second -- true 2>/dev/null & W2=$!
@@ -1197,7 +1197,7 @@ l=$(jl jr-a)
   && ok "record: end, host, who, class, queue 0, holder -, wait 0 or 1, run >=1 s, exit 3, cmd" || bad "record line: [$l]"
 # 21b. a waiter behind a holder and a queued run: queue 1 at entry, the holder named, its wait counted; the give-up is a line too
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold -- sleep 3 & BG=$!
-waitfor "[ -s '$JLK.holder' ]" || bad "record: the holder never took the lock"
+waitfor "[ -s '$JLK.holder' ] && [ -z \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the holder never took the lock"
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q1 -- true 2>/dev/null & Q1=$!
 waitfor "[ -n \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the first waiter never queued"
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 0 --who jr-busy -- true 2>/dev/null; rc=$?
@@ -1212,7 +1212,7 @@ wait $BG $Q1 2>/dev/null; BG=""
 [ "$(wc -l < "$JL")" -eq 5 ] && ok "record: five runs, five lines (the holder and the first waiter too)" || bad "record: $(wc -l < "$JL") lines"
 # 21b2. a --wait N timeout (not acquired in N s) is a line too: its wait counted, run 0, exit 75
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold2 -- sleep 4 & BG=$!
-waitfor "[ -s '$JLK.holder' ]" || bad "record: the second holder never took the lock"
+waitfor "[ -s '$JLK.holder' ] && [ -z \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the second holder never took the lock"
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 1 --who jr-tmo -- true 2>/dev/null; rc=$?
 wait $BG 2>/dev/null; BG=""
 [ $rc -eq 75 ] && [[ "$(jl jr-tmo)" =~ \ queue=0\ holder=jr-hold2\ wait=[1-9][0-9]*\ run=0\ exit=75\ cmd=true$ ]] \
