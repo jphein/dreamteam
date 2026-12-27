@@ -66,15 +66,17 @@ PAD = BORDER + "\u00a0"                                # the box's padding: Clau
 # padding and reads as empty; U+2007 / U+202F / U+200B are not in PAD until a capture shows them (#345 round 1).
 RULE = re.compile(r"^\s*[╭╰]?─{3,}")                  # a frame rule above or below the input box
 QUEUED = re.compile(r"^[❯↑]?\s*press up to edit queued messages?\s*$", re.I)   # Claude Code's hint, whole
-ECHO_BG = "5:237"                                      # the background of a SENT prompt's echo in the conversation
+ECHO_BG = ("5:237", "rgb:58:58:58")                    # the background of a SENT prompt's echo in the conversation
+# (palette 237 is #3a3a3a: the same colour written as truecolour 48;2;58;58;58 is the echo too, xreview #502 r2 item 2)
 # (measured on familiar %25, 2026-12-18 16:0x: ESC[38;5;246m ESC[48;5;237m ❯ ESC[38;5;231m <text>); the live box line
 # has no background. Sen 16:0x: plan-62's echo read TYPED-NOT-SENT at 14:38:59, after the line had been answered.
 
 
 def num(p):
     """One SGR number by value (xreview dreamteam#502 r1 item 2): 049 is 49, 0237 is 237, 02 is 2. An empty parameter,
-    or anything not ASCII digits, stays as it is."""
-    return str(int(p)) if p.isascii() and p.isdigit() else p
+    or anything not ASCII digits, stays as it is. No int(): a number longer than Python's int-string limit raised
+    there (r2 item 3), so the value is the digits with their leading zeros dropped."""
+    return (p.lstrip("0") or "0") if p.isascii() and p.isdigit() else p
 
 
 def faint_params(params):
@@ -102,7 +104,8 @@ def faint_params(params):
 
 
 def background(params, bg):
-    """The background after one SGR's parameters (split on ;), from `bg`: "5:n" for a palette colour, "rgb", "basic",
+    """The background after one SGR's parameters (split on ;), from `bg`: "5:n" for a palette colour, "rgb:r:g:b"
+    for a truecolour one ("rgb" when its operands are missing), "basic",
     or None for the default. Walked like faint_params: a colon group is one unit, and 38/58 operands are skipped;
     numbers compare by value (num)."""
     i = 0
@@ -111,18 +114,23 @@ def background(params, bg):
         head = subs[0]
         if len(subs) > 1:
             if head == "48":
-                bg = "5:" + subs[2] if len(subs) > 2 and subs[1] == "5" else "rgb"
+                rgb = subs[3:6] if len(subs) >= 6 else subs[2:5]     # 48:2:cs:r:g:b (T.416) or 48:2:r:g:b
+                bg = ("5:" + subs[2] if len(subs) > 2 and subs[1] == "5"
+                      else "rgb:" + ":".join(rgb) if subs[1:2] == ["2"] and len(rgb) == 3 else "rgb")
             i += 1
             continue
         if head in ("38", "48", "58"):
             kind = num(params[i + 1]) if i + 1 < len(params) else ""
             if head == "48":
-                bg = "5:" + num(params[i + 2]) if kind == "5" and i + 2 < len(params) else "rgb" if kind == "2" else bg
+                if kind == "5" and i + 2 < len(params):
+                    bg = "5:" + num(params[i + 2])
+                elif kind == "2":
+                    bg = "rgb:" + ":".join(num(x) for x in params[i + 2:i + 5]) if i + 4 < len(params) else "rgb"
             i += 3 if kind == "5" else 5 if kind == "2" else 2
             continue
         if head in ("", "0", "49"):
             bg = None
-        elif head.isdigit() and (40 <= int(head) <= 47 or 100 <= int(head) <= 107):
+        elif head.isdigit() and len(head) <= 3 and (40 <= int(head) <= 47 or 100 <= int(head) <= 107):
             bg = "basic"
         i += 1
     return bg
@@ -141,7 +149,7 @@ def sent_echo(raw):
                 bg = background(m.group(1).split(";") if m.group(1) else ["0"], bg)
             continue
         if "❯" in tok:
-            return not tok[:tok.index("❯")].strip(BORDER) and bg == ECHO_BG
+            return not tok[:tok.index("❯")].strip(BORDER) and bg in ECHO_BG
         if tok.strip(BORDER):
             return False
     return False
