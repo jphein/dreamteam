@@ -303,6 +303,20 @@ is "feed: an int messages is an empty list; an odd error is a fixed line" \
    "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("messages"), d.get("messages_error")))' "$T/state/odd.json" 2>&1)" \
    "([], 'familiar: flights: unreadable error')"
 case "$(cat "$T/state/odd.json" 2>/dev/null)" in *MAILBODY-e81f*) bad "an odd messages_error reached fleet.json" ;; *) ok ;; esac
+# (787 r1 L2, Sen 03:3x) the host half of from and to is kept only for a host in the feed's host list; any other host
+# renders as the bare agent name, and the message still counts, so a stray name never reaches a page and a count never
+# goes missing
+cat > "$T/bin/straycollect" <<EOF
+#!/bin/bash
+echo '{"host": "familiar", "sampled_at": "2026-12-27T03:10:00-08:00", "gate": [], "errors": [], "redactions": 0, "lanes": [], "messages": [{"id": "$I1", "at": "2026-12-27T03:09:30-08:00", "from": "ha@STRAYHOST-5d1e", "to": "sen@familiar"}, {"id": "$I2", "at": "2026-12-27T03:09:40-08:00", "from": "sen@familiar", "to": "lane-x@STRAYHOST-5d1e"}]}'
+EOF
+chmod +x "$T/bin/straycollect"
+HEARTH_HOSTS=familiar HEARTH_COLLECT="$T/bin/straycollect" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/stray.json" || bad "feed --once (stray host) exits 0"
+is "feed: a known host keeps its half; an unknown host is the bare agent name; both messages count" \
+   "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(m["from"], m["to"]) for m in d.get("messages", [])])' "$T/state/stray.json" 2>&1)" \
+   "[('ha', 'sen@familiar'), ('sen@familiar', 'lane-x')]"
+case "$(cat "$T/state/stray.json" 2>/dev/null)" in *STRAYHOST-5d1e*) bad "a host outside the feed's list reached fleet.json" ;; *) ok ;; esac
 
 # the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else
 U="$ROOT/systemd/hearth-feed.service"
