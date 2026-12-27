@@ -5,7 +5,7 @@
 # It reads the real home's pass; it writes nothing there. A host without the pass fails here as in the suite itself (by design).
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"
-T=$(mktemp -d "${XDG_RUNTIME_DIR:-${DREAMTEAM_REAL_HOME:-$HOME}/.cache}/test-pre-push-hook-runsh-env.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
+T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-pre-push-hook-runsh-env.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 trap 'rm -rf -- "$T"' EXIT
 mkdir -p "$T/home/.cache"
 REAL=${DREAMTEAM_REAL_HOME:-$HOME}
