@@ -120,7 +120,7 @@ fixture() {
   rm -rf "$T/cgof"; mkdir -p "$T/cgof"; echo "/$UM/app.slice/lead-spire.scope" > "$T/cgof/lead-spire.scope"; echo "/$UM/app.slice/lead-throwaway-a1.scope" > "$T/cgof/lead-throwaway-a1.scope"
   sleep 0.02   # so that a later write has a later mtime
 }
-run_op() { IO_SHIELD_THROWAWAY_CONF="$T/tconf" IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="${RUNDIR:-$T/run}" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$@" > "$T/out" 2> "$T/err"; }
+run_op() { IO_SHIELD_THROWAWAY_CONF="$T/tconf" IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="${RUNDIR:-$T/run}" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I ${SEQ_READER:+"$T/seqread.py"} "$SH" "$@" > "$T/out" 2> "$T/err"; }
 moved() { echo "0::$2" > "$PR/$1/cgroup"; }   # the process now sits in another cgroup (its score file is not touched)
 printf 'oomprotect %s lead-spire.scope -500\n' "$(id -u)" > "$T/conf"
 
@@ -395,12 +395,31 @@ setconf "$OP"
 # 6. the placement is read again immediately before the write (and once after a new score)
 seqcg() { rm -f "$PR/$1/cgroup"; mkfifo "$PR/$1/cgroup"; shift; ( for c in "$@"; do echo "0::$c" > "$FIFO_OF"; sleep 0.1; done ) & SEQ=$!; }      # the pause: the reader of one answer has closed before the next is offered (a FIFO with no open end drops what is in it)
 IN="/$UM/app.slice/lead-spire.scope"
+# SEQ_READER=1 runs the helper through this mock reader: the SAME helper (run_path), with two things added to its reads
+# from outside. READER_DELAY holds every FIFO read end open that many seconds after its answer was read (what a loaded
+# host does to a reader). The alarm is the case's deadline: a helper left waiting for an answer that never comes dies
+# (exit 142) and the case FAILS; it does not hang the suite.
+cat > "$T/seqread.py" <<'PY'
+import os, runpy, signal, stat, sys, time
+delay, real = float(os.environ.get("READER_DELAY", "0")), os.read
+def read(fd, n):
+    data = real(fd, n)
+    if stat.S_ISFIFO(os.fstat(fd).st_mode):
+        time.sleep(delay)
+    return data
+os.read = read
+signal.alarm(60)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
 fixture; run_op on; run_op apply; FIFO_OF="$PR/901/cgroup" seqcg 901 "$IN" "/system.slice/adopted.service"; s=$(sig 901); run_op off; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
 ok "off: a process that is in its lead unit at the first look and under /system.slice at the look just before the write is NOT written; its record is retired" '[ "$rc" -eq 0 ] && [ "$(sig 901)" = "$s" ] && [ -f "$LG/left/901.5000901" ] && [ "$(scores 900 902)" = "0 0 " ]'
 fixture; run_op on; FIFO_OF="$PR/901/cgroup" seqcg 901 "$IN" "/$UM/app.slice/tmux-spawn-x.scope"; s=$(sig 901); run_op apply; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
 ok "apply: a process that leaves between the first look and the look just before the write is NOT scored, and no record of it remains" '[ "$rc" -eq 0 ] && [ "$(sig 901)" = "$s" ] && [ ! -e "$LG/901" ] && [ "$(scores 900 902)" = "-500 -500 " ]'
 fixture; run_op on; FIFO_OF="$PR/901/cgroup" seqcg 901 "$IN" "$IN" "/system.slice/adopted.service"; run_op apply; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
 ok "apply: a process that leaves DURING the write is found at the look after it: its record is retired at once and the run says so (2 scored, 1 left)" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ -f "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded; 2 in the unit left as found (a negative score we did not write: inherited from a scored parent or set by someone else; not recorded, not undone); 1 of ours have LEFT" "$T/out"'
+fixture; run_op on; FIFO_OF="$PR/901/cgroup" seqcg 901 "$IN" "$IN" "/system.slice/adopted.service"; SEQ_READER=1 READER_DELAY=1 run_op apply; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
+ok "apply: …and the same with a SLOW reader (each read end held open 1 s after its answer): every look still gets its own answer, in order" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ -f "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out" && grep -q "1 of ours have LEFT" "$T/out"'
 ok "the header states the boundary of a write (the descriptor opened before the check, systemd's cgroup, the look after) and no longer claims the window cannot be fenced" 'grep -q "THE BOUNDARY OF A WRITE" "$SH" && grep -q "OPENED through that descriptor BEFORE the check" "$SH" && grep -q "AS SYSTEMD REPORTS IT" "$SH" && ! grep -q "WHAT THAT IS NOT" "$SH"'
 # 7. first use is a throwaway unit, by construction
 fixture; run_op on; rm -f "$T/accepted"; : > "$LOG"; before=$(sig 900 901 902 $STAY); run_op apply; rc=$?
