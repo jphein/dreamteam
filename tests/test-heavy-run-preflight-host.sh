@@ -16,6 +16,13 @@ T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-host.XXXXXX") || { ec
 trap 'chmod -R u+rwx -- "$T" 2>/dev/null; rm -rf -- "$T"' EXIT
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
+# for the real-go rows (10-12): this host's real go BINARY (not a mise shim, which needs the real HOME) and its module
+# cache, read once before HOME moves; the rows seed a private GOMODCACHE from it and skip when either is missing
+REALGO=""; REALMC=""
+if rg=$(PATH="$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims" command -v go 2>/dev/null) \
+   && groot=$(GOTOOLCHAIN=local timeout -k 2 20 "$rg" env GOROOT 2>/dev/null) && [ -x "$groot/bin/go" ]; then
+  REALGO="$groot/bin/go"; REALMC=$(GOTOOLCHAIN=local timeout -k 2 20 "$REALGO" env GOMODCACHE 2>/dev/null)
+fi
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"
 unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD \
@@ -30,20 +37,39 @@ export PATH="$base"
 command -v go >/dev/null 2>&1 && { echo "FAIL: the base PATH still finds a go"; exit 1; }
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}; ME=${ME,,}
 
-# a fake go: `go mod download` reads ./go.mod's require lines and finds each in a fake offline module cache
-# ($HOME/go/pkg/mod/cache/download/<module>/@v/<version>.zip), only when GOPROXY=off; it logs its env and args
+# a fake go that acts as go 1.26.12 was measured to (Oracle probe on df8b9125, w3 measure-ro/measure-modfile 12-27):
+# `go mod download` reads the require lines of -modfile=X (else ./go.mod), finds each in a fake offline module cache
+# ($HOME/go/pkg/mod/cache/download/<module>/@v/<version>.zip) only when GOPROXY=off, never reads vendor/, and then WRITES
+# each module's go.mod-hash line into the go.sum beside that file (X with .mod -> .sum), -mod=readonly or not.
+# `go build` / `go test` use vendor/ when vendor/modules.txt exists or GOFLAGS says -mod=vendor; otherwise each module
+# needs its go.mod-hash line in ./go.sum ("missing go.sum entry for go.mod file"). Every call is logged.
 mkdir -p "$HOME/.local/bin"
 cat > "$HOME/.local/bin/go" <<'EOF'
 #!/bin/bash
-echo "args=$* GOPROXY=${GOPROXY-} GOFLAGS=${GOFLAGS-} cwd=$PWD" >> "$HOME/go-calls.log"
-[ "$1 $2" = "mod download" ] || [ "$1 $2" = "list -m" ] || { echo "go-stub $*"; exit 0; }
-[ "${GOPROXY-}" = off ] || { echo "go-stub: would go to the network (GOPROXY=${GOPROXY-unset})" >&2; exit 3; }
-[ -f go.mod ] || { echo "go: go.mod file not found in current directory or any parent directory" >&2; exit 1; }
-cache=$HOME/go/pkg/mod/cache/download
-sed -n 's/^[[:space:]]*\(require[[:space:]]\+\)\?\([a-z][^[:space:]]*\.[^[:space:]]*\)[[:space:]]\+\(v[^[:space:]]*\).*/\2 \3/p' go.mod |
-while read -r m v; do
-  [ -f "$cache/$m/@v/$v.zip" ] || { echo "go: $m@$v: module lookup disabled by GOPROXY=off" >&2; exit 1; }
-done
+echo "args=$* GOPROXY=${GOPROXY-} GOFLAGS=${GOFLAGS-} GOWORK=${GOWORK-} cwd=$PWD" >> "$HOME/go-calls.log"
+reqs() { sed -n 's/^[[:space:]]*\(require[[:space:]]\+\)\?\([a-z][^[:space:]]*\.[^[:space:]]*\)[[:space:]]\+\(v[^[:space:]]*\).*/\2 \3/p' "$1"; }
+case "$1 $2" in
+  "mod download")
+    mf=go.mod; for a in "$@"; do case $a in -modfile=*) mf=${a#-modfile=} ;; esac; done
+    [ "${GOPROXY-}" = off ] || { echo "go-stub: would go to the network (GOPROXY=${GOPROXY-unset})" >&2; exit 3; }
+    [ -f "$mf" ] || { echo "go: go.mod file not found in current directory or any parent directory" >&2; exit 1; }
+    cache=$HOME/go/pkg/mod/cache/download
+    while read -r m v; do
+      [ -f "$cache/$m/@v/$v.zip" ] || { echo "go: $m@$v: module lookup disabled by GOPROXY=off" >&2; exit 1; }
+    done < <(reqs "$mf")
+    sf=${mf%.mod}.sum
+    while read -r m v; do
+      grep -qF "$m $v/go.mod " "$sf" 2>/dev/null || echo "$m $v/go.mod h1:stub=" >> "$sf"
+    done < <(reqs "$mf")
+    exit 0 ;;
+  "build "*|"test "*|"vet "*)
+    if [ -f vendor/modules.txt ] || [[ "${GOFLAGS-}" == *-mod=vendor* ]]; then echo "go-stub $1 (vendor)"; exit 0; fi
+    while read -r m v; do
+      grep -qF "$m $v/go.mod " go.sum 2>/dev/null || { echo "go: $m@$v: missing go.sum entry for go.mod file" >&2; exit 1; }
+    done < <(reqs go.mod)
+    echo "go-stub $1"; exit 0 ;;
+esac
+echo "go-stub $*"
 EOF
 chmod +x "$HOME/.local/bin/go"
 srvtmp() {   # srvtmp none | srvtmp MODE | srvtmp file
@@ -122,8 +148,13 @@ if [ "$RC" = 69 ] && [ ! -e "$T/ran" ] && grep -q "$ME" <<<"$OUT" && grep -q 'go
    && grep -q 'CMD not run' <<<"$OUT" && noticket; then
   ok "module not in the offline cache: 69, the host and gopkg.in/yaml.v3 named (not the cached one), CMD not run"
 else bad "module not cached (rc $RC, ran=$([ -e "$T/ran" ] && echo yes || echo no); $OUT)"; fi
-grep -q "GOPROXY=off GOFLAGS=-mod=mod cwd=$T/cwd" "$HOME/go-calls.log" 2>/dev/null \
-  && ok "go asked offline: GOPROXY=off GOFLAGS=-mod=mod, in the job's cwd" || bad "go call env ($(cat "$HOME/go-calls.log" 2>/dev/null))"
+# (Oracle on df8b9125: -mod=mod let the preflight write go.sum; -mod=readonly alone does not stop go mod download either,
+# measured, so the call names a COPY of go.mod with -modfile, outside the job's tree, and GOWORK=off since -modfile and a
+# workspace do not go together)
+if grep -q "GOPROXY=off GOFLAGS=-mod=readonly GOWORK=off cwd=$T/cwd" "$HOME/go-calls.log" 2>/dev/null \
+   && grep -q -- "-modfile=/" "$HOME/go-calls.log" && ! grep -q -- "-modfile=$T/cwd" "$HOME/go-calls.log"; then
+  ok "go asked offline: GOPROXY=off GOFLAGS=-mod=readonly GOWORK=off, in the job's cwd, -modfile a copy outside the tree"
+else bad "go call env ($(cat "$HOME/go-calls.log" 2>/dev/null))"; fi
 runit --small
 [ "$RC" = 69 ] && [ ! -e "$T/ran" ] && grep -q 'gopkg.in/yaml.v3' <<<"$OUT" && ok "--small, module not cached: 69" || bad "--small module not cached (rc $RC; $OUT)"
 
@@ -150,6 +181,71 @@ HEAVY_RUN_SRV_TMP="" runit
 # 9. --probe runs no job and asks nothing (no ~/srv/tmp, a go.mod with an uncached module)
 gomod example.org/never@v0.0.1; rm -f "$HOME/go-calls.log"
 bash "$S" --probe > /dev/null 2>&1; [ $? = 0 ] && [ ! -s "$HOME/go-calls.log" ] && ok "--probe unaffected" || bad "--probe unaffected"
+
+# 10. (Oracle finding 1) a vendored module (vendor/modules.txt) with its module NOT in the cache: go build uses vendor/,
+#     so the preflight passes or skips, never 69; the same when GOFLAGS says -mod=vendor
+srvtmp 700; mkdir -p "$T/vend/vendor" && cd "$T/vend" || exit 1
+gomod example.org/vendored-only@v1.0.0; echo "# example.org/vendored-only v1.0.0" > vendor/modules.txt
+runit
+[ "$RC" = 0 ] && [ -e "$T/ran" ] && ok "vendored module, not in the cache: not 69, CMD runs" || bad "vendored module (rc $RC; $OUT)"
+rm -rf vendor
+GOFLAGS=-mod=vendor runit
+[ "$RC" = 0 ] && [ -e "$T/ran" ] && ok "GOFLAGS=-mod=vendor, module not in the cache: not 69, CMD runs" || bad "GOFLAGS=-mod=vendor (rc $RC; $OUT)"
+cd "$T/cwd" || exit 1
+
+# 11. (Oracle finding 2) the preflight never writes the job's tree: go.mod and go.sum byte-identical (sha256), with no
+#     go.sum, with a go.sum holding only the zip hash, and with a full one; the JOB reports the missing go.sum entry
+treesum() { { sha256sum go.mod; sha256sum go.sum 2>/dev/null || echo "no go.sum"; ls -A; } | sha256sum; }
+mkdir -p "$T/tree" && cd "$T/tree" || exit 1
+gomod gopkg.in/yaml.v3@v3.0.1; rm -f go.sum; b=$(treesum)
+runit
+[ "$RC" = 0 ] && [ -e "$T/ran" ] && [ ! -e go.sum ] && [ "$(treesum)" = "$b" ] \
+  && ok "no go.sum: the preflight passes and leaves the tree byte-identical (no go.sum made)" || bad "no go.sum: tree (rc $RC; go.sum $([ -e go.sum ] && echo MADE || echo absent); $OUT)"
+echo "gopkg.in/yaml.v3 v3.0.1 h1:zip-only=" > go.sum; b=$(treesum)
+rm -f "$HOME/go-calls.log"; OUT=$(bash "$S" --wait 5 -- go build ./... 2>&1); RC=$?
+if [ "$RC" = 1 ] && grep -q 'missing go.sum entry' <<<"$OUT" && [ "$(treesum)" = "$b" ]; then
+  ok "zip-hash-only go.sum: tree byte-identical, the job's go build reports the missing go.sum entry (rc 1, not 69)"
+else bad "zip-hash-only go.sum (rc $RC; tree $([ "$(treesum)" = "$b" ] && echo same || echo CHANGED); $OUT)"; fi
+printf 'gopkg.in/yaml.v3 v3.0.1 h1:zip=\ngopkg.in/yaml.v3 v3.0.1/go.mod h1:mod=\n' > go.sum; b=$(treesum)
+OUT=$(bash "$S" --wait 5 -- go build ./... 2>&1); RC=$?
+[ "$RC" = 0 ] && [ "$(treesum)" = "$b" ] && ok "full go.sum: the job builds, tree byte-identical" || bad "full go.sum (rc $RC; $OUT)"
+cd "$T/cwd" || exit 1
+
+# 12. the same two findings with this host's REAL go (go 1.26.12 when measured) and a private GOMODCACHE seeded from this
+#     host's cache, GOPROXY=off, no network: skipped (said) when either is missing
+seedfrom=${REALMC:+$REALMC/cache/download}
+if [ -n "$REALGO" ] && [ -f "$seedfrom/gopkg.in/yaml.v3/@v/v3.0.1.zip" ] && [ -f "$seedfrom/gopkg.in/yaml.v3/@v/v3.0.1.ziphash" ] \
+   && [ -f "$seedfrom/gopkg.in/check.v1/@v/v0.0.0-20161208181325-20d25e280405.mod" ]; then
+  printf '#!/bin/sh\nexec %q "$@"\n' "$REALGO" > "$HOME/.local/bin/go"; chmod +x "$HOME/.local/bin/go"
+  export GOTOOLCHAIN=local GOSUMDB=off GOPATH="$T/gopath" GOCACHE="$T/gocache" GOMODCACHE="$T/mc1"
+  mkdir -p "$GOMODCACHE/cache/download/gopkg.in/yaml.v3/@v" "$GOMODCACHE/cache/download/gopkg.in/check.v1/@v" "$T/mc-empty"
+  cp "$seedfrom"/gopkg.in/yaml.v3/@v/v3.0.1.{info,mod,zip,ziphash} "$GOMODCACHE/cache/download/gopkg.in/yaml.v3/@v/"
+  cp "$seedfrom"/gopkg.in/check.v1/@v/v0.0.0-20161208181325-20d25e280405.{info,mod} "$GOMODCACHE/cache/download/gopkg.in/check.v1/@v/"
+  zl="gopkg.in/yaml.v3 v3.0.1 $(cat "$seedfrom/gopkg.in/yaml.v3/@v/v3.0.1.ziphash")"
+  realmod() { mkdir -p "$1"; printf 'module example.com/job\n\ngo 1.22\n\nrequire gopkg.in/yaml.v3 v3.0.1\n' > "$1/go.mod"
+    printf 'package main\n\nimport (\n\t"fmt"\n\n\t"gopkg.in/yaml.v3"\n)\n\nfunc main() { b, _ := yaml.Marshal(1); fmt.Print(string(b)) }\n' > "$1/main.go"; }
+  # vendored, then an EMPTY cache: go build passes on its own; the run must too
+  realmod "$T/rv"; cd "$T/rv" || exit 1
+  GOPROXY=off GOFLAGS=-mod=mod "$REALGO" mod download >/dev/null 2>&1; echo "$zl" >> go.sum; GOPROXY=off "$REALGO" mod vendor >/dev/null 2>&1
+  if [ -f vendor/modules.txt ]; then
+    OUT=$(GOMODCACHE="$T/mc-empty" bash "$S" --wait 5 -- go build -o "$T/rv.bin" . 2>&1); RC=$?
+    [ "$RC" = 0 ] && [ -s "$T/rv.bin" ] && ok "real go: vendored, empty cache: not 69, the job builds" || bad "real go: vendored, empty cache (rc $RC; $OUT)"
+  else bad "real go: go mod vendor made no vendor/modules.txt (setup)"; fi
+  # no go.sum: the run passes and makes none
+  realmod "$T/rn"; cd "$T/rn" || exit 1; b=$(treesum)
+  runit
+  [ "$RC" = 0 ] && [ ! -e go.sum ] && [ "$(treesum)" = "$b" ] && ok "real go: no go.sum: the preflight makes none, tree byte-identical" \
+    || bad "real go: no go.sum (rc $RC; go.sum $([ -e go.sum ] && echo "MADE, $(wc -l < go.sum) lines" || echo absent); $OUT)"
+  # the zip hash only: the job's go build fails on its own (missing go.sum entry), the tree stays as it was
+  realmod "$T/rz"; cd "$T/rz" || exit 1; echo "$zl" > go.sum; b=$(treesum)
+  OUT=$(bash "$S" --wait 5 -- go build -o "$T/rz.bin" . 2>&1); RC=$?
+  if [ "$RC" = 1 ] && grep -q 'missing go.sum entry' <<<"$OUT" && [ "$(treesum)" = "$b" ]; then
+    ok "real go: zip-hash-only go.sum: the job reports the missing entry (rc 1, not 69), tree byte-identical"
+  else bad "real go: zip-hash-only go.sum (rc $RC; tree $([ "$(treesum)" = "$b" ] && echo same || echo "CHANGED, $(wc -l < go.sum) lines"); $OUT)"; fi
+  cd "$T/cwd" || exit 1
+else
+  echo "SKIP: real-go rows (no real go binary or no seed modules in this host's cache: go=${REALGO:-none} cache=${REALMC:-none})"
+fi
 
 echo "test-heavy-run-preflight-host: $pass passed, $fail failed"
 [ "$fail" = 0 ]
