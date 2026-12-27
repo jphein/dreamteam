@@ -24,8 +24,8 @@ for b in "${XDG_RUNTIME_DIR:-}" "/run/user/$ME"; do [ -n "$b" ] && [ -d "$b" ] &
 [ -n "$base" ] || { echo "FAIL: no /run/user/$ME here: the trust check needs a base whose parents only root owns"; exit 1; }
 T=$(mktemp -d "$base/test-foreign-uid.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 T=$(cd "$T" && pwd -P)
-SRV=""; HOLD=""; VT=""
-cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; rm -rf -- "$T"; }
+SRV=""; HOLD=""; VT=""; TT=""
+cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; [ -z "$TT" ] || rm -f -- "$TT"; rm -rf -- "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/lib" "$T/bin" "$T/d"
 chmod 755 "$T/lib" "$T/bin"
@@ -107,9 +107,11 @@ refused "PATH that is missing" "without following a link" chown-test nobody "$T/
 CALLER=65534 refused "PATH under another uid's /run/user" "PATH is not under" chown-test nobody "$T/d/f"
 # a file this user owns in /var/tmp that another caller names
 VT=$(mktemp /var/tmp/test-foreign-uid.XXXXXX)
+# /tmp too: tests/run.sh puts each suite's TMPDIR under its own mktemp -d, which is /tmp when no TMPDIR is set
+TT=$(mktemp /tmp/test-foreign-uid.XXXXXX)
 CALLER=65534 refused "PATH: a file that is not the caller's" "not the caller's own file" chown-test nobody "$VT"
 # --- chown-test reaches fchown for a PATH it may change (a non-root caller then gets EPERM; nothing else runs)
-for p in "$T/d/f" "$VT"; do
+for p in "$T/d/f" "$VT" "$TT"; do
   reset; out=$(SUDO_UID=$ME "$TOOL" chown-test nobody "$p" 2>&1); rc=$?
   [ "$rc" = 1 ] && grep -q '^test-foreign-uid: chown-test failed: Operation not permitted$' <<<"$out" && [ "$(stat -c %u "$p")" = "$ME" ] \
     && ok "chown-test nobody ${p%%/test-foreign-uid*}/…: every check passes and it reaches fchown" || bad "chown-test nobody $p: rc=$rc $out"
