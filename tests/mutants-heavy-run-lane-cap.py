@@ -3,20 +3,29 @@
 usage: mutants-heavy-run-lane-cap.py list | apply IDX SRC DST   (exit 3 when the old text is not found exactly once)"""
 import sys
 
-IF = 'if [ "$LANECAP" != 0 ] && [ "$(lane_running)" -ge "$LANECAP" ]; then'
+IF = 'if [ "$LANECAP" != 0 ] && [ "$lr" -ge "$capnow" ]; then'
 M = [
     ("L1-cap-ignored", IF, "if false; then"),
-    ("L2-cap-off-by-one", IF, 'if [ "$LANECAP" != 0 ] && [ "$(lane_running)" -gt "$LANECAP" ]; then'),
+    ("L2-cap-off-by-one", IF, 'if [ "$LANECAP" != 0 ] && [ "$lr" -gt "$capnow" ]; then'),
     ("L3-default-cap-three", "LANECAP=${HEAVY_RUN_LANE_CAP-2}", "LANECAP=${HEAVY_RUN_LANE_CAP-3}"),
     ("L4-cap-value-not-validated", '[[ "$LANECAP" =~ ^[0-8]$ ]] ||', "true ||"),
     ("L5-stale-pid-counted", '[ -n "$p" ] && kill -0 "$p" 2>/dev/null && c=$((c + 1))', '[ -n "$p" ] && c=$((c + 1))'),
     ("L6-other-lanes-counted", '[ "$w" = "$me" ] && [ -n "$p" ]', '[ -n "$w" ] && [ -n "$p" ]'),
-    ("L7-small-class-not-counted", ' "${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}"', ""),
+    ("L7-small-class-not-counted", ' "${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}" "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do',
+     ' "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do'),
     ("L13-long-class-not-counted", ' "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do', '; do'),
-    ("L8-waiting-ticket-not-marked", '    [ "$marked" = 1 ] || { mark 1; marked=1; }\n    [ "$capsaid" = 1 ]', '    [ "$capsaid" = 1 ]'),
+    ("L8-waiting-ticket-not-marked", '    [ "$marked" = 1 ] || { mark 1; marked=1; }\n    [ "$capsaid" = "$capnow" ]', '    [ "$capsaid" = "$capnow" ]'),
     ("L9-wait-never-gives-up", 'before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed', 'true || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed'),
-    ("L10-running-count-not-said", 'has $(lane_running) units running', 'has ? units running'),
-    ("L11-cap-zero-means-one", '[ "$LANECAP" != 0 ] && [ "$(lane_running)"', '[ "$(lane_running)"'),
+    ("L10-running-count-not-said", 'has $lr units running', 'has ? units running'),
+    ("L11-cap-zero-means-one", '[ "$LANECAP" != 0 ] && [ "$lr" -ge "$capnow" ]', '[ "$lr" -ge "$capnow" ]'),
+    # one slot per lane while another lane waits (2026-12-26 17:40 rule)
+    ("L14-waiting-lane-ignored", '[ "$(lane_behind "$lr")" -gt 0 ]; then', 'false; then'),
+    ("L15-equal-lanes-step-aside", 'if running.get(w, 0) < mine))', 'if running.get(w, 0) <= mine))'),
+    ("L16-marked-tickets-counted", 'if not l or l.startswith("mem "):\n            continue\n        w = re.match(r"who=(\\S+) ", l)',
+     'if not l:\n            continue\n        w = re.search(r"who=(\\S+) ", l)'),
+    ("L17-stale-ticket-counted", 'if st is None or (m.group(2) != "0" and st != m.group(2)):\n            continue\n', ''),
+    ("L18-cap-zero-steps-down", 'if [ "$LANECAP" -gt 1 ] && [ "$lr" -ge 1 ]', 'if [ "$lr" -ge 1 ]'),
+    ("L19-step-down-not-said", 'capnow=1; capwhy="cap 1 while another lane waits', 'capnow=1; capwhy="cap 1 (another lane'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

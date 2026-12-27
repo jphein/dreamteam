@@ -132,6 +132,12 @@
 #   said once ("lane cap: ...") and runs, in its own class, when one of the lane's units ends; the wait counts against --wait (75, CMD not
 #   run, when it runs out). A --detach unit waits inside its own unit, so the caller's session is never held. Waiting units are not running
 #   units: submitting more than the cap queues them, it does not break the cap.
+#   ONE WHILE ANOTHER WAITS (2026-12-26 17:40 rule: one heavy slot per lane per host while anyone else waits): a lane with a unit running
+#   drops to cap 1 while another lane has a live ticket here (any class) waiting for a slot with FEWER units running than this lane; the
+#   line says "cap 1 while another lane waits with fewer units running". Strictly fewer, so two lanes at one unit each never both step
+#   aside and leave a slot idle. A ticket marked "mem" (waiting for memory, or on its own lane cap) waits on something a slot will not
+#   give it, and does not count. Cap 0 stays off; cap 1 is already 1. The scan is one python3 a look, and only while it could change the
+#   answer (cap 2+, 1 <= running < cap); it fails open to the plain cap.
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -791,6 +797,72 @@ lane_running() {   # this lane's RUNNING units on this host, every class: holder
   done
   printf '%s' "$c"
 }
+# lane_behind <running>: how many OTHER lanes have a live ticket waiting for a slot on this host (any class) while running fewer
+# units than this lane's <running>. A ticket marked "mem ..." (waiting for memory or on its own lane cap) is not waiting for a
+# slot and does not count. ONE python3 for the whole scan (friction 5f7e122: a waiter's look must not fork per ticket). Tickets
+# and holder files are opened as tickethead does (O_NOFOLLOW, O_NONBLOCK, a regular file by fstat, at most 300/600 bytes).
+# No python3, or any error: 0 (fail open to the plain cap).
+lane_behind() {
+  python3 -I -c 'import os, re, stat, sys
+me, mine = sys.argv[1], int(sys.argv[2])
+def head(p, n):
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, n).split(b"\n", 1)[0].decode("utf-8", "replace")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0); return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+def started(pid):
+    try:
+        s = open("/proc/%d/stat" % pid).read()
+    except OSError:
+        return None
+    f = s.rsplit(") ", 1)[-1].split()
+    return f[19] if len(f) > 19 else None
+running = {}
+waiting = set()
+for base in sys.argv[3:]:
+    for h in [base + ".holder"] + ["%s.%d.holder" % (base, k) for k in range(2, 9)]:
+        l = head(h, 600)
+        if not l:
+            continue
+        w = re.match(r"who=(\S+) ", l); p = re.search(r"\bpid=([0-9]{1,9})\b", l)
+        if w and p and pid_alive(int(p.group(1))):
+            running[w.group(1)] = running.get(w.group(1), 0) + 1
+    q = base + ".queue"
+    try:
+        names = os.listdir(q)
+    except OSError:
+        continue
+    for b in names[:500]:
+        m = re.fullmatch(r"[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})", b)
+        if not m:
+            continue
+        st = started(int(m.group(1)))
+        if st is None or (m.group(2) != "0" and st != m.group(2)):
+            continue
+        l = head(os.path.join(q, b), 300)
+        if not l or l.startswith("mem "):
+            continue
+        w = re.match(r"who=(\S+) ", l)
+        if w and w.group(1) != me:
+            waiting.add(w.group(1))
+print(sum(1 for w in waiting if running.get(w, 0) < mine))' "$(clean "$WHO" 64)" "$1" \
+    "${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}" "${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}" "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}" 2>/dev/null || printf 0
+}
 
 # The queue: one ticket file per waiting run, named <20-digit ns arrival>.<pid>.<pid's start time in clock ticks>.
 # Only the run whose ticket is the oldest LIVE one may try the flock, so the lock goes to waiters in arrival order and
@@ -996,10 +1068,17 @@ while :; do
     before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
   fi
-  if [ "$LANECAP" != 0 ] && [ "$(lane_running)" -ge "$LANECAP" ]; then   # the lane is at its running cap: wait without a slot, marked, so other lanes go first
+  capnow=$LANECAP; capwhy="cap $LANECAP, HEAVY_RUN_LANE_CAP"; lr=$(lane_running)
+  # 2026-12-26 17:40 rule: one slot per lane while another lane waits. A lane with a unit running steps down to cap 1 while some
+  # other lane has a ticket waiting for a slot here with FEWER units running than this lane (strictly fewer: two lanes at one
+  # unit each never both step aside and leave a slot idle). Scanned only when it could change the answer (cap 2+, 1 <= running < cap).
+  if [ "$LANECAP" -gt 1 ] && [ "$lr" -ge 1 ] && [ "$lr" -lt "$LANECAP" ] && [ "$(lane_behind "$lr")" -gt 0 ]; then
+    capnow=1; capwhy="cap 1 while another lane waits with fewer units running; $LANECAP when none does, HEAVY_RUN_LANE_CAP"
+  fi
+  if [ "$LANECAP" != 0 ] && [ "$lr" -ge "$capnow" ]; then   # the lane is at its running cap: wait without a slot, marked, so other lanes go first
     [ "$marked" = 1 ] || { mark 1; marked=1; }
-    [ "$capsaid" = 1 ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) has $(lane_running) units running on this host (cap $LANECAP, HEAVY_RUN_LANE_CAP); waiting for one to end, holding no slot" >&2; capsaid=1; }
-    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed at its cap of $LANECAP running units for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+    [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) has $lr units running on this host ($capwhy); waiting for one to end, holding no slot" >&2; capsaid=$capnow; }
+    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed at its cap of $capnow running units for ${WAIT}s ($capwhy); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
