@@ -159,6 +159,15 @@ touch rel; wait "${BGS[-1]}"; rm -f rel
 [ ! -e mt ] && ok "...and the holder's tree is removed when it ends" || bad "the holder's tree stayed"
 reset
 
+# 6b. cleanup never goes through a link: a job that swaps its tree for a link to a directory outside the tree leaves that
+# directory as it was (768 r1 row 6: an unguarded `chmod -R u+w` follows the link and changes the target's mode)
+mkdir keep && echo k > keep/f && chmod 500 keep
+printf '# a mutant run\necho mutant > ran\nrm -rf "$HEAVY_RUN_MUTANT_TREE" && ln -s keep "$HEAVY_RUN_MUTANT_TREE"\n' > job-link.sh
+H --mutant-tree mt -- bash job-link.sh 2> e.6c; rc=$?
+[ -e ran ] && [ -L mt ] || bad "the link job did not run as planned: rc $rc $(tr '\n' '|' < e.6c)"
+[ "$(stat -c %a keep)" = 500 ] && [ "$(cat keep/f 2>/dev/null)" = k ] && ok "cleanup never follows a link the job left as its tree (the target keeps its mode and files)" || bad "cleanup went through the link: keep is $(stat -c %a keep), f='$(cat keep/f 2>/dev/null)'"
+rm -f mt; chmod 700 keep; rm -rf keep; reset
+
 # 7. --host (this host by name) carries the flag to the run that does the job
 H --host "$ME" --dir "$T/tk" --mutant-tree mt -- bash job.sh 2> e.7; rc=$?
 [ "$rc" = 0 ] && [ "$(envv HEAVY_RUN_MUTANT_TREE)" = "$mt" ] && [ ! -e mt ] && ok "--host carries --mutant-tree: the far run is contained" || bad "--host: rc $rc $(tr '\n' '|' < e.7)"

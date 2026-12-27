@@ -34,6 +34,8 @@ M = [
     ("T26-mise-config-not-copied", 'cp -rL -- "$RH/.config/mise/." "$mh/.config/mise/"', 'true'),
     ("T27-auto-install-on", '"MISE_AUTO_INSTALL=0" ', ''),
     ("T28-global-config-kept", '-u MISE_GLOBAL_CONFIG_FILE ', ''),
+    # 768 r1 row 6: the cleanup never goes through a link (the review's O1)
+    ("T29-cleanup-follows-link", '[ -n "$MT" ] && [ -d "$MT" ] && [ ! -L "$MT" ] || return 0', '[ -n "$MT" ] || return 0'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":
