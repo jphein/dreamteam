@@ -62,9 +62,16 @@ f = json.load(open(sys.argv[1]))
 print(next((c["pci"] for c in f["cards"].values() if c["host"] == sys.argv[2] and c["index"] == int(sys.argv[3])
             and c.get("caps", {}).get("cuda") and c.get("pci")), "0%s:00.0" % sys.argv[3]))' "${DREAMTEAM_GPU_FLEET:-$ROOT/gpu/fleet.json}" "$1" "$2"
 }
+others_of() {  # others_of <host> <idx>: an idle GPU line for every OTHER CUDA card of the host, as a real nvidia-smi lists them
+  python3 -c 'import json,sys
+f = json.load(open(sys.argv[1]))
+for c in f["cards"].values():
+    if c["host"] == sys.argv[2] and c["index"] != int(sys.argv[3]) and c.get("caps", {}).get("cuda") and c.get("pci"):
+        print("GPU,%d,00000000:%s,0,%d,0" % (c["index"], c["pci"], c["vram_mib"]))' "${DREAMTEAM_GPU_FLEET:-$ROOT/gpu/fleet.json}" "$1" "$2"
+}
 probe_fixture() {  # probe_fixture <host> <idx> <used_mib> <total_mib> [app-name app-mib]; the bus is the card's real pci (row 8b5f1d55)
   local bus; bus="00000000:$(pci_of "$1" "$2")"
-  { echo "GPU,$2,$bus,$3,$4,10"; [ -n "${5:-}" ] && echo "APP,$bus,4242,$6,$5"
+  { echo "GPU,$2,$bus,$3,$4,10"; others_of "$1" "$2"; [ -n "${5:-}" ] && echo "APP,$bus,4242,$6,$5"
     echo "MEM,9000000,0,0"; echo "LANE,OK,0"; echo "RESV,OK,0"; echo "DISK,/,50"; echo "PAUSE,0"; } > "$PROBES/$1.probe"
 }
 # THE PAIR FIXTURE (Flow eb9d9f0e): the pair-rule cases below need gpu1's two P102s, but the real gpu1:0 (03:00.0) has
@@ -912,6 +919,7 @@ case "$r:$out" in 75:*"no Vulkan"*) pass "dead card: a --vulkan claim is refused
 out=$(G "$ORCH" claim familiar:xpu0 --lane drift-gems --until 2h --peak-ram 1000 --peak-vram 1000 --vulkan --dry-run 2>&1); r=$?
 check "$r" 0 "control: a --vulkan claim on a compute-blocked card that HAS Vulkan (familiar:xpu0) is still admitted"
 claim gpu1:1 --lane drift-gems --until 2h --peak-ram 2878 --peak-vram 3000 >/dev/null
+probe_fixture gpu1 0 0 10240                    # the real gpu1 now: 04:00.0 at index 0 (the pair-fleet probe had it at 1)
 out=$(G drift-gems@jp run --card gpu1:1 --name g1-live --dry-run -- bash tools/run_exp.sh 2>&1)
 case "$out" in *remote_run.sh*"--gpu 0 "*) pass "the surviving gpu1 card (04:00.0) launches as CUDA index 0" ;; *) fail "gpu1:1 index: $out" ;; esac
 # a claim made while the card was healthy (the pair fixture), run after fleet.json marks it dead (the real fleet)
