@@ -13,4 +13,9 @@ Checks (red first): `test-pre-push-hook-isolation.sh` has two. (B) `GIT_CONFIG_G
 fresh `HOME`, the file asserted byte-identical. (A) the mutant runner under a fresh `HOME` with `XDG_RUNTIME_DIR` unset reaches a green
 baseline. Both fail before the fix and pass after. The suite is unchanged in what it checks (15). The 12 mutants of the hook are unchanged.
 
+Round 4 (review of the sibling copy): the suite also kept an inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE (git exports them to hooks), so
+its fixture commits and config writes could land in the repo they name. Fix: `unset $(git rev-parse --local-env-vars) GIT_NAMESPACE
+GIT_CEILING_DIRECTORIES` before any git call. Check (C) in `test-pre-push-hook-isolation.sh` runs the suite with them at a canary repo and asserts
+its HEAD, refs, config, tree and status are byte-identical; it fails before the fix and passes after (3 checks in all).
+
 Not covered: the mutant runner's later mutants under a fresh `HOME` (only its baseline is checked there).
