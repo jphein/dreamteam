@@ -139,6 +139,8 @@
 #   . the passwd home, through anything that reads it instead of $HOME: getent passwd, pwd.getpwuid, OpenSSH (ssh
 #     keys), and code that resolves it on purpose (an acct-home.sh helper, a scanner's ~/.trivy module cache), which
 #     reads, writes and locks in the real home whatever HOME says (768 r1 row 3);
+#   . any path the job builds: "$(dirname "$PWD")/x" or ${PWD%/*}/x pass, since the look is by literal name (a literal
+#     .. is refused) (768 r1 row 4);
 #   . this user's other processes and systemd --user units; the network;
 #   . absolute paths that the code under test writes itself (/tmp, /dev/shm), since the look is by name and one level
 #     deep; and the shared tools through a path the code builds (`command -v` of a tool, an explicit `mise install`,
