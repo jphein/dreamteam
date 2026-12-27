@@ -73,8 +73,12 @@ PD_PREPUSH="" push; r=$?
 HOME_SAVE=$HOME; unset HOME
 git -C "$T/w" push -q origin HEAD:refs/heads/main > "$T/out" 2>&1; r=$?
 export HOME=$HOME_SAVE
-{ [ "$r" != 0 ] && grep -q "HOME is not set" "$T/out"; } \
+{ [ "$r" != 0 ] && grep -q "HOME is not set or empty" "$T/out"; } \
   && ok "HOME unset refuses and says so" || bad "HOME unset: rc $r: $(tail -n 2 "$T/out" | tr '\n' '|')"
+# HOME set but EMPTY refuses too (r3: a check that only tests for "unset" lets it through to a path under /)
+HOME= git -C "$T/w" push -q origin HEAD:refs/heads/main > "$T/out" 2>&1; r=$?
+{ [ "$r" != 0 ] && grep -q "HOME is not set or empty" "$T/out"; } \
+  && ok "HOME set but empty refuses and says so" || bad "HOME empty: rc $r: $(tail -n 2 "$T/out" | tr '\n' '|')"
 # stdin on a DELETE line reaches the pass byte for byte (the new-branch line alone does not pin that)
 PD_PREPUSH="$T/stub" git -C "$T/w" push -q origin HEAD:refs/heads/side > /dev/null 2>&1 || true
 side=$(git -C "$T/remote.git" rev-parse -q --verify refs/heads/side || echo none)

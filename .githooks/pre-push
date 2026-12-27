@@ -5,8 +5,9 @@
 # that cannot read its inputs.
 # This guards against ACCIDENTS, not against the person pushing: PD_PREPUSH=/bin/true or `git push --no-verify` goes
 # round it (the override stays because the tests need it). "No pass, no push" holds only while the override is unset.
+# Two more ways round it: a clone that never opted in (core.hooksPath unset), and a push that does not go through git hooks.
 set -u
-: "${HOME:?pre-push: HOME is not set; refusing the push}"
+[ -n "${HOME:-}" ] || { echo "pre-push: HOME is not set or empty; refusing the push" >&2; exit 1; }
 if [ "${PD_PREPUSH+set}" = set ] && [ -z "$PD_PREPUSH" ]; then
   echo "pre-push: PD_PREPUSH is set but empty; refusing the push (unset it to use the installed pass)" >&2
   exit 1
