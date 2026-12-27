@@ -162,6 +162,17 @@ EOF
 out=$(hr --small --shard 2/3 -- bash "$T/perturb-sub.sh" 2>"$T/err"); rc=$?
 [ $rc != 0 ] && grep -q 'subshell' "$T/err" && ! printf '%s\n' "$out" | grep -q 'reached the end' \
   && ok "a take in a subshell stops the job, nonzero ($rc), named" || bad "subshell rc $rc out [$out] err [$(head -c 200 "$T/err")]"
+# a harness that traps TERM (trap 'rm -rf "$TMP"' EXIT INT TERM, as 4 perturb scripts do) must still stop, not read green
+cat > "$T/perturb-trap.sh" <<EOF
+. "$LIB"
+trap 'echo cleanup' TERM
+m() { heavy_run_shard_take || return 0; echo "ran \$1"; }
+for i in 1 2 3; do ( m "M\$i" ); done
+echo "reached the end"
+EOF
+out=$(hr --small --shard 1/3 -- bash "$T/perturb-trap.sh" 2>"$T/err"); rc=$?
+[ $rc != 0 ] && grep -q 'subshell' "$T/err" && ! printf '%s\n' "$out" | grep -q 'reached the end' \
+  && ok "a TERM-trapping harness with a take in a subshell still stops, nonzero ($rc)" || bad "trapping harness rc $rc out [$out] err [$(head -c 200 "$T/err")]"
 out=$(bash -c ". '$LIB'; x=\$(heavy_run_shard_take; echo k); echo \"\$x\"" 2>&1); rc=$?
 [ $rc = 0 ] && [ "$out" = k ] && ok "without a shard, a take in a subshell is harmless (every mutant)" || bad "no-shard subshell rc $rc [$out]"
 

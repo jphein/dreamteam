@@ -24,6 +24,7 @@ M = [
     ("R4-unit-shard-exit-line-lost", "hr", '[ -z "$s" ] || echo "heavy-run: shard $s exit $r"; ', ''),
     ("R5-shard-not-recorded", "hr", 'SHW=" shard=$SHARD"   #', 'SHW=""   #'),
     ("L4-subshell-allowed", "lib", '[ "${BASH_SUBSHELL:-0}" = 0 ] || {', 'true || {'),
+    ("L5-subshell-no-kill", "lib", 'sleep 1; kill -KILL "$$" 2>/dev/null; ', ''),
     ("L1-round-robin-off-by-one", "lib", '% BASH_REMATCH[2] + 1 )) = ', '% BASH_REMATCH[2] )) = '),
     ("L2-count-not-advanced", "lib", 'HEAVY_RUN_SHARD_K=$((HEAVY_RUN_SHARD_K + 1))', ':'),
     ("L3-no-shard-takes-none", "lib", '[ -n "${HEAVY_RUN_SHARD:-}" ] || return 0', '[ -n "${HEAVY_RUN_SHARD:-}" ] || return 1'),

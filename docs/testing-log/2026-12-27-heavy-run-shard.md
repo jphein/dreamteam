@@ -51,3 +51,9 @@ advanced · no shard takes none.
 - **Oracle note taken:** `heavy_run_shard_take` refuses a subshell (`BASH_SUBSHELL` > 0, only when a shard is set): it says so and stops the whole job, so shard 1/N can no longer run every mutant while the others run none.
 - **Checked:** tests/test-heavy-run-shard.sh 44 passed, 0 failed (34 before, 10 new). tests/perturb-heavy-run-shard.sh 19 mutants (13 + R1-R5 + L4; S1 and S9 re-anchored), 19 killed. tests/test-heavy-run.sh 383/0, test-serial-submit.sh 27/0, test-heavy-run-toolchain.sh 29/0.
 - **Not done (follow-up if wanted):** a reader that checks a set from the job log; a "shard I/N: 0 of M mutants" line for a ticket that took none; other harnesses that inherit HEAVY_RUN_SHARD.
+
+## Round 3: a TERM-trapping harness still stops (#793 Oracle r2 CHANGES, comment 8130046828; money-e9, 12:4x)
+
+- **Blocker:** `kill -TERM $$` only runs a harness's TERM trap (`trap 'rm -rf "$TMP"' EXIT INT TERM` is in 4 perturb scripts), which then carried on: shards ran no mutant and exited 0, a false green.
+- **Fix:** TERM, `sleep 1`, KILL, exit 22. The library comment names the piped-loop case (`for ...; done | tee log` is refused loudly; pipe from outside with --summary or --detach).
+- **Checked:** test-heavy-run-shard.sh 45/0 (new: a TERM-trapping harness with a take in a subshell stops, nonzero). Perturbation 20 mutants (new L5: the KILL dropped), 20 killed.
