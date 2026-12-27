@@ -693,10 +693,15 @@ End your reply with ONE line: SWEEP-RESULT {\"opened\":[N, ...PRs this run opene
     done
   fi
   [ -n "$RUNNER_SIG" ] && [ -z "$stop_reason" ] && stop_reason="runner killed (SIG$RUNNER_SIG)"
-  # fold the per-repo results into the night's sweep-results.json
-  local sw; sw=$(jq -c --argjson rs "$results" '
+  # fold the per-repo results into the night's sweep-results.json, with this run's own guard lines (.runs) for the
+  # plan's per-repo cards (plan FRICTION 184; contract: plan.realm.watch issues.py). The guard record is read on its
+  # own: when it can't be read, runs is [] and the fixed/reviewed fold still goes out.
+  local sw gr; gr=$(jq -c --arg rid "$rid" '[(.runs // [])[] | select(((.run_id // "") | tostring) | startswith($rid + "/"))
+      | {repo, status, reason, rc, started_at, finished_at, prs_opened, prs_reviewed, merged}]' "$STATE/overnight-guard.json" 2>/dev/null) || gr='[]'
+  [ -n "$gr" ] || gr='[]'
+  sw=$(jq -c --argjson rs "$results" --argjson runs "$gr" '
       .fixed = ([$rs[].fixed // [] | .[]]) | .reviewed_not_merged = ([$rs[].reviewed_not_merged // [] | .[]])
-      | .too_large = ([$rs[].too_large // [] | .[]])' "$STATE/sweep-results.json" 2>/dev/null) && [ -n "$sw" ] && write_sweep "$sw"
+      | .too_large = ([$rs[].too_large // [] | .[]]) | .runs = $runs' "$STATE/sweep-results.json" 2>/dev/null) && [ -n "$sw" ] && write_sweep "$sw"
   echo "FINISHED $rid at $(date '+%F %H:%M %Z'): $done_n of $n repo(s) swept.${stop_reason:+ Stopped: $stop_reason.}" >> "$STATE/overnight-pending.md"
   log "runner $rid: finished $done_n of $n repo(s)"
   [ -n "$RUNNER_SIG" ] || prune_old_nights "$rid" "$wt" "$night"

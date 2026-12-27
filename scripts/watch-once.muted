@@ -1,0 +1,9 @@
+# watch-once.sh: check names whose [check-fail] lines the lead has RULED as known and repeating (names only; one per line;
+# '#' starts a comment). A muted line no longer ends the watch: it is still printed on stderr with "(muted)" and the exit
+# summary counts it, so nothing is dropped silently. Add a name with the date and the ruling; REMOVE it when the cause is fixed.
+helpdesk-asks
+fleetwatch-run
+rum-tag
+vault-locked
+docuseal-cve
+starred-cards   # ruled known 12-24 01:5x: hourly since 01:34

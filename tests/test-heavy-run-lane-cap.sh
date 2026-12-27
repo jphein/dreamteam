@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# scripts/heavy-run.sh per-lane running cap (Sen 2026-12-24 12:39, Flow row 61837b19: one lane ran SIX units at once on serialhub, load 72,
+# and the plan's JP-facing gate waited two hours). A lane (the --who name) may have at most HEAVY_RUN_LANE_CAP (default 2) units RUNNING on
+# this host, across the heavy, small and long classes; a submit above it waits without a slot or a place ahead of other lanes, and runs
+# when one of the lane's units ends. Covers: 3 submits give 2 running and 1 queued, a finish releases the next; another lane is not held; the
+# cap is per host and counts all classes; HEAVY_RUN_LANE_CAP 1 / 3 / 0 (off); a bad value is 22; a wait that runs out is 75 with CMD never run
+# and the lane cap named; a stale holder file (dead pid) is not a running unit; the waiting submit holds no slot and is not counted.
+# LANE_CAP_SCRIPT runs these cases against another copy of the script (tests/perturb-heavy-run-lane-cap.sh).
+set -uo pipefail
+R="$(cd "$(dirname "$0")/.." && pwd)"; S="${LANE_CAP_SCRIPT:-$R/scripts/heavy-run.sh}"
+pass=0; fail=0
+ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
+bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-lanecap.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
+BGS=()
+cleanup() { local p i; for i in 1 2 3 4 5 6 7 8 9 91 92 93 94; do touch "$T/rel.$i" 2>/dev/null; done; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
+trap cleanup EXIT
+mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
+export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
+printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
+export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_SMALL_LOCK="$T/small.lock" HEAVY_RUN_LONG_LOCK="$T/long.lock" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
+unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO HEAVY_RUN_LANE_CAP
+export HEAVY_RUN_SLOTS=4                 # more slots than the cap: only the lane cap can hold a third job
+export HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json HEAVY_RUN_HOSTS="gate-a gate-b" HEAVY_RUN_JOBLOG="$T/jobs.log"
+waitfor() { local _i; for _i in $(seq 1 400); do eval "$1" && return 0; sleep 0.05; done; return 1; }
+bg() { "$@" & BGS+=($!); }
+# job N: marks it started, then waits for its release file
+job() { printf 'touch %q; while [ ! -e %q ]; do sleep 0.1; done' "$T/st.$1" "$T/rel.$1"; }
+reset() { local p i; for i in 1 2 3 4 5 6 7 8 9 91 92 93 94; do touch "$T/rel.$i"; done; for p in "${BGS[@]}"; do wait "$p" 2>/dev/null; done; BGS=(); rm -f "$T"/st.* "$T"/rel.* "$T"/err.*; }
+# neg N: job N was held by the lane cap: its own stderr says so (a deterministic sign, no clock), and it has NOT started
+neg() { waitfor "grep -q 'lane cap' '$T/err.$1' 2>/dev/null" && [ ! -e "$T/st.$1" ]; }
+J() { bg bash "$S" --wait 60 --who "${WHO:-lane1}" ${CLS:-} -- bash -c "$(job "$1")" 2> "$T/err.$1"; }
+
+# 1. three submits: 2 running + 1 queued; a finish releases the next
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" && ok "the first two submits of a lane run at once" || bad "two did not start"
+J 3
+neg 3 && ok "the third submit is queued, not running (2 running, cap 2): it says lane cap and has not started" || bad "the third was not held by the lane cap"
+touch "$T/rel.1"
+waitfor "[ -e '$T/st.3' ]" && ok "a finish releases the next: the third starts when one of the two ends" || bad "the third never started after a finish"
+reset
+
+# 2. another lane is not held by this lane's cap
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]"; WHO=other J 4
+waitfor "[ -e '$T/st.4' ]" && ok "another lane's job runs while lane1 is at its cap" || bad "another lane was held by lane1's cap"
+reset
+
+# 3. all classes count: one heavy + one small running = two
+CLS="--small" J 1; sleep 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" && ok "a small and a heavy unit of one lane run together" || bad "small+heavy did not start"
+J 3
+neg 3 && ok "the cap counts the small class too: a third unit (heavy) is queued" || bad "third ran beside small+heavy"
+reset
+
+# 4. the cap is a setting
+export HEAVY_RUN_LANE_CAP=1
+J 1; waitfor "[ -e '$T/st.1' ]"; J 2
+neg 2 && ok "HEAVY_RUN_LANE_CAP=1: the second submit waits" || bad "cap 1 let a second run"
+reset
+export HEAVY_RUN_LANE_CAP=3
+J 1; J 2; J 3; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ] && [ -e '$T/st.3' ]" && ok "HEAVY_RUN_LANE_CAP=3: three run at once" || bad "cap 3 held a third"
+J 4
+neg 4 && ok "cap 3: the fourth waits" || bad "cap 3 let a fourth run"
+reset
+export HEAVY_RUN_LANE_CAP=0
+J 1; J 2; J 3; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ] && [ -e '$T/st.3' ]" && ok "HEAVY_RUN_LANE_CAP=0: no cap (three run)" || bad "cap 0 still held a job"
+reset
+unset HEAVY_RUN_LANE_CAP
+for bad_v in x 9 -1 "" 1.5; do
+  HEAVY_RUN_LANE_CAP="$bad_v" bash "$S" --wait 0 --who lane1 -- true > "$T/o" 2>&1; rc=$?
+  [ "$rc" = 22 ] && ok "HEAVY_RUN_LANE_CAP='$bad_v' is 22 (usage)" || bad "HEAVY_RUN_LANE_CAP='$bad_v': rc $rc"
+done
+
+# 5. a wait that runs out: 75, CMD never ran, the lane cap is named
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]"
+bash "$S" --wait 3 --who lane1 -- bash -c "touch '$T/never'" > "$T/o" 2>&1; rc=$?
+[ "$rc" = 75 ] && [ ! -e "$T/never" ] && grep -qi 'lane cap' "$T/o" && ok "a wait that runs out is 75, CMD not run, the lane cap is named" || bad "cap timeout: rc $rc $(cat "$T/o")"
+grep -q 'lane1 has 2 units running' "$T/o" && grep -q 'cap 2' "$T/o" && ok "the waiting line names the lane, its running count and the cap" || bad "waiting line: $(cat "$T/o")"
+reset
+
+# 6. a queued submit holds no slot and is not counted as running: another lane takes a slot beside lane1's two
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]"; J 3
+waitfor "grep -q 'lane cap' '$T/err.3' 2>/dev/null"            # lane1's third job is queued (its ticket exists) BEFORE the other lane submits: no start-up race
+WHO=other J 4; WHO=other J 5
+waitfor "[ -e '$T/st.4' ] && [ -e '$T/st.5' ]" && ok "a queued submit takes no slot: two other-lane jobs run beside lane1's two" || bad "a queued submit held a slot"
+reset
+
+# 7. a stale holder file (dead pid) is not a running unit
+printf 'who=lane1 host=h class=heavy pid=999999 start=2026-12-24T00:00:00-0800 slot=1/4 until=01:00 cwd=/ cmd=true\n' > "$T/lock.holder"
+printf 'who=lane1 host=h class=heavy pid=999998 start=2026-12-24T00:00:00-0800 slot=2/4 until=01:00 cwd=/ cmd=true\n' > "$T/lock.2.holder"
+J 1; waitfor "[ -e '$T/st.1' ]" && ok "two stale holder files (dead pids) are not running units" || bad "stale holders counted"
+reset; rm -f "$T/lock.holder" "$T/lock.2.holder"
+
+# 8. Sen 12-24 17:13: the cap is per lane per host ACROSS classes. A lane at two units that submits with --long (the class that has its own idle
+#    lock) stays queued: moving a job to --long is no way round the cap
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]"
+CLS="--long" J 3
+neg 3 && ok "a lane at 2 units that submits --long stays queued (says lane cap, has not started): --long is no loophole" || bad "a --long submit above the cap started or was not held by the cap"
+touch "$T/rel.1"
+waitfor "[ -e '$T/st.3' ]" && ok "...and that --long job starts when one of the lane's two ends" || bad "the queued --long job never started after a finish"
+reset
+# 9. a --long unit counts as a running unit: one heavy + one long running = two, so a third (small) waits
+J 1; CLS="--long" J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" && ok "a heavy and a long unit of one lane run together" || bad "heavy+long did not start"
+CLS="--small" J 3
+neg 3 && ok "the cap counts the long class: heavy + long running, a third (small) unit is queued" || bad "third ran beside heavy+long"
+reset
+
+echo "heavy-run lane cap: $pass passed, $fail failed"
+[ "$fail" = 0 ]

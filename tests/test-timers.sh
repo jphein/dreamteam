@@ -227,7 +227,7 @@ SC_NOBUS=1 ctl install; rc=$?
 # f) install runs the same retire (dangling case), before linking anything
 reset_sc; echo enabled > "$SC/state/dreamteam-nightly.timer"; ln -s "$SC/gone/x" "$UD/dreamteam-nightly.timer"
 ctl install
-first_disable=$(grep -n -- "disable --now dreamteam-nightly.timer" "$SC/log" | head -1 | cut -d: -f1); first_link=$(grep -n "link " "$SC/log" | head -1 | cut -d: -f1)
+first_disable=$(grep -m1 -n -- "disable --now dreamteam-nightly.timer" "$SC/log" | cut -d: -f1); first_link=$(grep -m1 -n "link " "$SC/log" | cut -d: -f1)
 [ -n "$first_disable" ] && [ -n "$first_link" ] && [ "$first_disable" -lt "$first_link" ] && [ ! -L "$UD/dreamteam-nightly.timer" ] \
   && pass "install: retires the pilot (dangling case) before linking" || fail "install retire: disable@${first_disable:-none} link@${first_link:-none}"
 

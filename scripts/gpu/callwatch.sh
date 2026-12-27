@@ -63,7 +63,7 @@ gpu_containers() {  # running containers that request a GPU OR whose processes h
     # --runtime=nvidia or a raw --device /dev/nvidia* does not: map the GPU's compute pids to their docker scope.
     # (10:04 2026-09-29: a Mozilla competition container held 6.5 GB of katana's 2080 Ti.)
     for pid in $("$SMI" --query-compute-apps=pid --format=csv,noheader 2>/dev/null); do
-      id=$(grep -o 'docker-[0-9a-f]\{64\}' "$CGR/$pid/cgroup" 2>/dev/null | head -1); id=${id#docker-}
+      id=$(grep -m1 -o 'docker-[0-9a-f]\{64\}' "$CGR/$pid/cgroup" 2>/dev/null); id=${id%%$'\n'*}; id=${id#docker-}
       [ -n "$id" ] && "$DOCKER" inspect -f '{{.Name}}' "$id" 2>/dev/null | sed 's#^/##'
     done
   } | sort -u
@@ -72,7 +72,7 @@ gpu_containers() {  # running containers that request a GPU OR whose processes h
 container_vram() {  # "<MiB> <name>" per container whose processes hold GPU memory now, biggest first
   command -v "$DOCKER" >/dev/null 2>&1 || return 0
   "$SMI" --query-compute-apps=pid,used_memory --format=csv,noheader,nounits 2>/dev/null | while IFS=', ' read -r pid mib; do
-    id=$(grep -o 'docker-[0-9a-f]\{64\}' "$CGR/$pid/cgroup" 2>/dev/null | head -1); id=${id#docker-}
+    id=$(grep -m1 -o 'docker-[0-9a-f]\{64\}' "$CGR/$pid/cgroup" 2>/dev/null); id=${id%%$'\n'*}; id=${id#docker-}
     [ -n "$id" ] && printf '%s %s\n' "${mib:-0}" "$("$DOCKER" inspect -f '{{.Name}}' "$id" 2>/dev/null | sed 's#^/##')"
   done | awk 'NF == 2 && $2 != "" { v[$2] += $1 } END { for (n in v) print v[n], n }' | sort -rn
 }

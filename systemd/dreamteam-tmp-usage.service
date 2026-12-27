@@ -1,0 +1,10 @@
+[Unit]
+Description=dreamteam: CHECK tmp-usage (how full /tmp is, and which name shapes fill it)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/tmp-usage-check.sh
+# One df, one depth-1 listing and one du -x of /tmp (its own filesystem only, a 60 s timeout): idle I/O class.
+IOSchedulingClass=idle
+Nice=15
+TimeoutStartSec=2min

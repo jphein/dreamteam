@@ -199,7 +199,7 @@ for i in 1 2 3 4; do audit "$R" & done; wait
 H="$TMP/hermetic"; mkdir -p "$H/tests"; cp "$ROOT/tests/run.sh" "$H/tests/run.sh"
 printf '%s\n' '#!/usr/bin/env bash' '[ -z "${TMUX:-}" ] && echo "PASS: no TMUX" || { echo "FAIL: TMUX leaked: $TMUX"; exit 1; }' > "$H/tests/test-probe.sh"
 TMUX=/tmp/fake,1,1 bash "$H/tests/run.sh" > "$H/out" 2>&1 \
-  && ok "run.sh: a suite never sees the caller's TMUX (timer and interactive runs agree)" || bad "run.sh leaks TMUX: $(grep FAIL "$H/out" | head -1)"
+  && ok "run.sh: a suite never sees the caller's TMUX (timer and interactive runs agree)" || bad "run.sh leaks TMUX: $(grep -m1 FAIL "$H/out")"
 
 # 8. tests/run.sh never lets a suite write a REAL check line: each suite gets a throwaway DREAMTEAM_CHECKS_DIR
 H2="$TMP/realdir"; mkdir -p "$H2/tests"; cp "$ROOT/tests/run.sh" "$H2/tests/run.sh"
@@ -207,7 +207,7 @@ printf '%s\n' '#!/usr/bin/env bash' ': > "$PROBE_RAN"' 'd="${DREAMTEAM_CHECKS_DI
   '[ -n "$d" ] && [ -d "$d" ] && [ "${d#"$DREAMTEAM_REAL_HOME"/.local/state}" = "$d" ] && echo "PASS: throwaway $d" || { echo "FAIL: checks dir is \"$d\""; exit 1; }' > "$H2/tests/test-probe.sh"
 export PROBE_RAN="$TMP/probe-ran"
 env -u DREAMTEAM_CHECKS_DIR bash "$H2/tests/run.sh" > "$H2/out" 2>&1 \
-  && ok "run.sh: every suite gets a throwaway checks dir (no test can overwrite a real line)" || bad "run.sh checks dir: $(grep FAIL "$H2/out" | head -1)"
+  && ok "run.sh: every suite gets a throwaway checks dir (no test can overwrite a real line)" || bad "run.sh checks dir: $(grep -m1 FAIL "$H2/out")"
 # NEVER a real path here: on 2026-11-17 a mutated run.sh kept an inherited "$HOME/.local/state/checks" from this very
 # case and its EXIT trap rm -rf'd the fleet's real checks folder. The inherited dir is a DECOY with a sentinel; the
 # probe fails if it is handed the decoy, and the decoy must survive whatever run.sh does.
@@ -215,7 +215,7 @@ DECOY="$TMP/decoy-checks"; mkdir -p "$DECOY"; echo KEEP > "$DECOY/sentinel"
 printf '%s\n' '#!/usr/bin/env bash' 'd="${DREAMTEAM_CHECKS_DIR:-}"' \
   '[ -n "$d" ] && [ -d "$d" ] && [ "$d" != "$DECOY_DIR" ] && echo "PASS: private $d" || { echo "FAIL: checks dir is \"$d\""; exit 1; }' > "$H2/tests/test-probe.sh"
 DECOY_DIR="$DECOY" DREAMTEAM_CHECKS_DIR="$DECOY" bash "$H2/tests/run.sh" > "$H2/out2" 2>&1; rc=$?
-[ "$rc" = 0 ] && ok "run.sh: an INHERITED checks dir is replaced by a private one" || bad "run.sh inherited dir leaked: $(grep FAIL "$H2/out2" | head -1)"
+[ "$rc" = 0 ] && ok "run.sh: an INHERITED checks dir is replaced by a private one" || bad "run.sh inherited dir leaked: $(grep -m1 FAIL "$H2/out2")"
 [ "$(cat "$DECOY/sentinel" 2>/dev/null)" = KEEP ] && ok "run.sh: an inherited dir is never removed (its sentinel survives)" || bad "run.sh REMOVED the inherited dir"
 printf '%s\n' '#!/usr/bin/env bash' ': > "$PROBE_RAN"' 'echo "PASS: ran"' > "$H2/tests/test-probe.sh"; rm -f "$PROBE_RAN"
 TMPDIR="$TMP/no/such/dir" bash "$H2/tests/run.sh" > "$H2/out3" 2>&1; rc=$?
@@ -223,12 +223,12 @@ TMPDIR="$TMP/no/such/dir" bash "$H2/tests/run.sh" > "$H2/out3" 2>&1; rc=$?
   && ok "run.sh: no private home possible → exit $rc, and the probe suite never ran (its sentinel is absent)" || bad "run.sh mktemp failure: rc=$rc ran=$([ -e "$PROBE_RAN" ] && echo yes) $(head -2 "$H2/out3")"
 # every suite sees a private HOME, never the caller's
 printf '%s\n' '#!/usr/bin/env bash' '[ "$HOME" != "$DREAMTEAM_REAL_HOME" ] && [ -d "$HOME" ] && echo "PASS: private home" || { echo "FAIL: HOME is $HOME"; exit 1; }' > "$H2/tests/test-probe.sh"
-bash "$H2/tests/run.sh" > "$H2/out4" 2>&1 && ok "run.sh: every suite runs with a private HOME" || bad "run.sh HOME: $(grep FAIL "$H2/out4" | head -1)"
+bash "$H2/tests/run.sh" > "$H2/out4" 2>&1 && ok "run.sh: every suite runs with a private HOME" || bad "run.sh HOME: $(grep -m1 FAIL "$H2/out4")"
 # an inherited XDG dir (a DECOY) never reaches a suite: config, state, data and cache all live under the private HOME
 XD="$TMP/decoy-xdg"; mkdir -p "$XD"; echo KEEP > "$XD/sentinel"
 printf '%s\n' '#!/usr/bin/env bash' 'for v in XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME; do d="${!v}"; [ "${d#"$HOME"/}" != "$d" ] || { echo "FAIL: $v=$d"; exit 1; }; done; echo "PASS: xdg private"' > "$H2/tests/test-probe.sh"
 XDG_CONFIG_HOME="$XD" XDG_STATE_HOME="$XD" XDG_DATA_HOME="$XD" XDG_CACHE_HOME="$XD" bash "$H2/tests/run.sh" > "$H2/out5" 2>&1 \
-  && [ "$(cat "$XD/sentinel")" = KEEP ] && ok "run.sh: inherited XDG dirs are replaced by private ones (decoy untouched)" || bad "run.sh XDG: $(grep FAIL "$H2/out5" | head -1)"
+  && [ "$(cat "$XD/sentinel")" = KEEP ] && ok "run.sh: inherited XDG dirs are replaced by private ones (decoy untouched)" || bad "run.sh XDG: $(grep -m1 FAIL "$H2/out5")"
 
 echo "─────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
