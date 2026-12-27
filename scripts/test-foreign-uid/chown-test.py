@@ -8,6 +8,7 @@ the file later (a link before the chown, a rename after it) then stays on that f
 directories are. The file's directory must be the caller's own and writable by no one else."""
 import os
 import re
+import signal
 import stat
 import sys
 
@@ -20,6 +21,10 @@ def no(msg):
 
 
 def main(argv):
+    # no signal ends this between the change and its undo: sudo passes on the signals the caller sends it, and a tty sends
+    # its own (r2 self-check, attack 3). Blocked from the start; SIGKILL and SIGSTOP, which cannot be, the caller cannot send
+    # to this root process
+    signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals() - {signal.SIGKILL, signal.SIGSTOP})
     if len(argv) != 5:
         no("chown-test: wrong arguments")
     caller, runtime, target, mode, path = argv

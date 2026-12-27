@@ -38,6 +38,8 @@ M = [
     ("P7-not-runtime", "chown-test.py", 'if not (path.startswith(rundir + "/") and len(path) > len(rundir) + 1):', "if False:"),
     ("P8-runtime-look-alike", "chown-test.py", 'path.startswith(rundir + "/")', "path.startswith(rundir)"),
     ("P9-shared-fs-ok", "chown-test.py", "        if shared:\n", "        if False:\n"),
+    # r3: signals blocked from the start, so the undo always runs
+    ("P17-signals-unblocked", "chown-test.py", "    signal.pthread_sigmask(signal.SIG_BLOCK,", "    (signal.SIG_BLOCK,"),
     ("P10-runtime-not-private", "chown-test.py", "if rd is None or rd.st_uid != caller or rd.st_mode & 0o077:", "if rd is None or rd.st_uid != caller:"),
     # r2 item 1: no group or other write once given away (protected_hardlinks then lets no one else link the file)
     ("F21-mode-666-ok", "tool", "case $4 in 644|600) ;;", "case $4 in 644|600|666) ;;"),
