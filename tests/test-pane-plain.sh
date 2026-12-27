@@ -292,6 +292,26 @@ is "dt766 r1: the older wall form without 'esc to' is no idle either" \
   "$(busyw "$NINE"$'\n'"  Claude usage limit reached. Your limit will reset at 8pm"$'\n'"$MODE_IDLE")" "unknown"
 is "dt766 r1: 'Continuing automatically' alone holds it out" \
   "$(busyw "$NINE"$'\n'"    Continuing automatically at 8:30pm"$'\n'"$MODE_IDLE")" "unknown"
+# oracle dt766 r2 #1 (live 19:24, plan-62): the wall check ran only on the long-screen path. A completion among the 8
+# lines above the frame, or a short screen, returned idle before the foot was read, so a walled pane still qualified.
+WALL2="  ⚠ Usage limit reached · limit resets 8:30pm"$'\n'"    Continuing automatically at 8:30pm · esc to cancel"
+is "dt766 r2: a completion above the frame with a wall under it is no idle" \
+  "$(busyw "$(printf '● out\n✻ Worked for 3m 2s\n%s\n%s\n%s' "$(boxed '❯ ')" "$WALL2" "$MODE_IDLE")")" "unknown"
+is "dt766 r2: a short screen with a wall under the frame is no idle" \
+  "$(busyw "$(printf '● out\n%s\n  ⚠ Usage limit reached · limit resets 8:30pm\n%s' "$(boxed '❯ ')" "$MODE_IDLE")")" "unknown"
+is "dt766 r2 control: the same completion without the wall is still idle" \
+  "$(busyw "$(printf '● out\n✻ Worked for 3m 2s\n%s\n%s' "$(boxed '❯ ')" "$MODE_IDLE")")" "idle"
+is "dt766 r2 control: a live spinner over a wall with esc to interrupt is still busy" \
+  "$(busyw "$(printf '● out\n✻ Thinking… (2s)\n%s\n  ⚠ Usage limit reached\n  ⏵⏵ bypass permissions on · esc to interrupt' "$(boxed '❯ ')")")" "busy"
+# oracle dt766 r2 #2: a wall that says "usage limit" without "limit reached" (M3 survived without this row)
+is "dt766 r2: a wall saying only 'usage limit' is no idle" \
+  "$(busyw "$NINE"$'\n'"  You have reached your usage limit"$'\n'"$MODE_IDLE")" "unknown"
+# oracle dt766 r2 #3: hearth reads the same wall phrases as the sweep (one definition)
+# (an identity check of the two compiled objects cannot fail: re.compile caches equal patterns, so read the source)
+is "dt766 r2: hearth_collect compiles no wall phrases of its own" \
+  "$(grep -cE '^FOOT_WALL *= *re\.compile' "$ROOT/scripts/hearth/hearth_collect.py")" "0"
+is "dt766 r2: hearth_collect reads pane_plain's FOOT_WALL" \
+  "$(grep -cE '^FOOT_WALL *= *pane_plain\.FOOT_WALL' "$ROOT/scripts/hearth/hearth_collect.py")" "1"
 is "e059705e: the default footer ('? for shortcuts') is not read as idle (unmeasured)" "$(busyw "$NINE"$'\n'"  ? for shortcuts")" "unknown"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]
