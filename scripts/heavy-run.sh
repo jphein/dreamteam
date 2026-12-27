@@ -36,8 +36,9 @@
 # process writes after the run has ended is not kept, and the line says so. --failed LOG prints the failing lines of the
 # last --summary run in LOG (22 when LOG is missing or holds no --summary run). --summary does not go with --detach
 # (whose LOG already holds the run), --probe, --queue or --failed.
-# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
-# checks while others are ahead, default 30 and never under HEAVY_RUN_QPOLL_MIN, default 30: a test seam). Each look
+# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (the longest a queued
+# waiter sleeps between queue looks, default 30, jittered up to half again; see THE WAIT COSTS NO CPU; never under
+# HEAVY_RUN_QPOLL_MIN, default 30: a test seam). Each look
 # starts ONE python3 for every ticket and holder file (qread; Flow ad0149a0 item nine: it was one per live ticket every 2 s), and
 # between looks a waiter starts only sleep and flock (a small or long one also reads MemAvailable: sed and head).
 # Test seams, ignored when unset: HEAVY_RUN_PROC (default /proc: where qread reads a waiter's stat and cgroup for the
@@ -76,6 +77,7 @@
 # lh.site-a.example. and LH.Site-A.Example all name it; lh.site-b.example does not), is run here, without ssh; any other
 # host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
+# A set HEAVY_RUN_MAX_HOLD goes to the host with the job (the hold is enforced there); no other HEAVY_RUN_* does.
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
@@ -134,6 +136,29 @@
 #   THE MARK: the holder line carries `long-after=HH:MM` (HEAVY_RUN_SMALL_WARN seconds, default 900; 0 = no mark), so
 #   every waiting line says when it passes; a mark under 900 s is also warned once in the job's own log. The wrapper
 #   keeps the mark (one sleep it waits on beside the job; bash 5.1+ for wait -n -p, else no mark, said).
+# - THE WAIT COSTS NO CPU (Sen 2026-12-26 16:2x, friction 5f7e122: nyx measured 32 waiters on gpu0 and 23 on gpu1 forking 20-27 times a
+#   second each, 3.5-4 cores per gate host, about 45% of gpu0's load, slowing the very gates the queue held). A queued waiter used to wake
+#   every 2 s and rescan the queue (a python3 per live ticket, twice a look): O(n) forks a look, O(n squared) for n waiters. Now it BLOCKS on a
+#   slot lock (a shared flock, let go at once: the kernel wakes it when a holder ends, no process runs while it waits) for at most
+#   HEAVY_RUN_QPOLL seconds (default 30) plus a jitter of up to half of that, so a queue does not look in step; then it looks once. A release
+#   wakes the whole queue at once; the oldest ticket still alone takes the lock, in arrival order. With several slots it blocks on each in
+#   turn, 5 s a slice (one flock, no queue scan), so a slot that frees while it watches another is noticed within 5 s. A lock that is free but not ours to
+#   take (the oldest ticket has not taken it yet) is not a wake: it sleeps a second before looking again, so it cannot spin. The memory-floor
+#   and lane-cap waits (no lock to block on) look every HEAVY_RUN_QPOLL too. A probe (--probe, --host auto's check) can read busy for the
+#   instant a waiter holds the shared lock: it only picks another host.
+# - LANE CAP (Sen 2026-12-24 12:39, Flow row 61837b19: one lane ran SIX units at once on serialhub, load 72, and the plan's JP-facing gate
+#   waited two hours): a lane (the --who name) may have at most HEAVY_RUN_LANE_CAP units RUNNING on this host (default 2; 0 = no cap; 1-8;
+#   anything else is 22), counted across the heavy, small and long classes from the holder files (who= this lane, pid alive: a stale file
+#   is not a running unit). A submit above it waits like a job under the memory floor: no slot, its ticket marked so other lanes go first,
+#   said once ("lane cap: ...") and runs, in its own class, when one of the lane's units ends; the wait counts against --wait (75, CMD not
+#   run, when it runs out). A --detach unit waits inside its own unit, so the caller's session is never held. Waiting units are not running
+#   units: submitting more than the cap queues them, it does not break the cap.
+#   ONE WHILE ANOTHER WAITS (2026-12-26 17:40 rule: one heavy slot per lane per host while anyone else waits): a lane with a unit running
+#   drops to cap 1 while another lane has a live ticket here (any class) waiting for a slot with FEWER units running than this lane; the
+#   line says "cap 1 while another lane waits with fewer units running". Strictly fewer, so two lanes at one unit each never both step
+#   aside and leave a slot idle. A ticket marked "mem" (waiting for memory, or on its own lane cap) waits on something a slot will not
+#   give it, and does not count. Cap 0 stays off; cap 1 is already 1. The scan is one python3 a look, and only while it could change the
+#   answer (cap 2+, 1 <= running < cap); it fails open to the plain cap.
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -770,6 +795,9 @@ POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
 
 FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}; [[ "$FLOOR" =~ ^[0-9]{1,7}$ ]] || FLOOR=6144; FLOOR=$((10#$FLOOR))
+# PER-LANE RUNNING CAP (Sen 2026-12-24 12:39, Flow row 61837b19: one lane ran six units at once, load 72): see the header.
+LANECAP=${HEAVY_RUN_LANE_CAP-2}
+[[ "$LANECAP" =~ ^[0-8]$ ]] || { echo "heavy-run: HEAVY_RUN_LANE_CAP must be 0-8 (0 = no cap; default 2): $(clean "$LANECAP" 20)" >&2; exit 22; }
 memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds the job (fail closed)
   local kb; kb=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]\{1,12\}\) kB$/\1/p' "${HEAVY_RUN_MEMINFO:-/proc/meminfo}" 2>/dev/null | head -n 1)
   printf '%s' "$(( ${kb:-0} / 1024 ))"
@@ -835,7 +863,85 @@ holder() {
   [ -n "$out" ] || { echo "holder unknown (no $HOLDER: an older heavy-run, or a raw flock on the lock)"; return; }
   printf '%s' "$out"
 }
-held() { local k f; for ((k = 1; k <= SLOTS; k++)); do f=$LOCK; [ "$k" = 1 ] || f="$LOCK.$k"; [ ! -s "$f.holder" ] || return 0; done; return 1; }
+held() { local k; for ((k = 1; k <= SLOTS; k++)); do [ ! -s "$(slotlock "$k").holder" ] || return 0; done; return 1; }
+lane_running() {   # this lane's RUNNING units on this host, every class: holder files whose who= is this lane and whose pid still runs
+  local base f h p w me c=0; me=$(clean "$WHO" 64)
+  for base in "${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}" "${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}" "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do
+    for f in "$base.holder" "$base".{2..8}.holder; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      h=$(head -c 600 -- "$f" 2>/dev/null | head -n 1)
+      w=$(sed -n 's/^who=\([^ ]*\) .*/\1/p' <<<"$h"); p=$(sed -n 's/.*\bpid=\([0-9]\{1,9\}\)\b.*/\1/p' <<<"$h")
+      [ "$w" = "$me" ] && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && c=$((c + 1))
+    done
+  done
+  printf '%s' "$c"
+}
+# lane_behind <running>: how many OTHER lanes have a live ticket waiting for a slot on this host (any class) while running fewer
+# units than this lane's <running>. A ticket marked "mem ..." (waiting for memory or on its own lane cap) is not waiting for a
+# slot and does not count. ONE python3 for the whole scan (friction 5f7e122: a waiter's look must not fork per ticket). Tickets
+# and holder files are opened as tickethead does (O_NOFOLLOW, O_NONBLOCK, a regular file by fstat, at most 300/600 bytes).
+# No python3, or any error: 0 (fail open to the plain cap).
+lane_behind() {
+  python3 -I -c 'import os, re, stat, sys
+me, mine = sys.argv[1], int(sys.argv[2])
+def head(p, n):
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, n).split(b"\n", 1)[0].decode("utf-8", "replace")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0); return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+def started(pid):
+    try:
+        s = open("/proc/%d/stat" % pid).read()
+    except OSError:
+        return None
+    f = s.rsplit(") ", 1)[-1].split()
+    return f[19] if len(f) > 19 else None
+running = {}
+waiting = set()
+for base in sys.argv[3:]:
+    for h in [base + ".holder"] + ["%s.%d.holder" % (base, k) for k in range(2, 9)]:
+        l = head(h, 600)
+        if not l:
+            continue
+        w = re.match(r"who=(\S+) ", l); p = re.search(r"\bpid=([0-9]{1,9})\b", l)
+        if w and p and pid_alive(int(p.group(1))):
+            running[w.group(1)] = running.get(w.group(1), 0) + 1
+    q = base + ".queue"
+    try:
+        names = os.listdir(q)
+    except OSError:
+        continue
+    for b in names[:500]:
+        m = re.fullmatch(r"[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})", b)
+        if not m:
+            continue
+        st = started(int(m.group(1)))
+        if st is None or (m.group(2) != "0" and st != m.group(2)):
+            continue
+        l = head(os.path.join(q, b), 300)
+        if not l or l.startswith("mem "):
+            continue
+        w = re.match(r"who=(\S+) ", l)
+        if w and w.group(1) != me:
+            waiting.add(w.group(1))
+print(sum(1 for w in waiting if running.get(w, 0) < mine))' "$(clean "$WHO" 64)" "$1" \
+    "${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}" "${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}" "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}" 2>/dev/null || printf 0
+}
 
 # The queue: one ticket file per waiting run, named <20-digit ns arrival>.<pid>.<pid's start time in clock ticks>.
 # Only the run whose ticket is the oldest LIVE one may try the flock, so the lock goes to waiters in arrival order and
@@ -1131,7 +1237,59 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
   [ "$l" -gt $((QPOLL * 1000000)) ] && l=$((QPOLL * 1000000))
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
 }
-dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1
+qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds plus a jitter of up to half of it (the header: THE WAIT COSTS NO CPU)
+  local l us end_us rem slice k fd t0 rc j=0 dead=0
+  l=$(left_us); [ "$l" -gt 0 ] || return 0
+  us=$(( QPOLL * 1000000 + ( (RANDOM * 32768 + RANDOM) % (QPOLL * 500000 + 1) ) ))
+  [ "$us" -gt "$l" ] && us=$l
+  end_us=$(( $(now_us) + us ))
+  while :; do
+    rem=$(( end_us - $(now_us) )); [ "$rem" -gt 0 ] || return 0
+    slice=$rem; [ "$SLOTS" -gt 1 ] && [ "$slice" -gt 5000000 ] && slice=5000000   # several slots: rotate, 5 s on each, so a slot we did not watch is noticed
+    k=$(( ($1 + j) % SLOTS + 1 )); j=$((j + 1))                                  # the first slot follows our place in line
+    if ! exec {fd}<>"$(slotlock "$k")"; then   # (Oracle r1 of 761, F3) a lock we cannot open is skipped, the others are still watched; all dead: nap
+      dead=$((dead + 1)); [ "$dead" -ge "$SLOTS" ] && { nap; return 0; }
+      continue
+    fi
+    dead=0   # only CONSECUTIVE unopenable slots mean "all dead": a rotation that meets the dead one again after a good slice is not
+    t0=$SECONDS
+    flock -s -w "$((slice / 1000000)).$(printf '%06d' $((slice % 1000000)))" "$fd"; rc=$?
+    if [ "$rc" = 0 ]; then
+      flock -u "$fd"; exec {fd}>&-
+      [ "$((SECONDS - t0))" -ge 1 ] || sleep 1   # the lock was free at once: not a wake (the oldest ticket has not taken it yet): do not spin
+      return 0
+    fi
+    exec {fd}>&-
+    [ "$rc" = 1 ] || { nap; return 0; }          # (F2) only 1 is "the slice ran out"; any other code is an error (flock -s on a lock it cannot share): nap, never spin
+    [ "$SLOTS" -gt 1 ] || return 0               # one slot: the whole interval was one blocking wait
+  done
+}
+dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1; capsaid=0
+# THE LANE LOCK (incident 2026-12-26 20:0x: the lane cap did not hold). The cap check below counts this lane's holder files, the
+# slot is taken after it, and a holder file used to be written only after that, with nothing lane-wide between: every waiter of
+# one lane that looked in that gap counted the same units and took a slot. Now a waiter that has taken a slot takes this lane's
+# lock (one path per lane for every class, beside the heavy lock), counts the lane's running units again (its own holder file is
+# not written yet, so it is not among them) and, still under the cap of that look, writes its holder file before it lets the lane
+# lock go; at the cap it lets the slot go and waits again. The next waiter of the lane counts it. Cap 0: no lock, no recount.
+LANELOCK="$(dirname -- "${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}")/heavy-lane.$(clean "$WHO" 64 | LC_ALL=C tr -c 'A-Za-z0-9_-' '_').lock"
+if [ "$LANECAP" != 0 ]; then
+  if [ -L "$LANELOCK" ] || { [ -e "$LANELOCK" ] && [ ! -f "$LANELOCK" ]; }; then echo "heavy-run: $LANELOCK is not a regular file; refusing to lock through it" >&2; exit 22; fi
+  mkdir -p -- "$(dirname -- "$LANELOCK")" || exit 22
+fi
+lane_claim() {   # holding slot $SLOT on fd 9: 0 = ours (our holder file is written, under the lane lock), 1 = the lane is at its cap now
+  [ "$LANECAP" != 0 ] || return 0
+  local lr2 lf
+  exec {lf}>>"$LANELOCK" || return 1   # a free descriptor (as nfree and take do): a caller's fd 8 stays its own
+  flock -w 30 "$lf" || { exec {lf}>&-; return 1; }
+  lr2=$(lane_running)
+  if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u "$lf"; exec {lf}>&-; return 1; fi
+  HOLDER="$(slotlock "$SLOT").holder"; tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
+  printf '%s\n' "who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)" > "$HOLDER.$$" \
+    && mv -f -- "$HOLDER.$$" "$HOLDER" || { flock -u "$lf"; exec {lf}>&-; return 1; }
+  trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+  flock -u "$lf"; exec {lf}>&-
+  return 0
+}
 underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
  while :; do
@@ -1139,6 +1297,19 @@ while :; do
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$memsaid" = 1 ] || { scan; echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$MEMW" >&2; memsaid=1; }
     before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+    looked=1; nap; continue
+  fi
+  capnow=$LANECAP; capwhy="cap $LANECAP, HEAVY_RUN_LANE_CAP"; lr=$(lane_running)
+  # 2026-12-26 17:40 rule: one slot per lane while another lane waits. A lane with a unit running steps down to cap 1 while some
+  # other lane has a ticket waiting for a slot here with FEWER units running than this lane (strictly fewer: two lanes at one
+  # unit each never both step aside and leave a slot idle). Scanned only when it could change the answer (cap 2+, 1 <= running < cap).
+  if [ "$LANECAP" -gt 1 ] && [ "$lr" -ge 1 ] && [ "$lr" -lt "$LANECAP" ] && [ "$(lane_behind "$lr")" -gt 0 ]; then
+    capnow=1; capwhy="cap 1 while another lane waits with fewer units running; $LANECAP when none does, HEAVY_RUN_LANE_CAP"
+  fi
+  if [ "$LANECAP" != 0 ] && [ "$lr" -ge "$capnow" ]; then   # the lane is at its running cap: wait without a slot, marked, so other lanes go first
+    [ "$marked" = 1 ] || { mark 1; marked=1; }
+    [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) has $lr units running on this host ($capwhy); waiting for one to end, holding no slot" >&2; capsaid=$capnow; }
+    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed at its cap of $capnow running units for ${WAIT}s ($capwhy); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
@@ -1173,11 +1344,21 @@ while :; do
   before_dl || break
   # (xreview r4 of 571, finding 1) a non-blocking try after the first look (under a second left: the step truncates to
   # 0) sleeps like a queued look, at most to the deadline; it used to try again at once, a busy poll to the deadline
-  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ] || [ "$nb" = 1 ]; then nap; fi
+  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ] || [ "$nb" = 1 ]; then qwait "$n"; fi
  done
- [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
- flock -w 10 "$QFD"; mark 0; marked=0; flock -u 9; flock -u "$QFD"; have=0   # our ticket back, in its old place, first
- before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ [ "$have" = 1 ] || break
+ if underfloor; then why=mem   # memory fell between the look and the lock: let it go at once, wait again
+ elif lane_claim "$@"; then break   # the lane lock: still under the cap, and our holder file is written (see THE LANE LOCK)
+ else why=lane; fi
+ # our ticket back first, in its old place and marked (Oracle r1 of 761, F1: this run naps up to QPOLL now, and a plain
+ # ticket would hold the queue behind a FREE lock); then the slot goes. Both under the queue lock, as the take was.
+ flock -w 10 "$QFD"; mark 1; marked=1; flock -u 9; flock -u "$QFD"; have=0
+ if [ "$why" = lane ]; then
+   [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) reached its cap of $capnow running units on this host while this job took a slot ($capwhy); the slot is let go, waiting for one to end" >&2; capsaid=$capnow; }
+   before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) was at its cap of $capnow running units each time it took a slot, for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ else
+   before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ fi
  nap   # the retry waits its turn like any other look
 done
 # (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
@@ -1194,8 +1375,11 @@ exec {QFD}>&-          # the queue lock's fd: never the job's
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
-# The ADMISSION CAP (see the header): with the slot held, under the host-wide admission lock (fd 8), read the meter;
+# The ADMISSION CAP (see the header): with the slot held, under the host-wide admission lock (fd $AFD), read the meter;
 # over the cap, let the lock go, say the reading, sleep APOLL (or what is left of --wait) and read again.
+# AFD is a descriptor bash picks (as nfree, take and lane_claim do): a caller's fd 8 stays its own. With the cap off it is
+# only /dev/null, so the launch line below closes a descriptor that is always open.
+exec {AFD}</dev/null
 if [ "$ADMIT" = 1 ]; then
   tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
   printf 'who=%s host=%s class=%s %s slot=%s/%s admitting cwd=%s cmd=%s\n' "$(clean "$WHO" 64)" "$(clean "$(hostname -s 2>/dev/null || hostname)" 64)" "$CLASS" "$tok submitted=$SUBMITTED" "$SLOT" "$SLOTS" "$(clean "$PWD" 160)" "$(clean "$*" 200)" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
@@ -1207,18 +1391,19 @@ if [ "$ADMIT" = 1 ]; then
       echo "heavy-run: $(clean "$f" 160) is not a regular file; refusing to use it; CMD not run" >&2; jobrec 22 $((SECONDS - t_in)) 0 "$@"; exit 22; fi
   done
   mkdir -p -- "$(dirname -- "$ALOCK")" 2>/dev/null
-  exec 8>>"$ALOCK" || { echo "heavy-run: cannot open $(clean "$ALOCK" 160); CMD not run" >&2; jobrec 22 $((SECONDS - t_in)) 0 "$@"; exit 22; }
+  exec {AFD}>&-
+  exec {AFD}>>"$ALOCK" || { echo "heavy-run: cannot open $(clean "$ALOCK" 160); CMD not run" >&2; jobrec 22 $((SECONDS - t_in)) 0 "$@"; exit 22; }
   us_s() { printf '%s.%06d' "$(($1 / 1000000))" "$(($1 % 1000000))"; }   # microseconds as fractional seconds
   # the settle record (see THE SETTLE RECORD in the header): written whole, then renamed; read only as a regular file
   recwrite() { printf '%s\n' "$(now_us)" > "$AREC.$$" && mv -f -- "$AREC.$$" "$AREC"; }
   recread() { REC=""; [ -f "$AREC" ] && [ ! -L "$AREC" ] && { IFS= read -r -n 24 REC < "$AREC"; } 2>/dev/null; [[ "$REC" =~ ^[0-9]{1,20}$ ]] || REC=""; }
-  admit() {   # 0: under the cap, fd 8 holding the admission lock, the record written; 1: not within --wait (said)
+  admit() {   # 0: under the cap, fd $AFD holding the admission lock, the record written; 1: not within --wait (said)
     local rd rc p l np lim over reading s mt reads=0 settled=""
     while :; do
-      if ! flock -n 8; then   # another start's reading or settle: wait for it, never past the deadline
+      if ! flock -n "$AFD"; then   # another start's reading or settle: wait for it, never past the deadline
         s=$(left_us)
-        if [ "$s" -le 0 ] || ! flock -w "$(us_s "$s")" 8 || ! before_dl; then
-          flock -u 8 2>/dev/null
+        if [ "$s" -le 0 ] || ! flock -w "$(us_s "$s")" "$AFD" || ! before_dl; then
+          flock -u "$AFD" 2>/dev/null
           echo "heavy-run: admission: the admission lock ($(clean "$ALOCK" 160)) was held by other starts to the ${WAIT}s deadline; CMD not run" >&2; return 1
         fi
       fi
@@ -1228,12 +1413,12 @@ if [ "$ADMIT" = 1 ]; then
           s=$(( 10#$REC + ASETTLE * 1000000 - $(now_us) ))
           [ "$s" -le $((ASETTLE * 1000000)) ] || s=$((ASETTLE * 1000000))   # from the future (the clock went back): one settle at most
           if [ "$s" -gt 0 ]; then
-            flock -u 8
+            flock -u "$AFD"
             [ "$WAIT" -gt 0 ] || { echo "heavy-run: admission: the last start on this host was under ${ASETTLE}s ago (HEAVY_RUN_ADMIT_SETTLE); not waiting (--wait 0); CMD not run" >&2; return 1; }
             l=$(left_us); [ "$l" -gt 0 ] || { echo "heavy-run: admission: still settling at the ${WAIT}s deadline; CMD not run" >&2; return 1; }
             [ "$s" -le "$l" ] || s=$l
             echo "heavy-run: admission: the last start on this host was under ${ASETTLE}s ago; waiting $(us_s "$s" | sed 's/\.\?0*$//')s for it to show in the meter (HEAVY_RUN_ADMIT_SETTLE)" >&2
-            sleep "$(us_s "$s")" 9>&- 8>&-
+            sleep "$(us_s "$s")" 9>&- {AFD}>&-
             settled=$REC
             before_dl || { echo "heavy-run: admission: still settling at the ${WAIT}s deadline; CMD not run" >&2; return 1; }
             continue
@@ -1244,7 +1429,7 @@ if [ "$ADMIT" = 1 ]; then
       mt=20
       if [ "$WAIT" -gt 0 ] || [ "$reads" -gt 0 ]; then
         s=$(left_us)
-        [ "$s" -gt 0 ] || { flock -u 8; echo "heavy-run: admission: no time left for a reading at the ${WAIT}s deadline; CMD not run" >&2; return 1; }
+        [ "$s" -gt 0 ] || { flock -u "$AFD"; echo "heavy-run: admission: no time left for a reading at the ${WAIT}s deadline; CMD not run" >&2; return 1; }
         [ "$s" -ge 20000000 ] || mt=$(us_s "$s")
       fi
       rd=$(timeout -k 2 "$mt" bash "$METER" 2>&1); rc=$?; reads=$((reads + 1))
@@ -1258,23 +1443,23 @@ if [ "$ADMIT" = 1 ]; then
       else
         over=1; reading="the meter cannot read (rc $rc: $(clean "$(head -n 1 <<< "$rd")" 160)), counted as over"
       fi
-      if [ "$over" = 0 ]; then   # under the cap: in time (or --wait 0's first reading), the record written, fd 8 kept
+      if [ "$over" = 0 ]; then   # under the cap: in time (or --wait 0's first reading), the record written, fd $AFD kept
         if ! { [ "$WAIT" = 0 ] && [ "$reads" = 1 ]; } && ! before_dl; then
-          flock -u 8; echo "heavy-run: admission: the reading ($reading) came at or after the ${WAIT}s deadline; CMD not run" >&2; return 1
+          flock -u "$AFD"; echo "heavy-run: admission: the reading ($reading) came at or after the ${WAIT}s deadline; CMD not run" >&2; return 1
         fi
-        [ "$ASETTLE" = 0 ] || recwrite || { flock -u 8; echo "heavy-run: admission: cannot write the settle record $(clean "$AREC" 160); CMD not run" >&2; return 1; }
+        [ "$ASETTLE" = 0 ] || recwrite || { flock -u "$AFD"; echo "heavy-run: admission: cannot write the settle record $(clean "$AREC" 160); CMD not run" >&2; return 1; }
         return 0
       fi
-      flock -u 8
+      flock -u "$AFD"
       [ "$WAIT" -gt 0 ] || { echo "heavy-run: admission: ${MYID:-this host} over the cap: $reading; not waiting (--wait 0); CMD not run" >&2; return 1; }
       before_dl || { echo "heavy-run: admission: ${MYID:-this host} still over the cap at the ${WAIT}s deadline: $reading; CMD not run" >&2; return 1; }
       s=$(left_us); [ "$s" -le $((APOLL * 1000000)) ] || s=$((APOLL * 1000000))
       echo "heavy-run: admission: ${MYID:-this host} over the cap: $reading; reading again in $(us_s "$s" | sed 's/\.\?0*$//')s (HEAVY_RUN_MAX_LOAD, HEAVY_RUN_MAX_PAYLOAD)" >&2
-      sleep "$(us_s "$s")" 9>&- 8>&-
+      sleep "$(us_s "$s")" 9>&- {AFD}>&-
       before_dl || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the ${WAIT}s deadline: $reading; CMD not run" >&2; return 1; }
     done
   }
-  admit || { exec 8>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+  admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 fi
 t_run=$SECONDS; w_in=$((t_run - t_in))
 HOLDMAX=0
@@ -1312,21 +1497,21 @@ else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; f
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
 [ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
-# The admission lock (fd 8) stays held from the reading to the launch; the job never gets it. Right after the launch the
+# The admission lock (fd $AFD) stays held from the reading to the launch; the job never gets it. Right after the launch the
 # settle record is written again, so the window runs from the job's own first process, however slow the launch was
 # (see THE SETTLE RECORD in the header), and only then does the lock leave this wrapper.
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
-  env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- 8>&- <&0 &
+  env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &
 else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
-  "${JOB[@]}" 9>&- 8>&- <&0 &
+  "${JOB[@]}" 9>&- {AFD}>&- <&0 &
 fi
 jp=$!; stop=0; r=0; spid=""; reaped=0
 if [ "$ADMIT" = 1 ]; then
   [ "$ASETTLE" = 0 ] || recwrite || echo "heavy-run: admission: cannot write the settle record $(clean "$AREC" 160) after the launch; the window runs from the admission" >&2
-  exec 8>&-
 fi
+exec {AFD}>&-
 # The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the
 # warn is said only here, while the job is still unreaped (so it ran past the mark), never by a process of its own.
 # The sleep is ended and reaped on every way out but SIGKILL of this wrapper (then it ends at the mark, holding no lock).

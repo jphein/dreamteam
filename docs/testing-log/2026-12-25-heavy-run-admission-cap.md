@@ -170,3 +170,24 @@ small: probe line · class: pick word wrong · heavy: no name no refusal · prob
   inside one settle window are bounded by the settle, not by the meter.
 - The live path: the meter was run by hand on the lane host (11 units, payload 2, agreeing with the field meter but for the
   two corrections above); no admission wait was run on a real host.
+
+## Merge of main (2026-12-27, smol lane; main 5f2c3eeb into 565b5e34)
+
+Main had rewritten the same waiting loop (#765 the wait costs no CPU, #772 the lane lock). What was kept from each side:
+
+- The look, `qwait` and `lane_claim` are main's. The queue lock around a look's scan and take, and the HEAVY_RUN_QPOLL_MIN
+  floor, are #681's.
+- A slot that is let go again (memory fell, or the lane reached its cap): the ticket is marked first, then the slot goes,
+  both under the queue lock, for either reason.
+- The admission lock used fd 8 and the launch line closed it, so a caller's fd 8 no longer reached CMD, which #772 pins
+  (test-heavy-run-lane-cap.sh, 16: red on the first merge). It now takes a descriptor bash picks (`AFD`). New case in
+  test-heavy-run-admit.sh, with the admission cap on, and a new mutant, "admission lock on fd 8".
+- "the job holds no fd 8" now reads every descriptor of the job and looks for the admission lock's path.
+- test-heavy-run-host-hold.sh expected a HEAVY_RUN_MAX_HOLD with shell syntax to fall back to 3600 on the far host. #681
+  refuses it (22) before any ssh, so the case now asserts that: said, nothing sent, CMD not run.
+- Section 16 of the admit suite (30 s between looks) had older tickets but nobody holding the lock. On main that is the
+  free-lock case, which sleeps 1 s by design (test-heavy-run-wait-cpu.sh, 4). The oldest ticket's process now holds the
+  lock, and the flock spy records the seconds each blocking wait asks for; the 30 s assertions are unchanged.
+
+**Not covered:** a free lock whose older ticket never takes it is still looked at about once a second (main's behaviour,
+kept). Ten mutants of the older tables do not apply; the same ten do not apply on main either.

@@ -148,8 +148,8 @@ hr --wait 2 --who a5b -- touch "$T/ran"
 printf '#!/usr/bin/env bash\n"$REAL_SLEEP" "${SLOWM:-3}"\necho "payload=0 load=1.00 nproc=8"\n' > "$T/slowmeter.sh"
 # a time limit that did not fire (sb3/timeout runs the command whole): the re-check after the reading is what stops it
 mkdir -p "$T/sb3"; printf '#!/usr/bin/env bash\n[ "$1" != -k ] || shift 2\nshift\nexec "$@"\n' > "$T/sb3/timeout"; chmod +x "$T/sb3/timeout"
-reset; PATH="$T/sb3:$PATH" SLOWM=3 HEAVY_RUN_METER="$T/slowmeter.sh" hr --wait 1 --who a5c -- touch "$T/ran"
-[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && grep -q 'came at or after the 1s deadline' "$T/err" && ok "slow-successful-meter: an under reading that returns after --wait: 75, CMD not run" || bad "slow meter ran late: rc $rc $(cat "$T/err")"
+reset; PATH="$T/sb3:$PATH" SLOWM=8 HEAVY_RUN_METER="$T/slowmeter.sh" hr --wait 6 --who a5c -- touch "$T/ran"
+[ $rc -eq 75 ] && [ ! -e "$T/ran" ] && grep -q 'came at or after the 6s deadline' "$T/err" && ok "slow-successful-meter: an under reading that returns after --wait: 75, CMD not run" || bad "slow meter ran late: rc $rc $(cat "$T/err")"
 reset; t0=$SECONDS; SLOWM=40 HEAVY_RUN_METER="$T/slowmeter.sh" hr --wait 2 --who a5d -- touch "$T/ran"; el=$((SECONDS - t0))
 [ $rc -eq 75 ] && [ ! -e "$T/ran" ] && [ "$el" -lt 10 ] && ok "meter-bounded: a 40 s meter under --wait 2 is cut at the deadline (${el}s), 75" || bad "meter bound: rc $rc ${el}s $(cat "$T/err")"
 reset; SLOWM=2 HEAVY_RUN_METER="$T/slowmeter.sh" hr --wait 0 --who a5e -- touch "$T/ran"
@@ -220,13 +220,14 @@ HEAVY_RUN_ADMIT_LOCK="$T/alink" hr --wait 5 -- touch "$T/ran"
 # 10. the settle record (xreview r1 of #681, item 1): under the cap the run writes its start time to the admission
 #     lock's .start file, at admission and again right after the launch, holding the lock between the two; the next
 #     admitter waits until that time plus HEAVY_RUN_ADMIT_SETTLE before it reads the meter. No helper holds the lock;
-#     the job never gets fd 8.
+#     the job never gets the lock's descriptor, and a caller's fd 8 still reaches it.
 reset; rm -f "$ALOCK.start"
 t0us=$(( $(date +%s%N) / 1000 ))
-HEAVY_RUN_ADMIT_SETTLE=10 hr --wait 30 -- bash -c 'readlink /proc/$$/fd/8 > "$0"; exit 0' "$T/fd8"
+HEAVY_RUN_ADMIT_SETTLE=10 hr --wait 30 -- bash -c 'for f in /proc/$$/fd/*; do readlink "$f"; done > "$0"; echo via-fd8 >&8' "$T/fds" 8> "$T/fd8"
 rec=$(cat "$ALOCK.start" 2>/dev/null)
 [ $rc -eq 0 ] && [[ "$rec" =~ ^[0-9]+$ ]] && [ "$rec" -ge "$t0us" ] && ok "settle: the run wrote its start time to the record" || bad "settle record: rc $rc '$rec' $(cat "$T/err")"
-[ ! -s "$T/fd8" ] && ok "the job holds no fd 8 (the admission lock)" || bad "job got fd 8: $(cat "$T/fd8")"
+[ -s "$T/fds" ] && ! grep -qF -- "$ALOCK" "$T/fds" && ok "the job holds no descriptor of the admission lock" || bad "job got the admission lock: $(tr '\n' ' ' < "$T/fds")"
+[ "$(cat "$T/fd8" 2>/dev/null)" = via-fd8 ] && ok "a caller's fd 8 reaches the job with the admission cap on" || bad "caller fd 8 lost: rc $rc [$(cat "$T/fd8" 2>/dev/null)] $(cat "$T/err")"
 flock -n "$ALOCK" true && ok "settle: no helper holds the admission lock once the run is over" || bad "settle: the admission lock is still held"
 # a second start inside the window waits for the rest of it, said, then runs (the stand-in sleep: at once)
 rm -f "$T/sleeplog"
@@ -355,44 +356,52 @@ out=$(CLAUDECODE=1 bash "$S" --queue 2>&1); rc=$?
 [ $rc -eq 0 ] && [[ "$out" == "heavy-run: free; nothing queued" ]] && ok "--queue under CLAUDECODE: the read, rc 0" || bad "--queue capped: rc $rc '$out'"
 out=$(CLAUDECODE=1 bash "$S" --queue --json --small 2>/dev/null); rc=$?
 [ $rc -eq 0 ] && printf '%s' "$out" | python3 -c 'import json, sys; d = json.load(sys.stdin); sys.exit(d["class"] != "small")' 2>/dev/null && ok "--queue --json --small under CLAUDECODE: the read" || bad "--queue --json capped: rc $rc '$out'"
+out=$(CLAUDECODE=1 bash "$S" --queue --json --long 2>/dev/null); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | python3 -c 'import json, sys; d = json.load(sys.stdin); sys.exit(d["class"] != "long")' 2>/dev/null && ok "--queue --json --long under CLAUDECODE: the read" || bad "--queue --json capped (long): rc $rc '$out'"
 
 # 16. what a waiter costs (Flow ad0149a0 item nine, Sen 05:43: about 30 waiters with payload 0 held a gate host's load at
 #     38; the top of ps was their python3 ticket reads, one per live ticket per look, and `sleep 2`). Between two looks a
 #     waiter sleeps at least 30 s (HEAVY_RUN_QPOLL default 30, never under HEAVY_RUN_QPOLL_MIN, default 30), each look
 #     starts ONE python3 whatever the ticket count, and nothing else but sleep and flock: every other program heavy-run
-#     could start is a spy on PATH that logs its name. The stand-in sleep naps 0.3 s whatever it is asked.
+#     could start is a spy on PATH that logs its name. The stand-in sleep naps 0.3 s whatever it is asked. A queued waiter
+#     waits in `flock -s -w N` on a HELD slot lock (THE WAIT COSTS NO CPU), so the oldest ticket's process holds the lock here,
+#     and the flock spy logs that wait as `sleep N` and cuts it to 0.3 s. The naps are read before the holder ends: a lock
+#     just let go is the one case with a 1 s sleep (test-heavy-run-wait-cpu.sh, 4).
 mkdir -p "$T/spy"
 for c in python3 cat head sed tr date grep awk stat hostname flock mkdir rm dpkg-query systemctl readlink dirname basename od mktemp; do
   real=$(PATH=${PATH#"$T/sb:"} type -P "$c") || continue
   printf '#!/bin/sh\necho %s >> "$SPAWNLOG"\nexec %s "$@"\n' "$c" "$real" > "$T/spy/$c"; chmod +x "$T/spy/$c"
 done
-spywait() {   # spywait ENV...: one heavy waiter behind THREE older live tickets for ~2.5 s, then their waiters end
+printf '#!/bin/sh\nif [ "$1" = -s ]; then echo "sleep $3" >> "$SPAWNLOG"; exec %s -s -w 0.3 "$4"; fi\necho flock >> "$SPAWNLOG"\nexec %s "$@"\n' "$REAL_FLOCK" "$REAL_FLOCK" > "$T/spy/flock"
+spywait() {   # spywait ENV...: one heavy waiter behind THREE older live tickets until it has looked four times, then their waiters end
   rm -f "$T/spawn.log" "$T/lock.queue"/* "$T/ran"
-  "$REAL_SLEEP" 60 & LIVE=$!; BGS+=($LIVE)
-  local st; st=$(pst $LIVE)
+  bash -c 'exec 7>>"$1"; "$REAL_FLOCK" 7; exec "$REAL_SLEEP" 60' _ "$T/lock" & LIVE=$!; BGS+=($LIVE)
+  local st i n; st=$(pst $LIVE)
+  for i in {1..50}; do "$REAL_FLOCK" -n "$T/lock" true || break; "$REAL_SLEEP" 0.1; done   # held from here on
   for a in 1 2 3; do echo "who=old$a class=heavy since=x" > "$T/lock.queue/0000000000000000000$a.$LIVE.$st"; done
   env -u HEAVY_RUN_QPOLL -u HEAVY_RUN_QPOLL_MIN "$@" PATH="$T/spy:$PATH" SPAWNLOG="$T/spawn.log" STUB_SLEEP_REAL=0.3 \
     bash "$S" --wait 100 --who spy -- touch "$T/ran" 2>/dev/null & W=$!; BGS+=($W)
-  "$REAL_SLEEP" 2.5; kill $LIVE; wait $LIVE 2>/dev/null; wait $W 2>/dev/null; BGS=()
+  for i in {1..100}; do n=$(grep -c '^sleep ' "$T/spawn.log" 2>/dev/null); [ "${n:-0}" -lt 4 ] || break; "$REAL_SLEEP" 0.2; done   # four looks, however loaded the host is (20 s at most)
+  cp -- "$T/spawn.log" "$T/spawn.held"; kill $LIVE; wait $LIVE 2>/dev/null; wait $W 2>/dev/null; BGS=()
 }
 # per look: the programs started between one nap and the next (the run's entry and its job lie outside the naps)
-perlook() { awk '/^sleep /{ if (seen) print (line == "" ? "-" : line); seen = 1; line = ""; next } seen { line = line " " $1 }' "$T/spawn.log"; }
+perlook() { awk '/^sleep /{ if (seen) print (line == "" ? "-" : line); seen = 1; line = ""; next } seen { line = line " " $1 }' "$T/spawn.held"; }
 spywait
-naps=$(grep -c '^sleep ' "$T/spawn.log" 2>/dev/null); naps=${naps:-0}
+naps=$(grep -c '^sleep ' "$T/spawn.held" 2>/dev/null); naps=${naps:-0}
 [ -e "$T/ran" ] && [ "$naps" -ge 3 ] && ok "a waiter behind three older live tickets looked $naps times, then ran" || bad "16 waiter: ran=$([ -e "$T/ran" ] && echo y) naps=$naps"
 looks=$(perlook | head -n $((naps - 1)))
 bad_looks=$(printf '%s\n' "$looks" | awk '{ n = 0; for (i = 1; i <= NF; i++) if ($i == "python3") n++; if (n != 1) print "python3 x" n ": " $0 }' | head -n 3)
 [ -n "$looks" ] && [ -z "$bad_looks" ] && ok "each look starts exactly one python3 for three tickets" || bad "16 python3 per look: $bad_looks | $(printf '%s' "$looks" | head -n 3 | tr '\n' ';')"
 others=$(printf '%s\n' "$looks" | tr ' ' '\n' | grep -vE '^(python3|flock|-|)$' | sort | uniq -c | tr -s ' ' | tr '\n' ';')
 [ -z "$others" ] && ok "between looks nothing else but sleep and flock (no cat, sed, head, tr, date)" || bad "16 also started: $others"
-bad_naps=$(grep '^sleep ' "$T/spawn.log" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
 [ -z "$bad_naps" ] && ok "every nap between looks is 30 s or more (default)" || bad "16 short naps: $bad_naps"
 spywait HEAVY_RUN_QPOLL=2
-bad_naps=$(grep '^sleep ' "$T/spawn.log" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
-[ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.log")" -ge 1 ] && ok "HEAVY_RUN_QPOLL=2 still naps 30 s (the floor)" || bad "16 QPOLL=2 naps: $bad_naps"
+bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+[ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.held")" -ge 1 ] && ok "HEAVY_RUN_QPOLL=2 still naps 30 s (the floor)" || bad "16 QPOLL=2 naps: $bad_naps"
 spywait HEAVY_RUN_QPOLL_MIN=1   # the floor at 1: the naps are HEAVY_RUN_QPOLL's own default (a runtime check, item 7)
-bad_naps=$(grep '^sleep ' "$T/spawn.log" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
-[ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.log")" -ge 1 ] && ok "qpoll-default: with the floor at 1, HEAVY_RUN_QPOLL unset naps 30 s (its default)" || bad "16 QPOLL default naps: $bad_naps"
+bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+[ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.held")" -ge 1 ] && ok "qpoll-default: with the floor at 1, HEAVY_RUN_QPOLL unset naps 30 s (its default)" || bad "16 QPOLL default naps: $bad_naps"
 # the queue dir is checked once, at entry: a group- or world-writable one is made this user's alone (0700)
 rm -rf "$T/lock.queue"; mkdir -m 777 "$T/lock.queue"; chmod 777 "$T/lock.queue"
 hr --wait 5 -- true

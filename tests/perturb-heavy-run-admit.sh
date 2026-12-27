@@ -63,7 +63,7 @@ open(p, "w").write(s.replace(o, w))' "$f"; then
   [ "$(sha256sum < "$S")" = "$h0" ] && [ "$(sha256sum < "$MS")" = "$hm0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
 # heavy-run.sh: the admission check
-mutant "$S" "no admission"              'admit || { exec 8>&-; jobrec 75' 'true || { exec 8>&-; jobrec 75' 'over load: rc|over-load line'
+mutant "$S" "no admission"              'admit || { exec {AFD}>&-; jobrec 75' 'true || { exec {AFD}>&-; jobrec 75' 'over load: rc|over-load line'
 mutant "$S" "load limit ignored"        "if awk -v l=\"\$l\" -v m=\"\$lim\" 'BEGIN { exit !(m > 0 && l >= m) }'; then over=1; fi" ':' 'over load: rc|over-load line'
 mutant "$S" "payload limit ignored"     'if [ "$AMAXPAY" != 0 ] && [ "$p" -ge "$AMAXPAY" ]; then over=1; fi' ':' 'over payload: rc|payload line'
 mutant "$S" "payload off by one"        '[ "$p" -ge "$AMAXPAY" ]; then over=1; fi' '[ "$p" -gt "$AMAXPAY" ]; then over=1; fi' 'over payload: rc|payload line'
@@ -77,9 +77,10 @@ mutant "$S" "wait 0 waits"              '[ "$WAIT" -gt 0 ] || { echo "heavy-run:
 # late run, so this mutant changes only how the expiry is said ("no time left for a reading", not "over the cap to the
 # deadline"): its intended check is the expiry line, not "late reading ran".
 mutant "$S" "no deadline after a wait"  'before_dl || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the' 'true || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the' 'expiry line: '
-mutant "$S" "expiry not 75"             'admit || { exec 8>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' 'admit || { exec 8>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 0; }' 'expiry: rc'
-mutant "$S" "admission lock not taken"  'if ! flock -n 8; then   # another start' 'if false; then   # another start' 'settle-slow-launch: the second job started'
-mutant "$S" "job keeps fd 8"            'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- 8>&- <&0 &' 'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &' 'job got fd 8'
+mutant "$S" "expiry not 75"             'admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' 'admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 0; }' 'expiry: rc'
+mutant "$S" "admission lock not taken"  'if ! flock -n "$AFD"; then   # another start' 'if false; then   # another start' 'settle-slow-launch: the second job started'
+mutant "$S" "job keeps the lock"          'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &' 'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &' 'job got the admission lock'
+mutant "$S" "admission lock on fd 8"    '  exec {AFD}>>"$ALOCK" ||' '  AFD=8; exec 8>>"$ALOCK" ||' 'caller fd 8 lost'
 mutant "$S" "heavy class only"          'if [ "$ADMIT" = 1 ]; then
   tok=' 'if [ "$ADMIT" = 1 ] && [ "$CLASS" = heavy ]; then
   tok=' '--small: rc|--long: rc'
@@ -100,11 +101,11 @@ mutant "$S" "settle 1-9 accepted"       '[[ "$ASETTLE" =~ ^(0|[1-9][0-9]{1,2})$ 
 mutant "$S" "settle record not read"    '        recread
 ' '        REC=""
 ' 'settle wait: rc'
-mutant "$S" "record not written at admission" '[ "$ASETTLE" = 0 ] || recwrite || { flock -u 8;' 'true || { flock -u 8;' 'record outlives wrapper'
+mutant "$S" "record not written at admission" '[ "$ASETTLE" = 0 ] || recwrite || { flock -u "$AFD";' 'true || { flock -u "$AFD";' 'record outlives wrapper'
 mutant "$S" "record not rewritten after the launch" '[ "$ASETTLE" = 0 ] || recwrite || echo' 'true || echo' 'settle-slow-launch: the second job started'
 mutant "$S" "admission lock let go before the launch" 'CMD not run" >&2; return 1; }
         return 0' 'CMD not run" >&2; return 1; }
-        flock -u 8; return 0' 'settle-slow-launch: the second job started'
+        flock -u "$AFD"; return 0' 'settle-slow-launch: the second job started'
 mutant "$S" "a waited-out record waits again" '            settled=$REC
 ' '            :
 ' 'future record: rc'

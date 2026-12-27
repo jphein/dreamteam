@@ -64,13 +64,15 @@ mut "LANE_ENV_READ_SECS=0 disables the bound" '  [[ "$rs" =~ ^[1-9][0-9]{0,3}$ ]
 mut "LANE_ENV_READ_SECS clamp loosened (0, 10000 pass)" '  [[ "$rs" =~ ^[1-9][0-9]{0,3}$ ]] || rs=10' '  [[ "$rs" =~ ^[0-9]+$ ]] || rs=10'
 mut "no LANE_TMUX_SECS clamp"                '  [[ "$ts" =~ ^[1-9][0-9]{0,3}$ ]] || ts=10' ''
 mut "LANE_TMUX_SECS clamp loosened (0, 10000 pass)" '  [[ "$ts" =~ ^[1-9][0-9]{0,3}$ ]] || ts=10' '  [[ "$ts" =~ ^[0-9]+$ ]] || ts=10'
-mut "no set-environment timeout"             '  timeout --kill-after=1 "$ts" tmux' '  tmux'
+mut "no set-environment timeout"             '  if ! timeout --kill-after=1 "$ts" tmux' '  if ! tmux'
 mut "no || : (set -e stops the caller)"      '  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi' '  if [ "$rc" = 0 ]; then lane_session_key "$1"; fi'
 mut "9>&- removed from the helper's call (xreview r2 on dt#545, finding 2)" 'lane_session_key "$1" 9>&- || :; fi' 'lane_session_key "$1" || :; fi'
 # targeting and order
-mut "the target dropped"                     'set-environment -t "=$1" ANTHROPIC_API_KEY' 'set-environment ANTHROPIC_API_KEY'
-mut "the target not exact (no =)"            'set-environment -t "=$1" ANTHROPIC_API_KEY' 'set-environment -t "$1" ANTHROPIC_API_KEY'
-mut "called before new-session"              '  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi' '' \
+mut "the target dropped"                     'set-environment -t "=$1:" ANTHROPIC_API_KEY' 'set-environment ANTHROPIC_API_KEY'
+mut "the target not exact (no =)"            'set-environment -t "=$1:" ANTHROPIC_API_KEY' 'set-environment -t "$1" ANTHROPIC_API_KEY'
+mut "the target without the colon (a dotted name reads as session.pane)" 'set-environment -t "=$1:" ANTHROPIC_API_KEY' 'set-environment -t "=$1" ANTHROPIC_API_KEY'
+mut "the read-back never runs"               '  [ "${LANE_SESSION_KEY_READBACK:-}" = 1 ] || return 0' '  return 0'
+mut "called before new-session"             '  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi' '' \
                                              '  local cmd="bash -lc' '  lane_session_key "$1" || :
   local cmd="bash -lc'
 mut "called when new-session failed"         '  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi' '  lane_session_key "$1" || :'
