@@ -330,8 +330,8 @@ run "$S42" "$LQO" "$MARK"
 
 # 46-50. durations in a CHECK-FAIL line do not make it new (friction 12-19 09:53: the quota-resume warn line counts down every
 # run). Only [check-fail] lines: another source's age or countdown is still a new line (25 and 26 pin the [sweep] scope).
-QA='[check-fail] CHECK quota-resume warn · 21 panes read, 1 walled: lane-a (seat wall: tried 3 min ago, next try in 7 min) · every 2 min, owner Sen'
-QB='[check-fail] CHECK quota-resume warn · 21 panes read, 1 walled: lane-a (seat wall: tried 5 min ago, next try in 5 min) · every 2 min, owner Sen'
+QA='[check-fail] CHECK quota-resume warn · 21 panes read, 1 walled: lane-a (seat wall: tried 3 min ago, next try in 7 min) · every 2 min, owner lead'
+QB='[check-fail] CHECK quota-resume warn · 21 panes read, 1 walled: lane-a (seat wall: tried 5 min ago, next try in 5 min) · every 2 min, owner lead'
 S46="$T/s46"; mkdir -p "$S46"; M46='[agent-mail] marker 46'
 run "$S46" "$QA"; first=$(out)
 run "$S46" "$QB" "$M46"
