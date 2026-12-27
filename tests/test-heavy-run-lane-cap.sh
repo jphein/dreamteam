@@ -173,5 +173,12 @@ peak=$(sort -n "$T/conc" 2>/dev/null | tail -n 1)
 [ "$peak" = 1 ] && ok "...one at a time: at most 1 of the lane's jobs ran at once (cap 1, 4 free slots)" || bad "the lane cap did not hold: $peak of the lane's jobs ran at once (cap 1; starts saw: $(tr '\n' ' ' < "$T/conc"))"
 reset; unset HEAVY_RUN_LANE_CAP
 
+# 16. (#772 r1 row 2) the lane lock takes a free descriptor: a caller's fd 8 still reaches CMD with the cap on (the default, 2)
+rm -f "$T/fd8"
+bash "$S" --wait 20 --who lane1 -- bash -c 'echo via-fd8 >&8' 8> "$T/fd8" 2> "$T/err.16"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/fd8" 2>/dev/null)" = via-fd8 ] && ok "a caller's fd 8 reaches CMD with the lane cap on" \
+  || bad "the caller's fd 8 was lost with the lane cap on: rc $rc, file [$(cat "$T/fd8" 2>/dev/null)] $(tr '\n' '|' < "$T/err.16" | cut -c1-200)"
+rm -f "$T/err.16"
+
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]
