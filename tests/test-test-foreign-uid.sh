@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# scripts/test-foreign-uid/test-foreign-uid: the root tool that runs a fixed test job as nobody (65534) or root, for test
+# suites that need a second uid on a host. This suite needs no root and no sudo. It runs a COPY of the tool whose
+# CONSTANTS block names this test's lib dir (a copy of the tool's scripts), a setpriv and a pkill that log their argv,
+# this user as the owner a trusted file must have, and no root check. Covers:
+# - every verb's argument checks refuse (exit 2, one line) before anything runs;
+# - the trust check refuses a lib file or directory writable by others (exit 3);
+# - each verb runs its fixed program with the fixed argv: setpriv drops to 65534:65534, no groups, no new privileges;
+#   root jobs run without it; jobs start with an empty environment;
+# - post, send-exit and listen work end to end; hold tags its process and gives it its own session; release names
+#   only nobody's tagged processes;
+# - chown-test refuses every PATH it must not touch, and reaches fchown (EPERM for a non-root caller) for one it may;
+# - install.sh: a dry run changes nothing, --commit refuses without root, and --check reports a missing install.
+# FOREIGN_UID_TOOL runs these cases against another copy of the tool (the perturbation run).
+set -uo pipefail
+R="$(cd "$(dirname "$0")/.." && pwd)"; SRC="$R/scripts/test-foreign-uid"; TOOL_SRC="${FOREIGN_UID_TOOL:-$SRC/test-foreign-uid}"
+pass=0; fail=0
+ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
+bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+ME=$(id -u)
+# the base: a directory this user owns whose parents only root owns, so the trust check can pass in a copy
+base=""
+for b in "${XDG_RUNTIME_DIR:-}" "/run/user/$ME"; do [ -n "$b" ] && [ -d "$b" ] && [ "$(stat -c %u "$b")" = "$ME" ] && { base=$b; break; }; done
+[ -n "$base" ] || { echo "FAIL: no /run/user/$ME here: the trust check needs a base whose parents only root owns"; exit 1; }
+T=$(mktemp -d "$base/test-foreign-uid.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
+T=$(cd "$T" && pwd -P)
+SRV=""; HOLD=""; VT=""
+cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; rm -rf -- "$T"; }
+trap cleanup EXIT
+mkdir -p "$T/lib" "$T/bin" "$T/d"
+chmod 755 "$T/lib" "$T/bin"
+if [ ! -f "$TOOL_SRC" ]; then echo "FAIL: no tool at $TOOL_SRC"; exit 1; fi
+for f in post.cjs send-exit.cjs listen.cjs hold.sh chown-test.py; do cp "$SRC/$f" "$T/lib/$f" 2>/dev/null && chmod 644 "$T/lib/$f"; done
+cat > "$T/bin/setpriv" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> $T/setpriv.log
+/usr/bin/env > $T/setpriv.env
+while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+exec "\$@"
+EOF
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s/pkill.log\nexit 1\n' "$T" > "$T/bin/pkill"
+chmod 755 "$T/bin/setpriv" "$T/bin/pkill"
+# the copy: only the CONSTANTS block differs
+TOOL="$T/tool"
+sed -e '/^# CONSTANTS/,/^# END CONSTANTS/{' -e "s|^LIB=.*|LIB=$T/lib|" -e "s|^SETPRIV=.*|SETPRIV=$T/bin/setpriv|" \
+    -e "s|^PKILL=.*|PKILL=$T/bin/pkill|" -e "s|^OWNER_UID=.*|OWNER_UID=$ME|" -e 's|^NEED_ROOT=.*|NEED_ROOT=0|' -e '}' "$TOOL_SRC" > "$TOOL"
+chmod 755 "$TOOL"
+ndiff=$(diff "$TOOL_SRC" "$TOOL" | grep -c '^>')
+[ "$ndiff" = 5 ] && ok "the copy differs from the tool in the 5 CONSTANTS lines only" || bad "the copy differs in $ndiff lines, not 5"
+reset() { : > "$T/setpriv.log"; : > "$T/pkill.log"; rm -f "$T/setpriv.env"; }
+ran_nothing() { [ ! -s "$T/setpriv.log" ] && [ ! -s "$T/pkill.log" ]; }
+# refused <label> <message ERE> ARGS...: exit 2, the message, one line, nothing run
+refused() {
+  local label=$1 want=$2 out rc; shift 2; reset
+  out=$(env -u SUDO_UID SUDO_UID="${CALLER:-$ME}" "$TOOL" "$@" 2>&1); rc=$?
+  if [ "$rc" = 2 ] && grep -qE "^test-foreign-uid: refused: .*$want" <<<"$out" && [ "$(wc -l <<<"$out")" = 1 ] && ran_nothing; then ok "refused: $label"
+  else bad "refused: $label: rc=$rc out=$out setpriv=$(cat "$T/setpriv.log") pkill=$(cat "$T/pkill.log")"; fi
+}
+
+U=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0
+# --- argument checks
+refused "no verb" "no verb"
+refused "an unknown verb" "no verb 'exec'" exec /bin/sh
+refused "probe: another account" "nobody or root, not 'daemon'" probe daemon
+refused "probe: two accounts" "probe takes one account" probe nobody root
+refused "probe: no account" "probe takes one account" probe
+for p in 80 1023 65536 0 01024 abc "1024 " "" 99999 "4000;id" "-1"; do refused "post: port '$p'" "a port is 1024-65535" node nobody post "$p"; done
+refused "post: two ports" "post takes one port" node nobody post 4000 4001
+refused "node: another account" "nobody or root" node daemon post 4000
+refused "send-exit as root" "send-exit runs as nobody only" node root send-exit 4000
+refused "listen as root" "listen runs as nobody only" node root listen
+refused "listen with an argument" "listen takes no argument" node nobody listen 4000
+refused "node: an unknown job" "no node job 'exec'" node nobody exec 4000
+refused "node: a job that is a path" "no node job '../x'" node nobody ../x 4000
+refused "node: no job" "node takes an account and a job" node nobody
+for u in not-a-uuid "${U^^}" "$U-x" "${U:0:35}" "x$U" "$U
+"; do refused "hold: UUID '$(printf %q "$u")'" "a UUID is lower-case" hold nobody "$u" 5; done
+for s in 0 61 5x 05 -1 "" 100; do refused "hold: SECONDS '$s'" "SECONDS is 1-60" hold nobody "$U" "$s"; done
+refused "hold as root" "hold runs as nobody only" hold root "$U" 5
+refused "hold: too few" "hold takes nobody" hold nobody "$U"
+refused "release as root" "nobody's processes only" release root "$U"
+refused "release: a bad UUID" "a UUID is lower-case" release nobody 'lw-other.*'
+refused "release: too many" "release takes nobody and a UUID" release nobody "$U" extra
+: > "$T/d/f"
+refused "chown-test nobody with --mode" "chown-test is 'nobody PATH' or 'root PATH --mode 666'" chown-test nobody "$T/d/f" --mode 666
+refused "chown-test root without --mode" "chown-test root takes --mode 666" chown-test root "$T/d/f"
+refused "chown-test root --mode 644" "chown-test is" chown-test root "$T/d/f" --mode 644
+refused "chown-test root --mode 4666" "chown-test is" chown-test root "$T/d/f" --mode 4666
+refused "chown-test: another account" "nobody or root, not 'daemon'" chown-test daemon "$T/d/f"
+CALLER=0 refused "chown-test: SUDO_UID 0" "SUDO_UID" chown-test nobody "$T/d/f"
+CALLER=abc refused "chown-test: SUDO_UID not a number" "SUDO_UID" chown-test nobody "$T/d/f"
+reset; out=$(env -u SUDO_UID "$TOOL" chown-test nobody "$T/d/f" 2>&1); rc=$?
+[ "$rc" = 2 ] && grep -q 'SUDO_UID' <<<"$out" && ok "refused: chown-test with no SUDO_UID" || bad "no SUDO_UID: rc=$rc $out"
+refused "chown-test: a relative PATH" "PATH must be absolute" chown-test nobody d/f
+# --- PATH checks, inside chown-test.py
+ln -s "$T/d" "$T/dl"; ln -s "$T/d/f" "$T/d/fl"; : > "$T/d/h1"; ln "$T/d/h1" "$T/d/h2"; mkdir "$T/d/sub"
+refused "PATH outside the allowed roots" "PATH is not under" chown-test nobody /etc/passwd
+refused "PATH with a .. part" "empty, . or .. part" chown-test nobody "$T/d/../d/f"
+refused "PATH with a . part" "empty, . or .. part" chown-test nobody "$T/d/./f"
+refused "PATH with an empty part" "empty, . or .. part" chown-test nobody "$T//d/f"
+refused "PATH through a linked directory" "without following a link" chown-test nobody "$T/dl/f"
+refused "PATH that is a link" "without following a link" chown-test nobody "$T/d/fl"
+refused "PATH that is a directory" "not a regular file" chown-test nobody "$T/d/sub"
+refused "PATH with a second link" "more than one link" chown-test nobody "$T/d/h1"
+refused "PATH that is an allowed root itself" "PATH is not under" chown-test nobody "/run/user/$ME"
+refused "PATH that is missing" "without following a link" chown-test nobody "$T/d/none"
+CALLER=65534 refused "PATH under another uid's /run/user" "PATH is not under" chown-test nobody "$T/d/f"
+# a file this user owns in /var/tmp that another caller names
+VT=$(mktemp /var/tmp/test-foreign-uid.XXXXXX)
+CALLER=65534 refused "PATH: a file that is not the caller's" "not the caller's own file" chown-test nobody "$VT"
+# --- chown-test reaches fchown for a PATH it may change (a non-root caller then gets EPERM; nothing else runs)
+for p in "$T/d/f" "$VT"; do
+  reset; out=$(SUDO_UID=$ME "$TOOL" chown-test nobody "$p" 2>&1); rc=$?
+  [ "$rc" = 1 ] && grep -q '^test-foreign-uid: chown-test failed: Operation not permitted$' <<<"$out" && [ "$(stat -c %u "$p")" = "$ME" ] \
+    && ok "chown-test nobody ${p%%/test-foreign-uid*}/…: every check passes and it reaches fchown" || bad "chown-test nobody $p: rc=$rc $out"
+done
+m0=$(stat -c %a "$T/d/f"); reset; out=$(SUDO_UID=$ME "$TOOL" chown-test root "$T/d/f" --mode 666 2>&1); rc=$?
+[ "$rc" = 1 ] && grep -q 'chown-test failed: Operation not permitted' <<<"$out" && [ "$(stat -c %a "$T/d/f")" = "$m0" ] \
+  && ok "chown-test root --mode 666: reaches fchown, and the mode is not changed when the chown fails" || bad "chown-test root: rc=$rc $out mode $(stat -c %a "$T/d/f")"
+# --- probe
+reset; out=$("$TOOL" probe nobody 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$ME" ] && [ "$(cat "$T/setpriv.log")" = "--reuid=65534 --regid=65534 --clear-groups --no-new-privs -- /usr/bin/id -u" ] \
+  && ok "probe nobody: setpriv drops to 65534:65534, no groups, no new privileges, then /usr/bin/id -u" || bad "probe nobody: rc=$rc out=$out log=$(cat "$T/setpriv.log")"
+grep -vE '^PWD=/$' "$T/setpriv.env" > "$T/env.rest"
+[ ! -s "$T/env.rest" ] && grep -qx 'PWD=/' "$T/setpriv.env" && ok "a job starts in / with an empty environment" || bad "environment: $(tr '\n' ' ' < "$T/setpriv.env")"
+reset; out=$(FOREIGN_UID_MARK=x "$TOOL" probe root 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$ME" ] && ran_nothing && ok "probe root: /usr/bin/id -u with no setpriv" || bad "probe root: rc=$rc out=$out"
+# --- node jobs, end to end against a local server that records each body
+node -e 'const s=require("http").createServer((q,r)=>{let b="";q.on("data",c=>b+=c);q.on("end",()=>{require("fs").appendFileSync(process.argv[1],b+"\n");r.writeHead(200);r.end("{}")})});s.listen(0,"127.0.0.1",()=>require("fs").writeFileSync(process.argv[2],String(s.address().port)))' "$T/bodies" "$T/port" &
+SRV=$!
+for _ in $(seq 1 100); do [ -s "$T/port" ] && break; sleep 0.05; done
+P=$(cat "$T/port" 2>/dev/null)
+BODY='{"model":"claude-opus-5","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}'
+reset; : > "$T/bodies"; out=$("$TOOL" node nobody post "$P" 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$out" = 200 ] && [ "$(cat "$T/bodies")" = "$BODY" ] && [ "$(cat "$T/setpriv.log")" = "--reuid=65534 --regid=65534 --clear-groups --no-new-privs -- /usr/bin/node $T/lib/post.cjs $P" ] \
+  && ok "node nobody post: the fixed body arrives; setpriv runs node on the lib's post.cjs" || bad "post: rc=$rc out=$out body=$(cat "$T/bodies") log=$(cat "$T/setpriv.log")"
+reset; : > "$T/bodies"; out=$("$TOOL" node root post "$P" 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$out" = 200 ] && [ "$(cat "$T/bodies")" = "$BODY" ] && ran_nothing && ok "node root post: no setpriv" || bad "root post: rc=$rc out=$out"
+reset; : > "$T/bodies"; out=$("$TOOL" node nobody send-exit "$P" 2>&1); rc=$?
+for _ in $(seq 1 50); do [ -s "$T/bodies" ] && break; sleep 0.05; done
+[ "$rc" = 0 ] && [ "$out" = sent ] && [ "$(cat "$T/bodies")" = "$BODY" ] && ok "node nobody send-exit: sent, and the request arrives after it exits" || bad "send-exit: rc=$rc out=$out body=$(cat "$T/bodies")"
+reset; "$TOOL" node nobody listen > "$T/listen.out" 2>&1 & LP=$!
+for _ in $(seq 1 100); do grep -q '^PORT ' "$T/listen.out" && break; sleep 0.05; done
+LPORT=$(sed -n 's/^PORT //p' "$T/listen.out")
+curl -s --noproxy '*' -o /dev/null -H 'x-api-key: k-test' "http://127.0.0.1:$LPORT/x" 2>/dev/null
+kill -TERM "$LP" 2>/dev/null; wait "$LP" 2>/dev/null
+grep -qx 'SEEN k-test -' "$T/listen.out" && grep -q " -- /usr/bin/node $T/lib/listen.cjs\$" "$T/setpriv.log" && ok "node nobody listen: PORT, then the key it was sent; ends on SIGTERM" || bad "listen: $(tr '\n' ' ' < "$T/listen.out")"
+# --- hold and release
+reset; "$TOOL" hold nobody "$U" 3 > /dev/null 2>&1 < /dev/null & HOLD=$!
+hp=""; for _ in $(seq 1 60); do
+  for c in /proc/[0-9]*/cmdline; do tr '\0' ' ' < "$c" 2>/dev/null | grep -q "^/usr/bin/bash $T/lib/hold.sh lw-other --resume=$U 3 \$" && { hp=${c#/proc/}; hp=${hp%/cmdline}; break; }; done
+  [ -n "$hp" ] && break; sleep 0.05
+done
+[ -n "$hp" ] && [ "$(ps -o sid= -p "$hp" | tr -d ' ')" = "$hp" ] && grep -q " -- /usr/bin/setsid /usr/bin/bash $T/lib/hold.sh lw-other --resume=$U 3\$" "$T/setpriv.log" \
+  && ok "hold: a process tagged 'lw-other --resume=<uuid>', leading its own session, run from the lib's hold.sh" || bad "hold: pid=$hp log=$(cat "$T/setpriv.log")"
+wait "$HOLD" 2>/dev/null; HOLD=""
+[ -n "$hp" ] && [ ! -e "/proc/$hp" ] && ok "hold: the process ends after SECONDS" || bad "hold: $hp still there"
+reset; "$TOOL" release nobody "$U" > /dev/null 2>&1; rc=$?
+[ "$(cat "$T/pkill.log")" = "-u 65534 -f -- lw-other --resume=$U" ] && [ "$rc" = 1 ] && [ ! -s "$T/setpriv.log" ] \
+  && ok "release: pkill -u 65534 -f on the exact tag only; its exit status is the tool's" || bad "release: rc=$rc log=$(cat "$T/pkill.log")"
+# --- the trust check
+chmod 666 "$T/lib/post.cjs"; reset; out=$("$TOOL" node nobody post "$P" 2>&1); rc=$?; chmod 644 "$T/lib/post.cjs"
+[ "$rc" = 3 ] && grep -q "not trusted: $T/lib/post.cjs is writable by group or others (mode 666)" <<<"$out" && ran_nothing && ok "trust: a lib script others can write is refused (3)" || bad "trust file: rc=$rc $out"
+chmod 777 "$T/lib"; reset; out=$("$TOOL" hold nobody "$U" 1 2>&1); rc=$?; chmod 755 "$T/lib"
+[ "$rc" = 3 ] && grep -q "not trusted: $T/lib is writable by group or others" <<<"$out" && ran_nothing && ok "trust: a lib directory others can write is refused (3)" || bad "trust dir: rc=$rc $out"
+mv "$T/lib/listen.cjs" "$T/listen.away"; reset; out=$("$TOOL" node nobody listen 2>&1); rc=$?; mv "$T/listen.away" "$T/lib/listen.cjs"
+[ "$rc" = 3 ] && grep -q "listen.cjs is missing" <<<"$out" && ran_nothing && ok "trust: a missing lib script is refused (3)" || bad "trust missing: rc=$rc $out"
+sed -e "s|^LIB=.*|LIB=$T/bin|" "$TOOL" > "$T/tool2"; chmod 755 "$T/tool2"; cp "$T/lib/post.cjs" "$T/bin/post.cjs"; chmod 666 "$T/bin/post.cjs"
+reset; out=$("$T/tool2" node root post "$P" 2>&1); rc=$?
+[ "$rc" = 3 ] && grep -q 'writable by group or others' <<<"$out" && ok "trust: checked for root jobs too" || bad "trust root: rc=$rc $out"
+sed -e 's|^OWNER_UID=.*|OWNER_UID=0|' "$TOOL" > "$T/tool3"; chmod 755 "$T/tool3"
+reset; out=$("$T/tool3" node nobody post "$P" 2>&1); rc=$?
+[ "$rc" = 3 ] && grep -q "is owned by uid $ME, not root" <<<"$out" && ran_nothing && ok "trust: a file not owned by root is refused (3)" || bad "trust owner: rc=$rc $out"
+# --- not root
+sed -e 's|^NEED_ROOT=.*|NEED_ROOT=1|' "$TOOL" > "$T/tool4"; chmod 755 "$T/tool4"
+reset; out=$("$T/tool4" probe nobody 2>&1); rc=$?
+[ "$ME" != 0 ] && [ "$rc" = 2 ] && grep -q 'run it as root, through sudo' <<<"$out" && ran_nothing && ok "the tool refuses to run when it is not root" || bad "not root: rc=$rc $out"
+# --- install.sh (any user: no change to the system)
+out=$(bash "$SRC/install.sh" 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q '^dry run: --commit' <<<"$out" && [ "$(grep -c '^[0-9a-f]\{64\}  ' <<<"$out")" = 6 ] && ok "install.sh: a dry run lists the 6 files' sha256 and installs nothing" || bad "install dry: rc=$rc $out"
+if [ "$ME" != 0 ]; then out=$(bash "$SRC/install.sh" --commit 2>&1); rc=$?
+  [ "$rc" = 2 ] && grep -q 'runs as root' <<<"$out" && ok "install.sh --commit refuses without root" || bad "install commit: rc=$rc $out"; fi
+if [ ! -e /usr/local/sbin/test-foreign-uid ]; then out=$(bash "$SRC/install.sh" --check 2>&1); rc=$?
+  [ "$rc" = 1 ] && grep -q 'differs from this directory' <<<"$out" && ok "install.sh --check: a missing install is a difference" || bad "install check: rc=$rc $out"; fi
+out=$(bash "$SRC/install.sh" --bogus 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "install.sh: an unknown option is refused" || bad "install bogus: rc=$rc"
+# --- the installed tool reads nothing from the caller's environment
+grep -qE '^#!/usr/bin/bash -p$' "$TOOL_SRC" && ok "the tool runs under bash -p (no BASH_ENV, ENV or exported functions)" || bad "shebang: $(head -1 "$TOOL_SRC")"
+echo "test-foreign-uid: $pass passed, $fail failed"
+[ "$fail" = 0 ]
