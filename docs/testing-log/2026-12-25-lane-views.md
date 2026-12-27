@@ -51,3 +51,29 @@ The real probe text was run locally, with `bash -c` in place of ssh and only rea
 
 - No window was opened on a desktop: no real terminal, no real ssh to a lane host.
 - Two runs started within the same second could both pass the 30 s check.
+
+## Round 2 (2026-12-26): attach to the lane, no grouped session
+
+Round 1 was DO-NOT-MERGE at e080006c. A real-tmux probe on private sockets confirmed four findings:
+
+1. The grouped `view-<lane>` session renamed the lane, as its own pane sees it (`#S` = `view-alpha`). This held while the view was open and after it closed.
+2. Killing the lane's session left its windows linked to `view-alpha`, an orphan lane.
+3. The header said the view has its own size; it does not.
+4. A host without the registry script read as "no lanes", with rc 0.
+
+The fix:
+
+- The window runs `tmux attach-session -t =<lane>`, a client on the lane's own session.
+- "Already open" is read from `list-clients` on the lane.
+- The probe sets `pipefail` and checks that the registry exists first, so a missing or failing registry is exit 3.
+- The header now says the lane's size follows the attached clients.
+
+`tests/test-lane-views.sh` cases 10-13 run the real probe text and the real window command against real tmux (3.6) on two private sockets. A second tmux server's pane stands in for the terminal's pty. The red at 2461fee2 is 28 checks, 10 FAIL; the head is 28/0 (three runs).
+
+The perturb runner trades the grouped-session mutant for three r2 mutants: grouped again, already-open read from a view session, and the probe without pipefail.
+
+Still not covered:
+
+- A real desktop terminal or real ssh.
+- Findings 5 (a missing terminal binary reports "opened") and 6 (a dotted lane name is renamed by tmux) are left as rows.
+- Removing the probe's registry check alone survives, because pipefail also catches a missing registry.

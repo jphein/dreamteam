@@ -34,7 +34,9 @@ echo "baseline: $(tail -1 "$r/base.log")"
 mutant "probe without ControlMaster=no" '-o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none "$h" "$probe"' '-o ConnectTimeout=10 "$h" "$probe"'
 mutant "probe without BatchMode" '"$SSH" -o BatchMode=yes -o ConnectTimeout=10' '"$SSH" -o ConnectTimeout=10'
 mutant "window ssh without ControlMaster=no" 'cmd=(ssh -t -o ControlMaster=no -o ControlPath=none "$h"' 'cmd=(ssh -t "$h"'
-mutant "view not grouped with the lane" ' -s view-$name -t =$name")' ' -s view-$name")'
+mutant "the view is a grouped session again (r2 finding 1)" 'tmux attach-session -t =$name")' 'tmux new-session -A -s view-$name -t =$name")'
+mutant "already-open read from a view session (r2)" 'list-clients -t "=$name"' 'list-clients -t "=view-$name"'
+mutant "the probe without pipefail (r2 finding 4)" "probe='set -o pipefail" "probe=':"
 mutant "TERM not from the probe" '"TERM=$term tmux' '"TERM=xterm-ghostty tmux'
 mutant "a viewed lane opens again" 'if [ "$viewed" = yes ]; then' 'if false; then'
 mutant "a parked lane opens" 'if [ "$parked" = yes ]; then' 'if false; then'
