@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# dreamteam — CHECK model-default: does every fleet host's ~/.claude/settings.json set `.model` to the fleet default?
+# dreamteam — CHECK model-default: does every fleet host's ~/.claude/settings.json set `.model` to the fleet default, and
+# does every lane registered on THIS host run on it (section "THE LANES" below)?
 # (friction row b64488d.) READ-ONLY: nothing is written but the CHECK line; each host's settings file is only read.
 #
 # THE DEFAULT, from ONE constant (EXPECTED_DEFAULT below): docs/MODEL-POLICY.md, section "Fleet default" (the model a
@@ -109,12 +110,38 @@ for h in $HOSTS; do
   esac
 done
 
+# THE LANES (JP 2026-12-26 17:45 "agents are not sonnet anymore, just use sonnet for very discrete tasks";
+# docs/MODEL-POLICY.md "Lane default"): every registered, UNPARKED lane of THIS host (lane-registry.sh list: its model is
+# what the lane was last started with, refreshed by its SessionStart hook) runs on the default. Per lane:
+#   ok     the default (or the default with a context suffix, e.g. claude-opus-5-5[1m])
+#   fail   Sonnet or Haiku: those are for one bounded mechanical item under an Opus lead, never for a lane
+#   warn   a step UP (any other model: a row may name one, so it is not a divergence, but it is not the default either),
+#          or no model recorded (unjudged is not ok)
+# A parked lane runs nothing and is not judged; a record for another host is that host's (list skips it). A registry
+# that cannot be read is warn. Seams: DREAMTEAM_LANE_REGISTRY, DREAMTEAM_PARKED_LANES, DREAMTEAM_CHECK_HOST (the registry's).
+lok=0; ln=0
+if lst=$(bash "$ROOT/scripts/lane-registry.sh" list 2>/dev/null); then
+  while IFS=$'\t' read -r n _h p _s _c m; do
+    [ -n "$n" ] && [ "$p" != yes ] || continue
+    ln=$((ln + 1))
+    case "$m" in
+      "$EXPECT"|"$EXPECT"\[*) lok=$((lok + 1)) ;;
+      -|"")                bad+=("lane $n no model recorded"); [ "$st" = fail ] || st=warn ;;
+      *sonnet*|*haiku*)    bad+=("lane $n $m"); st=fail ;;
+      *)                   bad+=("lane $n $m (above the default: a step up belongs on its row)"); [ "$st" = fail ] || st=warn ;;
+    esac
+  done <<<"$lst"
+else
+  bad+=("the lane registry could not be read"); [ "$st" = fail ] || st=warn
+fi
+
 join() { local sep="$1" out="" x; shift; for x in "$@"; do out+="${out:+$sep}$x"; done; printf '%s' "$out"; }
+lanes_fact=""; [ "$ln" -eq 0 ] || lanes_fact="; $lok of $ln lanes ok"
 if [ "$st" = ok ] && [ "$okn" -gt 0 ]; then
-  fact="$okn hosts on $EXPECT ($(join ', ' "${oks[@]}"))"
+  fact="$okn hosts on $EXPECT ($(join ', ' "${oks[@]}"))"; [ "$ln" -eq 0 ] || fact+="; $ln lanes on $EXPECT"
 elif [ "$st" = ok ]; then
   st=warn; fact="no host to check (the host list is empty)"
 else
-  fact="$(join '; ' "${bad[@]}"); $okn ok, expected $EXPECT"
+  fact="$(join '; ' "${bad[@]}"); $okn ok, expected $EXPECT$lanes_fact"
 fi
 check_line "$NAME" "$st" "$fact" "$OWNER"

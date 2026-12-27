@@ -1,9 +1,16 @@
-# Model policy — the cheapest model that fits the job
+# Model policy: every lane on Opus; Sonnet and Haiku only for one bounded mechanical item
 
-JP, Sun 2026-12-06 17:3x: "the lead (Sen) should use mythos but we should use whichever model makes sense for
-cost on the other lanes: haiku, sonnet, opus, fable". Supersedes "Opus at max effort by default" (2026-07-01 /
-2026-11-12). Why: every seat's weekly pool drains to zero and the pool is cost-weighted — a Mythos 5.1 turn costs it
-2.5× an Opus 5.5 turn, Fable 5.2 2×, Sonnet 5.5 half, Haiku 5.5 a fortieth (API list, 2026-11-03 table).
+JP, Sat 2026-12-26 17:45 (relayed by the lead): "agents are not sonnet anymore, just use sonnet for very discrete
+tasks". This supersedes the cheapest-model-per-lane policy of 2026-12-06 ("the lead (Sen) should use mythos but we should
+use whichever model makes sense for cost on the other lanes"). The lead stays on Mythos.
+
+The rule:
+- Every lane runs `claude-opus-5-5`.
+- Sonnet or Haiku runs only as a subagent doing ONE bounded mechanical item (a sweep, a count, a format check) under an
+  Opus lead.
+- Sonnet or Haiku never runs a lane, and never runs anything that owns a row.
+
+The price table below still says what each turn costs the pool.
 
 ## List price per MTok (in / out) the pool is weighted by
 
@@ -15,27 +22,24 @@ cost on the other lanes: haiku, sonnet, opus, fable". Supersedes "Opus at max ef
 | Fable 5.2 | `claude-fable-5-2` | 8 | 40 | 2 |
 | Fable 5.1 / Mythos 5.1 | `claude-fable-5-1` / `claude-mythos-5-1` | 10 | 50 | 2.5 |
 
-## Per-lane assignment (from Mon 2026-12-08 08:1x, at each lane's relaunch)
+## Lane default
 
-| lane | host | job | model | reason |
+`claude-opus-5-5` is every lane's model: `LANE_MODEL_DEFAULT` in `scripts/lane-launch.sh`, used when a launch names no
+`--model`, recorded in the lane registry and kept by `lane-relaunch.sh`.
+
+| who | host | job | model | reason |
 |---|---|---|---|---|
-| Sen (lead, spire) | familiar | routing, rulings, JP-facing | Mythos 5.1 | JP's word 12-06 |
-| money | familiar | bookkeeping, credits, drafts | Sonnet 5.5 | text + arithmetic over records; judgment calls go to Sen |
-| techempower | familiar | admin docs, forms, drafts, site | Sonnet 5.5 | templated writing, reviewed by the lane's gates |
-| luna-deadlines | familiar | deadlines, cards, filings | Sonnet 5.5 | tracking and drafting |
-| nebula-management | serialhub | research, docs, audits | Sonnet 5.5 | reading and synthesis; a hard multi-source row may name Fable on the row |
-| Squire (web agent) | katana | browser driving in JP's Brave | Opus 5.5 | JP 2026-12-08 09:4x "squire should be opus": his-hands pages, no misreads; Sonnet tried 12-08 09:35–09:4x |
-| plan-62 | familiar | plan site code, CHECKs, UI | Opus 5.5 | code JP sees daily; the visual gate |
-| realmwatch | familiar | infra, deploys, fleet checks | Opus 5.5 | deployed infrastructure |
-| ubox0 | familiar | host/infra | Opus 5.5 | deployed infrastructure |
-| morpheus-palace | familiar | palace daemon, postgres | Opus 5.5 | data + migrations |
-| morpheus-raven | serialhub | raven bus (Go, NATS) | Opus 5.5 | cross-host messaging code |
-| subagents: sweeps, counts, format checks | any | mechanical | Haiku 5.5 | `MODEL-REASON:` line required by `agent-model-guard.sh` |
-| subagents: review / xreview second reads | any | judgment | inherit (lane's model) | — |
+| Sen (lead, spire) | familiar | routing, rulings, JP-facing | Mythos 5.1 | JP's word 12-06; `scripts/lead-launch.sh` (below) |
+| every lane: money, techempower, luna-deadlines, nebula-management, Squire, plan-62, realmwatch, ubox0, morpheus-*, teamclaude, ha, ... | its own | owns rows | Opus 5.5 | JP 2026-12-26 17:45 |
+| a subagent doing ONE bounded mechanical item (a sweep, a count, a format check) under an Opus lead | any | mechanical | Sonnet 5.5 or Haiku 5.5 | `MODEL-REASON:` first line names the item (`agent-model-guard.sh`) |
+| subagents: review, second reads, anything that owns a row | any | judgment | inherit (the lane's Opus) | no explicit model |
 
-A lane may ask Sen for a step up for one row (write it on the row); Fable is never a default. Any explicit `model` on a
-subagent needs `MODEL-REASON:` as the prompt's first line (hook `~/.claude/hooks/agent-model-guard.sh`, test
-`~/.claude/tests/test-agent-model-guard.sh`).
+A row may ask Sen for a step UP (Fable) for that row only, written on the row; Fable is never a default. A step DOWN to
+Sonnet or Haiku is never a lane's model. CHECK model-default (`scripts/model-default-check.sh`, hourly) reads the lane
+registry: a registered, unparked lane on Sonnet or Haiku is a fail, a step up or a lane with no model recorded is a warn.
+Any explicit `model` on a subagent needs `MODEL-REASON:` as the prompt's first line (hook
+`~/.claude/hooks/agent-model-guard.sh`, test `~/.claude/tests/test-agent-model-guard.sh`; that hook still carries the
+12-06 wording: a friction row tracks bringing it to this policy).
 
 ## Fleet default
 

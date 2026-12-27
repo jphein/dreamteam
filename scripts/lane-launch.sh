@@ -11,7 +11,8 @@
 #   --cwd      the directory its Claude Code runs in (must exist)
 #   --sid      resume this Claude Code session; without it a NEW session is started, and its id reaches the record
 #              through the SessionStart hook (`lane-registry.sh record --hook` refreshes a registered lane)
-#   --model    passed to claude as --model
+#   --model    passed to claude as --model; without it the lane starts on LANE_MODEL_DEFAULT (claude-opus-5-5, below):
+#              every lane runs Opus by default (docs/MODEL-POLICY.md "Lane default", JP 2026-12-26 17:45)
 #   --brief    one line typed into the lane once its prompt is there (C-u, the text, a 2 s pause, Enter, the input
 #              box read back); without it nothing is typed
 #
@@ -21,7 +22,8 @@
 # session id (when one was given) and the pane (session:window.pane) added to the record; the brief. Registered
 # before it is started, so the new lane's SessionStart hook always finds a record to write its session id into,
 # and a lane whose brief did not land is still registered. When tmux cannot start the session the registry is
-# put back as it was. A launch without --sid or --model CLEARS those fields of an older record.
+# put back as it was. A launch without --sid CLEARS that field of an older record; one without --model records (and
+# starts with) the lane default, never an older record's model.
 # Refused, nothing started: a tmux session of that name already exists (running or not: never a second one, never
 # someone's shell taken over) · a record of that name for another host · a --sid that is not a session started in
 # --cwd (see resumable in the lib) · a registry dir that is not trusted.
@@ -43,6 +45,7 @@ PANE_PLAIN="${DREAMTEAM_PANE_PLAIN:-$ROOT/scripts/lib/pane_plain.py}"
 READY_S="${LANE_RELAUNCH_READY_S:-90}"; PAUSE_S="${LANE_RELAUNCH_PAUSE_S:-2}"; STEP_S="${LANE_RELAUNCH_STEP_S:-1}"
 LOCK_WAIT_S="${LANE_LAUNCH_LOCK_WAIT_S:-30}"
 LEAD="${DREAMTEAM_LEAD_SESSION:-spire}"
+LANE_MODEL_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Lane default"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 fail() { echo "lane-launch: $1" >&2; exit "${2:-1}"; }
 . "$ROOT/scripts/lib/lane-launch-lib.sh" || fail "no lane-launch-lib.sh beside this script"
@@ -61,6 +64,7 @@ while [ "$#" -gt 0 ]; do
   esac; shift 2
 done
 [ -n "$cwd" ] || fail "--cwd is needed" 22
+[ -n "$model" ] || model="$LANE_MODEL_DEFAULT"
 [[ "$ENVF" =~ ^/[A-Za-z0-9_./-]+$ ]] || fail "the env file path is not plain" 22
 [[ "$READY_S" =~ ^[0-9]+$ ]] && [[ "$PAUSE_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$STEP_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$LOCK_WAIT_S" =~ ^[0-9]+$ ]] || fail "the wait settings must be numbers" 22
 
