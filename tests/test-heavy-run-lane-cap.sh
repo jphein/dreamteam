@@ -157,6 +157,16 @@ waitfor "[ -e '$T/st.2' ] || [ -e '$T/st.5' ]" && [ -e "$T/st.2" ] && [ ! -e "$T
   && ok "one unit each, both waiting: the freed slot goes to the first in line, not left idle" \
   || bad "equal lanes: st.2 $([ -e "$T/st.2" ] && echo yes || echo no), st.5 $([ -e "$T/st.5" ] && echo yes || echo no)"
 reset
+# 13b. the same rule from the other side, in the order case 13 cannot see: the other lane's second job is ALREADY waiting for a
+#      slot (one unit running, like lane1) when lane1's second arrives. lane1 does not step aside for an equal lane: its job waits
+#      in line for a slot like any other and never says "lane cap" (a "<=" in lane_behind would hold it here)
+WHO=x J 91; J 1; WHO=other J 4; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ] && [ -e '$T/st.4' ]"
+WHO=other J 5; waitfor "grep -q 'waiting up to' '$T/err.5' 2>/dev/null"
+J 2
+waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null" && ! grep -q 'lane cap' "$T/err.2" \
+  && ok "one unit each, the other lane already waiting: lane1's second waits in line for a slot, no lane cap" \
+  || bad "equal lanes, other first: err.2 says: $(tr '\n' ' ' < "$T/err.2" | cut -c1-200)"
+reset
 export HEAVY_RUN_SLOTS=4
 
 # 15. (incident 2026-12-26 20:0x) the cap check and the slot take are ONE step for a lane: N submits of one lane at cap 1, started
