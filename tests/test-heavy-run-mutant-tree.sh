@@ -124,6 +124,27 @@ H --mutant-tree mt -- bash job-tool.sh 2> e.5; rc=$?
 [ "$rc" = 0 ] && [ -e ran ] && ok "a job script naming /usr/bin/env, /dev/null and /dev/fd/2 is admitted" || bad "tool paths: rc $rc $(tr '\n' '|' < e.5)"
 reset
 
+# 5b. the tools under the real HOME are on PATH, never names a job may write: the job may not name them, and mise's global
+# config is the tree's own copy (768 r1 row 2: a write through ~/.local/bin, or `mise use -g`, changed the shared tools)
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/mise/shims" "$HOME/.cargo/bin" "$HOME/.config/mise"
+for tp in .local/bin/p3 .local/share/mise/shims/p4 .cargo/bin/p5; do
+  printf '# a mutant run\necho mutant > ran\necho esc > %s/%s\n' "$HOME" "$tp" > job-rh.sh
+  refuse "a job naming the real HOME's $tp" "outside the ticket dir: $HOME/$tp" --mutant-tree mt -- bash job-rh.sh
+  [ ! -e "$HOME/$tp" ] && ok "...and nothing was written to $tp" || bad "the job wrote $HOME/$tp"
+done
+printf '[tools]\n# real-global-marker\n' > "$HOME/.config/mise/config.toml"
+cat > job-mise.sh <<'EOF'
+# a mutant run
+env > env.out
+cat "$MISE_CONFIG_DIR/config.toml" > mise.seen
+echo '# changed by the job' >> "$MISE_CONFIG_DIR/config.toml"
+EOF
+H --mutant-tree mt -- bash job-mise.sh 2> e.5b; rc=$?
+x=$(envv MISE_CONFIG_DIR); case $x in "$mt"/*) ok "MISE_CONFIG_DIR is inside the tree" ;; *) bad "MISE_CONFIG_DIR outside the tree: '$x' (rc $rc)" ;; esac
+grep -q 'real-global-marker' mise.seen 2>/dev/null && ok "...holding a copy of the real global mise config (tools still resolve)" || bad "the tree's mise config is not a copy of the real one"
+[ "$(cat "$HOME/.config/mise/config.toml")" = "$(printf '[tools]\n# real-global-marker')" ] && ok "a write to the job's mise config never reaches the real one" || bad "the job changed the real global mise config"
+rm -f mise.seen; reset
+
 # 6. one ticket per tree: a second ticket naming the tree the first holds is refused
 printf '# a mutant run\necho mutant > ran\nwhile [ ! -e rel ]; do sleep 0.1; done\n' > job-hold.sh
 rm -f rel; H --mutant-tree mt -- bash job-hold.sh 2> e.6a & BGS+=($!)
