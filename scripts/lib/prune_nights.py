@@ -28,7 +28,8 @@ Which clones. Inside a prunable night EVERY entry is judged the same way, whatev
 left by an interrupted run earns nothing; its set-aside record, a PLAIN FILE `<that name>.home`, is not an entry,
 while a directory or anything else with a record-shaped name is judged like any other entry; a record whose directory
 is gone, left by a run that died between writing it and the rename aside, is removed and listed under
-"records_removed"). It is selected (moved to quarantine) only when ALL of this holds:
+"records_removed"; one whose removal fails stays and is listed under "records_kept" with the reason, dreamteam#589).
+It is selected (moved to quarantine) only when ALL of this holds:
   1. It is a real directory (a symlink is never followed and never removed) with a plain `.git` directory whose
      storage is its own: `objects` and `refs` are real directories, `HEAD` and `config` are plain files, and there
      is no `commondir`, `objects/info/alternates` or `modules`. Linked worktrees (`.git/worktrees`) are allowed
