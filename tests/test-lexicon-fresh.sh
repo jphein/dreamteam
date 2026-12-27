@@ -126,5 +126,39 @@ chk "TERM mid-build: no lexicon.new.* left" '[ "$(find "$T/bin" -name "lexicon.n
 : > "$T/bin/lexicon.new.AbC123"; run
 chk "a stale lexicon.new.* from a harder kill is removed by the next pass" '[ ! -e "$T/bin/lexicon.new.AbC123" ] && line | grep -q "ok · rebuilt"'
 
+# 16 the user timer's PATH has no ~/.local/bin (two lane hosts 12-27: "no go toolchain" with mise there): mise in
+# ~/.local/bin is still asked for go. PATH is a copy of /usr/bin and /bin without go or mise, so a real toolchain
+# on the gate host cannot answer instead.
+fresh; mkdir -p "$T/home/.local/bin" "$T/pbin"
+for f in /usr/bin/* /bin/*; do case ${f##*/} in go|gofmt|mise) ;; *) [ -e "$T/pbin/${f##*/}" ] || ln -s "$f" "$T/pbin/${f##*/}" ;; esac; done
+printf '#!/usr/bin/env bash\n[ "$1 $2" = "which go" ] && { echo %s; exit 0; }; exit 1\n' "$T/go" > "$T/home/.local/bin/mise"; chmod +x "$T/home/.local/bin/mise"
+env -u LEXICON_GO -u NEW_SCHEMA_RC HOME="$T/home" PATH="$T/pbin" XDG_CONFIG_HOME="$T/nocfg" LEXICON_SRC="$T/src" LEXICON_BIN="$T/bin/lexicon" \
+  XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=testhost FAKE_CALLS="$T/calls" \
+  bash "$S" > "$T/out" 2>&1; rc=$?
+chk "timer PATH without ~/.local/bin: ~/.local/bin/mise's go builds" '[ $rc = 0 ] && [ "$(builds)" = 1 ] && line | grep -q "ok · rebuilt (no binary)"'
+mv "$T/home/.local/bin/mise" "$T/home/.local/bin/mise.off"; fresh
+env -u LEXICON_GO -u NEW_SCHEMA_RC HOME="$T/home" PATH="$T/pbin" XDG_CONFIG_HOME="$T/nocfg" LEXICON_SRC="$T/src" LEXICON_BIN="$T/bin/lexicon" \
+  XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=testhost FAKE_CALLS="$T/calls" \
+  bash "$S" > "$T/out" 2>&1; rc=$?
+[ -x /usr/local/go/bin/go ] || [ -x /snap/bin/go ] || chk "control: no go, no mise anywhere: no go toolchain" '[ $rc = 0 ] && [ "$(builds)" = 0 ] && line | grep -q "fail · no binary; no go toolchain"'
+
+# 17 no ~/Projects source: a plain clone at ~/srv/wt/lexicon.realm.watch is pulled (fast-forward) and built
+gq() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=t -c user.email=t "$@"; }
+runh() { env -u LEXICON_SRC -u NEW_SCHEMA_RC HOME="$1" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$T/nocfg" LEXICON_BIN="$T/bin/lexicon" LEXICON_GO="$T/go" \
+  XDG_STATE_HOME="$T/state" DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=testhost FAKE_CALLS="$T/calls" bash "$S" > "$T/out" 2>&1; }
+H=$T/h17; fresh; rm -rf "$H" "$T/up" "$T/origin.git"; mkdir -p "$H/srv/wt"
+cp -r "$T/src" "$T/up"; gq -C "$T/up" init -q -b main && gq -C "$T/up" add -A && gq -C "$T/up" commit -q -m one
+gq clone -q --bare "$T/up" "$T/origin.git"; gq clone -q "$T/origin.git" "$H/srv/wt/lexicon.realm.watch"
+printf 'package main\nfunc main() { _ = 17 }\n' > "$T/up/go/cmd/lexicon/main.go"; gq -C "$T/up" commit -q -am two; gq -C "$T/up" push -q "$T/origin.git" main
+runh "$H"; rc=$?
+chk "clone source: pulled to origin's head, built, ok line" '[ $rc = 0 ] && grep -q "_ = 17" "$H/srv/wt/lexicon.realm.watch/go/cmd/lexicon/main.go" && [ "$(builds)" = 1 ] && line | grep -q "ok · rebuilt (no binary)"'
+# 18 the clone's pull fails: built from what it holds, the line is warn and says so
+fresh; gq -C "$H/srv/wt/lexicon.realm.watch" remote set-url origin "$T/no-such-origin.git"; runh "$H"; rc=$?
+chk "clone pull fails: warn line names it, binary built" '[ $rc = 0 ] && [ -x "$T/bin/lexicon" ] && line | grep -q "warn · rebuilt (no binary) at [0-9a-f]*, schema ok, validate ok; the clone.s pull failed (rc [0-9]*), built from what it holds"'
+# 19 a synced ~/Projects source wins over the clone, and the clone is never pulled
+fresh; gq -C "$H/srv/wt/lexicon.realm.watch" remote set-url origin "$T/origin.git"; gq -C "$H/srv/wt/lexicon.realm.watch" reset -q --hard HEAD~1
+mkdir -p "$H/Projects"; cp -r "$T/src" "$H/Projects/lexicon.realm.watch"; runh "$H"; rc=$?
+chk "a ~/Projects source wins; the clone is not pulled" '[ $rc = 0 ] && line | grep -q "ok · rebuilt (no binary)" && ! grep -q "_ = 17" "$H/srv/wt/lexicon.realm.watch/go/cmd/lexicon/main.go" && grep -q "$H/Projects/lexicon.realm.watch/go " "$T/calls"'
+
 echo "$pass ok, $fail fail"
 [ "$fail" = 0 ]
