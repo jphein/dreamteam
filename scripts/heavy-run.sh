@@ -105,6 +105,14 @@
 #   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
+# - SHARD (Flow a923bd22, Sen 2026-12-27 03:59 (c): push-target-guard's ~301 mutants at ~64 s each are ~5.4 h, far past
+#   the 900 s --small cap): --shard I/N (1 <= I <= N <= 999, no leading zero) sets HEAVY_RUN_SHARD=I/N for the job,
+#   which takes its K-th mutant when (K-1) % N + 1 == I (scripts/lib/heavy-run-shard.sh), so N --small tickets
+#   1/N .. N/N run every mutant exactly once. Only on the mutant path: the job must be a perturbation (as the PERTURB
+#   BAR reads it) AND a CMD word or a non-comment line of its job script must name HEAVY_RUN_SHARD or
+#   heavy_run_shard_take; a job that ignored it would run every mutant in each ticket. A bad spec, a second --shard,
+#   or --shard with --probe, --queue or --failed: 22, CMD not run. HEAVY_RUN_SHARD is never taken from the caller's
+#   environment. --detach, --host and the attached cap pass --shard on; the PERTURB BAR still applies.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
 #   when a CMD word's last path part names perturb or mutant, or the job script CMD runs (its program, or an
@@ -230,7 +238,7 @@
 # that fails, is said on stderr and never changes the run's exit status.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -252,6 +260,7 @@ ARGV0=("$@")   # as given: a --summary run runs this script again with these, le
 WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
+SHARD=""; SHARDSET=0; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
 while [ $# -gt 0 ]; do
   case "$1" in
     --expect-artifact) [ $# -ge 2 ] && [ -n "$2" ] || usage; ARTS+=("$2"); shift 2 ;;
@@ -268,10 +277,15 @@ while [ $# -gt 0 ]; do
     --failed) [ $# -ge 2 ] && [ -n "$2" ] || usage; FAILED=$2; shift 2 ;;
     --small|--long) [ "$CLASS" = heavy ] || [ "$CLASS" = "${1#--}" ] || { echo "heavy-run: --small and --long are two classes; give one" >&2; exit 22; }; CLASS=${1#--}; shift ;;
     --min-free-gb) [ $# -ge 2 ] || usage; MINFREE=$2; MINFREESET=1; shift 2 ;;
+    --shard) [ $# -ge 2 ] || usage; [ "$SHARDSET" = 0 ] || { echo "heavy-run: --shard given twice; give one I/N" >&2; exit 22; }
+      SHARD=$2; SHARDSET=1; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
+if [ "$SHARDSET" = 1 ] && { [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || [ -n "$FAILED" ]; }; then   # see SHARD in the header
+  echo "heavy-run: --shard runs a job; it does not go with --probe, --queue or --failed" >&2; exit 22
+fi
 # the failing lines of a run's part of a log: bash suites' "FAIL: …", pytest's short summary "FAILED …" (run.sh's own
 # "FAILED: k/n suites" is a tally, not a test: the colon, not a space, follows FAILED there)
 # -a: a NUL or other binary byte in a job's output never turns the capture into a "binary file" (#633 xreview r2 #2)
@@ -536,6 +550,22 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
     echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
   fi
 fi
+readsshard() {   # a CMD word, or a non-comment line of the job script CMD runs, names HEAVY_RUN_SHARD or heavy_run_shard_take
+  local a script hits
+  for a in "$@"; do [[ $a == *HEAVY_RUN_SHARD* || $a == *heavy_run_shard_take* ]] && return 0; done
+  script=$(jobscript "$@") || return 1
+  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -cE 'HEAVY_RUN_SHARD|heavy_run_shard_take')
+  [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
+}
+if [ "$SHARDSET" = 1 ]; then   # the mutant path only (see SHARD in the header)
+  re='^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$'
+  if ! [[ "$SHARD" =~ $re ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+    echo "heavy-run: --shard takes I/N with 1 <= I <= N <= 999, no leading zero (got '$(clean "$SHARD" 40)'); CMD not run" >&2; exit 22
+  fi
+  perturbish "$@" || { echo "heavy-run: --shard is for a perturbation or mutant run (a CMD word or its job script names perturb or mutant); CMD not run" >&2; exit 22; }
+  readsshard "$@" || { echo "heavy-run: --shard $(clean "$SHARD" 40): the job never reads HEAVY_RUN_SHARD (nor calls heavy_run_shard_take, scripts/lib/heavy-run-shard.sh), so each ticket would run every mutant; CMD not run" >&2; exit 22; }
+  export HEAVY_RUN_SHARD="$SHARD"
+fi
 
 # --summary (see SUMMARY in the header): this same run again, its every line captured to a file of its own, then that
 # capture appended to LOG as one block (summary_log) and one line here (#633 xreview r1: the counts come from this run's
@@ -602,6 +632,7 @@ fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
 again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
+  [ "$SHARDSET" = 0 ] || AGAIN+=(--shard "$SHARD")
   local a; for a in "${ARTS[@]}"; do AGAIN+=(--expect-artifact "$a"); done; }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
@@ -666,6 +697,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   [ -z "${HEAVY_RUN_MAX_HOLD-}" ] || run="$run && export HEAVY_RUN_MAX_HOLD=$(q "$HEAVY_RUN_MAX_HOLD")"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
+  [ "$SHARDSET" = 0 ] || run="$run --shard $(q "$SHARD")"   # ssh carries no environment (see SHARD)
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi

@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Mutation table for heavy-run.sh --shard I/N and scripts/lib/heavy-run-shard.sh (perturb-heavy-run-shard.sh, by hand).
+usage: mutants-heavy-run-shard.py list | apply IDX SRC DST   (exit 3 when the old text is not found exactly once)
+Each entry names its file: "hr" is scripts/heavy-run.sh, "lib" is scripts/lib/heavy-run-shard.sh."""
+import sys
+
+M = [
+    ("S1-env-not-dropped", "hr", 'SHARD=""; SHARDSET=0; unset HEAVY_RUN_SHARD', 'SHARD=""; SHARDSET=0'),
+    ("S2-range-not-checked", "hr",
+     ' || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then\n    echo "heavy-run: --shard takes',
+     '; then\n    echo "heavy-run: --shard takes'),
+    ("S3-leading-zero-and-zero-allowed", "hr", "  re='^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$'", "  re='^([0-9]{1,3})/([0-9]{1,3})$'"),
+    ("S4-not-perturb-ok", "hr", 'perturbish "$@" || { echo "heavy-run: --shard is for', 'true || { echo "heavy-run: --shard is for'),
+    ("S5-blind-job-ok", "hr", 'readsshard "$@" || {', 'true || {'),
+    ("S6-detach-drops-shard", "hr", '  [ "$SHARDSET" = 0 ] || AGAIN+=(--shard "$SHARD")\n', ''),
+    ("S7-ssh-drops-shard", "hr", '  [ "$SHARDSET" = 0 ] || run="$run --shard $(q "$SHARD")"', '  :'),
+    ("S8-twice-ok", "hr", '[ "$SHARDSET" = 0 ] || { echo "heavy-run: --shard given twice', 'true || { echo "heavy-run: --shard given twice'),
+    ("S9-not-exported", "hr", '  export HEAVY_RUN_SHARD="$SHARD"\n', ''),
+    ("S10-mode-conflict-ok", "hr", 'if [ "$SHARDSET" = 1 ] && { [ "$PROBE" = 1 ]', 'if false && { [ "$PROBE" = 1 ]'),
+    ("L1-round-robin-off-by-one", "lib", '% BASH_REMATCH[2] + 1 )) = ', '% BASH_REMATCH[2] )) = '),
+    ("L2-count-not-advanced", "lib", 'HEAVY_RUN_SHARD_K=$((HEAVY_RUN_SHARD_K + 1))', ':'),
+    ("L3-no-shard-takes-none", "lib", '[ -n "${HEAVY_RUN_SHARD:-}" ] || return 0', '[ -n "${HEAVY_RUN_SHARD:-}" ] || return 1'),
+]
+if __name__ == "__main__":
+    if sys.argv[1] == "list":
+        for n, f, _, _ in M:
+            print(f"{n} {f}")
+        sys.exit(0)
+    i, src, dst = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+    n, _f, old, new = M[i]
+    s = open(src).read()
+    if s.count(old) != 1:
+        print(f"{n}: old text found {s.count(old)} times")
+        sys.exit(3)
+    open(dst, "w").write(s.replace(old, new))
