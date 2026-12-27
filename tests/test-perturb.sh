@@ -192,6 +192,9 @@ fresh; out=$(cd "$TMP" && timeout 60 bash "$S" w rule.sh 's/yes/no/' -- sh -c 'l
 is "worktree 'w' and a test naming a w/ dir inside it: a red, not refused" "$rc" 0
 fresh; out=$(cd "$TMP" && timeout 60 bash "$S" "$TMP/w" rule.sh 's/yes/no/' -- sh -c 'ls w/ 2>/dev/null; sh test.sh' 2>&1); rc=$?
 is "CONTROL: the same test with an absolute worktree is a red too" "$rc" 0
+# r4 row 2: '.' from a cwd reached through a symlink, and a test naming the tree by that symlink spelling
+fresh; ln -sfn "$W" "$TMP/L"; out=$(cd "$TMP/L" && timeout 60 bash "$S" . rule.sh 's/yes/no/' -- sh "$TMP/L/test.sh" 2>&1); rc=$?
+is "worktree '.' from a symlinked cwd, test named through that symlink: refused, never a false STILL GREEN" "$rc" 22; rm -f "$TMP/L"
 
 # --- Oracle #771 r3 row 3: writes through a SYMLINKED ignored path are named too, and a long list says how many it left out
 fresh; mkdir -p "$TMP/venv-real"; ln -s "$TMP/venv-real" "$W/.venv"; printf '.venv\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
@@ -204,9 +207,10 @@ p "$W" rule.sh 's/yes/no/' -- sh -c 'for i in 1 2 3 4 5 6 7 8; do sh rule.sh > o
 has "eight ignored writes: the NOTE says how many it did not list" "$out" "and 2 more"
 
 # --- Oracle #771 r3 row 2: an editable install in a linked ignored path imports the REAL tree; say so before the runs
-fresh; RW=$(cd "$W" && pwd -P); mkdir -p "$W/.venv/lib"; printf '%s\n' "$RW" > "$W/.venv/lib/_e.pth"
+SP=.venv/lib/python3.12/site-packages   # where a real venv keeps its .pth files (depth 4; r4 row 4)
+fresh; RW=$(cd "$W" && pwd -P); mkdir -p "$W/$SP"; printf '%s\n' "$RW" > "$W/$SP/_e.pth"
 printf '.venv/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
-p "$W" rule.sh 's/yes/no/' -- sh -c 'd=$(cat .venv/lib/_e.pth); [ "$(sh "$d/rule.sh")" = yes ]'
+p "$W" rule.sh 's/yes/no/' -- sh -c 'd=$(cat .venv/lib/python3.12/site-packages/_e.pth); [ "$(sh "$d/rule.sh")" = yes ]'
 is "a test that reaches the real tree through a .pth: green (the case the NOTE is for)" "$rc" 1
 has "and a NOTE names the editable install" "$out" "_e.pth"
 has "and says the green may be false" "$out" "may be false"
@@ -214,6 +218,19 @@ fresh; mkdir -p "$W/.venv/lib"; printf '/usr/lib/elsewhere\n' > "$W/.venv/lib/_e
 printf '.venv/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
 p "$W" rule.sh 's/yes/no/' -- sh test.sh
 [[ "$out" == *editable* ]] && fail "an editable NOTE for a .pth naming another tree" || pass "CONTROL: no editable NOTE for a .pth elsewhere"
+# r4 row 3: a setuptools finder (no .pth line), a symlink spelling of the real tree, and a sibling whose name starts like it
+fresh; RW=$(cd "$W" && pwd -P); mkdir -p "$W/$SP"; printf "MAPPING = {'pkg': '%s/src'}\n" "$RW" > "$W/$SP/__editable___pkg_finder.py"
+printf '.venv/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh test.sh
+has "an __editable__ finder naming the real tree gets the NOTE" "$out" "__editable___pkg_finder.py"
+fresh; ln -sfn "$W" "$TMP/wlink"; mkdir -p "$W/$SP"; printf '%s/src\n' "$TMP/wlink" > "$W/$SP/_e.pth"
+printf '.venv/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh test.sh
+has "a .pth naming the real tree through a symlink gets the NOTE" "$out" "_e.pth"; rm -f "$TMP/wlink"
+fresh; mkdir -p "$TMP/w-other/src" "$W/$SP"; printf '%s/src\n' "$TMP/w-other" > "$W/$SP/_e.pth"
+printf '.venv/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh test.sh
+[[ "$out" == *editable* ]] && fail "an editable NOTE for a sibling whose name starts like the worktree" || pass "CONTROL: no editable NOTE for a sibling w-other"
 
 # --- Oracle #771 r3 row 4: a leftover is taken only when its owner AND its test are surely gone
 leftover() {   # $1 = what goes in the pid file, $2 = the child pid or empty; makes a registered leftover in the cache
