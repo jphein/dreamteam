@@ -36,6 +36,8 @@ M = [
     ("T28-global-config-kept", '-u MISE_GLOBAL_CONFIG_FILE ', ''),
     # 768 r1 row 6: the cleanup never goes through a link (the review's O1)
     ("T29-cleanup-follows-link", '[ -n "$MT" ] && [ -d "$MT" ] && [ ! -L "$MT" ] || return 0', '[ -n "$MT" ] || return 0'),
+    # 768 r2 row 1: mise looks for config no higher than the ticket dir
+    ("T30-mise-ceiling-dropped", '"MISE_CEILING_PATHS=$TK" ', ''),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

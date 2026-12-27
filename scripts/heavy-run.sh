@@ -131,7 +131,9 @@
 #   . One ticket per tree: a claim file made with O_EXCL. A second ticket naming a held tree is refused as not empty.
 #   The job then runs in the ticket dir with HEAVY_RUN_MUTANT_TREE=DIR (absolute). HOME, XDG_CONFIG/CACHE/DATA/STATE_HOME,
 #   GIT_CONFIG_GLOBAL, mise's config (a copy of the real global one), state and cache, and TMPDIR (lane-tmp-run's
-#   base) all point into DIR/.hr-home, mise's auto-install is off, and no
+#   base) all point into DIR/.hr-home, mise's auto-install is off, mise looks for config no higher than the ticket
+#   dir (MISE_CEILING_PATHS: a ticket under the real HOME would otherwise find the real ~/.config/mise by walking up,
+#   768 r2 row 1), and no
 #   HEAVY_RUN_* variable reaches it. So a mutant's writes to $HOME, its git and gh config, and this script's own locks
 #   and queue land in the tree. The tree is removed on every way out once claimed (a SIGKILL leaves it, and the next
 #   ticket naming it is refused as not empty).
@@ -1191,7 +1193,9 @@ if [ -n "$MT" ]; then   # MUTANT TREE: the job's HOME, XDG dirs, git config, mis
     "XDG_STATE_HOME=$mh/.local/state" "GIT_CONFIG_GLOBAL=$mh/.gitconfig" "LANE_TMP_BASE=$mh/.cache/hr"
     "MISE_DATA_DIR=$RH/.local/share/mise" "MISE_CONFIG_DIR=$mh/.config/mise" "MISE_STATE_DIR=$mh/.local/state/mise"
     "MISE_CACHE_DIR=$mh/.cache/mise" "MISE_AUTO_INSTALL=0" "MISE_EXEC_AUTO_INSTALL=0" "MISE_NOT_FOUND_AUTO_INSTALL=0"
-    "MISE_TASK_RUN_AUTO_INSTALL=0" "HEAVY_RUN_MUTANT_TREE=$MT")
+    "MISE_TASK_RUN_AUTO_INSTALL=0" "MISE_CEILING_PATHS=$TK" "HEAVY_RUN_MUTANT_TREE=$MT")
+  # MISE_CEILING_PATHS: mise looks for config no higher than the ticket dir. A ticket under the real HOME (~/srv/wt/...)
+  # otherwise finds the real ~/.config/mise/config.toml by walking up, and a plain `mise set` writes it (768 r2 row 1)
   mtenv=("${mtenv[0]}" -u MISE_GLOBAL_CONFIG_FILE "${mtenv[@]:1}")
   # mise's global config: the tree's own copy (dereferenced, so no link leads back), never the real one (768 r1 row 2)
   mkdir -p -m 700 -- "$mh/.config/mise"
