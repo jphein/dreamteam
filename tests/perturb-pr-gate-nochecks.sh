@@ -8,19 +8,29 @@ t=$(mktemp -d "${TMPDIR:-/tmp}/prgncm.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
 python3 - "$ROOT/scripts" "$t" <<'PY' || exit 2
 import pathlib, shutil, sys
 src, out = sys.argv[1], pathlib.Path(sys.argv[2])
-CMD = '$(dirname "$0")/pr-merge.sh --gated-sha $sha $repo $pr'
+CMD = '$merge --gated-sha $sha --gate-rc 0 --suite \\"<the full suite command>\\" $repo $pr'
 M = {
  "00 BASELINE": None,
  "01 no command named": (CMD, 'the local suite + review'),
  "02 the short sha": ('--gated-sha $sha ', '--gated-sha ${sha:0:8} '),
- "03 another directory": ('$(dirname "$0")/pr-merge.sh --gated-sha', '$(dirname "$0")/../pr-merge.sh --gated-sha'),
- "04 the repo is left out": ('$sha $repo $pr (', '$sha $pr ('),
- "05 no suite flags": (' --gate-rc 0 --suite', ''),
+ "03 another directory": ('"$(dirname "$0")/pr-merge.sh"', '"$(dirname "$0")/../pr-merge.sh"'),
+ "04 the repo is left out": ('command>\\" $repo $pr (', 'command>\\" $pr ('),
+ "05 no suite flags": (' --gate-rc 0 --suite \\"<the full suite command>\\"', ''),
  "06 no local gate named": ('after a local gate (', 'run ('),
  "07 exit 1, not 4": ('  exit 4\n', '  exit 1\n'),
  "08 stdout only": ('say() { echo "$*"; echo "$*" >&2; }', 'say() { echo "$*"; }'),
- "09 the hint on a red PR too": ('say "GATE FAILED: ', 'say "' + CMD + ' GATE FAILED: '),
- "10 the hint on a green PR too": ('say "GATE OK: ', 'say "' + CMD + ' GATE OK: '),
+ "09 the hint on a red PR too": ('say "GATE FAILED: ', 'say "$(dirname "$0")/pr-merge.sh --gated-sha $sha GATE FAILED: '),
+ "10 the hint on a green PR too": ('say "GATE OK: ', 'say "$(dirname "$0")/pr-merge.sh --gated-sha $sha GATE OK: '),
+ "11 the suite flags after the PR": (CMD, '$merge --gated-sha $sha $repo $pr --gate-rc 0 --suite \\"<the full suite command>\\"'),
+ "12 the path is not quoted": ("printf -v merge '%q' ", "printf -v merge '%s' "),
+ "13 the hint with workflows too": ('1) echo yes ;;', '1) echo no ;;'),
+ "14 unknown reads as no workflows": ('*) echo unknown ;; esac\n}', '*) echo no ;; esac\n}'),
+ "15 an unreadable root reads as none": ("''|*[!0-9a-f]*) echo unknown; return", "''|*[!0-9a-f]*) echo no; return"),
+ "16 any .github is CI": ('  w=$("$GH" api', '  echo yes; return; w=$("$GH" api'),
+ "17 a file called .github counts": ('select(.path == ".github" and .type == "tree")', 'select(.path == ".github")'),
+ "18 a file called workflows counts": ('select(.path == "workflows" and .type == "tree")', 'select(.path == "workflows")'),
+ "19 a truncated root is believed": ('if .truncated == false and (.tree | type) == "array" then ([.tree[] | select(.path == ".github"', 'if (.tree | type) == "array" then ([.tree[] | select(.path == ".github"'),
+ "20 a truncated .github is believed": ('if .truncated == false and (.tree | type) == "array" then ([.tree[] | select(.path == "workflows"', 'if (.tree | type) == "array" then ([.tree[] | select(.path == "workflows"'),
 }
 for name, m in M.items():
     d = out / name.replace(' ', '_') / 'scripts'

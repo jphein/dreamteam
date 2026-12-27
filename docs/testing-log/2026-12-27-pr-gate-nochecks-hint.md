@@ -4,23 +4,29 @@
 suite + review". `pr-merge.sh` has named `--gated-sha` for that case since 2026-12-24; the gate's own line, which is all
 a caller sees who runs the gate alone, did not.
 
-**What changed.** The NO CHECKS line now ends with the command for this very PR: the sibling `pr-merge.sh --gated-sha
-<full head sha> <repo> <pr>`, said to come after a local gate, and the flags a PR on sensitive paths also needs. Exit
-code 4, the one-line form and the start of the line are as before.
+**What changed.** On a head with no check runs `pr-gate.sh` now asks whether that head's tree holds `.github/workflows`:
+- none: the line ends with the command for this very PR, ready to paste: the sibling `pr-merge.sh` (its path quoted),
+  `--gated-sha <full head sha>`, the `--gate-rc 0 --suite` flags a PR on sensitive paths needs, then the repo and the PR;
+- there are workflows: it says so and names no way through, because the checks may still be on their way;
+- it cannot tell: it says that, and names no way through.
 
-**Suite:** `tests/test-pr-gate-nochecks.sh`, 11 checks, a fake `gh`, no network:
-- the exit code, the one line on stdout and the same line on stderr;
-- the command, with the full 40-hex sha (`pr-merge.sh` refuses a short one), and the sensitive-path flags;
-- the named command itself is run as a dry run and passes `pr-merge.sh`'s gate, with no merge call;
-- a head with only ignored external checks gets the same line;
-- controls: a green, a red and a running verdict never name `--gated-sha`.
+Exit code 4, the one-line form and the start of the line are as before. `workflows/overnight.js` tells the merge warden to
+ignore such a printed command: exit 4 stays "do not merge" for it.
 
-**Red first:** against main's script 5 of the 11 fail (the command, the local gate, the flags, the dry run, the
-ignored-only case).
+**Suites:**
+- `tests/test-pr-gate-nochecks.sh`, 22 checks, a fake `gh`, no network. The printed command is run word for word as a
+  dry run, on an ordinary and on a sensitive PR and from a directory whose name holds a space and a quote; `pr-merge.sh`
+  accepts it and makes no merge call. Six unreadable, truncated or odd tree answers name no way through. Controls: a
+  green, a red and a running verdict never name it.
+- `tests/test-overnight-workflow.sh`: one check on the warden's prompt.
 
-**Mutants:** `tests/perturb-pr-gate-nochecks.sh`, 10, run by hand. The PR says how they came out.
+**Red first**, twice: 5 of the first 11 checks failed on main's script. For the review's four additions 10 of the 22 failed
+on the first fix, and the new warden check failed.
+
+**Mutants:** `tests/perturb-pr-gate-nochecks.sh`, 20, run by hand. The PR says how they came out.
 
 Unchanged and green: `test-pr-tools.sh` (111), `test-pr-merge-stamp.sh`, `test-pr-merge-local-gate.sh`.
 
-**Not covered:** a repo that has CI whose checks have not been registered yet also reads as "no check runs". The line
-says "may have no CI; if so", and the caller decides.
+**Not covered:**
+- CI that is not in `.github/workflows` (an outside service that posts check runs later) still reads as "no CI".
+- `pr-merge.sh` prints its own hint after exit 4, with or without workflows; it is not changed here.

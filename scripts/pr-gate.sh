@@ -67,6 +67,16 @@ json=$("$GH" api --paginate "repos/$repo/commits/$sha/check-runs?per_page=100" \
         --jq '.check_runs[] | [.name, (.conclusion // ""), .status] | @tsv' 2>/dev/null) \
   || { say "GATE UNREADABLE: cannot read check runs for ${sha:0:8}"; exit 3; }
 
+# ci_at_head: "yes" when the head's tree holds .github/workflows, "no" when it holds none, "unknown" when that cannot be
+# read. From the git trees, not from a 404 on the contents path: a 404 is also what a missing right or a bad ref answers.
+ci_at_head() {
+  local d w
+  d=$("$GH" api "repos/$repo/git/trees/$sha" --jq 'if .truncated == false and (.tree | type) == "array" then ([.tree[] | select(.path == ".github" and .type == "tree") | .sha][0] // "none") else error("unexpected tree answer") end' 2>/dev/null) || d=""
+  case "$d" in none) echo no; return ;; ''|*[!0-9a-f]*) echo unknown; return ;; esac
+  w=$("$GH" api "repos/$repo/git/trees/$d" --jq 'if .truncated == false and (.tree | type) == "array" then ([.tree[] | select(.path == "workflows" and .type == "tree")] | length) else error("unexpected tree answer") end' 2>/dev/null) || w=""
+  case "$w" in 0) echo no ;; 1) echo yes ;; *) echo unknown ;; esac
+}
+
 # NOTE: herestring, NOT a pipe — a piped `while` runs in a subshell and its
 # counters die with it, so every PR would gate as green.
 IFS='|' read -r -a IGNORE_PATS <<< "$IGNORE"
@@ -109,8 +119,14 @@ done <<< "$json"
 [ "$ignored" -gt 0 ] && echo "ignored $ignored external check(s):$ignored_names"
 
 if [ "$counted" -eq 0 ]; then
-  # Name the way through (friction row 2026-12-15 16:49): the sibling script, with the full sha that was just read.
-  say "NO CHECKS on ${sha:0:8} — this repo may have no CI; if so, after a local gate (suite, red perturbation, secret scan, review) at this head: $(dirname "$0")/pr-merge.sh --gated-sha $sha $repo $pr (a PR on infra, security, vault or CI paths also needs --gate-rc 0 --suite \"<the full suite command>\")"
+  # Name the way through (friction row 2026-12-15 16:49): the sibling script, with the full sha that was just read. Only
+  # when that head holds no .github/workflows: where there is CI, its checks may still be on their way.
+  case "$(ci_at_head)" in
+    no)  printf -v merge '%q' "$(dirname "$0")/pr-merge.sh"   # quoted: the line is there to be pasted
+         say "NO CHECKS on ${sha:0:8} — no .github/workflows at this head, so no Actions CI; after a local gate (suite, red perturbation, secret scan, review) at this head: $merge --gated-sha $sha --gate-rc 0 --suite \"<the full suite command>\" $repo $pr (--gate-rc and --suite are required on infra, security, vault or CI paths)" ;;
+    yes) say "NO CHECKS on ${sha:0:8} — but this head has .github/workflows: its checks may not have started, or Actions did not run them; look at the repo's Actions runs, then gate again" ;;
+    *)   say "NO CHECKS on ${sha:0:8} — and whether this head has .github/workflows could not be read; gate again" ;;
+  esac
   exit 4
 fi
 if [ "$bad" -eq 0 ]; then
