@@ -109,7 +109,8 @@ done <<< "$json"
 [ "$ignored" -gt 0 ] && echo "ignored $ignored external check(s):$ignored_names"
 
 if [ "$counted" -eq 0 ]; then
-  say "NO CHECKS on ${sha:0:8} — this repo may have no CI; gate on the local suite + review"
+  # Name the way through (friction row 2026-12-15 16:49): the sibling script, with the full sha that was just read.
+  say "NO CHECKS on ${sha:0:8} — this repo may have no CI; if so, after a local gate (suite, red perturbation, secret scan, review) at this head: $(dirname "$0")/pr-merge.sh --gated-sha $sha $repo $pr (a PR on infra, security, vault or CI paths also needs --gate-rc 0 --suite \"<the full suite command>\")"
   exit 4
 fi
 if [ "$bad" -eq 0 ]; then
