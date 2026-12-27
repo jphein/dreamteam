@@ -11,7 +11,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 S="${PERTURB_SCRIPT:-$ROOT/scripts/perturb.sh}"
 TMP="$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-perturb.XXXXXX")" || exit 2; trap 'rm -rf -- "$TMP"' EXIT
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null XDG_CACHE_HOME="$TMP/cache"   # a killed run leaves its scratch here
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 PASS=0; FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
@@ -106,7 +106,8 @@ for sig in TERM INT HUP; do
   python3 -I -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.argv[1:])' "$S" "$W" rule.sh 's/yes/no/' -- sh -c "grep -q yes rule.sh || { sleep 300 & echo \$! > '$TMP/child'; wait; }" > "$TMP/sig.out" 2>&1 &
   pid=$!
   for _ in $(seq 200); do [ -s "$TMP/child" ] && break; sleep 0.05; done
-  grep -q 'echo no' "$W/rule.sh" && pass "$sig: (the mutation was in place)" || fail "$sig: the mutation was never in place: this case tests nothing"
+  [ -s "$TMP/child" ] && pass "$sig: (the mutated run was under way)" || fail "$sig: the mutated run never started: this case tests nothing"
+  is "$sig: the real file is HEAD's while the mutated run goes on (Oracle #771 row 1)" "$(cat "$W/rule.sh")" "$(git -C "$W" show HEAD:rule.sh)"
   python3 -I -c 'import os,signal,sys; os.kill(int(sys.argv[1]), getattr(signal, "SIG"+sys.argv[2]))' "$pid" "$sig"
   for _ in $(seq 200); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
   if kill -0 "$pid" 2>/dev/null; then fail "$sig: still running 10 s later"; kill -9 "$pid"; fi
@@ -118,6 +119,26 @@ for sig in TERM INT HUP; do
 done
 fresh; timeout 60 bash "$S" "$W" rule.sh 's/yes/no/' -- sh -c 'seq 20000; sh test.sh' 2>&1 | true
 clean "output piped into a reader that left"
+
+# --- Oracle #771 row 1: nothing uncatchable may leave the mutation in the real tree (SIGKILL, the OOM killer, timeout -k)
+fresh; rm -f "$TMP/child"
+setsid bash "$S" "$W" rule.sh 's/yes/no/' -- sh -c "grep -q yes rule.sh || { echo \$\$ > '$TMP/child'; sleep 300; }" > "$TMP/kill.out" 2>&1 &
+pid=$!
+for _ in $(seq 200); do [ -s "$TMP/child" ] && break; sleep 0.05; done
+[ -s "$TMP/child" ] && pass "KILL: (the mutated run was under way)" || fail "KILL: the mutated run never started: this case tests nothing"
+kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+clean "KILL of the whole group mid-run"
+p "$W" rule.sh 's/yes/no/' -- sh test.sh
+is "KILL: the next run is not refused and catches the mutation" "$rc" 0
+
+# --- Oracle #771 row 4: an errexit inherited through SHELLOPTS must not turn a red into rc 1 (STILL GREEN)
+fresh; out=$(env SHELLOPTS=errexit timeout 60 bash "$S" "$W" rule.sh 's/yes/no/' -- sh test.sh 2>&1); rc=$?
+is "SHELLOPTS=errexit: a caught mutation is still rc 0" "$rc" 0; has "and says RED" "$out" "RED"; clean "under SHELLOPTS=errexit"
+
+# --- inputs git ignores (a venv, an .env) are there for the test
+fresh; printf 'cfg\n' > "$W/local.cfg"; printf 'local.cfg\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh -c '[ -f local.cfg ] && sh test.sh'
+is "an ignored input the test reads is there: a red, not a baseline failure" "$rc" 0; is "and it is still there" "$(cat "$W/local.cfg")" cfg
 
 # --- stale bytecode (friction row 2026-12-14 22:50)
 fresh; p "$W" rule.sh 's/yes/no/' -- sh -c 'echo "$PYTHONDONTWRITEBYTECODE $PYTHONPYCACHEPREFIX" > "'"$TMP"'/env"; sh test.sh'
