@@ -734,5 +734,14 @@ kept_as $W/wtnmgit "a git repository inside a cache directory"
   && ok || bad "#762 r1: a kept clone lost its file"
 goes $W/wtvok
 
+# ── #762 r2 rows: what a cache's top holds ─────────────────────────────────────────────────────────────────────────
+W=2026-10-11; cw() { echo "$B/$W/$1"; }
+#   row 2: a .venv with bin/ and lib/ but no pyvenv.cfg is not a venv its tool made: the clone stays
+mkwt wtvnocfg -b fix/vc .claude/worktrees/wf_vc; wtcommit wtvnocfg .claude/worktrees/wf_vc fix/vc .gitignore "$IGN2"
+d="$(cw wtvnocfg)/.claude/worktrees/wf_vc"; mkdir -p "$d/.venv/bin" "$d/.venv/lib"; echo c > "$d/.venv/bin/python"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r2 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtvnocfg "a .venv without pyvenv.cfg"
+
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]
