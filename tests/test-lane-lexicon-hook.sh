@@ -135,5 +135,15 @@ for f in "$ROOT"/tests/*.sh; do
 done
 [ -z "$miss" ] && ok "every suite that can reach launch() exports LANE_LEXICON_ROOTS empty" || bad "suites that can reach launch() without LANE_LEXICON_ROOTS emptied:$miss"
 
+# 10 LANE_LEXICON_ROOTS unset: the installer is scoped to the lane's own clone (Sen 2026-12-27). Lexicon clones under
+#    HOME/work and HOME/Projects (one and two levels down) get no link; the lane's own start dir, a lexicon clone, does
+lexrepo "$H/work/own-u"; lexrepo "$H/work/grp/own-w"; lexrepo "$H/Projects/own-v"; lexrepo "$T/own/clone-o"
+go "$T/own/clone-o"
+[ "$RC" = 0 ] && installed "$T/own/clone-o" && ok "roots unset: the lane's own clone gets the hook" || bad "roots unset: own clone [rc=$RC $(cat "$T/err")]"
+for r in "$H/work/own-u" "$H/work/grp/own-w" "$H/Projects/own-v"; do
+  [ ! -e "$r/.git/hooks/pre-commit" ] && [ ! -L "$r/.git/hooks/pre-commit" ] && ok "roots unset: no link in ${r#"$H"/}" || bad "roots unset: linked into ${r#"$H"/} [$(ls -l "$r/.git/hooks/pre-commit" 2>&1)]"
+done
+grep -q 'own-[uvw]' "$T/err" && bad "roots unset: a note names a clone outside the start dir [$(cat "$T/err")]" || ok "roots unset: no note about any other clone"
+
 echo "test-lane-lexicon-hook: $pass passed, $fail failed"
 [ "$fail" = 0 ]
