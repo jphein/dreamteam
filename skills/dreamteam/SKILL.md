@@ -731,7 +731,9 @@ none yet (2026-12-25). The candidate is `scripts/lead-stamp` refusing a PR with 
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs
 manifest) resolves only while the branch ref survives. Deleting it is what
-finally breaks the check, long after the merge that caused it.
+finally breaks the check, long after the merge that caused it. Open PRs based on
+that branch are retargeted to the merged PR's base first (GitHub closes them
+otherwise); if one cannot be, the branch is kept and pr-merge.sh exits 5.
 
 #### Working GitHub during a wave — rules, each measured 2026-09-11
 
