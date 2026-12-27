@@ -1,0 +1,8 @@
+[Unit]
+Description=dreamteam: CHECK handoff-size hourly
+[Timer]
+OnBootSec=7min
+OnUnitActiveSec=1h
+AccuracySec=2min
+[Install]
+WantedBy=timers.target

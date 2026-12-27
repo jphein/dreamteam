@@ -63,7 +63,10 @@ dreamteam_current_team() {
   teams_dir="${DREAMTEAM_TEAMS_DIR:-$HOME/.claude/teams}"
   short="session-${id:0:8}"                         # convention: session-<first 8 chars>
   if [ -f "$teams_dir/$short/config.json" ]; then printf '%s' "$short"; return 0; fi
-  hit="$(grep -rl -- "$id" "$teams_dir"/*/config.json 2>/dev/null | head -1)" || hit=""
+  # the whole list, then its first file: no head to break a caller's pipefail. `|| :` inside keeps what grep printed when
+  # it also met a file it could not read (rc 2), and keeps a no-match from failing a caller's set -e.
+  hit="$(grep -rl -- "$id" "$teams_dir"/*/config.json 2>/dev/null || :)"
+  hit=${hit%%$'\n'*}
   [ -n "$hit" ] && printf '%s' "$(basename "$(dirname "$hit")")"
   return 0
 }

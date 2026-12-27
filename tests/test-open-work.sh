@@ -18,7 +18,7 @@ cat > "$S/bin/flow" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   *"--open"*) cat "$STUB/flow-open.json" ;;
-  *"list --json") cat "$STUB/flow-all.json" ;;   # the real CLI rejects an old --since; the plain list is its all-states read (capped at 500)
+  *"list --json"*) cat "$STUB/flow-all.json" ;;   # the real CLI rejects an old --since; the plain list is its all-states read (capped at 500)
   *) exit 2 ;;
 esac
 EOF
@@ -370,6 +370,24 @@ reset_fixtures; printf 'leaky-token-123\nx\n' > "$TMP/ask.key"; TEST_ASKS_API="h
 check "asks split: a key that makes the HTTP client raise is never echoed (only the exception type is written)" '! grep -rq "leaky-token-123" "$TMP/out" "$TMP/err" "$TMP/state" "$TMP/checks" 2>/dev/null'
 reset_fixtures; : > "$S/ask-open.txt"; : > "$S/ask-snoozed.txt"; : > "$S/ask-handback.txt"; echo "0123456789ab  [done] x  due none  1m  f  a→b  key=k" > "$S/ask-all.txt"; echo '[]' > "$S/asks-api.json"; run
 check "asks split: with no active asks there is nothing to split: no split and no note (an empty API answer is not trusted as a control)" '[ "$(src asks "s.get(\"split\")")" = None ] && [ "$(src asks "s.get(\"note\",\"\")")" = "" ]'
+
+# deferrals as a bullet list (Sen 12-19 08:1x: the lists since 12-18 are '- <lane> · <when> · <text>' lines)
+reset_fixtures
+cat > "$TMP/def/roll/DEFERRALS-2026-12-15.md" <<'EOF'
+# Deferrals as of Tue 2026-12-15 (example)
+Every "later" with its owner, time and tracker.
+## Sat batch
+- ha · 00:07 (184ec1c9) · example r2 at d8d6d73; then another
+- nebula · Mon 12:00 · example steps, nothing filed yet
+- pbx · 09:00 (aabbccdd) · example probe, done 09:12
+- ubox0 · tonight · example pins: moot since the move
+- raven · Sun · the rollout is done when the mirror reads green
+EOF
+run
+check "deferrals: a bullet list is read: the triaged id and the done and moot lines are closed; done inside a sentence stays open (2 open)" '[ "$(src deferrals "s[\"status\"]")" = ok ] && [ "$(src deferrals "s[\"count\"]")" = 2 ] && [ "$(src deferrals "s[\"items\"][0][\"owner\"]")" = nebula ]'
+check "deferrals: a bullet without a Flow id gets a stable id" '[ "$(src deferrals "s[\"items\"][0][\"id\"][:2]")" = d- ]'
+printf '# Deferrals\nnothing in either shape here\n' > "$TMP/def/roll/DEFERRALS-2026-12-15.md"; run
+check "deferrals: neither a table nor bullets is still an error" '[ "$(src deferrals "s[\"status\"]")" = error ]'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

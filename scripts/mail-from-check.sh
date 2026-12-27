@@ -14,7 +14,8 @@
 # (`AGENT_MAIL_FROM=<lane> agent-mail send sen@familiar …`); this check shows what still slips past both.
 #
 # Line:  CHECK mail-from[-<host>] ok   · no mail from=agent in the last 24 h (N mailboxes read) · daily, owner Sen
-#        CHECK …                  warn · N mails in 24 h came from=agent (sen 12, plan-chat 1): <what to do> · …
+#        CHECK …                  warn · N mails in 24 h came from=agent (landed in sen 12, newest 12-18 13:28 raven <id>;
+#                                        plan-chat 1, newest …): <what to do> · …   (the mailbox is the RECIPIENT)
 #        CHECK …                  fail · <mailbox dir | mailbox> unreadable · …                (unknown is never ok)
 #
 # Dir: $AGENT_MAIL_DIR, else ~/.local/state/agent-mail (each host reads its own mailboxes: a mail is appended on the
@@ -56,6 +57,10 @@ fi
 if [ "$total" -eq 0 ]; then
   check_line "$NAME" ok "no mail from=agent in the last ${HOURS} h ($files mailboxes read)" "$OWNER"; exit $?
 fi
-top=$(printf '%s\n' "$out" | awk -F'\t' '$1!="TOTAL"{print $2" "$1}' | sort -rn | head -5 | awk '{printf "%s%s %s", (NR>1?", ":""), $2, $1}')
-check_line "$NAME" warn "$total mails in the last ${HOURS} h came from=agent ($top): a sender with AGENT_MAIL_FROM unset, or one that sent through ssh from another host; start the lane with lane-launch.sh (it exports the lane's name) and send from the lane's OWN host (AGENT_MAIL_FROM=<lane> agent-mail send <to>@<host>), because the sender must be a raven agent registered where agent-mail runs" "$OWNER"
+# Each entry names the mailbox the mails LANDED in (the recipient: the sender is exactly what a bare-agent line cannot
+# tell; Sen 12-19 08:2x read "sen 4" as four of the lead's own sends, and they were status-relay.service's alerts), then
+# its newest such mail by time and raven id, so the line leads to the mail with one grep.
+top=$(printf '%s\n' "$out" | awk -F'\t' '$1!="TOTAL"{print $2"\t"$1"\t"$3"\t"$4}' | sort -t "$(printf '\t')" -k1,1rn -k2,2 | head -5 |
+  awk -F'\t' '{s=$2" "$1", newest "$3; if ($4 != "-") s=s" raven "$4; printf "%s%s", (NR>1?"; ":""), s}')
+check_line "$NAME" warn "$total mails in the last ${HOURS} h came from=agent (landed in $top): a sender with AGENT_MAIL_FROM unset, or one that sent through ssh from another host; start the lane with lane-launch.sh (it exports the lane's name) and send from the lane's OWN host (AGENT_MAIL_FROM=<lane> agent-mail send <to>@<host>), and a service unit sets AGENT_MAIL_FROM to its registered raven name, because the sender must be a raven agent registered where agent-mail runs" "$OWNER"
 exit $?

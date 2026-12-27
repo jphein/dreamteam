@@ -20,7 +20,7 @@ LO="$T/cfg/lo.tsv"; BD="$T/bundles"; LOG="$T/state/dreamteam/unpushed-bundle.log
 env_() { DREAMTEAM_UNPUSHED_ROOTS="$P:$V" DREAMTEAM_UNPUSHED_LOCAL_ONLY="$LO" DREAMTEAM_BUNDLE_DIR="$BD" \
          XDG_STATE_HOME="$T/state" DREAMTEAM_NOW="$NOW" HOME="$T" "$@"; }
 helper() { env_ bash "$H" "$@"; }
-unlist() { grep -a -v "^$(realpath "$1")"$'\t' "$LO" > "$T/lo.keep"; cat -- "$T/lo.keep" > "$LO"; }   # a hand edit: there is no remove verb
+unlist() { grep -a -v "^$(realpath "$1")"$'\t' "$LO" > "$T/lo.keep"; cat -- "$T/lo.keep" > "$LO"; }   # a hand edit, as a person would (the remove verb is tested in test-unpushed-allowlist.sh)
 bundle() { env_ bash "$B" > "$T/out" 2>&1; }
 mk() { git init -q -b main "$1"; git -C "$1" commit -q --allow-empty -m first; }
 st() { local r; r=$(realpath "$1"); printf "%s-%s" "$(basename "$r")" "$(printf %s "$r" | sha256sum | cut -c1-32)"; }
@@ -73,8 +73,9 @@ cp "$(bf "$P/r1" $D0)" "$T/first.bundle"
 git -C "$P/r1" commit -q --allow-empty -m second; NOW=$((NOW + DAY)); D1=$(day); bundle
 [ -f "$(bf "$P/r1" $D1)" ] && ! cmp -s "$T/first.bundle" "$(bf "$P/r1" $D1)" && ok || bad "the new bundle is missing or equals the last"
 git -C "$P/r1" bundle verify "$(bf "$P/r1" $D1)" >/dev/null 2>&1 && ok || bad "the new bundle does not verify"
-# keep two: only that repo's own older bundles go, a foreign file stays
-S1=$(st "$P/r1"); : > "$BD/$S1-notes.txt"; : > "$BD/$S1-2020.bundle"; : > "$BD/other-20200101.bundle"; : > "$BD/r1-20200101.bundle"; : > "$BD/${S1}1-20200101.bundle"
+# keep two: only that repo's own older bundles go, a foreign file stays. $S1-2020.bundle is a VALID r1 bundle under a name that is
+# not <stem>-<8 digits>, so only the name keeps it out of the prune (an empty one would be left as invalid by bundle-ok anyway)
+S1=$(st "$P/r1"); : > "$BD/$S1-notes.txt"; cp "$T/first.bundle" "$BD/$S1-2020.bundle"; : > "$BD/other-20200101.bundle"; : > "$BD/r1-20200101.bundle"; : > "$BD/${S1}1-20200101.bundle"
 NOW=$((NOW + DAY)); D2=$(day); bundle
 [ "$(files "$P/r1")" = 2 ] && [ ! -e "$(bf "$P/r1" $D0)" ] && [ -e "$(bf "$P/r1" $D1)" ] && [ -e "$(bf "$P/r1" $D2)" ] && ok || bad "keep-two: $(ls "$BD")"
 [ -e "$BD/$S1-notes.txt" ] && [ -e "$BD/$S1-2020.bundle" ] && [ -e "$BD/other-20200101.bundle" ] && [ -e "$BD/r1-20200101.bundle" ] && [ -e "$BD/${S1}1-20200101.bundle" ] && ok || bad "a foreign file was touched: $(ls "$BD")"
@@ -421,7 +422,7 @@ rm -f "${T:?}/bin/git"
 rm -rf "${BD:?}"; mkdir "$BD"; bundle; [ "$?" = 0 ] && [ -f "$(bf "$P/sw" "$(day)")" ] && ok || bad "negative control: an unswapped repo was not bundled (rc $?)"
 # --- review round 6 on PR 379 (xreview round 1; Sen 23:29 ruling B)
 cut_after_header() {   # cut_after_header <bundle> <out>: the file cut a few bytes into its PACK payload (what `git bundle verify` and `list-heads` still accept)
-  local off; off=$(grep -a -b -m1 -o '^PACK' "$1" | head -n 1 | cut -d: -f1); head -c $((off + 16)) "$1" > "$2"
+  local off; off=$(grep -a -b -m1 -o '^PACK' "$1" | sed -n 1p | cut -d: -f1); head -c $((off + 16)) "$1" > "$2"
 }
 # (5) an invalid file (empty, truncated; future-dated) takes none of the two retention slots and cannot evict a good older bundle
 rm -rf "${BD:?}"; mkdir "$BD"; mk "$P/ret1"; printf '%s\tr\t2026-12-10\tjp\n' "$(realpath "$P/ret1")" > "$LO"
@@ -438,7 +439,7 @@ for badb in "$BD/$SR-20990101.bundle" "$BD/$SR-20980101.bundle"; do python3 -I "
 printf 'not a bundle at all\n' > "$T/ret.garbage"; python3 -I "$PYLIB" bundle-ok "$P/ret1" "$T/ret.garbage" && bad "bundle-ok accepted garbage" || ok
 # the pack's trailing checksum is what catches a payload cut or damaged late (a cut near the header is already too short): drop the last bytes, flip a byte
 head -c $(( $(stat -c %s "$T/ret.good") - 5 )) "$T/ret.good" > "$T/ret.cut5"; python3 -I "$PYLIB" bundle-ok "$P/ret1" "$T/ret.cut5" && bad "bundle-ok accepted a bundle missing its last 5 bytes" || ok
-off=$(grep -a -b -m1 -o '^PACK' "$T/ret.good" | head -n 1 | cut -d: -f1); { head -c $((off + 20)) "$T/ret.good"; printf 'X'; tail -c +$((off + 22)) "$T/ret.good"; } > "$T/ret.flip"
+off=$(grep -a -b -m1 -o '^PACK' "$T/ret.good" | sed -n 1p | cut -d: -f1); { head -c $((off + 20)) "$T/ret.good"; printf 'X'; tail -c +$((off + 22)) "$T/ret.good"; } > "$T/ret.flip"
 [ "$(stat -c %s "$T/ret.flip")" = "$(stat -c %s "$T/ret.good")" ] && ! cmp -s "$T/ret.flip" "$T/ret.good" && ok || bad "test setup: the flipped bundle must differ in content and not in size"
 python3 -I "$PYLIB" bundle-ok "$P/ret1" "$T/ret.flip" && bad "bundle-ok accepted a bundle with a damaged payload byte" || ok
 git -C "$P/ret1" bundle verify "$BD/$SR-20980101.bundle" >/dev/null 2>&1 && ok || bad "positive control: git bundle verify no longer accepts a bundle cut after its header (the premise of this fix)"

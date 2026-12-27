@@ -263,7 +263,7 @@ grep -q 'env-gateway.example:4000/v1/chat/completions' "$REC" && grep -q '"model
 # §25 (xreview #313 r1, 1) the key's header file lives in a 0700 dir of ours under $XDG_RUNTIME_DIR, never TMPDIR,
 #      and is gone when the call returns
 rungw "$CFG_ON" up up "summarize this"
-hp="$(grep -o -- '-H @[^ ]*' "$REC" | head -n 1 | cut -c5-)"
+hp="$(grep -m1 -o -- '-H @[^ ]*' "$REC" | sed -n 1p | cut -c5-)"
 { [ "$OUT" = "GATEWAY COMPLETION" ] && [[ "$hp" == "$XRD/dreamteam-lm."* ]] && [ -z "$(ls -A "$DECOY")" ] && [ ! -e "$hp" ] && [ -z "$(ls -A "$XRD")" ]; } \
   && pass "the header file is under \$XDG_RUNTIME_DIR in a dreamteam-lm.* dir (0700 by mktemp), nothing under TMPDIR, and it is removed on exit" \
   || fail "scratch dir (hdr path=[$hp] decoy=[$(ls -A "$DECOY")] left=[$(ls -A "$XRD")])"
