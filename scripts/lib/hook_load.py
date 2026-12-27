@@ -22,10 +22,15 @@ def when(t):
 
 
 def ts_epoch(s):
+    """The epoch of an ISO stamp that carries its offset ("Z" or +hh:mm); None for anything else. A stamp with no
+    offset would be read as this host's local time, which says nothing about when it was written (xreview #475 r4)."""
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
     except (AttributeError, TypeError, ValueError):
         return None
+    if d.utcoffset() is None:
+        return None
+    return d.timestamp()
 
 
 BARRIER = object()               # the last reload candidate could not be parsed
@@ -56,12 +61,12 @@ def last_reload(path, scan_bytes, now):
     if start > 0:
         lines = lines[1:]          # the first line was cut by the window
     last = None                    # the LAST reload event in transcript order (xreview #475 r2), never the greatest stamp
-    for raw in lines:
-        if b"Reloaded: " not in raw:
+    for raw in lines:              # every record is parsed, then judged by its DECODED content: a raw-byte test would
+        if not raw.strip():        # miss a reload written with JSON escapes, or one cut before its marker (r4)
             continue
         try:
             o = json.loads(raw)
-        except ValueError:         # a reload candidate that cannot be parsed is an unknown barrier (xreview #475 r3):
+        except ValueError:         # a record that cannot be parsed may be a reload: an unknown barrier (r3, r4);
             last = BARRIER         # a later readable reload supersedes it; an earlier one is never used in its place
             continue
         if not (isinstance(o, dict) and o.get("type") == "system" and o.get("subtype") == "local_command"):

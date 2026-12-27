@@ -66,5 +66,10 @@ mut "H27 ENOENT from /proc is trusted as gone" $PY '            if pid_gone(pid)
 mut "H28 an untrusted last stamp is passed over" $PY '        return None, "last reload stamp unreadable or in the future"' '        return None, None'
 mut "H29 an unparseable reload candidate is skipped" $PY '            last = BARRIER         # a later' '            pass                   # a later'
 mut "H30 a barrier last is read as no reload" $PY '        return None, "last reload record unreadable"' '        return None, None'
+mut "H31 a parsed record is tested by its raw bytes (a JSON-escaped reload is skipped)" $PY '        if not (isinstance(o, dict) and o.get("type") == "system"' '        if b"Reloaded: " not in raw:
+            continue
+        if not (isinstance(o, dict) and o.get("type") == "system"'
+mut "H32 an unparseable record cut before the marker is skipped" $PY '            last = BARRIER         # a later' '            last = BARRIER if b"Reloaded: " in raw else last  # a later'
+mut "H33 a stamp with no offset is read as local time" $PY '    if d.utcoffset() is None:' '    if False:'
 echo "----"; echo "mutants: $n, red: $dead, not applied or not built: $bad"
 [ "$dead" -eq "$n" ] && [ "$bad" -eq 0 ]
