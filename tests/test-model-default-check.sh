@@ -154,6 +154,12 @@ reset; rm -rf "$L"; mkdir -m 755 "$L"; out=$(run DREAMTEAM_LANE_REGISTRY="$L/mis
 reset; lanes ha=claude-sonnet-5-5 money=claude-opus-5-5; printf 'junk\n' > "$L/odd.lane"; chmod 600 "$L/odd.lane"; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
 [[ "$out" == *"CHECK model-default fail · lane ha claude-sonnet-5-5; a lane record the registry refuses (lane-registry.sh list);"*"1 of 2 lanes ok · hourly"* ]] \
   && ok "lanes: a refused record warns, and the readable lanes are still judged" || bad "lanes refused record" "$out"
+#    the Sonnet/Haiku match ignores case (r1 row 1): a capitalised alias or id is still a fail, never a step-up warn
+reset; lanes ha=Sonnet; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default fail · lane ha Sonnet;"* ]] && ok "lanes: 'Sonnet' (capitalised alias): fail" || bad "lanes Sonnet" "$out"
+reset; lanes ha=claude-SONNET-5-5 money=claude-Haiku-5-5; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default fail · lane ha claude-SONNET-5-5; lane money claude-Haiku-5-5;"* && "$out" != *"above the default"* ]] \
+  && ok "lanes: 'claude-SONNET-5-5' and 'claude-Haiku-5-5': fail, neither a step up" || bad "lanes SONNET/Haiku" "$out"
 
 # 10 the constant and its source; the default ssh command
 grep -qx 'EXPECTED_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"' "$S" && ok "one constant, claude-opus-5-5, citing MODEL-POLICY.md" || bad "constant"
