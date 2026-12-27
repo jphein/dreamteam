@@ -47,7 +47,7 @@ printf 'lane-a\t0\t0\t%%1\tclaude\nlane-a\t0\t1\t%%2\tbash\nlane-b\t0\t0\t%%3\t2
 { echo "  Do you want to proceed?"; echo " ❯ 1. Yes"; echo "   2. No"; } > "$T/panes/5"
 { echo "  work"; frame ""; echo "  You've hit your usage limit · resets 3pm"; } > "$T/panes/6"
 printf '%s\n' "2026-12-22T13:09:13-0800 from=sen@familiar: [raven 01ABC] Sen 13:1x: token $TOKEN rotated" > "$T/mail/lane-a.md"
-printf '%s\n' "2026-12-22T12:00:00-0800 from=ha@familiar: [raven 01DEF] plain line" > "$T/mail/plan-chat.md"
+printf '%s\n' "2026-12-22T12:00:00-0800 from=ha@familiar: [raven 01DEF] MAILBODY-7f3e plain line" > "$T/mail/plan-chat.md"
 
 collect() { python3 -I "$H/hearth_collect.py" --host testhost --map plan-62=plan-chat:plan-chat "$@"; }
 printf '' > "$T/units.list"
@@ -57,8 +57,10 @@ q() { printf '%s' "$OUT" | python3 -I -c "import json,sys; d=json.load(sys.stdin
 # --- redaction (red first: the token must not leave the host)
 case "$OUT" in *"$TOKEN"*) bad "a gitleaks-shaped token left the host in the collector's output" ;; *) ok ;; esac
 is "the pane line keeps its words around [redacted]" "$(q '[l for l in d["lanes"][0]["lines"] if "GH_TOKEN" in l][0]')" "  ran: export GH_TOKEN=[redacted]"
-is "raven_last text redacted too" "$(q 'd["lanes"][0]["raven_last"]["text"]')" "[raven 01ABC] Sen 13:1x: token [redacted] rotated"
-is "redactions counts both substitutions on lane-a" "$(q 'd["lanes"][0]["redactions"]')" "2"
+# Sen 12-26 18:3x: "sender and time only, no raven text on a page without a login; redaction is not a login."
+case "$OUT" in *MAILBODY-7f3e*) bad "a mail body's words left the host in the collector's output" ;; *) ok ;; esac
+is "raven_last is the sender and the time, no words" "$(q '[sorted(l["raven_last"]) for l in d["lanes"] if l["raven_last"]]')" "[['at', 'from'], ['at', 'from']]"
+is "redactions counts the pane's substitution on lane-a (mail is not read)" "$(q 'd["lanes"][0]["redactions"]')" "1"
 is "no redaction error with a working pass" "$(q 'd["errors"]')" "[]"
 # --- lanes: one per Claude Code session, its first pane; bash-only sessions skipped; --map names
 is "lane names (map applied, bash session skipped)" "$(q '[l["name"] for l in d["lanes"]]')" "['lane-a', 'lane-b', 'lane-c', 'plan-chat']"
@@ -94,7 +96,7 @@ is "no status line: nulls, not guesses" "$(q '(d["lanes"][3]["model"], d["lanes"
 OUT=$(HEARTH_GITLEAKS=false collect)
 case "$OUT" in *"$TOKEN"*) bad "a failed pass let the token through" ;; *) ok ;; esac
 is "failed pass: no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
-is "failed pass: no raven text" "$(q '[l["raven_last"] for l in d["lanes"]]')" "[None, None, None, None]"
+is "failed pass: still no raven words" "$(q '[sorted(l["raven_last"] or []) for l in d["lanes"]]')" "[['at', 'from'], [], [], ['at', 'from']]"
 is "failed pass: named in errors" "$(q 'd["errors"][0].startswith("redaction pass failed")')" "True"
 OUT=$(HEARTH_GITLEAKS="echo not-json" collect)
 is "an unreadable report drops the lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
@@ -167,6 +169,18 @@ is "unreachable host says so" "$(fq '[(h["name"], h["reachable"]) for h in d["ho
 is "spire's lane is sen with its flow row" "$(fq '(d["lanes"][0]["name"], d["lanes"][0]["flow"]["row"])')" "('sen', 'b2')"
 is "first tick: no edges" "$(fq 'd["edges"]')" "[]"
 case "$(cat "$F")" in *"$TOKEN"*) bad "the token reached fleet.json" ;; *) ok ;; esac
+# an older collector (a host not yet updated) still sends raven text: the feed serves the sender and the time only
+cat > "$T/bin/oldcollect" <<'EOF3'
+#!/bin/bash
+echo '{"host": "familiar", "sampled_at": "2026-12-26T18:40:00-08:00", "gate": [], "errors": [], "redactions": 0, "lanes": [{"name": "sen", "host": "familiar", "pane": "%1", "state": "idle", "lines": [], "redactions": 0, "raven_last": {"at": "2026-12-26T18:39:00-08:00", "from": "ha@familiar", "text": "[raven 01X] MAILBODY-7f3e", "subject": "MAILBODY-7f3e"}, "error": null}]}'
+EOF3
+chmod +x "$T/bin/oldcollect"
+HEARTH_HOSTS=familiar HEARTH_COLLECT="$T/bin/oldcollect" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/old.json" || bad "feed --once (old collector) exits 0"
+case "$(cat "$T/state/old.json")" in *MAILBODY-7f3e*) bad "an older collector's mail words reached fleet.json" ;; *) ok ;; esac
+is "an older collector's raven is the sender and the time" \
+  "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["lanes"][0]["raven_last"])' "$T/state/old.json")" \
+  "{'at': '2026-12-26T18:39:00-08:00', 'from': 'ha@familiar'}"
 # a host read once and then unreachable: its lanes stay, unknown, no lines
 cat > "$T/bin/ssh" <<EOF2
 #!/bin/bash

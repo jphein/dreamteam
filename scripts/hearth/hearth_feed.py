@@ -55,6 +55,12 @@ def registry(path=None):
     return info, names
 
 
+def raven_who(r):
+    """A lane's last raven as served: its sender and time, never its words or subject (Sen 12-26 18:3x: "no raven text
+    on a page without a login; redaction is not a login"). Kept here too for a host still running an older collector."""
+    return {"at": r.get("at"), "from": r.get("from")} if isinstance(r, dict) else None
+
+
 def collect_cmd(host, info, names):
     maps = []
     for sess, aid in sorted(names.items()):
@@ -188,6 +194,7 @@ class Feed:
             for ln in data.get("lanes") or []:
                 ln = {k: ln.get(k) for k in ("name", "host", "pane", "model", "ctx_pct", "state", "lines", "redactions",
                                              "raven_last", "error")}
+                ln["raven_last"] = raven_who(ln.get("raven_last"))      # an older collector may still send words
                 if data.get("errors") and not ln.get("error"):
                     ln["error"] = "; ".join(data["errors"])[:200]
                 lanes.append(ln)
