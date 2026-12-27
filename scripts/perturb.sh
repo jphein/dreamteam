@@ -14,27 +14,50 @@
 #
 # Exit: 0  RED: the test caught the mutation
 #       1  STILL GREEN: nothing catches it
+#       2  no throwaway worktree could be made (the cache dir, mktemp or git worktree add failed)
 #       3  the test is not green on the clean tree, so a red would prove nothing
 #       5  the tree is not what it was at the start: look before you commit
 #       6  the mutated run ended in 124, 126, 127 or by a signal: not a red, not a green
-#      22  refused: bad arguments, a dirty tree, or a sed script that changed nothing. The mutation never ran.
+#      22  refused: bad arguments, a test argument naming <worktree> by its absolute path, a dirty tree, or a sed
+#          script that changed nothing. The mutation never ran.
 # READ THE TAIL IT PRINTS: a mutant that fails on a syntax error is rc 0 here and still proves nothing.
 #
-# Both runs happen in a THROWAWAY worktree of the starting commit (Oracle #771 row 1): the real file is never written, so
-# no exit, signal, SIGKILL, OOM kill or crash can leave the mutation in <worktree>. Files git ignores (a venv, an .env,
-# built files) are linked in from the real tree; untracked files that are not ignored are not there. A killed run leaves
-# its scratch dir under ${XDG_CACHE_HOME:-~/.cache}; the next run prunes the worktree entry. Tests: tests/test-perturb.sh.
+# Both runs happen in a THROWAWAY worktree of the starting commit (Oracle #771 row 1): no tracked file of <worktree> is
+# written, so no exit, signal, SIGKILL, OOM kill or crash can leave the mutation in one. Files git ignores (a venv, an
+# .env, built files) are LINKED in from the real tree, so a test that writes one writes the real copy: what the mutated
+# run wrote there is listed in a NOTE and is not undone (Oracle #771 r2 row 1). Untracked files that are not ignored are
+# not there. A test argument naming <worktree> by its absolute path is refused: it would test the unmutated real tree and
+# report a false STILL GREEN (r2 row 3); give paths relative to the worktree top. A KILLed run leaves its scratch dir
+# under ${XDG_CACHE_HOME:-~/.cache}; the next run in the same repo removes it once its owner pid is gone (r2 row 2).
+# Tests: tests/test-perturb.sh.
 set +e -uo pipefail   # +e: an errexit inherited through SHELLOPTS would turn a red into rc 1 (Oracle #771 row 4)
 refuse() { echo "perturb: REFUSED: $1" >&2; exit 22; }
 
 [ $# -ge 5 ] && [ "$4" = -- ] || refuse "usage: perturb.sh <worktree> <file> <sed script> -- <test command> [args]"
 W=$1 F=$2 SED=$3; shift 4
+RAW=$W
 
 # a caller's GIT_DIR or GIT_INDEX_FILE would point every check below at another repo
 unset $(git rev-parse --local-env-vars)
 W=$(cd -- "$W" 2>/dev/null && pwd -P) || refuse "no such directory: $1"
 [ "$(git -C "$W" rev-parse --show-toplevel 2>/dev/null)" = "$W" ] || refuse "$W is not the top of a git worktree"
 cd -- "$W" || refuse "cannot enter $W"
+# a test argument naming the real tree by its absolute path runs against the UNMUTATED tree: a false STILL GREEN
+names_tree() {   # $1 = an argument, $2 = a spelling of the worktree; true when $2 appears as a whole path in $1
+  local rest=$1 after c
+  while [[ $rest == *"$2"* ]]; do
+    after=${rest#*"$2"}; c=${after:0:1}
+    [[ -z $c || ! $c =~ [A-Za-z0-9._-] ]] && return 0
+    rest=$after
+  done
+  return 1
+}
+R2=${RAW%/}; [ -n "$R2" ] || R2=$W
+for a in "$@"; do
+  for sp in "$W" "$R2"; do
+    names_tree "$a" "$sp" && refuse "a test argument names the worktree by its absolute path ($sp): it would test the unmutated real tree. Give paths relative to the worktree top: $a"
+  done
+done
 BASE=$(git rev-parse --verify -q 'HEAD^{commit}') || refuse "$W has no commit to restore from"
 [ "$(git ls-files -z -- ":(literal)$F" 2>/dev/null | tr -d '\0')" = "$F" ] || refuse "$F is not a tracked file of $W"
 [ -f "$F" ] && [ ! -L "$F" ] || refuse "$F is not a regular file"
@@ -47,10 +70,23 @@ dirt() {
 }
 d=$(dirt); [ -z "$d" ] || refuse "the tree is dirty; commit first:
 $d"
-git worktree prune 2>/dev/null   # entries of earlier runs that were killed before they could clean up
+git worktree prune 2>/dev/null   # entries whose directory is already gone
 
 C=${XDG_CACHE_HOME:-$HOME/.cache}; mkdir -p -- "$C" || exit 2
+# earlier runs of THIS repo that were KILLed: their worktree (holding the mutation) stays registered and on disk, which
+# prune never removes. A dir is taken only when its owner pid is gone and its wt is a registered worktree of this repo.
+wl=$(git worktree list --porcelain 2>/dev/null)
+for d in "$C"/perturb.??????; do
+  [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/pid" ] || continue
+  o=$(cat -- "$d/pid" 2>/dev/null); [[ $o =~ ^[0-9]+$ ]] || continue
+  kill -0 "$o" 2>/dev/null && continue
+  dr=$(cd -- "$d" 2>/dev/null && pwd -P) || continue
+  grep -qxF -e "worktree $d/wt" -e "worktree $dr/wt" <<<"$wl" || continue
+  git worktree remove --force -- "$d/wt" >/dev/null 2>&1 && rm -rf -- "$d"
+done
+git worktree prune 2>/dev/null
 T=$(mktemp -d "$C/perturb.XXXXXX") || exit 2
+echo "$$" > "$T/pid" || { rm -rf -- "$T"; exit 2; }
 WT=$T/wt child=""
 finish() {   # every way out: stop the test, drop the throwaway worktree, then go (the real tree was never written)
   local rc=$?
@@ -63,9 +99,10 @@ finish() {   # every way out: stop the test, drop the throwaway worktree, then g
 trap finish EXIT   # bash runs it on INT, TERM, HUP and PIPE too (the suite sends each)
 git -c core.hooksPath=/dev/null worktree add -q --detach -- "$WT" "$BASE" >/dev/null 2>&1 \
   || { echo "perturb: could not make a throwaway worktree of ${BASE:0:12}" >&2; exit 2; }
+linked=()
 while IFS= read -r -d '' g; do   # ignored inputs (a venv, an .env): linked from the real tree, never copied
   g=${g%/}; [ -e "$WT/$g" ] || [ -L "$WT/$g" ] && continue
-  mkdir -p -- "$WT/$(dirname -- "$g")" && ln -s -- "$W/$g" "$WT/$g"
+  mkdir -p -- "$WT/$(dirname -- "$g")" && ln -s -- "$W/$g" "$WT/$g" && linked+=("$g")
 done < <(git ls-files -z --others --ignored --exclude-standard --directory)
 wtdirt() {   # what the test changed in the throwaway worktree, $F excepted after the mutation ($1 = 1)
   local s; s=$(git -C "$WT" --no-optional-locks status --porcelain --untracked-files=no -- . ${1:+":(exclude,literal)$F"}) || { echo "git status failed"; return; }
@@ -90,17 +127,24 @@ sed --sandbox -e "$SED" -- "$WT/$F" > "$T/new" || refuse "sed could not run that
 ! cmp -s -- "$WT/$F" "$T/new" || refuse "NOT APPLIED: the sed script changes nothing in $F"
 echo "perturb: $F"; diff -- "$WT/$F" "$T/new" | head -n 20
 cat -- "$T/new" > "$WT/$F" || exit 5   # the throwaway copy only; its mode is kept
+: > "$T/mark"
 run "$@"; rc=$?
 tail -n 15 "$T/out"
+# the linked ignored paths are the REAL tree's: name what the mutated run wrote there (it is not undone)
+if [ ${#linked[@]} -gt 0 ]; then
+  wrote=$(for g in "${linked[@]}"; do find "$W/$g" -newer "$T/mark" -print 2>/dev/null; done | head -n 6)
+  [ -z "$wrote" ] || echo "perturb: NOTE: the mutated run wrote ignored path(s) in the REAL tree through the links, not undone:
+$wrote" >&2
+fi
 d=$(dirt); [ "$(git rev-parse HEAD)" = "$BASE" ] || d="HEAD moved from ${BASE:0:12} during the test${d:+
 $d}"
 w=$(wtdirt 1); d=$d${w:+${d:+
 }$w}
-[ -z "$d" ] || { echo "perturb: $F in $W was never written, but the test changed a tree:
+[ -z "$d" ] || { echo "perturb: no tracked file in $W was written by perturb, but the test changed a tree:
 $d" >&2; exit 5; }
 case "$rc" in
   0) echo "perturb: STILL GREEN: no check catches this mutation"; exit 1 ;;
   124 | 126 | 127) ;;
-  *) [ "$rc" -gt 128 ] || { echo "perturb: RED (rc $rc); $F in $W was never written"; exit 0; } ;;
+  *) [ "$rc" -gt 128 ] || { echo "perturb: RED (rc $rc); no tracked file in $W was written"; exit 0; } ;;
 esac
 echo "perturb: INCONCLUSIVE: the mutated run ended in rc $rc" >&2; exit 6
