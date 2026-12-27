@@ -97,6 +97,10 @@ refused "chown-test root --mode 0644 (a leading zero)" "no group or other write"
 refused "chown-test root --mode 4666" "no group or other write" chown-test root "$T/d/f" --mode 4666
 chmod 666 "$T/d/f"
 refused "chown-test nobody on a file others can write (they could link it once it is nobody's)" "writable by group or others" chown-test nobody "$T/d/f"
+# r3: for the root target too: between the fchown and the fchmod a group- or other-writable original would be a
+# root-owned file others could write (and link) for a moment
+chmod 664 "$T/d/f"
+refused "chown-test root on a file its group can write (0664)" "writable by group or others" chown-test root "$T/d/f" --mode 644
 chmod 644 "$T/d/f"
 refused "chown-test: another account" "nobody or root, not 'daemon'" chown-test daemon "$T/d/f"
 CALLER=0 refused "chown-test: SUDO_UID 0" "SUDO_UID" chown-test nobody "$T/d/f"
