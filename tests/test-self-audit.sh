@@ -239,7 +239,7 @@ XDG_CONFIG_HOME="$XD" XDG_STATE_HOME="$XD" XDG_DATA_HOME="$XD" XDG_CACHE_HOME="$
 OV_MEM='"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048'
 OV_REST='"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096},"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096,"prune_keep_days":14}'
 ovl() {  # ovl <name> <overlay text or "-" for none> → runs the audit on green suites, sets L
-  local r; r=$(mkroot "$1" "$GREEN"); [ "$2" = - ] || printf '%s\n' "$2" > "$r/config.familiar.json"; audit "$r"; L=$(line "$r"); OVR=$r
+  local r; r=$(mkroot "$1" "$GREEN"); [ "$2" = - ] || printf '%s\n' "$2" > "$r/config.familiar.json"; audit "$r"; L=$(line "$r")
 }
 ovl ov-none -
 [[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "*", familiar overlay absent (run "* ]] && ok "overlay: none is said, and the line stays ok" || bad "overlay none: '$L'"
@@ -278,7 +278,8 @@ printf '%s\n' "{\"memory\":{$OV_MEM,\"maxPerSession\":9},$OV_REST}" > "$R/config
 R=$(mkroot ov-ro "$GREEN"); printf '%s\n' "{\"memory\":{$OV_MEM,\"maxPerSession\":4},$OV_REST}" > "$R/config.familiar.json"; S0=$(sha256sum < "$R/config.familiar.json"); audit "$R"
 [ "$(sha256sum < "$R/config.familiar.json")" = "$S0" ] && ok "overlay: the audit leaves the overlay as it found it" || bad "overlay changed"
 # the hermetic half: test-gates.sh no longer reads the plugin root's overlay
-grep -q 'config\.familiar\.json' "$ROOT/tests/test-gates.sh" && bad "test-gates.sh still names config.familiar.json (a suite reading the host it runs on)" || ok "test-gates.sh does not read the host overlay"
+# (its own fixtures under a temp root may still be called config.familiar.json: only the plugin root's is the host's)
+grep -qE '\$\{?ROOT\}?/config\.familiar\.json' "$ROOT/tests/test-gates.sh" && bad "test-gates.sh still reads \$ROOT/config.familiar.json (a suite reading the host it runs on)" || ok "test-gates.sh does not read the host overlay"
 
 echo "─────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

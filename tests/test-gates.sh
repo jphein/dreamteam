@@ -861,37 +861,9 @@ o=$(DREAMTEAM_CONFIG="$OV/config.json" DREAMTEAM_HOST=trunc FAKE_AVAIL=1000 FAKE
 [ $rc = 1 ] && [[ "$o" == *"overlay exists but is not one readable"* ]] && pass "lane-check: a truncated overlay holds (never the base's 'no floor')" || fail "lane-check trunc: $rc '$o'"
 g DREAMTEAM_CONFIG="$OV/config.json" DREAMTEAM_HOST=trunc FAKE_AVAIL=30000 FAKE_SWAP_FREE=0
 [ "$GRC" -eq 2 ] && pass "gate: a truncated overlay with plenty of RAM and no swap still blocks (its swap floor is unknowable)" || fail "gate trunc: exit $GRC"
-# familiar's overlay is host data (untracked; it lives in the synced tree): when present here it carries the accepted
-# numbers (balloon stays the base's); a clean clone has none, and the check says so
-# The check is on the FLOORS. .overnight is a section other features add keys to: on 2026-11-21 familiar's overlay
-# gained prune_quarantine / prune_keep_days / prune_min_free_pct (#255), and the exact comparison that stood here
-# turned CHECK dreamteam-audit red on 11-22 with every floor still as accepted.
-# perAgentMB 800 since 2026-12-19 (was 750): the measured teammate maximum is 0.79 GB (docs/MEMORY-BUDGET.md).
-# .memory.maxPerSession (the lead, 2026-12-19: 1 on the fleet host) is the one other .memory key allowed: absent (before the deploy)
-# or exactly 1; a raised per-session cap is refused like a lowered floor
-floors_ok() { jq -e '(.memory | del(.maxPerSession)) == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048}
-         and ((.memory | has("maxPerSession") | not) or .memory.maxPerSession == 1) and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
-         and (.overnight | type == "object" and .min_available_mb == 5500 and .min_swap_free_mb == 4096) and (.memory | has("balloonReserveMB") | not)' "$1" >/dev/null 2>&1; }
-FL='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096}'
-printf '{%s,"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096,"prune_quarantine":"/srv/q","prune_keep_days":14,"prune_min_free_pct":10}}\n' "$FL" > "$TMP/fl-more.json"
-floors_ok "$TMP/fl-more.json" && pass "overlay floors: other keys in .overnight (the prune settings) do not fail the check" || fail "overlay floors: extra .overnight keys were refused"
-FLC='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048,"maxPerSession":%s},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096},"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096}'
-# shellcheck disable=SC2059  # the format is the fixture
-printf "{$FLC}\n" 1 > "$TMP/fl-cap1.json"; floors_ok "$TMP/fl-cap1.json" && pass "overlay floors: maxPerSession 1 beside the floors passes" || fail "overlay floors: maxPerSession 1 was refused"
-# shellcheck disable=SC2059
-printf "{$FLC}\n" 3 > "$TMP/fl-cap3.json"; floors_ok "$TMP/fl-cap3.json" && fail "overlay floors: a raised maxPerSession (3) passed" || pass "overlay floors: a raised maxPerSession (3) is refused"
-# shellcheck disable=SC2059
-printf "{$FLC}\n" null > "$TMP/fl-capnull.json"; floors_ok "$TMP/fl-capnull.json" && fail "overlay floors: maxPerSession null passed (the gate refuses it)" || pass "overlay floors: maxPerSession null is refused, as the gate refuses it"
-printf '{%s,"overnight":{"min_available_mb":5400,"min_swap_free_mb":4096}}\n' "$FL" > "$TMP/fl-low.json"
-floors_ok "$TMP/fl-low.json" && fail "overlay floors: a lowered overnight floor (5400) passed" || pass "overlay floors: a lowered overnight floor is still refused"
-printf '{%s}\n' "$FL" > "$TMP/fl-none.json"
-floors_ok "$TMP/fl-none.json" && fail "overlay floors: no .overnight section passed" || pass "overlay floors: a missing .overnight section is refused"
-if [ -f "$ROOT/config.familiar.json" ]; then
-  floors_ok "$ROOT/config.familiar.json" \
-    && pass "config.familiar.json (synced tree): the accepted floors, balloonReserveMB left to the base" || fail "config.familiar.json content"
-else
-  pass "config.familiar.json is not in this tree (host data, untracked): nothing to check"
-fi
+# familiar's overlay (config.familiar.json beside the root) is host data: a suite never reads the host it runs on (Sen
+# 2026-12-27 04:2x). Its accepted floors and maxPerSession 1 to 4 are a fact of the weekly audit, scripts/self-audit.sh
+# step 5, tested in tests/test-self-audit.sh section 9.
 
 grep -q 'DREAMTEAM_HOST=dreamteam-test' "$ROOT/tests/run.sh" && pass "tests/run.sh pins DREAMTEAM_HOST, so no real host's overlay reaches a suite" || fail "run.sh does not pin DREAMTEAM_HOST"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
