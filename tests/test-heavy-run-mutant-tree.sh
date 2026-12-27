@@ -118,6 +118,33 @@ refuse "a job writing under a directory descriptor (/dev/fd/N/...)" 'outside the
 [ ! -e mt ] && ok "no /proc refusal left a tree behind" || bad "a /proc refusal left mt"
 reset
 
+# 4c. words the shell takes apart at run time, so the look by name never sees the path they make (768 r2 row 2): a path
+# glued to an option, a brace word, a backslash. Refused outright, each one; a lone { or } (a group, a function body) and a
+# backslash that ends a line are not expansions and pass
+mkdir -p "$T/out" "$HOME/.local/bin"
+printf '# a mutant run\necho mutant > ran\nsort -o%s/out/pA /dev/null\n' "$T" > job-optA.sh
+refuse "a path glued to an option (sort -o/abs)" 'option word with a path glued' --mutant-tree mt -- bash job-optA.sh
+printf '# a mutant run\necho mutant > ran\ncp -t%s/.local/bin job.sh\n' "$HOME" > job-optT.sh
+refuse "a path glued to an option, into the real HOME's tools (cp -t/abs)" 'option word with a path glued' --mutant-tree mt -- bash job-optT.sh
+printf '# a mutant run\necho mutant > ran\ntouch {%s/out/pB,}\n' "$T" > job-brace.sh
+refuse "a brace word ({/abs,})" 'brace' --mutant-tree mt -- bash job-brace.sh
+printf '# a mutant run\necho mutant > ran\ntouch \\%s/out/pC\n' "$T" > job-bslash.sh
+refuse "a backslash before a path (\\/abs)" 'backslash' --mutant-tree mt -- bash job-bslash.sh
+printf '# a mutant run\necho mutant > ran\necho esc > ${NO_SUCH_VAR}%s/out/pD\n' "$T" > job-pexp.sh
+refuse "a braced expansion before a path (\${EMPTY}/abs)" 'brace' --mutant-tree mt -- bash job-pexp.sh
+n=$(ls -A "$T/out" | wc -l); [ "$n" = 0 ] && [ ! -e "$HOME/.local/bin/job.sh" ] && ok "...and none of them wrote outside the ticket dir" || bad "an expansion form wrote outside the ticket dir: $(ls -A "$T/out" | tr '\n' ' ') $(ls "$HOME/.local/bin" | tr '\n' ' ')"
+cat > job-group.sh <<'EOF'
+# a mutant run
+f() {
+  echo mutant > ran
+}
+f && cut -d/ -f1 > /dev/null < ran \
+  && true
+EOF
+H --mutant-tree mt -- bash job-group.sh 2> e.4c; rc=$?
+[ "$rc" = 0 ] && [ -e ran ] && ok "a lone { and }, a line that ends in a backslash and cut -d/ are admitted" || bad "group/continuation: rc $rc $(tr '\n' '|' < e.4c)"
+rm -rf -- "$T/out"; reset
+
 # 5. read-only tool paths are allowed
 printf '# a mutant run\n/usr/bin/env true > /dev/null 2>/dev/fd/2\necho mutant > ran\n' > job-tool.sh
 H --mutant-tree mt -- bash job-tool.sh 2> e.5; rc=$?
