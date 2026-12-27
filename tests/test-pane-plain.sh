@@ -293,6 +293,22 @@ is "r1 #2: 040 is a basic background: typed text" "$(typed "$(boxed "${E}[48;5;2
 FAINT02=$(printf '%s\n%s\n%s' "────────────────" "${E}[38;5;246m❯${NB}${E}[02m${E}[39mPress up to edit queued messages${E}[00m" "────────────────")
 is "r1 #2: faint written 02 is faint: the hint box is queued" "$(state "$FAINT02")" "queued"
 is "r1 #2: 022 clears faint like 22: the words after it are typed" "$(typed "$(boxed "❯ ${E}[2mghost${E}[022mreal")")" "real"
+# xreview dreamteam#502 r2 item 2: palette 237 is #3a3a3a, so the same background written as truecolour 58;58;58
+# is the echo too (the ; form, the T.416 colon form with an empty colour-space id, and the common colon form without it)
+is "r2 #2: truecolour 48;2;58;58;58 (palette 237's colour) is the echo" "$(typed "$(boxed "${E}[48;2;58;58;58m❯ sent line${E}[49m")")" ""
+is "r2 #2: the colon form 48:2::58:58:58 is the echo" "$(typed "$(boxed "${E}[48:2::58:58:58m❯ sent line${E}[49m")")" ""
+is "r2 #2: the colon form 48:2:58:58:58 (no colour-space id) is the echo" "$(typed "$(boxed "${E}[48:2:58:58:58m❯ sent line${E}[49m")")" ""
+is "r2 #2: 48;2;058;58;058 is the echo (by value)" "$(typed "$(boxed "${E}[48;2;058;58;058m❯ sent line${E}[49m")")" ""
+is "r2 #2 control: truecolour 58;58;59 is another background: typed text" "$(typed "$(boxed "${E}[48;2;58;58;59m❯ real${E}[49m")")" "real"
+is "r2 #2 control: 38;2;58;58;58 is a foreground: typed text" "$(typed "$(boxed "${E}[38;2;58;58;58m❯ real${E}[39m")")" "real"
+# r2 item 3: an SGR number too long for int() (Python's 4300-digit limit) made the parser raise, and the fallback then
+# printed the whole screen as the --typed answer. Numbers compare by value without int(); the line reads as usual
+BIG=$(head -c 5000 /dev/zero | tr '\0' 9); ZBIG=$(head -c 5000 /dev/zero | tr '\0' 0)
+is "r2 #3: a 5000-digit SGR number before typed text: the typed text, no crash" "$(typed "$(boxed "❯ ${E}[${BIG}mreal")")" "real"
+is "r2 #3: and its state is typed" "$(state "$(boxed "❯ ${E}[${BIG}mreal")")" "typed"
+is "r2 #3: a 5000-digit palette index is not the echo: typed text" "$(typed "$(boxed "${E}[48;5;${BIG}m❯ real${E}[49m")")" "real"
+is "r2 #3: 5000 zeros then 237 is palette 237 by value: the echo" "$(typed "$(boxed "${E}[48;5;${ZBIG}237m❯ sent line${E}[49m")")" ""
+is "r2 #3: a 5000-digit number in the faint walk does not crash --ghost" "$(ghost "$(boxed "❯ ${E}[2;${BIG}mghost${E}[0m")")" "ghost"
 # --busy (Flow 3010dc18): is a turn running? The footer's "esc to interrupt", or a live spinner just above the frame;
 # a past-tense completion nearer the frame is idle; a quoted "esc to interrupt" in the transcript is not the footer.
 busyw() { printf '%s' "$1" | python3 -I "$PP" --busy; }
