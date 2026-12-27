@@ -103,5 +103,114 @@ CLS="--small" J 3
 neg 3 && ok "the cap counts the long class: heavy + long running, a third (small) unit is queued" || bad "third ran beside heavy+long"
 reset
 
+# 10. The 2026-12-26 17:40 rule: one heavy slot per lane per host while ANOTHER lane waits. Two slots: lane x and lane1 hold one each;
+#     lane1's second job queues for a slot first, then another lane's job queues behind it. When x ends, lane1 (one unit running) steps
+#     aside: the other lane takes the slot, and lane1's second waits, saying why, until its first ends.
+export HEAVY_RUN_SLOTS=2
+WHO=x J 91; J 1; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ]"
+J 2; waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null"
+WHO=other J 4; waitfor "grep -q 'waiting up to' '$T/err.4' 2>/dev/null"
+touch "$T/rel.91"
+waitfor "[ -e '$T/st.4' ] || [ -e '$T/st.2' ]"
+[ -e "$T/st.4" ] && [ ! -e "$T/st.2" ] && ok "another lane waits: lane1 (one unit running) gets no second slot, the other lane's job takes it" \
+  || bad "lane1 took a second slot while another lane waited (st.2 $([ -e "$T/st.2" ] && echo yes || echo no), st.4 $([ -e "$T/st.4" ] && echo yes || echo no))"
+grep -q 'lane cap: lane1 has 1 units running on this host (cap 1 while another lane waits' "$T/err.2" \
+  && ok "the held job says its cap is 1 while another lane waits" || bad "lane-cap-1 line: $(tr '\n' '|' < "$T/err.2")"
+touch "$T/rel.1"
+waitfor "[ -e '$T/st.2' ]" && ok "...and lane1's second job starts when its first ends" || bad "lane1's second never started"
+reset
+
+# 11. a ticket marked "mem" (waiting for memory, or on its own lane cap) is not waiting for a slot: another lane with NO unit running
+#     whose only ticket waits for memory does not lower lane1's cap, so lane1 runs two (a slot taken from lane1 would not help it)
+export HEAVY_RUN_SLOTS=4
+HEAVY_RUN_MEM_FLOOR_MB=9999999 bg bash "$S" --wait 60 --who other --small -- bash -c "$(job 5)" 2> "$T/err.5"
+waitfor "grep -q 'waiting for memory' '$T/err.5' 2>/dev/null" || bad "the other lane's small job never waited for memory: $(tr '\n' '|' < "$T/err.5")"
+J 1; waitfor "[ -e '$T/st.1' ]"; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" \
+  && ok "another lane's ticket waiting for memory does not lower lane1's cap: lane1 runs two" || bad "a memory-waiting ticket of another lane held lane1 at one"
+[ ! -e "$T/st.5" ] && ok "...and that ticket is still waiting for memory (a real waiter, not a finished one)" || bad "the memory waiter ran"
+reset
+
+# 14. a stale ticket (its pid gone) of another lane is no waiter: lane1 runs two beside it
+mkdir -p "$T/lock.queue"; sp=$(sh -c 'echo $$')   # the pid of a process that has exited (never a kill of a fresh child: it would run this EXIT trap)
+printf 'who=other class=heavy since=2026-12-26T00:00:00-0800\n' > "$T/lock.queue/99999999999999999999.$sp.1"
+J 1; waitfor "[ -e '$T/st.1' ]"; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" && ok "a stale ticket of another lane (pid gone) does not lower lane1's cap" || bad "a stale ticket held lane1 at one"
+reset; rm -f "$T/lock.queue/99999999999999999999.$sp.1"
+
+# 12. with nobody else waiting the cap stays 2 (case 1), and HEAVY_RUN_LANE_CAP=0 stays off even while another lane waits
+export HEAVY_RUN_SLOTS=2 HEAVY_RUN_LANE_CAP=0
+WHO=x J 91; J 1; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ]"
+J 2; waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null"
+WHO=other J 4; waitfor "grep -q 'waiting up to' '$T/err.4' 2>/dev/null"
+touch "$T/rel.91"
+waitfor "[ -e '$T/st.2' ]" && [ ! -e "$T/st.4" ] && ok "HEAVY_RUN_LANE_CAP=0: no cap, so arrival order holds (lane1's second goes first)" || bad "cap 0 still stepped aside"
+reset
+unset HEAVY_RUN_LANE_CAP; export HEAVY_RUN_SLOTS=4
+
+# 13. lane1 steps aside only for a waiting lane with FEWER units running than lane1: with one unit each and both waiting for a second,
+#     a freed slot is taken (arrival order: lane1's second, queued first), never left idle by two lanes each stepping aside
+export HEAVY_RUN_SLOTS=3
+WHO=x J 91; J 1; WHO=other J 4; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ] && [ -e '$T/st.4' ]"
+J 2; waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null"
+WHO=other J 5; waitfor "grep -q 'waiting up to' '$T/err.5' 2>/dev/null"
+touch "$T/rel.91"
+waitfor "[ -e '$T/st.2' ] || [ -e '$T/st.5' ]" && [ -e "$T/st.2" ] && [ ! -e "$T/st.5" ] \
+  && ok "one unit each, both waiting: the freed slot goes to the first in line, not left idle" \
+  || bad "equal lanes: st.2 $([ -e "$T/st.2" ] && echo yes || echo no), st.5 $([ -e "$T/st.5" ] && echo yes || echo no)"
+reset
+# 13b. the same rule from the other side, in the order case 13 cannot see: the other lane's second job is ALREADY waiting for a
+#      slot (one unit running, like lane1) when lane1's second arrives. lane1 does not step aside for an equal lane: its job waits
+#      in line for a slot like any other and never says "lane cap" (a "<=" in lane_behind would hold it here)
+WHO=x J 91; J 1; WHO=other J 4; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ] && [ -e '$T/st.4' ]"
+WHO=other J 5; waitfor "grep -q 'waiting up to' '$T/err.5' 2>/dev/null"
+J 2
+waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null" && ! grep -q 'lane cap' "$T/err.2" \
+  && ok "one unit each, the other lane already waiting: lane1's second waits in line for a slot, no lane cap" \
+  || bad "equal lanes, other first: err.2 says: $(tr '\n' ' ' < "$T/err.2" | cut -c1-200)"
+reset
+export HEAVY_RUN_SLOTS=4
+
+# 15. (incident 2026-12-26 20:0x) the cap check and the slot take are ONE step for a lane: N submits of one lane at cap 1, started
+#     together against free slots, run one at a time. Each job records how many of the lane's jobs run as it starts; the peak must be 1,
+#     and every job must still run. (Before the lane lock each waiter counted the lane's holder files, then took a free slot, and the
+#     holder file came later: waiters that looked in that gap all saw 0 running and all took slots.)
+export HEAVY_RUN_SLOTS=4 HEAVY_RUN_LANE_CAP=1
+cj() { printf 'mkdir %q; ls -d %q/run.* | wc -l >> %q; sleep 1; rmdir %q; touch %q' "$T/run.$1" "$T" "$T/conc" "$T/run.$1" "$T/st.$1"; }
+rm -f "$T/conc"
+for i in 1 2 3 4; do bg bash "$S" --wait 120 --who lane1 -- bash -c "$(cj "$i")" 2> "$T/err.$i"; done
+waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ] && [ -e '$T/st.3' ] && [ -e '$T/st.4' ]" || waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ] && [ -e '$T/st.3' ] && [ -e '$T/st.4' ]"
+peak=$(sort -n "$T/conc" 2>/dev/null | tail -n 1)
+[ "$(wc -l < "$T/conc" 2>/dev/null)" = 4 ] && ok "four submits of one lane at cap 1 all ran" || bad "not every submit ran: $(wc -l < "$T/conc" 2>/dev/null) of 4 ($(cat "$T"/err.* | tr '\n' '|' | cut -c1-300))"
+[ "$peak" = 1 ] && ok "...one at a time: at most 1 of the lane's jobs ran at once (cap 1, 4 free slots)" || bad "the lane cap did not hold: $peak of the lane's jobs ran at once (cap 1; starts saw: $(tr '\n' ' ' < "$T/conc"))"
+reset; unset HEAVY_RUN_LANE_CAP
+
+# 16. (#772 r1 row 2) the lane lock takes a free descriptor: a caller's fd 8 still reaches CMD with the cap on (the default, 2)
+rm -f "$T/fd8"
+bash "$S" --wait 20 --who lane1 -- bash -c 'echo via-fd8 >&8' 8> "$T/fd8" 2> "$T/err.16"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/fd8" 2>/dev/null)" = via-fd8 ] && ok "a caller's fd 8 reaches CMD with the lane cap on" \
+  || bad "the caller's fd 8 was lost with the lane cap on: rc $rc, file [$(cat "$T/fd8" 2>/dev/null)] $(tr '\n' '|' < "$T/err.16" | cut -c1-200)"
+rm -f "$T/err.16"
+
+# 17-18. (#772 r1 row 1) races that hold the lane LOCK itself, not only the recount: a recount without the flock (mutant L22) or a
+#     lock per class (L23) lets two waiters of one lane in at once. race CAP CLASS... : one submit per CLASS word (heavy, small or
+#     long), all started together; each job records how many of the lane's jobs run as it starts. Sets ran and peak (no subshell:
+#     the jobs stay in BGS for reset and the EXIT trap).
+race() {
+  local cap=$1 i=0 c o; shift; rm -f "$T/conc" "$T"/run.*
+  for c in "$@"; do i=$((i + 1)); o=""; [ "$c" = heavy ] || o="--$c"
+    HEAVY_RUN_LANE_CAP=$cap bg bash "$S" --wait 180 --who lane1 $o -- bash -c "$(cj "r$i")" 2> "$T/err.r$i"
+  done
+  local all="true"; for c in $(seq 1 "$i"); do all="$all && [ -e '$T/st.r$c' ]"; done
+  waitfor "$all" || waitfor "$all" || waitfor "$all" || waitfor "$all"
+  ran=$(wc -l < "$T/conc" 2>/dev/null || echo 0); peak=$(sort -n "$T/conc" 2>/dev/null | tail -n 1)
+}
+race 2 heavy heavy heavy heavy heavy heavy heavy heavy
+[ "$ran" = 8 ] && ok "17. eight submits of one lane at cap 2 all ran" || bad "17. not every submit ran: $ran of 8 ($(cat "$T"/err.r* | tr '\n' '|' | cut -c1-300))"
+[ "$peak" -le 2 ] 2>/dev/null && ok "...at most 2 of the lane's jobs at once (cap 2, 4 free slots)" || bad "17. the lane cap did not hold: $peak ran at once (cap 2; starts saw: $(tr '\n' ' ' < "$T/conc"))"
+reset
+race 1 heavy small long heavy small long
+[ "$ran" = 6 ] && ok "18. six submits of one lane in three classes at cap 1 all ran" || bad "18. not every submit ran: $ran of 6 ($(cat "$T"/err.r* | tr '\n' '|' | cut -c1-300))"
+[ "$peak" = 1 ] && ok "...one at a time across the classes: the lane lock is one per lane, not per class" || bad "18. the lane cap did not hold across classes: $peak ran at once (cap 1; starts saw: $(tr '\n' ' ' < "$T/conc"))"
+reset
+
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]
