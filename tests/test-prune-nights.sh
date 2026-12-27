@@ -739,9 +739,29 @@ W=2026-10-11; cw() { echo "$B/$W/$1"; }
 #   row 2: a .venv with bin/ and lib/ but no pyvenv.cfg is not a venv its tool made: the clone stays
 mkwt wtvnocfg -b fix/vc .claude/worktrees/wf_vc; wtcommit wtvnocfg .claude/worktrees/wf_vc fix/vc .gitignore "$IGN2"
 d="$(cw wtvnocfg)/.claude/worktrees/wf_vc"; mkdir -p "$d/.venv/bin" "$d/.venv/lib"; echo c > "$d/.venv/bin/python"
+#   row 3: a hand-written package dir in node_modules (no package.json), in a scope dir, or a note in .venv/lib may be
+#   the only copy of an edit (before patch-package or a fork): the clone stays
+mkwt wtnmhand -b fix/nh .claude/worktrees/wf_nh; wtcommit wtnmhand .claude/worktrees/wf_nh fix/nh .gitignore "$IGN2"
+d="$(cw wtnmhand)/.claude/worktrees/wf_nh"; mkdir -p "$d/node_modules/mylib"; echo "my only edit" > "$d/node_modules/mylib/index.js"
+mkwt wtnmscope -b fix/ns .claude/worktrees/wf_ns; wtcommit wtnmscope .claude/worktrees/wf_ns fix/ns .gitignore "$IGN2"
+d="$(cw wtnmscope)/.claude/worktrees/wf_ns"; mkdir -p "$d/node_modules/@sc/p" "$d/node_modules/@sc/hand"
+echo c > "$d/node_modules/@sc/p/package.json"; echo "my only edit" > "$d/node_modules/@sc/hand/index.js"
+mkwt wtvlibnote -b fix/vl .claude/worktrees/wf_vl; wtcommit wtvlibnote .claude/worktrees/wf_vl fix/vl .gitignore "$IGN2"
+d="$(cw wtvlibnote)/.claude/worktrees/wf_vl"; mkvenv "$d"; echo "my only notes" > "$d/.venv/lib/NOTES.md"
+#   control: node_modules as npm and pnpm write it (package dirs, a scope, .bin, .pnpm, .cache) and a venv's lib go
+mkwt wtnmok -b fix/no .claude/worktrees/wf_no; wtcommit wtnmok .claude/worktrees/wf_no fix/no .gitignore "$IGN2"
+d="$(cw wtnmok)/.claude/worktrees/wf_no"; mkdir -p "$d/node_modules/x" "$d/node_modules/@sc/p" "$d/node_modules/.bin" \
+  "$d/node_modules/.pnpm/y@1.0.0/node_modules/y" "$d/node_modules/.cache/t"; mkvenv "$d"; mkdir -p "$d/.venv/lib/python3.12/site-packages"
+for f in x/package.json @sc/p/package.json .pnpm/y@1.0.0/node_modules/y/package.json .cache/t/c .package-lock.json; do echo c > "$d/node_modules/$f"; done
+echo c > "$d/.venv/lib/python3.12/site-packages/m.py"; ln -s ../x/index.js "$d/node_modules/.bin/x"
 prune; rc=$?
 [ "$rc" = 0 ] && ok || bad "#762 r2 run: rc $rc $(head -3 "$T/out/err")"
 kept_as $W/wtvnocfg "a .venv without pyvenv.cfg"
+kept_as $W/wtnmhand "a cache directory holding"
+kept_as $W/wtnmscope "a cache directory holding"
+kept_as $W/wtvlibnote "a cache directory holding"
+[ -f "$(cw wtnmhand)/.claude/worktrees/wf_nh/node_modules/mylib/index.js" ] && ok || bad "#762 r2: a kept clone lost its file"
+goes $W/wtnmok
 
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]
