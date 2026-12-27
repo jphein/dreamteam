@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Mutation table for --mutant-tree in scripts/heavy-run.sh (perturb-heavy-run-mutant-tree.sh).
+usage: mutants-heavy-run-mutant-tree.py list | apply IDX SRC DST   (exit 3 when the old text is not found exactly once)"""
+import sys
+
+M = [
+    ("T1-bar-lifted-without-admission", 'if [ -n "$MTREE" ] && [ "$PROBE" = 0 ]; then mtree_admit "$@" || exit 22; fi', ':'),
+    ("T2-bar-ignores-tree", '[ "$ongate" = 1 ] && [ -z "$MTREE" ] && perturbish "$@"', '[ "$ongate" = 1 ] && perturbish "$@"'),
+    ("T3-nonempty-accepted", '[ -z "$(ls -A -- "$MT" 2>/dev/null)" ] ||', 'true ||'),
+    ("T4-link-accepted", 'if [ -L "$MT" ]; then echo', 'if false; then echo'),
+    ("T5-outside-accepted", 'case "$parent/" in "$TK/"*) ;; *) echo', 'case "$parent/" in *) ;; "$TK/"*) echo'),
+    ("T6-dot-accepted", '|| "$MTREE" == "." ]]; then', ']]; then'),
+    ("T7-git-tree-accepted", 'if [ -e "$d/.git" ]; then echo', 'if false; then echo'),
+    ("T8-script-anywhere", 'case "$rs" in "$TK"/*) ;; *) echo', 'case "$rs" in *) ;; "$TK"/*) echo'),
+    ("T9-abs-paths-unchecked", '  mtree_paths "$text" || { MT=""; return 1; }', '  true'),
+    ("T10-dotdot-unchecked", "if grep -qE '(^|[/[:space:]", "if false && grep -qE '(^|[/[:space:]"),
+    ("T11-tilde-unchecked", """if grep -qE '(^|[[:space:]"'"'"'=(<>|;&`:])~' <<<"$t"; then""", 'if false; then'),
+    ("T12-tmp-allowed", '/etc/*|/opt/*) continue ;;', '/etc/*|/opt/*|/tmp/*) continue ;;'),
+    # no mutant for the O_EXCL claim: a held tree is already not empty, so the claim only decides a race of two admissions
+    ("T14-home-real", '"HOME=$mh"', '"HOME=$RH"'),
+    ("T15-heavy-run-vars-kept", 'for v in ${!HEAVY_RUN_@}; do mtenv+=(-u "$v"); done', ':'),
+    ("T16-tree-not-removed", 'chmod -R u+w -- "$MT" 2>/dev/null; rm -rf -- "$MT" ;;', ': ;;'),
+    ("T17-host-drops-flag", '[ -z "$MTREE" ] || run="$run --mutant-tree $(q "$MTREE")"', ':'),
+    ("T18-detach-drops-flag", '[ -z "$MTREE" ] || AGAIN+=(--mutant-tree "$MTREE")', ':'),
+    ("T19-probe-takes-tree", '[ -z "$MTREE" ] || { [ "${PROBE:-0}" = 0 ]', '[ -z "$MTREE" ] || true || { [ "${PROBE:-0}" = 0 ]'),
+    ("T20-tmpdir-outside", '"LANE_TMP_BASE=$mh/.cache/hr"', '"LANE_TMP_BASE=$RH/.cache/hr"'),
+    ("T21-git-config-real", '"GIT_CONFIG_GLOBAL=$mh/.gitconfig"', '"GIT_CONFIG_UNUSED=$mh/.gitconfig"'),
+]
+if __name__ == "__main__":
+    if sys.argv[1] == "list":
+        for n, _, _ in M:
+            print(n)
+        sys.exit(0)
+    i, src, dst = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+    n, old, new = M[i]
+    s = open(src).read()
+    if s.count(old) != 1:
+        print(f"{n}: old text found {s.count(old)} times")
+        sys.exit(3)
+    open(dst, "w").write(s.replace(old, new))
